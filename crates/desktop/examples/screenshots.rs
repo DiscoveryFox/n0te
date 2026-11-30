@@ -27,6 +27,7 @@ use n0te_desktop::app::{LiveSession, Message, Screen};
 use n0te_desktop::demo::{self, INK_BLACK, INK_BLUE, INK_RED, Rng};
 use n0te_desktop::live::{Device, Guest, Invite, LiveEvent};
 use n0te_desktop::pages::Camera;
+use n0te_desktop::settings_ui::{Msg, Section};
 use n0te_desktop::{App, split};
 
 const W: f32 = 1520.0;
@@ -64,6 +65,42 @@ fn main() {
         h.screenshot(out.join(format!("{name}.png")));
         println!("{name}.png");
     };
+
+    // Not for the README (N0TE_SHOTS_SETTINGS=1, only these): every settings section and the
+    // design section's dialogs at the Android tablet's size below its status bar (1280 × 816), to
+    // hold next to the app's screenshots.
+    if std::env::var_os("N0TE_SHOTS_SETTINGS").is_some() {
+        h.size = Size::new(1280.0, 816.0);
+        h.message(Message::ShowSettings(true));
+        for (i, s) in n0te_desktop::settings_ui::sections().into_iter().enumerate() {
+            h.message(Message::SettingsUi(Msg::Section(s)));
+            shot(&mut h, &format!("settings-{i:02}-{s:?}").to_lowercase());
+        }
+        // Pairing: the code as a QR code for the tablet to scan.
+        let code = "n0te-pair:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9g";
+        h.app.pair_code = Some(code.into());
+        h.app.pair_qr = iced::widget::qr_code::Data::new(code.as_bytes()).ok();
+        h.message(Message::SettingsUi(Msg::Section(Section::Devices)));
+        shot(&mut h, "settings-pairing");
+        h.app.pair_code = None;
+        h.app.pair_qr = None;
+        h.message(Message::SettingsUi(Msg::Section(Section::Design)));
+        h.message(Message::SettingsUi(Msg::Ai(true)));
+        shot(&mut h, "settings-ai");
+        h.message(Message::SettingsUi(Msg::Ai(false)));
+        h.message(Message::DesignText(Some(TEA_HOUSE.into())));
+        shot(&mut h, "settings-import");
+        h.message(Message::DesignDiscard);
+        for theme in ["light", "sepia", "oled"] {
+            h.message(Message::SetTheme(theme));
+            h.message(Message::SettingsUi(Msg::Section(Section::Pages)));
+            shot(&mut h, &format!("settings-{theme}"));
+        }
+        println!("screenshots in {}", out.display());
+        drop(h);
+        let _ = std::fs::remove_dir_all(scratch);
+        return;
+    }
 
     // 1. The library's start page.
     shot(&mut h, "library");
@@ -226,8 +263,7 @@ fn main() {
     h.app.pair_code = Some(code.into());
     h.app.pair_qr = iced::widget::qr_code::Data::new(code.as_bytes()).ok();
     h.message(Message::ShowSettings(true));
-    settle(&mut h);
-    h.scroll(iced::Point::new(W / 2.0, H / 2.0), 0.0, -4000.0);
+    h.message(Message::SettingsUi(Msg::Section(Section::Devices)));
     shot(&mut h, "pairing");
 
     // 13. Version history of a notebook (what the sync service lists), restore as a copy.
@@ -274,9 +310,9 @@ fn main() {
     h.message(Message::Back);
     h.message(Message::SetTheme("christmas"));
     shot(&mut h, "christmas");
+    h.message(Message::ShowSettings(true));
+    h.message(Message::SettingsUi(Msg::Section(Section::Design)));
     h.message(Message::DesignText(Some(TEA_HOUSE.into())));
-    settle(&mut h);
-    h.scroll(iced::Point::new(W / 2.0, H / 2.0), 0.0, -760.0);
     shot(&mut h, "designs");
     h.message(Message::DesignDiscard);
     h.message(Message::ShowSettings(false));

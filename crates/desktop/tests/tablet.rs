@@ -759,3 +759,23 @@ fn the_paint_bucket_fills_a_closed_box_and_not_an_open_page() {
     assert_eq!(strokes(&h, &nb, &sheet).len(), before + 1);
     assert_eq!(h.app.status.as_deref(), Some("Die Fläche ist nicht geschlossen"));
 }
+
+#[test]
+fn the_settings_of_n0te_tablet_have_the_pen_and_the_laptop() {
+    use n0te_desktop::settings_ui::{self, Msg as S, Section};
+    let mut h = opened("settings");
+    h.message(Message::ShowSettings(true));
+    h.message(Message::SettingsUi(S::Section(Section::Input)));
+    h.frame();
+    assert_eq!(Section::Input.label(), "Stift & Eingabe");
+    assert_eq!(Section::Devices.label(), "Laptop", "n0te Tablet pairs with a laptop");
+    assert!(settings_ui::sections().contains(&Section::Devices));
+    // Writing with a finger, from its row in the settings.
+    let row = h.find("Mit dem Finger schreiben").expect("the finger switch");
+    let before = h.app.tablet.finger_draws;
+    h.click(row.center());
+    assert_eq!(h.app.tablet.finger_draws, !before, "the row switched it");
+    assert!(h.find("Mitwandern beim Schreiben").is_some());
+    h.message(Message::SettingsUi(S::Close));
+    assert!(!h.app.show_settings && matches!(h.app.screen, Screen::Notebook(_)), "back in the notebook");
+}
