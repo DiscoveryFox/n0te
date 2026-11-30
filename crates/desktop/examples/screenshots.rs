@@ -76,6 +76,14 @@ fn main() {
             h.message(Message::SettingsUi(Msg::Section(s)));
             shot(&mut h, &format!("settings-{i:02}-{s:?}").to_lowercase());
         }
+        // Pairing: the code as a QR code for the tablet to scan.
+        let code = "n0te-pair:AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyAhIiMkJSYnKCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4_QEFCQ0RFRkdISUpLTE1OT1BRUlNUVVZXWFlaW1xdXl9g";
+        h.app.pair_code = Some(code.into());
+        h.app.pair_qr = iced::widget::qr_code::Data::new(code.as_bytes()).ok();
+        h.message(Message::SettingsUi(Msg::Section(Section::Devices)));
+        shot(&mut h, "settings-pairing");
+        h.app.pair_code = None;
+        h.app.pair_qr = None;
         h.message(Message::SettingsUi(Msg::Section(Section::Design)));
         h.message(Message::SettingsUi(Msg::Ai(true)));
         shot(&mut h, "settings-ai");
