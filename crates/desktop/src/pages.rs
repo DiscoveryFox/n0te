@@ -1657,10 +1657,12 @@ pub struct PageView<'a, Message> {
     on_ruler: Option<Box<dyn Fn(crate::tablet::tools::Ruler) -> Message + 'a>>,
     /// n0te Tablet: window points where a finger acts like the pen (the "+").
     spots: Vec<Point>,
+    /// The zoom stays: the wheel with Ctrl and two fingers only move the pages.
+    zoom_lock: bool,
 }
 
 pub fn page_view<'a, Message>(pages: &'a Pages, camera: Camera, on_camera: impl Fn(Camera) -> Message + 'a, on_fold: impl Fn(String) -> Message + 'a) -> PageView<'a, Message> {
-    PageView { pages, camera, on_camera: Box::new(on_camera), on_fold: Box::new(on_fold), on_double: None, on_plot: None, on_link: None, on_pen: None, finger_draws: false, slot: Slot::Main, fixed: false, ruler: None, on_ruler: None, spots: Vec::new() }
+    PageView { pages, camera, on_camera: Box::new(on_camera), on_fold: Box::new(on_fold), on_double: None, on_plot: None, on_link: None, on_pen: None, finger_draws: false, slot: Slot::Main, fixed: false, ruler: None, on_ruler: None, spots: Vec::new(), zoom_lock: false }
 }
 
 impl<'a, Message> PageView<'a, Message> {
@@ -1681,6 +1683,12 @@ impl<'a, Message> PageView<'a, Message> {
     /// n0te Tablet: one finger writes like the pen.
     pub fn finger_draws(mut self, on: bool) -> Self {
         self.finger_draws = on;
+        self
+    }
+
+    /// The zoom locked (the zoom chip): the wheel with Ctrl and two fingers only move the pages.
+    pub fn zoom_lock(mut self, on: bool) -> Self {
+        self.zoom_lock = on;
         self
     }
 
@@ -2001,7 +2009,7 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
                         ([a0, a1], [b0, b1]) => {
                             let (ca, cb) = (Point::new((a0.x + a1.x) / 2.0, (a0.y + a1.y) / 2.0), Point::new((b0.x + b1.x) / 2.0, (b0.y + b1.y) / 2.0));
                             let (da, db) = (a0.distance(*a1).max(1.0), b0.distance(*b1).max(1.0));
-                            let zoom = (cam.zoom * db / da).clamp(MIN_ZOOM, MAX_ZOOM);
+                            let zoom = if self.zoom_lock { cam.zoom } else { (cam.zoom * db / da).clamp(MIN_ZOOM, MAX_ZOOM) };
                             // The page point under the old centre stays under the new one.
                             let anchor = cam.to_page(bounds, ca);
                             Some(Camera { x: anchor.x - (cb.x - bounds.x) / zoom, y: anchor.y - (cb.y - bounds.y) / zoom, zoom, ..cam })
@@ -2033,7 +2041,7 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
                     mouse::ScrollDelta::Lines { x, y } => (x * LINE_PX, y * LINE_PX),
                     mouse::ScrollDelta::Pixels { x, y } => (x, y),
                 };
-                if state.modifiers.command() {
+                if state.modifiers.command() && !self.zoom_lock {
                     let factor = match *delta {
                         mouse::ScrollDelta::Lines { y, .. } => 1.15f32.powf(y),
                         mouse::ScrollDelta::Pixels { y, .. } => (y * 0.004).exp(),
@@ -2157,15 +2165,13 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
         let cam = self.camera;
         let frame_no = pages.frame.get() + 1;
         pages.frame.set(frame_no);
-        // Light designs: the desk is the chrome tone (pages are white, as is their surface), and
-        // each page gets a hairline, so white paper never melts into it (no shadow: the software
-        // renderer draws shadows past the view's clip).
-        let light = !theme::p().dark;
-        renderer.fill_quad(renderer::Quad { bounds, ..Default::default() }, if light { theme::p().chrome } else { theme::p().surface });
+        // The desk is the chrome tone, as on the tablet (the bars float on it in the surface
+        // tone); light designs give each page a hairline, so white paper never melts into it (no
+        // shadow: the software renderer draws shadows past the view's clip).
+        renderer.fill_quad(renderer::Quad { bounds, ..Default::default() }, theme::p().chrome);
         if cam.viewport.width <= 0.0 {
             return;
         }
-        let current = pages.current_number(&cam);
         let view = cam.view_rect();
         let label = |r: &mut iced::Renderer, content: String, at: Point, width: f32, color: Color, size: f32, font: iced::Font, align: text::Alignment| {
             r.fill_text(
@@ -2308,15 +2314,17 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
                 let page = sh.page;
                 let rect = page.rect();
                 let at = cam.to_screen(bounds, sh.origin.x, sh.origin.y);
-                // Number left of main pages, "3 L1" above side pages, BOARD over boards.
+                // Number left of main pages, "3 L1" above side pages, BOARD over boards (small
+                // and muted, as on the tablet).
                 if cam.zoom >= 0.18 {
                     let p = &page.placed;
-                    let color = if p.side == 0 && p.number == current { theme::p().accent } else { theme::p().muted };
+                    let color = theme::p().muted;
                     if p.side == 0 {
                         // Not when it would stick out of a narrow view (a pane of the split):
                         // the software renderer doesn't clip text to the view.
-                        if at.x - 46.0 - 24.0 >= bounds.x {
-                            label(r, format!("{:02}", p.number), Point::new(at.x - 46.0, at.y), 40.0, color, 11.0, theme::MONO, text::Alignment::Right);
+                        let x = at.x - 6.0 * cam.zoom.min(1.5) - 40.0;
+                        if x >= bounds.x {
+                            label(r, p.label(), Point::new(x, at.y + 1.0), 40.0, color, (10.0 * cam.zoom).clamp(9.0, 14.0), theme::MONO, text::Alignment::Right);
                         }
                     } else {
                         let w = rect.width() * cam.zoom;

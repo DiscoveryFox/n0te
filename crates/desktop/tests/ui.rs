@@ -297,6 +297,8 @@ fn a_pdf_page_with_inserted_space_draws_its_pdf_split_there() {
     h.app.lib.save_sheet(&nb.id(), &sheets[0].sheet_id, &sheet).unwrap();
     h.message(Message::Open(nb.id()));
     h.events(&[]);
+    // The outline floats over the pages' left part: away with it, the page is looked at there.
+    h.message(Message::ToggleSidebar);
     h.frame();
     let o = open(&h);
     let rect = o.pages.pages[0].rect();
@@ -1077,8 +1079,9 @@ fn pinching_zooms_around_the_fingers_and_a_swipe_glides_until_touched() {
     use n0te_desktop::gestures::Gesture;
     let mut h = opened("pinch");
     let c0 = open(&h).camera;
-    assert!(c0.origin.x > 0.0, "the view knows where it sits (right of the outline): {c0:?}");
-    let fingers = Point::new(c0.origin.x + 300.0, c0.origin.y + 200.0);
+    assert!(c0.origin.y > 0.0, "the view knows where it sits (under the bar): {c0:?}");
+    // Right of the outline (it floats over the pages' left part).
+    let fingers = Point::new(c0.origin.x + 600.0, c0.origin.y + 200.0);
     let page_at = |c: n0te_desktop::pages::Camera, p: Point| Point::new(c.x + (p.x - c.origin.x) / c.zoom, c.y + (p.y - c.origin.y) / c.zoom);
     let before = page_at(c0, fingers);
     h.message(Message::Gesture(Gesture::PinchBegin { x: fingers.x, y: fingers.y }));
@@ -1472,6 +1475,10 @@ fn plot_page_on(backend: &str, tag: &str, paper: n0te_core::notebook::Background
     let mut h = Harness::new(App::new(&root), backend, Size::new(1600.0, 900.0), 1.0)?;
     h.message(Message::Open(nb.id()));
     h.events(&[]);
+    // The outline floats over the pages' left part: away with it, the page is looked at there.
+    if open(&h).sidebar {
+        h.message(Message::ToggleSidebar);
+    }
     let o = open(&h);
     let rect = o.pages.pages[0].rect();
     let cam = n0te_desktop::pages::Camera { x: rect.x0 - 20.0, y: rect.y0 - 20.0, zoom: 1.0, ..o.camera };
@@ -1956,6 +1963,8 @@ fn a_function_of_a_plot_is_found_listed_with_the_plot_icon_and_shown() {
     let c = open(&h).camera;
     let page = open(&h).pages.pages[0].rect();
     h.message(Message::Camera(n0te_desktop::pages::Camera { x: page.x0, y: page.y0 + 500.0, zoom: 3.0, ..c }));
+    // The outline (put away to look at the page) back, for the search.
+    h.message(Message::ToggleSidebar);
     h.message(Message::SearchQuery("sin".into()));
     let hits: Vec<(HitKind, String, [f32; 4])> = open(&h).search.hits().map(|(_, h)| (h.kind, h.text.clone(), [h.x0, h.y0, h.x1, h.y1])).collect();
     assert_eq!(hits, vec![(HitKind::Plot, "f(x) = 2sin x".to_string(), [100.0, 200.0, 340.0, 360.0])], "the plot's box");
@@ -2908,4 +2917,88 @@ fn an_upright_window_stacks_the_panes() {
     let (a, b) = (s.panes[0].camera, s.panes[1].camera);
     assert!(b.origin.y >= a.origin.y + a.viewport.height, "one above the other: {a:?} {b:?}");
     assert!((b.viewport.width - 900.0).abs() < 1.0 && b.viewport.height > 500.0, "the lower one gets the whole width: {b:?}");
+}
+
+// --- the editor's bar, menus and chips (as on Android) -------------------------------------------
+
+#[test]
+fn the_bars_plus_adds_pages_and_its_menus_close_by_a_click_beside_or_esc() {
+    use n0te_desktop::editor::{self, Menu};
+    let (mut h, _root, _nb) = demo_open("bar-plus");
+    let menu = |h: &Harness| h.app.chrome.menu.map(|(m, _)| m);
+    // +: a page below the one in view, shown.
+    let before = open(&h).pages.mains().len();
+    click_on(&mut h, editor::id("add"));
+    assert_eq!(menu(&h), Some(Menu::Add));
+    let below = h.find(n0te_desktop::i18n::tr("Darunter")).expect("Darunter");
+    h.click(below.center());
+    assert_eq!((open(&h).pages.mains().len(), menu(&h)), (before + 1, None), "added, the menu closed");
+    let o = open(&h);
+    assert_eq!(o.pages.current_number(&o.camera), 2, "after the page in view, and shown");
+    // Paper for new pages: the next one gets dots; a side page goes right of the page.
+    click_on(&mut h, editor::id("add"));
+    let dots = h.find(n0te_desktop::i18n::trc("paper", "Punkte")).expect("Punkte");
+    h.click(dots.center());
+    assert_eq!(h.app.chrome.paper, Some(n0te_core::notebook::Background::Dots));
+    let dotted = |h: &Harness| open(h).pages.pages.iter().filter(|p| p.placed.side > 0 && p.placed.spec.background == n0te_core::notebook::Background::Dots).count();
+    let side = dotted(&h);
+    let right = h.find(n0te_desktop::i18n::tr("Rechts")).expect("Rechts");
+    h.click(right.center());
+    assert_eq!(dotted(&h), side + 1, "a dotted side page");
+    // A click beside a menu closes it and does nothing else; Esc too.
+    click_on(&mut h, editor::id("add"));
+    let mains = open(&h).pages.mains().len();
+    h.click(Point::new(800.0, 500.0));
+    assert_eq!((menu(&h), open(&h).pages.mains().len()), (None, mains));
+    click_on(&mut h, editor::id("share"));
+    assert_eq!(menu(&h), Some(Menu::Share));
+    assert!(h.find(n0te_desktop::i18n::tr("Ganzes Notizbuch")).is_some(), "the export & share dialog");
+    h.message(key(&h, Named::Escape));
+    assert_eq!(menu(&h), None);
+    assert!(matches!(h.app.screen, Screen::Notebook(_)), "Esc closed the dialog only");
+    // "Gäste …" there opens the guests dialog; "Verlauf …" the history.
+    click_on(&mut h, editor::id("share"));
+    let guests = h.find(n0te_desktop::theme::cased(n0te_desktop::i18n::tr("Gäste …")).as_str()).expect("Gäste …");
+    h.click(guests.center());
+    assert!(h.app.share.is_some());
+}
+
+#[test]
+fn the_chips_show_the_page_and_zoom_and_the_zoom_locks() {
+    use n0te_desktop::editor::{self, Menu};
+    let mut h = opened("chips");
+    let o = open(&h);
+    let page = format!("1 / {}", o.pages.total_pages);
+    assert!(h.find(page.as_str()).is_some(), "the page chip");
+    // The page chip: the page's paper and format, at it.
+    click_on(&mut h, editor::id("chip-page"));
+    assert!(h.app.page_panel);
+    assert!(h.find(n0te_desktop::i18n::tr("Für alle Seiten übernehmen")).is_some() || h.find(n0te_desktop::i18n::tr("Ein Board ist unendlich groß, mit Punktraster.")).is_some());
+    h.click(Point::new(800.0, 400.0));
+    assert!(!h.app.page_panel, "closed by a click beside it");
+    // The zoom chip: a right click opens its menu; a click there locks the zoom: Ctrl + wheel
+    // doesn't zoom any more, the wheel still pans.
+    let chip = h.bounds_of(editor::id("chip-zoom")).expect("the zoom chip");
+    h.right_click(chip.center());
+    assert_eq!(h.app.chrome.menu.map(|(m, _)| m), Some(Menu::Zoom));
+    let lock = h.find(n0te_desktop::i18n::tr("Zoom sperren")).expect("Zoom sperren");
+    h.click(lock.center());
+    assert!(h.app.chrome.zoom_lock && h.app.chrome.menu.is_none());
+    let c0 = open(&h).camera;
+    h.set_modifiers(iced::keyboard::Modifiers::CTRL);
+    h.scroll(Point::new(900.0, 450.0), 0.0, 100.0);
+    h.set_modifiers(iced::keyboard::Modifiers::empty());
+    assert_eq!(open(&h).camera.zoom, c0.zoom, "locked");
+    h.scroll(Point::new(900.0, 450.0), 0.0, -120.0);
+    assert!(open(&h).camera.y > c0.y, "the wheel still pans");
+    // A click on the chip unlocks it; the menu's zooms zoom.
+    click_on(&mut h, editor::id("chip-zoom"));
+    assert!(!h.app.chrome.zoom_lock);
+    h.message(Message::Chrome(editor::Msg::ZoomTo(2.0)));
+    assert_eq!(open(&h).camera.zoom, 2.0);
+    // The outline floats over the pages: the pages keep the whole width.
+    let w = open(&h).camera.viewport.width;
+    h.message(Message::ToggleSidebar);
+    h.events(&[]);
+    assert_eq!(open(&h).camera.viewport.width, w);
 }

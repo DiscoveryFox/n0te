@@ -193,7 +193,7 @@ impl App {
     // --- the paint bucket ------------------------------------------------------------------------
 
     /// Fills the closed area at `at` (page point) of `placed` with the colour in use: a tint
-    /// (hatching with the pen's line set to dashed). Tells when the area isn't closed.
+    /// (hatching, as its menu says). Tells when the area isn't closed.
     pub(super) fn fill_at(&mut self, nb: &str, placed: &Placed, at: Point) {
         let (lx, ly) = (at.x - placed.rect.x0, at.y - placed.rect.y0);
         let Some(s) = self.tablet_sheet(nb, &placed.sheet_id) else { return };
@@ -203,7 +203,7 @@ impl App {
             self.say(tr("Die Fläche ist nicht geschlossen").to_string());
             return;
         };
-        let hatch = self.tablet.dash != 0;
+        let hatch = self.tablet.fill_hatch;
         let color = (self.tablet.ink() & 0x00FF_FFFF) | if hatch { 0xFF00_0000 } else { 0x5900_0000 };
         let brush = n0te_core::ink::Brush { width: 0.8, thinning: 0.0, color, kind: n0te_core::ink::KIND_FILL }.with_dash(if hatch { 1 } else { 0 });
         let pts: Vec<InkPoint> = poly.into_iter().map(|(x, y)| InkPoint { x, y, pressure: 0.5, t_ms: 0 }).collect();
@@ -506,7 +506,7 @@ impl App {
         let l = self.tablet.loupe.as_ref()?;
         let o = self.pane_ref(l.pane)?;
         let page = o.pages.pages.iter().find(|p| p.placed.sheet_id == l.sheet)?;
-        let strip = tools::loupe_strip(Rectangle::new(o.camera.origin, o.camera.viewport));
+        let strip = tools::loupe_strip(loupe_area(o));
         let zoom = strip.width / l.w.max(1.0);
         let r = page.placed.rect;
         Some((l.pane, strip, Camera { x: r.x0 + l.x, y: r.y0 + l.y, zoom, viewport: strip.size(), origin: strip.position() }))
@@ -539,7 +539,7 @@ impl App {
             return;
         };
         let (pw, ph) = (page.rect.width(), page.rect.height());
-        let strip = tools::loupe_strip(Rectangle::new(o.camera.origin, o.camera.viewport));
+        let strip = tools::loupe_strip(loupe_area(o));
         let w = (pw * LOUPE_SHARE).clamp(40.0f32.min(pw), pw);
         let fh = w * strip.height / strip.width.max(1.0);
         let above = o.camera.to_page(Rectangle::new(o.camera.origin, o.camera.viewport), Point::new(strip.x, o.camera.origin.y + (strip.y - o.camera.origin.y) * 0.45));
@@ -1052,6 +1052,17 @@ impl App {
     pub fn space_tool(&self) -> bool {
         self.tablet.tool == Tool::Space
     }
+}
+
+/// Where the magnifier's strip may lie in pane `o` (window px): its pages, beside the outline
+/// when it shows (it floats over them).
+fn loupe_area(o: &crate::app::Open) -> Rectangle {
+    let view = Rectangle::new(o.camera.origin, o.camera.viewport);
+    if !o.sidebar {
+        return view;
+    }
+    let cut = (crate::editor::SIDE_LEFT + crate::sidebar::WIDTH).min(view.width * 0.5);
+    Rectangle::new(Point::new(view.x + cut, view.y), Size::new(view.width - cut, view.height))
 }
 
 /// `a` without `hole`: up to four rectangles around it.

@@ -15,6 +15,8 @@ use harness::Harness;
 use iced::{Point, Rectangle, Size};
 use n0te_core::store::Library;
 use n0te_desktop::app::{Message, Screen};
+use n0te_desktop::editor::{self, Menu};
+use n0te_desktop::tablet::toolbar::tool_id;
 use n0te_desktop::tablet::{Msg, Tool};
 use n0te_desktop::{App, Mode, demo};
 
@@ -36,6 +38,10 @@ fn main() {
     let id = demo::save_into(&Library::open(&root).unwrap());
     let backend = std::env::var("N0TE_BACKEND").unwrap_or_else(|_| "wgpu".into());
     let mut h = Harness::new(App::new(&root), &backend, Size::new(1400.0, 860.0), 1.0).expect("renderer");
+    // Another design for a look at it (N0TE_SHOTS_THEME=light).
+    if let Ok(t) = std::env::var("N0TE_SHOTS_THEME") {
+        h.message(Message::SetTheme(Box::leak(t.into_boxed_str())));
+    }
     h.message(Message::Open(id));
     for _ in 0..3 {
         h.events(&[]);
@@ -134,10 +140,45 @@ fn main() {
     }
     h.message(Message::Tablet(Msg::ClearSelection));
     h.message(Message::Tablet(Msg::Tool(Tool::Pen)));
-    h.message(Message::Tablet(Msg::PenMenu(true)));
     h.events(&[]);
-    h.screenshot(out.join("tablet-pens.png"));
-    println!("tablet-pens.png");
+    // The menus of the bar and the chips, each at its control (as on the tablet).
+    let shoot = |h: &mut Harness, m: Option<Menu>, at: iced::widget::Id, name: &str| {
+        let b = h.bounds_of(at).expect("its control");
+        match m {
+            Some(m) => h.message(Message::Chrome(editor::Msg::Open(m, b))),
+            None => h.message(Message::Chrome(editor::Msg::PageMenu(b))),
+        }
+        h.events(&[]);
+        h.screenshot(out.join(format!("{name}.png")));
+        println!("{name}.png");
+        h.message(Message::Chrome(editor::Msg::Close));
+        h.message(Message::ShowPage(false));
+        h.events(&[]);
+    };
+    shoot(&mut h, Some(Menu::Pen), tool_id("pen"), "tablet-pens");
+    if std::env::var_os("N0TE_MENU_SHOTS").is_some() {
+        shoot(&mut h, Some(Menu::Eraser), tool_id("eraser"), "m-eraser");
+        shoot(&mut h, Some(Menu::Select), tool_id("select"), "m-select");
+        shoot(&mut h, Some(Menu::Fill), tool_id("fill"), "m-fill");
+        shoot(&mut h, Some(Menu::Instrument), editor::id("ruler"), "m-instrument");
+        shoot(&mut h, Some(Menu::Width(3)), tool_id("width-3"), "m-width");
+        shoot(&mut h, Some(Menu::Color(1)), tool_id("color-1"), "m-color");
+        shoot(&mut h, Some(Menu::Add), editor::id("add"), "plusmenu");
+        shoot(&mut h, Some(Menu::Share), editor::id("share"), "sharemenu");
+        shoot(&mut h, Some(Menu::Zoom), editor::id("chip-zoom"), "m-zoom");
+        shoot(&mut h, Some(Menu::Live), editor::id("chip-live"), "m-live");
+        shoot(&mut h, None, editor::id("chip-page"), "m-page");
+        let split = h.bounds_of(n0te_desktop::split::button_id()).unwrap();
+        h.message(Message::Split(n0te_desktop::split::Msg::Anchor(split)));
+        h.events(&[]);
+        h.screenshot(out.join("m-split.png"));
+        println!("m-split.png");
+        h.message(Message::Split(n0te_desktop::split::Msg::Menu(None)));
+        h.message(Message::Tablet(Msg::Tool(Tool::Fill)));
+        h.events(&[]);
+        h.screenshot(out.join("editor.png"));
+        println!("editor.png");
+    }
     drop(h);
     let _ = std::fs::remove_dir_all(&scratch);
 }

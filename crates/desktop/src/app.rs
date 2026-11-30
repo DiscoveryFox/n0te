@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use iced::keyboard::{self, Key, key::Named};
-use iced::widget::{Space, button, column, container, mouse_area, pin, row, scrollable, stack, text, text_editor, text_input};
+use iced::widget::{Space, button, column, container, mouse_area, pin, row, scrollable, stack, text, text_editor};
 use iced::{Alignment, Element, Length, Padding, Point, Subscription, Task, Theme};
 
 use n0te_core::format;
@@ -25,7 +25,7 @@ use crate::palette::{self, Command};
 use crate::search::{self, Search};
 use crate::settings::Settings;
 use crate::split::{self, PaneKey, Split};
-use crate::i18n::{tr, trc, trf};
+use crate::i18n::{tr, trf};
 use crate::{library, sidebar, theme};
 
 /// A notebook in the library list.
@@ -227,6 +227,8 @@ pub enum Message {
     /// n0te Tablet: a pen event (window coordinates), a tool bar action, the pen backend started.
     Pen(crate::tablet::pen::PenEvent),
     Tablet(crate::tablet::Msg),
+    /// The editor's bar, chips, menus and dialogs (editor.rs).
+    Chrome(crate::editor::Msg),
     PenAttached(bool),
     /// The part of the one-second tick both programs share.
     TickRest,
@@ -500,6 +502,8 @@ pub struct App {
     last_key: PaneKey,
     /// n0te Tablet: tools, the stroke being written, selection, undo (unused in n0te Laptop).
     pub tablet: crate::tablet::Tablet,
+    /// The editor's bar, chips and menus (the menu open, the zoom lock, …).
+    pub chrome: crate::editor::Chrome,
     /// Updates (Windows): what the last look found, and when it ran.
     pub update: crate::updater::Status,
     update_at: Option<Instant>,
@@ -621,6 +625,7 @@ impl App {
             undo_delete: None,
             last_key: 0,
             tablet: Default::default(),
+            chrome: Default::default(),
             update: crate::updater::Status::Idle,
             update_at: None,
             started: Instant::now(),
@@ -942,6 +947,7 @@ impl App {
     /// still asking is left.
     pub(crate) fn close_panels(&mut self) {
         self.page_panel = false;
+        self.chrome.menu = None;
         self.size_text = None;
         self.size_warning = None;
         self.share = None;
@@ -981,7 +987,7 @@ impl App {
         if more.is_empty() { task } else { Task::batch(std::iter::once(task).chain(more)) }
     }
 
-    fn handle(&mut self, message: Message) -> Task<Message> {
+    pub(crate) fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::Open(id) => {
                 self.shelf.menu = None;
@@ -1322,6 +1328,7 @@ impl App {
             }
             Message::Pen(e) => return self.on_pen(e),
             Message::Tablet(m) => return self.on_tablet(m),
+            Message::Chrome(m) => return self.on_chrome(m),
             Message::PenAttached(_) => {}
             Message::WaylandDisplay(display) => {
                 if let Some(d) = display {
@@ -3222,7 +3229,7 @@ impl App {
                 let under = s.panes.iter().find(|o| {
                     let c = o.camera;
                     let p = Point::new(x - c.origin.x, y - c.origin.y);
-                    p.x >= 0.0 && p.y >= 0.0 && p.x <= c.viewport.width && p.y <= c.viewport.height
+                    p.x >= 0.0 && p.y >= 0.0 && p.x <= c.viewport.width && p.y <= c.viewport.height && !crate::editor::floating(self, s, o).iter().any(|r| r.contains(Point::new(x, y)))
                 });
                 let panel = self.page_panel || self.share.is_some() || self.history.is_some() || self.export.is_some() || self.show_settings || self.plot_edit.is_some();
                 self.pinch = under.filter(|_| !panel).map(|o| (o.key, o.camera.zoom, Point::new(x - o.camera.origin.x, y - o.camera.origin.y)));
@@ -3238,7 +3245,8 @@ impl App {
                 // The page point under the fingers stays under them while they move and spread.
                 let anchor = Point::new(c.x + p.x / c.zoom, c.y + p.y / c.zoom);
                 let p = Point::new(p.x + dx, p.y + dy);
-                let zoom = (z0 * scale).clamp(pages::MIN_ZOOM, pages::MAX_ZOOM);
+                // The zoom locked (its chip): the fingers only move the pages.
+                let zoom = if self.chrome.zoom_lock { c.zoom } else { (z0 * scale).clamp(pages::MIN_ZOOM, pages::MAX_ZOOM) };
                 let next = o.pages.clamp(Camera { x: anchor.x - p.x / zoom, y: anchor.y - p.y / zoom, zoom, ..c });
                 self.pinch = Some((key, z0, p));
                 self.handle(Message::Pane(key, Box::new(Message::Camera(next))))
@@ -3435,14 +3443,10 @@ impl App {
         {
             let x = (page.x0 + e.x - cam.x) * cam.zoom;
             let y = (page.y0 + e.y - cam.y) * cam.zoom;
-            let small = |label: &'static str, m: Message, what: &'static str| crate::widgets::tip(button(text(label).font(theme::SANS_BOLD).size(12)).padding([3, 8]).on_press(m).style(theme::text_tool), what);
+            // Size, delete and done are in the bar (the text tools, as on the tablet); the box
+            // keeps its grips to move it and to set its width.
             let tools = row![
                 crate::widgets::tip(crate::widgets::grip("⠿", iced::mouse::Interaction::Grab, Message::MoveText, Message::PlaceText), tr("Ziehen: verschieben")),
-                Space::new().width(4),
-                small("A−", Message::TextSize(-2.0), tr("Kleiner")),
-                small("A+", Message::TextSize(2.0), tr("Größer")),
-                small("×", Message::DeleteText, tr("Textfeld löschen")),
-                small("✓", Message::DoneText, tr("Fertig (Esc)")),
                 Space::new().width(Length::Fill),
                 crate::widgets::tip(crate::widgets::grip("↔", iced::mouse::Interaction::ResizingHorizontally, Message::ResizeText, Message::PlaceText), tr("Ziehen: Breite")),
             ]
@@ -3610,6 +3614,18 @@ impl App {
                 Key::Named(Named::Escape) => self.handle(Message::Plot(crate::plots::Msg::Escape)),
                 _ => Task::none(),
             };
+        }
+        // A menu of the editor's bar or chips, a dialog over the notebook: Esc closes it.
+        if let Key::Named(Named::Escape) = key.as_ref()
+            && (self.chrome.menu.is_some() || self.page_panel || self.history.is_some() || self.share.is_some() || self.show_pdf_import)
+        {
+            self.chrome.menu = None;
+            self.page_panel = false;
+            self.size_text = None;
+            self.history = None;
+            self.share = None;
+            self.show_pdf_import = false;
+            return Task::none();
         }
         // A page menu or rename dialog of the outline, the ⧉ menu: Esc closes them, the rest waits.
         if let Screen::Notebook(s) = &mut self.screen
@@ -3826,87 +3842,48 @@ impl App {
         }
     }
 
-    /// Version history: checkpoints of this notebook; restoring makes a copy.
-    fn history_panel<'a>(&'a self, list: &'a [(u64, String)]) -> Element<'a, Message> {
-        let mut col = column![
-            row![
-                theme::heading(tr("Verlauf"), 20.0),
-                Space::new().width(Length::Fill),
-                button(theme::btn(tr("Schließen"))).padding(theme::pad()).on_press(Message::ShowHistory(false)).style(theme::ghost),
-            ]
-            .align_y(Alignment::Center),
-            text(tr("Der Sync-Dienst sichert alle 5 Minuten. Ältere Stände werden ausgedünnt: alles der letzten Stunde, stündlich für einen Tag, täglich für 30 Tage, danach wöchentlich.")).size(12).color(theme::p().muted),
-        ]
-        .spacing(8);
-        if list.is_empty() {
-            col = col.push(text(tr("Noch keine Stände gesichert.")).size(13).color(theme::p().muted));
-        }
-        let mut rows = column![].spacing(2);
-        for (at, label) in list.iter().rev() {
-            rows = rows.push(
-                row![
-                    text(label.clone()).font(theme::meta_font()).size(12.5),
-                    Space::new().width(Length::Fill),
-                    button(theme::btn_small(tr("Als Kopie wiederherstellen"))).padding([3, 8]).on_press(Message::Restore(*at)).style(theme::ghost),
-                ]
-                .align_y(Alignment::Center),
-            );
-        }
-        // The scrollbar beside the rows, not over their buttons.
-        col = col.push(scrollable(rows).spacing(8).style(theme::scroll_dark).height(Length::Fixed(320.0)));
-        container(col).padding(20).width(Length::Fill).max_width(760).style(theme::panel).into()
-    }
-
-    /// Share with guests: invite links (read / read-write), active invites with revoke.
-    /// The share panel. Owner: who waits / is here (jump, bring to me, remove), invites as
-    /// one line each (click opens rights, validity, approval, one device, PIN, QR, revoke),
-    /// a new link, the two view switches. Guest: jump to / follow the owner, its frame.
-    fn share_panel<'a>(&'a self, invites: &'a [live::Invite]) -> Element<'a, Message> {
+    /// The guests dialog (Android's GuestsDialog). Owner: who waits and who is here (look where
+    /// they are, bring them here, remove), the invites as one line each (a click opens rights,
+    /// validity, approval, one device, PIN, QR, revoke), a new link, the two view switches.
+    /// Guest: whose notebook, jump to / follow the owner, its frame.
+    pub(crate) fn share_panel<'a>(&'a self, invites: &'a [live::Invite]) -> Element<'a, Message> {
+        use crate::ui::{self, Kind};
         let nb = self.notebook_id().unwrap_or_default();
-        let small = |t: &str, m: Message| button(theme::btn_small(t)).padding(theme::pad()).on_press(m).style(theme::ghost);
-        let muted = |t: String| text(t).size(12).color(theme::p().muted);
-        let close = button(theme::btn(tr("Schließen"))).padding(theme::pad()).on_press(Message::ShowShare(false)).style(theme::ghost);
+        let quiet = |t: &str, m: Message| ui::btn(t, Kind::Quiet).on_press(m);
+        let muted = |t: String| text(t).size(13).color(theme::p().muted);
+        let option = |title: String, on: bool, m: Message| button(row![text(title).size(14).width(Length::Fill), ui::switch(on)].align_y(Alignment::Center)).padding([2, 0]).width(Length::Fill).on_press(m).style(ui::item_style(false));
+        let head = |title: &str| row![theme::heading(title, 22.0), Space::new().width(Length::Fill), quiet(tr("Fertig"), Message::ShowShare(false))].align_y(Alignment::Center);
+        let rule = || container(Space::new().height(1)).width(Length::Fill).style(theme::hairline);
 
         // As a guest: the owner's view.
         if let Some(j) = self.joined.iter().find(|j| j.notebook == nb) {
             let following = self.follow_host.is_some();
             let col = column![
-                row![theme::heading(tr("Gast"), 20.0), Space::new().width(Length::Fill), close].align_y(Alignment::Center),
-                text(trf("bei {} · {}", &[&j.owner_name, &if j.write { tr("du darfst mitschreiben") } else { tr("nur lesen") }])).size(14).color(theme::p().text),
-                row![
-                    button(theme::btn(&trf("Zu {} springen", &[&j.owner_name]))).padding(theme::pad()).on_press(Message::JumpTo(j.owner.clone())).style(theme::secondary),
-                    button(theme::btn(&trf("{} folgen", &[&j.owner_name]))).padding(theme::pad()).on_press(Message::FollowHost(!following)).style(theme::tab(following)),
-                ]
-                .spacing(8),
+                head(tr("Gäste")),
+                text(trf("Du bist Gast bei {} · {}", &[&j.owner_name, &if j.write { tr("du darfst mitschreiben") } else { tr("nur lesen") }])).size(15).color(theme::p().text),
+                row![ui::btn(&trf("Zu {} springen", &[&j.owner_name]), Kind::Secondary).on_press(Message::JumpTo(j.owner.clone())), ui::choice(&trf("{} folgen", &[&j.owner_name]), following).on_press(Message::FollowHost(!following))].spacing(8),
                 muted(tr("Folgen endet, sobald du selbst verschiebst.").into()),
-                iced::widget::toggler(self.settings.guest_frames).label(trf("Rahmen von {} zeigen", &[&j.owner_name])).on_toggle(Message::GuestFrames).size(18).text_size(13).spacing(10).style(theme::switch),
+                option(trf("Rahmen von {} zeigen", &[&j.owner_name]), self.settings.guest_frames, Message::GuestFrames(!self.settings.guest_frames)),
             ]
             .spacing(12);
-            return container(col).padding(20).width(Length::Fill).max_width(620).style(theme::panel).into();
+            return container(col).padding(24).width(560).style(theme::panel).into();
         }
 
-        let mut col = column![
-            row![theme::heading(tr("Teilen"), 20.0), Space::new().width(12), muted(tr("Direkt von hier, ohne Server.").into()), Space::new().width(Length::Fill), close].align_y(Alignment::Center),
-        ]
-        .spacing(10);
+        let mut col = column![head(tr("Gäste")), muted(tr("Direkt von hier, ohne Server.").into())].spacing(12);
         if self.sync.is_none() {
             col = col.push(text(live::service_hint()).size(13).color(theme::p().accent));
         }
         // At the door, then who is here.
-        for g in self.waiting.iter().filter(|g| g.notebook == nb) {
+        let knocking: Vec<&live::Guest> = self.waiting.iter().filter(|g| g.notebook == nb).collect();
+        for g in &knocking {
             col = col.push(
-                row![
-                    text(trf("{} möchte herein", &[&g.name])).size(14).color(theme::p().text),
-                    Space::new().width(Length::Fill),
-                    small(tr("Nein"), Message::Admit(g.device.clone(), false)),
-                    button(theme::btn_small(tr("Herein"))).padding(theme::pad()).on_press(Message::Admit(g.device.clone(), true)).style(theme::accent_button),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
+                row![text(trf("{} möchte herein", &[&g.name])).size(15).color(theme::p().text).width(Length::Fill), quiet(tr("Nein"), Message::Admit(g.device.clone(), false)), ui::btn(tr("Herein"), Kind::Primary).on_press(Message::Admit(g.device.clone(), true))]
+                    .spacing(6)
+                    .align_y(Alignment::Center),
             );
         }
         let here: Vec<&live::Guest> = self.guests.iter().filter(|g| g.notebook == nb).collect();
-        if here.is_empty() {
+        if here.is_empty() && knocking.is_empty() {
             col = col.push(muted(tr("Gerade ist niemand da.").into()));
         }
         for g in &here {
@@ -3914,26 +3891,21 @@ impl App {
             col = col.push(
                 row![
                     container(Space::new().width(8).height(8)).style(|_| container::Style { background: Some(theme::p().accent.into()), border: iced::Border { radius: 4.0.into(), ..Default::default() }, ..Default::default() }),
-                    text(g.name.clone()).size(14).color(theme::p().text),
-                    muted(if g.write { tr("schreibt").into() } else { tr("liest").into() }),
-                    Space::new().width(Length::Fill),
-                    small(tr("Hinschauen"), Message::JumpTo(g.device.clone())),
-                    small(tr("Zu mir holen"), Message::Summon(Some(g.device.clone()))),
-                    if sure {
-                        button(theme::btn_small(tr("Wirklich entfernen?"))).padding(theme::pad()).on_press(Message::RemoveGuest(g.device.clone())).style(theme::accent_button)
-                    } else {
-                        small(tr("Entfernen"), Message::RemoveGuest(g.device.clone()))
-                    },
+                    text(g.name.clone()).size(15).color(theme::p().text),
+                    text(if g.write { tr("schreibt") } else { tr("liest") }).size(13).color(theme::p().muted).width(Length::Fill),
+                    quiet(tr("Hinschauen"), Message::JumpTo(g.device.clone())),
+                    quiet(tr("Zu mir holen"), Message::Summon(Some(g.device.clone()))),
+                    if sure { ui::btn(tr("Wirklich entfernen?"), Kind::Primary).on_press(Message::RemoveGuest(g.device.clone())) } else { quiet(tr("Entfernen"), Message::RemoveGuest(g.device.clone())) },
                 ]
                 .spacing(8)
                 .align_y(Alignment::Center),
             );
         }
         if here.len() > 1 {
-            col = col.push(row![Space::new().width(Length::Fill), button(theme::btn_small(tr("Alle zu mir holen"))).padding(theme::pad()).on_press(Message::Summon(None)).style(theme::secondary)]);
+            col = col.push(row![Space::new().width(Length::Fill), ui::btn(tr("Alle zu mir holen"), Kind::Secondary).on_press(Message::Summon(None))]);
         }
-        col = col.push(container(Space::new().height(1)).width(Length::Fill).style(theme::hairline));
-        // Invites: one line each; the open one shows its settings.
+        col = col.push(rule());
+        // Invites: one line each; a click opens the settings.
         let now = unix_now();
         for i in invites.iter().rev().filter(|i| !i.revoked) {
             let open = self.invite_open.as_deref() == Some(i.id.as_str());
@@ -3955,82 +3927,60 @@ impl App {
             if let Some(p) = &i.pin {
                 facts.push(format!("PIN {p}"));
             }
-            let mut card = column![
+            let line = button(
                 row![
-                    column![text(format!("Link · {}", if i.rw { tr("lesen & schreiben") } else { tr("nur lesen") })).size(14).color(theme::p().text), muted(facts.join(" · "))].spacing(2),
-                    Space::new().width(Length::Fill),
-                    small(tr("Link kopieren"), Message::CopyText(i.link.clone())),
-                    small(if open { tr("Weniger") } else { tr("Einstellungen") }, Message::ToggleInvite(i.id.clone())),
+                    column![text(format!("Link · {}", if i.rw { tr("lesen & schreiben") } else { tr("nur lesen") })).size(14).font(theme::SANS_MEDIUM).color(theme::p().text), text(facts.join(" · ")).size(12).color(theme::p().muted)].spacing(2).width(Length::Fill),
+                    quiet(tr("Link kopieren"), Message::CopyText(i.link.clone())),
+                    ui::glyph(if open { ui::Glyph::UpArrow } else { ui::Glyph::Down }, theme::p().muted, 18.0),
                 ]
                 .spacing(6)
                 .align_y(Alignment::Center),
-            ]
-            .spacing(10);
+            )
+            .padding([10, 14])
+            .width(Length::Fill)
+            .on_press(Message::ToggleInvite(i.id.clone()))
+            .style(ui::item_style(false));
+            let mut card = column![line];
             if open {
-                card = card.push(
+                let mut more = column![
+                    row![ui::choice(tr("Nur lesen"), !i.rw).on_press(Message::SetRole(i.id.clone(), false)), ui::choice(tr("Lesen & schreiben"), i.rw).on_press(Message::SetRole(i.id.clone(), true))].spacing(6),
                     row![
-                        button(theme::btn_small(tr("Nur lesen"))).padding(theme::pad()).on_press(Message::SetRole(i.id.clone(), false)).style(theme::tab(!i.rw)),
-                        button(theme::btn_small(tr("Lesen & schreiben"))).padding(theme::pad()).on_press(Message::SetRole(i.id.clone(), true)).style(theme::tab(i.rw)),
-                        Space::new().width(18),
-                        button(theme::btn_small(tr("1 Tag"))).padding(theme::pad()).on_press(Message::SetExpiry(i.id.clone(), 1)).style(theme::tab(false)),
-                        button(theme::btn_small(tr("7 Tage"))).padding(theme::pad()).on_press(Message::SetExpiry(i.id.clone(), 7)).style(theme::tab(false)),
-                        button(theme::btn_small(tr("30 Tage"))).padding(theme::pad()).on_press(Message::SetExpiry(i.id.clone(), 30)).style(theme::tab(false)),
-                        button(theme::btn_small(tr("Unbegrenzt"))).padding(theme::pad()).on_press(Message::SetExpiry(i.id.clone(), 0)).style(theme::tab(i.expires == 0)),
+                        ui::choice(tr("1 Tag"), false).on_press(Message::SetExpiry(i.id.clone(), 1)),
+                        ui::choice(tr("7 Tage"), false).on_press(Message::SetExpiry(i.id.clone(), 7)),
+                        ui::choice(tr("30 Tage"), false).on_press(Message::SetExpiry(i.id.clone(), 30)),
+                        ui::choice(tr("Unbegrenzt"), i.expires == 0).on_press(Message::SetExpiry(i.id.clone(), 0)),
                     ]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-                );
-                let (id1, id2, id3) = (i.id.clone(), i.id.clone(), i.id.clone());
-                let (approve, single) = (i.approve, i.single);
-                card = card.push(
-                    row![
-                        iced::widget::toggler(i.approve).label(tr("Neue Gäste erst bestätigen")).on_toggle(move |on| Message::SetInviteOptions(id1.clone(), on, single)).size(16).text_size(12).spacing(8).style(theme::switch),
-                        Space::new().width(16),
-                        iced::widget::toggler(i.single).label(tr("Nur ein Gerät")).on_toggle(move |on| Message::SetInviteOptions(id2.clone(), approve, on)).size(16).text_size(12).spacing(8).style(theme::switch),
-                        Space::new().width(16),
-                        iced::widget::toggler(i.pin.is_some()).label("PIN").on_toggle(move |on| Message::SetPin(id3.clone(), on)).size(16).text_size(12).spacing(8).style(theme::switch),
-                    ]
-                    .align_y(Alignment::Center),
-                );
-                if let Some(pin) = &i.pin {
-                    card = card.push(
-                        row![text(pin.clone()).font(theme::MONO_BOLD).size(20).color(theme::p().text), muted(tr("getrennt vom Link sagen").into()), Space::new().width(Length::Fill), small(tr("Neue PIN"), Message::SetPin(i.id.clone(), true))]
-                            .spacing(12)
-                            .align_y(Alignment::Center),
-                    );
+                    .spacing(6),
+                    option(tr("Neue Gäste erst bestätigen").into(), i.approve, Message::SetInviteOptions(i.id.clone(), !i.approve, i.single)),
+                    option(tr("Nur für ein Gerät").into(), i.single, Message::SetInviteOptions(i.id.clone(), i.approve, !i.single)),
+                    option(match &i.pin { Some(p) => trf("PIN {} · getrennt vom Link sagen", &[p]), None => tr("PIN verlangen").into() }, i.pin.is_some(), Message::SetPin(i.id.clone(), i.pin.is_none())),
+                ]
+                .spacing(8);
+                if i.pin.is_some() {
+                    more = more.push(row![Space::new().width(Length::Fill), quiet(tr("Neue PIN"), Message::SetPin(i.id.clone(), true))]);
                 }
                 for (device, name) in &i.banned {
-                    card = card.push(row![muted(trf("Entfernt: {}", &[&name])), Space::new().width(Length::Fill), small(tr("Wieder zulassen"), Message::AllowAgain(i.id.clone(), device.clone()))].align_y(Alignment::Center));
+                    more = more.push(row![muted(trf("Entfernt: {}", &[&name])).width(Length::Fill), quiet(tr("Wieder zulassen"), Message::AllowAgain(i.id.clone(), device.clone()))].align_y(Alignment::Center));
                 }
                 let qr: Element<'a, Message> = match &self.share_qr {
                     Some(data) => row![scannable_qr(data, 3.0), muted(tr("Mit dem Tablet scannen").into())].spacing(12).align_y(Alignment::Center).into(),
                     None => Space::new().into(),
                 };
-                card = card.push(row![qr, Space::new().width(Length::Fill), small(tr("Link widerrufen"), Message::Revoke(i.id.clone()))].align_y(Alignment::End));
+                more = more.push(row![qr, Space::new().width(Length::Fill), quiet(tr("Link widerrufen"), Message::Revoke(i.id.clone()))].align_y(Alignment::End));
+                card = card.push(container(more).padding(Padding { top: 0.0, right: 14.0, bottom: 12.0, left: 14.0 }));
             }
-            col = col.push(container(card).padding(12).width(Length::Fill).style(theme::group));
+            col = col.push(container(card).width(Length::Fill).style(theme::group));
         }
         col = col.push(
-            row![
-                muted(tr("Einladen:").into()),
-                button(theme::btn_small(tr("Nur lesen"))).padding(theme::pad()).on_press(Message::Invite(false, 7)).style(theme::secondary),
-                button(theme::btn_small(tr("Lesen & schreiben"))).padding(theme::pad()).on_press(Message::Invite(true, 7)).style(theme::secondary),
-                muted(tr("· 7 Tage, änderbar").into()),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
+            row![muted(tr("Gäste dürfen").into()), ui::btn(tr("Nur lesen"), Kind::Secondary).on_press(Message::Invite(false, 7)), ui::btn(tr("Lesen & schreiben"), Kind::Secondary).on_press(Message::Invite(true, 7)), muted(tr("· 7 Tage, änderbar").into())]
+                .spacing(8)
+                .align_y(Alignment::Center),
         );
-        col = col.push(container(Space::new().height(1)).width(Length::Fill).style(theme::hairline));
-        col = col.push(
-            row![
-                iced::widget::toggler(self.settings.guest_frames).label(tr("Zeigen, wo Gäste hinschauen")).on_toggle(Message::GuestFrames).size(16).text_size(12).spacing(8).style(theme::switch),
-                Space::new().width(24),
-                iced::widget::toggler(self.settings.share_view).label(tr("Gäste sehen, wo ich hinschaue")).on_toggle(Message::ShareView).size(16).text_size(12).spacing(8).style(theme::switch),
-            ]
-            .align_y(Alignment::Center),
-        );
+        col = col.push(rule());
+        col = col.push(option(tr("Zeigen, wo Gäste hinschauen").into(), self.settings.guest_frames, Message::GuestFrames(!self.settings.guest_frames)));
+        col = col.push(option(tr("Gäste sehen, wo ich hinschaue").into(), self.settings.share_view, Message::ShareView(!self.settings.share_view)));
         // Long with several invites: scrolls inside the window.
-        container(iced::widget::scrollable(container(col).padding(20)).height(Length::Shrink)).width(Length::Fill).max_width(820).max_height(760).style(theme::panel).into()
+        container(scrollable(container(col).padding(24)).style(theme::scroll_dark).height(Length::Shrink)).width(620).max_height(760).style(theme::panel).into()
     }
 
     fn help_view(&self) -> Element<'_, Message> {
@@ -4076,80 +4026,32 @@ impl App {
         crate::ui::centered(container(col).padding(24).width(Length::Fixed(720.0)).style(theme::panel))
     }
 
-    /// The notebook screen: the toolbar for the active pane, live with the tablet, the panes
-    /// (one, or two side by side), the status bar.
+    /// The notebook screen: the bar for the active pane (editor.rs), the panes (one, or two side
+    /// by side), the status bar; the menus and dialogs of the bar and the chips over them.
     fn notebook_view<'a>(&'a self, s: &'a Split) -> Element<'a, Message> {
-        let o = s.active_pane();
-        let live_bar: Element<'a, Message> = match &self.live_session {
-            Some(l) => {
-                // With two panes: live goes with ★.
-                let label = if s.panes.len() > 1 { trf("Live mit {} · ★", &[&l.name]) } else { trf("Live mit {}", &[&l.name]) };
-                container(
-                    row![
-                        text(theme::cased(&label)).font(theme::label_font()).size(theme::label_size()).color(theme::p().accent),
-                        Space::new().width(18),
-                        iced::widget::checkbox(l.follow_them).label(tr("Ansicht folgt dem Tablet")).on_toggle(Message::FollowThem).size(14).text_size(12),
-                        Space::new().width(18),
-                        iced::widget::checkbox(l.they_follow).label(tr("Tablet folgt mir")).on_toggle(Message::TheyFollow).size(14).text_size(12),
-                        Space::new().width(18),
-                        iced::widget::checkbox(self.settings.remote_frame).label(tr("Rahmen zeigen")).on_toggle(Message::RemoteFrame).size(14).text_size(12),
-                        Space::new().width(Length::Fill),
-                        button(theme::btn_small(tr("Beenden"))).padding([3, 10]).on_press(Message::StopLive).style(theme::ghost),
-                    ]
-                    .align_y(Alignment::Center),
-                )
-                .padding([4, 14])
-                .width(Length::Fill)
-                .style(theme::chrome)
-                .into()
-            }
-            None => Space::new().height(0).into(),
-        };
-        let tablet_bar: Element<'a, Message> = if crate::mode() == crate::Mode::Tablet {
-            // A board in the middle of the active pane (open on its own or not).
-            let board = o.pages.board.as_ref().map(|_| true).or_else(|| o.pages.index_of_number(o.pages.current_number(&o.camera)).filter(|&i| o.pages.pages[i].placed.is_board()).map(|_| false));
-            // The window's width: where the rightmost pane ends (the pages reach the window's edge).
-            let width = s.panes.iter().map(|p| p.camera.origin.x + p.camera.viewport.width).fold(0.0, f32::max);
-            crate::tablet::toolbar::view(&self.tablet, crate::tablet::toolbar::Bar { board, width })
-        } else {
-            Space::new().height(0).into()
-        };
-        let panes: Element<'a, Message> = if crate::mode() == crate::Mode::Tablet && self.tablet.pen_menu {
-            stack![split::view(self, s), container(crate::tablet::toolbar::pen_menu(&self.tablet)).padding([4, 10])].into()
-        } else if crate::mode() == crate::Mode::Tablet && self.tablet.instrument_menu {
-            stack![split::view(self, s), container(crate::tablet::toolbar::instrument_menu(&self.tablet)).align_right(Length::Fill).padding([4, 10])].into()
-        } else {
-            split::view(self, s)
-        };
-        column![
-            self.top_bar(s, o, o.pages.current_number(&o.camera)),
-            container(Space::new()).height(1).width(Length::Fill).style(theme::hairline),
-            tablet_bar,
-            live_bar,
-            panes,
-            container(Space::new()).height(1).width(Length::Fill).style(theme::hairline),
-            self.status_bar(),
-        ]
-        .into()
+        let body = column![crate::editor::bar(self, s), split::view(self, s)];
+        crate::editor::layers(self, s, body.into())
     }
 
-    /// One pane: its outline, the pages (or its text page) with the text boxes, and, in the
-    /// active one, the panel opened from the toolbar over them.
+    /// One pane: the pages (or its text page) with the text boxes, the chips at the bottom right
+    /// and the outline floating at the left (as on the tablet).
     pub(crate) fn pane_view<'a>(&'a self, o: &'a Open, active: bool) -> Element<'a, Message> {
         let current = o.pages.current_number(&o.camera);
-        let page_view = pages::page_view(&o.pages, o.camera, Message::Camera, Message::Fold);
+        let page_view = pages::page_view(&o.pages, o.camera, Message::Camera, Message::Fold).zoom_lock(self.chrome.zoom_lock);
         // n0te Tablet: the pen (and the mouse) write; laptop: a double click makes a text box.
         let tablet = crate::mode() == crate::Mode::Tablet;
-        let page_view = if tablet {
+        let page_view: Element<'a, Message> = if tablet {
             let key = o.key;
             let ruler = self.tablet.ruler.filter(|(k, _)| *k == key).map(|(_, r)| r);
             let view = iced::Rectangle::new(o.camera.origin, o.camera.viewport);
             let spots = self.handles_in(key).iter().map(|h| o.camera.to_screen(view, h.at.x, h.at.y)).collect();
-            page_view.on_pen(Message::Pen).finger_draws(self.tablet.finger_draws).ruler(ruler, move |r| Message::Tablet(crate::tablet::Msg::RulerMoved(key, r))).pen_spots(spots)
+            let view = page_view.on_pen(Message::Pen).finger_draws(self.tablet.finger_draws).ruler(ruler, move |r| Message::Tablet(crate::tablet::Msg::RulerMoved(key, r))).pen_spots(spots);
+            // A right click (Android's finger held on the page): what can go there.
+            crate::widgets::pointer(view).on_right(|at| Message::Chrome(crate::editor::Msg::Hold(at))).into()
         } else {
-            page_view.on_double_click(Message::NewText).on_plot_click(Message::EditPlot).on_link_click(Message::OpenLink)
+            page_view.on_double_click(Message::NewText).on_plot_click(Message::EditPlot).on_link_click(Message::OpenLink).into()
         };
-        let mut layers: Vec<Element<'a, Message>> = vec![page_view.into()];
+        let mut layers: Vec<Element<'a, Message>> = vec![page_view];
         layers.extend(self.text_layers(o));
         if tablet {
             layers.extend(crate::tablet::overlay::layers(self, o));
@@ -4162,215 +4064,41 @@ impl App {
             }
             layers.push(container(empty).center(Length::Fill).into());
         }
-        let canvas: Element<'a, Message> = iced::widget::Stack::with_children(layers).into();
-        let mut body = row![];
-        if o.sidebar {
-            body = body.push(sidebar::view(self, o, current, sidebar::Ids { other: !active }));
-            body = body.push(container(Space::new()).width(1).height(Length::Fill).style(theme::hairline));
+        if let Screen::Notebook(s) = &self.screen {
+            layers.push(crate::editor::chips(self, s, o));
         }
-        let panel: Option<Element<'a, Message>> = if !active {
-            None
-        } else if let Some(h) = &self.history {
-            Some(self.history_panel(h))
-        } else if let Some(invites) = &self.share {
-            Some(self.share_panel(invites))
-        } else if self.show_pdf_import {
-            Some(library::pdf_panel(&self.pdfs, tr("PDF einfügen: nach der aktuellen Seite")))
-        } else if self.page_panel {
-            Some(self.page_panel_view(o))
-        } else {
-            None
-        };
-        let canvas: Element<'a, Message> = match panel {
-            Some(p) => stack![canvas, container(p).padding(16).width(Length::Fill)].into(),
-            None => canvas,
+        // The outline floats over the pages at the left (nothing under it gets the pointer).
+        let outline = |o: &'a Open| -> Element<'a, Message> {
+            container(iced::widget::opaque(sidebar::view(self, o, current, sidebar::Ids { other: !active })))
+                .padding(Padding { top: crate::editor::SIDE_TOP, right: 0.0, bottom: crate::editor::SIDE_BOTTOM, left: crate::editor::SIDE_LEFT })
+                .height(Length::Fill)
+                .into()
         };
         match &o.text_page {
-            Some(t) if !t.docked => body = body.push(self.text_page_view(t, o)),
-            Some(t) => {
-                body = body.push(canvas);
-                body = body.push(container(Space::new()).width(1).height(Length::Fill).style(theme::hairline));
-                body = body.push(container(self.text_page_view(t, o)).width(Length::Fixed(460.0)));
-            }
-            None => body = body.push(canvas),
-        }
-        body.height(Length::Fill).into()
-    }
-
-    fn top_bar<'a>(&'a self, s: &'a Split, o: &'a Open, current: u32) -> Element<'a, Message> {
-        // Two panes: live is the main pane's (★).
-        let star = if s.panes.len() > 1 { "★ " } else { "" };
-        let share = self.share_label(&o.id);
-        let live = match &self.live_session {
-            Some(l) => format!("{star}● Live · {}", l.name),
-            None => format!("{star}Live"),
-        };
-        let bar = iced::widget::responsive(move |size| {
-            // What the labels need (roughly: the mono designs' capitals are wide). A narrow window
-            // gets the short labels (the long ones as tips), then the title gives way.
-            let w = |l: &str| l.chars().count() as f32 * theme::label_size() * 0.66 + theme::pad().left + theme::pad().right + 6.0;
-            let fixed = w(tr("‹ Bibliothek")) + 18.0 + 70.0 + 8.0 + 80.0 + 6.0 + 40.0 + 14.0 + w(tr("Notizen")) + w("Export") + w(&share) + w(&live);
-            let long = w(tr("+ Textseite")) + w(tr("+ Koordinatensystem")) + w(tr("PDF einfügen"));
-            let title = o.nb.title();
-            let title_w = (title.chars().count() as f32 * 9.0).min(260.0);
-            let narrow = size.width < fixed + long + title_w;
-            let room = if narrow { size.width - fixed - w(tr("+ Text")) - w(tr("+ Graph")) - w("PDF") } else { size.width - fixed - long };
-            let title = crate::library::fit(&title, ((room - 24.0) / 9.0).max(4.0) as usize);
-            let action = |short: &'static str, full: &'static str, m: Message, on: bool| -> Element<'a, Message> {
-                let b = button(theme::btn(if narrow { short } else { full })).padding(theme::pad()).on_press(m).style(theme::tab(on));
-                if narrow { crate::widgets::tip(b, full) } else { b.into() }
-            };
-            row![
-                button(theme::btn(tr("‹ Bibliothek"))).padding(theme::pad()).on_press(Message::Back).style(theme::ghost),
-                Space::new().width(18),
-                text(theme::cased(&title)).font(theme::title_font()).size(14).color(theme::p().text).wrapping(iced::widget::text::Wrapping::None),
-                Space::new().width(Length::Fill),
-                container(text(format!("{:>3.0} %", o.camera.zoom * 100.0)).font(theme::meta_font()).size(theme::SMALL)).padding([3, 10]).style(theme::chip),
-                Space::new().width(8),
-                // The page number opens the page's paper and format (like on the tablet).
-                crate::widgets::tip(
-                    button(text(format!("{current} / {}", o.pages.total_pages)).font(theme::meta_font()).size(theme::SMALL)).padding([3, 10]).on_press(Message::ShowPage(!self.page_panel)).style(theme::tab(self.page_panel)),
-                    tr("Papier und Format der Seite"),
-                ),
-                Space::new().width(6),
-                split::menu_button(s.menu.is_some()),
-                Space::new().width(14),
-                action(tr("+ Text"), tr("+ Textseite"), Message::NewTextPage, false),
-                Space::new().width(6),
-                action(tr("+ Graph"), tr("+ Koordinatensystem"), Message::InsertPlot, false),
-                Space::new().width(6),
-                button(theme::btn(tr("Notizen"))).padding(theme::pad()).on_press(Message::ToggleNotes).style(theme::tab(o.text_page.as_ref().is_some_and(|t| t.docked))),
-                Space::new().width(6),
-                action("PDF", tr("PDF einfügen"), Message::ShowPdfImport(!self.show_pdf_import), self.show_pdf_import),
-                Space::new().width(6),
-                button(theme::btn("Export")).padding(theme::pad()).on_press(Message::ShowExport(self.export.is_none())).style(theme::tab(self.export.is_some())),
-                Space::new().width(6),
-                // Guests here show on the button ("Teilen · 2 Gäste"); as a guest: whose notebook.
-                button(theme::btn(&share)).padding(theme::pad()).on_press(Message::ShowShare(self.share.is_none())).style(theme::tab(self.share.is_some())),
-                Space::new().width(6),
-                match &self.live_session {
-                    Some(_) => button(theme::btn(&live)).padding(theme::pad()).on_press(Message::StopLive).style(theme::accent_button),
-                    None => button(theme::btn(&live)).padding(theme::pad()).on_press(Message::StartLive).style(theme::tab(false)),
-                },
-            ]
-            .align_y(Alignment::Center)
-            .into()
-        });
-        container(bar).padding(Padding { top: 6.0, bottom: 6.0, left: 14.0, right: 14.0 }).height(48).width(Length::Fill).style(theme::chrome).into()
-    }
-
-    fn share_label(&self, nb: &str) -> String {
-        if let Some(j) = self.joined.iter().find(|j| j.notebook == nb) {
-            return trf("{} Gast bei {}{}", &[&if j.online { "●" } else { "○" }, &j.owner_name, &if j.write { "" } else { tr(" · nur lesen") }]);
-        }
-        let knocking: Vec<&live::Guest> = self.waiting.iter().filter(|g| g.notebook == nb).collect();
-        if !knocking.is_empty() {
-            return if knocking.len() == 1 { trf("Teilen · ● {} wartet", &[&knocking[0].name]) } else { trf("Teilen · ● {} warten", &[&knocking.len()]) };
-        }
-        let here: Vec<&live::Guest> = self.guests.iter().filter(|g| g.notebook == nb).collect();
-        match here.len() {
-            0 => tr("Teilen").into(),
-            1 => trf("Teilen · ● {}", &[&here[0].name]),
-            n => trf("Teilen · ● {} Gäste", &[&n]),
-        }
-    }
-
-    /// Nothing at the bottom any more (the tablet has no status bar): what n0te says shows as
-    /// a toast over everything (`library::toast`); Ctrl K and F1 still work.
-    pub fn status_bar(&self) -> Element<'_, Message> {
-        Space::new().into()
-    }
-
-    /// Picks a page size: upright or landscape, a format (A4, A5, …), or a size of its own in mm
-    /// (typed, then applied: "2" on the way to "210" must not resize the page). `on` gets points.
-    fn format_picker<'a>(&'a self, w: f32, h: f32, on: fn(f32, f32) -> Message) -> Element<'a, Message> {
-        let choice = |label: &str, active: bool, m: Option<Message>| button(theme::btn_small(label)).padding(theme::pad()).on_press_maybe(m).style(theme::tab(active));
-        let landscape = w > h;
-        let square = (w - h).abs() < 1.0;
-        let found = format::find(w, h).map(|(f, _)| f.id);
-        let upright = format::oriented(w, h, false);
-        let turned = format::oriented(w, h, true);
-        let mut turns = row![
-            choice(tr("Hoch"), !landscape, (!square && landscape).then(|| on(upright.0, upright.1))),
-            choice(tr("Quer"), landscape, (!square && !landscape).then(|| on(turned.0, turned.1))),
-        ]
-        .spacing(6)
-        .align_y(Alignment::Center);
-        turns = turns.push(Space::new().width(10));
-        turns = turns.push(text(format!("{:.0} × {:.0} mm", format::pt_to_mm(w), format::pt_to_mm(h))).font(theme::meta_font()).size(12).color(theme::p().muted));
-        let mut names = row![].spacing(6);
-        for f in format::FORMATS {
-            // A slide lies in landscape by nature; the others keep the page's way round.
-            let (a, b) = format::oriented(f.width, f.height, f.id == "slide" || landscape);
-            names = names.push(choice(tr(f.name), self.size_text.is_none() && found == Some(f.id), Some(on(a, b))));
-        }
-        let custom = self.size_text.is_some() || found.is_none();
-        names = names.push(choice(tr("Eigene …"), custom, Some(Message::CustomSize(self.size_text.is_none()))));
-        let mut col = column![turns, names].spacing(8);
-        if let Some((tw, th)) = &self.size_text {
-            let mm = |t: &str| t.trim().replace(',', ".").parse::<f32>().ok().filter(|v| (25.4..=n0te_core::format::MAX_MM).contains(v));
-            let apply = match (mm(tw), mm(th)) {
-                (Some(a), Some(b)) => Some(on(format::mm_to_pt(a), format::mm_to_pt(b))),
-                _ => None,
-            };
-            let ok = apply.is_some();
-            col = col.push(
-                row![
-                    text_input(tr("Breite"), tw).on_input(Message::SizeWidth).padding(8).size(14).width(Length::Fixed(90.0)).style(theme::field),
-                    text("×").size(14).color(theme::p().muted),
-                    text_input(tr("Höhe"), th).on_input(Message::SizeHeight).padding(8).size(14).width(Length::Fixed(90.0)).style(theme::field),
-                    text("mm").size(13).color(theme::p().muted),
-                    Space::new().width(6),
-                    button(theme::btn_small(tr("Übernehmen"))).padding(theme::pad()).on_press_maybe(apply).style(theme::secondary),
-                    Space::new().width(10),
-                    text(if ok { "" } else { tr("Jede Seite zwischen 25 mm und 5 m") }).size(12).color(theme::p().muted),
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            );
-        }
-        col.into()
-    }
-
-    /// Paper and format of the page in view; "für alle" passes both on to every page.
-    fn page_panel_view<'a>(&'a self, o: &'a Open) -> Element<'a, Message> {
-        let current = o.pages.current_number(&o.camera);
-        let head = row![
-            theme::heading(&trf("Seite {}", &[&current]), 20.0),
-            Space::new().width(Length::Fill),
-            button(theme::btn_small(tr("Schließen"))).padding(theme::pad()).on_press(Message::ShowPage(false)).style(theme::ghost),
-        ]
-        .align_y(Alignment::Center);
-        let label = |s: &str| container(theme::caption(s)).width(Length::Fixed(110.0));
-        let note = |s: String| text(s).size(13).color(theme::p().muted);
-        let mut col = column![head].spacing(14);
-        match self.page_in_view() {
-            None => {}
-            Some(_) if self.read_only() => col = col.push(note(tr("Nur lesen: Papier und Format ändert, wer dich eingeladen hat.").into())),
-            Some((_, spec)) if spec.pdf.is_some() => col = col.push(note(trf("PDF-Seite: Hintergrund und Format ({}) kommen aus der PDF.", &[&sidebar::format_name(spec.width, spec.height)]))),
-            Some((_, spec)) if spec.is_board() => col = col.push(note(tr("Ein Board ist unendlich groß, mit Punktraster.").into())),
-            Some((_, spec)) => {
-                let text_page = spec.background == Background::Text;
-                if !text_page {
-                    let mut papers = row![].spacing(6);
-                    for (b, l) in [(Background::Blank, tr("Leer")), (Background::Lines, tr("Linien")), (Background::Grid, tr("Kästchen")), (Background::Dots, trc("paper", "Punkte")), (Background::Cornell, "Cornell")] {
-                        papers = papers.push(button(theme::btn_small(l)).padding(theme::pad()).on_press(Message::PagePaper(b)).style(theme::tab(spec.background == b)));
-                    }
-                    col = col.push(row![label(tr("Papier")), papers].align_y(Alignment::Center));
+            // A text page on its own: the outline beside it (it would cover the text).
+            Some(t) if !t.docked => {
+                let mut body = row![];
+                if o.sidebar {
+                    body = body.push(outline(o));
                 }
-                col = col.push(row![label("Format"), self.format_picker(spec.width, spec.height, Message::PageSize)].align_y(Alignment::Start));
-                col = col.push(
-                    row![
-                        Space::new().width(110),
-                        button(theme::btn_small(tr("Für alle Seiten übernehmen"))).padding(theme::pad()).on_press(Message::PageToAll).style(theme::secondary),
-                        Space::new().width(10),
-                        note(if text_page { tr("Dieses Format für jede Seite (keine PDF-Seiten)").into() } else { tr("Papier und Format für jede Seite (keine PDF-Seiten)").into() }),
-                    ]
-                    .align_y(Alignment::Center),
-                );
+                body.push(self.text_page_view(t, o)).height(Length::Fill).into()
+            }
+            Some(t) => {
+                if o.sidebar {
+                    layers.push(outline(o));
+                }
+                let canvas: Element<'a, Message> = iced::widget::Stack::with_children(layers).into();
+                row![canvas, container(Space::new()).width(1).height(Length::Fill).style(theme::hairline), container(self.text_page_view(t, o)).width(Length::Fixed(460.0))].height(Length::Fill).into()
+            }
+            // (A row as with a text page beside it: opening one keeps the pages' widgets.)
+            None => {
+                if o.sidebar {
+                    layers.push(outline(o));
+                }
+                let canvas: Element<'a, Message> = iced::widget::Stack::with_children(layers).into();
+                row![canvas].height(Length::Fill).into()
             }
         }
-        container(col).padding(20).width(Length::Fill).max_width(820).style(theme::panel).into()
     }
 
     pub fn scroll<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {

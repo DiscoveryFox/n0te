@@ -22,7 +22,8 @@ use crate::shelf::{self, MenuRow};
 use crate::i18n::{tr, trf};
 use crate::{pages, pdf, split, theme, widgets};
 
-pub const WIDTH: f32 = 272.0;
+/// The outline's width: Android's floating panel.
+pub const WIDTH: f32 = 312.0;
 /// Hits listed at most (a common word in a long notebook would make thousands of rows).
 pub const MAX_ROWS: usize = 200;
 /// Page pictures: two to a row in the pictures view, small in the list and the marked pages.
@@ -300,40 +301,64 @@ fn om(m: Msg) -> Message {
     Message::Outline(m)
 }
 
-/// A pane's outline (`ids`: whether it is the active pane's, see [`Ids`]).
+/// The outline's panel (Android's Sidebar, floating over the pages): the bar's surface, rounded.
+fn panel_style(t: &iced::Theme) -> container::Style {
+    crate::ui::bar_style(20.0)(t)
+}
+
+/// A pane's outline (`ids`: whether it is the active pane's, see [`Ids`]): "Gliederung", the
+/// notebook's title and how many pages, list or pictures, the search, all or only the marked
+/// pages, the rows; a page or a group more at the bottom.
 pub fn view<'a>(app: &'a App, o: &'a Open, current: u32, ids: Ids) -> Element<'a, Message> {
+    use crate::ui::{self, Glyph};
     let search = &o.search;
     let pictures = app.settings.outline_pictures;
-    let view_pick = |glyph: &'static [u8], on: bool, id: &'static str| {
+    // List or pictures, as one switch.
+    let view_pick = |g: Glyph, on: bool, id: &'static str| {
         let label = if id == "pictures" { tr("Als Seitenbilder") } else { tr("Als Liste") };
-        widgets::tip(container(button(shelf::icon(glyph, 14.0, if on { theme::p().chrome } else { theme::p().muted })).padding([4, 7]).on_press(om(Msg::Pictures(id == "pictures"))).style(theme::tab(on))).id(ids.named(id)), label)
+        let b = button(container(ui::glyph(g, if on { theme::p().text } else { theme::p().muted }, 17.0)).center_x(36).center_y(30)).padding(0).width(36).height(30).on_press(om(Msg::Pictures(id == "pictures"))).style(move |_, status| button::Style {
+            background: if on { Some(theme::p().surface_2.into()) } else if matches!(status, button::Status::Hovered) { Some(theme::alpha(theme::p().text, 0.06).into()) } else { None },
+            border: iced::Border { radius: 8.0.into(), ..Default::default() },
+            ..Default::default()
+        });
+        widgets::tip(container(b).id(ids.named(id)), label)
     };
+    let pick = container(row![view_pick(Glyph::List, !pictures, "outline-list"), view_pick(Glyph::Grid, pictures, "pictures")]).padding(2).style(|_| container::Style {
+        background: Some(theme::p().chrome.into()),
+        border: iced::Border { color: theme::p().border, width: 1.0, radius: 10.0.into() },
+        ..Default::default()
+    });
     let n = o.pages.total_pages;
+    let groups = o.rows.iter().filter(|r| matches!(r, OutlineRow::Group { .. })).count();
+    let mut counts = vec![if n == 1 { trf("{} Seite", &[&n]) } else { trf("{} Seiten", &[&n]) }];
+    if groups > 0 {
+        counts.push(if groups == 1 { tr("1 Gruppe").to_string() } else { trf("{} Gruppen", &[&groups]) });
+    }
+    if !o.marked.is_empty() {
+        counts.push(trf("{} gemerkt", &[&o.marked.len()]));
+    }
+    let title = o.nb.title();
+    let title = if title.trim().is_empty() { tr("Ohne Titel").to_string() } else { title };
     let head = row![
-        theme::caption(tr("Gliederung")),
-        text(theme::cased(&format!(" · {}", if n == 1 { trf("{} Seite", &[&n]) } else { trf("{} Seiten", &[&n]) }))).font(theme::meta_font()).size(11).color(theme::p().muted),
-        Space::new().width(Length::Fill),
-        view_pick(shelf::LIST, !pictures, "outline-list"),
-        view_pick(shelf::GRID, pictures, "pictures"),
+        column![theme::caption(tr("Gliederung")), text(fit(&title, 24)).size(17).font(theme::SANS_BOLD).color(theme::p().text).wrapping(text::Wrapping::None), text(counts.join(" · ")).size(11.5).color(theme::p().muted).wrapping(text::Wrapping::None)].spacing(1).width(Length::Fill),
+        pick,
     ]
-    .spacing(4)
     .align_y(Alignment::Center);
     let mut body = column![
-        container(head).padding(Padding { top: 10.0, right: 10.0, bottom: 2.0, left: 18.0 }),
-        container(field(&search.query, ids)).padding(Padding { top: 6.0, right: 10.0, bottom: 2.0, left: 10.0 }),
+        container(head).padding(Padding { top: 4.0, right: 10.0, bottom: 8.0, left: 16.0 }),
+        container(field(&search.query, ids)).padding([4, 12]),
     ];
     let pad = Padding { top: 6.0, right: 8.0, bottom: 10.0, left: 8.0 };
     if search.active() {
         body = body.push(scrollable(results(search, ids).padding(pad)).id(ids.list()).style(theme::scroll_dark).height(Length::Fill));
-        return container(body).width(WIDTH).height(Length::Fill).style(theme::surface).into();
+        return container(body).padding([10, 0]).width(WIDTH).height(Length::Fill).style(panel_style).into();
     }
     let marked: Vec<&String> = o.marked.iter().filter(|m| o.pages.pages.iter().any(|p| p.placed.node == **m)).collect();
     let only = o.outline.only_marked && !o.marked.is_empty();
     if !o.marked.is_empty() {
-        let pick = |label: String, on: bool, m: Msg| button(theme::btn_small(&label)).padding([4, 10]).on_press(om(m)).style(theme::tab(on));
         body = body.push(
-            container(row![pick(tr("Alle").into(), !only, Msg::OnlyMarked(false)), pick(trf("Gemerkt · {}", &[&o.marked.len()]), only, Msg::OnlyMarked(true))].spacing(6))
-                .padding(Padding { top: 6.0, right: 10.0, bottom: 0.0, left: 10.0 }),
+            container(row![ui::small_choice(tr("Alle"), !only).on_press(om(Msg::OnlyMarked(false))), ui::small_choice(&trf("Gemerkt · {}", &[&o.marked.len()]), only).on_press(om(Msg::OnlyMarked(true)))].spacing(6))
+                .padding([4, 12]),
         );
     }
     let list = if only {
@@ -347,19 +372,27 @@ pub fn view<'a>(app: &'a App, o: &'a Open, current: u32, ids: Ids) -> Element<'a
     if !app.read_only_nb(&o.id) {
         body = body.push(footer(o, ids));
     }
-    container(body).width(WIDTH).height(Length::Fill).style(theme::surface).into()
+    container(body).padding([10, 0]).width(WIDTH).height(Length::Fill).style(panel_style).into()
 }
 
-/// "+ Seite", "+ Gruppe", and every group folded or open.
+/// A page or a group more; every group folded or open (FootBtn: icon and word, framed).
 fn footer(o: &Open, ids: Ids) -> Element<'_, Message> {
-    let small = |label: &str, m: Msg, id: &'static str| container(button(theme::btn_small(label)).padding([4, 9]).on_press(om(m)).style(theme::ghost)).id(ids.named(id));
-    let mut r = row![small(tr("+ Seite"), Msg::AddPage, "add-page"), small(tr("+ Gruppe"), Msg::AddGroup, "add-group"), Space::new().width(Length::Fill)].spacing(4).align_y(Alignment::Center);
+    use crate::ui::{self, Glyph};
+    let foot = |g: Glyph, label: &str, m: Msg, id: &'static str| {
+        let b = button(row![ui::glyph(g, theme::p().text, 15.0), text(label.to_string()).size(12.5).color(theme::p().text)].spacing(6).align_y(Alignment::Center)).padding([7, 10]).on_press(om(m)).style(|_, status| button::Style {
+            background: matches!(status, button::Status::Hovered | button::Status::Pressed).then(|| theme::alpha(theme::p().text, 0.06).into()),
+            border: iced::Border { color: theme::p().border, width: 1.0, radius: 10.0.into() },
+            ..Default::default()
+        });
+        container(b).id(ids.named(id))
+    };
+    let mut r = row![foot(Glyph::Plus, tr("Seite"), Msg::AddPage, "add-page"), foot(Glyph::Group, tr("Gruppe"), Msg::AddGroup, "add-group"), Space::new().width(Length::Fill)].spacing(6).align_y(Alignment::Center);
     let groups: Vec<bool> = o.rows.iter().filter_map(|r| if let OutlineRow::Group { collapsed, .. } = r { Some(*collapsed) } else { None }).collect();
     if !groups.is_empty() {
         let open = groups.iter().any(|c| !c);
-        r = r.push(small(if open { tr("Zuklappen") } else { tr("Aufklappen") }, Msg::FoldAll(open), "fold-all"));
+        r = r.push(foot(if open { Glyph::UpArrow } else { Glyph::DownArrow }, if open { tr("Zuklappen") } else { tr("Aufklappen") }, Msg::FoldAll(open), "fold-all"));
     }
-    column![container(Space::new()).height(1).width(Length::Fill).style(theme::hairline), container(r).padding([6, 8])].into()
+    column![container(container(Space::new()).height(1).width(Length::Fill).style(theme::hairline)).padding([0, 12]), container(r).padding(Padding { top: 8.0, right: 10.0, bottom: 0.0, left: 12.0 })].into()
 }
 
 /// What a page is called in the outline: its title, else its first heading, else a text
@@ -398,12 +431,12 @@ fn field(query: &str, ids: Ids) -> Element<'_, Message> {
         .id(ids.input())
         .on_input(Message::SearchQuery)
         .on_submit(Message::SearchSubmit)
-        .padding(Padding { top: 7.0, bottom: 7.0, left: 30.0, right: 28.0 })
-        .size(13.5)
+        .padding(Padding { top: 9.0, bottom: 9.0, left: 36.0, right: 28.0 })
+        .size(14)
         .style(theme::field);
     let mut layers = stack![
         widgets::on_escape(input, Message::SearchClear),
-        container(icon(LOUPE, 14.0, theme::p().muted)).padding(Padding { left: 10.0, ..Padding::ZERO }).center_y(Length::Fill),
+        container(crate::ui::glyph(crate::ui::Glyph::Search, theme::p().muted, 18.0)).padding(Padding { left: 10.0, ..Padding::ZERO }).center_y(Length::Fill),
     ]
     .width(Length::Fill);
     if !query.is_empty() {
@@ -1037,7 +1070,6 @@ const HEADING: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0
 const PDF: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3 14 3 19 8 19 21 6 21ZM14 3 14 8 19 8M9 14 16 14M9 17 14 17"/></svg>"##;
 /// An L-shaped pair of axes with a curve over them.
 pub const PLOT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3.5 4 20 20.5 20M6.5 5 9 12.5 12 16 15 12.5 17.5 5"/></svg>"##;
-const LOUPE: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.3 15.3 20.5 20.5"/></svg>"##;
 
 /// The format of a plain page when it isn't upright A4 (the paper is visible on the page anyway).
 pub fn format_tag(spec: &n0te_core::notebook::SheetSpec) -> String {

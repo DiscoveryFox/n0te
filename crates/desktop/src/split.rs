@@ -8,13 +8,14 @@
 
 use std::ops::{Deref, DerefMut};
 
-use iced::widget::{Space, button, column, container, pin, responsive, row, scrollable, stack, text, text_input, tooltip};
-use iced::{Alignment, Color, Element, Length, Point, Size, Task};
+use iced::widget::{Space, button, column, container, opaque, pin, responsive, row, scrollable, stack, svg, text, text_input};
+use iced::{Alignment, Color, Element, Length, Padding, Point, Rectangle, Size, Task};
 
 use crate::app::{App, Message, Open, Screen};
-use crate::library::fit;
 use crate::i18n::{tr, trf};
-use crate::{shelf, theme, widgets};
+use crate::library::fit;
+use crate::ui::{self, Glyph};
+use crate::{pages, shelf, theme, widgets};
 
 /// Names a pane for as long as it is open: messages from its view (and from tasks it started)
 /// carry it, so they reach it even after the panes were swapped.
@@ -138,10 +139,10 @@ pub struct PageDrag {
     pub at: Point,
 }
 
-/// The ⧉ menu: where it opened (window), "Alle Notizbücher …" chosen, what is typed there.
+/// The ⧉ menu: the control it opened at (window), what is typed in its search.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Menu {
-    pub at: Point,
+    pub at: Rectangle,
     pub all: bool,
     pub query: String,
 }
@@ -256,9 +257,10 @@ pub fn routed(key: PaneKey, task: Task<Message>) -> Task<Message> {
 
 #[derive(Debug, Clone)]
 pub enum Msg {
-    /// ⧉: the menu at a window position (None: closed), its "Alle Notizbücher …", the search
-    /// typed there.
+    /// ⧉: the menu at a window position (None: closed), at the ⧉ button (a second click
+    /// closes it), its search field focused, the search typed there.
     Menu(Option<Point>),
+    Anchor(Rectangle),
     All,
     Query(String),
     /// Opens a notebook (at a page) beside the active pane: in the other pane when there are two.
@@ -286,7 +288,8 @@ pub fn find_id() -> iced::widget::Id {
     iced::widget::Id::new("n0te-split-find")
 }
 
-/// A row of the ⧉ menu: "again", "swap", "alone", "close-other", "all", or `nb-<id>`.
+/// A row of the ⧉ menu: "again" (this page beside), "swap", "alone", "close-other", `page-<sheet>`,
+/// or `nb-<id>`.
 pub fn menu_id(what: &str) -> iced::widget::Id {
     iced::widget::Id::from(format!("n0te-split-{what}"))
 }
@@ -296,7 +299,7 @@ pub fn button_id() -> iced::widget::Id {
     iced::widget::Id::new("n0te-split-button")
 }
 
-/// A pane head's button: "main", "alone", "close", for the pane at `index`.
+/// A pane head's button: "main", "swap", "alone", "close", for the pane at `index`.
 pub fn head_id(what: &str, index: usize) -> iced::widget::Id {
     iced::widget::Id::from(format!("n0te-pane-{index}-{what}"))
 }
@@ -354,12 +357,8 @@ fn pane<'a>(app: &'a App, s: &'a Split, p: &'a Open, index: usize, width: f32) -
     let two = s.panes.len() > 1;
     let active = s.active == p.key;
     // The same children with one pane or two: opening beside keeps this pane's state.
-    let (head, rule): (Element<'a, Message>, Element<'a, Message>) = if two {
-        (head(s, p, index, width), container(Space::new()).height(1).width(Length::Fill).style(theme::hairline).into())
-    } else {
-        (Space::new().into(), Space::new().into())
-    };
-    let body = column![head, rule, app.pane_view(p, active)];
+    let head: Element<'a, Message> = if two { head(s, p, index, width) } else { Space::new().into() };
+    let body = column![head, app.pane_view(p, active)];
     let frame: Element<'a, Message> = if s.is_split() && active {
         container(Space::new())
             .width(Length::Fill)
@@ -374,43 +373,44 @@ fn pane<'a>(app: &'a App, s: &'a Split, p: &'a Open, index: usize, width: f32) -
     widgets::touched(content.map(move |m| route(key, m)), Message::Activate(key)).into()
 }
 
-/// A pane's head: ★ (main pane), its title and page, show it alone or both again, close it.
+/// The swap glyph (two arrows, one each way) for the pane head.
+const SWAP: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4"/></svg>"##;
+
+/// A pane's head (PaneHead), floating on the desk above its pages: ★ (main pane), its title and
+/// page, swap the panes, show it alone or both again, close it.
 fn head<'a>(s: &'a Split, p: &'a Open, index: usize, width: f32) -> Element<'a, Message> {
     let main = s.main == p.key;
     let alone = s.maxed == Some(p.key);
-    let tip = |b: Element<'a, Message>, label: &'static str| -> Element<'a, Message> {
-        tooltip(b, container(text(label).size(12)).padding([3, 8]).style(theme::chip), tooltip::Position::Bottom).gap(4).into()
+    let round = |content: Element<'a, Message>, m: Msg, what: &str, tip: &'static str| -> Element<'a, Message> {
+        widgets::tip(container(button(container(content).center(34)).padding(0).width(34).height(34).on_press(sm(m)).style(ui::item_style(false))).id(head_id(what, index)), tip)
     };
-    let glyph = |g: &'static [u8], c: Color, m: Msg, what: &str| -> Element<'a, Message> {
-        container(button(shelf::icon(g, 15.0, c)).padding([4, 6]).on_press(sm(m)).style(theme::ghost)).id(head_id(what, index)).into()
-    };
+    let swap: Element<'a, Message> = svg(svg::Handle::from_memory(SWAP.as_bytes())).width(16).height(16).style(|_, _| svg::Style { color: Some(theme::p().text) }).into();
     let title = p.nb.title();
     let title = if title.trim().is_empty() { tr("Ohne Titel").to_string() } else { title };
     let current = p.pages.current_number(&p.camera);
-    // The title gets what room the buttons leave (about 7 px a character).
-    let room = ((width - 190.0) / 7.5).max(6.0) as usize;
-    let content = row![
-        tip(glyph(STAR, if main { theme::p().accent } else { theme::p().muted }, Msg::Main(p.key), "main"), if main { tr("Hauptbereich: Live, Folgen, Herbeirufen") } else { tr("Zum Hauptbereich machen") }),
-        Space::new().width(4),
-        text(fit(&title, room)).font(theme::SANS_MEDIUM).size(13).color(theme::p().text).wrapping(text::Wrapping::None),
-        text(theme::cased(&format!(" · {current}/{}", p.pages.total_pages))).font(theme::meta_font()).size(11).color(theme::p().muted).wrapping(text::Wrapping::None),
-        Space::new().width(Length::Fill),
-        tip(glyph(if alone { RESTORE } else { MAXIMIZE }, theme::p().text, Msg::Alone(if alone { None } else { Some(p.key) }), "alone"), if alone { tr("Beide zeigen") } else { tr("Nur diesen zeigen") }),
-        tip(glyph(CLOSE, theme::p().text, Msg::Close(p.key), "close"), tr("Schließen")),
+    // The title gets what room the buttons leave (about 7 px a character), at most 200 px.
+    let room = ((width - 230.0).min(200.0) / 7.2).max(6.0) as usize;
+    let mut content = row![
+        round(ui::glyph(Glyph::Star, if main { theme::p().accent } else { theme::p().muted }, 17.0), Msg::Main(p.key), "main", if main { tr("Hauptbereich: Live, Folgen, Herbeirufen") } else { tr("Zum Hauptbereich machen") }),
+        text(fit(&title, room)).font(theme::SANS_BOLD).size(13).color(theme::p().text).wrapping(text::Wrapping::None),
     ]
     .align_y(Alignment::Center);
-    container(content).padding([0, 6]).height(32).width(Length::Fill).center_y(32).style(theme::chrome).into()
-}
-
-/// The ⧉ button for the toolbar: its menu opens where it was clicked.
-pub fn menu_button<'a>(open: bool) -> Element<'a, Message> {
-    let b = button(shelf::icon(SPLIT, 16.0, if open { theme::p().chrome } else { theme::p().text })).padding([5, 8]).style(theme::tab(open));
-    let b = container(widgets::pointer(b).on_left(|at| sm(Msg::Menu(Some(at))))).id(button_id());
-    tooltip(b, container(text(tr("Daneben öffnen")).size(12)).padding([3, 8]).style(theme::chip), tooltip::Position::Bottom).gap(4).into()
+    if p.pages.total_pages > 0 {
+        content = content.push(text(theme::cased(&format!(" · {current}/{}", p.pages.total_pages))).font(theme::meta_font()).size(11).color(theme::p().muted).wrapping(text::Wrapping::None));
+    }
+    let content = content.push(Space::new().width(4)).push(round(swap, Msg::Swap, "swap", tr("Seiten tauschen"))).push(round(
+        ui::glyph(if alone { Glyph::Restore } else { Glyph::Maximize }, theme::p().text, 16.0),
+        Msg::Alone(if alone { None } else { Some(p.key) }),
+        "alone",
+        if alone { tr("Beide zeigen") } else { tr("Nur diesen zeigen") },
+    ));
+    let content = content.push(round(ui::glyph(Glyph::Close, theme::p().text, 16.0), Msg::Close(p.key), "close", tr("Schließen")));
+    let bar = container(content).padding(Padding { top: 2.0, right: 4.0, bottom: 2.0, left: 4.0 }).style(ui::bar_style(18.0));
+    container(bar).padding(Padding { top: 8.0, right: 8.0, bottom: 0.0, left: 8.0 }).center_x(Length::Fill).style(theme::chrome).into()
 }
 
 /// Width of the ⧉ menu.
-const MENU_W: f32 = 300.0;
+const MENU_W: f32 = 440.0;
 
 /// Over the notebook: where a dragged page would open and the page under the pointer, the ⧉
 /// menu (always these layers, so what is under them keeps its state).
@@ -438,76 +438,75 @@ pub fn layers<'a>(app: &'a App, s: &'a Split, base: Element<'a, Message>) -> Ele
         _ => Space::new().into(),
     };
     let menu: Element<'a, Message> = match &s.menu {
-        Some(m) => stack![
-            widgets::dismiss(sm(Msg::Menu(None))),
-            responsive(move |size| {
-                let x = m.at.x.min(size.width - MENU_W - 8.0).max(4.0);
-                let y = (m.at.y + 8.0).min(size.height - 120.0).max(4.0);
-                pin(menu_sheet(app, s, m)).x(x).y(y).into()
-            }),
-        ]
-        .into(),
+        Some(m) => stack![widgets::dismiss(sm(Msg::Menu(None))), widgets::popup(m.at, opaque(menu_sheet(app, s, m)))].into(),
         None => Space::new().into(),
     };
     stack![base, drag, menu].into()
 }
 
-/// The ⧉ menu: with two panes swap, one alone, close the other; then what can open beside (this
-/// notebook again, the ones opened lately, all of them with a search).
+/// The ⧉ menu (SplitMenu): with two panes swap, one alone, close the other; a page of this
+/// notebook to show beside (its pictures, the one in view first: "Diese Seite"); another
+/// notebook (a search right away, the ones opened lately first).
 fn menu_sheet<'a>(app: &'a App, s: &'a Split, m: &'a Menu) -> Element<'a, Message> {
     let me = s.active_pane();
     let other = s.other(me.key).and_then(|k| s.pane(k));
-    let section = |t: &str| container(text(theme::cased(t)).font(theme::label_font()).size(theme::label_size() - 1.0).color(theme::p().muted)).padding([6, 10]);
-    let item = |glyph: &'static [u8], label: String, sub: Option<&'static str>, on: Message, id: iced::widget::Id| {
-        let mut words = column![text(label).font(theme::SANS).size(13.5).wrapping(text::Wrapping::None)];
-        if let Some(sub) = sub {
-            words = words.push(text(sub).size(11.5).color(theme::p().muted));
-        }
-        container(button(row![shelf::icon(glyph, 15.0, theme::p().muted), words].spacing(11).align_y(Alignment::Center)).padding([7, 10]).width(Length::Fill).on_press(on).style(theme::menu_row(false))).id(id)
-    };
-    let rule = || container(container(Space::new()).height(1).width(Length::Fill).style(theme::hairline)).padding([4, 6]);
-    let mut col = column![].spacing(1);
-    match other {
-        Some(o) => {
-            col = col.push(section(tr("Zwei nebeneinander")));
-            col = col.push(item(SPLIT, tr("Seiten tauschen").into(), None, sm(Msg::Swap), menu_id("swap")));
-            col = col.push(match s.maxed {
-                None => item(MAXIMIZE, tr("Nur diesen zeigen").into(), None, sm(Msg::Alone(Some(me.key))), menu_id("alone")),
-                Some(_) => item(RESTORE, tr("Beide zeigen").into(), None, sm(Msg::Alone(None)), menu_id("alone")),
-            });
-            col = col.push(item(CLOSE, tr("Den anderen schließen").into(), None, sm(Msg::Close(o.key)), menu_id("close-other")));
-            col = col.push(rule());
-            col = col.push(section(tr("Im anderen Bereich öffnen")));
-        }
-        None => col = col.push(section(tr("Daneben öffnen"))),
+    let searching = !m.query.is_empty();
+    let mut col = column![];
+    if let Some(o) = other.filter(|_| !searching) {
+        let tile = |g: Glyph, label: &str, msg: Msg, what: &str| container(ui::tile(g, label, Some(sm(msg)))).width(Length::Fill).id(menu_id(what));
+        let alone = match s.maxed {
+            None => tile(Glyph::Maximize, tr("Nur diesen"), Msg::Alone(Some(me.key)), "alone"),
+            Some(_) => tile(Glyph::Restore, tr("Beide zeigen"), Msg::Alone(None), "alone"),
+        };
+        col = col.push(ui::section(tr("Zwei nebeneinander")));
+        col = col.push(container(row![tile(Glyph::Split, tr("Tauschen"), Msg::Swap, "swap"), alone, tile(Glyph::Close, tr("Anderen zu"), Msg::Close(o.key), "close-other")].spacing(8)).padding(Padding { top: 4.0, right: 14.0, bottom: 10.0, left: 14.0 }));
+        col = col.push(ui::divider());
     }
-    col = col.push(item(COPY, tr("Dieses Notizbuch nochmal").into(), Some(tr("Zwei Stellen zugleich")), sm(Msg::Again), menu_id("again")));
+    if !searching {
+        // This notebook again: the page to show, from its pictures (the one in view marked).
+        col = col.push(ui::section(if other.is_some() { tr("Im anderen Bereich: eine Seite von hier") } else { tr("Eine Seite von hier daneben") }));
+        let current = me.pages.current_number(&me.camera);
+        let mut strip = row![].spacing(10);
+        let mains = me.pages.mains();
+        let here_at = mains.iter().position(|&i| me.pages.pages[i].placed.number == current).unwrap_or(0);
+        for &i in mains.iter().skip(here_at.saturating_sub(1)).take(24) {
+            let placed = &me.pages.pages[i].placed;
+            let here = placed.number == current;
+            let label = text(if here { tr("Diese Seite").to_string() } else { trf("Seite {}", &[&placed.number]) }).size(11).font(if here { theme::SANS_BOLD } else { theme::SANS }).color(if here { theme::p().accent } else { theme::p().muted }).wrapping(text::Wrapping::None);
+            let (msg, id) = if here { (Msg::Again, menu_id("again")) } else { (Msg::Beside(me.id.clone(), Some(placed.sheet_id.clone())), menu_id(&format!("page-{}", placed.sheet_id))) };
+            strip = strip.push(container(button(column![pages::thumb(&me.pages, i, 70.0, here), label].spacing(4).align_x(Alignment::Center)).padding(Padding { bottom: 2.0, ..Padding::ZERO }).width(70).on_press(sm(msg)).style(ui::item_style(false))).id(id));
+        }
+        col = col.push(container(scrollable(container(strip).padding([6, 14])).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(4).scroller_width(4))).style(theme::scroll_dark)).width(Length::Fill));
+        col = col.push(ui::divider());
+    }
+    // Another notebook: search right away, the ones opened lately first.
+    col = col.push(ui::section(tr("Anderes Notizbuch")));
+    let field = widgets::on_escape(
+        text_input(tr("Titel oder Ordner"), &m.query).id(find_id()).on_input(|q| sm(Msg::Query(q))).padding(Padding { top: 8.0, right: 10.0, bottom: 8.0, left: 34.0 }).size(14).style(theme::field),
+        sm(Msg::Menu(None)),
+    );
+    let field = stack![field, container(ui::glyph(Glyph::Search, theme::p().muted, 16.0)).padding(Padding { left: 10.0, ..Padding::ZERO }).center_y(Length::Fill)];
+    col = col.push(container(field).padding([4, 14]));
     let others: Vec<&crate::app::Entry> = notebooks(app).into_iter().filter(|e| e.id != me.id && other.is_none_or(|o| o.id != e.id)).collect();
-    let name = |e: &crate::app::Entry| if e.title.trim().is_empty() { tr("Ohne Titel").to_string() } else { fit(&e.title, 34) };
-    if !m.all {
-        for e in others.iter().take(5) {
-            col = col.push(item(PAGE, name(e), None, sm(Msg::Beside(e.id.clone(), None)), menu_id(&format!("nb-{}", e.id))));
+    let shown: Vec<&&crate::app::Entry> = others.iter().filter(|e| shelf::matches(e, &m.query)).collect();
+    let mut list = column![];
+    for e in &shown {
+        let name = if e.title.trim().is_empty() { tr("Ohne Titel").to_string() } else { fit(&e.title, 40) };
+        let mut meta: Vec<String> = Vec::new();
+        let folder = e.folder.trim_matches('/');
+        if !folder.is_empty() {
+            meta.push(folder.replace('/', " › "));
         }
-        if others.len() > 5 {
-            col = col.push(item(LOUPE, tr("Alle Notizbücher …").into(), None, sm(Msg::All), menu_id("all")));
-        }
-    } else {
-        let field = widgets::on_escape(
-            text_input(tr("Suchen"), &m.query).id(find_id()).on_input(|q| sm(Msg::Query(q))).padding([8, 10]).size(14).style(theme::field),
-            sm(Msg::Menu(None)),
-        );
-        col = col.push(container(field).padding([6, 6]));
-        let shown: Vec<&&crate::app::Entry> = others.iter().filter(|e| shelf::matches(e, &m.query)).collect();
-        let mut list = column![].spacing(1);
-        for e in &shown {
-            list = list.push(item(PAGE, name(e), None, sm(Msg::Beside(e.id.clone(), None)), menu_id(&format!("nb-{}", e.id))));
-        }
-        if shown.is_empty() {
-            list = list.push(container(text(tr("Nichts gefunden")).size(13).color(theme::p().muted)).padding([8, 10]));
-        }
-        col = col.push(container(scrollable(list).style(theme::scroll_dark)).max_height(360.0));
+        meta.push(if e.sheets == 1 { tr("1 Seite").to_string() } else { trf("{} Seiten", &[&e.sheets]) });
+        let cover = container(crate::library::cover_art(app, &e.id, &e.cover, &e.title, 34.0, 44.0, crate::library::Site::Dialog)).style(|_| container::Style { border: iced::Border { color: theme::p().border, width: 1.0, radius: 6.0.into() }, ..Default::default() });
+        let words = column![text(name).size(14).wrapping(text::Wrapping::None), text(fit(&meta.join(" · "), 48)).size(11.5).color(theme::p().muted).wrapping(text::Wrapping::None)].spacing(1);
+        list = list.push(container(button(row![cover, words].spacing(12).align_y(Alignment::Center)).padding([6, 14]).width(Length::Fill).on_press(sm(Msg::Beside(e.id.clone(), None))).style(ui::item_style(false))).id(menu_id(&format!("nb-{}", e.id))));
     }
-    container(col).padding(5).width(MENU_W).style(theme::menu).into()
+    if shown.is_empty() {
+        list = list.push(container(text(if others.is_empty() { tr("Noch keine anderen Notizbücher") } else { tr("Nichts gefunden") }).size(13).color(theme::p().muted)).padding([10, 18]));
+    }
+    col = col.push(container(scrollable(list).style(theme::scroll_dark)).padding(Padding { top: 4.0, ..Padding::ZERO }).max_height(300.0));
+    ui::menu(MENU_W, vec![col.into()])
 }
 
 /// The library's notebooks, the ones opened here lately first.
@@ -536,9 +535,7 @@ pub const STAR: &[u8] = glyph!("M12 3.5 14.35 9.26 20.56 9.72 15.8 13.74 17.29 1
 pub const MAXIMIZE: &[u8] = glyph!("M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5");
 pub const RESTORE: &[u8] = glyph!("M9 4v5H4M15 4v5h5M20 15h-5v5M4 15h5v5");
 pub const CLOSE: &[u8] = glyph!("M6 6 18 18M18 6 6 18");
-const COPY: &[u8] = glyph!("M9 8h10v12H9ZM5 16V4h10");
 const PAGE: &[u8] = glyph!("M6 3h12v18H6ZM9 8h6M9 12h6M9 16h4");
-const LOUPE: &[u8] = glyph!("M15.3 15.3 20.5 20.5M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0Z");
 
 // --- what the split's controls do -------------------------------------------------------------
 
@@ -546,7 +543,12 @@ impl App {
     pub(crate) fn on_split(&mut self, m: Msg) -> Task<Message> {
         let Screen::Notebook(s) = &mut self.screen else { return Task::none() };
         match m {
-            Msg::Menu(at) => s.menu = at.map(|at| Menu { at, all: false, query: String::new() }),
+            Msg::Menu(at) => s.menu = at.map(|at| Menu { at: Rectangle::new(at, Size::ZERO), all: false, query: String::new() }),
+            Msg::Anchor(at) => {
+                s.menu = if s.menu.is_some() { None } else { Some(Menu { at, all: false, query: String::new() }) };
+                self.chrome.menu = None;
+                self.page_panel = false;
+            }
             Msg::All => {
                 if let Some(m) = &mut s.menu {
                     m.all = true;
