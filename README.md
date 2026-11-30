@@ -292,6 +292,7 @@ install -Dm644 packaging/n0te.svg ~/.local/share/icons/hicolor/scalable/apps/n0t
 install -Dm644 packaging/n0te-mime.xml ~/.local/share/mime/packages/n0te.xml
 install -Dm644 packaging/n0te-sync.service ~/.config/systemd/user/n0te-sync.service
 update-mime-database ~/.local/share/mime
+update-desktop-database ~/.local/share/applications   # n0te:// invite links open n0te
 systemctl --user daemon-reload && systemctl --user enable --now n0te-sync
 ```
 

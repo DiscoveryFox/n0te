@@ -38,6 +38,16 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="n0te" android:host="invite" />
             </intent-filter>
+            <!-- Their web form (https://discoveryfox.github.io/n0te/j#…): Android offers n0te for it. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="discoveryfox.github.io" />
+                <data android:path="/n0te/j" />
+                <data android:path="/n0te/j.html" />
+                <data android:path="/n0te/j/" />
+            </intent-filter>
         </activity>
         <activity
             android:name=".NotebookActivity"

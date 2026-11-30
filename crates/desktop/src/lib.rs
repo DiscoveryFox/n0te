@@ -8,6 +8,7 @@ pub mod decor;
 pub mod demo;
 pub mod editor;
 pub mod gestures;
+pub mod handover;
 pub mod i18n;
 pub mod latex;
 pub mod library;
@@ -52,13 +53,68 @@ pub fn mode() -> Mode {
 
 static START_LINK: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
-/// An invite link the program was started with (`n0te://invite/…`, e.g. a click on it in the
-/// browser: the installer registers n0te:// for the apps). The join dialog opens with it; joining
-/// still takes a click.
+/// An invite link the program was started with (`n0te://invite/…` or its web form, e.g. a click
+/// on it in the browser: the installers register n0te:// for the apps). The join dialog opens
+/// with it; joining still takes a click.
 pub fn set_start_link(link: &str) {
-    if link.starts_with("n0te://") {
-        let _ = START_LINK.set(link.trim().to_string());
+    if let Some(l) = invite_in(link) {
+        let _ = START_LINK.set(l);
     }
+}
+
+/// The web form of an invite link, before its `#` (see n0te-sync's `WEB_INVITE_PREFIX`).
+const WEB_INVITE: &str = "https://discoveryfox.github.io/n0te/j";
+
+/// The invite link in `text` as `n0te://invite/<code>`: the link itself or its web form
+/// (`https://discoveryfox.github.io/n0te/j#<code>`), also inside a sentence or with a full stop
+/// behind it; None if there is none. Older n0te-sync versions read the `n0te://` form only.
+pub fn invite_in(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let code_at = |at: usize| -> Option<String> {
+        let code: String = text[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').collect();
+        (!code.is_empty()).then(|| format!("n0te://invite/{code}"))
+    };
+    if let Some(i) = lower.find("n0te://invite/") {
+        return code_at(i + "n0te://invite/".len());
+    }
+    let i = lower.find(WEB_INVITE)? + WEB_INVITE.len();
+    let rest = &lower[i..];
+    let rest_at = |skip: usize| i + skip;
+    let at = if rest.starts_with(".html#") {
+        rest_at(6)
+    } else if rest.starts_with("/#") {
+        rest_at(2)
+    } else if rest.starts_with('#') {
+        rest_at(1)
+    } else {
+        return None;
+    };
+    code_at(at)
+}
+
+/// A file given on the command line: a path, or a `file://` URL (the launcher's `%u` passes
+/// those for files on some desktops).
+pub fn file_arg(arg: &std::ffi::OsStr) -> Option<std::path::PathBuf> {
+    let Some(url) = arg.to_str().and_then(|s| s.strip_prefix("file://")) else { return Some(std::path::PathBuf::from(arg)) };
+    // file:///home/… or file://localhost/home/…, percent-encoded.
+    let path = url.strip_prefix("localhost").unwrap_or(url);
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        match (bytes[i], bytes.get(i + 1).and_then(|b| hex(*b)), bytes.get(i + 2).and_then(|b| hex(*b))) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (b, _, _) => {
+                out.push(b);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok().map(std::path::PathBuf::from)
 }
 
 pub fn start_link() -> Option<&'static str> {
@@ -99,6 +155,8 @@ pub fn run(import: Option<std::path::PathBuf>) -> iced::Result {
 /// Runs the app as `mode` (see [`Mode`]).
 pub fn run_as(mode: Mode, import: Option<std::path::PathBuf>) -> iced::Result {
     set_mode(mode);
+    // Invite links clicked while n0te runs come here (see main: a second start hands them over).
+    handover::listen(mode);
     let root = app::default_root();
     let mut app = iced::application(move || App::boot_with(root.clone(), import.clone()), App::update, App::view)
         .title(App::title)
@@ -132,6 +190,34 @@ pub fn window_icon(mode: Mode) -> Option<iced::window::Icon> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invite_links_are_found_in_both_forms() {
+        let code = "AAECAwQF-_x9";
+        let want = Some(format!("n0te://invite/{code}"));
+        for t in [
+            format!("n0te://invite/{code}"),
+            format!("Hier: N0TE://invite/{code}."),
+            format!("https://discoveryfox.github.io/n0te/j#{code}"),
+            format!("Komm dazu: https://discoveryfox.github.io/n0te/j.html#{code} (bis Freitag)"),
+            format!("https://discoveryfox.github.io/n0te/j/#{code}"),
+        ] {
+            assert_eq!(invite_in(&t), want, "{t}");
+        }
+        for t in ["n0te://invite/", "https://discoveryfox.github.io/n0te/j", "https://discoveryfox.github.io/n0te/jx#AAAA", "https://example.org/n0te/j#AAAA", "/home/me/Notizen.n0te", "ÄÖÜ n0te://invite/ä"] {
+            assert_eq!(invite_in(t), None, "{t}");
+        }
+    }
+
+    #[test]
+    fn file_urls_on_the_command_line_are_paths() {
+        use std::ffi::OsStr;
+        use std::path::PathBuf;
+        assert_eq!(file_arg(OsStr::new("/home/me/a.n0te")), Some(PathBuf::from("/home/me/a.n0te")));
+        assert_eq!(file_arg(OsStr::new("file:///home/me/Mein%20Heft.n0te")), Some(PathBuf::from("/home/me/Mein Heft.n0te")));
+        assert_eq!(file_arg(OsStr::new("file://localhost/tmp/%C3%A4.n0te")), Some(PathBuf::from("/tmp/ä.n0te")));
+        assert_eq!(file_arg(OsStr::new("file:///tmp/100%.n0te")), Some(PathBuf::from("/tmp/100%.n0te")));
+    }
 
     #[test]
     fn both_programs_have_a_window_icon() {

@@ -117,8 +117,9 @@ pub fn classify(text: &str) -> Code {
     let t = text.trim();
     if t.starts_with("n0te-pair:") {
         Code::Pair(t.to_string())
-    } else if t.starts_with("n0te://invite/") {
-        Code::Invite(t.to_string())
+    } else if let Some(link) = crate::invite_in(t) {
+        // Also the web form (a QR code of the clickable link).
+        Code::Invite(link)
     } else {
         Code::Other
     }

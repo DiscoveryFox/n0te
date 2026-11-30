@@ -202,6 +202,17 @@ pub struct SignedInvite {
 }
 
 const INVITE_PREFIX: &str = "n0te://invite/";
+/// The same invite as a web link, clickable in every chat: a page that opens n0te with it
+/// (docs/j.html on GitHub Pages). What follows `#` never reaches a server.
+pub const WEB_INVITE_PREFIX: &str = "https://discoveryfox.github.io/n0te/j#";
+
+/// What follows `#` in the web form of an invite (also `j.html#` and `j/#`).
+fn web_body(s: &str) -> Option<&str> {
+    let rest = s.strip_prefix(&WEB_INVITE_PREFIX[..WEB_INVITE_PREFIX.len() - 1])?;
+    let rest = rest.strip_prefix(".html").unwrap_or(rest);
+    let rest = rest.strip_prefix('/').unwrap_or(rest);
+    rest.strip_prefix('#')
+}
 
 impl SignedInvite {
     pub fn sign(invite: &Invite, key: &SecretKey) -> Self {
@@ -214,8 +225,15 @@ impl SignedInvite {
         format!("{INVITE_PREFIX}{}", data_encoding::BASE64URL_NOPAD.encode(&encode(self)))
     }
 
+    /// The web form ([`WEB_INVITE_PREFIX`]): the same invite, clickable where `n0te://` isn't.
+    pub fn to_web_link(&self) -> String {
+        format!("{WEB_INVITE_PREFIX}{}", data_encoding::BASE64URL_NOPAD.encode(&encode(self)))
+    }
+
+    /// Either form: `n0te://invite/…` or `https://discoveryfox.github.io/n0te/j#…`.
     pub fn parse_link(s: &str) -> Result<Self> {
-        let body = s.trim().strip_prefix(INVITE_PREFIX).ok_or_else(|| Error::Invalid("kein n0te-Einladungslink".into()))?;
+        let s = s.trim();
+        let body = s.strip_prefix(INVITE_PREFIX).or_else(|| web_body(s)).ok_or_else(|| Error::Invalid("kein n0te-Einladungslink".into()))?;
         let bytes = data_encoding::BASE64URL_NOPAD.decode(body.as_bytes()).map_err(|_| Error::Invalid("Einladungslink beschädigt".into()))?;
         decode(&bytes)
     }
@@ -246,6 +264,16 @@ mod tests {
         let signed = SignedInvite::sign(&inv, &key);
         let back = SignedInvite::parse_link(&signed.to_link()).unwrap();
         assert_eq!(back.verify().unwrap(), inv);
+        // The web form says the same; so do its spellings with .html or a slash.
+        let web = signed.to_web_link();
+        assert!(web.starts_with("https://discoveryfox.github.io/n0te/j#"), "{web}");
+        let code = web.split_once('#').unwrap().1;
+        for l in [web.clone(), format!("https://discoveryfox.github.io/n0te/j.html#{code}"), format!("https://discoveryfox.github.io/n0te/j/#{code}"), format!("  {web}\n")] {
+            assert_eq!(SignedInvite::parse_link(&l).unwrap().verify().unwrap(), inv, "{l}");
+        }
+        for bad in ["https://discoveryfox.github.io/n0te/j", "https://discoveryfox.github.io/n0te/j#", "https://example.org/n0te/j#AAAA", "https://discoveryfox.github.io/n0te/jx#AAAA"] {
+            assert!(SignedInvite::parse_link(bad).is_err(), "{bad}");
+        }
         let mut forged = inv.clone();
         forged.role = Role::ReadWrite;
         let tampered = SignedInvite { invite: encode(&forged), sig: back.sig.clone() };

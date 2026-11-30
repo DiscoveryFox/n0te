@@ -193,6 +193,8 @@ pub enum Message {
     SetRowGap(f32),
     FormulaCenter(bool),
     PdfChapters(bool),
+    /// An invite link a second start handed over: the join dialog, the window to the front.
+    HandedOver(String),
     /// Links in PDFs open beside (the split's other pane) or here.
     LinksBeside(bool),
     /// A link in a PDF page was clicked.
@@ -695,6 +697,7 @@ impl App {
             crate::latex::subscription().map(|_| Message::FormulaReady),
             Subscription::run(ticks).map(|_| Message::Tick),
             live::subscription().map(Message::Live),
+            crate::handover::subscription().map(Message::HandedOver),
             crate::webcam::subscription(self.scan.as_ref()).map(Message::Scan),
             iced::event::listen_with(|e, _, _| match e {
                 iced::Event::Window(iced::window::Event::FileDropped(p)) => Some(Message::FileDropped(p)),
@@ -1871,9 +1874,15 @@ impl App {
                 self.join_pin = None;
             }
             Message::JoinLink(l) => self.joining = Some(l),
+            Message::HandedOver(l) => {
+                self.joining = Some(l);
+                return iced::window::latest().and_then(iced::window::gain_focus);
+            }
             Message::JoinPin(p) => self.join_pin = Some(p.chars().filter(char::is_ascii_digit).take(8).collect()),
             Message::Join => {
                 let link = self.joining.take().unwrap_or_default();
+                // The link itself, also out of a pasted sentence or its web form.
+                let link = crate::invite_in(&link).unwrap_or(link);
                 let pin = self.join_pin.take().filter(|p| !p.is_empty());
                 self.say(tr("Verbinde mit dem Besitzer …"));
                 // Off the UI thread: with approval the owner may take a while to let us in.

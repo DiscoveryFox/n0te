@@ -89,5 +89,11 @@ class LibraryOrgFixesTest {
         assertEquals(null, LibraryOrg.inviteIn("n0te://invite"))
         assertEquals(null, LibraryOrg.inviteIn("https://example.com"))
         assertEquals(null, LibraryOrg.inviteIn(null))
+        // The web form (clickable in chats) says the same.
+        assertEquals(link, LibraryOrg.inviteIn("https://discoveryfox.github.io/n0te/j#AbC-12_xyz"))
+        assertEquals(link, LibraryOrg.inviteIn("Komm dazu: https://discoveryfox.github.io/n0te/j.html#AbC-12_xyz."))
+        assertEquals(link, LibraryOrg.inviteIn("https://discoveryfox.github.io/n0te/j/#AbC-12_xyz"))
+        assertEquals(null, LibraryOrg.inviteIn("https://discoveryfox.github.io/n0te/j#"))
+        assertEquals(null, LibraryOrg.inviteIn("https://example.org/n0te/j#AbC"))
     }
 }

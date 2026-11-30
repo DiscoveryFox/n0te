@@ -81,8 +81,10 @@ object LibraryOrg {
      * decodes everything after the prefix, so a full stop behind the link made it "beschädigt".
      */
     fun inviteIn(text: String?): String? =
-        text?.let { INVITE.find(it) }?.let { "n0te://invite/" + it.groupValues[1] }
+        text?.let { INVITE.find(it) ?: WEB_INVITE.find(it) }?.let { "n0te://invite/" + it.groupValues[1] }
     private val INVITE = Regex("(?i)n0te://invite/([A-Za-z0-9_-]+)")
+    /** The web form, clickable in every chat: https://discoveryfox.github.io/n0te/j#… (also j.html#, j/#). */
+    private val WEB_INVITE = Regex("(?i)https://discoveryfox\\.github\\.io/n0te/j(?:\\.html|/)?#([A-Za-z0-9_-]+)")
 
     /** The notebooks picked after a tap on [id] (null: not picking). */
     fun toggled(picked: Set<String>?, id: String): Set<String>? = picked?.let { if (id in it) it - id else it + id }

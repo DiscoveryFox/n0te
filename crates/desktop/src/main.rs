@@ -9,8 +9,12 @@ fn main() -> iced::Result {
     }
     let arg = std::env::args_os().nth(1);
     if let Some(link) = arg.as_ref().and_then(|a| a.to_str()) {
+        // An invite link while n0te runs: that window takes it (no second one).
+        if n0te_desktop::handover::hand_over(n0te_desktop::Mode::Laptop, link) {
+            return Ok(());
+        }
         n0te_desktop::set_start_link(link);
     }
-    let import = arg.map(std::path::PathBuf::from).filter(|p| p.extension().is_some_and(|x| x == "n0te"));
+    let import = arg.and_then(|a| n0te_desktop::file_arg(&a)).filter(|p| p.extension().is_some_and(|x| x == "n0te"));
     n0te_desktop::run(import)
 }

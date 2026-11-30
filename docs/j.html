@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<!-- Nothing is loaded from anywhere; the invite stays in this tab. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:">
+<title>n0te Einladung</title>
+<style>
+  :root { --bg: #0b0b0d; --surface: #141417; --border: #26262b; --text: #f2f2f2; --muted: #9a9aa2; --accent: #e5202e; --on-accent: #ffffff; }
+  @media (prefers-color-scheme: light) { :root { --bg: #f4f4f2; --surface: #ffffff; --border: #dcdcd8; --text: #141417; --muted: #66666e; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: var(--bg); color: var(--text); font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; display: flex; align-items: center; justify-content: center; padding: 24px 16px; }
+  main { width: 100%; max-width: 440px; background: var(--surface); border: 1px solid var(--border); border-radius: 22px; padding: 28px 24px; }
+  .mark { font: 600 13px/1 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  h1 { font-size: 26px; line-height: 1.2; margin: 10px 0 8px; }
+  p { margin: 0 0 14px; color: var(--muted); }
+  .open { display: block; text-align: center; text-decoration: none; background: var(--accent); color: var(--on-accent); font-weight: 600; border-radius: 999px; padding: 14px 18px; margin: 20px 0 10px; }
+  button { width: 100%; font: inherit; color: var(--text); background: transparent; border: 1px solid var(--border); border-radius: 999px; padding: 11px 18px; cursor: pointer; }
+  button:hover, .open:hover { filter: brightness(1.08); }
+  .code { font: 12px/1.4 ui-monospace, Menlo, Consolas, monospace; color: var(--muted); word-break: break-all; background: var(--bg); border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; margin: 14px 0 0; max-height: 6.5em; overflow: auto; }
+  h2 { font-size: 15px; margin: 24px 0 6px; }
+  a { color: var(--text); }
+  .small { font-size: 13px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <div class="mark">n0te</div>
+  <section id="invite" hidden>
+    <h1 data-de="Du bist eingeladen" data-en="You're invited">Du bist eingeladen</h1>
+    <p data-de="Jemand teilt ein Notizbuch mit dir. Öffne den Link in n0te; dort tippst du noch auf „Beitreten“." data-en="Someone shares a notebook with you. Open the link in n0te; there you tap “Join”.">Jemand teilt ein Notizbuch mit dir. Öffne den Link in n0te; dort tippst du noch auf „Beitreten“.</p>
+    <a id="open" class="open" href="#" data-de="In n0te öffnen" data-en="Open in n0te">In n0te öffnen</a>
+    <button id="copy" type="button" data-de="Link kopieren (zum Einfügen in n0te)" data-en="Copy link (to paste into n0te)">Link kopieren (zum Einfügen in n0te)</button>
+    <div id="code" class="code"></div>
+    <h2 data-de="Noch kein n0te?" data-en="No n0te yet?">Noch kein n0te?</h2>
+    <p class="small" data-de="n0te gibt es für Android-Tablets, Windows und Linux. Danach diesen Link noch einmal öffnen." data-en="n0te is available for Android tablets, Windows and Linux. Then open this link again.">n0te gibt es für Android-Tablets, Windows und Linux. Danach diesen Link noch einmal öffnen.</p>
+    <p class="small"><a href="https://github.com/DiscoveryFox/n0te/releases/latest" rel="noreferrer" data-de="n0te herunterladen" data-en="Download n0te">n0te herunterladen</a></p>
+    <p class="small" data-de="Die Einladung steht nur hinter dem # im Link. Dieser Teil geht an keinen Server, auch nicht an diese Seite." data-en="The invite is only behind the # in the link. That part is never sent to a server, not even to this page.">Die Einladung steht nur hinter dem # im Link. Dieser Teil geht an keinen Server, auch nicht an diese Seite.</p>
+  </section>
+  <section id="none" hidden>
+    <h1 data-de="Keine Einladung" data-en="No invite">Keine Einladung</h1>
+    <p data-de="In diesem Link fehlt der Teil hinter dem #. Lass dir den Link noch einmal schicken." data-en="This link is missing the part behind the #. Ask for the link again.">In diesem Link fehlt der Teil hinter dem #. Lass dir den Link noch einmal schicken.</p>
+    <p class="small"><a href="https://github.com/DiscoveryFox/n0te" rel="noreferrer">github.com/DiscoveryFox/n0te</a></p>
+  </section>
+</main>
+<script>
+(function () {
+  var en = !/^de\b/i.test(navigator.language || "de");
+  if (en) {
+    document.documentElement.lang = "en";
+    document.title = "n0te invite";
+    document.querySelectorAll("[data-en]").forEach(function (el) { el.textContent = el.getAttribute("data-en"); });
+  }
+  // Only the characters an invite has (base64url), never more than a few KB.
+  var code = (location.hash || "").slice(1);
+  if (!/^[A-Za-z0-9_-]{16,4096}$/.test(code)) {
+    document.getElementById("none").hidden = false;
+    return;
+  }
+  var link = "n0te://invite/" + code;
+  var open = document.getElementById("open");
+  // Android: straight to the app if it's there, else the download page.
+  if (/Android/i.test(navigator.userAgent)) {
+    open.href = "intent://invite/" + code + "#Intent;scheme=n0te;package=dev.n0bridge.n0te;S.browser_fallback_url=" + encodeURIComponent("https://github.com/DiscoveryFox/n0te/releases/latest") + ";end";
+  } else {
+    open.href = link;
+  }
+  document.getElementById("code").textContent = link;
+  var copy = document.getElementById("copy");
+  copy.addEventListener("click", function () {
+    var done = function () { copy.textContent = en ? "Copied" : "Kopiert"; };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(link).then(done, function () { select(); });
+    } else {
+      select();
+    }
+  });
+  function select() {
+    var r = document.createRange();
+    r.selectNodeContents(document.getElementById("code"));
+    var s = window.getSelection();
+    s.removeAllRanges();
+    s.addRange(r);
+  }
+  document.getElementById("invite").hidden = false;
+})();
+</script>
+</body>
+</html>

@@ -27,14 +27,21 @@ pub struct Endpoint {
 impl Endpoint {
     /// The n0te-sync service of this user's library.
     pub fn service() -> Endpoint {
+        Endpoint::named("n0te-sync")
+    }
+
+    /// Another local endpoint of this user's library, by name (e.g. "n0te-laptop": a running
+    /// app taking links from a second start): `<name>.sock` / `\\.\pipe\<name>-<user SID>`,
+    /// as private as the service's.
+    pub fn named(base: &str) -> Endpoint {
         #[cfg(unix)]
         {
-            Endpoint { path: crate::paths::runtime_dir().join("n0te-sync.sock") }
+            Endpoint { path: crate::paths::runtime_dir().join(format!("{base}.sock")) }
         }
         #[cfg(windows)]
         {
             let user = crate::win::current_user().map(|u| u.text.clone()).unwrap_or_else(|_| std::env::var("USERNAME").unwrap_or_default());
-            let mut name = format!(r"\\.\pipe\n0te-sync-{user}");
+            let mut name = format!(r"\\.\pipe\{base}-{user}");
             // Another library (tests, a second library): its own service, so its own pipe.
             if std::env::var_os("N0TE_LIBRARY").is_some() {
                 name.push_str(&format!("-{:016x}", fnv1a(crate::paths::library_root().as_os_str().as_encoded_bytes())));
