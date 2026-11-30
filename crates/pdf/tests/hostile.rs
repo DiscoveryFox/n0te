@@ -159,7 +159,7 @@ fn export_of_every_kind_of_content_with_broken_numbers_still_opens() {
         let s: Vec<Stroke> = strokes.iter().map(|(p, b)| Stroke { points: p, brush: *b }).collect();
         let texts = vec![PdfText { x: r.f(), y: r.f(), w: r.f(), size: r.f(), text: ["# Überschrift\n- Punkt **fett** `code`", "😀 ä ö ü ß €", "", "\u{1f}\u{0}\t", &"lang ".repeat(400)][r.below(5)].to_string() }];
         let images = vec![PdfImage { jpeg: if r.below(2) == 0 { not_jpeg.clone() } else { vec![0xFF, 0xD8, 0xFF] }, x: r.f(), y: r.f(), w: r.f(), h: r.f() }];
-        let paper = Some(Paper { background: [Background::Lines, Background::Grid, Background::Dots, Background::Cornell, Background::Blank][r.below(5)], spacing: r.f() });
+        let paper = Some(Paper { background: [Background::Lines, Background::Grid, Background::Dots, Background::Cornell, Background::Blank][r.below(5)], spacing: r.f(), origin: (r.f(), r.f()) });
         let gaps: Vec<(f32, f32)> = (0..r.below(3)).map(|_| (r.f(), r.f())).collect();
         let what = format!("strokes {strokes:?} texts {texts:?} images {:?} paper {paper:?} gaps {gaps:?}", images.iter().map(|i| (i.x, i.y, i.w, i.h)).collect::<Vec<_>>());
         w.case(format!("export: {what}"));

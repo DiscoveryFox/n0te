@@ -196,7 +196,7 @@ fn export_draws_paper_ruling_under_no_ink() {
     let sheets = vec![ExportSheet {
         source: SheetSource::Blank { width: 200.0, height: 200.0 },
         strokes: vec![],
-        paper: Some(n0te_pdf::Paper { background: Background::Grid, spacing: 20.0 }),
+        paper: Some(n0te_pdf::Paper { background: Background::Grid, spacing: 20.0, origin: (0.0, 0.0) }),
         texts: vec![],
         images: vec![],
         gaps: vec![],

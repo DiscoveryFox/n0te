@@ -201,15 +201,20 @@ pub fn export_sheets_with_images(
             imgs.into_iter().filter_map(|i| blob(&i.blob).map(|jpeg| crate::ink_writer::PdfImage { jpeg, x: i.x, y: i.y, w: i.w, h: i.h })).collect();
         let mut ink: Vec<(Vec<InkPoint>, Brush)> = strokes.into_iter().map(|s| (s.points, s.brush)).collect();
         let mut texts: Vec<crate::text_layout::PdfText> = boxes.into_iter().filter(|t| !t.text.trim().is_empty()).map(|t| crate::text_layout::PdfText { x: t.x, y: t.y, w: t.w, size: t.size, text: t.text }).collect();
+        let mut paper = (spec.pdf.is_none() && !spec.is_board()).then_some(crate::ink_writer::Paper { background: spec.background, spacing: spec.spacing, origin: (0.0, 0.0) });
         let source = match &spec.pdf {
             Some((blob, page)) => SheetSource::Pdf { doc: blob.clone(), page: *page },
             None if !spec.is_board() => SheetSource::Blank { width: spec.width, height: spec.height },
             None => match board_page(&mut ink, &mut texts, &mut images) {
-                Some((width, height)) => SheetSource::Blank { width, height },
+                Some(b) => {
+                    // Its dots, as on screen (a board always shows dots), moved and scaled with it.
+                    let step = if spec.spacing < 4.0 { 24.0 } else { spec.spacing };
+                    paper = Some(crate::ink_writer::Paper { background: Background::Dots, spacing: step * b.scale, origin: b.origin });
+                    SheetSource::Blank { width: b.width, height: b.height }
+                }
                 None => continue,
             },
         };
-        let paper = (spec.pdf.is_none() && !spec.is_board()).then_some(crate::ink_writer::Paper { background: spec.background, spacing: spec.spacing });
         // Space inserted into a PDF page splits its PDF; other pages are simply as long as they are.
         let gaps = if spec.pdf.is_some() { spec.gaps.clone() } else { Vec::new() };
         out.push(ExportSheet { source, strokes: ink, paper, texts, images, gaps });
@@ -217,9 +222,17 @@ pub fn export_sheets_with_images(
     Ok(out)
 }
 
+/// A board's page: its size, how much it was scaled to fit, and where the board's (0, 0) went.
+struct BoardPage {
+    width: f32,
+    height: f32,
+    scale: f32,
+    origin: (f32, f32),
+}
+
 /// Moves what is on a board (strokes, coordinate systems as ink, text boxes, pictures) onto a
-/// page around all of it and returns the page size (`None` if the board is empty).
-fn board_page(strokes: &mut [(Vec<InkPoint>, Brush)], texts: &mut [crate::text_layout::PdfText], images: &mut [crate::ink_writer::PdfImage]) -> Option<(f32, f32)> {
+/// page around all of it and returns the page (`None` if the board is empty).
+fn board_page(strokes: &mut [(Vec<InkPoint>, Brush)], texts: &mut [crate::text_layout::PdfText], images: &mut [crate::ink_writer::PdfImage]) -> Option<BoardPage> {
     let mut b = strokes.iter().map(|(p, br)| ink::bounds(p, br)).filter(|r| !r.is_empty()).fold(Rect::EMPTY, |u, r| u.include(r.x0, r.y0).include(r.x1, r.y1));
     for i in images.iter() {
         b = b.include(i.x, i.y).include(i.x + i.w, i.y + i.h);
@@ -248,7 +261,7 @@ fn board_page(strokes: &mut [(Vec<InkPoint>, Brush)], texts: &mut [crate::text_l
     for t in texts.iter_mut() {
         (t.x, t.y, t.w, t.size) = (mx(t.x), my(t.y), t.w * k, t.size * k);
     }
-    Some((w * k, h * k))
+    Some(BoardPage { width: w * k, height: h * k, scale: k, origin: (mx(0.0), my(0.0)) })
 }
 
 #[cfg(test)]
@@ -284,6 +297,13 @@ mod tests {
         assert_eq!((i.x, i.y, i.w, i.h), (1200.0 + BOARD_MARGIN, 900.0 + BOARD_MARGIN, 300.0, 200.0));
         let p = pages[0].strokes[0].0[0];
         assert!((p.x - (300.0 + BOARD_MARGIN)).abs() < 0.01 && (p.y - (200.0 + BOARD_MARGIN)).abs() < 0.01, "{p:?}");
+        // Its dots come along (boards had no background in the PDF): where the board's (0, 0)
+        // went, as far apart as on screen.
+        let paper = pages[0].paper.expect("the board's dots");
+        assert_eq!(paper.background, Background::Dots);
+        assert!((paper.origin.0 - (300.0 + BOARD_MARGIN)).abs() < 0.01 && (paper.origin.1 - (200.0 + BOARD_MARGIN)).abs() < 0.01, "{:?}", paper.origin);
+        let step = if SheetSpec::board().spacing < 4.0 { 24.0 } else { SheetSpec::board().spacing };
+        assert!((paper.spacing - step).abs() < 0.01, "{}", paper.spacing);
     }
 
     #[test]

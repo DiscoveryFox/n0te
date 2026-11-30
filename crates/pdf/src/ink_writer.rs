@@ -99,7 +99,13 @@ pub struct Paper {
     pub background: n0te_core::notebook::Background,
     /// Line / box / dot distance in points.
     pub spacing: f32,
+    /// Where the pattern's (0, 0) lies on the page: a board is moved (and scaled) onto its page,
+    /// its dots with it. Pages: (0, 0).
+    pub origin: (f32, f32),
 }
+
+/// Dots drawn on a page at most (a huge board with fine dots: none rather than megabytes).
+const MAX_DOTS: f64 = 250_000.0;
 /// Base name of the ink's `/Properties` resource (made unique per page if taken).
 const OC_RESOURCE: &str = "N0teInk";
 /// zlib level for ink streams. Measured on 50 slides x 100 strokes: level 1 is 3.5x faster than
@@ -1038,17 +1044,17 @@ fn paper_content(out: &mut Vec<u8>, plan: &Plan) {
             out.extend_from_slice(b"S\n");
         }
         Background::Grid => {
-            let mut x = step;
+            let mut x = first(paper.origin.0 as f64, step);
             while x < w { line(out, x, 0.0, x, h); x += step; }
-            let mut y = step;
+            let mut y = first(paper.origin.1 as f64, step);
             while y < h { line(out, 0.0, y, w, y); y += step; }
             out.extend_from_slice(b"S\n");
         }
-        Background::Dots => {
+        Background::Dots if (w / step) * (h / step) <= MAX_DOTS => {
             out.extend_from_slice(b"0.761 0.788 0.831 rg\n");
-            let mut x = step;
+            let mut x = first(paper.origin.0 as f64, step);
             while x < w {
-                let mut y = step;
+                let mut y = first(paper.origin.1 as f64, step);
                 while y < h {
                     write_num(out, x - 0.65, 2); out.push(b' '); write_num(out, y - 0.65, 2); out.extend_from_slice(b" 1.3 1.3 re\n");
                     y += step;
@@ -1066,9 +1072,16 @@ fn paper_content(out: &mut Vec<u8>, plan: &Plan) {
             line(out, 0.0, 70.0, w, 70.0);
             out.extend_from_slice(b"S\n");
         }
-        Background::Blank | Background::Text => {}
+        Background::Blank | Background::Text | Background::Dots => {}
     }
     out.extend_from_slice(b"Q\n");
+}
+
+/// The first line (or dot) of a pattern of `step` whose zero lies at `origin`: past the page's
+/// edge, as pages always had it (their first line is one step in).
+fn first(origin: f64, step: f64) -> f64 {
+    let r = origin.rem_euclid(step);
+    if r < 1e-3 { step } else { r }
 }
 
 /// The uncompressed content of a page's ink stream (see the module docs).
