@@ -1873,7 +1873,9 @@ class NotebookView(context: Context) : View(context) {
             if (board == null && abs(scale - fittedWidth) <= fittedWidth * 0.02f) scale = w / column
             else if (board == null && scale <= fittedWidth * 1.02f) scale = minOf(scale, w / column)
             scale = scale.coerceIn(minScale(), maxScale())
-            tx = w / 2f - wx * scale
+            // On the main column and it fits: centred (the old middle could leave the page cut
+            // off at the pane's edge); a side page or a zoomed-in page keeps its middle.
+            tx = if (board == null && abs(wx) <= column / 2f && column * scale <= w + 0.5f) w / 2f else w / 2f - wx * scale
             ty = anchor - wy * scale
             clampTransform()
         }

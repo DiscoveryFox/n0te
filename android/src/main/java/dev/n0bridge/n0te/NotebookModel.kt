@@ -420,12 +420,12 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
 
     fun setDash(sheetId: String, ids: Collection<String>, dash: Int) {
         val st = state(sheetId)
-        withEdit(st) { h -> N0te.background({ h.setDash(ids.toList(), dash.toUByte()); reloadSome(h, ids) }) { r -> applySome(st, r); if (r.isSuccess) { pushUndo(sheetId); markDirty(sheetId) } } }
+        withEdit(st) { h -> N0te.background({ h.setDash(ids.toList(), dash.toUByte()); reloadSome(h, ids) }) { r -> if (r.isSuccess) pushUndo(sheetId); applySome(st, r); if (r.isSuccess) markDirty(sheetId) } }
     }
 
     fun recolor(sheetId: String, ids: Collection<String>, color: Int) {
         val st = state(sheetId)
-        withEdit(st) { h -> N0te.background({ h.recolor(ids.toList(), color.toUInt()); reloadSome(h, ids) }) { r -> applySome(st, r); if (r.isSuccess) { pushUndo(sheetId); markDirty(sheetId) } } }
+        withEdit(st) { h -> N0te.background({ h.recolor(ids.toList(), color.toUInt()); reloadSome(h, ids) }) { r -> if (r.isSuccess) pushUndo(sheetId); applySome(st, r); if (r.isSuccess) markDirty(sheetId) } }
     }
 
     fun transform(sheetId: String, ids: Collection<String>, dx: Float, dy: Float, scale: Float, ox: Float, oy: Float, done: () -> Unit) {
@@ -439,8 +439,9 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
                     moved -> ids.toHashSet().let { set -> Changed(set, st.strokes.filter { it.id in set }.map { it.moved(dx, dy) }) }
                     else -> r.getOrThrow()!!
                 }
+                if (r.isSuccess) pushUndo(sheetId)
                 applySome(st, Result.success(some))
-                if (r.isSuccess) { pushUndo(sheetId); markDirty(sheetId) }
+                if (r.isSuccess) markDirty(sheetId)
                 done()
             }
         }
@@ -451,8 +452,9 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
         val st = state(sheetId)
         withEdit(st) { h ->
             N0te.background({ h.stretch(ids.toList(), ax, ay, kx, ky); reloadSome(h, ids) }) { r ->
+                if (r.isSuccess) pushUndo(sheetId)
                 applySome(st, r)
-                if (r.isSuccess) { pushUndo(sheetId); markDirty(sheetId) }
+                if (r.isSuccess) markDirty(sheetId)
                 done()
             }
         }
@@ -463,8 +465,9 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
         val st = state(sheetId)
         withEdit(st) { h ->
             N0te.background({ h.spin(ids.toList(), ax, ay, re, im); reloadSome(h, ids) }) { r ->
+                if (r.isSuccess) pushUndo(sheetId)
                 applySome(st, r)
-                if (r.isSuccess) { pushUndo(sheetId); markDirty(sheetId) }
+                if (r.isSuccess) markDirty(sheetId)
                 done()
             }
         }
@@ -808,6 +811,7 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
     private fun reloadSome(h: SheetHandle, ids: Collection<String>) = Changed(ids.toHashSet(), inkStrokes(h.strokesById(ids.toList())))
 
     /** [r]'s strokes in the places of the ones asked for (one the core no longer has goes). */
+    /** Puts [r] into [st] and tells the screen (push the undo step first: the bar reads it then). */
     private fun applySome(st: SheetState, r: Result<Changed>) {
         val c = r.getOrNull() ?: return
         val byId = c.strokes.associateBy { it.id }
@@ -839,7 +843,13 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
         undoStack.addLast(Step(sheets))
         while (undoStack.size > 500) undoStack.removeFirst()
         redoStack.clear()
+        // Many edits tell the screen before their step is here (erasing, recolouring, a line's
+        // style): the undo button would stay grey until the next change.
+        onUndoState?.invoke()
     }
+
+    /** Called when an undo step was added (the bar's undo / redo buttons follow). */
+    var onUndoState: (() -> Unit)? = null
 
     private fun withHandle(st: SheetState, f: (SheetHandle) -> Unit) {
         st.handle?.let(f) ?: run {

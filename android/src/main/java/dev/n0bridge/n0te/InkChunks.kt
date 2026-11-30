@@ -405,10 +405,22 @@ class InkChunks(private val name: String) {
         level = 0f
     }
 
+    /** Room around a text box's layout for what reaches past it (italics, descenders), points. */
+    private val TEXT_SLACK = 6f
+
     private fun drawTexts(c: Canvas, st: SheetState, skip: String?) {
         val n = texts ?: RenderNode("$name-texts").also { it.setClipToBounds(false); texts = it }
         if (textsOf !== st.texts || textsSkip != skip || !n.hasDisplayList()) {
+            // Recorded at the node's size: a 0 × 0 node recorded nothing (every text box was
+            // missing on the page, only the editor over it showed text). Around all the boxes,
+            // also left of or above the page (boards).
+            val u = RectF()
+            for (b in st.texts) if (b.id != skip) u.union(TextBoxes.bounds(b).apply { inset(-TEXT_SLACK, -TEXT_SLACK) })
+            val l = floor(u.left).toInt()
+            val t = floor(u.top).toInt()
+            n.setPosition(l, t, maxOf(l + 1, ceil(u.right).toInt()), maxOf(t + 1, ceil(u.bottom).toInt()))
             val rc = n.beginRecording()
+            rc.translate(-l.toFloat(), -t.toFloat())
             TextBoxes.draw(rc, st.texts, skip = skip)
             n.endRecording()
             textsOf = st.texts; textsSkip = skip

@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -793,6 +794,7 @@ class NotebookActivity : ComponentActivity() {
                 }
                 lateinit var m: NotebookModel
                 m = NotebookModel(nb) { panes.filter { it.model === m }.forEach { it.onModelChanged() } }
+                m.onUndoState = { panes.filter { it.model === m }.forEach { p -> p.canUndo = m.canUndo(); p.canRedo = m.canRedo() } }
                 attach(m)
                 m.refreshOutline { m.indexAll() }
             }
@@ -1982,10 +1984,16 @@ class NotebookActivity : ComponentActivity() {
                 val loupeTop = strip?.let { with(dens) { (view.height - it.top).toDp() } } ?: 0.dp
                 // Never below 0 (a pane dragged very short: Compose throws on negative padding).
                 if (strip != null) LoupeControls(Modifier.align(Alignment.BottomStart).padding(start = 30.dp, bottom = (loupeTop - 21.dp).coerceAtLeast(0.dp)))
-                // The chips step above the strip while it lies at the bottom.
+                // The chips step above the strip while it lies at the bottom, and above the
+                // selection's bar (in a narrow pane they lay over its buttons).
                 val chipsLift = strip != null && strip.bottom > view.height - with(dens) { 90.dp.toPx() }
+                val chipsBottom = when {
+                    chipsLift -> (loupeTop + 14.dp).coerceAtLeast(0.dp)
+                    selection != null -> 98.dp
+                    else -> 18.dp
+                }
                 // While a graph is edited only its own controls show.
-                if (graph == null) Row(Modifier.align(Alignment.BottomEnd).padding(start = 18.dp, top = 18.dp, end = 18.dp, bottom = if (chipsLift) (loupeTop + 14.dp).coerceAtLeast(0.dp) else 18.dp),
+                if (graph == null) Row(Modifier.align(Alignment.BottomEnd).padding(start = 18.dp, top = 18.dp, end = 18.dp, bottom = chipsBottom),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     // On a text page: typing or writing on it (was in the tool bar, where it moved the tools).
                     if (onTextPage && textEdit == null) ModeSwitch()
@@ -3931,7 +3939,8 @@ class NotebookActivity : ComponentActivity() {
         fun SelectionBar(modifier: Modifier) {
             @Suppress("UNUSED_VARIABLE") val t = tick
             Row(
-                modifier.bar(24f).padding(horizontal = 12.dp, vertical = 8.dp),
+                // In a narrow pane it scrolls sideways (it was cut off at the pane's edge).
+                modifier.padding(horizontal = 10.dp).bar(24f).horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 // A coordinate system: edit it, or away with it.
