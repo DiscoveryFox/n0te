@@ -1451,6 +1451,25 @@ pub fn pdf_panel<'a>(pdfs: &'a [(PathBuf, SystemTime)], title: &'a str) -> Eleme
     container(list).padding(18).width(Length::Fill).max_width(900).style(theme::panel).into()
 }
 
+/// A page on the export's map: its shape (upright, landscape, a board) and number, filled in the
+/// accent when picked.
+fn map_tile<'a>(node: &str, spec: &n0te_core::notebook::SheetSpec, label: String, on: bool, small: bool) -> Element<'a, Message> {
+    let k = if small { 0.85 } else { 1.0 };
+    let (w, h) = if spec.is_board() { (58.0, 40.0) } else if spec.width > spec.height { (48.0, 34.0) } else { (34.0, 46.0) };
+    let words = text(label).font(theme::MONO).size(10).color(if on { theme::p().on_accent } else { Color::from_rgb8(0x55, 0x55, 0x5C) });
+    button(container(words).center(Length::Fill))
+        .padding(0)
+        .width(w * k)
+        .height(h * k)
+        .on_press(Message::TogglePick(node.to_string()))
+        .style(move |_: &Theme, status| button::Style {
+            background: Some((if on { theme::p().accent } else if matches!(status, button::Status::Hovered) { theme::alpha(theme::p().paper, 0.85) } else { theme::p().paper }).into()),
+            border: Border { color: if on { theme::p().accent } else { theme::p().border }, width: 1.0, radius: 4.0.into() },
+            ..Default::default()
+        })
+        .into()
+}
+
 /// Every page of the notebook as laid out with all groups open (numbers as in the outline):
 /// for picking pages to export, which may lie in folded groups.
 pub fn every_page(o: &crate::app::Open) -> Vec<n0te_core::layout::Placed> {
@@ -1481,22 +1500,31 @@ pub fn export_dialog<'a>(o: &'a Open, picked: &'a HashSet<String>, mode: ExportW
         .into(),
     ];
     if mode == ExportWhat::Picked {
-        let mut chips = Vec::new();
-        // Every page on its own, side pages too ("03 L1", "03 R2"), in reading order — also the
-        // ones in folded groups (only the pages laid out showed).
-        let mut rows = every_page(o);
-        rows.sort_by_key(|p| (p.number, p.side));
-        for p in &rows {
-            let on = picked.contains(&p.node);
-            let label = match p.side {
-                0 => format!("{:02}", p.number),
-                s if s < 0 => format!("{:02} L{}", p.number, -s),
-                s => format!("{:02} R{}", p.number, s),
-            };
-            chips.push(ui::small_choice_content(text(label).font(theme::MONO).size(12), on).on_press(Message::TogglePick(p.node.clone())).into());
+        // The notebook as it lies (Android's page map): each page with its side pages left and
+        // right, boards wide, groups as a line — also the pages in folded groups; a click picks.
+        let mut map = column![].spacing(6).align_x(Alignment::Center);
+        let mut number = 0;
+        for r in o.nb.outline(true) {
+            match r {
+                n0te_core::notebook::OutlineRow::Group { title, depth, .. } => {
+                    map = map.push(container(text(title).size(12).color(theme::p().muted).wrapping(text::Wrapping::None)).padding(Padding { top: 8.0, left: 4.0 + depth as f32 * 14.0, ..Padding::ZERO }).width(Length::Fill));
+                }
+                n0te_core::notebook::OutlineRow::Sheet { node, spec, left, right, .. } => {
+                    number += 1;
+                    let mut line = row![].spacing(6).align_y(Alignment::Center);
+                    for (i, side) in left.iter().enumerate().rev() {
+                        line = line.push(map_tile(&side.node, &side.spec, format!("L{}", i + 1), picked.contains(&side.node), true));
+                    }
+                    line = line.push(map_tile(&node, &spec, format!("{number:02}"), picked.contains(&node), false));
+                    for (i, side) in right.iter().enumerate() {
+                        line = line.push(map_tile(&side.node, &side.spec, format!("R{}", i + 1), picked.contains(&side.node), true));
+                    }
+                    map = map.push(line);
+                }
+            }
         }
-        parts.push(theme::caption(tr("Seiten (L/R: Seitenblätter, einzeln wählbar)")).into());
-        parts.push(scrollable(iced::widget::Row::with_children(chips).spacing(6).wrap().vertical_spacing(6)).style(theme::scroll_dark).height(Length::Fixed(190.0)).into());
+        parts.push(theme::caption(tr("Seiten, wie sie liegen (L/R: Seitenblätter, einzeln wählbar)")).into());
+        parts.push(scrollable(container(map).padding([4, 8]).center_x(Length::Fill)).style(theme::scroll_dark).height(Length::Fixed(260.0)).into());
     }
     parts.push(
         row![

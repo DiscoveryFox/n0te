@@ -970,6 +970,7 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Format", "Page size"),
     ("Für neue Notizbücher; jede Seite lässt sich später drehen oder ändern: auf die Seitenzahl klicken", "For new notebooks; every page can be turned or changed later: click the page number"),
     ("Breite (mm)", "Width (mm)"),
+    ("Seiten, wie sie liegen (L/R: Seitenblätter, einzeln wählbar)", "Pages as they lie (L/R: side pages, each can be picked)"),
     ("Daneben geöffnet", "Opened beside"),
     ("Links in PDFs daneben öffnen", "Open links in PDFs beside"),
     ("Eine Seite des Notizbuchs, auf die ein Link zeigt, erscheint im Splitscreen daneben (aus: hier)", "A page of the notebook a link points to shows beside, in the split (off: here)"),

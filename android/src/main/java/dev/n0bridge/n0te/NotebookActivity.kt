@@ -2824,6 +2824,44 @@ class NotebookActivity : ComponentActivity() {
         /** A page's sheet and its side pages (left ones first). */
         fun rowIds(r: FfiOutlineRow.Sheet): List<String> = r.left.reversed().map { it.sheetId } + r.sheetId + r.right.map { it.sheetId }
 
+        /**
+         * The notebook as it lies, for picking pages: each page with its side pages to the left
+         * and right, boards wide, groups as a line; a tap picks or drops one.
+         */
+        @Composable
+        fun PageMap(numbered: List<Pair<FfiOutlineRow, Int>>, picked: MutableList<String>) {
+            LazyColumn(Modifier.fillMaxWidth().height(420.dp).padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                items(numbered, key = { (r, _) -> when (r) { is FfiOutlineRow.Group -> r.node; is FfiOutlineRow.Sheet -> r.node } }) { (r, n) ->
+                    when (r) {
+                        is FfiOutlineRow.Group -> Text(r.title, color = Ui.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.fillMaxWidth().padding(start = (16 + r.depth.toInt() * 14).dp, end = 16.dp, top = 10.dp, bottom = 2.dp))
+                        is FfiOutlineRow.Sheet -> Row(Modifier.padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            r.left.reversed().forEachIndexed { i, side -> MapTile(side.sheetId, side.spec, "L${r.left.size - i}", picked, small = true) }
+                            MapTile(r.sheetId, r.spec, "%02d".format(n), picked, small = false)
+                            r.right.forEachIndexed { i, side -> MapTile(side.sheetId, side.spec, "R${i + 1}", picked, small = true) }
+                        }
+                    }
+                }
+            }
+        }
+
+        /** A page on the map: its shape (upright, landscape, a board), its number, filled when picked. */
+        @Composable
+        fun MapTile(id: String, spec: uniffi.n0te_ffi.FfiSheetSpec, label: String, picked: MutableList<String>, small: Boolean) {
+            val on = id in picked
+            val k = if (small) 0.85f else 1f
+            val (w, h) = when {
+                spec.width <= 0f -> 58f to 40f
+                spec.width > spec.height -> 48f to 34f
+                else -> 34f to 46f
+            }
+            Box(Modifier.size((w * k).dp, (h * k).dp).clip(RoundedCornerShape(4.dp)).background(if (on) Ui.Red else Ui.Paper)
+                .border(1.dp, if (on) Ui.Red else Ui.Border, RoundedCornerShape(4.dp)).clickable { if (on) picked.remove(id) else picked.add(id) },
+                contentAlignment = Alignment.Center) {
+                Text(label, color = if (on) Ui.OnAccent else Color(0xFF55555C), fontSize = 10.sp, fontFamily = Type.Mono, maxLines = 1)
+            }
+        }
+
         /** Pick pages to share: all pages, also those in folded groups; side pages each on their own. */
         @Composable
         fun PagePicker(rows: List<FfiOutlineRow>) {
@@ -2836,8 +2874,15 @@ class NotebookActivity : ComponentActivity() {
             }
             Dialog(onDismissRequest = { pagePicker = null }) {
                 Column(Modifier.width(460.dp).panel().padding(vertical = 14.dp)) {
+                    // The map shows where the pages lie (side pages left and right of theirs, boards);
+                    // the list names them.
+                    var asMap by remember { mutableStateOf(true) }
                     Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Caption("Seiten teilen", Modifier.weight(1f))
+                        SmallChoice("Karte", asMap) { asMap = true }
+                        Spacer(Modifier.width(4.dp))
+                        SmallChoice("Liste", !asMap) { asMap = false }
+                        Spacer(Modifier.width(8.dp))
                         Text(Voice.cased("Alle"), color = Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.labelFont,
                             modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { picked.clear(); picked.addAll(sheets.flatMap { rowIds(it) }) }.padding(8.dp))
                         Text(Voice.cased("Keine"), color = Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.labelFont,
@@ -2845,7 +2890,8 @@ class NotebookActivity : ComponentActivity() {
                     }
                     var number = 0
                     val numbered = rows.map { r -> if (r is FfiOutlineRow.Sheet) { number++; r to number } else r to 0 }
-                    LazyColumn(Modifier.fillMaxWidth().height(420.dp).padding(vertical = 6.dp)) {
+                    if (asMap) PageMap(numbered, picked)
+                    else LazyColumn(Modifier.fillMaxWidth().height(420.dp).padding(vertical = 6.dp)) {
                         items(numbered, key = { (r, _) -> when (r) { is FfiOutlineRow.Group -> r.node; is FfiOutlineRow.Sheet -> r.node } }) { (r, n) ->
                             when (r) {
                                 is FfiOutlineRow.Group -> {

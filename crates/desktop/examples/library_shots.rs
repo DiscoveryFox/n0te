@@ -127,6 +127,9 @@ fn main() {
     h.events(&[]);
     h.message(Message::ShowExport(true));
     shot(&mut h, "export");
+    // Picking pages: the map of where they lie.
+    h.message(Message::ExportMode(n0te_desktop::app::ExportWhat::Picked));
+    shot(&mut h, "export-map");
     h.message(Message::ShowExport(false));
     h.message(Message::Back);
 
