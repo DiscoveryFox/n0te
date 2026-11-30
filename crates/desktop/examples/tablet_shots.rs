@@ -38,6 +38,10 @@ fn main() {
     let id = demo::save_into(&Library::open(&root).unwrap());
     let backend = std::env::var("N0TE_BACKEND").unwrap_or_else(|_| "wgpu".into());
     let mut h = Harness::new(App::new(&root), &backend, Size::new(1400.0, 860.0), 1.0).expect("renderer");
+    // Another design for a look at it (N0TE_SHOTS_THEME=light).
+    if let Ok(t) = std::env::var("N0TE_SHOTS_THEME") {
+        h.message(Message::SetTheme(Box::leak(t.into_boxed_str())));
+    }
     h.message(Message::Open(id));
     for _ in 0..3 {
         h.events(&[]);

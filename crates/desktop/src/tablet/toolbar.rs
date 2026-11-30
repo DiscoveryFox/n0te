@@ -159,15 +159,16 @@ pub fn tools(app: &App) -> Vec<Element<'_, Message>> {
     // Favourite pens: a click picks one, a right click lets it go, "+" keeps the pen as it is now.
     let now = t.current_favourite();
     let addable = now.is_some_and(|f| !t.favourites.contains(&f)) && t.favourites.len() < MAX_FAVOURITES;
-    if !t.favourites.is_empty() || addable {
-        out.push(ui::bar_divider());
-    }
+    out.push(ui::bar_divider());
     for (i, f) in t.favourites.iter().enumerate() {
         let c = pens::PALETTES[f.palette % pens::PALETTES.len()][f.color % 6];
         out.push(favourite(c, t.widths[f.width % 4], f.marker, now == Some(*f), i));
     }
+    // "+" keeps its place while it can't be used (another tool): the bar doesn't shift.
     if addable {
         out.push(tip(container(ui::tool(Glyph::Plus, false, true).on_press(msg(Msg::AddFavourite))).id(tool_id("favourite")).into(), tr("Als Favorit merken · Rechtsklick entfernt")));
+    } else {
+        out.push(Space::new().width(TOOL).height(TOOL).into());
     }
     out
 }

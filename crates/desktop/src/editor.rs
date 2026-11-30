@@ -129,9 +129,10 @@ fn nav_w() -> f32 {
     4.0 * TOOL + 4.0 * GAP + 12.0
 }
 
-fn history_w(tablet: bool) -> f32 {
-    // Undo, redo | (hand, ruler, loupe,) board, +, share.
-    let n = if tablet { 8.0 } else { 5.0 };
+/// Undo, redo | (hand, ruler, loupe,) board, +, share. The board's button counts in a notebook
+/// with boards (shown or not), so the bar doesn't change its rows while the pages scroll.
+fn history_w(tablet: bool, boards: bool) -> f32 {
+    let n = if tablet { 7.0 } else { 4.0 } + if boards { 1.0 } else { 0.0 };
     n * TOOL + n * GAP + DIVIDER
 }
 
@@ -187,11 +188,15 @@ fn history_group<'a>(app: &'a App, o: &'a Open) -> Vec<Element<'a, Message>> {
         ));
         if board != Some(true) {
             v.push(widgets::tip(container(ui::tool(Glyph::Loupe, t.loupe.is_some(), true).on_press(Message::Tablet(tablet::Msg::Loupe(t.loupe.is_none())))).id(id("loupe")), tr("Lupe zum Schreiben")));
+        } else {
+            v.push(Space::new().width(TOOL).height(TOOL).into());
         }
     }
     match board {
         Some(true) => v.push(widgets::tip(container(ui::tool(Glyph::Board, true, true).on_press(Message::Tablet(tablet::Msg::Board(false)))).id(id("board")), tr("Zurück zu den Seiten"))),
         Some(false) => v.push(widgets::tip(container(ui::tool(Glyph::Board, false, true).on_press(Message::Tablet(tablet::Msg::Board(true)))).id(id("board")), tr("Board für sich öffnen"))),
+        // A notebook with boards keeps the button's place (the bar doesn't shift while scrolling).
+        None if o.pages.pages.iter().any(|p| p.placed.is_board()) => v.push(Space::new().width(TOOL).height(TOOL).into()),
         None => {}
     }
     v.push(widgets::tip(container(anchored(ui::tool(Glyph::Plus, menu == Some(Menu::Add), true).on_press(hover()), |b| open(Menu::Add, b))).id(id("add")), tr("Neue Seite, einfügen")));
@@ -242,10 +247,11 @@ pub fn bar<'a>(app: &'a App, s: &'a Split) -> Element<'a, Message> {
     } else {
         0.0
     };
-    let fixed = nav_w() + 2.0 * (GAP + DIVIDER) + middle_w + history_w(tablet);
+    let boards = o.pages.pages.iter().any(|p| p.placed.is_board());
+    let fixed = nav_w() + 2.0 * (GAP + DIVIDER) + middle_w + history_w(tablet, boards);
     let room = width - AROUND - fixed;
     let two = width > 0.0 && middle_w > 0.0 && room < 60.0;
-    let title_px = if width <= 0.0 { 140.0 } else if two { width - AROUND - nav_w() - DIVIDER - history_w(tablet) - 8.0 } else { room - 8.0 }.clamp(24.0, 140.0);
+    let title_px = if width <= 0.0 { 140.0 } else if two { width - AROUND - nav_w() - DIVIDER - history_w(tablet, boards) - 8.0 } else { room - 8.0 }.clamp(24.0, 140.0);
     let middle: Vec<Element<'a, Message>> = if read_only {
         vec![read_only_note(app, o)]
     } else if texting {
@@ -382,7 +388,17 @@ pub fn chips<'a>(app: &'a App, s: &'a Split, o: &'a Open) -> Element<'a, Message
         };
         r = r.push(e);
     }
-    container(r).padding(18).align_right(Length::Fill).align_bottom(Length::Fill).into()
+    container(r).padding(Padding { top: 18.0, right: 18.0, bottom: chips_bottom(app, o), left: 18.0 }).align_right(Length::Fill).align_bottom(Length::Fill).into()
+}
+
+/// The room under the chips (px): 18, or above the magnifier's strip and its buttons while it
+/// lies at the bottom of the pane (as on the tablet).
+fn chips_bottom(app: &App, o: &Open) -> f32 {
+    let bottom = o.camera.origin.y + o.camera.viewport.height;
+    match app.loupe_view() {
+        Some((key, strip, _)) if key == o.key && strip.y + strip.height > bottom - 90.0 => (bottom - strip.y + 44.0 + 8.0).max(18.0),
+        _ => 18.0,
+    }
 }
 
 /// Where the outline is on the outline's side of a pane (window px), when it shows.
@@ -404,7 +420,7 @@ pub fn floating(app: &App, s: &Split, o: &Open) -> Vec<Rectangle> {
     }
     let list = chip_list(app, s, o);
     let w: f32 = list.iter().map(Chip::width).sum::<f32>() + 8.0 * list.len().saturating_sub(1) as f32;
-    out.push(Rectangle::new(Point::new(view.x + view.width - 18.0 - w, view.y + view.height - 18.0 - 28.0), Size::new(w, 28.0)));
+    out.push(Rectangle::new(Point::new(view.x + view.width - 18.0 - w, view.y + view.height - chips_bottom(app, o) - 28.0), Size::new(w, 28.0)));
     out
 }
 

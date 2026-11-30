@@ -384,6 +384,27 @@ fn the_text_tool_makes_a_text_box_where_tapped() {
 }
 
 #[test]
+fn a_right_click_on_the_page_offers_what_can_go_there_and_typing_shows_the_text_tools() {
+    use n0te_desktop::editor::{self, Menu};
+    let mut h = opened("hold");
+    let (nb, sheet, a) = first_page(&h, 0.5, 0.7);
+    let before = strokes(&h, &nb, &sheet).len();
+    h.right_click(a);
+    assert_eq!(h.app.chrome.menu.map(|(m, _)| m), Some(Menu::Hold), "Android's hold menu");
+    assert_eq!(strokes(&h, &nb, &sheet).len(), before, "no ink");
+    let text = h.find(n0te_desktop::i18n::tr("Text")).expect("Text in the hold menu");
+    h.click(text.center());
+    h.events(&[]);
+    assert!(h.app.chrome.menu.is_none() && h.app.editing.is_some(), "a text box there");
+    // While it is typed in, the bar has the text tools instead of the pens.
+    assert!(h.bounds_of(n0te_desktop::tablet::toolbar::tool_id("pen")).is_none());
+    assert!(h.find("A+").is_some());
+    h.message(Message::Chrome(editor::Msg::Wrap("**")));
+    h.message(Message::DoneText);
+    assert!(h.bounds_of(n0te_desktop::tablet::toolbar::tool_id("pen")).is_some(), "the pens are back");
+}
+
+#[test]
 fn holding_the_pen_still_makes_a_wobbly_line_straight() {
     let mut h = opened("shape");
     let (nb, sheet, a) = first_page(&h, 0.2, 0.7);
@@ -674,10 +695,10 @@ fn the_writing_magnifier_writes_into_its_frame_and_moves_on() {
 fn mitwandern_moves_the_page_on_after_a_lift_in_the_band() {
     let mut h = opened("flow");
     h.message(Message::Tablet(Msg::WriteFlow(true)));
-    // A squared page, zoomed in past its width.
+    // A squared page, zoomed in past its width (the view's: the outline floats over it).
     let grid = open(&h).pages.pages.iter().find(|p| p.placed.side == 0 && p.placed.spec.background == n0te_core::notebook::Background::Grid).unwrap().placed.clone();
     h.message(Message::Jump(grid.sheet_id.clone()));
-    h.message(Message::Zoom(2.5));
+    h.message(Message::Zoom(3.0));
     h.events(&[]);
     let cam = open(&h).camera;
     assert!(h.app.flow_page(open(&h).key).is_some(), "Mitwandern acts here");

@@ -1017,11 +1017,6 @@ impl App {
                 let id = s.id.clone();
                 let o = &mut ***s;
                 let before = o.camera;
-                // The zoom locked: the wheel with Ctrl and two fingers don't zoom (a new size of
-                // the view still fits it).
-                if self.chrome.zoom_lock && c.zoom != before.zoom && c.viewport == before.viewport && before.viewport.width > 0.0 {
-                    return Task::none();
-                }
                 o.camera = c;
                 // Opened at a page: shown once the view knows its size.
                 if c.viewport.width > 0.0
@@ -3190,7 +3185,7 @@ impl App {
                 let under = s.panes.iter().find(|o| {
                     let c = o.camera;
                     let p = Point::new(x - c.origin.x, y - c.origin.y);
-                    p.x >= 0.0 && p.y >= 0.0 && p.x <= c.viewport.width && p.y <= c.viewport.height
+                    p.x >= 0.0 && p.y >= 0.0 && p.x <= c.viewport.width && p.y <= c.viewport.height && !crate::editor::floating(self, s, o).iter().any(|r| r.contains(Point::new(x, y)))
                 });
                 let panel = self.page_panel || self.share.is_some() || self.history.is_some() || self.export.is_some() || self.show_settings || self.plot_edit.is_some();
                 self.pinch = under.filter(|_| !panel).map(|o| (o.key, o.camera.zoom, Point::new(x - o.camera.origin.x, y - o.camera.origin.y)));
@@ -3206,7 +3201,8 @@ impl App {
                 // The page point under the fingers stays under them while they move and spread.
                 let anchor = Point::new(c.x + p.x / c.zoom, c.y + p.y / c.zoom);
                 let p = Point::new(p.x + dx, p.y + dy);
-                let zoom = (z0 * scale).clamp(pages::MIN_ZOOM, pages::MAX_ZOOM);
+                // The zoom locked (its chip): the fingers only move the pages.
+                let zoom = if self.chrome.zoom_lock { c.zoom } else { (z0 * scale).clamp(pages::MIN_ZOOM, pages::MAX_ZOOM) };
                 let next = o.pages.clamp(Camera { x: anchor.x - p.x / zoom, y: anchor.y - p.y / zoom, zoom, ..c });
                 self.pinch = Some((key, z0, p));
                 self.handle(Message::Pane(key, Box::new(Message::Camera(next))))
@@ -4261,7 +4257,7 @@ impl App {
     /// and the outline floating at the left (as on the tablet).
     pub(crate) fn pane_view<'a>(&'a self, o: &'a Open, active: bool) -> Element<'a, Message> {
         let current = o.pages.current_number(&o.camera);
-        let page_view = pages::page_view(&o.pages, o.camera, Message::Camera, Message::Fold);
+        let page_view = pages::page_view(&o.pages, o.camera, Message::Camera, Message::Fold).zoom_lock(self.chrome.zoom_lock);
         // n0te Tablet: the pen (and the mouse) write; laptop: a double click makes a text box.
         let tablet = crate::mode() == crate::Mode::Tablet;
         let page_view: Element<'a, Message> = if tablet {
