@@ -20,8 +20,6 @@ data class Area(val left: Int, val top: Int, val right: Int, val bottom: Int) {
 }
 
 object SplitGeometry {
-    /** The divider snaps to a third, the half or two thirds. */
-    val SNAPS = floatArrayOf(1f / 3f, 0.5f, 2f / 3f)
     /** Dragged closer to an edge than this (share of the room): the pane there closes. */
     const val CLOSE_AT = 0.14f
 
@@ -49,7 +47,7 @@ object SplitGeometry {
 
     /** What letting go of the divider at [fraction] does. */
     sealed class Release {
-        /** Rests at this share. */
+        /** Rests at this share (where it was let go: any size, it no longer snaps to thirds). */
         data class Snap(val fraction: Float) : Release()
         /** The pane with this index closes (dragged to its edge). */
         data class Close(val pane: Int) : Release()
@@ -58,7 +56,7 @@ object SplitGeometry {
     fun release(fraction: Float): Release = when {
         fraction < CLOSE_AT -> Release.Close(0)
         fraction > 1f - CLOSE_AT -> Release.Close(1)
-        else -> Release.Snap(SNAPS.minByOrNull { kotlin.math.abs(it - fraction) }!!)
+        else -> Release.Snap(fraction)
     }
 
     /** While dragging: the pane that would close if let go now (or -1). */

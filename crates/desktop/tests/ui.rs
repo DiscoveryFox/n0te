@@ -2810,22 +2810,30 @@ fn a_click_makes_a_pane_active_and_the_star_moves_only_when_clicked() {
 }
 
 #[test]
-fn the_divider_snaps_and_dragged_to_an_edge_closes_that_pane() {
+fn the_divider_rests_where_it_is_let_go_and_dragged_to_an_edge_closes_that_pane() {
     use n0te_desktop::split;
     let (mut h, _root, _demo, other) = two_notebooks("split-divider");
     h.message(Message::Split(split::Msg::Beside(other.clone(), None)));
     h.events(&[]);
     let a = split_of(&h).panes[0].key;
-    // Dragged a bit left of the middle, let go: it rests at a third.
+    // Dragged left of the middle, let go: it rests right there (any size; it snapped to thirds).
     h.press_at(Point::new(800.0, 450.0));
     h.move_to(Point::new(560.0, 450.0));
     assert!(split_of(&h).dragging.is_some());
     h.release();
     let s = split_of(&h);
-    assert_eq!((s.dragging, s.fraction), (None, 1.0 / 3.0));
+    assert_eq!(s.dragging, None);
+    assert!((s.fraction - 560.0 / 1600.0).abs() < 0.002, "{}", s.fraction);
     h.events(&[]);
     let cb = split_of(&h).panes[1].camera;
-    assert!((cb.origin.x - 536.0).abs() < 1.0, "{cb:?}");
+    assert!((cb.origin.x - 563.0).abs() < 1.5, "{cb:?}");
+    // A finger drags it too: to a quarter.
+    use iced::touch::{Event as T, Finger};
+    let cut = (1600.0 * split_of(&h).fraction).floor();
+    h.events(&[iced::Event::Touch(T::FingerPressed { id: Finger(4), position: Point::new(cut + 8.0, 450.0) })]);
+    h.events(&[iced::Event::Touch(T::FingerMoved { id: Finger(4), position: Point::new(400.0, 450.0) })]);
+    h.events(&[iced::Event::Touch(T::FingerLifted { id: Finger(4), position: Point::new(400.0, 450.0) })]);
+    assert!((split_of(&h).fraction - 0.25).abs() < 0.002, "{}", split_of(&h).fraction);
     // ✕ on the main pane: the other stays, now ★ and active.
     click_on(&mut h, split::head_id("close", 0));
     let s = split_of(&h);
@@ -2836,7 +2844,7 @@ fn the_divider_snaps_and_dragged_to_an_edge_closes_that_pane() {
     h.message(Message::Split(split::Msg::Beside(other.clone(), None)));
     h.events(&[]);
     let cut = (1600.0 * split_of(&h).fraction).floor();
-    assert_eq!(cut, 533.0, "the divider stays where it was left");
+    assert_eq!(cut, 400.0, "the divider stays where it was left");
     h.press_at(Point::new(cut, 450.0));
     h.move_to(Point::new(1560.0, 450.0));
     assert!(h.find("Loslassen schließt").is_some() || h.find("LOSLASSEN SCHLIESST").is_some(), "the pane says it closes");

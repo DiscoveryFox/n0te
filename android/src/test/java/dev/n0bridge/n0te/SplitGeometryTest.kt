@@ -37,9 +37,10 @@ class SplitGeometryTest {
     }
 
     @Test fun lettingGoSnapsToThirdsAndTheHalfOrClosesAtTheEdges() {
-        assertEquals(SplitGeometry.Release.Snap(0.5f), SplitGeometry.release(0.46f))
-        assertEquals(SplitGeometry.Release.Snap(1f / 3f), SplitGeometry.release(0.30f))
-        assertEquals(SplitGeometry.Release.Snap(2f / 3f), SplitGeometry.release(0.80f))
+        // Any size: it rests where it is let go (it snapped to thirds).
+        assertEquals(SplitGeometry.Release.Snap(0.46f), SplitGeometry.release(0.46f))
+        assertEquals(SplitGeometry.Release.Snap(0.30f), SplitGeometry.release(0.30f))
+        assertEquals(SplitGeometry.Release.Snap(0.80f), SplitGeometry.release(0.80f))
         assertEquals(SplitGeometry.Release.Close(0), SplitGeometry.release(0.08f))
         assertEquals(SplitGeometry.Release.Close(1), SplitGeometry.release(0.93f))
         assertEquals(0, SplitGeometry.closing(0.1f))

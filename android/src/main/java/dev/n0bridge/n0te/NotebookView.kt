@@ -1859,14 +1859,17 @@ class NotebookView(context: Context) : View(context) {
         super.onSizeChanged(w, h, oldw, oldh)
         if (!fitted || oldw == 0) fitWidth()
         else {
-            // Turned, or the panes resized: the page stays as big as it was, with more or less
-            // room around it; a page that fitted still fits (narrower: it shrinks to the width).
-            // What was in the middle stays there, what was near the top stays near the top.
+            // Turned, or the panes resized: a page that filled the width fills the new width
+            // (narrower or wider: it grew back only by hand before); one zoomed by hand keeps its
+            // zoom, shrinking only to fit. What was in the middle stays there, what was near the
+            // top stays near the top.
             val anchor = 80f * density
             val wx = (oldw / 2f - tx) / scale
             val wy = (anchor - ty) / scale
             val column = NotebookModel.A4_W + 2 * MARGIN_PT
-            if (board == null && scale <= oldw / column * 1.02f) scale = minOf(scale, w / column)
+            val fittedWidth = oldw / column
+            if (board == null && abs(scale - fittedWidth) <= fittedWidth * 0.02f) scale = w / column
+            else if (board == null && scale <= fittedWidth * 1.02f) scale = minOf(scale, w / column)
             scale = scale.coerceIn(minScale(), maxScale())
             tx = w / 2f - wx * scale
             ty = anchor - wy * scale

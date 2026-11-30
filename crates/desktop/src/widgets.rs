@@ -479,6 +479,8 @@ pub fn divider<'a, Message>(across: bool, at: f32, on_drag: impl Fn(f32) -> Mess
 struct DividerState {
     /// Held: the share it was dragged to last.
     held: Option<f32>,
+    /// The finger holding it (touch).
+    finger: Option<u64>,
 }
 
 /// How far either side of the cut the pointer grabs the divider (px).
@@ -529,6 +531,28 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for Divider<'a, Message
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                if let Some(s) = state.held.take() {
+                    shell.publish((self.on_release)(s));
+                    shell.capture_event();
+                }
+            }
+            // A finger drags it too (n0te Tablet on a touch screen), with a wider strip to hit.
+            Event::Touch(iced::touch::Event::FingerPressed { id, position }) if state.finger.is_none() => {
+                let wide = if self.across { (position.x - (b.x + b.width * self.at)).abs() } else { (position.y - (b.y + b.height * self.at)).abs() };
+                if b.contains(*position) && wide <= 16.0 {
+                    state.finger = Some(id.0);
+                    state.held = Some(self.share(b, *position));
+                    shell.capture_event();
+                }
+            }
+            Event::Touch(iced::touch::Event::FingerMoved { id, position }) if state.finger == Some(id.0) => {
+                let s = self.share(b, *position);
+                state.held = Some(s);
+                shell.publish((self.on_drag)(s));
+                shell.capture_event();
+            }
+            Event::Touch(iced::touch::Event::FingerLifted { id, .. } | iced::touch::Event::FingerLost { id, .. }) if state.finger == Some(id.0) => {
+                state.finger = None;
                 if let Some(s) = state.held.take() {
                     shell.publish((self.on_release)(s));
                     shell.capture_event();

@@ -40,8 +40,6 @@ impl Area {
     }
 }
 
-/// The divider rests at a third, the half or two thirds.
-pub const SNAPS: [f32; 3] = [1.0 / 3.0, 0.5, 2.0 / 3.0];
 /// Dragged closer to an edge than this (share of the room): the pane there closes.
 pub const CLOSE_AT: f32 = 0.14;
 /// Room between the panes (px): where the divider is.
@@ -80,17 +78,18 @@ pub fn rects(w: f32, h: f32, n: usize, fraction: f32, gap: f32, maxed: Option<us
 /// What letting go of the divider does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Release {
-    /// It rests at this share.
+    /// It rests at this share (where it was let go: any size).
     Snap(f32),
     /// The pane with this index closes (dragged to its edge).
     Close(usize),
 }
 
-/// Letting go of the divider at `fraction`: the nearest rest, or near an edge that pane closes.
+/// Letting go of the divider at `fraction`: it rests there (it snapped to thirds), near an edge
+/// that pane closes.
 pub fn release(fraction: f32) -> Release {
     match closing(fraction) {
         Some(i) => Release::Close(i),
-        None => Release::Snap(SNAPS.into_iter().min_by(|a, b| (a - fraction).abs().total_cmp(&(b - fraction).abs())).unwrap_or(0.5)),
+        None => Release::Snap(fraction),
     }
 }
 
@@ -816,12 +815,11 @@ mod tests {
 
     #[test]
     fn the_divider_snaps_to_thirds_and_the_half_and_closes_at_an_edge() {
+        // Any size: where it is let go.
         assert_eq!(release(0.5), Release::Snap(0.5));
-        assert_eq!(release(0.41), Release::Snap(1.0 / 3.0));
-        assert_eq!(release(0.43), Release::Snap(0.5));
-        assert_eq!(release(0.6), Release::Snap(2.0 / 3.0));
-        assert_eq!(release(0.2), Release::Snap(1.0 / 3.0));
-        assert_eq!(release(0.85), Release::Snap(2.0 / 3.0));
+        assert_eq!(release(0.41), Release::Snap(0.41));
+        assert_eq!(release(0.2), Release::Snap(0.2));
+        assert_eq!(release(0.85), Release::Snap(0.85));
         assert_eq!(release(0.1), Release::Close(0));
         assert_eq!(release(0.9), Release::Close(1));
         assert_eq!((closing(0.13), closing(0.15), closing(0.5), closing(0.87)), (Some(0), None, None, Some(1)));

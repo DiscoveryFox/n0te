@@ -837,8 +837,9 @@ class NotebookActivity : ComponentActivity() {
                 Box(Modifier.size(34.dp).clip(CircleShape).clickable(onClickLabel = if (isMain) "Hauptbereich" else "Zum Hauptbereich machen") {
                     if (isMain) flash("★ Hauptbereich: der Laptop, der Laser und Herbeirufen gehören hierher") else { setMain(this@Pane); flash("★ Laptop und Gäste sehen jetzt diesen Bereich") }
                 }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.STAR, if (isMain) Ui.Red else Ui.Muted, 17.dp) }
-                Text(title, color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 200.dp))
-                if (pageCount > 0) Text(Voice.cased(" · $currentPage/$pageCount"), color = Ui.Muted, fontSize = 11.sp, fontFamily = Voice.metaFont, maxLines = 1)
+                // The title gives way first in a narrow pane (any size now): the buttons keep their room.
+                Text(title, color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false).widthIn(max = 200.dp))
+                if (pageCount > 0) Text(Voice.cased(" · $currentPage/$pageCount"), color = Ui.Muted, fontSize = 11.sp, fontFamily = Voice.metaFont, maxLines = 1, softWrap = false)
                 Spacer(Modifier.width(4.dp))
                 // Swap the two panes, right from the head (it was only in the ⧉ menu).
                 if (panes.size > 1 && maxed == null) Box(Modifier.size(34.dp).clip(CircleShape).clickable(onClickLabel = "Seiten tauschen") { swapPanes() },
