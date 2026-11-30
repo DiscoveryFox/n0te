@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 use n0te_core::layout::Options;
+use n0te_core::notebook::Background;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -48,6 +49,10 @@ pub struct Settings {
     pub decor_motion: bool,
     /// Importing a PDF: its table of contents becomes groups.
     pub pdf_chapters: bool,
+    /// Paper and its spacing (pt) for new notebooks (settings › Papier; the "new notebook"
+    /// dialog starts with them).
+    pub paper: Background,
+    pub paper_spacing: f32,
 }
 
 /// How many open times the settings keep.
@@ -89,6 +94,8 @@ impl Default for Settings {
             export_sides_at_end: false,
             decor: true,
             decor_motion: true,
+            paper: Background::Grid,
+            paper_spacing: 17.0,
         }
     }
 }
@@ -133,6 +140,9 @@ impl Settings {
                 "export_sides" => s.export_sides_at_end = v == "end",
                 "decor" => s.decor = v != "0",
                 "decor_motion" => s.decor_motion = v != "0",
+                // Text pages are no paper to start a notebook with.
+                "paper" => s.paper = Some(Background::parse(v)).filter(|b| *b != Background::Text).unwrap_or(s.paper),
+                "paper_spacing" => s.paper_spacing = v.parse().unwrap_or(s.paper_spacing).clamp(8.0, 40.0),
                 _ => {}
             }
         }
@@ -169,7 +179,7 @@ impl Settings {
         let folders: Vec<&str> = self.lib_folders.iter().map(String::as_str).collect();
         let opened: Vec<String> = self.lib_opened.iter().map(|(id, t)| format!("{id}:{t}")).collect();
         format!(
-            "theme={}\nrow_gap={}\nside_gap={}\nremote_frame={}\nformula_center={}\nguest_frames={}\nshare_view={}\nmomentum={}\nnew_w={}\nnew_h={}\nlib_view={}\nlib_folders={}\nlib_opened={}\noutline_view={}\nsplit_seen={}\nlanguage={}\nauto_update={}\nupdate_repo={}\nexport_sides={}\ndecor={}\ndecor_motion={}\npdf_chapters={}\n",
+            "theme={}\nrow_gap={}\nside_gap={}\nremote_frame={}\nformula_center={}\nguest_frames={}\nshare_view={}\nmomentum={}\nnew_w={}\nnew_h={}\nlib_view={}\nlib_folders={}\nlib_opened={}\noutline_view={}\nsplit_seen={}\nlanguage={}\nauto_update={}\nupdate_repo={}\nexport_sides={}\ndecor={}\ndecor_motion={}\npdf_chapters={}\npaper={}\npaper_spacing={}\n",
             self.theme,
             self.row_gap,
             self.side_gap,
@@ -192,6 +202,8 @@ impl Settings {
             u8::from(self.decor),
             u8::from(self.decor_motion),
             u8::from(self.pdf_chapters),
+            self.paper.as_str(),
+            self.paper_spacing,
         )
     }
 
@@ -251,5 +263,15 @@ mod tests {
         assert_eq!(Settings::parse(&s.text()), s);
         assert!(Settings::default().momentum);
         assert_eq!(Settings::parse("new_w=1\n").new_w, n0te_core::format::MIN_PT, "clamped");
+    }
+
+    #[test]
+    fn the_paper_for_new_notebooks_survives_a_save() {
+        let d = Settings::default();
+        assert_eq!((d.paper, d.paper_spacing), (Background::Grid, 17.0), "squares, as the dialog always started");
+        let s = Settings { paper: Background::Dots, paper_spacing: 20.0, ..Settings::default() };
+        assert_eq!(Settings::parse(&s.text()), s);
+        assert_eq!(Settings::parse("paper=text\npaper_spacing=99\n").paper, Background::Grid, "no text page to start with");
+        assert_eq!(Settings::parse("paper_spacing=99\n").paper_spacing, 40.0, "clamped");
     }
 }

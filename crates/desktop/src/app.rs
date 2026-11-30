@@ -168,6 +168,8 @@ pub enum Message {
     PaletteRun(Option<usize>),
     ShowHelp(bool),
     ShowSettings(bool),
+    /// The settings screen: its sections, the AI dialog, paper for new notebooks (settings_ui.rs).
+    SettingsUi(crate::settings_ui::Msg),
     SetTheme(&'static str),
     /// Designs: copy the AI instructions, read the clipboard, a design's text was read (from
     /// the clipboard or a dropped file), save the read one (and switch to it), drop it, copy an
@@ -402,6 +404,8 @@ pub struct App {
     pub palette: Option<(String, usize)>,
     pub show_help: bool,
     pub show_settings: bool,
+    /// The settings screen's open section and dialog (settings_ui.rs).
+    pub settings_page: crate::settings_ui::Page,
     /// A design file read for import, waiting for "apply" / "save" (or its errors).
     pub design_read: Option<DesignRead>,
     /// An imported design about to be deleted (asks first).
@@ -562,6 +566,7 @@ impl App {
             palette: None,
             show_help: false,
             show_settings: false,
+            settings_page: Default::default(),
             design_read: None,
             design_deleting: None,
             designs_dir: std::env::temp_dir().join(format!("n0te-designs-{}", std::process::id())),
@@ -621,6 +626,9 @@ impl App {
         // Folders made here that are still empty (the settings keep them).
         app.shelf.made = app.settings.lib_folders.iter().cloned().collect();
         app.shelf.empty = app.shelf.made.clone();
+        // The paper new notebooks start with (settings › Papier).
+        app.new_paper = app.settings.paper;
+        app.new_spacing = app.settings.paper_spacing;
         app.refresh();
         app
     }
@@ -1879,6 +1887,7 @@ impl App {
             }
             Message::ShowHelp(on) => self.show_help = on,
             Message::ShowSettings(on) => self.show_settings = on,
+            Message::SettingsUi(m) => return crate::settings_ui::update(self, m),
             Message::SetTheme(id) => {
                 self.settings.theme = id.to_string();
                 if self.persist_settings { self.settings.save(); }
@@ -3581,6 +3590,10 @@ impl App {
             }
             return Task::none();
         }
+        // The settings screen: Esc closes its dialog, then the settings.
+        if self.show_settings {
+            return if let Key::Named(Named::Escape) = key.as_ref() { crate::settings_ui::escape(self) } else { Task::none() };
+        }
         if self.show_help || self.show_settings {
             if let Key::Named(Named::Escape | Named::F1) = key.as_ref() {
                 self.show_help = false;
@@ -3720,7 +3733,9 @@ impl App {
     }
 
     pub fn view(&self) -> Element<'_, Message> {
+        // The settings are a screen of their own, over whatever was on screen (settings_ui.rs).
         let base = match &self.screen {
+            _ if self.show_settings => crate::settings_ui::view(self),
             Screen::Library => crate::shelf::layers(self, library::view(self)),
             Screen::Notebook(s) => split::layers(self, s, sidebar::layers(self, self.notebook_view(s))),
         };
@@ -3732,8 +3747,6 @@ impl App {
             Some(palette::view(q, &self.palette_items(), *sel))
         } else if self.show_help {
             Some(self.help_view())
-        } else if self.show_settings {
-            Some(self.settings_view())
         } else if let (Screen::Notebook(o), Some(picked)) = (&self.screen, &self.export) {
             Some(library::export_dialog(o, picked, self.export_mode, o.pages.current_number(&o.camera), self.settings.export_sides_at_end, shown_path(&self.export_dir)))
         } else if let (Screen::Notebook(_), Some(e)) = (&self.screen, &self.plot_edit) {
@@ -3998,302 +4011,6 @@ impl App {
         ]
         .spacing(12);
         container(container(col).padding(20).width(Length::Fixed(720.0)).style(theme::panel)).padding(Padding { top: 40.0, bottom: 30.0, ..Padding::ZERO }).center_x(Length::Fill).into()
-    }
-
-    fn devices_view(&self) -> Element<'_, Message> {
-        let mut col = column![].spacing(10);
-        if self.sync.is_none() {
-            col = col.push(text(live::service_hint()).size(13).color(theme::p().accent));
-            return col.into();
-        }
-        if self.devices.is_empty() {
-            col = col.push(text(tr("Noch kein Gerät gekoppelt.")).size(13).color(theme::p().muted));
-        }
-        for d in &self.devices {
-            let online = d.online;
-            col = col.push(
-                row![
-                    container(Space::new().width(8).height(8)).style(move |_| container::Style {
-                        background: Some((if online { theme::p().accent } else { theme::p().muted }).into()),
-                        border: iced::Border { radius: 4.0.into(), ..Default::default() },
-                        ..Default::default()
-                    }),
-                    text(d.name.clone()).size(14).color(theme::p().text),
-                    text(if online { tr("verbunden") } else { tr("nicht erreichbar") }).size(12).color(theme::p().muted),
-                ]
-                .spacing(10)
-                .align_y(Alignment::Center),
-            );
-        }
-        // The other way round: a code (or n0te-pair: link) another device shows, typed or pasted
-        // here — n0te Tablet on Windows pairs with a laptop like this — or read off its screen
-        // with the camera.
-        let mut enter = row![
-            text_input(tr("Code eines anderen Geräts einfügen (n0te-pair:…)"), &self.pair_enter).on_input(Message::PairEnter).on_submit(Message::PairAccept).padding(8).size(13).style(theme::field),
-            button(theme::btn_small(tr("Koppeln"))).padding(theme::pad()).on_press_maybe((!self.pair_enter.trim().is_empty()).then_some(Message::PairAccept)).style(theme::secondary),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center);
-        if crate::webcam::supported() {
-            enter = enter.push(button(theme::btn_small(tr("Mit der Kamera scannen"))).padding(theme::pad()).on_press(Message::Scan(crate::webcam::Msg::Open(crate::webcam::Purpose::Pair))).style(theme::secondary));
-        }
-        col = col.push(enter);
-        let pair_label = if crate::mode() == crate::Mode::Tablet { tr("Gerät koppeln (Code zeigen)") } else { tr("Tablet koppeln") };
-        match &self.pair_code {
-            None => col = col.push(button(theme::btn(pair_label)).padding(theme::pad()).on_press(Message::PairStart).style(theme::secondary)),
-            Some(code) => {
-                // The QR code: the tablet scans it (n0te → Einstellungen → Laptop → QR scannen).
-                if let Some(data) = &self.pair_qr {
-                    col = col.push(
-                        row![
-                            scannable_qr(data, 4.0),
-                            Space::new().width(16),
-                            column![
-                                text(tr("Am Tablet scannen")).font(theme::title_font()).size(14).color(theme::p().text),
-                                text(tr("n0te → Einstellungen → Laptop → QR scannen. Dafür braucht es kein n0bridge. Der Code gilt 15 Minuten und nur einmal.")).size(12).color(theme::p().muted),
-                            ]
-                            .spacing(4)
-                            .width(Length::Fill),
-                        ]
-                        .align_y(Alignment::Center),
-                    );
-                }
-                col = col.push(text_input("", code).size(12).font(theme::MONO).padding(8).style(theme::field));
-                let mut buttons = row![button(theme::btn_small(tr("Kopieren"))).padding(theme::pad()).on_press(Message::CopyText(code.clone())).style(theme::secondary)].align_y(Alignment::Center);
-                // With n0bridge on both devices the code can go straight to the tablet's clipboard.
-                if n0bridge_installed() {
-                    buttons = buttons.push(Space::new().width(8)).push(button(theme::btn_small(tr("An Tablet schicken (n0bridge)"))).padding(theme::pad()).on_press(Message::PairToTablet).style(theme::ghost));
-                }
-                col = col.push(buttons);
-            }
-        }
-        col.into()
-    }
-
-    /// SETTINGS › Design: the designs as cards (classic, special, imported), the decoration
-    /// switches, and making your own: copy the AI instructions, paste the AI's answer or drop
-    /// its file on the window; then the read design (preview, apply / save) or its errors.
-    fn designs_view(&self) -> Element<'_, Message> {
-        let card = |t: &'static theme::Palette| -> Element<'static, Message> {
-            button(column![style_preview(t), text(t.title()).font(theme::title_font()).size(14).color(theme::p().text), text(t.about()).size(11.5).color(theme::p().muted)].spacing(5))
-                .padding(8)
-                .width(Length::Fixed(176.0))
-                .on_press(Message::SetTheme(t.id.as_str()))
-                .style(theme::option(t.id == theme::p().id))
-                .into()
-        };
-        let group = |title: &str, cards: Vec<Element<'static, Message>>| -> Element<'static, Message> {
-            column![theme::caption(title), iced::widget::Row::with_children(cards).spacing(10).wrap().vertical_spacing(10)].spacing(8).into()
-        };
-        let classics = theme::classics().min(theme::builtins().len());
-        let mut col = column![
-            group(tr("Klassisch"), theme::builtins()[..classics].iter().map(|t| card(t)).collect()),
-            group(tr("Besonders"), theme::builtins()[classics..].iter().map(|t| card(t)).collect()),
-        ]
-        .spacing(16);
-        let imported = theme::imported();
-        if !imported.is_empty() {
-            let cards = imported
-                .into_iter()
-                .map(|t| -> Element<'_, Message> {
-                    let actions: Element<'_, Message> = if self.design_deleting.as_deref() == Some(t.id.as_str()) {
-                        row![
-                            text(tr("Löschen?")).size(12).color(theme::p().muted),
-                            Space::new().width(Length::Fill),
-                            button(theme::btn_small(tr("Ja"))).padding(theme::pad()).on_press(Message::DesignDeleteConfirmed(t.id.clone())).style(theme::accent_button),
-                            button(theme::btn_small(tr("Nein"))).padding(theme::pad()).on_press(Message::DesignDelete(None)).style(theme::ghost),
-                        ]
-                        .spacing(4)
-                        .align_y(Alignment::Center)
-                        .into()
-                    } else {
-                        row![
-                            button(theme::btn_small(tr("Kopieren"))).padding(theme::pad()).on_press(Message::DesignCopy(t.id.clone())).style(theme::ghost),
-                            button(theme::btn_small(tr("Löschen"))).padding(theme::pad()).on_press(Message::DesignDelete(Some(t.id.clone()))).style(theme::ghost),
-                        ]
-                        .spacing(4)
-                        .into()
-                    };
-                    column![card(t), actions].spacing(4).width(Length::Fixed(176.0)).into()
-                })
-                .collect();
-            col = col.push(group(tr("Eigene"), cards));
-        }
-        col = col.push(
-            column![
-                iced::widget::toggler(self.settings.decor).label(tr("Dekorationen: Schnee, Lichter, Sterne … mancher Designs hinter der Bibliothek")).on_toggle(Message::DecorShow).size(20).text_size(14).spacing(12).style(theme::switch),
-                iced::widget::toggler(self.settings.decor_motion).label(tr("Dekorationen bewegen sich")).on_toggle_maybe(self.settings.decor.then_some(Message::DecorMotion)).size(20).text_size(14).spacing(12).style(theme::switch),
-            ]
-            .spacing(8),
-        );
-        col = col.push(
-            container(
-                column![
-                    text(tr("Eigenes Design")).font(theme::title_font()).size(15).color(theme::p().text),
-                    text(tr("Beschreib einer KI (ChatGPT, Claude, Gemini …), wie n0te aussehen soll: Die Anleitung erklärt ihr das Format. Ihre Antwort fügst du hier ein oder ziehst die Datei ins Fenster. Funktioniert auch auf dem Tablet.")).size(12.5).color(theme::p().muted),
-                    row![
-                        button(theme::btn_small(tr("KI-Anleitung kopieren"))).padding(theme::pad()).on_press(Message::DesignPrompt).style(theme::accent_button),
-                        button(theme::btn_small(tr("Antwort einfügen"))).padding(theme::pad()).on_press(Message::DesignPaste).style(theme::secondary),
-                    ]
-                    .spacing(8),
-                ]
-                .spacing(10),
-            )
-            .padding(14)
-            .width(Length::Fill)
-            .style(theme::group),
-        );
-        match &self.design_read {
-            None => {}
-            Some(DesignRead::Ok { design, warnings, preview }) => {
-                let mut info = column![
-                    text(preview.title().to_string()).font(theme::title_font()).size(17).color(theme::p().text),
-                    text(preview.about().to_string()).size(12.5).color(theme::p().muted),
-                ]
-                .spacing(4);
-                if !design.author.is_empty() {
-                    info = info.push(text(trf("von {}", &[&design.author])).size(12).color(theme::p().muted));
-                }
-                if !warnings.is_empty() {
-                    info = info.push(Space::new().height(4)).push(theme::caption(tr("Angepasst")));
-                    for w in warnings {
-                        info = info.push(text(format!("• {w}")).size(12).color(theme::p().muted));
-                    }
-                }
-                col = col.push(
-                    container(
-                        column![
-                            row![container(style_preview(preview)).width(Length::Fixed(200.0)), info.width(Length::Fill)].spacing(16),
-                            row![
-                                button(theme::btn_small(tr("Verwerfen"))).padding(theme::pad()).on_press(Message::DesignDiscard).style(theme::ghost),
-                                Space::new().width(Length::Fill),
-                                button(theme::btn_small(tr("Nur speichern"))).padding(theme::pad()).on_press(Message::DesignSave(false)).style(theme::secondary),
-                                button(theme::btn_small(tr("Übernehmen"))).padding(theme::pad()).on_press(Message::DesignSave(true)).style(theme::accent_button),
-                            ]
-                            .spacing(8)
-                            .align_y(Alignment::Center),
-                        ]
-                        .spacing(14),
-                    )
-                    .padding(16)
-                    .width(Length::Fill)
-                    .style(theme::panel),
-                );
-            }
-            Some(DesignRead::Bad { errors }) => {
-                let mut list = column![
-                    text(tr("Das Design passt noch nicht")).font(theme::title_font()).size(16).color(theme::p().text),
-                    text(tr("Gib der KI diese Liste, sie bessert das Design aus. Dann die neue Antwort wieder einfügen.")).size(12.5).color(theme::p().muted),
-                ]
-                .spacing(6);
-                for e in errors {
-                    list = list.push(text(format!("• {e}")).size(12.5).color(theme::p().text));
-                }
-                let report = format!("{}\n{}", tr("n0te kann das Design so nicht importieren. Bitte korrigiere es und antworte wieder nur mit dem JSON:"), errors.iter().map(|e| format!("- {e}")).collect::<Vec<_>>().join("\n"));
-                list = list.push(
-                    row![
-                        button(theme::btn_small(tr("Schließen"))).padding(theme::pad()).on_press(Message::DesignDiscard).style(theme::ghost),
-                        Space::new().width(Length::Fill),
-                        button(theme::btn_small(tr("Fehler kopieren"))).padding(theme::pad()).on_press(Message::CopyText(report)).style(theme::accent_button),
-                    ]
-                    .align_y(Alignment::Center),
-                );
-                col = col.push(container(list.spacing(8)).padding(16).width(Length::Fill).style(theme::panel));
-            }
-        }
-        col.into()
-    }
-
-    fn settings_view(&self) -> Element<'_, Message> {
-        let slider = |label: &'static str, v: f32, f: fn(f32) -> Message| {
-            row![
-                text(label).size(14).width(Length::Fixed(170.0)),
-                iced::widget::slider(4.0..=160.0, v, f).style(theme::slider_style).width(Length::Fill),
-                text(format!("{:.0} mm", v * 0.3528)).font(theme::meta_font()).size(12).width(Length::Fixed(56.0)).align_x(iced::alignment::Horizontal::Right),
-            ]
-            .spacing(12)
-            .align_y(Alignment::Center)
-        };
-        let section = settings_section;
-        let rule = || container(Space::new()).height(1).width(Length::Fill).style(theme::hairline);
-        let body = column![
-            section(tr("Design"), tr("Farben, Formen und Schrift. Exportierte PDFs bleiben weiß."), self.designs_view()),
-            rule(),
-            section(tr("Abstände"), tr("Zwischen den Seiten im Notizbuch."), column![slider(tr("Zwischen Seiten"), self.settings.row_gap, Message::SetRowGap), slider(tr("Zu Seitenblättern"), self.settings.side_gap, Message::SetSideGap)].spacing(8).into()),
-            rule(),
-            section(
-                "Touchpad",
-                tr("Zwei Finger verschieben, auseinander und zusammen zoomt."),
-                iced::widget::toggler(self.settings.momentum)
-                    .label(tr("Schwung: die Seite gleitet nach dem Wischen weiter (Finger auflegen hält sie an)"))
-                    .on_toggle(Message::Momentum)
-                    .size(20)
-                    .text_size(14)
-                    .spacing(12)
-                    .style(theme::switch)
-                    .into(),
-            ),
-            rule(),
-            section(
-                tr("Text"),
-                tr("Textseiten und Textfelder."),
-                iced::widget::toggler(self.settings.formula_center).label(tr("Formeln zentrieren ($$…$$ und Formelblöcke)")).on_toggle(Message::FormulaCenter).size(20).text_size(14).spacing(12).style(theme::switch).into(),
-            ),
-            rule(),
-            section(
-                tr("PDF"),
-                tr("Beim Importieren von Folien und Skripten."),
-                iced::widget::toggler(self.settings.pdf_chapters).label(tr("Inhaltsverzeichnis übernehmen (Kapitel werden Gruppen)")).on_toggle(Message::PdfChapters).size(20).text_size(14).spacing(12).style(theme::switch).into(),
-            ),
-            rule(),
-            section(
-                tr("Sprache"),
-                tr("Automatisch: unter Windows die Sprache des Systems."),
-                {
-                    let opt = |label: &'static str, v: &'static str| button(text(label).size(13)).padding([6, 12]).on_press(Message::Language(v.into())).style(theme::option(self.settings.language == v));
-                    row![opt(tr("Automatisch"), "auto"), opt(tr("Deutsch"), "de"), opt(tr("English"), "en")].spacing(6).into()
-                },
-            ),
-            rule(),
-            section(tr("Geräte"), tr("Sync mit dem Tablet, direkt und ohne Server."), self.devices_view()),
-        ]
-        .spacing(18);
-        // Windows: updates from GitHub (install once, new versions come by themselves).
-        let body = if crate::updater::supported() {
-            use crate::updater::Status;
-            let state = match &self.update {
-                Status::Idle => trf("Version {}", &[&crate::updater::VERSION]),
-                Status::Checking => tr("Sucht nach Updates …").to_string(),
-                Status::UpToDate => trf("Version {}: aktuell", &[&crate::updater::VERSION]),
-                Status::Ready(v) => trf("n0te {} ist bereit: installiert sich beim nächsten Start", &[v]),
-                Status::Available(v, _) => trf("n0te {} ist da (tragbare Version: bitte neu herunterladen)", &[v]),
-                Status::Failed(e) => trf("Update-Suche ging nicht: {}", &[e]),
-            };
-            body.push(rule()).push(section(
-                tr("Updates"),
-                tr("Neue Versionen laden sich von GitHub und installieren sich beim nächsten Start."),
-                column![
-                    iced::widget::toggler(self.settings.auto_update).label(tr("Automatisch aktualisieren")).on_toggle(Message::AutoUpdate).size(20).text_size(14).spacing(12).style(theme::switch),
-                    row![
-                        text(state).size(13).color(theme::p().muted),
-                        Space::new().width(Length::Fill),
-                        button(theme::btn_small(tr("Jetzt suchen"))).padding(theme::pad()).on_press_maybe((self.update != Status::Checking).then_some(Message::CheckUpdate)).style(theme::ghost),
-                    ]
-                    .align_y(Alignment::Center),
-                ]
-                .spacing(10)
-                .into(),
-            ))
-        } else {
-            body
-        };
-        let col = column![
-            row![theme::heading(tr("Einstellungen"), 24.0), Space::new().width(Length::Fill), button(theme::btn_small(tr("Schließen"))).padding(theme::pad()).on_press(Message::ShowSettings(false)).style(theme::ghost)].align_y(Alignment::Center),
-            iced::widget::scrollable(body).spacing(10).style(theme::scroll_dark).height(Length::Shrink),
-            text(format!("{} {} · {}", crate::app_name(), crate::updater::VERSION, trf("Gespeichert in {}", &[&crate::settings::path().display()]))).font(theme::meta_font()).size(11.5).color(theme::p().muted),
-        ]
-        .spacing(20);
-        container(container(col).padding(26).width(Length::Fixed(860.0)).max_height(820.0).style(theme::panel)).padding(Padding { top: 40.0, ..Padding::ZERO }).center_x(Length::Fill).into()
     }
 
     /// The notebook screen: the toolbar for the active pane, live with the tablet, the panes
@@ -4801,50 +4518,6 @@ async fn n0bridge(args: Vec<String>) -> Result<String, String> {
 fn scannable_qr(data: &iced::widget::qr_code::Data, cell: f32) -> Element<'_, Message> {
     let qr = iced::widget::qr_code(data).cell_size(cell).style(|_| iced::widget::qr_code::Style { cell: iced::Color::BLACK, background: iced::Color::WHITE });
     container(qr).padding(4.0 * cell).style(|_| container::Style { background: Some(iced::Color::WHITE.into()), ..Default::default() }).into()
-}
-
-/// A settings section: title and explanation on the left, the controls on the right.
-fn settings_section<'a>(title: &str, desc: &str, body: Element<'a, Message>) -> Element<'a, Message> {
-    row![
-        column![text(title.to_string()).font(theme::title_font()).size(15).color(theme::p().text), text(desc.to_string()).size(12).color(theme::p().muted)].spacing(3).width(Length::Fixed(190.0)),
-        Space::new().width(24),
-        container(body).width(Length::Fill),
-    ]
-    .into()
-}
-
-/// A design in miniature: its chrome, heading face, a primary and a secondary button in its
-/// shapes, and a sheet of its paper.
-fn style_preview(t: &'static theme::Palette) -> Element<'static, Message> {
-    use theme::{Fill, Heading};
-    let st = t.style;
-    let face = match st.heading {
-        Heading::Dot => theme::DOT,
-        Heading::Mono => theme::MONO_BOLD,
-        Heading::Sans => theme::SANS_BOLD,
-        Heading::Serif => theme::SERIF_MEDIUM,
-    };
-    let r = st.button.min(7.0);
-    let primary = container(Space::new().width(30).height(11)).style(move |_| container::Style { background: Some(t.accent.into()), border: iced::Border { radius: r.into(), ..Default::default() }, ..Default::default() });
-    let secondary = container(Space::new().width(24).height(11)).style(move |_| {
-        let (bg, line) = match st.fill {
-            Fill::Outline => (iced::Color::TRANSPARENT, t.border),
-            Fill::Tonal => (if t.dark { theme::alpha(t.accent, 0.22) } else { t.surface_2 }, iced::Color::TRANSPARENT),
-            Fill::Rule => (iced::Color::TRANSPARENT, theme::alpha(t.text, 0.6)),
-        };
-        container::Style { background: Some(bg.into()), border: iced::Border { radius: r.into(), width: if line.a > 0.0 { 1.0 } else { 0.0 }, color: line }, ..Default::default() }
-    });
-    let sheet = container(Space::new().width(30).height(40)).style(move |_| container::Style { background: Some(t.paper.into()), border: iced::Border { radius: st.card.min(3.0).into(), ..Default::default() }, ..Default::default() });
-    let face_row = row![
-        column![text(if st.heading == Heading::Dot { "aa" } else { "Aa" }).font(face).size(if st.heading == Heading::Dot { 26 } else { 22 }).color(t.text), row![primary, Space::new().width(5), secondary]].spacing(6),
-        Space::new().width(Length::Fill),
-        sheet,
-    ]
-    .align_y(Alignment::Center);
-    container(iced::widget::Stack::new().push(container(face_row).padding([10, 12])).push_under(crate::decor::still(t)))
-    .width(Length::Fill)
-    .style(move |_| container::Style { background: Some(t.chrome.into()), border: iced::Border { radius: st.card.min(10.0).into(), width: 1.0, color: t.border }, ..Default::default() })
-    .into()
 }
 
 /// A design file read for import (settings › Design): the design with what was adjusted and

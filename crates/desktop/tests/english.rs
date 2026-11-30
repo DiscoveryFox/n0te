@@ -11,6 +11,7 @@ use iced::keyboard::key::Named;
 use n0te_core::store::Library;
 use n0te_desktop::app::{Message, Screen};
 use n0te_desktop::i18n::{self, Lang, tr};
+use n0te_desktop::settings_ui::{Msg, Section};
 use n0te_desktop::{App, demo, theme};
 
 fn temp_root(tag: &str) -> std::path::PathBuf {
@@ -151,11 +152,34 @@ fn the_demo_notebook_speaks_english() {
 fn the_settings_speak_english() {
     let (mut h, _) = english_library("settings");
     h.message(Message::ShowSettings(true));
+    h.message(Message::SettingsUi(Msg::Section(Section::Design)));
     h.frame();
-    assert_shows(&mut h, &["Settings", "Theme", "Spacing", "Between pages", "Text", "Language", "Automatic", "Deutsch", "English", "Devices", "Light", "Ocean", "Forest", "Close"]);
-    let footer = format!("{} {} · Saved in {}", n0te_desktop::app_name(), n0te_desktop::updater::VERSION, n0te_desktop::settings::path().display());
-    assert_shows(&mut h, &[footer.as_str(), "Soft and calm: surfaces, not lines"]);
-    assert_hidden(&mut h, &["Abstände", "Sprache", "Geräte", "Hell", "Ozean"]);
+    // The list of sections, and the designs.
+    assert_shows(&mut h, &["Settings", "Theme", "Tablet", "Input", "Pages & view", "Paper", "Text & formulas", "Language", "Diagnostics", "What's new", "About n0te"]);
+    assert_shows(&mut h, &["Colors, shapes and type. Exported PDFs stay white.", "Classic", "Special", "Light", "Ocean", "Forest", "Soft and calm: surfaces, not lines"]);
+    assert_hidden(&mut h, &["Einstellungen", "Klassisch", "Hell", "Ozean", "Sprache", "Neuigkeiten"]);
+    let footer = format!("{} {} · {} {} · Saved in {}", n0te_desktop::app_name(), n0te_desktop::updater::VERSION, std::env::consts::OS, std::env::consts::ARCH, n0te_desktop::settings::path().display());
+    let newest = format!("Version {} · {} · latest", n0te_desktop::settings_ui::changes()[0].version, n0te_desktop::settings_ui::changes()[0].date);
+    let sections: [(Section, Vec<&str>, Vec<&str>); 8] = [
+        (Section::Pages, vec!["Pages", "Spacing", "Between pages (below)", "To side pages (beside)", "Take over the table of contents of PDFs"], vec!["Abstände", "Seiten"]),
+        (Section::Paper, vec!["Blank", "Lines", "Grid", "Dots", "Page size", "Portrait", "Landscape", "Custom …"], vec!["Kästchen", "Hoch"]),
+        (Section::Text, vec!["Center formulas", "A line with only $$…$$ and formula blocks sit in the middle"], vec!["Formeln zentrieren"]),
+        (Section::Language, vec!["Automatic", "Deutsch", "English", "Automatic: on Windows, the system's language."], vec!["Automatisch"]),
+        (Section::Devices, vec!["Sync straight between tablet and laptop, without a server and without n0bridge."], vec![]),
+        (Section::Input, vec!["Touchpad", "Momentum", "The page glides on after a swipe; touch to stop it"], vec!["Schwung"]),
+        (Section::Diagnose, vec!["Crash reports", "No new crash since the last start.", "Files", "Library", footer.as_str()], vec!["Dateien", "Bibliothek"]),
+        (Section::News, vec![newest.as_str()], vec!["neueste"]),
+    ];
+    for (section, english, german) in sections {
+        h.message(Message::SettingsUi(Msg::Section(section)));
+        h.frame();
+        assert_shows(&mut h, &english);
+        assert_hidden(&mut h, &german);
+    }
+    h.message(Message::SettingsUi(Msg::Section(Section::About)));
+    h.frame();
+    assert_shows(&mut h, &["About n0te", "Fonts: Space Grotesk, Space Mono, Doto, Noto Serif (SIL Open Font License)."]);
+    h.message(Message::SettingsUi(Msg::Section(Section::Design)));
     h.message(Message::ShowSettings(false));
     h.frame();
 }

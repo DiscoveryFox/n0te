@@ -1,5 +1,6 @@
-//! Designs, in a test binary (a process) of their own: the design is app-wide, and switching it
-//! while the UI tests run beside it moved their buttons between finding and clicking them.
+//! Designs and the settings screen, in a test binary (a process) of their own: the design is
+//! app-wide, and switching it while the UI tests run beside it moved their buttons between
+//! finding and clicking them.
 
 mod harness;
 
@@ -8,6 +9,7 @@ use iced::Size;
 use n0te_core::store::Library;
 use n0te_desktop::App;
 use n0te_desktop::app::{Message, Screen};
+use n0te_desktop::settings_ui::{Msg, Section};
 
 fn temp_root(tag: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("n0te-designs-{tag}-{}-{}", std::process::id(), n0te_core::ids::new_id(9)))
@@ -65,23 +67,43 @@ fn a_design_from_an_ai_is_previewed_saved_applied_and_deleted() {
     h.app.designs_dir = root.join("designs");
     h.message(Message::Back);
     h.message(Message::ShowSettings(true));
+    h.message(Message::SettingsUi(Msg::Section(Section::Design)));
+    // A window tall enough for the whole design section (the harness finds widgets where they
+    // are laid out, not where a scroll moved them).
+    h.size = Size::new(1600.0, 2000.0);
+    // "Mit KI gestalten" (below the designs): the three steps in a dialog; Esc closes the
+    // dialog, not the settings.
+    click(&mut h, "Mit KI gestalten");
+    assert!(h.app.settings_page.ai, "the AI dialog is open");
+    assert!(shows(&mut h, "Anleitung kopieren") && shows(&mut h, "Antwort einfügen"));
+    escape(&mut h);
+    assert!(!h.app.settings_page.ai && h.app.show_settings, "Esc closed the dialog, the settings stay");
     // Junk lists its problems; the AI's whole answer (prose, fences, a trailing comma) reads.
     h.message(Message::DesignText(Some("das ist kein Design".into())));
     assert!(matches!(&h.app.design_read, Some(DesignRead::Bad { errors }) if !errors.is_empty()));
     h.frame();
-    h.message(Message::DesignDiscard);
+    assert!(shows(&mut h, "Das Design passt noch nicht") && shows(&mut h, "Fehler kopieren"));
+    escape(&mut h);
+    assert!(h.app.design_read.is_none() && h.app.show_settings, "Esc put the errors away");
     let answer = "Hier:\n```json\n{\"name\":\"Minze\",\"colors\":{\"background\":\"#0b1512\",\"surface\":\"#11201b\",\"text\":\"#e8f5ef\",\"accent\":\"#2dd4a0\"},\"decorations\":[\"stars\"],}\n```";
     h.message(Message::DesignText(Some(answer.into())));
     assert!(matches!(&h.app.design_read, Some(DesignRead::Ok { design, .. }) if design.name == "Minze"));
     h.frame();
-    h.message(Message::DesignSave(true));
+    assert!(shows(&mut h, "Neues Design") && shows(&mut h, "Minze") && shows(&mut h, "Nur speichern"), "the preview card in its dialog");
+    click(&mut h, "Übernehmen");
     assert!(h.app.design_read.is_none());
     assert_eq!(theme::p().id, "minze");
     assert_eq!(h.app.settings.theme, "minze");
     assert!(root.join("designs/minze.json").is_file());
     assert!(theme::imported().iter().any(|t| t.id == "minze" && !t.builtin));
     h.frame();
-    // Deleting the design in use goes back to Nothing.
+    // Deleting the design in use asks first, then goes back to Nothing.
+    assert!(shows(&mut h, "Eigene"), "your own designs have a group");
+    click(&mut h, "Löschen");
+    assert_eq!(h.app.design_deleting.as_deref(), Some("minze"));
+    assert!(shows(&mut h, "„Minze“ löschen?"));
+    escape(&mut h);
+    assert!(h.app.design_deleting.is_none() && theme::p().id == "minze", "Esc keeps it");
     h.message(Message::DesignDelete(Some("minze".into())));
     h.frame();
     h.message(Message::DesignDeleteConfirmed("minze".into()));
@@ -92,6 +114,12 @@ fn a_design_from_an_ai_is_previewed_saved_applied_and_deleted() {
     std::fs::write(root.join("big.json"), "x".repeat(n0te_core::design::MAX_BYTES + 1)).unwrap();
     h.message(Message::FileDropped(root.join("big.json")));
     assert!(h.app.design_read.is_none());
+    // A design card switches to its design.
+    h.message(Message::ShowSettings(true));
+    h.message(Message::SettingsUi(Msg::Section(Section::Design)));
+    click(&mut h, n0te_desktop::theme::builtins()[1].title());
+    assert_eq!(theme::p().id, theme::builtins()[1].id, "the card picked its design");
+    h.message(Message::SetTheme("nothing"));
 }
 
 #[test]
@@ -104,8 +132,88 @@ fn every_design_draws_the_library_and_the_settings() {
         h.message(Message::SetTheme(t.id.as_str()));
         h.frame();
         h.message(Message::ShowSettings(true));
-        h.frame();
+        // Every section in every design (shapes, voices and fills differ).
+        for s in n0te_desktop::settings_ui::sections() {
+            h.message(Message::SettingsUi(Msg::Section(s)));
+            h.frame();
+        }
         h.message(Message::ShowSettings(false));
     }
     h.message(Message::SetTheme("nothing"));
+}
+
+/// The settings are a screen of their own, as on the tablet: the sections on the left, the open
+/// one on the right; the settings change what they say; back goes where they were opened from.
+#[test]
+fn the_settings_are_a_screen_of_sections_and_back_goes_where_they_came_from() {
+    use n0te_core::notebook::Background;
+    let _turn = THEME.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut h, _root, _nb) = blank_notebook("screen");
+    h.message(Message::SetTheme("nothing"));
+    // From the notebook: the screen takes the window, the notebook waits behind it.
+    h.message(Message::ShowSettings(true));
+    h.frame();
+    assert!(shows(&mut h, "Einstellungen"), "the heading");
+    for s in n0te_desktop::settings_ui::sections() {
+        assert!(shows(&mut h, s.label()), "the list has {s:?}");
+    }
+    assert!(shows(&mut h, "Klassisch") && shows(&mut h, "Besonders") && shows(&mut h, "Mit KI gestalten"), "Design opens first");
+    // A section from the list.
+    click(&mut h, "Papier");
+    assert_eq!(h.app.settings_page.section, Section::Paper);
+    assert!(shows(&mut h, "Für neue Notizbücher; ein Notizbuch behält sein Papier für neue Seiten") && !shows(&mut h, "Klassisch"));
+    click(&mut h, "Punkte");
+    assert_eq!((h.app.settings.paper, h.app.new_paper), (Background::Dots, Background::Dots), "new notebooks start with dots");
+    assert!(shows(&mut h, "Punktabstand"), "the spacing of the paper chosen");
+    click(&mut h, "Quer");
+    assert!(h.app.settings.new_w > h.app.settings.new_h, "new notebooks in landscape");
+    click(&mut h, "Eigene …");
+    assert!(h.app.size_text.is_some() && shows(&mut h, "Breite (mm)"), "a size of its own");
+    // The other sections: a switch, a slider's value, the language.
+    click(&mut h, "Text & Formeln");
+    assert!(h.app.size_text.is_none(), "the fields closed with the section");
+    let centred = h.app.settings.formula_center;
+    click(&mut h, "Formeln zentrieren");
+    assert_eq!(h.app.settings.formula_center, !centred, "the row switched it");
+    click(&mut h, "Seiten & Ansicht");
+    assert!(shows(&mut h, "Zwischen Seiten (unten)") && shows(&mut h, "Inhaltsverzeichnis von PDFs übernehmen"));
+    click(&mut h, "Sprache");
+    assert!(shows(&mut h, "Automatisch") && shows(&mut h, "English"));
+    click(&mut h, "Tablet");
+    assert!(shows(&mut h, "Sync direkt zwischen Tablet und Laptop, ohne Server und ohne n0bridge."));
+    click(&mut h, "Neuigkeiten");
+    let newest = &n0te_desktop::settings_ui::changes()[0];
+    assert!(shows(&mut h, &newest.title), "the newest version's title: {}", newest.title);
+    click(&mut h, "Über n0te");
+    assert!(shows(&mut h, &format!("Version {}", n0te_desktop::updater::VERSION)));
+    // Esc: back to the notebook, which stayed open; the section is remembered.
+    escape(&mut h);
+    assert!(!h.app.show_settings && matches!(h.app.screen, Screen::Notebook(_)), "back in the notebook");
+    h.message(Message::ShowSettings(true));
+    assert_eq!(h.app.settings_page.section, Section::About, "the section stays, as on the tablet");
+    // From the library, the back arrow leads back there.
+    h.message(Message::SettingsUi(Msg::Close));
+    h.message(Message::Back);
+    h.message(Message::ShowSettings(true));
+    h.frame();
+    h.message(Message::SettingsUi(Msg::Close));
+    assert!(!h.app.show_settings && matches!(h.app.screen, Screen::Library));
+}
+
+/// Whether `label` shows, in whatever case the design writes it.
+fn shows(h: &mut Harness, label: &str) -> bool {
+    [label.to_string(), n0te_desktop::theme::cased(label), label.to_uppercase(), label.to_lowercase()].iter().any(|l| h.find(l.as_str()).is_some())
+}
+
+/// Clicks the text `label` (in the design's case).
+#[track_caller]
+fn click(h: &mut Harness, label: &str) {
+    let at = [n0te_desktop::theme::cased(label), label.to_string()].iter().find_map(|l| h.find(l.as_str())).unwrap_or_else(|| panic!("{label:?} not on screen"));
+    h.click(at.center());
+}
+
+/// Esc as the keyboard subscription delivers it (the harness doesn't run subscriptions).
+fn escape(h: &mut Harness) {
+    let iced::Event::Keyboard(e) = h.key_event(iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape), None)[0].clone() else { unreachable!() };
+    h.message(Message::Key(e));
 }
