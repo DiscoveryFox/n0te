@@ -11,6 +11,13 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("0.39.0", "30. Nov. 2026", "Eine ruhigere Werkzeugleiste", listOf(
+            "Der Farbeimer ist aus der Leiste verschwunden: eine Farbe aus der Leiste in eine umrandete Fläche ziehen füllt sie – durchscheinend oder schraffiert (im Farbmenü); ein Tipp wählt die Farbe wie bisher",
+            "In der Leiste verrutscht nichts mehr: der Titel ist immer gleich breit, das Favoriten-Plus und die Schreiblupe bleiben an ihrem Platz",
+            "Board öffnen und verlassen sowie Text/Stift auf Textseiten sind jetzt Chips unten rechts",
+            "Füllen in einem geöffneten Board trifft wieder die richtige Seite",
+            "Dasselbe in n0te Tablet am PC",
+        )),
         Entry("0.38.0", "30. Nov. 2026", "n0te am PC sieht aus wie die App", listOf(
             "n0te Laptop und n0te Tablet (Windows und Linux) sehen jetzt aus wie die Android-App: dieselben Knöpfe, Symbole, Menüs und Dialoge, in jedem Design",
             "Am PC: Bibliothek mit „Zuletzt bearbeitet“, Karten mit der ersten Seite und den Dialogen der App; Einstellungen als eigene Ansicht mit Abschnitten",

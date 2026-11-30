@@ -6,6 +6,27 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [0.39.0] - 2026-11-30
+
+0.37.1 and 0.38.0 had no GitHub release of their own, so this release also brings their changes
+if you come from 0.37.0: n0te Laptop and n0te Tablet look like the Android app, the Windows
+installer explains n0te Tablet for laptops with a pen, pasted cut-outs reach guests behind the
+laptop, pasting onto writing works, graphs move on the page by their axes (details under 0.38.0
+and 0.37.1 in [CHANGELOG.md](https://github.com/DiscoveryFox/n0te/blob/main/CHANGELOG.md)).
+
+### Changed
+
+- A calmer tool bar (tablet and n0te Tablet): the paint bucket is gone from it. Drag a colour
+  out of the bar into a closed area to fill it, see-through or hatched (the colour's menu says
+  which); a tap still picks the colour.
+- Nothing moves in the tool bar any more: the title is always as wide, the favourite "+" and the
+  writing magnifier keep their places (greyed while they can't be used), and opening or leaving
+  a board and the text/pen switch of text pages are chips at the bottom right.
+
+### Fixed
+
+- Filling an area in a board opened on its own went to the wrong page.
+
 ## [0.38.0] - 2026-11-30
 
 ### Changed
