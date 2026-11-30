@@ -529,7 +529,7 @@ impl Tablet {
 }
 
 /// Where a window point lands: the pane, its camera's screen rectangle, the page point.
-fn locate(app: &App, x: f32, y: f32) -> Option<(PaneKey, Camera, Point)> {
+pub(super) fn locate(app: &App, x: f32, y: f32) -> Option<(PaneKey, Camera, Point)> {
     let Screen::Notebook(s) = &app.screen else { return None };
     let p = Point::new(x, y);
     s.panes.iter().find_map(|o| {
@@ -690,10 +690,8 @@ impl App {
                 }
             }
             Msg::EraserSize(r) => self.tablet.eraser_size = r.clamp(3.0, 60.0),
-            Msg::FillHatch(on) => {
-                self.tablet.fill_hatch = on;
-                self.tablet.tool = Tool::Fill;
-            }
+            // How a colour dragged into an area fills it (the pen stays the pen).
+            Msg::FillHatch(on) => self.tablet.fill_hatch = on,
             Msg::Fountain(f) => {
                 let o = &mut self.tablet.fountain;
                 match f {

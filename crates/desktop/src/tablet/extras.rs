@@ -195,6 +195,26 @@ impl App {
     /// Fills the closed area at `at` (page point) of `placed` with the colour in use: a tint
     /// (hatching, as its menu says). Tells when the area isn't closed.
     pub(super) fn fill_at(&mut self, nb: &str, placed: &Placed, at: Point) {
+        self.fill_with(nb, placed, at, self.tablet.ink(), self.tablet.fill_hatch);
+    }
+
+    /// A colour dragged out of the bar and let go at window point (x, y): the closed area there
+    /// fills with it (see-through, or hatched as the colour menu says).
+    pub fn drop_fill(&mut self, color: u32, x: f32, y: f32) {
+        let Some((key, _, at)) = super::locate(self, x, y) else { return };
+        let Screen::Notebook(split) = &mut self.screen else { return };
+        split.active = key;
+        let Some(o) = split.pane(key) else { return };
+        let nb = o.id.clone();
+        let Some(placed) = o.pages.sheet_at(at.x, at.y).cloned() else { return };
+        if self.read_only_nb(&nb) {
+            self.say(tr("Nur lesen: ändern kann, wer dich eingeladen hat").to_string());
+            return;
+        }
+        self.fill_with(&nb, &placed, at, color, self.tablet.fill_hatch);
+    }
+
+    fn fill_with(&mut self, nb: &str, placed: &Placed, at: Point, ink: u32, hatch: bool) {
         let (lx, ly) = (at.x - placed.rect.x0, at.y - placed.rect.y0);
         let Some(s) = self.tablet_sheet(nb, &placed.sheet_id) else { return };
         let walls: Vec<Vec<f32>> = s.strokes().iter().filter(|st| st.brush.base_kind() != n0te_core::ink::KIND_FILL).map(|st| n0te_core::ink::outline(&st.points, &st.brush)).collect();
@@ -203,8 +223,7 @@ impl App {
             self.say(tr("Die Fläche ist nicht geschlossen").to_string());
             return;
         };
-        let hatch = self.tablet.fill_hatch;
-        let color = (self.tablet.ink() & 0x00FF_FFFF) | if hatch { 0xFF00_0000 } else { 0x5900_0000 };
+        let color = (ink & 0x00FF_FFFF) | if hatch { 0xFF00_0000 } else { 0x5900_0000 };
         let brush = n0te_core::ink::Brush { width: 0.8, thinning: 0.0, color, kind: n0te_core::ink::KIND_FILL }.with_dash(if hatch { 1 } else { 0 });
         let pts: Vec<InkPoint> = poly.into_iter().map(|(x, y)| InkPoint { x, y, pressure: 0.5, t_ms: 0 }).collect();
         self.edit_tracked(nb, &placed.sheet_id, |s| s.add_stroke(brush, &pts).map(|_| ()));

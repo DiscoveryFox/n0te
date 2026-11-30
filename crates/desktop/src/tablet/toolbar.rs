@@ -60,7 +60,7 @@ const DIVIDER: f32 = 13.0;
 /// How wide the tool group is at most (px): with every favourite there is and "+", so the bar
 /// keeps its rows (and its height) whatever tool is picked.
 pub fn tools_w(t: &Tablet) -> f32 {
-    let tools = 5.0 * TOOL + 2.0 * WIDE + 6.0 * GAP;
+    let tools = 4.0 * TOOL + 2.0 * WIDE + 5.0 * GAP;
     let colors = 6.0 * 30.0;
     let widths = 4.0 * 32.0 + 3.0 * GAP;
     let favs = (t.favourites.len() as f32) * (32.0 + GAP) + TOOL;
@@ -102,9 +102,10 @@ fn favourite<'a>(c: u32, width: f32, marker: bool, on: bool, i: usize) -> Elemen
     mouse_area(b).on_right_press(msg(Msg::RemoveFavourite(i))).into()
 }
 
-/// The tool group (ToolGroup): pen, marker, bucket, eraser, selection, laser, text | colours |
-/// widths | favourites. A second click on the pen, the bucket, the eraser or the selection opens
-/// its menu, as does a right click on it (and on a colour or a width).
+/// The tool group (ToolGroup): pen, marker, eraser, selection, laser, text | colours | widths |
+/// favourites. A second click on the pen, the eraser or the selection opens its menu, as does a
+/// right click on it (and on a colour or a width). There is no bucket: a colour dragged out of
+/// the bar into a closed area fills it.
 pub fn tools(app: &App) -> Vec<Element<'_, Message>> {
     let t = &app.tablet;
     let menu = app.chrome.menu.map(|(m, _)| m);
@@ -116,11 +117,6 @@ pub fn tools(app: &App) -> Vec<Element<'_, Message>> {
         tr("Stift · nochmal klicken: Stiftart"),
     ));
     out.push(tip(container(ui::tool(Glyph::Marker, t.tool == Tool::Marker, true).on_press(msg(Msg::Tool(Tool::Marker)))).id(tool_id("marker")).into(), tr("Marker")));
-    let fill_on = t.tool == Tool::Fill;
-    out.push(tip(
-        anchored(container(ui::tool(Glyph::Bucket, fill_on, true).on_press(hover())).id(tool_id("fill")), move |b| if fill_on { open(Menu::Fill, b) } else { msg(Msg::Tool(Tool::Fill)) }).on_hold(|b| open(Menu::Fill, b)).into(),
-        tr("Füllen: in eine geschlossene Fläche tippen"),
-    ));
     let eraser_on = t.tool == Tool::Eraser;
     let tint = if eraser_on { p().chrome } else { p().text };
     out.push(tip(
@@ -143,12 +139,16 @@ pub fn tools(app: &App) -> Vec<Element<'_, Message>> {
     out.push(tip(container(ui::tool(Glyph::Laser, t.tool == Tool::Laser, true).on_press(msg(Msg::Tool(Tool::Laser)))).id(tool_id("laser")).into(), tr("Laser")));
     out.push(tip(container(ui::tool(Glyph::Text, t.tool == Tool::Text, true).on_press(msg(Msg::Tool(Tool::Text)))).id(tool_id("text")).into(), tr("Text: tippen schreibt")));
     out.push(ui::bar_divider());
-    // Colours: a click picks, a right click opens the palettes (the menu says which colour).
+    // Colours: a click picks, a right click opens the palettes (the menu says which colour),
+    // dragged out into a closed area a colour fills it.
     let pal = pens::PALETTES[t.palette % pens::PALETTES.len()];
     let mut colors = row![].spacing(0).align_y(Alignment::Center);
     for (i, c) in pal.iter().enumerate() {
         let on = i == t.color && matches!(t.tool, Tool::Pen | Tool::Marker) || (menu == Some(Menu::Color(i)));
-        colors = colors.push(container(anchored(ui::swatch(argb(*c | 0xFF00_0000), on).on_press(msg(Msg::Color(i))), |_| hover()).on_hold(move |b| open(Menu::Color(i), b))).id(tool_id(&format!("color-{i}"))));
+        let rgb = *c & 0x00FF_FFFF;
+        let swatch = anchored(ui::swatch(argb(*c | 0xFF00_0000), on).on_press(msg(Msg::Color(i))), |_| hover()).on_hold(move |b| open(Menu::Color(i), b));
+        let dragged = widgets::drag_source(swatch, move |at| Message::Chrome(crate::editor::Msg::ColorDrag(rgb, at)), move |at| Message::Chrome(crate::editor::Msg::ColorDrop(rgb, at)));
+        colors = colors.push(tip(container(dragged).id(tool_id(&format!("color-{i}"))).into(), tr("Farbe · in eine umrandete Fläche ziehen füllt sie")));
     }
     out.push(colors.into());
     out.push(ui::bar_divider());
@@ -182,7 +182,6 @@ pub fn menu(app: &App, m: Menu) -> Option<Element<'_, Message>> {
         Menu::Pen => pen_menu(t),
         Menu::Eraser => eraser_menu(t),
         Menu::Select => select_menu(t),
-        Menu::Fill => fill_menu(t),
         Menu::Instrument => instrument_menu(t),
         Menu::Width(i) => width_menu(t, i),
         Menu::Color(i) => palette_menu(t, i),
@@ -288,10 +287,6 @@ fn select_menu(t: &Tablet) -> Element<'_, Message> {
 }
 
 /// The bucket: a see-through tint, or hatching.
-fn fill_menu(t: &Tablet) -> Element<'_, Message> {
-    ui::menu(240.0, vec![ui::section(tr("Füllen")), ui::menu_row(tr("Fläche (durchscheinend)"), !t.fill_hatch, msg(Msg::FillHatch(false))), ui::menu_row(tr("Schraffur"), t.fill_hatch, msg(Msg::FillHatch(true)))])
-}
-
 /// The instrument's name.
 fn instrument_label(k: u8) -> &'static str {
     match k {
@@ -352,12 +347,18 @@ fn palette_menu(t: &Tablet, _slot: usize) -> Element<'_, Message> {
     for (k, name) in pens::PALETTE_NAMES.iter().enumerate() {
         names = names.push(ui::small_choice(tr(name), k == at).on_press(msg(Msg::Palette(k))));
     }
+    let check = |on: bool| if on { Some("✓") } else { None };
     ui::menu(
         340.0,
         vec![
             ui::section(tr("Palette")),
             container(row![arrow(Glyph::Left, (at + n - 1) % n), middle, arrow(Glyph::Right, (at + 1) % n)].align_y(Alignment::Center)).padding([4, 10]).into(),
             container(names.wrap().vertical_spacing(5)).padding([6, 16]).into(),
+            ui::divider(),
+            // What a colour dragged into a closed area does (Android's colour menu).
+            ui::section(tr("Füllen · Farbe in eine Fläche ziehen")),
+            ui::item(Glyph::Bucket, tr("Fläche (durchscheinend)"), check(!t.fill_hatch), msg(Msg::FillHatch(false))),
+            ui::item(Glyph::Bucket, tr("Schraffur"), check(t.fill_hatch), msg(Msg::FillHatch(true))),
         ],
     )
 }

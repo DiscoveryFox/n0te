@@ -970,6 +970,8 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Format", "Page size"),
     ("Für neue Notizbücher; jede Seite lässt sich später drehen oder ändern: auf die Seitenzahl klicken", "For new notebooks; every page can be turned or changed later: click the page number"),
     ("Breite (mm)", "Width (mm)"),
+    ("Farbe · in eine umrandete Fläche ziehen füllt sie", "Colour · drag it into a closed area to fill it"),
+    ("Füllen · Farbe in eine Fläche ziehen", "Fill · drag a colour into an area"),
     ("Höhe (mm)", "Height (mm)"),
     ("Jetzt nach Updates suchen", "Check for updates now"),
     ("Version {} installieren", "Install version {}"),

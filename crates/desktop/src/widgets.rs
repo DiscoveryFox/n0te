@@ -762,3 +762,106 @@ mod popup_tests {
         assert_eq!(at.y, 640.0 - 10.0 - 200.0);
     }
 }
+
+/// Something that can be dragged out (a colour of the bar): a press on it and a move of more
+/// than a few px make a drag; while it lasts every move reports where the pointer is
+/// (`on_move`, window px), letting go reports where it was let go (`on_drop`). A click without
+/// moving stays the content's (it picks the colour).
+pub struct DragSource<'a, Message> {
+    content: Element<'a, Message>,
+    on_move: Box<dyn Fn(Point) -> Message + 'a>,
+    on_drop: Box<dyn Fn(Point) -> Message + 'a>,
+}
+
+pub fn drag_source<'a, Message>(content: impl Into<Element<'a, Message>>, on_move: impl Fn(Point) -> Message + 'a, on_drop: impl Fn(Point) -> Message + 'a) -> DragSource<'a, Message> {
+    DragSource { content: content.into(), on_move: Box::new(on_move), on_drop: Box::new(on_drop) }
+}
+
+#[derive(Default)]
+struct DragState {
+    /// Where the press was, while the button is down.
+    down: Option<Point>,
+    dragging: bool,
+}
+
+/// How far the pointer goes before a press is a drag (px).
+const DRAG_SLOP: f32 = 6.0;
+
+impl<'a, Message: Clone> Widget<Message, Theme, iced::Renderer> for DragSource<'a, Message> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<DragState>()
+    }
+    fn state(&self) -> tree::State {
+        tree::State::new(DragState::default())
+    }
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits)
+    }
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &iced::Renderer, operation: &mut dyn Operation) {
+        self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
+    }
+    fn update(&mut self, tree: &mut Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor, renderer: &iced::Renderer, clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, Message>, viewport: &Rectangle) {
+        let st = tree.state.downcast_mut::<DragState>();
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if let Some(p) = cursor.position_over(layout.bounds()) {
+                    st.down = Some(p);
+                    st.dragging = false;
+                }
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                if let Some(d) = st.down {
+                    if !st.dragging && (position.x - d.x).hypot(position.y - d.y) > DRAG_SLOP {
+                        st.dragging = true;
+                    }
+                    if st.dragging {
+                        shell.publish((self.on_move)(*position));
+                    }
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                let was = std::mem::take(&mut st.dragging);
+                st.down = None;
+                if was {
+                    if let Some(p) = cursor.position() {
+                        shell.publish((self.on_drop)(p));
+                    }
+                    // The content still hears that the button is up (it isn't under the pointer,
+                    // so it doesn't click): else it stays pressed and the next click is lost.
+                    self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
+                    shell.capture_event();
+                    return;
+                }
+            }
+            _ => {}
+        }
+        self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
+    }
+    fn mouse_interaction(&self, tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle, renderer: &iced::Renderer) -> mouse::Interaction {
+        if tree.state.downcast_ref::<DragState>().dragging {
+            return mouse::Interaction::Grabbing;
+        }
+        self.content.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+    }
+    fn draw(&self, tree: &Tree, renderer: &mut iced::Renderer, theme: &Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
+        self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
+    }
+    fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'b>, renderer: &iced::Renderer, viewport: &Rectangle, translation: Vector) -> Option<overlay::Element<'b, Message, Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
+    }
+}
+
+impl<'a, Message: Clone + 'a> From<DragSource<'a, Message>> for Element<'a, Message> {
+    fn from(w: DragSource<'a, Message>) -> Self {
+        Element::new(w)
+    }
+}

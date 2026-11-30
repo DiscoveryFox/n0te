@@ -36,7 +36,6 @@ pub enum Menu {
     Pen,
     Eraser,
     Select,
-    Fill,
     Instrument,
     Width(usize),
     Color(usize),
@@ -66,6 +65,8 @@ pub struct Chrome {
     pub zoom_lock: bool,
     /// The selection tool puts space in (else the lasso), the last way picked.
     pub select_space: bool,
+    /// A colour being dragged out of the bar to fill an area: which, and where the pointer is.
+    pub color_drag: Option<(u32, Point)>,
 }
 
 #[derive(Debug, Clone)]
@@ -92,6 +93,10 @@ pub enum Msg {
     Export(ExportWhat),
     /// A right click on the page at a window point (n0te Tablet: the hold menu).
     Hold(Point),
+    /// A colour (0xRRGGBB) dragged out of the bar is at a window point (n0te Tablet).
+    ColorDrag(u32, Point),
+    /// …and let go there: the closed area under it fills.
+    ColorDrop(u32, Point),
     /// A menu's action: the menu closes, then the message runs.
     Run(Box<Message>),
 }
@@ -475,7 +480,22 @@ pub fn layers<'a>(app: &'a App, s: &'a Split, base: Element<'a, Message>) -> Ele
     } else {
         (Space::new().into(), Space::new().into())
     };
-    stack![base, under, over].into()
+    // A colour being dragged to fill: a drop of it under the pointer.
+    let drop: Element<'a, Message> = match app.chrome.color_drag {
+        Some((c, at)) => {
+            let fill = pages::argb(c | 0xFF00_0000);
+            let dark = 0.2126 * fill.r + 0.7152 * fill.g + 0.0722 * fill.b < 0.5;
+            let mark = container(ui::glyph(Glyph::Bucket, if dark { Color::WHITE } else { Color::BLACK }, 20.0)).center(40).style(move |_: &Theme| container::Style {
+                background: Some(fill.into()),
+                border: iced::Border { color: p().text, width: 3.0, radius: 20.0.into() },
+                shadow: iced::Shadow { color: theme::alpha(Color::BLACK, 0.35), offset: iced::Vector::new(0.0, 3.0), blur_radius: 10.0 },
+                ..Default::default()
+            });
+            iced::widget::pin(mark).x(at.x - 20.0).y(at.y - 20.0).into()
+        }
+        None => Space::new().into(),
+    };
+    stack![base, under, over, drop].into()
 }
 
 /// "+": a page below, left or right of the one in view, a text page, a board, a group; things to
@@ -956,6 +976,14 @@ impl App {
                 let task = self.handle(Message::ShowExport(true));
                 self.export_mode = ExportWhat::Picked;
                 return task;
+            }
+            Msg::ColorDrag(c, at) => {
+                self.chrome.menu = None;
+                self.chrome.color_drag = Some((c, at));
+            }
+            Msg::ColorDrop(c, at) => {
+                self.chrome.color_drag = None;
+                self.drop_fill(c, at.x, at.y);
             }
             Msg::Hold(at) => {
                 self.page_panel = false;

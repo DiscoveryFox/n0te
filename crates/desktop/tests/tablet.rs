@@ -818,15 +818,38 @@ fn the_paint_bucket_fills_a_closed_box_and_not_an_open_page() {
     }
     h.release();
     let before = strokes(&h, &nb, &sheet).len();
-    h.message(Message::Tablet(Msg::Tool(Tool::Fill)));
-    h.click(Point::new(a.x + 70.0, a.y + 45.0));
+    // No bucket in the bar: a colour is dragged out of it into the box.
+    assert!(h.bounds_of(n0te_desktop::tablet::toolbar::tool_id("fill")).is_none(), "no bucket tool");
+    let drag = |h: &mut Harness, to: Point| {
+        let from = h.bounds_of(n0te_desktop::tablet::toolbar::tool_id("color-2")).expect("the third colour").center();
+        h.press_at(from);
+        for i in 1..=10 {
+            let t = i as f32 / 10.0;
+            h.move_to(Point::new(from.x + (to.x - from.x) * t, from.y + (to.y - from.y) * t));
+        }
+        assert!(h.app.chrome.color_drag.is_some(), "the colour follows the pointer");
+        h.release();
+        assert!(h.app.chrome.color_drag.is_none());
+    };
+    let tool = h.app.tablet.tool;
+    drag(&mut h, Point::new(a.x + 70.0, a.y + 45.0));
     let s = strokes(&h, &nb, &sheet);
     assert_eq!(s.len(), before + 1, "filled");
-    assert!(s.iter().any(|st| st.brush.base_kind() == n0te_core::ink::KIND_FILL));
-    // Outside the box, on an open page: nothing, and it says why.
-    h.click(Point::new(a.x - 150.0, a.y + 200.0));
+    let fill = s.iter().find(|st| st.brush.base_kind() == n0te_core::ink::KIND_FILL).expect("a fill");
+    let third = n0te_core::pens::PALETTES[h.app.tablet.palette % n0te_core::pens::PALETTES.len()][2] & 0x00FF_FFFF;
+    assert_eq!(fill.brush.color & 0x00FF_FFFF, third, "in the colour dragged, not the pen's");
+    assert_eq!(h.app.tablet.tool, tool, "the tool stays");
+    // Let go outside the box, on an open page: nothing, and it says why.
+    drag(&mut h, Point::new(a.x - 150.0, a.y + 200.0));
     assert_eq!(strokes(&h, &nb, &sheet).len(), before + 1);
     assert_eq!(h.app.status.as_deref(), Some("Die Fläche ist nicht geschlossen"));
+    // A click on a colour still just picks it.
+    h.frame();
+    let c4 = h.bounds_of(n0te_desktop::tablet::toolbar::tool_id("color-4")).unwrap().center();
+    h.click(c4);
+    assert_eq!(h.app.tablet.color, 4);
+    assert_eq!(strokes(&h, &nb, &sheet).len(), before + 1);
+    let _ = Msg::Tool(Tool::Pen);
 }
 
 #[test]

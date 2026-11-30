@@ -159,7 +159,6 @@ fn main() {
     if std::env::var_os("N0TE_MENU_SHOTS").is_some() {
         shoot(&mut h, Some(Menu::Eraser), tool_id("eraser"), "m-eraser");
         shoot(&mut h, Some(Menu::Select), tool_id("select"), "m-select");
-        shoot(&mut h, Some(Menu::Fill), tool_id("fill"), "m-fill");
         shoot(&mut h, Some(Menu::Instrument), editor::id("ruler"), "m-instrument");
         shoot(&mut h, Some(Menu::Width(3)), tool_id("width-3"), "m-width");
         shoot(&mut h, Some(Menu::Color(1)), tool_id("color-1"), "m-color");

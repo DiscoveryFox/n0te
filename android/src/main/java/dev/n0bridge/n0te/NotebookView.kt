@@ -773,13 +773,11 @@ class NotebookView(context: Context) : View(context) {
     private fun compassReset() { compassStage = 0; compassPreview = null; compassMovingNeedle = false }
 
     /** Fills the closed area at (lx, ly) of [p] (sheet points) with the colour in use: a tint, or hatching. */
-    private fun fillAt(m: NotebookModel, p: Placed, lx: Float, ly: Float) {
+    private fun fillAt(m: NotebookModel, p: Placed, lx: Float, ly: Float, base: Int = freeInk ?: Tools.inks[colorIdx], hatch: Boolean = Settings.fillHatch) {
         val st = m.sheets[p.sheetId] ?: return
         val walls = st.strokes.filter { it.id !in st.hidden && it.kind != KIND_FILL }.map { it.outline.toList() }
         // A board has no edge: a window round the tap.
         val area = if (p.isBoard) listOf(lx - 600f, ly - 600f, lx + 600f, ly + 600f) else listOf(0f, 0f, p.rect.width(), p.rect.height())
-        val hatch = Settings.fillHatch
-        val base = freeInk ?: Tools.inks[colorIdx]
         val b = FfiBrush(0.8f, 0f, ((base and 0x00FFFFFF) or ((if (hatch) 0xFF else 0x59) shl 24)).toUInt(), (KIND_FILL or (if (hatch) 1 shl 4 else 0)).toUByte())
         N0te.background({ fillRegion(walls, lx, ly, area, 3f) }) { r ->
             val bytes = r.getOrNull() ?: return@background
@@ -787,6 +785,20 @@ class NotebookView(context: Context) : View(context) {
             m.addStroke(p.sheetId, b, bytes, floatsOf(strokeOutline(b, bytes)))
             invalidate()
         }
+    }
+
+    /**
+     * A colour dragged out of the tool bar and let go at screen (sx, sy) of this view: the closed
+     * area there fills with it (see-through, or hatched). False when that isn't on a page.
+     */
+    fun dropFill(sx: Float, sy: Float, color: Int, hatch: Boolean): Boolean {
+        val m = model ?: return false
+        if (readOnly) return false
+        val wx = toWorldX(sx); val wy = toWorldY(sy)
+        // In a board on its own the points are the board's (as for pasting).
+        val p = board ?: m.placed.firstOrNull { it.rect.contains(wx, wy) } ?: return false
+        fillAt(m, p, wx - p.rect.left, wy - p.rect.top, color, hatch)
+        return true
     }
 
     /** Where a pin snaps near (wx, wy): ends and crossings of the page's strokes (world). */
@@ -3300,7 +3312,7 @@ class NotebookView(context: Context) : View(context) {
         // The paint bucket: a tap fills the closed area there (bounded by the page's ink).
         if (tool == Tool.FILL && !erasing && !readOnly) {
             action = Action.TAP; target = null
-            m.placed.firstOrNull { it.rect.contains(wx, wy) }?.let { fillAt(m, it, wx - it.rect.left, wy - it.rect.top) }
+            (board ?: m.placed.firstOrNull { it.rect.contains(wx, wy) })?.let { fillAt(m, it, wx - it.rect.left, wy - it.rect.top) }
             return
         }
         if (tool == Tool.LASER && !erasing) {

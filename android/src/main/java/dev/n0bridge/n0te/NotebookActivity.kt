@@ -14,6 +14,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
@@ -264,6 +265,23 @@ class NotebookActivity : ComponentActivity() {
     private var paneRects by mutableStateOf<List<Area>>(emptyList())
     /** The shared toolbar's bounds: touching it doesn't change the active pane. */
     private var toolbarRect: androidx.compose.ui.geometry.Rect? = null
+
+    /** A colour dragged out of the tool bar (to fill a closed area): which, and where the finger is (root px). */
+    private data class ColorDrop(val color: Int, val at: androidx.compose.ui.geometry.Offset)
+    private var colorDrop by mutableStateOf<ColorDrop?>(null)
+
+    /** The dragged colour let go: the closed area under the finger fills with it (nothing on the bar). */
+    private fun dropColor() {
+        val d = colorDrop ?: return
+        colorDrop = null
+        if (toolbarRect?.contains(d.at) == true) return
+        val i = paneRects.indexOfFirst { it.contains(d.at.x.toInt(), d.at.y.toInt()) }
+        val p = panes.getOrNull(i) ?: return
+        val r = paneRects[i]
+        if (p.readOnly) { p.flash("Nur lesen: hier wird nichts gefüllt"); return }
+        activate(p)
+        p.view.dropFill(d.at.x - r.left, d.at.y - r.top, d.color, Settings.fillHatch)
+    }
     private var toolbarBottom by androidx.compose.runtime.mutableFloatStateOf(0f)
     private lateinit var splitLayout: SplitLayout
     /** The pane that asked for a picture or a PDF (the answer goes there). */
@@ -635,6 +653,14 @@ class NotebookActivity : ComponentActivity() {
                     toolbarRect = b
                     toolbarBottom = b.bottom
                 })
+            }
+            // The colour being dragged to fill: a drop of it under the finger.
+            colorDrop?.let { d ->
+                Box(Modifier.offset { androidx.compose.ui.unit.IntOffset((d.at.x - 20.dp.toPx()).toInt(), (d.at.y - 20.dp.toPx()).toInt()) }.size(40.dp)
+                    .shadow(6.dp, CircleShape).clip(CircleShape).background(Color(d.color)).border(3.dp, Ui.Chalk, CircleShape), contentAlignment = Alignment.Center) {
+                    val dark = androidx.core.graphics.ColorUtils.calculateLuminance(d.color) < 0.5
+                    GlyphIcon(Glyph.BUCKET, if (dark) Color.White else Color.Black, 20.dp)
+                }
             }
         }
     }
@@ -1941,6 +1967,9 @@ class NotebookActivity : ComponentActivity() {
                 // While a graph is edited only its own controls show.
                 if (graph == null) Row(Modifier.align(Alignment.BottomEnd).padding(start = 18.dp, top = 18.dp, end = 18.dp, bottom = if (chipsLift) (loupeTop + 14.dp).coerceAtLeast(0.dp) else 18.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    // On a text page: typing or writing on it (was in the tool bar, where it moved the tools).
+                    if (onTextPage && textEdit == null) ModeSwitch()
+                    if (inBoard || currentIsBoard) BoardChip()
                     GuestChip()
                     LiveChip()
                     following?.let {
@@ -1978,15 +2007,6 @@ class NotebookActivity : ComponentActivity() {
                 "add" -> Dropdown("add") { AddMenu() }
                 "export" -> ExportDialog()
                 "pen" -> Dropdown("pen") { PenMenu() }
-                "fill" -> Dropdown("fill") {
-                    Column(Modifier.width(240.dp)) {
-                        Section("Füllen")
-                        listOf(false to "Fläche (durchscheinend)", true to "Schraffur").forEach { (h, label) ->
-                            MenuRow(label, null, { Settings.set("fill_hatch", h); tool = NotebookView.Tool.FILL; applyTools(); menu = null },
-                                trailing = if (Settings.fillHatch == h) { { Text("✓", color = Ui.Red, fontSize = 15.sp) } } else null)
-                        }
-                    }
-                }
                 "instrument" -> Dropdown("instrument") {
                     Column(Modifier.width(260.dp)) {
                         Section("Instrument")
@@ -2393,8 +2413,51 @@ class NotebookActivity : ComponentActivity() {
                     horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
                     PRESETS.forEach { c -> Swatch(c, Tools.inks[i] == c, 28.dp) { pickColor(i, c) } }
                 }
+                if (Settings.toolFill) {
+                    MenuDivider()
+                    Section("Füllen · Farbe in eine Fläche ziehen")
+                    listOf(false to "Fläche (durchscheinend)", true to "Schraffur").forEach { (h, label) ->
+                        MenuRow(label, null, { Settings.set("fill_hatch", h); tick++ },
+                            trailing = if (Settings.fillHatch == h) { { Text("✓", color = Ui.Red, fontSize = 15.sp) } } else null)
+                    }
+                }
                 MenuDivider()
                 PaletteSwitcher()
+            }
+        }
+
+        /**
+         * Dragging a colour out of the bar (down onto a page) fills the closed area where it is let
+         * go, see-through or hatched (the colour menu). Instead of a bucket tool in the bar.
+         */
+        @Composable
+        fun Modifier.colorDrag(color: Int): Modifier {
+            if (!Settings.toolFill || readOnly) return this
+            val at = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
+            return this.onGloballyPositioned { at[0] = it }.pointerInput(color) {
+                detectVerticalDragGestures(
+                    onDragStart = { o -> at[0]?.takeIf { it.isAttached }?.let { colorDrop = ColorDrop(color, it.localToRoot(o)) } },
+                    onDragEnd = { dropColor() },
+                    onDragCancel = { colorDrop = null },
+                ) { change, _ ->
+                    change.consume()
+                    at[0]?.takeIf { it.isAttached }?.let { c -> colorDrop = colorDrop?.copy(at = c.localToRoot(change.position)) }
+                }
+            }
+        }
+
+        /** In a board: leave it; on a board page: open it (its own chip, so the tool bar keeps its tools in place). */
+        @Composable
+        fun BoardChip() {
+            Row(
+                Modifier.clip(RoundedCornerShape(12.dp)).background(if (inBoard) Ui.Chalk else Ui.Chip)
+                    .toolTap { if (inBoard) view.exitBoard() else view.currentSheet()?.let { view.enterBoard(it) } }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GlyphIcon(Glyph.BOARD, if (inBoard) Ui.Black else Ui.Chalk, 14.dp)
+                Text(Voice.cased(if (inBoard) "Board verlassen" else "Board öffnen"), color = if (inBoard) Ui.Black else Ui.Chalk, fontSize = 11.sp,
+                    fontFamily = Voice.metaFont, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 6.dp))
             }
         }
 
@@ -2808,8 +2871,9 @@ class NotebookActivity : ComponentActivity() {
             IconBtn(Glyph.BACK) { model?.flush(); finish() }
             IconBtn(Glyph.MENU, selected = sidebar) { sidebar = !sidebar; held = null; inlineRename = null; confirmDelete = null }
             // The title takes what room is left (the tools come first).
+            // Always as wide: a long or short title never moves the tools.
             Text(title, color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false).widthIn(min = 24.dp, max = 140.dp).padding(horizontal = 6.dp))
+                modifier = Modifier.width(132.dp).padding(horizontal = 6.dp))
             IconBtn(Glyph.SETTINGS) { openSettings() }
             // ⧉: another notebook (or this one again) beside this one.
             IconBtn(Glyph.SPLIT, selected = menu == "split", key = "split") { menu = if (menu == "split") null else "split" }
@@ -2818,22 +2882,17 @@ class NotebookActivity : ComponentActivity() {
         @Composable
         fun ToolGroup() {
             @Suppress("UNUSED_VARIABLE") val t = tick
-            if (onTextPage) ModeSwitch()
             // Pen: tap selects it (tap again or hold for the pen type).
             IconBtn(Glyph.PEN, selected = tool == NotebookView.Tool.PEN, key = "pen",
                 onLongClick = { menu = "pen" }) { if (tool == NotebookView.Tool.PEN) menu = "pen" else { tool = NotebookView.Tool.PEN; applyTools() } }
             if (Settings.toolMarker) IconBtn(Glyph.MARKER, selected = tool == NotebookView.Tool.MARKER) { tool = NotebookView.Tool.MARKER; applyTools() }
-            // The paint bucket: tap a closed area; hold for tint or hatching.
-            if (Settings.toolFill) IconBtn(Glyph.BUCKET, selected = tool == NotebookView.Tool.FILL, key = "fill", onLongClick = { menu = "fill" }) {
-                if (tool == NotebookView.Tool.FILL) menu = "fill" else { tool = NotebookView.Tool.FILL; applyTools(); flash("Füllen: in eine geschlossene Fläche tippen") }
-            }
             EraserBtn()
             if (Settings.toolLasso) SelectBtn()
             if (Settings.toolLaser) IconBtn(Glyph.LASER, selected = tool == NotebookView.Tool.LASER) { tool = NotebookView.Tool.LASER; applyTools() }
             IconBtn(Glyph.TEXT, selected = tool == NotebookView.Tool.TEXT) { tool = NotebookView.Tool.TEXT; applyTools(); flash("Text: tippen schreibt, ziehen verschiebt") }
             Divider()
             // Colours: tap picks, hold changes the colour, swipe sideways switches the palette (the
-            // swatches slide over to the next palette).
+            // swatches slide over to the next palette), drag one down into a closed area to fill it.
             androidx.compose.animation.AnimatedContent(
                 targetState = Tools.palette,
                 transitionSpec = { slideDir(paletteDir) },
@@ -2841,7 +2900,7 @@ class NotebookActivity : ComponentActivity() {
             ) { _ ->
             Row(Modifier.paletteSwipe().height(38.dp), verticalAlignment = Alignment.CenterVertically) {
                 Tools.inks.forEachIndexed { i, c ->
-                    Box(Modifier.anchor("color$i").size(30.dp).clip(CircleShape)
+                    Box(Modifier.anchor("color$i").size(30.dp).clip(CircleShape).colorDrag(c)
                         .toolTap(onLongClick = { colorIdx = i; freeInk = null; applyTools(); menu = "color:$i" }) {
                             colorIdx = i; freeInk = null; if (tool == NotebookView.Tool.ERASER || tool == NotebookView.Tool.LASSO) tool = NotebookView.Tool.PEN; applyTools()
                         }, contentAlignment = Alignment.Center) {
@@ -2899,9 +2958,9 @@ class NotebookActivity : ComponentActivity() {
                     else Box(Modifier.size(d).clip(CircleShape).background(Color(f.color)))
                 }
             }
-            if (now != null && Tools.favourites.size < Tools.MAX_FAVOURITES && now !in Tools.favourites) {
-                IconBtn(Glyph.PLUS) { if (Tools.addFavourite(now)) { tick++; flash("Als Favorit gemerkt · halten entfernt") } }
-            }
+            // Always there (greyed when there is nothing to keep), so the tools beside it never move.
+            val canAdd = now != null && Tools.favourites.size < Tools.MAX_FAVOURITES && now !in Tools.favourites
+            IconBtn(Glyph.PLUS, enabled = canAdd) { if (now != null && Tools.addFavourite(now)) { tick++; flash("Als Favorit gemerkt · halten entfernt") } }
         }
 
         @Composable
@@ -2913,9 +2972,9 @@ class NotebookActivity : ComponentActivity() {
             IconBtn(Glyph.HAND, selected = !penOnly) { penOnly = !penOnly; applyTools() }
             // The instrument: tap lays it down / takes it away, hold picks which one.
             if (Settings.toolRuler) IconBtn(Glyph.RULER, selected = rulerOn, key = "instrument", onLongClick = { menu = "instrument" }) { rulerOn = !rulerOn; applyTools() }
-            if (Settings.toolLoupe && !inBoard) IconBtn(Glyph.LOUPE, selected = loupe) { toggleLoupe() }
-            if (inBoard) IconBtn(Glyph.BOARD, selected = true) { view.exitBoard() }
-            else if (currentIsBoard) IconBtn(Glyph.BOARD) { view.currentSheet()?.let { view.enterBoard(it) } }
+            // Always in its place (greyed in a board, where it doesn't write); a board is opened
+            // and left with its chip at the bottom, so nothing here comes and goes.
+            if (Settings.toolLoupe) IconBtn(Glyph.LOUPE, selected = loupe, enabled = !inBoard) { toggleLoupe() }
             IconBtn(Glyph.PLUS, selected = menu == "add", key = "add") { menu = if (menu == "add") null else "add" }
             IconBtn(Glyph.SHARE, selected = menu == "export", key = "export") { menu = if (menu == "export") null else "export" }
         }
