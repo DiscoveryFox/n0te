@@ -60,11 +60,15 @@ pub enum Glyph {
     Star,
     Maximize,
     Restore,
+    Swap,
+    SetSquare,
+    Protractor,
+    Compass,
 }
 
 impl Glyph {
     /// Every glyph, in the Android app's order.
-    pub const ALL: [Glyph; 55] = [
+    pub const ALL: [Glyph; 59] = [
         Glyph::Bucket,
         Glyph::Loupe,
         Glyph::ArrowLeft,
@@ -120,6 +124,10 @@ impl Glyph {
         Glyph::Star,
         Glyph::Maximize,
         Glyph::Restore,
+        Glyph::Swap,
+        Glyph::SetSquare,
+        Glyph::Protractor,
+        Glyph::Compass,
     ];
 
     /// The Android name (`ARROW_LEFT`).
@@ -257,6 +265,25 @@ impl Glyph {
             Glyph::Star => vec![l(&[12.0, 3.5, 14.35, 9.26, 20.56, 9.72, 15.8, 13.74, 17.29, 19.78, 12.0, 16.5, 6.71, 19.78, 8.2, 13.74, 3.44, 9.72, 9.65, 9.26, 12.0, 3.5])],
             Glyph::Maximize => vec![l(&[4.0, 9.0, 4.0, 4.0, 9.0, 4.0]), l(&[15.0, 4.0, 20.0, 4.0, 20.0, 9.0]), l(&[20.0, 15.0, 20.0, 20.0, 15.0, 20.0]), l(&[9.0, 20.0, 4.0, 20.0, 4.0, 15.0])],
             Glyph::Restore => vec![l(&[9.0, 4.0, 9.0, 9.0, 4.0, 9.0]), l(&[15.0, 4.0, 15.0, 9.0, 20.0, 9.0]), l(&[20.0, 15.0, 15.0, 15.0, 15.0, 20.0]), l(&[4.0, 15.0, 9.0, 15.0, 9.0, 20.0])],
+            // The instruments: a Geodreieck (its long side down, the angle scale inside), a
+            // protractor (half a circle on its base line) and a compass (two legs from the hinge).
+            Glyph::SetSquare => vec![
+                l(&[2.5, 17.0, 21.5, 17.0, 12.0, 7.5, 2.5, 17.0]),
+                Arc { x: 8.5, y: 13.5, w: 7.0, h: 7.0, start: 180.0, sweep: 180.0 },
+                l(&[7.0, 17.0, 7.0, 15.5]),
+                l(&[17.0, 17.0, 17.0, 15.5]),
+            ],
+            Glyph::Protractor => vec![
+                Arc { x: 3.0, y: 7.0, w: 18.0, h: 18.0, start: 180.0, sweep: 180.0 },
+                l(&[3.0, 16.0, 21.0, 16.0]),
+                Arc { x: 9.0, y: 13.0, w: 6.0, h: 6.0, start: 180.0, sweep: 180.0 },
+                l(&[12.0, 7.0, 12.0, 9.0]),
+                l(&[5.6, 9.6, 7.0, 11.0]),
+                l(&[18.4, 9.6, 17.0, 11.0]),
+            ],
+            Glyph::Compass => vec![Circle { cx: 12.0, cy: 4.5, r: 1.8, fill: false }, l(&[11.2, 6.2, 6.5, 20.5]), l(&[12.8, 6.2, 17.5, 20.5]), l(&[8.5, 14.5, 15.5, 14.5])],
+            // Swap the two panes: an arrow each way.
+            Glyph::Swap => vec![l(&[4.0, 8.0, 20.0, 8.0]), l(&[16.0, 4.0, 20.0, 8.0, 16.0, 12.0]), l(&[20.0, 16.0, 4.0, 16.0]), l(&[8.0, 12.0, 4.0, 16.0, 8.0, 20.0])],
             Glyph::Pdf => vec![l(&[6.0, 3.0, 14.0, 3.0, 19.0, 8.0, 19.0, 21.0, 6.0, 21.0, 6.0, 3.0]), l(&[14.0, 3.0, 14.0, 8.0, 19.0, 8.0]), l(&[9.0, 14.0, 16.0, 14.0]), l(&[9.0, 17.0, 14.0, 17.0])],
         }
     }
@@ -348,7 +375,7 @@ mod tests {
             let svg = g.svg();
             assert!(svg.starts_with("<svg") && svg.ends_with("</svg>") && !svg.contains("NaN"), "{g:?}");
         }
-        assert_eq!(names.len(), 55);
+        assert_eq!(names.len(), 59);
         assert_eq!(Glyph::ArrowLeft.name(), "ARROW_LEFT");
         assert_eq!(Glyph::Pdf.name(), "PDF");
     }

@@ -189,7 +189,7 @@ class SettingsActivity : ComponentActivity() {
                         "toolbar" -> Card("Werkzeugleiste", "Welche Werkzeuge oben angeboten werden") {
                             Toggle("tool_marker", "Textmarker", null, Settings.toolMarker)
                             Toggle("tool_lasso", "Lasso", null, Settings.toolLasso)
-                            Toggle("tool_ruler", "Lineal", null, Settings.toolRuler)
+                            Toggle("tool_ruler", "Lineal & Instrumente", "Lineal, Geodreieck, Winkelmesser und Zirkel (den Knopf halten zum Wählen)", Settings.toolRuler)
                             Toggle("tool_loupe", "Schreiblupe", "Groß schreiben, klein auf der Seite: ein Schreibfeld zeigt einen Rahmen der Seite vergrößert", Settings.toolLoupe)
                             Toggle("tool_laser", "Laserpointer", "Leuchtende Spur, verschwindet von selbst (wird nicht gespeichert)", Settings.toolLaser)
                             Toggle("tool_fill", "Füllen", "Eine Farbe aus der Leiste in eine umrandete Fläche ziehen füllt sie (Schraffur: Farbe halten)", Settings.toolFill)

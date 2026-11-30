@@ -700,6 +700,8 @@ class NotebookView(context: Context) : View(context) {
         if (!p.isBoard || board != null) return
         clearSelection()
         closeLoupe()
+        // The instrument's point was in the page column's coordinates: laid down anew in the board.
+        post { if (rulerOn) bringInstrument() }
         columnTransform = floatArrayOf(scale, tx, ty)
         board = Placed(p.sheetId, p.node, p.mainNode, p.spec, RectF(0f, 0f, p.rect.width(), p.rect.height()), p.side, p.number)
         // Same picture as before (the frame stays where it was), then grow it to fill the screen.
@@ -734,6 +736,7 @@ class NotebookView(context: Context) : View(context) {
         val b = board ?: return
         clearSelection()
         board = null
+        post { if (rulerOn) bringInstrument() }
         // Back to the column: start from the frame where the board view is now, then return.
         val p = model?.placed?.firstOrNull { it.sheetId == b.sheetId }
         if (p != null) { tx -= p.rect.left * scale; ty -= p.rect.top * scale }
@@ -753,6 +756,16 @@ class NotebookView(context: Context) : View(context) {
         rulerAngle = 0f
     }
 
+    /**
+     * The instrument back where it can be used: the ruler, Geodreieck or protractor in the middle
+     * of the view, the compass without its needle (set it again). Picking the instrument in use
+     * again does this (it did nothing, so one moved out of sight couldn't be brought back).
+     */
+    fun bringInstrument() {
+        if (isCompass) compassReset() else placeRuler()
+        invalidate()
+    }
+
     // --- the compass ---------------------------------------------------------------------
     // Pen down sets the needle (snapping to stroke ends and crossings), dragging sets the radius
     // (half centimetres, or whole squares on squared paper); then the pen draws round the needle.
@@ -764,6 +777,8 @@ class NotebookView(context: Context) : View(context) {
     private var compassR = 0f
     private var compassPage: Placed? = null
     private var compassMovingNeedle = false
+    /** The needle was only tapped (not moved): the compass starts over (needle and radius anew). */
+    private var compassNeedleMoved = false
     private var compassA0 = 0f
     private var compassSweep = 0f
     private var compassLast = 0f
@@ -822,7 +837,9 @@ class NotebookView(context: Context) : View(context) {
                 val pin = pinAt(p, wx, wy)
                 compassX = pin[0]; compassY = pin[1]; compassR = 0f; compassPage = p; compassStage = 1
             }
-            hypot(wx - compassX, wy - compassY) < 16f * density / scale -> compassMovingNeedle = true
+            hypot(wx - compassX, wy - compassY) < 16f * density / scale -> { compassMovingNeedle = true; compassNeedleMoved = false }
+            // The grip on the circle (right of the needle): the radius changes, the needle stays.
+            hypot(wx - (compassX + compassR), wy - compassY) < 16f * density / scale -> compassStage = 1
             else -> {
                 compassA0 = kotlin.math.atan2(wy - compassY, wx - compassX); compassLast = compassA0; compassSweep = 0f
             }
@@ -837,7 +854,11 @@ class NotebookView(context: Context) : View(context) {
                 val square = if (p.spec.background == FfiBackground.GRID) p.spec.spacing else 0f
                 compassR = compassSnapRadius(hypot(wx - compassX, wy - compassY), square)
             }
-            compassMovingNeedle -> { val pin = pinAt(p, wx, wy); compassX = pin[0]; compassY = pin[1] }
+            compassMovingNeedle -> {
+                val pin = pinAt(p, wx, wy); compassX = pin[0]; compassY = pin[1]; compassNeedleMoved = true
+                // The arcs go on the page the needle is on now (they went to the first one).
+                model?.let { m -> (board ?: m.placed.firstOrNull { it.rect.contains(compassX, compassY) })?.let { compassPage = it } }
+            }
             else -> {
                 val a = kotlin.math.atan2(wy - compassY, wx - compassX)
                 var d = a - compassLast
@@ -856,7 +877,7 @@ class NotebookView(context: Context) : View(context) {
         val p = compassPage
         when {
             compassStage == 1 -> compassStage = if (compassR > 2f) 2 else 0
-            compassMovingNeedle -> compassMovingNeedle = false
+            compassMovingNeedle -> { compassMovingNeedle = false; if (!compassNeedleMoved) compassReset() }
             p != null && abs(compassSweep) > 0.05f -> {
                 // Nearly round: the whole circle.
                 val sweep = if (abs(compassSweep) > 2 * Math.PI - 0.15) (if (compassSweep > 0) 1 else -1) * (2 * Math.PI).toFloat() else compassSweep
@@ -880,6 +901,8 @@ class NotebookView(context: Context) : View(context) {
         c.drawLine(compassX, compassY - 6f / scale, compassX, compassY + 6f / scale, rulerEdge)
         if (compassR > 0f) {
             rulerEdge.alpha = 90; c.drawCircle(compassX, compassY, compassR, rulerEdge); rulerEdge.alpha = 0xCC
+            // The radius grip: dragged, the circle grows or shrinks round the needle.
+            if (compassStage == 2) { c.drawCircle(compassX + compassR, compassY, 5f / scale, rulerEdge); c.drawCircle(compassX + compassR, compassY, 2f / scale, rulerEdge) }
             labelPaint.textSize = 11f / scale
             labelPaint.color = 0xFF1E1E22.toInt()
             c.drawText(compassLabel(compassR), compassX + 8f / scale, compassY - 8f / scale, labelPaint)
@@ -1658,13 +1681,38 @@ class NotebookView(context: Context) : View(context) {
         for (part in sel.parts) model?.recolor(part.sheetId, part.ids, color)
     }
 
-    /** The selected pen strokes get the next line (solid → dashed → dotted → dash-dot → solid); returns it. */
-    private var selectionDash = 0
-    fun nextDashForSelection(): Int {
-        val sel = selection ?: return selectionDash
-        selectionDash = (selectionDash + 1) % 4
-        for (part in sel.parts) model?.setDash(part.sheetId, part.ids, selectionDash)
-        return selectionDash
+    /**
+     * The selection's line: how many of its strokes can have one (pen strokes and fills; a pencil
+     * or a marker only draws solid), their line if they share one (0 solid … 3 dash-dot; null:
+     * mixed, or none), and how many can't.
+     */
+    class SelectionLine(val dashable: Int, val dash: Int?, val others: Int)
+
+    fun selectionLine(): SelectionLine {
+        val sel = selection ?: return SelectionLine(0, null, 0)
+        val m = model ?: return SelectionLine(0, null, 0)
+        var n = 0; var others = 0
+        val dashes = HashSet<Int>()
+        for (part in sel.parts) {
+            val st = m.sheets[part.sheetId] ?: continue
+            for (s in st.strokes) if (s.id in part.ids) {
+                if (LineStyle.dashable(s.kind)) { n++; dashes += LineStyle.dashOf(s.kind) } else others++
+            }
+        }
+        return SelectionLine(n, dashes.singleOrNull()?.takeIf { n > 0 }, others)
+    }
+
+    /** The selected strokes that can have a line get [dash]; returns how many changed (none: no undo step). */
+    fun setSelectionDash(dash: Int): Int {
+        val sel = selection ?: return 0
+        val m = model ?: return 0
+        var changed = 0
+        for (part in sel.parts) {
+            val st = m.sheets[part.sheetId] ?: continue
+            val ids = st.strokes.filter { it.id in part.ids && LineStyle.dashable(it.kind) && LineStyle.dashOf(it.kind) != dash }.map { it.id }
+            if (ids.isNotEmpty()) { m.setDash(part.sheetId, ids, dash); changed += ids.size }
+        }
+        return changed
     }
 
     /**
@@ -3411,7 +3459,7 @@ class NotebookView(context: Context) : View(context) {
             return
         }
         // The compass: the pen sets the needle and the radius, then draws round it.
-        if (rulerOn && isCompass && tool == Tool.PEN && !erasing && (stylus || !penOnly)) {
+        if (rulerOn && isCompass && (tool == Tool.PEN || tool == Tool.MARKER) && !erasing && (stylus || !penOnly)) {
             compassDown(p, wx, wy, now)
             return
         }
@@ -5310,7 +5358,13 @@ class NotebookView(context: Context) : View(context) {
         const val LOUPE_BASELINE = 0.72f
         const val LASER_RED = 0xFFFF3B30.toInt()
         /** How long a finished stroke from elsewhere shows when its stored stroke doesn't come. */
-        const val REMOTE_DONE_MS = 3000L
+        /**
+         * How long a finished stroke from elsewhere shows when its stored stroke doesn't come: a
+         * safety net only (a scribble that is cancelled goes at once, a stored one replaces it).
+         * At 3 s, writing that was stored late (a guest behind the laptop, a slow link) showed
+         * only its last few letters.
+         */
+        const val REMOTE_DONE_MS = 60_000L
         /** The laser dot's radius (dp; core laser Style). */
         const val LASER_DOT = 4.5f
         /** Width of a group title's fold button (points). */
@@ -5354,4 +5408,14 @@ class NotebookView(context: Context) : View(context) {
         }
 
     }
+}
+
+/** A stroke's line style, in its kind byte (core ink: the base kind in the low 4 bits, the dash in bits 4–5). */
+object LineStyle {
+    val NAMES = listOf("Durchgezogen", "Gestrichelt", "Gepunktet", "Strich-Punkt")
+    /** As said after a change: "3 Striche gestrichelt". */
+    val DONE = listOf("durchgezogen", "gestrichelt", "gepunktet", "strichpunktiert")
+    fun dashOf(kind: Int): Int = (kind shr 4) and 3
+    /** Pen strokes and fills can have a line; pencil and marker strokes only draw solid. */
+    fun dashable(kind: Int): Boolean = (kind and 0x0F).let { it == 0 || it == 3 }
 }

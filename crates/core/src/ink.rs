@@ -54,6 +54,11 @@ impl Brush {
     pub fn dash(&self) -> u8 {
         (self.kind >> DASH_SHIFT) & 3
     }
+    /// Whether it can have a line (dashed, dotted …): pens and fills; pencils and markers only
+    /// draw solid.
+    pub fn dashable(&self) -> bool {
+        matches!(self.base_kind(), KIND_PEN | KIND_FILL)
+    }
     /// The same brush dashed `dash` (only pens dash and fills hatch; pencils and markers stay
     /// solid).
     pub fn with_dash(self, dash: u8) -> Brush {

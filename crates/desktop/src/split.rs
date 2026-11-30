@@ -8,7 +8,7 @@
 
 use std::ops::{Deref, DerefMut};
 
-use iced::widget::{Space, button, column, container, opaque, pin, responsive, row, scrollable, stack, svg, text, text_input};
+use iced::widget::{Space, button, column, container, opaque, pin, responsive, row, scrollable, stack, text, text_input};
 use iced::{Alignment, Color, Element, Length, Padding, Point, Rectangle, Size, Task};
 
 use crate::app::{App, Message, Open, Screen};
@@ -373,9 +373,6 @@ fn pane<'a>(app: &'a App, s: &'a Split, p: &'a Open, index: usize, width: f32) -
     widgets::touched(content.map(move |m| route(key, m)), Message::Activate(key)).into()
 }
 
-/// The swap glyph (two arrows, one each way) for the pane head.
-const SWAP: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4"/></svg>"##;
-
 /// A pane's head (PaneHead), floating on the desk above its pages: ★ (main pane), its title and
 /// page, swap the panes, show it alone or both again, close it.
 fn head<'a>(s: &'a Split, p: &'a Open, index: usize, width: f32) -> Element<'a, Message> {
@@ -384,7 +381,7 @@ fn head<'a>(s: &'a Split, p: &'a Open, index: usize, width: f32) -> Element<'a, 
     let round = |content: Element<'a, Message>, m: Msg, what: &str, tip: &'static str| -> Element<'a, Message> {
         widgets::tip(container(button(container(content).center(34)).padding(0).width(34).height(34).on_press(sm(m)).style(ui::item_style(false))).id(head_id(what, index)), tip)
     };
-    let swap: Element<'a, Message> = svg(svg::Handle::from_memory(SWAP.as_bytes())).width(16).height(16).style(|_, _| svg::Style { color: Some(theme::p().text) }).into();
+    let swap: Element<'a, Message> = ui::glyph(Glyph::Swap, theme::p().text, 16.0);
     let title = p.nb.title();
     let title = if title.trim().is_empty() { tr("Ohne Titel").to_string() } else { title };
     let current = p.pages.current_number(&p.camera);

@@ -117,7 +117,8 @@ pub enum Msg {
     /// The fountain pen's character (the pen menu).
     Fountain(FountainSet),
     /// The selection's line: the next of solid, dashed, dotted, dash-dot.
-    SelectionDash,
+    /// The selected strokes that can have one get line `0..4` (solid, dashed, dotted, dash-dot).
+    SetSelectionDash(u8),
 }
 
 /// One of the fountain pen's options, as the pen menu sets it.
@@ -334,7 +335,7 @@ pub struct Tablet {
     indexing: bool,
     /// Sheets kept open so their undo history lives on: (notebook, sheet) → sheet, and the
     /// notebook's change stamp when it last caught up with its file.
-    sheets: HashMap<(String, String), (std::sync::Arc<Sheet>, u64)>,
+    pub(crate) sheets: HashMap<(String, String), (std::sync::Arc<Sheet>, u64)>,
     /// Our edits, oldest first (undo goes back through them across pages); and what was undone.
     undo: Vec<Edit>,
     redo: Vec<Edit>,
@@ -680,7 +681,17 @@ impl App {
             Msg::Frame => self.tablet_frame(),
             Msg::Ruler(on) => self.set_ruler(on),
             Msg::Instrument(k) => {
+                // The one on the page picked again: laid anew in the middle of the view (it stayed
+                // where it was, also out of sight).
+                let again = self.tablet.instrument == k.min(3) && (self.tablet.ruler.is_some() || self.tablet.compass.is_some());
                 self.tablet.instrument = k.min(3);
+                if again {
+                    self.tablet.ruler = None;
+                }
+                // The compass draws with the pen or the marker.
+                if k == 3 && !matches!(self.tablet.tool, Tool::Pen | Tool::Marker) {
+                    self.tablet.tool = Tool::Pen;
+                }
                 self.set_ruler(true);
             }
             Msg::SetWidth(i, w) => {
@@ -701,13 +712,35 @@ impl App {
                     FountainSet::Taper(on) => o.taper = on,
                 }
             }
-            Msg::SelectionDash => {
+            Msg::SetSelectionDash(d) => {
+                self.chrome.menu = None;
                 let Some(sel) = self.tablet.selection.clone() else { return Task::none() };
-                let now = self.tablet_sheet(&sel.notebook, &sel.sheet).and_then(|s| sel.ids.iter().find_map(|id| s.stroke(id).ok().flatten())).map(|st| st.brush.dash()).unwrap_or(0);
-                let next = (now + 1) % 4;
-                self.edit_tracked(&sel.notebook, &sel.sheet, |s| s.set_dash(&sel.ids, next));
-                let names = [crate::i18n::tr("Durchgezogen"), crate::i18n::tr("Gestrichelt"), crate::i18n::tr("Gepunktet"), crate::i18n::tr("Strich-Punkt")];
-                self.say(names[next as usize % 4]);
+                let d = d.min(3);
+                let (mut ids, mut others) = (Vec::new(), 0);
+                if let Some(s) = self.tablet_sheet(&sel.notebook, &sel.sheet) {
+                    for id in &sel.ids {
+                        match s.stroke(id).ok().flatten() {
+                            Some(st) if st.brush.dashable() => {
+                                if st.brush.dash() != d {
+                                    ids.push(id.clone());
+                                }
+                            }
+                            Some(_) => others += 1,
+                            None => {}
+                        }
+                    }
+                }
+                // Says what happened: nothing (no undo step), or how many, and what stays solid.
+                let done = crate::tablet::toolbar::LINE_DONE[d as usize];
+                let (tr, trf) = (crate::i18n::tr, crate::i18n::trf);
+                let mut said = if ids.is_empty() { trf("Schon {}", &[&tr(done)]) } else if ids.len() == 1 { trf("1 Strich {}", &[&tr(done)]) } else { trf("{} Striche {}", &[&ids.len(), &tr(done)]) };
+                if !ids.is_empty() {
+                    self.edit_tracked(&sel.notebook, &sel.sheet, |s| s.set_dash(&ids, d));
+                }
+                if others > 0 && !ids.is_empty() {
+                    said = format!("{said} · {}", tr("Bleistift und Marker bleiben durchgezogen"));
+                }
+                self.say(said);
             }
             Msg::RulerMoved(key, r) => {
                 if self.tablet.ruler.is_some_and(|(k, _)| k == key) {
@@ -819,7 +852,7 @@ impl App {
             return Task::none();
         }
         // The compass: the pen sets the needle and the radius, then draws round the needle.
-        if tool == Tool::Pen && map.is_none() && self.tablet.compass.as_ref().is_some_and(|c| c.key == key) {
+        if matches!(tool, Tool::Pen | Tool::Marker) && map.is_none() && self.tablet.compass.as_ref().is_some_and(|c| c.key == key) {
             self.compass_down(key, &notebook, &placed, at, s.t_ms, cam.zoom);
             return Task::none();
         }

@@ -11,7 +11,7 @@ use n0te_core::pens::{self, Nib, PenType};
 use super::{EraserMode, FountainSet, MAX_FAVOURITES, Msg, Tablet, Tool};
 use crate::app::{App, Message};
 use crate::editor::{self, Menu};
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use crate::pages::argb;
 use crate::theme::{self, p};
 use crate::ui::{self, Glyph};
@@ -183,6 +183,7 @@ pub fn menu(app: &App, m: Menu) -> Option<Element<'_, Message>> {
         Menu::Eraser => eraser_menu(t),
         Menu::Select => select_menu(t),
         Menu::Instrument => instrument_menu(t),
+        Menu::Line => line_menu(app),
         Menu::Width(i) => width_menu(t, i),
         Menu::Color(i) => palette_menu(t, i),
         _ => return None,
@@ -288,6 +289,16 @@ fn select_menu(t: &Tablet) -> Element<'_, Message> {
 
 /// The bucket: a see-through tint, or hatching.
 /// The instrument's name.
+/// The instrument's icon (the ruler button shows the one picked).
+pub fn instrument_glyph(k: u8) -> Glyph {
+    match k {
+        1 => Glyph::SetSquare,
+        2 => Glyph::Protractor,
+        3 => Glyph::Compass,
+        _ => Glyph::Ruler,
+    }
+}
+
 fn instrument_label(k: u8) -> &'static str {
     match k {
         1 => tr("Geodreieck"),
@@ -300,12 +311,14 @@ fn instrument_label(k: u8) -> &'static str {
 /// Which instrument the ruler button lays down.
 fn instrument_menu(t: &Tablet) -> Element<'_, Message> {
     let mut items = vec![ui::section(tr("Instrument"))];
+    let laid = t.ruler.is_some() || t.compass.is_some();
     for k in 0..4u8 {
-        items.push(ui::menu_row(instrument_label(k), t.instrument == k, msg(Msg::Instrument(k))));
+        items.push(ui::check_item(instrument_glyph(k), instrument_label(k), laid && t.instrument == k, msg(Msg::Instrument(k))));
     }
+    items.push(ui::divider());
     let hint = if t.instrument == 3 { tr("Stift setzen: Nadel · ziehen: Radius · dann rundherum zeichnen") } else { tr("Ein Finger schiebt, zwei drehen; der Stift folgt jeder Kante") };
-    items.push(container(text(hint).size(11).color(p().muted)).padding([8, 16]).into());
-    ui::menu(260.0, items)
+    items.push(container(text(hint).size(12).color(p().muted)).padding([6, 16]).into());
+    ui::menu(280.0, items)
 }
 
 /// A line width as pens are sold: "0,35 mm", "1,2 mm".
@@ -416,8 +429,75 @@ impl canvas::Program<Message> for Sample {
 // --- the selection's bar ----------------------------------------------------------------------
 
 /// The selection's actions as icons with a small label (Android's SelectionBar).
-fn selection_actions() -> [(Glyph, &'static str, Msg); 4] {
-    [(Glyph::Copy, tr("Kopieren"), Msg::Copy), (Glyph::Cut, tr("Ausschneiden"), Msg::Cut), (Glyph::Trash, tr("Löschen"), Msg::DeleteSelection), (Glyph::Pen, tr("Linie"), Msg::SelectionDash)]
+fn selection_actions() -> [(Glyph, &'static str, Msg); 3] {
+    [(Glyph::Copy, tr("Kopieren"), Msg::Copy), (Glyph::Cut, tr("Ausschneiden"), Msg::Cut), (Glyph::Trash, tr("Löschen"), Msg::DeleteSelection)]
+}
+
+/// The lines' names, and as said after a change ("3 Striche gestrichelt").
+pub const LINE_NAMES: [&str; 4] = ["Durchgezogen", "Gestrichelt", "Gepunktet", "Strich-Punkt"];
+pub const LINE_DONE: [&str; 4] = ["durchgezogen", "gestrichelt", "gepunktet", "strichpunktiert"];
+
+/// The selection's line: the four lines drawn, the selection's ticked (when its strokes that can
+/// have one share it); a word when none can (pencil, marker).
+fn line_menu(app: &App) -> Element<'_, Message> {
+    let t = &app.tablet;
+    let (mut n, mut others, mut dashes) = (0, 0, std::collections::BTreeSet::new());
+    if let Some(sel) = &t.selection
+        // The selection's sheet is loaded (selecting loaded it): read, not loaded again.
+        && let Some((s, _)) = t.sheets.get(&(sel.notebook.clone(), sel.sheet.clone()))
+    {
+        for id in &sel.ids {
+            match s.stroke(id).ok().flatten() {
+                Some(st) if st.brush.dashable() => {
+                    n += 1;
+                    dashes.insert(st.brush.dash());
+                }
+                Some(_) => others += 1,
+                None => {}
+            }
+        }
+    }
+    let mut items = vec![ui::section(tr("Linie"))];
+    if n == 0 {
+        items.push(container(text(tr("Bleistift und Marker zeichnen nur durchgezogen; Linien gibt es für Stift-Striche und Füllungen.")).size(12).color(p().muted)).padding([8, 16]).into());
+        return ui::menu(280.0, items);
+    }
+    let shared = if dashes.len() == 1 { dashes.first().copied() } else { None };
+    for d in 0..4u8 {
+        let sample: Element<'_, Message> = canvas(DashSample(d)).width(56).height(14).into();
+        let mut r = row![sample, text(tr(LINE_NAMES[d as usize])).size(14).width(Length::Fill)].spacing(14).align_y(Alignment::Center);
+        if shared == Some(d) {
+            r = r.push(ui::glyph(Glyph::Check, p().accent, 18.0));
+        }
+        items.push(iced::widget::button(r).padding([10, 16]).width(Length::Fill).on_press(msg(Msg::SetSelectionDash(d))).style(ui::item_style(false)).into());
+    }
+    if others > 0 {
+        items.push(ui::divider());
+        let note = if others == 1 { tr("1 Strich aus Bleistift oder Marker bleibt durchgezogen").to_string() } else { trf("{} Striche aus Bleistift oder Marker bleiben durchgezogen", &[&others]) };
+        items.push(container(text(note).size(12).color(p().muted)).padding([4, 16]).into());
+    }
+    ui::menu(280.0, items)
+}
+
+/// A line as it looks: solid, dashed, dotted or dash-dot.
+struct DashSample(u8);
+
+impl<M> canvas::Program<M> for DashSample {
+    type State = ();
+    fn draw(&self, _: &(), renderer: &iced::Renderer, _: &Theme, bounds: iced::Rectangle, _: mouse::Cursor) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let y = bounds.height / 2.0;
+        let segments: &'static [f32] = match self.0 {
+            1 => &[12.0, 8.0],
+            2 => &[0.01, 7.0],
+            3 => &[12.0, 6.0, 0.01, 6.0],
+            _ => &[],
+        };
+        let stroke = canvas::Stroke::default().with_color(p().text).with_width(2.4).with_line_cap(canvas::LineCap::Round);
+        let stroke = canvas::Stroke { line_dash: canvas::LineDash { segments, offset: 0 }, ..stroke };
+        frame.stroke(&canvas::Path::line(iced::Point::new(2.0, y), iced::Point::new(bounds.width - 2.0, y)), stroke);
+        vec![frame.into_geometry()]
+    }
 }
 
 /// What the selection can do, in a bar over the page above (or below) it: the palette's colours
@@ -435,6 +515,8 @@ pub fn selection_bar<'a>(t: &'a Tablet) -> Option<Element<'a, Message>> {
     for (g, l, m) in selection_actions() {
         bar = bar.push(ui::labeled_btn(g, l, msg(m)));
     }
+    // The line: its menu at the button (the four lines, the selection's ticked).
+    bar = bar.push(container(anchored(ui::labeled_btn(Glyph::Pen, tr("Linie"), hover()), |b| open(Menu::Line, b))).id(tool_id("line")));
     bar = bar.push(ui::bar_divider());
     bar = bar.push(widgets::tip(ui::tool(Glyph::Check, false, true).on_press(msg(Msg::ClearSelection)), tr("Fertig (Esc)")));
     Some(container(bar).padding([8, 12]).style(ui::bar_style(24.0)).into())

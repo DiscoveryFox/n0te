@@ -503,3 +503,13 @@ pub fn round<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, w: f32, sele
         ..Default::default()
     })
 }
+
+/// A menu entry that is one of a few (the instruments): its icon and name, the chosen one ticked
+/// in the accent, as the tablet's menus do.
+pub fn check_item<'a, M: Clone + 'a>(g: Glyph, title: &str, on: bool, msg: M) -> Element<'a, M> {
+    let mut r = row![glyph(g, alpha(p().text, 0.85), 19.0), text(title.to_string()).size(14).wrapping(text::Wrapping::None).width(Length::Fill)].spacing(14).align_y(Alignment::Center);
+    if on {
+        r = r.push(glyph(Glyph::Check, p().accent, 18.0));
+    }
+    button(r).padding([9, 16]).width(Length::Fill).on_press(msg).style(item_style(false)).into()
+}

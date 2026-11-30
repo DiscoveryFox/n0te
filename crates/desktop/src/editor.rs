@@ -37,6 +37,8 @@ pub enum Menu {
     Eraser,
     Select,
     Instrument,
+    /// The selection's line (n0te Tablet).
+    Line,
     Width(usize),
     Color(usize),
 }
@@ -188,7 +190,7 @@ fn history_group<'a>(app: &'a App, o: &'a Open) -> Vec<Element<'a, Message>> {
         v.push(widgets::tip(container(ui::tool(Glyph::Hand, t.finger_draws, true).on_press(Message::Tablet(tablet::Msg::FingerDraws(!t.finger_draws)))).id(id("hand")), tr("Mit dem Finger schreiben")));
         let laid = t.ruler.is_some() || t.compass.is_some();
         v.push(widgets::tip(
-            container(anchored(ui::tool(Glyph::Ruler, laid, true).on_press(hover()), move |_| Message::Tablet(tablet::Msg::Ruler(!laid))).on_hold(|b| open(Menu::Instrument, b))).id(id("ruler")),
+            container(anchored(ui::tool(tablet::toolbar::instrument_glyph(t.instrument), laid, true).on_press(hover()), move |_| Message::Tablet(tablet::Msg::Ruler(!laid))).on_hold(|b| open(Menu::Instrument, b))).id(id("ruler")),
             tr("Lineal · Rechtsklick: Instrument wählen"),
         ));
         if board != Some(true) {

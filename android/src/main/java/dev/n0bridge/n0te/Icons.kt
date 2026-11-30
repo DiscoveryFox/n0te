@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** Line icons drawn on a 24-unit grid (thin, even strokes: the Nothing look). */
-enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE }
+enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE, SWAP, SET_SQUARE, PROTRACTOR, COMPASS }
 
 @Composable
 fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
@@ -120,6 +120,13 @@ fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
             // Corners out: alone on the screen; corners in: back beside the other.
             Glyph.MAXIMIZE -> { line(4f, 9f, 4f, 4f, 9f, 4f); line(15f, 4f, 20f, 4f, 20f, 9f); line(20f, 15f, 20f, 20f, 15f, 20f); line(9f, 20f, 4f, 20f, 4f, 15f) }
             Glyph.RESTORE -> { line(9f, 4f, 9f, 9f, 4f, 9f); line(15f, 4f, 15f, 9f, 20f, 9f); line(20f, 15f, 15f, 15f, 15f, 20f); line(4f, 15f, 9f, 15f, 9f, 20f) }
+            // The instruments: a Geodreieck (its long side down, the angle scale inside), a
+            // protractor (half a circle on its base line) and a compass (two legs from the hinge).
+            Glyph.SET_SQUARE -> { line(2.5f, 17f, 21.5f, 17f, 12f, 7.5f, 2.5f, 17f); drawArc(tint, 180f, 180f, false, Offset(8.5f * k, 13.5f * k), Size(7f * k, 7f * k), style = st); line(7f, 17f, 7f, 15.5f); line(17f, 17f, 17f, 15.5f) }
+            Glyph.PROTRACTOR -> { drawArc(tint, 180f, 180f, false, Offset(3f * k, 7f * k), Size(18f * k, 18f * k), style = st); line(3f, 16f, 21f, 16f); drawArc(tint, 180f, 180f, false, Offset(9f * k, 13f * k), Size(6f * k, 6f * k), style = st); line(12f, 7f, 12f, 9f); line(5.6f, 9.6f, 7f, 11f); line(18.4f, 9.6f, 17f, 11f) }
+            Glyph.COMPASS -> { drawCircle(tint, 1.8f * k, Offset(12f * k, 4.5f * k), style = st); line(11.2f, 6.2f, 6.5f, 20.5f); line(12.8f, 6.2f, 17.5f, 20.5f); line(8.5f, 14.5f, 15.5f, 14.5f) }
+            // Swap the two panes: an arrow each way.
+            Glyph.SWAP -> { line(4f, 8f, 20f, 8f); line(16f, 4f, 20f, 8f, 16f, 12f); line(20f, 16f, 4f, 16f); line(8f, 12f, 4f, 16f, 8f, 20f) }
             Glyph.PDF -> { line(6f, 3f, 14f, 3f, 19f, 8f, 19f, 21f, 6f, 21f, 6f, 3f); line(14f, 3f, 14f, 8f, 19f, 8f); line(9f, 14f, 16f, 14f); line(9f, 17f, 14f, 17f) }
         }
     }

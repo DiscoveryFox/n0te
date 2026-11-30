@@ -316,6 +316,8 @@ class NotebookActivity : ComponentActivity() {
             gap = (resources.displayMetrics.density * 6).toInt()
             setBackgroundColor(android.graphics.Color.BLACK)
             onLaidOut = { r -> if (r != paneRects) paneRects = r }
+            // Each pane's container in its pane's place (swapping changes the panes' order only).
+            slotOf = { v -> panes.indexOfFirst { it.container === v } }
         }
         // The design's type for all of it (the sidebar, dialogs and the status line had the system font).
         val chrome = ComposeView(this).apply { setContent { N0teType { Chrome() } } }
@@ -532,12 +534,12 @@ class NotebookActivity : ComponentActivity() {
         val a = panes[0]
         panes.removeAt(0)
         panes.add(a)
-        splitLayout.removeView(a.container)
-        splitLayout.addView(a.container)
+        // The places swap, the views stay where they are in the layout (see SplitLayout.slotOf).
         split = 1f - split
         splitLayout.fraction = split
         // The one shown alone moved: the layout's index follows (else the hidden one got the room).
         splitLayout.maxed = maxed?.let { panes.indexOf(it) } ?: -1
+        splitLayout.requestLayout()
     }
 
     /** [p] alone on screen for a while (null: both again). */
@@ -838,6 +840,9 @@ class NotebookActivity : ComponentActivity() {
                 Text(title, color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 200.dp))
                 if (pageCount > 0) Text(Voice.cased(" · $currentPage/$pageCount"), color = Ui.Muted, fontSize = 11.sp, fontFamily = Voice.metaFont, maxLines = 1)
                 Spacer(Modifier.width(4.dp))
+                // Swap the two panes, right from the head (it was only in the ⧉ menu).
+                if (panes.size > 1 && maxed == null) Box(Modifier.size(34.dp).clip(CircleShape).clickable(onClickLabel = "Seiten tauschen") { swapPanes() },
+                    contentAlignment = Alignment.Center) { GlyphIcon(Glyph.SWAP, Ui.Chalk, 16.dp) }
                 val alone = maxed === this@Pane
                 Box(Modifier.size(34.dp).clip(CircleShape).clickable(onClickLabel = if (alone) "Beide zeigen" else "Nur diesen zeigen") { showAlone(if (alone) null else this@Pane) },
                     contentAlignment = Alignment.Center) { GlyphIcon(if (alone) Glyph.RESTORE else Glyph.MAXIMIZE, Ui.Chalk, 16.dp) }
@@ -2007,16 +2012,8 @@ class NotebookActivity : ComponentActivity() {
                 "add" -> Dropdown("add") { AddMenu() }
                 "export" -> ExportDialog()
                 "pen" -> Dropdown("pen") { PenMenu() }
-                "instrument" -> Dropdown("instrument") {
-                    Column(Modifier.width(260.dp)) {
-                        Section("Instrument")
-                        listOf(0 to "Lineal", 1 to "Geodreieck", 2 to "Winkelmesser", 3 to "Zirkel").forEach { (k, label) ->
-                            MenuRow(label, null, { instrument = k; Settings.set("instrument", k.toFloat()); rulerOn = true; applyTools(); menu = null },
-                                trailing = if (instrument == k) { { Text("✓", color = Ui.Red, fontSize = 15.sp) } } else null)
-                        }
-                        Text(if (instrument == 3) "Stift setzen: Nadel · ziehen: Radius · dann rundherum zeichnen" else "Ein Finger schiebt, zwei drehen; der Stift folgt jeder Kante", color = Ui.Muted, fontSize = 11.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-                    }
-                }
+                "instrument" -> Dropdown("instrument") { InstrumentMenu() }
+                "line" -> Dropdown("line") { LineMenu() }
                 "zoom" -> Dropdown("zoom") { ZoomMenu() }
                 "page" -> Dropdown("page") { PageMenu() }
                 "select" -> Dropdown("select") { SelectMenu() }
@@ -2459,6 +2456,94 @@ class NotebookActivity : ComponentActivity() {
                 Text(Voice.cased(if (inBoard) "Board verlassen" else "Board öffnen"), color = if (inBoard) Ui.Black else Ui.Chalk, fontSize = 11.sp,
                     fontFamily = Voice.metaFont, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 6.dp))
             }
+        }
+
+        /**
+         * The instruments, as the other menus: each with its icon, the one on the page ticked;
+         * what it does in a line below. Picking the one in use brings it back into view.
+         */
+        @Composable
+        fun InstrumentMenu() {
+            Column(Modifier.width(280.dp)) {
+                Section("Instrument")
+                INSTRUMENTS.forEachIndexed { k, (g, label) ->
+                    Row(Modifier.fillMaxWidth().clickable { pickInstrument(k) }.padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                        GlyphIcon(g, Ui.Chalk.copy(alpha = 0.85f), 19.dp)
+                        Text(label, color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(start = 14.dp))
+                        if (instrument == k && rulerOn) GlyphIcon(Glyph.CHECK, Ui.Red, 18.dp)
+                    }
+                }
+                MenuDivider()
+                Text(when (instrument) {
+                    3 -> "Stift aufsetzen: Nadel · ziehen: Radius · dann rundherum zeichnen. Nadel antippen: neu ansetzen, Punkt am Kreis ziehen: Radius ändern."
+                    else -> "Ein Finger schiebt, zwei drehen; der Stift folgt jeder Kante."
+                }, color = Ui.Muted, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            }
+        }
+
+        /**
+         * The selection's line: the four lines drawn, the selection's ticked; only pen strokes and
+         * fills change (a pencil or a marker draws solid), and it says how many did.
+         */
+        @Composable
+        fun LineMenu() {
+            val info = remember(selection) { view.selectionLine() }
+            Column(Modifier.width(280.dp)) {
+                Section("Linie")
+                if (info.dashable == 0) {
+                    Text("Bleistift und Marker zeichnen nur durchgezogen; Linien gibt es für Stift-Striche und Füllungen.", color = Ui.Muted, fontSize = 12.sp, lineHeight = 16.sp,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                    return@Column
+                }
+                LineStyle.NAMES.forEachIndexed { d, label ->
+                    Row(Modifier.fillMaxWidth().clickable {
+                        val n = view.setSelectionDash(d)
+                        menu = null
+                        flash(when {
+                            n == 0 -> "Schon ${LineStyle.DONE[d]}"
+                            info.others > 0 -> "${if (n == 1) "1 Strich" else "$n Striche"} ${LineStyle.DONE[d]} · Bleistift und Marker bleiben durchgezogen"
+                            else -> "${if (n == 1) "1 Strich" else "$n Striche"} ${LineStyle.DONE[d]}"
+                        })
+                    }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        DashSample(d, Modifier.width(56.dp).height(14.dp))
+                        Text(label, color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(start = 14.dp))
+                        if (info.dash == d) GlyphIcon(Glyph.CHECK, Ui.Red, 18.dp)
+                    }
+                }
+                if (info.others > 0) {
+                    MenuDivider()
+                    Text(if (info.others == 1) "1 Strich aus Bleistift oder Marker bleibt durchgezogen" else "${info.others} Striche aus Bleistift oder Marker bleiben durchgezogen",
+                        color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                }
+            }
+        }
+
+        /** A line as it looks: solid, dashed, dotted or dash-dot. */
+        @Composable
+        fun DashSample(dash: Int, modifier: Modifier) {
+            val c = Ui.Chalk
+            androidx.compose.foundation.Canvas(modifier) {
+                val k = 2.dp.toPx()
+                val effect = when (dash) {
+                    1 -> androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(6 * k, 4 * k))
+                    2 -> androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(0.01f, 3.5f * k))
+                    3 -> androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(6 * k, 3 * k, 0.01f, 3 * k))
+                    else -> null
+                }
+                drawLine(c, Offset(k, size.height / 2), Offset(size.width - k, size.height / 2), strokeWidth = 1.2f * k, cap = androidx.compose.ui.graphics.StrokeCap.Round, pathEffect = effect)
+            }
+        }
+
+        /** The instrument [k] on the page (the one there already: back into view); the compass draws with the pen or marker. */
+        fun pickInstrument(k: Int) {
+            val again = instrument == k && rulerOn
+            if (k == 3 && tool != NotebookView.Tool.PEN && tool != NotebookView.Tool.MARKER) tool = NotebookView.Tool.PEN
+            instrument = k
+            Settings.set("instrument", k.toFloat())
+            rulerOn = true
+            applyTools()
+            if (again) view.bringInstrument()
+            menu = null
         }
 
         /** "‹ Pastell ›" with the palette's colours; swipe or tap the arrows to switch palettes. */
@@ -2971,7 +3056,7 @@ class NotebookActivity : ComponentActivity() {
             // Pen-only (default) vs. finger drawing.
             IconBtn(Glyph.HAND, selected = !penOnly) { penOnly = !penOnly; applyTools() }
             // The instrument: tap lays it down / takes it away, hold picks which one.
-            if (Settings.toolRuler) IconBtn(Glyph.RULER, selected = rulerOn, key = "instrument", onLongClick = { menu = "instrument" }) { rulerOn = !rulerOn; applyTools() }
+            if (Settings.toolRuler) IconBtn(INSTRUMENTS.getOrNull(instrument)?.first ?: Glyph.RULER, selected = rulerOn, key = "instrument", onLongClick = { menu = "instrument" }) { rulerOn = !rulerOn; applyTools() }
             // Always in its place (greyed in a board, where it doesn't write); a board is opened
             // and left with its chip at the bottom, so nothing here comes and goes.
             if (Settings.toolLoupe) IconBtn(Glyph.LOUPE, selected = loupe, enabled = !inBoard) { toggleLoupe() }
@@ -3805,7 +3890,8 @@ class NotebookActivity : ComponentActivity() {
                 LabeledBtn(Glyph.TRASH, "Löschen") { view.deleteSelection() }
                 LabeledBtn(Glyph.LAPTOP, "Laptop") { sendSelectionToLaptop() }
                 LabeledBtn(Glyph.TEXT, "LaTeX") { recognizeSelection() }
-                LabeledBtn(Glyph.PEN, "Linie") { val d = view.nextDashForSelection(); flash(listOf("Durchgezogen", "Gestrichelt", "Gepunktet", "Strich-Punkt")[d]) }
+                // The line: a small menu with the four lines, the selection's ticked.
+                Box(Modifier.anchor("line")) { LabeledBtn(Glyph.PEN, "Linie") { menu = if (menu == "line") null else "line" } }
                 // Handwriting next to a graph (f(x) = x², y = 2x + 1) goes into it as a new row.
                 val intoGraph = selection?.let { s -> !s.multi && nearestPlot(s.sheetId, android.graphics.RectF(s.bounds)) != null } == true
                 LabeledBtn(Glyph.PLOT, if (intoGraph) "In den Graphen" else "Graph") { graphFromSelection() }
@@ -4417,6 +4503,9 @@ class NotebookActivity : ComponentActivity() {
         }
     }
 }
+
+/** The instruments by their number (Settings.instrument): icon and name. */
+private val INSTRUMENTS = listOf(Glyph.RULER to "Lineal", Glyph.SET_SQUARE to "Geodreieck", Glyph.PROTRACTOR to "Winkelmesser", Glyph.COMPASS to "Zirkel")
 
 /** The outline's rows: where depth 0 starts and how far each level goes in (dp). */
 private const val OUT_BASE = 12

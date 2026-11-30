@@ -99,6 +99,14 @@ class SplitLayout(context: Context) : ViewGroup(context) {
         set(v) { if (field != v) { field = v; requestLayout() } }
     /** Room between the panes (px). */
     var gap = 0
+    /**
+     * Which place (rectangle) a child goes into; its index when not set. Swapping the panes
+     * changes this, not the children's order: a container taken out and put back would tear
+     * down its SurfaceView (the low-latency ink), which flickered and could drop ink.
+     */
+    var slotOf: ((View) -> Int)? = null
+
+    private fun slot(c: View, i: Int): Int = slotOf?.invoke(c)?.takeIf { it >= 0 } ?: i
     /** After every layout: the children's rectangles (in this view, which fills the window). */
     var onLaidOut: ((List<Area>) -> Unit)? = null
     private var rects: List<Area> = emptyList()
@@ -109,8 +117,8 @@ class SplitLayout(context: Context) : ViewGroup(context) {
         setMeasuredDimension(w, h)
         rects = SplitGeometry.rects(w, h, childCount, fraction, gap, maxed)
         for (i in 0 until childCount) {
-            val r = rects[i]
             val c = getChildAt(i)
+            val r = rects.getOrNull(slot(c, i)) ?: continue
             // A pane hidden while the other is shown alone is GONE (set by the activity).
             if (!r.isEmpty && c.visibility != View.GONE) c.measure(MeasureSpec.makeMeasureSpec(r.width(), MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(r.height(), MeasureSpec.EXACTLY))
         }
@@ -118,8 +126,8 @@ class SplitLayout(context: Context) : ViewGroup(context) {
 
     override fun onLayout(changed: Boolean, l: Int, t: Int, r: Int, b: Int) {
         for (i in 0 until childCount) {
-            val rc = rects.getOrNull(i) ?: continue
             val c = getChildAt(i)
+            val rc = rects.getOrNull(slot(c, i)) ?: continue
             if (!rc.isEmpty && c.visibility != View.GONE) c.layout(rc.left, rc.top, rc.right, rc.bottom)
         }
         onLaidOut?.invoke(rects)
