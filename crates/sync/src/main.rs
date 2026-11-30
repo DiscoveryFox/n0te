@@ -91,7 +91,8 @@ fn event_json(e: &Event) -> Option<String> {
         Event::JoinWaiting { owner } => json!({ "t": "join_waiting", "owner": owner }),
         Event::Summoned { device, notebook, sheet, viewport } => json!({ "t": "summoned", "device": device, "notebook": notebook, "sheet": sheet, "viewport": viewport }),
         Event::SyncError { message } => json!({ "t": "error", "message": message }),
-        Event::BlobArrived { .. } => return None,
+        // A picture (or PDF) that came after its page: n0te Laptop draws it now.
+        Event::BlobArrived { id } => json!({ "t": "blob", "id": id }),
     };
     Some(v.to_string())
 }

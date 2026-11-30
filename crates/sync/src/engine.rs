@@ -212,7 +212,13 @@ struct Inner {
     shutdown: Notify,
     /// New guests waiting for the owner (invites with approval).
     lobby: Mutex<Vec<Knock>>,
+    /// Blobs peers asked for that aren't here yet (a page came before its picture, which is
+    /// still on its way from another device): sent to them when it comes.
+    owed: Mutex<HashMap<String, Vec<std::sync::Weak<Session>>>>,
 }
+
+/// Blobs waited for on behalf of peers at most (each a few bytes of bookkeeping).
+const MAX_OWED: usize = 4096;
 
 /// A guest at the door: let in (true) or turned away (false) through `tx`.
 struct Knock {
@@ -304,6 +310,7 @@ impl Engine {
             closed: AtomicBool::new(false),
             shutdown: Notify::new(),
             lobby: Mutex::new(Vec::new()),
+            owed: Mutex::new(HashMap::new()),
         });
         // Changes made before we started count as seen; the first announce covers them.
         for id in inner.lib.notebook_ids().unwrap_or_default() {
@@ -1640,6 +1647,7 @@ impl Inner {
             Msg::BlobChunk { id, offset, total, data } => self.on_chunk(s, id, offset, total, data),
             Msg::NoBlob { id } => {
                 s.wanted.lock().expect("wanted").remove(&id);
+                self.owed_gone(&id);
             }
             Msg::Open { notebook } if s.kind == Kind::Own => (self.emit)(Event::OpenRequest { device: s.id(), notebook }),
             Msg::Follow { on } if s.kind == Kind::Own => (self.emit)(Event::FollowRequest { device: s.id(), on }),
@@ -1754,17 +1762,77 @@ impl Inner {
             }
         }
         match self.lib.blob(&id) {
-            Ok(data) => {
-                let total = data.len() as u64;
-                if data.is_empty() {
-                    s.send(Msg::BlobChunk { id, offset: 0, total: 0, data: Vec::new() });
-                    return;
-                }
-                for (i, c) in data.chunks(CHUNK).enumerate() {
-                    s.send(Msg::BlobChunk { id: id.clone(), offset: (i * CHUNK) as u64, total, data: c.to_vec() });
-                }
-            }
+            Ok(data) => Self::send_blob(s, &id, &data),
+            // Not here yet: the page came before its picture, which is still on its way (the
+            // laptop passing the tablet's paste on to a guest). A "don't have it" now would be
+            // believed until something else changed; the blob goes to them when it comes.
+            Err(_) if self.owe(s, &id) => {}
             Err(_) => s.send(Msg::NoBlob { id }),
+        }
+    }
+
+    fn send_blob(s: &Session, id: &str, data: &[u8]) {
+        let total = data.len() as u64;
+        if data.is_empty() {
+            s.send(Msg::BlobChunk { id: id.to_string(), offset: 0, total: 0, data: Vec::new() });
+            return;
+        }
+        for (i, c) in data.chunks(CHUNK).enumerate() {
+            s.send(Msg::BlobChunk { id: id.to_string(), offset: (i * CHUNK) as u64, total, data: c.to_vec() });
+        }
+    }
+
+    /// Notes that `s` waits for blob `id` (not here) and asks the other connected devices that
+    /// may have it; those not connected now are asked when they come (their announce). False
+    /// when too many blobs are waited for already.
+    fn owe(&self, s: &Arc<Session>, id: &str) -> bool {
+        {
+            let mut owed = self.owed.lock().expect("owed");
+            owed.retain(|_, w| {
+                w.retain(|x| x.strong_count() > 0);
+                !w.is_empty()
+            });
+            if !owed.contains_key(id) && owed.len() >= MAX_OWED {
+                return false;
+            }
+            let w = owed.entry(id.to_string()).or_default();
+            if !w.iter().any(|x| std::ptr::eq(x.as_ptr(), Arc::as_ptr(s))) {
+                w.push(Arc::downgrade(s));
+            }
+        }
+        let scope = s.kind.scope();
+        let others: Vec<Arc<Session>> = self
+            .sessions
+            .lock()
+            .expect("sessions")
+            .values()
+            .filter(|o| !Arc::ptr_eq(o, s) && Self::may_receive(&o.kind) && scope.is_none_or(|nb| o.kind.covers(nb)))
+            .cloned()
+            .collect();
+        for o in &others {
+            self.want_blobs(o, std::iter::once(id.to_string()));
+        }
+        true
+    }
+
+    /// Blob `id` arrived: to everyone who waits for it here.
+    fn pay_owed(&self, id: &str, data: &[u8]) {
+        let waiting = self.owed.lock().expect("owed").remove(id).unwrap_or_default();
+        for s in waiting.iter().filter_map(std::sync::Weak::upgrade) {
+            Self::send_blob(&s, id, data);
+        }
+    }
+
+    /// No device has blob `id` for us (any more): those waiting for it here hear so, and ask
+    /// again on the next change as before.
+    fn owed_gone(&self, id: &str) {
+        let still = self.sessions.lock().expect("sessions").values().any(|o| o.wanted.lock().expect("wanted").contains(id));
+        if still {
+            return;
+        }
+        let waiting = self.owed.lock().expect("owed").remove(id).unwrap_or_default();
+        for s in waiting.iter().filter_map(std::sync::Weak::upgrade) {
+            s.send(Msg::NoBlob { id: id.to_string() });
         }
     }
 
@@ -1780,6 +1848,8 @@ impl Inner {
             if offset as usize != buf.len() {
                 map.remove(&id);
                 s.wanted.lock().expect("wanted").remove(&id);
+                drop(map);
+                self.owed_gone(&id);
                 return;
             }
             buf.extend_from_slice(&data);
@@ -1789,10 +1859,12 @@ impl Inner {
             s.wanted.lock().expect("wanted").remove(&id);
             if n0te_core::store::blob_id(&bytes) == id {
                 if self.lib.put_blob(&bytes).is_ok() {
+                    self.pay_owed(&id, &bytes);
                     (self.emit)(Event::BlobArrived { id });
                 }
             } else {
                 (self.emit)(Event::SyncError { message: format!("Datei {id} kam beschädigt an") });
+                self.owed_gone(&id);
             }
         }
     }

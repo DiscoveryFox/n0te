@@ -48,6 +48,8 @@ object Images {
     }
     private val loading = HashSet<String>()
     private val missing = HashMap<String, Long>()
+    /** Arrived (sync) while a look for them was under way: a miss of that look doesn't count. */
+    private val fresh = HashSet<String>()
 
     /** Called on the main thread when an image became available (redraw). */
     var listener: (() -> Unit)? = null
@@ -65,10 +67,25 @@ object Images {
             }.getOrNull()
             N0te.main.post {
                 loading -= blob
-                if (bmp != null) { cache.put(blob, bmp); missing.remove(blob); listener?.invoke() } else missing[blob] = android.os.SystemClock.uptimeMillis()
+                when {
+                    bmp != null -> { fresh.remove(blob); cache.put(blob, bmp); missing.remove(blob); listener?.invoke() }
+                    fresh.remove(blob) -> listener?.invoke() // looked before it was there: again
+                    else -> missing[blob] = android.os.SystemClock.uptimeMillis()
+                }
             }
         }
         return null
+    }
+
+    /**
+     * A blob just arrived (sync, main thread): a picture waiting for it is shown now, not when
+     * the page happens to be drawn again (a guest looking at a page saw a pasted cut-out only
+     * after touching it).
+     */
+    fun arrived(blob: String) {
+        if (cache.get(blob) != null) return
+        missing.remove(blob)
+        if (blob in loading) fresh += blob else listener?.invoke()
     }
 
     /** Decodes a file to at most [maxSide] px on the long side (sampled down, then shrunk to fit). */

@@ -2620,6 +2620,9 @@ impl App {
                 self.say(if write { tr("Du darfst jetzt mitschreiben") } else { tr("Ab jetzt nur noch lesen") });
             }
             LiveEvent::Revoked { .. } => self.say(tr("Die Einladung zu diesem Notizbuch wurde widerrufen")),
+            // A picture that came after its page: pages look for missing pictures every time
+            // they are drawn, and this message makes them draw.
+            LiveEvent::Blob { .. } => {}
             // The chip "Gast bei …" shows whether the owner is reachable.
             LiveEvent::Host { .. } => self.refresh_guests(),
             LiveEvent::Error { message } => self.say(format!("Sync: {message}")),

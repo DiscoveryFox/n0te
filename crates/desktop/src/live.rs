@@ -81,6 +81,8 @@ pub enum LiveEvent {
     /// As a guest: the owner brings this view to `viewport` on `sheet` (sheet points).
     Summoned { device: String, notebook: String, sheet: String, viewport: [f32; 4] },
     Revoked { notebook: String },
+    /// A picture or PDF arrived after the page that shows it.
+    Blob { id: String },
     /// As a guest: the connection to the notebook's owner came up / went down.
     Host { notebook: String, on: bool },
     Error { message: String },
@@ -155,6 +157,7 @@ fn parse(line: &str) -> Option<LiveEvent> {
         "join_waiting" => LiveEvent::JoinWaiting { owner: s("owner") },
         "summoned" => LiveEvent::Summoned { device: s("device"), notebook: s("notebook"), sheet: s("sheet"), viewport: f4("viewport").unwrap_or_default() },
         "revoked" => LiveEvent::Revoked { notebook: s("notebook") },
+        "blob" => LiveEvent::Blob { id: s("id") },
         "host" => LiveEvent::Host { notebook: s("notebook"), on: v["on"].as_bool().unwrap_or(false) },
         "error" => LiveEvent::Error { message: s("message") },
         _ => return None,
@@ -419,6 +422,7 @@ mod tests {
         assert_eq!(p, LiveEvent::Presence { device: "d".into(), notebook: "n".into(), sheet: Some("s".into()), viewport: [1.0, 2.0, 3.0, 4.0], zoom: 1.5, laser: Some([10.0, 20.0]) });
         let s = parse(r#"{"t":"live","device":"d","notebook":"n","sheet":"s","stroke":7,"seq":0,"brush":{"width":2,"thinning":0.5,"color":4278190080,"kind":1},"samples":[0,0,128,63],"done":true}"#).unwrap();
         assert!(matches!(s, LiveEvent::Stroke { stroke: 7, brush: (2.0, 0.5, 0xFF000000, 1), done: true, .. }));
-        assert_eq!(parse(r#"{"t":"blob"}"#), None);
+        assert_eq!(parse(r#"{"t":"blob","id":"b1"}"#), Some(LiveEvent::Blob { id: "b1".into() }));
+        assert_eq!(parse(r#"{"t":"something new"}"#), None);
     }
 }

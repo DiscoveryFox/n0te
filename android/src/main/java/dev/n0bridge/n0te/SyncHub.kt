@@ -183,6 +183,8 @@ object SyncHub : SyncListener {
                 // The laptop asks for a picture of n0te's screen (own devices only; testing).
                 is FfiSyncEvent.ScreenshotRequest -> sendScreenshot(event.device)
                 is FfiSyncEvent.LatexResult -> latexWaiting.remove(event.id.toLong())?.invoke(event.latex, event.engine, event.error)
+                // A picture that came after its page (a cut-out pasted elsewhere): shown at once.
+                is FfiSyncEvent.BlobArrived -> Images.arrived(event.id)
                 is FfiSyncEvent.OpenRequest -> if (openNotebook != event.notebook && event.notebook !in openNotebooks) {
                     // The laptop's LIVE button: open the notebook here (the app is in front).
                     if (openHere?.invoke(event.notebook, event.device) != true) runCatching {

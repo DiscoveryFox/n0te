@@ -548,6 +548,44 @@ fn the_laser_reaches_guests_through_the_owner_and_guests_point_back() {
 }
 
 #[test]
+fn a_picture_reaches_a_guest_of_the_laptop_also_when_the_laptop_gets_it_later() {
+    // The tablet pastes a cut-out; the guest is connected to the laptop. The laptop passes the
+    // page on at once and the guest asks it for the picture before the laptop has it from the
+    // tablet. Before 0.37.1 the laptop answered "don't have it" and the guest never asked again
+    // (until something else changed). Here the order is forced: the laptop has the page, the
+    // tablet with the picture comes online only after the guest asked.
+    let (rl, rt, rg) = (root("pic-l"), root("pic-t"), root("pic-g"));
+    let laptop = engine(&rl, "Laptop");
+    let mut tablet = engine(&rt, "Tablet");
+    pair(&laptop, &tablet);
+    let (nb, sheet) = notebook_with_strokes(&rl, "Mitschrift", 1);
+    wait("the tablet has the notebook", || strokes(&rt, &nb, &sheet) == 1);
+    tablet.shutdown();
+    drop(tablet);
+
+    let guest = engine(&rg, "Mia");
+    guest.join(&laptop.create_invite(&nb, Role::Read, 0).unwrap()).unwrap();
+    wait("the guest has the notebook", || strokes(&rg, &nb, &sheet) == 1);
+
+    // The tablet's paste: the picture is only on the tablet, the page (as synced) on the laptop.
+    let picture: Vec<u8> = (0..8_000_000u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+    let blob = Library::open(&rt).unwrap().put_blob(&picture).unwrap();
+    let lib = Library::open(&rl).unwrap();
+    let s = lib.load_sheet(&nb, &sheet).unwrap();
+    s.add_image(&blob, 40.0, 60.0, 200.0, 120.0).unwrap();
+    lib.save_sheet(&nb, &sheet, &s).unwrap();
+    laptop.notify_local_change(&nb);
+    wait("the guest has the page with the picture", || {
+        Library::open(&rg).ok().and_then(|l| l.load_sheet(&nb, &sheet).ok()).is_some_and(|s| s.images().len() == 1)
+    });
+    std::thread::sleep(Duration::from_millis(500)); // the guest asked, the laptop couldn't answer yet
+
+    let _tablet = engine(&rt, "Tablet");
+    wait("the laptop has the picture", || Library::open(&rl).unwrap().blob(&blob).map(|d| d.len() == picture.len()).unwrap_or(false));
+    wait("the guest has the picture", || Library::open(&rg).unwrap().blob(&blob).map(|d| d == picture).unwrap_or(false));
+}
+
+#[test]
 fn live_presence_strokes_and_open_requests() {
     let (ra, rb) = (root("la"), root("lb"));
     let a = engine(&ra, "Laptop");
