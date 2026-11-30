@@ -124,7 +124,7 @@ fn snow(frame: &mut Frame, d: &Decor, t: f32) {
         let r = 1.1 + 2.8 * h(i, 3);
         let speed = 12.0 + 24.0 * h(i, 2) + r * 4.0;
         let y = (h(i, 4) * (hh + 2.0 * pad) + t * speed).rem_euclid(hh + 2.0 * pad) - pad;
-        let x = h(i, 1) * w + (t * (0.4 + 0.5 * h(i, 8)) + h(i, 5) * 6.283).sin() * 14.0 * h(i, 6);
+        let x = h(i, 1) * w + (t * (0.4 + 0.5 * h(i, 8)) + h(i, 5) * std::f32::consts::TAU).sin() * 14.0 * h(i, 6);
         frame.fill(&Path::circle(Point::new(x, y), r), rgb(cols[i as usize % cols.len()], 0.35 + 0.55 * h(i, 7)));
     }
 }
@@ -138,7 +138,7 @@ fn falling(frame: &mut Frame, d: &Decor, t: f32, leaf: bool) {
         let pad = 2.0 * s;
         let speed = 10.0 + 18.0 * h(i, 2);
         let y = (h(i, 4) * (hh + 2.0 * pad) + t * speed).rem_euclid(hh + 2.0 * pad) - pad;
-        let x = h(i, 1) * w + (t * (0.3 + 0.4 * h(i, 8)) + h(i, 5) * 6.283).sin() * 30.0 * h(i, 6);
+        let x = h(i, 1) * w + (t * (0.3 + 0.4 * h(i, 8)) + h(i, 5) * std::f32::consts::TAU).sin() * 30.0 * h(i, 6);
         let spin = (20.0 + 60.0 * h(i, 10)) * if h(i, 11) > 0.5 { 1.0 } else { -1.0 };
         let angle = (h(i, 9) * 360.0 + t * spin).to_radians();
         let c = rgb(cols[i as usize % cols.len()], 0.55 + 0.35 * h(i, 7));
@@ -173,7 +173,7 @@ fn stars(frame: &mut Frame, d: &Decor, t: f32) {
     let cols = colors(d, &[0xFFFFFF]);
     for i in 0..n {
         let r = 0.5 + 1.3 * h(i, 3) * h(i, 3);
-        let twinkle = 0.5 + 0.5 * (t * (0.6 + 1.8 * h(i, 4)) + h(i, 5) * 6.283).sin();
+        let twinkle = 0.5 + 0.5 * (t * (0.6 + 1.8 * h(i, 4)) + h(i, 5) * std::f32::consts::TAU).sin();
         let a = (0.2 + 0.8 * twinkle * (0.6 + 0.4 * h(i, 6))).clamp(0.0, 1.0);
         let o = Point::new(h(i, 1) * w, h(i, 2) * hh);
         let c = cols[i as usize % cols.len()];
