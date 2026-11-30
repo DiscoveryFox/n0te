@@ -369,3 +369,57 @@ pub fn modal<'a, M: Clone + 'a>(base: impl Into<Element<'a, M>>, panel: impl Int
     ]
     .into()
 }
+
+// --- library screen: dialogs, fields, the floating bar's buttons ------------------------------
+
+/// The dimmed screen under a dialog as a layer of its own: it takes every press (nothing under
+/// it gets the pointer) and a press on it sends `close`. Lay the dialog over it with its panel
+/// in `opaque` (see [`centered`]), or a press on the panel's empty parts would close it.
+pub fn scrim_layer<'a, M: Clone + 'a>(close: M) -> Element<'a, M> {
+    opaque(mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill).style(theme::scrim)).on_press(close))
+}
+
+/// A dialog's panel in the middle of the screen (Android's Dialog), solid to the pointer.
+pub fn centered<'a, M: 'a>(panel: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    container(opaque(panel)).center(Length::Fill).padding(24).into()
+}
+
+/// A one-line text field (Field in Styled.kt): 15 px text, padded 14 × 12, the design's frame.
+pub fn field<'a, M: Clone + 'a>(hint: &str, value: &str) -> iced::widget::TextInput<'a, M> {
+    iced::widget::text_input(hint, value).padding([12, 14]).size(15).style(theme::field)
+}
+
+/// A field with its caption above it (Field with a label).
+pub fn labeled<'a, M: 'a>(label: &str, field: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    column![theme::caption(label), field.into()].spacing(6).into()
+}
+
+/// A compact choice around any content (an icon and a word): SmallChoice's shape and colours.
+pub fn small_choice_content<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, on: bool) -> button::Button<'a, M> {
+    button(content).padding([7, 10]).style(move |_, status| {
+        let bg = if on { p().text } else if s().fill == Fill::Tonal { tonal() } else { p().surface_2 };
+        button::Style { background: over(Some(bg), status), text_color: if on { p().chrome } else { p().text }, border: border(Color::TRANSPARENT, 0.0, s().button.min(10.0)), ..Default::default() }
+    })
+}
+
+/// A button of the floating bar (picking several notebooks): an icon over a small word (BarBtn).
+pub fn bar_btn<'a, M: Clone + 'a>(g: Glyph, label: &str, on: Option<M>) -> button::Button<'a, M> {
+    let tint = if on.is_some() { p().text } else { alpha(p().muted, 0.5) };
+    let content = column![glyph(g, tint, 20.0), text(label.to_string()).size(10).color(p().muted).wrapping(text::Wrapping::None)].align_x(Alignment::Center);
+    button(content).padding([2, 8]).on_press_maybe(on).style(|_, status| button::Style { background: over(None, status), border: border(Color::TRANSPARENT, 0.0, 12.0), ..Default::default() })
+}
+
+/// A square 36 px toggle with an icon (the library's grid / list switch, ViewBtn).
+pub fn view_btn<'a, M: Clone + 'a>(g: Glyph, on: bool) -> button::Button<'a, M> {
+    button(container(glyph(g, if on { p().text } else { p().muted }, 18.0)).center(36)).padding(0).width(36).height(36).style(move |_, status| button::Style {
+        background: over(on.then_some(p().surface_2), status),
+        border: border(Color::TRANSPARENT, 0.0, 9.0),
+        ..Default::default()
+    })
+}
+
+/// One line of a changelog: a small accent dot, then the change (ChangeItem).
+pub fn change_item<'a, M: 'a>(line: &str) -> Element<'a, M> {
+    let dot = container(Space::new()).width(6).height(6).style(|_| container::Style { background: Some(p().accent.into()), border: border(Color::TRANSPARENT, 0.0, 3.0), ..Default::default() });
+    row![container(dot).padding(Padding { top: 8.0, ..Padding::ZERO }), text(line.to_string()).size(14).line_height(iced::Pixels(20.0)).width(Length::Fill)].spacing(12).into()
+}

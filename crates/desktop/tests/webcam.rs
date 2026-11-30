@@ -45,7 +45,7 @@ fn the_join_dialog_scans_an_invite() {
     let mut h = library("join");
     h.message(Message::StartJoin);
     h.frame();
-    let Some(button) = find(&mut h, "Mit der Kamera scannen") else {
+    let Some(button) = find(&mut h, "QR scannen") else {
         assert!(!webcam::supported(), "the button shows where a camera can be used");
         return;
     };

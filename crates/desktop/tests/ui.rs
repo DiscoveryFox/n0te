@@ -2103,12 +2103,13 @@ fn a_right_click_opens_a_small_menu_at_the_pointer_and_its_rows_act() {
     h.right_click(at);
     let menu = h.app.shelf.menu.clone().expect("a menu");
     assert_eq!(menu.target, Target::Notebooks(vec![ideen.clone()]));
-    let first = h.bounds_of(shelf::menu_id(Action::Open)).expect("Öffnen");
+    let first = h.bounds_of(shelf::menu_id(Action::Rename)).expect("Umbenennen");
     assert!((first.x - at.x).abs() < 12.0 && (first.y - at.y).abs() < 12.0, "at the pointer: {first:?} {at:?}");
     for a in [Action::Rename, Action::Move, Action::Tags, Action::Pin, Action::Cover, Action::Trash] {
         assert!(h.bounds_of(shelf::menu_id(a)).is_some(), "{a:?}");
     }
-    assert!(h.find("Öffnen").is_some() && h.find("In den Papierkorb").is_some(), "short labels, no more");
+    assert!(h.bounds_of(shelf::menu_id(Action::Open)).is_none(), "a click opens it, as on the tablet");
+    assert!(h.find("Umbenennen").is_some() && h.find("Löschen").is_some(), "the tablet's short labels, no more");
     // Anheften.
     let pin = h.bounds_of(shelf::menu_id(Action::Pin)).unwrap();
     h.click(pin.center());
@@ -2143,25 +2144,25 @@ fn a_right_click_opens_a_small_menu_at_the_pointer_and_its_rows_act() {
     h.right_click(other.center());
     assert_eq!(h.app.shelf.menu.as_ref().map(|m| m.target.clone()), Some(Target::Notebooks(vec![ids["Physik"].clone()])));
     h.message(Message::Shelf(shelf::Msg::CloseMenu));
-    // ⋯ on the cover (under the pointer) opens the same menu, without opening the notebook.
-    h.move_to(Point::new(card.x + 80.0, card.y + 100.0));
-    h.click(Point::new(card.x + 10.0 + 164.0 - 7.0 - 14.0, card.y + 10.0 + 7.0 + 10.0));
+    // ⋯ on the cover opens the same menu, without opening the notebook: at the card's top right
+    // corner, 8 px in and 44 down, as on the tablet.
+    click_on(&mut h, shelf::dots_id(&ideen));
     assert_eq!(h.app.shelf.menu.as_ref().map(|m| m.target.clone()), Some(Target::Notebooks(vec![ideen.clone()])));
     assert!(matches!(h.app.screen, Screen::Library));
-    // In den Papierkorb: the first click asks, the second does it.
+    let first = h.bounds_of(shelf::menu_id(Action::Rename)).unwrap();
+    assert!((first.x + first.width - (card.x + card.width - 8.0)).abs() < 2.0 && (first.y - 6.0 - (card.y + 44.0)).abs() < 2.0, "anchored: {first:?} {card:?}");
+    // Löschen (into the trash): the first click asks, the second does it.
     let trash = h.bounds_of(shelf::menu_id(Action::Trash)).unwrap();
     h.click(trash.center());
-    assert!(h.app.shelf.menu.is_some() && h.find("Wirklich in den Papierkorb?").is_some(), "asks first");
+    assert!(h.app.shelf.menu.is_some() && h.find("Wirklich löschen?").is_some(), "asks first");
     h.click(trash.center());
     assert!(h.app.shelf.menu.is_none());
     assert!(Library::open(&root).unwrap().is_trashed(&ideen));
     assert!(h.app.entries.iter().all(|e| e.id != ideen));
     assert!(h.app.status.as_deref().is_some_and(|s| s.contains("Papierkorb")));
-    // Öffnen.
+    // A click on a card opens it.
     let card = h.bounds_of(shelf::card_id(&ids["Physik"])).unwrap();
-    h.right_click(card.center());
-    let open_row = h.bounds_of(shelf::menu_id(Action::Open)).unwrap();
-    h.click(open_row.center());
+    h.click(card.center());
     assert!(matches!(&h.app.screen, Screen::Notebook(o) if o.id == ids["Physik"]));
 }
 
@@ -2170,12 +2171,13 @@ fn renaming_a_folder_a_new_subfolder_and_dissolving_carry_the_notebooks_along() 
     use n0te_desktop::shelf::{self, Action, Pick};
     let (mut h, root, ids) = organised("folders");
     h.message(Message::Shelf(shelf::Msg::Pick(Pick::Folder("Uni/WS26".into()))));
-    // Umbenennen: "Uni" becomes "Studium", everything inside goes along (the folder in view too).
+    // A right click opens the folder's dialog (holding it does on the tablet), its name in the
+    // field, selected. Umbenennen: "Uni" becomes "Studium", everything inside goes along (the
+    // folder in view too).
     let uni = h.bounds_of(shelf::folder_id("Uni")).unwrap();
     h.right_click(uni.center());
-    assert!(h.bounds_of(shelf::menu_id(Action::Dissolve)).is_some() && h.bounds_of(shelf::menu_id(Action::Open)).is_none(), "the folder menu");
-    let rename = h.bounds_of(shelf::menu_id(Action::Rename)).unwrap();
-    h.click(rename.center());
+    assert!(h.bounds_of(shelf::menu_id(Action::Dissolve)).is_some() && h.bounds_of(shelf::menu_id(Action::Open)).is_none(), "the folder's dialog");
+    assert_eq!(h.find(iced_test::selector::is_focused()), h.bounds_of(shelf::field_id()), "the name to type over");
     h.type_text("Studium");
     h.press(Named::Enter);
     assert_eq!(filed(&root, &ids["Analysis"]).1, "Studium/WS26");
@@ -2193,7 +2195,7 @@ fn renaming_a_folder_a_new_subfolder_and_dissolving_carry_the_notebooks_along() 
     assert!(h.app.shelf.empty.contains("Studium/WS26/Klausuren 2"), "a / in a name doesn't nest: {:?}", h.app.shelf.empty);
     assert!(h.bounds_of(shelf::folder_id("Studium/WS26/Klausuren 2")).is_some(), "listed in the sidebar");
     assert_eq!(h.app.shelf.pick, Pick::Folder("Studium/WS26/Klausuren 2".into()), "and opened");
-    assert!(h.find("Noch leer: zieh ein Notizbuch hierher oder nimm „Verschieben nach …“.").is_some());
+    assert!(h.find("Hier ist noch nichts.").is_some());
     // Auflösen asks first; then what was in it moves one level up, the empty subfolder too.
     let ws = h.bounds_of(shelf::folder_id("Studium/WS26")).unwrap();
     h.right_click(ws.center());
@@ -2225,8 +2227,8 @@ fn a_tag_is_renamed_or_taken_off_every_notebook_from_its_menu() {
     let mathe = h.bounds_of(shelf::tag_id("Mathe")).unwrap();
     h.click(mathe.center());
     h.right_click(mathe.center());
-    assert!(h.bounds_of(shelf::menu_id(Action::Remove)).is_some() && h.bounds_of(shelf::menu_id(Action::Move)).is_none(), "the tag menu");
-    click_on(&mut h, shelf::menu_id(Action::Rename));
+    assert!(h.bounds_of(shelf::menu_id(Action::Remove)).is_some() && h.bounds_of(shelf::menu_id(Action::Move)).is_none(), "the tag's dialog");
+    assert_eq!(h.find(iced_test::selector::is_focused()), h.bounds_of(shelf::field_id()), "its name to type over");
     h.type_text("Mathematik");
     h.press(Named::Enter);
     assert_eq!(filed(&root, &ids["Analysis"]).2, vec!["Mathematik".to_string()]);

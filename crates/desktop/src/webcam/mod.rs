@@ -18,7 +18,7 @@ use iced::futures::StreamExt;
 use iced::futures::channel::mpsc;
 use iced::widget::image::Handle;
 use iced::widget::{Space, button, column, container, row, text};
-use iced::{Alignment, Color, ContentFit, Element, Length, Padding, Subscription};
+use iced::{Alignment, Color, ContentFit, Element, Length, Subscription};
 
 use crate::i18n::{tr, trf};
 use crate::theme;
@@ -491,9 +491,9 @@ pub fn view(s: &Scanner) -> Element<'_, Msg> {
     };
     let mut col = column![
         row![
-            theme::heading(tr("Mit der Kamera scannen"), 20.0),
+            theme::heading(tr("Mit der Kamera scannen"), 22.0),
             Space::new().width(Length::Fill),
-            button(theme::btn(tr("Abbrechen"))).padding(theme::pad()).on_press(Msg::Close).style(theme::ghost),
+            crate::ui::btn(tr("Abbrechen"), crate::ui::Kind::Quiet).on_press(Msg::Close),
         ]
         .align_y(Alignment::Center),
         text(intro).size(13).color(p.muted),
@@ -525,9 +525,10 @@ pub fn view(s: &Scanner) -> Element<'_, Msg> {
         col = col.push(text(tr("Das ist kein n0te-Code")).size(13).color(p.accent));
     }
     if s.failed.is_some() {
-        col = col.push(button(theme::btn(tr("Nochmal versuchen"))).padding(theme::pad()).on_press(Msg::Retry).style(theme::secondary));
+        col = col.push(crate::ui::btn(tr("Nochmal versuchen"), crate::ui::Kind::Secondary).on_press(Msg::Retry));
     }
-    container(container(col).padding(20).width(Length::Fixed(PREVIEW_W + 40.0)).style(theme::panel)).padding(Padding { top: 70.0, ..Padding::ZERO }).center_x(Length::Fill).into()
+    // A dialog over everything: solid to the pointer (a click beside it closes it, App::view).
+    crate::ui::centered(container(col).padding(24).width(Length::Fixed(PREVIEW_W + 48.0)).style(theme::panel))
 }
 
 #[cfg(test)]

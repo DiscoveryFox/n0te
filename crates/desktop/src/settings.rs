@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 use n0te_core::layout::Options;
+use n0te_core::notebook::Background;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -24,6 +25,12 @@ pub struct Settings {
     /// Page size (pt) for new notebooks.
     pub new_w: f32,
     pub new_h: f32,
+    /// Paper for new notebooks and its spacing (pt) by kind, as the tablet keeps them ("Als
+    /// Standard für neue Notizbücher merken").
+    pub paper: Background,
+    pub grid_size: f32,
+    pub dot_spacing: f32,
+    pub line_spacing: f32,
     /// The library as a list (else cards).
     pub lib_list: bool,
     /// Folders made with "Neuer Ordner" that hold no notebook yet (they live in no document).
@@ -78,6 +85,10 @@ impl Default for Settings {
             momentum: true,
             new_w: 595.0,
             new_h: 842.0,
+            paper: Background::Grid,
+            grid_size: 17.0,
+            dot_spacing: 20.0,
+            line_spacing: 22.0,
             lib_list: false,
             lib_folders: Vec::new(),
             lib_opened: Vec::new(),
@@ -117,6 +128,10 @@ impl Settings {
                 "momentum" => s.momentum = v != "0",
                 "new_w" => s.new_w = v.parse().unwrap_or(s.new_w).clamp(n0te_core::format::MIN_PT, n0te_core::format::MAX_PT),
                 "new_h" => s.new_h = v.parse().unwrap_or(s.new_h).clamp(n0te_core::format::MIN_PT, n0te_core::format::MAX_PT),
+                "paper" => s.paper = paper_named(v).unwrap_or(s.paper),
+                "grid_size" => s.grid_size = v.parse().unwrap_or(s.grid_size).clamp(4.0, 60.0),
+                "dot_spacing" => s.dot_spacing = v.parse().unwrap_or(s.dot_spacing).clamp(4.0, 60.0),
+                "line_spacing" => s.line_spacing = v.parse().unwrap_or(s.line_spacing).clamp(4.0, 60.0),
                 "lib_view" => s.lib_list = v == "list",
                 "lib_folders" => s.lib_folders = v.split(FOLDER_SEP).map(n0te_core::notebook::folder_path).filter(|f| !f.is_empty()).collect(),
                 // "id:ms;id:ms", like the tablet keeps them.
@@ -168,7 +183,9 @@ impl Settings {
     pub fn text(&self) -> String {
         let folders: Vec<&str> = self.lib_folders.iter().map(String::as_str).collect();
         let opened: Vec<String> = self.lib_opened.iter().map(|(id, t)| format!("{id}:{t}")).collect();
-        format!(
+        // The new notebook's paper (its own line: the keys the tablet uses).
+        let paper = format!("paper={}\ngrid_size={}\ndot_spacing={}\nline_spacing={}\n", paper_name(self.paper), self.grid_size, self.dot_spacing, self.line_spacing);
+        paper + &format!(
             "theme={}\nrow_gap={}\nside_gap={}\nremote_frame={}\nformula_center={}\nguest_frames={}\nshare_view={}\nmomentum={}\nnew_w={}\nnew_h={}\nlib_view={}\nlib_folders={}\nlib_opened={}\noutline_view={}\nsplit_seen={}\nlanguage={}\nauto_update={}\nupdate_repo={}\nexport_sides={}\ndecor={}\ndecor_motion={}\npdf_chapters={}\n",
             self.theme,
             self.row_gap,
@@ -197,6 +214,50 @@ impl Settings {
 
     pub fn layout(&self) -> Options {
         Options { row_gap: self.row_gap, side_gap: self.side_gap }
+    }
+
+    /// The spacing kept for a kind of paper (pt).
+    pub fn spacing_for(&self, b: Background) -> f32 {
+        match b {
+            Background::Grid => self.grid_size,
+            Background::Dots => self.dot_spacing,
+            _ => self.line_spacing,
+        }
+    }
+
+    /// Keeps a paper and its spacing for new notebooks.
+    pub fn keep_paper(&mut self, b: Background, spacing: f32) {
+        if matches!(b, Background::Blank | Background::Lines | Background::Grid | Background::Dots | Background::Cornell) {
+            self.paper = b;
+        }
+        match b {
+            Background::Grid => self.grid_size = spacing,
+            Background::Dots => self.dot_spacing = spacing,
+            Background::Lines | Background::Cornell => self.line_spacing = spacing,
+            _ => {}
+        }
+    }
+}
+
+/// A paper by the tablet's name for it ("GRID", …); only the ones a new notebook can have.
+fn paper_named(v: &str) -> Option<Background> {
+    Some(match v {
+        "BLANK" => Background::Blank,
+        "LINES" => Background::Lines,
+        "GRID" => Background::Grid,
+        "DOTS" => Background::Dots,
+        "CORNELL" => Background::Cornell,
+        _ => return None,
+    })
+}
+
+fn paper_name(b: Background) -> &'static str {
+    match b {
+        Background::Blank => "BLANK",
+        Background::Lines => "LINES",
+        Background::Dots => "DOTS",
+        Background::Cornell => "CORNELL",
+        _ => "GRID",
     }
 }
 
@@ -243,6 +304,17 @@ mod tests {
         assert_eq!(s.lib_opened[0].0, "n59");
         let d = Settings::default();
         assert!(!d.lib_list && !d.outline_pictures && d.lib_folders.is_empty());
+    }
+
+    #[test]
+    fn the_new_notebook_paper_survives_a_save() {
+        let d = Settings::default();
+        assert_eq!((d.paper, d.spacing_for(Background::Grid), d.spacing_for(Background::Dots), d.spacing_for(Background::Lines)), (Background::Grid, 17.0, 20.0, 22.0));
+        let mut s = Settings::default();
+        s.keep_paper(Background::Dots, 14.0);
+        assert_eq!((s.paper, s.dot_spacing, s.grid_size), (Background::Dots, 14.0, 17.0));
+        assert_eq!(Settings::parse(&s.text()), s);
+        assert_eq!(Settings::parse("paper=TEXT\n").paper, Background::Grid, "only the papers a new notebook can have");
     }
 
     #[test]

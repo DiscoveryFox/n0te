@@ -163,6 +163,8 @@ pub enum Message {
     Join,
     /// Command palette, help, settings.
     OpenPalette,
+    /// A click beside the palette.
+    ClosePalette,
     PaletteQuery(String),
     PaletteMove(i32),
     PaletteRun(Option<usize>),
@@ -650,7 +652,9 @@ impl App {
         let gestures = iced::window::latest().and_then(|id| iced::window::run(id, crate::gestures::wayland_display)).map(Message::WaylandDisplay);
         // n0te Tablet reads the pen from the window itself (Windows).
         let pen = if crate::mode() == crate::Mode::Tablet { iced::window::latest().and_then(|id| iced::window::run(id, crate::tablet::pen::attach)).map(Message::PenAttached) } else { Task::none() };
-        (app, Task::batch([task, gestures, pen]))
+        // The library's pictures (pages written on last, first pages as covers), drawn aside.
+        let pictures = library::load_pictures(&app);
+        (app, Task::batch([task, gestures, pen, pictures]))
     }
 
     pub fn theme(&self) -> Theme {
@@ -1003,6 +1007,8 @@ impl App {
                 self.headings_due.clear();
                 self.presence_at.clear();
                 self.refresh();
+                // What was written shows in "Zuletzt bearbeitet" and on its cover.
+                return library::load_pictures(self);
             }
             Message::Refresh => self.refresh(),
             Message::Camera(c) => {
@@ -1134,11 +1140,24 @@ impl App {
                 Ok(_) => tr("An das Tablet gesendet — dort in n0te: IMPORTIEREN").to_string(),
                 Err(e) => trf("Senden fehlgeschlagen: {}", &[&e]),
             }),
-            Message::StartCreate => self.creating = Some(String::new()),
+            Message::StartCreate => {
+                self.creating = Some(String::new());
+                // The paper kept last ("Als Standard merken"), in the folder open.
+                self.new_paper = self.settings.paper;
+                self.new_spacing = self.settings.spacing_for(self.settings.paper);
+                self.size_text = None;
+                self.shelf.new_in = match &self.shelf.pick {
+                    crate::shelf::Pick::Folder(f) => f.clone(),
+                    _ => String::new(),
+                };
+                self.shelf.new_in_name = None;
+                self.shelf.new_default = false;
+                return iced::widget::operation::focus(library::create_id());
+            }
             Message::NewPaper(b) => {
                 if b != self.new_paper {
                     self.new_paper = b;
-                    self.new_spacing = default_spacing(b);
+                    self.new_spacing = self.settings.spacing_for(b);
                 }
             }
             Message::NewSpacing(v) => self.new_spacing = v,
@@ -1158,15 +1177,27 @@ impl App {
             Message::Create => {
                 let title = self.creating.take().unwrap_or_default();
                 let title = if title.trim().is_empty() { tr("Neues Notizbuch").to_string() } else { title.trim().to_string() };
+                let folder = self.shelf.new_in.clone();
                 let made = self.lib.create_notebook(&title).and_then(|nb| {
                     let (w, h) = (self.settings.new_w, self.settings.new_h);
                     nb.add_sheet(None, 0, &SheetSpec { width: w, height: h, background: self.new_paper, spacing: self.new_spacing, pdf: None, gaps: Vec::new() })?;
+                    if !folder.is_empty() {
+                        nb.set_folder(&folder)?;
+                    }
                     self.lib.save_notebook(&nb)?;
                     Ok(nb.id())
                 });
+                // "Als Standard für neue Notizbücher merken": the paper and its spacing.
+                if self.shelf.new_default {
+                    self.settings.keep_paper(self.new_paper, self.new_spacing);
+                    if self.persist_settings {
+                        self.settings.save();
+                    }
+                }
                 match made {
                     Ok(id) => {
                         self.refresh();
+                        self.keep_made();
                         let _ = self.open(&id);
                     }
                     Err(e) => self.say(trf("Anlegen fehlgeschlagen: {}", &[&e])),
@@ -1806,7 +1837,10 @@ impl App {
                 return iced::clipboard::write(t);
             }
             Message::StartJoin => self.joining = Some(String::new()),
-            Message::CancelJoin => self.joining = None,
+            Message::CancelJoin => {
+                self.joining = None;
+                self.join_pin = None;
+            }
             Message::JoinLink(l) => self.joining = Some(l),
             Message::JoinPin(p) => self.join_pin = Some(p.chars().filter(char::is_ascii_digit).take(8).collect()),
             Message::Join => {
@@ -1863,6 +1897,7 @@ impl App {
                 self.palette = Some((String::new(), 0));
                 return iced::widget::operation::focus(palette::input_id());
             }
+            Message::ClosePalette => self.palette = None,
             Message::PaletteQuery(q) => self.palette = Some((q, 0)),
             Message::PaletteMove(d) => {
                 let n = self.palette_items().len().max(1) as i32;
@@ -3142,7 +3177,7 @@ impl App {
         let one = w.count == 1;
         let where_ = if w.pages > 1 { trf(" (auf {} Seiten)", &[&w.pages]) } else { String::new() };
         let col = column![
-            theme::heading(tr("Nicht alles passt auf die Seite"), 20.0),
+            theme::heading(tr("Nicht alles passt auf die Seite"), 22.0),
             text(if one {
                 trf("{} ragt dann über den Rand{} und wird abgeschnitten, auch im PDF.", &[&w.what, &where_])
             } else {
@@ -3152,14 +3187,14 @@ impl App {
             text(tr("Gelöscht wird nichts: wird die Seite wieder größer, ist alles wieder da.")).size(13).color(theme::p().muted),
             row![
                 Space::new().width(Length::Fill),
-                button(theme::btn(tr("Abbrechen"))).padding(theme::pad()).on_press(Message::ConfirmSize(false)).style(theme::ghost),
+                crate::ui::btn(tr("Abbrechen"), crate::ui::Kind::Quiet).on_press(Message::ConfirmSize(false)),
                 Space::new().width(8),
-                button(theme::btn(tr("Trotzdem ändern"))).padding(theme::pad()).on_press(Message::ConfirmSize(true)).style(theme::accent_button),
+                crate::ui::btn(tr("Trotzdem ändern"), crate::ui::Kind::Primary).on_press(Message::ConfirmSize(true)),
             ]
             .align_y(Alignment::Center),
         ]
-        .spacing(12);
-        container(container(col).padding(24).width(Length::Fixed(520.0)).style(theme::panel)).padding(Padding { top: 120.0, ..Padding::ZERO }).center_x(Length::Fill).into()
+        .spacing(14);
+        crate::ui::centered(container(col).padding(24).width(Length::Fixed(520.0)).style(theme::panel))
     }
 
     /// A touchpad gesture: a pinch zooms around the fingers (and pans as they move) in the pane
@@ -3649,9 +3684,11 @@ impl App {
                 self.close_text_page();
                 return Task::none();
             }
-            if self.creating.is_some() || self.show_imports {
+            if self.creating.is_some() || self.show_imports || self.joining.is_some() {
                 self.creating = None;
                 self.show_imports = false;
+                self.joining = None;
+                self.join_pin = None;
                 return Task::none();
             }
             if matches!(self.screen, Screen::Library) && !self.shelf.query.is_empty() {
@@ -3744,9 +3781,37 @@ impl App {
         } else {
             None
         };
-        match overlay {
-            Some(o) => stack![base, container(Space::new()).width(Length::Fill).height(Length::Fill).style(theme::scrim), o].into(),
-            None => base,
+        // Always the same layers, so what is under an overlay keeps its state (scrolling, a
+        // field's text) while one opens and closes.
+        let (scrim, overlay): (Element<'_, Message>, Element<'_, Message>) = match (overlay, self.overlay_close()) {
+            // A dialog: nothing behind it takes the pointer, a click beside its panel closes it.
+            (Some(o), Some(close)) => (crate::ui::scrim_layer(close), o),
+            (Some(o), None) => (container(Space::new()).width(Length::Fill).height(Length::Fill).style(theme::scrim).into(), o),
+            (None, _) => (Space::new().into(), Space::new().into()),
+        };
+        // What n0te said last, at the bottom (Android's toast; there is no status bar).
+        let toast = library::toast(self).unwrap_or_else(|| Space::new().into());
+        stack![base, scrim, overlay, toast].into()
+    }
+
+    /// What a click beside the open overlay sends (its panel takes the pointer itself); None
+    /// for the ones that see to the pointer themselves (the settings, the graph editor). Keep
+    /// in step with the overlays in [`App::view`].
+    fn overlay_close(&self) -> Option<Message> {
+        if self.scan.is_some() {
+            Some(Message::Scan(crate::webcam::Msg::Close))
+        } else if self.size_warning.is_some() {
+            Some(Message::ConfirmSize(false))
+        } else if self.palette.is_some() {
+            Some(Message::ClosePalette)
+        } else if self.show_help {
+            Some(Message::ShowHelp(false))
+        } else if self.show_settings {
+            None
+        } else if matches!(self.screen, Screen::Notebook(_)) && self.export.is_some() {
+            Some(Message::ShowExport(false))
+        } else {
+            None
         }
     }
 
@@ -3989,15 +4054,15 @@ impl App {
         // the list scrolls in a low window.
         let mut list = column![].spacing(9);
         for (k, what) in keys {
-            list = list.push(row![text(k).font(theme::MONO_BOLD).size(12).width(Length::Fixed(250.0)), Space::new().width(14), text(what).size(14).width(Length::Fill)].align_y(Alignment::Center));
+            list = list.push(row![text(k).font(theme::MONO_BOLD).size(12).color(theme::p().text).width(Length::Fixed(250.0)), Space::new().width(14), text(what).size(14).color(theme::p().text).width(Length::Fill)].align_y(Alignment::Center));
         }
+        // A dialog like the tablet's: "Schließen" in its head, so it shows however low the window.
         let col = column![
-            theme::heading(tr("Tastenkürzel"), 22.0),
+            row![theme::heading(tr("Tastenkürzel"), 22.0), Space::new().width(Length::Fill), crate::ui::btn(tr("Schließen"), crate::ui::Kind::Quiet).on_press(Message::ShowHelp(false))].align_y(Alignment::Center),
             scrollable(list).spacing(8).style(theme::scroll_dark).height(Length::Shrink),
-            button(theme::btn(tr("Schließen"))).padding(theme::pad()).on_press(Message::ShowHelp(false)).style(theme::ghost),
         ]
-        .spacing(12);
-        container(container(col).padding(20).width(Length::Fixed(720.0)).style(theme::panel)).padding(Padding { top: 40.0, bottom: 30.0, ..Padding::ZERO }).center_x(Length::Fill).into()
+        .spacing(14);
+        crate::ui::centered(container(col).padding(24).width(Length::Fixed(720.0)).style(theme::panel))
     }
 
     fn devices_view(&self) -> Element<'_, Message> {
@@ -4495,100 +4560,10 @@ impl App {
         }
     }
 
+    /// Nothing at the bottom any more (the tablet has no status bar): what n0te says shows as
+    /// a toast over everything (`library::toast`); Ctrl K and F1 still work.
     pub fn status_bar(&self) -> Element<'_, Message> {
-        let left: Element<'_, Message> = match &self.status {
-            Some(s) => row![
-                text(s.as_str()).font(theme::meta_font()).size(12).color(theme::p().text),
-                Space::new().width(10),
-                match &self.last_export {
-                    Some(p) => Element::from(button(theme::btn_small(tr("Öffnen"))).padding([0, 8]).on_press(Message::OpenPath(p.clone())).style(theme::ghost)),
-                    None => Space::new().into(),
-                },
-                Space::new().width(6),
-                if self.undo_delete.as_ref().is_some_and(|nb| matches!(&self.screen, Screen::Notebook(s) if s.shows(nb))) {
-                    Element::from(button(theme::btn_small(tr("Rückgängig"))).padding([0, 8]).on_press(Message::Outline(sidebar::Msg::Undo)).style(theme::ghost))
-                } else {
-                    Space::new().into()
-                },
-                Space::new().width(6),
-                crate::widgets::tip(button(text("×").size(12)).padding([0, 6]).on_press(Message::DismissStatus).style(theme::ghost), tr("Meldung schließen")),
-            ]
-            .align_y(Alignment::Center)
-            .into(),
-            None => text(theme::cased(tr("Strg K: Befehle · F1: Tastenkürzel"))).font(theme::meta_font()).size(11.5).color(theme::p().muted).into(),
-        };
-        let update: Element<'_, Message> = match &self.update {
-            crate::updater::Status::Ready(v) => row![
-                text(trf("n0te {} ist bereit", &[v])).font(theme::meta_font()).size(12).color(theme::p().accent),
-                Space::new().width(8),
-                button(theme::btn_small(tr("Neu starten"))).padding([0, 8]).on_press(Message::UpdateNow).style(theme::ghost),
-            ]
-            .align_y(Alignment::Center)
-            .into(),
-            crate::updater::Status::Available(v, page) => button(text(trf("n0te {} ist da", &[v])).font(theme::meta_font()).size(12).color(theme::p().accent))
-                .padding([0, 8])
-                .on_press(Message::OpenPath(std::path::PathBuf::from(page)))
-                .style(theme::ghost)
-                .into(),
-            _ => Space::new().into(),
-        };
-        container(row![left, Space::new().width(Length::Fill), update].align_y(Alignment::Center))
-            .padding([4, 14])
-            .height(26)
-            .width(Length::Fill)
-            .style(theme::chrome)
-            .into()
-    }
-
-    /// The "new notebook" title field (library).
-    pub fn create_row(&self) -> Option<Element<'_, Message>> {
-        let t = self.creating.as_ref()?;
-        let choice = |label: &str, on: bool, m: Message| button(theme::btn_small(label)).padding(theme::pad()).on_press(m).style(theme::tab(on));
-        let mut papers = row![].spacing(6);
-        for (b, label) in [(Background::Blank, tr("Leer")), (Background::Lines, tr("Linien")), (Background::Grid, tr("Kästchen")), (Background::Dots, trc("paper", "Punkte")), (Background::Cornell, "Cornell")] {
-            papers = papers.push(choice(label, self.new_paper == b, Message::NewPaper(b)));
-        }
-        let label = |s: &str| container(theme::caption(s)).width(Length::Fixed(130.0));
-        let mut col = column![
-            theme::heading(tr("Neues Notizbuch"), 20.0),
-            row![
-                text_input(tr("Titel, z. B. Analysis I"), t).on_input(Message::NewTitle).on_submit(Message::Create).padding(10).size(15).style(theme::field),
-                Space::new().width(10),
-                button(theme::btn(tr("Anlegen"))).padding(theme::pad()).on_press(Message::Create).style(theme::accent_button),
-                Space::new().width(6),
-                button(theme::btn(tr("Abbrechen"))).padding(theme::pad()).on_press(Message::CancelCreate).style(theme::ghost),
-            ]
-            .align_y(Alignment::Center),
-            row![label(tr("Papier")), papers].align_y(Alignment::Center),
-        ]
-        .spacing(12);
-        if self.new_paper != Background::Blank {
-            let what = match self.new_paper {
-                Background::Grid => tr("Kästchengröße"),
-                Background::Dots => tr("Punktabstand"),
-                _ => tr("Linienabstand"),
-            };
-            let mut quick = row![].spacing(6);
-            for (mm, l) in [(4.0f32, "4 mm"), (5.0, "5 mm"), (7.0, "7 mm"), (8.5, tr("8,5 mm"))] {
-                let pt = mm / 0.3528;
-                // Units keep their case, also in the mono designs ("5 mm", not "5 MM").
-                let on = (self.new_spacing - pt).abs() < 0.6;
-                quick = quick.push(button(text(l).font(theme::label_font()).size(theme::label_size() - 1.5)).padding(theme::pad()).on_press(Message::NewSpacing(pt)).style(theme::tab(on)));
-            }
-            col = col.push(
-                row![
-                    label(what),
-                    iced::widget::slider(8.0..=40.0, self.new_spacing, Message::NewSpacing).step(0.5_f32).style(theme::slider_style).width(Length::Fixed(220.0)),
-                    Space::new().width(12),
-                    // 1 pt = 0.3528 mm: what you'd measure on paper.
-                    text(format!("{} mm", crate::i18n::number(self.new_spacing * 0.3528, 1))).font(theme::meta_font()).size(12).width(Length::Fixed(70.0)),
-                    quick,
-                ]
-                .align_y(Alignment::Center),
-            );
-        }
-        col = col.push(row![label("Format"), self.format_picker(self.settings.new_w, self.settings.new_h, Message::NewSize)].align_y(Alignment::Start));
-        Some(container(col).padding(20).width(Length::Fill).max_width(960).style(theme::panel).into())
+        Space::new().into()
     }
 
     /// Picks a page size: upright or landscape, a format (A4, A5, …), or a size of its own in mm

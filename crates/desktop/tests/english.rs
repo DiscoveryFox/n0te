@@ -66,7 +66,8 @@ fn the_table_answers_in_english() {
 #[test]
 fn the_library_and_its_dialogs_speak_english() {
     let (mut h, _) = english_library("library");
-    assert_shows(&mut h, &["Settings", "+ New notebook", "Invite", "Home", "All notebooks", "Library"]);
+    // (The settings are the gear, as on the tablet.)
+    assert_shows(&mut h, &["+ New notebook", "Invite", "Import", "Home", "All notebooks", "Library"]);
     assert_hidden(&mut h, &["Einstellungen", "+ Neues Notizbuch", "Bibliothek"]);
     // A new notebook: its paper (dots, not points) and format.
     h.message(Message::StartCreate);
@@ -126,7 +127,7 @@ fn the_demo_notebook_speaks_english() {
     h.events(&[]);
     h.frame();
     assert!(matches!(h.app.screen, Screen::Notebook(_)));
-    assert_shows(&mut h, &["‹ Library", "+ Text page", "+ Graph", "Notes", "Insert PDF", "Share", "Outline", "+ Page", "+ Group", "Ctrl K: commands · F1: shortcuts"]);
+    assert_shows(&mut h, &["‹ Library", "+ Text page", "+ Graph", "Notes", "Insert PDF", "Share", "Outline", "+ Page", "+ Group"]);
     assert_hidden(&mut h, &["‹ Bibliothek", "+ Textseite", "Gliederung", "Teilen"]);
     // The page in view: its paper and format.
     h.message(Message::ShowPage(true));

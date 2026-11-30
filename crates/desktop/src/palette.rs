@@ -156,9 +156,11 @@ pub fn view<'a>(query: &'a str, items: &[Item], selected: usize) -> Element<'a, 
     if items.is_empty() {
         list = list.push(text(tr("Nichts gefunden")).size(13).color(theme::p().muted));
     }
-    let input = text_input(tr("Befehl, Seite oder Notizbuch …"), query).id(input_id()).on_input(Message::PaletteQuery).on_submit(Message::PaletteRun(None)).padding(12).size(16);
+    let input = text_input(tr("Befehl, Seite oder Notizbuch …"), query).id(input_id()).on_input(Message::PaletteQuery).on_submit(Message::PaletteRun(None)).padding([12, 14]).size(16).style(theme::field);
     let card = container(column![input, list].spacing(8)).padding(10).width(Length::Fixed(640.0)).style(theme::panel);
-    container(card).padding(Padding { top: 80.0, ..Padding::ZERO }).center_x(Length::Fill).height(Length::Fill).into()
+    // Near the top (the list grows downwards as it is typed in); solid to the pointer: a click
+    // beside it closes it (App::view), nothing under it gets one.
+    container(iced::widget::opaque(card)).padding(Padding { top: 80.0, ..Padding::ZERO }).center_x(Length::Fill).into()
 }
 
 #[cfg(test)]
