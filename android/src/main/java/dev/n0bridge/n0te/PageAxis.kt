@@ -21,6 +21,9 @@ object PageAxis {
     /** How near the axis counts (page points at [scale] pixels per point): the pen's point is fine, a finger isn't. */
     fun tolerance(stylus: Boolean, density: Float, scale: Float): Float = (if (stylus) 7f else 14f) * density / scale
 
+    /** How far a grabbed axis goes before it is clear whether it stretches or moves (page points; a few pixels). */
+    fun slop(density: Float, scale: Float): Float = 5f * density / scale
+
     /** The squares of the page under a graph (page points), 0 when it isn't squared paper. */
     fun squares(spec: FfiSheetSpec): Float =
         if (spec.width > 0f && spec.pdfBlob == null && spec.background == FfiBackground.GRID && spec.spacing > 2f) spec.spacing else 0f

@@ -3021,8 +3021,13 @@ class NotebookView(context: Context) : View(context) {
      * drag began, which axis (1 x, 2 y), where it was grabbed (page points), the page's squares
      * (0: none), the plot as it is now.
      */
-    private class AxisDrag(val sheet: String, val start: uniffi.n0te_ffi.FfiPlot, val axis: Int, val downX: Float, val downY: Float, val squares: Float, val pointer: Int) {
+    /**
+     * An axis held on a page graph: [axis] 1 x, 2 y, [CROSS] where they cross (the picture moves
+     * with the pen). [grip]: 0 not decided yet, 1 stretching (along the axis), 2 moving (across).
+     */
+    private class AxisDrag(val sheet: String, val start: uniffi.n0te_ffi.FfiPlot, val axis: Int, val downX: Float, val downY: Float, val squares: Float, val pointer: Int, val slop: Float) {
         var now = start
+        var grip = 0
     }
     private var axisDrag: AxisDrag? = null
 
@@ -3057,10 +3062,12 @@ class NotebookView(context: Context) : View(context) {
                         liveDrag = Triple(p.sheetId, plot, id)
                         return true
                     }
-                    // Not on a point or slider: an axis grabbed stretches alone.
-                    val axis = if (axes && info == null) uniffi.n0te_ffi.plotAxisAt(plot, x, y, axisTol).toInt() else 0
+                    // Not on a point or slider: an axis grabbed stretches alone (pulled along
+                    // itself) or moves (pulled across); where the axes cross the picture moves.
+                    var axis = if (axes && info == null) uniffi.n0te_ffi.plotAxisAt(plot, x, y, axisTol).toInt() else 0
+                    if (axis == 0 && axes && info == null && uniffi.n0te_ffi.plotCrossAt(plot, x, y, axisTol)) axis = CROSS
                     if (axis != 0) {
-                        axisDrag = AxisDrag(p.sheetId, plot, axis, x, y, if (p.isBoard) 0f else PageAxis.squares(p.spec), ev.getPointerId(0))
+                        axisDrag = AxisDrag(p.sheetId, plot, axis, x, y, if (p.isBoard) 0f else PageAxis.squares(p.spec), ev.getPointerId(0), PageAxis.slop(density, scale))
                         if (stylus) { requestUnbufferedDispatch(ev); parent?.requestDisallowInterceptTouchEvent(true) }
                         return true
                     }
@@ -3109,10 +3116,20 @@ class NotebookView(context: Context) : View(context) {
         }
         // Another finger coming or going changes nothing; the one that grabbed lifting ends it.
         val action = if (ev.actionMasked == MotionEvent.ACTION_POINTER_UP && ev.actionIndex == i) MotionEvent.ACTION_UP else ev.actionMasked
-        /** Stretched to where the pen is, always from the plot as it was when grabbed (the number grabbed stays under the pen). */
+        /**
+         * To where the pen is, always from the plot as it was when grabbed: stretched (the number
+         * grabbed stays under the pen) or moved (the axis, or the crossing, stays under it).
+         */
         fun follow() {
             val (x, y) = pagePoint() ?: return
-            val s = if (d.axis == 1) uniffi.n0te_ffi.plotAxisDragged(d.start, 1.toUByte(), d.downX, x) else uniffi.n0te_ffi.plotAxisDragged(d.start, 2.toUByte(), d.downY, y)
+            if (d.axis != CROSS && d.grip == 0) d.grip = uniffi.n0te_ffi.plotAxisGrip(d.axis.toUByte(), x - d.downX, y - d.downY, d.slop).toInt()
+            val s = when {
+                d.axis == CROSS -> uniffi.n0te_ffi.plotPanned(d.start, x - d.downX, y - d.downY)
+                d.grip == 2 -> uniffi.n0te_ffi.plotAxisMoved(d.start, d.axis.toUByte(), d.downX, d.downY, x, y)
+                d.grip == 1 && d.axis == 1 -> uniffi.n0te_ffi.plotAxisDragged(d.start, 1.toUByte(), d.downX, x)
+                d.grip == 1 -> uniffi.n0te_ffi.plotAxisDragged(d.start, 2.toUByte(), d.downY, y)
+                else -> d.start
+            }
             d.now = s.copy(x = d.start.x, y = d.start.y, w = d.start.w, h = d.start.h)
         }
         when (action) {
@@ -5249,6 +5266,8 @@ class NotebookView(context: Context) : View(context) {
     }
 
     companion object {
+        /** [AxisDrag.axis] where a page graph's axes cross: the picture moves with the pen. */
+        private const val CROSS = 3
         const val PALM_MM = 30f
         const val HOVER_GRACE_MS = 300L
         const val ERASER_PX = 44f

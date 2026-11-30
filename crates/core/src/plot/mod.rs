@@ -837,6 +837,43 @@ impl Plot {
         }
     }
 
+    /// Whether page point (x, y) is where the axes cross (within `tol`): grabbed there the whole
+    /// picture moves ([`Plot::panned`]).
+    pub fn cross_at(&self, x: f32, y: f32, tol: f32) -> bool {
+        if !self.axes || !self.is_valid() {
+            return false;
+        }
+        let (ax, ay) = self.axis_lines();
+        (x - ax).abs() < tol * 1.5 && (y - ay).abs() < tol * 1.5
+    }
+
+    /// The plot with its picture moved by (dx, dy) page points in its box (the range shifts, the
+    /// units stay): what was under the pen stays under it.
+    pub fn panned(&self, dx: f32, dy: f32) -> Plot {
+        if !self.is_valid() || !dx.is_finite() || !dy.is_finite() {
+            return self.clone();
+        }
+        let (ux, uy) = self.units_per_pt();
+        let (sx, sy) = (-(dx as f64) * ux, dy as f64 * uy);
+        let clean = |v: f64| (v * 1e9).round() / 1e9;
+        let mut p = self.clone();
+        (p.x_min, p.x_max) = (clean(self.x_min + sx), clean(self.x_max + sx));
+        (p.y_min, p.y_max) = (clean(self.y_min + sy), clean(self.y_max + sy));
+        if !(p.x_min.is_finite() && p.x_max.is_finite() && p.y_min.is_finite() && p.y_max.is_finite()) || p.x_max <= p.x_min || p.y_max <= p.y_min {
+            return self.clone();
+        }
+        p
+    }
+
+    /// The plot with `axis` grabbed at page point `from` and pulled across itself to `to`: the
+    /// axis follows the pen (only across: the x axis up and down, the y axis sideways).
+    pub fn axis_moved(&self, axis: Axis, from: (f32, f32), to: (f32, f32)) -> Plot {
+        match axis {
+            Axis::X => self.panned(0.0, to.1 - from.1),
+            Axis::Y => self.panned(to.0 - from.0, 0.0),
+        }
+    }
+
     /// The plot with `axis` grabbed at page position `from` and dragged to `to` (page x for the
     /// x axis, page y for the y axis), as GeoGebra stretches an axis: only that axis changes,
     /// the number grabbed follows the pen, 0 (or the end of the axis nearest to it) stays. The
@@ -880,6 +917,28 @@ impl Plot {
 pub enum Axis {
     X,
     Y,
+}
+
+/// What a grabbed axis does on the page: along itself it stretches, across it moves (the whole
+/// picture with it, as if the axis were pulled sideways).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AxisGrip {
+    Stretch,
+    Move,
+}
+
+/// How an axis grabbed and dragged by (dx, dy) page points follows: None until the pen has gone
+/// `slop`, then by the bigger part of the way, along the axis (stretch, as before) unless clearly
+/// across it. Decided once per drag, so a wobble doesn't switch between the two.
+pub fn axis_grip(axis: Axis, dx: f32, dy: f32, slop: f32) -> Option<AxisGrip> {
+    let (along, across) = match axis {
+        Axis::X => (dx, dy),
+        Axis::Y => (dy, dx),
+    };
+    if !(along.is_finite() && across.is_finite()) || along.hypot(across) < slop {
+        return None;
+    }
+    Some(if across.abs() > along.abs() * 1.2 { AxisGrip::Move } else { AxisGrip::Stretch })
 }
 
 /// The range `lo` … `hi` stretched by `k` about `at` (k > 1: more of the axis shows; `at`
@@ -1220,6 +1279,28 @@ mod tests {
         let far = Plot { x_min: 2.0, x_max: 8.0, ..plot() };
         let t = far.axis_dragged(Axis::X, far.to_page(5.0, 0.0).0, far.to_page(8.0, 0.0).0);
         assert!((t.x_min - 2.0).abs() < 1e-9 && (t.x_max - 5.0).abs() < 1e-9, "{t:?}");
+        // Grabbed where they cross, the whole picture moves with the pen; an axis pulled
+        // across itself moves (the x axis up: the view shows lower y), along itself stretches.
+        assert!(p.cross_at(ax + 1.0, ay - 1.0, 4.0));
+        assert!(!p.cross_at(p.to_page(3.0, 0.0).0, ay, 4.0));
+        let (x1, y1) = p.to_page(1.0, 1.0);
+        let m = p.panned(10.0, -20.0);
+        let (mx, my) = m.to_page(1.0, 1.0);
+        assert!((mx - (x1 + 10.0)).abs() < 1e-3 && (my - (y1 - 20.0)).abs() < 1e-3, "the point under the pen follows it");
+        assert!(((m.x_max - m.x_min) - 12.0).abs() < 1e-9 && ((m.y_max - m.y_min) - 8.0).abs() < 1e-9, "units stay");
+        let up = p.axis_moved(Axis::X, (p.to_page(3.0, 0.0).0, ay), (p.to_page(3.0, 0.0).0 + 30.0, ay - 25.0));
+        assert!((up.to_page(0.0, 0.0).1 - (ay - 25.0)).abs() < 1e-3, "the x axis is where the pen is");
+        assert_eq!((up.x_min, up.x_max), (p.x_min, p.x_max), "only across");
+        let side = p.axis_moved(Axis::Y, (ax, ay - 40.0), (ax + 15.0, ay));
+        assert!((side.to_page(0.0, 0.0).0 - (ax + 15.0)).abs() < 1e-3 && (side.y_min, side.y_max) == (p.y_min, p.y_max));
+        assert_eq!(axis_grip(Axis::X, 2.0, 1.0, 4.0), None, "not decided before the slop");
+        assert_eq!(axis_grip(Axis::X, 10.0, 3.0, 4.0), Some(AxisGrip::Stretch));
+        assert_eq!(axis_grip(Axis::X, 3.0, -10.0, 4.0), Some(AxisGrip::Move));
+        assert_eq!(axis_grip(Axis::Y, 3.0, -10.0, 4.0), Some(AxisGrip::Stretch));
+        assert_eq!(axis_grip(Axis::Y, -10.0, 3.0, 4.0), Some(AxisGrip::Move));
+        assert_eq!(axis_grip(Axis::X, 6.0, 6.5, 4.0), Some(AxisGrip::Stretch), "diagonal: stretching as before");
+        assert_eq!(axis_grip(Axis::X, f32::NAN, 9.0, 4.0), None);
+        assert_eq!(p.panned(f32::INFINITY, 0.0), p);
         // Each axis picks its own round steps: y in hundreds, x in ones.
         let tall = Plot { y_min: -400.0, y_max: 400.0, ..plot() };
         let (sx, _, _) = render::ticks_of(tall.x_min, tall.x_max, tall.w, false);

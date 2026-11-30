@@ -679,6 +679,50 @@ pub fn plot_axis_dragged(plot: FfiPlot, axis: u8, from: f32, to: f32) -> FfiPlot
     .into()
 }
 
+/// Whether page point (x, y) is where the plot's axes cross (within `tol`): grabbed there, the
+/// picture moves ([`plot_panned`]).
+#[uniffi::export]
+pub fn plot_cross_at(plot: FfiPlot, x: f32, y: f32, tol: f32) -> bool {
+    n0te_core::plot::Plot::from(plot).cross_at(x, y, tol)
+}
+
+/// The plot with its picture moved by (dx, dy) page points (range shifted, units kept).
+#[uniffi::export]
+pub fn plot_panned(plot: FfiPlot, dx: f32, dy: f32) -> FfiPlot {
+    n0te_core::plot::Plot::from(plot).panned(dx, dy).into()
+}
+
+/// How axis `axis` (1 x, 2 y) grabbed and dragged by (dx, dy) page points follows: 0 not
+/// decided yet (less than `slop`), 1 it stretches (along), 2 it moves (across, the picture with it).
+#[uniffi::export]
+pub fn plot_axis_grip(axis: u8, dx: f32, dy: f32, slop: f32) -> u8 {
+    use n0te_core::plot::{Axis, AxisGrip, axis_grip};
+    let a = match axis {
+        1 => Axis::X,
+        2 => Axis::Y,
+        _ => return 0,
+    };
+    match axis_grip(a, dx, dy, slop) {
+        None => 0,
+        Some(AxisGrip::Stretch) => 1,
+        Some(AxisGrip::Move) => 2,
+    }
+}
+
+/// The plot with axis `axis` (1 x, 2 y) grabbed at page point (fx, fy) and pulled across itself
+/// to (tx, ty): the axis follows (the x axis up and down, the y axis sideways).
+#[uniffi::export]
+pub fn plot_axis_moved(plot: FfiPlot, axis: u8, fx: f32, fy: f32, tx: f32, ty: f32) -> FfiPlot {
+    use n0te_core::plot::Axis;
+    let p = n0te_core::plot::Plot::from(plot);
+    match axis {
+        1 => p.axis_moved(Axis::X, (fx, fy), (tx, ty)),
+        2 => p.axis_moved(Axis::Y, (fx, fy), (tx, ty)),
+        _ => p,
+    }
+    .into()
+}
+
 /// `b = 4 + 3a` (a a slider) as the curve `b(a) = 4 + 3a` ("als Kurve").
 #[uniffi::export]
 pub fn plot_as_curve(plot: FfiPlot, id: String) -> R<FfiPlot> {

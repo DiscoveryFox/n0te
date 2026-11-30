@@ -189,6 +189,10 @@ fn plot_calls_take_any_plot() {
         let _ = plot_drag_domain_end(p.clone(), id.clone(), r.u64() as u8, r.d());
         let _ = plot_axis_at(p.clone(), r.f(), r.f(), r.f());
         let _ = plot_axis_dragged(p.clone(), r.u64() as u8, r.f(), r.f());
+        let _ = plot_cross_at(p.clone(), r.f(), r.f(), r.f());
+        let _ = plot_panned(p.clone(), r.f(), r.f());
+        let _ = plot_axis_grip(r.u64() as u8, r.f(), r.f(), r.f());
+        let _ = plot_axis_moved(p.clone(), r.u64() as u8, r.f(), r.f(), r.f(), r.f());
         let _ = plot_as_curve(p.clone(), id.clone());
         let _ = plot_as_sliders(p.clone(), id.clone());
     }
