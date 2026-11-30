@@ -6,6 +6,7 @@ pub mod blocks;
 pub mod crash;
 pub mod decor;
 pub mod demo;
+pub mod editor;
 pub mod gestures;
 pub mod i18n;
 pub mod latex;

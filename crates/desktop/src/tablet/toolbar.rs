@@ -1,69 +1,38 @@
-//! n0te Tablet's tool bar (under the notebook's top bar), laid out like the Android app's:
-//! tools, the pen type, six colours of the current palette, four widths, the ruler, the writing
-//! magnifier, a board on its own, undo / redo; with a selection, its actions. Big enough for a
-//! finger or the pen.
+//! n0te Tablet's pens in the editor's bar, as the Android app's ToolGroup: pen, marker, bucket,
+//! eraser, selection, laser, text, the current palette's six colours, four widths, the favourite
+//! pens; and the menus they open (a second click or a right click — Android's long press): the
+//! pen (type, line, the fountain pen's character), the eraser, the selection, the bucket, the
+//! instruments, a width, the palettes. A selection's actions float over the page beside it.
 
-use iced::widget::{Space, button, column, container, mouse_area, row, text};
-use iced::{Alignment, Border, Color, Element, Length, Theme};
-use n0te_core::pens::{self, PenType};
+use iced::widget::{Space, canvas, column, container, mouse_area, row, stack, text};
+use iced::{Alignment, Border, Color, Element, Length, Padding, Point, Rectangle, Renderer, Size, Theme, mouse};
+use n0te_core::pens::{self, Nib, PenType};
 
-use super::{EraserMode, MAX_FAVOURITES, Msg, Tablet, Tool};
-use crate::app::Message;
+use super::{EraserMode, FountainSet, MAX_FAVOURITES, Msg, Tablet, Tool};
+use crate::app::{App, Message};
+use crate::editor::{self, Menu};
+use crate::i18n::tr;
 use crate::pages::argb;
-use crate::i18n::{tr, trf};
-use crate::theme;
+use crate::theme::{self, p};
+use crate::ui::{self, Glyph};
+use crate::widgets::{self, anchored};
 
-/// Touch target size (px).
-const TARGET: f32 = 40.0;
-
-macro_rules! glyph {
-    ($d:literal) => {
-        concat!(
-            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#000" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d=""##,
-            $d,
-            r##""/></svg>"##
-        )
-        .as_bytes()
-    };
+fn msg(m: Msg) -> Message {
+    Message::Tablet(m)
 }
 
-const UNDO: &[u8] = glyph!("M9 14 4 9l5-5M4 9h10.5a5.5 5.5 0 0 1 0 11H11");
-const REDO: &[u8] = glyph!("M15 14l5-5-5-5M20 9H9.5a5.5 5.5 0 0 0 0 11H13");
-
-/// A colour that reads on the dark chrome: very dark inks show in the text colour.
-fn visible_on_chrome(c: Color) -> Color {
-    let lum = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
-    let bg = theme::p().chrome;
-    let bg_lum = 0.2126 * bg.r + 0.7152 * bg.g + 0.0722 * bg.b;
-    if (lum - bg_lum).abs() < 0.18 { theme::p().text } else { c }
+fn open(m: Menu, at: Rectangle) -> Message {
+    Message::Chrome(editor::Msg::Open(m, at))
 }
 
-fn icon_button<'a>(glyph: &'static [u8], m: Option<Msg>, label: &'a str) -> Element<'a, Message> {
-    let color = if m.is_some() { theme::p().text } else { theme::p().muted };
-    crate::widgets::tip(button(crate::shelf::icon(glyph, 20.0, color)).padding(10).on_press_maybe(m.map(msg)).style(theme::ghost), label)
+fn hover() -> Message {
+    Message::Chrome(editor::Msg::Hover)
 }
 
-fn tool_label(t: Tool) -> &'static str {
-    match t {
-        Tool::Pen => tr("Stift"),
-        Tool::Marker => tr("Marker"),
-        Tool::Eraser => tr("Radierer"),
-        Tool::Lasso => tr("Lasso"),
-        Tool::Text => tr("Text"),
-        Tool::Laser => tr("Laser"),
-        Tool::Space => tr("Platz"),
-        Tool::Fill => tr("Füllen"),
-    }
-}
-
-/// What the bar shows besides the tools: whether the page in the middle is a board (and open
-/// on its own).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Bar {
-    /// None: no board there; Some(open): a board, open on its own or not.
-    pub board: Option<bool>,
-    /// The window's width (logical px; 0: unknown): too narrow for one row, the bar takes two.
-    pub width: f32,
+/// A tool in the bar, by name ("pen", "marker", "fill", "eraser", "select", "laser", "text",
+/// "color-0", "width-0", …): tests find them by it.
+pub fn tool_id(name: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("n0te-tool-{name}"))
 }
 
 pub fn pen_label(p: PenType) -> &'static str {
@@ -75,187 +44,254 @@ pub fn pen_label(p: PenType) -> &'static str {
     }
 }
 
-fn pen_hint(p: PenType) -> &'static str {
-    match p {
-        PenType::Fountain => tr("Strich folgt dem Druck"),
-        PenType::Ballpoint => tr("Gleichmäßiger Strich"),
-        PenType::Pencil => tr("Graphit: weich am Rand, dunkler bei Druck"),
-        PenType::Brush => tr("Stark druckabhängig"),
+/// The pen's short name under its sample in the pen menu.
+fn pen_short(p: PenType) -> &'static str {
+    if p == PenType::Ballpoint { tr("Kugelschr.") } else { pen_label(p) }
+}
+
+// --- the tool group ---------------------------------------------------------------------------
+
+/// The widths of the bar's pieces (px), to know whether everything fits one bar.
+const TOOL: f32 = 38.0;
+const WIDE: f32 = 44.0;
+const GAP: f32 = 2.0;
+const DIVIDER: f32 = 13.0;
+
+/// How wide the tool group is at most (px): with every favourite there is and "+", so the bar
+/// keeps its rows (and its height) whatever tool is picked.
+pub fn tools_w(t: &Tablet) -> f32 {
+    let tools = 5.0 * TOOL + 2.0 * WIDE + 6.0 * GAP;
+    let colors = 6.0 * 30.0;
+    let widths = 4.0 * 32.0 + 3.0 * GAP;
+    let favs = (t.favourites.len() as f32) * (32.0 + GAP) + TOOL;
+    tools + 2.0 * (GAP + DIVIDER + GAP) + colors + widths + GAP + DIVIDER + GAP + favs
+}
+
+/// The eraser's icon: the area mode carries a small ring at its foot.
+fn eraser_icon<'a>(area: bool, tint: Color) -> Element<'a, Message> {
+    let base: Element<'a, Message> = container(ui::glyph(Glyph::Eraser, tint, 22.0)).width(22).height(22).into();
+    if !area {
+        return base;
     }
+    let ring_color = if tint == p().chrome { tint } else { p().accent };
+    let ring = container(Space::new()).width(9).height(9).style(move |_: &Theme| container::Style { border: Border { color: ring_color, width: 1.5, radius: 4.5.into() }, ..Default::default() });
+    stack![base, container(ring).padding(Padding { left: 20.0, top: 15.0, ..Padding::ZERO })].into()
 }
 
-fn msg(m: Msg) -> Message {
-    Message::Tablet(m)
+/// The selection tool's icon: the lasso, or the space tool while that is the way it selects.
+fn select_icon<'a>(space: bool, tint: Color) -> Element<'a, Message> {
+    ui::glyph(if space { Glyph::Space } else { Glyph::Lasso }, tint, 22.0)
 }
 
-/// A round colour swatch; ringed when chosen.
 /// A favourite pen: its colour, about its width (a marker as a bar), ringed when it is the pen.
-fn favourite_button<'a>(c: u32, width: f32, marker: bool, on: bool, i: usize) -> Element<'a, Message> {
+fn favourite<'a>(c: u32, width: f32, marker: bool, on: bool, i: usize) -> Element<'a, Message> {
     let fill = if marker { Color { a: 0.55, ..argb(c | 0xFF00_0000) } } else { argb(c | 0xFF00_0000) };
     let d = (3.0 + width * 2.2).clamp(5.0, 20.0);
     let (w, h, r) = if marker { (18.0, d.min(10.0), 2.0) } else { (d, d, d / 2.0) };
     let mark = container(Space::new().width(w).height(h)).style(move |_: &Theme| container::Style { background: Some(fill.into()), border: Border { radius: r.into(), ..Default::default() }, ..Default::default() });
-    let ring = theme::p().accent;
-    button(container(mark).width(28).height(28).center_x(28).center_y(28).style(move |_: &Theme| container::Style {
-        border: Border { radius: 14.0.into(), width: if on { 2.0 } else { 1.0 }, color: if on { ring } else { theme::alpha(Color::WHITE, 0.25) } },
-        ..Default::default()
-    }))
-    .padding(3)
-    .on_press(msg(Msg::Favourite(i)))
-    .style(theme::ghost)
-    .into()
+    let b = iced::widget::button(container(mark).center(32))
+        .padding(0)
+        .width(32)
+        .height(32)
+        .on_press(msg(Msg::Favourite(i)))
+        .style(move |_: &Theme, status| iced::widget::button::Style {
+            background: Some((if on { theme::alpha(p().text, 0.18) } else if matches!(status, iced::widget::button::Status::Hovered) { theme::alpha(p().text, 0.08) } else { Color::TRANSPARENT }).into()),
+            border: Border { color: if on { p().text } else { theme::alpha(p().muted, 0.5) }, width: 1.0, radius: 16.0.into() },
+            ..Default::default()
+        });
+    mouse_area(b).on_right_press(msg(Msg::RemoveFavourite(i))).into()
 }
 
-fn swatch<'a>(c: u32, on: bool, i: usize) -> Element<'a, Message> {
-    let fill = argb(c | 0xFF00_0000);
-    let dot = container(Space::new().width(22).height(22)).style(move |_: &Theme| container::Style {
-        background: Some(fill.into()),
-        border: Border { radius: 11.0.into(), width: 1.0, color: theme::alpha(Color::WHITE, 0.25) },
-        ..Default::default()
-    });
-    let ring = theme::p().accent;
-    button(container(dot).padding(3).style(move |_: &Theme| container::Style {
-        border: Border { radius: 15.0.into(), width: if on { 2.0 } else { 0.0 }, color: ring },
-        ..Default::default()
-    }))
-    .padding(4)
-    .on_press(msg(Msg::Color(i)))
-    .style(theme::ghost)
-    .into()
-}
-
-/// A width preset: a bar as thick as the line (scaled), ringed when chosen.
-fn width_button<'a>(w: f32, on: bool, i: usize, color: Color) -> Element<'a, Message> {
-    let h = (w * 2.2).clamp(2.0, 14.0);
-    let bar = container(Space::new().width(22).height(h)).style(move |_: &Theme| container::Style { background: Some(color.into()), border: Border { radius: (h / 2.0).into(), ..Default::default() }, ..Default::default() });
-    button(container(bar).center(Length::Fixed(TARGET - 8.0))).padding(2).on_press(msg(Msg::Width(i))).style(theme::option(on)).into()
-}
-
-fn tool_button<'a>(label: &str, on: bool, m: Msg) -> Element<'a, Message> {
-    // Until the bar has the tablet's icons: the labels as big as before the tablet's sizes came.
-    button(text(theme::cased(label)).font(theme::label_font()).size(theme::label_size())).padding([10, 12]).on_press(msg(m)).style(theme::option(on)).into()
-}
-
-/// About how wide a button with `label` is (the mono designs' capitals are wide).
-fn label_w(label: &str, size: f32, pad: f32) -> f32 {
-    label.chars().count() as f32 * size * 0.62 + pad + 4.0
-}
-
-/// The bar itself: tools, colours, widths (the eraser's two ways instead while it is chosen),
-/// pasting, the ruler, magnifier and board, undo / redo (what a selection can do floats over the
-/// page: [`selection_bar`]). Where one row can't hold all of that (a small pen laptop, German
-/// labels; counted with the widest of those choices, so the bar never changes its height when a
-/// tool is picked), the colours and widths get a second row, and undo and redo stay in reach.
-pub fn view(t: &Tablet, extra: Bar) -> Element<'_, Message> {
-    let mut tools = row![].spacing(4).align_y(Alignment::Center);
-    let mut tools_w = 0.0;
-    let big = theme::label_size();
-    // "Stift" shows the pen type and opens its menu when already chosen.
+/// The tool group (ToolGroup): pen, marker, bucket, eraser, selection, laser, text | colours |
+/// widths | favourites. A second click on the pen, the bucket, the eraser or the selection opens
+/// its menu, as does a right click on it (and on a colour or a width).
+pub fn tools(app: &App) -> Vec<Element<'_, Message>> {
+    let t = &app.tablet;
+    let menu = app.chrome.menu.map(|(m, _)| m);
+    let mut out: Vec<Element<'_, Message>> = Vec::new();
+    let tip = |e: Element<'static, Message>, label: &'static str| widgets::tip(e, label);
     let pen_on = t.tool == Tool::Pen;
-    let pen_msg = if pen_on { Msg::PenMenu(!t.pen_menu) } else { Msg::Tool(Tool::Pen) };
-    let pen = format!("{} ▾", pen_label(t.pen));
-    tools_w += label_w(&pen, big, 24.0);
-    tools = tools.push(tool_button(&pen, pen_on, pen_msg));
-    for tool in [Tool::Marker, Tool::Eraser, Tool::Lasso, Tool::Space, Tool::Text, Tool::Laser, Tool::Fill] {
-        tools_w += label_w(tool_label(tool), big, 24.0);
-        tools = tools.push(tool_button(tool_label(tool), t.tool == tool, Msg::Tool(tool)));
-    }
-    let mut colors = row![].spacing(0).align_y(Alignment::Center);
+    out.push(tip(
+        anchored(container(ui::tool(Glyph::Pen, pen_on, true).on_press(hover())).id(tool_id("pen")), move |b| if pen_on { open(Menu::Pen, b) } else { msg(Msg::Tool(Tool::Pen)) }).on_hold(|b| open(Menu::Pen, b)).into(),
+        tr("Stift · nochmal klicken: Stiftart"),
+    ));
+    out.push(tip(container(ui::tool(Glyph::Marker, t.tool == Tool::Marker, true).on_press(msg(Msg::Tool(Tool::Marker)))).id(tool_id("marker")).into(), tr("Marker")));
+    let fill_on = t.tool == Tool::Fill;
+    out.push(tip(
+        anchored(container(ui::tool(Glyph::Bucket, fill_on, true).on_press(hover())).id(tool_id("fill")), move |b| if fill_on { open(Menu::Fill, b) } else { msg(Msg::Tool(Tool::Fill)) }).on_hold(|b| open(Menu::Fill, b)).into(),
+        tr("Füllen: in eine geschlossene Fläche tippen"),
+    ));
+    let eraser_on = t.tool == Tool::Eraser;
+    let tint = if eraser_on { p().chrome } else { p().text };
+    out.push(tip(
+        anchored(container(ui::round(eraser_icon(t.eraser_mode == EraserMode::Area, tint), WIDE, eraser_on).on_press(hover())).id(tool_id("eraser")), move |b| if eraser_on { open(Menu::Eraser, b) } else { msg(Msg::Tool(Tool::Eraser)) })
+            .on_hold(|b| open(Menu::Eraser, b))
+            .into(),
+        tr("Radierer"),
+    ));
+    let select_on = matches!(t.tool, Tool::Lasso | Tool::Space);
+    let tint = if select_on { p().chrome } else { p().text };
+    let last = app.chrome.select_space;
+    out.push(tip(
+        anchored(container(ui::round(select_icon(t.tool == Tool::Space || (!select_on && last), tint), WIDE, select_on).on_press(hover())).id(tool_id("select")), move |b| {
+            if select_on { open(Menu::Select, b) } else { msg(Msg::Tool(if last { Tool::Space } else { Tool::Lasso })) }
+        })
+        .on_hold(|b| open(Menu::Select, b))
+        .into(),
+        tr("Auswahl"),
+    ));
+    out.push(tip(container(ui::tool(Glyph::Laser, t.tool == Tool::Laser, true).on_press(msg(Msg::Tool(Tool::Laser)))).id(tool_id("laser")).into(), tr("Laser")));
+    out.push(tip(container(ui::tool(Glyph::Text, t.tool == Tool::Text, true).on_press(msg(Msg::Tool(Tool::Text)))).id(tool_id("text")).into(), tr("Text: tippen schreibt")));
+    out.push(ui::bar_divider());
+    // Colours: a click picks, a right click opens the palettes (the menu says which colour).
     let pal = pens::PALETTES[t.palette % pens::PALETTES.len()];
+    let mut colors = row![].spacing(0).align_y(Alignment::Center);
     for (i, c) in pal.iter().enumerate() {
-        colors = colors.push(swatch(*c, i == t.color && matches!(t.tool, Tool::Pen | Tool::Marker), i));
+        let on = i == t.color && matches!(t.tool, Tool::Pen | Tool::Marker) || (menu == Some(Menu::Color(i)));
+        colors = colors.push(container(anchored(ui::swatch(argb(*c | 0xFF00_0000), on).on_press(msg(Msg::Color(i))), |_| hover()).on_hold(move |b| open(Menu::Color(i), b))).id(tool_id(&format!("color-{i}"))));
     }
-    let ink = visible_on_chrome(argb(t.ink() | 0xFF00_0000));
-    // The pens' widths; the eraser erases whole strokes or just where it goes instead.
-    let mut widths = row![].spacing(2).align_y(Alignment::Center);
-    if t.tool == Tool::Eraser {
-        widths = widths.push(tool_button(tr("Ganze Striche"), t.eraser_mode == EraserMode::Stroke, Msg::EraserMode(EraserMode::Stroke)));
-        widths = widths.push(tool_button(tr("Fläche"), t.eraser_mode == EraserMode::Area, Msg::EraserMode(EraserMode::Area)));
-    } else {
-        for (i, w) in t.widths.iter().enumerate() {
-            widths = widths.push(width_button(*w, i == t.width, i, ink));
-        }
+    out.push(colors.into());
+    out.push(ui::bar_divider());
+    // Widths: a click picks, a right click opens its slider.
+    for (i, w) in t.widths.iter().enumerate() {
+        out.push(container(anchored(ui::width_dot(*w, i == t.width).on_press(msg(Msg::Width(i))), |_| hover()).on_hold(move |b| open(Menu::Width(i), b))).id(tool_id(&format!("width-{i}"))).into());
     }
-    let widths_w = (t.widths.len() as f32 * 38.0).max(label_w(tr("Ganze Striche"), big, 24.0) + label_w(tr("Fläche"), big, 24.0));
-    // Favourite pens: a click picks one, a right click (or the pen's side button) lets it go, "+"
-    // keeps the pen as it is now.
-    let mut favs = row![].spacing(2).align_y(Alignment::Center);
+    // Favourite pens: a click picks one, a right click lets it go, "+" keeps the pen as it is now.
     let now = t.current_favourite();
+    let addable = now.is_some_and(|f| !t.favourites.contains(&f)) && t.favourites.len() < MAX_FAVOURITES;
+    if !t.favourites.is_empty() || addable {
+        out.push(ui::bar_divider());
+    }
     for (i, f) in t.favourites.iter().enumerate() {
         let c = pens::PALETTES[f.palette % pens::PALETTES.len()][f.color % 6];
-        let w = t.widths[f.width % 4];
-        favs = favs.push(mouse_area(favourite_button(c, w, f.marker, now == Some(*f), i)).on_right_press(msg(Msg::RemoveFavourite(i))));
+        out.push(favourite(c, t.widths[f.width % 4], f.marker, now == Some(*f), i));
     }
-    if now.is_some_and(|f| !t.favourites.contains(&f)) && t.favourites.len() < MAX_FAVOURITES {
-        favs = favs.push(button(text("+").size(big)).padding([2, 8]).on_press(msg(Msg::AddFavourite)).style(theme::ghost));
+    if addable {
+        out.push(tip(container(ui::tool(Glyph::Plus, false, true).on_press(msg(Msg::AddFavourite))).id(tool_id("favourite")).into(), tr("Als Favorit merken · Rechtsklick entfernt")));
     }
-    let favs_w = (t.favourites.len() + 1) as f32 * 36.0 + 10.0;
-    let paint_w = 14.0 + pal.len() as f32 * 36.0 + 10.0 + widths_w + favs_w;
-    // Pasting what was copied (a selection's own actions float over the page).
-    let small = theme::label_size() - 1.5;
-    let pad = theme::pad().left + theme::pad().right;
-    let mut actions = row![].align_y(Alignment::Center);
-    let actions_w = label_w(tr("Einfügen"), small, pad) + 8.0;
-    if t.selection.is_none() && !t.clip_is_empty() {
-        actions = actions.push(button(theme::btn_small(tr("Einfügen"))).padding(theme::pad()).on_press(msg(Msg::Paste)).style(theme::ghost)).push(Space::new().width(8));
-    }
-    // The ruler, the writing magnifier and a board on its own (like the tablet's right group).
-    // The instrument: a click lays it down / takes it away, "▾" picks which one.
-    let laid = t.ruler.is_some() || t.compass.is_some();
-    let mut extras = row![
-        tool_button(instrument_label(t.instrument), laid, Msg::Ruler(!laid)),
-        button(text("▾").size(theme::label_size())).padding([2, 6]).on_press(msg(Msg::InstrumentMenu(!t.instrument_menu))).style(theme::ghost)
-    ]
-    .spacing(0)
-    .align_y(Alignment::Center);
-    let extras_w = label_w(tr("Lineal"), big, 24.0) + label_w(tr("Lupe"), big, 24.0) + label_w(tr("Board"), big, 24.0);
-    if extra.board != Some(true) {
-        extras = extras.push(tool_button(tr("Lupe"), t.loupe.is_some(), Msg::Loupe(t.loupe.is_none())));
-    }
-    if let Some(open) = extra.board {
-        extras = extras.push(tool_button(tr("Board"), open, Msg::Board(!open)));
-    }
-    let undo = icon_button(UNDO, t.can_undo().then_some(Msg::Undo), tr("Rückgängig (Strg Z)"));
-    let redo = icon_button(REDO, t.can_redo().then_some(Msg::Redo), tr("Wiederholen (Strg Y)"));
-    let end = row![extras, Space::new().width(8), undo, redo].align_y(Alignment::Center);
-    // The widest the bar gets: the eraser's buttons, "Einfügen", the board's.
-    let one_row = tools_w + paint_w + actions_w + extras_w + 8.0 + 2.0 * 40.0 + 20.0;
-    let bar: Element<'_, Message> = if extra.width <= 0.0 || one_row <= extra.width {
-        row![tools, Space::new().width(14), colors, Space::new().width(10), widths, Space::new().width(10), favs, Space::new().width(Length::Fill), actions, end].align_y(Alignment::Center).into()
-    } else {
-        column![
-            row![tools, Space::new().width(Length::Fill), end].align_y(Alignment::Center),
-            row![colors, Space::new().width(10), widths, Space::new().width(10), favs, Space::new().width(Length::Fill), actions].align_y(Alignment::Center),
-        ]
-        .spacing(2)
-        .into()
-    };
-    container(bar).padding([4, 10]).width(Length::Fill).style(theme::chrome).into()
+    out
 }
 
-/// What the selection can do, in a small bar over the page above (or below) it: how many
-/// strokes, copy, cut, delete, done. `at`: its place in the pane (see
-/// [`App::selection_bar`](crate::app::App)).
-pub fn selection_bar<'a>(t: &'a Tablet) -> Option<Element<'a, Message>> {
-    let sel = t.selection.as_ref()?;
-    let mut bar = row![text(trf("{} ausgewählt", &[&sel.ids.len()])).font(theme::meta_font()).size(theme::SMALL).color(theme::p().muted), Space::new().width(6)].spacing(2).align_y(Alignment::Center);
-    for (l, m) in [(tr("Kopieren"), Msg::Copy), (tr("Ausschneiden"), Msg::Cut), (tr("Löschen"), Msg::DeleteSelection), (tr("Fertig"), Msg::ClearSelection)] {
-        bar = bar.push(button(theme::btn_small(l)).padding(theme::pad()).on_press(msg(m)).style(theme::ghost));
+// --- the menus --------------------------------------------------------------------------------
+
+/// The menu `m` of the tool group (None: not one of the pens' menus).
+pub fn menu(app: &App, m: Menu) -> Option<Element<'_, Message>> {
+    let t = &app.tablet;
+    Some(match m {
+        Menu::Pen => pen_menu(t),
+        Menu::Eraser => eraser_menu(t),
+        Menu::Select => select_menu(t),
+        Menu::Fill => fill_menu(t),
+        Menu::Instrument => instrument_menu(t),
+        Menu::Width(i) => width_menu(t, i),
+        Menu::Color(i) => palette_menu(t, i),
+        _ => return None,
+    })
+}
+
+/// The pen menu: the four pens with a sample each, the line (not for pencils), the fountain
+/// pen's character (pressure, tempo, nib, tapering), Mitwandern.
+fn pen_menu(t: &Tablet) -> Element<'_, Message> {
+    let ink = argb(t.ink() | 0xFF00_0000);
+    let w = t.widths[t.width % 4];
+    let mut pens_row = row![].spacing(6);
+    for pt in PenType::ALL {
+        let on = t.pen == pt && t.tool == Tool::Pen;
+        let content = column![sample(pt, ink, w, 70.0, 26.0, &t.fountain), text(pen_short(pt)).size(12).color(p().text).wrapping(text::Wrapping::None)].spacing(4).align_x(Alignment::Center);
+        pens_row = pens_row.push(
+            iced::widget::button(container(content).center_x(Length::Fill))
+                .padding([8, 0])
+                .width(Length::Fill)
+                .on_press(msg(Msg::Pen(pt)))
+                .style(move |_: &Theme, status| {
+                    let r = theme::s().button.min(12.0);
+                    let bg = if on { Some(if theme::s().fill == theme::Fill::Tonal { ui::tonal() } else { p().surface_2 }) } else if matches!(status, iced::widget::button::Status::Hovered) { Some(theme::alpha(p().text, 0.06)) } else { None };
+                    iced::widget::button::Style { background: bg.map(Into::into), border: Border { color: if on { p().accent } else { Color::TRANSPARENT }, width: if on { 1.5 } else { 0.0 }, radius: r.into() }, ..Default::default() }
+                }),
+        );
     }
-    Some(container(bar).padding([4, 10]).style(theme::menu).into())
+    let mut col = column![ui::section(tr("Stift")), container(pens_row).padding([0, 12])];
+    if t.pen != PenType::Pencil {
+        let mut dashes = row![].spacing(6);
+        for (d, label) in [(0u8, "────"), (1, "─ ─ ─"), (2, "· · · ·"), (3, "─ · ─")] {
+            dashes = dashes.push(iced::widget::button(text(label).size(theme::label_size()).font(theme::label_font()).wrapping(text::Wrapping::None)).padding(theme::pad()).on_press(msg(Msg::Dash(d))).style(ui::btn_style(if t.dash == d { ui::Kind::Selected } else { ui::Kind::Secondary })));
+        }
+        col = col.push(ui::divider()).push(ui::section(tr("Linie"))).push(container(dashes).padding([0, 12]));
+    }
+    if t.pen == PenType::Fountain {
+        let f = &t.fountain;
+        let opt = |label: &str, v: f32, range: std::ops::RangeInclusive<f32>, set: fn(f32) -> FountainSet| {
+            container(row![text(label.to_string()).size(13).width(60), ui::slider(range, v, move |x| msg(Msg::Fountain(set(x))))].align_y(Alignment::Center)).padding([0, 16]).height(40)
+        };
+        let mut nibs = row![].spacing(5);
+        for (n, l) in [(Nib::Round, tr("Rund")), (Nib::Oblique, tr("Schräg")), (Nib::Flat, tr("Breit"))] {
+            nibs = nibs.push(ui::small_choice(l, f.nib == n).on_press(msg(Msg::Fountain(FountainSet::Nib(n)))));
+        }
+        col = col
+            .push(ui::divider())
+            .push(ui::section(tr("Füller")))
+            .push(container(sample(PenType::Fountain, ink, w, 348.0, 48.0, f)).padding([2, 16]))
+            .push(opt(tr("Druck"), f.sensitivity, 0.2..=0.95, FountainSet::Sensitivity))
+            .push(opt(tr("Tempo"), f.speed, 0.0..=1.0, FountainSet::Speed))
+            .push(container(row![text(tr("Feder")).size(13).width(60), nibs].align_y(Alignment::Center)).padding(Padding { top: 4.0, right: 12.0, bottom: 6.0, left: 16.0 }))
+            .push(
+                iced::widget::button(row![text(tr("Spitz beginnen und enden")).size(13).width(Length::Fill), ui::switch(f.taper)].align_y(Alignment::Center))
+                    .padding(Padding { top: 2.0, right: 16.0, bottom: 8.0, left: 16.0 })
+                    .width(Length::Fill)
+                    .on_press(msg(Msg::Fountain(FountainSet::Taper(!f.taper))))
+                    .style(ui::item_style(false)),
+            );
+    }
+    // The desktop's own: zoomed in, a lift at the right moves the page on.
+    col = col.push(ui::divider()).push(
+        iced::widget::button(row![text(tr("Mitwandern beim Schreiben")).size(13).width(Length::Fill), ui::switch(t.write_flow)].align_y(Alignment::Center))
+            .padding([4, 16])
+            .width(Length::Fill)
+            .on_press(msg(Msg::WriteFlow(!t.write_flow)))
+            .style(ui::item_style(false)),
+    );
+    col = col.push(Space::new().height(4));
+    ui::menu(380.0, vec![col.into()])
 }
 
-/// How big [`selection_bar`] is (logical px), for its place and to keep the pen off it.
-pub fn selection_bar_size(t: &Tablet) -> Option<iced::Size> {
-    let sel = t.selection.as_ref()?;
-    let small = theme::label_size() - 1.5;
-    let pad = theme::pad().left + theme::pad().right;
-    let w = trf("{} ausgewählt", &[&sel.ids.len()]).chars().count() as f32 * 7.2 + 8.0 + [tr("Kopieren"), tr("Ausschneiden"), tr("Löschen"), tr("Fertig")].iter().map(|l| label_w(l, small, pad) + 2.0).sum::<f32>() + 20.0;
-    Some(iced::Size::new(w, 40.0))
+/// The eraser: whole strokes or only what it touches, and its size.
+fn eraser_menu(t: &Tablet) -> Element<'_, Message> {
+    let area = t.eraser_mode == EraserMode::Area;
+    let size = t.eraser_size;
+    let ring = (size * 1.6).clamp(4.0, 44.0);
+    let dot = container(container(Space::new()).width(ring).height(ring).style(move |_: &Theme| container::Style { border: Border { color: p().text, width: 1.5, radius: (ring / 2.0).into() }, ..Default::default() })).center(44);
+    ui::menu(
+        400.0,
+        vec![
+            ui::section(tr("Radierer")),
+            ui::check_row(tr("Ganze Striche"), tr("Ein Strich verschwindet, sobald du ihn berührst"), !area, msg(Msg::EraserMode(EraserMode::Stroke))),
+            ui::check_row(tr("Nur Bereich"), tr("Nur was unter dem Radierer liegt, wie ein echter Radiergummi"), area, msg(Msg::EraserMode(EraserMode::Area))),
+            ui::divider(),
+            ui::section(tr("Größe")),
+            container(row![dot, ui::slider(3.0..=60.0, size, |v| msg(Msg::EraserSize(v))), text(format!("{} px", size.round())).size(12).font(theme::meta_font()).width(64)].spacing(8).align_y(Alignment::Center)).padding([0, 16]).into(),
+            ui::note(tr("Gilt auch für die Taste am Stift.")),
+        ],
+    )
 }
 
-/// The pen-type menu (under the bar, left).
-/// The instrument's name in the bar.
+/// The selection: the lasso, or putting space into a page.
+fn select_menu(t: &Tablet) -> Element<'_, Message> {
+    ui::menu(
+        400.0,
+        vec![
+            ui::section(tr("Auswahl")),
+            ui::item(Glyph::Lasso, tr("Lasso"), (t.tool == Tool::Lasso).then_some("✓"), msg(Msg::Tool(Tool::Lasso))),
+            ui::item(Glyph::Space, tr("Platz einfügen"), (t.tool == Tool::Space).then_some("✓"), msg(Msg::Tool(Tool::Space))),
+        ],
+    )
+}
+
+/// The bucket: a see-through tint, or hatching.
+fn fill_menu(t: &Tablet) -> Element<'_, Message> {
+    ui::menu(240.0, vec![ui::section(tr("Füllen")), ui::menu_row(tr("Fläche (durchscheinend)"), !t.fill_hatch, msg(Msg::FillHatch(false))), ui::menu_row(tr("Schraffur"), t.fill_hatch, msg(Msg::FillHatch(true)))])
+}
+
+/// The instrument's name.
 fn instrument_label(k: u8) -> &'static str {
     match k {
         1 => tr("Geodreieck"),
@@ -266,45 +302,147 @@ fn instrument_label(k: u8) -> &'static str {
 }
 
 /// Which instrument the ruler button lays down.
-pub fn instrument_menu(t: &Tablet) -> Element<'_, Message> {
-    let mut col = column![].spacing(2);
+fn instrument_menu(t: &Tablet) -> Element<'_, Message> {
+    let mut items = vec![ui::section(tr("Instrument"))];
     for k in 0..4u8 {
-        col = col.push(button(text(instrument_label(k)).size(15).color(theme::p().text)).padding([8, 12]).width(Length::Fixed(220.0)).on_press(msg(Msg::Instrument(k))).style(theme::row(k == t.instrument)));
+        items.push(ui::menu_row(instrument_label(k), t.instrument == k, msg(Msg::Instrument(k))));
     }
     let hint = if t.instrument == 3 { tr("Stift setzen: Nadel · ziehen: Radius · dann rundherum zeichnen") } else { tr("Ein Finger schiebt, zwei drehen; der Stift folgt jeder Kante") };
-    col = col.push(text(hint).size(11.5).color(theme::p().muted).width(Length::Fixed(220.0)));
-    container(col).padding(8).style(theme::menu).into()
+    items.push(container(text(hint).size(11).color(p().muted)).padding([8, 16]).into());
+    ui::menu(260.0, items)
 }
 
-pub fn pen_menu(t: &Tablet) -> Element<'_, Message> {
-    let mut col = column![].spacing(2);
-    for p in PenType::ALL {
-        col = col.push(
-            button(column![text(pen_label(p)).size(15).color(theme::p().text), text(pen_hint(p)).size(11.5).color(theme::p().muted)].spacing(2))
-                .padding([8, 12])
-                .width(Length::Fixed(260.0))
-                .on_press(msg(Msg::Pen(p)))
-                .style(theme::row(p == t.pen)),
-        );
+/// A line width as pens are sold: "0,35 mm", "1,2 mm".
+fn pen_mm(pt: f32) -> String {
+    let mm = pt * 0.3528;
+    format!("{} mm", crate::i18n::number(mm, if mm < 1.0 { 2 } else { 1 }))
+}
+
+/// Width `i`: a sample and its slider.
+fn width_menu(t: &Tablet, i: usize) -> Element<'_, Message> {
+    let w = t.widths[i % 4];
+    ui::menu(
+        400.0,
+        vec![
+            ui::section(&format!("{} {}", tr("Strichstärke"), i + 1)),
+            container(sample(t.pen, argb(t.ink() | 0xFF00_0000), w, 368.0, 44.0, &t.fountain)).padding([6, 16]).into(),
+            container(row![ui::slider(pens::MIN_WIDTH..=pens::MAX_WIDTH, w, move |v| msg(Msg::SetWidth(i, v))), text(pen_mm(w)).size(12).font(theme::meta_font()).width(72)].spacing(10).align_y(Alignment::Center)).padding([0, 16]).into(),
+        ],
+    )
+}
+
+/// The palettes: "‹ Pastell ›" with the palette's colours (PaletteSwitcher).
+fn palette_menu(t: &Tablet, _slot: usize) -> Element<'_, Message> {
+    let n = pens::PALETTES.len();
+    let at = t.palette % n;
+    let arrow = |g: Glyph, to: usize| iced::widget::button(container(ui::glyph(g, p().text, 18.0)).center(34)).padding(0).width(34).height(34).on_press(msg(Msg::Palette(to))).style(ui::item_style(false));
+    let mut dots = row![].spacing(5);
+    for c in pens::PALETTES[at] {
+        let c = argb(c | 0xFF00_0000);
+        dots = dots.push(container(Space::new()).width(16).height(16).style(move |_: &Theme| container::Style { background: Some(c.into()), border: Border { radius: 8.0.into(), ..Default::default() }, ..Default::default() }));
     }
-    col = col.push(Space::new().height(6));
-    // The line: solid, dashed, dotted, dash-dot (pencils stay solid).
-    let mut dashes = row![].spacing(4);
-    for (d, label) in [(0u8, "────"), (1, "─ ─ ─"), (2, "· · · ·"), (3, "─ · ─")] {
-        dashes = dashes.push(button(text(label).size(12)).padding([4, 8]).on_press(msg(Msg::Dash(d))).style(theme::option(t.dash == d)));
+    let mut pages = row![].spacing(4);
+    for k in 0..n {
+        let c = if k == at { p().accent } else { p().border };
+        pages = pages.push(container(Space::new()).width(5).height(5).style(move |_: &Theme| container::Style { background: Some(c.into()), border: Border { radius: 2.5.into(), ..Default::default() }, ..Default::default() }));
     }
-    col = col.push(dashes);
-    col = col.push(Space::new().height(6));
-    let mut pals = row![].spacing(4);
-    for (i, name) in pens::PALETTE_NAMES.iter().enumerate() {
-        pals = pals.push(button(text(tr(name)).size(11.5)).padding([4, 8]).on_press(msg(Msg::Palette(i))).style(theme::option(i == t.palette)));
+    let middle = column![text(tr(pens::PALETTE_NAMES[at])).size(13).font(theme::SANS_MEDIUM), dots, pages].spacing(5).align_x(Alignment::Center).width(Length::Fill);
+    let mut names = row![].spacing(5);
+    for (k, name) in pens::PALETTE_NAMES.iter().enumerate() {
+        names = names.push(ui::small_choice(tr(name), k == at).on_press(msg(Msg::Palette(k))));
     }
-    col = col.push(
-        iced::widget::toggler(t.finger_draws).label(tr("Mit dem Finger schreiben")).on_toggle(|on| msg(Msg::FingerDraws(on))).size(18).text_size(13).spacing(10).style(theme::switch),
-    );
-    col = col.push(
-        iced::widget::toggler(t.write_flow).label(tr("Mitwandern beim Schreiben")).on_toggle(|on| msg(Msg::WriteFlow(on))).size(18).text_size(13).spacing(10).style(theme::switch),
-    );
-    col = col.push(iced::widget::scrollable(pals).direction(iced::widget::scrollable::Direction::Horizontal(Default::default())).width(Length::Fixed(260.0)));
-    container(col).padding(8).style(theme::menu).into()
+    ui::menu(
+        340.0,
+        vec![
+            ui::section(tr("Palette")),
+            container(row![arrow(Glyph::Left, (at + n - 1) % n), middle, arrow(Glyph::Right, (at + 1) % n)].align_y(Alignment::Center)).padding([4, 10]).into(),
+            container(names.wrap().vertical_spacing(5)).padding([6, 16]).into(),
+        ],
+    )
+}
+
+// --- a pen's sample ---------------------------------------------------------------------------
+
+/// A pen's line on a strip of paper (StrokePreview / PenSample): a wave in its colour, about as
+/// wide as it writes, thick and thin as the pen makes it.
+fn sample<'a>(pen: PenType, ink: Color, width: f32, w: f32, h: f32, f: &pens::FountainOptions) -> Element<'a, Message> {
+    canvas(Sample { pen, ink, width, sensitivity: f.sensitivity, taper: f.taper }).width(w).height(h).into()
+}
+
+struct Sample {
+    pen: PenType,
+    ink: Color,
+    width: f32,
+    sensitivity: f32,
+    taper: bool,
+}
+
+impl canvas::Program<Message> for Sample {
+    type State = ();
+
+    fn draw(&self, _state: &(), renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let paper = canvas::Path::rounded_rectangle(Point::ORIGIN, bounds.size(), 8.0.into());
+        frame.fill(&paper, theme::p().paper);
+        let (w, h) = (bounds.width, bounds.height);
+        let margin = (w * 0.08).min(22.0);
+        let amp = h * 0.22;
+        let n = 48;
+        let base = (self.width * if h < 30.0 { 1.0 } else { 1.3 }).clamp(1.0, h * 0.4);
+        let point = |i: usize| {
+            let t = i as f32 / n as f32;
+            Point::new(margin + (w - 2.0 * margin) * t, h / 2.0 - amp * (t * std::f32::consts::TAU).sin())
+        };
+        let alpha = if self.pen == PenType::Pencil { 0.55 } else { 1.0 };
+        let color = Color { a: alpha, ..self.ink };
+        for i in 0..n {
+            let t = (i as f32 + 0.5) / n as f32;
+            let slope = (t * std::f32::consts::TAU).cos();
+            let k = match self.pen {
+                PenType::Fountain => 1.0 - self.sensitivity * 0.6 + self.sensitivity * 0.9 * slope.abs(),
+                PenType::Brush => 0.35 + 1.5 * slope.abs(),
+                _ => 1.0,
+            };
+            let ends = if self.taper && matches!(self.pen, PenType::Fountain | PenType::Brush) { (t * 6.0).min((1.0 - t) * 6.0).min(1.0) } else { 1.0 };
+            let line = canvas::Path::line(point(i), point(i + 1));
+            frame.stroke(&line, canvas::Stroke::default().with_color(color).with_width((base * k * ends).max(0.6)).with_line_cap(canvas::LineCap::Round));
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+// --- the selection's bar ----------------------------------------------------------------------
+
+/// The selection's actions as icons with a small label (Android's SelectionBar).
+fn selection_actions() -> [(Glyph, &'static str, Msg); 4] {
+    [(Glyph::Copy, tr("Kopieren"), Msg::Copy), (Glyph::Cut, tr("Ausschneiden"), Msg::Cut), (Glyph::Trash, tr("Löschen"), Msg::DeleteSelection), (Glyph::Pen, tr("Linie"), Msg::SelectionDash)]
+}
+
+/// What the selection can do, in a bar over the page above (or below) it: the palette's colours
+/// (recolour), copy, cut, delete, the line, done. `at`: its place in the pane (see
+/// [`App::selection_bar`](crate::app::App)).
+pub fn selection_bar<'a>(t: &'a Tablet) -> Option<Element<'a, Message>> {
+    t.selection.as_ref()?;
+    let mut bar = row![].spacing(6).align_y(Alignment::Center);
+    for (i, c) in pens::PALETTES[t.palette % pens::PALETTES.len()].iter().enumerate() {
+        let c = argb(*c | 0xFF00_0000);
+        let dot = container(Space::new()).width(22).height(22).style(move |_: &Theme| container::Style { background: Some(c.into()), border: Border { radius: 11.0.into(), ..Default::default() }, ..Default::default() });
+        bar = bar.push(mouse_area(dot).on_press(msg(Msg::Color(i))).interaction(mouse::Interaction::Pointer));
+    }
+    bar = bar.push(ui::bar_divider());
+    for (g, l, m) in selection_actions() {
+        bar = bar.push(ui::labeled_btn(g, l, msg(m)));
+    }
+    bar = bar.push(ui::bar_divider());
+    bar = bar.push(widgets::tip(ui::tool(Glyph::Check, false, true).on_press(msg(Msg::ClearSelection)), tr("Fertig (Esc)")));
+    Some(container(bar).padding([8, 12]).style(ui::bar_style(24.0)).into())
+}
+
+/// How big [`selection_bar`] is (logical px), for its place and to keep the pen off it.
+pub fn selection_bar_size(t: &Tablet) -> Option<Size> {
+    t.selection.as_ref()?;
+    let actions: f32 = selection_actions().iter().map(|(_, l, _)| ui::labeled_btn_w(l)).sum();
+    let items = 6.0 + 1.0 + 4.0 + 1.0 + 1.0;
+    let w = 24.0 + 6.0 * 22.0 + 2.0 * DIVIDER + actions + TOOL + (items - 1.0) * 6.0;
+    Some(Size::new(w, 54.0))
 }

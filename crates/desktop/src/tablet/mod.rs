@@ -79,8 +79,6 @@ pub enum Msg {
     EraserMode(EraserMode),
     Undo,
     Redo,
-    /// The pen-type menu open / closed.
-    PenMenu(bool),
     FingerDraws(bool),
     /// "Mitwandern" on / off: zoomed in, a lift in the band at the right moves the page on.
     WriteFlow(bool),
@@ -100,8 +98,6 @@ pub enum Msg {
     RulerMoved(PaneKey, tools::Ruler),
     /// Which instrument the ruler button lays down (0 ruler, 1 Geodreieck, 2 protractor, 3 compass).
     Instrument(u8),
-    /// The instrument menu open / closed.
-    InstrumentMenu(bool),
     /// The writing magnifier on / off.
     Loupe(bool),
     /// Its frame back or on along the line.
@@ -112,6 +108,25 @@ pub enum Msg {
     LoupeCamera(crate::pages::Camera),
     /// The board in view on its own / back to the pages.
     Board(bool),
+    /// Width preset `i` set to a width (its slider).
+    SetWidth(usize, f32),
+    /// The eraser's radius (screen points).
+    EraserSize(f32),
+    /// The bucket hatches (else a see-through tint).
+    FillHatch(bool),
+    /// The fountain pen's character (the pen menu).
+    Fountain(FountainSet),
+    /// The selection's line: the next of solid, dashed, dotted, dash-dot.
+    SelectionDash,
+}
+
+/// One of the fountain pen's options, as the pen menu sets it.
+#[derive(Debug, Clone, Copy)]
+pub enum FountainSet {
+    Sensitivity(f32),
+    Speed(f32),
+    Nib(pens::Nib),
+    Taper(bool),
 }
 
 /// A stroke being written.
@@ -266,7 +281,8 @@ pub struct CompassState {
 pub struct Tablet {
     /// The instrument the ruler button lays down (0 ruler, 1 Geodreieck, 2 protractor, 3 compass).
     pub instrument: u8,
-    pub instrument_menu: bool,
+    /// The bucket hatches (else a see-through tint).
+    pub fill_hatch: bool,
     /// The compass, while it is chosen and laid down.
     pub compass: Option<CompassState>,
     /// The pen's line (core ink DASH_*: solid, dashed, dotted, dash-dot; pencils stay solid).
@@ -284,7 +300,6 @@ pub struct Tablet {
     pub eraser_mode: EraserMode,
     /// Eraser radius in screen points (the same size at every zoom).
     pub eraser_size: f32,
-    pub pen_menu: bool,
     /// A finger writes like the pen (devices without a pen); two fingers still pan and zoom.
     pub finger_draws: bool,
     /// "Mitwandern beim Schreiben" (off by default, like on the tablet).
@@ -339,13 +354,12 @@ impl Default for Tablet {
             pencil_opacity: pens::PENCIL_OPACITY,
             eraser_mode: EraserMode::Stroke,
             eraser_size: 10.0,
-            pen_menu: false,
             finger_draws: false,
             write_flow: false,
             favourites: Vec::new(),
             dash: 0,
             instrument: 0,
-            instrument_menu: false,
+            fill_hatch: false,
             compass: None,
             flow: None,
             hover: None,
@@ -436,6 +450,7 @@ impl Tablet {
                 "write_flow" => t.write_flow = v == "1",
                 "dash" => t.dash = v.parse::<u8>().unwrap_or(0).min(3),
                 "instrument" => t.instrument = v.parse::<u8>().unwrap_or(0).min(3),
+                "fill_hatch" => t.fill_hatch = v == "1",
                 "favourites" => t.favourites = v.split(';').filter_map(Favourite::from_key).take(MAX_FAVOURITES).collect(),
                 _ => {}
             }
@@ -456,7 +471,7 @@ impl Tablet {
         let widths = self.widths.iter().map(|w| format!("{w:.2}")).collect::<Vec<_>>().join(",");
         let f = &self.fountain;
         let text = format!(
-            "pen={}\ntool={tool}\npalette={}\ncolor={}\nwidth={}\nwidths={widths}\neraser={}\neraser_size={:.1}\nfp_sensitivity={:.2}\nfp_speed={:.2}\nfp_nib={}\nfp_taper={}\npencil_opacity={:.2}\nfinger_draws={}\nwrite_flow={}\nfavourites={}\ndash={}\ninstrument={}\n",
+            "pen={}\ntool={tool}\npalette={}\ncolor={}\nwidth={}\nwidths={widths}\neraser={}\neraser_size={:.1}\nfp_sensitivity={:.2}\nfp_speed={:.2}\nfp_nib={}\nfp_taper={}\npencil_opacity={:.2}\nfinger_draws={}\nwrite_flow={}\nfavourites={}\ndash={}\ninstrument={}\nfill_hatch={}\n",
             self.pen.key(),
             self.palette,
             self.color,
@@ -473,6 +488,7 @@ impl Tablet {
             self.favourites.iter().map(Favourite::key).collect::<Vec<_>>().join(";"),
             self.dash,
             self.instrument,
+            u8::from(self.fill_hatch),
         );
         let path = Self::conf_path();
         if let Some(dir) = path.parent() {
@@ -525,18 +541,33 @@ fn locate(app: &App, x: f32, y: f32) -> Option<(PaneKey, Camera, Point)> {
 impl App {
     /// The canvas areas of the panes (window coordinates), where the pen writes instead of
     /// tapping; none while a panel or dialog covers the pages.
-    pub(crate) fn ink_areas(&self) -> Vec<Rectangle> {
+    pub fn ink_areas(&self) -> Vec<Rectangle> {
         let Screen::Notebook(s) = &self.screen else { return Vec::new() };
-        if self.palette.is_some() || self.show_settings || self.show_help || self.history.is_some() || self.share.is_some() || self.page_panel || self.show_pdf_import || self.plot_edit.is_some() || self.tablet.pen_menu || self.tablet.instrument_menu {
+        if self.palette.is_some() || self.show_settings || self.show_help || self.history.is_some() || self.share.is_some() || self.page_panel || self.show_pdf_import || self.plot_edit.is_some() || self.chrome.menu.is_some() || self.export.is_some() || s.menu.is_some() {
             return Vec::new();
         }
         let areas = s.panes.iter().filter(|o| o.text_page.as_ref().is_none_or(|t| t.docked)).map(|o| Rectangle::new(o.camera.origin, o.camera.viewport)).collect();
-        self.without_loupe_controls(areas)
+        // The outline and the chips float over the pages: the pen taps them like a finger.
+        let mut areas = self.without_loupe_controls(areas);
+        for hole in s.panes.iter().flat_map(|o| crate::editor::floating(self, s, o)) {
+            areas = areas.into_iter().flat_map(|a| extras::subtract(a, hole)).collect();
+        }
+        areas
     }
 
     /// Toolbar actions.
     pub(crate) fn on_tablet(&mut self, m: Msg) -> Task<Message> {
-        let remember = matches!(m, Msg::Tool(_) | Msg::Pen(_) | Msg::Color(_) | Msg::Width(_) | Msg::Palette(_) | Msg::EraserMode(_) | Msg::FingerDraws(_) | Msg::WriteFlow(_) | Msg::Favourite(_) | Msg::AddFavourite | Msg::RemoveFavourite(_) | Msg::Dash(_) | Msg::Instrument(_));
+        let remember = matches!(
+            m,
+            Msg::Tool(_) | Msg::Pen(_) | Msg::Color(_) | Msg::Width(_) | Msg::Palette(_) | Msg::EraserMode(_) | Msg::FingerDraws(_) | Msg::WriteFlow(_) | Msg::Favourite(_) | Msg::AddFavourite | Msg::RemoveFavourite(_) | Msg::Dash(_) | Msg::Instrument(_) | Msg::SetWidth(..) | Msg::EraserSize(_) | Msg::FillHatch(_) | Msg::Fountain(_)
+        );
+        // A choice in a menu closes it (sliders and switches keep it open).
+        if matches!(m, Msg::Pen(_) | Msg::EraserMode(_) | Msg::Tool(_) | Msg::FillHatch(_) | Msg::Instrument(_) | Msg::Palette(_)) && !matches!(m, Msg::Pen(PenType::Fountain)) {
+            self.chrome.menu = None;
+        }
+        if let Msg::Tool(t @ (Tool::Space | Tool::Lasso)) = m {
+            self.chrome.select_space = t == Tool::Space;
+        }
         if let Msg::Tool(t) = m
             && t != Tool::Space
             && let Some(sp) = self.tablet.space.take()
@@ -562,7 +593,6 @@ impl App {
             Msg::Pen(p) => {
                 t.pen = p;
                 t.tool = Tool::Pen;
-                t.pen_menu = false;
             }
             Msg::Color(i) => {
                 t.color = i;
@@ -616,7 +646,6 @@ impl App {
                 t.eraser_mode = mode;
                 t.tool = Tool::Eraser;
             }
-            Msg::PenMenu(on) => t.pen_menu = on,
             Msg::FingerDraws(on) => t.finger_draws = on,
             Msg::WriteFlow(on) => {
                 t.write_flow = on;
@@ -652,10 +681,36 @@ impl App {
             Msg::Ruler(on) => self.set_ruler(on),
             Msg::Instrument(k) => {
                 self.tablet.instrument = k.min(3);
-                self.tablet.instrument_menu = false;
                 self.set_ruler(true);
             }
-            Msg::InstrumentMenu(on) => self.tablet.instrument_menu = on,
+            Msg::SetWidth(i, w) => {
+                if i < 4 {
+                    self.tablet.widths[i] = w.clamp(pens::MIN_WIDTH, pens::MAX_WIDTH);
+                    self.tablet.width = i;
+                }
+            }
+            Msg::EraserSize(r) => self.tablet.eraser_size = r.clamp(3.0, 60.0),
+            Msg::FillHatch(on) => {
+                self.tablet.fill_hatch = on;
+                self.tablet.tool = Tool::Fill;
+            }
+            Msg::Fountain(f) => {
+                let o = &mut self.tablet.fountain;
+                match f {
+                    FountainSet::Sensitivity(v) => o.sensitivity = v.clamp(0.0, 1.0),
+                    FountainSet::Speed(v) => o.speed = v.clamp(0.0, 1.0),
+                    FountainSet::Nib(n) => o.nib = n,
+                    FountainSet::Taper(on) => o.taper = on,
+                }
+            }
+            Msg::SelectionDash => {
+                let Some(sel) = self.tablet.selection.clone() else { return Task::none() };
+                let now = self.tablet_sheet(&sel.notebook, &sel.sheet).and_then(|s| sel.ids.iter().find_map(|id| s.stroke(id).ok().flatten())).map(|st| st.brush.dash()).unwrap_or(0);
+                let next = (now + 1) % 4;
+                self.edit_tracked(&sel.notebook, &sel.sheet, |s| s.set_dash(&sel.ids, next));
+                let names = [crate::i18n::tr("Durchgezogen"), crate::i18n::tr("Gestrichelt"), crate::i18n::tr("Gepunktet"), crate::i18n::tr("Strich-Punkt")];
+                self.say(names[next as usize % 4]);
+            }
             Msg::RulerMoved(key, r) => {
                 if self.tablet.ruler.is_some_and(|(k, _)| k == key) {
                     self.tablet.ruler = Some((key, r));

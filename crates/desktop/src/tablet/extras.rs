@@ -193,7 +193,7 @@ impl App {
     // --- the paint bucket ------------------------------------------------------------------------
 
     /// Fills the closed area at `at` (page point) of `placed` with the colour in use: a tint
-    /// (hatching with the pen's line set to dashed). Tells when the area isn't closed.
+    /// (hatching, as its menu says). Tells when the area isn't closed.
     pub(super) fn fill_at(&mut self, nb: &str, placed: &Placed, at: Point) {
         let (lx, ly) = (at.x - placed.rect.x0, at.y - placed.rect.y0);
         let Some(s) = self.tablet_sheet(nb, &placed.sheet_id) else { return };
@@ -203,7 +203,7 @@ impl App {
             self.say(tr("Die Fläche ist nicht geschlossen").to_string());
             return;
         };
-        let hatch = self.tablet.dash != 0;
+        let hatch = self.tablet.fill_hatch;
         let color = (self.tablet.ink() & 0x00FF_FFFF) | if hatch { 0xFF00_0000 } else { 0x5900_0000 };
         let brush = n0te_core::ink::Brush { width: 0.8, thinning: 0.0, color, kind: n0te_core::ink::KIND_FILL }.with_dash(if hatch { 1 } else { 0 });
         let pts: Vec<InkPoint> = poly.into_iter().map(|(x, y)| InkPoint { x, y, pressure: 0.5, t_ms: 0 }).collect();

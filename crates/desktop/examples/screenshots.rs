@@ -251,6 +251,23 @@ fn main() {
     // window (a 1280 × 800 laptop, German's long labels), to check nothing is cut off.
     if std::env::var_os("N0TE_SHOTS_EXTRA").is_some() {
         h.app.history = None;
+        // The editor's menus, each at its control (as on the tablet): +, export & share, zoom,
+        // live, the page, ⧉.
+        use n0te_desktop::editor::{self, Menu};
+        for (m, at, name) in [(Menu::Add, editor::id("add"), "x-plus"), (Menu::Share, editor::id("share"), "x-share"), (Menu::Zoom, editor::id("chip-zoom"), "x-zoom"), (Menu::Live, editor::id("chip-live"), "x-live")] {
+            let b = h.bounds_of(at).expect("its control");
+            h.message(Message::Chrome(editor::Msg::Open(m, b)));
+            shot(&mut h, name);
+            h.message(Message::Chrome(editor::Msg::Close));
+        }
+        let b = h.bounds_of(editor::id("chip-page")).expect("the page chip");
+        h.message(Message::Chrome(editor::Msg::PageMenu(b)));
+        shot(&mut h, "x-page");
+        h.message(Message::ShowPage(false));
+        let b = h.bounds_of(split::button_id()).expect("⧉");
+        h.message(Message::Split(split::Msg::Anchor(b)));
+        shot(&mut h, "x-split-menu");
+        h.message(Message::Split(split::Msg::Menu(None)));
         h.message(Message::ShowHelp(true));
         shot(&mut h, "x-help");
         h.message(Message::ShowHelp(false));

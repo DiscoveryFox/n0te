@@ -2157,15 +2157,13 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
         let cam = self.camera;
         let frame_no = pages.frame.get() + 1;
         pages.frame.set(frame_no);
-        // Light designs: the desk is the chrome tone (pages are white, as is their surface), and
-        // each page gets a hairline, so white paper never melts into it (no shadow: the software
-        // renderer draws shadows past the view's clip).
-        let light = !theme::p().dark;
-        renderer.fill_quad(renderer::Quad { bounds, ..Default::default() }, if light { theme::p().chrome } else { theme::p().surface });
+        // The desk is the chrome tone, as on the tablet (the bars float on it in the surface
+        // tone); light designs give each page a hairline, so white paper never melts into it (no
+        // shadow: the software renderer draws shadows past the view's clip).
+        renderer.fill_quad(renderer::Quad { bounds, ..Default::default() }, theme::p().chrome);
         if cam.viewport.width <= 0.0 {
             return;
         }
-        let current = pages.current_number(&cam);
         let view = cam.view_rect();
         let label = |r: &mut iced::Renderer, content: String, at: Point, width: f32, color: Color, size: f32, font: iced::Font, align: text::Alignment| {
             r.fill_text(
@@ -2308,15 +2306,17 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
                 let page = sh.page;
                 let rect = page.rect();
                 let at = cam.to_screen(bounds, sh.origin.x, sh.origin.y);
-                // Number left of main pages, "3 L1" above side pages, BOARD over boards.
+                // Number left of main pages, "3 L1" above side pages, BOARD over boards (small
+                // and muted, as on the tablet).
                 if cam.zoom >= 0.18 {
                     let p = &page.placed;
-                    let color = if p.side == 0 && p.number == current { theme::p().accent } else { theme::p().muted };
+                    let color = theme::p().muted;
                     if p.side == 0 {
                         // Not when it would stick out of a narrow view (a pane of the split):
                         // the software renderer doesn't clip text to the view.
-                        if at.x - 46.0 - 24.0 >= bounds.x {
-                            label(r, format!("{:02}", p.number), Point::new(at.x - 46.0, at.y), 40.0, color, 11.0, theme::MONO, text::Alignment::Right);
+                        let x = at.x - 6.0 * cam.zoom.min(1.5) - 40.0;
+                        if x >= bounds.x {
+                            label(r, p.label(), Point::new(x, at.y + 1.0), 40.0, color, (10.0 * cam.zoom).clamp(9.0, 14.0), theme::MONO, text::Alignment::Right);
                         }
                     } else {
                         let w = rect.width() * cam.zoom;

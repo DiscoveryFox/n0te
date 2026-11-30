@@ -369,3 +369,82 @@ pub fn modal<'a, M: Clone + 'a>(base: impl Into<Element<'a, M>>, panel: impl Int
     ]
     .into()
 }
+
+// --- the editor's menus, chips and bars (NotebookActivity.kt) --------------------------------
+
+/// An icon with a small label under it (LabeledBtn: the selection's actions, the hold menu).
+pub fn labeled_btn<'a, M: Clone + 'a>(g: Glyph, label: &str, on: M) -> Element<'a, M> {
+    let content = column![glyph(g, p().text, 20.0), text(label.to_string()).size(9).color(p().muted).wrapping(text::Wrapping::None)].align_x(Alignment::Center);
+    button(content).padding([2, 6]).on_press(on).style(|_, status| button::Style { background: over(None, status), border: border(Color::TRANSPARENT, 0.0, 12.0), ..Default::default() }).into()
+}
+
+/// About how wide [`labeled_btn`] is with `label` (px).
+pub fn labeled_btn_w(label: &str) -> f32 {
+    (label.chars().count() as f32 * 5.1).max(20.0) + 12.0
+}
+
+/// A chip on the page that opens a menu (page, zoom, live, guests): 12 px facts on the bar's
+/// surface; filled with the text colour while its menu is open. `strong`: the signal colour
+/// (someone at the door, following).
+pub fn chip<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, open: bool, strong: bool) -> button::Button<'a, M> {
+    button(content).padding([5, 10]).style(move |_, status| {
+        let bg = if strong { p().accent } else if open { p().text } else { p().surface };
+        button::Style { background: over(Some(bg), status), text_color: if strong { p().on_accent } else if open { p().chrome } else { p().muted }, border: border(Color::TRANSPARENT, 0.0, 12.0), ..Default::default() }
+    })
+}
+
+/// A chip's words (12 px, the facts' face, in the design's case).
+pub fn chip_text<'a>(label: &str, color: Color) -> text::Text<'a> {
+    text(theme::cased(label)).size(12).font(theme::meta_font()).color(color).wrapping(text::Wrapping::None)
+}
+
+/// About how wide a [`chip`] with `label` is (px).
+pub fn chip_w(label: &str) -> f32 {
+    label.chars().count() as f32 * if mono() { 7.3 } else { 6.6 } + 20.0
+}
+
+/// One of two or more ways in a menu (the eraser's): name and a line under it, ✓ on the chosen.
+pub fn check_row<'a, M: Clone + 'a>(title: &str, sub: &str, on: bool, m: M) -> Element<'a, M> {
+    let words = column![text(title.to_string()).size(14).font(theme::SANS_MEDIUM), text(sub.to_string()).size(11).color(p().muted)].spacing(1).width(Length::Fill);
+    let mut r = row![words].align_y(Alignment::Center).spacing(10);
+    if on {
+        r = r.push(glyph(Glyph::Check, p().accent, 18.0));
+    }
+    button(r).padding([9, 16]).width(Length::Fill).on_press(m).style(item_style(false)).into()
+}
+
+/// A menu row with a name only, ✓ in the accent on the chosen one (MenuRow: fill, instruments).
+pub fn menu_row<'a, M: Clone + 'a>(title: &str, on: bool, m: M) -> Element<'a, M> {
+    let mut r = row![text(title.to_string()).size(14).font(theme::SANS_MEDIUM).width(Length::Fill)].align_y(Alignment::Center);
+    if on {
+        r = r.push(text("✓").size(15).color(p().accent));
+    }
+    button(r).padding(Padding { top: 8.0, right: 12.0, bottom: 8.0, left: 18.0 }).width(Length::Fill).on_press(m).style(item_style(false)).into()
+}
+
+/// A muted line in a menu (Note).
+pub fn note<'a, M: 'a>(words: &str) -> Element<'a, M> {
+    container(text(words.to_string()).size(12).color(p().muted)).padding([8, 18]).width(Length::Fill).into()
+}
+
+/// A slider in the design (N0Slider): the accent's thin track and knob, 40 px tall to grab.
+pub fn slider<'a, M: Clone + 'a>(range: std::ops::RangeInclusive<f32>, value: f32, on: impl Fn(f32) -> M + 'a) -> Element<'a, M> {
+    container(iced::widget::slider(range, value, on).step(0.01_f32).style(theme::slider_style)).height(40).center_y(40).width(Length::Fill).into()
+}
+
+/// A selectable tile with a name and a line under it (ScopeTile in the export dialog).
+pub fn scope_tile<'a, M: Clone + 'a>(title: &str, sub: &str, on: bool, m: M) -> Element<'a, M> {
+    let words = column![text(title.to_string()).size(15).font(theme::title_font()).color(p().text), text(sub.to_string()).size(12).line_height(1.25).color(p().muted)].spacing(3);
+    button(words).padding([12, 14]).width(Length::Fill).on_press(m).style(theme::option(on)).into()
+}
+
+/// A round 38 px button around any content (the eraser's and the selection's own icons, the text
+/// tools): filled with the text colour when selected.
+pub fn round<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, w: f32, selected: bool) -> button::Button<'a, M> {
+    button(container(content).center_x(w).center_y(38)).padding(0).width(w).height(38).style(move |_, status| button::Style {
+        background: if selected { Some(Background::Color(p().text)) } else { over(None, status) },
+        border: border(Color::TRANSPARENT, 0.0, 19.0),
+        text_color: if selected { p().chrome } else { p().text },
+        ..Default::default()
+    })
+}

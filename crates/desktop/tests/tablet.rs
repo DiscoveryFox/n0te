@@ -283,8 +283,8 @@ fn a_selection_shows_its_actions_beside_it_and_they_act() {
     lasso_around(&mut h, a, 60.0);
     let (_, bar) = h.app.selection_bar().expect("the selection's bar");
     assert!(bar.y + bar.height < a.y, "above the selection: {bar:?} vs {a:?}");
-    let delete = n0te_desktop::theme::cased(n0te_desktop::i18n::tr("Löschen"));
-    let at = h.find(delete.as_str()).expect("Löschen in the bar");
+    // Icons with a small label under them, as on the tablet.
+    let at = h.find(n0te_desktop::i18n::tr("Löschen")).expect("Löschen in the bar");
     assert!(bar.contains(at.center()), "it is the bar's");
     h.click(at.center());
     assert_eq!(strokes(&h, &nb, &sheet).len(), n - 1, "deleted");
@@ -293,26 +293,74 @@ fn a_selection_shows_its_actions_beside_it_and_they_act() {
 
 #[test]
 fn the_tool_bar_fits_a_small_pen_laptop() {
-    use n0te_desktop::i18n::tr;
-    use n0te_desktop::theme::cased;
+    use n0te_desktop::editor;
+    use n0te_desktop::tablet::toolbar::tool_id;
     let mut h = opened("narrowbar");
+    // Wide: the whole bar in one row, as on the tablet.
+    h.events(&[]);
+    let one_row = open(&h).camera.origin.y;
     let width = 1200.0;
     h.size = Size::new(width, 800.0);
     h.events(&[]);
     h.events(&[]);
-    for (tool, labels) in [(Tool::Pen, &["Laser", "Lineal", "Lupe"][..]), (Tool::Eraser, &["Laser", "Fläche", "Lineal", "Lupe"][..])] {
+    let controls = || [tool_id("pen"), tool_id("eraser"), tool_id("select"), tool_id("laser"), tool_id("text"), tool_id("color-5"), tool_id("width-3"), editor::id("back"), editor::id("undo"), editor::id("ruler"), editor::id("loupe"), editor::id("add"), editor::id("share"), n0te_desktop::split::button_id()];
+    for tool in [Tool::Pen, Tool::Eraser, Tool::Lasso, Tool::Text] {
         h.message(Message::Tablet(Msg::Tool(tool)));
         h.events(&[]);
-        for l in labels {
-            let r = h.find(cased(tr(l)).as_str()).unwrap_or_else(|| panic!("{l} shows"));
-            assert!(r.x + r.width <= width, "{l} fits: {r:?}");
+        for id in controls() {
+            let r = h.bounds_of(id.clone()).unwrap_or_else(|| panic!("{id:?} shows"));
+            assert!(r.x >= 0.0 && r.x + r.width <= width, "{id:?} fits: {r:?}");
         }
     }
-    // The bar keeps its height whatever the tool: the pages don't jump.
+    // Too narrow for one row: two bars (the pens in the second), and they keep their height
+    // whatever the tool: the pages don't jump.
     let top = open(&h).camera.origin.y;
+    assert!(top > one_row + 30.0, "two bars: {top} vs {one_row}");
+    let pen = h.bounds_of(tool_id("pen")).unwrap();
+    let back = h.bounds_of(editor::id("back")).unwrap();
+    assert!(pen.y > back.y + back.height, "the pens below the first bar");
     h.message(Message::Tablet(Msg::Tool(Tool::Pen)));
     h.events(&[]);
     assert_eq!(open(&h).camera.origin.y, top);
+}
+
+#[test]
+fn the_pen_tools_open_their_menus_on_a_second_click_or_a_right_click() {
+    use n0te_desktop::editor::{self, Menu};
+    use n0te_desktop::tablet::toolbar::tool_id;
+    let mut h = opened("toolmenus");
+    let menu = |h: &Harness| h.app.chrome.menu.map(|(m, _)| m);
+    let pen = h.bounds_of(tool_id("pen")).expect("the pen");
+    // The pen is chosen: a click opens its menu, a click beside it closes it.
+    h.click(pen.center());
+    assert_eq!(menu(&h), Some(Menu::Pen));
+    assert!(h.find(n0te_desktop::i18n::tr("Spitz beginnen und enden")).is_some(), "the fountain pen's options");
+    h.click(Point::new(900.0, 600.0));
+    assert_eq!(menu(&h), None);
+    // The eraser: the first click picks it, the second opens its menu; a way in it closes it.
+    let eraser = h.bounds_of(tool_id("eraser")).unwrap();
+    h.click(eraser.center());
+    assert_eq!((h.app.tablet.tool, menu(&h)), (Tool::Eraser, None));
+    h.click(eraser.center());
+    assert_eq!(menu(&h), Some(Menu::Eraser));
+    let area = h.find(n0te_desktop::i18n::tr("Nur Bereich")).expect("the area eraser");
+    h.click(area.center());
+    assert_eq!((h.app.tablet.eraser_mode, menu(&h)), (n0te_desktop::tablet::EraserMode::Area, None));
+    // A right click on a width opens its slider; on the ruler, the instruments.
+    let width = h.bounds_of(tool_id("width-2")).unwrap();
+    h.right_click(width.center());
+    assert_eq!(menu(&h), Some(Menu::Width(2)));
+    h.message(Message::Chrome(editor::Msg::Close));
+    let ruler = h.bounds_of(editor::id("ruler")).unwrap();
+    h.right_click(ruler.center());
+    assert_eq!(menu(&h), Some(Menu::Instrument));
+    let geo = h.find(n0te_desktop::i18n::tr("Geodreieck")).expect("Geodreieck");
+    h.click(geo.center());
+    assert_eq!((h.app.tablet.instrument, menu(&h)), (1, None));
+    assert!(h.app.tablet.ruler.is_some(), "laid down");
+    // While a menu is open the pen doesn't write: the page under it takes no ink.
+    h.right_click(width.center());
+    assert!(h.app.ink_areas().is_empty());
 }
 
 #[test]

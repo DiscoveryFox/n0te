@@ -126,13 +126,26 @@ fn the_demo_notebook_speaks_english() {
     h.events(&[]);
     h.frame();
     assert!(matches!(h.app.screen, Screen::Notebook(_)));
-    assert_shows(&mut h, &["‹ Library", "+ Text page", "+ Graph", "Notes", "Insert PDF", "Share", "Outline", "+ Page", "+ Group", "Ctrl K: commands · F1: shortcuts"]);
-    assert_hidden(&mut h, &["‹ Bibliothek", "+ Textseite", "Gliederung", "Teilen"]);
+    assert_shows(&mut h, &["Outline", "Page", "Group", "Ctrl K: commands · F1: shortcuts"]);
+    assert_hidden(&mut h, &["Gliederung", "Gruppe"]);
+    // "+": new pages and what goes on them.
+    use n0te_desktop::editor::{self, Menu};
+    let plus = h.bounds_of(editor::id("add")).expect("+ in the bar");
+    h.message(Message::Chrome(editor::Msg::Open(Menu::Add, plus)));
+    h.frame();
+    assert_shows(&mut h, &["New page", "Below", "Text page", "Insert", "Graph", "Notes", "Paper for new pages"]);
+    assert_hidden(&mut h, &["Neue Seite", "Darunter", "Textseite"]);
+    // Export & share.
+    let share = h.bounds_of(editor::id("share")).expect("share in the bar");
+    h.message(Message::Chrome(editor::Msg::Open(Menu::Share, share)));
+    h.frame();
+    assert_shows(&mut h, &["Export & share", "As PDF", "Whole notebook", "This page", "Invite guests", "Guests …", "Close"]);
+    assert_hidden(&mut h, &["Exportieren & teilen", "Ganzes Notizbuch"]);
+    h.message(Message::Chrome(editor::Msg::Close));
     // The page in view: its paper and format.
     h.message(Message::ShowPage(true));
     h.frame();
-    assert_shows(&mut h, &["Close"]);
-    assert!(shows(&mut h, "Apply to all pages") || shows(&mut h, "A board is endless, with a dot grid.") || shows(&mut h, "Paper"), "the page panel in English");
+    assert!(shows(&mut h, "Apply to all pages") || shows(&mut h, "A board is endless, with a dot grid.") || shows(&mut h, "Paper"), "the page menu in English");
     h.message(Message::ShowPage(false));
     // Export.
     h.message(Message::ShowExport(true));
