@@ -396,7 +396,10 @@ fn section(app: &App, sec: Section) -> Vec<Element<'_, Message>> {
             card(
                 tr("Seiten"),
                 None,
-                toggle(tr("Inhaltsverzeichnis von PDFs übernehmen"), Some(tr("Beim Import werden Kapitel zu Gruppen, einseitige Kapitel zu Seitentiteln")), st.pdf_chapters, Message::PdfChapters(!st.pdf_chapters)),
+                column![
+                    toggle(tr("Inhaltsverzeichnis von PDFs übernehmen"), Some(tr("Beim Import werden Kapitel zu Gruppen, einseitige Kapitel zu Seitentiteln")), st.pdf_chapters, Message::PdfChapters(!st.pdf_chapters)),
+                    toggle(tr("Links in PDFs daneben öffnen"), Some(tr("Eine Seite des Notizbuchs, auf die ein Link zeigt, erscheint im Splitscreen daneben (aus: hier)")), st.links_beside, Message::LinksBeside(!st.links_beside)),
+                ],
             ),
             card(
                 tr("Abstände"),

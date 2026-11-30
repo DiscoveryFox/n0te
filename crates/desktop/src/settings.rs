@@ -55,6 +55,9 @@ pub struct Settings {
     pub decor_motion: bool,
     /// Importing a PDF: its table of contents becomes groups.
     pub pdf_chapters: bool,
+    /// A link in a PDF to a page of the notebook opens beside, in the split's other pane (else
+    /// the view jumps there).
+    pub links_beside: bool,
 }
 
 /// How many open times the settings keep.
@@ -80,6 +83,7 @@ impl Default for Settings {
             remote_frame: true,
             formula_center: true,
             pdf_chapters: true,
+            links_beside: true,
             guest_frames: true,
             share_view: true,
             momentum: true,
@@ -123,6 +127,7 @@ impl Settings {
                 "remote_frame" => s.remote_frame = v != "0",
                 "formula_center" => s.formula_center = v != "0",
                 "pdf_chapters" => s.pdf_chapters = v != "0",
+                "links_beside" => s.links_beside = v != "0",
                 "guest_frames" => s.guest_frames = v != "0",
                 "share_view" => s.share_view = v != "0",
                 "momentum" => s.momentum = v != "0",
@@ -186,7 +191,7 @@ impl Settings {
         // The new notebook's paper (its own line: the keys the tablet uses).
         let paper = format!("paper={}\ngrid_size={}\ndot_spacing={}\nline_spacing={}\n", paper_name(self.paper), self.grid_size, self.dot_spacing, self.line_spacing);
         paper + &format!(
-            "theme={}\nrow_gap={}\nside_gap={}\nremote_frame={}\nformula_center={}\nguest_frames={}\nshare_view={}\nmomentum={}\nnew_w={}\nnew_h={}\nlib_view={}\nlib_folders={}\nlib_opened={}\noutline_view={}\nsplit_seen={}\nlanguage={}\nauto_update={}\nupdate_repo={}\nexport_sides={}\ndecor={}\ndecor_motion={}\npdf_chapters={}\n",
+            "theme={}\nrow_gap={}\nside_gap={}\nremote_frame={}\nformula_center={}\nguest_frames={}\nshare_view={}\nmomentum={}\nnew_w={}\nnew_h={}\nlib_view={}\nlib_folders={}\nlib_opened={}\noutline_view={}\nsplit_seen={}\nlanguage={}\nauto_update={}\nupdate_repo={}\nexport_sides={}\ndecor={}\ndecor_motion={}\npdf_chapters={}\nlinks_beside={}\n",
             self.theme,
             self.row_gap,
             self.side_gap,
@@ -209,6 +214,7 @@ impl Settings {
             u8::from(self.decor),
             u8::from(self.decor_motion),
             u8::from(self.pdf_chapters),
+            u8::from(self.links_beside),
         )
     }
 

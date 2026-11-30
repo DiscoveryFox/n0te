@@ -83,6 +83,8 @@ class NotebookView(context: Context) : View(context) {
          * to be pasted, so the hold didn't pick it up).
          */
         fun onFingerHold(x: Float, y: Float, onSomething: Boolean) {}
+        /** A link to page [sheetId] of this notebook was followed: true if the pane opened it (beside); else the view jumps there. */
+        fun onPageLink(sheetId: String): Boolean = false
         /** Following another view ended because the page was moved by hand. */
         fun onFollowStopped() {}
         /** The writing magnifier closed by itself (a board opened). */
@@ -3927,6 +3929,8 @@ class NotebookView(context: Context) : View(context) {
         val uri = l.uri
         if (target != null) {
             val p = model?.placed?.firstOrNull { it.spec.pdfBlob == blob && it.spec.pdfPage == target } ?: return false
+            // Beside in the split (Einstellungen › Seiten › Links in PDFs öffnen), if the pane does.
+            if (listener?.onPageLink(p.sheetId) == true) return true
             linkBack += floatArrayOf(scale, tx, ty)
             if (linkBack.size > 20) linkBack.removeAt(0)
             lookAt(p.sheetId, RectF(0f, 0f, p.rect.width(), p.rect.width() * height / width.coerceAtLeast(1)))
@@ -3937,7 +3941,9 @@ class NotebookView(context: Context) : View(context) {
             val lower = uri.lowercase()
             // Only web and mail links leave n0te.
             if (!(lower.startsWith("https://") || lower.startsWith("http://") || lower.startsWith("mailto:"))) { listener?.onMessage("Link nicht geöffnet: $uri"); return true }
-            runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(uri)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            // Beside n0te in Android's split screen (large screens), as a page opens beside.
+            val beside = if (Settings.linksOpen == "beside") android.content.Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT else 0
+            runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(uri)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or beside)) }
                 .onFailure { listener?.onMessage("Kein Programm für diesen Link") }
             return true
         }

@@ -204,6 +204,14 @@ fn a_pdfs_table_of_contents_becomes_groups_and_its_links_jump() {
     let target = open(&h).pages.pages.iter().find(|p| p.placed.spec.pdf.as_ref().is_some_and(|p| p.1 == 2)).unwrap().placed.sheet_id.clone();
     assert_eq!(open(&h).pages.link_at(first.rect.x0 + 150.0, first.rect.y0 + 132.0), Some(n0te_desktop::pages::LinkHit::Sheet { sheet_id: target.clone() }));
     assert_eq!(open(&h).pages.link_at(first.rect.x0 + 150.0, first.rect.y0 + 300.0), None);
+    // Beside (the default): the split opens with this notebook at page 3.
+    h.message(Message::OpenLink(n0te_desktop::pages::LinkHit::Sheet { sheet_id: target.clone() }));
+    let Screen::Notebook(s) = &h.app.screen else { panic!("a notebook") };
+    assert_eq!(s.panes.len(), 2, "opened beside");
+    assert_eq!(s.panes[1].start.as_deref().or(Some(target.as_str())), Some(target.as_str()));
+    h.message(Message::Split(n0te_desktop::split::Msg::Close(s.panes[1].key)));
+    // Here (switched off): this view jumps, Alt+← goes back.
+    h.message(Message::LinksBeside(false));
     let before = open(&h).camera;
     h.message(Message::OpenLink(n0te_desktop::pages::LinkHit::Sheet { sheet_id: target }));
     assert!(open(&h).camera.y > before.y + 500.0, "jumped down to page 3: {:?}", open(&h).camera);

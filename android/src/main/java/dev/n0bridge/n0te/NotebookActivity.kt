@@ -1640,6 +1640,20 @@ class NotebookActivity : ComponentActivity() {
             if (view.lookAt(e.sheet, android.graphics.RectF(v[0], v[1], v[2], v[3]))) flash("${SyncHub.nameOf(e.device)} hat dich zu sich geholt")
         }
 
+        /**
+         * A link in a PDF to a page of this notebook: beside, in the other pane (opening the
+         * split with this notebook there), when the setting says so. With another notebook beside,
+         * here (it isn't closed for a link).
+         */
+        override fun onPageLink(sheetId: String): Boolean {
+            if (Settings.linksOpen != "beside") return false
+            val other = panes.firstOrNull { it !== this@Pane }
+            if (other != null && other.nbId != nbId) return false
+            openBeside(this@Pane, nbId, sheetId)
+            flash("Daneben geöffnet")
+            return true
+        }
+
         override fun onFingerHold(x: Float, y: Float, onSomething: Boolean) {
             if (readOnly || textEdit != null) return
             holdAt = android.graphics.PointF(x, y)

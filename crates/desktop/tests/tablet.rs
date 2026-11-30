@@ -163,7 +163,8 @@ fn a_finger_tap_follows_a_link_in_a_pdf() {
     let at = cam.to_screen(view, first.rect.x0 + 150.0, first.rect.y0 + 132.0);
     h.events(&[iced::Event::Touch(T::FingerPressed { id: Finger(7), position: at })]);
     h.events(&[iced::Event::Touch(T::FingerLifted { id: Finger(7), position: at })]);
-    assert!(open(&h).camera.y > cam.y + 500.0, "jumped down to page 3: {:?} → {:?}", cam, open(&h).camera);
+    // Followed: beside, in a second pane (the default; "here" jumps, see tests/ui.rs).
+    assert!(matches!(&h.app.screen, Screen::Notebook(s) if s.panes.len() == 2), "the link opened beside");
 }
 
 #[test]

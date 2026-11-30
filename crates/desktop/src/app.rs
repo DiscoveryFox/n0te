@@ -193,6 +193,8 @@ pub enum Message {
     SetRowGap(f32),
     FormulaCenter(bool),
     PdfChapters(bool),
+    /// Links in PDFs open beside (the split's other pane) or here.
+    LinksBeside(bool),
     /// A link in a PDF page was clicked.
     OpenLink(crate::pages::LinkHit),
     /// Back to where the view was before following a link (Alt+←).
@@ -2028,6 +2030,16 @@ impl App {
             }
             Message::OpenLink(hit) => match hit {
                 crate::pages::LinkHit::Sheet { sheet_id } => {
+                    // Beside, in the other pane (the split opens with this notebook), when set;
+                    // with another notebook beside it isn't replaced for a link: here.
+                    let beside = self.settings.links_beside
+                        && matches!(&self.screen, Screen::Notebook(s) if s.other(s.key()).is_none_or(|o| s.pane(o).is_some_and(|p| p.id == s.id)));
+                    if beside && let Screen::Notebook(s) = &self.screen {
+                        let id = s.id.clone();
+                        let task = self.open_beside(&id, Some(sheet_id));
+                        self.say(tr("Daneben geöffnet").to_string());
+                        return task;
+                    }
                     if let Some(o) = self.pane() {
                         self.link_back.push((o.key, o.camera));
                         if self.link_back.len() > 20 {
@@ -2054,6 +2066,12 @@ impl App {
                     && let Some(o) = s.pane_mut(key)
                 {
                     o.camera = o.pages.clamp(cam);
+                }
+            }
+            Message::LinksBeside(on) => {
+                self.settings.links_beside = on;
+                if self.persist_settings {
+                    self.settings.save();
                 }
             }
             Message::PdfChapters(on) => {

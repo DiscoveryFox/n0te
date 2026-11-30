@@ -65,6 +65,8 @@ object Settings {
      * What the pen's side button does while held: "erase" (default), "mark" (the marker),
      * "select" (the lasso), "laser" or "none". Before it was only erase yes/no.
      */
+    /** Where a link in a PDF to a page of the notebook opens: "beside" (the split's other pane) or "here". Web links: beside n0te (Android's split screen) or full. */
+    val linksOpen: String get() = str("links_open", "beside")
     val penButton: String get() = str("pen_button", if (b("side_button_erases", true)) "erase" else "none")
     val scribbleErase get() = b("scribble_erase", true)
     /** Importing a PDF: its table of contents becomes groups (a chapter of one page: the page's title). */
