@@ -233,7 +233,7 @@ fn line(x0: f32, y0: f32, x1: f32, y1: f32, n: usize) -> Vec<InkPoint> {
     (0..n)
         .map(|i| {
             let t = i as f32 / (n - 1) as f32;
-            InkPoint { x: x0 + (x1 - x0) * t, y: y0 + (y1 - y0) * t + (t * 6.3).sin() * 0.5, pressure: 0.6, t_ms: i as u32 * 6 }
+            InkPoint { x: x0 + (x1 - x0) * t, y: y0 + (y1 - y0) * t + (t * std::f32::consts::TAU).sin() * 0.5, pressure: 0.6, t_ms: i as u32 * 6 }
         })
         .collect()
 }

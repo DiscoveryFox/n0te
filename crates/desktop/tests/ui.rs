@@ -2207,7 +2207,8 @@ fn renaming_a_folder_a_new_subfolder_and_dissolving_carry_the_notebooks_along() 
     // (A button: in the design's case.)
     assert!(h.find(n0te_desktop::theme::cased("Wirklich auflösen?").as_str()).is_some());
     assert_eq!(filed(&root, &ids["Analysis"]).1, "Studium/WS26", "not yet");
-    h.click(dissolve.center());
+    // (The dialog grew by what it says will happen: the button is found again.)
+    click_on(&mut h, shelf::menu_id(Action::Dissolve));
     assert_eq!(filed(&root, &ids["Analysis"]).1, "Studium");
     assert_eq!(filed(&root, &ids["Algebra"]).1, "Studium");
     assert_eq!(filed(&root, &ids["Physik"]).1, "Studium/SS25");

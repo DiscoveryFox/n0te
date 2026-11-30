@@ -145,7 +145,7 @@ fn the_demo_notebook_speaks_english() {
     h.message(Message::Back);
     h.frame();
     assert!(matches!(h.app.screen, Screen::Library));
-    assert_shows(&mut h, &["Settings"]);
+    assert_shows(&mut h, &["+ New notebook", "Library"]);
 }
 
 #[test]
