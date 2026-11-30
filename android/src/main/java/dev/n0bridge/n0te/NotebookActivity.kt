@@ -189,6 +189,8 @@ class NotebookActivity : ComponentActivity() {
 
     /** Something is on the ink clipboard (shows "Einfügen"). */
     private var canPaste by mutableStateOf(N0te.clip != null)
+    /** "Einfügen" chosen while the cut-out was still being taken: done when it is (either pane). */
+    private var afterSnip: (() -> Unit)? = null
 
     private var rulerOn by mutableStateOf(false)
     /** Which instrument the ruler button lays down (Settings.instrument). */
@@ -1471,9 +1473,13 @@ class NotebookActivity : ComponentActivity() {
             }
         }
 
-        override fun onSnipped() {
+        override fun onSnipped(ok: Boolean) {
+            val then = afterSnip
+            afterSnip = null
+            if (!ok) return
             canPaste = true
-            status = "Ausschnitt kopiert · zum Einfügen den Finger auf die Stelle halten"
+            then?.invoke()
+            status = if (then != null) "Ausschnitt eingefügt" else "Ausschnitt kopiert · zum Einfügen den Finger auf die Stelle halten"
             N0te.main.removeCallbacks(clearStatus)
             N0te.main.postDelayed(clearStatus, 3500)
         }
@@ -1548,6 +1554,8 @@ class NotebookActivity : ComponentActivity() {
 
         /** Where the finger rested (the hold menu acts there). */
         var holdAt = android.graphics.PointF()
+        /** The hold was on ink or a picture (something copied waits): the menu offers "Auswählen". */
+        var holdOn = false
         /** A picture picked from the hold menu goes here (null: the page in view). */
         var pickAt: android.graphics.PointF? = null
 
@@ -1600,9 +1608,10 @@ class NotebookActivity : ComponentActivity() {
             if (view.lookAt(e.sheet, android.graphics.RectF(v[0], v[1], v[2], v[3]))) flash("${SyncHub.nameOf(e.device)} hat dich zu sich geholt")
         }
 
-        override fun onFingerHold(x: Float, y: Float) {
+        override fun onFingerHold(x: Float, y: Float, onSomething: Boolean) {
             if (readOnly || textEdit != null) return
             holdAt = android.graphics.PointF(x, y)
+            holdOn = onSomething
             anchors["hold"] = pointAnchor(x, y)
             menu = "hold"
         }
@@ -1626,9 +1635,17 @@ class NotebookActivity : ComponentActivity() {
             val at = holdAt
             Row(Modifier.padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 when {
+                    // The cut-out isn't on the clipboard yet: pasted here as soon as it is
+                    // (pasting right away used to paste what was copied before, or nothing).
+                    N0te.snipping -> LabeledBtn(Glyph.PASTE, "Einfügen") {
+                        menu = null
+                        afterSnip = { view.pasteAt(at.x, at.y) }
+                        flash("Der Ausschnitt wird noch aufgenommen · er kommt gleich hierhin")
+                    }
                     clip != null -> LabeledBtn(Glyph.PASTE, "Einfügen") { menu = null; view.pasteAt(at.x, at.y) }
                     sys -> LabeledBtn(Glyph.PASTE, "Einfügen") { menu = null; systemClipImage()?.let { insertPictures(listOf(it), at) } ?: flash("Kein Bild in der Zwischenablage") }
                 }
+                if (holdOn) LabeledBtn(Glyph.LASSO, "Auswählen") { menu = null; view.selectAt(at.x, at.y) }
                 LabeledBtn(Glyph.PAGE, "Bild") { menu = null; pickAt = at; pickFor = this@Pane; pickImage.launch("image/*") }
                 view.pageAt(at.x, at.y)?.let { (p, pt) ->
                     LabeledBtn(Glyph.TEXT, "Text") { menu = null; onTextTap(p, null, pt.x, pt.y) }
@@ -2116,7 +2133,8 @@ class NotebookActivity : ComponentActivity() {
                         view.startPlotBox { id, p -> startGraph(id, p, true) }
                         flash("Koordinatensystem: ein Rechteck aufziehen (antippen: übliche Größe)")
                     })
-                    if (clipImage) add(Triple(Glyph.CUT, "Ausschnitt") { menu = null; view.paste() })
+                    if (N0te.snipping) add(Triple(Glyph.CUT, "Ausschnitt") { menu = null; afterSnip = { view.paste() }; flash("Der Ausschnitt wird noch aufgenommen · er kommt gleich") })
+                    else if (clipImage) add(Triple(Glyph.CUT, "Ausschnitt") { menu = null; view.paste() })
                     else if (N0te.clip != null) add(Triple(Glyph.PASTE, "Einfügen") { menu = null; view.paste() })
                     if (sysImage) add(Triple(Glyph.PASTE, "Zwischenabl.") { menu = null; pasteSystemImage() })
                 })

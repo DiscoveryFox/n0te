@@ -26,9 +26,36 @@ class ClipImage(val blob: String, val w: Float, val h: Float)
 /** Copied strokes (also between notebooks): data in sheet coordinates and their bounds; or a picture. */
 class Clip(val data: List<uniffi.n0te_ffi.FfiStrokeData>, val bounds: android.graphics.RectF, val image: ClipImage? = null)
 
+/**
+ * Whether something copied is waiting to be pasted: then a finger held on ink or a picture opens
+ * the paste menu (with "Auswählen") instead of picking it up. Just copied and not pasted yet
+ * (for a few minutes), or a cut-out still being taken. Pasting it once, or waiting, makes a hold
+ * pick things up again.
+ */
+object PasteWaiting {
+    const val FRESH_MS = 180_000L
+    fun now(clip: Boolean, snipping: Boolean, copiedAt: Long, pasted: Boolean, nowMs: Long): Boolean =
+        snipping || (clip && !pasted && nowMs - copiedAt in 0 until FRESH_MS)
+}
+
 object N0te {
     /** The ink clipboard (copy / cut / paste). */
     var clip: Clip? = null
+        set(v) { field = v; clipAt = System.nanoTime() / 1_000_000; clipPasted = false }
+    /** When [clip] was set (ms, monotonic). */
+    private var clipAt = 0L
+    /** [clip] was pasted at least once since it was copied. */
+    var clipPasted = false
+    /**
+     * A cut-out being taken (rendered, stored): it goes on [clip] when done (main thread). At
+     * most half a minute: a cut-out that never finishes doesn't keep "Einfügen" waiting.
+     */
+    var snipping: Boolean
+        get() = snipAt != 0L && System.nanoTime() / 1_000_000 - snipAt < 30_000
+        set(v) { snipAt = if (v) System.nanoTime() / 1_000_000 else 0L }
+    private var snipAt = 0L
+    /** See [PasteWaiting]. */
+    fun pasteWaiting(): Boolean = PasteWaiting.now(clip != null, snipping, clipAt, clipPasted, System.nanoTime() / 1_000_000)
     const val TAG = "N0TE"
 
     lateinit var library: NoteLibrary

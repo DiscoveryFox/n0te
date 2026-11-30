@@ -73,12 +73,16 @@ class NotebookView(context: Context) : View(context) {
         fun onGroupMenu(h: Header, x: Float, y: Float)
         /** A short message for the user ("3 Striche gelöscht"). */
         fun onMessage(text: String)
-        /** A screenshot of part of a page is on the clipboard. */
-        fun onSnipped() {}
+        /** A screenshot of part of a page is on the clipboard ([ok]), or taking it failed. */
+        fun onSnipped(ok: Boolean) {}
         /** Text tool: a tap on [p] at (x, y) sheet points, on text box [boxId] (null: on empty paper). */
         fun onTextTap(p: Placed, boxId: String?, x: Float, y: Float)
-        /** A finger held still on the page (fingers only navigate): a menu at screen (x, y). */
-        fun onFingerHold(x: Float, y: Float) {}
+        /**
+         * A finger held still on the page (fingers only navigate): a menu at screen (x, y);
+         * [onSomething]: on ink or a picture, which the menu can select (something copied waits
+         * to be pasted, so the hold didn't pick it up).
+         */
+        fun onFingerHold(x: Float, y: Float, onSomething: Boolean) {}
         /** Following another view ended because the page was moved by hand. */
         fun onFollowStopped() {}
         /** The writing magnifier closed by itself (a board opened). */
@@ -1020,16 +1024,22 @@ class NotebookView(context: Context) : View(context) {
         performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
         // On something (a picture, a graph, a written word, a drawn line): it is selected and
         // the finger carries it on. On an empty spot: the menu (paste here, text here, …).
-        if (!holdSelect(f)) listener?.onFingerHold(f.x, f.y)
+        // Something copied waiting to be pasted: the menu also on something (pasting onto
+        // writing used to pick the writing up instead), with "Auswählen" in it.
+        if (N0te.pasteWaiting() && holdPick(f.x, f.y) != null) listener?.onFingerHold(f.x, f.y, onSomething = true)
+        else if (!holdSelect(f)) listener?.onFingerHold(f.x, f.y, onSomething = false)
     }
 
-    /** Selects what lies under the held finger [f] and lets the finger move it; false if nothing does. */
-    private fun holdSelect(f: Finger): Boolean {
-        val m = model ?: return false
-        if (readOnly) return false
-        val wx = toWorldX(f.x); val wy = toWorldY(f.y)
-        val p = board ?: m.placed.firstOrNull { it.rect.contains(wx, wy) } ?: return false
-        val st = m.sheets[p.sheetId] ?: return false
+    /** What a held finger picks up: [strokes] (a word, or a straight line on its own) or [image] (a picture, a graph) on [p]. */
+    private class HoldPick(val p: Placed, val strokes: List<InkStroke>?, val image: uniffi.n0te_ffi.FfiImage?)
+
+    /** What lies under screen (x, y) for a held finger; null on empty paper (or read only). */
+    private fun holdPick(sx: Float, sy: Float): HoldPick? {
+        val m = model ?: return null
+        if (readOnly) return null
+        val wx = toWorldX(sx); val wy = toWorldY(sy)
+        val p = board ?: m.placed.firstOrNull { it.rect.contains(wx, wy) } ?: return null
+        val st = m.sheets[p.sheetId] ?: return null
         val tx = wx - p.rect.left; val ty = wy - p.rect.top
         val r = 12f * density / scale
         // Ink lies on top: a stroke under the finger first (its whole word), else the box there.
@@ -1037,16 +1047,38 @@ class NotebookView(context: Context) : View(context) {
         if (s != null && LineGrip.straight(s.ends, LineGrip.HOLD_MIN)) {
             // A straight line on its own (even right by the writing): its ends get the grips
             // that make it longer or shorter.
-            selectStrokes(p.sheetId, listOf(s))
-        } else if (s != null) {
+            return HoldPick(p, listOf(s), null)
+        }
+        if (s != null) {
             val boxes = st.strokes.filter { it.id !in st.hidden && it.kind != 2 }.map { InkLines.Box(it.id, it.bounds.left, it.bounds.top, it.bounds.right, it.bounds.bottom) }
             val ids = InkLines.word(boxes, s.id).toSet()
-            selectStrokes(p.sheetId, st.strokes.filter { it.id in ids }.ifEmpty { listOf(s) })
-        } else {
-            val im = st.images.lastOrNull { tx >= it.x && tx <= it.x + it.w && ty >= it.y && ty <= it.y + it.h } ?: return false
-            selection = Selection(p.sheetId, setOf(im.id), RectF(im.x, im.y, im.x + im.w, im.y + im.h))
+            return HoldPick(p, st.strokes.filter { it.id in ids }.ifEmpty { listOf(s) }, null)
+        }
+        val im = st.images.lastOrNull { tx >= it.x && tx <= it.x + it.w && ty >= it.y && ty <= it.y + it.h } ?: return null
+        return HoldPick(p, null, im)
+    }
+
+    private fun selectPick(h: HoldPick) {
+        val im = h.image
+        if (h.strokes != null) selectStrokes(h.p.sheetId, h.strokes)
+        else if (im != null) {
+            selection = Selection(h.p.sheetId, setOf(im.id), RectF(im.x, im.y, im.x + im.w, im.y + im.h))
             listener?.onSelectionChanged(selection)
         }
+    }
+
+    /** The hold menu's "Auswählen": selects what lies at screen (x, y), as a held finger would. */
+    fun selectAt(x: Float, y: Float) {
+        val h = holdPick(x, y) ?: return
+        selectPick(h)
+        selDx = 0f; selDy = 0f; selScale = 1f
+        invalidate()
+    }
+
+    /** Selects what lies under the held finger [f] and lets the finger move it; false if nothing does. */
+    private fun holdSelect(f: Finger): Boolean {
+        val h = holdPick(f.x, f.y) ?: return false
+        selectPick(h)
         // The finger carries it on (lifted without moving, it just stays selected).
         selDx = 0f; selDy = 0f; selScale = 1f
         action = Action.MOVE_SEL
@@ -1063,6 +1095,7 @@ class NotebookView(context: Context) : View(context) {
     fun pasteAt(x: Float, y: Float) {
         val clip = N0te.clip ?: return
         val m = model ?: return
+        N0te.clipPasted = true
         val wx = toWorldX(x); val wy = toWorldY(y)
         val p = board ?: m.placed.firstOrNull { it.rect.contains(wx, wy) } ?: focusedSheet() ?: return
         val cx = (if (p.isBoard) wx else wx.coerceIn(p.rect.left, p.rect.right)) - p.rect.left
@@ -1268,6 +1301,7 @@ class NotebookView(context: Context) : View(context) {
     fun paste() {
         val clip = N0te.clip ?: return
         val m = model ?: return
+        N0te.clipPasted = true
         val p = focusedSheet() ?: return
         val cx = (if (board != null) toWorldX(width / 2f) else toWorldX(width / 2f).coerceIn(p.rect.left, p.rect.right)) - p.rect.left
         val cy = (if (board != null) toWorldY(height / 2f) else toWorldY(height / 2f).coerceIn(p.rect.top, p.rect.bottom)) - p.rect.top
@@ -1320,6 +1354,8 @@ class NotebookView(context: Context) : View(context) {
         val s = minOf(8f, 4096f / maxOf(r.width(), r.height()), kotlin.math.sqrt(14_000_000f / (r.width() * r.height()))).coerceAtLeast(1f)
         val wPx = (r.width() * s).toInt().coerceAtLeast(1); val hPx = (r.height() * s).toInt().coerceAtLeast(1)
         listener?.onMessage("Ausschnitt wird aufgenommen …")
+        // Until it is on the clipboard, "Einfügen" waits for it (not the clipboard from before).
+        N0te.snipping = true
         /** One rendered piece of the PDF: [q] its region in the PDF as printed, lying [shift] lower on the page. */
         class Piece(val q: RectF, val shift: Float, var bmp: android.graphics.Bitmap? = null)
         fun compose(pieces: List<Piece>) {
@@ -1345,10 +1381,14 @@ class NotebookView(context: Context) : View(context) {
                 val bytes = Images.jpeg(bmp, 93)
                 N0te.library.putBlob(bytes)
             }) { res ->
+                N0te.snipping = false
                 res.onSuccess { blob ->
                     N0te.clip = Clip(emptyList(), RectF(0f, 0f, r.width(), r.height()), ClipImage(blob, r.width(), r.height()))
-                    listener?.onSnipped()
-                }.onFailure { listener?.onMessage("Ausschnitt fehlgeschlagen: ${it.message}") }
+                    listener?.onSnipped(true)
+                }.onFailure {
+                    listener?.onMessage("Ausschnitt fehlgeschlagen: ${it.message}")
+                    listener?.onSnipped(false)
+                }
             }
         }
         val blob = p.spec.pdfBlob ?: return compose(emptyList())
