@@ -1347,7 +1347,7 @@ pub(crate) mod tests {
             // A hook where the pen landed.
             if self.rnd.next_float() < 0.4 {
                 let (x0, y0) = res[0];
-                let a = self.rnd.r(0.0, 6.28);
+                let a = self.rnd.r(0.0, std::f32::consts::TAU);
                 let l = self.rnd.r(2.0, 6.0);
                 res.insert(0, (x0 + l * cos(a), y0 + l * sin(a)));
             }
@@ -1534,7 +1534,7 @@ pub(crate) mod tests {
             pts.push((x, s0.1 + rnd.r(-1.0, 1.0)));
         }
         if rnd.next_float() < 0.4 {
-            let a = rnd.r(0.0, 6.28);
+            let a = rnd.r(0.0, std::f32::consts::TAU);
             let l = rnd.r(2.0, 6.0);
             pts.push((s0.0 + l * cos(a), s0.1 + l * sin(a)));
         }

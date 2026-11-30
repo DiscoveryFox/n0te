@@ -39,13 +39,13 @@ impl Rng {
 /// One handwritten "letter" at (x, y) (its top-left), `w` × `h` points: a wobbly loop or hook.
 fn letter(rng: &mut Rng, x: f32, y: f32, w: f32, h: f32) -> Vec<f32> {
     let n = 24 + (rng.next() * 30.0) as usize;
-    let (a, b, ph) = (1.0 + rng.next() * 2.0, 0.5 + rng.next() * 1.5, rng.next() * 6.28);
+    let (a, b, ph) = (1.0 + rng.next() * 2.0, 0.5 + rng.next() * 1.5, rng.next() * std::f32::consts::TAU);
     let mut out = Vec::with_capacity(n * 4);
     for i in 0..n {
         let t = i as f32 / (n - 1) as f32;
-        let px = x + w * (t + 0.25 * (a * 6.28 * t + ph).sin());
-        let py = y + h * (0.5 + 0.45 * (b * 6.28 * t + ph).cos());
-        out.extend_from_slice(&[px, py, 0.35 + 0.4 * (3.14 * t).sin(), (i * 8) as f32]);
+        let px = x + w * (t + 0.25 * (a * std::f32::consts::TAU * t + ph).sin());
+        let py = y + h * (0.5 + 0.45 * (b * std::f32::consts::TAU * t + ph).cos());
+        out.extend_from_slice(&[px, py, 0.35 + 0.4 * (std::f32::consts::PI * t).sin(), (i * 8) as f32]);
     }
     out
 }

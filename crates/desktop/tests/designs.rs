@@ -185,7 +185,11 @@ fn the_settings_are_a_screen_of_sections_and_back_goes_where_they_came_from() {
     let newest = &n0te_desktop::settings_ui::changes()[0];
     assert!(shows(&mut h, &newest.title), "the newest version's title: {}", newest.title);
     click(&mut h, "Über n0te");
-    assert!(shows(&mut h, &format!("Version {}", n0te_desktop::updater::VERSION)));
+    // On Windows the program's name comes first ("n0te Laptop · Version …").
+    let version = format!("Version {}", n0te_desktop::updater::VERSION);
+    let name = n0te_desktop::app_name();
+    let line = if name == "n0te" { version } else { format!("{name} · {version}") };
+    assert!(shows(&mut h, &line), "{line}");
     // Esc: back to the notebook, which stayed open; the section is remembered.
     escape(&mut h);
     assert!(!h.app.show_settings && matches!(h.app.screen, Screen::Notebook(_)), "back in the notebook");
