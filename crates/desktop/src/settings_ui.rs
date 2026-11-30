@@ -372,6 +372,16 @@ fn section(app: &App, sec: Section) -> Vec<Element<'_, Message>> {
                             t.write_flow,
                             Message::Tablet(T::WriteFlow(!t.write_flow)),
                         ),
+                        // The barrel button: what it does while held (it always erased).
+                        container(
+                            column![
+                                text(tr("Stifttaste")).size(15).font(theme::title_font()),
+                                text(tr("Was die Taste am Stift macht, solange sie gedrückt ist")).size(12).color(p().muted),
+                                choices(crate::tablet::BARREL.iter().map(|(k, l)| (tr(l), t.barrel == *k, Message::Tablet(T::Barrel(k)))).collect()),
+                            ]
+                            .spacing(6)
+                        )
+                        .padding([10, 16]),
                     ],
                 ));
             }

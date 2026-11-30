@@ -111,6 +111,37 @@ fn pen_events_carry_pressure_and_the_eraser_end_erases() {
 }
 
 #[test]
+fn the_barrel_button_does_what_it_is_set_to() {
+    let mut h = opened("barrel");
+    let (nb, sheet, a) = first_page(&h, 0.5, 0.75);
+    let old: Vec<String> = strokes(&h, &nb, &sheet).into_iter().map(|s| s.id).collect();
+    let sample = |x: f32, t: u32| Sample { x: a.x + x, y: a.y, pressure: 0.5, tilt: (0.0, 0.0), t_ms: t };
+    let stroke = |h: &mut Harness, barrel: bool, t0: u32| {
+        let ev = |phase, samples: Vec<Sample>| PenEvent { phase, samples, eraser: false, barrel, real: true };
+        h.message(Message::Pen(ev(Phase::Down, vec![sample(0.0, t0)])));
+        h.message(Message::Pen(ev(Phase::Move, (1..12).map(|i| sample(i as f32 * 8.0, t0 + i * 8)).collect())));
+        h.message(Message::Pen(ev(Phase::Up, vec![sample(100.0, t0 + 100)])));
+    };
+    // Set to mark: held, the pen draws with the marker for that stroke; the tool stays the pen.
+    h.message(Message::Tablet(Msg::Barrel("mark")));
+    assert_eq!(h.app.tablet.barrel, "mark");
+    stroke(&mut h, true, 1000);
+    let s = strokes(&h, &nb, &sheet);
+    let new = s.iter().find(|st| !old.contains(&st.id)).expect("drawn");
+    assert_eq!(new.brush.base_kind(), n0te_core::ink::KIND_MARKER, "with the marker");
+    assert_eq!(h.app.tablet.tool, Tool::Pen, "the pen is still the tool");
+    // Set to nothing: held, the pen just writes.
+    h.message(Message::Tablet(Msg::Barrel("none")));
+    let before = strokes(&h, &nb, &sheet).len();
+    stroke(&mut h, true, 3000);
+    assert_eq!(strokes(&h, &nb, &sheet).len(), before + 1, "written, nothing erased");
+    // Set to erase (as it always did): held, it takes the strokes it crosses.
+    h.message(Message::Tablet(Msg::Barrel("erase")));
+    stroke(&mut h, true, 5000);
+    assert!(strokes(&h, &nb, &sheet).len() < before + 1, "erased");
+}
+
+#[test]
 fn the_lasso_selects_and_delete_removes() {
     let mut h = opened("lasso");
     // Low on the page but on screen (the tool bar may take two rows).

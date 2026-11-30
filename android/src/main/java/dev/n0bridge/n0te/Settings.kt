@@ -60,7 +60,12 @@ object Settings {
     val handwritingSearch get() = b("handwriting_search", true)
     /** Arrows (a head held at a line's end, or an arrow drawn in one stroke and held), with shapes on. */
     val arrows get() = b("arrows", true)
-    val sideButtonErases get() = b("side_button_erases", true)
+    val sideButtonErases get() = penButton == "erase"
+    /**
+     * What the pen's side button does while held: "erase" (default), "mark" (the marker),
+     * "select" (the lasso), "laser" or "none". Before it was only erase yes/no.
+     */
+    val penButton: String get() = str("pen_button", if (b("side_button_erases", true)) "erase" else "none")
     val scribbleErase get() = b("scribble_erase", true)
     /** Importing a PDF: its table of contents becomes groups (a chapter of one page: the page's title). */
     val pdfChapters get() = b("pdf_chapters", true)

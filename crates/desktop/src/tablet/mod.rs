@@ -114,6 +114,8 @@ pub enum Msg {
     EraserSize(f32),
     /// The bucket hatches (else a see-through tint).
     FillHatch(bool),
+    /// What the barrel button does (a key of [`BARREL`]).
+    Barrel(&'static str),
     /// The fountain pen's character (the pen menu).
     Fountain(FountainSet),
     /// The selection's line: the next of solid, dashed, dotted, dash-dot.
@@ -279,11 +281,17 @@ pub struct CompassState {
     pub arc: Option<(f32, f32, f32, u32)>,
 }
 
+/// The barrel button's choices and their names (as the tablet's "Stifttaste").
+pub const BARREL: [(&str, &str); 5] = [("erase", "Radieren"), ("mark", "Markieren"), ("select", "Auswählen"), ("laser", "Laserpointer"), ("none", "Nichts")];
+
 pub struct Tablet {
     /// The instrument the ruler button lays down (0 ruler, 1 Geodreieck, 2 protractor, 3 compass).
     pub instrument: u8,
     /// The bucket hatches (else a see-through tint).
     pub fill_hatch: bool,
+    /// What the pen's barrel button does while held (as on the tablet): "erase", "mark",
+    /// "select", "laser" or "none".
+    pub barrel: &'static str,
     /// The compass, while it is chosen and laid down.
     pub compass: Option<CompassState>,
     /// The pen's line (core ink DASH_*: solid, dashed, dotted, dash-dot; pencils stay solid).
@@ -361,6 +369,7 @@ impl Default for Tablet {
             dash: 0,
             instrument: 0,
             fill_hatch: false,
+            barrel: "erase",
             compass: None,
             flow: None,
             hover: None,
@@ -407,7 +416,7 @@ impl Tablet {
         matches!(self.tool, Tool::Pen | Tool::Marker).then_some(Favourite { dash: if self.tool == Tool::Marker { 0 } else { self.dash }, marker: self.tool == Tool::Marker, pen: self.pen, palette: self.palette, color: self.color, width: self.width })
     }
 
-    /// Where the tool choice is kept: tablet.conf next to the app's settings.
+/// Where the tool choice is kept: tablet.conf next to the app's settings.
     fn conf_path() -> std::path::PathBuf {
         crate::settings::path().with_file_name("tablet.conf")
     }
@@ -452,6 +461,7 @@ impl Tablet {
                 "dash" => t.dash = v.parse::<u8>().unwrap_or(0).min(3),
                 "instrument" => t.instrument = v.parse::<u8>().unwrap_or(0).min(3),
                 "fill_hatch" => t.fill_hatch = v == "1",
+                "barrel" => t.barrel = BARREL.iter().find(|(k, _)| *k == v).map_or("erase", |(k, _)| k),
                 "favourites" => t.favourites = v.split(';').filter_map(Favourite::from_key).take(MAX_FAVOURITES).collect(),
                 _ => {}
             }
@@ -472,7 +482,7 @@ impl Tablet {
         let widths = self.widths.iter().map(|w| format!("{w:.2}")).collect::<Vec<_>>().join(",");
         let f = &self.fountain;
         let text = format!(
-            "pen={}\ntool={tool}\npalette={}\ncolor={}\nwidth={}\nwidths={widths}\neraser={}\neraser_size={:.1}\nfp_sensitivity={:.2}\nfp_speed={:.2}\nfp_nib={}\nfp_taper={}\npencil_opacity={:.2}\nfinger_draws={}\nwrite_flow={}\nfavourites={}\ndash={}\ninstrument={}\nfill_hatch={}\n",
+            "pen={}\ntool={tool}\npalette={}\ncolor={}\nwidth={}\nwidths={widths}\neraser={}\neraser_size={:.1}\nfp_sensitivity={:.2}\nfp_speed={:.2}\nfp_nib={}\nfp_taper={}\npencil_opacity={:.2}\nfinger_draws={}\nwrite_flow={}\nfavourites={}\ndash={}\ninstrument={}\nfill_hatch={}\nbarrel={}\n",
             self.pen.key(),
             self.palette,
             self.color,
@@ -490,6 +500,7 @@ impl Tablet {
             self.dash,
             self.instrument,
             u8::from(self.fill_hatch),
+            self.barrel,
         );
         let path = Self::conf_path();
         if let Some(dir) = path.parent() {
@@ -505,8 +516,13 @@ impl Tablet {
 
     /// The brush the pen writes with now.
     pub fn brush(&self) -> Brush {
+        self.brush_for(self.tool)
+    }
+
+    /// The brush of `tool` (the barrel button lends the marker for a stroke).
+    pub fn brush_for(&self, tool: Tool) -> Brush {
         let w = self.widths[self.width % 4];
-        match self.tool {
+        match tool {
             Tool::Marker => pens::marker_brush(self.ink(), w),
             _ => pens::pen_brush(self.pen, self.ink(), w, &self.fountain, self.pencil_opacity).with_dash(self.dash),
         }
@@ -560,7 +576,7 @@ impl App {
     pub(crate) fn on_tablet(&mut self, m: Msg) -> Task<Message> {
         let remember = matches!(
             m,
-            Msg::Tool(_) | Msg::Pen(_) | Msg::Color(_) | Msg::Width(_) | Msg::Palette(_) | Msg::EraserMode(_) | Msg::FingerDraws(_) | Msg::WriteFlow(_) | Msg::Favourite(_) | Msg::AddFavourite | Msg::RemoveFavourite(_) | Msg::Dash(_) | Msg::Instrument(_) | Msg::SetWidth(..) | Msg::EraserSize(_) | Msg::FillHatch(_) | Msg::Fountain(_)
+            Msg::Tool(_) | Msg::Pen(_) | Msg::Color(_) | Msg::Width(_) | Msg::Palette(_) | Msg::EraserMode(_) | Msg::FingerDraws(_) | Msg::WriteFlow(_) | Msg::Favourite(_) | Msg::AddFavourite | Msg::RemoveFavourite(_) | Msg::Dash(_) | Msg::Instrument(_) | Msg::SetWidth(..) | Msg::EraserSize(_) | Msg::FillHatch(_) | Msg::Barrel(_) | Msg::Fountain(_)
         );
         // A choice in a menu closes it (sliders and switches keep it open).
         if matches!(m, Msg::Pen(_) | Msg::EraserMode(_) | Msg::Tool(_) | Msg::FillHatch(_) | Msg::Instrument(_) | Msg::Palette(_)) && !matches!(m, Msg::Pen(PenType::Fountain)) {
@@ -703,6 +719,7 @@ impl App {
             Msg::EraserSize(r) => self.tablet.eraser_size = r.clamp(3.0, 60.0),
             // How a colour dragged into an area fills it (the pen stays the pen).
             Msg::FillHatch(on) => self.tablet.fill_hatch = on,
+            Msg::Barrel(b) => self.tablet.barrel = BARREL.iter().find(|(k, _)| *k == b).map_or("erase", |(k, _)| k),
             Msg::Fountain(f) => {
                 let o = &mut self.tablet.fountain;
                 match f {
@@ -821,7 +838,20 @@ impl App {
         split.active = key;
         let Some(o) = split.pane(key) else { return Task::none() };
         let notebook = o.id.clone();
-        let tool = if e.eraser || e.barrel { Tool::Eraser } else { self.tablet.tool };
+        // The eraser end erases; the barrel button lends what it is set to for this stroke.
+        let tool = if e.eraser {
+            Tool::Eraser
+        } else if e.barrel {
+            match self.tablet.barrel {
+                "erase" => Tool::Eraser,
+                "mark" => Tool::Marker,
+                "select" => Tool::Lasso,
+                "laser" => Tool::Laser,
+                _ => self.tablet.tool,
+            }
+        } else {
+            self.tablet.tool
+        };
         // Through the magnifier only ink and the eraser, on its page.
         if map.is_some() && !matches!(tool, Tool::Pen | Tool::Marker | Tool::Eraser) {
             return Task::none();
@@ -890,7 +920,7 @@ impl App {
             Tool::Pen | Tool::Marker => {
                 let t = &mut self.tablet;
                 t.selection = None;
-                let brush = t.brush();
+                let brush = t.brush_for(tool);
                 // At the ruler's edge: the stroke follows it.
                 let edge = match t.ruler {
                     Some((k, r)) if k == key && map.is_none() => tools::edge_at(&r, at.x, at.y, tools::RULER_EDGE_PX / cam.zoom),
@@ -930,7 +960,7 @@ impl App {
             }
             Tool::Eraser => {
                 let radius = self.tablet.eraser_size / cam.zoom;
-                let mode = if e.eraser || e.barrel { EraserMode::Stroke } else { self.tablet.eraser_mode };
+                let mode = if e.eraser || (e.barrel && self.tablet.barrel == "erase") { EraserMode::Stroke } else { self.tablet.eraser_mode };
                 self.tablet.erasing = Some(Erasing { pane: key, notebook, sheet: placed.sheet_id.clone(), origin, mode, path: vec![(local.0, local.1, radius)], hit: Vec::new(), map });
                 self.erase_step();
             }

@@ -109,7 +109,14 @@ class SettingsActivity : ComponentActivity() {
                         "input" -> {
                             Card("Eingabe") {
                                 Toggle("pen_only", "Nur Stift (beim Öffnen)", "Finger verschieben und zoomen, zeichnen nie", Settings.penOnlyDefault)
-                                Toggle("side_button_erases", "Stifttaste radiert", "Gedrückt halten zum Radieren", Settings.sideButtonErases)
+                                // The side button: what it does while held (it only erased, or nothing).
+                                Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Stifttaste", color = Ui.Chalk, fontSize = 15.sp)
+                                    Text("Was die Taste am Stift macht, solange sie gedrückt ist", color = Ui.Muted, fontSize = 12.sp)
+                                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        PEN_BUTTON.forEach { (v, l) -> Choice(l, Settings.penButton == v) { Settings.set("pen_button", v); tick++ } }
+                                    }
+                                }
                                 Toggle("double_tap", "Doppeltippen passt die Seite ein", "Zweimal: Seitenbreite", Settings.doubleTapFit)
                                 Toggle("shapes", "Formen erkennen", "Am Strichende still halten: Linie, Kreis, Rechteck …", Settings.shapes)
                                 Toggle("arrows", "Pfeile erkennen", "Spitze an ein Linienende zeichnen und still halten: wird eine saubere Pfeilspitze", Settings.arrows)
@@ -192,7 +199,7 @@ class SettingsActivity : ComponentActivity() {
                             Toggle("tool_ruler", "Lineal & Instrumente", "Lineal, Geodreieck, Winkelmesser und Zirkel (den Knopf halten zum Wählen)", Settings.toolRuler)
                             Toggle("tool_loupe", "Schreiblupe", "Groß schreiben, klein auf der Seite: ein Schreibfeld zeigt einen Rahmen der Seite vergrößert", Settings.toolLoupe)
                             Toggle("tool_laser", "Laserpointer", "Leuchtende Spur, verschwindet von selbst (wird nicht gespeichert)", Settings.toolLaser)
-                            Toggle("tool_fill", "Füllen", "Eine Farbe aus der Leiste in eine umrandete Fläche ziehen füllt sie (Schraffur: Farbe halten)", Settings.toolFill)
+                            Toggle("tool_fill", "Füllen", "Eine Farbe aus der Leiste in eine umrandete Fläche ziehen füllt sie (Fläche oder Schraffur: im Farbmenü)", Settings.toolFill)
                             Toggle("tool_favourites", "Favoriten-Stifte", "Bis zu sechs Stifte mit Farbe und Breite, mit einem Tipp gewählt (+ merkt den aktuellen)", Settings.toolFavourites)
                             if (Settings.toolLaser) Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Text("Laserspur", color = Ui.Chalk, fontSize = 15.sp)
@@ -472,3 +479,6 @@ class SettingsActivity : ComponentActivity() {
     private val MM: (Float) -> String = { "%.0f mm".format(it * 0.3528f) }
     private val MM1: (Float) -> String = { "%.1f mm".format(it * 0.3528f) }
 }
+
+/** The side button's choices (Settings.penButton) and their names. */
+val PEN_BUTTON = listOf("erase" to "Radieren", "mark" to "Markieren", "select" to "Auswählen", "laser" to "Laserpointer", "none" to "Nichts")

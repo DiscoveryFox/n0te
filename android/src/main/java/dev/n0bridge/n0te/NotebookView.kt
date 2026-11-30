@@ -227,7 +227,28 @@ class NotebookView(context: Context) : View(context) {
     private val thumbSlot = PdfTiles.Slot()
 
     var tool = Tool.PEN
-        set(v) { field = v; if (v != Tool.LASSO) clearSelection(); invalidate() }
+        set(v) { field = v; if (v != Tool.LASSO && !keepSelection) clearSelection(); invalidate() }
+    /** The tool to go back to when the pen lifts: its side button lent another one for the stroke (Settings.penButton). */
+    private var lentFrom: Tool? = null
+    /** Going back from a lent lasso keeps what it selected. */
+    private var keepSelection = false
+
+    /** What the side button lends for a stroke, if anything but the eraser (that is [beginAction]'s `erasing`). */
+    private fun buttonTool(): Tool? = when (Settings.penButton) {
+        "mark" -> Tool.MARKER
+        "select" -> Tool.LASSO
+        "laser" -> Tool.LASER
+        else -> null
+    }
+
+    /** The pen lifted: the tool the side button lent goes back. */
+    private fun giveBackTool() {
+        val t = lentFrom ?: return
+        lentFrom = null
+        keepSelection = true
+        tool = t
+        keepSelection = false
+    }
     var penOnly = true
     var colorIdx = 0
     var widthIdx = 1
@@ -2975,7 +2996,7 @@ class NotebookView(context: Context) : View(context) {
                 if (!hovering) { hovering = true; rejectAllFingers() }
                 hoverX = ev.x; hoverY = ev.y
                 penButton = eraseButton(ev)
-                hoverErase = penButton || ev.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER
+                hoverErase = (penButton && Settings.sideButtonErases) || ev.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER
                 invalidate()
             }
             MotionEvent.ACTION_HOVER_EXIT -> {
@@ -2992,7 +3013,7 @@ class NotebookView(context: Context) : View(context) {
     override fun onGenericMotionEvent(ev: MotionEvent): Boolean {
         if (isStylus(ev.getToolType(0)) && (ev.actionMasked == MotionEvent.ACTION_BUTTON_PRESS || ev.actionMasked == MotionEvent.ACTION_BUTTON_RELEASE)) {
             penButton = eraseButton(ev)
-            hoverErase = penButton
+            hoverErase = penButton && Settings.sideButtonErases
             invalidate()
             return true
         }
@@ -3252,6 +3273,8 @@ class NotebookView(context: Context) : View(context) {
             parent?.requestDisallowInterceptTouchEvent(true)
             val button = eraseButton(ev) || penButton
             val erasing = tool == Tool.ERASER || ev.getToolType(idx) == MotionEvent.TOOL_TYPE_ERASER || (Settings.sideButtonErases && button)
+            // The side button set to mark, select or point: that tool for this stroke only.
+            if (button && !erasing) buttonTool()?.takeIf { it != tool }?.let { lend -> lentFrom = tool; tool = lend }
             beginAction(id, stylus = true, ev.getX(idx), ev.getY(idx), ev.getPressure(idx), now, erasing)
             return
         }
@@ -3789,6 +3812,7 @@ class NotebookView(context: Context) : View(context) {
         if (id == penId) {
             penId = -1
             penUpAt = SystemClock.uptimeMillis()
+            giveBackTool()
             if (id == loupeGrabId) endLoupeGrab()
             return
         }
@@ -4046,6 +4070,7 @@ class NotebookView(context: Context) : View(context) {
         action = Action.NONE
         actionId = -1
         penId = -1
+        giveBackTool()
         fingers.clear()
         gesture = Gesture.NONE
         afterPinch = false
