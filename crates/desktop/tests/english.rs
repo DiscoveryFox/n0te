@@ -67,7 +67,7 @@ fn the_table_answers_in_english() {
 fn the_library_and_its_dialogs_speak_english() {
     let (mut h, _) = english_library("library");
     // (The settings are the gear, as on the tablet.)
-    assert_shows(&mut h, &["+ New notebook", "Invite", "Import", "Home", "All notebooks", "Library"]);
+    assert_shows(&mut h, &["+ New notebook", "Invite", "Home", "All notebooks", "Library"]);
     assert_hidden(&mut h, &["Einstellungen", "+ Neues Notizbuch", "Bibliothek"]);
     // A new notebook: its paper (dots, not points) and format.
     h.message(Message::StartCreate);
@@ -138,7 +138,7 @@ fn the_demo_notebook_speaks_english() {
     // Export.
     h.message(Message::ShowExport(true));
     h.frame();
-    assert_shows(&mut h, &["Export PDF", "Range", "Whole notebook", "This page", "Selection", "Export", "Cancel"]);
+    assert_shows(&mut h, &["Export PDF", "As PDF", "Whole notebook", "This page", "Selection", "Right after their page", "Export", "Cancel"]);
     assert_hidden(&mut h, &["Ganzes Notizbuch", "Exportieren"]);
     h.message(Message::ShowExport(false));
     // Back to the library, which now knows it was opened.

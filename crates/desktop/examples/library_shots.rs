@@ -72,14 +72,12 @@ fn main() {
     h.message(Message::Shelf(Msg::ListView(true)));
     shot(&mut h, "list");
     h.message(Message::Shelf(Msg::ListView(false)));
-    let card = h.bounds_of(shelf::card_id(&ids.get("Handschrift"))).or_else(|| h.bounds_of(shelf::recent_id(&ids.get("Riesenseiten"))));
-    if h.bounds_of(shelf::dots_id(&ids.get("Riesenseiten"))).is_some() {
-        let dots = h.bounds_of(shelf::dots_id(&ids.get("Riesenseiten"))).unwrap();
-        h.click(dots.center());
-        shot(&mut h, "cardmenu");
-        h.message(Message::Shelf(Msg::CloseMenu));
-    }
-    let _ = card;
+    // ⋯ on a card in "Zuletzt geöffnet" (as in the Android picture), then the pointer out of the way.
+    let dots = h.bounds_of(shelf::dots_id(&format!("recent-{}", ids.get("Riesenseiten")))).expect("⋯");
+    h.click(dots.center());
+    shot(&mut h, "cardmenu");
+    h.message(Message::Shelf(Msg::CloseMenu));
+    h.move_to(iced::Point::new(4.0, H - 4.0));
     h.message(Message::StartCreate);
     shot(&mut h, "create");
     h.message(Message::CancelCreate);

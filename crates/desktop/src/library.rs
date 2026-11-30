@@ -70,7 +70,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
 /// update, "Einladung", "Importieren", "+ Neues Notizbuch" and the settings.
 fn head(app: &App) -> Element<'_, Message> {
     let imports = if app.bundles.is_empty() { tr("Importieren").to_string() } else { trf("Importieren · {}", &[&app.bundles.len()]) };
-    let mut flow = row![].spacing(10).align_y(Alignment::Center).width(Length::Fill);
+    let mut flow = row![].spacing(10).align_y(Alignment::Center);
     if let Some(chip) = sync_chip(app) {
         flow = flow.push(chip);
     }
@@ -82,7 +82,8 @@ fn head(app: &App) -> Element<'_, Message> {
         .push(ui::btn(&imports, Kind::Secondary).on_press(Message::ShowImports(true)))
         .push(ui::btn(tr("+ Neues Notizbuch"), Kind::Primary).on_press(Message::StartCreate))
         .push(widgets::tip(ui::icon_btn(Glyph::Settings).on_press(Message::ShowSettings(true)), tr("Einstellungen")));
-    let flow = flow.wrap().vertical_spacing(8).align_x(Horizontal::Right);
+    // At the right edge (Arrangement.End); a second line in a narrow window, right-aligned too.
+    let flow = container(flow.wrap().vertical_spacing(8).align_x(Horizontal::Right)).align_right(Length::Fill);
     container(row![wordmark(), Space::new().width(16), flow].align_y(Alignment::Center))
         .padding(Padding { top: 16.0, right: 20.0, bottom: 14.0, left: 28.0 })
         .width(Length::Fill)
@@ -182,7 +183,10 @@ fn body(app: &App, width: f32) -> Element<'_, Message> {
 fn start<'a>(app: &'a App, items: &mut Vec<Element<'a, Message>>, cols: usize, cell: f32) {
     let s = &app.shelf;
     let side_scroll = |r: iced::widget::Row<'a, Message>| -> Element<'a, Message> {
-        scrollable(r).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(3).scroller_width(3))).style(theme::scroll_dark).into()
+        scrollable(container(r).padding(Padding { bottom: 6.0, ..Padding::ZERO }))
+            .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(3).scroller_width(3)))
+            .style(scroll_quiet)
+            .into()
     };
     // The pages written on last, here or on another device: back to exactly that page.
     if !s.pictures.recent.is_empty() {
@@ -209,6 +213,15 @@ fn start<'a>(app: &'a App, items: &mut Vec<Element<'a, Message>>, cols: usize, c
         items.push(shelf::section_head("Ohne Ordner", tr("Ohne Ordner"), Some(loose.len())));
         notebooks(app, items, loose, false, cols, cell);
     }
+}
+
+/// A row that scrolls sideways: its scrollbar shows only while the pointer is over it.
+fn scroll_quiet(t: &Theme, status: scrollable::Status) -> scrollable::Style {
+    let mut style = theme::scroll_dark(t, status);
+    if matches!(status, scrollable::Status::Active { .. }) {
+        style.horizontal_rail.scroller.background = iced::Background::Color(Color::TRANSPARENT);
+    }
+    style
 }
 
 /// Up to eight notebooks, the one opened last first (never opened here: when it changed).
@@ -349,7 +362,8 @@ fn card<'a>(app: &'a App, e: &'a Entry, show_folder: bool, width: f32, small: bo
                 r = r.push(badge);
             }
             r = r.push(Space::new().width(Length::Fill));
-            r = r.push(dots(&e.id, target.clone(), DotsAt::Card));
+            // A notebook in "Zuletzt geöffnet" can show again below: its ⋯ has an id of its own.
+            r = r.push(dots(&if small { format!("recent-{}", e.id) } else { e.id.clone() }, target.clone(), DotsAt::Card));
             container(r).padding(6).width(cw).into()
         }
     };
@@ -653,11 +667,21 @@ impl<M> Widget<M, Theme, Renderer> for Picture<'_> {
             let rule = Color { a: 0.7, ..Color::from_rgb8(0xD5, 0xD8, 0xDE) };
             let step = pic.spacing.max(6.0) * k;
             let line = |r: &mut Renderer, x: f32, y: f32, w: f32, h: f32| r.fill_quad(renderer::Quad { bounds: Rectangle::new(Point::new(x, y), Size::new(w, h)), ..Default::default() }, rule);
+            // How far a line `d` px from an edge stays off the corners' arcs.
+            let off = |d: f32| if d < radius { radius - (radius * radius - (radius - d).powi(2)).max(0.0).sqrt() } else { 0.0 };
+            let across = |r: &mut Renderer, y: f32| {
+                let o = off((y - b.y).min(b.y + b.height - y));
+                line(r, b.x + o, y, b.width - 2.0 * o, 1.0);
+            };
+            let down = |r: &mut Renderer, x: f32| {
+                let o = off((x - b.x).min(b.x + b.width - x));
+                line(r, x, b.y + o, 1.0, b.height - 2.0 * o);
+            };
             match pic.background {
                 Background::Lines | Background::Cornell => {
                     let mut y = origin.y + step * 3.0;
                     while y < b.y + b.height {
-                        line(r, b.x, y.round(), b.width, 1.0);
+                        across(r, y.round());
                         y += step;
                     }
                     if pic.background == Background::Cornell {
@@ -667,12 +691,12 @@ impl<M> Widget<M, Theme, Renderer> for Picture<'_> {
                 Background::Grid if step >= 2.5 => {
                     let mut x = origin.x + step;
                     while x < b.x + b.width {
-                        line(r, x.round(), b.y, 1.0, b.height);
+                        down(r, x.round());
                         x += step;
                     }
                     let mut y = origin.y + step;
                     while y < b.y + b.height {
-                        line(r, b.x, y.round(), b.width, 1.0);
+                        across(r, y.round());
                         y += step;
                     }
                 }
@@ -681,7 +705,9 @@ impl<M> Widget<M, Theme, Renderer> for Picture<'_> {
                     while y < b.y + b.height {
                         let mut x = origin.x + step;
                         while x < b.x + b.width {
-                            line(r, x - 0.6, y - 0.6, 1.2, 1.2);
+                            if inside(Point::new(x - b.x, y - b.y), b.width, b.height, radius) {
+                                line(r, x - 0.6, y - 0.6, 1.2, 1.2);
+                            }
                             x += step;
                         }
                         y += step;
@@ -1038,7 +1064,7 @@ fn folder_chooser(app: &App) -> Element<'_, Message> {
     tiles.push(chooser_tile(FolderKind::New, tr("Neuer Ordner"), None, s.new_in_name.is_some(), sm(Msg::NewInAdd)));
     let strip = scrollable(container(iced::widget::Row::with_children(tiles).spacing(10)).padding(Padding { bottom: 6.0, ..Padding::ZERO }))
         .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(3).scroller_width(3)))
-        .style(theme::scroll_dark);
+        .style(scroll_quiet);
     let mut col = column![head, strip].spacing(8);
     if let Some(name) = &s.new_in_name {
         let hint = if folder.is_empty() { tr("Name des Ordners").to_string() } else { trf("Neuer Ordner in „{}“", &[&shelf::name(folder)]) };

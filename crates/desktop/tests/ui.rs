@@ -45,7 +45,8 @@ fn wheel_pans_ctrl_wheel_zooms_and_outline_jumps() {
     let c1 = open(&h).camera;
     assert!((c1.y - c0.y - 120.0 / c0.zoom).abs() < 0.01, "{c0:?} -> {c1:?}");
     // Ctrl + wheel zooms around the cursor: the page point under it stays put.
-    let origin = (1600.0 - c1.viewport.width, 900.0 - 26.0 - 1.0 - c1.viewport.height);
+    // Where the page view sits in the window (whatever bars are above or below it).
+    let origin = (c1.origin.x, c1.origin.y);
     let page_at = |c: n0te_desktop::pages::Camera| Point::new(c.x + (center.x - origin.0) / c.zoom, c.y + (center.y - origin.1) / c.zoom);
     let before = page_at(c1);
     h.set_modifiers(iced::keyboard::Modifiers::CTRL);
@@ -86,7 +87,8 @@ fn clicking_a_group_title_folds_it_and_numbers_stay() {
     let header = o.pages.headers[0].clone();
     let cam = n0te_desktop::pages::Camera { y: header.rect.y0 - 40.0, ..o.camera };
     h.message(Message::Camera(cam));
-    let origin = (1600.0 - cam.viewport.width, 900.0 - 26.0 - 1.0 - cam.viewport.height);
+    // Where the page view sits in the window (whatever bars are above or below it).
+    let origin = (cam.origin.x, cam.origin.y);
     let at = Point::new(origin.0 + (header.rect.x0 + 40.0 - cam.x) * cam.zoom, origin.1 + (header.rect.y0 + 10.0 - cam.y) * cam.zoom);
     h.click(at);
     let o = open(&h);
@@ -377,7 +379,8 @@ fn double_click_creates_a_text_box_typing_saves_it() {
     let (mut h, root, nb) = blank_notebook("text");
     let cam = open(&h).camera;
     let page = open(&h).pages.pages[0].placed.rect;
-    let origin = (1600.0 - cam.viewport.width, 900.0 - 26.0 - 1.0 - cam.viewport.height);
+    // Where the page view sits in the window (whatever bars are above or below it).
+    let origin = (cam.origin.x, cam.origin.y);
     let at = Point::new(origin.0 + (page.x0 + 60.0 - cam.x) * cam.zoom, origin.1 + (page.y0 + 100.0 - cam.y) * cam.zoom);
     h.click(at);
     h.click(at);
@@ -2201,7 +2204,8 @@ fn renaming_a_folder_a_new_subfolder_and_dissolving_carry_the_notebooks_along() 
     h.right_click(ws.center());
     let dissolve = h.bounds_of(shelf::menu_id(Action::Dissolve)).unwrap();
     h.click(dissolve.center());
-    assert!(h.find("Wirklich auflösen?").is_some());
+    // (A button: in the design's case.)
+    assert!(h.find(n0te_desktop::theme::cased("Wirklich auflösen?").as_str()).is_some());
     assert_eq!(filed(&root, &ids["Analysis"]).1, "Studium/WS26", "not yet");
     h.click(dissolve.center());
     assert_eq!(filed(&root, &ids["Analysis"]).1, "Studium");

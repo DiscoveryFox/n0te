@@ -415,7 +415,7 @@ pub fn new_folder_id() -> iced::widget::Id {
     iced::widget::Id::new("n0te-new-folder")
 }
 
-/// ⋯ on a notebook's card or row.
+/// ⋯ on a notebook's card or row ("recent-<id>": its small card in "Zuletzt geöffnet").
 pub fn dots_id(id: &str) -> iced::widget::Id {
     iced::widget::Id::from(format!("n0te-dots-{id}"))
 }
