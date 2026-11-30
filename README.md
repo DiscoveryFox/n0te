@@ -327,6 +327,7 @@ its changes (from [CHANGELOG.md](CHANGELOG.md)) and has these files:
 
 | Version | Date | Highlights |
 |---|---|---|
+| [0.38.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.38.0) | 2026-11-30 | n0te Laptop and n0te Tablet look like the Android app (library, settings, the notebook's bar, chips, menus and dialogs); the Windows installer explains n0te Tablet for pen laptops |
 | [0.37.1](https://github.com/DiscoveryFox/n0te/releases/tag/v0.37.1) | 2026-11-30 | Pasted cut-outs reach guests connected through the laptop; pasting onto writing works; move a graph on the page by its axes |
 | [0.37.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.37.0) | 2026-11-27 | Geodreieck, protractor and compass, true to size; a paint bucket that fills or hatches a closed area |
 | [0.36.0](CHANGELOG.md#0360---2026-11-26) (released with 0.37.0) | 2026-11-26 | Scribbling out that looks at what is underneath (colouring in stays ink); a new laser pointer guests see and use too; links in PDFs work and their table of contents becomes groups; favourite pens; dashed and dotted lines |

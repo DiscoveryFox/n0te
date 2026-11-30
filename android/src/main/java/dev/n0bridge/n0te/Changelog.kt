@@ -11,6 +11,13 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("0.38.0", "30. Nov. 2026", "n0te am PC sieht aus wie die App", listOf(
+            "n0te Laptop und n0te Tablet (Windows und Linux) sehen jetzt aus wie die Android-App: dieselben Knöpfe, Symbole, Menüs und Dialoge, in jedem Design",
+            "Am PC: Bibliothek mit „Zuletzt bearbeitet“, Karten mit der ersten Seite und den Dialogen der App; Einstellungen als eigene Ansicht mit Abschnitten",
+            "Im Notizbuch am PC: eine schwebende Werkzeugleiste, die Chips unten rechts, die Gliederung als Panel, im Splitscreen ein Knopf zum Tauschen",
+            "Der Windows-Installer erklärt, dass n0te Tablet auch für Laptops mit Stift oder Touchscreen ist",
+            "Hinter Dialogen und Menüs am PC lässt sich nicht mehr versehentlich weiterklicken",
+        )),
         Entry("0.37.1", "30. Nov. 2026", "Ausschnitte für Gäste, Einfügen und Graphen verschieben", listOf(
             "Eingefügte Ausschnitte und Bilder kommen jetzt auch bei Gästen an, die über den Laptop verbunden sind, und erscheinen sofort",
             "Einfügen klappt auch auf Schrift: solange etwas Kopiertes wartet, öffnet Finger-Halten auf Schrift oder einem Bild das Menü mit „Einfügen“ (und „Auswählen“)",

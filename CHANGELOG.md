@@ -6,6 +6,31 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [0.38.0] - 2026-11-30
+
+### Changed
+
+- n0te Laptop and n0te Tablet (Windows and Linux) now look like the Android app: the same
+  controls, icons, menus and dialogs, in every design.
+  - The library: the head with the gear, the sidebar, "Zuletzt bearbeitet" with pictures of the
+    pages written on lately, cards showing their first page, and Android's dialogs for new
+    notebooks (folder, paper, format, preview, "keep as default"), invites, folders, tags and
+    covers. What n0te says shows as a short note at the bottom; the hint bar is gone (Ctrl K
+    and F1 still work).
+  - The settings are a screen of their own, with Android's sections and design cards.
+  - In a notebook: one floating bar (back, outline, title, settings, split; on n0te Tablet the
+    pens, colours and widths; undo, redo, +, share), the page chips at the bottom right (live,
+    zoom with a lock, page), the outline as a floating panel, Android's menus (pen, eraser,
+    select, fill, instruments, +, export & share) and heads for the split's panes with a new
+    button to swap them.
+- The Windows installer says what each program is for: n0te Tablet is for writing with a pen,
+  also on laptops with a pen or touch screen. On such a PC it is ticked and started first.
+
+### Fixed
+
+- Dialogs, menus and panels on the desktop no longer let clicks through to what is behind
+  them (behind the settings, for example).
+
 ## [0.37.1] - 2026-11-30
 
 ### Added
