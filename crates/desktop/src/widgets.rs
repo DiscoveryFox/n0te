@@ -575,3 +575,190 @@ pub fn tip<'a, Message: 'a>(content: impl Into<Element<'a, Message>>, label: &'a
     use iced::widget::{container, text, tooltip};
     tooltip(content, container(text(label).size(12)).padding([3, 8]).style(theme::chip), tooltip::Position::Bottom).gap(4).into()
 }
+
+/// A control that says where it is when it is pressed: a click (left button released over it)
+/// publishes `on_press(bounds)` with its bounds in the window, so a menu can open right below it
+/// (Android's anchors). A right click publishes `on_hold` (the pen's long press, the mouse's
+/// right button). The content (a styled button) draws as it likes; it gets every event too.
+pub struct Anchored<'a, Message> {
+    content: Element<'a, Message>,
+    on_press: Box<dyn Fn(Rectangle) -> Message + 'a>,
+    on_hold: Option<Box<dyn Fn(Rectangle) -> Message + 'a>>,
+}
+
+pub fn anchored<'a, Message>(content: impl Into<Element<'a, Message>>, on_press: impl Fn(Rectangle) -> Message + 'a) -> Anchored<'a, Message> {
+    Anchored { content: content.into(), on_press: Box::new(on_press), on_hold: None }
+}
+
+impl<'a, Message> Anchored<'a, Message> {
+    /// What a right click (a long press) does.
+    pub fn on_hold(mut self, f: impl Fn(Rectangle) -> Message + 'a) -> Self {
+        self.on_hold = Some(Box::new(f));
+        self
+    }
+}
+
+#[derive(Default)]
+struct AnchorState {
+    pressed: bool,
+}
+
+impl<'a, Message: Clone> Widget<Message, Theme, iced::Renderer> for Anchored<'a, Message> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<AnchorState>()
+    }
+    fn state(&self) -> tree::State {
+        tree::State::new(AnchorState::default())
+    }
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits)
+    }
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &iced::Renderer, operation: &mut dyn Operation) {
+        self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
+    }
+    fn update(&mut self, tree: &mut Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor, renderer: &iced::Renderer, clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, Message>, viewport: &Rectangle) {
+        let bounds = layout.bounds();
+        let over = cursor.is_over(bounds);
+        if !shell.is_event_captured() {
+            let st = tree.state.downcast_mut::<AnchorState>();
+            match event {
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) if over => st.pressed = true,
+                Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
+                    if std::mem::take(&mut st.pressed) && over {
+                        shell.publish((self.on_press)(bounds));
+                    }
+                }
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)) if over => {
+                    if let Some(f) = &self.on_hold {
+                        shell.publish(f(bounds));
+                        shell.capture_event();
+                        return;
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
+    }
+    fn mouse_interaction(&self, tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle, renderer: &iced::Renderer) -> mouse::Interaction {
+        let inner = self.content.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer);
+        if inner == mouse::Interaction::None && cursor.is_over(layout.bounds()) { mouse::Interaction::Pointer } else { inner }
+    }
+    fn draw(&self, tree: &Tree, renderer: &mut iced::Renderer, theme: &Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
+        self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
+    }
+    fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'b>, renderer: &iced::Renderer, viewport: &Rectangle, translation: Vector) -> Option<overlay::Element<'b, Message, Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
+    }
+}
+
+impl<'a, Message: Clone + 'a> From<Anchored<'a, Message>> for Element<'a, Message> {
+    fn from(w: Anchored<'a, Message>) -> Self {
+        Element::new(w)
+    }
+}
+
+/// A card that opens at a control (`anchor`, window bounds), as Android's dropdowns do: centred
+/// under it with a 10 px gap, kept inside the window, and above it when there is no room below.
+/// Laid over the whole window; only the card itself takes the pointer.
+pub struct Popup<'a, Message> {
+    anchor: Rectangle,
+    content: Element<'a, Message>,
+}
+
+pub fn popup<'a, Message>(anchor: Rectangle, content: impl Into<Element<'a, Message>>) -> Popup<'a, Message> {
+    Popup { anchor, content: content.into() }
+}
+
+/// Where a card of `size` opens at `anchor` in a window of `room` (Android's Dropdown).
+pub fn popup_position(anchor: Rectangle, size: Size, room: Size) -> Point {
+    const GAP: f32 = 10.0;
+    let x = (anchor.center_x() - size.width / 2.0).clamp(GAP, (room.width - size.width - GAP).max(GAP));
+    let below = anchor.y + anchor.height + GAP;
+    let y = if below + size.height + GAP > room.height && anchor.y - GAP - size.height >= 0.0 {
+        anchor.y - GAP - size.height
+    } else {
+        below.min((room.height - size.height - GAP).max(0.0))
+    };
+    Point::new(x, y)
+}
+
+impl<'a, Message> Widget<Message, Theme, iced::Renderer> for Popup<'a, Message> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        let room = limits.max();
+        let child = self.content.as_widget_mut().layout(&mut tree.children[0], renderer, &layout::Limits::new(Size::ZERO, room));
+        let at = popup_position(self.anchor, child.size(), room);
+        layout::Node::with_children(room, vec![child.move_to(at)])
+    }
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &iced::Renderer, operation: &mut dyn Operation) {
+        if let Some(l) = layout.children().next() {
+            self.content.as_widget_mut().operate(&mut tree.children[0], l, renderer, operation);
+        }
+    }
+    fn update(&mut self, tree: &mut Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor, renderer: &iced::Renderer, clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, Message>, viewport: &Rectangle) {
+        let Some(l) = layout.children().next() else { return };
+        self.content.as_widget_mut().update(&mut tree.children[0], event, l, cursor, renderer, clipboard, shell, viewport);
+        // The card is solid: a click on it never reaches what is under it.
+        if cursor.is_over(l.bounds()) && matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::WheelScrolled { .. })) {
+            shell.capture_event();
+        }
+    }
+    fn mouse_interaction(&self, tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle, renderer: &iced::Renderer) -> mouse::Interaction {
+        let Some(l) = layout.children().next() else { return mouse::Interaction::None };
+        let inner = self.content.as_widget().mouse_interaction(&tree.children[0], l, cursor, viewport, renderer);
+        if inner == mouse::Interaction::None && cursor.is_over(l.bounds()) { mouse::Interaction::Idle } else { inner }
+    }
+    fn draw(&self, tree: &Tree, renderer: &mut iced::Renderer, theme: &Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
+        if let Some(l) = layout.children().next() {
+            self.content.as_widget().draw(&tree.children[0], renderer, theme, style, l, cursor, viewport);
+        }
+    }
+    fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'b>, renderer: &iced::Renderer, viewport: &Rectangle, translation: Vector) -> Option<overlay::Element<'b, Message, Theme, iced::Renderer>> {
+        let l = layout.children().next()?;
+        self.content.as_widget_mut().overlay(&mut tree.children[0], l, renderer, viewport, translation)
+    }
+}
+
+impl<'a, Message: 'a> From<Popup<'a, Message>> for Element<'a, Message> {
+    fn from(w: Popup<'a, Message>) -> Self {
+        Element::new(w)
+    }
+}
+
+#[cfg(test)]
+mod popup_tests {
+    use super::*;
+
+    #[test]
+    fn a_card_opens_under_its_control_inside_the_window_and_above_when_there_is_no_room() {
+        let room = Size::new(1000.0, 700.0);
+        let card = Size::new(260.0, 200.0);
+        // Centred under the control, 10 px below it.
+        let at = popup_position(Rectangle::new(Point::new(400.0, 20.0), Size::new(38.0, 38.0)), card, room);
+        assert_eq!(at, Point::new(289.0, 68.0));
+        // At the right edge: kept 10 px inside.
+        let at = popup_position(Rectangle::new(Point::new(960.0, 20.0), Size::new(38.0, 38.0)), card, room);
+        assert_eq!(at.x, 1000.0 - 260.0 - 10.0);
+        // Near the bottom (the page chips): above the control.
+        let at = popup_position(Rectangle::new(Point::new(400.0, 640.0), Size::new(80.0, 30.0)), card, room);
+        assert_eq!(at.y, 640.0 - 10.0 - 200.0);
+    }
+}

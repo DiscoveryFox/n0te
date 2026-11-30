@@ -184,3 +184,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+/// The names of n0te's line icons (core `glyphs`): the app checks its own `Glyph` against them,
+/// so the desktop draws the same icons.
+#[uniffi::export]
+pub fn glyph_names() -> Vec<String> {
+    n0te_core::glyphs::Glyph::ALL.iter().map(|g| g.name()).collect()
+}

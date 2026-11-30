@@ -132,7 +132,8 @@ fn width_button<'a>(w: f32, on: bool, i: usize, color: Color) -> Element<'a, Mes
 }
 
 fn tool_button<'a>(label: &str, on: bool, m: Msg) -> Element<'a, Message> {
-    button(text(theme::cased(label)).font(theme::label_font()).size(theme::label_size() + 1.0)).padding([10, 12]).on_press(msg(m)).style(theme::option(on)).into()
+    // Until the bar has the tablet's icons: the labels as big as before the tablet's sizes came.
+    button(text(theme::cased(label)).font(theme::label_font()).size(theme::label_size())).padding([10, 12]).on_press(msg(m)).style(theme::option(on)).into()
 }
 
 /// About how wide a button with `label` is (the mono designs' capitals are wide).
@@ -148,7 +149,7 @@ fn label_w(label: &str, size: f32, pad: f32) -> f32 {
 pub fn view(t: &Tablet, extra: Bar) -> Element<'_, Message> {
     let mut tools = row![].spacing(4).align_y(Alignment::Center);
     let mut tools_w = 0.0;
-    let big = theme::label_size() + 1.0;
+    let big = theme::label_size();
     // "Stift" shows the pen type and opens its menu when already chosen.
     let pen_on = t.tool == Tool::Pen;
     let pen_msg = if pen_on { Msg::PenMenu(!t.pen_menu) } else { Msg::Tool(Tool::Pen) };

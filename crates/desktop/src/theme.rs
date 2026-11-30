@@ -221,10 +221,11 @@ pub fn label_font() -> Font {
 }
 
 pub fn label_size() -> f32 {
+    // The tablet's sizes (Voice.labelSize in Styled.kt).
     match s().label {
-        Label::MonoCaps => LABEL,
-        Label::Sans => 13.0,
-        Label::Serif => 13.5,
+        Label::MonoCaps => 12.0,
+        Label::Sans => 14.0,
+        Label::Serif => 14.5,
     }
 }
 
@@ -240,7 +241,7 @@ pub fn btn_small<'a>(label: &str) -> text::Text<'a> {
 
 /// Button padding: mono labels are small and wide, the others want more air.
 pub fn pad() -> iced::Padding {
-    if s().label == Label::MonoCaps { [6.0, 12.0].into() } else { [7.0, 15.0].into() }
+    if s().label == Label::MonoCaps { [10.0, 16.0].into() } else { [10.0, 18.0].into() }
 }
 
 /// Small facts (page counts, ages, paths).
@@ -260,9 +261,9 @@ pub fn title_font() -> Font {
 /// A small label above a group ("NOTIZBÜCHER" / "Notizbücher").
 pub fn caption<'a>(label: &str) -> text::Text<'a> {
     let t = match s().label {
-        Label::MonoCaps => text(label.to_uppercase()).font(MONO).size(LABEL),
-        Label::Sans => text(label.to_string()).font(SANS_MEDIUM).size(12.5),
-        Label::Serif => text(label.to_string()).font(SERIF).size(13.0),
+        Label::MonoCaps => text(label.to_uppercase()).font(MONO).size(11.0),
+        Label::Sans => text(label.to_string()).font(SANS_MEDIUM).size(13.0),
+        Label::Serif => text(label.to_string()).font(SERIF).size(14.0),
     };
     t.color(p().muted)
 }
@@ -271,7 +272,7 @@ pub fn caption<'a>(label: &str) -> text::Text<'a> {
 pub fn heading<'a>(label: &str, size: f32) -> text::Text<'a> {
     let t = match s().heading {
         Heading::Dot => text(label.to_lowercase()).font(DOT).size(size * 1.3),
-        Heading::Mono => text(label.to_uppercase()).font(MONO_BOLD).size(size * 0.82),
+        Heading::Mono => text(label.to_uppercase()).font(MONO_BOLD).size(size * 0.8),
         Heading::Sans => text(label.to_string()).font(SANS_BOLD).size(size),
         Heading::Serif => text(label.to_string()).font(SERIF_MEDIUM).size(size * 1.05),
     };
@@ -281,10 +282,6 @@ pub fn heading<'a>(label: &str, size: f32) -> text::Text<'a> {
 /// The secondary surface of tonal designs: a tint of the accent on dark, a grey on light.
 fn tonal() -> Color {
     if p().dark { alpha(p().accent, 0.16) } else { p().surface_2 }
-}
-
-fn tonal_hover() -> Color {
-    if p().dark { alpha(p().accent, 0.26) } else { p().border }
 }
 
 fn lift(strength: f32) -> Shadow {
@@ -352,7 +349,7 @@ pub fn chip(_: &Theme) -> container::Style {
     container::Style {
         background: Some((if s().fill == Fill::Tonal { tonal() } else { p().surface }).into()),
         text_color: Some(p().muted),
-        border: border(line, if line.a > 0.0 { 1.0 } else { 0.0 }, s().button.min(10.0)),
+        border: border(line, if line.a > 0.0 { 1.0 } else { 0.0 }, s().button.min(12.0)),
         ..Default::default()
     }
 }
@@ -363,53 +360,15 @@ fn is_hover(status: button::Status) -> bool {
     matches!(status, button::Status::Hovered | button::Status::Pressed)
 }
 
-/// A toggle button (top bar tabs, choices): the active one stands out in the design's way.
+/// A toggle button (choices): the chosen one is filled with the text colour, the others are
+/// secondary buttons (Android's Choice).
 pub fn tab(active: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, status| {
-        let hovered = is_hover(status);
-        let r = s().button;
-        match s().fill {
-            Fill::Tonal => button::Style {
-                background: Some(Background::Color(if active { p().text } else if hovered { tonal_hover() } else { tonal() })),
-                text_color: if active { p().chrome } else { p().text },
-                border: border(Color::TRANSPARENT, 0.0, r),
-                ..Default::default()
-            },
-            Fill::Outline | Fill::Rule => button::Style {
-                background: Some(Background::Color(if active { p().text } else if hovered { p().surface_2 } else { Color::TRANSPARENT })),
-                text_color: if active { p().chrome } else if hovered { p().text } else { p().muted },
-                border: border(if active { p().text } else if s().fill == Fill::Rule { alpha(p().text, 0.35) } else { p().border }, 1.0, r),
-                ..Default::default()
-            },
-        }
-    }
+    crate::ui::btn_style(if active { crate::ui::Kind::Selected } else { crate::ui::Kind::Secondary })
 }
 
 /// A secondary action (next to the primary one).
-pub fn secondary(_: &Theme, status: button::Status) -> button::Style {
-    let hovered = is_hover(status);
-    let r = s().button;
-    match s().fill {
-        Fill::Outline => button::Style {
-            background: Some(Background::Color(if hovered { p().surface_2 } else { Color::TRANSPARENT })),
-            text_color: p().text,
-            border: border(if hovered { p().muted } else { p().border }, 1.0, r),
-            ..Default::default()
-        },
-        Fill::Tonal => button::Style {
-            background: Some(Background::Color(if hovered { tonal_hover() } else { tonal() })),
-            text_color: p().text,
-            border: border(Color::TRANSPARENT, 0.0, r),
-            ..Default::default()
-        },
-        // Teenage-Engineering-like: a hairline box that inverts under the pointer.
-        Fill::Rule => button::Style {
-            background: Some(Background::Color(if hovered { p().text } else { Color::TRANSPARENT })),
-            text_color: if hovered { p().chrome } else { p().text },
-            border: border(alpha(p().text, 0.5), 1.0, r),
-            ..Default::default()
-        },
-    }
+pub fn secondary(t: &Theme, status: button::Status) -> button::Style {
+    crate::ui::btn_style(crate::ui::Kind::Secondary)(t, status)
 }
 
 /// A row in the outline sidebar.
@@ -450,105 +409,71 @@ pub fn card_ticked(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style
     }
 }
 
-/// A right-click menu: a small floating sheet with a soft shadow in every design.
-pub fn menu(_: &Theme) -> container::Style {
-    let line = match s().fill {
-        Fill::Rule => alpha(p().text, 0.4),
-        Fill::Tonal if !p().dark => Color::TRANSPARENT,
-        _ => p().border,
-    };
-    container::Style {
-        background: Some((if p().dark { p().surface_2 } else { p().surface }).into()),
-        text_color: Some(p().text),
-        border: border(line, if line.a > 0.0 { 1.0 } else { 0.0 }, s().card.min(12.0)),
-        shadow: Shadow { color: Color { a: if p().dark { 0.5 } else { 0.16 }, ..Color::BLACK }, offset: Vector::new(0.0, 4.0), blur_radius: 18.0 },
-        ..Default::default()
-    }
+/// A menu's card (Android's dropdowns): see `ui::menu_style`.
+pub fn menu(t: &Theme) -> container::Style {
+    crate::ui::menu_style(t)
 }
 
-/// A row in a right-click menu: quiet until the pointer is on it; `danger` in the accent.
+/// A row in a menu: the whole width lights up under the pointer; `danger` in the accent.
 pub fn menu_row(danger: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, status| {
-        let hovered = is_hover(status);
-        let tint = if danger { alpha(p().accent, 0.14) } else if s().fill == Fill::Tonal { tonal() } else { alpha(p().text, if p().dark { 0.09 } else { 0.06 }) };
-        button::Style {
-            background: hovered.then_some(Background::Color(tint)),
-            text_color: if danger { p().accent } else { p().text },
-            border: border(Color::TRANSPARENT, 0.0, s().button.min(8.0)),
-            ..Default::default()
-        }
-    }
+    crate::ui::item_style(danger)
 }
 
-/// A notebook card in the library.
+/// A notebook card in the library (cardBox): the surface, framed or lifted as the design wants;
+/// a little lighter under the pointer.
 pub fn card(_: &Theme, status: button::Status) -> button::Style {
     let hovered = is_hover(status);
     let r = s().card;
+    let tint = |c: Color| if hovered { mix(c, alpha(p().text, if p().dark { 0.06 } else { 0.04 })) } else { c };
     match s().fill {
-        Fill::Outline => button::Style {
-            background: Some(Background::Color(if hovered { p().surface_2 } else { p().surface })),
-            text_color: p().text,
-            border: border(if hovered { p().muted } else { p().border }, 1.0, r),
-            ..Default::default()
-        },
-        Fill::Tonal => button::Style {
-            background: Some(Background::Color(if hovered { p().surface_2 } else { p().surface })),
-            text_color: p().text,
-            border: border(Color::TRANSPARENT, 0.0, r),
-            shadow: lift(if hovered { 1.6 } else { 1.0 }),
-            ..Default::default()
-        },
+        Fill::Outline => button::Style { background: Some(Background::Color(tint(p().surface))), text_color: p().text, border: border(p().border, 1.0, r), ..Default::default() },
+        Fill::Tonal => button::Style { background: Some(Background::Color(tint(p().surface))), text_color: p().text, border: border(Color::TRANSPARENT, 0.0, r), shadow: lift(1.0), ..Default::default() },
         Fill::Rule => button::Style {
-            background: Some(Background::Color(if hovered { p().surface_2 } else { Color::TRANSPARENT })),
+            background: hovered.then(|| Background::Color(alpha(p().text, 0.05))),
             text_color: p().text,
-            border: border(if hovered { p().text } else { alpha(p().text, 0.22) }, 1.0, r),
+            border: border(alpha(p().text, 0.22), 1.0, r),
             ..Default::default()
         },
     }
 }
 
-/// The primary action (the accent); faded while it can't be pressed.
-pub fn accent_button(_: &Theme, status: button::Status) -> button::Style {
-    let hovered = is_hover(status);
-    if status == button::Status::Disabled {
-        return button::Style {
-            background: Some(Background::Color(alpha(p().accent, 0.35))),
-            text_color: alpha(p().on_accent, 0.6),
-            border: border(Color::TRANSPARENT, 1.0, s().button),
-            ..Default::default()
-        };
-    }
-    button::Style {
-        background: Some(Background::Color(if hovered { alpha(p().accent, 0.85) } else { p().accent })),
-        text_color: p().on_accent,
-        border: border(p().accent, 1.0, s().button),
-        shadow: lift(0.6),
-        ..Default::default()
-    }
+/// `top` (with its alpha) over `base`.
+fn mix(base: Color, top: Color) -> Color {
+    let a = top.a;
+    Color { r: base.r * (1.0 - a) + top.r * a, g: base.g * (1.0 - a) + top.g * a, b: base.b * (1.0 - a) + top.b * a, a: base.a.max(a) }
 }
 
-/// A framed panel on the surface (imports list, export, sharing).
+/// The primary action (the accent); its label faded while it can't be pressed.
+pub fn accent_button(t: &Theme, status: button::Status) -> button::Style {
+    crate::ui::btn_style(crate::ui::Kind::Primary)(t, status)
+}
+
+/// A dialog or floating card (panel() in Styled.kt): the surface (the raised surface in dark
+/// tonal designs), the design's panel radius, a hairline where the design has lines, a soft
+/// shadow where it has shadows.
 pub fn panel(_: &Theme) -> container::Style {
-    let (bg, line) = match s().fill {
-        Fill::Outline => (p().chrome, p().border),
-        Fill::Tonal => (if p().dark { p().surface_2 } else { p().surface }, Color::TRANSPARENT),
-        Fill::Rule => (p().chrome, alpha(p().text, 0.4)),
+    let bg = if s().fill == Fill::Tonal && p().dark { p().surface_2 } else { p().surface };
+    let line = match s().fill {
+        Fill::Outline => p().border,
+        Fill::Tonal => Color::TRANSPARENT,
+        Fill::Rule => alpha(p().text, 0.4),
     };
     container::Style {
         background: Some(bg.into()),
         text_color: Some(p().text),
         border: border(line, if line.a > 0.0 { 1.0 } else { 0.0 }, s().panel),
-        shadow: lift(2.4),
+        shadow: if s().lift { Shadow { color: Color { a: if p().dark { 0.40 } else { 0.16 }, ..Color::BLACK }, offset: Vector::new(0.0, 6.0), blur_radius: 30.0 } } else { Shadow::default() },
         ..Default::default()
     }
 }
 
-/// A group inside a panel (a settings section, an option tile).
+/// A group inside a screen (a settings section): rounded up to 18 px.
 pub fn group(_: &Theme) -> container::Style {
+    let r = s().card.min(18.0);
     match s().fill {
-        Fill::Tonal => container::Style { background: Some(tonal().into()), border: border(Color::TRANSPARENT, 0.0, s().card.min(16.0)), ..Default::default() },
-        Fill::Outline => container::Style { background: Some(p().surface.into()), border: border(p().border, 1.0, s().card.min(16.0)), ..Default::default() },
-        Fill::Rule => container::Style { border: border(alpha(p().text, 0.22), 1.0, 0.0), ..Default::default() },
+        Fill::Tonal => container::Style { background: Some(p().surface.into()), border: border(Color::TRANSPARENT, 0.0, r), shadow: lift(0.5), ..Default::default() },
+        Fill::Outline => container::Style { background: Some(p().surface.into()), border: border(p().border, 1.0, r), ..Default::default() },
+        Fill::Rule => container::Style { border: border(alpha(p().text, 0.22), 1.0, r), ..Default::default() },
     }
 }
 
@@ -556,29 +481,20 @@ pub fn group(_: &Theme) -> container::Style {
 pub fn option(on: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let hovered = is_hover(status);
-        let base = match s().fill {
-            Fill::Tonal => if hovered { tonal_hover() } else { tonal() },
-            _ => if hovered { p().surface_2 } else { p().surface },
-        };
+        let base = if s().fill == Fill::Tonal { tonal() } else { p().surface };
         let line = if on { p().accent } else if s().fill == Fill::Tonal { Color::TRANSPARENT } else if s().fill == Fill::Rule { alpha(p().text, 0.3) } else { p().border };
         button::Style {
-            background: Some(Background::Color(base)),
+            background: Some(Background::Color(if hovered { mix(base, alpha(p().text, 0.05)) } else { base })),
             text_color: p().text,
-            border: border(line, if on { 2.0 } else if line.a > 0.0 { 1.0 } else { 0.0 }, s().card.min(14.0)),
+            border: border(line, if on { 2.0 } else if line.a > 0.0 { 1.0 } else { 0.0 }, s().card.min(16.0)),
             ..Default::default()
         }
     }
 }
 
-/// A quiet action (close, cancel, small row actions).
-pub fn ghost(_: &Theme, status: button::Status) -> button::Style {
-    let hovered = is_hover(status);
-    button::Style {
-        background: hovered.then(|| Background::Color(if s().fill == Fill::Tonal { tonal() } else { p().surface_2 })),
-        text_color: if hovered { p().text } else { p().muted },
-        border: border(if s().fill == Fill::Outline { p().border } else { Color::TRANSPARENT }, 1.0, s().button),
-        ..Default::default()
-    }
+/// A quiet action (close, cancel): no frame, muted (Android's QUIET).
+pub fn ghost(t: &Theme, status: button::Status) -> button::Style {
+    crate::ui::btn_style(crate::ui::Kind::Quiet)(t, status)
 }
 
 /// Text that opens something ("Alle › Uni"): quiet, plain on hover, no frame.
@@ -588,11 +504,12 @@ pub fn link(_: &Theme, status: button::Status) -> button::Style {
 
 /// Text fields in the chrome.
 pub fn field(_: &Theme, status: text_input::Status) -> text_input::Style {
-    let focused = matches!(status, text_input::Status::Focused { .. });
-    let line = if focused { p().accent } else if s().fill == Fill::Rule { alpha(p().text, 0.35) } else { p().border };
+    // As on the tablet: the frame stays, the red cursor shows where you type.
+    let _ = status;
+    let line = if s().fill == Fill::Rule { alpha(p().text, 0.35) } else { p().border };
     text_input::Style {
         background: Background::Color(if s().fill == Fill::Tonal { tonal() } else { p().chrome }),
-        border: border(if s().fill == Fill::Tonal && !focused { Color::TRANSPARENT } else { line }, 1.0, s().button.min(10.0)),
+        border: border(if s().fill == Fill::Tonal { Color::TRANSPARENT } else { line }, 1.0, s().button.min(12.0)),
         icon: p().muted,
         placeholder: p().muted,
         value: p().text,
@@ -625,12 +542,13 @@ pub fn switch(_: &Theme, status: toggler::Status) -> toggler::Style {
 }
 
 /// Sliders: the accent rail, a round (or square) knob.
-pub fn slider_style(_: &Theme, status: slider::Status) -> slider::Style {
-    let active = matches!(status, slider::Status::Hovered | slider::Status::Dragged);
-    let shape = if s().fill == Fill::Rule { slider::HandleShape::Rectangle { width: 10, border_radius: 0.0.into() } } else { slider::HandleShape::Circle { radius: if active { 8.0 } else { 7.0 } } };
+pub fn slider_style(_: &Theme, _status: slider::Status) -> slider::Style {
+    // N0Slider: a 4 px track, the filled part and an 18 px knob in the accent (square in OLED).
+    let square = s().fill == Fill::Rule;
+    let shape = if square { slider::HandleShape::Rectangle { width: 18, border_radius: 0.0.into() } } else { slider::HandleShape::Circle { radius: 9.0 } };
     slider::Style {
-        rail: slider::Rail { backgrounds: (p().accent.into(), p().border.into()), width: 3.0, border: border(Color::TRANSPARENT, 0.0, 2.0) },
-        handle: slider::Handle { shape, background: p().accent.into(), border_width: if s().label == Label::MonoCaps { 0.0 } else { 2.0 }, border_color: p().chrome },
+        rail: slider::Rail { backgrounds: (p().accent.into(), p().border.into()), width: 4.0, border: border(Color::TRANSPARENT, 0.0, if square { 0.0 } else { 2.0 }) },
+        handle: slider::Handle { shape, background: p().accent.into(), border_width: 0.0, border_color: Color::TRANSPARENT },
     }
 }
 

@@ -1,0 +1,365 @@
+//! n0te's line icons, the same on every device: the Android app's glyphs (Icons.kt, drawn on a
+//! 24-unit grid with even 1.7-unit strokes, round ends) as data, and as SVG for the desktop.
+//! The Android app checks that it knows exactly these names (`glyph_names` over FFI).
+
+/// A line icon. The names are the Android app's (`Glyph` in Icons.kt).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Glyph {
+    Bucket,
+    Loupe,
+    ArrowLeft,
+    ArrowRight,
+    Return,
+    Close,
+    Back,
+    Pen,
+    Marker,
+    Eraser,
+    Lasso,
+    Undo,
+    Redo,
+    Hand,
+    Plus,
+    Menu,
+    Send,
+    Trash,
+    Check,
+    Pdf,
+    Ruler,
+    Board,
+    Down,
+    Left,
+    Right,
+    Group,
+    Share,
+    Laptop,
+    Page,
+    UpArrow,
+    DownArrow,
+    Settings,
+    Pipette,
+    Lock,
+    Unlock,
+    Copy,
+    Cut,
+    Paste,
+    Laser,
+    Text,
+    Space,
+    Heading,
+    Search,
+    Plot,
+    Folder,
+    Tag,
+    Pin,
+    Home,
+    Mark,
+    List,
+    Grid,
+    Split,
+    Star,
+    Maximize,
+    Restore,
+}
+
+impl Glyph {
+    /// Every glyph, in the Android app's order.
+    pub const ALL: [Glyph; 55] = [
+        Glyph::Bucket,
+        Glyph::Loupe,
+        Glyph::ArrowLeft,
+        Glyph::ArrowRight,
+        Glyph::Return,
+        Glyph::Close,
+        Glyph::Back,
+        Glyph::Pen,
+        Glyph::Marker,
+        Glyph::Eraser,
+        Glyph::Lasso,
+        Glyph::Undo,
+        Glyph::Redo,
+        Glyph::Hand,
+        Glyph::Plus,
+        Glyph::Menu,
+        Glyph::Send,
+        Glyph::Trash,
+        Glyph::Check,
+        Glyph::Pdf,
+        Glyph::Ruler,
+        Glyph::Board,
+        Glyph::Down,
+        Glyph::Left,
+        Glyph::Right,
+        Glyph::Group,
+        Glyph::Share,
+        Glyph::Laptop,
+        Glyph::Page,
+        Glyph::UpArrow,
+        Glyph::DownArrow,
+        Glyph::Settings,
+        Glyph::Pipette,
+        Glyph::Lock,
+        Glyph::Unlock,
+        Glyph::Copy,
+        Glyph::Cut,
+        Glyph::Paste,
+        Glyph::Laser,
+        Glyph::Text,
+        Glyph::Space,
+        Glyph::Heading,
+        Glyph::Search,
+        Glyph::Plot,
+        Glyph::Folder,
+        Glyph::Tag,
+        Glyph::Pin,
+        Glyph::Home,
+        Glyph::Mark,
+        Glyph::List,
+        Glyph::Grid,
+        Glyph::Split,
+        Glyph::Star,
+        Glyph::Maximize,
+        Glyph::Restore,
+    ];
+
+    /// The Android name (`ARROW_LEFT`).
+    pub fn name(self) -> String {
+        let s = format!("{self:?}");
+        let mut out = String::new();
+        for (i, c) in s.chars().enumerate() {
+            if c.is_uppercase() && i > 0 {
+                out.push('_');
+            }
+            out.push(c.to_ascii_uppercase());
+        }
+        out
+    }
+
+    /// The glyph's parts on the 24-unit grid.
+    pub fn parts(self) -> Vec<Part> {
+        use Part::*;
+        let l = |xy: &'static [f32]| Line(xy);
+        match self {
+            Glyph::Back => vec![l(&[15.0, 5.0, 8.0, 12.0, 15.0, 19.0])],
+            Glyph::Pen => vec![l(&[5.0, 19.0, 6.0, 15.0, 16.0, 5.0, 19.0, 8.0, 9.0, 18.0, 5.0, 19.0]), l(&[14.0, 7.0, 17.0, 10.0])],
+            Glyph::Marker => vec![l(&[7.0, 17.0, 7.0, 11.0, 13.0, 5.0, 19.0, 11.0, 13.0, 17.0, 7.0, 17.0]), l(&[5.0, 20.0, 19.0, 20.0])],
+            Glyph::Eraser => vec![l(&[9.0, 19.0, 4.0, 14.0, 13.0, 5.0, 20.0, 12.0, 13.0, 19.0, 9.0, 19.0]), l(&[8.5, 9.5, 15.5, 16.5]), l(&[13.0, 19.0, 20.0, 19.0])],
+            Glyph::Lasso => vec![Oval { x: 4.0, y: 4.0, w: 16.0, h: 11.0, dash: Some((3.0, 2.6)) }, l(&[9.0, 15.0, 8.0, 20.0])],
+            Glyph::Undo => vec![l(&[9.0, 6.0, 5.0, 10.0, 9.0, 14.0]), Path("M5 10C11 10 19 10 19 15C19 18 16 19 13 19")],
+            Glyph::Redo => vec![l(&[15.0, 6.0, 19.0, 10.0, 15.0, 14.0]), Path("M19 10C13 10 5 10 5 15C5 18 8 19 11 19")],
+            Glyph::Hand => vec![
+                l(&[8.0, 13.0, 8.0, 6.0]),
+                l(&[11.0, 12.0, 11.0, 4.0]),
+                l(&[14.0, 12.0, 14.0, 5.0]),
+                l(&[17.0, 13.0, 17.0, 8.0]),
+                l(&[17.0, 13.0, 17.0, 15.0, 14.0, 20.0, 9.0, 20.0, 5.0, 15.0, 6.0, 13.0, 8.0, 15.0]),
+            ],
+            Glyph::Plus => vec![l(&[12.0, 5.0, 12.0, 19.0]), l(&[5.0, 12.0, 19.0, 12.0])],
+            Glyph::Menu => vec![l(&[5.0, 7.0, 19.0, 7.0]), l(&[5.0, 12.0, 19.0, 12.0]), l(&[5.0, 17.0, 13.0, 17.0])],
+            Glyph::Send => vec![l(&[4.0, 12.0, 20.0, 4.0, 15.0, 20.0, 11.0, 13.0, 4.0, 12.0]), l(&[11.0, 13.0, 20.0, 4.0])],
+            Glyph::Trash => vec![l(&[5.0, 7.0, 19.0, 7.0]), l(&[7.0, 7.0, 8.0, 20.0, 16.0, 20.0, 17.0, 7.0]), l(&[10.0, 7.0, 10.0, 4.0, 14.0, 4.0, 14.0, 7.0])],
+            Glyph::Check => vec![l(&[5.0, 12.0, 10.0, 17.0, 19.0, 7.0])],
+            // The writing pad: the pen writing into a box.
+            Glyph::Loupe => vec![
+                l(&[2.5, 12.0, 13.0, 12.0]),
+                l(&[21.5, 16.0, 21.5, 21.0, 2.5, 21.0, 2.5, 12.0]),
+                l(&[5.5, 17.5, 7.5, 15.5, 9.5, 17.5, 11.0, 16.5]),
+                l(&[12.0, 17.2, 12.72, 14.32, 19.92, 7.12, 22.08, 9.28, 14.88, 16.48, 12.0, 17.2]),
+                l(&[18.48, 8.56, 20.64, 10.72]),
+            ],
+            Glyph::ArrowLeft => vec![l(&[19.0, 12.0, 5.0, 12.0]), l(&[11.0, 6.0, 5.0, 12.0, 11.0, 18.0])],
+            Glyph::ArrowRight => vec![l(&[5.0, 12.0, 19.0, 12.0]), l(&[13.0, 6.0, 19.0, 12.0, 13.0, 18.0])],
+            Glyph::Return => vec![l(&[19.0, 5.0, 19.0, 14.0, 6.0, 14.0]), l(&[10.0, 10.0, 6.0, 14.0, 10.0, 18.0])],
+            Glyph::Close => vec![l(&[6.0, 6.0, 18.0, 18.0]), l(&[18.0, 6.0, 6.0, 18.0])],
+            Glyph::Ruler => vec![l(&[3.0, 15.0, 15.0, 3.0, 21.0, 9.0, 9.0, 21.0, 3.0, 15.0]), l(&[7.0, 11.0, 9.0, 13.0]), l(&[10.0, 8.0, 12.0, 10.0]), l(&[13.0, 5.0, 15.0, 7.0])],
+            Glyph::Board => vec![l(&[4.0, 5.0, 20.0, 5.0, 20.0, 19.0, 4.0, 19.0, 4.0, 5.0]), l(&[8.0, 15.0, 11.0, 10.0, 14.0, 13.0, 17.0, 9.0])],
+            Glyph::Down => vec![l(&[5.0, 4.0, 19.0, 4.0, 19.0, 12.0, 5.0, 12.0, 5.0, 4.0]), l(&[12.0, 14.0, 12.0, 21.0]), l(&[9.0, 18.0, 12.0, 21.0, 15.0, 18.0])],
+            Glyph::Left => vec![l(&[10.0, 4.0, 20.0, 4.0, 20.0, 20.0, 10.0, 20.0, 10.0, 4.0]), l(&[8.0, 12.0, 2.0, 12.0]), l(&[5.0, 9.0, 2.0, 12.0, 5.0, 15.0])],
+            Glyph::Right => vec![l(&[4.0, 4.0, 14.0, 4.0, 14.0, 20.0, 4.0, 20.0, 4.0, 4.0]), l(&[16.0, 12.0, 22.0, 12.0]), l(&[19.0, 9.0, 22.0, 12.0, 19.0, 15.0])],
+            Glyph::Group => vec![l(&[3.0, 7.0, 9.0, 7.0, 11.0, 9.0, 21.0, 9.0, 21.0, 19.0, 3.0, 19.0, 3.0, 7.0]), l(&[3.0, 12.0, 21.0, 12.0])],
+            Glyph::Share => vec![l(&[12.0, 3.0, 12.0, 15.0]), l(&[8.0, 7.0, 12.0, 3.0, 16.0, 7.0]), l(&[6.0, 11.0, 4.0, 11.0, 4.0, 21.0, 20.0, 21.0, 20.0, 11.0, 18.0, 11.0])],
+            Glyph::Laptop => vec![l(&[5.0, 6.0, 19.0, 6.0, 19.0, 15.0, 5.0, 15.0, 5.0, 6.0]), l(&[2.0, 18.0, 22.0, 18.0])],
+            Glyph::Page => vec![l(&[6.0, 3.0, 18.0, 3.0, 18.0, 21.0, 6.0, 21.0, 6.0, 3.0]), l(&[9.0, 8.0, 15.0, 8.0]), l(&[9.0, 12.0, 15.0, 12.0]), l(&[9.0, 16.0, 13.0, 16.0])],
+            // Gear: ring with six teeth.
+            Glyph::Settings => {
+                let mut v = vec![Circle { cx: 12.0, cy: 12.0, r: 3.2, fill: false }, Circle { cx: 12.0, cy: 12.0, r: 6.6, fill: false }];
+                for i in 0..6 {
+                    let a = (i as f32 * 60.0).to_radians();
+                    let (c, s) = (a.cos(), a.sin());
+                    v.push(Seg(12.0 + 6.6 * c, 12.0 + 6.6 * s, 12.0 + 9.0 * c, 12.0 + 9.0 * s));
+                }
+                v
+            }
+            Glyph::Pipette => vec![
+                l(&[5.0, 19.0, 6.0, 16.0, 13.0, 9.0, 15.0, 11.0, 8.0, 18.0, 5.0, 19.0]),
+                l(&[12.0, 8.0, 16.0, 12.0]),
+                l(&[14.0, 10.0, 17.0, 7.0, 18.5, 5.5]),
+                Circle { cx: 17.6, cy: 6.4, r: 2.2, fill: false },
+            ],
+            Glyph::Lock => vec![
+                l(&[6.0, 11.0, 18.0, 11.0, 18.0, 20.0, 6.0, 20.0, 6.0, 11.0]),
+                l(&[8.5, 11.0, 8.5, 8.0]),
+                l(&[15.5, 11.0, 15.5, 8.0]),
+                Arc { x: 8.5, y: 4.5, w: 7.0, h: 7.0, start: 180.0, sweep: 180.0 },
+            ],
+            Glyph::Unlock => vec![l(&[6.0, 11.0, 18.0, 11.0, 18.0, 20.0, 6.0, 20.0, 6.0, 11.0]), l(&[8.5, 11.0, 8.5, 8.0]), Arc { x: 8.5, y: 4.5, w: 7.0, h: 7.0, start: 180.0, sweep: 160.0 }],
+            Glyph::Copy => vec![l(&[9.0, 8.0, 19.0, 8.0, 19.0, 20.0, 9.0, 20.0, 9.0, 8.0]), l(&[5.0, 16.0, 5.0, 4.0, 15.0, 4.0])],
+            Glyph::Cut => vec![
+                Circle { cx: 7.0, cy: 17.0, r: 2.8, fill: false },
+                Circle { cx: 17.0, cy: 17.0, r: 2.8, fill: false },
+                l(&[9.0, 15.0, 17.0, 4.0]),
+                l(&[15.0, 15.0, 7.0, 4.0]),
+            ],
+            Glyph::Paste => vec![
+                l(&[7.0, 5.0, 5.0, 5.0, 5.0, 21.0, 19.0, 21.0, 19.0, 5.0, 17.0, 5.0]),
+                l(&[9.0, 3.0, 15.0, 3.0, 15.0, 7.0, 9.0, 7.0, 9.0, 3.0]),
+                l(&[9.0, 13.0, 15.0, 13.0]),
+                l(&[9.0, 17.0, 13.0, 17.0]),
+            ],
+            // The paint bucket: a tipped pail pouring a drop.
+            Glyph::Bucket => vec![l(&[5.0, 11.0, 11.0, 5.0, 18.0, 12.0, 12.0, 18.0, 5.0, 11.0]), l(&[5.0, 11.0, 18.0, 12.0]), l(&[19.0, 14.0, 20.0, 17.0, 19.0, 19.0, 18.0, 17.0, 19.0, 14.0])],
+            Glyph::Laser => vec![
+                Circle { cx: 16.0, cy: 8.0, r: 3.0, fill: true },
+                l(&[4.0, 20.0, 13.0, 11.0]),
+                l(&[16.0, 2.0, 16.0, 3.5]),
+                l(&[22.0, 8.0, 20.5, 8.0]),
+                l(&[20.2, 3.8, 19.2, 4.8]),
+            ],
+            Glyph::Text => vec![l(&[5.0, 7.0, 5.0, 4.5, 19.0, 4.5, 19.0, 7.0]), l(&[12.0, 4.5, 12.0, 19.5]), l(&[9.0, 19.5, 15.0, 19.5])],
+            Glyph::UpArrow => vec![l(&[12.0, 20.0, 12.0, 4.0]), l(&[6.0, 10.0, 12.0, 4.0, 18.0, 10.0])],
+            Glyph::DownArrow => vec![l(&[12.0, 4.0, 12.0, 20.0]), l(&[6.0, 14.0, 12.0, 20.0, 18.0, 14.0])],
+            // A coordinate system with a curve.
+            Glyph::Plot => vec![l(&[4.0, 3.5, 4.0, 20.0, 20.5, 20.0]), l(&[6.5, 5.0, 9.0, 12.5, 12.0, 16.0, 15.0, 12.5, 17.5, 5.0])],
+            // A heading: an H over a line.
+            Glyph::Heading => vec![l(&[6.0, 4.0, 6.0, 16.0]), l(&[15.0, 4.0, 15.0, 16.0]), l(&[6.0, 10.0, 15.0, 10.0]), l(&[4.0, 20.5, 20.0, 20.5])],
+            Glyph::Folder => vec![l(&[3.0, 18.0, 3.0, 6.0, 9.0, 6.0, 11.0, 8.5, 21.0, 8.5, 21.0, 18.0, 3.0, 18.0])],
+            Glyph::Tag => vec![l(&[11.0, 4.0, 20.0, 4.0, 20.0, 13.0, 11.5, 21.5, 2.5, 12.5, 11.0, 4.0]), Circle { cx: 16.0, cy: 8.0, r: 1.4, fill: false }],
+            Glyph::Home => vec![l(&[3.5, 11.0, 12.0, 4.0, 20.5, 11.0]), l(&[6.0, 9.5, 6.0, 20.0, 18.0, 20.0, 18.0, 9.5]), l(&[10.0, 20.0, 10.0, 14.5, 14.0, 14.5, 14.0, 20.0])],
+            Glyph::Mark => vec![l(&[7.0, 3.5, 17.0, 3.5, 17.0, 20.5, 12.0, 16.0, 7.0, 20.5, 7.0, 3.5])],
+            Glyph::List => vec![l(&[9.0, 6.0, 20.0, 6.0]), l(&[9.0, 12.0, 20.0, 12.0]), l(&[9.0, 18.0, 20.0, 18.0]), l(&[4.0, 6.0, 5.0, 6.0]), l(&[4.0, 12.0, 5.0, 12.0]), l(&[4.0, 18.0, 5.0, 18.0])],
+            Glyph::Grid => vec![
+                l(&[4.0, 4.0, 10.5, 4.0, 10.5, 10.5, 4.0, 10.5, 4.0, 4.0]),
+                l(&[13.5, 4.0, 20.0, 4.0, 20.0, 10.5, 13.5, 10.5, 13.5, 4.0]),
+                l(&[4.0, 13.5, 10.5, 13.5, 10.5, 20.0, 4.0, 20.0, 4.0, 13.5]),
+                l(&[13.5, 13.5, 20.0, 13.5, 20.0, 20.0, 13.5, 20.0, 13.5, 13.5]),
+            ],
+            Glyph::Pin => vec![l(&[9.0, 3.5, 15.0, 3.5]), l(&[10.0, 3.5, 10.0, 9.0, 7.0, 13.0, 17.0, 13.0, 14.0, 9.0, 14.0, 3.5]), l(&[12.0, 13.0, 12.0, 20.5])],
+            Glyph::Search => vec![Circle { cx: 10.5, cy: 10.5, r: 6.5, fill: false }, l(&[15.3, 15.3, 20.5, 20.5])],
+            Glyph::Space => vec![
+                l(&[4.0, 3.5, 20.0, 3.5]),
+                l(&[4.0, 20.5, 20.0, 20.5]),
+                l(&[12.0, 11.0, 12.0, 7.0]),
+                l(&[9.5, 9.0, 12.0, 6.5, 14.5, 9.0]),
+                l(&[12.0, 13.0, 12.0, 17.0]),
+                l(&[9.5, 15.0, 12.0, 17.5, 14.5, 15.0]),
+            ],
+            Glyph::Split => vec![l(&[3.0, 5.0, 10.5, 5.0, 10.5, 19.0, 3.0, 19.0, 3.0, 5.0]), l(&[13.5, 5.0, 21.0, 5.0, 21.0, 19.0, 13.5, 19.0, 13.5, 5.0])],
+            Glyph::Star => vec![l(&[12.0, 3.5, 14.35, 9.26, 20.56, 9.72, 15.8, 13.74, 17.29, 19.78, 12.0, 16.5, 6.71, 19.78, 8.2, 13.74, 3.44, 9.72, 9.65, 9.26, 12.0, 3.5])],
+            Glyph::Maximize => vec![l(&[4.0, 9.0, 4.0, 4.0, 9.0, 4.0]), l(&[15.0, 4.0, 20.0, 4.0, 20.0, 9.0]), l(&[20.0, 15.0, 20.0, 20.0, 15.0, 20.0]), l(&[9.0, 20.0, 4.0, 20.0, 4.0, 15.0])],
+            Glyph::Restore => vec![l(&[9.0, 4.0, 9.0, 9.0, 4.0, 9.0]), l(&[15.0, 4.0, 15.0, 9.0, 20.0, 9.0]), l(&[20.0, 15.0, 15.0, 15.0, 15.0, 20.0]), l(&[4.0, 15.0, 9.0, 15.0, 9.0, 20.0])],
+            Glyph::Pdf => vec![l(&[6.0, 3.0, 14.0, 3.0, 19.0, 8.0, 19.0, 21.0, 6.0, 21.0, 6.0, 3.0]), l(&[14.0, 3.0, 14.0, 8.0, 19.0, 8.0]), l(&[9.0, 14.0, 16.0, 14.0]), l(&[9.0, 17.0, 14.0, 17.0])],
+        }
+    }
+
+    /// The glyph as an SVG document (24 × 24, white strokes: the desktop tints it).
+    pub fn svg(self) -> String {
+        svg_of(&self.parts())
+    }
+}
+
+/// A part of a glyph, in grid units (24 × 24, y down). Strokes are 1.7 units with round ends
+/// and joins, as on Android.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Part {
+    /// A polyline through x, y pairs.
+    Line(&'static [f32]),
+    /// One straight segment (computed points, the gear's teeth).
+    Seg(f32, f32, f32, f32),
+    Circle { cx: f32, cy: f32, r: f32, fill: bool },
+    /// The oval in the box (x, y, w, h), optionally dashed (dash, gap).
+    Oval { x: f32, y: f32, w: f32, h: f32, dash: Option<(f32, f32)> },
+    /// An arc of the oval in the box, from `start` degrees through `sweep` (clockwise on screen,
+    /// 0 = to the right), as Android's drawArc.
+    Arc { x: f32, y: f32, w: f32, h: f32, start: f32, sweep: f32 },
+    /// SVG path data (curves).
+    Path(&'static str),
+}
+
+/// The stroke width in grid units.
+pub const STROKE: f32 = 1.7;
+
+fn num(v: f32) -> String {
+    let r = (v * 1000.0).round() / 1000.0;
+    if r == r.trunc() { format!("{}", r as i64) } else { format!("{r}") }
+}
+
+fn svg_of(parts: &[Part]) -> String {
+    let mut body = String::new();
+    for p in parts {
+        match p {
+            Part::Line(xy) => {
+                let pts: Vec<String> = xy.chunks_exact(2).map(|c| format!("{},{}", num(c[0]), num(c[1]))).collect();
+                body.push_str(&format!(r#"<polyline points="{}"/>"#, pts.join(" ")));
+            }
+            Part::Seg(x0, y0, x1, y1) => body.push_str(&format!(r#"<line x1="{}" y1="{}" x2="{}" y2="{}"/>"#, num(*x0), num(*y0), num(*x1), num(*y1))),
+            Part::Circle { cx, cy, r, fill } => {
+                let paint = if *fill { r##" fill="#fff" stroke="none""## } else { "" };
+                body.push_str(&format!(r#"<circle cx="{}" cy="{}" r="{}"{paint}/>"#, num(*cx), num(*cy), num(*r)));
+            }
+            Part::Oval { x, y, w, h, dash } => {
+                let d = dash.map(|(a, b)| format!(r#" stroke-dasharray="{} {}""#, num(a), num(b))).unwrap_or_default();
+                body.push_str(&format!(r#"<ellipse cx="{}" cy="{}" rx="{}" ry="{}"{d}/>"#, num(x + w / 2.0), num(y + h / 2.0), num(w / 2.0), num(h / 2.0)));
+            }
+            Part::Arc { x, y, w, h, start, sweep } => {
+                let (cx, cy, rx, ry) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
+                let at = |deg: f32| (cx + rx * deg.to_radians().cos(), cy + ry * deg.to_radians().sin());
+                let (x0, y0) = at(*start);
+                let (x1, y1) = at(start + sweep);
+                let large = i32::from(sweep.abs() > 180.0);
+                let dir = i32::from(*sweep > 0.0);
+                body.push_str(&format!(r#"<path d="M{} {}A{} {} 0 {large} {dir} {} {}"/>"#, num(x0), num(y0), num(rx), num(ry), num(x1), num(y1)));
+            }
+            Part::Path(d) => body.push_str(&format!(r#"<path d="{d}"/>"#)),
+        }
+    }
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><g fill="none" stroke="#fff" stroke-width="{}" stroke-linecap="round" stroke-linejoin="round">{body}</g></svg>"##,
+        num(STROKE)
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_glyph_has_parts_inside_the_grid_and_an_android_name() {
+        let mut names = std::collections::HashSet::new();
+        for g in Glyph::ALL {
+            assert!(names.insert(g.name()), "{g:?} twice");
+            let parts = g.parts();
+            assert!(!parts.is_empty(), "{g:?}");
+            for p in &parts {
+                if let Part::Line(xy) = p {
+                    assert!(xy.len() >= 4 && xy.len() % 2 == 0, "{g:?}");
+                    assert!(xy.iter().all(|v| (0.0..=24.0).contains(v)), "{g:?} leaves the grid");
+                }
+            }
+            let svg = g.svg();
+            assert!(svg.starts_with("<svg") && svg.ends_with("</svg>") && !svg.contains("NaN"), "{g:?}");
+        }
+        assert_eq!(names.len(), 55);
+        assert_eq!(Glyph::ArrowLeft.name(), "ARROW_LEFT");
+        assert_eq!(Glyph::Pdf.name(), "PDF");
+    }
+
+    #[test]
+    fn arcs_go_the_way_android_draws_them() {
+        // The lock's shackle: from the left (180°) over the top to the right.
+        let svg = svg_of(&[Part::Arc { x: 8.5, y: 4.5, w: 7.0, h: 7.0, start: 180.0, sweep: 180.0 }]);
+        assert!(svg.contains(r#"d="M8.5 8A3.5 3.5 0 0 1 15.5 8""#), "{svg}");
+        // The lasso's dashes and the laser's filled dot.
+        assert!(Glyph::Lasso.svg().contains(r#"stroke-dasharray="3 2.6""#));
+        assert!(Glyph::Laser.svg().contains(r##"fill="#fff" stroke="none""##));
+    }
+}

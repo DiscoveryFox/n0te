@@ -1,0 +1,371 @@
+//! The Android app's controls, rebuilt for iced with the same shapes, sizes and voice: buttons
+//! and choices (Styled.kt), the editor's tool bar (round 38 px tools, colour swatches, width
+//! dots), menus (Dropdown, Section, Item, MenuDivider, Tile in NotebookActivity.kt), the
+//! library's icon button and status chip, switches, dialogs, and the line icons (core
+//! `glyphs`, a copy of Icons.kt). Screens build from these, so n0te looks the same on Windows,
+//! Linux and Android. Sizes are Android's dp, used as logical pixels.
+
+use std::collections::HashMap;
+use std::sync::LazyLock;
+
+use iced::alignment::Horizontal;
+use iced::widget::{Space, button, column, container, mouse_area, opaque, row, stack, svg, text};
+use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Theme, Vector};
+
+pub use n0te_core::glyphs::Glyph;
+
+use crate::theme::{self, Fill, Label, alpha, p, s};
+
+static HANDLES: LazyLock<HashMap<Glyph, svg::Handle>> = LazyLock::new(|| Glyph::ALL.iter().map(|g| (*g, svg::Handle::from_memory(g.svg().into_bytes()))).collect());
+
+/// A line icon in `color`, `size` px square (Android's GlyphIcon; 22 is its default).
+pub fn glyph<'a, M: 'a>(g: Glyph, color: Color, size: f32) -> Element<'a, M> {
+    svg(HANDLES[&g].clone()).width(size).height(size).style(move |_, _| svg::Style { color: Some(color) }).into()
+}
+
+fn border(c: Color, width: f32, radius: f32) -> Border {
+    Border { color: c, width, radius: radius.into() }
+}
+
+/// The tint a pointer over a control adds (Android has the ripple; the desktop also shows where
+/// the pointer is).
+fn hover_tint() -> Color {
+    alpha(p().text, if p().dark { 0.08 } else { 0.06 })
+}
+
+fn press_tint() -> Color {
+    alpha(p().text, 0.16)
+}
+
+fn over(base: Option<Color>, status: button::Status) -> Option<Background> {
+    let tint = match status {
+        button::Status::Hovered => Some(hover_tint()),
+        button::Status::Pressed => Some(press_tint()),
+        _ => None,
+    };
+    match (base, tint) {
+        (Some(b), Some(t)) => Some(Background::Color(mix(b, t))),
+        (None, Some(t)) => Some(Background::Color(t)),
+        (Some(b), None) => Some(Background::Color(b)),
+        (None, None) => None,
+    }
+}
+
+/// `top` (with its alpha) over `base`.
+fn mix(base: Color, top: Color) -> Color {
+    let a = top.a;
+    Color { r: base.r * (1.0 - a) + top.r * a, g: base.g * (1.0 - a) + top.g * a, b: base.b * (1.0 - a) + top.b * a, a: base.a.max(a) }
+}
+
+/// The secondary surface of tonal designs (Voice.tonal): a tint of the accent on dark, a grey on
+/// light.
+pub fn tonal() -> Color {
+    if p().dark { alpha(p().accent, 0.16) } else { p().surface_2 }
+}
+
+/// A hairline for the outlined and ruled designs (Voice.line); transparent in tonal ones.
+pub fn line() -> Color {
+    match s().fill {
+        Fill::Rule => alpha(p().text, 0.32),
+        Fill::Outline => p().border,
+        Fill::Tonal => Color::TRANSPARENT,
+    }
+}
+
+fn mono() -> bool {
+    s().label == Label::MonoCaps
+}
+
+// --- buttons ---------------------------------------------------------------------------------
+
+/// What a button is for (Android's BtnKind).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The one main action (the accent).
+    Primary,
+    Secondary,
+    /// Cancel, close: no frame, muted.
+    Quiet,
+    /// The chosen one of a few (filled with the text colour).
+    Selected,
+    /// Deletes something: quiet, in the accent.
+    Danger,
+}
+
+/// A button's look in the design (Btn in Styled.kt).
+pub fn btn_style(kind: Kind) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| {
+        let (bg, fg, line) = match kind {
+            Kind::Primary => (Some(p().accent), p().on_accent, p().accent),
+            Kind::Selected => (Some(p().text), p().chrome, p().text),
+            Kind::Quiet => (None, p().muted, Color::TRANSPARENT),
+            Kind::Danger => (None, p().accent, Color::TRANSPARENT),
+            Kind::Secondary => match s().fill {
+                Fill::Outline => (None, p().text, p().border),
+                Fill::Tonal => (Some(tonal()), p().text, Color::TRANSPARENT),
+                Fill::Rule => (None, p().text, alpha(p().text, 0.5)),
+            },
+        };
+        let disabled = status == button::Status::Disabled;
+        let background = if kind == Kind::Primary {
+            bg.map(|c| Background::Color(if matches!(status, button::Status::Hovered | button::Status::Pressed) { mix(c, alpha(Color::BLACK, 0.12)) } else { c }))
+        } else {
+            over(bg, status)
+        };
+        button::Style {
+            background,
+            text_color: if disabled { alpha(fg, 0.45 * fg.a) } else { fg },
+            border: border(line, if line.a > 0.0 { 1.0 } else { 0.0 }, s().button),
+            shadow: if s().lift && kind == Kind::Primary { Shadow { color: alpha(Color::BLACK, 0.25), offset: Vector::new(0.0, 1.5), blur_radius: 6.0 } } else { Shadow::default() },
+            ..Default::default()
+        }
+    }
+}
+
+/// A button in the design's shape and voice; write `label` in sentence case.
+pub fn btn<'a, M: Clone + 'a>(label: &str, kind: Kind) -> button::Button<'a, M> {
+    button(theme::btn(label).wrapping(text::Wrapping::None)).padding(theme::pad()).style(btn_style(kind))
+}
+
+/// One of a few choices (paper, page size): the chosen one is filled.
+pub fn choice<'a, M: Clone + 'a>(label: &str, on: bool) -> button::Button<'a, M> {
+    btn(label, if on { Kind::Selected } else { Kind::Secondary })
+}
+
+/// A compact choice for menus (nib, format): the chosen one is filled (SmallChoice).
+pub fn small_choice<'a, M: Clone + 'a>(label: &str, on: bool) -> button::Button<'a, M> {
+    let t = text(theme::cased(label)).size(12).font(if on { theme::label_font() } else { theme::meta_font() }).wrapping(text::Wrapping::None);
+    button(t).padding([7, 10]).style(move |_, status| {
+        let bg = if on { p().text } else if s().fill == Fill::Tonal { tonal() } else { p().surface_2 };
+        button::Style { background: over(Some(bg), status), text_color: if on { p().chrome } else { p().text }, border: border(Color::TRANSPARENT, 0.0, s().button.min(10.0)), ..Default::default() }
+    })
+}
+
+/// The library's square icon button (settings): 42 px, framed or tinted as the design wants.
+pub fn icon_btn<'a, M: Clone + 'a>(g: Glyph) -> button::Button<'a, M> {
+    button(container(glyph(g, p().text, 20.0)).center(42)).padding(0).width(42).height(42).style(|_, status| {
+        let line = if s().fill == Fill::Rule { alpha(p().text, 0.5) } else { line() };
+        button::Style {
+            background: over(if s().fill == Fill::Tonal { Some(tonal()) } else { None }, status),
+            border: border(line, if line.a > 0.0 { 1.0 } else { 0.0 }, s().button.min(21.0)),
+            ..Default::default()
+        }
+    })
+}
+
+// --- the editor's tool bar ---------------------------------------------------------------------
+
+/// A floating bar (the tool bar, chips on the page): its radius capped by the design's (bar()).
+pub fn bar_style(radius: f32) -> impl Fn(&Theme) -> container::Style {
+    move |_| {
+        let l = if s().fill == Fill::Rule { alpha(p().text, 0.4) } else { p().border };
+        let show = line().a > 0.0;
+        container::Style {
+            background: Some(p().surface.into()),
+            text_color: Some(p().text),
+            border: border(if show { l } else { Color::TRANSPARENT }, if show { 1.0 } else { 0.0 }, s().panel.min(radius)),
+            ..Default::default()
+        }
+    }
+}
+
+/// The tool bar's row: tools 2 px apart in a bar padded 8 × 6.
+pub fn bar<'a, M: 'a>(items: Vec<Element<'a, M>>) -> Element<'a, M> {
+    container(row(items).spacing(2).align_y(Alignment::Center)).padding([6, 8]).style(bar_style(24.0)).into()
+}
+
+/// A thin upright line between groups of tools.
+pub fn bar_divider<'a, M: 'a>() -> Element<'a, M> {
+    container(container(Space::new()).width(1).height(22).style(|_| container::Style { background: Some(p().border.into()), ..Default::default() })).padding([0, 6]).into()
+}
+
+/// A round 38 px tool: filled with the text colour when selected, the icon muted when it can't
+/// be used (IconBtn in the editor).
+pub fn tool<'a, M: Clone + 'a>(g: Glyph, selected: bool, enabled: bool) -> button::Button<'a, M> {
+    let tint = if selected { p().chrome } else if enabled { p().text } else { alpha(p().muted, 0.5) };
+    button(container(glyph(g, tint, 22.0)).center(38)).padding(0).width(38).height(38).style(move |_, status| button::Style {
+        background: if selected { Some(Background::Color(p().text)) } else { over(None, status) },
+        border: border(Color::TRANSPARENT, 0.0, 19.0),
+        ..Default::default()
+    })
+}
+
+/// A pen colour in the bar: a dot, bigger and ringed when it is the one in use.
+pub fn swatch<'a, M: Clone + 'a>(color: Color, on: bool) -> button::Button<'a, M> {
+    let d = if on { 24.0 } else { 18.0 };
+    let dot = container(Space::new()).width(d).height(d).style(move |_| container::Style {
+        background: Some(color.into()),
+        border: border(if on { p().text } else { Color::TRANSPARENT }, 2.0, d / 2.0),
+        ..Default::default()
+    });
+    button(container(dot).center(30)).padding(0).width(30).height(30).style(|_, status| button::Style { background: over(None, status), border: border(Color::TRANSPARENT, 0.0, 15.0), ..Default::default() })
+}
+
+/// A pen width in the bar: a dot about as thick as the line; the one in use on a white disc.
+pub fn width_dot<'a, M: Clone + 'a>(width: f32, on: bool) -> button::Button<'a, M> {
+    let d = (2.5 + width * 1.9).min(22.0);
+    let dot = container(Space::new()).width(d).height(d).style(move |_| container::Style {
+        background: Some((if on { p().chrome } else { p().muted }).into()),
+        border: border(Color::TRANSPARENT, 0.0, d / 2.0),
+        ..Default::default()
+    });
+    button(container(dot).center(32)).padding(0).width(32).height(32).style(move |_, status| button::Style {
+        background: if on { Some(Background::Color(p().text)) } else { over(None, status) },
+        border: border(if on { p().text } else { Color::TRANSPARENT }, 1.0, 16.0),
+        ..Default::default()
+    })
+}
+
+/// A small chip on the page (zoom, page number, live): the bar's surface, nearly opaque.
+pub fn page_chip<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>) -> button::Button<'a, M> {
+    button(content).padding([6, 12]).style(|_, status| button::Style {
+        background: over(Some(alpha(p().surface, 0.92)), status),
+        text_color: p().muted,
+        border: border(Color::TRANSPARENT, 0.0, s().button.min(12.0)),
+        ..Default::default()
+    })
+}
+
+// --- menus -------------------------------------------------------------------------------------
+
+/// A menu's card (Dropdown): the bar's surface, rounded up to 22 px, 6 px above and below.
+pub fn menu_style(_: &Theme) -> container::Style {
+    let l = if s().fill == Fill::Rule { alpha(p().text, 0.4) } else { p().border };
+    let show = line().a > 0.0;
+    container::Style {
+        background: Some(p().surface.into()),
+        text_color: Some(p().text),
+        border: border(if show { l } else { Color::TRANSPARENT }, if show { 1.0 } else { 0.0 }, s().panel.min(22.0)),
+        shadow: if s().lift { Shadow { color: alpha(Color::BLACK, if p().dark { 0.45 } else { 0.18 }), offset: Vector::new(0.0, 4.0), blur_radius: 16.0 } } else { Shadow::default() },
+        ..Default::default()
+    }
+}
+
+/// A menu card of `width` px around `items`.
+pub fn menu<'a, M: 'a>(width: f32, items: Vec<Element<'a, M>>) -> Element<'a, M> {
+    container(column(items)).padding([6, 0]).width(width).style(menu_style).into()
+}
+
+/// A group label in a menu.
+pub fn section<'a, M: 'a>(label: &str) -> Element<'a, M> {
+    container(theme::caption(label)).padding(Padding { top: 8.0, right: 16.0, bottom: 2.0, left: 16.0 }).into()
+}
+
+/// A menu row's look: the whole width lights up under the pointer (the ripple).
+pub fn item_style(danger: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    move |_, status| button::Style { background: over(None, status), text_color: if danger { p().accent } else { p().text }, border: Border::default(), ..Default::default() }
+}
+
+/// A menu entry: the icon and a short name on one line, a state at the end if it has one.
+pub fn item<'a, M: Clone + 'a>(g: Glyph, title: &str, trailing: Option<&str>, on: M) -> Element<'a, M> {
+    let mut r = row![glyph(g, alpha(p().text, 0.85), 19.0), text(title.to_string()).size(14).wrapping(text::Wrapping::None).width(Length::Fill)].spacing(14).align_y(Alignment::Center);
+    if let Some(t) = trailing {
+        r = r.push(text(t.to_string()).size(12).font(theme::meta_font()).color(p().muted).wrapping(text::Wrapping::None));
+    }
+    button(r).padding([9, 16]).width(Length::Fill).on_press(on).style(item_style(false)).into()
+}
+
+/// A menu entry that deletes something: in the accent.
+pub fn item_danger<'a, M: Clone + 'a>(g: Glyph, title: &str, on: M) -> Element<'a, M> {
+    let r = row![glyph(g, p().accent, 19.0), text(title.to_string()).size(14).wrapping(text::Wrapping::None).width(Length::Fill)].spacing(14).align_y(Alignment::Center);
+    button(r).padding([9, 16]).width(Length::Fill).on_press(on).style(item_style(true)).into()
+}
+
+/// A line between groups in a menu.
+pub fn divider<'a, M: 'a>() -> Element<'a, M> {
+    container(container(Space::new()).height(1).width(Length::Fill).style(|_| container::Style { background: Some(p().border.into()), ..Default::default() })).padding([6, 16]).into()
+}
+
+/// A square-ish tile: icon over a short label (compact menus).
+pub fn tile<'a, M: Clone + 'a>(g: Glyph, label: &str, on: Option<M>) -> Element<'a, M> {
+    let enabled = on.is_some();
+    let fg = if enabled { p().text } else { alpha(p().text, 0.4) };
+    let content = column![glyph(g, fg, 22.0), text(label.to_string()).size(12).color(fg).wrapping(text::Wrapping::None)].spacing(5).align_x(Alignment::Center);
+    let mut b = button(container(content).center_x(Length::Fill)).padding([10, 4]).width(Length::Fill).style(|_, status| {
+        let bg = if s().fill == Fill::Tonal { tonal() } else { p().surface_2 };
+        button::Style { background: over(Some(bg), status), border: border(Color::TRANSPARENT, 0.0, s().button.min(12.0)), ..Default::default() }
+    });
+    if let Some(m) = on {
+        b = b.on_press(m);
+    }
+    b.into()
+}
+
+/// Tiles three to a row.
+pub fn tile_rows<'a, M: Clone + 'a>(tiles: Vec<(Glyph, String, Option<M>)>) -> Element<'a, M> {
+    let mut col = column![];
+    let mut it = tiles.into_iter().peekable();
+    while it.peek().is_some() {
+        let mut r = row![].spacing(8);
+        let mut n = 0;
+        for (g, l, m) in it.by_ref().take(3) {
+            r = r.push(tile(g, &l, m));
+            n += 1;
+        }
+        for _ in n..3 {
+            r = r.push(Space::new().width(Length::Fill));
+        }
+        col = col.push(container(r).padding(Padding { top: 0.0, right: 12.0, bottom: 8.0, left: 12.0 }));
+    }
+    col.into()
+}
+
+// --- switches, chips, dialogs ------------------------------------------------------------------
+
+/// An on/off switch, 48 × 28: a pill (square in the ruled designs); in the mono designs a light
+/// track with the accent knob.
+pub fn switch<'a, M: 'a>(on: bool) -> Element<'a, M> {
+    let square = s().fill == Fill::Rule;
+    let (track, knob) = match (mono(), on) {
+        (true, true) => (p().text, p().accent),
+        (true, false) => (p().chrome, p().muted),
+        (false, true) => (p().accent, p().on_accent),
+        (false, false) => (p().border, if p().dark { p().muted } else { Color::WHITE }),
+    };
+    let edge = if on { track } else if square { alpha(p().text, 0.5) } else { p().border };
+    let dot = container(Space::new()).width(20).height(20).style(move |_| container::Style { background: Some(knob.into()), border: border(Color::TRANSPARENT, 0.0, if square { 0.0 } else { 10.0 }), ..Default::default() });
+    container(dot)
+        .width(48)
+        .height(28)
+        .padding(3)
+        .align_x(if on { Horizontal::Right } else { Horizontal::Left })
+        .align_y(Alignment::Center)
+        .style(move |_| container::Style { background: Some(track.into()), border: border(edge, 1.0, if square { 0.0 } else { 14.0 }), ..Default::default() })
+        .into()
+}
+
+/// A settings row: title (and a line under it), the switch at the end; the whole row toggles.
+pub fn switch_row<'a, M: Clone + 'a>(title: &str, sub: Option<&str>, value: bool, on: M) -> Element<'a, M> {
+    let mut words = column![text(title.to_string()).size(15).font(theme::title_font())].spacing(2);
+    if let Some(sub) = sub {
+        words = words.push(text(sub.to_string()).size(12).color(p().muted));
+    }
+    button(row![words.width(Length::Fill), switch(value)].spacing(14).align_y(Alignment::Center)).padding([10, 16]).width(Length::Fill).on_press(on).style(item_style(false)).into()
+}
+
+/// The status chip in the library's head ("Laptop verbunden"): a dot and a short word.
+pub fn status_chip<'a, M: Clone + 'a>(online: bool, label: &str) -> button::Button<'a, M> {
+    let dot = container(Space::new()).width(8).height(8).style(move |_| container::Style { background: Some((if online { p().accent } else { p().muted }).into()), border: border(Color::TRANSPARENT, 0.0, 4.0), ..Default::default() });
+    let words = text(theme::cased(label)).size(if mono() { 11.0 } else { 13.0 }).font(theme::meta_font()).color(if online { p().text } else { p().muted }).wrapping(text::Wrapping::None);
+    button(row![dot, words].spacing(8).align_y(Alignment::Center)).padding([8, 12]).style(|_, status| {
+        let bg = if s().fill == Fill::Tonal { tonal() } else { p().surface };
+        let l = line();
+        button::Style { background: over(Some(bg), status), border: border(l, if l.a > 0.0 { 1.0 } else { 0.0 }, s().button.min(12.0)), ..Default::default() }
+    })
+}
+
+/// A dialog's card: the design's panel, `width` px wide, padded 26 px (Android's dialogs).
+pub fn dialog<'a, M: 'a>(width: f32, content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    container(content).padding(26).width(width).style(theme::panel).into()
+}
+
+/// `panel` over `base` and a dimmed screen; a click on the dimmed part sends `close`. Nothing
+/// under the panel or the dimming gets the pointer.
+pub fn modal<'a, M: Clone + 'a>(base: impl Into<Element<'a, M>>, panel: impl Into<Element<'a, M>>, close: M) -> Element<'a, M> {
+    stack![
+        base.into(),
+        opaque(mouse_area(container(Space::new()).width(Length::Fill).height(Length::Fill).style(theme::scrim)).on_press(close)),
+        container(opaque(panel)).center(Length::Fill).padding(24),
+    ]
+    .into()
+}
