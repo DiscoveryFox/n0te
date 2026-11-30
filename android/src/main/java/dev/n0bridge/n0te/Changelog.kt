@@ -11,6 +11,20 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("0.40.0", "1. Dez. 2026", "Splitscreen, Stifttaste und Live-Teilen mit Windows", listOf(
+            "Links in PDFs öffnen sich daneben im Splitscreen, Webseiten neben n0te im Android-Splitscreen (Einstellungen › Seiten & Ansicht › Links in PDFs öffnen: Daneben / Hier)",
+            "Panes im Splitscreen mit ⇄ im Kopf jeder Seite tauschen; der Trenner bleibt, wo du ihn loslässt, und eine Seite auf Seitenbreite wächst mit",
+            "Die Stifttaste macht, was du willst: Radieren, Markieren, Auswählen, Laserpointer oder nichts (Einstellungen › Stift & Eingabe › Stifttaste)",
+            "Das Instrumenten-Menü wie die anderen Menüs: mit Symbolen und Haken; das gewählte Instrument noch einmal tippen holt es zurück. Zirkel: Nadel antippen fängt neu an, am Kreis ziehen ändert den Radius",
+            "„Linie“ in der Auswahl öffnet ein Menü mit den vier Linien, die aktuelle mit Haken",
+            "Beim Teilen und Exportieren zeigt eine Karte, wo jede Seite liegt – mit Seitenblättern links und rechts",
+            "Boards behalten ihre Punkte im PDF-Export",
+            "Live-Teilen mit Windows: Gäste sehen die Schrift, während du schreibst – nicht nur die letzten Buchstaben. „Holen“ erreicht auch Gäste am Laptop und öffnet das Notizbuch dort",
+            "Einladungslinks verstehen jetzt auch die Webform https://discoveryfox.github.io/n0te/j#…",
+            "Behoben: Textfelder und der Text von Textseiten fehlten beim Schreiben auf der Seite (seit 0.36)",
+            "Behoben: nach Radieren, Umfärben, Linie ändern oder Verschieben blieb Rückgängig grau",
+            "Behoben: im schmalen Splitscreen war die Auswahlleiste abgeschnitten (jetzt seitlich verschiebbar) und die Chips lagen darüber",
+        )),
         Entry("0.39.0", "30. Nov. 2026", "Eine ruhigere Werkzeugleiste", listOf(
             "Der Farbeimer ist aus der Leiste verschwunden: eine Farbe aus der Leiste in eine umrandete Fläche ziehen füllt sie – durchscheinend oder schraffiert (im Farbmenü); ein Tipp wählt die Farbe wie bisher",
             "In der Leiste verrutscht nichts mehr: der Titel ist immer gleich breit, das Favoriten-Plus und die Schreiblupe bleiben an ihrem Platz",

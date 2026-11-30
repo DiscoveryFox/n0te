@@ -328,6 +328,7 @@ its changes (from [CHANGELOG.md](CHANGELOG.md)) and has these files:
 
 | Version | Date | Highlights |
 |---|---|---|
+| [0.40.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.40.0) | 2026-12-01 | Links in PDFs open beside in the split; the pen's side button is yours to set; a page map when exporting; live sharing with Windows guests shows writing as it happens; invite links open the running n0te |
 | [0.39.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.39.0) | 2026-11-30 | A calmer tool bar: drag a colour into an area to fill it (no bucket tool), nothing moves in the bar |
 | [0.38.0](CHANGELOG.md#0380---2026-11-30) (released with 0.39.0) | 2026-11-30 | n0te Laptop and n0te Tablet look like the Android app (library, settings, the notebook's bar, chips, menus and dialogs); the Windows installer explains n0te Tablet for pen laptops |
 | [0.37.1](CHANGELOG.md#0371---2026-11-30) (released with 0.39.0) | 2026-11-30 | Pasted cut-outs reach guests connected through the laptop; pasting onto writing works; move a graph on the page by its axes |

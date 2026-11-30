@@ -6,6 +6,57 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [0.40.0] - 2026-12-01
+
+### Added
+
+- Links in PDFs open beside, in the split screen: a link to a page of the notebook opens that
+  page in the other pane (the split opens if there is none), and on the tablet a web link opens
+  beside n0te in Android's split screen. A setting switches back to jumping here (tablet:
+  Seiten & Ansicht → "Links in PDFs öffnen"; PC: Seiten → "Links in PDFs daneben öffnen"; the
+  back gesture or Alt+← returns).
+- The pen's side button does what you choose (Settings → Stifttaste, tablet and n0te Tablet):
+  erase (as before), marker, select, laser pointer or nothing. Held, it lends that tool for the
+  stroke; the tool in the bar stays.
+- Picking pages to export or share shows a map of the notebook: each page with its side pages
+  left and right of it (each can be picked), boards, landscape pages and groups, also the pages
+  in folded groups.
+- Boards keep their dots in exported PDFs, as on screen.
+- Invite links: a click on one while n0te Laptop or n0te Tablet runs opens the join dialog in
+  that window instead of a second n0te. On Linux the launcher entry now opens `n0te://` links.
+  The web form `https://discoveryfox.github.io/n0te/j#…` (a page that opens n0te; the invite
+  stays behind the `#`, which no server sees) is understood wherever a link is read.
+
+### Changed
+
+- Swap the split screen's panes with ⇄ in each pane's head on the tablet too; the ink doesn't
+  flicker while they swap.
+- The split's divider rests where you let it go (no more snapping to thirds); a page fitted to
+  the width grows back when its pane grows. Dragged to an edge, it still closes that pane.
+- The instrument menu works like the other menus: each instrument with its icon, the one on the
+  page ticked, a line on how to use it; the bar's button shows the instrument picked. Picking
+  the one in use again brings it back into view. The compass draws with the pen or the marker,
+  tapping its needle starts over, a grip on the circle changes the radius.
+- The selection's "Linie" opens a menu with the four lines drawn as samples and the selection's
+  ticked; it says how many strokes changed (pencil and marker stay solid).
+
+### Fixed
+
+- A guest on Windows saw only the last letters of what the tablet was writing until it stopped:
+  the writing now shows as it's written, also through the laptop.
+- "Holen" (summon) didn't reach a guest connected to the laptop, and did nothing when the guest
+  had the notebook closed; it now opens the notebook there (unfolding the page's group) and goes
+  to the page.
+- n0te Tablet follows links in PDFs with a finger tap.
+- Exporting picked pages: pages in folded groups can be picked one by one.
+- Tablet: text boxes and the text of text pages were missing on the page while writing on it
+  (only the editor showed them, since 0.36).
+- Tablet: after erasing, recolouring, changing the line or moving a selection the undo button
+  stayed grey until the next change.
+- Tablet: in a narrow split pane the selection's bar was cut off (it scrolls now) and the chips
+  lay over it (they step above it); a page that fits its pane is centred when the split opens
+  or closes.
+
 ## [0.39.0] - 2026-11-30
 
 0.37.1 and 0.38.0 had no GitHub release of their own, so this release also brings their changes
