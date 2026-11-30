@@ -58,6 +58,8 @@ InstallDirRegKey HKCU "Software\n0te" "InstallDir"
 ; /UPDATE keeps the programs that are installed and closes running n0te windows first;
 ; /RELAUNCH= starts that program again when the update is in.
 Var Relaunch
+; This PC has a pen or a touch screen (GetSystemMetrics SM_DIGITIZER): n0te Tablet is the one.
+Var HasPen
 BrandingText "n0te ${VERSION} (${ARCH})"
 ShowInstDetails show
 ShowUninstDetails show
@@ -68,7 +70,9 @@ ShowUninstDetails show
 !define MUI_ICON "../icons/n0te.ico"
 !define MUI_UNICON "../icons/n0te.ico"
 !define MUI_ABORTWARNING
-!define MUI_COMPONENTSPAGE_SMALLDESC
+; Room for the descriptions: which program is for what is the main question of this setup.
+!define MUI_WELCOMEPAGE_TEXT "$(WelcomeText)"
+!define MUI_COMPONENTSPAGE_TEXT_TOP "$(ComponentsTop)"
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "$(RunNow)"
 !define MUI_FINISHPAGE_RUN_FUNCTION RunApp
@@ -87,10 +91,22 @@ ShowUninstDetails show
 !insertmacro MUI_LANGUAGE "English"
 !insertmacro MUI_LANGUAGE "German"
 
-LangString DescLaptop ${LANG_ENGLISH} "n0te Laptop: notebooks with keyboard and mouse (typing, PDFs, graphs, live with the tablet)."
-LangString DescLaptop ${LANG_GERMAN} "n0te Laptop: Notizbücher mit Tastatur und Maus (Tippen, PDFs, Graphen, live mit dem Tablet)."
-LangString DescTablet ${LANG_ENGLISH} "n0te Tablet: for pen and touch devices (preview: the pen tools are still being built)."
-LangString DescTablet ${LANG_GERMAN} "n0te Tablet: für Geräte mit Stift und Touch (Vorschau: die Stift-Werkzeuge entstehen noch)."
+LangString WelcomeText ${LANG_ENGLISH} "This installs n0te on your PC.$\r$\n$\r$\nn0te Tablet: for writing with a pen, on tablets and on laptops with a pen or touch screen (Surface, Galaxy Book, Yoga and others).$\r$\n$\r$\nn0te Laptop: for keyboard and mouse: read, organise, type, PDFs, graphs, live with your tablet.$\r$\n$\r$\nBoth use the same notebooks and keep them in sync with your Android tablet. No administrator rights needed."
+LangString WelcomeText ${LANG_GERMAN} "Hiermit installierst du n0te auf deinem PC.$\r$\n$\r$\nn0te Tablet: zum Schreiben mit dem Stift, auf Tablets und auf Laptops mit Stift oder Touchscreen (Surface, Galaxy Book, Yoga und andere).$\r$\n$\r$\nn0te Laptop: für Tastatur und Maus: lesen, ordnen, tippen, PDFs, Graphen, live mit deinem Tablet.$\r$\n$\r$\nBeide nutzen dieselben Notizbücher und gleichen sie mit deinem Android-Tablet ab. Administratorrechte sind nicht nötig."
+LangString ComponentsTop ${LANG_ENGLISH} "Writing with a pen? Take n0te Tablet: it is also for laptops with a pen or touch screen, not only for tablets. Both programs share the same notebooks."
+LangString ComponentsTop ${LANG_GERMAN} "Du schreibst mit einem Stift? Dann nimm n0te Tablet: Es ist auch für Laptops mit Stift oder Touchscreen, nicht nur für Tablets. Beide Programme teilen dieselben Notizbücher."
+LangString NameTablet ${LANG_ENGLISH} "n0te Tablet (pen)"
+LangString NameTablet ${LANG_GERMAN} "n0te Tablet (Stift)"
+LangString NameLaptop ${LANG_ENGLISH} "n0te Laptop (keyboard, mouse)"
+LangString NameLaptop ${LANG_GERMAN} "n0te Laptop (Tastatur, Maus)"
+LangString DescTablet ${LANG_ENGLISH} "For writing with a pen: on tablets and on laptops with a pen or touch screen. Pens, eraser, lasso, shapes, ruler and the other tools of the Android app. (Preview)"
+LangString DescTablet ${LANG_GERMAN} "Zum Schreiben mit dem Stift: auf Tablets und auf Laptops mit Stift oder Touchscreen. Stifte, Radierer, Lasso, Formen, Lineal und die anderen Werkzeuge der Android-App. (Vorschau)"
+LangString DescLaptop ${LANG_ENGLISH} "For keyboard and mouse: read and organise notebooks, type, PDFs, graphs, live with the tablet. It does not write by hand."
+LangString DescLaptop ${LANG_GERMAN} "Für Tastatur und Maus: Notizbücher lesen und ordnen, tippen, PDFs, Graphen, live mit dem Tablet. Mit der Hand schreibt man hier nicht."
+LangString TipTablet ${LANG_ENGLISH} "Write with a pen, also on laptops with a pen or touch screen"
+LangString TipTablet ${LANG_GERMAN} "Mit dem Stift schreiben, auch auf Laptops mit Stift oder Touchscreen"
+LangString TipLaptop ${LANG_ENGLISH} "Notebooks with keyboard and mouse"
+LangString TipLaptop ${LANG_GERMAN} "Notizbücher mit Tastatur und Maus"
 LangString DescAutostart ${LANG_ENGLISH} "Start n0te sync when you sign in, so notebooks stay in sync with your other devices while n0te is closed."
 LangString DescAutostart ${LANG_GERMAN} "n0te sync bei der Anmeldung starten: Notizbücher bleiben mit deinen anderen Geräten im Abgleich, auch wenn n0te zu ist."
 LangString NameAutostart ${LANG_ENGLISH} "Sync at sign-in"
@@ -147,18 +163,18 @@ Section "-n0te sync" SecCore
   WriteRegDWORD HKCU "${UNINST_KEY}" "NoRepair" 1
 SectionEnd
 
-Section "n0te Laptop" SecLaptop
-  SetOutPath "$INSTDIR"
-  File "${STAGE}/n0te-laptop.exe"
-  CreateShortCut "$SMPROGRAMS\n0te Laptop.lnk" "$INSTDIR\n0te-laptop.exe" "" "$INSTDIR\n0te-laptop.exe" 0
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\n0te-laptop.exe" "" "$INSTDIR\n0te-laptop.exe"
-SectionEnd
-
-Section "n0te Tablet" SecTablet
+Section "$(NameTablet)" SecTablet
   SetOutPath "$INSTDIR"
   File "${STAGE}/n0te-tablet.exe"
-  CreateShortCut "$SMPROGRAMS\n0te Tablet.lnk" "$INSTDIR\n0te-tablet.exe" "" "$INSTDIR\n0te-tablet.exe" 0
+  CreateShortCut "$SMPROGRAMS\n0te Tablet.lnk" "$INSTDIR\n0te-tablet.exe" "" "$INSTDIR\n0te-tablet.exe" 0 SW_SHOWNORMAL "" "$(TipTablet)"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\n0te-tablet.exe" "" "$INSTDIR\n0te-tablet.exe"
+SectionEnd
+
+Section "$(NameLaptop)" SecLaptop
+  SetOutPath "$INSTDIR"
+  File "${STAGE}/n0te-laptop.exe"
+  CreateShortCut "$SMPROGRAMS\n0te Laptop.lnk" "$INSTDIR\n0te-laptop.exe" "" "$INSTDIR\n0te-laptop.exe" 0 SW_SHOWNORMAL "" "$(TipLaptop)"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\App Paths\n0te-laptop.exe" "" "$INSTDIR\n0te-laptop.exe"
 SectionEnd
 
 Section "$(NameAutostart)" SecAutostart
@@ -241,14 +257,22 @@ Section "-finish" SecFinish
 SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-  !insertmacro MUI_DESCRIPTION_TEXT ${SecLaptop} $(DescLaptop)
   !insertmacro MUI_DESCRIPTION_TEXT ${SecTablet} $(DescTablet)
+  !insertmacro MUI_DESCRIPTION_TEXT ${SecLaptop} $(DescLaptop)
   !insertmacro MUI_DESCRIPTION_TEXT ${SecAutostart} $(DescAutostart)
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 ; --- functions -----------------------------------------------------------------------------
 
 Function .onInit
+  ; SM_DIGITIZER (94): 0x01/0x02 touch, 0x04/0x08 pen (built in or external).
+  System::Call 'user32::GetSystemMetrics(i 94) i .r0'
+  IntOp $0 $0 & 0x0F
+  ${If} $0 <> 0
+    StrCpy $HasPen "1"
+  ${Else}
+    StrCpy $HasPen ""
+  ${EndIf}
   ${GetParameters} $R0
   ClearErrors
   ${GetOptions} $R0 "/RELAUNCH=" $Relaunch
@@ -257,7 +281,26 @@ Function .onInit
   ${EndIf}
   ClearErrors
   ${GetOptions} $R0 "/UPDATE" $R1
-  ${IfNot} ${Errors}
+  ${If} ${Errors}
+    ; A new install (nothing there yet) on a PC without pen or touch screen: n0te Laptop is
+    ; ticked, n0te Tablet can be ticked. With a pen: both. Installed before: what is there.
+    ReadRegStr $R2 HKCU "Software\n0te" "InstallDir"
+    ${If} $R2 == ""
+      ${If} $HasPen == ""
+        !insertmacro UnselectSection ${SecTablet}
+      ${EndIf}
+    ${Else}
+      ${IfNot} ${FileExists} "$R2\n0te-tablet.exe"
+      ${AndIf} ${FileExists} "$R2\n0te-laptop.exe"
+        !insertmacro UnselectSection ${SecTablet}
+      ${EndIf}
+      ${IfNot} ${FileExists} "$R2\n0te-laptop.exe"
+      ${AndIf} ${FileExists} "$R2\n0te-tablet.exe"
+        !insertmacro UnselectSection ${SecLaptop}
+      ${EndIf}
+    ${EndIf}
+    ClearErrors
+  ${Else}
     ; The app that asked has quit already; others are asked to close, then made to.
     nsExec::Exec '"$SYSDIR\taskkill.exe" /IM n0te-laptop.exe /IM n0te-tablet.exe'
     Pop $0
@@ -325,9 +368,13 @@ Function .onInstSuccess
   ${EndIf}
 FunctionEnd
 
-; "Start n0te now": n0te Laptop when it is installed, else n0te Tablet.
+; "Start n0te now": n0te Tablet on a PC with a pen or touch screen, else n0te Laptop (each when
+; it is installed, else the other one).
 Function RunApp
-  ${If} ${FileExists} "$INSTDIR\n0te-laptop.exe"
+  ${If} $HasPen != ""
+  ${AndIf} ${FileExists} "$INSTDIR\n0te-tablet.exe"
+    Exec '"$INSTDIR\n0te-tablet.exe"'
+  ${ElseIf} ${FileExists} "$INSTDIR\n0te-laptop.exe"
     Exec '"$INSTDIR\n0te-laptop.exe"'
   ${ElseIf} ${FileExists} "$INSTDIR\n0te-tablet.exe"
     Exec '"$INSTDIR\n0te-tablet.exe"'

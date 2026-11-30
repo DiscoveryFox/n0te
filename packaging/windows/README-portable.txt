@@ -2,9 +2,11 @@ n0te @VERSION@ for Windows (@ARCH@), portable version
 
 Nothing to install: unpack this folder anywhere and start a program from it.
 
-  n0te-laptop.exe   n0te Laptop: notebooks with keyboard and mouse
-  n0te-tablet.exe   n0te Tablet: for pen and touch devices (preview, the pen
-                    tools are still being built)
+  n0te-tablet.exe   n0te Tablet: for writing with a pen, on tablets AND on
+                    laptops with a pen or touch screen (Surface, Galaxy Book,
+                    Yoga, ...). Preview.
+  n0te-laptop.exe   n0te Laptop: notebooks with keyboard and mouse (read,
+                    organise, type, PDFs, graphs). It does not write by hand.
   n0te-sync.exe     the sync helper: keeps your notebooks in sync with the
                     tablet and with guests while it runs
   pdfium.dll        PDF engine (keep it next to the exes)
@@ -20,7 +22,9 @@ folder does not delete them.
 Windows may warn that the publisher is unknown (the programs are not signed
 yet): "More info" -> "Run anyway".
 
-Deutsch: Einfach entpacken und n0te-laptop.exe oder n0te-tablet.exe starten.
+Deutsch: Einfach entpacken und starten. n0te-tablet.exe ist zum Schreiben mit
+dem Stift, auch auf Laptops mit Stift oder Touchscreen; n0te-laptop.exe ist
+für Tastatur und Maus. Beide nutzen dieselben Notizbücher.
 Die Notizbücher liegen in %APPDATA%\n0te. Die portable Version trägt nichts
 in Windows ein (kein Startmenü, keine Dateizuordnung, kein Autostart von
 n0te-sync); das macht der Installer, ohne Administratorrechte.
