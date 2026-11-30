@@ -595,20 +595,26 @@ impl Engine {
     pub fn summon(&self, notebook: &str, device: Option<&str>, sheet: &str, viewport: [f32; 4]) -> Result<usize> {
         let only = device.map(parse_id).transpose()?;
         let msg = Msg::Summon { notebook: notebook.into(), sheet: sheet.into(), viewport };
-        let targets: Vec<Arc<Session>> = self
-            .inner
-            .sessions_for(notebook)
-            .into_iter()
+        let sessions = self.inner.sessions_for(notebook);
+        let targets: Vec<&Arc<Session>> = sessions
+            .iter()
             .filter(|s| matches!(s.kind, Kind::Guest { .. }) || (only.is_some() && s.kind == Kind::Own))
             .filter(|s| only.is_none_or(|d| s.peer == d))
             .collect();
-        if targets.is_empty() {
+        // Guests connected to an own device (the laptop), not here: it passes the summons on.
+        let own: Vec<&Arc<Session>> = sessions.iter().filter(|s| s.kind == Kind::Own && only.is_none_or(|d| s.peer != d)).collect();
+        if targets.is_empty() && own.is_empty() {
             return Err(Error::Net(if only.is_some() { "Gast ist nicht verbunden".into() } else { "Kein Gast verbunden".into() }));
         }
         for s in &targets {
             s.send(msg.clone());
         }
-        Ok(targets.len())
+        // On the stream, not as a datagram: a summons lost on the way is one that did nothing.
+        let relay = proto::encode(&Live::Summon { notebook: notebook.into(), sheet: sheet.into(), viewport, guest: device.map(str::to_string) });
+        for s in &own {
+            s.send(Msg::Live(relay.clone()));
+        }
+        Ok(targets.len() + own.len())
     }
 
     pub fn set_follow(&self, device: &str, on: bool) -> Result<()> {
@@ -1908,6 +1914,16 @@ impl Inner {
             // Pointing changes nothing: everyone in the notebook may, guests too. The owner passes
             // it on: an own device's pointer to its guests, a guest's to its own devices and the
             // other guests (never own to own, so nothing goes round in circles).
+            // An own device's summons for its guests: passed on to the guests connected here, as
+            // the summons they know (also older ones).
+            Live::Summon { notebook, sheet, viewport, guest } if s.kind == Kind::Own => {
+                let only = guest.as_deref().and_then(|g| parse_id(g).ok());
+                for g in self.sessions_for(&notebook) {
+                    if matches!(g.kind, Kind::Guest { .. }) && only.is_none_or(|d| g.peer == d) {
+                        g.send(Msg::Summon { notebook: notebook.clone(), sheet: sheet.clone(), viewport });
+                    }
+                }
+            }
             Live::Laser { notebook, sheet, who, samples, down, guest } if s.kind.covers(&notebook) && samples.len() <= 240 => {
                 let guest = guest || matches!(s.kind, Kind::Guest { .. });
                 let on = Live::Laser { notebook: notebook.clone(), sheet: sheet.clone(), who: who.clone(), samples: samples.clone(), down, guest };

@@ -811,11 +811,21 @@ fn a_scribble_from_elsewhere_goes_and_finished_strokes_dont_stay_for_good() {
     assert!(open(&h).pages.live.borrow().is_empty());
     h.message(Message::Live(stroke(5, true)));
     assert!(open(&h).pages.live.borrow().is_empty(), "late piece ignored");
-    // A finished stroke whose stored stroke never comes (an older guest's scribble) goes after a
-    // few seconds, also when nobody draws on.
+    // A finished stroke whose stored stroke hasn't come yet stays: writing stored late (a guest
+    // behind the laptop) showed only its last letters when it went after 3 s.
     h.message(Message::Live(stroke(6, true)));
     assert_eq!(open(&h).pages.live.borrow().len(), 1);
-    std::thread::sleep(std::time::Duration::from_secs_f32(n0te_desktop::pages::LIVE_DONE_SECS + 0.2));
+    let age = |h: &Harness, secs: f32| {
+        for l in open(h).pages.live.borrow_mut().values_mut() {
+            l.done = l.done.and_then(|t| t.checked_sub(std::time::Duration::from_secs_f32(secs)));
+        }
+    };
+    age(&h, 5.0);
+    h.message(Message::Tick);
+    assert_eq!(open(&h).pages.live.borrow().len(), 1, "still there after 5 s");
+    // One whose stored stroke never comes (an older guest's scribble) goes after the safety
+    // net's time, also when nobody draws on.
+    age(&h, n0te_desktop::pages::LIVE_DONE_SECS);
     h.message(Message::Tick);
     assert!(open(&h).pages.live.borrow().is_empty());
 }
@@ -1017,6 +1027,34 @@ fn guests_are_named_their_frames_can_be_hidden_and_the_share_panel_lists_them() 
     if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
         h.screenshot(std::path::Path::new(&dir).join("share-guests.png"));
     }
+}
+
+#[test]
+fn a_guest_is_summoned_also_with_the_notebook_closed() {
+    use n0te_desktop::live::{Joined, LiveEvent};
+    let mut h = opened("summonclosed");
+    let (nb, sheet) = {
+        let o = open(&h);
+        (o.id.clone(), o.pages.pages[3].placed.sheet_id.clone())
+    };
+    h.app.joined = vec![Joined { notebook: nb.clone(), owner: "dev-owner".into(), owner_name: "Alex".into(), write: false, online: true }];
+    let summon = |r: [f32; 4]| Message::Live(LiveEvent::Summoned { device: "dev-owner".into(), notebook: nb.clone(), sheet: sheet.clone(), viewport: r });
+    // Closed (back in the library): the summons opens it and goes there once the view has its size.
+    h.message(Message::Back);
+    h.events(&[]);
+    assert!(matches!(h.app.screen, Screen::Library));
+    h.message(summon([20.0, 700.0, 320.0, 800.0]));
+    for _ in 0..3 {
+        h.events(&[]);
+        h.frame();
+    }
+    assert!(matches!(&h.app.screen, Screen::Notebook(s) if s.id == nb), "opened");
+    assert!(h.app.pending_summon.is_none(), "applied once the view had its size");
+    let page = { let o = open(&h); o.pages.pages.iter().find(|p| p.placed.sheet_id == sheet).unwrap().placed.rect };
+    let cam = open(&h).camera;
+    let y = cam.y + cam.viewport.height / cam.zoom / 2.0;
+    assert!((y - (page.y0 + 750.0)).abs() < 2.0, "in the middle of the summoned view: {y} vs {}", page.y0 + 750.0);
+    assert_eq!(h.app.status.as_deref(), Some("Alex hat dich zu sich geholt"));
 }
 
 #[test]

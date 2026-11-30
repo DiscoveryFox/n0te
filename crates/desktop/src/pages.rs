@@ -1049,8 +1049,11 @@ impl SpacePreview {
     }
 }
 
-/// How long a finished stroke from elsewhere shows when its stored stroke doesn't come.
-pub const LIVE_DONE_SECS: f32 = 3.0;
+/// How long a finished stroke from elsewhere shows when its stored stroke doesn't come: a safety
+/// net only — a scribble scribbled away is cancelled at once (`live_cancel`), a stored stroke
+/// replaces it (`stored_has`). At 3 s, writing stored late (a guest connected through the
+/// laptop, a slow link) showed only its last few letters while the tablet wrote.
+pub const LIVE_DONE_SECS: f32 = 60.0;
 
 /// The laid-out notebook.
 pub struct Pages {

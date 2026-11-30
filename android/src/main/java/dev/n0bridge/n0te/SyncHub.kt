@@ -33,7 +33,8 @@ object SyncHub : SyncListener {
     /** The paired laptop (first paired device), connected or not. */
     val laptop: FfiDevice? get() = devices.firstOrNull { it.online } ?: devices.firstOrNull()
     /** A paired device is connected right now. */
-    val online: Boolean get() = devices.any { it.online }
+    /** Someone sees this device's notebooks live: an own device, a guest, or (as a guest) the owner. Saves go out sooner then. */
+    val online: Boolean get() = devices.any { it.online } || guests.isNotEmpty() || joined.any { it.online }
     /** The name this engine was started with (Settings.displayName then). */
     var startedName = ""
         private set

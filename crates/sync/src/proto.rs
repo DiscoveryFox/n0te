@@ -113,6 +113,11 @@ pub enum Live {
     /// A stroke sent live won't be kept (it scribbled something out), added after 0.35: drop
     /// it now. Older peers can't decode it and ignore it (theirs time out).
     Cancel { notebook: String, sheet: String, stroke: u64 },
+    /// "Zu mir holen" passed on, added after 0.39: an own device asks the others to bring their
+    /// guests in `notebook` to `viewport` on `sheet` (all of them, or only `guest`). Guests
+    /// connected to the laptop, not to the tablet, were never summoned. Older peers can't decode
+    /// it and ignore it.
+    Summon { notebook: String, sheet: String, viewport: [f32; 4], guest: Option<String> },
 }
 
 pub fn encode<T: Serialize>(v: &T) -> Vec<u8> {

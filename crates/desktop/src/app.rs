@@ -436,6 +436,9 @@ pub struct App {
     pub join_pin: Option<String>,
     /// As a guest: following the owner's view (its device id).
     pub follow_host: Option<String>,
+    /// Summoned into a notebook that wasn't open: it was opened; this is where to go (notebook,
+    /// sheet, view, who) once its view knows its size.
+    pub pending_summon: Option<(String, String, [f32; 4], String)>,
     /// Last view each device showed: (sheet, viewport in sheet points) — jump there.
     pub last_views: std::collections::HashMap<String, (String, [f32; 4])>,
     /// The invite whose settings are open in the share panel.
@@ -588,6 +591,7 @@ impl App {
             removing: None,
             join_pin: None,
             follow_host: None,
+            pending_summon: None,
             last_views: std::collections::HashMap::new(),
             invite_open: None,
             presence_at: HashMap::new(),
@@ -1046,6 +1050,14 @@ impl App {
                 self.follow_notes();
                 if speaks {
                     self.send_presence(&id);
+                }
+                // Opened by a summons: there now that the view knows its size.
+                if c.viewport.width > 0.0
+                    && self.pending_summon.as_ref().is_some_and(|p| p.0 == id)
+                    && let Some((_, sheet, r, name)) = self.pending_summon.take()
+                    && self.summoned_to(&sheet, r)
+                {
+                    self.say(trf("{} hat dich zu sich geholt", &[&name]));
                 }
             }
             Message::Fold(node) => {
@@ -2659,11 +2671,25 @@ impl App {
             }
             LiveEvent::JoinWaiting { owner } => self.say(trf("Warte, bis {} dich hereinlässt …", &[&owner])),
             LiveEvent::Summoned { device, notebook, sheet, viewport } => {
+                let name = self.joined.iter().find(|j| j.owner == device).map(|j| j.owner_name.clone()).or_else(|| self.devices.iter().find(|d| d.id == device).map(|d| d.name.clone())).unwrap_or_else(|| tr("Der Besitzer").into());
                 // The pane that speaks for the notebook goes (the main one when it shows it twice).
-                let Some(key) = self.pane_showing(&notebook) else { return Task::none() };
-                if self.in_pane(key, |app| app.look_at(&sheet, viewport)) == Some(true) {
-                    let name = self.joined.iter().find(|j| j.owner == device).map(|j| j.owner_name.clone()).or_else(|| self.devices.iter().find(|d| d.id == device).map(|d| d.name.clone())).unwrap_or_else(|| tr("Der Besitzer").into());
-                    self.say(trf("{} hat dich zu sich geholt", &[&name]));
+                if let Some(key) = self.pane_showing(&notebook) {
+                    if self.in_pane(key, |app| app.summoned_to(&sheet, viewport)) == Some(true) {
+                        self.say(trf("{} hat dich zu sich geholt", &[&name]));
+                    }
+                } else if self.entries.iter().any(|e| e.id == notebook) || self.lib.load_notebook(&notebook).is_ok() {
+                    // Not open (closed since, or never opened): opened, as the tablet does, in the
+                    // main pane when two are open; there once its view knows its size.
+                    let opened = match &self.screen {
+                        Screen::Notebook(s) if s.panes.len() > 1 => {
+                            let main = s.main;
+                            self.replace_pane(main, &notebook, None).is_ok()
+                        }
+                        _ => self.open(&notebook).is_ok(),
+                    };
+                    if opened {
+                        self.pending_summon = Some((notebook, sheet, viewport, name));
+                    }
                 }
             }
             LiveEvent::Role { write, .. } => {
@@ -2751,6 +2777,15 @@ impl App {
 
     /// Shows `r` (sheet points) of `sheet` in the pane messages are for (jump to / follow /
     /// summoned).
+    /// Summoned to `r` on `sheet`: a page in a folded group is unfolded first (it isn't laid out
+    /// while folded, and the summons did nothing).
+    fn summoned_to(&mut self, sheet: &str, r: [f32; 4]) -> bool {
+        if self.pane().is_some_and(|o| o.pages.page_of_sheet(sheet).is_none()) {
+            self.reveal(sheet, r);
+        }
+        self.look_at(sheet, r)
+    }
+
     fn look_at(&mut self, sheet: &str, r: [f32; 4]) -> bool {
         let Some(o) = self.pane_mut() else { return false };
         let Some(page) = o.pages.pages.iter().find(|p| p.placed.sheet_id == sheet).map(|p| p.placed.rect) else { return false };

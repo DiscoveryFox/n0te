@@ -586,6 +586,52 @@ fn a_picture_reaches_a_guest_of_the_laptop_also_when_the_laptop_gets_it_later() 
 }
 
 #[test]
+fn strokes_the_tablet_writes_reach_a_guest_of_the_laptop_while_it_writes() {
+    // n0te Laptop shows a stroke from elsewhere live until its stored stroke comes. Each save of
+    // the tablet must reach a guest connected to the laptop soon, through the laptop.
+    let (rl, rt, rg) = (root("rel-l"), root("rel-t"), root("rel-g"));
+    let laptop = engine(&rl, "Laptop");
+    let tablet = engine(&rt, "Tablet");
+    pair(&laptop, &tablet);
+    let (nb, sheet) = notebook_with_strokes(&rl, "Vorlesung", 1);
+    wait("the tablet has the notebook", || strokes(&rt, &nb, &sheet) == 1);
+    let guest = engine(&rg, "Mia");
+    guest.join(&laptop.create_invite(&nb, Role::Read, 0).unwrap()).unwrap();
+    wait("the guest has the notebook", || strokes(&rg, &nb, &sheet) == 1);
+    for i in 0..5 {
+        add_strokes(&rt, &nb, &sheet, 1);
+        tablet.notify_local_change(&nb);
+        let t0 = Instant::now();
+        wait("the guest has the tablet's stroke", || strokes(&rg, &nb, &sheet) == 2 + i);
+        assert!(t0.elapsed() < Duration::from_secs(5), "save {i} reached the guest after {:?}", t0.elapsed());
+    }
+}
+
+#[test]
+fn the_tablet_summons_guests_connected_to_the_laptop() {
+    // The guest joined with the laptop's link: the tablet's "Zu mir holen" used to reach only
+    // its own guests. Now the laptop passes it on.
+    let (rl, rt, rg) = (root("sum-l"), root("sum-t"), root("sum-g"));
+    let laptop = engine(&rl, "Laptop");
+    let tablet = engine(&rt, "Tablet");
+    pair(&laptop, &tablet);
+    wait("online", || laptop.devices().iter().all(|d| d.online) && tablet.devices().iter().all(|d| d.online));
+    let (nb, sheet) = notebook_with_strokes(&rl, "Seminar", 1);
+    wait("the tablet has the notebook", || strokes(&rt, &nb, &sheet) == 1);
+    let guest = engine(&rg, "Mia");
+    let events = guest.events().unwrap();
+    guest.join(&laptop.create_invite(&nb, Role::Read, 0).unwrap()).unwrap();
+    wait("the guest is in", || guest.joined().iter().all(|j| j.online));
+    let view = [10.0, 200.0, 310.0, 400.0];
+    assert!(tablet.summon(&nb, None, &sheet, view).unwrap() >= 1, "passed to the laptop");
+    let e = wait_event(&events, "the tablet's summons at the guest", |e| matches!(e, Event::Summoned { .. }));
+    assert!(matches!(&e, Event::Summoned { notebook, sheet: s, viewport, .. } if *notebook == nb && *s == sheet && *viewport == view), "{e:?}");
+    // One guest by name, through the laptop too.
+    tablet.summon(&nb, Some(&guest.node_id()), &sheet, [0.0, 0.0, 300.0, 200.0]).unwrap();
+    wait_event(&events, "summoned by name", |e| matches!(e, Event::Summoned { viewport, .. } if viewport[2] == 300.0));
+}
+
+#[test]
 fn live_presence_strokes_and_open_requests() {
     let (ra, rb) = (root("la"), root("lb"));
     let a = engine(&ra, "Laptop");
