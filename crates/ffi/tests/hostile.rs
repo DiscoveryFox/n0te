@@ -162,6 +162,14 @@ fn plot(r: &mut Rng) -> FfiPlot {
 
 #[test]
 fn plot_calls_take_any_plot() {
+    // Deep expressions (a product of 240 factors, typed as "aaa…") are allowed up to the core's
+    // MAX_DEPTH; their recursion fits an optimised build's thread easily, an unoptimised one
+    // (CI's cargo test, with its big frames) only on a larger stack.
+    let stack = if cfg!(debug_assertions) { 32 << 20 } else { 2 << 20 };
+    std::thread::Builder::new().stack_size(stack).spawn(plot_calls).expect("thread").join().expect("no panic");
+}
+
+fn plot_calls() {
     let mut r = Rng(2);
     for _ in 0..15 {
         let p = plot(&mut r);
