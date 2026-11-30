@@ -59,8 +59,11 @@ Legend: ● available · ◐ partly / built but not yet tried on real hardware (
 | [Guests](#guests) | ● | ● | ◐ | ◐ |
 | [Version history](#version-history) | – (the laptop keeps it) | ● | ◐ | ◐ |
 
-n0te Laptop draws no ink by design: handwriting is the tablet's job. n0te Tablet for Windows is
-n0te Laptop's interface plus the tablet's tools: the Windows pen (pressure, tilt, eraser end,
+n0te looks the same everywhere: n0te Laptop and n0te Tablet use the Android app's controls,
+icons, menus and dialogs (one floating bar of tools, the page chips at the bottom right, the
+outline as a panel). n0te Laptop draws no ink by design: handwriting is the tablet's job. n0te
+Tablet (for tablets and for laptops with a pen or touch screen) is n0te Laptop plus the
+tablet's tools: the Windows pen (pressure, tilt, eraser end,
 barrel button, hover, palm rejection), the tablet's pen types and palettes, eraser, lasso, shapes
 and arrowheads (the same recognizers as the Android app, ported to the shared core), insert space,
 ruler, Geodreieck, protractor, compass, paint bucket, writing magnifier, scribble to delete, the "+" at the page edges, boards on their own,
@@ -220,7 +223,8 @@ laptop's webcam). See [Pairing quickstart](#pairing-quickstart).
 
 ![A live session in n0te Laptop: the tablet's view as a red frame, its laser pointer and a stroke being written](docs/screenshots/live.png)
 
-*Example:* press LIVE on the laptop and the tablet opens the same notebook; the laptop shows where
+*Example:* on the laptop, click the tablet chip at the bottom right of a notebook and **Live
+starten**: the tablet opens the same notebook; the laptop shows where
 the tablet looks, its laser pointer and every stroke while it is being written. Either side can
 follow the other, so the laptop on a projector shows what you write on the tablet. Guests see the
 laser pointer too and can point themselves, each in their own colour.
@@ -296,11 +300,12 @@ The library lives in `~/.local/share/n0te`.
 ## Pairing quickstart
 
 1. On the laptop, make sure n0te-sync runs (Linux: `systemctl --user enable --now n0te-sync`).
-2. In n0te Laptop open Einstellungen (settings, Ctrl+,) → Geräte (devices) → **Tablet koppeln**:
+2. In n0te Laptop open Einstellungen (the gear, or Ctrl+,) → Tablet → **Tablet koppeln**:
    a QR code and a text code appear, valid for 15 minutes and for one device.
 3. On the tablet: n0te → Einstellungen → Laptop → **QR scannen** (or paste the code).
-4. Done. Notebooks now flow both ways whenever both devices are online. Press LIVE in a notebook
-   on the laptop to open it on the tablet; TEILEN (Share) creates guest links.
+4. Done. Notebooks now flow both ways whenever both devices are online. In a notebook on the
+   laptop, the tablet chip (bottom right) → **Live starten** opens it on the tablet; the share
+   button in the bar → **Gäste …** creates guest links.
 
 Sync on Windows follows once n0te-sync is ported (in progress).
 
