@@ -6,6 +6,24 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [0.37.1] - 2026-11-30
+
+### Added
+
+- Move a graph right on the page: pull an axis across itself and it moves, the picture with
+  it (pulling along it still stretches it); grab where the axes cross and the whole picture
+  follows the pen.
+
+### Fixed
+
+- A cut-out or picture pasted on the tablet now reaches guests connected through the laptop.
+  The guest asked the laptop for it before the laptop had it from the tablet, got "don't have
+  it" and never asked again. A picture that arrives after its page now shows at once, without
+  touching the page.
+- Pasting a cut-out: right after copying, a finger held on writing or a picture opens the paste
+  menu (with "Auswählen" to select instead) rather than picking it up; holding before the
+  cut-out is ready pastes it there as soon as it is, not what was copied before.
+
 ## [0.37.0] - 2026-11-27
 
 0.36.0 had no GitHub release of its own, so this release also brings its changes if you come

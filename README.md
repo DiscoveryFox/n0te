@@ -143,7 +143,9 @@ lines, circles, polygons, sliders, intersections, roots, extrema, tangents, inte
 GeoGebra commands in German or English. On squared paper they snap to the squares, and they stay
 ink: the same on every device and in the PDF. *Example:* type `f(x) = 0.5x^2 - 2` and
 `g(x) = m x + 1`: `m` becomes a slider; `Schneide(f, g)` (or `Intersect(f, g)`) marks both
-intersections as A and B, which follow when you move the slider.
+intersections as A and B, which follow when you move the slider. On the tablet an interactive
+graph also works right on the page: drag its points and sliders, pull an axis along itself to
+stretch it or across to move it, or grab where the axes cross to move the whole picture.
 
 <details>
 <summary>Its editor: algebra view, slider, input line with the commands</summary>
@@ -320,6 +322,7 @@ its changes (from [CHANGELOG.md](CHANGELOG.md)) and has these files:
 
 | Version | Date | Highlights |
 |---|---|---|
+| [0.37.1](https://github.com/DiscoveryFox/n0te/releases/tag/v0.37.1) | 2026-11-30 | Pasted cut-outs reach guests connected through the laptop; pasting onto writing works; move a graph on the page by its axes |
 | [0.37.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.37.0) | 2026-11-27 | Geodreieck, protractor and compass, true to size; a paint bucket that fills or hatches a closed area |
 | [0.36.0](CHANGELOG.md#0360---2026-11-26) (released with 0.37.0) | 2026-11-26 | Scribbling out that looks at what is underneath (colouring in stays ink); a new laser pointer guests see and use too; links in PDFs work and their table of contents becomes groups; favourite pens; dashed and dotted lines |
 | [0.35.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.35.0) | 2026-11-26 | Your own designs written with an AI; eight new designs incl. Christmas with snowfall; crash reports; a big bug hunt (data safety, crashes, Windows) with a real test suite; much faster library and long notebooks |

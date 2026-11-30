@@ -11,6 +11,12 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("0.37.1", "30. Nov. 2026", "Ausschnitte für Gäste, Einfügen und Graphen verschieben", listOf(
+            "Eingefügte Ausschnitte und Bilder kommen jetzt auch bei Gästen an, die über den Laptop verbunden sind, und erscheinen sofort",
+            "Einfügen klappt auch auf Schrift: solange etwas Kopiertes wartet, öffnet Finger-Halten auf Schrift oder einem Bild das Menü mit „Einfügen“ (und „Auswählen“)",
+            "Gleich nach dem Ausschnitt einfügen fügt ihn ein, sobald er fertig ist – nicht mehr das vorher Kopierte",
+            "Graphen auf der Seite verschieben: eine Achse quer ziehen verschiebt sie, am Schnittpunkt der Achsen greifen verschiebt das ganze Bild; entlang ziehen streckt wie bisher",
+        )),
         Entry("0.37.0", "27. Nov. 2026", "Geodreieck, Zirkel und Farbeimer", listOf(
             "Geodreieck, Winkelmesser und Zirkel neben dem Lineal: Lineal-Knopf halten und auswählen. Alles in echter Größe – das Geodreieck mit 16 cm, Millimetern und Gradskala, der Winkelmesser mit 10 cm",
             "Der Stift folgt jeder Kante, auch den Schenkeln des Geodreiecks; ein Finger verschiebt, zwei drehen (Lineal rastet bei 45°, die anderen bei 15°)",
