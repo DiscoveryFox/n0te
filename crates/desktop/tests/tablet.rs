@@ -142,6 +142,31 @@ fn the_barrel_button_does_what_it_is_set_to() {
 }
 
 #[test]
+fn a_finger_tap_follows_a_link_in_a_pdf() {
+    use iced::touch::{Event as T, Finger};
+    // The mouse writes in n0te Tablet (it stands in for the pen); a finger tap follows a link,
+    // as on the tablet where fingers don't write. Links did nothing in n0te Tablet.
+    let mut h = opened("pdflink");
+    let file = h.app.root.join("Skript.pdf");
+    std::fs::write(&file, harness::chapters_pdf()).unwrap();
+    // From the library: a notebook of its own (into an open one it would go as pages).
+    h.message(Message::Back);
+    h.events(&[]);
+    h.message(Message::ImportPdf(file));
+    let id = h.app.entries.iter().find(|e| e.title.contains("Skript")).expect("imported").id.clone();
+    h.message(Message::Open(id));
+    h.events(&[]);
+    h.frame();
+    let first = open(&h).pages.pages.iter().find(|p| p.placed.spec.pdf.as_ref().is_some_and(|p| p.1 == 0)).unwrap().placed.clone();
+    let cam = open(&h).camera;
+    let view = Rectangle::new(cam.origin, cam.viewport);
+    let at = cam.to_screen(view, first.rect.x0 + 150.0, first.rect.y0 + 132.0);
+    h.events(&[iced::Event::Touch(T::FingerPressed { id: Finger(7), position: at })]);
+    h.events(&[iced::Event::Touch(T::FingerLifted { id: Finger(7), position: at })]);
+    assert!(open(&h).camera.y > cam.y + 500.0, "jumped down to page 3: {:?} → {:?}", cam, open(&h).camera);
+}
+
+#[test]
 fn the_lasso_selects_and_delete_removes() {
     let mut h = opened("lasso");
     // Low on the page but on screen (the tool bar may take two rows).

@@ -368,3 +368,38 @@ pub fn stats(v: &mut [f32]) -> (f32, f32, f32) {
     let p = |q: f32| v[((v.len() - 1) as f32 * q).round() as usize];
     (p(0.5), p(0.95), v[v.len() - 1])
 }
+
+/// Five pages with a table of contents (Kapitel 1 › Abschnitt 1.1, Kapitel 2, Anhang) and a
+/// link on the first page to page 3.
+#[allow(dead_code)]
+pub fn chapters_pdf() -> Vec<u8> {
+    let page = |extra: &str| format!("<</Type/Page/Parent 2 0 R/Resources<<>>{extra}>>");
+    let objs = [
+        "<</Type/Catalog/Pages 2 0 R/Outlines 8 0 R>>".to_string(),
+        "<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R 6 0 R 7 0 R]/Count 5/MediaBox[0 0 595 842]>>".to_string(),
+        page("/Annots[13 0 R]"),
+        page(""),
+        page(""),
+        page(""),
+        page(""),
+        "<</Type/Outlines/First 9 0 R/Last 12 0 R/Count 3>>".to_string(),
+        "<</Title(Kapitel 1)/Parent 8 0 R/Next 11 0 R/First 10 0 R/Last 10 0 R/Count 1/Dest[3 0 R/Fit]>>".to_string(),
+        "<</Title(Abschnitt 1.1)/Parent 9 0 R/Dest[4 0 R/Fit]>>".to_string(),
+        "<</Title(Kapitel 2)/Parent 8 0 R/Prev 9 0 R/Next 12 0 R/Dest[5 0 R/Fit]>>".to_string(),
+        "<</Title(Anhang)/Parent 8 0 R/Prev 11 0 R/Dest[7 0 R/Fit]>>".to_string(),
+        "<</Type/Annot/Subtype/Link/Rect[100 700 200 720]/Dest[5 0 R/Fit]/Border[0 0 0]>>".to_string(),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f\r\n", objs.len() + 1).as_bytes());
+    for o in offs {
+        pdf.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<</Size {}/Root 1 0 R>>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    pdf
+}

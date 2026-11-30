@@ -1451,6 +1451,13 @@ pub fn pdf_panel<'a>(pdfs: &'a [(PathBuf, SystemTime)], title: &'a str) -> Eleme
     container(list).padding(18).width(Length::Fill).max_width(900).style(theme::panel).into()
 }
 
+/// Every page of the notebook as laid out with all groups open (numbers as in the outline):
+/// for picking pages to export, which may lie in folded groups.
+pub fn every_page(o: &crate::app::Open) -> Vec<n0te_core::layout::Placed> {
+    let all = o.nb.outline(true);
+    n0te_core::layout::layout(&all, &all, n0te_core::layout::Options { row_gap: 0.0, side_gap: 0.0 }).sheets
+}
+
 /// Export as a dialog (the tablet's ExportDialog): the scope as tiles (whole notebook, this
 /// page, a selection), where the side pages go (`sides_at_end`), then one primary action.
 /// Selected pages take their side pages along.
@@ -1475,10 +1482,11 @@ pub fn export_dialog<'a>(o: &'a Open, picked: &'a HashSet<String>, mode: ExportW
     ];
     if mode == ExportWhat::Picked {
         let mut chips = Vec::new();
-        // Every page on its own, side pages too ("03 L1", "03 R2"), in reading order.
-        let mut rows: Vec<&n0te_core::layout::Placed> = o.pages.pages.iter().map(|p| &p.placed).collect();
+        // Every page on its own, side pages too ("03 L1", "03 R2"), in reading order — also the
+        // ones in folded groups (only the pages laid out showed).
+        let mut rows = every_page(o);
         rows.sort_by_key(|p| (p.number, p.side));
-        for p in rows {
+        for p in &rows {
             let on = picked.contains(&p.node);
             let label = match p.side {
                 0 => format!("{:02}", p.number),

@@ -186,39 +186,6 @@ fn pdf_import_insert_and_export() {
     assert!(std::fs::metadata(&picked).unwrap().len() < bytes.len() as u64);
 }
 
-/// Five pages with a table of contents (Kapitel 1 › Abschnitt 1.1, Kapitel 2, Anhang) and a
-/// link on the first page to page 3.
-fn chapters_pdf() -> Vec<u8> {
-    let page = |extra: &str| format!("<</Type/Page/Parent 2 0 R/Resources<<>>{extra}>>");
-    let objs = [
-        "<</Type/Catalog/Pages 2 0 R/Outlines 8 0 R>>".to_string(),
-        "<</Type/Pages/Kids[3 0 R 4 0 R 5 0 R 6 0 R 7 0 R]/Count 5/MediaBox[0 0 595 842]>>".to_string(),
-        page("/Annots[13 0 R]"),
-        page(""),
-        page(""),
-        page(""),
-        page(""),
-        "<</Type/Outlines/First 9 0 R/Last 12 0 R/Count 3>>".to_string(),
-        "<</Title(Kapitel 1)/Parent 8 0 R/Next 11 0 R/First 10 0 R/Last 10 0 R/Count 1/Dest[3 0 R/Fit]>>".to_string(),
-        "<</Title(Abschnitt 1.1)/Parent 9 0 R/Dest[4 0 R/Fit]>>".to_string(),
-        "<</Title(Kapitel 2)/Parent 8 0 R/Prev 9 0 R/Next 12 0 R/Dest[5 0 R/Fit]>>".to_string(),
-        "<</Title(Anhang)/Parent 8 0 R/Prev 11 0 R/Dest[7 0 R/Fit]>>".to_string(),
-        "<</Type/Annot/Subtype/Link/Rect[100 700 200 720]/Dest[5 0 R/Fit]/Border[0 0 0]>>".to_string(),
-    ];
-    let mut pdf = b"%PDF-1.7\n".to_vec();
-    let mut offs = Vec::new();
-    for (i, o) in objs.iter().enumerate() {
-        offs.push(pdf.len());
-        pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
-    }
-    let x = pdf.len();
-    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f\r\n", objs.len() + 1).as_bytes());
-    for o in offs {
-        pdf.extend_from_slice(format!("{o:010} 00000 n\r\n").as_bytes());
-    }
-    pdf.extend_from_slice(format!("trailer\n<</Size {}/Root 1 0 R>>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
-    pdf
-}
 
 #[test]
 fn a_pdfs_table_of_contents_becomes_groups_and_its_links_jump() {
@@ -226,7 +193,7 @@ fn a_pdfs_table_of_contents_becomes_groups_and_its_links_jump() {
     let root = temp_root("pdftoc");
     let mut h = Harness::new(App::new(&root), "tiny-skia", Size::new(1600.0, 900.0), 1.0).unwrap();
     let file = root.join("Skript.pdf");
-    std::fs::write(&file, chapters_pdf()).unwrap();
+    std::fs::write(&file, harness::chapters_pdf()).unwrap();
     h.message(Message::ImportPdf(file.clone()));
     h.message(Message::Open(h.app.entries[0].id.clone()));
     h.events(&[]);
@@ -256,6 +223,26 @@ fn a_single_side_page_can_be_exported_on_its_own() {
     let path = h.app.last_export.clone().expect("exported");
     assert!(std::fs::read(&path).unwrap().starts_with(b"%PDF"));
     // The exporter counts what it wrote: just the side page, without its page.
+    let status = h.app.status.clone().unwrap_or_default();
+    assert!(status.starts_with("1 Seite exportiert"), "{status}");
+}
+
+#[test]
+fn a_page_in_a_folded_group_can_be_picked_for_export() {
+    use n0te_core::notebook::OutlineRow;
+    let mut h = opened("foldexport");
+    h.app.export_dir = h.app.root.join("out");
+    // Fold the demo's first group: its pages aren't laid out any more.
+    let group = open(&h).nb.outline(true).into_iter().find_map(|r| if let OutlineRow::Group { node, .. } = r { Some(node) } else { None }).expect("the demo has groups");
+    h.message(Message::Fold(group));
+    h.events(&[]);
+    let shown: std::collections::HashSet<String> = open(&h).pages.pages.iter().map(|p| p.placed.node.clone()).collect();
+    let all = n0te_desktop::library::every_page(open(&h));
+    let hidden = all.iter().find(|p| !shown.contains(&p.node)).expect("a page in the folded group").clone();
+    // It is offered and exported (the export dialog listed only the pages laid out).
+    h.message(Message::ShowExport(true));
+    h.message(Message::TogglePick(hidden.node.clone()));
+    h.message(Message::Export(n0te_desktop::app::ExportWhat::Picked));
     let status = h.app.status.clone().unwrap_or_default();
     assert!(status.starts_with("1 Seite exportiert"), "{status}");
 }

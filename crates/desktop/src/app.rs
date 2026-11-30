@@ -3571,7 +3571,7 @@ impl App {
             ExportWhat::Picked => {
                 // Each picked page on its own (a side page without its page works too).
                 let picked = self.export.clone().unwrap_or_default();
-                Some(o.pages.pages.iter().filter(|p| picked.contains(&p.placed.node)).map(|p| p.placed.sheet_id.clone()).collect())
+                Some(library::every_page(o).into_iter().filter(|p| picked.contains(&p.node)).map(|p| p.sheet_id).collect())
             }
         };
         if selected.as_ref().is_some_and(|s| s.is_empty()) {
@@ -4080,7 +4080,8 @@ impl App {
             let ruler = self.tablet.ruler.filter(|(k, _)| *k == key).map(|(_, r)| r);
             let view = iced::Rectangle::new(o.camera.origin, o.camera.viewport);
             let spots = self.handles_in(key).iter().map(|h| o.camera.to_screen(view, h.at.x, h.at.y)).collect();
-            let view = page_view.on_pen(Message::Pen).finger_draws(self.tablet.finger_draws).ruler(ruler, move |r| Message::Tablet(crate::tablet::Msg::RulerMoved(key, r))).pen_spots(spots);
+            // Links in PDFs: a finger tap follows them (the mouse writes, like the pen).
+            let view = page_view.on_pen(Message::Pen).finger_draws(self.tablet.finger_draws).ruler(ruler, move |r| Message::Tablet(crate::tablet::Msg::RulerMoved(key, r))).pen_spots(spots).on_link_click(Message::OpenLink);
             // A right click (Android's finger held on the page): what can go there.
             crate::widgets::pointer(view).on_right(|at| Message::Chrome(crate::editor::Msg::Hold(at))).into()
         } else {

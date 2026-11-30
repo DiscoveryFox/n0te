@@ -1751,6 +1751,9 @@ struct State {
     mouse_pen: Option<std::time::Instant>,
     /// Fingers on the view (id → position), for panning and pinching.
     fingers: Vec<(u64, Point)>,
+    /// A single finger down that hasn't moved yet (id, where, when): lifted soon, it's a tap
+    /// (n0te Tablet follows a link with it, as the tablet does where fingers don't write).
+    tap: Option<(u64, Point, std::time::Instant)>,
     /// Finger writing: the finger that writes and since when.
     finger_pen: Option<(u64, std::time::Instant)>,
     /// Fingers moving the ruler: the first (id, position), a second that turns it, the ruler
@@ -1992,6 +1995,7 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
                     match *t {
                         touch::Event::FingerPressed { id, position } => {
                             if bounds.contains(position) && state.fingers.len() < 2 {
+                                state.tap = state.fingers.is_empty().then(|| (id.0, position, std::time::Instant::now()));
                                 state.fingers.push((id.0, position));
                                 shell.capture_event();
                             }
@@ -2000,9 +2004,30 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
                         touch::Event::FingerMoved { id, position } => {
                             let Some(f) = state.fingers.iter_mut().find(|f| f.0 == id.0) else { return };
                             f.1 = position;
+                            if state.tap.is_some_and(|(t, p, _)| t == id.0 && p.distance(position) > 8.0) {
+                                state.tap = None;
+                            }
                         }
-                        touch::Event::FingerLifted { id, .. } | touch::Event::FingerLost { id, .. } => {
+                        touch::Event::FingerLifted { id, position } => {
                             state.fingers.retain(|f| f.0 != id.0);
+                            // A tap on a link follows it (also where the mouse is the pen).
+                            if let Some((t, start, at)) = state.tap.take()
+                                && t == id.0
+                                && at.elapsed().as_millis() < 450
+                                && start.distance(position) <= 8.0
+                                && let Some(m) = self.on_link.as_ref().and_then(|f| {
+                                    let p = cam.to_page(bounds, position);
+                                    self.pages.link_at(p.x, p.y).map(f)
+                                })
+                            {
+                                shell.publish(m);
+                                shell.capture_event();
+                            }
+                            return;
+                        }
+                        touch::Event::FingerLost { id, .. } => {
+                            state.fingers.retain(|f| f.0 != id.0);
+                            state.tap = None;
                             return;
                         }
                     }
