@@ -11,6 +11,13 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("0.42.0", "1. Dez. 2026", "Ein Browser neben den Notizen", listOf(
+            "Die Webseite neben dem Notizbuch ist jetzt ein kleiner Browser: sie gleitet herein, die Werkzeugleiste wird kompakt und steht nur noch über den Notizen",
+            "Eigene Leiste wie im Browser: Zurück, Vor, Neu laden, die Adresse (Tippen kopiert sie), Teilen, „Im Browser öffnen“ mit dem Symbol deines Browsers, Tauschen und Schließen",
+            "In die Notizen: Bildschirmfoto der Seite, Ausschnitt (Rahmen ziehen) oder der Link – landet auf der Seite im Blick, zum Verschieben bereit",
+            "Webseiten teilen: Titel und Adresse an jede App",
+            "Behoben: im Stift-Menü zeigte die gewählte Linie erst nach erneutem Öffnen den Haken",
+        )),
         Entry("0.41.0", "1. Dez. 2026", "Webseiten im Splitscreen", listOf(
             "Ein Weblink in einem PDF öffnet die Seite in n0te daneben im Splitscreen – wie ein zweites Notizbuch: der Strich in der Mitte ändert die Breite, ⇄ tauscht, ✕ schließt; oben Zurück, Neu laden und „Im Browser öffnen“",
             "Links auf der Seite öffnen sich im selben Bereich; Mail-, Telefon- und Store-Links gehen an ihre Apps",

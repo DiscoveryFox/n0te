@@ -6,6 +6,29 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [0.42.0] - 2026-12-01
+
+0.41.0 had no GitHub release of its own, so this release also brings its changes if you come
+from 0.40.0: web links in PDFs open the page in n0te's split screen, and the selection's line
+menu ticks the line at once (details under 0.41.0).
+
+### Changed
+
+- The web page beside a notebook is a small browser now (tablet):
+  - it slides in from its side and out when closed; the notebook's tool bar glides to a
+    compact bar over the notebook only, and back;
+  - its own bar: back, forward, reload, the address (a lock for https; a tap copies it), share,
+    "open in the browser" with that browser's own icon, swap and close; the page is a card
+    with round corners (no black band at the top any more);
+  - into the notes: a screenshot of what shows of the page, a cut-out (drag a frame over the
+    page) or its link land on the page in view, ready to be moved.
+- Share a web page (its title and address) to any app.
+
+### Fixed
+
+- The pen menu's line (solid, dashed, dotted, dash-dot) showed the line picked only after the
+  menu was opened again; it shows at once, the lines drawn as samples.
+
 ## [0.41.0] - 2026-12-01
 
 ### Added
