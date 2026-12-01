@@ -6,6 +6,22 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [0.44.1] - 2026-12-01
+
+Fewer hitches on weak graphics chips and on the tablet's first formula.
+
+### Changed
+
+- n0te Tablet / Laptop: a frame hands the graphics chip only so much new ink; the rest follows
+  in the next frames. Zooming or scrolling onto a full page no longer stalls one frame while
+  the driver takes in all of it (the worst frames on an integrated Intel chip about a third
+  shorter).
+- n0te Tablet / Laptop: text boxes and typed pages keep to a few text sizes while a zoom is
+  under way and take the exact size once it rests: pinch-zooming a page of typed notes is
+  about twice as smooth.
+- Tablet (Android): the first formula on a page no longer freezes the page for a moment: the
+  formula fonts and tables load in the background when n0te starts.
+
 ## [0.44.0] - 2026-12-01
 
 Faster everywhere: fewer dropped frames while writing, scrolling and zooming, also on slow

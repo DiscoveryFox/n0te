@@ -11,6 +11,9 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("0.44.1", "1. Dez. 2026", "Formeln ohne Ruckler", listOf(
+            "Die erste Formel auf einer Seite hält die Seite nicht mehr kurz an: die Schriften und Tabellen der Formeln werden beim Start im Hintergrund geladen",
+        )),
         Entry("0.44.0", "1. Dez. 2026", "Flüssiger", listOf(
             "Ein schwebender Stift zeichnet nur noch seinen Zeiger neu, nicht mehr die ganzen Seiten – auch ohne Zeiger",
             "Notizbuch öffnen und Rückgängig warten nicht mehr, bis die Überschriften aller Seiten gelesen sind",
