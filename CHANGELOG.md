@@ -24,6 +24,9 @@ machines and weak graphics.
 - n0te Tablet / Laptop: a huge page coming into view fills in over a few frames instead of
   freezing the window for a moment; one less full-screen graphics pass per frame (paper
   ruling), the "+" handles and the pen's hover ring are drawn without one too.
+- n0te Tablet / Laptop: panning and zooming no longer send all the ink in view to the graphics
+  chip again with every frame, only where it now is: panning a page of handwriting takes half
+  the time per frame or less (iced's wgpu renderer, patched in third_party/iced_wgpu).
 - n0te Tablet / Laptop: big pages (a page full of dense writing) are read in the background
   also when they come into view: the page shows paper for a moment instead of the window
   freezing for up to a second (opening such a notebook: worst frame 343 → 30 ms).

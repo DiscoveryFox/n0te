@@ -118,7 +118,10 @@ def shipped_crates(meta):
         for d in nodes[i]["deps"]:
             if any(k["kind"] is None for k in d["dep_kinds"]):
                 todo.append(d["pkg"])
-    return sorted((pkgs[i] for i in seen if pkgs[i]["source"] is not None), key=lambda p: (p["name"], p["version"]))
+    # Crates from crates.io, and the ones kept patched under third_party/ (still theirs).
+    def third(p):
+        return p["source"] is not None or "/third_party/" in p["manifest_path"].replace(os.sep, "/")
+    return sorted((pkgs[i] for i in seen if third(pkgs[i])), key=lambda p: (p["name"], p["version"]))
 
 
 def spdx(expr):
