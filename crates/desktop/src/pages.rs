@@ -2373,7 +2373,7 @@ const PREPARE_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
 
 /// How long a frame may spend building ink meshes while it draws (after [`PREPARE_BUDGET`]
 /// before it); what is left comes in the next frames. Every ordinary page fits many times over.
-const INK_DRAW_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
+const INK_DRAW_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
 
 /// Pixels per wheel "line".
 const LINE_PX: f32 = 48.0;
