@@ -85,6 +85,8 @@ class NotebookView(context: Context) : View(context) {
         fun onFingerHold(x: Float, y: Float, onSomething: Boolean) {}
         /** A link to page [sheetId] of this notebook was followed: true if the pane opened it (beside); else the view jumps there. */
         fun onPageLink(sheetId: String): Boolean = false
+        /** A web link was followed: true if the pane shows it beside (in n0te); else the browser opens it. */
+        fun onWebLink(url: String): Boolean = false
         /** Following another view ended because the page was moved by hand. */
         fun onFollowStopped() {}
         /** The writing magnifier closed by itself (a board opened). */
@@ -3943,9 +3945,9 @@ class NotebookView(context: Context) : View(context) {
             val lower = uri.lowercase()
             // Only web and mail links leave n0te.
             if (!(lower.startsWith("https://") || lower.startsWith("http://") || lower.startsWith("mailto:"))) { listener?.onMessage("Link nicht geöffnet: $uri"); return true }
-            // Beside n0te in Android's split screen (large screens), as a page opens beside.
-            val beside = if (Settings.linksOpen == "beside") android.content.Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT else 0
-            runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(uri)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or beside)) }
+            // A web page beside, in n0te's split screen (Einstellungen › Seiten & Ansicht), like a page.
+            if (listener?.onWebLink(uri) == true) return true
+            runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(uri)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
                 .onFailure { listener?.onMessage("Kein Programm für diesen Link") }
             return true
         }

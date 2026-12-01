@@ -159,7 +159,7 @@ class SettingsActivity : ComponentActivity() {
                                 Toggle("pdf_chapters", "Inhaltsverzeichnis von PDFs übernehmen", "Beim Import werden Kapitel zu Gruppen, einseitige Kapitel zu Seitentiteln", Settings.pdfChapters)
                                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text("Links in PDFs öffnen", color = Ui.Chalk, fontSize = 15.sp)
-                                    Text("Eine Seite des Notizbuchs daneben im Splitscreen, eine Webseite neben n0te; oder hier", color = Ui.Muted, fontSize = 12.sp)
+                                    Text("Eine Seite des Notizbuchs oder eine Webseite daneben im Splitscreen von n0te; oder hier (Webseiten dann im Browser)", color = Ui.Muted, fontSize = 12.sp)
                                     androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                         listOf("beside" to "Daneben", "here" to "Hier").forEach { (v, l) -> Choice(l, Settings.linksOpen == v) { Settings.set("links_open", v); tick++ } }
                                     }

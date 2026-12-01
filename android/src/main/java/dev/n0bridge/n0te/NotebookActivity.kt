@@ -264,6 +264,11 @@ class NotebookActivity : ComponentActivity() {
     private var closingPane by mutableIntStateOf(-1)
     /** Where the panes are (px, window coordinates), in [panes] order. */
     private var paneRects by mutableStateOf<List<Area>>(emptyList())
+    /** The split's places (slot order: left / top first): the panes' and the web page's. */
+    private var slotRects by mutableStateOf<List<Area>>(emptyList())
+    /** A web page beside the notebook (a link followed in a PDF), or null; [webRect]: where. */
+    private var web by mutableStateOf<WebPane?>(null)
+    private var webRect by mutableStateOf(Area.NONE)
     /** The shared toolbar's bounds: touching it doesn't change the active pane. */
     private var toolbarRect: androidx.compose.ui.geometry.Rect? = null
 
@@ -316,9 +321,21 @@ class NotebookActivity : ComponentActivity() {
         splitLayout = SplitLayout(this).apply {
             gap = (resources.displayMetrics.density * 6).toInt()
             setBackgroundColor(android.graphics.Color.BLACK)
-            onLaidOut = { r -> if (r != paneRects) paneRects = r }
+            onLaidOut = { r ->
+                if (r != slotRects) slotRects = r
+                // With a web page beside: the notebook has the other place.
+                val w = web
+                val mine = if (w != null && r.size == 2) listOf(r[1 - w.slot]) else r
+                if (mine != paneRects) paneRects = mine
+                val wr = if (w != null) r.getOrElse(w.slot) { Area.NONE } else Area.NONE
+                if (wr != webRect) webRect = wr
+            }
             // Each pane's container in its pane's place (swapping changes the panes' order only).
-            slotOf = { v -> panes.indexOfFirst { it.container === v } }
+            slotOf = { v ->
+                val w = web
+                if (w != null && v === w.container) w.slot
+                else panes.indexOfFirst { it.container === v }.let { i -> if (w != null && i == 0) 1 - w.slot else i }
+            }
         }
         // The design's type for all of it (the sidebar, dialogs and the status line had the system font).
         val chrome = ComposeView(this).apply { setContent { N0teType { Chrome() } } }
@@ -387,6 +404,7 @@ class NotebookActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        web?.resume()
         SyncHub.listen(syncListener)
         SyncHub.refreshGuests()
         // Changed elsewhere while paused (nobody listened): read it now, not only at the next change.
@@ -421,6 +439,7 @@ class NotebookActivity : ComponentActivity() {
             laptopFollows = false
         }
         SyncHub.unlisten(syncListener)
+        web?.pause()
         remoteSeen.clear()
         for (p in panes) remoteSeen[p.nbId] = SyncHub.remoteChangeCount(p.nbId)
         if (SyncHub.openNotebook == mainPane?.nbId) SyncHub.openNotebook = null
@@ -434,6 +453,7 @@ class NotebookActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        closeWeb()
         panes.forEach { it.inkOverlay.release() }
         Handwriting.offChange(handwritingListener)
         if (PdfTiles.listener === redraw) PdfTiles.listener = null
@@ -472,6 +492,8 @@ class NotebookActivity : ComponentActivity() {
     }
 
     private fun addPane(p: Pane, index: Int = panes.size) {
+        // A second notebook takes the web page's place.
+        if (panes.isNotEmpty()) closeWeb()
         val container = p.build()
         panes.add(index, p)
         splitLayout.addView(container, index)
@@ -529,8 +551,73 @@ class NotebookActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Opens the web page [url] beside the notebook, in n0te (a link in a PDF): in the web pane if
+     * one is open, else a new one; a second notebook gives way to it.
+     */
+    private fun openWeb(from: Pane, url: String) {
+        from.menu = null
+        showAlone(null)
+        web?.let { it.load(url); return }
+        panes.firstOrNull { it !== from }?.let { closePane(it) }
+        val w = WebPane(this, url) { u -> openOutside(u) }
+        w.slot = 1
+        web = w
+        splitLayout.addView(w.container)
+        splitLayout.requestLayout()
+        if (Settings.str("web_hint_seen", "") != "1") {
+            Settings.set("web_hint_seen", "1")
+            from.flash("Die Webseite daneben: der Strich in der Mitte ändert die Breite, ✕ schließt sie")
+        }
+    }
+
+    /** Closes the web page beside the notebook. */
+    private fun closeWeb() {
+        val w = web ?: return
+        web = null
+        webRect = Area.NONE
+        splitLayout.removeView(w.container)
+        w.destroy()
+        splitLayout.requestLayout()
+    }
+
+    /** A link that leaves n0te (mail, phone, a page in the browser). */
+    private fun openOutside(u: android.net.Uri) {
+        runCatching { startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, u).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            .onFailure { act.flash("Kein Programm für diesen Link") }
+    }
+
+    /** The web page's head: back, its title, reload, in the browser, swap, close; a line while it loads. */
+    @Composable
+    private fun WebHead(w: WebPane, modifier: Modifier) {
+        @Composable
+        fun Btn(g: Glyph, label: String, enabled: Boolean = true, onClick: () -> Unit) =
+            Box(Modifier.size(34.dp).clip(CircleShape).clickable(enabled = enabled, onClickLabel = label, onClick = onClick), contentAlignment = Alignment.Center) {
+                GlyphIcon(g, if (enabled) Ui.Chalk else Ui.Muted, 16.dp)
+            }
+        Column(modifier) {
+            Row(Modifier.bar(18f).padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                Btn(Glyph.BACK, "Zurück", w.canBack) { w.back() }
+                Text(w.title, color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false).widthIn(max = 240.dp).padding(horizontal = 4.dp))
+                Btn(Glyph.REDO, "Neu laden") { w.reload() }
+                Btn(Glyph.SHARE, "Im Browser öffnen") { openOutside(android.net.Uri.parse(w.url)) }
+                Btn(Glyph.SWAP, "Seiten tauschen") { swapPanes() }
+                Btn(Glyph.CLOSE, "Schließen") { closeWeb() }
+            }
+            if (w.progress in 1..99) Box(Modifier.padding(horizontal = 14.dp).fillMaxWidth(w.progress / 100f).height(2.dp).background(Ui.Red))
+        }
+    }
+
     /** Swaps left and right (top and bottom). */
     private fun swapPanes() {
+        web?.let { w ->
+            w.slot = 1 - w.slot
+            split = 1f - split
+            splitLayout.fraction = split
+            splitLayout.requestLayout()
+            return
+        }
         if (panes.size < 2) return
         val a = panes[0]
         panes.removeAt(0)
@@ -630,8 +717,22 @@ class NotebookActivity : ComponentActivity() {
                     Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(r.left, r.top) }.size(with(density) { r.width().toDp() }, with(density) { r.height().toDp() })
                         .border(2.dp, Ui.Red.copy(alpha = 0.75f)))
                 }
-                SplitDivider(rects[0], rects[1])
             }
+            // The web page beside: its head at its top (below the tool bar), the page below that.
+            web?.let { w ->
+                val r = webRect
+                if (!r.isEmpty) androidx.compose.runtime.key(w) {
+                    Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(r.left, r.top) }.size(with(density) { r.width().toDp() }, with(density) { r.height().toDp() })) {
+                        val top = with(density) { kotlin.math.max(0f, toolbarBottom - r.top).toDp() } + 8.dp
+                        val gap = with(density) { 6.dp.toPx() }
+                        WebHead(w, Modifier.align(Alignment.TopCenter).padding(top = top, start = 10.dp, end = 10.dp).onGloballyPositioned { c ->
+                            w.topRoom((c.boundsInRoot().bottom - r.top + gap).toInt())
+                        })
+                    }
+                }
+            }
+            val sr = slotRects
+            if ((isSplit || web != null) && sr.size == 2) SplitDivider(sr[0], sr[1])
             // A page dragged out of the outline: where it would open beside (bright when it would).
             panes.firstOrNull { p -> p.dragNode != null && p.dragMoved && p.rows.any { it is FfiOutlineRow.Sheet && it.node == p.dragNode } }?.let { src ->
                 val si = panes.indexOf(src)
@@ -695,7 +796,15 @@ class NotebookActivity : ComponentActivity() {
                 onDragEnd = {
                     closingPane = -1
                     when (val rel = SplitGeometry.release(split)) {
-                        is SplitGeometry.Release.Close -> panes.getOrNull(rel.pane)?.let { closePane(it) }
+                        is SplitGeometry.Release.Close -> {
+                            val w = web
+                            when {
+                                w == null -> panes.getOrNull(rel.pane)?.let { closePane(it) }
+                                rel.pane == w.slot -> closeWeb()
+                                // The notebook doesn't close for the web page: it keeps a little room.
+                                else -> { split = if (rel.pane == 0) SplitGeometry.CLOSE_AT else 1f - SplitGeometry.CLOSE_AT; splitLayout.fraction = split }
+                            }
+                        }
                         is SplitGeometry.Release.Snap -> { split = rel.fraction; splitLayout.fraction = split }
                     }
                 },
@@ -704,7 +813,7 @@ class NotebookActivity : ComponentActivity() {
                 change.consume()
                 at += if (across) d.x else d.y
                 split = (at / totalNow).coerceIn(0.05f, 0.95f)
-                closingPane = SplitGeometry.closing(split)
+                closingPane = SplitGeometry.closing(split).let { c -> web?.let { w -> if (c >= 0 && c != w.slot) -1 else c } ?: c }
                 splitLayout.fraction = split.coerceIn(0.1f, 0.9f)
             }
         }
@@ -1647,6 +1756,13 @@ class NotebookActivity : ComponentActivity() {
          * split with this notebook there), when the setting says so. With another notebook beside,
          * here (it isn't closed for a link).
          */
+        /** A web link in a PDF: the page beside, in n0te, when the setting says so (else the browser). */
+        override fun onWebLink(url: String): Boolean {
+            if (Settings.linksOpen != "beside" || !WebLinks.isWeb(url)) return false
+            openWeb(this@Pane, url)
+            return true
+        }
+
         override fun onPageLink(sheetId: String): Boolean {
             if (Settings.linksOpen != "beside") return false
             val other = panes.firstOrNull { it !== this@Pane }
