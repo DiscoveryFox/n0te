@@ -1205,9 +1205,15 @@ impl LiveInk {
             return Some(cache.clone());
         }
         let meshes = ink_meshes_tol([(self.points.as_slice(), &self.brush)], 0.0, clip);
-        all.retain(|m| m.0 != slot);
         if meshes.is_empty() {
+            all.retain(|m| m.0 != slot);
             return None;
+        }
+        // The same cache updated (a new one each sample meant new GPU buffers each frame).
+        if let Some(m) = all.iter_mut().find(|m| m.0 == slot) {
+            m.1 = key;
+            m.2.update(Arc::from(meshes));
+            return Some(m.2.clone());
         }
         let cache = mesh::Cache::new(Arc::from(meshes));
         all.push((slot, key, cache.clone()));
@@ -1405,11 +1411,10 @@ impl Pages {
             while let Ok((sheet, got)) = f.worker.result() {
                 let asked = f.asked.borrow_mut().remove(&sheet);
                 let Some(page) = self.pages.iter().find(|p| p.placed.sheet_id == sheet) else { continue };
-                if let Some(content) = got
-                    && asked == Some(page.generation.get())
-                    && page.content.borrow().is_none()
-                {
-                    *page.content.borrow_mut() = Some(Rc::new(content.into_content()));
+                if asked == Some(page.generation.get()) && page.content.borrow().is_none() {
+                    // Not readable: empty, as reading it here would have given (else it would be
+                    // asked for again and again).
+                    *page.content.borrow_mut() = Some(Rc::new(got.map(Fetched::into_content).unwrap_or_default()));
                 }
             }
         }

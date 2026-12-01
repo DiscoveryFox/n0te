@@ -11,7 +11,7 @@
 //! `N0TE_BACKEND=tiny-skia|wgpu|gpu|gpu-nomsaa` (default wgpu, falls back to tiny-skia): "gpu"
 //! times frames as a window shows them (rendered and waited for on the GPU, never read back;
 //! "wgpu" reads every frame back, which costs more than most frames), "gpu-nomsaa" the same
-//! without the triangle antialiasing.
+//! without the triangle antialiasing. `N0TE_SCALE=2`: a screen scaled to 200 %.
 //!
 //!   cargo run --profile fast -p n0te-desktop --example perf -- look <dir> [words]
 //!
@@ -389,12 +389,15 @@ fn storage(lib: &Library, id: &str, sheet: &str) {
 /// The harness for `backend`: "tiny-skia", "wgpu" (frames read back, like screenshots), or
 /// "gpu" / "gpu-nomsaa" (frames timed as a window shows them, with or without the triangle
 /// antialiasing the app uses). Falls back to tiny-skia.
+/// `N0TE_SCALE` (default 1): the screen's scale factor (a Windows tablet at 200 %: 2), the
+/// window as many times more pixels.
 fn harness(root: &std::path::Path, backend: &str, size: Size) -> Harness {
+    let scale: f32 = std::env::var("N0TE_SCALE").ok().and_then(|s| s.parse().ok()).unwrap_or(1.0);
     let h = match backend {
-        "gpu" | "gpu-nomsaa" => Harness::new_gpu(App::new(root), size, 1.0, backend == "gpu"),
-        b => Harness::new(App::new(root), b, size, 1.0),
+        "gpu" | "gpu-nomsaa" => Harness::new_gpu(App::new(root), size, scale, backend == "gpu"),
+        b => Harness::new(App::new(root), b, size, scale),
     };
-    h.or_else(|| Harness::new(App::new(root), "tiny-skia", size, 1.0)).expect("renderer")
+    h.or_else(|| Harness::new(App::new(root), "tiny-skia", size, scale)).expect("renderer")
 }
 
 fn report(label: &str, v: &mut [f32]) {

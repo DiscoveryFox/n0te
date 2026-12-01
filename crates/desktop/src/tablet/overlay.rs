@@ -3,6 +3,9 @@
 //! dragged one adds), space going into a page, the writing magnifier (its frame on the page, its
 //! strip along the bottom with its buttons).
 
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer;
+use iced::advanced::widget::{self, Widget};
 use iced::widget::canvas::{self, Path, Stroke};
 use iced::widget::{button, container, pin, row};
 use iced::{Color, Element, Length, Point, Rectangle, Renderer, Size, Theme, mouse};
@@ -36,14 +39,10 @@ struct Overlay {
     lasso: Option<Vec<Point>>,
     /// The selection's frame in page coordinates.
     frame: Option<Rect>,
-    /// The pen hovering: where (page coordinates) and the ring's radius in px.
-    hover: Option<(Point, f32)>,
     ruler: Option<tools::Ruler>,
     compass: Option<super::CompassState>,
     ink: Color,
-    /// The "+" (page points), the one held, and the page it adds (with how sure: 0.25–1).
-    handles: Vec<(HandleDir, Point)>,
-    held: Option<HandleDir>,
+    /// The page a held "+" adds (with how sure: 0.25–1).
     ghost: Option<(Rect, f32)>,
     space: Option<SpaceMarks>,
     loupe: Option<Frame>,
@@ -107,21 +106,6 @@ impl canvas::Program<Message> for Overlay {
             frame.fill(&rect, Color { a: 0.2 * a, ..Color::WHITE });
             frame.stroke(&rect, dashed(Color { a, ..accent }, 1.5, &[10.0, 7.0]));
         }
-        for (dir, p) in &self.handles {
-            let c = at(p.x, p.y);
-            let r = tools::HANDLE_R;
-            let active = self.held == Some(*dir);
-            frame.fill(&Path::circle(c, r), if active { accent } else { theme::p().surface });
-            frame.stroke(&Path::circle(c, r), Stroke::default().with_color(theme::p().border).with_width(1.5));
-            let k = r * 0.42;
-            let plus = Path::new(|b| {
-                b.move_to(Point::new(c.x - k, c.y));
-                b.line_to(Point::new(c.x + k, c.y));
-                b.move_to(Point::new(c.x, c.y - k));
-                b.line_to(Point::new(c.x, c.y + k));
-            });
-            frame.stroke(&plus, Stroke::default().with_color(if active { Color::WHITE } else { theme::p().muted }).with_width(2.0).with_line_cap(canvas::LineCap::Round));
-        }
         if let Some(pts) = &self.lasso
             && pts.len() > 1
         {
@@ -139,10 +123,6 @@ impl canvas::Program<Message> for Overlay {
             let rect = Path::rectangle(Point::new(a.x - 6.0, a.y - 6.0), iced::Size::new(b.x - a.x + 12.0, b.y - a.y + 12.0));
             frame.fill(&rect, Color { a: 0.06, ..accent });
             frame.stroke(&rect, Stroke::default().with_color(accent).with_width(1.5));
-        }
-        if let Some((p, r)) = self.hover {
-            let c = at(p.x, p.y);
-            frame.stroke(&Path::circle(c, r), Stroke::default().with_color(Color { a: 0.7, ..theme::INK }).with_width(1.0));
         }
         vec![frame.into_geometry()]
     }
@@ -335,11 +315,67 @@ fn view<'a>(app: &'a App, t: &'a Tablet, o: &'a Open) -> Option<Element<'a, Mess
         let line = t.flow.as_ref().filter(|f| f.sheet == p.sheet_id).map(|f| (f.top + f.bottom) / 2.0);
         Some((Rectangle::new(Point::new(band.x - o.camera.origin.x, band.y - o.camera.origin.y), band.size()), glyph, line))
     });
-    if lasso.is_none() && frame.is_none() && hover.is_none() && ruler.is_none() && compass.is_none() && handles.is_empty() && ghost.is_none() && space.is_none() && loupe.is_none() && flow.is_none() {
-        return None;
-    }
     let held = held.map(|h| h.handle.dir);
-    Some(canvas::Canvas::new(Overlay { camera: o.camera, lasso, frame, hover, ruler, compass, ink: crate::pages::argb(t.ink() | 0xFF00_0000), handles, held, ghost, space, loupe, flow }).width(Length::Fill).height(Length::Fill).into())
+    // The "+" and the hovering pen's ring are round boxes (no meshes: a layer with meshes costs
+    // the GPU a pass over the whole pane, and these show in nearly every frame).
+    let marks = (hover.is_some() || !handles.is_empty()).then(|| Element::from(Marks { camera: o.camera, hover, handles, held }));
+    if lasso.is_none() && frame.is_none() && ruler.is_none() && compass.is_none() && ghost.is_none() && space.is_none() && loupe.is_none() && flow.is_none() {
+        return marks;
+    }
+    let drawn: Element<'a, Message> = canvas::Canvas::new(Overlay { camera: o.camera, lasso, frame, ruler, compass, ink: crate::pages::argb(t.ink() | 0xFF00_0000), ghost, space, loupe, flow }).width(Length::Fill).height(Length::Fill).into();
+    Some(match marks {
+        Some(m) => iced::widget::stack![drawn, m].into(),
+        None => drawn,
+    })
+}
+
+/// The "+" beside the current row and the hovering pen's ring, as round boxes.
+struct Marks {
+    camera: Camera,
+    /// The pen hovering: where (page coordinates) and the ring's radius in px.
+    hover: Option<(Point, f32)>,
+    /// The "+" (page points) and the one held.
+    handles: Vec<(HandleDir, Point)>,
+    held: Option<HandleDir>,
+}
+
+impl Widget<Message, Theme, Renderer> for Marks {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+    fn layout(&mut self, _tree: &mut widget::Tree, _renderer: &Renderer, limits: &layout::Limits) -> layout::Node {
+        layout::Node::new(limits.max())
+    }
+    fn draw(&self, _tree: &widget::Tree, r: &mut Renderer, _theme: &Theme, _style: &renderer::Style, layout: Layout<'_>, _cursor: mouse::Cursor, _viewport: &Rectangle) {
+        use iced::advanced::Renderer as _;
+        let bounds = layout.bounds();
+        let at = |x: f32, y: f32| self.camera.to_screen(bounds, x, y);
+        let circle = |c: Point, rad: f32| Rectangle::new(Point::new(c.x - rad, c.y - rad), Size::new(rad * 2.0, rad * 2.0));
+        let accent = theme::p().accent;
+        r.with_layer(bounds, |r| {
+            for (dir, p) in &self.handles {
+                let c = at(p.x, p.y);
+                let rad = tools::HANDLE_R;
+                let active = self.held == Some(*dir);
+                r.fill_quad(renderer::Quad { bounds: circle(c, rad), border: iced::Border { color: theme::p().border, width: 1.5, radius: rad.into() }, ..Default::default() }, if active { accent } else { theme::p().surface });
+                let k = rad * 0.42;
+                let plus = if active { Color::WHITE } else { theme::p().muted };
+                for bar in [Rectangle::new(Point::new(c.x - k - 1.0, c.y - 1.0), Size::new(2.0 * k + 2.0, 2.0)), Rectangle::new(Point::new(c.x - 1.0, c.y - k - 1.0), Size::new(2.0, 2.0 * k + 2.0))] {
+                    r.fill_quad(renderer::Quad { bounds: bar, border: iced::Border { radius: 1.0.into(), ..Default::default() }, ..Default::default() }, plus);
+                }
+            }
+            if let Some((p, rad)) = self.hover {
+                let c = at(p.x, p.y);
+                r.fill_quad(renderer::Quad { bounds: circle(c, rad + 0.5), border: iced::Border { color: Color { a: 0.7, ..theme::INK }, width: 1.0, radius: (rad + 0.5).into() }, ..Default::default() }, Color::TRANSPARENT);
+            }
+        });
+    }
+}
+
+impl<'a> From<Marks> for Element<'a, Message> {
+    fn from(m: Marks) -> Self {
+        Element::new(m)
+    }
 }
 
 /// The writing magnifier's strip over its pane: the frame's part of the page, large (its own

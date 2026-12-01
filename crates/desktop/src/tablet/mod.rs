@@ -348,6 +348,9 @@ pub struct Tablet {
     /// Sheets kept open so their undo history lives on: (notebook, sheet) → sheet, and the
     /// notebook's change stamp when it last caught up with its file.
     pub(crate) sheets: HashMap<(String, String), (std::sync::Arc<Sheet>, u64)>,
+    /// Each notebook's change stamp as last read, and when (read again after [`STAMP_FRESH`]:
+    /// the eraser asks for its sheet with every sample, and reading a file each time adds up).
+    stamps: HashMap<String, (std::time::Instant, u64)>,
     /// Our edits, oldest first (undo goes back through them across pages); and what was undone.
     undo: Vec<Edit>,
     redo: Vec<Edit>,
@@ -393,6 +396,7 @@ impl Default for Tablet {
             index_due: HashMap::new(),
             indexing: false,
             sheets: HashMap::new(),
+            stamps: HashMap::new(),
             undo: Vec::new(),
             redo: Vec::new(),
             // Unique enough across restarts (live ids only tell strokes apart while drawn).
@@ -1462,7 +1466,15 @@ impl App {
     /// The sheet kept open for edits (and undo), loaded on first use.
     pub(crate) fn tablet_sheet(&mut self, nb: &str, sheet: &str) -> Option<&Sheet> {
         let k = (nb.to_string(), sheet.to_string());
-        let stamp = self.lib.change_stamp(nb);
+        let now = std::time::Instant::now();
+        let stamp = match self.tablet.stamps.get(nb) {
+            Some((at, s)) if now.duration_since(*at) < STAMP_FRESH => *s,
+            _ => {
+                let s = self.lib.change_stamp(nb);
+                self.tablet.stamps.insert(nb.to_string(), (now, s));
+                s
+            }
+        };
         if !self.tablet.sheets.contains_key(&k) {
             let s = self.lib.load_sheet(nb, sheet).ok()?;
             self.tablet.sheets.insert(k.clone(), (std::sync::Arc::new(s), stamp));
@@ -1723,6 +1735,10 @@ impl App {
         self.tablet.drawing.as_ref().is_some_and(|d| !d.snapped) || self.tablet.loupe.as_ref().is_some_and(|l| l.advance_at.is_some()) || self.tablet.flow.as_ref().is_some_and(|f| f.due.is_some())
     }
 }
+
+/// How long a notebook's change stamp read for [`App::tablet_sheet`] counts as current. Edits
+/// from elsewhere merge in the CRDT either way; they show at most this much later.
+const STAMP_FRESH: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// A live-ink key for a preview stroke (selection being moved).
 fn hash_id(s: &str) -> u64 {
