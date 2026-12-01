@@ -349,6 +349,27 @@ fn a_selection_shows_its_actions_beside_it_and_they_act() {
 }
 
 #[test]
+fn picking_a_line_keeps_the_menu_open_and_ticks_it_at_once() {
+    use n0te_desktop::editor::{self, Menu};
+    use n0te_desktop::tablet::toolbar::{selection_line, tool_id};
+    let mut h = opened("linemenu");
+    let (nb, sheet, a) = first_page(&h, 0.3, 0.6);
+    drag(&mut h, a, Point::new(a.x + 60.0, a.y), 6);
+    lasso_around(&mut h, a, 60.0);
+    let b = h.bounds_of(tool_id("line")).expect("Linie in the selection's bar");
+    h.message(Message::Chrome(editor::Msg::Open(Menu::Line, b)));
+    assert_eq!(selection_line(&h.app), (1, 0, Some(0)), "a solid pen stroke");
+    let picked = h.app.tablet.selection.as_ref().expect("a selection").ids.clone();
+    let dotted = h.find(n0te_desktop::i18n::tr("Gepunktet")).expect("Gepunktet in the menu");
+    h.click(dotted.center());
+    // Still open, and it says the selection is dotted now (the page too).
+    assert_eq!(h.app.chrome.menu.map(|(m, _)| m), Some(Menu::Line), "the menu stays open");
+    assert_eq!(selection_line(&h.app).2, Some(2), "ticked at once");
+    let s: Vec<_> = strokes(&h, &nb, &sheet).into_iter().filter(|st| picked.contains(&st.id)).collect();
+    assert!(s.len() == 1 && s[0].brush.dash() == 2, "the stroke is dotted");
+}
+
+#[test]
 fn the_tool_bar_fits_a_small_pen_laptop() {
     use n0te_desktop::editor;
     use n0te_desktop::tablet::toolbar::tool_id;

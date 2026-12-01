@@ -439,7 +439,9 @@ pub const LINE_DONE: [&str; 4] = ["durchgezogen", "gestrichelt", "gepunktet", "s
 
 /// The selection's line: the four lines drawn, the selection's ticked (when its strokes that can
 /// have one share it); a word when none can (pencil, marker).
-fn line_menu(app: &App) -> Element<'_, Message> {
+/// The selection's lines: how many strokes can be dashed, how many can't (pencil, marker), and
+/// the line they all share (None: mixed, or none to dash).
+pub fn selection_line(app: &App) -> (usize, usize, Option<u8>) {
     let t = &app.tablet;
     let (mut n, mut others, mut dashes) = (0, 0, std::collections::BTreeSet::new());
     if let Some(sel) = &t.selection
@@ -457,12 +459,17 @@ fn line_menu(app: &App) -> Element<'_, Message> {
             }
         }
     }
+    let shared = if dashes.len() == 1 { dashes.first().copied() } else { None };
+    (n, others, shared)
+}
+
+fn line_menu(app: &App) -> Element<'_, Message> {
+    let (n, others, shared) = selection_line(app);
     let mut items = vec![ui::section(tr("Linie"))];
     if n == 0 {
         items.push(container(text(tr("Bleistift und Marker zeichnen nur durchgezogen; Linien gibt es für Stift-Striche und Füllungen.")).size(12).color(p().muted)).padding([8, 16]).into());
         return ui::menu(280.0, items);
     }
-    let shared = if dashes.len() == 1 { dashes.first().copied() } else { None };
     for d in 0..4u8 {
         let sample: Element<'_, Message> = canvas(DashSample(d)).width(56).height(14).into();
         let mut r = row![sample, text(tr(LINE_NAMES[d as usize])).size(14).width(Length::Fill)].spacing(14).align_y(Alignment::Center);

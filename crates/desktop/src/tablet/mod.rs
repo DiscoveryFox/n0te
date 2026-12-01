@@ -730,7 +730,8 @@ impl App {
                 }
             }
             Msg::SetSelectionDash(d) => {
-                self.chrome.menu = None;
+                // The menu stays open: its tick moves to the line picked at once (closed, the
+                // pick only showed when it was opened again).
                 let Some(sel) = self.tablet.selection.clone() else { return Task::none() };
                 let d = d.min(3);
                 let (mut ids, mut others) = (Vec::new(), 0);

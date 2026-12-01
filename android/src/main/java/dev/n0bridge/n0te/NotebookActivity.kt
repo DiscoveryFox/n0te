@@ -2511,6 +2511,9 @@ class NotebookActivity : ComponentActivity() {
         @Composable
         fun LineMenu() {
             val info = remember(selection) { view.selectionLine() }
+            // The menu stays open and ticks the line picked at once (closed, the pick only showed
+            // when it was opened again; the strokes change in the background).
+            var picked by remember(selection) { mutableStateOf<Int?>(null) }
             Column(Modifier.width(280.dp)) {
                 Section("Linie")
                 if (info.dashable == 0) {
@@ -2521,7 +2524,7 @@ class NotebookActivity : ComponentActivity() {
                 LineStyle.NAMES.forEachIndexed { d, label ->
                     Row(Modifier.fillMaxWidth().clickable {
                         val n = view.setSelectionDash(d)
-                        menu = null
+                        picked = d
                         flash(when {
                             n == 0 -> "Schon ${LineStyle.DONE[d]}"
                             info.others > 0 -> "${if (n == 1) "1 Strich" else "$n Striche"} ${LineStyle.DONE[d]} · Bleistift und Marker bleiben durchgezogen"
@@ -2530,7 +2533,7 @@ class NotebookActivity : ComponentActivity() {
                     }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                         DashSample(d, Modifier.width(56.dp).height(14.dp))
                         Text(label, color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(start = 14.dp))
-                        if (info.dash == d) GlyphIcon(Glyph.CHECK, Ui.Red, 18.dp)
+                        if ((picked ?: info.dash) == d) GlyphIcon(Glyph.CHECK, Ui.Red, 18.dp)
                     }
                 }
                 if (info.others > 0) {
