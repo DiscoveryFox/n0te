@@ -3636,6 +3636,7 @@ class NotebookView(context: Context) : View(context) {
         shapeHeld = null
         removeCallbacks(holdCheck); removeCallbacks(arrowCheck)
         liveSent = 0; liveSeq = 0; liveStrokeId = System.nanoTime()
+        liveChunks.clear(); liveChunkedTo = 0; liveTail = false
         splitStroke = false
         strokeStart = now
         lastPressure = normPressure(pressure, stylus)
@@ -4802,10 +4803,50 @@ class NotebookView(context: Context) : View(context) {
     /** Samples came since the live stroke was last drawn. */
     private var liveStale = false
 
+    /**
+     * A long stroke's finished part for the low-latency layer: outlines of [LIVE_CHUNK] samples
+     * each, in screen coordinates, so a new sample computes only the rest (the whole outline
+     * every sample made a long stroke slower the longer it got). Opaque solid pens only: there
+     * the overlap of the pieces doesn't show. [liveChunkedTo]: samples they cover;
+     * [liveChunkAt]: the scale and offset they were made for; [liveTail]: [liveOutline] is only
+     * the rest (the stroke's outline is made whole when it is stored).
+     */
+    private val liveChunks = ArrayList<Path>()
+    private var liveChunkedTo = 0
+    private val liveChunkAt = FloatArray(3)
+    private var liveTail = false
+
     private fun updateLive() {
         val p = target ?: return
         liveStale = false
         val b = brush
+        val ov0 = inkLayer
+        val chunkable = ov0 != null && ov0.active && !snapped && b.kind.toInt() == 0 && (liveColor ushr 24) == 0xFF
+        if (!chunkable || count < liveChunkedTo) { liveChunks.clear(); liveChunkedTo = 0 }
+        if (chunkable && ov0 != null && (liveChunkedTo > 0 || count >= LIVE_CHUNK + 2 * LIVE_OVERLAP)) {
+            val k = aScale; val ox = aTx + p.rect.left * k; val oy = aTy + p.rect.top * k
+            if (liveChunkAt[0] != k || liveChunkAt[1] != ox || liveChunkAt[2] != oy) {
+                liveChunks.clear(); liveChunkedTo = 0
+                liveChunkAt[0] = k; liveChunkAt[1] = ox; liveChunkAt[2] = oy
+            }
+            while (count - liveChunkedTo >= LIVE_CHUNK + 2 * LIVE_OVERLAP) {
+                val from = maxOf(0, liveChunkedTo - LIVE_OVERLAP)
+                val to = liveChunkedTo + LIVE_CHUNK
+                liveChunks += screenPath(floatsOf(strokeOutline(b, bytesOf(samples.copyOfRange(from * 4, to * 4)))), k, ox, oy)
+                liveChunkedTo = to
+            }
+            val from = maxOf(0, liveChunkedTo - LIVE_OVERLAP)
+            liveOutline = floatsOf(strokeOutline(b, if (from == 0) bytesOf(samples, count * 4) else bytesOf(samples.copyOfRange(from * 4, count * 4))))
+            liveTail = from > 0
+            liveLayers = emptyList()
+            sendLiveSamples(false)
+            val paths = ArrayList<Path>(liveChunks.size + 1)
+            paths += liveChunks
+            paths += screenPath(liveOutline, k, ox, oy)
+            ov0.draw(paths, liveColor, null)
+            return
+        }
+        liveTail = false
         val bytes = bytesOf(samples, count * 4)
         liveOutline = floatsOf(strokeOutline(b, bytes))
         val pencil = b.kind == KIND_PENCIL.toUByte()
@@ -4900,6 +4941,7 @@ class NotebookView(context: Context) : View(context) {
             count = n
             liveOutline = floatsOf(strokeOutline(brush, bytesOf(samples, n * 4)))
             liveLayers = if (brush.kind == KIND_PENCIL.toUByte()) strokeLayers(brush, bytesOf(samples, n * 4)).map { floatsOf(it) } else emptyList()
+            liveTail = false
         }
         // Held still at the end (only then: writing never turns into shapes): an arrowhead at
         // a line's end, or a clean line, triangle, rectangle, ellipse, arrow (not along the ruler).
@@ -4916,8 +4958,12 @@ class NotebookView(context: Context) : View(context) {
         if (fountainOn && !snapped && !shaped) {
             Fountain.taperEnd(samples, n, fountainOpts)
             liveOutline = floatsOf(strokeOutline(brush, bytesOf(samples, n * 4)))
+            liveTail = false
         }
         shaped = false
+        // A long stroke drawn in pieces: its whole outline once now (the preview until stored).
+        if (liveTail) { liveOutline = floatsOf(strokeOutline(brush, bytesOf(samples, n * 4))); liveTail = false }
+        liveChunks.clear(); liveChunkedTo = 0
         m.addStroke(p.sheetId, brush, bytesOf(samples, n * 4), liveOutline, liveLayers)
         if (mapLoupe) loupeAfterStroke(p, n) else if (Settings.writeFlow && board == null && tool == Tool.PEN) trackFlow(p, n)
         count = 0
@@ -5103,6 +5149,7 @@ class NotebookView(context: Context) : View(context) {
         // The laptop: the raw stroke ends here, the shape follows as a new one.
         sendLiveSamples(true)
         liveSent = 0; liveSeq = 0; liveStrokeId = System.nanoTime()
+        liveChunks.clear(); liveChunkedTo = 0; liveTail = false
         samples = if (shape.size > samples.size) shape.copyOf(shape.size * 2) else samples
         System.arraycopy(shape, 0, samples, 0, shape.size)
         count = shape.size / 4
@@ -5130,6 +5177,7 @@ class NotebookView(context: Context) : View(context) {
         val m = model ?: return
         sendLiveSamples(true)
         liveSent = 0; liveSeq = 0; liveStrokeId = System.nanoTime()
+        liveChunks.clear(); liveChunkedTo = 0; liveTail = false
         val b = brush
         val bytes = bytesOf(samples, count * 4)
         val outline = floatsOf(strokeOutline(b, bytes))
@@ -5509,6 +5557,9 @@ class NotebookView(context: Context) : View(context) {
         const val LOUPE_ADVANCE = 0.22f
         /** A pen down and up within this long without moving is a tap (moves the writing pad on, places its frame). */
         const val TAP_MS = 450L
+        /** A long live stroke's pieces: samples per piece, and how far the next goes back over it. */
+        const val LIVE_CHUNK = 128
+        const val LIVE_OVERLAP = 4
         /** How long the pen rests before an arrow is tidied (shapes: half a second). */
         const val ARROW_HOLD_MS = 900L
         /** One millimetre in page points. */

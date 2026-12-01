@@ -43,8 +43,9 @@ class InkOverlay(context: Context) : SurfaceView(context) {
                     if (pencil != null) {
                         Pencil.draw(canvas, Pencil.livePaints(pencil.first, pencil.second), param.paths[0], param.paths.drop(1), param.color)
                     } else {
+                        // One outline, or a long stroke's pieces (see NotebookView.liveChunks).
                         paint.color = param.color
-                        canvas.drawPath(param.paths[0], paint)
+                        for (path in param.paths) canvas.drawPath(path, paint)
                     }
                 }
 

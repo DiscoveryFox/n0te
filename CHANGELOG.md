@@ -51,6 +51,8 @@ machines and weak graphics.
   laid out anew every frame).
 - Tablet: a page full of writing coming into view is drawn over a few frames instead of in one
   long one (ink just written still shows at once).
+- Tablet: a long stroke stays as quick to draw at its end as at its start (each new bit of it
+  no longer works out the whole stroke again).
 
 ## [0.43.0] - 2026-12-01
 

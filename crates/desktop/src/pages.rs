@@ -2369,11 +2369,11 @@ fn mouse_sample(p: Point, since: std::time::Instant) -> crate::tablet::pen::Samp
 }
 
 /// How long the page view builds meshes before a frame at most (the rest in the next ones).
-const PREPARE_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
+const PREPARE_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
 
 /// How long a frame may spend building ink meshes while it draws (after [`PREPARE_BUDGET`]
 /// before it); what is left comes in the next frames. Every ordinary page fits many times over.
-const INK_DRAW_BUDGET: std::time::Duration = std::time::Duration::from_millis(40);
+const INK_DRAW_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
 
 /// Pixels per wheel "line".
 const LINE_PX: f32 = 48.0;
