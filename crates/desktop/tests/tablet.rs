@@ -349,6 +349,76 @@ fn a_selection_shows_its_actions_beside_it_and_they_act() {
 }
 
 #[test]
+fn a_slanted_line_of_writing_is_put_level() {
+    let mut h = opened("straighten");
+    let (nb, sheet, a) = first_page(&h, 0.2, 0.75);
+    // Eight "letters" (zigzags 12 px tall) along a line 10° down to the right.
+    let tilt = 10f32.to_radians();
+    let at = |x: f32, y: f32| Point::new(a.x + x * tilt.cos() - y * tilt.sin(), a.y + x * tilt.sin() + y * tilt.cos());
+    let before: Vec<String> = strokes(&h, &nb, &sheet).into_iter().map(|s| s.id).collect();
+    for i in 0..8 {
+        let x = i as f32 * 16.0;
+        let pts = [(0.0, 0.0), (3.0, -12.0), (6.0, 0.0), (9.0, -12.0), (12.0, 0.0)];
+        h.press_at(at(x + pts[0].0, pts[0].1));
+        for &(dx, dy) in &pts[1..] {
+            h.move_to(at(x + dx, dy));
+        }
+        h.release();
+    }
+    let mine = |h: &Harness| -> Vec<n0te_core::sheet::Stroke> { strokes(h, &nb, &sheet).into_iter().filter(|s| !before.contains(&s.id)).collect() };
+    let slope_of = |ss: &[n0te_core::sheet::Stroke]| {
+        let refs: Vec<&[n0te_core::ink::InkPoint]> = ss.iter().map(|s| s.points.as_slice()).collect();
+        n0te_core::inklines::slope(&refs).unwrap().to_degrees()
+    };
+    assert!((slope_of(&mine(&h)) - 10.0).abs() < 2.0, "written at 10°: {}", slope_of(&mine(&h)));
+    // A lasso around all of it, then "Gerade".
+    h.message(Message::Tablet(Msg::Tool(Tool::Lasso)));
+    let ring = [at(-20.0, -40.0), at(150.0, -40.0), at(150.0, 25.0), at(-20.0, 25.0), at(-20.0, -39.0)];
+    h.press_at(ring[0]);
+    for p in &ring[1..] {
+        h.move_to(*p);
+    }
+    h.release();
+    assert_eq!(h.app.tablet.selection.as_ref().map(|s| s.ids.len()), Some(8), "the eight letters");
+    h.message(Message::Tablet(Msg::Straighten));
+    let level = slope_of(&mine(&h));
+    assert!(level.abs() < 1.0, "level now: {level}°");
+}
+
+#[test]
+fn selected_lines_get_arrowheads_and_lose_them_again() {
+    let mut h = opened("arrowheads");
+    let (nb, sheet, a) = first_page(&h, 0.3, 0.6);
+    // A straight line, 160 px long (zoom 1: 160 pt).
+    drag(&mut h, a, Point::new(a.x + 160.0, a.y), 10);
+    let before: Vec<String> = strokes(&h, &nb, &sheet).into_iter().map(|s| s.id).collect();
+    let n = before.len();
+    h.message(Message::Tablet(Msg::Tool(Tool::Lasso)));
+    lasso_around(&mut h, a, 160.0);
+    let picked = h.app.tablet.selection.as_ref().expect("the line is selected").ids.clone();
+    assert_eq!(picked.len(), 1, "just the line");
+    h.message(Message::Tablet(Msg::SetSelectionArrows(3)));
+    let after = strokes(&h, &nb, &sheet);
+    assert_eq!(after.len(), n + 2, "a head at each end");
+    // The heads point out of the line: their points at its ends.
+    let line = after.iter().find(|s| s.id == picked[0]).expect("the line stays");
+    let e = n0te_core::arrows::ends(&line.points).unwrap();
+    let made: Vec<&n0te_core::sheet::Stroke> = after.iter().filter(|s| !before.contains(&s.id)).collect();
+    assert_eq!(made.len(), 2);
+    let mid = ((e.start.x + e.end.x) / 2.0, (e.start.y + e.end.y) / 2.0);
+    let dist = |p: &n0te_core::ink::InkPoint| (p.x - mid.0).hypot(p.y - mid.1);
+    for (x, y) in [(e.start.x, e.start.y), (e.end.x, e.end.y)] {
+        let h = made.iter().find(|s| (s.points[6].x - x).hypot(s.points[6].y - y) < 1.0).unwrap_or_else(|| panic!("a head's point at ({x}, {y})"));
+        // Pointing out: its legs reach back toward the middle of the line.
+        assert!(dist(&h.points[0]) < dist(&h.points[6]) && dist(&h.points[13]) < dist(&h.points[6]), "the head at ({x}, {y}) points out of the line");
+    }
+    // Selected again with its heads, "Keine" takes them away.
+    lasso_around(&mut h, Point::new(a.x - 30.0, a.y), 220.0);
+    h.message(Message::Tablet(Msg::SetSelectionArrows(0)));
+    assert_eq!(strokes(&h, &nb, &sheet).len(), n, "the heads are gone, the line stays");
+}
+
+#[test]
 fn picking_a_line_keeps_the_menu_open_and_ticks_it_at_once() {
     use n0te_desktop::editor::{self, Menu};
     use n0te_desktop::tablet::toolbar::{selection_line, tool_id};

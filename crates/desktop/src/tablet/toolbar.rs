@@ -184,6 +184,7 @@ pub fn menu(app: &App, m: Menu) -> Option<Element<'_, Message>> {
         Menu::Select => select_menu(t),
         Menu::Instrument => instrument_menu(t),
         Menu::Line => line_menu(app),
+        Menu::Arrows => arrow_menu(),
         Menu::Width(i) => width_menu(t, i),
         Menu::Color(i) => palette_menu(t, i),
         _ => return None,
@@ -429,8 +430,14 @@ impl canvas::Program<Message> for Sample {
 // --- the selection's bar ----------------------------------------------------------------------
 
 /// The selection's actions as icons with a small label (Android's SelectionBar).
-fn selection_actions() -> [(Glyph, &'static str, Msg); 3] {
-    [(Glyph::Copy, tr("Kopieren"), Msg::Copy), (Glyph::Cut, tr("Ausschneiden"), Msg::Cut), (Glyph::Trash, tr("Löschen"), Msg::DeleteSelection)]
+fn selection_actions() -> [(Glyph, &'static str, Msg); 4] {
+    [
+        (Glyph::Copy, tr("Kopieren"), Msg::Copy),
+        (Glyph::Cut, tr("Ausschneiden"), Msg::Cut),
+        (Glyph::Trash, tr("Löschen"), Msg::DeleteSelection),
+        // Slanted lines of handwriting onto the level.
+        (Glyph::Ruler, tr("Gerade"), Msg::Straighten),
+    ]
 }
 
 /// The lines' names, and as said after a change ("3 Striche gestrichelt").
@@ -461,6 +468,43 @@ pub fn selection_line(app: &App) -> (usize, usize, Option<u8>) {
     }
     let shared = if dashes.len() == 1 { dashes.first().copied() } else { None };
     (n, others, shared)
+}
+
+/// The arrowhead choices, as on the tablet: none, at the end, at the start, at both.
+pub const ARROW_NAMES: [&str; 4] = ["Keine", "Am Ende", "Am Anfang", "An beiden Enden"];
+
+fn arrow_menu<'a>() -> Element<'a, Message> {
+    let mut items = vec![ui::section(tr("Pfeilspitzen"))];
+    for (mode, name) in ARROW_NAMES.iter().enumerate() {
+        let sample: Element<'_, Message> = canvas(ArrowSample(mode as u8)).width(56).height(16).into();
+        let r = row![sample, text(tr(name)).size(14).width(Length::Fill)].spacing(14).align_y(Alignment::Center);
+        items.push(iced::widget::button(r).padding([10, 16]).width(Length::Fill).on_press(msg(Msg::SetSelectionArrows(mode as u8))).style(ui::item_style(false)).into());
+    }
+    ui::menu(260.0, items)
+}
+
+/// A line with its heads, as the menu shows each choice.
+struct ArrowSample(u8);
+
+impl<M> canvas::Program<M> for ArrowSample {
+    type State = ();
+    fn draw(&self, _: &(), r: &iced::Renderer, _: &iced::Theme, b: iced::Rectangle, _: iced::mouse::Cursor) -> Vec<canvas::Geometry> {
+        let mut f = canvas::Frame::new(r, b.size());
+        let (w, y, h) = (b.width, b.height / 2.0, 5.0);
+        let stroke = canvas::Stroke::default().with_color(p().text).with_width(2.0).with_line_cap(canvas::LineCap::Round);
+        f.stroke(&canvas::Path::line(iced::Point::new(h, y), iced::Point::new(w - h, y)), stroke.clone());
+        let head = |f: &mut canvas::Frame, x: f32, dir: f32| {
+            f.stroke(&canvas::Path::line(iced::Point::new(x, y), iced::Point::new(x - dir * h * 1.4, y - h)), stroke.clone());
+            f.stroke(&canvas::Path::line(iced::Point::new(x, y), iced::Point::new(x - dir * h * 1.4, y + h)), stroke.clone());
+        };
+        if self.0 == 1 || self.0 == 3 {
+            head(&mut f, w - h, 1.0);
+        }
+        if self.0 == 2 || self.0 == 3 {
+            head(&mut f, h, -1.0);
+        }
+        vec![f.into_geometry()]
+    }
 }
 
 fn line_menu(app: &App) -> Element<'_, Message> {
@@ -524,6 +568,8 @@ pub fn selection_bar<'a>(t: &'a Tablet) -> Option<Element<'a, Message>> {
     }
     // The line: its menu at the button (the four lines, the selection's ticked).
     bar = bar.push(container(anchored(ui::labeled_btn(Glyph::Pen, tr("Linie"), hover()), |b| open(Menu::Line, b))).id(tool_id("line")));
+    // Arrowheads for the selected lines.
+    bar = bar.push(container(anchored(ui::labeled_btn(Glyph::ArrowRight, tr("Pfeil"), hover()), |b| open(Menu::Arrows, b))).id(tool_id("arrows")));
     bar = bar.push(ui::bar_divider());
     bar = bar.push(widgets::tip(ui::tool(Glyph::Check, false, true).on_press(msg(Msg::ClearSelection)), tr("Fertig (Esc)")));
     Some(container(bar).padding([8, 12]).style(ui::bar_style(24.0)).into())

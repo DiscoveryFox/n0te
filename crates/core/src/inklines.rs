@@ -133,9 +133,75 @@ pub fn key(line: &[Box]) -> String {
     d[..8].iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// How far a line of handwriting slopes (radians; positive: down to the right), from its lower
+/// contour: the lowest point of the writing in each slice (about a letter wide) along it, a line
+/// fitted through those and fitted again without the ones far below it (descenders: g, p, y).
+/// None for less than three slices. Kotlin `InkLines.slope` does the same.
+pub fn slope(strokes: &[&[crate::ink::InkPoint]]) -> Option<f32> {
+    let pts: Vec<(f32, f32)> = strokes.iter().flat_map(|s| s.iter().map(|p| (p.x, p.y))).collect();
+    if pts.len() < 6 {
+        return None;
+    }
+    let (x0, x1) = pts.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.0), b.max(p.0)));
+    let (y0, y1) = pts.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p.1), b.max(p.1)));
+    let slice = ((y1 - y0) * 0.6).max(4.0);
+    let n = (((x1 - x0) / slice).ceil() as usize).clamp(1, 400);
+    let mut low: Vec<Option<(f32, f32)>> = vec![None; n];
+    for &(x, y) in &pts {
+        let i = (((x - x0) / slice) as usize).min(n - 1);
+        if low[i].is_none_or(|(_, ly)| y > ly) {
+            low[i] = Some((x, y));
+        }
+    }
+    let low: Vec<(f32, f32)> = low.into_iter().flatten().collect();
+    if low.len() < 3 {
+        return None;
+    }
+    let fit = |ps: &[(f32, f32)]| -> Option<(f32, f32)> {
+        let m = ps.len() as f32;
+        let (mx, my) = (ps.iter().map(|p| p.0).sum::<f32>() / m, ps.iter().map(|p| p.1).sum::<f32>() / m);
+        let sxx: f32 = ps.iter().map(|p| (p.0 - mx).powi(2)).sum();
+        if sxx < 1e-3 {
+            return None;
+        }
+        let k = ps.iter().map(|p| (p.0 - mx) * (p.1 - my)).sum::<f32>() / sxx;
+        Some((k, my - k * mx))
+    };
+    let (k, c) = fit(&low)?;
+    // Without what hangs far below (descenders): within a third of the writing's height.
+    let keep: Vec<(f32, f32)> = low.iter().copied().filter(|p| p.1 - (k * p.0 + c) < (y1 - y0) * 0.33).collect();
+    let (k, _) = if keep.len() >= 3 { fit(&keep)? } else { (k, c) };
+    Some(k.atan())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_slope_of_a_tilted_line_of_writing() {
+        use crate::ink::InkPoint;
+        // Ten "letters" (zigzags 10 pt tall) along a line 8° down to the right, one with a
+        // descender: the slope comes out at 8°.
+        let tilt = 8f32.to_radians();
+        let strokes: Vec<Vec<InkPoint>> = (0..10)
+            .map(|i| {
+                let x = i as f32 * 14.0;
+                let deep = if i == 4 { 9.0 } else { 0.0 };
+                [(0.0, 0.0), (3.0, -10.0), (6.0, deep), (9.0, -10.0), (11.0, 0.0)]
+                    .iter()
+                    .map(|&(dx, dy)| {
+                        let (px, py) = (x + dx, dy);
+                        InkPoint { x: px * tilt.cos() - py * tilt.sin(), y: px * tilt.sin() + py * tilt.cos(), pressure: 0.5, t_ms: 0 }
+                    })
+                    .collect()
+            })
+            .collect();
+        let refs: Vec<&[InkPoint]> = strokes.iter().map(|s| s.as_slice()).collect();
+        let a = slope(&refs).unwrap().to_degrees();
+        assert!((a - 8.0).abs() < 1.0, "{a}");
+        assert_eq!(slope(&[]), None);
+    }
 
     #[test]
     fn letters_at_one_height_form_a_line_and_a_gap_splits_it() {

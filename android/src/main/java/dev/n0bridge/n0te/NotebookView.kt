@@ -1743,6 +1743,67 @@ class NotebookView(context: Context) : View(context) {
     }
 
     /** The selected strokes that can have a line get [dash]; returns how many changed (none: no undo step). */
+    /**
+     * Arrowheads for the selection's lines ([mode]: 0 none, 1 at the end, 2 at the start, 3 at
+     * both): heads already at those ends (short strokes touching them) go, new ones are drawn —
+     * a clean V in the line's colour and width, along the way the line runs there. The number
+     * of lines that got heads (or lost them).
+     */
+    fun setSelectionArrows(mode: Int): Int {
+        val sel = selection ?: return 0
+        val m = model ?: return 0
+        var lines = 0
+        for (part in sel.parts) {
+            val st = m.sheets[part.sheetId] ?: continue
+            val picked = st.strokes.filter { it.id in part.ids }
+            fun len(s: InkStroke) = if (s.ends.size >= 9) s.ends[8] else 0f
+            // A head: short, touching an end of a clearly longer stroke among them; lines: the
+            // long ones that aren't heads.
+            val heads = picked.filter { h ->
+                val diag = hypot(h.bounds.width(), h.bounds.height())
+                val near = { x: Float, y: Float -> RectF(h.bounds).apply { inset(-4f, -4f) }.contains(x, y) }
+                picked.any { s -> s !== h && len(s) >= 30f && len(s) > len(h) * 1.5f && diag <= maxOf(40f, len(s) * 0.35f) && (near(s.ends[0], s.ends[1]) || near(s.ends[4], s.ends[5])) }
+            }
+            val shafts = picked.filter { len(it) >= 30f && it !in heads }
+            if (shafts.isEmpty()) continue
+            if (heads.isNotEmpty()) m.deleteStrokes(part.sheetId, heads.map { it.id })
+            for (s in shafts) {
+                lines++
+                val e = s.ends
+                val atEnd = mode == 1 || mode == 3
+                val atStart = mode == 2 || mode == 3
+                // Out of the line at each end (ends gives the way into the stroke at both).
+                if (atEnd) arrowHead(part.sheetId, s, e[4], e[5], -e[6], -e[7])
+                if (atStart) arrowHead(part.sheetId, s, e[0], e[1], -e[2], -e[3])
+            }
+        }
+        if (lines > 0) clearSelection()
+        return lines
+    }
+
+    /** A V at (tx, ty) pointing out along (ox, oy), in [line]'s colour and width (solid). */
+    private fun arrowHead(sheetId: String, line: InkStroke, tx: Float, ty: Float, ox: Float, oy: Float) {
+        val m = model ?: return
+        val l = hypot(ox, oy).takeIf { it > 1e-4f } ?: return
+        val bx = -ox / l; val by = -oy / l
+        val len = (line.ends[8] * 0.14f).coerceIn(9f, 26f) + line.width * 1.5f
+        val a = Math.toRadians(28.0)
+        fun leg(sign: Int): Pair<Float, Float> {
+            val c = kotlin.math.cos(a * sign).toFloat(); val s = kotlin.math.sin(a * sign).toFloat()
+            return (tx + (bx * c - by * s) * len) to (ty + (bx * s + by * c) * len)
+        }
+        val (ax, ay) = leg(1); val (cx, cy) = leg(-1)
+        // Leg, point, leg; points close together so the round pen keeps the point sharp.
+        val pts = ArrayList<Float>()
+        var t = 0f
+        fun run(x0: Float, y0: Float, x1: Float, y1: Float) {
+            for (i in 0..6) { val f = i / 6f; pts += x0 + (x1 - x0) * f; pts += y0 + (y1 - y0) * f; pts += 0.6f; pts += t; t += 8f }
+        }
+        run(ax, ay, tx, ty); run(tx, ty, cx, cy)
+        val samples = pts.toFloatArray()
+        m.addStroke(sheetId, uniffi.n0te_ffi.FfiBrush(line.width, 0.5f, line.color.toUInt(), (line.kind and 0x0F).toUByte()), bytesOf(samples), FloatArray(0))
+    }
+
     fun setSelectionDash(dash: Int): Int {
         val sel = selection ?: return 0
         val m = model ?: return 0

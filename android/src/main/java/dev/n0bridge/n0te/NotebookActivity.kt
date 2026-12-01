@@ -2378,6 +2378,7 @@ class NotebookActivity : ComponentActivity() {
                 "pen" -> Dropdown("pen") { PenMenu() }
                 "instrument" -> Dropdown("instrument") { InstrumentMenu() }
                 "line" -> Dropdown("line") { LineMenu() }
+                "arrows" -> Dropdown("arrows") { ArrowMenu() }
                 "zoom" -> Dropdown("zoom") { ZoomMenu() }
                 "page" -> Dropdown("page") { PageMenu() }
                 "select" -> Dropdown("select") { SelectMenu() }
@@ -2895,6 +2896,34 @@ class NotebookActivity : ComponentActivity() {
                     MenuDivider()
                     Text(if (info.others == 1) "1 Strich aus Bleistift oder Marker bleibt durchgezogen" else "${info.others} Striche aus Bleistift oder Marker bleiben durchgezogen",
                         color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                }
+            }
+        }
+
+        /** Arrowheads for the selected lines: each choice with a picture of it. */
+        @Composable
+        fun ArrowMenu() {
+            Column(Modifier.width(260.dp)) {
+                Section("Pfeilspitzen")
+                listOf("Keine" to 0, "Am Ende" to 1, "Am Anfang" to 2, "An beiden Enden" to 3).forEach { (label, mode) ->
+                    Row(Modifier.fillMaxWidth().clickable {
+                        val n = view.setSelectionArrows(mode)
+                        menu = null
+                        flash(if (n == 0) "Keine Linie ausgewählt" else if (mode == 0) "Pfeilspitzen entfernt" else if (n == 1) "1 Pfeil" else "$n Pfeile")
+                    }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        val c = Ui.Chalk
+                        androidx.compose.foundation.Canvas(Modifier.width(56.dp).height(16.dp)) {
+                            val y = size.height / 2; val w = 2.dp.toPx(); val h = 5.dp.toPx()
+                            drawLine(c, androidx.compose.ui.geometry.Offset(h, y), androidx.compose.ui.geometry.Offset(size.width - h, y), w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                            fun head(x: Float, dir: Float) {
+                                drawLine(c, androidx.compose.ui.geometry.Offset(x, y), androidx.compose.ui.geometry.Offset(x - dir * h * 1.4f, y - h), w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                                drawLine(c, androidx.compose.ui.geometry.Offset(x, y), androidx.compose.ui.geometry.Offset(x - dir * h * 1.4f, y + h), w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                            }
+                            if (mode == 1 || mode == 3) head(size.width - h, 1f)
+                            if (mode == 2 || mode == 3) head(h, -1f)
+                        }
+                        Text(label, color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.padding(start = 14.dp))
+                    }
                 }
             }
         }
@@ -4377,8 +4406,17 @@ class NotebookActivity : ComponentActivity() {
                 LabeledBtn(Glyph.TEXT, "LaTeX") { recognizeSelection() }
                 // Handwriting → text: read line by line, edited in a dialog, a text box in its place.
                 selection?.takeIf { !it.multi }?.let { sel -> LabeledBtn(Glyph.HEADING, "In Text") { selectionToText(sel) } }
+                // Slanted lines of handwriting onto the level.
+                selection?.takeIf { !it.multi }?.let { sel ->
+                    LabeledBtn(Glyph.RULER, "Gerade") {
+                        if (readOnly) flash("Nur lesen: hier wird nichts geändert")
+                        else model?.straighten(sel.sheetId, sel.ids) { n -> view.clearSelection(); flash(when (n) { 0 -> "Schon gerade"; 1 -> "1 Zeile gerade gerückt"; else -> "$n Zeilen gerade gerückt" }) }
+                    }
+                }
                 // The line: a small menu with the four lines, the selection's ticked.
                 Box(Modifier.anchor("line")) { LabeledBtn(Glyph.PEN, "Linie") { menu = if (menu == "line") null else "line" } }
+                // Arrowheads for the selected lines: none, at the end, at the start, at both.
+                Box(Modifier.anchor("arrows")) { LabeledBtn(Glyph.ARROW_RIGHT, "Pfeil") { menu = if (menu == "arrows") null else "arrows" } }
                 // Handwriting next to a graph (f(x) = x², y = 2x + 1) goes into it as a new row.
                 val intoGraph = selection?.let { s -> !s.multi && nearestPlot(s.sheetId, android.graphics.RectF(s.bounds)) != null } == true
                 LabeledBtn(Glyph.PLOT, if (intoGraph) "In den Graphen" else "Graph") { graphFromSelection() }

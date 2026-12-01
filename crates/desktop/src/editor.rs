@@ -39,6 +39,8 @@ pub enum Menu {
     Instrument,
     /// The selection's line (n0te Tablet).
     Line,
+    /// The selection's arrowheads (n0te Tablet).
+    Arrows,
     Width(usize),
     Color(usize),
 }

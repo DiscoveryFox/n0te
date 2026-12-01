@@ -44,4 +44,21 @@ class InkLinesTest {
         val drawing = box(300f, 200f, 420f, 320f)
         assertEquals(listOf(drawing.id), InkLines.word(all + drawing, drawing.id))
     }
+
+    @Test fun theSlopeOfATiltedLineOfWriting() {
+        // Ten zigzag "letters" along a line 8° down to the right, one with a descender.
+        val t = Math.toRadians(8.0)
+        val strokes = (0 until 10).map { i ->
+            val x = i * 14f
+            val deep = if (i == 4) 9f else 0f
+            val pts = listOf(0f to 0f, 3f to -10f, 6f to deep, 9f to -10f, 11f to 0f)
+            FloatArray(pts.size * 4).also { a -> pts.forEachIndexed { j, (dx, dy) ->
+                val px = x + dx; val py = dy
+                a[j * 4] = (px * Math.cos(t) - py * Math.sin(t)).toFloat(); a[j * 4 + 1] = (px * Math.sin(t) + py * Math.cos(t)).toFloat()
+            } }
+        }
+        val a = Math.toDegrees(InkLines.slope(strokes)!!.toDouble())
+        org.junit.Assert.assertEquals(8.0, a, 1.0)
+        org.junit.Assert.assertNull(InkLines.slope(emptyList()))
+    }
 }

@@ -121,6 +121,10 @@ pub enum Msg {
     /// The selection's line: the next of solid, dashed, dotted, dash-dot.
     /// The selected strokes that can have one get line `0..4` (solid, dashed, dotted, dash-dot).
     SetSelectionDash(u8),
+    /// Arrowheads for the selected lines: 0 none, 1 at the end, 2 at the start, 3 at both.
+    SetSelectionArrows(u8),
+    /// The selection's lines of handwriting turned level (each about its middle).
+    Straighten,
 }
 
 /// One of the fountain pen's options, as the pen menu sets it.
@@ -728,6 +732,95 @@ impl App {
                     FountainSet::Nib(n) => o.nib = n,
                     FountainSet::Taper(on) => o.taper = on,
                 }
+            }
+            Msg::Straighten => {
+                let Some(sel) = self.tablet.selection.clone() else { return Task::none() };
+                let Some(s) = self.tablet_sheet(&sel.notebook, &sel.sheet) else { return Task::none() };
+                let picked: Vec<n0te_core::sheet::Stroke> = sel.ids.iter().filter_map(|id| s.stroke(id).ok().flatten()).filter(|st| st.brush.base_kind() != n0te_core::ink::KIND_MARKER).collect();
+                let boxes: Vec<n0te_core::inklines::Box> = picked
+                    .iter()
+                    .map(|st| {
+                        let b = n0te_core::ink::bounds(&st.points, &st.brush);
+                        n0te_core::inklines::Box::new(st.id.clone(), b.x0, b.y0, b.x1, b.y1)
+                    })
+                    .collect();
+                // Each line about its middle, by how far it slopes (a little or too much: as is).
+                let mut turns: Vec<(Vec<String>, f32, f32, f32)> = Vec::new();
+                for line in n0te_core::inklines::group(&boxes) {
+                    let strokes: Vec<&[n0te_core::ink::InkPoint]> = line.iter().filter_map(|b| picked.iter().find(|st| st.id == b.id)).map(|st| st.points.as_slice()).collect();
+                    let Some(a) = n0te_core::inklines::slope(&strokes) else { continue };
+                    if !(0.6f32.to_radians()..=30f32.to_radians()).contains(&a.abs()) {
+                        continue;
+                    }
+                    let (x0, y0, x1, y1) = line.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |(a, b, c, d), q| (a.min(q.x0), b.min(q.y0), c.max(q.x1), d.max(q.y1)));
+                    turns.push((line.iter().map(|b| b.id.clone()).collect(), (x0 + x1) / 2.0, (y0 + y1) / 2.0, a));
+                }
+                let n = turns.len();
+                if n == 0 {
+                    self.say(crate::i18n::tr("Schon gerade"));
+                    return Task::none();
+                }
+                self.edit_tracked(&sel.notebook, &sel.sheet, |s| {
+                    for (ids, ax, ay, a) in &turns {
+                        s.spin(ids, *ax, *ay, a.cos(), -a.sin())?;
+                    }
+                    Ok(())
+                });
+                self.tablet.selection = None;
+                let (tr, trf) = (crate::i18n::tr, crate::i18n::trf);
+                self.say(if n == 1 { tr("1 Zeile gerade gerückt").to_string() } else { trf("{} Zeilen gerade gerückt", &[&n]) });
+            }
+            Msg::SetSelectionArrows(mode) => {
+                self.chrome.menu = None;
+                let Some(sel) = self.tablet.selection.clone() else { return Task::none() };
+                let Some(s) = self.tablet_sheet(&sel.notebook, &sel.sheet) else { return Task::none() };
+                let picked: Vec<n0te_core::sheet::Stroke> = sel.ids.iter().filter_map(|id| s.stroke(id).ok().flatten()).collect();
+                // Lines: long enough, their ends known; short strokes touching their ends are heads.
+                let all_ends: Vec<Option<n0te_core::arrows::Ends>> = picked.iter().map(|st| n0te_core::arrows::ends(&st.points)).collect();
+                let own = |i: usize| all_ends[i].map_or(0.0, |e| e.len);
+                // A head: short, touching an end of a clearly longer stroke among them.
+                let is_head = |i: usize| {
+                    let b = n0te_core::ink::bounds(&picked[i].points, &picked[i].brush);
+                    let diag = (b.x1 - b.x0).hypot(b.y1 - b.y0);
+                    let near = |x: f32, y: f32| x >= b.x0 - 4.0 && x <= b.x1 + 4.0 && y >= b.y0 - 4.0 && y <= b.y1 + 4.0;
+                    all_ends.iter().enumerate().any(|(j, e)| {
+                        e.is_some_and(|e| j != i && e.len >= 30.0 && e.len > own(i) * 1.5 && diag <= (e.len * 0.35).max(40.0) && (near(e.start.x, e.start.y) || near(e.end.x, e.end.y)))
+                    })
+                };
+                let head_idx: Vec<usize> = (0..picked.len()).filter(|&i| is_head(i)).collect();
+                let shafts: Vec<(usize, n0te_core::arrows::Ends)> = all_ends.iter().enumerate().filter_map(|(i, e)| e.filter(|e| e.len >= 30.0 && !head_idx.contains(&i)).map(|e| (i, e))).collect();
+                if shafts.is_empty() {
+                    self.say(crate::i18n::tr("Keine Linie ausgewählt"));
+                    return Task::none();
+                }
+                let heads: Vec<String> = head_idx.iter().map(|&i| picked[i].id.clone()).collect();
+                let mut items: Vec<(n0te_core::ink::Brush, Vec<n0te_core::ink::InkPoint>)> = Vec::new();
+                for (i, e) in &shafts {
+                    let line = &picked[*i];
+                    // Solid, in the line's colour and width.
+                    let brush = line.brush.with_dash(0);
+                    let len = n0te_core::arrows::v_head_len(e.len, brush.width);
+                    // Out of the line at each end (`ends` gives the way into the stroke at both).
+                    if mode == 1 || mode == 3 {
+                        items.push((brush, n0te_core::arrows::v_head(e.end.x, e.end.y, -e.end.dx, -e.end.dy, len)));
+                    }
+                    if mode == 2 || mode == 3 {
+                        items.push((brush, n0te_core::arrows::v_head(e.start.x, e.start.y, -e.start.dx, -e.start.dy, len)));
+                    }
+                }
+                let n = shafts.len();
+                self.edit_tracked(&sel.notebook, &sel.sheet, |s| {
+                    if !heads.is_empty() {
+                        s.remove(&heads)?;
+                    }
+                    if !items.is_empty() {
+                        s.add_strokes(&items)?;
+                    }
+                    Ok(())
+                });
+                self.tablet.selection = None;
+                let (tr, trf) = (crate::i18n::tr, crate::i18n::trf);
+                self.say(if mode == 0 { tr("Pfeilspitzen entfernt").to_string() } else if n == 1 { tr("1 Pfeil").to_string() } else { trf("{} Pfeile", &[&n]) });
             }
             Msg::SetSelectionDash(d) => {
                 // The menu stays open: its tick moves to the line picked at once (closed, the

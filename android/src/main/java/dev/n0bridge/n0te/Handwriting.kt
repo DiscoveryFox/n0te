@@ -195,6 +195,40 @@ object InkLines {
         return words.firstOrNull { w -> w.any { it.id == id } }?.map { it.id } ?: listOf(id)
     }
 
+    /**
+     * How far a line of handwriting slopes (radians; positive: down to the right), from its lower
+     * contour: the lowest point in each slice (about a letter wide), a line fitted through those
+     * and again without the ones far below it (descenders). Null for less than three slices.
+     * Core inklines::slope does the same. [strokes]: x, y, pressure, t quads each.
+     */
+    fun slope(strokes: List<FloatArray>): Float? {
+        val xs = ArrayList<Float>(); val ys = ArrayList<Float>()
+        for (s in strokes) for (i in 0 until s.size / 4) { xs += s[i * 4]; ys += s[i * 4 + 1] }
+        if (xs.size < 6) return null
+        val x0 = xs.min(); val x1 = xs.max(); val y0 = ys.min(); val y1 = ys.max()
+        val slice = maxOf((y1 - y0) * 0.6f, 4f)
+        val n = kotlin.math.ceil((x1 - x0) / slice).toInt().coerceIn(1, 400)
+        val lowX = FloatArray(n); val lowY = FloatArray(n) { Float.NEGATIVE_INFINITY }
+        for (i in xs.indices) {
+            val k = ((xs[i] - x0) / slice).toInt().coerceAtMost(n - 1)
+            if (ys[i] > lowY[k]) { lowY[k] = ys[i]; lowX[k] = xs[i] }
+        }
+        val low = (0 until n).filter { lowY[it] > Float.NEGATIVE_INFINITY }.map { lowX[it] to lowY[it] }
+        if (low.size < 3) return null
+        fun fit(ps: List<Pair<Float, Float>>): Pair<Float, Float>? {
+            val mx = ps.sumOf { it.first.toDouble() }.toFloat() / ps.size
+            val my = ps.sumOf { it.second.toDouble() }.toFloat() / ps.size
+            val sxx = ps.sumOf { ((it.first - mx) * (it.first - mx)).toDouble() }.toFloat()
+            if (sxx < 1e-3f) return null
+            val k = ps.sumOf { ((it.first - mx) * (it.second - my)).toDouble() }.toFloat() / sxx
+            return k to my - k * mx
+        }
+        val (k, c) = fit(low) ?: return null
+        val keep = low.filter { it.second - (k * it.first + c) < (y1 - y0) * 0.33f }
+        val k2 = if (keep.size >= 3) fit(keep)?.first ?: return null else k
+        return kotlin.math.atan(k2)
+    }
+
     /** A name for a line from its strokes (the same strokes: the same line, read once). */
     fun key(line: List<Box>): String {
         val d = java.security.MessageDigest.getInstance("SHA-1").digest(line.map { it.id }.sorted().joinToString(",").toByteArray())

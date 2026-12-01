@@ -1144,6 +1144,31 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
         }) { r -> then(r.getOrDefault(ReadLines(emptyList(), emptyList(), 0f))) }
     }
 
+    /**
+     * Turns the lines of handwriting among [ids] level, each about its middle (slopes under 0.6°
+     * or over 30° stay); [then] with how many lines turned.
+     */
+    fun straighten(sheetId: String, ids: Collection<String>, then: (Int) -> Unit) {
+        val h = sheets[sheetId]?.handle ?: return then(0)
+        val set = ids.toSet()
+        N0te.background({
+            val boxes = h.strokeBoxes().filter { it.id in set && it.kind.toInt() != 2 }.map { InkLines.Box(it.id, it.x0, it.y0, it.x1, it.y1) }
+            InkLines.group(boxes).mapNotNull { line ->
+                val lineIds = line.map { it.id }
+                val strokes = runCatching { h.strokeData(lineIds) }.getOrNull()?.map { Handwriting.floatsLE(it.samples) } ?: return@mapNotNull null
+                val a = InkLines.slope(strokes) ?: return@mapNotNull null
+                if (kotlin.math.abs(a) < Math.toRadians(0.6).toFloat() || kotlin.math.abs(a) > Math.toRadians(30.0).toFloat()) return@mapNotNull null
+                val cx = (line.minOf { it.x0 } + line.maxOf { it.x1 }) / 2; val cy = (line.minOf { it.y0 } + line.maxOf { it.y1 }) / 2
+                Triple(lineIds, floatArrayOf(cx, cy), a)
+            }
+        }) { r ->
+            val turns = r.getOrDefault(emptyList())
+            if (turns.isEmpty()) return@background then(0)
+            var left = turns.size
+            for ((lineIds, c, a) in turns) spin(sheetId, lineIds, c[0], c[1], kotlin.math.cos(a), -kotlin.math.sin(a)) { if (--left == 0) then(turns.size) }
+        }
+    }
+
     fun readText(sheetId: String, ids: Collection<String>, then: (String) -> Unit) {
         val h = sheets[sheetId]?.handle ?: return then("")
         val set = ids.toSet()

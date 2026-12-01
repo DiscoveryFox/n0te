@@ -670,6 +670,40 @@ fn simplify(xs: &[f32], ys: &[f32], tol: f32) -> Vec<usize> {
     (0..n).filter(|&i| keep[i]).collect()
 }
 
+// --- heads made, not drawn --------------------------------------------------------------------
+
+/// A clean V for a line's end (the selection's "Pfeil"): its point at (`tx`, `ty`), pointing out
+/// along (`ox`, `oy`), legs `len` long at 28° to the line; leg, point, leg as one stroke, the
+/// points close together so a round pen keeps the point sharp. Kotlin `NotebookView.arrowHead`.
+pub fn v_head(tx: f32, ty: f32, ox: f32, oy: f32, len: f32) -> Vec<InkPoint> {
+    let l = ox.hypot(oy);
+    if l < 1e-4 {
+        return Vec::new();
+    }
+    let (bx, by) = (-ox / l, -oy / l);
+    let a = 28f32.to_radians();
+    let leg = |sign: f32| {
+        let (s, c) = (a * sign).sin_cos();
+        (tx + (bx * c - by * s) * len, ty + (bx * s + by * c) * len)
+    };
+    let ((ax, ay), (cx, cy)) = (leg(1.0), leg(-1.0));
+    let mut out = Vec::new();
+    let mut t = 0u32;
+    for (x0, y0, x1, y1) in [(ax, ay, tx, ty), (tx, ty, cx, cy)] {
+        for i in 0..=6 {
+            let f = i as f32 / 6.0;
+            out.push(InkPoint { x: x0 + (x1 - x0) * f, y: y0 + (y1 - y0) * f, pressure: 0.6, t_ms: t });
+            t += 8;
+        }
+    }
+    out
+}
+
+/// How long a made head's legs are for a line `len` long drawn `width` wide.
+pub fn v_head_len(len: f32, width: f32) -> f32 {
+    (len * 0.14).clamp(9.0, 26.0) + width * 1.5
+}
+
 // --- line ends --------------------------------------------------------------------------------
 
 /// A stroke's ends and the way it runs there, for arrowheads: where the rest of the stroke
