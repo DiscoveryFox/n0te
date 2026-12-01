@@ -6,6 +6,21 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [0.41.0] - 2026-12-01
+
+### Added
+
+- Tablet: a web link in a PDF opens the page in n0te's split screen, beside the notebook, like a
+  second notebook: the divider sizes it, ⇄ swaps it, ✕ (or dragging the divider to its edge)
+  closes it; its head has back, reload and "open in the browser". The notebook keeps the tool bar.
+  Links on the page open in the pane; mail, phone and store links go to their apps. With
+  "Links in PDFs öffnen: Hier" web pages open in the browser as before.
+
+### Fixed
+
+- Picking a line for a selection keeps the menu open and ticks the line at once (it showed only
+  after the menu was opened again; tablet and n0te Tablet).
+
 ## [0.40.0] - 2026-12-01
 
 ### Added

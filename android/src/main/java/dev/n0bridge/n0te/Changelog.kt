@@ -11,6 +11,11 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("0.41.0", "1. Dez. 2026", "Webseiten im Splitscreen", listOf(
+            "Ein Weblink in einem PDF öffnet die Seite in n0te daneben im Splitscreen – wie ein zweites Notizbuch: der Strich in der Mitte ändert die Breite, ⇄ tauscht, ✕ schließt; oben Zurück, Neu laden und „Im Browser öffnen“",
+            "Links auf der Seite öffnen sich im selben Bereich; Mail-, Telefon- und Store-Links gehen an ihre Apps",
+            "„Linie“ in der Auswahl: das Menü bleibt offen und der Haken springt sofort zur gewählten Linie",
+        )),
         Entry("0.40.0", "1. Dez. 2026", "Splitscreen, Stifttaste und Live-Teilen mit Windows", listOf(
             "Links in PDFs öffnen sich daneben im Splitscreen, Webseiten neben n0te im Android-Splitscreen (Einstellungen › Seiten & Ansicht › Links in PDFs öffnen: Daneben / Hier)",
             "Panes im Splitscreen mit ⇄ im Kopf jeder Seite tauschen; der Trenner bleibt, wo du ihn loslässt, und eine Seite auf Seitenbreite wächst mit",
