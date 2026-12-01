@@ -22,17 +22,29 @@ object TexMath {
 
     fun init(ctx: Context) {
         ready = runCatching { JLatexMathAndroid.init(ctx.applicationContext) }.isSuccess
+        // The very first formula loads JLaTeXMath's fonts and tables: on the main thread that was
+        // a frame of 100–200 ms when a page with a formula first showed. Done here, aside, once.
+        if (ready) Thread({
+            val t = android.os.SystemClock.uptimeMillis()
+            drawable("\\frac{a}{b} + \\sqrt{x^2} + \\int_0^1 \\sum_{n} \\alpha_n \\, dx", 32f, 0xFF111114.toInt(), true)
+            android.util.Log.i(N0te.TAG, "formulas ready in ${android.os.SystemClock.uptimeMillis() - t} ms")
+        }, "n0te-tex").apply { priority = Thread.MIN_PRIORITY + 1 }.start()
     }
+
+    /** One formula built at a time (the warm-up above runs aside of the UI). */
+    private val building = Any()
 
     fun drawable(latex: String, size: Float, color: Int, display: Boolean): Formula? {
         if (!ready || latex.isBlank()) return null
         val key = "$display|${(size * 4).toInt()}|$color|$latex"
         cache.get(key)?.let { return it as? Formula }
-        val f = runCatching {
-            val d = JLatexMathDrawable.builder(if (display) "\\displaystyle $latex" else latex).textSize(size).color(color).padding(0).build()
-            d.setBounds(0, 0, d.intrinsicWidth, d.intrinsicHeight)
-            Formula(d, d.intrinsicWidth, d.intrinsicHeight, d.icon().iconDepth)
-        }.getOrNull()
+        val f = synchronized(building) {
+            runCatching {
+                val d = JLatexMathDrawable.builder(if (display) "\\displaystyle $latex" else latex).textSize(size).color(color).padding(0).build()
+                d.setBounds(0, 0, d.intrinsicWidth, d.intrinsicHeight)
+                Formula(d, d.intrinsicWidth, d.intrinsicHeight, d.icon().iconDepth)
+            }.getOrNull()
+        }
         cache.put(key, f ?: invalid)
         return f
     }
