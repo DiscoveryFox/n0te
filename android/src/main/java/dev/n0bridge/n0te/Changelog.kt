@@ -17,6 +17,7 @@ object Changelog {
             "Beim Absetzen des Stifts wird nicht mehr die ganze Tinte der Seite neu geplant; ein ruhender Stift zeichnet den Strich nicht ständig neu",
             "Mit offener Gliederung: die Seitenbilder werden beim Schreiben nicht mehr bei jedem Strich neu gezeichnet (die beschriebene Seite, sobald der Stift ruht), beim Öffnen über mehrere Bilder verteilt",
             "Auf Textseiten: beim Zoomen wird der Text erst gesetzt, wenn der Zoom ruht – vorher ruckelte jedes Bild",
+            "Eine volle Seite, die ins Bild kommt, wird über ein paar Bilder verteilt gezeichnet statt in einem langen (gerade Geschriebenes erscheint sofort)",
         )),
         Entry("0.43.0", "1. Dez. 2026", "Links, Pfeile und Handschrift als Text", listOf(
             "Einladungslinks sind jetzt in jedem Chat anklickbar: ein Weblink, der n0te öffnet (die Einladung selbst geht an keinen Server)",

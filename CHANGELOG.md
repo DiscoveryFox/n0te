@@ -24,6 +24,13 @@ machines and weak graphics.
 - n0te Tablet / Laptop: a huge page coming into view fills in over a few frames instead of
   freezing the window for a moment; one less full-screen graphics pass per frame (paper
   ruling), the "+" handles and the pen's hover ring are drawn without one too.
+- n0te Tablet / Laptop: big pages (a page full of dense writing) are read in the background
+  also when they come into view: the page shows paper for a moment instead of the window
+  freezing for up to a second (opening such a notebook: worst frame 343 → 30 ms).
+- n0te Tablet / Laptop: dotted paper draws its dots straight away (as circles a new zoom took
+  up to a quarter of a second per screen of dots).
+- n0te Tablet / Laptop: on computers without a usable graphics chip (n0te then draws in
+  software) the ink shows again; it was missing there altogether.
 - n0te Tablet: a pen hovering over the bars no longer redraws the window continuously, nor does
   a pen resting mid-stroke (the shape timer wakes only when due).
 - n0te Tablet / Laptop: asking the sync service for devices and guests runs in the background
@@ -39,6 +46,8 @@ machines and weak graphics.
   its pictures over a few frames instead of freezing.
 - Tablet: pinch-zooming a text page scales the text and lays it out once the zoom rests (it was
   laid out anew every frame).
+- Tablet: a page full of writing coming into view is drawn over a few frames instead of in one
+  long one (ink just written still shows at once).
 
 ## [0.43.0] - 2026-12-01
 

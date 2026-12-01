@@ -30,6 +30,23 @@ object ChunkPlan {
     /** Strokes drawn into new tiles per frame at most while older tiles can stand in for them. */
     const val BUDGET = 5000
 
+    /** Time per frame for recording ink that may wait (a page coming into view), in ns. */
+    private const val RECORD_BUDGET_NS = 6_000_000L
+    private var budgetFrame = -1L
+    private var budgetUsed = 0L
+
+    /** Whether frame [frame] may still record ink that can wait (always the first piece of it). */
+    fun timeLeft(frame: Long): Boolean {
+        if (frame != budgetFrame) { budgetFrame = frame; budgetUsed = 0L }
+        return budgetUsed < RECORD_BUDGET_NS
+    }
+
+    /** Frame [frame] spent [ns] recording ink. */
+    fun spent(frame: Long, ns: Long) {
+        if (frame != budgetFrame) { budgetFrame = frame; budgetUsed = 0L }
+        budgetUsed += ns
+    }
+
     /** A cell's (or tile's) key from its column and row. */
     fun key(i: Int, j: Int): Long = (i.toLong() shl 32) or (j.toLong() and 0xFFFFFFFFL)
     fun col(key: Long): Int = (key shr 32).toInt()
@@ -111,6 +128,8 @@ class InkChunks(private val name: String) {
         var valid = false
         /** Counts its recordings (a tile over it is recorded anew when it moves on). */
         var gen = 0
+        /** Made when the page was planned whole (it came into view): may wait a frame or two. */
+        var fresh = false
     }
 
     private class Tile(val node: RenderNode) {
@@ -183,12 +202,28 @@ class InkChunks(private val name: String) {
             }
             dropTiles()
         }
+        var more = false
         for (ch in chunks) {
             if (vis != null && !shows(ch.box, vis)) continue
+            // A page coming into view (or ink Android let go of): recorded a few milliseconds'
+            // worth per frame, the rest in the next frames, instead of one long frame. Ink just
+            // written (its cell changed) is always recorded at once.
+            if ((ch.fresh || (ch.valid && !ch.node.hasDisplayList())) && !ChunkPlan.timeLeft(frame)) {
+                more = true
+                continue
+            }
+            // Only the pencil grain of a new zoom: the recording it has stands in meanwhile.
+            if (ch.valid && ch.node.hasDisplayList() && !ChunkPlan.timeLeft(frame)) {
+                if (ch.pencil && !zooming && (ch.texel != texel || ch.look != look)) more = true
+                c.drawRenderNode(ch.node)
+                continue
+            }
+            val t = System.nanoTime()
             ensure(ch, texel, look, stroke)
+            ChunkPlan.spent(frame, System.nanoTime() - t)
             c.drawRenderNode(ch.node)
         }
-        return false
+        return more
     }
 
     private fun shows(b: RectF, v: RectF) = ChunkPlan.shows(b.left, b.top, b.right, b.bottom, v.left, v.top, v.right, v.bottom)
@@ -239,6 +274,7 @@ class InkChunks(private val name: String) {
     }
 
     private fun record(ch: Chunk, texel: Float, look: Int, stroke: (Canvas, InkStroke) -> Unit) {
+        ch.fresh = false
         val b = ch.box
         // In page points as they are (every cell under the very same transform, so the clips of
         // two cells meet on the same pixel edge), clipped to the cell.
@@ -484,6 +520,8 @@ class InkChunks(private val name: String) {
                 ch.drawn = BooleanArray(ch.strokes.size) { true }
                 ch.pencil = ch.pencil || add.any { it.kind == NotebookView.KIND_PENCIL }
                 ch.valid = false
+                // New ink in it: drawn at once (the live layer lets go of the stroke right away).
+                ch.fresh = false
             }
             return
         }
@@ -505,7 +543,7 @@ class InkChunks(private val name: String) {
                 next += prev
                 continue
             }
-            val ch = prev ?: makeChunk(k)
+            val ch = prev ?: makeChunk(k).also { it.fresh = true }
             ch.strokes = inCell
             ch.drawn = drawnNow
             ch.pencil = inCell.any { it.kind == NotebookView.KIND_PENCIL }
@@ -543,6 +581,7 @@ class InkChunks(private val name: String) {
             ch.drawn = BooleanArray(ch.strokes.size) { true }
             ch.pencil = ch.strokes.any { it.kind == NotebookView.KIND_PENCIL }
             ch.valid = false
+            ch.fresh = false
         }
         return true
     }
