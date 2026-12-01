@@ -115,7 +115,57 @@ object TextBoxes {
     }
 
     /** **bold**, *italic*, `code`, $math$ inside a line. */
+    /** A link in a text box: drawn underlined in blue, a tap opens [url] (see [linkAt]). */
+    class LinkSpan(val url: String) : android.text.style.CharacterStyle() {
+        override fun updateDrawState(tp: TextPaint) {
+            tp.color = LINK
+            tp.isUnderlineText = true
+        }
+    }
+
+    private const val LINK = 0xFF1A5FD0.toInt()
+
+    /** The web address under (x, y) in box [b] (box coordinates), or null. */
+    fun linkAt(b: FfiTextBox, x: Float, y: Float): String? {
+        val l = layout(b)
+        if (y < 0f || y > l.height || x < 0f) return null
+        val line = l.getLineForVertical(y.toInt())
+        if (x > l.getLineRight(line) + 2f) return null
+        val off = l.getOffsetForHorizontal(line, x)
+        val text = l.text as? Spanned ?: return null
+        return text.getSpans(maxOf(0, off - 1), off, LinkSpan::class.java).firstOrNull { text.getSpanStart(it) <= off && off <= text.getSpanEnd(it) }?.url
+    }
+
+    /** A line's inline marks; links ([text](url), bare addresses) first, the rest around them. */
     private fun inline(out: SpannableStringBuilder, line: String) {
+        var at = 0
+        for (m in WebLinks.MD_LINK.findAll(line)) {
+            plainLinks(out, line.substring(at, m.range.first))
+            val s = out.length
+            out.append(m.groupValues[1])
+            out.setSpan(LinkSpan(m.groupValues[2]), s, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            at = m.range.last + 1
+        }
+        plainLinks(out, line.substring(at))
+    }
+
+    /** Bare web addresses in [text] become links; what lies between them gets its marks ([marks]). */
+    private fun plainLinks(out: SpannableStringBuilder, text: String) {
+        var at = 0
+        for (m in WebLinks.BARE_URL.findAll(text)) {
+            // Not inside `code` or a $formula$ (an odd number of marks before it).
+            val before = text.substring(0, m.range.first)
+            if (before.count { it == '`' } % 2 == 1 || before.count { it == '$' } % 2 == 1) continue
+            marks(out, text.substring(at, m.range.first))
+            val s = out.length
+            out.append(m.value)
+            out.setSpan(LinkSpan(m.value), s, out.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            at = m.range.last + 1
+        }
+        marks(out, text.substring(at))
+    }
+
+    private fun marks(out: SpannableStringBuilder, line: String) {
         var rest = line
         while (rest.isNotEmpty()) {
             val marks = listOf("**", "`", "$$", "$", "*")

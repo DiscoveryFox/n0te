@@ -41,6 +41,11 @@ object WebLinks {
     fun text(title: String, url: String): String = if (title.isBlank() || title == url) url else "$title\n$url"
 
     private val OUTSIDE = listOf("mailto:", "tel:", "geo:", "market:")
+
+    /** `[text](https://…)` in a text box. */
+    val MD_LINK = Regex("\\[([^\\]]+)]\\((https?://[^)\\s]+)\\)")
+    /** A bare web address: up to a space or bracket, without a full stop or comma after it. */
+    val BARE_URL = Regex("https?://[^\\s<>()\\[\\]]+[^\\s<>()\\[\\].,;:!?\"']")
 }
 
 /**

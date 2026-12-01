@@ -116,8 +116,86 @@ pub fn inline_flow<'a, M: 'a>(line: &str, size: f32, base: Font, color: Color) -
         .collect()
 }
 
-/// The text as paragraphs at `size` (logical px) in `width`.
-pub fn view<'a, M: 'a>(text: &str, size: f32, width: f32) -> Element<'a, M> {
+/// Links in a line of text: (byte range of what shows, what shows, the address) for
+/// `[text](https://…)` and bare web addresses (up to a space or bracket, without a full stop or
+/// comma after them). Android's WebLinks finds the same.
+pub fn links_in(text: &str) -> Vec<(std::ops::Range<usize>, String, String)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(off) = text[i..].find("http") {
+        let at = i + off;
+        let rest = &text[at..];
+        if !(rest.starts_with("https://") || rest.starts_with("http://")) {
+            i = at + 4;
+            continue;
+        }
+        let mut end = at + rest.find(|c: char| c.is_whitespace() || "<>()[]".contains(c)).unwrap_or(rest.len());
+        while end > at && text[..end].ends_with(|c: char| ".,;:!?\"'".contains(c)) {
+            end -= 1;
+        }
+        let url = &text[at..end];
+        if url.len() <= "https://".len() {
+            i = end.max(at + 4);
+            continue;
+        }
+        // [text](url): the text shows, the whole thing is the link.
+        let md = text[..at].strip_suffix("](").and_then(|before| before.rfind('[').map(|o| (o, &before[o + 1..]))).filter(|(_, label)| !label.is_empty() && !label.contains(']'));
+        match md {
+            Some((open, label)) if text[end..].starts_with(')') => {
+                out.push((open..end + 1, label.to_string(), url.to_string()));
+                i = end + 1;
+            }
+            _ => {
+                out.push((at..end, url.to_string(), url.to_string()));
+                i = end;
+            }
+        }
+    }
+    out
+}
+
+/// Links in a link colour, underlined, carrying their address (a click opens it).
+const LINK: Color = Color::from_rgb(0.10, 0.37, 0.82);
+
+/// The spans with their links ([`links_in`]) as link spans; the rest as it was.
+fn linkify(spans: Vec<Span<'static, (), Font>>) -> Vec<Span<'static, String, Font>> {
+    let mut out = Vec::new();
+    for s in spans {
+        let text = s.text.to_string();
+        let piece = |t: String, link: Option<String>| {
+            let mut n: Span<'static, String, Font> = span(t);
+            n.size = s.size;
+            n.line_height = s.line_height;
+            n.font = s.font;
+            n.color = s.color;
+            n.highlight = s.highlight;
+            n.padding = s.padding;
+            n.underline = s.underline;
+            n.strikethrough = s.strikethrough;
+            if let Some(url) = link {
+                n.color = Some(LINK);
+                n.underline = true;
+                n.link = Some(url);
+            }
+            n
+        };
+        let mut at = 0;
+        for (range, label, url) in links_in(&text) {
+            if range.start > at {
+                out.push(piece(text[at..range.start].to_string(), None));
+            }
+            out.push(piece(label, Some(url)));
+            at = range.end;
+        }
+        if at < text.len() || at == 0 {
+            out.push(piece(text[at..].to_string(), None));
+        }
+    }
+    out
+}
+
+/// The text as paragraphs at `size` (logical px) in `width`; a click on a link gives `on_link(address)`.
+pub fn view<'a, M: 'a>(text: &str, size: f32, width: f32, on_link: fn(String) -> M) -> Element<'a, M> {
     let mut col = column![].spacing(size * 0.25).width(Length::Fixed(width));
     let mut code: Option<Vec<String>> = None;
     for line in text.split('\n') {
@@ -178,7 +256,7 @@ pub fn view<'a, M: 'a>(text: &str, size: f32, width: f32) -> Element<'a, M> {
         } else {
             let mut spans: Vec<Span<'static, (), Font>> = lead_span.into_iter().collect();
             spans.extend(inline(body, sz, f, color));
-            rich_text(spans).width(Length::Fill).into()
+            rich_text(linkify(spans)).on_link_click(on_link).width(Length::Fill).into()
         };
         let para = container(para).padding(Padding { left: pad, ..Padding::ZERO });
         col = col.push(if centred { para.center_x(Length::Fill) } else { para });
@@ -193,6 +271,22 @@ pub fn view<'a, M: 'a>(text: &str, size: f32, width: f32) -> Element<'a, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn links_are_found_bare_and_as_markdown() {
+        let t = "Siehe [Aufgabe 3](https://mo.example.de/tests/430/) und https://example.org/a?b=1. Ende";
+        let l = links_in(t);
+        assert_eq!(l.len(), 2);
+        assert_eq!((l[0].1.as_str(), l[0].2.as_str()), ("Aufgabe 3", "https://mo.example.de/tests/430/"));
+        assert_eq!(&t[l[0].0.clone()], "[Aufgabe 3](https://mo.example.de/tests/430/)");
+        assert_eq!(l[1].2, "https://example.org/a?b=1");
+        assert_eq!(links_in("(http://x.de/y), ftp://z und www.q.de").iter().map(|x| x.2.clone()).collect::<Vec<_>>(), vec!["http://x.de/y".to_string()]);
+        assert!(links_in("https:// nichts, httpx").is_empty());
+        // The spans keep their text around a link; the link carries its address.
+        let s = linkify(vec![span("Mehr: https://x.org/ dazu")]);
+        assert_eq!(s.iter().map(|p| p.text.to_string()).collect::<String>(), "Mehr: https://x.org/ dazu");
+        assert_eq!(s.iter().filter_map(|p| p.link.clone()).collect::<Vec<_>>(), vec!["https://x.org/".to_string()]);
+    }
 
     fn texts(v: &[Span<'static, (), Font>]) -> Vec<String> {
         v.iter().map(|s| s.text.to_string()).collect()

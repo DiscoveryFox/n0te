@@ -3490,7 +3490,7 @@ impl App {
             }
             let x = (page.x0 + tb.x - cam.x) * cam.zoom;
             let y = (page.y0 + tb.y - cam.y) * cam.zoom;
-            let body = crate::markdown::view(&tb.text, tb.size * cam.zoom, tb.w * cam.zoom);
+            let body = crate::markdown::view(&tb.text, tb.size * cam.zoom, tb.w * cam.zoom, open_uri);
             let on_press = if tb.id == n0te_core::sheet::BODY_ID {
                 let docked = o.pages.pages.iter().any(|p| p.placed.sheet_id == sheet && p.placed.side != 0);
                 Message::OpenTextPage(sheet.clone(), docked)
@@ -4411,4 +4411,9 @@ fn new_pin() -> String {
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u64(unix_now());
     format!("{}", 1000 + h.finish() % 9000)
+}
+
+/// A link clicked in a text box: opened as a web address (in the browser; never files or programs).
+fn open_uri(u: String) -> Message {
+    Message::OpenLink(crate::pages::LinkHit::Uri(u))
 }

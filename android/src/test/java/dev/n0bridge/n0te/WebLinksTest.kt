@@ -28,4 +28,15 @@ class WebLinksTest {
         assertEquals("https://x.org/", WebLinks.text("https://x.org/", "https://x.org/"))
         assertEquals("https://x.org/", WebLinks.text("", "https://x.org/"))
     }
+
+    @Test fun linksInTextBoxesAreFound() {
+        val md = WebLinks.MD_LINK.find("Siehe [Aufgabe 3](https://mo.mathematik.uni-stuttgart.de/tests/test430/) bis Freitag")!!
+        assertEquals("Aufgabe 3", md.groupValues[1])
+        assertEquals("https://mo.mathematik.uni-stuttgart.de/tests/test430/", md.groupValues[2])
+        // A bare address stops before a full stop, comma or closing bracket after it.
+        assertEquals("https://example.org/a?b=1", WebLinks.BARE_URL.find("Mehr: https://example.org/a?b=1.")!!.value)
+        assertEquals("https://x.de/y", WebLinks.BARE_URL.find("(https://x.de/y)")!!.value)
+        assertEquals("http://x.de", WebLinks.BARE_URL.find("http://x.de, dann")!!.value)
+        assertEquals(null, WebLinks.BARE_URL.find("ftp://x.de und www.x.de"))
+    }
 }

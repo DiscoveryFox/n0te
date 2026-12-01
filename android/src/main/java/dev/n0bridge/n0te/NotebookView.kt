@@ -3924,10 +3924,12 @@ class NotebookView(context: Context) : View(context) {
         return if (y >= src + shift) y - shift else null
     }
 
-    /** A tap at (wx, wy) on a link of a PDF page follows it; true if there was one. */
+    /** A tap at (wx, wy) on a link (in a text box, or of a PDF page) follows it; true if there was one. */
     private fun linkTap(wx: Float, wy: Float): Boolean {
         val m = model ?: return false
-        val p = m.placed.firstOrNull { it.rect.contains(wx, wy) } ?: return false
+        val p = board ?: m.placed.firstOrNull { it.rect.contains(wx, wy) } ?: return false
+        // A web address in a text box (or a text page's text): opens like a link in a PDF.
+        textAt(p, wx - p.rect.left, wy - p.rect.top)?.let { b -> TextBoxes.linkAt(b, wx - p.rect.left - b.x, wy - p.rect.top - b.y) }?.let { return openUri(it) }
         val blob = p.spec.pdfBlob ?: return false
         val page = p.spec.pdfPage.toInt()
         val lx = wx - p.rect.left
@@ -3956,17 +3958,20 @@ class NotebookView(context: Context) : View(context) {
             listener?.onMessage("Zurück-Geste: wieder hierher")
             return true
         }
-        if (uri != null) {
-            val lower = uri.lowercase()
-            // Only web and mail links leave n0te.
-            if (!(lower.startsWith("https://") || lower.startsWith("http://") || lower.startsWith("mailto:"))) { listener?.onMessage("Link nicht geöffnet: $uri"); return true }
-            // A web page beside, in n0te's split screen (Einstellungen › Seiten & Ansicht), like a page.
-            if (listener?.onWebLink(uri) == true) return true
-            runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(uri)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
-                .onFailure { listener?.onMessage("Kein Programm für diesen Link") }
-            return true
-        }
+        if (uri != null) return openUri(uri)
         return false
+    }
+
+    /** A web (or mail) address followed from a PDF or a text box: beside in n0te, else its app. */
+    private fun openUri(uri: String): Boolean {
+        val lower = uri.lowercase()
+        // Only web and mail links leave n0te.
+        if (!(lower.startsWith("https://") || lower.startsWith("http://") || lower.startsWith("mailto:"))) { listener?.onMessage("Link nicht geöffnet: $uri"); return true }
+        // A web page beside, in n0te's split screen (Einstellungen › Seiten & Ansicht), like a page.
+        if (listener?.onWebLink(uri) == true) return true
+        runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(uri)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            .onFailure { listener?.onMessage("Kein Programm für diesen Link") }
+        return true
     }
 
     /** Back to where the view was before following a link; false when there is none. */
