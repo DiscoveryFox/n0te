@@ -97,6 +97,21 @@ object N0te {
         }
     }
 
+    /**
+     * Reading done in the background that may take long but must never hold up [io] (where the
+     * pages being opened are loaded): the outline's headings, read from every page.
+     */
+    private val slow: ExecutorService = Executors.newSingleThreadExecutor { r -> Thread(r, "n0te-slow").apply { priority = Thread.MIN_PRIORITY + 1 } }
+
+    /** Like [background] on the [slow] thread. */
+    fun <T> slowly(work: () -> T, done: (Result<T>) -> Unit) {
+        slow.execute {
+            val r = runCatching(work)
+            r.exceptionOrNull()?.let { Log.e(TAG, "slow work failed", it) }
+            main.post { done(r) }
+        }
+    }
+
     /** Like [background] on a thread of its own: for long waits that must not hold up [io]. */
     fun <T> aside(name: String, work: () -> T, done: (Result<T>) -> Unit) {
         Thread({

@@ -125,6 +125,12 @@ class NotebookActivity : ComponentActivity() {
         const val EXTRA_SHARE = "shared_items"
         private val PAPERS = listOf(FfiBackground.BLANK to "Leer", FfiBackground.LINES to "Linien", FfiBackground.GRID to "Kästchen", FfiBackground.DOTS to "Punkte", FfiBackground.CORNELL to "Cornell")
         private const val STATE_PANES = "panes"
+        /** Time per frame for drawing outline pictures (the rest wait for the next frame). */
+        private const val THUMB_FRAME_MS = 10L
+        /** How long the zoom rests before text being typed is laid out at its new size. */
+        private const val INLINE_SETTLE_MS = 160L
+        /** A page being written on gets a new outline picture at most this often (and once the pen rests). */
+        private const val THUMB_REST_MS = 1500L
         private const val STATE_CAMERAS = "pane_cameras"
         private val PRESETS = listOf(
             0xFF111111, 0xFF4A4A4F, 0xFF8A8A92, 0xFF1E5BD8, 0xFF2F7DF6, 0xFF0AA4B8, 0xFF138A47, 0xFF34B36B, 0xFF8CBF26,
@@ -1096,8 +1102,14 @@ class NotebookActivity : ComponentActivity() {
                 override fun laser(sheetId: String, samples: FloatArray, down: Boolean) = SyncHub.laser(nbId, sheetId, samples, down)
                 override fun cancel(sheetId: String, stroke: Long) = SyncHub.liveCancel(nbId, sheetId, stroke)
             }
+            // The pen's hover cursor on a layer of its own (moving it redraws only that).
+            val cursor = object : View(this@NotebookActivity) {
+                override fun onDraw(canvas: android.graphics.Canvas) = view.drawCursorLayer(canvas)
+            }.apply { isClickable = false; isFocusable = false; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+            view.cursorLayer = cursor
             container = FrameLayout(this@NotebookActivity).apply {
                 addView(view, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                addView(cursor, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                 addView(inkOverlay, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                 addView(inline, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             }
@@ -1362,8 +1374,18 @@ class NotebookActivity : ComponentActivity() {
         var status by mutableStateOf<String?>(null)
 
         var inBoard by mutableStateOf(false)
-        /** Counts the model's changes (the outline's page pictures follow it). */
+        /** Counts the model's changes. */
         var modelTick by mutableIntStateOf(0)
+        /**
+         * Each page's version as the outline last saw it: a page picture follows its own page only
+         * (reading [modelTick] made every picture of the outline compose again twice per stroke).
+         */
+        val pageVersions = androidx.compose.runtime.mutableStateMapOf<String, Int>()
+        /** Asks the outline to look at its pictures again (a picture held back is due). */
+        var thumbTick by mutableIntStateOf(0)
+        /** When each page's picture was last drawn (uptime ms), and the pages with a redraw planned. */
+        private val thumbDrawnAt = HashMap<String, Long>()
+        private val thumbPlanned = HashSet<String>()
         var currentIsBoard by mutableStateOf(false)
 
         fun openSettings() {
@@ -1400,6 +1422,7 @@ class NotebookActivity : ComponentActivity() {
         fun onModelChanged() {
             val m = model ?: return
             modelTick++
+            for ((id, st) in m.sheets) if (pageVersions[id] != st.version) pageVersions[id] = st.version
             // Opening: the page at the default size (page width is what fitWidth already did).
             if (!defaultSizeApplied && m.placed.isNotEmpty()) {
                 defaultSizeApplied = true
@@ -1505,6 +1528,7 @@ class NotebookActivity : ComponentActivity() {
             val m = model ?: return
             if (inlineOn != (sheetId to boxId)) {
                 detachInline()
+                inlineScale = 0f
                 inlineOn = sheetId to boxId
                 textEdit = TextEdit(sheetId, boxId, boxId == BODY_ID)
                 view.editingText = sheetId to boxId
@@ -1570,6 +1594,11 @@ class NotebookActivity : ComponentActivity() {
         }
 
         /** Keeps the inline editor on its box / page at the current zoom and scroll. */
+        /** The zoom the text being typed was last laid out at (0: lay it out anew). */
+        private var inlineScale = 0f
+        /** The zoom came to rest: the text laid out at its size again (sharp). */
+        private val inlineSettle = Runnable { inlineScale = 0f; placeInline() }
+
         fun placeInline() {
             val (sid, bid) = inlineOn ?: return
             val m = model ?: return
@@ -1578,12 +1607,27 @@ class NotebookActivity : ComponentActivity() {
             val s = view.scale
             val left = view.tx + p.rect.left * s
             val top = view.ty + p.rect.top * s
-            if (bid == BODY_ID) {
-                inline.place(left, top, p.rect.width(), 12f, p.rect.height(), floatArrayOf(56f, 64f, 56f, 56f), s)
-            } else {
-                val b = m.sheets[sid]?.texts?.firstOrNull { it.id == bid } ?: return
-                inline.place(left + b.x * s, top + b.y * s, b.w, b.size, b.size * 1.5f, floatArrayOf(0f, 0f, 0f, 0f), s)
+            val b = if (bid == BODY_ID) null else m.sheets[sid]?.texts?.firstOrNull { it.id == bid } ?: return
+            val x = if (b == null) left else left + b.x * s
+            val y = if (b == null) top else top + b.y * s
+            // Zooming: the text as laid out, scaled; laid out again at the new size once the zoom
+            // rests (a new text size every frame laid out the whole page's text each time).
+            if (inlineScale > 0f && kotlin.math.abs(s - inlineScale) > 1e-4f && inline.isLaidOut) {
+                inline.pivotX = 0f; inline.pivotY = 0f
+                inline.scaleX = s / inlineScale; inline.scaleY = s / inlineScale
+                inline.translationX = x; inline.translationY = y
+                view.removeCallbacks(inlineSettle)
+                view.postDelayed(inlineSettle, INLINE_SETTLE_MS)
+                if (inline.visibility != View.VISIBLE) inline.visibility = View.VISIBLE
+                return
             }
+            inline.scaleX = 1f; inline.scaleY = 1f
+            if (b == null) {
+                inline.place(x, y, p.rect.width(), 12f, p.rect.height(), floatArrayOf(56f, 64f, 56f, 56f), s)
+            } else {
+                inline.place(x, y, b.w, b.size, b.size * 1.5f, floatArrayOf(0f, 0f, 0f, 0f), s)
+            }
+            inlineScale = s
             if (inline.visibility != View.VISIBLE) inline.visibility = View.VISIBLE
         }
 
@@ -3663,17 +3707,35 @@ class NotebookActivity : ComponentActivity() {
         fun PageThumb(r: FfiOutlineRow.Sheet, w: androidx.compose.ui.unit.Dp, current: Boolean = false, box: Boolean = false, boxRatio: Float = 1.3f,
                       boxAlign: Alignment = Alignment.Center, overlay: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit = {}) {
             @Suppress("UNUSED_VARIABLE") val t = tick
-            // Read so a page that loaded (or changed) since gets its picture: its version is no state.
-            @Suppress("UNUSED_VARIABLE") val changes = modelTick
+            // Read so a page that loaded (or changed) since gets its picture (just this page's).
+            @Suppress("UNUSED_VARIABLE") val changes = pageVersions[r.sheetId]
+            @Suppress("UNUSED_VARIABLE") val due = thumbTick
             val density = androidx.compose.ui.platform.LocalDensity.current
             val px = with(density) { w.roundToPx() }.coerceAtLeast(8)
             val board = r.spec.width <= 0f
             val aspect = if (board) 0.75f else (r.spec.height / r.spec.width).coerceIn(0.3f, 3f)
             val st = model?.sheets?.get(r.sheetId)
             val version = st?.version ?: -1
-            val img = remember(r.sheetId, version, px, rows) {
-                thumbs[r.sheetId]?.takeIf { it.first == version && it.second.width == px && version >= 0 }?.second
-                    ?: if (board) null else view.pageThumb(r.sheetId, px)?.asImageBitmap()?.also { if (model?.sheets?.get(r.sheetId)?.handle != null) thumbs[r.sheetId] = version to it }
+            val img = remember(r.sheetId, version, px, rows, due) {
+                val had = thumbs[r.sheetId]?.takeIf { it.second.width == px && version >= 0 }
+                when {
+                    had != null && had.first == version -> had.second
+                    // Just changed (being written on): the picture it had for a while longer, drawn
+                    // anew once the pen rests (drawing a page here takes a while on a full one).
+                    had != null && thumbHeldBack(r.sheetId) -> had.second
+                    board -> null
+                    // Many to draw at once (the outline opening): a few per frame, the rest next.
+                    !thumbTimeLeft() -> { thumbNextFrame(); had?.second }
+                    else -> {
+                        val t0 = android.os.SystemClock.uptimeMillis()
+                        view.pageThumb(r.sheetId, px)?.asImageBitmap()?.also {
+                            val now = android.os.SystemClock.uptimeMillis()
+                            thumbSpent += now - t0
+                            thumbDrawnAt[r.sheetId] = now
+                            if (model?.sheets?.get(r.sheetId)?.handle != null) thumbs[r.sheetId] = version to it
+                        }
+                    }
+                }
             }
             val shape = RoundedCornerShape(3.dp)
             // In a list: always the same upright box (rows keep one height), the page fitted in.
@@ -3687,6 +3749,37 @@ class NotebookActivity : ComponentActivity() {
                     overlay()
                 }
             }
+        }
+
+        /**
+         * Whether a changed page's picture waits a little: while the pen or a finger is on the page
+         * and for [THUMB_REST_MS] after its last picture. Then a redraw is planned (once).
+         */
+        fun thumbHeldBack(sheetId: String): Boolean {
+            val now = android.os.SystemClock.uptimeMillis()
+            val wait = maxOf(if (view.busy) THUMB_REST_MS else 0L, (thumbDrawnAt[sheetId] ?: 0L) + THUMB_REST_MS - now)
+            if (wait <= 0L) return false
+            if (thumbPlanned.add(sheetId)) view.postDelayed({ thumbPlanned.remove(sheetId); thumbTick++ }, wait)
+            return true
+        }
+
+        /** When the current frame's picture drawing began (uptime ms) and how long it took so far. */
+        private var thumbFrameAt = 0L
+        private var thumbSpent = 0L
+        private var thumbAgain = false
+
+        /** Whether this frame may still draw a page picture (about [THUMB_FRAME_MS] of them per frame). */
+        fun thumbTimeLeft(): Boolean {
+            val now = android.os.SystemClock.uptimeMillis()
+            if (now - thumbFrameAt > 16) { thumbFrameAt = now; thumbSpent = 0 }
+            return thumbSpent < THUMB_FRAME_MS
+        }
+
+        /** The pictures left over get the next frame. */
+        fun thumbNextFrame() {
+            if (thumbAgain) return
+            thumbAgain = true
+            view.postOnAnimation { thumbAgain = false; thumbTick++ }
         }
 
         /** The outline as pictures of its pages, two to a row; groups as headings that fold. */

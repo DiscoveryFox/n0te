@@ -451,6 +451,13 @@ class InkChunks(private val name: String) {
         // those whose strokes show differently are recorded again.
         var flagsOnly = !appended && n == old.size
         if (flagsOnly) for (i in old.indices) if (old[i] !== strokes[i]) { flagsOnly = false; break }
+        // One stroke replaced (at a pen-up the stroke's preview by the stored stroke): only the
+        // cells it is in change (the whole page was planned again, several ms on a dense one,
+        // right as the next stroke began).
+        if (!appended && !flagsOnly && plain && plannedPlain && n == old.size && replaceOne(old, strokes)) {
+            planned = strokes.toTypedArray()
+            return
+        }
         planned = strokes.toTypedArray()
         plannedPlain = plain
         if (flagsOnly) {
@@ -507,6 +514,37 @@ class InkChunks(private val name: String) {
         }
         for ((k, ch) in gone) { ch.node.discardDisplayList(); byKey.remove(k) }
         chunks = next
+    }
+
+    /**
+     * When [strokes] differ from [old] in a single stroke whose replacement lies in cells the old
+     * one was in (always the case for a preview and its stored stroke): swaps it in those cells
+     * (keeping their order), takes it out of the others, and returns true. Else changes nothing.
+     */
+    private fun replaceOne(old: Array<InkStroke>, strokes: List<InkStroke>): Boolean {
+        var at = -1
+        for (i in old.indices) if (old[i] !== strokes[i]) { if (at >= 0) return false; at = i }
+        if (at < 0) return false
+        val a = old[at]; val b = strokes[at]
+        val ca = ChunkPlan.cells(a.bounds.left, a.bounds.top, a.bounds.right, a.bounds.bottom)
+        val cb = ChunkPlan.cells(b.bounds.left, b.bounds.top, b.bounds.right, b.bounds.bottom)
+        if (cb[0] < ca[0] || cb[1] < ca[1] || cb[2] > ca[2] || cb[3] > ca[3]) return false
+        val hit = ArrayList<Chunk>()
+        for (y in ca[1]..ca[3]) for (x in ca[0]..ca[2]) {
+            val ch = byKey[ChunkPlan.key(x, y)] ?: return false
+            if (ch.strokes.none { it === a }) return false
+            hit += ch
+        }
+        for (ch in hit) {
+            val x = ChunkPlan.col(ch.key); val y = ChunkPlan.row(ch.key)
+            val keep = x in cb[0]..cb[2] && y in cb[1]..cb[3]
+            val was = ch.strokes
+            ch.strokes = if (keep) Array(was.size) { if (was[it] === a) b else was[it] } else was.filter { it !== a }.toTypedArray()
+            ch.drawn = BooleanArray(ch.strokes.size) { true }
+            ch.pencil = ch.strokes.any { it.kind == NotebookView.KIND_PENCIL }
+            ch.valid = false
+        }
+        return true
     }
 
     /** A new (empty) cell at [k] among the chunks. */

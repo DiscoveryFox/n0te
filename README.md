@@ -334,6 +334,7 @@ its changes (from [CHANGELOG.md](CHANGELOG.md)) and has these files:
 
 | Version | Date | Highlights |
 |---|---|---|
+| [0.44.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.44.0) | 2026-12-01 | Smoother everywhere, also on slow machines: page pictures drawn once, pages read ahead, fewer graphics passes, no redraws while the pen hovers or rests |
 | [0.43.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.43.0) | 2026-12-01 | Invite links clickable in every chat; links in notes; handwriting → text; arrowheads and levelling for a selection; arcs |
 | [0.42.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.42.0) | 2026-12-01 | The web page beside a notebook is a small browser: it slides in, its own bar, screenshots and cut-outs straight into the notes, sharing |
 | [0.41.0](CHANGELOG.md#0410---2026-12-01) (released with 0.42.0) | 2026-12-01 | Web links in PDFs open the page in n0te's split screen beside the notebook; the line menu ticks at once |

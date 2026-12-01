@@ -2041,7 +2041,7 @@ class NotebookView(context: Context) : View(context) {
         val b = board
         if (b != null) {
             drawBoard(c, m, b, vis)
-            drawCursor(c)
+            if (cursorLayer == null) drawCursor(c)
             return
         }
         c.save()
@@ -2140,7 +2140,7 @@ class NotebookView(context: Context) : View(context) {
         drawHandles(c)
         drawLoupe(c, m)
         drawLaser(c)
-        drawCursor(c)
+        if (cursorLayer == null) drawCursor(c)
     }
 
     private val columnPaint = Paint()
@@ -3038,6 +3038,25 @@ class NotebookView(context: Context) : View(context) {
     /** Room around a selection's box (page points): at least 12 dp on screen, so the grips sit outside even a small one. */
     private fun selPad() = max(6f, 12f * density / scale)
 
+    /**
+     * A view over this one that draws the pen's hover cursor ([drawCursorLayer]): a hovering pen
+     * moves it at the display's rate, and redrawing only that layer spares this view's whole
+     * frame each time (all its pages, their ink, PDF tiles and marks). Null: drawn here.
+     */
+    var cursorLayer: View? = null
+
+    /** The hover cursor changed (moved, appeared, went). */
+    private fun cursorChanged() {
+        val l = cursorLayer
+        if (l != null) l.invalidate() else invalidate()
+    }
+
+    /** A pen or finger is at work on the pages (writing, erasing, moving, panning). */
+    val busy: Boolean get() = action != Action.NONE || penId != -1 || gesture != Gesture.NONE
+
+    /** Draws the hover cursor on [cursorLayer] (screen coordinates, as this view's). */
+    fun drawCursorLayer(c: Canvas) = drawCursor(c)
+
     private fun drawCursor(c: Canvas) {
         if (hoverX.isNaN() || action != Action.NONE || !Settings.hoverCursor) return
         if (hoverErase || tool == Tool.ERASER) {
@@ -3082,13 +3101,13 @@ class NotebookView(context: Context) : View(context) {
                 hoverX = ev.x; hoverY = ev.y
                 penButton = eraseButton(ev)
                 hoverErase = (penButton && Settings.sideButtonErases) || ev.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER
-                invalidate()
+                cursorChanged()
             }
             MotionEvent.ACTION_HOVER_EXIT -> {
                 if (hovering) hoverExitAt = SystemClock.uptimeMillis()
                 hovering = false
                 hoverX = Float.NaN
-                invalidate()
+                cursorChanged()
             }
         }
         return true
@@ -3099,7 +3118,7 @@ class NotebookView(context: Context) : View(context) {
         if (isStylus(ev.getToolType(0)) && (ev.actionMasked == MotionEvent.ACTION_BUTTON_PRESS || ev.actionMasked == MotionEvent.ACTION_BUTTON_RELEASE)) {
             penButton = eraseButton(ev)
             hoverErase = penButton && Settings.sideButtonErases
-            invalidate()
+            cursorChanged()
             return true
         }
         return super.onGenericMotionEvent(ev)
@@ -3763,7 +3782,8 @@ class NotebookView(context: Context) : View(context) {
                 }
                 val bx = samples[(count - 1) * 4]; val by = samples[(count - 1) * 4 + 1]
                 if (hypot(lx - bx, ly - by) >= 0.4f / aScale) appendInk(lx, ly, pr, t)
-                if (!batch) updateLive()
+                // Only when a sample came (a resting pen sends events too, hundreds a second).
+                if (!batch && liveStale) updateLive()
             }
             Action.ERASE -> target?.let { eraseMove(it, wx - it.rect.left, wy - it.rect.top, t) }
             Action.TEXT -> {
@@ -4770,6 +4790,7 @@ class NotebookView(context: Context) : View(context) {
         append(x, y, if (fountainOn) Fountain.pressure(fountainState, fountainOpts, x, y, p, (t - strokeStart).toFloat()) else p, t)
 
     private fun append(x: Float, y: Float, p: Float, t: Long) {
+        liveStale = true
         if ((count + 1) * 4 > samples.size) samples = samples.copyOf(samples.size * 2)
         samples[count * 4] = x
         samples[count * 4 + 1] = y
@@ -4778,31 +4799,50 @@ class NotebookView(context: Context) : View(context) {
         count++
     }
 
+    /** Samples came since the live stroke was last drawn. */
+    private var liveStale = false
+
     private fun updateLive() {
         val p = target ?: return
+        liveStale = false
         val b = brush
         val bytes = bytesOf(samples, count * 4)
         liveOutline = floatsOf(strokeOutline(b, bytes))
         val pencil = b.kind == KIND_PENCIL.toUByte()
         liveLayers = if (pencil) strokeLayers(b, bytes).map { floatsOf(it) } else emptyList()
-        liveLayerPaths = liveLayers.map { InkStroke.pathOf(it) }
-        livePath.rewind()
-        val n = liveOutline.size / 2
-        if (n > 0) {
-            livePath.moveTo(liveOutline[0], liveOutline[1])
-            for (i in 1 until n) livePath.lineTo(liveOutline[2 * i], liveOutline[2 * i + 1])
-            livePath.close()
-        }
         sendLiveSamples(false)
         val ov = inkLayer
         if (ov != null && ov.active) {
-            val k = aScale; val ox = aTx; val oy = aTy
-            val mtx = Matrix().apply { setScale(k, k); postTranslate(ox + p.rect.left * k, oy + p.rect.top * k) }
-            val paths = (listOf(livePath) + liveLayerPaths).map { Path(it).apply { transform(mtx) } }
-            ov.draw(paths, liveColor, if (pencil) Pencil.texelFor(k) to mtx else null)
+            // Straight into screen coordinates for the low-latency layer (new paths each time: its
+            // thread draws them later).
+            val k = aScale; val ox = aTx + p.rect.left * k; val oy = aTy + p.rect.top * k
+            val mtx = if (pencil) Matrix().apply { setScale(k, k); postTranslate(ox, oy) } else null
+            val paths = ArrayList<Path>(1 + liveLayers.size)
+            paths += screenPath(liveOutline, k, ox, oy)
+            for (l in liveLayers) paths += screenPath(l, k, ox, oy)
+            ov.draw(paths, liveColor, if (mtx != null) Pencil.texelFor(k) to mtx else null)
         } else {
+            liveLayerPaths = liveLayers.map { InkStroke.pathOf(it) }
+            livePath.rewind()
+            val n = liveOutline.size / 2
+            if (n > 0) {
+                livePath.moveTo(liveOutline[0], liveOutline[1])
+                for (i in 1 until n) livePath.lineTo(liveOutline[2 * i], liveOutline[2 * i + 1])
+                livePath.close()
+            }
             invalidate()
         }
+    }
+
+    /** A closed path through [outline] (x, y pairs, sheet points) scaled by [k] and moved by ([ox], [oy]). */
+    private fun screenPath(outline: FloatArray, k: Float, ox: Float, oy: Float): Path {
+        val path = Path()
+        val n = outline.size / 2
+        if (n == 0) return path
+        path.moveTo(outline[0] * k + ox, outline[1] * k + oy)
+        for (i in 1 until n) path.lineTo(outline[2 * i] * k + ox, outline[2 * i + 1] * k + oy)
+        path.close()
+        return path
     }
 
     private fun commitInk(m: NotebookModel, p: Placed, now: Long) {

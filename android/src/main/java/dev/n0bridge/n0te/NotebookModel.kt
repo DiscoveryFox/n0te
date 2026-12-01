@@ -1112,8 +1112,23 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
     }
 
     /** Re-reads every page's headings (for the outline). */
+    /** A reading of the headings is under way / another is due after it (things changed meanwhile). */
+    private var headingsBusy = false
+    private var headingsAgain = false
+
+    /**
+     * Reads every page's headings again, on a thread of its own: it reads every page of the
+     * notebook from disk, and on the I/O thread it held up the pages being opened (and every
+     * undo) until it was done. One reading at a time; asked again meanwhile, one more after it.
+     */
     fun refreshHeadings() {
-        N0te.background({ nb.headings() }) { r -> r.getOrNull()?.let { headings = it; onChanged() } }
+        if (headingsBusy) { headingsAgain = true; return }
+        headingsBusy = true
+        N0te.slowly({ nb.headings() }) { r ->
+            headingsBusy = false
+            r.getOrNull()?.let { headings = it; onChanged() }
+            if (headingsAgain) { headingsAgain = false; refreshHeadings() }
+        }
     }
 
     /** What the handwriting recogniser read in [ids] on [sheetId] (to suggest a heading's words). */

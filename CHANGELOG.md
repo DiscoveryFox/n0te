@@ -6,6 +6,40 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [0.44.0] - 2026-12-01
+
+Faster everywhere: fewer dropped frames while writing, scrolling and zooming, also on slow
+machines and weak graphics.
+
+### Changed
+
+- n0te Tablet / Laptop: page pictures in the outline and the split's page strip are drawn once
+  in the background and kept as pictures (before, every row redrew its whole page each frame).
+  With the outline open, every frame takes half the time; scrolling the outline is three times
+  smoother.
+- n0te Tablet / Laptop: pages just out of view are read ahead in the background, so scrolling
+  rarely waits for a page to load.
+- n0te Tablet / Laptop: a new stroke no longer makes its part of the page be rebuilt: the frame
+  after lifting the pen on a full page takes half the time.
+- n0te Tablet / Laptop: a huge page coming into view fills in over a few frames instead of
+  freezing the window for a moment; one less full-screen graphics pass per frame (paper
+  ruling), the "+" handles and the pen's hover ring are drawn without one too.
+- n0te Tablet: a pen hovering over the bars no longer redraws the window continuously, nor does
+  a pen resting mid-stroke (the shape timer wakes only when due).
+- n0te Tablet / Laptop: asking the sync service for devices and guests runs in the background
+  (it held up the window for a moment every 10 seconds).
+- Tablet (Android): the pen's hover cursor is drawn on a layer of its own (hovering redrew the
+  whole page view at the display's rate, even with the cursor off).
+- Tablet: opening a notebook and every undo no longer wait for the outline's headings to be read
+  from every page.
+- Tablet: the pen-up no longer plans the page's whole ink anew; resting pens don't redraw the
+  live stroke.
+- Tablet: with the outline open, writing no longer redraws page pictures twice per stroke (the
+  page being written on gets a new picture once the pen rests), and opening the outline draws
+  its pictures over a few frames instead of freezing.
+- Tablet: pinch-zooming a text page scales the text and lays it out once the zoom rests (it was
+  laid out anew every frame).
+
 ## [0.43.0] - 2026-12-01
 
 ### Added

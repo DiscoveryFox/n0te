@@ -11,6 +11,13 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("0.44.0", "1. Dez. 2026", "Flüssiger", listOf(
+            "Ein schwebender Stift zeichnet nur noch seinen Zeiger neu, nicht mehr die ganzen Seiten – auch ohne Zeiger",
+            "Notizbuch öffnen und Rückgängig warten nicht mehr, bis die Überschriften aller Seiten gelesen sind",
+            "Beim Absetzen des Stifts wird nicht mehr die ganze Tinte der Seite neu geplant; ein ruhender Stift zeichnet den Strich nicht ständig neu",
+            "Mit offener Gliederung: die Seitenbilder werden beim Schreiben nicht mehr bei jedem Strich neu gezeichnet (die beschriebene Seite, sobald der Stift ruht), beim Öffnen über mehrere Bilder verteilt",
+            "Auf Textseiten: beim Zoomen wird der Text erst gesetzt, wenn der Zoom ruht – vorher ruckelte jedes Bild",
+        )),
         Entry("0.43.0", "1. Dez. 2026", "Links, Pfeile und Handschrift als Text", listOf(
             "Einladungslinks sind jetzt in jedem Chat anklickbar: ein Weblink, der n0te öffnet (die Einladung selbst geht an keinen Server)",
             "Links in Notizen: Webadressen und [Text](https://…) in Textfeldern und Textseiten öffnen sich mit einem Tipp daneben",
