@@ -4408,7 +4408,7 @@ class NotebookActivity : ComponentActivity() {
                 selection?.takeIf { !it.multi }?.let { sel -> LabeledBtn(Glyph.HEADING, "In Text") { selectionToText(sel) } }
                 // Slanted lines of handwriting onto the level.
                 selection?.takeIf { !it.multi }?.let { sel ->
-                    LabeledBtn(Glyph.RULER, "Gerade") {
+                    LabeledBtn(Glyph.RULER, "Begradigen") {
                         if (readOnly) flash("Nur lesen: hier wird nichts geändert")
                         else model?.straighten(sel.sheetId, sel.ids) { n -> view.clearSelection(); flash(when (n) { 0 -> "Schon gerade"; 1 -> "1 Zeile gerade gerückt"; else -> "$n Zeilen gerade gerückt" }) }
                     }

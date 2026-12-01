@@ -436,7 +436,7 @@ fn selection_actions() -> [(Glyph, &'static str, Msg); 4] {
         (Glyph::Cut, tr("Ausschneiden"), Msg::Cut),
         (Glyph::Trash, tr("Löschen"), Msg::DeleteSelection),
         // Slanted lines of handwriting onto the level.
-        (Glyph::Ruler, tr("Gerade"), Msg::Straighten),
+        (Glyph::Ruler, tr("Begradigen"), Msg::Straighten),
     ]
 }
 
