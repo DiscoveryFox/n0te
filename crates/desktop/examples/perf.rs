@@ -28,6 +28,10 @@
 //!
 //! times a long notebook (default 400 pages of handwriting, in groups): opening it, frames with
 //! the outline as a list and as pictures, scrolling the pages and the outline, adding a page.
+//!
+//!   cargo run --profile fast -p n0te-desktop --example perf -- texts [boxes]
+//!
+//! times a page of typed notes (default 40 text boxes): zooming in steps, panning.
 
 #[path = "../tests/harness/mod.rs"]
 mod harness;
@@ -58,6 +62,10 @@ fn main() {
     }
     if args.iter().any(|a| a == "long") {
         long(args.iter().find_map(|a| a.parse().ok()).unwrap_or(400));
+        return;
+    }
+    if args.iter().any(|a| a == "texts") {
+        texts(args.iter().find_map(|a| a.parse().ok()).unwrap_or(40));
         return;
     }
     let root = std::env::temp_dir().join(format!("n0te-perf-{}", std::process::id()));
@@ -247,6 +255,47 @@ fn library(n: usize) {
     h.message(Message::Shelf(n0te_desktop::shelf::Msg::Pick(n0te_desktop::shelf::Pick::All)));
     let frames: Vec<FrameTimes> = (0..10).map(|_| h.step(&[])).collect();
     report("all notebooks as cards", &mut frames.iter().map(FrameTimes::total).collect::<Vec<_>>());
+    split(&frames);
+    drop(h);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A page with `n` text boxes of typed notes (Markdown): frames while zooming in steps (each
+/// size of the text is shaped anew) and panning.
+fn texts(n: usize) {
+    let root = std::env::temp_dir().join(format!("n0te-perf-texts-{}", std::process::id()));
+    let lib = Library::open(&root).unwrap();
+    let nb = lib.create_notebook("Texte").unwrap();
+    let (_, sheet_id) = nb.add_sheet(None, 0, &SheetSpec::a4(Background::Lines)).unwrap();
+    let sheet = lib.load_sheet(&nb.id(), &sheet_id).unwrap();
+    for i in 0..n {
+        let (x, y) = (30.0 + (i % 2) as f32 * 280.0, 30.0 + (i / 2) as f32 * 38.0);
+        sheet.add_text_box(x, y, 250.0, 9.0, &format!("## Punkt {i}\nFolgen und **Reihen**: eine Zeile Text, *kursiv* und `Code`, die umbricht und weitergeht.")).unwrap();
+    }
+    lib.save_sheet(&nb.id(), &sheet_id, &sheet).unwrap();
+    lib.save_notebook(&nb).unwrap();
+    let backend = std::env::var("N0TE_BACKEND").unwrap_or_else(|_| "wgpu".into());
+    let size = Size::new(1400.0, 900.0);
+    let mut h = harness(&root, &backend, size);
+    println!("{n} text boxes, backend {}", h.backend());
+    h.message(Message::Open(nb.id()));
+    for _ in 0..3 {
+        h.step(&[]);
+    }
+    let mid = Point::new(size.width / 2.0, size.height / 2.0);
+    h.set_modifiers(iced::keyboard::Modifiers::CTRL);
+    let mut frames = Vec::new();
+    for i in 0..60 {
+        frames.push(h.scroll(mid, 0.0, if i < 30 { 15.0 } else { -15.0 }));
+    }
+    h.set_modifiers(iced::keyboard::Modifiers::default());
+    report("text page: zoom steps", &mut frames.iter().map(FrameTimes::total).collect::<Vec<_>>());
+    split(&frames);
+    let mut frames = Vec::new();
+    for i in 0..40 {
+        frames.push(h.scroll(mid, 0.0, if i < 20 { -30.0 } else { 30.0 }));
+    }
+    report("text page: pan", &mut frames.iter().map(FrameTimes::total).collect::<Vec<_>>());
     split(&frames);
     drop(h);
     let _ = std::fs::remove_dir_all(&root);
