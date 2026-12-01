@@ -50,6 +50,15 @@ pub struct Bundle {
     pub modified: SystemTime,
 }
 
+/// The sync service's answers of the background poll ([`Message::Polled`]).
+#[derive(Debug, Clone)]
+pub struct Polled {
+    pub devices: Vec<live::Device>,
+    pub guests: Vec<live::Guest>,
+    pub joined: Vec<live::Joined>,
+    pub waiting: Vec<live::Guest>,
+}
+
 #[derive(Debug, Clone)]
 pub enum Message {
     Open(String),
@@ -236,6 +245,9 @@ pub enum Message {
     PenAttached(bool),
     /// The part of the one-second tick both programs share.
     TickRest,
+    /// What the sync service said when asked in the background (every 10 s): devices, and with
+    /// a connection guests, notebooks joined, guests waiting.
+    Polled(Box<Polled>),
     /// Updates: look now, what a look found, install the ready one and start again.
     CheckUpdate,
     UpdateStatus(crate::updater::Status),
@@ -710,7 +722,9 @@ impl App {
             crate::gestures::subscription().map(Message::Gesture),
             if crate::mode() == crate::Mode::Tablet { crate::tablet::pen::subscription().map(Message::Pen) } else { Subscription::none() },
             // n0te Tablet: frames while a stroke is drawn (shapes snap when the pen rests).
-            if crate::mode() == crate::Mode::Tablet && self.tablet_wants_frames() { iced::window::frames().map(|_| Message::Tablet(crate::tablet::Msg::Frame)) } else { Subscription::none() },
+            // (A tick only when one of them is due: frames every vsync redrew the window all the
+            // while the pen rested.)
+            if crate::mode() == crate::Mode::Tablet && self.tablet_wants_frames() { Subscription::run(crate::tablet::pen::due_ticks).map(|_| Message::Tablet(crate::tablet::Msg::Frame)) } else { Subscription::none() },
             // The frame clock: a gliding page, a found spot fading, laser pointers.
             if self.glide.is_some() || self.lasers_moving() || matches!(&self.screen, Screen::Notebook(s) if s.panes.iter().any(|o| o.pages.flash.as_ref().is_some_and(|f| !f.done()))) {
                 iced::window::frames().map(Message::Glide)
@@ -837,6 +851,16 @@ impl App {
             }),
             self.pdf.clone(),
         );
+        // Pages read ahead on their own thread, with a handle of their own on the library (only
+        // ever reading).
+        let mut pages = pages;
+        if let Ok(lib) = Library::open_as(self.lib.root(), crate::library_role()) {
+            let nid = id.to_string();
+            pages.set_fetch(std::sync::Arc::new(move |sheet| {
+                let image = |i: &n0te_core::sheet::ImageObj| lib.blob_path(&i.blob).ok();
+                lib.load_sheet(&nid, sheet).ok().map(|s| crate::pages::Fetched::read(&s, image))
+            }));
+        }
         pages.show_remote_frame.set(self.settings.remote_frame);
         pages
     }
@@ -992,6 +1016,7 @@ impl App {
         let more = self.background();
         if crate::mode() == crate::Mode::Tablet {
             crate::tablet::pen::set_ink_areas(self.ink_areas());
+            crate::tablet::pen::set_due(self.tablet_due());
         }
         if more.is_empty() { task } else { Task::batch(std::iter::once(task).chain(more)) }
     }
@@ -1515,13 +1540,15 @@ impl App {
                 for key in typed {
                     self.in_pane(key, |app| app.save_text_page());
                 }
+                let mut poll = Task::none();
                 if !self.offline {
                     if self.sync.is_none() {
                         self.connect_sync();
                     } else if self.devices_at.is_none_or(|t| t.elapsed().as_secs() >= 10) {
-                        self.devices = live::devices();
-                self.refresh_guests();
+                        // Asked on another thread: four round trips to the service (each up to
+                        // seconds when it is busy) held up the window every 10 s.
                         self.devices_at = Some(Instant::now());
+                        poll = Task::perform(async { Box::new(Polled { devices: live::devices(), guests: live::guests(), joined: live::joined(), waiting: live::waiting() }) }, Message::Polled);
                     }
                 }
                 // Saves by another process here (the sync service, a second window), each
@@ -1537,6 +1564,15 @@ impl App {
                     if self.stamps.insert(nb.clone(), now).is_some_and(|before| before != now) && !ours {
                         self.refresh_open(&nb, true, &[]);
                     }
+                }
+                return poll;
+            }
+            Message::Polled(p) => {
+                self.devices = p.devices;
+                if self.sync.is_some() {
+                    self.guests = p.guests;
+                    self.joined = p.joined;
+                    self.waiting = p.waiting;
                 }
             }
             Message::Live(e) => return self.on_live(e),

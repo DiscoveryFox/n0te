@@ -10,6 +10,7 @@ pub mod editor;
 pub mod gestures;
 pub mod handover;
 pub mod i18n;
+pub mod inkpic;
 pub mod latex;
 pub mod library;
 pub mod live;

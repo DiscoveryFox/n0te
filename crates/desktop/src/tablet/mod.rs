@@ -1691,6 +1691,33 @@ impl App {
         self.show_drawing();
     }
 
+    /// When the hold timers are next due (a resting pen's shape or arrowhead, the magnifier
+    /// moving on, Mitwandern); None when none waits. [`App::tablet_frame`] decides what is due.
+    pub fn tablet_due(&self) -> Option<std::time::Instant> {
+        let mut due: Option<std::time::Instant> = None;
+        let mut at = |t: std::time::Instant| due = Some(due.map_or(t, |d| d.min(t)));
+        if let Some(d) = &self.tablet.drawing
+            && !d.snapped
+            && d.edge == 0
+            && d.points.len() >= 5
+        {
+            let rested = d.started + std::time::Duration::from_millis(d.rest.since() as u64);
+            if !d.fired.0 {
+                at(rested + std::time::Duration::from_millis(snap::SHAPE_HOLD_MS as u64));
+            }
+            if self.tablet.snap_options().arrows && !d.fired.1 {
+                at(rested + std::time::Duration::from_millis(snap::ARROW_HOLD_MS as u64));
+            }
+        }
+        if let Some(t) = self.tablet.loupe.as_ref().and_then(|l| l.advance_at) {
+            at(t);
+        }
+        if let Some(t) = self.tablet.flow.as_ref().and_then(|f| f.due) {
+            at(t);
+        }
+        due
+    }
+
     /// Whether the hold timers need frames now.
     pub fn tablet_wants_frames(&self) -> bool {
         self.tablet.drawing.as_ref().is_some_and(|d| !d.snapped) || self.tablet.loupe.as_ref().is_some_and(|l| l.advance_at.is_some()) || self.tablet.flow.as_ref().is_some_and(|f| f.due.is_some())

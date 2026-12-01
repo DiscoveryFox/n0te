@@ -51,7 +51,7 @@ pub const MAX_ZOOM: f32 = 8.0;
 /// Keep at most this many page caches alive (LRU by last frame drawn).
 pub const MAX_CACHED: usize = 24;
 /// Pencil passes (outer band, middle band, core) at the tablet's default softness.
-const PENCIL_ALPHA: [f32; 3] = [0.84, 0.14, 0.24];
+pub const PENCIL_ALPHA: [f32; 3] = [0.84, 0.14, 0.24];
 /// Strokes go into square cells this big (page points) by the middle of their box; a cell is
 /// one mesh (an A4 page has four).
 pub const CELL: f32 = 512.0;
@@ -122,14 +122,179 @@ impl SheetContent {
             };
             return SheetContent { strokes, version, texts, body, images, plots };
         }
-        SheetContent {
-            strokes: sheet.strokes().into_iter().map(Rc::new).collect(),
-            version,
+        Fetched::read(sheet, image).into_content()
+    }
+}
+
+/// What a sheet holds, read on another thread ([`Pages::set_fetch`]): a [`SheetContent`] once
+/// it is on the UI thread.
+pub struct Fetched {
+    strokes: Vec<Stroke>,
+    version: Option<n0te_core::sheet::VersionMark>,
+    texts: Vec<TextBox>,
+    body: String,
+    images: Vec<(n0te_core::sheet::ImageObj, std::path::PathBuf)>,
+    plots: Vec<Plot>,
+}
+
+impl Fetched {
+    /// All that `sheet` holds (`image`: an image's file).
+    pub fn read(sheet: &n0te_core::sheet::Sheet, image: impl Fn(&n0te_core::sheet::ImageObj) -> Option<std::path::PathBuf>) -> Fetched {
+        Fetched {
+            strokes: sheet.strokes(),
+            version: Some(sheet.version_mark()),
             texts: sheet.text_boxes(),
             body: sheet.page_text(),
             images: sheet.images().into_iter().filter_map(|i| image(&i).map(|p| (i, p))).collect(),
             plots: sheet.plots(),
         }
+    }
+
+    fn into_content(self) -> SheetContent {
+        SheetContent { strokes: self.strokes.into_iter().map(Rc::new).collect(), version: self.version, texts: self.texts, body: self.body, images: self.images, plots: self.plots }
+    }
+}
+
+/// Reads a sheet on another thread (None: not there); see [`Pages::set_fetch`].
+pub type Fetch = Arc<dyn Fn(&str) -> Option<Fetched> + Send + Sync>;
+
+/// A thread of its own doing jobs, the latest asked first (older ones wait; past `cap` waiting,
+/// the oldest are dropped and handed back by [`Worker::ask`]).
+struct Worker<J: Send + 'static, R: Send + 'static> {
+    queue: Arc<(std::sync::Mutex<WorkQueue<J>>, std::sync::Condvar)>,
+    done: std::sync::mpsc::Receiver<R>,
+    cap: usize,
+}
+
+struct WorkQueue<J> {
+    jobs: Vec<J>,
+    /// Its owner went away: the thread ends.
+    closed: bool,
+}
+
+impl<J: Send + 'static, R: Send + 'static> Worker<J, R> {
+    fn new(name: &str, cap: usize, work: impl Fn(J) -> R + Send + 'static) -> Option<Self> {
+        let queue = Arc::new((std::sync::Mutex::new(WorkQueue { jobs: Vec::new(), closed: false }), std::sync::Condvar::new()));
+        let (tx, done) = std::sync::mpsc::channel();
+        let q = queue.clone();
+        std::thread::Builder::new()
+            .name(name.into())
+            .spawn(move || {
+                loop {
+                    let job = {
+                        let (lock, cv) = &*q;
+                        let Ok(mut g) = lock.lock() else { return };
+                        loop {
+                            if g.closed {
+                                return;
+                            }
+                            if let Some(j) = g.jobs.pop() {
+                                break j;
+                            }
+                            let Ok(next) = cv.wait(g) else { return };
+                            g = next;
+                        }
+                    };
+                    if tx.send(work(job)).is_err() {
+                        return;
+                    }
+                }
+            })
+            .ok()?;
+        Some(Worker { queue, done, cap })
+    }
+
+    /// Queues `job`; returns the job dropped to make room, if any.
+    fn ask(&self, job: J) -> Option<J> {
+        let (lock, cv) = &*self.queue;
+        let Ok(mut g) = lock.lock() else { return None };
+        let dropped = (g.jobs.len() >= self.cap).then(|| g.jobs.remove(0));
+        g.jobs.push(job);
+        cv.notify_one();
+        dropped
+    }
+
+    /// A result that is ready; Err(true) once the thread has ended (nothing more comes).
+    fn result(&self) -> Result<R, bool> {
+        match self.done.try_recv() {
+            Ok(r) => Ok(r),
+            Err(std::sync::mpsc::TryRecvError::Empty) => Err(false),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => Err(true),
+        }
+    }
+}
+
+impl<J: Send + 'static, R: Send + 'static> Drop for Worker<J, R> {
+    fn drop(&mut self) {
+        let (lock, cv) = &*self.queue;
+        if let Ok(mut g) = lock.lock() {
+            g.closed = true;
+        }
+        cv.notify_all();
+    }
+}
+
+/// Pages read ahead on a thread of their own, so a page scrolled to (or shown as a picture in
+/// the outline) is mostly there already instead of being read while a frame waits.
+struct Fetcher {
+    worker: Worker<String, (String, Option<Fetched>)>,
+    /// Asked and not back yet: the page's generation when asked.
+    asked: RefCell<HashMap<String, u64>>,
+}
+
+/// At most this many sheets wait to be read ahead (the oldest asks go first when more come).
+const FETCH_QUEUE: usize = 24;
+
+impl Fetcher {
+    fn new(fetch: Fetch) -> Option<Fetcher> {
+        let worker = Worker::new("n0te-pages", FETCH_QUEUE, move |sheet: String| {
+            let got = fetch(&sheet);
+            (sheet, got)
+        })?;
+        Some(Fetcher { worker, asked: RefCell::new(HashMap::new()) })
+    }
+
+    fn ask(&self, sheet: &str, generation: u64) {
+        if self.asked.borrow().contains_key(sheet) {
+            return;
+        }
+        if let Some(gone) = self.worker.ask(sheet.to_string()) {
+            self.asked.borrow_mut().remove(&gone);
+        }
+        self.asked.borrow_mut().insert(sheet.to_string(), generation);
+    }
+}
+
+/// A page picture to draw on the painter's thread: the ink (already thinned to the picture's
+/// size) and what it is for.
+struct PaintJob {
+    sheet: String,
+    generation: u64,
+    px: (u32, u32),
+    area: (f32, f32),
+    ink: Vec<(Vec<ink::InkPoint>, ink::Brush)>,
+}
+
+/// A drawn picture: (sheet, generation, pixels, picture).
+type Painted = (String, u64, (u32, u32), Option<iced::advanced::image::Handle>);
+
+/// Page pictures drawn on a thread of their own (a big one takes longer than a frame).
+struct Painter {
+    worker: Worker<PaintJob, Painted>,
+    /// Asked and not back yet: (sheet, pixels, generation).
+    asked: RefCell<HashSet<(String, (u32, u32), u64)>>,
+}
+
+/// At most this many pictures wait to be drawn.
+const PAINT_QUEUE: usize = 48;
+
+impl Painter {
+    fn new() -> Option<Painter> {
+        let worker = Worker::new("n0te-pictures", PAINT_QUEUE, |j: PaintJob| {
+            let handle = crate::inkpic::ink_picture(j.ink.iter().map(|(p, b)| (p.as_slice(), b)), j.area.0, j.area.1, j.px.0, j.px.1);
+            (j.sheet, j.generation, j.px, handle)
+        })?;
+        Some(Painter { worker, asked: RefCell::new(HashSet::new()) })
     }
 }
 
@@ -145,6 +310,16 @@ thread_local! {
 /// A background tile: (view, level of detail, column, row, the paper's extent it was cut to).
 type TileKey = (Slot, u32, i32, i32, u64);
 
+/// A page's small picture (see [`Page::picture`]).
+struct Pic {
+    /// Its size in pixels.
+    px: (u32, u32),
+    /// The page's content it shows ([`Page::generation`]).
+    generation: u64,
+    /// None: nothing to draw.
+    handle: Option<iced::advanced::image::Handle>,
+}
+
 /// One cell of a page's ink: which strokes, their box, and its meshes as built so far.
 struct Chunk {
     /// Of its strokes as drawn (ids, boxes, brushes, ends; erased or cut ones counted).
@@ -153,18 +328,67 @@ struct Chunk {
     bounds: Rect,
     /// Indices into the content's strokes.
     strokes: Vec<usize>,
+    /// The strokes its `meshes` show (the content's own; any others of `strokes` are `tail`).
+    members: Vec<Rc<Stroke>>,
+    /// Its meshes were built while someone erased (strokes hidden or cut).
+    erased: bool,
     /// (view, sample step, clip, mesh).
     meshes: Vec<(Slot, u8, Rectangle, mesh::Cache)>,
+    /// Strokes added since its meshes were built (indices into the content's strokes): drawn
+    /// over them from meshes of their own, so a stroke just written costs only its own mesh
+    /// instead of its whole cell's again (a dense cell took longer than a frame).
+    tail: Vec<usize>,
+    /// The tail's meshes, like `meshes`.
+    tail_meshes: Vec<(Slot, u8, Rectangle, mesh::Cache)>,
     last_frame: u64,
 }
 
+/// At most this many strokes go into a cell's tail; more, and the cell is built anew.
+const TAIL_MAX: usize = 64;
+
 impl Chunk {
-    /// Builds its mesh for `slot` at sample step `level` (the one it had for `slot` goes).
+    fn new(fp: u64, bounds: Rect, strokes: Vec<usize>) -> Chunk {
+        Chunk { fp, bounds, strokes, members: Vec::new(), erased: false, meshes: Vec::new(), tail: Vec::new(), tail_meshes: Vec::new(), last_frame: 0 }
+    }
+
+    /// Builds its mesh for `slot` at sample step `level` (the one it had for `slot` goes). With
+    /// a tail, the tail is taken in: every mesh is built anew, of all its strokes.
     fn build(&mut self, strokes: &[Rc<Stroke>], erasing: Option<&Erasing>, slot: Slot, level: u8, clip: Rectangle) -> mesh::Cache {
+        if !self.tail.is_empty() {
+            self.tail.clear();
+            self.tail_meshes.clear();
+            self.meshes.clear();
+        }
         let cache = mesh::Cache::new(Arc::from(chunk_meshes(strokes, &self.strokes, erasing, level as usize, clip)));
+        self.members = self.strokes.iter().map(|&i| strokes[i].clone()).collect();
+        self.erased = erasing.is_some();
         self.meshes.retain(|m| m.0 != slot);
         self.meshes.push((slot, level, clip, cache.clone()));
         cache
+    }
+
+    /// Builds the tail's mesh for `slot` at `level`, like [`Chunk::build`].
+    fn build_tail(&mut self, strokes: &[Rc<Stroke>], slot: Slot, level: u8, clip: Rectangle) -> mesh::Cache {
+        let cache = mesh::Cache::new(Arc::from(chunk_meshes(strokes, &self.tail, None, level as usize, clip)));
+        self.tail_meshes.retain(|m| m.0 != slot);
+        self.tail_meshes.push((slot, level, clip, cache.clone()));
+        cache
+    }
+
+    /// The cell as it is after its strokes changed to `strokes` (fingerprint `fp`): when the only
+    /// change is strokes added (few, nobody erasing), its meshes stay and the new strokes become
+    /// its tail; else nothing built is kept.
+    fn grown(self, fp: u64, bounds: Rect, strokes: Vec<usize>, content: &[Rc<Stroke>], erasing: bool) -> Chunk {
+        if erasing || self.erased || self.meshes.is_empty() || strokes.len() <= self.members.len() || strokes.len() - self.members.len() > TAIL_MAX {
+            return Chunk::new(fp, bounds, strokes);
+        }
+        let had: HashSet<*const Stroke> = self.members.iter().map(Rc::as_ptr).collect();
+        let tail: Vec<usize> = strokes.iter().copied().filter(|&i| !had.contains(&Rc::as_ptr(&content[i]))).collect();
+        if strokes.len() - tail.len() != self.members.len() {
+            // Some of what its meshes show changed or went.
+            return Chunk::new(fp, bounds, strokes);
+        }
+        Chunk { fp, bounds, strokes, tail, tail_meshes: Vec::new(), ..self }
     }
 }
 
@@ -203,7 +427,7 @@ pub struct Page {
     plots: RefCell<Vec<(Slot, Vec<Plot>, Option<mesh::Cache>)>>,
     /// The coarse ink mesh of the page's small picture (outline): built when first shown,
     /// dropped whenever the sheet changes (with its content).
-    thumb: RefCell<Option<(f32, mesh::Cache)>>,
+    pics: RefCell<Vec<Pic>>,
     last_frame: Cell<u64>,
 }
 
@@ -216,25 +440,48 @@ impl Page {
             tiles: RefCell::new(HashMap::new()),
             cells: RefCell::new(Cells::default()),
             plots: RefCell::new(Vec::new()),
-            thumb: RefCell::new(None),
+            pics: RefCell::new(Vec::new()),
             last_frame: Cell::new(0),
         }
     }
 
-    /// The strokes for the small picture `zoom` pixels per point: no two samples closer than
-    /// half a pixel, plenty that small (a huge page's picture stays small too).
-    fn thumb_mesh(&self, load: &Loader, zoom: f32) -> mesh::Cache {
-        if let Some((z, cache)) = self.thumb.borrow().as_ref()
-            && (z / zoom - 1.0).abs() < 0.25
-        {
-            return cache.clone();
+    /// The picture `px` pixels big to show: the page's as it is now, else the last one made of
+    /// it (that size, else any; while a new one is drawn), else none.
+    fn picture_shown(&self, px: (u32, u32)) -> Option<iced::advanced::image::Handle> {
+        let generation = self.generation.get();
+        let pics = self.pics.borrow();
+        pics.iter().find(|p| p.px == px && p.generation == generation).or_else(|| pics.iter().rev().find(|p| p.px == px)).or(pics.last()).and_then(|p| p.handle.clone())
+    }
+
+    /// Keeps a picture drawn of the page as it was at `generation` (unless it changed since).
+    fn store_picture(&self, px: (u32, u32), generation: u64, handle: Option<iced::advanced::image::Handle>) {
+        if generation != self.generation.get() {
+            return;
         }
+        let mut pics = self.pics.borrow_mut();
+        // One picture per size (the outline's rows, its pictures, the split's strip).
+        pics.retain(|p| p.px != px);
+        if pics.len() >= 3 {
+            pics.remove(0);
+        }
+        pics.push(Pic { px, generation, handle });
+    }
+
+    /// Coordinate systems and ink of the page (read now if need be) for a picture where `tol`
+    /// page points are as good as nothing: copies, thinned to that.
+    fn picture_ink(&self, load: &Loader, tol: f32) -> Vec<(Vec<ink::InkPoint>, ink::Brush)> {
         let content = self.content(load);
-        let (w, h) = self.size();
-        let tol = 0.5 / zoom.max(1e-3);
-        let cache = mesh::Cache::new(Arc::from(ink_meshes_tol(content.strokes.iter().map(|s| (s.points.as_slice(), &s.brush)), tol, Rectangle::new(Point::ORIGIN, Size::new(w, h)))));
-        *self.thumb.borrow_mut() = Some((zoom, cache.clone()));
-        cache
+        let mut buf = Vec::new();
+        let plots = content.plots.iter().flat_map(n0te_core::plot::render);
+        let mut out: Vec<(Vec<ink::InkPoint>, ink::Brush)> = plots.map(|(b, p)| (decimate(&p, tol, &mut buf).to_vec(), b)).collect();
+        out.extend(content.strokes.iter().map(|s| (decimate(&s.points, tol, &mut buf).to_vec(), s.brush)));
+        out
+    }
+
+    /// Whether the picture `px` pixels big still has to be made (or made again).
+    fn picture_pending(&self, px: (u32, u32)) -> bool {
+        let generation = self.generation.get();
+        !self.pics.borrow().iter().any(|p| p.px == px && p.generation == generation)
     }
 
     pub fn rect(&self) -> Rect {
@@ -253,6 +500,7 @@ impl Page {
         self.tiles.borrow_mut().clear();
         for c in self.cells.borrow_mut().map.values_mut() {
             c.meshes.clear();
+            c.tail_meshes.clear();
         }
         self.plots.borrow_mut().clear();
     }
@@ -264,7 +512,7 @@ impl Page {
     /// Drops the content (read again when next needed).
     fn forget(&self) {
         *self.content.borrow_mut() = None;
-        *self.thumb.borrow_mut() = None;
+        // The pictures stay until new ones are made (no blinking while a page is written on).
         self.generation.set(next_generation());
     }
 
@@ -336,7 +584,8 @@ impl Page {
             let fp = h.finish();
             let chunk = match old.remove(&cell) {
                 Some(c) if c.fp == fp => Chunk { strokes, bounds, ..c },
-                _ => Chunk { fp, bounds, strokes, meshes: Vec::new(), last_frame: 0 },
+                Some(c) => c.grown(fp, bounds, strokes, &content.strokes, erasing.is_some()),
+                None => Chunk::new(fp, bounds, strokes),
             };
             cells.map.insert(cell, chunk);
         }
@@ -355,6 +604,9 @@ impl Page {
         for chunk in cells.map.values_mut().filter(|c| c.bounds.intersects(&view)) {
             let clip = chunk_clip(clip, chunk);
             if chunk.meshes.iter().any(|m| m.0 == slot && m.1 == level && m.2 == clip) {
+                if !chunk.tail.is_empty() && !chunk.tail_meshes.iter().any(|m| m.0 == slot && m.1 == level && m.2 == clip) {
+                    chunk.build_tail(&content.strokes, slot, level, clip);
+                }
                 continue;
             }
             if std::time::Instant::now() >= deadline {
@@ -367,9 +619,11 @@ impl Page {
 
     /// Draws the ink in `view` (page-local) at `at`: the cells in view, each mesh built when
     /// first needed (one at another level stands in while [`Page::prepare_ink`] gets to it).
-    /// `clip`: the page (None: a board on its own, unclipped).
+    /// `clip`: the page (None: a board on its own, unclipped). Past `deadline` a cell without
+    /// any mesh is left out (the view's next frames build it: a huge page shown at once comes
+    /// in over a few frames instead of holding up one for longer than a third of a second).
     #[allow(clippy::too_many_arguments)]
-    fn draw_ink(&self, r: &mut iced::Renderer, at: Point, cam: &Camera, slot: Slot, view: Rect, load: &Loader, erasing: Option<&Erasing>, clip: Option<Rectangle>, frame_no: u64) {
+    fn draw_ink(&self, r: &mut iced::Renderer, at: Point, cam: &Camera, slot: Slot, view: Rect, load: &Loader, erasing: Option<&Erasing>, clip: Option<Rectangle>, frame_no: u64, deadline: std::time::Instant) {
         let content = self.content(load);
         self.sort_cells(&content, erasing);
         let level = mesh_step(cam.zoom) as u8;
@@ -381,10 +635,21 @@ impl Page {
             let clip = chunk_clip(clip, chunk);
             let cache = match chunk.meshes.iter().find(|m| m.0 == slot && m.2 == clip) {
                 Some(m) => m.3.clone(),
-                None => chunk.build(&content.strokes, erasing, slot, level, clip),
+                None if std::time::Instant::now() < deadline => chunk.build(&content.strokes, erasing, slot, level, clip),
+                None => continue,
             };
+            // Strokes added since: over it, from their own mesh.
+            let tail = (!chunk.tail.is_empty()).then(|| match chunk.tail_meshes.iter().find(|m| m.0 == slot && m.2 == clip) {
+                Some(m) => m.3.clone(),
+                None => chunk.build_tail(&content.strokes, slot, level, clip),
+            });
             r.with_translation(Vector::new(at.x, at.y), |r| {
-                r.with_transformation(Transformation::scale(cam.zoom), |r| r.draw_mesh_cache(cache));
+                r.with_transformation(Transformation::scale(cam.zoom), |r| {
+                    r.draw_mesh_cache(cache);
+                    if let Some(tail) = tail {
+                        r.draw_mesh_cache(tail);
+                    }
+                });
             });
         }
     }
@@ -1087,6 +1352,11 @@ pub struct Pages {
     load: Loader,
     /// PDF backgrounds (None when pdfium is missing: PDF pages stay white).
     pdf: Option<Arc<Pdf>>,
+    /// Reads pages ahead on another thread (the app's; tests without one read as pages show).
+    fetcher: Option<Fetcher>,
+    /// Draws page pictures on another thread (started when the first is needed; None inside
+    /// once it could not start or has ended: pictures are then drawn here, as frames allow).
+    painter: RefCell<Option<Option<Painter>>>,
     frame: Cell<u64>,
     /// Unique per opened notebook, so the view never carries a camera over to another one.
     id: u64,
@@ -1114,8 +1384,115 @@ impl Pages {
             total_pages: layout.total_pages,
             load,
             pdf,
+            fetcher: None,
+            painter: RefCell::new(None),
             frame: Cell::new(0),
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+
+    /// Pages are read ahead with `fetch` on a thread of their own: those just out of view, and
+    /// those the outline shows as pictures. A page needed before it arrived is still read at
+    /// once, as without.
+    pub fn set_fetch(&mut self, fetch: Fetch) {
+        self.fetcher = Fetcher::new(fetch);
+    }
+
+    /// Takes in the pages read ahead that have arrived (each still unread here, and unchanged
+    /// since it was asked for).
+    fn absorb(&self) {
+        if let Some(f) = &self.fetcher {
+            while let Ok((sheet, got)) = f.worker.result() {
+                let asked = f.asked.borrow_mut().remove(&sheet);
+                let Some(page) = self.pages.iter().find(|p| p.placed.sheet_id == sheet) else { continue };
+                if let Some(content) = got
+                    && asked == Some(page.generation.get())
+                    && page.content.borrow().is_none()
+                {
+                    *page.content.borrow_mut() = Some(Rc::new(content.into_content()));
+                }
+            }
+        }
+        // Pictures drawn meanwhile (a page that changed since gets a new one).
+        let mut painter = self.painter.borrow_mut();
+        if let Some(Some(p)) = painter.as_ref() {
+            loop {
+                match p.worker.result() {
+                    Ok((sheet, generation, px, handle)) => {
+                        p.asked.borrow_mut().remove(&(sheet.clone(), px, generation));
+                        if let Some(page) = self.pages.iter().find(|q| q.placed.sheet_id == sheet) {
+                            page.store_picture(px, generation, handle);
+                        }
+                    }
+                    Err(false) => break,
+                    Err(true) => {
+                        *painter = Some(None);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Page `page`'s picture of its top `area` (page points) `px` pixels big (see
+    /// [`crate::inkpic`]): asked for when it lacks one of the page as it is now (`unread`: not
+    /// before the page has been read), drawn on the painter's thread; meanwhile the last one.
+    fn picture(&self, page: &Page, area: (f32, f32), px: (u32, u32), unread: bool) -> Option<iced::advanced::image::Handle> {
+        if !unread && page.picture_pending(px) {
+            let generation = page.generation.get();
+            let tol = 0.5 * area.0 / px.0.max(1) as f32;
+            let mut painter = self.painter.borrow_mut();
+            match painter.get_or_insert_with(Painter::new) {
+                Some(p) => {
+                    let key = (page.placed.sheet_id.clone(), px, generation);
+                    if !p.asked.borrow().contains(&key) {
+                        let job = PaintJob { sheet: key.0.clone(), generation, px, area, ink: page.picture_ink(&self.load, tol) };
+                        if let Some(gone) = p.worker.ask(job) {
+                            p.asked.borrow_mut().remove(&(gone.sheet, gone.px, gone.generation));
+                        }
+                        p.asked.borrow_mut().insert(key);
+                    }
+                }
+                // No painter thread: drawn here while the frame has time.
+                None if crate::inkpic::time_left() => {
+                    let ink = page.picture_ink(&self.load, tol);
+                    page.store_picture(px, generation, crate::inkpic::ink_picture(ink.iter().map(|(p, b)| (p.as_slice(), b)), area.0, area.1, px.0, px.1));
+                }
+                None => {}
+            }
+        }
+        page.picture_shown(px)
+    }
+
+    /// Whether page pictures are still being drawn or pages read for them (headless pictures
+    /// wait for this; the window just draws again when they come).
+    pub fn pictures_busy(&self) -> bool {
+        self.fetcher.as_ref().is_some_and(|f| !f.asked.borrow().is_empty()) || self.painter.borrow().as_ref().and_then(Option::as_ref).is_some_and(|p| !p.asked.borrow().is_empty())
+    }
+
+    /// Whether page `page` is read ahead rather than at once (there is a reader, it is unread
+    /// here): it is asked for, and None is returned meanwhile.
+    fn fetch_later(&self, page: &Page) -> bool {
+        let Some(f) = &self.fetcher else { return false };
+        if page.content.borrow().is_some() {
+            return false;
+        }
+        f.ask(&page.placed.sheet_id, page.generation.get());
+        true
+    }
+
+    /// Asks for the pages around `view` (a screen above and below, not yet read) to be read ahead.
+    fn read_ahead(&self, view: &Rect) {
+        let Some(f) = &self.fetcher else { return };
+        let (w, h) = (view.width(), view.height());
+        let near = Rect { x0: view.x0 - w * 0.5, y0: view.y0 - h, x1: view.x1 + w * 0.5, y1: view.y1 + h };
+        let around: Vec<&Page> = self.pages.iter().filter(|p| p.content.borrow().is_none() && p.rect().intersects(&near) && !p.rect().intersects(view)).collect();
+        // Zoomed far out over many pages: those come as they show.
+        if around.len() > 8 {
+            return;
+        }
+        for p in around {
+            f.ask(&p.placed.sheet_id, p.generation.get());
         }
     }
 
@@ -1548,6 +1925,10 @@ impl Pages {
     pub fn prepare(&self, cam: &Camera, slot: Slot, budget: std::time::Duration) -> bool {
         let deadline = std::time::Instant::now() + budget;
         let view = cam.view_rect();
+        self.absorb();
+        if self.board_page().is_none() {
+            self.read_ahead(&view);
+        }
         let erasing = self.erasing.borrow();
         if self.space.borrow().is_some() {
             return true;
@@ -1778,6 +2159,10 @@ fn mouse_sample(p: Point, since: std::time::Instant) -> crate::tablet::pen::Samp
 
 /// How long the page view builds meshes before a frame at most (the rest in the next ones).
 const PREPARE_BUDGET: std::time::Duration = std::time::Duration::from_millis(8);
+
+/// How long a frame may spend building ink meshes while it draws (after [`PREPARE_BUDGET`]
+/// before it); what is left comes in the next frames. Every ordinary page fits many times over.
+const INK_DRAW_BUDGET: std::time::Duration = std::time::Duration::from_millis(40);
 
 /// Pixels per wheel "line".
 const LINE_PX: f32 = 48.0;
@@ -2251,6 +2636,10 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
                 }
             }
         };
+        // A page's ruling goes with its ink when nothing lies between them (no pictures, shown
+        // whole): the paper's layer then has no meshes, and the GPU is spared the pass of the
+        // triangles' antialiasing that each layer with meshes costs over the whole view.
+        let ruling_with_ink = |sh: &Shown| sh.parts.len() == 1 && sh.parts[0].0.is_none() && sh.page.content(&pages.load).images.is_empty();
         // Three layers: paper (+ PDF images), then ink, then labels — within one layer iced
         // draws images after meshes, which would put the PDF over the ink.
         renderer.with_layer(bounds, |r| {
@@ -2261,7 +2650,9 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
                 if let Some((w, h)) = sh.extent {
                     r.fill_quad(renderer::Quad { bounds: Rectangle::new(at, Size::new(w * cam.zoom, h * cam.zoom)), ..Default::default() }, theme::p().paper);
                 }
-                page.draw_pattern(r, at, &cam, slot, local(sh.origin, (0.0, 0.0)), sh.extent, frame_no);
+                if !ruling_with_ink(sh) {
+                    page.draw_pattern(r, at, &cam, slot, local(sh.origin, (0.0, 0.0)), sh.extent, frame_no);
+                }
                 let spec = sh.spec.as_ref().unwrap_or(&page.placed.spec);
                 // The view as if the page were where it belongs (it may be shown moved).
                 let (ox, oy) = (sh.origin.x - page.rect().x0, sh.origin.y - page.rect().y0);
@@ -2275,6 +2666,11 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
             }
         });
         renderer.with_layer(bounds, |r| {
+            // Rulings that go with the ink (see above), under it.
+            for sh in shown.iter().filter(|sh| ruling_with_ink(sh)) {
+                let at = cam.to_screen(bounds, sh.origin.x, sh.origin.y);
+                sh.page.draw_pattern(r, at, &cam, slot, local(sh.origin, (0.0, 0.0)), sh.extent, frame_no);
+            }
             // Coordinate systems: ink under everything written (over the paper, PDF and images:
             // in the layer before, images go over meshes).
             for sh in &shown {
@@ -2314,11 +2710,12 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
                 });
             }
             let erasing = pages.erasing.borrow();
+            let deadline = std::time::Instant::now() + INK_DRAW_BUDGET;
             for sh in &shown {
                 let page = sh.page;
                 let rect = page.rect();
                 let clip = (!board).then(|| Rectangle::new(Point::ORIGIN, Size::new(rect.width(), rect.height())));
-                parts(r, sh, &mut |r, at, seen, slot| page.draw_ink(r, at, &cam, slot, seen, &pages.load, erasing.get(&page.placed.sheet_id), clip, frame_no));
+                parts(r, sh, &mut |r, at, seen, slot| page.draw_ink(r, at, &cam, slot, seen, &pages.load, erasing.get(&page.placed.sheet_id), clip, frame_no, deadline));
             }
         });
         // The magnifier shows a part of one page: no numbers, titles or marks.
@@ -2473,7 +2870,21 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Thumb<'_> {
     fn layout(&mut self, _tree: &mut widget::Tree, _renderer: &iced::Renderer, _limits: &layout::Limits) -> layout::Node {
         layout::Node::new(Size::new(self.width, self.height()))
     }
+    fn update(&mut self, _tree: &mut widget::Tree, event: &Event, layout: Layout<'_>, _cursor: mouse::Cursor, _renderer: &iced::Renderer, _clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, Message>, viewport: &Rectangle) {
+        // As a frame begins: its time for pictures starts, and a picture in view still to be
+        // made asks for the next frame (it is made while drawing, as time allows).
+        if let Event::Window(iced::window::Event::RedrawRequested(at)) = event {
+            crate::inkpic::frame_begins(*at);
+            self.pages.absorb();
+            let b = layout.bounds();
+            let page = &self.pages.pages[self.index];
+            if b.intersects(viewport) && !page.placed.is_board() && page.picture_pending(self.picture_px(b)) {
+                shell.request_redraw();
+            }
+        }
+    }
     fn draw(&self, _tree: &widget::Tree, renderer: &mut iced::Renderer, _theme: &Theme, _style: &renderer::Style, layout: Layout<'_>, _cursor: mouse::Cursor, viewport: &Rectangle) {
+        use iced::advanced::image::{FilterMethod, Image, Renderer as _};
         let b = layout.bounds();
         let Some(clip) = b.intersection(viewport) else { return };
         let pages = self.pages;
@@ -2483,6 +2894,8 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Thumb<'_> {
         let zoom = b.width / rect.width().max(1.0);
         let cam = Camera { x: rect.x0, y: rect.y0, zoom, viewport: b.size(), origin: at_of(b) };
         let at = at_of(b);
+        // One layer of quads and images (no triangles: those cost a pass of their own each): the
+        // paper, a PDF page and pictures on it, then coordinate systems and ink as one picture.
         renderer.with_layer(clip, |r| {
             r.fill_quad(renderer::Quad { bounds: b, ..Default::default() }, if board { theme::p().surface_2 } else { theme::p().paper });
             if board {
@@ -2497,28 +2910,29 @@ impl<Message> Widget<Message, Theme, iced::Renderer> for Thumb<'_> {
                     y += dots * 2.0;
                 }
             } else {
+                // A page not read yet comes from the reader's thread (its pictures with it):
+                // reading it here would hold up the frame.
+                let unread = pages.fetch_later(page);
                 pages.draw_pdf(r, page, at, &cam, &rect, clip);
-                pages.draw_images(r, page, at, &cam, clip);
+                if !unread {
+                    pages.draw_images(r, page, at, &cam, clip);
+                }
+                if let Some(pic) = pages.picture(page, (rect.width(), b.height / zoom.max(1e-6)), self.picture_px(b), unread) {
+                    r.draw_image(Image::new(pic).filter_method(FilterMethod::Linear), b, clip);
+                }
             }
         });
-        if !board {
-            renderer.with_layer(clip, |r| {
-                let plots = page.plot_mesh(&pages.load, Slot::Thumb);
-                let ink = page.thumb_mesh(&pages.load, zoom);
-                r.with_translation(Vector::new(at.x, at.y), |r| {
-                    r.with_transformation(Transformation::scale(zoom), |r| {
-                        if let Some(plots) = plots {
-                            r.draw_mesh_cache(plots);
-                        }
-                        r.draw_mesh_cache(ink);
-                    });
-                });
-            });
-        }
         renderer.with_layer(clip, |r| {
             let (line, width) = if self.current { (theme::p().accent, 2.0) } else { (theme::p().border, 1.0) };
             r.fill_quad(renderer::Quad { bounds: b, border: iced::Border { color: line, width, radius: 2.0.into() }, ..Default::default() }, Color::TRANSPARENT);
         });
+    }
+}
+
+impl Thumb<'_> {
+    /// The picture's size in pixels for bounds `b` (see [`crate::inkpic::DENSITY`]).
+    fn picture_px(&self, b: Rectangle) -> (u32, u32) {
+        ((b.width * crate::inkpic::DENSITY).round().max(1.0) as u32, (b.height * crate::inkpic::DENSITY).round().max(1.0) as u32)
     }
 }
 
@@ -2692,15 +3106,72 @@ mod tests {
         *page.content.borrow_mut() = Some(c2);
         page.generation.set(next_generation());
         assert!(page.prepare_ink(&cam, Slot::Main, view, &load, None, clip, std::time::Instant::now() + std::time::Duration::from_secs(5)));
-        assert_ne!(mesh_of((0, 0)).id(), near0.id(), "the cell with the new stroke is built again");
+        // The cell with the new stroke keeps its mesh; the new stroke gets one of its own.
+        assert_eq!(mesh_of((0, 0)).id(), near0.id(), "the cell with the new stroke keeps its mesh");
+        {
+            let cells = page.cells.borrow();
+            let c = &cells.map[&(0, 0)];
+            assert_eq!(c.tail.len(), 1, "the new stroke is its tail");
+            assert_eq!(c2_id(&page, c.tail[0]), near);
+            assert_eq!(c.tail_meshes.len(), 1, "with a mesh of its own");
+        }
         assert_eq!(mesh_of((2, 2)).id(), far0.id(), "the other keeps its mesh");
         assert_eq!(loads.get(), 0, "nothing read from disk");
+        // A zoom past the cell's level builds it anew, the tail taken in.
+        let far_cam = Camera { zoom: 0.2, ..cam };
+        assert!(page.prepare_ink(&far_cam, Slot::Main, view, &load, None, clip, std::time::Instant::now() + std::time::Duration::from_secs(5)));
+        {
+            let cells = page.cells.borrow();
+            let c = &cells.map[&(0, 0)];
+            assert!(c.tail.is_empty() && c.tail_meshes.is_empty(), "the tail went into the cell");
+            assert_eq!(c.members.len(), 2, "whose mesh now shows both strokes");
+        }
         // Out of view: not built at all; a deadline gone: nothing built, not complete.
         let page2 = Page::new(page.placed.clone());
         *page2.content.borrow_mut() = Some(c1);
         assert!(page2.prepare_ink(&cam, Slot::Main, Rect::new(0.0, 0.0, 600.0, 600.0), &load, None, clip, std::time::Instant::now() + std::time::Duration::from_secs(5)));
         assert!(page2.cells.borrow().map[&(2, 2)].meshes.is_empty());
         assert!(!page2.prepare_ink(&cam, Slot::Main, view, &load, None, clip, std::time::Instant::now()));
+    }
+
+    /// The id of the content's stroke `i` on `page`.
+    fn c2_id(page: &Page, i: usize) -> String {
+        page.content.borrow().as_ref().expect("content").strokes[i].id.clone()
+    }
+
+    #[test]
+    fn a_changed_or_erased_stroke_builds_its_cell_anew() {
+        let brush = ink::Brush::default();
+        let stroke = |id: &str, x: f32| Rc::new(Stroke { id: id.into(), brush, bounds: Rect::new(x, 100.0, x + 20.0, 103.0), points: (0..20).map(|i| ink::InkPoint { x: x + i as f32, y: 100.0 + (i % 3) as f32, pressure: 0.5, t_ms: i }).collect() });
+        let page = Page::new(Placed { sheet_id: "s".into(), node: "n".into(), main_node: "n".into(), spec: SheetSpec::a4(Background::Blank), rect: Rect::new(0.0, 0.0, 595.0, 842.0), side: 0, number: 1 });
+        let load: Loader = Box::new(|_, _, _| SheetContent::default());
+        let cam = Camera { x: 0.0, y: 0.0, zoom: 1.0, viewport: Size::new(595.0, 842.0), origin: Point::ORIGIN };
+        let view = Rect::new(0.0, 0.0, 595.0, 842.0);
+        let clip = Some(Rectangle::new(Point::ORIGIN, Size::new(595.0, 842.0)));
+        let later = || std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let (a, b) = (stroke("a", 100.0), stroke("b", 140.0));
+        let show = |strokes: Vec<Rc<Stroke>>, erasing: Option<&Erasing>| {
+            *page.content.borrow_mut() = Some(Rc::new(SheetContent { strokes, ..Default::default() }));
+            page.generation.set(next_generation());
+            assert!(page.prepare_ink(&cam, Slot::Main, view, &load, erasing, clip, later()));
+            let cells = page.cells.borrow();
+            let c = &cells.map[&(0, 0)];
+            (c.meshes[0].3.id(), c.tail.len())
+        };
+        let (m0, _) = show(vec![a.clone(), b.clone()], None);
+        // b changed (a new version of it, as after a move): the cell is built again.
+        let b2 = Rc::new(Stroke { bounds: Rect::new(150.0, 100.0, 170.0, 103.0), ..(*b).clone() });
+        let (m1, tail) = show(vec![a.clone(), b2.clone()], None);
+        assert_ne!(m1, m0, "a changed stroke builds the cell again");
+        assert_eq!(tail, 0);
+        // A stroke gone: built again too.
+        let (m2, tail) = show(vec![a.clone()], None);
+        assert_ne!(m2, m1, "a stroke gone builds the cell again");
+        assert_eq!(tail, 0);
+        // Someone erasing: no tail either.
+        let erasing = Erasing { hidden: std::iter::once("a".to_string()).collect(), ..Default::default() };
+        let (_, tail) = show(vec![a.clone(), b.clone()], Some(&erasing));
+        assert_eq!(tail, 0, "while erasing, cells are built whole");
     }
 
     #[test]

@@ -13,7 +13,7 @@
 //! same [`PenEvent`]s, so drawing works and can be tested there too.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use iced::futures::channel::mpsc;
 use iced::{Rectangle, Subscription};
@@ -217,9 +217,11 @@ mod win {
         active: Option<u32>,
         /// Digitizer → screen mapping per device: (device rect HIMETRIC, display rect px).
         rects: HashMap<usize, Option<(RECT, RECT)>>,
+        /// A hovering pen was over the canvas at its last sample (so leaving is told once).
+        over: bool,
     }
 
-    static PEN: LazyLock<Mutex<Pen>> = LazyLock::new(|| Mutex::new(Pen { active: None, rects: HashMap::new() }));
+    static PEN: LazyLock<Mutex<Pen>> = LazyLock::new(|| Mutex::new(Pen { active: None, rects: HashMap::new(), over: false }));
 
     pub unsafe fn install(hwnd: HWND) -> bool {
         // SAFETY: plain Win32 calls on our own window.
@@ -360,9 +362,16 @@ mod win {
                         // Hovering (or touching outside the canvas: winit's).
                         if pflags & POINTER_FLAG_INCONTACT == 0 {
                             let s = sample(hwnd, &info, &mut pen.rects);
+                            let over = in_areas(s.x, s.y);
+                            let was = std::mem::replace(&mut pen.over, over);
                             drop(pen);
-                            let phase = if in_areas(s.x, s.y) { Phase::Hover } else { Phase::Leave };
-                            send(PenEvent { phase, samples: vec![s], eraser, barrel, real: true });
+                            // Over the canvas every move (its cursor follows); elsewhere (the bars)
+                            // only the moment it leaves: each event redraws the whole window.
+                            if over {
+                                send(PenEvent { phase: Phase::Hover, samples: vec![s], eraser, barrel, real: true });
+                            } else if was {
+                                send(PenEvent { phase: Phase::Leave, samples: vec![s], eraser, barrel, real: true });
+                            }
                         } else {
                             drop(pen);
                         }
@@ -382,6 +391,7 @@ mod win {
                         0
                     }
                     WM_POINTERLEAVE => {
+                        pen.over = false;
                         drop(pen);
                         send(PenEvent { phase: Phase::Leave, samples: Vec::new(), eraser, barrel, real: true });
                         pass()
@@ -394,5 +404,64 @@ mod win {
             }
             _ => pass(),
         }
+    }
+}
+
+/// When the app's hold timers are next due (ms since [`CLOCK`]; 0: none), see [`due_ticks`].
+static DUE_MS: AtomicU64 = AtomicU64::new(0);
+static CLOCK: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+
+fn clock_ms() -> u64 {
+    CLOCK.elapsed().as_millis() as u64
+}
+
+/// The hold timers are next due at `due` (None: none waits). One already past is looked at
+/// again a little later (it may wait for the pen to lift).
+pub fn set_due(due: Option<std::time::Instant>) {
+    let ms = match due {
+        None => 0,
+        Some(t) => (t.saturating_duration_since(*CLOCK).as_millis() as u64).max(clock_ms() + 30).max(1),
+    };
+    DUE_MS.store(ms, Ordering::Relaxed);
+}
+
+/// A tick each time the hold timers are due (see [`set_due`]): while a stroke is drawn the app
+/// needs to know when the pen has rested long enough, and frames every vsync for that redrew
+/// the whole window all the while the pen rested.
+pub fn due_ticks() -> iced::futures::stream::BoxStream<'static, ()> {
+    use iced::futures::StreamExt;
+    let (tx, rx) = mpsc::unbounded();
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+            let due = DUE_MS.load(Ordering::Relaxed);
+            if due != 0 && clock_ms() >= due {
+                // Not again before the app has said when next (or a while later).
+                let _ = DUE_MS.compare_exchange(due, clock_ms() + 40, Ordering::Relaxed, Ordering::Relaxed);
+                if tx.unbounded_send(()).is_err() {
+                    return;
+                }
+            } else if tx.is_closed() {
+                return;
+            }
+        }
+    });
+    rx.boxed()
+}
+
+#[cfg(test)]
+mod due_tests {
+    use super::*;
+
+    #[test]
+    fn a_due_time_already_past_is_looked_at_a_little_later() {
+        let now = std::time::Instant::now();
+        set_due(Some(now + std::time::Duration::from_millis(500)));
+        let soon = DUE_MS.load(Ordering::Relaxed);
+        assert!(soon >= clock_ms() + 400, "in about half a second");
+        set_due(Some(now - std::time::Duration::from_secs(1)));
+        assert!(DUE_MS.load(Ordering::Relaxed) >= clock_ms() + 20, "past: a little later, not at once again");
+        set_due(None);
+        assert_eq!(DUE_MS.load(Ordering::Relaxed), 0);
     }
 }

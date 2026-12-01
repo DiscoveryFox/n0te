@@ -12,6 +12,7 @@ use iced_test::core::renderer::Headless as _;
 use iced_test::core::{self, Event, Point, Size, SmolStr, clipboard, keyboard, mouse, window};
 use iced_test::futures::futures::{StreamExt, executor};
 use iced_test::renderer::Renderer;
+use iced_test::renderer::wgpu::wgpu;
 use iced_test::runtime::{self, UserInterface, user_interface};
 
 use n0te_desktop::{App, Message, theme};
@@ -46,8 +47,11 @@ pub struct FrameTimes {
     pub view: f32,
     /// Widget `draw` (records primitives; includes tessellating uncached pages).
     pub draw: f32,
-    /// Rendering the primitives offscreen (tiny-skia raster / wgpu submit + read back).
+    /// Rendering the primitives offscreen (tiny-skia raster / wgpu submit + read back; with
+    /// [`Harness::new_gpu`]: preparing and submitting the frame, as a window does).
     pub render: f32,
+    /// With [`Harness::new_gpu`]: waiting for the GPU to finish the frame.
+    pub gpu: f32,
 }
 
 impl FrameTimes {
@@ -55,7 +59,7 @@ impl FrameTimes {
         self.update + self.view + self.draw
     }
     pub fn total(&self) -> f32 {
-        self.update + self.view + self.draw + self.render
+        self.update + self.view + self.draw + self.render + self.gpu
     }
 }
 
@@ -69,6 +73,16 @@ pub struct Harness {
     pub clipboard: MemClipboard,
     pub theme: iced::Theme,
     pub modifiers: keyboard::Modifiers,
+    /// Frames go to a window-like target instead of being read back (see [`Harness::new_gpu`]).
+    gpu: Option<Gpu>,
+}
+
+/// A target like a window's for timing frames on the GPU: frames are rendered into it and
+/// waited for, never read back (reading back costs more than many frames themselves).
+struct Gpu {
+    device: wgpu::Device,
+    format: wgpu::TextureFormat,
+    target: Option<(Size<u32>, wgpu::TextureView)>,
 }
 
 /// Tests and the screenshot example open throwaway libraries under the temp dir
@@ -105,8 +119,47 @@ impl Harness {
             clipboard: MemClipboard::default(),
             theme: theme::theme(),
             modifiers: keyboard::Modifiers::default(),
+            gpu: None,
         };
         // First layout pass: lets the page view report its size to the app.
+        h.events(&[]);
+        h.events(&[]);
+        Some(h)
+    }
+
+    /// Like [`Harness::new`] with wgpu, timing frames as a window shows them: prepared,
+    /// submitted and waited for on the GPU, without reading them back (`msaa`: the triangle
+    /// antialiasing the app asks for). None without a GPU adapter.
+    pub fn new_gpu(app: App, size: Size, scale: f32, msaa: bool) -> Option<Self> {
+        use iced_test::renderer::graphics::{Antialiasing, Shell};
+        use iced_test::renderer::wgpu as iw;
+        load_fonts();
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY), flags: wgpu::InstanceFlags::empty(), ..wgpu::InstanceDescriptor::default() });
+        let adapter = executor::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, force_fallback_adapter: false, compatible_surface: None })).ok()?;
+        let (device, queue) = executor::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("n0te perf"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits { max_bind_groups: 2, ..wgpu::Limits::default() },
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            trace: wgpu::Trace::Off,
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        }))
+        .ok()?;
+        let format = if iced_test::renderer::graphics::color::GAMMA_CORRECTION { wgpu::TextureFormat::Bgra8UnormSrgb } else { wgpu::TextureFormat::Bgra8Unorm };
+        let engine = iw::Engine::new(&adapter, device.clone(), queue, format, msaa.then_some(Antialiasing::MSAAx4), Shell::headless());
+        let renderer = Renderer::Primary(iw::Renderer::new(engine, theme::SANS, core::Pixels(16.0)));
+        let mut h = Harness {
+            app,
+            renderer,
+            cache: Some(user_interface::Cache::default()),
+            size,
+            scale,
+            cursor: mouse::Cursor::Unavailable,
+            clipboard: MemClipboard::default(),
+            theme: theme::theme(),
+            modifiers: keyboard::Modifiers::default(),
+            gpu: Some(Gpu { device, format, target: None }),
+        };
         h.events(&[]);
         h.events(&[]);
         Some(h)
@@ -221,7 +274,49 @@ impl Harness {
     }
 
     pub fn frame(&mut self) -> FrameTimes {
+        if self.gpu.is_some() {
+            return self.frame_gpu();
+        }
         self.frame_rgba().1
+    }
+
+    /// One frame into the window-like target (see [`Harness::new_gpu`]).
+    fn frame_gpu(&mut self) -> FrameTimes {
+        let mut t = FrameTimes::default();
+        let s = Instant::now();
+        let mut ui = UserInterface::build(self.app.view(), self.size, self.cache.take().unwrap_or_default(), &mut self.renderer);
+        let mut ignored = Vec::new();
+        let _ = ui.update(&[Event::Window(window::Event::RedrawRequested(Instant::now()))], self.cursor, &mut self.renderer, &mut self.clipboard, &mut ignored);
+        t.view = s.elapsed().as_secs_f32() * 1000.0;
+        let s = Instant::now();
+        ui.draw(&mut self.renderer, &self.theme, &core::renderer::Style { text_color: theme::p().text }, self.cursor);
+        t.draw = s.elapsed().as_secs_f32() * 1000.0;
+        self.cache = Some(ui.into_cache());
+        let physical = Size::new((self.size.width * self.scale).round() as u32, (self.size.height * self.scale).round() as u32);
+        let gpu = self.gpu.as_mut().expect("gpu target");
+        if gpu.target.as_ref().is_none_or(|(s, _)| *s != physical) {
+            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("n0te perf target"),
+                size: wgpu::Extent3d { width: physical.width, height: physical.height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: gpu.format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            gpu.target = Some((physical, texture.create_view(&wgpu::TextureViewDescriptor::default())));
+        }
+        let (_, view) = gpu.target.as_ref().expect("target");
+        let Renderer::Primary(r) = &mut self.renderer else { unreachable!("new_gpu makes a wgpu renderer") };
+        let s = Instant::now();
+        let viewport = iced_test::renderer::graphics::Viewport::with_physical_size(physical, self.scale);
+        let done = r.present(Some(theme::p().chrome), gpu.format, view, &viewport);
+        t.render = s.elapsed().as_secs_f32() * 1000.0;
+        let s = Instant::now();
+        let _ = gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(done), timeout: None });
+        t.gpu = s.elapsed().as_secs_f32() * 1000.0;
+        t
     }
 
     /// One interactive frame: events (+ update) then draw/render, like the real event loop.
@@ -233,11 +328,30 @@ impl Harness {
     }
 
     pub fn screenshot(&mut self, path: impl AsRef<Path>) {
+        self.pictures_settle();
         // Twice: the status bar shows the previous frame's draw statistics.
         self.frame();
         let (rgba, _) = self.frame_rgba();
         let physical = Size::new((self.size.width * self.scale).round() as u32, (self.size.height * self.scale).round() as u32);
         save_png(path.as_ref(), &rgba, physical.width, physical.height);
+    }
+
+    /// Frames until the page pictures being drawn in the background (the outline's, the split's
+    /// strip) are in, at most two seconds.
+    pub fn pictures_settle(&mut self) {
+        let until = Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            self.frame();
+            let busy = match &self.app.screen {
+                n0te_desktop::app::Screen::Notebook(s) => s.panes.iter().any(|o| o.pages.pictures_busy()),
+                _ => false,
+            };
+            if !busy || Instant::now() > until {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        self.frame();
     }
 
     // --- input helpers ----------------------------------------------------------------------

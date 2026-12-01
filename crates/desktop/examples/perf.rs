@@ -8,7 +8,10 @@
 //! Laptop and measures opening, panning zoomed out / at 100 % / at 400 %, zooming in steps,
 //! writing a stroke on the dense page (tablet) and moving over the board. Prints median, 95th
 //! percentile and worst frame per phase (update + view + draw + render, ms).
-//! `N0TE_BACKEND=tiny-skia|wgpu` (default wgpu, falls back to tiny-skia).
+//! `N0TE_BACKEND=tiny-skia|wgpu|gpu|gpu-nomsaa` (default wgpu, falls back to tiny-skia): "gpu"
+//! times frames as a window shows them (rendered and waited for on the GPU, never read back;
+//! "wgpu" reads every frame back, which costs more than most frames), "gpu-nomsaa" the same
+//! without the triangle antialiasing.
 //!
 //!   cargo run --profile fast -p n0te-desktop --example perf -- look <dir> [words]
 //!
@@ -65,7 +68,7 @@ fn main() {
 
     let backend = std::env::var("N0TE_BACKEND").unwrap_or_else(|_| "wgpu".into());
     let size = Size::new(1400.0, 900.0);
-    let mut h = Harness::new(App::new(&root), &backend, size, 1.0).or_else(|| Harness::new(App::new(&root), "tiny-skia", size, 1.0)).expect("renderer");
+    let mut h = harness(&root, &backend, size);
     println!("backend: {}", h.backend());
     if let Some(pdf) = h.app.pdf.clone() {
         add_pdf_page(&h, &pdf, &lib, &id);
@@ -218,7 +221,7 @@ fn library(n: usize) {
     let t = Instant::now();
     let backend = std::env::var("N0TE_BACKEND").unwrap_or_else(|_| "wgpu".into());
     let size = Size::new(1400.0, 900.0);
-    let mut h = Harness::new(App::new(&root), &backend, size, 1.0).or_else(|| Harness::new(App::new(&root), "tiny-skia", size, 1.0)).expect("renderer");
+    let mut h = harness(&root, &backend, size);
     println!("  app start (reads the list): {:.0} ms, backend {}", t.elapsed().as_secs_f32() * 1000.0, h.backend());
     let mut again = Vec::new();
     for _ in 0..5 {
@@ -274,7 +277,7 @@ fn long(n: usize) {
     println!("{n} pages built in {:.1} s", t.elapsed().as_secs_f32());
     let size = Size::new(1400.0, 900.0);
     let backend = std::env::var("N0TE_BACKEND").unwrap_or_else(|_| "wgpu".into());
-    let mut h = Harness::new(App::new(&root), &backend, size, 1.0).or_else(|| Harness::new(App::new(&root), "tiny-skia", size, 1.0)).expect("renderer");
+    let mut h = harness(&root, &backend, size);
     println!("backend: {}", h.backend());
     let t = Instant::now();
     h.message(Message::Open(nb.id()));
@@ -383,6 +386,17 @@ fn storage(lib: &Library, id: &str, sheet: &str) {
     println!("  dense sheet: {n} points, {:.1} MB; load {load:.0} ms, strokes() {decode:.0} ms (again {again:.0} ms), snapshot {snap:.0} ms, save {save:.0} ms, refresh {refresh:.0} ms", bytes as f32 / 1e6);
 }
 
+/// The harness for `backend`: "tiny-skia", "wgpu" (frames read back, like screenshots), or
+/// "gpu" / "gpu-nomsaa" (frames timed as a window shows them, with or without the triangle
+/// antialiasing the app uses). Falls back to tiny-skia.
+fn harness(root: &std::path::Path, backend: &str, size: Size) -> Harness {
+    let h = match backend {
+        "gpu" | "gpu-nomsaa" => Harness::new_gpu(App::new(root), size, 1.0, backend == "gpu"),
+        b => Harness::new(App::new(root), b, size, 1.0),
+    };
+    h.or_else(|| Harness::new(App::new(root), "tiny-skia", size, 1.0)).expect("renderer")
+}
+
 fn report(label: &str, v: &mut [f32]) {
     let (p50, p95, max) = stats(v);
     println!("{label:<28} p50 {p50:>7.1}  p95 {p95:>7.1}  max {max:>7.1} ms  ({} frames)", v.len());
@@ -391,7 +405,10 @@ fn report(label: &str, v: &mut [f32]) {
 /// Where the time goes (medians): update, view, draw, render.
 fn split(frames: &[FrameTimes]) {
     let med = |f: fn(&FrameTimes) -> f32| stats(&mut frames.iter().map(f).collect::<Vec<_>>()).0;
-    println!("  median split: update {:.1}, view {:.1}, draw {:.1}, render {:.1}", med(|t| t.update), med(|t| t.view), med(|t| t.draw), med(|t| t.render));
+    println!("  median split: update {:.1}, view {:.1}, draw {:.1}, render {:.1}, gpu {:.1}", med(|t| t.update), med(|t| t.view), med(|t| t.draw), med(|t| t.render), med(|t| t.gpu));
+    if let Some(w) = frames.iter().max_by(|a, b| a.total().total_cmp(&b.total())) {
+        println!("  worst frame:  update {:.1}, view {:.1}, draw {:.1}, render {:.1}, gpu {:.1}", w.update, w.view, w.draw, w.render, w.gpu);
+    }
 }
 
 fn open(h: &Harness) -> &n0te_desktop::app::Open {
