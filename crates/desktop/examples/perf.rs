@@ -431,6 +431,18 @@ fn storage(lib: &Library, id: &str, sheet: &str) {
     let ch = s.changes_since(&mark).map(|c| c.strokes.len());
     let since = ms(t);
     println!("  texts/images/plots/body ({other}) {rest:.1} ms; changes after one stroke ({ch:?}) {since:.2} ms");
+    // The stroke eraser asks for what lies under it at every step of the pen.
+    let mut rng = Rng::new(3);
+    let mut steps: Vec<f32> = (0..100)
+        .map(|_| {
+            let (x, y) = (rng.range(50.0, 1950.0), rng.range(50.0, 1950.0));
+            let t = Instant::now();
+            let _ = s.hit_test(x, y, 8.0);
+            ms(t)
+        })
+        .collect();
+    let (p50, _, max) = stats(&mut steps);
+    println!("  eraser step (hit test): p50 {p50:.2} ms, max {max:.2} ms");
     let t = Instant::now();
     let bytes = s.snapshot().unwrap().len();
     let snap = ms(t);
