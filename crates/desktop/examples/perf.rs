@@ -31,7 +31,8 @@
 //!
 //!   cargo run --profile fast -p n0te-desktop --example perf -- texts [boxes]
 //!
-//! times a page of typed notes (default 40 text boxes): zooming in steps, panning.
+//! times a page of typed notes (default 40 text boxes): zooming in steps (a wheel's and a
+//! pinch's), panning.
 
 #[path = "../tests/harness/mod.rs"]
 mod harness;
@@ -288,8 +289,15 @@ fn texts(n: usize) {
     for i in 0..60 {
         frames.push(h.scroll(mid, 0.0, if i < 30 { 15.0 } else { -15.0 }));
     }
-    h.set_modifiers(iced::keyboard::Modifiers::default());
     report("text page: zoom steps", &mut frames.iter().map(FrameTimes::total).collect::<Vec<_>>());
+    split(&frames);
+    // Small steps, as a pinch on a touch screen gives them (a wheel's notch is a big one).
+    let mut frames = Vec::new();
+    for i in 0..90 {
+        frames.push(h.scroll(mid, 0.0, if i < 45 { 3.0 } else { -3.0 }));
+    }
+    h.set_modifiers(iced::keyboard::Modifiers::default());
+    report("text page: pinch", &mut frames.iter().map(FrameTimes::total).collect::<Vec<_>>());
     split(&frames);
     let mut frames = Vec::new();
     for i in 0..40 {
@@ -460,6 +468,12 @@ fn split(frames: &[FrameTimes]) {
     println!("  median split: update {:.1}, view {:.1}, draw {:.1}, render {:.1}, gpu {:.1}", med(|t| t.update), med(|t| t.view), med(|t| t.draw), med(|t| t.render), med(|t| t.gpu));
     if let Some(w) = frames.iter().max_by(|a, b| a.total().total_cmp(&b.total())) {
         println!("  worst frame:  update {:.1}, view {:.1}, draw {:.1}, render {:.1}, gpu {:.1}", w.update, w.view, w.draw, w.render, w.gpu);
+    }
+    // N0TE_PERF_SLOW=<ms>: every frame over that, in order (which frame of a phase is slow).
+    if let Some(over) = std::env::var("N0TE_PERF_SLOW").ok().and_then(|v| v.parse::<f32>().ok()) {
+        for (i, w) in frames.iter().enumerate().filter(|(_, w)| w.total() > over) {
+            println!("    frame {i:>3}: update {:.1}, view {:.1}, draw {:.1}, render {:.1}, gpu {:.1}", w.update, w.view, w.draw, w.render, w.gpu);
+        }
     }
 }
 

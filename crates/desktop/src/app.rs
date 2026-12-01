@@ -222,6 +222,8 @@ pub enum Message {
     DeleteText,
     DoneText,
     Tick,
+    /// While text boxes wait for the zoom to rest (see [`Open::zoomed_at`]).
+    TextSettle,
     /// The page panel (paper and format of the page in view): open/close, paper, size, both for
     /// every page; turn the page in view (portrait ↔ landscape).
     ShowPage(bool),
@@ -382,6 +384,23 @@ pub struct Open {
     pub text_page: Option<TextPage>,
     /// A page to show once the view knows its size (opened beside at a page).
     pub start: Option<String>,
+    /// When its zoom last changed: while zooming, the text boxes take sizes of a few steps only
+    /// (see [`text_zoom`]), laid out exactly once the zoom has rested for [`TEXT_SETTLE`].
+    pub zoomed_at: Option<Instant>,
+}
+
+/// How long the zoom rests before the text boxes are laid out at its exact size again.
+const TEXT_SETTLE: std::time::Duration = std::time::Duration::from_millis(160);
+
+/// The zoom text boxes are drawn at while zooming: `zoom` to the nearest of 16 steps per
+/// doubling (at most 2.2 % off). Every new size shapes and rasterises all their text anew: a
+/// page of typed notes took a whole frame for each step of a zoom on a slow machine; this way
+/// most steps keep the sizes the last one had.
+pub fn text_zoom(zoom: f32) -> f32 {
+    if zoom <= 0.0 {
+        return zoom;
+    }
+    2f32.powf((zoom.log2() * 16.0).round() / 16.0)
 }
 
 pub enum Screen {
@@ -712,6 +731,8 @@ impl App {
             if crate::mode() == crate::Mode::Tablet { crate::saver::subscription().map(Message::Saved) } else { Subscription::none() },
             crate::latex::subscription().map(|_| Message::FormulaReady),
             Subscription::run(ticks).map(|_| Message::Tick),
+            // Text boxes after a zoom: laid out exactly once it rests.
+            if matches!(&self.screen, Screen::Notebook(s) if s.panes.iter().any(|o| o.zoomed_at.is_some())) { Subscription::run(settle_ticks).map(|_| Message::TextSettle) } else { Subscription::none() },
             live::subscription().map(Message::Live),
             crate::handover::subscription().map(Message::HandedOver),
             crate::webcam::subscription(self.scan.as_ref()).map(Message::Scan),
@@ -837,6 +858,7 @@ impl App {
             outline: sidebar::Outline::default(),
             text_page: None,
             start: None,
+            zoomed_at: None,
         })
     }
 
@@ -1067,6 +1089,15 @@ impl App {
                 return library::load_pictures(self);
             }
             Message::Refresh => self.refresh(),
+            Message::TextSettle => {
+                if let Screen::Notebook(s) = &mut self.screen {
+                    for o in s.panes.iter_mut() {
+                        if o.zoomed_at.is_some_and(|t| t.elapsed() >= TEXT_SETTLE) {
+                            o.zoomed_at = None;
+                        }
+                    }
+                }
+            }
             Message::Camera(c) => {
                 let Screen::Notebook(s) = &mut self.screen else { return Task::none() };
                 let speaks = s.owner(&s.id) == Some(s.key());
@@ -1074,6 +1105,9 @@ impl App {
                 let o = &mut ***s;
                 let before = o.camera;
                 o.camera = c;
+                if c.zoom != before.zoom {
+                    o.zoomed_at = Some(Instant::now());
+                }
                 // Opened at a page: shown once the view knows its size.
                 if c.viewport.width > 0.0
                     && let Some(sheet) = o.start.take()
@@ -3528,13 +3562,15 @@ impl App {
         let mut out: Vec<Element<'a, Message>> = Vec::new();
         // The box being typed into shows as an editor in its pane only.
         let editing = self.editing.as_ref().filter(|e| e.pane == o.key);
+        // While zooming: sizes of a few steps only (each new size shapes all the text anew).
+        let z = if o.zoomed_at.is_some_and(|t| t.elapsed() < TEXT_SETTLE) { text_zoom(cam.zoom) } else { cam.zoom };
         for (sheet, page, tb) in o.pages.visible_texts(&cam) {
             if editing.is_some_and(|e| e.box_id == tb.id) {
                 continue;
             }
             let x = (page.x0 + tb.x - cam.x) * cam.zoom;
             let y = (page.y0 + tb.y - cam.y) * cam.zoom;
-            let body = crate::markdown::view(&tb.text, tb.size * cam.zoom, tb.w * cam.zoom, open_uri);
+            let body = crate::markdown::view(&tb.text, tb.size * z, tb.w * z, open_uri);
             let on_press = if tb.id == n0te_core::sheet::BODY_ID {
                 let docked = o.pages.pages.iter().any(|p| p.placed.sheet_id == sheet && p.placed.side != 0);
                 Message::OpenTextPage(sheet.clone(), docked)
@@ -4302,6 +4338,18 @@ pub fn free_path(dir: &Path, title: &str, ext: &str) -> PathBuf {
         .expect("a free name")
 }
 
+/// Every 50 ms (while text boxes wait for a zoom to rest).
+fn settle_ticks() -> iced::futures::stream::BoxStream<'static, ()> {
+    use iced::futures::StreamExt;
+    let (tx, rx) = iced::futures::channel::mpsc::unbounded();
+    std::thread::spawn(move || {
+        while tx.unbounded_send(()).is_ok() {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    });
+    rx.boxed()
+}
+
 /// One tick per second (text boxes save after a pause in typing).
 fn ticks() -> iced::futures::stream::BoxStream<'static, ()> {
     use iced::futures::StreamExt;
@@ -4399,6 +4447,28 @@ mod name_tests {
         assert_eq!(name("   "), "n0te.pdf");
         assert!(name(&"x".repeat(400)).len() < 130);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod text_zoom_tests {
+    use super::text_zoom;
+
+    #[test]
+    fn text_sizes_while_zooming_are_a_few_steps_close_to_the_zoom() {
+        assert_eq!(text_zoom(1.0), 1.0);
+        assert_eq!(text_zoom(2.0), 2.0);
+        let mut z = 0.2f32;
+        let mut steps = std::collections::BTreeSet::new();
+        while z < 8.0 {
+            let t = text_zoom(z);
+            assert!((t / z - 1.0).abs() <= 0.022, "{z} -> {t}");
+            assert!((text_zoom(t) - t).abs() < 1e-4 * t, "a step stays itself: {t}");
+            steps.insert(t.to_bits());
+            z *= 1.005;
+        }
+        // From 0.2 to 8: a little over five doublings, 16 steps each.
+        assert!((80..=90).contains(&steps.len()), "{}", steps.len());
     }
 }
 

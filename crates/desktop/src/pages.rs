@@ -363,6 +363,7 @@ impl Chunk {
             self.meshes.clear();
         }
         let cache = mesh::Cache::new(Arc::from(chunk_meshes(strokes, &self.strokes, erasing, level as usize, clip)));
+        uploaded(&cache);
         self.members = self.strokes.iter().map(|&i| strokes[i].clone()).collect();
         self.erased = erasing.is_some();
         self.meshes.retain(|m| m.0 != slot);
@@ -373,6 +374,7 @@ impl Chunk {
     /// Builds the tail's mesh for `slot` at `level`, like [`Chunk::build`].
     fn build_tail(&mut self, strokes: &[Rc<Stroke>], slot: Slot, level: u8, clip: Rectangle) -> mesh::Cache {
         let cache = mesh::Cache::new(Arc::from(chunk_meshes(strokes, &self.tail, None, level as usize, clip)));
+        uploaded(&cache);
         self.tail_meshes.retain(|m| m.0 != slot);
         self.tail_meshes.push((slot, level, clip, cache.clone()));
         cache
@@ -684,7 +686,7 @@ impl Page {
                 }
                 continue;
             }
-            if std::time::Instant::now() >= deadline {
+            if std::time::Instant::now() >= deadline || !upload_room() {
                 return false;
             }
             chunk.build(&content.strokes, erasing, slot, level, clip);
@@ -694,9 +696,10 @@ impl Page {
 
     /// Draws the ink in `view` (page-local) at `at`: the cells in view, each mesh built when
     /// first needed (one at another level stands in while [`Page::prepare_ink`] gets to it).
-    /// `clip`: the page (None: a board on its own, unclipped). Past `deadline` a cell without
-    /// any mesh is left out (the view's next frames build it: a huge page shown at once comes
-    /// in over a few frames instead of holding up one for longer than a third of a second).
+    /// `clip`: the page (None: a board on its own, unclipped). Past `deadline` or the frame's
+    /// [`UPLOAD_BUDGET`] a cell without any mesh is left out (the view's next frames build it: a
+    /// huge page shown at once comes in over a few frames instead of holding up one for longer
+    /// than a third of a second).
     #[allow(clippy::too_many_arguments)]
     fn draw_ink(&self, r: &mut iced::Renderer, at: Point, cam: &Camera, slot: Slot, view: Rect, load: &Loader, erasing: Option<&Erasing>, clip: Option<Rectangle>, frame_no: u64, deadline: std::time::Instant) {
         let content = self.content(load);
@@ -730,7 +733,7 @@ impl Page {
             }
             let cache = match chunk.meshes.iter().find(|m| m.0 == slot && m.2 == clip) {
                 Some(m) => m.3.clone(),
-                None if std::time::Instant::now() < deadline => chunk.build(&content.strokes, erasing, slot, level, clip),
+                None if std::time::Instant::now() < deadline && upload_room() => chunk.build(&content.strokes, erasing, slot, level, clip),
                 None => continue,
             };
             // Strokes added since: over it, from their own mesh.
@@ -2375,6 +2378,42 @@ const PREPARE_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
 /// before it); what is left comes in the next frames. Every ordinary page fits many times over.
 const INK_DRAW_BUDGET: std::time::Duration = std::time::Duration::from_millis(2);
 
+/// How much new ink a frame may hand the graphics chip: indices, plus [`UPLOAD_PER_MESH`] for
+/// every mesh (each is new GPU buffers). A frame bringing hundreds at once (all of a big board
+/// coming into view) spent 15–25 ms just submitting them on a slow chip; past this, the cells
+/// come in the next frames, as past the time budgets. An ordinary page is a fraction of it.
+const UPLOAD_BUDGET: usize = 250_000;
+const UPLOAD_PER_MESH: usize = 2_000;
+
+thread_local! {
+    /// The redraw request of the frame being made and what is left of its [`UPLOAD_BUDGET`].
+    static UPLOAD: Cell<(Option<std::time::Instant>, usize)> = const { Cell::new((None, UPLOAD_BUDGET)) };
+}
+
+/// A frame begins (its redraw request, `at`): a whole upload budget for it.
+fn upload_frame(at: std::time::Instant) {
+    UPLOAD.with(|u| {
+        if u.get().0 != Some(at) {
+            u.set((Some(at), UPLOAD_BUDGET));
+        }
+    });
+}
+
+/// Whether this frame may still build an ink mesh. Before any frame said it began (meshes built
+/// without a redraw event), always.
+fn upload_room() -> bool {
+    UPLOAD.with(|u| matches!(u.get(), (None, _)) || u.get().1 > 0)
+}
+
+/// `cache` was built for this frame: off its budget.
+fn uploaded(cache: &mesh::Cache) {
+    let n = cache.batch().iter().map(|m| m.indices().len()).sum::<usize>() + UPLOAD_PER_MESH;
+    UPLOAD.with(|u| {
+        let (frame, left) = u.get();
+        u.set((frame, left.saturating_sub(n)));
+    });
+}
+
 /// Pixels per wheel "line".
 const LINE_PX: f32 = 48.0;
 
@@ -2485,11 +2524,11 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
         }
         // A frame is coming: build a little of what the zoom lacks (cells past a level stand in
         // as they were), another frame for the rest.
-        if let Event::Window(iced::window::Event::RedrawRequested(_)) = event
-            && self.camera.viewport.width > 0.0
-            && !self.pages.prepare(&self.camera, self.slot, PREPARE_BUDGET)
-        {
-            shell.request_redraw();
+        if let Event::Window(iced::window::Event::RedrawRequested(at)) = event {
+            upload_frame(*at);
+            if self.camera.viewport.width > 0.0 && !self.pages.prepare(&self.camera, self.slot, PREPARE_BUDGET) {
+                shell.request_redraw();
+            }
         }
         let cam = match state.pending {
             Some((id, seen, published)) if id == self.pages.id && seen == self.camera => published,
@@ -3420,5 +3459,27 @@ mod tests {
         let one = count(&ink_meshes(&[pen], 1, clip));
         let three = count(&ink_meshes(&[pencil], 1, clip));
         assert!(three > one * 2, "pencil: outline + middle band + core");
+    }
+
+    #[test]
+    fn a_frame_hands_the_gpu_only_so_much_new_ink() {
+        let mesh = |indices: usize| {
+            let m = Mesh::Solid { buffers: Indexed { vertices: Vec::new(), indices: vec![0; indices] }, transformation: Transformation::IDENTITY, clip_bounds: Rectangle::new(Point::ORIGIN, Size::new(1.0, 1.0)) };
+            mesh::Cache::new(Arc::from(vec![m]))
+        };
+        // Built without a frame (no redraw event): never held back.
+        UPLOAD.with(|u| u.set((None, 0)));
+        assert!(upload_room());
+        let t = std::time::Instant::now();
+        upload_frame(t);
+        assert!(upload_room());
+        uploaded(&mesh(UPLOAD_BUDGET / 2));
+        assert!(upload_room(), "half of it is left");
+        uploaded(&mesh(UPLOAD_BUDGET / 2));
+        assert!(!upload_room(), "spent, with what every mesh costs on top");
+        upload_frame(t);
+        assert!(!upload_room(), "the same frame again gets nothing new");
+        upload_frame(t + std::time::Duration::from_millis(16));
+        assert!(upload_room(), "the next frame has a whole budget");
     }
 }

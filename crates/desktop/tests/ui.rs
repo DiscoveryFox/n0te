@@ -66,6 +66,28 @@ fn wheel_pans_ctrl_wheel_zooms_and_outline_jumps() {
 }
 
 #[test]
+fn text_boxes_take_few_sizes_while_zooming_and_the_exact_one_once_it_rests() {
+    let mut h = opened("textzoom");
+    let center = Point::new(900.0, 450.0);
+    assert!(open(&h).zoomed_at.is_none());
+    h.scroll(center, 0.0, -50.0);
+    assert!(open(&h).zoomed_at.is_none(), "panning is no zoom");
+    h.set_modifiers(iced::keyboard::Modifiers::CTRL);
+    h.scroll(center, 0.0, 30.0);
+    h.set_modifiers(iced::keyboard::Modifiers::empty());
+    assert!(open(&h).zoomed_at.is_some(), "zooming: the text boxes wait for it to rest");
+    // (Zoomed just now: the frames above may have taken longer than the rest itself.)
+    if let Screen::Notebook(s) = &mut h.app.screen {
+        s.zoomed_at = Some(std::time::Instant::now());
+    }
+    h.message(Message::TextSettle);
+    assert!(open(&h).zoomed_at.is_some(), "not rested yet");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    h.message(Message::TextSettle);
+    assert!(open(&h).zoomed_at.is_none(), "rested: laid out at the exact zoom again");
+}
+
+#[test]
 fn several_wheel_events_in_one_batch_all_count() {
     use iced::mouse::{Event as Mouse, ScrollDelta};
     let mut h = opened("batch");
