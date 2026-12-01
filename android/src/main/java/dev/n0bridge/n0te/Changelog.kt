@@ -11,6 +11,14 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("0.43.0", "1. Dez. 2026", "Links, Pfeile und Handschrift als Text", listOf(
+            "Einladungslinks sind jetzt in jedem Chat anklickbar: ein Weblink, der n0te öffnet (die Einladung selbst geht an keinen Server)",
+            "Links in Notizen: Webadressen und [Text](https://…) in Textfeldern und Textseiten öffnen sich mit einem Tipp daneben",
+            "„In Text“ in der Auswahl: die Handschrift wird zeilenweise gelesen, korrigiert und als Textfeld eingesetzt – auf Wunsch statt der Handschrift",
+            "„Pfeil“ in der Auswahl: Pfeilspitzen am Ende, am Anfang, an beiden Enden oder keine",
+            "„Begradigen“ in der Auswahl: schräg geschriebene Zeilen werden gerade gerückt",
+            "Ein offener Bogen, am Ende gehalten, wird zum sauberen Kreisbogen",
+        )),
         Entry("0.42.0", "1. Dez. 2026", "Ein Browser neben den Notizen", listOf(
             "Die Webseite neben dem Notizbuch ist jetzt ein kleiner Browser: sie gleitet herein, die Werkzeugleiste wird kompakt und steht nur noch über den Notizen",
             "Eigene Leiste wie im Browser: Zurück, Vor, Neu laden, die Adresse (Tippen kopiert sie), Teilen, „Im Browser öffnen“ mit dem Symbol deines Browsers, Tauschen und Schließen",

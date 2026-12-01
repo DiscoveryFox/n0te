@@ -93,10 +93,12 @@ strip at the bottom while its frame moves along the page. *(Picture: n0te Laptop
 ### Shapes, arrows, lasso
 
 *Example:* draw a rough rectangle and hold the pen still at the end: it snaps into a clean
-rectangle (or a straight line in 15° steps, a triangle, a circle); keep holding and drag to resize
-it. Draw a line and then a small V at its end: it becomes a clean arrowhead, still in your hand's
-style. Circle strokes with the lasso to move, scale, recolour, copy them into another notebook or
-send them to the laptop's clipboard. Pen down and drag down or sideways to insert space.
+rectangle (or a straight line in 15° steps, a triangle, a circle, an arc); keep holding and drag
+to resize it. Draw a line and then a small V at its end: it becomes a clean arrowhead, still in
+your hand's style. Circle strokes with the lasso to move, scale, recolour, dash, give lines
+arrowheads, put slanted handwriting level, turn handwriting into text (tablet), copy them into
+another notebook or send them to the laptop's clipboard. Pen down and drag down or sideways to
+insert space.
 
 ![n0te Tablet on a page: a rough rectangle and circle held still became clean shapes, a wobbly line became straight with an arrowhead drawn as a V, and the lasso holds a word](docs/screenshots/tablet.png)
 
@@ -133,7 +135,7 @@ notes column); Ctrl+E exports.
 Text boxes anywhere on a page and whole text pages: headings, lists, checkboxes, quotes, code
 blocks with highlighting, and LaTeX. *Example:* type `$\frac{f(b)-f(a)}{b-a}$` for a formula in the
 line, `$$` on its own line for a centred one; `#`, `-`, `1.`, `[ ]` and ` ``` ` start headings,
-lists, checkboxes and code. On the laptop a double click on a page makes a text box, Ctrl+N a text
+lists, checkboxes and code; web addresses and `[text](https://…)` become links (a tap opens them). On the laptop a double click on a page makes a text box, Ctrl+N a text
 page. The tablet renders formulas itself; the laptop uses a local TeX installation (`latex` and
 `dvisvgm`, e.g. TeX Live; not tried on Windows yet).
 
@@ -207,7 +209,10 @@ write, and can be switched off.
 
 *Example:* `⧉` opens another notebook beside the current one, or the same notebook a second time
 at another page (edits show in both at once, with one undo); drag a page out of the outline to the
-edge to open it beside; the divider snaps at a third, half and two thirds.
+edge to open it beside; the divider rests wherever you let it go, ⇄ swaps the sides. Links in a
+PDF open beside; on the tablet a web link opens the page in a small browser beside the notebook
+(back, forward, share, open in your browser), and a screenshot, a cut-out or the link of the page
+goes straight into your notes.
 
 ### Sync and pairing
 
@@ -233,8 +238,9 @@ laser pointer too and can point themselves, each in their own colour.
 
 ![Sharing in n0te Laptop: who is here, a guest waiting at the door, a read-only invite with PIN and QR code](docs/screenshots/share.png)
 
-Share one notebook, read-only or read and write, without any server: an invite link (`n0te://invite/…`)
-or its QR code. *Example:* send a classmate a read-only link with a PIN; let them in when they
+Share one notebook, read-only or read and write, without any server: an invite link (a web link
+that opens n0te, clickable in any chat; the invite itself stays behind the `#`, which no server
+sees) or its QR code. *Example:* send a classmate a read-only link with a PIN; let them in when they
 knock; see where they look, bring them to your page, switch them to read and write, or remove a
 single guest. Links can expire after a day, a week, a month or never.
 
@@ -328,6 +334,7 @@ its changes (from [CHANGELOG.md](CHANGELOG.md)) and has these files:
 
 | Version | Date | Highlights |
 |---|---|---|
+| [0.43.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.43.0) | 2026-12-01 | Invite links clickable in every chat; links in notes; handwriting → text; arrowheads and levelling for a selection; arcs |
 | [0.42.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.42.0) | 2026-12-01 | The web page beside a notebook is a small browser: it slides in, its own bar, screenshots and cut-outs straight into the notes, sharing |
 | [0.41.0](CHANGELOG.md#0410---2026-12-01) (released with 0.42.0) | 2026-12-01 | Web links in PDFs open the page in n0te's split screen beside the notebook; the line menu ticks at once |
 | [0.40.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.40.0) | 2026-12-01 | Links in PDFs open beside in the split; the pen's side button is yours to set; a page map when exporting; live sharing with Windows guests shows writing as it happens; invite links open the running n0te |

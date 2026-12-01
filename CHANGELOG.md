@@ -6,6 +6,25 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [0.43.0] - 2026-12-01
+
+### Added
+
+- Invite links are clickable in every chat: they are now web links
+  (`https://discoveryfox.github.io/n0te/j#…`) that open n0te, or show how to get it. The invite
+  stays behind the `#`, which no server sees. QR codes of invites open in any phone camera.
+  n0te 0.40 and newer read both forms; older versions take the `n0te://` link the page copies.
+- Links in notes: web addresses and `[Text](https://…)` in text boxes and text pages are drawn
+  as links and open with a tap (tablet: beside in n0te; n0te Laptop/Tablet: in the browser).
+- Handwriting → text (tablet): "In Text" in the selection's bar reads the selected handwriting
+  line by line, lets you correct it, and puts a text box where the writing was (replacing it,
+  if you like; undo brings it back). Needs the handwriting recognizer.
+- Arrowheads for selected lines (tablet and n0te Tablet): none, at the end, at the start or at
+  both; clean heads in the line's colour and width, replacing the ones that were there.
+- "Begradigen" (tablet and n0te Tablet): selected lines of handwriting that slant are turned level,
+  each about its middle.
+- An open curve held at its end snaps to a clean arc, like the other shapes.
+
 ## [0.42.0] - 2026-12-01
 
 0.41.0 had no GitHub release of its own, so this release also brings its changes if you come
