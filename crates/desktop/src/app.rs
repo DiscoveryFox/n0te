@@ -50,6 +50,10 @@ pub struct Bundle {
     pub modified: SystemTime,
 }
 
+/// A sheet whose file is bigger is read in the background even when it shows (see
+/// [`crate::pages::Pages::set_big`]); smaller ones read in a few milliseconds.
+const BIG_SHEET_BYTES: u64 = 512 * 1024;
+
 /// The sync service's answers of the background poll ([`Message::Polled`]).
 #[derive(Debug, Clone)]
 pub struct Polled {
@@ -860,6 +864,10 @@ impl App {
                 let image = |i: &n0te_core::sheet::ImageObj| lib.blob_path(&i.blob).ok();
                 lib.load_sheet(&nid, sheet).ok().map(|s| crate::pages::Fetched::read(&s, image))
             }));
+            // Big pages (their file over half a megabyte: a page full of dense writing) come from
+            // there even when they show: reading one held up the window for up to a second.
+            let dir = self.lib.root().join("notebooks").join(id).join("sheets");
+            pages.set_big(move |sheet| std::fs::metadata(dir.join(format!("{sheet}.loro"))).is_ok_and(|m| m.len() > BIG_SHEET_BYTES));
         }
         pages.show_remote_frame.set(self.settings.remote_frame);
         pages
