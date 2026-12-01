@@ -645,7 +645,9 @@ impl Engine {
         rand::Rng::fill(&mut rand::rng(), &mut idb);
         let id = data_encoding::HEXLOWER.encode(&idb);
         let invite = Invite { v: 1, id: id.clone(), notebook: notebook.into(), title: title.clone(), role, expires, owner: inner.ep.addr(), owner_name: inner.name.clone() };
-        let link = SignedInvite::sign(&invite, &inner.key).to_link();
+        // The web form: clickable in every chat, opens n0te (docs/j.html on GitHub Pages; the
+        // invite stays behind the #). Both forms are read everywhere since 0.40.
+        let link = SignedInvite::sign(&invite, &inner.key).to_web_link();
         let mut st = inner.state.lock().expect("state");
         st.invites.push(InviteRecord {
             id,

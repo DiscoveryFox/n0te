@@ -2120,7 +2120,9 @@ class NotebookActivity : ComponentActivity() {
                 r.onSuccess { link ->
                     done()
                     (getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("n0te", link))
-                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link), "Einladung teilen"))
+                    // A sentence and the link (the web form opens n0te from any chat, or shows how to get it).
+                    val text = if (title.isBlank()) "Einladung zu meinem Notizbuch in n0te: $link" else "Einladung zu „$title“ in n0te: $link"
+                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Einladung teilen"))
                 }.onFailure { flash("Einladen fehlgeschlagen: ${it.message}") }
             }
         }

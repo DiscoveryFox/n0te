@@ -141,6 +141,8 @@ fn guests_get_one_notebook_with_their_rights_and_can_be_revoked() {
     ro_opts.guest_ignores_role = true;
     let reader = Engine::start(&rr, ro_opts).unwrap();
     let read_link = owner.create_invite(&nb1, Role::Read, 0).unwrap();
+    // The web form (clickable in chats); joining reads it.
+    assert!(read_link.starts_with("https://discoveryfox.github.io/n0te/j#"), "{read_link}");
     assert_eq!(reader.join(&read_link).unwrap(), nb1);
     wait("reader gets the shared notebook", || strokes(&rr, &nb1, &s1) == 1);
     assert!(Library::open(&rr).unwrap().load_notebook(&nb2).is_err(), "only the invited notebook");
