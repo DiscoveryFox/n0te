@@ -124,7 +124,7 @@ object Handwriting {
         return true
     }
 
-    private fun floatsLE(b: ByteArray): FloatArray {
+    fun floatsLE(b: ByteArray): FloatArray {
         val fb = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer()
         return FloatArray(fb.remaining()).also { fb.get(it) }
     }

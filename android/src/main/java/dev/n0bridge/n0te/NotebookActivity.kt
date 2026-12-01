@@ -1345,6 +1345,11 @@ class NotebookActivity : ComponentActivity() {
         var heads by mutableStateOf<List<uniffi.n0te_ffi.FfiPageHeading>>(emptyList())
         /** Marking a heading: the page and its strokes, and the words (suggested by the recogniser). */
         var headingFor by mutableStateOf<Pair<String, Set<String>>?>(null)
+        /** Handwriting → text: the selection being turned into text, what was read, and the dialog's state. */
+        var toText by mutableStateOf<ToText?>(null)
+        var toTextValue by mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(""))
+        var toTextReplace by mutableStateOf(true)
+        var toTextReading by mutableStateOf(false)
         var headingText by mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(""))
         /** The heading the selection already is (the dialog renames or unmarks it). */
         var headingOld by mutableStateOf<String?>(null)
@@ -2390,6 +2395,7 @@ class NotebookActivity : ComponentActivity() {
             }
             renaming?.let { (node, old) -> RenameDialog(node, old) }
             headingFor?.let { (sheetId, ids) -> HeadingDialog(sheetId, ids) }
+            toText?.let { ToTextDialog(it) }
             pagePicker?.let { PagePicker(it) }
             if (guestsOpen) GuestsDialog()
             sizeWarning?.let { (o, apply) -> SizeWarning(o, apply) }
@@ -4062,6 +4068,60 @@ class NotebookActivity : ComponentActivity() {
             return model?.sheets?.get(sheetId)?.images?.mapNotNull { it.plot }?.filter { gap(it) < 160f }?.minByOrNull { gap(it) }
         }
 
+        /** Reads the selection's handwriting and opens the dialog with it (editable first). */
+        fun selectionToText(sel: NotebookView.Selection) {
+            if (readOnly) { flash("Nur lesen: hier wird nichts geändert"); return }
+            if (!Handwriting.ready) { flash("„In Text“ braucht die Handschrift-Erkennung: Einstellungen › Handschrift durchsuchbar"); return }
+            val m = model ?: return
+            toTextReading = true
+            toTextValue = androidx.compose.ui.text.input.TextFieldValue("")
+            toText = ToText(sel.sheetId, android.graphics.RectF(sel.bounds), emptyList(), 0f)
+            m.readLines(sel.sheetId, sel.ids) { r ->
+                toTextReading = false
+                if (toText?.sheetId != sel.sheetId) return@readLines
+                if (r.lines.isEmpty()) { toText = null; flash("Keine Schrift erkannt"); return@readLines }
+                toText = ToText(sel.sheetId, android.graphics.RectF(sel.bounds), r.read, r.lineHeight)
+                val t = r.lines.joinToString("\n")
+                toTextValue = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(t.length))
+            }
+        }
+
+        /** The text read from handwriting: edit it, then a text box where the writing was (and the writing away, if chosen). */
+        @Composable
+        fun ToTextDialog(t: ToText) {
+            fun done() {
+                val m = model ?: return
+                val text = toTextValue.text.trim()
+                toText = null
+                if (text.isEmpty()) return
+                // About as big as the writing (a line of handwriting is ~1.4× the font size).
+                val size = (if (t.lineHeight > 0f) t.lineHeight / 1.4f else 12f).coerceIn(9f, 36f)
+                val w = t.bounds.width().coerceAtLeast(160f)
+                m.addTextBox(t.sheetId, t.bounds.left, t.bounds.top, w, size) { id -> m.setText(t.sheetId, id, text); m.commitPendingTexts() }
+                if (toTextReplace && t.read.isNotEmpty()) m.deleteStrokes(t.sheetId, t.read)
+                view.clearSelection()
+                flash(if (toTextReplace) "Als Text · die Handschrift ist weg (rückgängig holt sie zurück)" else "Als Text daneben · die Handschrift bleibt")
+            }
+            Dialog(onDismissRequest = { toText = null }) {
+                Column(Modifier.width(460.dp).panel().padding(vertical = 14.dp)) {
+                    Section("In Text")
+                    Text(if (toTextReading) "Die Handschrift wird gelesen …" else "So wurde es gelesen – hier korrigieren:", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                    Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().heightIn(min = 90.dp).clip(RoundedCornerShape(12.dp)).background(Ui.Black).border(1.dp, Ui.Border, RoundedCornerShape(12.dp)).padding(12.dp)) {
+                        BasicTextField(toTextValue, { toTextValue = it }, textStyle = TextStyle(color = Ui.Chalk, fontSize = 15.sp), cursorBrush = SolidColor(Ui.Red), modifier = Modifier.fillMaxWidth())
+                    }
+                    Row(Modifier.fillMaxWidth().clickable { toTextReplace = !toTextReplace }.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        CheckBox(toTextReplace)
+                        Text("Handschrift ersetzen", color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.padding(start = 10.dp))
+                    }
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Spacer(Modifier.weight(1f))
+                        Btn("Abbrechen", BtnKind.QUIET) { toText = null }
+                        Pill("Als Text", primary = true) { if (!toTextReading) done() }
+                    }
+                }
+            }
+        }
+
         /** Marking the selected strokes as a heading: its words (the recogniser's reading to start with). */
         @Composable
         fun HeadingDialog(sheetId: String, ids: Set<String>) {
@@ -4315,6 +4375,8 @@ class NotebookActivity : ComponentActivity() {
                 LabeledBtn(Glyph.TRASH, "Löschen") { view.deleteSelection() }
                 LabeledBtn(Glyph.LAPTOP, "Laptop") { sendSelectionToLaptop() }
                 LabeledBtn(Glyph.TEXT, "LaTeX") { recognizeSelection() }
+                // Handwriting → text: read line by line, edited in a dialog, a text box in its place.
+                selection?.takeIf { !it.multi }?.let { sel -> LabeledBtn(Glyph.HEADING, "In Text") { selectionToText(sel) } }
                 // The line: a small menu with the four lines, the selection's ticked.
                 Box(Modifier.anchor("line")) { LabeledBtn(Glyph.PEN, "Linie") { menu = if (menu == "line") null else "line" } }
                 // Handwriting next to a graph (f(x) = x², y = 2x + 1) goes into it as a new row.
@@ -4953,3 +5015,6 @@ private fun Chevron(tint: Color, size: androidx.compose.ui.unit.Dp) {
         drawPath(p, tint, style = androidx.compose.ui.graphics.drawscope.Stroke(2.4f * k, cap = androidx.compose.ui.graphics.StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
     }
 }
+
+/** Handwriting → text in progress: the page, where the writing is, the strokes read, the writing's height. */
+private class ToText(val sheetId: String, val bounds: android.graphics.RectF, val read: List<String>, val lineHeight: Float)

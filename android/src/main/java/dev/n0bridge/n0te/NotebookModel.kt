@@ -1117,6 +1117,33 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
     }
 
     /** What the handwriting recogniser read in [ids] on [sheetId] (to suggest a heading's words). */
+    /** What handwriting → text got: the lines read (top to bottom), the strokes that were read, the writing's height. */
+    class ReadLines(val lines: List<String>, val read: List<String>, val lineHeight: Float)
+
+    /**
+     * Reads the handwriting among [ids] on [sheetId] line by line, fresh (selection → text): the
+     * strokes grouped into lines of writing, each line read with the one before as context.
+     * Drawings among them aren't writing and stay out. On the main thread [then].
+     */
+    fun readLines(sheetId: String, ids: Collection<String>, then: (ReadLines) -> Unit) {
+        val h = sheets[sheetId]?.handle ?: return then(ReadLines(emptyList(), emptyList(), 0f))
+        val set = ids.toSet()
+        N0te.background({
+            val boxes = h.strokeBoxes().filter { it.id in set && it.kind.toInt() != 2 }.map { InkLines.Box(it.id, it.x0, it.y0, it.x1, it.y1) }
+            val lines = InkLines.group(boxes).sortedWith(compareBy({ it.minOf { b -> b.y0 } }, { it.minOf { b -> b.x0 } }))
+            val out = ArrayList<String>(); val read = ArrayList<String>(); val heights = ArrayList<Float>()
+            var before = ""
+            for (line in lines) {
+                val lineIds = line.sortedBy { it.x0 }.map { it.id }
+                val strokes = runCatching { h.strokeData(lineIds) }.getOrNull()?.map { Handwriting.floatsLE(it.samples) } ?: continue
+                val x0 = line.minOf { it.x0 }; val y0 = line.minOf { it.y0 }; val x1 = line.maxOf { it.x1 }; val y1 = line.maxOf { it.y1 }
+                val text = Handwriting.read(strokes, before, x1 - x0, y1 - y0).firstOrNull()?.takeIf { it.isNotBlank() } ?: continue
+                out += text; read += lineIds; heights += y1 - y0; before = text
+            }
+            ReadLines(out, read, heights.sorted().getOrElse(heights.size / 2) { 0f })
+        }) { r -> then(r.getOrDefault(ReadLines(emptyList(), emptyList(), 0f))) }
+    }
+
     fun readText(sheetId: String, ids: Collection<String>, then: (String) -> Unit) {
         val h = sheets[sheetId]?.handle ?: return then("")
         val set = ids.toSet()
