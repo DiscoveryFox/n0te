@@ -6,6 +6,12 @@
 
     <queries>
         <package android:name="dev.n0bridge.app" />
+        <!-- The browser a web page opens in from the web pane (its icon on the button). -->
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="https" />
+        </intent>
     </queries>
 
     <uses-permission android:name="android.permission.INTERNET" />

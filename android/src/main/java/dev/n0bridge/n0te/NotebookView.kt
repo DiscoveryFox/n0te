@@ -1396,6 +1396,21 @@ class NotebookView(context: Context) : View(context) {
         placeImage(p, blob, pxW / 2f, pxH / 2f, wx.coerceIn(p.rect.left, p.rect.right) - p.rect.left, wy.coerceIn(p.rect.top, p.rect.bottom) - p.rect.top, maxFrac = 0.6f)
     }
 
+    /**
+     * [text] as a text box on the page in view, in its middle (a link from the web page beside);
+     * false if no page is in view.
+     */
+    fun insertText(text: String): Boolean {
+        val m = model ?: return false
+        val p = focusedSheet() ?: return false
+        if (p.spec.background == uniffi.n0te_ffi.FfiBackground.TEXT) return false
+        val w = 300f
+        val x = (toWorldX(width / 2f) - p.rect.left - w / 2).coerceIn(0f, (p.rect.width() - w).coerceAtLeast(0f))
+        val y = (toWorldY(height / 2f) - p.rect.top).coerceIn(0f, (p.rect.height() - 40f).coerceAtLeast(0f))
+        m.addTextBox(p.sheetId, x, y, w, 12f) { id -> m.setText(p.sheetId, id, text); m.commitPendingTexts(); invalidate() }
+        return true
+    }
+
     /** A picked picture (stored blob, pixel size): onto the page in view, about 2 px per point. */
     fun insertImage(blob: String, pxW: Int, pxH: Int) {
         val p = focusedSheet() ?: return

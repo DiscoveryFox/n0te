@@ -12,6 +12,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
+import kotlinx.coroutines.launch
+import androidx.compose.animation.animateContentSize
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -453,7 +456,7 @@ class NotebookActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        closeWeb()
+        dropWeb()
         panes.forEach { it.inkOverlay.release() }
         Handwriting.offChange(handwritingListener)
         if (PdfTiles.listener === redraw) PdfTiles.listener = null
@@ -493,7 +496,7 @@ class NotebookActivity : ComponentActivity() {
 
     private fun addPane(p: Pane, index: Int = panes.size) {
         // A second notebook takes the web page's place.
-        if (panes.isNotEmpty()) closeWeb()
+        if (panes.isNotEmpty()) dropWeb()
         val container = p.build()
         panes.add(index, p)
         splitLayout.addView(container, index)
@@ -553,28 +556,37 @@ class NotebookActivity : ComponentActivity() {
 
     /**
      * Opens the web page [url] beside the notebook, in n0te (a link in a PDF): in the web pane if
-     * one is open, else a new one; a second notebook gives way to it.
+     * one is open, else a new one, sliding in; a second notebook gives way to it.
      */
     private fun openWeb(from: Pane, url: String) {
         from.menu = null
         showAlone(null)
-        web?.let { it.load(url); return }
+        web?.let { it.closing = false; it.load(url); return }
         panes.firstOrNull { it !== from }?.let { closePane(it) }
         val w = WebPane(this, url) { u -> openOutside(u) }
         w.slot = 1
+        w.background(Ui.Black.toArgb())
+        // Off to the side until the slide moves it in (no flash of it in place first).
+        w.container.translationX = resources.displayMetrics.widthPixels.toFloat()
         web = w
         splitLayout.addView(w.container)
         splitLayout.requestLayout()
-        if (Settings.str("web_hint_seen", "") != "1") {
-            Settings.set("web_hint_seen", "1")
-            from.flash("Die Webseite daneben: der Strich in der Mitte ändert die Breite, ✕ schließt sie")
-        }
     }
 
-    /** Closes the web page beside the notebook. */
+    /** Closes the web page beside the notebook: it slides out, then goes ([dropWeb]). */
     private fun closeWeb() {
         val w = web ?: return
+        webSnip = false
+        webTools = false
+        w.closing = true
+    }
+
+    /** Takes the web page away at once (a second notebook comes, the activity ends). */
+    private fun dropWeb() {
+        val w = web ?: return
         web = null
+        webSnip = false
+        webTools = false
         webRect = Area.NONE
         splitLayout.removeView(w.container)
         w.destroy()
@@ -582,30 +594,197 @@ class NotebookActivity : ComponentActivity() {
     }
 
     /** A link that leaves n0te (mail, phone, a page in the browser). */
-    private fun openOutside(u: android.net.Uri) {
-        runCatching { startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, u).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    private fun openOutside(u: android.net.Uri, pkg: String? = null) {
+        runCatching { startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, u).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK).apply { if (pkg != null) setPackage(pkg) }) }
+            .recoverCatching { if (pkg != null) startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, u).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)) else throw it }
             .onFailure { act.flash("Kein Programm für diesen Link") }
     }
 
-    /** The web page's head: back, its title, reload, in the browser, swap, close; a line while it loads. */
+    /** The web page's tools menu is open / a cut-out is being framed. */
+    private var webTools by mutableStateOf(false)
+    private var webSnip by mutableStateOf(false)
+
+    /**
+     * The browser web pages open in when they leave n0te: its package and icon (Chrome on most
+     * tablets), so the button shows the browser it opens; null: none found (a globe then).
+     */
+    private val browserApp: Pair<String, androidx.compose.ui.graphics.ImageBitmap>? by lazy {
+        runCatching {
+            val pm = packageManager
+            val probe = android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://example.org/"))
+            val ri = pm.resolveActivity(probe, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY)?.takeIf { it.activityInfo.packageName != "android" && it.activityInfo.packageName != packageName }
+                ?: pm.queryIntentActivities(probe, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY).firstOrNull { it.activityInfo.packageName != packageName }
+            ri?.let {
+                val icon = it.loadIcon(pm)
+                val b = android.graphics.Bitmap.createBitmap(96, 96, android.graphics.Bitmap.Config.ARGB_8888)
+                icon.setBounds(0, 0, 96, 96)
+                icon.draw(android.graphics.Canvas(b))
+                it.activityInfo.packageName to b.asImageBitmap()
+            }
+        }.getOrNull()
+    }
+
+    /** Shares the page: its title and address, to any app. */
+    private fun shareWeb(w: WebPane) {
+        val send = android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(android.content.Intent.EXTRA_TEXT, WebLinks.text(w.title, w.url))
+            putExtra(android.content.Intent.EXTRA_SUBJECT, w.title)
+        }
+        runCatching { startActivity(android.content.Intent.createChooser(send, "Webseite teilen")) }.onFailure { act.flash("Teilen geht hier nicht") }
+    }
+
+    /** A picture of the page (all that shows, or [part] in the page view's px) onto the notebook's page in view. */
+    private fun captureToNotes(w: WebPane, part: android.graphics.Rect? = null) {
+        val p = act
+        if (p.readOnly) { p.flash("Nur lesen: hier kommt nichts dazu"); return }
+        w.capture(window, part) { bmp ->
+            if (bmp == null) { p.flash("Kein Bild von der Seite möglich"); return@capture }
+            N0te.background({
+                val out = java.io.ByteArrayOutputStream()
+                bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 94, out)
+                bmp.recycle()
+                Images.prepare(out.toByteArray())?.let { (jpeg, iw, ih) -> Triple(N0te.library.putBlob(jpeg), iw, ih) }
+            }) { r ->
+                val img = r.getOrNull()
+                if (img == null) { p.flash("Das Bild ließ sich nicht speichern"); return@background }
+                tool = NotebookView.Tool.LASSO; applyTools()
+                p.view.insertImage(img.first, img.second, img.third)
+                p.flash(if (part == null) "Bildschirmfoto in den Notizen · verschieben, wohin es soll" else "Ausschnitt in den Notizen · verschieben, wohin es soll")
+            }
+        }
+    }
+
+    /** The page's title and address as a text box on the notebook's page in view. */
+    private fun linkToNotes(w: WebPane) {
+        val p = act
+        if (p.readOnly) { p.flash("Nur lesen: hier kommt nichts dazu"); return }
+        if (p.view.insertText(WebLinks.text(w.title, w.url))) p.flash("Link in den Notizen") else p.flash("Keine Seite im Blick")
+    }
+
+    private fun copyLink(w: WebPane) {
+        val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText(w.title, w.url))
+        act.flash("Link kopiert")
+    }
+
+    /**
+     * The web page's bar, as a browser's: back, forward, reload (stop while it loads), the
+     * address (lock + host; a tap copies it), into the notes (picture, cut-out, link), share,
+     * the browser (its own icon), swap, close; a line while it loads.
+     */
     @Composable
-    private fun WebHead(w: WebPane, modifier: Modifier) {
+    private fun WebBar(w: WebPane, modifier: Modifier) {
         @Composable
-        fun Btn(g: Glyph, label: String, enabled: Boolean = true, onClick: () -> Unit) =
-            Box(Modifier.size(34.dp).clip(CircleShape).clickable(enabled = enabled, onClickLabel = label, onClick = onClick), contentAlignment = Alignment.Center) {
-                GlyphIcon(g, if (enabled) Ui.Chalk else Ui.Muted, 16.dp)
+        fun Btn(g: Glyph, label: String, enabled: Boolean = true, selected: Boolean = false, onClick: () -> Unit) =
+            Box(Modifier.size(38.dp).clip(CircleShape).background(if (selected) Ui.Chalk.copy(alpha = 0.14f) else Color.Transparent)
+                .clickable(enabled = enabled, onClickLabel = label, onClick = onClick), contentAlignment = Alignment.Center) {
+                GlyphIcon(g, if (enabled) Ui.Chalk else Ui.Muted.copy(alpha = 0.5f), 20.dp)
             }
         Column(modifier) {
-            Row(Modifier.bar(18f).padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().bar(24f).padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 Btn(Glyph.BACK, "Zurück", w.canBack) { w.back() }
-                Text(w.title, color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false).widthIn(max = 240.dp).padding(horizontal = 4.dp))
-                Btn(Glyph.REDO, "Neu laden") { w.reload() }
-                Btn(Glyph.SHARE, "Im Browser öffnen") { openOutside(android.net.Uri.parse(w.url)) }
+                Btn(Glyph.FORWARD, "Vor", w.canForward) { w.forward() }
+                if (w.loading) Btn(Glyph.CLOSE, "Laden abbrechen") { w.stop() } else Btn(Glyph.RELOAD, "Neu laden") { w.reload() }
+                // The address: a lock for https, the host; a tap copies the whole address.
+                Row(Modifier.weight(1f).padding(horizontal = 4.dp).height(38.dp).clip(RoundedCornerShape(19.dp)).background(Ui.Black.copy(alpha = 0.7f))
+                    .clickable(onClickLabel = "Link kopieren") { copyLink(w) }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    GlyphIcon(if (w.url.startsWith("https://", ignoreCase = true)) Glyph.LOCK else Glyph.GLOBE, Ui.Muted, 15.dp)
+                    Spacer(Modifier.width(7.dp))
+                    Text(WebLinks.shown(w.url), color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                // Into the notes: a picture of the page, a cut-out of it, its link.
+                Box {
+                    Btn(Glyph.CAMERA, "In die Notizen", selected = webTools) { webTools = !webTools }
+                    if (webTools) androidx.compose.ui.window.Popup(alignment = Alignment.TopEnd, offset = androidx.compose.ui.unit.IntOffset(0, with(androidx.compose.ui.platform.LocalDensity.current) { 50.dp.roundToPx() }),
+                        onDismissRequest = { webTools = false }, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
+                        N0teType {
+                            Column(Modifier.width(320.dp).panel().padding(vertical = 8.dp)) {
+                                @Composable
+                                fun Item(g: Glyph, title: String, sub: String, onClick: () -> Unit) =
+                                    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        GlyphIcon(g, Ui.Chalk, 22.dp)
+                                        Column(Modifier.padding(start = 14.dp)) {
+                                            Text(title, color = Ui.Chalk, fontSize = 15.sp)
+                                            Text(sub, color = Ui.Muted, fontSize = 12.sp, lineHeight = 15.sp)
+                                        }
+                                    }
+                                Text(Voice.cased("In die Notizen"), color = Ui.Muted, fontSize = 11.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                                Item(Glyph.CAMERA, "Bildschirmfoto", "Was du von der Seite siehst, als Bild auf die Seite im Blick") { webTools = false; captureToNotes(w) }
+                                Item(Glyph.CROP, "Ausschnitt", "Einen Rahmen um einen Teil der Webseite ziehen") { webTools = false; webSnip = true }
+                                Item(Glyph.LINK, "Link", "Titel und Adresse als Text auf die Seite") { webTools = false; linkToNotes(w) }
+                                MenuDividerLine()
+                                Item(Glyph.COPY, "Link kopieren", WebLinks.shown(w.url)) { webTools = false; copyLink(w) }
+                            }
+                        }
+                    }
+                }
+                Btn(Glyph.SHARE, "Teilen") { shareWeb(w) }
+                // In the browser: its own icon (Chrome, Firefox, …), else a globe.
+                val app = browserApp
+                Box(Modifier.size(38.dp).clip(CircleShape).clickable(onClickLabel = "Im Browser öffnen") { openOutside(android.net.Uri.parse(w.url), app?.first) }, contentAlignment = Alignment.Center) {
+                    if (app != null) androidx.compose.foundation.Image(app.second, contentDescription = null, modifier = Modifier.size(22.dp))
+                    else GlyphIcon(Glyph.GLOBE, Ui.Chalk, 20.dp)
+                }
                 Btn(Glyph.SWAP, "Seiten tauschen") { swapPanes() }
                 Btn(Glyph.CLOSE, "Schließen") { closeWeb() }
             }
-            if (w.progress in 1..99) Box(Modifier.padding(horizontal = 14.dp).fillMaxWidth(w.progress / 100f).height(2.dp).background(Ui.Red))
+            // Loading: a thin line under the bar.
+            Box(Modifier.padding(horizontal = 22.dp).height(2.dp).fillMaxWidth()) {
+                if (w.loading && w.progress in 1..99) Box(Modifier.fillMaxWidth(w.progress / 100f).height(2.dp).clip(RoundedCornerShape(1.dp)).background(Ui.Red))
+            }
+        }
+    }
+
+    /** A thin line between menu parts. */
+    @Composable
+    private fun MenuDividerLine() = Box(Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().height(1.dp).background(Ui.Border))
+
+    /**
+     * Framing a cut-out of the web page: drag a frame (the rest dims), let go and it goes into
+     * the notes; a tap without dragging or ✕ stops.
+     */
+    @Composable
+    private fun SnipOverlay(w: WebPane, top: Float, modifier: Modifier) {
+        var from by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
+        var to by remember { mutableStateOf<androidx.compose.ui.geometry.Offset?>(null) }
+        Box(modifier.pointerInput(Unit) {
+            detectDragGestures(
+                onDragStart = { from = it; to = it },
+                onDragEnd = {
+                    val a = from; val b = to
+                    from = null; to = null
+                    webSnip = false
+                    if (a == null || b == null) return@detectDragGestures
+                    // Overlay → page view px (the overlay lies over the whole pane).
+                    val at = IntArray(2).also { w.web.getLocationInWindow(it) }
+                    val r = webRect
+                    val rect = android.graphics.Rect(
+                        (minOf(a.x, b.x) + r.left - at[0]).toInt(), (minOf(a.y, b.y) + r.top - at[1]).toInt(),
+                        (maxOf(a.x, b.x) + r.left - at[0]).toInt(), (maxOf(a.y, b.y) + r.top - at[1]).toInt())
+                    // The frame and the dimming leave the screen first (the copy is of what shows).
+                    splitLayout.postDelayed({ captureToNotes(w, rect) }, 160)
+                },
+                onDragCancel = { from = null; to = null },
+            ) { change, d -> change.consume(); to = to?.plus(d) }
+        }.pointerInput(Unit) { detectTapGestures { if (from == null) webSnip = false } }) {
+            androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                val a = from; val b = to
+                val dim = Color.Black.copy(alpha = 0.35f)
+                if (a == null || b == null) { drawRect(dim, topLeft = androidx.compose.ui.geometry.Offset(0f, top), size = androidx.compose.ui.geometry.Size(size.width, size.height - top)); return@Canvas }
+                val l = minOf(a.x, b.x); val t = maxOf(minOf(a.y, b.y), top); val rr = maxOf(a.x, b.x); val bb = maxOf(a.y, b.y)
+                // Dimmed around the frame, the frame in the accent colour.
+                drawRect(dim, topLeft = androidx.compose.ui.geometry.Offset(0f, top), size = androidx.compose.ui.geometry.Size(size.width, t - top))
+                drawRect(dim, topLeft = androidx.compose.ui.geometry.Offset(0f, bb), size = androidx.compose.ui.geometry.Size(size.width, size.height - bb))
+                drawRect(dim, topLeft = androidx.compose.ui.geometry.Offset(0f, t), size = androidx.compose.ui.geometry.Size(l, bb - t))
+                drawRect(dim, topLeft = androidx.compose.ui.geometry.Offset(rr, t), size = androidx.compose.ui.geometry.Size(size.width - rr, bb - t))
+                drawRect(Ui.Red, topLeft = androidx.compose.ui.geometry.Offset(l, t), size = androidx.compose.ui.geometry.Size(rr - l, bb - t), style = androidx.compose.ui.graphics.drawscope.Stroke(width = 2.dp.toPx()))
+            }
+            if (from == null) Row(Modifier.align(Alignment.TopCenter).padding(top = with(androidx.compose.ui.platform.LocalDensity.current) { top.toDp() } + 14.dp)
+                .clip(RoundedCornerShape(16.dp)).background(Ui.Red).padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Rahmen um den Teil ziehen, der in die Notizen soll", color = Ui.OnAccent, fontSize = 13.sp)
+                Box(Modifier.size(32.dp).clip(CircleShape).clickable(onClickLabel = "Abbrechen") { webSnip = false }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CLOSE, Ui.OnAccent, 16.dp) }
+            }
         }
     }
 
@@ -718,16 +897,30 @@ class NotebookActivity : ComponentActivity() {
                         .border(2.dp, Ui.Red.copy(alpha = 0.75f)))
                 }
             }
-            // The web page beside: its head at its top (below the tool bar), the page below that.
+            // The web page beside: it slides in (and out when closed), its bar at its top where
+            // the tool bar is on the notebook's side, the page as a card below.
             web?.let { w ->
-                val r = webRect
-                if (!r.isEmpty) androidx.compose.runtime.key(w) {
-                    Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(r.left, r.top) }.size(with(density) { r.width().toDp() }, with(density) { r.height().toDp() })) {
-                        val top = with(density) { kotlin.math.max(0f, toolbarBottom - r.top).toDp() } + 8.dp
-                        val gap = with(density) { 6.dp.toPx() }
-                        WebHead(w, Modifier.align(Alignment.TopCenter).padding(top = top, start = 10.dp, end = 10.dp).onGloballyPositioned { c ->
-                            w.topRoom((c.boundsInRoot().bottom - r.top + gap).toInt())
-                        })
+                androidx.compose.runtime.key(w) {
+                    val slide = remember { androidx.compose.animation.core.Animatable(0f) }
+                    androidx.compose.runtime.LaunchedEffect(w.closing) {
+                        if (w.closing) { slide.animateTo(0f, androidx.compose.animation.core.tween(240, easing = androidx.compose.animation.core.FastOutLinearInEasing)); dropWeb() }
+                        else slide.animateTo(1f, androidx.compose.animation.core.tween(360, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                    }
+                    val r = webRect
+                    if (!r.isEmpty) {
+                        val dx = ((1f - slide.value) * (r.width() + 60) * (if (w.slot == 1) 1 else -1)).toInt()
+                        val bg = Ui.Black.toArgb()
+                        androidx.compose.runtime.SideEffect { w.container.translationX = dx.toFloat(); w.background(bg) }
+                        var roomTop by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+                        Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(r.left + dx, r.top) }.size(with(density) { r.width().toDp() }, with(density) { r.height().toDp() })) {
+                            val gap = with(density) { 8.dp.toPx() }
+                            WebBar(w, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp, start = 10.dp, end = 10.dp).onGloballyPositioned { c ->
+                                val room = c.boundsInRoot().bottom - r.top + gap
+                                roomTop = room
+                                w.topRoom(room.toInt())
+                            })
+                            if (webSnip) SnipOverlay(w, roomTop, Modifier.fillMaxSize())
+                        }
                     }
                 }
             }
@@ -752,11 +945,36 @@ class NotebookActivity : ComponentActivity() {
             val a = active
             if (a == null || a.graph != null) toolbarRect = null
             if (a != null && a.graph == null) androidx.compose.runtime.key(a) {
-                a.Toolbar(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp).onGloballyPositioned { c ->
-                    val b = c.boundsInRoot()
-                    toolbarRect = b
-                    toolbarBottom = b.bottom
-                })
+                // With a web page beside: compact, over the notebook only (it glides there and back).
+                val w = web
+                val full = slotRects.takeIf { it.isNotEmpty() }?.let { rs -> Area(0, 0, rs.maxOf { it.right }, rs.maxOf { it.bottom }) }
+                val over = if (w != null && !w.closing && paneRects.size == 1) paneRects[0] else full
+                val compact = w != null && !w.closing
+                // Glides when the web page comes or goes; follows at once otherwise (turning the
+                // tablet, dragging the divider), and starts where it is (no growing in).
+                val leftA = remember { androidx.compose.animation.core.Animatable(-1f) }
+                val widthA = remember { androidx.compose.animation.core.Animatable(-1f) }
+                var wasCompact by remember { mutableStateOf(compact) }
+                androidx.compose.runtime.LaunchedEffect(over, compact) {
+                    val o = over ?: return@LaunchedEffect
+                    val glide = compact != wasCompact && widthA.value > 0f
+                    wasCompact = compact
+                    if (!glide) { leftA.snapTo(o.left.toFloat()); widthA.snapTo(o.width().toFloat()); return@LaunchedEffect }
+                    val spec = androidx.compose.animation.core.tween<Float>(360, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+                    kotlinx.coroutines.coroutineScope {
+                        launch { leftA.animateTo(o.left.toFloat(), spec) }
+                        launch { widthA.animateTo(o.width().toFloat(), spec) }
+                    }
+                }
+                val left = leftA.value.toInt()
+                val width = widthA.value.toInt()
+                Box(if (over == null || width <= 0) Modifier.fillMaxWidth() else Modifier.offset { androidx.compose.ui.unit.IntOffset(left, 0) }.width(with(density) { width.toDp() })) {
+                    a.Toolbar(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp).onGloballyPositioned { c ->
+                        val b = c.boundsInRoot()
+                        toolbarRect = b
+                        toolbarBottom = b.bottom
+                    }, compact)
+                }
             }
             // The colour being dragged to fill: a drop of it under the finger.
             colorDrop?.let { d ->
@@ -2400,6 +2618,9 @@ class NotebookActivity : ComponentActivity() {
 
         @Composable
         fun PenMenu() {
+            // Tools.pen / Tools.dash aren't state: picking a line bumps tick, which redraws this
+            // (without it the line picked showed only when the menu was opened again).
+            @Suppress("UNUSED_VARIABLE") val ticked = tick
             Column(Modifier.width(380.dp)) {
             Section("Stift")
             Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2423,8 +2644,18 @@ class NotebookActivity : ComponentActivity() {
                 MenuDivider()
                 Section("Linie")
                 Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(0 to "────", 1 to "─ ─ ─", 2 to "· · · ·", 3 to "─ · ─").forEach { (d, label) ->
-                        Choice(label, Tools.dash == d, keepCase = true) { Tools.chooseDash(d); tool = NotebookView.Tool.PEN; applyTools(); tick++ }
+                    for (d in 0..3) {
+                        val on = Tools.dash == d
+                        val st = Ui.theme.style
+                        val shape = RoundedCornerShape(minOf(st.button, 12f).dp)
+                        // The line itself, as in the selection's Linie menu.
+                        Box(Modifier.weight(1f).height(40.dp).clip(shape)
+                            .background(if (on) (if (st.fill == Fill.TONAL) Voice.tonal else Ui.Elevated) else Color.Transparent)
+                            .then(if (on) Modifier.border(1.5.dp, Ui.Red, shape) else Modifier.border(1.dp, Ui.Border, shape))
+                            .clickable(onClickLabel = LineStyle.NAMES[d]) { Tools.chooseDash(d); tool = NotebookView.Tool.PEN; applyTools(); tick++ },
+                            contentAlignment = Alignment.Center) {
+                            DashSample(d, Modifier.width(52.dp).height(14.dp))
+                        }
                     }
                 }
             }
@@ -3113,28 +3344,31 @@ class NotebookActivity : ComponentActivity() {
         }
 
         @Composable
-        fun Toolbar(modifier: Modifier) {
+        fun Toolbar(modifier: Modifier, compact: Boolean = false) {
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val wide = maxWidth >= 1000.dp
-                Column(modifier.align(Alignment.TopCenter), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Compact (a web page beside): two rows over the notebook, sliding sideways if
+                // they don't fit its width.
+                val wide = !compact && maxWidth >= 1000.dp
+                val fit = if (compact) Modifier.widthIn(max = maxWidth - 16.dp) else Modifier
+                Column(modifier.align(Alignment.TopCenter).animateContentSize(androidx.compose.animation.core.tween(300)), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val texting = textEdit != null
                     if (readOnly) {
                         // A guest who may only read: no tools, a clear note instead.
-                        Bar { NavGroup(); Divider(); ReadOnlyNote() }
+                        Bar(fit, compact) { NavGroup(); Divider(); ReadOnlyNote() }
                     } else if (wide) {
                         Bar { NavGroup(); Divider(); if (texting) TextTools() else ToolGroup(); Divider(); HistoryGroup() }
                     } else {
-                        Bar { NavGroup(); Divider(); HistoryGroup() }
-                        Bar { if (texting) TextTools() else ToolGroup() }
+                        Bar(fit, compact) { NavGroup(); Divider(); HistoryGroup() }
+                        Bar(fit, compact) { if (texting) TextTools() else ToolGroup() }
                     }
                 }
             }
         }
 
         @Composable
-        fun Bar(content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+        fun Bar(fit: Modifier = Modifier, scroll: Boolean = false, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
             Row(
-                Modifier.bar(24f).padding(horizontal = 8.dp, vertical = 6.dp),
+                fit.bar(24f).then(if (scroll) Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()) else Modifier).padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) { content() }
         }

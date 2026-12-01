@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** Line icons drawn on a 24-unit grid (thin, even strokes: the Nothing look). */
-enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE, SWAP, SET_SQUARE, PROTRACTOR, COMPASS }
+enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE, SWAP, SET_SQUARE, PROTRACTOR, COMPASS, FORWARD, RELOAD, CAMERA, GLOBE, LINK, CROP }
 
 @Composable
 fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
@@ -110,6 +110,17 @@ fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
             Glyph.GRID -> { line(4f, 4f, 10.5f, 4f, 10.5f, 10.5f, 4f, 10.5f, 4f, 4f); line(13.5f, 4f, 20f, 4f, 20f, 10.5f, 13.5f, 10.5f, 13.5f, 4f); line(4f, 13.5f, 10.5f, 13.5f, 10.5f, 20f, 4f, 20f, 4f, 13.5f); line(13.5f, 13.5f, 20f, 13.5f, 20f, 20f, 13.5f, 20f, 13.5f, 13.5f) }
             // A pin: head, body, point.
             Glyph.PIN -> { line(9f, 3.5f, 15f, 3.5f); line(10f, 3.5f, 10f, 9f, 7f, 13f, 17f, 13f, 14f, 9f, 14f, 3.5f); line(12f, 13f, 12f, 20.5f) }
+            // The web page's bar (core glyphs.rs draws the same).
+            Glyph.FORWARD -> line(9f, 5f, 16f, 12f, 9f, 19f)
+            Glyph.RELOAD -> { drawArc(tint, 20f, 300f, false, Offset(5f * k, 5f * k), Size(14f * k, 14f * k), style = st); line(18f, 4.3f, 18f, 8.3f, 14.1f, 7.6f) }
+            Glyph.CAMERA -> { line(3f, 8f, 7f, 8f, 9f, 5.5f, 15f, 5.5f, 17f, 8f, 21f, 8f, 21f, 19f, 3f, 19f, 3f, 8f); drawCircle(tint, 3.5f * k, Offset(12f * k, 13f * k), style = st) }
+            Glyph.GLOBE -> {
+                drawCircle(tint, 8.5f * k, Offset(12f * k, 12f * k), style = st)
+                drawOval(tint, topLeft = Offset(8f * k, 3.5f * k), size = Size(8f * k, 17f * k), style = st)
+                line(3.5f, 12f, 20.5f, 12f); line(5.2f, 7.8f, 18.8f, 7.8f); line(5.2f, 16.2f, 18.8f, 16.2f)
+            }
+            Glyph.LINK -> { drawOval(tint, topLeft = Offset(2.5f * k, 8f * k), size = Size(11f * k, 8f * k), style = st); drawOval(tint, topLeft = Offset(10.5f * k, 8f * k), size = Size(11f * k, 8f * k), style = st) }
+            Glyph.CROP -> { line(7f, 3f, 7f, 17f, 21f, 17f); line(3f, 7f, 17f, 7f, 17f, 21f) }
             Glyph.SEARCH -> { drawCircle(tint, 6.5f * k, Offset(10.5f * k, 10.5f * k), style = st); line(15.3f, 15.3f, 20.5f, 20.5f) }
             // Insert space: lines of writing pushed apart, arrows up and down from the gap.
             Glyph.SPACE -> { line(4f, 3.5f, 20f, 3.5f); line(4f, 20.5f, 20f, 20.5f); line(12f, 11f, 12f, 7f); line(9.5f, 9f, 12f, 6.5f, 14.5f, 9f); line(12f, 13f, 12f, 17f); line(9.5f, 15f, 12f, 17.5f, 14.5f, 15f) }

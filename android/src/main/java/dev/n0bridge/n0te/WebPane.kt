@@ -1,9 +1,17 @@
 package dev.n0bridge.n0te
 
 import android.content.Context
-import android.graphics.Color
+import android.graphics.Bitmap
+import android.graphics.Outline
+import android.graphics.Rect
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.view.PixelCopy
+import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.view.Window
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -22,6 +30,16 @@ object WebLinks {
     /** Handed to the system when a page links to it (mail, phone, maps, the store); anything else is dropped. */
     fun goesOutside(url: String): Boolean = url.trim().lowercase().let { u -> OUTSIDE.any { u.startsWith(it) } }
 
+    /** What the bar shows of an address: the host without "www." (the whole thing if it has none). */
+    fun shown(url: String): String {
+        val rest = url.trim().substringAfter("://", url.trim())
+        val host = rest.substringBefore('/').substringBefore('?').substringBefore('#').substringAfter('@')
+        return host.removePrefix("www.").ifBlank { url.trim() }
+    }
+
+    /** Text for sharing or a note: the title, then the address (just the address when the title is it). */
+    fun text(title: String, url: String): String = if (title.isBlank() || title == url) url else "$title\n$url"
+
     private val OUTSIDE = listOf("mailto:", "tel:", "geo:", "market:")
 }
 
@@ -36,7 +54,11 @@ class WebPane(context: Context, url: String, private val outside: (Uri) -> Unit)
     var url by mutableStateOf(url)
     /** Loading: 0–100. */
     var progress by mutableIntStateOf(0)
+    var loading by mutableStateOf(true)
     var canBack by mutableStateOf(false)
+    var canForward by mutableStateOf(false)
+    /** Going away (slides out, then the activity removes it). */
+    var closing by mutableStateOf(false)
     /** Its place in the split: 0 left (top when upright), 1 right (bottom). */
     var slot = 1
 
@@ -60,27 +82,51 @@ class WebPane(context: Context, url: String, private val outside: (Uri) -> Unit)
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                 url?.let { this@WebPane.url = it }
-                this@WebPane.canBack = view.canGoBack()
+                history(view)
+            }
+
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                this@WebPane.loading = true
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
-                this@WebPane.canBack = view.canGoBack()
+                this@WebPane.loading = false
+                history(view)
                 view.title?.takeIf { it.isNotBlank() }?.let { this@WebPane.title = it }
             }
         }
         webChromeClient = object : WebChromeClient() {
-            override fun onProgressChanged(view: WebView, newProgress: Int) { this@WebPane.progress = newProgress }
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                this@WebPane.progress = newProgress
+                if (newProgress >= 100) this@WebPane.loading = false
+            }
             override fun onReceivedTitle(view: WebView, t: String?) { if (!t.isNullOrBlank()) this@WebPane.title = t }
         }
         setDownloadListener { u, _, _, _, _ -> if (WebLinks.isWeb(u)) outside(Uri.parse(u)) }
         loadUrl(url)
     }
 
-    /** What the split lays out: the page, below room for the tool bar and the head ([topRoom]). */
-    val container = FrameLayout(context).apply {
-        // Behind the tool bar and the head: black like the split around it (white was a band).
-        setBackgroundColor(Color.BLACK)
+    private fun history(v: WebView) {
+        canBack = v.canGoBack()
+        canForward = v.canGoForward()
+    }
+
+    /** The page as a card with round corners, inset from the pane's edges. */
+    private val card = FrameLayout(context).apply {
+        clipToOutline = true
+        outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                outline.setRoundRect(0, 0, view.width, view.height, 16f * view.resources.displayMetrics.density)
+            }
+        }
+        setBackgroundColor(android.graphics.Color.WHITE)
         addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+    }
+
+    /** What the split lays out: the design's background, the bar's room at the top ([topRoom]), the card. */
+    val container = FrameLayout(context).apply {
+        val m = (8 * context.resources.displayMetrics.density).toInt()
+        addView(card, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT).apply { setMargins(m, 0, m, m) })
     }
 
     fun load(u: String) {
@@ -90,13 +136,32 @@ class WebPane(context: Context, url: String, private val outside: (Uri) -> Unit)
     }
 
     fun back(): Boolean = if (web.canGoBack()) { web.goBack(); true } else false
-
+    fun forward() { if (web.canGoForward()) web.goForward() }
     fun reload() = web.reload()
+    fun stop() { web.stopLoading(); loading = false }
 
-    /** Room at the pane's top (px) for what lies over it: the tool bar and this pane's head. */
+    /** Room at the pane's top (px) for the bar over it. */
     fun topRoom(px: Int) {
         val p = px.coerceAtLeast(0)
         if (container.paddingTop != p) container.setPadding(0, p, 0, 0)
+    }
+
+    /** The design's background around the card. */
+    fun background(color: Int) = container.setBackgroundColor(color)
+
+    /**
+     * What is on screen of the page, or of [part] (px in the page view): copied from the
+     * window as shown (also video and canvas, which a redraw would miss). Null if it fails.
+     */
+    fun capture(window: Window, part: Rect? = null, done: (Bitmap?) -> Unit) {
+        val at = IntArray(2).also { web.getLocationInWindow(it) }
+        val r = part?.let { Rect(it).apply { intersect(0, 0, web.width, web.height) } } ?: Rect(0, 0, web.width, web.height)
+        if (r.width() < 8 || r.height() < 8) return done(null)
+        r.offset(at[0], at[1])
+        val bmp = Bitmap.createBitmap(r.width(), r.height(), Bitmap.Config.ARGB_8888)
+        runCatching {
+            PixelCopy.request(window, r, bmp, { result -> if (result == PixelCopy.SUCCESS) done(bmp) else { bmp.recycle(); done(null) } }, Handler(Looper.getMainLooper()))
+        }.onFailure { bmp.recycle(); done(null) }
     }
 
     fun pause() = web.onPause()
