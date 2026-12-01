@@ -2,6 +2,7 @@ package dev.n0bridge.n0te
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
@@ -194,6 +195,23 @@ class ShapesTest {
         assertEquals("slight sag", "line", kind(sag))
         val hook = (0..60).map { (100f + it * 4f) to 200f + jitter(1f) } + (1..4).map { (340f + it * 2f) to (200f + it * 4f) }
         assertEquals("hook at the end", "line", kind(hook))
+    }
+
+    @Test fun anOpenCurveHeldBecomesAnArc() {
+        // A half circle and a quarter, drawn with a little wobble: clean arcs from start to end.
+        val pi = PI.toFloat()
+        for ((sweep, label) in listOf(pi to "half", pi / 2 to "quarter", 1.5f * pi to "three quarters")) {
+            val pts = ellipse(80f, 80f, 0f, sweep, wobble = 1.5f, n = 60)
+            val r = Shapes.detect(samples(pts), pts.size)
+            assertEquals(label, "arc", r?.kind)
+            val o = r!!.samples
+            val (sx, sy) = pts.first(); val (ex, ey) = pts.last()
+            assertTrue("$label starts where drawn", hypot(o[0] - sx, o[1] - sy) < 6f)
+            assertTrue("$label ends where drawn", hypot(o[o.size - 4] - ex, o[o.size - 3] - ey) < 6f)
+        }
+        // An S isn't an arc (it turns both ways).
+        val s = (0..60).map { val t = it / 60f * 2 * PI.toFloat(); (200f + 80f * cos(t / 2)) to (200f + 40f * sin(t)) }
+        assertNotEquals("S", "arc", kind(s))
     }
 
     @Test fun scribblesStayAsTheyAre() {

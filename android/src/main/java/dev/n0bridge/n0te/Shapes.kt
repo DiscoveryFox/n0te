@@ -58,8 +58,9 @@ object Shapes {
             val chord = hypot(xs[n - 1] - xs[0], ys[n - 1] - ys[0])
             val straight = chord >= 24f && (1 until n - 1).all { NotebookView.segDist(xs[it], ys[it], xs[0], ys[0], xs[n - 1], ys[n - 1]) <= chord * 0.06f + 2f }
             if (!straight) {
-                // Not straight: an arrow (shaft and head in one stroke), or nothing.
-                return if (arrows) Arrows.fromStroke(s, keep.first, keep.last)?.let { Shape("arrow", it) } else null
+                // Not straight: an arrow (shaft and head in one stroke), an arc, or nothing.
+                if (arrows) Arrows.fromStroke(s, keep.first, keep.last)?.let { return Shape("arrow", it) }
+                return arc(xs, ys, p, t0, t1)?.let { Shape("arc", it) }
             }
             val ends = floatArrayOf(xs[0], ys[0], xs[n - 1], ys[n - 1])
             return Shape("line", poly(ends, p, t0, t1, close = false), ends)
@@ -283,6 +284,64 @@ object Shapes {
     }
 
     /** [n] points evenly along the path as drawn (first and last point kept). */
+    /**
+     * An open, evenly curved stroke as the arc of a circle (core shapes.rs `arc` does the same):
+     * a circle fitted to it (least squares), the points within 5 % of its radius on average,
+     * going round one way, 30° to 330° of it. Samples from where the stroke starts to where it
+     * ends; null if it is no arc (a wave, a spiral, a hook).
+     */
+    internal fun arc(xs: FloatArray, ys: FloatArray, p: Float, t0: Float, t1: Float): FloatArray? {
+        if (xs.size < 6) return null
+        val (rx, ry) = resampleOpen(xs, ys, 64)
+        val n = rx.size
+        // About the mean (better conditioned): x² + y² + D x + E y + F = 0.
+        val mx = rx.average(); val my = ry.average()
+        var sxx = 0.0; var syy = 0.0; var sxy = 0.0; var sxz = 0.0; var syz = 0.0; var sz = 0.0
+        for (i in 0 until n) {
+            val x = rx[i] - mx; val y = ry[i] - my; val z = x * x + y * y
+            sxx += x * x; syy += y * y; sxy += x * y; sxz += x * z; syz += y * z; sz += z
+        }
+        // With centred points sx = sy = 0: [sxx sxy; sxy syy] [D E] = -[sxz syz], F = -sz / n.
+        val det = sxx * syy - sxy * sxy
+        if (abs(det) < 1e-9) { trace?.invoke("arc: flat"); return null }
+        val d = (-sxz * syy + syz * sxy) / det
+        val e = (-syz * sxx + sxz * sxy) / det
+        val f = -sz / n
+        val cx = -d / 2; val cy = -e / 2
+        val r2 = cx * cx + cy * cy - f
+        if (r2 <= 0) return null
+        val r = sqrt(r2)
+        var err = 0.0; var worst = 0.0
+        for (i in 0 until n) { val q = abs(hypot(rx[i] - mx - cx, ry[i] - my - cy) - r); err += q; worst = maxOf(worst, q) }
+        err /= n
+        if (r < 8.0 || err > 0.05 * r || worst > 0.14 * r) { trace?.invoke("arc: off the circle ${"%.3f".format(err / r)}"); return null }
+        // Round one way: the turns add up, few go back.
+        var sweep = 0.0; var back = 0
+        var a = atan2(ry[0] - my - cy, rx[0] - mx - cx)
+        val a0 = a
+        val steps = DoubleArray(n - 1)
+        for (i in 1 until n) {
+            val b = atan2(ry[i] - my - cy, rx[i] - mx - cx)
+            var da = b - a
+            while (da > PI) da -= 2 * PI
+            while (da < -PI) da += 2 * PI
+            steps[i - 1] = da; sweep += da; a = b
+        }
+        for (da in steps) if (da * sweep < 0 && abs(da) > 0.02) back++
+        val deg = Math.toDegrees(abs(sweep))
+        if (back > (n - 1) / 10 || deg < 30.0 || deg > 330.0) { trace?.invoke("arc: sweep ${deg.toInt()}° back $back"); return null }
+        val k = maxOf(12, (deg / 5).toInt())
+        val out = FloatArray((k + 1) * 4)
+        for (i in 0..k) {
+            val th = a0 + sweep * i / k
+            out[i * 4] = (mx + cx + r * cos(th)).toFloat()
+            out[i * 4 + 1] = (my + cy + r * sin(th)).toFloat()
+            out[i * 4 + 2] = p
+            out[i * 4 + 3] = t0 + (t1 - t0) * i / k
+        }
+        return out
+    }
+
     private fun resampleOpen(xs: FloatArray, ys: FloatArray, n: Int): Pair<FloatArray, FloatArray> {
         val k = xs.size
         val seg = FloatArray(k - 1) { i -> hypot(xs[i + 1] - xs[i], ys[i + 1] - ys[i]) }

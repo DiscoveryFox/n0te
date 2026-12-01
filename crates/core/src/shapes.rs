@@ -102,6 +102,8 @@ pub enum ShapeKind {
     Ellipse,
     /// Shaft and head(s), see [`crate::arrows`].
     Arrow,
+    /// An open, evenly curved stroke: part of a circle (see [`arc`]).
+    Arc,
 }
 
 impl ShapeKind {
@@ -115,6 +117,7 @@ impl ShapeKind {
             ShapeKind::Polygon => "polygon",
             ShapeKind::Ellipse => "ellipse",
             ShapeKind::Arrow => "arrow",
+            ShapeKind::Arc => "arc",
         }
     }
 }
@@ -192,8 +195,11 @@ pub fn detect(points: &[InkPoint], still: f32, arrows: bool) -> Option<Shape> {
         let chord = hypot(xs[n - 1] - xs[0], ys[n - 1] - ys[0]);
         let straight = chord >= 24.0 && (1..n - 1).all(|i| seg_dist(xs[i], ys[i], xs[0], ys[0], xs[n - 1], ys[n - 1]) <= chord * 0.06 + 2.0);
         if !straight {
-            // Not straight: an arrow (shaft and head in one stroke), or nothing.
-            return if arrows { arrows::from_stroke(&points[keep], false).map(Shape::arrow) } else { None };
+            // Not straight: an arrow (shaft and head in one stroke), an arc, or nothing.
+            if arrows && let Some(a) = arrows::from_stroke(&points[keep.clone()], false) {
+                return Some(Shape::arrow(a));
+            }
+            return arc(&xs, &ys, p, t0, t1).map(|points| Shape { kind: ShapeKind::Arc, points, corners: None, ellipse: None });
         }
         let ends = [xs[0], ys[0], xs[n - 1], ys[n - 1]];
         return Some(Shape { kind: ShapeKind::Line, points: poly(&ends, p, t0, t1, false), corners: Some(pairs(&ends)), ellipse: None });
@@ -516,6 +522,88 @@ fn side_corners(xs: &[f32], ys: &[f32]) -> Option<Vec<(f32, f32)>> {
 }
 
 /// `n` points evenly along the path as drawn (first and last point kept).
+/// An open, evenly curved stroke as the arc of a circle (Kotlin `Shapes.arc` does the same): a
+/// circle fitted to it (least squares), the points within 5 % of its radius on average, going
+/// round one way, 30° to 330° of it. Samples from where the stroke starts to where it ends; None
+/// if it is no arc (a wave, a spiral, a hook).
+pub fn arc(xs: &[f32], ys: &[f32], p: f32, t0: f32, t1: f32) -> Option<Vec<InkPoint>> {
+    if xs.len() < 6 {
+        return None;
+    }
+    let (rx, ry) = resample_open(xs, ys, 64);
+    let n = rx.len();
+    // About the mean (better conditioned): x² + y² + D x + E y + F = 0.
+    let mx = rx.iter().map(|&v| v as f64).sum::<f64>() / n as f64;
+    let my = ry.iter().map(|&v| v as f64).sum::<f64>() / n as f64;
+    let (mut sxx, mut syy, mut sxy, mut sxz, mut syz, mut sz) = (0f64, 0f64, 0f64, 0f64, 0f64, 0f64);
+    for i in 0..n {
+        let (x, y) = (rx[i] as f64 - mx, ry[i] as f64 - my);
+        let z = x * x + y * y;
+        sxx += x * x;
+        syy += y * y;
+        sxy += x * y;
+        sxz += x * z;
+        syz += y * z;
+        sz += z;
+    }
+    // With centred points the sums of x and y are 0: [sxx sxy; sxy syy] [D E] = -[sxz syz].
+    let det = sxx * syy - sxy * sxy;
+    if det.abs() < 1e-9 {
+        return None;
+    }
+    let d = (-sxz * syy + syz * sxy) / det;
+    let e = (-syz * sxx + sxz * sxy) / det;
+    let f = -sz / n as f64;
+    let (cx, cy) = (-d / 2.0, -e / 2.0);
+    let r2 = cx * cx + cy * cy - f;
+    if r2 <= 0.0 {
+        return None;
+    }
+    let r = r2.sqrt();
+    let (mut err, mut worst) = (0f64, 0f64);
+    for i in 0..n {
+        let q = (((rx[i] as f64 - mx - cx).powi(2) + (ry[i] as f64 - my - cy).powi(2)).sqrt() - r).abs();
+        err += q;
+        worst = worst.max(q);
+    }
+    err /= n as f64;
+    if r < 8.0 || err > 0.05 * r || worst > 0.14 * r {
+        return None;
+    }
+    // Round one way: the turns add up, few go back.
+    let angle = |i: usize| (ry[i] as f64 - my - cy).atan2(rx[i] as f64 - mx - cx);
+    let a0 = angle(0);
+    let (mut sweep, mut a) = (0f64, a0);
+    let mut steps = Vec::with_capacity(n - 1);
+    for i in 1..n {
+        let b = angle(i);
+        let mut da = b - a;
+        while da > std::f64::consts::PI {
+            da -= 2.0 * std::f64::consts::PI;
+        }
+        while da < -std::f64::consts::PI {
+            da += 2.0 * std::f64::consts::PI;
+        }
+        steps.push(da);
+        sweep += da;
+        a = b;
+    }
+    let back = steps.iter().filter(|&&da| da * sweep < 0.0 && da.abs() > 0.02).count();
+    let deg = sweep.abs().to_degrees();
+    if back > (n - 1) / 10 || !(30.0..=330.0).contains(&deg) {
+        return None;
+    }
+    let k = ((deg / 5.0) as usize).max(12);
+    Some(
+        (0..=k)
+            .map(|i| {
+                let th = a0 + sweep * i as f64 / k as f64;
+                InkPoint { x: (mx + cx + r * th.cos()) as f32, y: (my + cy + r * th.sin()) as f32, pressure: p, t_ms: ms(t0 + (t1 - t0) * i as f32 / k as f32) }
+            })
+            .collect(),
+    )
+}
+
 fn resample_open(xs: &[f32], ys: &[f32], n: usize) -> (Vec<f32>, Vec<f32>) {
     let k = xs.len();
     let seg: Vec<f32> = (0..k - 1).map(|i| hypot(xs[i + 1] - xs[i], ys[i + 1] - ys[i])).collect();
@@ -1286,6 +1374,29 @@ pub(crate) mod tests {
         let mut hook: Vec<(f32, f32)> = (0..=60).map(|i| (100.0 + i as f32 * 4.0, 200.0 + h.rnd.jitter(1.0))).collect();
         hook.extend((1..=4).map(|i| (340.0 + i as f32 * 2.0, 200.0 + i as f32 * 4.0)));
         assert_eq!(kind(&hook), Some(ShapeKind::Line), "hook at the end");
+    }
+
+    #[test]
+    fn an_open_curve_held_becomes_an_arc() {
+        // A half circle, a quarter and three quarters drawn with a little wobble: clean arcs
+        // from where they start to where they end.
+        let mut hand = Hand::new();
+        for (sweep, label) in [(std::f32::consts::PI, "half"), (std::f32::consts::FRAC_PI_2, "quarter"), (1.5 * std::f32::consts::PI, "three quarters")] {
+            let pts = hand.ellipse(80.0, 80.0, 0.0, sweep, 1.5);
+            let s = detect(&samples(&pts, 8), 0.0, true).unwrap_or_else(|| panic!("{label}: a shape"));
+            assert_eq!(s.kind, ShapeKind::Arc, "{label}");
+            let (a, b) = (s.points[0], s.points[s.points.len() - 1]);
+            assert!(hypot(a.x - pts[0].0, a.y - pts[0].1) < 6.0, "{label} starts where drawn");
+            assert!(hypot(b.x - pts[pts.len() - 1].0, b.y - pts[pts.len() - 1].1) < 6.0, "{label} ends where drawn");
+        }
+        // An S turns both ways: no arc.
+        let s: Vec<(f32, f32)> = (0..=60)
+            .map(|i| {
+                let t = i as f32 / 60.0 * 2.0 * std::f32::consts::PI;
+                (200.0 + 80.0 * cos(t / 2.0), 200.0 + 40.0 * sin(t))
+            })
+            .collect();
+        assert_ne!(kind(&s), Some(ShapeKind::Arc));
     }
 
     #[test]
