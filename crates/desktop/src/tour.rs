@@ -1,0 +1,140 @@
+//! A scripted walk through the app for checks without hands (`N0TE_TOUR=1`): the iPad
+//! simulator in CI (.github/workflows, scripts/ios-sim-tour.sh) can't be tapped or drawn on,
+//! so the app does it itself while the runner takes screenshots: the library (with the demo
+//! notebook when it is empty), a notebook opened, strokes drawn through the same path the pen
+//! takes (`App::on_pen`), the marker, the settings, an invite link, then the import list and
+//! a PDF imported from it (CI puts one into the app's Documents: pdfium works). One step every
+//! [`STEP`]; the log says which step runs when ("n0te tour: …"), so the screenshots can be
+//! matched up.
+
+use std::time::Duration;
+
+use iced::Subscription;
+use iced::futures::StreamExt;
+
+use crate::app::{App, Message};
+use crate::tablet::pen::{PenEvent, Phase, Sample};
+
+/// The time between two steps (the simulator in CI is slow to start and to draw).
+pub const STEP: Duration = Duration::from_secs(6);
+
+/// Whether the tour runs (`N0TE_TOUR=1`).
+pub fn enabled() -> bool {
+    std::env::var_os("N0TE_TOUR").is_some_and(|v| v == "1")
+}
+
+/// Step numbers, one every [`STEP`] (none unless [`enabled`]).
+pub fn subscription() -> Subscription<usize> {
+    if !enabled() {
+        return Subscription::none();
+    }
+    Subscription::run(|| {
+        let (tx, rx) = iced::futures::channel::mpsc::unbounded();
+        std::thread::spawn(move || {
+            for step in 0.. {
+                std::thread::sleep(STEP);
+                if tx.unbounded_send(step).is_err() {
+                    return;
+                }
+            }
+        });
+        rx.boxed()
+    })
+}
+
+/// A wavy line of pen samples across `r` (window px), as a hand would write it.
+fn wave(r: iced::Rectangle, row: f32, pressure: f32) -> Vec<Sample> {
+    let (x0, w) = (r.x + r.width * 0.15, r.width * 0.6);
+    let y0 = r.y + r.height * row;
+    (0..120)
+        .map(|i| {
+            let t = i as f32 / 119.0;
+            Sample { x: x0 + w * t, y: y0 + (t * 18.0).sin() * 14.0, pressure: pressure * (0.7 + 0.3 * (t * 9.0).sin().abs()), tilt: (20.0, -10.0), t_ms: i * 4 }
+        })
+        .collect()
+}
+
+impl App {
+    /// Does tour step `step`.
+    pub(crate) fn tour(&mut self, step: usize) -> iced::Task<Message> {
+        let say = |what: &str| eprintln!("n0te tour: step {step}: {what}");
+        match step {
+            0 => {
+                if self.entries.is_empty() {
+                    say("demo notebook into the empty library");
+                    let _ = crate::demo::save_into(&self.lib);
+                } else {
+                    say("library");
+                }
+                self.handle(Message::Refresh)
+            }
+            1 => match self.entries.first().map(|e| e.id.clone()) {
+                Some(id) => {
+                    say("open the first notebook");
+                    self.handle(Message::Open(id))
+                }
+                None => {
+                    say("no notebook to open");
+                    iced::Task::none()
+                }
+            },
+            2 | 3 => {
+                let Some(area) = self.ink_areas().into_iter().max_by(|a, b| (a.width * a.height).total_cmp(&(b.width * b.height))) else {
+                    say("no canvas to draw on");
+                    return iced::Task::none();
+                };
+                if step == 3 {
+                    say("highlighter");
+                    let _ = self.on_tablet(crate::tablet::Msg::Tool(crate::tablet::Tool::Marker));
+                } else {
+                    say("pen strokes");
+                }
+                let mut tasks = Vec::new();
+                for (k, row) in [0.3f32, 0.42, 0.54].into_iter().enumerate() {
+                    let mut s = wave(area, row + step as f32 * 0.01, 0.35 + k as f32 * 0.2);
+                    let first = s.remove(0);
+                    let last = s.pop().unwrap_or(first);
+                    for (phase, samples) in [(Phase::Down, vec![first]), (Phase::Move, s), (Phase::Up, vec![last])] {
+                        tasks.push(self.on_pen(PenEvent { phase, samples, eraser: false, barrel: false, real: true }));
+                    }
+                }
+                iced::Task::batch(tasks)
+            }
+            4 => {
+                say("settings");
+                self.handle(Message::ShowSettings(true))
+            }
+            5 => {
+                say("back to the notebook, pen again");
+                let _ = self.on_tablet(crate::tablet::Msg::Tool(crate::tablet::Tool::Pen));
+                self.handle(Message::ShowSettings(false))
+            }
+            6 => {
+                say("an invite link as if opened from outside");
+                self.handle(Message::HandedOver("n0te://invite/AAECAwQF-_x9".into()))
+            }
+            7 => {
+                say("back to the library, the import list");
+                let _ = self.handle(Message::CancelJoin);
+                let _ = self.handle(Message::Back);
+                self.handle(Message::ShowImports(true))
+            }
+            8 => match self.pdfs.first().map(|(p, _)| p.clone()) {
+                Some(pdf) => {
+                    eprintln!("n0te tour: step {step}: import {}", pdf.display());
+                    let _ = self.handle(Message::ShowImports(false));
+                    self.handle(Message::ImportPdf(pdf))
+                }
+                None => {
+                    say("no PDF to import");
+                    self.handle(Message::ShowImports(false))
+                }
+            },
+            9 => {
+                say("done");
+                iced::Task::none()
+            }
+            _ => iced::Task::none(),
+        }
+    }
+}

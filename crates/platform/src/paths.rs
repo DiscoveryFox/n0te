@@ -9,6 +9,12 @@
 //! | [`cache_dir`] | `$XDG_CACHE_HOME/n0te` (`~/.cache/n0te`) | `%LOCALAPPDATA%\n0te\cache` |
 //! | [`runtime_dir`] | `$XDG_RUNTIME_DIR`, else `<library>/sync` | `%LOCALAPPDATA%\n0te\run` |
 //! | [`downloads`] | `~/Downloads` | the Downloads known folder, else `%USERPROFILE%\Downloads` |
+//!
+//! iOS / iPadOS (the iPad app): everything stays in the app's container (`$HOME` there): the
+//! library in `Library/Application Support/n0te` (backed up, not shown in Files), settings in
+//! its `config`, caches in `Library/Caches/n0te`, scratch in `tmp/n0te`; Downloads, Documents and
+//! Desktop are all the app's `Documents` folder, which the Files app shows as "n0te" (exports
+//! land there, PDFs put there can be imported).
 
 use std::path::PathBuf;
 
@@ -38,7 +44,11 @@ pub fn library_root() -> PathBuf {
     {
         roaming().join("n0te")
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "ios")]
+    {
+        container().join("Library/Application Support/n0te")
+    }
+    #[cfg(not(any(windows, target_os = "ios")))]
     {
         var("XDG_DATA_HOME").or_else(|| home().map(|h| h.join(".local/share"))).unwrap_or_else(|| PathBuf::from(".")).join("n0te")
     }
@@ -51,7 +61,11 @@ pub fn config_dir() -> PathBuf {
     {
         roaming().join("n0te").join("config")
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "ios")]
+    {
+        container().join("Library/Application Support/n0te/config")
+    }
+    #[cfg(not(any(windows, target_os = "ios")))]
     {
         var("XDG_CONFIG_HOME").or_else(|| home().map(|h| h.join(".config"))).unwrap_or_else(|| PathBuf::from(".")).join("n0te")
     }
@@ -64,7 +78,11 @@ pub fn cache_dir() -> PathBuf {
     {
         local().join("n0te").join("cache")
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "ios")]
+    {
+        container().join("Library/Caches/n0te")
+    }
+    #[cfg(not(any(windows, target_os = "ios")))]
     {
         var("XDG_CACHE_HOME").unwrap_or_else(|| home().unwrap_or_default().join(".cache")).join("n0te")
     }
@@ -78,7 +96,11 @@ pub fn runtime_dir() -> PathBuf {
     {
         local().join("n0te").join("run")
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "ios")]
+    {
+        container().join("tmp/n0te")
+    }
+    #[cfg(not(any(windows, target_os = "ios")))]
     {
         var("XDG_RUNTIME_DIR").unwrap_or_else(|| library_root().join("sync"))
     }
@@ -91,7 +113,11 @@ pub fn downloads() -> Option<PathBuf> {
     {
         crate::win::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Downloads).or_else(|| home().map(|h| h.join("Downloads")))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "ios")]
+    {
+        Some(container().join("Documents"))
+    }
+    #[cfg(not(any(windows, target_os = "ios")))]
     {
         home().map(|h| h.join("Downloads"))
     }
@@ -103,7 +129,11 @@ pub fn documents() -> Option<PathBuf> {
     {
         crate::win::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Documents).or_else(|| home().map(|h| h.join("Documents")))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "ios")]
+    {
+        Some(container().join("Documents"))
+    }
+    #[cfg(not(any(windows, target_os = "ios")))]
     {
         home().map(|h| h.join("Documents"))
     }
@@ -115,10 +145,20 @@ pub fn desktop() -> Option<PathBuf> {
     {
         crate::win::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_Desktop).or_else(|| home().map(|h| h.join("Desktop")))
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "ios")]
+    {
+        Some(container().join("Documents"))
+    }
+    #[cfg(not(any(windows, target_os = "ios")))]
     {
         home().map(|h| h.join("Desktop"))
     }
+}
+
+/// The app's container on iOS (`$HOME` is set to it), where it may write.
+#[cfg(target_os = "ios")]
+fn container() -> PathBuf {
+    home().unwrap_or_else(|| PathBuf::from("."))
 }
 
 #[cfg(windows)]

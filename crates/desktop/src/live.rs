@@ -2,7 +2,9 @@
 //! user's named pipe, see `n0te_platform::ipc`): a long-lived "session" for live events
 //! (other devices' changes, presence, live strokes, open/follow requests) and live commands,
 //! plus one-shot requests (devices, pairing, invites). Linux: systemd's user unit runs the
-//! service; Windows: the apps start it themselves when it isn't running.
+//! service; Windows: the apps start it themselves when it isn't running; the iPad app runs it
+//! on a thread of its own from the start (no other process may run there; the connection then
+//! stays inside the app, see `n0te_platform::ipc`).
 
 use std::io::{BufRead, BufReader, Write};
 use std::sync::{Mutex, OnceLock};
@@ -23,7 +25,9 @@ fn connect() -> std::io::Result<Stream> {
 
 /// What to tell people when the sync service isn't running.
 pub fn service_hint() -> &'static str {
-    if cfg!(windows) {
+    if cfg!(target_os = "ios") {
+        tr("Der Sync-Dienst startet gerade …")
+    } else if cfg!(windows) {
         tr("Der Sync-Dienst läuft nicht. n0te startet ihn gleich selbst (n0te-sync.exe im Programmordner).")
     } else {
         tr("Der Sync-Dienst läuft nicht. Starten: systemctl --user enable --now n0te-sync")
@@ -32,9 +36,21 @@ pub fn service_hint() -> &'static str {
 
 /// Windows: starts the sync service (`n0te-sync.exe run` next to this program, windowless and
 /// detached), at most every 30 s; the next [`Session::connect`] finds it. A second one started
-/// meanwhile by the other app just ends (one service per library). Elsewhere nothing: systemd
-/// runs it.
-fn start_service() {
+/// meanwhile by the other app just ends (one service per library). iPad: the service as a
+/// thread of the app, once (the app calls this at start). Elsewhere nothing: systemd runs it.
+pub fn start_service() {
+    #[cfg(target_os = "ios")]
+    {
+        static STARTED: std::sync::Once = std::sync::Once::new();
+        STARTED.call_once(|| {
+            let name = crate::ios::device_name();
+            let _ = std::thread::Builder::new().name("n0te-sync".into()).spawn(move || {
+                if let Err(e) = n0te_sync::service::run_in_app(&name) {
+                    eprintln!("n0te-sync: {e}");
+                }
+            });
+        });
+    }
     #[cfg(windows)]
     {
         use std::time::{Duration, Instant};

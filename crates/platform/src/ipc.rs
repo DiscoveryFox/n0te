@@ -10,7 +10,12 @@
 //!   and a client only talks to a pipe whose server runs as this user (so another account
 //!   can't pose as the service by grabbing the name first).
 //!
-//! In both, [`Stream::connect`] fails at once when no service listens.
+//! - iOS / iPadOS: no other process may run, so the service is a thread of the app; the
+//!   connection never leaves the process (see [`inproc`]): a connect hands one end of a socket
+//!   pair to the listener of the same endpoint. Nothing is written to disk and no other app can
+//!   reach it.
+//!
+//! In all, [`Stream::connect`] fails at once when no service listens.
 
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -142,13 +147,19 @@ impl fmt::Debug for Stream {
 #[cfg(unix)]
 mod sys {
     use std::io::{self, Read, Write};
-    use std::os::unix::net::{UnixListener, UnixStream};
+    #[cfg(not(target_os = "ios"))]
+    use std::os::unix::net::UnixListener;
+    use std::os::unix::net::UnixStream;
 
     use super::Endpoint;
 
+    #[cfg(not(target_os = "ios"))]
     pub struct Listener(UnixListener);
+    #[cfg(target_os = "ios")]
+    pub struct Listener(super::inproc::Listener);
 
     impl Listener {
+        #[cfg(not(target_os = "ios"))]
         pub fn bind(ep: &Endpoint) -> io::Result<Listener> {
             let _ = std::fs::remove_file(&ep.path);
             let l = UnixListener::bind(&ep.path)?;
@@ -156,8 +167,19 @@ mod sys {
             Ok(Listener(l))
         }
 
+        #[cfg(target_os = "ios")]
+        pub fn bind(ep: &Endpoint) -> io::Result<Listener> {
+            Ok(Listener(super::inproc::Listener::bind(&ep.path)))
+        }
+
+        #[cfg(not(target_os = "ios"))]
         pub fn accept(&self) -> io::Result<Stream> {
             self.0.accept().map(|(s, _)| Stream(s))
+        }
+
+        #[cfg(target_os = "ios")]
+        pub fn accept(&self) -> io::Result<Stream> {
+            self.0.accept().map(Stream)
         }
     }
 
@@ -165,7 +187,14 @@ mod sys {
 
     impl Stream {
         pub fn connect(ep: &Endpoint) -> io::Result<Stream> {
-            UnixStream::connect(&ep.path).map(Stream)
+            #[cfg(target_os = "ios")]
+            {
+                super::inproc::connect(&ep.path).map(Stream)
+            }
+            #[cfg(not(target_os = "ios"))]
+            {
+                UnixStream::connect(&ep.path).map(Stream)
+            }
         }
         pub fn try_clone(&self) -> io::Result<Stream> {
             self.0.try_clone().map(Stream)
@@ -182,6 +211,68 @@ mod sys {
         pub fn flush(&mut self) -> io::Result<()> {
             self.0.flush()
         }
+    }
+}
+
+/// Endpoints inside this process (iOS, where the sync service is a thread of the app): a
+/// listener registers under its endpoint's path (nothing is created there); a connect makes a
+/// socket pair and hands one end to it. The streams are ordinary Unix sockets, so everything
+/// above (cloning, shutting down, reading on one thread while writing on another) works as
+/// with a socket file. Built everywhere for the tests.
+#[cfg(all(unix, any(target_os = "ios", test)))]
+pub(crate) mod inproc {
+    use std::io;
+    use std::os::unix::net::UnixStream;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{Mutex, mpsc};
+
+    /// Listening endpoints: (path, listener number, where its connections go).
+    static LISTENING: Mutex<Vec<(PathBuf, u64, mpsc::Sender<UnixStream>)>> = Mutex::new(Vec::new());
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+
+    pub struct Listener {
+        id: u64,
+        path: PathBuf,
+        rx: Mutex<mpsc::Receiver<UnixStream>>,
+    }
+
+    impl Listener {
+        /// Listens at `path`, taking it over from an older listener (as a new socket file
+        /// replaces a leftover one).
+        pub fn bind(path: &Path) -> Listener {
+            let (tx, rx) = mpsc::channel();
+            let id = NEXT.fetch_add(1, Ordering::Relaxed);
+            let mut l = LISTENING.lock().unwrap_or_else(|e| e.into_inner());
+            l.retain(|(p, _, _)| p != path);
+            l.push((path.to_path_buf(), id, tx));
+            Listener { id, path: path.to_path_buf(), rx: Mutex::new(rx) }
+        }
+
+        /// The next connection (blocks).
+        pub fn accept(&self) -> io::Result<UnixStream> {
+            let rx = self.rx.lock().unwrap_or_else(|e| e.into_inner());
+            rx.recv().map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "listener closed"))
+        }
+    }
+
+    impl Drop for Listener {
+        fn drop(&mut self) {
+            let mut l = LISTENING.lock().unwrap_or_else(|e| e.into_inner());
+            l.retain(|(p, id, _)| !(p == &self.path && *id == self.id));
+        }
+    }
+
+    /// Connects to the listener at `path`: NotFound when there is none.
+    pub fn connect(path: &Path) -> io::Result<UnixStream> {
+        let tx = {
+            let l = LISTENING.lock().unwrap_or_else(|e| e.into_inner());
+            l.iter().find(|(p, _, _)| p == path).map(|(_, _, tx)| tx.clone())
+        };
+        let Some(tx) = tx else { return Err(io::Error::new(io::ErrorKind::NotFound, "nothing listens here")) };
+        let (ours, theirs) = UnixStream::pair()?;
+        tx.send(theirs).map_err(|_| io::Error::new(io::ErrorKind::ConnectionRefused, "listener gone"))?;
+        Ok(ours)
     }
 }
 
@@ -504,6 +595,47 @@ mod tests {
         assert_eq!(server.join().unwrap(), vec!["live 1".to_string(), "live 2".to_string()]);
         #[cfg(unix)]
         let _ = std::fs::remove_dir_all(ep.path().parent().unwrap());
+    }
+
+    /// The iPad's in-process endpoints behave like a socket file: a reply, a duplex session
+    /// (reading on one thread, writing on another), nothing listening = NotFound, a newer
+    /// listener takes the endpoint over, a dropped one frees it.
+    #[cfg(unix)]
+    #[test]
+    fn in_process_endpoints_work_like_sockets() {
+        use super::inproc;
+        let path = std::path::PathBuf::from(format!("/n0te-inproc-test-{}", std::process::id()));
+        assert_eq!(inproc::connect(&path).err().map(|e| e.kind()), Some(io::ErrorKind::NotFound));
+        let listener = inproc::Listener::bind(&path);
+        let server = std::thread::spawn(move || {
+            let conn = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(conn.try_clone().unwrap()).read_line(&mut line).unwrap();
+            let mut w = conn.try_clone().unwrap();
+            writeln!(w, "reply to {}", line.trim()).unwrap();
+            for i in 0..3 {
+                writeln!(w, "event {i}").unwrap();
+            }
+            conn.shutdown(std::net::Shutdown::Both).unwrap();
+            listener
+        });
+        let c = inproc::connect(&path).unwrap();
+        let mut w = c.try_clone().unwrap();
+        writeln!(w, "ping").unwrap();
+        let lines: Vec<String> = BufReader::new(c).lines().map(|l| l.unwrap()).collect();
+        assert_eq!(lines, vec!["reply to ping", "event 0", "event 1", "event 2"]);
+        let listener = server.join().unwrap();
+        // A newer listener takes over; dropping the old one leaves the new one in place.
+        let newer = inproc::Listener::bind(&path);
+        drop(listener);
+        let c = inproc::connect(&path).unwrap();
+        let s = newer.accept().unwrap();
+        writeln!(&s, "hi").unwrap();
+        let mut got = String::new();
+        BufReader::new(c).read_line(&mut got).unwrap();
+        assert_eq!(got.trim(), "hi");
+        drop(newer);
+        assert!(inproc::connect(&path).is_err(), "gone with its listener");
     }
 
     #[cfg(windows)]

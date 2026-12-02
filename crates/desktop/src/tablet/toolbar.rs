@@ -99,7 +99,8 @@ fn favourite<'a>(c: u32, width: f32, marker: bool, on: bool, i: usize) -> Elemen
             border: Border { color: if on { p().text } else { theme::alpha(p().muted, 0.5) }, width: 1.0, radius: 16.0.into() },
             ..Default::default()
         });
-    mouse_area(b).on_right_press(msg(Msg::RemoveFavourite(i))).into()
+    // A right click or a held finger lets go of it.
+    crate::widgets::pointer(b).on_right(move |_| msg(Msg::RemoveFavourite(i))).into()
 }
 
 /// The tool group (ToolGroup): pen, marker, eraser, selection, laser, text | colours | widths |

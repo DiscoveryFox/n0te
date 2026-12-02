@@ -1363,8 +1363,8 @@ fn imports_dialog(app: &App) -> Element<'_, Message> {
     let parts = vec![
         theme::heading(tr("Importieren"), 20.0).into(),
         container(scrollable(container(list).padding(Padding { right: 10.0, ..Padding::ZERO })).style(theme::scroll_dark)).max_height(480.0).into(),
-        text(tr("Oder eine PDF- bzw. .n0te-Datei ins Fenster ziehen.")).size(12).color(theme::p().muted).into(),
-        shelf::buttons(vec![ui::btn(tr("Schließen"), Kind::Quiet).on_press(Message::ShowImports(false)).into()]),
+        text(if crate::ios::supported() { tr("Oder in der Dateien-App eine PDF- bzw. .n0te-Datei mit n0te öffnen.") } else { tr("Oder eine PDF- bzw. .n0te-Datei ins Fenster ziehen.") }).size(12).color(theme::p().muted).into(),
+        shelf::buttons(files_button().into_iter().chain([ui::btn(tr("Schließen"), Kind::Quiet).on_press(Message::ShowImports(false)).into()]).collect()),
     ];
     panel(560.0, 24.0, 14.0, parts)
 }
@@ -1376,10 +1376,15 @@ fn pdf_dialog(app: &App) -> Element<'_, Message> {
         theme::heading(tr("PDF importieren"), 20.0).into(),
         text(tr("PDF importieren: wird ein neues Notizbuch")).size(13).color(theme::p().muted).into(),
         container(scrollable(container(list).padding(Padding { right: 10.0, ..Padding::ZERO })).style(theme::scroll_dark)).max_height(420.0).into(),
-        text(tr("Oder eine PDF- bzw. .n0te-Datei ins Fenster ziehen.")).size(12).color(theme::p().muted).into(),
-        shelf::buttons(vec![ui::btn(tr("Schließen"), Kind::Quiet).on_press(Message::ShowPdfImport(false)).into()]),
+        text(if crate::ios::supported() { tr("Oder in der Dateien-App eine PDF- bzw. .n0te-Datei mit n0te öffnen.") } else { tr("Oder eine PDF- bzw. .n0te-Datei ins Fenster ziehen.") }).size(12).color(theme::p().muted).into(),
+        shelf::buttons(files_button().into_iter().chain([ui::btn(tr("Schließen"), Kind::Quiet).on_press(Message::ShowPdfImport(false)).into()]).collect()),
     ];
     panel(560.0, 24.0, 14.0, parts)
+}
+
+/// The iPad: "Aus Dateien …" opens the Files picker (PDFs, notebooks, designs); None elsewhere.
+fn files_button<'a>() -> Option<Element<'a, Message>> {
+    crate::ios::supported().then(|| ui::btn(tr("Aus Dateien …"), Kind::Primary).on_press(Message::PickFiles).into())
 }
 
 /// n0te crashed last time (CrashDialog): what went wrong, copy the report or report it.

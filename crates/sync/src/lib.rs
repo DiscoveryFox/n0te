@@ -22,6 +22,18 @@
 
 pub mod history;
 pub mod proto;
+pub mod service;
+
+/// Handwriting → LaTeX for the tablet with n0bridge's recognizers (Linux tools).
+#[cfg(not(any(windows, target_os = "ios")))]
+mod recognize;
+/// No recognizer on Windows and iOS (both are n0bridge's, which is Linux only).
+#[cfg(any(windows, target_os = "ios"))]
+mod recognize {
+    pub fn recognize(_png: &[u8]) -> Result<(String, String), String> {
+        Err("Handschrift → LaTeX gibt es hier nicht (nur mit n0bridge unter Linux)".into())
+    }
+}
 
 mod engine;
 mod state;

@@ -303,6 +303,8 @@ pub struct Tablet {
     /// Favourite pens, picked with one tap (or keys 1–6).
     pub favourites: Vec<Favourite>,
     pub tool: Tool,
+    /// The tool before the current one (the Apple Pencil's double tap switches back to it).
+    pub last_tool: Tool,
     pub pen: PenType,
     pub palette: usize,
     pub color: usize,
@@ -361,6 +363,7 @@ impl Default for Tablet {
     fn default() -> Self {
         Tablet {
             tool: Tool::Pen,
+            last_tool: Tool::Pen,
             pen: PenType::Fountain,
             palette: 0,
             color: 0,
@@ -580,6 +583,22 @@ impl App {
         areas
     }
 
+    /// The Apple Pencil was double-tapped or squeezed (iPad): to the eraser and back, or back
+    /// to the tool before, as the system's Apple Pencil setting says ("show palette" switches
+    /// back too: the palette is one tap away in the bar).
+    pub(crate) fn pencil_tap(&mut self, action: crate::ios::PencilAction) -> Task<Message> {
+        use crate::ios::PencilAction;
+        let t = &self.tablet;
+        let to = match action {
+            PencilAction::Eraser if t.tool != Tool::Eraser => Tool::Eraser,
+            PencilAction::Eraser | PencilAction::Previous | PencilAction::Palette => t.last_tool,
+        };
+        if to == t.tool {
+            return Task::none();
+        }
+        self.on_tablet(Msg::Tool(to))
+    }
+
     /// Toolbar actions.
     pub(crate) fn on_tablet(&mut self, m: Msg) -> Task<Message> {
         let remember = matches!(
@@ -599,7 +618,11 @@ impl App {
         {
             self.end_space(sp, false);
         }
+        let before = self.tablet.tool;
         let task = self.tablet_action(m);
+        if self.tablet.tool != before {
+            self.tablet.last_tool = before;
+        }
         if remember && self.persist_settings {
             self.tablet.save();
         }

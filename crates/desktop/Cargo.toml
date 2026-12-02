@@ -27,6 +27,15 @@ raw-window-handle = "0.6"
 tiny-skia = "0.11"
 # "Mit der Kamera scannen" (webcam/): QR codes read in pure Rust (a port of quirc).
 rqrr = { version = "0.11", default-features = false }
+# Formulas without a TeX installation (the iPad, feature "typst-math"): LaTeX math converted to
+# Typst by MiTeX (its Typst definitions are in typst/mitex), set by Typst into an SVG.
+# mitex-spec-gen with "prebuilt": its build script copies its spec instead of running `typst`.
+typst = { version = "0.15", optional = true }
+typst-svg = { version = "0.15", optional = true }
+typst-layout = { version = "0.15", optional = true }
+typst-assets = { version = "0.15", features = ["fonts"], optional = true }
+mitex = { version = "=0.2.4", optional = true }
+mitex-spec-gen = { version = "=0.2.4", features = ["prebuilt"], optional = true }
 
 # Touchpad gestures (pinch, glide after a swipe) straight from Wayland: winit has none on Linux.
 # n0te Tablet's pen on Windows: WM_POINTER through a window subclass (tablet/pen.rs).
@@ -42,6 +51,29 @@ reqwest = { version = "0.13", default-features = false, features = ["blocking", 
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 sha2 = "0.10"
 
+# The iPad app (n0te Tablet on iPadOS, the binary n0te-tablet in an .app; see packaging/ios):
+# the sync service runs as a thread of the app (no other process may run there), UIKit for the
+# Apple Pencil, keyboard, files, links and lifecycle (src/ios/), Vision for handwriting search,
+# AVFoundation for the QR camera. The objc2 crates are the ones winit and wgpu build on.
+[target.'cfg(target_os = "ios")'.dependencies]
+n0te-sync.workspace = true
+objc2 = "0.6"
+block2 = "0.6"
+dispatch2 = "0.3"
+objc2-foundation = "0.3"
+objc2-core-foundation = "0.3"
+objc2-core-graphics = "0.3"
+objc2-core-text = "0.3"
+objc2-ui-kit = { version = "0.3", features = ["objc2-uniform-type-identifiers", "objc2-core-foundation"] }
+objc2-uniform-type-identifiers = "0.3"
+objc2-vision = { version = "0.3", features = ["objc2-core-graphics", "objc2-core-foundation"] }
+objc2-av-foundation = { version = "0.3", features = ["objc2-core-media", "objc2-core-video", "objc2-core-foundation"] }
+objc2-core-media = { version = "0.3", features = ["objc2-core-video"] }
+objc2-core-video = "0.3"
+# Release checks (updater.rs): the reqwest/rustls iroh already uses, ring as crypto.
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+
 [target.'cfg(target_os = "linux")'.dependencies]
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
@@ -51,6 +83,11 @@ wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
 linuxvideo = "0.3.5"
 libc = "0.2"
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
+
+[features]
+# LaTeX formulas rendered by Typst inside the app (scripts/build-ios.sh turns it on for the iPad;
+# the desktop programs use the installed TeX).
+typst-math = ["dep:typst", "dep:typst-svg", "dep:typst-layout", "dep:typst-assets", "dep:mitex", "dep:mitex-spec-gen"]
 
 [build-dependencies]
 # Windows resources of the exes (icon, version info, manifest): packaging/windows/resources.rs.

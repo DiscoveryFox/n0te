@@ -1976,6 +1976,9 @@ impl<'a> Widget<Msg, Theme, iced::Renderer> for Preview<'a> {
     fn update(&mut self, tree: &mut widget::Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor, _renderer: &iced::Renderer, _clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, Msg>, _viewport: &Rectangle) {
         let inner = layout.bounds().shrink(1.0);
         let state = tree.state.downcast_mut::<Dragging>();
+        // A finger drags points, ends and axes like the mouse (touch screens, the iPad).
+        let finger = crate::widgets::as_mouse(event);
+        let event = finger.as_ref().unwrap_or(event);
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 let Some(p) = cursor.position_over(layout.bounds()) else { return };

@@ -12,10 +12,10 @@
 <p align="center">
   <a href="https://github.com/DiscoveryFox/n0te/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/DiscoveryFox/n0te?sort=semver&label=release&color=D71921"></a>
   <a href="https://github.com/DiscoveryFox/n0te/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/DiscoveryFox/n0te/actions/workflows/ci.yml/badge.svg"></a>
-  <img alt="Android, Windows, Linux" src="https://img.shields.io/badge/Android%20%C2%B7%20Windows%20%C2%B7%20Linux-111114">
+  <img alt="Android, iPad, Windows, Linux" src="https://img.shields.io/badge/Android%20%C2%B7%20iPad%20%C2%B7%20Windows%20%C2%B7%20Linux-111114">
 </p>
 
-> **Deutsch:** n0te ist eine Notiz-App: mit dem Stift auf dem Android-Tablet schreiben, dieselben
+> **Deutsch:** n0te ist eine Notiz-App: mit dem Stift auf dem Android-Tablet oder dem iPad schreiben, dieselben
 > Notizbücher am Laptop (Windows, Linux) lesen, tippen, durchsuchen und exportieren, direkt
 > synchronisiert, ohne Konto und ohne Server. n0te Laptop und n0te Tablet gibt es auf Deutsch
 > und Englisch (folgt der Sprache von Windows), die Android-App ist auf Deutsch. Diese Seite ist auf Englisch; Downloads unter
@@ -37,27 +37,28 @@ devices meet again (CRDTs). Devices talk directly to each other, end-to-end encr
 | **n0te for Android** | Android tablets with a pen (S Pen and similar): the writing app | In daily use | `n0te-<version>-android.apk` from [Releases](https://github.com/DiscoveryFox/n0te/releases) |
 | **n0te Laptop** | Windows and Linux, keyboard and mouse: read, organise, type, PDFs, graphs, live with the tablet | Linux: in daily use · Windows: new (x64 and ARM64), sync still being ported | Windows: installer or zip from [Releases](https://github.com/DiscoveryFox/n0te/releases) · Linux: [build from source](#build-from-source) |
 | **n0te Tablet** | Windows pen and touch devices (Surface, Snapdragon laptops …): the Android app's tools on Windows | Preview: today it shows the n0te Laptop interface; pen input and the tablet tools are being built | Same Windows installer, tick "n0te Tablet" |
+| **n0te for iPad** | iPads with an Apple Pencil (iPadOS 17 or newer): the writing app | New: n0te Tablet built for iPadOS; built and run in the simulator by CI, not yet tried on a real iPad | `n0te-<version>-ipad.ipa` from [Releases](https://github.com/DiscoveryFox/n0te/releases), see [Install › iPad](#ipad) |
 
 ## Features
 
 Legend: ● available · ◐ partly / built but not yet tried on real hardware (see note) · ○ planned · – not available
 
-| Area | Android | n0te Laptop · Linux | n0te Laptop · Windows | n0te Tablet · Windows (preview) |
-|---|:---:|:---:|:---:|:---:|
-| [Ink and pens](#ink-and-pens) | ● | ◐ shows ink | ◐ shows ink | ◐ pens, marker, eraser, pressure, tilt, eraser end, palm, finger mode, ruler, Geodreieck, protractor, compass, filling areas by dragging a colour, writing magnifier, scribble to delete |
-| [Shapes, arrows, lasso](#shapes-arrows-lasso) | ● | ◐ shows them | ◐ shows them | ◐ shapes, arrowheads, lasso (move, scale, copy), insert space |
-| [Pages and notebooks](#pages-and-notebooks) | ● | ● | ● | ● |
-| [PDF](#pdf) | ● | ● | ● | ● |
-| [Text and LaTeX](#text-and-latex) | ● | ● | ◐ formulas need TeX | ◐ formulas need TeX |
-| [Graphs](#graphs) | ● | ● | ● | ● |
-| [Search](#search) | ● | ● | ● | ◐ reads handwriting with Windows' recognizer |
-| [Library](#library) | ● | ● | ● | ● |
-| [Designs](#designs) | ● | ● | ● | ● |
-| [Two notebooks side by side](#two-notebooks-side-by-side) | ● | ● | ● | ● |
-| [Sync and pairing](#sync-and-pairing) | ● | ● | ◐ | ◐ |
-| [Live sessions](#live-sessions) | ● | ● | ◐ | ◐ |
-| [Guests](#guests) | ● | ● | ◐ | ◐ |
-| [Version history](#version-history) | – (the laptop keeps it) | ● | ◐ | ◐ |
+| Area | Android | n0te Laptop · Linux | n0te Laptop · Windows | n0te Tablet · Windows (preview) | iPad (new) |
+|---|:---:|:---:|:---:|:---:|:---:|
+| [Ink and pens](#ink-and-pens) | ● | ◐ shows ink | ◐ shows ink | ◐ pens, marker, eraser, pressure, tilt, eraser end, palm, finger mode, ruler, Geodreieck, protractor, compass, filling areas by dragging a colour, writing magnifier, scribble to delete | ◐ the same tools with the Apple Pencil: pressure, tilt, 240 Hz, hover, palm rejection, double tap / squeeze switch to the eraser |
+| [Shapes, arrows, lasso](#shapes-arrows-lasso) | ● | ◐ shows them | ◐ shows them | ◐ shapes, arrowheads, lasso (move, scale, copy), insert space | ◐ |
+| [Pages and notebooks](#pages-and-notebooks) | ● | ● | ● | ● | ◐ |
+| [PDF](#pdf) | ● | ● | ● | ● | ◐ import from Files, "Open in n0te", export to the share sheet |
+| [Text and LaTeX](#text-and-latex) | ● | ● | ◐ formulas need TeX | ◐ formulas need TeX | ◐ text with the on-screen or a hardware keyboard; formulas set by Typst inside the app (no TeX needed) |
+| [Graphs](#graphs) | ● | ● | ● | ● | ◐ |
+| [Search](#search) | ● | ● | ● | ◐ reads handwriting with Windows' recognizer | ◐ reads handwriting with Apple's Vision, on the iPad |
+| [Library](#library) | ● | ● | ● | ● | ◐ |
+| [Designs](#designs) | ● | ● | ● | ● | ◐ |
+| [Two notebooks side by side](#two-notebooks-side-by-side) | ● | ● | ● | ● | ◐ |
+| [Sync and pairing](#sync-and-pairing) | ● | ● | ◐ | ◐ | ◐ sync runs inside the app (while it is open); pairing by QR code with the camera |
+| [Live sessions](#live-sessions) | ● | ● | ◐ | ◐ | ◐ |
+| [Guests](#guests) | ● | ● | ◐ | ◐ | ◐ invite links open n0te |
+| [Version history](#version-history) | – (the laptop keeps it) | ● | ◐ | ◐ | ◐ |
 
 n0te looks the same everywhere: n0te Laptop and n0te Tablet use the Android app's controls,
 icons, menus and dialogs (one floating bar of tools, the page chips at the bottom right, the
@@ -70,6 +71,18 @@ ruler, Geodreieck, protractor, compass, filling areas by dragging a colour, writ
 laser, text tool, finger mode and handwriting search. The Windows builds are new: they are built on GitHub
 Actions and have not been tried on real Windows pen devices yet, so expect rough edges and
 please report what you find.
+
+**n0te for iPad** is n0te Tablet built for iPadOS (the same Rust app, drawn with Metal): the
+Apple Pencil goes straight to the ink (force, tilt, every 240 Hz sample, hover on iPads that
+have it, palm rejection), its double tap or squeeze switches tools as set in the iPad's Apple
+Pencil settings, fingers tap, hold (the menus Android opens on a long press), pan and pinch.
+The sync service runs inside the app, as iPadOS lets no app run a service of its own, so the
+iPad syncs while n0te is open. PDFs and notebooks come from Files ("Aus Dateien …", or "Open
+in n0te" anywhere), exports go to the share sheet and to "n0te" in Files, invite links open
+n0te, the camera scans pairing and invite codes, handwriting search reads with Apple's Vision
+on the device, and LaTeX formulas are set by [Typst](https://typst.app) inside the app (via
+MiTeX), with no TeX installation. It is built and run in the iPad simulator by CI on every push, but has
+not been tried on a real iPad yet.
 
 The pictures below are n0te Laptop on Linux, taken headless from demo notebooks
 (`scripts/screenshots.sh`); the handwriting in them is generated, so it is not meant to be read.
@@ -285,6 +298,26 @@ Needs Android 10 or newer on an arm64 device. For updates enter `DiscoveryFox/n0
 Einstellungen → Updates: n0te then finds new releases, downloads them in the background and asks
 before installing.
 
+### iPad
+
+n0te isn't in the App Store. A release's `n0te-<version>-ipad.ipa` installs with a free Apple
+ID through one of these (each signs the app for your iPad while installing):
+
+- [AltStore](https://altstore.io) or [SideStore](https://sidestore.io): add the .ipa in the app
+  (My Apps → +). With a free Apple ID the app has to be refreshed every 7 days, which they do in
+  the background.
+- [Sideloadly](https://sideloadly.io) on a Mac or Windows PC with the iPad on a cable.
+
+With a paid Apple developer account sign it yourself (or let the release workflow do it, see
+`.github/workflows/release.yml`) and install it with Apple Configurator or
+`xcrun devicectl device install app`. Needs iPadOS 17 or newer and an iPad (it is laid out for
+tablets). n0te looks for new releases (Einstellungen → Updates) and shows a button to the
+release page; install the new .ipa the same way (AltStore and SideStore keep your notebooks).
+
+The notebooks live inside the app; exports and PDFs to import are in Files under **On My iPad →
+n0te**. iPadOS asks once for the camera (scanning codes) and for the local network (direct
+connections to your other devices).
+
 ### Linux
 
 No packages yet: build n0te Laptop and n0te-sync [from source](#build-from-source), then
@@ -330,6 +363,7 @@ its changes (from [CHANGELOG.md](CHANGELOG.md)) and has these files:
 | `n0te-<version>-windows-arm64-setup.exe` | Windows installer, ARM (Snapdragon) |
 | `n0te-<version>-windows-<arch>-portable.zip` | The same programs without installing |
 | `n0te-<version>-android.apk` | The Android app (when release signing is set up) |
+| `n0te-<version>-ipad.ipa` | The iPad app (see [Install › iPad](#ipad)) |
 | `SHA256SUMS.txt` | Checksums of all files |
 
 | Version | Date | Highlights |
@@ -366,8 +400,11 @@ cargo test --workspace
 
 Needs Rust (rustup, stable) and on Linux the Wayland and xkbcommon headers. The Android app
 builds with `cd android && gradle assembleRelease` (Android SDK 35, NDK 27.2, Gradle 9.9, the
-`aarch64-linux-android` Rust target). Windows builds, the installer, screenshots and releases:
-[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+`aarch64-linux-android` Rust target). The iPad app builds on a Mac with Xcode:
+`scripts/build-ios.sh` (an .ipa in `dist/`) or `scripts/build-ios.sh sim` for the simulator
+(`rustup target add aarch64-apple-ios aarch64-apple-ios-sim`); on Linux
+`scripts/ioscheck.sh` type-checks the iPad build. Windows builds, the installer, screenshots and
+releases: [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## License
 

@@ -1,12 +1,17 @@
 //! LaTeX formulas as vector images: the local TeX installation (`latex` + `dvisvgm`) renders
 //! each formula once to SVG in `~/.cache/n0te/tex` (Windows: `%LOCALAPPDATA%\n0te\cache\tex`,
-//! TeX Live or MiKTeX from PATH); the editor shows it with iced's svg widget.
+//! TeX Live or MiKTeX from PATH); the editor shows it with iced's svg widget. Built with the
+//! "typst-math" feature (the iPad, which can't run TeX) Typst sets them inside the app instead
+//! (`crate::typst_math`).
 //!
 //! Rendering runs on a worker thread (a formula takes ~0.3 s the first time); until then
 //! [`formula`] says `Pending` and the source is shown. [`subscription`] fires when one is ready.
 //! TeX runs without shell escape, may only read/write its own directory (`openin_any=p`,
 //! `openout_any=p`, TeX Live's settings) and is stopped after 10 s, so a shared notebook can't
 //! do anything with it.
+
+// The iPad build (typst-math) doesn't run TeX: its helpers stay for the desktop builds.
+#![cfg_attr(feature = "typst-math", allow(dead_code, unused_imports))]
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -132,6 +137,16 @@ fn cache_dir() -> PathBuf {
     n0te_platform::paths::cache_dir().join("tex")
 }
 
+/// The iPad: Typst inside the app (no TeX to run there; a formula takes milliseconds).
+#[cfg(feature = "typst-math")]
+fn render(latex: &str, display: bool) -> Formula {
+    match crate::typst_math::render(latex, display) {
+        Ok(s) => Formula::Ready { handle: svg::Handle::from_memory(s.svg.into_bytes()), w: s.width_pt, h: s.height_pt },
+        Err(e) => Formula::Failed(e),
+    }
+}
+
+#[cfg(not(feature = "typst-math"))]
 fn render(latex: &str, display: bool) -> Formula {
     let dir = cache_dir();
     if std::fs::create_dir_all(&dir).is_err() {
@@ -240,7 +255,9 @@ mod tests {
         assert_eq!(attr_pt(s, "height"), Some(9.1));
     }
 
-    /// Renders with the local TeX (skipped where TeX Live isn't installed).
+    /// Renders with the local TeX (skipped where TeX Live isn't installed; the iPad build sets
+    /// formulas with Typst, see typst_math's tests).
+    #[cfg(not(feature = "typst-math"))]
     #[test]
     fn renders_a_formula_with_local_tex() {
         if Command::new("latex").arg("--version").stdout(Stdio::null()).status().is_err() {

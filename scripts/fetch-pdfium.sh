@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Downloads the pinned prebuilt pdfium (https://github.com/bblanchon/pdfium-binaries) for the
 # platforms n0te ships on and puts the library + licenses into n0te/third_party/pdfium/<platform>/:
-# lib/libpdfium.so on Linux and Android, bin/pdfium.dll on Windows (the archives' own layout).
+# lib/libpdfium.so on Linux and Android, bin/pdfium.dll on Windows, lib/pdfium.framework on the
+# iPad (the archives' own layout).
 #
 #   scripts/fetch-pdfium.sh            # linux-x64 and android-arm64
 #   scripts/fetch-pdfium.sh win-x64    # one platform (win-x64, win-arm64, android-x64, ...)
 #   FORCE=1 scripts/fetch-pdfium.sh    # re-download even if the pinned version is present
 #
-# Runs on Linux and under Git Bash on Windows (the GitHub Actions Windows runners).
+# Runs on Linux, macOS (the iPad build) and under Git Bash on Windows (the GitHub Actions Windows
+# runners).
 #
 # Every archive is checked against the SHA-256 recorded below before it is opened. Nothing from
 # the archive is executed: only the library, LICENSE, licenses/* and VERSION are copied out.
@@ -25,6 +27,9 @@ declare -A SHA256=(
 	# n0te Laptop / n0te Tablet on Windows (pdfium.dll next to the exes).
 	[win-x64]="ca7338ae7779b8b1b82f4580305c4d762d214f8df1d54b47647fe3cc75989ded"
 	[win-arm64]="d65e405c59cffe6fe36c0935b90d40ddf3ce75ef284f3168a28dcf00d0388131"
+	# The iPad app (pdfium.framework in n0te.app/Frameworks) and the simulator its CI runs on.
+	[ios-device-arm64]="77329e61107846d7f3e68d458a28a65a92cf95fc449c86c9006f215e343800c8"
+	[ios-simulator-arm64]="8bda624984d9e9b2e6a3aa83307b25807151aab1a2e801f11b35bef868986168"
 )
 BASE_URL="https://github.com/bblanchon/pdfium-binaries/releases/download/${PDFIUM_TAG}"
 
@@ -44,10 +49,11 @@ for platform in "${platforms[@]}"; do
 	fi
 	case "$platform" in
 	win-*) lib="bin/pdfium.dll" ;;
+	ios-*) lib="lib/pdfium.framework" ;;
 	*) lib="lib/libpdfium.so" ;;
 	esac
 	dest="$dest_root/$platform"
-	if [[ -z "${FORCE:-}" && -f "$dest/$lib" && "$(cat "$dest/TAG" 2>/dev/null)" == "$PDFIUM_TAG" ]]; then
+	if [[ -z "${FORCE:-}" && -e "$dest/$lib" && "$(cat "$dest/TAG" 2>/dev/null)" == "$PDFIUM_TAG" ]]; then
 		echo "$platform: $PDFIUM_TAG already present"
 		continue
 	fi
@@ -60,7 +66,11 @@ for platform in "${platforms[@]}"; do
 	echo "$platform: downloading $PDFIUM_TAG"
 	curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$dl/$archive" "$BASE_URL/$archive"
 
-	got="$(sha256sum "$dl/$archive" | cut -d' ' -f1)"
+	if command -v sha256sum >/dev/null 2>&1; then
+		got="$(sha256sum "$dl/$archive" | cut -d' ' -f1)"
+	else
+		got="$(shasum -a 256 "$dl/$archive" | cut -d' ' -f1)"
+	fi
 	if [[ "$got" != "$want" ]]; then
 		echo "$platform: SHA-256 mismatch: got $got, want $want" >&2
 		exit 1
@@ -82,11 +92,12 @@ for platform in "${platforms[@]}"; do
 
 	rm -rf "$dest"
 	mkdir -p "$dest/$(dirname "$lib")"
-	cp "$ex/$lib" "$dest/$lib"
+	cp -R "$ex/$lib" "$dest/$lib"
 	cp "$ex/LICENSE" "$ex/VERSION" "$dest/"
 	cp -r "$ex/licenses" "$dest/licenses"
-	chmod 0644 "$dest/$lib" "$dest/LICENSE" "$dest/VERSION"
+	chmod -R u=rwX,go=rX "$dest/$lib"
+	chmod 0644 "$dest/LICENSE" "$dest/VERSION"
 	chmod -R u=rwX,go=rX "$dest/licenses"
 	echo "$PDFIUM_TAG" >"$dest/TAG"
-	echo "$platform: $(wc -c <"$dest/$lib" | tr -d ' ') bytes -> ${dest#"$root"/}/$lib"
+	echo "$platform: $(du -sk "$dest/$lib" | cut -f1) KB -> ${dest#"$root"/}/$lib"
 done

@@ -6,6 +6,10 @@
 //! installed, and starts the app again (`/RELAUNCH=`). A portable copy (not where the installer
 //! put n0te) is never changed; it only says that a new version is out.
 //!
+//! The iPad app can't replace itself (an app put on the iPad with AltStore, SideStore or a
+//! developer account is updated by those): it only looks for a newer release with an iPad app
+//! (`n0te-<version>-ipad.ipa`) and offers its page ([`Status::Available`]).
+//!
 //! The repo is [`DEFAULT_REPO`] unless the settings name another; updates can be switched off.
 //! GitHub only shows releases of a public repo without logging in.
 
@@ -43,7 +47,7 @@ pub struct Release {
 
 /// Whether the updater runs on this system at all.
 pub fn supported() -> bool {
-    cfg!(windows)
+    cfg!(any(windows, target_os = "ios"))
 }
 
 /// This PC's installer architecture.
@@ -73,6 +77,15 @@ pub fn newer(a: &str, b: &str) -> bool {
 /// The newest release newer than `current` with an installer for `arch`, from the GitHub API's
 /// list of releases. Drafts and pre-releases never.
 pub fn pick(releases: &Value, current: &str, arch: &str) -> Option<Release> {
+    pick_named(releases, current, |version| format!("n0te-{version}-windows-{arch}-setup.exe"))
+}
+
+/// The newest release newer than `current` with an iPad app (`n0te-<version>-ipad.ipa`).
+pub fn pick_ipad(releases: &Value, current: &str) -> Option<Release> {
+    pick_named(releases, current, |version| format!("n0te-{version}-ipad.ipa"))
+}
+
+fn pick_named(releases: &Value, current: &str, asset: impl Fn(&str) -> String) -> Option<Release> {
     let mut best: Option<Release> = None;
     for r in releases.as_array()? {
         if r["draft"].as_bool().unwrap_or(false) || r["prerelease"].as_bool().unwrap_or(false) {
@@ -83,7 +96,7 @@ pub fn pick(releases: &Value, current: &str, arch: &str) -> Option<Release> {
         if !newer(&version, current) || best.as_ref().is_some_and(|b| !newer(&version, &b.version)) {
             continue;
         }
-        let want = format!("n0te-{version}-windows-{arch}-setup.exe");
+        let want = asset(&version);
         let Some(a) = r["assets"].as_array().and_then(|a| a.iter().find(|a| a["name"].as_str() == Some(want.as_str()))) else { continue };
         let Some(url) = a["browser_download_url"].as_str() else { continue };
         let sha256 = a["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).map(str::to_lowercase);
@@ -126,10 +139,41 @@ pub fn check(repo: &str) -> Status {
     {
         win::check(repo)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "ios")]
+    {
+        ipad::check(repo)
+    }
+    #[cfg(not(any(windows, target_os = "ios")))]
     {
         let _ = repo;
         Status::Idle
+    }
+}
+
+#[cfg(target_os = "ios")]
+mod ipad {
+    use super::{Status, VERSION, pick_ipad};
+
+    pub fn check(repo: &str) -> Status {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let run = || -> Result<Status, String> {
+            let c = reqwest::blocking::Client::builder()
+                .user_agent(concat!("n0te-updater/", env!("CARGO_PKG_VERSION")))
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .map_err(|e| e.to_string())?;
+            let url = format!("https://api.github.com/repos/{repo}/releases?per_page=20");
+            let resp = c.get(&url).header("Accept", "application/vnd.github+json").send().map_err(|e| e.to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!("GitHub: {}", resp.status()));
+            }
+            let json: serde_json::Value = serde_json::from_str(&resp.text().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            Ok(match pick_ipad(&json, VERSION) {
+                Some(rel) => Status::Available(rel.version, rel.page),
+                None => Status::UpToDate,
+            })
+        };
+        run().unwrap_or_else(Status::Failed)
     }
 }
 
@@ -284,6 +328,18 @@ mod tests {
         assert!(!newer("0.32.0", "0.32.0"));
         assert!(!newer("0.32.0", "0.32.1"));
         assert!(!newer("x", "0.1"));
+    }
+
+    #[test]
+    fn the_ipad_app_looks_for_its_ipa() {
+        let releases = serde_json::json!([
+            { "tag_name": "v0.46.0", "draft": false, "prerelease": false, "html_url": "https://x/0.46", "assets": [{ "name": "n0te-0.46.0-windows-x64-setup.exe", "browser_download_url": "https://x/a.exe" }] },
+            { "tag_name": "v0.45.0", "draft": false, "prerelease": false, "html_url": "https://x/0.45", "assets": [{ "name": "n0te-0.45.0-ipad.ipa", "browser_download_url": "https://x/n.ipa", "digest": "sha256:AB" }] },
+            { "tag_name": "v0.47.0", "draft": false, "prerelease": true, "html_url": "https://x/0.47", "assets": [{ "name": "n0te-0.47.0-ipad.ipa", "browser_download_url": "https://x/p.ipa" }] }
+        ]);
+        let r = pick_ipad(&releases, "0.44.1").expect("0.45.0 has an iPad app");
+        assert_eq!((r.version.as_str(), r.page.as_str(), r.sha256.as_deref()), ("0.45.0", "https://x/0.45", Some("ab")));
+        assert!(pick_ipad(&releases, "0.45.0").is_none(), "0.46.0 has none, 0.47.0 is a pre-release");
     }
 
     #[test]

@@ -4,8 +4,8 @@
     scripts/third-party-notices.py > THIRD_PARTY_NOTICES.md
 
 The Rust part comes from `cargo metadata`: every crate that ends up in a shipped program
-(n0te Laptop and n0te Tablet = n0te-desktop, n0te-sync, the Android library n0te-ffi) for the
-shipped targets, normal dependencies only (build tools and test crates are not shipped).
+(n0te Laptop and n0te Tablet = n0te-desktop, also as the iPad app; n0te-sync; the Android
+library n0te-ffi) for the shipped targets, normal dependencies only (build tools and test crates are not shipped).
 Fonts, pdfium and the Android libraries are listed by hand below; keep them current when a
 dependency changes (android/build.gradle.kts, crates/desktop/fonts, scripts/fetch-pdfium.sh).
 """
@@ -18,7 +18,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHIPPED = ["n0te-desktop", "n0te-sync", "n0te-ffi"]
-TARGETS = ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-linux-android"]
+TARGETS = ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-linux-android", "aarch64-apple-ios"]
 
 HEAD = """# Third-party notices
 
@@ -27,7 +27,8 @@ ships, software by others. Those components remain under their own licenses, lis
 Nothing in n0te's license restricts the rights these licenses grant you for the components.
 
 The Windows installer and portable zip carry this file as `THIRD_PARTY_NOTICES.txt` and the
-full license texts of pdfium and the fonts in the `licenses` folder.
+full license texts of pdfium and the fonts in the `licenses` folder. The iPad app carries
+pdfium as `pdfium.framework`.
 
 ## Fonts
 
@@ -53,6 +54,16 @@ Little CMS (MIT), libjpeg-turbo (IJG / BSD), OpenJPEG (BSD-2-Clause), libpng (li
 LLVM libc (Apache-2.0 with LLVM exception), simdutf and zlib (zlib License). The complete texts
 ship with every build: `licenses/pdfium` in the Windows packages, `LICENSE` and `licenses/` in
 each pdfium-binaries archive.
+
+## Formulas on the iPad
+
+The iPad app sets LaTeX formulas with [Typst](https://typst.app) (Apache-2.0, listed with the
+crates below). It carries the Typst definitions of [MiTeX](https://github.com/mitex-rs/mitex)
+0.2.4 (`crates/desktop/typst/mitex`, Apache-2.0, Copyright the MiTeX authors; the license text
+is next to them; changed to work with Typst 0.15 and without the xarrow package) and the fonts
+of typst-assets: New Computer Modern and New Computer Modern Math (GUST Font License),
+Libertinus Serif (SIL Open Font License 1.1) and DejaVu Sans Mono (Bitstream Vera / DejaVu
+license).
 
 ## Android app libraries
 
@@ -98,7 +109,8 @@ def cargo_metadata():
     cargo = os.environ.get("CARGO") or os.path.expanduser("~/.cargo/bin/cargo")
     if not os.path.exists(cargo):
         cargo = "cargo"
-    args = [cargo, "metadata", "--format-version", "1", "--locked", "--manifest-path", os.path.join(ROOT, "Cargo.toml")]
+    # The iPad build turns on typst-math (formulas set by Typst inside the app).
+    args = [cargo, "metadata", "--format-version", "1", "--locked", "--manifest-path", os.path.join(ROOT, "Cargo.toml"), "--features", "n0te-desktop/typst-math"]
     for t in TARGETS:
         args += ["--filter-platform", t]
     return json.loads(subprocess.check_output(args, cwd=ROOT))

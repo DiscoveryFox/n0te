@@ -371,6 +371,29 @@ impl Harness {
         self.events(&[Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)), Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Right))]);
     }
 
+    /// A finger (`id`) going down at `p`: a touch event, the cursor going there too (as
+    /// iced_winit does for touches on the iPad and touch screens).
+    pub fn finger_down(&mut self, id: u64, p: Point) {
+        self.cursor = mouse::Cursor::Available(p);
+        self.events(&[Event::Touch(core::touch::Event::FingerPressed { id: core::touch::Finger(id), position: p })]);
+    }
+
+    pub fn finger_move(&mut self, id: u64, p: Point) {
+        self.cursor = mouse::Cursor::Available(p);
+        self.events(&[Event::Touch(core::touch::Event::FingerMoved { id: core::touch::Finger(id), position: p })]);
+    }
+
+    pub fn finger_up(&mut self, id: u64, p: Point) {
+        self.cursor = mouse::Cursor::Available(p);
+        self.events(&[Event::Touch(core::touch::Event::FingerLifted { id: core::touch::Finger(id), position: p })]);
+    }
+
+    /// A tap with a finger at `p`.
+    pub fn tap(&mut self, p: Point) {
+        self.finger_down(1, p);
+        self.finger_up(1, p);
+    }
+
     /// Holds the left button down at `p` (a drag follows with `move_to`, then `release`).
     pub fn press_at(&mut self, p: Point) {
         self.move_to(p);

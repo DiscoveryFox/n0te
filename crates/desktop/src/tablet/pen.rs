@@ -9,6 +9,10 @@
 //! (`GetPointerPenInfoHistory`). Windows' own pen gestures on the window (press-and-hold right
 //! click, flicks, tap feedback) are switched off.
 //!
+//! On the iPad the Apple Pencil is read the same way (`pen_ios.rs`): winit's view hands
+//! pencil touches that go down on the canvas to us, with force, tilt, every 240 Hz sample and
+//! hover; fingers and pencil taps on buttons go on to winit.
+//!
 //! Elsewhere (Linux; tests) there is no pen backend: the page view turns a mouse drag into the
 //! same [`PenEvent`]s, so drawing works and can be tested there too.
 
@@ -94,12 +98,12 @@ pub fn in_range() -> bool {
     IN_RANGE.load(Ordering::Relaxed)
 }
 
-/// Whether the pen backend is running (Windows, after [`attach`]).
+/// Whether the pen backend is running (Windows and the iPad, after [`attach`]).
 pub fn attached() -> bool {
     ATTACHED.load(Ordering::Relaxed)
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "ios")), allow(dead_code))]
 fn send(e: PenEvent) {
     if let Ok(mut s) = SHARED.lock()
         && let Some(tx) = &s.tx
@@ -109,7 +113,7 @@ fn send(e: PenEvent) {
     }
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(not(any(windows, target_os = "ios")), allow(dead_code))]
 fn in_areas(x: f32, y: f32) -> bool {
     SHARED.lock().map(|s| s.areas.iter().any(|r| r.contains(iced::Point::new(x, y)))).unwrap_or(false)
 }
@@ -125,9 +129,27 @@ pub fn subscription() -> Subscription<PenEvent> {
     })
 }
 
-/// Starts reading the pen of window `w` (Windows; elsewhere false and nothing happens). Runs on
-/// the window's thread (`iced::window::run`).
+/// Starts reading the pen of window `w` (Windows, the iPad; elsewhere false and nothing
+/// happens). Runs on the window's thread (`iced::window::run`). On the iPad this also sets up
+/// the rest of the app's UIKit side (`crate::ios::attach`).
 pub fn attach(w: &dyn iced::window::Window) -> bool {
+    #[cfg(target_os = "ios")]
+    {
+        use raw_window_handle::RawWindowHandle;
+        let Ok(handle) = w.window_handle() else { return false };
+        let RawWindowHandle::UiKit(h) = handle.as_raw() else { return false };
+        if ATTACHED.swap(true, Ordering::SeqCst) {
+            return true;
+        }
+        let view = h.ui_view.as_ptr();
+        // SAFETY: winit's live view of this window, on the main thread.
+        unsafe { crate::ios::attach(view) };
+        let ok = unsafe { ios::install(view) };
+        if !ok {
+            ATTACHED.store(false, Ordering::SeqCst);
+        }
+        return ok;
+    }
     #[cfg(windows)]
     {
         use raw_window_handle::RawWindowHandle;
@@ -143,10 +165,69 @@ pub fn attach(w: &dyn iced::window::Window) -> bool {
         }
         ok
     }
-    #[cfg(not(windows))]
+    #[cfg(not(any(windows, target_os = "ios")))]
     {
         let _ = w;
         false
+    }
+}
+
+/// The Apple Pencil's force as the 0..1 pressure the ink takes: Apple's scale goes up to
+/// `max` (about 4.2), and ordinary writing presses ~0.5–1.5, a quarter of it; the square root
+/// spreads that over the range as the S Pen's and Windows pens' readings are (light 0.2,
+/// writing ~0.5, hard 0.8).
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub(crate) fn pencil_pressure(force: f32, max: f32) -> f32 {
+    if !(max > 0.0) || !force.is_finite() {
+        return 0.5;
+    }
+    (force / max).clamp(0.0, 1.0).sqrt().clamp(0.02, 1.0)
+}
+
+/// The pencil's tilt towards x and y (degrees, -90..90, 0 = upright) from UIKit's altitude
+/// (radians: π/2 upright, 0 lying flat) and azimuth (radians in the view: the direction the
+/// pencil's cap points along the screen).
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub(crate) fn pencil_tilt(altitude: f32, azimuth: f32) -> (f32, f32) {
+    if !altitude.is_finite() || !azimuth.is_finite() {
+        return (0.0, 0.0);
+    }
+    let a = altitude.clamp(0.0, std::f32::consts::FRAC_PI_2);
+    let lean = a.cos();
+    let up = a.sin();
+    let tx = (azimuth.cos() * lean).atan2(up).to_degrees();
+    let ty = (azimuth.sin() * lean).atan2(up).to_degrees();
+    (tx.clamp(-90.0, 90.0), ty.clamp(-90.0, 90.0))
+}
+
+#[cfg(test)]
+mod pencil_tests {
+    use super::*;
+
+    #[test]
+    fn pencil_force_spreads_over_the_pressure_range() {
+        let max = 4.17;
+        assert!((pencil_pressure(1.0, max) - 0.49).abs() < 0.02, "writing ≈ half");
+        assert!(pencil_pressure(0.2, max) < 0.25, "light");
+        assert!(pencil_pressure(3.5, max) > 0.85, "hard");
+        assert_eq!(pencil_pressure(9.0, max), 1.0, "capped");
+        assert!(pencil_pressure(0.0, max) > 0.0, "a touch is never no ink");
+        assert_eq!(pencil_pressure(1.0, 0.0), 0.5, "no scale: middle");
+        assert_eq!(pencil_pressure(f32::NAN, max), 0.5);
+    }
+
+    #[test]
+    fn pencil_tilt_follows_altitude_and_azimuth() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, PI};
+        let (x, y) = pencil_tilt(FRAC_PI_2, 1.0);
+        assert!(x.abs() < 0.01 && y.abs() < 0.01, "upright: no tilt ({x}, {y})");
+        let (x, y) = pencil_tilt(FRAC_PI_4, 0.0);
+        assert!((x - 45.0).abs() < 0.5 && y.abs() < 0.01, "45° towards +x: ({x}, {y})");
+        let (x, y) = pencil_tilt(FRAC_PI_4, FRAC_PI_2);
+        assert!(x.abs() < 0.01 && (y - 45.0).abs() < 0.5, "45° towards +y: ({x}, {y})");
+        let (x, _) = pencil_tilt(0.0, PI);
+        assert!((x + 90.0).abs() < 0.5, "flat towards -x: {x}");
+        assert_eq!(pencil_tilt(f32::NAN, 0.0), (0.0, 0.0));
     }
 }
 
@@ -183,6 +264,10 @@ mod tests {
         assert_eq!(map_pen((1, 1), [0, 0, 0, 10], s, (0, 0)), None, "empty device rect");
     }
 }
+
+#[cfg(target_os = "ios")]
+#[path = "pen_ios.rs"]
+mod ios;
 
 #[cfg(windows)]
 mod win {

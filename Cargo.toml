@@ -57,3 +57,5 @@ codegen-units = 16
 # uniforms instead of all its vertices and indices uploaded again every frame.
 [patch.crates-io]
 iced_wgpu = { path = "third_party/iced_wgpu" }
+# iced_winit with key events that build for iOS (third_party/iced_winit, its README section "n0te").
+iced_winit = { path = "third_party/iced_winit" }

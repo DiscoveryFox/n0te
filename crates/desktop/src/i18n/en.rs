@@ -324,6 +324,8 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Keine PDFs in Downloads oder Dokumente.", "No PDFs in Downloads or Documents."),
     ("Nehmen", "Take"),
     ("Oder eine PDF- bzw. .n0te-Datei ins Fenster ziehen.", "Or drag a PDF or .n0te file into the window."),
+    ("Oder in der Dateien-App eine PDF- bzw. .n0te-Datei mit n0te öffnen.", "Or open a PDF or .n0te file with n0te in the Files app."),
+    ("Aus Dateien …", "From Files …"),
     ("PDF einfügen", "Insert PDF"),
     ("PDF einfügen: nach der aktuellen Seite", "Insert a PDF: after the current page"),
     ("PDF exportieren", "Export PDF"),
@@ -851,6 +853,7 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Die Kamera ist nicht mehr da", "The camera is gone"),
     ("Kein Zugriff auf die Kamera (Gruppe „video“?)", "No access to the camera (the “video” group?)"),
     ("Windows lässt n0te nicht an die Kamera: Einstellungen → Datenschutz und Sicherheit → Kamera → Desktop-Apps den Zugriff erlauben", "Windows doesn't let n0te use the camera: Settings → Privacy & security → Camera → let desktop apps access your camera"),
+    ("n0te darf die Kamera nicht benutzen: Einstellungen → n0te → Kamera einschalten", "n0te may not use the camera: Settings → n0te → turn on Camera"),
     // --- Settings ---------------------------------------------------------------------------------
     ("Design", "Theme"),
     ("Farben, Formen und Schrift. Exportierte PDFs bleiben weiß.", "Colors, shapes and type. Exported PDFs stay white."),
@@ -1031,6 +1034,7 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     // --- The sync service ---------------------------------------------------------------------
     ("Der Sync-Dienst läuft nicht. n0te startet ihn gleich selbst (n0te-sync.exe im Programmordner).", "The sync service isn't running. n0te is starting it (n0te-sync.exe in the program folder)."),
     ("Der Sync-Dienst läuft nicht. Starten: systemctl --user enable --now n0te-sync", "The sync service isn't running. Start it: systemctl --user enable --now n0te-sync"),
+    ("Der Sync-Dienst startet gerade …", "The sync service is starting …"),
     ("Sync-Dienst läuft nicht", "sync service isn't running"),
     ("keine Antwort vom Sync-Dienst", "no answer from the sync service"),
     ("Der Sync-Dienst antwortet nicht", "The sync service isn't answering"),

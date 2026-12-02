@@ -1,5 +1,7 @@
 # A tag v<version> releases the whole suite: n0te Laptop + n0te Tablet + n0te-sync for Windows
-# x64 and ARM64 (installer, portable zip) and, when the signing secrets are set, the Android APK.
+# x64 and ARM64 (installer, portable zip), the iPad app (n0te-<version>-ipad.ipa, signed ad hoc
+# for AltStore / SideStore / Sideloadly unless the Apple signing secrets are set) and, when the
+# signing secrets are set, the Android APK.
 # The tag must match the Cargo workspace version and the Android versionName, and CHANGELOG.md
 # must have a finished "## [<version>]" section: it becomes the release notes.
 #
@@ -11,6 +13,12 @@
 # Without the secrets the release has no APK. Optional repository variable ANDROID_CERT_SHA256:
 # the expected signer certificate's SHA-256 (hex, colons optional); the build fails if the
 # signed APK has another one.
+#
+# iPad signing (optional repository secrets, an Apple developer account's): IOS_CERT_P12_B64 (the
+# signing certificate with its key, .p12, base64), IOS_CERT_PASSWORD, IOS_PROFILE_B64 (an ad hoc
+# or development .mobileprovision for the bundle id, base64). With them the .ipa installs as it
+# is on the iPads in the profile; without them it is signed ad hoc and the person's own Apple ID
+# signs it while installing (AltStore, SideStore, Sideloadly).
 name: Release
 
 on:
@@ -209,9 +217,61 @@ jobs:
           path: dist/*.apk
           if-no-files-found: error
 
+  ios:
+    name: iPad app
+    needs: version
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios
+          save-if: false
+      - id: sign
+        name: Apple signing from the secrets (optional)
+        env:
+          P12_B64: ${{ secrets.IOS_CERT_P12_B64 }}
+          P12_PASSWORD: ${{ secrets.IOS_CERT_PASSWORD }}
+          PROFILE_B64: ${{ secrets.IOS_PROFILE_B64 }}
+        run: |
+          if [[ -n "$P12_B64" && -n "$PROFILE_B64" ]]; then
+            kc="$RUNNER_TEMP/n0te.keychain-db"
+            security create-keychain -p n0te "$kc"
+            security set-keychain-settings -lut 3600 "$kc"
+            security unlock-keychain -p n0te "$kc"
+            printf '%s' "$P12_B64" | base64 -d > "$RUNNER_TEMP/n0te.p12"
+            security import "$RUNNER_TEMP/n0te.p12" -k "$kc" -P "$P12_PASSWORD" -T /usr/bin/codesign
+            security set-key-partition-list -S apple-tool:,apple: -s -k n0te "$kc" >/dev/null
+            security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+            rm -f "$RUNNER_TEMP/n0te.p12"
+            printf '%s' "$PROFILE_B64" | base64 -d > "$RUNNER_TEMP/n0te.mobileprovision"
+            identity="$(security find-identity -v -p codesigning "$kc" | sed -n 's/.*"\(.*\)".*/\1/p' | head -1)"
+            echo "identity=$identity" >> "$GITHUB_OUTPUT"
+            echo "profile=$RUNNER_TEMP/n0te.mobileprovision" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::No Apple signing secrets: the .ipa is signed ad hoc (AltStore / SideStore / Sideloadly sign it while installing)."
+          fi
+      - name: Build the .ipa (dist profile)
+        env:
+          PROFILE: dist
+          SIGN_IDENTITY: ${{ steps.sign.outputs.identity }}
+          PROVISIONING_PROFILE: ${{ steps.sign.outputs.profile }}
+        run: scripts/build-ios.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: n0te-ipad-ipa
+          path: dist/*.ipa
+          if-no-files-found: error
+
   publish:
     name: GitHub release
-    needs: [version, windows-packages, android]
+    needs: [version, windows-packages, android, ios]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -228,6 +288,10 @@ jobs:
         uses: actions/download-artifact@v4
         with:
           name: n0te-android-apk
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: n0te-ipad-ipa
           path: dist
       - name: Checksums and notes
         run: |

@@ -88,11 +88,18 @@ pub struct Pdf {
 static READY: OnceLock<Mutex<Option<mpsc::UnboundedReceiver<()>>>> = OnceLock::new();
 
 /// pdfium's file name on this system.
-pub const PDFIUM: &str = if cfg!(windows) { "pdfium.dll" } else { "libpdfium.so" };
+pub const PDFIUM: &str = if cfg!(windows) {
+    "pdfium.dll"
+} else if cfg!(target_os = "ios") {
+    "pdfium.framework"
+} else {
+    "libpdfium.so"
+};
 
 /// Where pdfium is: `N0TE_PDFIUM_LIB`, next to the installed app, or the repo's copy.
 /// Windows: `pdfium.dll` next to the program (the installer puts it there), else
-/// `N0TE_PDFIUM_LIB`.
+/// `N0TE_PDFIUM_LIB`. iPad: the framework in the app (`n0te.app/Frameworks/pdfium.framework`,
+/// put there by scripts/build-ios.sh).
 pub fn find_pdfium() -> Option<PathBuf> {
     let mut c: Vec<PathBuf> = Vec::new();
     let exe_dir = std::env::current_exe().ok().and_then(|exe| exe.parent().map(Path::to_path_buf));
@@ -108,7 +115,13 @@ pub fn find_pdfium() -> Option<PathBuf> {
         let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../third_party/pdfium");
         c.push(repo.join(if cfg!(target_arch = "aarch64") { "win-arm64" } else { "win-x64" }).join("bin/pdfium.dll"));
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "ios")]
+    {
+        if let Some(dir) = &exe_dir {
+            c.push(dir.join("Frameworks/pdfium.framework/pdfium"));
+        }
+    }
+    #[cfg(not(any(windows, target_os = "ios")))]
     {
         if let Some(p) = std::env::var_os("N0TE_PDFIUM_LIB") {
             c.push(p.into());
@@ -128,8 +141,8 @@ impl Pdf {
     /// Loads pdfium and starts the worker; documents are the library's blobs.
     pub fn start(library_root: &Path) -> Result<Arc<Pdf>, String> {
         let lib_path = find_pdfium().ok_or(crate::i18n::trf("{} nicht gefunden", &[&PDFIUM]))?;
-        // Fonts a PDF doesn't embed: pdfium on Windows asks the system itself.
-        let font_dirs: &[&str] = if cfg!(windows) { &[] } else { &["/usr/share/fonts"] };
+        // Fonts a PDF doesn't embed: pdfium on Windows and iOS asks the system itself.
+        let font_dirs: &[&str] = if cfg!(any(windows, target_os = "ios")) { &[] } else { &["/usr/share/fonts"] };
         let engine = PdfEngine::load_with_font_dirs(&lib_path, font_dirs).map_err(|e| e.to_string())?;
         let lib = Library::open(library_root).map_err(|e| e.to_string())?;
         let tiles = Arc::new(Mutex::new(Tiles::default()));
@@ -299,7 +312,14 @@ fn depth(r: &OutlineRow) -> u32 {
 /// Recent PDFs in Downloads and Documents (newest first), for the import list.
 pub fn recent_pdfs() -> Vec<(PathBuf, std::time::SystemTime)> {
     use n0te_platform::paths;
-    #[cfg(not(windows))]
+    // The iPad: the app's Documents ("n0te" in Files), what other apps handed over there, and
+    // the copies of files picked or opened with n0te.
+    #[cfg(target_os = "ios")]
+    let dirs: Vec<PathBuf> = {
+        let docs = paths::documents().unwrap_or_default();
+        vec![docs.join("Inbox"), docs, paths::runtime_dir().join("opened")]
+    };
+    #[cfg(not(any(windows, target_os = "ios")))]
     let dirs: Vec<PathBuf> = {
         let home = paths::home().unwrap_or_default();
         ["Downloads", "Downloads/n0bridge", "Documents", "Dokumente", "Desktop"].iter().map(|d| home.join(d)).collect()

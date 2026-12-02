@@ -1,6 +1,7 @@
 # Checks every push and pull request: Rust on Linux (clippy, tests), the Windows programs for
 # x64 and ARM64 (release builds, tests on x64), the Windows installer and zip from those builds,
-# and the Android APK. Everything it builds is kept as a workflow artifact for a few days.
+# the Android APK, and the iPad app (an .ipa, and a run in the iPad simulator with screenshots).
+# Everything it builds is kept as a workflow artifact for a few days.
 #
 # No `cargo fmt --check`: the code base is not rustfmt-formatted (long lines on purpose).
 name: CI
@@ -55,6 +56,8 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets
       - name: Tests
         run: cargo test --locked --no-fail-fast --workspace
+      - name: Formulas set by Typst (the iPad's formula engine)
+        run: cargo test --locked -p n0te-desktop --features typst-math --lib typst_math
 
   windows:
     name: Windows ${{ matrix.arch }}
@@ -156,6 +159,46 @@ jobs:
           path: |
             dist/*-setup.exe
             dist/*-portable.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  ios:
+    name: iPad (.ipa, simulator run)
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      # Dependencies optimized and cached, own crates quick to build (as for Windows).
+      PROFILE: ci
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Xcode
+        run: xcodebuild -version && xcrun --sdk iphoneos --show-sdk-version
+      - name: The iPad app (signed ad hoc; AltStore / SideStore / Sideloadly sign it again)
+        env:
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: scripts/build-ios.sh
+      - name: The simulator app
+        run: scripts/build-ios.sh sim
+      - name: Run it in the iPad simulator (the app walks through itself, screenshots)
+        run: scripts/ios-sim-tour.sh target/ios/sim/Payload/n0te.app ios-shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: n0te-ipad-simulator-run
+          path: ios-shots
+          if-no-files-found: warn
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        with:
+          name: n0te-ipad-ipa
+          path: dist/*.ipa
           if-no-files-found: error
           retention-days: 7
 

@@ -1,8 +1,9 @@
 //! "Mit der Kamera scannen": a small live camera picture over everything that reads QR codes as
 //! they come into view. A pair code (`n0te-pair:…`) pairs like a pasted one, an invite
 //! (`n0te://invite/…`) fills the join dialog, any other code gets a short hint. Windows
-//! ([`win`]: WinRT `MediaCapture`, the front and back cameras of pen tablets) and Linux
-//! ([`linux`]: V4L2); elsewhere [`supported`] is false and no button shows.
+//! ([`win`]: WinRT `MediaCapture`, the front and back cameras of pen tablets), Linux
+//! ([`linux`]: V4L2) and the iPad (`ios`: AVFoundation); elsewhere [`supported`] is false and
+//! no button shows.
 //!
 //! The camera is opened, read and decoded on a thread of its own that [`subscription`] starts
 //! while a [`Scanner`] is open: the UI only gets small preview pictures (at most 12 a second;
@@ -31,10 +32,14 @@ use linux as platform;
 mod win;
 #[cfg(windows)]
 use win as platform;
+#[cfg(target_os = "ios")]
+mod ios;
+#[cfg(target_os = "ios")]
+use ios as platform;
 
 /// Whether this platform can scan with a camera (else the buttons don't show).
 pub fn supported() -> bool {
-    cfg!(any(windows, target_os = "linux"))
+    cfg!(any(windows, target_os = "linux", target_os = "ios"))
 }
 
 /// Where the scanner was opened: it says what to hold up (either code works in both).
@@ -299,7 +304,7 @@ fn choose(cameras: &[CameraInfo], want: Option<&str>, last: Option<&str>) -> Opt
     want.and_then(find).or_else(|| last.and_then(find)).or_else(|| cameras.iter().position(|c| c.facing == Facing::Back)).or_else(|| (!cameras.is_empty()).then_some(0))
 }
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", target_os = "ios"))]
 fn run(want: Option<String>, tx: &mut mpsc::Sender<Event>, stop: &AtomicBool) -> Result<(), String> {
     let _thread = platform::enter_thread();
     let cameras = platform::cameras()?;
@@ -365,7 +370,7 @@ fn run(want: Option<String>, tx: &mut mpsc::Sender<Event>, stop: &AtomicBool) ->
     Ok(())
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "ios")))]
 fn run(_: Option<String>, _: &mut mpsc::Sender<Event>, _: &AtomicBool) -> Result<(), String> {
     Err(tr("Keine Kamera gefunden").to_string())
 }

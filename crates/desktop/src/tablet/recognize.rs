@@ -1,7 +1,8 @@
 //! Handwriting → text, so written notes can be searched (like the Android app's Handwriting.kt,
 //! which uses ML Kit). On Windows the system's offline ink recognizer reads the lines
 //! (Windows.UI.Input.Inking; it needs the handwriting feature of a language, which Windows
-//! installs with the language's "Handwriting" option). Lines are found and named with
+//! installs with the language's "Handwriting" option). On the iPad Vision reads a picture of
+//! each line ([`render_line`], `crate::ios::vision`). Lines are found and named with
 //! [`n0te_core::inklines`], the same as on Android, and stored in the sheet's index, which
 //! syncs: a line read on any device is searchable on all of them and never read twice.
 //!
@@ -38,7 +39,11 @@ pub fn available() -> bool {
     {
         win::available()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "ios")]
+    {
+        true
+    }
+    #[cfg(not(any(windows, target_os = "ios")))]
     {
         false
     }
@@ -115,11 +120,67 @@ fn recognize(strokes: &[&[InkPoint]], before: &str) -> Vec<String> {
         let _ = before;
         win::recognize(strokes).unwrap_or_default()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "ios")]
+    {
+        let _ = before;
+        crate::ios::vision::recognize(strokes)
+    }
+    #[cfg(not(any(windows, target_os = "ios")))]
     {
         let _ = (strokes, before);
         Vec::new()
     }
+}
+
+/// How tall a line's letters are drawn for a reader of pictures (px) and the room around them.
+const LINE_PX: f32 = 96.0;
+const MARGIN_PX: f32 = 24.0;
+
+/// One line of strokes (page points) drawn black on white for a recognizer that reads
+/// pictures (iPad: Vision): scaled so the line is about [`LINE_PX`] tall (at most 6000 px
+/// wide), round pen of a steady width. (width, height, RGBA bytes); None for no ink.
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+pub fn render_line(strokes: &[&[InkPoint]]) -> Option<(u32, u32, Vec<u8>)> {
+    let pts = strokes.iter().flat_map(|s| s.iter());
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    for p in pts {
+        x0 = x0.min(p.x);
+        y0 = y0.min(p.y);
+        x1 = x1.max(p.x);
+        y1 = y1.max(p.y);
+    }
+    if !x0.is_finite() || !y0.is_finite() {
+        return None;
+    }
+    let (w_pt, h_pt) = ((x1 - x0).max(1.0), (y1 - y0).max(1.0));
+    let scale = (LINE_PX / h_pt).clamp(0.5, 12.0).min((6000.0 - 2.0 * MARGIN_PX) / w_pt);
+    let w = (w_pt * scale + 2.0 * MARGIN_PX).ceil() as u32;
+    let h = (h_pt * scale + 2.0 * MARGIN_PX).ceil() as u32;
+    let mut pix = tiny_skia::Pixmap::new(w, h)?;
+    pix.fill(tiny_skia::Color::WHITE);
+    let mut paint = tiny_skia::Paint::default();
+    paint.set_color(tiny_skia::Color::BLACK);
+    paint.anti_alias = true;
+    let stroke = tiny_skia::Stroke { width: (LINE_PX / 22.0).max(2.0), line_cap: tiny_skia::LineCap::Round, line_join: tiny_skia::LineJoin::Round, ..Default::default() };
+    let at = |p: &InkPoint| ((p.x - x0) * scale + MARGIN_PX, (p.y - y0) * scale + MARGIN_PX);
+    for s in strokes {
+        let Some(first) = s.first() else { continue };
+        let mut pb = tiny_skia::PathBuilder::new();
+        let (fx, fy) = at(first);
+        pb.move_to(fx, fy);
+        if s.len() == 1 {
+            // A dot (the i's).
+            pb.line_to(fx + 0.5, fy);
+        }
+        for p in &s[1..] {
+            let (x, y) = at(p);
+            pb.line_to(x, y);
+        }
+        if let Some(path) = pb.finish() {
+            pix.stroke_path(&path, &paint, &stroke, tiny_skia::Transform::identity(), None);
+        }
+    }
+    Some((w, h, pix.take()))
 }
 
 #[cfg(windows)]
@@ -188,6 +249,25 @@ mod tests {
             let pts: Vec<InkPoint> = (0..8).map(|k| InkPoint { x: x0 + k as f32, y: y + if k % 2 == 0 { 0.0 } else { 11.0 }, pressure: 0.5, t_ms: k * 10 }).collect();
             sheet.add_stroke(Brush::default(), &pts).unwrap();
         }
+    }
+
+    #[test]
+    fn a_line_is_drawn_black_on_white_at_reading_size() {
+        let a: Vec<InkPoint> = (0..20).map(|k| InkPoint { x: 10.0 + k as f32, y: 100.0 + (k % 5) as f32 * 3.0, pressure: 0.5, t_ms: k * 10 }).collect();
+        let dot = [InkPoint { x: 40.0, y: 98.0, pressure: 0.5, t_ms: 0 }];
+        let (w, h, rgba) = render_line(&[&a, &dot]).expect("ink");
+        assert_eq!(rgba.len(), (w * h * 4) as usize);
+        // 12 pt tall → about LINE_PX plus the margins; width in proportion.
+        assert!((h as f32 - (LINE_PX + 2.0 * MARGIN_PX)).abs() < 3.0, "{h}");
+        assert!(w > h, "a line is wider than tall: {w}×{h}");
+        let dark = rgba.chunks(4).filter(|p| p[0] < 128).count();
+        let white = rgba.chunks(4).filter(|p| p[0] == 255 && p[3] == 255).count();
+        assert!(dark > 100 && white > dark, "{dark} dark, {white} white");
+        assert!(render_line(&[]).is_none(), "nothing to draw");
+        // Very long lines stay within what Vision takes.
+        let long: Vec<InkPoint> = (0..2).map(|k| InkPoint { x: k as f32 * 5000.0, y: 0.0, pressure: 0.5, t_ms: 0 }).collect();
+        let (w, _, _) = render_line(&[&long]).expect("ink");
+        assert!(w <= 6001, "{w}");
     }
 
     #[test]

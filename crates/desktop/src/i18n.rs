@@ -2,8 +2,8 @@
 //! gives "Pen" in English and "Stift" in German. Texts with values use `{}` placeholders filled
 //! in order with [`trf`]; the few German words that need different English words in different
 //! places go through [`trc`] with a context. The language follows the system on Windows (the
-//! user's UI language); on Linux the apps stay German as they always were; `N0TE_LANG=de|en` or
-//! the settings override both.
+//! user's UI language) and on the iPad (the first preferred language); on Linux the apps stay
+//! German as they always were; `N0TE_LANG=de|en` or the settings override both.
 //! A text missing from the English table ([`en`]) shows in German (so nothing is ever blank);
 //! a test makes sure every `tr` in the sources has its English.
 
@@ -66,7 +66,11 @@ pub fn system() -> Lang {
         // Primary language 0x07 = German.
         if id & 0x3ff == 0x07 { Lang::De } else { Lang::En }
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "ios")]
+    {
+        if crate::ios::preferred_language().is_none_or(|l| l.starts_with("de")) { Lang::De } else { Lang::En }
+    }
+    #[cfg(not(any(windows, target_os = "ios")))]
     {
         Lang::De
     }

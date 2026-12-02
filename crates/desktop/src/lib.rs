@@ -11,6 +11,7 @@ pub mod gestures;
 pub mod handover;
 pub mod i18n;
 pub mod inkpic;
+pub mod ios;
 pub mod latex;
 pub mod library;
 pub mod live;
@@ -29,6 +30,9 @@ pub mod sidebar;
 pub mod split;
 pub mod tablet;
 pub mod theme;
+pub mod tour;
+#[cfg(feature = "typst-math")]
+pub mod typst_math;
 pub mod ui;
 pub mod updater;
 pub mod webcam;
@@ -156,6 +160,10 @@ pub fn run(import: Option<std::path::PathBuf>) -> iced::Result {
 /// Runs the app as `mode` (see [`Mode`]).
 pub fn run_as(mode: Mode, import: Option<std::path::PathBuf>) -> iced::Result {
     set_mode(mode);
+    // The iPad: the sync service is part of the app, from the start.
+    if ios::supported() {
+        live::start_service();
+    }
     // Invite links clicked while n0te runs come here (see main: a second start hands them over).
     handover::listen(mode);
     let root = app::default_root();
@@ -169,6 +177,10 @@ pub fn run_as(mode: Mode, import: Option<std::path::PathBuf>) -> iced::Result {
         .antialiasing(true)
         .default_font(theme::SANS);
     for font in theme::FONT_DATA {
+        app = app.font(font);
+    }
+    // The iPad: system fonts for the characters n0te's fonts don't have.
+    for font in ios::fallback_fonts() {
         app = app.font(font);
     }
     let r = app.run();

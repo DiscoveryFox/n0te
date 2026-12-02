@@ -6,6 +6,29 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [Unreleased]
+
+n0te for iPad: the tablet app on iPadOS.
+
+### Added
+
+- iPad: n0te Tablet built for iPadOS 17 and newer (`n0te-<version>-ipad.ipa`, installs with
+  AltStore, SideStore or Sideloadly; see README › Install › iPad). The Apple Pencil writes with
+  force, tilt and every 240 Hz sample, hovers (iPads with pencil hover), rests the palm, and its
+  double tap or squeeze switches to the eraser or the last tool as the iPad's Apple Pencil
+  settings say. The on-screen and hardware keyboards type, copy and paste use the iPad's
+  clipboard, the screen's corners, home indicator and keyboard stay clear of the controls.
+- iPad: the sync service runs inside the app (pairing, live, guests while n0te is open); invite
+  links (`n0te://` and the web form) open n0te; PDFs and notebooks come from Files ("Aus Dateien
+  …", or "Open in n0te"), exports go to the share sheet and to "n0te" in Files; the camera scans
+  pairing and invite codes; handwriting search reads with Apple's Vision on the device; LaTeX
+  formulas are set by Typst inside the app (no TeX needed); the language follows the iPad's.
+- n0te Tablet (Windows touch screens, iPad): fingers tap and hold everything the mouse clicks
+  and right-clicks: the bar's menus, a held colour or width, library cards, the page's hold
+  menu, grips and the graph editor.
+- CI builds the iPad app and runs it in the iPad simulator on every push (screenshots of a walk
+  through the app as an artifact); releases carry the .ipa.
+
 ## [0.44.1] - 2026-12-01
 
 Fewer hitches on weak graphics chips and on the tablet's first formula.

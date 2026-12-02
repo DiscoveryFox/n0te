@@ -5,7 +5,8 @@ ships, software by others. Those components remain under their own licenses, lis
 Nothing in n0te's license restricts the rights these licenses grant you for the components.
 
 The Windows installer and portable zip carry this file as `THIRD_PARTY_NOTICES.txt` and the
-full license texts of pdfium and the fonts in the `licenses` folder.
+full license texts of pdfium and the fonts in the `licenses` folder. The iPad app carries
+pdfium as `pdfium.framework`.
 
 ## Fonts
 
@@ -35,6 +36,16 @@ LLVM libc (Apache-2.0 with LLVM exception), simdutf and zlib (zlib License). The
 ship with every build: `licenses/pdfium` in the Windows packages, `LICENSE` and `licenses/` in
 each pdfium-binaries archive.
 
+## Formulas on the iPad
+
+The iPad app sets LaTeX formulas with [Typst](https://typst.app) (Apache-2.0, listed with the
+crates below). It carries the Typst definitions of [MiTeX](https://github.com/mitex-rs/mitex)
+0.2.4 (`crates/desktop/typst/mitex`, Apache-2.0, Copyright the MiTeX authors; the license text
+is next to them; changed to work with Typst 0.15 and without the xarrow package) and the fonts
+of typst-assets: New Computer Modern and New Computer Modern Math (GUST Font License),
+Libertinus Serif (SIL Open Font License 1.1) and DejaVu Sans Mono (Bitstream Vera / DejaVu
+license).
+
 ## Android app libraries
 
 | Library | License |
@@ -47,32 +58,32 @@ each pdfium-binaries archive.
 
 ## Rust crates
 
-678 crates from [crates.io](https://crates.io) are compiled into n0te Laptop,
+889 crates from [crates.io](https://crates.io) are compiled into n0te Laptop,
 n0te Tablet, n0te-sync and the Android app's native library. Each crate's license file and
 copyright notice are in its source package on crates.io (and in `~/.cargo/registry` after a
 build). Licenses, by how many crates use them:
 
 | License (SPDX) | Crates |
 |---|---|
-| Apache-2.0 OR MIT | 396 |
-| MIT | 160 |
-| Apache-2.0 OR MIT OR Zlib | 19 |
-| Unicode-3.0 | 18 |
-| Apache-2.0 | 12 |
-| BSD-3-Clause | 10 |
-| MIT OR Unlicense | 8 |
+| Apache-2.0 OR MIT | 487 |
+| MIT | 215 |
+| Apache-2.0 OR MIT OR Zlib | 45 |
+| Apache-2.0 | 35 |
+| Unicode-3.0 | 27 |
+| BSD-3-Clause | 11 |
+| MIT OR Unlicense | 10 |
 | MPL-2.0 | 8 |
 | BSD-2-Clause | 7 |
+| Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 5 |
 | Zlib | 4 |
-| Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 4 |
 | BSL-1.0 | 3 |
 | Apache-2.0 OR ISC OR MIT | 3 |
 | ISC | 3 |
+| Apache-2.0 OR BSD-3-Clause | 3 |
+| (MIT OR Apache-2.0) AND Unicode-3.0 | 3 |
 | MPL-2.0+ | 2 |
 | 0BSD | 2 |
-| Apache-2.0 OR BSD-3-Clause | 2 |
 | Apache-2.0 OR BSD-3-Clause OR MIT | 2 |
-| (MIT OR Apache-2.0) AND Unicode-3.0 | 2 |
 | Apache-2.0 OR BSD-2-Clause OR MIT | 2 |
 | 0BSD OR Apache-2.0 OR MIT | 1 |
 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | 1 |
@@ -81,6 +92,7 @@ build). Licenses, by how many crates use them:
 | CC0-1.0 | 1 |
 | Apache-2.0 OR CC0-1.0 | 1 |
 | Apache-2.0 AND ISC | 1 |
+| 0BSD OR CC0-1.0 | 1 |
 | (MIT OR Apache-2.0) AND ISC | 1 |
 | Apache-2.0 OR BSL-1.0 | 1 |
 | Apache-2.0 OR GPL-2.0-only | 1 |
@@ -97,6 +109,7 @@ build). Licenses, by how many crates use them:
 | aead | 0.5.2 | Apache-2.0 OR MIT | RustCrypto Developers |
 | aes | 0.8.4 | Apache-2.0 OR MIT | RustCrypto Developers |
 | aes-gcm | 0.10.3 | Apache-2.0 OR MIT | RustCrypto Developers |
+| ahash | 0.7.9 | Apache-2.0 OR MIT | Tom Kaitchuck |
 | ahash | 0.8.12 | Apache-2.0 OR MIT | Tom Kaitchuck |
 | aho-corasick | 1.1.5 | MIT OR Unlicense | Andrew Gallant |
 | aligned | 0.4.3 | Apache-2.0 OR MIT | – |
@@ -107,6 +120,7 @@ build). Licenses, by how many crates use them:
 | anstyle | 1.0.14 | Apache-2.0 OR MIT | – |
 | anyhow | 1.0.104 | Apache-2.0 OR MIT | David Tolnay |
 | append-only-bytes | 0.1.12 | MIT | zxch3n |
+| approx | 0.5.1 | Apache-2.0 | Brendan Zabarauskas |
 | arbitrary | 1.5.0 | Apache-2.0 OR MIT | The Rust-Fuzz Project Developers, Nick Fitzgerald, Manish Goregaokar, Simonas Kazlauskas, Brian L. Troutwine, Corey Farwell |
 | arc-swap | 1.9.5 | Apache-2.0 OR MIT | Michal 'vorner' Vaner |
 | archery | 1.2.3 | MIT | Diogo Sousa |
@@ -125,12 +139,15 @@ build). Licenses, by how many crates use them:
 | av-scenechange | 0.14.1 | MIT | Josh Holmer |
 | av1-grain | 0.2.5 | BSD-2-Clause | – |
 | avif-serialize | 0.8.9 | BSD-3-Clause | Kornel Lesiński |
+| az | 1.3.0 | Apache-2.0 OR MIT | – |
 | backon | 1.6.0 | Apache-2.0 | – |
 | base16ct | 1.0.0 | Apache-2.0 OR MIT | RustCrypto Developers |
 | base64 | 0.22.1 | Apache-2.0 OR MIT | Marshall Pierce |
 | base64 | 0.23.1 | Apache-2.0 OR MIT | Marshall Pierce |
 | base64ct | 1.8.3 | Apache-2.0 OR MIT | RustCrypto Developers |
 | basic-toml | 0.1.10 | Apache-2.0 OR MIT | Alex Crichton, David Tolnay |
+| beef | 0.5.2 | Apache-2.0 OR MIT | Maciej Hirsz |
+| biblatex | 0.12.0 | Apache-2.0 OR MIT | Martin Haug |
 | bincode | 1.3.3 | MIT | Ty Overby, Francesco Mazzoli, David Tolnay, Zoey Riordan |
 | bit-set | 0.8.0 | Apache-2.0 OR MIT | Alexis Beingessner |
 | bit-vec | 0.8.0 | Apache-2.0 OR MIT | Alexis Beingessner |
@@ -138,10 +155,17 @@ build). Licenses, by how many crates use them:
 | bitflags | 1.3.2 | Apache-2.0 OR MIT | The Rust Project Developers |
 | bitflags | 2.13.2 | Apache-2.0 OR MIT | The Rust Project Developers |
 | bitstream-io | 4.10.0 | Apache-2.0 OR MIT | Brian Langenberger |
+| bitvec | 1.1.1 | MIT | – |
 | blake3 | 1.8.7 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | Jack O'Connor, Samuel Neves |
+| block | 0.1.6 | MIT | Steven Sheldon |
 | block-buffer | 0.10.4 | Apache-2.0 OR MIT | RustCrypto Developers |
 | block-buffer | 0.12.1 | Apache-2.0 OR MIT | RustCrypto Developers |
+| block2 | 0.5.1 | MIT | Steven Sheldon, Mads Marquart |
+| block2 | 0.6.2 | MIT | Mads Marquart |
 | bumpalo | 3.20.4 | Apache-2.0 OR MIT | Nick Fitzgerald |
+| by_address | 1.2.1 | Apache-2.0 OR MIT | Matt Brubeck |
+| bytecheck | 0.6.12 | MIT | David Koloski |
+| bytecheck_derive | 0.6.12 | MIT | David Koloski |
 | bytemuck | 1.25.2 | Apache-2.0 OR MIT OR Zlib | Lokathor |
 | bytemuck_derive | 1.12.1 | Apache-2.0 OR MIT OR Zlib | Lokathor |
 | byteorder | 1.5.0 | MIT OR Unlicense | Andrew Gallant |
@@ -157,8 +181,14 @@ build). Licenses, by how many crates use them:
 | cesu8 | 1.1.0 | Apache-2.0 OR MIT | Eric Kidd |
 | cfg-if | 1.0.5 | Apache-2.0 OR MIT | Alex Crichton |
 | chacha20 | 0.10.2 | Apache-2.0 OR MIT | RustCrypto Developers |
+| chinese-number | 0.7.8 | MIT | Magic Len |
+| chinese-variant | 1.1.6 | MIT | Magic Len |
 | chrono | 0.4.45 | Apache-2.0 OR MIT | – |
+| ciborium | 0.2.2 | Apache-2.0 | Nathaniel McCallum |
+| ciborium-io | 0.2.2 | Apache-2.0 | Nathaniel McCallum |
+| ciborium-ll | 0.2.2 | Apache-2.0 | Nathaniel McCallum |
 | cipher | 0.4.4 | Apache-2.0 OR MIT | RustCrypto Developers |
+| citationberg | 0.7.0 | Apache-2.0 OR MIT | Martin Haug |
 | clap | 4.6.8 | Apache-2.0 OR MIT | – |
 | clap_builder | 4.6.7 | Apache-2.0 OR MIT | – |
 | clap_derive | 4.6.8 | Apache-2.0 OR MIT | – |
@@ -169,15 +199,24 @@ build). Licenses, by how many crates use them:
 | cmov | 0.5.4 | Apache-2.0 OR MIT | RustCrypto Developers |
 | cobs | 0.3.0 | Apache-2.0 OR MIT | Allen Welkie, James Munns |
 | codespan-reporting | 0.12.0 | Apache-2.0 | Brendan Zabarauskas |
+| codex | 0.3.0 | Apache-2.0 | The Typst Project Developers |
+| color | 0.3.3 | Apache-2.0 OR MIT | – |
 | color_quant | 1.1.0 | MIT | nwin |
 | combine | 4.6.9 | MIT | Markus Westerlind |
+| comemo | 0.5.1 | Apache-2.0 OR MIT | Laurenz |
+| comemo-macros | 0.5.1 | Apache-2.0 OR MIT | Laurenz |
 | concurrent-queue | 2.5.0 | Apache-2.0 OR MIT | Stjepan Glavina, Taiki Endo, John Nunley |
 | const-oid | 0.10.3 | Apache-2.0 OR MIT | RustCrypto Developers |
 | constant_time_eq | 0.4.2 | Apache-2.0 OR CC0-1.0 OR MIT-0 | Cesar Eduardo Barros |
 | convert_case | 0.10.0 | MIT | rutrum |
 | cordyceps | 0.3.5 | MIT | Eliza Weisman |
+| core-foundation | 0.10.1 | Apache-2.0 OR MIT | The Servo Project Developers |
+| core-foundation | 0.9.4 | Apache-2.0 OR MIT | The Servo Project Developers |
+| core-foundation-sys | 0.8.7 | Apache-2.0 OR MIT | The Servo Project Developers |
+| core-graphics-types | 0.2.0 | Apache-2.0 OR MIT | The Servo Project Developers |
 | core_maths | 0.1.1 | MIT | Robert Bastian |
 | cosmic-text | 0.15.0 | Apache-2.0 OR MIT | Jeremy Soller |
+| countme | 3.0.1 | Apache-2.0 OR MIT | Aleksey Kladov |
 | cpufeatures | 0.2.17 | Apache-2.0 OR MIT | RustCrypto Developers |
 | cpufeatures | 0.3.1 | Apache-2.0 OR MIT | RustCrypto Developers |
 | crc32fast | 1.5.5 | Apache-2.0 OR MIT | Sam Rijs, Alex Crichton |
@@ -187,6 +226,8 @@ build). Licenses, by how many crates use them:
 | cryoglyph | 0.1.0 | Apache-2.0 OR MIT OR Zlib | Héctor Ramón Jiménez |
 | crypto-common | 0.1.7 | Apache-2.0 OR MIT | RustCrypto Developers |
 | crypto-common | 0.2.2 | Apache-2.0 OR MIT | RustCrypto Developers |
+| csv | 1.4.0 | MIT OR Unlicense | Andrew Gallant |
+| csv-core | 0.1.13 | MIT OR Unlicense | Andrew Gallant |
 | ctor | 0.10.1 | Apache-2.0 OR MIT | Matt Mastracci |
 | ctr | 0.9.2 | Apache-2.0 OR MIT | RustCrypto Developers |
 | ctutils | 0.4.8 | Apache-2.0 OR MIT | RustCrypto Developers |
@@ -209,6 +250,8 @@ build). Licenses, by how many crates use them:
 | diff | 0.1.13 | Apache-2.0 OR MIT | Utkarsh Kukreti |
 | digest | 0.10.7 | Apache-2.0 OR MIT | RustCrypto Developers |
 | digest | 0.11.3 | Apache-2.0 OR MIT | RustCrypto Developers |
+| dispatch | 0.2.0 | MIT | Steven Sheldon |
+| dispatch2 | 0.3.1 | Apache-2.0 OR MIT OR Zlib | Mads Marquart, Mary |
 | displaydoc | 0.2.7 | Apache-2.0 OR MIT | Jane Lusby |
 | dlib | 0.5.3 | MIT | Elinor Berger |
 | dlopen2 | 0.8.2 | MIT | Szymon Wieloch, Ahmed Masud, OpenByte |
@@ -216,15 +259,19 @@ build). Licenses, by how many crates use them:
 | downcast-rs | 1.2.1 | Apache-2.0 OR MIT | Ashish Myles, Runji Wang |
 | dpi | 0.1.2 | Apache-2.0 AND MIT | – |
 | dtor | 0.8.1 | Apache-2.0 OR MIT | Matt Mastracci |
+| ecow | 0.2.6 | Apache-2.0 OR MIT | Laurenz |
 | ed25519 | 3.0.0 | Apache-2.0 OR MIT | RustCrypto Developers |
 | ed25519-dalek | 3.0.0 | BSD-3-Clause | isis lovecruft, Tony Arcieri, Michael Rosenberg |
 | either | 1.19.0 | Apache-2.0 OR MIT | – |
 | embedded-io | 0.4.0 | Apache-2.0 OR MIT | – |
 | embedded-io | 0.6.1 | Apache-2.0 OR MIT | – |
+| ena | 0.14.4 | Apache-2.0 OR MIT | Niko Matsakis |
 | ensure-cov | 0.1.0 | Apache-2.0 OR MIT | Zixuan Chen |
 | enum-as-inner | 0.5.1 | Apache-2.0 OR MIT | Benjamin Fry |
 | enum-as-inner | 0.6.1 | Apache-2.0 OR MIT | Benjamin Fry |
 | enum-assoc | 1.4.2 | Apache-2.0 OR MIT | Griffin O'Neill |
+| enum-ordinalize | 4.4.2 | MIT | – |
+| enum-ordinalize-derive | 4.4.2 | MIT | – |
 | enum_dispatch | 0.3.13 | Apache-2.0 OR MIT | Anton Lazarev |
 | equator | 0.4.2 | MIT | sarah |
 | equator-macro | 0.4.2 | MIT | sarah |
@@ -238,6 +285,8 @@ build). Licenses, by how many crates use them:
 | fastrand | 2.5.0 | Apache-2.0 OR MIT | Stjepan Glavina |
 | fax | 0.2.7 | MIT | Sebastian K |
 | fdeflate | 0.3.7 | Apache-2.0 OR MIT | The image-rs Developers |
+| fearless_simd | 0.4.1 | Apache-2.0 OR MIT | Raph Levien |
+| fearless_simd | 1.3.0 | Apache-2.0 OR MIT | Raph Levien |
 | fixedbitset | 0.5.9 | Apache-2.0 OR MIT | bluss |
 | flate2 | 1.1.11 | Apache-2.0 OR MIT | Alex Crichton, Josh Triplett |
 | float-cmp | 0.9.0 | MIT | Mike Dilger |
@@ -246,11 +295,16 @@ build). Licenses, by how many crates use them:
 | foldhash | 0.1.5 | Zlib | Orson Peters |
 | foldhash | 0.2.0 | Zlib | Orson Peters |
 | font-types | 0.10.1 | Apache-2.0 OR MIT | – |
+| font-types | 0.11.3 | Apache-2.0 OR MIT | – |
 | font-types | 0.12.7 | Apache-2.0 OR MIT | – |
 | fontconfig-parser | 0.5.8 | MIT | – |
 | fontdb | 0.23.0 | MIT | Yevhenii Reizner |
+| foreign-types | 0.5.0 | Apache-2.0 OR MIT | Steven Fackler |
+| foreign-types-macros | 0.2.4 | Apache-2.0 OR MIT | Steven Fackler |
+| foreign-types-shared | 0.3.1 | Apache-2.0 OR MIT | Steven Fackler |
 | form_urlencoded | 1.2.2 | Apache-2.0 OR MIT | The rust-url developers |
 | fs-err | 3.3.2 | Apache-2.0 OR MIT | Andrew Hickman |
+| funty | 2.0.0 | MIT | myrrlyn |
 | futures | 0.3.34 | Apache-2.0 OR MIT | – |
 | futures-buffered | 0.2.14 | MIT | Conrad Ludgate |
 | futures-channel | 0.3.34 | Apache-2.0 OR MIT | – |
@@ -262,6 +316,7 @@ build). Licenses, by how many crates use them:
 | futures-sink | 0.3.34 | Apache-2.0 OR MIT | – |
 | futures-task | 0.3.34 | Apache-2.0 OR MIT | – |
 | futures-util | 0.3.34 | Apache-2.0 OR MIT | – |
+| fxhash | 0.2.1 | Apache-2.0 OR MIT | cbreeden |
 | g2gen | 1.2.2 | Apache-2.0 OR MIT | WanzenBug |
 | g2p | 1.2.2 | Apache-2.0 OR MIT | WanzenBug |
 | g2poly | 1.2.2 | Apache-2.0 OR MIT | WanzenBug |
@@ -275,6 +330,8 @@ build). Licenses, by how many crates use them:
 | gif | 0.13.3 | Apache-2.0 OR MIT | The image-rs Developers |
 | gif | 0.14.2 | Apache-2.0 OR MIT | The image-rs Developers |
 | glam | 0.25.0 | Apache-2.0 OR MIT | Cameron Hart |
+| glidesort | 0.1.2 | Apache-2.0 OR MIT | Orson Peters |
+| glifo | 0.1.1 | Apache-2.0 OR MIT | – |
 | glob | 0.3.4 | Apache-2.0 OR MIT | The Rust Project Developers |
 | glow | 0.16.0 | Apache-2.0 OR MIT OR Zlib | Joshua Groves, Dzmitry Malyshau |
 | glutin_wgl_sys | 0.6.1 | Apache-2.0 | Kirill Chibisov |
@@ -285,14 +342,28 @@ build). Licenses, by how many crates use them:
 | gpu-descriptor | 0.3.2 | Apache-2.0 OR MIT | Zakarum |
 | gpu-descriptor-types | 0.2.0 | Apache-2.0 OR MIT | Zakarum |
 | guillotiere | 0.6.2 | Apache-2.0 OR MIT | Nicolas Silva |
+| guillotiere | 0.7.0 | Apache-2.0 OR MIT | Nicolas Silva |
 | h2 | 0.4.20 | MIT | Carl Lerche, Sean McArthur |
 | half | 2.7.1 | Apache-2.0 OR MIT | Kathryn Long |
 | harfrust | 0.3.2 | MIT | – |
 | hash32 | 0.2.1 | Apache-2.0 OR MIT | Jorge Aparicio |
 | hash32 | 0.3.1 | Apache-2.0 OR MIT | Jorge Aparicio |
+| hashbrown | 0.12.3 | Apache-2.0 OR MIT | Amanieu d'Antras |
+| hashbrown | 0.14.5 | Apache-2.0 OR MIT | Amanieu d'Antras |
 | hashbrown | 0.15.5 | Apache-2.0 OR MIT | Amanieu d'Antras |
 | hashbrown | 0.16.1 | Apache-2.0 OR MIT | Amanieu d'Antras |
 | hashbrown | 0.17.1 | Apache-2.0 OR MIT | – |
+| hayagriva | 0.10.1 | Apache-2.0 OR MIT | Martin Haug |
+| hayro | 0.7.1 | Apache-2.0 OR MIT | Laurenz Stampfl |
+| hayro-ccitt | 0.3.0 | Apache-2.0 OR MIT | Laurenz Stampfl |
+| hayro-ccitt | 0.4.0 | Apache-2.0 OR MIT | Laurenz Stampfl |
+| hayro-cmap | 0.1.1 | Apache-2.0 OR MIT | Laurenz Stampfl |
+| hayro-interpret | 0.7.0 | Apache-2.0 OR MIT | Laurenz Stampfl |
+| hayro-jbig2 | 0.3.1 | Apache-2.0 OR MIT | Laurenz Stampfl |
+| hayro-jpeg2000 | 0.3.5 | Apache-2.0 OR MIT | Laurenz Stampfl |
+| hayro-postscript | 0.2.0 | Apache-2.0 OR MIT | Laurenz Stampfl |
+| hayro-svg | 0.7.0 | Apache-2.0 OR MIT | Laurenz Stampfl |
+| hayro-syntax | 0.7.2 | Apache-2.0 OR MIT | Laurenz Stampfl |
 | heapless | 0.7.17 | Apache-2.0 OR MIT | Jorge Aparicio, Per Lindgren, Emil Fresk |
 | heapless | 0.8.0 | Apache-2.0 OR MIT | Jorge Aparicio, Per Lindgren, Emil Fresk |
 | heapless | 0.9.4 | Apache-2.0 OR MIT | Jorge Aparicio, Per Lindgren, Emil Fresk |
@@ -308,6 +379,7 @@ build). Licenses, by how many crates use them:
 | hyper | 1.12.0 | MIT | Sean McArthur |
 | hyper-rustls | 0.27.10 | Apache-2.0 OR ISC OR MIT | – |
 | hyper-util | 0.1.21 | MIT | Sean McArthur |
+| hypher | 0.1.8 | Apache-2.0 OR MIT | Laurenz |
 | iana-time-zone | 0.1.65 | Apache-2.0 OR MIT | Andrew Straw, René Kijewski, Ryan Lopopolo |
 | iced | 0.14.0 | MIT | Héctor Ramón Jiménez |
 | iced_core | 0.14.0 | MIT | Héctor Ramón Jiménez |
@@ -322,13 +394,22 @@ build). Licenses, by how many crates use them:
 | iced_wgpu | 0.14.0 | MIT | Héctor Ramón Jiménez |
 | iced_widget | 0.14.2 | MIT | Héctor Ramón Jiménez |
 | iced_winit | 0.14.1 | MIT | Héctor Ramón Jiménez |
+| icu_collator | 2.4.0 | Unicode-3.0 | The ICU4X Project Developers |
+| icu_collator_data | 2.4.0 | Unicode-3.0 | The ICU4X Project Developers |
 | icu_collections | 2.4.0 | Unicode-3.0 | The ICU4X Project Developers |
+| icu_locale | 2.4.0 | Unicode-3.0 | The ICU4X Project Developers |
 | icu_locale_core | 2.4.0 | Unicode-3.0 | The ICU4X Project Developers |
+| icu_locale_data | 2.4.0 | Unicode-3.0 | The ICU4X Project Developers |
+| icu_locale_fallback | 2.4.0 | Unicode-3.0 | The ICU4X Project Developers |
+| icu_locale_fallback_data | 2.4.0 | Unicode-3.0 | The ICU4X Project Developers |
 | icu_normalizer | 2.4.0 | Unicode-3.0 | The ICU4X Project Developers |
 | icu_normalizer_data | 2.4.0 | Unicode-3.0 | The ICU4X Project Developers |
 | icu_properties | 2.4.0 | Unicode-3.0 | The ICU4X Project Developers |
 | icu_properties_data | 2.4.0 | Unicode-3.0 | The ICU4X Project Developers |
 | icu_provider | 2.4.0 | Unicode-3.0 | The ICU4X Project Developers |
+| icu_provider_blob | 2.4.0 | Unicode-3.0 | The ICU4X Project Developers |
+| icu_segmenter | 2.4.0 | Unicode-3.0 | The ICU4X Project Developers |
+| icu_segmenter_data | 2.4.0 | Unicode-3.0 | The ICU4X Project Developers |
 | ident_case | 1.0.1 | Apache-2.0 OR MIT | Ted Driggs |
 | identity-hash | 0.1.0 | Apache-2.0 OR MIT | – |
 | idna | 1.1.0 | Apache-2.0 OR MIT | The rust-url developers |
@@ -337,6 +418,7 @@ build). Licenses, by how many crates use them:
 | image | 0.25.10 | Apache-2.0 OR MIT | The image-rs Developers |
 | image-webp | 0.2.4 | Apache-2.0 OR MIT | – |
 | imagesize | 0.13.0 | MIT | Maid Dog |
+| imagesize | 0.14.0 | MIT | Maid Dog |
 | imbl | 7.0.2 | MPL-2.0+ | Bodil Stokke, Joe Neeman, Arthur Silva |
 | imbl-sized-chunks | 0.2.0 | MPL-2.0+ | Bodil Stokke, Joe Neeman, Arthur Silva |
 | imgref | 1.12.3 | Apache-2.0 OR CC0-1.0 | Kornel Lesiński |
@@ -364,6 +446,7 @@ build). Licenses, by how many crates use them:
 | khronos-egl | 6.0.0 | Apache-2.0 OR MIT | Timothée Haudebourg, Sean Kerr |
 | kurbo | 0.10.4 | Apache-2.0 OR MIT | Raph Levien |
 | kurbo | 0.11.3 | Apache-2.0 OR MIT | Raph Levien |
+| kurbo | 0.13.1 | Apache-2.0 OR MIT | – |
 | leb128 | 0.2.7 | Apache-2.0 OR MIT | Nick Fitzgerald, Philip Craig |
 | lebe | 0.5.3 | BSD-3-Clause | johannesvollmer |
 | libc | 0.2.191 | Apache-2.0 OR MIT | – |
@@ -375,10 +458,14 @@ build). Licenses, by how many crates use them:
 | linux-raw-sys | 0.12.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Dan Gohman |
 | linux-raw-sys | 0.4.15 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Dan Gohman |
 | linuxvideo | 0.3.5 | 0BSD | – |
+| lipsum | 0.9.1 | MIT | Martin Geisler |
 | litemap | 0.8.3 | Unicode-3.0 | The ICU4X Project Developers |
 | litrs | 1.0.1 | Apache-2.0 OR MIT | Lukas Kalbertodt |
 | lock_api | 0.4.14 | Apache-2.0 OR MIT | Amanieu d'Antras |
 | log | 0.4.35 | Apache-2.0 OR MIT | The Rust Project Developers |
+| logos | 0.13.0 | Apache-2.0 OR MIT | Maciej Hirsz |
+| logos-codegen | 0.13.0 | Apache-2.0 OR MIT | Maciej Hirsz |
+| logos-derive | 0.13.0 | Apache-2.0 OR MIT | Maciej Hirsz |
 | loop9 | 0.1.5 | MIT | Kornel |
 | loro | 1.18.0 | MIT | Zixuan Chen, Liang Zhao |
 | loro-common | 1.18.0 | MIT | Zixuan Chen, Liang Zhao |
@@ -398,15 +485,24 @@ build). Licenses, by how many crates use them:
 | lyon_tessellation | 1.0.23 | Apache-2.0 OR MIT | Nicolas Silva |
 | lz4_flex | 0.11.7 | MIT | Pascal Seitz, Arthur Silva, ticki |
 | mac-addr | 0.3.0 | MIT | shellrow |
+| malloc_buf | 0.0.6 | MIT | Steven Sheldon |
 | maybe-owned | 0.3.4 | Apache-2.0 OR MIT | Philipp korber, darkstalker, daboross, Zac Burns (That3Percent) |
 | maybe-rayon | 0.1.1 | MIT | – |
 | md5 | 0.7.0 | Apache-2.0 OR MIT | Ivan Ukhov, Kamal Ahmad, Konstantin Stepanov, Lukas Kalbertodt, Nathan Musoke, Scott Mabin, Tony Arcieri, Wim de With, Yosef Dinerstein |
 | memchr | 2.8.3 | MIT OR Unlicense | Andrew Gallant, bluss |
 | memmap2 | 0.9.12 | Apache-2.0 OR MIT | Dan Burkert, Yevhenii Reizner, The Contributors |
+| memoffset | 0.9.1 | MIT | Gilad Naaman |
+| metal | 0.32.0 | Apache-2.0 OR MIT | gfx-rs developers |
 | minimal-lexical | 0.2.1 | Apache-2.0 OR MIT | Alex Huszagh |
 | miniz_oxide | 0.8.9 | Apache-2.0 OR MIT OR Zlib | Frommi, oyvindln, Rich Geldreich richgel99@gmail.com |
 | miniz_oxide | 0.9.1 | Apache-2.0 OR MIT OR Zlib | Frommi, oyvindln, Rich Geldreich richgel99@gmail.com |
 | mio | 1.2.5 | MIT | Carl Lerche, Thomas de Zeeuw, Tokio Contributors |
+| mitex | 0.2.4 | Apache-2.0 | Myriad-Dreamin, OrangeX4, mgt |
+| mitex-glob | 0.2.4 | Apache-2.0 | Myriad-Dreamin, OrangeX4, mgt |
+| mitex-lexer | 0.2.4 | Apache-2.0 | Myriad-Dreamin, OrangeX4, mgt |
+| mitex-parser | 0.2.4 | Apache-2.0 | Myriad-Dreamin, OrangeX4, mgt |
+| mitex-spec | 0.2.4 | Apache-2.0 | Myriad-Dreamin, OrangeX4, mgt |
+| mitex-spec-gen | 0.2.4 | Apache-2.0 | Myriad-Dreamin, OrangeX4, mgt |
 | moxcms | 0.8.1 | Apache-2.0 OR BSD-3-Clause | Radzivon Bartoshyk |
 | multiversion | 0.8.1 | Apache-2.0 OR MIT | Caleb Zulawski |
 | multiversion-macros | 0.8.1 | Apache-2.0 OR MIT | Caleb Zulawski |
@@ -446,11 +542,58 @@ build). Licenses, by how many crates use them:
 | num-traits | 0.2.19 | Apache-2.0 OR MIT | The Rust Project Developers |
 | num_enum | 0.7.6 | Apache-2.0 OR BSD-3-Clause OR MIT | Daniel Wagner-Hall, Daniel Henry-Mantilla, Vincent Esche |
 | num_enum_derive | 0.7.6 | Apache-2.0 OR BSD-3-Clause OR MIT | Daniel Wagner-Hall, Daniel Henry-Mantilla, Vincent Esche |
+| objc | 0.2.7 | MIT | Steven Sheldon |
+| objc-sys | 0.3.5 | MIT | Mads Marquart |
+| objc2 | 0.5.3 | MIT | Steven Sheldon, Mads Marquart |
+| objc2 | 0.6.5 | MIT | Mads Marquart |
+| objc2-av-foundation | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-avf-audio | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-cloud-kit | 0.2.2 | MIT | – |
+| objc2-cloud-kit | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-contacts | 0.2.2 | MIT | – |
+| objc2-core-audio | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-core-audio-types | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-core-data | 0.2.2 | MIT | – |
+| objc2-core-data | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-core-foundation | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-core-graphics | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-core-image | 0.2.2 | MIT | – |
+| objc2-core-image | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-core-location | 0.2.2 | MIT | – |
+| objc2-core-location | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-core-media | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-core-ml | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-core-text | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-core-video | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-encode | 4.1.0 | MIT | Mads Marquart |
+| objc2-foundation | 0.2.2 | MIT | – |
+| objc2-foundation | 0.3.2 | MIT | – |
+| objc2-image-io | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-io-surface | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-link-presentation | 0.2.2 | MIT | – |
+| objc2-media-toolbox | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-metal | 0.2.2 | MIT | – |
+| objc2-metal | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-quartz-core | 0.2.2 | MIT | – |
+| objc2-quartz-core | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-security | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-symbols | 0.2.2 | MIT | – |
+| objc2-system-configuration | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-ui-kit | 0.2.2 | MIT | – |
+| objc2-ui-kit | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-uniform-type-identifiers | 0.2.2 | MIT | – |
+| objc2-uniform-type-identifiers | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-user-notifications | 0.2.2 | MIT | – |
+| objc2-user-notifications | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
+| objc2-vision | 0.3.2 | Apache-2.0 OR MIT OR Zlib | – |
 | once_cell | 1.21.4 | Apache-2.0 OR MIT | Aleksey Kladov |
 | opaque-debug | 0.3.1 | Apache-2.0 OR MIT | RustCrypto Developers |
 | openssl-probe | 0.2.2 | Apache-2.0 OR MIT | Alex Crichton |
 | ordered-float | 5.5.1 | MIT | Jonathan Reem, Matt Brubeck |
 | owned_ttf_parser | 0.25.1 | Apache-2.0 | Alex Butler |
+| palette | 0.7.7 | Apache-2.0 OR MIT | Erik Hedvall |
+| palette_derive | 0.7.7 | Apache-2.0 OR MIT | Erik Hedvall |
+| palette_math | 0.7.7 | Apache-2.0 OR MIT | Erik Hedvall |
 | papaya | 0.2.5 | MIT | Ibraheem Ahmed |
 | parking | 2.2.1 | Apache-2.0 OR MIT | Stjepan Glavina, The Rust Project Developers |
 | parking_lot | 0.12.5 | Apache-2.0 OR MIT | Amanieu d'Antras |
@@ -459,7 +602,13 @@ build). Licenses, by how many crates use them:
 | pastey | 0.1.1 | Apache-2.0 OR MIT | Aditya Kumar, David Tolnay |
 | pdfium-render | 0.9.5 | Apache-2.0 OR MIT | Alastair Carey |
 | pem-rfc7468 | 1.0.0 | Apache-2.0 OR MIT | RustCrypto Developers |
+| peniko | 0.6.1 | Apache-2.0 OR MIT | – |
 | percent-encoding | 2.3.2 | Apache-2.0 OR MIT | The rust-url developers |
+| phf | 0.13.1 | MIT | Steven Fackler |
+| phf_generator | 0.13.1 | MIT | Steven Fackler |
+| phf_macros | 0.13.1 | MIT | Steven Fackler |
+| phf_shared | 0.13.1 | MIT | Steven Fackler |
+| pic-scale | 0.7.14 | Apache-2.0 OR BSD-3-Clause | Radzivon Bartoshyk |
 | pico-args | 0.5.0 | MIT | Yevhenii Reizner |
 | pin-project | 1.1.13 | Apache-2.0 OR MIT | – |
 | pin-project-internal | 1.1.13 | Apache-2.0 OR MIT | – |
@@ -471,6 +620,7 @@ build). Licenses, by how many crates use them:
 | png | 0.17.16 | Apache-2.0 OR MIT | The image-rs Developers |
 | png | 0.18.1 | Apache-2.0 OR MIT | The image-rs Developers |
 | polling | 3.11.0 | Apache-2.0 OR MIT | Stjepan Glavina, John Nunley |
+| polycool | 0.4.0 | Apache-2.0 OR MIT | – |
 | polyval | 0.6.2 | Apache-2.0 OR MIT | RustCrypto Developers |
 | portable-atomic | 1.15.0 | Apache-2.0 OR MIT | – |
 | portmapper | 0.20.2 | Apache-2.0 OR MIT | n0 team |
@@ -482,17 +632,23 @@ build). Licenses, by how many crates use them:
 | presser | 0.3.1 | Apache-2.0 OR MIT | Embark, Gray Olson |
 | pretty_assertions | 1.4.1 | Apache-2.0 OR MIT | Colin Kiegel, Florent Fayolle, Tom Milligan |
 | proc-macro-crate | 3.5.0 | Apache-2.0 OR MIT | Bastian Köcher |
+| proc-macro-hack | 0.5.20+deprecated | Apache-2.0 OR MIT | David Tolnay |
 | proc-macro2 | 1.0.107 | Apache-2.0 OR MIT | David Tolnay, Alex Crichton |
 | profiling | 1.0.18 | Apache-2.0 OR MIT | Philip Degarmo |
 | profiling-procmacros | 1.0.18 | Apache-2.0 OR MIT | Philip Degarmo |
+| psm | 0.1.32 | Apache-2.0 OR MIT | Simonas Kazlauskas |
+| ptr_meta | 0.1.4 | MIT | David Koloski |
+| ptr_meta_derive | 0.1.4 | MIT | David Koloski |
 | pxfm | 0.1.30 | Apache-2.0 OR BSD-3-Clause | Radzivon Bartoshyk |
 | qoi | 0.4.1 | Apache-2.0 OR MIT | Ivan Smirnov |
 | qrcode | 0.13.0 | Apache-2.0 OR MIT | kennytm |
 | quick-error | 2.0.1 | Apache-2.0 OR MIT | Paul Colomiets, Colin Kiegel |
+| quick-xml | 0.38.4 | MIT | – |
 | quick-xml | 0.41.0 | MIT | – |
 | quick-xml | 0.42.0 | MIT | – |
 | quick_cache | 0.6.24 | MIT | Arthur Silva |
 | quote | 1.0.47 | Apache-2.0 OR MIT | David Tolnay |
+| radium | 0.7.0 | MIT | Nika Layzell, myrrlyn |
 | rand | 0.10.4 | Apache-2.0 OR MIT | The Rand Project Developers, The Rust Project Developers |
 | rand | 0.8.8 | Apache-2.0 OR MIT | The Rand Project Developers, The Rust Project Developers |
 | rand | 0.9.5 | Apache-2.0 OR MIT | The Rand Project Developers, The Rust Project Developers |
@@ -511,16 +667,26 @@ build). Licenses, by how many crates use them:
 | rayon | 1.12.0 | Apache-2.0 OR MIT | – |
 | rayon-core | 1.13.0 | Apache-2.0 OR MIT | – |
 | read-fonts | 0.35.0 | Apache-2.0 OR MIT | – |
+| read-fonts | 0.39.2 | Apache-2.0 OR MIT | – |
 | read-fonts | 0.41.0 | Apache-2.0 OR MIT | – |
+| regex | 1.13.2 | Apache-2.0 OR MIT | The Rust Project Developers, Andrew Gallant |
 | regex-automata | 0.4.19 | Apache-2.0 OR MIT | The Rust Project Developers, Andrew Gallant |
+| regex-syntax | 0.6.29 | Apache-2.0 OR MIT | The Rust Project Developers |
 | regex-syntax | 0.8.12 | Apache-2.0 OR MIT | The Rust Project Developers, Andrew Gallant |
+| rend | 0.4.2 | MIT | David Koloski |
 | renderdoc-sys | 1.1.0 | Apache-2.0 OR MIT | Eyal Kalderon |
 | reqwest | 0.13.5 | Apache-2.0 OR MIT | Sean McArthur |
 | resvg | 0.45.1 | Apache-2.0 OR MIT | – |
 | rgb | 0.8.53 | MIT | Kornel Lesiński, James Forster |
 | ring | 0.17.14 | Apache-2.0 AND ISC | – |
+| rkyv | 0.7.46 | MIT | David Koloski |
+| rkyv_derive | 0.7.46 | MIT | David Koloski |
+| roman-numerals-rs | 3.1.0 | 0BSD OR CC0-1.0 | Adam Turner |
+| rowan | 0.15.19 | Apache-2.0 OR MIT | Aleksey Kladov |
 | roxmltree | 0.20.0 | Apache-2.0 OR MIT | Yevhenii Reizner |
+| roxmltree | 0.21.2 | Apache-2.0 OR MIT | Yevhenii Reizner |
 | rqrr | 0.11.0 | (MIT OR Apache-2.0) AND ISC | WanzenBug |
+| rust_decimal | 1.43.0 | MIT | Paul Mason |
 | rustc-hash | 1.1.0 | Apache-2.0 OR MIT | The Rust Project Developers |
 | rustc-hash | 2.1.3 | Apache-2.0 OR MIT | The Rust Project Developers |
 | rustix | 0.38.44 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Dan Gohman, Jakub Konka |
@@ -542,6 +708,9 @@ build). Licenses, by how many crates use them:
 | scroll | 0.12.0 | MIT | m4b, Ted Mielczarek |
 | scroll_derive | 0.12.1 | MIT | m4b, Ted Mielczarek, Systemcluster |
 | sctk-adwaita | 0.10.1 | MIT | Poly |
+| seahash | 4.1.0 | MIT | ticki, Tom Almeida |
+| security-framework | 3.7.0 | Apache-2.0 OR MIT | Steven Fackler, Kornel |
+| security-framework-sys | 2.17.0 | Apache-2.0 OR MIT | Steven Fackler, Kornel |
 | seize | 0.5.1 | MIT | Ibraheem Ahmed |
 | self_cell | 1.3.0 | Apache-2.0 OR GPL-2.0-only | Lukas Bergdoll |
 | semver | 1.0.28 | Apache-2.0 OR MIT | David Tolnay |
@@ -552,7 +721,10 @@ build). Licenses, by how many crates use them:
 | serde_core | 1.0.229 | Apache-2.0 OR MIT | Erick Tryzelaar, David Tolnay |
 | serde_derive | 1.0.229 | Apache-2.0 OR MIT | Erick Tryzelaar, David Tolnay |
 | serde_json | 1.0.154 | Apache-2.0 OR MIT | – |
+| serde_path_to_error | 0.1.20 | Apache-2.0 OR MIT | David Tolnay |
+| serde_spanned | 0.6.9 | Apache-2.0 OR MIT | – |
 | serde_spanned | 1.1.3 | Apache-2.0 OR MIT | – |
+| serde_yaml | 0.9.34+deprecated | Apache-2.0 OR MIT | David Tolnay |
 | serdect | 0.4.3 | Apache-2.0 OR MIT | RustCrypto Developers |
 | sha1_smol | 1.0.1 | BSD-3-Clause | Armin Ronacher |
 | sha2 | 0.10.9 | Apache-2.0 OR MIT | RustCrypto Developers |
@@ -568,6 +740,7 @@ build). Licenses, by how many crates use them:
 | simplecss | 0.2.2 | Apache-2.0 OR MIT | – |
 | siphasher | 1.0.4 | Apache-2.0 OR MIT | Frank Denis |
 | skrifa | 0.37.0 | Apache-2.0 OR MIT | – |
+| skrifa | 0.42.1 | Apache-2.0 OR MIT | – |
 | skrifa | 0.44.0 | Apache-2.0 OR MIT | – |
 | slab | 0.4.12 | MIT | Carl Lerche |
 | slotmap | 1.1.1 | Zlib | Orson Peters |
@@ -586,14 +759,18 @@ build). Licenses, by how many crates use them:
 | spirv | 0.3.0+sdk-1.3.268.0 | Apache-2.0 | Lei Zhang |
 | spki | 0.8.1 | Apache-2.0 OR MIT | RustCrypto Developers |
 | stable_deref_trait | 1.2.1 | Apache-2.0 OR MIT | Robert Grosse |
+| stacker | 0.1.25 | Apache-2.0 OR MIT | Alex Crichton, Simonas Kazlauskas |
 | static_assertions | 1.1.0 | Apache-2.0 OR MIT | Nikolai Vazquez |
 | strict-num | 0.1.1 | MIT | Yevhenii Reizner |
 | strsim | 0.11.1 | MIT | Danny Guo, maxbachmann |
+| strum | 0.27.2 | MIT | Peter Glotfelty |
 | strum | 0.28.0 | MIT | Peter Glotfelty |
+| strum_macros | 0.27.2 | MIT | Peter Glotfelty |
 | strum_macros | 0.28.0 | MIT | Peter Glotfelty |
 | subtle | 2.6.1 | BSD-3-Clause | Isis Lovecruft, Henry de Valence |
 | svg_fmt | 0.4.5 | Apache-2.0 OR MIT | Nicolas Silva |
 | svgtypes | 0.15.3 | Apache-2.0 OR MIT | – |
+| svgtypes | 0.16.2 | Apache-2.0 OR MIT | – |
 | swash | 0.2.10 | Apache-2.0 OR MIT | Chad Brokaw |
 | syn | 1.0.109 | Apache-2.0 OR MIT | David Tolnay |
 | syn | 2.0.119 | Apache-2.0 OR MIT | David Tolnay |
@@ -602,10 +779,15 @@ build). Licenses, by how many crates use them:
 | synstructure | 0.14.0 | MIT | Nika Layzell |
 | syntect | 5.3.0 | MIT | Tristan Hume |
 | sys-locale | 0.3.2 | Apache-2.0 OR MIT | 1Password |
+| system-configuration | 0.8.0 | Apache-2.0 OR MIT | Mullvad VPN |
+| system-configuration-sys | 0.6.0 | Apache-2.0 OR MIT | Mullvad VPN |
+| tap | 1.0.1 | MIT | Elliott Linder, myrrlyn |
 | target-features | 0.1.6 | Apache-2.0 OR MIT | Caleb Zulawski |
 | tempfile | 3.27.0 | Apache-2.0 OR MIT | Steven Allen, The Rust Project Developers, Ashley Mannix, Jason White |
 | termcolor | 1.4.1 | MIT OR Unlicense | Andrew Gallant |
+| text-size | 1.1.1 | Apache-2.0 OR MIT | Aleksey Kladov, Christopher Durham (CAD97) |
 | textwrap | 0.16.4 | MIT | – |
+| thin-vec | 0.2.21 | Apache-2.0 OR MIT | Aria Beingessner |
 | thiserror | 1.0.69 | Apache-2.0 OR MIT | David Tolnay |
 | thiserror | 2.0.21 | Apache-2.0 OR MIT | David Tolnay |
 | thiserror-impl | 1.0.69 | Apache-2.0 OR MIT | David Tolnay |
@@ -617,6 +799,7 @@ build). Licenses, by how many crates use them:
 | time-macros | 0.2.32 | Apache-2.0 OR MIT | Jacob Pratt, Time contributors |
 | tiny-skia | 0.11.4 | BSD-3-Clause | Yevhenii Reizner |
 | tiny-skia-path | 0.11.4 | BSD-3-Clause | Yevhenii Reizner |
+| tiny-skia-path | 0.12.0 | BSD-3-Clause | Yevhenii Reizner |
 | tiny-xlib | 0.2.5 | Apache-2.0 OR MIT OR Zlib | John Nunley |
 | tinystr | 0.8.5 | Unicode-3.0 | The ICU4X Project Developers |
 | tinyvec | 1.13.3 | Apache-2.0 OR MIT OR Zlib | Lokathor |
@@ -626,10 +809,14 @@ build). Licenses, by how many crates use them:
 | tokio-stream | 0.1.19 | MIT | Tokio Contributors |
 | tokio-util | 0.7.20 | MIT | Tokio Contributors |
 | tokio-websockets | 0.13.3 | MIT | – |
+| toml | 0.8.23 | Apache-2.0 OR MIT | – |
 | toml | 1.2.1+spec-1.1.0 | Apache-2.0 OR MIT | – |
+| toml_datetime | 0.6.11 | Apache-2.0 OR MIT | – |
 | toml_datetime | 1.1.3+spec-1.1.0 | Apache-2.0 OR MIT | – |
+| toml_edit | 0.22.27 | Apache-2.0 OR MIT | – |
 | toml_edit | 0.25.19+spec-1.1.0 | Apache-2.0 OR MIT | – |
 | toml_parser | 1.1.5+spec-1.1.0 | Apache-2.0 OR MIT | – |
+| toml_write | 0.1.2 | Apache-2.0 OR MIT | – |
 | toml_writer | 1.2.0+spec-1.1.0 | Apache-2.0 OR MIT | – |
 | tower | 0.5.3 | MIT | Tower Maintainers |
 | tower-http | 0.6.11 | MIT | Tower Maintainers |
@@ -642,12 +829,31 @@ build). Licenses, by how many crates use them:
 | ttf-parser | 0.25.1 | Apache-2.0 OR MIT | Caleb Maclennan, Laurenz Stampfl, Yevhenii Reizner, خالد حسني (Khaled Hosny) |
 | two-face | 0.4.5 | Apache-2.0 OR MIT | – |
 | twox-hash | 2.1.5 | MIT | Jake Goulding |
+| typed-arena | 2.0.2 | MIT | The typed-arena developers |
 | typenum | 1.20.1 | Apache-2.0 OR MIT | – |
+| typst | 0.15.1 | Apache-2.0 | The Typst Project Developers |
+| typst-assets | 0.15.1 | Apache-2.0 | The Typst Project Developers |
+| typst-eval | 0.15.1 | Apache-2.0 | The Typst Project Developers |
+| typst-html | 0.15.1 | Apache-2.0 | The Typst Project Developers |
+| typst-layout | 0.15.1 | Apache-2.0 | The Typst Project Developers |
+| typst-library | 0.15.1 | Apache-2.0 | The Typst Project Developers |
+| typst-macros | 0.15.1 | Apache-2.0 | The Typst Project Developers |
+| typst-realize | 0.15.1 | Apache-2.0 | The Typst Project Developers |
+| typst-svg | 0.15.1 | Apache-2.0 | The Typst Project Developers |
+| typst-syntax | 0.15.1 | Apache-2.0 | The Typst Project Developers |
+| typst-timing | 0.15.1 | Apache-2.0 | The Typst Project Developers |
+| typst-utils | 0.15.1 | Apache-2.0 | The Typst Project Developers |
+| unic-langid | 0.9.6 | Apache-2.0 OR MIT | Zibi Braniecki |
+| unic-langid-impl | 0.9.6 | Apache-2.0 OR MIT | Zibi Braniecki |
+| unic-langid-macros | 0.9.6 | Apache-2.0 OR MIT | Zibi Braniecki |
+| unic-langid-macros-impl | 0.9.6 | Apache-2.0 OR MIT | Zibi Braniecki |
 | unicode-bidi | 0.3.18 | Apache-2.0 OR MIT | The Servo Project Developers |
 | unicode-bidi-mirroring | 0.4.0 | Apache-2.0 OR MIT | Yevhenii Reizner |
 | unicode-ccc | 0.4.0 | Apache-2.0 OR MIT | Yevhenii Reizner |
 | unicode-ident | 1.0.27 | (MIT OR Apache-2.0) AND Unicode-3.0 | David Tolnay |
 | unicode-linebreak | 0.1.5 | Apache-2.0 | Axel Forsman |
+| unicode-math-class | 0.1.0 | Apache-2.0 OR MIT | Laurenz |
+| unicode-normalization | 0.1.26 | (MIT OR Apache-2.0) AND Unicode-3.0 | kwantam, Manish Goregaokar |
 | unicode-properties | 0.1.5 | (MIT OR Apache-2.0) AND Unicode-3.0 | Charles Lew, Manish Goregaokar |
 | unicode-script | 0.5.9 | Apache-2.0 OR MIT | Manish Goregaokar |
 | unicode-segmentation | 1.13.3 | Apache-2.0 OR MIT | kwantam, Manish Goregaokar |
@@ -663,21 +869,34 @@ build). Licenses, by how many crates use them:
 | uniffi_pipeline | 0.32.2 | MPL-2.0 | – |
 | uniffi_udl | 0.32.2 | MPL-2.0 | – |
 | universal-hash | 0.5.1 | Apache-2.0 OR MIT | RustCrypto Developers |
+| unsafe-libyaml | 0.2.11 | MIT | David Tolnay |
+| unscanny | 0.1.0 | Apache-2.0 OR MIT | Laurenz |
 | untrusted | 0.9.0 | ISC | Brian Smith |
 | uoctl | 1.0.1 | 0BSD | – |
 | url | 2.5.8 | Apache-2.0 OR MIT | The rust-url developers |
 | usvg | 0.45.1 | Apache-2.0 OR MIT | – |
+| usvg | 0.47.0 | Apache-2.0 OR MIT | – |
+| utf16_iter | 1.1.0 | Apache-2.0 OR MIT | Henri Sivonen |
 | utf16string | 0.2.0 | Apache-2.0 OR MIT | Floris Bruynooghe, Sentry |
 | utf8_iter | 1.1.0 | Apache-2.0 OR MIT | Henri Sivonen |
 | utf_types | 1.0.0 | Apache-2.0 OR MIT | Henri Sivonen |
+| uuid | 1.29.3 | Apache-2.0 OR MIT | – |
 | v_frame | 0.3.9 | BSD-2-Clause | Luca Barbato |
 | vecmath | 1.0.0 | MIT | bvssvni |
+| vello_common | 0.0.8 | Apache-2.0 OR MIT | – |
+| vello_common | 0.0.9 | Apache-2.0 OR MIT | – |
+| vello_cpu | 0.0.8 | Apache-2.0 OR MIT | – |
 | walkdir | 2.5.0 | MIT OR Unlicense | Andrew Gallant |
 | want | 0.3.2 | MIT | Sean McArthur |
 | wasm-bindgen | 0.2.130 | Apache-2.0 OR MIT | The wasm-bindgen Developers |
 | wasm-bindgen-macro | 0.2.130 | Apache-2.0 OR MIT | The wasm-bindgen Developers |
 | wasm-bindgen-macro-support | 0.2.130 | Apache-2.0 OR MIT | The wasm-bindgen Developers |
 | wasm-bindgen-shared | 0.2.130 | Apache-2.0 OR MIT | The wasm-bindgen Developers |
+| wasmi | 1.1.0 | Apache-2.0 OR MIT | Robin Freyler |
+| wasmi_collections | 1.1.0 | Apache-2.0 OR MIT | Robin Freyler |
+| wasmi_core | 1.1.0 | Apache-2.0 OR MIT | Robin Freyler |
+| wasmi_ir | 1.1.0 | Apache-2.0 OR MIT | Robin Freyler |
+| wasmparser | 0.239.0 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | Yury Delendik |
 | wayland-backend | 0.3.17 | MIT | Elinor Berger |
 | wayland-client | 0.31.15 | MIT | Elinor Berger |
 | wayland-csd-frame | 0.3.0 | MIT | Kirill Chibisov |
@@ -695,6 +914,7 @@ build). Licenses, by how many crates use them:
 | weezl | 0.1.12 | Apache-2.0 OR MIT | The image-rs Developers |
 | wgpu | 27.0.1 | Apache-2.0 OR MIT | gfx-rs developers |
 | wgpu-core | 27.0.3 | Apache-2.0 OR MIT | gfx-rs developers |
+| wgpu-core-deps-apple | 27.0.0 | Apache-2.0 OR MIT | gfx-rs developers |
 | wgpu-core-deps-windows-linux-android | 27.0.0 | Apache-2.0 OR MIT | gfx-rs developers |
 | wgpu-hal | 27.0.4 | Apache-2.0 OR MIT | gfx-rs developers |
 | wgpu-types | 27.0.1 | Apache-2.0 OR MIT | gfx-rs developers |
@@ -733,9 +953,12 @@ build). Licenses, by how many crates use them:
 | windows_x86_64_msvc | 0.42.2 | Apache-2.0 OR MIT | Microsoft |
 | windows_x86_64_msvc | 0.52.6 | Apache-2.0 OR MIT | Microsoft |
 | winit | 0.30.13 | Apache-2.0 | The winit contributors, Pierre Krieger |
+| winnow | 0.7.15 | MIT | – |
 | winnow | 1.0.5 | MIT | – |
 | wmi | 0.18.4 | Apache-2.0 OR MIT | Ohad Ravid |
+| write16 | 1.0.0 | Apache-2.0 OR MIT | – |
 | writeable | 0.6.4 | Unicode-3.0 | The ICU4X Project Developers |
+| wyz | 0.5.1 | MIT | myrrlyn |
 | x11-dl | 2.21.0 | MIT | daggerbot, Erle Pereira, AltF02 |
 | x11rb | 0.13.2 | Apache-2.0 OR MIT | Uli Schlachter, Eduardo Sánchez Muñoz, notgull |
 | x11rb-protocol | 0.13.2 | Apache-2.0 OR MIT | Uli Schlachter, Eduardo Sánchez Muñoz, notgull |

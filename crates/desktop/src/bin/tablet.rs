@@ -5,6 +5,8 @@
 
 fn main() -> iced::Result {
     n0te_desktop::crash::install("n0te Tablet");
+    // The iPad: UIKit's side before UIKit starts (links and files opened with n0te).
+    n0te_desktop::ios::before_launch();
     // A downloaded update installs before the window opens (the installer starts us again).
     if n0te_desktop::updater::apply_pending("tablet") {
         return Ok(());

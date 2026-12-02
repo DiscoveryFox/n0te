@@ -13,6 +13,128 @@ use iced::{Border, Color, Element, Event, Length, Point, Rectangle, Size, Theme,
 
 use crate::theme;
 
+// --- fingers ---------------------------------------------------------------------------------
+//
+// iced brings fingers as touch events only (the iPad; touch screens on Windows too), while the
+// widgets here were made for the mouse. A finger counts as the left button ([`as_mouse`]), and
+// one held still for [`HOLD`] as the right one: Android's long press ([`Finger`]).
+
+/// How long a finger rests on a control before it is a hold (a right click), as on Android.
+pub const HOLD: std::time::Duration = std::time::Duration::from_millis(500);
+/// How far a finger may wander and still tap or hold (px).
+const TOUCH_SLOP: f32 = 10.0;
+
+/// The mouse event a touch stands for: a finger down is the left button pressed, its moves are
+/// the cursor's, lifting (or losing) it lets go. None for everything else.
+pub fn as_mouse(event: &Event) -> Option<Event> {
+    use iced::touch::Event as T;
+    Some(match event {
+        Event::Touch(T::FingerPressed { .. }) => Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+        Event::Touch(T::FingerMoved { position, .. }) => Event::Mouse(mouse::Event::CursorMoved { position: *position }),
+        Event::Touch(T::FingerLifted { .. } | T::FingerLost { .. }) => Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)),
+        _ => return None,
+    })
+}
+
+/// What one finger on a control did ([`Finger::track`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Touch {
+    None,
+    Down(Point),
+    Move(Point),
+    /// It lifted at that point; `held`: after a hold; `tap`: it neither wandered nor was held.
+    Up { at: Point, held: bool, tap: bool },
+    /// The system took it (or a second finger came): neither tap nor hold.
+    Lost,
+    /// It rested [`HOLD`] without wandering: a long press there.
+    Hold(Point),
+}
+
+/// One finger on a control: where it went down, whether it wandered, whether it was held.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Finger {
+    id: Option<u64>,
+    start: Point,
+    at: Point,
+    since: Option<std::time::Instant>,
+    moved: bool,
+    held: bool,
+}
+
+impl Finger {
+    /// Whether a finger is down on the control.
+    pub fn down(&self) -> bool {
+        self.id.is_some()
+    }
+
+    /// After a hold, until the finger lifts.
+    pub fn held(&self) -> bool {
+        self.held
+    }
+
+    /// Follows the first finger that goes down in `bounds`; with `hold`, one that rests there
+    /// [`HOLD`] reports [`Touch::Hold`] (a redraw is asked for then, which brings the check).
+    pub fn track<M>(&mut self, event: &Event, bounds: Rectangle, hold: bool, shell: &mut Shell<'_, M>) -> Touch {
+        use iced::touch::Event as T;
+        match event {
+            Event::Touch(T::FingerPressed { id, position }) => {
+                if self.id.is_some() {
+                    // A second finger (a pinch): no tap and no hold for the first.
+                    self.moved = true;
+                    return Touch::None;
+                }
+                if !bounds.contains(*position) {
+                    return Touch::None;
+                }
+                let now = std::time::Instant::now();
+                *self = Finger { id: Some(id.0), start: *position, at: *position, since: Some(now), moved: false, held: false };
+                if hold {
+                    shell.request_redraw_at(now + HOLD);
+                }
+                Touch::Down(*position)
+            }
+            Event::Touch(T::FingerMoved { id, position }) if self.id == Some(id.0) => {
+                self.at = *position;
+                if self.start.distance(*position) > TOUCH_SLOP {
+                    self.moved = true;
+                }
+                Touch::Move(*position)
+            }
+            Event::Touch(T::FingerLifted { id, position }) if self.id == Some(id.0) => {
+                let (held, tap) = (self.held, !self.held && !self.moved);
+                *self = Finger::default();
+                Touch::Up { at: *position, held, tap }
+            }
+            Event::Touch(T::FingerLost { id, .. }) if self.id == Some(id.0) => {
+                *self = Finger::default();
+                Touch::Lost
+            }
+            Event::Window(iced::window::Event::RedrawRequested(now)) if hold && self.id.is_some() && !self.moved && !self.held => {
+                let Some(due) = self.since.map(|s| s + HOLD) else { return Touch::None };
+                if *now >= due {
+                    self.held = true;
+                    Touch::Hold(self.at)
+                } else {
+                    // An earlier frame: the check is asked for again.
+                    shell.request_redraw_at(due);
+                    Touch::None
+                }
+            }
+            _ => Touch::None,
+        }
+    }
+}
+
+/// The event the content under a control gets: after a hold the lift is no tap (it is told the
+/// finger was lost, so a button under it lets go without clicking).
+fn for_content(event: &Event, held: bool) -> std::borrow::Cow<'_, Event> {
+    use iced::touch::Event as T;
+    match event {
+        Event::Touch(T::FingerLifted { id, position }) if held => std::borrow::Cow::Owned(Event::Touch(T::FingerLost { id: *id, position: *position })),
+        _ => std::borrow::Cow::Borrowed(event),
+    }
+}
+
 /// A small handle that reports drag movement (screen pixels) and the end of the drag.
 pub struct Grip<'a, Message> {
     label: &'static str,
@@ -48,6 +170,9 @@ impl<'a, Message: Clone> Widget<Message, Theme, iced::Renderer> for Grip<'a, Mes
 
     fn update(&mut self, tree: &mut widget::Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor, _renderer: &iced::Renderer, _clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, Message>, _viewport: &Rectangle) {
         let state = tree.state.downcast_mut::<State>();
+        // A finger drags it like the mouse (n0te Tablet on touch screens, the iPad).
+        let finger = as_mouse(event);
+        let event = finger.as_ref().unwrap_or(event);
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 if let Some(p) = cursor.position_over(layout.bounds()) {
@@ -232,10 +357,11 @@ pub struct Pointer<'a, Message> {
     on_left: Option<Box<dyn Fn(Point) -> Message + 'a>>,
     on_drag: Option<Box<dyn Fn(Drag) -> Message + 'a>>,
     drop: Option<(Message, Message)>,
+    hold_by_touch: bool,
 }
 
 pub fn pointer<'a, Message>(content: impl Into<Element<'a, Message>>) -> Pointer<'a, Message> {
-    Pointer { content: content.into(), on_right: None, on_left: None, on_drag: None, drop: None }
+    Pointer { content: content.into(), on_right: None, on_left: None, on_drag: None, drop: None, hold_by_touch: true }
 }
 
 impl<'a, Message> Pointer<'a, Message> {
@@ -256,6 +382,12 @@ impl<'a, Message> Pointer<'a, Message> {
         self.drop = active.then_some((over, left));
         self
     }
+    /// Whether a finger held still is its right click (default; off where a resting finger
+    /// means something else, e.g. writing with the finger).
+    pub fn hold_by_touch(mut self, on: bool) -> Self {
+        self.hold_by_touch = on;
+        self
+    }
 }
 
 #[derive(Default)]
@@ -266,6 +398,9 @@ struct PointerState {
     pressed: Option<Point>,
     dragging: bool,
     over: bool,
+    /// A finger on it: a tap is the left click, a hold the right one; after a hold, moving it
+    /// drags (as on Android, where a card is held before it moves).
+    finger: Finger,
 }
 
 impl<'a, Message: Clone> Widget<Message, Theme, iced::Renderer> for Pointer<'a, Message> {
@@ -294,6 +429,64 @@ impl<'a, Message: Clone> Widget<Message, Theme, iced::Renderer> for Pointer<'a, 
         let bounds = layout.bounds();
         let state = tree.state.downcast_mut::<PointerState>();
         let at = |state: &PointerState| state.at.or(cursor.position()).unwrap_or(Point::ORIGIN);
+        let right = self.on_right.is_some() && self.hold_by_touch;
+        match state.finger.track(event, bounds, right || self.on_drag.is_some(), shell) {
+            Touch::Hold(p) => {
+                state.at = Some(p);
+                if self.on_drag.is_some() {
+                    state.pressed = Some(p);
+                }
+                if right && let Some(on_right) = &self.on_right {
+                    shell.publish(on_right(p));
+                }
+            }
+            Touch::Move(p) => {
+                state.at = Some(p);
+                if state.finger.held()
+                    && let (Some(start), Some(on_drag)) = (state.pressed, &self.on_drag)
+                {
+                    if state.dragging {
+                        shell.publish(on_drag(Drag::Move(p)));
+                    } else if start.distance(p) > DRAG_START {
+                        state.dragging = true;
+                        shell.publish(on_drag(Drag::Start(p)));
+                    }
+                    // The list under it doesn't scroll meanwhile.
+                    shell.capture_event();
+                    return;
+                }
+            }
+            Touch::Up { at: p, held, tap } => {
+                state.pressed = None;
+                if std::mem::take(&mut state.dragging) {
+                    if let Some(on_drag) = &self.on_drag {
+                        shell.publish(on_drag(Drag::End));
+                    }
+                    self.content.as_widget_mut().update(&mut tree.children[0], &for_content(event, true), layout, cursor, renderer, clipboard, shell, viewport);
+                    shell.capture_event();
+                    return;
+                }
+                if tap && let Some(on_left) = &self.on_left {
+                    shell.publish(on_left(p));
+                    shell.capture_event();
+                    return;
+                }
+                if held {
+                    self.content.as_widget_mut().update(&mut tree.children[0], &for_content(event, true), layout, cursor, renderer, clipboard, shell, viewport);
+                    shell.capture_event();
+                    return;
+                }
+            }
+            Touch::Lost => {
+                state.pressed = None;
+                if std::mem::take(&mut state.dragging)
+                    && let Some(on_drag) = &self.on_drag
+                {
+                    shell.publish(on_drag(Drag::End));
+                }
+            }
+            Touch::Down(_) | Touch::None => {}
+        }
         match event {
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 state.at = Some(*position);
@@ -396,6 +589,11 @@ impl<Message: Clone> Widget<Message, Theme, iced::Renderer> for Dismiss<Message>
                     shell.capture_event();
                 }
             }
+            // A finger beside the menu closes it too (and only closes).
+            Event::Touch(iced::touch::Event::FingerPressed { .. }) => {
+                shell.publish(self.on_dismiss.clone());
+                shell.capture_event();
+            }
             Event::Mouse(mouse::Event::WheelScrolled { .. }) => shell.publish(self.on_dismiss.clone()),
             _ => {}
         }
@@ -438,7 +636,10 @@ impl<'a, Message: Clone> Widget<Message, Theme, iced::Renderer> for Touched<'a, 
     }
     fn update(&mut self, tree: &mut Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor, renderer: &iced::Renderer, clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, Message>, viewport: &Rectangle) {
         let touch = matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::WheelScrolled { .. }));
-        if touch && !shell.is_event_captured() && cursor.is_over(layout.bounds()) {
+        let finger = matches!(event, Event::Touch(iced::touch::Event::FingerPressed { position, .. }) if layout.bounds().contains(*position));
+        if finger && !shell.is_event_captured() {
+            shell.publish(self.on_touch.clone());
+        } else if touch && !shell.is_event_captured() && cursor.is_over(layout.bounds()) {
             shell.publish(self.on_touch.clone());
         }
         self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
@@ -625,6 +826,8 @@ impl<'a, Message> Anchored<'a, Message> {
 #[derive(Default)]
 struct AnchorState {
     pressed: bool,
+    /// A finger on it: a tap opens (`on_press`), a hold is the long press (`on_hold`).
+    finger: Finger,
 }
 
 impl<'a, Message: Clone> Widget<Message, Theme, iced::Renderer> for Anchored<'a, Message> {
@@ -652,8 +855,23 @@ impl<'a, Message: Clone> Widget<Message, Theme, iced::Renderer> for Anchored<'a,
     fn update(&mut self, tree: &mut Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor, renderer: &iced::Renderer, clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, Message>, viewport: &Rectangle) {
         let bounds = layout.bounds();
         let over = cursor.is_over(bounds);
+        let mut held = false;
         if !shell.is_event_captured() {
             let st = tree.state.downcast_mut::<AnchorState>();
+            match st.finger.track(event, bounds, self.on_hold.is_some(), shell) {
+                Touch::Hold(_) => {
+                    if let Some(f) = &self.on_hold {
+                        shell.publish(f(bounds));
+                    }
+                }
+                Touch::Up { at, held: h, .. } => {
+                    held = h;
+                    if !h && bounds.contains(at) {
+                        shell.publish((self.on_press)(bounds));
+                    }
+                }
+                _ => {}
+            }
             match event {
                 Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) if over => st.pressed = true,
                 Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
@@ -671,7 +889,7 @@ impl<'a, Message: Clone> Widget<Message, Theme, iced::Renderer> for Anchored<'a,
                 _ => {}
             }
         }
-        self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
+        self.content.as_widget_mut().update(&mut tree.children[0], &for_content(event, held), layout, cursor, renderer, clipboard, shell, viewport);
     }
     fn mouse_interaction(&self, tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle, renderer: &iced::Renderer) -> mouse::Interaction {
         let inner = self.content.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer);
@@ -835,6 +1053,10 @@ impl<'a, Message: Clone> Widget<Message, Theme, iced::Renderer> for DragSource<'
     }
     fn update(&mut self, tree: &mut Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor, renderer: &iced::Renderer, clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, Message>, viewport: &Rectangle) {
         let st = tree.state.downcast_mut::<DragState>();
+        // A finger drags a colour out like the mouse; the content gets the touch as it was.
+        let original = event;
+        let finger = as_mouse(event);
+        let event = finger.as_ref().unwrap_or(event);
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 if let Some(p) = cursor.position_over(layout.bounds()) {
@@ -860,15 +1082,16 @@ impl<'a, Message: Clone> Widget<Message, Theme, iced::Renderer> for DragSource<'
                         shell.publish((self.on_drop)(p));
                     }
                     // The content still hears that the button is up (it isn't under the pointer,
-                    // so it doesn't click): else it stays pressed and the next click is lost.
-                    self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
+                    // so it doesn't click): else it stays pressed and the next click is lost. A
+                    // finger is told it was lost (no tap).
+                    self.content.as_widget_mut().update(&mut tree.children[0], &for_content(original, true), layout, cursor, renderer, clipboard, shell, viewport);
                     shell.capture_event();
                     return;
                 }
             }
             _ => {}
         }
-        self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
+        self.content.as_widget_mut().update(&mut tree.children[0], original, layout, cursor, renderer, clipboard, shell, viewport);
     }
     fn mouse_interaction(&self, tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle, renderer: &iced::Renderer) -> mouse::Interaction {
         if tree.state.downcast_ref::<DragState>().dragging {
@@ -887,5 +1110,68 @@ impl<'a, Message: Clone> Widget<Message, Theme, iced::Renderer> for DragSource<'
 impl<'a, Message: Clone + 'a> From<DragSource<'a, Message>> for Element<'a, Message> {
     fn from(w: DragSource<'a, Message>) -> Self {
         Element::new(w)
+    }
+}
+
+#[cfg(test)]
+mod finger_tests {
+    use super::*;
+    use iced::touch::{Event as T, Finger as Id};
+
+    fn track(f: &mut Finger, e: Event) -> Touch {
+        let mut out: Vec<()> = Vec::new();
+        let mut shell = Shell::new(&mut out);
+        f.track(&e, Rectangle::new(Point::ORIGIN, Size::new(100.0, 100.0)), true, &mut shell)
+    }
+    fn down(id: u64, x: f32) -> Event {
+        Event::Touch(T::FingerPressed { id: Id(id), position: Point::new(x, 50.0) })
+    }
+    fn moved(id: u64, x: f32) -> Event {
+        Event::Touch(T::FingerMoved { id: Id(id), position: Point::new(x, 50.0) })
+    }
+    fn up(id: u64, x: f32) -> Event {
+        Event::Touch(T::FingerLifted { id: Id(id), position: Point::new(x, 50.0) })
+    }
+    fn frame(after: std::time::Duration) -> Event {
+        Event::Window(iced::window::Event::RedrawRequested(std::time::Instant::now() + after))
+    }
+
+    #[test]
+    fn a_finger_taps_holds_wanders_and_pinches() {
+        let mut f = Finger::default();
+        assert_eq!(track(&mut f, down(1, 50.0)), Touch::Down(Point::new(50.0, 50.0)));
+        assert_eq!(track(&mut f, frame(std::time::Duration::ZERO)), Touch::None, "not held yet");
+        assert_eq!(track(&mut f, moved(1, 54.0)), Touch::Move(Point::new(54.0, 50.0)), "a little jitter");
+        assert_eq!(track(&mut f, up(1, 54.0)), Touch::Up { at: Point::new(54.0, 50.0), held: false, tap: true });
+        assert!(!f.down());
+
+        track(&mut f, down(2, 50.0));
+        assert_eq!(track(&mut f, frame(HOLD)), Touch::Hold(Point::new(50.0, 50.0)), "rested long enough");
+        assert_eq!(track(&mut f, frame(HOLD * 2)), Touch::None, "once");
+        assert!(f.held());
+        assert_eq!(track(&mut f, up(2, 50.0)), Touch::Up { at: Point::new(50.0, 50.0), held: true, tap: false });
+
+        track(&mut f, down(3, 50.0));
+        track(&mut f, moved(3, 80.0));
+        assert_eq!(track(&mut f, frame(HOLD)), Touch::None, "wandered: no hold");
+        assert_eq!(track(&mut f, up(3, 80.0)), Touch::Up { at: Point::new(80.0, 50.0), held: false, tap: false }, "and no tap");
+
+        track(&mut f, down(4, 50.0));
+        assert_eq!(track(&mut f, down(5, 60.0)), Touch::None, "a second finger");
+        assert_eq!(track(&mut f, frame(HOLD)), Touch::None, "a pinch is no hold");
+        assert_eq!(track(&mut f, up(5, 60.0)), Touch::None, "the other finger isn't ours");
+        assert!(matches!(track(&mut f, up(4, 50.0)), Touch::Up { tap: false, .. }));
+
+        assert_eq!(track(&mut f, down(6, 150.0)), Touch::None, "outside the control");
+    }
+
+    #[test]
+    fn fingers_stand_for_the_left_button() {
+        assert!(matches!(as_mouse(&down(1, 5.0)), Some(Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)))));
+        assert!(matches!(as_mouse(&moved(1, 5.0)), Some(Event::Mouse(mouse::Event::CursorMoved { .. }))));
+        assert!(matches!(as_mouse(&up(1, 5.0)), Some(Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)))));
+        assert!(as_mouse(&frame(HOLD)).is_none());
+        assert!(matches!(&*for_content(&up(1, 5.0), true), Event::Touch(T::FingerLost { .. })), "after a hold the lift is no tap");
+        assert!(matches!(&*for_content(&up(1, 5.0), false), Event::Touch(T::FingerLifted { .. })));
     }
 }

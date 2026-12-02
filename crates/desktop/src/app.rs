@@ -96,6 +96,12 @@ pub enum Message {
     /// Show the other device's view as a red frame.
     RemoteFrame(bool),
     FileDropped(PathBuf),
+    /// The iPad: a link or file opened with n0te, the pencil's double tap, the keyboard.
+    Ios(crate::ios::Event),
+    /// The iPad: pick PDFs / notebooks in Files.
+    PickFiles,
+    /// A step of the scripted tour (`N0TE_TOUR=1`, see tour.rs).
+    Tour(usize),
     ShowPdfImport(bool),
     ImportPdf(PathBuf),
     ShowExport(bool),
@@ -735,11 +741,13 @@ impl App {
             if matches!(&self.screen, Screen::Notebook(s) if s.panes.iter().any(|o| o.zoomed_at.is_some())) { Subscription::run(settle_ticks).map(|_| Message::TextSettle) } else { Subscription::none() },
             live::subscription().map(Message::Live),
             crate::handover::subscription().map(Message::HandedOver),
+            crate::ios::subscription().map(Message::Ios),
+            crate::tour::subscription().map(Message::Tour),
             crate::webcam::subscription(self.scan.as_ref()).map(Message::Scan),
             iced::event::listen_with(|e, _, _| match e {
                 iced::Event::Window(iced::window::Event::FileDropped(p)) => Some(Message::FileDropped(p)),
-                // A click catches a gliding page.
-                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)) => Some(Message::Gesture(Gesture::Touch)),
+                // A click (or a finger) catches a gliding page.
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)) | iced::Event::Touch(iced::touch::Event::FingerPressed { .. }) => Some(Message::Gesture(Gesture::Touch)),
                 _ => None,
             }),
             iced::window::open_events().map(Message::WindowOpened),
@@ -1952,6 +1960,17 @@ impl App {
                 self.join_pin = None;
             }
             Message::JoinLink(l) => self.joining = Some(l),
+            Message::Ios(e) => {
+                return match e {
+                    crate::ios::Event::Link(l) => self.handle(Message::HandedOver(l)),
+                    crate::ios::Event::File(p) => self.handle(Message::FileDropped(p)),
+                    crate::ios::Event::PencilTap(a) => self.pencil_tap(a),
+                    // The view lays out around it (`ios::insets`); this message redraws.
+                    crate::ios::Event::Keyboard(_) => Task::none(),
+                };
+            }
+            Message::PickFiles => crate::ios::pick_files(),
+            Message::Tour(step) => return self.tour(step),
             Message::HandedOver(l) => {
                 self.joining = Some(l);
                 return iced::window::latest().and_then(iced::window::gain_focus);
@@ -3962,7 +3981,9 @@ impl App {
         };
         // What n0te said last, at the bottom (Android's toast; there is no status bar).
         let toast = library::toast(self).unwrap_or_else(|| Space::new().into());
-        stack![base, scrim, overlay, toast].into()
+        let all = stack![base, scrim, overlay, toast];
+        // The iPad: clear of the screen's rounded corners, the home indicator and the keyboard.
+        if crate::ios::supported() { container(all).padding(crate::ios::insets()).into() } else { all.into() }
     }
 
     /// What a click beside the open overlay sends (its panel takes the pointer itself); None
@@ -4190,7 +4211,8 @@ impl App {
             // Links in PDFs: a finger tap follows them (the mouse writes, like the pen).
             let view = page_view.on_pen(Message::Pen).finger_draws(self.tablet.finger_draws).ruler(ruler, move |r| Message::Tablet(crate::tablet::Msg::RulerMoved(key, r))).pen_spots(spots).on_link_click(Message::OpenLink);
             // A right click (Android's finger held on the page): what can go there.
-            crate::widgets::pointer(view).on_right(|at| Message::Chrome(crate::editor::Msg::Hold(at))).into()
+            // A finger held on the page is the right click (the hold menu), unless fingers write.
+            crate::widgets::pointer(view).on_right(|at| Message::Chrome(crate::editor::Msg::Hold(at))).hold_by_touch(!self.tablet.finger_draws).into()
         } else {
             page_view.on_double_click(Message::NewText).on_plot_click(Message::EditPlot).on_link_click(Message::OpenLink).into()
         };

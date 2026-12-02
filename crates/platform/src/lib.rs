@@ -1,4 +1,4 @@
-//! What differs between Linux (and Android) and Windows for n0te, so the other crates stay
+//! What differs between Linux (and Android), Windows and iOS for n0te, so the other crates stay
 //! free of `cfg`s:
 //!
 //! - [`paths`]: where the library, settings, caches and the service's scratch files live;
@@ -31,7 +31,14 @@ pub fn open_path(target: impl AsRef<OsStr>) -> io::Result<()> {
     {
         win::shell_open(target.as_ref())
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "ios")]
+    {
+        match OPENER.get() {
+            Some(open) => open(target.as_ref()),
+            None => Err(io::Error::new(io::ErrorKind::Unsupported, "nothing opens files here")),
+        }
+    }
+    #[cfg(not(any(windows, target_os = "ios")))]
     {
         let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
         let mut child = Command::new(opener).arg(target.as_ref()).spawn()?;
@@ -41,6 +48,17 @@ pub fn open_path(target: impl AsRef<OsStr>) -> io::Result<()> {
         });
         Ok(())
     }
+}
+
+/// iOS: how [`open_path`] opens things there (no other program can be started): set once by
+/// the app's UIKit side (links go to the browser, files to the share sheet).
+#[cfg(target_os = "ios")]
+static OPENER: std::sync::OnceLock<fn(&OsStr) -> io::Result<()>> = std::sync::OnceLock::new();
+
+/// iOS: sets what [`open_path`] does (once; later calls are ignored).
+#[cfg(target_os = "ios")]
+pub fn set_opener(open: fn(&OsStr) -> io::Result<()>) {
+    let _ = OPENER.set(open);
 }
 
 /// Starts `program args…` in the background, on its own: no console window, not stopped

@@ -1019,3 +1019,141 @@ fn the_settings_of_n0te_tablet_have_the_pen_and_the_laptop() {
     h.message(Message::SettingsUi(S::Close));
     assert!(!h.app.show_settings && matches!(h.app.screen, Screen::Notebook(_)), "back in the notebook");
 }
+
+/// The CI tour (`N0TE_TOUR=1`, what the iPad simulator runs while CI takes screenshots) at iPad
+/// sizes: it fills an empty library with the demo notebook, opens it, draws with the pen and the
+/// highlighter, shows the settings and an invite link. Screenshots of each step in landscape
+/// (iPad Air, 1180 × 820 points at 2×) and portrait.
+#[test]
+fn the_ci_tour_walks_through_the_app_at_ipad_sizes() {
+    assert!(n0te_desktop::set_mode(Mode::Tablet));
+    for (name, size) in [("landscape", Size::new(1180.0, 820.0)), ("portrait", Size::new(820.0, 1180.0))] {
+        let root = temp_root(&format!("tour-{name}"));
+        std::fs::create_dir_all(&root).unwrap();
+        let mut h = Harness::new(App::new(&root), "wgpu", size, 2.0).or_else(|| Harness::new(App::new(&root), "tiny-skia", size, 2.0)).expect("a renderer");
+        h.events(&[]);
+        let shot = |h: &mut Harness, step: usize| h.screenshot(shots().join(format!("tour-{name}-{step}.png")));
+        h.message(Message::Tour(0));
+        h.events(&[]);
+        assert!(!h.app.entries.is_empty(), "{name}: the demo notebook is in the library");
+        shot(&mut h, 0);
+        h.message(Message::Tour(1));
+        h.events(&[]);
+        h.events(&[]);
+        assert!(matches!(h.app.screen, Screen::Notebook(_)), "{name}: a notebook is open");
+        shot(&mut h, 1);
+        let nb = open(&h).id.clone();
+        let count = |h: &Harness| -> usize {
+            assert!(n0te_desktop::saver::flush());
+            open(h).pages.pages.iter().map(|p| h.app.lib.load_sheet(&nb, &p.placed.sheet_id).map(|s| s.strokes().len()).unwrap_or(0)).sum()
+        };
+        let before = count(&h);
+        h.message(Message::Tour(2));
+        h.events(&[]);
+        assert_eq!(count(&h), before + 3, "{name}: three pen strokes stored");
+        shot(&mut h, 2);
+        h.message(Message::Tour(3));
+        h.events(&[]);
+        assert_eq!(count(&h), before + 6, "{name}: three highlighter strokes stored");
+        assert_eq!(h.app.tablet.tool, Tool::Marker);
+        shot(&mut h, 3);
+        h.message(Message::Tour(4));
+        h.events(&[]);
+        assert!(h.app.show_settings, "{name}: settings shown");
+        shot(&mut h, 4);
+        h.message(Message::Tour(5));
+        h.events(&[]);
+        assert!(!h.app.show_settings);
+        assert_eq!(h.app.tablet.tool, Tool::Pen);
+        h.message(Message::Tour(6));
+        h.events(&[]);
+        assert!(h.app.joining.as_deref().is_some_and(|l| l.contains("AAECAwQF")), "{name}: the join dialog has the link");
+        shot(&mut h, 6);
+        h.message(Message::Tour(7));
+        h.events(&[]);
+        assert!(h.app.joining.is_none() && matches!(h.app.screen, Screen::Library) && h.app.show_imports, "{name}: the import list in the library");
+        // The PDF CI puts into the app's Documents (here a made-up one, not the machine's own).
+        let pdf = root.join("Skript.pdf");
+        std::fs::write(&pdf, harness::chapters_pdf()).unwrap();
+        h.app.pdfs = vec![(pdf, std::time::SystemTime::now())];
+        shot(&mut h, 7);
+        let before = h.app.entries.len();
+        h.message(Message::Tour(8));
+        h.events(&[]);
+        h.events(&[]);
+        assert!(matches!(h.app.screen, Screen::Notebook(_)), "{name}: the imported PDF is open");
+        assert_eq!(h.app.entries.len(), before + 1, "{name}: a new notebook");
+        shot(&mut h, 8);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+/// Fingers on the iPad (and touch screens): iced brings them as touches only. A finger held
+/// still on the page opens the hold menu (Android's long press, the mouse's right click); a
+/// short tap doesn't; a finger that wanders pans instead. With "write with a finger" on, a
+/// resting finger is writing and opens nothing.
+#[test]
+fn a_finger_held_on_the_page_opens_the_hold_menu() {
+    let mut h = opened("finger-hold");
+    let (_, _, at) = first_page(&h, 0.5, 0.7);
+    h.tap(at);
+    assert!(h.app.chrome.menu.is_none(), "a tap opens nothing");
+    h.finger_down(1, at);
+    std::thread::sleep(n0te_desktop::widgets::HOLD + std::time::Duration::from_millis(80));
+    h.events(&[]);
+    assert!(matches!(h.app.chrome.menu, Some((n0te_desktop::editor::Menu::Hold, _))), "held: the hold menu");
+    h.finger_up(1, at);
+    assert!(matches!(h.app.chrome.menu, Some((n0te_desktop::editor::Menu::Hold, _))), "lifting after the hold keeps it open");
+    h.message(Message::Chrome(n0te_desktop::editor::Msg::Close));
+    assert!(h.app.chrome.menu.is_none());
+    // A finger that wanders: no menu.
+    h.finger_down(1, at);
+    h.finger_move(1, Point::new(at.x + 40.0, at.y + 30.0));
+    std::thread::sleep(n0te_desktop::widgets::HOLD + std::time::Duration::from_millis(80));
+    h.events(&[]);
+    h.finger_up(1, Point::new(at.x + 40.0, at.y + 30.0));
+    assert!(h.app.chrome.menu.is_none(), "panning opens nothing");
+    // Writing with the finger: resting is part of writing.
+    h.message(Message::Tablet(Msg::FingerDraws(true)));
+    h.finger_down(1, at);
+    std::thread::sleep(n0te_desktop::widgets::HOLD + std::time::Duration::from_millis(80));
+    h.events(&[]);
+    h.finger_up(1, at);
+    assert!(h.app.chrome.menu.is_none(), "a writing finger opens no menu");
+}
+
+/// The bar with fingers (the iPad): a tap on the chosen pen opens its menu, a tap beside closes
+/// it, a tap on another tool picks it; a held finger on a width opens its slider (the right
+/// click), a held zoom chip its menu without toggling the lock.
+#[test]
+fn fingers_work_the_bar_like_the_mouse() {
+    use n0te_desktop::editor::{self, Menu};
+    use n0te_desktop::tablet::toolbar::tool_id;
+    let mut h = opened("finger-bar");
+    let menu = |h: &Harness| h.app.chrome.menu.map(|(m, _)| m);
+    let hold = |h: &mut Harness, p: Point| {
+        h.finger_down(1, p);
+        std::thread::sleep(n0te_desktop::widgets::HOLD + std::time::Duration::from_millis(80));
+        h.events(&[]);
+        h.finger_up(1, p);
+    };
+    let pen = h.bounds_of(tool_id("pen")).expect("the pen");
+    h.tap(pen.center());
+    assert_eq!(menu(&h), Some(Menu::Pen), "a tap on the chosen pen opens its menu");
+    h.tap(Point::new(900.0, 600.0));
+    assert_eq!(menu(&h), None, "a tap beside closes it");
+    let eraser = h.bounds_of(tool_id("eraser")).unwrap();
+    h.tap(eraser.center());
+    assert_eq!((h.app.tablet.tool, menu(&h)), (Tool::Eraser, None), "a tap picks the eraser");
+    let width = h.bounds_of(tool_id("width-2")).unwrap();
+    hold(&mut h, width.center());
+    assert_eq!(menu(&h), Some(Menu::Width(2)), "a held finger is the right click");
+    h.tap(Point::new(900.0, 600.0));
+    let zoom = h.bounds_of(editor::id("chip-zoom")).expect("the zoom chip");
+    let locked = h.app.chrome.zoom_lock;
+    hold(&mut h, zoom.center());
+    assert_eq!((menu(&h), h.app.chrome.zoom_lock), (Some(Menu::Zoom), locked), "held: its menu, the lock as it was");
+    h.tap(Point::new(900.0, 600.0));
+    h.tap(zoom.center());
+    assert_eq!(h.app.chrome.zoom_lock, !locked, "a tap toggles the lock");
+}

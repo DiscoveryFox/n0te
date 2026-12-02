@@ -100,6 +100,38 @@ installer (`packaging/windows/n0te.nsi`) installs per user without administrator
 `.n0te` files (open with n0te Laptop), `n0te://` links (n0te Tablet if installed), n0te-sync at
 sign-in (`HKCU\…\Run`). The uninstaller removes all of that and leaves `%APPDATA%\n0te` alone.
 
+### iPad
+
+The iPad app is n0te Tablet (`crates/desktop`, binary `n0te-tablet`) built for
+`aarch64-apple-ios`, on a Mac with Xcode:
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+scripts/build-ios.sh            # dist/n0te-<version>-ipad.ipa (signed ad hoc)
+scripts/build-ios.sh sim        # target/ios/sim/Payload/n0te.app for the simulator
+scripts/ios-sim-tour.sh target/ios/sim/Payload/n0te.app shots   # run it, screenshots
+```
+
+`build-ios.sh` puts the binary, `packaging/ios/Info.plist` (version and bundle id filled in),
+the icon (an asset catalog from `packaging/ios/icons/AppIcon-1024.png`, plus plain PNGs) and
+`pdfium.framework` (`scripts/fetch-pdfium.sh ios-device-arm64`) into `n0te.app`, signs it (ad
+hoc, or `SIGN_IDENTITY` + `PROVISIONING_PROFILE`) and zips the .ipa. On Linux,
+`scripts/ioscheck.sh` type-checks the whole iPad build (`cargo check` against stub C headers,
+nothing is linked). The iPad build has the `typst-math` feature on: LaTeX formulas are set by
+Typst inside the app (`crates/desktop/src/typst_math.rs`, MiTeX's Typst definitions in
+`crates/desktop/typst/mitex`); `cargo test -p n0te-desktop --features typst-math --lib
+typst_math` tests that on any machine.
+
+What is iOS-only: `crates/desktop/src/ios/` (the application class and delegate for links and
+files opened with n0te, keyboard and safe area, the pencil's double tap / squeeze, Files picker
+and share sheet, Vision handwriting reading), `tablet/pen_ios.rs` (the Apple Pencil: winit's
+touch methods are replaced so pencil strokes on the canvas come with force, tilt and coalesced
+samples), `webcam/ios.rs` (AVFoundation), the in-process IPC in `n0te-platform` (the sync
+service is a thread of the app: `n0te_sync::service::run_in_app`) and two patches in
+`third_party/iced_winit` (key events that build for iOS, the clipboard as `UIPasteboard`).
+`N0TE_TOUR=1` makes the app walk through itself (`crates/desktop/src/tour.rs`), which CI uses in
+the simulator.
+
 ## Pictures
 
 - `scripts/screenshots.sh` regenerates `docs/screenshots/*.png` headless from
@@ -150,13 +182,17 @@ pre-releases unless they are switched on in its settings.
   have no APK; a locally built one can be added with `gh release upload v0.33.0 n0te-0.33.0-android.apk`.
 - Optional variable `ANDROID_CERT_SHA256`: the signer certificate's SHA-256; the release fails
   if the APK is signed with another key (`apksigner verify --print-certs` shows it).
+- Optional secrets for the iPad app: `IOS_CERT_P12_B64`, `IOS_CERT_PASSWORD`, `IOS_PROFILE_B64`
+  (an Apple developer account's signing certificate and provisioning profile). Without them the
+  .ipa is signed ad hoc, which AltStore, SideStore and Sideloadly accept.
 
 ### What CI does
 
 `ci.yml` on pushes to `main` and pull requests: Linux clippy and `cargo test --workspace`;
 Windows x64 (`windows-latest`) and ARM64 (`windows-11-arm`) release builds, tests on x64
 (non-blocking while the Windows port is in progress); installer + zip from those builds; the
-APK. Build outputs are kept as workflow artifacts for 7 days. There is no `cargo fmt` check:
+APK; the iPad app (`macos-15`: the .ipa, then the simulator app run with `N0TE_TOUR=1` and
+screenshots, `scripts/ios-sim-tour.sh`). Build outputs are kept as workflow artifacts for 7 days. There is no `cargo fmt` check:
 the code is not rustfmt-formatted.
 
 ## Third-party notices
