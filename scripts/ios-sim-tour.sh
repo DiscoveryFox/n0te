@@ -17,14 +17,14 @@ mkdir -p "$out"
 bundle="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")"
 
 pick() { python3 -I -c "$1"; }
-runtime="$(xcrun simctl list runtimes -j | pick 'import json,sys
+# The newest iOS runtime and an iPad it supports (an iPad Air, else an iPad Pro, else any iPad).
+read -r runtime devtype < <(xcrun simctl list runtimes -j | pick 'import json,sys
 r=[x for x in json.load(sys.stdin)["runtimes"] if x.get("platform")=="iOS" and x.get("isAvailable")]
 r.sort(key=lambda x:[int(p) for p in x["version"].split(".")])
-print(r[-1]["identifier"])')"
-devtype="$(xcrun simctl list devicetypes -j | pick 'import json,sys
-d=[x for x in json.load(sys.stdin)["devicetypes"] if x["name"].startswith("iPad")]
+rt=r[-1]
+d=[x for x in rt.get("supportedDeviceTypes",[]) if x.get("productFamily")=="iPad" or x["name"].startswith("iPad")]
 a=[x for x in d if "iPad Air" in x["name"]] or [x for x in d if "iPad Pro" in x["name"]] or d
-print(a[-1]["identifier"])')"
+print(rt["identifier"], a[-1]["identifier"])')
 echo "== simulator: $devtype on $runtime"
 udid="$(xcrun simctl create n0te-ipad "$devtype" "$runtime")"
 cleanup() { xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true; xcrun simctl delete "$udid" >/dev/null 2>&1 || true; }
