@@ -59,11 +59,25 @@ open(sys.argv[1], "wb").write(pdf)
 PY
 
 echo "== launching $bundle with the tour"
-SIMCTL_CHILD_N0TE_TOUR=1 SIMCTL_CHILD_RUST_BACKTRACE=1 xcrun simctl launch --console-pty "$udid" "$bundle" >"$out/app.log" 2>&1 &
+# A step every 15 s: a simulator screenshot takes several seconds on the runners.
+SIMCTL_CHILD_N0TE_TOUR=1 SIMCTL_CHILD_N0TE_TOUR_STEP=15 SIMCTL_CHILD_RUST_BACKTRACE=1 xcrun simctl launch --console-pty "$udid" "$bundle" >"$out/app.log" 2>&1 &
 launcher=$!
-for i in $(seq -w 1 24); do
+sleep 8
+xcrun simctl io "$udid" screenshot "$out/shot-start.png" >/dev/null 2>&1 || echo "screenshot failed"
+# One screenshot a moment after each step the app says it took (tour.rs: steps 0 to 10).
+for n in 0 1 2 3 4 5 6 7 8 9; do
+	waited=0
+	until grep -aq "n0te tour: step $n:" "$out/app.log" 2>/dev/null; do
+		sleep 1
+		waited=$((waited + 1))
+		if [[ $waited -ge 120 ]]; then
+			echo "step $n didn't come"
+			break
+		fi
+	done
 	sleep 3
-	xcrun simctl io "$udid" screenshot "$out/shot-$i.png" >/dev/null 2>&1 || echo "screenshot $i failed"
+	xcrun simctl io "$udid" screenshot "$out/step-$n.png" >/dev/null 2>&1 || echo "screenshot $n failed"
+	echo "step $n: $(grep -a "n0te tour: step $n:" "$out/app.log" | head -1)"
 done
 echo "== an invite link from outside"
 xcrun simctl openurl "$udid" "n0te://invite/AAECAwQF-_x9" || echo "openurl failed"

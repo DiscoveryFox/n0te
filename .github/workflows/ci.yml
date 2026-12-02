@@ -186,6 +186,13 @@ jobs:
         env:
           BUILD_NUMBER: ${{ github.run_number }}
         run: scripts/build-ios.sh
+      # Kept even when the simulator run below fails.
+      - uses: actions/upload-artifact@v4
+        with:
+          name: n0te-ipad-ipa
+          path: dist/*.ipa
+          if-no-files-found: error
+          retention-days: 7
       - name: The simulator app
         run: scripts/build-ios.sh sim
       - name: Run it in the iPad simulator (the app walks through itself, screenshots)
@@ -196,12 +203,6 @@ jobs:
           name: n0te-ipad-simulator-run
           path: ios-shots
           if-no-files-found: warn
-          retention-days: 7
-      - uses: actions/upload-artifact@v4
-        with:
-          name: n0te-ipad-ipa
-          path: dist/*.ipa
-          if-no-files-found: error
           retention-days: 7
 
   android:

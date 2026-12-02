@@ -4,7 +4,7 @@
 //! notebook when it is empty), a notebook opened, strokes drawn through the same path the pen
 //! takes (`App::on_pen`), the marker, the settings, an invite link, then the import list and
 //! a PDF imported from it (CI puts one into the app's Documents: pdfium works). One step every
-//! [`STEP`]; the log says which step runs when ("n0te tour: …"), so the screenshots can be
+//! [`step`]; the log says which step runs when ("n0te tour: …"), so the screenshots can be
 //! matched up.
 
 use std::time::Duration;
@@ -15,15 +15,19 @@ use iced::futures::StreamExt;
 use crate::app::{App, Message};
 use crate::tablet::pen::{PenEvent, Phase, Sample};
 
-/// The time between two steps (the simulator in CI is slow to start and to draw).
-pub const STEP: Duration = Duration::from_secs(6);
+/// The time between two steps (the simulator in CI is slow to start and to draw):
+/// `N0TE_TOUR_STEP` seconds, else 6.
+pub fn step() -> Duration {
+    let secs = std::env::var("N0TE_TOUR_STEP").ok().and_then(|v| v.parse::<u64>().ok()).unwrap_or(6);
+    Duration::from_secs(secs.clamp(1, 120))
+}
 
 /// Whether the tour runs (`N0TE_TOUR=1`).
 pub fn enabled() -> bool {
     std::env::var_os("N0TE_TOUR").is_some_and(|v| v == "1")
 }
 
-/// Step numbers, one every [`STEP`] (none unless [`enabled`]).
+/// Step numbers, one every [`step`] (none unless [`enabled`]).
 pub fn subscription() -> Subscription<usize> {
     if !enabled() {
         return Subscription::none();
@@ -31,8 +35,9 @@ pub fn subscription() -> Subscription<usize> {
     Subscription::run(|| {
         let (tx, rx) = iced::futures::channel::mpsc::unbounded();
         std::thread::spawn(move || {
+            let wait = step();
             for step in 0.. {
-                std::thread::sleep(STEP);
+                std::thread::sleep(wait);
                 if tx.unbounded_send(step).is_err() {
                     return;
                 }
@@ -131,6 +136,17 @@ impl App {
                 }
             },
             9 => {
+                // The iPad: the app opens an invite link itself, which iOS hands to the app
+                // delegate as any link opened with n0te (from outside it asks first).
+                if crate::ios::supported() {
+                    say("an invite link through iOS (the app delegate)");
+                    let _ = crate::ios::open(std::ffi::OsStr::new("n0te://invite/AAECAwQF-ipad"));
+                } else {
+                    say("done");
+                }
+                iced::Task::none()
+            }
+            10 => {
                 say("done");
                 iced::Task::none()
             }

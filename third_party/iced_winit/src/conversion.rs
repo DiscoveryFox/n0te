@@ -162,6 +162,14 @@ pub fn window_attributes(
         }
     }
 
+    // n0te: on iOS the window is the screen. With a size winit makes its view that size (the
+    // rest of the screen stays black, the view runs off it), and iced always gives one.
+    #[cfg(target_os = "ios")]
+    {
+        attributes.inner_size = None;
+        attributes.position = None;
+    }
+
     attributes
 }
 

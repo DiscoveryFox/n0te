@@ -18,13 +18,15 @@ It exposes a renderer-agnostic `Application` trait that can be implemented and t
 
 ## n0te
 
-This copy is iced_winit 0.14.1 from crates.io with two changes for iOS:
+This copy is iced_winit 0.14.1 from crates.io with three changes for iOS:
 
 - `src/conversion.rs`: on iOS (and Android) key events use winit's `logical_key` and `text` as
   they are, as on Wasm, because winit has no `modifier_supplement` there and 0.14.1 doesn't
   build for those targets otherwise;
 - `src/clipboard.rs`: on iOS the standard clipboard is the system pasteboard (`UIPasteboard`;
-  window_clipboard has only a stub there), so copy and paste work in the iPad app.
+  window_clipboard has only a stub there), so copy and paste work in the iPad app;
+- `src/conversion.rs` (`window_attributes`): on iOS the window gets no size or position, so
+  winit makes its view the whole screen (with a size it uses that for the view).
 
 n0te's iPad app (n0te Tablet on iPadOS) needs it. Used through `[patch.crates-io]` in the
 workspace's Cargo.toml; drop it once iced builds for iOS itself.
