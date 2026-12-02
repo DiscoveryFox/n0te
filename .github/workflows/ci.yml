@@ -178,6 +178,8 @@ jobs:
         with:
           key: ios
           save-if: ${{ github.ref == 'refs/heads/main' }}
+          # The iOS build takes ~20 min cold: keep what was built even when a later step fails.
+          cache-on-failure: true
       - name: Xcode
         run: xcodebuild -version && xcrun --sdk iphoneos --show-sdk-version
       - name: The iPad app (signed ad hoc; AltStore / SideStore / Sideloadly sign it again)

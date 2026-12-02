@@ -19,18 +19,23 @@
 set -euo pipefail
 
 PDFIUM_TAG="chromium/8165" # PDFium 160.0.8165.0, released 2026-11-16
-declare -A SHA256=(
-	[linux-x64]="ba7865e16c0271daab75256790be06c26272190afe6e2a70eae0bb39bb99089c"
-	[android-arm64]="ce4f17fea8881cdf163950748ab90854cf33f296309fab68de9441a1d41ff6cc"
+# The pinned archives' SHA-256 per platform (a function, not an associative array: macOS's
+# /bin/bash is 3.2, which has none; the iPad build runs this there).
+sha256_of() {
+	case "$1" in
+	linux-x64) echo "ba7865e16c0271daab75256790be06c26272190afe6e2a70eae0bb39bb99089c" ;;
+	android-arm64) echo "ce4f17fea8881cdf163950748ab90854cf33f296309fab68de9441a1d41ff6cc" ;;
 	# The emulator (x86_64 test builds only; digest from the GitHub release's asset list).
-	[android-x64]="e5d8646165eff2f837e5d8fc356eda6b7e624cbfad5915e2500428e244a89b44"
+	android-x64) echo "e5d8646165eff2f837e5d8fc356eda6b7e624cbfad5915e2500428e244a89b44" ;;
 	# n0te Laptop / n0te Tablet on Windows (pdfium.dll next to the exes).
-	[win-x64]="ca7338ae7779b8b1b82f4580305c4d762d214f8df1d54b47647fe3cc75989ded"
-	[win-arm64]="d65e405c59cffe6fe36c0935b90d40ddf3ce75ef284f3168a28dcf00d0388131"
+	win-x64) echo "ca7338ae7779b8b1b82f4580305c4d762d214f8df1d54b47647fe3cc75989ded" ;;
+	win-arm64) echo "d65e405c59cffe6fe36c0935b90d40ddf3ce75ef284f3168a28dcf00d0388131" ;;
 	# The iPad app (pdfium.framework in n0te.app/Frameworks) and the simulator its CI runs on.
-	[ios-device-arm64]="77329e61107846d7f3e68d458a28a65a92cf95fc449c86c9006f215e343800c8"
-	[ios-simulator-arm64]="8bda624984d9e9b2e6a3aa83307b25807151aab1a2e801f11b35bef868986168"
-)
+	ios-device-arm64) echo "77329e61107846d7f3e68d458a28a65a92cf95fc449c86c9006f215e343800c8" ;;
+	ios-simulator-arm64) echo "8bda624984d9e9b2e6a3aa83307b25807151aab1a2e801f11b35bef868986168" ;;
+	esac
+}
+KNOWN="linux-x64 android-arm64 android-x64 win-x64 win-arm64 ios-device-arm64 ios-simulator-arm64"
 BASE_URL="https://github.com/bblanchon/pdfium-binaries/releases/download/${PDFIUM_TAG}"
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -42,9 +47,9 @@ work="$(mktemp -d "${TMPDIR:-/tmp}/n0te-pdfium.XXXXXX")"
 trap 'rm -rf "$work"' EXIT
 
 for platform in "${platforms[@]}"; do
-	want="${SHA256[$platform]:-}"
+	want="$(sha256_of "$platform")"
 	if [[ -z "$want" ]]; then
-		echo "unknown platform '$platform' (known: ${!SHA256[*]})" >&2
+		echo "unknown platform '$platform' (known: $KNOWN)" >&2
 		exit 2
 	fi
 	case "$platform" in

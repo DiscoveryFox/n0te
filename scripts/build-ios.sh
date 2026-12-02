@@ -103,7 +103,8 @@ if [[ -n "${PROVISIONING_PROFILE:-}" ]]; then
 	entitlements=(--entitlements "$out/entitlements.plist")
 fi
 codesign --force --sign "$identity" --timestamp=none "$app/Frameworks/pdfium.framework"
-codesign --force --sign "$identity" --timestamp=none "${entitlements[@]}" "$app"
+# (An empty array expands only this way under `set -u` in macOS's bash 3.2.)
+codesign --force --sign "$identity" --timestamp=none ${entitlements[@]+"${entitlements[@]}"} "$app"
 codesign --verify --deep --strict "$app" && echo "signed: ${identity}"
 
 if [[ "$kind" == sim ]]; then
