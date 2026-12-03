@@ -306,3 +306,105 @@ fn local_changes_go_up_after_a_quiet_moment_and_restores_report_changes() {
 fn n0te_cloud_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
 }
+
+#[test]
+fn a_replaced_vault_is_never_taken_over_silently_and_a_wipe_is_noticed() {
+    let mem = Arc::new(Mem::new());
+    let a = dev("a", &mem);
+    write_notebook(&a.root, "Geheim");
+    cmd(&a.cloud, &["connect", "folder", a.root.join("f").to_str().unwrap()]).unwrap();
+    a.cloud.work(T0);
+    assert_eq!(account(&a.cloud)["state"], "ok");
+    let key_before = std::fs::read_to_string(a.root.join("cloud").join("cloud.json")).unwrap();
+    // Someone swaps in a vault whose key they know (in the clear) …
+    for p in mem.paths() {
+        mem.delete(&p).unwrap();
+    }
+    let planted = n0te_cloud::crypto::Key::generate();
+    let (planted_vault, _, _) = n0te_cloud::repo::create_vault(&*mem, false, T0).unwrap().unwrap();
+    assert!(planted_vault.plain_key().is_some() && planted_vault.plain_key() != Some(planted));
+    // … the half-hourly check notices; nothing more is written there, the old key stays.
+    let puts = mem.put_count.load(Ordering::Relaxed);
+    a.cloud.work(T0 + 1801);
+    let acc = account(&a.cloud);
+    assert_eq!(acc["state"], "replaced", "{acc}");
+    write_notebook(&a.root, "Mehr Geheimes");
+    a.cloud.note_change();
+    a.cloud.work(T0 + 4000);
+    assert_eq!(mem.put_count.load(Ordering::Relaxed), puts, "nothing written into the planted vault");
+    // After a restart too: still not taken over, and the old key is still in cloud.json.
+    a.cloud.shutdown();
+    let (again, _) = open(&a.root, "a", &mem);
+    again.work(T0 + 5000);
+    assert_eq!(account(&again)["state"], "replaced");
+    let now = std::fs::read_to_string(a.root.join("cloud").join("cloud.json")).unwrap();
+    let key_of = |s: &str| serde_json::from_str::<Value>(s).unwrap()["accounts"][0]["key"].as_str().unwrap().to_string();
+    assert_eq!(key_of(&now), key_of(&key_before), "the old key is kept");
+    // Disconnecting and connecting again is the way to take the new one.
+    cmd(&again, &["disconnect", "folder-1"]).unwrap();
+    cmd(&again, &["connect", "folder", a.root.join("f").to_str().unwrap()]).unwrap();
+    again.work(T0 + 6000);
+    assert_eq!(account(&again)["state"], "ok");
+    again.shutdown();
+}
+
+#[test]
+fn queueing_never_waits_for_a_running_job() {
+    let mem = Arc::new(Mem::new());
+    let d = dev("d", &mem);
+    for i in 0..3 {
+        write_notebook(&d.root, &format!("N{i}"));
+    }
+    cmd(&d.cloud, &["connect", "folder", d.root.join("f").to_str().unwrap()]).unwrap();
+    d.cloud.work(T0);
+    // A slow connection: a backup takes a while.
+    mem.put_delay_ms.store(150, Ordering::Relaxed);
+    write_notebook(&d.root, "Neu");
+    cmd(&d.cloud, &["backup-now", "folder-1"]).unwrap();
+    let c = d.cloud.clone();
+    let worker = std::thread::spawn(move || c.work(T0 + 10));
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    let started = std::time::Instant::now();
+    cmd(&d.cloud, &["sync-now", "folder-1"]).unwrap();
+    d.cloud.receive_share("Tablet", b"[]").unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_millis(100), "queueing waited {:?}", started.elapsed());
+    worker.join().unwrap();
+    mem.put_delay_ms.store(0, Ordering::Relaxed);
+}
+
+#[test]
+fn a_stale_recovery_code_is_not_shown_and_the_update_backup_waits_for_the_network() {
+    let mem = Arc::new(Mem::new());
+    let a = dev("a", &mem);
+    cmd(&a.cloud, &["connect", "folder", a.root.join("f").to_str().unwrap()]).unwrap();
+    a.cloud.work(T0);
+    let old = cmd(&a.cloud, &["recovery-code", "folder-1"]).unwrap()["code"].as_str().unwrap().to_string();
+    // Another device makes a new code (protection off and on): this device's old one is void.
+    let vf = n0te_cloud::repo::probe(&*mem).unwrap().unwrap();
+    let key = vf.unlock(&old).unwrap();
+    n0te_cloud::repo::set_protection(&*mem, &key, false).unwrap();
+    let new = n0te_cloud::repo::set_protection(&*mem, &key, true).unwrap().unwrap();
+    assert_ne!(new, old);
+    a.cloud.shutdown();
+    // Restarted after an update, offline at first.
+    let path = a.root.join("cloud").join("cloud.json");
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    v["last_version"] = "0.45.0".into();
+    std::fs::write(&path, v.to_string()).unwrap();
+    mem.fail_puts_every.store(1, Ordering::Relaxed);
+    let (c, _) = open(&a.root, "a", &mem);
+    c.work(T0 + 100);
+    assert_eq!(cmd(&c, &["recovery-code", "folder-1"]).unwrap()["code"], "", "the void code isn't shown");
+    mem.fail_puts_every.store(0, Ordering::Relaxed);
+    c.work(T0 + 100_000);
+    let list = cmd(&c, &["backups", "folder-1"]).unwrap();
+    let update = list["backups"].as_array().unwrap().iter().find(|b| b["label"].as_str().unwrap_or("").contains("Vor dem Update")).cloned().expect("the update backup, taken once online");
+    assert!(update["keep_until"].as_u64().unwrap() >= T0 + 100_000 + 29 * 86_400, "kept a month: {update}");
+    // Thinning with the shortest retention leaves it alone.
+    cmd(&c, &["set", "folder-1", "retention", "short"]).unwrap();
+    cmd(&c, &["set", "folder-1", "every_h", "1"]).unwrap();
+    c.work(T0 + 100_000 + 40 * 86_400);
+    let list = cmd(&c, &["backups", "folder-1"]).unwrap();
+    assert!(list["backups"].as_array().unwrap().iter().all(|b| b["file"] != update["file"]), "gone after its month");
+    c.shutdown();
+}

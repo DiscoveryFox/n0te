@@ -440,6 +440,13 @@ impl Graph {
                 }
                 self.children(&path, r, port)
             }
+            ("PUT", "/content") if r.query.get("@microsoft.graph.conflictBehavior").map(String::as_str) == Some("fail") && self.items.lock().unwrap().contains_key(&path) => {
+                json(409, serde_json::json!({"error": {"code": "nameAlreadyExists"}}))
+            }
+            ("GET", "") => match self.items.lock().unwrap().get(&path) {
+                Some(_) => json(200, serde_json::json!({"id": "x"})),
+                None => json(404, serde_json::json!({"error": {"code": "itemNotFound"}})),
+            },
             ("PUT", "/content") => {
                 assert!(r.body.len() <= 4 << 20, "simple uploads are at most 4 MB");
                 if let Some((d, _)) = path.rsplit_once('/') {
@@ -525,7 +532,7 @@ fn two_devices_sync_through_fake_google_drive_and_onedrive() {
             Box::new(move || Arc::new(OneDrive::with_base(&base, Arc::new(Tokens { fresh: AtomicU32::new(1) }))))
         };
         let (a_backend, b_backend) = (make(), make());
-        let (vf, key, _) = repo::create_vault(&*a_backend, true, 1_800_000_000).unwrap();
+        let (vf, key, _) = repo::create_vault(&*a_backend, true, 1_800_000_000).unwrap().unwrap();
         let (ra, rb) = (std::env::temp_dir().join(format!("n0te-http-a-{}", n0te_cloud::crypto::random_token(6))), std::env::temp_dir().join(format!("n0te-http-b-{}", n0te_cloud::crypto::random_token(6))));
         let (la, lb) = (n0te_core::store::Library::open(&ra).unwrap(), n0te_core::store::Library::open(&rb).unwrap());
         let a = Repo::new(a_backend, key.clone(), &vf.id, "laptop", "Laptop", &ra.join("cloud"));
@@ -569,7 +576,9 @@ fn fake_tokens() -> (Arc<TokenServer>, u16) {
         assert_eq!(form.get("client_secret").map(String::as_str), Some("sec"));
         match form["grant_type"].as_str() {
             "authorization_code" => {
-                assert_eq!(form["code"], "the-code");
+                if form["code"] != "the-code" {
+                    return json(400, serde_json::json!({"error": "invalid_grant", "error_description": "bad code"}));
+                }
                 use sha2::Digest;
                 let challenge = data_encoding::BASE64URL_NOPAD.encode(&sha2::Sha256::digest(form["code_verifier"].as_bytes()));
                 if challenge != *h.challenge.lock().unwrap() {
@@ -644,12 +653,17 @@ fn signing_in_with_pkce_and_a_loopback_redirect() {
 fn a_forged_or_refused_sign_in_fails_cleanly() {
     let (_server, port) = fake_tokens();
     let c = n0te_cloud::backend::http::client();
-    // Wrong state (another site trying to slip in its code).
+    // Wrong state (another site trying to slip in its code): refused, and the sign-in goes on;
+    // the real answer still gets through.
     let pending = oauth::begin(test_provider(port)).unwrap();
-    let redirect = param(&pending.url, "redirect_uri");
+    let (redirect, state) = (param(&pending.url, "redirect_uri"), param(&pending.url, "state"));
     let w = std::thread::spawn(move || pending.wait(std::time::Duration::from_secs(20), &std::sync::atomic::AtomicBool::new(false)));
     let page = c.get(format!("{redirect}?state=forged&code=the-code")).send().unwrap();
-    assert!(page.text().unwrap().contains("Nicht verbunden"));
+    assert_eq!(page.status(), 400);
+    assert_eq!(c.get(format!("{redirect}?code=the-code")).send().unwrap().status(), 400, "no state at all: same");
+    let page = c.get(format!("{redirect}?state={state}&code=wrong-code")).send().unwrap();
+    assert!(page.text().unwrap().contains("Verbunden"), "the provider's answer is taken");
+    // (The token endpoint refuses that code: PKCE and the code are checked there.)
     assert!(matches!(w.join().unwrap(), Err(n0te_cloud::Error::Auth(_))));
     // The user said no.
     let pending = oauth::begin(test_provider(port)).unwrap();

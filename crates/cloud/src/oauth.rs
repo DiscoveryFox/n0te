@@ -113,8 +113,12 @@ fn client_ids(kind: Kind) -> Option<ClientIds> {
 pub fn provider(kind: Kind) -> Option<Provider> {
     let mut p = known_provider(kind)?;
     // Tests: sign-in and token endpoints on a local fake server ("<auth url>|<token url>").
+    // Only this machine's loopback: never a way to send tokens and the secret elsewhere.
+    let local = |u: &str| u.starts_with("http://127.0.0.1:") || u.starts_with("http://localhost:");
     if let Ok(v) = std::env::var("N0TE_OAUTH_TEST_ENDPOINTS")
         && let Some((auth, token)) = v.split_once('|')
+        && local(auth)
+        && local(token)
     {
         p.auth_url = auth.to_string();
         p.token_url = token.to_string();
@@ -259,9 +263,15 @@ impl Pending {
             return None;
         }
         let param = |k: &str| query.split('&').find_map(|kv| kv.split_once('=').filter(|(a, _)| *a == k).map(|(_, v)| dec(v)));
-        let result = if param("state").as_deref() != Some(self.state.as_str()) {
-            Err(Error::Auth("Anmeldung: falsche Antwort (state)".into()))
-        } else if let Some(err) = param("error") {
+        if param("state").as_deref() != Some(self.state.as_str()) {
+            // Not the provider's answer to this sign-in (another page, another program, a
+            // forgery): answered, ignored; the sign-in goes on waiting for the real one.
+            let body = "n0te: unbekannte Anfrage";
+            let _ = conn.write_all(format!("HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            n0te_platform::diag::log("cloud", "Anmeldung: Anfrage ohne passenden state ignoriert");
+            return None;
+        }
+        let result = if let Some(err) = param("error") {
             Err(if err == "access_denied" { Error::Cancelled } else { Error::Auth(format!("Anmeldung abgelehnt: {err} {}", param("error_description").unwrap_or_default())) })
         } else if let Some(code) = param("code") {
             Ok(code)

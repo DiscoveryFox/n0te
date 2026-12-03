@@ -84,7 +84,8 @@ impl GDrive {
                 });
             }
             match v["nextPageToken"].as_str() {
-                Some(p) if !p.is_empty() => page = Some(p.to_string()),
+                // (A server handing out the same page again would keep this going for ever.)
+                Some(p) if !p.is_empty() && page.as_deref() != Some(p) => page = Some(p.to_string()),
                 _ => break,
             }
         }
@@ -260,6 +261,35 @@ impl Backend for GDrive {
             let s = resp.status();
             Err(status_error(s, &resp.bytes().unwrap_or_default(), "Google Drive"))
         }
+    }
+
+    fn put_new(&self, path: &str, data: &[u8]) -> Result<bool> {
+        // Drive can't create "only if absent": create, then look again without memory; of two
+        // files with the name the oldest wins on every device, and the loser removes its own.
+        let (dir, name) = split(path)?;
+        self.forget(path);
+        if self.file_id(path)?.is_some() {
+            return Ok(false);
+        }
+        self.create(path, data)?;
+        let mine = self.cached(path);
+        let parent = self.dir_id(dir, false)?.ok_or_else(|| Error::Protocol("Drive: Ordner fehlt".into()))?;
+        let mut all = self.query(&format!("name='{}' and '{}' in parents and trashed=false and mimeType!='{FOLDER}'", Self::quote(name), Self::quote(&parent)))?;
+        all.sort_by(|a, b| (a.created, &a.id).cmp(&(b.created, &b.id)));
+        match (all.first(), mine) {
+            (Some(first), Some(mine)) if first.id != mine => {
+                let url = format!("{}/drive/v3/files/{}", self.base, enc(&mine));
+                let _ = http::send(Some(&*self.auth), "Drive: doppelte Datei löschen", &|c| c.delete(&url));
+                self.remember(path, &first.id);
+                Ok(false)
+            }
+            _ => Ok(true),
+        }
+    }
+
+    fn exists(&self, path: &str) -> Result<bool> {
+        self.forget(path);
+        Ok(self.file_id(path)?.is_some())
     }
 
     fn quota(&self) -> Result<Option<Quota>> {

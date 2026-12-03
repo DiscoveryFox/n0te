@@ -1113,6 +1113,7 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("arbeitet …", "working …"),
     ("gesperrt", "locked"),
     ("Anmeldung nötig", "sign-in needed"),
+    ("ersetzt", "replaced"),
     ("verbindet …", "connecting …"),
     ("Cloud & Backup", "Cloud & backup"),
     ("Lädt …", "Loading …"),

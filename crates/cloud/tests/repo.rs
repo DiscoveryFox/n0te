@@ -90,7 +90,7 @@ fn contents(lib: &Library) -> BTreeMap<String, (String, Vec<String>, BTreeMap<St
 }
 
 fn vault(backend: &dyn Backend) -> (Key, String) {
-    let (vf, key, code) = repo::create_vault(backend, true, T0).unwrap();
+    let (vf, key, code) = repo::create_vault(backend, true, T0).unwrap().unwrap();
     assert!(code.is_some());
     (key, vf.id)
 }
@@ -345,11 +345,22 @@ fn garbage_collection_keeps_what_heads_and_backups_need() {
         a.repo.push(&a.lib, true, T0 + 10 + i).unwrap();
     }
     let objects_before = mem.list("objects").unwrap().len();
-    // Too young: nothing goes.
+    // Too young: nothing goes. Nor if this device's clock runs far ahead of the provider's.
     mem.set_time(T0 + 20);
     assert_eq!(a.repo.gc(T0 + 30, repo::GC_GRACE).unwrap(), 0);
-    // Old enough: the four in-between versions of the page go, the backup's stay.
-    let deleted = a.repo.gc(T0 + 10 * D, repo::GC_GRACE).unwrap();
+    assert_eq!(a.repo.gc(T0 + 100 * D, repo::GC_GRACE).unwrap(), 0, "a clock far ahead deletes nothing");
+    // Days later on the provider's clock (another page written): a first pass only notes the
+    // unneeded objects ...
+    mem.set_time(T0 + 10 * D);
+    draw(&a.lib, &nb, &sheets[1], 300.0);
+    a.repo.push(&a.lib, true, T0 + 10 * D).unwrap();
+    assert_eq!(a.repo.gc(T0 + 10 * D, repo::GC_GRACE).unwrap(), 0, "the first pass only notes them");
+    // ... an hour on, still unneeded: the four in-between versions of the first page go; the
+    // backup's stay, and so does the second page's old version (unneeded only for an hour).
+    mem.set_time(T0 + 10 * D + 2 * 3600);
+    draw(&a.lib, &nb, &sheets[1], 310.0);
+    a.repo.push(&a.lib, true, T0 + 10 * D + 2 * 3600).unwrap();
+    let deleted = a.repo.gc(T0 + 10 * D + 2 * 3600, repo::GC_GRACE).unwrap();
     assert_eq!(deleted, 4, "objects before: {objects_before}");
     let fresh = dev("fresh", mem.clone(), &key, &v);
     let r = fresh.repo.restore(&fresh.lib, &kept.file, None, RestoreMode::Merge, &fresh.root.join("cloud")).unwrap();
@@ -519,10 +530,10 @@ fn a_folder_works_like_any_cloud() {
 #[test]
 fn vaults_open_with_their_recovery_code_only() {
     let mem = Mem::new();
-    let (vf, key, code) = repo::create_vault(&mem, true, T0).unwrap();
+    let (vf, key, code) = repo::create_vault(&mem, true, T0).unwrap().unwrap();
     let code = code.unwrap();
     assert!(vf.protected() && vf.plain_key().is_none());
-    assert!(repo::create_vault(&mem, true, T0).is_err(), "only one vault per account");
+    assert!(repo::create_vault(&mem, true, T0).unwrap().is_none(), "only one vault per account");
     let probed = repo::probe(&mem).unwrap().unwrap();
     assert_eq!(probed.unlock(&code).unwrap(), key);
     assert_eq!(probed.unlock(&code.to_lowercase().replace('-', "")).unwrap(), key);
@@ -541,4 +552,70 @@ fn vaults_open_with_their_recovery_code_only() {
     // A vault from a newer n0te is refused.
     mem.put("vault.json", br#"{"format":99,"id":"x","created":0,"key_id":"y"}"#).unwrap();
     assert!(repo::probe(&mem).is_err());
+}
+
+#[test]
+fn two_devices_making_the_vault_at_once_end_up_with_one() {
+    for round in 0..20 {
+        let dir = tmp(&format!("race-{round}"));
+        let winners: Vec<bool> = std::thread::scope(|s| {
+            let hs: Vec<_> = (0..4).map(|_| s.spawn(|| repo::create_vault(&Folder::new(&dir), true, T0).unwrap().is_some())).collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert_eq!(winners.iter().filter(|w| **w).count(), 1, "round {round}: exactly one vault");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    let mem = Mem::new();
+    assert!(repo::create_vault(&mem, true, T0).unwrap().is_some());
+    assert!(repo::create_vault(&mem, false, T0).unwrap().is_none());
+}
+
+#[test]
+fn setting_back_also_empties_pages_that_were_blank_in_the_backup() {
+    let mem = Arc::new(Mem::new());
+    let (key, v) = vault(&*mem);
+    let a = dev("a", mem.clone(), &key, &v);
+    let nb = a.lib.create_notebook("N").unwrap();
+    let (_, written) = nb.add_sheet(None, 0, &SheetSpec::a4(Background::Grid)).unwrap();
+    let (_, blank) = nb.add_sheet(None, 1, &SheetSpec::a4(Background::Grid)).unwrap();
+    a.lib.save_notebook(&nb).unwrap();
+    draw(&a.lib, &nb.id(), &written, 10.0);
+    assert!(!a.lib.sheet_ids_on_disk(&nb.id()).unwrap().contains(&blank), "never drawn on: no file");
+    let b = a.repo.backup(&a.lib, "", false, true, T0).unwrap();
+    draw(&a.lib, &nb.id(), &blank, 50.0);
+    draw(&a.lib, &nb.id(), &written, 60.0);
+    a.repo.restore(&a.lib, &b.file, Some(&nb.id()), RestoreMode::Revert, &a.root.join("cloud")).unwrap();
+    assert_eq!(a.lib.load_sheet(&nb.id(), &written).unwrap().len(), 1);
+    assert_eq!(a.lib.load_sheet(&nb.id(), &blank).unwrap().len(), 0, "the page blank then is blank again");
+}
+
+#[test]
+fn a_pdf_imported_again_after_another_device_cleaned_it_up_goes_up_again() {
+    let mem = Arc::new(Mem::new());
+    let (key, v) = vault(&*mem);
+    let a = dev("a", mem.clone(), &key, &v);
+    let pdf = b"%PDF-1.7 Skript".to_vec();
+    let blob = a.lib.put_blob(&pdf).unwrap();
+    let with_pdf = |title: &str| {
+        let nb = a.lib.create_notebook(title).unwrap();
+        nb.add_sheet(None, 0, &SheetSpec { pdf: Some((blob.clone(), 0)), ..SheetSpec::a4(Background::Blank) }).unwrap();
+        a.lib.save_notebook(&nb).unwrap();
+        nb.id()
+    };
+    let first = with_pdf("Skript");
+    a.repo.push(&a.lib, true, T0).unwrap();
+    let blob_object = key.object_id(&pdf);
+    assert!(mem.exists(&format!("objects/{blob_object}")).unwrap());
+    // The notebook goes to the trash; days later another device's clean-up takes the PDF.
+    a.lib.trash_notebook(&first).unwrap();
+    a.repo.push(&a.lib, true, T0 + 10).unwrap();
+    mem.delete(&format!("objects/{blob_object}")).unwrap();
+    // The same PDF imported again: this device must not trust its memory.
+    with_pdf("Skript, neu");
+    a.repo.push(&a.lib, true, T0 + 20).unwrap();
+    assert!(mem.exists(&format!("objects/{blob_object}")).unwrap(), "uploaded again");
+    let b = dev("b", mem.clone(), &key, &v);
+    let r = b.repo.pull(&b.lib, true).unwrap();
+    assert!(r.errors.is_empty(), "{:?}", r.errors);
+    assert_eq!(b.lib.blob(&blob).unwrap(), pdf);
 }

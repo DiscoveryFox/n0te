@@ -147,6 +147,10 @@ pub struct Account {
     pub last_backup: u64,
     #[serde(default)]
     pub last_gc: u64,
+    /// A backup still to take, with this label (the one before an update, when the cloud was
+    /// out of reach at the time).
+    #[serde(default)]
+    pub pending_backup: String,
 }
 
 fn yes() -> bool {
@@ -181,6 +185,7 @@ impl Account {
             last_pull: 0,
             last_backup: 0,
             last_gc: 0,
+            pending_backup: String::new(),
         }
     }
 }

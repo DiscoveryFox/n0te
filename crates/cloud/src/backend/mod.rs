@@ -41,6 +41,19 @@ pub trait Backend: Send + Sync {
     fn put(&self, path: &str, data: &[u8]) -> Result<()>;
     /// Deletes a file; one that isn't there is fine.
     fn delete(&self, path: &str) -> Result<()>;
+    /// Writes a file only if there is none yet: Ok(false) (and nothing written) if another
+    /// device was first. Two devices making the vault at the same moment must not both win.
+    fn put_new(&self, path: &str, data: &[u8]) -> Result<bool> {
+        if self.get(path)?.is_some() {
+            return Ok(false);
+        }
+        self.put(path, data)?;
+        Ok(true)
+    }
+    /// Whether a file is there (asked fresh, not from memory).
+    fn exists(&self, path: &str) -> Result<bool> {
+        Ok(self.get(path)?.is_some())
+    }
     /// How full the account is, if the provider says.
     fn quota(&self) -> Result<Option<Quota>> {
         Ok(None)
@@ -72,6 +85,8 @@ pub struct Mem {
     pub fail_puts_every: AtomicU32,
     /// Every n-th get fails (0 = never).
     pub fail_gets_every: AtomicU32,
+    /// Every put takes this long (ms): a slow connection.
+    pub put_delay_ms: AtomicU32,
     puts: AtomicU32,
     gets: AtomicU32,
     /// Counts of operations (tests check that nothing is uploaded twice).
@@ -142,6 +157,10 @@ impl Backend for Mem {
         if Self::fault(&self.puts, &self.fail_puts_every) {
             return Err(Error::Net("simulierter Schreibfehler".into()));
         }
+        let delay = self.put_delay_ms.load(Ordering::Relaxed);
+        if delay > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(delay as u64));
+        }
         self.put_count.fetch_add(1, Ordering::Relaxed);
         let t = *self.clock.lock().unwrap();
         let v = self.version.fetch_add(1, Ordering::Relaxed) as u64;
@@ -153,6 +172,24 @@ impl Backend for Mem {
         split(path)?;
         self.files.lock().unwrap().remove(path);
         Ok(())
+    }
+
+    fn put_new(&self, path: &str, data: &[u8]) -> Result<bool> {
+        split(path)?;
+        let t = *self.clock.lock().unwrap();
+        let mut files = self.files.lock().unwrap();
+        if files.contains_key(path) {
+            return Ok(false);
+        }
+        let v = self.version.fetch_add(1, Ordering::Relaxed) as u64;
+        files.insert(path.to_string(), (data.to_vec(), t, v));
+        self.put_count.fetch_add(1, Ordering::Relaxed);
+        Ok(true)
+    }
+
+    fn exists(&self, path: &str) -> Result<bool> {
+        split(path)?;
+        Ok(self.files.lock().unwrap().contains_key(path))
     }
 
     fn quota(&self) -> Result<Option<Quota>> {
@@ -168,6 +205,17 @@ pub trait FolderIo: Send + Sync {
     fn write(&self, path: &std::path::Path, data: &[u8]) -> std::io::Result<()>;
     fn remove(&self, path: &std::path::Path) -> std::io::Result<()>;
     fn list(&self, dir: &std::path::Path) -> std::io::Result<Vec<Entry>>;
+    /// Writes `data` only if there is no file yet; false if there was one.
+    fn create_new(&self, path: &std::path::Path, data: &[u8]) -> std::io::Result<bool> {
+        if self.exists(path)? {
+            return Ok(false);
+        }
+        self.write(path, data)?;
+        Ok(true)
+    }
+    fn exists(&self, path: &std::path::Path) -> std::io::Result<bool> {
+        Ok(path.exists())
+    }
 }
 
 /// Plain file access (desktop folders: iCloud for Windows, Nextcloud, a USB drive …).
@@ -193,6 +241,27 @@ impl FolderIo for PlainIo {
         match std::fs::remove_file(path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
+        }
+    }
+
+    fn create_new(&self, path: &std::path::Path, data: &[u8]) -> std::io::Result<bool> {
+        // Written aside, then linked into place: the link fails if the name exists, so of two
+        // writers exactly one wins, and nobody ever sees half a file.
+        let dir = path.parent().ok_or_else(|| std::io::Error::other("no folder"))?;
+        std::fs::create_dir_all(dir)?;
+        let tmp = dir.join(format!(".{}.new-{}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), crate::crypto::random_token(6)));
+        std::fs::write(&tmp, data)?;
+        let r = std::fs::hard_link(&tmp, path);
+        let _ = std::fs::remove_file(&tmp);
+        match r {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            // Folders that can't link (some network and FAT drives): check, then write.
+            Err(_) if !path.exists() => {
+                self.write(path, data)?;
+                Ok(true)
+            }
+            Err(_) => Ok(false),
         }
     }
 
@@ -261,6 +330,14 @@ impl Backend for Folder {
         Ok(self.io.remove(&self.path(path)?)?)
     }
 
+    fn put_new(&self, path: &str, data: &[u8]) -> Result<bool> {
+        Ok(self.io.create_new(&self.path(path)?, data)?)
+    }
+
+    fn exists(&self, path: &str) -> Result<bool> {
+        Ok(self.io.exists(&self.path(path)?)?)
+    }
+
     fn quota(&self) -> Result<Option<Quota>> {
         Ok(free_space(&self.root))
     }
@@ -305,6 +382,11 @@ mod tests {
         b.delete("objects/abc").unwrap();
         b.delete("objects/abc").unwrap();
         assert_eq!(b.get("objects/abc").unwrap(), None);
+        assert!(!b.exists("objects/abc").unwrap());
+        assert!(b.put_new("devices/first", b"1").unwrap());
+        assert!(!b.put_new("devices/first", b"2").unwrap(), "the second writer loses");
+        assert_eq!(b.get("devices/first").unwrap().as_deref(), Some(&b"1"[..]));
+        assert!(b.exists("devices/first").unwrap());
         for bad in ["../x", "objects/../x", "a/b/c", "objects/", ".hidden", "objects/.x"] {
             assert!(b.put(bad, b"x").is_err(), "{bad} must be refused");
         }

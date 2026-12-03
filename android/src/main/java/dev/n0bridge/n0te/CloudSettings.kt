@@ -167,15 +167,15 @@ private fun Account(activity: Activity, a: JSONObject) {
     val title = "${a.optString("provider")} · $label"
     CloudCard(title) {
         Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (state == "ok") "●" else "○", color = if (state == "ok" || state == "error" || state == "login" || state == "locked") Ui.Red else Ui.Chalk, fontSize = 14.sp)
+            Text(if (state == "ok") "●" else "○", color = if (state in listOf("ok", "error", "login", "locked", "replaced")) Ui.Red else Ui.Chalk, fontSize = 14.sp)
             Text(
                 when (state) {
-                    "ok" -> "verbunden"; "busy" -> a.optString("busy"); "error" -> "Fehler"; "locked" -> "gesperrt"; "login" -> "Anmeldung nötig"; else -> "verbindet …"
+                    "ok" -> "verbunden"; "busy" -> a.optString("busy"); "error" -> "Fehler"; "locked" -> "gesperrt"; "login" -> "Anmeldung nötig"; "replaced" -> "ersetzt"; else -> "verbindet …"
                 },
                 color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = 8.dp)
             )
         }
-        a.optString("message").takeIf { it.isNotEmpty() }?.let { Note(it, red = state in listOf("error", "login", "locked")) }
+        a.optString("message").takeIf { it.isNotEmpty() }?.let { Note(it, red = state in listOf("error", "login", "locked", "replaced")) }
         val facts = buildList {
             a.optJSONObject("quota")?.let { q -> val total = q.optLong("total"); add(if (total > 0) "${size(q.optLong("used"))} von ${size(total)} belegt" else "${size(q.optLong("used"))} belegt") }
             if (a.optBoolean("sync")) add("abgeglichen: ${whenText(a.optLong("last_pull"))}")
@@ -245,7 +245,7 @@ private fun Account(activity: Activity, a: JSONObject) {
             if (prot) "Ende-zu-Ende-verschlüsselt: ohne deine Geräte oder den Code kann niemand die Daten lesen" else "Aus: wer Zugang zu deinem Cloud-Konto hat, kann die Notizen lesen; ein neues Gerät braucht nur die Anmeldung", prot) {
             CloudUi.run(listOf("protect", id, if (prot) "off" else "on"))
         }
-        if (state != "locked") Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (state != "locked" && state != "replaced") Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Btn("Jetzt abgleichen") { CloudUi.run(listOf("sync-now", id)) }
             Btn("Jetzt sichern", BtnKind.PRIMARY) { CloudUi.run(listOf("backup-now", id, "Von Hand")) }
             Btn("Backups …") { CloudUi.loadBackups(id) }

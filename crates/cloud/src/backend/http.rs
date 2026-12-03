@@ -225,12 +225,11 @@ pub fn rfc3339(s: &str) -> u64 {
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     let days = era * 146_097 + doe - 719_468;
     let mut t = days * 86_400 + h * 3600 + mi * 60 + se;
-    // A zone offset after the seconds (and their fraction).
-    let rest = &s[19..];
+    // A zone offset after the seconds (and their fraction). (`get`: never a panic on odd bytes.)
+    let rest = s.get(19..).unwrap_or("");
     let rest = rest.trim_start_matches(|c: char| c == '.' || c.is_ascii_digit());
     if let Some(sign @ ('+' | '-')) = rest.chars().next()
-        && rest.len() >= 6
-        && let (Ok(oh), Ok(om)) = (rest[1..3].parse::<i64>(), rest[4..6].parse::<i64>())
+        && let (Some(Ok(oh)), Some(Ok(om))) = (rest.get(1..3).map(str::parse::<i64>), rest.get(4..6).map(str::parse::<i64>))
     {
         let off = oh * 3600 + om * 60;
         t += if sign == '+' { -off } else { off };
@@ -258,6 +257,8 @@ mod tests {
         assert_eq!(rfc3339("2026-12-03T23:10:05+01:00"), 1_796_335_805);
         assert_eq!(rfc3339("2000-02-29T12:00:00Z"), 951_825_600);
         assert_eq!(rfc3339("garbage"), 0);
+        assert_eq!(rfc3339("2026-12-03T22:10:05ü+0"), 1_796_335_805, "odd bytes after the seconds: no panic");
+        assert_eq!(rfc3339("2026-12-03T22:10:0ü"), 0);
     }
 
     #[test]

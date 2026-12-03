@@ -79,6 +79,9 @@ struct Live {
     pushed_gen: u64,
     #[serde(skip)]
     pushed_once: bool,
+    /// When the vault was last checked to be the same (unix seconds).
+    #[serde(skip)]
+    last_probe: u64,
 }
 
 #[derive(Debug)]
@@ -170,8 +173,10 @@ impl Cloud {
             jobs.push_back(Job::Attach { id: a.id.clone(), share: false });
         }
         if updated {
-            for a in settings.accounts.iter().filter(|a| a.backup && a.backup_on_update) {
-                jobs.push_back(Job::Backup { id: a.id.clone(), label: format!("Vor dem Update auf {current} (Stand von {})", settings.last_version), manual: false });
+            // Remembered until done (offline now: taken once the cloud is reachable).
+            let label = format!("Vor dem Update auf {current} (Stand von {})", settings.last_version);
+            for a in settings.accounts.iter_mut().filter(|a| a.backup && a.backup_on_update) {
+                a.pending_backup = label.clone();
             }
         }
         settings.last_version = current.to_string();
@@ -263,7 +268,11 @@ impl Cloud {
 
     /// One round of the worker: queued jobs, then whatever is due at `now`.
     pub fn work(&self, now: u64) {
-        while let Some(job) = self.jobs.lock().unwrap().pop_front() {
+        loop {
+            // Taken off the queue first: the lock must not be held while the job runs (a backup
+            // may take minutes, and queueing must never wait for it).
+            let job = self.jobs.lock().unwrap().pop_front();
+            let Some(job) = job else { break };
             self.run_job(job, now);
         }
         self.tick(now);
@@ -310,53 +319,67 @@ impl Cloud {
         }
         let backend = self.backend(&acc)?;
         let now = now_secs();
-        let (vault, key) = match repo::probe(&*backend)? {
-            None => {
-                let (vf, key, code) = repo::create_vault(&*backend, true, now)?;
-                self.update(id, |a| {
-                    a.vault = vf.id.clone();
-                    a.key = key.to_b64();
-                    a.recovery = code.clone().unwrap_or_default();
-                    a.recovery_unconfirmed = code.is_some();
-                    a.last_backup = 0;
-                });
-                n0te_platform::diag::log("cloud", format!("Neuer Speicher {} in {}", vf.id, acc.kind.label()));
-                (vf.id, key)
-            }
-            Some(vf) => {
-                let own = Key::from_b64(&acc.key).ok().filter(|k| acc.vault == vf.id && vf.matches(k));
-                let other = || {
-                    self.settings.lock().unwrap().accounts.iter().filter(|a| a.vault == vf.id).find_map(|a| Key::from_b64(&a.key).ok().filter(|k| vf.matches(k)))
-                };
-                match own.or_else(|| vf.plain_key()).or_else(other) {
-                    Some(k) => {
-                        if acc.vault != vf.id {
-                            // Another vault than this device knew (the folder was emptied and
-                            // started again): its memory of the old one means nothing here.
-                            let _ = std::fs::remove_file(self.root.join("cloud").join("vaults").join(format!("{}.json", repo::safe_device(&vf.id))));
-                        }
-                        self.update(id, |a| {
-                            a.vault = vf.id.clone();
-                            a.key = k.to_b64();
-                        });
-                        (vf.id, k)
-                    }
-                    None => {
-                        self.update(id, |a| {
-                            a.vault = vf.id.clone();
-                            a.key.clear();
-                        });
-                        self.repos.lock().unwrap().remove(id);
-                        self.set_live(id, |l| {
-                            l.state = "locked".into();
-                            l.message = "Wiederherstellungscode eingeben, um die Daten in dieser Cloud zu öffnen".into();
-                        });
-                        return Ok(());
-                    }
+        let existing = match repo::probe(&*backend)? {
+            Some(vf) => vf,
+            None => match repo::create_vault(&*backend, true, now)? {
+                Some((vf, key, code)) => {
+                    self.update(id, |a| {
+                        a.vault = vf.id.clone();
+                        a.key = key.to_b64();
+                        a.recovery = code.clone().unwrap_or_default();
+                        a.recovery_unconfirmed = code.is_some();
+                        a.last_backup = 0;
+                    });
+                    n0te_platform::diag::log("cloud", format!("Neuer Speicher {} in {}", vf.id, acc.kind.label()));
+                    return self.opened(id, backend, key, &vf.id, share);
                 }
-            }
+                // Another device made one a moment ago: that one it is.
+                None => repo::probe(&*backend)?.ok_or_else(|| Error::Net("vault.json fehlt".into()))?,
+            },
         };
-        let repo = Arc::new(Repo::new(backend.clone(), key, &vault, &self.device, &self.name, &self.root.join("cloud").join("vaults")));
+        let vf = existing;
+        // A different vault than the one this account used: the old one was deleted and a new
+        // one made, or someone put another there. Never taken over silently (a vault with its
+        // key in the clear could be planted to read along); the user disconnects and connects
+        // again to take it. The old key stays.
+        if !acc.vault.is_empty() && acc.vault != vf.id && !acc.key.is_empty() {
+            self.repos.lock().unwrap().remove(id);
+            self.set_live(id, |l| {
+                l.state = "replaced".into();
+                l.message = "In dieser Cloud liegt jetzt ein anderer n0te-Speicher als bisher (gelöscht und neu angelegt?). Zum Übernehmen: trennen und neu verbinden.".into();
+            });
+            return Ok(());
+        }
+        let own = Key::from_b64(&acc.key).ok().filter(|k| vf.matches(k));
+        let other = || self.settings.lock().unwrap().accounts.iter().filter(|a| a.vault == vf.id).find_map(|a| Key::from_b64(&a.key).ok().filter(|k| vf.matches(k)));
+        let Some(key) = own.or_else(|| vf.plain_key()).or_else(other) else {
+            // Locked: the recovery code (or a paired device) opens it. A key this account had
+            // stays (it is only replaced by one that fits).
+            self.update(id, |a| a.vault = vf.id.clone());
+            self.repos.lock().unwrap().remove(id);
+            self.set_live(id, |l| {
+                l.state = "locked".into();
+                l.message = "Wiederherstellungscode eingeben, um die Daten in dieser Cloud zu öffnen".into();
+            });
+            return Ok(());
+        };
+        // The recovery code this device shows must still open the vault (another device may
+        // have made a new one, or switched protection off).
+        let code_ok = vf.protected() && !acc.recovery.is_empty() && vf.unlock(&acc.recovery).is_ok();
+        self.update(id, |a| {
+            a.vault = vf.id.clone();
+            a.key = key.to_b64();
+            if !code_ok {
+                a.recovery.clear();
+                a.recovery_unconfirmed = false;
+            }
+        });
+        self.opened(id, backend, key, &vf.id, share)
+    }
+
+    /// The account's vault is open: its repo, its state.
+    fn opened(&self, id: &str, backend: Arc<dyn Backend>, key: Key, vault: &str, share: bool) -> Result<()> {
+        let repo = Arc::new(Repo::new(backend.clone(), key, vault, &self.device, &self.name, &self.root.join("cloud").join("vaults")));
         self.repos.lock().unwrap().insert(id.to_string(), repo);
         let quota = backend.quota().ok().flatten();
         self.set_live(id, |l| {
@@ -437,14 +460,15 @@ impl Cloud {
                     let scratch = self.root.join("cloud");
                     let rep = repo.restore(&self.lib, &file, notebook.as_deref(), mode, &scratch)?;
                     let n = rep.notebooks.len();
+                    let partly = if rep.errors.is_empty() { String::new() } else { format!(" (nicht lesbar: {})", rep.errors.join("; ")) };
                     if !rep.changed.is_empty() {
                         self.note_change();
                         self.emit(CloudEvent::Changed(rep.changed));
                     }
                     Ok(match mode {
-                        RestoreMode::Copy => format!("{n} Notizbücher als Kopie wiederhergestellt"),
-                        RestoreMode::Merge => format!("{n} Notizbücher wiederhergestellt"),
-                        RestoreMode::Revert => format!("{n} Notizbücher auf den Stand des Backups gesetzt"),
+                        RestoreMode::Copy => format!("{n} Notizbücher als Kopie wiederhergestellt{partly}"),
+                        RestoreMode::Merge => format!("{n} Notizbücher wiederhergestellt{partly}"),
+                        RestoreMode::Revert => format!("{n} Notizbücher auf den Stand des Backups gesetzt{partly}"),
                     })
                 }
                 Job::Gc(id) => {
@@ -463,7 +487,8 @@ impl Cloud {
                 }
                 self.set_live(&id, |l| {
                     l.busy.clear();
-                    if l.state != "locked" && l.state != "login" {
+                    // A state that needs the user (code, sign-in, a replaced vault) stays.
+                    if !matches!(l.state.as_str(), "locked" | "login" | "replaced") {
                         l.state = "ok".into();
                         l.message.clear();
                     }
@@ -493,6 +518,34 @@ impl Cloud {
             let generation = self.change_gen.load(Ordering::Relaxed);
             let r = (|| -> Result<bool> {
                 let mut did = false;
+                // The backup before an update: first, kept 30 days whatever the retention says.
+                if !acc.pending_backup.is_empty() {
+                    self.set_live(&acc.id, |l| l.busy = "Sichert den Stand vor dem Update …".into());
+                    repo.backup_kept(&self.lib, &acc.pending_backup, false, acc.blobs, now, now + 30 * 86_400)?;
+                    self.update(&acc.id, |a| {
+                        a.pending_backup.clear();
+                        a.last_backup = now;
+                    });
+                    did = true;
+                }
+                // Every half hour: is the vault still the one this device writes to? (A wipe
+                // from another device, or a new vault: stop writing with the old key.)
+                if now.saturating_sub(live.last_probe) >= 1800 {
+                    self.set_live(&acc.id, |l| l.last_probe = now);
+                    match repo::probe(&**repo.backend())? {
+                        Some(vf) if vf.id == repo.vault => {}
+                        found => {
+                            self.repos.lock().unwrap().remove(&acc.id);
+                            let msg = if found.is_none() { "Der n0te-Speicher in dieser Cloud wurde gelöscht. Trennen und neu verbinden legt einen neuen an." } else { "In dieser Cloud liegt jetzt ein anderer n0te-Speicher als bisher. Zum Übernehmen: trennen und neu verbinden." };
+                            self.set_live(&acc.id, |l| {
+                                l.state = "replaced".into();
+                                l.message = msg.into();
+                                l.busy.clear();
+                            });
+                            return Ok(false);
+                        }
+                    }
+                }
                 let changed_at = self.changed_at.load(Ordering::Relaxed);
                 // Uploading also serves backups (they freeze the heads), so it runs for either.
                 let due_push = !live.pushed_once || (live.pushed_gen < generation && now.saturating_sub(changed_at) >= s.push_after_s);
@@ -702,7 +755,9 @@ impl Cloud {
         let list: Vec<Shared> = s
             .accounts
             .iter()
-            .filter(|a| a.kind != Kind::Folder && only.is_none_or(|o| o == a.id) && (!a.key.is_empty() || a.token.is_some()))
+            // Only accounts whose vault is open here: one still connecting would make a second
+            // device race this one to create the vault.
+            .filter(|a| a.kind != Kind::Folder && only.is_none_or(|o| o == a.id) && !a.key.is_empty() && !a.vault.is_empty())
             .map(|a| Shared {
                 kind: a.kind,
                 label: a.label.clone(),
@@ -724,7 +779,7 @@ impl Cloud {
     /// something to share.
     pub fn shareable(&self) -> Option<Vec<u8>> {
         let s = self.settings.lock().unwrap();
-        if !s.share_accounts || !s.accounts.iter().any(|a| a.kind != Kind::Folder && (!a.key.is_empty() || a.token.is_some())) {
+        if !s.share_accounts || !s.accounts.iter().any(|a| a.kind != Kind::Folder && !a.key.is_empty() && !a.vault.is_empty()) {
             return None;
         }
         drop(s);
@@ -857,7 +912,13 @@ impl Cloud {
     /// Runs a command from an app: `args[0]` names it. Answers JSON.
     pub fn command(&self, args: &[String]) -> Result<Value> {
         let a = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
-        n0te_platform::diag::log("cloud", format!("Befehl: {}", if a(0) == "unlock" { "unlock …".to_string() } else { args.join(" ") }));
+        let shown = match a(0) {
+            "unlock" => "unlock …".to_string(),
+            // A folder's bookmark is a key to it: only the path goes in.
+            "connect" => args.iter().take(3).cloned().collect::<Vec<_>>().join(" "),
+            _ => args.join(" "),
+        };
+        n0te_platform::diag::log("cloud", format!("Befehl: {shown}"));
         let done = || Ok(json!({"ok": true}));
         match a(0) {
             "" | "status" => Ok(self.status()),

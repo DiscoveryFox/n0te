@@ -111,21 +111,18 @@ pub fn probe(backend: &dyn Backend) -> Result<Option<VaultFile>> {
 }
 
 /// Makes a new vault: a fresh key, protected by a new recovery code (returned) or kept in the
-/// clear. Refuses if the account already has one.
-pub fn create_vault(backend: &dyn Backend, protected: bool, now: u64) -> Result<(VaultFile, Key, Option<String>)> {
+/// clear. None if the account has one already (another device may have made it a moment ago:
+/// only one of them wins, see [`Backend::put_new`]; the others then open that one).
+pub fn create_vault(backend: &dyn Backend, protected: bool, now: u64) -> Result<Option<(VaultFile, Key, Option<String>)>> {
     if probe(backend)?.is_some() {
-        return Err(Error::Invalid("Hier gibt es schon einen n0te-Speicher".into()));
+        return Ok(None);
     }
     let key = Key::generate();
     let (file, code) = vault_file(&key, crypto::random_token(9), protected, now)?;
-    backend.put("vault.json", &serde_json::to_vec_pretty(&file).expect("serializable"))?;
-    // Read it back: another device may have made one at the same moment (then the older wins
-    // on both, and this device uses that one).
-    match probe(backend)? {
-        Some(v) if v == file => Ok((file, key, code)),
-        Some(_) => Err(Error::Invalid("Ein anderes Gerät hat gerade einen Speicher angelegt – bitte noch einmal verbinden".into())),
-        None => Err(Error::Net("vault.json fehlt nach dem Schreiben".into())),
+    if !backend.put_new("vault.json", &serde_json::to_vec_pretty(&file).expect("serializable"))? {
+        return Ok(None);
     }
+    Ok(Some((file, key, code)))
 }
 
 fn vault_file(key: &Key, id: String, protected: bool, now: u64) -> Result<(VaultFile, Option<String>)> {
@@ -216,6 +213,9 @@ pub struct BackupManifest {
     /// Bytes of everything it refers to (documents and blobs, each once).
     #[serde(default)]
     pub bytes: u64,
+    /// Thinning leaves it alone until then (unix seconds): the backup taken before an update.
+    #[serde(default)]
+    pub keep_until: u64,
 }
 
 /// A backup as listed.
@@ -231,6 +231,7 @@ pub struct BackupInfo {
     pub notebooks: BTreeMap<String, String>,
     pub bytes: u64,
     pub mine: bool,
+    pub keep_until: u64,
 }
 
 // --- local memory --------------------------------------------------------------------------
@@ -264,6 +265,13 @@ struct LocalState {
     /// Head object id → the objects it needs (heads kept by backups never change).
     #[serde(default)]
     head_refs: HashMap<String, Vec<String>>,
+    /// Objects found unneeded by a garbage pass, and when (provider time): deleted only if a
+    /// later pass, at least an hour on, still finds them unneeded.
+    #[serde(default)]
+    gc_candidates: HashMap<String, u64>,
+    /// The objects the head last written names.
+    #[serde(default)]
+    last_refs: HashSet<String>,
 }
 
 /// What a push did.
@@ -318,6 +326,8 @@ pub struct RestoreReport {
     /// (notebook in the backup, notebook it went to)
     pub notebooks: Vec<(String, String)>,
     pub changed: Vec<Changed>,
+    /// What couldn't be read (the rest came back all the same).
+    pub errors: Vec<String>,
 }
 
 // --- the repo ------------------------------------------------------------------------------
@@ -331,6 +341,12 @@ pub struct Repo {
     app: String,
     state_path: PathBuf,
     state: Mutex<LocalState>,
+}
+
+/// Whether the library has a blob (a file of some size: hashing every PDF on each pull would be
+/// slow; a damaged one is repaired by direct sync, which checks).
+fn has_blob(lib: &Library, b: &str) -> bool {
+    lib.blob_path(b).ok().and_then(|p| std::fs::metadata(p).ok()).is_some_and(|m| m.is_file() && m.len() > 0)
 }
 
 fn stamp(path: &Path) -> Option<String> {
@@ -408,7 +424,7 @@ impl Repo {
         let Some(st) = stamp(path) else { return Ok(None) };
         let memo = self.state.lock().unwrap().files.get(memo_key).cloned();
         if let Some(m) = memo.filter(|m| m.stamp == st)
-            && self.state.lock().unwrap().uploaded.contains(&m.o)
+            && self.still_there(&m.o)?
         {
             return Ok(Some(DocRef { o: m.o, v: m.v, n: m.n }));
         }
@@ -419,6 +435,24 @@ impl Repo {
         let r = DocRef { o, v: b64(&v), n: bytes.len() as u64 };
         self.state.lock().unwrap().files.insert(memo_key.to_string(), FileMemo { stamp: st, o: r.o.clone(), v: r.v.clone(), n: r.n });
         Ok(Some(r))
+    }
+
+    /// Whether an object this device thinks is uploaded is still there. Asked of the provider only
+    /// for objects the last head didn't name: another device's clean-up may have taken one that
+    /// nothing needed for days (a PDF imported again, a notebook back from the trash).
+    fn still_there(&self, o: &str) -> Result<bool> {
+        let (known, named) = {
+            let s = self.state.lock().unwrap();
+            (s.uploaded.contains(o), s.last_refs.contains(o))
+        };
+        if !known {
+            return Ok(false);
+        }
+        if named || self.backend.exists(&format!("objects/{o}"))? {
+            return Ok(true);
+        }
+        self.state.lock().unwrap().uploaded.remove(o);
+        Ok(false)
     }
 
     /// Uploads what changed in the library and writes this device's head (if it changed).
@@ -463,7 +497,11 @@ impl Repo {
                         let memo_key = format!("blob/{b}");
                         let memo = self.state.lock().unwrap().files.get(&memo_key).cloned();
                         let st = stamp(&path);
-                        let o = match memo.filter(|m| Some(&m.stamp) == st.as_ref() && self.state.lock().unwrap().uploaded.contains(&m.o)) {
+                        let reuse = match memo.filter(|m| Some(&m.stamp) == st.as_ref()) {
+                            Some(m) if self.still_there(&m.o)? => Some(m),
+                            _ => None,
+                        };
+                        let o = match reuse {
                             Some(m) => m.o,
                             None => {
                                 let Ok(data) = lib.blob(b) else { continue };
@@ -482,10 +520,12 @@ impl Repo {
             let hash = blake3::hash(&plain).to_hex().to_string();
             let path = format!("devices/{}.head", self.device);
             let stale = self.state.lock().unwrap().last_head != hash;
-            if stale || self.backend.get(&path)?.is_none() {
+            if stale || !self.backend.exists(&path)? {
                 head.at = now;
                 self.backend.put(&path, &self.key.seal(&serde_json::to_vec(&head).expect("serializable")))?;
-                self.state.lock().unwrap().last_head = hash;
+                let mut st = self.state.lock().unwrap();
+                st.last_head = hash;
+                st.last_refs = head.refs().cloned().collect();
                 report.head = true;
             }
             Ok(())
@@ -516,7 +556,7 @@ impl Repo {
                     Ok(h) => out.push((e.name, e.tag, h)),
                     Err(err) => bad.push(format!("{}: {err}", e.name)),
                 },
-                Ok(None) => {}
+                Ok(None) => bad.push(format!("{}: gelistet, aber nicht lesbar", e.name)),
                 Err(err) => bad.push(format!("{}: {err}", e.name)),
             }
         }
@@ -534,7 +574,7 @@ impl Repo {
             report.bytes += b.len() as u64;
             ch.index = lib.merge_notebook(id, &b)?;
             if memo {
-                self.adopt(&format!("{id}/index"), &lib.index_file(id)?, lib.notebook_version(id), &nh.index);
+                self.adopt(&format!("{id}/index"), &lib.index_file(id)?, || lib.notebook_version(id), &nh.index);
             }
         }
         for (sid, d) in &nh.sheets {
@@ -549,12 +589,12 @@ impl Repo {
                 ch.sheets.push(sid.clone());
             }
             if memo {
-                self.adopt(&format!("{id}/{sid}"), &lib.sheet_file(id, sid)?, lib.sheet_version(id, sid), d);
+                self.adopt(&format!("{id}/{sid}"), &lib.sheet_file(id, sid)?, || lib.sheet_version(id, sid), d);
             }
         }
         if blobs {
             for b in &nh.blobs {
-                if lib.blob(b).is_ok() {
+                if has_blob(lib, b) {
                     continue;
                 }
                 let Some(o) = head.blobs.get(b) else { continue };
@@ -573,13 +613,19 @@ impl Repo {
     /// After merging a document: if the library's copy now has exactly the version of the one
     /// in the cloud, this device's head can name that object instead of uploading its own copy
     /// of the same state.
-    fn adopt(&self, memo_key: &str, path: &Path, have: Option<Vec<u8>>, d: &DocRef) {
+    fn adopt(&self, memo_key: &str, path: &Path, version: impl Fn() -> Option<Vec<u8>>, d: &DocRef) {
         let theirs = unb64(&d.v);
-        let Some(have) = have else { return };
+        // The file's stamp before and after reading its version: if the app saved in between,
+        // the version may not be the file's, and the memo would hide the new strokes.
+        let Some(before) = stamp(path) else { return };
+        let Some(have) = version() else { return };
+        let Some(st) = stamp(path) else { return };
+        if st != before {
+            return;
+        }
         if !(n0te_core::versions::includes(&have, &theirs) && n0te_core::versions::includes(&theirs, &have)) {
             return;
         }
-        let Some(st) = stamp(path) else { return };
         let mut s = self.state.lock().unwrap();
         s.files.insert(memo_key.to_string(), FileMemo { stamp: st, o: d.o.clone(), v: d.v.clone(), n: d.n });
         s.uploaded.insert(d.o.clone());
@@ -638,6 +684,11 @@ impl Repo {
 
     /// Takes a backup: pushes, then freezes every device's head. Returns it as listed.
     pub fn backup(&self, lib: &Library, label: &str, manual: bool, blobs: bool, now: u64) -> Result<BackupInfo> {
+        self.backup_kept(lib, label, manual, blobs, now, 0)
+    }
+
+    /// [`Repo::backup`] that thinning leaves alone until `keep_until` (the one before an update).
+    pub fn backup_kept(&self, lib: &Library, label: &str, manual: bool, blobs: bool, now: u64, keep_until: u64) -> Result<BackupInfo> {
         self.push(lib, blobs, now)?;
         let mut bad = Vec::new();
         let heads = self.heads(&mut bad)?;
@@ -673,6 +724,7 @@ impl Repo {
             heads: refs,
             notebooks,
             bytes: sizes.values().sum(),
+            keep_until,
         };
         let existing: HashSet<String> = self.backend.list("backups")?.into_iter().map(|e| e.name).collect();
         let mut at = now;
@@ -700,6 +752,7 @@ impl Repo {
             notebooks: m.notebooks.clone(),
             bytes: m.bytes,
             mine: m.device == self.device,
+            keep_until: m.keep_until,
         }
     }
 
@@ -748,7 +801,7 @@ impl Repo {
 
     /// Deletes this device's automatic backups the retention rule no longer keeps.
     pub fn thin(&self, keep: &crate::settings::Retention, now: u64) -> Result<usize> {
-        let mine: Vec<BackupInfo> = self.backups()?.into_iter().filter(|b| b.mine && !b.manual).collect();
+        let mine: Vec<BackupInfo> = self.backups()?.into_iter().filter(|b| b.mine && !b.manual && b.keep_until <= now).collect();
         let times: Vec<u64> = mine.iter().map(|b| b.at).collect();
         let drop = keep.to_delete(&times, now);
         let mut n = 0;
@@ -770,8 +823,7 @@ impl Repo {
         };
         let mut heads = Vec::new();
         for r in &m.heads {
-            let h: Head = serde_json::from_slice(&self.fetch(&r.o)?).map_err(|e| Error::Damaged(e.to_string()))?;
-            heads.push(h);
+            heads.push(self.open_head_plain(&self.fetch(&r.o)?)?);
         }
         Ok((m, heads))
     }
@@ -790,12 +842,18 @@ impl Repo {
         let result = (|| -> Result<RestoreReport> {
             let scratch = Library::open(&dir)?;
             let mut pr = PullReport::default();
+            let mut errors = Vec::new();
             for h in &heads {
                 for (id, nh) in &h.notebooks {
                     if only.is_some_and(|o| o != id) {
                         continue;
                     }
-                    self.merge_nb(&scratch, h, id, nh, false, false, &mut pr)?;
+                    // One device's copy that can't be read: the others' may hold the same
+                    // notebook; it only fails if nobody's copy came through (below).
+                    if let Err(e) = self.merge_nb(&scratch, h, id, nh, false, false, &mut pr) {
+                        errors.push(format!("{} / {}: {e}", h.name, nh.title));
+                        continue;
+                    }
                     // PDFs and pictures straight into the library (blobs never change).
                     for b in &nh.blobs {
                         if lib.blob(b).is_err()
@@ -808,8 +866,12 @@ impl Repo {
                     }
                 }
             }
-            let mut report = RestoreReport::default();
-            for id in scratch.notebook_ids()? {
+            let mut report = RestoreReport { errors, ..Default::default() };
+            let found = scratch.notebook_ids()?;
+            if found.is_empty() && !report.errors.is_empty() {
+                return Err(Error::Damaged(format!("nichts lesbar: {}", report.errors.join("; "))));
+            }
+            for id in found {
                 let title = m.notebooks.get(&id).cloned().unwrap_or_default();
                 let mode = if lib.is_trashed(&id) && mode != RestoreMode::Copy { RestoreMode::Copy } else { mode };
                 match mode {
@@ -840,6 +902,13 @@ impl Repo {
                                     ch.sheets.push(sid.clone());
                                 }
                             }
+                            // Pages that were still blank then (no file in the backup) but were
+                            // written on since: back to blank.
+                            for sid in lib.sheet_ids_on_disk(&id)? {
+                                if !sheets.contains(&sid) && lib.revert_sheet(&id, &sid, &[])? && !ch.sheets.contains(&sid) {
+                                    ch.sheets.push(sid);
+                                }
+                            }
                         }
                         report.notebooks.push((id.clone(), id.clone()));
                         if ch.index || !ch.sheets.is_empty() {
@@ -855,11 +924,17 @@ impl Repo {
         result
     }
 
-    /// Deletes objects nothing needs any more (older than `grace` seconds). Does nothing if a
-    /// head or a backup can't be read (its objects might be among them). Returns how many.
+    /// Deletes objects nothing needs any more. Safe against other devices working meanwhile:
+    /// - nothing happens if any head or backup can't be read (its objects might look unneeded);
+    /// - ages count on the provider's clock (the newest file there), never this device's (a
+    ///   clock days ahead must not take uploads in flight);
+    /// - an object goes only if it is older than `grace` and a pass at least an hour earlier
+    ///   found it unneeded too (a backup being taken elsewhere names its heads' objects late).
+    /// Returns how many were deleted.
     pub fn gc(&self, now: u64, grace: u64) -> Result<usize> {
         let mut bad = Vec::new();
         let mut keep: HashSet<String> = HashSet::new();
+        let devices = self.backend.list("devices")?;
         for (_, _, h) in self.heads(&mut bad)? {
             keep.extend(h.refs().cloned());
         }
@@ -879,7 +954,7 @@ impl Repo {
                 let refs = match cached {
                     Some(r) => r,
                     None => {
-                        let h: Head = serde_json::from_slice(&self.fetch(&r.o)?).map_err(|e| Error::Damaged(e.to_string()))?;
+                        let h = self.open_head_plain(&self.fetch(&r.o)?)?;
                         let refs: Vec<String> = h.refs().cloned().collect();
                         self.state.lock().unwrap().head_refs.insert(r.o.clone(), refs.clone());
                         refs
@@ -889,25 +964,52 @@ impl Repo {
             }
         }
         let objects = self.backend.list("objects")?;
+        let provider_now = objects.iter().chain(devices.iter()).map(|e| e.modified).max().unwrap_or(0);
+        let reference = provider_now.min(now);
+        let candidates = std::mem::take(&mut self.state.lock().unwrap().gc_candidates);
+        let mut next = HashMap::new();
         let mut deleted = 0;
         let mut present = HashSet::new();
         for e in objects {
-            if keep.contains(&e.name) || now.saturating_sub(e.modified) < grace {
+            let old = reference.saturating_sub(e.modified) >= grace;
+            if keep.contains(&e.name) || !old {
                 present.insert(e.name);
                 continue;
             }
-            self.backend.delete(&format!("objects/{}", e.name))?;
-            deleted += 1;
+            match candidates.get(&e.name) {
+                Some(&since) if reference.saturating_sub(since) >= 3600 => {
+                    self.backend.delete(&format!("objects/{}", e.name))?;
+                    deleted += 1;
+                }
+                Some(&since) => {
+                    next.insert(e.name.clone(), since);
+                    present.insert(e.name);
+                }
+                None => {
+                    next.insert(e.name.clone(), reference);
+                    present.insert(e.name);
+                }
+            }
         }
         {
             let mut st = self.state.lock().unwrap();
             // What is really there (another device may have cleaned up too).
             st.uploaded = present;
             st.head_refs.retain(|k, _| keep.contains(k));
+            st.gc_candidates = next;
         }
         self.save_state();
         n0te_platform::diag::log("cloud", format!("Aufräumen: {deleted} Objekte gelöscht"));
         Ok(deleted)
+    }
+
+    /// A head kept by a backup (plain JSON in an object), refused if from a newer n0te.
+    fn open_head_plain(&self, plain: &[u8]) -> Result<Head> {
+        let h: Head = serde_json::from_slice(plain).map_err(|e| Error::Damaged(format!("Kopf: {e}")))?;
+        if h.format > FORMAT {
+            return Err(Error::Invalid(format!("Gerät {} nutzt eine neuere n0te-Version", h.name)));
+        }
+        Ok(h)
     }
 
     /// Bytes the vault takes (all files).

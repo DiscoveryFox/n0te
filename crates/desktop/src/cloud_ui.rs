@@ -333,6 +333,7 @@ fn state_text(state: &str) -> &'static str {
         "error" => tr("Fehler"),
         "locked" => tr("gesperrt"),
         "login" => tr("Anmeldung nötig"),
+        "replaced" => tr("ersetzt"),
         _ => tr("verbindet …"),
     }
 }
@@ -385,7 +386,7 @@ fn account_view<'a>(app: &'a App, a: &Value) -> Element<'a, Message> {
         .align_y(Alignment::Center),
     );
     if let Some(m) = a["message"].as_str().filter(|m| !m.is_empty()) {
-        col = col.push(text(m.to_string()).size(12).color(if matches!(state, "error" | "login" | "locked") { p().accent } else { p().muted }));
+        col = col.push(text(m.to_string()).size(12).color(if matches!(state, "error" | "login" | "locked" | "replaced") { p().accent } else { p().muted }));
     }
     let mut facts = Vec::new();
     if let Some(q) = a["quota"].as_object() {
@@ -490,7 +491,7 @@ fn account_view<'a>(app: &'a App, a: &Value) -> Element<'a, Message> {
         msg(Msg::Do(args(&["protect", &id, if protected { "off" } else { "on" }]))),
     ));
     let mut actions = row![].spacing(8).align_y(Alignment::Center);
-    if state != "locked" {
+    if !matches!(state, "locked" | "replaced") {
         actions = actions.push(ui::btn(tr("Jetzt abgleichen"), Kind::Secondary).on_press(msg(Msg::Do(args(&["sync-now", &id])))));
         actions = actions.push(ui::btn(tr("Jetzt sichern"), Kind::Primary).on_press(msg(Msg::Do(args(&["backup-now", &id, tr("Von Hand")])))));
         actions = actions.push(ui::btn(tr("Backups …"), Kind::Secondary).on_press(msg(Msg::Backups(id.clone()))));

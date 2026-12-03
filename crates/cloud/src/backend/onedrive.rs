@@ -149,6 +149,38 @@ impl Backend for OneDrive {
         }
     }
 
+    fn put_new(&self, path: &str, data: &[u8]) -> Result<bool> {
+        split(path)?;
+        if data.len() > SIMPLE_MAX {
+            // (Only small files are made this way: vault.json.)
+            if self.exists(path)? {
+                return Ok(false);
+            }
+            self.session_upload(path, data)?;
+            return Ok(true);
+        }
+        let url = format!("{}/content?@microsoft.graph.conflictBehavior=fail", self.item(path));
+        let body = data.to_vec();
+        let resp = http::send(Some(&*self.auth), "OneDrive: anlegen", &|c| c.put(&url).header("content-type", "application/octet-stream").body(body.clone()))?;
+        let s = resp.status();
+        if s == reqwest::StatusCode::CONFLICT {
+            return Ok(false);
+        }
+        ok_bytes(resp, "OneDrive")?;
+        Ok(true)
+    }
+
+    fn exists(&self, path: &str) -> Result<bool> {
+        split(path)?;
+        let url = format!("{}?$select=id", self.item(path));
+        let resp = http::send(Some(&*self.auth), "OneDrive: gibt es", &|c| c.get(&url))?;
+        match resp.status() {
+            reqwest::StatusCode::NOT_FOUND => Ok(false),
+            s if s.is_success() => Ok(true),
+            s => Err(status_error(s, &resp.bytes().unwrap_or_default(), "OneDrive")),
+        }
+    }
+
     fn quota(&self) -> Result<Option<Quota>> {
         let url = format!("{}/me/drive?$select=quota", self.base);
         let v = ok_json(http::send(Some(&*self.auth), "OneDrive: Speicher", &|c| c.get(&url))?, "OneDrive")?;
