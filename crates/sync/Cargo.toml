@@ -11,6 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 n0te-core.workspace = true
+n0te-cloud.workspace = true
 n0te-platform.workspace = true
 loro.workspace = true
 thiserror.workspace = true

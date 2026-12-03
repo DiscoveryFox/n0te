@@ -29,11 +29,14 @@ pub struct EngineOptions {
     /// Test hook: as a guest, push edits even with a read-only invite (the owner must refuse).
     #[doc(hidden)]
     pub guest_ignores_role: bool,
+    /// Test hook: the cloud's backends (tests use memory; by default the real providers).
+    #[doc(hidden)]
+    pub cloud_backends: Option<n0te_cloud::manager::Factory>,
 }
 
 impl EngineOptions {
     pub fn new(device_name: impl Into<String>) -> Self {
-        EngineOptions { device_name: device_name.into(), local_only: false, listener: None, guest_ignores_role: false }
+        EngineOptions { device_name: device_name.into(), local_only: false, listener: None, guest_ignores_role: false, cloud_backends: None }
     }
 }
 
@@ -215,6 +218,8 @@ struct Inner {
     /// Blobs peers asked for that aren't here yet (a page came before its picture, which is
     /// still on its way from another device): sent to them when it comes.
     owed: Mutex<HashMap<String, Vec<std::sync::Weak<Session>>>>,
+    /// Sync and backups through the user's cloud (see n0te-cloud), started with the engine.
+    cloud: std::sync::OnceLock<Arc<n0te_cloud::Cloud>>,
 }
 
 /// Blobs waited for on behalf of peers at most (each a few bytes of bookkeeping).
@@ -311,6 +316,7 @@ impl Engine {
             shutdown: Notify::new(),
             lobby: Mutex::new(Vec::new()),
             owed: Mutex::new(HashMap::new()),
+            cloud: std::sync::OnceLock::new(),
         });
         // Changes made before we started count as seen; the first announce covers them.
         for id in inner.lib.notebook_ids().unwrap_or_default() {
@@ -320,6 +326,25 @@ impl Engine {
         rt.spawn(accept_loop(inner.clone()));
         rt.spawn(flush_loop(inner.clone()));
         rt.spawn(watch_loop(inner.clone()));
+        // The cloud: its device id is this library's endpoint id (short), its events become the
+        // engine's (reloads, announces to directly connected devices, accounts for own devices).
+        let weak = Arc::downgrade(&inner);
+        let device: String = inner.ep.id().to_string().chars().take(16).collect();
+        let on_event: Arc<dyn Fn(n0te_cloud::CloudEvent) + Send + Sync> = Arc::new(move |e| {
+            if let Some(i) = weak.upgrade() {
+                i.on_cloud(e);
+            }
+        });
+        let started = match opts.cloud_backends {
+            Some(f) => n0te_cloud::Cloud::start_with(&inner.root, &device, &inner.name, on_event, f),
+            None => n0te_cloud::Cloud::start(&inner.root, &device, &inner.name, on_event),
+        };
+        match started {
+            Ok(c) => {
+                let _ = inner.cloud.set(c);
+            }
+            Err(e) => (inner.emit)(Event::SyncError { message: format!("Cloud: {e}") }),
+        }
         let devices: Vec<EndpointId> = inner.state.lock().expect("state").devices.iter().filter_map(|d| parse_id(&d.id).ok()).collect();
         for id in devices {
             spawn_dial(&rt, &inner, id, None);
@@ -918,6 +943,21 @@ impl Engine {
         Ok(())
     }
 
+    /// A command for the cloud (see `n0te_cloud::Cloud::command`): `["status"]`,
+    /// `["connect", "google"]`, `["backup-now", id]` …; answers JSON.
+    pub fn cloud_command(&self, args: &[String]) -> Result<serde_json::Value> {
+        let c = self.inner.cloud.get().ok_or_else(|| Error::Invalid("Cloud nicht verfügbar".into()))?;
+        c.command(args).map_err(|e| Error::Invalid(e.to_string()))
+    }
+
+    /// Android: whether the network is metered (mobile data); the cloud then waits unless the
+    /// user allowed it.
+    pub fn set_metered(&self, metered: bool) {
+        if let Some(c) = self.inner.cloud.get() {
+            c.set_metered(metered);
+        }
+    }
+
     /// The checkpoints of a notebook (see [`crate::history`]).
     pub fn history(&self, notebook: &str) -> Vec<crate::history::Checkpoint> {
         crate::history::list(&self.inner.root, notebook)
@@ -940,6 +980,9 @@ impl Engine {
         let inner = self.inner.clone();
         if inner.closed.swap(true, Ordering::SeqCst) {
             return;
+        }
+        if let Some(c) = inner.cloud.get() {
+            c.shutdown();
         }
         inner.shutdown.notify_waiters();
         for s in inner.sessions.lock().expect("sessions").drain().map(|(_, s)| s) {
@@ -1293,7 +1336,13 @@ async fn run_session(inner: Arc<Inner>, peer: EndpointId, kind: Kind, est: Estab
         return Ok(());
     }
     match &kind {
-        Kind::Own => (inner.emit)(Event::DeviceOnline { device: inner.device_info(&peer, true) }),
+        Kind::Own => {
+            (inner.emit)(Event::DeviceOnline { device: inner.device_info(&peer, true) });
+            // The user's cloud accounts, so this device needn't sign in again (if sharing is on).
+            if let Some(data) = inner.cloud.get().and_then(|c| c.shareable()) {
+                session.send(Msg::Live(proto::encode(&Live::Cloud { data })));
+            }
+        }
         Kind::Guest { invite, notebook, .. } => (inner.emit)(Event::GuestJoined { invite: invite.clone(), notebook: notebook.clone(), name: session.name.clone(), device: session.id() }),
         Kind::Host { notebook, .. } => (inner.emit)(Event::HostOnline { notebook: notebook.clone(), online: true }),
     }
@@ -1389,6 +1438,28 @@ impl Inner {
     fn mark_dirty(&self, notebook: &str) {
         self.dirty.lock().expect("dirty").insert(notebook.to_string());
         self.dirty_notify.notify_one();
+        if let Some(c) = self.cloud.get() {
+            c.note_change();
+        }
+    }
+
+    /// What the cloud reports.
+    fn on_cloud(&self, e: n0te_cloud::CloudEvent) {
+        match e {
+            n0te_cloud::CloudEvent::Changed(list) => {
+                for c in list {
+                    self.mark_dirty(&c.notebook);
+                    (self.emit)(Event::RemoteChanged { notebook: c.notebook, index: c.index, sheets: c.sheets });
+                }
+            }
+            n0te_cloud::CloudEvent::Status => (self.emit)(Event::CloudChanged),
+            n0te_cloud::CloudEvent::Share(data) => {
+                let msg = proto::encode(&Live::Cloud { data });
+                for s in self.sessions.lock().expect("sessions").values().filter(|s| s.kind == Kind::Own) {
+                    s.send(Msg::Live(msg.clone()));
+                }
+            }
+        }
     }
 
     fn sessions_for(&self, notebook: &str) -> Vec<Arc<Session>> {
@@ -1918,6 +1989,13 @@ impl Inner {
             // other guests (never own to own, so nothing goes round in circles).
             // An own device's summons for its guests: passed on to the guests connected here, as
             // the summons they know (also older ones).
+            Live::Cloud { data } if s.kind == Kind::Own => {
+                if let Some(c) = self.cloud.get()
+                    && let Err(e) = c.receive_share(&s.name, &data)
+                {
+                    (self.emit)(Event::SyncError { message: format!("Cloud-Konto von {}: {e}", s.name) });
+                }
+            }
             Live::Summon { notebook, sheet, viewport, guest } if s.kind == Kind::Own => {
                 let only = guest.as_deref().and_then(|g| parse_id(g).ok());
                 for g in self.sessions_for(&notebook) {

@@ -77,6 +77,8 @@ pub enum FfiSyncEvent {
     JoinWaiting { owner: String },
     /// The owner brings this view to `viewport` (sheet points) on `sheet`.
     Summoned { device: String, notebook: String, sheet: String, viewport: Vec<f32> },
+    /// The cloud's state changed: ask `cloud_command(["status"])` again.
+    CloudChanged,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -211,6 +213,7 @@ fn event(e: Event) -> FfiSyncEvent {
         Event::GuestWaiting { invite, notebook, name, device, on } => FfiSyncEvent::GuestWaiting { invite, notebook, name, device, on },
         Event::JoinWaiting { owner } => FfiSyncEvent::JoinWaiting { owner },
         Event::Summoned { device, notebook, sheet, viewport } => FfiSyncEvent::Summoned { device, notebook, sheet, viewport: viewport.to_vec() },
+        Event::CloudChanged => FfiSyncEvent::CloudChanged,
     }
 }
 
@@ -270,6 +273,19 @@ impl SyncEngine {
                 direct_addrs: s.direct_addrs as u32,
                 system_dns: crate::android::context_installed(),
             })
+        })
+    }
+    /// A command for the cloud (Google Drive, OneDrive, folders): `["status"]`,
+    /// `["connect", "google"]`, `["backup-now", "google-1"]` … Answers JSON (see
+    /// `n0te_cloud::Cloud::command`); errors are thrown with their message.
+    pub fn cloud_command(&self, args: Vec<String>) -> R<String> {
+        self.with(|e| Ok(e.cloud_command(&args)?.to_string()))
+    }
+    /// Whether the network is metered (mobile data): the cloud waits then if the user said so.
+    pub fn set_metered(&self, metered: bool) -> R<()> {
+        self.with(|e| {
+            e.set_metered(metered);
+            Ok(())
         })
     }
     /// Call after saving a notebook (the engine also notices within a second).

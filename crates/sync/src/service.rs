@@ -60,6 +60,7 @@ fn event_json(e: &Event) -> Option<String> {
         Event::JoinWaiting { owner } => json!({ "t": "join_waiting", "owner": owner }),
         Event::Summoned { device, notebook, sheet, viewport } => json!({ "t": "summoned", "device": device, "notebook": notebook, "sheet": sheet, "viewport": viewport }),
         Event::SyncError { message } => json!({ "t": "error", "message": message }),
+        Event::CloudChanged => json!({ "t": "cloud" }),
         // A picture (or PDF) that came after its page: n0te Laptop draws it now.
         Event::BlobArrived { id } => json!({ "t": "blob", "id": id }),
     };
@@ -185,9 +186,25 @@ fn describe(e: &Event) -> Option<String> {
         Event::AccessRevoked { notebook } => format!("Zugriff widerrufen: {notebook}"),
         Event::HostOnline { notebook, online } => format!("Besitzer {}: {notebook}", if *online { "verbunden" } else { "getrennt" }),
         Event::SyncError { message } => format!("Fehler: {message}"),
+        Event::CloudChanged => return None,
         Event::OpenRequest { notebook, .. } => format!("Öffnen angefragt: {notebook}"),
         _ => return None,
     })
+}
+
+/// The cloud status for a shared record: no e-mail addresses or folder paths.
+fn redact(json: &str) -> String {
+    let Ok(mut v) = serde_json::from_str::<serde_json::Value>(json) else { return String::new() };
+    if let Some(list) = v["accounts"].as_array_mut() {
+        for a in list {
+            for k in ["label", "path"] {
+                if let Some(s) = a[k].as_str() {
+                    a[k] = serde_json::json!(n0te_cloud::oauth::mask_email(s));
+                }
+            }
+        }
+    }
+    v.to_string()
 }
 
 fn short(id: &str) -> &str {
@@ -196,6 +213,9 @@ fn short(id: &str) -> &str {
 
 /// The service: engine + checkpoints + command socket.
 pub fn service() -> Res<()> {
+    // The iPad runs the service inside the app: the record keeps the app's name there.
+    #[cfg(not(target_os = "ios"))]
+    n0te_platform::diag::init(None, "sync");
     let root = paths::library_root();
     std::fs::create_dir_all(root.join("sync")).map_err(|e| e.to_string())?;
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(root.join("sync").join("service.lock")).map_err(|e| e.to_string())?;
@@ -512,6 +532,27 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
             let p = engine.checkpoint();
             format!("{} gesichert, {} fehlgeschlagen, {} alte entfernt", p.written.len(), p.failed.len(), p.removed)
         }
+        // The cloud (JSON in and out; see n0te_cloud::Cloud::command): `cloud status`,
+        // `cloud connect google`, `cloud backup-now google-1` …
+        "cloud" => serde_json::to_string(&engine.cloud_command(&args[1..]).map_err(e)?).unwrap_or_default(),
+        // Test mode: on/off for every process of n0te here, or the record as a zip (JSON).
+        "diag" => match args.get(1).map(String::as_str).unwrap_or("status") {
+            "on" | "off" => {
+                n0te_platform::diag::set_enabled(args[1] == "on").map_err(|e| e.to_string())?;
+                serde_json::json!({ "on": n0te_platform::diag::enabled() }).to_string()
+            }
+            "export" => {
+                let dir = args.get(2).map(std::path::PathBuf::from).or_else(paths::downloads).unwrap_or_else(|| paths::cache_dir());
+                let status = engine.cloud_command(&["status".to_string()]).map(|v| v.to_string()).unwrap_or_default();
+                let extra = vec![("sync-status.txt".to_string(), dispatch(engine, &["status".into()]).unwrap_or_default().into_bytes()), ("cloud-status.json".to_string(), redact(&status).into_bytes())];
+                let path = n0te_platform::diag::export(&dir, &extra).map_err(|e| e.to_string())?;
+                serde_json::json!({ "path": path }).to_string()
+            }
+            _ => {
+                let (events, frames, bytes) = n0te_platform::diag::summary();
+                serde_json::json!({ "on": n0te_platform::diag::enabled(), "events": events, "frames": frames, "bytes": bytes, "dir": n0te_platform::diag::dir() }).to_string()
+            }
+        },
         // For apps (JSON).
         "devices-json" => serde_json::to_string(&engine.devices().iter().map(|d| serde_json::json!({ "id": d.id, "name": d.name, "online": d.online, "last_seen": d.last_seen })).collect::<Vec<_>>()).unwrap_or_default(),
         "invites-json" => serde_json::to_string(

@@ -7,6 +7,7 @@
 //! PDF (import, tiles, search, export): see [`pdf`].
 
 pub mod design;
+pub mod diag;
 pub mod pdf;
 
 use std::sync::{Arc, Mutex, MutexGuard, Weak};

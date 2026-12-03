@@ -118,6 +118,10 @@ pub enum Live {
     /// connected to the laptop, not to the tablet, were never summoned. Older peers can't decode
     /// it and ignore it.
     Summon { notebook: String, sheet: String, viewport: [f32; 4], guest: Option<String> },
+    /// Cloud accounts (with their tokens and vault keys) handed to another of the user's own
+    /// devices, so it needn't sign in again; added after 0.45. Only ever sent to and accepted
+    /// from own devices (never guests). Older peers can't decode it and ignore it.
+    Cloud { data: Vec<u8> },
 }
 
 pub fn encode<T: Serialize>(v: &T) -> Vec<u8> {

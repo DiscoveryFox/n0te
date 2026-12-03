@@ -123,4 +123,7 @@ pub enum Event {
     /// The owner (or an own device) brings this view to `viewport` on `sheet` (sheet points).
     Summoned { device: String, notebook: String, sheet: String, viewport: [f32; 4] },
     SyncError { message: String },
+    /// The cloud's state changed (accounts, a backup done, a sign-in finished): ask for it again
+    /// with `Engine::cloud_command(["status"])`.
+    CloudChanged,
 }

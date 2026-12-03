@@ -147,7 +147,12 @@ impl Cloud {
     /// Starts the cloud for the library at `root` with its worker thread. `device`: this
     /// device's id (stable), `name`: shown to the other devices.
     pub fn start(root: &Path, device: &str, name: &str, listener: Arc<dyn Fn(CloudEvent) + Send + Sync>) -> Result<Arc<Cloud>> {
-        let c = Self::open(root, device, name, listener, Arc::new(real_backend))?;
+        Self::start_with(root, device, name, listener, Arc::new(real_backend))
+    }
+
+    /// [`Cloud::start`] with other backends (tests of the engine use memory).
+    pub fn start_with(root: &Path, device: &str, name: &str, listener: Arc<dyn Fn(CloudEvent) + Send + Sync>, factory: Factory) -> Result<Arc<Cloud>> {
+        let c = Self::open(root, device, name, listener, factory)?;
         let me = c.clone();
         std::thread::Builder::new().name("n0te-cloud".into()).spawn(move || me.run())?;
         Ok(c)
@@ -706,6 +711,17 @@ impl Cloud {
             })
             .collect();
         serde_json::to_vec(&list).expect("serializable")
+    }
+
+    /// The accounts to hand to a device that just came online, if sharing is on and there is
+    /// something to share.
+    pub fn shareable(&self) -> Option<Vec<u8>> {
+        let s = self.settings.lock().unwrap();
+        if !s.share_accounts || !s.accounts.iter().any(|a| a.kind != Kind::Folder && (!a.key.is_empty() || a.token.is_some())) {
+            return None;
+        }
+        drop(s);
+        Some(self.share_payload(None))
     }
 
     /// Accounts another of the user's devices handed over. Returns how many were new or
