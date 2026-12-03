@@ -95,8 +95,12 @@ fn connecting_google_through_the_manager() {
     let url = cmd(&["connect", "google"]).unwrap()["url"].as_str().unwrap().to_string();
     let page = c.get(format!("{}?state={}&code=good", param(&url, "redirect_uri"), param(&url, "state"))).send().unwrap();
     assert!(page.text().unwrap().contains("Verbunden"));
-    wait("the account is there", || cmd(&["status"]).unwrap()["accounts"].as_array().is_some_and(|a| a.len() == 1));
-    cloud.work(1_800_000_000);
+    // The sign-in finishes on its own thread, which then queues opening the vault: the worker
+    // (here: this test) picks that up whenever it comes.
+    wait("the account is attached", || {
+        cloud.work(1_800_000_000);
+        cmd(&["status"]).unwrap()["accounts"][0]["state"] == "ok"
+    });
     let s = cmd(&["status"]).unwrap();
     let a = &s["accounts"][0];
     assert_eq!((a["label"].as_str(), a["state"].as_str(), a["kind"].as_str()), (Some("anna@example.org"), Some("ok"), Some("google")), "{s}");
