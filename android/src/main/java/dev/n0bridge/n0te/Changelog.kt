@@ -11,6 +11,10 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("0.45.0", "3. Dez. 2026", "n0te fürs iPad", listOf(
+            "Neu: n0te gibt es jetzt auch fürs iPad (iPadOS 17 oder neuer, mit dem Apple Pencil) – dieselben Notizbücher, mit diesem Tablet und dem Laptop gekoppelt",
+            "Ein Einladungslink, der ankommt, während ein Notizbuch offen ist, zeigt seinen Dialog jetzt sofort",
+        )),
         Entry("0.44.1", "1. Dez. 2026", "Formeln ohne Ruckler", listOf(
             "Die erste Formel auf einer Seite hält die Seite nicht mehr kurz an: die Schriften und Tabellen der Formeln werden beim Start im Hintergrund geladen",
         )),

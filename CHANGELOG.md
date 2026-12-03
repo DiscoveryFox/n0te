@@ -6,7 +6,7 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
-## [Unreleased]
+## [0.45.0] - 2026-12-03
 
 n0te for iPad: the tablet app on iPadOS.
 
@@ -26,8 +26,21 @@ n0te for iPad: the tablet app on iPadOS.
 - n0te Tablet (Windows touch screens, iPad): fingers tap and hold everything the mouse clicks
   and right-clicks: the bar's menus, a held colour or width, library cards, the page's hold
   menu, grips and the graph editor.
-- CI builds the iPad app and runs it in the iPad simulator on every push (screenshots of a walk
-  through the app as an artifact); releases carry the .ipa.
+
+### Changed
+
+- n0te Laptop / n0te Tablet: an invite link opened while a notebook is open goes to the
+  library and shows the join dialog (before, it waited there unseen).
+- n0te Laptop / n0te Tablet: in narrow windows the library's search, order and view sit below
+  its heading.
+- CI builds the iPad app and runs it in the iPad simulator on every push: a walk through the
+  app with screenshots, pairing and syncing with a second device, invite links, handwriting
+  search, the keyboard, Files and the share sheet; releases carry the .ipa.
+
+### Known issues
+
+- iPad: not yet tried on a real iPad (the Apple Pencil, the camera and typing have only run in
+  tests and the simulator). Please report what you find.
 
 ## [0.44.1] - 2026-12-01
 

@@ -368,6 +368,7 @@ its changes (from [CHANGELOG.md](CHANGELOG.md)) and has these files:
 
 | Version | Date | Highlights |
 |---|---|---|
+| [0.45.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.45.0) | 2026-12-03 | n0te for iPad: the tablet app on iPadOS with the Apple Pencil, sync, Files and Typst formulas; fingers tap and hold everything on touch screens |
 | [0.44.1](https://github.com/DiscoveryFox/n0te/releases/tag/v0.44.1) | 2026-12-01 | Fewer hitches on weak graphics: new ink spread over frames, typed text smooth while zooming; the first formula on the tablet no longer freezes the page |
 | [0.44.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.44.0) | 2026-12-01 | Smoother everywhere, also on slow machines: page pictures drawn once, pages read ahead, fewer graphics passes, no redraws while the pen hovers or rests |
 | [0.43.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.43.0) | 2026-12-01 | Invite links clickable in every chat; links in notes; handwriting → text; arrowheads and levelling for a selection; arcs |

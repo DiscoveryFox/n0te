@@ -4582,7 +4582,7 @@ dependencies = [
 
 [[package]]
 name = "n0te-core"
-version = "0.44.1"
+version = "0.45.0"
 dependencies = [
  "blake3",
  "loro",
@@ -4593,7 +4593,7 @@ dependencies = [
 
 [[package]]
 name = "n0te-desktop"
-version = "0.44.1"
+version = "0.45.0"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -4644,7 +4644,7 @@ dependencies = [
 
 [[package]]
 name = "n0te-ffi"
-version = "0.44.1"
+version = "0.45.0"
 dependencies = [
  "jni-sys 0.3.1",
  "n0te-core",
@@ -4656,7 +4656,7 @@ dependencies = [
 
 [[package]]
 name = "n0te-pdf"
-version = "0.44.1"
+version = "0.45.0"
 dependencies = [
  "flate2",
  "n0te-core",
@@ -4666,7 +4666,7 @@ dependencies = [
 
 [[package]]
 name = "n0te-platform"
-version = "0.44.1"
+version = "0.45.0"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -4674,7 +4674,7 @@ dependencies = [
 
 [[package]]
 name = "n0te-sync"
-version = "0.44.1"
+version = "0.45.0"
 dependencies = [
  "blake3",
  "bytes",
@@ -8724,7 +8724,7 @@ dependencies = [
 
 [[package]]
 name = "uniffi-bindgen"
-version = "0.44.1"
+version = "0.45.0"
 dependencies = [
  "uniffi",
 ]
