@@ -195,8 +195,10 @@ jobs:
           retention-days: 7
       - name: The simulator app
         run: scripts/build-ios.sh sim
-      - name: Run it in the iPad simulator (the app walks through itself, screenshots)
-        run: scripts/ios-sim-tour.sh target/ios/sim/Payload/n0te.app ios-shots
+      - name: n0te-sync for the Mac (the second device the iPad app syncs with)
+        run: cargo build --locked --profile ci -p n0te-sync --bin n0te-sync
+      - name: Run it in the iPad simulator (the app walks through itself, syncs with the Mac, screenshots)
+        run: scripts/ios-sim-tour.sh target/ios/sim/Payload/n0te.app ios-shots target/ci/n0te-sync
       - uses: actions/upload-artifact@v4
         if: always()
         with:

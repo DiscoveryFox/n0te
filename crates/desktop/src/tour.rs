@@ -173,7 +173,37 @@ impl App {
                 eprintln!("n0te tour: step {step}: handwriting read by Vision: {read:?}");
                 iced::Task::none()
             }
-            11 if crate::ios::supported() => match self.pdfs.first().map(|(p, _)| p.clone()) {
+            11 if crate::ios::supported() => {
+                // iPadOS's on-screen keyboard (no hardware keyboard in the simulator): the
+                // search field takes the focus, the keyboard comes up, the view moves clear.
+                say("the on-screen keyboard for the search field");
+                let _ = self.handle(Message::CancelJoin);
+                iced::widget::operation::focus(crate::shelf::search_id())
+            }
+            12 if crate::ios::supported() => {
+                say("the QR scanner (the camera)");
+                // The search field lets go of the focus (the keyboard goes down).
+                let unfocus: iced::Task<Message> = iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus());
+                let scan = self.handle(Message::Scan(crate::webcam::Msg::Open(crate::webcam::Purpose::Pair)));
+                return iced::Task::batch([unfocus, scan]);
+            }
+            13 if crate::ios::supported() => {
+                let _ = self.handle(Message::Scan(crate::webcam::Msg::Close));
+                // CI hands a pair code of a second device (an n0te-sync on the Mac): pair with
+                // it the way the settings do, so the notebooks sync between the two.
+                match std::env::var("N0TE_TOUR_PAIR").ok().filter(|c| !c.trim().is_empty()) {
+                    Some(code) => {
+                        say("pairing with the other device");
+                        std::thread::spawn(move || {
+                            let r = crate::live::request_within(&["accept", code.trim()], Duration::from_secs(120));
+                            eprintln!("n0te tour: paired: {r:?}");
+                        });
+                    }
+                    None => say("no other device to pair with"),
+                }
+                iced::Task::none()
+            }
+            14 if crate::ios::supported() => match self.pdfs.first().map(|(p, _)| p.clone()) {
                 Some(pdf) => {
                     say("the share sheet for a file");
                     if let Err(e) = crate::ios::open(pdf.as_os_str()) {
@@ -186,12 +216,12 @@ impl App {
                     iced::Task::none()
                 }
             },
-            12 if crate::ios::supported() => {
+            15 if crate::ios::supported() => {
                 say("the Files picker");
                 crate::ios::pick_files();
                 iced::Task::none()
             }
-            10..=13 => {
+            10..=16 => {
                 say("done");
                 iced::Task::none()
             }
