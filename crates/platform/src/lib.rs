@@ -8,11 +8,13 @@
 //! - [`local_time`]: "YYYY-MM-DD HH:MM" in local time;
 //! - [`spawn_detached`] and [`no_window`]: programs started from the apps;
 //! - [`fs::make_private`]: a file only this user can read;
-//! - [`autostart`] and [`attach_parent_console`]: the service at login (Windows).
+//! - [`autostart`] and [`attach_parent_console`]: the service at login (Windows);
+//! - [`diag`]: test mode, a detailed record of what n0te does, to share when something goes wrong.
 //!
 //! Linux behaviour is exactly what n0te did before this crate existed.
 
 pub mod autostart;
+pub mod diag;
 pub mod fs;
 pub mod ipc;
 pub mod paths;

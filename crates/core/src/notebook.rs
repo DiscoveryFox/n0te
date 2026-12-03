@@ -929,6 +929,17 @@ impl Notebook {
         self.doc.import(bytes)?;
         Ok(())
     }
+
+    /// Whether this copy's history reaches `version` (it can be brought back to it).
+    pub fn holds_version(&self, version: &[u8]) -> bool {
+        crate::versions::holds(&self.doc, version)
+    }
+
+    /// Brings the notebook back to `version` (restoring a backup in place) with new operations,
+    /// so every device follows. Returns whether anything changed.
+    pub fn revert_to_version(&self, version: &[u8]) -> Result<bool> {
+        crate::versions::revert(&self.doc, version, EDIT_ORIGIN)
+    }
 }
 
 fn value_str(v: Option<ValueOrContainer>) -> String {

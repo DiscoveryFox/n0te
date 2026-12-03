@@ -1038,6 +1038,17 @@ impl Sheet {
         Ok(())
     }
 
+    /// Whether this copy's history reaches `version` (it can be brought back to it).
+    pub fn holds_version(&self, version: &[u8]) -> bool {
+        crate::versions::holds(&self.doc, version)
+    }
+
+    /// Brings the sheet back to `version` (restoring a backup in place) with new operations,
+    /// so every device follows. Returns whether anything changed.
+    pub fn revert_to_version(&self, version: &[u8]) -> Result<bool> {
+        crate::versions::revert(&self.doc, version, "restore")
+    }
+
     /// Remembers that this copy holds everything in the file contents `bytes` (it read or wrote
     /// them).
     pub(crate) fn mark_seen(&self, bytes: &[u8]) {

@@ -528,6 +528,52 @@ impl Library {
         Ok(self.root.join("blobs").join(id))
     }
 
+    /// The file a notebook's index is stored in (it may not exist).
+    pub fn index_file(&self, id: &str) -> Result<PathBuf> {
+        Ok(self.nb_dir(id)?.join("index.loro"))
+    }
+
+    /// The file a sheet is stored in (it may not exist: nobody drew on the sheet yet).
+    pub fn sheet_file(&self, notebook: &str, sheet: &str) -> Result<PathBuf> {
+        self.sheet_path(notebook, sheet)
+    }
+
+    /// Brings a stored notebook's index back to `version` (restoring a backup in place): new
+    /// operations, so every device follows when it merges them. The history on disk must reach
+    /// that version (merge the backup's copy first). Returns whether anything changed.
+    pub fn revert_notebook(&self, id: &str, version: &[u8]) -> Result<bool> {
+        let path = self.nb_dir(id)?.join("index.loro");
+        let _lock = self.lock(id)?;
+        let bytes = fs::read(&path).map_err(|e| not_found(e, &format!("notebook {id}")))?;
+        let (peer, _lease) = self.peer_for(&path);
+        let nb = Notebook::load(peer, &bytes)?;
+        if !nb.revert_to_version(version)? {
+            return Ok(false);
+        }
+        write_atomic(&path, &nb.snapshot()?)?;
+        self.touch(id);
+        Ok(true)
+    }
+
+    /// [`Library::revert_notebook`] for a sheet. A sheet without a file is already empty.
+    pub fn revert_sheet(&self, notebook: &str, sheet: &str, version: &[u8]) -> Result<bool> {
+        let path = self.sheet_path(notebook, sheet)?;
+        let _lock = self.lock(notebook)?;
+        let bytes = match fs::read(&path) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && version.is_empty() => return Ok(false),
+            Err(e) => return Err(not_found(e, &format!("sheet {sheet}"))),
+        };
+        let (peer, _lease) = self.peer_for(&path);
+        let s = Sheet::load(peer, &bytes)?;
+        if !s.revert_to_version(version)? {
+            return Ok(false);
+        }
+        write_atomic(&path, &s.snapshot()?)?;
+        self.touch(notebook);
+        Ok(true)
+    }
+
     fn nb_dir(&self, id: &str) -> Result<PathBuf> {
         check_name(id)?;
         Ok(self.root.join("notebooks").join(id))
@@ -583,8 +629,13 @@ fn keep_aside(path: &Path) {
 /// metadata (its change store), not its state. Only for a full snapshot, which is all the
 /// library writes; anything else (or a damaged file) reads as None.
 fn stored_version(path: &Path) -> Option<Vec<u8>> {
-    let bytes = fs::read(path).ok()?;
-    let meta = loro::LoroDoc::decode_import_blob_meta(&bytes, true).ok()?;
+    snapshot_version(&fs::read(path).ok()?)
+}
+
+/// The version of a document stored as `bytes` (a full snapshot, as the library writes them),
+/// from its metadata; None for anything else or damaged bytes.
+pub fn snapshot_version(bytes: &[u8]) -> Option<Vec<u8>> {
+    let meta = loro::LoroDoc::decode_import_blob_meta(bytes, true).ok()?;
     (meta.mode == loro::EncodedBlobMode::Snapshot && meta.partial_start_vv.values().all(|&c| c == 0)).then(|| meta.partial_end_vv.encode())
 }
 
@@ -688,6 +739,49 @@ mod tests {
         let d = std::env::temp_dir().join(format!("n0te-test-{tag}-{}", ids::new_id(1)));
         fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn reverting_brings_a_notebook_back_and_other_devices_follow() {
+        let root = tmpdir("revert");
+        let lib = Library::open(&root).unwrap();
+        let nb = lib.create_notebook("Analysis").unwrap();
+        let (_, s1) = nb.add_sheet(None, 0, &SheetSpec::a4(Background::Grid)).unwrap();
+        lib.save_notebook(&nb).unwrap();
+        let sheet = lib.load_sheet(&nb.id(), &s1).unwrap();
+        let dot = [InkPoint { x: 1.0, y: 2.0, pressure: 0.5, t_ms: 0 }];
+        sheet.add_stroke(Brush::default(), &dot).unwrap();
+        lib.save_sheet(&nb.id(), &s1, &sheet).unwrap();
+        let (index_v, sheet_v) = (lib.notebook_version(&nb.id()).unwrap(), lib.sheet_version(&nb.id(), &s1).unwrap());
+        // A second device has the same state.
+        let other = Library::open(tmpdir("revert-other")).unwrap();
+        other.import_bundle(&lib.export_bundle(&nb.id()).unwrap()).unwrap();
+
+        // Later: more pages and strokes, a new title (or an update that broke things).
+        nb.set_title("Kaputt").unwrap();
+        let (_, s2) = nb.add_sheet(None, 1, &SheetSpec::a4(Background::Grid)).unwrap();
+        lib.save_notebook(&nb).unwrap();
+        sheet.add_stroke(Brush::default(), &dot).unwrap();
+        sheet.add_stroke(Brush::default(), &dot).unwrap();
+        lib.save_sheet(&nb.id(), &s1, &sheet).unwrap();
+        drop((nb, sheet));
+
+        assert!(lib.revert_notebook(&lib.notebook_ids().unwrap()[0], &index_v).unwrap());
+        let id = lib.notebook_ids().unwrap()[0].clone();
+        assert!(lib.revert_sheet(&id, &s1, &sheet_v).unwrap());
+        assert!(!lib.revert_sheet(&id, &s1, &sheet_v).unwrap(), "already there");
+        assert!(!lib.revert_sheet(&id, "nosuchsheet", &[]).unwrap(), "no file: nothing to do");
+        let back = lib.load_notebook(&id).unwrap();
+        assert_eq!(back.title(), "Analysis");
+        assert_eq!(back.sheet_order(), vec![s1.clone()], "the later page is gone from the outline");
+        assert!(!back.sheet_order().contains(&s2));
+        assert_eq!(lib.load_sheet(&id, &s1).unwrap().len(), 1);
+
+        // The other device merges the revert like any edit and ends up the same.
+        other.import_bundle(&lib.export_bundle(&id).unwrap()).unwrap();
+        assert_eq!(other.load_notebook(&id).unwrap().title(), "Analysis");
+        assert_eq!(other.load_sheet(&id, &s1).unwrap().len(), 1);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

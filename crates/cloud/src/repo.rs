@@ -1,0 +1,927 @@
+//! One vault in one cloud account: what n0te keeps there and how it gets there and back.
+//!
+//! ```text
+//! vault.json                 plain: format, vault id, key id, the key wrapped by the recovery
+//!                            code (or in the clear, if the user chose no protection)
+//! objects/<id>               sealed: a document (Loro snapshot), a blob (PDF, picture) or a
+//!                            device head kept by a backup; id = keyed hash of the contents
+//! devices/<device>.head      sealed: a device's head, its library as object ids + versions
+//! backups/<unix>-<device>.bak  sealed: a backup, the heads of all devices at that moment
+//! ```
+//!
+//! Every device writes only its own head and backups; objects never change once written. So no
+//! two devices ever write the same file differently, whatever the provider (a plain folder that
+//! another program syncs works as well as Google Drive), and a half-done upload never leaves a
+//! head pointing at something missing (objects go up first, the head last).
+//!
+//! - **Sync**: [`Repo::push`] uploads what changed and the head; [`Repo::pull`] merges the other
+//!   devices' heads into the library (Loro merges are idempotent: merging twice, or something
+//!   the other device also got by direct sync, changes nothing).
+//! - **Backups**: [`Repo::backup`] freezes all heads (no extra upload: their objects are there);
+//!   [`Repo::thin`] keeps fewer as they age; manual backups stay until deleted by hand.
+//! - **Restore**: a notebook or everything, as a copy, merged, or in place (Loro's revert:
+//!   new operations bring the documents back, and every device follows).
+//! - **Garbage**: [`Repo::gc`] deletes objects no head and no backup needs any more (only old
+//!   ones, so an upload in flight on another device is never taken away).
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use n0te_core::store::Library;
+use serde::{Deserialize, Serialize};
+
+use crate::backend::Backend;
+use crate::crypto::{self, Key};
+use crate::{Error, Result};
+
+pub const FORMAT: u32 = 1;
+/// Objects no head or backup refers to are deleted only when older than this (seconds).
+pub const GC_GRACE: u64 = 3 * 86_400;
+
+fn b64(b: &[u8]) -> String {
+    data_encoding::BASE64URL_NOPAD.encode(b)
+}
+
+fn unb64(s: &str) -> Vec<u8> {
+    data_encoding::BASE64URL_NOPAD.decode(s.as_bytes()).unwrap_or_default()
+}
+
+/// A device id as a file name ([0-9a-zA-Z_-], at most 64).
+pub fn safe_device(id: &str) -> String {
+    let s: String = id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_').take(64).collect();
+    if s.is_empty() { "device".into() } else { s }
+}
+
+// --- vault ---------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct VaultFile {
+    pub format: u32,
+    pub id: String,
+    pub created: u64,
+    pub key_id: String,
+    /// The key sealed with the recovery code's key (protected vault).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wrapped: Option<String>,
+    /// The key in the clear (the user chose no protection).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+}
+
+impl VaultFile {
+    pub fn protected(&self) -> bool {
+        self.key.is_none()
+    }
+
+    /// The key, if the vault keeps it in the clear.
+    pub fn plain_key(&self) -> Option<Key> {
+        self.key.as_deref().and_then(|k| Key::from_b64(k).ok()).filter(|k| k.id() == self.key_id)
+    }
+
+    /// The key from the recovery code.
+    pub fn unlock(&self, code: &str) -> Result<Key> {
+        let wrapped = self.wrapped.as_deref().ok_or_else(|| Error::Invalid("Dieser Speicher hat keinen Wiederherstellungscode".into()))?;
+        let k = crypto::recovery_key(code)?.open(&unb64(wrapped)).map_err(|_| Error::Invalid("Wiederherstellungscode passt nicht".into()))?;
+        let key = Key::from_bytes(&k)?;
+        if key.id() != self.key_id {
+            return Err(Error::Invalid("Wiederherstellungscode passt nicht".into()));
+        }
+        Ok(key)
+    }
+
+    /// Whether `key` is this vault's key.
+    pub fn matches(&self, key: &Key) -> bool {
+        key.id() == self.key_id
+    }
+}
+
+/// The vault of an account, if it has one.
+pub fn probe(backend: &dyn Backend) -> Result<Option<VaultFile>> {
+    match backend.get("vault.json")? {
+        None => Ok(None),
+        Some(b) => {
+            let v: VaultFile = serde_json::from_slice(&b).map_err(|e| Error::Damaged(format!("vault.json: {e}")))?;
+            if v.format > FORMAT {
+                return Err(Error::Invalid("Dieser Speicher stammt von einer neueren n0te-Version – bitte n0te aktualisieren".into()));
+            }
+            Ok(Some(v))
+        }
+    }
+}
+
+/// Makes a new vault: a fresh key, protected by a new recovery code (returned) or kept in the
+/// clear. Refuses if the account already has one.
+pub fn create_vault(backend: &dyn Backend, protected: bool, now: u64) -> Result<(VaultFile, Key, Option<String>)> {
+    if probe(backend)?.is_some() {
+        return Err(Error::Invalid("Hier gibt es schon einen n0te-Speicher".into()));
+    }
+    let key = Key::generate();
+    let (file, code) = vault_file(&key, crypto::random_token(9), protected, now)?;
+    backend.put("vault.json", &serde_json::to_vec_pretty(&file).expect("serializable"))?;
+    // Read it back: another device may have made one at the same moment (then the older wins
+    // on both, and this device uses that one).
+    match probe(backend)? {
+        Some(v) if v == file => Ok((file, key, code)),
+        Some(_) => Err(Error::Invalid("Ein anderes Gerät hat gerade einen Speicher angelegt – bitte noch einmal verbinden".into())),
+        None => Err(Error::Net("vault.json fehlt nach dem Schreiben".into())),
+    }
+}
+
+fn vault_file(key: &Key, id: String, protected: bool, now: u64) -> Result<(VaultFile, Option<String>)> {
+    let (wrapped, plain, code) = if protected {
+        let code = crypto::new_recovery_code();
+        (Some(b64(&crypto::recovery_key(&code)?.seal(key.bytes()))), None, Some(code))
+    } else {
+        (None, Some(key.to_b64()), None)
+    };
+    Ok((VaultFile { format: FORMAT, id, created: now, key_id: key.id(), wrapped, key: plain }, code))
+}
+
+/// Switches a vault between protected (a new recovery code, returned) and unprotected. The key
+/// stays, so other devices go on as before.
+pub fn set_protection(backend: &dyn Backend, key: &Key, protected: bool) -> Result<Option<String>> {
+    let old = probe(backend)?.ok_or_else(|| Error::Invalid("kein Speicher".into()))?;
+    if !old.matches(key) {
+        return Err(Error::Invalid("falscher Schlüssel".into()));
+    }
+    let (file, code) = vault_file(key, old.id.clone(), protected, old.created)?;
+    backend.put("vault.json", &serde_json::to_vec_pretty(&file).expect("serializable"))?;
+    Ok(code)
+}
+
+// --- manifests -----------------------------------------------------------------------------
+
+/// A document in the cloud: its object, version (base64 of the Loro version vector), size.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct DocRef {
+    pub o: String,
+    pub v: String,
+    pub n: u64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct NbHead {
+    pub title: String,
+    pub index: DocRef,
+    #[serde(default)]
+    pub sheets: BTreeMap<String, DocRef>,
+    /// The library blobs (PDFs, pictures) the notebook uses.
+    #[serde(default)]
+    pub blobs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Head {
+    pub format: u32,
+    pub device: String,
+    pub name: String,
+    pub app: String,
+    pub at: u64,
+    pub notebooks: BTreeMap<String, NbHead>,
+    /// Library blob id → object id (only blobs this device uploaded).
+    #[serde(default)]
+    pub blobs: BTreeMap<String, String>,
+}
+
+impl Head {
+    /// Every object the head needs.
+    fn refs(&self) -> impl Iterator<Item = &String> {
+        self.notebooks.values().flat_map(|n| std::iter::once(&n.index.o).chain(n.sheets.values().map(|d| &d.o))).chain(self.blobs.values())
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HeadRef {
+    pub device: String,
+    pub name: String,
+    pub o: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct BackupManifest {
+    pub format: u32,
+    pub at: u64,
+    pub device: String,
+    pub name: String,
+    pub app: String,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub manual: bool,
+    pub heads: Vec<HeadRef>,
+    /// Notebook id → title, of every notebook in it (for choosing what to restore).
+    #[serde(default)]
+    pub notebooks: BTreeMap<String, String>,
+    /// Bytes of everything it refers to (documents and blobs, each once).
+    #[serde(default)]
+    pub bytes: u64,
+}
+
+/// A backup as listed.
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct BackupInfo {
+    pub file: String,
+    pub at: u64,
+    pub device: String,
+    pub name: String,
+    pub app: String,
+    pub label: String,
+    pub manual: bool,
+    pub notebooks: BTreeMap<String, String>,
+    pub bytes: u64,
+    pub mine: bool,
+}
+
+// --- local memory --------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct FileMemo {
+    stamp: String,
+    o: String,
+    v: String,
+    n: u64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct LocalState {
+    #[serde(default)]
+    uploaded: HashSet<String>,
+    #[serde(default)]
+    files: HashMap<String, FileMemo>,
+    /// Notebook id → (stamp of all its files, title, blobs).
+    #[serde(default)]
+    notebooks: HashMap<String, (String, String, Vec<String>)>,
+    /// Head file name → tag already merged.
+    #[serde(default)]
+    seen: HashMap<String, String>,
+    /// Hash of the head last written (without its time).
+    #[serde(default)]
+    last_head: String,
+    /// Opened backup manifests (they never change).
+    #[serde(default)]
+    backups: BTreeMap<String, BackupManifest>,
+    /// Head object id → the objects it needs (heads kept by backups never change).
+    #[serde(default)]
+    head_refs: HashMap<String, Vec<String>>,
+}
+
+/// What a push did.
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
+pub struct PushReport {
+    pub uploaded: usize,
+    pub bytes: u64,
+    pub head: bool,
+}
+
+/// A notebook a pull changed (reload `sheets`, and the outline if `index`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Changed {
+    pub notebook: String,
+    pub index: bool,
+    pub sheets: Vec<String>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
+pub struct PullReport {
+    pub changed: Vec<Changed>,
+    pub fetched: usize,
+    pub bytes: u64,
+    pub blobs: usize,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestoreMode {
+    /// New notebooks "Titel (Backup …)"; the live ones stay as they are.
+    Copy,
+    /// Merged into the library (a lost or new device: everything comes back; edits made since
+    /// stay too).
+    Merge,
+    /// The notebooks set back to the backup's state (new operations: all devices follow).
+    Revert,
+}
+
+impl RestoreMode {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "copy" => Some(Self::Copy),
+            "merge" => Some(Self::Merge),
+            "revert" => Some(Self::Revert),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize)]
+pub struct RestoreReport {
+    /// (notebook in the backup, notebook it went to)
+    pub notebooks: Vec<(String, String)>,
+    pub changed: Vec<Changed>,
+}
+
+// --- the repo ------------------------------------------------------------------------------
+
+pub struct Repo {
+    backend: Arc<dyn Backend>,
+    key: Key,
+    pub vault: String,
+    device: String,
+    name: String,
+    app: String,
+    state_path: PathBuf,
+    state: Mutex<LocalState>,
+}
+
+fn stamp(path: &Path) -> Option<String> {
+    let m = std::fs::metadata(path).ok()?;
+    let t = m.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    Some(format!("{}-{t}", m.len()))
+}
+
+impl Repo {
+    /// Opens the vault `vault` with `key`; `state_dir` keeps this device's memory of it (what is
+    /// uploaded, what was merged).
+    pub fn new(backend: Arc<dyn Backend>, key: Key, vault: &str, device: &str, name: &str, state_dir: &Path) -> Repo {
+        let state_path = state_dir.join(format!("{}.json", safe_device(vault)));
+        let state = std::fs::read(&state_path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Repo {
+            backend,
+            key,
+            vault: vault.to_string(),
+            device: safe_device(device),
+            name: name.to_string(),
+            app: env!("CARGO_PKG_VERSION").to_string(),
+            state_path,
+            state: Mutex::new(state),
+        }
+    }
+
+    pub fn backend(&self) -> &Arc<dyn Backend> {
+        &self.backend
+    }
+
+    pub fn device(&self) -> &str {
+        &self.device
+    }
+
+    fn save_state(&self) {
+        let st = self.state.lock().unwrap();
+        if let Some(d) = self.state_path.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = n0te_core::store::write_atomic(&self.state_path, &serde_json::to_vec(&*st).expect("serializable"));
+    }
+
+    /// Forgets what this device thought it had uploaded and merged (the cloud folder was
+    /// emptied or replaced): the next push checks and uploads everything again.
+    pub fn reset_memory(&self) {
+        *self.state.lock().unwrap() = LocalState::default();
+        self.save_state();
+    }
+
+    fn put_object(&self, o: &str, plain: &[u8], report: &mut PushReport) -> Result<()> {
+        if self.state.lock().unwrap().uploaded.contains(o) {
+            return Ok(());
+        }
+        let sealed = self.key.seal(plain);
+        self.backend.put(&format!("objects/{o}"), &sealed)?;
+        report.uploaded += 1;
+        report.bytes += sealed.len() as u64;
+        self.state.lock().unwrap().uploaded.insert(o.to_string());
+        Ok(())
+    }
+
+    /// An object's contents, checked against its id.
+    pub fn fetch(&self, o: &str) -> Result<Vec<u8>> {
+        let sealed = self.backend.get(&format!("objects/{o}"))?.ok_or_else(|| Error::Damaged(format!("Objekt {o} fehlt in der Cloud")))?;
+        let plain = self.key.open(&sealed)?;
+        if self.key.object_id(&plain) != o {
+            return Err(Error::Damaged(format!("Objekt {o} passt nicht zu seinem Namen")));
+        }
+        Ok(plain)
+    }
+
+    /// A document file of the library as a reference, uploading it if it changed. None if the
+    /// file is gone or damaged (then it isn't announced).
+    fn doc_ref(&self, memo_key: &str, path: &Path, report: &mut PushReport) -> Result<Option<DocRef>> {
+        let Some(st) = stamp(path) else { return Ok(None) };
+        let memo = self.state.lock().unwrap().files.get(memo_key).cloned();
+        if let Some(m) = memo.filter(|m| m.stamp == st)
+            && self.state.lock().unwrap().uploaded.contains(&m.o)
+        {
+            return Ok(Some(DocRef { o: m.o, v: m.v, n: m.n }));
+        }
+        let Ok(bytes) = std::fs::read(path) else { return Ok(None) };
+        let Some(v) = n0te_core::store::snapshot_version(&bytes) else { return Ok(None) };
+        let o = self.key.object_id(&bytes);
+        self.put_object(&o, &bytes, report)?;
+        let r = DocRef { o, v: b64(&v), n: bytes.len() as u64 };
+        self.state.lock().unwrap().files.insert(memo_key.to_string(), FileMemo { stamp: st, o: r.o.clone(), v: r.v.clone(), n: r.n });
+        Ok(Some(r))
+    }
+
+    /// Uploads what changed in the library and writes this device's head (if it changed).
+    /// `blobs`: PDFs and pictures too.
+    pub fn push(&self, lib: &Library, blobs: bool, now: u64) -> Result<PushReport> {
+        let mut report = PushReport::default();
+        let mut head = Head { format: FORMAT, device: self.device.clone(), name: self.name.clone(), app: self.app.clone(), at: 0, ..Default::default() };
+        let result = (|| -> Result<()> {
+            for id in lib.notebook_ids()? {
+                if lib.is_trashed(&id) {
+                    continue;
+                }
+                let Some(index) = self.doc_ref(&format!("{id}/index"), &lib.index_file(&id)?, &mut report)? else { continue };
+                let mut sheets = BTreeMap::new();
+                let mut all_stamps = index.o.clone();
+                for sid in lib.sheet_ids_on_disk(&id)? {
+                    if let Some(d) = self.doc_ref(&format!("{id}/{sid}"), &lib.sheet_file(&id, &sid)?, &mut report)? {
+                        all_stamps.push_str(&d.o);
+                        sheets.insert(sid, d);
+                    }
+                }
+                let memo = self.state.lock().unwrap().notebooks.get(&id).cloned();
+                let (title, nb_blobs) = match memo.filter(|m| m.0 == all_stamps) {
+                    Some((_, t, b)) => (t, b),
+                    None => {
+                        let nb = lib.load_notebook(&id)?;
+                        let mut b = nb.pdf_blobs();
+                        b.extend(lib.image_blobs(&id));
+                        b.sort();
+                        b.dedup();
+                        let t = nb.title();
+                        self.state.lock().unwrap().notebooks.insert(id.clone(), (all_stamps, t.clone(), b.clone()));
+                        (t, b)
+                    }
+                };
+                if blobs {
+                    for b in &nb_blobs {
+                        if head.blobs.contains_key(b) {
+                            continue;
+                        }
+                        let Ok(path) = lib.blob_path(b) else { continue };
+                        let memo_key = format!("blob/{b}");
+                        let memo = self.state.lock().unwrap().files.get(&memo_key).cloned();
+                        let st = stamp(&path);
+                        let o = match memo.filter(|m| Some(&m.stamp) == st.as_ref() && self.state.lock().unwrap().uploaded.contains(&m.o)) {
+                            Some(m) => m.o,
+                            None => {
+                                let Ok(data) = lib.blob(b) else { continue };
+                                let o = self.key.object_id(&data);
+                                self.put_object(&o, &data, &mut report)?;
+                                self.state.lock().unwrap().files.insert(memo_key, FileMemo { stamp: st.unwrap_or_default(), o: o.clone(), v: String::new(), n: data.len() as u64 });
+                                o
+                            }
+                        };
+                        head.blobs.insert(b.clone(), o);
+                    }
+                }
+                head.notebooks.insert(id, NbHead { title, index, sheets, blobs: nb_blobs });
+            }
+            let plain = serde_json::to_vec(&head).expect("serializable");
+            let hash = blake3::hash(&plain).to_hex().to_string();
+            let path = format!("devices/{}.head", self.device);
+            let stale = self.state.lock().unwrap().last_head != hash;
+            if stale || self.backend.get(&path)?.is_none() {
+                head.at = now;
+                self.backend.put(&path, &self.key.seal(&serde_json::to_vec(&head).expect("serializable")))?;
+                self.state.lock().unwrap().last_head = hash;
+                report.head = true;
+            }
+            Ok(())
+        })();
+        self.save_state();
+        n0te_platform::diag::log("cloud", format!("Hochladen: {} Objekte, {} B, Kopf neu: {} {}", report.uploaded, report.bytes, report.head, result.as_ref().err().map(|e| format!("– Fehler: {e}")).unwrap_or_default()));
+        result.map(|_| report)
+    }
+
+    fn open_head(&self, sealed: &[u8]) -> Result<Head> {
+        let h: Head = serde_json::from_slice(&self.key.open(sealed)?).map_err(|e| Error::Damaged(format!("Kopf: {e}")))?;
+        if h.format > FORMAT {
+            return Err(Error::Invalid(format!("Gerät {} nutzt eine neuere n0te-Version", h.name)));
+        }
+        Ok(h)
+    }
+
+    /// The heads of all devices now: (file name, tag, head). Heads that can't be read are
+    /// reported in `bad`.
+    fn heads(&self, bad: &mut Vec<String>) -> Result<Vec<(String, String, Head)>> {
+        let mut out = Vec::new();
+        for e in self.backend.list("devices")? {
+            if !e.name.ends_with(".head") {
+                continue;
+            }
+            match self.backend.get(&format!("devices/{}", e.name)) {
+                Ok(Some(b)) => match self.open_head(&b) {
+                    Ok(h) => out.push((e.name, e.tag, h)),
+                    Err(err) => bad.push(format!("{}: {err}", e.name)),
+                },
+                Ok(None) => {}
+                Err(err) => bad.push(format!("{}: {err}", e.name)),
+            }
+        }
+        Ok(out)
+    }
+
+    /// Merges one notebook of a head into `lib`. `only_missing`: skip documents `lib` already
+    /// has at least at the head's version.
+    fn merge_nb(&self, lib: &Library, head: &Head, id: &str, nh: &NbHead, blobs: bool, memo: bool, report: &mut PullReport) -> Result<Changed> {
+        let mut ch = Changed { notebook: id.to_string(), index: false, sheets: Vec::new() };
+        let have = lib.notebook_version(id);
+        if have.as_deref().is_none_or(|h| !n0te_core::versions::includes(h, &unb64(&nh.index.v))) {
+            let b = self.fetch(&nh.index.o)?;
+            report.fetched += 1;
+            report.bytes += b.len() as u64;
+            ch.index = lib.merge_notebook(id, &b)?;
+            if memo {
+                self.adopt(&format!("{id}/index"), &lib.index_file(id)?, lib.notebook_version(id), &nh.index);
+            }
+        }
+        for (sid, d) in &nh.sheets {
+            let have = lib.sheet_version(id, sid);
+            if have.as_deref().is_some_and(|h| n0te_core::versions::includes(h, &unb64(&d.v))) {
+                continue;
+            }
+            let b = self.fetch(&d.o)?;
+            report.fetched += 1;
+            report.bytes += b.len() as u64;
+            if lib.merge_sheet(id, sid, &b)? {
+                ch.sheets.push(sid.clone());
+            }
+            if memo {
+                self.adopt(&format!("{id}/{sid}"), &lib.sheet_file(id, sid)?, lib.sheet_version(id, sid), d);
+            }
+        }
+        if blobs {
+            for b in &nh.blobs {
+                if lib.blob(b).is_ok() {
+                    continue;
+                }
+                let Some(o) = head.blobs.get(b) else { continue };
+                let data = self.fetch(o)?;
+                if n0te_core::store::blob_id(&data) != *b {
+                    return Err(Error::Damaged(format!("Blob {b} passt nicht")));
+                }
+                lib.put_blob(&data)?;
+                report.blobs += 1;
+                report.bytes += data.len() as u64;
+            }
+        }
+        Ok(ch)
+    }
+
+    /// After merging a document: if the library's copy now has exactly the version of the one
+    /// in the cloud, this device's head can name that object instead of uploading its own copy
+    /// of the same state.
+    fn adopt(&self, memo_key: &str, path: &Path, have: Option<Vec<u8>>, d: &DocRef) {
+        let theirs = unb64(&d.v);
+        let Some(have) = have else { return };
+        if !(n0te_core::versions::includes(&have, &theirs) && n0te_core::versions::includes(&theirs, &have)) {
+            return;
+        }
+        let Some(st) = stamp(path) else { return };
+        let mut s = self.state.lock().unwrap();
+        s.files.insert(memo_key.to_string(), FileMemo { stamp: st, o: d.o.clone(), v: d.v.clone(), n: d.n });
+        s.uploaded.insert(d.o.clone());
+    }
+
+    /// Merges what the other devices uploaded into `lib`. Notebooks trashed here stay trashed.
+    pub fn pull(&self, lib: &Library, blobs: bool) -> Result<PullReport> {
+        let mut report = PullReport::default();
+        let entries = self.backend.list("devices")?;
+        for e in entries {
+            let Some(dev) = e.name.strip_suffix(".head") else { continue };
+            if dev == self.device || self.state.lock().unwrap().seen.get(&e.name) == Some(&e.tag) {
+                continue;
+            }
+            let head = match self.backend.get(&format!("devices/{}", e.name)).and_then(|b| b.ok_or_else(|| Error::Net("Kopf verschwunden".into()))).and_then(|b| self.open_head(&b)) {
+                Ok(h) => h,
+                Err(err) => {
+                    report.errors.push(format!("{dev}: {err}"));
+                    continue;
+                }
+            };
+            let mut ok = true;
+            for (id, nh) in &head.notebooks {
+                if lib.is_trashed(id) {
+                    continue;
+                }
+                match self.merge_nb(lib, &head, id, nh, blobs, true, &mut report) {
+                    Ok(ch) => {
+                        if ch.index || !ch.sheets.is_empty() {
+                            match report.changed.iter_mut().find(|c| c.notebook == ch.notebook) {
+                                Some(c) => {
+                                    c.index |= ch.index;
+                                    c.sheets.extend(ch.sheets);
+                                }
+                                None => report.changed.push(ch),
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        ok = false;
+                        report.errors.push(format!("{} / {id}: {err}", head.name));
+                    }
+                }
+            }
+            if ok {
+                self.state.lock().unwrap().seen.insert(e.name.clone(), e.tag.clone());
+            }
+        }
+        self.save_state();
+        n0te_platform::diag::log(
+            "cloud",
+            format!("Abgleich: {} Notizbücher geändert, {} Dokumente, {} Blobs, {} B, Fehler: {:?}", report.changed.len(), report.fetched, report.blobs, report.bytes, report.errors),
+        );
+        Ok(report)
+    }
+
+    /// Takes a backup: pushes, then freezes every device's head. Returns it as listed.
+    pub fn backup(&self, lib: &Library, label: &str, manual: bool, blobs: bool, now: u64) -> Result<BackupInfo> {
+        self.push(lib, blobs, now)?;
+        let mut bad = Vec::new();
+        let heads = self.heads(&mut bad)?;
+        let mut refs = Vec::new();
+        let mut notebooks = BTreeMap::new();
+        let mut sizes: HashMap<String, u64> = HashMap::new();
+        let mut scratch = PushReport::default();
+        for (_, _, h) in &heads {
+            let plain = serde_json::to_vec(h).expect("serializable");
+            let o = self.key.object_id(&plain);
+            self.put_object(&o, &plain, &mut scratch)?;
+            refs.push(HeadRef { device: h.device.clone(), name: h.name.clone(), o });
+            for (id, nh) in &h.notebooks {
+                notebooks.entry(id.clone()).or_insert_with(|| nh.title.clone());
+                sizes.insert(nh.index.o.clone(), nh.index.n);
+                for d in nh.sheets.values() {
+                    sizes.insert(d.o.clone(), d.n);
+                }
+            }
+            for o in h.blobs.values() {
+                let n = self.state.lock().unwrap().files.values().find(|m| &m.o == o).map(|m| m.n).unwrap_or(0);
+                sizes.insert(o.clone(), n);
+            }
+        }
+        let manifest = BackupManifest {
+            format: FORMAT,
+            at: now,
+            device: self.device.clone(),
+            name: self.name.clone(),
+            app: self.app.clone(),
+            label: label.to_string(),
+            manual,
+            heads: refs,
+            notebooks,
+            bytes: sizes.values().sum(),
+        };
+        let existing: HashSet<String> = self.backend.list("backups")?.into_iter().map(|e| e.name).collect();
+        let mut at = now;
+        let mut file = format!("{at}-{}.bak", self.device);
+        while existing.contains(&file) {
+            at += 1;
+            file = format!("{at}-{}.bak", self.device);
+        }
+        self.backend.put(&format!("backups/{file}"), &self.key.seal(&serde_json::to_vec(&manifest).expect("serializable")))?;
+        self.state.lock().unwrap().backups.insert(file.clone(), manifest.clone());
+        self.save_state();
+        n0te_platform::diag::log("cloud", format!("Backup {file}: {} Geräte, {} Notizbücher, {} B, unlesbar: {bad:?}", manifest.heads.len(), manifest.notebooks.len(), manifest.bytes));
+        Ok(self.info(&file, &manifest))
+    }
+
+    fn info(&self, file: &str, m: &BackupManifest) -> BackupInfo {
+        BackupInfo {
+            file: file.to_string(),
+            at: m.at,
+            device: m.device.clone(),
+            name: m.name.clone(),
+            app: m.app.clone(),
+            label: m.label.clone(),
+            manual: m.manual,
+            notebooks: m.notebooks.clone(),
+            bytes: m.bytes,
+            mine: m.device == self.device,
+        }
+    }
+
+    /// Every backup in the vault (all devices'), newest first. Damaged ones are left out.
+    pub fn backups(&self) -> Result<Vec<BackupInfo>> {
+        let names: Vec<String> = self.backend.list("backups")?.into_iter().map(|e| e.name).filter(|n| n.ends_with(".bak")).collect();
+        let mut out = Vec::new();
+        for n in &names {
+            let cached = self.state.lock().unwrap().backups.get(n).cloned();
+            let m = match cached {
+                Some(m) => m,
+                None => match self.backend.get(&format!("backups/{n}")).and_then(|b| b.ok_or_else(|| Error::Net("weg".into()))).and_then(|b| self.key.open(&b)) {
+                    Ok(plain) => match serde_json::from_slice::<BackupManifest>(&plain) {
+                        Ok(m) => {
+                            self.state.lock().unwrap().backups.insert(n.clone(), m.clone());
+                            m
+                        }
+                        Err(_) => continue,
+                    },
+                    Err(e) => {
+                        n0te_platform::diag::error("cloud", format!("Backup {n} unlesbar: {e}"));
+                        continue;
+                    }
+                },
+            };
+            out.push(self.info(n, &m));
+        }
+        {
+            let set: HashSet<&String> = names.iter().collect();
+            self.state.lock().unwrap().backups.retain(|k, _| set.contains(k));
+        }
+        self.save_state();
+        out.sort_by(|a, b| (b.at, &b.file).cmp(&(a.at, &a.file)));
+        Ok(out)
+    }
+
+    pub fn delete_backup(&self, file: &str) -> Result<()> {
+        if !file.ends_with(".bak") {
+            return Err(Error::Invalid(format!("kein Backup: {file}")));
+        }
+        self.backend.delete(&format!("backups/{file}"))?;
+        self.state.lock().unwrap().backups.remove(file);
+        self.save_state();
+        Ok(())
+    }
+
+    /// Deletes this device's automatic backups the retention rule no longer keeps.
+    pub fn thin(&self, keep: &crate::settings::Retention, now: u64) -> Result<usize> {
+        let mine: Vec<BackupInfo> = self.backups()?.into_iter().filter(|b| b.mine && !b.manual).collect();
+        let times: Vec<u64> = mine.iter().map(|b| b.at).collect();
+        let drop = keep.to_delete(&times, now);
+        let mut n = 0;
+        for b in mine.iter().filter(|b| drop.contains(&b.at)) {
+            self.delete_backup(&b.file)?;
+            n += 1;
+        }
+        Ok(n)
+    }
+
+    fn backup_heads(&self, file: &str) -> Result<(BackupManifest, Vec<Head>)> {
+        let cached = self.state.lock().unwrap().backups.get(file).cloned();
+        let m = match cached {
+            Some(m) => m,
+            None => {
+                let b = self.backend.get(&format!("backups/{file}"))?.ok_or_else(|| Error::Invalid(format!("Backup {file} gibt es nicht")))?;
+                serde_json::from_slice(&self.key.open(&b)?).map_err(|e| Error::Damaged(e.to_string()))?
+            }
+        };
+        let mut heads = Vec::new();
+        for r in &m.heads {
+            let h: Head = serde_json::from_slice(&self.fetch(&r.o)?).map_err(|e| Error::Damaged(e.to_string()))?;
+            heads.push(h);
+        }
+        Ok((m, heads))
+    }
+
+    /// Restores notebook `only` (None: all) of backup `file` into `lib`. `scratch_dir`: where a
+    /// temporary library may go (on the same disk as the library).
+    pub fn restore(&self, lib: &Library, file: &str, only: Option<&str>, mode: RestoreMode, scratch_dir: &Path) -> Result<RestoreReport> {
+        let (m, heads) = self.backup_heads(file)?;
+        if let Some(id) = only
+            && !m.notebooks.contains_key(id)
+        {
+            return Err(Error::Invalid("Dieses Notizbuch ist nicht in dem Backup".into()));
+        }
+        // Merge every head's copy into a scratch library: the state of all devices at that time.
+        let dir = scratch_dir.join(format!("restore-{}", crypto::random_token(6)));
+        let result = (|| -> Result<RestoreReport> {
+            let scratch = Library::open(&dir)?;
+            let mut pr = PullReport::default();
+            for h in &heads {
+                for (id, nh) in &h.notebooks {
+                    if only.is_some_and(|o| o != id) {
+                        continue;
+                    }
+                    self.merge_nb(&scratch, h, id, nh, false, false, &mut pr)?;
+                    // PDFs and pictures straight into the library (blobs never change).
+                    for b in &nh.blobs {
+                        if lib.blob(b).is_err()
+                            && let Some(o) = h.blobs.get(b)
+                            && let Ok(data) = self.fetch(o)
+                            && n0te_core::store::blob_id(&data) == *b
+                        {
+                            lib.put_blob(&data)?;
+                        }
+                    }
+                }
+            }
+            let mut report = RestoreReport::default();
+            for id in scratch.notebook_ids()? {
+                let title = m.notebooks.get(&id).cloned().unwrap_or_default();
+                let mode = if lib.is_trashed(&id) && mode != RestoreMode::Copy { RestoreMode::Copy } else { mode };
+                match mode {
+                    RestoreMode::Copy => {
+                        let bundle = scratch.export_bundle_without_blobs(&id)?;
+                        let new = lib.import_bundle_as_copy(&bundle, &format!("{title} (Backup {})", n0te_platform::local_time(m.at)))?;
+                        report.notebooks.push((id.clone(), new.clone()));
+                        report.changed.push(Changed { notebook: new, index: true, sheets: scratch.sheet_ids_on_disk(&id)? });
+                    }
+                    RestoreMode::Merge | RestoreMode::Revert => {
+                        let mut ch = Changed { notebook: id.clone(), index: false, sheets: Vec::new() };
+                        let index = std::fs::read(scratch.index_file(&id)?)?;
+                        let existed = lib.notebook_version(&id).is_some();
+                        ch.index |= lib.merge_notebook(&id, &index)?;
+                        let sheets = scratch.sheet_ids_on_disk(&id)?;
+                        for sid in &sheets {
+                            let b = std::fs::read(scratch.sheet_file(&id, sid)?)?;
+                            if lib.merge_sheet(&id, sid, &b)? {
+                                ch.sheets.push(sid.clone());
+                            }
+                        }
+                        if mode == RestoreMode::Revert && existed {
+                            let v = scratch.notebook_version(&id).unwrap_or_default();
+                            ch.index |= lib.revert_notebook(&id, &v)?;
+                            for sid in &sheets {
+                                let v = scratch.sheet_version(&id, sid).unwrap_or_default();
+                                if lib.revert_sheet(&id, sid, &v)? && !ch.sheets.contains(sid) {
+                                    ch.sheets.push(sid.clone());
+                                }
+                            }
+                        }
+                        report.notebooks.push((id.clone(), id.clone()));
+                        if ch.index || !ch.sheets.is_empty() {
+                            report.changed.push(ch);
+                        }
+                    }
+                }
+            }
+            Ok(report)
+        })();
+        let _ = std::fs::remove_dir_all(&dir);
+        n0te_platform::diag::log("cloud", format!("Wiederherstellen aus {file} ({mode:?}, {only:?}): {:?}", result.as_ref().map(|r| r.notebooks.len()).map_err(|e| e.to_string())));
+        result
+    }
+
+    /// Deletes objects nothing needs any more (older than `grace` seconds). Does nothing if a
+    /// head or a backup can't be read (its objects might be among them). Returns how many.
+    pub fn gc(&self, now: u64, grace: u64) -> Result<usize> {
+        let mut bad = Vec::new();
+        let mut keep: HashSet<String> = HashSet::new();
+        for (_, _, h) in self.heads(&mut bad)? {
+            keep.extend(h.refs().cloned());
+        }
+        if !bad.is_empty() {
+            return Err(Error::Damaged(format!("Aufräumen ausgelassen, unlesbare Köpfe: {bad:?}")));
+        }
+        let names: Vec<String> = self.backend.list("backups")?.into_iter().map(|e| e.name).filter(|n| n.ends_with(".bak")).collect();
+        let listed = self.backups()?;
+        if listed.len() != names.len() {
+            return Err(Error::Damaged("Aufräumen ausgelassen: ein Backup ist unlesbar".into()));
+        }
+        for b in &listed {
+            let m = self.state.lock().unwrap().backups.get(&b.file).cloned().ok_or_else(|| Error::Damaged("Backup fehlt".into()))?;
+            for r in &m.heads {
+                keep.insert(r.o.clone());
+                let cached = self.state.lock().unwrap().head_refs.get(&r.o).cloned();
+                let refs = match cached {
+                    Some(r) => r,
+                    None => {
+                        let h: Head = serde_json::from_slice(&self.fetch(&r.o)?).map_err(|e| Error::Damaged(e.to_string()))?;
+                        let refs: Vec<String> = h.refs().cloned().collect();
+                        self.state.lock().unwrap().head_refs.insert(r.o.clone(), refs.clone());
+                        refs
+                    }
+                };
+                keep.extend(refs);
+            }
+        }
+        let objects = self.backend.list("objects")?;
+        let mut deleted = 0;
+        let mut present = HashSet::new();
+        for e in objects {
+            if keep.contains(&e.name) || now.saturating_sub(e.modified) < grace {
+                present.insert(e.name);
+                continue;
+            }
+            self.backend.delete(&format!("objects/{}", e.name))?;
+            deleted += 1;
+        }
+        {
+            let mut st = self.state.lock().unwrap();
+            // What is really there (another device may have cleaned up too).
+            st.uploaded = present;
+            st.head_refs.retain(|k, _| keep.contains(k));
+        }
+        self.save_state();
+        n0te_platform::diag::log("cloud", format!("Aufräumen: {deleted} Objekte gelöscht"));
+        Ok(deleted)
+    }
+
+    /// Bytes the vault takes (all files).
+    pub fn usage(&self) -> Result<u64> {
+        let mut n = 0;
+        for d in ["", "objects", "devices", "backups"] {
+            n += self.backend.list(d)?.iter().map(|e| e.size).sum::<u64>();
+        }
+        Ok(n)
+    }
+
+    /// The devices that have a head here: (device id, name, when it last wrote, app version).
+    pub fn devices(&self) -> Result<Vec<(String, String, u64, String)>> {
+        let mut bad = Vec::new();
+        Ok(self.heads(&mut bad)?.into_iter().map(|(_, _, h)| (h.device, h.name, h.at, h.app)).collect())
+    }
+}

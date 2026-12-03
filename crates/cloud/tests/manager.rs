@@ -1,0 +1,308 @@
+//! The cloud manager as the engine runs it: accounts, the worker's schedule, handing accounts to
+//! another device, unlocking with the recovery code, the commands the apps send.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+
+use n0te_cloud::backend::{Backend, Mem};
+use n0te_cloud::manager::Factory;
+use n0te_cloud::{Cloud, CloudEvent};
+use n0te_core::ink::{Brush, InkPoint};
+use n0te_core::notebook::{Background, SheetSpec};
+use n0te_core::store::Library;
+use serde_json::Value;
+
+const T0: u64 = 1_800_000_000;
+
+fn tmp(tag: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("n0te-cloudmgr-{tag}-{}", n0te_cloud::crypto::random_token(8)))
+}
+
+struct Dev {
+    root: PathBuf,
+    cloud: Arc<Cloud>,
+    events: Arc<Mutex<Vec<CloudEvent>>>,
+}
+
+impl Drop for Dev {
+    fn drop(&mut self) {
+        self.cloud.shutdown();
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+fn factory(mem: &Arc<Mem>) -> Factory {
+    let mem = mem.clone();
+    Arc::new(move |_acc, _tokens| Ok(mem.clone() as Arc<dyn Backend>))
+}
+
+fn open(root: &Path, name: &str, mem: &Arc<Mem>) -> (Arc<Cloud>, Arc<Mutex<Vec<CloudEvent>>>) {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let e = events.clone();
+    let cloud = Cloud::open(root, name, name, Arc::new(move |ev| e.lock().unwrap().push(ev)), factory(mem)).unwrap();
+    (cloud, events)
+}
+
+fn dev(name: &str, mem: &Arc<Mem>) -> Dev {
+    let root = tmp(name);
+    let (cloud, events) = open(&root, name, mem);
+    Dev { root, cloud, events }
+}
+
+fn cmd(c: &Cloud, args: &[&str]) -> n0te_cloud::Result<Value> {
+    c.command(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+}
+
+fn account(c: &Cloud) -> Value {
+    cmd(c, &["status"]).unwrap()["accounts"][0].clone()
+}
+
+fn write_notebook(root: &Path, title: &str) -> (String, String) {
+    let lib = Library::open(root).unwrap();
+    let nb = lib.create_notebook(title).unwrap();
+    let (_, s) = nb.add_sheet(None, 0, &SheetSpec::a4(Background::Grid)).unwrap();
+    lib.save_notebook(&nb).unwrap();
+    let sh = lib.load_sheet(&nb.id(), &s).unwrap();
+    sh.add_stroke(Brush::default(), &[InkPoint { x: 1.0, y: 1.0, pressure: 0.5, t_ms: 0 }, InkPoint { x: 5.0, y: 2.0, pressure: 0.5, t_ms: 9 }]).unwrap();
+    lib.save_sheet(&nb.id(), &s, &sh).unwrap();
+    (nb.id(), s)
+}
+
+/// A device that signed in to Google elsewhere (the token is never used: the backend is memory).
+fn with_google_account(root: &Path, key: &str, vault: &str) {
+    std::fs::create_dir_all(root.join("cloud")).unwrap();
+    let a = serde_json::json!({
+        "accounts": [{ "id": "google-1", "kind": "google", "label": "anna@example.org",
+            "token": { "access": "x", "refresh": "y", "expires": 4_000_000_000u64 }, "vault": vault, "key": key }],
+        "last_version": env!("CARGO_PKG_VERSION"),
+    });
+    std::fs::write(root.join("cloud").join("cloud.json"), a.to_string()).unwrap();
+}
+
+#[test]
+fn a_folder_account_connects_uploads_and_backs_up_on_its_own() {
+    let mem = Arc::new(Mem::new());
+    let d = dev("laptop", &mem);
+    assert!(!d.cloud.active());
+    write_notebook(&d.root, "Analysis");
+    let folder = d.root.join("icloud");
+    let id = cmd(&d.cloud, &["connect", "folder", folder.to_str().unwrap()]).unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(id, "folder-1");
+    assert!(d.cloud.active());
+    assert_eq!(account(&d.cloud)["state"], "connecting");
+    d.cloud.work(T0);
+    let a = account(&d.cloud);
+    assert_eq!(a["state"], "ok", "{a}");
+    assert_eq!(a["protected"], true);
+    assert_eq!(a["recovery_unconfirmed"], true, "the user still has to save the code");
+    assert!(a["last_push"].as_u64().unwrap() >= T0);
+    assert_eq!(a["last_backup"], T0, "the first backup comes at once");
+    assert_eq!(a["next_backup"], T0 + 24 * 3600);
+    assert!(mem.paths().iter().any(|p| p.starts_with("devices/laptop")));
+    let code = cmd(&d.cloud, &["recovery-code", &id]).unwrap()["code"].as_str().unwrap().to_string();
+    assert_eq!(code.len(), 39);
+    cmd(&d.cloud, &["confirm-code", &id]).unwrap();
+    assert_eq!(account(&d.cloud)["recovery_unconfirmed"], false);
+    let backups = cmd(&d.cloud, &["backups", &id]).unwrap();
+    assert_eq!(backups["backups"].as_array().unwrap().len(), 1);
+    assert_eq!(backups["backups"][0]["notebooks"].as_object().unwrap().len(), 1);
+
+    // Nothing to do a minute later: no traffic.
+    let puts = mem.put_count.load(Ordering::Relaxed);
+    d.cloud.work(T0 + 60);
+    assert_eq!(mem.put_count.load(Ordering::Relaxed), puts);
+    // A day later: the next backup.
+    d.cloud.work(T0 + 24 * 3600 + 5);
+    assert_eq!(cmd(&d.cloud, &["backups", &id]).unwrap()["backups"].as_array().unwrap().len(), 2);
+    // The settings survive a restart.
+    cmd(&d.cloud, &["set", &id, "every_h", "6"]).unwrap();
+    cmd(&d.cloud, &["set", &id, "retention", "long"]).unwrap();
+    d.cloud.shutdown();
+    let (again, _) = open(&d.root, "laptop", &mem);
+    let a = account(&again);
+    assert_eq!((a["every_h"].as_u64(), a["retention"].as_str()), (Some(6), Some("long")));
+    again.work(T0 + 25 * 3600);
+    assert_eq!(account(&again)["state"], "ok");
+    again.shutdown();
+}
+
+#[test]
+fn an_account_signed_in_on_one_device_goes_to_the_other_and_syncs() {
+    let mem = Arc::new(Mem::new());
+    let laptop_root = tmp("laptop");
+    with_google_account(&laptop_root, "", "");
+    let (laptop, laptop_events) = open(&laptop_root, "laptop", &mem);
+    let (nb, _) = write_notebook(&laptop_root, "Vom Laptop");
+    laptop.work(T0);
+    assert_eq!(account(&laptop)["state"], "ok");
+
+    // The tablet never signed in: it gets the account over the paired connection.
+    let tablet = dev("tablet", &mem);
+    let payload = laptop.share_payload(None);
+    assert!(!String::from_utf8_lossy(&payload).is_empty());
+    assert_eq!(tablet.cloud.receive_share("Laptop", &payload).unwrap(), 1);
+    assert_eq!(tablet.cloud.receive_share("Laptop", &payload).unwrap(), 0, "nothing new the second time");
+    tablet.cloud.work(T0 + 1);
+    let a = account(&tablet.cloud);
+    assert_eq!(a["state"], "ok", "{a}");
+    assert_eq!(a["shared_from"], "Laptop");
+    assert_eq!(a["label"], "anna@example.org");
+    let lib = Library::open(&tablet.root).unwrap();
+    assert_eq!(lib.load_notebook(&nb).unwrap().title(), "Vom Laptop", "pulled at once");
+    assert!(tablet.events.lock().unwrap().iter().any(|e| matches!(e, CloudEvent::Changed(c) if c[0].notebook == nb)));
+
+    // A page the tablet writes reaches the laptop at its next look (after pull_every_s).
+    let (nb2, _) = write_notebook(&tablet.root, "Vom Tablet");
+    tablet.cloud.note_change();
+    tablet.cloud.work(T0 + 10);
+    let lib_t = Library::open(&tablet.root).unwrap();
+    assert!(lib_t.notebook_ids().unwrap().contains(&nb2));
+    tablet.cloud.work(T0 + 40);
+    laptop.work(T0 + 200);
+    assert_eq!(Library::open(&laptop_root).unwrap().load_notebook(&nb2).unwrap().title(), "Vom Tablet");
+    assert!(laptop_events.lock().unwrap().iter().any(|e| matches!(e, CloudEvent::Changed(_))));
+    laptop.shutdown();
+    let _ = std::fs::remove_dir_all(laptop_root);
+}
+
+#[test]
+fn a_protected_vault_waits_for_its_recovery_code() {
+    let mem = Arc::new(Mem::new());
+    let first = dev("first", &mem);
+    cmd(&first.cloud, &["connect", "folder", first.root.join("f").to_str().unwrap()]).unwrap();
+    first.cloud.work(T0);
+    let code = cmd(&first.cloud, &["recovery-code", "folder-1"]).unwrap()["code"].as_str().unwrap().to_string();
+
+    // A new device signed in to the same cloud but has no key.
+    let root = tmp("newdev");
+    with_google_account(&root, "", "");
+    let (c, _) = open(&root, "newdev", &mem);
+    c.work(T0 + 1);
+    assert_eq!(account(&c)["state"], "locked");
+    assert!(cmd(&c, &["backups", "google-1"]).is_err(), "nothing readable yet");
+    assert!(cmd(&c, &["unlock", "google-1", &n0te_cloud::crypto::new_recovery_code()]).is_err());
+    assert_eq!(account(&c)["state"], "locked");
+    cmd(&c, &["unlock", "google-1", &code.to_lowercase()]).unwrap();
+    assert_eq!(account(&c)["state"], "ok");
+    assert_eq!(cmd(&c, &["backups", "google-1"]).unwrap()["backups"].as_array().unwrap().len(), 1);
+    // Restore everything from the backup (a new device after losing the old one).
+    let file = cmd(&c, &["backups", "google-1"]).unwrap()["backups"][0]["file"].as_str().unwrap().to_string();
+    cmd(&c, &["restore", "google-1", &file, "*", "merge"]).unwrap();
+    c.work(T0 + 2);
+    assert!(cmd(&c, &["status"]).unwrap()["result"].as_str().unwrap().contains("wiederhergestellt"));
+    c.shutdown();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn commands_check_what_they_are_given() {
+    let mem = Arc::new(Mem::new());
+    let d = dev("d", &mem);
+    cmd(&d.cloud, &["connect", "folder", d.root.join("f").to_str().unwrap()]).unwrap();
+    d.cloud.work(T0);
+    for bad in [
+        vec!["set", "folder-1", "every_h", "0"],
+        vec!["set", "folder-1", "every_h", "x"],
+        vec!["set", "folder-1", "retention", "forever-ish"],
+        vec!["set", "folder-1", "sync", "maybe"],
+        vec!["set", "folder-1", "colour", "red"],
+        vec!["set", "nope", "sync", "on"],
+        vec!["set-global", "pull_every_s", "5"],
+        vec!["set-global", "nonsense", "1"],
+        vec!["restore", "folder-1", "x.bak", "*", "explode"],
+        vec!["connect", "dropbox"],
+        vec!["frobnicate"],
+    ] {
+        assert!(cmd(&d.cloud, &bad).is_err(), "{bad:?} must fail");
+    }
+    let s = cmd(&d.cloud, &["status"]).unwrap();
+    assert_eq!(s["providers"]["folder"], true);
+    assert!(s["providers"]["google"].is_boolean());
+    // Google without a client id in this build: a clear message, not a crash.
+    if s["providers"]["google"] == false {
+        let e = cmd(&d.cloud, &["connect", "google"]).unwrap_err().to_string();
+        assert!(e.contains("Client-ID"), "{e}");
+    }
+    cmd(&d.cloud, &["set", "folder-1", "sync", "off"]).unwrap();
+    cmd(&d.cloud, &["set-global", "pull_every_s", "30"]).unwrap();
+    assert_eq!(cmd(&d.cloud, &["status"]).unwrap()["settings"]["pull_every_s"], 30);
+}
+
+#[test]
+fn an_update_takes_a_backup_first_and_metered_networks_wait() {
+    let mem = Arc::new(Mem::new());
+    let d = dev("d", &mem);
+    write_notebook(&d.root, "N");
+    cmd(&d.cloud, &["connect", "folder", d.root.join("f").to_str().unwrap()]).unwrap();
+    d.cloud.work(T0);
+    d.cloud.shutdown();
+    // The settings say an older n0te ran last.
+    let path = d.root.join("cloud").join("cloud.json");
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    v["last_version"] = "0.44.1".into();
+    std::fs::write(&path, v.to_string()).unwrap();
+    let (c, _) = open(&d.root, "d", &mem);
+    c.work(T0 + 100);
+    let list = cmd(&c, &["backups", "folder-1"]).unwrap();
+    let labels: Vec<&str> = list["backups"].as_array().unwrap().iter().map(|b| b["label"].as_str().unwrap()).collect();
+    assert!(labels.iter().any(|l| l.contains("Vor dem Update") && l.contains("0.44.1")), "{labels:?}");
+
+    // Mobile data with "only Wi-Fi": automatic work waits, a tap on "sync now" doesn't.
+    cmd(&c, &["set-global", "metered", "on"]).unwrap();
+    write_notebook(&d.root, "Unterwegs");
+    c.note_change();
+    let puts = mem.put_count.load(Ordering::Relaxed);
+    c.work(T0 + 10_000);
+    assert_eq!(mem.put_count.load(Ordering::Relaxed), puts, "nothing over mobile data");
+    cmd(&c, &["sync-now"]).unwrap();
+    c.work(T0 + 10_001);
+    assert!(mem.put_count.load(Ordering::Relaxed) > puts);
+    cmd(&c, &["set-global", "wifi_only", "off"]).unwrap();
+    cmd(&c, &["set-global", "paused", "on"]).unwrap();
+    let puts = mem.put_count.load(Ordering::Relaxed);
+    write_notebook(&d.root, "Pause");
+    c.note_change();
+    c.work(T0 + 20_000);
+    assert_eq!(mem.put_count.load(Ordering::Relaxed), puts, "paused");
+    c.shutdown();
+}
+
+#[test]
+fn local_changes_go_up_after_a_quiet_moment_and_restores_report_changes() {
+    let mem = Arc::new(Mem::new());
+    let d = dev("d", &mem);
+    let (nb, sheet) = write_notebook(&d.root, "N");
+    cmd(&d.cloud, &["connect", "folder", d.root.join("f").to_str().unwrap()]).unwrap();
+    d.cloud.work(T0);
+    let file = cmd(&d.cloud, &["backups", "folder-1"]).unwrap()["backups"][0]["file"].as_str().unwrap().to_string();
+
+    let lib = Library::open(&d.root).unwrap();
+    let sh = lib.load_sheet(&nb, &sheet).unwrap();
+    sh.add_stroke(Brush::default(), &[InkPoint { x: 9.0, y: 9.0, pressure: 0.5, t_ms: 0 }]).unwrap();
+    lib.save_sheet(&nb, &sheet, &sh).unwrap();
+    drop(sh);
+    let now = n0te_cloud_now();
+    d.cloud.note_change();
+    let puts = mem.put_count.load(Ordering::Relaxed);
+    d.cloud.work(now + 5);
+    assert_eq!(mem.put_count.load(Ordering::Relaxed), puts, "still writing: wait");
+    d.cloud.work(now + 25);
+    assert!(mem.put_count.load(Ordering::Relaxed) > puts, "quiet for 20 s: up it goes");
+
+    d.events.lock().unwrap().clear();
+    cmd(&d.cloud, &["restore", "folder-1", &file, &nb, "revert"]).unwrap();
+    d.cloud.work(now + 30);
+    assert_eq!(Library::open(&d.root).unwrap().load_sheet(&nb, &sheet).unwrap().len(), 1, "back to one stroke");
+    assert!(d.events.lock().unwrap().iter().any(|e| matches!(e, CloudEvent::Changed(c) if c.iter().any(|x| x.notebook == nb))));
+
+    // Wiping removes everything n0te put there, and the account.
+    cmd(&d.cloud, &["wipe", "folder-1"]).unwrap();
+    assert!(mem.paths().is_empty(), "{:?}", mem.paths());
+    assert!(!d.cloud.active());
+}
+
+/// The cloud stamps "changed at" with the real clock.
+fn n0te_cloud_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}

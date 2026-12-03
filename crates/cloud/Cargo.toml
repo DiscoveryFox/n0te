@@ -1,0 +1,30 @@
+[package]
+name = "n0te-cloud"
+description = "n0te in the user's own cloud (Google Drive, OneDrive, a folder such as iCloud Drive): end-to-end encrypted sync between devices and backups to roll back"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+n0te-core.workspace = true
+n0te-platform.workspace = true
+thiserror.workspace = true
+blake3.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rand = "0.9"
+data-encoding = "2"
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+sha2 = "0.10"
+# HTTPS to Google and Microsoft: the reqwest/rustls iroh already brings, ring as crypto and the
+# Mozilla roots built in (the same on every platform; Android needs no JNI set-up for them).
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+webpki-roots = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+sha2 = "0.10"
+data-encoding = "2"

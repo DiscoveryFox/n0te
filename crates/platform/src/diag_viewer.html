@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>n0te – Protokoll</title>
+<style>
+  :root { --bg:#111114; --panel:#1b1b20; --line:#2a2a31; --text:#e9e9ee; --muted:#9a9aa6; --red:#D71921; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:14px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; height:100vh; display:flex; flex-direction:column; }
+  header { display:flex; gap:12px; align-items:center; padding:10px 14px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header b { font-size:16px; }
+  header .dot { width:10px; height:10px; border-radius:50%; background:var(--red); display:inline-block; margin-right:6px; }
+  button, select, input { background:var(--panel); color:var(--text); border:1px solid var(--line); border-radius:8px; padding:6px 10px; font:inherit; }
+  button:hover { border-color:var(--muted); cursor:pointer; }
+  main { flex:1; display:flex; min-height:0; }
+  #stage { flex:1.4; display:flex; flex-direction:column; min-width:0; padding:12px; gap:8px; }
+  #shot { flex:1; min-height:0; display:flex; align-items:center; justify-content:center; background:#000; border-radius:10px; overflow:hidden; }
+  #shot img { max-width:100%; max-height:100%; object-fit:contain; }
+  #shot .none { color:var(--muted); }
+  #time { color:var(--muted); font-variant-numeric:tabular-nums; }
+  #bar { width:100%; }
+  #events { flex:1; min-width:320px; border-left:1px solid var(--line); overflow:auto; font:12px/1.45 ui-monospace, "SF Mono", Consolas, monospace; }
+  .ev { padding:3px 10px; border-bottom:1px solid #1d1d22; cursor:pointer; white-space:pre-wrap; word-break:break-word; }
+  .ev:hover { background:#18181d; }
+  .ev.now { background:#24161a; border-left:3px solid var(--red); }
+  .ev .t { color:var(--muted); margin-right:6px; }
+  .ev .c { color:#7fb2ff; margin-right:6px; }
+  .ev .p { color:#b7a3ff; margin-right:6px; }
+  .ev.err .c, .ev.err .m { color:#ff6b6b; }
+  @media (max-width: 800px) { main { flex-direction:column; } #events { border-left:none; border-top:1px solid var(--line); min-height:40vh; } }
+</style>
+</head>
+<body>
+<header>
+  <span><span class="dot"></span><b>n0te – Protokoll</b></span>
+  <button id="play">▶ Abspielen</button>
+  <select id="speed"><option value="1">1×</option><option value="2" selected>2×</option><option value="5">5×</option><option value="20">20×</option></select>
+  <input id="filter" placeholder="Filter (z. B. cloud, error, touch)">
+  <label><input type="checkbox" id="errors"> nur Fehler</label>
+  <span id="summary"></span>
+</header>
+<main>
+  <section id="stage">
+    <div id="shot"><span class="none">Keine Bilder in dieser Aufzeichnung</span></div>
+    <input type="range" id="bar" min="0" max="0" value="0">
+    <div id="time"></div>
+  </section>
+  <section id="events"></section>
+</main>
+<script src="data.js"></script>
+<script>
+(function () {
+  var ev = (window.N0TE_EVENTS || []).slice().sort(function (a, b) { return a.t - b.t || a.n - b.n; });
+  var fr = (window.N0TE_FRAMES || []).slice().sort(function (a, b) { return a - b; });
+  var t0 = Math.min(ev.length ? ev[0].t : Infinity, fr.length ? fr[0] : Infinity);
+  var t1 = Math.max(ev.length ? ev[ev.length - 1].t : 0, fr.length ? fr[fr.length - 1] : 0);
+  if (!isFinite(t0)) { t0 = t1 = 0; }
+  var bar = document.getElementById('bar'), list = document.getElementById('events'), shot = document.getElementById('shot');
+  var timeEl = document.getElementById('time'), filter = document.getElementById('filter'), onlyErr = document.getElementById('errors');
+  bar.max = Math.max(0, t1 - t0);
+  var errs = ev.filter(function (e) { return e.c.indexOf('error') === 0; }).length;
+  document.getElementById('summary').textContent = ev.length + ' Ereignisse · ' + fr.length + ' Bilder · ' + errs + ' Fehler · ' + Math.round((t1 - t0) / 1000) + ' s';
+  function clock(t) { var d = new Date(t); return d.toLocaleTimeString() + '.' + String(d.getMilliseconds()).padStart(3, '0'); }
+  var rows = [];
+  function render() {
+    var q = filter.value.toLowerCase();
+    list.innerHTML = ''; rows = [];
+    ev.forEach(function (e) {
+      if (onlyErr.checked && e.c.indexOf('error') !== 0) return;
+      if (q && (e.c + ' ' + e.m + ' ' + e.p).toLowerCase().indexOf(q) < 0) return;
+      var d = document.createElement('div');
+      d.className = 'ev' + (e.c.indexOf('error') === 0 ? ' err' : '');
+      d.innerHTML = '<span class="t"></span><span class="p"></span><span class="c"></span><span class="m"></span>';
+      d.children[0].textContent = clock(e.t); d.children[1].textContent = e.p; d.children[2].textContent = e.c; d.children[3].textContent = e.m;
+      d.onclick = function () { seek(e.t); };
+      list.appendChild(d); rows.push({ t: e.t, el: d });
+    });
+  }
+  var current = null;
+  function seek(t, fromBar) {
+    if (!fromBar) bar.value = t - t0;
+    timeEl.textContent = clock(t) + '  (+' + ((t - t0) / 1000).toFixed(1) + ' s)';
+    var f = null;
+    for (var i = 0; i < fr.length && fr[i] <= t; i++) f = fr[i];
+    if (f === null && fr.length) f = fr[0];
+    if (f !== null) {
+      if (!shot.firstChild || shot.firstChild.tagName !== 'IMG') { shot.innerHTML = '<img alt="">'; }
+      var img = shot.firstChild, src = 'frames/' + f + '.jpg';
+      if (img.getAttribute('src') !== src) img.setAttribute('src', src);
+    }
+    var last = null;
+    for (var j = 0; j < rows.length && rows[j].t <= t; j++) last = rows[j];
+    if (current) current.el.classList.remove('now');
+    current = last;
+    if (current) { current.el.classList.add('now'); if (!fromBar || playing) current.el.scrollIntoView({ block: 'nearest' }); }
+  }
+  var playing = false, timer = null, playT = t0;
+  function step() {
+    var speed = +document.getElementById('speed').value;
+    playT += 100 * speed;
+    if (playT >= t1) { playT = t1; toggle(); }
+    seek(playT);
+  }
+  function toggle() {
+    playing = !playing;
+    document.getElementById('play').textContent = playing ? '⏸ Pause' : '▶ Abspielen';
+    if (playing) { playT = t0 + (+bar.value); if (playT >= t1) playT = t0; timer = setInterval(step, 100); } else clearInterval(timer);
+  }
+  document.getElementById('play').onclick = toggle;
+  bar.oninput = function () { playT = t0 + (+bar.value); seek(playT, true); };
+  filter.oninput = function () { render(); seek(t0 + (+bar.value)); };
+  onlyErr.onchange = filter.oninput;
+  document.addEventListener('keydown', function (e) {
+    if (e.target === filter) return;
+    if (e.key === ' ') { e.preventDefault(); toggle(); }
+    var marks = fr.length ? fr : ev.map(function (x) { return x.t; });
+    var now = t0 + (+bar.value), k;
+    if (e.key === 'ArrowRight') { for (k = 0; k < marks.length && marks[k] <= now; k++); if (k < marks.length) seek(playT = marks[k]); }
+    if (e.key === 'ArrowLeft') { for (k = marks.length - 1; k >= 0 && marks[k] >= now; k--); if (k >= 0) seek(playT = marks[k]); }
+  });
+  render();
+  seek(t0);
+})();
+</script>
+</body>
+</html>

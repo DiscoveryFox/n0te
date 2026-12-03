@@ -1,0 +1,1034 @@
+//! The cloud inside the sync engine: the connected accounts, signing in, unlocking, and a worker
+//! that uploads after local changes, merges the other devices' changes, takes backups on
+//! schedule, thins them and cleans up. Everything the apps do goes through [`Cloud::command`]
+//! (JSON in and out), the same for the laptop's service connection and Android's bindings.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::time::Duration;
+
+use n0te_core::store::Library;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::backend::http::TokenSource;
+use crate::backend::{Backend, Folder, FolderIo, PlainIo, Quota};
+use crate::crypto::Key;
+use crate::oauth::{self, Kind, Token};
+use crate::repo::{self, Changed, Repo, RestoreMode};
+use crate::settings::{Account, Retention, Settings};
+use crate::{Error, Result, now_secs};
+
+/// What the cloud tells the engine.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CloudEvent {
+    /// Notebooks the cloud changed in the library (merged from other devices, or restored):
+    /// reload them, and pass them on to directly connected devices.
+    Changed(Vec<Changed>),
+    /// Something to show changed (status, a sign-in finished, a backup is done).
+    Status,
+    /// Accounts to give to the user's other devices (over the paired connection only).
+    Share(Vec<u8>),
+}
+
+/// Makes the backend of an account (tests put in memory backends).
+pub type Factory = Arc<dyn Fn(&Account, Arc<dyn TokenSource>) -> Result<Arc<dyn Backend>> + Send + Sync>;
+
+/// The iPad's access to folders (iCloud Drive), set by the app at start.
+pub type FolderIoFactory = fn(&Account) -> Box<dyn FolderIo>;
+static FOLDER_IO: OnceLock<FolderIoFactory> = OnceLock::new();
+
+/// Sets how folder accounts reach their files (the iPad: coordinated access to iCloud Drive
+/// through the folder's bookmark). Once, before the engine starts.
+pub fn set_folder_io(f: FolderIoFactory) {
+    let _ = FOLDER_IO.set(f);
+}
+
+fn real_backend(acc: &Account, tokens: Arc<dyn TokenSource>) -> Result<Arc<dyn Backend>> {
+    Ok(match acc.kind {
+        Kind::Google => Arc::new(crate::backend::gdrive::GDrive::new(tokens)),
+        Kind::OneDrive => Arc::new(crate::backend::onedrive::OneDrive::new(tokens)),
+        Kind::Folder => {
+            let io: Box<dyn FolderIo> = match FOLDER_IO.get() {
+                Some(f) => f(acc),
+                None => Box::new(PlainIo),
+            };
+            Arc::new(Folder::with_io(&acc.path, io))
+        }
+    })
+}
+
+/// What is going on with an account right now (not stored).
+#[derive(Debug, Clone, Default, Serialize)]
+struct Live {
+    /// "ok", "busy", "error", "locked" (recovery code needed), "login" (sign in again),
+    /// "connecting".
+    state: String,
+    message: String,
+    busy: String,
+    quota: Option<Quota>,
+    /// Unix seconds before which the worker doesn't try again after an error.
+    #[serde(skip)]
+    retry_at: u64,
+    #[serde(skip)]
+    failures: u32,
+    /// The change generation this account last uploaded.
+    #[serde(skip)]
+    pushed_gen: u64,
+    #[serde(skip)]
+    pushed_once: bool,
+}
+
+#[derive(Debug)]
+enum Job {
+    Attach { id: String, share: bool },
+    SyncNow(String),
+    Backup { id: String, label: String, manual: bool },
+    Restore { id: String, file: String, notebook: Option<String>, mode: RestoreMode },
+    Gc(String),
+}
+
+struct Login {
+    kind: Kind,
+    url: String,
+    cancel: Arc<AtomicBool>,
+    error: String,
+}
+
+/// An account as handed to another of the user's devices.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Shared {
+    kind: Kind,
+    label: String,
+    token: Option<Token>,
+    vault: String,
+    key: String,
+    #[serde(default)]
+    recovery: String,
+    sync: bool,
+    backup: bool,
+    every_h: u32,
+    retention: Retention,
+    blobs: bool,
+}
+
+pub struct Cloud {
+    root: PathBuf,
+    lib: Library,
+    device: String,
+    name: String,
+    settings: Mutex<Settings>,
+    repos: Mutex<HashMap<String, Arc<Repo>>>,
+    live: Mutex<HashMap<String, Live>>,
+    change_gen: AtomicU64,
+    changed_at: AtomicU64,
+    jobs: Mutex<VecDeque<Job>>,
+    wake: Condvar,
+    shutdown: AtomicBool,
+    login: Mutex<Option<Login>>,
+    metered: AtomicBool,
+    result: Mutex<String>,
+    listener: Arc<dyn Fn(CloudEvent) + Send + Sync>,
+    factory: Factory,
+    me: Mutex<Weak<Cloud>>,
+}
+
+fn on(v: &str) -> Result<bool> {
+    match v {
+        "on" | "1" | "true" | "an" => Ok(true),
+        "off" | "0" | "false" | "aus" => Ok(false),
+        _ => Err(Error::Invalid(format!("an/aus erwartet, nicht {v:?}"))),
+    }
+}
+
+impl Cloud {
+    /// Starts the cloud for the library at `root` with its worker thread. `device`: this
+    /// device's id (stable), `name`: shown to the other devices.
+    pub fn start(root: &Path, device: &str, name: &str, listener: Arc<dyn Fn(CloudEvent) + Send + Sync>) -> Result<Arc<Cloud>> {
+        let c = Self::open(root, device, name, listener, Arc::new(real_backend))?;
+        let me = c.clone();
+        std::thread::Builder::new().name("n0te-cloud".into()).spawn(move || me.run())?;
+        Ok(c)
+    }
+
+    /// Without a worker and with other backends (tests drive [`Cloud::work`] themselves).
+    pub fn open(root: &Path, device: &str, name: &str, listener: Arc<dyn Fn(CloudEvent) + Send + Sync>, factory: Factory) -> Result<Arc<Cloud>> {
+        let lib = Library::open_as(root, "cloud")?;
+        let path = root.join("cloud").join("cloud.json");
+        let mut settings: Settings = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let current = env!("CARGO_PKG_VERSION");
+        let mut jobs = VecDeque::new();
+        let updated = !settings.last_version.is_empty() && settings.last_version != current;
+        for a in &settings.accounts {
+            jobs.push_back(Job::Attach { id: a.id.clone(), share: false });
+        }
+        if updated {
+            for a in settings.accounts.iter().filter(|a| a.backup && a.backup_on_update) {
+                jobs.push_back(Job::Backup { id: a.id.clone(), label: format!("Vor dem Update auf {current} (Stand von {})", settings.last_version), manual: false });
+            }
+        }
+        settings.last_version = current.to_string();
+        let c = Arc::new(Cloud {
+            root: root.to_path_buf(),
+            lib,
+            device: device.to_string(),
+            name: name.to_string(),
+            settings: Mutex::new(settings),
+            repos: Mutex::new(HashMap::new()),
+            live: Mutex::new(HashMap::new()),
+            change_gen: AtomicU64::new(1),
+            changed_at: AtomicU64::new(0),
+            jobs: Mutex::new(jobs),
+            wake: Condvar::new(),
+            shutdown: AtomicBool::new(false),
+            login: Mutex::new(None),
+            metered: AtomicBool::new(false),
+            result: Mutex::new(String::new()),
+            listener,
+            factory,
+            me: Mutex::new(Weak::new()),
+        });
+        *c.me.lock().unwrap() = Arc::downgrade(&c);
+        c.save();
+        Ok(c)
+    }
+
+    fn arc(&self) -> Arc<Cloud> {
+        self.me.lock().unwrap().upgrade().expect("cloud alive")
+    }
+
+    fn save(&self) {
+        let path = self.root.join("cloud").join("cloud.json");
+        let _ = std::fs::create_dir_all(path.parent().expect("parent"));
+        let bytes = serde_json::to_vec_pretty(&*self.settings.lock().unwrap()).expect("serializable");
+        if n0te_core::store::write_atomic(&path, &bytes).is_ok() {
+            let _ = n0te_platform::fs::make_private(&path);
+        }
+    }
+
+    fn emit(&self, e: CloudEvent) {
+        (self.listener)(e);
+    }
+
+    /// Whether any account is set up (the engine only bothers then).
+    pub fn active(&self) -> bool {
+        !self.settings.lock().unwrap().accounts.is_empty()
+    }
+
+    /// The library changed here (saved, or merged from a directly connected device).
+    pub fn note_change(&self) {
+        self.change_gen.fetch_add(1, Ordering::Relaxed);
+        self.changed_at.store(now_secs(), Ordering::Relaxed);
+    }
+
+    /// Android: whether the network is metered (mobile data).
+    pub fn set_metered(&self, metered: bool) {
+        self.metered.store(metered, Ordering::Relaxed);
+    }
+
+    pub fn shutdown(&self) {
+        self.shutdown.store(true, Ordering::Relaxed);
+        if let Some(l) = self.login.lock().unwrap().take() {
+            l.cancel.store(true, Ordering::Relaxed);
+        }
+        self.wake.notify_all();
+    }
+
+    fn queue(&self, job: Job) {
+        self.jobs.lock().unwrap().push_back(job);
+        self.wake.notify_all();
+    }
+
+    fn run(self: Arc<Self>) {
+        loop {
+            {
+                let jobs = self.jobs.lock().unwrap();
+                if jobs.is_empty() && !self.shutdown.load(Ordering::Relaxed) {
+                    let _ = self.wake.wait_timeout(jobs, Duration::from_secs(5));
+                }
+            }
+            if self.shutdown.load(Ordering::Relaxed) {
+                break;
+            }
+            self.work(now_secs());
+        }
+    }
+
+    /// One round of the worker: queued jobs, then whatever is due at `now`.
+    pub fn work(&self, now: u64) {
+        while let Some(job) = self.jobs.lock().unwrap().pop_front() {
+            self.run_job(job, now);
+        }
+        self.tick(now);
+    }
+
+    fn account(&self, id: &str) -> Result<Account> {
+        self.settings.lock().unwrap().accounts.iter().find(|a| a.id == id).cloned().ok_or_else(|| Error::Invalid(format!("kein Konto {id}")))
+    }
+
+    fn update(&self, id: &str, f: impl FnOnce(&mut Account)) {
+        if let Some(a) = self.settings.lock().unwrap().accounts.iter_mut().find(|a| a.id == id) {
+            f(a);
+        }
+        self.save();
+    }
+
+    fn repo(&self, id: &str) -> Option<Arc<Repo>> {
+        self.repos.lock().unwrap().get(id).cloned()
+    }
+
+    fn set_live(&self, id: &str, f: impl FnOnce(&mut Live)) {
+        f(self.live.lock().unwrap().entry(id.to_string()).or_default());
+        self.emit(CloudEvent::Status);
+    }
+
+    fn tokens(&self, id: &str, kind: Kind) -> Arc<dyn TokenSource> {
+        Arc::new(AccountTokens { cloud: self.me.lock().unwrap().clone(), id: id.to_string(), kind })
+    }
+
+    fn backend(&self, acc: &Account) -> Result<Arc<dyn Backend>> {
+        (self.factory)(acc, self.tokens(&acc.id, acc.kind))
+    }
+
+    /// Opens an account's vault (making one if the account has none yet). Without the key
+    /// (a protected vault this device never saw) the account waits for the recovery code.
+    fn attach(&self, id: &str, share: bool) -> Result<()> {
+        let acc = self.account(id)?;
+        if acc.kind != Kind::Folder && acc.token.is_none() {
+            self.set_live(id, |l| {
+                l.state = "login".into();
+                l.message = "Bitte anmelden".into();
+            });
+            return Ok(());
+        }
+        let backend = self.backend(&acc)?;
+        let now = now_secs();
+        let (vault, key) = match repo::probe(&*backend)? {
+            None => {
+                let (vf, key, code) = repo::create_vault(&*backend, true, now)?;
+                self.update(id, |a| {
+                    a.vault = vf.id.clone();
+                    a.key = key.to_b64();
+                    a.recovery = code.clone().unwrap_or_default();
+                    a.recovery_unconfirmed = code.is_some();
+                    a.last_backup = 0;
+                });
+                n0te_platform::diag::log("cloud", format!("Neuer Speicher {} in {}", vf.id, acc.kind.label()));
+                (vf.id, key)
+            }
+            Some(vf) => {
+                let own = Key::from_b64(&acc.key).ok().filter(|k| acc.vault == vf.id && vf.matches(k));
+                let other = || {
+                    self.settings.lock().unwrap().accounts.iter().filter(|a| a.vault == vf.id).find_map(|a| Key::from_b64(&a.key).ok().filter(|k| vf.matches(k)))
+                };
+                match own.or_else(|| vf.plain_key()).or_else(other) {
+                    Some(k) => {
+                        if acc.vault != vf.id {
+                            // Another vault than this device knew (the folder was emptied and
+                            // started again): its memory of the old one means nothing here.
+                            let _ = std::fs::remove_file(self.root.join("cloud").join("vaults").join(format!("{}.json", repo::safe_device(&vf.id))));
+                        }
+                        self.update(id, |a| {
+                            a.vault = vf.id.clone();
+                            a.key = k.to_b64();
+                        });
+                        (vf.id, k)
+                    }
+                    None => {
+                        self.update(id, |a| {
+                            a.vault = vf.id.clone();
+                            a.key.clear();
+                        });
+                        self.repos.lock().unwrap().remove(id);
+                        self.set_live(id, |l| {
+                            l.state = "locked".into();
+                            l.message = "Wiederherstellungscode eingeben, um die Daten in dieser Cloud zu öffnen".into();
+                        });
+                        return Ok(());
+                    }
+                }
+            }
+        };
+        let repo = Arc::new(Repo::new(backend.clone(), key, &vault, &self.device, &self.name, &self.root.join("cloud").join("vaults")));
+        self.repos.lock().unwrap().insert(id.to_string(), repo);
+        let quota = backend.quota().ok().flatten();
+        self.set_live(id, |l| {
+            l.state = "ok".into();
+            l.message.clear();
+            l.quota = quota;
+            l.retry_at = 0;
+            l.failures = 0;
+        });
+        if share && self.settings.lock().unwrap().share_accounts {
+            self.emit(CloudEvent::Share(self.share_payload(Some(id))));
+        }
+        Ok(())
+    }
+
+    fn fail(&self, id: &str, e: &Error, now: u64) {
+        n0te_platform::diag::error("cloud", format!("{id}: {e}"));
+        self.set_live(id, |l| {
+            l.failures += 1;
+            l.retry_at = now + (60u64 << l.failures.min(5)).min(1800);
+            l.busy.clear();
+            l.state = match e {
+                Error::Auth(_) => "login".into(),
+                _ => "error".into(),
+            };
+            l.message = e.to_string();
+        });
+    }
+
+    fn run_job(&self, job: Job, now: u64) {
+        n0te_platform::diag::log("cloud", format!("Auftrag: {job:?}"));
+        let id = match &job {
+            Job::Attach { id, .. } | Job::SyncNow(id) | Job::Backup { id, .. } | Job::Restore { id, .. } | Job::Gc(id) => id.clone(),
+        };
+        let r = (|| -> Result<String> {
+            match job {
+                Job::Attach { id, share } => {
+                    self.attach(&id, share)?;
+                    Ok(String::new())
+                }
+                Job::SyncNow(id) => {
+                    let acc = self.account(&id)?;
+                    let repo = self.repo(&id).ok_or_else(|| Error::Invalid("Konto nicht bereit".into()))?;
+                    self.set_live(&id, |l| l.busy = "Lädt hoch …".into());
+                    let generation = self.change_gen.load(Ordering::Relaxed);
+                    repo.push(&self.lib, acc.blobs, now)?;
+                    self.set_live(&id, |l| {
+                        l.pushed_gen = generation;
+                        l.pushed_once = true;
+                        l.busy = "Holt Änderungen …".into();
+                    });
+                    let rep = repo.pull(&self.lib, acc.blobs)?;
+                    self.update(&id, |a| {
+                        a.last_push = now;
+                        a.last_pull = now;
+                    });
+                    let n = rep.changed.len();
+                    if n > 0 {
+                        self.emit(CloudEvent::Changed(rep.changed));
+                    }
+                    Ok(if rep.errors.is_empty() { format!("Abgeglichen: {n} Notizbücher geändert") } else { format!("Abgeglichen mit Fehlern: {}", rep.errors.join("; ")) })
+                }
+                Job::Backup { id, label, manual } => {
+                    let acc = self.account(&id)?;
+                    let repo = self.repo(&id).ok_or_else(|| Error::Invalid("Konto nicht bereit".into()))?;
+                    self.set_live(&id, |l| l.busy = "Sichert …".into());
+                    let b = repo.backup(&self.lib, &label, manual, acc.blobs, now)?;
+                    self.update(&id, |a| {
+                        a.last_backup = now;
+                        a.last_push = now;
+                    });
+                    let _ = repo.thin(&acc.retention, now);
+                    Ok(format!("Gesichert: {} Notizbücher", b.notebooks.len()))
+                }
+                Job::Restore { id, file, notebook, mode } => {
+                    let repo = self.repo(&id).ok_or_else(|| Error::Invalid("Konto nicht bereit".into()))?;
+                    self.set_live(&id, |l| l.busy = "Stellt wieder her …".into());
+                    let scratch = self.root.join("cloud");
+                    let rep = repo.restore(&self.lib, &file, notebook.as_deref(), mode, &scratch)?;
+                    let n = rep.notebooks.len();
+                    if !rep.changed.is_empty() {
+                        self.note_change();
+                        self.emit(CloudEvent::Changed(rep.changed));
+                    }
+                    Ok(match mode {
+                        RestoreMode::Copy => format!("{n} Notizbücher als Kopie wiederhergestellt"),
+                        RestoreMode::Merge => format!("{n} Notizbücher wiederhergestellt"),
+                        RestoreMode::Revert => format!("{n} Notizbücher auf den Stand des Backups gesetzt"),
+                    })
+                }
+                Job::Gc(id) => {
+                    let repo = self.repo(&id).ok_or_else(|| Error::Invalid("Konto nicht bereit".into()))?;
+                    self.set_live(&id, |l| l.busy = "Räumt auf …".into());
+                    let n = repo.gc(now, repo::GC_GRACE)?;
+                    self.update(&id, |a| a.last_gc = now);
+                    Ok(format!("{n} alte Dateien gelöscht"))
+                }
+            }
+        })();
+        match r {
+            Ok(msg) => {
+                if !msg.is_empty() {
+                    *self.result.lock().unwrap() = msg;
+                }
+                self.set_live(&id, |l| {
+                    l.busy.clear();
+                    if l.state != "locked" && l.state != "login" {
+                        l.state = "ok".into();
+                        l.message.clear();
+                    }
+                    l.failures = 0;
+                    l.retry_at = 0;
+                });
+            }
+            Err(e) => {
+                *self.result.lock().unwrap() = e.to_string();
+                self.fail(&id, &e, now);
+            }
+        }
+    }
+
+    /// The due work of every account at `now`.
+    pub fn tick(&self, now: u64) {
+        let s = self.settings.lock().unwrap().clone();
+        if s.paused || (s.wifi_only && self.metered.load(Ordering::Relaxed)) {
+            return;
+        }
+        for acc in &s.accounts {
+            let Some(repo) = self.repo(&acc.id) else { continue };
+            let live = self.live.lock().unwrap().get(&acc.id).cloned().unwrap_or_default();
+            if now < live.retry_at {
+                continue;
+            }
+            let generation = self.change_gen.load(Ordering::Relaxed);
+            let r = (|| -> Result<bool> {
+                let mut did = false;
+                let changed_at = self.changed_at.load(Ordering::Relaxed);
+                // Uploading also serves backups (they freeze the heads), so it runs for either.
+                let due_push = !live.pushed_once || (live.pushed_gen < generation && now.saturating_sub(changed_at) >= s.push_after_s);
+                if (acc.sync || acc.backup) && due_push {
+                    self.set_live(&acc.id, |l| l.busy = "Lädt hoch …".into());
+                    repo.push(&self.lib, acc.blobs, now)?;
+                    self.set_live(&acc.id, |l| {
+                        l.pushed_gen = generation;
+                        l.pushed_once = true;
+                    });
+                    self.update(&acc.id, |a| a.last_push = now);
+                    did = true;
+                }
+                if acc.sync && now.saturating_sub(acc.last_pull) >= s.pull_every_s {
+                    self.set_live(&acc.id, |l| l.busy = "Holt Änderungen …".into());
+                    let rep = repo.pull(&self.lib, acc.blobs)?;
+                    self.update(&acc.id, |a| a.last_pull = now);
+                    if !rep.changed.is_empty() {
+                        self.emit(CloudEvent::Changed(rep.changed));
+                    }
+                    if let Some(e) = rep.errors.first() {
+                        n0te_platform::diag::error("cloud", e);
+                    }
+                    did = true;
+                }
+                if acc.backup && now.saturating_sub(acc.last_backup) >= acc.every_h.max(1) as u64 * 3600 {
+                    self.set_live(&acc.id, |l| l.busy = "Sichert …".into());
+                    repo.backup(&self.lib, "", false, acc.blobs, now)?;
+                    self.update(&acc.id, |a| a.last_backup = now);
+                    repo.thin(&acc.retention, now)?;
+                    did = true;
+                }
+                if now.saturating_sub(acc.last_gc) >= 86_400 && acc.last_backup > 0 {
+                    self.set_live(&acc.id, |l| l.busy = "Räumt auf …".into());
+                    if let Err(e) = repo.gc(now, repo::GC_GRACE) {
+                        n0te_platform::diag::error("cloud", format!("Aufräumen: {e}"));
+                    }
+                    self.update(&acc.id, |a| a.last_gc = now);
+                    if let Ok(q) = repo.backend().quota() {
+                        self.set_live(&acc.id, |l| l.quota = q);
+                    }
+                    did = true;
+                }
+                Ok(did)
+            })();
+            match r {
+                Ok(true) => self.set_live(&acc.id, |l| {
+                    l.busy.clear();
+                    l.state = "ok".into();
+                    l.message.clear();
+                    l.failures = 0;
+                }),
+                Ok(false) => {}
+                Err(e) => self.fail(&acc.id, &e, now),
+            }
+        }
+    }
+
+    // --- accounts ------------------------------------------------------------------------
+
+    fn new_id(&self, kind: Kind) -> String {
+        let s = self.settings.lock().unwrap();
+        (1..).map(|n| format!("{}-{n}", kind.as_str())).find(|id| !s.accounts.iter().any(|a| &a.id == id)).expect("an id")
+    }
+
+    /// Starts signing in to Google or Microsoft; returns the page to open. The sign-in finishes
+    /// on its own thread (see the status's `login`).
+    pub fn connect(&self, kind: Kind) -> Result<String> {
+        let p = oauth::provider(kind).ok_or_else(|| Error::NotConfigured(format!("{} ist in dieser n0te-Version noch nicht eingerichtet (Client-ID fehlt, siehe docs/cloud.md)", kind.label())))?;
+        if let Some(old) = self.login.lock().unwrap().take() {
+            old.cancel.store(true, Ordering::Relaxed);
+        }
+        let pending = oauth::begin(p)?;
+        let url = pending.url.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.login.lock().unwrap() = Some(Login { kind, url: url.clone(), cancel: cancel.clone(), error: String::new() });
+        let me = self.arc();
+        std::thread::Builder::new().name("n0te-cloud-login".into()).spawn(move || {
+            let r = pending.wait(Duration::from_secs(900), &cancel).and_then(|tok| me.add_account(kind, tok));
+            let mut login = me.login.lock().unwrap();
+            let current = login.as_ref().is_some_and(|l| Arc::ptr_eq(&l.cancel, &cancel));
+            match r {
+                Ok(id) => {
+                    if current {
+                        *login = None;
+                    }
+                    drop(login);
+                    *me.result.lock().unwrap() = format!("Verbunden mit {}", kind.label());
+                    me.queue(Job::Attach { id, share: true });
+                }
+                Err(Error::Cancelled) => {
+                    if current {
+                        *login = None;
+                    }
+                }
+                Err(e) => {
+                    if current && let Some(l) = login.as_mut() {
+                        l.error = e.to_string();
+                    }
+                    n0te_platform::diag::error("cloud", format!("Anmeldung: {e}"));
+                }
+            }
+            me.emit(CloudEvent::Status);
+        })?;
+        self.emit(CloudEvent::Status);
+        Ok(url)
+    }
+
+    fn add_account(&self, kind: Kind, tok: Token) -> Result<String> {
+        let label = if tok.email.is_empty() { kind.label().to_string() } else { tok.email.clone() };
+        let existing = self.settings.lock().unwrap().accounts.iter().find(|a| a.kind == kind && a.label == label).map(|a| a.id.clone());
+        let id = match existing {
+            Some(id) => {
+                self.update(&id, |a| a.token = Some(tok));
+                id
+            }
+            None => {
+                let id = self.new_id(kind);
+                let mut a = Account::new(id.clone(), kind, label);
+                a.token = Some(tok);
+                self.settings.lock().unwrap().accounts.push(a);
+                self.save();
+                id
+            }
+        };
+        self.set_live(&id, |l| {
+            l.state = "connecting".into();
+            l.message = "Verbindet …".into();
+        });
+        Ok(id)
+    }
+
+    /// Connects a folder (iCloud Drive on the iPad; on a computer any folder). Opens or makes
+    /// the vault in it on the worker.
+    pub fn connect_folder(&self, path: &str, bookmark: &str, label: &str) -> Result<String> {
+        let p = PathBuf::from(path);
+        if path.trim().is_empty() {
+            return Err(Error::Invalid("kein Ordner gewählt".into()));
+        }
+        if bookmark.is_empty() {
+            std::fs::create_dir_all(&p)?;
+        }
+        let label = if label.is_empty() { p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string()) } else { label.to_string() };
+        let existing = self.settings.lock().unwrap().accounts.iter().find(|a| a.kind == Kind::Folder && a.path == path).map(|a| a.id.clone());
+        let id = match existing {
+            Some(id) => {
+                self.update(&id, |a| a.bookmark = bookmark.to_string());
+                id
+            }
+            None => {
+                let id = self.new_id(Kind::Folder);
+                let mut a = Account::new(id.clone(), Kind::Folder, label);
+                a.path = path.to_string();
+                a.bookmark = bookmark.to_string();
+                self.settings.lock().unwrap().accounts.push(a);
+                self.save();
+                id
+            }
+        };
+        self.set_live(&id, |l| {
+            l.state = "connecting".into();
+            l.message = "Verbindet …".into();
+        });
+        self.queue(Job::Attach { id: id.clone(), share: false });
+        Ok(id)
+    }
+
+    /// Removes an account from this device (its data in the cloud stays).
+    pub fn disconnect(&self, id: &str) -> Result<()> {
+        let acc = self.account(id)?;
+        self.settings.lock().unwrap().accounts.retain(|a| a.id != id);
+        self.save();
+        self.repos.lock().unwrap().remove(id);
+        self.live.lock().unwrap().remove(id);
+        if !acc.vault.is_empty() && !self.settings.lock().unwrap().accounts.iter().any(|a| a.vault == acc.vault) {
+            let _ = std::fs::remove_file(self.root.join("cloud").join("vaults").join(format!("{}.json", repo::safe_device(&acc.vault))));
+        }
+        self.emit(CloudEvent::Status);
+        Ok(())
+    }
+
+    /// Opens a protected vault with its recovery code.
+    pub fn unlock(&self, id: &str, code: &str) -> Result<()> {
+        let acc = self.account(id)?;
+        let backend = self.backend(&acc)?;
+        let vf = repo::probe(&*backend)?.ok_or_else(|| Error::Invalid("In dieser Cloud ist noch kein n0te-Speicher".into()))?;
+        let key = vf.unlock(code)?;
+        self.update(id, |a| {
+            a.vault = vf.id.clone();
+            a.key = key.to_b64();
+            a.recovery = crate::crypto::parse_recovery_code(code).map(|_| code.trim().to_uppercase()).unwrap_or_default();
+            a.recovery_unconfirmed = false;
+        });
+        self.attach(id, true)
+    }
+
+    /// The accounts to hand to another of the user's devices (`only`: just one).
+    pub fn share_payload(&self, only: Option<&str>) -> Vec<u8> {
+        let s = self.settings.lock().unwrap();
+        let list: Vec<Shared> = s
+            .accounts
+            .iter()
+            .filter(|a| a.kind != Kind::Folder && only.is_none_or(|o| o == a.id) && (!a.key.is_empty() || a.token.is_some()))
+            .map(|a| Shared {
+                kind: a.kind,
+                label: a.label.clone(),
+                token: a.token.clone(),
+                vault: a.vault.clone(),
+                key: a.key.clone(),
+                recovery: a.recovery.clone(),
+                sync: a.sync,
+                backup: a.backup,
+                every_h: a.every_h,
+                retention: a.retention,
+                blobs: a.blobs,
+            })
+            .collect();
+        serde_json::to_vec(&list).expect("serializable")
+    }
+
+    /// Accounts another of the user's devices handed over. Returns how many were new or
+    /// brought something this device lacked.
+    pub fn receive_share(&self, from: &str, bytes: &[u8]) -> Result<usize> {
+        if !self.settings.lock().unwrap().share_accounts {
+            return Ok(0);
+        }
+        let list: Vec<Shared> = serde_json::from_slice(bytes).map_err(|e| Error::Protocol(e.to_string()))?;
+        let mut n = 0;
+        for sh in list {
+            if sh.kind == Kind::Folder {
+                continue;
+            }
+            let existing = self.settings.lock().unwrap().accounts.iter().find(|a| a.kind == sh.kind && a.label == sh.label).cloned();
+            match existing {
+                Some(a) => {
+                    let state = self.live.lock().unwrap().get(&a.id).map(|l| l.state.clone()).unwrap_or_default();
+                    let wants_key = a.key.is_empty() && !sh.key.is_empty() && (a.vault.is_empty() || a.vault == sh.vault);
+                    let wants_token = sh.token.is_some() && (a.token.is_none() || state == "login");
+                    if wants_key || wants_token {
+                        self.update(&a.id, |x| {
+                            if wants_key {
+                                x.vault = sh.vault.clone();
+                                x.key = sh.key.clone();
+                                if x.recovery.is_empty() {
+                                    x.recovery = sh.recovery.clone();
+                                }
+                            }
+                            if wants_token {
+                                x.token = sh.token.clone();
+                            }
+                        });
+                        self.queue(Job::Attach { id: a.id.clone(), share: false });
+                        n += 1;
+                    }
+                }
+                None => {
+                    let id = self.new_id(sh.kind);
+                    let mut a = Account::new(id.clone(), sh.kind, sh.label.clone());
+                    a.token = sh.token;
+                    a.vault = sh.vault;
+                    a.key = sh.key;
+                    a.recovery = sh.recovery;
+                    a.sync = sh.sync;
+                    a.backup = sh.backup;
+                    a.every_h = sh.every_h;
+                    a.retention = sh.retention;
+                    a.blobs = sh.blobs;
+                    a.shared_from = from.to_string();
+                    self.settings.lock().unwrap().accounts.push(a);
+                    self.save();
+                    self.queue(Job::Attach { id, share: false });
+                    n += 1;
+                }
+            }
+        }
+        if n > 0 {
+            n0te_platform::diag::log("cloud", format!("{n} Konten von {from} übernommen"));
+            *self.result.lock().unwrap() = format!("Cloud-Konto von {from} übernommen");
+            self.emit(CloudEvent::Status);
+        }
+        Ok(n)
+    }
+
+    // --- commands --------------------------------------------------------------------------
+
+    /// Everything the settings screen shows.
+    pub fn status(&self) -> Value {
+        let s = self.settings.lock().unwrap().clone();
+        let live = self.live.lock().unwrap().clone();
+        let accounts: Vec<Value> = s
+            .accounts
+            .iter()
+            .map(|a| {
+                let l = live.get(&a.id).cloned().unwrap_or_default();
+                let state = if l.state.is_empty() { if self.repo(&a.id).is_some() { "ok".to_string() } else { "connecting".to_string() } } else { l.state.clone() };
+                json!({
+                    "id": a.id,
+                    "kind": a.kind.as_str(),
+                    "provider": a.kind.label(),
+                    "label": a.label,
+                    "path": a.path,
+                    "state": if !l.busy.is_empty() && state == "ok" { "busy".to_string() } else { state },
+                    "message": l.message,
+                    "busy": l.busy,
+                    "sync": a.sync,
+                    "backup": a.backup,
+                    "every_h": a.every_h,
+                    "retention": a.retention.name(),
+                    "blobs": a.blobs,
+                    "backup_on_update": a.backup_on_update,
+                    "last_push": a.last_push,
+                    "last_pull": a.last_pull,
+                    "last_backup": a.last_backup,
+                    "next_backup": if a.backup && a.last_backup > 0 { a.last_backup + a.every_h.max(1) as u64 * 3600 } else { 0 },
+                    "quota": l.quota.map(|q| json!({"used": q.used, "total": q.total})),
+                    "protected": !a.recovery.is_empty() || (a.key.is_empty() && !a.vault.is_empty()),
+                    "recovery_unconfirmed": a.recovery_unconfirmed,
+                    "shared_from": a.shared_from,
+                })
+            })
+            .collect();
+        let login = self.login.lock().unwrap().as_ref().map(|l| json!({"kind": l.kind.as_str(), "url": l.url, "error": l.error}));
+        json!({
+            "accounts": accounts,
+            "providers": {
+                "google": oauth::provider(Kind::Google).is_some(),
+                "onedrive": oauth::provider(Kind::OneDrive).is_some(),
+                "folder": true,
+            },
+            "settings": {
+                "pull_every_s": s.pull_every_s,
+                "push_after_s": s.push_after_s,
+                "share_accounts": s.share_accounts,
+                "wifi_only": s.wifi_only,
+                "paused": s.paused,
+            },
+            "metered": self.metered.load(Ordering::Relaxed),
+            "login": login,
+            "result": self.result.lock().unwrap().clone(),
+            "device": self.name,
+        })
+    }
+
+    /// Runs a command from an app: `args[0]` names it. Answers JSON.
+    pub fn command(&self, args: &[String]) -> Result<Value> {
+        let a = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
+        n0te_platform::diag::log("cloud", format!("Befehl: {}", if a(0) == "unlock" { "unlock …".to_string() } else { args.join(" ") }));
+        let done = || Ok(json!({"ok": true}));
+        match a(0) {
+            "" | "status" => Ok(self.status()),
+            "connect" => {
+                let kind = Kind::parse(a(1)).ok_or_else(|| Error::Invalid(format!("unbekannter Anbieter {:?}", a(1))))?;
+                if kind == Kind::Folder {
+                    let id = self.connect_folder(a(2), a(3), a(4))?;
+                    return Ok(json!({"id": id}));
+                }
+                Ok(json!({"url": self.connect(kind)?}))
+            }
+            "cancel-login" => {
+                if let Some(l) = self.login.lock().unwrap().take() {
+                    l.cancel.store(true, Ordering::Relaxed);
+                }
+                self.emit(CloudEvent::Status);
+                done()
+            }
+            "disconnect" => {
+                self.disconnect(a(1))?;
+                done()
+            }
+            "set" => {
+                let (id, key, v) = (a(1), a(2), a(3));
+                self.account(id)?;
+                let mut err = None;
+                self.update(id, |acc| {
+                    let r = (|| -> Result<()> {
+                        match key {
+                            "sync" => acc.sync = on(v)?,
+                            "backup" => acc.backup = on(v)?,
+                            "blobs" => acc.blobs = on(v)?,
+                            "backup_on_update" => acc.backup_on_update = on(v)?,
+                            "every_h" => acc.every_h = v.parse::<u32>().ok().filter(|h| (1..=24 * 31).contains(h)).ok_or_else(|| Error::Invalid(format!("Stunden: {v}")))?,
+                            "retention" => acc.retention = Retention::preset(v).ok_or_else(|| Error::Invalid(format!("Aufbewahrung: {v}")))?,
+                            _ => return Err(Error::Invalid(format!("unbekannte Einstellung {key}"))),
+                        }
+                        Ok(())
+                    })();
+                    err = r.err();
+                });
+                if let Some(e) = err {
+                    return Err(e);
+                }
+                self.emit(CloudEvent::Status);
+                self.wake.notify_all();
+                done()
+            }
+            "set-global" => {
+                let (key, v) = (a(1), a(2));
+                if key == "metered" {
+                    self.set_metered(on(v)?);
+                    self.wake.notify_all();
+                    return done();
+                }
+                {
+                    let mut s = self.settings.lock().unwrap();
+                    match key {
+                        "share_accounts" => s.share_accounts = on(v)?,
+                        "wifi_only" => s.wifi_only = on(v)?,
+                        "paused" => s.paused = on(v)?,
+                        "pull_every_s" => s.pull_every_s = v.parse::<u64>().ok().filter(|n| (15..=86_400).contains(n)).ok_or_else(|| Error::Invalid(format!("Sekunden: {v}")))?,
+                        "push_after_s" => s.push_after_s = v.parse::<u64>().ok().filter(|n| *n <= 3600).ok_or_else(|| Error::Invalid(format!("Sekunden: {v}")))?,
+                        _ => return Err(Error::Invalid(format!("unbekannte Einstellung {key}"))),
+                    }
+                }
+                self.save();
+                self.emit(CloudEvent::Status);
+                self.wake.notify_all();
+                done()
+            }
+            "protect" => {
+                let id = a(1);
+                let protect = on(a(2))?;
+                let repo = self.repo(id).ok_or_else(|| Error::Invalid("Konto nicht bereit".into()))?;
+                let acc = self.account(id)?;
+                let key = Key::from_b64(&acc.key)?;
+                let code = repo::set_protection(&**repo.backend(), &key, protect)?;
+                self.update(id, |x| {
+                    x.recovery = code.clone().unwrap_or_default();
+                    x.recovery_unconfirmed = code.is_some();
+                });
+                self.emit(CloudEvent::Status);
+                Ok(json!({"code": code}))
+            }
+            "recovery-code" => {
+                let acc = self.account(a(1))?;
+                Ok(json!({"code": acc.recovery}))
+            }
+            "confirm-code" => {
+                self.account(a(1))?;
+                self.update(a(1), |x| x.recovery_unconfirmed = false);
+                self.emit(CloudEvent::Status);
+                done()
+            }
+            "unlock" => {
+                self.unlock(a(1), a(2))?;
+                done()
+            }
+            "sync-now" => {
+                let ids: Vec<String> = if a(1).is_empty() { self.settings.lock().unwrap().accounts.iter().map(|x| x.id.clone()).collect() } else { vec![a(1).to_string()] };
+                for id in ids {
+                    self.queue(Job::SyncNow(id));
+                }
+                Ok(json!({"queued": true}))
+            }
+            "backup-now" => {
+                self.account(a(1))?;
+                let label = if args.len() > 2 { args[2..].join(" ") } else { String::new() };
+                self.queue(Job::Backup { id: a(1).to_string(), label, manual: true });
+                Ok(json!({"queued": true}))
+            }
+            "gc" => {
+                self.account(a(1))?;
+                self.queue(Job::Gc(a(1).to_string()));
+                Ok(json!({"queued": true}))
+            }
+            "backups" => {
+                let repo = self.repo(a(1)).ok_or_else(|| Error::Invalid("Konto nicht bereit".into()))?;
+                Ok(json!({"backups": repo.backups()?}))
+            }
+            "restore" => {
+                self.account(a(1))?;
+                let mode = RestoreMode::parse(a(4)).ok_or_else(|| Error::Invalid(format!("Art: {:?} (copy, merge, revert)", a(4))))?;
+                let notebook = match a(3) {
+                    "" | "*" => None,
+                    n => Some(n.to_string()),
+                };
+                self.queue(Job::Restore { id: a(1).to_string(), file: a(2).to_string(), notebook, mode });
+                Ok(json!({"queued": true}))
+            }
+            "delete-backup" => {
+                let repo = self.repo(a(1)).ok_or_else(|| Error::Invalid("Konto nicht bereit".into()))?;
+                repo.delete_backup(a(2))?;
+                self.emit(CloudEvent::Status);
+                done()
+            }
+            "devices" => {
+                let repo = self.repo(a(1)).ok_or_else(|| Error::Invalid("Konto nicht bereit".into()))?;
+                let list: Vec<Value> = repo.devices()?.into_iter().map(|(id, name, at, app)| json!({"id": id, "name": name, "at": at, "app": app, "me": id == repo.device()})).collect();
+                Ok(json!({"devices": list, "usage": repo.usage().unwrap_or(0)}))
+            }
+            "wipe" => {
+                // Everything n0te keeps in this account, then the account itself.
+                let acc = self.account(a(1))?;
+                let backend = self.backend(&acc)?;
+                for dir in ["objects", "devices", "backups"] {
+                    for e in backend.list(dir)? {
+                        backend.delete(&format!("{dir}/{}", e.name))?;
+                    }
+                }
+                backend.delete("vault.json")?;
+                self.disconnect(a(1))?;
+                done()
+            }
+            other => Err(Error::Invalid(format!("unbekannter Cloud-Befehl {other:?}"))),
+        }
+    }
+}
+
+/// The tokens of a connected account, refreshed when they run out and kept in `cloud.json`.
+struct AccountTokens {
+    cloud: Weak<Cloud>,
+    id: String,
+    kind: Kind,
+}
+
+impl TokenSource for AccountTokens {
+    fn token(&self) -> Result<String> {
+        let cloud = self.cloud.upgrade().ok_or(Error::Cancelled)?;
+        let tok = cloud.account(&self.id)?.token.ok_or_else(|| Error::Auth("Bitte anmelden".into()))?;
+        if tok.expires > now_secs() + 30 && !tok.access.is_empty() {
+            return Ok(tok.access);
+        }
+        let p = oauth::provider(self.kind).ok_or_else(|| Error::NotConfigured(format!("{}: Client-ID fehlt", self.kind.label())))?;
+        let mut new = oauth::refresh(&p, &tok.refresh)?;
+        if new.email.is_empty() {
+            new.email = tok.email.clone();
+        }
+        if new.name.is_empty() {
+            new.name = tok.name.clone();
+        }
+        let access = new.access.clone();
+        cloud.update(&self.id, |a| a.token = Some(new));
+        Ok(access)
+    }
+
+    fn invalidate(&self) {
+        if let Some(c) = self.cloud.upgrade() {
+            c.update(&self.id, |a| {
+                if let Some(t) = a.token.as_mut() {
+                    t.expires = 0;
+                }
+            });
+        }
+    }
+}

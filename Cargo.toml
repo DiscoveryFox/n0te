@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/desktop", "crates/ffi", "crates/pdf", "crates/platform", "crates/sync", "crates/uniffi-bindgen"]
+members = ["crates/cloud", "crates/core", "crates/desktop", "crates/ffi", "crates/pdf", "crates/platform", "crates/sync", "crates/uniffi-bindgen"]
 
 [workspace.package]
 edition = "2024"
@@ -12,6 +12,7 @@ loro = "1.18"
 uniffi = "0.32"
 thiserror = "2"
 blake3 = "1.8"
+n0te-cloud = { path = "crates/cloud" }
 n0te-core = { path = "crates/core" }
 n0te-pdf = { path = "crates/pdf" }
 n0te-platform = { path = "crates/platform" }
