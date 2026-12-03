@@ -414,7 +414,7 @@ impl Graph {
             return json(401, serde_json::json!({"error": {"code": "InvalidAuthenticationToken", "message": "expired"}}));
         }
         match (r.method.as_str(), r.path.as_str()) {
-            ("GET", "/v1.0/me") => return json(200, serde_json::json!({"displayName": "Ben", "mail": null, "userPrincipalName": "ben@outlook.com"})),
+            ("GET", "/v1.0/me") => return json(200, serde_json::json!({"displayName": "Ben", "mail": null, "userPrincipalName": "ben@example.com"})),
             ("GET", "/v1.0/me/drive") => {
                 let used: usize = self.items.lock().unwrap().values().map(|i| i.0.len()).sum();
                 return json(200, serde_json::json!({"quota": {"used": used, "total": 5_368_709_120u64}}));
@@ -518,7 +518,7 @@ fn onedrive_backend_does_what_n0te_needs() {
     exercise(&o);
     assert!(tokens.fresh.load(Ordering::Relaxed) >= 1);
     assert!(graph.chunks.load(Ordering::Relaxed) >= 3, "the 11 MB file went up in pieces");
-    assert_eq!(o.account().unwrap().0, "ben@outlook.com");
+    assert_eq!(o.account().unwrap().0, "ben@example.com");
 }
 
 #[test]
