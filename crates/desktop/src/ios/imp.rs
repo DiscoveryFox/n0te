@@ -30,6 +30,9 @@ use objc2_ui_kit::{
 
 use super::{Event, PencilAction};
 
+/// Our application delegate (an `AppDelegate`, kept for good).
+static DELEGATE: AtomicUsize = AtomicUsize::new(0);
+
 /// winit's view (a `UIView`), once the window is there; lives as long as the app.
 static VIEW: AtomicUsize = AtomicUsize::new(0);
 /// The safe area (top, right, bottom, left) and the keyboard's height, logical px, as f32 bits.
@@ -108,13 +111,23 @@ define_class!(
             if let Some(app) = &app {
                 let mtm = MainThreadMarker::from(&**app);
                 let delegate = AppDelegate::new(mtm);
-                let ui: &UIApplication = app;
-                // SAFETY: a delegate of ours, kept alive below.
-                unsafe { ui.setDelegate(Some(ProtocolObject::from_ref(&*delegate))) };
                 // The application holds its delegate weakly: this one stays for good.
-                std::mem::forget(delegate);
+                DELEGATE.store(Retained::into_raw(delegate) as usize, Ordering::Release);
+                let ui: &UIApplication = app;
+                // SAFETY: plain setter (ours below puts our delegate in).
+                unsafe { ui.setDelegate(None) };
+                eprintln!("n0te: application class with its delegate");
             }
             app
+        }
+
+        /// Our delegate stays the delegate: UIKit (started without one) may set none.
+        #[unsafe(method(setDelegate:))]
+        fn set_delegate(&self, delegate: Option<&AnyObject>) {
+            let ours = DELEGATE.load(Ordering::Acquire);
+            // SAFETY: our delegate lives for good (see init).
+            let d: Option<&AnyObject> = delegate.or_else(|| (ours != 0).then(|| unsafe { &*(ours as *const AnyObject) }));
+            let _: () = unsafe { msg_send![super(self), setDelegate: d] };
         }
     }
 );
@@ -132,6 +145,7 @@ define_class!(
         /// A link (n0te://invite/…) or a file ("Open in n0te", shared to n0te) opened with us.
         #[unsafe(method(application:openURL:options:))]
         fn open_url(&self, _app: &UIApplication, url: &NSURL, _options: &NSDictionary<UIApplicationOpenURLOptionsKey, AnyObject>) -> bool {
+            eprintln!("n0te: opened with n0te: {}", url.absoluteString().map(|s| s.to_string()).unwrap_or_default());
             opened(url)
         }
     }
@@ -256,6 +270,9 @@ pub unsafe fn attach(view_ptr: *mut c_void) {
     }
     VIEW.store(view_ptr as usize, Ordering::Release);
     let Some(view) = view(mtm) else { return };
+    let app = UIApplication::sharedApplication(mtm);
+    // SAFETY: a plain getter.
+    eprintln!("n0te: attached; application delegate {}", if unsafe { app.delegate() }.is_some() { "set" } else { "missing" });
     read_safe_area(view);
     hook_view_class();
     hook_view_controller(view);

@@ -640,7 +640,10 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
         facts += &format!(" · {}", if folders == 1 { trcf("one", "{} Ordner", &[&folders]) } else { trf("{} Ordner", &[&folders]) });
     }
     left = left.push(text(theme::cased(&facts)).font(theme::meta_font()).size(13).color(theme::p().muted));
-    let mut bar = row![left.width(Length::Fill)].align_y(Alignment::Center);
+    // Narrow (an iPad upright): the search and the rest go below the heading.
+    let narrow = app.window.width < NARROW_LIBRARY;
+    let bar = row![left.width(Length::Fill)].align_y(Alignment::Center);
+    let mut controls = row![].align_y(Alignment::Center);
     if !app.entries.is_empty() {
         let list = app.settings.lib_list;
         let view = |g: Glyph, on: bool, id: &'static str| {
@@ -648,7 +651,7 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
             widgets::tip(container(ui::view_btn(g, on).on_press(sm(Msg::ListView(id == "list")))).id(iced::widget::Id::new(id)), label)
         };
         let picking = s.selected.is_some();
-        bar = bar
+        controls = controls
             .push(search_field(&s.query))
             .push(Space::new().width(10))
             .push(ui::small_choice(tr("Zuletzt"), s.sort == Sort::Recent).on_press(sm(Msg::Sort(Sort::Recent))))
@@ -660,8 +663,12 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
             .push(Space::new().width(6))
             .push(ui::btn(if picking { tr("Fertig") } else { tr("Auswählen") }, Kind::Quiet).on_press(sm(Msg::Select(!picking))));
     }
-    container(bar).padding(Padding { top: 20.0, right: 24.0, bottom: 6.0, left: 32.0 }).width(Length::Fill).into()
+    let head: Element<'_, Message> = if narrow { column![bar, controls].spacing(12).into() } else { bar.push(controls).into() };
+    container(head).padding(Padding { top: 20.0, right: 24.0, bottom: 6.0, left: 32.0 }).width(Length::Fill).into()
 }
+
+/// Narrower than this (logical px) the library's search and order go below its heading.
+pub const NARROW_LIBRARY: f32 = 1100.0;
 
 /// The search field (SearchBox): a loupe, what is typed, ✕ to empty it (Esc does too; Ctrl+F
 /// gets there).

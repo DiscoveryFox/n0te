@@ -102,6 +102,8 @@ pub enum Message {
     PickFiles,
     /// A step of the scripted tour (`N0TE_TOUR=1`, see tour.rs).
     Tour(usize),
+    /// The window opened or changed size.
+    WindowSize(iced::Size),
     ShowPdfImport(bool),
     ImportPdf(PathBuf),
     ShowExport(bool),
@@ -509,6 +511,9 @@ pub struct App {
     /// Without a service connection (tests): don't try to connect.
     pub offline: bool,
     pub entries: Vec<Entry>,
+    /// The window's size (logical px), as last reported: narrow windows (an iPad upright) lay
+    /// some bars out in two rows.
+    pub window: iced::Size,
     /// What the library list read of each notebook, with the notebook's change stamp and the
     /// time of its folder then: read again only once one of them changed (a sync change on the
     /// library screen read every notebook of the library again).
@@ -651,6 +656,7 @@ impl App {
             stamps: HashMap::new(),
             offline: true,
             entries: Vec::new(),
+            window: iced::Size::new(1440.0, 900.0),
             entry_cache: HashMap::new(),
             bundles: Vec::new(),
             screen: Screen::Library,
@@ -746,6 +752,7 @@ impl App {
             crate::webcam::subscription(self.scan.as_ref()).map(Message::Scan),
             iced::event::listen_with(|e, _, _| match e {
                 iced::Event::Window(iced::window::Event::FileDropped(p)) => Some(Message::FileDropped(p)),
+                iced::Event::Window(iced::window::Event::Resized(size) | iced::window::Event::Opened { size, .. }) => Some(Message::WindowSize(size)),
                 // A click (or a finger) catches a gliding page.
                 iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)) | iced::Event::Touch(iced::touch::Event::FingerPressed { .. }) => Some(Message::Gesture(Gesture::Touch)),
                 _ => None,
@@ -1971,9 +1978,13 @@ impl App {
             }
             Message::PickFiles => crate::ios::pick_files(),
             Message::Tour(step) => return self.tour(step),
+            Message::WindowSize(size) => self.window = size,
             Message::HandedOver(l) => {
+                // The join dialog is the library's: an invite link opened while a notebook is
+                // open goes there (what is open is saved and closed).
+                let back = if matches!(self.screen, Screen::Notebook(_)) { self.handle(Message::Back) } else { Task::none() };
                 self.joining = Some(l);
-                return iced::window::latest().and_then(iced::window::gain_focus);
+                return Task::batch([back, iced::window::latest().and_then(iced::window::gain_focus)]);
             }
             Message::JoinPin(p) => self.join_pin = Some(p.chars().filter(char::is_ascii_digit).take(8).collect()),
             Message::Join => {

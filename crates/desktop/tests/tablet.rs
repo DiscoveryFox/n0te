@@ -1031,6 +1031,8 @@ fn the_ci_tour_walks_through_the_app_at_ipad_sizes() {
         let root = temp_root(&format!("tour-{name}"));
         std::fs::create_dir_all(&root).unwrap();
         let mut h = Harness::new(App::new(&root), "wgpu", size, 2.0).or_else(|| Harness::new(App::new(&root), "tiny-skia", size, 2.0)).expect("a renderer");
+        // What the window reports when it opens (the harness has no window).
+        h.message(Message::WindowSize(size));
         h.events(&[]);
         let shot = |h: &mut Harness, step: usize| h.screenshot(shots().join(format!("tour-{name}-{step}.png")));
         h.message(Message::Tour(0));
@@ -1068,6 +1070,7 @@ fn the_ci_tour_walks_through_the_app_at_ipad_sizes() {
         h.message(Message::Tour(6));
         h.events(&[]);
         assert!(h.app.joining.as_deref().is_some_and(|l| l.contains("AAECAwQF")), "{name}: the join dialog has the link");
+        assert!(matches!(h.app.screen, Screen::Library), "{name}: an invite link opened in a notebook goes to the library, where its dialog is");
         shot(&mut h, 6);
         h.message(Message::Tour(7));
         h.events(&[]);

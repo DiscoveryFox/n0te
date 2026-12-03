@@ -123,8 +123,9 @@ pub fn open(target: &OsStr) -> io::Result<()> {
         if is_link {
             let Some(url) = NSURL::URLWithString(&NSString::from_str(&s)) else { return };
             let app = UIApplication::sharedApplication(mtm);
+            let done = block2::RcBlock::new(|ok: objc2::runtime::Bool| eprintln!("n0te: link handed to iOS: {}", if ok.as_bool() { "opened" } else { "not opened" }));
             // SAFETY: an empty options dictionary.
-            unsafe { app.openURL_options_completionHandler(&url, &objc2_foundation::NSDictionary::new(), None) };
+            unsafe { app.openURL_options_completionHandler(&url, &objc2_foundation::NSDictionary::new(), Some(&done)) };
         } else {
             share(mtm, &s);
         }

@@ -1346,15 +1346,20 @@ fn pdf_rows(pdfs: &[(PathBuf, SystemTime)]) -> Vec<Element<'_, Message>> {
 /// "Importieren": notebooks the tablet sent (.n0te in Downloads) and PDFs that become a new
 /// notebook; dropping a file onto the window works too.
 fn imports_dialog(app: &App) -> Element<'_, Message> {
-    let mut list = column![theme::caption(&trf("Vom Tablet ({})", &[&crate::app::shown_path(&app.export_dir)]))].spacing(10);
+    // The iPad: notebooks come from its Files app ("n0te" there is the app's Documents).
+    let ipad = crate::ios::supported();
+    let source = if ipad { tr("Notizbücher in „n0te“ (Dateien-App)").to_string() } else { trf("Vom Tablet ({})", &[&crate::app::shown_path(&app.export_dir)]) };
+    let mut list = column![theme::caption(&source)].spacing(10);
     if app.bundles.is_empty() {
-        list = list.push(text(tr("Keine .n0te-Dateien gefunden. Auf dem Tablet: Notizbuch halten → An den Laptop.")).size(13).color(theme::p().muted));
+        let none = if ipad { tr("Keine .n0te-Dateien gefunden. In der Dateien-App unter „Auf meinem iPad › n0te“ ablegen oder mit „Aus Dateien …“ wählen.") } else { tr("Keine .n0te-Dateien gefunden. Auf dem Tablet: Notizbuch halten → An den Laptop.") };
+        list = list.push(text(none).size(13).color(theme::p().muted));
     }
     for b in &app.bundles {
         let name = b.path.file_stem().map(|s| s.to_string_lossy().replace('_', " ")).unwrap_or_default();
         list = list.push(file_row(fit(&name, 46), age(b.modified), trc("bundle", "Übernehmen"), Message::Import(b.path.clone())));
     }
-    list = list.push(text(tr("Übernehmen führt mit dem Stand auf dem Laptop zusammen: nichts geht verloren.")).size(12).color(theme::p().muted));
+    let merge = if ipad { tr("Übernehmen führt mit dem Stand auf dem iPad zusammen: nichts geht verloren.") } else { tr("Übernehmen führt mit dem Stand auf dem Laptop zusammen: nichts geht verloren.") };
+    list = list.push(text(merge).size(12).color(theme::p().muted));
     list = list.push(Space::new().height(6));
     list = list.push(theme::caption(tr("PDF importieren: wird ein neues Notizbuch")));
     for r in pdf_rows(&app.pdfs) {
