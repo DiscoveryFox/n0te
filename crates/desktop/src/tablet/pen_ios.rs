@@ -19,7 +19,7 @@ use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_foundation::{NSObject, NSObjectProtocol, NSSet};
 use objc2_ui_kit::{UIEvent, UIGestureRecognizerState, UIHoverGestureRecognizer, UITouch, UITouchType, UIView};
 
-use super::{IN_RANGE, PenEvent, Phase, Sample, in_areas, pencil_pressure, pencil_tilt, send};
+use super::{HoverIs, IN_RANGE, PenEvent, PencilTracker, Phase, Sample, in_areas, pencil_pressure, pencil_tilt, send};
 
 const BEGAN: usize = 0;
 const MOVED: usize = 1;
@@ -29,16 +29,8 @@ const CANCELLED: usize = 3;
 /// winit's implementations of `touchesBegan/Moved/Ended/Cancelled:withEvent:`.
 static ORIG: [AtomicUsize; 4] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
 
-struct Pencil {
-    /// The pencil touch drawing on the canvas right now (its address), ours until it lifts.
-    active: Option<usize>,
-    /// The pencil hovers near the screen.
-    hovering: bool,
-    /// Its last hover was over the canvas (so leaving is told once).
-    over: bool,
-}
-
-static PENCIL: Mutex<Pencil> = Mutex::new(Pencil { active: None, hovering: false, over: false });
+/// Which touch is the pencil's stroke, whether it hovers (see [`PencilTracker`]).
+static PENCIL: Mutex<PencilTracker> = Mutex::new(PencilTracker { active: None, hovering: false, over: false });
 
 type TouchesFn = extern "C-unwind" fn(&UIView, Sel, &NSSet<UITouch>, Option<&UIEvent>);
 
@@ -104,50 +96,39 @@ fn event(phase: Phase, samples: Vec<Sample>) -> PenEvent {
 fn take(which: usize, view: &UIView, t: &UITouch, ev: Option<&UIEvent>) -> bool {
     let id = t as *const UITouch as usize;
     let Ok(mut p) = PENCIL.lock() else { return false };
-    match which {
+    let taken = match which {
         BEGAN => {
-            if t.r#type() != UITouchType::Pencil || p.active.is_some() {
-                return false;
-            }
             let s = sample(t, view);
-            if !in_areas(s.x, s.y) {
+            if !p.began(id, t.r#type() == UITouchType::Pencil, in_areas(s.x, s.y)) {
                 return false;
             }
-            p.active = Some(id);
-            p.over = false;
+            IN_RANGE.store(p.in_range(), Ordering::Relaxed);
             drop(p);
-            IN_RANGE.store(true, Ordering::Relaxed);
             send(event(Phase::Down, vec![s]));
-            true
+            return true;
         }
-        MOVED if p.active == Some(id) => {
-            drop(p);
-            send(event(Phase::Move, samples(t, ev, view)));
-            true
-        }
-        ENDED if p.active == Some(id) => {
-            p.active = None;
-            let hovering = p.hovering;
-            drop(p);
+        MOVED => p.moved(id),
+        ENDED | CANCELLED => p.ended(id),
+        _ => false,
+    };
+    if !taken {
+        return false;
+    }
+    IN_RANGE.store(p.in_range(), Ordering::Relaxed);
+    drop(p);
+    match which {
+        MOVED => send(event(Phase::Move, samples(t, ev, view))),
+        ENDED => {
             let mut all = samples(t, ev, view);
             let last = all.pop().unwrap_or_else(|| sample(t, view));
             if !all.is_empty() {
                 send(event(Phase::Move, all));
             }
             send(event(Phase::Up, vec![last]));
-            IN_RANGE.store(hovering, Ordering::Relaxed);
-            true
         }
-        CANCELLED if p.active == Some(id) => {
-            p.active = None;
-            let hovering = p.hovering;
-            drop(p);
-            send(event(Phase::Cancel, Vec::new()));
-            IN_RANGE.store(hovering, Ordering::Relaxed);
-            true
-        }
-        _ => false,
+        _ => send(event(Phase::Cancel, Vec::new())),
     }
+    true
 }
 
 define_class!(
@@ -177,35 +158,23 @@ impl HoverTarget {
 fn hovered(r: &UIHoverGestureRecognizer) {
     let state: UIGestureRecognizerState = unsafe { msg_send![r, state] };
     let Some(view) = r.view() else { return };
-    let Ok(mut p) = PENCIL.lock() else { return };
     let hovering = matches!(state, UIGestureRecognizerState::Began | UIGestureRecognizerState::Changed)
         // A mouse or trackpad pointer hovers at height 0; the pencil above it.
         && r.zOffset() > 0.0;
-    if !hovering {
-        let leave = p.over;
-        p.hovering = false;
-        p.over = false;
-        let drawing = p.active.is_some();
-        drop(p);
-        if leave {
-            send(event(Phase::Leave, Vec::new()));
-        }
-        IN_RANGE.store(drawing, Ordering::Relaxed);
-        return;
-    }
-    p.hovering = true;
     let at = r.locationInView(Some(&view));
     let (x, y) = (at.x as f32, at.y as f32);
-    let over = in_areas(x, y);
-    let was = std::mem::replace(&mut p.over, over);
+    let Ok(mut p) = PENCIL.lock() else { return };
+    let is = p.hover(hovering, hovering && in_areas(x, y));
+    IN_RANGE.store(p.in_range(), Ordering::Relaxed);
     drop(p);
-    IN_RANGE.store(true, Ordering::Relaxed);
-    if over {
-        let tilt = pencil_tilt(r.altitudeAngle() as f32, r.azimuthAngleInView(Some(&view)) as f32);
-        let t_ms = (std::time::Instant::now().duration_since(*super::CLOCK).as_millis()) as u32;
-        send(event(Phase::Hover, vec![Sample { x, y, pressure: 0.0, tilt, t_ms }]));
-    } else if was {
-        send(event(Phase::Leave, Vec::new()));
+    match is {
+        HoverIs::Over => {
+            let tilt = pencil_tilt(r.altitudeAngle() as f32, r.azimuthAngleInView(Some(&view)) as f32);
+            let t_ms = (std::time::Instant::now().duration_since(*super::CLOCK).as_millis()) as u32;
+            send(event(Phase::Hover, vec![Sample { x, y, pressure: 0.0, tilt, t_ms }]));
+        }
+        HoverIs::Left => send(event(Phase::Leave, Vec::new())),
+        HoverIs::Quiet => {}
     }
 }
 

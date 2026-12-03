@@ -200,6 +200,81 @@ pub(crate) fn pencil_tilt(altitude: f32, azimuth: f32) -> (f32, f32) {
     (tx.clamp(-90.0, 90.0), ty.clamp(-90.0, 90.0))
 }
 
+/// Which touches are the stylus's stroke and whether it is near the screen: the decisions of
+/// a touch-based pen backend (the iPad's Apple Pencil, `pen_ios.rs`), kept apart from UIKit so
+/// they are tested everywhere. A stylus touch that goes down on the canvas is the stroke until it
+/// lifts; every other touch (fingers, a second stylus touch, a stylus tap beside the canvas) goes
+/// on to the UI. The stylus is "in range" while it draws or hovers (touches on the canvas are a
+/// resting palm then).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct PencilTracker {
+    /// The stroke's touch, ours until it lifts.
+    active: Option<usize>,
+    hovering: bool,
+    /// The last hover was over the canvas (leaving is told once).
+    over: bool,
+}
+
+/// What a hover sample means for the app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoverIs {
+    /// Over the canvas: a hover event.
+    Over,
+    /// It just left the canvas (or went away): a leave event.
+    Left,
+    /// Nothing to tell.
+    Quiet,
+}
+
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+impl PencilTracker {
+    /// A touch went down: true if it is the stroke (a stylus on the canvas while none draws).
+    pub fn began(&mut self, id: usize, stylus: bool, on_canvas: bool) -> bool {
+        if !stylus || self.active.is_some() || !on_canvas {
+            return false;
+        }
+        self.active = Some(id);
+        self.over = false;
+        true
+    }
+
+    /// The touch moved: true if it is the stroke.
+    pub fn moved(&self, id: usize) -> bool {
+        self.active == Some(id)
+    }
+
+    /// The touch lifted (or the system took it): true if it was the stroke, which ends.
+    pub fn ended(&mut self, id: usize) -> bool {
+        if self.active != Some(id) {
+            return false;
+        }
+        self.active = None;
+        true
+    }
+
+    /// A hover sample (`hovering`: the stylus is above the screen; `on_canvas`: over the canvas).
+    pub fn hover(&mut self, hovering: bool, on_canvas: bool) -> HoverIs {
+        if !hovering {
+            self.hovering = false;
+            return if std::mem::take(&mut self.over) { HoverIs::Left } else { HoverIs::Quiet };
+        }
+        self.hovering = true;
+        let was = std::mem::replace(&mut self.over, on_canvas);
+        if on_canvas {
+            HoverIs::Over
+        } else if was {
+            HoverIs::Left
+        } else {
+            HoverIs::Quiet
+        }
+    }
+
+    /// Drawing or hovering: touches on the canvas are a resting palm.
+    pub fn in_range(&self) -> bool {
+        self.active.is_some() || self.hovering
+    }
+}
+
 #[cfg(test)]
 mod pencil_tests {
     use super::*;
@@ -214,6 +289,46 @@ mod pencil_tests {
         assert!(pencil_pressure(0.0, max) > 0.0, "a touch is never no ink");
         assert_eq!(pencil_pressure(1.0, 0.0), 0.5, "no scale: middle");
         assert_eq!(pencil_pressure(f32::NAN, max), 0.5);
+    }
+
+    #[test]
+    fn the_stylus_on_the_canvas_draws_everything_else_goes_to_the_ui() {
+        let mut p = PencilTracker::default();
+        assert!(!p.began(1, false, true), "a finger goes to the UI");
+        assert!(!p.began(2, true, false), "the stylus tapping a button goes to the UI");
+        assert!(!p.in_range());
+        assert!(p.began(3, true, true), "the stylus on the canvas draws");
+        assert!(p.in_range(), "a palm landing now is ignored");
+        assert!(!p.began(4, true, true), "a second stylus touch doesn't steal the stroke");
+        assert!(!p.began(5, false, true), "nor does a finger");
+        assert!(p.moved(3) && !p.moved(5));
+        assert!(!p.ended(5), "a finger lifting isn't the stroke's end");
+        assert!(p.ended(3) && !p.in_range(), "lifted: the stroke is over");
+        assert!(!p.moved(3) && !p.ended(3), "and nothing of it is ours any more");
+        assert!(p.began(6, true, true) && p.ended(6), "the next stroke");
+    }
+
+    #[test]
+    fn hovering_tells_over_and_leave_once_and_counts_as_in_range() {
+        let mut p = PencilTracker::default();
+        assert_eq!(p.hover(true, false), HoverIs::Quiet, "above the bars: nothing for the canvas");
+        assert!(p.in_range(), "but a palm on the canvas is resting");
+        assert_eq!(p.hover(true, true), HoverIs::Over);
+        assert_eq!(p.hover(true, true), HoverIs::Over);
+        assert_eq!(p.hover(true, false), HoverIs::Left, "left the canvas: told once");
+        assert_eq!(p.hover(true, false), HoverIs::Quiet);
+        assert_eq!(p.hover(true, true), HoverIs::Over);
+        assert_eq!(p.hover(false, false), HoverIs::Left, "went away over the canvas");
+        assert!(!p.in_range());
+        assert_eq!(p.hover(false, false), HoverIs::Quiet);
+        // Hover ends when the stylus touches: the stroke's Down takes over from the hover (no
+        // leave after it); in range all the same.
+        assert_eq!(p.hover(true, true), HoverIs::Over);
+        assert!(p.began(1, true, true));
+        assert_eq!(p.hover(false, false), HoverIs::Quiet);
+        assert!(p.in_range(), "drawing");
+        assert!(p.ended(1));
+        assert!(!p.in_range());
     }
 
     #[test]
