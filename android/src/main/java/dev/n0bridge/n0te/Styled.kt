@@ -106,7 +106,7 @@ fun Btn(text: String, kind: BtnKind = BtnKind.SECONDARY, modifier: Modifier = Mo
             .clip(shape)
             .background(bg)
             .then(if (line.alpha > 0f) Modifier.border(1.dp, line, shape) else Modifier)
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(enabled = enabled) { Diag.log("ui", "Knopf „$text“"); onClick() }
             .padding(horizontal = if (Voice.mono) 16.dp else 18.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {

@@ -114,7 +114,7 @@ object SyncHub : SyncListener {
             val r = runCatching { SyncEngine.start(N0te.root.path, Settings.displayName.also { startedName = it }, this) }
             N0te.main.post {
                 starting = false
-                r.onSuccess { engine = it; startError = null; attempts = 0; refreshDevices(); refreshGuests(); N0te.io.execute { runCatching { it.setShareView(Settings.shareView) } } }
+                r.onSuccess { engine = it; startError = null; attempts = 0; refreshDevices(); refreshGuests(); N0te.io.execute { runCatching { it.setShareView(Settings.shareView) } }; watchNetwork(it) }
                     .onFailure { e ->
                         Log.w(N0te.TAG, "sync engine: ${e.message}")
                         startError = e.message ?: e.toString()
@@ -122,6 +122,23 @@ object SyncHub : SyncListener {
                     }
             }
         }, "n0te-sync-start").start()
+    }
+
+    /**
+     * Tells the cloud whether the network is metered (mobile data): with "Nur im WLAN" it waits
+     * then. Now and whenever the network changes.
+     */
+    private fun watchNetwork(e: SyncEngine) {
+        val cm = app.getSystemService(android.net.ConnectivityManager::class.java) ?: return
+        fun tell(metered: Boolean) = N0te.io.execute { runCatching { e.setMetered(metered) } }
+        tell(cm.isActiveNetworkMetered)
+        runCatching {
+            cm.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+                override fun onCapabilitiesChanged(n: android.net.Network, caps: android.net.NetworkCapabilities) {
+                    tell(!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
+                }
+            })
+        }.onFailure { Log.w(N0te.TAG, "network callback: ${it.message}") }
     }
 
     /** "Neu versuchen" in the settings. */
@@ -186,6 +203,8 @@ object SyncHub : SyncListener {
                 is FfiSyncEvent.LatexResult -> latexWaiting.remove(event.id.toLong())?.invoke(event.latex, event.engine, event.error)
                 // A picture that came after its page (a cut-out pasted elsewhere): shown at once.
                 is FfiSyncEvent.BlobArrived -> Images.arrived(event.id)
+                // The cloud's state (accounts, a backup done, a sign-in finished): the settings ask again.
+                is FfiSyncEvent.CloudChanged -> CloudUi.refresh()
                 is FfiSyncEvent.OpenRequest -> if (openNotebook != event.notebook && event.notebook !in openNotebooks) {
                     // The laptop's LIVE button: open the notebook here (the app is in front).
                     if (openHere?.invoke(event.notebook, event.device) != true) runCatching {

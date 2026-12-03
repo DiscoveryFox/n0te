@@ -79,7 +79,7 @@ class SettingsActivity : ComponentActivity() {
     }
 
     private val sections = listOf(
-        "design" to "Design", "laptop" to "Laptop", "input" to "Stift & Eingabe", "pages" to "Seiten & Ansicht",
+        "design" to "Design", "laptop" to "Laptop", "cloud" to "Cloud & Backup", "input" to "Stift & Eingabe", "pages" to "Seiten & Ansicht",
         "paper" to "Papier", "text" to "Text & Formeln", "toolbar" to "Werkzeugleiste", "updates" to "Updates", "diag" to "Diagnose", "news" to "Neuigkeiten", "about" to "Über n0te",
     )
 
@@ -106,6 +106,10 @@ class SettingsActivity : ComponentActivity() {
                             DesignPicker { t -> Settings.set("theme", t.id); Ui.theme = t; recreate() }
                         }
                         "laptop" -> Card("Laptop", "Sync direkt zwischen Tablet und Laptop, ohne Server und ohne n0bridge.") { SyncCard() }
+                        "cloud" -> {
+                            androidx.compose.runtime.LaunchedEffect(Unit) { CloudUi.error = null; CloudUi.refresh() }
+                            CloudSection(this@SettingsActivity)
+                        }
                         "input" -> {
                             Card("Eingabe") {
                                 Toggle("pen_only", "Nur Stift (beim Öffnen)", "Finger verschieben und zoomen, zeichnen nie", Settings.penOnlyDefault)
@@ -218,6 +222,7 @@ class SettingsActivity : ComponentActivity() {
                             }
                         }
                         "diag" -> {
+                            TestModeCard(this@SettingsActivity, tick) { tick++ }
                             // Write, hover, press the button: what the pen reports, drawn.
                             Card("Stift-Test", "Schreiben, schweben, die Taste drücken: die Linie wird so dick, wie fest du drückst.") {
                                 var penTest by remember { mutableStateOf<PenTestView?>(null) }

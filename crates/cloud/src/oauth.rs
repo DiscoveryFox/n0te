@@ -259,7 +259,19 @@ impl Pending {
         let ok = result.is_ok();
         let mobile = cfg!(any(target_os = "android", target_os = "ios"));
         let response = if mobile {
-            format!("HTTP/1.1 302 Found\r\nLocation: n0te://cloud-done?ok={}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", u8::from(ok))
+            // Back to the app: at once (the iPad's sign-in sheet closes on it), and a button for
+            // browsers that don't follow a page to an app by themselves.
+            let back = format!("n0te://cloud-done?ok={}", u8::from(ok));
+            let body = format!(
+                "<!DOCTYPE html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width'><meta http-equiv=refresh content='0;url={back}'><title>n0te</title></head>\
+                 <body style='font:18px system-ui;background:#111114;color:#e9e9ee;display:flex;align-items:center;justify-content:center;height:90vh;text-align:center'>\
+                 <div><div style='font-size:42px;color:{}'>{}</div><p>{}</p><p><a href='{back}' style='display:inline-block;padding:14px 26px;border-radius:12px;background:#D71921;color:#fff;text-decoration:none'>Zurück zu n0te</a></p></div>\
+                 <script>location.href='{back}'</script></body></html>",
+                if ok { "#3ccf7a" } else { "#D71921" },
+                if ok { "✓" } else { "✕" },
+                if ok { "Verbunden." } else { "Die Anmeldung hat nicht geklappt." }
+            );
+            format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len())
         } else {
             let (title, text) = if ok {
                 ("Verbunden", "n0te ist mit deiner Cloud verbunden. Du kannst dieses Fenster schließen und zu n0te zurückkehren.<br><small>n0te is connected to your cloud. You can close this window.</small>")

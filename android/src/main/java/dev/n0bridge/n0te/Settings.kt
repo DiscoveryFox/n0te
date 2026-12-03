@@ -18,6 +18,8 @@ object Settings {
     private fun b(key: String, def: Boolean) = p?.getBoolean(key, def) ?: def
     private fun f(key: String, def: Float) = p?.getFloat(key, def) ?: def
     fun str(key: String, def: String) = p?.getString(key, def) ?: def
+    /** Every setting as `key = value` lines (test mode's record). */
+    fun dump(): String = p?.all?.entries?.sortedBy { it.key }?.joinToString("\n") { "${it.key} = ${it.value}" } ?: ""
     /** How long a "+" beside a page must be held before it adds a page (0: a tap is enough). */
     val handleHoldMs get() = f("handle_hold_ms", 500f)
     /** Laser trail: "short" (fades right behind the pen), "long" (seconds), "keep" (all of it while drawing). */

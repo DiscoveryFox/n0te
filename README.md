@@ -59,6 +59,8 @@ Legend: ● available · ◐ partly / built but not yet tried on real hardware (
 | [Live sessions](#live-sessions) | ● | ● | ◐ | ◐ | ◐ |
 | [Guests](#guests) | ● | ● | ◐ | ◐ | ◐ invite links open n0te |
 | [Version history](#version-history) | – (the laptop keeps it) | ● | ◐ | ◐ | ◐ |
+| [Cloud and backups](#cloud-and-backups) | ◐ Google Drive, OneDrive | ◐ Google Drive, OneDrive, a folder | ◐ Google Drive, OneDrive, a folder (iCloud for Windows) | ◐ | ◐ Google Drive, OneDrive, iCloud Drive |
+| [Test mode](#test-mode) | ● | ● | ● | ● | ◐ |
 
 n0te looks the same everywhere: n0te Laptop and n0te Tablet use the Android app's controls,
 icons, menus and dialogs (one floating bar of tools, the page chips at the bottom right, the
@@ -256,6 +258,32 @@ that opens n0te, clickable in any chat; the invite itself stays behind the `#`, 
 sees) or its QR code. *Example:* send a classmate a read-only link with a PIN; let them in when they
 knock; see where they look, bring them to your page, switch them to read and write, or remove a
 single guest. Links can expire after a day, a week, a month or never.
+
+### Cloud and backups
+
+![Cloud & Backup in n0te Laptop's settings: a connected cloud with sync, daily backups kept a year, the recovery code to save](docs/screenshots/cloud.png)
+
+Optional, next to the direct sync: your own Google Drive, OneDrive or iCloud Drive (on the iPad;
+on a computer any folder another program syncs, such as iCloud for Windows, Nextcloud or a USB
+stick) as a mailbox between your devices and a place for backups. Everything is end-to-end
+encrypted before it leaves the device: the provider sees only random data, and n0te still runs
+no server. Sign in once on one device; paired devices get the account over the direct, encrypted
+connection. Per account: sync through it or not, back up hourly, every 6 hours, daily or weekly,
+keep backups 4 weeks, a year, 3 years or all, upload PDFs and pictures too, a backup before every
+update. *Example:* the tablet is lost: on the new one, connect the same cloud, type the recovery
+code shown when you set it up, and "Alles wiederherstellen" brings every notebook back. Or an
+update broke a notebook: open Backups, pick yesterday and "Auf diesen Stand setzen": the notebook
+goes back on every device. Google Drive and OneDrive need n0te's app registration in the build
+(maintainers: [docs/cloud.md](docs/cloud.md)); folders and iCloud Drive work without.
+
+### Test mode
+
+For a problem that only happens on one person's device: Settings › Diagnose › **Testmodus**.
+While it is on, n0te records every tap and pen contact, every button, sync and cloud events and
+about one picture of the screen per second; "Protokoll teilen" packs it into one zip (open
+`index.html` in it: the pictures and the events on one timeline, like a screen recording) and
+opens the share sheet for WhatsApp or mail (on a computer: a zip in Downloads). It contains
+pictures of your notes, so send it only to someone you want to show them to.
 
 ### Version history
 

@@ -35,6 +35,11 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # The cloud's app registrations with Google and Microsoft (docs/cloud.md), built into every
+  # program. Unset: n0te shows these providers as not set up (folders / iCloud Drive still work).
+  N0TE_GOOGLE_CLIENT_ID: ${{ vars.N0TE_GOOGLE_CLIENT_ID }}
+  N0TE_GOOGLE_CLIENT_SECRET: ${{ secrets.N0TE_GOOGLE_CLIENT_SECRET }}
+  N0TE_ONEDRIVE_CLIENT_ID: ${{ vars.N0TE_ONEDRIVE_CLIENT_ID }}
 
 jobs:
   version:

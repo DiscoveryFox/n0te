@@ -1,0 +1,384 @@
+package dev.n0bridge.n0te
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.Executors
+
+/**
+ * Settings › Cloud & Backup: Google Drive and OneDrive (sign in once, in the browser; the
+ * account and key also reach the laptop and other paired devices), the recovery code, per account
+ * sync, backups (how often, how long), PDFs too, protection; the backups of all devices with
+ * every way of restoring. The cloud itself runs in the sync engine (n0te-cloud, Rust); this only
+ * sends it commands (`cloudCommand`, JSON in and out), off the main thread.
+ */
+object CloudUi {
+    var status by mutableStateOf<JSONObject?>(null)
+    var error by mutableStateOf<String?>(null)
+    var backups by mutableStateOf<Pair<String, List<JSONObject>>?>(null)
+    var loadingBackups by mutableStateOf(false)
+    var openBackup by mutableStateOf<String?>(null)
+    var shownCode by mutableStateOf<Pair<String, String>?>(null)
+    var code by mutableStateOf("")
+    var confirm by mutableStateOf<Confirm?>(null)
+
+    /** A step that needs a second tap: what is asked, the button, whether it is dangerous, what it does. */
+    class Confirm(val question: String, val yes: String, val danger: Boolean, val args: List<String>)
+
+    // Providers can take a while (listing backups reads them): never on the main thread, and
+    // not on the library's I/O thread either.
+    private val pool = Executors.newCachedThreadPool { r -> Thread(r, "n0te-cloud-ui") }
+
+    fun run(args: List<String>, done: (JSONObject) -> Unit = { refresh() }) {
+        val e = SyncHub.engine ?: run { error = "Der Sync startet gerade …"; return }
+        pool.execute {
+            val r = runCatching { JSONObject(e.cloudCommand(args)) }
+            N0te.main.post {
+                r.onSuccess(done).onFailure { error = it.message?.substringAfter("msg=")?.trimEnd(')') ?: "Fehlgeschlagen"; refresh() }
+            }
+        }
+    }
+
+    fun refresh() {
+        val e = SyncHub.engine ?: return
+        pool.execute {
+            val r = runCatching { JSONObject(e.cloudCommand(listOf("status"))) }
+            N0te.main.post { r.onSuccess { status = it } }
+        }
+    }
+
+    fun loadBackups(id: String) {
+        loadingBackups = true
+        openBackup = null
+        backups = id to emptyList()
+        run(listOf("backups", id)) { o ->
+            loadingBackups = false
+            val list = o.optJSONArray("backups") ?: JSONArray()
+            backups = id to (0 until list.length()).map { list.getJSONObject(it) }
+        }
+    }
+}
+
+/** n0te://cloud-done: the browser comes back after signing in; back to the settings. */
+class CloudDoneActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Diag.log("cloud", "Zurück von der Anmeldung: ${intent?.data}")
+        startActivity(Intent(this, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_SECTION, "cloud").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
+        CloudUi.refresh()
+        finish()
+    }
+}
+
+private fun size(b: Long): String = when {
+    b >= 1_000_000_000 -> "%.1f GB".format(b / 1e9)
+    b >= 1_000_000 -> "%.1f MB".format(b / 1e6)
+    else -> "%.0f KB".format(maxOf(1.0, b / 1e3))
+}
+
+private fun whenText(t: Long): String = if (t == 0L) "noch nie" else java.text.SimpleDateFormat("dd.MM.yyyy HH:mm", java.util.Locale.GERMANY).format(java.util.Date(t * 1000))
+
+@Composable
+private fun CloudCard(title: String, sub: String? = null, content: @Composable () -> Unit) {
+    Column(Modifier.widthIn(max = 820.dp).fillMaxWidth()) {
+        Caption(title, Modifier.padding(start = 4.dp, bottom = 4.dp))
+        if (sub != null) Text(sub, color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
+        Column(Modifier.fillMaxWidth().group().padding(vertical = 8.dp)) { content() }
+    }
+}
+
+@Composable
+private fun Toggle(title: String, sub: String?, value: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable { Diag.log("ui", "Schalter „$title“ → ${!value}"); onClick() }.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(title, color = Ui.Chalk, fontSize = 15.sp)
+            if (sub != null) Text(sub, color = Ui.Muted, fontSize = 12.sp)
+        }
+        Switch(value)
+    }
+}
+
+@Composable
+private fun Choices(items: List<Triple<String, Boolean, () -> Unit>>) {
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        items.forEach { (label, on, click) -> Btn(label, if (on) BtnKind.SELECTED else BtnKind.SECONDARY, onClick = click) }
+    }
+}
+
+@Composable
+private fun Note(t: String, red: Boolean = false) = Text(t, color = if (red) Ui.Red else Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 3.dp))
+
+/** The whole section. */
+@Composable
+fun CloudSection(activity: Activity) {
+    val s = CloudUi.status
+    if (s == null) {
+        CloudCard("Cloud & Backup") { Note(CloudUi.error ?: if (SyncHub.engine == null) "Der Sync startet gerade …" else "Lädt …") }
+        return
+    }
+    CloudUi.confirm?.let { c ->
+        CloudCard("Bitte bestätigen") {
+            Text(c.question, color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Btn(c.yes, if (c.danger) BtnKind.DANGER else BtnKind.PRIMARY) { CloudUi.confirm = null; CloudUi.run(c.args) }
+                Btn("Abbrechen", BtnKind.QUIET) { CloudUi.confirm = null }
+            }
+        }
+    }
+    val accounts = s.optJSONArray("accounts") ?: JSONArray()
+    for (i in 0 until accounts.length()) Account(activity, accounts.getJSONObject(i))
+    CloudUi.backups?.let { (id, list) -> Backups(id, list) }
+    Connect(activity, s, accounts.length() == 0)
+    General(s)
+}
+
+@Composable
+private fun Account(activity: Activity, a: JSONObject) {
+    val id = a.optString("id")
+    val kind = a.optString("kind")
+    val state = a.optString("state")
+    val label = a.optString("label")
+    val title = "${a.optString("provider")} · $label"
+    CloudCard(title) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (state == "ok") "●" else "○", color = if (state == "ok" || state == "error" || state == "login" || state == "locked") Ui.Red else Ui.Chalk, fontSize = 14.sp)
+            Text(
+                when (state) {
+                    "ok" -> "verbunden"; "busy" -> a.optString("busy"); "error" -> "Fehler"; "locked" -> "gesperrt"; "login" -> "Anmeldung nötig"; else -> "verbindet …"
+                },
+                color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = 8.dp)
+            )
+        }
+        a.optString("message").takeIf { it.isNotEmpty() }?.let { Note(it, red = state in listOf("error", "login", "locked")) }
+        val facts = buildList {
+            a.optJSONObject("quota")?.let { q -> val total = q.optLong("total"); add(if (total > 0) "${size(q.optLong("used"))} von ${size(total)} belegt" else "${size(q.optLong("used"))} belegt") }
+            if (a.optBoolean("sync")) add("abgeglichen: ${whenText(a.optLong("last_pull"))}")
+            if (a.optBoolean("backup")) add("letztes Backup: ${whenText(a.optLong("last_backup"))}")
+            a.optString("shared_from").takeIf { it.isNotEmpty() }?.let { add("übernommen von $it") }
+        }
+        if (facts.isNotEmpty()) Text(facts.joinToString(" · "), color = Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+
+        if (state == "locked") {
+            Note("Diese Cloud hat schon n0te-Daten, verschlüsselt mit einem Wiederherstellungscode. Gib ihn ein (oder koppele ein Gerät, das schon verbunden ist: es gibt den Schlüssel weiter).")
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(Ui.Black).border(1.dp, Ui.Border, RoundedCornerShape(10.dp)).padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    if (CloudUi.code.isEmpty()) Text("Wiederherstellungscode", color = Ui.Muted, fontSize = 15.sp, fontFamily = Type.Mono)
+                    androidx.compose.foundation.text.BasicTextField(CloudUi.code, { CloudUi.code = it }, singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(color = Ui.Chalk, fontSize = 15.sp, fontFamily = Type.Mono),
+                        cursorBrush = androidx.compose.ui.graphics.SolidColor(Ui.Red),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(autoCorrectEnabled = false, capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Characters),
+                        modifier = Modifier.fillMaxWidth())
+                }
+                Btn("Entsperren", BtnKind.PRIMARY, enabled = CloudUi.code.isNotBlank()) { val c = CloudUi.code; CloudUi.code = ""; CloudUi.run(listOf("unlock", id, c)) }
+            }
+        }
+        if (state == "login") Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) { Btn("Neu anmelden", BtnKind.PRIMARY) { connect(activity, kind) } }
+
+        val shown = CloudUi.shownCode?.takeIf { it.first == id }?.second
+        if (a.optBoolean("recovery_unconfirmed")) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Wiederherstellungscode sichern", color = Ui.Red, fontSize = 15.sp)
+                Text("Deine Notizen liegen verschlüsselt in der Cloud. Verlierst du alle Geräte, öffnet nur dieser Code sie wieder. Schreib ihn auf oder speichere ihn in deinem Passwortmanager.", color = Ui.Muted, fontSize = 12.sp)
+                if (shown != null) {
+                    Text(shown, color = Ui.Chalk, fontSize = 17.sp, fontFamily = Type.Mono)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Btn("Kopieren") { copy(activity, shown) }
+                        Btn("Ich habe ihn gesichert", BtnKind.PRIMARY) { CloudUi.run(listOf("confirm-code", id)) }
+                    }
+                } else Btn("Code anzeigen", BtnKind.PRIMARY) { showCode(id) }
+            }
+        } else if (shown != null) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(shown, color = Ui.Chalk, fontSize = 17.sp, fontFamily = Type.Mono)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Btn("Kopieren") { copy(activity, shown) }
+                    Btn("Ausblenden", BtnKind.QUIET) { CloudUi.shownCode = null }
+                }
+            }
+        }
+
+        fun set(key: String, on: Boolean) = CloudUi.run(listOf("set", id, key, if (on) "on" else "off"))
+        val sync = a.optBoolean("sync")
+        val backup = a.optBoolean("backup")
+        Toggle("Über diese Cloud synchronisieren", "Deine Geräte bekommen Änderungen auch, wenn sie sich nie direkt erreichen", sync) { set("sync", !sync) }
+        Toggle("Backups", "Stände zum Zurückholen: nach einem verlorenen Gerät oder einem Update, das etwas kaputt gemacht hat", backup) { set("backup", !backup) }
+        if (backup) {
+            val every = a.optLong("every_h", 24)
+            Caption("Wie oft", Modifier.padding(start = 16.dp, top = 6.dp))
+            Choices(listOf(1L to "Stündlich", 6L to "Alle 6 Stunden", 24L to "Täglich", 168L to "Wöchentlich").map { (h, l) -> Triple(l, every == h) { CloudUi.run(listOf("set", id, "every_h", "$h")) } })
+            val keep = a.optString("retention", "standard")
+            Caption("Wie lange aufheben", Modifier.padding(start = 16.dp, top = 6.dp))
+            Choices(listOf("short" to "Kurz (4 Wochen)", "standard" to "Normal (1 Jahr)", "long" to "Lang (3 Jahre)", "all" to "Alle behalten").map { (k, l) -> Triple(l, keep == k) { CloudUi.run(listOf("set", id, "retention", k)) } })
+            val onUpdate = a.optBoolean("backup_on_update", true)
+            Toggle("Backup vor jedem Update", "Nach einem Update sichert n0te den alten Stand, bevor es etwas ändert", onUpdate) { set("backup_on_update", !onUpdate) }
+        }
+        val blobs = a.optBoolean("blobs", true)
+        Toggle("PDFs und Bilder mit hochladen", "Für vollständige Backups; aus: nur deine Schrift und Seiten", blobs) { set("blobs", !blobs) }
+        val prot = a.optBoolean("protected", true)
+        Toggle("Mit Wiederherstellungscode schützen",
+            if (prot) "Ende-zu-Ende-verschlüsselt: ohne deine Geräte oder den Code kann niemand die Daten lesen" else "Aus: wer Zugang zu deinem Cloud-Konto hat, kann die Notizen lesen; ein neues Gerät braucht nur die Anmeldung", prot) {
+            CloudUi.run(listOf("protect", id, if (prot) "off" else "on"))
+        }
+        if (state != "locked") Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Btn("Jetzt abgleichen") { CloudUi.run(listOf("sync-now", id)) }
+            Btn("Jetzt sichern", BtnKind.PRIMARY) { CloudUi.run(listOf("backup-now", id, "Von Hand")) }
+            Btn("Backups …") { CloudUi.loadBackups(id) }
+            if (prot && !a.optBoolean("recovery_unconfirmed")) Btn("Code anzeigen", BtnKind.QUIET) { showCode(id) }
+        }
+        Row(Modifier.padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Btn("Trennen", BtnKind.QUIET) { CloudUi.confirm = CloudUi.Confirm("$label von diesem Gerät trennen? Die Daten in der Cloud bleiben.", "Trennen", false, listOf("disconnect", id)) }
+            Btn("Alles in dieser Cloud löschen", BtnKind.DANGER) {
+                CloudUi.confirm = CloudUi.Confirm("Alles, was n0te in $label abgelegt hat, endgültig löschen – auch alle Backups? Deine Notizen auf den Geräten bleiben.", "Endgültig löschen", true, listOf("wipe", id))
+            }
+        }
+    }
+}
+
+private fun showCode(id: String) = CloudUi.run(listOf("recovery-code", id)) { o -> o.optString("code").takeIf { it.isNotEmpty() }?.let { CloudUi.shownCode = id to it } }
+
+private fun copy(activity: Activity, text: String) {
+    val cm = activity.getSystemService(android.content.ClipboardManager::class.java)
+    cm?.setPrimaryClip(android.content.ClipData.newPlainText("n0te", text))
+    android.widget.Toast.makeText(activity, "Kopiert", android.widget.Toast.LENGTH_SHORT).show()
+}
+
+private fun connect(activity: Activity, kind: String) = CloudUi.run(listOf("connect", kind)) { o ->
+    o.optString("url").takeIf { it.isNotEmpty() }?.let { url ->
+        runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }.onFailure { CloudUi.error = "Kein Browser gefunden" }
+    }
+    CloudUi.refresh()
+}
+
+@Composable
+private fun Backups(id: String, list: List<JSONObject>) {
+    CloudCard("Backups", "Die neuesten zuerst, von allen deinen Geräten") {
+        if (CloudUi.loadingBackups) Note("Lädt die Backups …") else if (list.isEmpty()) Note("Noch keine Backups.")
+        list.forEach { b ->
+            val file = b.optString("file")
+            val open = CloudUi.openBackup == file
+            val nbs = b.optJSONObject("notebooks") ?: JSONObject()
+            val line = buildString {
+                append("${whenText(b.optLong("at"))} · ${b.optString("name")} · ${nbs.length()} Notizbücher")
+                b.optString("label").takeIf { it.isNotEmpty() }?.let { append(" · $it") }
+                append(" · ${size(b.optLong("bytes"))}")
+            }
+            Row(Modifier.fillMaxWidth().clickable { CloudUi.openBackup = if (open) null else file }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (open) "▾" else "▸", color = Ui.Muted, fontSize = 13.sp)
+                Text(line, color = Ui.Chalk, fontSize = 13.sp, modifier = Modifier.weight(1f).padding(start = 8.dp))
+                if (b.optBoolean("manual")) Text("von Hand", color = Ui.Muted, fontSize = 11.sp)
+            }
+            if (open) Column(Modifier.padding(start = 32.dp, end = 16.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Ein Notizbuch zurückholen: als Kopie neben das jetzige, oder das jetzige auf diesen Stand setzen (auf allen Geräten).", color = Ui.Muted, fontSize = 12.sp)
+                nbs.keys().forEach { nb ->
+                    val t = nbs.optString(nb).ifEmpty { "(ohne Titel)" }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(t, color = Ui.Chalk, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Btn("Als Kopie") { CloudUi.confirm = CloudUi.Confirm("„$t“ aus dem Backup als Kopie wiederherstellen? Das jetzige bleibt, wie es ist.", "Wiederherstellen", false, listOf("restore", id, file, nb, "copy")) }
+                        Btn("Auf diesen Stand setzen", BtnKind.QUIET) {
+                            CloudUi.confirm = CloudUi.Confirm("„$t“ auf den Stand des Backups setzen? Was seitdem dazukam, verschwindet daraus, auf allen Geräten.", "Wiederherstellen", true, listOf("restore", id, file, nb, "revert"))
+                        }
+                    }
+                }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Btn("Alles wiederherstellen", BtnKind.PRIMARY) { CloudUi.confirm = CloudUi.Confirm("Alle Notizbücher aus dem Backup auf dieses Gerät holen? Fehlende kommen zurück, nichts wird gelöscht.", "Wiederherstellen", false, listOf("restore", id, file, "*", "merge")) }
+                    Btn("Alles auf diesen Stand setzen") { CloudUi.confirm = CloudUi.Confirm("Alle Notizbücher auf den Stand des Backups setzen? Was seitdem dazukam, verschwindet, auf allen Geräten.", "Wiederherstellen", true, listOf("restore", id, file, "*", "revert")) }
+                    Btn("Backup löschen", BtnKind.DANGER) { CloudUi.confirm = CloudUi.Confirm("Dieses Backup löschen?", "Löschen", true, listOf("delete-backup", id, file)) }
+                }
+            }
+        }
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) { Btn("Schließen", BtnKind.QUIET) { CloudUi.backups = null; CloudUi.openBackup = null } }
+    }
+}
+
+@Composable
+private fun Connect(activity: Activity, s: JSONObject, first: Boolean) {
+    CloudCard("Verbinden") {
+        if (first) Note("Sync und Backups in deiner eigenen Cloud, zusätzlich zum direkten Sync zwischen deinen Geräten. Ende-zu-Ende-verschlüsselt: der Anbieter sieht nur Zufallsdaten. Einmal anmelden genügt: gekoppelte Geräte bekommen das Konto mit.")
+        s.optJSONObject("login")?.let { l ->
+            val name = if (l.optString("kind") == "google") "Google Drive" else "OneDrive"
+            Text("Anmeldung bei $name läuft im Browser …", color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            l.optString("error").takeIf { it.isNotEmpty() }?.let { Note(it, red = true) }
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Btn("Seite erneut öffnen") { runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(l.optString("url")))) } }
+                Btn("Abbrechen", BtnKind.QUIET) { CloudUi.run(listOf("cancel-login")) }
+            }
+        }
+        val p = s.optJSONObject("providers") ?: JSONObject()
+        val google = p.optBoolean("google")
+        val onedrive = p.optBoolean("onedrive")
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Btn("Google Drive", if (google) BtnKind.PRIMARY else BtnKind.QUIET, enabled = google, keepCase = true) { connect(activity, "google") }
+            Btn("OneDrive", if (onedrive) BtnKind.PRIMARY else BtnKind.QUIET, enabled = onedrive, keepCase = true) { connect(activity, "onedrive") }
+        }
+        if (!google || !onedrive) Note("Ausgegraut: in dieser n0te-Version noch nicht eingerichtet (es fehlt die App-Registrierung beim Anbieter).")
+        Note("iCloud Drive gibt es auf dem iPad (Einstellungen › Cloud & Backup dort); Backups dort enthalten auch die Notizbücher dieses Tablets, sobald beide gekoppelt sind.")
+        CloudUi.error?.let { Note(it, red = true) }
+        s.optString("result").takeIf { it.isNotEmpty() }?.let { Note(it) }
+    }
+}
+
+@Composable
+private fun General(s: JSONObject) {
+    val g = s.optJSONObject("settings") ?: JSONObject()
+    fun set(k: String, on: Boolean) = CloudUi.run(listOf("set-global", k, if (on) "on" else "off"))
+    CloudCard("Allgemein") {
+        val share = g.optBoolean("share_accounts")
+        val wifi = g.optBoolean("wifi_only")
+        val paused = g.optBoolean("paused")
+        Toggle("Konten an meine Geräte weitergeben", "Gekoppelte Geräte bekommen Anmeldung und Schlüssel über die direkte, verschlüsselte Verbindung", share) { set("share_accounts", !share) }
+        Toggle("Nur im WLAN", if (s.optBoolean("metered")) "Gerade mobile Daten: es wartet (von Hand geht es trotzdem)" else "Über mobile Daten wartet die Cloud, bis WLAN da ist", wifi) { set("wifi_only", !wifi) }
+        Toggle("Pausieren", "Nichts hoch- oder herunterladen, bis du es wieder einschaltest", paused) { set("paused", !paused) }
+        val every = g.optLong("pull_every_s", 120)
+        Caption("Nach Änderungen anderer Geräte sehen", Modifier.padding(start = 16.dp, top = 6.dp))
+        Choices(listOf(60L to "Jede Minute", 120L to "Alle 2 Minuten", 600L to "Alle 10 Minuten", 3600L to "Stündlich").map { (v, l) -> Triple(l, every == v) { CloudUi.run(listOf("set-global", "pull_every_s", "$v")) } })
+    }
+}
+
+/** Settings › Diagnose › Testmodus. */
+@Composable
+fun TestModeCard(activity: Activity, tick: Int, onChange: () -> Unit) {
+    @Suppress("UNUSED_VARIABLE") val t = tick
+    var sharing by androidx.compose.runtime.remember { mutableStateOf<String?>(null) }
+    CloudCard("Testmodus", "Für Fehler, die nur bei dir auftreten: einschalten, den Fehler auslösen, Protokoll teilen.") {
+        Toggle("Testmodus", "Zeichnet genau auf, was n0te tut: jede Berührung, jeder Knopf, Sync und Cloud, dazu etwa jede Sekunde ein Bild des Bildschirms – fast wie eine Bildschirmaufnahme", Diag.on) {
+            Diag.setEnabled(!Diag.on); onChange()
+        }
+        val (events, frames, bytes) = Diag.summary().let { Triple(it.getOrElse(0) { 0 }, it.getOrElse(1) { 0 }, it.getOrElse(2) { 0 }) }
+        Note("$events Ereignisse · $frames Bilder · ${size(bytes)}")
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Btn(if (sharing == "…") "Packt …" else "Protokoll teilen", BtnKind.PRIMARY, enabled = sharing != "…") {
+                sharing = "…"
+                Diag.share(activity) { err -> sharing = err; onChange() }
+            }
+            Btn("Aktualisieren", BtnKind.QUIET) { onChange() }
+        }
+        sharing?.takeIf { it != "…" }?.let { Note(it, red = true) }
+        Note("„Teilen“ packt alles in eine Datei und öffnet das Teilen-Menü (WhatsApp, Mail …). Sie enthält Bilder deiner Notizen: schick sie nur, wem du sie zeigen willst.")
+    }
+}

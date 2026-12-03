@@ -16,6 +16,8 @@ class N0teApp : Application() {
     override fun onCreate() {
         super.onCreate()
         CrashLog.install(this)
+        // Test mode's record (before anything else, so it sees the start).
+        Diag.init(this)
         N0te.init(this)
     }
 }

@@ -1,0 +1,109 @@
+//! SETTINGS › Cloud & Backup and the test mode, headless: the screens from a status snapshot
+//! (the service is never reached: this test points the app at an empty runtime folder), in
+//! German and English, with the recovery code, a locked account, the backups and a restore that
+//! asks first.
+
+#[path = "harness/mod.rs"]
+mod harness;
+
+use harness::Harness;
+use iced::Size;
+use n0te_core::store::Library;
+use n0te_desktop::app::Message;
+use n0te_desktop::cloud_ui::{Confirm, Msg as Cloud};
+use n0te_desktop::i18n::{self, Lang};
+use n0te_desktop::settings_ui::{Msg, Section};
+use n0te_desktop::{App, demo, theme};
+use serde_json::json;
+
+fn shows(h: &mut Harness, label: &str) -> bool {
+    [label.to_string(), theme::cased(label), label.to_uppercase(), label.to_lowercase()].iter().any(|l| h.find(l.as_str()).is_some())
+}
+
+fn status(state: &str, unconfirmed: bool) -> serde_json::Value {
+    json!({
+        "accounts": [{
+            "id": "google-1", "kind": "google", "provider": "Google Drive", "label": "anna@example.org", "path": "",
+            "state": state, "message": if state == "locked" { "Wiederherstellungscode eingeben" } else { "" }, "busy": "",
+            "sync": true, "backup": true, "every_h": 24, "retention": "standard", "blobs": true, "backup_on_update": true,
+            "last_push": 1_800_000_000u64, "last_pull": 1_800_000_000u64, "last_backup": 1_800_000_000u64, "next_backup": 1_800_086_400u64,
+            "quota": { "used": 1_200_000_000u64, "total": 16_106_127_360u64 }, "protected": true, "recovery_unconfirmed": unconfirmed, "shared_from": "Tablet",
+        }],
+        "providers": { "google": true, "onedrive": false, "folder": true },
+        "settings": { "pull_every_s": 120, "push_after_s": 20, "share_accounts": true, "wifi_only": true, "paused": false },
+        "metered": false, "login": null, "result": "Gesichert: 3 Notizbücher", "device": "Laptop",
+    })
+}
+
+#[test]
+fn the_cloud_screens_show_every_state_and_ask_before_restoring() {
+    // No service: requests fail at once instead of reaching a real n0te-sync.
+    let run = std::env::temp_dir().join(format!("n0te-cloud-ui-run-{}", std::process::id()));
+    std::fs::create_dir_all(&run).unwrap();
+    // SAFETY: the only test in this binary, before any thread reads the environment.
+    unsafe { std::env::set_var("XDG_RUNTIME_DIR", &run) };
+    i18n::set(Lang::De);
+    let root = std::env::temp_dir().join(format!("n0te-cloud-ui-{}", n0te_core::ids::new_id(9)));
+    demo::save_into(&Library::open(&root).unwrap());
+    let mut h = Harness::new(App::new(&root), "tiny-skia", Size::new(1600.0, 2200.0), 1.0).expect("tiny-skia renderer");
+    h.message(Message::ShowSettings(true));
+    h.message(Message::SettingsUi(Msg::Section(Section::Cloud)));
+    h.frame();
+    assert!(h.app.cloud.error.is_some(), "the status request failed (no service)");
+    assert!(shows(&mut h, "Cloud & Backup"));
+
+    // A connected account whose recovery code still needs saving.
+    h.app.cloud.status = Some(status("ok", true));
+    h.app.cloud.error = None;
+    h.frame();
+    for t in ["Wiederherstellungscode sichern", "Code anzeigen", "Über diese Cloud synchronisieren", "Täglich", "Normal (1 Jahr)", "Jetzt sichern", "Backups …", "Trennen", "Konten an meine Geräte weitergeben", "Google Drive"] {
+        assert!(shows(&mut h, t), "shows {t:?}");
+    }
+    h.message(Message::Cloud(Cloud::GotCode("google-1".into(), Ok(json!({ "code": "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567" })))));
+    h.frame();
+    assert!(h.find("ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567").is_some(), "the code shows");
+    assert!(shows(&mut h, "Ich habe ihn gesichert"));
+
+    // The backups, one opened: restoring asks first; cancelling leaves everything.
+    let backups = json!({ "backups": [
+        { "file": "1800000000-laptop.bak", "at": 1_800_000_000u64, "device": "laptop", "name": "Laptop", "app": "0.46.0", "label": "Vor der Klausur", "manual": true, "notebooks": { "n1": "Analysis I", "n2": "Physik" }, "bytes": 2_400_000u64, "mine": true },
+        { "file": "1799990000-tablet.bak", "at": 1_799_990_000u64, "device": "tablet", "name": "Tablet", "app": "0.46.0", "label": "", "manual": false, "notebooks": { "n1": "Analysis I" }, "bytes": 1_200_000u64, "mine": false },
+    ]});
+    h.message(Message::Cloud(Cloud::GotBackups("google-1".into(), Ok(backups))));
+    h.message(Message::Cloud(Cloud::OpenBackup(Some("1800000000-laptop.bak".into()))));
+    h.frame();
+    for t in ["Analysis I", "Physik", "Als Kopie", "Auf diesen Stand setzen", "Alles wiederherstellen", "Backup löschen"] {
+        assert!(shows(&mut h, t), "backup shows {t:?}");
+    }
+    h.message(Message::Cloud(Cloud::Ask(Confirm::Restore("google-1".into(), "1800000000-laptop.bak".into(), Some("n1".into()), "revert"))));
+    h.frame();
+    assert!(shows(&mut h, "Bitte bestätigen"));
+    h.message(Message::Cloud(Cloud::Cancel));
+    h.frame();
+    assert!(!shows(&mut h, "Bitte bestätigen"));
+    assert!(h.app.cloud.confirm.is_none());
+
+    // A locked account (a new device): the code field and "Entsperren".
+    h.app.cloud.status = Some(status("locked", false));
+    h.frame();
+    assert!(shows(&mut h, "Entsperren"));
+    h.message(Message::Cloud(Cloud::Code("abcd efgh".into())));
+    assert_eq!(h.app.cloud.code, "abcd efgh");
+
+    // English.
+    i18n::set(Lang::En);
+    h.app.cloud.status = Some(status("ok", false));
+    h.frame();
+    for t in ["Cloud & backup", "Sync through this cloud", "Back up now", "How often", "Keep all", "Pass accounts on to my devices"] {
+        assert!(shows(&mut h, t), "English shows {t:?}");
+    }
+    i18n::set(Lang::De);
+
+    // The test mode in Diagnose.
+    h.message(Message::SettingsUi(Msg::Section(Section::Diagnose)));
+    h.frame();
+    assert!(shows(&mut h, "Testmodus"));
+    assert!(shows(&mut h, "Protokoll teilen"));
+    let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&run);
+}

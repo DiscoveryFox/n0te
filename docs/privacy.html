@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>n0te – Datenschutz / Privacy</title>
+<style>
+  :root { --bg: #0b0b0d; --surface: #141417; --border: #26262b; --text: #f2f2f2; --muted: #9a9aa2; --accent: #e5202e; }
+  @media (prefers-color-scheme: light) { :root { --bg: #f4f4f2; --surface: #ffffff; --border: #dcdcd8; --text: #141417; --muted: #66666e; } }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; padding: 32px 16px; }
+  main { max-width: 760px; margin: 0 auto; background: var(--surface); border: 1px solid var(--border); border-radius: 22px; padding: 28px 28px 12px; }
+  .mark { font: 600 13px/1 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+  h1 { font-size: 28px; line-height: 1.2; margin: 10px 0 18px; }
+  h2 { font-size: 17px; margin: 26px 0 6px; }
+  p, li { color: var(--muted); }
+  a { color: var(--text); }
+  hr { border: 0; border-top: 1px solid var(--border); margin: 30px 0; }
+</style>
+</head>
+<body>
+<main>
+<div class="mark">n0te</div>
+<h1>Datenschutz</h1>
+<p>Stand: Dezember 2026. n0te ist eine Notiz-App für Android, iPad, Windows und Linux. Der Entwickler betreibt keine Server und erhält keine Daten von dir.</p>
+
+<h2>Deine Notizen</h2>
+<p>Notizbücher liegen auf deinen Geräten. Gekoppelte Geräte gleichen sie direkt untereinander ab, Ende-zu-Ende-verschlüsselt (über <a href="https://www.iroh.computer">iroh</a>; wenn sich Geräte nicht direkt erreichen, leiten verschlüsselte Relays die Verbindung weiter, ohne den Inhalt lesen zu können).</p>
+
+<h2>Cloud und Backups (freiwillig)</h2>
+<p>Wenn du in den Einstellungen Google Drive, OneDrive oder einen Ordner (z. B. iCloud Drive) verbindest, legt n0te dort verschlüsselte Kopien deiner Notizbücher und Backups ab. Verschlüsselt wird auf deinem Gerät, bevor etwas hochgeladen wird; der Schlüssel bleibt auf deinen Geräten (und ist mit deinem Wiederherstellungscode geschützt, außer du schaltest das ab).</p>
+<ul>
+  <li>Google Drive: n0te fragt nur nach Zugriff auf die Dateien, die es selbst anlegt (<code>drive.file</code>), und nach deiner E-Mail-Adresse, um anzuzeigen, welches Konto verbunden ist.</li>
+  <li>OneDrive: n0te fragt nur nach Zugriff auf seinen eigenen App-Ordner (<code>Files.ReadWrite.AppFolder</code>) und nach deinem Kontonamen.</li>
+  <li>Die Anmeldung (Zugangstoken) wird nur auf deinen Geräten gespeichert und nur an deine eigenen gekoppelten Geräte weitergegeben, nie an den Entwickler oder Dritte.</li>
+  <li>n0tes Nutzung von Daten aus Google-APIs hält sich an die <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, einschließlich der Anforderungen zur eingeschränkten Nutzung (Limited Use).</li>
+</ul>
+<p>Trennen: Einstellungen › Cloud &amp; Backup › „Trennen“ (die Daten in der Cloud bleiben) oder „Alles in dieser Cloud löschen“. Den Zugriff entziehen kannst du außerdem jederzeit in deinem Google- bzw. Microsoft-Konto.</p>
+
+<h2>Testmodus</h2>
+<p>Schaltest du den Testmodus ein, zeichnet n0te auf deinem Gerät auf, was die App tut, mit Bildern des Bildschirms. Diese Aufzeichnung verlässt dein Gerät nur, wenn du sie selbst mit „Protokoll teilen“ verschickst.</p>
+
+<h2>Keine Analyse, keine Werbung</h2>
+<p>n0te sammelt keine Nutzungsdaten, zeigt keine Werbung und enthält keine Tracker. Absturzberichte bleiben auf dem Gerät, bis du sie selbst meldest.</p>
+
+<h2>Kontakt</h2>
+<p>Fragen über die <a href="https://github.com/DiscoveryFox/n0te/issues">GitHub-Issues</a> des Projekts.</p>
+
+<hr>
+
+<h1>Privacy</h1>
+<p>As of December 2026. n0te is a notes app for Android, iPad, Windows and Linux. Its developer runs no servers and receives no data from you.</p>
+<h2>Your notes</h2>
+<p>Notebooks stay on your devices. Paired devices sync them directly, end-to-end encrypted (over iroh; relays pass encrypted traffic on when devices can't reach each other, without being able to read it).</p>
+<h2>Cloud and backups (optional)</h2>
+<p>If you connect Google Drive, OneDrive or a folder (such as iCloud Drive) in the settings, n0te stores encrypted copies of your notebooks and backups there. They are encrypted on your device before upload; the key stays on your devices (protected by your recovery code unless you turn that off). n0te asks Google only for access to the files it creates itself (<code>drive.file</code>) and your e-mail address, to show which account is connected; Microsoft only for its own app folder (<code>Files.ReadWrite.AppFolder</code>) and your account name. Sign-in tokens are stored only on your devices and handed only to your own paired devices. n0te's use of information received from Google APIs adheres to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements. Disconnect or delete everything under Settings › Cloud &amp; Backup, or revoke access in your Google or Microsoft account at any time.</p>
+<h2>Test mode</h2>
+<p>With test mode on, n0te records on your device what the app does, with pictures of the screen. The record leaves your device only if you send it yourself ("Share the record").</p>
+<h2>No analytics, no ads</h2>
+<p>n0te collects no usage data, shows no ads and contains no trackers.</p>
+<h2>Contact</h2>
+<p>Questions through the project's <a href="https://github.com/DiscoveryFox/n0te/issues">GitHub issues</a>.</p>
+</main>
+</body>
+</html>

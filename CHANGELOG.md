@@ -6,6 +6,32 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [0.46.0] - 2026-12-03
+
+Your own cloud: sync and backups in Google Drive, OneDrive or iCloud Drive; a test mode to share.
+
+### Added
+
+- Cloud & Backup (all apps, Settings › Cloud & Backup): Google Drive, OneDrive, or a folder
+  another program syncs (iCloud Drive on the iPad; on a computer iCloud for Windows, Nextcloud, a
+  USB stick …). End-to-end encrypted before it leaves the device: the provider sees only random
+  data, and n0te still runs no server. A recovery code (shown once, can be shown again) opens it
+  on a new device.
+- Sign in once: an account connected on one device reaches the paired devices over the direct,
+  encrypted connection (never guests).
+- Sync through the cloud: devices that never meet directly get each other's changes (after a
+  quiet moment of 20 s; they look every 2 minutes, or as set; on Android only over Wi-Fi unless
+  allowed).
+- Backups: hourly, every 6 hours, daily or weekly, kept 4 weeks, a year, 3 years or all; one
+  before every update; by hand ("Jetzt sichern"). The backups of all devices are listed; a
+  notebook or everything comes back as a copy, merged (a lost or new device), or set back to that
+  state on every device (an update that broke something). PDFs and pictures go up too unless
+  switched off.
+- Test mode (Settings › Diagnose › Testmodus): records every tap and pen contact, every button,
+  sync and cloud events and about one picture of the screen per second; "Protokoll teilen" packs
+  it into a zip with a viewer (pictures and events on one timeline) and opens the share sheet
+  (WhatsApp, mail; a computer saves it to Downloads). Codes and tokens stay out of it.
+
 ## [0.45.0] - 2026-12-03
 
 n0te for iPad: the tablet app on iPadOS.

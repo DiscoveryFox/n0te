@@ -55,6 +55,21 @@
                 <data android:path="/n0te/j/" />
             </intent-filter>
         </activity>
+        <!-- Back from signing in to Google / Microsoft (the browser goes to n0te://cloud-done): to
+             the settings, and away again at once. -->
+        <activity
+            android:name=".CloudDoneActivity"
+            android:exported="true"
+            android:noHistory="true"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="n0te" android:host="cloud-done" />
+            </intent-filter>
+        </activity>
         <activity
             android:name=".NotebookActivity"
             android:exported="false"

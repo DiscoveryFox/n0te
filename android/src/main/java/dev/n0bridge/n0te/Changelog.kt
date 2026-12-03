@@ -11,6 +11,13 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("0.46.0", "3. Dez. 2026", "Deine eigene Cloud", listOf(
+            "Neu: Einstellungen → Cloud & Backup – Google Drive, OneDrive oder (auf dem iPad) iCloud Drive als Briefkasten zwischen deinen Geräten und für Backups, Ende-zu-Ende-verschlüsselt: der Anbieter sieht nur Zufallsdaten",
+            "Einmal anmelden genügt: gekoppelte Geräte bekommen das Konto über die direkte, verschlüsselte Verbindung mit",
+            "Backups stündlich, alle 6 Stunden, täglich oder wöchentlich, aufgehoben 4 Wochen bis für immer, eins vor jedem Update – ein Notizbuch oder alles zurückholen: als Kopie, auf ein neues Gerät oder auf allen Geräten auf diesen Stand gesetzt",
+            "Ein Wiederherstellungscode öffnet die Daten, falls du alle Geräte verlierst – n0te zeigt ihn beim Einrichten",
+            "Neu: Einstellungen → Diagnose → Testmodus – zeichnet jede Berührung, jeden Knopf und etwa jede Sekunde ein Bild des Bildschirms auf; „Protokoll teilen“ schickt alles als eine Datei per WhatsApp oder Mail",
+        )),
         Entry("0.45.0", "3. Dez. 2026", "n0te fürs iPad", listOf(
             "Neu: n0te gibt es jetzt auch fürs iPad (iPadOS 17 oder neuer, mit dem Apple Pencil) – dieselben Notizbücher, mit diesem Tablet und dem Laptop gekoppelt",
             "Ein Einladungslink, der ankommt, während ein Notizbuch offen ist, zeigt seinen Dialog jetzt sofort",
