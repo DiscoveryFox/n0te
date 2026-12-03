@@ -188,6 +188,8 @@ pub fn before_launch() {
     let _ = <Application as objc2::ClassType>::class();
     let _ = <AppDelegate as objc2::ClassType>::class();
     n0te_platform::set_opener(super::open);
+    // The cloud's iCloud Drive folders: through their bookmarks, coordinated with iCloud.
+    n0te_cloud::manager::set_folder_io(super::cloudio::make);
     observe_lifecycle();
 }
 

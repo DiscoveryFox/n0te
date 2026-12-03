@@ -28,6 +28,8 @@ pub enum Section {
     Design,
     /// Pairing and sync with the other device ("Tablet" in n0te Laptop, "Laptop" in n0te Tablet).
     Devices,
+    /// Sync and backups in the user's cloud (Google Drive, OneDrive, iCloud Drive / a folder).
+    Cloud,
     /// The touchpad; n0te Tablet: the pen and fingers too.
     Input,
     Pages,
@@ -50,6 +52,7 @@ impl Section {
             Section::Design => tr("Design"),
             Section::Devices if tablet => tr("Laptop"),
             Section::Devices => tr("Tablet"),
+            Section::Cloud => tr("Cloud & Backup"),
             Section::Input if tablet => tr("Stift & Eingabe"),
             Section::Input => tr("Eingabe"),
             Section::Pages => tr("Seiten & Ansicht"),
@@ -67,7 +70,7 @@ impl Section {
 /// The sections this program shows.
 pub fn sections() -> Vec<Section> {
     use Section::*;
-    let mut v = vec![Design, Devices, Input, Pages, Paper, Text, Language];
+    let mut v = vec![Design, Devices, Cloud, Input, Pages, Paper, Text, Language];
     if crate::updater::supported() {
         v.push(Updates);
     }
@@ -123,7 +126,12 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::Section(sec) => {
             app.settings_page.section = sec;
             app.size_text = None;
-            return iced::widget::operation::snap_to(content_id(), iced::widget::operation::RelativeOffset::START);
+            let top = iced::widget::operation::snap_to(content_id(), iced::widget::operation::RelativeOffset::START);
+            return match sec {
+                Section::Cloud => Task::batch([top, crate::cloud_ui::refresh()]),
+                Section::Diagnose => Task::batch([top, Task::done(Message::Cloud(crate::cloud_ui::Msg::DiagRefresh))]),
+                _ => top,
+            };
         }
         Msg::Ai(on) => app.settings_page.ai = on,
         Msg::AiPaste => {
@@ -230,7 +238,7 @@ fn label_lh() -> LineHeight {
 }
 
 /// A caption in the design's voice with Android's line height.
-fn caption<'a>(t: &str) -> text::Text<'a> {
+pub(crate) fn caption<'a>(t: &str) -> text::Text<'a> {
     theme::caption(t).line_height(label_lh())
 }
 
@@ -298,7 +306,7 @@ fn dot<'a>(d: f32, c: Color) -> Element<'a, Message> {
 // --- the building blocks (SettingsActivity's Card, Toggle, SliderRow) -------------------------------
 
 /// A titled group: the caption, a line under it, the group (as wide as 820 px at most).
-fn card<'a>(title: &str, sub: Option<&str>, body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+pub(crate) fn card<'a>(title: &str, sub: Option<&str>, body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
     let body = container(body).padding([8, 0]).width(Length::Fill).style(theme::group);
     titled(title, sub, body.into())
 }
@@ -313,7 +321,7 @@ fn titled<'a>(title: &str, sub: Option<&str>, body: Element<'a, Message>) -> Ele
 }
 
 /// A setting that is on or off: its name, a line under it, the switch; the whole row toggles.
-fn toggle<'a>(title: &str, sub: Option<&str>, value: bool, m: Message) -> Element<'a, Message> {
+pub(crate) fn toggle<'a>(title: &str, sub: Option<&str>, value: bool, m: Message) -> Element<'a, Message> {
     let mut words = column![text(title.to_string()).size(15).color(p().text)];
     if let Some(sub) = sub {
         words = words.push(text(sub.to_string()).size(12).color(p().muted));
@@ -334,13 +342,13 @@ fn slider_row<'a>(title: &str, value: f32, range: std::ops::RangeInclusive<f32>,
 }
 
 /// One of a few choices in a row that wraps (Choice in a FlowRow).
-fn choices<'a>(items: Vec<(&str, bool, Message)>) -> Element<'a, Message> {
+pub(crate) fn choices<'a>(items: Vec<(&str, bool, Message)>) -> Element<'a, Message> {
     let buttons: Vec<Element<'a, Message>> = items.into_iter().map(|(l, on, m)| ui::choice(l, on).on_press(m).into()).collect();
     container(Row::with_children(buttons).spacing(8).wrap().vertical_spacing(8)).padding([8, 16]).into()
 }
 
 /// A plain line in a group.
-fn note<'a>(t: impl Into<String>) -> Element<'a, Message> {
+pub(crate) fn note<'a>(t: impl Into<String>) -> Element<'a, Message> {
     text(t.into()).size(12).color(p().muted).into()
 }
 
@@ -356,6 +364,7 @@ fn section(app: &App, sec: Section) -> Vec<Element<'_, Message>> {
     match sec {
         Section::Design => vec![titled(tr("Design"), Some(tr("Farben, Formen und Schrift. Exportierte PDFs bleiben weiß.")), designs(app))],
         Section::Devices => vec![card(sec.label(), Some(tr("Sync direkt zwischen Tablet und Laptop, ohne Server und ohne n0bridge.")), devices(app))],
+        Section::Cloud => crate::cloud_ui::view(app),
         Section::Input => {
             let mut v = Vec::new();
             if crate::mode() == crate::Mode::Tablet {
@@ -422,7 +431,11 @@ fn section(app: &App, sec: Section) -> Vec<Element<'_, Message>> {
             choices(["auto", "de", "en"].into_iter().map(|v| (language_name(v), st.language == v, Message::Language(v.into()))).collect()),
         )],
         Section::Updates => vec![updates(app)],
-        Section::Diagnose => diagnose(app),
+        Section::Diagnose => {
+            let mut v = vec![crate::cloud_ui::diag_view(app)];
+            v.extend(diagnose(app));
+            v
+        }
         Section::News => news(),
         Section::About => vec![about()],
     }

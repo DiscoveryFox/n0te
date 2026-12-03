@@ -102,6 +102,8 @@ pub enum LiveEvent {
     /// As a guest: the connection to the notebook's owner came up / went down.
     Host { notebook: String, on: bool },
     Error { message: String },
+    /// The cloud's state changed (accounts, a backup, a sign-in): ask again.
+    Cloud,
     Disconnected,
 }
 
@@ -176,6 +178,7 @@ fn parse(line: &str) -> Option<LiveEvent> {
         "blob" => LiveEvent::Blob { id: s("id") },
         "host" => LiveEvent::Host { notebook: s("notebook"), on: v["on"].as_bool().unwrap_or(false) },
         "error" => LiveEvent::Error { message: s("message") },
+        "cloud" => LiveEvent::Cloud,
         _ => return None,
     })
 }
@@ -246,6 +249,7 @@ pub fn request(args: &[&str]) -> Result<String, String> {
 pub fn limit_for(command: &str) -> std::time::Duration {
     std::time::Duration::from_secs(match command {
         "accept" | "join" | "restore" => 120,
+        "cloud" => 60,
         "history" => 20,
         _ => 3,
     })

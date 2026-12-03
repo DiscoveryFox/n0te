@@ -26,6 +26,10 @@ use iced::{Padding, Subscription};
 #[cfg(target_os = "ios")]
 mod imp;
 #[cfg(target_os = "ios")]
+mod auth;
+#[cfg(target_os = "ios")]
+pub(crate) mod cloudio;
+#[cfg(target_os = "ios")]
 pub(crate) mod files;
 #[cfg(target_os = "ios")]
 pub(crate) mod vision;
@@ -44,6 +48,9 @@ pub enum Event {
     /// The on-screen keyboard now covers this much of the window's bottom (logical px; 0:
     /// hidden).
     Keyboard(f32),
+    /// A folder picked for the cloud (iCloud Drive): its path, a bookmark to reach it again
+    /// after a restart (base64), and its name as shown.
+    Folder { path: String, bookmark: String, name: String },
 }
 
 /// What a double tap / squeeze of the Apple Pencil should do (Settings › Apple Pencil).
@@ -109,6 +116,22 @@ pub fn subscription() -> Subscription<Event> {
 pub fn pick_files() {
     #[cfg(target_os = "ios")]
     files::pick();
+}
+
+/// Lets the person pick (or make) a folder in Files, for the cloud: iCloud Drive. It arrives as
+/// [`Event::Folder`]. Nothing happens elsewhere.
+pub fn pick_folder() {
+    #[cfg(target_os = "ios")]
+    files::pick_folder();
+}
+
+/// Signs in to Google or Microsoft in the system's sign-in sheet (the app stays in front, so
+/// the sync service inside it catches the answer). Nothing happens elsewhere.
+pub fn sign_in(url: &str) {
+    #[cfg(target_os = "ios")]
+    auth::sign_in(url);
+    #[cfg(not(target_os = "ios"))]
+    let _ = url;
 }
 
 /// Opens `target`: a link in the browser, a file in the share sheet. Err off iOS.

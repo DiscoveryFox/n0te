@@ -20,6 +20,8 @@ n0te-core.workspace = true
 n0te-pdf.workspace = true
 n0te-platform.workspace = true
 serde_json = "1"
+# Test mode: pictures of the window as JPEGs (cloud_ui.rs); the camera's MJPEG on Linux.
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "wayland", "x11", "crisp", "thread-pool", "canvas", "advanced", "highlighter", "image", "qr_code", "svg"] }
 raw-window-handle = "0.6"
 # Small page pictures drawn on the CPU once instead of as meshes every frame (inkpic.rs); the
@@ -70,6 +72,11 @@ objc2-vision = { version = "0.3", features = ["objc2-core-graphics", "objc2-core
 objc2-av-foundation = { version = "0.3", features = ["objc2-core-media", "objc2-core-video", "objc2-core-foundation"] }
 objc2-core-media = { version = "0.3", features = ["objc2-core-video"] }
 objc2-core-video = "0.3"
+# Signing in to Google / Microsoft for the cloud: the system's sign-in sheet (ios/auth.rs).
+objc2-authentication-services = "0.3"
+# The cloud's user (n0te-cloud): the iCloud Drive folder's coordinated access (ios/cloudio.rs).
+n0te-cloud.workspace = true
+data-encoding = "2"
 # Release checks (updater.rs): the reqwest/rustls iroh already uses, ring as crypto.
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }

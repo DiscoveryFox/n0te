@@ -193,6 +193,12 @@ pub enum Message {
     ShowSettings(bool),
     /// The settings screen: its sections, the AI dialog, paper for new notebooks (settings_ui.rs).
     SettingsUi(crate::settings_ui::Msg),
+    /// SETTINGS › Cloud & Backup and the test mode.
+    Cloud(crate::cloud_ui::Msg),
+    /// Test mode: time for a picture of the window.
+    DiagTick,
+    /// Test mode: the picture.
+    DiagShot(iced::window::Screenshot),
     SetTheme(&'static str),
     /// Designs: copy the AI instructions, read the clipboard, a design's text was read (from
     /// the clipboard or a dropped file), save the read one (and switch to it), drop it, copy an
@@ -467,6 +473,10 @@ pub struct App {
     pub crash: Option<String>,
     /// The sync service connection (None: not running).
     pub sync: Option<Arc<live::Session>>,
+    /// SETTINGS › Cloud & Backup (and the test mode's state).
+    pub cloud: crate::cloud_ui::State,
+    /// The window, for test mode's pictures.
+    pub diag_window: Option<iced::window::Id>,
     pub devices: Vec<live::Device>,
     devices_at: Option<Instant>,
     pub live_session: Option<LiveSession>,
@@ -631,6 +641,8 @@ impl App {
             designs_dir: std::env::temp_dir().join(format!("n0te-designs-{}", std::process::id())),
             crash: None,
             sync: None,
+            cloud: Default::default(),
+            diag_window: None,
             devices: Vec::new(),
             devices_at: None,
             live_session: None,
@@ -746,6 +758,8 @@ impl App {
             // Text boxes after a zoom: laid out exactly once it rests.
             if matches!(&self.screen, Screen::Notebook(s) if s.panes.iter().any(|o| o.zoomed_at.is_some())) { Subscription::run(settle_ticks).map(|_| Message::TextSettle) } else { Subscription::none() },
             live::subscription().map(Message::Live),
+            // Test mode: a picture of the window every second (kept only when it changed).
+            if n0te_platform::diag::enabled() { Subscription::run(crate::cloud_ui::diag_ticks).map(|_| Message::DiagTick) } else { Subscription::none() },
             crate::handover::subscription().map(Message::HandedOver),
             crate::ios::subscription().map(Message::Ios),
             crate::tour::subscription().map(Message::Tour),
@@ -1046,6 +1060,9 @@ impl App {
     /// Runs a message, then what it left to do in the background: headings to read (again), a
     /// search to run again after the notebook changed.
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        if n0te_platform::diag::enabled() {
+            crate::cloud_ui::diag_message(&message);
+        }
         let typing = self.editing.is_some();
         let task = self.handle(message);
         // n0te Tablet: the touch keyboard comes up when typing starts, and goes when it ends
@@ -1393,6 +1410,7 @@ impl App {
                 }
             }
             Message::WindowOpened(id) => {
+                self.diag_window = Some(id);
                 let gestures = iced::window::run(id, crate::gestures::wayland_display).map(Message::WaylandDisplay);
                 if crate::mode() == crate::Mode::Tablet {
                     return Task::batch([gestures, iced::window::run(id, crate::tablet::pen::attach).map(Message::PenAttached)]);
@@ -1974,6 +1992,8 @@ impl App {
                     crate::ios::Event::PencilTap(a) => self.pencil_tap(a),
                     // The view lays out around it (`ios::insets`); this message redraws.
                     crate::ios::Event::Keyboard(_) => Task::none(),
+                    // A folder picked for the cloud (iCloud Drive): connect it with its bookmark.
+                    crate::ios::Event::Folder { path, bookmark, name } => self.handle(Message::Cloud(crate::cloud_ui::Msg::Do(vec!["connect".into(), "folder".into(), path, bookmark, name]))),
                 };
             }
             Message::PickFiles => crate::ios::pick_files(),
@@ -2061,6 +2081,13 @@ impl App {
             Message::ShowHelp(on) => self.show_help = on,
             Message::ShowSettings(on) => self.show_settings = on,
             Message::SettingsUi(m) => return crate::settings_ui::update(self, m),
+            Message::Cloud(m) => return crate::cloud_ui::update(self, m),
+            Message::DiagTick => {
+                if let Some(id) = self.diag_window {
+                    return iced::window::screenshot(id).map(Message::DiagShot);
+                }
+            }
+            Message::DiagShot(shot) => crate::cloud_ui::diag_frame(shot),
             Message::SetTheme(id) => {
                 self.settings.theme = id.to_string();
                 if self.persist_settings { self.settings.save(); }
@@ -2838,6 +2865,7 @@ impl App {
             // The chip "Gast bei …" shows whether the owner is reachable.
             LiveEvent::Host { .. } => self.refresh_guests(),
             LiveEvent::Error { message } => self.say(format!("Sync: {message}")),
+            LiveEvent::Cloud => return crate::cloud_ui::refresh(),
             LiveEvent::Disconnected => self.sync = None,
         }
         Task::none()

@@ -1,0 +1,789 @@
+//! SETTINGS › Cloud & Backup: Google Drive, OneDrive and folders (iCloud Drive on the iPad):
+//! connecting (sign in once, in the browser), the recovery code, per account whether it syncs,
+//! how often it backs up and how long backups stay, the backups with every way of restoring.
+//! And SETTINGS › Diagnose › Testmodus: the detailed record to share when something goes wrong.
+//!
+//! Everything goes to the sync service as `cloud …` commands (JSON); the cloud itself runs
+//! there (n0te-cloud inside the engine). Requests run in the background: the window never
+//! waits for a provider.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use iced::widget::{Column, Space, button, column, container, row, text, text_input};
+use iced::{Alignment, Element, Length, Task};
+use serde_json::Value;
+
+use crate::app::{App, Message};
+use crate::i18n::{tr, trf};
+use crate::settings_ui::{caption, card, choices, note, toggle};
+use crate::theme::{self, p};
+use crate::ui::{self, Kind};
+
+/// What the screen keeps between messages.
+#[derive(Debug, Default)]
+pub struct State {
+    pub status: Option<Value>,
+    pub error: Option<String>,
+    /// The account whose backups are listed, and the list.
+    pub backups: Option<(String, Vec<Value>)>,
+    pub loading_backups: bool,
+    /// The backup whose notebooks are shown.
+    pub open_backup: Option<String>,
+    /// The recovery code typed (to open a locked account).
+    pub code: String,
+    /// The folder typed (computers).
+    pub folder: String,
+    /// A recovery code shown on request: (account, code).
+    pub shown_code: Option<(String, String)>,
+    /// A step that needs a second tap.
+    pub confirm: Option<Confirm>,
+    /// Test mode: what the record holds.
+    pub diag: Option<Value>,
+    /// Where the last shared record went.
+    pub diag_file: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Confirm {
+    Disconnect(String),
+    Wipe(String),
+    DeleteBackup(String, String),
+    /// account, backup, notebook (None: all), "copy" | "merge" | "revert"
+    Restore(String, String, Option<String>, &'static str),
+}
+
+#[derive(Debug, Clone)]
+pub enum Msg {
+    Refresh,
+    Got(Result<Value, String>),
+    /// A cloud command (its result refreshes the status).
+    Do(Vec<String>),
+    Done(Result<Value, String>),
+    Connect(&'static str),
+    Connected(Result<Value, String>),
+    FolderInput(String),
+    ConnectFolder,
+    PickFolder,
+    Code(String),
+    Unlock(String),
+    ShowCode(String),
+    GotCode(String, Result<Value, String>),
+    HideCode,
+    Backups(String),
+    GotBackups(String, Result<Value, String>),
+    CloseBackups,
+    OpenBackup(Option<String>),
+    Ask(Confirm),
+    Cancel,
+    Confirmed,
+    Copy(String),
+    // Test mode.
+    DiagRefresh,
+    DiagToggle(bool),
+    DiagShare,
+    DiagShared(Result<PathBuf, String>),
+    DiagClear,
+}
+
+fn msg(m: Msg) -> Message {
+    Message::Cloud(m)
+}
+
+/// A cloud command in the background. Providers can be slow (listing backups reads them): a
+/// minute before giving up.
+fn cloud(args: Vec<String>, done: fn(Result<Value, String>) -> Msg) -> Task<Message> {
+    Task::perform(
+        async move {
+            let mut full = vec!["cloud".to_string()];
+            full.extend(args);
+            let refs: Vec<&str> = full.iter().map(String::as_str).collect();
+            crate::live::request_within(&refs, Duration::from_secs(60)).and_then(|s| serde_json::from_str::<Value>(&s).map_err(|e| e.to_string()))
+        },
+        move |r| msg(done(r)),
+    )
+}
+
+fn args(a: &[&str]) -> Vec<String> {
+    a.iter().map(|s| s.to_string()).collect()
+}
+
+/// Asks for the status (on opening the section, and whenever the service says it changed).
+pub fn refresh() -> Task<Message> {
+    cloud(args(&["status"]), Msg::Got)
+}
+
+pub fn update(app: &mut App, m: Msg) -> Task<Message> {
+    let st = &mut app.cloud;
+    match m {
+        Msg::Refresh => return refresh(),
+        Msg::Got(r) => match r {
+            Ok(v) => {
+                st.status = Some(v);
+                st.error = None;
+            }
+            Err(e) => st.error = Some(e),
+        },
+        Msg::Do(a) => return cloud(a, Msg::Done),
+        Msg::Done(r) => {
+            if let Err(e) = r {
+                st.error = Some(e);
+            }
+            return refresh();
+        }
+        Msg::Connect(kind) => return cloud(args(&["connect", kind]), Msg::Connected),
+        Msg::Connected(r) => {
+            match r {
+                Ok(v) => {
+                    if let Some(url) = v["url"].as_str() {
+                        open_sign_in(url);
+                    }
+                    st.error = None;
+                }
+                Err(e) => st.error = Some(e),
+            }
+            return refresh();
+        }
+        Msg::FolderInput(s) => st.folder = s,
+        Msg::ConnectFolder => {
+            let f = st.folder.trim().to_string();
+            if f.is_empty() {
+                return Task::none();
+            }
+            st.folder.clear();
+            return cloud(vec!["connect".into(), "folder".into(), f], Msg::Done);
+        }
+        Msg::PickFolder => crate::ios::pick_folder(),
+        Msg::Code(s) => st.code = s,
+        Msg::Unlock(id) => {
+            let code = std::mem::take(&mut st.code);
+            return cloud(vec!["unlock".into(), id, code], Msg::Done);
+        }
+        Msg::ShowCode(id) => {
+            let id2 = id.clone();
+            return Task::perform(
+                async move { crate::live::request_within(&["cloud", "recovery-code", &id2], Duration::from_secs(10)).and_then(|s| serde_json::from_str::<Value>(&s).map_err(|e| e.to_string())) },
+                move |r| msg(Msg::GotCode(id.clone(), r)),
+            );
+        }
+        Msg::GotCode(id, r) => match r {
+            Ok(v) => st.shown_code = v["code"].as_str().filter(|c| !c.is_empty()).map(|c| (id, c.to_string())),
+            Err(e) => st.error = Some(e),
+        },
+        Msg::HideCode => st.shown_code = None,
+        Msg::Backups(id) => {
+            st.loading_backups = true;
+            st.open_backup = None;
+            st.backups = Some((id.clone(), Vec::new()));
+            let id2 = id.clone();
+            return Task::perform(
+                async move { crate::live::request_within(&["cloud", "backups", &id2], Duration::from_secs(120)).and_then(|s| serde_json::from_str::<Value>(&s).map_err(|e| e.to_string())) },
+                move |r| msg(Msg::GotBackups(id.clone(), r)),
+            );
+        }
+        Msg::GotBackups(id, r) => {
+            st.loading_backups = false;
+            match r {
+                Ok(v) => st.backups = Some((id, v["backups"].as_array().cloned().unwrap_or_default())),
+                Err(e) => st.error = Some(e),
+            }
+        }
+        Msg::CloseBackups => {
+            st.backups = None;
+            st.open_backup = None;
+        }
+        Msg::OpenBackup(f) => st.open_backup = f,
+        Msg::Ask(c) => st.confirm = Some(c),
+        Msg::Cancel => st.confirm = None,
+        Msg::Confirmed => {
+            let Some(c) = st.confirm.take() else { return Task::none() };
+            return match c {
+                Confirm::Disconnect(id) => {
+                    st.backups = None;
+                    cloud(vec!["disconnect".into(), id], Msg::Done)
+                }
+                Confirm::Wipe(id) => {
+                    st.backups = None;
+                    cloud(vec!["wipe".into(), id], Msg::Done)
+                }
+                Confirm::DeleteBackup(id, file) => {
+                    if let Some((_, list)) = &mut st.backups {
+                        list.retain(|b| b["file"].as_str() != Some(file.as_str()));
+                    }
+                    st.open_backup = None;
+                    cloud(vec!["delete-backup".into(), id, file], Msg::Done)
+                }
+                Confirm::Restore(id, file, nb, mode) => cloud(vec!["restore".into(), id, file, nb.unwrap_or_else(|| "*".into()), mode.into()], Msg::Done),
+            };
+        }
+        Msg::Copy(s) => return Task::done(Message::CopyText(s)),
+        Msg::DiagRefresh => {
+            let (events, frames, bytes) = n0te_platform::diag::summary();
+            st.diag = Some(serde_json::json!({ "on": n0te_platform::diag::enabled(), "events": events, "frames": frames, "bytes": bytes }));
+        }
+        Msg::DiagToggle(on) => {
+            if let Err(e) = n0te_platform::diag::set_enabled(on) {
+                st.error = Some(e.to_string());
+            }
+            // The service records too (same folder on computers; inside the app on the iPad).
+            let _ = crate::live::request(&["diag", if on { "on" } else { "off" }]);
+            return Task::done(msg(Msg::DiagRefresh));
+        }
+        Msg::DiagShare => {
+            n0te_platform::diag::log("diag", "Protokoll wird geteilt");
+            return Task::perform(async { export_record() }, |r| msg(Msg::DiagShared(r)));
+        }
+        Msg::DiagShared(r) => match r {
+            Ok(path) => {
+                let shown = crate::app::shown_path(&path);
+                st.diag_file = Some(path.clone());
+                if crate::ios::supported() {
+                    // The share sheet: WhatsApp, Mail, AirDrop, save to Files.
+                    let _ = crate::ios::open(path.as_os_str());
+                } else if let Some(dir) = path.parent() {
+                    let _ = n0te_platform::open_path(dir);
+                }
+                app.say(trf("Protokoll gespeichert: {}", &[&shown]));
+            }
+            Err(e) => app.cloud.error = Some(e),
+        },
+        Msg::DiagClear => {
+            let _ = n0te_platform::diag::clear();
+            return Task::done(msg(Msg::DiagRefresh));
+        }
+    }
+    Task::none()
+}
+
+/// The sign-in page: the browser on computers, the sign-in sheet on the iPad.
+fn open_sign_in(url: &str) {
+    if crate::ios::supported() {
+        crate::ios::sign_in(url);
+    } else {
+        let _ = n0te_platform::open_path(url);
+    }
+}
+
+/// The record as a zip in Downloads (with the service's view of sync and cloud, and the crash
+/// reports).
+fn export_record() -> Result<PathBuf, String> {
+    let mut extra: Vec<(String, Vec<u8>)> = Vec::new();
+    extra.push(("geraet.txt".into(), format!("{} {}\n{} {}\n", crate::app_name(), crate::updater::VERSION, std::env::consts::OS, std::env::consts::ARCH).into_bytes()));
+    if let Ok(s) = crate::live::request_within(&["status"], Duration::from_secs(5)) {
+        extra.push(("sync-status.txt".into(), s.into_bytes()));
+    }
+    if let Ok(s) = crate::live::request_within(&["cloud", "status"], Duration::from_secs(5)) {
+        extra.push(("cloud-status.json".into(), redact(&s).into_bytes()));
+    }
+    if let Ok(rd) = std::fs::read_dir(crate::crash::dir()) {
+        for e in rd.flatten() {
+            if let Ok(b) = std::fs::read(e.path()) {
+                extra.push((format!("absturz/{}", e.file_name().to_string_lossy()), b));
+            }
+        }
+    }
+    let log = n0te_platform::paths::runtime_dir().join("n0te-sync.log");
+    if let Ok(b) = std::fs::read(&log) {
+        extra.push(("n0te-sync.log".into(), b));
+    }
+    let dir = n0te_platform::paths::downloads().unwrap_or_else(n0te_platform::paths::cache_dir);
+    n0te_platform::diag::export(&dir, &extra).map_err(|e| e.to_string())
+}
+
+/// No e-mail addresses or folder paths in a shared record.
+fn redact(json: &str) -> String {
+    let Ok(mut v) = serde_json::from_str::<Value>(json) else { return String::new() };
+    if let Some(list) = v["accounts"].as_array_mut() {
+        for a in list {
+            for k in ["label", "path"] {
+                if let Some(s) = a[k].as_str() {
+                    let masked = match s.split_once('@') {
+                        Some((u, d)) => format!("{}…@{d}", u.chars().next().unwrap_or('?')),
+                        None => "…".into(),
+                    };
+                    a[k] = Value::String(masked);
+                }
+            }
+        }
+    }
+    v.to_string()
+}
+
+// --- view ----------------------------------------------------------------------------------
+
+fn size(bytes: u64) -> String {
+    let b = bytes as f32;
+    if b >= 1e9 {
+        format!("{} GB", crate::i18n::number(b / 1e9, 1))
+    } else if b >= 1e6 {
+        format!("{} MB", crate::i18n::number(b / 1e6, 1))
+    } else {
+        format!("{} KB", crate::i18n::number((b / 1e3).max(1.0), 0))
+    }
+}
+
+fn when(t: u64) -> String {
+    if t == 0 { tr("noch nie").to_string() } else { n0te_platform::local_time(t) }
+}
+
+fn state_text(state: &str) -> &'static str {
+    match state {
+        "ok" => tr("verbunden"),
+        "busy" => tr("arbeitet …"),
+        "error" => tr("Fehler"),
+        "locked" => tr("gesperrt"),
+        "login" => tr("Anmeldung nötig"),
+        _ => tr("verbindet …"),
+    }
+}
+
+/// SETTINGS › Cloud & Backup.
+pub fn view(app: &App) -> Vec<Element<'_, Message>> {
+    let st = &app.cloud;
+    let mut out: Vec<Element<'_, Message>> = Vec::new();
+    if app.sync.is_none() && st.status.is_none() {
+        out.push(card(tr("Cloud & Backup"), None, container(text(crate::live::service_hint()).size(13).color(p().accent)).padding([10, 16])));
+        return out;
+    }
+    let Some(s) = &st.status else {
+        out.push(card(tr("Cloud & Backup"), None, container(note(st.error.clone().unwrap_or_else(|| tr("Lädt …").into()))).padding([10, 16])));
+        return out;
+    };
+    if let Some(c) = &st.confirm {
+        out.push(confirm_view(c, s));
+    }
+    let accounts = s["accounts"].as_array().cloned().unwrap_or_default();
+    for a in &accounts {
+        out.push(account_view(app, a));
+    }
+    if let Some((id, list)) = &st.backups {
+        out.push(backups_view(st, id, list));
+    }
+    out.push(connect_view(st, s, accounts.is_empty()));
+    out.push(general_view(s));
+    out
+}
+
+fn account_view<'a>(app: &'a App, a: &Value) -> Element<'a, Message> {
+    let st = &app.cloud;
+    let id = a["id"].as_str().unwrap_or_default().to_string();
+    let kind = a["kind"].as_str().unwrap_or_default().to_string();
+    let state = a["state"].as_str().unwrap_or_default();
+    let mut col = column![].spacing(6);
+    let dot = match state {
+        "ok" => p().accent,
+        "busy" | "connecting" => p().text,
+        _ => p().accent,
+    };
+    col = col.push(
+        row![
+            text(if state == "ok" { "●" } else { "○" }).size(14).color(dot).width(22),
+            text(a["label"].as_str().unwrap_or_default().to_string()).size(15).color(p().text),
+            Space::new().width(8),
+            text(if state == "busy" { a["busy"].as_str().unwrap_or_default().to_string() } else { state_text(state).to_string() }).size(12).color(p().muted),
+        ]
+        .align_y(Alignment::Center),
+    );
+    if let Some(m) = a["message"].as_str().filter(|m| !m.is_empty()) {
+        col = col.push(text(m.to_string()).size(12).color(if matches!(state, "error" | "login" | "locked") { p().accent } else { p().muted }));
+    }
+    let mut facts = Vec::new();
+    if let Some(q) = a["quota"].as_object() {
+        let (used, total) = (q["used"].as_u64().unwrap_or(0), q["total"].as_u64().unwrap_or(0));
+        facts.push(if total > 0 { trf("{} von {} belegt", &[&size(used), &size(total)]) } else { trf("{} belegt", &[&size(used)]) });
+    }
+    if a["sync"].as_bool() == Some(true) {
+        facts.push(trf("abgeglichen: {}", &[&when(a["last_pull"].as_u64().unwrap_or(0))]));
+    }
+    if a["backup"].as_bool() == Some(true) {
+        facts.push(trf("letztes Backup: {}", &[&when(a["last_backup"].as_u64().unwrap_or(0))]));
+    }
+    if let Some(from) = a["shared_from"].as_str().filter(|f| !f.is_empty()) {
+        facts.push(trf("übernommen von {}", &[&from]));
+    }
+    if !facts.is_empty() {
+        col = col.push(text(facts.join(" · ")).size(12).font(theme::meta_font()).color(p().muted));
+    }
+    let mut body: Vec<Element<'a, Message>> = vec![container(col).padding([6, 16]).into()];
+
+    // Locked: the recovery code opens it.
+    if state == "locked" {
+        body.push(
+            container(
+                column![
+                    note(tr("Diese Cloud hat schon n0te-Daten, verschlüsselt mit einem Wiederherstellungscode. Gib ihn ein (oder koppele ein Gerät, das schon verbunden ist: es gibt den Schlüssel weiter).")),
+                    row![
+                        text_input(tr("Wiederherstellungscode"), &st.code).on_input(|s| msg(Msg::Code(s))).on_submit(msg(Msg::Unlock(id.clone()))).padding([10, 12]).size(14).font(theme::MONO).style(theme::field),
+                        ui::btn(tr("Entsperren"), Kind::Primary).on_press_maybe((!st.code.trim().is_empty()).then(|| msg(Msg::Unlock(id.clone())))),
+                    ]
+                    .spacing(8)
+                    .align_y(Alignment::Center),
+                ]
+                .spacing(8),
+            )
+            .padding([4, 16])
+            .into(),
+        );
+    }
+    if state == "login" && kind != "folder" {
+        let k: &'static str = if kind == "google" { "google" } else { "onedrive" };
+        body.push(container(ui::btn(tr("Neu anmelden"), Kind::Primary).on_press(msg(Msg::Connect(k)))).padding([4, 16]).into());
+    }
+    // A new vault: the code has to be put somewhere safe first.
+    if a["recovery_unconfirmed"].as_bool() == Some(true) {
+        let shown = st.shown_code.as_ref().filter(|(i, _)| *i == id).map(|(_, c)| c.clone());
+        let mut c = column![
+            text(tr("Wiederherstellungscode sichern")).size(15).color(p().accent),
+            note(tr("Deine Notizen liegen verschlüsselt in der Cloud. Verlierst du alle Geräte, öffnet nur dieser Code sie wieder. Schreib ihn auf oder speichere ihn in deinem Passwortmanager.")),
+        ]
+        .spacing(6);
+        match shown {
+            Some(code) => {
+                c = c.push(text(code.clone()).size(17).font(theme::MONO).color(p().text));
+                c = c.push(row![ui::btn(tr("Kopieren"), Kind::Secondary).on_press(msg(Msg::Copy(code))), ui::btn(tr("Ich habe ihn gesichert"), Kind::Primary).on_press(msg(Msg::Do(args(&["confirm-code", &id]))))].spacing(8));
+            }
+            None => c = c.push(ui::btn(tr("Code anzeigen"), Kind::Primary).on_press(msg(Msg::ShowCode(id.clone())))),
+        }
+        body.push(container(c).padding([8, 16]).into());
+    } else if let Some((_, code)) = st.shown_code.as_ref().filter(|(i, _)| *i == id) {
+        body.push(
+            container(column![text(code.clone()).size(17).font(theme::MONO).color(p().text), row![ui::btn(tr("Kopieren"), Kind::Secondary).on_press(msg(Msg::Copy(code.clone()))), ui::btn(tr("Ausblenden"), Kind::Quiet).on_press(msg(Msg::HideCode))].spacing(8)].spacing(6))
+                .padding([8, 16])
+                .into(),
+        );
+    }
+
+    let set = |key: &str, on: bool| msg(Msg::Do(args(&["set", &id, key, if on { "on" } else { "off" }])));
+    let sync = a["sync"].as_bool().unwrap_or(false);
+    let backup = a["backup"].as_bool().unwrap_or(false);
+    body.push(toggle(tr("Über diese Cloud synchronisieren"), Some(tr("Deine Geräte bekommen Änderungen auch, wenn sie sich nie direkt erreichen")), sync, set("sync", !sync)));
+    body.push(toggle(tr("Backups"), Some(tr("Stände zum Zurückholen: nach einem verlorenen Gerät oder einem Update, das etwas kaputt gemacht hat")), backup, set("backup", !backup)));
+    if backup {
+        let every = a["every_h"].as_u64().unwrap_or(24);
+        let every_msg = |h: &str| msg(Msg::Do(args(&["set", &id, "every_h", h])));
+        body.push(container(caption(tr("Wie oft"))).padding([6, 16]).into());
+        body.push(choices(vec![
+            (tr("Stündlich"), every == 1, every_msg("1")),
+            (tr("Alle 6 Stunden"), every == 6, every_msg("6")),
+            (tr("Täglich"), every == 24, every_msg("24")),
+            (tr("Wöchentlich"), every == 168, every_msg("168")),
+        ]));
+        let keep = a["retention"].as_str().unwrap_or("standard");
+        let keep_msg = |r: &str| msg(Msg::Do(args(&["set", &id, "retention", r])));
+        body.push(container(caption(tr("Wie lange aufheben"))).padding([6, 16]).into());
+        body.push(choices(vec![
+            (tr("Kurz (4 Wochen)"), keep == "short", keep_msg("short")),
+            (tr("Normal (1 Jahr)"), keep == "standard", keep_msg("standard")),
+            (tr("Lang (3 Jahre)"), keep == "long", keep_msg("long")),
+            (tr("Alle behalten"), keep == "all", keep_msg("all")),
+        ]));
+        let on_update = a["backup_on_update"].as_bool().unwrap_or(true);
+        body.push(toggle(tr("Backup vor jedem Update"), Some(tr("Nach einem Update sichert n0te den alten Stand, bevor es etwas ändert")), on_update, set("backup_on_update", !on_update)));
+    }
+    let blobs = a["blobs"].as_bool().unwrap_or(true);
+    body.push(toggle(tr("PDFs und Bilder mit hochladen"), Some(tr("Für vollständige Backups; aus: nur deine Schrift und Seiten")), blobs, set("blobs", !blobs)));
+    let protected = a["protected"].as_bool().unwrap_or(true);
+    body.push(toggle(
+        tr("Mit Wiederherstellungscode schützen"),
+        Some(if protected { tr("Ende-zu-Ende-verschlüsselt: ohne deine Geräte oder den Code kann niemand die Daten lesen") } else { tr("Aus: wer Zugang zu deinem Cloud-Konto hat, kann die Notizen lesen; ein neues Gerät braucht nur die Anmeldung") }),
+        protected,
+        msg(Msg::Do(args(&["protect", &id, if protected { "off" } else { "on" }]))),
+    ));
+    let mut actions = row![].spacing(8).align_y(Alignment::Center);
+    if state != "locked" {
+        actions = actions.push(ui::btn(tr("Jetzt abgleichen"), Kind::Secondary).on_press(msg(Msg::Do(args(&["sync-now", &id])))));
+        actions = actions.push(ui::btn(tr("Jetzt sichern"), Kind::Primary).on_press(msg(Msg::Do(args(&["backup-now", &id, tr("Von Hand")])))));
+        actions = actions.push(ui::btn(tr("Backups …"), Kind::Secondary).on_press(msg(Msg::Backups(id.clone()))));
+        if protected && a["recovery_unconfirmed"].as_bool() != Some(true) {
+            actions = actions.push(ui::btn(tr("Code anzeigen"), Kind::Quiet).on_press(msg(Msg::ShowCode(id.clone()))));
+        }
+    }
+    body.push(container(actions.wrap()).padding([8, 16]).into());
+    body.push(
+        container(row![ui::btn(tr("Trennen"), Kind::Quiet).on_press(msg(Msg::Ask(Confirm::Disconnect(id.clone())))), ui::btn(tr("Alles in dieser Cloud löschen"), Kind::Danger).on_press(msg(Msg::Ask(Confirm::Wipe(id.clone()))))].spacing(8))
+            .padding([0, 16])
+            .into(),
+    );
+    let title = format!("{} · {}", a["provider"].as_str().unwrap_or_default(), a["label"].as_str().unwrap_or_default());
+    card(&title, None, Column::with_children(body).spacing(2))
+}
+
+fn backups_view<'a>(st: &'a State, id: &str, list: &'a [Value]) -> Element<'a, Message> {
+    let mut col = column![].spacing(4);
+    if st.loading_backups {
+        col = col.push(note(tr("Lädt die Backups …")));
+    } else if list.is_empty() {
+        col = col.push(note(tr("Noch keine Backups.")));
+    }
+    for b in list {
+        let file = b["file"].as_str().unwrap_or_default().to_string();
+        let open = st.open_backup.as_deref() == Some(file.as_str());
+        let n = b["notebooks"].as_object().map(|m| m.len()).unwrap_or(0);
+        let mut line = format!("{} · {} · {}", when(b["at"].as_u64().unwrap_or(0)), b["name"].as_str().unwrap_or_default(), trf("{} Notizbücher", &[&n]));
+        if let Some(l) = b["label"].as_str().filter(|l| !l.is_empty()) {
+            line.push_str(&format!(" · {l}"));
+        }
+        line.push_str(&format!(" · {}", size(b["bytes"].as_u64().unwrap_or(0))));
+        col = col.push(
+            button(row![text(if open { "▾" } else { "▸" }).size(13).color(p().muted).width(18), text(line).size(13).color(p().text), Space::new().width(Length::Fill), text(if b["manual"].as_bool() == Some(true) { tr("von Hand") } else { "" }).size(11).color(p().muted)].align_y(Alignment::Center))
+                .padding([8, 12])
+                .width(Length::Fill)
+                .on_press(msg(Msg::OpenBackup(if open { None } else { Some(file.clone()) })))
+                .style(ui::item_style(open)),
+        );
+        if open {
+            let mut detail = column![].spacing(6).padding([4, 30]);
+            detail = detail.push(note(tr("Ein Notizbuch zurückholen: als Kopie neben das jetzige, oder das jetzige auf diesen Stand setzen (auf allen Geräten).")));
+            if let Some(nbs) = b["notebooks"].as_object() {
+                for (nb, title) in nbs {
+                    let t = title.as_str().unwrap_or_default().to_string();
+                    detail = detail.push(
+                        row![
+                            text(if t.is_empty() { tr("(ohne Titel)").to_string() } else { t }).size(13).color(p().text).width(Length::Fill),
+                            ui::btn(tr("Als Kopie"), Kind::Secondary).on_press(msg(Msg::Ask(Confirm::Restore(id.to_string(), file.clone(), Some(nb.clone()), "copy")))),
+                            ui::btn(tr("Auf diesen Stand setzen"), Kind::Quiet).on_press(msg(Msg::Ask(Confirm::Restore(id.to_string(), file.clone(), Some(nb.clone()), "revert")))),
+                        ]
+                        .spacing(8)
+                        .align_y(Alignment::Center),
+                    );
+                }
+            }
+            detail = detail.push(
+                row![
+                    ui::btn(tr("Alles wiederherstellen"), Kind::Primary).on_press(msg(Msg::Ask(Confirm::Restore(id.to_string(), file.clone(), None, "merge")))),
+                    ui::btn(tr("Alles auf diesen Stand setzen"), Kind::Secondary).on_press(msg(Msg::Ask(Confirm::Restore(id.to_string(), file.clone(), None, "revert")))),
+                    ui::btn(tr("Backup löschen"), Kind::Danger).on_press(msg(Msg::Ask(Confirm::DeleteBackup(id.to_string(), file.clone())))),
+                ]
+                .spacing(8)
+                .wrap(),
+            );
+            col = col.push(detail);
+        }
+    }
+    col = col.push(container(ui::btn(tr("Schließen"), Kind::Quiet).on_press(msg(Msg::CloseBackups))).padding([6, 0]));
+    card(tr("Backups"), Some(tr("Die neuesten zuerst, von allen deinen Geräten")), container(col).padding([6, 16]))
+}
+
+fn confirm_view<'a>(c: &Confirm, s: &Value) -> Element<'a, Message> {
+    let label = |id: &str| s["accounts"].as_array().and_then(|l| l.iter().find(|a| a["id"] == id)).and_then(|a| a["label"].as_str()).unwrap_or(id).to_string();
+    let (question, yes): (String, &str) = match c {
+        Confirm::Disconnect(id) => (trf("{} von diesem Gerät trennen? Die Daten in der Cloud bleiben.", &[&label(id)]), tr("Trennen")),
+        Confirm::Wipe(id) => (trf("Alles, was n0te in {} abgelegt hat, endgültig löschen – auch alle Backups? Deine Notizen auf den Geräten bleiben.", &[&label(id)]), tr("Endgültig löschen")),
+        Confirm::DeleteBackup(..) => (tr("Dieses Backup löschen?").to_string(), tr("Löschen")),
+        Confirm::Restore(_, _, nb, mode) => (
+            match (*mode, nb.is_some()) {
+                ("copy", _) => tr("Das Notizbuch aus dem Backup als Kopie wiederherstellen? Das jetzige bleibt, wie es ist.").to_string(),
+                ("revert", true) => tr("Das Notizbuch auf den Stand des Backups setzen? Was seitdem dazukam, verschwindet daraus, auf allen Geräten (das Backup von jetzt hält es fest).").to_string(),
+                ("revert", false) => tr("Alle Notizbücher auf den Stand des Backups setzen? Was seitdem dazukam, verschwindet, auf allen Geräten.").to_string(),
+                _ => tr("Alle Notizbücher aus dem Backup auf dieses Gerät holen? Fehlende kommen zurück, nichts wird gelöscht.").to_string(),
+            },
+            tr("Wiederherstellen"),
+        ),
+    };
+    let danger = matches!(c, Confirm::Wipe(_) | Confirm::DeleteBackup(..) | Confirm::Restore(_, _, _, "revert"));
+    card(
+        tr("Bitte bestätigen"),
+        None,
+        container(column![text(question).size(14).color(p().text), row![ui::btn(yes, if danger { Kind::Danger } else { Kind::Primary }).on_press(msg(Msg::Confirmed)), ui::btn(tr("Abbrechen"), Kind::Quiet).on_press(msg(Msg::Cancel))].spacing(8)].spacing(10)).padding([10, 16]),
+    )
+}
+
+fn connect_view<'a>(st: &'a State, s: &Value, first: bool) -> Element<'a, Message> {
+    let mut col = column![].spacing(10);
+    if first {
+        col = col.push(note(tr("Sync und Backups in deiner eigenen Cloud, zusätzlich zum direkten Sync zwischen deinen Geräten. Ende-zu-Ende-verschlüsselt: der Anbieter sieht nur Zufallsdaten. Einmal anmelden genügt: gekoppelte Geräte bekommen das Konto mit.")));
+    }
+    if let Some(l) = s["login"].as_object() {
+        let kind = l["kind"].as_str().unwrap_or_default();
+        let name = if kind == "google" { "Google Drive" } else { "OneDrive" };
+        col = col.push(text(trf("Anmeldung bei {} läuft im Browser …", &[&name])).size(14).color(p().text));
+        if let Some(e) = l["error"].as_str().filter(|e| !e.is_empty()) {
+            col = col.push(text(e.to_string()).size(12).color(p().accent));
+        }
+        let url = l["url"].as_str().unwrap_or_default().to_string();
+        col = col.push(row![ui::btn(tr("Seite erneut öffnen"), Kind::Secondary).on_press(msg(Msg::Copy(url.clone()))), ui::btn(tr("Abbrechen"), Kind::Quiet).on_press(msg(Msg::Do(args(&["cancel-login"]))))].spacing(8));
+    }
+    let google = s["providers"]["google"].as_bool().unwrap_or(false);
+    let onedrive = s["providers"]["onedrive"].as_bool().unwrap_or(false);
+    col = col.push(
+        row![
+            // Not set up in this build: plainly not a button to press.
+            ui::btn("Google Drive", if google { Kind::Primary } else { Kind::Quiet }).on_press_maybe(google.then(|| msg(Msg::Connect("google")))),
+            ui::btn("OneDrive", if onedrive { Kind::Primary } else { Kind::Quiet }).on_press_maybe(onedrive.then(|| msg(Msg::Connect("onedrive")))),
+        ]
+        .spacing(8),
+    );
+    if !google || !onedrive {
+        col = col.push(note(tr("Ausgegraut: in dieser n0te-Version noch nicht eingerichtet (es fehlt die App-Registrierung beim Anbieter).")));
+    }
+    if crate::ios::supported() {
+        col = col.push(ui::btn(tr("iCloud Drive: Ordner wählen"), Kind::Primary).on_press(msg(Msg::PickFolder)));
+        col = col.push(note(tr("Wähle (oder lege an) einen Ordner in iCloud Drive, z. B. „n0te“. iPadOS hält ihn mit iCloud abgeglichen.")));
+    } else {
+        col = col.push(
+            row![
+                text_input(tr("Ordner, z. B. iCloud Drive, Nextcloud oder ein USB-Stick"), &st.folder).on_input(|s| msg(Msg::FolderInput(s))).on_submit(msg(Msg::ConnectFolder)).padding([10, 12]).size(14).style(theme::field),
+                ui::btn(tr("Ordner verbinden"), Kind::Secondary).on_press_maybe((!st.folder.trim().is_empty()).then(|| msg(Msg::ConnectFolder))),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        );
+    }
+    if let Some(e) = &st.error {
+        col = col.push(text(e.clone()).size(12).color(p().accent));
+    }
+    if let Some(r) = s["result"].as_str().filter(|r| !r.is_empty()) {
+        col = col.push(text(r.to_string()).size(12).font(theme::meta_font()).color(p().muted));
+    }
+    card(tr("Verbinden"), None, container(col).padding([10, 16]))
+}
+
+fn general_view<'a>(s: &Value) -> Element<'a, Message> {
+    let g = &s["settings"];
+    let flag = |k: &str| g[k].as_bool().unwrap_or(false);
+    let set = |k: &str, on: bool| msg(Msg::Do(args(&["set-global", k, if on { "on" } else { "off" }])));
+    let every = g["pull_every_s"].as_u64().unwrap_or(120);
+    let every_msg = |v: &str| msg(Msg::Do(args(&["set-global", "pull_every_s", v])));
+    card(
+        tr("Allgemein"),
+        None,
+        column![
+            toggle(tr("Konten an meine Geräte weitergeben"), Some(tr("Gekoppelte Geräte bekommen Anmeldung und Schlüssel über die direkte, verschlüsselte Verbindung")), flag("share_accounts"), set("share_accounts", !flag("share_accounts"))),
+            toggle(tr("Pausieren"), Some(tr("Nichts hoch- oder herunterladen, bis du es wieder einschaltest")), flag("paused"), set("paused", !flag("paused"))),
+            container(caption(tr("Nach Änderungen anderer Geräte sehen"))).padding([6, 16]),
+            choices(vec![
+                (tr("Jede Minute"), every == 60, every_msg("60")),
+                (tr("Alle 2 Minuten"), every == 120, every_msg("120")),
+                (tr("Alle 10 Minuten"), every == 600, every_msg("600")),
+                (tr("Stündlich"), every == 3600, every_msg("3600")),
+            ]),
+        ]
+        .spacing(2),
+    )
+}
+
+/// SETTINGS › Diagnose › Testmodus.
+pub fn diag_view(app: &App) -> Element<'_, Message> {
+    let st = &app.cloud;
+    let on = n0te_platform::diag::enabled();
+    let mut col = column![toggle(
+        tr("Testmodus"),
+        Some(tr("Zeichnet genau auf, was n0te tut, mit einem Bild des Fensters etwa jede Sekunde – fast wie eine Bildschirmaufnahme")),
+        on,
+        msg(Msg::DiagToggle(!on))
+    )]
+    .spacing(6);
+    let mut inner = column![].spacing(8);
+    if let Some(d) = &st.diag {
+        inner = inner.push(note(trf("{} Ereignisse · {} Bilder · {}", &[&d["events"].as_u64().unwrap_or(0), &d["frames"].as_u64().unwrap_or(0), &size(d["bytes"].as_u64().unwrap_or(0))])));
+    }
+    inner = inner.push(
+        row![
+            ui::btn(tr("Protokoll teilen"), Kind::Primary).on_press(msg(Msg::DiagShare)),
+            ui::btn(tr("Aktualisieren"), Kind::Quiet).on_press(msg(Msg::DiagRefresh)),
+            ui::btn(tr("Löschen"), Kind::Quiet).on_press(msg(Msg::DiagClear)),
+        ]
+        .spacing(8),
+    );
+    inner = inner.push(note(if crate::ios::supported() {
+        tr("„Teilen“ packt alles in eine Datei und öffnet das Teilen-Menü (WhatsApp, Mail, AirDrop). Sie enthält Bilder deiner Notizen: schick sie nur, wem du sie zeigen willst.")
+    } else {
+        tr("„Teilen“ packt alles in eine Zip-Datei in Downloads und öffnet den Ordner: dann z. B. in WhatsApp oder eine Mail ziehen. Sie enthält Bilder deiner Notizen: schick sie nur, wem du sie zeigen willst.")
+    }));
+    if let Some(f) = &st.diag_file {
+        inner = inner.push(row![text(crate::app::shown_path(f)).size(12).font(theme::MONO).color(p().text).width(Length::Fill), ui::btn(tr("Öffnen"), Kind::Quiet).on_press(Message::OpenPath(f.parent().map(std::path::Path::to_path_buf).unwrap_or_default()))].spacing(8).align_y(Alignment::Center));
+    }
+    col = col.push(container(inner).padding([4, 16]));
+    card(tr("Testmodus"), Some(tr("Für Fehler, die nur bei dir auftreten: einschalten, den Fehler auslösen, Protokoll teilen.")), col)
+}
+
+// --- test mode: the record ---------------------------------------------------------------
+
+/// A tick a second while test mode is on (a picture of the window each time it changed).
+pub fn diag_ticks() -> iced::futures::stream::BoxStream<'static, ()> {
+    use iced::futures::StreamExt;
+    let (tx, rx) = iced::futures::channel::mpsc::unbounded();
+    std::thread::spawn(move || {
+        while n0te_platform::diag::enabled() && tx.unbounded_send(()).is_ok() {
+            std::thread::sleep(Duration::from_millis(1000));
+        }
+    });
+    rx.boxed()
+}
+
+/// Messages that only say that time passed or a picture is ready: not worth a line each.
+const QUIET: &[&str] = &["Tick", "TileReady", "FormulaReady", "DiagTick", "DiagShot", "Saved", "TextSettle", "WindowSize", "Polled", "Live(Presence", "Live(Stroke", "Live(Laser"];
+/// Messages that may carry a secret (a recovery code, a pairing code, what was copied): only
+/// their name goes in.
+const SECRET: &[&str] = &["Cloud(Code(", "Cloud(GotCode(", "Cloud(Unlock(", "Cloud(Got(", "Cloud(Copy(", "Cloud(Connected(", "CopyText(", "PairEnter(", "PairAccept", "PairAccepted(", "Join"];
+
+/// One line per message the app handles (what was clicked, typed, opened …).
+pub fn diag_message(m: &Message) {
+    use std::sync::Mutex;
+    static LAST: Mutex<Option<(String, std::time::Instant)>> = Mutex::new(None);
+    let full = format!("{m:?}");
+    if QUIET.iter().any(|q| full.starts_with(q)) {
+        return;
+    }
+    let name: String = full.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+    // A drag or a stream of moves: one line per 200 ms of the same kind.
+    {
+        let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+        let now = std::time::Instant::now();
+        if let Some((n, t)) = last.as_ref()
+            && *n == name
+            && now.duration_since(*t) < Duration::from_millis(200)
+        {
+            return;
+        }
+        *last = Some((name.clone(), now));
+    }
+    let line = if let Some(prefix) = SECRET.iter().find(|s| full.starts_with(**s)) {
+        format!("{} (Inhalt ausgelassen)", prefix.trim_end_matches('('))
+    } else if full.len() > 400 {
+        format!("{}…", full.chars().take(400).collect::<String>())
+    } else {
+        full
+    };
+    n0te_platform::diag::log("ui", line);
+}
+
+/// A picture of the window, shrunk to at most 1280 px wide and stored as a JPEG, on a thread
+/// of its own; skipped if nothing changed since the last one.
+pub fn diag_frame(shot: iced::window::Screenshot) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    std::thread::spawn(move || {
+        let (w, h) = (shot.size.width as usize, shot.size.height as usize);
+        if w == 0 || h == 0 || shot.rgba.len() < w * h * 4 {
+            return;
+        }
+        let step = w.div_ceil(1280).max(1);
+        let (ow, oh) = (w / step, h / step);
+        let mut rgb = Vec::with_capacity(ow * oh * 3);
+        for y in 0..oh {
+            for x in 0..ow {
+                let i = ((y * step) * w + x * step) * 4;
+                rgb.extend_from_slice(&shot.rgba[i..i + 3]);
+            }
+        }
+        let hash = blake3_like(&rgb);
+        if LAST.swap(hash, Ordering::Relaxed) == hash {
+            return;
+        }
+        let mut out = Vec::new();
+        if image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 62).encode(&rgb, ow as u32, oh as u32, image::ExtendedColorType::Rgb8).is_ok() {
+            n0te_platform::diag::frame(&out);
+        }
+    });
+}
+
+/// A quick 64-bit fingerprint (FNV-1a over every 7th byte): only "did the picture change".
+fn blake3_like(b: &[u8]) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &x in b.iter().step_by(7) {
+        h ^= x as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    h ^ b.len() as u64
+}

@@ -149,3 +149,58 @@ fn share(mtm: MainThreadMarker, path: &str) {
     let shown = block2::RcBlock::new(|| eprintln!("n0te: share sheet shown"));
     vc.presentViewController_animated_completion(&sheet, true, Some(&shown));
 }
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements; no Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "N0teFolderPickerDelegate"]
+    struct FolderPickerDelegate;
+
+    unsafe impl NSObjectProtocol for FolderPickerDelegate {}
+
+    unsafe impl UIDocumentPickerDelegate for FolderPickerDelegate {
+        #[unsafe(method(documentPicker:didPickDocumentsAtURLs:))]
+        fn picked(&self, _picker: &UIDocumentPickerViewController, urls: &NSArray<NSURL>) {
+            let Some(url) = urls.iter().next() else { return };
+            // The picker lends the folder: the bookmark is made while that lasts.
+            // SAFETY: plain calls on a file URL; balanced below.
+            let scoped = unsafe { url.startAccessingSecurityScopedResource() };
+            let bookmark = super::cloudio::bookmark(&url);
+            let path = url.path().map(|p| p.to_string()).unwrap_or_default();
+            let name = url.lastPathComponent().map(|n| n.to_string()).unwrap_or_default();
+            if scoped {
+                unsafe { url.stopAccessingSecurityScopedResource() };
+            }
+            match bookmark {
+                Some(b) if !path.is_empty() => super::send(Event::Folder { path, bookmark: b, name: format!("iCloud Drive/{name}") }),
+                _ => eprintln!("n0te: no bookmark for the picked folder"),
+            }
+        }
+
+        #[unsafe(method(documentPickerWasCancelled:))]
+        fn cancelled(&self, _picker: &UIDocumentPickerViewController) {}
+    }
+);
+
+impl FolderPickerDelegate {
+    fn new(mtm: MainThreadMarker) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(());
+        unsafe { msg_send![super(this), init] }
+    }
+}
+
+/// Shows the Files picker for a folder (iCloud Drive for the cloud; "New Folder" is in it).
+pub fn pick_folder() {
+    on_main(|mtm| {
+        let Some(vc) = presenter(mtm) else { return };
+        // SAFETY: UTType's constants are plain objects.
+        let types = NSArray::from_retained_slice(&[unsafe { objc2_uniform_type_identifiers::UTTypeFolder.retain() }]);
+        let picker = UIDocumentPickerViewController::initForOpeningContentTypes_asCopy(UIDocumentPickerViewController::alloc(mtm), &types, false);
+        picker.setAllowsMultipleSelection(false);
+        let delegate = FolderPickerDelegate::new(mtm);
+        picker.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
+        std::mem::forget(delegate);
+        vc.presentViewController_animated_completion(&picker, true, None);
+    });
+}
