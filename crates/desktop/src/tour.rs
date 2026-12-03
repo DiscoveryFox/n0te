@@ -146,7 +146,36 @@ impl App {
                 }
                 iced::Task::none()
             }
-            10 => {
+            10 if crate::ios::supported() => {
+                // Block letters "HI" (page points) through the handwriting reader (Vision).
+                let line = |x0: f32, y0: f32, x1: f32, y1: f32| -> Vec<n0te_core::ink::InkPoint> {
+                    (0..=20).map(|i| i as f32 / 20.0).map(|t| n0te_core::ink::InkPoint { x: x0 + (x1 - x0) * t, y: y0 + (y1 - y0) * t, pressure: 0.6, t_ms: (t * 200.0) as u32 }).collect()
+                };
+                let strokes = [line(0.0, 0.0, 0.0, 40.0), line(24.0, 0.0, 24.0, 40.0), line(0.0, 20.0, 24.0, 20.0), line(40.0, 0.0, 40.0, 40.0)];
+                let refs: Vec<&[n0te_core::ink::InkPoint]> = strokes.iter().map(|s| s.as_slice()).collect();
+                let read = crate::tablet::recognize::read_line(&refs);
+                eprintln!("n0te tour: step {step}: handwriting read by Vision: {read:?}");
+                iced::Task::none()
+            }
+            11 if crate::ios::supported() => match self.pdfs.first().map(|(p, _)| p.clone()) {
+                Some(pdf) => {
+                    say("the share sheet for a file");
+                    if let Err(e) = crate::ios::open(pdf.as_os_str()) {
+                        eprintln!("n0te tour: share sheet: {e}");
+                    }
+                    iced::Task::none()
+                }
+                None => {
+                    say("no file to share");
+                    iced::Task::none()
+                }
+            },
+            12 if crate::ios::supported() => {
+                say("the Files picker");
+                crate::ios::pick_files();
+                iced::Task::none()
+            }
+            10..=13 => {
                 say("done");
                 iced::Task::none()
             }

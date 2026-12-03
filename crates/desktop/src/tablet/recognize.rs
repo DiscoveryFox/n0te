@@ -113,6 +113,12 @@ pub fn read(input: Input) -> (Vec<IndexLine>, Vec<String>) {
     (put, input.drop)
 }
 
+/// Up to three readings of one line of strokes (page points), best first: the system's
+/// recognizer as the search uses it (the tour checks it on the iPad).
+pub fn read_line(strokes: &[&[InkPoint]]) -> Vec<String> {
+    recognize(strokes, "")
+}
+
 /// Up to three readings of one line of strokes, best first (empty: nothing read).
 fn recognize(strokes: &[&[InkPoint]], before: &str) -> Vec<String> {
     #[cfg(windows)]

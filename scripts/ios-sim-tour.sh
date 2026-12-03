@@ -64,8 +64,8 @@ SIMCTL_CHILD_N0TE_TOUR=1 SIMCTL_CHILD_N0TE_TOUR_STEP=15 SIMCTL_CHILD_RUST_BACKTR
 launcher=$!
 sleep 8
 xcrun simctl io "$udid" screenshot "$out/shot-start.png" >/dev/null 2>&1 || echo "screenshot failed"
-# One screenshot a moment after each step the app says it took (tour.rs: steps 0 to 10).
-for n in 0 1 2 3 4 5 6 7 8 9; do
+# One screenshot a moment after each step the app says it took (tour.rs: steps 0 to 12).
+for n in 0 1 2 3 4 5 6 7 8 9 10 11 12; do
 	waited=0
 	until grep -aq "n0te tour: step $n:" "$out/app.log" 2>/dev/null; do
 		sleep 1
