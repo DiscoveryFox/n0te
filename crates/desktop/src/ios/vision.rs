@@ -51,7 +51,10 @@ fn read_image(image: &CGImage) -> Option<Vec<String>> {
     request.setMinimumTextHeight(0.0);
     let handler = unsafe { VNImageRequestHandler::initWithCGImage_options(VNImageRequestHandler::alloc(), image, &NSDictionary::new()) };
     let as_request: Retained<VNRequest> = Retained::into_super(Retained::into_super(request.clone()));
-    handler.performRequests_error(&NSArray::from_retained_slice(&[as_request])).ok()?;
+    if let Err(e) = handler.performRequests_error(&NSArray::from_retained_slice(&[as_request])) {
+        eprintln!("n0te: Vision couldn't read: {}", e.localizedDescription());
+        return None;
+    }
     let results = request.results()?;
     // One observation per piece of text found, left to right; their best readings make the
     // line, the first piece's other readings vary it.

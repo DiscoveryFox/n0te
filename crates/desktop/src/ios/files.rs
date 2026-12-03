@@ -146,5 +146,6 @@ fn share(mtm: MainThreadMarker, path: &str) {
         pop.setSourceView(Some(view));
         pop.setSourceRect(CGRect { origin: CGPoint { x: b.size.width / 2.0, y: b.size.height - 40.0 }, size: CGSize { width: 1.0, height: 1.0 } });
     }
-    vc.presentViewController_animated_completion(&sheet, true, None);
+    let shown = block2::RcBlock::new(|| eprintln!("n0te: share sheet shown"));
+    vc.presentViewController_animated_completion(&sheet, true, Some(&shown));
 }
