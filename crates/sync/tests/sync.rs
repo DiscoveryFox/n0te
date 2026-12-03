@@ -733,3 +733,57 @@ fn history_checkpoint_and_restore_through_the_engine() {
     assert_eq!(strokes(&r, &copy, &sheet), 2);
     assert_eq!(strokes(&r, &nb, &sheet), 3);
 }
+
+fn verdict(e: &Engine, nb: &str) -> String {
+    e.sync_states().into_iter().find(|s| s.notebook == nb).map(|s| s.verdict().to_string()).unwrap_or_default()
+}
+
+#[test]
+fn the_library_mark_says_whether_a_notebook_reached_the_other_devices() {
+    let (ra, rb) = (root("ma"), root("mb"));
+    let a = engine(&ra, "Laptop");
+    let (nb, sheet) = notebook_with_strokes(&ra, "Mark", 1);
+    // No other device, no cloud: nothing to show.
+    assert_eq!(verdict(&a, &nb), "none");
+    let mut b = engine(&rb, "Tablet");
+    pair(&a, &b);
+    a.notify_local_change(&nb);
+    wait("arrives on B", || strokes(&rb, &nb, &sheet) == 1);
+    wait("A: synced with the tablet", || verdict(&a, &nb) == "synced");
+    wait("B: synced with the laptop", || verdict(&b, &nb) == "synced");
+    let s = a.sync_states().into_iter().find(|s| s.notebook == nb).unwrap();
+    assert!(s.behind.is_empty() && s.synced.len() == 1 && s.cloud.is_none(), "{s:?}");
+
+    // B goes away; A writes on: not on the tablet yet (and the tablet is offline).
+    b.shutdown();
+    drop(b);
+    wait("A sees B offline", || a.devices().iter().all(|d| !d.online));
+    add_strokes(&ra, &nb, &sheet, 1);
+    wait("A: behind", || verdict(&a, &nb) == "behind");
+    let s = a.sync_states().into_iter().find(|s| s.notebook == nb).unwrap();
+    assert_eq!(s.behind, vec!["Tablet".to_string()]);
+
+    // B coming back brings it in sync again (B finds A where it was).
+    let mut b = engine(&rb, "Tablet");
+    wait("B gets the new stroke", || strokes(&rb, &nb, &sheet) == 2);
+    wait("A: synced again", || verdict(&a, &nb) == "synced");
+    wait("B: synced again", || verdict(&b, &nb) == "synced");
+
+    // A restarts (B stays): the mark is remembered, and stays once they meet again.
+    drop(a);
+    let a = engine(&ra, "Laptop");
+    assert_eq!(verdict(&a, &nb), "synced", "remembered across a restart");
+    wait("online again", || a.devices().iter().all(|d| d.online));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(verdict(&a, &nb), "synced");
+
+    // Behind is remembered too.
+    b.shutdown();
+    drop(b);
+    wait("A sees B offline", || a.devices().iter().all(|d| !d.online));
+    add_strokes(&ra, &nb, &sheet, 1);
+    wait("A: behind", || verdict(&a, &nb) == "behind");
+    drop(a);
+    let a = engine(&ra, "Laptop");
+    assert_eq!(verdict(&a, &nb), "behind", "remembered as not synced");
+}

@@ -153,6 +153,18 @@ pub struct FfiSyncStatus {
     pub system_dns: bool,
 }
 
+/// How far a notebook got to the other own devices and the cloud (the library's mark).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiNbSync {
+    pub notebook: String,
+    /// "synced", "syncing", "behind" or "none" (no other device, no cloud).
+    pub verdict: String,
+    /// Own devices that lack something of it (or have something this one lacks), by name.
+    pub behind: Vec<String>,
+    /// None without cloud sync; Some(true) when the cloud has all of it.
+    pub cloud: Option<bool>,
+}
+
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct FfiCheckpoint {
     /// Unix seconds (pass to `restore_as_copy`).
@@ -274,6 +286,10 @@ impl SyncEngine {
                 system_dns: crate::android::context_installed(),
             })
         })
+    }
+    /// Per notebook: synced with every own device (and the cloud), on its way, or not yet.
+    pub fn sync_states(&self) -> R<Vec<FfiNbSync>> {
+        self.with(|e| Ok(e.sync_states().into_iter().map(|s| FfiNbSync { verdict: s.verdict().to_string(), notebook: s.notebook, behind: s.behind, cloud: s.cloud }).collect()))
     }
     /// A command for the cloud (Google Drive, OneDrive, folders): `["status"]`,
     /// `["connect", "google"]`, `["backup-now", "google-1"]` … Answers JSON (see

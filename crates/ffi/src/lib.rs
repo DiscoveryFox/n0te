@@ -22,6 +22,7 @@ mod android;
 mod edit;
 mod instruments;
 mod laser;
+mod tape;
 pub mod sync;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]

@@ -437,6 +437,21 @@ impl Repo {
         Ok(Some(r))
     }
 
+    /// Whether a document of notebook `nb` changed here since it was last uploaded (by its
+    /// files' size and time, as a push judges it).
+    pub fn pending(&self, lib: &Library, nb: &str) -> bool {
+        let st = self.state.lock().unwrap();
+        let fresh = |key: String, path: Option<PathBuf>| match (path.as_deref().and_then(stamp), st.files.get(&key)) {
+            (None, _) => true,
+            (Some(now), Some(m)) => m.stamp == now,
+            (Some(_), None) => false,
+        };
+        if !fresh(format!("{nb}/index"), lib.index_file(nb).ok()) {
+            return true;
+        }
+        !lib.sheet_ids_on_disk(nb).unwrap_or_default().into_iter().all(|sid| fresh(format!("{nb}/{sid}"), lib.sheet_file(nb, &sid).ok()))
+    }
+
     /// Whether an object this device thinks is uploaded is still there. Asked of the provider only
     /// for objects the last head didn't name: another device's clean-up may have taken one that
     /// nothing needed for days (a PDF imported again, a notebook back from the trash).

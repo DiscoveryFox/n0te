@@ -25,6 +25,7 @@ pub mod shapes;
 pub mod sheet;
 pub mod snap;
 pub mod store;
+pub mod tape;
 pub mod versions;
 
 pub use error::{Error, Result};

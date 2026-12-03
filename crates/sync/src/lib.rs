@@ -38,7 +38,7 @@ mod recognize {
 mod engine;
 mod state;
 
-pub use engine::{DeviceInfo, Engine, EngineOptions, GuestInfo, InviteInfo, InviteOptions, JoinedInfo, Status};
+pub use engine::{DeviceInfo, Engine, EngineOptions, GuestInfo, InviteInfo, InviteOptions, JoinedInfo, NbSync, Status};
 pub use state::Banned;
 
 /// Android: lets iroh read the active network's DNS servers over JNI. Without it iroh falls

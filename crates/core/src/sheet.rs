@@ -12,6 +12,7 @@ use crate::ids;
 use crate::ink::{self, Brush, InkPoint, Rect};
 use crate::plot::{LabelMode, LineStyle, Obj, Plot, PointStyle, Slider, Snap, Style};
 use crate::scribble;
+use crate::tape::{Tape, TapeObj};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stroke {
@@ -368,6 +369,58 @@ impl Sheet {
         }
     }
 
+    // --- masking tape ------------------------------------------------------------------------
+
+    /// Lays a masking tape over the page (see [`crate::tape`]); returns its id. Apps that
+    /// predate tapes skip it.
+    pub fn add_tape(&self, t: &Tape) -> Result<String> {
+        if ![t.x0, t.y0, t.x1, t.y1, t.w].iter().all(|v| v.is_finite()) || t.w <= 0.0 {
+            return Err(Error::Invalid("tape: bad band".into()));
+        }
+        let id = ids::new_id(self.doc.peer_id());
+        let m = self.objects.insert_container(&id, LoroMap::new())?;
+        m.insert("kind", "tape")?;
+        let z = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0);
+        m.insert("z", z)?;
+        write_tape(&m, t)?;
+        self.doc.commit();
+        Ok(id)
+    }
+
+    /// The page's tapes, bottom to top (the newest last).
+    pub fn tapes(&self) -> Vec<TapeObj> {
+        let mut out: Vec<(f64, TapeObj)> = Vec::new();
+        self.objects.for_each(|k, v| {
+            if let ValueOrContainer::Container(Container::Map(m)) = v
+                && map_str(&m, "kind").as_deref() == Some("tape")
+            {
+                let f = |key: &str| map_f64(&m, key).unwrap_or(0.0) as f32;
+                let color = map_f64(&m, "color").map_or(0xFFB8C4D6, |c| c as i64 as u32);
+                let tape = Tape { x0: f("x0"), y0: f("y0"), x1: f("x1"), y1: f("y1"), w: f("w"), color };
+                out.push((map_f64(&m, "z").unwrap_or(0.0), TapeObj { id: k.to_string(), tape }));
+            }
+        });
+        out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
+        out.into_iter().map(|(_, t)| t).collect()
+    }
+
+    /// The topmost tape at (x, y) (`tol` page points around counted in).
+    pub fn tape_at(&self, x: f32, y: f32, tol: f32) -> Option<String> {
+        self.tapes().into_iter().rev().find(|t| t.tape.contains(x, y, tol)).map(|t| t.id)
+    }
+
+    /// The tapes an eraser path touches (x, y, radius per dab).
+    pub fn tapes_on(&self, path: &[(f32, f32, f32)]) -> Vec<String> {
+        self.tapes().into_iter().filter(|t| path.iter().any(|&(x, y, r)| t.tape.touches(x, y, r))).map(|t| t.id).collect()
+    }
+
+    fn tape_map(&self, id: &str) -> Option<LoroMap> {
+        match self.objects.get(id) {
+            Some(ValueOrContainer::Container(Container::Map(m))) if map_str(&m, "kind").as_deref() == Some("tape") => Some(m),
+            _ => None,
+        }
+    }
+
     /// An image's or a plot's map: the objects that are a box on the page.
     fn boxed_map(&self, id: &str) -> Option<LoroMap> {
         match self.objects.get(id) {
@@ -560,6 +613,14 @@ impl Sheet {
                 m.insert("h", (f("h") * scale) as f64)?;
                 continue;
             }
+            if let Some(m) = self.tape_map(id)
+                && let Some(t) = self.tapes().into_iter().find(|t| t.id == *id)
+            {
+                let at = |x: f32, y: f32| (ox + (x - ox) * scale + dx, oy + (y - oy) * scale + dy);
+                let ((x0, y0), (x1, y1)) = (at(t.tape.x0, t.tape.y0), at(t.tape.x1, t.tape.y1));
+                write_tape(&m, &Tape { x0, y0, x1, y1, w: t.tape.w * scale, ..t.tape })?;
+                continue;
+            }
             if let Some(mut s) = self.stroke(id)? {
                 for p in &mut s.points {
                     p.x = ox + (p.x - ox) * scale + dx;
@@ -741,6 +802,9 @@ impl Sheet {
         for t in self.text_boxes() {
             take(Rect { x0: t.x, y0: t.y, x1: t.x + t.w, y1: t.y + text_box_height(&t) });
         }
+        for t in self.tapes() {
+            take(t.tape.bounds());
+        }
         b
     }
 
@@ -797,6 +861,14 @@ impl Sheet {
                 && let Some(m) = self.text_map(&t.id)
             {
                 m.insert(key, (if down { t.y } else { t.x } + d) as f64)?;
+                n += 1;
+            }
+        }
+        for t in self.tapes() {
+            if past(t.tape.bounds())
+                && let Some(m) = self.tape_map(&t.id)
+            {
+                write_tape(&m, &if down { t.tape.moved(0.0, d) } else { t.tape.moved(d, 0.0) })?;
                 n += 1;
             }
         }
@@ -1060,6 +1132,14 @@ impl Sheet {
     pub(crate) fn has_seen(&self, bytes: &[u8]) -> bool {
         *self.seen.lock().unwrap_or_else(|p| p.into_inner()) == Some(blake3::hash(bytes))
     }
+}
+
+fn write_tape(m: &LoroMap, t: &Tape) -> Result<()> {
+    for (k, v) in [("x0", t.x0), ("y0", t.y0), ("x1", t.x1), ("y1", t.y1), ("w", t.w)] {
+        m.insert(k, v as f64)?;
+    }
+    m.insert("color", t.color as i64)?;
+    Ok(())
 }
 
 fn map_str(m: &LoroMap, key: &str) -> Option<String> {
@@ -1846,6 +1926,39 @@ mod tests {
         s.remove(&[id]).unwrap();
         assert!(s.images().is_empty());
         assert!(s.add_image("x", 0.0, 0.0, 0.0, 10.0).is_err());
+    }
+
+    #[test]
+    fn tapes_are_laid_found_erased_moved_with_space_and_synced() {
+        let s = Sheet::create(5).unwrap();
+        let line: Vec<InkPoint> = (0..=10).map(|i| InkPoint { x: 10.0 + i as f32 * 10.0, y: 100.0, pressure: 0.5, t_ms: i * 5 }).collect();
+        s.add_stroke(Brush { width: 2.0, thinning: 0.0, color: 0xFF000000, kind: 0 }, &line).unwrap();
+        let t = Tape::drawn(0.0, 100.0, 120.0, 102.0, 22.0, crate::tape::color_for(0xFF1E40AF)).unwrap();
+        let a = s.add_tape(&t).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        let b = s.add_tape(&Tape { y0: 300.0, y1: 300.0, ..t }).unwrap();
+        assert_eq!(s.tapes().iter().map(|t| t.id.clone()).collect::<Vec<_>>(), vec![a.clone(), b.clone()], "bottom to top");
+        assert_eq!(s.tapes()[0].tape, t);
+        assert_eq!(s.strokes().len(), 1, "a tape is no stroke");
+        assert!(s.images().is_empty() && s.text_boxes().is_empty());
+        assert_eq!(s.tape_at(60.0, 108.0, 0.0), Some(a.clone()));
+        assert_eq!(s.tape_at(60.0, 200.0, 0.0), None);
+        assert_eq!(s.tapes_on(&[(60.0, 280.0, 10.0)]), vec![b.clone()]);
+        // Space inserted above the lower one moves only that one.
+        s.shift_below(200.0, 50.0).unwrap();
+        assert_eq!(s.tapes()[1].tape.y0, 350.0);
+        assert_eq!(s.tapes()[0].tape.y0, 100.0);
+        assert_eq!(s.beyond(crate::notebook::Axis::Down, 200.0).top, Some(350.0 - 11.0));
+        // Other devices get it; undo takes it away; remove deletes it.
+        let copy = Sheet::load(6, &s.snapshot().unwrap()).unwrap();
+        assert_eq!(copy.tapes().len(), 2);
+        let mark = s.version_mark();
+        s.remove(std::slice::from_ref(&b)).unwrap();
+        assert_eq!(s.tapes().len(), 1);
+        assert!(!s.changes_since(&mark).unwrap().gone.is_empty());
+        s.transform(std::slice::from_ref(&a), 10.0, 0.0, 1.0, 0.0, 0.0).unwrap();
+        assert_eq!(s.tapes()[0].tape.x0, 10.0);
+        assert!(s.add_tape(&Tape { w: f32::NAN, ..t }).is_err());
     }
 
     #[test]

@@ -222,6 +222,20 @@ impl Cloud {
         (self.listener)(e);
     }
 
+    /// Whether notebook `nb` has changes here that a syncing account's cloud doesn't have yet
+    /// (Some(true)), has it all (Some(false)), or None without an attached syncing account.
+    pub fn unsynced(&self, nb: &str) -> Option<bool> {
+        let ids: Vec<String> = self.settings.lock().unwrap().accounts.iter().filter(|a| a.sync).map(|a| a.id.clone()).collect();
+        let repos: Vec<Arc<Repo>> = {
+            let r = self.repos.lock().unwrap();
+            ids.iter().filter_map(|id| r.get(id).cloned()).collect()
+        };
+        if repos.is_empty() {
+            return None;
+        }
+        Some(repos.iter().any(|r| r.pending(&self.lib, nb)))
+    }
+
     /// Whether any account is set up (the engine only bothers then).
     pub fn active(&self) -> bool {
         !self.settings.lock().unwrap().accounts.is_empty()

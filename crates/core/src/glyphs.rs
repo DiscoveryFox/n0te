@@ -70,11 +70,14 @@ pub enum Glyph {
     Globe,
     Link,
     Crop,
+    Tape,
+    Synced,
+    Unsynced,
 }
 
 impl Glyph {
     /// Every glyph, in the Android app's order.
-    pub const ALL: [Glyph; 65] = [
+    pub const ALL: [Glyph; 68] = [
         Glyph::Bucket,
         Glyph::Loupe,
         Glyph::ArrowLeft,
@@ -140,6 +143,9 @@ impl Glyph {
         Glyph::Globe,
         Glyph::Link,
         Glyph::Crop,
+        Glyph::Tape,
+        Glyph::Synced,
+        Glyph::Unsynced,
     ];
 
     /// The Android name (`ARROW_LEFT`).
@@ -302,6 +308,23 @@ impl Glyph {
             Glyph::Globe => vec![Circle { cx: 12.0, cy: 12.0, r: 8.5, fill: false }, Oval { x: 8.0, y: 3.5, w: 8.0, h: 17.0, dash: None }, l(&[3.5, 12.0, 20.5, 12.0]), l(&[5.2, 7.8, 18.8, 7.8]), l(&[5.2, 16.2, 18.8, 16.2])],
             Glyph::Link => vec![Oval { x: 2.5, y: 8.0, w: 11.0, h: 8.0, dash: None }, Oval { x: 10.5, y: 8.0, w: 11.0, h: 8.0, dash: None }],
             Glyph::Crop => vec![l(&[7.0, 3.0, 7.0, 17.0, 21.0, 17.0]), l(&[3.0, 7.0, 17.0, 7.0, 17.0, 21.0])],
+            // Masking tape: a band with torn ends and two stripes.
+            Glyph::Tape => vec![
+                l(&[4.0, 8.0, 20.0, 8.0]),
+                l(&[4.0, 16.0, 20.0, 16.0]),
+                l(&[4.0, 8.0, 6.0, 10.0, 4.0, 12.0, 6.0, 14.0, 4.0, 16.0]),
+                l(&[20.0, 8.0, 18.0, 10.0, 20.0, 12.0, 18.0, 14.0, 20.0, 16.0]),
+                l(&[9.0, 10.0, 11.0, 14.0]),
+                l(&[13.0, 10.0, 15.0, 14.0]),
+            ],
+            // Synced: a check in a circle. Not yet: two arrows going round.
+            Glyph::Synced => vec![Circle { cx: 12.0, cy: 12.0, r: 8.5, fill: false }, l(&[8.0, 12.3, 11.0, 15.2, 16.2, 9.4])],
+            Glyph::Unsynced => vec![
+                Arc { x: 5.0, y: 5.0, w: 14.0, h: 14.0, start: 200.0, sweep: 130.0 },
+                l(&[18.2, 4.9, 18.1, 8.5, 14.9, 6.8]),
+                Arc { x: 5.0, y: 5.0, w: 14.0, h: 14.0, start: 20.0, sweep: 130.0 },
+                l(&[5.8, 19.1, 5.9, 15.5, 9.1, 17.2]),
+            ],
             // Swap the two panes: an arrow each way.
             Glyph::Swap => vec![l(&[4.0, 8.0, 20.0, 8.0]), l(&[16.0, 4.0, 20.0, 8.0, 16.0, 12.0]), l(&[20.0, 16.0, 4.0, 16.0]), l(&[8.0, 12.0, 4.0, 16.0, 8.0, 20.0])],
             Glyph::Pdf => vec![l(&[6.0, 3.0, 14.0, 3.0, 19.0, 8.0, 19.0, 21.0, 6.0, 21.0, 6.0, 3.0]), l(&[14.0, 3.0, 14.0, 8.0, 19.0, 8.0]), l(&[9.0, 14.0, 16.0, 14.0]), l(&[9.0, 17.0, 14.0, 17.0])],
@@ -395,7 +418,7 @@ mod tests {
             let svg = g.svg();
             assert!(svg.starts_with("<svg") && svg.ends_with("</svg>") && !svg.contains("NaN"), "{g:?}");
         }
-        assert_eq!(names.len(), 65);
+        assert_eq!(names.len(), 68);
         assert_eq!(Glyph::ArrowLeft.name(), "ARROW_LEFT");
         assert_eq!(Glyph::Pdf.name(), "PDF");
     }

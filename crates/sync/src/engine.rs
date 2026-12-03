@@ -125,6 +125,37 @@ pub struct Status {
     pub direct_addrs: usize,
 }
 
+/// How far a notebook has got to the user's other devices and the cloud
+/// ([`Engine::sync_states`]).
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct NbSync {
+    pub notebook: String,
+    /// Own devices that hold exactly what this one holds (as they last told us), by id.
+    pub synced: Vec<String>,
+    /// Own devices that lack something of it, or have something this one lacks, by name.
+    pub behind: Vec<String>,
+    /// One of those is connected right now: it is on its way.
+    pub syncing: bool,
+    /// The cloud: None without cloud sync, Some(true) when it has all of it.
+    pub cloud: Option<bool>,
+}
+
+impl NbSync {
+    /// "synced" (everywhere it goes), "syncing", "behind" (somewhere it hasn't got to yet) or
+    /// "none" (no other device and no cloud: nothing to show).
+    pub fn verdict(&self) -> &'static str {
+        if self.synced.is_empty() && self.behind.is_empty() && self.cloud.is_none() {
+            "none"
+        } else if self.behind.is_empty() && self.cloud != Some(false) {
+            "synced"
+        } else if self.syncing {
+            "syncing"
+        } else {
+            "behind"
+        }
+    }
+}
+
 /// Who is on the other end of a session.
 #[derive(Debug, Clone, PartialEq)]
 enum Kind {
@@ -172,6 +203,9 @@ struct Session {
     dialed_by_me: bool,
     /// What the peer has, as far as we know (from its announces and what we sent).
     their: Mutex<HashMap<(String, DocKey), Vec<u8>>>,
+    /// What the peer last announced per notebook (only what it said itself: the sync status
+    /// must not count what is merely on its way).
+    heard: Mutex<HashMap<String, NbState>>,
     blobs_in: Mutex<HashMap<String, Vec<u8>>>,
     wanted: Mutex<HashSet<String>>,
     ended: Notify,
@@ -220,6 +254,10 @@ struct Inner {
     owed: Mutex<HashMap<String, Vec<std::sync::Weak<Session>>>>,
     /// Sync and backups through the user's cloud (see n0te-cloud), started with the engine.
     cloud: std::sync::OnceLock<Arc<n0te_cloud::Cloud>>,
+    /// Own device id → notebook → fingerprint of the state both held last ([`state_digest`]),
+    /// kept in `<root>/sync/synced.json`: the library's sync marks survive restarts.
+    synced: Mutex<HashMap<String, HashMap<String, String>>>,
+    synced_dirty: AtomicBool,
 }
 
 /// Blobs waited for on behalf of peers at most (each a few bytes of bookkeeping).
@@ -271,6 +309,53 @@ fn merged(a: &[u8], b: &[u8]) -> Vec<u8> {
     }
 }
 
+/// A version vector as sorted (peer, counter) pairs (its encoding needn't be canonical).
+fn vv_pairs(v: &[u8]) -> Vec<(u64, i32)> {
+    let mut out: Vec<(u64, i32)> = VersionVector::decode(v).map(|vv| vv.iter().map(|(p, c)| (*p, *c)).filter(|(_, c)| *c > 0).collect()).unwrap_or_default();
+    out.sort_unstable();
+    out
+}
+
+/// A fingerprint of everything a notebook holds here (its documents' versions).
+fn state_digest(s: &NbState) -> String {
+    let mut h = blake3::Hasher::new();
+    h.update(b"index");
+    for (p, c) in vv_pairs(&s.index) {
+        h.update(&p.to_le_bytes());
+        h.update(&c.to_le_bytes());
+    }
+    let mut sheets: Vec<&(String, Vec<u8>)> = s.sheets.iter().collect();
+    sheets.sort_by(|a, b| a.0.cmp(&b.0));
+    for (sid, vv) in sheets {
+        let pairs = vv_pairs(vv);
+        if pairs.is_empty() {
+            continue;
+        }
+        h.update(sid.as_bytes());
+        for (p, c) in pairs {
+            h.update(&p.to_le_bytes());
+            h.update(&c.to_le_bytes());
+        }
+    }
+    h.finalize().to_hex()[..32].to_string()
+}
+
+/// Whether two states of a notebook hold the same (neither lacks anything of the other).
+fn same_state(a: &NbState, b: &NbState) -> bool {
+    if a.index.is_empty() || b.index.is_empty() || lacks(&a.index, &b.index) || lacks(&b.index, &a.index) {
+        return false;
+    }
+    let get = |s: &NbState, sid: &str| s.sheets.iter().find(|(k, _)| k == sid).map(|(_, v)| v.clone()).unwrap_or_default();
+    a.sheets.iter().chain(b.sheets.iter()).all(|(sid, _)| {
+        let (x, y) = (get(a, sid), get(b, sid));
+        !lacks(&x, &y) && !lacks(&y, &x)
+    })
+}
+
+fn synced_path(root: &Path) -> PathBuf {
+    root.join("sync").join("synced.json")
+}
+
 fn parse_id(s: &str) -> Result<EndpointId> {
     EndpointId::from_str(s).map_err(|_| Error::Invalid(format!("unbekanntes Gerät {s}")))
 }
@@ -279,6 +364,7 @@ impl Engine {
     /// Starts the engine for the library at `root` (the notes app's library directory).
     pub fn start(root: impl AsRef<Path>, opts: EngineOptions) -> Result<Engine> {
         let root = root.as_ref().to_path_buf();
+        let root_for_synced = root.clone();
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().thread_name("n0te-sync").build()?;
         let lib = Library::open_as(&root, "sync")?;
         let key = state::load_or_create_key(&root)?;
@@ -317,6 +403,8 @@ impl Engine {
             lobby: Mutex::new(Vec::new()),
             owed: Mutex::new(HashMap::new()),
             cloud: std::sync::OnceLock::new(),
+            synced: Mutex::new(std::fs::read(synced_path(&root_for_synced)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()),
+            synced_dirty: AtomicBool::new(false),
         });
         // Changes made before we started count as seen; the first announce covers them.
         for id in inner.lib.notebook_ids().unwrap_or_default() {
@@ -434,6 +522,9 @@ impl Engine {
             st.devices.retain(|d| d.id != id);
             st.save_devices()?;
         }
+        if self.inner.synced.lock().expect("synced").remove(id).is_some() {
+            self.inner.synced_dirty.store(true, Ordering::SeqCst);
+        }
         if let Some(s) = self.inner.sessions.lock().expect("sessions").remove(&own_key(pid)) {
             s.conn.close(4u32.into(), b"unpaired");
         }
@@ -478,6 +569,39 @@ impl Engine {
         let relay = addr.relay_urls().next().map(|u| u.to_string());
         let direct_addrs = addr.ip_addrs().count();
         Status { node_id: inner.ep.id().to_string(), devices: inner.device_infos(), guests, waiting, joined, last_sync, relay, direct_addrs }
+    }
+
+    /// Per notebook: which own devices hold exactly what this one holds (as they last told
+    /// us), which don't, and whether the cloud has it all. The library shows it as a mark.
+    pub fn sync_states(&self) -> Vec<NbSync> {
+        let inner = &self.inner;
+        let devices: Vec<(String, String)> = inner.state.lock().expect("state").devices.iter().map(|d| (d.id.clone(), d.name.clone())).collect();
+        let online: HashSet<String> = inner.sessions.lock().expect("sessions").values().filter(|s| s.kind == Kind::Own).map(|s| s.id()).collect();
+        let marks = inner.synced.lock().expect("synced").clone();
+        let cloud = inner.cloud.get().cloned();
+        let mut out = Vec::new();
+        for nb in inner.lib.notebook_ids().unwrap_or_default() {
+            if inner.lib.is_trashed(&nb) {
+                continue;
+            }
+            let mine = inner.my_state(&nb);
+            if mine.index.is_empty() {
+                continue;
+            }
+            let d = state_digest(&mine);
+            let (mut synced, mut behind, mut syncing) = (Vec::new(), Vec::new(), false);
+            for (id, name) in &devices {
+                if marks.get(id).and_then(|m| m.get(&nb)) == Some(&d) {
+                    synced.push(id.clone());
+                } else {
+                    behind.push(name.clone());
+                    syncing |= online.contains(id);
+                }
+            }
+            let cloud = cloud.as_ref().and_then(|c| c.unsynced(&nb)).map(|pending| !pending);
+            out.push(NbSync { notebook: nb, synced, behind, syncing, cloud });
+        }
+        out
     }
 
     /// Tell the engine a notebook was saved here (it also notices by itself within a second).
@@ -995,6 +1119,7 @@ impl Engine {
             });
             rt.shutdown_timeout(Duration::from_secs(1));
         }
+        inner.save_synced();
     }
 }
 
@@ -1327,6 +1452,7 @@ async fn run_session(inner: Arc<Inner>, peer: EndpointId, kind: Kind, est: Estab
         tx,
         dialed_by_me,
         their: Mutex::new(HashMap::new()),
+        heard: Mutex::new(HashMap::new()),
         blobs_in: Mutex::new(HashMap::new()),
         wanted: Mutex::new(HashSet::new()),
         ended: Notify::new(),
@@ -1406,6 +1532,7 @@ async fn flush_loop(inner: Arc<Inner>) {
         for nb in dirty {
             inner.announce(&nb);
         }
+        inner.save_synced();
     }
 }
 
@@ -1435,6 +1562,38 @@ async fn watch_loop(inner: Arc<Inner>) {
 }
 
 impl Inner {
+    /// After an own device told us its state of `nb` (or ours changed): both hold the same →
+    /// remembered as synced with it at this state; otherwise not synced with it.
+    fn note_sync(&self, s: &Session, nb: &str, mine: &NbState) {
+        if s.kind != Kind::Own || mine.index.is_empty() {
+            return;
+        }
+        let Some(theirs) = s.heard.lock().expect("heard").get(nb).cloned() else { return };
+        let dev = s.id();
+        let mut all = self.synced.lock().expect("synced");
+        let changed = if same_state(mine, &theirs) {
+            let d = state_digest(mine);
+            all.entry(dev).or_default().insert(nb.to_string(), d.clone()) != Some(d)
+        } else {
+            all.get_mut(&dev).is_some_and(|m| m.remove(nb).is_some())
+        };
+        if changed {
+            self.synced_dirty.store(true, Ordering::SeqCst);
+        }
+    }
+
+    fn save_synced(&self) {
+        if !self.synced_dirty.swap(false, Ordering::SeqCst) {
+            return;
+        }
+        let bytes = serde_json::to_vec(&*self.synced.lock().expect("synced")).unwrap_or_default();
+        let path = synced_path(&self.root);
+        let _ = std::fs::create_dir_all(path.parent().expect("parent"));
+        if n0te_core::store::write_atomic(&path, &bytes).is_err() {
+            self.synced_dirty.store(true, Ordering::SeqCst);
+        }
+    }
+
     fn mark_dirty(&self, notebook: &str) {
         self.dirty.lock().expect("dirty").insert(notebook.to_string());
         self.dirty_notify.notify_one();
@@ -1707,6 +1866,7 @@ impl Inner {
     fn announce(&self, nb: &str) {
         let mine = self.my_state(nb);
         for s in self.sessions_for(nb) {
+            self.note_sync(&s, nb, &mine);
             if !self.may_send(&s.kind) {
                 continue;
             }
@@ -1762,7 +1922,11 @@ impl Inner {
                 known.insert((nb.clone(), d.clone()), v.clone());
             }
         }
+        if s.kind == Kind::Own {
+            s.heard.lock().expect("heard").insert(nb.clone(), state.clone());
+        }
         let mine = self.my_state(&nb);
+        self.note_sync(s, &nb, &mine);
         if self.may_send(&s.kind) {
             self.send_missing(s, &mine, &theirs);
         }
@@ -1788,6 +1952,10 @@ impl Inner {
             DocKey::Index => self.lib.merge_notebook(&nb, &data),
             DocKey::Sheet(sid) => self.lib.merge_sheet(&nb, sid, &data),
         };
+        if matches!(changed, Ok(true)) && s.kind == Kind::Own {
+            let mine = self.my_state(&nb);
+            self.note_sync(s, &nb, &mine);
+        }
         match changed {
             Ok(true) => {
                 // Keep our own stamp bookkeeping from re-announcing this as a local change

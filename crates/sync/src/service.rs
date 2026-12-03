@@ -464,6 +464,8 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
             engine.set_share_view(arg(1, "on|off")? != "off");
             "OK".into()
         }
+        // Per notebook how far it got to the other devices and the cloud (the library's mark).
+        "sync-json" => serde_json::to_string(&engine.sync_states().iter().map(|s| serde_json::json!({ "notebook": s.notebook, "verdict": s.verdict(), "synced": s.synced, "behind": s.behind, "syncing": s.syncing, "cloud": s.cloud })).collect::<Vec<_>>()).unwrap_or_default(),
         "guests-json" => serde_json::to_string(&engine.status().guests.iter().map(|g| serde_json::json!({ "invite": g.invite, "notebook": g.notebook, "name": g.name, "device": g.device, "write": g.role == Role::ReadWrite })).collect::<Vec<_>>()).unwrap_or_default(),
         "set-expiry" => {
             let id = arg(1, "Einladungs-ID")?;
