@@ -19,8 +19,8 @@ android {
         applicationId = "dev.n0bridge.n0te"
         minSdk = 29
         targetSdk = 35
-        versionCode = 83
-        versionName = "0.45.0"
+        versionCode = 84
+        versionName = "0.46.0"
         // The tablet: arm64. Emulator tests add x86_64 (-Pn0te.abis="arm64-v8a x86_64").
         ndk { abiFilters += (project.findProperty("n0te.abis") as String? ?: "arm64-v8a").split(" ") }
     }
