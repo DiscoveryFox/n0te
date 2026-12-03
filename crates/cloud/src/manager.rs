@@ -572,28 +572,35 @@ impl Cloud {
         let me = self.arc();
         std::thread::Builder::new().name("n0te-cloud-login".into()).spawn(move || {
             let r = pending.wait(Duration::from_secs(900), &cancel).and_then(|tok| me.add_account(kind, tok));
-            let mut login = me.login.lock().unwrap();
-            let current = login.as_ref().is_some_and(|l| Arc::ptr_eq(&l.cancel, &cancel));
-            match r {
-                Ok(id) => {
-                    if current {
-                        *login = None;
+            // The lock only while the sign-in's state changes (never while telling anyone).
+            let attach = {
+                let mut login = me.login.lock().unwrap();
+                let current = login.as_ref().is_some_and(|l| Arc::ptr_eq(&l.cancel, &cancel));
+                match r {
+                    Ok(id) => {
+                        if current {
+                            *login = None;
+                        }
+                        Some(id)
                     }
-                    drop(login);
-                    *me.result.lock().unwrap() = format!("Verbunden mit {}", kind.label());
-                    me.queue(Job::Attach { id, share: true });
-                }
-                Err(Error::Cancelled) => {
-                    if current {
-                        *login = None;
+                    Err(Error::Cancelled) => {
+                        if current {
+                            *login = None;
+                        }
+                        None
+                    }
+                    Err(e) => {
+                        if current && let Some(l) = login.as_mut() {
+                            l.error = e.to_string();
+                        }
+                        n0te_platform::diag::error("cloud", format!("Anmeldung: {e}"));
+                        None
                     }
                 }
-                Err(e) => {
-                    if current && let Some(l) = login.as_mut() {
-                        l.error = e.to_string();
-                    }
-                    n0te_platform::diag::error("cloud", format!("Anmeldung: {e}"));
-                }
+            };
+            if let Some(id) = attach {
+                *me.result.lock().unwrap() = format!("Verbunden mit {}", kind.label());
+                me.queue(Job::Attach { id, share: true });
             }
             me.emit(CloudEvent::Status);
         })?;

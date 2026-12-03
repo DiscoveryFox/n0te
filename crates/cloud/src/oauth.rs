@@ -111,6 +111,18 @@ fn client_ids(kind: Kind) -> Option<ClientIds> {
 
 /// The provider for `kind`, if this build knows its client id.
 pub fn provider(kind: Kind) -> Option<Provider> {
+    let mut p = known_provider(kind)?;
+    // Tests: sign-in and token endpoints on a local fake server ("<auth url>|<token url>").
+    if let Ok(v) = std::env::var("N0TE_OAUTH_TEST_ENDPOINTS")
+        && let Some((auth, token)) = v.split_once('|')
+    {
+        p.auth_url = auth.to_string();
+        p.token_url = token.to_string();
+    }
+    Some(p)
+}
+
+fn known_provider(kind: Kind) -> Option<Provider> {
     let ids = client_ids(kind)?;
     Some(match kind {
         Kind::Google => Provider {
