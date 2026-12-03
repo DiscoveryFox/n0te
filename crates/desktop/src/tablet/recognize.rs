@@ -276,6 +276,25 @@ mod tests {
         assert!(w <= 6001, "{w}");
     }
 
+    /// `N0TE_LINE_DUMP=<file.png> cargo test … -- --ignored line_picture`: the picture a
+    /// recognizer of pictures (Vision) gets for printed capitals.
+    #[test]
+    #[ignore]
+    fn line_picture() {
+        let line = |x0: f32, y0: f32, x1: f32, y1: f32| -> Vec<InkPoint> { (0..=20).map(|i| i as f32 / 20.0).map(|t| InkPoint { x: x0 + (x1 - x0) * t, y: y0 + (y1 - y0) * t, pressure: 0.6, t_ms: 0 }).collect() };
+        let o: Vec<InkPoint> = (0..=40).map(|i| i as f32 / 40.0 * std::f32::consts::TAU).map(|a| InkPoint { x: 140.0 + 12.0 * a.sin(), y: 20.0 - 20.0 * a.cos(), pressure: 0.6, t_ms: 0 }).collect();
+        let strokes = [line(0.0, 0.0, 0.0, 40.0), line(24.0, 0.0, 24.0, 40.0), line(0.0, 20.0, 24.0, 20.0), line(34.0, 40.0, 46.0, 0.0), line(46.0, 0.0, 58.0, 40.0), line(38.0, 26.0, 54.0, 26.0), line(68.0, 0.0, 68.0, 40.0), line(68.0, 40.0, 88.0, 40.0), line(98.0, 0.0, 98.0, 40.0), line(98.0, 40.0, 118.0, 40.0), o];
+        let refs: Vec<&[InkPoint]> = strokes.iter().map(|s| s.as_slice()).collect();
+        let (w, h, rgba) = render_line(&refs).expect("ink");
+        if let Some(path) = std::env::var_os("N0TE_LINE_DUMP") {
+            let file = std::fs::File::create(path).unwrap();
+            let mut enc = png::Encoder::new(std::io::BufWriter::new(file), w, h);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            enc.write_header().unwrap().write_image_data(&rgba).unwrap();
+        }
+    }
+
     #[test]
     fn lines_to_read_are_found_and_read_ones_are_skipped() {
         let sheet = Sheet::create(1).unwrap();
