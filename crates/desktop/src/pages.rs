@@ -46,6 +46,9 @@ use crate::pdf::{self, Pdf};
 use crate::i18n::tr;
 use crate::theme;
 
+/// How far around a group title (screen pixels) a click, tap or pen still folds the group.
+const HEADER_REACH: f32 = 22.0;
+
 pub const MIN_ZOOM: f32 = 0.08;
 pub const MAX_ZOOM: f32 = 8.0;
 /// Keep at most this many page caches alive (LRU by last frame drawn).
@@ -1076,9 +1079,50 @@ impl MeshBuilder {
         self.vertices.extend(self.xy[start..].chunks_exact(2).map(|v| SolidVertex2D { position: [v[0], v[1]], color: packed }));
     }
 
+    /// A highlighter stroke as one flat area: its outline filled with the non-zero rule, so
+    /// where the stroke crosses itself (or bends) it is no darker; only another stroke on top
+    /// darkens it (as on the tablet, which fills the outline path).
+    fn flat(&mut self, points: &[ink::InkPoint], brush: &ink::Brush, color: Color) {
+        use lyon_tessellation::geometry_builder::{BuffersBuilder, VertexBuffers};
+        use lyon_tessellation::math::point;
+        use lyon_tessellation::path::Path as LyonPath;
+        use lyon_tessellation::{FillOptions, FillTessellator, FillVertex};
+        let poly = ink::outline(points, brush);
+        if poly.len() < 6 {
+            return;
+        }
+        let mut b = LyonPath::builder();
+        b.begin(point(poly[0], poly[1]));
+        for p in poly[2..].chunks_exact(2) {
+            b.line_to(point(p[0], p[1]));
+        }
+        b.end(true);
+        let path = b.build();
+        let mut out: VertexBuffers<[f32; 2], u32> = VertexBuffers::new();
+        let ok = FillTessellator::new()
+            .tessellate_path(&path, &FillOptions::non_zero().with_tolerance(0.05), &mut BuffersBuilder::new(&mut out, |v: FillVertex| v.position().to_array()))
+            .is_ok();
+        if !ok || out.indices.is_empty() {
+            // Can't be flattened (degenerate outline): the strip, as before.
+            self.band(points, brush, color);
+            return;
+        }
+        let base = (self.xy.len() / 2) as u32;
+        let packed = color::pack(color);
+        for v in &out.vertices {
+            self.xy.extend_from_slice(v);
+            self.vertices.push(SolidVertex2D { position: *v, color: packed });
+        }
+        self.indices.extend(out.indices.iter().map(|i| base + i));
+    }
+
     /// A stroke (pencils are three translucent bands like on the tablet, without the grain).
     fn push(&mut self, points: &[ink::InkPoint], brush: &ink::Brush) {
         let base = argb(brush.color);
+        if brush.base_kind() == ink::KIND_MARKER {
+            self.flat(points, brush, base);
+            return;
+        }
         if brush.kind == KIND_PENCIL {
             self.band(points, brush, Color { a: base.a * PENCIL_ALPHA[0], ..base });
             for (i, b) in ink::pencil_layer_brushes(brush).iter().enumerate() {
@@ -2060,15 +2104,31 @@ impl Pages {
     }
 
     /// The node of the group title at page point `p`.
-    pub fn header_node_at(&self, p: Point) -> Option<String> {
-        self.header_at(p).map(|h| h.node.clone())
+    /// The group whose title is at page point `p` (`zoom`: screen pixels per page point).
+    pub fn header_node_at(&self, p: Point, zoom: f32) -> Option<String> {
+        self.header_at(p, zoom).map(|h| h.node.clone())
     }
 
-    fn header_at(&self, p: Point) -> Option<&Header> {
+    /// The group title at page point `p`: its whole row across the page column, and where no
+    /// page is, a fingertip's reach around it (a title is small when zoomed out; a pen or a
+    /// finger missing it by a little shouldn't write on the gap or do nothing).
+    fn header_at(&self, p: Point, zoom: f32) -> Option<&Header> {
         if self.board.is_some() {
             return None;
         }
-        self.headers.iter().find(|h| h.rect.contains(p.x, p.y))
+        if let Some(h) = self.headers.iter().find(|h| h.rect.contains(p.x, p.y)) {
+            return Some(h);
+        }
+        if self.sheet_at(p.x, p.y).is_some() {
+            return None;
+        }
+        // HEADER_REACH screen pixels around the title, at least the title row's own height.
+        let reach = HEADER_REACH / zoom.max(0.05);
+        let right = self.pages.iter().filter(|q| q.placed.side == 0).map(|q| q.placed.rect.x1).fold(f32::NEG_INFINITY, f32::max);
+        self.headers
+            .iter()
+            .filter(|h| p.x >= h.rect.x0 - reach && p.x <= right.max(h.rect.x1) + reach && p.y >= h.rect.y0 - reach && p.y <= h.rect.y1 + reach)
+            .min_by(|a, b| (p.y - (a.rect.y0 + a.rect.y1) / 2.0).abs().total_cmp(&(p.y - (b.rect.y0 + b.rect.y1) / 2.0).abs()))
     }
 
     /// The pages to draw for `view`, each where and as it shows: a board on its own; while space
@@ -2754,7 +2814,7 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
                         state.last_click = None;
                         shell.publish(m);
                         shell.capture_event();
-                    } else if let Some(h) = self.pages.header_at(at) {
+                    } else if let Some(h) = self.pages.header_at(at, cam.zoom) {
                         // A click on a group title folds/unfolds the group.
                         fold = Some(h.node.clone());
                     } else if let (Some(f), Some((sheet, id))) = (&self.on_plot, plot) {
@@ -2793,7 +2853,7 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
         let bounds = layout.bounds();
         match (state.drag, cursor.position_over(bounds)) {
             (Some((_, _, true)), _) => mouse::Interaction::Grabbing,
-            (_, Some(p)) if self.pages.header_at(self.camera.to_page(bounds, p)).is_some() => mouse::Interaction::Pointer,
+            (_, Some(p)) if self.pages.header_at(self.camera.to_page(bounds, p), self.camera.zoom).is_some() => mouse::Interaction::Pointer,
             (_, Some(p)) if self.on_plot.is_some() && {
                 let at = self.camera.to_page(bounds, p);
                 self.pages.plot_at(at.x, at.y).is_some()
@@ -3220,6 +3280,51 @@ impl<'a, Message: 'a> From<Thumb<'a>> for Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The area the triangles of the first mesh cover, counted once per triangle (overlaps twice).
+    fn painted_area(meshes: &[Mesh]) -> f32 {
+        let Some(Mesh::Solid { buffers, .. }) = meshes.first() else { return 0.0 };
+        buffers
+            .indices
+            .chunks_exact(3)
+            .map(|t| {
+                let [a, b, c] = [t[0], t[1], t[2]].map(|i| buffers.vertices[i as usize].position);
+                ((b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1])).abs() / 2.0
+            })
+            .sum()
+    }
+
+    #[test]
+    fn a_highlighter_stroke_is_no_darker_where_it_crosses_itself() {
+        // Right along a line and back over it: the same strip twice.
+        let back_and_forth: Vec<ink::InkPoint> = (0..=40).chain((0..40).rev()).enumerate().map(|(k, i)| ink::InkPoint { x: 100.0 + i as f32 * 5.0, y: 100.0, pressure: 0.5, t_ms: k as u32 * 8 }).collect();
+        let marker = ink::Brush { width: 12.0, thinning: 0.0, color: 0x66FF_EB3B, kind: ink::KIND_MARKER };
+        let flat = painted_area(&ink_meshes_of([(back_and_forth.as_slice(), &marker)], 1, Rectangle::with_size(Size::INFINITE)));
+        let strip = painted_area(&ink_meshes_of([(back_and_forth.as_slice(), &ink::Brush { kind: ink::KIND_PEN, ..marker })], 1, Rectangle::with_size(Size::INFINITE)));
+        // 200 pt long, 12 wide, round ends: about 2500 pt² once.
+        assert!((2300.0..2800.0).contains(&flat), "flat {flat}");
+        assert!(strip > flat * 1.7, "the strip paints it twice: {strip} vs {flat}");
+        // Two strokes over each other still darken (two meshes' worth of triangles).
+        let line: Vec<ink::InkPoint> = (0..=40).map(|i| ink::InkPoint { x: 100.0 + i as f32 * 5.0, y: 100.0, pressure: 0.5, t_ms: i * 8 }).collect();
+        let two = painted_area(&ink_meshes_of([(line.as_slice(), &marker), (line.as_slice(), &marker)], 1, Rectangle::with_size(Size::INFINITE)));
+        assert!(two > flat * 1.7, "{two}");
+    }
+
+    #[test]
+    fn a_group_title_folds_also_when_missed_by_a_little() {
+        let r = |x0: f32, y0: f32, x1: f32, y1: f32| Rect { x0, y0, x1, y1 };
+        let placed = |id: &str, y0: f32| Placed { sheet_id: id.into(), node: id.into(), main_node: id.into(), spec: SheetSpec::a4(Background::Blank), rect: r(0.0, y0, 595.0, y0 + 842.0), side: 0, number: 1 };
+        let header = Header { node: "g".into(), title: "Kapitel".into(), depth: 0, collapsed: false, count: 1, rect: r(0.0, 900.0, 297.5, 934.0) };
+        let layout = nl::Layout { sheets: vec![placed("a", 0.0), placed("b", 944.0)], headers: vec![header], ..Default::default() };
+        let pages = Pages::new(layout, Box::new(|_, _, _| SheetContent::default()), None);
+        let at = |x: f32, y: f32| pages.header_node_at(Point::new(x, y), 0.5);
+        assert_eq!(at(100.0, 910.0).as_deref(), Some("g"), "on the title");
+        assert_eq!(at(500.0, 910.0).as_deref(), Some("g"), "the row's right half");
+        assert_eq!(at(100.0, 860.0).as_deref(), Some("g"), "just above it, in the gap");
+        assert_eq!(at(-20.0, 920.0).as_deref(), Some("g"), "just left of it");
+        assert_eq!(at(100.0, 800.0), None, "on the page above: that writes");
+        assert_eq!(at(100.0, 960.0), None, "on the page below");
+    }
 
     #[test]
     fn live_stroke_stays_until_the_sheet_holds_it() {

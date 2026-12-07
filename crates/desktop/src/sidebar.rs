@@ -125,6 +125,11 @@ pub struct Outline {
     /// Where the list is scrolled to and how tall it shows (px): a long outline makes only the
     /// rows there (see [`Window`]).
     pub scroll: Option<(f32, f32)>,
+    /// While a page or group is dragged in the list: the row it is over ("" = the end, under
+    /// the list), where it goes when let go ([`drop_place`]).
+    pub drop_on: Option<String>,
+    /// "Verschieben …": the page or group being moved (its dialog with the places).
+    pub moving: Option<String>,
 }
 
 /// Outlines longer than this many rows are made only around what shows: building, laying out
@@ -280,9 +285,19 @@ pub enum Msg {
     Mark(String, bool),
     /// The page opens beside (in the other pane when there are two).
     Beside(String),
-    /// A page (sheet, its name) dragged out of the outline: dropped on the other pane or the
-    /// right of the window, it opens there.
-    Drag(String, String, widgets::Drag),
+    /// A page or group (node, sheet — empty for a group —, name) dragged in the outline:
+    /// dropped on a row of the list it moves there ([`drop_place`]); a page dropped on the other
+    /// pane or the right of the window opens there.
+    Drag(String, String, String, widgets::Drag),
+    /// The dragged row came over a row of the list (its node; "" = the end) / left it.
+    DropOver(String),
+    DropLeft(String),
+    /// "Verschieben …" (the places to pick from), a place picked (the group, None = the main
+    /// column), one place up or down among its neighbours, closed.
+    Move(String),
+    MoveTo(String, Option<String>),
+    Shift(String, i32),
+    CloseMove,
     /// The first click asks, the second deletes (undoable).
     Delete(String),
     Undo,
@@ -364,12 +379,15 @@ pub fn view<'a>(app: &'a App, o: &'a Open, current: u32, ids: Ids) -> Element<'a
     let list = if only {
         marked_pages(o, &app.headings, &marked, current, ids)
     } else if pictures {
-        pictures_view(o, &app.headings, current, ids)
+        pictures_view(o, &app.headings, current, dragging(app, o), ids)
     } else {
         outline(app, o, current, ids)
     };
     body = body.push(scrollable(list.padding(pad)).id(ids.list()).on_scroll(|v| om(Msg::Scrolled(v.absolute_offset().y, v.bounds().height))).style(theme::scroll_dark).height(Length::Fill));
     if !app.read_only_nb(&o.id) {
+        if dragging(app, o) && !only {
+            body = body.push(end_drop(o));
+        }
         body = body.push(footer(o, ids));
     }
     container(body).padding([10, 0]).width(WIDTH).height(Length::Fill).style(panel_style).into()
@@ -393,6 +411,17 @@ fn footer(o: &Open, ids: Ids) -> Element<'_, Message> {
         r = r.push(foot(if open { Glyph::UpArrow } else { Glyph::DownArrow }, if open { tr("Zuklappen") } else { tr("Aufklappen") }, Msg::FoldAll(open), "fold-all"));
     }
     column![container(container(Space::new()).height(1).width(Length::Fill).style(theme::hairline)).padding([0, 12]), container(r).padding(Padding { top: 8.0, right: 10.0, bottom: 0.0, left: 12.0 })].into()
+}
+
+/// While a row is dragged: under the list, "Ans Ende" takes it to the end of the main column.
+fn end_drop(o: &Open) -> Element<'_, Message> {
+    let over = o.outline.drop_on.as_deref() == Some("");
+    let label = container(text(tr("Ans Ende")).size(12.5).color(if over { theme::p().accent } else { theme::p().muted })).center_x(Length::Fill).padding([9, 10]).style(move |_| container::Style {
+        background: over.then(|| theme::alpha(theme::p().accent, 0.18).into()),
+        border: iced::Border { color: if over { theme::p().accent } else { theme::p().border }, width: 1.0, radius: 10.0.into() },
+        ..Default::default()
+    });
+    container(widgets::pointer(label).drop_target(true, om(Msg::DropOver(String::new())), om(Msg::DropLeft(String::new())))).padding([4, 12]).into()
 }
 
 /// What a page is called in the outline: its title, else its first heading, else a text
@@ -446,18 +475,135 @@ fn field(query: &str, ids: Ids) -> Element<'_, Message> {
     layers.into()
 }
 
-/// A page or group row with its right-click menu.
-fn with_menu<'a>(content: impl Into<Element<'a, Message>>, node: &str, ids: Ids) -> Element<'a, Message> {
-    let n = node.to_string();
-    container(widgets::pointer(content).on_right(move |at| om(Msg::Menu(n.clone(), at)))).id(ids.page(node)).into()
-}
 
 /// A page's row or picture: its right-click menu, and dragged onto the other pane (or the right
 /// of the window) it opens there.
-fn page_row<'a>(content: impl Into<Element<'a, Message>>, node: &str, sheet: &str, name: &str, ids: Ids) -> Element<'a, Message> {
+fn page_row<'a>(content: impl Into<Element<'a, Message>>, node: &str, sheet: &str, name: &str, drop: Drop, ids: Ids) -> Element<'a, Message> {
     let (n, sheet, name) = (node.to_string(), sheet.to_string(), name.to_string());
-    let menu = n.clone();
-    container(widgets::pointer(content).on_right(move |at| om(Msg::Menu(menu.clone(), at))).on_drag(move |d| om(Msg::Drag(sheet.clone(), name.clone(), d)))).id(ids.page(&n)).into()
+    let (menu, dragged) = (n.clone(), n.clone());
+    let content: Element<'a, Message> = if drop.over { stack![content.into(), drop_line()].into() } else { content.into() };
+    let p = widgets::pointer(content)
+        .on_right(move |at| om(Msg::Menu(menu.clone(), at)))
+        .on_drag(move |d| om(Msg::Drag(dragged.clone(), sheet.clone(), name.clone(), d)))
+        .drop_target(drop.active, om(Msg::DropOver(n.clone())), om(Msg::DropLeft(n.clone())));
+    container(p).id(ids.page(node)).into()
+}
+
+/// A group's row: its menu, dragged it moves (with what it holds), a row dropped on it goes in.
+fn group_row<'a>(content: impl Into<Element<'a, Message>>, node: &str, title: &str, drop: Drop, ids: Ids) -> Element<'a, Message> {
+    let (n, title) = (node.to_string(), title.to_string());
+    let (menu, dragged) = (n.clone(), n.clone());
+    let p = widgets::pointer(content)
+        .on_right(move |at| om(Msg::Menu(menu.clone(), at)))
+        .on_drag(move |d| om(Msg::Drag(dragged.clone(), String::new(), title.clone(), d)))
+        .drop_target(drop.active, om(Msg::DropOver(n.clone())), om(Msg::DropLeft(n.clone())));
+    container(p).id(ids.page(node)).into()
+}
+
+/// Whether a row takes a dragged row now (`active`), and whether it is over it (`over`).
+#[derive(Debug, Clone, Copy, Default)]
+struct Drop {
+    active: bool,
+    over: bool,
+}
+
+impl Drop {
+    fn of(dragging: bool, o: &Open, node: &str) -> Drop {
+        Drop { active: dragging, over: dragging && o.outline.drop_on.as_deref() == Some(node) }
+    }
+}
+
+/// Whether a row of `o`'s outline is being dragged.
+fn dragging(app: &App, o: &Open) -> bool {
+    matches!(&app.screen, Screen::Notebook(s) if s.drag.as_ref().is_some_and(|d| d.from == o.key))
+}
+
+/// The accent line over a page row a dragged row would go before.
+fn drop_line<'a>() -> Element<'a, Message> {
+    container(Space::new()).width(Length::Fill).height(3).style(|_| container::Style { background: Some(theme::p().accent.into()), border: iced::Border { radius: 2.0.into(), ..Default::default() }, ..Default::default() }).into()
+}
+
+/// The row style of a group a dragged row would go into.
+fn drop_into(t: &iced::Theme, s: button::Status) -> button::Style {
+    let base = theme::row(false)(t, s);
+    button::Style { background: Some(theme::alpha(theme::p().accent, 0.22).into()), border: iced::Border { color: theme::p().accent, width: 1.5, radius: 8.0.into() }, ..base }
+}
+
+/// The node and depth of every row of a whole outline (`Notebook::outline(true)`).
+fn tree_rows(rows: &[OutlineRow]) -> Vec<(&str, u32, bool)> {
+    rows.iter()
+        .map(|r| match r {
+            OutlineRow::Group { node, depth, .. } => (node.as_str(), *depth, true),
+            OutlineRow::Sheet { node, depth, .. } => (node.as_str(), *depth, false),
+        })
+        .collect()
+}
+
+/// The group row `i` lies in (None: the main column).
+fn parent_at<'r>(t: &[(&'r str, u32, bool)], i: usize) -> Option<&'r str> {
+    let d = t[i].1;
+    (0..i).rev().find(|&k| t[k].1 < d && t[k].2).map(|k| t[k].0)
+}
+
+/// The rows directly in `parent` (None: the main column), in order.
+fn children<'r>(t: &[(&'r str, u32, bool)], parent: Option<&str>) -> Vec<&'r str> {
+    match parent {
+        None => t.iter().filter(|r| r.1 == 0).map(|r| r.0).collect(),
+        Some(p) => {
+            let Some(i) = t.iter().position(|r| r.0 == p) else { return Vec::new() };
+            let d = t[i].1;
+            t[i + 1..].iter().take_while(|r| r.1 > d).filter(|r| r.1 == d + 1).map(|r| r.0).collect()
+        }
+    }
+}
+
+/// Whether `inner` is `outer` or lies in it.
+fn within(t: &[(&str, u32, bool)], inner: &str, outer: &str) -> bool {
+    let Some(i) = t.iter().position(|r| r.0 == outer) else { return false };
+    inner == outer || t[i + 1..].iter().take_while(|r| r.1 > t[i].1).any(|r| r.0 == inner)
+}
+
+/// Where `node` goes when dropped on the row `target` of the whole outline `rows`: on a group
+/// into it (at its end), on a page just before that page (in its group), on "" at the end of
+/// the main column. (group, index among its rows without `node`), the core's move; None when it
+/// can't go there (onto itself, a group into itself or what it holds).
+pub fn drop_place(rows: &[OutlineRow], node: &str, target: &str) -> Option<(Option<String>, usize)> {
+    let t = tree_rows(rows);
+    t.iter().position(|r| r.0 == node)?;
+    if target.is_empty() {
+        return Some((None, children(&t, None).iter().filter(|c| **c != node).count()));
+    }
+    let ti = t.iter().position(|r| r.0 == target)?;
+    if within(&t, target, node) {
+        return None;
+    }
+    if t[ti].2 {
+        return Some((Some(target.to_string()), children(&t, Some(target)).iter().filter(|c| **c != node).count()));
+    }
+    let parent = parent_at(&t, ti);
+    let index = children(&t, parent).iter().filter(|c| **c != node).position(|c| *c == target)?;
+    Some((parent.map(str::to_string), index))
+}
+
+/// `node` one place up (`by` -1) or down (+1) among the rows of its group; None at the end.
+pub fn shifted(rows: &[OutlineRow], node: &str, by: i32) -> Option<(Option<String>, usize)> {
+    let t = tree_rows(rows);
+    let i = t.iter().position(|r| r.0 == node)?;
+    let parent = parent_at(&t, i);
+    let kids = children(&t, parent);
+    let at = kids.iter().position(|c| *c == node)? as i32 + by;
+    (0..kids.len() as i32).contains(&at).then(|| (parent.map(str::to_string), at as usize))
+}
+
+/// The groups a node can go into (not itself, nor what it holds): (node, depth, title).
+pub fn move_targets(rows: &[OutlineRow], node: &str) -> Vec<(String, u32, String)> {
+    let t = tree_rows(rows);
+    rows.iter()
+        .filter_map(|r| match r {
+            OutlineRow::Group { node: g, depth, title, .. } if !within(&t, g, node) => Some((g.clone(), *depth, if title.trim().is_empty() { tr("Gruppe").to_string() } else { title.clone() })),
+            _ => None,
+        })
+        .collect()
 }
 
 fn outline<'a>(app: &'a App, o: &'a Open, current: u32, ids: Ids) -> Column<'a, Message> {
@@ -469,9 +615,11 @@ fn outline<'a>(app: &'a App, o: &'a Open, current: u32, ids: Ids) -> Column<'a, 
     let lines = rows.len() + rows.iter().map(|r| if let OutlineRow::Sheet { sheet_id, .. } = r { headings.get(sheet_id).map_or(0, Vec::len) } else { 0 }).sum::<usize>();
     // Scrolled past the list's padding: the window counts from the first row.
     let mut list = Rows::new(LIST_SPACING, Window::of(lines, o.outline.scroll.map(|(y, h)| (y - 6.0, h))));
+    let moving = dragging(app, o);
     for r in rows {
         match r {
             OutlineRow::Group { node, depth, title, collapsed, count } => list.push(GROUP_H, || {
+                let drop = Drop::of(moving, o, node);
                 let content = row![
                     text(if *collapsed { "▸" } else { "▾" }).font(theme::SANS_BOLD).size(12).color(theme::p().accent).width(18),
                     text(fit(if title.trim().is_empty() { tr("Gruppe") } else { title }, 24)).font(theme::SANS_MEDIUM).size(13.5).wrapping(text::Wrapping::None),
@@ -484,8 +632,8 @@ fn outline<'a>(app: &'a App, o: &'a Open, current: u32, ids: Ids) -> Column<'a, 
                     .padding(Padding { top: 7.0, bottom: 7.0, left: 10.0 + *depth as f32 * 14.0, right: 10.0 })
                     .width(Length::Fill)
                     .height(GROUP_H)
-                    .style(theme::row(false));
-                with_menu(b, node, ids)
+                    .style(move |t, st| if drop.over { drop_into(t, st) } else { theme::row(false)(t, st) });
+                group_row(b, node, title, drop, ids)
             }),
             OutlineRow::Sheet { node, depth, sheet_id, title, spec, left, right } => {
                 let n = numbers.get(node.as_str()).copied().unwrap_or(0);
@@ -523,7 +671,7 @@ fn outline<'a>(app: &'a App, o: &'a Open, current: u32, ids: Ids) -> Column<'a, 
                     .width(Length::Fill)
                     .height(page_row_h(pages, at))
                     .style(theme::row(n == current));
-                page_row(b, node, sheet_id, &name, ids)
+                page_row(b, node, sheet_id, &name, Drop::of(moving, o, node), ids)
                 });
                 // The page's headings, under its name: a click shows the heading on the page.
                 for (_, h) in heads.iter().enumerate().filter(|(i, _)| Some(*i) != named_by) {
@@ -554,7 +702,7 @@ fn outline<'a>(app: &'a App, o: &'a Open, current: u32, ids: Ids) -> Column<'a, 
 
 /// The outline as page pictures, two to a row, "01 Name" under each; groups as headings
 /// across that fold; the page in view outlined in the accent, marked ones with a ribbon.
-fn pictures_view<'a>(o: &'a Open, headings: &HashMap<String, Vec<Heading>>, current: u32, ids: Ids) -> Column<'a, Message> {
+fn pictures_view<'a>(o: &'a Open, headings: &HashMap<String, Vec<Heading>>, current: u32, moving: bool, ids: Ids) -> Column<'a, Message> {
     let marked: HashSet<&str> = o.marked.iter().map(String::as_str).collect();
     let index: HashMap<&str, usize> = o.pages.pages.iter().enumerate().map(|(i, p)| (p.placed.sheet_id.as_str(), i)).collect();
     let mut list = Rows::new(PICTURES_SPACING, Window::of(o.rows.len(), o.outline.scroll.map(|(y, h)| (y - 6.0, h))));
@@ -585,7 +733,7 @@ fn pictures_view<'a>(o: &'a Open, headings: &HashMap<String, Vec<Heading>>, curr
                     .align_y(Alignment::Center)
                     .height(PICTURE_LABEL_H);
                     let b = button(column![picture, label].spacing(5)).on_press(Message::Jump(sheet_id.clone())).padding(3).style(theme::row(false));
-                    Some(page_row(b, node, sheet_id, &name, ids))
+                    Some(page_row(b, node, sheet_id, &name, Drop::of(moving, o, node), ids))
                 })
                 .collect();
             iced::widget::Row::with_children(cells).spacing(10).height(h).into()
@@ -603,8 +751,9 @@ fn pictures_view<'a>(o: &'a Open, headings: &HashMap<String, Vec<Heading>>, curr
                     text(count.to_string()).font(theme::meta_font()).size(11).color(theme::p().muted),
                 ]
                 .align_y(Alignment::Center);
-                let b = button(content).on_press(Message::Fold(node.clone())).padding(Padding { top: 6.0, bottom: 4.0, left: 4.0 + *depth as f32 * 12.0, right: 6.0 }).width(Length::Fill).height(PICTURE_GROUP_H).style(theme::row(false));
-                with_menu(b, node, ids)
+                let drop = Drop::of(moving, o, node);
+                let b = button(content).on_press(Message::Fold(node.clone())).padding(Padding { top: 6.0, bottom: 4.0, left: 4.0 + *depth as f32 * 12.0, right: 6.0 }).width(Length::Fill).height(PICTURE_GROUP_H).style(move |t, st| if drop.over { drop_into(t, st) } else { theme::row(false)(t, st) });
+                group_row(b, node, title, drop, ids)
                 });
             }
             OutlineRow::Sheet { sheet_id, .. } => {
@@ -651,7 +800,7 @@ fn marked_pages<'a>(o: &'a Open, headings: &HashMap<String, Vec<Heading>>, marke
         .spacing(10)
         .align_y(Alignment::Center);
         let b = button(content).on_press(Message::Jump(p.sheet_id.clone())).padding([5, 8]).width(Length::Fill).style(theme::row(on));
-        list = list.push(page_row(b, node, &p.sheet_id, &name, ids));
+        list = list.push(page_row(b, node, &p.sheet_id, &name, Drop::default(), ids));
     }
     list
 }
@@ -679,6 +828,13 @@ pub fn layers<'a>(app: &'a App, base: Element<'a, Message>) -> Element<'a, Messa
         }
         None => Space::new().into(),
     };
+    let dialog: Element<'a, Message> = match s.panes.iter().find_map(|o| o.outline.moving.as_ref().map(|n| (o, n))) {
+        Some((o, node)) => {
+            let key = o.key;
+            move_dialog(o, node).map(move |m| split::route(key, m))
+        }
+        None => dialog,
+    };
     let menu: Element<'a, Message> = match s.panes.iter().find_map(|o| o.outline.menu.as_ref().map(|m| (o, m))) {
         Some((o, (node, at))) => {
             let key = o.key;
@@ -689,14 +845,56 @@ pub fn layers<'a>(app: &'a App, base: Element<'a, Message>) -> Element<'a, Messa
     stack![base, dialog, menu].into()
 }
 
+/// "Verschieben …": up or down among its neighbours, or into a group (or out of every group).
+fn move_dialog<'a>(o: &'a Open, node: &str) -> Element<'a, Message> {
+    let all = o.nb.outline(true);
+    let group = all.iter().any(|r| matches!(r, OutlineRow::Group { node: n, .. } if n == node));
+    let here = {
+        let t = tree_rows(&all);
+        t.iter().position(|r| r.0 == node).and_then(|i| parent_at(&t, i)).map(str::to_string)
+    };
+    let place = |label: String, depth: u32, to: Option<String>| -> Element<'a, Message> {
+        let on = to == here;
+        let content = row![shelf::icon(if to.is_some() { shelf::GROUP } else { shelf::LIST }, 15.0, if on { theme::p().accent } else { theme::p().muted }), text(fit(&label, 34)).size(14).wrapping(text::Wrapping::None)]
+            .spacing(10)
+            .align_y(Alignment::Center);
+        button(content)
+            .on_press(om(Msg::MoveTo(node.to_string(), to)))
+            .padding(Padding { top: 8.0, bottom: 8.0, left: 10.0 + depth as f32 * 16.0, right: 10.0 })
+            .width(Length::Fill)
+            .style(theme::row(on))
+            .into()
+    };
+    let mut places = column![place(tr("Ohne Gruppe (ganz oben in der Gliederung)").to_string(), 0, None)].spacing(2);
+    for (g, depth, title) in move_targets(&all, node) {
+        places = places.push(place(title, depth + 1, Some(g)));
+    }
+    let up = shifted(&all, node, -1).is_some();
+    let down = shifted(&all, node, 1).is_some();
+    let step = |label: &'static str, by: i32, on: bool| {
+        let b = button(theme::btn(label)).padding(theme::pad()).style(theme::ghost);
+        if on { b.on_press(om(Msg::Shift(node.to_string(), by))) } else { b }
+    };
+    let body = column![
+        row![step(tr("Eine Stelle hoch"), -1, up), step(tr("Eine Stelle runter"), 1, down)].spacing(8),
+        container(scrollable(places).style(theme::scroll_dark).height(Length::Shrink)).max_height(360),
+    ]
+    .spacing(12);
+    let foot = row![Space::new().width(Length::Fill), button(theme::btn(tr("Fertig"))).padding(theme::pad()).on_press(om(Msg::CloseMove)).style(theme::accent_button)];
+    let title = if group { tr("Gruppe verschieben") } else { tr("Seite verschieben") };
+    shelf::dialog_layer(shelf::frame(title, tr("Tippe auf eine Gruppe: dorthin, ans Ende. In der Liste kannst du auch ziehen.").to_string(), body.into(), foot.into(), 440.0), om(Msg::CloseMove))
+}
+
 /// A page's menu: rename, mark, open beside, delete; a group's: rename, fold, delete.
 fn menu_rows(o: &Open, node: &str) -> Vec<MenuRow> {
     let asked = o.outline.asked.as_deref() == Some(node);
     let delete = MenuRow { id: menu_id("delete"), glyph: shelf::TRASH, label: if asked { tr("Wirklich löschen?") } else { tr("Löschen") }, danger: true, on: om(Msg::Delete(node.to_string())) };
     let rename = MenuRow { id: menu_id("rename"), glyph: shelf::PEN, label: tr("Umbenennen"), danger: false, on: om(Msg::Rename(node.to_string())) };
+    let moving = MenuRow { id: menu_id("move"), glyph: shelf::GROUP, label: tr("Verschieben …"), danger: false, on: om(Msg::Move(node.to_string())) };
     match o.rows.iter().find_map(|r| if let OutlineRow::Group { node: n, collapsed, .. } = r { (n == node).then_some(*collapsed) } else { None }) {
         Some(collapsed) => vec![
             rename,
+            moving,
             MenuRow {
                 id: menu_id("fold"),
                 glyph: if collapsed { shelf::FOLD_DOWN } else { shelf::FOLD_UP },
@@ -712,6 +910,7 @@ fn menu_rows(o: &Open, node: &str) -> Vec<MenuRow> {
                 rename,
                 MenuRow { id: menu_id("mark"), glyph: shelf::RIBBON, label: if marked { tr("Nicht mehr merken") } else { tr("Merken") }, danger: false, on: om(Msg::Mark(node.to_string(), !marked)) },
                 MenuRow { id: menu_id("beside"), glyph: split::SPLIT, label: tr("Daneben öffnen"), danger: false, on: om(Msg::Beside(node.to_string())) },
+                moving,
                 delete,
             ]
         }
@@ -856,7 +1055,70 @@ impl App {
                     o.outline.only_marked = false;
                 }
             }
-            Msg::Drag(sheet, name, d) => return self.drag_page(sheet, name, d),
+            Msg::Drag(node, sheet, name, d) => {
+                // Let go over a row of the list: it moves there (instead of opening beside).
+                if matches!(d, widgets::Drag::End)
+                    && let Some(target) = self.outline_mut().and_then(|s| s.drop_on.take())
+                {
+                    if let Screen::Notebook(s) = &mut self.screen {
+                        s.drag = None;
+                    }
+                    return self.move_node_to(&node, &target);
+                }
+                if matches!(d, widgets::Drag::Start(_))
+                    && let Some(s) = self.outline_mut()
+                {
+                    s.drop_on = None;
+                }
+                return self.drag_page(node, sheet, name, d);
+            }
+            Msg::DropOver(target) => {
+                if let Some(s) = self.outline_mut() {
+                    s.drop_on = Some(target);
+                }
+            }
+            Msg::DropLeft(target) => {
+                if let Some(s) = self.outline_mut()
+                    && s.drop_on.as_deref() == Some(target.as_str())
+                {
+                    s.drop_on = None;
+                }
+            }
+            Msg::Move(node) => {
+                if let Some(s) = self.outline_mut() {
+                    s.menu = None;
+                    s.moving = Some(node);
+                }
+            }
+            Msg::MoveTo(node, group) => {
+                let Some(o) = self.pane() else { return Task::none() };
+                let all = o.nb.outline(true);
+                let place = match &group {
+                    Some(g) => drop_place(&all, &node, g),
+                    None => drop_place(&all, &node, ""),
+                };
+                if let Some((parent, index)) = place {
+                    self.edit_notebook(|nb| nb.move_node(&node, parent.as_deref(), index));
+                    self.say(match &group {
+                        Some(_) => tr("In die Gruppe verschoben"),
+                        None => tr("Aus der Gruppe genommen"),
+                    });
+                }
+                if let Some(s) = self.outline_mut() {
+                    s.moving = None;
+                }
+            }
+            Msg::Shift(node, by) => {
+                let Some(o) = self.pane() else { return Task::none() };
+                if let Some((parent, index)) = shifted(&o.nb.outline(true), &node, by) {
+                    self.edit_notebook(|nb| nb.move_node(&node, parent.as_deref(), index));
+                }
+            }
+            Msg::CloseMove => {
+                if let Some(s) = self.outline_mut() {
+                    s.moving = None;
+                }
+            }
             Msg::Beside(node) => {
                 let Some(o) = self.pane_mut() else { return Task::none() };
                 o.outline.menu = None;
@@ -930,6 +1192,30 @@ impl App {
                     return iced::widget::operation::focus(rename_id()).chain(iced::widget::operation::select_all(rename_id()));
                 }
             }
+        }
+        Task::none()
+    }
+
+    /// A row dragged in the outline was let go over `target` (a row's node, "" = the end).
+    fn move_node_to(&mut self, node: &str, target: &str) -> Task<Message> {
+        let Some(o) = self.pane() else { return Task::none() };
+        if target == node {
+            return Task::none();
+        }
+        let all = o.nb.outline(true);
+        let into = all.iter().any(|r| matches!(r, OutlineRow::Group { node: n, .. } if n == target));
+        let Some((parent, index)) = drop_place(&all, node, target) else {
+            self.say(tr("Eine Gruppe kann nicht in sich selbst"));
+            return Task::none();
+        };
+        self.edit_notebook(|nb| nb.move_node(node, parent.as_deref(), index));
+        if into {
+            // A folded group shows what came in.
+            let folded = all.iter().any(|r| matches!(r, OutlineRow::Group { node: n, collapsed: true, .. } if n == target));
+            if folded {
+                self.edit_notebook(|nb| nb.set_collapsed(target, false));
+            }
+            self.say(tr("In die Gruppe verschoben"));
         }
         Task::none()
     }
@@ -1122,5 +1408,75 @@ mod tests {
         assert_eq!(super::page_name("", &text, None, Some(" Einkaufsliste ")), "Einkaufsliste");
         assert_eq!(super::page_name("", &text, Some("Satz 3"), Some("Einkaufsliste")), "Satz 3");
         assert_eq!(super::page_name("", &grid, None, Some("not a text page")), "Seite");
+    }
+}
+
+#[cfg(test)]
+mod moving {
+    use super::*;
+
+    fn g(node: &str, depth: u32) -> OutlineRow {
+        OutlineRow::Group { node: node.into(), depth, title: node.to_uppercase(), collapsed: false, count: 0 }
+    }
+    fn p(node: &str, depth: u32) -> OutlineRow {
+        OutlineRow::Sheet { node: node.into(), depth, sheet_id: format!("s{node}"), title: String::new(), spec: SheetSpec::a4(Background::Blank), left: Vec::new(), right: Vec::new() }
+    }
+
+    /// a, G1 [b, c, G2 [d]], e
+    fn rows() -> Vec<OutlineRow> {
+        vec![p("a", 0), g("g1", 0), p("b", 1), p("c", 1), g("g2", 1), p("d", 2), p("e", 0)]
+    }
+
+    #[test]
+    fn a_row_dropped_on_a_group_goes_in_at_its_end_and_on_a_page_before_it() {
+        let r = rows();
+        assert_eq!(drop_place(&r, "a", "g1"), Some((Some("g1".into()), 3)), "after b, c, G2");
+        assert_eq!(drop_place(&r, "e", "g2"), Some((Some("g2".into()), 1)));
+        assert_eq!(drop_place(&r, "e", "c"), Some((Some("g1".into()), 1)), "before c, inside G1");
+        assert_eq!(drop_place(&r, "b", "c"), Some((Some("g1".into()), 0)), "within its group: counted without itself");
+        assert_eq!(drop_place(&r, "d", "a"), Some((None, 0)), "out to the top");
+        assert_eq!(drop_place(&r, "b", ""), Some((None, 3)), "the end: after a, G1, e");
+        assert_eq!(drop_place(&r, "a", ""), Some((None, 2)));
+        // A group can't go into itself or what it holds.
+        assert_eq!(drop_place(&r, "g1", "g2"), None);
+        assert_eq!(drop_place(&r, "g1", "d"), None);
+        assert_eq!(drop_place(&r, "g1", "g1"), None);
+        assert_eq!(drop_place(&r, "g2", "a"), Some((None, 0)));
+    }
+
+    #[test]
+    fn up_down_and_the_groups_offered() {
+        let r = rows();
+        assert_eq!(shifted(&r, "c", -1), Some((Some("g1".into()), 0)));
+        assert_eq!(shifted(&r, "b", -1), None, "first in its group");
+        assert_eq!(shifted(&r, "g2", 1), None);
+        assert_eq!(shifted(&r, "a", 1), Some((None, 1)));
+        let names: Vec<String> = move_targets(&r, "g1").into_iter().map(|t| t.0).collect();
+        assert!(names.is_empty(), "G1 can't go into itself nor into G2 inside it: {names:?}");
+        let names: Vec<String> = move_targets(&r, "e").into_iter().map(|t| t.0).collect();
+        assert_eq!(names, vec!["g1".to_string(), "g2".to_string()]);
+    }
+
+    #[test]
+    fn moves_land_where_the_core_puts_them() {
+        let nb = n0te_core::notebook::Notebook::create(1, "T").unwrap();
+        let spec = SheetSpec::a4(Background::Blank);
+        let (a, _) = nb.add_sheet(None, 0, &spec).unwrap();
+        let g1 = nb.add_group(None, 1, "G1").unwrap();
+        let (b, _) = nb.add_sheet(Some(&g1), 0, &spec).unwrap();
+        let (c, _) = nb.add_sheet(Some(&g1), 1, &spec).unwrap();
+        let order = |nb: &n0te_core::notebook::Notebook| tree_rows(&nb.outline(true)).into_iter().map(|(n, d, _)| (n.to_string(), d)).collect::<Vec<_>>();
+        // a onto G1: last in it.
+        let (parent, index) = drop_place(&nb.outline(true), &a, &g1).unwrap();
+        nb.move_node(&a, parent.as_deref(), index).unwrap();
+        assert_eq!(order(&nb), vec![(g1.clone(), 0), (b.clone(), 1), (c.clone(), 1), (a.clone(), 1)]);
+        // c onto b: before b.
+        let (parent, index) = drop_place(&nb.outline(true), &c, &b).unwrap();
+        nb.move_node(&c, parent.as_deref(), index).unwrap();
+        assert_eq!(order(&nb), vec![(g1.clone(), 0), (c.clone(), 1), (b.clone(), 1), (a.clone(), 1)]);
+        // b to the end: out of the group.
+        let (parent, index) = drop_place(&nb.outline(true), &b, "").unwrap();
+        nb.move_node(&b, parent.as_deref(), index).unwrap();
+        assert_eq!(order(&nb), vec![(g1.clone(), 0), (c.clone(), 1), (a.clone(), 1), (b.clone(), 0)]);
     }
 }

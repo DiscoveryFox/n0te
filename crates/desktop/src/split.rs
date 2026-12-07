@@ -133,6 +133,9 @@ pub struct Split {
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageDrag {
     pub from: PaneKey,
+    /// The outline node dragged (a page's or a group's).
+    pub node: String,
+    /// The page's sheet (empty for a group: it only moves within the outline).
     pub sheet: String,
     pub name: String,
     pub at: Point,
@@ -411,7 +414,7 @@ const MENU_W: f32 = 440.0;
 /// Over the notebook: where a dragged page would open and the page under the pointer, the ⧉
 /// menu (always these layers, so what is under them keeps its state).
 pub fn layers<'a>(app: &'a App, s: &'a Split, base: Element<'a, Message>) -> Element<'a, Message> {
-    let drag: Element<'a, Message> = match (&s.drag, s.drag.as_ref().and_then(|d| s.drop_zone(d.from))) {
+    let drag: Element<'a, Message> = match (&s.drag, s.drag.as_ref().filter(|d| !d.sheet.is_empty()).and_then(|d| s.drop_zone(d.from))) {
         (Some(d), Some(zone)) => {
             let hot = zone.contains(d.at);
             let label = container(text(theme::cased(if s.is_split() { tr("Hier öffnen") } else { tr("Daneben öffnen") })).font(theme::label_font()).size(14).color(if hot { Color::WHITE } else { theme::p().text }))
@@ -648,13 +651,13 @@ impl App {
 
     /// A page dragged out of the outline of the pane messages are for: let go on the drop zone,
     /// it opens there.
-    pub(crate) fn drag_page(&mut self, sheet: String, name: String, d: widgets::Drag) -> Task<Message> {
+    pub(crate) fn drag_page(&mut self, node: String, sheet: String, name: String, d: widgets::Drag) -> Task<Message> {
         let Screen::Notebook(s) = &mut self.screen else { return Task::none() };
         match d {
-            widgets::Drag::Start(at) | widgets::Drag::Move(at) => s.drag = Some(PageDrag { from: s.key(), sheet, name, at }),
+            widgets::Drag::Start(at) | widgets::Drag::Move(at) => s.drag = Some(PageDrag { from: s.key(), node, sheet, name, at }),
             widgets::Drag::End => {
                 let Some(d) = s.drag.take() else { return Task::none() };
-                if s.drop_zone(d.from).is_some_and(|z| z.contains(d.at)) {
+                if !d.sheet.is_empty() && s.drop_zone(d.from).is_some_and(|z| z.contains(d.at)) {
                     let id = s.id.clone();
                     return self.open_beside(&id, Some(d.sheet));
                 }

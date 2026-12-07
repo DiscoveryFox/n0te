@@ -978,7 +978,7 @@ impl App {
             return Task::none();
         }
         // A tap on a group title folds or unfolds the group.
-        if let Some(node) = o.pages.header_node_at(at) {
+        if let Some(node) = o.pages.header_node_at(at, cam.zoom) {
             self.fold_group(key, node);
             return Task::none();
         }

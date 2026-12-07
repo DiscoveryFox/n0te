@@ -27,6 +27,10 @@ raw-window-handle = "0.6"
 # Small page pictures drawn on the CPU once instead of as meshes every frame (inkpic.rs); the
 # version iced's software renderer already brings.
 tiny-skia = "0.11"
+# Highlighter strokes as one flat area (non-zero fill): the triangle strip of a translucent
+# stroke overlaps itself at bends and crossings and would darken there (the version iced's
+# canvas already brings).
+lyon_tessellation = "1.0"
 # "Mit der Kamera scannen" (webcam/): QR codes read in pure Rust (a port of quirc).
 rqrr = { version = "0.11", default-features = false }
 # Formulas without a TeX installation (the iPad, feature "typst-math"): LaTeX math converted to

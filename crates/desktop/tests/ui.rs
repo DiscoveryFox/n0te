@@ -3065,3 +3065,68 @@ fn the_chips_show_the_page_and_zoom_and_the_zoom_locks() {
     h.events(&[]);
     assert_eq!(open(&h).camera.viewport.width, w);
 }
+
+#[test]
+fn pages_move_into_groups_by_dragging_and_from_their_menu() {
+    use n0te_core::notebook::{Background, SheetSpec};
+    use n0te_desktop::sidebar::{self, Msg};
+    let root = temp_root("outline-move");
+    let lib = Library::open(&root).unwrap();
+    let nb = lib.create_notebook("Ordnen").unwrap();
+    let spec = SheetSpec::a4(Background::Grid);
+    let (a, _) = nb.add_sheet(None, 0, &spec).unwrap();
+    let (b, _) = nb.add_sheet(None, 1, &spec).unwrap();
+    let g = nb.add_group(None, 2, "Kapitel").unwrap();
+    let (c, _) = nb.add_sheet(Some(&g), 0, &spec).unwrap();
+    lib.save_notebook(&nb).unwrap();
+    let mut h = Harness::new(App::new(&root), "tiny-skia", Size::new(1600.0, 900.0), 1.0).unwrap();
+    h.message(Message::Open(nb.id()));
+    h.events(&[]);
+    h.events(&[]);
+    let parent_of = |h: &Harness, node: &str| -> Option<String> {
+        let mut stack: Vec<(String, u32)> = Vec::new();
+        for r in open(h).nb.outline(true) {
+            let (n, d, group) = match r {
+                OutlineRow::Group { node, depth, .. } => (node, depth, true),
+                OutlineRow::Sheet { node, depth, .. } => (node, depth, false),
+            };
+            while stack.last().is_some_and(|(_, sd)| *sd >= d) {
+                stack.pop();
+            }
+            if n == node {
+                return stack.last().map(|(p, _)| p.clone());
+            }
+            if group {
+                stack.push((n, d));
+            }
+        }
+        None
+    };
+    // Drag page a onto the group's row: it goes in, at the end.
+    let from = h.bounds_of(sidebar::page_id(&a)).expect("a's row").center();
+    let to = h.bounds_of(sidebar::page_id(&g)).expect("the group's row").center();
+    h.press_at(from);
+    for k in 1..=6 {
+        h.move_to(iced::Point::new(from.x, from.y + (to.y - from.y) * k as f32 / 6.0));
+    }
+    assert_eq!(open(&h).outline.drop_on.as_deref(), Some(g.as_str()), "over the group");
+    h.release();
+    assert_eq!(parent_of(&h, &a).as_deref(), Some(g.as_str()), "in the group");
+    let order: Vec<String> = sheet_nodes(&h).into_iter().map(|s| s.0).collect();
+    assert_eq!(order, vec![b.clone(), c.clone(), a.clone()]);
+    assert!(Library::open(&root).unwrap().load_notebook(&nb.id()).unwrap().outline(true).len() == 4, "saved");
+    // "Verschieben …" from b's menu: into the group too; then out again.
+    let row = h.bounds_of(sidebar::page_id(&b)).unwrap();
+    h.right_click(row.center());
+    click_on(&mut h, sidebar::menu_id("move"));
+    assert_eq!(open(&h).outline.moving.as_deref(), Some(b.as_str()));
+    assert!(h.find("Kapitel").is_some());
+    h.message(Message::Outline(Msg::MoveTo(b.clone(), Some(g.clone()))));
+    assert_eq!(parent_of(&h, &b).as_deref(), Some(g.as_str()));
+    assert!(open(&h).outline.moving.is_none(), "closed after a pick");
+    h.message(Message::Outline(Msg::Shift(b.clone(), -1)));
+    let order: Vec<String> = sheet_nodes(&h).into_iter().map(|s| s.0).collect();
+    assert_eq!(order, vec![c.clone(), b.clone(), a.clone()], "one up within the group");
+    h.message(Message::Outline(Msg::MoveTo(b.clone(), None)));
+    assert_eq!(parent_of(&h, &b), None, "out of the group, at the end");
+}

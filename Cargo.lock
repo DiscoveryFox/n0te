@@ -4649,6 +4649,7 @@ dependencies = [
  "image",
  "libc",
  "linuxvideo",
+ "lyon_tessellation",
  "mitex",
  "mitex-spec-gen",
  "n0te-cloud",
