@@ -166,7 +166,12 @@ fn body(app: &App, width: f32) -> Element<'_, Message> {
         };
         let shown = shelf::shown(&app.entries, &s.pick, &s.query, s.sort);
         let nothing = shown.is_empty() && subfolders.is_empty();
-        grid_rows(&mut items, subfolders.into_iter().map(|r| shelf::folder_tile(app, r, cell)).collect(), cols);
+        let mut tiles: Vec<Element<'_, Message>> = subfolders.into_iter().map(|r| shelf::folder_tile(app, r, cell)).collect();
+        // In a folder: "Neuer Unterordner" after its folders.
+        if let (false, Pick::Folder(f)) = (searching, &s.pick) {
+            tiles.push(shelf::new_folder_tile(cell, f));
+        }
+        grid_rows(&mut items, tiles, cols);
         // Where a notebook lies says something only outside its folder.
         notebooks(app, &mut items, shown, searching || !matches!(s.pick, Pick::Folder(_)), cols, cell);
         if nothing {
@@ -206,7 +211,7 @@ fn start<'a>(app: &'a App, items: &mut Vec<Element<'a, Message>>, cols: usize, c
     let top = shelf::subfolders(&rows, "");
     items.push(shelf::section_head("Ordner", tr("Ordner"), Some(top.len())));
     let mut tiles: Vec<Element<'a, Message>> = top.iter().map(|r| shelf::folder_tile(app, r, cell)).collect();
-    tiles.push(shelf::new_folder_tile(cell));
+    tiles.push(shelf::new_folder_tile(cell, ""));
     grid_rows(items, tiles, cols);
     let loose: Vec<&Entry> = shelf::shown(&app.entries, &Pick::All, "", s.sort).into_iter().filter(|e| e.folder.is_empty() && !e.pinned).collect();
     if !loose.is_empty() {
@@ -368,11 +373,18 @@ fn card<'a>(app: &'a App, e: &'a Entry, show_folder: bool, width: f32, small: bo
         }
     };
     let title_chars = (cw / if small { 7.2 } else { 8.2 }).max(4.0) as usize;
+    // The title, and at its end whether the notebook reached the other devices.
+    let mark = sync_mark(app, &e.id);
+    let title_text = text(fit(&e.title, title_chars.saturating_sub(if mark.is_some() { 2 } else { 0 }))).font(theme::title_font()).size(if small { 13.0 } else { 15.0 }).color(theme::p().text).wrapping(text::Wrapping::None);
+    let mut title_line = row![title_text, Space::new().width(Length::Fill)].align_y(Alignment::Center);
+    if let Some(m) = mark {
+        title_line = title_line.push(m);
+    }
     let meta_chars = (cw / if theme::s().label == theme::Label::MonoCaps { 6.9 } else { 6.2 }).max(4.0) as usize;
     let mut col = column![
         stack![art, corner],
         Space::new().height(10),
-        text(fit(&e.title, title_chars)).font(theme::title_font()).size(if small { 13.0 } else { 15.0 }).color(theme::p().text).wrapping(text::Wrapping::None),
+        title_line,
         text(fit(&meta(app, e, show_folder, false), meta_chars)).font(theme::meta_font()).size(meta_size()).color(theme::p().muted).wrapping(text::Wrapping::None),
     ];
     if !e.tags.is_empty() && !small {
@@ -382,6 +394,21 @@ fn card<'a>(app: &'a App, e: &'a Entry, show_folder: bool, width: f32, small: bo
     let id = e.id.clone();
     let card = widgets::pointer(b).on_right(move |at| sm(Msg::Menu(target.clone(), at))).on_drag(move |d| sm(Msg::Drag(id.clone(), d)));
     container(card).id(if small { shelf::recent_id(&e.id) } else { shelf::card_id(&e.id) }).into()
+}
+
+/// Whether the notebook reached the other devices (and the cloud): a check in a circle, quiet;
+/// two arrows going round in the accent while somewhere hasn't got it (quiet while it is on
+/// its way). Nothing without other devices or without the sync service. Its tooltip says where.
+fn sync_mark<'a>(app: &App, id: &str) -> Option<Element<'a, Message>> {
+    let m = app.sync_marks.get(id)?;
+    let (g, color) = match m.verdict.as_str() {
+        "synced" => (Glyph::Synced, theme::p().muted),
+        "syncing" => (Glyph::Unsynced, theme::p().muted),
+        "behind" => (Glyph::Unsynced, theme::p().accent),
+        _ => return None,
+    };
+    let tip = container(text(m.line()).size(12)).padding([3, 8]).style(theme::chip);
+    Some(iced::widget::tooltip(container(ui::glyph(g, color, 16.0)).id(shelf::sync_mark_id(id)), tip, iced::widget::tooltip::Position::Bottom).gap(4).into())
 }
 
 /// A list row's look (NotebookRow): the surface, rounded 12; picked ones lit and framed in the
@@ -415,6 +442,9 @@ fn notebook_row<'a>(app: &'a App, e: &'a Entry, show_folder: bool) -> Element<'a
         title = title.push(container(ui::glyph(Glyph::Pin, theme::p().muted, 14.0)).padding(Padding { right: 6.0, ..Padding::ZERO }));
     }
     title = title.push(text(fit(&e.title, 60)).font(theme::title_font()).size(15).color(theme::p().text).wrapping(text::Wrapping::None));
+    if let Some(mark) = sync_mark(app, &e.id) {
+        title = title.push(Space::new().width(8)).push(mark);
+    }
     line = line.push(
         container(column![title, text(fit(&meta(app, e, show_folder, true), 80)).font(theme::meta_font()).size(12).color(theme::p().muted).wrapping(text::Wrapping::None)])
             .padding(Padding { left: 14.0, ..Padding::ZERO })

@@ -61,6 +61,8 @@ pub struct Polled {
     pub guests: Vec<live::Guest>,
     pub joined: Vec<live::Joined>,
     pub waiting: Vec<live::Guest>,
+    /// Per notebook how far it got to the other devices (asked only while the library shows).
+    pub marks: Option<HashMap<String, live::SyncMark>>,
 }
 
 #[derive(Debug, Clone)]
@@ -479,6 +481,8 @@ pub struct App {
     pub diag_window: Option<iced::window::Id>,
     pub devices: Vec<live::Device>,
     devices_at: Option<Instant>,
+    /// Per notebook how far it got to the other devices and the cloud (the library's marks).
+    pub sync_marks: HashMap<String, live::SyncMark>,
     pub live_session: Option<LiveSession>,
     /// Where the view was before following links in PDFs (Alt+← goes back), newest last.
     pub link_back: Vec<(PaneKey, Camera)>,
@@ -645,6 +649,7 @@ impl App {
             diag_window: None,
             devices: Vec::new(),
             devices_at: None,
+            sync_marks: HashMap::new(),
             live_session: None,
             link_back: Vec::new(),
             guests: Vec::new(),
@@ -1619,11 +1624,19 @@ impl App {
                 if !self.offline {
                     if self.sync.is_none() {
                         self.connect_sync();
-                    } else if self.devices_at.is_none_or(|t| t.elapsed().as_secs() >= 10) {
-                        // Asked on another thread: four round trips to the service (each up to
-                        // seconds when it is busy) held up the window every 10 s.
-                        self.devices_at = Some(Instant::now());
-                        poll = Task::perform(async { Box::new(Polled { devices: live::devices(), guests: live::guests(), joined: live::joined(), waiting: live::waiting() }) }, Message::Polled);
+                    } else {
+                        // The library's sync marks follow sooner than the rest.
+                        let library = matches!(self.screen, Screen::Library);
+                        let every = if library { 4 } else { 10 };
+                        if self.devices_at.is_none_or(|t| t.elapsed().as_secs() >= every) {
+                            // Asked on another thread: four round trips to the service (each up to
+                            // seconds when it is busy) held up the window every 10 s.
+                            self.devices_at = Some(Instant::now());
+                            poll = Task::perform(
+                                async move { Box::new(Polled { devices: live::devices(), guests: live::guests(), joined: live::joined(), waiting: live::waiting(), marks: library.then(live::sync_marks) }) },
+                                Message::Polled,
+                            );
+                        }
                     }
                 }
                 // Saves by another process here (the sync service, a second window), each
@@ -1648,6 +1661,9 @@ impl App {
                     self.guests = p.guests;
                     self.joined = p.joined;
                     self.waiting = p.waiting;
+                    if let Some(m) = p.marks {
+                        self.sync_marks = m;
+                    }
                 }
             }
             Message::Live(e) => return self.on_live(e),

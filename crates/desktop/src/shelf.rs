@@ -410,6 +410,16 @@ pub fn crumb_id(path: &str) -> iced::widget::Id {
     iced::widget::Id::from(format!("n0te-crumb-{path}"))
 }
 
+/// A notebook's sync mark (on its card or row).
+pub fn sync_mark_id(notebook: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("sync-mark-{notebook}"))
+}
+
+/// The "+ Ordner" chip beside a folder's heading.
+pub fn new_subfolder_id() -> iced::widget::Id {
+    iced::widget::Id::new("new-subfolder")
+}
+
 /// The "Neuer Ordner" tile on the start.
 pub fn new_folder_id() -> iced::widget::Id {
     iced::widget::Id::new("n0te-new-folder")
@@ -634,7 +644,13 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
     if let (false, Pick::Tag(t)) = (searching, &s.pick) {
         heading = heading.push(container(dot(tag_colour(t), 14.0)).padding(Padding { right: 12.0, ..Padding::ZERO }));
     }
-    left = left.push(heading.push(theme::heading(&title, 30.0)));
+    heading = heading.push(theme::heading(&title, 30.0));
+    // In a folder: a subfolder right here.
+    if let (false, Pick::Folder(f)) = (searching, &s.pick) {
+        let add = ui::small_choice(tr("+ Ordner"), false).on_press(sm(Msg::Act(Target::Folder(f.clone()), Action::NewFolder)));
+        heading = heading.push(Space::new().width(14)).push(widgets::tip(container(add).id(new_subfolder_id()), tr("Neuer Unterordner")));
+    }
+    left = left.push(heading);
     let mut facts = if count == 1 { trf("{} Notizbuch", &[&count]) } else { trf("{} Notizbücher", &[&count]) };
     if folders > 0 {
         facts += &format!(" · {}", if folders == 1 { trcf("one", "{} Ordner", &[&folders]) } else { trf("{} Ordner", &[&folders]) });
@@ -737,9 +753,10 @@ pub fn folder_tile<'a>(app: &'a App, r: &FolderRow, width: f32) -> Element<'a, M
 }
 
 /// "Neuer Ordner" on the start, after the folders (NewFolderTile).
-pub fn new_folder_tile<'a>(width: f32) -> Element<'a, Message> {
-    let content = row![ui::glyph(Glyph::Plus, theme::p().muted, 22.0), text(tr("Neuer Ordner")).size(14).color(theme::p().muted)].spacing(12).align_y(Alignment::Center);
-    let b = button(content).padding([18, 16]).width(width).on_press(sm(Msg::Act(Target::Folder(String::new()), Action::NewFolder))).style(|_, status| {
+pub fn new_folder_tile<'a>(width: f32, parent: &str) -> Element<'a, Message> {
+    let label = if parent.is_empty() { tr("Neuer Ordner") } else { tr("Neuer Unterordner") };
+    let content = row![ui::glyph(Glyph::Plus, theme::p().muted, 22.0), text(label).size(14).color(theme::p().muted)].spacing(12).align_y(Alignment::Center);
+    let b = button(content).padding([18, 16]).width(width).on_press(sm(Msg::Act(Target::Folder(parent.to_string()), Action::NewFolder))).style(|_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         button::Style { background: hovered.then(|| Background::Color(theme::alpha(theme::p().text, 0.05))), border: Border { color: theme::p().border, width: 1.0, radius: theme::s().card.min(18.0).into() }, ..Default::default() }
     });

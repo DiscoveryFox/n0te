@@ -16,7 +16,7 @@ use iced::futures::stream::{self, BoxStream};
 use n0te_platform::ipc::{Endpoint, Stream};
 use serde_json::Value;
 
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 
 /// A connection to the service (fails at once when it isn't running).
 fn connect() -> std::io::Result<Stream> {
@@ -402,6 +402,61 @@ fn guest_list(cmd: &str) -> Vec<Guest> {
         .unwrap_or_default()
 }
 
+/// How far a notebook got to the other own devices and the cloud (the library's mark).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SyncMark {
+    /// "synced", "syncing", "behind" or "none".
+    pub verdict: String,
+    /// Own devices that lack something of it (or have something this one lacks), by name.
+    pub behind: Vec<String>,
+    /// None without cloud sync; Some(true) when the cloud has all of it.
+    pub cloud: Option<bool>,
+}
+
+impl SyncMark {
+    /// What the mark means, in a line (its tooltip).
+    pub fn line(&self) -> String {
+        let mut names: Vec<&str> = Vec::new();
+        for n in &self.behind {
+            if !names.contains(&n.as_str()) {
+                names.push(n);
+            }
+        }
+        match self.verdict.as_str() {
+            "synced" if self.cloud == Some(true) => tr("Auf allen Geräten und in der Cloud").to_string(),
+            "synced" => tr("Auf allen Geräten").to_string(),
+            "syncing" => trf("Wird übertragen: {}", &[&names.join(", ")]),
+            "behind" if names.is_empty() && self.cloud == Some(false) => tr("Cloud: noch nicht hochgeladen").to_string(),
+            "behind" => trf("Noch nicht auf: {}", &[&names.join(", ")]),
+            _ => String::new(),
+        }
+    }
+}
+
+/// Per notebook: how far it got (empty without the sync service).
+pub fn sync_marks() -> std::collections::HashMap<String, SyncMark> {
+    let Ok(out) = request(&["sync-json"]) else { return Default::default() };
+    parse_marks(&out)
+}
+
+fn parse_marks(json: &str) -> std::collections::HashMap<String, SyncMark> {
+    let v: Value = serde_json::from_str(json).unwrap_or(Value::Null);
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .map(|m| {
+                    let mark = SyncMark {
+                        verdict: m["verdict"].as_str().unwrap_or("none").into(),
+                        behind: m["behind"].as_array().map(|b| b.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()).unwrap_or_default(),
+                        cloud: m["cloud"].as_bool(),
+                    };
+                    (m["notebook"].as_str().unwrap_or_default().to_string(), mark)
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// A notebook we joined as a guest.
 #[derive(Debug, Clone)]
 pub struct Joined {
@@ -444,5 +499,14 @@ mod tests {
         assert!(matches!(s, LiveEvent::Stroke { stroke: 7, brush: (2.0, 0.5, 0xFF000000, 1), done: true, .. }));
         assert_eq!(parse(r#"{"t":"blob","id":"b1"}"#), Some(LiveEvent::Blob { id: "b1".into() }));
         assert_eq!(parse(r#"{"t":"something new"}"#), None);
+    }
+
+    #[test]
+    fn sync_marks_read_and_say_where_a_notebook_is_missing() {
+        let m = parse_marks(r#"[{"notebook":"a","verdict":"behind","synced":[],"behind":["Tablet","Tablet","Windows"],"syncing":false,"cloud":null},{"notebook":"b","verdict":"synced","behind":[],"cloud":true},{"notebook":"c","verdict":"behind","behind":[],"cloud":false}]"#);
+        assert_eq!(m["a"].line(), "Noch nicht auf: Tablet, Windows");
+        assert_eq!(m["b"].line(), "Auf allen Geräten und in der Cloud");
+        assert_eq!(m["c"].line(), "Cloud: noch nicht hochgeladen");
+        assert!(parse_marks("not json").is_empty());
     }
 }

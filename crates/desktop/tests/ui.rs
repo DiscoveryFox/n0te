@@ -3130,3 +3130,47 @@ fn pages_move_into_groups_by_dragging_and_from_their_menu() {
     h.message(Message::Outline(Msg::MoveTo(b.clone(), None)));
     assert_eq!(parent_of(&h, &b), None, "out of the group, at the end");
 }
+
+#[test]
+fn a_subfolder_is_made_right_inside_a_folder() {
+    use n0te_desktop::shelf::{self, Msg, Pick};
+    let (mut h, _root, _ids) = organised("subfolder");
+    h.message(Message::Shelf(Msg::Pick(Pick::Folder("Uni".into()))));
+    // The tile after its folders, and "+ Ordner" by its heading.
+    assert!(h.find("Neuer Unterordner").is_some(), "the tile");
+    assert!(h.bounds_of(shelf::new_subfolder_id()).is_some(), "the chip");
+    click_on(&mut h, shelf::new_folder_id());
+    h.type_text("Klausuren");
+    h.press(Named::Enter);
+    assert!(h.app.shelf.empty.contains("Uni/Klausuren"), "{:?}", h.app.shelf.empty);
+    assert_eq!(h.app.shelf.pick, Pick::Folder("Uni/Klausuren".into()), "and opened");
+    // From the chip: one more level down.
+    click_on(&mut h, shelf::new_subfolder_id());
+    h.type_text("Alt");
+    h.press(Named::Enter);
+    assert_eq!(h.app.shelf.pick, Pick::Folder("Uni/Klausuren/Alt".into()));
+    // At the start the tile still makes a folder at the top.
+    h.message(Message::Shelf(Msg::Pick(Pick::Home)));
+    assert!(h.find("Neuer Unterordner").is_none() && h.find("Neuer Ordner").is_some());
+}
+
+#[test]
+fn a_notebook_card_shows_whether_it_reached_the_other_devices() {
+    use n0te_desktop::live::SyncMark;
+    use n0te_desktop::shelf::{self, Msg, Pick};
+    let (mut h, _root, ids) = organised("syncmark");
+    h.message(Message::Shelf(Msg::Pick(Pick::All)));
+    let (a, b) = (ids["Analysis"].clone(), ids["Physik"].clone());
+    assert!(h.bounds_of(shelf::sync_mark_id(&a)).is_none(), "nothing known: no mark");
+    h.app.sync_marks.insert(a.clone(), SyncMark { verdict: "behind".into(), behind: vec!["Tablet".into()], cloud: None });
+    h.app.sync_marks.insert(b.clone(), SyncMark { verdict: "synced".into(), behind: vec![], cloud: None });
+    h.app.sync_marks.insert(ids["Ideen"].clone(), SyncMark { verdict: "none".into(), behind: vec![], cloud: None });
+    h.frame();
+    assert!(h.bounds_of(shelf::sync_mark_id(&a)).is_some() && h.bounds_of(shelf::sync_mark_id(&b)).is_some());
+    assert!(h.bounds_of(shelf::sync_mark_id(&ids["Ideen"])).is_none(), "no other device: no mark");
+    // The list shows them too.
+    h.message(Message::Shelf(Msg::ListView(true)));
+    assert!(h.bounds_of(shelf::sync_mark_id(&a)).is_some());
+    // Its tooltip (an overlay the harness doesn't search) says where it is missing.
+    assert_eq!(h.app.sync_marks[&a].line(), "Noch nicht auf: Tablet");
+}
