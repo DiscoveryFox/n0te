@@ -96,4 +96,21 @@ class LibraryOrgFixesTest {
         assertEquals(null, LibraryOrg.inviteIn("https://discoveryfox.github.io/n0te/j#"))
         assertEquals(null, LibraryOrg.inviteIn("https://example.org/n0te/j#AbC"))
     }
+
+    @Test fun theSyncMarkAndItsLine() {
+        assertEquals(LibraryOrg.SyncMark(Glyph.SYNCED, accent = false), LibraryOrg.syncMark("synced"))
+        assertEquals(LibraryOrg.SyncMark(Glyph.UNSYNCED, accent = false), LibraryOrg.syncMark("syncing"))
+        assertEquals(LibraryOrg.SyncMark(Glyph.UNSYNCED, accent = true), LibraryOrg.syncMark("behind"))
+        assertNull("no other device, no cloud: nothing", LibraryOrg.syncMark("none"))
+        assertNull(LibraryOrg.syncMark("later"))
+
+        assertNull(LibraryOrg.syncLine("none", emptyList(), null))
+        assertEquals("Auf allen Geräten", LibraryOrg.syncLine("synced", emptyList(), null))
+        assertEquals("Auf allen Geräten und in der Cloud", LibraryOrg.syncLine("synced", emptyList(), true))
+        assertEquals("Noch nicht auf: Tablet, Windows", LibraryOrg.syncLine("behind", listOf("Tablet", "Windows"), null))
+        assertEquals("Noch nicht auf: Laptop", LibraryOrg.syncLine("behind", listOf("Laptop", "Laptop"), null))
+        assertEquals("Wird übertragen: Laptop", LibraryOrg.syncLine("syncing", listOf("Laptop"), true))
+        assertEquals("Cloud: noch nicht hochgeladen", LibraryOrg.syncLine("behind", emptyList(), false))
+        assertEquals("Noch nicht auf: Laptop · Cloud: noch nicht hochgeladen", LibraryOrg.syncLine("behind", listOf("Laptop"), false))
+    }
 }

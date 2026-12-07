@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** Line icons drawn on a 24-unit grid (thin, even strokes: the Nothing look). */
-enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE, SWAP, SET_SQUARE, PROTRACTOR, COMPASS, FORWARD, RELOAD, CAMERA, GLOBE, LINK, CROP }
+enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE, SWAP, SET_SQUARE, PROTRACTOR, COMPASS, FORWARD, RELOAD, CAMERA, GLOBE, LINK, CROP, TAPE, SYNCED, UNSYNCED }
 
 @Composable
 fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
@@ -121,6 +121,18 @@ fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
             }
             Glyph.LINK -> { drawOval(tint, topLeft = Offset(2.5f * k, 8f * k), size = Size(11f * k, 8f * k), style = st); drawOval(tint, topLeft = Offset(10.5f * k, 8f * k), size = Size(11f * k, 8f * k), style = st) }
             Glyph.CROP -> { line(7f, 3f, 7f, 17f, 21f, 17f); line(3f, 7f, 17f, 7f, 17f, 21f) }
+            // Masking tape: a band with torn ends and two stripes (core glyphs.rs draws the same).
+            Glyph.TAPE -> {
+                line(4f, 8f, 20f, 8f); line(4f, 16f, 20f, 16f)
+                line(4f, 8f, 6f, 10f, 4f, 12f, 6f, 14f, 4f, 16f); line(20f, 8f, 18f, 10f, 20f, 12f, 18f, 14f, 20f, 16f)
+                line(9f, 10f, 11f, 14f); line(13f, 10f, 15f, 14f)
+            }
+            // Synced: a check in a circle. Not yet: two arrows going round.
+            Glyph.SYNCED -> { drawCircle(tint, 8.5f * k, Offset(12f * k, 12f * k), style = st); line(8f, 12.3f, 11f, 15.2f, 16.2f, 9.4f) }
+            Glyph.UNSYNCED -> {
+                drawArc(tint, 200f, 130f, false, Offset(5f * k, 5f * k), Size(14f * k, 14f * k), style = st); line(18.2f, 4.9f, 18.1f, 8.5f, 14.9f, 6.8f)
+                drawArc(tint, 20f, 130f, false, Offset(5f * k, 5f * k), Size(14f * k, 14f * k), style = st); line(5.8f, 19.1f, 5.9f, 15.5f, 9.1f, 17.2f)
+            }
             Glyph.SEARCH -> { drawCircle(tint, 6.5f * k, Offset(10.5f * k, 10.5f * k), style = st); line(15.3f, 15.3f, 20.5f, 20.5f) }
             // Insert space: lines of writing pushed apart, arrows up and down from the gap.
             Glyph.SPACE -> { line(4f, 3.5f, 20f, 3.5f); line(4f, 20.5f, 20f, 20.5f); line(12f, 11f, 12f, 7f); line(9.5f, 9f, 12f, 6.5f, 14.5f, 9f); line(12f, 13f, 12f, 17f); line(9.5f, 15f, 12f, 17.5f, 14.5f, 15f) }

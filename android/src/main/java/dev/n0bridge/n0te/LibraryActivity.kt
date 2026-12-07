@@ -111,9 +111,31 @@ class LibraryActivity : ComponentActivity() {
     private var crash by mutableStateOf<String?>(null)
     private val syncListener: (uniffi.n0te_ffi.FfiSyncEvent) -> Unit = { e ->
         if (e is uniffi.n0te_ffi.FfiSyncEvent.RemoteChanged || e is uniffi.n0te_ffi.FfiSyncEvent.Paired) reloadSoon()
+        // Something came or a device came and went: the sync marks may have moved on.
+        if (e is uniffi.n0te_ffi.FfiSyncEvent.RemoteChanged || e is uniffi.n0te_ffi.FfiSyncEvent.Paired || e is uniffi.n0te_ffi.FfiSyncEvent.DeviceOnline ||
+            e is uniffi.n0te_ffi.FfiSyncEvent.DeviceOffline || e is uniffi.n0te_ffi.FfiSyncEvent.CloudChanged) refreshSync()
         // Joining an invite with approval: the owner lets us in by hand.
         if (e is uniffi.n0te_ffi.FfiSyncEvent.JoinWaiting) busy = "Warte, bis ${e.owner} dich hereinlässt …"
     }
+    /** How far each notebook got to the other own devices and the cloud (by id; empty while the sync engine isn't running). */
+    private var syncStates by mutableStateOf<Map<String, uniffi.n0te_ffi.FfiNbSync>>(emptyMap())
+    private var syncAsking = false
+    /** Asks the engine again every 3 s while the library is in front (and on sync events, see [syncListener]). */
+    private val pollSync = object : Runnable {
+        override fun run() { refreshSync(); N0te.main.postDelayed(this, 3_000) }
+    }
+
+    /** The sync marks anew (on the slow thread: the engine looks at every notebook). */
+    private fun refreshSync() {
+        val e = SyncHub.engine ?: run { syncStates = emptyMap(); return }
+        if (syncAsking) return
+        syncAsking = true
+        N0te.slowly({ e.syncStates() }) { r ->
+            syncAsking = false
+            syncStates = r.getOrNull()?.associateBy { it.notebook } ?: emptyMap()
+        }
+    }
+
     /** An invite that asks for a PIN (the link; the dialog asks for the PIN, then joins). */
     private var pinFor by mutableStateOf<String?>(null)
     private var pinWrong by mutableStateOf(false)
@@ -159,17 +181,46 @@ class LibraryActivity : ComponentActivity() {
     /** Sends the notebook as a `.n0te` file to the laptop (through n0bridge). */
     private fun sendToLaptop(e: Entry) {
         busy = "Packe „${e.title}“ …"
-        N0te.background({
-            val dir = java.io.File(cacheDir, "share").apply { mkdirs() }
-            val safe = e.title.ifBlank { "Notizbuch" }.replace(Regex("[^\\p{L}\\p{N} _-]"), "_").trim().replace(' ', '_')
-            val f = java.io.File(dir, "$safe.n0te")
-            N0te.library.exportBundle(e.id, f.path)
-            f
-        }) { r ->
+        N0te.background({ NotebookFile.pack(this, e.id, e.title) }) { r ->
             busy = null
-            r.onSuccess { f -> shareToN0bridge(this, f, "application/octet-stream") }
+            r.onSuccess { f -> shareToN0bridge(this, f, NotebookFile.MIME) }
                 .onFailure { android.widget.Toast.makeText(this, "Export fehlgeschlagen: ${it.message}", android.widget.Toast.LENGTH_LONG).show() }
         }
+    }
+
+    /** The notebook (id, title) whose `.n0te` file the system's save dialog is open for (kept across a rebuild). */
+    private var exportFor: Pair<String, String>? = null
+
+    private val saveBundle = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument(NotebookFile.MIME)) { uri ->
+        val (id, title) = exportFor ?: return@registerForActivityResult
+        exportFor = null
+        if (uri == null) return@registerForActivityResult
+        busy = "Speichere „$title“ …"
+        NotebookFile.save(this, id, title, uri) { r ->
+            busy = null
+            android.widget.Toast.makeText(this, r.fold({ "„$title“ als .n0te gespeichert" }, { "Export fehlgeschlagen: ${it.message}" }), android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** "Als .n0te exportieren": the system's save dialog for the notebook's file (n0te's own format, imported again with "Importieren"). */
+    private fun exportFile(e: Entry) {
+        exportFor = e.id to e.title
+        runCatching { saveBundle.launch(NotebookFile.suggestedName(e.title)) }
+            .onFailure { exportFor = null; android.widget.Toast.makeText(this, "Kein Dateidialog verfügbar: ${it.message}", android.widget.Toast.LENGTH_LONG).show() }
+    }
+
+    /** "Als .n0te teilen": the file to any app (mail, a chat, a cloud drive). */
+    private fun shareFile(e: Entry) {
+        busy = "Packe „${e.title}“ …"
+        NotebookFile.share(this, e.id, e.title) { r ->
+            busy = null
+            r.onFailure { android.widget.Toast.makeText(this, "Teilen fehlgeschlagen: ${it.message}", android.widget.Toast.LENGTH_LONG).show() }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        exportFor?.let { (id, title) -> outState.putStringArray("export_for", arrayOf(id, title)) }
     }
 
     /** A PDF (lecture slides) becomes a new notebook, one page per PDF page. */
@@ -201,6 +252,7 @@ class LibraryActivity : ComponentActivity() {
         Themes.applyWindow(this)
         news = Changelog.unseen(this)
         crash = CrashLog.unseen(CrashLog.dir(this))
+        savedInstanceState?.getStringArray("export_for")?.takeIf { it.size == 2 }?.let { exportFor = it[0] to it[1] }
         // Only a fresh start: rebuilt (a new design, the system ended the app), the link was
         // dealt with already and the join dialog came back.
         if (savedInstanceState == null) inviteFrom(intent)
@@ -231,12 +283,15 @@ class LibraryActivity : ComponentActivity() {
         SyncHub.listen(syncListener)
         SyncHub.refreshGuests()
         reload()
+        N0te.main.removeCallbacks(pollSync)
+        N0te.main.post(pollSync)
         // A new version on GitHub? (Downloaded in the background, installed on a tap.)
         Updater.maybeCheck(this)
     }
 
     override fun onPause() {
         SyncHub.unlisten(syncListener)
+        N0te.main.removeCallbacks(pollSync)
         super.onPause()
     }
 
@@ -621,6 +676,8 @@ class LibraryActivity : ComponentActivity() {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (!searching && p is LibraryOrg.Place.Tag) Box(Modifier.padding(end = 12.dp).size(14.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Color(LibraryOrg.tagColor(p.name))))
                         Heading(title, 30.sp)
+                        // A subfolder right here (it needed the folder's hold menu or the sidebar's +).
+                        if (!searching && p is LibraryOrg.Place.Folder) Box(Modifier.padding(start = 14.dp)) { SmallChoice("+ Ordner", false) { newFolderIn = p.path } }
                     }
                     all?.let { a ->
                         val folders = LibraryOrg.allFolders(a.map { it.folder }, extraFolders).count { !it.contains('/') }
@@ -659,8 +716,9 @@ class LibraryActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                 ) {
                     if (home) homeItems(all, order) else {
-                        if (asList) items(subfolders, key = { "folder:$it" }) { f -> FolderTile(f, all) }
-                        else items(subfolders, key = { "folder:$it" }) { f -> FolderTile(f, all) }
+                        items(subfolders, key = { "folder:$it" }) { f -> FolderTile(f, all) }
+                        // Inside a folder: a new subfolder after its subfolders (a tile, or a row in the list).
+                        if (!searching && p is LibraryOrg.Place.Folder) item(key = "newfolder:${p.path}") { NewFolderTile(p.path) }
                         notebooks(shown, showFolder = searching || p !is LibraryOrg.Place.Folder)
                         if (shown.isEmpty() && subfolders.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
                             Text(if (searching) "Nichts gefunden." else "Hier ist noch nichts.", color = Ui.Muted, fontSize = 14.sp)
@@ -746,12 +804,14 @@ class LibraryActivity : ComponentActivity() {
         }
     }
 
+    /** A new folder in [parent] ("" = at the top): an outlined tile after the folders (a row in the list view). */
     @Composable
-    private fun NewFolderTile() {
-        Row(Modifier.clip(RoundedCornerShape(minOf(Ui.theme.style.card, 18f).dp)).border(1.dp, Ui.Border, RoundedCornerShape(minOf(Ui.theme.style.card, 18f).dp))
-            .clickable { newFolderIn = "" }.padding(horizontal = 16.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+    private fun NewFolderTile(parent: String = "") {
+        val shape = RoundedCornerShape(minOf(Ui.theme.style.card, 18f).dp)
+        Row(Modifier.clip(shape).border(1.dp, Ui.Border, shape)
+            .clickable { newFolderIn = parent }.padding(horizontal = 16.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
             GlyphIcon(Glyph.PLUS, Ui.Muted, 22.dp)
-            Text("Neuer Ordner", color = Ui.Muted, fontSize = 14.sp, modifier = Modifier.padding(start = 12.dp))
+            Text(if (parent.isEmpty()) "Neuer Ordner" else "Neuer Unterordner", color = Ui.Muted, fontSize = 14.sp, modifier = Modifier.padding(start = 12.dp))
         }
     }
 
@@ -835,7 +895,9 @@ class LibraryActivity : ComponentActivity() {
                 Column(Modifier.weight(1f).padding(start = 14.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (e.pinned) Box(Modifier.padding(end = 6.dp)) { GlyphIcon(Glyph.PIN, Ui.Muted, 14.dp) }
-                        Text(e.title, color = Ui.Chalk, fontSize = 15.sp, fontFamily = Voice.titleFont, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(e.title, color = Ui.Chalk, fontSize = 15.sp, fontFamily = Voice.titleFont, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false))
+                        SyncMark(e.id, Modifier.padding(start = 8.dp))
                     }
                     val meta = (if (showFolder && e.folder.isNotEmpty()) "${e.folder.replace("/", " › ")} · " else "") + "${e.sheets} ${if (e.sheets == 1) "Seite" else "Seiten"}" + if (e.modified > 0) " · ${age(e.modified)}" else ""
                     Text(Voice.cased(meta), color = Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -924,12 +986,20 @@ class LibraryActivity : ComponentActivity() {
             onDismissRequest = close, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
             N0teType {
                 Column(Modifier.width(220.dp).panel().padding(vertical = 6.dp)) {
+                    // Where it is (synced to every device, not yet on some, the cloud behind).
+                    syncStates[e.id]?.let { LibraryOrg.syncLine(it.verdict, it.behind, it.cloud) }?.let { line ->
+                        Text(Voice.cased(line), color = Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont, letterSpacing = Voice.labelSpacing,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                        Box(Modifier.padding(vertical = 4.dp, horizontal = 14.dp).fillMaxWidth().height(1.dp).background(Ui.Border))
+                    }
                     MenuRow(Glyph.PEN, "Umbenennen") { close(); renaming = e }
                     MenuRow(Glyph.FOLDER, "Verschieben …") { close(); moving = listOf(e) }
                     MenuRow(Glyph.TAG, "Tags …") { close(); tagging = listOf(e) }
                     MenuRow(Glyph.PIN, if (e.pinned) "Nicht mehr anheften" else "Anheften") { close(); change(listOf(e.id)) { _, nb -> nb.setPinned(!e.pinned) } }
                     MenuRow(Glyph.PAGE, "Cover …") { close(); covering = e }
                     MenuRow(Glyph.LAPTOP, "An den Laptop") { close(); sendToLaptop(e) }
+                    MenuRow(Glyph.DOWN, "Als .n0te exportieren") { close(); exportFile(e) }
+                    MenuRow(Glyph.SHARE, "Als .n0te teilen") { close(); shareFile(e) }
                     Box(Modifier.padding(vertical = 4.dp, horizontal = 14.dp).fillMaxWidth().height(1.dp).background(Ui.Border))
                     MenuRow(Glyph.TRASH, if (sureTrash) "Wirklich löschen?" else "Löschen", danger = true) { if (sureTrash) { close(); trash(e) } else sureTrash = true }
                 }
@@ -1228,7 +1298,11 @@ class LibraryActivity : ComponentActivity() {
                     }
                 }
                 Spacer(Modifier.height(10.dp))
-                Text(e.title, color = Ui.Chalk, fontSize = if (small) 13.sp else 15.sp, fontFamily = Voice.titleFont, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(e.title, color = Ui.Chalk, fontSize = if (small) 13.sp else 15.sp, fontFamily = Voice.titleFont, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false))
+                    SyncMark(e.id, Modifier.padding(start = 6.dp))
+                }
                 // Someone else's notebook (joined as a guest): whose, and read-only if so.
                 val host = SyncHub.joinedRole(e.id)
                 val meta = if (host != null) "Gast bei ${host.ownerName}" + if (host.role == uniffi.n0te_ffi.FfiRole.READ) " · nur lesen" else ""
@@ -1250,6 +1324,13 @@ class LibraryActivity : ComponentActivity() {
     }
 
     private fun age(ms: Long): String = timeAgo(ms)
+
+    /** A notebook's sync mark (see LibraryOrg.syncMark): on every device, on its way, or not there yet; nothing without other devices. */
+    @Composable
+    private fun SyncMark(id: String, modifier: Modifier = Modifier) {
+        val mark = syncStates[id]?.let { LibraryOrg.syncMark(it.verdict) } ?: return
+        Box(modifier) { GlyphIcon(mark.glyph, if (mark.accent) Ui.Red else Ui.Muted, 15.dp) }
+    }
 
     /** At the top of the start screen: an update being downloaded, ready to install, installing. */
     @Composable

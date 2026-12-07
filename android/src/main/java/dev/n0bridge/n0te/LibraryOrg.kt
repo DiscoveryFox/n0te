@@ -101,6 +101,36 @@ object LibraryOrg {
     fun openedNow(stored: String, id: String, at: Long, keep: Int = 40): String =
         (opened(stored) + (id to at)).entries.sortedByDescending { it.value }.take(keep).joinToString(";") { "${it.key}:${it.value}" }
 
+    /** A notebook card's sync mark: which glyph, in the accent (somewhere it hasn't got to yet) or muted. */
+    data class SyncMark(val glyph: Glyph, val accent: Boolean)
+
+    /**
+     * The mark for a notebook's sync verdict (the engine's sync_states): a check when it is on
+     * every own device (and the cloud), arrows going round while it is on its way (muted) or not
+     * there yet (accent); nothing without other devices or a cloud, or for a verdict unknown here.
+     */
+    fun syncMark(verdict: String): SyncMark? = when (verdict) {
+        "synced" -> SyncMark(Glyph.SYNCED, accent = false)
+        "syncing" -> SyncMark(Glyph.UNSYNCED, accent = false)
+        "behind" -> SyncMark(Glyph.UNSYNCED, accent = true)
+        else -> null
+    }
+
+    /**
+     * The quiet line in a notebook's menu: where it is not yet ([behind]: device names), whether
+     * the cloud still lacks some of it ([cloud] false), or that it is everywhere. Null: nothing
+     * to say (no other device, no cloud).
+     */
+    fun syncLine(verdict: String, behind: List<String>, cloud: Boolean?): String? {
+        if (verdict == "none") return null
+        if (verdict == "synced") return if (cloud == true) "Auf allen Geräten und in der Cloud" else "Auf allen Geräten"
+        val parts = ArrayList<String>()
+        // Each name once (two devices called alike read as one).
+        if (behind.isNotEmpty()) parts += (if (verdict == "syncing") "Wird übertragen: " else "Noch nicht auf: ") + behind.distinct().joinToString(", ")
+        if (cloud == false) parts += "Cloud: noch nicht hochgeladen"
+        return parts.joinToString(" · ").ifEmpty { null }
+    }
+
     private fun plain(s: String) = s.lowercase().replace("ä", "ae").replace("ö", "oe").replace("ü", "ue").replace("ß", "ss")
 
     /** Whether a notebook matches what was typed into the search (title, folder, tags; case and umlauts don't matter). */

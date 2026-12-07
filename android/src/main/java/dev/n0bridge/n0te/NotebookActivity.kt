@@ -242,6 +242,20 @@ class NotebookActivity : ComponentActivity() {
         }
     }
 
+    /** The notebook as a `.n0te` file where the system's save dialog said (the pane that asked for it). */
+    private val saveBundle = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument(NotebookFile.MIME)) { uri ->
+        val p = pickFor?.takeIf { it in panes } ?: active ?: return@registerForActivityResult
+        pickFor = null
+        if (uri == null) return@registerForActivityResult
+        // Written behind what is still being saved (both on the one I/O thread).
+        p.model?.flush()
+        p.status = "Speichere Notizbuch …"
+        NotebookFile.save(this, p.nbId, p.title, uri) { r ->
+            p.status = null
+            p.flash(r.fold({ "Als .n0te gespeichert" }, { "Export fehlgeschlagen: ${it.message}" }))
+        }
+    }
+
     /** Which way the last swipe went (the content slides that way). */
     private var paletteDir by mutableIntStateOf(1)
 
@@ -432,6 +446,7 @@ class NotebookActivity : ComponentActivity() {
             if (!Settings.toolLasso && tool == NotebookView.Tool.LASSO) tool = NotebookView.Tool.PEN
             if (!Settings.toolRuler) rulerOn = false
             if (!Settings.toolLaser && tool == NotebookView.Tool.LASER) tool = NotebookView.Tool.PEN
+            if (!Settings.toolTape && tool == NotebookView.Tool.TAPE) tool = NotebookView.Tool.PEN
             Pencil.refresh()
             // Only when the default changed there: else every visit reset a grid notebook's new pages to lines.
             if (Settings.defaultPaper != paperBeforeSettings) panes.forEach { it.newPaper = Settings.defaultPaper }
@@ -2183,13 +2198,30 @@ class NotebookActivity : ComponentActivity() {
             menu = null
             m.flush()
             status = "Packe Notizbuch …"
-            N0te.background({
-                val dir = File(cacheDir, "share").apply { mkdirs() }
-                val safe = title.ifBlank { "Notizbuch" }.replace(Regex("[^\\p{L}\\p{N} _-]"), "_").trim().replace(' ', '_')
-                File(dir, "$safe.n0te").also { N0te.library.exportBundle(id, it.path) }
-            }) { r ->
+            val name = title
+            N0te.background({ NotebookFile.pack(this@NotebookActivity, id, name) }) { r ->
                 status = null
-                r.onSuccess { shareToN0bridge(this@NotebookActivity, it, "application/octet-stream") }.onFailure { flash("Export fehlgeschlagen: ${it.message}") }
+                r.onSuccess { shareToN0bridge(this@NotebookActivity, it, NotebookFile.MIME) }.onFailure { flash("Export fehlgeschlagen: ${it.message}") }
+            }
+        }
+
+        /** "Als .n0te exportieren": the system's save dialog for this notebook's file (n0te's own format; the library's "Importieren" opens it). */
+        fun exportNotebookFile() {
+            menu = null
+            pickFor = this@Pane
+            runCatching { saveBundle.launch(NotebookFile.suggestedName(title)) }
+                .onFailure { pickFor = null; flash("Kein Dateidialog verfügbar: ${it.message}") }
+        }
+
+        /** "Als .n0te teilen": the notebook's file to any app (mail, a chat, a cloud drive). */
+        fun shareNotebookFile() {
+            val m = model ?: return
+            menu = null
+            m.flush()
+            status = "Packe Notizbuch …"
+            NotebookFile.share(this@NotebookActivity, nbId, title) { r ->
+                status = null
+                r.onFailure { flash("Teilen fehlgeschlagen: ${it.message}") }
             }
         }
 
@@ -2429,6 +2461,7 @@ class NotebookActivity : ComponentActivity() {
                 "group" -> Dropdown("group") { GroupMenu() }
                 "live" -> Dropdown("live") { LiveMenu() }
                 "eraser" -> Dropdown("eraser") { EraserMenu() }
+                "tape" -> Dropdown("tape") { TapeMenu() }
                 "hold" -> Dropdown("hold", compact = true) { HoldMenu() }
                 "guests" -> Dropdown("guests") { GuestsMenu() }
                 "split" -> Dropdown("split", width = 440.dp) { SplitMenu() }
@@ -2648,6 +2681,15 @@ class NotebookActivity : ComponentActivity() {
                                 Text("Als .n0te-Datei, zum Öffnen in n0te. Mit Sync nicht nötig.", color = Ui.Muted, fontSize = 12.sp)
                             }
                             Btn("Senden") { sendNotebookToLaptop() }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Als .n0te exportieren", color = Ui.Chalk, fontSize = 15.sp)
+                                Text("Eine Datei zum Sichern oder Weitergeben; n0te öffnet sie mit „Importieren“", color = Ui.Muted, fontSize = 12.sp)
+                            }
+                            Btn("Teilen …") { shareNotebookFile() }
+                            Spacer(Modifier.width(8.dp))
+                            Btn("Speichern …") { exportNotebookFile() }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
@@ -3474,6 +3516,10 @@ class NotebookActivity : ComponentActivity() {
             IconBtn(Glyph.PEN, selected = tool == NotebookView.Tool.PEN, key = "pen",
                 onLongClick = { menu = "pen" }) { if (tool == NotebookView.Tool.PEN) menu = "pen" else { tool = NotebookView.Tool.PEN; applyTools() } }
             if (Settings.toolMarker) IconBtn(Glyph.MARKER, selected = tool == NotebookView.Tool.MARKER) { tool = NotebookView.Tool.MARKER; applyTools() }
+            // Masking tape: tap selects it (tap again or hold: open or cover all, take this page's off).
+            if (Settings.toolTape) IconBtn(Glyph.TAPE, selected = tool == NotebookView.Tool.TAPE, key = "tape", onLongClick = { menu = "tape" }) {
+                if (tool == NotebookView.Tool.TAPE) menu = "tape" else { tool = NotebookView.Tool.TAPE; applyTools(); flash("Abdeckband: ziehen legt ein Band, antippen deckt auf") }
+            }
             EraserBtn()
             if (Settings.toolLasso) SelectBtn()
             if (Settings.toolLaser) IconBtn(Glyph.LASER, selected = tool == NotebookView.Tool.LASER) { tool = NotebookView.Tool.LASER; applyTools() }
@@ -4596,6 +4642,23 @@ class NotebookActivity : ComponentActivity() {
                 Text("%.1f mm".format(size * 0.3528f), color = Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.metaFont, modifier = Modifier.width(64.dp).padding(start = 8.dp))
             }
             Note("Gilt auch für die Taste am Stift.")
+        }
+
+        /** The masking tape's menu: open or cover every band, take the bands of the page in view off. */
+        @Composable
+        fun TapeMenu() {
+            Section("Abdeckband")
+            Item(Glyph.UNLOCK, "Alle aufdecken") { menu = null; view.setAllTapes(true) }
+            Item(Glyph.TAPE, "Alle abdecken") { menu = null; view.setAllTapes(false) }
+            MenuDivider()
+            val p = view.focusedSheet()
+            val here = p?.let { model?.sheets?.get(it.sheetId)?.tapes }.orEmpty()
+            Item(Glyph.TRASH, "Bänder dieser Seite entfernen", trailing = here.size.takeIf { it > 0 }?.toString()) {
+                menu = null
+                if (p == null || here.isEmpty()) flash("Auf dieser Seite liegt kein Band")
+                else { model?.removeTapes(p.sheetId, here.map { it.id }); flash(if (here.size == 1) "Band entfernt" else "${here.size} Bänder entfernt") }
+            }
+            Note("Ziehen legt ein Band in Farbe und Breite des Stifts, antippen deckt auf und wieder ab (auch mit dem Finger). Aufgedeckt bleibt nur bis zum Schließen.")
         }
 
         @Composable

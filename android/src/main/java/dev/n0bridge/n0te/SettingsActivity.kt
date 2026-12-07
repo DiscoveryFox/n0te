@@ -113,12 +113,23 @@ class SettingsActivity : ComponentActivity() {
                         "input" -> {
                             Card("Eingabe") {
                                 Toggle("pen_only", "Nur Stift (beim Öffnen)", "Finger verschieben und zoomen, zeichnen nie", Settings.penOnlyDefault)
-                                // The side button: what it does while held (it only erased, or nothing).
-                                Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("Stifttaste", color = Ui.Chalk, fontSize = 15.sp)
-                                    Text("Was die Taste am Stift macht, solange sie gedrückt ist", color = Ui.Muted, fontSize = 12.sp)
-                                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        PEN_BUTTON.forEach { (v, l) -> Choice(l, Settings.penButton == v) { Settings.set("pen_button", v); tick++ } }
+                                // The pen's buttons and its eraser end: what each does while held (there was
+                                // one choice for every button, and the eraser end always erased).
+                                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text("Stifttasten", color = Ui.Chalk, fontSize = 15.sp)
+                                    Text("Was die Tasten am Stift und sein Radierer-Ende machen, solange sie gedrückt sind. Welche Taste welche ist, zeigt der Stift-Test unter Diagnose.", color = Ui.Muted, fontSize = 12.sp)
+                                    PenButtons.INPUTS.forEach { (input, key) ->
+                                        val now = PenButtons.action(input)
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.width(130.dp)) {
+                                                Text(PenButtons.name(input), color = Ui.Chalk, fontSize = 13.sp)
+                                                // Button 2 follows button 1 until it is chosen itself.
+                                                if (input == PenButtons.Input.BUTTON2 && !Settings.has(key)) Text("wie Taste 1", color = Ui.Muted, fontSize = 11.sp)
+                                            }
+                                            androidx.compose.foundation.layout.FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                PenButtons.CHOICES.forEach { (v, l) -> Choice(l, now == v) { Settings.set(key, v); tick++ } }
+                                            }
+                                        }
                                     }
                                 }
                                 Toggle("double_tap", "Doppeltippen passt die Seite ein", "Zweimal: Seitenbreite", Settings.doubleTapFit)
@@ -210,6 +221,7 @@ class SettingsActivity : ComponentActivity() {
                             Toggle("tool_ruler", "Lineal & Instrumente", "Lineal, Geodreieck, Winkelmesser und Zirkel (den Knopf halten zum Wählen)", Settings.toolRuler)
                             Toggle("tool_loupe", "Schreiblupe", "Groß schreiben, klein auf der Seite: ein Schreibfeld zeigt einen Rahmen der Seite vergrößert", Settings.toolLoupe)
                             Toggle("tool_laser", "Laserpointer", "Leuchtende Spur, verschwindet von selbst (wird nicht gespeichert)", Settings.toolLaser)
+                            Toggle("tool_tape", "Abdeckband", "Bänder über Teile einer Seite legen, die verdecken, was darunter steht, bis du sie antippst: zum Lernen", Settings.toolTape)
                             Toggle("tool_fill", "Füllen", "Eine Farbe aus der Leiste in eine umrandete Fläche ziehen füllt sie (Fläche oder Schraffur: im Farbmenü)", Settings.toolFill)
                             Toggle("tool_favourites", "Favoriten-Stifte", "Bis zu sechs Stifte mit Farbe und Breite, mit einem Tipp gewählt (+ merkt den aktuellen)", Settings.toolFavourites)
                             if (Settings.toolLaser) Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -224,7 +236,7 @@ class SettingsActivity : ComponentActivity() {
                         "diag" -> {
                             TestModeCard(this@SettingsActivity, tick) { tick++ }
                             // Write, hover, press the button: what the pen reports, drawn.
-                            Card("Stift-Test", "Schreiben, schweben, die Taste drücken: die Linie wird so dick, wie fest du drückst.") {
+                            Card("Stift-Test", "Schreiben, schweben, die Tasten drücken: die Linie wird so dick, wie fest du drückst. Die Zeile „n0te“ sagt, was n0te damit macht.") {
                                 var penTest by remember { mutableStateOf<PenTestView?>(null) }
                                 androidx.compose.ui.viewinterop.AndroidView(
                                     factory = { PenTestView(it).also { v -> penTest = v } },
@@ -492,5 +504,3 @@ class SettingsActivity : ComponentActivity() {
     private val MM1: (Float) -> String = { "%.1f mm".format(it * 0.3528f) }
 }
 
-/** The side button's choices (Settings.penButton) and their names. */
-val PEN_BUTTON = listOf("erase" to "Radieren", "mark" to "Markieren", "select" to "Auswählen", "laser" to "Laserpointer", "none" to "Nichts")

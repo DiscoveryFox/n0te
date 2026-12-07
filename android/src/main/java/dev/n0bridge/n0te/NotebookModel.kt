@@ -141,6 +141,8 @@ class SheetState(val id: String) {
     var floating: Set<String> = emptySet()
     /** Images on the sheet (drawn under the ink). */
     var images: List<uniffi.n0te_ffi.FfiImage> = emptyList()
+    /** Masking tape on the sheet, bottom to top (drawn over everything; see [Tapes]). */
+    var tapes: List<uniffi.n0te_ffi.FfiTape> = emptyList()
 
     /** Counts the sheet's changes (the outline's page pictures are drawn anew when it moves on). */
     var version = 0; private set
@@ -318,15 +320,17 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
             val t1 = SystemClock.uptimeMillis()
             val ink = inkStrokes(raw)
             if (PerfBench.on) android.util.Log.i(N0te.TAG, "bench load $id: ${raw.size} strokes, core ${t1 - t0} ms, outlines to paths ${SystemClock.uptimeMillis() - t1} ms")
-            Triple(h, ink, h.textBoxesWithBody(pageWidth))
+            Triple(h, ink, h.textBoxesWithBody(pageWidth)) to tapesOf(h)
         }) { r ->
             st.loading = false
-            r.getOrNull()?.let { (h, strokes, texts) ->
+            r.getOrNull()?.let { (loaded, tapes) ->
+                val (h, strokes, texts) = loaded
                 st.handle = h
                 st.strokes = strokes.toMutableList()
                 st.trimmed = false
                 st.texts = texts
                 st.images = runCatching { h.images() }.getOrDefault(emptyList())
+                st.tapes = tapes
                 st.invalidateNode()
                 onChanged()
             }
@@ -403,6 +407,8 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
         val ids = st.hidden.toList()
         if (ids.isEmpty()) return
         st.strokes.removeAll { it.id in st.hidden }
+        // Masking tape it touched goes with the strokes, in the same step.
+        if (st.tapes.any { it.id in st.hidden }) st.tapes = st.tapes.filter { it.id !in st.hidden }
         st.hidden.clear()
         st.invalidateNode()
         onChanged()
@@ -765,15 +771,71 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
         }
     }
 
-    /** Area eraser: path as x, y, radius triples (sheet coordinates). One undo step. */
-    fun eraseArea(sheetId: String, path: FloatArray, then: () -> Unit) {
+    /**
+     * Area eraser: path as x, y, radius triples (sheet coordinates). One undo step for the cut
+     * strokes; masking tape it touched ([tapes]: the ones it hid while erasing, and whatever the
+     * core finds on the path) goes whole, in a step of its own before that (the core makes two
+     * edits of it).
+     */
+    fun eraseArea(sheetId: String, path: FloatArray, tapes: Set<String>, then: () -> Unit) {
         val st = state(sheetId)
         withEdit(st) { h ->
-            N0te.background({ if (h.eraseArea(bytesOf(path)) > 0u) reloadStrokes(h) else null }) { r ->
-                r.getOrNull()?.let { list -> applyReload(st, Result.success(list)); pushUndo(sheetId); markDirty(sheetId) }
+            N0te.background({
+                val bytes = bytesOf(path)
+                val gone = (tapes + h.tapesOn(bytes)).toList()
+                val tapeGone = gone.isNotEmpty() && h.tapes().any { it.id in gone }
+                if (tapeGone) h.remove(gone)
+                val strokes = if (h.eraseArea(bytes) > 0u) reloadStrokes(h) else null
+                Triple(tapeGone, strokes, tapesOf(h))
+            }) { r ->
+                // The bands it hid show again if this failed, else they are gone.
+                st.hidden.removeAll(tapes)
+                r.getOrNull()?.let { (tapeGone, strokes, now) ->
+                    st.tapes = now
+                    if (tapeGone) { pushUndo(sheetId); markDirty(sheetId) }
+                    strokes?.let { list -> applyReload(st, Result.success(list)); pushUndo(sheetId); markDirty(sheetId) }
+                }
+                onChanged()
                 then()
             }
         }
+    }
+
+    // --- masking tape ---------------------------------------------------------------------------
+
+    /** The sheet's tapes as the core has them (any thread); none if it can't say. */
+    private fun tapesOf(h: SheetHandle): List<uniffi.n0te_ffi.FfiTape> = runCatching { h.tapes() }.getOrDefault(emptyList())
+
+    /**
+     * Lays the band dragged from (x0, y0) to (x1, y1) (sheet points) with width [w] and colour
+     * [color]: [preview] (the drag's band) shows at once, the core's replaces it ([then] gets its
+     * id). One undo step. Returns the preview's id.
+     */
+    fun addTape(sheetId: String, preview: uniffi.n0te_ffi.FfiTape, x0: Float, y0: Float, x1: Float, y1: Float, w: Float, color: Int, then: (String) -> Unit = {}): String {
+        val st = state(sheetId)
+        val tmp = preview.copy(id = "tmp-tape-${SystemClock.uptimeMillis()}")
+        st.tapes = st.tapes + tmp
+        onChanged()
+        withEdit(st) { h ->
+            N0te.background({ h.addTape(x0, y0, x1, y1, w, color.toUInt()) to tapesOf(h) }) { r ->
+                val (id, now) = r.getOrNull() ?: (null to st.tapes.filter { it.id != tmp.id })
+                st.tapes = now
+                // Too short for the core (nothing stored): no step (undo would take back the edit before).
+                if (id != null) { pushUndo(sheetId); markDirty(sheetId); then(id) }
+                onChanged()
+            }
+        }
+        return tmp.id
+    }
+
+    /** Takes the bands [ids] off the sheet (one undo step). */
+    fun removeTapes(sheetId: String, ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        val st = state(sheetId)
+        val gone = ids.toHashSet()
+        st.tapes = st.tapes.filter { it.id !in gone }
+        onChanged()
+        withEdit(st) { h -> N0te.background({ h.remove(gone.toList()); tapesOf(h) }) { r -> r.getOrNull()?.let { st.tapes = it; pushUndo(sheetId); markDirty(sheetId) }; onChanged() } }
     }
 
     /**
@@ -818,7 +880,7 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
         val out = ArrayList<InkStroke>(st.strokes.size)
         for (s in st.strokes) if (s.id !in c.ids) out += s else byId[s.id]?.let { out += it }
         st.strokes = out
-        st.handle?.let { h -> st.images = runCatching { h.images() }.getOrDefault(st.images) }
+        st.handle?.let { h -> st.images = runCatching { h.images() }.getOrDefault(st.images); st.tapes = tapesOf(h) }
         st.hidden.clear()
         st.floating = emptySet()
         st.invalidateNode()
@@ -829,7 +891,7 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
         r.getOrNull()?.let {
             st.strokes = it.toMutableList()
             st.trimmed = false
-            st.handle?.let { h -> st.images = runCatching { h.images() }.getOrDefault(st.images) }
+            st.handle?.let { h -> st.images = runCatching { h.images() }.getOrDefault(st.images); st.tapes = tapesOf(h) }
             st.hidden.clear()
             st.floating = emptySet()
             st.invalidateNode()
@@ -1251,14 +1313,20 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
             val outline = runCatching { nb.refresh() }.getOrDefault(false)
             val reloaded = targets.mapNotNull { st ->
                 val h = st.handle ?: return@mapNotNull null
-                if (runCatching { h.refresh() }.getOrDefault(false)) Triple(st, reloadStrokes(h), h.textBoxesWithBody(st.pageWidth)) else null
+                if (runCatching { h.refresh() }.getOrDefault(false)) Triple(st, reloadStrokes(h), h.textBoxesWithBody(st.pageWidth)) to
+                    (runCatching { h.images() }.getOrNull() to tapesOf(h)) else null
             }
             outline to reloaded
         }) { r ->
-            val (outline, reloaded) = r.getOrNull() ?: return@background
-            for ((st, strokes, texts) in reloaded) {
+            val (outline, loaded) = r.getOrNull() ?: return@background
+            val reloaded = loaded.map { it.first }
+            for ((one, objects) in loaded) {
+                val (st, strokes, texts) = one
                 st.strokes = strokes.toMutableList()
                 st.trimmed = false
+                // Pictures and masking tape laid, moved or taken off elsewhere show too.
+                objects.first?.let { st.images = it }
+                st.tapes = objects.second
                 // What is still being typed here stays on screen (it is written in a moment).
                 st.texts = texts.map { b -> pendingText[st.id to b.id]?.let { b.copy(text = it) } ?: b }
                 st.hidden.clear()

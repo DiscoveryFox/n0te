@@ -62,14 +62,20 @@ object Settings {
     val handwritingSearch get() = b("handwriting_search", true)
     /** Arrows (a head held at a line's end, or an arrow drawn in one stroke and held), with shapes on. */
     val arrows get() = b("arrows", true)
-    val sideButtonErases get() = penButton == "erase"
-    /**
-     * What the pen's side button does while held: "erase" (default), "mark" (the marker),
-     * "select" (the lasso), "laser" or "none". Before it was only erase yes/no.
-     */
     /** Where a link in a PDF opens: "beside" (the split's other pane: a page of the notebook, or a web page in n0te) or "here" (the view jumps; web pages in the browser). */
     val linksOpen: String get() = str("links_open", "beside")
+    /**
+     * What the pen's button 1 does while held (see [PenButtons]): "erase" (default), "mark" (the
+     * marker), "select" (the lasso), "laser" or "none". Before it was only erase yes/no, and
+     * every button counted as this one.
+     */
     val penButton: String get() = str("pen_button", if (b("side_button_erases", true)) "erase" else "none")
+    /** Button 2: as button 1 until it is chosen itself (every button did what button 1 does before). */
+    val penButton2: String get() = str("pen_button2", penButton)
+    /** The pen's eraser end (pens that have one): it erased, always, before. */
+    val penEraserEnd: String get() = str("pen_eraser_end", "erase")
+    /** Whether [key] was ever set (else its default applies). */
+    fun has(key: String) = p?.contains(key) == true
     val scribbleErase get() = b("scribble_erase", true)
     /** Importing a PDF: its table of contents becomes groups (a chapter of one page: the page's title). */
     val pdfChapters get() = b("pdf_chapters", true)
@@ -110,6 +116,8 @@ object Settings {
     /** Last lock mode used: "zoom" (zoom fixed, vertical only) or "page" (zoom free, stays on the page). */
     val lockMode get() = p?.getString("lock_mode", "zoom") ?: "zoom"
     val toolLaser get() = b("tool_laser", true)
+    /** Masking tape ("Abdeckband") in the tool bar: bands over a page that hide what is under them until tapped. */
+    val toolTape get() = b("tool_tape", true)
     /** Favourite pens in the tool bar. */
     val toolFavourites get() = b("tool_favourites", true)
     /** The paint bucket in the tool bar, and whether it hatches (else a tint). */

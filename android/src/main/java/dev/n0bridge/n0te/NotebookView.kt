@@ -59,7 +59,7 @@ import kotlin.math.min
  */
 class NotebookView(context: Context) : View(context) {
 
-    enum class Tool { PEN, MARKER, ERASER, LASSO, LASER, TEXT, FILL }
+    enum class Tool { PEN, MARKER, ERASER, LASSO, LASER, TEXT, FILL, TAPE }
 
     /** NONE; ZOOM: zoom fixed, only up/down; PAGE: zoom free, sideways stays on the page. In both a sideways pull moves to the next side page. */
     enum class Lock { NONE, ZOOM, PAGE }
@@ -134,7 +134,28 @@ class NotebookView(context: Context) : View(context) {
     }
 
     var model: NotebookModel? = null
-        set(v) { field = v; invalidate() }
+        set(v) { if (v !== field) coverAllTapes(); field = v; invalidate() }
+
+    /**
+     * Masking tape this view shows open, by id: the view's own state, neither stored nor synced,
+     * so every notebook opens with all of its tapes covering (that is how one quizzes oneself).
+     * [openTapes] were tapped open; after "Alle aufdecken" ([tapesAllOpen]) every tape is open
+     * but [closedTapes] (tapped shut, or laid since: new tapes cover).
+     */
+    private val openTapes = HashSet<String>()
+    private val closedTapes = HashSet<String>()
+    private var tapesAllOpen = false
+
+    fun tapeOpen(id: String): Boolean = if (tapesAllOpen) id !in closedTapes else id in openTapes
+
+    private fun coverAllTapes() { tapesAllOpen = false; openTapes.clear(); closedTapes.clear() }
+
+    /** Masking tape being dragged out (sheet points of [target]), and the band it makes (null while it is still a tap). */
+    private var tapeX0 = 0f
+    private var tapeY0 = 0f
+    private var tapeX1 = 0f
+    private var tapeY1 = 0f
+    private var tapeDraft: uniffi.n0te_ffi.FfiTape? = null
     var live: LiveSink? = null
     val remotes = HashMap<String, RemoteView>()
     val remoteInk = HashMap<String, RemoteInk>()
@@ -232,13 +253,13 @@ class NotebookView(context: Context) : View(context) {
 
     var tool = Tool.PEN
         set(v) { field = v; if (v != Tool.LASSO && !keepSelection) clearSelection(); invalidate() }
-    /** The tool to go back to when the pen lifts: its side button lent another one for the stroke (Settings.penButton). */
+    /** The tool to go back to when the pen lifts: a button or the eraser end lent another one for the stroke (see [PenButtons]). */
     private var lentFrom: Tool? = null
     /** Going back from a lent lasso keeps what it selected. */
     private var keepSelection = false
 
-    /** What the side button lends for a stroke, if anything but the eraser (that is [beginAction]'s `erasing`). */
-    private fun buttonTool(): Tool? = when (Settings.penButton) {
+    /** The tool a pen input's action (PenButtons.action) lends for a stroke, if anything but the eraser (that is [beginAction]'s `erasing`). */
+    private fun lendFor(action: String): Tool? = when (action) {
         "mark" -> Tool.MARKER
         "select" -> Tool.LASSO
         "laser" -> Tool.LASER
@@ -298,6 +319,8 @@ class NotebookView(context: Context) : View(context) {
     private var hoverX = Float.NaN
     private var hoverY = Float.NaN
     private var hoverErase = false
+    /** The tool the hovering pen's button (or eraser end) would lend for a stroke: its cursor shows. */
+    private var hoverLend: Tool? = null
 
     private enum class Gesture { NONE, PAN_PENDING, PAN, PINCH, RULER }
 
@@ -327,7 +350,7 @@ class NotebookView(context: Context) : View(context) {
     private var lastFlingY = 0
 
     /** What the active pointer (pen, or the drawing finger) is doing. */
-    private enum class Action { NONE, PRE_INK, INK, ERASE, LASSO, MOVE_SEL, SCALE_SEL, END_SEL, GRIP_SEL, TAP, HANDLE, LASER, TEXT, SPACE, PLOT_BOX, COMPASS }
+    private enum class Action { NONE, PRE_INK, INK, ERASE, LASSO, MOVE_SEL, SCALE_SEL, END_SEL, GRIP_SEL, TAP, HANDLE, LASER, TEXT, SPACE, PLOT_BOX, COMPASS, TAPE }
 
     /** The text box being edited (sheet id, box id): the inline editor shows it, the page doesn't. */
     var editingText: Pair<String, String>? = null
@@ -501,8 +524,8 @@ class NotebookView(context: Context) : View(context) {
     private var lastEraseX = Float.NaN
     private var lastEraseY = 0f
     private var lastEraseT = 0L
-    /** The pen's side button, as far as any event reported it (some pens only say so on hover). */
-    private var penButton = false
+    /** The pen's button held, as far as any event reported it (some pens only say so on hover). */
+    private var heldButton = PenButtons.Input.TIP
     /** The running stroke continued from another page: no shape or scribble detection at the end. */
     private var splitStroke = false
     private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x88D71921.toInt(); style = Paint.Style.STROKE; strokeJoin = Paint.Join.ROUND }
@@ -522,20 +545,22 @@ class NotebookView(context: Context) : View(context) {
     // View state
     // ========================================================================================
 
-    val brush: FfiBrush
-        get() {
-            val base = freeInk ?: Tools.inks[colorIdx]
-            val w = freeWidth ?: Tools.widths[widthIdx]
-            return if (tool == Tool.MARKER) {
-                FfiBrush(w * 5f, 0f, ((base and 0x00FFFFFF) or (Ui.HIGHLIGHT_ALPHA shl 24)).toUInt(), 2u)
-            } else {
-                val pen = Tools.pen
-                val thin = if (pen == PenType.FOUNTAIN) Fountain.thinning() else pen.thinning
-                // Pens may dash (bits 4–5 of the kind); pencils stay solid.
-                val kind = if (pen.kind == 0.toUByte()) (Tools.dash shl 4).toUByte() else pen.kind
-                FfiBrush(w * pen.widthMul, thin, ((base and 0x00FFFFFF) or (pen.inkAlpha() shl 24)).toUInt(), kind)
-            }
+    val brush: FfiBrush get() = brushFor(tool)
+
+    /** The brush [t] writes with (the marker's, else the pen's), in the colour and width chosen. */
+    private fun brushFor(t: Tool): FfiBrush {
+        val base = freeInk ?: Tools.inks[colorIdx]
+        val w = freeWidth ?: Tools.widths[widthIdx]
+        return if (t == Tool.MARKER) {
+            FfiBrush(w * 5f, 0f, ((base and 0x00FFFFFF) or (Ui.HIGHLIGHT_ALPHA shl 24)).toUInt(), 2u)
+        } else {
+            val pen = Tools.pen
+            val thin = if (pen == PenType.FOUNTAIN) Fountain.thinning() else pen.thinning
+            // Pens may dash (bits 4–5 of the kind); pencils stay solid.
+            val kind = if (pen.kind == 0.toUByte()) (Tools.dash shl 4).toUByte() else pen.kind
+            FfiBrush(w * pen.widthMul, thin, ((base and 0x00FFFFFF) or (pen.inkAlpha() shl 24)).toUInt(), kind)
         }
+    }
 
     /** The main sheet nearest the middle of the screen. */
     fun currentSheet(): Placed? {
@@ -2117,6 +2142,7 @@ class NotebookView(context: Context) : View(context) {
                 c.restore()
             }
         }
+        drawTapeDraft(c)
         // Carried, the selection is drawn over the still picture of the rest.
         if (!recordingStill) drawLassoAndSelection(c, m)
         drawFlash(c)
@@ -2469,6 +2495,7 @@ class NotebookView(context: Context) : View(context) {
         if (action == Action.INK && inkLayer?.active != true) {
             drawLive(c)
         }
+        drawTapeDraft(c)
         drawLassoAndSelection(c, m)
         drawPlotBox(c)
         drawRuler(c)
@@ -2707,6 +2734,71 @@ class NotebookView(context: Context) : View(context) {
             drawStrokes(c, st, local)
         }
         c.restore()
+        // Masking tape over everything on the page (not under the area eraser's clip: a band it
+        // touches goes whole); drawn as it is now, so a tap shows at once.
+        if (st.tapes.isNotEmpty()) drawTapes(c, p, st, unbounded)
+    }
+
+    /** A page's masking tape (open or covering, as this view has it), clipped to the page like its ink. */
+    private fun drawTapes(c: Canvas, p: Placed, st: SheetState, unbounded: Boolean) {
+        c.save()
+        c.translate(p.rect.left, p.rect.top)
+        if (!unbounded) c.clipRect(0f, 0f, p.rect.width(), p.rect.height())
+        for (t in st.tapes) if (t.id !in st.hidden) Tapes.draw(c, t, tapeOpen(t.id))
+        c.restore()
+    }
+
+    /** The band being dragged out, on its page (canvas in world coordinates). */
+    private fun drawTapeDraft(c: Canvas) {
+        val d = tapeDraft ?: return
+        val t = target ?: return
+        if (action != Action.TAPE) return
+        c.save()
+        c.translate(t.rect.left, t.rect.top)
+        Tapes.draw(c, d, open = false)
+        c.restore()
+    }
+
+    // --- masking tape ----------------------------------------------------------------------------
+
+    /** The band the drag so far lays (the pen's width and colour make the tape's); null while it is a tap. */
+    private fun tapeBand(): uniffi.n0te_ffi.FfiTape? {
+        // A drag shorter than a touch's wobble on screen is a tap at any zoom.
+        if (hypot(tapeX1 - tapeX0, tapeY1 - tapeY0) * scale < touchSlop) return null
+        return runCatching { uniffi.n0te_ffi.tapePreview(tapeX0, tapeY0, tapeX1, tapeY1, tapeWidth(), tapeColour().toUInt()) }.getOrNull()
+    }
+
+    private fun tapeWidth(): Float = runCatching { uniffi.n0te_ffi.tapeWidth(freeWidth ?: Tools.widths[widthIdx]) }.getOrDefault(20f)
+    private fun tapeColour(): Int = runCatching { uniffi.n0te_ffi.tapeColor((freeInk ?: Tools.inks[colorIdx]).toUInt()).toInt() }.getOrDefault(0xFFB8C4D6.toInt())
+
+    /** The tape tool lifted: the band is laid, or (a tap) the band there opens or covers. */
+    private fun finishTape(m: NotebookModel, p: Placed, commit: Boolean) {
+        val band = tapeBand()
+        tapeDraft = null
+        if (!commit) return
+        if (band != null) {
+            // A new band covers, also after "Alle aufdecken" (first as the drag's band, then as stored).
+            val tmp = m.addTape(p.sheetId, band, tapeX0, tapeY0, tapeX1, tapeY1, tapeWidth(), tapeColour()) { id -> if (tapesAllOpen) closedTapes += id; invalidate() }
+            if (tapesAllOpen) closedTapes += tmp
+        } else toggleTape(p, tapeX0, tapeY0)
+    }
+
+    /** Opens (or covers again) the topmost masking tape at (lx, ly) on [p] ([coveringOnly]: only if it covers): true if there was one. */
+    private fun toggleTape(p: Placed, lx: Float, ly: Float, coveringOnly: Boolean = false): Boolean {
+        val st = model?.sheets?.get(p.sheetId) ?: return false
+        val id = Tapes.topAt(st.tapes, lx, ly, 6f * density / scale, st.hidden) ?: return false
+        if (coveringOnly && tapeOpen(id)) return false
+        val set = if (tapesAllOpen) closedTapes else openTapes
+        if (!set.remove(id)) set += id
+        invalidate()
+        return true
+    }
+
+    /** Opens (true) or covers every masking tape of the notebook, also on pages not loaded yet. */
+    fun setAllTapes(open: Boolean) {
+        coverAllTapes()
+        tapesAllOpen = open
+        invalidate()
     }
 
     /** Text boxes and ink straight onto [c] (pictures of pages); with [vis] (page points) only what is in it. */
@@ -3059,6 +3151,7 @@ class NotebookView(context: Context) : View(context) {
 
     private fun drawCursor(c: Canvas) {
         if (hoverX.isNaN() || action != Action.NONE || !Settings.hoverCursor) return
+        val tool = hoverLend ?: tool
         if (hoverErase || tool == Tool.ERASER) {
             cursorPaint.color = 0xAA787880.toInt()
             c.drawCircle(hoverX, hoverY, max(3f, eraserBaseRadius() * scale), cursorPaint)
@@ -3070,7 +3163,7 @@ class NotebookView(context: Context) : View(context) {
         } else if (tool == Tool.PEN || tool == Tool.MARKER) {
             cursorPaint.color = freeInk ?: Tools.inks[colorIdx]
             val k = if (loupeOpen && loupeStrip().contains(hoverX, hoverY)) loupeScale() else scale
-            c.drawCircle(hoverX, hoverY, max(2f, brush.width * k / 2f), cursorPaint)
+            c.drawCircle(hoverX, hoverY, max(2f, brushFor(tool).width * k / 2f), cursorPaint)
         }
     }
 
@@ -3099,8 +3192,8 @@ class NotebookView(context: Context) : View(context) {
             MotionEvent.ACTION_HOVER_ENTER, MotionEvent.ACTION_HOVER_MOVE -> {
                 if (!hovering) { hovering = true; rejectAllFingers() }
                 hoverX = ev.x; hoverY = ev.y
-                penButton = eraseButton(ev)
-                hoverErase = (penButton && Settings.sideButtonErases) || ev.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER
+                heldButton = PenButtons.input(MotionEvent.TOOL_TYPE_STYLUS, ev.buttonState)
+                hoverShows(PenButtons.action(penInput(ev, 0)))
                 cursorChanged()
             }
             MotionEvent.ACTION_HOVER_EXIT -> {
@@ -3116,17 +3209,29 @@ class NotebookView(context: Context) : View(context) {
     /** Pen button press/release while hovering arrives here on some devices. */
     override fun onGenericMotionEvent(ev: MotionEvent): Boolean {
         if (isStylus(ev.getToolType(0)) && (ev.actionMasked == MotionEvent.ACTION_BUTTON_PRESS || ev.actionMasked == MotionEvent.ACTION_BUTTON_RELEASE)) {
-            penButton = eraseButton(ev)
-            hoverErase = penButton && Settings.sideButtonErases
+            heldButton = PenButtons.input(MotionEvent.TOOL_TYPE_STYLUS, ev.buttonState)
+            hoverShows(PenButtons.action(penInput(ev, 0)))
             cursorChanged()
             return true
         }
         return super.onGenericMotionEvent(ev)
     }
 
-    /** Any pen button that should erase (pens report it differently: primary, secondary, …). */
-    private fun eraseButton(ev: MotionEvent): Boolean =
-        (ev.buttonState and (MotionEvent.BUTTON_STYLUS_PRIMARY or MotionEvent.BUTTON_STYLUS_SECONDARY or MotionEvent.BUTTON_SECONDARY or MotionEvent.BUTTON_TERTIARY)) != 0
+    /**
+     * Which of the pen's inputs pointer [idx] of [ev] uses: its eraser end, a button (pens report
+     * them differently, see [PenButtons]; one this event doesn't report may have been reported
+     * while hovering), or the tip.
+     */
+    private fun penInput(ev: MotionEvent, idx: Int): PenButtons.Input {
+        val i = PenButtons.input(ev.getToolType(idx), ev.buttonState)
+        return if (i != PenButtons.Input.TIP) i else heldButton
+    }
+
+    /** The hover cursor for a pen input's [action]: the eraser's circle, or the cursor of the tool it lends. */
+    private fun hoverShows(action: String) {
+        hoverErase = action == "erase"
+        hoverLend = lendFor(action)
+    }
 
     @SuppressLint("ClickableViewAccessibility")
     // --- a graph being edited: touches in its box go to its tools -----------------------------
@@ -3234,7 +3339,7 @@ class NotebookView(context: Context) : View(context) {
                 val st = m.sheets[p.sheetId] ?: return false
                 val tol = 14f * density / scale
                 val stylus = isStylus(ev.getToolType(0))
-                val erasing = stylus && (ev.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER || (Settings.sideButtonErases && (eraseButton(ev) || penButton)))
+                val erasing = stylus && PenButtons.action(penInput(ev, 0)) == "erase"
                 val axes = eyedropper == null && plotBox == null &&
                     PageAxis.allowed(stylus, erasing, tool, penOnly, navigateOnly, palm = !stylus && isPalm(ev, 0), penNear = !stylus && penNear(ev.eventTime))
                 val axisTol = PageAxis.tolerance(stylus, density, scale)
@@ -3347,7 +3452,7 @@ class NotebookView(context: Context) : View(context) {
         if (graphTouch(ev)) return true
         if (interactiveTouch(ev)) return true
         if (ev.actionMasked == MotionEvent.ACTION_BUTTON_PRESS || ev.actionMasked == MotionEvent.ACTION_BUTTON_RELEASE) {
-            if (isStylus(ev.getToolType(0))) penButton = eraseButton(ev)
+            if (isStylus(ev.getToolType(0))) heldButton = PenButtons.input(MotionEvent.TOOL_TYPE_STYLUS, ev.buttonState)
             return true
         }
         if (ev.actionMasked == MotionEvent.ACTION_DOWN && (fingers.isNotEmpty() || penId != -1)) cancelAll()
@@ -3375,10 +3480,11 @@ class NotebookView(context: Context) : View(context) {
             hovering = false
             requestUnbufferedDispatch(ev)
             parent?.requestDisallowInterceptTouchEvent(true)
-            val button = eraseButton(ev) || penButton
-            val erasing = tool == Tool.ERASER || ev.getToolType(idx) == MotionEvent.TOOL_TYPE_ERASER || (Settings.sideButtonErases && button)
-            // The side button set to mark, select or point: that tool for this stroke only.
-            if (button && !erasing) buttonTool()?.takeIf { it != tool }?.let { lend -> lentFrom = tool; tool = lend }
+            // What the button held (or the eraser end) does: erase, or lend the marker, the lasso
+            // or the laser for this stroke only, or nothing (the pen writes as with its tip).
+            val act = PenButtons.action(penInput(ev, idx))
+            val erasing = tool == Tool.ERASER || act == "erase"
+            if (!erasing) lendFor(act)?.takeIf { it != tool }?.let { lend -> lentFrom = tool; tool = lend }
             beginAction(id, stylus = true, ev.getX(idx), ev.getY(idx), ev.getPressure(idx), now, erasing)
             return
         }
@@ -3533,6 +3639,16 @@ class NotebookView(context: Context) : View(context) {
                 Action.END_SEL -> { action = Action.END_SEL; model?.state(sel.sheetId)?.let { it.floating = sel.ids; it.invalidateNode() }; invalidate(); return }
                 else -> clearSelection()
             }
+        }
+        if (tool == Tool.TAPE && !erasing && !readOnly) {
+            // Masking tape: a drag lays a band on the page it starts on, a tap opens or covers one.
+            val p = board ?: m.placed.firstOrNull { it.rect.contains(wx, wy) }
+            target = p
+            if (p == null) { action = Action.NONE; return }
+            action = Action.TAPE
+            tapeX0 = wx - p.rect.left; tapeY0 = wy - p.rect.top; tapeX1 = tapeX0; tapeY1 = tapeY0
+            tapeDraft = null
+            return
         }
         if (tool == Tool.LASSO && !erasing && Settings.selectMode == "space" && !readOnly) {
             // Space: a line across the page here; dragging down pushes what is below further down.
@@ -3801,6 +3917,11 @@ class NotebookView(context: Context) : View(context) {
                 if (!batch) invalidate()
             }
             Action.COMPASS -> compassMove(wx, wy)
+            Action.TAPE -> {
+                val p = target ?: return
+                tapeX1 = wx - p.rect.left; tapeY1 = wy - p.rect.top
+                if (!batch) { tapeDraft = tapeBand(); invalidate() }
+            }
             Action.LASER -> {
                 val t = since(SystemClock.uptimeMillis())
                 laser += floatArrayOf(wx, wy, t, laserSeg.toFloat())
@@ -3962,6 +4083,9 @@ class NotebookView(context: Context) : View(context) {
         }
         eyedropper?.let { pick -> eyedropper = null; pickColorAt(x.toInt(), y.toInt())?.let(pick); return }
         val wx = toWorldX(x); val wy = toWorldY(y)
+        val tapePage = if (selection == null) board ?: m.placed.firstOrNull { it.rect.contains(wx, wy) } else null
+        // Covering masking tape hides what is under it, a link too: a tap there opens the tape.
+        if (tapePage != null && tool != Tool.TEXT && toggleTape(tapePage, wx - tapePage.rect.left, wy - tapePage.rect.top, coveringOnly = true)) { lastTapAt = 0L; return }
         // A link in a PDF page: to another page of it, or a web address.
         if (tool != Tool.TEXT && linkTap(wx, wy)) return
         val now = SystemClock.uptimeMillis()
@@ -3977,6 +4101,9 @@ class NotebookView(context: Context) : View(context) {
                 return
             }
         }
+        // On masking tape (nothing selected to let go of): opens or covers it. Not the start of a
+        // double tap then, so tapping a band twice covers it again rather than fitting the page.
+        if (tapePage != null && toggleTape(tapePage, wx - tapePage.rect.left, wy - tapePage.rect.top)) { lastTapAt = 0L; return }
         if (double && Settings.doubleTapFit) {
             // Double tap: fit the page to the screen (a board opens full screen).
             if (board != null) { board?.let { b -> animateTo(scale, width / 2f - b.rect.centerX() * scale, height / 2f - b.rect.centerY() * scale) }; return }
@@ -4163,6 +4290,7 @@ class NotebookView(context: Context) : View(context) {
             }
             Action.LASER -> { laserUpAt = SystemClock.uptimeMillis(); laserEnded[laserSeg] = laserUpAt; laserLift(); postInvalidateOnAnimation() }
             Action.COMPASS -> model?.let { compassUp(it, SystemClock.uptimeMillis()) }
+            Action.TAPE -> if (m != null && p != null) finishTape(m, p, commit) else tapeDraft = null
             Action.TEXT -> if (m != null && p != null) {
                 val hit = textHit
                 if (textMoved && hit != null) {
@@ -5257,8 +5385,16 @@ class NotebookView(context: Context) : View(context) {
     private fun addEraseDab(x: Float, y: Float, r: Float) {
         erasePath += x; erasePath += y; erasePath += r
         eraseClip?.addCircle(x, y, r, Path.Direction.CW)
-        eraseSheet?.let { queueErase(it, null, floatArrayOf(x, y, r)) }
+        eraseSheet?.let { queueErase(it, null, floatArrayOf(x, y, r)); model?.sheets?.get(it)?.let { st -> eraseTapes(st, x, y, r) } }
         invalidate()
+    }
+
+    /** Masking tape the eraser touches is hidden at once and goes whole when it lifts (with the strokes, see [endErase]). */
+    private fun eraseTapes(st: SheetState, x: Float, y: Float, r: Float): Boolean {
+        if (st.tapes.isEmpty()) return false
+        val hit = Tapes.touched(st.tapes, x, y, r, st.hidden)
+        st.hidden.addAll(hit)
+        return hit.isNotEmpty()
     }
 
     /** Live: what the eraser just did goes to the laptop (batched; [force] at the end). */
@@ -5297,7 +5433,8 @@ class NotebookView(context: Context) : View(context) {
             // began meanwhile (the core busy with a dense page): its clip stays, else the rest of
             // it erased whole strokes and its first dabs were never applied.
             val mine = eraseClip
-            m.eraseArea(p.sheetId, path) { if (eraseClip === mine) { eraseClip = null; eraseSheet = null }; invalidate() }
+            val tapes = m.sheets[p.sheetId]?.let { st -> st.tapes.mapNotNullTo(HashSet()) { t -> t.id.takeIf { it in st.hidden } } } ?: emptySet()
+            m.eraseArea(p.sheetId, path, tapes) { if (eraseClip === mine) { eraseClip = null; eraseSheet = null }; invalidate() }
         } else {
             m.commitErase(p.sheetId)
             eraseSheet = null
@@ -5320,7 +5457,8 @@ class NotebookView(context: Context) : View(context) {
             if (lx < s.bounds.left - r || lx > s.bounds.right + r || ly < s.bounds.top - r || ly > s.bounds.bottom + r) continue
             if (polygonNear(s.outline, lx, ly, r)) { st.hidden += s.id; any = true; queueErase(p.sheetId, s.id, null) }
         }
-        if (any) { st.invalidateNode(); invalidate() }
+        if (any) st.invalidateNode()
+        if (eraseTapes(st, lx, ly, r) || any) invalidate()
     }
 
     // --- lasso ---------------------------------------------------------------------------------
