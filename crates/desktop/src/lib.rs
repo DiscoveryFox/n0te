@@ -7,6 +7,7 @@ pub mod cloud_ui;
 pub mod crash;
 pub mod decor;
 pub mod demo;
+pub mod dialogs;
 pub mod editor;
 pub mod gestures;
 pub mod handover;
