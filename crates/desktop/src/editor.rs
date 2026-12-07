@@ -784,6 +784,7 @@ fn share_dialog<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
         row![column![text(title.to_string()).size(15), text(sub.to_string()).size(12).color(p().muted)].spacing(2).width(Length::Fill), b].spacing(12).align_y(Alignment::Center).into()
     };
     let mut col = column![head, theme::caption(tr("Als PDF")), tiles, sides, actions, Space::new().height(4), theme::caption(tr("Als Notizbuch"))].spacing(14);
+    col = col.push(line(tr("Als .n0te-Datei"), tr("Das ganze Notizbuch zum Importieren in n0te, auf jedem Gerät"), ui::btn(tr("Exportieren"), Kind::Secondary).on_press(Message::ExportBundle(o.id.clone())).into()));
     if crate::app::n0bridge_installed() {
         col = col.push(line(tr("An das Tablet schicken"), tr("Als .n0te-Datei, zum Öffnen in n0te. Mit Sync nicht nötig."), ui::btn(tr("Senden"), Kind::Secondary).on_press(Message::SendToTablet).into()));
     }

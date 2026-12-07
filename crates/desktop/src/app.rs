@@ -115,6 +115,10 @@ pub enum Message {
     Export(ExportWhat),
     /// The PDF export (written in the background) is done: where and how many pages, or why not.
     Exported(Result<(PathBuf, usize), String>),
+    /// A notebook as a `.n0te` file (n0te's own: everything in it, to import elsewhere) into
+    /// the export folder; then where it went.
+    ExportBundle(String),
+    ExportedBundle(Result<PathBuf, String>),
     TogglePick(String),
     OpenPath(PathBuf),
     /// Text boxes: new at (sheet, x, y), edit (sheet, box), typing, move/resize drags, size,
@@ -1531,6 +1535,19 @@ impl App {
                 }
             }
             Message::Export(what) => return self.export_pdf(what),
+            Message::ExportBundle(id) => return self.export_bundle(id),
+            Message::ExportedBundle(r) => {
+                self.exporting = false;
+                match r {
+                    Ok(path) => {
+                        self.say(trf("Als .n0te exportiert: {}", &[&path.display()]));
+                        // "Öffnen": the folder it is in (the file itself would come back into n0te);
+                        // on the iPad the share sheet for it.
+                        self.last_export = Some(if cfg!(target_os = "ios") { path.clone() } else { path.parent().map(Path::to_path_buf).unwrap_or(path) });
+                    }
+                    Err(e) => self.say(trf("Export fehlgeschlagen: {}", &[&e])),
+                }
+            }
             Message::Exported(r) => {
                 self.exporting = false;
                 match r {
@@ -3723,6 +3740,31 @@ impl App {
                 }
             }
         }
+    }
+
+    /// Notebook `id` as a `.n0te` file in the export folder (on a worker thread: its PDFs and
+    /// pictures go in too). Pages still being saved are written first; one export at a time.
+    fn export_bundle(&mut self, id: String) -> Task<Message> {
+        if self.exporting {
+            self.say(tr("Der Export läuft noch …"));
+            return Task::none();
+        }
+        self.exporting = true;
+        self.save_all();
+        crate::saver::flush();
+        let title = self.entries.iter().find(|e| e.id == id).map(|e| e.title.clone()).or_else(|| self.lib.load_notebook(&id).ok().map(|nb| nb.title())).unwrap_or_default();
+        let path = free_path(&self.export_dir, if title.trim().is_empty() { tr("Notizbuch") } else { &title }, "n0te");
+        let root = self.lib.root().to_path_buf();
+        self.say(tr("Exportiere …"));
+        let (tx, rx) = iced::futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let r = Library::open(&root)
+                .and_then(|lib| lib.export_bundle(&id))
+                .map_err(|e| e.to_string())
+                .and_then(|bytes| n0te_core::store::write_atomic(&path, &bytes).map(|_| path).map_err(|e| trf("Speichern fehlgeschlagen: {}", &[&e])));
+            let _ = tx.send(r);
+        });
+        Task::perform(rx, |r| Message::ExportedBundle(r.unwrap_or_else(|_| Err(tr("abgebrochen").into()))))
     }
 
     /// Writes the PDF to ~/Downloads (a free name) and remembers it for "ÖFFNEN". What was just

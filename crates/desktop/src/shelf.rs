@@ -71,6 +71,8 @@ pub enum Action {
     Dissolve,
     /// A tag off every notebook (the first click asks).
     Remove,
+    /// The notebook as a `.n0te` file in the export folder.
+    Export,
 }
 
 /// An open menu: what it is about and where it was opened (window position): at the pointer
@@ -794,7 +796,15 @@ fn menu_rows(app: &App, target: &Target) -> Vec<(Action, Glyph, &'static str, bo
             let pin = (Action::Pin, Glyph::Pin, if pinned { tr("Nicht mehr anheften") } else { tr("Anheften") }, false);
             let trash = (Action::Trash, Glyph::Trash, if asked(Action::Trash) { tr("Wirklich löschen?") } else { tr("Löschen") }, true);
             if ids.len() == 1 {
-                vec![(Action::Rename, Glyph::Pen, tr("Umbenennen"), false), (Action::Move, Glyph::Folder, tr("Verschieben …"), false), (Action::Tags, Glyph::Tag, tr("Tags …"), false), pin, (Action::Cover, Glyph::Page, tr("Cover …"), false), trash]
+                vec![
+                    (Action::Rename, Glyph::Pen, tr("Umbenennen"), false),
+                    (Action::Move, Glyph::Folder, tr("Verschieben …"), false),
+                    (Action::Tags, Glyph::Tag, tr("Tags …"), false),
+                    pin,
+                    (Action::Cover, Glyph::Page, tr("Cover …"), false),
+                    (Action::Export, Glyph::Share, tr("Als .n0te exportieren"), false),
+                    trash,
+                ]
             } else {
                 vec![(Action::Move, Glyph::Folder, tr("Verschieben …"), false), (Action::Tags, Glyph::Tag, tr("Tags …"), false), pin, trash]
             }
@@ -1394,6 +1404,11 @@ impl App {
                 self.tidy();
             }
             (Target::Notebooks(ids), Action::Cover) if !ids.is_empty() => self.shelf.dialog = Some(Dialog::Cover { ids }),
+            (Target::Notebooks(ids), Action::Export) => {
+                if let Some(id) = ids.into_iter().next() {
+                    return Task::done(Message::ExportBundle(id));
+                }
+            }
             (Target::Notebooks(ids), Action::Trash) if !ids.is_empty() => {
                 let before = self.folders_now();
                 let what = about(self, &ids);

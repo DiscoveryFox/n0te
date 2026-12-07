@@ -242,6 +242,23 @@ fn a_pdfs_table_of_contents_becomes_groups_and_its_links_jump() {
 }
 
 #[test]
+fn a_notebook_exports_as_a_n0te_file_that_imports_again() {
+    let mut h = opened("bundleexport");
+    let root = h.app.root.clone();
+    h.app.export_dir = root.join("out");
+    let id = open(&h).id.clone();
+    let pages = open(&h).nb.sheet_order().len();
+    h.message(Message::ExportBundle(id.clone()));
+    let folder = h.app.last_export.clone().expect("exported");
+    let file = std::fs::read_dir(&folder).unwrap().filter_map(Result::ok).map(|e| e.path()).find(|p| p.extension().is_some_and(|e| e == "n0te")).expect("a .n0te file");
+    assert!(!h.app.exporting, "the export is done");
+    // Imported into another library it is the same notebook with all its pages.
+    let other = n0te_core::store::Library::open(&root.join("other")).unwrap();
+    let back = other.import_bundle(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(other.load_notebook(&back).unwrap().sheet_order().len(), pages);
+}
+
+#[test]
 fn a_single_side_page_can_be_exported_on_its_own() {
     let mut h = opened("sideexport");
     let root = h.app.root.clone();
