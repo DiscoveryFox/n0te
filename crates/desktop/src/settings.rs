@@ -58,6 +58,8 @@ pub struct Settings {
     /// A link in a PDF to a page of the notebook opens beside, in the split's other pane (else
     /// the view jumps there).
     pub links_beside: bool,
+    /// Formulas set by the installed TeX instead of the built-in engine (latex.rs).
+    pub formula_tex: bool,
     /// The person's name for guests, owners and invite links (me.rs); "" until given.
     pub person_name: String,
     /// "Wie heißt du?" was asked once (answered or "Später").
@@ -108,6 +110,7 @@ impl Default for Settings {
             export_sides_at_end: false,
             decor: true,
             decor_motion: true,
+            formula_tex: false,
             person_name: String::new(),
             name_asked: false,
         }
@@ -128,6 +131,7 @@ impl Settings {
             let v = v.trim();
             match k.trim() {
                 "theme" => s.theme = v.to_string(),
+                "formula_engine" => s.formula_tex = v == "tex",
                 "person_name" => s.person_name = v.to_string(),
                 "name_asked" => s.name_asked = v == "1",
                 "row_gap" => s.row_gap = v.parse().unwrap_or(s.row_gap).clamp(4.0, 200.0),
@@ -226,6 +230,7 @@ impl Settings {
         )
             // The person's name: one line, no line breaks.
             + &format!("person_name={}\nname_asked={}\n", self.person_name.replace(['\n', '\r'], " ").trim(), u8::from(self.name_asked))
+            + &format!("formula_engine={}\n", if self.formula_tex { "tex" } else { "builtin" })
     }
 
     pub fn layout(&self) -> Options {

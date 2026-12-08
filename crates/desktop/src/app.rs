@@ -621,6 +621,7 @@ impl App {
     pub fn with_settings(root: impl AsRef<Path>, settings: Settings) -> Self {
         theme::set_theme(&settings.theme);
         crate::settings::FORMULA_CENTER.store(settings.formula_center, std::sync::atomic::Ordering::Relaxed);
+        crate::latex::use_installed_tex(settings.formula_tex);
         let root = root.as_ref().to_path_buf();
         let lib = Rc::new(Library::open_as(&root, crate::library_role()).expect("library folder"));
         let pdf = match Pdf::start(&root) {

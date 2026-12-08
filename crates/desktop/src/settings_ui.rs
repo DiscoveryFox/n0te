@@ -102,6 +102,8 @@ pub enum Msg {
     Custom(bool),
     /// The back arrow.
     Close,
+    /// Formulas: the installed TeX (`true`) or built in.
+    FormulaTex(bool),
 }
 
 /// The scrolling column of the open section.
@@ -158,6 +160,11 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             app.size_text = open.then(|| (format!("{:.0}", format::pt_to_mm(app.settings.new_w)), format!("{:.0}", format::pt_to_mm(app.settings.new_h))));
         }
         Msg::Close => close(app),
+        Msg::FormulaTex(on) => {
+            app.settings.formula_tex = on;
+            crate::latex::use_installed_tex(on);
+            save(app);
+        }
     }
     Task::none()
 }
@@ -420,11 +427,16 @@ fn section(app: &App, sec: Section) -> Vec<Element<'_, Message>> {
             ),
         ],
         Section::Paper => paper(app),
-        Section::Text => vec![card(
-            tr("Text & Formeln"),
-            None,
-            toggle(tr("Formeln zentrieren"), Some(tr("Eine Zeile nur mit $$…$$ und Formelblöcke stehen in der Mitte")), st.formula_center, Message::FormulaCenter(!st.formula_center)),
-        )],
+        Section::Text => {
+            let mut col = column![toggle(tr("Formeln zentrieren"), Some(tr("Eine Zeile nur mit $$…$$ und Formelblöcke stehen in der Mitte")), st.formula_center, Message::FormulaCenter(!st.formula_center))].spacing(2);
+            // Built in (nothing to install) or the installed TeX; the iPad has only the first.
+            if crate::latex::BUILTIN && !crate::ios::supported() {
+                col = col.push(container(caption(tr("Formeln setzen"))).padding([6, 16]));
+                col = col.push(choices(vec![(tr("Eingebaut"), !st.formula_tex, msg(Msg::FormulaTex(false))), (tr("Installiertes LaTeX"), st.formula_tex, msg(Msg::FormulaTex(true)))]));
+                col = col.push(container(note(tr("Eingebaut: funktioniert ohne Installation. Installiertes LaTeX (TeX Live, MiKTeX) muss auf diesem Computer installiert sein."))).padding([2, 16]));
+            }
+            vec![card(tr("Text & Formeln"), None, col)]
+        }
         Section::Language => vec![card(
             tr("Sprache"),
             Some(tr("Automatisch: unter Windows die Sprache des Systems.")),

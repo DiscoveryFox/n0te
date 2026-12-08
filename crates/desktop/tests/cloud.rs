@@ -185,6 +185,17 @@ fn the_cloud_screens_show_every_state_and_ask_before_restoring() {
     h.frame();
     assert!(!shows(&mut h, "Wie heißt du?"), "asked once");
     assert!(n0te_desktop::me::is_default("Tablet") && n0te_desktop::me::is_default(" laptop ") && !n0te_desktop::me::is_default("Mia"));
+
+    // Formulas: built in unless the installed LaTeX is chosen (SETTINGS › Text & Formeln).
+    assert!(n0te_desktop::latex::BUILTIN, "the desktop programs set formulas themselves");
+    h.message(Message::ShowSettings(true));
+    h.message(Message::SettingsUi(Msg::Section(Section::Text)));
+    h.frame();
+    assert!(shows(&mut h, "Formeln setzen") && shows(&mut h, "Eingebaut") && shows(&mut h, "Installiertes LaTeX"));
+    assert!(!h.app.settings.formula_tex);
+    h.message(Message::SettingsUi(Msg::FormulaTex(true)));
+    assert!(h.app.settings.formula_tex && h.app.settings.text().contains("formula_engine=tex"));
+    h.message(Message::SettingsUi(Msg::FormulaTex(false)));
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&run);
 }

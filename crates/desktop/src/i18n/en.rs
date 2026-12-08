@@ -990,6 +990,12 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Zwischen Seiten (unten)", "Between pages (below)"),
     ("Zu Seitenblättern (seitlich)", "To side pages (beside)"),
     ("Formeln zentrieren", "Center formulas"),
+    // Formulas: built in (Typst) or the installed TeX.
+    ("Formeln setzen", "Typeset formulas"),
+    ("Eingebaut", "Built in"),
+    ("Installiertes LaTeX", "Installed LaTeX"),
+    ("Eingebaut: funktioniert ohne Installation. Installiertes LaTeX (TeX Live, MiKTeX) muss auf diesem Computer installiert sein.", "Built in: works without installing anything. Installed LaTeX (TeX Live, MiKTeX) has to be installed on this computer."),
+    ("Kein LaTeX installiert – in Einstellungen › Text & Formeln „Eingebaut“ wählen", "No LaTeX installed – choose \"Built in\" in Settings › Text & formulas"),
     ("Eine Zeile nur mit $$…$$ und Formelblöcke stehen in der Mitte", "A line with only $$…$$ and formula blocks sit in the middle"),
     ("Noch kein Tablet gekoppelt. Hier „Tablet koppeln“, dann auf dem Tablet: n0te → Einstellungen → Laptop → QR scannen.", "No tablet paired yet. “Pair tablet” here, then on the tablet: n0te → Settings → Laptop → Scan QR."),
     ("oder Code hier einfügen (n0te-pair:…)", "or paste a code here (n0te-pair:…)"),
