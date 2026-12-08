@@ -100,6 +100,8 @@ pub enum Msg {
     Instrument(u8),
     /// How opaque the instruments are (the instrument menu's slider).
     InstrumentOpacity(f32),
+    /// "An Ansicht anpassen": the instrument sized and placed to lie whole in the view.
+    InstrumentFit,
     /// The writing magnifier on / off.
     Loupe(bool),
     /// Its frame back or on along the line.
@@ -311,6 +313,11 @@ pub struct Tablet {
     pub instrument: u8,
     /// How opaque an instrument's body is (core instruments::OPACITY by default).
     pub instrument_opacity: f32,
+    /// How large each instrument is made (ruler, Geodreieck, protractor; 1 true size), kept.
+    pub instrument_scales: [f32; 3],
+    /// The pen on an instrument's grip, resizing it: the pane, the instrument as it was, where
+    /// the pen went down (page points).
+    pub(crate) gripping: Option<(PaneKey, tools::Ruler, (f32, f32))>,
     /// The bucket hatches (else a see-through tint).
     pub fill_hatch: bool,
     /// What the pen's barrel button does while held (as on the tablet): "erase", "mark",
@@ -400,6 +407,8 @@ impl Default for Tablet {
             instrument: 0,
             pulse: None,
             instrument_opacity: n0te_core::instruments::OPACITY,
+            instrument_scales: [1.0; 3],
+            gripping: None,
             fill_hatch: false,
             barrel: "erase",
             compass: None,
@@ -494,6 +503,11 @@ impl Tablet {
                 "dash" => t.dash = v.parse::<u8>().unwrap_or(0).min(3),
                 "instrument" => t.instrument = v.parse::<u8>().unwrap_or(0).min(3),
                 "instrument_opacity" => t.instrument_opacity = v.parse::<f32>().ok().filter(|o| o.is_finite()).map_or(n0te_core::instruments::OPACITY, |o| o.clamp(n0te_core::instruments::OPACITY_MIN, n0te_core::instruments::OPACITY_MAX)),
+                "instrument_scales" => {
+                    for (i, s) in v.split(',').filter_map(|s| s.trim().parse::<f32>().ok()).take(3).enumerate() {
+                        t.instrument_scales[i] = n0te_core::instruments::Instrument::new(n0te_core::instruments::Kind::Ruler, 0.0, 0.0).scaled(s).size();
+                    }
+                }
                 "fill_hatch" => t.fill_hatch = v == "1",
                 "barrel" => t.barrel = BARREL.iter().find(|(k, _)| *k == v).map_or("erase", |(k, _)| k),
                 "favourites" => t.favourites = v.split(';').filter_map(Favourite::from_key).take(MAX_FAVOURITES).collect(),
@@ -516,7 +530,7 @@ impl Tablet {
         let widths = self.widths.iter().map(|w| format!("{w:.2}")).collect::<Vec<_>>().join(",");
         let f = &self.fountain;
         let text = format!(
-            "pen={}\ntool={tool}\npalette={}\ncolor={}\nwidth={}\nwidths={widths}\neraser={}\neraser_size={:.1}\nfp_sensitivity={:.2}\nfp_speed={:.2}\nfp_nib={}\nfp_taper={}\npencil_opacity={:.2}\nfinger_draws={}\nwrite_flow={}\nfavourites={}\ndash={}\ninstrument={}\ninstrument_opacity={:.2}\nfill_hatch={}\nbarrel={}\n",
+            "pen={}\ntool={tool}\npalette={}\ncolor={}\nwidth={}\nwidths={widths}\neraser={}\neraser_size={:.1}\nfp_sensitivity={:.2}\nfp_speed={:.2}\nfp_nib={}\nfp_taper={}\npencil_opacity={:.2}\nfinger_draws={}\nwrite_flow={}\nfavourites={}\ndash={}\ninstrument={}\ninstrument_opacity={:.2}\ninstrument_scales={}\nfill_hatch={}\nbarrel={}\n",
             self.pen.key(),
             self.palette,
             self.color,
@@ -534,6 +548,7 @@ impl Tablet {
             self.dash,
             self.instrument,
             self.instrument_opacity,
+            self.instrument_scales.iter().map(|s| format!("{s:.3}")).collect::<Vec<_>>().join(","),
             u8::from(self.fill_hatch),
             self.barrel,
         );
@@ -754,6 +769,7 @@ impl App {
             Msg::Frame => self.tablet_frame(),
             Msg::Ruler(on) => self.set_ruler(on),
             Msg::InstrumentOpacity(o) => self.tablet.instrument_opacity = o.clamp(n0te_core::instruments::OPACITY_MIN, n0te_core::instruments::OPACITY_MAX),
+            Msg::InstrumentFit => self.fit_instrument(),
             Msg::Instrument(k) => {
                 // The one on the page picked again: laid anew in the middle of the view (it stayed
                 // where it was, also out of sight).
@@ -910,6 +926,7 @@ impl App {
             Msg::RulerMoved(key, r) => {
                 if self.tablet.ruler.is_some_and(|(k, _)| k == key) {
                     self.tablet.ruler = Some((key, r));
+                    self.tablet.keep_scale(&r);
                 }
             }
             Msg::Loupe(on) => self.set_loupe(on),
@@ -975,6 +992,10 @@ impl App {
         }
         // A "+" beside the current row: a page there (tap, or drag outwards).
         if self.handle_down(key, &cam, p) {
+            return Task::none();
+        }
+        // The instrument's grip: dragging it makes the instrument larger or smaller.
+        if self.grip_down(key, &cam, at) {
             return Task::none();
         }
         self.pen_down_at(e, s, key, cam, at, None)
@@ -1695,6 +1716,16 @@ impl Tablet {
     /// the pen tool.
     pub fn snap_options(&self) -> snap::Options {
         snap::Options { shapes: true, arrows: true, pen: self.tool == Tool::Pen }
+    }
+
+    /// Remembers how large the instrument `r` was made (each kind its own size, kept).
+    pub(crate) fn keep_scale(&mut self, r: &tools::Ruler) {
+        let k = match r.kind {
+            tools::InstrumentKind::Ruler => 0,
+            tools::InstrumentKind::SetSquare => 1,
+            tools::InstrumentKind::Protractor => 2,
+        };
+        self.instrument_scales[k] = r.size();
     }
 }
 

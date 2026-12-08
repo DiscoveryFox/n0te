@@ -28,6 +28,10 @@ import uniffi.n0te_ffi.compassLabel
 import uniffi.n0te_ffi.compassSnapRadius
 import uniffi.n0te_ffi.instrumentContains
 import uniffi.n0te_ffi.instrumentEdgeAt
+import uniffi.n0te_ffi.instrumentFitted
+import uniffi.n0te_ffi.instrumentGrip
+import uniffi.n0te_ffi.instrumentGripDragged
+import uniffi.n0te_ffi.instrumentScaledAbout
 import uniffi.n0te_ffi.instrumentShape
 import uniffi.n0te_ffi.instrumentSnap
 import uniffi.n0te_ffi.instrumentTurned
@@ -291,6 +295,13 @@ class NotebookView(context: Context) : View(context) {
     private var rulerCx = 0f
     private var rulerCy = 0f
     private var rulerAngle = 0f
+    /** Its size (1 true size; its millimetres stay page millimetres), kept per instrument. */
+    private var rulerScale = 1f
+        set(v) { if (field != v) { field = v; instrumentShapeCache = null } }
+    /** Two fingers on it: how far apart they came down and its size then (a pinch resizes). */
+    private var rulerPinch = floatArrayOf(1f, 1f)
+    /** A finger on its grip: its size then and where the finger went down (world). */
+    private var rulerGrip: FloatArray? = null
     private var snapEdge = 0 // -1 top edge, 1 bottom edge, 0 none (for the running stroke)
 
     // --- input state -------------------------------------------------------------------------
@@ -789,6 +800,31 @@ class NotebookView(context: Context) : View(context) {
     private fun placeRuler() {
         rulerCx = toWorldX(width / 2f); rulerCy = toWorldY(height / 2f)
         rulerAngle = 0f
+        rulerScale = if (isCompass) 1f else Settings.instrumentScale(instrumentKind)
+    }
+
+    /** Keeps the instrument's size for next time. */
+    private fun keepRulerScale() { if (!isCompass) Settings.set("instrument_scale_$instrumentKind", rulerScale) }
+
+    /** "An Ansicht anpassen": the instrument sized and placed to lie whole in the middle of the view. */
+    fun fitInstrument() {
+        if (!rulerOn || isCompass) return
+        val f = instrumentFitted(instrumentKind.toUByte(), toWorldX(0f), toWorldY(0f), toWorldX(width.toFloat()), toWorldY(height.toFloat()))
+        rulerCx = f[0]; rulerCy = f[1]; rulerAngle = f[2]; rulerScale = f[3]
+        keepRulerScale()
+        invalidate()
+    }
+
+    /** The instrument's size now (for its menu). */
+    val instrumentSize get() = rulerScale
+
+    /** Whether a finger at screen (sx, sy) is on the instrument's grip. */
+    private fun onRulerGrip(sx: Float, sy: Float): Boolean {
+        if (!rulerOn || isCompass) return false
+        val g = instrumentGrip(instrumentKind.toUByte(), rulerScale)
+        val c = kotlin.math.cos(rulerAngle); val sn = kotlin.math.sin(rulerAngle)
+        val gx = rulerCx + g[0] * c - g[1] * sn; val gy = rulerCy + g[0] * sn + g[1] * c
+        return hypot(toWorldX(sx) - gx, toWorldY(sy) - gy) * scale <= 20f * density
     }
 
     /**
@@ -954,17 +990,17 @@ class NotebookView(context: Context) : View(context) {
     }
 
     private fun rulerContains(wx: Float, wy: Float): Boolean =
-        rulerOn && !isCompass && instrumentContains(instrumentKind.toUByte(), rulerCx, rulerCy, rulerAngle, wx, wy)
+        rulerOn && !isCompass && instrumentContains(instrumentKind.toUByte(), rulerCx, rulerCy, rulerAngle, rulerScale, wx, wy)
 
     /** Which instrument edge a pen at (wx, wy) is touching: its index + 1, 0 none. */
     private fun rulerEdgeAt(wx: Float, wy: Float): Int {
         if (!rulerOn || isCompass) return 0
-        return instrumentEdgeAt(instrumentKind.toUByte(), rulerCx, rulerCy, rulerAngle, wx, wy, 18f * density / scale) + 1
+        return instrumentEdgeAt(instrumentKind.toUByte(), rulerCx, rulerCy, rulerAngle, rulerScale, wx, wy, 18f * density / scale) + 1
     }
 
     /** Projects a world point onto the chosen edge (ink lies along the outside of it). */
     private fun snapToRuler(wx: Float, wy: Float, edge: Int): FloatArray =
-        instrumentSnap(instrumentKind.toUByte(), rulerCx, rulerCy, rulerAngle, wx, wy, (edge - 1).coerceAtLeast(0).toUInt(), brush.width).toFloatArray()
+        instrumentSnap(instrumentKind.toUByte(), rulerCx, rulerCy, rulerAngle, rulerScale, wx, wy, (edge - 1).coerceAtLeast(0).toUInt(), brush.width).toFloatArray()
 
     /**
      * Where the view is, relative to the page in focus: "sheet|scale|x|y|width" (x, y: the
@@ -2539,7 +2575,7 @@ class NotebookView(context: Context) : View(context) {
     private fun drawRuler(c: Canvas) {
         if (!rulerOn) return
         if (isCompass) { drawCompass(c); return }
-        val shape = instrumentShapeCache ?: instrumentShape(instrumentKind.toUByte()).also { instrumentShapeCache = it }
+        val shape = instrumentShapeCache ?: instrumentShape(instrumentKind.toUByte(), rulerScale).also { instrumentShapeCache = it }
         c.save()
         c.translate(rulerCx, rulerCy)
         c.rotate(Math.toDegrees(rulerAngle.toDouble()).toFloat())
@@ -2572,9 +2608,23 @@ class NotebookView(context: Context) : View(context) {
             c.drawText(l.text, -labelPaint.measureText(l.text) / 2, l.size / 3, labelPaint)
             c.restore()
         }
-        labelPaint.textSize = 9f
+        // The grip: a dot with arrows out and in (drag it to make the instrument larger or smaller).
+        val g = instrumentGrip(instrumentKind.toUByte(), rulerScale)
+        val gr = 9f * density / scale
+        rulerTick.strokeWidth = 1.5f * density / scale
+        c.drawCircle(g[0], g[1], gr, labelPaint.apply { color = 0xD9F2F2F4.toInt() })
+        rulerEdge.strokeWidth = 1.5f * density / scale
+        val a6 = 6f * density / scale; val a3 = 3f * density / scale
+        for (sgn in listOf(-1f, 1f)) {
+            val tip = g[0] + sgn * a6
+            c.drawLine(g[0] - sgn * a3 * 0.7f, g[1], tip, g[1], rulerEdge)
+            c.drawLine(tip - sgn * a3, g[1] - a3, tip, g[1], rulerEdge)
+            c.drawLine(tip - sgn * a3, g[1] + a3, tip, g[1], rulerEdge)
+        }
+        labelPaint.color = 0xFFF2F2F4.toInt()
+        labelPaint.textSize = 9f * rulerScale
         val deg = "%.0f°".format(((Math.toDegrees(rulerAngle.toDouble()) % 360 + 360) % 360))
-        val dy = if (instrumentKind == 0) 4f else -60f
+        val dy = if (instrumentKind == 0) 4f * rulerScale else -60f * rulerScale
         c.drawText(deg, -labelPaint.measureText(deg) / 2, dy, labelPaint)
         labelPaint.color = 0xFF787880.toInt()
         c.restore()
@@ -3518,11 +3568,12 @@ class NotebookView(context: Context) : View(context) {
         val active = activeFingers()
         when {
             active.isEmpty() -> gesture = Gesture.NONE
-            active.size == 1 && rulerOn && action == Action.NONE && rulerContains(toWorldX(active[0].x), toWorldY(active[0].y)) -> {
+            active.size == 1 && rulerOn && action == Action.NONE && (rulerContains(toWorldX(active[0].x), toWorldY(active[0].y)) || onRulerGrip(active[0].x, active[0].y)) -> {
                 val f = active[0]
                 gesture = Gesture.RULER
                 rulerA = f.id; rulerB = -1
                 lastRulerX = f.x; lastRulerY = f.y
+                rulerGrip = if (onRulerGrip(f.x, f.y)) floatArrayOf(rulerScale, toWorldX(f.x), toWorldY(f.y)) else null
             }
             active.size == 2 && gesture == Gesture.RULER && active.any { it.id == rulerA } -> {
                 val a = active.first { it.id == rulerA }
@@ -3530,6 +3581,8 @@ class NotebookView(context: Context) : View(context) {
                 rulerB = b.id
                 lastRulerAngle = kotlin.math.atan2(b.y - a.y, b.x - a.x)
                 lastRulerX = (a.x + b.x) / 2; lastRulerY = (a.y + b.y) / 2
+                rulerPinch = floatArrayOf(hypot(b.x - a.x, b.y - a.y).coerceAtLeast(1f), rulerScale)
+                rulerGrip = null
             }
             active.size == 1 -> {
                 val f = active[0]
@@ -3846,6 +3899,18 @@ class NotebookView(context: Context) : View(context) {
                     rulerCx += (cx - lastRulerX) / scale; rulerCy += (cy - lastRulerY) / scale
                     lastRulerAngle = ang; lastRulerX = cx; lastRulerY = cy
                     if (shown != rulerAngle) { rulerAngle = shown; lastRulerAngle = ang }
+                    // Pinched apart or together: larger or smaller about the fingers' middle (after
+                    // a little, so turning it doesn't resize it by the way).
+                    val r = hypot(b.x - a.x, b.y - a.y) / rulerPinch[0]
+                    val k = if (r > 1.06f) r / 1.06f else if (r < 0.94f) r / 0.94f else 1f
+                    val s = instrumentScaledAbout(instrumentKind.toUByte(), rulerCx, rulerCy, rulerAngle, rulerScale, rulerPinch[1] * k, toWorldX(cx), toWorldY(cy))
+                    if (s[2] != rulerScale) { rulerCx = s[0]; rulerCy = s[1]; rulerScale = s[2]; keepRulerScale() }
+                    invalidate()
+                } else if (rulerGrip != null) {
+                    // On the grip: larger or smaller as the finger goes out or in.
+                    val g = rulerGrip!!
+                    rulerScale = instrumentGripDragged(instrumentKind.toUByte(), rulerCx, rulerCy, g[0], g[1], g[2], toWorldX(a.x), toWorldY(a.y))
+                    keepRulerScale()
                     invalidate()
                 } else {
                     rulerCx += (a.x - lastRulerX) / scale; rulerCy += (a.y - lastRulerY) / scale

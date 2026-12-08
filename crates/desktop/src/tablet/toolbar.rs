@@ -322,8 +322,14 @@ fn instrument_menu(t: &Tablet) -> Element<'_, Message> {
     items.push(ui::section(tr("Deckkraft")));
     let (lo, hi) = (n0te_core::instruments::OPACITY_MIN, n0te_core::instruments::OPACITY_MAX);
     items.push(container(row![ui::slider(lo..=hi, t.instrument_opacity, move |v| msg(Msg::InstrumentOpacity(v))), text(format!("{:.0} %", t.instrument_opacity * 100.0)).size(12).font(theme::meta_font()).width(52)].spacing(10).align_y(Alignment::Center)).padding([0, 16]).into());
+    // Its size: whole in the view again (far zoomed in it is larger than the screen).
+    if let Some((_, r)) = t.ruler {
+        items.push(ui::divider());
+        let size = format!("{:.0} %", r.size() * 100.0);
+        items.push(ui::item(Glyph::Ruler, tr("An Ansicht anpassen"), Some(size.as_str()), msg(Msg::InstrumentFit)));
+    }
     items.push(ui::divider());
-    let hint = if t.instrument == 3 { tr("Stift setzen: Nadel · ziehen: Radius · dann rundherum zeichnen") } else { tr("Ein Finger schiebt, zwei drehen; der Stift folgt jeder Kante") };
+    let hint = if t.instrument == 3 { tr("Stift setzen: Nadel · ziehen: Radius · dann rundherum zeichnen") } else { tr("Ein Finger schiebt, zwei drehen und ziehen groß oder klein; der Stift folgt jeder Kante") };
     items.push(container(text(hint).size(12).color(p().muted)).padding([6, 16]).into());
     ui::menu(280.0, items)
 }

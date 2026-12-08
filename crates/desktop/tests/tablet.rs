@@ -672,6 +672,50 @@ fn the_pen_follows_the_rulers_edge_and_fingers_move_and_turn_it() {
     assert!(h.app.tablet.ruler.is_none());
 }
 
+/// The Geodreieck made larger by its grip (pen), smaller by a pinch, and fitted to the view far
+/// zoomed in; each size is kept for that instrument.
+#[test]
+fn an_instrument_is_resized_by_its_grip_a_pinch_and_fit_to_the_view() {
+    use iced::touch::{Event as T, Finger};
+    let mut h = opened("instrument-size");
+    h.message(Message::Tablet(Msg::Instrument(1)));
+    let r = h.app.tablet.ruler.expect("laid down").1;
+    assert_eq!(r.size(), 1.0);
+    // The grip dragged outwards along the long side: larger.
+    let g = r.page(r.grip().0, r.grip().1);
+    let gs = win(&h, g.0, g.1);
+    drag(&mut h, gs, Point::new(gs.x + 120.0, gs.y), 8);
+    let big = h.app.tablet.ruler.unwrap().1;
+    assert!(big.size() > 1.2, "larger: {}", big.size());
+    assert!((big.cx - r.cx).abs() < 1e-3 && (big.cy - r.cy).abs() < 1e-3, "about its 0");
+    assert_eq!(h.app.tablet.instrument_scales[1], big.size(), "kept");
+    // Two fingers on it pinched together: smaller (turning alone didn't resize it, above).
+    let c = win(&h, big.cx, big.cy - 40.0);
+    let (a0, b0) = (Point::new(c.x - 80.0, c.y), Point::new(c.x + 80.0, c.y));
+    h.events(&[iced::Event::Touch(T::FingerPressed { id: Finger(1), position: a0 })]);
+    h.events(&[iced::Event::Touch(T::FingerPressed { id: Finger(2), position: b0 })]);
+    h.events(&[iced::Event::Touch(T::FingerMoved { id: Finger(1), position: Point::new(c.x - 30.0, c.y) })]);
+    h.events(&[iced::Event::Touch(T::FingerMoved { id: Finger(2), position: Point::new(c.x + 30.0, c.y) })]);
+    let small = h.app.tablet.ruler.unwrap().1;
+    assert!(small.size() < big.size() * 0.5, "smaller: {} from {}", small.size(), big.size());
+    h.events(&[iced::Event::Touch(T::FingerLifted { id: Finger(1), position: a0 }), iced::Event::Touch(T::FingerLifted { id: Finger(2), position: b0 })]);
+    // Far zoomed in, "An Ansicht anpassen": whole in the view.
+    h.message(Message::Chrome(n0te_desktop::editor::Msg::ZoomTo(8.0)));
+    h.events(&[]);
+    h.message(Message::Tablet(Msg::InstrumentFit));
+    let fit = h.app.tablet.ruler.unwrap().1;
+    let v = open(&h).camera.view_rect();
+    assert!(fit.outline().iter().all(|&(x, y)| {
+        let (px, py) = fit.page(x, y);
+        px >= v.x0 && px <= v.x1 && py >= v.y0 && py <= v.y1
+    }), "in view: {fit:?} {v:?}");
+    assert_eq!(h.app.tablet.instrument_scales[1], fit.size());
+    // Laid down again: as large as it was made.
+    h.message(Message::Tablet(Msg::Instrument(0)));
+    h.message(Message::Tablet(Msg::Instrument(1)));
+    assert_eq!(h.app.tablet.ruler.unwrap().1.size(), fit.size());
+}
+
 #[test]
 fn space_goes_in_downwards_and_sideways_and_undo_takes_it_out() {
     let mut h = opened("space");

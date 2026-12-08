@@ -16,6 +16,24 @@ pub use n0te_core::instruments::{Compass, Instrument as Ruler, Kind as Instrumen
 
 /// How close (screen px) the pen must go down to an edge for the stroke to follow it.
 pub const RULER_EDGE_PX: f32 = 18.0;
+/// How close (screen px) to an instrument's grip a pen or finger takes hold of it.
+pub const GRIP_HIT_PX: f32 = 20.0;
+/// A pinch on an instrument resizes it only once the fingers moved this much (share) apart or
+/// together: turning it with two fingers doesn't resize it by the way.
+pub const PINCH_DEAD: f32 = 0.06;
+
+/// The size a pinch makes: `scale0` (the size when the second finger came) times how far the
+/// fingers moved apart (`ratio` of their distance now to then), after the dead zone.
+pub fn pinched(scale0: f32, ratio: f32) -> f32 {
+    let k = if ratio > 1.0 + PINCH_DEAD {
+        ratio / (1.0 + PINCH_DEAD)
+    } else if ratio < 1.0 - PINCH_DEAD {
+        ratio / (1.0 - PINCH_DEAD)
+    } else {
+        1.0
+    };
+    scale0 * k
+}
 
 /// The instrument the ruler button lays down: 0 ruler, 1 Geodreieck, 2 protractor (3, the
 /// compass, is no instrument lying on the page).

@@ -2951,10 +2951,19 @@ class NotebookActivity : ComponentActivity() {
                     N0Slider(op, { op = it; Settings.set("instrument_opacity", it); view.invalidate() }, 0.25f..0.95f, Modifier.weight(1f))
                     Text("${(op * 100).toInt()} %", color = Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.metaFont, modifier = Modifier.width(52.dp).padding(start = 10.dp))
                 }
+                // Its size: whole in the view again (far zoomed in it is larger than the screen).
+                if (rulerOn && instrument != 3) {
+                    MenuDivider()
+                    Row(Modifier.fillMaxWidth().clickable { view.fitInstrument() }.padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                        GlyphIcon(Glyph.RULER, Ui.Chalk.copy(alpha = 0.85f), 19.dp)
+                        Text("An Ansicht anpassen", color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(start = 14.dp))
+                        Text("${(view.instrumentSize * 100).toInt()} %", color = Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont)
+                    }
+                }
                 MenuDivider()
                 Text(when (instrument) {
                     3 -> "Stift aufsetzen: Nadel · ziehen: Radius · dann rundherum zeichnen. Nadel antippen: neu ansetzen, Punkt am Kreis ziehen: Radius ändern."
-                    else -> "Ein Finger schiebt, zwei drehen; der Stift folgt jeder Kante."
+                    else -> "Ein Finger schiebt, zwei drehen und ziehen groß oder klein; der Stift folgt jeder Kante."
                 }, color = Ui.Muted, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
             }
         }

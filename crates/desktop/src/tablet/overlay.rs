@@ -183,7 +183,27 @@ fn draw_ruler(frame: &mut canvas::Frame, r: &tools::Ruler, at: &dyn Fn(f32, f32)
             ..canvas::Text::default()
         });
     }
-    let mid = if r.kind == tools::InstrumentKind::Ruler { on_page(0.0, 0.0) } else { on_page(0.0, -60.0) };
+    // The grip: a dot with arrows out and in, at the instrument's end (drag it to resize).
+    let (gx, gy) = r.grip();
+    let g = on_page(gx, gy);
+    let along = {
+        let (a, b) = (on_page(0.0, 0.0), on_page(1.0, 0.0));
+        let l = a.distance(b).max(1e-3);
+        ((b.x - a.x) / l, (b.y - a.y) / l)
+    };
+    frame.fill(&Path::circle(g, 9.0), Color { a: 0.85, ..tick });
+    let arrows = Path::new(|b| {
+        for s in [-1.0f32, 1.0] {
+            let tip = Point::new(g.x + along.0 * 6.0 * s, g.y + along.1 * 6.0 * s);
+            b.move_to(Point::new(g.x - along.0 * 2.0 * s, g.y - along.1 * 2.0 * s));
+            b.line_to(tip);
+            b.move_to(Point::new(tip.x - along.0 * 3.0 * s - along.1 * 3.0, tip.y - along.1 * 3.0 * s + along.0 * 3.0));
+            b.line_to(tip);
+            b.line_to(Point::new(tip.x - along.0 * 3.0 * s + along.1 * 3.0, tip.y - along.1 * 3.0 * s - along.0 * 3.0));
+        }
+    });
+    frame.stroke(&arrows, Stroke::default().with_color(Color::from_rgba8(br, bg, bb, 1.0)).with_width(1.5));
+    let mid = if r.kind == tools::InstrumentKind::Ruler { on_page(0.0, 0.0) } else { on_page(0.0, -60.0 * r.size()) };
     frame.fill_text(canvas::Text {
         content: format!("{:.0}°", r.degrees()),
         position: mid,
