@@ -302,7 +302,7 @@ impl NotebookHandle {
         let key = stored.blob.clone();
         let outline = if chapters == 0 { Vec::new() } else { pdf.worker.call(priority::INTERACTIVE, move |d| d.get(&key).map(|d| d.outline())).ok().and_then(|r| r.ok()).unwrap_or_default() };
         let parts = n0te_pdf::notebook::chapters(&outline, stored.pages.len() as u32, chapters.min(4) as usize);
-        let sheets = n0te_pdf::notebook::add_pdf_parts(&lock(&self.nb), &stored, &parts, parent.as_deref(), index as usize)?;
+        let sheets = lock(&self.nb).undoable(|nb| n0te_pdf::notebook::add_pdf_parts(nb, &stored, &parts, parent.as_deref(), index as usize))?;
         Ok(sheets
             .into_iter()
             .map(|s| FfiImportedSheet { node: s.node, sheet_id: s.sheet_id, page: s.page, width: s.size.width, height: s.size.height })

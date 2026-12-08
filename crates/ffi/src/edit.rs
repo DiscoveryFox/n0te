@@ -219,11 +219,21 @@ impl NotebookHandle {
         Ok(lock(&self.nb).set_title(&title)?)
     }
     pub fn set_node_title(&self, node: String, title: String) -> R<()> {
-        Ok(lock(&self.nb).set_title_of(&node, &title)?)
+        Ok(lock(&self.nb).undoable(|nb| nb.set_title_of(&node, &title))?)
     }
     /// Changes the paper of a sheet (main or side sheet).
     pub fn set_paper(&self, node: String, background: crate::FfiBackground, spacing: f32) -> R<()> {
-        Ok(lock(&self.nb).set_paper(&node, background.into(), spacing)?)
+        Ok(lock(&self.nb).undoable(|nb| nb.set_paper(&node, background.into(), spacing))?)
+    }
+    /// The paper of several sheets as ONE page-history step; how many took it.
+    pub fn set_paper_of(&self, nodes: Vec<String>, background: crate::FfiBackground, spacing: f32) -> R<u32> {
+        let bg = background.into();
+        Ok(lock(&self.nb).undoable(|nb| Ok::<u32, n0te_core::Error>(nodes.iter().filter(|n| nb.set_paper(n, bg, spacing).is_ok()).count() as u32))?)
+    }
+    /// The size of several sheets as ONE page-history step (PDF pages and boards refuse); how
+    /// many took it.
+    pub fn set_size_of(&self, nodes: Vec<String>, width: f32, height: f32) -> R<u32> {
+        Ok(lock(&self.nb).undoable(|nb| Ok::<u32, n0te_core::Error>(nodes.iter().filter(|n| nb.set_size(n, width, height).is_ok()).count() as u32))?)
     }
     /// What would stick out if the sheets of `nodes` had `width` × `height` (before turning or
     /// shrinking them): counts over all of them, and on how many pages. Open sheets count with
@@ -258,7 +268,8 @@ impl NotebookHandle {
     }
 
     /// Changes a sheet's size in page points (landscape, another format, a size of its own).
-    /// Content keeps its place; PDF pages and boards refuse.
+    /// Content keeps its place; PDF pages and boards refuse. Not a page-history step: space
+    /// inserted sideways uses it (its undo is the ink's); the format menu uses `set_size_of`.
     pub fn set_size(&self, node: String, width: f32, height: f32) -> R<()> {
         Ok(lock(&self.nb).set_size(&node, width, height)?)
     }

@@ -522,7 +522,8 @@ fn shape(points: &[InkPoint], brush: &Brush) -> Shape {
     }
     let radius = |p: f32| -> f32 {
         let k = 1.0 - brush.thinning.clamp(0.0, 1.0) + brush.thinning.clamp(0.0, 1.0) * (p * 2.0).clamp(0.15, 2.0);
-        (brush.width * 0.5 * k).max(0.25)
+        // Never thinner than the thinnest pen (0.05 mm): a hairline stays a line.
+        (brush.width * 0.5 * k).max(0.07)
     };
     if pts.len() == 1 || path_length(&pts) < 0.5 {
         let p = pts[0];

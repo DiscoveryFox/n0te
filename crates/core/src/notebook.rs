@@ -113,8 +113,10 @@ pub struct SpacePlan {
 /// Room kept under the lowest thing on a page that grew to keep it.
 const SPACE_MARGIN: f32 = 12.0;
 
-/// The origin of every notebook edit except a delete that can be taken back.
+/// The origin of every notebook edit outside [`Notebook::undoable`] (not recorded for undo).
 const EDIT_ORIGIN: &str = "edit";
+/// The origin of the commits inside [`Notebook::undoable`]: recorded for undo.
+const PAGE_ORIGIN: &str = "page";
 
 /// Separates a notebook's tags in its meta.
 const TAG_SEP: char = '\u{1f}';
@@ -332,8 +334,12 @@ pub struct Notebook {
     doc: LoroDoc,
     tree: LoroTree,
     meta: LoroMap,
-    /// Records the last [`Notebook::delete_undoable`] so it can be taken back.
-    undo_delete: std::sync::Mutex<Option<loro::UndoManager>>,
+    /// The page edits made through [`Notebook::undoable`] (delete, add, move, rename, paper,
+    /// size …), for [`Notebook::undo`] / [`Notebook::redo`]. Everything else (title, folder,
+    /// tags, folds, marks, the shape space gives a page, versions) is left out of it.
+    undo: std::sync::Mutex<loro::UndoManager>,
+    /// Set while [`Notebook::undoable`] runs: its commits are recorded.
+    recording: std::sync::atomic::AtomicBool,
     /// Opened from a library with its own peer id: held until dropped (see `store::PeerLease`).
     pub(crate) lease: Option<crate::store::PeerLease>,
 }
@@ -404,7 +410,10 @@ impl Notebook {
         let tree = doc.get_tree("pages");
         tree.enable_fractional_index(0);
         let meta = doc.get_map("meta");
-        Ok(Notebook { doc, tree, meta, undo_delete: std::sync::Mutex::new(None), lease: None })
+        let mut undo = loro::UndoManager::new(&doc);
+        undo.add_exclude_origin_prefix(EDIT_ORIGIN);
+        undo.set_max_undo_steps(100);
+        Ok(Notebook { doc, tree, meta, undo: std::sync::Mutex::new(undo), recording: std::sync::atomic::AtomicBool::new(false), lease: None })
     }
 
     pub fn id(&self) -> String {
@@ -702,26 +711,61 @@ impl Notebook {
         Ok(())
     }
 
-    /// Deletes like [`Notebook::delete`], and remembers it for [`Notebook::undo_delete`] (a page
-    /// comes back with its side sheets and content; the sheets' own documents are untouched).
+    /// Deletes like [`Notebook::delete`] as one step of [`Notebook::undo`] (a page comes back
+    /// with its side sheets and content; the sheets' own documents are untouched).
     pub fn delete_undoable(&self, node: &str) -> Result<()> {
-        let id = self.node(node)?;
-        let mut um = loro::UndoManager::new(&self.doc);
-        // Only the delete is recorded: every other edit carries `EDIT_ORIGIN`.
-        um.add_exclude_origin_prefix(EDIT_ORIGIN);
-        self.tree.delete(id)?;
-        self.doc.commit();
-        *self.undo_delete.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(um);
-        Ok(())
+        self.undoable(|nb| nb.delete(node))
     }
 
-    /// Takes back the last [`Notebook::delete_undoable`]; false when there is nothing to undo.
+    /// Takes back the last undoable page edit (kept for older callers: same as
+    /// [`Notebook::undo`]); false when there is nothing to undo.
     pub fn undo_delete(&self) -> Result<bool> {
-        let um = self.undo_delete.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
-        let Some(mut um) = um else { return Ok(false) };
+        self.undo()
+    }
+
+    /// Runs `f` as ONE step of the page edits' undo: every change it makes (a page deleted with
+    /// its side sheets, a page added and named, several pages turned …) comes back with one
+    /// [`Notebook::undo`]. Taking it back never takes back what was done outside such a step
+    /// (a page renamed by another device, the title, a fold). Nested calls join the outer step.
+    pub fn undoable<T, E>(&self, f: impl FnOnce(&Self) -> std::result::Result<T, E>) -> std::result::Result<T, E> {
+        use std::sync::atomic::Ordering;
+        if self.recording.load(Ordering::Acquire) {
+            return f(self);
+        }
+        // Every edit commits right away, so nothing from before is pending here.
+        let mut um = self.undo.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Fails only while a group is open, which the guard above rules out.
+        let _ = um.group_start();
+        self.recording.store(true, Ordering::Release);
+        let r = f(self);
+        self.recording.store(false, Ordering::Release);
+        um.group_end();
+        r
+    }
+
+    /// Takes back the last [`Notebook::undoable`] step; false when there is none.
+    pub fn undo(&self) -> Result<bool> {
+        let mut um = self.undo.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let done = um.undo()?;
         self.doc.commit();
         Ok(done)
+    }
+
+    /// Does again what [`Notebook::undo`] took back; false when there is nothing.
+    pub fn redo(&self) -> Result<bool> {
+        let mut um = self.undo.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let done = um.redo()?;
+        self.doc.commit();
+        Ok(done)
+    }
+
+    /// Whether [`Notebook::undo`] / [`Notebook::redo`] have something to do.
+    pub fn can_undo(&self) -> bool {
+        self.undo.lock().unwrap_or_else(std::sync::PoisonError::into_inner).can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.undo.lock().unwrap_or_else(std::sync::PoisonError::into_inner).can_redo()
     }
 
     /// The flattened outline: groups and main sheets in reading order with their depth;
@@ -899,11 +943,11 @@ impl Notebook {
         false
     }
 
-    /// Commits an edit. Every edit but [`Notebook::delete_undoable`] carries [`EDIT_ORIGIN`],
-    /// which the undo of a delete leaves alone: taking back a delete never takes back what was
-    /// done after it (a page renamed while "Rückgängig" was still offered).
+    /// Commits an edit. Edits outside [`Notebook::undoable`] carry [`EDIT_ORIGIN`], which the
+    /// undo leaves alone: taking back a page edit never takes back what was done beside it.
     fn commit(&self) {
-        self.doc.set_next_commit_origin(EDIT_ORIGIN);
+        let recorded = self.recording.load(std::sync::atomic::Ordering::Acquire);
+        self.doc.set_next_commit_origin(if recorded { PAGE_ORIGIN } else { EDIT_ORIGIN });
         self.doc.commit();
     }
 
@@ -1151,6 +1195,51 @@ mod tests {
         // A side sheet of a side sheet, or a sheet inside a sheet, is refused.
         assert!(nb.add_sheet(Some(&s1), 0, &SheetSpec::board()).is_err());
         assert!(nb.move_node(&weekly, Some(&w1), 0).is_err());
+    }
+
+    #[test]
+    fn page_edits_undo_and_redo_one_step_at_a_time_and_leave_the_rest_alone() {
+        let nb = Notebook::create(1, "x").unwrap();
+        let (a, _) = nb.add_sheet(None, 0, &SheetSpec::a4(Background::Grid)).unwrap();
+        let (b, _) = nb.add_sheet(None, 1, &SheetSpec::a4(Background::Lines)).unwrap();
+        let start = titles(&nb, true);
+        assert!(!nb.can_undo(), "plain edits are not recorded");
+        // Three steps: a page added and named (one step), the paper changed, a page moved.
+        let (c, _) = nb.undoable(|nb| { let (c, s) = nb.add_sheet(None, 2, &SheetSpec::a4(Background::Dots))?; nb.set_title_of(&c, "Neu")?; Ok::<_, Error>((c, s)) }).unwrap();
+        nb.undoable(|nb| nb.set_paper(&a, Background::Blank, 0.0)).unwrap();
+        nb.undoable(|nb| nb.move_node(&b, None, 0)).unwrap();
+        let after = titles(&nb, true);
+        // Beside them: the title and a fold, which undo leaves alone.
+        nb.set_title("Anders").unwrap();
+        assert!(nb.undo().unwrap());
+        assert_eq!(nb.outline(true).iter().filter_map(|r| if let OutlineRow::Sheet { node, .. } = r { Some(node.clone()) } else { None }).next(), Some(a.clone()), "the move is back");
+        assert!(nb.undo().unwrap());
+        assert_eq!(nb.sheet_specs().values().filter(|s| s.background == Background::Grid).count(), 1, "the paper is back");
+        assert!(nb.undo().unwrap());
+        assert_eq!(titles(&nb, true), start, "the added page is gone, name and all");
+        assert!(!nb.undo().unwrap());
+        assert_eq!(nb.title(), "Anders", "the title stays");
+        // Redo brings all three back.
+        assert!(nb.redo().unwrap() && nb.redo().unwrap() && nb.redo().unwrap());
+        assert_eq!(titles(&nb, true), after);
+        let _ = c;
+        assert!(!nb.redo().unwrap());
+    }
+
+    #[test]
+    fn undo_of_a_delete_keeps_what_another_device_did_meanwhile() {
+        let nb = Notebook::create(1, "x").unwrap();
+        let (a, _) = nb.add_sheet(None, 0, &SheetSpec::a4(Background::Grid)).unwrap();
+        let (b, sheet_b) = nb.add_sheet(None, 1, &SheetSpec::a4(Background::Grid)).unwrap();
+        let other = Notebook::load(2, &nb.snapshot().unwrap()).unwrap();
+        nb.delete_undoable(&b).unwrap();
+        // The other device renames page a meanwhile; it arrives here.
+        other.set_title_of(&a, "Von drüben").unwrap();
+        nb.import(&other.snapshot().unwrap()).unwrap();
+        assert!(nb.undo().unwrap());
+        assert!(nb.sheet_order().contains(&sheet_b), "the page is back (its node may get a new id)");
+        let named = nb.outline(true).into_iter().any(|r| matches!(r, OutlineRow::Sheet { node, title, .. } if node == a && title == "Von drüben"));
+        assert!(named, "the rename from the other device stays");
     }
 
     #[test]

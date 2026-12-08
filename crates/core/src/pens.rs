@@ -69,9 +69,20 @@ impl PenType {
 
 /// Width presets in page points (the toolbar's four).
 pub const WIDTHS: [f32; 4] = [1.2, 2.0, 3.2, 5.0];
-/// Range a width preset can be set to.
-pub const MIN_WIDTH: f32 = 0.4;
+/// Range a width preset can be set to: from a hairline of 0.05 mm (tiny writing) to 5 mm.
+pub const MIN_WIDTH: f32 = 0.15;
 pub const MAX_WIDTH: f32 = 14.0;
+
+/// Where width `w` sits on the width slider (0..1, logarithmic: the thin widths, where a tenth
+/// of a millimetre matters, get as much room as the thick ones).
+pub fn width_to_slider(w: f32) -> f32 {
+    ((w.clamp(MIN_WIDTH, MAX_WIDTH) / MIN_WIDTH).ln() / (MAX_WIDTH / MIN_WIDTH).ln()).clamp(0.0, 1.0)
+}
+
+/// The width at slider position `t` (0..1), the inverse of [`width_to_slider`].
+pub fn slider_to_width(t: f32) -> f32 {
+    (MIN_WIDTH * (MAX_WIDTH / MIN_WIDTH).powf(t.clamp(0.0, 1.0))).clamp(MIN_WIDTH, MAX_WIDTH)
+}
 /// The marker: this much wider than the width preset, this opaque.
 pub const MARKER_WIDTH_MUL: f32 = 5.0;
 pub const MARKER_ALPHA: u8 = 0x66;
@@ -232,6 +243,17 @@ impl Fountain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_width_slider_is_logarithmic_and_round_trips() {
+        assert_eq!(width_to_slider(MIN_WIDTH), 0.0);
+        assert_eq!(width_to_slider(MAX_WIDTH), 1.0);
+        for w in [0.15, 0.3, 1.2, 5.0, 14.0] {
+            assert!((slider_to_width(width_to_slider(w)) - w).abs() < 1e-3, "{w}");
+        }
+        // The thin end gets room: 0.05 mm to 0.5 mm takes about half the slider.
+        assert!(width_to_slider(1.4) > 0.45);
+    }
 
     fn pt(x: f32, y: f32, p: f32, t: u32) -> InkPoint {
         InkPoint { x, y, pressure: p, t_ms: t }

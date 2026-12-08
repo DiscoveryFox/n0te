@@ -73,11 +73,13 @@ pub enum Glyph {
     Tape,
     Synced,
     Unsynced,
+    Favorite,
+    Picture,
 }
 
 impl Glyph {
     /// Every glyph, in the Android app's order.
-    pub const ALL: [Glyph; 68] = [
+    pub const ALL: [Glyph; 70] = [
         Glyph::Bucket,
         Glyph::Loupe,
         Glyph::ArrowLeft,
@@ -146,6 +148,8 @@ impl Glyph {
         Glyph::Tape,
         Glyph::Synced,
         Glyph::Unsynced,
+        Glyph::Favorite,
+        Glyph::Picture,
     ];
 
     /// The Android name (`ARROW_LEFT`).
@@ -325,6 +329,14 @@ impl Glyph {
                 Arc { x: 5.0, y: 5.0, w: 14.0, h: 14.0, start: 20.0, sweep: 130.0 },
                 l(&[5.8, 19.1, 5.9, 15.5, 9.1, 17.2]),
             ],
+            // A favourite to add: a small star with a plus (the "+" alone means insert).
+            Glyph::Favorite => vec![
+                l(&[8.4, 2.45, 10.05, 6.48, 14.39, 6.8, 11.06, 9.62, 12.1, 13.85, 8.4, 11.55, 4.7, 13.85, 5.74, 9.62, 2.41, 6.8, 6.76, 6.48, 8.4, 2.45]),
+                l(&[18.0, 13.5, 18.0, 20.5]),
+                l(&[14.5, 17.0, 21.5, 17.0]),
+            ],
+            // A picture: a frame with hills and the sun.
+            Glyph::Picture => vec![l(&[3.5, 5.5, 20.5, 5.5, 20.5, 18.5, 3.5, 18.5, 3.5, 5.5]), l(&[3.5, 16.5, 9.0, 11.0, 13.0, 15.0, 15.5, 12.5, 20.5, 17.0]), Circle { cx: 15.5, cy: 9.2, r: 1.6, fill: false }],
             // Swap the two panes: an arrow each way.
             Glyph::Swap => vec![l(&[4.0, 8.0, 20.0, 8.0]), l(&[16.0, 4.0, 20.0, 8.0, 16.0, 12.0]), l(&[20.0, 16.0, 4.0, 16.0]), l(&[8.0, 12.0, 4.0, 16.0, 8.0, 20.0])],
             Glyph::Pdf => vec![l(&[6.0, 3.0, 14.0, 3.0, 19.0, 8.0, 19.0, 21.0, 6.0, 21.0, 6.0, 3.0]), l(&[14.0, 3.0, 14.0, 8.0, 19.0, 8.0]), l(&[9.0, 14.0, 16.0, 14.0]), l(&[9.0, 17.0, 14.0, 17.0])],
@@ -418,7 +430,7 @@ mod tests {
             let svg = g.svg();
             assert!(svg.starts_with("<svg") && svg.ends_with("</svg>") && !svg.contains("NaN"), "{g:?}");
         }
-        assert_eq!(names.len(), 68);
+        assert_eq!(names.len(), 70);
         assert_eq!(Glyph::ArrowLeft.name(), "ARROW_LEFT");
         assert_eq!(Glyph::Pdf.name(), "PDF");
     }

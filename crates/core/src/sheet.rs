@@ -155,7 +155,8 @@ impl Sheet {
     }
 
     /// Ids of strokes within `radius` of (x, y) (eraser), measured to the stroke's centre line
-    /// plus half its width.
+    /// plus half its width; a filled area also when (x, y) is inside it (its outline lies under
+    /// the ink around it, so only its inside can be reached).
     pub fn hit_test(&self, x: f32, y: f32, radius: f32) -> Vec<String> {
         let area = Rect::new(x - radius, y - radius, x + radius, y + radius);
         self.strokes_in(Some(area))
@@ -165,15 +166,14 @@ impl Sheet {
                 match s.points.len() {
                     0 => false,
                     1 => (s.points[0].x - x).hypot(s.points[0].y - y) <= r,
-                    _ => s.points.windows(2).any(|w| seg_dist(x, y, w[0].x, w[0].y, w[1].x, w[1].y) <= r),
+                    _ => s.points.windows(2).any(|w| seg_dist(x, y, w[0].x, w[0].y, w[1].x, w[1].y) <= r) || inside_fill(s, x, y),
                 }
             })
             .map(|s| s.id)
             .collect()
     }
 
-    /// Ids of strokes the lasso (closed polygon, x,y pairs) encloses: at least 60 % of their
-    /// samples inside.
+    /// Ids of strokes the lasso (closed polygon, x,y pairs) encloses ([`lasso_takes`]).
     pub fn lasso(&self, polygon: &[f32]) -> Vec<String> {
         if polygon.len() < 6 {
             return Vec::new();
@@ -184,10 +184,7 @@ impl Sheet {
         }
         self.strokes_in(Some(bb))
             .into_iter()
-            .filter(|s| {
-                let inside = s.points.iter().filter(|p| point_in_polygon(p.x, p.y, polygon)).count();
-                inside * 10 >= s.points.len() * 6
-            })
+            .filter(|s| lasso_takes(&s.points, polygon))
             .map(|s| s.id)
             .collect()
     }
@@ -240,13 +237,18 @@ impl Sheet {
         let Some(area) = path_bounds(&xy, rmax) else { return Ok(0) };
         let mut changed = 0;
         for s in self.strokes_in(Some(area)) {
+            // A filled area goes whole (cut open, its outline would make no sense), also when
+            // the eraser only went over its inside.
+            if s.brush.base_kind() == ink::KIND_FILL {
+                if cut_stroke(&s.points, s.brush.width, path).is_some() || path.iter().any(|p| inside_fill(&s, p.0, p.1)) {
+                    changed += 1;
+                    self.objects.delete(&s.id)?;
+                }
+                continue;
+            }
             let Some(runs) = cut_stroke(&s.points, s.brush.width, path) else { continue };
             changed += 1;
             self.objects.delete(&s.id)?;
-            // A filled area goes whole (cut open, its outline would make no sense).
-            if s.brush.base_kind() == ink::KIND_FILL {
-                continue;
-            }
             for run in runs {
                 let id = ids::new_id(self.doc.peer_id());
                 self.objects.insert(&id, LoroValue::Binary(encode_stroke(&s.brush, &run).into()))?;
@@ -1493,6 +1495,51 @@ fn resample(points: &[InkPoint], step: f32) -> Vec<InkPoint> {
     out
 }
 
+/// How much of a stroke's length must lie inside a lasso to select it: a straight line a
+/// quarter (circling part of a long line takes it), anything else half. `chord` is the distance
+/// from its start to its end, `length` the way along it. (The Android app uses it too.)
+pub fn lasso_share(chord: f32, length: f32) -> f32 {
+    if length > 0.0 && chord >= 0.9 * length { 0.25 } else { 0.5 }
+}
+
+/// Whether a lasso (closed polygon, x,y pairs) takes the stroke along `points`: its share
+/// ([`lasso_share`]) inside, measured along its length in pieces of at most 3 pt (a line drawn as
+/// a shape is two points far apart).
+pub fn lasso_takes(points: &[InkPoint], polygon: &[f32]) -> bool {
+    let Some(first) = points.first() else { return false };
+    let (mut inside, mut all) = (0.0f32, 0.0f32);
+    for w in points.windows(2) {
+        let (dx, dy) = (w[1].x - w[0].x, w[1].y - w[0].y);
+        let len = dx.hypot(dy);
+        if len <= 0.0 || !len.is_finite() {
+            continue;
+        }
+        let n = (len / 3.0).ceil().clamp(1.0, 4096.0) as usize;
+        for k in 0..n {
+            let t = (k as f32 + 0.5) / n as f32;
+            if point_in_polygon(w[0].x + dx * t, w[0].y + dy * t, polygon) {
+                inside += len / n as f32;
+            }
+        }
+        all += len;
+    }
+    if all < 0.5 {
+        return point_in_polygon(first.x, first.y, polygon);
+    }
+    let last = points[points.len() - 1];
+    inside >= all * lasso_share((last.x - first.x).hypot(last.y - first.y), all)
+}
+
+/// Whether (x, y) is inside filled area `s` (a [`ink::KIND_FILL`] stroke; holes are joined in
+/// by zero-width links, so the even-odd test leaves them out).
+fn inside_fill(s: &Stroke, x: f32, y: f32) -> bool {
+    if s.brush.base_kind() != ink::KIND_FILL || s.points.len() < 3 {
+        return false;
+    }
+    let flat: Vec<f32> = s.points.iter().flat_map(|p| [p.x, p.y]).collect();
+    point_in_polygon(x, y, &flat)
+}
+
 fn seg_dist(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
     let (dx, dy) = (bx - ax, by - ay);
     let len2 = dx * dx + dy * dy;
@@ -1657,6 +1704,35 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_lasso_takes_a_straight_line_from_a_quarter_and_writing_from_half() {
+        let p = |x: f32, y: f32| InkPoint { x, y, pressure: 0.5, t_ms: 0 };
+        // The lasso: a box around x 0..130.
+        let lasso = [-10.0, -50.0, 130.0, -50.0, 130.0, 50.0, -10.0, 50.0];
+        // A line of 400 pt drawn as a shape (two points): 30 % inside is enough.
+        assert!(lasso_takes(&[p(0.0, 0.0), p(400.0, 0.0)], &lasso));
+        assert!(!lasso_takes(&[p(0.0, 0.0), p(800.0, 0.0)], &lasso), "15 % is not");
+        // Writing (a zigzag, not straight) with 30 % inside: no; with 60 %: yes.
+        let zig = |w: f32| (0..=40).map(|i| p(i as f32 * w / 40.0, if i % 2 == 0 { -10.0 } else { 10.0 })).collect::<Vec<_>>();
+        assert!(!lasso_takes(&zig(400.0), &lasso));
+        assert!(lasso_takes(&zig(200.0), &lasso));
+    }
+
+    #[test]
+    fn a_filled_area_is_erased_from_its_inside_by_both_erasers() {
+        let s = Sheet::create(1).unwrap();
+        let p = |x: f32, y: f32| InkPoint { x, y, pressure: 0.5, t_ms: 0 };
+        let fill = Brush { width: 0.0, thinning: 0.0, color: 0x553366FF, kind: crate::ink::KIND_FILL };
+        let square = [p(100.0, 100.0), p(300.0, 100.0), p(300.0, 300.0), p(100.0, 300.0), p(100.0, 100.0)];
+        let id = s.add_stroke(fill, &square).unwrap();
+        // The stroke eraser in the middle of it, far from its outline.
+        assert_eq!(s.hit_test(200.0, 200.0, 4.0), vec![id.clone()]);
+        assert!(s.hit_test(400.0, 200.0, 4.0).is_empty(), "beside it");
+        // The area eraser over its inside only: it goes whole.
+        assert_eq!(s.erase_area(&[(190.0, 200.0, 5.0), (210.0, 200.0, 5.0)]).unwrap(), 1);
+        assert!(s.strokes_in(None).is_empty());
+    }
 
     #[test]
     fn changes_since_a_mark_name_just_what_changed() {

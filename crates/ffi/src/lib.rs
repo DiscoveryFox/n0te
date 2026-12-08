@@ -1088,6 +1088,13 @@ pub fn page_format_id(width: f32, height: f32) -> String {
     n0te_core::format::find(width, height).map(|(f, _)| f.id.to_string()).unwrap_or_default()
 }
 
+/// How much of a stroke's length must be inside a lasso to select it (`chord`: start to end,
+/// `length`: along it): a straight line a quarter, anything else half.
+#[uniffi::export]
+pub fn lasso_share(chord: f32, length: f32) -> f32 {
+    n0te_core::sheet::lasso_share(chord, length)
+}
+
 #[uniffi::export]
 pub fn stroke_outline(brush: FfiBrush, samples: Vec<u8>) -> Vec<u8> {
     pack(&ink::outline(&points(&samples), &brush.into()))
@@ -1189,22 +1196,32 @@ impl NotebookHandle {
     pub fn outline(&self, expand_all: bool) -> Vec<FfiOutlineRow> {
         lock(&self.nb).outline(expand_all).into_iter().map(Into::into).collect()
     }
+    // Page edits (add, move, delete, rename, paper, size, a PDF imported) are each one step of
+    // the notebook's page history: `page_undo` / `page_redo`.
     pub fn add_group(&self, parent: Option<String>, index: u32, title: String) -> R<String> {
-        Ok(lock(&self.nb).add_group(parent.as_deref(), index as usize, &title)?)
+        Ok(lock(&self.nb).undoable(|nb| nb.add_group(parent.as_deref(), index as usize, &title))?)
     }
     /// Returns [node, sheet id].
     pub fn add_sheet(&self, parent: Option<String>, index: u32, spec: FfiSheetSpec) -> R<Vec<String>> {
-        let (n, s) = lock(&self.nb).add_sheet(parent.as_deref(), index as usize, &spec.into())?;
+        let (n, s) = lock(&self.nb).undoable(|nb| nb.add_sheet(parent.as_deref(), index as usize, &spec.into()))?;
         Ok(vec![n, s])
     }
     /// Returns [node, sheet id].
     pub fn add_side_sheet(&self, main: String, right: bool, index: u32, spec: FfiSheetSpec) -> R<Vec<String>> {
         let side = if right { Side::Right } else { Side::Left };
-        let (n, s) = lock(&self.nb).add_side_sheet(&main, side, index as usize, &spec.into())?;
+        let (n, s) = lock(&self.nb).undoable(|nb| nb.add_side_sheet(&main, side, index as usize, &spec.into()))?;
         Ok(vec![n, s])
     }
     pub fn move_node(&self, node: String, parent: Option<String>, index: u32) -> R<()> {
-        Ok(lock(&self.nb).move_node(&node, parent.as_deref(), index as usize)?)
+        Ok(lock(&self.nb).undoable(|nb| nb.move_node(&node, parent.as_deref(), index as usize))?)
+    }
+    /// Takes back the last page edit (true if there was one).
+    pub fn page_undo(&self) -> R<bool> {
+        Ok(lock(&self.nb).undo()?)
+    }
+    /// Does again what `page_undo` took back (true if there was something).
+    pub fn page_redo(&self) -> R<bool> {
+        Ok(lock(&self.nb).redo()?)
     }
     pub fn set_collapsed(&self, group: String, collapsed: bool) -> R<()> {
         Ok(lock(&self.nb).set_collapsed(&group, collapsed)?)
@@ -1212,7 +1229,7 @@ impl NotebookHandle {
     pub fn delete_node(&self, node: String) -> R<()> {
         Ok(lock(&self.nb).delete_undoable(&node)?)
     }
-    /// Takes back the last delete_node (true if something came back).
+    /// Takes back the last page edit (kept for older callers; same as `page_undo`).
     pub fn undo_delete(&self) -> R<bool> {
         Ok(lock(&self.nb).undo_delete()?)
     }

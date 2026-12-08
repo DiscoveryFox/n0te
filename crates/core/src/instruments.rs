@@ -9,6 +9,17 @@ use crate::ink::InkPoint;
 /// Page points per millimetre.
 pub const MM: f32 = 72.0 / 25.4;
 
+/// How an instrument looks, in both apps: a dark body as see-through as the user set it, an
+/// opaque edge (dark inside, light outside: seen on white paper and over dark ink alike) and
+/// opaque light marks.
+pub const BODY_RGB: u32 = 0x1E1E22;
+pub const EDGE_LIGHT_ARGB: u32 = 0xCCFFFFFF;
+pub const MARK_ARGB: u32 = 0xFFF2F2F4;
+/// The body's opacity: by default and the range the instrument menu's slider allows.
+pub const OPACITY: f32 = 0.62;
+pub const OPACITY_MIN: f32 = 0.25;
+pub const OPACITY_MAX: f32 = 0.95;
+
 /// Which instrument.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
