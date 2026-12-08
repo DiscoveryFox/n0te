@@ -16,6 +16,32 @@ pub const MAX_SIDE: u32 = 3200;
 /// Bigger files aren't read (a picture that size is no photo).
 const MAX_BYTES: u64 = 80 * 1024 * 1024;
 
+/// Pictures larger than this on a side, or with more pixels, are refused before a pixel is
+/// decoded (a small file may claim 60000 × 60000 px: gigabytes once decoded).
+pub const MAX_DECODE_SIDE: u32 = 12_000;
+pub const MAX_DECODE_PIXELS: u64 = 100_000_000;
+/// What decoding may allocate at most.
+const MAX_ALLOC: u64 = 640 * 1024 * 1024;
+
+/// The decoder for `bytes`, refused when the picture claims to be too big (see
+/// [`MAX_DECODE_SIDE`]); with the decoder's own allocation limits set too.
+fn decoder(bytes: &[u8]) -> Result<impl image::ImageDecoder + '_, String> {
+    use image::{ImageDecoder, ImageReader};
+    let mut reader = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_DECODE_SIDE);
+    limits.max_image_height = Some(MAX_DECODE_SIDE);
+    limits.max_alloc = Some(MAX_ALLOC);
+    reader.limits(limits);
+    let too_big = || crate::i18n::tr("Das Bild ist zu groß").to_string();
+    let decoder = reader.into_decoder().map_err(|e| if matches!(e, image::ImageError::Limits(_)) { too_big() } else { e.to_string() })?;
+    let (w, h) = decoder.dimensions();
+    if w > MAX_DECODE_SIDE || h > MAX_DECODE_SIDE || w as u64 * h as u64 > MAX_DECODE_PIXELS || decoder.total_bytes() > MAX_ALLOC {
+        return Err(too_big());
+    }
+    Ok(decoder)
+}
+
 /// A picture made ready to store: JPEG bytes and its size (px).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Prepared {
@@ -31,9 +57,8 @@ pub fn is_picture(p: &Path) -> bool {
 
 /// A picture's bytes (any format above) as n0te stores it.
 pub fn prepare(bytes: &[u8]) -> Result<Prepared, String> {
-    use image::{DynamicImage, ImageDecoder, ImageReader};
-    let reader = ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().map_err(|e| e.to_string())?;
-    let mut decoder = reader.into_decoder().map_err(|e| e.to_string())?;
+    use image::{DynamicImage, ImageDecoder};
+    let mut decoder = decoder(bytes)?;
     // A photo taken sideways says so in its EXIF data.
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
@@ -52,6 +77,19 @@ pub fn prepare(bytes: &[u8]) -> Result<Prepared, String> {
     let mut jpeg = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 92).encode_image(&rgb).map_err(|e| e.to_string())?;
     Ok(Prepared { jpeg, w, h })
+}
+
+/// A small picture of the file `p` for the dialog (at most `side` px): RGBA and its size; none
+/// for what isn't readable or is too big.
+pub fn thumbnail(p: &Path, side: u32) -> Option<(Vec<u8>, u32, u32)> {
+    if std::fs::metadata(p).ok()?.len() > MAX_BYTES {
+        return None;
+    }
+    let bytes = std::fs::read(p).ok()?;
+    let img = image::DynamicImage::from_decoder(decoder(&bytes).ok()?).ok()?;
+    let t = img.thumbnail(side, side).to_rgba8();
+    let (w, h) = t.dimensions();
+    Some((t.into_raw(), w, h))
 }
 
 /// A picture file as n0te stores it.
@@ -113,7 +151,7 @@ pub fn clipboard() -> Option<Vec<u8>> {
     }
     #[cfg(all(unix, not(target_os = "ios"), not(target_os = "macos")))]
     {
-        let run = |cmd: &str, args: &[&str]| std::process::Command::new(cmd).args(args).stderr(std::process::Stdio::null()).output().ok().filter(|o| o.status.success() && !o.stdout.is_empty()).map(|o| o.stdout);
+        let run = |cmd: &str, args: &[&str]| run_capped(cmd, args, std::time::Duration::from_secs(3), MAX_BYTES as usize);
         if std::env::var_os("WAYLAND_DISPLAY").is_some()
             && let Some(types) = run("wl-paste", &["--list-types"])
         {
@@ -127,6 +165,34 @@ pub fn clipboard() -> Option<Vec<u8>> {
     {
         None
     }
+}
+
+/// What `cmd args` writes to stdout, if it ends well within `wait` and writes at most `cap`
+/// bytes (a clipboard helper that hangs or pours out gigabytes is stopped).
+#[cfg(all(unix, not(target_os = "ios"), not(target_os = "macos")))]
+fn run_capped(cmd: &str, args: &[&str], wait: std::time::Duration, cap: usize) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut child = std::process::Command::new(cmd).args(args).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null()).spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let n = (&mut out).take(cap as u64 + 1).read_to_end(&mut buf).ok();
+        n.map(|_| buf)
+    });
+    let started = std::time::Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break Some(s),
+            Ok(None) if started.elapsed() < wait => std::thread::sleep(std::time::Duration::from_millis(20)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+        }
+    };
+    let buf = reader.join().ok().flatten()?;
+    (status?.success() && !buf.is_empty() && buf.len() <= cap).then_some(buf)
 }
 
 #[cfg(windows)]
@@ -147,8 +213,12 @@ mod win {
                 return None;
             }
             let size = GlobalSize(h);
+            // A picture that size is no photo (and decoding it isn't tried).
+            if size == 0 || size as u64 > super::MAX_BYTES {
+                return None;
+            }
             let p = GlobalLock(h) as *const u8;
-            if p.is_null() || size == 0 {
+            if p.is_null() {
                 return None;
             }
             let out = std::slice::from_raw_parts(p, size).to_vec();
@@ -217,6 +287,8 @@ pub struct State {
     pub at: Option<Point>,
     /// The newest pictures in the usual folders (read when the dialog opens).
     pub recent: Vec<(PathBuf, SystemTime)>,
+    /// Their small pictures, made off the UI thread (by path).
+    pub thumbs: std::collections::HashMap<PathBuf, iced::widget::image::Handle>,
     /// Pictures being made ready (in the background).
     pub busy: bool,
     /// The last ones put on a page (when, which sheet, how many): more right after go a little
@@ -237,6 +309,8 @@ pub enum Msg {
     Paste,
     /// Made ready in the background: the pictures (or why not).
     Ready(Vec<Result<Prepared, String>>),
+    /// The small pictures of the recent ones, made in the background (path, RGBA, size).
+    Thumbs(Vec<(PathBuf, Vec<u8>, u32, u32)>),
 }
 
 fn pm(m: Msg) -> Message {
@@ -256,7 +330,11 @@ pub fn dialog(app: &App) -> Element<'_, Message> {
     for (i, (path, _)) in st.recent.iter().take(20).enumerate() {
         let name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let dir = path.parent().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let thumb = iced::widget::image(iced::widget::image::Handle::from_path(path)).width(44).height(34).content_fit(iced::ContentFit::Cover);
+        // Its small picture once made (decoding 20 photos whole on the UI thread froze it).
+        let thumb: Element<'_, Message> = match st.thumbs.get(path) {
+            Some(h) => iced::widget::image(h.clone()).width(44).height(34).content_fit(iced::ContentFit::Cover).into(),
+            None => container(crate::ui::glyph(crate::ui::Glyph::Picture, p().muted, 20.0)).center_x(44).center_y(34).into(),
+        };
         list = list.push(
             container(
                 button(row![thumb, column![text(crate::library::fit(&name, 48)).size(14), text(dir).size(11.5).font(theme::meta_font()).color(p().muted)].spacing(1)].spacing(14).align_y(Alignment::Center))
@@ -295,8 +373,17 @@ impl App {
                 self.picture.open = true;
                 self.picture.at = at;
                 self.picture.recent = recent();
+                let todo: Vec<PathBuf> = self.picture.recent.iter().take(20).map(|(p, _)| p.clone()).filter(|p| !self.picture.thumbs.contains_key(p)).collect();
+                if !todo.is_empty() {
+                    return Task::perform(crate::dialogs::off_thread(move || todo.into_iter().filter_map(|p| thumbnail(&p, 96).map(|(rgba, w, h)| (p, rgba, w, h))).collect::<Vec<_>>()), |t| pm(Msg::Thumbs(t)));
+                }
             }
             Msg::Close => self.picture.open = false,
+            Msg::Thumbs(list) => {
+                for (p, rgba, w, h) in list {
+                    self.picture.thumbs.insert(p, iced::widget::image::Handle::from_rgba(w, h, rgba));
+                }
+            }
             Msg::Pick => {
                 return Task::perform(crate::dialogs::off_thread(|| crate::dialogs::pick_files(tr("Bild einfügen"), &[(tr("Bilder"), &EXTENSIONS[..])], true)), |files| pm(Msg::Insert(files)));
             }
@@ -418,6 +505,63 @@ mod tests {
         assert_eq!(p.w, MAX_SIDE);
         assert!(prepare(b"no picture").is_err());
         assert!(is_picture(Path::new("a/b.JPG")) && is_picture(Path::new("x.webp")) && !is_picture(Path::new("x.pdf")));
+    }
+
+    #[test]
+    fn a_picture_claiming_a_huge_size_is_refused_before_decoding() {
+        // A BMP header saying 60000 × 60000 px at 24 bits (10 GB decoded), no pixels behind it.
+        let mut dib = Vec::new();
+        dib.extend_from_slice(&40u32.to_le_bytes());
+        dib.extend_from_slice(&60_000i32.to_le_bytes());
+        dib.extend_from_slice(&60_000i32.to_le_bytes());
+        dib.extend_from_slice(&1u16.to_le_bytes());
+        dib.extend_from_slice(&24u16.to_le_bytes());
+        dib.extend_from_slice(&[0; 24]);
+        let bmp = bmp_from_dib(&dib).unwrap();
+        assert_eq!(prepare(&bmp), Err(crate::i18n::tr("Das Bild ist zu groß").to_string()));
+        // A PNG whose header claims 50000 × 50000 px (only the header: a few dozen bytes).
+        let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        let mut ihdr = b"IHDR".to_vec();
+        ihdr.extend_from_slice(&50_000u32.to_be_bytes());
+        ihdr.extend_from_slice(&50_000u32.to_be_bytes());
+        ihdr.extend_from_slice(&[8, 6, 0, 0, 0]);
+        png.extend_from_slice(&13u32.to_be_bytes());
+        let crc = crc32(&ihdr);
+        png.extend_from_slice(&ihdr);
+        png.extend_from_slice(&crc.to_be_bytes());
+        assert!(prepare(&png).is_err(), "refused, not decoded");
+        // Within the limits (11000 × 2 px): read.
+        let p = prepare(&{
+            let img = image::RgbaImage::from_pixel(11_000, 2, image::Rgba([1, 2, 3, 255]));
+            let mut out = Vec::new();
+            image::DynamicImage::ImageRgba8(img).write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png).unwrap();
+            out
+        })
+        .unwrap();
+        assert_eq!(p.w, MAX_SIDE);
+    }
+
+    /// CRC-32 (PNG's) of `data`.
+    fn crc32(data: &[u8]) -> u32 {
+        let mut c = 0xFFFF_FFFFu32;
+        for &b in data {
+            c ^= b as u32;
+            for _ in 0..8 {
+                c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            }
+        }
+        !c
+    }
+
+    #[test]
+    #[cfg(all(unix, not(target_os = "ios"), not(target_os = "macos")))]
+    fn a_hanging_or_flooding_clipboard_helper_is_stopped() {
+        use std::time::{Duration, Instant};
+        let t = Instant::now();
+        assert_eq!(run_capped("sleep", &["5"], Duration::from_millis(200), 1000), None, "hangs: stopped");
+        assert!(t.elapsed() < Duration::from_secs(3));
+        assert_eq!(run_capped("head", &["-c", "5000", "/dev/zero"], Duration::from_secs(3), 1000), None, "too much");
+        assert_eq!(run_capped("printf", &["abc"], Duration::from_secs(3), 1000).as_deref(), Some(&b"abc"[..]));
     }
 
     #[test]

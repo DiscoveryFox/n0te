@@ -24,6 +24,14 @@ class LibraryOrgTest {
         assertEquals(listOf("Privat", "Uni"), LibraryOrg.tree(folders, collapsed = setOf("Uni")).map { it.path })
     }
 
+    @Test fun aFolderNamedWithNothingKeepsItsName() {
+        assertEquals("Uni/Mathe", LibraryOrg.renamedTo("Uni/Neuer Ordner", " Mathe "))
+        assertEquals("Uni/a b", LibraryOrg.renamedTo("Uni/Neuer Ordner", "a/b"))
+        assertNull("blank: not merged into Uni", LibraryOrg.renamedTo("Uni/Neuer Ordner", "  "))
+        assertNull(LibraryOrg.renamedTo("Uni/Neuer Ordner", ""))
+        assertNull("the same name", LibraryOrg.renamedTo("Uni/Neuer Ordner", "Neuer Ordner"))
+    }
+
     @Test fun renamingAndDissolvingTakeTheSubfoldersAlong() {
         assertEquals("Studium/WS26/Analysis", LibraryOrg.renamed("Uni/WS26/Analysis", "Uni", "Studium"))
         assertEquals("Studium", LibraryOrg.renamed("Uni", "Uni", " Studium "))

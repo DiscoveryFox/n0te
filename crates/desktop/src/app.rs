@@ -1573,18 +1573,37 @@ impl App {
                 }
                 // A click Windows makes of a tap right after it is still the finger's.
                 let recent = self.touched_at.is_some_and(|t| now.saturating_duration_since(t) < std::time::Duration::from_millis(500));
-                self.kb.touch = touch || recent || crate::tablet::keyboard::slate_mode();
+                self.kb.touch = touch || recent;
+                self.kb.slate = !self.kb.touch && crate::tablet::keyboard::slate_mode();
                 return self.gesture(Gesture::Touch);
             }
             // A field takes the focus on the press, a button's dialog (rename, new folder) right
             // after the lift: a short pause later is when to look.
             Message::Lifted(touch) => {
-                if touch || self.kb.touch || self.kb.shown {
-                    return Task::perform(search::after(std::time::Duration::from_millis(120)), |_| Message::FocusLook);
+                // A page dragged in the outline whose row lost the drag (its list scrolled): the
+                // release anywhere ends it.
+                let end = match &self.screen {
+                    Screen::Notebook(s) => s.drag.as_ref().map(|d| (d.from, d.node.clone(), d.sheet.clone(), d.name.clone())),
+                    Screen::Library => None,
+                };
+                let end = match end {
+                    Some((from, node, sheet, name)) => self.handle(Message::Pane(from, Box::new(Message::Outline(sidebar::Msg::Drag(node, sheet, name, crate::widgets::Drag::End))))),
+                    None => Task::none(),
+                };
+                if touch || self.kb.touch || self.kb.slate || self.kb.shown {
+                    return Task::batch([end, Task::perform(search::after(std::time::Duration::from_millis(120)), |_| Message::FocusLook)]);
                 }
+                return end;
             }
             Message::FocusLook => return iced::advanced::widget::operate(crate::tablet::keyboard::Focus::default()).map(Message::FieldFocused),
-            Message::FieldFocused(f) => self.kb.field = f,
+            Message::FieldFocused(f) => {
+                self.kb.field = f;
+                // A tap into the field brings the keyboard back even if it was closed by its own
+                // button (the app can't see that): asked again.
+                if f && self.kb.touch {
+                    self.kb.shown = false;
+                }
+            }
             Message::Picture(m) => return self.on_picture(m),
             Message::Glide(now) => {
                 if let Screen::Notebook(s) = &mut self.screen {
@@ -3692,7 +3711,8 @@ impl App {
         if !self.persist_settings {
             return task;
         }
-        let ask = iced::window::latest().and_then(move |id| iced::window::run(id, move |w| crate::tablet::keyboard::set_visible_on(w, want))).discard();
+        let toggle = self.kb.may_toggle(editing);
+        let ask = iced::window::latest().and_then(move |id| iced::window::run(id, move |w| crate::tablet::keyboard::set_visible_on(w, want, toggle))).discard();
         Task::batch([task, ask])
     }
 

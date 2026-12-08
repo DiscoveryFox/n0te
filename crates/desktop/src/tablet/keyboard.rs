@@ -37,8 +37,11 @@ impl Operation<bool> for Focus {
 /// What the app knows about the touch keyboard.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct State {
-    /// The last press on the window was a finger or the pen (or the device is a slate).
+    /// The last press on the window was a finger or the pen.
     pub touch: bool,
+    /// It was the mouse (or a touchpad) on a 2-in-1 folded into a tablet: the keyboard comes
+    /// through the input pane only, never by toggling the keyboard host.
+    pub slate: bool,
     /// A text field had the focus when last looked.
     pub field: bool,
     /// The keyboard was asked to show (and not to hide since).
@@ -49,17 +52,26 @@ impl State {
     /// Whether the keyboard should show now: a field has the focus after a touch, or a canvas
     /// text box is being typed in (`editing`, n0te Tablet).
     pub fn wanted(&self, editing: bool) -> bool {
-        (self.field && self.touch) || editing
+        (self.field && (self.touch || self.slate)) || editing
+    }
+
+    /// Whether the keyboard host may be toggled when the input pane doesn't answer: only for a
+    /// finger, the pen or a canvas text box (a toggle forced the keyboard up for mouse clicks).
+    pub fn may_toggle(&self, editing: bool) -> bool {
+        self.touch || editing
     }
 }
 
 /// Whether the 2-in-1 is folded into a tablet (Windows' slate mode: no keyboard to type on).
+/// Only a device with a built-in touch screen counts: desktop PCs report slate mode too.
 pub fn slate_mode() -> bool {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CONVERTIBLESLATEMODE};
-        // SAFETY: a plain system metric (0 = slate mode).
-        unsafe { GetSystemMetrics(SM_CONVERTIBLESLATEMODE) == 0 }
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CONVERTIBLESLATEMODE, SM_DIGITIZER};
+        // NID_INTEGRATED_TOUCH and NID_READY (winuser.h).
+        const TOUCH_READY: i32 = 0x01 | 0x80;
+        // SAFETY: plain system metrics (slate mode: 0).
+        unsafe { GetSystemMetrics(SM_DIGITIZER) & TOUCH_READY == TOUCH_READY && GetSystemMetrics(SM_CONVERTIBLESLATEMODE) == 0 }
     }
     #[cfg(not(windows))]
     {
@@ -68,8 +80,9 @@ pub fn slate_mode() -> bool {
 }
 
 /// Shows (`want`) or hides the touch keyboard for window `w`; runs on the window's thread
-/// (`iced::window::run`). The system's input pane first; the keyboard host as a fallback.
-pub fn set_visible_on(w: &dyn iced::window::Window, want: bool) -> bool {
+/// (`iced::window::run`). The system's input pane first; the keyboard host as a fallback if
+/// `toggle` allows it (a finger or the pen).
+pub fn set_visible_on(w: &dyn iced::window::Window, want: bool, toggle: bool) -> bool {
     #[cfg(windows)]
     {
         use raw_window_handle::RawWindowHandle;
@@ -79,11 +92,11 @@ pub fn set_visible_on(w: &dyn iced::window::Window, want: bool) -> bool {
         {
             return true;
         }
-        request(want)
+        toggle && request(want)
     }
     #[cfg(not(windows))]
     {
-        let _ = (w, want);
+        let _ = (w, want, toggle);
         false
     }
 }
@@ -224,8 +237,11 @@ mod tests {
         assert!(!s.wanted(false));
         s.field = true;
         assert!(!s.wanted(false), "a mouse click into a field: the hardware keyboard types");
+        s.slate = true;
+        assert!(s.wanted(false) && !s.may_toggle(false), "a click on a 2-in-1 folded into a tablet: the input pane only");
+        s.slate = false;
         s.touch = true;
-        assert!(s.wanted(false), "a finger or the pen into a field");
+        assert!(s.wanted(false) && s.may_toggle(false), "a finger or the pen into a field");
         s.field = false;
         assert!(!s.wanted(false), "no field has the focus any more");
         assert!(s.wanted(true), "typing on the page");
