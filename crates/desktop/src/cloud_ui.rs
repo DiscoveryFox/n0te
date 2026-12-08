@@ -34,6 +34,9 @@ pub struct State {
     pub code: String,
     /// The folder typed (computers).
     pub folder: String,
+    /// Folders other programs keep in a cloud, offered with one tap (found once, off the UI
+    /// thread: a drive letter of a sleeping network drive may take a moment).
+    pub suggestions: Option<Vec<(String, PathBuf)>>,
     /// A recovery code shown on request: (account, code).
     pub shown_code: Option<(String, String)>,
     /// A step that needs a second tap.
@@ -65,6 +68,11 @@ pub enum Msg {
     FolderInput(String),
     ConnectFolder,
     PickFolder,
+    /// The system's folder dialog answered (None: cancelled).
+    FolderPicked(Option<PathBuf>),
+    /// A folder to connect (a suggestion).
+    ConnectPath(PathBuf),
+    Suggested(Vec<(String, PathBuf)>),
     Code(String),
     Unlock(String),
     ShowCode(String),
@@ -121,9 +129,14 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             Ok(v) => {
                 st.status = Some(v);
                 st.error = None;
+                if st.suggestions.is_none() && !crate::ios::supported() {
+                    st.suggestions = Some(Vec::new());
+                    return Task::perform(crate::dialogs::off_thread(cloud_folders), |v| msg(Msg::Suggested(v)));
+                }
             }
             Err(e) => st.error = Some(e),
         },
+        Msg::Suggested(v) => st.suggestions = Some(v),
         Msg::Do(a) => return cloud(a, Msg::Done),
         Msg::Done(r) => {
             if let Err(e) = r {
@@ -153,7 +166,16 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             st.folder.clear();
             return cloud(vec!["connect".into(), "folder".into(), f], Msg::Done);
         }
-        Msg::PickFolder => crate::ios::pick_folder(),
+        Msg::PickFolder => {
+            if crate::ios::supported() {
+                crate::ios::pick_folder();
+            } else {
+                let title = tr("Ordner für n0te wählen").to_string();
+                return Task::perform(crate::dialogs::off_thread(move || crate::dialogs::pick_folder(&title, n0te_platform::paths::home().as_deref())), |p| msg(Msg::FolderPicked(p)));
+            }
+        }
+        Msg::FolderPicked(None) => {}
+        Msg::FolderPicked(Some(p)) | Msg::ConnectPath(p) => return cloud(vec!["connect".into(), "folder".into(), p.to_string_lossy().into_owned()], Msg::Done),
         Msg::Code(s) => st.code = s,
         Msg::Unlock(id) => {
             let code = std::mem::take(&mut st.code);
@@ -288,6 +310,61 @@ fn export_record() -> Result<PathBuf, String> {
     }
     let dir = n0te_platform::paths::downloads().unwrap_or_else(n0te_platform::paths::cache_dir);
     n0te_platform::diag::export(&dir, &extra).map_err(|e| e.to_string())
+}
+
+// --- folders other programs keep in the cloud ------------------------------------------------
+
+/// Folders on this computer that another program keeps in a cloud (OneDrive, Google Drive for
+/// desktop, iCloud for Windows, Nextcloud, Dropbox): (name, folder), offered with one tap.
+pub fn cloud_folders() -> Vec<(String, PathBuf)> {
+    let home = n0te_platform::paths::home();
+    let drives: Vec<PathBuf> = if cfg!(windows) { ('C'..='Z').map(|d| PathBuf::from(format!("{d}:\\"))).collect() } else { Vec::new() };
+    cloud_folders_in(&|k| std::env::var(k).ok().filter(|v| !v.is_empty()), home.as_deref(), &drives, &|p| p.is_dir(), &|p| std::fs::read_to_string(p).ok())
+}
+
+/// [`cloud_folders`] with the environment, home, drive roots and file system given (tests).
+pub fn cloud_folders_in(env: &dyn Fn(&str) -> Option<String>, home: Option<&std::path::Path>, drives: &[PathBuf], is_dir: &dyn Fn(&std::path::Path) -> bool, read: &dyn Fn(&std::path::Path) -> Option<String>) -> Vec<(String, PathBuf)> {
+    let mut out: Vec<(String, PathBuf)> = Vec::new();
+    let mut add = |name: &str, p: PathBuf| {
+        if is_dir(&p) && !out.iter().any(|(_, q)| *q == p) {
+            out.push((name.to_string(), p));
+        }
+    };
+    // OneDrive sets these for the signed-in accounts (Windows).
+    if let Some(p) = env("OneDriveConsumer").or_else(|| env("OneDrive")) {
+        add("OneDrive", PathBuf::from(p));
+    }
+    if let Some(p) = env("OneDriveCommercial") {
+        add(tr("OneDrive (Arbeit oder Schule)"), PathBuf::from(p));
+    }
+    // Google Drive for desktop: a drive of its own (G: mostly) with "My Drive" in it.
+    for d in drives {
+        for name in ["My Drive", "Meine Ablage"] {
+            add("Google Drive", d.join(name));
+        }
+    }
+    if let Some(h) = home {
+        add("OneDrive", h.join("OneDrive"));
+        for name in ["Google Drive", "GoogleDrive", "My Drive"] {
+            add("Google Drive", h.join(name));
+        }
+        add("iCloud Drive", h.join("iCloudDrive"));
+        add("Nextcloud", h.join("Nextcloud"));
+    }
+    // Dropbox says where its folders are in info.json.
+    let infos: Vec<PathBuf> = [env("APPDATA").map(|a| PathBuf::from(a).join("Dropbox")), env("LOCALAPPDATA").map(|a| PathBuf::from(a).join("Dropbox")), home.map(|h| h.join(".dropbox"))].into_iter().flatten().map(|d| d.join("info.json")).collect();
+    for info in infos {
+        let Some(v) = read(&info).and_then(|t| serde_json::from_str::<Value>(&t).ok()) else { continue };
+        for (kind, name) in [("personal", "Dropbox"), ("business", tr("Dropbox (Arbeit)"))] {
+            if let Some(p) = v[kind]["path"].as_str() {
+                add(name, PathBuf::from(p));
+            }
+        }
+    }
+    if let Some(h) = home {
+        add("Dropbox", h.join("Dropbox"));
+    }
+    out
 }
 
 /// No e-mail addresses or folder paths in a shared record.
@@ -606,13 +683,17 @@ fn connect_view<'a>(st: &'a State, s: &Value, first: bool) -> Element<'a, Messag
     }
     let google = s["providers"]["google"].as_bool().unwrap_or(false);
     let onedrive = s["providers"]["onedrive"].as_bool().unwrap_or(false);
+    // Signing in is the way to go: no folder, no path, the account reaches the other devices.
+    col = col.push(text(tr("Empfohlen: anmelden – kein Pfad nötig")).size(15).color(p().text));
+    col = col.push(note(tr("Ein Klick, dann im Browser anmelden. n0te legt in deinem Konto einen eigenen App-Ordner an und findet ihn auf deinen anderen Geräten wieder.")));
     col = col.push(
         row![
             // Not set up in this build: plainly not a button to press.
-            ui::btn("Google Drive", if google { Kind::Primary } else { Kind::Quiet }).on_press_maybe(google.then(|| msg(Msg::Connect("google")))),
-            ui::btn("OneDrive", if onedrive { Kind::Primary } else { Kind::Quiet }).on_press_maybe(onedrive.then(|| msg(Msg::Connect("onedrive")))),
+            ui::btn(tr("Mit Google Drive anmelden"), if google { Kind::Primary } else { Kind::Quiet }).on_press_maybe(google.then(|| msg(Msg::Connect("google")))),
+            ui::btn(tr("Mit OneDrive anmelden"), if onedrive { Kind::Primary } else { Kind::Quiet }).on_press_maybe(onedrive.then(|| msg(Msg::Connect("onedrive")))),
         ]
-        .spacing(8),
+        .spacing(8)
+        .wrap(),
     );
     if !google || !onedrive {
         col = col.push(note(tr("Ausgegraut: in dieser n0te-Version noch nicht eingerichtet (es fehlt die App-Registrierung beim Anbieter).")));
@@ -621,10 +702,30 @@ fn connect_view<'a>(st: &'a State, s: &Value, first: bool) -> Element<'a, Messag
         col = col.push(ui::btn(tr("iCloud Drive: Ordner wählen"), Kind::Primary).on_press(msg(Msg::PickFolder)));
         col = col.push(note(tr("Wähle (oder lege an) einen Ordner in iCloud Drive, z. B. „n0te“. iPadOS hält ihn mit iCloud abgeglichen.")));
     } else {
+        col = col.push(Space::new().height(6));
+        col = col.push(caption(tr("Oder ein Ordner auf diesem Computer")));
+        col = col.push(note(tr("Ein Ordner, den ein anderes Programm mit der Cloud abgleicht (OneDrive, Google Drive für Desktop, iCloud, Nextcloud, Dropbox), oder ein USB-Stick. n0te legt darin einen Ordner „n0te“ an und lässt den Rest in Ruhe.")));
+        // One tap for the folders found on this computer (not those connected already).
+        let connected: Vec<PathBuf> = s["accounts"].as_array().map(|l| l.iter().filter_map(|a| a["path"].as_str().filter(|p| !p.is_empty()).map(PathBuf::from)).collect()).unwrap_or_default();
+        for (name, path) in st.suggestions.iter().flatten() {
+            if connected.iter().any(|c| c == path || c.parent() == Some(path.as_path())) {
+                continue;
+            }
+            col = col.push(
+                row![
+                    text(name.clone()).size(14).color(p().text).width(Length::Fixed(150.0)),
+                    text(crate::app::shown_path(path)).size(12).font(theme::MONO).color(p().muted).width(Length::Fill),
+                    ui::btn(tr("Verbinden"), Kind::Secondary).on_press(msg(Msg::ConnectPath(path.clone()))),
+                ]
+                .spacing(8)
+                .align_y(Alignment::Center),
+            );
+        }
+        col = col.push(ui::btn(tr("Ordner wählen …"), Kind::Secondary).on_press(msg(Msg::PickFolder)));
         col = col.push(
             row![
-                text_input(tr("Ordner, z. B. iCloud Drive, Nextcloud oder ein USB-Stick"), &st.folder).on_input(|s| msg(Msg::FolderInput(s))).on_submit(msg(Msg::ConnectFolder)).padding([10, 12]).size(14).style(theme::field),
-                ui::btn(tr("Ordner verbinden"), Kind::Secondary).on_press_maybe((!st.folder.trim().is_empty()).then(|| msg(Msg::ConnectFolder))),
+                text_input(tr("oder den Pfad eines Ordners einfügen"), &st.folder).on_input(|s| msg(Msg::FolderInput(s))).on_submit(msg(Msg::ConnectFolder)).padding([8, 12]).size(13).style(theme::field),
+                ui::btn(tr("Ordner verbinden"), Kind::Quiet).on_press_maybe((!st.folder.trim().is_empty()).then(|| msg(Msg::ConnectFolder))),
             ]
             .spacing(8)
             .align_y(Alignment::Center),
@@ -787,4 +888,39 @@ fn blake3_like(b: &[u8]) -> u64 {
         h = h.wrapping_mul(0x0100_0000_01b3);
     }
     h ^ b.len() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn cloud_folders_are_found_where_their_programs_keep_them() {
+        let home = PathBuf::from("/u/anna");
+        let dirs: Vec<PathBuf> = ["/u/anna/OneDrive - Firma", "/u/anna/iCloudDrive", "/G/My Drive", "/u/anna/Nextcloud", "/d/Dropbox (Privat)", "/u/anna/Dropbox", "/u/anna/OneDrive"].iter().map(PathBuf::from).collect();
+        let env = |k: &str| match k {
+            "OneDrive" => Some("/u/anna/OneDrive".to_string()),
+            "OneDriveCommercial" => Some("/u/anna/OneDrive - Firma".to_string()),
+            "APPDATA" => Some("/u/anna/AppData".to_string()),
+            _ => None,
+        };
+        let read = |p: &Path| (p == Path::new("/u/anna/AppData/Dropbox/info.json")).then(|| r#"{"personal": {"path": "/d/Dropbox (Privat)", "host": 1}}"#.to_string());
+        let found = cloud_folders_in(&env, Some(&home), &[PathBuf::from("/F"), PathBuf::from("/G")], &|p| dirs.iter().any(|d| d == p), &read);
+        let names: Vec<(&str, &str)> = found.iter().map(|(n, p)| (n.as_str(), p.to_str().unwrap())).collect();
+        assert_eq!(
+            names,
+            [
+                ("OneDrive", "/u/anna/OneDrive"),
+                ("OneDrive (Arbeit oder Schule)", "/u/anna/OneDrive - Firma"),
+                ("Google Drive", "/G/My Drive"),
+                ("iCloud Drive", "/u/anna/iCloudDrive"),
+                ("Nextcloud", "/u/anna/Nextcloud"),
+                ("Dropbox", "/d/Dropbox (Privat)"),
+                ("Dropbox", "/u/anna/Dropbox"),
+            ],
+            "each once, only folders that are there"
+        );
+        assert!(cloud_folders_in(&|_| None, None, &[], &|_| true, &|_| None).is_empty());
+    }
 }

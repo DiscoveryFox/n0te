@@ -138,6 +138,15 @@ pub struct Cloud {
     me: Mutex<Weak<Cloud>>,
 }
 
+/// Where n0te keeps its files in a folder the user chose on a computer: a folder "n0te" inside
+/// it, so the chosen folder (OneDrive, Dropbox, …) isn't littered with n0te's files; the chosen
+/// folder itself if it is called "n0te" or already holds a vault (connected by an older version,
+/// or the n0te folder picked directly).
+pub fn vault_folder(chosen: &Path) -> PathBuf {
+    let named = chosen.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("n0te"));
+    if named || chosen.join("vault.json").is_file() { chosen.to_path_buf() } else { chosen.join("n0te") }
+}
+
 fn on(v: &str) -> Result<bool> {
     match v {
         "on" | "1" | "true" | "an" => Ok(true),
@@ -700,16 +709,28 @@ impl Cloud {
     }
 
     /// Connects a folder (iCloud Drive on the iPad; on a computer any folder). Opens or makes
-    /// the vault in it on the worker.
+    /// the vault in it on the worker. On a computer n0te keeps its files in a folder "n0te"
+    /// inside the chosen one (see [`vault_folder`]); relative paths are refused.
     pub fn connect_folder(&self, path: &str, bookmark: &str, label: &str) -> Result<String> {
-        let p = PathBuf::from(path);
         if path.trim().is_empty() {
             return Err(Error::Invalid("kein Ordner gewählt".into()));
         }
-        if bookmark.is_empty() {
+        let chosen = PathBuf::from(path.trim());
+        // The iPad's folder comes with a bookmark scoped to it: taken as it is.
+        let (p, label) = if bookmark.is_empty() {
+            if !chosen.is_absolute() {
+                return Err(Error::Invalid(format!("Bitte einen vollständigen Ordnerpfad angeben (z. B. über „Ordner wählen …“), nicht {path:?}")));
+            }
+            let p = vault_folder(&chosen);
             std::fs::create_dir_all(&p)?;
-        }
-        let label = if label.is_empty() { p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string()) } else { label.to_string() };
+            let name = |q: &Path| q.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| q.display().to_string());
+            let shown = if p == chosen { name(&p) } else { format!("{} › n0te", name(&chosen)) };
+            (p, if label.is_empty() { shown } else { label.to_string() })
+        } else {
+            let shown = chosen.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string());
+            (chosen, if label.is_empty() { shown } else { label.to_string() })
+        };
+        let path: &str = &p.to_string_lossy();
         let existing = self.settings.lock().unwrap().accounts.iter().find(|a| a.kind == Kind::Folder && a.path == path).map(|a| a.id.clone());
         let id = match existing {
             Some(id) => {

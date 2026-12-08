@@ -56,8 +56,14 @@ fn the_cloud_screens_show_every_state_and_ask_before_restoring() {
     h.app.cloud.status = Some(status("ok", true));
     h.app.cloud.error = None;
     h.frame();
-    for t in ["Wiederherstellungscode sichern", "Code anzeigen", "Über diese Cloud synchronisieren", "Täglich", "Normal (1 Jahr)", "Jetzt sichern", "Backups …", "Trennen", "Konten an meine Geräte weitergeben", "Google Drive"] {
+    for t in ["Wiederherstellungscode sichern", "Code anzeigen", "Über diese Cloud synchronisieren", "Täglich", "Normal (1 Jahr)", "Jetzt sichern", "Backups …", "Trennen", "Konten an meine Geräte weitergeben", "Mit Google Drive anmelden"] {
         assert!(shows(&mut h, t), "shows {t:?}");
+    }
+    // Connecting: signing in comes first; folders found on the computer go with one tap.
+    h.message(Message::Cloud(Cloud::Suggested(vec![("Nextcloud".into(), std::path::PathBuf::from("/home/anna/Nextcloud"))])));
+    h.frame();
+    for t in ["Empfohlen: anmelden – kein Pfad nötig", "Mit Google Drive anmelden", "Oder ein Ordner auf diesem Computer", "Ordner wählen …", "Nextcloud", "Verbinden"] {
+        assert!(shows(&mut h, t), "connecting shows {t:?}");
     }
     h.message(Message::Cloud(Cloud::GotCode("google-1".into(), Ok(json!({ "code": "ABCD-EFGH-IJKL-MNOP-QRST-UVWX-YZ23-4567" })))));
     h.frame();

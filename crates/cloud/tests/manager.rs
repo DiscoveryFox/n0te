@@ -128,6 +128,35 @@ fn a_folder_account_connects_uploads_and_backs_up_on_its_own() {
 }
 
 #[test]
+fn a_chosen_folder_gets_a_n0te_folder_and_relative_paths_are_refused() {
+    let mem = Arc::new(Mem::new());
+    let d = dev("d", &mem);
+    let chosen = d.root.join("OneDrive");
+    std::fs::create_dir_all(&chosen).unwrap();
+    std::fs::write(chosen.join("Urlaub.jpg"), b"jpeg").unwrap();
+    for bad in ["OneDrive", "./OneDrive", "  "] {
+        assert!(cmd(&d.cloud, &["connect", "folder", bad]).is_err(), "{bad:?} must be refused");
+    }
+    assert!(!d.cloud.active());
+    cmd(&d.cloud, &["connect", "folder", chosen.to_str().unwrap()]).unwrap();
+    let a = account(&d.cloud);
+    assert_eq!(PathBuf::from(a["path"].as_str().unwrap()), chosen.join("n0te"), "n0te keeps to a folder of its own");
+    assert_eq!(a["label"], "OneDrive › n0te");
+    assert!(chosen.join("n0te").is_dir());
+    // The same folder again, or the n0te folder in it: the same account.
+    cmd(&d.cloud, &["connect", "folder", chosen.to_str().unwrap()]).unwrap();
+    cmd(&d.cloud, &["connect", "folder", chosen.join("n0te").to_str().unwrap()]).unwrap();
+    assert_eq!(cmd(&d.cloud, &["status"]).unwrap()["accounts"].as_array().unwrap().len(), 1);
+    // A folder an older version connected directly (its vault is right in it) stays as it is.
+    let old = d.root.join("Nextcloud");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("vault.json"), b"{}").unwrap();
+    assert_eq!(n0te_cloud::manager::vault_folder(&old), old);
+    assert_eq!(n0te_cloud::manager::vault_folder(&d.root.join("Dropbox")), d.root.join("Dropbox").join("n0te"));
+    assert_eq!(n0te_cloud::manager::vault_folder(&d.root.join("N0TE")), d.root.join("N0TE"));
+}
+
+#[test]
 fn an_account_signed_in_on_one_device_goes_to_the_other_and_syncs() {
     let mem = Arc::new(Mem::new());
     let laptop_root = tmp("laptop");

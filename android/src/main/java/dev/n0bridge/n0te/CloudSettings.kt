@@ -332,9 +332,12 @@ private fun Connect(activity: Activity, s: JSONObject, first: Boolean) {
         val p = s.optJSONObject("providers") ?: JSONObject()
         val google = p.optBoolean("google")
         val onedrive = p.optBoolean("onedrive")
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Btn("Google Drive", if (google) BtnKind.PRIMARY else BtnKind.QUIET, enabled = google, keepCase = true) { connect(activity, "google") }
-            Btn("OneDrive", if (onedrive) BtnKind.PRIMARY else BtnKind.QUIET, enabled = onedrive, keepCase = true) { connect(activity, "onedrive") }
+        // Signing in is all it takes: no folder, no path; the account reaches the other devices.
+        Text("Empfohlen: anmelden – kein Pfad nötig", color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        Note("Ein Tipp, dann im Browser anmelden. n0te legt in deinem Konto einen eigenen App-Ordner an und findet ihn auf deinen anderen Geräten wieder.")
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Btn("Mit Google Drive anmelden", if (google) BtnKind.PRIMARY else BtnKind.QUIET, enabled = google, keepCase = true) { connect(activity, "google") }
+            Btn("Mit OneDrive anmelden", if (onedrive) BtnKind.PRIMARY else BtnKind.QUIET, enabled = onedrive, keepCase = true) { connect(activity, "onedrive") }
         }
         if (!google || !onedrive) Note("Ausgegraut: in dieser n0te-Version noch nicht eingerichtet (es fehlt die App-Registrierung beim Anbieter).")
         Note("iCloud Drive gibt es auf dem iPad (Einstellungen › Cloud & Backup dort); Backups dort enthalten auch die Notizbücher dieses Tablets, sobald beide gekoppelt sind.")
