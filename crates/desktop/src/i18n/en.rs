@@ -186,6 +186,7 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Ergibt {} Seiten: {} Reihen, bis zu {} nebeneinander (Seitenblätter).", "Makes {} pages: {} rows, up to {} side by side (side pages)."),
     ("Das Board ist leer.", "The board is empty."),
     ("Zu groß für eine Seite: mehrere Seiten nehmen.", "Too large for one page: take several pages."),
+    ("Zu viele Seiten ({}, höchstens {}): ein größeres Format oder „Eine Seite“ nehmen.", "Too many pages ({}, at most {}): take a larger format or “One page”."),
     ("Alles kommt ganz auf die Seite, auf der seine Mitte liegt. Das Board verschwindet; Rückgängig holt es zurück.", "Everything goes whole onto the page its middle lies on. The board goes away; Undo brings it back."),
     ("Umwandeln", "Turn into pages"),
     ("Board ist jetzt eine Seite", "The board is now one page"),

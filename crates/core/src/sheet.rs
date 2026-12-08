@@ -1291,6 +1291,8 @@ impl Sheet {
     pub fn pdf_ocr(&self) -> Option<Vec<(String, Rect)>> {
         let m = self.ocr_map();
         map_bool(&m, "done").filter(|d| *d)?;
+        // Read before boxes were kept upright on turned pages: read again (see OCR_VERSION).
+        map_f64(&m, "v").filter(|v| *v >= OCR_VERSION as f64)?;
         let lines = map_str(&m, "lines").unwrap_or_default();
         Some(
             lines
@@ -1312,6 +1314,7 @@ impl Sheet {
         let text: Vec<String> = lines.iter().filter(|(t, _)| !t.trim().is_empty()).map(|(t, r)| format!("{}{SEP_FIELD}{},{},{},{}", clean(t), r.x0, r.y0, r.x1, r.y1)).collect();
         m.insert("lines", text.join(&SEP_ITEM.to_string()))?;
         m.insert("done", true)?;
+        m.insert("v", OCR_VERSION)?;
         self.doc.set_next_commit_origin(INDEX_ORIGIN);
         self.doc.commit();
         Ok(())
@@ -1962,6 +1965,10 @@ const INDEX_ORIGIN: &str = "index";
 const TURN_ORIGIN: &str = "turn";
 /// Separators inside a stored index line / heading (control characters, never typed).
 const SEP_FIELD: char = '\u{1f}';
+/// What OCR read is kept with this version ("v" in the map "ocr"). 2: boxes on the PDF page as
+/// printed also for turned pages; what development builds stored before (no "v", boxes of a
+/// turned page in the wrong size) is read again once.
+const OCR_VERSION: i64 = 2;
 const SEP_ITEM: char = '\u{1e}';
 
 /// A line of handwriting as the recogniser read it: its best reading, the next guesses, the
@@ -2718,5 +2725,20 @@ mod tests {
         };
         assert_eq!(ids(&a), ids(&b));
         assert_eq!(ids(&a).len(), 2);
+    }
+
+    #[test]
+    fn what_ocr_read_before_the_upright_boxes_is_read_again() {
+        let s = Sheet::create(1).unwrap();
+        assert_eq!(s.pdf_ocr(), None, "never read");
+        s.set_pdf_ocr(&[("Folie".into(), Rect::new(1.0, 2.0, 3.0, 4.0))]).unwrap();
+        assert_eq!(s.pdf_ocr().map(|l| l.len()), Some(1));
+        // Stored without a version (development builds before the fix): read again.
+        let old = Sheet::create(1).unwrap();
+        let m = old.ocr_map();
+        m.insert("lines", format!("Folie{SEP_FIELD}1,2,3,4")).unwrap();
+        m.insert("done", true).unwrap();
+        old.doc.commit();
+        assert_eq!(old.pdf_ocr(), None);
     }
 }

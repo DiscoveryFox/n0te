@@ -114,8 +114,12 @@ pub fn view<'a>(d: &'a Dialog) -> Element<'a, Message> {
         Some(p) if p.pages() == 1 => tr("Ergibt eine Seite.").to_string(),
         Some(p) if p.columns() <= 1 => trf("Ergibt {} Seiten untereinander.", &[&p.pages()]),
         Some(p) => trf("Ergibt {} Seiten: {} Reihen, bis zu {} nebeneinander (Seitenblätter).", &[&p.pages(), &p.rows.len(), &p.columns()]),
-        None if d.objects.is_empty() => tr("Das Board ist leer.").to_string(),
-        None => tr("Zu groß für eine Seite: mehrere Seiten nehmen.").to_string(),
+        None if board::bounds_of(&d.objects).is_none() => tr("Das Board ist leer.").to_string(),
+        None if d.one => tr("Zu groß für eine Seite: mehrere Seiten nehmen.").to_string(),
+        None => {
+            let Split::Grid { width, height } = d.split() else { unreachable!("grid") };
+            trf("Zu viele Seiten ({}, höchstens {}): ein größeres Format oder „Eine Seite“ nehmen.", &[&board::grid_pages(&d.objects, width, height), &board::MAX_PAGES])
+        }
     };
     col = col.push(text(what).size(14).color(theme::p().text));
     col = col.push(text(tr("Alles kommt ganz auf die Seite, auf der seine Mitte liegt. Das Board verschwindet; Rückgängig holt es zurück.")).size(12).color(theme::p().muted));

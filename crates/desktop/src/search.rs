@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use n0te_core::notebook::{Notebook, OutlineRow, SheetSpec};
-use n0te_core::search::{Hit, HitKind, normalize, score, words};
+use n0te_core::search::{Hit, words};
 use n0te_core::sheet::{Heading, Sheet};
 use n0te_core::store::Library;
 
@@ -158,17 +158,10 @@ pub fn run(job: &Job) -> Option<Vec<PageHits>> {
 }
 
 /// The lines of a PDF page (as [`Pdf::page_lines`] gives them) that hold the query's `words`,
-/// where they lie on the page now: space inserted into the page moves the PDF below it down.
+/// where they lie on the page now: turned with a turned page, moved down by space inserted
+/// above them (the core's, as every device marks them).
 pub fn pdf_hits(words: &[String], lines: &[(String, n0te_pdf::Rect)], spec: &SheetSpec) -> Vec<Hit> {
-    let bands = spec.bands();
-    lines
-        .iter()
-        .filter_map(|(text, r)| {
-            let slips = score(words, &normalize(text))?;
-            let shift = bands.iter().find(|b| r.y0 >= b.src && r.y0 < b.src + b.len).map(|b| b.dst - b.src).unwrap_or(0.0);
-            Some(Hit { kind: HitKind::Pdf, text: text.clone(), x0: r.x0, y0: r.y0 + shift, x1: r.x1, y1: r.y1 + shift, slips })
-        })
-        .collect()
+    n0te_core::search::pdf_hits(words, lines, spec)
 }
 
 /// The headings of `sheets` (top to bottom on each), read from the library (in the background:
@@ -196,6 +189,7 @@ pub use n0te_core::search::{emphasis, excerpt};
 #[cfg(test)]
 mod tests {
     use super::*;
+    use n0te_core::search::HitKind;
 
     #[test]
     fn pdf_lines_below_inserted_space_move_down() {

@@ -56,6 +56,7 @@ class BoardPagesTest {
     @Test
     fun anEmptyBoardMakesNothing() {
         assertNull(BoardPages.describe(emptyList(), false))
+        assertTrue(BoardPages.describe(listOf(-1f, 820f), false)!!.startsWith("Zu viele Seiten (820"))
         assertEquals(17f, BoardPages.spacing(FfiBackground.GRID))
     }
 }

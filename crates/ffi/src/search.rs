@@ -86,7 +86,8 @@ impl LibrarySearch {
     }
 }
 
-/// A PDF page OCR should read: its sheet, the PDF (blob) and page, its size as printed (pt).
+/// A PDF page OCR should read: its sheet, the PDF (blob) and page, its size as printed (pt,
+/// upright: also when the page is turned).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiOcrPage {
     pub sheet_id: String,
@@ -128,7 +129,9 @@ impl NotebookHandle {
                 None => self.lib.inner.load_sheet(&id, &sheet).map(|s| s.pdf_ocr().is_some()).unwrap_or(true),
             };
             if !read {
-                out.push(FfiOcrPage { sheet_id: sheet, blob, page, width: spec.width, height: spec.base_height() });
+                // The PDF page as printed (upright): pdfium draws it so, OCR boxes are kept so.
+                let (width, height) = spec.pdf_size();
+                out.push(FfiOcrPage { sheet_id: sheet, blob, page, width, height });
             }
         }
         out

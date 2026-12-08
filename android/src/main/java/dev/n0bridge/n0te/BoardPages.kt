@@ -34,8 +34,9 @@ object BoardPages {
         return Formats.oriented(f.width, f.height, landscape)
     }
 
-    /** What a plan ([pages, rows, widest row, w, h] from the core) says; null for an empty board or one too large for a page. */
+    /** What a plan ([pages, rows, widest row, w, h] from the core; [-1, pages]: too many) says; null for an empty board or one too large for a page. */
     fun describe(plan: List<Float>, one: Boolean): String? {
+        if (plan.size == 2 && plan[0] < 0f) return "Zu viele Seiten (${plan[1].toInt()}, höchstens 500): ein größeres Format oder „Eine Seite“ nehmen."
         if (plan.size < 5) return null
         val (pages, rows, cols) = Triple(plan[0].toInt(), plan[1].toInt(), plan[2].toInt())
         return when {
@@ -109,7 +110,7 @@ fun BoardPagesDialog(plan: (w: Float, h: Float, done: (List<Float>) -> Unit) -> 
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     Btn("Abbrechen", BtnKind.QUIET) { onDismiss() }
                     Spacer(Modifier.width(8.dp))
-                    Btn("Umwandeln", BtnKind.PRIMARY, enabled = current?.let { it.size >= 5 } == true) {
+                    Btn("Umwandeln", BtnKind.PRIMARY, enabled = current?.let { it.size >= 5 && it[0] > 0f } == true) {
                         if (one) onConvert(0f, 0f, paper, BoardPages.spacing(paper)) else onConvert(w, h, paper, BoardPages.spacing(paper))
                     }
                 }

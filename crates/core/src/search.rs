@@ -147,16 +147,15 @@ pub fn find(words: &[String], texts: &[SearchText]) -> Vec<Hit> {
 }
 
 /// The lines of a PDF page (its text layer, or what OCR read; PDF page points as printed) that
-/// hold the query's `words`, where they lie on the page now: space inserted into the page moves
-/// the PDF below it down.
+/// hold the query's `words`, where they lie on the page now: turned with a turned page, moved
+/// down by space inserted above them ([`crate::notebook::SheetSpec::sheet_rect`]).
 pub fn pdf_hits(words: &[String], lines: &[(String, Rect)], spec: &crate::notebook::SheetSpec) -> Vec<Hit> {
-    let bands = spec.bands();
     lines
         .iter()
         .filter_map(|(text, r)| {
             let slips = score(words, &normalize(text))?;
-            let shift = bands.iter().find(|b| r.y0 >= b.src && r.y0 < b.src + b.len).map(|b| b.dst - b.src).unwrap_or(0.0);
-            Some(Hit { kind: HitKind::Pdf, text: text.clone(), x0: r.x0, y0: r.y0 + shift, x1: r.x1, y1: r.y1 + shift, slips })
+            let s = spec.sheet_rect(*r);
+            Some(Hit { kind: HitKind::Pdf, text: text.clone(), x0: s.x0, y0: s.y0, x1: s.x1, y1: s.y1, slips })
         })
         .collect()
 }
@@ -360,6 +359,30 @@ mod tests {
         assert_eq!(score(&words("folge grenzwert"), &normalize("Grenzwert der Folge")), Some(0));
         assert_eq!(score(&words("Uebung"), &normalize("Übung 3")), Some(0));
         assert_eq!(score(&[], "x"), None);
+    }
+
+    #[test]
+    fn pdf_hits_turn_with_a_turned_page_and_move_below_inserted_space() {
+        use crate::notebook::{Background, SheetSpec};
+        let lines = vec![("Grenzwerte".to_string(), Rect::new(50.0, 100.0, 150.0, 120.0))];
+        let w = words("grenzwerte");
+        // A4 turned a quarter clockwise: 842 × 595, the PDF's top-left corner at the top right.
+        let turned = SheetSpec { width: 842.0, height: 595.0, pdf: Some(("b".repeat(64), 0)), turns: 1, ..SheetSpec::a4(Background::Blank) };
+        assert_eq!(turned.pdf_size(), (595.0, 842.0));
+        let h = &pdf_hits(&w, &lines, &turned)[0];
+        assert_eq!((h.x0, h.y0, h.x1, h.y1), (722.0, 50.0, 742.0, 150.0));
+        // Back on the PDF as printed: the inverse of where it is drawn.
+        assert_eq!(turned.pdf_point(732.0, 100.0), Some((100.0, 110.0)));
+        // Upside down, with 100 pt inserted near the top of the turned page.
+        let half = SheetSpec { height: 942.0, gaps: vec![(10.0, 100.0)], turns: 2, ..turned.clone() };
+        let half = SheetSpec { width: 595.0, ..half };
+        let h = &pdf_hits(&w, &lines, &half)[0];
+        assert_eq!((h.x0, h.x1), (445.0, 545.0));
+        assert_eq!((h.y0, h.y1), (722.0 + 100.0, 742.0 + 100.0), "below the inserted space");
+        // Upright: as before.
+        let upright = SheetSpec { turns: 0, ..SheetSpec::a4(Background::Blank) };
+        let h = &pdf_hits(&w, &lines, &upright)[0];
+        assert_eq!((h.x0, h.y0), (50.0, 100.0));
     }
 
     fn marked<'a>(text: &'a str, query: &str) -> Vec<&'a str> {

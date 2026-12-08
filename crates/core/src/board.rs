@@ -60,9 +60,10 @@ impl Plan {
     }
 }
 
-/// The box around these objects (None: there are none).
+/// The box around these objects (None: there are none); what lies nowhere a page could be is
+/// left out.
 pub fn bounds_of(objects: &[(String, Rect)]) -> Option<Rect> {
-    objects.iter().map(|(_, r)| *r).filter(|r| r.x0.is_finite() && r.y0.is_finite() && r.x1.is_finite() && r.y1.is_finite()).reduce(|a, b| a.union(&b))
+    objects.iter().map(|(_, r)| *r).filter(usable).reduce(|a, b| a.union(&b))
 }
 
 /// The box around everything on the board (None: it is empty).
@@ -96,6 +97,9 @@ pub fn plan(sheet: &Sheet, split: Split) -> Result<Plan> {
 /// [`plan`] for objects given with their boxes ([`Sheet::object_boxes`]): a dialog keeps them
 /// and shows what each choice makes without reading the board again.
 pub fn plan_objects(objects: Vec<(String, Rect)>, split: Split) -> Result<Plan> {
+    // What lies nowhere a page could be (not a number, kilometres away: a damaged or hostile
+    // document) is left out; it stays on the board, which "Rückgängig" brings back.
+    let objects: Vec<(String, Rect)> = objects.into_iter().filter(|(_, r)| usable(r)).collect();
     let Some(b) = bounds_of(&objects) else { return Err(Error::Invalid("the board is empty".into())) };
     match split {
         Split::One => {
@@ -113,34 +117,85 @@ pub fn plan_objects(objects: Vec<(String, Rect)>, split: Split) -> Result<Plan> 
             if !ok(width) || !ok(height) {
                 return Err(Error::Invalid(format!("page size {width}×{height} pt is out of range")));
             }
-            let (ox, oy) = (b.x0 - MARGIN, b.y0 - MARGIN);
-            let cols = (((b.x1 - b.x0 + 2.0 * MARGIN) / width).ceil() as usize).max(1);
-            let rows = (((b.y1 - b.y0 + 2.0 * MARGIN) / height).ceil() as usize).max(1);
-            // Each object to the cell holding its centre.
-            let mut grid: Vec<Vec<Vec<String>>> = vec![vec![Vec::new(); cols]; rows];
-            for (id, r) in objects {
-                let (cx, cy) = ((r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0);
-                let c = (((cx - ox) / width).floor().max(0.0) as usize).min(cols - 1);
-                let row = (((cy - oy) / height).floor().max(0.0) as usize).min(rows - 1);
-                grid[row][c].push(id);
+            let grid = Grid::of(&objects, &b, width, height);
+            let pages = grid.pages();
+            if pages > MAX_PAGES as u64 {
+                return Err(Error::Invalid(format!("{pages} pages, more than {MAX_PAGES}")));
             }
-            // Columns with nothing in any row are left out, so are empty rows; a row ends with
-            // its last page that holds something.
-            let used_cols: Vec<usize> = (0..cols).filter(|&c| grid.iter().any(|r| !r[c].is_empty())).collect();
-            let mut out = Vec::new();
-            for (r, line) in grid.into_iter().enumerate() {
-                let Some(last) = used_cols.iter().rposition(|&c| !line[c].is_empty()) else { continue };
+            let Grid { mut cells, used_cols, ox, oy } = grid;
+            let mut out: Vec<Vec<Cell>> = Vec::new();
+            let rows: Vec<u64> = cells.keys().map(|k| k.0).collect::<std::collections::BTreeSet<u64>>().into_iter().collect();
+            for r in rows {
+                // A row ends with its last page that holds something; columns empty in every
+                // row are left out (only cells holding something exist at all).
+                let Some(last) = used_cols.iter().rposition(|c| cells.contains_key(&(r, *c))) else { continue };
                 let row = out.len();
-                let mut cells = Vec::with_capacity(last + 1);
-                let mut line = line;
+                let mut line = Vec::with_capacity(last + 1);
                 for (k, &c) in used_cols[..=last].iter().enumerate() {
                     let (x0, y0) = (ox + c as f32 * width, oy + r as f32 * height);
-                    cells.push(Cell { row, col: k, area: Rect::new(x0, y0, x0 + width, y0 + height), objects: std::mem::take(&mut line[c]) });
+                    line.push(Cell { row, col: k, area: Rect::new(x0, y0, x0 + width, y0 + height), objects: cells.remove(&(r, c)).unwrap_or_default() });
                 }
-                out.push(cells);
+                out.push(line);
             }
             Ok(Plan { width, height, rows: out })
         }
+    }
+}
+
+/// At most this many pages come out of a board (else the grid is refused: a larger format or
+/// one page then).
+pub const MAX_PAGES: usize = 500;
+
+/// Positions further out than this (pt, about 3.5 km) are no place on a board.
+const FAR: f32 = 1.0e7;
+
+fn usable(r: &Rect) -> bool {
+    [r.x0, r.y0, r.x1, r.y1].iter().all(|v| v.is_finite() && v.abs() <= FAR) && r.x0 <= r.x1 && r.y0 <= r.y1
+}
+
+/// How many pages the grid of `width` × `height` pages over `objects` makes (also when that
+/// is more than [`MAX_PAGES`]: the dialogs say so).
+pub fn grid_pages(objects: &[(String, Rect)], width: f32, height: f32) -> u64 {
+    let objects: Vec<(String, Rect)> = objects.iter().filter(|(_, r)| usable(r)).cloned().collect();
+    match bounds_of(&objects) {
+        Some(b) if width > 0.0 && height > 0.0 => Grid::of(&objects, &b, width, height).pages(),
+        _ => 0,
+    }
+}
+
+/// The grid over a board: the cells holding something (row, column), the columns holding
+/// something in any row (in order), where the first cell starts.
+struct Grid {
+    cells: std::collections::BTreeMap<(u64, u64), Vec<String>>,
+    used_cols: Vec<u64>,
+    ox: f32,
+    oy: f32,
+}
+
+impl Grid {
+    /// Each object to the cell holding its centre; `b` is their box.
+    fn of(objects: &[(String, Rect)], b: &Rect, width: f32, height: f32) -> Grid {
+        let (ox, oy) = (b.x0 - MARGIN, b.y0 - MARGIN);
+        let mut cells: std::collections::BTreeMap<(u64, u64), Vec<String>> = std::collections::BTreeMap::new();
+        for (id, r) in objects {
+            let (cx, cy) = ((r.x0 as f64 + r.x1 as f64) / 2.0, (r.y0 as f64 + r.y1 as f64) / 2.0);
+            let c = ((cx - ox as f64) / width as f64).floor().max(0.0) as u64;
+            let row = ((cy - oy as f64) / height as f64).floor().max(0.0) as u64;
+            cells.entry((row, c)).or_default().push(id.clone());
+        }
+        let used_cols: Vec<u64> = cells.keys().map(|k| k.1).collect::<std::collections::BTreeSet<u64>>().into_iter().collect();
+        Grid { cells, used_cols, ox, oy }
+    }
+
+    /// Pages it makes: per row its pages up to the last one holding something.
+    fn pages(&self) -> u64 {
+        let mut last: std::collections::BTreeMap<u64, usize> = std::collections::BTreeMap::new();
+        for (row, c) in self.cells.keys() {
+            let k = self.used_cols.binary_search(c).unwrap_or(0);
+            let e = last.entry(*row).or_insert(0);
+            *e = (*e).max(k);
+        }
+        last.values().map(|k| *k as u64 + 1).sum()
     }
 }
 
@@ -286,6 +341,26 @@ mod tests {
         page.set_plot(&g).unwrap();
         assert_eq!(page.plots()[0].objs[0].def, "f(x) = x^3");
         assert!(page.search("Grenzwert", 595.0).iter().any(|h| h.kind == crate::search::HitKind::Ink));
+    }
+
+    #[test]
+    fn far_or_broken_positions_are_left_out_and_too_many_pages_refused() {
+        let ok = ("a".to_string(), Rect::new(0.0, 0.0, 100.0, 10.0));
+        // A picture with x = 1e30 or no number at all: no page for it, no panic.
+        let objects = vec![ok.clone(), ("far".into(), Rect::new(1.0e30, 0.0, 1.0e30 + 10.0, 10.0)), ("nan".into(), Rect { x0: f32::NAN, y0: 0.0, x1: 1.0, y1: 1.0 })];
+        let p = plan_objects(objects.clone(), Split::Grid { width: 595.0, height: 842.0 }).unwrap();
+        assert_eq!(p.pages(), 1);
+        assert_eq!(p.rows[0][0].objects, vec!["a".to_string()]);
+        assert_eq!(plan_objects(objects, Split::One).unwrap().pages(), 1);
+        // Strokes a million points apart: a few pages, nothing allocated for the space between.
+        let apart = vec![ok.clone(), ("b".into(), Rect::new(1.0e6, 1.0e6, 1.0e6 + 50.0, 1.0e6 + 10.0))];
+        let p = plan_objects(apart.clone(), Split::Grid { width: 595.0, height: 842.0 }).unwrap();
+        assert_eq!((p.rows.len(), p.pages()), (2, 3), "two rows, the second with an empty main page");
+        assert_eq!(grid_pages(&apart, 595.0, 842.0), 3);
+        // A diagonal of 40 objects makes 40 rows of up to 40 pages: refused, the count told.
+        let diagonal: Vec<(String, Rect)> = (0..40).map(|i| (format!("d{i}"), Rect::new(i as f32 * 2000.0, i as f32 * 2000.0, i as f32 * 2000.0 + 10.0, i as f32 * 2000.0 + 10.0))).collect();
+        assert_eq!(grid_pages(&diagonal, 595.0, 842.0), 820);
+        assert!(plan_objects(diagonal, Split::Grid { width: 595.0, height: 842.0 }).is_err());
     }
 
     #[test]

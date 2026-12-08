@@ -1265,16 +1265,19 @@ impl NotebookHandle {
     }
     /// "In Seiten umwandeln": what board `sheet_id` becomes — pages of `width` × `height` pt in
     /// a grid, or (width 0) one page around everything: [pages, rows, widest row, page width,
-    /// page height] (empty: nothing on the board, or too large for one page). The board as it
-    /// is now (an open sheet with its unsaved strokes).
+    /// page height] (empty: nothing on the board, or too large for one page; [-1, pages]: the
+    /// grid would make more pages than allowed). The board as it is now (an open sheet with its
+    /// unsaved strokes).
     pub fn board_plan(&self, sheet_id: String, width: f32, height: f32) -> Vec<f32> {
         let objects = match self.open_sheet_handle(&sheet_id) {
             Some(h) => lock(&h.sheet).object_boxes(),
             None => self.lib.inner.load_sheet(&self.id(), &sheet_id).map(|s| s.object_boxes()).unwrap_or_default(),
         };
         let split = if width > 0.0 { n0te_core::board::Split::Grid { width, height } } else { n0te_core::board::Split::One };
+        let pages = if width > 0.0 { n0te_core::board::grid_pages(&objects, width, height) } else { 0 };
         match n0te_core::board::plan_objects(objects, split) {
             Ok(p) => vec![p.pages() as f32, p.rows.len() as f32, p.columns() as f32, p.width, p.height],
+            Err(_) if pages > n0te_core::board::MAX_PAGES as u64 => vec![-1.0, pages as f32],
             Err(_) => Vec::new(),
         }
     }
@@ -1304,7 +1307,7 @@ impl NotebookHandle {
     /// each page: headings, handwriting as read, typed text, and with `pdf` the PDF pages' text.
     /// Open sheets are searched as they are now (unsaved strokes too).
     pub fn search(&self, query: String, pdf: Option<Arc<crate::pdf::PdfService>>) -> Vec<FfiSearchHit> {
-        use n0te_core::search::{HitKind, normalize, score, words};
+        use n0te_core::search::{HitKind, words};
         let w = words(&query);
         if w.is_empty() {
             return Vec::new();
@@ -1343,7 +1346,6 @@ impl NotebookHandle {
                 hits.push(FfiSearchHit { node: node.clone(), sheet_id: sheet_id.clone(), kind: kind(h.kind), text: h.text, x0: h.x0, y0: h.y0, x1: h.x1, y1: h.y1, slips: h.slips as u32 });
             }
             if let (Some(svc), Some((blob, page))) = (&pdf, &spec.pdf) {
-                let bands = spec.bands();
                 let mut lines = svc.page_lines(blob, *page);
                 // A scanned page without a text layer: what OCR read (on any device) instead.
                 if lines.is_empty() {
@@ -1353,12 +1355,9 @@ impl NotebookHandle {
                     }
                     .unwrap_or_default();
                 }
-                for (text, r) in lines {
-                    if let Some(slips) = score(&w, &normalize(&text)) {
-                        // Where that line lies now (space inserted into the page moves the PDF below it down).
-                        let shift = bands.iter().find(|b| r.y0 >= b.src && r.y0 < b.src + b.len).map(|b| b.dst - b.src).unwrap_or(0.0);
-                        hits.push(FfiSearchHit { node: node.clone(), sheet_id: sheet_id.clone(), kind: FfiHitKind::Pdf, text, x0: r.x0, y0: r.y0 + shift, x1: r.x1, y1: r.y1 + shift, slips: slips as u32 });
-                    }
+                // Where those lines lie now: turned with the page, below space inserted above them.
+                for h in n0te_core::search::pdf_hits(&w, &lines, &spec) {
+                    hits.push(FfiSearchHit { node: node.clone(), sheet_id: sheet_id.clone(), kind: FfiHitKind::Pdf, text: h.text, x0: h.x0, y0: h.y0, x1: h.x1, y1: h.y1, slips: h.slips as u32 });
                 }
             }
             hits.sort_by(|a, b| a.slips.cmp(&b.slips).then(a.y0.total_cmp(&b.y0)));
