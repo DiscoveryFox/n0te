@@ -357,37 +357,48 @@ impl NotebookHandle {
     /// inserted space are left as they are (counted in `refused`).
     pub fn turn_pages(&self, nodes: Vec<String>, quarters: i32) -> R<FfiTurned> {
         let id = self.id();
-        let mut out = FfiTurned { sheets: Vec::new(), refused: 0 };
+        let q = n0te_core::turn::quarters(quarters);
+        let mut out = FfiTurned { sheets: Vec::new(), refused: 0, nodes: Vec::new() };
         for node in nodes {
             let turned = lock(&self.nb).turn(&node, quarters);
-            let Ok((sheet_id, before, _)) = turned else {
+            let Ok((sheet_id, before, after)) = turned else {
                 out.refused += 1;
                 continue;
             };
-            let q = n0te_core::turn::quarters(quarters);
-            match self.open_sheet_handle(&sheet_id) {
-                Some(h) => {
-                    let s = lock(&h.sheet);
-                    s.turn_page(q, before.width, before.height)?;
-                    self.lib.inner.save_sheet(&id, &sheet_id, &s)?;
+            // Its content turns with it and is saved; if that fails, the content turns back and
+            // the page takes its size back (size and content never disagree), counted as refused.
+            let turn_sheet = |s: &n0te_core::sheet::Sheet| -> n0te_core::Result<()> {
+                s.turn_page(q, before.width, before.height)?;
+                if let Err(e) = self.lib.inner.save_sheet(&id, &sheet_id, s) {
+                    let _ = s.turn_page((4 - q) % 4, after.width, after.height);
+                    return Err(e);
                 }
-                None => {
-                    let s = self.lib.inner.load_sheet(&id, &sheet_id)?;
-                    s.turn_page(q, before.width, before.height)?;
-                    self.lib.inner.save_sheet(&id, &sheet_id, &s)?;
-                }
+                Ok(())
+            };
+            let done = match self.open_sheet_handle(&sheet_id) {
+                Some(h) => turn_sheet(&lock(&h.sheet)),
+                None => self.lib.inner.load_sheet(&id, &sheet_id).and_then(|s| turn_sheet(&s)),
+            };
+            if done.is_err() {
+                let _ = lock(&self.nb).turn(&node, -quarters);
+                out.refused += 1;
+                continue;
             }
             out.sheets.push(sheet_id);
+            out.nodes.push(node);
         }
         Ok(out)
     }
 }
 
-/// Pages turned ([`NotebookHandle::turn_pages`]): the sheets that turned and how many refused.
+/// Pages turned ([`NotebookHandle::turn_pages`]): the sheets that turned, how many refused (or
+/// failed and stayed as they were), and the nodes that turned (what an undo turns back).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiTurned {
     pub sheets: Vec<String>,
     pub refused: u32,
+    #[uniffi(default)]
+    pub nodes: Vec<String>,
 }
 
 /// The corners of a box at (x, y), w × h turned by `angle` (radians, clockwise) about its middle
