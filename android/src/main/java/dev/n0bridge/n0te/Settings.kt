@@ -13,6 +13,7 @@ object Settings {
 
     fun load(ctx: Context) {
         p = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
+        bar.value = runCatching { readToolbar() }.getOrNull()
     }
 
     private fun b(key: String, def: Boolean) = p?.getBoolean(key, def) ?: def
@@ -103,12 +104,21 @@ object Settings {
     /** How big a page is shown when opening and for new pages: "width", "page" or a zoom in %. */
     val pageScale get() = p?.getString("page_scale", "width") ?: "width"
     val hoverCursor get() = b("hover_cursor", true)
-    // Toolbar
-    val toolMarker get() = b("tool_marker", true)
-    val toolLasso get() = b("tool_lasso", true)
-    val toolRuler get() = b("tool_ruler", true)
+    // Toolbar: as the user arranged it ("Leiste anpassen", core toolbar.rs), the old switches
+    // (tool_marker, …) carried over the first time. Compose state: the bar redraws when it changes.
+    private val bar = androidx.compose.runtime.mutableStateOf<uniffi.n0te_ffi.FfiBar?>(null)
+    val toolbar: uniffi.n0te_ffi.FfiBar get() = bar.value ?: uniffi.n0te_ffi.toolbarDefault()
+    fun setToolbar(b: uniffi.n0te_ffi.FfiBar) { set("toolbar", uniffi.n0te_ffi.toolbarText(b)); bar.value = b }
+    private fun readToolbar(): uniffi.n0te_ffi.FfiBar =
+        if (has("toolbar")) uniffi.n0te_ffi.toolbarParse(str("toolbar", ""))
+        else uniffi.n0te_ffi.toolbarMigrated(uniffi.n0te_ffi.toolbarOldSwitches().filter { !b(it, true) })
+    /** Whether the bar shows item [id] (a tool hidden there isn't picked by other ways either, as before). */
+    fun inBar(id: String) = uniffi.n0te_ffi.toolbarShown(toolbar, id)
+    val toolMarker get() = inBar("marker")
+    val toolLasso get() = inBar("select")
+    val toolRuler get() = inBar("instrument")
     /** The writing magnifier in the toolbar; its frame width as a share of the page width. */
-    val toolLoupe get() = b("tool_loupe", true)
+    val toolLoupe get() = inBar("loupe")
     val loupeShare get() = f("loupe_share", 0.34f)
     val loupeHintSeen get() = b("loupe_hint_seen2", false)
     /** The magnifier strip's top (share of the screen height; -1: at the bottom) and its height. */
@@ -121,11 +131,11 @@ object Settings {
     val pageGapH get() = f("page_gap_h", 28f)
     /** Last lock mode used: "zoom" (zoom fixed, vertical only) or "page" (zoom free, stays on the page). */
     val lockMode get() = p?.getString("lock_mode", "zoom") ?: "zoom"
-    val toolLaser get() = b("tool_laser", true)
+    val toolLaser get() = inBar("laser")
     /** Masking tape ("Abdeckband") in the tool bar: bands over a page that hide what is under them until tapped. */
-    val toolTape get() = b("tool_tape", true)
+    val toolTape get() = inBar("tape")
     /** Favourite pens in the tool bar. */
-    val toolFavourites get() = b("tool_favourites", true)
+    val toolFavourites get() = inBar("favourites")
     /** The paint bucket in the tool bar, and whether it hatches (else a tint). */
     val toolFill get() = b("tool_fill", true)
     val fillHatch get() = b("fill_hatch", false)
