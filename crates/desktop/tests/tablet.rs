@@ -1153,12 +1153,12 @@ fn fingers_work_the_bar_like_the_mouse() {
     assert_eq!(menu(&h), Some(Menu::Width(2)), "a held finger is the right click");
     h.tap(Point::new(900.0, 600.0));
     let zoom = h.bounds_of(editor::id("chip-zoom")).expect("the zoom chip");
-    let locked = h.app.chrome.zoom_lock;
+    let locked = open(&h).zoom_lock;
     hold(&mut h, zoom.center());
-    assert_eq!((menu(&h), h.app.chrome.zoom_lock), (Some(Menu::Zoom), locked), "held: its menu, the lock as it was");
+    assert_eq!((menu(&h), open(&h).zoom_lock), (Some(Menu::Zoom), locked), "held: its menu, the lock as it was");
     h.tap(Point::new(900.0, 600.0));
     h.tap(zoom.center());
-    assert_eq!(h.app.chrome.zoom_lock, !locked, "a tap toggles the lock");
+    assert_eq!(open(&h).zoom_lock, !locked, "a tap toggles the lock");
 }
 
 #[test]

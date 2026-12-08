@@ -414,6 +414,9 @@ pub struct Open {
     /// When its zoom last changed: while zooming, the text boxes take sizes of a few steps only
     /// (see [`text_zoom`]), laid out exactly once the zoom has rested for [`TEXT_SETTLE`].
     pub zoomed_at: Option<Instant>,
+    /// The zoom stays as it is (the zoom chip): the wheel with Ctrl and two fingers only move
+    /// the pages. Each pane its own, like the tablet's.
+    pub zoom_lock: bool,
 }
 
 /// How long the zoom rests before the text boxes are laid out at its exact size again.
@@ -919,6 +922,7 @@ impl App {
             text_page: None,
             start: None,
             zoomed_at: None,
+            zoom_lock: false,
         })
     }
 
@@ -3571,7 +3575,7 @@ impl App {
                 let anchor = Point::new(c.x + p.x / c.zoom, c.y + p.y / c.zoom);
                 let p = Point::new(p.x + dx, p.y + dy);
                 // The zoom locked (its chip): the fingers only move the pages.
-                let zoom = if self.chrome.zoom_lock { c.zoom } else { (z0 * scale).clamp(pages::MIN_ZOOM, pages::MAX_ZOOM) };
+                let zoom = if o.zoom_lock { c.zoom } else { (z0 * scale).clamp(pages::MIN_ZOOM, pages::MAX_ZOOM) };
                 let next = o.pages.clamp(Camera { x: anchor.x - p.x / zoom, y: anchor.y - p.y / zoom, zoom, ..c });
                 self.pinch = Some((key, z0, p));
                 self.handle(Message::Pane(key, Box::new(Message::Camera(next))))
@@ -4392,7 +4396,7 @@ impl App {
     /// and the outline floating at the left (as on the tablet).
     pub(crate) fn pane_view<'a>(&'a self, o: &'a Open, active: bool) -> Element<'a, Message> {
         let current = o.pages.current_number(&o.camera);
-        let page_view = pages::page_view(&o.pages, o.camera, Message::Camera, Message::Fold).zoom_lock(self.chrome.zoom_lock);
+        let page_view = pages::page_view(&o.pages, o.camera, Message::Camera, Message::Fold).zoom_lock(o.zoom_lock);
         // n0te Tablet: the pen (and the mouse) write; laptop: a double click makes a text box.
         let tablet = crate::mode() == crate::Mode::Tablet;
         let page_view: Element<'a, Message> = if tablet {

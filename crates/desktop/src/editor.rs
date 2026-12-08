@@ -68,8 +68,6 @@ pub struct Chrome {
     pub page_for: Option<String>,
     /// The paper "+" gives new pages (None: the page in view's).
     pub paper: Option<Background>,
-    /// The zoom stays as it is: the wheel with Ctrl and two fingers only move the pages.
-    pub zoom_lock: bool,
     /// The selection tool puts space in (else the lasso), the last way picked.
     pub select_space: bool,
     /// A colour being dragged out of the bar to fill an area: which, and where the pointer is.
@@ -380,7 +378,7 @@ pub fn chips<'a>(app: &'a App, s: &'a Split, o: &'a Open) -> Element<'a, Message
             }
             Chip::Following { label, stop } => widgets::tip(ui::chip(ui::chip_text(&label, p().on_accent).font(theme::label_font()), false, true).on_press(stop), tr("Nicht mehr folgen")),
             Chip::Zoom(label) => {
-                let locked = app.chrome.zoom_lock;
+                let locked = o.zoom_lock;
                 let open_now = menu == Some(Menu::Zoom);
                 let fg = if locked || open_now { p().chrome } else { p().muted };
                 let words = row![ui::glyph(if locked { Glyph::Lock } else { Glyph::Unlock }, fg, 14.0), ui::chip_text(&label, fg)].spacing(4).align_y(Alignment::Center);
@@ -657,9 +655,9 @@ fn on_off(on: bool) -> &'static str {
 }
 
 /// The zoom: lock it, fit the page, a few zooms.
-fn zoom_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
+fn zoom_menu<'a>(_app: &'a App, o: &'a Open) -> Element<'a, Message> {
     let zoom = (o.camera.zoom * 100.0).round() as i32;
-    let locked = app.chrome.zoom_lock;
+    let locked = o.zoom_lock;
     let mut presets = row![].spacing(6);
     for z in [50, 75, 100, 150, 200, 300] {
         presets = presets.push(ui::small_choice(&z.to_string(), zoom == z).on_press(cm(Msg::ZoomTo(z as f32 / 100.0))));
@@ -978,8 +976,11 @@ impl App {
                     o.camera = fit(o, whole);
                 }
             }
+            // Each pane its own (two notebooks side by side: one may stay put).
             Msg::ZoomLock(on) => {
-                self.chrome.zoom_lock = on;
+                if let Some(o) = self.pane_mut() {
+                    o.zoom_lock = on;
+                }
                 self.chrome.menu = None;
                 self.say(if on { tr("Zoom gesperrt: Strg + Mausrad und zwei Finger verschieben nur noch") } else { tr("Zoom frei") });
             }

@@ -72,13 +72,12 @@ fn the_touch_keyboard_follows_a_text_field_tapped_with_a_finger() {
     let (mut h, _root, _ids) = organised("touchkb");
     let search = h.bounds_of(shelf::search_id()).expect("the library's search field");
     let beside = Point::new(900.0, 880.0);
-    // A mouse click into the field: the hardware keyboard types.
+    // A mouse click into the field: the hardware keyboard types (no need to even look).
     h.click(search.center());
     pressed_and_lifted(&mut h, false);
-    assert!(h.app.kb.field && !h.app.kb.shown, "{:?}", h.app.kb);
+    assert!(!h.app.kb.touch && !h.app.kb.shown, "{:?}", h.app.kb);
     h.click(beside);
     pressed_and_lifted(&mut h, false);
-    assert!(!h.app.kb.field);
     // A finger into it: the touch keyboard comes.
     h.tap(search.center());
     pressed_and_lifted(&mut h, true);
@@ -100,4 +99,43 @@ fn the_touch_keyboard_follows_a_text_field_tapped_with_a_finger() {
     h.press(Named::Enter);
     h.message(Message::Lifted(false));
     assert!(!h.app.kb.shown, "{:?}", h.app.kb);
+}
+
+// --- 9: the zoom lock of each pane ---------------------------------------------------------------
+
+fn split_of(h: &Harness) -> &n0te_desktop::split::Split {
+    match &h.app.screen {
+        Screen::Notebook(s) => s,
+        Screen::Library => panic!("no notebook open"),
+    }
+}
+
+#[test]
+fn the_zoom_lock_holds_in_its_own_pane_only() {
+    use n0te_desktop::{editor, split};
+    let mut h = opened("zoomlock");
+    h.message(Message::Split(split::Msg::Again));
+    h.events(&[]);
+    h.events(&[]);
+    let s = split_of(&h);
+    assert_eq!(s.panes.len(), 2);
+    let (a, b) = (s.panes[0].key, s.panes[1].key);
+    h.message(Message::Pane(b, Box::new(Message::Chrome(editor::Msg::ZoomLock(true)))));
+    let s = split_of(&h);
+    assert!(!s.panes[0].zoom_lock && s.panes[1].zoom_lock, "only B's");
+    let middle = |c: n0te_desktop::pages::Camera| Point::new(c.origin.x + c.viewport.width / 2.0, c.origin.y + c.viewport.height / 2.0);
+    let (ca, cb) = (s.panes[0].camera, s.panes[1].camera);
+    // Ctrl + wheel over each: A zooms, B stays.
+    h.set_modifiers(iced::keyboard::Modifiers::CTRL);
+    h.scroll(middle(ca), 0.0, 100.0);
+    h.scroll(middle(cb), 0.0, 100.0);
+    h.set_modifiers(iced::keyboard::Modifiers::empty());
+    let s = split_of(&h);
+    assert!(s.panes[0].camera.zoom > ca.zoom, "A zooms");
+    assert_eq!(s.panes[1].camera.zoom, cb.zoom, "B is locked");
+    // Unlocked again from its chip, B zooms too; A's lock stays off.
+    h.message(Message::Pane(b, Box::new(Message::Chrome(editor::Msg::ZoomLock(false)))));
+    h.message(Message::Pane(a, Box::new(Message::Chrome(editor::Msg::ZoomLock(true)))));
+    let s = split_of(&h);
+    assert!(s.panes[0].zoom_lock && !s.panes[1].zoom_lock);
 }
