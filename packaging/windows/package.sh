@@ -56,6 +56,8 @@ done
 mkdir -p "$stage/licenses/formulas"
 crlf "$root/crates/desktop/typst/typst-assets-NOTICE.txt" "$stage/licenses/formulas/typst-assets-NOTICE.txt"
 crlf "$root/crates/desktop/typst/mitex/LICENSE" "$stage/licenses/formulas/MiTeX-LICENSE.txt"
+mkdir -p "$stage/licenses/web"
+crlf "$root/packaging/windows/licenses/WebView2-LICENSE.txt" "$stage/licenses/web/WebView2-LICENSE.txt"
 crlf "$root/LICENSE" "$stage/LICENSE.txt"
 crlf "$root/THIRD_PARTY_NOTICES.md" "$stage/THIRD_PARTY_NOTICES.txt"
 

@@ -11,6 +11,18 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("0.48.0", "8. Dez. 2026", "Deine Leiste, große Folien, Webseiten teilen", listOf(
+            "„Leiste anpassen“: jeden Knopf ein- oder ausblenden und per Ziehen umordnen, wie viele Farben und Breiten, „Immer eine Leiste“ (seitlich schiebbar) oder zwei Leisten nach deiner Wahl – in Einstellungen › Werkzeugleiste oder eine freie Stelle der Leiste halten",
+            "Präsentieren so groß wie möglich: Einpassen, An Breite, An Höhe, Füllen oder Strecken (verzerrt, der Stift schreibt trotzdem genau unter der Spitze)",
+            "Die Knöpfe beim Präsentieren verdecken die Folie nicht mehr (darunter oder daneben); „Knöpfe ausblenden“ gibt ihr den ganzen Bildschirm; Blättern an den Rändern nur mit dem Finger, der Stift schreibt überall",
+            "Beim Präsentieren: nochmal auf den Stift tippen zeigt Farben und Breiten, nochmal auf den Laser sein Aussehen",
+            "Laserpointer nach Wunsch: Farbe, Größe und Spur (Nur Punkt, Kurz, Lang, Ganzer Weg) – Laser nochmal antippen oder halten; Laptop und Gäste sehen ihn in deiner Farbe. Ruhig gehalten bleibt er sichtbar",
+            "Folgen im Gäste-Menü: einem Gast folgen, Gäste dir folgen lassen („Folgt mir“, „Alle folgen mir“) – sie können es nicht beenden, schreiben aber weiter. Ein Gast kann dich nie führen",
+            "Lineal, Geodreieck oder Winkelmesser mit dem Finger antippen: Winkel eintippen, ±1° oder 0°, 30°, 45°, 60°, 90°, 180°. Der Winkel zählt jetzt wie auf Papier (30° steigt nach rechts)",
+            "Webseite mit Gästen teilen: „Mit Gästen teilen“ in der Webseite neben dem Notizbuch – Gäste sehen sie live, Gäste mit Schreibrecht tippen und scrollen darin; ein roter Rahmen zeigt es",
+            "Als Gast erscheint eine geteilte Webseite neben dem Notizbuch; Schließen schließt sie nur bei dir, ein Chip holt sie zurück",
+            "Laptop und n0te Tablet öffnen Webseiten jetzt auch in n0tes eigenem Browser neben dem Notizbuch",
+        )),
         Entry("0.47.0", "8. Dez. 2026", "Drehen, Folien, Suche und Formeln auf dem Gerät", listOf(
             "Handschrift → Formel ohne Laptop: der Formel-Leser läuft direkt auf dem Tablet – einmal laden (ca. 120 MB, Einstellungen › Text & Formeln), danach offline und ohne Konto. Fehlt er, bietet das Tablet ihn an",
             "Drehen: jede Auswahl dreht sich am Knopf, auch Bilder, Graphen, Text und Abdeckband; Seiten drehen sich mitsamt Inhalt, auch PDF-Seiten, auch im Export",

@@ -27,7 +27,8 @@ ships, software by others. Those components remain under their own licenses, lis
 Nothing in n0te's license restricts the rights these licenses grant you for the components.
 
 The Windows installer and portable zip carry this file as `THIRD_PARTY_NOTICES.txt` and the
-full license texts of pdfium and the fonts in the `licenses` folder. The iPad app carries
+full license texts of pdfium, the fonts, the formula parts and the WebView2 loader in the
+`licenses` folder. The iPad app carries
 pdfium as `pdfium.framework`.
 
 ## Fonts
@@ -70,6 +71,16 @@ The formula reader (handwriting → LaTeX) is not shipped: on request, the apps 
 model [Pix2Text-MFR 1.5](https://huggingface.co/breezedeus/pix2text-mfr-1.5) (MIT License,
 Copyright breezedeus) from Hugging Face, pinned to one revision and checked by SHA-256. It runs
 with [tract](https://github.com/sonos/tract) (Apache-2.0 OR MIT, listed with the crates below).
+
+## Web pages
+
+n0te's browser pane draws web pages with the engine the system has; none is shipped. On Windows
+that is Microsoft Edge WebView2 (part of Windows 10 and 11): n0te.exe links Microsoft's
+WebView2 loader (`WebView2LoaderStatic.lib` of the WebView2 SDK, BSD-style license, Copyright
+Microsoft Corporation; the text is in `licenses/web` of the Windows packages and in
+`packaging/windows/licenses/WebView2-LICENSE.txt`) through the crates webview2-com (MIT, listed
+below). On Linux it loads the system's WebKitGTK (webkit2gtk-4.1, LGPL-2.1-or-later) at run time
+if it is installed; on the iPad it uses Apple's WebKit framework.
 
 ## Android app libraries
 

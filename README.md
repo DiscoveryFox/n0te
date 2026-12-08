@@ -54,7 +54,7 @@ Legend: ● available · ◐ partly / built but not yet tried on real hardware (
 | [Search](#search) | ● | ● | ● | ◐ reads handwriting with Windows' recognizer | ◐ reads handwriting with Apple's Vision, on the iPad |
 | [Library](#library) | ● | ● | ● | ● | ◐ |
 | [Designs](#designs) | ● | ● | ● | ● | ◐ |
-| [Two notebooks side by side](#two-notebooks-side-by-side) | ● | ● | ● | ● | ◐ |
+| [Two notebooks side by side](#two-notebooks-side-by-side) | ● web pages beside, shared with guests | ● web pages beside (WebKitGTK) | ◐ web pages beside (WebView2) | ◐ web pages beside (WebView2) | ◐ web pages beside (WebKit) |
 | [Sync and pairing](#sync-and-pairing) | ● | ● | ◐ | ◐ | ◐ sync runs inside the app (while it is open); pairing by QR code with the camera |
 | [Live sessions](#live-sessions) | ● | ● | ◐ | ◐ | ◐ |
 | [Guests](#guests) | ● | ● | ◐ | ◐ | ◐ invite links open n0te |
@@ -99,9 +99,11 @@ appears under the pen with low latency, and the hand can rest on the screen whil
 pipette and palettes; the pen's buttons and eraser end erase, mark, select or point, as you set
 them; scribbling over a word deletes it (colouring in and hatching stay ink). Favourites of every
 tool (pens, eraser, lasso, laser, fill …) sit in the tool bar, six at a time, swiped through; lines
-can be solid, dashed, dotted or dash-dot. The laser pointer leaves a short glowing trail for presenting
-(on n0te Laptop hold L and the mouse points). Next to the ruler there are a Geodreieck, a
-protractor and a compass, true to size: they move with one finger, turn with two and grow or
+can be solid, dashed, dotted or dash-dot. The bar is yours ("Leiste anpassen"): hide any button,
+drag them into any order, choose how many colours and widths show, one bar or two. The laser
+pointer leaves a glowing trail for presenting, in the colour, size and trail you pick (on n0te
+Laptop hold L and the mouse points). Next to the ruler there are a Geodreieck, a
+protractor and a compass, true to size (tap one to type its angle): they move with one finger, turn with two and grow or
 shrink with a pinch or their grip, and the pen follows their edges; the compass draws arcs and circles round its needle. Drag a colour out of the
 tool bar into a closed area and it fills it (see-through, or hatched). The writing magnifier (Schreiblupe) lets you write large in a
 strip at the bottom while its frame moves along the page. *(Picture: n0te Laptop showing what the tablet wrote.)*
@@ -134,7 +136,8 @@ next page); fold a group by its title; the outline shows page pictures and bookm
 several pages to turn, move or delete together; on the laptop Page Down pages through and Ctrl+R
 turns a page with everything on it (PDF pages too, also in the export). A board turns into
 ordinary pages, in a grid or as one large page. **Slide mode** (zoom menu) shows one page at a
-time with next/back, and "Präsentieren" goes full screen with pen and laser.
+time with next/back, and "Präsentieren" goes full screen with pen and laser: the slide fits,
+fills the width or height, fills the screen or stretches to it, and the controls never cover it.
 
 ### PDF
 
@@ -237,9 +240,10 @@ write, and can be switched off.
 *Example:* `⧉` opens another notebook beside the current one, or the same notebook a second time
 at another page (edits show in both at once, with one undo); drag a page out of the outline to the
 edge to open it beside; the divider rests wherever you let it go, ⇄ swaps the sides. Links in a
-PDF open beside; on the tablet a web link opens the page in a small browser beside the notebook
-(back, forward, share, open in your browser), and a screenshot, a cut-out or the link of the page
-goes straight into your notes.
+PDF open beside; a web link opens the page in n0te's own browser beside the notebook, on the
+tablet, n0te Laptop and n0te Tablet alike (back, forward, open in your browser), and a
+screenshot, a cut-out or the link of the page goes straight into your notes. "Mit Gästen teilen"
+shows the page live to the notebook's guests; those who may write can tap, scroll and type in it.
 
 ### Sync and pairing
 
@@ -268,8 +272,9 @@ laser pointer too and can point themselves, each in their own colour.
 Share one notebook, read-only or read and write, without any server: an invite link (a web link
 that opens n0te, clickable in any chat; the invite itself stays behind the `#`, which no server
 sees) or its QR code. *Example:* send a classmate a read-only link with a PIN; let them in when they
-knock; see where they look, bring them to your page, switch them to read and write, or remove a
-single guest. Links can expire after a day, a week, a month or never.
+knock; see where they look, bring them to your page, follow one of them, make them follow you
+("Folgt mir": they can't end it, a guest can never lead you), switch them to read and write, or
+remove a single guest. Links can expire after a day, a week, a month or never.
 
 ### Cloud and backups
 
@@ -409,6 +414,7 @@ its changes (from [CHANGELOG.md](CHANGELOG.md)) and has these files:
 
 | Version | Date | Highlights |
 |---|---|---|
+| [0.48.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.48.0) | 2026-12-08 | A bar you arrange yourself, presenting as large as the screen allows (fit, width, height, fill, stretch), the laser your way, following in the guests menu, the Geodreieck at a typed angle, web pages beside the notebook on every device and shared live with guests |
 | [0.47.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.47.0) | 2026-12-08 | Pages and selections turn, slide mode, the library searches every page, handwriting → LaTeX on the device, built-in formulas on Windows, pictures, undo for page edits, n0te Tablet at home on Windows 2-in-1s |
 | [0.46.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.46.0) | 2026-12-03 | Your own cloud: sync and backups in Google Drive, OneDrive or iCloud Drive; a test mode to share |
 | [0.45.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.45.0) | 2026-12-03 | n0te for iPad: the tablet app on iPadOS with the Apple Pencil, sync, Files and Typst formulas; fingers tap and hold everything on touch screens |
@@ -442,7 +448,9 @@ cargo build --release -p n0te-desktop -p n0te-sync
 cargo test --workspace
 ```
 
-Needs Rust (rustup, stable) and on Linux the Wayland and xkbcommon headers. The Android app
+Needs Rust (rustup, stable) and on Linux the Wayland and xkbcommon headers; the browser pane
+uses the system's WebKitGTK at run time (`webkit2gtk-4.1`, Debian `libwebkit2gtk-4.1-0`; without
+it the pane offers "Im Browser öffnen"). The Android app
 builds with `cd android && gradle assembleRelease` (Android SDK 35, NDK 27.2, Gradle 9.9, the
 `aarch64-linux-android` Rust target). The iPad app builds on a Mac with Xcode:
 `scripts/build-ios.sh` (an .ipa in `dist/`) or `scripts/build-ios.sh sim` for the simulator

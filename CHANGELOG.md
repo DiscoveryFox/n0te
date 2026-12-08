@@ -6,6 +6,62 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [0.48.0] - 2026-12-08
+
+Wishes after 0.47: a bar you arrange yourself, presenting as large as the screen allows, the
+laser your way, following in the guests menu, the Geodreieck at an angle you type, and web
+pages beside the notebook on every device, shared live with guests.
+
+### Added
+
+- "Leiste anpassen": show or hide every button of the bar and drag them into any order, choose
+  how many colours (1–6) and widths (1–4) it shows, "Immer eine Leiste" (one bar that slides
+  sideways) or two bars with each button above or below as you like, a live preview and
+  "Zurücksetzen". In Settings › Werkzeugleiste, or hold a free spot of the bar (right click on
+  the desktop). Android, n0te Tablet and n0te Laptop (its own part of the bar).
+- Presenting as large as it gets: Einpassen, An Breite, An Höhe, Füllen (crops the edges) or
+  Strecken (fills the screen, distorted; the pen still writes right under its tip), from the
+  new fit button in the presenting controls and the zoom menu. The controls never cover the
+  slide: a row below or a column beside it, whichever leaves the slide larger; "Knöpfe
+  ausblenden" gives it the whole screen (they come back with a tap or a mouse move). Tap the
+  pen again for its colours and widths, the laser again for its look.
+- The laser pointer your way: colour (six), size (Klein / Mittel / Groß) and trail (Nur Punkt,
+  Kurz, Lang, Ganzer Weg), in the laser button's menu (tap it again or hold it) and in the
+  settings. Your other devices and your guests see it in your colour.
+- Following in the guests menu: follow a guest ("Folgen": your view goes where they look);
+  make guests follow you ("Folgt mir" per guest, "Alle folgen mir" also for guests who join
+  later): they can't end it, their view comes back after they move it, and they can still
+  write. A guest can never lead you.
+- Tap the ruler, Geodreieck or protractor with a finger to set its angle: type the degrees,
+  −1° / +1°, or 0°, 30°, 45°, 60°, 90°, 180° in one tap; it turns about its point. Also in the
+  instrument menu.
+- Web pages beside the notebook on n0te Laptop and n0te Tablet too (Linux, Windows, iPad), as
+  on the Android tablet: links in PDFs and notes open in n0te's own browser pane with back,
+  forward, reload, the address and "In die Notizen" (screenshot, cut-out, link). Linux uses the
+  system's WebKitGTK (webkit2gtk-4.1, needed at run time only), Windows its built-in WebView2.
+- Share the web page beside a notebook with its guests ("Mit Gästen teilen"): they see it live
+  beside their notebook (Android, Laptop, Tablet, iPad); guests who may write tap, scroll,
+  click and type in it, the others watch. A red frame shows it, "Beenden" stops; before the
+  first share with guests who may write, n0te asks once. Guests can't open addresses.
+
+### Changed
+
+- The angle on an instrument reads counter-clockwise as on paper (30° rises to the right; it
+  used to say 330°).
+- A laser held still stays visible (5 s) instead of fading at once; the trail setting moved
+  to Stift & Eingabe.
+- Guests you lead see where you look even with "Gäste sehen, wo ich hinschaue" off.
+- Turning slides by tapping the edges works with a finger (or the mouse on the laptop) only:
+  the pen writes everywhere on the slide. Slide mode's bar no longer covers the slide.
+
+### Known issues
+
+- The browser pane on Windows (WebView2) and the iPad (WKWebView) has only been built, not yet
+  run on a device. On the iPad, input into the page is emulated: pages that accept only real
+  touches may not react.
+- Strecken shows as Einpassen where n0te draws without the graphics card (software renderer).
+- Guests on 0.47 don't follow ("Folgt mir") and don't see shared web pages.
+
 ## [0.47.0] - 2026-12-08
 
 A big round of wishes: pages and selections turn, slide mode, a search through everything,

@@ -5,7 +5,8 @@ ships, software by others. Those components remain under their own licenses, lis
 Nothing in n0te's license restricts the rights these licenses grant you for the components.
 
 The Windows installer and portable zip carry this file as `THIRD_PARTY_NOTICES.txt` and the
-full license texts of pdfium and the fonts in the `licenses` folder. The iPad app carries
+full license texts of pdfium, the fonts, the formula parts and the WebView2 loader in the
+`licenses` folder. The iPad app carries
 pdfium as `pdfium.framework`.
 
 ## Fonts
@@ -52,6 +53,16 @@ model [Pix2Text-MFR 1.5](https://huggingface.co/breezedeus/pix2text-mfr-1.5) (MI
 Copyright breezedeus) from Hugging Face, pinned to one revision and checked by SHA-256. It runs
 with [tract](https://github.com/sonos/tract) (Apache-2.0 OR MIT, listed with the crates below).
 
+## Web pages
+
+n0te's browser pane draws web pages with the engine the system has; none is shipped. On Windows
+that is Microsoft Edge WebView2 (part of Windows 10 and 11): n0te.exe links Microsoft's
+WebView2 loader (`WebView2LoaderStatic.lib` of the WebView2 SDK, BSD-style license, Copyright
+Microsoft Corporation; the text is in `licenses/web` of the Windows packages and in
+`packaging/windows/licenses/WebView2-LICENSE.txt`) through the crates webview2-com (MIT, listed
+below). On Linux it loads the system's WebKitGTK (webkit2gtk-4.1, LGPL-2.1-or-later) at run time
+if it is installed; on the iPad it uses Apple's WebKit framework.
+
 ## Android app libraries
 
 | Library | License |
@@ -64,7 +75,7 @@ with [tract](https://github.com/sonos/tract) (Apache-2.0 OR MIT, listed with the
 
 ## Rust crates
 
-956 crates from [crates.io](https://crates.io) are compiled into n0te Laptop,
+959 crates from [crates.io](https://crates.io) are compiled into n0te Laptop,
 n0te Tablet, n0te-sync and the Android app's native library. Each crate's license file and
 copyright notice are in its source package on crates.io (and in `~/.cargo/registry` after a
 build). Licenses, by how many crates use them:
@@ -72,7 +83,7 @@ build). Licenses, by how many crates use them:
 | License (SPDX) | Crates |
 |---|---|
 | Apache-2.0 OR MIT | 536 |
-| MIT | 228 |
+| MIT | 231 |
 | Apache-2.0 OR MIT OR Zlib | 46 |
 | Apache-2.0 | 38 |
 | Unicode-3.0 | 27 |
@@ -976,6 +987,9 @@ build). Licenses, by how many crates use them:
 | wayland-sys | 0.31.11 | MIT | Elinor Berger |
 | web-time | 1.1.0 | Apache-2.0 OR MIT | – |
 | webpki-roots | 1.0.12 | CDLA-Permissive-2.0 | – |
+| webview2-com | 0.39.1 | MIT | – |
+| webview2-com-macros | 0.8.1 | MIT | – |
+| webview2-com-sys | 0.39.1 | MIT | – |
 | weedle2 | 5.0.0 | MIT | Sharad Chand, Jan-Erik Rediger |
 | weezl | 0.1.12 | Apache-2.0 OR MIT | The image-rs Developers |
 | wgpu | 27.0.1 | Apache-2.0 OR MIT | gfx-rs developers |
