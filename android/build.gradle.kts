@@ -112,6 +112,9 @@ dependencies {
     // Handwriting search: Google ML Kit's ink recogniser, on the device (the model for a
     // language, about 20 MB, is downloaded once; nothing written leaves the tablet).
     implementation("com.google.mlkit:digital-ink-recognition:19.0.0")
+    // Search in scanned PDF pages: ML Kit's text recognition (Latin), its model from Google Play
+    // services (unbundled: the APK stays small), on the device (PdfOcr.kt).
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.1")
     // LaTeX formulas in text ($…$): JLaTeXMath (renders on a Canvas, offline).
     implementation("ru.noties:jlatexmath-android:0.2.0")
     testImplementation("junit:junit:4.13.2")

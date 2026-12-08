@@ -229,6 +229,12 @@ impl Pdf {
         Ok(sheets.len())
     }
 
+    /// Page `page` of a stored PDF drawn `width_px` wide (for OCR; background priority).
+    pub fn render_page(&self, blob: &str, page: u32, width_px: u32) -> Option<n0te_pdf::Rgba> {
+        let b = blob.to_string();
+        self.worker.call(priority::BACKGROUND, move |d| d.get(&b)?.render_page(page, width_px)).ok().and_then(|r| r.ok())
+    }
+
     /// The links on a page of a stored PDF (page points of the PDF page, top-left origin).
     pub fn links(&self, blob: &str, page: u32) -> Vec<n0te_pdf::PdfLink> {
         let b = blob.to_string();

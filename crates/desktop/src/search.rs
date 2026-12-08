@@ -4,7 +4,6 @@
 //! library; the sheets being edited here go in as they are on screen (unsaved text counts).
 
 use std::collections::HashMap;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -140,7 +139,12 @@ pub fn run(job: &Job) -> Option<Vec<PageHits>> {
         let width = if t.spec.width > 0.0 { t.spec.width } else { 595.0 };
         let mut hits = sheet.as_ref().map(|s| s.search(&job.query, width)).unwrap_or_default();
         if let (Some(pdf), Some((blob, page))) = (&job.pdf, &t.spec.pdf) {
-            hits.extend(pdf_hits(&w, &pdf.page_lines(blob, *page), &t.spec));
+            let mut lines = pdf.page_lines(blob, *page);
+            // A scanned page without a text layer: what OCR read (on any device) instead.
+            if lines.is_empty() {
+                lines = sheet.as_ref().and_then(|s| s.pdf_ocr()).unwrap_or_default();
+            }
+            hits.extend(pdf_hits(&w, &lines, &t.spec));
             hits.sort_by(|a, b| a.slips.cmp(&b.slips).then(a.y0.total_cmp(&b.y0)));
         }
         if hits.is_empty() {
@@ -185,99 +189,13 @@ pub async fn after(d: Duration) {
     let _ = rx.await;
 }
 
-/// Where the query's `words` (normalized, see [`n0te_core::search::words`]) stand in `text`:
-/// byte ranges, in order, merged. Matched like the search does — case, umlauts (ä = ae) and
-/// punctuation don't matter; a slip of the recogniser isn't marked.
-pub fn emphasis(text: &str, words: &[String]) -> Vec<Range<usize>> {
-    // The text normalized char by char, each with the bytes of the character it came from.
-    let mut norm: Vec<(char, usize, usize)> = Vec::new();
-    for (i, c) in text.char_indices() {
-        let end = i + c.len_utf8();
-        for lc in c.to_lowercase() {
-            let rep = match lc {
-                'ä' => "ae",
-                'ö' => "oe",
-                'ü' => "ue",
-                'ß' => "ss",
-                _ => "",
-            };
-            if !rep.is_empty() {
-                norm.extend(rep.chars().map(|r| (r, i, end)));
-            } else if lc.is_alphanumeric() {
-                norm.push((lc, i, end));
-            } else {
-                norm.push((' ', i, end));
-            }
-        }
-    }
-    let chars: Vec<char> = norm.iter().map(|n| n.0).collect();
-    let mut found: Vec<Range<usize>> = Vec::new();
-    for w in words {
-        let w: Vec<char> = w.chars().collect();
-        if w.is_empty() || w.len() > chars.len() {
-            continue;
-        }
-        let mut i = 0;
-        while i + w.len() <= chars.len() {
-            if chars[i..i + w.len()] == w[..] {
-                found.push(norm[i].1..norm[i + w.len() - 1].2);
-                i += w.len();
-            } else {
-                i += 1;
-            }
-        }
-    }
-    found.sort_by_key(|r| (r.start, r.end));
-    let mut out: Vec<Range<usize>> = Vec::new();
-    for r in found {
-        match out.last_mut() {
-            Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
-            _ => out.push(r),
-        }
-    }
-    out
-}
-
-/// At most about `max` characters of `text`, around its first marked word ("… context …").
-pub fn excerpt(text: &str, words: &[String], max: usize) -> String {
-    let text = text.trim();
-    let n = text.chars().count();
-    if n <= max {
-        return text.to_string();
-    }
-    let first = emphasis(text, words).first().map(|r| text[..r.start].chars().count()).unwrap_or(0);
-    let start = first.saturating_sub(max / 3).min(n - max);
-    let body: String = text.chars().skip(start).take(max).collect();
-    format!("{}{}{}", if start > 0 { "…" } else { "" }, body.trim(), if start + max < n { "…" } else { "" })
-}
+/// Where the query's words stand in a text, and a piece of it around the first: the core's
+/// (the library's search on every device uses them too).
+pub use n0te_core::search::{emphasis, excerpt};
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn marked<'a>(text: &'a str, query: &str) -> Vec<&'a str> {
-        emphasis(text, &words(query)).into_iter().map(|r| &text[r]).collect()
-    }
-
-    #[test]
-    fn marks_the_query_words_like_the_search_matches_them() {
-        assert_eq!(marked("Übung zur Konvergenz", "uebung"), vec!["Übung"]);
-        assert_eq!(marked("Grenzwert der Folge, Grenzwerte", "grenzwert"), vec!["Grenzwert", "Grenzwert"]);
-        assert_eq!(marked("Satz 3: Grenzwert-Sätze", "sätze grenzwert"), vec!["Grenzwert", "Sätze"]);
-        assert_eq!(marked("STRASSE", "straße"), vec!["STRASSE"]);
-        // Overlapping words merge into one mark; nothing found, nothing marked.
-        assert_eq!(marked("Konvergenz", "konv vergenz"), vec!["Konvergenz"]);
-        assert!(marked("Integral", "grenzwert").is_empty());
-    }
-
-    #[test]
-    fn long_lines_are_cut_around_the_first_mark() {
-        let line = "Am Anfang steht ein langer Satz über vieles, dann endlich der Grenzwert der Folge und noch mehr Text danach bis zum Ende";
-        let e = excerpt(line, &words("grenzwert"), 40);
-        assert!(e.starts_with('…') && e.ends_with('…') && e.contains("Grenzwert"), "{e}");
-        assert!(e.chars().count() <= 42);
-        assert_eq!(excerpt("kurz", &words("x"), 40), "kurz");
-    }
 
     #[test]
     fn pdf_lines_below_inserted_space_move_down() {

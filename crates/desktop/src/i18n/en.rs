@@ -1126,6 +1126,12 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Zuletzt", "Recent"),
     ("Hier ist noch nichts.", "Nothing here yet."),
     ("Nichts gefunden.", "Nothing found."),
+    // The library's search in the content (libsearch.rs).
+    ("Suche im Inhalt …", "Searching the content …"),
+    ("Im Inhalt · sucht weiter …", "In the content · still searching …"),
+    ("Im Inhalt · 1 Seite", "In the content · 1 page"),
+    ("Im Inhalt · {} Seiten", "In the content · {} pages"),
+    ("und {} weitere Seiten", "and {} more pages"),
     ("Ein Notizbuch pro Fach, das ganze Semester darin. Oder eine PDF importieren, zum Beispiel Vorlesungsfolien.", "One notebook per subject, the whole semester in it. Or import a PDF, lecture slides for example."),
     ("Seite {} · links", "Page {} · left"),
     ("Seite {} · rechts", "Page {} · right"),

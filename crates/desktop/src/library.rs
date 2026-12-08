@@ -174,6 +174,10 @@ fn body(app: &App, width: f32) -> Element<'_, Message> {
         grid_rows(&mut items, tiles, cols);
         // Where a notebook lies says something only outside its folder.
         notebooks(app, &mut items, shown, searching || !matches!(s.pick, Pick::Folder(_)), cols, cell);
+        // Searching: what the pages say, below the titles (libsearch.rs).
+        let content = if searching { crate::libsearch::section(app) } else { Vec::new() };
+        let nothing = nothing && content.is_empty();
+        items.extend(content);
         if nothing {
             items.push(text(if searching { tr("Nichts gefunden.") } else { tr("Hier ist noch nichts.") }).size(14).color(theme::p().muted).into());
         }

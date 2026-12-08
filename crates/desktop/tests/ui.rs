@@ -353,6 +353,85 @@ fn a_dropped_pdf_asks_where_it_goes() {
     assert_eq!(pdf_pages(&h), 4);
 }
 
+/// The library's search finds what the pages say — handwriting as read, typed text, a scanned
+/// PDF page's OCR — below the titles, notebook › page; a click opens the notebook at the spot.
+#[test]
+fn the_library_search_finds_what_the_pages_say() {
+    use n0te_core::ink::{Brush, InkPoint, Rect};
+    use n0te_core::notebook::{Background, SheetSpec};
+    use n0te_core::sheet::IndexLine;
+    let root = temp_root("content");
+    let lib = Library::open(&root).unwrap();
+    let nb = lib.create_notebook("Analysis").unwrap();
+    let (_, ink) = nb.add_sheet(None, 0, &SheetSpec::a4(Background::Grid)).unwrap();
+    let (_, typed) = nb.add_sheet(None, 1, &SheetSpec::a4(Background::Text)).unwrap();
+    let (_, scan) = nb.add_sheet(None, 2, &SheetSpec { pdf: Some(("b".repeat(64), 0)), ..SheetSpec::a4(Background::Blank) }).unwrap();
+    lib.save_notebook(&nb).unwrap();
+    let s = lib.load_sheet(&nb.id(), &ink).unwrap();
+    let pts: Vec<InkPoint> = (0..10).map(|i| InkPoint { x: 60.0 + i as f32 * 6.0, y: 400.0, pressure: 0.5, t_ms: 0 }).collect();
+    let st = s.add_stroke(Brush::default(), &pts).unwrap();
+    s.set_index(&[IndexLine { key: "k".into(), text: "Der Grenzwert ist 2".into(), alts: vec![], strokes: vec![st], x0: 60.0, y0: 395.0, x1: 120.0, y1: 405.0 }], &[]).unwrap();
+    lib.save_sheet(&nb.id(), &ink, &s).unwrap();
+    let t = lib.load_sheet(&nb.id(), &typed).unwrap();
+    t.set_page_text("Grenzwerte von Folgen").unwrap();
+    lib.save_sheet(&nb.id(), &typed, &t).unwrap();
+    let o = lib.load_sheet(&nb.id(), &scan).unwrap();
+    o.set_pdf_ocr(&[("Satz über Grenzwerte".into(), Rect::new(72.0, 300.0, 400.0, 320.0))]).unwrap();
+    lib.save_sheet(&nb.id(), &scan, &o).unwrap();
+    let chem = lib.create_notebook("Chemie").unwrap();
+    chem.add_sheet(None, 0, &SheetSpec::a4(Background::Grid)).unwrap();
+    lib.save_notebook(&chem).unwrap();
+    let mut h = Harness::new(App::new(&root), "tiny-skia", Size::new(1600.0, 900.0), 1.0).unwrap();
+    h.message(Message::Shelf(n0te_desktop::shelf::Msg::Query("grenzwert".into())));
+    let found = &h.app.lib_search.found;
+    assert_eq!(found.len(), 1, "only Analysis says it");
+    assert_eq!(found[0].pages.iter().map(|p| p.sheet_id.clone()).collect::<Vec<_>>(), vec![ink.clone(), typed.clone(), scan.clone()]);
+    assert!(!h.app.lib_search.busy);
+    h.frame();
+    assert!(shows(&mut h, "Im Inhalt · 3 Seiten"));
+    assert!(shows(&mut h, "Der Grenzwert ist 2"));
+    // A click on the hit opens the notebook at that spot.
+    let at = h.bounds_of(n0te_desktop::libsearch::hit_id(&nb.id(), &ink)).expect("the hit shows").center();
+    h.click(at);
+    let o = open(&h);
+    assert_eq!(o.id, nb.id());
+    h.events(&[]);
+    let o = open(&h);
+    let page = o.pages.pages.iter().find(|p| p.placed.sheet_id == ink).unwrap().placed.rect;
+    let v = o.camera.view_rect();
+    assert!(v.contains(page.x0 + 90.0, page.y0 + 400.0), "the spot is in view: {v:?}");
+    // Back in the library, another query; emptied, nothing is searched.
+    h.message(Message::Back);
+    h.message(Message::Shelf(n0te_desktop::shelf::Msg::Query("folgen".into())));
+    assert_eq!(h.app.lib_search.found.first().map(|f| f.pages.len()), Some(1));
+    h.message(Message::Shelf(n0te_desktop::shelf::Msg::ClearQuery));
+    assert!(h.app.lib_search.found.is_empty());
+}
+
+/// What the background reader read (handwriting lines, a scanned page's OCR) goes into the
+/// sheets without counting as an edit, and the open notebook isn't reloaded for it.
+#[test]
+fn what_the_background_reader_read_is_stored_quietly() {
+    use n0te_core::ink::{Brush, InkPoint, Rect};
+    use n0te_core::sheet::IndexLine;
+    let mut h = opened("indexer");
+    let o = open(&h);
+    let id = o.id.clone();
+    let sheet = o.pages.pages[0].placed.sheet_id.clone();
+    let s = h.app.lib.load_sheet(&id, &sheet).unwrap();
+    let pts: Vec<InkPoint> = (0..10).map(|i| InkPoint { x: 60.0 + i as f32 * 6.0, y: 300.0, pressure: 0.5, t_ms: 0 }).collect();
+    let st = s.add_stroke(Brush::default(), &pts).unwrap();
+    h.app.lib.save_sheet(&id, &sheet, &s).unwrap();
+    let file = h.app.lib.sheet_file(&id, &sheet).unwrap();
+    let before = std::fs::metadata(&file).unwrap().modified().unwrap();
+    let line = IndexLine { key: "neu".into(), text: "Integral".into(), alts: vec![], strokes: vec![st], x0: 60.0, y0: 295.0, x1: 120.0, y1: 305.0 };
+    h.message(Message::IndexRead(vec![n0te_desktop::indexer::Read { notebook: id.clone(), sheet: sheet.clone(), put: vec![line], drop: vec![], ocr: Some(vec![("Folie 1".into(), Rect::new(10.0, 10.0, 90.0, 30.0))]) }]));
+    let s = h.app.lib.load_sheet(&id, &sheet).unwrap();
+    assert!(s.index_lines().iter().any(|l| l.text == "Integral"));
+    assert_eq!(s.pdf_ocr().map(|l| l.len()), Some(1));
+    assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), before, "stored quietly: the page keeps its time");
+}
+
 /// A dropped `.n0te` notebook that is new here asks for its folder; one already here merges
 /// without asking.
 #[test]

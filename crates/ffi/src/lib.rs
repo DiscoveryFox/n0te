@@ -22,6 +22,7 @@ mod android;
 mod edit;
 mod instruments;
 mod laser;
+mod search;
 mod tape;
 pub mod sync;
 
@@ -1297,7 +1298,16 @@ impl NotebookHandle {
             }
             if let (Some(svc), Some((blob, page))) = (&pdf, &spec.pdf) {
                 let bands = spec.bands();
-                for (text, r) in svc.page_lines(blob, *page) {
+                let mut lines = svc.page_lines(blob, *page);
+                // A scanned page without a text layer: what OCR read (on any device) instead.
+                if lines.is_empty() {
+                    lines = match open.iter().find(|(s, _)| *s == sheet_id) {
+                        Some((_, h)) => lock(&h.sheet).pdf_ocr(),
+                        None => self.lib.inner.load_sheet(&id, &sheet_id).ok().and_then(|s| s.pdf_ocr()),
+                    }
+                    .unwrap_or_default();
+                }
+                for (text, r) in lines {
                     if let Some(slips) = score(&w, &normalize(&text)) {
                         // Where that line lies now (space inserted into the page moves the PDF below it down).
                         let shift = bands.iter().find(|b| r.y0 >= b.src && r.y0 < b.src + b.len).map(|b| b.dst - b.src).unwrap_or(0.0);

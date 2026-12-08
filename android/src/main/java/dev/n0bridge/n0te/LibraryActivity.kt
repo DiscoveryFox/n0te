@@ -89,6 +89,10 @@ class LibraryActivity : ComponentActivity() {
     private var dropOn by mutableStateOf<String?>(null)
     private val targets = HashMap<String, androidx.compose.ui.geometry.Rect>()
     private var query by mutableStateOf("")
+    /** The search in the content (ContentSearch.kt): what it found so far, whether it still runs. */
+    private val contentSearch = ContentSearch()
+    private var content by mutableStateOf<List<uniffi.n0te_ffi.FfiNotebookFound>>(emptyList())
+    private var contentBusy by mutableStateOf(false)
     private var byName by mutableStateOf(Settings.str("lib_sort", "modified") == "name")
     /** Several notebooks picked at once (null: not picking). */
     private var picked by mutableStateOf<Set<String>?>(null)
@@ -653,6 +657,12 @@ class LibraryActivity : ComponentActivity() {
         val all = list
         val p = place
         val searching = query.isNotBlank()
+        // The content is searched 250 ms after the last key (an older search stops).
+        androidx.compose.runtime.LaunchedEffect(query) {
+            if (query.isBlank()) { contentSearch.stop(); content = emptyList(); contentBusy = false; return@LaunchedEffect }
+            kotlinx.coroutines.delay(250)
+            contentSearch.run(query.trim(), { content = it }, { contentBusy = it })
+        }
         val order = compareByDescending<Entry> { it.pinned }.then(if (byName) compareBy { it.title.lowercase() } else compareByDescending { it.modified })
         val shown = all.orEmpty().filter { e ->
             if (searching) LibraryOrg.matches(e.title, e.folder, e.tags, query)
@@ -733,7 +743,9 @@ class LibraryActivity : ComponentActivity() {
                         // Inside a folder: a new subfolder after its subfolders (a tile, or a row in the list).
                         if (!searching && p is LibraryOrg.Place.Folder) item(key = "newfolder:${p.path}") { NewFolderTile(p.path) }
                         notebooks(shown, showFolder = searching || p !is LibraryOrg.Place.Folder)
-                        if (shown.isEmpty() && subfolders.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                        // Searching: what the pages say, below the titles.
+                        if (searching) item(span = { GridItemSpan(maxLineSpan) }, key = "content") { ContentResults(content, contentBusy) { nb, sheet -> open(nb, sheet) } }
+                        if (shown.isEmpty() && subfolders.isEmpty() && (!searching || (content.isEmpty() && !contentBusy))) item(span = { GridItemSpan(maxLineSpan) }) {
                             Text(if (searching) "Nichts gefunden." else "Hier ist noch nichts.", color = Ui.Muted, fontSize = 14.sp)
                         }
                     }

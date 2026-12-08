@@ -19,6 +19,45 @@ pub fn recognize(strokes: &[&[InkPoint]]) -> Vec<String> {
 }
 
 fn read(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<String>> {
+    read_image(&image_of(w, h, rgba)?)
+}
+
+/// The lines of text in a picture of a PDF page without a text layer (ocr.rs): each line's best
+/// reading and box (px, top-left origin), top to bottom.
+pub fn read_page(w: u32, h: u32, rgba: &[u8]) -> Vec<(String, [f32; 4])> {
+    let Some(image) = image_of(w, h, rgba) else { return Vec::new() };
+    let request = VNRecognizeTextRequest::new();
+    request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
+    let langs: Vec<Retained<NSString>> = languages().iter().map(|l| NSString::from_str(l)).collect();
+    request.setRecognitionLanguages(&NSArray::from_retained_slice(&langs));
+    request.setUsesLanguageCorrection(true);
+    let handler = unsafe { VNImageRequestHandler::initWithCGImage_options(VNImageRequestHandler::alloc(), &image, &NSDictionary::new()) };
+    let as_request: Retained<VNRequest> = Retained::into_super(Retained::into_super(request.clone()));
+    if handler.performRequests_error(&NSArray::from_retained_slice(&[as_request])).is_err() {
+        return Vec::new();
+    }
+    let Some(results) = request.results() else { return Vec::new() };
+    let (fw, fh) = (w as f64, h as f64);
+    let mut out: Vec<(String, [f32; 4])> = Vec::new();
+    for obs in results.iter() {
+        let Some(best) = obs.topCandidates(1).iter().next().map(|c| c.string().to_string()) else { continue };
+        // Vision's box is a part of the picture with its origin bottom left.
+        let b = unsafe { obs.boundingBox() };
+        let (x0, y1) = (b.origin.x * fw, (1.0 - b.origin.y) * fh);
+        let (x1, y0) = (x0 + b.size.width * fw, y1 - b.size.height * fh);
+        out.push((best, [x0 as f32, y0 as f32, x1 as f32, y1 as f32]));
+    }
+    out.sort_by(|a, b| a.1[1].total_cmp(&b.1[1]));
+    out
+}
+
+/// The languages Vision reads, the app's first.
+fn languages() -> [&'static str; 2] {
+    if crate::i18n::lang() == crate::i18n::Lang::En { ["en-US", "de-DE"] } else { ["de-DE", "en-US"] }
+}
+
+/// A `w` × `h` RGBA picture (opaque, rows packed) as a CGImage.
+fn image_of(w: u32, h: u32, rgba: &[u8]) -> Option<objc2_core_foundation::CFRetained<CGImage>> {
     let data = CFData::from_bytes(rgba);
     let provider = CGDataProvider::with_cf_data(Some(&data))?;
     let space = CGColorSpace::new_device_rgb()?;
@@ -38,13 +77,13 @@ fn read(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<String>> {
             CGColorRenderingIntent::RenderingIntentDefault,
         )
     }?;
-    read_image(&image)
+    Some(image)
 }
 
 fn read_image(image: &CGImage) -> Option<Vec<String>> {
     let request = VNRecognizeTextRequest::new();
     request.setRecognitionLevel(VNRequestTextRecognitionLevel::Accurate);
-    let langs: Vec<Retained<NSString>> = ["de-DE", "en-US"].iter().map(|l| NSString::from_str(l)).collect();
+    let langs: Vec<Retained<NSString>> = languages().iter().map(|l| NSString::from_str(l)).collect();
     request.setRecognitionLanguages(&NSArray::from_retained_slice(&langs));
     request.setUsesLanguageCorrection(true);
     // Single words and short lines are what notes have.

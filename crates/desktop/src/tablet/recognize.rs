@@ -216,6 +216,13 @@ mod win {
             container.AddStroke(&stroke)?;
         }
         let rec = InkRecognizerContainer::new()?;
+        // In the app's language (German unless English is set) where Windows has that reader.
+        let want: &[&str] = if crate::i18n::lang() == crate::i18n::Lang::En { &["English", "Englisch"] } else { &["Deutsch", "German"] };
+        if let Ok(all) = rec.GetRecognizers()
+            && let Some(r) = all.into_iter().find(|r| r.Name().is_ok_and(|n| want.iter().any(|w| n.to_string().contains(w))))
+        {
+            let _ = rec.SetDefaultRecognizer(&r);
+        }
         let results = rec.RecognizeAsync(&container, InkRecognitionTarget::All)?.join()?;
         // One result per word: the line is the words' best readings; the others vary the first word.
         let mut best = Vec::new();

@@ -114,6 +114,10 @@ pub enum Message {
     BoardPages(crate::board_pages::Msg),
     /// Slide mode of the active pane (slides.rs).
     Slides(crate::slides::Msg),
+    /// The library's search in the content (libsearch.rs).
+    LibSearch(crate::libsearch::Msg),
+    /// What the background reader read on pages of the notebooks on screen (indexer.rs).
+    IndexRead(Vec<crate::indexer::Read>),
     ShowExport(bool),
     ExportMode(ExportWhat),
     /// PDF export: side pages at the end (else right after their page); remembered.
@@ -462,6 +466,10 @@ pub struct App {
     pub incoming: Option<crate::importer::Incoming>,
     /// "In Seiten umwandeln …" open for a board (board_pages.rs).
     pub board_pages: Option<crate::board_pages::Dialog>,
+    /// The library's search in the content (libsearch.rs).
+    pub lib_search: crate::libsearch::State,
+    /// Reads every page of the notebooks on screen for the search (indexer.rs).
+    pub indexer: crate::indexer::Indexer,
     /// Export panel open, with the main sheets picked for "Auswahl".
     pub export: Option<HashSet<String>>,
     /// The scope chosen in the export dialog.
@@ -646,6 +654,8 @@ impl App {
             pdfs: Vec::new(),
             incoming: None,
             board_pages: None,
+            lib_search: Default::default(),
+            indexer: Default::default(),
             export: None,
             export_mode: ExportWhat::All,
             last_export: None,
@@ -1540,6 +1550,8 @@ impl App {
             Message::Incoming(m) => return self.on_incoming(m),
             Message::BoardPages(m) => return self.on_board_pages(m),
             Message::Slides(m) => return self.on_slides(m),
+            Message::LibSearch(m) => return self.on_lib_search(m),
+            Message::IndexRead(r) => self.on_index_read(r),
             Message::ShowExport(on) => {
                 self.export = on.then(HashSet::new);
                 self.export_mode = ExportWhat::All;
@@ -1694,7 +1706,8 @@ impl App {
                         self.refresh_open(&nb, true, &[]);
                     }
                 }
-                return poll;
+                // Every page of the notebooks on screen read for the search (indexer.rs).
+                return Task::batch([poll, self.index_tick()]);
             }
             Message::Polled(p) => {
                 self.devices = p.devices;
@@ -2400,7 +2413,12 @@ impl App {
             }
             Message::EditPlot(sheet, id) => return self.edit_plot(&sheet, &id),
             Message::InsertPlot => return self.insert_plot(),
-            Message::Shelf(m) => return self.on_shelf(m),
+            Message::Shelf(m) => {
+                // The query changed: the content is searched too (libsearch.rs).
+                let before = self.shelf.query.trim().to_string();
+                let task = self.on_shelf(m);
+                return if self.shelf.query.trim() != before { Task::batch([task, self.content_typed()]) } else { task };
+            }
             Message::Outline(m) => return self.on_outline(m),
             Message::Pane(key, m) => return self.in_pane(key, |app| app.handle(*m)).map(|task| split::routed(key, task)).unwrap_or_else(Task::none),
             Message::Activate(key) => self.activate(key),

@@ -1473,6 +1473,8 @@ class NotebookActivity : ComponentActivity() {
             if (!defaultSizeApplied && m.placed.isNotEmpty()) {
                 defaultSizeApplied = true
                 applyReadOnly()
+                // Scanned PDF pages nobody read yet: read for the search, in the background (PdfOcr.kt).
+                PdfOcr.start(m.nb)
                 // Opened because the owner summoned us: go where it looks (after the camera is set).
                 SyncHub.takeSummon(nbId)?.let { e -> view.postDelayed({ summonedTo(e) }, 500) }
                 // New pages get this notebook's paper (as created), not the global default.
