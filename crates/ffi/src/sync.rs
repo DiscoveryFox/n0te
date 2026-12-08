@@ -89,6 +89,9 @@ pub struct FfiGuest {
     /// Its id (presence and live strokes carry it).
     pub device: String,
     pub write: bool,
+    /// "" for our guest; else the own device it is the guest of (the laptop's guest, seen
+    /// here): let in, removed and summoned through it.
+    pub via: String,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -179,7 +182,7 @@ fn device(d: n0te_sync::DeviceInfo) -> FfiDevice {
 }
 
 fn guest(g: n0te_sync::GuestInfo) -> FfiGuest {
-    FfiGuest { invite: g.invite, notebook: g.notebook, name: g.name, device: g.device, write: g.role == Role::ReadWrite }
+    FfiGuest { invite: g.invite, notebook: g.notebook, name: g.name, device: g.device, write: g.role == Role::ReadWrite, via: g.via.unwrap_or_default() }
 }
 
 fn role(r: Role) -> FfiRole {

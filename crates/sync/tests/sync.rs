@@ -787,3 +787,58 @@ fn the_library_mark_says_whether_a_notebook_reached_the_other_devices() {
     let a = engine(&ra, "Laptop");
     assert_eq!(verdict(&a, &nb), "behind", "remembered as not synced");
 }
+
+#[test]
+fn the_laptops_guests_show_on_the_tablet_which_may_let_them_in_and_remove_them() {
+    // The laptop invited; the guests connect to it. Before 0.47 the paired tablet never heard of
+    // them (its guest menu stayed empty, their frames had no name).
+    let (rl, rt, rg, rh) = (root("rg-l"), root("rg-t"), root("rg-g"), root("rg-h"));
+    let laptop = engine(&rl, "Laptop");
+    let tablet = engine(&rt, "Tablet");
+    pair(&laptop, &tablet);
+    wait("online", || laptop.devices().iter().all(|d| d.online) && tablet.devices().iter().all(|d| d.online));
+    let (nb, sheet) = notebook_with_strokes(&rl, "Seminar", 1);
+    wait("the tablet has the notebook", || strokes(&rt, &nb, &sheet) == 1);
+    let tablet_events = tablet.events().unwrap();
+    let mia = engine(&rg, "Mia");
+    mia.join(&laptop.create_invite(&nb, Role::ReadWrite, 0).unwrap()).unwrap();
+    let laptop_id = laptop.node_id();
+    wait("the tablet lists Mia as the laptop's guest", || tablet.status().guests.iter().any(|g| g.device == mia.node_id() && g.name == "Mia" && g.notebook == nb && g.via.as_deref() == Some(laptop_id.as_str())));
+    assert!(laptop.status().guests.iter().all(|g| g.via.is_none()), "the laptop's own guests have no via");
+    wait_event(&tablet_events, "Mia joined, told on the tablet", |e| matches!(e, Event::GuestJoined { name, .. } if name == "Mia"));
+
+    // Her view and her live strokes reach the tablet, as hers.
+    let mia_id = mia.node_id();
+    for _ in 0..20 {
+        mia.send_presence(&nb, Some(&sheet), [0.0, 0.0, 100.0, 100.0], 1.0, None);
+        std::thread::sleep(Duration::from_millis(50));
+        if tablet_events.try_iter().any(|e| matches!(&e, Event::Presence { device, .. } if *device == mia_id)) {
+            break;
+        }
+    }
+    let brush = LiveBrush { width: 2.0, thinning: 0.5, color: 0xFF00_0000, kind: 0 };
+    mia.send_live_stroke(&nb, &sheet, 7, 0, brush, &[0u8; 32], false);
+    wait_event(&tablet_events, "Mia's live stroke on the tablet", |e| matches!(e, Event::LiveStroke { device, stroke: 7, .. } if *device == mia_id));
+
+    // Ben knocks at the laptop's door: the tablet lets him in.
+    let ben = engine(&rh, "Ben");
+    let link = laptop.create_invite_with(&nb, Role::Read, 0, InviteOptions { approve: true, ..Default::default() }).unwrap();
+    std::thread::scope(|sc| {
+        let joining = sc.spawn(|| ben.join(&link));
+        wait("the tablet sees Ben waiting", || tablet.status().waiting.iter().any(|g| g.name == "Ben"));
+        tablet.admit(&ben.node_id(), true).unwrap();
+        assert_eq!(joining.join().unwrap().unwrap(), nb);
+    });
+    wait("Ben is in, on the tablet too", || tablet.status().guests.iter().any(|g| g.name == "Ben") && tablet.status().waiting.is_empty());
+
+    // The tablet removes Mia: the laptop sends her away and won't let her back in.
+    tablet.remove_guest(&mia_id).unwrap();
+    wait("Mia is gone at the laptop", || !laptop.status().guests.iter().any(|g| g.device == mia_id));
+    wait("and on the tablet", || !tablet.status().guests.iter().any(|g| g.device == mia_id));
+    assert!(laptop.list_invites().iter().any(|i| i.banned.iter().any(|b| b.device == mia_id)));
+    assert!(tablet.remove_guest(&mia_id).is_err(), "nobody has her any more");
+
+    // The laptop goes: its guests go from the tablet's list.
+    drop(laptop);
+    wait("the laptop's guests are gone from the tablet", || tablet.status().guests.iter().all(|g| g.via.is_none()));
+}
