@@ -169,6 +169,7 @@ pub(crate) enum Command {
     Reload,
     Stop,
     /// The page's visible area: `w` × `h` page px on a screen with `scale` px per page px.
+    #[cfg_attr(not(windows), allow(dead_code))]
     Resize(u32, u32, f32),
     Input(WebInput),
     /// The pane got the keyboard (the page takes the focus, its caret shows) or lost it (the page
