@@ -11,6 +11,7 @@
 //!   n0te-sync set-options <invite> [--approve] [--single] | set-pin <invite> <pin|off>
 //!   n0te-sync admit <device> | deny <device>         let a waiting guest in / turn it away
 //!   n0te-sync remove-guest <device> | allow-again <invite> <device>
+//!   n0te-sync lead <notebook> on|off [device]       guests (all or one) follow this view
 //!   n0te-sync join <link> [--pin P] | leave <invite-id>
 //!   n0te-sync remove-device <id>
 //!   n0te-sync history <notebook> | restore <notebook> <unix-seconds> | checkpoint

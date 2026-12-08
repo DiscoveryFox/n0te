@@ -143,6 +143,12 @@ pub enum Live {
     /// (and when the look changes), as a message, not a datagram, so it isn't lost; passed on
     /// like [`Live::Laser`]. Receivers keep the last look per `who`.
     LaserLook { notebook: String, who: String, colour: u32, size: f32, trail: u8 },
+    /// "Follow me", which the guest can't end (added after 0.47; older peers can't decode it
+    /// and ignore it: their guests don't follow). An own device asks the owner to lead its
+    /// guests in `notebook` (all of them, also later ones, or only `guest`) with that device's
+    /// view (`on`) or to let them go; the owner tells each guest it leads (`guest` None there).
+    /// Never accepted from a guest: a guest can't lead anyone.
+    Lead { notebook: String, guest: Option<String>, on: bool },
 }
 
 /// A guest of the owner as its own devices hear of it ([`Live::Guests`]).

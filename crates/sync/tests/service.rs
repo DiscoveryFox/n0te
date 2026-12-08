@@ -120,4 +120,13 @@ fn gui_session_gets_events_and_sends_live_commands() {
     tablet.set_laser_look(n0te_core::laser::Pointer::new(green, 0.7, n0te_core::laser::Trail::Dot));
     tablet.send_laser("nb1", "s1", &[[1.0, 2.0, 3.0]], false);
     recv_until(&lines, "the tablet's laser look", |v| v["t"] == "laser_look" && v["who"] == tablet_id.as_str() && v["colour"] == green && v["trail"] == 0);
+    // "Alle folgen mir" and one guest, as the apps ask for it and read it back.
+    let leads = |nb: &str| -> Value { serde_json::from_str(request(&sock, &["leads-json", nb])["out"].as_str().unwrap()).unwrap() };
+    assert_eq!(leads("nb1"), serde_json::json!({ "all": false, "guests": [] }));
+    assert_eq!(request(&sock, &["lead", "nb1", "on"])["ok"], true);
+    assert_eq!(request(&sock, &["lead", "nb1", "on", tablet_id.as_str()])["ok"], true);
+    assert_eq!(leads("nb1"), serde_json::json!({ "all": true, "guests": [tablet_id] }));
+    assert_eq!(request(&sock, &["lead", "nb1", "off"])["ok"], true);
+    assert_eq!(request(&sock, &["lead", "nb1", "on", "kein-gerät"])["ok"], false);
+    assert_eq!(leads("nb1")["all"], false);
 }

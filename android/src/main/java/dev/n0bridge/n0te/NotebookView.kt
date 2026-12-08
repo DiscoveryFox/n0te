@@ -176,6 +176,11 @@ class NotebookView(context: Context) : View(context) {
     val remoteInk = HashMap<String, RemoteInk>()
     /** Follow this device's view (live session). */
     var followDevice: String? = null
+    /** Led by the owner: moving by hand doesn't end following, the view goes back when the fingers lift. */
+    var followLocked = false
+    /** Where [followDevice] looks last (sheet, rect in its points): where a locked view goes back to. */
+    private var followAt: Pair<String, RectF>? = null
+    private var snapBack = false
     private var liveStrokeId = 0L
     private var liveSent = 0
     private var liveSeq = 0
@@ -1368,6 +1373,8 @@ class NotebookView(context: Context) : View(context) {
 
     /** A device left: its frame goes. */
     fun hideRemote(device: String) {
+        // Followed and looking nowhere: nothing to go back to meanwhile.
+        if (device == followDevice) followAt = null
         // Its strokes being drawn go with it (a device that left never finishes them).
         val ink = remoteInk.keys.removeAll { it.startsWith("$device/") }
         if (remotes.remove(device) != null || ink) invalidate()
@@ -1381,8 +1388,14 @@ class NotebookView(context: Context) : View(context) {
     /** Another device's view: shown as a frame; followed if it is the one to follow. */
     fun showRemote(device: String, view: RemoteView) {
         remotes[device] = view
-        if (followDevice == device) lookAt(view.sheetId, view.rect)
+        if (followDevice == device) followTo(view.sheetId, view.rect)
         invalidate()
+    }
+
+    /** The followed device looks at [rect] of [sheetId]: there (and back there after a locked hand move). */
+    fun followTo(sheetId: String, rect: RectF) {
+        followAt = sheetId to RectF(rect)
+        lookAt(sheetId, rect)
     }
 
     /** Last known view of another device (null: it hasn't shown where it looks). */
@@ -1408,6 +1421,8 @@ class NotebookView(context: Context) : View(context) {
     /** Moving the page by hand ends following (it would snap back with the next update). */
     private fun breakFollow() {
         if (followDevice == null) return
+        // Led: it can't end here; the view goes back when the fingers lift.
+        if (followLocked) { snapBack = true; return }
         followDevice = null
         listener?.onFollowStopped()
     }
@@ -4334,6 +4349,11 @@ class NotebookView(context: Context) : View(context) {
             afterPinch = false
             gesture = Gesture.NONE
             velocity?.recycle(); velocity = null
+            if (snapBack) {
+                snapBack = false
+                val at = followAt
+                if (followLocked && at != null) lookAt(at.first, at.second)
+            }
         }
     }
 

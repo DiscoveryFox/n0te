@@ -63,6 +63,13 @@ pub struct Polled {
     pub waiting: Vec<live::Guest>,
     /// Per notebook how far it got to the other devices (asked only while the library shows).
     pub marks: Option<HashMap<String, live::SyncMark>>,
+    /// Whom this device leads in the notebooks on screen ([`App::leading`]).
+    pub leading: HashMap<String, (bool, Vec<String>)>,
+}
+
+/// Whom this device leads in each of `notebooks` that has guests (asks the service).
+fn leading_in(notebooks: &[String], guests: &[live::Guest]) -> HashMap<String, (bool, Vec<String>)> {
+    notebooks.iter().filter(|nb| guests.iter().any(|g| &g.notebook == *nb)).filter_map(|nb| Some((nb.clone(), live::leading(nb)?))).collect()
 }
 
 #[derive(Debug, Clone)]
@@ -170,8 +177,13 @@ pub enum Message {
     Summon(Option<String>),
     /// Look where a device looks (last view it showed).
     JumpTo(String),
-    /// As a guest: follow the owner's view on / off.
+    /// As a guest: follow the owner's view on / off (off also stops following a guest).
     FollowHost(bool),
+    /// Owner: follow a guest's view (its device id) on / off.
+    FollowGuest(String, bool),
+    /// Owner: one guest (or all, also later ones: None) follows this view and can't stop it, or
+    /// is let go.
+    Lead(Option<String>, bool),
     /// Open / close an invite's settings in the share panel.
     ToggleInvite(String),
     /// Waiting guest: let in (true) or turn away.
@@ -551,8 +563,15 @@ pub struct App {
     pub removing: Option<String>,
     /// Joining an invite with a PIN: what's typed so far (Some: the field shows).
     pub join_pin: Option<String>,
-    /// As a guest: following the owner's view (its device id).
+    /// Following another device's view (its id): as a guest the owner's, as owner a guest's.
     pub follow_host: Option<String>,
+    /// Owner: whom this device leads per notebook (all guests, guests one by one).
+    pub leading: HashMap<String, (bool, Vec<String>)>,
+    /// As a guest: notebooks whose owner leads this view (→ its device id). Moving by hand
+    /// doesn't end it: the view goes back.
+    pub led: HashMap<String, String>,
+    /// Led and moved by hand: when (it goes back on lifting, or after a moment).
+    led_moved: Option<Instant>,
     /// Summoned into a notebook that wasn't open: it was opened; this is where to go (notebook,
     /// sheet, view, who) once its view knows its size.
     pub pending_summon: Option<(String, String, [f32; 4], String)>,
@@ -735,6 +754,9 @@ impl App {
             removing: None,
             join_pin: None,
             follow_host: None,
+            leading: HashMap::new(),
+            led: HashMap::new(),
+            led_moved: None,
             pending_summon: None,
             last_views: std::collections::HashMap::new(),
             laser_looks: HashMap::new(),
@@ -1048,8 +1070,8 @@ impl App {
         self.headings_due.remove(nb);
         self.presence_at.remove(nb);
         self.tablet_forget(nb);
-        // Following its owner (as a guest) ends with it.
-        if self.joined.iter().any(|j| j.notebook == nb && self.follow_host.as_deref() == Some(j.owner.as_str())) {
+        // Following its owner (as a guest) or one of its guests ends with it.
+        if self.joined.iter().any(|j| j.notebook == nb && self.follow_host.as_deref() == Some(j.owner.as_str())) || self.guests.iter().any(|g| g.notebook == nb && self.follow_host.as_deref() == Some(g.device.as_str())) {
             self.follow_host = None;
         }
         if self.watched(nb)
@@ -1254,8 +1276,11 @@ impl App {
                 {
                     o.camera = o.pages.camera_for(i, &c);
                 }
-                // Moved by hand (not resized): following the owner ends (it would snap back).
-                if speaks && before.viewport == c.viewport && self.follow_host.take().is_some() {
+                // Moved by hand (not resized): following ends (it would snap back). Led by the
+                // owner, it doesn't: the view goes back to the owner's when the hand lets go.
+                if speaks && before.viewport == c.viewport && self.led.contains_key(&id) {
+                    self.led_moved = Some(Instant::now());
+                } else if speaks && before.viewport == c.viewport && self.follow_host.take().is_some() {
                     self.say(tr("Folgen beendet"));
                 }
                 self.follow_notes();
@@ -1593,6 +1618,9 @@ impl App {
             // A field takes the focus on the press, a button's dialog (rename, new folder) right
             // after the lift: a short pause later is when to look.
             Message::Lifted(touch) => {
+                if self.led_moved.is_some() {
+                    self.back_to_leader();
+                }
                 // A page dragged in the outline whose row lost the drag (its list scrolled): the
                 // release anywhere ends it.
                 let end = match &self.screen {
@@ -1798,6 +1826,10 @@ impl App {
                 return self.handle(Message::TickRest);
             }
             Message::TickRest => {
+                // Led and moved by the wheel (no lift): back to the owner's view after a moment.
+                if self.led_moved.is_some_and(|t| t.elapsed().as_millis() > 600) {
+                    self.back_to_leader();
+                }
                 // The toast goes by itself (Android's flash): longer with "Öffnen" or "Rückgängig".
                 if let (Some(said), Some(at)) = (&self.status, self.status_at) {
                     let action = self.last_export.is_some() || self.undo_delete.is_some() || self.tablet.snipped.is_some();
@@ -1829,8 +1861,16 @@ impl App {
                             // Asked on another thread: four round trips to the service (each up to
                             // seconds when it is busy) held up the window every 10 s.
                             self.devices_at = Some(Instant::now());
+                            let on_screen = match &self.screen {
+                                Screen::Notebook(s) => s.notebooks(),
+                                Screen::Library => Vec::new(),
+                            };
                             poll = Task::perform(
-                                async move { Box::new(Polled { devices: live::devices(), guests: live::guests(), joined: live::joined(), waiting: live::waiting(), marks: library.then(live::sync_marks) }) },
+                                async move {
+                                    let guests = live::guests();
+                                    let leading = leading_in(&on_screen, &guests);
+                                    Box::new(Polled { devices: live::devices(), guests, joined: live::joined(), waiting: live::waiting(), marks: library.then(live::sync_marks), leading })
+                                },
                                 Message::Polled,
                             );
                         }
@@ -1862,6 +1902,7 @@ impl App {
                     if let Some(m) = p.marks {
                         self.sync_marks = m;
                     }
+                    self.leading = p.leading;
                 }
             }
             Message::Live(e) => return self.on_live(e),
@@ -2123,6 +2164,45 @@ impl App {
                     && let Some(key) = self.pane_showing(&nb)
                 {
                     self.in_pane(key, |app| app.look_at(&sheet, r));
+                }
+            }
+            Message::FollowGuest(device, on) => {
+                self.follow_host = on.then(|| device.clone());
+                if let Some((sheet, r)) = self.last_views.get(&device).cloned().filter(|_| on)
+                    && let Some(key) = self.notebook_id().and_then(|nb| self.pane_showing(&nb))
+                {
+                    self.in_pane(key, |app| app.look_at(&sheet, r));
+                }
+            }
+            Message::Lead(guest, on) => {
+                let Some(nb) = self.notebook_id() else { return Task::none() };
+                let mut args = vec!["lead", nb.as_str(), if on { "on" } else { "off" }];
+                args.extend(guest.as_deref());
+                match live::request(&args) {
+                    Ok(_) => {
+                        let (all, one) = self.leading.entry(nb.clone()).or_default();
+                        match &guest {
+                            None => *all = on,
+                            Some(g) => {
+                                one.retain(|x| x != g);
+                                if on {
+                                    one.push(g.clone());
+                                }
+                            }
+                        }
+                        let name = guest.as_ref().map(|g| self.guests.iter().find(|x| &x.device == g).map(|x| x.name.clone()).unwrap_or_else(|| tr("Der Gast").into()));
+                        self.say(match (name, on) {
+                            (Some(n), true) => trf("{} folgt dir", &[&n]),
+                            (Some(n), false) => trf("{} folgt dir nicht mehr", &[&n]),
+                            (None, true) => tr("Alle folgen dir").into(),
+                            (None, false) => tr("Alle folgen dir nicht mehr").into(),
+                        });
+                        // Where this view is, right away.
+                        if on {
+                            self.send_presence_all();
+                        }
+                    }
+                    Err(e) => self.say(trf("Folgen lassen: {}", &[&e])),
                 }
             }
             Message::ToggleInvite(id) => {
@@ -2919,11 +2999,14 @@ impl App {
             }
             LiveEvent::Presence { device, notebook, sheet, viewport, laser, .. } => {
                 let Some(owner) = self.pane_showing(&notebook) else { return Task::none() };
-                if let Some(s) = &sheet {
-                    self.last_views.insert(device.clone(), (s.clone(), viewport));
+                match &sheet {
+                    Some(s) => _ = self.last_views.insert(device.clone(), (s.clone(), viewport)),
+                    // Looking nowhere: nothing to jump to (a guest it leads is free meanwhile).
+                    None => _ = self.last_views.remove(&device),
                 }
-                // Following the owner (as a guest): the pane that speaks for the notebook goes there.
-                if self.follow_host.as_deref() == Some(device.as_str())
+                // Following (a guest the owner, the owner a guest; led by the owner): the pane
+                // that speaks for the notebook goes there.
+                if (self.follow_host.as_deref() == Some(device.as_str()) || self.led.get(&notebook) == Some(&device))
                     && let Some(s) = &sheet
                 {
                     let s = s.clone();
@@ -3056,6 +3139,10 @@ impl App {
                 }
             }
             LiveEvent::Guest { name, on, device, .. } => {
+                // Following a guest who left ends.
+                if !on && self.follow_host.as_deref() == Some(device.as_str()) {
+                    self.follow_host = None;
+                }
                 self.say(if on { trf("{} ist dazugekommen", &[&name]) } else { trf("{} ist gegangen", &[&self.guests.iter().find(|g| g.device == device).map(|g| g.name.clone()).unwrap_or_else(|| tr("Ein Gast").into())]) });
                 if !on && let Screen::Notebook(s) = &self.screen {
                     let gone = self.guests.iter().find(|g| g.device == device).map(|g| g.name.clone());
@@ -3105,6 +3192,24 @@ impl App {
                         self.pending_summon = Some((notebook, sheet, viewport, name));
                     }
                 }
+            }
+            LiveEvent::Lead { device, notebook, on } => {
+                let name = self.joined.iter().find(|j| j.owner == device).map(|j| j.owner_name.clone()).unwrap_or_else(|| tr("Der Besitzer").into());
+                if !on {
+                    if self.led.remove(&notebook).is_some() {
+                        self.led_moved = None;
+                        self.say(trf("{} führt nicht mehr", &[&name]));
+                    }
+                    return Task::none();
+                }
+                self.led.insert(notebook.clone(), device.clone());
+                // There at once, if the owner's view is known (its next one comes anyway).
+                if let Some((sheet, r)) = self.last_views.get(&device).cloned()
+                    && let Some(key) = self.pane_showing(&notebook)
+                {
+                    self.in_pane(key, |app| app.look_at(&sheet, r));
+                }
+                self.say(trf("{} führt · deine Ansicht geht mit", &[&name]));
             }
             LiveEvent::Role { write, .. } => {
                 self.refresh_guests();
@@ -3181,6 +3286,11 @@ impl App {
             self.guests = live::guests();
             self.joined = live::joined();
             self.waiting = live::waiting();
+            let on_screen = match &self.screen {
+                Screen::Notebook(s) => s.notebooks(),
+                Screen::Library => Vec::new(),
+            };
+            self.leading = leading_in(&on_screen, &self.guests);
         }
     }
 
@@ -3199,6 +3309,18 @@ impl App {
             self.reveal(sheet, r);
         }
         self.look_at(sheet, r)
+    }
+
+    /// Led by the owner and moved by hand: each led view goes back to where the owner looks.
+    fn back_to_leader(&mut self) {
+        self.led_moved = None;
+        let back: Vec<(PaneKey, String, [f32; 4])> = self.led.iter().filter_map(|(nb, d)| Some((self.pane_showing(nb)?, self.last_views.get(d)?.clone()))).map(|(k, (s, r))| (k, s, r)).collect();
+        for (key, sheet, r) in back {
+            if self.glide.as_ref().is_some_and(|g| g.0 == key) {
+                self.glide = None;
+            }
+            self.in_pane(key, |app| app.look_at(&sheet, r));
+        }
     }
 
     fn look_at(&mut self, sheet: &str, r: [f32; 4]) -> bool {

@@ -80,10 +80,22 @@ pub enum FfiSyncEvent {
     JoinWaiting { owner: String },
     /// The owner brings this view to `viewport` (sheet points) on `sheet`.
     Summoned { device: String, notebook: String, sheet: String, viewport: Vec<f32> },
+    /// Guest side: the owner leads this view (`on`): follow `device`, the hand can't end it;
+    /// or it let go.
+    Led { device: String, notebook: String, on: bool },
     /// The cloud's state changed: ask `cloud_command(["status"])` again.
     CloudChanged,
     /// Someone renamed itself (an own device, a guest, an owner): ask for devices and guests again.
     NamesChanged,
+}
+
+/// Whom this device leads in a notebook ([`SyncEngine::set_lead`]).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiLeading {
+    /// All guests, also those who come later.
+    pub all: bool,
+    /// Guests led one by one (ids).
+    pub guests: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -237,6 +249,7 @@ fn event(e: Event) -> FfiSyncEvent {
         Event::GuestWaiting { invite, notebook, name, device, on } => FfiSyncEvent::GuestWaiting { invite, notebook, name, device, on },
         Event::JoinWaiting { owner } => FfiSyncEvent::JoinWaiting { owner },
         Event::Summoned { device, notebook, sheet, viewport } => FfiSyncEvent::Summoned { device, notebook, sheet, viewport: viewport.to_vec() },
+        Event::Led { device, notebook, on } => FfiSyncEvent::Led { device, notebook, on },
         Event::CloudChanged => FfiSyncEvent::CloudChanged,
         Event::NamesChanged => FfiSyncEvent::NamesChanged,
     }
@@ -399,6 +412,19 @@ impl SyncEngine {
     pub fn summon(&self, notebook: String, device: Option<String>, sheet: String, viewport: Vec<f32>) -> R<u32> {
         let v = |i: usize| viewport.get(i).copied().unwrap_or(0.0);
         self.with(|e| Ok(e.summon(&notebook, device.as_deref(), &sheet, [v(0), v(1), v(2), v(3)])? as u32))
+    }
+    /// Guests follow this view and can't stop it (`on`), or are let go: one (`guest`) or all
+    /// of `notebook`'s, also later ones; the laptop's guests through the laptop.
+    pub fn set_lead(&self, notebook: String, guest: Option<String>, on: bool) -> R<()> {
+        self.with(|e| Ok(e.set_lead(&notebook, guest.as_deref(), on)?))
+    }
+    /// Whom this device leads in `notebook`.
+    pub fn leading(&self, notebook: String) -> FfiLeading {
+        self.with(|e| {
+            let (all, guests) = e.leading(&notebook);
+            Ok(FfiLeading { all, guests })
+        })
+        .unwrap_or(FfiLeading { all: false, guests: Vec::new() })
     }
     /// Lets a waiting guest in (`yes`) or turns it away.
     pub fn admit(&self, device: String, yes: bool) -> R<()> {

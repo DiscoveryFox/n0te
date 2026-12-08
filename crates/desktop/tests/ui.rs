@@ -1658,6 +1658,89 @@ fn as_a_guest_jump_follow_and_get_summoned_and_the_panels_draw() {
     }
 }
 
+/// The guests menu's following: the owner follows a guest (moving by hand ends it, the chip
+/// shows it); led by the owner, a guest's view follows and goes back after a hand move, its
+/// chip and menu say so and can't end it, until the owner lets go.
+#[test]
+fn the_owner_follows_a_guest_and_a_led_guest_goes_back_after_moving_by_hand() {
+    use n0te_desktop::editor::Menu;
+    use n0te_desktop::live::{Guest, Joined, LiveEvent};
+    let mut h = opened("lead");
+    let (nb, sheet) = {
+        let o = open(&h);
+        (o.id.clone(), o.pages.pages[3].placed.sheet_id.clone())
+    };
+    let cam = |h: &Harness| open(h).camera;
+    let presence = |dev: &str, r: [f32; 4]| Message::Live(LiveEvent::Presence { device: dev.into(), notebook: nb.clone(), sheet: Some(sheet.clone()), viewport: r, zoom: 1.0, laser: None });
+    let guests_menu = |h: &mut Harness| h.app.chrome.menu = Some((Menu::Guests, iced::Rectangle::new(Point::new(1300.0, 850.0), Size::new(120.0, 28.0))));
+
+    // Owner: the menu offers following each guest, being followed, and everyone following.
+    h.app.guests = vec![Guest { invite: "inv1".into(), notebook: nb.clone(), name: "Mia".into(), device: "dev-mia".into(), write: false }];
+    guests_menu(&mut h);
+    for label in ["Folgen", "Folgt mir", "Alle folgen mir"] {
+        assert!(shows(&mut h, label), "{label}");
+    }
+    // Following Mia: there at once, along with her, the chip says so; moving by hand ends it.
+    h.message(presence("dev-mia", [20.0, 30.0, 320.0, 230.0]));
+    let before = cam(&h);
+    h.message(Message::FollowGuest("dev-mia".into(), true));
+    assert_eq!(h.app.follow_host.as_deref(), Some("dev-mia"));
+    let first = cam(&h);
+    assert!(first.y != before.y, "went to Mia's view");
+    h.message(presence("dev-mia", [20.0, 400.0, 320.0, 600.0]));
+    let along = cam(&h);
+    assert!(along.y > first.y, "followed Mia further down");
+    h.app.chrome.menu = None;
+    assert!(shows(&mut h, "● Folgt Mia"), "the chip");
+    h.message(Message::Camera(along));
+    assert!(h.app.follow_host.is_none(), "moving by hand stops following");
+    assert_eq!(h.app.status.as_deref(), Some("Folgen beendet"));
+    // Following a guest who leaves ends too.
+    h.message(Message::FollowGuest("dev-mia".into(), true));
+    h.message(Message::Live(LiveEvent::Guest { name: "Mia".into(), notebook: nb.clone(), device: "dev-mia".into(), on: false }));
+    assert!(h.app.follow_host.is_none());
+
+    // Guest: the owner leads.
+    h.app.guests.clear();
+    h.app.joined = vec![Joined { notebook: nb.clone(), owner: "dev-owner".into(), owner_name: "Alex".into(), write: false, online: true }];
+    h.message(presence("dev-owner", [20.0, 30.0, 320.0, 230.0]));
+    h.message(Message::Live(LiveEvent::Lead { device: "dev-owner".into(), notebook: nb.clone(), on: true }));
+    assert_eq!(h.app.status.as_deref(), Some("Alex führt · deine Ansicht geht mit"));
+    let led = cam(&h);
+    assert!((led.y - first.y).abs() < 1.0, "at the owner's view at once");
+    h.message(presence("dev-owner", [20.0, 400.0, 320.0, 600.0]));
+    let there = cam(&h);
+    assert!(there.y > led.y, "follows the owner");
+    // A hand move doesn't end it: the view goes back when the hand lets go.
+    let mut moved = there;
+    moved.y += 250.0;
+    h.message(Message::Camera(moved));
+    assert!(h.app.led.contains_key(&nb), "still led");
+    assert!(cam(&h).y > there.y + 100.0, "moved for now");
+    h.message(Message::Lifted(true));
+    assert!((cam(&h).y - there.y).abs() < 1.0, "back at the owner's view: {} vs {}", cam(&h).y, there.y);
+    // The chip and the menu say who leads, without a way to end it.
+    assert!(shows(&mut h, "● Alex führt"), "the chip");
+    guests_menu(&mut h);
+    assert!(shows(&mut h, "Alex führt · nur Alex kann es beenden"));
+    h.message(Message::FollowHost(false));
+    h.message(presence("dev-owner", [20.0, 700.0, 320.0, 800.0]));
+    assert!(cam(&h).y > there.y, "still follows (only the owner ends it)");
+    h.app.chrome.menu = None;
+
+    // The owner lets go: free again.
+    h.message(Message::Live(LiveEvent::Lead { device: "dev-owner".into(), notebook: nb.clone(), on: false }));
+    assert_eq!(h.app.status.as_deref(), Some("Alex führt nicht mehr"));
+    let free = cam(&h);
+    h.message(presence("dev-owner", [20.0, 30.0, 320.0, 230.0]));
+    assert_eq!(cam(&h).y, free.y, "not following any more");
+    let mut moved = free;
+    moved.y -= 200.0;
+    h.message(Message::Camera(moved));
+    h.message(Message::Lifted(true));
+    assert_eq!(cam(&h).y, moved.y, "stays where the hand put it");
+}
+
 #[test]
 fn pinching_zooms_around_the_fingers_and_a_swipe_glides_until_touched() {
     use n0te_desktop::gestures::Gesture;

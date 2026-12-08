@@ -304,8 +304,8 @@ enum Chip {
     Guests { label: String, strong: bool, dim: bool },
     /// The tablet: live with it, or whether it is there.
     Live { label: String, on: bool },
-    /// Following someone's view: a click stops it.
-    Following { label: String, stop: Message },
+    /// Following someone's view: a click stops it (led by the owner: it can't).
+    Following { label: String, stop: Option<Message> },
     Zoom(String),
     Page(String),
 }
@@ -348,11 +348,17 @@ fn chip_list(app: &App, s: &Split, o: &Open) -> Vec<Chip> {
             }
         }
         if let Some(l) = app.live_session.as_ref().filter(|l| l.follow_them) {
-            out.push(Chip::Following { label: trf("● Folgt {}", &[&l.name]), stop: Message::FollowThem(false) });
-        } else if let Some(host) = &app.follow_host {
-            let name = app.joined.iter().find(|j| &j.owner == host).map(|j| j.owner_name.clone()).unwrap_or_default();
-            out.push(Chip::Following { label: trf("● Folgt {}", &[&name]), stop: Message::FollowHost(false) });
+            out.push(Chip::Following { label: trf("● Folgt {}", &[&l.name]), stop: Some(Message::FollowThem(false)) });
+        } else if let Some(host) = app.follow_host.as_ref().filter(|_| !app.led.contains_key(nb)) {
+            // The owner (as a guest) or a guest (as the owner).
+            let name = app.joined.iter().find(|j| &j.owner == host).map(|j| j.owner_name.clone()).or_else(|| app.guests.iter().find(|g| &g.device == host).map(|g| g.name.clone())).unwrap_or_default();
+            out.push(Chip::Following { label: trf("● Folgt {}", &[&name]), stop: Some(Message::FollowHost(false)) });
         }
+    }
+    // Led by the owner: no way to stop it here.
+    if app.led.contains_key(nb) {
+        let name = app.joined.iter().find(|j| j.notebook == nb).map(|j| j.owner_name.clone()).unwrap_or_default();
+        out.push(Chip::Following { label: trf("● {} führt", &[&name]), stop: None });
     }
     out.push(Chip::Zoom(format!("{:.0} %", o.camera.zoom * 100.0)));
     if o.pages.total_pages > 0 {
@@ -388,7 +394,8 @@ pub fn chips<'a>(app: &'a App, s: &'a Split, o: &'a Open) -> Element<'a, Message
                 let color = if open_now { p().chrome } else if on { p().text } else { p().muted };
                 widgets::tip(container(anchored(ui::chip(dotted(&label, color), open_now, false).on_press(hover()), |b| open(Menu::Live, b))).id(id("chip-live")), tr("Live mit dem Tablet"))
             }
-            Chip::Following { label, stop } => widgets::tip(ui::chip(ui::chip_text(&label, p().on_accent).font(theme::label_font()), false, true).on_press(stop), tr("Nicht mehr folgen")),
+            Chip::Following { label, stop: Some(stop) } => widgets::tip(ui::chip(ui::chip_text(&label, p().on_accent).font(theme::label_font()), false, true).on_press(stop), tr("Nicht mehr folgen")),
+            Chip::Following { label, stop: None } => widgets::tip(ui::chip(ui::chip_text(&label, p().on_accent).font(theme::label_font()), false, true), tr("Deine Ansicht geht mit, bis der Besitzer es beendet")),
             Chip::Zoom(label) => {
                 let locked = o.zoom_lock;
                 let open_now = menu == Some(Menu::Zoom);
@@ -746,7 +753,12 @@ fn guests_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
         items.push(ui::section(&trf("Gast bei {} · {}", &[&name, &if j.write { tr("schreiben") } else { tr("nur lesen") }])));
         items.push(guest_row(trf("Zu {} springen", &[&name]), trf("Einmal dorthin, wo {} gerade schaut", &[&name]), Some(Message::JumpTo(j.owner.clone())), None));
         let follows = app.follow_host.is_some();
-        items.push(guest_row(trf("{} folgen", &[&name]), tr("Deine Ansicht geht mit · selbst verschieben beendet es").into(), Some(Message::FollowHost(!follows)), Some(ui::switch(follows))));
+        // Led by the owner: on, and only the owner ends it.
+        if app.led.contains_key(nb) {
+            items.push(guest_row(trf("{} folgen", &[&name]), trf("{} führt · nur {} kann es beenden", &[&name, &name]), None, Some(ui::switch(true))));
+        } else {
+            items.push(guest_row(trf("{} folgen", &[&name]), tr("Deine Ansicht geht mit · selbst verschieben beendet es").into(), Some(Message::FollowHost(!follows)), Some(ui::switch(follows))));
+        }
         items.push(guest_row(trf("Rahmen von {} zeigen", &[&name]), String::new(), Some(Message::GuestFrames(!app.settings.guest_frames)), Some(ui::switch(app.settings.guest_frames))));
         items.push(ui::divider());
         items.push(guest_row(tr("Mehr …").into(), String::new(), Some(Message::ShowShare(true)), None));
@@ -760,9 +772,19 @@ fn guests_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
     if !here.is_empty() {
         items.push(ui::section(&if here.len() == 1 { tr("1 Gast da").to_string() } else { trf("{} Gäste da", &[&here.len()]) }));
     }
+    let (all, one) = app.leading.get(nb).cloned().unwrap_or_default();
     for g in &here {
         let sub = if g.write { tr("schreibt") } else { tr("liest") };
         items.push(guest_row(g.name.clone(), sub.into(), Some(Message::JumpTo(g.device.clone())), Some(ui::btn(tr("Holen"), Kind::Quiet).on_press(Message::Summon(Some(g.device.clone()))).into())));
+        // Follow the guest's view; the guest follows mine (always on while all do).
+        let following = app.follow_host.as_deref() == Some(g.device.as_str());
+        let led = all || one.contains(&g.device);
+        let follow = ui::small_choice(tr("Folgen"), following).on_press(Message::FollowGuest(g.device.clone(), !following));
+        let lead = ui::small_choice(tr("Folgt mir"), led).on_press_maybe((!all).then(|| Message::Lead(Some(g.device.clone()), !led)));
+        items.push(container(row![follow, lead].spacing(6)).padding(Padding { top: 0.0, right: 12.0, bottom: 8.0, left: 18.0 }).into());
+    }
+    if !here.is_empty() {
+        items.push(guest_row(tr("Alle folgen mir").into(), tr("Sehen immer, was du siehst · auch wer später kommt").into(), Some(Message::Lead(None, !all)), Some(ui::switch(all))));
     }
     if here.len() > 1 {
         items.push(guest_row(tr("Alle zu mir holen").into(), tr("Alle sehen, was du gerade siehst").into(), Some(Message::Summon(None)), None));

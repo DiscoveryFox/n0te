@@ -126,6 +126,9 @@ pub enum Event {
     JoinWaiting { owner: String },
     /// The owner (or an own device) brings this view to `viewport` on `sheet` (sheet points).
     Summoned { device: String, notebook: String, sheet: String, viewport: [f32; 4] },
+    /// Guest side: the owner leads our view in `notebook` (`on`): follow `device`'s presence,
+    /// and moving by hand doesn't end it; or it let go (also when the connection went).
+    Led { device: String, notebook: String, on: bool },
     SyncError { message: String },
     /// The cloud's state changed (accounts, a backup done, a sign-in finished): ask for it again
     /// with `Engine::cloud_command(["status"])`.
