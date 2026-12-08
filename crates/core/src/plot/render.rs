@@ -163,6 +163,8 @@ pub fn tick_label(v: f64, step: f64) -> String {
 
 /// A tick at `k` · π / `d` as written: π/2, π, 3π/2, −π, 2π.
 pub fn pi_label(k: i64, d: i64) -> String {
+    // Absurd axis ranges give absurd ticks: never overflow working them out.
+    let (k, d) = (k.clamp(-(1 << 52), 1 << 52), d.clamp(1, 1 << 20));
     if k == 0 {
         return "0".into();
     }
@@ -190,7 +192,7 @@ pub(crate) fn ticks_of(lo: f64, hi: f64, len: f32, pi: bool) -> (f64, Vec<f64>, 
         let first = (lo / step).ceil() as i64;
         let last = (hi / step).floor() as i64;
         let vs: Vec<i64> = (first..=last).take(400).collect();
-        return (step, vs.iter().map(|&i| i as f64 * step).collect(), vs.iter().map(|&i| pi_label(i * k, d)).collect());
+        return (step, vs.iter().map(|&i| i as f64 * step).collect(), vs.iter().map(|&i| pi_label(i.saturating_mul(k), d)).collect());
     }
     let step = nice_step(hi - lo, want);
     let first = (lo / step).ceil() as i64;

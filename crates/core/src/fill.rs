@@ -650,7 +650,9 @@ mod tests {
         let poly = region(&walls, 50.0, 50.0, page, 3.0).expect("closed");
         let ms = t.elapsed().as_millis();
         println!("a whole page: {ms} ms, {} points", poly.len());
-        assert!(ms < 1500, "{ms} ms");
+        // About 0.3 s optimised; an unoptimised (debug) build on a CI runner takes several times that.
+        let limit = if cfg!(debug_assertions) { 8000 } else { 1500 };
+        assert!(ms < limit, "{ms} ms");
         assert_eq!(winding(300.0, 400.0, &poly), 0, "the ring's inside stays clear");
         assert_ne!(winding(300.0, 300.0, &poly), 0);
     }
