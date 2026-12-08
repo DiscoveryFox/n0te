@@ -74,6 +74,8 @@ pub enum Card {
     Pen,
     /// How the slide fills the screen, "Knöpfe ausblenden".
     Fit,
+    /// The laser's look (colour, size, trail).
+    Laser,
 }
 
 #[derive(Debug, Clone)]
@@ -384,6 +386,7 @@ pub fn presenting<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
         let content = match card {
             Card::Pen => pen_card(app, o),
             Card::Fit => fit_card(app, o),
+            Card::Laser => crate::laser_ui::menu(app),
         };
         layers.push(widgets::dismiss(route(Msg::Menu(None))).into());
         layers.push(widgets::popup(anchor, content).into());
@@ -421,13 +424,17 @@ fn cluster<'a>(app: &'a App, o: &'a Open, sl: &'a Slides, at: usize, n: usize, u
         // The pen: picks it; picked already (or held): its colours and widths.
         let pen = anchored(round(Glyph::Pen, pen_on, Some(hover())), move |b| if pen_on { pen_menu(b) } else { Message::Tablet(T::Tool(Tool::Pen)) }).on_hold(pen_menu);
         items.push(named(widgets::tip(pen, tr("Stift · nochmal tippen: Farbe und Breite")), "pen"));
-        // The laser (its look: a menu on a hold here, see package L).
-        let laser = anchored(round(Glyph::Laser, tool == Tool::Laser, Some(hover())), |_| Message::Tablet(T::Tool(Tool::Laser)));
-        items.push(named(laser.into(), "laser"));
+        // The laser: picks it; picked already (or held): its look.
+        let laser_on = tool == Tool::Laser;
+        let laser_menu = move |b: Rectangle| route(Msg::Menu(Some((Card::Laser, b))));
+        let laser = anchored(round(Glyph::Laser, laser_on, Some(hover())), move |b| if laser_on { laser_menu(b) } else { Message::Tablet(T::Tool(Tool::Laser)) }).on_hold(laser_menu);
+        items.push(named(widgets::tip(laser, tr("Laserpointer · nochmal tippen: Farbe, Größe, Spur")), "laser"));
         items.push(named(round(Glyph::Eraser, tool == Tool::Eraser, Some(Message::Tablet(T::Tool(Tool::Eraser)))).into(), "eraser"));
     } else {
         let on = o.pages.own_laser.borrow().mouse;
-        items.push(named(widgets::tip(round(Glyph::Laser, on, Some(route(Msg::Laser))), tr("Laserpointer (oder L halten)")), "laser"));
+        // A hold (right click): its look.
+        let laser = anchored(round(Glyph::Laser, on, Some(hover())), move |_| route(Msg::Laser)).on_hold(move |b: Rectangle| route(Msg::Menu(Some((Card::Laser, b)))));
+        items.push(named(widgets::tip(laser, tr("Laserpointer (oder L halten) · Rechtsklick: Farbe, Größe, Spur")), "laser"));
     }
     items.push(divider());
     let fit = anchored(round(fit_glyph(sl.fit), false, Some(hover())), move |b| route(Msg::Menu(Some((Card::Fit, b)))));

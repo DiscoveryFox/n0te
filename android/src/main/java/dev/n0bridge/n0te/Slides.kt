@@ -135,7 +135,7 @@ object Slides {
     /** The pen as the bar has it, for the presenting controls: the palette's colours and the widths, which are in use (-1: none). */
     data class Pen(val inks: List<Int>, val ink: Int, val widths: List<Float>, val width: Int)
 
-    /** What the presenting controls do. [laserHold]: a hold on the laser (its look; null: none yet). */
+    /** What the presenting controls do. [laserHold]: the laser's look changed in its card (redraw). */
     class Actions(
         val turn: (Int) -> Unit,
         /** 0 pen, 1 laser, 2 eraser. */
@@ -211,8 +211,8 @@ fun BoxScope.PresentControls(stage: uniffi.n0te_ffi.FfiStage?, counter: String, 
         Rule(upright)
         // The pen: picks it; picked already (or held): its colours and widths.
         Round(Glyph.PEN, tool == 0, true, onLongClick = { toggle("pen") }) { if (tool == 0) toggle("pen") else { used(); act.pick(0) } }
-        // The laser (a hold: its look, once there is a menu for it).
-        Round(Glyph.LASER, tool == 1, true, onLongClick = act.laserHold?.let { h -> { used(); h() } }) { used(); act.pick(1) }
+        // The laser: picks it; picked already (or held): its look.
+        Round(Glyph.LASER, tool == 1, true, onLongClick = { toggle("laser") }) { if (tool == 1) toggle("laser") else { used(); act.pick(1) } }
         Round(Glyph.ERASER, tool == 2, true) { used(); act.pick(2) }
         Rule(upright)
         Round(fitGlyph(fit), open == "fit", true) { toggle("fit") }
@@ -230,6 +230,7 @@ fun BoxScope.PresentControls(stage: uniffi.n0te_ffi.FfiStage?, counter: String, 
     Column(where.wrapContentSize().bar(22f).padding(vertical = 6.dp)) {
         when (menu) {
             "pen" -> PenCard(pen, { i -> used(); open = null; act.pickInk(i) }, { i -> used(); open = null; act.pickWidth(i) })
+            "laser" -> LaserLookPicker(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).width(300.dp)) { used(); act.laserHold?.invoke() }
             else -> FitCard(fit, hide, { f -> used(); open = null; act.setFit(f) }, { h -> used(); open = null; act.setHide(h) })
         }
     }

@@ -2459,6 +2459,7 @@ class NotebookActivity : ComponentActivity() {
                                 pickWidth = { w -> widthIdx = w; freeWidth = null; ink() },
                                 setFit = { f -> setSlideFit(f) },
                                 setHide = { h -> setSlideHide(h) },
+                                laserHold = { view.invalidate() },
                                 stop = { stopSlides(true) }))
                         return@Box
                     }
