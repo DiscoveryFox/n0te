@@ -237,12 +237,18 @@ impl Sheet {
         let Some(area) = path_bounds(&xy, rmax) else { return Ok(0) };
         let mut changed = 0;
         for s in self.strokes_in(Some(area)) {
-            // A filled area goes whole (cut open, its outline would make no sense), also when
-            // the eraser only went over its inside.
+            // A filled area gets a hole where the eraser went (the stroke eraser takes it whole):
+            // what remains of it, one fill per piece.
             if s.brush.base_kind() == ink::KIND_FILL {
-                if cut_stroke(&s.points, s.brush.width, path).is_some() || path.iter().any(|p| inside_fill(&s, p.0, p.1)) {
+                let poly: Vec<(f32, f32)> = s.points.iter().map(|p| (p.x, p.y)).collect();
+                if let Some(pieces) = crate::fill::cut(&poly, path) {
                     changed += 1;
                     self.objects.delete(&s.id)?;
+                    for piece in pieces {
+                        let pts: Vec<InkPoint> = piece.into_iter().map(|(x, y)| InkPoint { x, y, pressure: 0.5, t_ms: 0 }).collect();
+                        let id = ids::new_id(self.doc.peer_id());
+                        self.objects.insert(&id, LoroValue::Binary(encode_stroke(&s.brush, &pts).into()))?;
+                    }
                 }
                 continue;
             }
@@ -1720,7 +1726,7 @@ mod tests {
     }
 
     #[test]
-    fn a_filled_area_is_erased_from_its_inside_by_both_erasers() {
+    fn the_stroke_eraser_takes_a_fill_whole_and_the_area_eraser_cuts_holes() {
         let s = Sheet::create(1).unwrap();
         let p = |x: f32, y: f32| InkPoint { x, y, pressure: 0.5, t_ms: 0 };
         let fill = Brush { width: 0.0, thinning: 0.0, color: 0x553366FF, kind: crate::ink::KIND_FILL };
@@ -1729,9 +1735,23 @@ mod tests {
         // The stroke eraser in the middle of it, far from its outline.
         assert_eq!(s.hit_test(200.0, 200.0, 4.0), vec![id.clone()]);
         assert!(s.hit_test(400.0, 200.0, 4.0).is_empty(), "beside it");
-        // The area eraser over its inside only: it goes whole.
+        // The area eraser over its inside: a hole there, the rest stays (one fill, same colour).
         assert_eq!(s.erase_area(&[(190.0, 200.0, 5.0), (210.0, 200.0, 5.0)]).unwrap(), 1);
-        assert!(s.strokes_in(None).is_empty());
+        let left = s.strokes_in(None);
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].brush, fill);
+        let inside = |x: f32, y: f32| inside_fill(&left[0], x, y);
+        assert!(!inside(200.0, 200.0) && !inside(192.0, 203.0), "the hole");
+        assert!(inside(200.0, 220.0) && inside(120.0, 120.0), "the rest");
+        // Across it, top to bottom: two pieces.
+        assert_eq!(s.erase_area(&[(150.0, 80.0, 6.0), (150.0, 320.0, 6.0)]).unwrap(), 1);
+        let pieces = s.strokes_in(None);
+        assert_eq!(pieces.len(), 2);
+        assert!(pieces.iter().any(|f| inside_fill(f, 120.0, 200.0)) && pieces.iter().any(|f| inside_fill(f, 250.0, 250.0)));
+        // Past it: nothing changes; one undo step brings each cut back.
+        assert_eq!(s.erase_area(&[(400.0, 400.0, 5.0)]).unwrap(), 0);
+        assert!(s.undo().unwrap());
+        assert_eq!(s.strokes_in(None).len(), 1);
     }
 
     #[test]

@@ -1119,7 +1119,9 @@ impl MeshBuilder {
     /// A stroke (pencils are three translucent bands like on the tablet, without the grain).
     fn push(&mut self, points: &[ink::InkPoint], brush: &ink::Brush) {
         let base = argb(brush.color);
-        if brush.base_kind() == ink::KIND_MARKER {
+        // A highlighter, and a filled area (one smooth path, its edge anti-aliased like the
+        // tablet's, no rows): flat. A hatched fill is its bars.
+        if brush.base_kind() == ink::KIND_MARKER || (brush.base_kind() == ink::KIND_FILL && brush.dash() == ink::DASH_SOLID) {
             self.flat(points, brush, base);
             return;
         }

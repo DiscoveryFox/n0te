@@ -266,6 +266,34 @@ fn notebooks_and_layout_take_any_page_size() {
 }
 
 #[test]
+fn the_paint_bucket_and_the_area_eraser_take_any_walls_and_paths() {
+    let mut r = Rng::new(29);
+    let w = Watchdog::new(Duration::from_secs(20));
+    for _ in 0..120 {
+        // Outlines of strokes as walls (some of them nonsense), a tap, a page.
+        let walls: Vec<Vec<f32>> = (0..r.below(6))
+            .map(|_| {
+                let p = stroke(&mut r);
+                ink::outline(&p, &brush(&mut r))
+            })
+            .collect();
+        let page = if r.chance(10) { Rect::new(r.nasty_f32(), r.nasty_f32(), r.nasty_f32(), r.nasty_f32()) } else { Rect::new(0.0, 0.0, r.range(50.0, 900.0), r.range(50.0, 900.0)) };
+        let (x, y) = if r.chance(10) { (r.nasty_f32(), r.nasty_f32()) } else { (r.range(-10.0, 900.0), r.range(-10.0, 900.0)) };
+        let gap = if r.chance(10) { r.nasty_f32() } else { r.range(0.0, 6.0) };
+        let path: Vec<(f32, f32, f32)> = (0..r.below(12)).map(|_| if r.chance(10) { (r.nasty_f32(), r.nasty_f32(), r.nasty_f32()) } else { (r.range(0.0, 600.0), r.range(0.0, 600.0), r.range(0.0, 40.0)) }).collect();
+        let desc = format!("walls {walls:?} page {page:?} tap ({x}, {y}) gap {gap} path {path:?}");
+        timed(&w, || desc.clone(), || {
+            let filled = n0te_core::fill::region(&walls, x, y, page, gap);
+            // A fill (one just made, or any polygon) cut by an eraser: pieces, never a panic.
+            let poly: Vec<(f32, f32)> = filled.unwrap_or_else(|| stroke(&mut r).iter().map(|p| (p.x, p.y)).collect());
+            if let Some(pieces) = n0te_core::fill::cut(&poly, &path) {
+                assert!(pieces.iter().all(|p| p.len() >= 3 && p.iter().all(|q| q.0.is_finite() && q.1.is_finite())));
+            }
+        });
+    }
+}
+
+#[test]
 fn handwriting_lines_and_search_take_any_boxes_and_text() {
     let mut r = Rng::new(26);
     let texts = ["", " ", "ä", "Übung", "STRASSE", "straße", "ǅ", "İ", "ﬁ", "😀😀", "a\u{301}", "\u{1f}\u{1e}", "x".repeat(500).leak()];
