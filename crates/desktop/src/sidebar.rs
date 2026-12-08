@@ -1048,7 +1048,7 @@ impl App {
                 if let Some(s) = self.outline_mut() {
                     s.menu = None;
                 }
-                self.edit_notebook(|nb| nb.set_marked(&node, on));
+                self.edit_notebook_quietly(|nb| nb.set_marked(&node, on));
                 if let Some(o) = self.pane_mut()
                     && o.marked.is_empty()
                 {
@@ -1135,6 +1135,7 @@ impl App {
                 o.outline.menu = None;
                 o.outline.asked = None;
                 let group = o.rows.iter().any(|r| matches!(r, OutlineRow::Group { node: n, .. } if *n == node));
+                let side_sheet = o.pages.pages.iter().any(|p| p.placed.node == node && p.placed.side != 0);
                 // The text page open on it: the page itself, one of its side pages, or the notes
                 // docked beside it (they go with it).
                 let on_it = o.text_page.as_ref().is_some_and(|t| {
@@ -1147,27 +1148,36 @@ impl App {
                 if group || on_it {
                     self.close_text_page();
                 }
-                self.edit_notebook(|nb| nb.delete_undoable(&node));
+                self.edit_notebook(|nb| nb.delete(&node));
                 // One history per notebook: "Rückgängig" undoes it whichever pane shows it.
                 self.undo_delete = Some(id);
-                self.say(if group { tr("Gruppe gelöscht") } else { tr("Seite gelöscht") });
+                if self.chrome.page_for.as_deref() == Some(node.as_str()) || self.page_panel {
+                    self.page_panel = false;
+                    self.chrome.page_for = None;
+                }
+                self.say(if group { tr("Gruppe gelöscht") } else if side_sheet { tr("Seitenblatt gelöscht") } else { tr("Seite gelöscht") });
             }
             Msg::Undo => {
+                // The toast's "Rückgängig": the delete just made (the notebook's last page edit)
+                // leaves the undo timeline and is taken back.
                 let Some(nb) = self.undo_delete.take() else { return Task::none() };
-                let Some(key) = self.pane_showing(&nb) else { return Task::none() };
-                self.in_pane(key, |app| app.edit_notebook(|nb| nb.undo_delete().map(|_| ())));
-                self.say(tr("Wiederhergestellt"));
+                if let Some(i) = self.tablet.undo.iter().rposition(|e| matches!(e, crate::tablet::Edit::Notebook(n) if *n == nb)) {
+                    self.tablet.undo.remove(i);
+                }
+                if self.page_history(&nb, true) {
+                    self.say(tr("Wiederhergestellt"));
+                }
             }
             Msg::Fold(node, fold) => {
                 if let Some(s) = self.outline_mut() {
                     s.menu = None;
                 }
-                self.edit_notebook(|nb| nb.set_collapsed(&node, fold));
+                self.edit_notebook_quietly(|nb| nb.set_collapsed(&node, fold));
             }
             Msg::FoldAll(fold) => {
                 let Some(o) = self.pane() else { return Task::none() };
                 let groups: Vec<String> = o.rows.iter().filter_map(|r| if let OutlineRow::Group { node, collapsed, .. } = r { (*collapsed != fold).then(|| node.clone()) } else { None }).collect();
-                self.edit_notebook(|nb| groups.iter().try_for_each(|g| nb.set_collapsed(g, fold)));
+                self.edit_notebook_quietly(|nb| groups.iter().try_for_each(|g| nb.set_collapsed(g, fold)));
             }
             Msg::AddPage => return self.add_page(),
             Msg::Scrolled(y, h) => {
@@ -1213,7 +1223,7 @@ impl App {
             // A folded group shows what came in.
             let folded = all.iter().any(|r| matches!(r, OutlineRow::Group { node: n, collapsed: true, .. } if n == target));
             if folded {
-                self.edit_notebook(|nb| nb.set_collapsed(target, false));
+                self.edit_notebook_quietly(|nb| nb.set_collapsed(target, false));
             }
             self.say(tr("In die Gruppe verschoben"));
         }

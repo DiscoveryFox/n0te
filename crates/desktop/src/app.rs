@@ -539,6 +539,8 @@ pub struct App {
     pub bundles: Vec<Bundle>,
     pub screen: Screen,
     pub status: Option<String>,
+    /// When [`App::status`] was said: it goes by itself after [`flash_ms`].
+    pub status_at: Option<std::time::Instant>,
     pub creating: Option<String>,
     /// Paper and spacing (pt) of the notebook being created; its size is in the settings.
     pub new_paper: Background,
@@ -682,6 +684,7 @@ impl App {
             bundles: Vec::new(),
             screen: Screen::Library,
             status: None,
+            status_at: None,
             creating: None,
             new_paper: Background::Grid,
             new_spacing: 17.0,
@@ -1062,6 +1065,7 @@ impl App {
 
     pub(crate) fn say(&mut self, s: impl Into<String>) {
         self.status = Some(s.into());
+        self.status_at = Some(std::time::Instant::now());
         // "Öffnen" belongs to the export just told, not to whatever is said next.
         self.last_export = None;
     }
@@ -1346,6 +1350,9 @@ impl App {
             Message::ShowPage(on) => {
                 self.page_panel = on;
                 self.size_text = None;
+                if !on {
+                    self.chrome.page_for = None;
+                }
                 if on {
                     self.share = None;
                     self.history = None;
@@ -1626,6 +1633,14 @@ impl App {
                 return self.handle(Message::TickRest);
             }
             Message::TickRest => {
+                // The toast goes by itself (Android's flash): longer with "Öffnen" or "Rückgängig".
+                if let (Some(said), Some(at)) = (&self.status, self.status_at) {
+                    let action = self.last_export.is_some() || self.undo_delete.is_some();
+                    if at.elapsed().as_millis() as u64 >= flash_ms(said, action) {
+                        self.status = None;
+                        self.status_at = None;
+                    }
+                }
                 if self.editing.as_ref().is_some_and(|e| e.dirty && e.last_change.elapsed().as_millis() > 800) {
                     self.save_text(false);
                 }
@@ -3312,12 +3327,18 @@ impl App {
         self.pane().map(|o| o.id.clone())
     }
 
-    /// The main page in the middle of the view: its node and spec.
+    /// The sheet the page menu is about: the one its hold menu was opened on, else the sheet
+    /// in focus (a side sheet too, not only the row's main page: deleting "this page" while a
+    /// side sheet was in view used to take the whole row): its node and spec.
     pub fn page_in_view(&self) -> Option<(String, SheetSpec)> {
+        self.page_target().map(|p| (p.node.clone(), p.spec.clone()))
+    }
+
+    /// [`App::page_in_view`] with where the sheet is (side, number, main page).
+    pub fn page_target(&self) -> Option<&n0te_core::layout::Placed> {
         let o = self.pane()?;
-        let i = o.pages.index_of_number(o.pages.current_number(&o.camera))?;
-        let p = &o.pages.pages[i].placed;
-        Some((p.node.clone(), p.spec.clone()))
+        let held = self.chrome.page_for.as_deref().and_then(|n| o.pages.pages.iter().map(|p| &p.placed).find(|p| p.node == n));
+        held.or_else(|| o.pages.sheet_in_view(&o.camera))
     }
 
     /// The open notebook is someone else's and we may only read it.
@@ -3332,13 +3353,32 @@ impl App {
 
     /// Changes the open notebook, saves it and lays its pages out again (in every pane showing
     /// it: they share the document).
+    /// A page edit in the pane's notebook (add, delete, move, rename, paper, size …): one step
+    /// that Strg+Z / the undo button takes back, in the same timeline as the ink.
     pub(crate) fn edit_notebook(&mut self, f: impl FnOnce(&Notebook) -> n0te_core::Result<()>) {
+        self.change_notebook(true, f);
+    }
+
+    /// Like [`App::edit_notebook`] for what is no page edit (a fold, a mark): not undone.
+    pub(crate) fn edit_notebook_quietly(&mut self, f: impl FnOnce(&Notebook) -> n0te_core::Result<()>) {
+        self.change_notebook(false, f);
+    }
+
+    fn change_notebook(&mut self, undoable: bool, f: impl FnOnce(&Notebook) -> n0te_core::Result<()>) {
         if self.read_only() {
             self.say(tr("Nur lesen: Seiten ändert, wer dich eingeladen hat"));
             return;
         }
         let Some(o) = self.pane() else { return };
-        let done = f(&o.nb);
+        let done = if undoable { o.nb.undoable(f) } else { f(&o.nb) };
+        if undoable && done.is_ok() {
+            let id = o.id.clone();
+            self.tablet.undo.push(crate::tablet::Edit::Notebook(id));
+            self.tablet.redo.clear();
+            // "Rückgängig" in the toast belongs to a delete just made, not to an older one.
+            self.undo_delete = None;
+        }
+        let Some(o) = self.pane() else { return };
         let saved = self.lib.save_notebook(&o.nb);
         let id = o.id.clone();
         self.saved_here(&id);
@@ -3942,13 +3982,14 @@ impl App {
                 return self.handle(Message::Tablet(t));
             }
         }
-        // Ctrl+Z, not typing: the page or group just deleted comes back (as "Rückgängig" in
-        // the status bar does; n0te Tablet's ink undo came first above).
-        if m.command() && !m.shift() && self.editing.is_none() && self.pane().is_some_and(|o| o.text_page.is_none()) && let Key::Character("z") = key.as_ref() {
-            if self.undo_delete.as_ref().is_some_and(|nb| matches!(&self.screen, Screen::Notebook(s) if s.shows(nb))) {
-                return self.handle(Message::Outline(sidebar::Msg::Undo));
+        // n0te Laptop, not typing: Ctrl+Z / Ctrl+Y take back and redo the page edits (the
+        // same timeline as n0te Tablet's above, without ink).
+        if m.command() && self.editing.is_none() && self.pane().is_some_and(|o| o.text_page.is_none()) {
+            match (m.shift(), key.as_ref()) {
+                (false, Key::Character("z")) => return self.handle(Message::Tablet(crate::tablet::Msg::Undo)),
+                (true, Key::Character("z" | "Z")) | (_, Key::Character("y")) => return self.handle(Message::Tablet(crate::tablet::Msg::Redo)),
+                _ => {}
             }
-            return Task::none();
         }
         match (m.command(), key.as_ref()) {
             (true, Key::Character("k")) => return self.handle(Message::OpenPalette),
@@ -4470,6 +4511,13 @@ fn settle_ticks() -> iced::futures::stream::BoxStream<'static, ()> {
 }
 
 /// One tick per second (text boxes save after a pause in typing).
+/// How long a toast stays (Android's flashMs): 2 s for a short one, longer ones longer (at most
+/// 7 s); one with a button ("Öffnen", "Rückgängig") at least 8 s.
+pub fn flash_ms(text: &str, action: bool) -> u64 {
+    let ms = (1500 + 50 * text.chars().count() as u64).clamp(2000, 7000);
+    if action { ms.max(8000) } else { ms }
+}
+
 fn ticks() -> iced::futures::stream::BoxStream<'static, ()> {
     use iced::futures::StreamExt;
     let (tx, rx) = iced::futures::channel::mpsc::unbounded();

@@ -98,6 +98,8 @@ pub enum Msg {
     RulerMoved(PaneKey, tools::Ruler),
     /// Which instrument the ruler button lays down (0 ruler, 1 Geodreieck, 2 protractor, 3 compass).
     Instrument(u8),
+    /// How opaque the instruments are (the instrument menu's slider).
+    InstrumentOpacity(f32),
     /// The writing magnifier on / off.
     Loupe(bool),
     /// Its frame back or on along the line.
@@ -220,13 +222,16 @@ pub(crate) enum Edit {
     /// Space put in or taken out: the sheet's part when something moved, and the page's
     /// shape before and after (notebook, sheet, moved, node, before, after).
     Space(String, String, bool, String, extras::Shape, extras::Shape),
+    /// A page edit (delete, add, move, rename, paper, size …): one step of the notebook's own
+    /// page history (`Notebook::undo`), in the same timeline as the ink.
+    Notebook(String),
 }
 
 impl Edit {
     /// The notebook the edit was made in.
     fn notebook(&self) -> &str {
         match self {
-            Edit::Sheet(nb, _) | Edit::Space(nb, ..) => nb,
+            Edit::Sheet(nb, _) | Edit::Space(nb, ..) | Edit::Notebook(nb) => nb,
         }
     }
 }
@@ -291,6 +296,8 @@ pub const BARREL: [(&str, &str); 5] = [("erase", "Radieren"), ("mark", "Markiere
 pub struct Tablet {
     /// The instrument the ruler button lays down (0 ruler, 1 Geodreieck, 2 protractor, 3 compass).
     pub instrument: u8,
+    /// How opaque an instrument's body is (core instruments::OPACITY by default).
+    pub instrument_opacity: f32,
     /// The bucket hatches (else a see-through tint).
     pub fill_hatch: bool,
     /// What the pen's barrel button does while held (as on the tablet): "erase", "mark",
@@ -354,8 +361,8 @@ pub struct Tablet {
     /// the eraser asks for its sheet with every sample, and reading a file each time adds up).
     stamps: HashMap<String, (std::time::Instant, u64)>,
     /// Our edits, oldest first (undo goes back through them across pages); and what was undone.
-    undo: Vec<Edit>,
-    redo: Vec<Edit>,
+    pub(crate) undo: Vec<Edit>,
+    pub(crate) redo: Vec<Edit>,
     next_live: u64,
 }
 
@@ -378,6 +385,7 @@ impl Default for Tablet {
             favourites: Vec::new(),
             dash: 0,
             instrument: 0,
+            instrument_opacity: n0te_core::instruments::OPACITY,
             fill_hatch: false,
             barrel: "erase",
             compass: None,
@@ -471,6 +479,7 @@ impl Tablet {
                 "write_flow" => t.write_flow = v == "1",
                 "dash" => t.dash = v.parse::<u8>().unwrap_or(0).min(3),
                 "instrument" => t.instrument = v.parse::<u8>().unwrap_or(0).min(3),
+                "instrument_opacity" => t.instrument_opacity = v.parse::<f32>().ok().filter(|o| o.is_finite()).map_or(n0te_core::instruments::OPACITY, |o| o.clamp(n0te_core::instruments::OPACITY_MIN, n0te_core::instruments::OPACITY_MAX)),
                 "fill_hatch" => t.fill_hatch = v == "1",
                 "barrel" => t.barrel = BARREL.iter().find(|(k, _)| *k == v).map_or("erase", |(k, _)| k),
                 "favourites" => t.favourites = v.split(';').filter_map(Favourite::from_key).take(MAX_FAVOURITES).collect(),
@@ -493,7 +502,7 @@ impl Tablet {
         let widths = self.widths.iter().map(|w| format!("{w:.2}")).collect::<Vec<_>>().join(",");
         let f = &self.fountain;
         let text = format!(
-            "pen={}\ntool={tool}\npalette={}\ncolor={}\nwidth={}\nwidths={widths}\neraser={}\neraser_size={:.1}\nfp_sensitivity={:.2}\nfp_speed={:.2}\nfp_nib={}\nfp_taper={}\npencil_opacity={:.2}\nfinger_draws={}\nwrite_flow={}\nfavourites={}\ndash={}\ninstrument={}\nfill_hatch={}\nbarrel={}\n",
+            "pen={}\ntool={tool}\npalette={}\ncolor={}\nwidth={}\nwidths={widths}\neraser={}\neraser_size={:.1}\nfp_sensitivity={:.2}\nfp_speed={:.2}\nfp_nib={}\nfp_taper={}\npencil_opacity={:.2}\nfinger_draws={}\nwrite_flow={}\nfavourites={}\ndash={}\ninstrument={}\ninstrument_opacity={:.2}\nfill_hatch={}\nbarrel={}\n",
             self.pen.key(),
             self.palette,
             self.color,
@@ -510,6 +519,7 @@ impl Tablet {
             self.favourites.iter().map(Favourite::key).collect::<Vec<_>>().join(";"),
             self.dash,
             self.instrument,
+            self.instrument_opacity,
             u8::from(self.fill_hatch),
             self.barrel,
         );
@@ -577,7 +587,8 @@ impl App {
         let areas = s.panes.iter().filter(|o| o.text_page.as_ref().is_none_or(|t| t.docked)).map(|o| Rectangle::new(o.camera.origin, o.camera.viewport)).collect();
         // The outline and the chips float over the pages: the pen taps them like a finger.
         let mut areas = self.without_loupe_controls(areas);
-        for hole in s.panes.iter().flat_map(|o| crate::editor::floating(self, s, o)) {
+        let toast = crate::library::toast_rect(self, self.window);
+        for hole in s.panes.iter().flat_map(|o| crate::editor::floating(self, s, o)).chain(toast) {
             areas = areas.into_iter().flat_map(|a| extras::subtract(a, hole)).collect();
         }
         areas
@@ -603,10 +614,11 @@ impl App {
     pub(crate) fn on_tablet(&mut self, m: Msg) -> Task<Message> {
         let remember = matches!(
             m,
-            Msg::Tool(_) | Msg::Pen(_) | Msg::Color(_) | Msg::Width(_) | Msg::Palette(_) | Msg::EraserMode(_) | Msg::FingerDraws(_) | Msg::WriteFlow(_) | Msg::Favourite(_) | Msg::AddFavourite | Msg::RemoveFavourite(_) | Msg::Dash(_) | Msg::Instrument(_) | Msg::SetWidth(..) | Msg::EraserSize(_) | Msg::FillHatch(_) | Msg::Barrel(_) | Msg::Fountain(_)
+            Msg::Tool(_) | Msg::Pen(_) | Msg::Color(_) | Msg::Width(_) | Msg::Palette(_) | Msg::EraserMode(_) | Msg::FingerDraws(_) | Msg::WriteFlow(_) | Msg::Favourite(_) | Msg::AddFavourite | Msg::RemoveFavourite(_) | Msg::Dash(_) | Msg::Instrument(_) | Msg::InstrumentOpacity(_) | Msg::SetWidth(..) | Msg::EraserSize(_) | Msg::FillHatch(_) | Msg::Barrel(_) | Msg::Fountain(_)
         );
         // A choice in a menu closes it (sliders and switches keep it open).
-        if matches!(m, Msg::Pen(_) | Msg::EraserMode(_) | Msg::Tool(_) | Msg::FillHatch(_) | Msg::Instrument(_) | Msg::Palette(_)) && !matches!(m, Msg::Pen(PenType::Fountain)) {
+        // Not a palette: its menu pages through them (arrows, names, swipes) and stays open.
+        if matches!(m, Msg::Pen(_) | Msg::EraserMode(_) | Msg::Tool(_) | Msg::FillHatch(_) | Msg::Instrument(_)) && !matches!(m, Msg::Pen(PenType::Fountain)) {
             self.chrome.menu = None;
         }
         if let Msg::Tool(t @ (Tool::Space | Tool::Lasso)) = m {
@@ -727,6 +739,7 @@ impl App {
             Msg::Paste => self.paste_strokes(),
             Msg::Frame => self.tablet_frame(),
             Msg::Ruler(on) => self.set_ruler(on),
+            Msg::InstrumentOpacity(o) => self.tablet.instrument_opacity = o.clamp(n0te_core::instruments::OPACITY_MIN, n0te_core::instruments::OPACITY_MAX),
             Msg::Instrument(k) => {
                 // The one on the page picked again: laid anew in the middle of the view (it stayed
                 // where it was, also out of sight).
@@ -1622,6 +1635,12 @@ impl App {
         let (nb, sheet, moved) = match &entry {
             Edit::Sheet(nb, sheet) => (nb.clone(), sheet.clone(), true),
             Edit::Space(nb, sheet, moved, ..) => (nb.clone(), sheet.clone(), *moved),
+            Edit::Notebook(nb) => {
+                if self.page_history(nb, undo) {
+                    if undo { self.tablet.redo.push(entry) } else { self.tablet.undo.push(entry) }
+                }
+                return;
+            }
         };
         if moved {
             let Some(s) = self.tablet_sheet(&nb, &sheet) else { return };
@@ -1639,6 +1658,23 @@ impl App {
             if undo { self.shape_page(&nb, node, after, before) } else { self.shape_page(&nb, node, before, after) }
         }
         if undo { self.tablet.redo.push(entry) } else { self.tablet.undo.push(entry) }
+    }
+
+    /// Takes back (or does again) the last page edit of notebook `nb` in a pane showing it;
+    /// false when it isn't open or there was nothing to do.
+    pub(crate) fn page_history(&mut self, nb: &str, undo: bool) -> bool {
+        let Some(key) = self.pane_showing(nb) else { return false };
+        let mut done = false;
+        self.in_pane(key, |app| {
+            app.edit_notebook_quietly(|n| {
+                done = if undo { n.undo()? } else { n.redo()? };
+                Ok(())
+            })
+        });
+        if done {
+            self.undo_delete = None;
+        }
+        done
     }
 }
 

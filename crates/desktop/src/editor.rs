@@ -63,6 +63,9 @@ pub struct Chrome {
     pub menu: Option<(Menu, Rectangle)>,
     /// Where the page chip was clicked last (the page menu opens there).
     pub page_at: Option<Rectangle>,
+    /// The sheet the page menu is about when it came from a page's hold menu (else the sheet
+    /// in view).
+    pub page_for: Option<String>,
     /// The paper "+" gives new pages (None: the page in view's).
     pub paper: Option<Background>,
     /// The zoom stays as it is: the wheel with Ctrl and two fingers only move the pages.
@@ -81,7 +84,8 @@ pub enum Msg {
     /// A button whose click the control around it reports: it only lights up.
     Hover,
     /// The page chip: the page's paper and format at it.
-    PageMenu(Rectangle),
+    /// The page menu at its control, about that sheet (the hold menu's) or the sheet in view.
+    PageMenu(Rectangle, Option<String>),
     Add(Add),
     Paper(Background),
     /// The page in view: whole (true) or as wide as the view.
@@ -176,16 +180,11 @@ fn history_group<'a>(app: &'a App, o: &'a Open) -> Vec<Element<'a, Message>> {
     let t = &app.tablet;
     let menu = app.chrome.menu.map(|(m, _)| m);
     let mut v: Vec<Element<'a, Message>> = Vec::new();
-    if tablet {
-        let tm = |m: tablet::Msg| Message::Tablet(m);
-        v.push(widgets::tip(container(ui::tool(Glyph::Undo, false, t.can_undo()).on_press_maybe(t.can_undo().then(|| tm(tablet::Msg::Undo)))).id(id("undo")), tr("Rückgängig (Strg Z)")));
-        v.push(widgets::tip(container(ui::tool(Glyph::Redo, false, t.can_redo()).on_press_maybe(t.can_redo().then(|| tm(tablet::Msg::Redo)))).id(id("redo")), tr("Wiederholen (Strg Y)")));
-    } else {
-        // n0te Laptop writes no ink: undo brings back the page or group just deleted.
-        let can = app.undo_delete.as_deref() == Some(o.id.as_str());
-        v.push(widgets::tip(container(ui::tool(Glyph::Undo, false, can).on_press_maybe(can.then_some(Message::Outline(sidebar::Msg::Undo)))).id(id("undo")), tr("Gelöschte Seite zurückholen (Strg Z)")));
-        v.push(container(ui::tool(Glyph::Redo, false, false)).id(id("redo")).into());
-    }
+    // Ink and page edits (delete, add, move, paper, size …) in one timeline; n0te Laptop
+    // writes no ink, there it is the page edits.
+    let tm = |m: tablet::Msg| Message::Tablet(m);
+    v.push(widgets::tip(container(ui::tool(Glyph::Undo, false, t.can_undo()).on_press_maybe(t.can_undo().then(|| tm(tablet::Msg::Undo)))).id(id("undo")), tr("Rückgängig (Strg Z)")));
+    v.push(widgets::tip(container(ui::tool(Glyph::Redo, false, t.can_redo()).on_press_maybe(t.can_redo().then(|| tm(tablet::Msg::Redo)))).id(id("redo")), tr("Wiederholen (Strg Y)")));
     v.push(ui::bar_divider());
     let board = board_here(o);
     if tablet {
@@ -392,7 +391,7 @@ pub fn chips<'a>(app: &'a App, s: &'a Split, o: &'a Open) -> Element<'a, Message
             }
             Chip::Page(label) => {
                 let on = app.page_panel && s.active == o.key;
-                widgets::tip(container(anchored(ui::chip(ui::chip_text(&label, if on { p().chrome } else { p().muted }), on, false).on_press(hover()), |b| cm(Msg::PageMenu(b)))).id(id("chip-page")), tr("Papier und Format der Seite"))
+                widgets::tip(container(anchored(ui::chip(ui::chip_text(&label, if on { p().chrome } else { p().muted }), on, false).on_press(hover()), |b| cm(Msg::PageMenu(b, None)))).id(id("chip-page")), tr("Papier und Format der Seite"))
             }
         };
         r = r.push(e);
@@ -647,7 +646,7 @@ fn hold_menu<'a>(app: &'a App, o: &'a Open, at: Point) -> Element<'a, Message> {
             r = r.push(ui::labeled_btn(Glyph::Loupe, tr("Lupe"), run(Message::Tablet(tablet::Msg::Loupe(true)))));
         }
         r = r.push(ui::bar_divider());
-        r = r.push(ui::labeled_btn(Glyph::Menu, tr("Seite"), cm(Msg::PageMenu(Rectangle::new(Point::new(at.x - 4.0, at.y - 4.0), Size::new(8.0, 8.0))))));
+        r = r.push(ui::labeled_btn(Glyph::Menu, tr("Seite"), cm(Msg::PageMenu(Rectangle::new(Point::new(at.x - 4.0, at.y - 4.0), Size::new(8.0, 8.0)), Some(page.node.clone())))));
     }
     container(r).padding([8, 8]).style(ui::menu_style).into()
 }
@@ -842,10 +841,19 @@ fn pdf_dialog(app: &App) -> Element<'_, Message> {
 fn page_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
     let current = o.pages.current_number(&o.camera);
     let mut items: Vec<Element<'a, Message>> = Vec::new();
-    let Some((node, spec)) = app.page_in_view() else {
+    // The sheet held (hold menu) or in focus: a side sheet is meant on its own, never its row.
+    let Some(target) = app.page_target() else {
         return ui::menu(400.0, vec![ui::section(&trf("Seite {}", &[&current]))]);
     };
-    items.push(ui::section(&if spec.is_board() { "Board".to_string() } else { trf("Seite {}", &[&current]) }));
+    let (node, spec, side) = (target.node.clone(), target.spec.clone(), target.side);
+    let heading = match side {
+        _ if spec.is_board() => "Board".to_string(),
+        s if s < 0 => trf("Seite {} · links", &[&target.label()]),
+        s if s > 0 => trf("Seite {} · rechts", &[&target.label()]),
+        _ => trf("Seite {}", &[&target.number]),
+    };
+    let sides = if side == 0 { o.pages.pages.iter().filter(|p| p.placed.main_node == node && p.placed.side != 0).count() } else { 0 };
+    items.push(ui::section(&heading));
     if app.read_only() {
         items.push(ui::note(tr("Nur lesen: Papier und Format ändert, wer dich eingeladen hat.")));
         return ui::menu(400.0, items);
@@ -868,15 +876,25 @@ fn page_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
         items.push(container(format_picker(app, spec.width, spec.height)).padding(Padding { top: 2.0, right: 16.0, bottom: 6.0, left: 16.0 }).into());
         items.push(ui::item(Glyph::Page, tr("Für alle Seiten übernehmen"), None, Message::PageToAll));
     }
+    if side == 0 {
+        items.push(ui::divider());
+        let rename = Message::Outline(sidebar::Msg::Rename(node.clone()));
+        items.push(ui::item(Glyph::Menu, tr("Umbenennen …"), None, rename));
+    }
     items.push(ui::divider());
-    let rename = Message::Outline(sidebar::Msg::Rename(node.clone()));
-    items.push(ui::item(Glyph::Menu, tr("Umbenennen …"), None, rename));
-    items.push(ui::divider());
-    if o.pages.mains().len() <= 1 {
+    if side == 0 && o.pages.mains().len() <= 1 {
         items.push(ui::note(tr("Die letzte Seite eines Notizbuchs bleibt.")));
     } else {
         let sure = o.outline.asked.as_deref() == Some(node.as_str());
-        items.push(ui::item_danger(Glyph::Trash, if sure { tr("Wirklich löschen?") } else { tr("Seite löschen") }, Message::Outline(sidebar::Msg::Delete(node))));
+        let label = match (sure, sides) {
+            (true, 0) => tr("Wirklich löschen?").to_string(),
+            (true, 1) => tr("Wirklich löschen? Mit 1 Seitenblatt").to_string(),
+            (true, n) => trf("Wirklich löschen? Mit {} Seitenblättern", &[&n]),
+            (false, _) if spec.is_board() => tr("Board löschen").to_string(),
+            (false, _) if side != 0 => tr("Seitenblatt löschen").to_string(),
+            (false, _) => tr("Seite löschen").to_string(),
+        };
+        items.push(ui::item_danger(Glyph::Trash, &label, Message::Outline(sidebar::Msg::Delete(node))));
     }
     ui::menu(400.0, items)
 }
@@ -942,10 +960,11 @@ impl App {
             }
             Msg::Close => self.chrome.menu = None,
             Msg::Hover => {}
-            Msg::PageMenu(at) => {
-                let on = !self.page_panel;
+            Msg::PageMenu(at, node) => {
+                let on = !self.page_panel || node.is_some();
                 self.chrome.menu = None;
                 self.chrome.page_at = Some(at);
+                self.chrome.page_for = node;
                 return self.handle(Message::ShowPage(on));
             }
             Msg::Add(what) => {

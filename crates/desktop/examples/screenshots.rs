@@ -297,7 +297,7 @@ fn main() {
             h.message(Message::Chrome(editor::Msg::Close));
         }
         let b = h.bounds_of(editor::id("chip-page")).expect("the page chip");
-        h.message(Message::Chrome(editor::Msg::PageMenu(b)));
+        h.message(Message::Chrome(editor::Msg::PageMenu(b, None)));
         shot(&mut h, "x-page");
         h.message(Message::ShowPage(false));
         let b = h.bounds_of(split::button_id()).expect("⧉");

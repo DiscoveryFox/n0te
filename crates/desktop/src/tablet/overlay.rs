@@ -49,6 +49,8 @@ struct Overlay {
     /// Mitwandern's band (pane-local px) and its glyph: "→" slides on, "↵" goes to the next line;
     /// the line's middle (page y) if known.
     flow: Option<(Rectangle, &'static str, Option<f32>)>,
+    /// The instrument body's opacity (the instrument menu's slider).
+    opacity: f32,
 }
 
 fn dashed(color: Color, width: f32, on: &'static [f32]) -> Stroke<'static> {
@@ -65,7 +67,7 @@ impl canvas::Program<Message> for Overlay {
         let at = |x: f32, y: f32| cam.to_screen(local, x, y);
         let accent = theme::p().accent;
         if let Some(r) = self.ruler {
-            draw_ruler(&mut frame, &r, &at, cam.zoom);
+            draw_ruler(&mut frame, &r, &at, cam.zoom, self.opacity);
         }
         if let Some(c) = &self.compass {
             draw_compass(&mut frame, c, &at, self.ink);
@@ -130,7 +132,7 @@ impl canvas::Program<Message> for Overlay {
 
 /// An instrument (ruler, Geodreieck, protractor; core `instruments`): dark and see-through,
 /// its scale (millimetres, degrees; the small marks only when there is room), its angle.
-fn draw_ruler(frame: &mut canvas::Frame, r: &tools::Ruler, at: &dyn Fn(f32, f32) -> Point, zoom: f32) {
+fn draw_ruler(frame: &mut canvas::Frame, r: &tools::Ruler, at: &dyn Fn(f32, f32) -> Point, zoom: f32, opacity: f32) {
     let on_page = |lx: f32, ly: f32| {
         let (x, y) = r.page(lx, ly);
         at(x, y)
@@ -143,9 +145,13 @@ fn draw_ruler(frame: &mut canvas::Frame, r: &tools::Ruler, at: &dyn Fn(f32, f32)
         }
         b.close();
     });
-    frame.fill(&body, Color::from_rgba8(0x1E, 0x1E, 0x22, 0.36));
-    frame.stroke(&body, Stroke::default().with_color(Color::from_rgba8(0x1E, 0x1E, 0x22, 0.8)).with_width(1.5));
-    let tick = Color::from_rgba8(0xF2, 0xF2, 0xF4, 0.9);
+    use n0te_core::instruments as ins;
+    let [_, br, bg, bb] = ins::BODY_RGB.to_be_bytes();
+    frame.fill(&body, Color::from_rgba8(br, bg, bb, opacity.clamp(ins::OPACITY_MIN, ins::OPACITY_MAX)));
+    // A light rim outside, the dark edge on it: the outline shows on paper and on ink.
+    frame.stroke(&body, Stroke::default().with_color(crate::pages::argb(ins::EDGE_LIGHT_ARGB)).with_width(3.0));
+    frame.stroke(&body, Stroke::default().with_color(Color::from_rgba8(br, bg, bb, 0.95)).with_width(1.5));
+    let tick = crate::pages::argb(ins::MARK_ARGB);
     let (marks, labels) = r.scale();
     let small = tools::MM * zoom >= 3.0;
     let ticks = Path::new(|b| {
@@ -322,7 +328,7 @@ fn view<'a>(app: &'a App, t: &'a Tablet, o: &'a Open) -> Option<Element<'a, Mess
     if lasso.is_none() && frame.is_none() && ruler.is_none() && compass.is_none() && ghost.is_none() && space.is_none() && loupe.is_none() && flow.is_none() {
         return marks;
     }
-    let drawn: Element<'a, Message> = canvas::Canvas::new(Overlay { camera: o.camera, lasso, frame, ruler, compass, ink: crate::pages::argb(t.ink() | 0xFF00_0000), ghost, space, loupe, flow }).width(Length::Fill).height(Length::Fill).into();
+    let drawn: Element<'a, Message> = canvas::Canvas::new(Overlay { camera: o.camera, lasso, frame, ruler, compass, ink: crate::pages::argb(t.ink() | 0xFF00_0000), ghost, space, loupe, flow, opacity: t.instrument_opacity }).width(Length::Fill).height(Length::Fill).into();
     Some(match marks {
         Some(m) => iced::widget::stack![drawn, m].into(),
         None => drawn,

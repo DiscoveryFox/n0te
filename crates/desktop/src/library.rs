@@ -122,9 +122,22 @@ pub fn toast(app: &App) -> Option<Element<'_, Message>> {
         r = r.push(ui::btn(tr("Rückgängig"), Kind::Quiet).padding([4, 8]).on_press(Message::Outline(crate::sidebar::Msg::Undo)));
     }
     r = r.push(widgets::tip(button(ui::glyph(Glyph::Close, theme::p().muted, 14.0)).padding(5).on_press(Message::DismissStatus).style(theme::ghost), tr("Meldung schließen")));
-    let chip = container(r).padding(Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 16.0 }).max_width(720).style(ui::bar_style(20.0));
-    let lift = if matches!(app.screen, crate::app::Screen::Library) && app.shelf.selected.is_some() { 92.0 } else { 22.0 };
-    Some(container(chip).align_bottom(Length::Fill).center_x(Length::Fill).padding(Padding { bottom: lift, ..Padding::ZERO }).into())
+    // A tap anywhere on it closes it (the pen too: the toast is cut out of where it writes).
+    let chip = button(container(r).padding(Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 16.0 }).max_width(720).style(ui::bar_style(20.0))).padding(0).style(theme::ghost).on_press(Message::DismissStatus);
+    Some(container(chip).align_bottom(Length::Fill).center_x(Length::Fill).padding(Padding { bottom: toast_lift(app), ..Padding::ZERO }).into())
+}
+
+fn toast_lift(app: &App) -> f32 {
+    if matches!(app.screen, crate::app::Screen::Library) && app.shelf.selected.is_some() { 92.0 } else { 22.0 }
+}
+
+/// Where the toast is (window px, a little generous): the pen taps it instead of writing there.
+pub fn toast_rect(app: &App, window: iced::Size) -> Option<iced::Rectangle> {
+    let said = app.status.as_ref()?;
+    let buttons = app.last_export.is_some() as u8 as f32 * 80.0 + app.undo_delete.is_some() as u8 as f32 * 110.0;
+    let w = (said.chars().count() as f32 * 7.6 + 24.0 + 34.0 + buttons + 24.0).min(744.0);
+    let h = 52.0;
+    Some(iced::Rectangle::new(iced::Point::new((window.width - w) / 2.0, window.height - toast_lift(app) - h + 4.0), iced::Size::new(w, h)))
 }
 
 // --- the notebooks -----------------------------------------------------------------------------

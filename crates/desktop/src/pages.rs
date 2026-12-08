@@ -2059,6 +2059,18 @@ impl Pages {
         best
     }
 
+    /// The sheet in focus (Android's focusedSheet): a board open on its own, else the sheet of
+    /// the current row (the main page or one of its side sheets) whose centre is nearest the
+    /// middle of the view.
+    pub fn sheet_in_view(&self, camera: &Camera) -> Option<&Placed> {
+        if let Some(p) = self.board_page() {
+            return Some(&p.placed);
+        }
+        let main = &self.pages[self.index_of_number(self.current_number(camera))?].placed;
+        let cx = camera.x + camera.viewport.width / camera.zoom / 2.0;
+        self.pages.iter().map(|p| &p.placed).filter(|p| p.main_node == main.node).min_by(|a, b| ((a.rect.x0 + a.rect.x1) / 2.0 - cx).abs().total_cmp(&((b.rect.x0 + b.rect.x1) / 2.0 - cx).abs()))
+    }
+
     /// Index of the main page with `number` that is visible in the layout (folded ones aren't).
     pub fn index_of_number(&self, number: u32) -> Option<usize> {
         self.pages.iter().position(|p| p.placed.side == 0 && p.placed.number == number)

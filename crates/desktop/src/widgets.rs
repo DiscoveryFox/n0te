@@ -909,6 +909,110 @@ impl<'a, Message: Clone + 'a> From<Anchored<'a, Message>> for Element<'a, Messag
     }
 }
 
+/// Content that a sideways swipe (finger, pen or mouse drag) pages through, as Android's
+/// palette switcher: past [`SWIPE`] px more sideways than up or down it sends `on_swipe(-1)`
+/// (towards the left: the next) or `on_swipe(1)` once per drag, and the drag goes no further.
+pub struct Swipe<'a, Message> {
+    content: Element<'a, Message>,
+    on_swipe: Box<dyn Fn(i32) -> Message + 'a>,
+}
+
+/// How far a drag goes sideways before it is a swipe (px).
+pub const SWIPE: f32 = 36.0;
+
+pub fn swipe<'a, Message>(content: impl Into<Element<'a, Message>>, on_swipe: impl Fn(i32) -> Message + 'a) -> Swipe<'a, Message> {
+    Swipe { content: content.into(), on_swipe: Box::new(on_swipe) }
+}
+
+#[derive(Default)]
+struct SwipeState {
+    /// Where the drag started, None when nothing is down (or the swipe was sent).
+    from: Option<Point>,
+    /// The swipe of this drag was sent: the rest of it is swallowed.
+    sent: bool,
+}
+
+impl<'a, Message> Widget<Message, Theme, iced::Renderer> for Swipe<'a, Message> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<SwipeState>()
+    }
+    fn state(&self) -> tree::State {
+        tree::State::new(SwipeState::default())
+    }
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        let child = self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits);
+        layout::Node::with_children(child.size(), vec![child])
+    }
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &iced::Renderer, operation: &mut dyn Operation) {
+        if let Some(l) = layout.children().next() {
+            self.content.as_widget_mut().operate(&mut tree.children[0], l, renderer, operation);
+        }
+    }
+    fn update(&mut self, tree: &mut Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor, renderer: &iced::Renderer, clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, Message>, viewport: &Rectangle) {
+        use iced::touch::Event as T;
+        let bounds = layout.bounds();
+        let (down, moved, up) = match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => (cursor.position_over(bounds), None, false),
+            Event::Touch(T::FingerPressed { position, .. }) => (bounds.contains(*position).then_some(*position), None, false),
+            Event::Mouse(mouse::Event::CursorMoved { position }) | Event::Touch(T::FingerMoved { position, .. }) => (None, Some(*position), false),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) | Event::Touch(T::FingerLifted { .. } | T::FingerLost { .. }) => (None, None, true),
+            _ => (None, None, false),
+        };
+        let st = tree.state.downcast_mut::<SwipeState>();
+        if let Some(p) = down {
+            *st = SwipeState { from: Some(p), sent: false };
+        }
+        if let (Some(from), Some(at)) = (st.from, moved) {
+            let (dx, dy) = (at.x - from.x, at.y - from.y);
+            if dx.abs() > SWIPE && dx.abs() > 1.5 * dy.abs() {
+                shell.publish((self.on_swipe)(if dx < 0.0 { -1 } else { 1 }));
+                *st = SwipeState { from: None, sent: true };
+            }
+        }
+        if st.sent {
+            // The swipe's own drag: no button under it may take it as a click.
+            if up {
+                st.sent = false;
+            }
+            shell.capture_event();
+            return;
+        }
+        if up {
+            st.from = None;
+        }
+        if let Some(l) = layout.children().next() {
+            self.content.as_widget_mut().update(&mut tree.children[0], event, l, cursor, renderer, clipboard, shell, viewport);
+        }
+    }
+    fn mouse_interaction(&self, tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle, renderer: &iced::Renderer) -> mouse::Interaction {
+        layout.children().next().map_or(mouse::Interaction::None, |l| self.content.as_widget().mouse_interaction(&tree.children[0], l, cursor, viewport, renderer))
+    }
+    fn draw(&self, tree: &Tree, renderer: &mut iced::Renderer, theme: &Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
+        if let Some(l) = layout.children().next() {
+            self.content.as_widget().draw(&tree.children[0], renderer, theme, style, l, cursor, viewport);
+        }
+    }
+    fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'b>, renderer: &iced::Renderer, viewport: &Rectangle, translation: Vector) -> Option<overlay::Element<'b, Message, Theme, iced::Renderer>> {
+        let l = layout.children().next()?;
+        self.content.as_widget_mut().overlay(&mut tree.children[0], l, renderer, viewport, translation)
+    }
+}
+
+impl<'a, Message: 'a> From<Swipe<'a, Message>> for Element<'a, Message> {
+    fn from(w: Swipe<'a, Message>) -> Self {
+        Element::new(w)
+    }
+}
+
 /// A card that opens at a control (`anchor`, window bounds), as Android's dropdowns do: centred
 /// under it with a 10 px gap, kept inside the window, and above it when there is no room below.
 /// Laid over the whole window; only the card itself takes the pointer.
@@ -958,8 +1062,15 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for Popup<'a, Message> 
     fn update(&mut self, tree: &mut Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor, renderer: &iced::Renderer, clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, Message>, viewport: &Rectangle) {
         let Some(l) = layout.children().next() else { return };
         self.content.as_widget_mut().update(&mut tree.children[0], event, l, cursor, renderer, clipboard, shell, viewport);
-        // The card is solid: a click on it never reaches what is under it.
-        if cursor.is_over(l.bounds()) && matches!(event, Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::WheelScrolled { .. })) {
+        // The card is solid: a click, a finger or the pen (Windows turns it into touches while a
+        // menu is open) on it never reaches what is under it, the layer that closes the menu
+        // neither: tapping beside a button or swiping across the card keeps it open.
+        let on_card = match event {
+            Event::Mouse(mouse::Event::ButtonPressed(_) | mouse::Event::WheelScrolled { .. }) => cursor.is_over(l.bounds()),
+            Event::Touch(iced::touch::Event::FingerPressed { position, .. } | iced::touch::Event::FingerMoved { position, .. } | iced::touch::Event::FingerLifted { position, .. }) => l.bounds().contains(*position),
+            _ => false,
+        };
+        if on_card {
             shell.capture_event();
         }
     }

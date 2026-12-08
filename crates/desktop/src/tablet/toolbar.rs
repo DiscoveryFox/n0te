@@ -167,7 +167,7 @@ pub fn tools(app: &App) -> Vec<Element<'_, Message>> {
     }
     // "+" keeps its place while it can't be used (another tool): the bar doesn't shift.
     if addable {
-        out.push(tip(container(ui::tool(Glyph::Plus, false, true).on_press(msg(Msg::AddFavourite))).id(tool_id("favourite")).into(), tr("Als Favorit merken · Rechtsklick entfernt")));
+        out.push(tip(container(ui::tool(Glyph::Favorite, false, true).on_press(msg(Msg::AddFavourite))).id(tool_id("favourite")).into(), tr("Als Favorit merken · Rechtsklick entfernt")));
     } else {
         out.push(Space::new().width(TOOL).height(TOOL).into());
     }
@@ -318,6 +318,11 @@ fn instrument_menu(t: &Tablet) -> Element<'_, Message> {
         items.push(ui::check_item(instrument_glyph(k), instrument_label(k), laid && t.instrument == k, msg(Msg::Instrument(k))));
     }
     items.push(ui::divider());
+    // How see-through the body is: more to see what is under it, less to see the instrument.
+    items.push(ui::section(tr("Deckkraft")));
+    let (lo, hi) = (n0te_core::instruments::OPACITY_MIN, n0te_core::instruments::OPACITY_MAX);
+    items.push(container(row![ui::slider(lo..=hi, t.instrument_opacity, move |v| msg(Msg::InstrumentOpacity(v))), text(format!("{:.0} %", t.instrument_opacity * 100.0)).size(12).font(theme::meta_font()).width(52)].spacing(10).align_y(Alignment::Center)).padding([0, 16]).into());
+    items.push(ui::divider());
     let hint = if t.instrument == 3 { tr("Stift setzen: Nadel · ziehen: Radius · dann rundherum zeichnen") } else { tr("Ein Finger schiebt, zwei drehen; der Stift folgt jeder Kante") };
     items.push(container(text(hint).size(12).color(p().muted)).padding([6, 16]).into());
     ui::menu(280.0, items)
@@ -337,7 +342,7 @@ fn width_menu(t: &Tablet, i: usize) -> Element<'_, Message> {
         vec![
             ui::section(&format!("{} {}", tr("Strichstärke"), i + 1)),
             container(sample(t.pen, argb(t.ink() | 0xFF00_0000), w, 368.0, 44.0, &t.fountain)).padding([6, 16]).into(),
-            container(row![ui::slider(pens::MIN_WIDTH..=pens::MAX_WIDTH, w, move |v| msg(Msg::SetWidth(i, v))), text(pen_mm(w)).size(12).font(theme::meta_font()).width(72)].spacing(10).align_y(Alignment::Center)).padding([0, 16]).into(),
+            container(row![ui::slider(0.0..=1.0, pens::width_to_slider(w), move |v| msg(Msg::SetWidth(i, pens::slider_to_width(v)))), text(pen_mm(w)).size(12).font(theme::meta_font()).width(72)].spacing(10).align_y(Alignment::Center)).padding([0, 16]).into(),
         ],
     )
 }
@@ -367,7 +372,8 @@ fn palette_menu(t: &Tablet, _slot: usize) -> Element<'_, Message> {
         340.0,
         vec![
             ui::section(tr("Palette")),
-            container(row![arrow(Glyph::Left, (at + n - 1) % n), middle, arrow(Glyph::Right, (at + 1) % n)].align_y(Alignment::Center)).padding([4, 10]).into(),
+            // Swiping across it pages through the palettes too (Android's PaletteSwitcher).
+            widgets::swipe(container(row![arrow(Glyph::Left, (at + n - 1) % n), middle, arrow(Glyph::Right, (at + 1) % n)].align_y(Alignment::Center)).padding([4, 10]), move |d| msg(Msg::Palette(if d < 0 { (at + 1) % n } else { (at + n - 1) % n }))).into(),
             container(names.wrap().vertical_spacing(5)).padding([6, 16]).into(),
             ui::divider(),
             // What a colour dragged into a closed area does (Android's colour menu).

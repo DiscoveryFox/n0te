@@ -146,7 +146,7 @@ fn main() {
         let b = h.bounds_of(at).expect("its control");
         match m {
             Some(m) => h.message(Message::Chrome(editor::Msg::Open(m, b))),
-            None => h.message(Message::Chrome(editor::Msg::PageMenu(b))),
+            None => h.message(Message::Chrome(editor::Msg::PageMenu(b, None))),
         }
         h.events(&[]);
         h.screenshot(out.join(format!("{name}.png")));

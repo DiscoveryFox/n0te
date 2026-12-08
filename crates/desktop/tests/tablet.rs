@@ -1160,3 +1160,42 @@ fn fingers_work_the_bar_like_the_mouse() {
     h.tap(zoom.center());
     assert_eq!(h.app.chrome.zoom_lock, !locked, "a tap toggles the lock");
 }
+
+#[test]
+fn the_palette_menu_stays_open_while_paging_through_palettes() {
+    use n0te_desktop::editor::{self, Menu};
+    let mut h = opened("palette");
+    let b = Rectangle::new(Point::new(600.0, 20.0), Size::new(38.0, 38.0));
+    h.message(Message::Chrome(editor::Msg::Open(Menu::Color(0), b)));
+    assert!(h.app.chrome.menu.is_some());
+    let before = h.app.tablet.palette;
+    // An arrow, a name or a swipe pages on: the menu stays.
+    h.message(Message::Tablet(Msg::Palette(before + 1)));
+    assert_eq!(h.app.tablet.palette, before + 1);
+    assert!(h.app.chrome.menu.is_some(), "still open after picking a palette");
+    // A finger on the card (not on a button) doesn't close it either.
+    let (x, y) = (b.center_x(), b.y + b.height + 40.0);
+    h.finger_down(7, Point::new(x, y));
+    h.finger_up(7, Point::new(x, y));
+    assert!(h.app.chrome.menu.is_some(), "a tap on the card keeps it open");
+}
+
+#[test]
+fn a_toast_goes_by_itself_and_a_tap_closes_it() {
+    let mut h = opened("toast");
+    h.message(Message::Tablet(Msg::Tool(Tool::Pen)));
+    h.app.status = Some("13 Striche weggekritzelt".into());
+    h.app.status_at = Some(std::time::Instant::now());
+    h.message(Message::TickRest);
+    assert!(h.app.status.is_some(), "not yet");
+    h.app.status_at = Some(std::time::Instant::now() - std::time::Duration::from_secs(8));
+    h.message(Message::TickRest);
+    assert!(h.app.status.is_none(), "gone after its time");
+    assert_eq!(n0te_desktop::app::flash_ms("kurz", false), 2000);
+    assert_eq!(n0te_desktop::app::flash_ms("kurz", true), 8000);
+    // Where the toast is, the pen doesn't write: that place is cut out of the ink areas.
+    h.app.status = Some("13 Striche weggekritzelt".into());
+    let toast = n0te_desktop::library::toast_rect(&h.app, h.app.window).expect("a toast");
+    let c = Point::new(toast.center_x(), toast.center_y());
+    assert!(!h.app.ink_areas().iter().any(|a| a.contains(c)), "the pen taps the toast");
+}

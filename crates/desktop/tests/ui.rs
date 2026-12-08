@@ -259,6 +259,43 @@ fn a_notebook_exports_as_a_n0te_file_that_imports_again() {
 }
 
 #[test]
+fn the_page_menu_deletes_the_side_page_in_view_alone_and_undo_brings_it_back() {
+    use n0te_desktop::{editor, sidebar, tablet};
+    let mut h = opened("sidedelete");
+    let side = open(&h).pages.pages.iter().find(|p| p.placed.side > 0).expect("the demo has right side pages").placed.clone();
+    let count = open(&h).pages.pages.len();
+    // Look at the side page (centred): the page menu is about it, not its row's main page.
+    let i = open(&h).pages.pages.iter().position(|p| p.placed.node == side.node).unwrap();
+    if let Screen::Notebook(s) = &mut h.app.screen {
+        let c = s.pages.camera_for(i, &s.camera);
+        s.camera = c;
+    }
+    h.events(&[]);
+    h.message(Message::Chrome(editor::Msg::PageMenu(iced::Rectangle::default(), None)));
+    assert!(h.app.page_panel);
+    assert_eq!(h.app.page_in_view().map(|p| p.0), Some(side.node.clone()), "the side page in view");
+    // Asked, then deleted: only the side page goes.
+    h.message(Message::Outline(sidebar::Msg::Delete(side.node.clone())));
+    h.message(Message::Outline(sidebar::Msg::Delete(side.node.clone())));
+    let after = &open(&h).pages.pages;
+    assert_eq!(after.len(), count - 1, "one sheet less");
+    assert!(after.iter().all(|p| p.placed.sheet_id != side.sheet_id));
+    assert!(after.iter().any(|p| p.placed.node == side.main_node), "its page stays");
+    assert_eq!(h.app.status.as_deref(), Some("Seitenblatt gelöscht"));
+    // Undo (Ctrl+Z, the bar's button) brings it back; redo takes it again.
+    h.message(Message::Tablet(tablet::Msg::Undo));
+    assert_eq!(open(&h).pages.pages.len(), count);
+    assert!(open(&h).pages.pages.iter().any(|p| p.placed.sheet_id == side.sheet_id));
+    h.message(Message::Tablet(tablet::Msg::Redo));
+    assert_eq!(open(&h).pages.pages.len(), count - 1);
+    h.message(Message::Tablet(tablet::Msg::Undo));
+    // The hold menu on another sheet: the menu is about that one.
+    let other = open(&h).pages.pages.iter().find(|p| p.placed.side == 0 && p.placed.main_node != side.main_node).unwrap().placed.node.clone();
+    h.message(Message::Chrome(editor::Msg::PageMenu(iced::Rectangle::default(), Some(other.clone()))));
+    assert_eq!(h.app.page_in_view().map(|p| p.0), Some(other));
+}
+
+#[test]
 fn a_single_side_page_can_be_exported_on_its_own() {
     let mut h = opened("sideexport");
     let root = h.app.root.clone();
@@ -571,7 +608,7 @@ fn a_text_page_opens_with_the_cursor_at_its_very_end_also_after_umlauts() {
 }
 
 #[test]
-fn ctrl_z_brings_back_the_page_just_deleted() {
+fn ctrl_z_brings_back_the_page_just_deleted_and_the_page_edits_before() {
     use n0te_desktop::sidebar::Msg;
     let (mut h, _root, _nb) = blank_notebook("ctrlz");
     h.message(Message::Outline(Msg::AddPage));
@@ -582,8 +619,10 @@ fn ctrl_z_brings_back_the_page_just_deleted() {
     assert_eq!(open(&h).pages.total_pages, 1);
     h.message(ctrl_key(&h, "z"));
     assert_eq!(open(&h).pages.total_pages, 2, "back");
-    // Nothing left to bring back: Ctrl+Z does nothing.
+    // Every page edit is a step: the next Ctrl+Z takes back the page added, Ctrl+Y adds it again.
     h.message(ctrl_key(&h, "z"));
+    assert_eq!(open(&h).pages.total_pages, 1);
+    h.message(ctrl_key(&h, "y"));
     assert_eq!(open(&h).pages.total_pages, 2);
 }
 
