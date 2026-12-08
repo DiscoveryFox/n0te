@@ -992,6 +992,12 @@ impl Engine {
                 (self.inner.emit)(Event::GuestLeft { invite: invite.clone(), notebook: notebook.clone(), device: s.id() });
             }
         }
+        // Waiting ones of this invite are turned away; own devices hear who is left.
+        let knocking: Vec<EndpointId> = self.inner.lobby.lock().expect("lobby").iter().filter(|k| k.invite == invite).map(|k| k.device).collect();
+        for d in knocking {
+            self.inner.admit_here(d, false);
+        }
+        self.inner.relay_guests();
         Ok(())
     }
 

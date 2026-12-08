@@ -830,6 +830,10 @@ fn the_laptops_guests_show_on_the_tablet_which_may_let_them_in_and_remove_them()
         assert_eq!(joining.join().unwrap().unwrap(), nb);
     });
     wait("Ben is in, on the tablet too", || tablet.status().guests.iter().any(|g| g.name == "Ben") && tablet.status().waiting.is_empty());
+    // The laptop revokes Ben's invite: he goes from the tablet's list as well.
+    let ben_invite = laptop.list_invites().iter().find(|i| i.approve).unwrap().id.clone();
+    laptop.revoke(&ben_invite).unwrap();
+    wait("a revoked guest goes from the tablet", || !tablet.status().guests.iter().any(|g| g.name == "Ben"));
 
     // The tablet removes Mia: the laptop sends her away and won't let her back in.
     tablet.remove_guest(&mia_id).unwrap();
