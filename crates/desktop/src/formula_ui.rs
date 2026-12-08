@@ -82,14 +82,14 @@ impl App {
                 self.formula.loading = Some((0, files::total_bytes()));
                 let (tx, rx) = iced::futures::channel::mpsc::unbounded();
                 std::thread::spawn(move || {
-                    let mut shown = u64::MAX;
+                    let shown = std::cell::Cell::new(u64::MAX);
                     let r = files::install(
                         &model_dir(),
                         &|done, all| {
                             // About every percent, not for every chunk.
                             let pct = done * 100 / all.max(1);
-                            if pct != shown {
-                                shown = pct;
+                            if pct != shown.get() {
+                                shown.set(pct);
                                 let _ = tx.unbounded_send(Msg::Progress(done, all));
                             }
                         },
