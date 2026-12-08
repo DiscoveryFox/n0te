@@ -19,7 +19,8 @@ pub fn recognize(strokes: &[&[InkPoint]]) -> Vec<String> {
 }
 
 fn read(w: u32, h: u32, rgba: &[u8]) -> Option<Vec<String>> {
-    read_image(&image_of(w, h, rgba)?)
+    let image = image_of(w, h, rgba)?;
+    read_image(&image)
 }
 
 /// The lines of text in a picture of a PDF page without a text layer (ocr.rs): each line's best
