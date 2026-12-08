@@ -3704,3 +3704,27 @@ fn a_notebook_card_shows_whether_it_reached_the_other_devices() {
     // Its tooltip (an overlay the harness doesn't search) says where it is missing.
     assert_eq!(h.app.sync_marks[&a].line(), "Noch nicht auf: Tablet");
 }
+
+#[test]
+fn n0te_laptop_arranges_its_part_of_the_bar() {
+    use n0te_desktop::bar_editor::Msg as B;
+    use n0te_desktop::editor;
+    let mut h = opened("laptop-bar");
+    assert!(h.bounds_of(n0te_desktop::split::button_id()).is_some());
+    // ⧉ hidden, share first: as arranged; the pens are none of the laptop's.
+    h.message(Message::Bar(B::Shown("split", false)));
+    let share = h.app.settings.toolbar.items.iter().position(|it| it.id == "share").unwrap();
+    h.app.settings.toolbar.move_item(share, 0);
+    h.events(&[]);
+    assert!(h.bounds_of(n0te_desktop::split::button_id()).is_none(), "a hidden button is gone");
+    let (share, back) = (h.bounds_of(editor::id("share")).unwrap(), h.bounds_of(editor::id("back")).unwrap());
+    assert!(share.x < back.x, "the order kept");
+    assert!(h.bounds_of(n0te_desktop::tablet::toolbar::tool_id("pen")).is_none());
+    // The editor lists only what the laptop has.
+    h.message(Message::Bar(B::Open(true)));
+    h.frame();
+    assert!(h.find("Rückgängig").is_some() && h.find("Teilen").is_some());
+    assert!(h.find("Radierer").is_none() && h.find("Schreiblupe").is_none(), "no pens on the laptop");
+    h.message(Message::Bar(B::Open(false)));
+    assert!(!n0te_desktop::bar_editor::has("pen") && n0te_desktop::bar_editor::has("board"), "the laptop's part");
+}

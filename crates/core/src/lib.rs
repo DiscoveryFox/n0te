@@ -30,6 +30,7 @@ pub mod sheet;
 pub mod snap;
 pub mod store;
 pub mod tape;
+pub mod toolbar;
 pub mod turn;
 pub mod versions;
 

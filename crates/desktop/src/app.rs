@@ -213,6 +213,8 @@ pub enum Message {
     Me(crate::me::Msg),
     /// The settings screen: its sections, the AI dialog, paper for new notebooks (settings_ui.rs).
     SettingsUi(crate::settings_ui::Msg),
+    /// "Leiste anpassen" (bar_editor.rs).
+    Bar(crate::bar_editor::Msg),
     /// SETTINGS › Cloud & Backup and the test mode.
     Cloud(crate::cloud_ui::Msg),
     /// Test mode: time for a picture of the window.
@@ -515,6 +517,8 @@ pub struct App {
     pub show_settings: bool,
     /// The settings screen's open section and dialog (settings_ui.rs).
     pub settings_page: crate::settings_ui::Page,
+    /// "Leiste anpassen" over the notebook, an item being dragged in it (bar_editor.rs).
+    pub bar_edit: crate::bar_editor::State,
     /// A design file read for import, waiting for "apply" / "save" (or its errors).
     pub design_read: Option<DesignRead>,
     /// An imported design about to be deleted (asks first).
@@ -711,6 +715,7 @@ impl App {
             show_help: false,
             show_settings: false,
             settings_page: Default::default(),
+            bar_edit: Default::default(),
             design_read: None,
             design_deleting: None,
             designs_dir: std::env::temp_dir().join(format!("n0te-designs-{}", std::process::id())),
@@ -2291,6 +2296,7 @@ impl App {
             Message::ShowSettings(on) => self.show_settings = on,
             Message::SettingsUi(m) => return crate::settings_ui::update(self, m),
             Message::Laser(m) => crate::laser_ui::update(self, m),
+            Message::Bar(m) => return crate::bar_editor::update(self, m),
             Message::Cloud(m) => return crate::cloud_ui::update(self, m),
             Message::Me(m) => return crate::me::update(self, m),
             Message::DiagTick => {
@@ -4202,8 +4208,9 @@ impl App {
         }
         // A menu of the editor's bar or chips, a dialog over the notebook: Esc closes it.
         if let Key::Named(Named::Escape) = key.as_ref()
-            && (self.chrome.menu.is_some() || self.page_panel || self.history.is_some() || self.share.is_some() || self.show_pdf_import)
+            && (self.chrome.menu.is_some() || self.page_panel || self.history.is_some() || self.share.is_some() || self.show_pdf_import || self.bar_edit.open)
         {
+            self.bar_edit.open = false;
             self.chrome.menu = None;
             self.page_panel = false;
             self.size_text = None;

@@ -187,6 +187,8 @@ class NotebookActivity : ComponentActivity() {
     private var tick by mutableIntStateOf(0) // bumps when presets change, so swatches redraw
 
     private var settingsOpen = false
+    /** "Leiste anpassen" open over the notebook (held on the bar's empty spot or its ⚙). */
+    private var barEditing by mutableStateOf(false)
     /** The default paper when the settings were opened (new pages follow it only when it changed). */
     private var paperBeforeSettings = Settings.defaultPaper
 
@@ -477,11 +479,7 @@ class NotebookActivity : ComponentActivity() {
         if (settingsOpen) {
             // Back from the settings: apply what changed.
             settingsOpen = false
-            if (!Settings.toolMarker && tool == NotebookView.Tool.MARKER) tool = NotebookView.Tool.PEN
-            if (!Settings.toolLasso && tool == NotebookView.Tool.LASSO) tool = NotebookView.Tool.PEN
-            if (!Settings.toolRuler) rulerOn = false
-            if (!Settings.toolLaser && tool == NotebookView.Tool.LASER) tool = NotebookView.Tool.PEN
-            if (!Settings.toolTape && tool == NotebookView.Tool.TAPE) tool = NotebookView.Tool.PEN
+            keepToolsInBar()
             Pencil.refresh()
             // Only when the default changed there: else every visit reset a grid notebook's new pages to lines.
             if (Settings.defaultPaper != paperBeforeSettings) panes.forEach { it.newPaper = Settings.defaultPaper }
@@ -490,6 +488,15 @@ class NotebookActivity : ComponentActivity() {
             tick++
             panes.forEach { it.view.invalidate() }
         }
+    }
+
+    /** A tool whose button was taken out of the bar isn't kept on: the pen instead. */
+    private fun keepToolsInBar() {
+        if (!Settings.toolMarker && tool == NotebookView.Tool.MARKER) tool = NotebookView.Tool.PEN
+        if (!Settings.toolLasso && tool == NotebookView.Tool.LASSO) tool = NotebookView.Tool.PEN
+        if (!Settings.toolRuler) rulerOn = false
+        if (!Settings.toolLaser && tool == NotebookView.Tool.LASER) tool = NotebookView.Tool.PEN
+        if (!Settings.toolTape && tool == NotebookView.Tool.TAPE) tool = NotebookView.Tool.PEN
     }
 
     override fun onPause() {
@@ -1032,6 +1039,7 @@ class NotebookActivity : ComponentActivity() {
                     }, compact)
                 }
             }
+            if (barEditing) BarEditorDialog { barEditing = false; keepToolsInBar(); applyTools(); tick++ }
             // The colour being dragged to fill: a drop of it under the finger.
             colorDrop?.let { d ->
                 Box(Modifier.offset { androidx.compose.ui.unit.IntOffset((d.at.x - 20.dp.toPx()).toInt(), (d.at.y - 20.dp.toPx()).toInt()) }.size(40.dp)
@@ -3696,25 +3704,32 @@ class NotebookActivity : ComponentActivity() {
         @Composable
         fun Toolbar(modifier: Modifier, compact: Boolean = false) {
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
-                // One bar when everything fits the width (measured, not guessed: favourites and
-                // the tape make it wider), else two rows; rows that still don't fit slide
-                // sideways, so "+" and "Teilen" at the end are never cut off. Compact (a web page
-                // beside) is always two rows.
+                // As the user arranged it (Leiste anpassen, core toolbar.rs): one bar when
+                // everything fits the width (measured, not guessed: favourites and the tape make
+                // it wider), else two rows as split there (the pens below by default); rows that
+                // still don't fit slide sideways, so nothing at the end is ever cut off. Compact
+                // (a web page beside) is always two rows; "Immer eine Leiste" always one.
+                // Holding an empty spot of it opens the editor.
                 val fit = Modifier.widthIn(max = maxWidth - 16.dp)
                 val room = maxWidth - 16.dp
+                val bar = Settings.toolbar
+                val hold = { barEditing = true }
                 Column(modifier.align(Alignment.TopCenter).animateContentSize(androidx.compose.animation.core.tween(300)), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val texting = textEdit != null
                     if (readOnly) {
                         // A guest who may only read: no tools, a clear note instead.
-                        Bar(fit, true) { NavGroup(); Divider(); ReadOnlyNote() }
+                        val nav = remember(bar) { uniffi.n0te_ffi.toolbarRows(bar, BarItems.nav, false, false).firstOrNull().orEmpty() }
+                        Bar(fit, true) { nav.forEach { BarItem(it) }; Divider(); ReadOnlyNote() }
                     } else {
-                        OneOrTwoRows(
+                        val one = remember(bar, texting) { uniffi.n0te_ffi.toolbarRows(bar, BarItems.has, false, texting).firstOrNull().orEmpty() }
+                        val two = remember(bar, texting) { uniffi.n0te_ffi.toolbarRows(bar, BarItems.has, true, texting) }
+                        if (bar.oneRow) Bar(fit, true, onHold = hold) { one.forEach { BarItem(it) } }
+                        else OneOrTwoRows(
                             room = if (compact) 0.dp else room,
-                            one = { Bar { NavGroup(); Divider(); if (texting) TextTools() else ToolGroup(); Divider(); HistoryGroup() } },
+                            one = { Bar(onHold = hold) { one.forEach { BarItem(it) } } },
                             two = {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Bar(fit, true) { NavGroup(); Divider(); HistoryGroup() }
-                                    Bar(fit, true) { if (texting) TextTools() else ToolGroup() }
+                                    two.forEach { r -> Bar(fit, true, onHold = hold) { r.forEach { BarItem(it) } } }
                                 }
                             },
                         )
@@ -3738,54 +3753,80 @@ class NotebookActivity : ComponentActivity() {
         }
 
         @Composable
-        fun Bar(fit: Modifier = Modifier, scroll: Boolean = false, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+        fun Bar(fit: Modifier = Modifier, scroll: Boolean = false, onHold: (() -> Unit)? = null, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
             Row(
-                fit.bar(24f).then(if (scroll) Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()) else Modifier).padding(horizontal = 8.dp, vertical = 6.dp),
+                fit.bar(24f).then(if (scroll) Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()) else Modifier)
+                    // (The buttons take their own presses: only an empty spot is held here.)
+                    .then(if (onHold != null) Modifier.pointerInput(Unit) { detectTapGestures(onLongPress = { onHold() }) } else Modifier)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) { content() }
         }
 
+        /** One item of the bar by its id (core toolbar.rs), a divider ("|") or the text tools. */
         @Composable
-        fun androidx.compose.foundation.layout.RowScope.NavGroup() {
-            IconBtn(Glyph.BACK) { model?.flush(); finish() }
-            IconBtn(Glyph.MENU, selected = sidebar) { sidebar = !sidebar; held = null; inlineRename = null; confirmDelete = null }
-            // The title takes what room is left (the tools come first).
-            // Always as wide: a long or short title never moves the tools.
-            Text(title, color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.width(132.dp).padding(horizontal = 6.dp))
-            IconBtn(Glyph.SETTINGS) { openSettings() }
-            // ⧉: another notebook (or this one again) beside this one.
-            IconBtn(Glyph.SPLIT, selected = menu == "split", key = "split") { menu = if (menu == "split") null else "split" }
+        fun androidx.compose.foundation.layout.RowScope.BarItem(id: String) {
+            @Suppress("UNUSED_VARIABLE") val t = tick
+            when (id) {
+                "|" -> Divider()
+                // While a text box is typed in: its formatting where the pens are.
+                "text_tools" -> TextTools()
+                "back" -> IconBtn(Glyph.BACK) { model?.flush(); finish() }
+                "outline" -> IconBtn(Glyph.MENU, selected = sidebar) { sidebar = !sidebar; held = null; inlineRename = null; confirmDelete = null }
+                // The title takes what room is left (the tools come first).
+                // Always as wide: a long or short title never moves the tools.
+                "title" -> Text(title, color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.width(132.dp).padding(horizontal = 6.dp))
+                // Held: the bar's editor (Leiste anpassen).
+                "settings" -> IconBtn(Glyph.SETTINGS, onLongClick = { barEditing = true }) { openSettings() }
+                // ⧉: another notebook (or this one again) beside this one.
+                "split" -> IconBtn(Glyph.SPLIT, selected = menu == "split", key = "split") { menu = if (menu == "split") null else "split" }
+                // Pen: tap selects it (tap again or hold for the pen type).
+                "pen" -> IconBtn(Glyph.PEN, selected = tool == NotebookView.Tool.PEN, key = "pen",
+                    onLongClick = { menu = "pen" }) { if (tool == NotebookView.Tool.PEN) menu = "pen" else { tool = NotebookView.Tool.PEN; applyTools() } }
+                "marker" -> IconBtn(Glyph.MARKER, selected = tool == NotebookView.Tool.MARKER) { tool = NotebookView.Tool.MARKER; applyTools() }
+                // Masking tape: tap selects it (tap again or hold: open or cover all, take this page's off).
+                "tape" -> IconBtn(Glyph.TAPE, selected = tool == NotebookView.Tool.TAPE, key = "tape", onLongClick = { menu = "tape" }) {
+                    if (tool == NotebookView.Tool.TAPE) menu = "tape" else { tool = NotebookView.Tool.TAPE; applyTools(); flash("Abdeckband: ziehen legt ein Band, antippen deckt auf") }
+                }
+                "eraser" -> EraserBtn()
+                "select" -> SelectBtn()
+                // Laser: tap selects it (tap again or hold: its colour, size and trail).
+                "laser" -> IconBtn(Glyph.LASER, selected = tool == NotebookView.Tool.LASER, key = "laser", onLongClick = { menu = "laser" }) {
+                    if (tool == NotebookView.Tool.LASER) menu = "laser" else { tool = NotebookView.Tool.LASER; applyTools() }
+                }
+                "text" -> IconBtn(Glyph.TEXT, selected = tool == NotebookView.Tool.TEXT) { tool = NotebookView.Tool.TEXT; applyTools(); flash("Text: tippen schreibt, ziehen verschiebt") }
+                "colors" -> Colors()
+                "widths" -> Widths()
+                "favourites" -> Favourites()
+                "undo" -> IconBtn(Glyph.UNDO, enabled = canUndo) { model?.undo() }
+                "redo" -> IconBtn(Glyph.REDO, enabled = canRedo) { model?.redo() }
+                // Pen-only (default) vs. finger drawing.
+                "hand" -> IconBtn(Glyph.HAND, selected = !penOnly) { penOnly = !penOnly; applyTools() }
+                // The instrument: tap lays it down / takes it away, hold picks which one.
+                "instrument" -> IconBtn(INSTRUMENTS.getOrNull(instrument)?.first ?: Glyph.RULER, selected = rulerOn, key = "instrument", onLongClick = { menu = "instrument" }) { rulerOn = !rulerOn; applyTools() }
+                // Always in its place (greyed in a board, where it doesn't write); a board is opened
+                // and left with its chip at the bottom, so nothing here comes and goes.
+                "loupe" -> IconBtn(Glyph.LOUPE, selected = loupe, enabled = !inBoard) { toggleLoupe() }
+                "add" -> IconBtn(Glyph.PLUS, selected = menu == "add", key = "add") { menu = if (menu == "add") null else "add" }
+                "share" -> IconBtn(Glyph.SHARE, selected = menu == "export", key = "export") { menu = if (menu == "export") null else "export" }
+            }
         }
 
+        /**
+         * Colours (as many of the palette's as the bar shows): tap picks, hold changes the colour,
+         * swipe sideways switches the palette (the swatches slide over to the next palette), drag
+         * one down into a closed area to fill it.
+         */
         @Composable
-        fun ToolGroup() {
-            @Suppress("UNUSED_VARIABLE") val t = tick
-            // Pen: tap selects it (tap again or hold for the pen type).
-            IconBtn(Glyph.PEN, selected = tool == NotebookView.Tool.PEN, key = "pen",
-                onLongClick = { menu = "pen" }) { if (tool == NotebookView.Tool.PEN) menu = "pen" else { tool = NotebookView.Tool.PEN; applyTools() } }
-            if (Settings.toolMarker) IconBtn(Glyph.MARKER, selected = tool == NotebookView.Tool.MARKER) { tool = NotebookView.Tool.MARKER; applyTools() }
-            // Masking tape: tap selects it (tap again or hold: open or cover all, take this page's off).
-            if (Settings.toolTape) IconBtn(Glyph.TAPE, selected = tool == NotebookView.Tool.TAPE, key = "tape", onLongClick = { menu = "tape" }) {
-                if (tool == NotebookView.Tool.TAPE) menu = "tape" else { tool = NotebookView.Tool.TAPE; applyTools(); flash("Abdeckband: ziehen legt ein Band, antippen deckt auf") }
-            }
-            EraserBtn()
-            if (Settings.toolLasso) SelectBtn()
-            // Laser: tap selects it (tap again or hold: its colour, size and trail).
-            if (Settings.toolLaser) IconBtn(Glyph.LASER, selected = tool == NotebookView.Tool.LASER, key = "laser", onLongClick = { menu = "laser" }) {
-                if (tool == NotebookView.Tool.LASER) menu = "laser" else { tool = NotebookView.Tool.LASER; applyTools() }
-            }
-            IconBtn(Glyph.TEXT, selected = tool == NotebookView.Tool.TEXT) { tool = NotebookView.Tool.TEXT; applyTools(); flash("Text: tippen schreibt, ziehen verschiebt") }
-            Divider()
-            // Colours: tap picks, hold changes the colour, swipe sideways switches the palette (the
-            // swatches slide over to the next palette), drag one down into a closed area to fill it.
+        fun Colors() {
             androidx.compose.animation.AnimatedContent(
                 targetState = Tools.palette,
                 transitionSpec = { slideDir(paletteDir) },
                 label = "palette",
             ) { _ ->
             Row(Modifier.paletteSwipe().height(38.dp), verticalAlignment = Alignment.CenterVertically) {
-                Tools.inks.forEachIndexed { i, c ->
+                Tools.inks.take(Settings.toolbar.colors.toInt()).forEachIndexed { i, c ->
                     Box(Modifier.anchor("color$i").size(30.dp).clip(CircleShape).colorDrag(c)
                         .toolTap(onLongClick = { colorIdx = i; freeInk = null; applyTools(); menu = "color:$i" }) {
                             colorIdx = i; freeInk = null; if (tool == NotebookView.Tool.ERASER || tool == NotebookView.Tool.LASSO) tool = NotebookView.Tool.PEN; applyTools()
@@ -3797,9 +3838,12 @@ class NotebookActivity : ComponentActivity() {
                 }
             }
             }
-            Divider()
-            // Widths: tap picks, hold opens the slider.
-            Tools.widths.forEachIndexed { i, w ->
+        }
+
+        /** Widths (as many as the bar shows): tap picks, hold opens the slider. */
+        @Composable
+        fun Widths() {
+            Tools.widths.take(Settings.toolbar.widths.toInt()).forEachIndexed { i, w ->
                 // Selected size: white disc with a black dot (clear at a glance); others: grey dots.
                 val on = widthIdx == i && freeWidth == null
                 Box(Modifier.anchor("width$i").size(32.dp).clip(CircleShape).background(if (on) Ui.Chalk else Color.Transparent)
@@ -3809,7 +3853,6 @@ class NotebookActivity : ComponentActivity() {
                     Box(Modifier.size((2.5f + w * 1.9f).coerceAtMost(22f).dp).clip(CircleShape).background(if (on) Ui.Black else Ui.Muted))
                 }
             }
-            if (Settings.toolFavourites) { Divider(); Favourites() }
         }
 
         /** The tool as it is now, as a favourite (null: the text tool, nothing to keep). */
@@ -3923,22 +3966,6 @@ class NotebookActivity : ComponentActivity() {
             }
         }
 
-        @Composable
-        fun HistoryGroup() {
-            IconBtn(Glyph.UNDO, enabled = canUndo) { model?.undo() }
-            IconBtn(Glyph.REDO, enabled = canRedo) { model?.redo() }
-            Divider()
-            // Pen-only (default) vs. finger drawing.
-            IconBtn(Glyph.HAND, selected = !penOnly) { penOnly = !penOnly; applyTools() }
-            // The instrument: tap lays it down / takes it away, hold picks which one.
-            if (Settings.toolRuler) IconBtn(INSTRUMENTS.getOrNull(instrument)?.first ?: Glyph.RULER, selected = rulerOn, key = "instrument", onLongClick = { menu = "instrument" }) { rulerOn = !rulerOn; applyTools() }
-            // Always in its place (greyed in a board, where it doesn't write); a board is opened
-            // and left with its chip at the bottom, so nothing here comes and goes.
-            if (Settings.toolLoupe) IconBtn(Glyph.LOUPE, selected = loupe, enabled = !inBoard) { toggleLoupe() }
-            IconBtn(Glyph.PLUS, selected = menu == "add", key = "add") { menu = if (menu == "add") null else "add" }
-            IconBtn(Glyph.SHARE, selected = menu == "export", key = "export") { menu = if (menu == "export") null else "export" }
-        }
-
         /**
          * The outline. Tap: open the page / fold the group. Hold: quick actions (rename, delete,
          * more) and drag to move — up/down between rows, sideways to go into or out of a group,
@@ -3964,6 +3991,8 @@ class NotebookActivity : ComponentActivity() {
                         Text(listOfNotNull("$pageCount ${if (pageCount == 1) "Seite" else "Seiten"}", groups.takeIf { it > 0 }?.let { "$it ${if (it == 1) "Gruppe" else "Gruppen"}" },
                             marks.size.takeIf { it > 0 }?.let { "$it gemerkt" }).joinToString(" · "), color = Ui.Muted, fontSize = 11.5.sp, modifier = Modifier.padding(top = 1.dp))
                     }
+                    // The bar's ⚙ taken out of it (Leiste anpassen): here instead.
+                    if (uniffi.n0te_ffi.toolbarSettingsInOutline(Settings.toolbar)) IconBtn(Glyph.SETTINGS, onLongClick = { barEditing = true }) { openSettings() }
                     // List or pictures, as one switch.
                     Row(Modifier.clip(RoundedCornerShape(10.dp)).background(Ui.Black).border(1.dp, Ui.Border, RoundedCornerShape(10.dp)).padding(2.dp)) {
                         ViewPick(Glyph.LIST, !outlinePics) { outlinePics = false; Settings.set("outline_view", "list") }

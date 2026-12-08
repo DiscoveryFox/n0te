@@ -10,6 +10,7 @@ use iced::widget::{Space, canvas, column, container, row, scrollable, stack, tex
 use iced::{Alignment, Color, Element, Length, Padding, Point, Rectangle, Renderer, Size, Task, Theme, mouse};
 use n0te_core::format;
 use n0te_core::notebook::{Background, Side, SheetSpec};
+use n0te_core::toolbar;
 
 use crate::app::{App, ExportWhat, Message, Open, Screen};
 use crate::i18n::{tr, trc, trf};
@@ -139,16 +140,23 @@ const DIVIDER: f32 = 13.0;
 const AROUND: f32 = 16.0 + 16.0;
 /// The text tools: ¶ … ✓ (eight round buttons and a divider).
 const TEXT_TOOLS_W: f32 = 8.0 * TOOL + 8.0 * GAP + DIVIDER;
+/// "Nur lesen · geteilt von …" (a guest who may only read).
+const READ_ONLY_W: f32 = 260.0;
 
-fn nav_w() -> f32 {
-    4.0 * TOOL + 4.0 * GAP + 12.0
+/// How wide item `id` of the bar is (px), the title's text at `title_px`.
+fn item_w(app: &App, id: &str, title_px: f32, read_only: bool) -> f32 {
+    match id {
+        toolbar::DIVIDER => DIVIDER,
+        toolbar::TEXT_TOOLS if read_only => READ_ONLY_W,
+        toolbar::TEXT_TOOLS => TEXT_TOOLS_W,
+        "title" => title_px + 12.0,
+        _ => tablet::toolbar::item_w(&app.tablet, &app.settings.toolbar, id).unwrap_or(TOOL),
+    }
 }
 
-/// Undo, redo | (hand, ruler, loupe,) board, +, share. The board's button counts in a notebook
-/// with boards (shown or not), so the bar doesn't change its rows while the pages scroll.
-fn history_w(tablet: bool, boards: bool) -> f32 {
-    let n = if tablet { 7.0 } else { 4.0 } + if boards { 1.0 } else { 0.0 };
-    n * TOOL + n * GAP + DIVIDER
+/// How wide a row of the bar is (px, without its padding), the title's text at `title_px`.
+fn row_w(app: &App, row: &[&str], title_px: f32, read_only: bool) -> f32 {
+    row.iter().map(|id| item_w(app, id, title_px, read_only)).sum::<f32>() + GAP * row.len().saturating_sub(1) as f32
 }
 
 /// The notebook's title in the bar, cut to about `px`.
@@ -159,16 +167,16 @@ fn title_text<'a>(o: &Open, px: f32) -> Element<'a, Message> {
     container(text(crate::library::fit(&title, chars)).size(13).font(theme::SANS_BOLD).color(p().text).wrapping(text::Wrapping::None)).padding([0, 6]).into()
 }
 
-/// back, outline, title, settings, ⧉.
-fn nav_group<'a>(app: &'a App, s: &'a Split, o: &'a Open, title_px: f32) -> Vec<Element<'a, Message>> {
-    let _ = app;
-    vec![
-        widgets::tip(container(ui::tool(Glyph::Back, false, true).on_press(Message::Back)).id(id("back")), tr("Zur Bibliothek (Esc)")),
-        widgets::tip(container(ui::tool(Glyph::Menu, o.sidebar, true).on_press(Message::ToggleSidebar)).id(id("outline")), tr("Gliederung (Strg B)")),
-        title_text(o, title_px),
-        widgets::tip(container(ui::tool(Glyph::Settings, false, true).on_press(Message::ShowSettings(true))).id(id("settings")), tr("Einstellungen (Strg ,)")),
-        widgets::tip(container(anchored(ui::tool(Glyph::Split, s.menu.is_some(), true).on_press(hover()), |b| Message::Split(split::Msg::Anchor(b)))).id(split::button_id()), tr("Daneben öffnen")),
-    ]
+/// back, outline, title, settings, ⧉ (None: not one of these).
+fn nav_item<'a>(s: &'a Split, o: &'a Open, id: &str, title_px: f32) -> Option<Element<'a, Message>> {
+    Some(match id {
+        "back" => widgets::tip(container(ui::tool(Glyph::Back, false, true).on_press(Message::Back)).id(self::id("back")), tr("Zur Bibliothek (Esc)")),
+        "outline" => widgets::tip(container(ui::tool(Glyph::Menu, o.sidebar, true).on_press(Message::ToggleSidebar)).id(self::id("outline")), tr("Gliederung (Strg B)")),
+        "title" => title_text(o, title_px),
+        "settings" => widgets::tip(container(ui::tool(Glyph::Settings, false, true).on_press(Message::ShowSettings(true))).id(self::id("settings")), tr("Einstellungen (Strg ,) · Rechtsklick: Leiste anpassen")),
+        "split" => widgets::tip(container(anchored(ui::tool(Glyph::Split, s.menu.is_some(), true).on_press(hover()), |b| Message::Split(split::Msg::Anchor(b)))).id(split::button_id()), tr("Daneben öffnen")),
+        _ => return None,
+    })
 }
 
 /// The board in the middle of the view: open on its own (Some(true)) or not; None: no board there.
@@ -176,42 +184,39 @@ fn board_here(o: &Open) -> Option<bool> {
     o.pages.board.as_ref().map(|_| true).or_else(|| o.pages.index_of_number(o.pages.current_number(&o.camera)).filter(|&i| o.pages.pages[i].placed.is_board()).map(|_| false))
 }
 
-/// undo, redo | the hand, the instrument, the magnifier (n0te Tablet), a board, +, share.
-fn history_group<'a>(app: &'a App, o: &'a Open) -> Vec<Element<'a, Message>> {
-    let tablet = crate::mode() == crate::Mode::Tablet;
+/// undo, redo, the hand, the instrument, the magnifier (n0te Tablet), a board, +, share (None:
+/// not one of these).
+fn history_item<'a>(app: &'a App, o: &'a Open, id: &str) -> Option<Element<'a, Message>> {
     let t = &app.tablet;
     let menu = app.chrome.menu.map(|(m, _)| m);
-    let mut v: Vec<Element<'a, Message>> = Vec::new();
     // Ink and page edits (delete, add, move, paper, size …) in one timeline; n0te Laptop
     // writes no ink, there it is the page edits.
     let tm = |m: tablet::Msg| Message::Tablet(m);
-    v.push(widgets::tip(container(ui::tool(Glyph::Undo, false, t.can_undo()).on_press_maybe(t.can_undo().then(|| tm(tablet::Msg::Undo)))).id(id("undo")), tr("Rückgängig (Strg Z)")));
-    v.push(widgets::tip(container(ui::tool(Glyph::Redo, false, t.can_redo()).on_press_maybe(t.can_redo().then(|| tm(tablet::Msg::Redo)))).id(id("redo")), tr("Wiederholen (Strg Y)")));
-    v.push(ui::bar_divider());
     let board = board_here(o);
-    if tablet {
-        v.push(widgets::tip(container(ui::tool(Glyph::Hand, t.finger_draws, true).on_press(Message::Tablet(tablet::Msg::FingerDraws(!t.finger_draws)))).id(id("hand")), tr("Mit dem Finger schreiben")));
-        let laid = t.ruler.is_some() || t.compass.is_some();
-        v.push(widgets::tip(
-            container(anchored(ui::tool(tablet::toolbar::instrument_glyph(t.instrument), laid, true).on_press(hover()), move |_| Message::Tablet(tablet::Msg::Ruler(!laid))).on_hold(|b| open(Menu::Instrument, b))).id(id("ruler")),
-            tr("Lineal · Rechtsklick: Instrument wählen"),
-        ));
-        if board != Some(true) {
-            v.push(widgets::tip(container(ui::tool(Glyph::Loupe, t.loupe.is_some(), true).on_press(Message::Tablet(tablet::Msg::Loupe(t.loupe.is_none())))).id(id("loupe")), tr("Lupe zum Schreiben")));
-        } else {
-            v.push(Space::new().width(TOOL).height(TOOL).into());
+    Some(match id {
+        "undo" => widgets::tip(container(ui::tool(Glyph::Undo, false, t.can_undo()).on_press_maybe(t.can_undo().then(|| tm(tablet::Msg::Undo)))).id(self::id("undo")), tr("Rückgängig (Strg Z)")),
+        "redo" => widgets::tip(container(ui::tool(Glyph::Redo, false, t.can_redo()).on_press_maybe(t.can_redo().then(|| tm(tablet::Msg::Redo)))).id(self::id("redo")), tr("Wiederholen (Strg Y)")),
+        "hand" => widgets::tip(container(ui::tool(Glyph::Hand, t.finger_draws, true).on_press(Message::Tablet(tablet::Msg::FingerDraws(!t.finger_draws)))).id(self::id("hand")), tr("Mit dem Finger schreiben")),
+        "instrument" => {
+            let laid = t.ruler.is_some() || t.compass.is_some();
+            widgets::tip(
+                container(anchored(ui::tool(tablet::toolbar::instrument_glyph(t.instrument), laid, true).on_press(hover()), move |_| Message::Tablet(tablet::Msg::Ruler(!laid))).on_hold(|b| open(Menu::Instrument, b))).id(self::id("ruler")),
+                tr("Lineal · Rechtsklick: Instrument wählen"),
+            )
         }
-    }
-    match board {
-        Some(true) => v.push(widgets::tip(container(ui::tool(Glyph::Board, true, true).on_press(Message::Tablet(tablet::Msg::Board(false)))).id(id("board")), tr("Zurück zu den Seiten"))),
-        Some(false) => v.push(widgets::tip(container(ui::tool(Glyph::Board, false, true).on_press(Message::Tablet(tablet::Msg::Board(true)))).id(id("board")), tr("Board für sich öffnen"))),
-        // A notebook with boards keeps the button's place (the bar doesn't shift while scrolling).
-        None if o.pages.pages.iter().any(|p| p.placed.is_board()) => v.push(Space::new().width(TOOL).height(TOOL).into()),
-        None => {}
-    }
-    v.push(widgets::tip(container(anchored(ui::tool(Glyph::Plus, menu == Some(Menu::Add), true).on_press(hover()), |b| open(Menu::Add, b))).id(id("add")), tr("Neue Seite, einfügen")));
-    v.push(widgets::tip(container(anchored(ui::tool(Glyph::Share, menu == Some(Menu::Share), true).on_press(hover()), |b| open(Menu::Share, b))).id(id("share")), tr("Exportieren & teilen")));
-    v
+        // In a board its place stays (the bar doesn't shift while scrolling).
+        "loupe" if board == Some(true) => Space::new().width(TOOL).height(TOOL).into(),
+        "loupe" => widgets::tip(container(ui::tool(Glyph::Loupe, t.loupe.is_some(), true).on_press(Message::Tablet(tablet::Msg::Loupe(t.loupe.is_none())))).id(self::id("loupe")), tr("Lupe zum Schreiben")),
+        // (Only in a notebook with boards; it keeps its place while no board is in view.)
+        "board" => match board {
+            Some(true) => widgets::tip(container(ui::tool(Glyph::Board, true, true).on_press(Message::Tablet(tablet::Msg::Board(false)))).id(self::id("board")), tr("Zurück zu den Seiten")),
+            Some(false) => widgets::tip(container(ui::tool(Glyph::Board, false, true).on_press(Message::Tablet(tablet::Msg::Board(true)))).id(self::id("board")), tr("Board für sich öffnen")),
+            None => Space::new().width(TOOL).height(TOOL).into(),
+        },
+        "add" => widgets::tip(container(anchored(ui::tool(Glyph::Plus, menu == Some(Menu::Add), true).on_press(hover()), |b| open(Menu::Add, b))).id(self::id("add")), tr("Neue Seite, einfügen")),
+        "share" => widgets::tip(container(anchored(ui::tool(Glyph::Share, menu == Some(Menu::Share), true).on_press(hover()), |b| open(Menu::Share, b))).id(self::id("share")), tr("Exportieren & teilen")),
+        _ => return None,
+    })
 }
 
 /// Formatting while a text box is typed in (TextTools): bold, italic, code, formula | smaller,
@@ -239,53 +244,55 @@ fn read_only_note<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
     container(row![ui::glyph(Glyph::Lock, p().muted, 18.0), text(trf("Nur lesen · geteilt von {}", &[&owner])).size(14).color(p().text)].spacing(8).align_y(Alignment::Center)).padding([0, 12]).into()
 }
 
-/// The bar over the panes (for the active one): one bar where it fits, else two (nav and
-/// history, then the pens), centred on the desk.
+/// One item of the bar by its id (core toolbar.rs): a divider, the text tools (a guest who may
+/// only read: the note), a button, the colours …
+fn bar_item<'a>(app: &'a App, s: &'a Split, o: &'a Open, id: &str, title_px: f32, read_only: bool) -> Vec<Element<'a, Message>> {
+    match id {
+        toolbar::DIVIDER => vec![ui::bar_divider()],
+        toolbar::TEXT_TOOLS if read_only => vec![read_only_note(app, o)],
+        toolbar::TEXT_TOOLS => text_tools(),
+        _ => match nav_item(s, o, id, title_px).or_else(|| history_item(app, o, id)) {
+            Some(e) => vec![e],
+            None => tablet::toolbar::tool_item(app, id),
+        },
+    }
+}
+
+/// The bar over the panes (for the active one), as arranged ("Leiste anpassen", core
+/// toolbar.rs): one bar where it fits, else two (by default nav and history, then the pens),
+/// centred on the desk; "Immer eine Leiste": one that slides sideways where it doesn't fit. A
+/// right click (a finger held) on a spot of it without its own opens the editor.
 pub fn bar<'a>(app: &'a App, s: &'a Split) -> Element<'a, Message> {
     let o = s.active_pane();
-    let tablet = crate::mode() == crate::Mode::Tablet;
     let read_only = app.read_only_nb(&o.id);
-    let texting = app.editing.as_ref().is_some_and(|e| e.pane == o.key);
+    // A guest who may only read: the outline's part and share, the note where the tools are.
+    let texting = read_only || app.editing.as_ref().is_some_and(|e| e.pane == o.key);
     // The window's width: where the rightmost pane ends (the pages reach the window's edge).
     let width = s.panes.iter().map(|p| p.camera.origin.x + p.camera.viewport.width).fold(0.0, f32::max);
-    let middle_w = if read_only {
-        260.0
-    } else if texting {
-        TEXT_TOOLS_W
-    } else if tablet {
-        tablet::toolbar::tools_w(&app.tablet)
-    } else {
-        0.0
-    };
+    let layout = &app.settings.toolbar;
     let boards = o.pages.pages.iter().any(|p| p.placed.is_board());
-    let fixed = nav_w() + 2.0 * (GAP + DIVIDER) + middle_w + history_w(tablet, boards);
-    let room = width - AROUND - fixed;
-    let two = width > 0.0 && middle_w > 0.0 && room < 60.0;
-    let title_px = if width <= 0.0 { 140.0 } else if two { width - AROUND - nav_w() - DIVIDER - history_w(tablet, boards) - 8.0 } else { room - 8.0 }.clamp(24.0, 140.0);
-    let middle: Vec<Element<'a, Message>> = if read_only {
-        vec![read_only_note(app, o)]
-    } else if texting {
-        text_tools()
-    } else if tablet {
-        tablet::toolbar::tools(app)
-    } else {
-        Vec::new()
+    let has = |id: &str| if read_only { toolbar::group(id) == Some(toolbar::Group::Nav) || id == "share" } else { crate::bar_editor::has(id) && (id != "board" || boards) };
+    let one = layout.rows(&has, false, texting).into_iter().next().unwrap_or_default();
+    let room = width - AROUND - row_w(app, &one, 0.0, read_only);
+    let split = layout.rows(&has, true, texting);
+    let two = !layout.one_row && width > 0.0 && split.len() > 1 && room < 60.0;
+    let rows = if two { split } else { vec![one] };
+    // The title takes what its row leaves (it never moves the tools).
+    let title_px = match rows.iter().find(|r| r.contains(&"title")) {
+        Some(r) if width > 0.0 => (width - AROUND - row_w(app, r, 0.0, read_only) - 8.0).clamp(24.0, 140.0),
+        _ => 140.0,
     };
-    let mut first = nav_group(app, s, o, title_px);
-    first.push(ui::bar_divider());
-    let history = if read_only { vec![widgets::tip(container(anchored(ui::tool(Glyph::Share, app.chrome.menu.is_some_and(|(m, _)| m == Menu::Share), true).on_press(hover()), |b| open(Menu::Share, b))).id(id("share")), tr("Exportieren & teilen"))] } else { history_group(app, o) };
-    // (Rows too long for a narrow window flow onto more.)
-    let bars: Element<'a, Message> = if two {
-        first.extend(history);
-        column![ui::bar_wrap(first), ui::bar_wrap(middle)].spacing(6).align_x(Alignment::Center).into()
+    let render = |row: &[&'static str]| -> Vec<Element<'a, Message>> { row.iter().flat_map(|id| bar_item(app, s, o, id, title_px, read_only)).collect() };
+    // (Rows too long for a narrow window flow onto more, unless it is one bar always.)
+    let bars: Element<'a, Message> = if layout.one_row {
+        // (A thin scroll bar along its foot for the mouse; fingers and touchpads slide it.)
+        scrollable(ui::bar(render(&rows[0]))).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(3).scroller_width(3).margin(1))).style(theme::scroll_dark).into()
+    } else if rows.len() > 1 {
+        iced::widget::Column::with_children(rows.iter().map(|r| ui::bar_wrap(render(r)))).spacing(6).align_x(Alignment::Center).into()
     } else {
-        if !middle.is_empty() {
-            first.extend(middle);
-            first.push(ui::bar_divider());
-        }
-        first.extend(history);
-        ui::bar_wrap(first)
+        ui::bar_wrap(render(&rows[0]))
     };
+    let bars = crate::bar_editor::held(bars, Message::Bar(crate::bar_editor::Msg::Open(true)));
     container(bars).padding(Padding { top: 8.0, right: 8.0, bottom: 0.0, left: 8.0 }).center_x(Length::Fill).style(theme::chrome).into()
 }
 
@@ -478,6 +485,8 @@ pub fn layers<'a>(app: &'a App, s: &'a Split, base: Element<'a, Message>) -> Ele
         modal(app.share_panel(invites), Message::ShowShare(false))
     } else if app.show_pdf_import {
         modal(pdf_dialog(app), Message::ShowPdfImport(false))
+    } else if app.bar_edit.open {
+        modal(crate::bar_editor::dialog(app), Message::Bar(crate::bar_editor::Msg::Open(false)))
     } else if app.picture.open {
         modal(crate::images::dialog(app), Message::Picture(crate::images::Msg::Close))
     } else if let Some((Menu::Share, _)) = app.chrome.menu {
