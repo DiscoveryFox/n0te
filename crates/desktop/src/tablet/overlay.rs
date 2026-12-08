@@ -39,6 +39,9 @@ struct Overlay {
     lasso: Option<Vec<Point>>,
     /// The selection's frame in page coordinates.
     frame: Option<Rect>,
+    /// The selection while the pen moves, scales or turns it: its frame and its boxes'
+    /// outlines (page coordinates).
+    moving: Option<([(f32, f32); 4], Vec<[(f32, f32); 4]>)>,
     ruler: Option<tools::Ruler>,
     compass: Option<super::CompassState>,
     ink: Color,
@@ -119,12 +122,36 @@ impl canvas::Program<Message> for Overlay {
             });
             frame.stroke(&path, dashed(accent, 1.5, &[6.0, 4.0]));
         }
-        if let Some(r) = self.frame {
+        let quad = |q: &[(f32, f32); 4]| {
+            Path::new(|b| {
+                b.move_to(at(q[0].0, q[0].1));
+                for p in &q[1..] {
+                    b.line_to(at(p.0, p.1));
+                }
+                b.close();
+            })
+        };
+        if let Some((f, ghosts)) = &self.moving {
+            // Where the selection goes: its frame and its pictures', graphs' and text boxes' outlines.
+            frame.stroke(&quad(f), dashed(accent, 1.5, &[6.0, 4.0]));
+            for g in ghosts {
+                let q = quad(g);
+                frame.fill(&q, Color { a: 0.08, ..accent });
+                frame.stroke(&q, Stroke::default().with_color(accent).with_width(1.2));
+            }
+        } else if let Some(r) = self.frame {
             let a = at(r.x0, r.y0);
             let b = at(r.x1, r.y1);
             let rect = Path::rectangle(Point::new(a.x - 6.0, a.y - 6.0), iced::Size::new(b.x - a.x + 12.0, b.y - a.y + 12.0));
             frame.fill(&rect, Color { a: 0.06, ..accent });
             frame.stroke(&rect, Stroke::default().with_color(accent).with_width(1.5));
+            // The knob above it turns the selection (as on the tablet).
+            let top = Point::new((a.x + b.x) / 2.0, a.y - 6.0);
+            let knob = Point::new(top.x, top.y - super::KNOB_PX);
+            frame.stroke(&Path::line(top, knob), Stroke::default().with_color(accent).with_width(1.2));
+            frame.fill(&Path::circle(knob, 11.0), Color::WHITE);
+            frame.stroke(&Path::circle(knob, 11.0), Stroke::default().with_color(accent).with_width(1.5));
+            frame.fill(&Path::circle(knob, 5.5), accent);
         }
         vec![frame.into_geometry()]
     }
@@ -278,6 +305,11 @@ fn draw_space(frame: &mut canvas::Frame, sp: &SpaceMarks, at: &dyn Fn(f32, f32) 
 /// The overlay for pane `o`, or None when there is nothing to draw.
 fn view<'a>(app: &'a App, t: &'a Tablet, o: &'a Open) -> Option<Element<'a, Message>> {
     let lasso = t.lasso_outline.as_ref().filter(|(k, _)| *k == o.key).map(|(_, p)| p.clone());
+    let moving = t.moving_view.as_ref().filter(|(k, ..)| *k == o.key).and_then(|(_, sheet, f, g)| {
+        let r = o.pages.pages.iter().find(|p| p.placed.sheet_id == *sheet)?.placed.rect;
+        let off = |q: &[(f32, f32); 4]| q.map(|(x, y)| (x + r.x0, y + r.y0));
+        Some((off(f), g.iter().map(off).collect::<Vec<_>>()))
+    });
     let frame = t.selection.as_ref().filter(|s| s.notebook == o.id).and_then(|s| {
         let placed = o.pages.pages.iter().find(|p| p.placed.sheet_id == s.sheet)?;
         let r = s.bounds;
@@ -325,10 +357,10 @@ fn view<'a>(app: &'a App, t: &'a Tablet, o: &'a Open) -> Option<Element<'a, Mess
     // The "+" and the hovering pen's ring are round boxes (no meshes: a layer with meshes costs
     // the GPU a pass over the whole pane, and these show in nearly every frame).
     let marks = (hover.is_some() || !handles.is_empty()).then(|| Element::from(Marks { camera: o.camera, hover, handles, held }));
-    if lasso.is_none() && frame.is_none() && ruler.is_none() && compass.is_none() && ghost.is_none() && space.is_none() && loupe.is_none() && flow.is_none() {
+    if lasso.is_none() && frame.is_none() && moving.is_none() && ruler.is_none() && compass.is_none() && ghost.is_none() && space.is_none() && loupe.is_none() && flow.is_none() {
         return marks;
     }
-    let drawn: Element<'a, Message> = canvas::Canvas::new(Overlay { camera: o.camera, lasso, frame, ruler, compass, ink: crate::pages::argb(t.ink() | 0xFF00_0000), ghost, space, loupe, flow, opacity: t.instrument_opacity }).width(Length::Fill).height(Length::Fill).into();
+    let drawn: Element<'a, Message> = canvas::Canvas::new(Overlay { camera: o.camera, lasso, frame, moving, ruler, compass, ink: crate::pages::argb(t.ink() | 0xFF00_0000), ghost, space, loupe, flow, opacity: t.instrument_opacity }).width(Length::Fill).height(Length::Fill).into();
     Some(match marks {
         Some(m) => iced::widget::stack![drawn, m].into(),
         None => drawn,

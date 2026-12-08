@@ -33,6 +33,7 @@ pub mod split;
 pub mod tablet;
 pub mod theme;
 pub mod tour;
+pub mod turned_text;
 #[cfg(feature = "typst-math")]
 pub mod typst_math;
 pub mod ui;

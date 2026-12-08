@@ -371,7 +371,7 @@ impl App {
         let like = o.pages.pages.iter().map(|p| &p.placed).find(|p| p.node == h.main_node).map(|p| p.spec.clone());
         let spec = match like {
             Some(s) if s.pdf.is_none() && !s.is_board() && s.background != Background::Text => SheetSpec { gaps: Vec::new(), ..s },
-            _ => SheetSpec { width: self.settings.new_w, height: self.settings.new_h, background: self.new_paper, spacing: self.new_spacing, pdf: None, gaps: Vec::new() },
+            _ => SheetSpec { width: self.settings.new_w, height: self.settings.new_h, background: self.new_paper, spacing: self.new_spacing, pdf: None, gaps: Vec::new(), turns: 0 },
         };
         let (parent, index) = crate::pdf::position_after(&o.nb, Some(&h.main_node));
         let mut made = None;
@@ -1061,7 +1061,8 @@ impl App {
         let a = o.camera.to_screen(view, page.x0 + sel.bounds.x0, page.y0 + sel.bounds.y0);
         let b = o.camera.to_screen(view, page.x0 + sel.bounds.x1, page.y0 + sel.bounds.y1);
         let x = ((a.x + b.x) / 2.0 - size.width / 2.0).clamp(view.x + 8.0, (view.x + view.width - size.width - 8.0).max(view.x + 8.0));
-        let above = a.y - 14.0 - size.height;
+        // Above the frame and its turning knob.
+        let above = a.y - 14.0 - (super::KNOB_PX + 20.0) - size.height;
         let y = if above >= view.y + 8.0 { above } else { b.y + 14.0 };
         let y = y.clamp(view.y + 8.0, (view.y + view.height - size.height - 8.0).max(view.y + 8.0));
         Some((o.key, Rectangle::new(Point::new(x, y), size)))

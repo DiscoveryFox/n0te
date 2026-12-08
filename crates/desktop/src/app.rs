@@ -250,6 +250,8 @@ pub enum Message {
     PagePaper(Background),
     PageSize(f32, f32),
     PageToAll,
+    /// Pages turned by quarter turns with what is on them (empty: the page in view), −1 back.
+    TurnPages(Vec<String>, i32),
     RotatePage,
     /// The warning before content would be cut off: change anyway (true) or leave it.
     ConfirmSize(bool),
@@ -541,6 +543,8 @@ pub struct App {
     pub status: Option<String>,
     /// When [`App::status`] was said: it goes by itself after [`flash_ms`].
     pub status_at: Option<std::time::Instant>,
+    /// The keyboard's modifiers now (Strg/Shift + click picks pages in the outline).
+    pub mods: keyboard::Modifiers,
     pub creating: Option<String>,
     /// Paper and spacing (pt) of the notebook being created; its size is in the settings.
     pub new_paper: Background,
@@ -685,6 +689,7 @@ impl App {
             screen: Screen::Library,
             status: None,
             status_at: None,
+            mods: keyboard::Modifiers::default(),
             creating: None,
             new_paper: Background::Grid,
             new_spacing: 17.0,
@@ -1229,6 +1234,7 @@ impl App {
             }
             // Alt+←: back to where the view was before following a link in a PDF.
             Message::Key(keyboard::Event::KeyPressed { key: Key::Named(Named::ArrowLeft), modifiers, .. }) if modifiers.alt() && !self.link_back.is_empty() && self.editing.is_none() => return self.handle(Message::LinkBack),
+            Message::Key(keyboard::Event::ModifiersChanged(m)) => self.mods = m,
             Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => return self.shortcut(key, modifiers),
             Message::Key(_) => {}
             Message::ShowImports(on) => {
@@ -1323,7 +1329,7 @@ impl App {
                 let folder = self.shelf.new_in.clone();
                 let made = self.lib.create_notebook(&title).and_then(|nb| {
                     let (w, h) = (self.settings.new_w, self.settings.new_h);
-                    nb.add_sheet(None, 0, &SheetSpec { width: w, height: h, background: self.new_paper, spacing: self.new_spacing, pdf: None, gaps: Vec::new() })?;
+                    nb.add_sheet(None, 0, &SheetSpec { width: w, height: h, background: self.new_paper, spacing: self.new_spacing, pdf: None, gaps: Vec::new(), turns: 0 })?;
                     if !folder.is_empty() {
                         nb.set_folder(&folder)?;
                     }
@@ -1370,6 +1376,11 @@ impl App {
                 if let Some((node, _)) = self.page_in_view() {
                     self.resize(vec![node], w, h, None);
                 }
+            }
+            Message::TurnPages(nodes, quarters) => {
+                self.chrome.menu = None;
+                let nodes = if nodes.is_empty() { self.page_in_view().map(|(n, _)| vec![n]).unwrap_or_default() } else { nodes };
+                self.turn_pages(&nodes, quarters, true);
             }
             Message::RotatePage => match self.page_in_view() {
                 Some((node, spec)) if spec.pdf.is_none() && !spec.is_board() => {
@@ -3096,6 +3107,7 @@ impl App {
             Command::Share => self.handle(Message::ShowShare(true)),
             Command::Live => self.handle(Message::StartLive),
             Command::RotatePage => self.handle(Message::RotatePage),
+            Command::TurnPage => self.handle(Message::TurnPages(Vec::new(), 1)),
             Command::PageSetup => self.handle(Message::ShowPage(true)),
             Command::Search => self.handle(Message::FocusSearch),
             Command::Again => self.handle(Message::Split(split::Msg::Again)),
@@ -3357,6 +3369,45 @@ impl App {
     /// that Strg+Z / the undo button takes back, in the same timeline as the ink.
     pub(crate) fn edit_notebook(&mut self, f: impl FnOnce(&Notebook) -> n0te_core::Result<()>) {
         self.change_notebook(true, f);
+    }
+
+    /// Turns pages of the pane's notebook by `quarters` quarter turns (−1 back) with everything
+    /// on them, PDF pages too (core `Notebook::turn` + `Sheet::turn_page`); boards and PDF pages
+    /// with inserted space stay. With `record` one step of the undo timeline (undo turns them
+    /// back). How many turned.
+    pub(crate) fn turn_pages(&mut self, nodes: &[String], quarters: i32, record: bool) -> usize {
+        let Some(nb) = self.pane().map(|o| o.id.clone()) else { return 0 };
+        let mut turned: Vec<(String, String, f32, f32)> = Vec::new();
+        let mut refused = 0;
+        self.edit_notebook_quietly(|n| {
+            for node in nodes {
+                match n.turn(node, quarters) {
+                    Ok((sheet, before, _)) => turned.push((node.clone(), sheet, before.width, before.height)),
+                    Err(_) => refused += 1,
+                }
+            }
+            Ok(())
+        });
+        let q = n0te_core::turn::quarters(quarters);
+        for (_, sheet, w, h) in &turned {
+            self.edit_kept(&nb, sheet, |s| s.turn_page(q, *w, *h).map(|_| ()));
+        }
+        if record && !turned.is_empty() {
+            self.remember(crate::tablet::Edit::Turn(nb, turned.iter().map(|t| t.0.clone()).collect(), quarters));
+            self.undo_delete = None;
+        }
+        if record {
+            let n = turned.len();
+            let said = match (n, refused) {
+                (0, _) if nodes.len() == 1 => tr("Diese Seite dreht sich nicht (Board, oder PDF mit eingefügtem Platz)").to_string(),
+                (0, _) => tr("Keine dieser Seiten dreht sich").to_string(),
+                (1, 0) => tr("Seite gedreht").to_string(),
+                (n, 0) => trf("{} Seiten gedreht", &[&n]),
+                (n, r) => trf("{} Seiten gedreht · {} nicht (Board oder PDF mit eingefügtem Platz)", &[&n, &r]),
+            };
+            self.say(said);
+        }
+        turned.len()
     }
 
     /// Like [`App::edit_notebook`] for what is no page edit (a fold, a mark): not undone.
@@ -3701,6 +3752,13 @@ impl App {
             }
             let x = (page.x0 + tb.x - cam.x) * cam.zoom;
             let y = (page.y0 + tb.y - cam.y) * cam.zoom;
+            // Turned: drawn turned on a canvas (typing shows it upright).
+            if tb.angle != 0.0 {
+                let (turned, (dx, dy)) = crate::turned_text::view(&tb, cam.zoom);
+                let area = mouse_area(turned).on_press(Message::EditText(sheet.clone(), tb.id.clone())).interaction(iced::mouse::Interaction::Text);
+                out.push(pin(area).x(x + dx).y(y + dy).into());
+                continue;
+            }
             let body = crate::markdown::view(&tb.text, tb.size * z, tb.w * z, open_uri);
             let on_press = if tb.id == n0te_core::sheet::BODY_ID {
                 let docked = o.pages.pages.iter().any(|p| p.placed.sheet_id == sheet && p.placed.side != 0);
@@ -4056,7 +4114,9 @@ impl App {
                 Key::Character("m") => self.handle(Message::ToggleNotes),
                 Key::Character("e") => self.handle(Message::ShowExport(true)),
                 Key::Character("h") => self.handle(Message::ShowHistory(true)),
-                Key::Character("r") => self.handle(Message::RotatePage),
+                // Turned for real, with what is on it (Hoch/Quer is in the page menu).
+                Key::Character("r") => self.handle(Message::TurnPages(Vec::new(), 1)),
+                Key::Character("R") => self.handle(Message::TurnPages(Vec::new(), -1)),
                 Key::Character("t") => {
                     // A text box in the middle of the view, on the page there.
                     let (cx, cy) = (c.x + c.viewport.width / c.zoom / 2.0, c.y + c.viewport.height / c.zoom / 3.0);

@@ -662,7 +662,7 @@ fn picture(lib: &Library, notebook: &str, sheet: &str, spec: &SheetSpec) -> Opti
     }
     let s = lib.load_sheet(notebook, sheet).ok()?;
     let strokes = s.strokes();
-    let plots: Vec<(n0te_core::ink::Brush, Vec<n0te_core::ink::InkPoint>)> = s.plots().iter().flat_map(n0te_core::plot::render).collect();
+    let plots: Vec<(n0te_core::ink::Brush, Vec<n0te_core::ink::InkPoint>)> = s.plots().iter().flat_map(n0te_core::plot::render_turned).collect();
     if strokes.is_empty() && plots.is_empty() {
         return None;
     }

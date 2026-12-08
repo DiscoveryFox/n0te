@@ -67,7 +67,8 @@ pub fn look(p: &Plot) -> Look {
 
 /// Plots as solid meshes in page units (None: nothing to draw), clipped to `clip`.
 pub fn meshes(plots: &[Plot], clip: Rectangle) -> Option<Vec<Mesh>> {
-    let looks: Vec<Look> = plots.iter().map(look).collect();
+    // Turned ones as they lie on the page (the editor shows its plot upright).
+    let looks: Vec<Look> = plots.iter().map(|p| if p.turned().is_turned() { Rc::new(plot::render_turned(p)) } else { look(p) }).collect();
     let m = crate::pages::ink_meshes_of(looks.iter().flat_map(|l| l.iter().map(|(b, p)| (p.as_slice(), b))), 1, clip);
     (!m.is_empty()).then_some(m)
 }

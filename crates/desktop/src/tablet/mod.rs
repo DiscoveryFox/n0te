@@ -41,6 +41,8 @@ pub enum Tool {
     Marker,
     Eraser,
     Lasso,
+    /// A rectangle dragged out selects what it covers (by the lasso's rule).
+    Rect,
     /// Tap: a new text box there, or edit the one tapped.
     Text,
     /// A red point the others see (live session, guests).
@@ -203,6 +205,12 @@ struct Moving {
     dx: f32,
     dy: f32,
     scale: f32,
+    /// Turned by the knob above the frame: the angle the pen started at (about the middle of
+    /// the selection) and how far it turned (radians; near 15° steps it snaps to them).
+    turn: Option<(f32, f32)>,
+    /// The selected pictures, graphs, text boxes and tapes as boxes (their outlines move with
+    /// the pen; strokes move as ink).
+    boxes: Vec<n0te_core::turn::Turned>,
 }
 
 /// A lasso being drawn.
@@ -212,6 +220,8 @@ struct Lassoing {
     sheet: String,
     origin: (f32, f32),
     polygon: Vec<f32>,
+    /// A rectangle (the corner it started at, sheet points) instead of a free loop.
+    rect: Option<(f32, f32)>,
 }
 
 /// One of this app's edits, for undo / redo.
@@ -225,13 +235,15 @@ pub(crate) enum Edit {
     /// A page edit (delete, add, move, rename, paper, size …): one step of the notebook's own
     /// page history (`Notebook::undo`), in the same timeline as the ink.
     Notebook(String),
+    /// Pages turned with what is on them (notebook, nodes, quarter turns): undo turns them back.
+    Turn(String, Vec<String>, i32),
 }
 
 impl Edit {
     /// The notebook the edit was made in.
     fn notebook(&self) -> &str {
         match self {
-            Edit::Sheet(nb, _) | Edit::Space(nb, ..) | Edit::Notebook(nb) => nb,
+            Edit::Sheet(nb, _) | Edit::Space(nb, ..) | Edit::Notebook(nb) | Edit::Turn(nb, ..) => nb,
         }
     }
 }
@@ -333,6 +345,9 @@ pub struct Tablet {
     pub selection: Option<Selection>,
     /// The lasso's outline while it is drawn (page coordinates), for the view.
     pub lasso_outline: Option<(PaneKey, Vec<Point>)>,
+    /// The selection being moved, scaled or turned: its pane, sheet, frame and the outlines of
+    /// its boxes (pictures, graphs, text, tapes), in the sheet's points, as the pen has them now.
+    pub moving_view: Option<(PaneKey, String, [(f32, f32); 4], Vec<[(f32, f32); 4]>)>,
     /// The laser point (pane, page point) while the laser tool touches.
     pub laser: Option<(PaneKey, Point)>,
     /// The ruler on the pages (in that pane).
@@ -393,6 +408,7 @@ impl Default for Tablet {
             hover: None,
             selection: None,
             lasso_outline: None,
+            moving_view: None,
             laser: None,
             ruler: None,
             loupe: None,
@@ -455,6 +471,7 @@ impl Tablet {
                         "marker" => Tool::Marker,
                         "eraser" => Tool::Eraser,
                         "lasso" => Tool::Lasso,
+                        "rect" => Tool::Rect,
                         "text" => Tool::Text,
                         "space" => Tool::Space,
                         _ => Tool::Pen,
@@ -495,6 +512,7 @@ impl Tablet {
             Tool::Marker => "marker",
             Tool::Eraser => "eraser",
             Tool::Lasso => "lasso",
+            Tool::Rect => "rect",
             Tool::Text => "text",
             Tool::Space => "space",
             Tool::Pen | Tool::Laser | Tool::Fill => "pen",
@@ -621,8 +639,8 @@ impl App {
         if matches!(m, Msg::Pen(_) | Msg::EraserMode(_) | Msg::Tool(_) | Msg::FillHatch(_) | Msg::Instrument(_)) && !matches!(m, Msg::Pen(PenType::Fountain)) {
             self.chrome.menu = None;
         }
-        if let Msg::Tool(t @ (Tool::Space | Tool::Lasso)) = m {
-            self.chrome.select_space = t == Tool::Space;
+        if let Msg::Tool(t @ (Tool::Space | Tool::Lasso | Tool::Rect)) = m {
+            self.chrome.select_last = Some(t);
         }
         if let Msg::Tool(t) = m
             && t != Tool::Space
@@ -646,7 +664,7 @@ impl App {
         match m {
             Msg::Tool(tool) => {
                 t.tool = tool;
-                if tool != Tool::Lasso {
+                if !matches!(tool, Tool::Lasso | Tool::Rect) {
                     t.selection = None;
                 }
             }
@@ -729,10 +747,12 @@ impl App {
                     .filter_map(|id| sheet.stroke(id).ok().flatten())
                     .map(|st| (st.brush, st.points.iter().map(|p| InkPoint { x: p.x - x0, y: p.y - y0, ..*p }).collect()))
                     .collect();
+                // Only strokes are copied: only they are cut (pictures and text stay).
+                let copied: Vec<String> = sel.ids.iter().filter(|id| sheet.stroke(id).ok().flatten().is_some()).cloned().collect();
                 self.tablet.clip = clip;
                 if matches!(m, Msg::Cut) {
                     self.tablet.selection = None;
-                    self.edit_tracked(&sel.notebook, &sel.sheet, |s| s.remove(&sel.ids));
+                    self.edit_tracked(&sel.notebook, &sel.sheet, |s| s.remove(&copied));
                 }
                 self.say(crate::i18n::trf("{} Striche kopiert", &[&self.tablet.clip.len()]));
             }
@@ -1029,16 +1049,22 @@ impl App {
         {
             let pad = 10.0 / cam.zoom;
             let b = sel.bounds.inflate(pad);
-            if b.contains(local.0, local.1) {
-                let corner = (local.0 - b.x1).hypot(local.1 - b.y1) < 22.0 / cam.zoom;
+            // The knob above the frame turns the selection (about its middle).
+            let (cx, cy) = ((sel.bounds.x0 + sel.bounds.x1) / 2.0, (sel.bounds.y0 + sel.bounds.y1) / 2.0);
+            let knob = knob_at(&sel.bounds, cam.zoom);
+            let on_knob = (local.0 - knob.0).hypot(local.1 - knob.1) < 22.0 / cam.zoom;
+            if on_knob || b.contains(local.0, local.1) {
+                let corner = !on_knob && (local.0 - b.x1).hypot(local.1 - b.y1) < 22.0 / cam.zoom;
                 let Some(sheet) = self.tablet_sheet(&notebook, &placed.sheet_id) else { return Task::none() };
                 let strokes = sel.ids.iter().filter_map(|id| sheet.stroke(id).ok().flatten()).map(|st| (st.id, st.brush, st.points)).collect();
+                let boxes = selection_boxes(sheet, &sel.ids);
                 if let Screen::Notebook(split) = &mut self.screen
                     && let Some(o) = split.pane_mut(key)
                 {
                     o.pages.live_erase(&placed.sheet_id, &sel.ids, &[]);
                 }
-                self.tablet.moving = Some(Moving { pane: key, sheet: placed.sheet_id.clone(), origin, start: local, scale_mode: corner, strokes, bounds: sel.bounds, dx: 0.0, dy: 0.0, scale: 1.0 });
+                let turn = on_knob.then(|| ((local.1 - cy).atan2(local.0 - cx), 0.0));
+                self.tablet.moving = Some(Moving { pane: key, sheet: placed.sheet_id.clone(), origin, start: local, scale_mode: corner, strokes, bounds: sel.bounds, dx: 0.0, dy: 0.0, scale: 1.0, turn, boxes });
                 return Task::none();
             }
             self.tablet.selection = None;
@@ -1098,9 +1124,10 @@ impl App {
                 self.tablet.erasing = Some(Erasing { pane: key, notebook, sheet: placed.sheet_id.clone(), origin, mode, path: vec![(local.0, local.1, radius)], hit: Vec::new(), map });
                 self.erase_step();
             }
-            Tool::Lasso => {
+            Tool::Lasso | Tool::Rect => {
                 self.tablet.selection = None;
-                self.tablet.lassoing = Some(Lassoing { pane: key, notebook, sheet: placed.sheet_id.clone(), origin, polygon: vec![local.0, local.1] });
+                let rect = (tool == Tool::Rect).then_some(local);
+                self.tablet.lassoing = Some(Lassoing { pane: key, notebook, sheet: placed.sheet_id.clone(), origin, polygon: vec![local.0, local.1], rect });
                 self.tablet.lasso_outline = Some((key, vec![at]));
             }
             Tool::Text | Tool::Laser | Tool::Space | Tool::Fill => {}
@@ -1142,7 +1169,14 @@ impl App {
             let Some(cam) = pane_camera(&self.screen, m.pane) else { return };
             let at = cam.to_page(Rectangle::new(cam.origin, cam.viewport), Point::new(s.x, s.y));
             let (x, y) = (at.x - m.origin.0, at.y - m.origin.1);
-            if m.scale_mode {
+            let (cx, cy) = ((m.bounds.x0 + m.bounds.x1) / 2.0, (m.bounds.y0 + m.bounds.y1) / 2.0);
+            if let Some((from, now)) = &mut m.turn {
+                // Turning: snaps to steps of 15° when close to one (level and square are easy).
+                let a = n0te_core::turn::norm((y - cy).atan2(x - cx) - *from);
+                let step = 15f32.to_radians();
+                let near = (a / step).round() * step;
+                *now = if (a - near).abs() < 3f32.to_radians() { near } else { a };
+            } else if m.scale_mode {
                 let (w0, h0) = (m.bounds.width().max(1.0), m.bounds.height().max(1.0));
                 let k = ((x - m.bounds.x0) / w0).max((y - m.bounds.y0) / h0).max(0.1);
                 m.scale = k.clamp(0.1, 10.0);
@@ -1152,14 +1186,35 @@ impl App {
             }
             let (sheet, pane) = (m.sheet.clone(), m.pane);
             let (ox, oy, k, dx, dy) = (m.bounds.x0, m.bounds.y0, m.scale, m.dx, m.dy);
+            let angle = m.turn.map_or(0.0, |t| t.1);
+            let (c, s) = (angle.cos(), angle.sin());
+            let at_now = |px: f32, py: f32| if m.turn.is_some() { n0te_core::turn::rotate(px, py, cx, cy, c, s) } else { (ox + (px - ox) * k + dx, oy + (py - oy) * k + dy) };
             let previews: Vec<(String, LiveInk)> = m
                 .strokes
                 .iter()
                 .map(|(id, b, pts)| {
-                    let points = pts.iter().map(|p| InkPoint { x: ox + (p.x - ox) * k + dx, y: oy + (p.y - oy) * k + dy, ..*p }).collect();
-                    (format!("sel:{id}"), LiveInk { sheet_id: sheet.clone(), brush: Brush { width: b.width * k, ..*b }, points, ..Default::default() })
+                    let points = pts
+                        .iter()
+                        .map(|p| {
+                            let (x, y) = at_now(p.x, p.y);
+                            InkPoint { x, y, ..*p }
+                        })
+                        .collect();
+                    let width = if m.turn.is_some() { b.width } else { b.width * k };
+                    (format!("sel:{id}"), LiveInk { sheet_id: sheet.clone(), brush: Brush { width, ..*b }, points, ..Default::default() })
                 })
                 .collect();
+            let r = m.bounds;
+            let frame = [at_now(r.x0, r.y0), at_now(r.x1, r.y0), at_now(r.x1, r.y1), at_now(r.x0, r.y1)];
+            let ghosts: Vec<[(f32, f32); 4]> = m
+                .boxes
+                .iter()
+                .map(|b| {
+                    let t = if m.turn.is_some() { b.spun(cx, cy, c, s) } else { b.scaled(ox, oy, k, dx, dy) };
+                    t.corners()
+                })
+                .collect();
+            self.tablet.moving_view = Some((pane, sheet.clone(), frame, ghosts));
             if let Screen::Notebook(split) = &mut self.screen
                 && let Some(o) = split.pane_mut(pane)
             {
@@ -1221,7 +1276,17 @@ impl App {
         if let Some(l) = &mut self.tablet.lassoing {
             let Some(cam) = pane_camera(&self.screen, l.pane) else { return };
             let at = cam.to_page(Rectangle::new(cam.origin, cam.viewport), Point::new(s.x, s.y));
-            l.polygon.extend([at.x - l.origin.0, at.y - l.origin.1]);
+            let (x, y) = (at.x - l.origin.0, at.y - l.origin.1);
+            // A rectangle: its four corners (the lasso's rule decides what it takes).
+            if let Some((x0, y0)) = l.rect {
+                l.polygon = vec![x0, y0, x, y0, x, y, x0, y];
+                let (ox, oy) = l.origin;
+                if let Some((_, pts)) = &mut self.tablet.lasso_outline {
+                    *pts = [(x0, y0), (x, y0), (x, y), (x0, y), (x0, y0)].iter().map(|&(px, py)| Point::new(px + ox, py + oy)).collect();
+                }
+                return;
+            }
+            l.polygon.extend([x, y]);
             if let Some((_, pts)) = &mut self.tablet.lasso_outline {
                 pts.push(at);
             }
@@ -1250,6 +1315,7 @@ impl App {
             return Task::none();
         }
         if let Some(m) = self.tablet.moving.take() {
+            self.tablet.moving_view = None;
             self.end_move_preview(&m);
             let Some(sel) = self.tablet.selection.clone() else {
                 if let Some(nb) = self.pane_notebook(m.pane) {
@@ -1257,6 +1323,20 @@ impl App {
                 }
                 return Task::none();
             };
+            // Turned by the knob: about the middle, everything selected (one undo step).
+            if let Some((_, a)) = m.turn {
+                if a.abs() > 0.2f32.to_radians() {
+                    let (cx, cy) = ((m.bounds.x0 + m.bounds.x1) / 2.0, (m.bounds.y0 + m.bounds.y1) / 2.0);
+                    self.edit_tracked(&sel.notebook, &sel.sheet, |s| s.spin(&sel.ids, cx, cy, a.cos(), a.sin()));
+                    let b = self.tablet_sheet(&sel.notebook, &sel.sheet).map(|s| s.bounds_of(&sel.ids));
+                    if let (Some(sel), Some(b)) = (&mut self.tablet.selection, b.filter(|b| !b.is_empty())) {
+                        sel.bounds = b;
+                    }
+                } else {
+                    self.reload_kept(m.pane, &sel.notebook, &m.sheet);
+                }
+                return Task::none();
+            }
             if m.dx != 0.0 || m.dy != 0.0 || m.scale != 1.0 {
                 let (dx, dy, k, ox, oy) = (m.dx, m.dy, m.scale, m.bounds.x0, m.bounds.y0);
                 self.edit_tracked(&sel.notebook, &sel.sheet, |s| s.transform(&sel.ids, dx, dy, k, ox, oy));
@@ -1369,8 +1449,9 @@ impl App {
                 return Task::none();
             }
             let Some(sheet) = self.tablet_sheet(&l.notebook, &l.sheet) else { return Task::none() };
-            let ids = sheet.lasso(&l.polygon);
-            let bounds = ids.iter().filter_map(|id| sheet.stroke(id).ok().flatten()).fold(n0te_core::ink::Rect::EMPTY, |r, s| r.union(&s.bounds));
+            // Strokes, pictures, graphs, text boxes and tapes (core lasso rules).
+            let ids = sheet.lasso_all(&l.polygon);
+            let bounds = sheet.bounds_of(&ids);
             self.tablet.selection = (!ids.is_empty()).then(|| Selection { notebook: l.notebook, sheet: l.sheet, ids, bounds });
         }
         Task::none()
@@ -1392,6 +1473,7 @@ impl App {
             self.reload_kept(er.pane, &er.notebook, &er.sheet);
         }
         // A selection being moved stays where it was (its previews go, its strokes show again).
+        self.tablet.moving_view = None;
         if let Some(m) = self.tablet.moving.take() {
             self.end_move_preview(&m);
             if let Some(nb) = self.pane_notebook(m.pane) {
@@ -1641,6 +1723,14 @@ impl App {
                 }
                 return;
             }
+            Edit::Turn(nb, nodes, q) => {
+                let back = if undo { -*q } else { *q };
+                let turned = self.pane_showing(nb).and_then(|key| self.in_pane(key, |app| app.turn_pages(nodes, back, false))).unwrap_or(0);
+                if turned > 0 {
+                    if undo { self.tablet.redo.push(entry) } else { self.tablet.undo.push(entry) }
+                }
+                return;
+            }
         };
         if moved {
             let Some(s) = self.tablet_sheet(&nb, &sheet) else { return };
@@ -1800,6 +1890,30 @@ impl App {
 const STAMP_FRESH: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// A live-ink key for a preview stroke (selection being moved).
+/// Where the selection's turning knob is (sheet points): above the middle of its frame.
+pub fn knob_at(bounds: &n0te_core::ink::Rect, zoom: f32) -> (f32, f32) {
+    ((bounds.x0 + bounds.x1) / 2.0, bounds.y0 - (6.0 + KNOB_PX) / zoom)
+}
+
+/// How far above the selection's frame its turning knob sits (px).
+pub const KNOB_PX: f32 = 30.0;
+
+/// The selected pictures, graphs, text boxes and tapes as boxes on the page (their outlines
+/// follow the pen while the selection moves or turns).
+fn selection_boxes(sheet: &Sheet, ids: &[String]) -> Vec<n0te_core::turn::Turned> {
+    use n0te_core::turn::{Pivot, Turned};
+    let want = |id: &str| ids.iter().any(|i| i == id);
+    let mut out: Vec<Turned> = sheet.images().iter().filter(|i| want(&i.id)).map(|i| i.turned()).collect();
+    out.extend(sheet.plots().iter().filter(|p| want(&p.id)).map(|p| p.turned()));
+    out.extend(sheet.text_boxes().iter().filter(|t| want(&t.id)).map(|t| t.turned(t.height())));
+    out.extend(sheet.tapes().iter().filter(|t| want(&t.id)).map(|t| {
+        let tp = t.tape;
+        let len = tp.length();
+        Turned::new((tp.x0 + tp.x1) / 2.0 - len / 2.0, (tp.y0 + tp.y1) / 2.0 - tp.w / 2.0, len, tp.w, (tp.y1 - tp.y0).atan2(tp.x1 - tp.x0), Pivot::Center)
+    }));
+    out
+}
+
 fn hash_id(s: &str) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -1829,7 +1943,9 @@ impl App {
             Ok(())
         });
         if !ids.is_empty() {
-            self.tablet.tool = Tool::Lasso;
+            if !matches!(self.tablet.tool, Tool::Lasso | Tool::Rect) {
+                self.tablet.tool = Tool::Lasso;
+            }
             self.tablet.selection = Some(Selection { notebook: nb, sheet: p.sheet_id, ids, bounds: n0te_core::ink::Rect::new(x0, y0, x0 + w, y0 + h) });
         }
     }

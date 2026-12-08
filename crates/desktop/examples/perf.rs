@@ -547,7 +547,7 @@ fn scrawl(rng: &mut Rng, w: f32, h: f32, gap: f32, words: usize) -> Vec<(Brush, 
 fn build(lib: &Library, words: usize) -> (String, String) {
     let nb = lib.create_notebook("Große Seiten").unwrap();
     let mut rng = Rng::new(0xB16);
-    let grid = SheetSpec { width: BIG, height: BIG, background: Background::Grid, spacing: 20.0, pdf: None, gaps: Vec::new() };
+    let grid = SheetSpec { width: BIG, height: BIG, background: Background::Grid, spacing: 20.0, pdf: None, gaps: Vec::new(), turns: 0 };
     let (_, dense) = nb.add_sheet(None, 0, &grid).unwrap();
     let dots = SheetSpec { background: Background::Dots, ..grid.clone() };
     let (_, dotted) = nb.add_sheet(None, 1, &dots).unwrap();
@@ -604,7 +604,7 @@ fn add_pdf_page(h: &Harness, pdf: &std::sync::Arc<n0te_desktop::pdf::Pdf>, lib: 
         .unwrap();
     let blob = lib.put_blob(&bytes).unwrap();
     let nb = lib.load_notebook(id).unwrap();
-    let spec = SheetSpec { width: 3960.0, height: 3960.0, background: Background::Blank, spacing: 20.0, pdf: Some((blob, 0)), gaps: Vec::new() };
+    let spec = SheetSpec { width: 3960.0, height: 3960.0, background: Background::Blank, spacing: 20.0, pdf: Some((blob, 0)), gaps: Vec::new(), turns: 0 };
     let (_, end) = n0te_desktop::pdf::position_after(&nb, None);
     nb.add_sheet(None, end, &spec).unwrap();
     lib.save_notebook(&nb).unwrap();

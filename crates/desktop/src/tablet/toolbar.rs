@@ -79,8 +79,26 @@ fn eraser_icon<'a>(area: bool, tint: Color) -> Element<'a, Message> {
 }
 
 /// The selection tool's icon: the lasso, or the space tool while that is the way it selects.
-fn select_icon<'a>(space: bool, tint: Color) -> Element<'a, Message> {
-    ui::glyph(if space { Glyph::Space } else { Glyph::Lasso }, tint, 22.0)
+fn select_icon<'a>(tool: Tool, tint: Color) -> Element<'a, Message> {
+    match tool {
+        Tool::Space => ui::glyph(Glyph::Space, tint, 22.0),
+        Tool::Rect => canvas::Canvas::new(DashedBox(tint)).width(22).height(22).into(),
+        _ => ui::glyph(Glyph::Lasso, tint, 22.0),
+    }
+}
+
+/// The rectangle selection's icon: a dashed box (as on the tablet).
+struct DashedBox(Color);
+
+impl canvas::Program<Message> for DashedBox {
+    type State = ();
+
+    fn draw(&self, _state: &(), renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let rect = canvas::Path::rectangle(Point::new(2.5, 4.0), Size::new(bounds.width - 5.0, bounds.height - 8.0));
+        frame.stroke(&rect, canvas::Stroke { line_dash: canvas::LineDash { segments: &[4.0, 2.5], offset: 0 }, ..canvas::Stroke::default().with_color(self.0).with_width(1.7) });
+        vec![frame.into_geometry()]
+    }
 }
 
 /// A favourite pen: its colour, about its width (a marker as a bar), ringed when it is the pen.
@@ -126,12 +144,13 @@ pub fn tools(app: &App) -> Vec<Element<'_, Message>> {
             .into(),
         tr("Radierer"),
     ));
-    let select_on = matches!(t.tool, Tool::Lasso | Tool::Space);
+    let select_on = matches!(t.tool, Tool::Lasso | Tool::Rect | Tool::Space);
     let tint = if select_on { p().chrome } else { p().text };
-    let last = app.chrome.select_space;
+    let last = app.chrome.select_last.unwrap_or(Tool::Lasso);
+    let shown = if select_on { t.tool } else { last };
     out.push(tip(
-        anchored(container(ui::round(select_icon(t.tool == Tool::Space || (!select_on && last), tint), WIDE, select_on).on_press(hover())).id(tool_id("select")), move |b| {
-            if select_on { open(Menu::Select, b) } else { msg(Msg::Tool(if last { Tool::Space } else { Tool::Lasso })) }
+        anchored(container(ui::round(select_icon(shown, tint), WIDE, select_on).on_press(hover())).id(tool_id("select")), move |b| {
+            if select_on { open(Menu::Select, b) } else { msg(Msg::Tool(last)) }
         })
         .on_hold(|b| open(Menu::Select, b))
         .into(),
@@ -284,6 +303,7 @@ fn select_menu(t: &Tablet) -> Element<'_, Message> {
         vec![
             ui::section(tr("Auswahl")),
             ui::item(Glyph::Lasso, tr("Lasso"), (t.tool == Tool::Lasso).then_some("✓"), msg(Msg::Tool(Tool::Lasso))),
+            ui::item(Glyph::Page, tr("Rechteck"), (t.tool == Tool::Rect).then_some("✓"), msg(Msg::Tool(Tool::Rect))),
             ui::item(Glyph::Space, tr("Platz einfügen"), (t.tool == Tool::Space).then_some("✓"), msg(Msg::Tool(Tool::Space))),
         ],
     )

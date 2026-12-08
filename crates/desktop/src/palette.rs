@@ -32,8 +32,10 @@ pub enum Command {
     History,
     Share,
     Live,
-    /// The page in view: turn it (portrait ↔ landscape); its paper and format.
+    /// The page in view: portrait ↔ landscape; turned for real (with what is on it); its paper
+    /// and format.
     RotatePage,
+    TurnPage,
     PageSetup,
     /// The outline's search field (Ctrl+F).
     Search,
@@ -75,7 +77,8 @@ pub fn items(app: &App) -> Vec<Item> {
             v.push(item(tr("Textfeld"), tr("Strg T · oder Doppelklick auf die Seite"), Command::NewTextBox));
             v.push(item(tr("Koordinatensystem einfügen"), tr("Funktionsgraphen · mitten auf die Seite"), Command::InsertPlot));
             v.push(item(tr("PDF einfügen"), tr("Strg O · nach der aktuellen Seite"), Command::InsertPdf));
-            v.push(item(tr("Seite drehen"), tr("Strg R · hoch ↔ quer"), Command::RotatePage));
+            v.push(item(tr("Seite drehen"), tr("Strg R · um 90° mit allem darauf, auch PDF"), Command::TurnPage));
+            v.push(item(tr("Hoch ↔ quer"), tr("Format der Seite, der Inhalt bleibt"), Command::RotatePage));
             v.push(item(tr("Papier und Format der Seite"), tr("A4, A5, eigene Größe · oder oben auf die Seitenzahl"), Command::PageSetup));
             v.push(item(tr("PDF exportieren"), tr("Strg E"), Command::Export));
             if crate::app::n0bridge_installed() {
