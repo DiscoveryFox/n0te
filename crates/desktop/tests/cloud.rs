@@ -89,6 +89,41 @@ fn the_cloud_screens_show_every_state_and_ask_before_restoring() {
     assert!(!shows(&mut h, "Bitte bestätigen"));
     assert!(h.app.cloud.confirm.is_none());
 
+    // Protection only with consent: the question with its tick box, then the new code, then go.
+    let mut s = status("ok", false);
+    s["accounts"][0]["protected"] = false.into();
+    s["accounts"][0]["protecting"] = "".into();
+    h.app.cloud.status = Some(s.clone());
+    h.message(Message::Cloud(Cloud::ProtectAsk("google-1".into())));
+    h.frame();
+    for t in ["Mit Wiederherstellungscode schützen?", "Ich habe verstanden: Ohne Wiederherstellungscode sind alle meine Cloud-Daten verloren", "Weiter: Code anzeigen"] {
+        assert!(shows(&mut h, t), "consent shows {t:?}");
+    }
+    assert_eq!(h.app.cloud.consent, Some(("google-1".into(), false)), "not ticked until the user ticks it");
+    h.message(Message::Cloud(Cloud::ProtectConsent(true)));
+    assert_eq!(h.app.cloud.consent, Some(("google-1".into(), true)));
+    s["accounts"][0]["protecting"] = "confirm".into();
+    h.app.cloud.status = Some(s.clone());
+    h.app.cloud.consent = None;
+    h.message(Message::Cloud(Cloud::Prepared("google-1".into(), Ok(json!({ "code": "QRST-UVWX-YZ23-4567-ABCD-EFGH-IJKL-MNOP" })))));
+    h.app.cloud.status = Some(s.clone());
+    h.frame();
+    assert!(h.find("QRST-UVWX-YZ23-4567-ABCD-EFGH-IJKL-MNOP").is_some(), "the new code shows before anything happens");
+    assert!(shows(&mut h, "Ich habe ihn gesichert – jetzt schützen"));
+    s["accounts"][0]["protecting"] = "running".into();
+    s["accounts"][0]["state"] = "busy".into();
+    s["accounts"][0]["busy"] = "Verschlüsselt neu … 40 %".into();
+    h.app.cloud.status = Some(s);
+    h.frame();
+    assert!(shows(&mut h, "Verschlüsselt neu … 40 %"));
+    assert!(shows(&mut h, "Kopien im Papierkorb oder Versionsverlauf deines Cloud-Anbieters können noch eine Weile mit dem alten Schlüssel lesbar sein."), "honest about the provider's copies");
+    // Off asks first.
+    h.app.cloud.status = Some(status("ok", false));
+    h.message(Message::Cloud(Cloud::Ask(Confirm::ProtectOff("google-1".into()))));
+    h.frame();
+    assert!(shows(&mut h, "Bitte bestätigen") && shows(&mut h, "Ausschalten"));
+    h.message(Message::Cloud(Cloud::Cancel));
+
     // A locked account (a new device): the code field and "Entsperren".
     h.app.cloud.status = Some(status("locked", false));
     h.frame();

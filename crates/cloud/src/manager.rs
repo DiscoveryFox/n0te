@@ -17,8 +17,8 @@ use crate::backend::http::TokenSource;
 use crate::backend::{Backend, Folder, FolderIo, PlainIo, Quota};
 use crate::crypto::Key;
 use crate::oauth::{self, Kind, Token};
-use crate::repo::{self, Changed, Repo, RestoreMode};
-use crate::settings::{Account, Retention, Settings};
+use crate::repo::{self, Changed, Rekey, Repo, RestoreMode};
+use crate::settings::{Account, Offer, PendingKey, Retention, Settings};
 use crate::{Error, Result, now_secs};
 
 /// What the cloud tells the engine.
@@ -82,6 +82,13 @@ struct Live {
     /// When the vault was last checked to be the same (unix seconds).
     #[serde(skip)]
     last_probe: u64,
+    /// Whether vault.json keeps the key wrapped by a recovery code, as last read (None: not
+    /// read yet). What the settings show, not this device's own idea of it.
+    #[serde(skip)]
+    protected: Option<bool>,
+    /// The last progress shown while sealing everything again (per cent).
+    #[serde(skip)]
+    rekey_pct: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -91,6 +98,8 @@ enum Job {
     Backup { id: String, label: String, manual: bool },
     Restore { id: String, file: String, notebook: Option<String>, mode: RestoreMode },
     Gc(String),
+    /// Protection on: everything sealed again with a new key (see `repo::Rekey`).
+    Rekey(String),
 }
 
 struct Login {
@@ -329,8 +338,9 @@ impl Cloud {
         (self.factory)(acc, self.tokens(&acc.id, acc.kind))
     }
 
-    /// Opens an account's vault (making one if the account has none yet). Without the key
-    /// (a protected vault this device never saw) the account waits for the recovery code.
+    /// Opens an account's vault (making one if the account has none yet: unprotected, the user
+    /// switches protection on with consent). Without the key (a protected vault this device never
+    /// saw) the account waits for the recovery code.
     fn attach(&self, id: &str, share: bool) -> Result<()> {
         let acc = self.account(id)?;
         if acc.kind != Kind::Folder && acc.token.is_none() {
@@ -344,7 +354,7 @@ impl Cloud {
         let now = now_secs();
         let existing = match repo::probe(&*backend)? {
             Some(vf) => vf,
-            None => match repo::create_vault(&*backend, true, now)? {
+            None => match repo::create_vault(&*backend, false, now)? {
                 Some((vf, key, code)) => {
                     self.update(id, |a| {
                         a.vault = vf.id.clone();
@@ -352,8 +362,10 @@ impl Cloud {
                         a.recovery = code.clone().unwrap_or_default();
                         a.recovery_unconfirmed = code.is_some();
                         a.last_backup = 0;
+                        a.offer = None;
                     });
                     n0te_platform::diag::log("cloud", format!("Neuer Speicher {} in {}", vf.id, acc.kind.label()));
+                    self.note_protected(id, vf.protected());
                     return self.opened(id, backend, key, &vf.id, share);
                 }
                 // Another device made one a moment ago: that one it is.
@@ -361,20 +373,63 @@ impl Cloud {
             },
         };
         let vf = existing;
+        self.note_protected(id, vf.protected());
+        let fits = |k: &str| Key::from_b64(k).ok().filter(|k| vf.matches(k));
+        // Protection was being switched on here and vault.json names the new key already (it
+        // stopped right after the switch): the account follows it (the job finishes the rest).
+        if let Some(p) = acc.rekey.clone().filter(|p| p.confirmed && vf.id == p.vault && fits(&p.key).is_some()) {
+            self.update(id, |a| {
+                a.vault = p.vault.clone();
+                a.key = p.key.clone();
+                a.recovery = p.code.clone();
+                a.recovery_unconfirmed = !p.code_seen;
+                if let Some(r) = a.rekey.as_mut() {
+                    r.switched = true;
+                }
+            });
+        }
+        // A key another own device handed over (protection switched on there, or a new code):
+        // taken only if vault.json names it.
+        if let Some(o) = acc.offer.clone() {
+            let taken = vf.id == o.vault && fits(&o.key).is_some();
+            self.update(id, |a| {
+                a.offer = None;
+                if taken {
+                    a.vault = o.vault.clone();
+                    a.key = o.key.clone();
+                    if !o.recovery.is_empty() && vf.unlock(&o.recovery).is_ok() {
+                        a.recovery = o.recovery.clone();
+                        a.recovery_unconfirmed = false;
+                    }
+                }
+            });
+            if taken {
+                n0te_platform::diag::log("cloud", format!("{id}: Schlüssel eines eigenen Geräts übernommen"));
+            }
+        }
+        let acc = self.account(id)?;
         // A different vault than the one this account used: the old one was deleted and a new
         // one made, or someone put another there. Never taken over silently (a vault with its
         // key in the clear could be planted to read along); the user disconnects and connects
         // again to take it. The old key stays.
         if !acc.vault.is_empty() && acc.vault != vf.id && !acc.key.is_empty() {
             self.repos.lock().unwrap().remove(id);
+            // Protection switched on on another device (everything has a new key): the new code,
+            // or that device (it hands the key on when they meet), opens it.
+            let rekeyed = vf.protected() && vf.rekeyed_from.as_deref() == Some(acc.vault.as_str());
             self.set_live(id, |l| {
-                l.state = "replaced".into();
-                l.message = "In dieser Cloud liegt jetzt ein anderer n0te-Speicher als bisher (gelöscht und neu angelegt?). Zum Übernehmen: trennen und neu verbinden.".into();
+                if rekeyed {
+                    l.state = "locked".into();
+                    l.message = "Auf einem anderen Gerät wurde der Schutz mit Wiederherstellungscode eingeschaltet. Gib den neuen Code ein (oder verbinde dich mit diesem Gerät: es gibt den Schlüssel weiter).".into();
+                } else {
+                    l.state = "replaced".into();
+                    l.message = "In dieser Cloud liegt jetzt ein anderer n0te-Speicher als bisher (gelöscht und neu angelegt?). Zum Übernehmen: trennen und neu verbinden.".into();
+                }
             });
             return Ok(());
         }
-        let own = Key::from_b64(&acc.key).ok().filter(|k| vf.matches(k));
-        let other = || self.settings.lock().unwrap().accounts.iter().filter(|a| a.vault == vf.id).find_map(|a| Key::from_b64(&a.key).ok().filter(|k| vf.matches(k)));
+        let own = fits(&acc.key);
+        let other = || self.settings.lock().unwrap().accounts.iter().filter(|a| a.vault == vf.id).find_map(|a| fits(&a.key));
         let Some(key) = own.or_else(|| vf.plain_key()).or_else(other) else {
             // Locked: the recovery code (or a paired device) opens it. A key this account had
             // stays (it is only replaced by one that fits).
@@ -397,7 +452,31 @@ impl Cloud {
                 a.recovery_unconfirmed = false;
             }
         });
-        self.opened(id, backend, key, &vf.id, share)
+        self.opened(id, backend, key, &vf.id, share)?;
+        // New to a vault that has objects already (another device's, or everything after a
+        // re-key): ask before uploading what may be there.
+        if let Some(r) = self.repo(id).filter(|r| r.fresh()) {
+            r.check_existing();
+        }
+        Ok(())
+    }
+
+    /// What vault.json says about protection (the settings show this, not what this device
+    /// thinks); tells the apps when it changed.
+    fn note_protected(&self, id: &str, protected: bool) {
+        let changed = {
+            let mut live = self.live.lock().unwrap();
+            let l = live.entry(id.to_string()).or_default();
+            l.protected.replace(protected) != Some(protected)
+        };
+        if changed {
+            self.emit(CloudEvent::Status);
+        }
+    }
+
+    /// Where an account's re-key keeps its progress.
+    fn rekey_path(&self, id: &str) -> PathBuf {
+        self.root.join("cloud").join(format!("rekey-{}.json", repo::safe_device(id)))
     }
 
     /// The account's vault is open: its repo, its state.
@@ -435,7 +514,7 @@ impl Cloud {
     fn run_job(&self, job: Job, now: u64) {
         n0te_platform::diag::log("cloud", format!("Auftrag: {job:?}"));
         let id = match &job {
-            Job::Attach { id, .. } | Job::SyncNow(id) | Job::Backup { id, .. } | Job::Restore { id, .. } | Job::Gc(id) => id.clone(),
+            Job::Attach { id, .. } | Job::SyncNow(id) | Job::Backup { id, .. } | Job::Restore { id, .. } | Job::Gc(id) | Job::Rekey(id) => id.clone(),
         };
         let r = (|| -> Result<String> {
             match job {
@@ -494,6 +573,7 @@ impl Cloud {
                         RestoreMode::Revert => format!("{n} Notizbücher auf den Stand des Backups gesetzt{partly}"),
                     })
                 }
+                Job::Rekey(id) => self.rekey(&id, now),
                 Job::Gc(id) => {
                     let repo = self.repo(&id).ok_or_else(|| Error::Invalid("Konto nicht bereit".into()))?;
                     self.set_live(&id, |l| l.busy = "Räumt auf …".into());
@@ -526,6 +606,67 @@ impl Cloud {
         }
     }
 
+    /// Switches protection on: everything sealed again with the new key (see `repo::Rekey`);
+    /// started again where it stopped after an error or a restart (the tick does that).
+    fn rekey(&self, id: &str, now: u64) -> Result<String> {
+        let acc = self.account(id)?;
+        let Some(p) = acc.rekey.clone().filter(|p| p.confirmed) else { return Ok(String::new()) };
+        let (old, new) = (Key::from_b64(&p.old_key)?, Key::from_b64(&p.key)?);
+        let backend = self.backend(&acc)?;
+        let path = self.rekey_path(id);
+        let mut rk = Rekey::open(backend.clone(), old.clone(), new.clone(), &path);
+        let mut tell = |done: usize, total: usize| {
+            let pct = if total == 0 { 100 } else { (done * 100 / total).min(100) };
+            let shown = self.live.lock().unwrap().get(id).and_then(|l| l.rekey_pct);
+            if shown != Some(pct) {
+                self.set_live(id, |l| {
+                    l.rekey_pct = Some(pct);
+                    l.busy = format!("Verschlüsselt neu … {pct} %");
+                });
+            }
+        };
+        tell(0, 1);
+        let vf = repo::probe(&*backend)?.ok_or_else(|| Error::Invalid("Der n0te-Speicher in dieser Cloud wurde gelöscht".into()))?;
+        if !(vf.id == p.vault && vf.matches(&new)) {
+            if vf.id != p.old_vault || !vf.matches(&old) {
+                // Changed under us before the switch (wiped, or replaced elsewhere): nothing was
+                // switched, nothing is deleted; the copies are garbage the clean-up takes.
+                self.update(id, |a| a.rekey = None);
+                let _ = std::fs::remove_file(&path);
+                return Err(Error::Invalid("Der n0te-Speicher wurde inzwischen auf einem anderen Gerät geändert; der Schutz ist nicht eingeschaltet".into()));
+            }
+            rk.copy(&mut tell)?;
+            rk.switch(&vf, &p.vault, &p.code, now, &mut tell)?;
+        }
+        // vault.json names the new key: this device follows it at once (stopped from here on,
+        // attach and this job go on with the new key).
+        self.update(id, |a| {
+            a.vault = p.vault.clone();
+            a.key = p.key.clone();
+            a.recovery = p.code.clone();
+            a.recovery_unconfirmed = !p.code_seen;
+            if let Some(r) = a.rekey.as_mut() {
+                r.switched = true;
+            }
+        });
+        self.note_protected(id, true);
+        let map = rk.finish(&mut tell)?;
+        // This device's memory of the vault goes over to the new one: nothing is uploaded again.
+        if let Some(r) = self.repo(id) {
+            if r.vault == p.old_vault {
+                r.carry_over(&p.vault, &map);
+            }
+            r.forget_memory();
+        }
+        let _ = std::fs::remove_file(self.root.join("cloud").join("vaults").join(format!("{}.json", repo::safe_device(&p.old_vault))));
+        self.repos.lock().unwrap().remove(id);
+        self.update(id, |a| a.rekey = None);
+        self.set_live(id, |l| l.rekey_pct = None);
+        // Own devices get the new key (and code) now; others ask for the code.
+        self.opened(id, backend, new, &p.vault, true)?;
+        Ok("Schutz eingeschaltet: alles in dieser Cloud ist mit einem neuen Schlüssel verschlüsselt. Kopien im Papierkorb oder Versionsverlauf des Anbieters können noch eine Weile mit dem alten lesbar sein.".into())
+    }
+
     /// The due work of every account at `now`.
     pub fn tick(&self, now: u64) {
         let s = self.settings.lock().unwrap().clone();
@@ -536,6 +677,12 @@ impl Cloud {
             let Some(repo) = self.repo(&acc.id) else { continue };
             let live = self.live.lock().unwrap().get(&acc.id).cloned().unwrap_or_default();
             if now < live.retry_at {
+                continue;
+            }
+            // Protection being switched on: that first (nothing else meanwhile), again after an
+            // error or a restart.
+            if acc.rekey.as_ref().is_some_and(|p| p.confirmed) {
+                self.run_job(Job::Rekey(acc.id.clone()), now);
                 continue;
             }
             let generation = self.change_gen.load(Ordering::Relaxed);
@@ -556,7 +703,15 @@ impl Cloud {
                 if now.saturating_sub(live.last_probe) >= 1800 {
                     self.set_live(&acc.id, |l| l.last_probe = now);
                     match repo::probe(&**repo.backend())? {
-                        Some(vf) if vf.id == repo.vault => {}
+                        // Protection may have been switched off elsewhere.
+                        Some(vf) if vf.id == repo.vault => self.note_protected(&acc.id, vf.protected()),
+                        // Protection switched on elsewhere (a new key), or a key from an own
+                        // device waits for it: attaching again sorts it out.
+                        Some(vf) if vf.rekeyed_from.as_deref() == Some(repo.vault.as_str()) || acc.offer.as_ref().is_some_and(|o| o.vault == vf.id) => {
+                            self.repos.lock().unwrap().remove(&acc.id);
+                            self.attach(&acc.id, false)?;
+                            return Ok(false);
+                        }
                         found => {
                             self.repos.lock().unwrap().remove(&acc.id);
                             let msg = if found.is_none() { "Der n0te-Speicher in dieser Cloud wurde gelöscht. Trennen und neu verbinden legt einen neuen an." } else { "In dieser Cloud liegt jetzt ein anderer n0te-Speicher als bisher. Zum Übernehmen: trennen und neu verbinden." };
@@ -762,6 +917,7 @@ impl Cloud {
         self.save();
         self.repos.lock().unwrap().remove(id);
         self.live.lock().unwrap().remove(id);
+        let _ = std::fs::remove_file(self.rekey_path(id));
         if !acc.vault.is_empty() && !self.settings.lock().unwrap().accounts.iter().any(|a| a.vault == acc.vault) {
             let _ = std::fs::remove_file(self.root.join("cloud").join("vaults").join(format!("{}.json", repo::safe_device(&acc.vault))));
         }
@@ -839,6 +995,15 @@ impl Cloud {
                     let state = self.live.lock().unwrap().get(&a.id).map(|l| l.state.clone()).unwrap_or_default();
                     let wants_key = a.key.is_empty() && !sh.key.is_empty() && (a.vault.is_empty() || a.vault == sh.vault);
                     let wants_token = sh.token.is_some() && (a.token.is_none() || state == "login");
+                    // Another key or code than this device's (protection switched on there, or a
+                    // newer code; or that device is the one behind): kept as an offer, taken by
+                    // attach only if vault.json names it. Not counted: nothing changed yet.
+                    let offer = Offer { vault: sh.vault.clone(), key: sh.key.clone(), recovery: sh.recovery.clone() };
+                    let differs = sh.key != a.key || sh.vault != a.vault || (!sh.recovery.is_empty() && sh.recovery != a.recovery);
+                    if !wants_key && !sh.key.is_empty() && differs && a.offer.as_ref() != Some(&offer) {
+                        self.update(&a.id, |x| x.offer = Some(offer));
+                        self.queue(Job::Attach { id: a.id.clone(), share: false });
+                    }
                     if wants_key || wants_token {
                         self.update(&a.id, |x| {
                             if wants_key {
@@ -916,8 +1081,17 @@ impl Cloud {
                     "last_backup": a.last_backup,
                     "next_backup": if a.backup && a.last_backup > 0 { a.last_backup + a.every_h.max(1) as u64 * 3600 } else { 0 },
                     "quota": l.quota.map(|q| json!({"used": q.used, "total": q.total})),
-                    "protected": !a.recovery.is_empty() || (a.key.is_empty() && !a.vault.is_empty()),
+                    // As vault.json says (read when attaching and every half hour); before that
+                    // read, this device's own idea.
+                    "protected": l.protected.unwrap_or(!a.recovery.is_empty() || (a.key.is_empty() && !a.vault.is_empty())),
                     "recovery_unconfirmed": a.recovery_unconfirmed,
+                    // Switching protection on: "confirm" (the new code is shown, waiting for the
+                    // user to have saved it), "running" (sealing everything again), else "".
+                    "protecting": match &a.rekey {
+                        Some(p) if p.confirmed => "running",
+                        Some(_) => "confirm",
+                        None => "",
+                    },
                     "shared_from": a.shared_from,
                 })
             })
@@ -1025,23 +1199,99 @@ impl Cloud {
                 self.wake.notify_all();
                 done()
             }
+            // Protection with a recovery code. On takes two steps with the user's consent:
+            // `prepare` makes the new key and code (shown), `on` (the code is saved) seals
+            // everything again with it in the background; `cancel` drops a prepared one. Off
+            // keeps the key (asked first in the apps). `on` without `prepare` (an older app): both
+            // at once, the code still to be confirmed afterwards.
             "protect" => {
                 let id = a(1);
-                let protect = on(a(2))?;
-                let repo = self.repo(id).ok_or_else(|| Error::Invalid("Konto nicht bereit".into()))?;
                 let acc = self.account(id)?;
-                let key = Key::from_b64(&acc.key)?;
-                let code = repo::set_protection(&**repo.backend(), &key, protect)?;
-                self.update(id, |x| {
-                    x.recovery = code.clone().unwrap_or_default();
-                    x.recovery_unconfirmed = code.is_some();
-                });
-                self.emit(CloudEvent::Status);
-                Ok(json!({"code": code}))
+                let running = acc.rekey.as_ref().is_some_and(|p| p.confirmed);
+                match a(2) {
+                    "prepare" | "on" | "an" | "1" | "true" => {
+                        if running {
+                            return Ok(json!({"queued": true}));
+                        }
+                        let repo = self.repo(id).ok_or_else(|| Error::Invalid("Konto nicht bereit".into()))?;
+                        let step = a(2) == "prepare";
+                        let pending = match acc.rekey.clone() {
+                            Some(p) => p,
+                            None => PendingKey {
+                                key: Key::generate().to_b64(),
+                                code: crate::crypto::new_recovery_code(),
+                                vault: crate::crypto::random_token(9),
+                                old_key: acc.key.clone(),
+                                old_vault: repo.vault.clone(),
+                                confirmed: false,
+                                code_seen: false,
+                                switched: false,
+                            },
+                        };
+                        let code = pending.code.clone();
+                        self.update(id, |x| {
+                            let mut p = pending;
+                            if !step {
+                                p.code_seen = x.rekey.is_some();
+                                p.confirmed = true;
+                            }
+                            x.rekey = Some(p);
+                        });
+                        if !step {
+                            self.queue(Job::Rekey(id.to_string()));
+                        }
+                        self.emit(CloudEvent::Status);
+                        Ok(json!({"code": code}))
+                    }
+                    "cancel" => {
+                        if !running {
+                            self.update(id, |x| x.rekey = None);
+                            self.emit(CloudEvent::Status);
+                        }
+                        done()
+                    }
+                    "off" | "aus" | "0" | "false" => {
+                        if running {
+                            return Err(Error::Invalid("Der Schutz wird gerade eingeschaltet; danach lässt er sich wieder ausschalten".into()));
+                        }
+                        let repo = self.repo(id).ok_or_else(|| Error::Invalid("Konto nicht bereit".into()))?;
+                        let key = Key::from_b64(&acc.key)?;
+                        repo::set_protection(&**repo.backend(), &key, false)?;
+                        self.update(id, |x| {
+                            x.recovery.clear();
+                            x.recovery_unconfirmed = false;
+                            x.rekey = None;
+                        });
+                        self.note_protected(id, false);
+                        self.emit(CloudEvent::Status);
+                        Ok(json!({"code": null}))
+                    }
+                    v => Err(Error::Invalid(format!("an/aus erwartet, nicht {v:?}"))),
+                }
             }
             "recovery-code" => {
                 let acc = self.account(a(1))?;
-                Ok(json!({"code": acc.recovery}))
+                // Protection on its way: the new code (shown before it is used).
+                if let Some(p) = acc.rekey.as_ref().filter(|p| !p.switched) {
+                    return Ok(json!({"code": p.code, "pending": true}));
+                }
+                if acc.recovery.is_empty() {
+                    return Ok(json!({"code": ""}));
+                }
+                // Only a code that still opens the vault (another device may have switched
+                // protection off, or on with a new key). Offline: the one this device knows.
+                match self.backend(&acc).and_then(|b| repo::probe(&*b)) {
+                    Ok(Some(vf)) if !(vf.protected() && vf.unlock(&acc.recovery).is_ok()) => {
+                        self.update(a(1), |x| {
+                            x.recovery.clear();
+                            x.recovery_unconfirmed = false;
+                        });
+                        self.note_protected(a(1), vf.protected());
+                        self.emit(CloudEvent::Status);
+                        Ok(json!({"code": ""}))
+                    }
+                    _ => Ok(json!({"code": acc.recovery})),
+                }
             }
             "confirm-code" => {
                 self.account(a(1))?;
@@ -1099,6 +1349,9 @@ impl Cloud {
             "wipe" => {
                 // Everything n0te keeps in this account, then the account itself.
                 let acc = self.account(a(1))?;
+                if acc.rekey.as_ref().is_some_and(|p| p.confirmed) {
+                    return Err(Error::Invalid("Der Schutz wird gerade eingeschaltet; bitte warten, bis das fertig ist".into()));
+                }
                 let backend = self.backend(&acc)?;
                 for dir in ["objects", "devices", "backups"] {
                     for e in backend.list(dir)? {

@@ -41,6 +41,9 @@ pub struct State {
     pub shown_code: Option<(String, String)>,
     /// A step that needs a second tap.
     pub confirm: Option<Confirm>,
+    /// Switching protection on, before anything happens: the account, and whether the user
+    /// ticked "Ich habe verstanden …".
+    pub consent: Option<(String, bool)>,
     /// Test mode: what the record holds.
     pub diag: Option<Value>,
     /// Where the last shared record went.
@@ -54,6 +57,8 @@ pub enum Confirm {
     DeleteBackup(String, String),
     /// account, backup, notebook (None: all), "copy" | "merge" | "revert"
     Restore(String, String, Option<String>, &'static str),
+    /// Protection off (the notes become readable to whoever has the account).
+    ProtectOff(String),
 }
 
 #[derive(Debug, Clone)]
@@ -86,6 +91,14 @@ pub enum Msg {
     Cancel,
     Confirmed,
     Copy(String),
+    // Protection with a recovery code: consent, the new code, go (or not).
+    ProtectAsk(String),
+    ProtectConsent(bool),
+    ProtectBack,
+    ProtectPrepare(String),
+    Prepared(String, Result<Value, String>),
+    ProtectGo(String),
+    ProtectCancel(String),
     // Test mode.
     DiagRefresh,
     DiagToggle(bool),
@@ -236,7 +249,44 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
                     cloud(vec!["delete-backup".into(), id, file], Msg::Done)
                 }
                 Confirm::Restore(id, file, nb, mode) => cloud(vec!["restore".into(), id, file, nb.unwrap_or_else(|| "*".into()), mode.into()], Msg::Done),
+                Confirm::ProtectOff(id) => {
+                    st.shown_code = None;
+                    cloud(vec!["protect".into(), id, "off".into()], Msg::Done)
+                }
             };
+        }
+        Msg::ProtectAsk(id) => {
+            st.confirm = None;
+            st.consent = Some((id, false));
+        }
+        Msg::ProtectConsent(on) => {
+            if let Some(c) = st.consent.as_mut() {
+                c.1 = on;
+            }
+        }
+        Msg::ProtectBack => st.consent = None,
+        Msg::ProtectPrepare(id) => {
+            st.consent = None;
+            let id2 = id.clone();
+            return Task::perform(
+                async move { crate::live::request_within(&["cloud", "protect", &id2, "prepare"], Duration::from_secs(20)).and_then(|s| serde_json::from_str::<Value>(&s).map_err(|e| e.to_string())) },
+                move |r| msg(Msg::Prepared(id.clone(), r)),
+            );
+        }
+        Msg::Prepared(id, r) => {
+            match r {
+                Ok(v) => st.shown_code = v["code"].as_str().filter(|c| !c.is_empty()).map(|c| (id, c.to_string())),
+                Err(e) => st.error = Some(e),
+            }
+            return refresh();
+        }
+        Msg::ProtectGo(id) => {
+            st.shown_code = None;
+            return cloud(vec!["protect".into(), id, "on".into()], Msg::Done);
+        }
+        Msg::ProtectCancel(id) => {
+            st.shown_code = None;
+            return cloud(vec!["protect".into(), id, "cancel".into()], Msg::Done);
         }
         Msg::Copy(s) => return Task::done(Message::CopyText(s)),
         Msg::DiagRefresh => {
@@ -507,8 +557,33 @@ fn account_view<'a>(app: &'a App, a: &Value) -> Element<'a, Message> {
         let k: &'static str = if kind == "google" { "google" } else { "onedrive" };
         body.push(container(ui::btn(tr("Neu anmelden"), Kind::Primary).on_press(msg(Msg::Connect(k)))).padding([4, 16]).into());
     }
-    // A new vault: the code has to be put somewhere safe first.
-    if a["recovery_unconfirmed"].as_bool() == Some(true) {
+    let protecting = a["protecting"].as_str().unwrap_or("").to_string();
+    if protecting == "confirm" {
+        // Protection on its way: the new code first; nothing is sealed before it is saved.
+        let shown = st.shown_code.as_ref().filter(|(i, _)| *i == id).map(|(_, c)| c.clone());
+        let mut c = column![
+            text(tr("Wiederherstellungscode sichern")).size(15).color(p().accent),
+            note(tr("Schreib ihn auf oder speichere ihn in deinem Passwortmanager. Verlierst du alle deine Geräte, öffnet nur dieser Code deine Cloud-Daten wieder – ohne ihn sind sie verloren. Erst wenn du ihn gesichert hast, verschlüsselt n0te alles neu.")),
+        ]
+        .spacing(6);
+        match shown {
+            Some(code) => {
+                c = c.push(text(code.clone()).size(17).font(theme::MONO).color(p().text));
+                c = c.push(
+                    row![
+                        ui::btn(tr("Kopieren"), Kind::Secondary).on_press(msg(Msg::Copy(code))),
+                        ui::btn(tr("Ich habe ihn gesichert – jetzt schützen"), Kind::Primary).on_press(msg(Msg::ProtectGo(id.clone()))),
+                        ui::btn(tr("Abbrechen"), Kind::Quiet).on_press(msg(Msg::ProtectCancel(id.clone()))),
+                    ]
+                    .spacing(8)
+                    .wrap(),
+                );
+            }
+            None => c = c.push(row![ui::btn(tr("Code anzeigen"), Kind::Primary).on_press(msg(Msg::ShowCode(id.clone()))), ui::btn(tr("Abbrechen"), Kind::Quiet).on_press(msg(Msg::ProtectCancel(id.clone())))].spacing(8)),
+        }
+        body.push(container(c).padding([8, 16]).into());
+    } else if a["recovery_unconfirmed"].as_bool() == Some(true) {
+        // A code made elsewhere or by an older version: it has to be put somewhere safe.
         let shown = st.shown_code.as_ref().filter(|(i, _)| *i == id).map(|(_, c)| c.clone());
         let mut c = column![
             text(tr("Wiederherstellungscode sichern")).size(15).color(p().accent),
@@ -560,13 +635,48 @@ fn account_view<'a>(app: &'a App, a: &Value) -> Element<'a, Message> {
     }
     let blobs = a["blobs"].as_bool().unwrap_or(true);
     body.push(toggle(tr("PDFs und Bilder mit hochladen"), Some(tr("Für vollständige Backups; aus: nur deine Schrift und Seiten")), blobs, set("blobs", !blobs)));
-    let protected = a["protected"].as_bool().unwrap_or(true);
+    // Protection only with consent: on asks first (and shows the code), off asks too.
+    let protected = a["protected"].as_bool().unwrap_or(false);
+    let flip = if protected {
+        msg(Msg::Ask(Confirm::ProtectOff(id.clone())))
+    } else if protecting.is_empty() {
+        msg(Msg::ProtectAsk(id.clone()))
+    } else {
+        msg(Msg::Refresh)
+    };
     body.push(toggle(
         tr("Mit Wiederherstellungscode schützen"),
-        Some(if protected { tr("Ende-zu-Ende-verschlüsselt: ohne deine Geräte oder den Code kann niemand die Daten lesen") } else { tr("Aus: wer Zugang zu deinem Cloud-Konto hat, kann die Notizen lesen; ein neues Gerät braucht nur die Anmeldung") }),
-        protected,
-        msg(Msg::Do(args(&["protect", &id, if protected { "off" } else { "on" }]))),
+        Some(if protected {
+            tr("An: Ende-zu-Ende-verschlüsselt. Lesen kann nur, wer eines deiner Geräte oder den Wiederherstellungscode hat – auch der Anbieter nicht.")
+        } else {
+            tr("Aus: Wer Zugang zu deinem Cloud-Konto hat (auch der Anbieter), kann die Notizen lesen. Ein neues Gerät braucht nur die Anmeldung.")
+        }),
+        protected || protecting == "running",
+        flip,
     ));
+    if let Some((_, ticked)) = st.consent.as_ref().filter(|(c, _)| *c == id && !protected) {
+        let ticked = *ticked;
+        body.push(
+            container(
+                column![
+                    text(tr("Mit Wiederherstellungscode schützen?")).size(15).color(p().accent),
+                    note(tr("Danach kann deine Notizen in dieser Cloud nur noch lesen, wer eines deiner Geräte oder den Wiederherstellungscode hat – auch der Anbieter nicht. Dafür verschlüsselt n0te alles in dieser Cloud mit einem neuen Schlüssel neu; das kann je nach Menge ein paar Minuten dauern.")),
+                    toggle(tr("Ich habe verstanden: Ohne Wiederherstellungscode sind alle meine Cloud-Daten verloren"), None, ticked, msg(Msg::ProtectConsent(!ticked))),
+                    row![
+                        ui::btn(tr("Weiter: Code anzeigen"), Kind::Primary).on_press_maybe(ticked.then(|| msg(Msg::ProtectPrepare(id.clone())))),
+                        ui::btn(tr("Abbrechen"), Kind::Quiet).on_press(msg(Msg::ProtectBack)),
+                    ]
+                    .spacing(8),
+                ]
+                .spacing(8),
+            )
+            .padding([8, 16])
+            .into(),
+        );
+    }
+    if protecting == "running" {
+        body.push(container(note(tr("Kopien im Papierkorb oder Versionsverlauf deines Cloud-Anbieters können noch eine Weile mit dem alten Schlüssel lesbar sein."))).padding([4, 16]).into());
+    }
     let mut actions = row![].spacing(8).align_y(Alignment::Center);
     if !matches!(state, "locked" | "replaced") {
         actions = actions.push(ui::btn(tr("Jetzt abgleichen"), Kind::Secondary).on_press(msg(Msg::Do(args(&["sync-now", &id])))));
@@ -648,6 +758,7 @@ fn confirm_view<'a>(c: &Confirm, s: &Value) -> Element<'a, Message> {
         Confirm::Disconnect(id) => (trf("{} von diesem Gerät trennen? Die Daten in der Cloud bleiben.", &[&label(id)]), tr("Trennen")),
         Confirm::Wipe(id) => (trf("Alles, was n0te in {} abgelegt hat, endgültig löschen – auch alle Backups? Deine Notizen auf den Geräten bleiben.", &[&label(id)]), tr("Endgültig löschen")),
         Confirm::DeleteBackup(..) => (tr("Dieses Backup löschen?").to_string(), tr("Löschen")),
+        Confirm::ProtectOff(_) => (tr("Schutz ausschalten? Dann kann jeder mit Zugang zu deinem Cloud-Konto (auch der Anbieter) deine Notizen lesen, und dein Wiederherstellungscode gilt nicht mehr.").to_string(), tr("Ausschalten")),
         Confirm::Restore(_, _, nb, mode) => (
             match (*mode, nb.is_some()) {
                 ("copy", _) => tr("Das Notizbuch aus dem Backup als Kopie wiederherstellen? Das jetzige bleibt, wie es ist.").to_string(),
@@ -658,7 +769,7 @@ fn confirm_view<'a>(c: &Confirm, s: &Value) -> Element<'a, Message> {
             tr("Wiederherstellen"),
         ),
     };
-    let danger = matches!(c, Confirm::Wipe(_) | Confirm::DeleteBackup(..) | Confirm::Restore(_, _, _, "revert"));
+    let danger = matches!(c, Confirm::Wipe(_) | Confirm::DeleteBackup(..) | Confirm::Restore(_, _, _, "revert") | Confirm::ProtectOff(_));
     card(
         tr("Bitte bestätigen"),
         None,
@@ -669,7 +780,7 @@ fn confirm_view<'a>(c: &Confirm, s: &Value) -> Element<'a, Message> {
 fn connect_view<'a>(st: &'a State, s: &Value, first: bool) -> Element<'a, Message> {
     let mut col = column![].spacing(10);
     if first {
-        col = col.push(note(tr("Sync und Backups in deiner eigenen Cloud, zusätzlich zum direkten Sync zwischen deinen Geräten. Ende-zu-Ende-verschlüsselt: der Anbieter sieht nur Zufallsdaten. Einmal anmelden genügt: gekoppelte Geräte bekommen das Konto mit.")));
+        col = col.push(note(tr("Sync und Backups in deiner eigenen Cloud, zusätzlich zum direkten Sync zwischen deinen Geräten. Einmal anmelden genügt: gekoppelte Geräte bekommen das Konto mit. Auf Wunsch schützt ein Wiederherstellungscode die Daten Ende-zu-Ende (beim Konto einschalten).")));
     }
     if let Some(l) = s["login"].as_object() {
         let kind = l["kind"].as_str().unwrap_or_default();
@@ -817,7 +928,7 @@ pub fn diag_ticks() -> iced::futures::stream::BoxStream<'static, ()> {
 const QUIET: &[&str] = &["Tick", "TileReady", "FormulaReady", "DiagTick", "DiagShot", "Saved", "TextSettle", "WindowSize", "Polled", "Live(Presence", "Live(Stroke", "Live(Laser"];
 /// Messages that may carry a secret (a recovery code, a pairing code, what was copied): only
 /// their name goes in.
-const SECRET: &[&str] = &["Cloud(Code(", "Cloud(GotCode(", "Cloud(Unlock(", "Cloud(Got(", "Cloud(Copy(", "Cloud(Connected(", "CopyText(", "PairEnter(", "PairAccept", "PairAccepted(", "Join"];
+const SECRET: &[&str] = &["Cloud(Code(", "Cloud(GotCode(", "Cloud(Prepared(", "Cloud(Unlock(", "Cloud(Got(", "Cloud(Copy(", "Cloud(Connected(", "CopyText(", "PairEnter(", "PairAccept", "PairAccepted(", "Join"];
 
 /// One line per message the app handles (what was clicked, typed, opened …).
 pub fn diag_message(m: &Message) {
