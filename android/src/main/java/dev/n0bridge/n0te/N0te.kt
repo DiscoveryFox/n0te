@@ -239,7 +239,8 @@ object Tools {
         return null
     }
 
-    const val MIN_W = 0.4f
+    /** The thinnest pen: 0.05 mm (tiny writing); the core's pens::MIN_WIDTH. */
+    const val MIN_W = 0.15f
     const val MAX_W = 14f
 }
 

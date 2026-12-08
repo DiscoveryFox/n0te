@@ -125,6 +125,8 @@ object Settings {
     val fillHatch get() = b("fill_hatch", false)
     /** The instrument the ruler button lays down: 0 ruler, 1 Geodreieck, 2 protractor, 3 compass. */
     val instrument get() = f("instrument", 0f).toInt().coerceIn(0, 3)
+    /** How opaque an instrument's body is (core instruments::OPACITY, OPACITY_MIN..MAX). */
+    val instrumentOpacity get() = f("instrument_opacity", 0.62f).coerceIn(0.25f, 0.95f)
     // Pencil look (see Pencil): grain 0 = smooth … 1 = rough; softness 0 = even … 1 = soft edge,
     // dark core under pressure; opacity of new pencil strokes.
     val pencilGrain get() = f("pencil_grain", 0.7f)

@@ -2092,7 +2092,7 @@ class NotebookActivity : ComponentActivity() {
                     sys -> LabeledBtn(Glyph.PASTE, "Einfügen") { menu = null; systemClipImage()?.let { insertPictures(listOf(it), at) } ?: flash("Kein Bild in der Zwischenablage") }
                 }
                 if (holdOn) LabeledBtn(Glyph.LASSO, "Auswählen") { menu = null; view.selectAt(at.x, at.y) }
-                LabeledBtn(Glyph.PAGE, "Bild") { menu = null; pickAt = at; pickFor = this@Pane; pickImage.launch("image/*") }
+                LabeledBtn(Glyph.PICTURE, "Bild") { menu = null; pickAt = at; pickFor = this@Pane; pickImage.launch("image/*") }
                 view.pageAt(at.x, at.y)?.let { (p, pt) ->
                     LabeledBtn(Glyph.TEXT, "Text") { menu = null; onTextTap(p, null, pt.x, pt.y) }
                     val text = p.spec.background == uniffi.n0te_ffi.FfiBackground.TEXT
@@ -2443,9 +2443,12 @@ class NotebookActivity : ComponentActivity() {
                     }
                 }
                 status?.let {
+                    // A tap (finger or pen) closes it and never writes on the page under it.
                     Text(it, color = Ui.Chalk, fontSize = 13.sp, fontFamily = Voice.metaFont,
                         modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 80.dp).clip(RoundedCornerShape(14.dp)).background(Ui.Bar)
-                            .border(1.dp, Ui.Border, RoundedCornerShape(14.dp)).padding(horizontal = 14.dp, vertical = 8.dp))
+                            .border(1.dp, Ui.Border, RoundedCornerShape(14.dp))
+                            .pointerInput(it) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false).consume(); do { val e = awaitPointerEvent(); e.changes.forEach { c -> c.consume() } } while (e.changes.any { c -> c.pressed }); status = null } }
+                            .padding(horizontal = 14.dp, vertical = 8.dp))
                 }
             }
             when (val m = menu) {
@@ -2586,7 +2589,7 @@ class NotebookActivity : ComponentActivity() {
                 val clipImage = N0te.clip?.image != null
                 val sysImage = remember { clipHasImage() }
                 TileRows(buildList {
-                    add(Triple(Glyph.PAGE, "Bild") { menu = null; pickFor = this@Pane; pickImage.launch("image/*") })
+                    add(Triple(Glyph.PICTURE, "Bild") { menu = null; pickFor = this@Pane; pickImage.launch("image/*") })
                     add(Triple(Glyph.PDF, "PDF") { addPage("pdf") })
                     if (!readOnly) add(Triple(Glyph.PLOT, "Graph") {
                         menu = null
@@ -2802,7 +2805,9 @@ class NotebookActivity : ComponentActivity() {
             Section("Strichstärke ${i + 1}")
             StrokePreview(Tools.pen, Tools.inks[colorIdx], w, Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().height(44.dp))
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                N0Slider(w, { w = it; Tools.setWidth(i, it); widthIdx = i; applyTools(); tick++ }, Tools.MIN_W..Tools.MAX_W, Modifier.weight(1f))
+                // Logarithmic (core pens::width_to_slider): the thin widths get as much room as the thick ones.
+                val span = kotlin.math.ln(Tools.MAX_W / Tools.MIN_W)
+                N0Slider(kotlin.math.ln(w / Tools.MIN_W) / span, { t -> val v = (Tools.MIN_W * kotlin.math.exp(t * span)).coerceIn(Tools.MIN_W, Tools.MAX_W); w = v; Tools.setWidth(i, v); widthIdx = i; applyTools(); tick++ }, 0f..1f, Modifier.weight(1f))
                 Text(penMm(w), color = Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.metaFont, modifier = Modifier.width(72.dp).padding(start = 10.dp))
             }
         }
@@ -2937,6 +2942,14 @@ class NotebookActivity : ComponentActivity() {
                         Text(label, color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(start = 14.dp))
                         if (instrument == k && rulerOn) GlyphIcon(Glyph.CHECK, Ui.Red, 18.dp)
                     }
+                }
+                MenuDivider()
+                // How see-through the body is: more to see what is under it, less to see the instrument.
+                Section("Deckkraft")
+                var op by remember { mutableStateOf(Settings.instrumentOpacity) }
+                Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    N0Slider(op, { op = it; Settings.set("instrument_opacity", it); view.invalidate() }, 0.25f..0.95f, Modifier.weight(1f))
+                    Text("${(op * 100).toInt()} %", color = Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.metaFont, modifier = Modifier.width(52.dp).padding(start = 10.dp))
                 }
                 MenuDivider()
                 Text(when (instrument) {
@@ -3469,22 +3482,44 @@ class NotebookActivity : ComponentActivity() {
         @Composable
         fun Toolbar(modifier: Modifier, compact: Boolean = false) {
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
-                // Compact (a web page beside): two rows over the notebook, sliding sideways if
-                // they don't fit its width.
-                val wide = !compact && maxWidth >= 1000.dp
-                val fit = if (compact) Modifier.widthIn(max = maxWidth - 16.dp) else Modifier
+                // One bar when everything fits the width (measured, not guessed: favourites and
+                // the tape make it wider), else two rows; rows that still don't fit slide
+                // sideways, so "+" and "Teilen" at the end are never cut off. Compact (a web page
+                // beside) is always two rows.
+                val fit = Modifier.widthIn(max = maxWidth - 16.dp)
+                val room = maxWidth - 16.dp
                 Column(modifier.align(Alignment.TopCenter).animateContentSize(androidx.compose.animation.core.tween(300)), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val texting = textEdit != null
                     if (readOnly) {
                         // A guest who may only read: no tools, a clear note instead.
-                        Bar(fit, compact) { NavGroup(); Divider(); ReadOnlyNote() }
-                    } else if (wide) {
-                        Bar { NavGroup(); Divider(); if (texting) TextTools() else ToolGroup(); Divider(); HistoryGroup() }
+                        Bar(fit, true) { NavGroup(); Divider(); ReadOnlyNote() }
                     } else {
-                        Bar(fit, compact) { NavGroup(); Divider(); HistoryGroup() }
-                        Bar(fit, compact) { if (texting) TextTools() else ToolGroup() }
+                        OneOrTwoRows(
+                            room = if (compact) 0.dp else room,
+                            one = { Bar { NavGroup(); Divider(); if (texting) TextTools() else ToolGroup(); Divider(); HistoryGroup() } },
+                            two = {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Bar(fit, true) { NavGroup(); Divider(); HistoryGroup() }
+                                    Bar(fit, true) { if (texting) TextTools() else ToolGroup() }
+                                }
+                            },
+                        )
                     }
                 }
+            }
+        }
+
+        /** [one] when its natural width fits [room], else [two] (both measured each layout pass). */
+        @Composable
+        fun OneOrTwoRows(room: androidx.compose.ui.unit.Dp, one: @Composable () -> Unit, two: @Composable () -> Unit) {
+            androidx.compose.ui.layout.SubcomposeLayout { c ->
+                val limit = room.roundToPx()
+                val probe = subcompose("one", one).map { it.measure(androidx.compose.ui.unit.Constraints()) }
+                val fits = probe.isNotEmpty() && probe.maxOf { it.width } <= limit
+                val shown = if (fits) probe else subcompose("two", two).map { it.measure(c.copy(minWidth = 0, minHeight = 0)) }
+                val w = shown.maxOfOrNull { it.width } ?: 0
+                val h = shown.maxOfOrNull { it.height } ?: 0
+                layout(w, h) { shown.forEach { it.placeRelative((w - it.width) / 2, 0) } }
             }
         }
 
@@ -3594,7 +3629,7 @@ class NotebookActivity : ComponentActivity() {
             }
             // Always there (greyed when there is nothing to keep), so the tools beside it never move.
             val canAdd = now != null && Tools.favourites.size < Tools.MAX_FAVOURITES && now !in Tools.favourites
-            IconBtn(Glyph.PLUS, enabled = canAdd) { if (now != null && Tools.addFavourite(now)) { tick++; flash("Als Favorit gemerkt · halten entfernt") } }
+            IconBtn(Glyph.FAVORITE, enabled = canAdd) { if (now != null && Tools.addFavourite(now)) { tick++; flash("Als Favorit gemerkt · halten entfernt") } }
         }
 
         @Composable

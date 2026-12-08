@@ -487,9 +487,12 @@ class NotebookView(context: Context) : View(context) {
     private val miniBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xE61A1A1A.toInt() }
     private val miniInk = Paint().apply { color = 0xFFE8E8E8.toInt() }
     private val miniView = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFD71921.toInt(); style = Paint.Style.STROKE; strokeWidth = 2f }
-    private val rulerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x5C1E1E22 }
-    private val rulerEdge = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCC1E1E22.toInt(); style = Paint.Style.STROKE }
-    private val rulerTick = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xE6F2F2F4.toInt() }
+    // An instrument (core instruments: BODY_RGB, EDGE_LIGHT_ARGB, MARK_ARGB): a dark body as
+    // see-through as set, a light rim outside the dark edge, opaque light marks.
+    private val rulerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x1E1E22 or (0x9E shl 24) }
+    private val rulerEdge = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF21E1E22.toInt(); style = Paint.Style.STROKE }
+    private val rulerRim = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCCFFFFFF.toInt(); style = Paint.Style.STROKE }
+    private val rulerTick = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF2F2F4.toInt() }
     private val handleFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xF21E1E22.toInt() }
     private val handleRing = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF3A3A40.toInt(); style = Paint.Style.STROKE; strokeWidth = 1.5f }
     private val handlePlus = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF2F2F4.toInt(); style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
@@ -950,7 +953,7 @@ class NotebookView(context: Context) : View(context) {
         c.drawLine(compassX - 6f / scale, compassY, compassX + 6f / scale, compassY, rulerEdge)
         c.drawLine(compassX, compassY - 6f / scale, compassX, compassY + 6f / scale, rulerEdge)
         if (compassR > 0f) {
-            rulerEdge.alpha = 90; c.drawCircle(compassX, compassY, compassR, rulerEdge); rulerEdge.alpha = 0xCC
+            rulerEdge.alpha = 90; c.drawCircle(compassX, compassY, compassR, rulerEdge); rulerEdge.alpha = 0xF2
             // The radius grip: dragged, the circle grows or shrinks round the needle.
             if (compassStage == 2) { c.drawCircle(compassX + compassR, compassY, 5f / scale, rulerEdge); c.drawCircle(compassX + compassR, compassY, 2f / scale, rulerEdge) }
             labelPaint.textSize = 11f / scale
@@ -2562,7 +2565,10 @@ class NotebookView(context: Context) : View(context) {
         val path = Path()
         for (i in 0 until o.size / 2) if (i == 0) path.moveTo(o[0], o[1]) else path.lineTo(o[2 * i], o[2 * i + 1])
         path.close()
+        rulerPaint.alpha = (Settings.instrumentOpacity * 255f).toInt()
         c.drawPath(path, rulerPaint)
+        rulerRim.strokeWidth = 3f / scale
+        c.drawPath(path, rulerRim)
         rulerEdge.strokeWidth = 1.5f / scale
         c.drawPath(path, rulerEdge)
         // The scale: millimetres and degrees (small marks only when there is room for them).
@@ -2577,7 +2583,7 @@ class NotebookView(context: Context) : View(context) {
             }
             i += 5
         }
-        labelPaint.color = 0xE6F2F2F4.toInt()
+        labelPaint.color = 0xFFF2F2F4.toInt()
         for (l in shape.labels) {
             labelPaint.textSize = l.size
             c.save(); c.translate(l.x, l.y); c.rotate(Math.toDegrees(l.turn.toDouble()).toFloat())
@@ -5526,8 +5532,9 @@ class NotebookView(context: Context) : View(context) {
             for (s in st.strokes) {
                 val n = s.outline.size / 2
                 if (n == 0 || !RectF.intersects(s.bounds, box)) continue
-                // Half of it inside, measured along its length (not by its points: a line drawn
-                // as a shape has most of them packed at its round ends).
+                // Half of it inside (a straight line: a quarter, core lasso_share), measured along
+                // its length (not by its points: a line drawn as a shape has most of them packed
+                // at its round ends).
                 var inLen = 0f; var allLen = 0f
                 for (i in 0 until n) {
                     val j = (i + 1) % n
@@ -5536,7 +5543,8 @@ class NotebookView(context: Context) : View(context) {
                     allLen += l
                     if (mask.contains((x0 + x1) / 2, (y0 + y1) / 2)) inLen += l
                 }
-                val inside = if (allLen > 0.5f) inLen >= allLen * 0.5f else mask.contains(s.outline[0], s.outline[1])
+                val share = if (s.ends.size >= 9) uniffi.n0te_ffi.lassoShare(hypot(s.ends[4] - s.ends[0], s.ends[5] - s.ends[1]), s.ends[8]) else 0.5f
+                val inside = if (allLen > 0.5f) inLen >= allLen * share else mask.contains(s.outline[0], s.outline[1])
                 if (inside) { ids += s.id; if (b.isEmpty) b.set(s.bounds) else b.union(s.bounds) }
             }
             if (ids.isNotEmpty()) parts += Selection(p.sheetId, ids, b)

@@ -169,7 +169,7 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
      * One edit to undo: the sheets it touched (moving strokes between pages touches two) and,
      * for space inserted into a page, the page's height and gaps before and after.
      */
-    private class Step(val sheets: List<String>, val reshape: Reshape? = null, val resize: Resize? = null)
+    private class Step(val sheets: List<String>, val reshape: Reshape? = null, val resize: Resize? = null, val pages: Boolean = false)
     private class Reshape(val node: String, val before: Pair<Float, List<Float>>, val after: Pair<Float, List<Float>>)
     /** A page made wider by space inserted sideways: its width and height before and after. */
     private class Resize(val node: String, val before: Pair<Float, Float>, val after: Pair<Float, Float>)
@@ -498,6 +498,16 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
     private fun history(from: ArrayDeque<Step>, to: ArrayDeque<Step>, back: Boolean, op: (SheetHandle) -> Boolean) {
         commitPendingTexts()
         val step = from.removeLastOrNull() ?: return
+        if (step.pages) {
+            // A page edit (delete, add, move, rename, paper, size): the notebook's own history.
+            N0te.background({ (if (back) nb.pageUndo() else nb.pageRedo()).also { if (it) nb.save() } }) { r ->
+                if (r.getOrDefault(false)) to.addLast(step)
+                refreshOutline()
+                onUndoState?.invoke()
+                onChanged()
+            }
+            return
+        }
         val sts = step.sheets.map { state(it) }
         if (sts.any { it.handle == null }) return
         val shape = step.reshape?.let { if (back) it.node to it.before else it.node to it.after }
@@ -901,6 +911,22 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
 
     private fun pushUndo(sheetId: String) = pushUndo(listOf(sheetId))
 
+    /** A page edit went into the notebook's page history: one step in the same timeline. */
+    private fun pushPageStep() {
+        undoStack.addLast(Step(emptyList(), pages = true))
+        while (undoStack.size > 500) undoStack.removeFirst()
+        redoStack.clear()
+        onUndoState?.invoke()
+    }
+
+    /** Runs page edit [edit] in the background, then a step for it (if it worked) and [then]. */
+    private fun <T> pageEdit(edit: () -> T, then: (Result<T>) -> Unit) {
+        N0te.background({ edit().also { nb.save() } }) { r ->
+            if (r.isSuccess) pushPageStep()
+            refreshOutline { then(r) }
+        }
+    }
+
     private fun pushUndo(sheets: List<String>) {
         undoStack.addLast(Step(sheets))
         while (undoStack.size > 500) undoStack.removeFirst()
@@ -937,37 +963,31 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
 
     /** Inserts a new main sheet after the main sheet [afterNode] (or at the end). */
     fun addSheetAfter(afterNode: String?, spec: FfiSheetSpec, then: (String) -> Unit = {}) {
-        N0te.background({
+        pageEdit({
             val (parent, index) = positionAfter(afterNode)
-            nb.addSheet(parent, index, spec).also { nb.save() }
-        }) { r -> refreshOutline { r.getOrNull()?.let { then(it[1]) } } }
+            nb.addSheet(parent, index, spec)
+        }) { r -> r.getOrNull()?.let { then(it[1]) } }
     }
 
     fun addSideSheet(mainNode: String, right: Boolean, spec: FfiSheetSpec, then: (String) -> Unit = {}) {
-        N0te.background({ nb.addSideSheet(mainNode, right, UInt.MAX_VALUE, spec).also { nb.save() } }) { r ->
-            refreshOutline { r.getOrNull()?.let { then(it[1]) } }
-        }
+        pageEdit({ nb.addSideSheet(mainNode, right, UInt.MAX_VALUE, spec) }) { r -> r.getOrNull()?.let { then(it[1]) } }
     }
 
     /** A new group after [afterNode]; [then] gets its node (to name it right away). */
     fun addGroupAfter(afterNode: String?, title: String, then: (String) -> Unit = {}) {
-        N0te.background({
+        pageEdit({
             val (parent, index) = positionAfter(afterNode)
-            nb.addGroup(parent, index, title).also { nb.save() }
-        }) { r -> refreshOutline { r.getOrNull()?.let(then) } }
+            nb.addGroup(parent, index, title)
+        }) { r -> r.getOrNull()?.let(then) }
     }
 
     /** A new group or page at the end of [group] (unfolds it). */
     fun addGroupIn(group: String, title: String, then: (String) -> Unit = {}) {
-        N0te.background({ nb.setCollapsed(group, false); nb.addGroup(group, UInt.MAX_VALUE, title).also { nb.save() } }) { r ->
-            refreshOutline { r.getOrNull()?.let(then) }
-        }
+        pageEdit({ nb.setCollapsed(group, false); nb.addGroup(group, UInt.MAX_VALUE, title) }) { r -> r.getOrNull()?.let(then) }
     }
 
     fun addSheetIn(group: String, spec: FfiSheetSpec, then: (String) -> Unit = {}) {
-        N0te.background({ nb.setCollapsed(group, false); nb.addSheet(group, UInt.MAX_VALUE, spec).also { nb.save() } }) { r ->
-            refreshOutline { r.getOrNull()?.let { then(it[1]) } }
-        }
+        pageEdit({ nb.setCollapsed(group, false); nb.addSheet(group, UInt.MAX_VALUE, spec) }) { r -> r.getOrNull()?.let { then(it[1]) } }
     }
 
     /** Marks a page to find again (or not). */
@@ -988,37 +1008,39 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
     }
 
     fun rename(node: String, title: String) {
-        N0te.background({ nb.setNodeTitle(node, title); nb.save() }) { refreshOutline() }
+        pageEdit({ nb.setNodeTitle(node, title) }) {}
     }
 
     fun deleteNode(node: String, then: () -> Unit = {}) {
-        N0te.background({ nb.deleteNode(node); nb.save() }) { refreshOutline(then) }
+        pageEdit({ nb.deleteNode(node) }) { then() }
     }
 
-    /** Takes back the last [deleteNode] (the page returns with its side pages and content). */
+    /**
+     * The "Rückgängig" of a delete just made (the page returns with its side pages and content):
+     * the notebook's last page edit, out of the undo timeline.
+     */
     fun undoDelete(done: (Boolean) -> Unit = {}) {
-        N0te.background({ nb.undoDelete().also { if (it) nb.save() } }) { r -> refreshOutline { done(r.getOrDefault(false)) } }
+        undoStack.indexOfLast { it.pages }.takeIf { it >= 0 }?.let { undoStack.removeAt(it) }
+        onUndoState?.invoke()
+        N0te.background({ nb.pageUndo().also { if (it) nb.save() } }) { r -> refreshOutline { done(r.getOrDefault(false)) } }
     }
 
     fun moveNode(node: String, parent: String?, index: Int) {
-        N0te.background({ nb.moveNode(node, parent, index.toUInt()); nb.save() }) { refreshOutline() }
+        pageEdit({ nb.moveNode(node, parent, index.toUInt()) }) {}
     }
 
     /** Imports a PDF (one sheet per page) right after the main sheet [afterNode]. */
     fun importPdfAfter(bytes: ByteArray, afterNode: String?, then: (Result<Int>) -> Unit) {
         val svc = N0te.pdf ?: return then(Result.failure(IllegalStateException("PDF nicht verfügbar")))
-        N0te.background({
+        pageEdit({
             val (parent, index) = positionAfter(afterNode)
-            nb.importPdf(svc, bytes, parent, index, Settings.pdfChapterDepth).size.also { nb.save() }
-        }) { r -> refreshOutline { then(r) } }
+            nb.importPdf(svc, bytes, parent, index, Settings.pdfChapterDepth).size
+        }) { r -> then(r) }
     }
 
     /** Changes the paper of sheets ([nodes], main or side sheets), then relayouts. */
     fun setPaper(nodes: List<String>, bg: FfiBackground, spacing: Float) {
-        N0te.background({
-            for (n in nodes) runCatching { nb.setPaper(n, bg, spacing) }
-            nb.save()
-        }) { refreshOutline() }
+        pageEdit({ nb.setPaperOf(nodes, bg, spacing) }) {}
     }
 
     /** What would stick out of [nodes] at [width] × [height] (open pages count unsaved strokes). */
@@ -1028,11 +1050,7 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
 
     /** Changes the size of sheets ([nodes]; PDF pages and boards refuse), then relayouts. */
     fun setSize(nodes: List<String>, width: Float, height: Float, then: (Int) -> Unit = {}) {
-        N0te.background({
-            val n = nodes.count { runCatching { nb.setSize(it, width, height) }.isSuccess }
-            nb.save()
-            n
-        }) { r -> refreshOutline { then(r.getOrDefault(0)) } }
+        pageEdit({ nb.setSizeOf(nodes, width, height).toInt() }) { r -> then(r.getOrDefault(0)) }
     }
 
     /** Every plain page of the notebook (main and side sheets; no PDF pages, no boards). */

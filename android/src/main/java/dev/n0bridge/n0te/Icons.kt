@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** Line icons drawn on a 24-unit grid (thin, even strokes: the Nothing look). */
-enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE, SWAP, SET_SQUARE, PROTRACTOR, COMPASS, FORWARD, RELOAD, CAMERA, GLOBE, LINK, CROP, TAPE, SYNCED, UNSYNCED }
+enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE, SWAP, SET_SQUARE, PROTRACTOR, COMPASS, FORWARD, RELOAD, CAMERA, GLOBE, LINK, CROP, TAPE, SYNCED, UNSYNCED, FAVORITE, PICTURE }
 
 @Composable
 fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
@@ -134,6 +134,13 @@ fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
                 drawArc(tint, 20f, 130f, false, Offset(5f * k, 5f * k), Size(14f * k, 14f * k), style = st); line(5.8f, 19.1f, 5.9f, 15.5f, 9.1f, 17.2f)
             }
             Glyph.SEARCH -> { drawCircle(tint, 6.5f * k, Offset(10.5f * k, 10.5f * k), style = st); line(15.3f, 15.3f, 20.5f, 20.5f) }
+            // A favourite to add: a small star with a plus (the "+" alone means insert).
+            Glyph.FAVORITE -> {
+                line(8.4f, 2.45f, 10.05f, 6.48f, 14.39f, 6.8f, 11.06f, 9.62f, 12.1f, 13.85f, 8.4f, 11.55f, 4.7f, 13.85f, 5.74f, 9.62f, 2.41f, 6.8f, 6.76f, 6.48f, 8.4f, 2.45f)
+                line(18f, 13.5f, 18f, 20.5f); line(14.5f, 17f, 21.5f, 17f)
+            }
+            // A picture: a frame with hills and the sun.
+            Glyph.PICTURE -> { line(3.5f, 5.5f, 20.5f, 5.5f, 20.5f, 18.5f, 3.5f, 18.5f, 3.5f, 5.5f); line(3.5f, 16.5f, 9f, 11f, 13f, 15f, 15.5f, 12.5f, 20.5f, 17f); drawCircle(tint, 1.6f * k, Offset(15.5f * k, 9.2f * k), style = st) }
             // Insert space: lines of writing pushed apart, arrows up and down from the gap.
             Glyph.SPACE -> { line(4f, 3.5f, 20f, 3.5f); line(4f, 20.5f, 20f, 20.5f); line(12f, 11f, 12f, 7f); line(9.5f, 9f, 12f, 6.5f, 14.5f, 9f); line(12f, 13f, 12f, 17f); line(9.5f, 15f, 12f, 17.5f, 14.5f, 15f) }
             // Two pages side by side: open beside.

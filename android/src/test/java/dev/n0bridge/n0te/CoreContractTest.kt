@@ -165,7 +165,11 @@ class CoreContractTest {
         assertEquals(sid, back.sheetId)
         assertEquals(1, back.right.size)
         assertEquals(1, nb.openSheet(sid).allStrokes().size)
-        assertFalse("nothing more to bring back", nb.undoDelete())
+        // Every page edit is a step of its own: next comes the side page that was added.
+        assertTrue(nb.pageUndo())
+        assertEquals(0, (nb.outline(true).single() as FfiOutlineRow.Sheet).right.size)
+        assertTrue(nb.pageRedo())
+        assertEquals(1, (nb.outline(true).single() as FfiOutlineRow.Sheet).right.size)
     }
 
     @Test fun spaceInsertedAndTheHeightGoBackSeparately() {
