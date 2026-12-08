@@ -5,6 +5,9 @@
 //! Renderers keep the samples (x, y in page points, t in ms on their own clock) and ask
 //! [`ribbon`] each frame for what to draw: segments with a width (screen pixels, so the
 //! pointer looks the same at every zoom) and an opacity, plus the dot.
+//!
+//! How it looks is the person's choice ([`Pointer`]: colour, size, trail), the same choices on
+//! every device; the others are told with the pointer (sync `LaserLook`) and draw it so.
 
 /// Which pointer colour: the presenter's (own devices and the owner) or a guest's.
 pub const OWN: u32 = 0xFFFF3B30;
@@ -19,6 +22,125 @@ pub fn colour(who: &str, guest: bool) -> u32 {
     }
     let h = who.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
     GUESTS[(h % GUESTS.len() as u64) as usize]
+}
+
+/// A pointer's colour as "automatic" (on the wire, see [`Pointer::wire_colour`]): red for the
+/// presenter, a guest's own steady colour for a guest.
+pub const AUTO: u32 = 0;
+
+/// The colours to choose from: red (the default), green, blue, yellow, magenta, white.
+pub const COLOURS: [u32; 6] = [OWN, 0xFF30D158, 0xFF0A84FF, 0xFFFFD60A, 0xFFFF40FF, 0xFFFFFFFF];
+
+/// The sizes to choose from (times the standard size): small, medium (the standard), large.
+pub const SIZES: [f32; 3] = [0.7, 1.0, 1.6];
+
+/// How long the dot stays where the pen rests without moving (ms): a pointer held still keeps
+/// showing, one whose lift got lost on the way goes after a while.
+pub const HOLD_MS: f32 = 5000.0;
+
+/// How much of the pointer's way it leaves behind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum Trail {
+    /// Only the dot.
+    Dot,
+    /// The last moment of the way (the default).
+    #[default]
+    Short,
+    /// A few seconds of it.
+    Long,
+    /// All of it while the pen is down.
+    Keep,
+}
+
+impl Trail {
+    pub const ALL: [Trail; 4] = [Trail::Dot, Trail::Short, Trail::Long, Trail::Keep];
+
+    /// Its name in the settings ("dot", "short", "long", "keep").
+    pub fn name(self) -> &'static str {
+        match self {
+            Trail::Dot => "dot",
+            Trail::Short => "short",
+            Trail::Long => "long",
+            Trail::Keep => "keep",
+        }
+    }
+
+    /// By its name; anything else is the short trail.
+    pub fn named(name: &str) -> Trail {
+        Trail::ALL.into_iter().find(|t| t.name() == name.trim()).unwrap_or_default()
+    }
+
+    /// Its number on the wire.
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+
+    /// By its number; an unknown one (a newer app's trail) is the short trail.
+    pub fn from_code(c: u8) -> Trail {
+        Trail::ALL.get(c as usize).copied().unwrap_or_default()
+    }
+
+    pub fn style(self) -> Style {
+        match self {
+            Trail::Dot => Style::DOT,
+            Trail::Short => Style::SHORT,
+            Trail::Long => Style::LONG,
+            Trail::Keep => Style::KEEP,
+        }
+    }
+}
+
+/// A pointer's look as the person sets it: colour, size, trail.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Pointer {
+    /// 0xAARRGGBB; [`AUTO`] (others' pointers only): red, or the guest's colour.
+    pub colour: u32,
+    /// Times the standard size (dot and trail width), 0.25 to 4.
+    pub size: f32,
+    pub trail: Trail,
+}
+
+impl Default for Pointer {
+    fn default() -> Self {
+        Pointer { colour: OWN, size: 1.0, trail: Trail::Short }
+    }
+}
+
+impl Pointer {
+    /// From the settings' or the wire's values, made safe: the size within 0.25 … 4, the colour
+    /// opaque ([`AUTO`] stays automatic).
+    pub fn new(colour: u32, size: f32, trail: Trail) -> Pointer {
+        let colour = if colour == AUTO { AUTO } else { colour | 0xFF00_0000 };
+        let size = if size.is_finite() { size.clamp(0.25, 4.0) } else { 1.0 };
+        Pointer { colour, size, trail }
+    }
+
+    /// As it arrived from another device ([`Pointer::wire_colour`], size, [`Trail::code`]).
+    pub fn from_wire(colour: u32, size: f32, trail: u8) -> Pointer {
+        Pointer::new(colour, size, Trail::from_code(trail))
+    }
+
+    /// The colour as sent: red, the default, goes as [`AUTO`], so a guest who never chose one
+    /// keeps its own guest colour at the others.
+    pub fn wire_colour(&self) -> u32 {
+        if self.colour == OWN { AUTO } else { self.colour }
+    }
+
+    /// The colour to draw it in, for `who` pointing (as a guest or not).
+    pub fn shown_colour(&self, who: &str, guest: bool) -> u32 {
+        if self.colour == AUTO { colour(who, guest) } else { self.colour }
+    }
+
+    /// Its trail at its size.
+    pub fn style(&self) -> Style {
+        self.trail.style().sized(self.size)
+    }
+
+    /// The look of a pointer from an app that sends none (older than 0.48): the standard size,
+    /// red (or the guest's colour), with this device's own trail, as before.
+    pub fn unknown(own: &Pointer) -> Pointer {
+        Pointer { colour: AUTO, size: 1.0, trail: own.trail }
+    }
 }
 
 /// How long the trail is and how it fades.
@@ -41,14 +163,18 @@ impl Style {
     pub const LONG: Style = Style { trail_ms: 4000.0, fade_ms: 1500.0, width: 4.0, dot: 4.5 };
     /// All of it while the pen is down.
     pub const KEEP: Style = Style { trail_ms: f32::INFINITY, fade_ms: 2000.0, width: 4.0, dot: 4.5 };
+    /// No trail: only the dot.
+    pub const DOT: Style = Style { trail_ms: 0.0, fade_ms: 300.0, width: 4.0, dot: 4.5 };
 
-    /// By the setting's name ("short", "long", "keep").
+    /// By the setting's name ("dot", "short", "long", "keep").
     pub fn named(name: &str) -> Style {
-        match name {
-            "long" => Style::LONG,
-            "keep" => Style::KEEP,
-            _ => Style::SHORT,
-        }
+        Trail::named(name).style()
+    }
+
+    /// Dot and trail `k` times as big (0.25 to 4).
+    pub fn sized(self, k: f32) -> Style {
+        let k = if k.is_finite() { k.clamp(0.25, 4.0) } else { 1.0 };
+        Style { width: self.width * k, dot: self.dot * k, ..self }
     }
 }
 
@@ -142,8 +268,11 @@ pub fn ribbon(samples: &[(f32, f32, f32)], now: f32, lifted: Option<f32>, style:
         None => 1.0,
         Some(t) => (1.0 - (now - t) / style.fade_ms.max(1.0)).clamp(0.0, 1.0),
     };
-    let live: Vec<(f32, f32, f32)> = samples.iter().copied().filter(|p| p.0.is_finite() && p.1.is_finite() && p.2.is_finite() && now - p.2 <= style.trail_ms && p.2 <= now + 50.0).collect();
-    if fade <= 0.0 || live.is_empty() {
+    let valid: Vec<(f32, f32, f32)> = samples.iter().copied().filter(|p| p.0.is_finite() && p.1.is_finite() && p.2.is_finite() && p.2 <= now + 50.0).collect();
+    // The dot stays where the pen rests (for a while, see HOLD_MS), with or without a trail.
+    let dot = valid.last().filter(|l| lifted.unwrap_or(now) - l.2 <= style.trail_ms.max(HOLD_MS)).map(|l| (l.0, l.1, fade));
+    let live: Vec<(f32, f32, f32)> = valid.iter().copied().filter(|p| now - p.2 <= style.trail_ms).collect();
+    if fade <= 0.0 || (live.len() < 2 && dot.is_none()) {
         return Look { gone: fade <= 0.0 || samples.is_empty() || lifted.is_some(), ..Look::default() };
     }
     let curve = smooth(&live);
@@ -155,8 +284,23 @@ pub fn ribbon(samples: &[(f32, f32, f32)], now: f32, lifted: Option<f32>, style:
         let left = 1.0 - age;
         pieces.push(Piece { x0: a.0, y0: a.1, x1: b.0, y1: b.1, width: style.width * left.powf(0.6).max(0.15), alpha: fade * left.powf(1.4) });
     }
-    let last = live[live.len() - 1];
-    Look { pieces, dot: Some((last.0, last.1, fade)), gone: false }
+    Look { pieces, dot, gone: false }
+}
+
+/// How a look shows in a `w` × `h` preview (the laser menu, the settings): a wave drawn across
+/// it, the pen still down at its end; in the preview's own units (one unit a screen pixel).
+pub fn preview(look: &Pointer, w: f32, h: f32) -> Look {
+    let style = look.style();
+    // The wave takes most of the trail's time, so a short trail shows its fading tail.
+    let span = if style.trail_ms.is_finite() { (style.trail_ms * 0.9).clamp(300.0, 2000.0) } else { 1500.0 };
+    let n = 40;
+    let samples: Vec<(f32, f32, f32)> = (0..=n)
+        .map(|i| {
+            let t = i as f32 / n as f32;
+            (w * (0.12 + 0.76 * t), h * (0.5 - 0.25 * (t * std::f32::consts::TAU).sin()), span * t)
+        })
+        .collect();
+    ribbon(&samples, span, None, style)
 }
 
 /// A smooth curve through the samples: Catmull-Rom, four steps between two samples (samples
@@ -321,6 +465,80 @@ mod tests {
         let c = colour("guest-1", true);
         assert_ne!(c, OWN);
         assert_eq!(c, colour("guest-1", true));
+    }
+
+    #[test]
+    fn the_look_choices_keep_their_names_and_numbers_and_hostile_values_are_made_safe() {
+        for t in Trail::ALL {
+            assert_eq!(Trail::named(t.name()), t);
+            assert_eq!(Trail::from_code(t.code()), t);
+        }
+        assert_eq!((Trail::named("?"), Trail::from_code(200)), (Trail::Short, Trail::Short), "a newer app's trail: the short one");
+        assert_eq!((Trail::Dot.code(), Trail::Short.code(), Trail::Long.code(), Trail::Keep.code()), (0, 1, 2, 3), "the wire's numbers never change");
+        assert_eq!(Style::named("short"), Style::SHORT, "the old setting's names still work");
+        assert_eq!(Style::named("keep"), Style::KEEP);
+        let d = Pointer::default();
+        assert_eq!((d.colour, d.size, d.trail), (OWN, 1.0, Trail::Short), "red, the standard size, the short trail: as before");
+        assert_eq!((COLOURS[0], SIZES.contains(&1.0)), (OWN, true));
+        let bad = Pointer::from_wire(0x0000_FF00, f32::NAN, 9);
+        assert_eq!((bad.colour, bad.size, bad.trail), (0xFF00_FF00, 1.0, Trail::Short), "opaque, standard size");
+        assert_eq!(Pointer::new(OWN, 100.0, Trail::Dot).size, 4.0);
+        assert_eq!(Pointer::new(OWN, 0.0, Trail::Dot).size, 0.25);
+    }
+
+    #[test]
+    fn red_goes_as_automatic_so_guests_keep_their_colours_and_a_chosen_colour_shows_everywhere() {
+        let red = Pointer::default();
+        assert_eq!(red.wire_colour(), AUTO);
+        let arrived = Pointer::from_wire(red.wire_colour(), red.size, red.trail.code());
+        assert_eq!(arrived.shown_colour("tablet", false), OWN, "the presenter: red");
+        assert_eq!(arrived.shown_colour("guest-1", true), colour("guest-1", true), "a guest: its own colour");
+        let green = Pointer::new(COLOURS[1], 1.6, Trail::Long);
+        let arrived = Pointer::from_wire(green.wire_colour(), green.size, green.trail.code());
+        assert_eq!(arrived, green);
+        assert_eq!((arrived.shown_colour("tablet", false), arrived.shown_colour("guest-1", true)), (COLOURS[1], COLOURS[1]));
+        // An app that sends no look: red (or the guest's colour) with this device's trail.
+        let unknown = Pointer::unknown(&green);
+        assert_eq!((unknown.shown_colour("laptop", false), unknown.size, unknown.trail), (OWN, 1.0, Trail::Long));
+    }
+
+    #[test]
+    fn the_size_scales_dot_and_trail_and_the_dot_only_look_leaves_no_trail() {
+        let s = line(30, 0.0);
+        let now = s[29].2;
+        let big = Pointer::new(OWN, 1.6, Trail::Short).style();
+        assert_eq!((big.width, big.dot), (Style::SHORT.width * 1.6, Style::SHORT.dot * 1.6));
+        let q = ribbon(&s, now, None, big).quads(2.0, 1.0);
+        let last = q[q.len() - 1];
+        let w = (last[2] - last[4]).hypot(last[3] - last[5]);
+        assert!((w - 3.2).abs() < 0.4, "6.4 px at 2 px per point: {w}");
+        // Only the dot: no trail, the dot at the pen; it stays while the pen rests.
+        let dot = ribbon(&s, now, None, Style::DOT);
+        assert!(dot.pieces.is_empty());
+        assert_eq!(dot.dot, Some((s[29].0, s[29].1, 1.0)));
+        assert!(ribbon(&s, now + 3000.0, None, Style::DOT).dot.is_some(), "a resting pointer keeps its dot");
+        assert!(ribbon(&s, now + 3000.0, None, Style::SHORT).dot.is_some(), "with a trail too (it went after 650 ms before)");
+        assert!(ribbon(&s, now + HOLD_MS + 100.0, None, Style::DOT).dot.is_none(), "a lift lost on the way: the dot goes after a while");
+        // Lifted: it fades out quickly.
+        let lift = now + 10.0;
+        assert!(ribbon(&s, lift + 150.0, Some(lift), Style::DOT).dot.is_some_and(|d| (d.2 - 0.5).abs() < 0.01));
+        assert!(ribbon(&s, lift + 400.0, Some(lift), Style::DOT).gone);
+    }
+
+    #[test]
+    fn the_preview_shows_each_trail_inside_its_box() {
+        for t in Trail::ALL {
+            let l = preview(&Pointer::new(OWN, 1.0, t), 200.0, 60.0);
+            let (x, y, a) = l.dot.expect("the dot");
+            assert!((0.0..=200.0).contains(&x) && (0.0..=60.0).contains(&y) && a == 1.0);
+            assert!(l.pieces.iter().all(|p| (0.0..=200.0).contains(&p.x0) && (0.0..=60.0).contains(&p.y0)));
+            assert_eq!(l.pieces.is_empty(), t == Trail::Dot, "{t:?}");
+        }
+        // The short trail fades towards its end, the whole way doesn't.
+        let short = preview(&Pointer::default(), 200.0, 60.0);
+        assert!(short.pieces[0].alpha < 0.3);
+        let keep = preview(&Pointer::new(OWN, 1.0, Trail::Keep), 200.0, 60.0);
+        assert!(keep.pieces.iter().all(|p| p.alpha == 1.0));
     }
 
     #[test]
