@@ -385,7 +385,7 @@ mod favourite_tests {
         assert!(matches!(Favourite::from_key("P|FOUNTAIN|0|2|1"), Some(Favourite::Pen { marker: false, dash: 0, .. })));
         // Unknown kinds (from a newer version) are dropped.
         assert_eq!(Favourite::from_key("X|whatever"), None);
-        assert_eq!(Favourite::from_key("S|snip"), None);
+        assert_eq!(Favourite::from_key("S|zauberstab"), None);
     }
 }
 

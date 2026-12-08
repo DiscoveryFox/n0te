@@ -160,6 +160,9 @@ impl Sheet {
         undo.set_max_undo_steps(500);
         // What the handwriting recogniser writes is no edit of the user's: undo skips it.
         undo.add_exclude_origin_prefix(INDEX_ORIGIN);
+        // A page turned is undone in the app's timeline by turning it back (with the page's size
+        // in the notebook): the sheet's own undo leaves it alone.
+        undo.add_exclude_origin_prefix(TURN_ORIGIN);
         Ok(Sheet { doc, objects, undo: Mutex::new(undo), lease: None, seen: Mutex::new(None) })
     }
 
@@ -288,8 +291,11 @@ impl Sheet {
 
     /// Turns everything on a `w` × `h` page by `q` quarter turns clockwise, as the page itself
     /// turns ([`crate::turn::page_point`]; the page is `h` × `w` after an odd `q`): strokes and
-    /// fills, tapes, pictures, graphs and text boxes, in one step to undo. Headings and what the
-    /// handwriting says follow their strokes. A text page's body flows anew in the new width.
+    /// fills, tapes, pictures, graphs and text boxes. Headings and what the handwriting says follow
+    /// their strokes. A text page's body flows anew in the new width. It is no step of the sheet's
+    /// undo ([`Sheet::undo`] skips it, as it skips what the recogniser writes): the app undoes a
+    /// turn by turning back, together with the page's size, so taking back a stroke drawn before
+    /// still takes back that stroke.
     pub fn turn_page(&self, q: u8, w: f32, h: f32) -> Result<usize> {
         let q = q % 4;
         if q == 0 {
@@ -340,6 +346,7 @@ impl Sheet {
                 n += 1;
             }
         }
+        self.doc.set_next_commit_origin(TURN_ORIGIN);
         self.doc.commit();
         Ok(n)
     }
@@ -1951,6 +1958,8 @@ fn known(b: &[u8]) -> bool {
 
 /// Commits from the handwriting recogniser carry this origin (undo skips them).
 const INDEX_ORIGIN: &str = "index";
+/// Pages turned ([`Sheet::turn_page`]) carry this origin: undo skips them too.
+const TURN_ORIGIN: &str = "turn";
 /// Separators inside a stored index line / heading (control characters, never typed).
 const SEP_FIELD: char = '\u{1f}';
 const SEP_ITEM: char = '\u{1e}';
@@ -2491,9 +2500,9 @@ mod tests {
         assert!(s.outside(h, w).is_empty(), "everything is on the turned page");
         let i = s.images().into_iter().find(|i| i.id == img).unwrap();
         assert!((i.angle - std::f32::consts::FRAC_PI_2).abs() < 1e-4);
-        // One undo step takes it all back.
-        assert!(s.undo().unwrap());
-        assert!((s.stroke(&st).unwrap().unwrap().points[0].x - 10.0).abs() < 0.05);
+        // No step of the sheet's undo (the app turns back): undo would take back the stroke.
+        s.turn_page(3, h, w).unwrap();
+        assert!((s.stroke(&st).unwrap().unwrap().points[0].x - 10.0).abs() < 0.05, "turned back");
         // Four quarter turns: everything where it was, upright.
         let (mut pw, mut ph) = (w, h);
         for _ in 0..4 {
@@ -2506,6 +2515,29 @@ mod tests {
         assert!(i.angle == 0.0 && (i.x - 100.0).abs() < 1e-2 && (i.y - 100.0).abs() < 1e-2, "{i:?}");
         let t = &s.text_boxes()[0];
         assert!(t.angle == 0.0 && (t.x - 56.0).abs() < 1e-2 && (t.y - 300.0).abs() < 1e-2);
+    }
+
+    #[test]
+    fn undo_after_a_page_turned_and_back_takes_back_the_stroke_not_the_turn() {
+        let s = Sheet::create(8).unwrap();
+        let (w, h) = (595.0, 842.0);
+        let old = s.add_stroke(Brush::default(), &[InkPoint { x: 10.0, y: 20.0, pressure: 0.5, t_ms: 0 }, InkPoint { x: 110.0, y: 20.0, pressure: 0.5, t_ms: 9 }]).unwrap();
+        let new = s.add_stroke(Brush::default(), &[InkPoint { x: 10.0, y: 300.0, pressure: 0.5, t_ms: 0 }, InkPoint { x: 110.0, y: 300.0, pressure: 0.5, t_ms: 9 }]).unwrap();
+        // Turned, then turned back (the app's undo of the turn): neither is a sheet undo step.
+        s.turn_page(1, w, h).unwrap();
+        s.turn_page(3, h, w).unwrap();
+        assert!(s.undo().unwrap(), "the last stroke is taken back");
+        assert!(s.stroke(&new).unwrap().is_none());
+        let p = s.stroke(&old).unwrap().unwrap().points[0];
+        assert!((p.x - 10.0).abs() < 0.05 && (p.y - 20.0).abs() < 0.05, "the page is upright, the older stroke where it was: {p:?}");
+        assert!(s.redo().unwrap());
+        assert!(s.stroke(&new).unwrap().is_some(), "redo brings the stroke again");
+        // Turned and its stroke undone: the undo goes to the stroke, the page stays turned.
+        s.turn_page(1, w, h).unwrap();
+        assert!(s.undo().unwrap());
+        assert!(s.stroke(&new).unwrap().is_none());
+        let p = s.stroke(&old).unwrap().unwrap().points[0];
+        assert!((p.x - (h - 20.0)).abs() < 0.05, "still turned: {p:?}");
     }
 
     #[test]

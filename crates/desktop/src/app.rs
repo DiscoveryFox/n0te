@@ -3550,8 +3550,22 @@ impl App {
             Ok(())
         });
         let q = n0te_core::turn::quarters(quarters);
-        for (_, sheet, w, h) in &turned {
-            self.edit_kept(&nb, sheet, |s| s.turn_page(q, *w, *h).map(|_| ()));
+        // A page whose content can't turn takes its size back (size and content never disagree).
+        let mut failed = Vec::new();
+        for (node, sheet, w, h) in &turned {
+            if !self.edit_kept(&nb, sheet, |s| s.turn_page(q, *w, *h).map(|_| ())) {
+                failed.push(node.clone());
+            }
+        }
+        if !failed.is_empty() {
+            self.edit_notebook_quietly(|n| {
+                for node in &failed {
+                    let _ = n.turn(node, -quarters);
+                }
+                Ok(())
+            });
+            turned.retain(|t| !failed.contains(&t.0));
+            refused += failed.len();
         }
         if record && !turned.is_empty() {
             self.remember(crate::tablet::Edit::Turn(nb, turned.iter().map(|t| t.0.clone()).collect(), quarters));
