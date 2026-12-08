@@ -46,10 +46,10 @@ Legend: ● available · ◐ partly / built but not yet tried on real hardware (
 | Area | Android | n0te Laptop · Linux | n0te Laptop · Windows | n0te Tablet · Windows (preview) | iPad (new) |
 |---|:---:|:---:|:---:|:---:|:---:|
 | [Ink and pens](#ink-and-pens) | ● | ◐ shows ink | ◐ shows ink | ◐ pens, marker, eraser, pressure, tilt, eraser end, palm, finger mode, ruler, Geodreieck, protractor, compass, filling areas by dragging a colour, writing magnifier, scribble to delete | ◐ the same tools with the Apple Pencil: pressure, tilt, 240 Hz, hover, palm rejection, double tap / squeeze switch to the eraser |
-| [Shapes, arrows, lasso](#shapes-arrows-lasso) | ● | ◐ shows them | ◐ shows them | ◐ shapes, arrowheads, lasso (move, scale, copy), insert space | ◐ |
+| [Shapes, arrows, lasso](#shapes-arrows-lasso) | ● | ◐ shows them | ◐ shows them | ◐ shapes, arrowheads, lasso and rectangle (move, scale, turn, copy), cut-outs, insert space | ◐ |
 | [Pages and notebooks](#pages-and-notebooks) | ● | ● | ● | ● | ◐ |
 | [PDF](#pdf) | ● | ● | ● | ● | ◐ import from Files, "Open in n0te", export to the share sheet |
-| [Text and LaTeX](#text-and-latex) | ● | ● | ◐ formulas need TeX | ◐ formulas need TeX | ◐ text with the on-screen or a hardware keyboard; formulas set by Typst inside the app (no TeX needed) |
+| [Text and LaTeX](#text-and-latex) | ● handwriting → LaTeX on the device | ● | ◐ formulas built in (Typst) | ◐ formulas built in; handwriting → LaTeX on the device | ◐ text with the on-screen or a hardware keyboard; formulas set by Typst inside the app (no TeX needed) |
 | [Graphs](#graphs) | ● | ● | ● | ● | ◐ |
 | [Search](#search) | ● | ● | ● | ◐ reads handwriting with Windows' recognizer | ◐ reads handwriting with Apple's Vision, on the iPad |
 | [Library](#library) | ● | ● | ● | ● | ◐ |
@@ -96,12 +96,13 @@ The pictures below are n0te Laptop on Linux, taken headless from demo notebooks
 Fountain pen, ballpoint, pencil (with grain), brush and marker, in your colours and widths; ink
 appears under the pen with low latency, and the hand can rest on the screen while writing.
 *Example:* hold the width button and a slider appears; hold a colour for a picker with
-pipette and palettes; the pen's side button erases; scribbling over a word deletes it (colouring
-in and hatching stay ink). Up to six favourite pens sit in the tool bar, and lines can be solid,
-dashed, dotted or dash-dot. The laser pointer leaves a short glowing trail for presenting
+pipette and palettes; the pen's buttons and eraser end erase, mark, select or point, as you set
+them; scribbling over a word deletes it (colouring in and hatching stay ink). Favourites of every
+tool (pens, eraser, lasso, laser, fill …) sit in the tool bar, six at a time, swiped through; lines
+can be solid, dashed, dotted or dash-dot. The laser pointer leaves a short glowing trail for presenting
 (on n0te Laptop hold L and the mouse points). Next to the ruler there are a Geodreieck, a
-protractor and a compass, true to size: they move with one finger and turn with two, and the
-pen follows their edges; the compass draws arcs and circles round its needle. Drag a colour out of the
+protractor and a compass, true to size: they move with one finger, turn with two and grow or
+shrink with a pinch or their grip, and the pen follows their edges; the compass draws arcs and circles round its needle. Drag a colour out of the
 tool bar into a closed area and it fills it (see-through, or hatched). The writing magnifier (Schreiblupe) lets you write large in a
 strip at the bottom while its frame moves along the page. *(Picture: n0te Laptop showing what the tablet wrote.)*
 
@@ -129,8 +130,11 @@ left and right of any page, plus infinite boards. Paper: blank, lines, squares (
 Cornell; formats A3 to A6, Letter, square, 16:9 slide or your own size up to 5 m a side, portrait
 or landscape. Even a 2 × 2 m page full of ink stays smooth: only what is in view is drawn.
 *Example:* hold the `+` at the right edge of a page to add a side page there (or below it for the
-next page); fold a group by its title; the outline shows page pictures and bookmarks; on the laptop
-Page Down pages through and Ctrl+R turns a page to landscape.
+next page); fold a group by its title; the outline shows page pictures and bookmarks and picks
+several pages to turn, move or delete together; on the laptop Page Down pages through and Ctrl+R
+turns a page with everything on it (PDF pages too, also in the export). A board turns into
+ordinary pages, in a grid or as one large page. **Slide mode** (zoom menu) shows one page at a
+time with next/back, and "Präsentieren" goes full screen with pen and laser.
 
 ### PDF
 
@@ -140,7 +144,8 @@ Import lecture slides, write on them on the tablet, add blank pages between or b
 export everything, the current page or picked pages (any page or side page on its own). Links in
 a PDF work (to its other pages or the web), and its table of contents becomes groups. The ink is exported as vectors in its own
 PDF layer ("n0te ink"), so it can be hidden in a PDF viewer. *Example:* drop a PDF into the laptop
-window (or Ctrl+O); circle a term on the tablet; type a note next to the slide with Ctrl+M (the
+window (or Ctrl+O) and say where it goes ("Wohin?": a new notebook in a folder, or after the
+page in view); circle a term on the tablet; type a note next to the slide with Ctrl+M (the
 notes column); Ctrl+E exports.
 
 ### Text and LaTeX
@@ -151,8 +156,12 @@ Text boxes anywhere on a page and whole text pages: headings, lists, checkboxes,
 blocks with highlighting, and LaTeX. *Example:* type `$\frac{f(b)-f(a)}{b-a}$` for a formula in the
 line, `$$` on its own line for a centred one; `#`, `-`, `1.`, `[ ]` and ` ``` ` start headings,
 lists, checkboxes and code; web addresses and `[text](https://…)` become links (a tap opens them). On the laptop a double click on a page makes a text box, Ctrl+N a text
-page. The tablet renders formulas itself; the laptop uses a local TeX installation (`latex` and
-`dvisvgm`, e.g. TeX Live; not tried on Windows yet).
+page. Every app sets formulas itself: the tablet and the iPad on the device, n0te Laptop and n0te
+Tablet with a built-in engine (Typst; Settings › Text & Formeln › "Installiertes LaTeX" uses TeX
+Live or MiKTeX instead). Handwritten formulas become LaTeX on the device: the formula reader
+(Pix2Text-MFR, loaded once with one tap in Settings › Text & Formeln, about 120 MB, then offline
+and without an account) reads what the lasso holds; the result can be edited, put below or in
+place of the handwriting, or copied. A tablet without the reader asks the paired laptop.
 
 ### Graphs
 
@@ -183,7 +192,9 @@ of about 20 MB), so search finds handwriting, typed text, headings and the text 
 small reading mistakes and without caring about case or umlauts. *Example:* Ctrl+F `Grenzwert`
 lists the handwritten heading "Folgen und Grenzwerte" and the handwritten lines that mention it
 ("Eine Folge konvergiert gegen ihren Grenzwert a"), page by page; a click jumps there and lights
-the spot up. Lasso a handwritten line and mark it as a heading: it shows up in the outline.
+the spot up. Lasso a handwritten line and mark it as a heading: it shows up in the outline. The
+library's search field searches the content of every notebook too (handwriting, text, PDF text);
+scanned PDF pages without a text layer are read once with text recognition on the device.
 
 ### Library
 
@@ -191,7 +202,8 @@ the spot up. Lasso a handwritten line and mark it as a heading: it shows up in t
 
 Folders inside folders, coloured tags, pinned notebooks, covers, search and sorting, a start page
 with what you opened last. *Example:* drag a notebook onto "Uni › WS26" in the sidebar to file it;
-select several to tag or move them at once.
+select several to tag or move them at once; "+ Ordner" makes a folder at once and lets you type
+its name in place.
 
 ### Designs
 
@@ -265,21 +277,22 @@ single guest. Links can expire after a day, a week, a month or never.
 
 Optional, next to the direct sync: your own Google Drive, OneDrive or iCloud Drive (on the iPad;
 on a computer any folder another program syncs, such as iCloud for Windows, Nextcloud or a USB
-stick) as a mailbox between your devices and a place for backups. Everything is end-to-end
-encrypted before it leaves the device: the provider sees only random data, and n0te still runs
-no server. Sign in once on one device; paired devices get the account over the direct, encrypted
+stick) as a mailbox between your devices and a place for backups; n0te runs no server. With
+end-to-end protection switched on (off by default; switching it on asks first and makes a
+recovery code), everything is encrypted before it leaves the device and the provider sees only
+random data. Sign in once on one device; paired devices get the account over the direct, encrypted
 connection. Per account: sync through it or not, back up hourly, every 6 hours, daily or weekly,
 keep backups 4 weeks, a year, 3 years or all, upload PDFs and pictures too, a backup before every
-update. *Example:* the tablet is lost: on the new one, connect the same cloud, type the recovery
-code shown when you set it up, and "Alles wiederherstellen" brings every notebook back. Or an
+update. *Example:* the tablet is lost: on the new one, connect the same cloud (with protection
+on, type the recovery code shown when you switched it on), and "Alles wiederherstellen" brings every notebook back. Or an
 update broke a notebook: open Backups, pick yesterday and "Auf diesen Stand setzen": the notebook
 goes back on every device. Google Drive and OneDrive need n0te's app registration in the build
 (maintainers: [docs/cloud.md](docs/cloud.md)); folders and iCloud Drive work without.
 
 ### Test mode
 
-For a problem that only happens on one person's device: Settings › Diagnose › **Testmodus**.
-While it is on, n0te records every tap and pen contact, every button, sync and cloud events and
+For a problem that only happens on one person's device: Settings › Diagnose › **Testmodus**
+(for 15 minutes to 2 hours, or until switched off; a chip shows it on every screen). While it is on, n0te records every tap and pen contact, every button, sync and cloud events and
 about one picture of the screen per second; "Protokoll teilen" packs it into one zip (open
 `index.html` in it: the pictures and the events on one timeline, like a screen recording) and
 opens the share sheet for WhatsApp or mail (on a computer: a zip in Downloads). It contains
@@ -396,6 +409,8 @@ its changes (from [CHANGELOG.md](CHANGELOG.md)) and has these files:
 
 | Version | Date | Highlights |
 |---|---|---|
+| [0.47.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.47.0) | 2026-12-08 | Pages and selections turn, slide mode, the library searches every page, handwriting → LaTeX on the device, built-in formulas on Windows, pictures, undo for page edits, n0te Tablet at home on Windows 2-in-1s |
+| [0.46.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.46.0) | 2026-12-03 | Your own cloud: sync and backups in Google Drive, OneDrive or iCloud Drive; a test mode to share |
 | [0.45.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.45.0) | 2026-12-03 | n0te for iPad: the tablet app on iPadOS with the Apple Pencil, sync, Files and Typst formulas; fingers tap and hold everything on touch screens |
 | [0.44.1](https://github.com/DiscoveryFox/n0te/releases/tag/v0.44.1) | 2026-12-01 | Fewer hitches on weak graphics: new ink spread over frames, typed text smooth while zooming; the first formula on the tablet no longer freezes the page |
 | [0.44.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.44.0) | 2026-12-01 | Smoother everywhere, also on slow machines: page pictures drawn once, pages read ahead, fewer graphics passes, no redraws while the pen hovers or rests |
