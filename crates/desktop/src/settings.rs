@@ -58,6 +58,9 @@ pub struct Settings {
     /// A link in a PDF to a page of the notebook opens beside, in the split's other pane (else
     /// the view jumps there).
     pub links_beside: bool,
+    /// Slide mode: side pages are slides too (left ones, the page, right ones); else only the
+    /// main pages.
+    pub slides_sides: bool,
 }
 
 /// How many open times the settings keep.
@@ -104,6 +107,7 @@ impl Default for Settings {
             export_sides_at_end: false,
             decor: true,
             decor_motion: true,
+            slides_sides: false,
         }
     }
 }
@@ -128,6 +132,7 @@ impl Settings {
                 "formula_center" => s.formula_center = v != "0",
                 "pdf_chapters" => s.pdf_chapters = v != "0",
                 "links_beside" => s.links_beside = v != "0",
+                "slides_sides" => s.slides_sides = v == "1",
                 "guest_frames" => s.guest_frames = v != "0",
                 "share_view" => s.share_view = v != "0",
                 "momentum" => s.momentum = v != "0",
@@ -215,7 +220,7 @@ impl Settings {
             u8::from(self.decor_motion),
             u8::from(self.pdf_chapters),
             u8::from(self.links_beside),
-        )
+        ) + &format!("slides_sides={}\n", u8::from(self.slides_sides))
     }
 
     pub fn layout(&self) -> Options {

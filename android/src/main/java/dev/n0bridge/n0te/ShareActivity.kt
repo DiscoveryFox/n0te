@@ -7,18 +7,25 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -26,20 +33,40 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 /**
- * "Teilen → n0te" (Samsung Gallery, the screenshot toolbar, any app): pictures or a PDF go into
- * a notebook picked here, placed where that notebook was last open. "Öffnen mit → n0te" (a PDF
- * in Files, a download, a mail): the PDF becomes a new notebook, or goes into one picked here.
+ * "Wohin?" as a dialog over whatever was on screen: "Teilen → n0te" (pictures, a PDF from any
+ * app), "Öffnen mit → n0te" (a PDF in Files, a download, a mail) and the library's "Importieren"
+ * of a PDF. A PDF becomes a new notebook — its title from the file name, in a folder (the one
+ * open in the library last is preselected; a new subfolder is made right here) — or goes into a
+ * notebook picked from the covers (with a search). Pictures go into a notebook. What goes into a
+ * notebook is placed where it was last open.
  */
 class ShareActivity : ComponentActivity() {
-    private class Nb(val id: String, val title: String, val folder: String, val modified: Long)
+    companion object {
+        /** The folder to preselect (the library passes the one it shows). */
+        const val EXTRA_FOLDER = "folder"
+    }
+
+    private class Nb(val id: String, val title: String, val folder: String, val modified: Long, val cover: String, val tags: List<String>)
 
     private var notebooks by mutableStateOf<List<Nb>?>(null)
+    /** Folders made in the library that hold nothing yet (kept in the settings). */
+    private val extraFolders: List<String> by lazy { Settings.str("lib_folders", "").split('\u001f').filter { it.isNotEmpty() } }
+
+    // What the dialog says: a new notebook (PDF) or into one; title, folder, a folder being named, the search, the notebook picked.
+    private var asNew by mutableStateOf(true)
+    private var title by mutableStateOf("")
+    private var folder by mutableStateOf("")
+    private var newFolder by mutableStateOf<String?>(null)
+    private var query by mutableStateOf("")
+    private var picked by mutableStateOf<String?>(null)
 
     private fun shared(): ArrayList<Uri> {
         val out = ArrayList<Uri>()
@@ -67,20 +94,26 @@ class ShareActivity : ComponentActivity() {
         }
     }
 
-    /** The new notebook's name: the file's, without ".pdf". */
-    private val pdfTitle: String by lazy {
-        pdf?.let { displayName(it) }?.let { if (it.endsWith(".pdf", ignoreCase = true)) it.dropLast(4) else it }?.trim()?.ifBlank { null } ?: "PDF"
-    }
+    /** The new notebook's name: the file's, without ".pdf" ("_" as spaces, like the laptop). */
+    private val pdfTitle: String by lazy { ShareRules.titleOf(pdf?.let { displayName(it) }) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        Themes.applyWindow(this)
+        // A dialog over what was on screen: the window stays see-through, the scrim is drawn here.
+        window.decorView.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
         if (shared().isEmpty()) { finish(); return }
+        title = pdfTitle
+        asNew = pdf != null
+        folder = ShareRules.preselected(intent?.getStringExtra(EXTRA_FOLDER), Settings.str("lib_last_folder", ""))
         N0te.background({
             N0te.library.notebookIds().mapNotNull { id ->
-                runCatching { N0te.library.loadNotebook(id) }.getOrNull()?.use { Nb(id, it.title(), it.folder(), java.io.File(N0te.root, "notebooks/$id").lastModified()) }
+                runCatching { N0te.library.loadNotebook(id) }.getOrNull()?.use { Nb(id, it.title(), it.folder(), java.io.File(N0te.root, "notebooks/$id").lastModified(), it.cover(), it.tags()) }
             }.sortedByDescending { it.modified }
-        }) { r -> notebooks = r.getOrDefault(emptyList()) }
+        }) { r ->
+            notebooks = r.getOrDefault(emptyList())
+            if (picked == null) picked = notebooks?.firstOrNull()?.id
+        }
         setContent { Screen() }
     }
 
@@ -91,7 +124,7 @@ class ShareActivity : ComponentActivity() {
      * pictures as n0te images and PDFs in the cache, then opens the notebook with what to place:
      * "img|blob|w|h" or "pdf|path".
      */
-    private fun into(nb: Nb) {
+    private fun into(id: String) {
         if (busy) return
         busy = true
         val uris = shared()
@@ -114,25 +147,27 @@ class ShareActivity : ComponentActivity() {
             busy = false
             r.onSuccess { items ->
                 if (items.isEmpty()) { android.widget.Toast.makeText(this, "Nichts Einfügbares dabei", android.widget.Toast.LENGTH_LONG).show(); return@onSuccess }
-                startActivity(Intent(this, NotebookActivity::class.java).putExtra(NotebookActivity.EXTRA_ID, nb.id).putStringArrayListExtra(NotebookActivity.EXTRA_SHARE, ArrayList(items)))
+                startActivity(Intent(this, NotebookActivity::class.java).putExtra(NotebookActivity.EXTRA_ID, id).putStringArrayListExtra(NotebookActivity.EXTRA_SHARE, ArrayList(items)))
                 finish()
             }.onFailure { android.widget.Toast.makeText(this, "Teilen fehlgeschlagen: ${it.message}", android.widget.Toast.LENGTH_LONG).show() }
         }
     }
 
-    /** The PDF as a new notebook named after the file (one page per PDF page), then opened. */
-    private fun asNotebook(uri: Uri) {
+    /** The PDF as a new notebook titled as typed, in [folder] (one page per PDF page), then opened. */
+    private fun asNotebook(uri: Uri, name: String, folder: String) {
         if (busy) return
         val svc = N0te.pdf ?: return android.widget.Toast.makeText(this, "PDF-Unterstützung nicht geladen", android.widget.Toast.LENGTH_LONG).show()
         busy = true
-        val title = pdfTitle
         N0te.background({
             // Read here: the permission to read it belongs to this window.
             val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("nicht lesbar")
             if (bytes.size < 5 || String(bytes, 0, 5, Charsets.ISO_8859_1) != "%PDF-") error("keine PDF-Datei")
-            val nb = N0te.library.createNotebook(title)
+            val nb = N0te.library.createNotebook(name)
             // A PDF pdfium can't read leaves no empty notebook behind.
-            runCatching { nb.importPdf(svc, bytes, null, 0u, Settings.pdfChapterDepth) }.onFailure { runCatching { N0te.library.trashNotebook(nb.id()) }; throw it }
+            runCatching {
+                if (folder.isNotEmpty()) nb.setFolder(folder)
+                nb.importPdf(svc, bytes, null, 0u, Settings.pdfChapterDepth)
+            }.onFailure { runCatching { N0te.library.trashNotebook(nb.id()) }; throw it }
             nb.save()
             nb.id()
         }) { r ->
@@ -145,56 +180,160 @@ class ShareActivity : ComponentActivity() {
         }
     }
 
+    /** The typed subfolder made inside the folder chosen (kept like the library's new folders until a notebook goes in). */
+    private fun makeFolder() {
+        val path = ShareRules.joined(folder, newFolder ?: return) ?: return
+        val kept = Settings.str("lib_folders", "").split('\u001f').filter { it.isNotEmpty() }
+        if (path !in kept) Settings.set("lib_folders", (kept + path).joinToString("\u001f"))
+        folder = path
+        newFolder = null
+    }
+
+    private fun go() {
+        val p = pdf
+        if (p != null && asNew) asNotebook(p, title.trim().ifEmpty { pdfTitle }, folder)
+        else picked?.let { into(it) }
+    }
+
     @Composable
     private fun Screen() = N0teType {
         val n = shared().size
         val pdf = pdf
-        Column(Modifier.fillMaxSize().background(Ui.Black).statusBarsPadding().padding(horizontal = 28.dp, vertical = 20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+        BoxWithConstraints(
+            Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.55f)).pointerInput(Unit) { detectTapGestures { if (!busy) finish() } }.systemBarsPadding().imePadding(),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                Modifier.padding(20.dp).widthIn(max = 720.dp).fillMaxWidth().heightIn(max = maxHeight - 40.dp).panel()
+                    // Taps on the card stay on it.
+                    .pointerInput(Unit) { detectTapGestures { } }.padding(24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
                 Heading(
                     when {
-                        pdf != null -> "„$pdfTitle“ öffnen"
+                        pdf != null -> "Wohin mit „${ShareRules.short(pdfTitle, 40)}“?"
                         n == 1 -> "In welches Notizbuch?"
                         else -> "$n Dateien: in welches Notizbuch?"
                     },
-                    26.sp, Modifier.weight(1f),
+                    24.sp,
                 )
-                Btn("Abbrechen", BtnKind.QUIET) { finish() }
-            }
-            if (busy) Text("Wird übernommen …", color = Ui.Red, fontSize = 14.sp)
-            if (pdf != null) {
-                Row(Modifier.widthIn(max = 760.dp).fillMaxWidth().cardBox().clickable { asNotebook(pdf) }.padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                    GlyphIcon(Glyph.PDF, Ui.Red, 22.dp)
-                    Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                        Text("Neues Notizbuch", color = Ui.Chalk, fontSize = 16.sp, fontFamily = Voice.titleFont, fontWeight = FontWeight.Medium)
-                        Text("„$pdfTitle“, eine Seite pro PDF-Seite", color = Ui.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    GlyphIcon(Glyph.RIGHT, Ui.Muted, 18.dp)
-                }
-                Spacer(Modifier.height(4.dp))
-                Caption("In Notizbuch einfügen")
-            }
-            if (!busy) Text(
-                if (pdf != null) "Die Seiten kommen nach der Seite, an der das Notizbuch zuletzt offen war." else "Es kommt dorthin, wo das Notizbuch zuletzt offen war.",
-                color = Ui.Muted, fontSize = 14.sp,
-            )
-            val list = notebooks
-            if (list == null) Text("Lade …", color = Ui.Muted)
-            else if (list.isEmpty()) Text(
-                if (pdf != null) "Noch keine Notizbücher: „Neues Notizbuch“ oben macht aus der PDF eins." else "Noch keine Notizbücher. Leg in n0te eins an und teile dann nochmal.",
-                color = Ui.Muted, fontSize = 14.sp,
-            )
-            else LazyColumn(Modifier.widthIn(max = 760.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(list, key = { it.id }) { nb ->
-                    Row(Modifier.fillMaxWidth().cardBox().clickable { into(nb) }.padding(horizontal = 18.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(nb.title, color = Ui.Chalk, fontSize = 16.sp, fontFamily = Voice.titleFont, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (nb.folder.isNotBlank()) Text(nb.folder, color = Ui.Muted, fontSize = 12.sp)
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    if (pdf != null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Way(asNew, "Neues Notizbuch", "Eine Seite pro PDF-Seite", Modifier.weight(1f)) { asNew = true }
+                            Way(!asNew, "An Notizbuch anhängen", "Nach der Seite, an der es zuletzt offen war", Modifier.weight(1f)) { asNew = false }
                         }
-                        GlyphIcon(Glyph.RIGHT, Ui.Muted, 18.dp)
+                    }
+                    if (pdf != null && asNew) NewNotebook() else Notebooks()
+                }
+                if (busy) Text("Wird übernommen …", color = Ui.Red, fontSize = 14.sp)
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Spacer(Modifier.weight(1f))
+                    Btn("Abbrechen", BtnKind.QUIET) { finish() }
+                    Spacer(Modifier.width(8.dp))
+                    val ready = !busy && (if (pdf != null && asNew) true else notebooks?.any { it.id == picked } == true)
+                    Btn(if (pdf != null && asNew) "Anlegen" else if (pdf != null) "Anhängen" else "Einfügen", BtnKind.PRIMARY, enabled = ready) { if (ready) go() }
+                }
+            }
+        }
+    }
+
+    /** One of the two ways, as a tile (the chosen one carries the accent). */
+    @Composable
+    private fun Way(on: Boolean, title: String, sub: String, modifier: Modifier, click: () -> Unit) {
+        Column(modifier.option(on).clickable(onClick = click).padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(title, color = Ui.Chalk, fontSize = 15.sp, fontFamily = Voice.titleFont, fontWeight = FontWeight.Medium)
+            Text(sub, color = Ui.Muted, fontSize = 12.sp, lineHeight = 15.sp)
+        }
+    }
+
+    /** Title and folder of the new notebook: the folders as tiles, a subfolder named right here. */
+    @Composable
+    private fun NewNotebook() {
+        Field(title, "Titel", label = "Titel") { title = it }
+        val folders = LibraryOrg.allFolders(notebooks.orEmpty().map { it.folder }, extraFolders + listOfNotNull(folder.ifEmpty { null }))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Caption("Ordner", Modifier.weight(1f))
+            Text(if (folder.isEmpty()) "Ohne Ordner" else folder.replace("/", " › "), color = Ui.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            FolderTile(Glyph.PAGE, "Ohne Ordner", null, folder.isEmpty()) { folder = ""; newFolder = null }
+            folders.forEach { f ->
+                val parent = LibraryOrg.parent(f)
+                FolderTile(Glyph.FOLDER, LibraryOrg.name(f), if (parent.isEmpty()) null else "in ${LibraryOrg.name(parent)}", folder == f) { folder = f; newFolder = null }
+            }
+            FolderTile(Glyph.PLUS, if (folder.isEmpty()) "Neuer Ordner" else "Neuer Unterordner", null, newFolder != null) { newFolder = if (newFolder == null) "" else null }
+        }
+        newFolder?.let { typed ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Field(typed, if (folder.isEmpty()) "Name des Ordners" else "Neuer Ordner in „${LibraryOrg.name(folder)}“", modifier = Modifier.weight(1f)) { newFolder = it }
+                Spacer(Modifier.width(8.dp))
+                Btn("Anlegen", BtnKind.SECONDARY, enabled = ShareRules.joined(folder, typed) != null) { makeFolder() }
+            }
+        }
+    }
+
+    @Composable
+    private fun FolderTile(g: Glyph, name: String, sub: String?, on: Boolean, click: () -> Unit) {
+        Column(Modifier.width(104.dp).option(on).clickable(onClick = click).padding(horizontal = 8.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            GlyphIcon(g, if (on) Ui.Red else Ui.Muted, 30.dp)
+            Spacer(Modifier.size(6.dp))
+            Text(name, color = Ui.Chalk, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(sub ?: " ", color = Ui.Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+
+    /** The notebooks to put it into: a search, then covers with title and folder (newest first). */
+    @Composable
+    private fun Notebooks() {
+        val list = notebooks
+        Field(query, "Notizbuch suchen") { query = it }
+        when {
+            list == null -> Text("Lade …", color = Ui.Muted)
+            list.isEmpty() -> Text(
+                if (pdf != null) "Noch keine Notizbücher: „Neues Notizbuch“ macht aus der PDF eins." else "Noch keine Notizbücher. Leg in n0te eins an und teile dann nochmal.",
+                color = Ui.Muted, fontSize = 14.sp,
+            )
+            else -> {
+                val shown = list.filter { LibraryOrg.matches(it.title, it.folder, it.tags, query) }
+                if (shown.isEmpty()) Text("Kein Notizbuch gefunden.", color = Ui.Muted, fontSize = 14.sp)
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    shown.take(30).forEach { nb ->
+                        val on = nb.id == picked
+                        Row(Modifier.fillMaxWidth().option(on).clickable { picked = nb.id }.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            CoverArt(nb.cover, nb.title, nb.id, Modifier.size(width = 34.dp, height = 46.dp))
+                            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                                Text(nb.title, color = Ui.Chalk, fontSize = 15.sp, fontFamily = Voice.titleFont, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (nb.folder.isNotBlank()) Text(nb.folder.replace("/", " › "), color = Ui.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (on) GlyphIcon(Glyph.CHECK, Ui.Red, 18.dp)
+                        }
                     }
                 }
             }
         }
     }
+}
+
+/** The dialog's rules, without any screen (JVM tests). */
+object ShareRules {
+    /** A notebook's title from a file name: without ".pdf", "_" as spaces; "PDF" when nothing is left. */
+    fun titleOf(name: String?): String {
+        val n = name?.trim().orEmpty()
+        val stem = if (n.endsWith(".pdf", ignoreCase = true)) n.dropLast(4) else n
+        return stem.replace('_', ' ').trim().ifEmpty { "PDF" }
+    }
+
+    /** The folder to preselect: what the caller passed, else the one open in the library last, else none. */
+    fun preselected(passed: String?, last: String): String = LibraryOrg.clean(passed ?: last)
+
+    /** Subfolder [typed] inside [parent] (a "/" in the name would nest: it becomes a space); null for an empty name. */
+    fun joined(parent: String, typed: String): String? {
+        val name = typed.replace('/', ' ').trim()
+        if (name.isEmpty()) return null
+        return LibraryOrg.clean(if (parent.isEmpty()) name else "$parent/$name")
+    }
+
+    /** At most [max] characters, "…" at the end when cut. */
+    fun short(s: String, max: Int) = if (s.length <= max) s else s.take(max - 1).trimEnd() + "…"
 }

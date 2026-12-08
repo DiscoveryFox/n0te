@@ -89,6 +89,7 @@
             android:name=".ShareActivity"
             android:exported="true"
             android:label="n0te"
+            android:theme="@style/N0te.Sheet"
             android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

@@ -130,6 +130,14 @@ fn to_ffi_tile(r: TileResult) -> FfiTile {
 /// The live service, so a process never runs two workers.
 static RUNNING: Mutex<Weak<PdfService>> = Mutex::new(Weak::new());
 
+/// A picture as RGBA bytes, rows packed.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiRgba {
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u8>,
+}
+
 /// The process's PDF worker: pdfium, the open documents and the tile queue.
 #[derive(uniffi::Object)]
 pub struct PdfService {
@@ -193,6 +201,12 @@ impl PdfService {
     pub fn page_sizes(&self, blob: String) -> R<Vec<FfiPageSize>> {
         let sizes = self.worker.call(priority::INTERACTIVE, move |d| d.get(&blob)?.page_sizes())??;
         Ok(sizes.into_iter().map(|s| FfiPageSize { width: s.width, height: s.height }).collect())
+    }
+
+    /// Page `page` drawn `width_px` pixels wide, as RGBA bytes (for OCR of a scanned page).
+    pub fn render_page(&self, blob: String, page: u32, width_px: u32) -> R<FfiRgba> {
+        let img = self.worker.call(priority::BACKGROUND, move |d| d.get(&blob)?.render_page(page, width_px.clamp(16, 4000)))??;
+        Ok(FfiRgba { width: img.width, height: img.height, data: img.data })
     }
 
     /// The text of a page in reading order.

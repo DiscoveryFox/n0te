@@ -717,6 +717,54 @@ impl Notebook {
         self.undoable(|nb| nb.delete(node))
     }
 
+    /// Puts pages in the place of sheet `node` (a board turned into pages) and takes it away, in
+    /// one step of [`Notebook::undo`] (the board comes back, the pages go):
+    /// each entry a main page with its right side pages, in order. Side pages the board had go
+    /// to the first new page. The new pages' sheet ids, in the same shape.
+    pub fn replace_undoable(&self, node: &str, pages: &[(SheetSpec, Vec<SheetSpec>)]) -> Result<Vec<(String, Vec<String>)>> {
+        let id = self.node(node)?;
+        if self.kind(id) != "sheet" || pages.is_empty() {
+            return Err(Error::Invalid("only a page is replaced, by pages".into()));
+        }
+        for (main, rights) in pages {
+            check_spec(main)?;
+            rights.iter().try_for_each(check_spec)?;
+        }
+        // Main pages go right after the board (a side board: after its main page).
+        let at = match (self.side_of(id), self.tree.parent(id)) {
+            (Some(_), Some(TreeParentId::Node(main))) => main,
+            _ => id,
+        };
+        let parent = self.tree.parent(at).unwrap_or(TreeParentId::Root);
+        let index = self.tree.children(parent).unwrap_or_default().iter().position(|c| *c == at).map_or(self.child_count(parent), |i| i + 1);
+        self.undoable(|nb| nb.replace_with(id, parent, index, pages))
+    }
+
+    fn replace_with(&self, id: TreeID, parent: TreeParentId, index: usize, pages: &[(SheetSpec, Vec<SheetSpec>)]) -> Result<Vec<(String, Vec<String>)>> {
+        let mut out = Vec::with_capacity(pages.len());
+        let mut first = None;
+        for (k, (main, rights)) in pages.iter().enumerate() {
+            let m = self.tree.create_at(parent, index + k)?;
+            let sheet = self.fill_sheet(m, main, None)?;
+            let mut side = Vec::with_capacity(rights.len());
+            for (j, r) in rights.iter().enumerate() {
+                let c = self.tree.create_at(TreeParentId::Node(m), j)?;
+                side.push(self.fill_sheet(c, r, Some(Side::Right))?);
+            }
+            first.get_or_insert(m);
+            out.push((sheet, side));
+        }
+        if let (Some(first), None) = (first, self.side_of(id)) {
+            for c in self.tree.children(TreeParentId::Node(id)).unwrap_or_default() {
+                let n = self.child_count(TreeParentId::Node(first));
+                self.tree.mov_to(c, TreeParentId::Node(first), n)?;
+            }
+        }
+        self.tree.delete(id)?;
+        self.commit();
+        Ok(out)
+    }
+
     /// Takes back the last undoable page edit (kept for older callers: same as
     /// [`Notebook::undo`]); false when there is nothing to undo.
     pub fn undo_delete(&self) -> Result<bool> {

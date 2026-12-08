@@ -40,6 +40,8 @@ object Settings {
     val shareView get() = b("share_view", true)
     /** PDF export: side pages all at the end (else right after their page); the export dialog's last choice. */
     val exportSidesAtEnd get() = b("export_sides_at_end", false)
+    /** Slide mode: side pages are slides too (left ones, the page, right ones); else only the main pages. */
+    val slidesSides get() = b("slides_sides", false)
     /** The design's decorations behind the library (snow, stars, …). */
     val decorShow get() = b("decor_show", true)
     /** Decorations move (snow falls, stars twinkle); off: they hold still. */

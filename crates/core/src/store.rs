@@ -381,6 +381,13 @@ impl Library {
         Ok(Notebook::load(self.peer, index)?.title())
     }
 
+    /// The id of the notebook a bundle holds (without importing it).
+    pub fn bundle_id(&self, bytes: &[u8]) -> Result<String> {
+        let entries = read_bundle(bytes)?;
+        let index = entries.iter().find(|(n, _)| n == "index.loro").map(|(_, d)| *d).ok_or_else(|| Error::Format("bundle without index".into()))?;
+        Ok(Notebook::load(self.peer, index)?.id())
+    }
+
     /// Reads and checks a whole bundle before anything of it is written, so a bad entry can't
     /// leave half a notebook behind. `strict`: a blob that doesn't match its name is an error
     /// (else it is left out).
