@@ -318,6 +318,67 @@ fn a_new_notebook_file_asks_for_its_folder() {
     assert_eq!(h.app.entries.iter().find(|e| e.id == nb.id()).map(|e| e.folder.as_str()), Some("Archiv"));
 }
 
+/// "In Seiten umwandeln …": the last item of a board's page menu opens the dialog; several
+/// pages in a grid take the board's place, the view goes to the first; "Rückgängig" brings the
+/// board back; one page around everything.
+#[test]
+fn a_board_becomes_pages_and_comes_back() {
+    use n0te_core::ink::{Brush, InkPoint};
+    use n0te_core::notebook::{Background, SheetSpec};
+    use n0te_desktop::board_pages::Msg as B;
+    let root = temp_root("board-pages");
+    let lib = Library::open(&root).unwrap();
+    let nb = lib.create_notebook("Ideen").unwrap();
+    nb.add_sheet(None, 0, &SheetSpec::a4(Background::Grid)).unwrap();
+    let (board_node, board) = nb.add_sheet(None, 1, &SheetSpec::board()).unwrap();
+    lib.save_notebook(&nb).unwrap();
+    let s = lib.load_sheet(&nb.id(), &board).unwrap();
+    let line = |x: f32, y: f32| -> Vec<InkPoint> { (0..10).map(|i| InkPoint { x: x + i as f32 * 10.0, y, pressure: 0.5, t_ms: 0 }).collect() };
+    s.add_stroke(Brush::default(), &line(0.0, 0.0)).unwrap();
+    s.add_stroke(Brush::default(), &line(900.0, 0.0)).unwrap();
+    s.add_stroke(Brush::default(), &line(0.0, 1500.0)).unwrap();
+    lib.save_sheet(&nb.id(), &board, &s).unwrap();
+    let mut h = Harness::new(App::new(&root), "tiny-skia", Size::new(1600.0, 900.0), 1.0).unwrap();
+    h.message(Message::Open(nb.id()));
+    h.events(&[]);
+    h.message(Message::Jump(board.clone()));
+    h.message(Message::ShowPage(true));
+    h.frame();
+    assert!(shows(&mut h, "In Seiten umwandeln …"), "the board's page menu offers it");
+    h.message(Message::BoardPages(B::Open(board_node.clone(), board.clone())));
+    let d = h.app.board_pages.clone().expect("the dialog");
+    let p = d.plan().unwrap();
+    assert_eq!((p.pages(), p.rows.len(), p.columns()), (3, 2, 2));
+    h.frame();
+    assert!(shows(&mut h, "Ergibt 3 Seiten: 2 Reihen, bis zu 2 nebeneinander (Seitenblätter)."));
+    h.message(Message::BoardPages(B::Paper(Background::Lines)));
+    h.message(Message::BoardPages(B::Convert));
+    assert!(h.app.board_pages.is_none());
+    let o = open(&h);
+    assert!(!o.pages.pages.iter().any(|p| p.placed.sheet_id == board), "the board is gone");
+    let mains: Vec<_> = o.pages.pages.iter().filter(|p| p.placed.side == 0).collect();
+    assert_eq!(mains.len(), 3);
+    assert_eq!(o.pages.pages.iter().filter(|p| p.placed.side > 0).count(), 1, "one side page");
+    assert_eq!(mains[1].placed.spec.background, Background::Lines);
+    assert_eq!(o.pages.current_number(&o.camera), mains[1].placed.number, "the view went to the first new page");
+    // One step back: the board returns, the pages go.
+    h.message(Message::Outline(n0te_desktop::sidebar::Msg::Undo));
+    let o = open(&h);
+    assert!(o.pages.pages.iter().any(|p| p.placed.sheet_id == board));
+    assert_eq!(o.pages.pages.len(), 2);
+    // One page around everything (the board came back as a node of its own).
+    let board_node = open(&h).pages.pages.iter().find(|p| p.placed.sheet_id == board).unwrap().placed.node.clone();
+    h.message(Message::BoardPages(B::Open(board_node, board.clone())));
+    h.message(Message::BoardPages(B::One(true)));
+    assert!(h.app.board_pages.as_ref().unwrap().one);
+    h.message(Message::BoardPages(B::Convert));
+    let o = open(&h);
+    assert_eq!(o.pages.pages.len(), 2);
+    let specs: Vec<_> = o.pages.pages.iter().map(|p| (p.placed.sheet_id == board, p.placed.spec.width, p.placed.spec.height)).collect();
+    let page = o.pages.pages.iter().find(|p| p.placed.sheet_id != board && p.placed.spec.width > 900.0).unwrap_or_else(|| panic!("one large page: {specs:?} {:?}", h.app.status));
+    assert!(page.placed.spec.height > 1500.0, "{:?}", page.placed.spec);
+}
+
 #[test]
 fn a_pdfs_table_of_contents_becomes_groups_and_its_links_jump() {
     use n0te_core::notebook::OutlineRow;

@@ -1216,6 +1216,40 @@ impl NotebookHandle {
     pub fn undo_delete(&self) -> R<bool> {
         Ok(lock(&self.nb).undo_delete()?)
     }
+    /// "In Seiten umwandeln": what board `sheet_id` becomes — pages of `width` × `height` pt in
+    /// a grid, or (width 0) one page around everything: [pages, rows, widest row, page width,
+    /// page height] (empty: nothing on the board, or too large for one page). The board as it
+    /// is now (an open sheet with its unsaved strokes).
+    pub fn board_plan(&self, sheet_id: String, width: f32, height: f32) -> Vec<f32> {
+        let objects = match self.open_sheet_handle(&sheet_id) {
+            Some(h) => lock(&h.sheet).object_boxes(),
+            None => self.lib.inner.load_sheet(&self.id(), &sheet_id).map(|s| s.object_boxes()).unwrap_or_default(),
+        };
+        let split = if width > 0.0 { n0te_core::board::Split::Grid { width, height } } else { n0te_core::board::Split::One };
+        match n0te_core::board::plan_objects(objects, split) {
+            Ok(p) => vec![p.pages() as f32, p.rows.len() as f32, p.columns() as f32, p.width, p.height],
+            Err(_) => Vec::new(),
+        }
+    }
+    /// Turns board `node` (sheet `sheet_id`) into pages (see [`NotebookHandle::board_plan`]) with
+    /// the paper given: they take its place, one step for undo_delete; saved. The new sheet ids,
+    /// row by row (each row's main page first).
+    pub fn board_to_pages(&self, node: String, sheet_id: String, width: f32, height: f32, background: FfiBackground, spacing: f32) -> R<Vec<String>> {
+        let id = self.id();
+        let board = match self.open_sheet_handle(&sheet_id) {
+            Some(h) => {
+                let s = lock(&h.sheet);
+                n0te_core::sheet::Sheet::load(self.lib.inner.peer(), &s.snapshot()?)?
+            }
+            None => self.lib.inner.load_sheet(&id, &sheet_id)?,
+        };
+        let split = if width > 0.0 { n0te_core::board::Split::Grid { width, height } } else { n0te_core::board::Split::One };
+        let plan = n0te_core::board::plan(&board, split)?;
+        let nb = lock(&self.nb);
+        let rows = n0te_core::board::convert(&self.lib.inner, &nb, &id, &node, &board, &plan, background.into(), spacing)?;
+        self.lib.inner.save_notebook(&nb)?;
+        Ok(rows.into_iter().flatten().collect())
+    }
     pub fn save(&self) -> R<()> {
         Ok(self.lib.inner.save_notebook(&lock(&self.nb))?)
     }

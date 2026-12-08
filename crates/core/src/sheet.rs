@@ -1095,6 +1095,69 @@ impl Sheet {
         self.objects.is_empty()
     }
 
+    // --- copying objects to another sheet (a board turned into pages) -------------------------
+
+    /// Every object on the page with its box (page points): strokes and fills, pictures, graphs,
+    /// text boxes, tapes. What a page made from a board takes whole.
+    pub fn object_boxes(&self) -> Vec<(String, Rect)> {
+        let mut out = Vec::new();
+        self.objects.for_each(|k, v| {
+            if let ValueOrContainer::Value(LoroValue::Binary(b)) = v
+                && let Some(r) = stroke_bounds(&b)
+            {
+                out.push((k.to_string(), r));
+            }
+        });
+        out.extend(self.images().into_iter().map(|i| (i.id, Rect { x0: i.x, y0: i.y, x1: i.x + i.w, y1: i.y + i.h })));
+        out.extend(self.plots().into_iter().map(|p| (p.id, Rect { x0: p.x, y0: p.y, x1: p.x + p.w, y1: p.y + p.h })));
+        out.extend(self.text_boxes().into_iter().map(|t| {
+            let h = text_box_height(&t);
+            (t.id, Rect { x0: t.x, y0: t.y, x1: t.x + t.w, y1: t.y + h })
+        }));
+        out.extend(self.tapes().into_iter().map(|t| (t.id, t.tape.bounds())));
+        out
+    }
+
+    /// Copies objects `ids` onto sheet `to` as they are, every field of them (also ones a newer
+    /// app added), with their ids, then moves them by (`dx`, `dy`); what the handwriting index
+    /// and the headings say about the strokes among them goes along. One step.
+    pub fn copy_objects_into(&self, ids: &[String], to: &Sheet, dx: f32, dy: f32) -> Result<()> {
+        let want: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+        for id in ids {
+            match self.objects.get(id) {
+                Some(ValueOrContainer::Value(v)) => {
+                    to.objects.insert(id, v)?;
+                }
+                Some(ValueOrContainer::Container(Container::Map(m))) => copy_map(&m, &to.objects.insert_container(id, LoroMap::new())?)?,
+                _ => {}
+            }
+        }
+        // Lines read and headings marked whose strokes came along (the rest of a line split
+        // between two pages is read again where a recogniser is).
+        for (src, dst) in [(self.index_map(), to.index_map()), (self.headings_map(), to.headings_map())] {
+            let mut keep = Vec::new();
+            src.for_each(|k, v| {
+                if let ValueOrContainer::Value(LoroValue::String(text)) = v {
+                    let strokes = text.rsplit(SEP_FIELD).next().unwrap_or("");
+                    if strokes.split(',').any(|s| want.contains(s)) {
+                        keep.push((k.to_string(), text.to_string()));
+                    }
+                }
+            });
+            for (k, text) in keep {
+                dst.insert(&k, text)?;
+            }
+        }
+        to.doc.commit();
+        if dx != 0.0 {
+            to.shift_beyond(crate::notebook::Axis::Right, f32::NEG_INFINITY, dx)?;
+        }
+        if dy != 0.0 {
+            to.shift_beyond(crate::notebook::Axis::Down, f32::NEG_INFINITY, dy)?;
+        }
+        Ok(())
+    }
+
     pub fn snapshot(&self) -> Result<Vec<u8>> {
         Ok(self.doc.export(ExportMode::Snapshot)?)
     }
@@ -1619,6 +1682,48 @@ fn text_box_height(t: &TextBox) -> f32 {
     let per_line = (t.w / (t.size * 0.5)).max(1.0);
     let lines: f32 = t.text.lines().map(|l| (l.chars().count() as f32 / per_line).ceil().max(1.0)).sum::<f32>().max(1.0);
     lines * t.size * 1.4
+}
+
+/// `src`'s entries into `dst`, containers copied deep (a mergeable child stays mergeable, as
+/// the writers expect it).
+fn copy_map(src: &LoroMap, dst: &LoroMap) -> Result<()> {
+    let mut items = Vec::new();
+    src.for_each(|k, v| items.push((k.to_string(), v)));
+    for (k, v) in items {
+        match v {
+            ValueOrContainer::Value(x) => {
+                dst.insert(&k, x)?;
+            }
+            ValueOrContainer::Container(Container::Map(m)) => {
+                let child = if m.id().is_mergeable() { dst.ensure_mergeable_map(&k)? } else { dst.insert_container(&k, LoroMap::new())? };
+                copy_map(&m, &child)?;
+            }
+            ValueOrContainer::Container(Container::Text(t)) => {
+                dst.insert_container(&k, LoroText::new())?.insert(0, &t.to_string())?;
+            }
+            ValueOrContainer::Container(Container::List(l)) => copy_list(&l, &dst.insert_container(&k, loro::LoroList::new())?)?,
+            // No object of a page holds anything else.
+            ValueOrContainer::Container(_) => {}
+        }
+    }
+    Ok(())
+}
+
+fn copy_list(src: &loro::LoroList, dst: &loro::LoroList) -> Result<()> {
+    let mut items = Vec::new();
+    src.for_each(|v| items.push(v));
+    for v in items {
+        match v {
+            ValueOrContainer::Value(x) => dst.push(x)?,
+            ValueOrContainer::Container(Container::Map(m)) => copy_map(&m, &dst.push_container(LoroMap::new())?)?,
+            ValueOrContainer::Container(Container::Text(t)) => {
+                dst.push_container(LoroText::new())?.insert(0, &t.to_string())?;
+            }
+            ValueOrContainer::Container(Container::List(l)) => copy_list(&l, &dst.push_container(loro::LoroList::new())?)?,
+            ValueOrContainer::Container(_) => {}
+        }
+    }
+    Ok(())
 }
 
 fn stroke_bounds(b: &[u8]) -> Option<Rect> {

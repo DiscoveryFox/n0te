@@ -110,6 +110,8 @@ pub enum Message {
     ImportPdf(PathBuf),
     /// "Wohin?": the dialog for PDFs (and notebooks) that came in (importer.rs).
     Incoming(crate::importer::Msg),
+    /// "In Seiten umwandeln …": a board becomes pages (board_pages.rs).
+    BoardPages(crate::board_pages::Msg),
     ShowExport(bool),
     ExportMode(ExportWhat),
     /// PDF export: side pages at the end (else right after their page); remembered.
@@ -454,6 +456,8 @@ pub struct App {
     pub pdfs: Vec<(PathBuf, SystemTime)>,
     /// "Wohin?": files that came in, asking where they go (importer.rs).
     pub incoming: Option<crate::importer::Incoming>,
+    /// "In Seiten umwandeln …" open for a board (board_pages.rs).
+    pub board_pages: Option<crate::board_pages::Dialog>,
     /// Export panel open, with the main sheets picked for "Auswahl".
     pub export: Option<HashSet<String>>,
     /// The scope chosen in the export dialog.
@@ -637,6 +641,7 @@ impl App {
             show_pdf_import: false,
             pdfs: Vec::new(),
             incoming: None,
+            board_pages: None,
             export: None,
             export_mode: ExportWhat::All,
             last_export: None,
@@ -1523,6 +1528,7 @@ impl App {
                 self.import_pdf(&path);
             }
             Message::Incoming(m) => return self.on_incoming(m),
+            Message::BoardPages(m) => return self.on_board_pages(m),
             Message::ShowExport(on) => {
                 self.export = on.then(HashSet::new);
                 self.export_mode = ExportWhat::All;
@@ -3873,10 +3879,11 @@ impl App {
                 _ => Task::none(),
             };
         }
-        // "Wohin?" takes the keys while it asks.
-        if self.incoming.is_some() {
+        // "Wohin?" and "In Seiten umwandeln" take the keys while they ask.
+        if self.incoming.is_some() || self.board_pages.is_some() {
             if let Key::Named(Named::Escape) = key.as_ref() {
                 self.incoming = None;
+                self.board_pages = None;
             }
             return Task::none();
         }
@@ -4070,6 +4077,8 @@ impl App {
             Some(self.size_warning_view(w))
         } else if let Some(i) = &self.incoming {
             Some(crate::importer::view(self, i))
+        } else if let Some(d) = &self.board_pages {
+            Some(crate::board_pages::view(d))
         } else if let Some((q, sel)) = &self.palette {
             Some(palette::view(q, &self.palette_items(), *sel))
         } else if self.show_help {
@@ -4109,6 +4118,8 @@ impl App {
             Some(Message::ConfirmSize(false))
         } else if self.incoming.is_some() {
             Some(Message::Incoming(crate::importer::Msg::Cancel))
+        } else if self.board_pages.is_some() {
+            Some(Message::BoardPages(crate::board_pages::Msg::Cancel))
         } else if self.palette.is_some() {
             Some(Message::ClosePalette)
         } else if self.show_help {

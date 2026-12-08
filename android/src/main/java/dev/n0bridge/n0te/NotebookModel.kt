@@ -995,6 +995,16 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
         N0te.background({ nb.deleteNode(node); nb.save() }) { refreshOutline(then) }
     }
 
+    /** "In Seiten umwandeln": what board [sheetId] becomes ([w] 0: one page), see BoardPages.describe. */
+    fun boardPlan(sheetId: String, w: Float, h: Float, done: (List<Float>) -> Unit) {
+        N0te.background({ nb.boardPlan(sheetId, w, h) }) { r -> done(r.getOrDefault(emptyList())) }
+    }
+
+    /** Board [node] (sheet [sheetId]) becomes pages; [undoDelete] brings it back. Then the first new sheet (null: it failed). */
+    fun boardToPages(node: String, sheetId: String, w: Float, h: Float, bg: FfiBackground, spacing: Float, then: (Result<String?>) -> Unit) {
+        N0te.background({ nb.boardToPages(node, sheetId, w, h, bg, spacing).firstOrNull() }) { r -> refreshOutline { then(r) } }
+    }
+
     /** Takes back the last [deleteNode] (the page returns with its side pages and content). */
     fun undoDelete(done: (Boolean) -> Unit = {}) {
         N0te.background({ nb.undoDelete().also { if (it) nb.save() } }) { r -> refreshOutline { done(r.getOrDefault(false)) } }

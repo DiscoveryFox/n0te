@@ -2477,6 +2477,9 @@ class NotebookActivity : ComponentActivity() {
             pagePicker?.let { PagePicker(it) }
             if (guestsOpen) GuestsDialog()
             sizeWarning?.let { (o, apply) -> SizeWarning(o, apply) }
+            boardPages?.let { (node, sheet) ->
+                BoardPagesDialog({ w, h, done -> model?.boardPlan(sheet, w, h, done) }, { boardPages = null }) { w, h, bg, spacing -> boardPages = null; convertBoard(node, sheet, w, h, bg, spacing) }
+            }
         }
 
         /** A card below [anchorKey]'s control; a tap outside closes it. */
@@ -4707,6 +4710,11 @@ class NotebookActivity : ComponentActivity() {
                     if (!sure) sure = true else { menu = null; deleteWithUndo(p.node, what) }
                 }
             }
+            // A board becomes ordinary pages (BoardPages.kt).
+            if (p.isBoard) {
+                MenuDivider()
+                Item(Glyph.GRID, "In Seiten umwandeln …", "Mehrere Seiten oder eine große") { menu = null; boardPages = p.node to p.sheetId }
+            }
         }
 
         /** Paper and format of one sheet, changed right away; "für alle" applies both to every plain page. */
@@ -4755,6 +4763,23 @@ class NotebookActivity : ComponentActivity() {
 
         /** A line width as pens are sold: "0,35 mm", "1,2 mm". */
         fun penMm(pt: Float): String { val mm = pt * 0.3528f; return if (mm < 1f) "%.2f mm".format(mm) else "%.1f mm".format(mm) }
+
+        /** "In Seiten umwandeln …" open for a board: its node and sheet. */
+        var boardPages by mutableStateOf<Pair<String, String>?>(null)
+
+        /** Board [node] becomes pages: the view goes to the first; "Rückgängig" brings the board back. */
+        fun convertBoard(node: String, sheet: String, w: Float, h: Float, bg: FfiBackground, spacing: Float) {
+            val m = model ?: return
+            m.boardToPages(node, sheet, w, h, bg, spacing) { r ->
+                r.onSuccess { first ->
+                    first?.let { view.showPage(it) }
+                    undoSheet = sheet
+                    undoLabel = "Board umgewandelt"
+                    N0te.main.removeCallbacks(clearUndo)
+                    N0te.main.postDelayed(clearUndo, 8000)
+                }.onFailure { flash("Nicht umgewandelt: ${it.message}") }
+            }
+        }
 
         /** A size change waiting for "Trotzdem ändern": what would stick out, and the change itself. */
         var sizeWarning by mutableStateOf<Pair<uniffi.n0te_ffi.FfiOutside, () -> Unit>?>(null)

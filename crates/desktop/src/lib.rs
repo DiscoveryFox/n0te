@@ -3,6 +3,7 @@
 
 pub mod app;
 pub mod blocks;
+pub mod board_pages;
 pub mod cloud_ui;
 pub mod crash;
 pub mod decor;

@@ -846,6 +846,8 @@ fn page_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
         return ui::menu(400.0, vec![ui::section(&trf("Seite {}", &[&current]))]);
     };
     items.push(ui::section(&if spec.is_board() { "Board".to_string() } else { trf("Seite {}", &[&current]) }));
+    // A board becomes ordinary pages (board_pages.rs): the menu's last item.
+    let to_pages = spec.is_board().then(|| o.pages.pages.iter().find(|p| p.placed.node == node).map(|p| Message::BoardPages(crate::board_pages::Msg::Open(node.clone(), p.placed.sheet_id.clone())))).flatten();
     if app.read_only() {
         items.push(ui::note(tr("Nur lesen: Papier und Format ändert, wer dich eingeladen hat.")));
         return ui::menu(400.0, items);
@@ -877,6 +879,10 @@ fn page_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
     } else {
         let sure = o.outline.asked.as_deref() == Some(node.as_str());
         items.push(ui::item_danger(Glyph::Trash, if sure { tr("Wirklich löschen?") } else { tr("Seite löschen") }, Message::Outline(sidebar::Msg::Delete(node))));
+    }
+    if let Some(m) = to_pages {
+        items.push(ui::divider());
+        items.push(ui::item(Glyph::Grid, tr("In Seiten umwandeln …"), None, m));
     }
     ui::menu(400.0, items)
 }
