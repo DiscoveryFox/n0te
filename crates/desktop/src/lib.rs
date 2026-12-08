@@ -50,6 +50,7 @@ pub mod turned_text;
 pub mod typst_math;
 pub mod ui;
 pub mod updater;
+pub mod web;
 pub mod webcam;
 pub mod widgets;
 

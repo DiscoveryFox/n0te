@@ -1,0 +1,439 @@
+//! The iPad: WKWebView, kept in the window behind the app's view (it draws there, no one sees
+//! it, it takes no touches). Everything runs on the main thread, as UIKit wants.
+//!
+//! - Pictures: `takeSnapshotWithConfiguration:` about ten times a second (WKWebView has no
+//!   "something drew" signal), drawn into RGBA; only a picture that differs from the last one
+//!   counts as new. A page that rests is looked at less often.
+//! - Input: iPadOS has no way for an app to give a web view real touches or keys, so input is
+//!   EMULATED with JavaScript: a press focuses what is under it and sends pointer and mouse
+//!   events, a release clicks; the wheel / a finger drag scrolls the scrollable element under it
+//!   (or the page); text goes in with `insertText`, Backspace / Enter / Tab / arrows do what they
+//!   do in a field. Pages that insist on real (trusted) events may not react.
+//! - Links: a navigation delegate keeps web pages, hands mail / phone / maps / store links the
+//!   person tapped to the system and drops the rest; a new window opens in the same view.
+//!
+//! WKWebView is messaged through the Objective-C runtime (objc2-web-kit declares it for macOS
+//! only). Only type-checked on Linux (scripts/ioscheck.sh): untested on a real iPad.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use objc2::rc::{Allocated, Retained};
+use objc2::runtime::{AnyClass, AnyObject};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_core_graphics::{CGBitmapContextCreate, CGColorSpace, CGContext, CGImage, CGImageAlphaInfo};
+use objc2_foundation::{NSObject, NSObjectProtocol, NSString, NSTimer, NSURL, NSURLRequest};
+
+use n0te_core::webshare::{self, Button, Key, Phase, WebInput};
+
+use super::{Command, Engine, Frame, Options, Shared, lock, wake};
+use crate::i18n::tr;
+
+// WKWebView's framework (classes are looked up by name).
+#[link(name = "WebKit", kind = "framework")]
+unsafe extern "C" {}
+
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static VIEWS: RefCell<HashMap<u64, View>> = RefCell::new(HashMap::new());
+}
+
+struct View {
+    wk: Retained<AnyObject>,
+    /// Navigation and UI delegate (WKWebView keeps it weakly).
+    _delegate: Retained<Delegate>,
+    timer: Retained<NSTimer>,
+    shared: Shared,
+    size: Cell<(u32, u32)>,
+    seq: Cell<u64>,
+    /// A snapshot is being made; the last picture's fingerprint; ticks since it last changed.
+    busy: Cell<bool>,
+    last: Cell<u64>,
+    still: Cell<u32>,
+    ticks: Cell<u64>,
+}
+
+/// Opens a page (the engine of a [`super::WebView`]).
+pub(super) fn open(url: &str, opts: &Options, shared: Shared) -> Result<Box<dyn Engine>, String> {
+    let mtm = MainThreadMarker::new().ok_or_else(|| tr("Auf diesem System kann n0te keine Webseiten zeigen").to_string())?;
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    create(mtm, id, url, opts, shared)?;
+    Ok(Box::new(Wk { id }))
+}
+
+struct Wk {
+    id: u64,
+}
+
+impl Engine for Wk {
+    fn send(&self, c: Command) {
+        let id = self.id;
+        match MainThreadMarker::new() {
+            Some(_) => command(id, c),
+            None => dispatch2::DispatchQueue::main().exec_async(move || command(id, c)),
+        }
+    }
+}
+
+fn class(name: &std::ffi::CStr) -> Result<&'static AnyClass, String> {
+    AnyClass::get(name).ok_or_else(|| tr("Auf diesem System kann n0te keine Webseiten zeigen").to_string())
+}
+
+fn create(mtm: MainThreadMarker, id: u64, url: &str, opts: &Options, shared: Shared) -> Result<(), String> {
+    let (w, h) = (opts.width.max(16), opts.height.max(16));
+    // SAFETY: WebKit's and UIKit's classes, messaged with their documented selectors on the main
+    // thread.
+    let (wk, delegate, timer) = unsafe {
+        let config: Retained<AnyObject> = msg_send![class(c"WKWebViewConfiguration")?, new];
+        if opts.data_dir.is_none() {
+            let store: Retained<AnyObject> = msg_send![class(c"WKWebsiteDataStore")?, nonPersistentDataStore];
+            let _: () = msg_send![&*config, setWebsiteDataStore: &*store];
+        }
+        let frame = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(w as f64, h as f64));
+        let alloc: Allocated<AnyObject> = msg_send![class(c"WKWebView")?, alloc];
+        let wk: Retained<AnyObject> = msg_send![alloc, initWithFrame: frame, configuration: &*config];
+        let delegate = Delegate::new(mtm, id);
+        let _: () = msg_send![&*wk, setNavigationDelegate: &*delegate];
+        let _: () = msg_send![&*wk, setUIDelegate: &*delegate];
+        let _: () = msg_send![&*wk, setUserInteractionEnabled: false];
+        // Behind the app's view: it draws, no one sees it.
+        if let Some(window) = crate::ios::root_view(mtm).and_then(|v| v.window()) {
+            let _: () = msg_send![&*window, insertSubview: &*wk, atIndex: 0isize];
+        }
+        load(&wk, url);
+        let block = block2::RcBlock::new(move |_: std::ptr::NonNull<NSTimer>| tick(id));
+        let timer = NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.1, true, &block);
+        (wk, delegate, timer)
+    };
+    let v = View { wk, _delegate: delegate, timer, shared, size: Cell::new((w, h)), seq: Cell::new(0), busy: Cell::new(false), last: Cell::new(0), still: Cell::new(0), ticks: Cell::new(0) };
+    VIEWS.with(|m| m.borrow_mut().insert(id, v));
+    Ok(())
+}
+
+unsafe fn load(wk: &AnyObject, url: &str) {
+    let Some(u) = NSURL::URLWithString(&NSString::from_str(url)) else { return };
+    let req = NSURLRequest::requestWithURL(&u);
+    // SAFETY: loadRequest: on a live web view.
+    let _: *mut AnyObject = unsafe { msg_send![wk, loadRequest: &*req] };
+}
+
+fn with<R>(id: u64, f: impl FnOnce(&View) -> R) -> Option<R> {
+    VIEWS.with(|m| m.borrow().get(&id).map(f))
+}
+
+fn command(id: u64, c: Command) {
+    if let Command::Close = c {
+        if let Some(v) = VIEWS.with(|m| m.borrow_mut().remove(&id)) {
+            v.timer.invalidate();
+            // SAFETY: UIKit's own calls on the main thread.
+            unsafe {
+                let _: () = msg_send![&*v.wk, stopLoading];
+                let _: () = msg_send![&*v.wk, removeFromSuperview];
+            }
+        }
+        return;
+    }
+    let js = with(id, |v| -> Option<String> {
+        // SAFETY: WKWebView's documented selectors on the main thread.
+        unsafe {
+            match c {
+                Command::Navigate(url) => load(&v.wk, &url),
+                Command::Back => {
+                    let _: *mut AnyObject = msg_send![&*v.wk, goBack];
+                }
+                Command::Forward => {
+                    let _: *mut AnyObject = msg_send![&*v.wk, goForward];
+                }
+                Command::Reload => {
+                    let _: *mut AnyObject = msg_send![&*v.wk, reload];
+                }
+                Command::Stop => {
+                    let _: () = msg_send![&*v.wk, stopLoading];
+                }
+                Command::Resize(w, h, _) => {
+                    v.size.set((w, h));
+                    let frame = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(w as f64, h as f64));
+                    let _: () = msg_send![&*v.wk, setFrame: frame];
+                }
+                // (The page's focus follows the emulated presses.)
+                Command::Focus(true | false) | Command::Close => {}
+                Command::Input(i) => return Some(script(&i)),
+            }
+        }
+        None
+    });
+    if let Some(Some(js)) = js && !js.is_empty() {
+        eval(id, &js);
+    }
+}
+
+/// Runs `js` in the page; its answer (whether the focus takes text) goes into the state.
+fn eval(id: u64, js: &str) {
+    let Some(wk) = with(id, |v| v.wk.clone()) else { return };
+    let done = block2::RcBlock::new(move |result: *mut AnyObject, _error: *mut AnyObject| {
+        if result.is_null() {
+            return;
+        }
+        // SAFETY: the page's answer, an NSNumber for a boolean.
+        let on: bool = unsafe { msg_send![&*result, boolValue] };
+        with(id, |v| {
+            let mut s = lock(&v.shared);
+            if s.editable != on {
+                s.editable = on;
+                drop(s);
+                wake();
+            }
+        });
+    });
+    // SAFETY: evaluateJavaScript:completionHandler: on the main thread.
+    unsafe {
+        let _: () = msg_send![&*wk, evaluateJavaScript: &*NSString::from_str(js), completionHandler: &*done];
+    }
+}
+
+/// The emulation (see the module's docs): `k` what, at (`x`, `y`) page px, button `b`, scrolled by
+/// (`dx`, `dy`), text or key name `t`. Answers whether the focus takes text.
+const EMULATE: &str = r#"(function(k,x,y,b,dx,dy,t){
+var w=window,d=document,n=w.__n0te||(w.__n0te={});
+function at(){return d.elementFromPoint(x,y)||d.body;}
+function o(btns){return {bubbles:true,cancelable:true,composed:true,clientX:x,clientY:y,screenX:x,screenY:y,button:b,buttons:btns,view:w,pointerId:1,pointerType:'touch',isPrimary:true};}
+function fire(e,list,btns){for(var i=0;i<list.length;i++){var C=list[i][0]==='p'&&w.PointerEvent?PointerEvent:MouseEvent;e.dispatchEvent(new C(list[i],o(btns)));}}
+var a=d.activeElement;
+if(k==='down'){var e=at();n.down=e;fire(e,['pointerdown','mousedown'],1);var f=e.closest('input,textarea,select,[contenteditable],[tabindex]');if(f&&f.focus){f.focus();}else if(a&&a.blur&&a!==d.body){a.blur();}}
+else if(k==='up'){var e=at();fire(e,['pointerup','mouseup'],0);var s=n.down;n.down=null;if(s&&b===0&&(s===e||s.contains(e)||e.contains(s))){e.click();}}
+else if(k==='move'){fire(at(),['pointermove','mousemove'],n.down?1:0);}
+else if(k==='wheel'){var e=at();while(e&&e!==d.body&&e!==d.documentElement){var c=getComputedStyle(e);if((/(auto|scroll)/.test(c.overflowY)&&e.scrollHeight>e.clientHeight)||(/(auto|scroll)/.test(c.overflowX)&&e.scrollWidth>e.clientWidth)){e.scrollBy(dx,dy);break;}e=e.parentElement;}if(!e||e===d.body||e===d.documentElement){w.scrollBy(dx,dy);}}
+else if(k==='text'){if(!d.execCommand('insertText',false,t)&&a&&'value' in a){var p=a.selectionStart==null?a.value.length:a.selectionStart,q=a.selectionEnd==null?p:a.selectionEnd;a.value=a.value.slice(0,p)+t+a.value.slice(q);a.selectionStart=a.selectionEnd=p+t.length;a.dispatchEvent(new InputEvent('input',{bubbles:true,data:t,inputType:'insertText'}));}}
+else if(k==='key'){var g=a||d.body,ev={key:t,bubbles:true,cancelable:true};if(g.dispatchEvent(new KeyboardEvent('keydown',ev))){
+if(t==='Backspace'){d.execCommand('delete');}else if(t==='Delete'){d.execCommand('forwardDelete');}
+else if(t==='Enter'){if(g.tagName==='TEXTAREA'||g.isContentEditable){d.execCommand('insertLineBreak');}else if(g.form){g.form.requestSubmit?g.form.requestSubmit():g.form.submit();}else if(g.click&&g!==d.body){g.click();}}
+else if(t==='Tab'){var all=[].slice.call(d.querySelectorAll('input,textarea,select,button,a[href],[tabindex]')).filter(function(e){return !e.disabled&&e.tabIndex>=0;});var i=all.indexOf(g);var nx=all[(i+1)%all.length];if(nx){nx.focus();}}
+else if(t==='Escape'){if(g.blur){g.blur();}}
+else if((t==='ArrowLeft'||t==='ArrowRight'||t==='Home'||t==='End')&&g.selectionStart!=null){var v=g.value.length,p2=t==='Home'?0:t==='End'?v:g.selectionStart+(t==='ArrowLeft'?-1:1);p2=Math.max(0,Math.min(v,p2));g.selectionStart=g.selectionEnd=p2;}
+else if(t==='ArrowUp'||t==='ArrowDown'||t==='PageUp'||t==='PageDown'){w.scrollBy(0,(t.indexOf('Up')>0?-1:1)*(t[0]==='P'?w.innerHeight*0.9:40));}
+else if(t==='a'){d.execCommand('selectAll');}else if(t==='z'){d.execCommand('undo');}else if(t==='y'){d.execCommand('redo');}}
+g.dispatchEvent(new KeyboardEvent('keyup',ev));}
+a=d.activeElement;return !!a&&(a.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName));})"#;
+
+fn js_str(s: &str) -> String {
+    serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
+}
+
+/// The emulation's call for one input.
+fn script(i: &WebInput) -> String {
+    let b = |b: Button| match b {
+        Button::Middle => 1,
+        Button::Right => 2,
+        _ => 0,
+    };
+    let (k, x, y, btn, dx, dy, t) = match i {
+        WebInput::Pointer { phase, x, y, button, .. } => (
+            match phase {
+                Phase::Down => "down",
+                Phase::Up => "up",
+                Phase::Move => "move",
+            },
+            *x,
+            *y,
+            b(*button),
+            0.0,
+            0.0,
+            String::new(),
+        ),
+        WebInput::Wheel { x, y, dx, dy, .. } => ("wheel", *x, *y, 0, *dx, *dy, String::new()),
+        WebInput::Text(t) => ("text", 0.0, 0.0, 0, 0.0, 0.0, t.clone()),
+        WebInput::Key { key, down: true, .. } => (
+            "key",
+            0.0,
+            0.0,
+            0,
+            0.0,
+            0.0,
+            match key {
+                Key::Enter => "Enter".into(),
+                Key::Tab => "Tab".into(),
+                Key::Backspace => "Backspace".into(),
+                Key::Delete => "Delete".into(),
+                Key::Escape => "Escape".into(),
+                Key::Left => "ArrowLeft".into(),
+                Key::Right => "ArrowRight".into(),
+                Key::Up => "ArrowUp".into(),
+                Key::Down => "ArrowDown".into(),
+                Key::Home => "Home".into(),
+                Key::End => "End".into(),
+                Key::PageUp => "PageUp".into(),
+                Key::PageDown => "PageDown".into(),
+                Key::Char(c) => c.to_ascii_lowercase().to_string(),
+            },
+        ),
+        // A key let go: nothing (the press did it all).
+        WebInput::Key { down: false, .. } => return String::new(),
+    };
+    format!("{EMULATE}({},{x},{y},{btn},{dx},{dy},{})", js_str(k), js_str(&t))
+}
+
+// --- pictures and state -------------------------------------------------------------------------------
+
+fn tick(id: u64) {
+    let Some(wk) = with(id, |v| v.wk.clone()) else { return };
+    refresh(id, &wk);
+    // A resting page is looked at three times a second, a changing one ten times.
+    let due = with(id, |v| {
+        v.ticks.set(v.ticks.get() + 1);
+        !v.busy.get() && (v.still.get() < 20 || v.ticks.get() % 3 == 0)
+    });
+    if due != Some(true) {
+        return;
+    }
+    with(id, |v| v.busy.set(true));
+    let done = block2::RcBlock::new(move |image: *mut AnyObject, _error: *mut AnyObject| {
+        let pixels = if image.is_null() { None } else { unsafe { pixels_of(&*image) } };
+        with(id, |v| {
+            v.busy.set(false);
+            let Some((rgba, w, h)) = pixels else { return };
+            let print = fingerprint(&rgba);
+            if print == v.last.get() {
+                v.still.set(v.still.get() + 1);
+                return;
+            }
+            v.last.set(print);
+            v.still.set(0);
+            v.seq.set(v.seq.get() + 1);
+            let width = v.size.get().0.max(1);
+            lock(&v.shared).frame = Some(Frame::new(v.seq.get(), w, h, w as f32 / width as f32, rgba));
+            wake();
+        });
+    });
+    // SAFETY: takeSnapshotWithConfiguration:completionHandler: (nil: the visible area) on the main
+    // thread.
+    unsafe {
+        let _: () = msg_send![&*wk, takeSnapshotWithConfiguration: std::ptr::null::<AnyObject>(), completionHandler: &*done];
+    }
+}
+
+/// A UIImage's pixels as straight RGBA (opaque pages: premultiplied is the same).
+unsafe fn pixels_of(image: &AnyObject) -> Option<(Vec<u8>, u32, u32)> {
+    // SAFETY: UIImage's CGImage (owned by the image, alive while it is).
+    let cg: *const CGImage = unsafe { msg_send![image, CGImage] };
+    let cg = unsafe { cg.as_ref() }?;
+    let (w, h) = (CGImage::width(Some(cg)), CGImage::height(Some(cg)));
+    if w == 0 || h == 0 || w > 8192 || h > 8192 {
+        return None;
+    }
+    let mut buf = vec![0u8; w * h * 4];
+    let space = CGColorSpace::new_device_rgb()?;
+    // SAFETY: the buffer is w × h × 4 bytes, alive while the context draws into it.
+    let ctx = unsafe { CGBitmapContextCreate(buf.as_mut_ptr() as *mut c_void, w, h, 8, w * 4, Some(&space), CGImageAlphaInfo::PremultipliedLast.0) }?;
+    CGContext::draw_image(Some(&ctx), CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(w as f64, h as f64)), Some(cg));
+    drop(ctx);
+    Some((buf, w as u32, h as u32))
+}
+
+/// A quick fingerprint of a picture (every 61st byte): whether it changed.
+fn fingerprint(rgba: &[u8]) -> u64 {
+    rgba.iter().step_by(61).fold(0xcbf2_9ce4_8422_2325u64 ^ rgba.len() as u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3))
+}
+
+fn ns(s: Option<Retained<NSString>>) -> String {
+    s.map(|s| s.to_string()).unwrap_or_default()
+}
+
+/// Reads the page's address, title, loading and history into the state.
+fn refresh(id: u64, wk: &AnyObject) {
+    // SAFETY: WKWebView's documented properties on the main thread.
+    let (url, title, progress, loading, back, forward) = unsafe {
+        let u: Option<Retained<NSURL>> = msg_send![wk, URL];
+        let t: Option<Retained<NSString>> = msg_send![wk, title];
+        let p: f64 = msg_send![wk, estimatedProgress];
+        let l: bool = msg_send![wk, isLoading];
+        let b: bool = msg_send![wk, canGoBack];
+        let f: bool = msg_send![wk, canGoForward];
+        (ns(u.and_then(|u| u.absoluteString())), ns(t), p as f32, l, b, f)
+    };
+    with(id, |v| {
+        let mut s = lock(&v.shared);
+        let title = if title.trim().is_empty() { if url.is_empty() { s.url.clone() } else { url.clone() } } else { title };
+        let changed = (!url.is_empty() && s.url != url) || s.title != title || (s.progress - progress).abs() > 0.01 || s.loading != loading || s.can_back != back || s.can_forward != forward;
+        if changed {
+            if !url.is_empty() {
+                s.url = url;
+            }
+            s.title = title;
+            s.progress = progress;
+            s.loading = loading;
+            s.can_back = back;
+            s.can_forward = forward;
+            drop(s);
+            wake();
+        }
+    });
+}
+
+fn outside(id: u64, uri: String) {
+    with(id, |v| lock(&v.shared).outside.push(uri));
+    wake();
+}
+
+// --- the delegate: which links stay -----------------------------------------------------------------
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements; no Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "N0teWebDelegate"]
+    #[ivars = u64]
+    struct Delegate;
+
+    unsafe impl NSObjectProtocol for Delegate {}
+
+    impl Delegate {
+        /// WKNavigationDelegate: web pages stay, mail / phone / maps / store links the person
+        /// tapped go to the system, the rest is dropped.
+        #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
+        fn decide(&self, _wv: &AnyObject, action: &AnyObject, handler: &block2::DynBlock<dyn Fn(isize)>) {
+            // SAFETY: the navigation action's documented properties.
+            let (uri, tapped) = unsafe {
+                let req: Option<Retained<AnyObject>> = msg_send![action, request];
+                let url: Option<Retained<NSURL>> = req.and_then(|r| msg_send![&*r, URL]);
+                // WKNavigationTypeLinkActivated = 0.
+                let kind: isize = msg_send![action, navigationType];
+                (ns(url.and_then(|u| u.absoluteString())), kind == 0)
+            };
+            if webshare::is_web(&uri) || webshare::page_internal(&uri) {
+                handler.call((1,));
+                return;
+            }
+            handler.call((0,));
+            if webshare::goes_outside(&uri) && tapped {
+                outside(*self.ivars(), uri);
+            }
+        }
+
+        /// WKUIDelegate: no second window, the page opens here.
+        #[unsafe(method(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
+        fn new_window(&self, wv: &AnyObject, _config: &AnyObject, action: &AnyObject, _features: &AnyObject) -> *mut AnyObject {
+            // SAFETY: as above; loading into the same web view.
+            unsafe {
+                let req: Option<Retained<AnyObject>> = msg_send![action, request];
+                let url: Option<Retained<NSURL>> = req.and_then(|r| msg_send![&*r, URL]);
+                let uri = ns(url.and_then(|u| u.absoluteString()));
+                if webshare::is_web(&uri) {
+                    load(wv, &uri);
+                }
+            }
+            std::ptr::null_mut()
+        }
+    }
+);
+
+impl Delegate {
+    fn new(mtm: MainThreadMarker, id: u64) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(id);
+        // SAFETY: NSObject's init.
+        unsafe { msg_send![super(this), init] }
+    }
+}

@@ -99,6 +99,8 @@ pub enum Message {
     RemoteFrame(bool),
     /// The laser pointer's look (laser_ui.rs).
     Laser(crate::laser_ui::Msg),
+    /// The web page beside the notebook (web/pane.rs).
+    Web(crate::web::pane::Msg),
     FileDropped(PathBuf),
     /// The iPad: a link or file opened with n0te, the pencil's double tap, the keyboard.
     Ios(crate::ios::Event),
@@ -843,6 +845,8 @@ impl App {
             // Text boxes after a zoom: laid out exactly once it rests.
             if matches!(&self.screen, Screen::Notebook(s) if s.panes.iter().any(|o| o.zoomed_at.is_some())) { Subscription::run(settle_ticks).map(|_| Message::TextSettle) } else { Subscription::none() },
             live::subscription().map(Message::Live),
+            // A web page beside: its new pictures, title, address (web/).
+            if matches!(&self.screen, Screen::Notebook(s) if s.web.is_some()) { crate::web::subscription().map(|_| Message::Web(crate::web::pane::Msg::Changed)) } else { Subscription::none() },
             // Test mode: a picture of the window every second (kept only when it changed).
             if n0te_platform::diag::enabled() { Subscription::run(crate::cloud_ui::diag_ticks).map(|_| Message::DiagTick) } else { Subscription::none() },
             crate::handover::subscription().map(Message::HandedOver),
@@ -2417,17 +2421,23 @@ impl App {
                     self.reveal(&sheet_id, [0.0, 0.0, 0.0, 0.0]);
                     self.say(tr("Alt+← springt zurück").to_string());
                 }
+                // A web page beside the notebook, in n0te, when links open beside.
+                crate::pages::LinkHit::Uri(u) if self.settings.links_beside && n0te_core::webshare::is_web(&u) && matches!(self.screen, Screen::Notebook(_)) => return self.open_web(&u),
                 crate::pages::LinkHit::Uri(u) => {
                     // Only web and mail links leave n0te (never files or programs).
                     let lower = u.to_ascii_lowercase();
                     if lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:") {
-                        let _ = n0te_platform::open_path(&u);
+                        // (Tests have no service and open nothing outside.)
+                        if !self.offline {
+                            let _ = n0te_platform::open_path(&u);
+                        }
                         self.say(trf("Öffne {}", &[&u]));
                     } else {
                         self.say(trf("Link nicht geöffnet: {}", &[&u]));
                     }
                 }
             },
+            Message::Web(m) => return self.on_web(m),
             Message::LinkBack => {
                 if let Some((key, cam)) = self.link_back.pop()
                     && let Screen::Notebook(s) = &mut self.screen

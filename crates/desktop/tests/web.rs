@@ -1,0 +1,349 @@
+//! The web pane (web/): a real page from a server on 127.0.0.1 (never the internet) in the
+//! platform's engine — on Linux the system's WebKitGTK — its pictures and input injected the way
+//! the pane and guests send it; and the pane beside a notebook in the app (harness).
+
+mod harness;
+
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::time::Duration;
+
+use n0te_desktop::web::{self, Button, Key, Mods, Options, Phase, WebInput, WebView};
+
+/// Serves the test pages on 127.0.0.1 (a port of its own) for as long as the test runs.
+fn serve() -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("a local port");
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let (kind, body) = match path.as_str() {
+                    "/" => ("text/html; charset=utf-8", PAGE.to_string()),
+                    "/two" => ("text/html; charset=utf-8", "<html><head><title>Zwei</title></head><body style='background:#c33'>zwei</body></html>".to_string()),
+                    "/file.zip" => ("application/zip", "PK".to_string()),
+                    _ => ("text/plain", "?".to_string()),
+                };
+                let _ = write!(s, "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            });
+        }
+    });
+    format!("http://{addr}/")
+}
+
+/// Blue page, a field at (40..340, 100..140), links below it; the title tells what the page
+/// saw: the field's text and how far it is scrolled.
+const PAGE: &str = r#"<!doctype html><html><head><meta charset="utf-8"><title>v=;y=0</title>
+<style>body{margin:0;background:#3366cc;height:3000px;font:16px sans-serif}
+input{position:absolute;left:40px;top:100px;width:300px;height:40px;font-size:20px}
+a{position:absolute;left:40px;display:block;width:200px;height:30px;background:#fff}</style></head>
+<body><input id="i"><a id="two" href="/two" style="top:200px">zwei</a>
+<a href="mailto:x@example.org" style="top:250px">mail</a>
+<a href="file:///etc/passwd" style="top:300px">datei</a>
+<a href="/two" target="_blank" style="top:350px">neu</a>
+<script>
+const i = document.getElementById('i');
+const show = () => document.title = 'v=' + i.value + ';y=' + Math.round(scrollY);
+i.addEventListener('input', show); addEventListener('scroll', show);
+</script></body></html>"#;
+
+/// Whether this machine can show pages here (a display, and WebKitGTK on Linux): tests that
+/// need it say so and stop where there is none (a CI runner without a display).
+fn engine_here() -> bool {
+    if cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
+        eprintln!("no display: the web engine isn't tried");
+        return false;
+    }
+    true
+}
+
+const WAIT: Duration = Duration::from_secs(20);
+
+fn click(v: &WebView, x: f32, y: f32) {
+    v.input(WebInput::Pointer { phase: Phase::Down, x, y, button: Button::Left, mods: Mods::NONE });
+    v.input(WebInput::Pointer { phase: Phase::Up, x, y, button: Button::Left, mods: Mods::NONE });
+}
+
+#[test]
+fn a_local_page_shows_and_takes_clicks_typing_scrolling_and_links() {
+    if !engine_here() {
+        return;
+    }
+    let url = serve();
+    let wakes = web::wakes();
+    let v = WebView::open(&url, &Options { data_dir: None, width: 640, height: 480, scale: 1.0 }).expect("the engine opens a page");
+    assert!(v.wait_until(WAIT, |s| s.title == "v=;y=0" && s.frame.as_ref().is_some_and(|f| !f.is_blank())), "a picture of the page: {:?}", v.state());
+    assert!(web::wakes() > wakes, "the engine told the app");
+    // The picture shows the page: blue where nothing else is.
+    let f = v.frame().unwrap();
+    let (pw, ph) = f.info.page_size();
+    assert!((pw - 640.0).abs() < 1.0 && (ph - 480.0).abs() < 1.0, "{:?}", f.info);
+    let s = f.info.scale;
+    let px = f.pixel((500.0 * s) as u32, (50.0 * s) as u32).unwrap();
+    assert!(px[2] > 150 && px[0] < 100, "blue: {px:?}");
+
+    // A click into the field, then typing (umlauts too) and Backspace.
+    click(&v, 150.0, 120.0);
+    v.input(WebInput::Text("Grüße 1".into()));
+    assert!(v.wait_until(WAIT, |s| s.title == "v=Grüße 1;y=0"), "typed into the field: {:?}", v.state().title);
+    assert!(v.wait_until(WAIT, |s| s.editable), "the field takes text (the on-screen keyboard may show)");
+    v.input(WebInput::Key { key: Key::Backspace, down: true, mods: Mods::NONE });
+    v.input(WebInput::Key { key: Key::Backspace, down: false, mods: Mods::NONE });
+    assert!(v.wait_until(WAIT, |s| s.title == "v=Grüße ;y=0"), "{:?}", v.state().title);
+
+    // The wheel scrolls (page px), a new picture comes with it.
+    let seq = v.frame_seq();
+    v.input(WebInput::Wheel { x: 300.0, y: 300.0, dx: 0.0, dy: 400.0, mods: Mods::NONE });
+    assert!(v.wait_until(WAIT, |s| s.title.starts_with("v=Grüße ;y=") && !s.title.ends_with("y=0")), "scrolled: {:?}", v.state().title);
+    assert!(v.wait_until(WAIT, |s| s.frame.as_ref().is_some_and(|f| f.info.seq > seq)), "a new picture after scrolling");
+    v.input(WebInput::Wheel { x: 300.0, y: 300.0, dx: 0.0, dy: -4000.0, mods: Mods::NONE });
+    assert!(v.wait_until(WAIT, |s| s.title.ends_with("y=0")), "back up: {:?}", v.state().title);
+
+    // A mail link goes to the system, a file link nowhere, a web link here.
+    click(&v, 100.0, 265.0);
+    assert!(v.wait_until(WAIT, |s| s.outside.iter().any(|u| u == "mailto:x@example.org")), "{:?}", v.state().outside);
+    assert_eq!(v.take_outside(), vec!["mailto:x@example.org".to_string()]);
+    click(&v, 100.0, 315.0);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(v.url(), url, "a file link isn't followed");
+    assert!(v.take_outside().is_empty());
+    click(&v, 100.0, 215.0);
+    assert!(v.wait_until(WAIT, |s| s.title == "Zwei" && s.can_back && !s.loading), "followed the link: {:?}", v.state());
+    let red = v.wait_until(WAIT, |s| s.frame.as_ref().and_then(|f| f.pixel(10, 10)).is_some_and(|p| p[0] > 150 && p[2] < 100));
+    assert!(red, "the new page's picture");
+    v.back();
+    assert!(v.wait_until(WAIT, |s| s.url == url && s.can_forward), "back: {:?}", v.state());
+    // A link that wants a new window opens here.
+    assert!(v.wait_until(WAIT, |s| s.title.starts_with("v=")), "{:?}", v.state().title);
+    click(&v, 100.0, 365.0);
+    assert!(v.wait_until(WAIT, |s| s.title == "Zwei"), "the new window's page came here: {:?}", v.state());
+    // Only web addresses are asked for.
+    assert!(!v.navigate("file:///etc/passwd"));
+    assert!(v.navigate(&format!("{url}two#x")));
+    // A download is handed to the browser.
+    assert!(v.navigate(&format!("{url}file.zip")));
+    assert!(v.wait_until(WAIT, |s| s.outside.iter().any(|u| u.ends_with("/file.zip"))), "{:?}", v.state().outside);
+}
+
+#[test]
+fn the_page_follows_the_panes_size() {
+    if !engine_here() {
+        return;
+    }
+    let url = serve();
+    let v = WebView::open(&url, &Options { data_dir: None, width: 400, height: 300, scale: 1.0 }).expect("the engine opens a page");
+    assert!(v.wait_until(WAIT, |s| s.frame.as_ref().is_some_and(|f| (f.info.page_size().0 - 400.0).abs() < 1.0)), "{:?}", v.frame());
+    v.resize(700, 500, 1.0);
+    assert!(v.wait_until(WAIT, |s| s.frame.as_ref().is_some_and(|f| (f.info.page_size().0 - 700.0).abs() < 1.0 && (f.info.page_size().1 - 500.0).abs() < 1.0)), "{:?}", v.frame());
+}
+
+// --- the pane in the app -------------------------------------------------------------------------
+
+use harness::Harness;
+use iced::{Point, Rectangle, Size};
+use n0te_core::store::Library;
+use n0te_desktop::app::{Message, Screen};
+use n0te_desktop::pages::LinkHit;
+use n0te_desktop::split::{self, Split};
+use n0te_desktop::web::pane::{self, Msg};
+use n0te_desktop::{App, demo};
+
+/// The demo notebook open in a 1600 × 900 window.
+fn notebook(tag: &str) -> Harness {
+    let root = std::env::temp_dir().join(format!("n0te-web-{tag}-{}-{}", std::process::id(), n0te_core::ids::new_id(9)));
+    let id = demo::save_into(&Library::open(&root).unwrap());
+    let mut h = Harness::new(App::new(&root), "tiny-skia", Size::new(1600.0, 900.0), 1.0).expect("tiny-skia renderer");
+    h.message(Message::Open(id));
+    h.events(&[]);
+    h.events(&[]);
+    h
+}
+
+fn split_of(h: &Harness) -> &Split {
+    match &h.app.screen {
+        Screen::Notebook(s) => s,
+        Screen::Library => panic!("no notebook open"),
+    }
+}
+
+fn page_of(h: &Harness) -> &WebView {
+    split_of(h).web.as_ref().expect("a web pane").view.as_ref().expect("a page")
+}
+
+fn middle(r: Rectangle) -> Point {
+    Point::new(r.x + r.width / 2.0, r.y + r.height / 2.0)
+}
+
+/// Whether `label` shows, in whatever case the design writes it.
+fn shows(h: &mut Harness, label: &str) -> bool {
+    [label.to_string(), n0te_desktop::theme::cased(label), label.to_uppercase(), label.to_lowercase()].iter().any(|l| h.find(l.as_str()).is_some())
+}
+
+/// A click in the middle of the control `id`.
+fn click_on(h: &mut Harness, id: iced::widget::Id) {
+    let r = h.bounds_of(id.clone()).unwrap_or_else(|| panic!("{id:?} on screen"));
+    h.click(middle(r));
+}
+
+fn pixel(rgba: &[u8], w: f32, x: f32, y: f32) -> [u8; 4] {
+    let i = ((y as usize) * (w as usize) + x as usize) * 4;
+    [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+}
+
+#[test]
+fn a_web_link_opens_beside_the_notebook_shows_the_page_and_takes_the_panes_input() {
+    if !engine_here() {
+        return;
+    }
+    let url = serve();
+    let mut h = notebook("pane");
+    h.message(Message::OpenLink(LinkHit::Uri(url.clone())));
+    let s = split_of(&h);
+    assert!(s.web.as_ref().is_some_and(|w| w.slot == 1 && w.view.is_ok()), "the page beside, on the right");
+    assert_eq!(s.panes.len(), 1, "the notebook stays alone in its place");
+    h.events(&[]);
+    // Android's bar: back, forward, reload, the address, into the notes, browser, swap, close.
+    for what in ["back", "forward", "reload", "address", "notes", "browser", "swap", "close"] {
+        assert!(h.bounds_of(pane::id(what)).is_some(), "{what} in the bar");
+    }
+    let card = h.bounds_of(pane::page_id()).expect("the page card");
+    assert!(card.x > 800.0 && card.width > 500.0, "right of the notebook: {card:?}");
+    // The page fills the card (its size follows it) and shows in the app's picture.
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=;y=0" && s.frame.as_ref().is_some_and(|f| (f.info.page_size().0 - card.width).abs() < 2.0 && !f.is_blank())), "{:?} for {card:?}", page_of(&h).frame());
+    h.message(Message::Web(Msg::Changed));
+    let (rgba, _) = h.frame_rgba();
+    let px = pixel(&rgba, 1600.0, card.x + 500.0, card.y + 50.0);
+    assert!(px[2] > 150 && px[0] < 100, "the page's blue in the pane: {px:?}");
+    // A picture to look at (N0TE_WEB_SHOT=path.png).
+    if let Some(path) = std::env::var_os("N0TE_WEB_SHOT") {
+        h.screenshot(path);
+    }
+
+    // The pane's own mouse and keyboard go into the page: a click into the field, typing.
+    h.click(Point::new(card.x + 150.0, card.y + 120.0));
+    h.type_text("Hallo");
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=Hallo;y=0"), "typed: {:?}", page_of(&h).title());
+    // Ctrl+V: the clipboard as typed text; Backspace.
+    h.clipboard.standard = Some(" Welt".into());
+    h.ctrl('v');
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=Hallo Welt;y=0"), "pasted: {:?}", page_of(&h).title());
+    h.press(iced::keyboard::key::Named::Backspace);
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=Hallo Wel;y=0"), "{:?}", page_of(&h).title());
+    // The wheel over the page scrolls the page, not the notebook.
+    let cam = split_of(&h).panes[0].camera;
+    h.scroll(middle(card), 0.0, -120.0);
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title.starts_with("v=Hallo Wel;y=") && !s.title.ends_with("y=0")), "{:?}", page_of(&h).title());
+    assert_eq!(split_of(&h).panes[0].camera.y, cam.y, "the notebook stayed");
+    // A finger drag scrolls too (here: back to the top).
+    let at = Point::new(card.x + 600.0, card.y + 400.0);
+    h.finger_down(1, at);
+    h.finger_move(1, Point::new(at.x, at.y + 60.0));
+    h.finger_move(1, Point::new(at.x, at.y + 300.0));
+    h.finger_up(1, Point::new(at.x, at.y + 300.0));
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title.ends_with("y=0")), "scrolled back up by finger: {:?}", page_of(&h).title());
+
+    // The bar: the address copies the link; swap; close.
+    click_on(&mut h, pane::id("address"));
+    assert_eq!(h.app.status.as_deref(), Some("Link kopiert"));
+    click_on(&mut h, pane::id("swap"));
+    assert_eq!(split_of(&h).web.as_ref().map(|w| w.slot), Some(0));
+    h.events(&[]);
+    assert!(h.bounds_of(pane::page_id()).unwrap().x < 400.0, "now on the left");
+    click_on(&mut h, pane::id("close"));
+    assert!(split_of(&h).web.is_none(), "closed");
+}
+
+#[test]
+fn the_web_pane_gives_way_to_a_notebook_and_closes_at_its_edge() {
+    if !engine_here() {
+        return;
+    }
+    let url = serve();
+    let mut h = notebook("pane-split");
+    // Let go at its edge it closes; at the notebook's edge the notebook keeps a little room.
+    h.message(Message::OpenLink(LinkHit::Uri(url.clone())));
+    h.message(Message::Split(split::Msg::Release(0.05)));
+    assert!(split_of(&h).web.is_some());
+    assert_eq!(split_of(&h).fraction, split::CLOSE_AT);
+    h.message(Message::Split(split::Msg::Release(0.95)));
+    assert!(split_of(&h).web.is_none(), "dragged to its edge: closed");
+    // A notebook to open beside takes the web page's place …
+    h.message(Message::OpenLink(LinkHit::Uri(url.clone())));
+    assert!(split_of(&h).web.is_some());
+    let id = split_of(&h).panes[0].id.clone();
+    h.message(Message::Split(split::Msg::Beside(id, None)));
+    assert!(split_of(&h).web.is_none());
+    assert_eq!(split_of(&h).panes.len(), 2);
+    // … and a web page a second notebook's.
+    h.message(Message::OpenLink(LinkHit::Uri(url.clone())));
+    assert!(split_of(&h).web.is_some());
+    assert_eq!(split_of(&h).panes.len(), 1);
+    // Another link goes into the same pane.
+    let two = format!("{url}two");
+    h.message(Message::OpenLink(LinkHit::Uri(two.clone())));
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "Zwei"), "{:?}", page_of(&h).state().title);
+    // Links set to open here: not in n0te (the browser).
+    h.message(Message::Web(Msg::Close));
+    h.message(Message::LinksBeside(false));
+    h.message(Message::OpenLink(LinkHit::Uri(url.clone())));
+    assert!(split_of(&h).web.is_none());
+    assert_eq!(h.app.status, Some(format!("Öffne {url}")));
+}
+
+#[test]
+fn without_an_engine_the_pane_says_so_and_offers_the_browser() {
+    let mut h = notebook("pane-missing");
+    web::pretend_missing(Some("WebKitGTK fehlt (Paket webkit2gtk-4.1)"));
+    h.message(Message::OpenLink(LinkHit::Uri("https://example.org/x".into())));
+    web::pretend_missing(None);
+    assert!(split_of(&h).web.as_ref().is_some_and(|w| w.view.is_err()));
+    h.events(&[]);
+    assert!(shows(&mut h, "Webseiten gehen hier nicht"));
+    assert!(shows(&mut h, "WebKitGTK fehlt (Paket webkit2gtk-4.1)"));
+    click_on(&mut h, pane::id("missing-browser"));
+    assert_eq!(h.app.status.as_deref(), Some("Öffne https://example.org/x"));
+    // Only web pages come into the pane: a file link never does.
+    h.message(Message::Web(Msg::Close));
+    h.message(Message::OpenLink(LinkHit::Uri("file:///etc/passwd".into())));
+    assert!(split_of(&h).web.is_none());
+}
+
+#[test]
+fn a_picture_a_cut_out_and_the_link_of_the_page_go_into_the_notes() {
+    if !engine_here() {
+        return;
+    }
+    let url = serve();
+    let mut h = notebook("pane-notes");
+    h.message(Message::OpenLink(LinkHit::Uri(url.clone())));
+    h.events(&[]);
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=;y=0" && s.frame.as_ref().is_some_and(|f| !f.is_blank())));
+    let count = |h: &Harness| -> usize {
+        let id = split_of(h).panes[0].id.clone();
+        let nb = h.app.lib.load_notebook(&id).unwrap();
+        nb.sheet_order().iter().map(|s| h.app.lib.load_sheet(&id, s).map(|sh| sh.images().len() + sh.text_boxes().len()).unwrap_or(0)).sum()
+    };
+    let before = count(&h);
+    // "In die Notizen" opens below its button.
+    click_on(&mut h, pane::id("notes"));
+    assert!(split_of(&h).web.as_ref().unwrap().tools.is_some());
+    assert!(h.bounds_of(pane::id("snip")).is_some() && h.bounds_of(pane::id("link")).is_some());
+    click_on(&mut h, pane::id("picture"));
+    assert!(split_of(&h).web.as_ref().unwrap().tools.is_none());
+    assert_eq!(count(&h), before + 1, "a picture of the page on the page in view: {:?}", h.app.status);
+    h.message(Message::Web(Msg::LinkToNotes));
+    assert_eq!(h.app.status.as_deref(), Some("Link in den Notizen"));
+    assert_eq!(count(&h), before + 2, "the link as a text box");
+    // A cut-out: a frame dragged over the page.
+    h.message(Message::Web(Msg::Snip(true)));
+    let card = h.bounds_of(pane::page_id()).unwrap();
+    h.press_at(Point::new(card.x + 20.0, card.y + 20.0));
+    h.move_to(Point::new(card.x + 220.0, card.y + 120.0));
+    h.release();
+    assert!(!split_of(&h).web.as_ref().unwrap().snip);
+    assert_eq!(count(&h), before + 3, "the cut-out: {:?}", h.app.status);
+}

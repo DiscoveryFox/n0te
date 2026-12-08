@@ -35,6 +35,8 @@ pub(crate) mod files;
 pub(crate) mod vision;
 #[cfg(target_os = "ios")]
 pub(crate) use imp::swizzle;
+#[cfg(target_os = "ios")]
+pub(crate) use imp::view as root_view;
 
 /// What iPadOS tells the app.
 #[derive(Debug, Clone, PartialEq)]

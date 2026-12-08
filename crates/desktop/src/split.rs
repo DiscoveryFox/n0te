@@ -123,6 +123,8 @@ pub struct Split {
     pub menu: Option<Menu>,
     /// A page being dragged out of an outline.
     pub drag: Option<PageDrag>,
+    /// A web page beside the notebook (web/pane.rs), in place of a second notebook.
+    pub web: Option<crate::web::pane::Pane>,
     /// The pane the message being handled is for: the active one, unless a pane's own message
     /// (from its view, or a task it started) is handled. `Deref` gives this pane, so the code
     /// written for one open notebook works on the right one.
@@ -152,7 +154,7 @@ pub struct Menu {
 impl Split {
     pub fn new(first: Open) -> Self {
         let k = first.key;
-        Split { panes: vec![first], active: k, main: k, fraction: 0.5, maxed: None, dragging: None, menu: None, drag: None, target: k }
+        Split { panes: vec![first], active: k, main: k, fraction: 0.5, maxed: None, dragging: None, menu: None, drag: None, web: None, target: k }
     }
 
     fn at(&self) -> usize {
@@ -315,16 +317,25 @@ pub fn view<'a>(app: &'a App, s: &'a Split) -> Element<'a, Message> {
 }
 
 fn room<'a>(app: &'a App, s: &'a Split, size: Size) -> Element<'a, Message> {
-    let maxed = s.maxed.and_then(|k| s.index(k));
+    // A web page beside: it has its place (`slot`), the notebook the other.
+    let web = s.web.as_ref();
+    let maxed = if web.is_some() { None } else { s.maxed.and_then(|k| s.index(k)) };
     let fraction = s.dragging.unwrap_or(s.fraction);
-    let rects = rects(size.width, size.height, s.panes.len(), fraction, GAP, maxed);
+    let rects = rects(size.width, size.height, s.panes.len() + usize::from(web.is_some()), fraction, GAP, maxed);
     let across = side_by_side(size.width, size.height);
-    let both = s.is_split();
+    let both = s.is_split() || web.is_some();
     // Always pane, gap, pane: a pane keeps its place (and its widgets' state) when the other
     // opens, closes or is shown alone.
     let slot = |i: usize| -> Element<'a, Message> {
-        let (Some(p), Some(r)) = (s.panes.get(i), rects.get(i).filter(|r| !r.is_empty())) else { return Space::new().into() };
-        let e = pane(app, s, p, i, r.w);
+        let Some(r) = rects.get(i).filter(|r| !r.is_empty()) else { return Space::new().into() };
+        let e = match web {
+            Some(w) if w.slot == i => container(crate::web::pane::view(w)).width(Length::Fill).height(Length::Fill).style(theme::chrome).into(),
+            Some(_) => pane(app, s, &s.panes[0], 0, r.w),
+            None => match s.panes.get(i) {
+                Some(p) => pane(app, s, p, i, r.w),
+                None => return Space::new().into(),
+            },
+        };
         // The first of two gets its share; the last takes what is left.
         let fixed = both && i == 0;
         match (across, fixed) {
@@ -340,7 +351,8 @@ fn room<'a>(app: &'a App, s: &'a Split, size: Size) -> Element<'a, Message> {
     };
     let panes: Element<'a, Message> = if across { row![slot(0), gap, slot(1)].height(Length::Fill).into() } else { column![slot(0), gap, slot(1)].width(Length::Fill).into() };
     let divider: Element<'a, Message> = if both { widgets::divider(across, fraction.clamp(0.1, 0.9), |f| sm(Msg::Drag(f)), |f| sm(Msg::Release(f))).into() } else { Space::new().into() };
-    let hint: Element<'a, Message> = match (both, s.dragging.and_then(closing).and_then(|i| rects.get(i))) {
+    // (Beside a web page only the web page closes at an edge.)
+    let hint: Element<'a, Message> = match (both, s.dragging.and_then(closing).filter(|i| web.is_none_or(|w| w.slot == *i)).and_then(|i| rects.get(i))) {
         (true, Some(r)) => {
             let chip = container(text(theme::cased(tr("Loslassen schließt"))).font(theme::label_font()).size(14).color(Color::WHITE))
                 .padding([8, 14])
@@ -440,7 +452,8 @@ pub fn layers<'a>(app: &'a App, s: &'a Split, base: Element<'a, Message>) -> Ele
         Some(m) => stack![widgets::dismiss(sm(Msg::Menu(None))), widgets::popup(m.at, opaque(menu_sheet(app, s, m)))].into(),
         None => Space::new().into(),
     };
-    stack![base, drag, menu].into()
+    let web: Element<'a, Message> = s.web.as_ref().map_or_else(|| Space::new().into(), crate::web::pane::layer);
+    stack![base, drag, menu, web].into()
 }
 
 /// The ⧉ menu (SplitMenu): with two panes swap, one alone, close the other; a page of this
@@ -567,7 +580,10 @@ impl App {
             Msg::Beside(id, sheet) => return self.open_beside(&id, sheet),
             Msg::Swap => {
                 s.menu = None;
-                if s.panes.len() == 2 {
+                if let Some(w) = &mut s.web {
+                    w.slot = 1 - w.slot;
+                    s.fraction = 1.0 - s.fraction;
+                } else if s.panes.len() == 2 {
                     s.panes.swap(0, 1);
                     s.fraction = 1.0 - s.fraction;
                 }
@@ -586,6 +602,12 @@ impl App {
                 s.dragging = None;
                 match release(f) {
                     Release::Snap(x) => s.fraction = x,
+                    // Beside a web page: the web page closes at its edge; the notebook doesn't
+                    // close for it, it keeps a little room.
+                    Release::Close(i) if s.web.is_some() => match s.web.as_ref().is_some_and(|w| w.slot == i) {
+                        true => s.web = None,
+                        false => s.fraction = if i == 0 { CLOSE_AT } else { 1.0 - CLOSE_AT },
+                    },
                     Release::Close(i) => {
                         if let Some(k) = s.panes.get(i).map(|p| p.key) {
                             self.close_pane(k);
@@ -602,6 +624,8 @@ impl App {
     pub(crate) fn open_beside(&mut self, id: &str, sheet: Option<String>) -> Task<Message> {
         let Screen::Notebook(s) = &mut self.screen else { return Task::none() };
         s.menu = None;
+        // A second notebook takes the web page's place.
+        s.web = None;
         let from = s.key();
         if let Some(other) = s.other(from) {
             s.maxed = None;

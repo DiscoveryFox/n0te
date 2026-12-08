@@ -1,0 +1,713 @@
+//! The web pane's look and what its controls do, as the Android app's WebPane: beside the
+//! notebook in the split (in place of a second notebook), its bar at the top — back, forward,
+//! reload (stop while it loads), the address (lock + host; a click copies it), "In die Notizen"
+//! (a picture of the page, a cut-out of it, its link), the browser, swap, close — a thin line
+//! under it while the page loads, and the page below as a card (16 px corners, 8 px from the
+//! edges). The page is a picture ([`super::Frame`]); the pane's mouse, fingers, pen and keys go
+//! into it as [`WebInput`] (a finger drag scrolls, a tap clicks).
+
+use std::time::Instant;
+
+use iced::advanced::layout::{self, Layout};
+use iced::advanced::renderer::{self, Renderer as _};
+use iced::advanced::widget::{Tree, Widget, tree};
+use iced::advanced::{Clipboard, Shell, mouse};
+use iced::keyboard::{self, Key as IKey, key::Named};
+use iced::widget::{Space, button, column, container, opaque, row, stack, text};
+use iced::{Alignment, Border, Color, Element, Event, Length, Padding, Point, Rectangle, Size, Task, Theme};
+
+use super::{Button, Cursor, Frame, Key, Mods, Options, Phase, WebInput, WebView};
+use crate::app::{App, Message, Screen};
+use crate::i18n::{tr, trf};
+use crate::ui::{self, Glyph};
+use crate::{theme, widgets};
+use n0te_core::webshare;
+
+/// A web page beside the notebook.
+pub struct Pane {
+    /// The page, or why this computer can't show it here.
+    pub view: Result<WebView, String>,
+    /// The address it was opened at (what "Im Browser öffnen" opens without an engine).
+    pub asked: String,
+    /// Its place: 0 left (top when upright), 1 right (bottom).
+    pub slot: usize,
+    /// "In die Notizen" is open, at this control (window).
+    pub tools: Option<Rectangle>,
+    /// A cut-out is being framed.
+    pub snip: bool,
+    /// When a link last went to the system (one every 2 s at most: a page can't flood it).
+    handed: Option<Instant>,
+}
+
+impl Pane {
+    /// Opens `url` in a new page (cookies and logins kept in `data_dir`, None: kept nowhere).
+    pub fn open(url: &str, data_dir: Option<std::path::PathBuf>) -> Pane {
+        let opts = Options { data_dir, width: 800, height: 700, scale: 0.0 };
+        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), slot: 1, tools: None, snip: false, handed: None }
+    }
+
+    /// The page's address now (what was asked for while there is no page).
+    pub fn url(&self) -> String {
+        self.view.as_ref().map(|v| v.url()).unwrap_or_else(|_| self.asked.clone())
+    }
+
+    pub fn title(&self) -> String {
+        self.view.as_ref().map(|v| v.title()).unwrap_or_else(|_| self.asked.clone())
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Msg {
+    /// The page changed (a new picture, its title …): from the engines (web::subscription).
+    Changed,
+    Back,
+    Forward,
+    Reload,
+    Stop,
+    /// The press of a control that opens a menu (its anchor says where: [`Msg::Tools`]).
+    Pressed,
+    /// "In die Notizen" opened at a control (window) or closed.
+    Tools(Option<Rectangle>),
+    /// A picture of the page onto the notebook's page in view.
+    Picture,
+    /// Framing a cut-out: start, stop.
+    Snip(bool),
+    /// The cut-out's frame (page px in the page card).
+    Snipped(Rectangle),
+    /// The page's title and address as a text box onto the page in view.
+    LinkToNotes,
+    CopyLink,
+    /// The page in the system's browser.
+    Browser,
+    Swap,
+    Close,
+}
+
+fn wm(m: Msg) -> Message {
+    Message::Web(m)
+}
+
+/// A control of the bar ("back", "forward", "reload", "address", "notes", "browser", "swap",
+/// "close") or of the menu ("picture", "snip", "link", "copy").
+pub fn id(what: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("n0te-web-{what}"))
+}
+
+/// The page card.
+pub fn page_id() -> iced::widget::Id {
+    iced::widget::Id::new("n0te-web-page")
+}
+
+// --- how it looks ---------------------------------------------------------------------------------
+
+/// The pane: bar, loading line, the page card (or why there is none).
+pub fn view<'a>(p: &'a Pane) -> Element<'a, Message> {
+    let state = p.view.as_ref().ok().map(|v| v.state());
+    let bar = bar(p, state.as_ref());
+    let loading = state.as_ref().is_some_and(|s| s.loading && s.progress > 0.0 && s.progress < 1.0);
+    let progress = state.as_ref().map_or(0.0, |s| s.progress);
+    // Loading: a thin line under the bar.
+    let line: Element<'a, Message> = if loading {
+        let red = container(Space::new()).width(Length::FillPortion(((progress * 1000.0) as u16).max(1))).height(2).style(|_| container::Style {
+            background: Some(theme::p().accent.into()),
+            border: Border { radius: 1.0.into(), ..Default::default() },
+            ..Default::default()
+        });
+        row![red, Space::new().width(Length::FillPortion((((1.0 - progress) * 1000.0) as u16).max(1)))].into()
+    } else {
+        Space::new().height(2).into()
+    };
+    let card: Element<'a, Message> = match (&p.view, state) {
+        (Ok(_), Some(s)) if s.failed.is_some() => missing(p, s.failed.unwrap_or_default()),
+        (Ok(v), Some(s)) => {
+            let page = Element::from(Page { view: v, frame: s.frame, cursor: s.cursor, editable: s.editable });
+            let page = container(page).id(page_id());
+            if p.snip { stack![page, Element::from(Snip { from: None }), snip_hint()].into() } else { page.into() }
+        }
+        (Err(why), _) => missing(p, why.clone()),
+        (Ok(_), None) => Space::new().into(),
+    };
+    column![
+        container(bar).padding(Padding { top: 8.0, right: 10.0, bottom: 0.0, left: 10.0 }),
+        container(line).padding([0, 22]),
+        container(card).padding(Padding { top: 6.0, right: 8.0, bottom: 8.0, left: 8.0 }).width(Length::Fill).height(Length::Fill),
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .into()
+}
+
+/// The bar, as a browser's (WebBar).
+fn bar<'a>(p: &'a Pane, s: Option<&super::State>) -> Element<'a, Message> {
+    let ok = s.is_some();
+    let tool = |g: Glyph, label: &'static str, what: &str, on: Option<Msg>, selected: bool| -> Element<'a, Message> {
+        let mut b = ui::tool(g, selected, on.is_some());
+        if let Some(m) = on {
+            b = b.on_press(wm(m));
+        }
+        widgets::tip(container(b).id(id(what)), label)
+    };
+    let back = tool(Glyph::Back, tr("Zurück"), "back", s.filter(|s| s.can_back).map(|_| Msg::Back), false);
+    let forward = tool(Glyph::Forward, tr("Vor"), "forward", s.filter(|s| s.can_forward).map(|_| Msg::Forward), false);
+    let reload = if s.is_some_and(|s| s.loading) { tool(Glyph::Close, tr("Laden abbrechen"), "reload", Some(Msg::Stop), false) } else { tool(Glyph::Reload, tr("Neu laden"), "reload", ok.then_some(Msg::Reload), false) };
+    // The address: a lock for https, the host; a click copies the whole address.
+    let url = p.url();
+    let secure = url.trim().to_ascii_lowercase().starts_with("https://");
+    let address = row![
+        ui::glyph(if secure { Glyph::Lock } else { Glyph::Globe }, theme::p().muted, 15.0),
+        text(webshare::shown(&url)).size(14).color(theme::p().text).wrapping(text::Wrapping::None),
+    ]
+    .spacing(7)
+    .align_y(Alignment::Center);
+    let address = button(container(address).padding([0, 12]).center_y(38).clip(true))
+        .padding(0)
+        .width(Length::Fill)
+        .on_press(wm(Msg::CopyLink))
+        .style(|_, status| button::Style {
+            background: Some(theme::alpha(theme::p().chrome, if matches!(status, button::Status::Hovered | button::Status::Pressed) { 0.85 } else { 0.7 }).into()),
+            text_color: theme::p().text,
+            border: Border { radius: 19.0.into(), ..Default::default() },
+            ..Default::default()
+        });
+    let address = widgets::tip(container(address).padding([0, 4]).width(Length::Fill).id(id("address")), tr("Link kopieren"));
+    // Into the notes: opens its menu below it.
+    let notes = widgets::tip(container(widgets::anchored(ui::tool(Glyph::Camera, p.tools.is_some(), ok).on_press_maybe(ok.then_some(wm(Msg::Pressed))), |r| wm(Msg::Tools(Some(r))))).id(id("notes")), tr("In die Notizen"));
+    let row = row![
+        back,
+        forward,
+        reload,
+        address,
+        notes,
+        tool(Glyph::Globe, tr("Im Browser öffnen"), "browser", Some(Msg::Browser), false),
+        tool(Glyph::Swap, tr("Seiten tauschen"), "swap", Some(Msg::Swap), false),
+        tool(Glyph::Close, tr("Schließen"), "close", Some(Msg::Close), false),
+    ]
+    .spacing(2)
+    .align_y(Alignment::Center);
+    container(row).padding([5, 6]).width(Length::Fill).style(ui::bar_style(24.0)).into()
+}
+
+/// No page: why, and the browser instead.
+fn missing<'a>(p: &'a Pane, why: String) -> Element<'a, Message> {
+    let col = column![
+        ui::glyph(Glyph::Globe, theme::p().muted, 40.0),
+        theme::heading(tr("Webseiten gehen hier nicht"), 20.0),
+        text(why).size(14).color(theme::p().muted).align_x(Alignment::Center),
+        text(webshare::shown(&p.asked)).size(13).color(theme::p().muted),
+        container(button(theme::btn(tr("Im Browser öffnen"))).padding(theme::pad()).on_press(wm(Msg::Browser)).style(theme::accent_button)).id(id("missing-browser")),
+    ]
+    .spacing(12)
+    .align_x(Alignment::Center)
+    .max_width(420);
+    container(col).center(Length::Fill).style(|_| container::Style { background: Some(theme::p().surface.into()), border: Border { radius: 16.0.into(), ..Default::default() }, ..Default::default() }).into()
+}
+
+/// While framing a cut-out: what to do, and ✕.
+fn snip_hint<'a>() -> Element<'a, Message> {
+    let chip = row![
+        text(tr("Rahmen um den Teil ziehen, der in die Notizen soll")).size(13).color(theme::p().on_accent),
+        button(container(ui::glyph(Glyph::Close, theme::p().on_accent, 16.0)).center(32)).padding(0).width(32).height(32).on_press(wm(Msg::Snip(false))).style(ui::item_style(false)),
+    ]
+    .spacing(4)
+    .align_y(Alignment::Center);
+    let chip = container(chip).padding(Padding { top: 4.0, right: 4.0, bottom: 4.0, left: 14.0 }).style(|_| container::Style { background: Some(theme::p().accent.into()), border: Border { radius: 16.0.into(), ..Default::default() }, ..Default::default() });
+    container(opaque(chip)).padding(Padding { top: 14.0, ..Padding::ZERO }).center_x(Length::Fill).into()
+}
+
+/// Over everything: "In die Notizen" while it is open.
+pub fn layer<'a>(p: &'a Pane) -> Element<'a, Message> {
+    let Some(at) = p.tools else { return Space::new().into() };
+    let item = |g: Glyph, title: &str, sub: String, m: Msg, what: &str| -> Element<'a, Message> {
+        let words = column![text(title.to_string()).size(15), text(sub).size(12).color(theme::p().muted)].spacing(2);
+        container(button(row![ui::glyph(g, theme::p().text, 22.0), words].spacing(14).align_y(Alignment::Center)).padding([10, 16]).width(Length::Fill).on_press(wm(m)).style(ui::item_style(false))).id(id(what)).into()
+    };
+    let menu = ui::menu(
+        320.0,
+        vec![
+            ui::section(tr("In die Notizen")),
+            item(Glyph::Camera, tr("Bildschirmfoto"), tr("Was du von der Seite siehst, als Bild auf die Seite im Blick").into(), Msg::Picture, "picture"),
+            item(Glyph::Crop, tr("Ausschnitt"), tr("Einen Rahmen um einen Teil der Webseite ziehen").into(), Msg::Snip(true), "snip"),
+            item(Glyph::Link, tr("Link"), tr("Titel und Adresse als Text auf die Seite").into(), Msg::LinkToNotes, "link"),
+            ui::divider(),
+            item(Glyph::Copy, tr("Link kopieren"), webshare::shown(&p.url()), Msg::CopyLink, "copy"),
+        ],
+    );
+    stack![widgets::dismiss(wm(Msg::Tools(None))), widgets::popup(at, opaque(menu))].into()
+}
+
+// --- the page --------------------------------------------------------------------------------------
+
+/// How far a finger moves before it scrolls instead of tapping (px).
+const SLOP: f32 = 8.0;
+/// One line of a mouse wheel (page px).
+const LINE: f32 = 40.0;
+const RADIUS: f32 = 16.0;
+
+/// The page's picture, taking the pane's input into the page.
+struct Page<'a> {
+    view: &'a WebView,
+    frame: Option<Frame>,
+    cursor: Cursor,
+    editable: bool,
+}
+
+#[derive(Default)]
+struct PageState {
+    /// The keyboard goes to the page.
+    focused: bool,
+    /// A mouse button held since it went down on the page.
+    pressed: Option<Button>,
+    /// A finger on the page: which, where it went down, where it was last, whether it scrolls.
+    finger: Option<(iced::touch::Finger, Point, Point, bool)>,
+}
+
+fn mods(m: keyboard::Modifiers) -> Mods {
+    Mods { shift: m.shift(), ctrl: m.control(), alt: m.alt(), meta: m.logo() }
+}
+
+/// The key a pressed iced key stands for (None: text, or nothing for the page).
+fn key_of(key: &IKey, m: keyboard::Modifiers) -> Option<Key> {
+    Some(match key.as_ref() {
+        IKey::Named(Named::Enter) => Key::Enter,
+        IKey::Named(Named::Tab) => Key::Tab,
+        IKey::Named(Named::Backspace) => Key::Backspace,
+        IKey::Named(Named::Delete) => Key::Delete,
+        IKey::Named(Named::Escape) => Key::Escape,
+        IKey::Named(Named::ArrowLeft) => Key::Left,
+        IKey::Named(Named::ArrowRight) => Key::Right,
+        IKey::Named(Named::ArrowUp) => Key::Up,
+        IKey::Named(Named::ArrowDown) => Key::Down,
+        IKey::Named(Named::Home) => Key::Home,
+        IKey::Named(Named::End) => Key::End,
+        IKey::Named(Named::PageUp) => Key::PageUp,
+        IKey::Named(Named::PageDown) => Key::PageDown,
+        IKey::Character(c) if m.control() || m.alt() || m.logo() => Key::Char(c.chars().next()?),
+        _ => return None,
+    })
+}
+
+fn button_of(b: mouse::Button) -> Option<Button> {
+    match b {
+        mouse::Button::Left => Some(Button::Left),
+        mouse::Button::Middle => Some(Button::Middle),
+        mouse::Button::Right => Some(Button::Right),
+        _ => None,
+    }
+}
+
+impl Page<'_> {
+    fn at(bounds: Rectangle, p: Point) -> (f32, f32) {
+        (p.x - bounds.x, p.y - bounds.y)
+    }
+
+    fn set_focus(&self, st: &mut PageState, on: bool) {
+        if st.focused != on {
+            st.focused = on;
+            self.view.focus(on);
+        }
+    }
+}
+
+impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<PageState>()
+    }
+    fn state(&self) -> tree::State {
+        tree::State::new(PageState::default())
+    }
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+    fn layout(&mut self, _tree: &mut Tree, _renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        let size = limits.max();
+        // The page's visible area is the card (a new size only when it changed).
+        if size.width >= 16.0 && size.height >= 16.0 && size.width.is_finite() && size.height.is_finite() {
+            self.view.resize(size.width.round() as u32, size.height.round() as u32, 0.0);
+        }
+        layout::Node::new(size)
+    }
+    fn update(&mut self, tree: &mut Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor, _renderer: &iced::Renderer, clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, Message>, _viewport: &Rectangle) {
+        let st = tree.state.downcast_mut::<PageState>();
+        let b = layout.bounds();
+        let send = |i: WebInput| self.view.input(i);
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(btn)) => {
+                let Some(pos) = cursor.position_over(b) else {
+                    self.set_focus(st, false);
+                    return;
+                };
+                let Some(button) = button_of(*btn) else { return };
+                self.set_focus(st, true);
+                let (x, y) = Self::at(b, pos);
+                st.pressed = Some(button);
+                send(WebInput::Pointer { phase: Phase::Down, x, y, button, mods: Mods::NONE });
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(btn)) => {
+                let Some(button) = button_of(*btn) else { return };
+                if st.pressed == Some(button) {
+                    st.pressed = None;
+                    let pos = cursor.position().unwrap_or(b.position());
+                    let (x, y) = Self::at(b, pos);
+                    send(WebInput::Pointer { phase: Phase::Up, x, y, button, mods: Mods::NONE });
+                    shell.capture_event();
+                }
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                if st.pressed.is_some() || b.contains(*position) {
+                    let (x, y) = Self::at(b, *position);
+                    send(WebInput::Pointer { phase: Phase::Move, x, y, button: st.pressed.unwrap_or(Button::None), mods: Mods::NONE });
+                }
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                let Some(pos) = cursor.position_over(b) else { return };
+                let (x, y) = Self::at(b, pos);
+                let (dx, dy) = match delta {
+                    mouse::ScrollDelta::Lines { x, y } => (-x * LINE, -y * LINE),
+                    mouse::ScrollDelta::Pixels { x, y } => (-x, -y),
+                };
+                send(WebInput::Wheel { x, y, dx, dy, mods: Mods::NONE });
+                shell.capture_event();
+            }
+            // A finger (or the pen, which comes as one): a tap clicks, a drag scrolls.
+            Event::Touch(iced::touch::Event::FingerPressed { id, position }) => {
+                if !b.contains(*position) {
+                    self.set_focus(st, false);
+                    return;
+                }
+                if st.finger.is_none() {
+                    st.finger = Some((*id, *position, *position, false));
+                    self.set_focus(st, true);
+                }
+                shell.capture_event();
+            }
+            Event::Touch(iced::touch::Event::FingerMoved { id, position }) => {
+                let Some((f, start, last, moving)) = st.finger.as_mut().filter(|f| f.0 == *id) else { return };
+                let _ = f;
+                if !*moving && start.distance(*position) > SLOP {
+                    *moving = true;
+                }
+                if *moving {
+                    let (x, y) = Self::at(b, *position);
+                    send(WebInput::Wheel { x, y, dx: last.x - position.x, dy: last.y - position.y, mods: Mods::NONE });
+                    *last = *position;
+                }
+                shell.capture_event();
+            }
+            Event::Touch(iced::touch::Event::FingerLifted { id, position }) => {
+                let Some((_, start, _, moving)) = st.finger.filter(|f| f.0 == *id) else { return };
+                st.finger = None;
+                if !moving {
+                    let (x, y) = Self::at(b, start);
+                    send(WebInput::Pointer { phase: Phase::Down, x, y, button: Button::Left, mods: Mods::NONE });
+                    send(WebInput::Pointer { phase: Phase::Up, x, y, button: Button::Left, mods: Mods::NONE });
+                }
+                let _ = position;
+                shell.capture_event();
+            }
+            Event::Touch(iced::touch::Event::FingerLost { id, .. }) => {
+                if st.finger.is_some_and(|f| f.0 == *id) {
+                    st.finger = None;
+                }
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, text, .. }) if st.focused => {
+                let m = mods(*modifiers);
+                // Paste: the system's clipboard as typed text (the page's own engine can't reach
+                // it from off screen).
+                if (m.ctrl || m.meta) && !m.alt && matches!(key.as_ref(), IKey::Character("v")) {
+                    if let Some(t) = clipboard.read(iced::advanced::clipboard::Kind::Standard).filter(|t| !t.is_empty()) {
+                        send(WebInput::Text(t));
+                    }
+                    shell.capture_event();
+                    return;
+                }
+                if let Some(k) = key_of(key, *modifiers) {
+                    send(WebInput::Key { key: k, down: true, mods: m });
+                } else if let Some(t) = text.as_ref().filter(|t| !t.is_empty() && !t.chars().any(char::is_control)) {
+                    send(WebInput::Text(t.to_string()));
+                } else {
+                    return;
+                }
+                shell.capture_event();
+            }
+            Event::Keyboard(keyboard::Event::KeyReleased { key, modifiers, .. }) if st.focused => {
+                if let Some(k) = key_of(key, *modifiers) {
+                    send(WebInput::Key { key: k, down: false, mods: mods(*modifiers) });
+                    shell.capture_event();
+                }
+            }
+            Event::InputMethod(iced::advanced::input_method::Event::Commit(t)) if st.focused && !t.is_empty() => {
+                send(WebInput::Text(t.clone()));
+                shell.capture_event();
+            }
+            _ => {}
+        }
+        // A field of the page has the focus: the input method (and the on-screen keyboard) may come.
+        if st.focused && self.editable {
+            shell.request_input_method::<&str>(&iced::advanced::InputMethod::Enabled { cursor: Rectangle::new(Point::new(b.x + 20.0, b.y + 20.0), Size::new(1.0, 20.0)), purpose: iced::advanced::input_method::Purpose::Normal, preedit: None });
+        }
+    }
+    fn mouse_interaction(&self, _tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, _viewport: &Rectangle, _renderer: &iced::Renderer) -> mouse::Interaction {
+        if !cursor.is_over(layout.bounds()) {
+            return mouse::Interaction::None;
+        }
+        match self.cursor {
+            Cursor::Pointer => mouse::Interaction::Pointer,
+            Cursor::Text => mouse::Interaction::Text,
+            Cursor::Default => mouse::Interaction::Idle,
+        }
+    }
+    fn draw(&self, _tree: &Tree, renderer: &mut iced::Renderer, _theme: &Theme, _style: &renderer::Style, layout: Layout<'_>, _cursor: mouse::Cursor, _viewport: &Rectangle) {
+        let b = layout.bounds();
+        // White until the first picture (a page's own background is white too).
+        renderer.fill_quad(renderer::Quad { bounds: b, border: Border { radius: RADIUS.into(), ..Default::default() }, ..Default::default() }, Color::WHITE);
+        if let Some(f) = &self.frame {
+            // At its own size from the top left (while the card is being resized, no stretching).
+            let (w, h) = f.info.page_size();
+            let image = iced::advanced::image::Image { handle: f.handle.clone(), filter_method: iced::advanced::image::FilterMethod::Linear, rotation: iced::Radians(0.0), border_radius: RADIUS.into(), opacity: 1.0, snap: true };
+            iced::advanced::image::Renderer::draw_image(renderer, image, Rectangle::new(b.position(), Size::new(w, h)), b);
+            // Round corners on every renderer: the pane's background over what lies outside
+            // them (a ring whose inner edge is the card's rounded edge).
+            let m = 6.0;
+            let ring = Rectangle { x: b.x - m, y: b.y - m, width: b.width + 2.0 * m, height: b.height + 2.0 * m };
+            renderer.fill_quad(renderer::Quad { bounds: ring, border: Border { color: theme::p().chrome, width: m, radius: (RADIUS + m).into() }, ..Default::default() }, Color::TRANSPARENT);
+        }
+    }
+}
+
+impl<'a> From<Page<'a>> for Element<'a, Message> {
+    fn from(p: Page<'a>) -> Self {
+        Element::new(p)
+    }
+}
+
+/// Framing a cut-out over the page: a drag draws the frame (the rest dims), letting go sends
+/// it; a tap without dragging stops.
+struct Snip {
+    from: Option<Point>,
+}
+
+#[derive(Default)]
+struct SnipState {
+    from: Option<Point>,
+    to: Option<Point>,
+}
+
+impl Widget<Message, Theme, iced::Renderer> for Snip {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<SnipState>()
+    }
+    fn state(&self) -> tree::State {
+        tree::State::new(SnipState { from: self.from, to: None })
+    }
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+    fn layout(&mut self, _tree: &mut Tree, _renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        layout::Node::new(limits.max())
+    }
+    fn update(&mut self, tree: &mut Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor, _renderer: &iced::Renderer, _clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, Message>, _viewport: &Rectangle) {
+        let st = tree.state.downcast_mut::<SnipState>();
+        let b = layout.bounds();
+        let event = widgets::as_mouse(event).unwrap_or_else(|| event.clone());
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                if let Some(p) = cursor.position_over(b) {
+                    st.from = Some(p);
+                    st.to = Some(p);
+                    shell.capture_event();
+                    shell.request_redraw();
+                }
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position }) if st.from.is_some() => {
+                st.to = Some(Point::new(position.x.clamp(b.x, b.x + b.width), position.y.clamp(b.y, b.y + b.height)));
+                shell.request_redraw();
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if st.from.is_some() => {
+                let (Some(a), Some(c)) = (st.from.take(), st.to.take()) else { return };
+                let r = Rectangle::new(Point::new(a.x.min(c.x) - b.x, a.y.min(c.y) - b.y), Size::new((a.x - c.x).abs(), (a.y - c.y).abs()));
+                shell.publish(wm(if r.width >= 8.0 && r.height >= 8.0 { Msg::Snipped(r) } else { Msg::Snip(false) }));
+                shell.capture_event();
+            }
+            _ => {}
+        }
+    }
+    fn mouse_interaction(&self, _tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, _viewport: &Rectangle, _renderer: &iced::Renderer) -> mouse::Interaction {
+        if cursor.is_over(layout.bounds()) { mouse::Interaction::Crosshair } else { mouse::Interaction::None }
+    }
+    fn draw(&self, tree: &Tree, renderer: &mut iced::Renderer, _theme: &Theme, _style: &renderer::Style, layout: Layout<'_>, _cursor: mouse::Cursor, _viewport: &Rectangle) {
+        let st = tree.state.downcast_ref::<SnipState>();
+        let b = layout.bounds();
+        let dim = Color { a: 0.35, ..Color::BLACK };
+        let quad = |r: &mut iced::Renderer, x: f32, y: f32, w: f32, h: f32| {
+            if w > 0.0 && h > 0.0 {
+                r.fill_quad(renderer::Quad { bounds: Rectangle::new(Point::new(x, y), Size::new(w, h)), ..Default::default() }, dim);
+            }
+        };
+        let (Some(a), Some(c)) = (st.from, st.to) else {
+            renderer.fill_quad(renderer::Quad { bounds: b, border: Border { radius: RADIUS.into(), ..Default::default() }, ..Default::default() }, dim);
+            return;
+        };
+        let (l, t, r, bt) = (a.x.min(c.x), a.y.min(c.y), a.x.max(c.x), a.y.max(c.y));
+        // Dimmed around the frame, the frame in the accent.
+        quad(renderer, b.x, b.y, b.width, t - b.y);
+        quad(renderer, b.x, bt, b.width, b.y + b.height - bt);
+        quad(renderer, b.x, t, l - b.x, bt - t);
+        quad(renderer, r, t, b.x + b.width - r, bt - t);
+        renderer.fill_quad(renderer::Quad { bounds: Rectangle::new(Point::new(l, t), Size::new(r - l, bt - t)), border: Border { color: theme::p().accent, width: 2.0, radius: 0.0.into() }, ..Default::default() }, Color::TRANSPARENT);
+    }
+}
+
+impl<'a> From<Snip> for Element<'a, Message> {
+    fn from(s: Snip) -> Self {
+        Element::new(s)
+    }
+}
+
+// --- what it does ------------------------------------------------------------------------------------
+
+impl App {
+    /// Opens web page `url` beside the notebook (a link with "daneben" set): in the web pane if
+    /// one is open, else a new one; a second notebook gives way to it.
+    pub(crate) fn open_web(&mut self, url: &str) -> Task<Message> {
+        let data = self.persist_settings.then(super::data_dir);
+        let Screen::Notebook(s) = &mut self.screen else { return Task::none() };
+        s.maxed = None;
+        s.menu = None;
+        if let Some(w) = &mut s.web {
+            w.tools = None;
+            w.snip = false;
+            match &w.view {
+                Ok(v) => {
+                    v.navigate(url);
+                }
+                Err(_) => *w = Pane::open(url, data),
+            }
+            return Task::none();
+        }
+        if s.panes.len() > 1 {
+            let other = s.other(s.key());
+            if let Some(k) = other {
+                self.close_pane(k);
+            }
+        }
+        let Screen::Notebook(s) = &mut self.screen else { return Task::none() };
+        s.web = Some(Pane::open(url, data));
+        Task::none()
+    }
+
+    pub(crate) fn on_web(&mut self, m: Msg) -> Task<Message> {
+        if let Msg::Changed = m {
+            super::seen();
+        }
+        let read_only = self.read_only();
+        let Screen::Notebook(s) = &mut self.screen else { return Task::none() };
+        let Some(p) = &mut s.web else { return Task::none() };
+        let view = p.view.as_ref().ok();
+        // What the app does once the pane is let go of.
+        let mut say: Option<String> = None;
+        let mut out: Option<String> = None;
+        let mut note: Option<String> = None;
+        let mut task = Task::none();
+        match m {
+            Msg::Changed => {
+                // Links the page handed to the system (one every 2 s at most).
+                for u in view.map(|v| v.take_outside()).unwrap_or_default() {
+                    let now = Instant::now();
+                    if p.handed.is_none_or(|t| now.duration_since(t).as_secs_f32() >= 2.0) {
+                        p.handed = Some(now);
+                        out = Some(u);
+                    }
+                }
+            }
+            Msg::Back => view.into_iter().for_each(|v| v.back()),
+            Msg::Forward => view.into_iter().for_each(|v| v.forward()),
+            Msg::Reload => view.into_iter().for_each(|v| v.reload()),
+            Msg::Stop => view.into_iter().for_each(|v| v.stop()),
+            Msg::Tools(at) => p.tools = if p.tools.is_some() || view.is_none() { None } else { at },
+            Msg::Pressed => {}
+            Msg::Snip(on) => {
+                p.tools = None;
+                p.snip = on && view.is_some_and(|v| v.frame().is_some());
+            }
+            Msg::Browser => {
+                p.tools = None;
+                out = Some(p.url()).filter(|u| webshare::is_web(u));
+            }
+            Msg::CopyLink => {
+                p.tools = None;
+                say = Some(tr("Link kopiert").into());
+                task = iced::clipboard::write(p.url());
+            }
+            Msg::Swap => {
+                p.slot = 1 - p.slot;
+                s.fraction = 1.0 - s.fraction;
+            }
+            Msg::Close => {
+                s.web = None;
+                s.dragging = None;
+            }
+            Msg::Picture | Msg::Snipped(_) => {
+                p.tools = None;
+                p.snip = false;
+                let frame = view.and_then(|v| v.frame());
+                let part = if let Msg::Snipped(r) = m { Some(r) } else { None };
+                match frame {
+                    _ if read_only => say = Some(tr("Nur lesen: hier kommt nichts dazu").into()),
+                    None => say = Some(tr("Kein Bild von der Seite möglich").into()),
+                    Some(f) => task = Task::perform(crate::dialogs::off_thread(move || picture(&f, part)), |r| Message::Picture(crate::images::Msg::Ready(vec![r]))),
+                }
+            }
+            Msg::LinkToNotes => {
+                p.tools = None;
+                if read_only {
+                    say = Some(tr("Nur lesen: hier kommt nichts dazu").into());
+                } else {
+                    note = Some(webshare::share_text(&p.title(), &p.url()));
+                }
+            }
+        }
+        if let Some(n) = note {
+            say = Some(if self.put_text(&n) { tr("Link in den Notizen") } else { tr("Keine Seite im Blick") }.into());
+        }
+        if let Some(u) = out {
+            // (Tests have no service and open nothing outside.)
+            if !self.offline {
+                let _ = n0te_platform::open_path(&u);
+            }
+            say = Some(trf("Öffne {}", &[&u]));
+        }
+        if let Some(t) = say {
+            self.say(t);
+        }
+        task
+    }
+
+    /// `note` as a text box on the page in the middle of the view; false if there is none.
+    fn put_text(&mut self, note: &str) -> bool {
+        let Some(o) = self.pane() else { return false };
+        let c = o.camera;
+        let (cx, cy) = (c.x + c.viewport.width / c.zoom / 2.0, c.y + c.viewport.height / c.zoom / 2.0);
+        let Some(page) = o.pages.sheet_at(cx, cy).or_else(|| o.pages.index_of_number(o.pages.current_number(&c)).map(|i| &o.pages.pages[i].placed)).cloned() else { return false };
+        if page.spec.background == n0te_core::notebook::Background::Text && !page.is_board() {
+            return false;
+        }
+        let w = 280.0f32.min(page.rect.width().max(80.0));
+        let x = (cx - page.rect.x0 - w / 2.0).clamp(0.0, (page.rect.width() - w).max(0.0));
+        let y = (cy - page.rect.y0).clamp(0.0, page.rect.height().max(0.0));
+        self.edit_sheet(&page.sheet_id, |s| s.add_text_box(x, y, w, 14.0, note).map(|_| ()))
+    }
+}
+
+/// A picture of the page (or of `part`, page px in the card) as n0te stores pictures.
+fn picture(f: &Frame, part: Option<Rectangle>) -> Result<crate::images::Prepared, String> {
+    let s = if f.info.scale > 0.0 { f.info.scale } else { 1.0 };
+    let (rgba, w, h) = match part {
+        Some(r) => f.crop((r.x * s).max(0.0) as u32, (r.y * s).max(0.0) as u32, (r.width * s) as u32, (r.height * s) as u32).ok_or_else(|| tr("Kein Bild von der Seite möglich").to_string())?,
+        None => (f.rgba.to_vec(), f.info.width, f.info.height),
+    };
+    let max = crate::images::MAX_SIDE;
+    let jpeg = super::encode_jpeg(&rgba, w, h, max, 92).ok_or_else(|| tr("Kein Bild von der Seite möglich").to_string())?;
+    let (w, h) = if w > max { (max, ((h as u64 * max as u64) / w as u64).max(1) as u32) } else { (w, h) };
+    Ok(crate::images::Prepared { jpeg, w, h })
+}

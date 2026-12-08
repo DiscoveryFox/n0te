@@ -22,6 +22,8 @@ n0te-core.workspace = true
 n0te-pdf.workspace = true
 n0te-platform.workspace = true
 serde_json = "1"
+# The web pane's pictures (web/): pixels shared by the pane's image and web sharing, no copy.
+bytes = "1"
 # Test mode: pictures of the window as JPEGs (cloud_ui.rs); the camera's MJPEG on Linux;
 # pictures put on pages (images.rs: what they come as, stored as JPEG).
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
@@ -54,9 +56,12 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globali
 # QR scanning: WinRT MediaCapture + MediaFrameReader (webcam/win.rs).
 # Native file dialogs (dialogs.rs): IFileOpenDialog; page OCR (Media_Ocr) and the recogniser's language;
 # the touch keyboard (UI_ViewManagement InputPane).
-windows = { version = "0.62", features = ["Devices_Enumeration", "Foundation", "Foundation_Collections", "Foundation_Numerics", "Globalization", "Graphics_Imaging", "Media_Capture", "Media_Capture_Frames", "Media_MediaProperties", "Media_Ocr", "Security_Cryptography", "Storage_Streams", "UI", "UI_Input_Inking", "UI_ViewManagement", "Win32_Foundation", "Win32_System_Com", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62", features = ["Devices_Enumeration", "Foundation", "Foundation_Collections", "Foundation_Numerics", "Globalization", "Graphics_Imaging", "Win32_Graphics_Gdi", "Media_Capture", "Media_Capture_Frames", "Media_MediaProperties", "Media_Ocr", "Security_Cryptography", "Storage_Streams", "UI", "UI_Input_Inking", "UI_ViewManagement", "Win32_Foundation", "Win32_System_Com", "Win32_System_LibraryLoader", "Win32_System_WinRT", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 windows-collections = "0.3"
 windows-numerics = "0.3"
+# The web pane (web/windows.rs): WebView2, part of Windows 10/11; Microsoft's loader is linked
+# statically (no DLL to ship). The version that builds on windows 0.62 like the rest.
+webview2-com = "0.39"
 # Updates from GitHub releases (updater.rs): the reqwest/rustls iroh already uses, ring as crypto.
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }

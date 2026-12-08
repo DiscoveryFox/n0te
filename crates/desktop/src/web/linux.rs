@@ -1,0 +1,1193 @@
+//! Linux: the system's WebKitGTK (webkit2gtk-4.1), loaded with `dlopen` when the first page
+//! opens, so building n0te needs no WebKit and n0te without it still runs (the pane says it is
+//! missing). Each page is a WebKitWebView in a `GtkOffscreenWindow` (nothing shows on screen);
+//! GTK runs on a thread of its own ("n0te-web") with its own main loop, every GTK call happens
+//! there.
+//!
+//! - Pictures: the offscreen window's `damage-event` says the page drew something; then (at
+//!   most ~30 times a second, never two at once) `webkit_web_view_get_snapshot` paints the
+//!   visible area in the page's process at the screen's scale (crisp on HiDPI).
+//! - Input: synthesized GDK events (button, motion, smooth scroll, key) handed to the view: the
+//!   page gets them as real (trusted) input. Text goes in key by key (`gdk_unicode_to_keyval`).
+//! - Hardware acceleration is off: an offscreen GDK window has no GL, and WebKit would abort.
+//! - Links: `decide-policy` keeps web pages in the view (a new window opens in the same view),
+//!   hands mail / phone / maps / store links clicked by the person to the system, downloads to
+//!   the browser, and drops the rest; no context menus, file choosers, script dialogs or
+//!   password prompts (they would be windows of their own, or invisible).
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::ffi::{CStr, CString, c_char, c_int, c_uint, c_void};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use n0te_core::webshare::{self, Button, Key, Mods, Phase, WebInput};
+
+use super::{Command, Cursor, Engine, Frame, Options, Shared, lock, wake};
+
+type P = *mut c_void;
+type Callback = unsafe extern "C" fn();
+type SourceFn = unsafe extern "C" fn(P) -> c_int;
+type AsyncReady = unsafe extern "C" fn(P, P, P);
+
+/// The C functions used, found in WebKitGTK and the libraries it brings (GTK 3, GDK, GLib,
+/// GObject, cairo).
+#[allow(clippy::type_complexity)]
+struct Api {
+    gtk_disable_setlocale: unsafe extern "C" fn(),
+    gtk_init_check: unsafe extern "C" fn(*mut c_int, *mut c_void) -> c_int,
+    gtk_offscreen_window_new: unsafe extern "C" fn() -> P,
+    gtk_container_add: unsafe extern "C" fn(P, P),
+    gtk_widget_show_all: unsafe extern "C" fn(P),
+    gtk_widget_set_size_request: unsafe extern "C" fn(P, c_int, c_int),
+    gtk_window_resize: unsafe extern "C" fn(P, c_int, c_int),
+    gtk_widget_destroy: unsafe extern "C" fn(P),
+    gtk_widget_get_window: unsafe extern "C" fn(P) -> P,
+    gtk_widget_event: unsafe extern "C" fn(P, P) -> c_int,
+    gtk_widget_grab_focus: unsafe extern "C" fn(P),
+    gdk_event_new: unsafe extern "C" fn(c_int) -> P,
+    gdk_event_free: unsafe extern "C" fn(P),
+    gdk_event_set_device: unsafe extern "C" fn(P, P),
+    gdk_display_get_default: unsafe extern "C" fn() -> P,
+    gdk_display_get_default_seat: unsafe extern "C" fn(P) -> P,
+    gdk_seat_get_pointer: unsafe extern "C" fn(P) -> P,
+    gdk_seat_get_keyboard: unsafe extern "C" fn(P) -> P,
+    gdk_keymap_get_for_display: unsafe extern "C" fn(P) -> P,
+    gdk_keymap_get_entries_for_keyval: unsafe extern "C" fn(P, c_uint, *mut *mut KeymapKey, *mut c_int) -> c_int,
+    gdk_unicode_to_keyval: unsafe extern "C" fn(u32) -> c_uint,
+    g_object_ref: unsafe extern "C" fn(P) -> P,
+    g_object_unref: unsafe extern "C" fn(P),
+    g_signal_connect_data: unsafe extern "C" fn(P, *const c_char, Callback, P, P, c_int) -> u64,
+    g_free: unsafe extern "C" fn(P),
+    g_error_free: unsafe extern "C" fn(P),
+    g_idle_add: unsafe extern "C" fn(SourceFn, P) -> c_uint,
+    g_timeout_add: unsafe extern "C" fn(c_uint, SourceFn, P) -> c_uint,
+    g_main_context_iteration: unsafe extern "C" fn(P, c_int) -> c_int,
+    cairo_surface_flush: unsafe extern "C" fn(P),
+    cairo_image_surface_get_data: unsafe extern "C" fn(P) -> *mut u8,
+    cairo_image_surface_get_width: unsafe extern "C" fn(P) -> c_int,
+    cairo_image_surface_get_height: unsafe extern "C" fn(P) -> c_int,
+    cairo_image_surface_get_stride: unsafe extern "C" fn(P) -> c_int,
+    cairo_surface_destroy: unsafe extern "C" fn(P),
+    webkit_website_data_manager_new: unsafe extern "C" fn(*const c_char, ...) -> P,
+    webkit_website_data_manager_new_ephemeral: unsafe extern "C" fn() -> P,
+    webkit_web_context_new_with_website_data_manager: unsafe extern "C" fn(P) -> P,
+    webkit_web_view_new_with_context: unsafe extern "C" fn(P) -> P,
+    webkit_web_view_get_settings: unsafe extern "C" fn(P) -> P,
+    webkit_settings_set_hardware_acceleration_policy: unsafe extern "C" fn(P, c_int),
+    webkit_settings_set_enable_developer_extras: unsafe extern "C" fn(P, c_int),
+    webkit_settings_set_javascript_can_open_windows_automatically: unsafe extern "C" fn(P, c_int),
+    webkit_web_view_load_uri: unsafe extern "C" fn(P, *const c_char),
+    webkit_web_view_go_back: unsafe extern "C" fn(P),
+    webkit_web_view_go_forward: unsafe extern "C" fn(P),
+    webkit_web_view_reload: unsafe extern "C" fn(P),
+    webkit_web_view_stop_loading: unsafe extern "C" fn(P),
+    webkit_web_view_get_uri: unsafe extern "C" fn(P) -> *const c_char,
+    webkit_web_view_get_title: unsafe extern "C" fn(P) -> *const c_char,
+    webkit_web_view_get_estimated_load_progress: unsafe extern "C" fn(P) -> f64,
+    webkit_web_view_is_loading: unsafe extern "C" fn(P) -> c_int,
+    webkit_web_view_can_go_back: unsafe extern "C" fn(P) -> c_int,
+    webkit_web_view_can_go_forward: unsafe extern "C" fn(P) -> c_int,
+    webkit_web_view_get_snapshot: unsafe extern "C" fn(P, c_int, c_int, P, AsyncReady, P),
+    webkit_web_view_get_snapshot_finish: unsafe extern "C" fn(P, P, *mut P) -> P,
+    webkit_navigation_policy_decision_get_navigation_action: unsafe extern "C" fn(P) -> P,
+    webkit_navigation_action_get_request: unsafe extern "C" fn(P) -> P,
+    webkit_navigation_action_is_user_gesture: unsafe extern "C" fn(P) -> c_int,
+    webkit_response_policy_decision_get_request: unsafe extern "C" fn(P) -> P,
+    webkit_response_policy_decision_is_mime_type_supported: unsafe extern "C" fn(P) -> c_int,
+    webkit_uri_request_get_uri: unsafe extern "C" fn(P) -> *const c_char,
+    webkit_policy_decision_use: unsafe extern "C" fn(P),
+    webkit_policy_decision_ignore: unsafe extern "C" fn(P),
+    webkit_hit_test_result_get_context: unsafe extern "C" fn(P) -> c_uint,
+    webkit_file_chooser_request_cancel: unsafe extern "C" fn(P),
+    webkit_authentication_request_cancel: unsafe extern "C" fn(P),
+    webkit_web_view_evaluate_javascript: unsafe extern "C" fn(P, *const c_char, isize, *const c_char, *const c_char, P, AsyncReady, P),
+    webkit_web_view_evaluate_javascript_finish: unsafe extern "C" fn(P, P, *mut P) -> P,
+    jsc_value_to_boolean: unsafe extern "C" fn(P) -> c_int,
+}
+
+// SAFETY: plain function pointers into loaded libraries (which stay loaded).
+unsafe impl Send for Api {}
+unsafe impl Sync for Api {}
+
+#[repr(C)]
+struct KeymapKey {
+    keycode: c_uint,
+    group: c_int,
+    level: c_int,
+}
+
+/// The library: the 4.1 API (GTK 3; webkitgtk-6.0 is GTK 4, which has no offscreen windows).
+const LIBRARY: &str = "libwebkit2gtk-4.1.so.0";
+
+static API: OnceLock<Result<Api, String>> = OnceLock::new();
+
+fn api() -> &'static Api {
+    match API.get() {
+        Some(Ok(a)) => a,
+        _ => unreachable!("WebKitGTK used before it was loaded"),
+    }
+}
+
+/// Loads WebKitGTK (once).
+fn load() -> Result<&'static Api, String> {
+    API.get_or_init(|| unsafe { load_api() }).as_ref().map_err(|e| e.clone())
+}
+
+unsafe fn load_api() -> Result<Api, String> {
+    let name = CString::new(LIBRARY).unwrap_or_default();
+    // SAFETY: dlopen with a valid C string; the library stays loaded for the process's life.
+    let lib = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+    if lib.is_null() {
+        return Err(crate::i18n::tr("WebKitGTK fehlt (Paket webkit2gtk-4.1)").to_string());
+    }
+    unsafe fn sym<T: Copy>(lib: P, name: &str) -> Result<T, String> {
+        let c = CString::new(name).unwrap_or_default();
+        // SAFETY: dlsym on a handle from dlopen; the caller's field type is the function's.
+        let p = unsafe { libc::dlsym(lib, c.as_ptr()) };
+        if p.is_null() {
+            return Err(crate::i18n::trf("WebKitGTK ist zu alt ({} fehlt)", &[&name]));
+        }
+        debug_assert_eq!(std::mem::size_of::<T>(), std::mem::size_of::<P>());
+        // SAFETY: T is a function pointer type of pointer size (asserted above).
+        Ok(unsafe { std::mem::transmute_copy::<P, T>(&p) })
+    }
+    macro_rules! load {
+        ($($f:ident),* $(,)?) => { Api { $($f: unsafe { sym(lib, stringify!($f))? },)* } };
+    }
+    Ok(load!(
+        gtk_disable_setlocale,
+        gtk_init_check,
+        gtk_offscreen_window_new,
+        gtk_container_add,
+        gtk_widget_show_all,
+        gtk_widget_set_size_request,
+        gtk_window_resize,
+        gtk_widget_destroy,
+        gtk_widget_get_window,
+        gtk_widget_event,
+        gtk_widget_grab_focus,
+        gdk_event_new,
+        gdk_event_free,
+        gdk_event_set_device,
+        gdk_display_get_default,
+        gdk_display_get_default_seat,
+        gdk_seat_get_pointer,
+        gdk_seat_get_keyboard,
+        gdk_keymap_get_for_display,
+        gdk_keymap_get_entries_for_keyval,
+        gdk_unicode_to_keyval,
+        g_object_ref,
+        g_object_unref,
+        g_signal_connect_data,
+        g_free,
+        g_error_free,
+        g_idle_add,
+        g_timeout_add,
+        g_main_context_iteration,
+        cairo_surface_flush,
+        cairo_image_surface_get_data,
+        cairo_image_surface_get_width,
+        cairo_image_surface_get_height,
+        cairo_image_surface_get_stride,
+        cairo_surface_destroy,
+        webkit_website_data_manager_new,
+        webkit_website_data_manager_new_ephemeral,
+        webkit_web_context_new_with_website_data_manager,
+        webkit_web_view_new_with_context,
+        webkit_web_view_get_settings,
+        webkit_settings_set_hardware_acceleration_policy,
+        webkit_settings_set_enable_developer_extras,
+        webkit_settings_set_javascript_can_open_windows_automatically,
+        webkit_web_view_load_uri,
+        webkit_web_view_go_back,
+        webkit_web_view_go_forward,
+        webkit_web_view_reload,
+        webkit_web_view_stop_loading,
+        webkit_web_view_get_uri,
+        webkit_web_view_get_title,
+        webkit_web_view_get_estimated_load_progress,
+        webkit_web_view_is_loading,
+        webkit_web_view_can_go_back,
+        webkit_web_view_can_go_forward,
+        webkit_web_view_get_snapshot,
+        webkit_web_view_get_snapshot_finish,
+        webkit_navigation_policy_decision_get_navigation_action,
+        webkit_navigation_action_get_request,
+        webkit_navigation_action_is_user_gesture,
+        webkit_response_policy_decision_get_request,
+        webkit_response_policy_decision_is_mime_type_supported,
+        webkit_uri_request_get_uri,
+        webkit_policy_decision_use,
+        webkit_policy_decision_ignore,
+        webkit_hit_test_result_get_context,
+        webkit_file_chooser_request_cancel,
+        webkit_authentication_request_cancel,
+        webkit_web_view_evaluate_javascript,
+        webkit_web_view_evaluate_javascript_finish,
+        jsc_value_to_boolean,
+    ))
+}
+
+// --- GDK's events (GTK 3's public structs, gdkevents.h) -------------------------------------------
+
+const GDK_MOTION_NOTIFY: c_int = 3;
+const GDK_BUTTON_PRESS: c_int = 4;
+const GDK_BUTTON_RELEASE: c_int = 7;
+const GDK_KEY_PRESS: c_int = 8;
+const GDK_KEY_RELEASE: c_int = 9;
+const GDK_FOCUS_CHANGE: c_int = 12;
+const GDK_SCROLL: c_int = 31;
+const GDK_SCROLL_SMOOTH: c_int = 4;
+
+const SHIFT_MASK: c_uint = 1;
+const CONTROL_MASK: c_uint = 1 << 2;
+const MOD1_MASK: c_uint = 1 << 3;
+const SUPER_MASK: c_uint = 1 << 26;
+const META_MASK: c_uint = 1 << 28;
+const BUTTON1_MASK: c_uint = 1 << 8;
+
+#[repr(C)]
+struct EventButton {
+    kind: c_int,
+    window: P,
+    send_event: i8,
+    time: u32,
+    x: f64,
+    y: f64,
+    axes: *mut f64,
+    state: c_uint,
+    button: c_uint,
+    device: P,
+    x_root: f64,
+    y_root: f64,
+}
+
+#[repr(C)]
+struct EventMotion {
+    kind: c_int,
+    window: P,
+    send_event: i8,
+    time: u32,
+    x: f64,
+    y: f64,
+    axes: *mut f64,
+    state: c_uint,
+    is_hint: i16,
+    device: P,
+    x_root: f64,
+    y_root: f64,
+}
+
+#[repr(C)]
+struct EventScroll {
+    kind: c_int,
+    window: P,
+    send_event: i8,
+    time: u32,
+    x: f64,
+    y: f64,
+    state: c_uint,
+    direction: c_int,
+    device: P,
+    x_root: f64,
+    y_root: f64,
+    delta_x: f64,
+    delta_y: f64,
+    is_stop: c_uint,
+}
+
+#[repr(C)]
+struct EventKey {
+    kind: c_int,
+    window: P,
+    send_event: i8,
+    time: u32,
+    state: c_uint,
+    keyval: c_uint,
+    length: c_int,
+    string: *mut c_char,
+    hardware_keycode: u16,
+    group: u8,
+    is_modifier: c_uint,
+}
+
+#[repr(C)]
+struct EventFocus {
+    kind: c_int,
+    window: P,
+    send_event: i8,
+    focus_in: i16,
+}
+
+/// WebKit scrolls 40 px for one smooth-scroll unit (Scrollbar::pixelsPerLineStep).
+const PX_PER_SCROLL_UNIT: f64 = 40.0;
+
+/// At most this often a new picture (ms between the starts of two snapshots).
+const FRAME_GAP_MS: u64 = 33;
+/// Keys right after a press wait this long (WebKit sends mouse and key events on queues of their
+/// own: a key could reach the page before the click that focuses its field).
+const KEY_AFTER_PRESS: Duration = Duration::from_millis(150);
+
+// --- the thread ----------------------------------------------------------------------------------
+
+enum Job {
+    Open { id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u32, shared: Shared },
+    Do(u64, Command),
+}
+
+struct Thread {
+    tx: Mutex<mpsc::Sender<Job>>,
+}
+
+static THREAD: OnceLock<Result<Thread, String>> = OnceLock::new();
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+/// A drain of the job queue is already asked for on the GTK thread.
+static DRAIN_QUEUED: AtomicBool = AtomicBool::new(false);
+
+thread_local! {
+    static JOBS: RefCell<Option<mpsc::Receiver<Job>>> = const { RefCell::new(None) };
+    static VIEWS: RefCell<HashMap<u64, Rc<View>>> = RefCell::new(HashMap::new());
+    /// One web context per place pages keep their data (None: nothing kept).
+    static CONTEXTS: RefCell<HashMap<Option<PathBuf>, usize>> = RefCell::new(HashMap::new());
+}
+
+fn thread() -> Result<&'static Thread, String> {
+    THREAD
+        .get_or_init(|| {
+            load()?;
+            let (tx, rx) = mpsc::channel::<Job>();
+            let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
+            std::thread::Builder::new()
+                .name("n0te-web".into())
+                .spawn(move || run(rx, ready_tx))
+                .map_err(|e| e.to_string())?;
+            match ready_rx.recv_timeout(Duration::from_secs(15)) {
+                Ok(Ok(())) => Ok(Thread { tx: Mutex::new(tx) }),
+                Ok(Err(e)) => Err(e),
+                Err(_) => Err(crate::i18n::tr("WebKitGTK startet nicht").to_string()),
+            }
+        })
+        .as_ref()
+        .map_err(|e| e.clone())
+}
+
+fn run(rx: mpsc::Receiver<Job>, ready: mpsc::Sender<Result<(), String>>) {
+    let a = api();
+    // SAFETY: GTK is initialised and used on this thread only. setlocale stays as it is (GTK
+    // would set the whole process's C locale: decimal commas in other libraries' numbers).
+    unsafe {
+        (a.gtk_disable_setlocale)();
+        if (a.gtk_init_check)(std::ptr::null_mut(), std::ptr::null_mut()) == 0 {
+            let _ = ready.send(Err(crate::i18n::tr("Keine Anzeige für Webseiten (GTK startet nicht)").to_string()));
+            return;
+        }
+    }
+    JOBS.with(|j| *j.borrow_mut() = Some(rx));
+    let _ = ready.send(Ok(()));
+    loop {
+        // SAFETY: the default main context, iterated on this thread only.
+        unsafe { (a.g_main_context_iteration)(std::ptr::null_mut(), 1) };
+    }
+}
+
+fn send(job: Job) {
+    let Ok(t) = thread() else { return };
+    if t.tx.lock().unwrap_or_else(|p| p.into_inner()).send(job).is_err() {
+        return;
+    }
+    if !DRAIN_QUEUED.swap(true, Ordering::AcqRel) {
+        // SAFETY: g_idle_add may be called from any thread (the default main context).
+        unsafe { (api().g_idle_add)(drain, std::ptr::null_mut()) };
+    }
+}
+
+unsafe extern "C" fn drain(_: P) -> c_int {
+    DRAIN_QUEUED.store(false, Ordering::Release);
+    loop {
+        let job = JOBS.with(|j| j.borrow().as_ref().and_then(|rx| rx.try_recv().ok()));
+        let Some(job) = job else { break };
+        match job {
+            Job::Open { id, url, data_dir, width, height, shared } => create(id, &url, data_dir, width, height, shared),
+            Job::Do(id, c) => command(id, c),
+        }
+    }
+    0
+}
+
+/// Opens a page (the engine of a [`super::WebView`]).
+pub(super) fn open(url: &str, opts: &Options, shared: Shared) -> Result<Box<dyn Engine>, String> {
+    thread()?;
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    send(Job::Open { id, url: url.to_string(), data_dir: opts.data_dir.clone(), width: opts.width.max(16), height: opts.height.max(16), shared });
+    Ok(Box::new(Gtk { id }))
+}
+
+struct Gtk {
+    id: u64,
+}
+
+impl Engine for Gtk {
+    fn send(&self, c: Command) {
+        send(Job::Do(self.id, c));
+    }
+}
+
+// --- one page (on the GTK thread) -----------------------------------------------------------------
+
+/// A page. Its changing parts are cells: GTK may call a handler (which looks the page up again)
+/// while a call into GTK made for it is still running, so nothing holds a borrow across them.
+struct View {
+    id: u64,
+    win: P,
+    wv: P,
+    shared: Shared,
+    width: Cell<u32>,
+    /// A snapshot is being made / something drew since it started / a timer for the next one.
+    busy: Cell<bool>,
+    dirty: Cell<bool>,
+    timer: Cell<bool>,
+    last: Cell<Instant>,
+    seq: Cell<u64>,
+    /// Mouse buttons held (GDK's masks).
+    buttons: Cell<c_uint>,
+    /// Keys and text that wait for a press just before them (see [`queue`]), when that press was,
+    /// a timer to send them is set.
+    held: RefCell<std::collections::VecDeque<WebInput>>,
+    pressed_at: Cell<Instant>,
+    flushing: Cell<bool>,
+    started: Instant,
+}
+
+fn view(id: u64) -> Option<Rc<View>> {
+    VIEWS.with(|v| v.borrow().get(&id).cloned())
+}
+
+fn id_of(data: P) -> u64 {
+    data as usize as u64
+}
+
+fn context(data_dir: Option<PathBuf>) -> P {
+    let a = api();
+    if let Some(c) = CONTEXTS.with(|c| c.borrow().get(&data_dir).copied()) {
+        return c as P;
+    }
+    // SAFETY: GTK thread; the data manager is handed to the context (which keeps it).
+    let ctx = unsafe {
+        let manager = match &data_dir {
+            Some(dir) => {
+                let data = CString::new(dir.join("data").to_string_lossy().as_bytes()).unwrap_or_default();
+                let cache = CString::new(dir.join("cache").to_string_lossy().as_bytes()).unwrap_or_default();
+                (a.webkit_website_data_manager_new)(c"base-data-directory".as_ptr(), data.as_ptr(), c"base-cache-directory".as_ptr(), cache.as_ptr(), std::ptr::null::<c_char>())
+            }
+            None => (a.webkit_website_data_manager_new_ephemeral)(),
+        };
+        let ctx = (a.webkit_web_context_new_with_website_data_manager)(manager);
+        (a.g_object_unref)(manager);
+        ctx
+    };
+    CONTEXTS.with(|c| c.borrow_mut().insert(data_dir, ctx as usize));
+    ctx
+}
+
+fn connect(obj: P, signal: &CStr, f: Callback, id: u64) {
+    // SAFETY: a signal of `obj` with a handler of the signal's signature (cast to GCallback);
+    // the data is the page's number, looked up again when it fires.
+    unsafe { (api().g_signal_connect_data)(obj, signal.as_ptr(), f, id as usize as P, std::ptr::null_mut(), 0) };
+}
+
+macro_rules! cb {
+    ($f:expr) => {
+        // SAFETY: GObject calls handlers through a generic function pointer (GCallback).
+        unsafe { std::mem::transmute::<*const (), Callback>($f as *const ()) }
+    };
+}
+
+fn create(id: u64, url: &str, data_dir: Option<PathBuf>, width: u32, height: u32, shared: Shared) {
+    let a = api();
+    let ctx = context(data_dir);
+    // SAFETY: GTK thread; the view is a child of the window, both destroyed in `close`.
+    let (win, wv) = unsafe {
+        let wv = (a.webkit_web_view_new_with_context)(ctx);
+        let settings = (a.webkit_web_view_get_settings)(wv);
+        (a.webkit_settings_set_hardware_acceleration_policy)(settings, 2);
+        (a.webkit_settings_set_enable_developer_extras)(settings, 0);
+        (a.webkit_settings_set_javascript_can_open_windows_automatically)(settings, 0);
+        let win = (a.gtk_offscreen_window_new)();
+        (a.gtk_container_add)(win, wv);
+        (a.gtk_widget_set_size_request)(wv, width as c_int, height as c_int);
+        (a.gtk_window_resize)(win, width as c_int, height as c_int);
+        (a.gtk_widget_show_all)(win);
+        (win, wv)
+    };
+    connect(win, c"damage-event", cb!(on_damage as unsafe extern "C" fn(P, P, P) -> c_int), id);
+    connect(wv, c"notify", cb!(on_notify as unsafe extern "C" fn(P, P, P)), id);
+    connect(wv, c"load-changed", cb!(on_load as unsafe extern "C" fn(P, c_int, P)), id);
+    connect(wv, c"decide-policy", cb!(on_policy as unsafe extern "C" fn(P, P, c_int, P) -> c_int), id);
+    connect(wv, c"mouse-target-changed", cb!(on_target as unsafe extern "C" fn(P, P, c_uint, P)), id);
+    connect(wv, c"context-menu", cb!(on_context_menu as unsafe extern "C" fn(P, P, P, P, P) -> c_int), id);
+    connect(wv, c"run-file-chooser", cb!(on_file_chooser as unsafe extern "C" fn(P, P, P) -> c_int), id);
+    connect(wv, c"script-dialog", cb!(on_script_dialog as unsafe extern "C" fn(P, P, P) -> c_int), id);
+    connect(wv, c"authenticate", cb!(on_authenticate as unsafe extern "C" fn(P, P, P) -> c_int), id);
+    let now = Instant::now();
+    let v = View {
+        id,
+        win,
+        wv,
+        shared,
+        width: Cell::new(width),
+        busy: Cell::new(false),
+        dirty: Cell::new(false),
+        timer: Cell::new(false),
+        last: Cell::new(now - Duration::from_secs(1)),
+        seq: Cell::new(0),
+        buttons: Cell::new(0),
+        held: RefCell::new(std::collections::VecDeque::new()),
+        pressed_at: Cell::new(now - Duration::from_secs(1)),
+        flushing: Cell::new(false),
+        started: now,
+    };
+    VIEWS.with(|m| m.borrow_mut().insert(id, Rc::new(v)));
+    let uri = CString::new(url).unwrap_or_default();
+    // SAFETY: GTK thread, a live view.
+    unsafe { (a.webkit_web_view_load_uri)(wv, uri.as_ptr()) };
+}
+
+fn command(id: u64, c: Command) {
+    let a = api();
+    if let Command::Close = c {
+        let Some(v) = VIEWS.with(|v| v.borrow_mut().remove(&id)) else { return };
+        // SAFETY: GTK thread; destroying the window destroys the view in it. Handlers that
+        // still fire find no page with this number.
+        unsafe {
+            (a.webkit_web_view_stop_loading)(v.wv);
+            (a.gtk_widget_destroy)(v.win);
+        }
+        return;
+    }
+    let Some(v) = view(id) else { return };
+    // SAFETY: GTK thread, a live view.
+    unsafe {
+        match c {
+            Command::Navigate(url) => {
+                let uri = CString::new(url).unwrap_or_default();
+                (a.webkit_web_view_load_uri)(v.wv, uri.as_ptr());
+            }
+            Command::Back => (a.webkit_web_view_go_back)(v.wv),
+            Command::Forward => (a.webkit_web_view_go_forward)(v.wv),
+            Command::Reload => (a.webkit_web_view_reload)(v.wv),
+            Command::Stop => (a.webkit_web_view_stop_loading)(v.wv),
+            Command::Resize(w, h, _scale) => {
+                v.width.set(w);
+                (a.gtk_widget_set_size_request)(v.wv, w as c_int, h as c_int);
+                (a.gtk_window_resize)(v.win, w as c_int, h as c_int);
+            }
+            Command::Input(i) => queue(id, &v, i),
+            // Only into focus: a page that lost it would drop the keys a guest types into it.
+            Command::Focus(on) => {
+                if on {
+                    focus(&v, true);
+                }
+            }
+            Command::Close => {}
+        }
+    }
+}
+
+/// The window's GdkWindow (or the view's), with a reference for the event that frees it.
+unsafe fn event_window(widget: P) -> P {
+    let a = api();
+    // SAFETY: GTK thread, a realized widget.
+    unsafe {
+        let w = (a.gtk_widget_get_window)(widget);
+        if !w.is_null() {
+            (a.g_object_ref)(w);
+        }
+        w
+    }
+}
+
+fn mask(m: Mods) -> c_uint {
+    let mut s = 0;
+    if m.shift {
+        s |= SHIFT_MASK;
+    }
+    if m.ctrl {
+        s |= CONTROL_MASK;
+    }
+    if m.alt {
+        s |= MOD1_MASK;
+    }
+    if m.meta {
+        s |= SUPER_MASK | META_MASK;
+    }
+    s
+}
+
+fn button_number(b: Button) -> c_uint {
+    match b {
+        Button::None | Button::Left => 1,
+        Button::Middle => 2,
+        Button::Right => 3,
+    }
+}
+
+/// Hands a synthesized event to the view and frees it.
+unsafe fn dispatch(v: &View, ev: P) {
+    let a = api();
+    // SAFETY: GTK thread; `ev` came from gdk_event_new and its window holds a reference.
+    unsafe {
+        (a.gtk_widget_event)(v.wv, ev);
+        (a.gdk_event_free)(ev);
+    }
+}
+
+unsafe fn pointer_device() -> P {
+    let a = api();
+    // SAFETY: GTK thread, GTK initialised.
+    unsafe { (a.gdk_seat_get_pointer)((a.gdk_display_get_default_seat)((a.gdk_display_get_default)())) }
+}
+
+fn is_key(i: &WebInput) -> bool {
+    matches!(i, WebInput::Key { .. } | WebInput::Text(_))
+}
+
+fn is_press(i: &WebInput) -> bool {
+    matches!(i, WebInput::Pointer { phase: Phase::Down | Phase::Up, .. })
+}
+
+/// Input in the order it came: keys and text within [`KEY_AFTER_PRESS`] of a press wait (and
+/// whatever comes after them waits behind them).
+fn queue(id: u64, v: &View, i: WebInput) {
+    let since = v.pressed_at.get().elapsed();
+    if !v.held.borrow().is_empty() || (is_key(&i) && since < KEY_AFTER_PRESS) {
+        v.held.borrow_mut().push_back(i);
+        flush_later(id, v, KEY_AFTER_PRESS.saturating_sub(since));
+        return;
+    }
+    send_input(v, i);
+}
+
+fn send_input(v: &View, i: WebInput) {
+    if is_press(&i) {
+        v.pressed_at.set(Instant::now());
+    }
+    // SAFETY: GTK thread, a live view.
+    unsafe { input(v, i) };
+}
+
+fn flush_later(id: u64, v: &View, wait: Duration) {
+    if !v.flushing.replace(true) {
+        // SAFETY: GTK thread; the timer's data is the page's number.
+        unsafe { (api().g_timeout_add)(wait.as_millis().max(1) as c_uint, on_flush, id as usize as P) };
+    }
+}
+
+unsafe extern "C" fn on_flush(data: P) -> c_int {
+    let id = id_of(data);
+    let Some(v) = view(id) else { return 0 };
+    v.flushing.set(false);
+    loop {
+        let next = v.held.borrow().front().cloned();
+        let Some(i) = next else { break };
+        let since = v.pressed_at.get().elapsed();
+        if is_key(&i) && since < KEY_AFTER_PRESS {
+            flush_later(id, &v, KEY_AFTER_PRESS - since);
+            break;
+        }
+        v.held.borrow_mut().pop_front();
+        send_input(&v, i);
+    }
+    0
+}
+
+unsafe fn input(v: &View, i: WebInput) {
+    let a = api();
+    let time = v.started.elapsed().as_millis() as u32;
+    // SAFETY: GTK thread; every event is filled in its public struct and dispatched once.
+    unsafe {
+        let window = event_window(v.wv);
+        if window.is_null() {
+            return;
+        }
+        (a.g_object_unref)(window);
+        match i {
+            WebInput::Pointer { phase, x, y, button, mods } => {
+                let (x, y) = (x as f64, y as f64);
+                let held = BUTTON1_MASK << (button_number(button) - 1);
+                if phase == Phase::Down {
+                    // Where the press is first (a finger has no hover before it): links and
+                    // fields under it are known.
+                    motion(v, x, y, mask(mods) | v.buttons.get(), time);
+                }
+                if phase == Phase::Move {
+                    motion(v, x, y, mask(mods) | v.buttons.get(), time);
+                    return;
+                }
+                let ev = (a.gdk_event_new)(if phase == Phase::Down { GDK_BUTTON_PRESS } else { GDK_BUTTON_RELEASE });
+                let e = &mut *(ev as *mut EventButton);
+                e.window = event_window(v.wv);
+                e.send_event = 1;
+                e.time = time;
+                e.x = x;
+                e.y = y;
+                e.x_root = x;
+                e.y_root = y;
+                e.button = button_number(button);
+                // A release says the button was held (as GDK's own do).
+                e.state = mask(mods) | v.buttons.get() | if phase == Phase::Up { held } else { 0 };
+                (a.gdk_event_set_device)(ev, pointer_device());
+                if phase == Phase::Down {
+                    v.buttons.set(v.buttons.get() | held);
+                } else {
+                    v.buttons.set(v.buttons.get() & !held);
+                }
+                dispatch(v, ev);
+                if phase == Phase::Up {
+                    // Once the page has moved its focus: can it take text there?
+                    (a.g_timeout_add)(120, on_ask_editable, v.id as usize as P);
+                }
+            }
+            WebInput::Wheel { x, y, dx, dy, mods } => {
+                let ev = (a.gdk_event_new)(GDK_SCROLL);
+                let e = &mut *(ev as *mut EventScroll);
+                e.window = event_window(v.wv);
+                e.send_event = 1;
+                e.time = time;
+                e.x = x as f64;
+                e.y = y as f64;
+                e.x_root = e.x;
+                e.y_root = e.y;
+                e.state = mask(mods);
+                e.direction = GDK_SCROLL_SMOOTH;
+                e.delta_x = dx as f64 / PX_PER_SCROLL_UNIT;
+                e.delta_y = dy as f64 / PX_PER_SCROLL_UNIT;
+                (a.gdk_event_set_device)(ev, pointer_device());
+                dispatch(v, ev);
+            }
+            WebInput::Key { key, down, mods } => {
+                let keyval = match key {
+                    Key::Enter => 0xff0d,
+                    Key::Tab if mods.shift => 0xfe20,
+                    Key::Tab => 0xff09,
+                    Key::Backspace => 0xff08,
+                    Key::Delete => 0xffff,
+                    Key::Escape => 0xff1b,
+                    Key::Left => 0xff51,
+                    Key::Up => 0xff52,
+                    Key::Right => 0xff53,
+                    Key::Down => 0xff54,
+                    Key::Home => 0xff50,
+                    Key::End => 0xff57,
+                    Key::PageUp => 0xff55,
+                    Key::PageDown => 0xff56,
+                    Key::Char(c) => (a.gdk_unicode_to_keyval)(c.to_ascii_lowercase() as u32),
+                };
+                key_event(v, keyval, down, mask(mods), time);
+            }
+            WebInput::Text(t) => {
+                for c in t.chars() {
+                    let keyval = match c {
+                        '\n' | '\r' => 0xff0d,
+                        '\t' => 0xff09,
+                        c => (a.gdk_unicode_to_keyval)(c as u32),
+                    };
+                    key_event(v, keyval, true, 0, time);
+                    key_event(v, keyval, false, 0, time);
+                }
+            }
+        }
+    }
+}
+
+/// Whether the page's focus takes text (asked in a world of its own, apart from the page's
+/// scripts).
+const EDITABLE_JS: &CStr = c"(()=>{const a=document.activeElement;return !!a&&(a.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))})()";
+
+unsafe extern "C" fn on_ask_editable(data: P) -> c_int {
+    if let Some(v) = view(id_of(data)) {
+        // SAFETY: GTK thread, a live view; the answer comes to `on_editable` with the number.
+        unsafe { (api().webkit_web_view_evaluate_javascript)(v.wv, EDITABLE_JS.as_ptr(), -1, c"n0te".as_ptr(), std::ptr::null(), std::ptr::null_mut(), on_editable, data) };
+    }
+    0
+}
+
+unsafe extern "C" fn on_editable(source: P, result: P, data: P) {
+    let a = api();
+    let mut error: P = std::ptr::null_mut();
+    // SAFETY: the evaluation's own source and result; the value is ours to release.
+    let value = unsafe { (a.webkit_web_view_evaluate_javascript_finish)(source, result, &mut error) };
+    if !error.is_null() {
+        // SAFETY: a GError we own.
+        unsafe { (a.g_error_free)(error) };
+    }
+    if value.is_null() {
+        return;
+    }
+    // SAFETY: a JSCValue we own.
+    let on = unsafe {
+        let on = (a.jsc_value_to_boolean)(value) != 0;
+        (a.g_object_unref)(value);
+        on
+    };
+    let Some(v) = view(id_of(data)) else { return };
+    let mut s = lock(&v.shared);
+    if s.editable != on {
+        s.editable = on;
+        drop(s);
+        wake();
+    }
+}
+
+unsafe fn motion(v: &View, x: f64, y: f64, state: c_uint, time: u32) {
+    let a = api();
+    // SAFETY: as in `input`.
+    unsafe {
+        let ev = (a.gdk_event_new)(GDK_MOTION_NOTIFY);
+        let e = &mut *(ev as *mut EventMotion);
+        e.window = event_window(v.wv);
+        e.send_event = 1;
+        e.time = time;
+        e.x = x;
+        e.y = y;
+        e.x_root = x;
+        e.y_root = y;
+        e.state = state;
+        (a.gdk_event_set_device)(ev, pointer_device());
+        dispatch(v, ev);
+    }
+}
+
+unsafe fn key_event(v: &View, keyval: c_uint, down: bool, state: c_uint, time: u32) {
+    let a = api();
+    // SAFETY: as in `input`; the keymap's array is freed with g_free.
+    unsafe {
+        let display = (a.gdk_display_get_default)();
+        let mut keys: *mut KeymapKey = std::ptr::null_mut();
+        let mut n: c_int = 0;
+        let mut code: u16 = 0;
+        if (a.gdk_keymap_get_entries_for_keyval)((a.gdk_keymap_get_for_display)(display), keyval, &mut keys, &mut n) != 0 && !keys.is_null() {
+            if n > 0 {
+                code = (*keys).keycode as u16;
+            }
+            (a.g_free)(keys as P);
+        }
+        let ev = (a.gdk_event_new)(if down { GDK_KEY_PRESS } else { GDK_KEY_RELEASE });
+        let e = &mut *(ev as *mut EventKey);
+        e.window = event_window(v.wv);
+        e.send_event = 1;
+        e.time = time;
+        e.state = state;
+        e.keyval = keyval;
+        e.hardware_keycode = code;
+        (a.gdk_event_set_device)(ev, (a.gdk_seat_get_keyboard)((a.gdk_display_get_default_seat)(display)));
+        dispatch(v, ev);
+    }
+}
+
+unsafe fn focus(v: &View, on: bool) {
+    let a = api();
+    // SAFETY: GTK thread; the focus event goes to the offscreen window (which then is the
+    // active window with the view focused: the page shows its caret).
+    unsafe {
+        if on {
+            (a.gtk_widget_grab_focus)(v.wv);
+        }
+        let ev = (a.gdk_event_new)(GDK_FOCUS_CHANGE);
+        let e = &mut *(ev as *mut EventFocus);
+        e.window = event_window(v.win);
+        e.send_event = 1;
+        e.focus_in = i16::from(on);
+        (a.gtk_widget_event)(v.win, ev);
+        (a.gdk_event_free)(ev);
+    }
+}
+
+// --- pictures --------------------------------------------------------------------------------------
+
+/// Something drew: a new picture soon (now, or when the last one is far enough back).
+fn picture_due(id: u64) {
+    let Some(v) = view(id) else { return };
+    v.dirty.set(true);
+    if v.busy.get() || v.timer.get() {
+        return;
+    }
+    let gap = Duration::from_millis(FRAME_GAP_MS);
+    let since = v.last.get().elapsed();
+    if since < gap {
+        v.timer.set(true);
+        let wait = (gap - since).as_millis().max(1) as c_uint;
+        // SAFETY: GTK thread; the timer's data is the page's number.
+        unsafe { (api().g_timeout_add)(wait, on_timer, id as usize as P) };
+        return;
+    }
+    snapshot(id, &v);
+}
+
+fn snapshot(id: u64, v: &View) {
+    v.busy.set(true);
+    v.dirty.set(false);
+    v.last.set(Instant::now());
+    // SAFETY: GTK thread; region VISIBLE (0), with the selection (1); the callback gets the
+    // page's number.
+    unsafe { (api().webkit_web_view_get_snapshot)(v.wv, 0, 1, std::ptr::null_mut(), on_snapshot, id as usize as P) };
+}
+
+unsafe extern "C" fn on_timer(data: P) -> c_int {
+    let id = id_of(data);
+    if let Some(v) = view(id) {
+        v.timer.set(false);
+        if v.dirty.get() && !v.busy.get() {
+            snapshot(id, &v);
+        }
+    }
+    0
+}
+
+unsafe extern "C" fn on_snapshot(source: P, result: P, data: P) {
+    let a = api();
+    let id = id_of(data);
+    let mut error: P = std::ptr::null_mut();
+    // SAFETY: the snapshot's own source and result; the surface is ours to destroy.
+    let surface = unsafe { (a.webkit_web_view_get_snapshot_finish)(source, result, &mut error) };
+    if !error.is_null() {
+        // SAFETY: a GError we own.
+        unsafe { (a.g_error_free)(error) };
+    }
+    let again = view(id).map(|v| {
+        v.busy.set(false);
+        if !surface.is_null() {
+            // SAFETY: an image surface (ARGB32, premultiplied, native byte order).
+            let pixels = unsafe { read_surface(surface) };
+            if let Some((rgba, w, h)) = pixels {
+                v.seq.set(v.seq.get() + 1);
+                let width = v.width.get();
+                let scale = if width > 0 { w as f32 / width as f32 } else { 1.0 };
+                let frame = Frame::new(v.seq.get(), w, h, scale, rgba);
+                lock(&v.shared).frame = Some(frame);
+                wake();
+            }
+        }
+        v.dirty.get()
+    });
+    if !surface.is_null() {
+        // SAFETY: our reference.
+        unsafe { (a.cairo_surface_destroy)(surface) };
+    }
+    if again == Some(true) {
+        picture_due(id);
+    }
+}
+
+/// A cairo image surface's pixels as straight RGBA.
+unsafe fn read_surface(s: P) -> Option<(Vec<u8>, u32, u32)> {
+    let a = api();
+    // SAFETY: a live image surface; rows are `stride` bytes apart, `w * 4` of them pixels.
+    unsafe {
+        (a.cairo_surface_flush)(s);
+        let (w, h, stride) = ((a.cairo_image_surface_get_width)(s), (a.cairo_image_surface_get_height)(s), (a.cairo_image_surface_get_stride)(s));
+        let data = (a.cairo_image_surface_get_data)(s);
+        if data.is_null() || w <= 0 || h <= 0 || stride < w * 4 {
+            return None;
+        }
+        let (w, h, stride) = (w as usize, h as usize, stride as usize);
+        let src = std::slice::from_raw_parts(data, stride * h);
+        Some((argb_to_rgba(src, w, h, stride), w as u32, h as u32))
+    }
+}
+
+/// Cairo's premultiplied native-endian ARGB32 (B, G, R, A in memory on little-endian) to
+/// straight RGBA.
+fn argb_to_rgba(src: &[u8], w: usize, h: usize, stride: usize) -> Vec<u8> {
+    let mut out = vec![0u8; w * h * 4];
+    for y in 0..h {
+        let row = &src[y * stride..y * stride + w * 4];
+        let dst = &mut out[y * w * 4..(y + 1) * w * 4];
+        for (d, s) in dst.chunks_exact_mut(4).zip(row.chunks_exact(4)) {
+            let px = u32::from_ne_bytes([s[0], s[1], s[2], s[3]]);
+            let (a, r, g, b) = ((px >> 24) as u8, (px >> 16) as u8, (px >> 8) as u8, px as u8);
+            if a == 255 || a == 0 {
+                d.copy_from_slice(&[r, g, b, a]);
+            } else {
+                let un = |c: u8| ((c as u32 * 255 + a as u32 / 2) / a as u32).min(255) as u8;
+                d.copy_from_slice(&[un(r), un(g), un(b), a]);
+            }
+        }
+    }
+    out
+}
+
+// --- what WebKit says ---------------------------------------------------------------------------------
+
+unsafe extern "C" fn on_damage(_w: P, _e: P, data: P) -> c_int {
+    picture_due(id_of(data));
+    0
+}
+
+unsafe extern "C" fn on_notify(_o: P, _spec: P, data: P) {
+    refresh(id_of(data));
+}
+
+unsafe extern "C" fn on_load(_wv: P, _event: c_int, data: P) {
+    refresh(id_of(data));
+}
+
+fn text(p: *const c_char) -> String {
+    if p.is_null() {
+        return String::new();
+    }
+    // SAFETY: a NUL-terminated string WebKit owns, read at once.
+    unsafe { CStr::from_ptr(p) }.to_string_lossy().into_owned()
+}
+
+/// Reads the page's address, title, loading and history into the state.
+fn refresh(id: u64) {
+    let a = api();
+    let Some(v) = view(id) else { return };
+    // SAFETY: GTK thread, a live view.
+    let (url, title, progress, loading, back, forward) = unsafe {
+        (
+            text((a.webkit_web_view_get_uri)(v.wv)),
+            text((a.webkit_web_view_get_title)(v.wv)),
+            (a.webkit_web_view_get_estimated_load_progress)(v.wv) as f32,
+            (a.webkit_web_view_is_loading)(v.wv) != 0,
+            (a.webkit_web_view_can_go_back)(v.wv) != 0,
+            (a.webkit_web_view_can_go_forward)(v.wv) != 0,
+        )
+    };
+    let mut s = lock(&v.shared);
+    let mut changed = false;
+    if !url.is_empty() && s.url != url {
+        s.url = url;
+        changed = true;
+    }
+    // A page without a title is called by its address.
+    let title = if title.trim().is_empty() { s.url.clone() } else { title };
+    if s.title != title {
+        s.title = title;
+        changed = true;
+    }
+    if (s.progress - progress).abs() > 0.01 || s.loading != loading || s.can_back != back || s.can_forward != forward {
+        s.progress = progress;
+        s.loading = loading;
+        s.can_back = back;
+        s.can_forward = forward;
+        changed = true;
+    }
+    drop(s);
+    if changed {
+        wake();
+    }
+}
+
+unsafe extern "C" fn on_policy(wv: P, decision: P, kind: c_int, data: P) -> c_int {
+    let a = api();
+    let id = id_of(data);
+    // SAFETY: GTK thread; the decision and what it points to live through the handler.
+    unsafe {
+        match kind {
+            // Navigation (0) and a new window (1).
+            0 | 1 => {
+                let action = (a.webkit_navigation_policy_decision_get_navigation_action)(decision);
+                let uri = text((a.webkit_uri_request_get_uri)((a.webkit_navigation_action_get_request)(action)));
+                let gesture = (a.webkit_navigation_action_is_user_gesture)(action) != 0;
+                if webshare::is_web(&uri) || webshare::page_internal(&uri) {
+                    if kind == 0 {
+                        (a.webkit_policy_decision_use)(decision);
+                    } else {
+                        // No second window: the page opens here.
+                        (a.webkit_policy_decision_ignore)(decision);
+                        if webshare::is_web(&uri) {
+                            let c = CString::new(uri).unwrap_or_default();
+                            (a.webkit_web_view_load_uri)(wv, c.as_ptr());
+                        }
+                    }
+                } else {
+                    (a.webkit_policy_decision_ignore)(decision);
+                    if webshare::goes_outside(&uri) && gesture {
+                        outside(id, uri);
+                    }
+                }
+                1
+            }
+            // A response the view can't show: a download, for the browser.
+            2 => {
+                if (a.webkit_response_policy_decision_is_mime_type_supported)(decision) != 0 {
+                    return 0;
+                }
+                let uri = text((a.webkit_uri_request_get_uri)((a.webkit_response_policy_decision_get_request)(decision)));
+                (a.webkit_policy_decision_ignore)(decision);
+                if webshare::is_web(&uri) {
+                    outside(id, uri);
+                }
+                1
+            }
+            _ => 0,
+        }
+    }
+}
+
+fn outside(id: u64, uri: String) {
+    if let Some(v) = view(id) {
+        lock(&v.shared).outside.push(uri);
+        wake();
+    }
+}
+
+unsafe extern "C" fn on_target(_wv: P, hit: P, _mods: c_uint, data: P) {
+    // SAFETY: the hit test result lives through the handler.
+    let ctx = unsafe { (api().webkit_hit_test_result_get_context)(hit) };
+    let cursor = if ctx & (1 << 2) != 0 {
+        Cursor::Pointer
+    } else if ctx & (1 << 5) != 0 {
+        Cursor::Text
+    } else {
+        Cursor::Default
+    };
+    let Some(v) = view(id_of(data)) else { return };
+    let mut s = lock(&v.shared);
+    if s.cursor != cursor {
+        s.cursor = cursor;
+        drop(s);
+        wake();
+    }
+}
+
+unsafe extern "C" fn on_context_menu(_wv: P, _menu: P, _event: P, _hit: P, _data: P) -> c_int {
+    1
+}
+
+unsafe extern "C" fn on_file_chooser(_wv: P, request: P, _data: P) -> c_int {
+    // SAFETY: the request lives through the handler.
+    unsafe { (api().webkit_file_chooser_request_cancel)(request) };
+    1
+}
+
+unsafe extern "C" fn on_script_dialog(_wv: P, _dialog: P, _data: P) -> c_int {
+    1
+}
+
+unsafe extern "C" fn on_authenticate(_wv: P, request: P, _data: P) -> c_int {
+    // SAFETY: the request lives through the handler.
+    unsafe { (api().webkit_authentication_request_cancel)(request) };
+    1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cairo_pixels_become_straight_rgba() {
+        // One opaque red pixel, one half-transparent premultiplied white, then 4 bytes of
+        // padding (stride 12).
+        let red = 0xFFFF_0000u32.to_ne_bytes();
+        let half = 0x8080_8080u32.to_ne_bytes();
+        let src = [red, half, [9, 9, 9, 9]].concat();
+        assert_eq!(argb_to_rgba(&src, 2, 1, 12), vec![255, 0, 0, 255, 255, 255, 255, 128]);
+    }
+}
