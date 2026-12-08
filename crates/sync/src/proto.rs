@@ -136,6 +136,12 @@ pub enum Live {
     /// person's (they suggest it when asked for a name); to guests and owners the person's name
     /// only (`device` empty).
     Names { device: String, person: String },
+    /// "Follow me", which the guest can't end (added after 0.47; older peers can't decode it
+    /// and ignore it: their guests don't follow). An own device asks the owner to lead its
+    /// guests in `notebook` (all of them, also later ones, or only `guest`) with that device's
+    /// view (`on`) or to let them go; the owner tells each guest it leads (`guest` None there).
+    /// Never accepted from a guest: a guest can't lead anyone.
+    Lead { notebook: String, guest: Option<String>, on: bool },
 }
 
 /// A guest of the owner as its own devices hear of it ([`Live::Guests`]).

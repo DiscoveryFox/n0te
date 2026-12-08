@@ -887,3 +887,116 @@ fn guests_see_the_persons_name_own_devices_the_device_name_and_renames_apply_at_
     let laptop = engine(&rl, "Laptop");
     assert_eq!(laptop.names().1, "Felix F.");
 }
+
+/// Presence events at `rx` until it is quiet for `ms` (their viewports).
+fn presences(rx: &Receiver<Event>, ms: u64) -> Vec<[f32; 4]> {
+    let mut out = Vec::new();
+    while let Ok(e) = rx.recv_timeout(Duration::from_millis(ms)) {
+        if let Event::Presence { viewport, .. } = e {
+            out.push(viewport);
+        }
+    }
+    out
+}
+
+#[test]
+fn the_owner_leads_guests_one_or_all_also_unshared_and_again_after_they_reconnect() {
+    let (ro, ra, rb) = (root("ld-o"), root("ld-a"), root("ld-b"));
+    let owner = engine(&ro, "Laptop");
+    let (nb, s1) = notebook_with_strokes(&ro, "Führung", 1);
+    let (mia, ben) = (engine(&ra, "Mia"), engine(&rb, "Ben"));
+    let owner_events = owner.events().unwrap();
+    let (mia_events, ben_events) = (mia.events().unwrap(), ben.events().unwrap());
+    let link = owner.create_invite(&nb, Role::Read, 0).unwrap();
+    mia.join(&link).unwrap();
+    ben.join(&link).unwrap();
+    wait("both in", || owner.status().guests.len() == 2);
+    let mia_dev = mia.node_id();
+    // The owner keeps where it looks to itself: those it leads still get it.
+    owner.set_share_view(false);
+    assert!(owner.set_lead(&nb, Some("not an id"), true).is_err());
+
+    // One guest: Mia is told who leads, and gets the owner's view; Ben gets nothing.
+    owner.set_lead(&nb, Some(&mia_dev), true).unwrap();
+    let e = wait_event(&mia_events, "mia led", |e| matches!(e, Event::Led { .. }));
+    assert_eq!(e, Event::Led { device: owner.node_id(), notebook: nb.clone(), on: true });
+    assert_eq!(owner.leading(&nb), (false, vec![mia_dev.clone()]));
+    owner.send_presence(&nb, Some(&s1), [1.0, 2.0, 301.0, 402.0], 1.0, None);
+    wait_event(&mia_events, "the owner's view at mia", |e| matches!(e, Event::Presence { viewport, sheet: Some(_), .. } if viewport[0] == 1.0));
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(ben_events.try_iter().all(|e| !matches!(e, Event::Led { .. } | Event::Presence { sheet: Some(_), .. })), "ben isn't led and doesn't see the unshared view");
+
+    // Mia's connection goes (her rights change, she reconnects): led again at once, with the
+    // owner's last view, without the owner doing anything.
+    let invite = owner.list_invites()[0].id.clone();
+    owner.set_role(&invite, Role::ReadWrite).unwrap();
+    wait_event(&mia_events, "free while away", |e| matches!(e, Event::Led { on: false, .. }));
+    wait_event(&mia_events, "led again", |e| matches!(e, Event::Led { on: true, .. }));
+    wait_event(&mia_events, "the last view again", |e| matches!(e, Event::Presence { viewport, .. } if viewport[0] == 1.0));
+
+    // Everyone: Ben too (and guests coming later); ending "everyone" leaves Mia's own lead.
+    wait("both back", || owner.status().guests.len() == 2);
+    owner.set_lead(&nb, None, true).unwrap();
+    wait_event(&ben_events, "ben led", |e| matches!(e, Event::Led { on: true, .. }));
+    wait_event(&ben_events, "ben gets the owner's view", |e| matches!(e, Event::Presence { viewport, .. } if viewport[0] == 1.0));
+    assert_eq!(owner.leading(&nb), (true, vec![mia_dev.clone()]));
+    owner.set_lead(&nb, None, false).unwrap();
+    wait_event(&ben_events, "ben free", |e| matches!(e, Event::Led { on: false, .. }));
+    // Let go while the view isn't shared: the owner's frame goes from his screen.
+    wait_event(&ben_events, "frame gone", |e| matches!(e, Event::Presence { sheet: None, .. }));
+    owner.set_lead(&nb, Some(&mia_dev), false).unwrap();
+    wait_event(&mia_events, "mia free", |e| matches!(e, Event::Led { on: false, .. }));
+    assert_eq!(owner.leading(&nb), (false, vec![]));
+    owner.send_presence(&nb, Some(&s1), [5.0, 5.0, 305.0, 405.0], 1.0, None);
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(mia_events.try_iter().all(|e| !matches!(e, Event::Presence { sheet: Some(_), .. })), "not led and not shared: nothing");
+
+    // A guest can't lead: its lead goes to nobody, and the owner is never led.
+    mia.set_lead(&nb, None, true).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    assert!(owner_events.try_iter().all(|e| !matches!(e, Event::Led { .. })));
+    assert!(ben_events.try_iter().all(|e| !matches!(e, Event::Led { .. })));
+}
+
+#[test]
+fn the_tablet_leads_a_guest_of_the_laptop_with_the_tablets_own_view() {
+    let (rl, rt, rg) = (root("tl-l"), root("tl-t"), root("tl-g"));
+    let laptop = engine(&rl, "Laptop");
+    let mut tablet = engine(&rt, "Tablet");
+    pair(&laptop, &tablet);
+    wait("online", || laptop.devices().iter().all(|d| d.online) && tablet.devices().iter().all(|d| d.online));
+    let (nb, sheet) = notebook_with_strokes(&rl, "Seminar", 1);
+    wait("the tablet has the notebook", || strokes(&rt, &nb, &sheet) == 1);
+    let guest = engine(&rg, "Mia");
+    let events = guest.events().unwrap();
+    guest.join(&laptop.create_invite(&nb, Role::Read, 0).unwrap()).unwrap();
+    wait("the tablet sees the laptop's guest", || tablet.status().guests.iter().any(|g| g.device == guest.node_id()));
+
+    // The tablet leads her (she is the laptop's guest): she follows "the owner", i.e. the
+    // laptop, which shows her the tablet's view and not its own.
+    tablet.set_lead(&nb, Some(&guest.node_id()), true).unwrap();
+    let e = wait_event(&events, "led through the laptop", |e| matches!(e, Event::Led { .. }));
+    assert_eq!(e, Event::Led { device: laptop.node_id(), notebook: nb.clone(), on: true });
+    assert_eq!(tablet.leading(&nb), (false, vec![guest.node_id()]));
+    assert_eq!(laptop.leading(&nb), (false, vec![]), "the laptop doesn't lead her itself");
+    laptop.send_presence(&nb, Some(&sheet), [9.0, 9.0, 309.0, 409.0], 1.0, None);
+    tablet.send_presence(&nb, Some(&sheet), [1.0, 2.0, 301.0, 402.0], 1.0, None);
+    let e = wait_event(&events, "the tablet's view", |e| matches!(e, Event::Presence { viewport, .. } if viewport[0] == 1.0));
+    assert!(matches!(&e, Event::Presence { device, .. } if *device == laptop.node_id()), "as the owner's: {e:?}");
+    laptop.send_presence(&nb, Some(&sheet), [9.0, 9.0, 309.0, 409.0], 1.0, None);
+    assert!(presences(&events, 500).iter().all(|v| v[0] != 9.0), "not the laptop's own view while the tablet leads");
+
+    // The laptop takes over: she stays led, now with the laptop's view; the tablet no longer
+    // leads her.
+    laptop.set_lead(&nb, Some(&guest.node_id()), true).unwrap();
+    wait_event(&events, "the laptop's view", |e| matches!(e, Event::Presence { viewport, .. } if viewport[0] == 9.0));
+    wait("the tablet let go", || tablet.leading(&nb).1.is_empty());
+    laptop.set_lead(&nb, Some(&guest.node_id()), false).unwrap();
+    wait_event(&events, "free", |e| matches!(e, Event::Led { on: false, .. }));
+
+    // The tablet leads everyone; when the tablet goes, she is free again.
+    tablet.set_lead(&nb, None, true).unwrap();
+    wait_event(&events, "led by the tablet", |e| matches!(e, Event::Led { on: true, .. }));
+    tablet.shutdown();
+    wait_event(&events, "free when the tablet went", |e| matches!(e, Event::Led { on: false, .. }));
+}

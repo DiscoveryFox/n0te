@@ -111,4 +111,14 @@ fn gui_session_gets_events_and_sends_live_commands() {
     let tablet_id = tablet.node_id();
     writeln!(session, "{}", serde_json::to_string(&["open", tablet_id.as_str(), "nb1"]).unwrap()).unwrap();
     recv_until(&tablet_events, "open request", |e| matches!(e, Event::OpenRequest { notebook, .. } if notebook == "nb1"));
+
+    // "Alle folgen mir" and one guest, as the apps ask for it and read it back.
+    let leads = |nb: &str| -> Value { serde_json::from_str(request(&sock, &["leads-json", nb])["out"].as_str().unwrap()).unwrap() };
+    assert_eq!(leads("nb1"), serde_json::json!({ "all": false, "guests": [] }));
+    assert_eq!(request(&sock, &["lead", "nb1", "on"])["ok"], true);
+    assert_eq!(request(&sock, &["lead", "nb1", "on", tablet_id.as_str()])["ok"], true);
+    assert_eq!(leads("nb1"), serde_json::json!({ "all": true, "guests": [tablet_id] }));
+    assert_eq!(request(&sock, &["lead", "nb1", "off"])["ok"], true);
+    assert_eq!(request(&sock, &["lead", "nb1", "on", "kein-gerät"])["ok"], false);
+    assert_eq!(leads("nb1")["all"], false);
 }

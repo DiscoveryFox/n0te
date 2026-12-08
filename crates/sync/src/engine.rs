@@ -270,6 +270,14 @@ struct Inner {
     synced_dirty: AtomicBool,
     /// The guests of our own devices (connected, waiting), as they last told us.
     remote: Mutex<HashMap<EndpointId, (Vec<RemoteGuest>, Vec<RemoteGuest>)>>,
+    /// Who leads our guests' views ([`Engine::set_lead`]): notebook → all its guests (None) or
+    /// one (Some(id)) → the leader (None: this device; Some: an own device, through us).
+    leads: Mutex<HashMap<String, HashMap<Option<String>, Option<EndpointId>>>>,
+    /// The last presence (encoded) of this device (None) and of each own device per notebook:
+    /// a guest that starts to be led gets the leader's view at once.
+    presence: Mutex<HashMap<(Option<EndpointId>, String), Vec<u8>>>,
+    /// As a guest: the notebooks whose owner leads our view.
+    led: Mutex<HashSet<String>>,
 }
 
 /// Blobs waited for on behalf of peers at most (each a few bytes of bookkeeping).
@@ -420,6 +428,9 @@ impl Engine {
             synced: Mutex::new(std::fs::read(synced_path(&root_for_synced)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()),
             synced_dirty: AtomicBool::new(false),
             remote: Mutex::new(HashMap::new()),
+            leads: Mutex::new(HashMap::new()),
+            presence: Mutex::new(HashMap::new()),
+            led: Mutex::new(HashSet::new()),
         });
         // Changes made before we started count as seen; the first announce covers them.
         for id in inner.lib.notebook_ids().unwrap_or_default() {
@@ -665,15 +676,19 @@ impl Engine {
     /// laser pointer, to all devices (and guests) with that notebook.
     pub fn send_presence(&self, notebook: &str, sheet: Option<&str>, viewport: [f32; 4], zoom: f32, laser: Option<[f32; 2]>) {
         let live = Live::Presence { notebook: notebook.into(), sheet: sheet.map(Into::into), viewport, zoom, laser };
-        if self.inner.share_view.load(Ordering::Relaxed) {
-            self.inner.send_live(notebook, None, live);
-        } else {
-            // Not to our guests: only own devices (and, as a guest, the owner).
-            let bytes = proto::encode(&live);
-            for s in self.inner.sessions_for(notebook).into_iter().filter(|s| !matches!(s.kind, Kind::Guest { .. })) {
-                s.send(Msg::Live(bytes.clone()));
-            }
-        }
+        let inner = &self.inner;
+        inner.presence.lock().expect("presence").insert((None, notebook.to_string()), proto::encode(&live));
+        let share = inner.share_view.load(Ordering::Relaxed);
+        // Own devices (and, as a guest, the owner) always; our guests when we share our view or
+        // lead them, never while an own device leads them (they follow its view then).
+        inner.send_live_if(
+            notebook,
+            |s| match s.kind {
+                Kind::Guest { .. } => inner.leader_of(notebook, &s.id()).map_or(share, |l| l.is_none()),
+                _ => true,
+            },
+            live,
+        );
     }
 
     /// Whether our guests see where we look (presence); own devices always do. Turned off,
@@ -683,7 +698,10 @@ impl Engine {
         if was && !on {
             let sessions: Vec<Arc<Session>> = self.inner.sessions.lock().expect("sessions").values().cloned().collect();
             for s in sessions {
-                if let Kind::Guest { notebook, .. } = &s.kind {
+                // (Guests we lead keep following.)
+                if let Kind::Guest { notebook, .. } = &s.kind
+                    && self.inner.leader_of(notebook, &s.id()).is_none()
+                {
                     s.send(Msg::Live(proto::encode(&Live::Presence { notebook: notebook.clone(), sheet: None, viewport: [0.0; 4], zoom: 1.0, laser: None })));
                 }
             }
@@ -822,6 +840,35 @@ impl Engine {
     pub fn set_follow(&self, device: &str, on: bool) -> Result<()> {
         self.own_session(device)?.send(Msg::Follow { on });
         Ok(())
+    }
+
+    /// Makes guests follow this device's view (`on`), or lets them go: one guest (`guest`, its
+    /// id) or all of `notebook`'s, also those who come later. Their app follows and can't end
+    /// it ([`Event::Led`]); our presence reaches them even when we don't share our view. Guests
+    /// connected to an own device (the laptop's, seen on the tablet) are led through it, with
+    /// this device's view. It lasts while the engine runs (a guest coming back is led again);
+    /// turning it off ends only what this device leads (the last to lead wins).
+    pub fn set_lead(&self, notebook: &str, guest: Option<&str>, on: bool) -> Result<()> {
+        if let Some(g) = guest {
+            parse_id(g)?;
+        }
+        let inner = &self.inner;
+        inner.lead(notebook, guest, on, None);
+        let relay = proto::encode(&Live::Lead { notebook: notebook.into(), guest: guest.map(str::to_string), on });
+        for s in inner.sessions_for(notebook).into_iter().filter(|s| s.kind == Kind::Own) {
+            s.send(Msg::Live(relay.clone()));
+        }
+        Ok(())
+    }
+
+    /// What this device leads in `notebook` ([`Engine::set_lead`]): all guests, and the guests
+    /// led one by one (ids).
+    pub fn leading(&self, notebook: &str) -> (bool, Vec<String>) {
+        let leads = self.inner.leads.lock().expect("leads");
+        let Some(m) = leads.get(notebook) else { return (false, Vec::new()) };
+        let mut one: Vec<String> = m.iter().filter(|(_, l)| l.is_none()).filter_map(|(g, _)| g.clone()).collect();
+        one.sort();
+        (m.get(&None) == Some(&None), one)
     }
 
     fn own_session(&self, device: &str) -> Result<Arc<Session>> {
@@ -1506,10 +1553,16 @@ async fn run_session(inner: Arc<Inner>, peer: EndpointId, kind: Kind, est: Estab
             // Our guests, so it shows them too; and our names (the person's is a suggestion there).
             inner.relay_guests();
             session.send(Msg::Live(proto::encode(&Live::Names { device: inner.device_name(), person: inner.person.lock().expect("person").clone() })));
+            // The guests this device leads, so it leads its guests too.
+            for (notebook, guest) in inner.my_leads() {
+                session.send(Msg::Live(proto::encode(&Live::Lead { notebook, guest, on: true })));
+            }
         }
         Kind::Guest { invite, notebook, .. } => {
             (inner.emit)(Event::GuestJoined { invite: invite.clone(), notebook: notebook.clone(), name: session.name(), device: session.id() });
             inner.relay_guests();
+            // Led (all guests, or it before it went): it follows again at once.
+            inner.tell_lead(&session, notebook, None);
         }
         Kind::Host { notebook, .. } => (inner.emit)(Event::HostOnline { notebook: notebook.clone(), online: true }),
     }
@@ -1885,12 +1938,18 @@ impl Inner {
                     if let Some((g, w)) = self.remote.lock().expect("remote").remove(&s.peer) {
                         self.tell_remote_changes(&g, &w, &[], &[]);
                     }
+                    // The guests it led here are free (it leads them again when it comes back).
+                    self.drop_leads_of(s.peer);
                 }
                 Kind::Guest { invite, notebook, .. } => {
                     (self.emit)(Event::GuestLeft { invite: invite.clone(), notebook: notebook.clone(), device: s.id() });
                     self.relay_guests();
                 }
-                Kind::Host { notebook, .. } => (self.emit)(Event::HostOnline { notebook: notebook.clone(), online: false }),
+                Kind::Host { notebook, .. } => {
+                    (self.emit)(Event::HostOnline { notebook: notebook.clone(), online: false });
+                    // Led by the owner: free while it's away (it leads again when it's back).
+                    self.on_led(s, notebook.clone(), false);
+                }
             }
         }
     }
@@ -2335,6 +2394,111 @@ impl Inner {
         }
     }
 
+    // --- leading guests' views ([`Engine::set_lead`]) -----------------------------------------
+
+    /// Who leads guest `guest` in `nb`: None (nobody), Some(None) this device, Some(Some(id))
+    /// an own device. A lead of that guest goes before one of all guests.
+    fn leader_of(&self, nb: &str, guest: &str) -> Option<Option<EndpointId>> {
+        let leads = self.leads.lock().expect("leads");
+        let m = leads.get(nb)?;
+        m.get(&Some(guest.to_string())).or_else(|| m.get(&None)).copied()
+    }
+
+    /// The leads this device started: (notebook, guest or None for all).
+    fn my_leads(&self) -> Vec<(String, Option<String>)> {
+        let leads = self.leads.lock().expect("leads");
+        leads.iter().flat_map(|(nb, m)| m.iter().filter(|(_, l)| l.is_none()).map(|(g, _)| (nb.clone(), g.clone()))).collect()
+    }
+
+    /// Starts or ends a lead (`leader` None: this device; ending only ends that leader's) and
+    /// tells the guests connected here whose state changed.
+    fn lead(&self, nb: &str, guest: Option<&str>, on: bool, leader: Option<EndpointId>) {
+        let guests: Vec<Arc<Session>> = self.sessions_for(nb).into_iter().filter(|s| matches!(s.kind, Kind::Guest { .. })).collect();
+        let before: Vec<Option<Option<EndpointId>>> = guests.iter().map(|s| self.leader_of(nb, &s.id())).collect();
+        {
+            let mut leads = self.leads.lock().expect("leads");
+            let m = leads.entry(nb.to_string()).or_default();
+            let key = guest.map(str::to_string);
+            if on {
+                m.insert(key, leader);
+            } else if m.get(&key) == Some(&leader) {
+                m.remove(&key);
+            }
+            if m.is_empty() {
+                leads.remove(nb);
+            }
+        }
+        for (s, was) in guests.iter().zip(before) {
+            self.tell_lead(s, nb, was);
+        }
+    }
+
+    /// Guest session `s` in `nb`, led by `was` until now: told when it starts or stops being
+    /// led; a new leader's view goes to it at once. Let go while we don't share our view, our
+    /// frame goes from its screen.
+    fn tell_lead(&self, s: &Session, nb: &str, was: Option<Option<EndpointId>>) {
+        let now = self.leader_of(nb, &s.id());
+        if now.is_some() != was.is_some() {
+            s.send(Msg::Live(proto::encode(&Live::Lead { notebook: nb.to_string(), guest: None, on: now.is_some() })));
+        }
+        match now {
+            Some(l) if now != was => {
+                if let Some(p) = self.presence.lock().expect("presence").get(&(l, nb.to_string())).cloned() {
+                    s.send(Msg::Live(p));
+                }
+            }
+            None if was.is_some() && !self.share_view.load(Ordering::Relaxed) => {
+                s.send(Msg::Live(proto::encode(&Live::Presence { notebook: nb.to_string(), sheet: None, viewport: [0.0; 4], zoom: 1.0, laser: None })));
+            }
+            _ => {}
+        }
+    }
+
+    /// Own device `peer` went: what it led here ends.
+    fn drop_leads_of(&self, peer: EndpointId) {
+        let theirs: Vec<(String, Option<String>)> = {
+            let leads = self.leads.lock().expect("leads");
+            leads.iter().flat_map(|(nb, m)| m.iter().filter(|(_, l)| **l == Some(peer)).map(|(g, _)| (nb.clone(), g.clone()))).collect()
+        };
+        for (nb, g) in theirs {
+            self.lead(&nb, g.as_deref(), false, Some(peer));
+        }
+        self.presence.lock().expect("presence").retain(|(d, _), _| *d != Some(peer));
+    }
+
+    /// An own device's view (`live`, a presence in `nb`): kept, and passed on to the guests it
+    /// leads here, as ours (they follow their owner).
+    fn pass_presence(&self, peer: EndpointId, nb: &str, live: &Live) {
+        let bytes = proto::encode(live);
+        self.presence.lock().expect("presence").insert((Some(peer), nb.to_string()), bytes);
+        if self.leads.lock().expect("leads").get(nb).is_some_and(|m| m.values().any(|l| *l == Some(peer))) {
+            self.send_live_if(nb, |s| matches!(s.kind, Kind::Guest { .. }) && self.leader_of(nb, &s.id()) == Some(Some(peer)), live.clone());
+        }
+    }
+
+    /// Live to the sessions with `nb` that `to` picks (by the whole session, not only its kind,
+    /// unlike [`Inner::send_live_to`]): as a datagram, or as a message when it doesn't fit.
+    fn send_live_if(&self, nb: &str, to: impl Fn(&Session) -> bool, live: Live) {
+        let bytes = proto::encode(&live);
+        for s in self.sessions_for(nb).into_iter().filter(|s| to(s)) {
+            let fits = s.conn.max_datagram_size().is_some_and(|m| bytes.len() <= m);
+            if !fits || s.conn.send_datagram(Bytes::from(bytes.clone())).is_err() {
+                s.send(Msg::Live(bytes.clone()));
+            }
+        }
+    }
+
+    /// As a guest: the owner (`s`) leads our view in `notebook`, or let go.
+    fn on_led(&self, s: &Session, notebook: String, on: bool) {
+        let changed = {
+            let mut led = self.led.lock().expect("led");
+            if on { led.insert(notebook.clone()) } else { led.remove(&notebook) }
+        };
+        if changed {
+            (self.emit)(Event::Led { device: s.id(), notebook, on });
+        }
+    }
+
     // --- live ------------------------------------------------------------------------------
 
     fn send_live(&self, nb: &str, except: Option<EndpointId>, live: Live) {
@@ -2369,6 +2533,10 @@ impl Inner {
                 self.send_live_to(&nb, None, |k| *k == Kind::Own, Live::Relay { guest: s.id(), live: proto::encode(&live) });
             }
         }
+        // An own device's view also goes to the guests it leads here.
+        if let (Kind::Own, Live::Presence { notebook, .. }) = (&s.kind, &live) {
+            self.pass_presence(s.peer, notebook, &live);
+        }
         match live {
             Live::Guests { guests, waiting } if s.kind == Kind::Own => self.on_remote_guests(s.peer, guests, waiting),
             Live::Names { device, person } => self.on_names(s, device, person),
@@ -2391,6 +2559,10 @@ impl Inner {
                     }
                 }
             }
+            // "Follow me": an own device leads our guests with its view; the owner leads ours (we
+            // are its guest). Never from a guest: it can't lead the owner or other guests.
+            Live::Lead { notebook, guest, on } if s.kind == Kind::Own => self.lead(&notebook, guest.as_deref(), on, Some(s.peer)),
+            Live::Lead { notebook, on, .. } if matches!(s.kind, Kind::Host { .. }) && s.kind.covers(&notebook) => self.on_led(s, notebook, on),
             Live::Presence { notebook, sheet, viewport, zoom, laser } if s.kind.covers(&notebook) => {
                 (self.emit)(Event::Presence { device: s.id(), notebook, sheet, viewport, zoom, laser });
             }

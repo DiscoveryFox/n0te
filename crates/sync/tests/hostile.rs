@@ -178,6 +178,50 @@ fn a_rogue_paired_device_cannot_break_the_engine_or_escape_the_library() {
     let _ = std::fs::remove_dir_all(&rb);
 }
 
+/// A guest that sends "follow me" (which its app never does): neither the owner nor the other
+/// guests are led.
+#[test]
+fn a_guest_can_never_lead_the_owner_or_the_other_guests() {
+    let (ro, rg) = (root("lead-o"), root("lead-g"));
+    let owner = engine(&ro, "Laptop");
+    let lib = Library::open(&ro).unwrap();
+    let nb = lib.create_notebook("Geteilt").unwrap();
+    nb.add_sheet(None, 0, &SheetSpec::a4(Background::Grid)).unwrap();
+    lib.save_notebook(&nb).unwrap();
+    let nb = nb.id();
+    let owner_events = owner.events().unwrap();
+    let link = owner.create_invite(&nb, n0te_sync::Role::ReadWrite, 0).unwrap();
+    let mia = engine(&rg, "Mia");
+    let mia_events = mia.events().unwrap();
+    mia.join(&link).unwrap();
+    wait("mia is in", || owner.status().guests.len() == 1);
+    let mia_dev = mia.node_id();
+    let signed = SignedInvite::parse_link(&link).unwrap();
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    rt.block_on(async {
+        let ep = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled).bind_addr("127.0.0.1:0").unwrap().alpns(vec![ALPN.to_vec()]).bind().await.unwrap();
+        let conn = ep.connect(owner.addr(), ALPN).await.unwrap();
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        proto::write_msg(&mut send, &Msg::Hello { proto: proto::PROTO, name: "Ben".into(), addr: ep.addr(), auth: Auth::Guest { invite: proto::encode(&signed) } }).await.unwrap();
+        let welcome = proto::read_msg(&mut recv).await.unwrap();
+        assert!(matches!(welcome, Msg::Welcome { .. }), "{welcome:?}");
+        for guest in [None, Some(mia_dev.clone()), Some(owner.node_id())] {
+            let lead = proto::encode(&Live::Lead { notebook: nb.clone(), guest, on: true });
+            proto::write_msg(&mut send, &Msg::Live(lead.clone())).await.unwrap();
+            let _ = conn.send_datagram(lead.into());
+        }
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        conn.close(0u32.into(), b"done");
+        ep.close().await;
+    });
+    assert!(owner_events.try_iter().all(|e| !matches!(e, n0te_sync::Event::Led { .. })), "the owner is never led");
+    assert!(mia_events.try_iter().all(|e| !matches!(e, n0te_sync::Event::Led { .. })), "nor is another guest");
+    assert_eq!(owner.leading(&nb), (false, vec![]));
+    drop((owner, mia));
+    let _ = std::fs::remove_dir_all(&ro);
+    let _ = std::fs::remove_dir_all(&rg);
+}
+
 #[test]
 fn strangers_get_a_reject_not_a_session() {
     let ra = root("stranger");
