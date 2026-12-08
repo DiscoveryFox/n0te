@@ -1360,6 +1360,11 @@ class NotebookActivity : ComponentActivity() {
         var drop by mutableStateOf<Drop?>(null)
         var inlineRename by mutableStateOf<String?>(null)
         var confirmDelete by mutableStateOf<String?>(null)
+        /** The outline's "Auswählen": the pages picked to turn, move or delete together (null: not picking). */
+        var picking by mutableStateOf<Set<String>?>(null)
+        /** Picking: "Löschen" tapped once (a second tap deletes), the places to move to shown. */
+        var pickDelete by mutableStateOf(false)
+        var pickMove by mutableStateOf(false)
         /** Top and bottom of each outline row in the sidebar's scrolled content (px). */
         val rowBounds = HashMap<String, Pair<Float, Float>>()
 
@@ -1907,6 +1912,20 @@ class NotebookActivity : ComponentActivity() {
             status = if (then != null) "Ausschnitt eingefügt" else "Ausschnitt kopiert · zum Einfügen den Finger auf die Stelle halten"
             N0te.main.removeCallbacks(clearStatus)
             N0te.main.postDelayed(clearStatus, 3500)
+            // A cut-out kept on the clipboard can be saved as a picture too (for 8 s).
+            if (then == null) { snipBar = true; N0te.main.removeCallbacks(clearSnipBar); N0te.main.postDelayed(clearSnipBar, 8000) }
+        }
+
+        /** After a cut-out: "Als Bild speichern" for a moment. */
+        var snipBar by mutableStateOf(false)
+        val clearSnipBar = Runnable { snipBar = false }
+
+        /** Saves a picture under Pictures/n0te and offers it to the share sheet. */
+        fun savePicture(bytes: () -> ByteArray, mime: String) {
+            SavePicture.save(this@NotebookActivity, bytes, mime) { r ->
+                r.onSuccess { uri -> flash("Als Bild gespeichert: Bilder/n0te"); SavePicture.share(this@NotebookActivity, uri, mime) }
+                    .onFailure { flash("Bild nicht gespeichert: ${it.message}") }
+            }
         }
 
         /**
@@ -2440,6 +2459,18 @@ class NotebookActivity : ComponentActivity() {
                             undoLabel = null
                             model?.undoDelete { ok -> if (!ok) flash("Nichts zum Rückgängigmachen") else undoSheet?.let { view.showPage(it) } }
                         }
+                    }
+                }
+                if (snipBar) Row(
+                    Modifier.align(Alignment.BottomCenter).padding(bottom = 132.dp).bar(16f).padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Ausschnitt in der Zwischenablage", color = Ui.Chalk, fontSize = 14.sp, fontFamily = Type.Sans)
+                    Spacer(Modifier.width(14.dp))
+                    Btn("Als Bild speichern", BtnKind.PRIMARY) {
+                        snipBar = false
+                        val blob = N0te.clip?.image?.blob
+                        if (blob == null) flash("Kein Ausschnitt da") else savePicture({ java.io.File(N0te.library.blobPath(blob)).readBytes() }, "image/jpeg")
                     }
                 }
                 status?.let {
@@ -3722,7 +3753,9 @@ class NotebookActivity : ComponentActivity() {
                 }
                 // A page or a group more; all groups folded or unfolded.
                 if (!readOnly) Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(1.dp).background(Ui.Border))
-                if (!readOnly) Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 10.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (!readOnly && picking != null) PickBar()
+                else if (!readOnly) Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 10.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FootBtn(Glyph.CHECK, "Auswählen") { picking = emptySet(); pickDelete = false; pickMove = false; held = null }
                     FootBtn(Glyph.PLUS, "Seite") { addPage("below") }
                     FootBtn(Glyph.GROUP, "Gruppe") { addPage("group") }
                     Spacer(Modifier.weight(1f))
@@ -3769,6 +3802,58 @@ class NotebookActivity : ComponentActivity() {
                 .padding(horizontal = 10.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                 GlyphIcon(g, Ui.Chalk, 15.dp)
                 Text(label, color = Ui.Chalk, fontSize = 12.5.sp, modifier = Modifier.padding(start = 6.dp))
+            }
+        }
+
+        /**
+         * The outline picking pages: turn them, move them (to the start, the end or into a group),
+         * delete them; each one step of the undo timeline. "Alle" picks every page.
+         */
+        @Composable
+        fun PickBar() {
+            val picked = picking ?: return
+            val pages = rows.filterIsInstance<FfiOutlineRow.Sheet>()
+            val chosen = pages.filter { it.node in picked }.map { it.node }
+            fun done() { picking = null; pickDelete = false; pickMove = false }
+            Text(if (chosen.isEmpty()) "Seiten antippen zum Auswählen" else if (chosen.size == 1) "1 Seite ausgewählt" else "${chosen.size} Seiten ausgewählt",
+                color = Ui.Muted, fontSize = 11.5.sp, modifier = Modifier.padding(start = 16.dp, top = 8.dp))
+            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+            androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(start = 12.dp, end = 10.dp, top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                FootBtn(Glyph.CHECK, if (chosen.size == pages.size) "Keine" else "Alle") { picking = if (chosen.size == pages.size) emptySet() else pages.map { it.node }.toSet(); pickDelete = false }
+                if (chosen.isNotEmpty()) {
+                    FootBtn(Glyph.RELOAD, "Drehen ↻") { turnPages(chosen, 1) }
+                    FootBtn(Glyph.UNDO, "↺") { turnPages(chosen, -1) }
+                    FootBtn(Glyph.DOWN, "Verschieben") { pickMove = !pickMove; pickDelete = false }
+                    FootBtn(Glyph.TRASH, if (pickDelete) "Wirklich löschen?" else "Löschen") {
+                        when {
+                            chosen.size >= pages.size -> flash("Die letzte Seite eines Notizbuchs bleibt: nicht alle löschen")
+                            !pickDelete -> pickDelete = true
+                            else -> model?.deleteNodes(chosen) { n -> flash(if (n == 1) "1 Seite gelöscht · Rückgängig mit ↶" else "$n Seiten gelöscht · Rückgängig mit ↶"); done() }
+                        }
+                    }
+                }
+                FootBtn(Glyph.CLOSE, "Fertig") { done() }
+            }
+            if (pickMove && chosen.isNotEmpty()) Column(Modifier.padding(start = 12.dp, end = 10.dp, top = 6.dp)) {
+                val groups = rows.filterIsInstance<FfiOutlineRow.Group>()
+                val places = listOf<Triple<String, String?, Int>>(Triple("An den Anfang", null, 0), Triple("Ans Ende", null, Int.MAX_VALUE)) +
+                    groups.map { Triple("In „${it.title.ifBlank { "Gruppe" }}“", it.node, Int.MAX_VALUE) }
+                places.forEach { (label, parent, index) ->
+                    Text(label, color = Ui.Chalk, fontSize = 13.sp, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable {
+                        model?.moveNodes(chosen, parent, index) { n -> flash(if (n == 1) "1 Seite verschoben" else "$n Seiten verschoben"); done() }
+                    }.padding(horizontal = 10.dp, vertical = 8.dp))
+                }
+            }
+        }
+
+        /** Turns pages with what is on them; says what happened (boards and split PDF pages stay). */
+        fun turnPages(nodes: List<String>, quarters: Int) {
+            model?.turnPages(nodes, quarters) { r ->
+                when {
+                    r == null -> flash("Drehen ging nicht")
+                    r.sheets.isEmpty() -> flash(if (nodes.size == 1) "Diese Seite dreht sich nicht (Board, oder PDF mit eingefügtem Platz)" else "Keine dieser Seiten dreht sich")
+                    else -> flash((if (r.sheets.size == 1) "Seite gedreht" else "${r.sheets.size} Seiten gedreht") + (if (r.refused > 0u) " · ${r.refused} nicht (Board oder PDF mit eingefügtem Platz)" else ""))
+                }
             }
         }
 
@@ -4414,6 +4499,8 @@ class NotebookActivity : ComponentActivity() {
                                 if (inlineRename != node && up != null && up.changedToUpIgnoreConsumed() && !up.isConsumed && (up.position - down.position).getDistance() < slop) {
                                     held = null
                                     confirmDelete = null
+                                    val picked = picking
+                                    if (picked != null && r is FfiOutlineRow.Sheet) { picking = if (node in picked) picked - node else picked + node; pickDelete = false; return@awaitEachGesture }
                                     when (r) {
                                         is FfiOutlineRow.Group -> model?.setCollapsed(r.node, !r.collapsed)
                                         is FfiOutlineRow.Sheet -> view.scrollTo(r.sheetId)
@@ -4421,8 +4508,8 @@ class NotebookActivity : ComponentActivity() {
                                 }
                                 return@awaitEachGesture
                             }
-                            // Read-only guests: no quick actions, no moving pages.
-                            if (readOnly) return@awaitEachGesture
+                            // Read-only guests: no quick actions, no moving pages (nor while picking pages).
+                            if (readOnly || picking != null) return@awaitEachGesture
                             haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
                             held = node; confirmDelete = null; inlineRename = null
                             dragNode = node; dragMoved = false
@@ -4453,6 +4540,7 @@ class NotebookActivity : ComponentActivity() {
                             isDragged -> Ui.Elevated
                             isInto -> Ui.Red.copy(alpha = 0.28f)
                             isHeld -> Ui.Elevated
+                            picking?.contains(node) == true -> Ui.Red.copy(alpha = 0.22f)
                             r is FfiOutlineRow.Sheet && n == currentPage -> Ui.Elevated
                             else -> Color.Transparent
                         }
@@ -4495,6 +4583,12 @@ class NotebookActivity : ComponentActivity() {
                                 if (meta.isNotEmpty()) Text(meta.joinToString(" · "), color = if (here) Ui.Red else Ui.Muted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                             if (r.node in marks) Box(Modifier.padding(start = 6.dp)) { GlyphIcon(Glyph.MARK, Ui.Red, 15.dp) }
+                            // Picking: a ring, ticked when picked.
+                            picking?.let { picked ->
+                                Box(Modifier.padding(start = 8.dp).size(20.dp).clip(CircleShape).background(if (r.node in picked) Ui.Red else Color.Transparent).border(1.5.dp, if (r.node in picked) Ui.Red else Ui.Muted, CircleShape), contentAlignment = Alignment.Center) {
+                                    if (r.node in picked) GlyphIcon(Glyph.CHECK, Ui.Black, 13.dp)
+                                }
+                            }
                         }
                     }
                 }
@@ -4576,6 +4670,8 @@ class NotebookActivity : ComponentActivity() {
                 LabeledBtn(Glyph.COPY, "Kopieren") { view.copySelection(cut = false) { canPaste = true; view.clearSelection(); flash("Kopiert · zum Einfügen den Finger auf die Stelle halten") } }
                 LabeledBtn(Glyph.CUT, "Ausschneiden") { view.copySelection(cut = true) { canPaste = true; flash("Ausgeschnitten · zum Einfügen den Finger auf die Stelle halten") } }
                 LabeledBtn(Glyph.TRASH, "Löschen") { view.deleteSelection() }
+                // The selection's area as a picture: Bilder/n0te, then the share sheet.
+                LabeledBtn(Glyph.PICTURE, "Als Bild") { view.pictureOfSelection { bmp -> if (bmp == null) flash("Hier ist nichts für ein Bild") else savePicture({ SavePicture.png(bmp) }, "image/png") } }
                 LabeledBtn(Glyph.LAPTOP, "Laptop") { sendSelectionToLaptop() }
                 LabeledBtn(Glyph.TEXT, "LaTeX") { recognizeSelection() }
                 // Handwriting → text: read line by line, edited in a dialog, a text box in its place.
@@ -4727,6 +4823,12 @@ class NotebookActivity : ComponentActivity() {
                     val t = rows.filterIsInstance<FfiOutlineRow.Sheet>().firstOrNull { it.node == p.node }?.title ?: ""
                     renaming = p.node to t
                 }
+            }
+            if (!p.isBoard) {
+                // Really turned: what is on it turns too (Hoch/Quer above only changes the format).
+                MenuDivider()
+                Item(Glyph.RELOAD, "Seite drehen ↻", "Um 90° mit allem darauf, auch das PDF") { menu = null; turnPages(listOf(p.node), 1) }
+                Item(Glyph.UNDO, "Zurückdrehen ↺", "Um 90° gegen den Uhrzeigersinn") { menu = null; turnPages(listOf(p.node), -1) }
             }
             MenuDivider()
             val placed = model?.placed.orEmpty()

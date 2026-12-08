@@ -30,21 +30,54 @@ object TextBoxes {
     /** A line that is only a display formula. */
     private val DISPLAY = Regex("^\\$\\$[^$]+\\$\\$$")
 
-    fun draw(c: Canvas, boxes: List<FfiTextBox>, skip: String? = null) {
+    fun draw(c: Canvas, boxes: List<FfiTextBox>, skip: String? = null, skipAll: Set<String> = emptySet()) {
         for (b in boxes) {
-            if (b.id == skip) continue
+            if (b.id == skip || b.id in skipAll) continue
             val layout = layout(b)
             c.save()
             c.translate(b.x, b.y)
+            // Turned about its top-left corner (core turn: text turns about that corner).
+            if (b.angle != 0f) c.rotate(Math.toDegrees(b.angle.toDouble()).toFloat())
             layout.draw(c)
             c.restore()
         }
     }
 
-    /** The box's area on its sheet (an empty box keeps one line's height, so it can be hit). */
-    fun bounds(b: FfiTextBox): android.graphics.RectF {
+    /** The upright box on its sheet (an empty box keeps one line's height, so it can be hit). */
+    fun upright(b: FfiTextBox): android.graphics.RectF {
         val h = layout(b).height.toFloat().coerceAtLeast(b.size * 1.5f)
         return android.graphics.RectF(b.x, b.y, b.x + b.w, b.y + h)
+    }
+
+    /** The area the box covers on its sheet: upright, or around it as it is turned. */
+    fun bounds(b: FfiTextBox): android.graphics.RectF {
+        val r = upright(b)
+        if (b.angle == 0f) return r
+        val q = uniffi.n0te_ffi.turnedCorners(r.left, r.top, r.width(), r.height(), b.angle, false)
+        return android.graphics.RectF(minOf(q[0], q[2], q[4], q[6]), minOf(q[1], q[3], q[5], q[7]), maxOf(q[0], q[2], q[4], q[6]), maxOf(q[1], q[3], q[5], q[7]))
+    }
+
+    /** Sheet point (x, y) in the box's own upright frame (relative to its top-left corner). */
+    fun local(b: FfiTextBox, x: Float, y: Float): Pair<Float, Float> {
+        val dx = x - b.x; val dy = y - b.y
+        if (b.angle == 0f) return dx to dy
+        val c = kotlin.math.cos(b.angle); val s = kotlin.math.sin(b.angle)
+        return (c * dx + s * dy) to (-s * dx + c * dy)
+    }
+
+    /** Whether sheet point (x, y) lies on the box (turned as it is), [slack] points around counted in. */
+    fun contains(b: FfiTextBox, x: Float, y: Float, slack: Float): Boolean {
+        val (lx, ly) = local(b, x, y)
+        val r = upright(b)
+        return lx >= -slack && ly >= -slack && lx <= r.width() + slack && ly <= r.height() + slack
+    }
+
+    /** Its middle on the sheet (where it lies, turned). */
+    fun middle(b: FfiTextBox): Pair<Float, Float> {
+        val r = upright(b)
+        val c = kotlin.math.cos(b.angle); val s = kotlin.math.sin(b.angle)
+        val hx = r.width() / 2; val hy = r.height() / 2
+        return (b.x + c * hx - s * hy) to (b.y + s * hx + c * hy)
     }
 
     private fun layout(b: FfiTextBox): StaticLayout {
