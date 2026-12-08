@@ -49,6 +49,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -2435,15 +2436,27 @@ class NotebookActivity : ComponentActivity() {
                 // Slide mode (Slides.kt): presenting shows only its controls.
                 slides?.let { s ->
                     @Suppress("UNUSED_VARIABLE") val moved = modelTick
+                    @Suppress("UNUSED_VARIABLE") val ticked = tick
                     val list = Slides.list(model?.placed.orEmpty(), Slides.sides)
                     val i = list.indexOf(s.sheet)
                     if (s.present) {
-                        PresentControls(Slides.counter(list, s.sheet), i > 0, i in 0 until list.size - 1,
-                            when (tool) { NotebookView.Tool.PEN -> 0; NotebookView.Tool.LASER -> 1; NotebookView.Tool.ERASER -> 2; else -> -1 }, { turnSlide(it) },
-                            { t -> tool = when (t) { 1 -> NotebookView.Tool.LASER; 2 -> NotebookView.Tool.ERASER; else -> NotebookView.Tool.PEN }; applyTools() }, { stopSlides(true) })
+                        val inking = tool == NotebookView.Tool.PEN || tool == NotebookView.Tool.MARKER
+                        val pen = Slides.Pen(Tools.inks.toList(), if (inking && freeInk == null) colorIdx else -1, Tools.widths.toList(), if (freeWidth == null) widthIdx else -1)
+                        // A colour or width picked while presenting: the pen as in the bar (the editor shows it afterwards).
+                        val ink = { if (!inking) tool = NotebookView.Tool.PEN; applyTools(); tick++ }
+                        PresentControls(stage, Slides.counter(list, s.sheet), i > 0, i in 0 until list.size - 1,
+                            when (tool) { NotebookView.Tool.PEN -> 0; NotebookView.Tool.LASER -> 1; NotebookView.Tool.ERASER -> 2; else -> -1 },
+                            pen, Slides.fit, Slides.hide, presentWake, Slides.Actions(
+                                turn = { turnSlide(it) },
+                                pick = { t -> tool = when (t) { 1 -> NotebookView.Tool.LASER; 2 -> NotebookView.Tool.ERASER; else -> NotebookView.Tool.PEN }; applyTools() },
+                                pickInk = { c -> colorIdx = c; freeInk = null; ink() },
+                                pickWidth = { w -> widthIdx = w; freeWidth = null; ink() },
+                                setFit = { f -> setSlideFit(f) },
+                                setHide = { h -> setSlideHide(h) },
+                                stop = { stopSlides(true) }))
                         return@Box
                     }
-                    SlideBar(Slides.counter(list, s.sheet), i > 0, i in 0 until list.size - 1, Modifier.align(Alignment.BottomCenter).padding(bottom = 64.dp), { turnSlide(it) }, { startSlides(true) }, { stopSlides(false) })
+                    SlideBar(Slides.counter(list, s.sheet), i > 0, i in 0 until list.size - 1, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 14.dp), { turnSlide(it) }, { startSlides(true) }, { stopSlides(false) })
                 }
                 if (headUp) PaneHead(Modifier.align(Alignment.TopCenter).padding(top = barDp + 8.dp))
                 val sideTop = maxOf(barDp + 8.dp, 16.dp) + (if (headUp) 48.dp else 0.dp)
@@ -3427,6 +3440,10 @@ class NotebookActivity : ComponentActivity() {
                 Settings.set("slides_sides", !Slides.sides); tick++
                 slides?.let { s -> model?.let { m -> if (s.sheet !in Slides.list(m.placed, Slides.sides)) m.placed.firstOrNull { it.sheetId == s.sheet }?.let { p -> m.placed.firstOrNull { it.node == p.mainNode }?.let { showSlide(it.sheetId) } } } }
             }
+            // Presenting: how the slide fills the screen, the controls fading.
+            Section("Präsentieren: Folie anpassen")
+            FitChips(Slides.fit) { setSlideFit(it) }
+            Item(Glyph.HAND, "Knöpfe ausblenden", trailing = if (Slides.hide) "AN" else "AUS") { setSlideHide(!Slides.hide) }
             MenuDivider()
             if (!inBoard) {
                 Section("Standard beim Öffnen")
@@ -5095,6 +5112,22 @@ class NotebookActivity : ComponentActivity() {
 
         /** Slide mode (Slides.kt): presenting or editing, the slide shown. */
         var slides by mutableStateOf<Slides.State?>(null)
+        /** Presenting: where the view put the slide and its controls (NotebookView.stage). */
+        var stage by mutableStateOf<uniffi.n0te_ffi.FfiStage?>(null)
+        /** Presenting: finger taps on the slide (they bring faded controls back). */
+        var presentWake by mutableIntStateOf(0)
+
+        /** How a presented slide fills the screen (kept in the settings); the slide fits anew. */
+        fun setSlideFit(f: String) {
+            Settings.set("slides_fit", f); tick++
+            panes.forEach { p -> p.view.slideFit = f; if (p.slides?.present == true) p.view.fitSlide() }
+        }
+
+        /** "Knöpfe ausblenden" on or off (kept in the settings). */
+        fun setSlideHide(h: Boolean) {
+            Settings.set("slides_hide", h); tick++
+            panes.forEach { p -> p.view.slideHide = h; if (p.slides?.present == true) p.view.fitSlide() }
+        }
 
         /** Slide mode on, at the page in view; [present]: immersive, without bars. */
         fun startSlides(present: Boolean) {
@@ -5106,6 +5139,10 @@ class NotebookActivity : ComponentActivity() {
             menu = null
             if (lock != NotebookView.Lock.NONE) applyLock(NotebookView.Lock.NONE)
             view.onSlideSwipe = { turnSlide(it) }
+            view.onPresentTap = { presentWake++ }
+            view.onStage = { stage = it }
+            view.slideFit = Slides.fit
+            view.slideHide = Slides.hide
             showSlide(sheet)
             if (present != (was?.present == true)) presentPane(this, present)
             view.presenting = present
@@ -5136,7 +5173,7 @@ class NotebookActivity : ComponentActivity() {
             if (p.isBoard) { view.slide = null; view.enterBoard(p); return }
             if (view.board != null) view.exitBoard()
             view.slide = android.graphics.RectF(p.rect)
-            view.post { view.fitSheet(p, whole = true) }
+            view.post { view.fitSlide() }
         }
 
         /** The slide's place after the pages moved (added, folded); a slide that is gone gives way to the first. */
