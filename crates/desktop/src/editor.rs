@@ -659,7 +659,7 @@ fn on_off(on: bool) -> &'static str {
 }
 
 /// The zoom: lock it, fit the page, a few zooms.
-fn zoom_menu<'a>(_app: &'a App, o: &'a Open) -> Element<'a, Message> {
+fn zoom_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
     let zoom = (o.camera.zoom * 100.0).round() as i32;
     let locked = o.zoom_lock;
     let mut presets = row![].spacing(6);

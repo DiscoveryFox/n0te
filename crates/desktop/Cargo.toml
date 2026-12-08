@@ -54,7 +54,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globali
 # QR scanning: WinRT MediaCapture + MediaFrameReader (webcam/win.rs).
 # Native file dialogs (dialogs.rs): IFileOpenDialog; page OCR (Media_Ocr) and the recogniser's language;
 # the touch keyboard (UI_ViewManagement InputPane).
-windows = { version = "0.62", features = ["Devices_Enumeration", "Foundation", "Foundation_Collections", "Foundation_Numerics", "Globalization", "Graphics_Imaging", "Media_Capture", "Media_Capture_Frames", "Media_MediaProperties", "Media_Ocr", "Security_Cryptography", "Storage_Streams", "UI", "UI_Input_Inking", "UI_ViewManagement"] }
+windows = { version = "0.62", features = ["Devices_Enumeration", "Foundation", "Foundation_Collections", "Foundation_Numerics", "Globalization", "Graphics_Imaging", "Media_Capture", "Media_Capture_Frames", "Media_MediaProperties", "Media_Ocr", "Security_Cryptography", "Storage_Streams", "UI", "UI_Input_Inking", "UI_ViewManagement", "Win32_Foundation", "Win32_System_Com", "Win32_System_WinRT", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_WindowsAndMessaging"] }
 windows-collections = "0.3"
 windows-numerics = "0.3"
 # Updates from GitHub releases (updater.rs): the reqwest/rustls iroh already uses, ring as crypto.
