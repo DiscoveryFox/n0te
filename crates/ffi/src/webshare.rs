@@ -114,6 +114,18 @@ pub fn web_frame_size(w: u32, h: u32) -> Vec<u32> {
     vec![w, h]
 }
 
+/// Whether a picture from the owner (`w` × `h` px by its header, `bytes` long) may be decoded.
+#[uniffi::export]
+pub fn web_frame_ok(w: u32, h: u32, bytes: u64) -> bool {
+    webshare::frame_ok(w, h, usize::try_from(bytes).unwrap_or(usize::MAX))
+}
+
+/// The longest text a guest may type into the owner's page in one go (characters).
+#[uniffi::export]
+pub fn web_text_max() -> u32 {
+    webshare::GUEST_TEXT_MAX as u32
+}
+
 /// Whether the next picture is due (`since_ms` since the last went, negative: none yet).
 #[uniffi::export]
 pub fn web_frame_due(since_ms: i64, dirty: bool, busy: bool) -> bool {
@@ -179,5 +191,7 @@ mod tests {
         assert_eq!(web_to_page(320.0, 300.0, vec![0.0, 100.0, 640.0, 400.0], 2560, 1600), vec![1280.0, 800.0]);
         assert!(!web_inside(1.0, 1.0, vec![]));
         assert_eq!(web_rules().max_w, 1280);
+        assert!(web_frame_ok(1280, 800, 100_000) && !web_frame_ok(5000, 10, 100) && !web_frame_ok(10, 10, u64::MAX));
+        assert_eq!(web_text_max(), 256);
     }
 }

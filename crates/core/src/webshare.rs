@@ -88,7 +88,7 @@ pub enum Key {
 }
 
 /// The longest text one [`WebInput::Text`] may bring from a guest.
-pub const GUEST_TEXT_MAX: usize = 2000;
+pub const GUEST_TEXT_MAX: usize = 256;
 
 impl WebInput {
     /// The same input with its position inside a `w` × `h` page px view and sizes that make
@@ -106,16 +106,29 @@ impl WebInput {
         }
     }
 
-    /// Whether a guest with write rights may send this to the owner's page: pointing, scrolling,
-    /// typing and editing keys, but no shortcut that reaches past the page (paste would put the
-    /// owner's clipboard into it, copy/cut overwrite it, Ctrl+P/S/O … open the browser's
-    /// dialogs), only Ctrl/Cmd + A, Z, Y (select all, undo, redo); text without control
-    /// characters and at most [`GUEST_TEXT_MAX`] characters.
+    /// Whether a guest with write rights may send this to the owner's page (a whitelist):
+    /// - pointing with the main button (a finger, the pen) or none (hovering): no middle click
+    ///   (on Linux it pastes the owner's selection), no right click (the browser's menu);
+    /// - scrolling;
+    /// - the arrows, Home/End, PageUp/PageDown, also with Shift and/or Ctrl (selecting, moving
+    ///   by words); Backspace, Delete, Enter, Tab, Escape without any modifier (Shift+Delete
+    ///   cuts, Shift+Insert pastes: no other key and no other combination);
+    /// - Ctrl/Cmd + A, Z, Y (select all, undo, redo; with Shift too) and no other shortcut:
+    ///   paste would put the owner's clipboard into the page, copy/cut overwrite it,
+    ///   Ctrl+P/S/O … open the browser's dialogs;
+    /// - text without control characters (but line breaks and tabs), at most
+    ///   [`GUEST_TEXT_MAX`] characters.
     pub fn guest_safe(&self) -> bool {
+        let moving = |m: &Mods| !m.alt && !m.meta;
+        let plain = |m: &Mods| *m == Mods::NONE;
         match self {
-            WebInput::Pointer { .. } | WebInput::Wheel { .. } => true,
-            WebInput::Key { key: Key::Char(c), mods, .. } => !mods.alt && matches!(c.to_ascii_lowercase(), 'a' | 'z' | 'y'),
-            WebInput::Key { mods, .. } => !mods.alt,
+            WebInput::Pointer { button, .. } => matches!(button, Button::Left | Button::None),
+            WebInput::Wheel { .. } => true,
+            WebInput::Key { key, mods, .. } => match key {
+                Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End | Key::PageUp | Key::PageDown => moving(mods),
+                Key::Backspace | Key::Delete | Key::Enter | Key::Tab | Key::Escape => plain(mods),
+                Key::Char(c) => !mods.alt && (mods.ctrl || mods.meta) && matches!(c.to_ascii_lowercase(), 'a' | 'z' | 'y'),
+            },
             WebInput::Text(t) => t.chars().count() <= GUEST_TEXT_MAX && t.chars().all(|c| !c.is_control() || c == '\n' || c == '\t'),
         }
     }
@@ -202,6 +215,51 @@ pub const REFRESH_MS: i64 = 2000;
 pub const QUALITY: u8 = 70;
 /// A picture at most (bytes): receivers drop larger ones.
 pub const MAX_FRAME: usize = 4 << 20;
+/// A picture at most this wide and tall (px): receivers drop larger ones before decoding them.
+pub const MAX_SIDE: u32 = 4096;
+
+/// Whether a picture that came (`bytes` long, `w` × `h` px as its header says) may be decoded:
+/// a guest's defence against an owner sending huge ones.
+pub fn frame_ok(w: u32, h: u32, bytes: usize) -> bool {
+    w > 0 && h > 0 && w <= MAX_SIDE && h <= MAX_SIDE && bytes <= MAX_FRAME
+}
+
+/// A guest's input allowance (the owner's side keeps one per guest): at most [`INPUTS_PER_S`]
+/// inputs and [`CHARS_PER_S`] typed characters a second (bursts up to a second's worth, one
+/// text of [`GUEST_TEXT_MAX`] at most); what is more is dropped.
+#[derive(Debug, Clone, Copy)]
+pub struct Allowance {
+    inputs: f32,
+    chars: f32,
+    at_ms: u64,
+}
+
+pub const INPUTS_PER_S: f32 = 60.0;
+pub const CHARS_PER_S: f32 = 200.0;
+
+impl Allowance {
+    pub fn new(now_ms: u64) -> Allowance {
+        Allowance { inputs: INPUTS_PER_S, chars: GUEST_TEXT_MAX as f32, at_ms: now_ms }
+    }
+
+    /// Whether `input` may go now (`now_ms` on a steady clock); takes its share if so.
+    pub fn take(&mut self, input: &WebInput, now_ms: u64) -> bool {
+        let dt = now_ms.saturating_sub(self.at_ms) as f32 / 1000.0;
+        self.at_ms = self.at_ms.max(now_ms);
+        self.inputs = (self.inputs + dt * INPUTS_PER_S).min(INPUTS_PER_S);
+        self.chars = (self.chars + dt * CHARS_PER_S).min(GUEST_TEXT_MAX as f32);
+        let chars = match input {
+            WebInput::Text(t) => t.chars().count() as f32,
+            _ => 0.0,
+        };
+        if self.inputs < 1.0 || chars > self.chars {
+            return false;
+        }
+        self.inputs -= 1.0;
+        self.chars -= chars;
+        true
+    }
+}
 
 /// A page shared in a notebook: its address and title, the view's size in page px.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -222,9 +280,19 @@ impl Page {
 }
 
 /// A guest's input for a shared page of `w` × `h` page px as the owner takes it: None when a
-/// guest may not send it ([`WebInput::guest_safe`]), else inside the page ([`WebInput::clamped`]).
+/// guest may not send it ([`WebInput::guest_safe`]), else inside the page ([`WebInput::clamped`]),
+/// pointing and scrolling with Shift at most (Ctrl/Cmd + click opens links elsewhere, Ctrl +
+/// wheel zooms the owner's page).
 pub fn for_guest(input: WebInput, w: u32, h: u32) -> Option<WebInput> {
-    input.guest_safe().then(|| input.clamped(w.max(1) as f32 - 1.0, h.max(1) as f32 - 1.0))
+    if !input.guest_safe() {
+        return None;
+    }
+    let shift = |m: Mods| Mods { shift: m.shift, ..Mods::NONE };
+    Some(match input.clamped(w.max(1) as f32 - 1.0, h.max(1) as f32 - 1.0) {
+        WebInput::Pointer { phase, x, y, button, mods } => WebInput::Pointer { phase, x, y, button, mods: shift(mods) },
+        WebInput::Wheel { x, y, dx, dy, mods } => WebInput::Wheel { x, y, dx, dy, mods: shift(mods) },
+        other => other,
+    })
 }
 
 /// The size of the picture of a `w` × `h` page view: as it is, or scaled down (keeping its
@@ -378,6 +446,66 @@ mod tests {
         assert_eq!(for_guest(tap(f32::NAN, 3.0), 800, 600), Some(tap(0.0, 3.0)));
         assert_eq!(for_guest(WebInput::Key { key: Key::Char('v'), down: true, mods: Mods { ctrl: true, ..Mods::NONE } }, 800, 600), None);
         assert_eq!(for_guest(WebInput::Text("ok".into()), 0, 0), Some(WebInput::Text("ok".into())));
+    }
+
+    #[test]
+    fn guests_click_only_with_the_main_button_and_use_only_the_whitelisted_keys() {
+        let click = |button: Button| WebInput::Pointer { phase: Phase::Down, x: 1.0, y: 1.0, button, mods: Mods::NONE };
+        assert!(click(Button::Left).guest_safe() && click(Button::None).guest_safe());
+        assert!(!click(Button::Middle).guest_safe(), "a middle click pastes the owner's selection on Linux");
+        assert!(!click(Button::Right).guest_safe(), "no browser menu");
+        let key = |key: Key, mods: Mods| WebInput::Key { key, down: true, mods };
+        let (shift, ctrl, alt, meta) = (Mods { shift: true, ..Mods::NONE }, Mods { ctrl: true, ..Mods::NONE }, Mods { alt: true, ..Mods::NONE }, Mods { meta: true, ..Mods::NONE });
+        let both = Mods { shift: true, ctrl: true, ..Mods::NONE };
+        // Moving and selecting: plain, Shift, Ctrl, both; never Alt or Cmd.
+        for k in [Key::Left, Key::Right, Key::Up, Key::Down, Key::Home, Key::End, Key::PageUp, Key::PageDown] {
+            for m in [Mods::NONE, shift, ctrl, both] {
+                assert!(key(k, m).guest_safe(), "{k:?} {m:?}");
+            }
+            assert!(!key(k, alt).guest_safe() && !key(k, meta).guest_safe(), "{k:?}");
+        }
+        // Editing keys only plain (Shift+Delete cuts into the owner's clipboard).
+        for k in [Key::Backspace, Key::Delete, Key::Enter, Key::Tab, Key::Escape] {
+            assert!(key(k, Mods::NONE).guest_safe(), "{k:?}");
+            for m in [shift, ctrl, alt, meta, both] {
+                assert!(!key(k, m).guest_safe(), "{k:?} {m:?}");
+            }
+        }
+        // Select all, undo, redo with Ctrl or Cmd (and Shift); nothing else, no letters alone.
+        assert!(key(Key::Char('a'), ctrl).guest_safe() && key(Key::Char('z'), meta).guest_safe() && key(Key::Char('z'), both).guest_safe());
+        for c in ['v', 'c', 'x', 'p', 's', 'o', 'w', 't', 'n', 'l'] {
+            assert!(!key(Key::Char(c), ctrl).guest_safe() && !key(Key::Char(c), meta).guest_safe(), "{c}");
+        }
+        assert!(!key(Key::Char('a'), Mods::NONE).guest_safe(), "letters come as text");
+        assert!(!key(Key::Char('z'), Mods { ctrl: true, alt: true, ..Mods::NONE }).guest_safe());
+        // The owner's side keeps Shift on a click, nothing else.
+        let ctrl_click = WebInput::Pointer { phase: Phase::Down, x: 1.0, y: 1.0, button: Button::Left, mods: Mods { shift: true, ctrl: true, meta: true, ..Mods::NONE } };
+        assert_eq!(for_guest(ctrl_click, 10, 10), Some(WebInput::Pointer { phase: Phase::Down, x: 1.0, y: 1.0, button: Button::Left, mods: shift }));
+        assert_eq!(for_guest(click(Button::Middle), 10, 10), None);
+        assert!(!WebInput::Text("x".repeat(GUEST_TEXT_MAX + 1)).guest_safe() && WebInput::Text("x".repeat(GUEST_TEXT_MAX)).guest_safe());
+    }
+
+    #[test]
+    fn a_guest_sends_at_most_sixty_inputs_and_two_hundred_characters_a_second() {
+        let tap = WebInput::Pointer { phase: Phase::Move, x: 1.0, y: 1.0, button: Button::Left, mods: Mods::NONE };
+        let mut a = Allowance::new(1000);
+        let went = (0..200).filter(|_| a.take(&tap, 1000)).count();
+        assert_eq!(went, 60, "a second's worth at once, the rest dropped");
+        assert!(!a.take(&tap, 1005));
+        assert!(a.take(&tap, 1020), "it comes back over time");
+        let mut a = Allowance::new(0);
+        assert!(a.take(&WebInput::Text("x".repeat(GUEST_TEXT_MAX)), 0), "one long text");
+        assert!(!a.take(&WebInput::Text("x".repeat(10)), 10), "then the characters are spent");
+        assert!(a.take(&WebInput::Text("x".repeat(100)), 510), "half a second later: a hundred");
+        assert!(!a.take(&WebInput::Text("x".repeat(100)), 520));
+    }
+
+    #[test]
+    fn a_picture_too_large_is_not_decoded() {
+        assert!(frame_ok(1280, 800, 200_000));
+        assert!(frame_ok(MAX_SIDE, MAX_SIDE, MAX_FRAME));
+        assert!(!frame_ok(MAX_SIDE + 1, 10, 1000) && !frame_ok(10, 60_000, 1000) && !frame_ok(0, 10, 10));
+        assert!(!frame_ok(100, 100, MAX_FRAME + 1));
     }
 
     #[test]
