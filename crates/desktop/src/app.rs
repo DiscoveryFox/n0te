@@ -215,6 +215,9 @@ pub enum Message {
     DesignSave(bool),
     DesignDiscard,
     DesignCopy(String),
+    /// A design's file handed out: saved to the export folder ("Öffnen" shows it; the iPad's
+    /// share sheet).
+    DesignShare(String),
     DesignDelete(Option<String>),
     DesignDeleteConfirmed(String),
     DecorShow(bool),
@@ -2176,6 +2179,19 @@ impl App {
                 if let Some(t) = theme::all().into_iter().find(|t| t.id == id) {
                     self.say(tr("Design kopiert: auf dem Tablet unter Einstellungen › Design › Aus Zwischenablage einfügen"));
                     return iced::clipboard::write(t.json.clone());
+                }
+            }
+            Message::DesignShare(id) => {
+                if let Some(t) = theme::all().into_iter().find(|t| t.id == id) {
+                    let path = free_path(&self.export_dir, &format!("n0te-Design {}", t.title()), "json");
+                    match n0te_core::store::write_atomic(&path, t.json.as_bytes()) {
+                        Ok(()) => {
+                            self.say(trf("Design gespeichert: {}", &[&path.display()]));
+                            // "Öffnen": its folder (the file opens in n0te's import); on the iPad the share sheet.
+                            self.last_export = Some(if cfg!(target_os = "ios") { path.clone() } else { path.parent().map(Path::to_path_buf).unwrap_or(path) });
+                        }
+                        Err(e) => self.say(trf("Speichern ging nicht: {}", &[&e])),
+                    }
                 }
             }
             Message::DesignDelete(id) => self.design_deleting = id,

@@ -204,6 +204,32 @@ fn the_settings_are_a_screen_of_sections_and_back_goes_where_they_came_from() {
     assert!(!h.app.show_settings && matches!(h.app.screen, Screen::Library));
 }
 
+/// Every design card has "Teilen", built-in ones too: the design's file goes to the export
+/// folder ("Öffnen" shows it), and it imports again.
+#[test]
+fn any_design_is_shared_as_a_file_from_its_card() {
+    use n0te_desktop::theme;
+    let _turn = THEME.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut h, root, _nb) = blank_notebook("design-share");
+    h.app.export_dir = root.join("exports");
+    std::fs::create_dir_all(&h.app.export_dir).unwrap();
+    h.message(Message::Back);
+    h.message(Message::ShowSettings(true));
+    h.message(Message::SettingsUi(Msg::Section(Section::Design)));
+    h.frame();
+    assert!(shows(&mut h, "Teilen"), "a share action on the cards");
+    // The Christmas design (a built-in, special one) shared from its card.
+    let t = theme::builtins().iter().find(|t| t.id == "christmas").expect("built in");
+    h.message(Message::DesignShare(t.id.clone()));
+    let files: Vec<std::path::PathBuf> = std::fs::read_dir(&h.app.export_dir).unwrap().flatten().map(|e| e.path()).collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    assert_eq!(files[0].extension().and_then(|e| e.to_str()), Some("json"));
+    let back = n0te_core::design::parse(&std::fs::read_to_string(&files[0]).unwrap()).expect("imports again");
+    assert_eq!(back.design.preview, t.preview, "with its card square");
+    assert!(h.app.last_export.is_some(), "\"Öffnen\" shows where it went");
+    h.message(Message::ShowSettings(false));
+}
+
 /// Whether `label` shows, in whatever case the design writes it.
 fn shows(h: &mut Harness, label: &str) -> bool {
     [label.to_string(), n0te_desktop::theme::cased(label), label.to_uppercase(), label.to_lowercase()].iter().any(|l| h.find(l.as_str()).is_some())

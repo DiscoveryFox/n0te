@@ -863,29 +863,41 @@ fn group<'a>(title: &str, cards: Vec<Element<'a, Message>>) -> Element<'a, Messa
     column![container(caption(title)).padding(Padding { left: 4.0, ..Padding::ZERO }), Row::with_children(cards).spacing(12).wrap().vertical_spacing(12)].spacing(8).into()
 }
 
+/// How tall a design card is (all the same, whatever they say): miniature, name, two lines
+/// about it, who made it, the actions.
+pub const CARD_H: f32 = 10.0 + 86.0 + 28.0 + 30.0 + 15.0 + 30.0 + 10.0;
+
 /// A design as a card (StyleCard): its miniature, name (the red dot when it is the one in use),
-/// one line about it, who made it; an imported one can be copied out and deleted. `wide`: the
-/// big one in the import preview.
+/// two lines about it, who made it, and "Teilen" (every design; an imported one can be copied
+/// out and deleted too). Every card is as big as the others: the rows are there when empty.
+/// `wide`: the big one in the import preview (as tall as it needs).
 pub fn style_card(t: &'static Palette, wide: bool, pick: bool, own: bool) -> Element<'static, Message> {
     let on = theme::p().id == t.id;
     let mut name = row![text(t.title().to_string()).font(theme::title_font()).size(15).color(p().text).wrapping(Wrapping::None).width(Length::Fill)].align_y(Alignment::Center);
     if on {
         name = name.push(dot(8.0, p().accent));
     }
-    let mut col = column![miniature(t, if wide { 150.0 } else { 86.0 }), container(name).padding(Padding { top: 8.0, ..Padding::ZERO })];
-    if !t.about().is_empty() {
-        col = col.push(text(t.about().to_string()).size(12).line_height(LineHeight::Absolute(15.0.into())).color(p().muted));
+    let mut col = column![miniature(t, if wide { 150.0 } else { 86.0 }), container(name).height(28).padding(Padding { top: 8.0, ..Padding::ZERO })];
+    let about = text(t.about().to_string()).size(12).line_height(LineHeight::Absolute(15.0.into())).color(p().muted);
+    let by = text(if t.author.is_empty() { String::new() } else { trf("von {}", &[&t.author]) }).size(11).color(p().muted).wrapping(Wrapping::None);
+    if wide {
+        col = col.push(about).push(by);
+    } else {
+        // Two lines about it at most (the rest is cut), one for who made it: always there.
+        col = col.push(container(about).height(30).clip(true)).push(container(by).height(15).clip(true));
     }
-    if !t.author.is_empty() {
-        col = col.push(text(trf("von {}", &[&t.author])).size(11).color(p().muted));
-    }
-    if own {
-        col = col.push(row![card_action(tr("Kopieren"), p().text, Message::DesignCopy(t.id.clone())), card_action(tr("Löschen"), p().accent, Message::DesignDelete(Some(t.id.clone())))].spacing(14).padding(Padding { top: 6.0, ..Padding::ZERO }));
+    if !wide {
+        let mut actions = row![card_action(tr("Teilen"), p().text, Message::DesignShare(t.id.clone()))].spacing(14).align_y(Alignment::Center);
+        if own {
+            actions = actions.push(card_action(tr("Kopieren"), p().text, Message::DesignCopy(t.id.clone()))).push(card_action(tr("Löschen"), p().accent, Message::DesignDelete(Some(t.id.clone()))));
+        }
+        col = col.push(container(actions).height(30).align_y(Alignment::Center));
     }
     let id: &'static str = t.id.as_str();
     button(col)
         .padding(10)
         .width(if wide { Length::Fill } else { Length::Fixed(210.0) })
+        .height(if wide { Length::Shrink } else { Length::Fixed(CARD_H) })
         .on_press_maybe((pick && !on).then_some(Message::SetTheme(id)))
         .style(move |th: &Theme, st| {
             // A card that can't be picked (the one in use, the preview) stays as it is.
@@ -909,9 +921,15 @@ fn card_action<'a>(label: &str, color: Color, m: Message) -> Element<'a, Message
 }
 
 /// A design in small, in its own colours whatever design n0te is in (DesignMiniature): its
-/// chrome and decorations (held still), the heading face, a primary and a secondary button in
-/// its shapes, a sheet of its paper.
+/// chrome and decorations (held still), a bar of its surface with its accent, the heading face,
+/// a primary and a secondary button in its shapes, a sheet of its paper. A design that says how
+/// its square looks (`preview`) shows that: its ground, its pattern, its mark in place of "Aa".
 pub fn miniature(t: &'static Palette, height: f32) -> Element<'static, Message> {
+    let preview = t.preview.as_ref();
+    let ground = preview.and_then(|v| v.background).map(theme_rgb).unwrap_or(t.chrome);
+    let ink = preview.and_then(|v| v.accent).map(theme_rgb).unwrap_or(t.accent);
+    let mark = preview.map(|v| v.mark.clone()).filter(|m| !m.is_empty());
+    let pattern = preview.and_then(|v| v.pattern);
     let st = t.style;
     let (face, size, word) = match st.heading {
         Heading::Dot => (theme::DOT, 28.0, "aa"),
@@ -930,12 +948,115 @@ pub fn miniature(t: &'static Palette, height: f32) -> Element<'static, Message> 
         container::Style { background: Some(bg.into()), border: Border { radius: r.into(), width: if line.a > 0.0 { 1.0 } else { 0.0 }, color: line }, ..Default::default() }
     });
     let sheet = container(Space::new()).width(34).height(46).style(move |_| container::Style { background: Some(t.paper.into()), border: Border { radius: st.card.min(3.0).into(), ..Border::default() }, ..Default::default() });
-    let face_row = row![column![text(word).font(face).size(size).color(t.text), row![primary, secondary].spacing(5)].spacing(8).width(Length::Fill), sheet].align_y(Alignment::Center);
-    container(Stack::new().push(container(face_row).padding(12).height(Length::Fill).align_y(Alignment::Center)).push_under(crate::decor::still(t)))
+    let headline: Element<'static, Message> = match mark {
+        Some(m) => text(m).size(26).color(ink).wrapping(Wrapping::None).into(),
+        None => text(word).font(face).size(size).color(t.text).into(),
+    };
+    let face_row = row![column![headline, row![primary, secondary].spacing(5)].spacing(8).width(Length::Fill), sheet].align_y(Alignment::Center);
+    // A bar of its surface along the top: three muted dots and an accent dot (its chrome).
+    let r2 = st.button.min(4.0);
+    let bar = container(row![dot(4.0, t.muted), dot(4.0, t.muted), dot(4.0, t.muted), Space::new().width(Length::Fill), dot(5.0, t.accent)].spacing(3).align_y(Alignment::Center))
+        .padding([0, 7])
+        .height(11)
+        .width(Length::Fill)
+        .align_y(Alignment::Center)
+        .style(move |_| container::Style { background: Some(alpha(t.surface, 0.92).into()), border: Border { radius: r2.into(), ..Border::default() }, ..Default::default() });
+    let body = column![container(bar).padding(Padding { top: 6.0, left: 8.0, right: 8.0, bottom: 0.0 }), container(face_row).padding(Padding { top: 2.0, left: 12.0, right: 12.0, bottom: 8.0 }).height(Length::Fill).align_y(Alignment::Center)];
+    let mut layers = Stack::new().push(body).push_under(crate::decor::still(t));
+    if let Some(pt) = pattern {
+        layers = layers.push_under(iced::widget::canvas(PatternSquare { pattern: pt, color: alpha(ink, 0.22) }).width(Length::Fill).height(Length::Fill));
+    }
+    container(layers)
         .width(Length::Fill)
         .height(height)
-        .style(move |_| container::Style { background: Some(t.chrome.into()), border: Border { radius: st.card.min(10.0).into(), width: 1.0, color: t.border }, ..Default::default() })
+        .clip(true)
+        .style(move |_| container::Style { background: Some(ground.into()), border: Border { radius: st.card.min(10.0).into(), width: 1.0, color: t.border }, ..Default::default() })
         .into()
+}
+
+fn theme_rgb(v: u32) -> Color {
+    Color::from_rgb8((v >> 16) as u8, (v >> 8) as u8, v as u8)
+}
+
+/// A design's pattern behind its card square ([`n0te_core::design::Pattern`]).
+struct PatternSquare {
+    pattern: n0te_core::design::Pattern,
+    color: Color,
+}
+
+impl<M> iced::widget::canvas::Program<M> for PatternSquare {
+    type State = ();
+    fn draw(&self, _: &(), renderer: &iced::Renderer, _: &Theme, bounds: iced::Rectangle, _: iced::mouse::Cursor) -> Vec<iced::widget::canvas::Geometry> {
+        use iced::widget::canvas::{Frame, Path, Stroke};
+        use n0te_core::design::Pattern as P;
+        let mut f = Frame::new(renderer, bounds.size());
+        let (w, h) = (bounds.width, bounds.height);
+        let step = 12.0;
+        let line = Stroke::default().with_color(self.color).with_width(1.0);
+        match self.pattern {
+            P::Dots => {
+                let mut y = step / 2.0;
+                while y < h {
+                    let mut x = step / 2.0;
+                    while x < w {
+                        f.fill(&Path::circle(iced::Point::new(x, y), 1.4), self.color);
+                        x += step;
+                    }
+                    y += step;
+                }
+            }
+            P::Grid | P::Lines => {
+                let mut y = step;
+                while y < h {
+                    f.stroke(&Path::line(iced::Point::new(0.0, y), iced::Point::new(w, y)), line);
+                    y += step;
+                }
+                if self.pattern == P::Grid {
+                    let mut x = step;
+                    while x < w {
+                        f.stroke(&Path::line(iced::Point::new(x, 0.0), iced::Point::new(x, h)), line);
+                        x += step;
+                    }
+                }
+            }
+            P::Stripes => {
+                let mut x = -h;
+                while x < w {
+                    f.stroke(&Path::line(iced::Point::new(x, h), iced::Point::new(x + h, 0.0)), Stroke { width: 3.0, ..line });
+                    x += step;
+                }
+            }
+            P::Waves => {
+                let mut y = step;
+                while y < h + step {
+                    let wave = Path::new(|b| {
+                        b.move_to(iced::Point::new(0.0, y));
+                        let mut x = 0.0;
+                        while x <= w {
+                            b.line_to(iced::Point::new(x, y + 3.0 * (x / 8.0).sin()));
+                            x += 2.0;
+                        }
+                    });
+                    f.stroke(&wave, line);
+                    y += step;
+                }
+            }
+            P::Checks => {
+                let mut j = 0;
+                let mut y = 0.0;
+                while y < h {
+                    let mut x = if j % 2 == 0 { 0.0 } else { step };
+                    while x < w {
+                        f.fill(&Path::rectangle(iced::Point::new(x, y), iced::Size::new(step, step)), self.color);
+                        x += 2.0 * step;
+                    }
+                    y += step;
+                    j += 1;
+                }
+            }
+        }
+        vec![f.into_geometry()]
+    }
 }
 
 /// One step of "Mit KI gestalten": its number in an accent circle, the text, maybe buttons.

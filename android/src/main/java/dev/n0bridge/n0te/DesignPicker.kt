@@ -74,8 +74,9 @@ fun DesignPicker(apply: (Theme) -> Unit) {
     @Suppress("UNUSED_VARIABLE") val v = version
 
     Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
-        DesignGroup("Klassisch", Themes.builtins.take(Themes.classics), apply)
-        DesignGroup("Besonders", Themes.builtins.drop(Themes.classics), apply)
+        // Every design can be shared (its file to another app, the laptop, a friend).
+        DesignGroup("Klassisch", Themes.builtins.take(Themes.classics), apply, onShare = { DesignFiles.share(ctx, it) })
+        DesignGroup("Besonders", Themes.builtins.drop(Themes.classics), apply, onShare = { DesignFiles.share(ctx, it) })
         if (Themes.imported.isNotEmpty()) DesignGroup("Eigene", Themes.imported, apply, onShare = { DesignFiles.share(ctx, it) }, onDelete = { deleting = it })
 
         Column(Modifier.widthIn(max = 820.dp).fillMaxWidth().group().padding(vertical = 8.dp)) {
@@ -136,20 +137,31 @@ private fun DesignGroup(title: String, themes: List<Theme>, apply: (Theme) -> Un
     }
 }
 
-/** A design as a card: a miniature (its chrome, decorations, heading face, button shapes, paper), name, one line. */
+/**
+ * A design as a card: a miniature (its chrome, decorations, heading face, button shapes, paper,
+ * or the square the design asks for), name, two lines about it, who made it, its actions. Every
+ * card in the picker is as big as the others: the rows are there when empty. [wide]: the big one
+ * in the import preview (as tall as it needs).
+ */
 @Composable
 fun StyleCard(t: Theme, modifier: Modifier = Modifier, wide: Boolean = false, onClick: (() -> Unit)? = null, onShare: (() -> Unit)? = null, onDelete: (() -> Unit)? = null) {
     val on = Ui.theme.id == t.id
     val st = t.style
     Column(modifier.width(if (wide) 360.dp else 210.dp).option(on).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(10.dp)) {
         DesignMiniature(t, Modifier.fillMaxWidth().height(if (wide) 150.dp else 86.dp))
-        Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.padding(top = 8.dp).height(20.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(t.name, color = Ui.Chalk, fontSize = 15.sp, fontFamily = Voice.titleFont, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1)
             if (on) Box(Modifier.size(8.dp).clip(CircleShape).background(Ui.Red))
         }
-        if (st.desc.isNotEmpty()) Text(st.desc, color = Ui.Muted, fontSize = 12.sp, lineHeight = 15.sp, maxLines = if (wide) 3 else 2)
-        if (t.author.isNotEmpty()) Text("von ${t.author}", color = Ui.Muted, fontSize = 11.sp, maxLines = 1)
-        if (onShare != null || onDelete != null) Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+        if (wide) {
+            if (st.desc.isNotEmpty()) Text(st.desc, color = Ui.Muted, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 3)
+            if (t.author.isNotEmpty()) Text("von ${t.author}", color = Ui.Muted, fontSize = 11.sp, maxLines = 1)
+        } else {
+            // Two lines about it, one for who made it: always there, so every card is as tall.
+            Text(st.desc, color = Ui.Muted, fontSize = 12.sp, lineHeight = 15.sp, maxLines = 2, minLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+            Text(if (t.author.isNotEmpty()) "von ${t.author}" else "", color = Ui.Muted, fontSize = 11.sp, lineHeight = 15.sp, maxLines = 1, minLines = 1)
+        }
+        if (onShare != null || onDelete != null || !wide) Row(Modifier.padding(top = 6.dp).height(24.dp), horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
             onShare?.let { CardAction("Teilen", Ui.Chalk, it) }
             onDelete?.let { CardAction("Löschen", Ui.Red, it) }
         }
@@ -162,17 +174,34 @@ private fun CardAction(label: String, color: Color, onClick: () -> Unit) {
         modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClick = onClick).padding(vertical = 4.dp, horizontal = 2.dp))
 }
 
-/** A design in small, in its own colours, whatever design n0te itself is in. */
+/**
+ * A design in small, in its own colours, whatever design n0te itself is in: a bar of its surface,
+ * its decorations, heading face, buttons and paper; a design that says how its square looks
+ * (preview) shows its ground, pattern and mark.
+ */
 @Composable
 fun DesignMiniature(t: Theme, modifier: Modifier) {
     val st = t.style
     val mini = RoundedCornerShape(minOf(st.card, 10f).dp)
-    Box(modifier.clip(mini).background(Color(t.bg)).border(1.dp, Color(t.border), mini)) {
+    val pv = t.preview
+    val ground = Color(pv?.bg ?: t.bg)
+    val ink = Color(pv?.accent ?: t.accent)
+    Box(modifier.clip(mini).background(ground).border(1.dp, Color(t.border), mini)) {
+        if (pv != null && pv.pattern.isNotEmpty()) PreviewPattern(pv.pattern, ink.copy(alpha = 0.22f), Modifier.matchParentSize())
         DecorLayer(t, Modifier.matchParentSize(), still = true)
-        Row(Modifier.matchParentSize().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        // Its chrome: a bar of its surface, three muted dots and an accent dot.
+        Row(Modifier.align(Alignment.TopCenter).padding(start = 8.dp, end = 8.dp, top = 6.dp).fillMaxWidth().height(11.dp)
+            .clip(RoundedCornerShape(minOf(st.button, 4f).dp)).background(Color(t.surface).copy(alpha = 0.92f)).padding(horizontal = 7.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+            repeat(3) { Box(Modifier.size(4.dp).clip(CircleShape).background(Color(t.muted))) }
+            Spacer(Modifier.weight(1f))
+            Box(Modifier.size(5.dp).clip(CircleShape).background(Color(t.accent)))
+        }
+        Row(Modifier.matchParentSize().padding(start = 12.dp, end = 12.dp, top = 19.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val face = when (st.heading) { HeadingFace.DOT -> Type.Dot; HeadingFace.MONO -> Type.Mono; HeadingFace.SANS -> Type.Sans; HeadingFace.SERIF -> Type.Serif }
-                Text(if (st.heading == HeadingFace.DOT) "aa" else "Aa", color = Color(t.fg), fontFamily = face,
+                if (pv != null && pv.mark.isNotEmpty()) Text(pv.mark, color = ink, fontSize = 26.sp, maxLines = 1)
+                else Text(if (st.heading == HeadingFace.DOT) "aa" else "Aa", color = Color(t.fg), fontFamily = face,
                     fontWeight = if (st.heading == HeadingFace.DOT) FontWeight.Black else FontWeight.Bold, fontSize = if (st.heading == HeadingFace.DOT) 28.sp else 24.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     val r = RoundedCornerShape(minOf(st.button, 7f).dp)
@@ -186,6 +215,39 @@ fun DesignMiniature(t: Theme, modifier: Modifier) {
                 }
             }
             Box(Modifier.size(width = 34.dp, height = 46.dp).clip(RoundedCornerShape(minOf(st.card, 3f).dp)).background(Color(t.paper)))
+        }
+    }
+}
+
+/** A design's pattern behind its card square (core design Pattern). */
+@Composable
+private fun PreviewPattern(pattern: String, color: Color, modifier: Modifier) {
+    androidx.compose.foundation.Canvas(modifier) {
+        val step = 12.dp.toPx()
+        val w = size.width; val h = size.height
+        val line = 1.dp.toPx()
+        when (pattern) {
+            "dots" -> { var y = step / 2; while (y < h) { var x = step / 2; while (x < w) { drawCircle(color, 1.4.dp.toPx(), androidx.compose.ui.geometry.Offset(x, y)); x += step }; y += step } }
+            "grid", "lines" -> {
+                var y = step; while (y < h) { drawLine(color, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(w, y), line); y += step }
+                if (pattern == "grid") { var x = step; while (x < w) { drawLine(color, androidx.compose.ui.geometry.Offset(x, 0f), androidx.compose.ui.geometry.Offset(x, h), line); x += step } }
+            }
+            "stripes" -> { var x = -h; while (x < w) { drawLine(color, androidx.compose.ui.geometry.Offset(x, h), androidx.compose.ui.geometry.Offset(x + h, 0f), 3.dp.toPx()); x += step } }
+            "waves" -> {
+                var y = step
+                while (y < h + step) {
+                    val path = androidx.compose.ui.graphics.Path()
+                    path.moveTo(0f, y)
+                    var x = 0f
+                    while (x <= w) { path.lineTo(x, y + 3.dp.toPx() * kotlin.math.sin(x / 8.dp.toPx())); x += 2.dp.toPx() }
+                    drawPath(path, color, style = androidx.compose.ui.graphics.drawscope.Stroke(line))
+                    y += step
+                }
+            }
+            "checks" -> {
+                var j = 0; var y = 0f
+                while (y < h) { var x = if (j % 2 == 0) 0f else step; while (x < w) { drawRect(color, androidx.compose.ui.geometry.Offset(x, y), androidx.compose.ui.geometry.Size(step, step)); x += 2 * step }; y += step; j++ }
+            }
         }
     }
 }

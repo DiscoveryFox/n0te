@@ -32,6 +32,25 @@ class DesignsTest {
     }
 
     @Test
+    fun specialDesignsBringTheirCardSquareAndEveryOneHasAFileToShare() {
+        val all = uniffi.n0te_ffi.designBuiltins().map(Themes::fromCore)
+        val xmas = all.first { it.id == "christmas" }
+        assertEquals("❄", xmas.preview?.mark)
+        assertEquals("dots", xmas.preview?.pattern)
+        assertEquals(0xFF15301F, xmas.preview?.bg)
+        assertTrue(all.drop(6).all { it.preview != null })
+        assertTrue(all.take(6).all { it.preview == null })
+        // Built-in designs can be shared too: each has its file.
+        assertTrue(all.all { it.json.contains("\"n0te_style\": 1") })
+        // An older-style file without a preview still reads; one with a broken preview only warns.
+        val odd = "{\"name\":\"Mint\",\"colors\":{\"background\":\"#0b1512\",\"surface\":\"#11201b\",\"text\":\"#e8f5ef\",\"accent\":\"#2dd4a0\"},\"preview\":{\"pattern\":\"zigzag\"}}"
+        val r = uniffi.n0te_ffi.designRead(odd, false)
+        assertNotNull(r.design)
+        assertNull(r.design?.preview)
+        assertTrue(r.warnings.any { it.startsWith("preview.pattern") })
+    }
+
+    @Test
     fun aPastedAnswerIsCheckedThenStored() {
         val dir = Files.createTempDirectory("n0te-designs").toFile()
         val bad = uniffi.n0te_ffi.designRead("{\"name\": \"Mint\"}", false)
