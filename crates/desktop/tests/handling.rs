@@ -97,9 +97,9 @@ fn the_touch_keyboard_follows_a_text_field_tapped_with_a_finger() {
     let new = h.bounds_of(shelf::menu_id(Action::NewFolder)).unwrap();
     h.tap(new.center());
     pressed_and_lifted(&mut h, true);
-    assert_eq!(h.find(iced_test::selector::is_focused()), h.bounds_of(shelf::field_id()));
+    assert_eq!(h.find(iced_test::selector::is_focused()), h.bounds_of(shelf::naming_id()));
     assert!(h.app.kb.shown, "the keyboard for the folder's name");
-    // Enter on the touch keyboard closes the dialog: the keyboard goes with it.
+    // Enter on the touch keyboard names it: the field and the keyboard go.
     h.type_text("Neu");
     h.press(Named::Enter);
     h.message(Message::Lifted(false));
@@ -316,4 +316,60 @@ fn the_settings_put_their_sections_on_top_in_a_small_window() {
         let content = h.bounds_of(n0te_desktop::settings_ui::content_id()).unwrap();
         assert!(content.width >= size.width - 40.0 || size.width >= n0te_desktop::settings_ui::NARROW_SETTINGS, "the content has the width: {content:?}");
     }
+}
+
+// --- 15: new folders at once ----------------------------------------------------------------------
+
+#[test]
+fn a_new_folder_is_made_at_once_and_named_in_its_heading() {
+    use n0te_desktop::shelf::{self, Pick};
+    let (mut h, root, ids) = organised("newfolder");
+    // On "Alle": "+ Ordner" makes "Neuer Ordner" at the top at once, opened, its name selected.
+    click_on(&mut h, shelf::new_subfolder_id());
+    assert_eq!(h.app.shelf.pick, Pick::Folder("Neuer Ordner".into()));
+    assert!(h.app.shelf.empty.contains("Neuer Ordner"));
+    assert_eq!(h.find(iced_test::selector::is_focused()), h.bounds_of(shelf::naming_id()), "the name to type over");
+    h.type_text("Klausuren");
+    h.press(Named::Enter);
+    assert_eq!(h.app.shelf.pick, Pick::Folder("Klausuren".into()));
+    assert!(h.app.shelf.empty.contains("Klausuren") && !h.app.shelf.empty.contains("Neuer Ordner"));
+    assert!(h.app.shelf.naming.is_none() && h.bounds_of(shelf::naming_id()).is_none());
+    // Without typing (no keyboard at hand): it stays "Neuer Ordner"; the next is "Neuer Ordner 2".
+    h.message(Message::Shelf(shelf::Msg::Pick(Pick::Home)));
+    click_on(&mut h, shelf::new_subfolder_id());
+    h.message(Message::Shelf(shelf::Msg::Pick(Pick::Home)));
+    click_on(&mut h, shelf::new_subfolder_id());
+    assert_eq!(h.app.shelf.pick, Pick::Folder("Neuer Ordner 2".into()));
+    assert!(h.app.shelf.empty.contains("Neuer Ordner"), "the first one kept its name");
+    // The sidebar's "+" in a folder: a subfolder there.
+    h.message(Message::Shelf(shelf::Msg::Pick(Pick::Folder("Uni".into()))));
+    click_on(&mut h, shelf::side_new_folder_id());
+    assert_eq!(h.app.shelf.pick, Pick::Folder("Uni/Neuer Ordner".into()));
+    h.press(Named::Escape);
+    assert!(h.app.shelf.naming.is_none(), "Esc keeps the name");
+    // A notebook dropped on the "Neuer Ordner" tile (the start): made, and it goes in.
+    h.message(Message::Shelf(shelf::Msg::Pick(Pick::Home)));
+    h.frame();
+    let tile = h.bounds_of(shelf::new_folder_id()).expect("the tile");
+    let ideen = ids["Ideen"].clone();
+    h.message(Message::Shelf(shelf::Msg::Drag(ideen.clone(), n0te_desktop::widgets::Drag::Start(Point::new(10.0, 10.0)))));
+    h.frame();
+    h.move_to(tile.center());
+    h.message(Message::Shelf(shelf::Msg::Drag(ideen.clone(), n0te_desktop::widgets::Drag::End)));
+    let made = match &h.app.shelf.pick {
+        Pick::Folder(f) => f.clone(),
+        p => panic!("the new folder opens: {p:?}"),
+    };
+    assert!(made.starts_with("Neuer Ordner"), "{made}");
+    let nb = Library::open(&root).unwrap().load_notebook(&ideen).unwrap();
+    assert_eq!(nb.folder(), made, "the notebook went in");
+}
+
+#[test]
+fn a_free_folder_name_counts_on() {
+    use n0te_core::notebook::free_folder_path;
+    assert_eq!(free_folder_path(std::iter::empty(), "", "Neuer Ordner"), "Neuer Ordner");
+    assert_eq!(free_folder_path(["Neuer Ordner", "Neuer Ordner 2/x"].into_iter(), "", "Neuer Ordner"), "Neuer Ordner 3", "a folder only implied by its subfolder counts too");
+    assert_eq!(free_folder_path(["Uni/WS26"].into_iter(), "Uni", "Neuer Ordner"), "Uni/Neuer Ordner");
+    assert_eq!(free_folder_path(["Uni/Neuer Ordner"].into_iter(), "Uni/", "Neuer Ordner"), "Uni/Neuer Ordner 2");
 }

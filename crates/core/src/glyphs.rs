@@ -75,11 +75,12 @@ pub enum Glyph {
     Unsynced,
     Favorite,
     Picture,
+    NewFolder,
 }
 
 impl Glyph {
     /// Every glyph, in the Android app's order.
-    pub const ALL: [Glyph; 70] = [
+    pub const ALL: [Glyph; 71] = [
         Glyph::Bucket,
         Glyph::Loupe,
         Glyph::ArrowLeft,
@@ -150,6 +151,7 @@ impl Glyph {
         Glyph::Unsynced,
         Glyph::Favorite,
         Glyph::Picture,
+        Glyph::NewFolder,
     ];
 
     /// The Android name (`ARROW_LEFT`).
@@ -335,6 +337,8 @@ impl Glyph {
                 l(&[18.0, 13.5, 18.0, 20.5]),
                 l(&[14.5, 17.0, 21.5, 17.0]),
             ],
+            // A new folder: the folder with a plus inside.
+            Glyph::NewFolder => vec![l(&[3.0, 18.0, 3.0, 6.0, 9.0, 6.0, 11.0, 8.5, 21.0, 8.5, 21.0, 18.0, 3.0, 18.0]), l(&[12.0, 10.75, 12.0, 15.75]), l(&[9.5, 13.25, 14.5, 13.25])],
             // A picture: a frame with hills and the sun.
             Glyph::Picture => vec![l(&[3.5, 5.5, 20.5, 5.5, 20.5, 18.5, 3.5, 18.5, 3.5, 5.5]), l(&[3.5, 16.5, 9.0, 11.0, 13.0, 15.0, 15.5, 12.5, 20.5, 17.0]), Circle { cx: 15.5, cy: 9.2, r: 1.6, fill: false }],
             // Swap the two panes: an arrow each way.
@@ -430,7 +434,7 @@ mod tests {
             let svg = g.svg();
             assert!(svg.starts_with("<svg") && svg.ends_with("</svg>") && !svg.contains("NaN"), "{g:?}");
         }
-        assert_eq!(names.len(), 70);
+        assert_eq!(names.len(), 71);
         assert_eq!(Glyph::ArrowLeft.name(), "ARROW_LEFT");
         assert_eq!(Glyph::Pdf.name(), "PDF");
     }

@@ -13,6 +13,7 @@ import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
@@ -98,7 +99,8 @@ class LibraryActivity : ComponentActivity() {
     /** The folder (path) or tag whose menu is open in the sidebar; where a new folder goes ("" = top). */
     private var folderFor by mutableStateOf<String?>(null)
     private var tagFor by mutableStateOf<String?>(null)
-    private var newFolderIn by mutableStateOf<String?>(null)
+    /** A folder just made ("Neuer Ordner"): its heading is a name field until it is named (or left as it is). */
+    private var folderNaming by mutableStateOf<String?>(null)
     /** Folders made but still empty (kept on this tablet until a notebook goes in). */
     private val extraFolders = androidx.compose.runtime.mutableStateListOf<String>().apply { addAll(Settings.str("lib_folders", "").split('\u001f').filter { it.isNotEmpty() }) }
 
@@ -505,7 +507,6 @@ class LibraryActivity : ComponentActivity() {
         moving?.let { MoveDialog(it, list.orEmpty()) }
         tagging?.let { TagsDialog(it, list.orEmpty()) }
         folderFor?.let { FolderDialog(it, list.orEmpty()) }
-        newFolderIn?.let { NewFolderDialog(it) }
         tagFor?.let { TagDialog(it, list.orEmpty()) }
         news?.let { NewsDialog(it) }
         crash?.takeIf { news == null }?.let { CrashDialog(it) { crash = null } }
@@ -582,8 +583,8 @@ class LibraryActivity : ComponentActivity() {
             if (dragging != null && dragging.orEmpty().any { it.folder.isNotEmpty() }) SideRow(Glyph.UP_ARROW, "Ohne Ordner", null, false, key = "top") {}
             Row(Modifier.fillMaxWidth().padding(start = 10.dp, top = 16.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Caption("Ordner", Modifier.weight(1f))
-                Box(Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).clickable { newFolderIn = (place as? LibraryOrg.Place.Folder)?.path ?: "" }, contentAlignment = Alignment.Center) {
-                    GlyphIcon(Glyph.PLUS, Ui.Muted, 16.dp)
+                Box(Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).clickable { makeFolder((place as? LibraryOrg.Place.Folder)?.path ?: "") }, contentAlignment = Alignment.Center) {
+                    GlyphIcon(Glyph.NEW_FOLDER, Ui.Muted, 18.dp)
                 }
             }
             val tree = LibraryOrg.tree(list.map { it.folder }.filter { it.isNotEmpty() }, extraFolders, collapsed)
@@ -675,9 +676,10 @@ class LibraryActivity : ComponentActivity() {
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (!searching && p is LibraryOrg.Place.Tag) Box(Modifier.padding(end = 12.dp).size(14.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Color(LibraryOrg.tagColor(p.name))))
-                        Heading(title, 30.sp)
-                        // A subfolder right here (it needed the folder's hold menu or the sidebar's +).
-                        if (!searching && p is LibraryOrg.Place.Folder) Box(Modifier.padding(start = 14.dp)) { SmallChoice("+ Ordner", false) { newFolderIn = p.path } }
+                        if (!searching && p is LibraryOrg.Place.Folder && p.path == folderNaming) FolderNameField(p.path) else Heading(title, 30.sp)
+                        // A folder right here: a subfolder in a folder, at the top on the start and in "Alle".
+                        val into = when { searching -> null; p is LibraryOrg.Place.Folder -> p.path; p == LibraryOrg.Place.Home || p == LibraryOrg.Place.All -> ""; else -> null }
+                        if (into != null && folderNaming == null) Box(Modifier.padding(start = 14.dp)) { NewFolderChip { makeFolder(into) } }
                     }
                     all?.let { a ->
                         val folders = LibraryOrg.allFolders(a.map { it.folder }, extraFolders).count { !it.contains('/') }
@@ -804,13 +806,19 @@ class LibraryActivity : ComponentActivity() {
         }
     }
 
-    /** A new folder in [parent] ("" = at the top): an outlined tile after the folders (a row in the list view). */
+    /**
+     * A new folder in [parent] ("" = at the top): an outlined tile after the folders (a row in the
+     * list view). A tap makes it at once; notebooks dropped on it go into the new folder.
+     */
     @Composable
     private fun NewFolderTile(parent: String = "") {
         val shape = RoundedCornerShape(minOf(Ui.theme.style.card, 18f).dp)
-        Row(Modifier.clip(shape).border(1.dp, Ui.Border, shape)
-            .clickable { newFolderIn = parent }.padding(horizontal = 16.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-            GlyphIcon(Glyph.PLUS, Ui.Muted, 22.dp)
+        val key = "newfolder:$parent"
+        val over = dropOn == key
+        Row(Modifier.onGloballyPositioned { if (dragging != null) targets[key] = it.boundsInRoot() }.clip(shape)
+            .background(if (over) Ui.Red.copy(alpha = 0.3f) else Color.Transparent).border(1.dp, if (over) Ui.Red else Ui.Border, shape)
+            .clickable { makeFolder(parent) }.padding(horizontal = 16.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlyphIcon(Glyph.NEW_FOLDER, Ui.Muted, 22.dp)
             Text(if (parent.isEmpty()) "Neuer Ordner" else "Neuer Unterordner", color = Ui.Muted, fontSize = 14.sp, modifier = Modifier.padding(start = 12.dp))
         }
     }
@@ -867,6 +875,7 @@ class LibraryActivity : ComponentActivity() {
         when {
             key == "top" -> change(group.filter { it.folder.isNotEmpty() }.map { it.id }) { _, nb -> nb.setFolder("") }
             key == "pin" -> change(group.filter { !it.pinned }.map { it.id }) { _, nb -> nb.setPinned(true) }
+            key.startsWith("newfolder:") -> makeFolder(key.removePrefix("newfolder:"), group)
             key.startsWith("folder:") -> {
                 val path = key.removePrefix("folder:")
                 change(group.filter { it.folder != path }.map { it.id }) { _, nb -> nb.setFolder(path) }
@@ -1163,18 +1172,12 @@ class LibraryActivity : ComponentActivity() {
                 Box(Modifier.weight(1f)) { Field(name, "Name") { name = it.replace("/", " ") } }
                 Spacer(Modifier.width(8.dp))
                 Btn("Umbenennen", enabled = name.isNotBlank() && name.trim() != LibraryOrg.name(path)) {
-                    val to = LibraryOrg.clean(LibraryOrg.parent(path) + "/" + name)
                     folderFor = null
-                    // Empty folders and the place shown go along.
-                    extraFolders.replaceAll { LibraryOrg.renamed(it, path, to) ?: it }
-                    keepFolders()
-                    (place as? LibraryOrg.Place.Folder)?.let { f -> LibraryOrg.renamed(f.path, path, to)?.let { place = LibraryOrg.Place.Folder(it) } }
-                    // From the notebook as it is now (the list may be older: a move on the laptop meanwhile).
-                    change(inside.map { it.id }) { _, nb -> LibraryOrg.renamed(nb.folder(), path, to)?.let { nb.setFolder(it) } }
+                    renameFolder(path, name, inside)
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Btn("Neuer Ordner darin") { folderFor = null; newFolderIn = path }
+                Btn("Neuer Ordner darin") { folderFor = null; makeFolder(path) }
                 Btn(if (sure) "Wirklich auflösen?" else "Auflösen", BtnKind.DANGER) {
                     if (!sure) { sure = true; return@Btn }
                     folderFor = null
@@ -1189,22 +1192,63 @@ class LibraryActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * A new folder in [parent] ("" = at the top), made at once as "Neuer Ordner" ("Neuer Ordner 2"
+     * when that is taken) and opened, its name ready to type over in the heading: it works
+     * without a keyboard, and the name can wait. [into]: notebooks dropped on "Neuer Ordner".
+     */
+    private fun makeFolder(parent: String, into: List<Entry> = emptyList()) {
+        val existing = LibraryOrg.allFolders(entries.orEmpty().map { it.folder }, extraFolders)
+        val path = uniffi.n0te_ffi.freeFolderPath(existing, parent, "Neuer Ordner")
+        if (into.isEmpty()) { if (path !in extraFolders) { extraFolders += path; keepFolders() } }
+        else change(into.map { it.id }) { _, nb -> nb.setFolder(path) }
+        menuFor = null; folderFor = null
+        place = LibraryOrg.Place.Folder(path); query = ""
+        folderNaming = path
+    }
+
+    /** Folder [path] gets the name [name]: what is in it ([inside]), empty folders in it and the place shown go along. */
+    private fun renameFolder(path: String, name: String, inside: List<Entry> = entries.orEmpty().filter { LibraryOrg.renamed(it.folder, path, path) != null }) {
+        val to = LibraryOrg.clean(LibraryOrg.parent(path) + "/" + name.replace("/", " "))
+        if (to.isEmpty() || to == path) return
+        extraFolders.replaceAll { LibraryOrg.renamed(it, path, to) ?: it }
+        keepFolders()
+        (place as? LibraryOrg.Place.Folder)?.let { f -> LibraryOrg.renamed(f.path, path, to)?.let { place = LibraryOrg.Place.Folder(it) } }
+        // From the notebook as it is now (the list may be older: a move on the laptop meanwhile).
+        change(inside.map { it.id }) { _, nb -> LibraryOrg.renamed(nb.folder(), path, to)?.let { nb.setFolder(it) } }
+    }
+
+    /** The heading of a folder just made: its name, selected to type over; Enter or ✓ names it. */
     @Composable
-    private fun NewFolderDialog(parent: String) {
-        var name by remember { mutableStateOf("") }
-        SmallDialog(if (parent.isEmpty()) "Neuer Ordner" else "Neuer Ordner in „${LibraryOrg.name(parent)}“", { newFolderIn = null }) {
-            Field(name, "z. B. WS26") { name = it.replace("/", " ") }
-            Text("Notizbücher kommen hinein, indem du sie auf den Ordner ziehst oder „Verschieben“ wählst.", color = Ui.Muted, fontSize = 12.sp)
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Btn("Abbrechen", BtnKind.QUIET) { newFolderIn = null }
-                Spacer(Modifier.width(8.dp))
-                Btn("Anlegen", BtnKind.PRIMARY, enabled = name.isNotBlank()) {
-                    val path = LibraryOrg.clean("$parent/$name")
-                    if (path !in extraFolders) { extraFolders += path; keepFolders() }
-                    newFolderIn = null
-                    place = LibraryOrg.Place.Folder(path); query = ""
-                }
-            }
+    private fun FolderNameField(path: String) {
+        val start = LibraryOrg.name(path)
+        var value by remember(path) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(start, androidx.compose.ui.text.TextRange(0, start.length))) }
+        val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+        androidx.compose.runtime.LaunchedEffect(path) { runCatching { focus.requestFocus() } }
+        fun done() { folderNaming = null; renameFolder(path, value.text) }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            androidx.compose.foundation.text.BasicTextField(
+                value, { value = it.copy(text = it.text.replace("/", " ")) },
+                textStyle = androidx.compose.ui.text.TextStyle(color = Ui.Chalk, fontSize = 30.sp, fontFamily = Voice.titleFont),
+                cursorBrush = androidx.compose.ui.graphics.SolidColor(Ui.Red), singleLine = true,
+                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { done() }),
+                modifier = Modifier.focusRequester(focus).widthIn(min = 160.dp, max = 420.dp)
+                    .border(1.dp, Ui.Border, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 2.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+            SmallChoice("Fertig", true) { done() }
+        }
+    }
+
+    /** "+ Ordner": the folder-with-plus icon and the word. */
+    @Composable
+    private fun NewFolderChip(onClick: () -> Unit) {
+        val st = Ui.theme.style
+        Row(Modifier.clip(RoundedCornerShape(minOf(st.button, 10f).dp)).background(if (st.fill == Fill.TONAL) Voice.tonal else Ui.Elevated)
+            .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlyphIcon(Glyph.NEW_FOLDER, Ui.Chalk, 16.dp)
+            Text(Voice.cased("Ordner"), color = Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.labelFont, letterSpacing = Voice.labelSpacing, modifier = Modifier.padding(start = 6.dp))
         }
     }
 

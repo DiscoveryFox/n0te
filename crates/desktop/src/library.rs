@@ -188,7 +188,7 @@ fn body(app: &App, width: f32) -> Element<'_, Message> {
         let mut tiles: Vec<Element<'_, Message>> = subfolders.into_iter().map(|r| shelf::folder_tile(app, r, cell)).collect();
         // In a folder: "Neuer Unterordner" after its folders.
         if let (false, Pick::Folder(f)) = (searching, &s.pick) {
-            tiles.push(shelf::new_folder_tile(cell, f));
+            tiles.push(shelf::new_folder_tile(app, cell, f));
         }
         grid_rows(&mut items, tiles, cols);
         // Where a notebook lies says something only outside its folder.
@@ -230,7 +230,7 @@ fn start<'a>(app: &'a App, items: &mut Vec<Element<'a, Message>>, cols: usize, c
     let top = shelf::subfolders(&rows, "");
     items.push(shelf::section_head("Ordner", tr("Ordner"), Some(top.len())));
     let mut tiles: Vec<Element<'a, Message>> = top.iter().map(|r| shelf::folder_tile(app, r, cell)).collect();
-    tiles.push(shelf::new_folder_tile(cell, ""));
+    tiles.push(shelf::new_folder_tile(app, cell, ""));
     grid_rows(items, tiles, cols);
     let loose: Vec<&Entry> = shelf::shown(&app.entries, &Pick::All, "", s.sort).into_iter().filter(|e| e.folder.is_empty() && !e.pinned).collect();
     if !loose.is_empty() {
