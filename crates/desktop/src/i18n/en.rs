@@ -1232,6 +1232,7 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Kein Bild von der Seite möglich", "No picture of the page possible"),
     ("Link in den Notizen", "Link in the notes"),
     ("Keine Seite im Blick", "No page in view"),
+    ("Geteilt: deine Gäste sehen die Seite", "Shared: your guests see the page"),
     ("Stifttaste", "Pen button"),
     ("Was die Taste am Stift macht, solange sie gedrückt ist", "What the button on the pen does while it is held"),
     ("Radieren", "Erase"),

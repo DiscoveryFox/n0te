@@ -150,7 +150,7 @@ pub fn on_live(app: &mut App, e: LiveEvent) -> Task<Message> {
             }
         }
         // The owner's side (input for this app's shared pane): the browser pane takes it.
-        LiveEvent::WebInput { .. } => {}
+        LiveEvent::WebInput { notebook, guest, input } => app.guest_input(&notebook, &guest, input),
         _ => {}
     }
     Task::none()
@@ -505,7 +505,7 @@ impl<M> Widget<M, Theme, iced::Renderer> for Surface<'_, M> {
 // --- the owner's side: sharing this app's browser pane ----------------------------------------
 
 /// What the desktop's browser pane gives for sharing it: what it shows, its pictures and its
-/// input. The pane (package "browser pane") implements it; until then nothing does.
+/// input. The browser pane (web/pane.rs) implements it.
 pub trait SharedPane {
     /// The page's address and title.
     fn url(&self) -> String;

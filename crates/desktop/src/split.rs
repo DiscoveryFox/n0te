@@ -329,7 +329,7 @@ fn room<'a>(app: &'a App, s: &'a Split, size: Size) -> Element<'a, Message> {
     let slot = |i: usize| -> Element<'a, Message> {
         let Some(r) = rects.get(i).filter(|r| !r.is_empty()) else { return Space::new().into() };
         let e = match web {
-            Some(w) if w.slot == i => container(crate::web::pane::view(w)).width(Length::Fill).height(Length::Fill).style(theme::chrome).into(),
+            Some(w) if w.slot == i => container(crate::web::pane::view(app, w)).width(Length::Fill).height(Length::Fill).style(theme::chrome).into(),
             Some(_) => pane(app, s, &s.panes[0], 0, r.w),
             None => match s.panes.get(i) {
                 Some(p) => pane(app, s, p, i, r.w),

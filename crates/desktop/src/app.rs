@@ -878,7 +878,7 @@ impl App {
             if matches!(&self.screen, Screen::Notebook(s) if s.panes.iter().any(|o| o.zoomed_at.is_some())) { Subscription::run(settle_ticks).map(|_| Message::TextSettle) } else { Subscription::none() },
             live::subscription().map(Message::Live),
             // A web page beside: its new pictures, title, address (web/).
-            if matches!(&self.screen, Screen::Notebook(s) if s.web.is_some()) { crate::web::subscription().map(|_| Message::Web(crate::web::pane::Msg::Changed)) } else { Subscription::none() },
+            crate::web::pane::subscription(self),
             // Test mode: a picture of the window every second (kept only when it changed).
             if n0te_platform::diag::enabled() { Subscription::run(crate::cloud_ui::diag_ticks).map(|_| Message::DiagTick) } else { Subscription::none() },
             crate::handover::subscription().map(Message::HandedOver),

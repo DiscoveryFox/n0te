@@ -347,3 +347,67 @@ fn a_picture_a_cut_out_and_the_link_of_the_page_go_into_the_notes() {
     assert!(!split_of(&h).web.as_ref().unwrap().snip);
     assert_eq!(count(&h), before + 3, "the cut-out: {:?}", h.app.status);
 }
+
+#[test]
+fn the_owner_shares_the_page_pictures_go_out_and_only_a_writers_input_comes_in() {
+    use n0te_desktop::live::{Guest, LiveEvent};
+    if !engine_here() {
+        return;
+    }
+    let url = serve();
+    let mut h = notebook("pane-share");
+    h.message(Message::OpenLink(LinkHit::Uri(url.clone())));
+    h.events(&[]);
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=;y=0" && s.frame.as_ref().is_some_and(|f| !f.is_blank())));
+    // No one to share it with: no button.
+    assert!(h.bounds_of(pane::id("share")).is_none());
+    let nb = split_of(&h).panes[0].id.clone();
+    let guest = |device: &str, write: bool| Guest { invite: "inv".into(), notebook: nb.clone(), name: device.into(), device: device.into(), write };
+    h.app.guests = vec![guest("writer", true), guest("reader", false)];
+    h.events(&[]);
+    // A guest who may write is there: asked first ("Mit Gästen teilen?"); cancelled, nothing.
+    click_on(&mut h, pane::id("share"));
+    assert!(split_of(&h).web.as_ref().unwrap().asking);
+    assert!(shows(&mut h, "Mit Gästen teilen?"));
+    h.message(Message::Web(Msg::ShareOk(false)));
+    assert!(split_of(&h).web.as_ref().unwrap().sharing.is_none() && !h.app.settings.web_share_ok);
+    click_on(&mut h, pane::id("share"));
+    h.message(Message::Web(Msg::ShareOk(true)));
+    assert!(h.app.settings.web_share_ok, "asked once on this device");
+    let frames = |h: &Harness| split_of(h).web.as_ref().and_then(|w| w.sharing.as_ref()).map_or(0, |s| s.sharer.frames);
+    assert_eq!(frames(&h), 1, "shared: the first picture went out");
+    h.events(&[]);
+    assert!(shows(&mut h, "● Geteilt · Gäste mit Schreibrecht können bedienen"), "the marker");
+    if let Some(path) = std::env::var_os("N0TE_WEB_SHARE_SHOT") {
+        h.message(Message::Web(Msg::Changed));
+        h.screenshot(path);
+    }
+
+    // A write guest's input reaches the page: a click into the field, typing.
+    let send = |h: &mut Harness, who: &str, input: WebInput| h.message(Message::Live(LiveEvent::WebInput { notebook: nb.clone(), guest: who.into(), input }));
+    send(&mut h, "writer", WebInput::Pointer { phase: Phase::Down, x: 150.0, y: 120.0, button: Button::Left, mods: Mods::NONE });
+    send(&mut h, "writer", WebInput::Pointer { phase: Phase::Up, x: 150.0, y: 120.0, button: Button::Left, mods: Mods::NONE });
+    send(&mut h, "writer", WebInput::Text("Gast".into()));
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=Gast;y=0"), "the writer typed: {:?}", page_of(&h).title());
+    // A read-only guest's doesn't; nor input for another notebook, nor a paste shortcut.
+    send(&mut h, "reader", WebInput::Text("X".into()));
+    h.message(Message::Live(LiveEvent::WebInput { notebook: "anderes".into(), guest: "writer".into(), input: WebInput::Text("Y".into()) }));
+    send(&mut h, "writer", WebInput::Key { key: Key::Char('v'), down: true, mods: Mods { ctrl: true, ..Mods::NONE } });
+    std::thread::sleep(Duration::from_millis(600));
+    assert_eq!(page_of(&h).title(), "v=Gast;y=0", "nothing else came in");
+
+    // The page changed (the typing): a new picture goes out (at the core's pace, ticks bring it).
+    std::thread::sleep(Duration::from_millis(150));
+    h.message(Message::Web(Msg::Changed));
+    h.message(Message::Web(Msg::Tick));
+    assert!(frames(&h) >= 2, "the changed page went out: {}", frames(&h));
+
+    // Stopped: the guests' copies close; shared again, nothing is asked.
+    click_on(&mut h, pane::id("share"));
+    assert!(split_of(&h).web.as_ref().unwrap().sharing.is_none());
+    send(&mut h, "writer", WebInput::Text("Z".into()));
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(page_of(&h).title(), "v=Gast;y=0", "not shared: no guest input");
+    click_on(&mut h, pane::id("share"));
+    assert!(split_of(&h).web.as_ref().unwrap().sharing.is_some() && !split_of(&h).web.as_ref().unwrap().asking);
+}

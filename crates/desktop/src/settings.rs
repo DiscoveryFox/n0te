@@ -58,6 +58,8 @@ pub struct Settings {
     /// A link in a PDF to a page of the notebook opens beside, in the split's other pane (else
     /// the view jumps there).
     pub links_beside: bool,
+    /// Sharing the web pane with guests who may write was confirmed once (asked no more).
+    pub web_share_ok: bool,
     /// Slide mode: side pages are slides too (left ones, the page, right ones); else only the
     /// main pages.
     pub slides_sides: bool,
@@ -102,6 +104,7 @@ impl Default for Settings {
             formula_center: true,
             pdf_chapters: true,
             links_beside: true,
+            web_share_ok: false,
             guest_frames: true,
             share_view: true,
             momentum: true,
@@ -158,6 +161,7 @@ impl Settings {
                 "formula_center" => s.formula_center = v != "0",
                 "pdf_chapters" => s.pdf_chapters = v != "0",
                 "links_beside" => s.links_beside = v != "0",
+                "web_share_ok" => s.web_share_ok = v == "1",
                 "slides_sides" => s.slides_sides = v == "1",
                 "slides_fit" => s.slides_fit = n0te_core::present::Fit::from_key(v).key().into(),
                 "slides_hide" => s.slides_hide = v == "1",
@@ -253,6 +257,7 @@ impl Settings {
             u8::from(self.pdf_chapters),
             u8::from(self.links_beside),
         ) + &format!("slides_sides={}\n", u8::from(self.slides_sides))
+            + &format!("web_share_ok={}\n", u8::from(self.web_share_ok))
             + &format!("slides_fit={}\nslides_hide={}\n", self.slides_fit, u8::from(self.slides_hide))
             // The person's name: one line, no line breaks.
             + &format!("person_name={}\nname_asked={}\n", self.person_name.replace(['\n', '\r'], " ").trim(), u8::from(self.name_asked))
