@@ -906,7 +906,6 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Ein Finger schiebt, zwei drehen und ziehen groß oder klein; der Stift folgt jeder Kante", "One finger moves it, two turn it and pinch it larger or smaller; the pen follows every edge"),
     ("An Ansicht anpassen", "Fit to view"),
     ("Design gespeichert: {}", "Design saved: {}"),
-    ("Design teilen", "Share design"),
     ("Füllen als Favorit merken", "Keep filling as a favourite"),
     ("Beim Importieren von Folien und Skripten.", "When importing slides and lecture notes."),
     ("Alt+← springt zurück", "Alt+← goes back"),
