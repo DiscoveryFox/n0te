@@ -2,12 +2,10 @@
 //! polygon or ellipse when the pen is held still at its end, and a snapped shape resized while
 //! the pen stays down. Pure geometry on a stroke's samples (sheet points); no UI.
 //!
-//! The Android app has the same rules in Kotlin: `n0te/android/.../Shapes.kt` (this is a
-//! line-by-line port; every threshold is the Kotlin one). The arithmetic follows the Kotlin
-//! code too: `Float` math in `f32`, `Double` math in `f64`, trigonometry and `hypot` in double
-//! and rounded to float (as `kotlin.math` does for `Float`), so the same samples give the same
-//! shape on the tablet, the laptop and Windows. When to call it (how long the pen rests, how
-//! far it may tremble) is in [`crate::snap`]; arrows in [`crate::arrows`].
+//! Every app uses these rules (the Android tablet through the FFI). They began as a port of the
+//! tablet's Kotlin code, whose arithmetic they keep (`Float` math in `f32`, `Double` math in
+//! `f64`, trigonometry and `hypot` in double and rounded to float). When to call it (how long
+//! the pen rests, how far it may tremble) is in [`crate::snap`]; arrows in [`crate::arrows`].
 
 use std::ops::RangeInclusive;
 
@@ -163,6 +161,23 @@ pub fn recognize(points: &[InkPoint], still: f32, arrows: bool) -> Option<Vec<In
 /// resting is left out. `arrows`: an open stroke that is not straight may be an arrow drawn in
 /// one stroke ([`arrows::from_stroke`]).
 pub fn detect(points: &[InkPoint], still: f32, arrows: bool) -> Option<Shape> {
+    detect_with(points, still, arrows, true)
+}
+
+/// A closed shape whose end stops this far short of its start (share of the way drawn) still
+/// closes when the end heads back to the start: a shape with straight sides…
+const GAP_SIDES: f32 = 0.35;
+/// … within this angle (degrees: the end runs along the side the gap is on) …
+const HEADING_SIDES: f32 = 30.0;
+/// … a round one up to a smaller gap (a round letter, C or c, has a gap that wide), heading back
+/// within a wider angle (along the curve, not straight at the start), fitting well.
+const GAP_ROUND: f32 = 0.25;
+const HEADING_ROUND: f32 = 50.0;
+const ROUND_ERR: f32 = 0.08;
+
+/// [`detect`]; `gaps`: a shape whose end stops well short of its start but heads back to it
+/// closes too (off: only the old rule, a gap under a fifth of the way; for the tests).
+fn detect_with(points: &[InkPoint], still: f32, arrows: bool, gaps: bool) -> Option<Shape> {
     let n0 = if still > 0.0 { rest_at(points, still) + 1 } else { points.len() };
     if n0 < 4 {
         return None;
@@ -190,6 +205,21 @@ pub fn detect(points: &[InkPoint], still: f32, arrows: bool) -> Option<Shape> {
     let gap = hypot(xs[0] - xs[n - 1], ys[0] - ys[n - 1]);
     // Closed also when the end stops a bit short of the start (hands rarely meet exactly).
     let closed = gap < len * 0.2;
+    // Further short, heading back to the start: closed if it makes a clean closed shape (the
+    // gap filled), else as drawn (an arc, an arrow, …).
+    if !closed && gaps && gap < len * GAP_SIDES {
+        let head = heading_back(&xs, &ys, len);
+        let round = gap < len * GAP_ROUND && head <= HEADING_ROUND;
+        if (head <= HEADING_SIDES || round)
+            && let Some(s) = closed_shape(&xs, &ys, p, t0, t1)
+            && match s.ellipse {
+                Some(f) => round && f.err < ROUND_ERR,
+                None => head <= HEADING_SIDES,
+            }
+        {
+            return Some(s);
+        }
+    }
     if !closed {
         // Open: a line if every point is near the chord.
         let chord = hypot(xs[n - 1] - xs[0], ys[n - 1] - ys[0]);
@@ -204,8 +234,34 @@ pub fn detect(points: &[InkPoint], still: f32, arrows: bool) -> Option<Shape> {
         let ends = [xs[0], ys[0], xs[n - 1], ys[n - 1]];
         return Some(Shape { kind: ShapeKind::Line, points: poly(&ends, p, t0, t1, false), corners: Some(pairs(&ends)), ellipse: None });
     }
+    closed_shape(&xs, &ys, p, t0, t1)
+}
+
+/// How far (degrees) the way the path ends turns from the way back to its start: the end's
+/// direction over its last stretch (a twentieth of the way, at least 3 points) against the line
+/// from its end to its start. 0: it runs straight at the start.
+fn heading_back(xs: &[f32], ys: &[f32], len: f32) -> f32 {
+    let n = xs.len();
+    let reach = (len * 0.05).max(3.0);
+    let (mut i, mut acc) = (n - 1, 0f32);
+    while i > 0 && acc < reach {
+        acc += hypot(xs[i] - xs[i - 1], ys[i] - ys[i - 1]);
+        i -= 1;
+    }
+    let (dx, dy) = (xs[n - 1] - xs[i], ys[n - 1] - ys[i]);
+    let (gx, gy) = (xs[0] - xs[n - 1], ys[0] - ys[n - 1]);
+    if hypot(dx, dy) < 1e-3 || hypot(gx, gy) < 1e-3 {
+        return 180.0;
+    }
+    angle_between(dx, dy, gx, gy).abs()
+}
+
+/// The closed shape a closed path (x, y; the end at or past the start, or short of it) is:
+/// straight sides with corners (triangle, rectangle, quad, polygon) or an ellipse; None if
+/// neither fits. The clean shape is closed.
+fn closed_shape(xs: &[f32], ys: &[f32], p: f32, t0: f32, t1: f32) -> Option<Shape> {
     // The path as drawn, without what ran past the start.
-    let cut = overshoot_cut(&xs, &ys);
+    let cut = overshoot_cut(xs, ys);
     let (tx, ty) = (&xs[..=cut], &ys[..=cut]);
     // Straight sides with corners win, unless it is almost perfectly round (a circle drawn
     // with a little wobble can look like it has corners; a rounded square can look round).
@@ -1439,8 +1495,13 @@ pub(crate) mod tests {
     impl Fuzz {
         /// A closed outline as a function of the way round (0..1).
         fn hand(&mut self, outline: Outline, size: f32, round: f32) -> Vec<(f32, f32)> {
+            self.hand_to(outline, size, round, -0.12, 0.18) // short of closing … past the start
+        }
+
+        /// The same, the end from `lo` (short of closing) to `hi` (past the start) of the way round.
+        fn hand_to(&mut self, outline: Outline, size: f32, round: f32, lo: f32, hi: f32) -> Vec<(f32, f32)> {
             let start = self.rnd.r(0.0, 1.0);
-            let end = self.rnd.r(-0.12, 0.18); // short of closing … past the start
+            let end = self.rnd.r(lo, hi);
             let total = 1.0 + end;
             let mut out = Vec::new();
             // Uneven speed: steps from 1 % to 3 % of the size.
@@ -1565,6 +1626,152 @@ pub(crate) mod tests {
         assert_eq!(rect_got, tally(&[("rectangle", 199), ("triangle", 1)]));
         assert_eq!(tri_got, tally(&[("triangle", 200)]));
         assert_eq!(circle_got, tally(&[("ellipse", 198), ("quad", 1), ("rectangle", 1)]));
+    }
+
+    /// The share of `n` strokes recognised as `expect` and what they all came out as, the gap
+    /// between where each stops and where it began from `gap_lo` to `gap_hi` of its length.
+    fn rate_gap(f: &mut Fuzz, name: &str, expect: ShapeKind, n: usize, gap: (f32, f32), make: impl Fn(&mut Fuzz) -> Vec<(f32, f32)>) -> (f32, Tally) {
+        let (mut ok, mut tries, mut before) = (0, 0, 0);
+        let mut got = Tally::new();
+        while tries < n {
+            let pts = make(f);
+            // Only strokes whose gap is in range (as the rule measures it, without the pen's rest).
+            let s = samples(&pts, 8);
+            let keep = steady(&s[..rest_at(&s, 2.4) + 1]);
+            let (xs, ys): (Vec<f32>, Vec<f32>) = s[keep].iter().map(|q| (q.x, q.y)).unzip();
+            let g = hypot(xs[0] - xs[xs.len() - 1], ys[0] - ys[ys.len() - 1]) / path_length(&xs, &ys);
+            if g < gap.0 || g > gap.1 {
+                continue;
+            }
+            tries += 1;
+            let k = detect(&s, 2.4, true).map(|s| s.kind);
+            *got.entry(k.map_or("none", |k| k.name()).to_string()).or_default() += 1;
+            if k == Some(expect) {
+                ok += 1;
+            }
+            if detect_with(&s, 2.4, true, false).map(|s| s.kind) == Some(expect) {
+                before += 1;
+            }
+        }
+        let share = ok as f32 / n as f32;
+        println!("{name}: {} % (before: {} %)  {got:?}", (share * 100.0) as i32, before * 100 / n);
+        (share, got)
+    }
+
+    /// Shapes whose end stops well short of the start (20–35 % of the way drawn), heading back
+    /// to it, close: the gap is filled in the clean shape.
+    #[test]
+    fn shapes_with_a_gap_close() {
+        let mut f = Fuzz { rnd: JavaRandom::new(23) };
+        let (square, _) = rate_gap(&mut f, "square, gap", ShapeKind::Rectangle, 150, (0.2, 0.35), |f| {
+            let s = f.rnd.r(50.0, 220.0);
+            let c = f.place(&[(-0.5, -0.5), (0.5, -0.5), (0.5, 0.5), (-0.5, 0.5)], s, 0.0, 0.03);
+            let round = f.rnd.r(0.0, 0.03);
+            f.hand_to(polygon_outline(c), s, round, -0.3, -0.12)
+        });
+        let (rect, _) = rate_gap(&mut f, "rectangle, gap", ShapeKind::Rectangle, 150, (0.2, 0.35), |f| {
+            let s = f.rnd.r(50.0, 200.0);
+            let ar = f.rnd.r(0.45, 0.75);
+            let rot = f.rnd.r(-0.4, 0.4);
+            let c = f.place(&[(-0.5, -ar / 2.0), (0.5, -ar / 2.0), (0.5, ar / 2.0), (-0.5, ar / 2.0)], s, rot, 0.03);
+            let round = f.rnd.r(0.0, 0.03);
+            f.hand_to(polygon_outline(c), s, round, -0.3, -0.12)
+        });
+        let (tri, _) = rate_gap(&mut f, "triangle, gap", ShapeKind::Triangle, 150, (0.2, 0.35), |f| {
+            let s = f.rnd.r(50.0, 220.0);
+            let rot = f.rnd.r(-0.4, 0.4);
+            let c = f.place(&[(0.0, -0.55), (0.55, 0.4), (-0.55, 0.4)], s, rot, 0.05);
+            let round = f.rnd.r(0.0, 0.03);
+            f.hand_to(polygon_outline(c), s, round, -0.3, -0.12)
+        });
+        let (circle, _) = rate_gap(&mut f, "circle, gap", ShapeKind::Ellipse, 150, (0.2, 0.25), |f| {
+            let s = f.rnd.r(50.0, 220.0);
+            let e = f.rnd.r(0.8, 1.0);
+            f.hand_to(Box::new(move |t| (300.0 + s / 2.0 * cos(t * 2.0 * PI), 300.0 + s / 2.0 * e * sin(t * 2.0 * PI))), s, 0.0, -0.3, -0.1)
+        });
+        println!("{square} {rect} {tri} {circle}");
+    }
+
+    /// The pen past the start beside it (the last side drawn a little off the first): closed.
+    #[test]
+    fn shapes_that_overshoot_beside_the_start_close() {
+        let mut f = Fuzz { rnd: JavaRandom::new(31) };
+        let mut got = Tally::new();
+        for _ in 0..150 {
+            let s = f.rnd.r(60.0, 200.0);
+            let ar = f.rnd.r(0.5, 1.0);
+            let c = f.place(&[(-0.5, -ar / 2.0), (0.5, -ar / 2.0), (0.5, ar / 2.0), (-0.5, ar / 2.0)], s, 0.0, 0.02);
+            // From the first corner round, then up the last side off to one side and past the start.
+            let off = f.rnd.r(0.04, 0.12) * s * if f.rnd.next_boolean() { 1.0 } else { -1.0 };
+            let past = f.rnd.r(0.05, 0.15) * s;
+            let mut way = c.clone();
+            way.push((c[0].0 + off, c[0].1 - past));
+            let mut pts = Vec::new();
+            for w in way.windows(2) {
+                let steps = (hypot(w[1].0 - w[0].0, w[1].1 - w[0].1) / 2.0).max(1.0) as usize;
+                for k in 0..steps {
+                    let t = k as f32 / steps as f32;
+                    pts.push((w[0].0 + (w[1].0 - w[0].0) * t + f.rnd.r(-0.6, 0.6), w[0].1 + (w[1].1 - w[0].1) * t + f.rnd.r(-0.6, 0.6)));
+                }
+            }
+            let e = way[way.len() - 1];
+            for _ in 0..20 {
+                pts.push((e.0 + f.rnd.r(-0.8, 0.8), e.1 + f.rnd.r(-0.8, 0.8)));
+            }
+            let k = detect(&samples(&pts, 8), 2.4, true).map(|s| s.kind);
+            *got.entry(k.map_or("none", |k| k.name()).to_string()).or_default() += 1;
+            let b = detect_with(&samples(&pts, 8), 2.4, true, false).map(|s| s.kind);
+            *got.entry(format!("before {}", b.map_or("none", |k| k.name()))).or_default() += 1;
+        }
+        println!("overshoot beside: {got:?}");
+    }
+
+    /// Letters written and held still at the end (the only time shapes form) that are no shapes
+    /// (C, U, V, 6, …) stay as written: none of them comes out as a closed shape.
+    #[test]
+    fn handwriting_does_not_turn_into_shapes() {
+        let mut rnd = JavaRandom::new(5);
+        let letters = "CcGUuVvJLSsnmhrwyz2356979ea";
+        let (mut total, mut closed, mut before) = (0, Tally::new(), Tally::new());
+        for _ in 0..16 {
+            for c in letters.chars() {
+                let (_, lines) = crate::plot::glyph(c).expect("in the font");
+                let h = rnd.r(14.0, 60.0);
+                let slant = rnd.r(-0.15, 0.15);
+                let wob = rnd.r(0.1, 0.4) * h / 30.0;
+                for l in lines {
+                    let way: Vec<(f32, f32)> = l.iter().map(|&(u, v)| (100.0 + (u + slant * (1.0 - v)) * h, 100.0 + v * h)).collect();
+                    let mut pts = Vec::new();
+                    for w in way.windows(2) {
+                        let steps = (hypot(w[1].0 - w[0].0, w[1].1 - w[0].1) / 0.8).max(1.0) as usize;
+                        for k in 0..steps {
+                            let t = k as f32 / steps as f32;
+                            pts.push((w[0].0 + (w[1].0 - w[0].0) * t + rnd.jitter(wob), w[0].1 + (w[1].1 - w[0].1) * t + rnd.jitter(wob)));
+                        }
+                    }
+                    let e = way[way.len() - 1];
+                    for _ in 0..25 {
+                        pts.push((e.0 + rnd.jitter(0.8), e.1 + rnd.jitter(0.8)));
+                    }
+                    if pts.len() < 8 {
+                        continue;
+                    }
+                    total += 1;
+                    let shut = |k: ShapeKind| matches!(k, ShapeKind::Ellipse | ShapeKind::Rectangle | ShapeKind::Triangle | ShapeKind::Quad | ShapeKind::Polygon);
+                    if let Some(s) = detect(&samples(&pts, 4), 2.4, true)
+                        && shut(s.kind)
+                    {
+                        *closed.entry(format!("{c} {}", s.kind.name())).or_default() += 1;
+                    }
+                    if let Some(s) = detect_with(&samples(&pts, 4), 2.4, true, false)
+                        && shut(s.kind)
+                    {
+                        *before.entry(format!("{c} {}", s.kind.name())).or_default() += 1;
+                    }
+                }
+            }
+        }
+        println!("letters held: {total}, closed shapes {closed:?} (before: {before:?})");
     }
 
     // --- ShapesIntentTest.kt ------------------------------------------------------------------
