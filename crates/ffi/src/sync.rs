@@ -87,6 +87,13 @@ pub enum FfiSyncEvent {
     CloudChanged,
     /// Someone renamed itself (an own device, a guest, an owner): ask for devices and guests again.
     NamesChanged,
+    /// A browser page shared in `notebook` (as a guest: by the owner), changed or off (`on`
+    /// false). `id` names the share, `w` × `h` the page in page px (input goes in those).
+    WebShare { device: String, notebook: String, id: u64, on: bool, url: String, title: String, w: u32, h: u32, by: String },
+    /// A picture (JPEG, `w` × `h` px) of the shared page, while `web_watch` is on.
+    WebFrame { notebook: String, id: u64, seq: u32, w: u32, h: u32, jpeg: Vec<u8> },
+    /// A guest's input for the page this tablet shares (checked and made safe by the engine).
+    WebInput { notebook: String, guest: String, input: crate::webshare::FfiWebInput },
 }
 
 /// Whom this device leads in a notebook ([`SyncEngine::set_lead`]).
@@ -252,6 +259,9 @@ fn event(e: Event) -> FfiSyncEvent {
         Event::Led { device, notebook, on } => FfiSyncEvent::Led { device, notebook, on },
         Event::CloudChanged => FfiSyncEvent::CloudChanged,
         Event::NamesChanged => FfiSyncEvent::NamesChanged,
+        Event::WebShare { device, notebook, id, on, url, title, w, h, by } => FfiSyncEvent::WebShare { device, notebook, id, on, url, title, w, h, by },
+        Event::WebFrame { notebook, id, seq, w, h, jpeg } => FfiSyncEvent::WebFrame { notebook, id, seq, w, h, jpeg },
+        Event::WebInput { notebook, guest, input } => FfiSyncEvent::WebInput { notebook, guest, input: crate::webshare::from_core(input) },
     }
 }
 
@@ -393,6 +403,29 @@ impl SyncEngine {
             e.send_live_stroke(&notebook, &sheet, stroke, seq, LiveBrush { width: brush.width, thinning: brush.thinning, color: brush.color, kind: brush.kind }, &samples, done);
             Ok(())
         })
+    }
+    /// Shares this tablet's web page in `notebook` with the notebook's guests (`on`; again when
+    /// its address, title or size changes) or stops. `w` × `h`: the page view in px.
+    pub fn web_share(&self, notebook: String, on: bool, url: String, title: String, w: u32, h: u32) -> R<()> {
+        self.with(|e| {
+            e.web_share(&notebook, on.then_some(n0te_core::webshare::Page { url, title, w, h }));
+            Ok(())
+        })
+    }
+    /// A picture of the shared page (JPEG, `w` × `h` px) for whoever watches; false: dropped.
+    pub fn web_frame(&self, notebook: String, w: u32, h: u32, jpeg: Vec<u8>) -> R<bool> {
+        self.with(|e| Ok(e.web_frame(&notebook, w, h, jpeg)))
+    }
+    /// As a guest: this app shows the page shared in `notebook` (its pictures come), or not.
+    pub fn web_watch(&self, notebook: String, on: bool) -> R<()> {
+        self.with(|e| {
+            e.web_watch(&notebook, on);
+            Ok(())
+        })
+    }
+    /// As a guest with write rights: input into the owner's page; false when it can't go.
+    pub fn web_input(&self, notebook: String, input: crate::webshare::FfiWebInput) -> R<bool> {
+        self.with(|e| Ok(crate::webshare::to_core(input).is_some_and(|i| e.web_input(&notebook, i))))
     }
     pub fn request_open(&self, device: String, notebook: String) -> R<()> {
         self.with(|e| Ok(e.request_open(&device, &notebook)?))

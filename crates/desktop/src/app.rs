@@ -106,6 +106,8 @@ pub enum Message {
     RemoteFrame(bool),
     /// The laser pointer's look (laser_ui.rs).
     Laser(crate::laser_ui::Msg),
+    /// A page the owner shares, beside the notebook (shared_page.rs).
+    Shared(crate::shared_page::Msg),
     FileDropped(PathBuf),
     /// The iPad: a link or file opened with n0te, the pencil's double tap, the keyboard.
     Ios(crate::ios::Event),
@@ -579,6 +581,8 @@ pub struct App {
     pub last_views: std::collections::HashMap<String, (String, [f32; 4])>,
     /// How others' laser pointers look, by who points (as they told us).
     pub laser_looks: HashMap<String, n0te_core::laser::Pointer>,
+    /// Pages owners share with this guest: heard of, the one shown beside (shared_page.rs).
+    pub shared: crate::shared_page::State,
     /// The invite whose settings are open in the share panel.
     pub invite_open: Option<String>,
     /// When where this laptop looks was last sent, per notebook.
@@ -760,6 +764,7 @@ impl App {
             pending_summon: None,
             last_views: std::collections::HashMap::new(),
             laser_looks: HashMap::new(),
+            shared: Default::default(),
             invite_open: None,
             presence_at: HashMap::new(),
             pair_code: None,
@@ -1058,6 +1063,7 @@ impl App {
         if self.persist_settings {
             self.settings.save();
         }
+        crate::shared_page::opened(self, id);
     }
 
     /// Notebook `nb` left the screen (its pane closed or shows another one): who saw where I
@@ -1070,6 +1076,7 @@ impl App {
         self.headings_due.remove(nb);
         self.presence_at.remove(nb);
         self.tablet_forget(nb);
+        crate::shared_page::gone(self, nb);
         // Following its owner (as a guest) or one of its guests ends with it.
         if self.joined.iter().any(|j| j.notebook == nb && self.follow_host.as_deref() == Some(j.owner.as_str())) || self.guests.iter().any(|g| g.notebook == nb && self.follow_host.as_deref() == Some(g.device.as_str())) {
             self.follow_host = None;
@@ -2377,6 +2384,7 @@ impl App {
             Message::SettingsUi(m) => return crate::settings_ui::update(self, m),
             Message::Laser(m) => crate::laser_ui::update(self, m),
             Message::Bar(m) => return crate::bar_editor::update(self, m),
+            Message::Shared(m) => return crate::shared_page::update(self, m),
             Message::Cloud(m) => return crate::cloud_ui::update(self, m),
             Message::Me(m) => return crate::me::update(self, m),
             Message::DiagTick => {
@@ -3224,6 +3232,8 @@ impl App {
             LiveEvent::Error { message } => self.say(format!("Sync: {message}")),
             LiveEvent::Cloud => return crate::cloud_ui::refresh(),
             LiveEvent::Disconnected => self.sync = None,
+            // A shared web page (shared_page.rs).
+            e @ (LiveEvent::WebShare { .. } | LiveEvent::WebFrame { .. } | LiveEvent::WebInput { .. }) => return crate::shared_page::on_live(self, e),
         }
         Task::none()
     }
@@ -4775,7 +4785,8 @@ impl App {
             return crate::editor::layers(self, s, crate::slides::presenting(self, o));
         }
         let body = column![crate::editor::bar(self, s), split::view(self, s)];
-        crate::editor::layers(self, s, body.into())
+        // A page the owner shares, beside it (shared_page.rs).
+        crate::editor::layers(self, s, crate::shared_page::beside(self, body.into()))
     }
 
     /// One pane: the pages (or its text page) with the text boxes, the chips at the bottom right

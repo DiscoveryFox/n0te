@@ -76,11 +76,12 @@ pub enum Glyph {
     Favorite,
     Picture,
     NewFolder,
+    Cast,
 }
 
 impl Glyph {
     /// Every glyph, in the Android app's order.
-    pub const ALL: [Glyph; 71] = [
+    pub const ALL: [Glyph; 72] = [
         Glyph::Bucket,
         Glyph::Loupe,
         Glyph::ArrowLeft,
@@ -152,6 +153,7 @@ impl Glyph {
         Glyph::Favorite,
         Glyph::Picture,
         Glyph::NewFolder,
+        Glyph::Cast,
     ];
 
     /// The Android name (`ARROW_LEFT`).
@@ -339,6 +341,13 @@ impl Glyph {
             ],
             // A new folder: the folder with a plus inside.
             Glyph::NewFolder => vec![l(&[3.0, 18.0, 3.0, 6.0, 9.0, 6.0, 11.0, 8.5, 21.0, 8.5, 21.0, 18.0, 3.0, 18.0]), l(&[12.0, 10.75, 12.0, 15.75]), l(&[9.5, 13.25, 14.5, 13.25])],
+            // Shared with guests: a screen sending from its corner.
+            Glyph::Cast => vec![
+                l(&[3.0, 9.0, 3.0, 5.0, 21.0, 5.0, 21.0, 18.0, 13.0, 18.0]),
+                Arc { x: -1.0, y: 15.0, w: 8.0, h: 8.0, start: 270.0, sweep: 90.0 },
+                Arc { x: -5.0, y: 11.0, w: 16.0, h: 16.0, start: 270.0, sweep: 90.0 },
+                Circle { cx: 3.6, cy: 18.4, r: 1.2, fill: true },
+            ],
             // A picture: a frame with hills and the sun.
             Glyph::Picture => vec![l(&[3.5, 5.5, 20.5, 5.5, 20.5, 18.5, 3.5, 18.5, 3.5, 5.5]), l(&[3.5, 16.5, 9.0, 11.0, 13.0, 15.0, 15.5, 12.5, 20.5, 17.0]), Circle { cx: 15.5, cy: 9.2, r: 1.6, fill: false }],
             // Swap the two panes: an arrow each way.
@@ -434,7 +443,7 @@ mod tests {
             let svg = g.svg();
             assert!(svg.starts_with("<svg") && svg.ends_with("</svg>") && !svg.contains("NaN"), "{g:?}");
         }
-        assert_eq!(names.len(), 71);
+        assert_eq!(names.len(), 72);
         assert_eq!(Glyph::ArrowLeft.name(), "ARROW_LEFT");
         assert_eq!(Glyph::Pdf.name(), "PDF");
     }

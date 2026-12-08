@@ -3811,3 +3811,83 @@ fn n0te_laptop_arranges_its_part_of_the_bar() {
     h.message(Message::Bar(B::Open(false)));
     assert!(!n0te_desktop::bar_editor::has("pen") && n0te_desktop::bar_editor::has("board"), "the laptop's part");
 }
+
+#[test]
+fn a_page_the_owner_shares_shows_beside_the_notebook_and_only_a_writer_uses_it() {
+    use n0te_core::webshare::{Button, Key, Phase, WebInput};
+    use n0te_desktop::live::{Joined, LiveEvent};
+    use n0te_desktop::shared_page::Msg;
+    let mut h = opened("sharedpage");
+    let nb = open(&h).id.clone();
+    let joined = |write: bool| vec![Joined { notebook: nb.clone(), owner: "dev-owner".into(), owner_name: "Alex".into(), write, online: true }];
+    h.app.joined = joined(true);
+    let share = |on: bool| Message::Live(LiveEvent::WebShare { device: "dev-owner".into(), notebook: nb.clone(), id: 7, on, url: "https://example.org/wiki".into(), title: "Beispiel".into(), w: 800, h: 600, by: "Alex".into() });
+
+    // Shared: it opens beside the notebook, waiting for its picture.
+    h.message(share(true));
+    h.frame();
+    assert!(h.app.shared.viewer.is_some(), "opened beside the notebook");
+    assert!(h.find("Warte auf das Bild …").is_some() && h.find("Beispiel").is_some() && h.find("geteilt von Alex · example.org").is_some());
+    let jpeg = n0te_desktop::shared_page::jpeg_of(&[180u8; 400 * 300 * 4], 400, 300).unwrap();
+    h.message(Message::Live(LiveEvent::WebFrame { notebook: nb.clone(), id: 7, seq: 1, w: 400, h: 300, jpeg: jpeg.clone() }));
+    // Another share's picture isn't this one's.
+    h.message(Message::Live(LiveEvent::WebFrame { notebook: nb.clone(), id: 8, seq: 1, w: 10, h: 10, jpeg: jpeg.clone() }));
+    h.frame();
+    assert!(matches!(&h.app.shared.viewer, Some(v) if v.picture.as_ref().is_some_and(|(_, w, _)| *w == 400)), "the picture shows");
+    assert!(h.find("Warte auf das Bild …").is_none());
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("shared-page-guest.png"));
+    }
+
+    // A click in the middle of the picture (the pane is the window's right part): down and up
+    // in the middle of the owner's page.
+    let field = h.bounds_of(n0te_desktop::shared_page::field_id()).expect("a writer has the field");
+    let middle = Point::new(field.x + field.width / 2.0 + 40.0, (field.y + field.height + 900.0) / 2.0);
+    h.click(middle);
+    let v = h.app.shared.viewer.as_ref().unwrap();
+    assert_eq!(v.sent, 2, "down and up");
+    match &v.last {
+        Some(WebInput::Pointer { phase: Phase::Up, x, y, button: Button::Left, .. }) => assert!((300.0..500.0).contains(x) && (200.0..400.0).contains(y), "({x}, {y})"),
+        other => panic!("{other:?}"),
+    }
+    // A finger (n0te Tablet, the iPad) does the same.
+    h.tap(middle);
+    assert_eq!(h.app.shared.viewer.as_ref().unwrap().sent, 4);
+    assert!(matches!(h.app.shared.viewer.as_ref().unwrap().last, Some(WebInput::Pointer { phase: Phase::Up, button: Button::Left, .. })));
+    // The picture has the focus: keys go to the page (not to the notebook).
+    h.type_text("a");
+    assert_eq!(h.app.shared.viewer.as_ref().unwrap().last, Some(WebInput::Text("a".into())));
+    h.press(Named::Enter);
+    assert!(matches!(h.app.shared.viewer.as_ref().unwrap().last, Some(WebInput::Key { key: Key::Enter, down: false, .. })));
+    // The field: text for the on-screen keyboard.
+    h.message(Message::Shared(Msg::Typed("Hallo".into())));
+    h.message(Message::Shared(Msg::SendTyped));
+    assert_eq!(h.app.shared.viewer.as_ref().unwrap().last, Some(WebInput::Text("Hallo".into())));
+    let sent = h.app.shared.viewer.as_ref().unwrap().sent;
+
+    // Read only: watching, nothing goes, no field.
+    h.app.joined = joined(false);
+    h.frame();
+    assert!(h.bounds_of(n0te_desktop::shared_page::field_id()).is_none());
+    assert!(h.find("geteilt von Alex · example.org · nur ansehen").is_some());
+    h.click(middle);
+    h.message(Message::Shared(Msg::Press(Key::Enter)));
+    assert_eq!(h.app.shared.viewer.as_ref().unwrap().sent, sent, "a reader sends nothing");
+
+    // Closed here: a chip offers it again; the owner going on doesn't reopen it by itself.
+    h.message(Message::Shared(Msg::Close));
+    h.message(share(true));
+    h.frame();
+    assert!(h.app.shared.viewer.is_none());
+    assert!(h.find("Alex teilt eine Webseite · Ansehen").is_some());
+    h.message(Message::Shared(Msg::Open(nb.clone())));
+    assert!(h.app.shared.viewer.is_some());
+    // The owner stops: gone, no chip.
+    h.message(share(false));
+    h.frame();
+    assert!(h.app.shared.viewer.is_none() && h.find("Alex teilt eine Webseite · Ansehen").is_none());
+    // Not a guest there: an own device's share isn't shown here.
+    h.app.joined.clear();
+    h.message(share(true));
+    assert!(h.app.shared.viewer.is_none());
+}

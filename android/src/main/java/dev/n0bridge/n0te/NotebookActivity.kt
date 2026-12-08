@@ -299,6 +299,16 @@ class NotebookActivity : ComponentActivity() {
     /** A web page beside the notebook (a link followed in a PDF), or null; [webRect]: where. */
     private var web by mutableStateOf<WebPane?>(null)
     private var webRect by mutableStateOf(Area.NONE)
+    /** As a guest: the page the owner shares, beside the notebook in the web page's place (WebShare.kt), or null. */
+    private var seen by mutableStateOf<SharedPage?>(null)
+    /** Shares closed here by hand (✕): not opened again by themselves, a chip offers them. */
+    private val seenClosed = HashSet<ULong>()
+    /** Invites per notebook (any; any with write rights), asked when a web page opens: who could see it shared. */
+    private var webInvites by mutableStateOf<Map<String, Boolean>>(emptyMap())
+    private var webShareAsk by mutableStateOf<WebPane?>(null)
+    /** What stands in the split's other place (the web page, or the shared one) and which place it is. */
+    private val sideView: View? get() = web?.container ?: seen?.container
+    private val sideSlot: Int get() = web?.slot ?: seen?.slot ?: 1
     /** The shared toolbar's bounds: touching it doesn't change the active pane. */
     private var toolbarRect: androidx.compose.ui.geometry.Rect? = null
 
@@ -353,18 +363,18 @@ class NotebookActivity : ComponentActivity() {
             setBackgroundColor(android.graphics.Color.BLACK)
             onLaidOut = { r ->
                 if (r != slotRects) slotRects = r
-                // With a web page beside: the notebook has the other place.
-                val w = web
-                val mine = if (w != null && r.size == 2) listOf(r[1 - w.slot]) else r
+                // With a web page (or a shared one) beside: the notebook has the other place.
+                val side = sideView
+                val mine = if (side != null && r.size == 2) listOf(r[1 - sideSlot]) else r
                 if (mine != paneRects) paneRects = mine
-                val wr = if (w != null) r.getOrElse(w.slot) { Area.NONE } else Area.NONE
+                val wr = if (side != null) r.getOrElse(sideSlot) { Area.NONE } else Area.NONE
                 if (wr != webRect) webRect = wr
             }
             // Each pane's container in its pane's place (swapping changes the panes' order only).
             slotOf = { v ->
-                val w = web
-                if (w != null && v === w.container) w.slot
-                else panes.indexOfFirst { it.container === v }.let { i -> if (w != null && i == 0) 1 - w.slot else i }
+                val side = sideView
+                if (side != null && v === side) sideSlot
+                else panes.indexOfFirst { it.container === v }.let { i -> if (side != null && i == 0) 1 - sideSlot else i }
             }
         }
         // The design's type for all of it (the sidebar, dialogs and the status line had the system font).
@@ -465,6 +475,7 @@ class NotebookActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         web?.resume()
+        seen?.let { SyncHub.webWatch(it.notebook, true) }
         SyncHub.listen(syncListener)
         SyncHub.refreshGuests()
         // Changed elsewhere while paused (nobody listened): read it now, not only at the next change.
@@ -506,6 +517,8 @@ class NotebookActivity : ComponentActivity() {
         }
         SyncHub.unlisten(syncListener)
         web?.pause()
+        // Away: no pictures of a shared page meanwhile (they come again with the newest).
+        seen?.let { SyncHub.webWatch(it.notebook, false) }
         remoteSeen.clear()
         for (p in panes) remoteSeen[p.nbId] = SyncHub.remoteChangeCount(p.nbId)
         if (SyncHub.openNotebook == mainPane?.nbId) SyncHub.openNotebook = null
@@ -520,6 +533,7 @@ class NotebookActivity : ComponentActivity() {
 
     override fun onDestroy() {
         dropWeb()
+        dropSeen()
         panes.forEach { it.inkOverlay.release() }
         Handwriting.offChange(handwritingListener)
         if (PdfTiles.listener === redraw) PdfTiles.listener = null
@@ -558,8 +572,8 @@ class NotebookActivity : ComponentActivity() {
     }
 
     private fun addPane(p: Pane, index: Int = panes.size) {
-        // A second notebook takes the web page's place.
-        if (panes.isNotEmpty()) dropWeb()
+        // A second notebook takes the web page's place (or the shared one's).
+        if (panes.isNotEmpty()) { dropWeb(); dropSeen() }
         val container = p.build()
         panes.add(index, p)
         splitLayout.addView(container, index)
@@ -624,6 +638,9 @@ class NotebookActivity : ComponentActivity() {
     private fun openWeb(from: Pane, url: String) {
         from.menu = null
         showAlone(null)
+        // A page the owner shares gives way (the chip offers it again).
+        panes.forEach { p -> SyncHub.webShares[p.nbId]?.let { seenClosed.add(it.id) } }
+        dropSeen()
         web?.let { it.closing = false; it.load(url); return }
         panes.firstOrNull { it !== from }?.let { closePane(it) }
         val w = WebPane(this, url) { u -> openOutside(u) }
@@ -654,6 +671,73 @@ class NotebookActivity : ComponentActivity() {
         splitLayout.removeView(w.container)
         w.destroy()
         splitLayout.requestLayout()
+    }
+
+    /**
+     * As a guest: the page the owner shares in a notebook on screen, beside it (WebShare.kt). It
+     * opens by itself when the place is free; closed by hand (or with a web page or a second
+     * notebook there) a chip offers it. Called whenever shares or panes change.
+     */
+    private fun showShares(open: Boolean = false) {
+        val e = panes.firstNotNullOfOrNull { p -> SyncHub.webShares[p.nbId]?.takeIf { SyncHub.joinedRole(p.nbId) != null } }
+        val s = seen
+        if (e == null) { dropSeen(); return }
+        if (s != null && s.notebook == e.notebook) {
+            if (s.id != e.id) { s.id = e.id; s.pictured = false }
+            s.update(e.url, e.title, e.by, e.w.toInt(), e.h.toInt())
+            return
+        }
+        if (!open && (e.id in seenClosed || web != null || panes.size > 1)) return
+        seenClosed.remove(e.id)
+        dropSeen()
+        val n = SharedPage(this, e.notebook, e.id)
+        n.update(e.url, e.title, e.by, e.w.toInt(), e.h.toInt())
+        n.background(Ui.Black.toArgb())
+        seen = n
+        // It takes the web page's place, or the other notebook's.
+        dropWeb()
+        panes.firstOrNull { it.nbId != e.notebook }?.let { closePane(it) }
+        showAlone(null)
+        splitLayout.addView(n.container)
+        splitLayout.requestLayout()
+        SyncHub.webWatch(e.notebook, true)
+    }
+
+    /** Takes the shared page away (here only: the owner goes on sharing). */
+    private fun dropSeen() {
+        val s = seen ?: return
+        seen = null
+        webRect = Area.NONE
+        splitLayout.removeView(s.container)
+        s.destroy()
+        SyncHub.webWatch(s.notebook, false)
+        splitLayout.requestLayout()
+    }
+
+    /** The web page beside, shared with the notebook's guests or no longer (asks first when guests may use it). */
+    private fun toggleWebShare(w: WebPane) {
+        w.sharer?.let { it.stop(); w.sharer = null; return }
+        val nb = panes.firstOrNull()?.nbId ?: return
+        if (webWriters(nb) && Settings.str("web_share_ok", "") != "1") { webShareAsk = w; return }
+        startWebShare(w, nb)
+    }
+
+    private fun startWebShare(w: WebPane, nb: String) {
+        WebSharer(w, nb, window).also { w.sharer = it }.start()
+        act.flash("Geteilt: deine Gäste sehen die Seite")
+    }
+
+    /** Guests in [nb] (here or at the laptop) or invites to it: someone a page could be shared with. */
+    private fun webGuests(nb: String) = SyncHub.joinedRole(nb) == null && SyncHub.engine != null && (SyncHub.guests.any { it.notebook == nb } || webInvites.containsKey(nb))
+    private fun webWriters(nb: String) = SyncHub.guests.any { it.notebook == nb && it.write } || webInvites[nb] == true
+
+    private fun refreshWebInvites() {
+        val e = SyncHub.engine ?: return
+        N0te.io.execute {
+            val list = runCatching { e.listInvites() }.getOrNull() ?: return@execute
+            val m = list.filter { !it.revoked }.groupBy { it.notebook }.mapValues { (_, v) -> v.any { it.role == uniffi.n0te_ffi.FfiRole.READ_WRITE } }
+            N0te.main.post { webInvites = m }
+        }
     }
 
     /** A link that leaves n0te (mail, phone, a page in the browser). */
@@ -782,6 +866,10 @@ class NotebookActivity : ComponentActivity() {
                         }
                     }
                 }
+                // With the notebook's guests, as a live picture (only when there are guests or invites).
+                androidx.compose.runtime.LaunchedEffect(w) { refreshWebInvites() }
+                val nb = panes.firstOrNull()?.nbId
+                if (nb != null && (w.sharer != null || webGuests(nb))) Btn(Glyph.CAST, if (w.sharer != null) "Teilen beenden" else "Mit Gästen teilen", selected = w.sharer != null) { toggleWebShare(w) }
                 Btn(Glyph.SHARE, "Teilen") { shareWeb(w) }
                 // In the browser: its own icon (Chrome, Firefox, …), else a globe.
                 val app = browserApp
@@ -792,6 +880,8 @@ class NotebookActivity : ComponentActivity() {
                 Btn(Glyph.SWAP, "Seiten tauschen") { swapPanes() }
                 Btn(Glyph.CLOSE, "Schließen") { closeWeb() }
             }
+            // Shared: what guests can do there, and stop (the page has a red frame meanwhile).
+            w.sharer?.let { sh -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { SharedMarker(webWriters(sh.notebook)) { toggleWebShare(w) } } }
             // Loading: a thin line under the bar.
             Box(Modifier.padding(horizontal = 22.dp).height(2.dp).fillMaxWidth()) {
                 if (w.loading && w.progress in 1..99) Box(Modifier.fillMaxWidth(w.progress / 100f).height(2.dp).clip(RoundedCornerShape(1.dp)).background(Ui.Red))
@@ -860,6 +950,13 @@ class NotebookActivity : ComponentActivity() {
             splitLayout.requestLayout()
             return
         }
+        seen?.let { s ->
+            s.slot = 1 - s.slot
+            split = 1f - split
+            splitLayout.fraction = split
+            splitLayout.requestLayout()
+            return
+        }
         if (panes.size < 2) return
         val a = panes[0]
         panes.removeAt(0)
@@ -913,6 +1010,7 @@ class NotebookActivity : ComponentActivity() {
     private fun publishOpen() {
         SyncHub.openNotebook = mainPane?.nbId ?: panes.firstOrNull()?.nbId
         SyncHub.openNotebooks = panes.map { it.nbId }.toSet()
+        showShares()
     }
 
     /**
@@ -930,6 +1028,14 @@ class NotebookActivity : ComponentActivity() {
 
     /** Sync events to the panes showing that notebook; following the laptop is the main pane's. */
     private fun onSync(e: uniffi.n0te_ffi.FfiSyncEvent) {
+        when (e) {
+            // A shared web page (WebShare.kt): the owner's, shown beside; a guest's input for this tablet's.
+            is uniffi.n0te_ffi.FfiSyncEvent.WebShare -> { showShares(); return }
+            is uniffi.n0te_ffi.FfiSyncEvent.WebFrame -> { seen?.takeIf { it.notebook == e.notebook && it.id == e.id }?.frame(e.seq.toLong(), e.jpeg); return }
+            is uniffi.n0te_ffi.FfiSyncEvent.WebInput -> { web?.sharer?.takeIf { it.notebook == e.notebook }?.inject(e.input); return }
+            is uniffi.n0te_ffi.FfiSyncEvent.GuestJoined, is uniffi.n0te_ffi.FfiSyncEvent.GuestLeft -> if (web != null) refreshWebInvites()
+            else -> {}
+        }
         when (e) {
             is uniffi.n0te_ffi.FfiSyncEvent.FollowRequest, is uniffi.n0te_ffi.FfiSyncEvent.DeviceOffline -> mainPane?.onSync(e)
             else -> panes.toList().forEach { it.onSync(e) }
@@ -984,12 +1090,36 @@ class NotebookActivity : ComponentActivity() {
                                 w.topRoom(room.toInt())
                             })
                             if (webSnip) SnipOverlay(w, roomTop, Modifier.fillMaxSize())
+                            // Shared with guests: a red frame around the card (outside the page, so not in its pictures).
+                            if (w.sharer != null) Box(Modifier.padding(top = (with(density) { roomTop.toDp() } - 3.dp).coerceAtLeast(0.dp), start = 5.dp, end = 5.dp, bottom = 5.dp).fillMaxSize()
+                                .border(3.dp, Ui.Red, RoundedCornerShape(19.dp)))
                         }
                     }
                 }
             }
+            // As a guest: the page the owner shares, its bar over its picture (WebShare.kt).
+            seen?.let { s ->
+                androidx.compose.runtime.key(s) {
+                    val r = webRect
+                    if (!r.isEmpty) {
+                        val bg = Ui.Black.toArgb()
+                        androidx.compose.runtime.SideEffect { s.background(bg) }
+                        Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(r.left, r.top) }.size(with(density) { r.width().toDp() }, with(density) { r.height().toDp() })) {
+                            val gap = with(density) { 4.dp.toPx() }
+                            SharedBar(s, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp, start = 10.dp, end = 10.dp).onGloballyPositioned { c ->
+                                s.topRoom((c.boundsInRoot().bottom - r.top + gap).toInt())
+                            }) { seenClosed.add(s.id); dropSeen() }
+                        }
+                    }
+                }
+            }
+            // As a guest, a shared page that isn't beside the notebook: offered.
+            if (seen == null) panes.firstNotNullOfOrNull { p -> SyncHub.webShares[p.nbId]?.takeIf { SyncHub.joinedRole(p.nbId) != null } }?.let { e ->
+                SharedOffer(e.by, Modifier.align(Alignment.BottomCenter).padding(bottom = 64.dp)) { showShares(open = true) }
+            }
+            webShareAsk?.let { w -> WebShareConfirm(onClose = { webShareAsk = null }) { webShareAsk = null; Settings.set("web_share_ok", "1"); panes.firstOrNull()?.let { startWebShare(w, it.nbId) } } }
             val sr = slotRects
-            if ((isSplit || web != null) && sr.size == 2) SplitDivider(sr[0], sr[1])
+            if ((isSplit || sideView != null) && sr.size == 2) SplitDivider(sr[0], sr[1])
             // A page dragged out of the outline: where it would open beside (bright when it would).
             panes.firstOrNull { p -> p.dragNode != null && p.dragMoved && p.rows.any { it is FfiOutlineRow.Sheet && it.node == p.dragNode } }?.let { src ->
                 val si = panes.indexOf(src)
@@ -1012,8 +1142,9 @@ class NotebookActivity : ComponentActivity() {
                 // With a web page beside: compact, over the notebook only (it glides there and back).
                 val w = web
                 val full = slotRects.takeIf { it.isNotEmpty() }?.let { rs -> Area(0, 0, rs.maxOf { it.right }, rs.maxOf { it.bottom }) }
-                val over = if (w != null && !w.closing && paneRects.size == 1) paneRects[0] else full
-                val compact = w != null && !w.closing
+                val sideOpen = (w != null && !w.closing) || seen != null
+                val over = if (sideOpen && paneRects.size == 1) paneRects[0] else full
+                val compact = sideOpen
                 // Glides when the web page comes or goes; follows at once otherwise (turning the
                 // tablet, dragging the divider), and starts where it is (no growing in).
                 val leftA = remember { androidx.compose.animation.core.Animatable(-1f) }
@@ -1081,9 +1212,10 @@ class NotebookActivity : ComponentActivity() {
                     when (val rel = SplitGeometry.release(split)) {
                         is SplitGeometry.Release.Close -> {
                             val w = web
+                            val shared = seen
                             when {
-                                w == null -> panes.getOrNull(rel.pane)?.let { closePane(it) }
-                                rel.pane == w.slot -> closeWeb()
+                                w == null && shared == null -> panes.getOrNull(rel.pane)?.let { closePane(it) }
+                                rel.pane == sideSlot -> if (w != null) closeWeb() else if (shared != null) { seenClosed.add(shared.id); dropSeen() }
                                 // The notebook doesn't close for the web page: it keeps a little room.
                                 else -> { split = if (rel.pane == 0) SplitGeometry.CLOSE_AT else 1f - SplitGeometry.CLOSE_AT; splitLayout.fraction = split }
                             }
@@ -1096,7 +1228,7 @@ class NotebookActivity : ComponentActivity() {
                 change.consume()
                 at += if (across) d.x else d.y
                 split = (at / totalNow).coerceIn(0.05f, 0.95f)
-                closingPane = SplitGeometry.closing(split).let { c -> web?.let { w -> if (c >= 0 && c != w.slot) -1 else c } ?: c }
+                closingPane = SplitGeometry.closing(split).let { c -> if (sideView != null && c >= 0 && c != sideSlot) -1 else c }
                 splitLayout.fraction = split.coerceIn(0.1f, 0.9f)
             }
         }

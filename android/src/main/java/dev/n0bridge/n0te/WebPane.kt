@@ -66,8 +66,21 @@ class WebPane(context: Context, url: String, private val outside: (Uri) -> Unit)
     var closing by mutableStateOf(false)
     /** Its place in the split: 0 left (top when upright), 1 right (bottom). */
     var slot = 1
+    /** The page drew (or scrolled) since a picture was last taken: shared with guests, a new one is due. */
+    @Volatile var dirty = false
+    /** Shared with the notebook's guests (a live picture; guests with write rights may use it), or null. */
+    var sharer by mutableStateOf<WebSharer?>(null)
 
-    val web: WebView = WebView(context).apply {
+    val web: WebView = object : WebView(context) {
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            super.onDraw(canvas)
+            dirty = true
+        }
+        override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
+            super.onScrollChanged(l, t, oldl, oldt)
+            dirty = true
+        }
+    }.apply {
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.allowFileAccess = false
@@ -173,6 +186,8 @@ class WebPane(context: Context, url: String, private val outside: (Uri) -> Unit)
     fun resume() = web.onResume()
 
     fun destroy() {
+        sharer?.stop()
+        sharer = null
         web.stopLoading()
         (web.parent as? ViewGroup)?.removeView(web)
         web.destroy()

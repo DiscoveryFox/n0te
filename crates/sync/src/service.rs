@@ -66,6 +66,11 @@ fn event_json(e: &Event) -> Option<String> {
         Event::NamesChanged => json!({ "t": "names" }),
         // A picture (or PDF) that came after its page: n0te Laptop draws it now.
         Event::BlobArrived { id } => json!({ "t": "blob", "id": id }),
+        // A shared browser page: its announcement, its pictures (JPEG as base64) while the app
+        // watches, a guest's input for this device's page.
+        Event::WebShare { device, notebook, id, on, url, title, w, h, by } => json!({ "t": "web_share", "device": device, "notebook": notebook, "id": id, "on": on, "url": url, "title": title, "w": w, "h": h, "by": by }),
+        Event::WebFrame { notebook, id, seq, w, h, jpeg } => json!({ "t": "web_frame", "notebook": notebook, "id": id, "seq": seq, "w": w, "h": h, "jpeg": n0te_core::webshare::base64(jpeg) }),
+        Event::WebInput { notebook, guest, input } => json!({ "t": "web_input", "notebook": notebook, "guest": guest, "input": input }),
     };
     Some(v.to_string())
 }
@@ -678,6 +683,40 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
             engine.set_follow(&arg(1, "Gerät")?, args.get(2).is_some_and(|v| v == "1")).map_err(e)?;
             String::new()
         }
+        // A browser page shared with the notebook's guests (see n0te_core::webshare):
+        // web-share <notebook> on <url> <title> <w> <h> | web-share <notebook> off
+        "web-share" => {
+            let nb = arg(1, "Notizbuch")?;
+            let page = (arg(2, "on|off")? == "on").then(|| {
+                let n = |i: usize| args.get(i).and_then(|v| v.parse::<u32>().ok()).unwrap_or(1);
+                n0te_core::webshare::Page { url: args.get(3).cloned().unwrap_or_default(), title: args.get(4).cloned().unwrap_or_default(), w: n(5), h: n(6) }
+            });
+            engine.web_share(&nb, page);
+            String::new()
+        }
+        // web-frame <notebook> <w> <h> <JPEG as base64>: a picture of the shared page
+        "web-frame" => {
+            let n = |i: usize| args.get(i).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+            let jpeg = n0te_core::webshare::unbase64(&arg(4, "Bild")?).ok_or("Bild ist kein Base64")?;
+            engine.web_frame(&arg(1, "Notizbuch")?, n(2), n(3), jpeg);
+            String::new()
+        }
+        // web-watch <notebook> 1|0: this app shows the page shared there (its pictures come then)
+        "web-watch" => {
+            engine.web_watch(&arg(1, "Notizbuch")?, args.get(2).is_some_and(|v| v == "1"));
+            String::new()
+        }
+        // web-input <notebook> <json WebInput>: as a guest with write rights, into the owner's page
+        // ("0" when it couldn't go: no error, a gesture would report one per move)
+        "web-input" => {
+            let input: n0te_core::webshare::WebInput = serde_json::from_str(&arg(2, "Eingabe")?).map_err(|err| format!("Eingabe: {err}"))?;
+            if engine.web_input(&arg(1, "Notizbuch")?, input) { "1".into() } else { "0".into() }
+        }
+        // web-json <notebook>: what is shared there, as known here (null: nothing)
+        "web-json" => match engine.web_shared(&arg(1, "Notizbuch")?) {
+            Some(w) => serde_json::json!({ "id": w.id, "url": w.page.url, "title": w.page.title, "w": w.page.w, "h": w.page.h, "by": w.by, "mine": w.mine, "watchers": w.watchers }).to_string(),
+            None => "null".into(),
+        },
         other => return Err(format!("unbekannter Befehl {other} (n0te-sync help)")),
     })
 }

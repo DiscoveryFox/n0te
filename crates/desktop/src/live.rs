@@ -109,6 +109,12 @@ pub enum LiveEvent {
     /// The cloud's state changed (accounts, a backup, a sign-in): ask again.
     Cloud,
     Disconnected,
+    /// A browser page shared in `notebook` (as a guest: the owner's), changed, or off.
+    WebShare { device: String, notebook: String, id: u64, on: bool, url: String, title: String, w: u32, h: u32, by: String },
+    /// A picture (JPEG) of the shared page, while this app watches it.
+    WebFrame { notebook: String, id: u64, seq: u32, w: u32, h: u32, jpeg: Vec<u8> },
+    /// A guest's input for this app's shared page (checked by the sync engine).
+    WebInput { notebook: String, guest: String, input: n0te_core::webshare::WebInput },
 }
 
 fn parse(line: &str) -> Option<LiveEvent> {
@@ -188,6 +194,26 @@ fn parse(line: &str) -> Option<LiveEvent> {
         "host" => LiveEvent::Host { notebook: s("notebook"), on: v["on"].as_bool().unwrap_or(false) },
         "error" => LiveEvent::Error { message: s("message") },
         "cloud" => LiveEvent::Cloud,
+        "web_share" => LiveEvent::WebShare {
+            device: s("device"),
+            notebook: s("notebook"),
+            id: v["id"].as_u64()?,
+            on: v["on"].as_bool().unwrap_or(false),
+            url: s("url"),
+            title: s("title"),
+            w: v["w"].as_u64().unwrap_or(1).min(16384) as u32,
+            h: v["h"].as_u64().unwrap_or(1).min(16384) as u32,
+            by: s("by"),
+        },
+        "web_frame" => LiveEvent::WebFrame {
+            notebook: s("notebook"),
+            id: v["id"].as_u64()?,
+            seq: v["seq"].as_u64().unwrap_or(0) as u32,
+            w: v["w"].as_u64().unwrap_or(0) as u32,
+            h: v["h"].as_u64().unwrap_or(0) as u32,
+            jpeg: n0te_core::webshare::unbase64(v["jpeg"].as_str()?)?,
+        },
+        "web_input" => LiveEvent::WebInput { notebook: s("notebook"), guest: s("guest"), input: serde_json::from_value(v["input"].clone()).ok()? },
         _ => return None,
     })
 }
@@ -539,6 +565,14 @@ mod tests {
         assert_eq!(parse(r#"{"t":"lead","device":"o","notebook":"n","on":true}"#), Some(LiveEvent::Lead { device: "o".into(), notebook: "n".into(), on: true }));
         assert_eq!(parse_leading(r#"{"all":true,"guests":["a","b"]}"#), Some((true, vec!["a".to_string(), "b".to_string()])));
         assert_eq!(parse_leading("not json"), None);
+        // A shared web page: its announcement, a picture (base64), a guest's input.
+        let s = parse(r#"{"t":"web_share","device":"d","notebook":"n","id":7,"on":true,"url":"https://x.org/","title":"X","w":800,"h":600,"by":"Alex"}"#).unwrap();
+        assert_eq!(s, LiveEvent::WebShare { device: "d".into(), notebook: "n".into(), id: 7, on: true, url: "https://x.org/".into(), title: "X".into(), w: 800, h: 600, by: "Alex".into() });
+        let f = parse(r#"{"t":"web_frame","notebook":"n","id":7,"seq":2,"w":640,"h":480,"jpeg":"/9j/2Q=="}"#).unwrap();
+        assert_eq!(f, LiveEvent::WebFrame { notebook: "n".into(), id: 7, seq: 2, w: 640, h: 480, jpeg: vec![0xFF, 0xD8, 0xFF, 0xD9] });
+        assert_eq!(parse(r#"{"t":"web_frame","notebook":"n","id":7,"jpeg":"not base64!"}"#), None);
+        let i = parse(r#"{"t":"web_input","notebook":"n","guest":"g","input":{"Text":"hallo"}}"#).unwrap();
+        assert_eq!(i, LiveEvent::WebInput { notebook: "n".into(), guest: "g".into(), input: n0te_core::webshare::WebInput::Text("hallo".into()) });
     }
 
     #[test]

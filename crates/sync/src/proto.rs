@@ -149,6 +149,25 @@ pub enum Live {
     /// view (`on`) or to let them go; the owner tells each guest it leads (`guest` None there).
     /// Never accepted from a guest: a guest can't lead anyone.
     Lead { notebook: String, guest: Option<String>, on: bool },
+    /// A browser page shared in `notebook` with its guests (added after 0.47; older peers can't
+    /// decode it and ignore it, their guests see nothing): on, its address and title changed,
+    /// or off. `id` names the share (a new one each time sharing starts), `w` × `h` is the page
+    /// view in page px (guests' input is in those), `by` the person sharing. As a message; the
+    /// owner's own devices pass it on to their guests (the tablet shares, the guests are the
+    /// laptop's), and it is sent again to whoever connects while it is on.
+    WebShare { notebook: String, id: u64, on: bool, url: String, title: String, w: u32, h: u32, by: String },
+    /// "Send me pictures of the shared page" (`on`) or no more (added after 0.47): from a guest
+    /// that shows it, from an own device for its guests that do. Only those who asked get
+    /// pictures (so never an older peer).
+    WebWatch { notebook: String, id: u64, on: bool },
+    /// A picture of the shared page, JPEG of `w` × `h` px (added after 0.47). Each on a QUIC
+    /// stream of its own (lower priority than the session's), only the newest while one is on
+    /// its way: a slow viewer gets fewer, never a queue.
+    WebFrame { notebook: String, id: u64, seq: u32, w: u32, h: u32, jpeg: Vec<u8> },
+    /// A guest's input for the shared page (added after 0.47): only from guests with write
+    /// rights, only while that share is on, made safe with `n0te_core::webshare::for_guest`; the
+    /// owner passes it to the own device that shares as a [`Live::Relay`].
+    WebInput { notebook: String, id: u64, input: n0te_core::webshare::WebInput },
 }
 
 /// A guest of the owner as its own devices hear of it ([`Live::Guests`]).
@@ -368,5 +387,23 @@ mod tests {
         assert_eq!(decode::<Live>(&encode(&old)).unwrap(), new);
         let names = Live047::Names { device: "d".into(), person: "p".into() };
         assert_eq!(decode::<Live>(&encode(&names)).unwrap(), Live::Names { device: "d".into(), person: "p".into() });
+    }
+
+    #[test]
+    fn a_shared_web_page_is_new_to_older_peers_and_round_trips() {
+        use n0te_core::webshare::{Button, Key, Mods, Phase, WebInput};
+        let all = [
+            Live::WebShare { notebook: "nb".into(), id: 7, on: true, url: "https://example.org/".into(), title: "Beispiel".into(), w: 1600, h: 2000, by: "Alex".into() },
+            Live::WebWatch { notebook: "nb".into(), id: 7, on: true },
+            Live::WebFrame { notebook: "nb".into(), id: 7, seq: 3, w: 1280, h: 1600, jpeg: vec![0xFF, 0xD8, 0xFF, 0xD9] },
+            Live::WebInput { notebook: "nb".into(), id: 7, input: WebInput::Pointer { phase: Phase::Down, x: 10.5, y: 20.0, button: Button::Left, mods: Mods::NONE } },
+            Live::WebInput { notebook: "nb".into(), id: 7, input: WebInput::Key { key: Key::Char('ä'), down: true, mods: Mods { shift: true, ..Mods::NONE } } },
+            Live::WebInput { notebook: "nb".into(), id: 7, input: WebInput::Text("Grüße".into()) },
+        ];
+        for live in all {
+            let bytes = encode(&live);
+            assert_eq!(decode::<Live>(&bytes).unwrap(), live);
+            assert!(decode::<Live047>(&bytes).is_err(), "an older peer can't decode it (and ignores it): {live:?}");
+        }
     }
 }
