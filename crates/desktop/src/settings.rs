@@ -61,6 +61,11 @@ pub struct Settings {
     /// Slide mode: side pages are slides too (left ones, the page, right ones); else only the
     /// main pages.
     pub slides_sides: bool,
+    /// Presenting: how a slide fills the screen (core `present::Fit` key: "fit", "width",
+    /// "height", "fill", "stretch").
+    pub slides_fit: String,
+    /// Presenting: the controls fade after a few seconds ("Knöpfe ausblenden").
+    pub slides_hide: bool,
     /// Formulas set by the installed TeX instead of the built-in engine (latex.rs).
     pub formula_tex: bool,
     /// The person's name for guests, owners and invite links (me.rs); "" until given.
@@ -114,6 +119,8 @@ impl Default for Settings {
             decor: true,
             decor_motion: true,
             slides_sides: false,
+            slides_fit: "fit".into(),
+            slides_hide: false,
             formula_tex: false,
             person_name: String::new(),
             name_asked: false,
@@ -145,6 +152,8 @@ impl Settings {
                 "pdf_chapters" => s.pdf_chapters = v != "0",
                 "links_beside" => s.links_beside = v != "0",
                 "slides_sides" => s.slides_sides = v == "1",
+                "slides_fit" => s.slides_fit = n0te_core::present::Fit::from_key(v).key().into(),
+                "slides_hide" => s.slides_hide = v == "1",
                 "guest_frames" => s.guest_frames = v != "0",
                 "share_view" => s.share_view = v != "0",
                 "momentum" => s.momentum = v != "0",
@@ -233,6 +242,7 @@ impl Settings {
             u8::from(self.pdf_chapters),
             u8::from(self.links_beside),
         ) + &format!("slides_sides={}\n", u8::from(self.slides_sides))
+            + &format!("slides_fit={}\nslides_hide={}\n", self.slides_fit, u8::from(self.slides_hide))
             // The person's name: one line, no line breaks.
             + &format!("person_name={}\nname_asked={}\n", self.person_name.replace(['\n', '\r'], " ").trim(), u8::from(self.name_asked))
             + &format!("formula_engine={}\n", if self.formula_tex { "tex" } else { "builtin" })
