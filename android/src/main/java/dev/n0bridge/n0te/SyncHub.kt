@@ -51,6 +51,9 @@ object SyncHub : SyncListener {
     /** Notebooks we joined as a guest (with our rights and whether the owner is there). */
     var joined by mutableStateOf<List<uniffi.n0te_ffi.FfiJoined>>(emptyList())
         private set
+    /** As a guest: notebooks whose owner leads our view (→ the owner's device id); Compose state. */
+    var led by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
 
     /** Who a device id is: own device, guest, or the owner of a joined notebook. */
     fun nameOf(device: String): String =
@@ -179,6 +182,8 @@ object SyncHub : SyncListener {
                     refreshDevices()
                 }
                 is FfiSyncEvent.Paired -> refreshDevices()
+                // Kept here too: a notebook opened while led follows at once.
+                is FfiSyncEvent.Led -> led = if (event.on) led + (event.notebook to event.device) else led - event.notebook
                 // HostOnline: as a guest, the chip "Gast bei …" shows whether the owner is reachable.
                 is FfiSyncEvent.GuestJoined, is FfiSyncEvent.GuestLeft, is FfiSyncEvent.RoleChanged, is FfiSyncEvent.AccessRevoked, is FfiSyncEvent.HostOnline -> refreshGuests()
                 is FfiSyncEvent.Summoned -> if (openNotebook != event.notebook && event.notebook !in openNotebooks) {

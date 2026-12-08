@@ -891,10 +891,11 @@ class NotebookActivity : ComponentActivity() {
         if (old === p) return
         mainPane = p
         publishOpen()
-        old?.view?.followDevice = null
+        // (A pane led by the owner keeps following it.)
+        old?.let { it.view.followDevice = it.ledBy }
         val laptop = SyncHub.laptop?.takeIf { it.online }
-        if (laptop != null && (laptopFollows || following != null) && old?.nbId != p.nbId) SyncHub.requestOpen(laptop.id, p.nbId)
-        p.view.followDevice = following
+        if (laptop != null && (laptopFollows || following == laptop.id) && old?.nbId != p.nbId) SyncHub.requestOpen(laptop.id, p.nbId)
+        p.view.followDevice = p.ledBy ?: following
         p.view.pushPresence()
     }
 
@@ -1486,6 +1487,8 @@ class NotebookActivity : ComponentActivity() {
                 PdfOcr.start(m.nb)
                 // Opened because the owner summoned us: go where it looks (after the camera is set).
                 SyncHub.takeSummon(nbId)?.let { e -> view.postDelayed({ summonedTo(e) }, 500) }
+                // Opened while the owner leads: following at once.
+                SyncHub.led[nbId]?.let { applyLead(it) }
                 // New pages get this notebook's paper (as created), not the global default.
                 m.placed.firstOrNull { it.side == 0 && !it.isBoard && it.spec.pdfBlob == null && it.spec.background != FfiBackground.TEXT }?.let { newPaper = it.spec.background }
                 // Where it was left last time (page, zoom, position); else the first page at the default size.
@@ -1987,7 +1990,7 @@ class NotebookActivity : ComponentActivity() {
                     val own = SyncHub.devices.any { it.id == e.device }
                     if (SyncHub.isGuest(e.device)) guestPages = guestPages + (e.device to sheet)
                     if (!own && !Settings.guestFrames) {
-                        if (view.followDevice == e.device) view.lookAt(sheet, android.graphics.RectF(v[0], v[1], v[2], v[3]))
+                        if (view.followDevice == e.device) view.followTo(sheet, android.graphics.RectF(v[0], v[1], v[2], v[3]))
                         return
                     }
                     val name = SyncHub.nameOf(e.device)
@@ -2003,14 +2006,20 @@ class NotebookActivity : ComponentActivity() {
                 // The owner brings this view to its own (the main pane's, when the notebook is open twice).
                 is uniffi.n0te_ffi.FfiSyncEvent.Summoned -> if (e.notebook == id && presenceOwner(id) === this) summonedTo(e)
                 is uniffi.n0te_ffi.FfiSyncEvent.GuestWaiting -> if (e.notebook == id && e.on && leads) flash("${e.name} möchte herein · tippe unten rechts auf „wartet“")
-                is uniffi.n0te_ffi.FfiSyncEvent.GuestLeft -> if (e.notebook == id) { guestPages = guestPages - e.device; view.hideRemote(e.device) }
+                is uniffi.n0te_ffi.FfiSyncEvent.GuestLeft -> if (e.notebook == id) {
+                    guestPages = guestPages - e.device; view.hideRemote(e.device)
+                    // Following a guest who left ends.
+                    if (following == e.device) { following = null; view.followDevice = ledBy }
+                }
+                // As a guest: the owner leads this view, or let go.
+                is uniffi.n0te_ffi.FfiSyncEvent.Led -> if (e.notebook == id) applyLead(SyncHub.led[id])
                 is uniffi.n0te_ffi.FfiSyncEvent.LiveErase -> if (e.notebook == id) view.remoteErase(e.sheet, e.ids)
                 // Pointers: own devices', the owner's and guests' (each in its colour).
                 is uniffi.n0te_ffi.FfiSyncEvent.LiveCancel -> if (e.notebook == id) view.remoteCancel(e.device, e.stroke.toLong())
                 is uniffi.n0te_ffi.FfiSyncEvent.Laser -> if (e.notebook == id) view.remoteLaser(e.who, e.sheet, e.samples.toFloatArray(), e.down, e.guest)
                 is uniffi.n0te_ffi.FfiSyncEvent.FollowRequest -> {
                     following = if (e.on) e.device else null
-                    view.followDevice = following
+                    view.followDevice = ledBy ?: following
                     // The laptop leads now: it stopped following this view when it asked.
                     if (e.on) laptopFollows = false
                     flash(if (e.on) "Folgt dem Laptop" else "Folgen beendet")
@@ -2018,7 +2027,7 @@ class NotebookActivity : ComponentActivity() {
                 is uniffi.n0te_ffi.FfiSyncEvent.DeviceOffline -> if (e.id == following || laptopFollows) {
                     // Gone (or restarting): nobody follows anyone any more.
                     following = null
-                    view.followDevice = null
+                    view.followDevice = ledBy
                     laptopFollows = false
                 }
                 is uniffi.n0te_ffi.FfiSyncEvent.AccessRevoked -> if (e.notebook == id && leads) flash("Die Einladung wurde widerrufen")
@@ -2530,10 +2539,11 @@ class NotebookActivity : ComponentActivity() {
                     if (inBoard || currentIsBoard) BoardChip()
                     GuestChip()
                     LiveChip()
-                    following?.let {
-                        // Tap: stop following (moving the page by hand stops it too).
-                        Text(Voice.cased("● Folgt ${SyncHub.nameOf(it)}"), color = Ui.OnAccent, fontSize = 11.sp, fontFamily = Voice.metaFont, fontWeight = FontWeight.Bold,
-                            modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(Ui.Red).clickable { following = null; view.followDevice = null }.padding(horizontal = 10.dp, vertical = 5.dp))
+                    // Led by the owner: can't be stopped here. Following: tap stops it (moving the
+                    // page by hand stops it too).
+                    Follow.chip(ledBy?.let { SyncHub.nameOf(it) }, following?.let { SyncHub.nameOf(it) })?.let { (label, stoppable) ->
+                        Text(Voice.cased(label), color = Ui.OnAccent, fontSize = 11.sp, fontFamily = Voice.metaFont, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(Ui.Red).then(if (stoppable) Modifier.clickable { following = null; view.followDevice = null } else Modifier).padding(horizontal = 10.dp, vertical = 5.dp))
                     }
                     if (Settings.showZoom) ZoomChip()
                     PageChip(Modifier)
@@ -5310,6 +5320,38 @@ class NotebookActivity : ComponentActivity() {
             }
         }
 
+        /** As a guest: the owner leads this view (its device id): followed, the hand can't end it. */
+        var ledBy by mutableStateOf<String?>(null)
+
+        /** The owner leads this view ([by]) or let go: followed and locked, or back to what was before. */
+        fun applyLead(by: String?) {
+            val was = ledBy
+            if (was == by) return
+            ledBy = by
+            view.followLocked = by != null
+            view.followDevice = by ?: following?.takeIf { mainPane === this || it == was }
+            if (by != null) lastViews[by]?.let { view.followTo(it.first, it.second) }
+            if (leads) flash(if (by != null) "${SyncHub.nameOf(by)} führt · deine Ansicht geht mit" else "${SyncHub.nameOf(was ?: "")} führt nicht mehr")
+        }
+
+        /** Whom this device leads in this notebook (the engine's; another own device may take over). */
+        var leading by mutableStateOf(uniffi.n0te_ffi.FfiLeading(false, emptyList()))
+
+        fun refreshLeading() {
+            val e = SyncHub.engine ?: return
+            val id = nbId
+            N0te.background({ e.leading(id) }) { r -> r.getOrNull()?.let { leading = it } }
+        }
+
+        /** One guest (or everyone, [device] null) follows this view and can't end it, or is let go. */
+        fun lead(device: String?, on: Boolean) {
+            val id = nbId
+            leading = if (device == null) leading.copy(all = on) else leading.copy(guests = if (on) leading.guests + device else leading.guests - device)
+            guestCall("Folgen lassen fehlgeschlagen", then = { refreshLeading() }) { it.setLead(id, device, on) }
+            flash(Follow.told(device?.let { SyncHub.nameOf(it) }, on))
+            if (on) view.pushPresence()
+        }
+
         /** Brings one guest (or all, [device] null) to where I look. */
         fun summon(device: String?) {
             val id = nbId
@@ -5354,7 +5396,9 @@ class NotebookActivity : ComponentActivity() {
                     if (last == null || !view.lookAt(last.first, last.second)) flash(if (host.online) "$name zeigt die Ansicht gerade nicht" else "$name ist gerade nicht verbunden")
                 })
                 val follows = following == host.owner
-                MenuRow("$name folgen", "Deine Ansicht geht mit · selbst verschieben beendet es", {
+                // Led by the owner: on, and only the owner ends it.
+                if (ledBy != null) MenuRow("$name folgen", "$name führt · nur $name kann es beenden", null) { dev.n0bridge.n0te.Switch(true) }
+                else MenuRow("$name folgen", "Deine Ansicht geht mit · selbst verschieben beendet es", {
                     menu = null
                     if (follows) { following = null; view.followDevice = null }
                     else {
@@ -5385,7 +5429,21 @@ class NotebookActivity : ComponentActivity() {
                     menu = null
                     lastViews[g.device]?.let { view.lookAt(it.first, it.second) } ?: flash("${g.name} zeigt die Ansicht gerade nicht")
                 }) { Btn("Holen", BtnKind.QUIET) { summon(g.device) } }
+                // Follow the guest's view; the guest follows mine (on, and fixed, while everyone does).
+                val follows = following == g.device
+                val led = Follow.leads(leading.all, leading.guests, g.device)
+                Row(Modifier.padding(start = 18.dp, end = 12.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SmallChoice("Folgen", follows) {
+                        menu = null
+                        if (follows) { following = null; view.followDevice = null }
+                        else { following = g.device; view.followDevice = g.device; lastViews[g.device]?.let { view.followTo(it.first, it.second) } }
+                    }
+                    SmallChoice("Folgt mir", led, enabled = Follow.leadSwitchable(leading.all)) { lead(g.device, !led) }
+                }
             }
+            // Whom this device leads here: asked again when the menu opens and guests come and go.
+            androidx.compose.runtime.LaunchedEffect(here.size) { refreshLeading() }
+            if (here.isNotEmpty()) MenuRow("Alle folgen mir", "Sehen immer, was du siehst · auch wer später kommt", { lead(null, !leading.all) }) { dev.n0bridge.n0te.Switch(leading.all) }
             if (here.size > 1) MenuRow("Alle zu mir holen", "Alle sehen, was du gerade siehst", { summon(null) })
             MenuDivider()
             MenuRow("Einladen und verwalten …", null, { menu = null; guestsOpen = true })
