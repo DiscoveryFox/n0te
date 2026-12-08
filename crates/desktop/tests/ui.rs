@@ -142,6 +142,70 @@ fn page_down_pages_and_escape_returns_to_the_library() {
     assert!(matches!(h.app.screen, Screen::Library));
 }
 
+/// Slide mode: on from the zoom menu, the view fits one slide; the keys and "Weiter" go slide by
+/// slide; the view stays on the slide and a pull past it turns; side pages count only when
+/// switched on; presenting hides the bars, Esc goes back to editing, then out.
+#[test]
+fn slide_mode_shows_one_slide_at_a_time() {
+    use n0te_desktop::slides::{self, Msg as S};
+    let mut h = opened("slides");
+    let key = |h: &Harness, k: Named| match h.key_event(iced::keyboard::Key::Named(k), None)[0].clone() {
+        iced::Event::Keyboard(e) => Message::Key(e),
+        _ => unreachable!(),
+    };
+    let mains: Vec<String> = open(&h).pages.pages.iter().filter(|p| p.placed.side == 0 && !p.placed.is_board()).map(|p| p.placed.sheet_id.clone()).collect();
+    assert!(mains.len() >= 3);
+    // The zoom menu offers it.
+    h.message(Message::Chrome(n0te_desktop::editor::Msg::Open(n0te_desktop::editor::Menu::Zoom, iced::Rectangle::new(Point::new(1400.0, 800.0), Size::new(60.0, 28.0)))));
+    h.frame();
+    assert!(shows(&mut h, "Folienmodus"));
+    h.message(Message::Slides(S::Start(false)));
+    let fitted = |h: &Harness| {
+        let o = open(h);
+        let sheet = o.slides.as_ref().expect("slide mode").sheet.clone();
+        let r = o.pages.pages[o.pages.page_of_sheet(&sheet).unwrap()].placed.rect;
+        let v = o.camera.view_rect();
+        assert!(v.x0 <= r.x0 + 0.5 && v.y0 <= r.y0 + 0.5 && v.x1 >= r.x1 - 0.5 && v.y1 >= r.y1 - 0.5, "the whole slide shows: {r:?} in {v:?}");
+        sheet
+    };
+    assert_eq!(fitted(&h), mains[0]);
+    h.frame();
+    assert!(shows(&mut h, "Präsentieren"), "the bar under the slide");
+    // Keys and "Weiter".
+    let m = key(&h, Named::PageDown);
+    h.message(m);
+    assert_eq!(fitted(&h), mains[1]);
+    h.message(Message::Slides(S::Next));
+    assert_eq!(fitted(&h), mains[2]);
+    let m = key(&h, Named::ArrowLeft);
+    h.message(m);
+    assert_eq!(fitted(&h), mains[1]);
+    // Panning stays on the slide; pulled far past it, it turns.
+    let c = open(&h).camera;
+    h.message(Message::Camera(n0te_desktop::pages::Camera { y: c.y + 40.0 / c.zoom, ..c }));
+    assert_eq!(fitted(&h), mains[1], "a small pull doesn't turn");
+    h.message(Message::Camera(n0te_desktop::pages::Camera { y: c.y + 2000.0 / c.zoom, ..c }));
+    assert_eq!(fitted(&h), mains[2], "a pull past the slide turns");
+    // Side pages as slides: more of them, in reading order (left ones, the page, right ones).
+    let only_mains = slides::list(open(&h), false).len();
+    h.message(Message::Slides(S::Sides(true)));
+    let all = slides::list(open(&h), true);
+    assert!(all.len() > only_mains, "the demo has side pages");
+    h.message(Message::Slides(S::Sides(false)));
+    // Presenting: the bars go, Esc back to editing, then out.
+    h.message(Message::Slides(S::Start(true)));
+    assert!(open(&h).slides.as_ref().unwrap().present);
+    h.frame();
+    assert!(h.bounds_of(n0te_desktop::editor::id("back")).is_none(), "no bar while presenting");
+    let m = key(&h, Named::Escape);
+    h.message(m);
+    assert!(!open(&h).slides.as_ref().unwrap().present);
+    let m = key(&h, Named::Escape);
+    h.message(m);
+    assert!(open(&h).slides.is_none());
+    assert!(matches!(h.app.screen, Screen::Notebook(_)), "Esc left slide mode, not the notebook");
+}
+
 #[test]
 fn importing_a_bundle_adds_and_opens_the_notebook() {
     let tablet = Library::open(temp_root("tablet")).unwrap();
@@ -186,8 +250,11 @@ fn pdf_import_insert_and_export() {
     assert_eq!(h.app.entries[0].title, "Vorlesung 03");
     let pdf_pages = |h: &Harness| open(h).pages.pages.iter().filter(|p| p.placed.spec.pdf.is_some()).count();
     assert_eq!(pdf_pages(&h), 2);
-    // Inside the notebook it is inserted after the current page.
+    // Dropped inside the notebook it asks first ("Wohin?"): appended to this notebook after the
+    // page in view is preselected.
     h.message(Message::FileDropped(file));
+    assert!(matches!(h.app.incoming.as_ref().map(|i| &i.to), Some(n0te_desktop::importer::To::Append(id)) if *id == open(&h).id));
+    h.message(Message::Incoming(n0te_desktop::importer::Msg::Confirm));
     assert_eq!(pdf_pages(&h), 4);
     // Tiles render in the background and show up on a later frame.
     h.events(&[]);
@@ -208,6 +275,252 @@ fn pdf_import_insert_and_export() {
     assert!(std::fs::metadata(&picked).unwrap().len() < bytes.len() as u64);
 }
 
+
+/// Whether `label` shows, in whatever case the design writes it (headings whisper in the dot
+/// designs, buttons shout in the mono ones).
+fn shows(h: &mut Harness, label: &str) -> bool {
+    [label.to_string(), n0te_desktop::theme::cased(label), label.to_uppercase(), label.to_lowercase()].iter().any(|l| h.find(l.as_str()).is_some())
+}
+
+/// "Wohin?": a dropped PDF asks where it goes. In the library the folder open there is
+/// preselected; a second file joins the list; a subfolder is made right in the dialog; every
+/// file becomes a notebook in it. Inside a notebook, appending to it after the page in view is
+/// preselected; another notebook can be picked (at its end); Esc leaves it.
+#[test]
+fn a_dropped_pdf_asks_where_it_goes() {
+    use n0te_desktop::importer::{Msg as I, To};
+    use n0te_desktop::shelf::{Msg as S, Pick};
+    let root = temp_root("wohin");
+    let lib = Library::open(&root).unwrap();
+    let uni = lib.create_notebook("Physik").unwrap();
+    uni.set_folder("Uni").unwrap();
+    lib.save_notebook(&uni).unwrap();
+    let mut h = Harness::new(App::new(&root), "tiny-skia", Size::new(1600.0, 900.0), 1.0).unwrap();
+    let skript = root.join("Skript_2.pdf");
+    let blatt = root.join("Blatt.pdf");
+    std::fs::write(&skript, two_page_pdf(&h.app)).unwrap();
+    std::fs::write(&blatt, two_page_pdf(&h.app)).unwrap();
+    h.message(Message::Shelf(S::Pick(Pick::Folder("Uni".into()))));
+    h.message(Message::FileDropped(skript.clone()));
+    let inc = h.app.incoming.clone().expect("it asks");
+    assert_eq!((inc.folder.as_str(), &inc.to, inc.files[0].title.as_str()), ("Uni", &To::New, "Skript 2"));
+    h.frame();
+    assert!(shows(&mut h, "Wohin mit „Skript 2“?"), "the dialog shows");
+    // A second file dropped joins the list (one dialog for both).
+    h.message(Message::FileDropped(blatt.clone()));
+    assert_eq!(h.app.incoming.as_ref().unwrap().files.len(), 2);
+    // A subfolder of "Uni", made right here.
+    h.message(Message::Incoming(I::NewFolder(true)));
+    h.message(Message::Incoming(I::NewFolderName("Mathe".into())));
+    h.message(Message::Incoming(I::MakeFolder));
+    assert_eq!(h.app.incoming.as_ref().unwrap().folder, "Uni/Mathe");
+    h.message(Message::Incoming(I::Title(0, "Analysis".into())));
+    h.frame();
+    h.message(Message::Incoming(I::Confirm));
+    assert!(h.app.incoming.is_none());
+    let mut made: Vec<&str> = h.app.entries.iter().filter(|e| e.folder == "Uni/Mathe").map(|e| e.title.as_str()).collect();
+    made.sort();
+    assert_eq!(made, vec!["Analysis", "Blatt"]);
+    assert!(matches!(h.app.screen, Screen::Library), "several: the library shows them");
+    assert_eq!(h.app.shelf.pick, Pick::Folder("Uni/Mathe".into()));
+    // Inside a notebook: appended after the page in view, preselected.
+    let analysis = h.app.entries.iter().find(|e| e.title == "Analysis").unwrap().id.clone();
+    h.message(Message::Open(analysis.clone()));
+    h.events(&[]);
+    let pdf_pages = |h: &Harness| open(h).pages.pages.iter().filter(|p| p.placed.spec.pdf.is_some()).count();
+    assert_eq!(pdf_pages(&h), 2);
+    h.message(Message::FileDropped(blatt.clone()));
+    assert_eq!(h.app.incoming.as_ref().unwrap().to, To::Append(analysis.clone()));
+    assert_eq!(h.app.incoming.as_ref().unwrap().folder, "Uni/Mathe", "a new notebook would go beside the open one");
+    h.frame();
+    h.message(Message::Incoming(I::Confirm));
+    assert_eq!(pdf_pages(&h), 4);
+    // Another notebook, found by the search: its pages at its end; the open one stays as it was.
+    h.message(Message::FileDropped(skript.clone()));
+    h.message(Message::Incoming(I::Query("phys".into())));
+    h.frame();
+    h.message(Message::Incoming(I::Append(uni.id())));
+    h.message(Message::Incoming(I::Confirm));
+    assert_eq!(pdf_pages(&h), 4);
+    let physik = Library::open(&root).unwrap().load_notebook(&uni.id()).unwrap();
+    assert_eq!(physik.sheet_count(), 2, "both PDF pages went to the end of “Physik”");
+    // Esc leaves the dialog, nothing happens.
+    h.message(Message::FileDropped(skript));
+    assert!(h.app.incoming.is_some());
+    let iced::Event::Keyboard(e) = h.key_event(iced::keyboard::Key::Named(Named::Escape), None)[0].clone() else { unreachable!() };
+    h.message(Message::Key(e));
+    assert!(h.app.incoming.is_none());
+    assert_eq!(pdf_pages(&h), 4);
+}
+
+/// The library's search finds what the pages say — handwriting as read, typed text, a scanned
+/// PDF page's OCR — below the titles, notebook › page; a click opens the notebook at the spot.
+#[test]
+fn the_library_search_finds_what_the_pages_say() {
+    use n0te_core::ink::{Brush, InkPoint, Rect};
+    use n0te_core::notebook::{Background, SheetSpec};
+    use n0te_core::sheet::IndexLine;
+    let root = temp_root("content");
+    let lib = Library::open(&root).unwrap();
+    let nb = lib.create_notebook("Analysis").unwrap();
+    let (_, ink) = nb.add_sheet(None, 0, &SheetSpec::a4(Background::Grid)).unwrap();
+    let (_, typed) = nb.add_sheet(None, 1, &SheetSpec::a4(Background::Text)).unwrap();
+    let (_, scan) = nb.add_sheet(None, 2, &SheetSpec { pdf: Some(("b".repeat(64), 0)), ..SheetSpec::a4(Background::Blank) }).unwrap();
+    lib.save_notebook(&nb).unwrap();
+    let s = lib.load_sheet(&nb.id(), &ink).unwrap();
+    let pts: Vec<InkPoint> = (0..10).map(|i| InkPoint { x: 60.0 + i as f32 * 6.0, y: 400.0, pressure: 0.5, t_ms: 0 }).collect();
+    let st = s.add_stroke(Brush::default(), &pts).unwrap();
+    s.set_index(&[IndexLine { key: "k".into(), text: "Der Grenzwert ist 2".into(), alts: vec![], strokes: vec![st], x0: 60.0, y0: 395.0, x1: 120.0, y1: 405.0 }], &[]).unwrap();
+    lib.save_sheet(&nb.id(), &ink, &s).unwrap();
+    let t = lib.load_sheet(&nb.id(), &typed).unwrap();
+    t.set_page_text("Grenzwerte von Folgen").unwrap();
+    lib.save_sheet(&nb.id(), &typed, &t).unwrap();
+    let o = lib.load_sheet(&nb.id(), &scan).unwrap();
+    o.set_pdf_ocr(&[("Satz über Grenzwerte".into(), Rect::new(72.0, 300.0, 400.0, 320.0))]).unwrap();
+    lib.save_sheet(&nb.id(), &scan, &o).unwrap();
+    let chem = lib.create_notebook("Chemie").unwrap();
+    chem.add_sheet(None, 0, &SheetSpec::a4(Background::Grid)).unwrap();
+    lib.save_notebook(&chem).unwrap();
+    let mut h = Harness::new(App::new(&root), "tiny-skia", Size::new(1600.0, 900.0), 1.0).unwrap();
+    h.message(Message::Shelf(n0te_desktop::shelf::Msg::Query("grenzwert".into())));
+    let found = &h.app.lib_search.found;
+    assert_eq!(found.len(), 1, "only Analysis says it");
+    assert_eq!(found[0].pages.iter().map(|p| p.sheet_id.clone()).collect::<Vec<_>>(), vec![ink.clone(), typed.clone(), scan.clone()]);
+    assert!(!h.app.lib_search.busy);
+    h.frame();
+    assert!(shows(&mut h, "Im Inhalt · 3 Seiten"));
+    assert!(shows(&mut h, "Der Grenzwert ist 2"));
+    // A click on the hit opens the notebook at that spot.
+    let at = h.bounds_of(n0te_desktop::libsearch::hit_id(&nb.id(), &ink)).expect("the hit shows").center();
+    h.click(at);
+    let o = open(&h);
+    assert_eq!(o.id, nb.id());
+    h.events(&[]);
+    let o = open(&h);
+    let page = o.pages.pages.iter().find(|p| p.placed.sheet_id == ink).unwrap().placed.rect;
+    let v = o.camera.view_rect();
+    assert!(v.contains(page.x0 + 90.0, page.y0 + 400.0), "the spot is in view: {v:?}");
+    // Back in the library, another query; emptied, nothing is searched.
+    h.message(Message::Back);
+    h.message(Message::Shelf(n0te_desktop::shelf::Msg::Query("folgen".into())));
+    assert_eq!(h.app.lib_search.found.first().map(|f| f.pages.len()), Some(1));
+    h.message(Message::Shelf(n0te_desktop::shelf::Msg::ClearQuery));
+    assert!(h.app.lib_search.found.is_empty());
+}
+
+/// What the background reader read (handwriting lines, a scanned page's OCR) goes into the
+/// sheets without counting as an edit, and the open notebook isn't reloaded for it.
+#[test]
+fn what_the_background_reader_read_is_stored_quietly() {
+    use n0te_core::ink::{Brush, InkPoint, Rect};
+    use n0te_core::sheet::IndexLine;
+    let mut h = opened("indexer");
+    let o = open(&h);
+    let id = o.id.clone();
+    let sheet = o.pages.pages[0].placed.sheet_id.clone();
+    let s = h.app.lib.load_sheet(&id, &sheet).unwrap();
+    let pts: Vec<InkPoint> = (0..10).map(|i| InkPoint { x: 60.0 + i as f32 * 6.0, y: 300.0, pressure: 0.5, t_ms: 0 }).collect();
+    let st = s.add_stroke(Brush::default(), &pts).unwrap();
+    h.app.lib.save_sheet(&id, &sheet, &s).unwrap();
+    let file = h.app.lib.sheet_file(&id, &sheet).unwrap();
+    let before = std::fs::metadata(&file).unwrap().modified().unwrap();
+    let line = IndexLine { key: "neu".into(), text: "Integral".into(), alts: vec![], strokes: vec![st], x0: 60.0, y0: 295.0, x1: 120.0, y1: 305.0 };
+    h.message(Message::IndexRead(vec![n0te_desktop::indexer::Read { notebook: id.clone(), sheet: sheet.clone(), put: vec![line], drop: vec![], ocr: Some(vec![("Folie 1".into(), Rect::new(10.0, 10.0, 90.0, 30.0))]) }]));
+    let s = h.app.lib.load_sheet(&id, &sheet).unwrap();
+    assert!(s.index_lines().iter().any(|l| l.text == "Integral"));
+    assert_eq!(s.pdf_ocr().map(|l| l.len()), Some(1));
+    assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), before, "stored quietly: the page keeps its time");
+}
+
+/// A dropped `.n0te` notebook that is new here asks for its folder; one already here merges
+/// without asking.
+#[test]
+fn a_new_notebook_file_asks_for_its_folder() {
+    use n0te_desktop::importer::Msg as I;
+    let root = temp_root("wohin-bundle");
+    let other = temp_root("wohin-bundle-src");
+    let src = Library::open(&other).unwrap();
+    let nb = src.create_notebook("Mitgebracht").unwrap();
+    nb.add_sheet(None, 0, &n0te_core::notebook::SheetSpec::a4(n0te_core::notebook::Background::Grid)).unwrap();
+    src.save_notebook(&nb).unwrap();
+    let file = root.join("Mitgebracht.n0te");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(&file, src.export_bundle(&nb.id()).unwrap()).unwrap();
+    let mut h = Harness::new(App::new(&root), "tiny-skia", Size::new(1600.0, 900.0), 1.0).unwrap();
+    h.message(Message::FileDropped(file.clone()));
+    assert!(h.app.incoming.is_some(), "new here: it asks");
+    h.message(Message::Incoming(I::NewFolder(true)));
+    h.message(Message::Incoming(I::NewFolderName("Archiv".into())));
+    h.message(Message::Incoming(I::MakeFolder));
+    h.message(Message::Incoming(I::Confirm));
+    assert_eq!(h.app.entries.iter().find(|e| e.id == nb.id()).map(|e| e.folder.as_str()), Some("Archiv"));
+    // Again: already here, merged at once (its folder stays).
+    h.message(Message::Back);
+    h.message(Message::FileDropped(file));
+    assert!(h.app.incoming.is_none());
+    assert_eq!(h.app.entries.iter().find(|e| e.id == nb.id()).map(|e| e.folder.as_str()), Some("Archiv"));
+}
+
+/// "In Seiten umwandeln …": the last item of a board's page menu opens the dialog; several
+/// pages in a grid take the board's place, the view goes to the first; "Rückgängig" brings the
+/// board back; one page around everything.
+#[test]
+fn a_board_becomes_pages_and_comes_back() {
+    use n0te_core::ink::{Brush, InkPoint};
+    use n0te_core::notebook::{Background, SheetSpec};
+    use n0te_desktop::board_pages::Msg as B;
+    let root = temp_root("board-pages");
+    let lib = Library::open(&root).unwrap();
+    let nb = lib.create_notebook("Ideen").unwrap();
+    nb.add_sheet(None, 0, &SheetSpec::a4(Background::Grid)).unwrap();
+    let (board_node, board) = nb.add_sheet(None, 1, &SheetSpec::board()).unwrap();
+    lib.save_notebook(&nb).unwrap();
+    let s = lib.load_sheet(&nb.id(), &board).unwrap();
+    let line = |x: f32, y: f32| -> Vec<InkPoint> { (0..10).map(|i| InkPoint { x: x + i as f32 * 10.0, y, pressure: 0.5, t_ms: 0 }).collect() };
+    s.add_stroke(Brush::default(), &line(0.0, 0.0)).unwrap();
+    s.add_stroke(Brush::default(), &line(900.0, 0.0)).unwrap();
+    s.add_stroke(Brush::default(), &line(0.0, 1500.0)).unwrap();
+    lib.save_sheet(&nb.id(), &board, &s).unwrap();
+    let mut h = Harness::new(App::new(&root), "tiny-skia", Size::new(1600.0, 900.0), 1.0).unwrap();
+    h.message(Message::Open(nb.id()));
+    h.events(&[]);
+    h.message(Message::Jump(board.clone()));
+    h.message(Message::ShowPage(true));
+    h.frame();
+    assert!(shows(&mut h, "In Seiten umwandeln …"), "the board's page menu offers it");
+    h.message(Message::BoardPages(B::Open(board_node.clone(), board.clone())));
+    let d = h.app.board_pages.clone().expect("the dialog");
+    let p = d.plan().unwrap();
+    assert_eq!((p.pages(), p.rows.len(), p.columns()), (3, 2, 2));
+    h.frame();
+    assert!(shows(&mut h, "Ergibt 3 Seiten: 2 Reihen, bis zu 2 nebeneinander (Seitenblätter)."));
+    h.message(Message::BoardPages(B::Paper(Background::Lines)));
+    h.message(Message::BoardPages(B::Convert));
+    assert!(h.app.board_pages.is_none());
+    let o = open(&h);
+    assert!(!o.pages.pages.iter().any(|p| p.placed.sheet_id == board), "the board is gone");
+    let mains: Vec<_> = o.pages.pages.iter().filter(|p| p.placed.side == 0).collect();
+    assert_eq!(mains.len(), 3);
+    assert_eq!(o.pages.pages.iter().filter(|p| p.placed.side > 0).count(), 1, "one side page");
+    assert_eq!(mains[1].placed.spec.background, Background::Lines);
+    assert_eq!(o.pages.current_number(&o.camera), mains[1].placed.number, "the view went to the first new page");
+    // One step back: the board returns, the pages go.
+    h.message(Message::Outline(n0te_desktop::sidebar::Msg::Undo));
+    let o = open(&h);
+    assert!(o.pages.pages.iter().any(|p| p.placed.sheet_id == board));
+    assert_eq!(o.pages.pages.len(), 2);
+    // One page around everything (the board came back as a node of its own).
+    let board_node = open(&h).pages.pages.iter().find(|p| p.placed.sheet_id == board).unwrap().placed.node.clone();
+    h.message(Message::BoardPages(B::Open(board_node, board.clone())));
+    h.message(Message::BoardPages(B::One(true)));
+    assert!(h.app.board_pages.as_ref().unwrap().one);
+    h.message(Message::BoardPages(B::Convert));
+    let o = open(&h);
+    assert_eq!(o.pages.pages.len(), 2);
+    let specs: Vec<_> = o.pages.pages.iter().map(|p| (p.placed.sheet_id == board, p.placed.spec.width, p.placed.spec.height)).collect();
+    let page = o.pages.pages.iter().find(|p| p.placed.sheet_id != board && p.placed.spec.width > 900.0).unwrap_or_else(|| panic!("one large page: {specs:?} {:?}", h.app.status));
+    assert!(page.placed.spec.height > 1500.0, "{:?}", page.placed.spec);
+}
 
 #[test]
 fn a_pdfs_table_of_contents_becomes_groups_and_its_links_jump() {

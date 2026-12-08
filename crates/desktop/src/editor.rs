@@ -674,7 +674,10 @@ fn zoom_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
             ui::item(Glyph::Right, tr("Seitenbreite"), None, cm(Msg::Fit(false))),
             ui::divider(),
             container(presets).padding([6, 14]).into(),
-        ],
+        ]
+        .into_iter()
+        .chain(crate::slides::menu_items(app, o))
+        .collect(),
     )
 }
 
@@ -854,6 +857,8 @@ fn page_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
     };
     let sides = if side == 0 { o.pages.pages.iter().filter(|p| p.placed.main_node == node && p.placed.side != 0).count() } else { 0 };
     items.push(ui::section(&heading));
+    // A board becomes ordinary pages (board_pages.rs): the menu's last item.
+    let to_pages = spec.is_board().then(|| o.pages.pages.iter().find(|p| p.placed.node == node).map(|p| Message::BoardPages(crate::board_pages::Msg::Open(node.clone(), p.placed.sheet_id.clone())))).flatten();
     if app.read_only() {
         items.push(ui::note(tr("Nur lesen: Papier und Format ändert, wer dich eingeladen hat.")));
         return ui::menu(400.0, items);
@@ -895,6 +900,10 @@ fn page_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
             (false, _) => tr("Seite löschen").to_string(),
         };
         items.push(ui::item_danger(Glyph::Trash, &label, Message::Outline(sidebar::Msg::Delete(node))));
+    }
+    if let Some(m) = to_pages {
+        items.push(ui::divider());
+        items.push(ui::item(Glyph::Grid, tr("In Seiten umwandeln …"), None, m));
     }
     ui::menu(400.0, items)
 }

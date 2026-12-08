@@ -187,6 +187,10 @@ fn body(app: &App, width: f32) -> Element<'_, Message> {
         grid_rows(&mut items, tiles, cols);
         // Where a notebook lies says something only outside its folder.
         notebooks(app, &mut items, shown, searching || !matches!(s.pick, Pick::Folder(_)), cols, cell);
+        // Searching: what the pages say, below the titles (libsearch.rs).
+        let content = if searching { crate::libsearch::section(app) } else { Vec::new() };
+        let nothing = nothing && content.is_empty();
+        items.extend(content);
         if nothing {
             items.push(text(if searching { tr("Nichts gefunden.") } else { tr("Hier ist noch nichts.") }).size(14).color(theme::p().muted).into());
         }
@@ -234,7 +238,7 @@ fn start<'a>(app: &'a App, items: &mut Vec<Element<'a, Message>>, cols: usize, c
 }
 
 /// A row that scrolls sideways: its scrollbar shows only while the pointer is over it.
-fn scroll_quiet(t: &Theme, status: scrollable::Status) -> scrollable::Style {
+pub(crate) fn scroll_quiet(t: &Theme, status: scrollable::Status) -> scrollable::Style {
     let mut style = theme::scroll_dark(t, status);
     if matches!(status, scrollable::Status::Active { .. }) {
         style.horizontal_rail.scroller.background = iced::Background::Color(Color::TRANSPARENT);
@@ -1125,7 +1129,7 @@ fn folder_chooser(app: &App) -> Element<'_, Message> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FolderKind {
+pub(crate) enum FolderKind {
     Folder,
     /// No folder: a loose page.
     Loose,
@@ -1135,7 +1139,7 @@ enum FolderKind {
 
 /// A folder as a picture to click (the chooser's tile): red is the folder chosen; "Neuer
 /// Ordner" open is only lit.
-fn chooser_tile<'a>(kind: FolderKind, name: &str, sub: Option<String>, on: bool, msg: Message) -> Element<'a, Message> {
+pub(crate) fn chooser_tile<'a>(kind: FolderKind, name: &str, sub: Option<String>, on: bool, msg: Message) -> Element<'a, Message> {
     let ink = if on { if kind == FolderKind::New { theme::p().text } else { theme::p().accent } } else { theme::p().muted };
     let content = column![
         canvas_widget(FolderPicture { kind, ink }).width(58).height(44),
@@ -1381,7 +1385,7 @@ fn pdf_rows(pdfs: &[(PathBuf, SystemTime)]) -> Vec<Element<'_, Message>> {
         .map(|(path, modified)| {
             let name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let dir = path.parent().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            file_row(fit(&name, 46), format!("{dir} · {}", age(*modified)), tr("Nehmen"), Message::ImportPdf(path.clone()))
+            file_row(fit(&name, 46), format!("{dir} · {}", age(*modified)), tr("Nehmen"), Message::Incoming(crate::importer::Msg::Add(path.clone())))
         })
         .collect()
 }

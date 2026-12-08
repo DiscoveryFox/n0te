@@ -108,6 +108,16 @@ pub enum Message {
     WindowSize(iced::Size),
     ShowPdfImport(bool),
     ImportPdf(PathBuf),
+    /// "Wohin?": the dialog for PDFs (and notebooks) that came in (importer.rs).
+    Incoming(crate::importer::Msg),
+    /// "In Seiten umwandeln …": a board becomes pages (board_pages.rs).
+    BoardPages(crate::board_pages::Msg),
+    /// Slide mode of the active pane (slides.rs).
+    Slides(crate::slides::Msg),
+    /// The library's search in the content (libsearch.rs).
+    LibSearch(crate::libsearch::Msg),
+    /// What the background reader read on pages of the notebooks on screen (indexer.rs).
+    IndexRead(Vec<crate::indexer::Read>),
     ShowExport(bool),
     ExportMode(ExportWhat),
     /// PDF export: side pages at the end (else right after their page); remembered.
@@ -406,6 +416,8 @@ pub struct Open {
     pub text_page: Option<TextPage>,
     /// A page to show once the view knows its size (opened beside at a page).
     pub start: Option<String>,
+    /// Slide mode in this pane (slides.rs).
+    pub slides: Option<crate::slides::Slides>,
     /// When its zoom last changed: while zooming, the text boxes take sizes of a few steps only
     /// (see [`text_zoom`]), laid out exactly once the zoom has rested for [`TEXT_SETTLE`].
     pub zoomed_at: Option<Instant>,
@@ -452,6 +464,14 @@ pub struct App {
     pub pdf: Option<Arc<Pdf>>,
     pub show_pdf_import: bool,
     pub pdfs: Vec<(PathBuf, SystemTime)>,
+    /// "Wohin?": files that came in, asking where they go (importer.rs).
+    pub incoming: Option<crate::importer::Incoming>,
+    /// "In Seiten umwandeln …" open for a board (board_pages.rs).
+    pub board_pages: Option<crate::board_pages::Dialog>,
+    /// The library's search in the content (libsearch.rs).
+    pub lib_search: crate::libsearch::State,
+    /// Reads every page of the notebooks on screen for the search (indexer.rs).
+    pub indexer: crate::indexer::Indexer,
     /// Export panel open, with the main sheets picked for "Auswahl".
     pub export: Option<HashSet<String>>,
     /// The scope chosen in the export dialog.
@@ -638,6 +658,10 @@ impl App {
             pdf,
             show_pdf_import: false,
             pdfs: Vec::new(),
+            incoming: None,
+            board_pages: None,
+            lib_search: Default::default(),
+            indexer: Default::default(),
             export: None,
             export_mode: ExportWhat::All,
             last_export: None,
@@ -830,7 +854,7 @@ impl App {
 
     /// Shows notebook `id`: from the library alone; in a notebook in the pane messages are for
     /// (the same notebook again keeps its search and outline until read again).
-    fn open(&mut self, id: &str) -> Result<(), String> {
+    pub(crate) fn open(&mut self, id: &str) -> Result<(), String> {
         let key = match &self.screen {
             Screen::Notebook(s) => s.key(),
             Screen::Library => self.new_key(),
@@ -904,6 +928,7 @@ impl App {
             outline: sidebar::Outline::default(),
             text_page: None,
             start: None,
+            slides: None,
             zoomed_at: None,
         })
     }
@@ -1154,6 +1179,8 @@ impl App {
                 let id = s.id.clone();
                 let o = &mut ***s;
                 let before = o.camera;
+                // Slide mode: the view stays on the slide; pulled past it, it turns.
+                let (c, turn) = if o.slides.is_some() { crate::slides::keep(o, c) } else { (c, 0) };
                 o.camera = c;
                 if c.zoom != before.zoom {
                     o.zoomed_at = Some(Instant::now());
@@ -1180,6 +1207,9 @@ impl App {
                     && self.summoned_to(&sheet, r)
                 {
                     self.say(trf("{} hat dich zu sich geholt", &[&name]));
+                }
+                if turn != 0 {
+                    return self.handle(Message::Slides(if turn > 0 { crate::slides::Msg::Next } else { crate::slides::Msg::Prev }));
                 }
             }
             Message::Fold(node) => {
@@ -1503,8 +1533,9 @@ impl App {
             Message::FileDropped(p) => {
                 let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
                 return match ext.as_str() {
-                    "n0te" => self.handle(Message::Import(p)),
-                    "pdf" => self.handle(Message::ImportPdf(p)),
+                    // A notebook new here asks for its folder; one already here is merged.
+                    "n0te" if !crate::importer::bundle_is_new(&self.lib, &p) => self.handle(Message::Import(p)),
+                    "n0te" | "pdf" => self.handle(Message::Incoming(crate::importer::Msg::Add(p))),
                     // A design file (from an AI, or copied from the tablet).
                     "json" | "n0style" => match std::fs::metadata(&p) {
                         Ok(m) if m.len() as usize <= n0te_core::design::MAX_BYTES => self.handle(Message::DesignText(std::fs::read_to_string(&p).ok())),
@@ -1529,6 +1560,11 @@ impl App {
                 self.show_pdf_import = false;
                 self.import_pdf(&path);
             }
+            Message::Incoming(m) => return self.on_incoming(m),
+            Message::BoardPages(m) => return self.on_board_pages(m),
+            Message::Slides(m) => return self.on_slides(m),
+            Message::LibSearch(m) => return self.on_lib_search(m),
+            Message::IndexRead(r) => self.on_index_read(r),
             Message::ShowExport(on) => {
                 self.export = on.then(HashSet::new);
                 self.export_mode = ExportWhat::All;
@@ -1691,7 +1727,8 @@ impl App {
                         self.refresh_open(&nb, true, &[]);
                     }
                 }
-                return poll;
+                // Every page of the notebooks on screen read for the search (indexer.rs).
+                return Task::batch([poll, self.index_tick()]);
             }
             Message::Polled(p) => {
                 self.devices = p.devices;
@@ -2397,7 +2434,12 @@ impl App {
             }
             Message::EditPlot(sheet, id) => return self.edit_plot(&sheet, &id),
             Message::InsertPlot => return self.insert_plot(),
-            Message::Shelf(m) => return self.on_shelf(m),
+            Message::Shelf(m) => {
+                // The query changed: the content is searched too (libsearch.rs).
+                let before = self.shelf.query.trim().to_string();
+                let task = self.on_shelf(m);
+                return if self.shelf.query.trim() != before { Task::batch([task, self.content_typed()]) } else { task };
+            }
             Message::Outline(m) => return self.on_outline(m),
             Message::Pane(key, m) => return self.in_pane(key, |app| app.handle(*m)).map(|task| split::routed(key, task)).unwrap_or_else(Task::none),
             Message::Activate(key) => self.activate(key),
@@ -2590,7 +2632,7 @@ impl App {
 
     /// Sheets of notebook `nb` changed (None: maybe all; empty: the notebook's pages): their
     /// headings are read again, new sheets' too, and a search in a pane showing it runs again.
-    fn changed(&mut self, nb: &str, sheets: Option<&[String]>) {
+    pub(crate) fn changed(&mut self, nb: &str, sheets: Option<&[String]>) {
         let due = self.headings_due.entry(nb.to_string()).or_default();
         match sheets {
             Some(s) => due.sheets.extend(s.iter().cloned()),
@@ -3033,7 +3075,7 @@ impl App {
     }
 
     /// Where this laptop looks in notebook `nb`, to who sees it, at most 10× a second.
-    fn send_presence(&mut self, nb: &str) {
+    pub(crate) fn send_presence(&mut self, nb: &str) {
         if self.sync.is_none() || !self.watched(nb) || self.presence_at.get(nb).is_some_and(|t| t.elapsed().as_millis() < 100) {
             return;
         }
@@ -3398,7 +3440,7 @@ impl App {
 
     /// Lays out every pane showing notebook `id` again (its document changed), keeping their
     /// cameras.
-    fn relayout_book(&mut self, id: &str) {
+    pub(crate) fn relayout_book(&mut self, id: &str) {
         let layout = self.settings.layout();
         let Screen::Notebook(s) = &mut self.screen else { return };
         for o in s.panes.iter_mut().filter(|o| o.id == id) {
@@ -3407,6 +3449,7 @@ impl App {
             o.pages.relayout(nl::layout(&o.rows, &o.nb.outline(true), layout));
             o.camera = o.pages.clamp(o.camera);
         }
+        self.slides_relayout();
     }
 
     /// Every notebook on screen laid out again (the gaps between pages changed).
@@ -3912,6 +3955,14 @@ impl App {
                 _ => Task::none(),
             };
         }
+        // "Wohin?" and "In Seiten umwandeln" take the keys while they ask.
+        if self.incoming.is_some() || self.board_pages.is_some() {
+            if let Key::Named(Named::Escape) = key.as_ref() {
+                self.incoming = None;
+                self.board_pages = None;
+            }
+            return Task::none();
+        }
         // The plot panel is open: Esc leaves a row being edited or cancels, the rest waits.
         if self.plot_edit.is_some() {
             return match key.as_ref() {
@@ -3955,6 +4006,12 @@ impl App {
                 self.show_settings = false;
             }
             return Task::none();
+        }
+        // Slide mode: the keys turn the slides (not while typing).
+        if self.editing.is_none() && !m.command() && self.pane().is_some_and(|o| o.text_page.is_none())
+            && let Some(t) = self.slide_key(&key)
+        {
+            return t;
         }
         // Writing: Ctrl+B / Ctrl+I format like in a word processor (not the outline toggle).
         if m.command() && !m.shift() && let Key::Character(c @ ("b" | "i")) = key.as_ref() {
@@ -4101,6 +4158,10 @@ impl App {
             Some(crate::webcam::view(s).map(Message::Scan))
         } else if let Some(w) = &self.size_warning {
             Some(self.size_warning_view(w))
+        } else if let Some(i) = &self.incoming {
+            Some(crate::importer::view(self, i))
+        } else if let Some(d) = &self.board_pages {
+            Some(crate::board_pages::view(d))
         } else if let Some((q, sel)) = &self.palette {
             Some(palette::view(q, &self.palette_items(), *sel))
         } else if self.show_help {
@@ -4138,6 +4199,10 @@ impl App {
             Some(Message::Scan(crate::webcam::Msg::Close))
         } else if self.size_warning.is_some() {
             Some(Message::ConfirmSize(false))
+        } else if self.incoming.is_some() {
+            Some(Message::Incoming(crate::importer::Msg::Cancel))
+        } else if self.board_pages.is_some() {
+            Some(Message::BoardPages(crate::board_pages::Msg::Cancel))
         } else if self.palette.is_some() {
             Some(Message::ClosePalette)
         } else if self.show_help {
@@ -4336,6 +4401,10 @@ impl App {
     /// The notebook screen: the bar for the active pane (editor.rs), the panes (one, or two side
     /// by side), the status bar; the menus and dialogs of the bar and the chips over them.
     fn notebook_view<'a>(&'a self, s: &'a Split) -> Element<'a, Message> {
+        // Presenting (slides.rs): that pane alone, without bars.
+        if let Some(o) = s.panes.iter().find(|o| o.slides.as_ref().is_some_and(|sl| sl.present)) {
+            return crate::editor::layers(self, s, crate::slides::presenting(self, o));
+        }
         let body = column![crate::editor::bar(self, s), split::view(self, s)];
         crate::editor::layers(self, s, body.into())
     }
@@ -4373,9 +4442,17 @@ impl App {
             }
             layers.push(container(empty).center(Length::Fill).into());
         }
-        if let Screen::Notebook(s) = &self.screen {
+        // Presenting: no chips, no outline; editing slides: Weiter/Zurück below the slide.
+        let presenting = o.slides.as_ref().is_some_and(|sl| sl.present);
+        if let Screen::Notebook(s) = &self.screen
+            && !presenting
+        {
             layers.push(crate::editor::chips(self, s, o));
         }
+        if o.slides.is_some() && !presenting {
+            layers.push(crate::slides::bar(self, o));
+        }
+        let sidebar = o.sidebar && !presenting;
         // The outline floats over the pages at the left (nothing under it gets the pointer).
         let outline = |o: &'a Open| -> Element<'a, Message> {
             container(iced::widget::opaque(sidebar::view(self, o, current, sidebar::Ids { other: !active })))
@@ -4387,13 +4464,13 @@ impl App {
             // A text page on its own: the outline beside it (it would cover the text).
             Some(t) if !t.docked => {
                 let mut body = row![];
-                if o.sidebar {
+                if sidebar {
                     body = body.push(outline(o));
                 }
                 body.push(self.text_page_view(t, o)).height(Length::Fill).into()
             }
             Some(t) => {
-                if o.sidebar {
+                if sidebar {
                     layers.push(outline(o));
                 }
                 let canvas: Element<'a, Message> = iced::widget::Stack::with_children(layers).into();
@@ -4401,7 +4478,7 @@ impl App {
             }
             // (A row as with a text page beside it: opening one keeps the pages' widgets.)
             None => {
-                if o.sidebar {
+                if sidebar {
                     layers.push(outline(o));
                 }
                 let canvas: Element<'a, Message> = iced::widget::Stack::with_children(layers).into();

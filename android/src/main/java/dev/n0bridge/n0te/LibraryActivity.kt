@@ -76,7 +76,11 @@ class LibraryActivity : ComponentActivity() {
     data class RecentPage(val notebook: String, val sheet: String, val changed: Long, val notebookTitle: String, val label: String, val aspect: Float, val picture: String)
     private var recentPages by mutableStateOf<List<RecentPage>>(emptyList())
     // --- organising: where the library looks, search, order, picking several, the dialogs ---
-    private var place by mutableStateOf<LibraryOrg.Place>(LibraryOrg.Place.Home)
+    private val placeState = mutableStateOf<LibraryOrg.Place>(LibraryOrg.Place.Home)
+    /** Where the library looks; the folder is remembered for "Wohin?" (ShareActivity preselects it). */
+    private var place: LibraryOrg.Place
+        get() = placeState.value
+        set(v) { placeState.value = v; Settings.set("lib_last_folder", (v as? LibraryOrg.Place.Folder)?.path ?: "") }
     /** Notebooks as tiles with their cover, or as a compact list. */
     private var asList by mutableStateOf(Settings.str("lib_view", "grid") == "list")
     /** Notebooks being dragged (onto a folder, a tag, "pinned"), where the finger is, what lies under it. */
@@ -85,6 +89,10 @@ class LibraryActivity : ComponentActivity() {
     private var dropOn by mutableStateOf<String?>(null)
     private val targets = HashMap<String, androidx.compose.ui.geometry.Rect>()
     private var query by mutableStateOf("")
+    /** The search in the content (ContentSearch.kt): what it found so far, whether it still runs. */
+    private val contentSearch = ContentSearch()
+    private var content by mutableStateOf<List<uniffi.n0te_ffi.FfiNotebookFound>>(emptyList())
+    private var contentBusy by mutableStateOf(false)
     private var byName by mutableStateOf(Settings.str("lib_sort", "modified") == "name")
     /** Several notebooks picked at once (null: not picking). */
     private var picked by mutableStateOf<Set<String>?>(null)
@@ -223,8 +231,17 @@ class LibraryActivity : ComponentActivity() {
         exportFor?.let { (id, title) -> outState.putStringArray("export_for", arrayOf(id, title)) }
     }
 
-    /** A PDF (lecture slides) becomes a new notebook, one page per PDF page. */
+    /** A PDF (lecture slides): "Wohin?" asks where it goes (a new notebook in a folder, the one shown preselected, or into a notebook). */
     private fun importPdf(uri: android.net.Uri) {
+        val folder = (place as? LibraryOrg.Place.Folder)?.path ?: ""
+        val ask = Intent(this, ShareActivity::class.java).setAction(Intent.ACTION_VIEW).setDataAndType(uri, "application/pdf")
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra(ShareActivity.EXTRA_FOLDER, folder)
+        if (runCatching { startActivity(ask) }.isSuccess) return
+        importPdfHere(uri)
+    }
+
+    /** A PDF becomes a new notebook at the top level, one page per PDF page (when "Wohin?" can't open). */
+    private fun importPdfHere(uri: android.net.Uri) {
         val svc = N0te.pdf ?: return android.widget.Toast.makeText(this, "PDF-Unterstützung nicht geladen", android.widget.Toast.LENGTH_LONG).show()
         // A provider that refuses the query (SecurityException) no longer ends the app.
         val name = runCatching {
@@ -640,6 +657,12 @@ class LibraryActivity : ComponentActivity() {
         val all = list
         val p = place
         val searching = query.isNotBlank()
+        // The content is searched 250 ms after the last key (an older search stops).
+        androidx.compose.runtime.LaunchedEffect(query) {
+            if (query.isBlank()) { contentSearch.stop(); content = emptyList(); contentBusy = false; return@LaunchedEffect }
+            kotlinx.coroutines.delay(250)
+            contentSearch.run(query.trim(), { content = it }, { contentBusy = it })
+        }
         val order = compareByDescending<Entry> { it.pinned }.then(if (byName) compareBy { it.title.lowercase() } else compareByDescending { it.modified })
         val shown = all.orEmpty().filter { e ->
             if (searching) LibraryOrg.matches(e.title, e.folder, e.tags, query)
@@ -720,7 +743,9 @@ class LibraryActivity : ComponentActivity() {
                         // Inside a folder: a new subfolder after its subfolders (a tile, or a row in the list).
                         if (!searching && p is LibraryOrg.Place.Folder) item(key = "newfolder:${p.path}") { NewFolderTile(p.path) }
                         notebooks(shown, showFolder = searching || p !is LibraryOrg.Place.Folder)
-                        if (shown.isEmpty() && subfolders.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) {
+                        // Searching: what the pages say, below the titles.
+                        if (searching) item(span = { GridItemSpan(maxLineSpan) }, key = "content") { ContentResults(content, contentBusy) { nb, sheet -> open(nb, sheet) } }
+                        if (shown.isEmpty() && subfolders.isEmpty() && (!searching || (content.isEmpty() && !contentBusy))) item(span = { GridItemSpan(maxLineSpan) }) {
                             Text(if (searching) "Nichts gefunden." else "Hier ist noch nichts.", color = Ui.Muted, fontSize = 14.sp)
                         }
                     }

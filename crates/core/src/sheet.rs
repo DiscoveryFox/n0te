@@ -1017,28 +1017,21 @@ impl Sheet {
     /// (also as the recogniser's second and third guess), text boxes and a text page's body.
     /// Best first, then top to bottom. PDF text is searched by the caller (it needs the PDF).
     pub fn search(&self, query: &str, page_width: f32) -> Vec<crate::search::Hit> {
-        use crate::search::{Hit, HitKind, normalize, score, words};
-        let w = words(query);
+        crate::search::find(&crate::search::words(query), &self.search_texts(page_width))
+    }
+
+    /// Everything on this page a search looks at (a `page_width` page): headings, handwriting as
+    /// read (with its other readings), each line of the text boxes and a text page's body, the
+    /// objects of coordinate systems. What [`crate::search::find`] searches; a library-wide
+    /// search keeps it so a page is read only once while it doesn't change.
+    pub fn search_texts(&self, page_width: f32) -> Vec<crate::search::SearchText> {
+        use crate::search::{HitKind, SearchText};
         let mut out = Vec::new();
-        if w.is_empty() {
-            return out;
-        }
-        // Strokes of headings that matched: their handwriting needn't be found a second time.
-        let mut in_heading = std::collections::HashSet::new();
         for h in self.headings() {
-            if let Some(slips) = score(&w, &normalize(&h.text)) {
-                in_heading.extend(h.strokes.iter().cloned());
-                out.push(Hit { kind: HitKind::Heading, text: h.text, x0: h.x0, y0: h.y0, x1: h.x1, y1: h.y1, slips });
-            }
+            out.push(SearchText { kind: HitKind::Heading, text: h.text, alts: Vec::new(), strokes: h.strokes, x0: h.x0, y0: h.y0, x1: h.x1, y1: h.y1 });
         }
         for l in self.index_lines() {
-            if !l.strokes.is_empty() && l.strokes.iter().all(|s| in_heading.contains(s)) {
-                continue;
-            }
-            let best = std::iter::once(&l.text).chain(l.alts.iter()).filter_map(|t| score(&w, &normalize(t))).min();
-            if let Some(slips) = best {
-                out.push(Hit { kind: HitKind::Ink, text: l.text, x0: l.x0, y0: l.y0, x1: l.x1, y1: l.y1, slips });
-            }
+            out.push(SearchText { kind: HitKind::Ink, text: l.text, alts: l.alts, strokes: l.strokes, x0: l.x0, y0: l.y0, x1: l.x1, y1: l.y1 });
         }
         for t in self.text_boxes_with_body(page_width) {
             // Line by line, so a long text page points at the line that matched.
@@ -1047,8 +1040,8 @@ impl Sheet {
             let mut y = t.y;
             for line in t.text.lines() {
                 let rows = (line.chars().count() as f32 / per_line).ceil().max(1.0);
-                if let Some(slips) = score(&w, &normalize(line)) {
-                    out.push(Hit { kind: HitKind::Text, text: line.trim().to_string(), x0: t.x, y0: y, x1: t.x + t.w, y1: y + rows * line_h, slips });
+                if !line.trim().is_empty() {
+                    out.push(SearchText { kind: HitKind::Text, text: line.trim().to_string(), alts: Vec::new(), strokes: Vec::new(), x0: t.x, y0: y, x1: t.x + t.w, y1: y + rows * line_h });
                 }
                 y += rows * line_h;
             }
@@ -1056,13 +1049,48 @@ impl Sheet {
         // The objects of coordinate systems ("sin" finds f(x) = 2sin x, "Schneide" finds S).
         for p in self.plots() {
             for o in &p.objs {
-                if let Some(slips) = score(&w, &normalize(&o.def)) {
-                    out.push(Hit { kind: HitKind::Plot, text: o.def.trim().to_string(), x0: p.x, y0: p.y, x1: p.x + p.w, y1: p.y + p.h, slips });
-                }
+                out.push(SearchText { kind: HitKind::Plot, text: o.def.trim().to_string(), alts: Vec::new(), strokes: Vec::new(), x0: p.x, y0: p.y, x1: p.x + p.w, y1: p.y + p.h });
             }
         }
-        out.sort_by(|a, b| a.slips.cmp(&b.slips).then(a.y0.total_cmp(&b.y0)));
         out
+    }
+
+    // --- what OCR read on a PDF page without a text layer -------------------------------------
+
+    fn ocr_map(&self) -> LoroMap {
+        self.doc.get_map("ocr")
+    }
+
+    /// The lines OCR read on this sheet's PDF page (PDF page points, as printed), or None when it
+    /// was never read. Stored in the sheet, so it syncs: read once on any device, searchable on
+    /// all of them (also where no OCR is, like Linux).
+    pub fn pdf_ocr(&self) -> Option<Vec<(String, Rect)>> {
+        let m = self.ocr_map();
+        map_bool(&m, "done").filter(|d| *d)?;
+        let lines = map_str(&m, "lines").unwrap_or_default();
+        Some(
+            lines
+                .split(SEP_ITEM)
+                .filter_map(|l| {
+                    let (text, r) = l.split_once(SEP_FIELD)?;
+                    let v: Vec<f32> = r.split(',').filter_map(|n| n.parse().ok()).collect();
+                    (v.len() == 4 && v.iter().all(|n| n.is_finite()) && !text.trim().is_empty()).then(|| (text.to_string(), Rect::new(v[0], v[1], v[2], v[3])))
+                })
+                .collect(),
+        )
+    }
+
+    /// What OCR read on the PDF page (none: it was read and holds no text), in one step that undo
+    /// leaves alone (like the handwriting index).
+    pub fn set_pdf_ocr(&self, lines: &[(String, Rect)]) -> Result<()> {
+        let m = self.ocr_map();
+        let clean = |t: &str| t.replace([SEP_FIELD, SEP_ITEM], " ");
+        let text: Vec<String> = lines.iter().filter(|(t, _)| !t.trim().is_empty()).map(|(t, r)| format!("{}{SEP_FIELD}{},{},{},{}", clean(t), r.x0, r.y0, r.x1, r.y1)).collect();
+        m.insert("lines", text.join(&SEP_ITEM.to_string()))?;
+        m.insert("done", true)?;
+        self.doc.set_next_commit_origin(INDEX_ORIGIN);
+        self.doc.commit();
+        Ok(())
     }
 
     /// What would stick out of a `width` × `height` page (top-left at 0, 0): strokes, images
@@ -1095,6 +1123,69 @@ impl Sheet {
     }
     pub fn is_empty(&self) -> bool {
         self.objects.is_empty()
+    }
+
+    // --- copying objects to another sheet (a board turned into pages) -------------------------
+
+    /// Every object on the page with its box (page points): strokes and fills, pictures, graphs,
+    /// text boxes, tapes. What a page made from a board takes whole.
+    pub fn object_boxes(&self) -> Vec<(String, Rect)> {
+        let mut out = Vec::new();
+        self.objects.for_each(|k, v| {
+            if let ValueOrContainer::Value(LoroValue::Binary(b)) = v
+                && let Some(r) = stroke_bounds(&b)
+            {
+                out.push((k.to_string(), r));
+            }
+        });
+        out.extend(self.images().into_iter().map(|i| (i.id, Rect { x0: i.x, y0: i.y, x1: i.x + i.w, y1: i.y + i.h })));
+        out.extend(self.plots().into_iter().map(|p| (p.id, Rect { x0: p.x, y0: p.y, x1: p.x + p.w, y1: p.y + p.h })));
+        out.extend(self.text_boxes().into_iter().map(|t| {
+            let h = text_box_height(&t);
+            (t.id, Rect { x0: t.x, y0: t.y, x1: t.x + t.w, y1: t.y + h })
+        }));
+        out.extend(self.tapes().into_iter().map(|t| (t.id, t.tape.bounds())));
+        out
+    }
+
+    /// Copies objects `ids` onto sheet `to` as they are, every field of them (also ones a newer
+    /// app added), with their ids, then moves them by (`dx`, `dy`); what the handwriting index
+    /// and the headings say about the strokes among them goes along. One step.
+    pub fn copy_objects_into(&self, ids: &[String], to: &Sheet, dx: f32, dy: f32) -> Result<()> {
+        let want: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+        for id in ids {
+            match self.objects.get(id) {
+                Some(ValueOrContainer::Value(v)) => {
+                    to.objects.insert(id, v)?;
+                }
+                Some(ValueOrContainer::Container(Container::Map(m))) => copy_map(&m, &to.objects.insert_container(id, LoroMap::new())?)?,
+                _ => {}
+            }
+        }
+        // Lines read and headings marked whose strokes came along (the rest of a line split
+        // between two pages is read again where a recogniser is).
+        for (src, dst) in [(self.index_map(), to.index_map()), (self.headings_map(), to.headings_map())] {
+            let mut keep = Vec::new();
+            src.for_each(|k, v| {
+                if let ValueOrContainer::Value(LoroValue::String(text)) = v {
+                    let strokes = text.rsplit(SEP_FIELD).next().unwrap_or("");
+                    if strokes.split(',').any(|s| want.contains(s)) {
+                        keep.push((k.to_string(), text.to_string()));
+                    }
+                }
+            });
+            for (k, text) in keep {
+                dst.insert(&k, text)?;
+            }
+        }
+        to.doc.commit();
+        if dx != 0.0 {
+            to.shift_beyond(crate::notebook::Axis::Right, f32::NEG_INFINITY, dx)?;
+        }
+        if dy != 0.0 {
+            to.shift_beyond(crate::notebook::Axis::Down, f32::NEG_INFINITY, dy)?;
+        }
+        Ok(())
     }
 
     pub fn snapshot(&self) -> Result<Vec<u8>> {
@@ -1666,6 +1757,48 @@ fn text_box_height(t: &TextBox) -> f32 {
     let per_line = (t.w / (t.size * 0.5)).max(1.0);
     let lines: f32 = t.text.lines().map(|l| (l.chars().count() as f32 / per_line).ceil().max(1.0)).sum::<f32>().max(1.0);
     lines * t.size * 1.4
+}
+
+/// `src`'s entries into `dst`, containers copied deep (a mergeable child stays mergeable, as
+/// the writers expect it).
+fn copy_map(src: &LoroMap, dst: &LoroMap) -> Result<()> {
+    let mut items = Vec::new();
+    src.for_each(|k, v| items.push((k.to_string(), v)));
+    for (k, v) in items {
+        match v {
+            ValueOrContainer::Value(x) => {
+                dst.insert(&k, x)?;
+            }
+            ValueOrContainer::Container(Container::Map(m)) => {
+                let child = if m.id().is_mergeable() { dst.ensure_mergeable_map(&k)? } else { dst.insert_container(&k, LoroMap::new())? };
+                copy_map(&m, &child)?;
+            }
+            ValueOrContainer::Container(Container::Text(t)) => {
+                dst.insert_container(&k, LoroText::new())?.insert(0, &t.to_string())?;
+            }
+            ValueOrContainer::Container(Container::List(l)) => copy_list(&l, &dst.insert_container(&k, loro::LoroList::new())?)?,
+            // No object of a page holds anything else.
+            ValueOrContainer::Container(_) => {}
+        }
+    }
+    Ok(())
+}
+
+fn copy_list(src: &loro::LoroList, dst: &loro::LoroList) -> Result<()> {
+    let mut items = Vec::new();
+    src.for_each(|v| items.push(v));
+    for v in items {
+        match v {
+            ValueOrContainer::Value(x) => dst.push(x)?,
+            ValueOrContainer::Container(Container::Map(m)) => copy_map(&m, &dst.push_container(LoroMap::new())?)?,
+            ValueOrContainer::Container(Container::Text(t)) => {
+                dst.push_container(LoroText::new())?.insert(0, &t.to_string())?;
+            }
+            ValueOrContainer::Container(Container::List(l)) => copy_list(&l, &dst.push_container(loro::LoroList::new())?)?,
+            ValueOrContainer::Container(_) => {}
+        }
+    }
+    Ok(())
 }
 
 fn stroke_bounds(b: &[u8]) -> Option<Rect> {

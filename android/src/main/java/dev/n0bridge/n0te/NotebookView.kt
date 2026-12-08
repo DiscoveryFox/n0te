@@ -418,6 +418,23 @@ class NotebookView(context: Context) : View(context) {
 
     var lock = Lock.NONE
         set(v) { field = v; if (v != Lock.NONE) lockCenterX = (currentRowSheetAtCenter() ?: currentSheet())?.rect?.centerX() ?: 0f; snapLockedX(); changed() }
+    /** Slide mode (Slides.kt): the slide the view stays on (world rect; null: off) and what a swipe past it does (1 on, -1 back). */
+    var slide: RectF? = null
+    var onSlideSwipe: ((Int) -> Unit)? = null
+    /** The scale that fits the slide into the view (with a little room). */
+    fun slideFitScale(r: RectF) = min((width - 40f * density) / r.width().coerceAtLeast(1f), (height - 40f * density) / r.height().coerceAtLeast(1f))
+    /** A pan let go in slide mode: far enough across (or down) at the fitting zoom turns the slide. */
+    private fun slideSwipe(dx: Float, dy: Float): Boolean {
+        val r = slide ?: return false
+        if (scale > slideFitScale(r) * 1.03f) return false
+        val dir = when {
+            abs(dx) > width * 0.18f && abs(dx) > abs(dy) * 1.5f -> if (dx < 0) 1 else -1
+            abs(dy) > height * 0.22f && abs(dy) > abs(dx) * 1.5f -> if (dy < 0) 1 else -1
+            else -> return false
+        }
+        onSlideSwipe?.invoke(dir)
+        return true
+    }
     private val zoomLocked get() = lock == Lock.ZOOM
     private val pageLocked get() = lock == Lock.PAGE
     private var lockCenterX = 0f
@@ -1016,6 +1033,15 @@ class NotebookView(context: Context) : View(context) {
 
     private fun clampTransform() {
         if (board != null) return // infinite
+        // Slide mode: never smaller than the slide fitting, never past its edges.
+        slide?.let { r ->
+            val fit = slideFitScale(r)
+            if (scale < fit) scale = fit
+            val m = 20f * density
+            tx = if (r.width() * scale + 2 * m <= width) width / 2f - r.centerX() * scale else tx.coerceIn(width - m - r.right * scale, m - r.left * scale)
+            ty = if (r.height() * scale + 2 * m <= height) height / 2f - r.centerY() * scale else ty.coerceIn(height - m - r.bottom * scale, m - r.top * scale)
+            return
+        }
         val m = model ?: return
         val b = m.bounds
         if (b.isEmpty) return
@@ -4059,7 +4085,8 @@ class NotebookView(context: Context) : View(context) {
         ) onTap(f.x, f.y)
         if (!f.rejected) {
             if (gesture == Gesture.PAN && id == panId) {
-                if (lock != Lock.NONE && board == null) endStretch(id) else startFling(id)
+                if (slide != null && board == null && slideSwipe(f.x - f.downX, f.y - f.downY)) Unit
+                else if (lock != Lock.NONE && board == null) endStretch(id) else startFling(id)
                 panTracking = false
             }
             if (gesture == Gesture.PINCH || id == panId || (gesture == Gesture.RULER && (id == rulerA || id == rulerB))) gesture = Gesture.NONE
