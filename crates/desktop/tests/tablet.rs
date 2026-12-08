@@ -905,6 +905,47 @@ fn an_instrument_is_resized_by_its_grip_a_pinch_and_fit_to_the_view() {
     assert_eq!(h.app.tablet.ruler.unwrap().1.size(), fit.size());
 }
 
+/// A finger tapping the Geodreieck opens its angle field: typed degrees and the usual angles turn
+/// it about its 0, reading counter-clockwise as on paper. A finger that moves it is no tap.
+#[test]
+fn a_tap_on_the_geodreieck_sets_its_angle() {
+    use iced::touch::{Event as T, Finger};
+    use n0te_desktop::editor::{Menu, Msg as C};
+    let mut h = opened("instrument-angle");
+    h.message(Message::Tablet(Msg::Instrument(1)));
+    let r = h.app.tablet.ruler.expect("laid down").1;
+    // Inside the body, above its 0.
+    let c = win(&h, r.cx, r.cy - 40.0);
+    h.events(&[iced::Event::Touch(T::FingerPressed { id: Finger(1), position: c })]);
+    h.events(&[iced::Event::Touch(T::FingerLifted { id: Finger(1), position: c })]);
+    assert_eq!(h.app.chrome.menu.map(|(m, _)| m), Some(Menu::Angle), "the angle field opens");
+    assert_eq!(h.app.tablet.angle_text, "0");
+    h.screenshot(shots().join("tablet-instrument-angle.png"));
+    h.message(Message::Tablet(Msg::AngleText("30".into())));
+    let t = h.app.tablet.ruler.unwrap().1;
+    assert_eq!(t.shown_degrees(), 30);
+    assert_eq!((t.cx, t.cy, t.size()), (r.cx, r.cy, r.size()), "turned about its 0");
+    let (x, y) = t.page(100.0, 0.0);
+    assert!(x > r.cx && y < r.cy, "30° rises to the right");
+    h.message(Message::Tablet(Msg::AngleText("30x".into())));
+    assert_eq!(h.app.tablet.ruler.unwrap().1.shown_degrees(), 30, "no number: it stays");
+    h.message(Message::Tablet(Msg::Angle(45.0)));
+    assert_eq!(h.app.tablet.ruler.unwrap().1.shown_degrees(), 45);
+    assert_eq!(h.app.tablet.angle_text, "45");
+    h.message(Message::Tablet(Msg::Angle(-1.0)));
+    assert_eq!(h.app.tablet.ruler.unwrap().1.shown_degrees(), 359);
+    h.message(Message::Chrome(C::Close));
+    // Moved by a finger: no angle field.
+    let c = win(&h, r.cx, r.cy - 40.0);
+    h.events(&[iced::Event::Touch(T::FingerPressed { id: Finger(1), position: c })]);
+    h.events(&[iced::Event::Touch(T::FingerMoved { id: Finger(1), position: Point::new(c.x + 60.0, c.y) })]);
+    h.events(&[iced::Event::Touch(T::FingerLifted { id: Finger(1), position: Point::new(c.x + 60.0, c.y) })]);
+    assert_eq!(h.app.chrome.menu, None);
+    // Its menu has the angle too.
+    h.message(Message::Chrome(C::Open(Menu::Instrument, Rectangle::new(Point::new(400.0, 60.0), Size::new(38.0, 38.0)))));
+    assert_eq!(h.app.tablet.angle_text, "359");
+}
+
 #[test]
 fn space_goes_in_downwards_and_sideways_and_undo_takes_it_out() {
     let mut h = opened("space");

@@ -4636,7 +4636,7 @@ impl App {
             let view = iced::Rectangle::new(o.camera.origin, o.camera.viewport);
             let spots = self.handles_in(key).iter().map(|h| o.camera.to_screen(view, h.at.x, h.at.y)).collect();
             // Links in PDFs: a finger tap follows them (the mouse writes, like the pen).
-            let view = page_view.on_pen(Message::Pen).finger_draws(self.tablet.finger_draws).ruler(ruler, move |r| Message::Tablet(crate::tablet::Msg::RulerMoved(key, r))).pen_spots(spots).on_link_click(Message::OpenLink);
+            let view = page_view.on_pen(Message::Pen).finger_draws(self.tablet.finger_draws).ruler(ruler, move |r| Message::Tablet(crate::tablet::Msg::RulerMoved(key, r))).on_ruler_tap(|at| Message::Chrome(crate::editor::Msg::Open(crate::editor::Menu::Angle, iced::Rectangle::new(at, iced::Size::new(1.0, 1.0))))).pen_spots(spots).on_link_click(Message::OpenLink);
             // A right click (Android's finger held on the page): what can go there.
             // A finger held on the page is the right click (the hold menu), unless fingers write.
             crate::widgets::pointer(view).on_right(|at| Message::Chrome(crate::editor::Msg::Hold(at))).hold_by_touch(!self.tablet.finger_draws).into()

@@ -2110,6 +2110,12 @@ class NotebookActivity : ComponentActivity() {
             return true
         }
 
+        override fun onInstrumentTap(x: Float, y: Float) {
+            if (textEdit != null) return
+            anchors["angle"] = pointAnchor(x, y)
+            menu = "angle"
+        }
+
         override fun onFingerHold(x: Float, y: Float, onSomething: Boolean) {
             if (readOnly || textEdit != null) return
             holdAt = android.graphics.PointF(x, y)
@@ -2575,6 +2581,7 @@ class NotebookActivity : ComponentActivity() {
                 "export" -> ExportDialog()
                 "pen" -> Dropdown("pen") { PenMenu() }
                 "instrument" -> Dropdown("instrument") { InstrumentMenu() }
+                "angle" -> Dropdown("angle", width = 300.dp) { Column { AngleControls() } }
                 "line" -> Dropdown("line") { LineMenu() }
                 "arrows" -> Dropdown("arrows") { ArrowMenu() }
                 "zoom" -> Dropdown("zoom") { ZoomMenu() }
@@ -3079,6 +3086,7 @@ class NotebookActivity : ComponentActivity() {
                     N0Slider(op, { op = it; Settings.set("instrument_opacity", it); view.invalidate() }, 0.25f..0.95f, Modifier.weight(1f))
                     Text("${(op * 100).toInt()} %", color = Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.metaFont, modifier = Modifier.width(52.dp).padding(start = 10.dp))
                 }
+                if (rulerOn && instrument != 3) { MenuDivider(); AngleControls() }
                 // Its size: whole in the view again (far zoomed in it is larger than the screen).
                 if (rulerOn && instrument != 3) {
                     MenuDivider()
@@ -3093,6 +3101,37 @@ class NotebookActivity : ComponentActivity() {
                     3 -> "Stift aufsetzen: Nadel · ziehen: Radius · dann rundherum zeichnen. Nadel antippen: neu ansetzen, Punkt am Kreis ziehen: Radius ändern."
                     else -> "Ein Finger schiebt, zwei drehen und ziehen groß oder klein; der Stift folgt jeder Kante."
                 }, color = Ui.Muted, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            }
+        }
+
+        /**
+         * The instrument's angle (a tap on it, or its menu): −1° / the degrees, typed / +1°, and
+         * the usual angles at one tap. It turns about its point (the Geodreieck's 0) at once.
+         */
+        @Composable
+        fun AngleControls() {
+            var deg by remember { mutableStateOf(view.instrumentDegrees) }
+            var typed by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(deg.toString())) }
+            fun set(d: Float) { view.setInstrumentDegrees(d); deg = view.instrumentDegrees; typed = androidx.compose.ui.text.input.TextFieldValue(deg.toString()) }
+            Section("Winkel")
+            Row(Modifier.padding(horizontal = 14.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Btn("−1°", keepCase = true) { set(deg - 1f) }
+                Row(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(Ui.Black).border(1.dp, Ui.Border, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    BasicTextField(typed, { t ->
+                        typed = t.copy(text = t.text.take(7))
+                        uniffi.n0te_ffi.instrumentParseDegrees(t.text)?.let { view.setInstrumentDegrees(it); deg = view.instrumentDegrees }
+                    }, singleLine = true, textStyle = TextStyle(color = Ui.Chalk, fontSize = 16.sp, fontFamily = Voice.metaFont, textAlign = androidx.compose.ui.text.style.TextAlign.End),
+                        cursorBrush = SolidColor(Ui.Red),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number, imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { menu = null }),
+                        modifier = Modifier.weight(1f))
+                    Text("°", color = Ui.Chalk, fontSize = 16.sp, fontFamily = Voice.metaFont)
+                }
+                Btn("+1°", keepCase = true) { set(deg + 1f) }
+            }
+            Row(Modifier.padding(horizontal = 14.dp, vertical = 4.dp).horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (a in listOf(0, 30, 45, 60, 90, 180)) Choice("$a°", deg == a, keepCase = true) { set(a.toFloat()) }
             }
         }
 

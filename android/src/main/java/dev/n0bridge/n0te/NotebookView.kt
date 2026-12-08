@@ -35,6 +35,8 @@ import uniffi.n0te_ffi.instrumentScaledAbout
 import uniffi.n0te_ffi.instrumentShape
 import uniffi.n0te_ffi.instrumentSnap
 import uniffi.n0te_ffi.instrumentTurned
+import uniffi.n0te_ffi.instrumentAngleOfDegrees
+import uniffi.n0te_ffi.instrumentShownDegrees
 import uniffi.n0te_ffi.snapPin
 import uniffi.n0te_ffi.FfiScribbleTarget
 import uniffi.n0te_ffi.LaserReplay
@@ -104,6 +106,8 @@ class NotebookView(context: Context) : View(context) {
         fun onLoupeClosed() {}
         /** The magnifier's strip moved or changed height (its controls follow). */
         fun onLoupePadMoved() {}
+        /** A finger tapped the instrument (ruler, Geodreieck, protractor) without moving it: its angle field. */
+        fun onInstrumentTap(x: Float, y: Float) {}
     }
 
     /** Where live strokes and this view's position go (the activity sends them to the laptop). */
@@ -837,6 +841,19 @@ class NotebookView(context: Context) : View(context) {
 
     /** The instrument's size now (for its menu). */
     val instrumentSize get() = rulerScale
+
+    /** Its angle as it reads on it (whole degrees 0–359, counter-clockwise as on paper). */
+    val instrumentDegrees get() = instrumentShownDegrees(rulerAngle)
+
+    /** Turned to [deg] as it reads (its angle field), about its point (the Geodreieck's 0). */
+    fun setInstrumentDegrees(deg: Float) {
+        if (!rulerOn || isCompass) return
+        rulerAngle = instrumentAngleOfDegrees(deg)
+        invalidate()
+    }
+
+    /** A single finger on the instrument that hasn't moved, lifted soon: a tap (its angle field). */
+    private var rulerTap = false
 
     /** Whether a finger at screen (sx, sy) is on the instrument's grip. */
     private fun onRulerGrip(sx: Float, sy: Float): Boolean {
@@ -2731,7 +2748,7 @@ class NotebookView(context: Context) : View(context) {
         }
         labelPaint.color = 0xFFF2F2F4.toInt()
         labelPaint.textSize = 9f * rulerScale
-        val deg = "%.0f°".format(((Math.toDegrees(rulerAngle.toDouble()) % 360 + 360) % 360))
+        val deg = "${instrumentShownDegrees(rulerAngle)}°"
         val dy = if (instrumentKind == 0) 4f * rulerScale else -60f * rulerScale
         c.drawText(deg, -labelPaint.measureText(deg) / 2, dy, labelPaint)
         labelPaint.color = 0xFF787880.toInt()
@@ -3684,6 +3701,7 @@ class NotebookView(context: Context) : View(context) {
                 rulerA = f.id; rulerB = -1
                 lastRulerX = f.x; lastRulerY = f.y
                 rulerGrip = if (onRulerGrip(f.x, f.y)) floatArrayOf(rulerScale, toWorldX(f.x), toWorldY(f.y)) else null
+                rulerTap = rulerGrip == null && !isCompass
             }
             active.size == 2 && gesture == Gesture.RULER && active.any { it.id == rulerA } -> {
                 val a = active.first { it.id == rulerA }
@@ -3693,6 +3711,7 @@ class NotebookView(context: Context) : View(context) {
                 lastRulerX = (a.x + b.x) / 2; lastRulerY = (a.y + b.y) / 2
                 rulerPinch = floatArrayOf(hypot(b.x - a.x, b.y - a.y).coerceAtLeast(1f), rulerScale)
                 rulerGrip = null
+                rulerTap = false
             }
             active.size == 1 -> {
                 val f = active[0]
@@ -4207,6 +4226,10 @@ class NotebookView(context: Context) : View(context) {
         if (!canceled && !f.rejected && gesture == Gesture.PAN_PENDING && id == panId && now - f.downAt < 400 &&
             hypot(f.x - f.downX, f.y - f.downY) < touchSlop
         ) onTap(f.x, f.y)
+        // A finger that only touched the instrument: its angle field.
+        if (!canceled && !f.rejected && gesture == Gesture.RULER && id == rulerA && rulerB == -1 && rulerTap && now - f.downAt < 400 &&
+            hypot(f.x - f.downX, f.y - f.downY) < touchSlop
+        ) { rulerTap = false; listener?.onInstrumentTap(f.x, f.y) }
         if (!f.rejected) {
             if (gesture == Gesture.PAN && id == panId) {
                 if (slide != null && board == null && slideSwipe(f.x - f.downX, f.y - f.downY)) Unit

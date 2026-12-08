@@ -232,6 +232,7 @@ pub fn menu(app: &App, m: Menu) -> Option<Element<'_, Message>> {
         Menu::Eraser => eraser_menu(t),
         Menu::Select => select_menu(t),
         Menu::Instrument => instrument_menu(t),
+        Menu::Angle => ui::menu(300.0, angle_items(t)),
         Menu::Line => line_menu(app),
         Menu::Arrows => arrow_menu(),
         Menu::Width(i) => width_menu(t, i),
@@ -372,6 +373,10 @@ fn instrument_menu(t: &Tablet) -> Element<'_, Message> {
     items.push(ui::section(tr("Deckkraft")));
     let (lo, hi) = (n0te_core::instruments::OPACITY_MIN, n0te_core::instruments::OPACITY_MAX);
     items.push(container(row![ui::slider(lo..=hi, t.instrument_opacity, move |v| msg(Msg::InstrumentOpacity(v))), text(format!("{:.0} %", t.instrument_opacity * 100.0)).size(12).font(theme::meta_font()).width(52)].spacing(10).align_y(Alignment::Center)).padding([0, 16]).into());
+    if t.ruler.is_some() {
+        items.push(ui::divider());
+        items.extend(angle_items(t));
+    }
     // Its size: whole in the view again (far zoomed in it is larger than the screen).
     if let Some((_, r)) = t.ruler {
         items.push(ui::divider());
@@ -382,6 +387,34 @@ fn instrument_menu(t: &Tablet) -> Element<'_, Message> {
     let hint = if t.instrument == 3 { tr("Stift setzen: Nadel · ziehen: Radius · dann rundherum zeichnen") } else { tr("Ein Finger schiebt, zwei drehen und ziehen groß oder klein; der Stift folgt jeder Kante") };
     items.push(container(text(hint).size(12).color(p().muted)).padding([6, 16]).into());
     ui::menu(280.0, items)
+}
+
+/// The instrument's angle (its menu, a finger tap on it): −1° / the degrees, typed / +1°, and the
+/// usual angles at one tap. It turns about its point (the Geodreieck's 0) at once.
+fn angle_items(t: &Tablet) -> Vec<Element<'_, Message>> {
+    let Some((_, r)) = t.ruler else { return Vec::new() };
+    let deg = r.shown_degrees();
+    let field = iced::widget::text_input("0", &t.angle_text)
+        .id(tool_id("angle"))
+        .on_input(|s| msg(Msg::AngleText(s)))
+        .on_submit(Message::Chrome(editor::Msg::Close))
+        .padding([9, 12])
+        .size(16)
+        .font(theme::meta_font())
+        .align_x(Alignment::End)
+        .style(theme::field);
+    let step = row![
+        ui::btn("−1°", ui::Kind::Secondary).on_press(msg(Msg::Angle(deg as f32 - 1.0))),
+        row![field, text("°").size(16).font(theme::meta_font()).color(p().text)].spacing(4).align_y(Alignment::Center).width(Length::Fill),
+        ui::btn("+1°", ui::Kind::Secondary).on_press(msg(Msg::Angle(deg as f32 + 1.0))),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let mut usual = row![].spacing(6);
+    for a in [0, 30, 45, 60, 90, 180] {
+        usual = usual.push(ui::small_choice(&format!("{a}°"), deg == a).on_press(msg(Msg::Angle(a as f32))));
+    }
+    vec![ui::section(tr("Winkel")), container(step).padding([4, 16]).into(), container(usual).padding([4, 16]).into()]
 }
 
 /// A line width as pens are sold: "0,35 mm", "1,2 mm".

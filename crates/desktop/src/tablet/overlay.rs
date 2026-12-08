@@ -232,7 +232,7 @@ fn draw_ruler(frame: &mut canvas::Frame, r: &tools::Ruler, at: &dyn Fn(f32, f32)
     frame.stroke(&arrows, Stroke::default().with_color(Color::from_rgba8(br, bg, bb, 1.0)).with_width(1.5));
     let mid = if r.kind == tools::InstrumentKind::Ruler { on_page(0.0, 0.0) } else { on_page(0.0, -60.0 * r.size()) };
     frame.fill_text(canvas::Text {
-        content: format!("{:.0}°", r.degrees()),
+        content: format!("{}°", r.shown_degrees()),
         position: mid,
         color: tick,
         size: (9.0 * zoom).clamp(9.0, 14.0).into(),

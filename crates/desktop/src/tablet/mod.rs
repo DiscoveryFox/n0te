@@ -112,6 +112,10 @@ pub enum Msg {
     InstrumentOpacity(f32),
     /// "An Ansicht anpassen": the instrument sized and placed to lie whole in the view.
     InstrumentFit,
+    /// The instrument turned to this angle as it reads (degrees, counter-clockwise as on paper).
+    Angle(f32),
+    /// Its angle field typed in (turns it as soon as it reads as degrees).
+    AngleText(String),
     /// The writing magnifier on / off.
     Loupe(bool),
     /// Its frame back or on along the line.
@@ -468,6 +472,8 @@ pub struct Tablet {
     pub laser: Option<(PaneKey, Point)>,
     /// The ruler on the pages (in that pane).
     pub ruler: Option<(PaneKey, tools::Ruler)>,
+    /// The instrument's angle field as typed (its menu, a finger tap on it).
+    pub angle_text: String,
     /// The writing magnifier, when open.
     pub loupe: Option<extras::Loupe>,
     /// Space being dragged into a page.
@@ -538,6 +544,7 @@ impl Default for Tablet {
             moving_view: None,
             laser: None,
             ruler: None,
+            angle_text: String::new(),
             loupe: None,
             space: None,
             handle: None,
@@ -968,6 +975,20 @@ impl App {
             Msg::Ruler(on) => self.set_ruler(on),
             Msg::InstrumentOpacity(o) => self.tablet.instrument_opacity = o.clamp(n0te_core::instruments::OPACITY_MIN, n0te_core::instruments::OPACITY_MAX),
             Msg::InstrumentFit => self.fit_instrument(),
+            Msg::Angle(deg) => {
+                if let Some((k, r)) = self.tablet.ruler {
+                    let r = r.at_degrees(deg);
+                    self.tablet.ruler = Some((k, r));
+                    self.tablet.angle_text = r.shown_degrees().to_string();
+                }
+            }
+            Msg::AngleText(s) => {
+                let s: String = s.chars().take(7).collect();
+                if let (Some(deg), Some((k, r))) = (n0te_core::instruments::parse_degrees(&s), self.tablet.ruler) {
+                    self.tablet.ruler = Some((k, r.at_degrees(deg)));
+                }
+                self.tablet.angle_text = s;
+            }
             Msg::Instrument(k) => {
                 // The one on the page picked again: laid anew in the middle of the view (it stayed
                 // where it was, also out of sight).

@@ -268,6 +268,19 @@ impl Instrument {
         (self.angle.to_degrees() % 360.0 + 360.0) % 360.0
     }
 
+    /// The angle as it reads on the instrument and is typed in its angle field: whole degrees
+    /// 0–359, counter-clockwise as on paper (30° rises to the right; the page's y runs down, so
+    /// that is −30° of [`Self::angle`]).
+    pub fn shown_degrees(&self) -> i32 {
+        shown_degrees(self.angle)
+    }
+
+    /// Turned to `deg` as [`Self::shown_degrees`] reads it, about its turning point (the
+    /// ruler's middle, the Geodreieck's 0, the protractor's centre).
+    pub fn at_degrees(&self, deg: f32) -> Instrument {
+        Instrument { angle: angle_of_degrees(deg), ..*self }
+    }
+
     /// The angle (0–180°) a page point is at, seen from the 0 of a Geodreieck or the centre of a
     /// protractor along its base: what its degree scale reads there. None for the ruler and
     /// below the base.
@@ -395,6 +408,35 @@ impl Compass {
         let s = format!("{cm:.1} cm");
         if en { s } else { s.replace('.', ",") }
     }
+}
+
+/// An instrument angle (radians, the page's y running down) as it reads: whole degrees 0–359,
+/// counter-clockwise as on paper.
+pub fn shown_degrees(angle: f32) -> i32 {
+    if !angle.is_finite() {
+        return 0;
+    }
+    ((-angle.to_degrees()).round() as i64).rem_euclid(360) as i32
+}
+
+/// The instrument angle (radians, the page's y running down) for `deg` as people read it
+/// (counter-clockwise as on paper); any number of turns, negative too, ends up in one turn.
+pub fn angle_of_degrees(deg: f32) -> f32 {
+    if !deg.is_finite() {
+        return 0.0;
+    }
+    (-deg).rem_euclid(360.0).to_radians()
+}
+
+/// Degrees typed into an instrument's angle field: "45", "45°", "45,5", "-30", " 400 " (one turn
+/// too many: 40). None for anything else (empty, letters, "1e9").
+pub fn parse_degrees(s: &str) -> Option<f32> {
+    let t = s.trim().trim_end_matches(['°', 'º']).trim().replace(',', ".");
+    if t.is_empty() || t.len() > 12 || !t.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '-' || c == '+') {
+        return None;
+    }
+    let v: f32 = t.parse().ok()?;
+    v.is_finite().then(|| v.rem_euclid(360.0))
 }
 
 /// How far the pen turned from angle `from` to `to`, the short way (radians, −π…π): the
@@ -564,6 +606,29 @@ mod tests {
         let (x, y) = g.snap(on.0 + 1.0, on.1 + 1.0, 0, 0.0);
         let (lx, ly) = g.local(x, y);
         assert!(ly.abs() < 1e-3 && (lx - 50.0).abs() < 1.5);
+    }
+
+    #[test]
+    fn its_angle_reads_counter_clockwise_and_can_be_typed() {
+        let g = Instrument::new(Kind::SetSquare, 10.0, 20.0);
+        assert_eq!(g.shown_degrees(), 0);
+        // 30° as on paper: the long side rises to the right (the page's y runs down).
+        let t = g.at_degrees(30.0);
+        assert_eq!(t.shown_degrees(), 30);
+        assert_eq!((t.cx, t.cy, t.scale), (10.0, 20.0, 1.0), "it turns about its 0");
+        let (x, y) = t.page(100.0, 0.0);
+        assert!(x > 10.0 && y < 20.0, "rises to the right: ({x}, {y})");
+        assert_eq!(g.at_degrees(-90.0).shown_degrees(), 270);
+        assert_eq!(g.at_degrees(720.0 + 45.0).shown_degrees(), 45);
+        assert_eq!(g.at_degrees(359.6).shown_degrees(), 0, "rounds round to 0, not 360");
+        assert_eq!(shown_degrees(f32::NAN), 0);
+        assert_eq!(angle_of_degrees(f32::INFINITY), 0.0);
+        for (typed, deg) in [("45", 45.0), ("45°", 45.0), (" 45,5 ", 45.5), ("-30", 330.0), ("400", 40.0), ("+15", 15.0), ("0", 0.0), ("360", 0.0)] {
+            assert_eq!(parse_degrees(typed), Some(deg), "{typed:?}");
+        }
+        for typed in ["", "°", "abc", "4 5", "1e9", "--", "45.5.5", "99999999999999"] {
+            assert_eq!(parse_degrees(typed), None, "{typed:?}");
+        }
     }
 
     #[test]

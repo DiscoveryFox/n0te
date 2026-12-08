@@ -37,6 +37,8 @@ pub enum Menu {
     Eraser,
     Select,
     Instrument,
+    /// The instrument's angle (n0te Tablet: a finger tapped the instrument).
+    Angle,
     /// The selection's line (n0te Tablet).
     Line,
     /// The selection's arrowheads (n0te Tablet).
@@ -973,6 +975,10 @@ impl App {
                     self.page_panel = false;
                     if let Screen::Notebook(s) = &mut self.screen {
                         s.menu = None;
+                    }
+                    // The instrument's angle field starts at its angle.
+                    if let (Menu::Angle | Menu::Instrument, Some((_, r))) = (menu, self.tablet.ruler) {
+                        self.tablet.angle_text = r.shown_degrees().to_string();
                     }
                 }
             }

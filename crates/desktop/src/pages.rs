@@ -2391,6 +2391,8 @@ pub struct PageView<'a, Message> {
     /// n0te Tablet: the ruler lying in this view; fingers on it move and turn it.
     ruler: Option<crate::tablet::tools::Ruler>,
     on_ruler: Option<Box<dyn Fn(crate::tablet::tools::Ruler) -> Message + 'a>>,
+    /// A finger tapped the instrument without moving it (where, window px): its angle field.
+    on_ruler_tap: Option<Box<dyn Fn(Point) -> Message + 'a>>,
     /// n0te Tablet: window points where a finger acts like the pen (the "+").
     spots: Vec<Point>,
     /// The zoom stays: the wheel with Ctrl and two fingers only move the pages.
@@ -2400,7 +2402,7 @@ pub struct PageView<'a, Message> {
 }
 
 pub fn page_view<'a, Message>(pages: &'a Pages, camera: Camera, on_camera: impl Fn(Camera) -> Message + 'a, on_fold: impl Fn(String) -> Message + 'a) -> PageView<'a, Message> {
-    PageView { pages, camera, on_camera: Box::new(on_camera), on_fold: Box::new(on_fold), on_double: None, on_plot: None, on_link: None, on_pen: None, finger_draws: false, slot: Slot::Main, fixed: false, ruler: None, on_ruler: None, spots: Vec::new(), zoom_lock: false, on_fling: None }
+    PageView { pages, camera, on_camera: Box::new(on_camera), on_fold: Box::new(on_fold), on_double: None, on_plot: None, on_link: None, on_pen: None, finger_draws: false, slot: Slot::Main, fixed: false, ruler: None, on_ruler: None, on_ruler_tap: None, spots: Vec::new(), zoom_lock: false, on_fling: None }
 }
 
 impl<'a, Message> PageView<'a, Message> {
@@ -2465,6 +2467,12 @@ impl<'a, Message> PageView<'a, Message> {
         self
     }
 
+    /// n0te Tablet: a finger tapping the instrument without moving it (where, window px).
+    pub fn on_ruler_tap(mut self, f: impl Fn(Point) -> Message + 'a) -> Self {
+        self.on_ruler_tap = Some(Box::new(f));
+        self
+    }
+
     /// A click on a coordinate system: (sheet id, plot id) — its editor opens.
     pub fn on_plot_click(mut self, f: impl Fn(String, String) -> Message + 'a) -> Self {
         self.on_plot = Some(Box::new(f));
@@ -2518,7 +2526,23 @@ struct RulerDrag {
     pinch: (f32, f32),
     /// One finger on the grip: the instrument as it was and where the finger went down (page).
     grip: Option<(crate::tablet::tools::Ruler, Point)>,
+    /// One finger, off the grip, that hasn't moved yet: where and when it came down (lifted soon,
+    /// it is a tap: the angle field).
+    tap: Option<(Point, std::time::Instant)>,
 }
+
+/// What a touch did to the instrument (see [`ruler_touch`]).
+#[derive(Debug, Clone, Copy)]
+enum RulerOut {
+    /// Its touch, nothing to report.
+    Held,
+    Moved(crate::tablet::tools::Ruler),
+    /// A finger tapped it without moving (window px).
+    Tapped(Point),
+}
+
+/// How long and how far (px) a touch on the instrument may last and move to be a tap.
+const RULER_TAP: (std::time::Duration, f32) = (std::time::Duration::from_millis(400), 10.0);
 
 fn mouse_sample(p: Point, since: std::time::Instant) -> crate::tablet::pen::Sample {
     crate::tablet::pen::Sample { x: p.x, y: p.y, pressure: 0.5, tilt: (0.0, 0.0), t_ms: since.elapsed().as_millis() as u32 }
@@ -2662,9 +2686,8 @@ impl<Message> PageView<'_, Message> {
 }
 
 /// A touch while the ruler lies in the view: moves and turns it (`drag`: the fingers on it so
-/// far; `first`: no other finger is down). None: not the ruler's; Some(None): its, nothing to
-/// report; Some(Some(r)): the ruler now.
-fn ruler_touch(drag: &mut Option<RulerDrag>, ruler: crate::tablet::tools::Ruler, t: iced::touch::Event, cam: &Camera, bounds: Rectangle, first: bool) -> Option<Option<crate::tablet::tools::Ruler>> {
+/// far; `first`: no other finger is down). None: not the ruler's; else what it did.
+fn ruler_touch(drag: &mut Option<RulerDrag>, ruler: crate::tablet::tools::Ruler, t: iced::touch::Event, cam: &Camera, bounds: Rectangle, first: bool) -> Option<RulerOut> {
     use iced::touch::Event as T;
     let angle = |a: Point, b: Point| (b.y - a.y).atan2(b.x - a.x);
     match (t, drag.as_mut()) {
@@ -2675,19 +2698,24 @@ fn ruler_touch(drag: &mut Option<RulerDrag>, ruler: crate::tablet::tools::Ruler,
             if !first || !bounds.contains(position) || !(ruler.contains(at.x, at.y) || on_grip) {
                 return None;
             }
-            *drag = Some(RulerDrag { a: (id.0, position), b: None, ruler, raw: ruler.angle, line: 0.0, pinch: (1.0, ruler.size()), grip: on_grip.then_some((ruler, at)) });
-            Some(None)
+            let tap = (!on_grip).then(|| (position, std::time::Instant::now()));
+            *drag = Some(RulerDrag { a: (id.0, position), b: None, ruler, raw: ruler.angle, line: 0.0, pinch: (1.0, ruler.size()), grip: on_grip.then_some((ruler, at)), tap });
+            Some(RulerOut::Held)
         }
         (T::FingerPressed { id, position }, Some(d)) if d.b.is_none() => {
             d.b = Some((id.0, position));
             d.line = angle(d.a.1, position);
             d.pinch = (d.a.1.distance(position).max(1.0), d.ruler.size());
             d.grip = None;
-            Some(None)
+            d.tap = None;
+            Some(RulerOut::Held)
         }
-        (T::FingerPressed { .. }, Some(_)) => Some(None),
+        (T::FingerPressed { .. }, Some(_)) => Some(RulerOut::Held),
         (T::FingerMoved { id, position }, Some(d)) if d.a.0 == id.0 || d.b.is_some_and(|b| b.0 == id.0) => {
             let (a0, b0) = (d.a.1, d.b.map(|b| b.1));
+            if d.tap.is_some_and(|(at, _)| at.distance(position) > RULER_TAP.1) {
+                d.tap = None;
+            }
             if d.a.0 == id.0 {
                 d.a.1 = position;
             } else if let Some(b) = &mut d.b {
@@ -2720,9 +2748,11 @@ fn ruler_touch(drag: &mut Option<RulerDrag>, ruler: crate::tablet::tools::Ruler,
                 }
                 _ => d.ruler = crate::tablet::tools::Ruler { cx: d.ruler.cx + (d.a.1.x - a0.x) / cam.zoom, cy: d.ruler.cy + (d.a.1.y - a0.y) / cam.zoom, ..d.ruler },
             }
-            Some(Some(d.ruler))
+            Some(RulerOut::Moved(d.ruler))
         }
         (T::FingerLifted { id, .. } | T::FingerLost { id, .. }, Some(d)) if d.a.0 == id.0 || d.b.is_some_and(|b| b.0 == id.0) => {
+            let tapped = matches!(t, T::FingerLifted { .. }) && d.b.is_none() && d.tap.is_some_and(|(_, since)| since.elapsed() < RULER_TAP.0);
+            let at = d.a.1;
             match d.b {
                 Some(b) if d.a.0 == id.0 => {
                     d.a = b;
@@ -2731,9 +2761,9 @@ fn ruler_touch(drag: &mut Option<RulerDrag>, ruler: crate::tablet::tools::Ruler,
                 Some(_) => d.b = None,
                 None => *drag = None,
             }
-            Some(None)
+            Some(if tapped { RulerOut::Tapped(at) } else { RulerOut::Held })
         }
-        (_, Some(_)) => Some(None),
+        (_, Some(_)) => Some(RulerOut::Held),
         _ => None,
     }
 }
@@ -2827,10 +2857,16 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
                     }
                     // Fingers on the ruler move it (one) and turn it (two), as on the tablet.
                     if let (Some(ruler), Some(on_ruler)) = (self.ruler, &self.on_ruler)
-                        && let Some(moved) = ruler_touch(&mut state.ruler_drag, ruler, *t, &cam, bounds, state.fingers.is_empty() && state.finger_pen.is_none())
+                        && let Some(out) = ruler_touch(&mut state.ruler_drag, ruler, *t, &cam, bounds, state.fingers.is_empty() && state.finger_pen.is_none())
                     {
-                        if let Some(r) = moved {
-                            shell.publish(on_ruler(r));
+                        match out {
+                            RulerOut::Moved(r) => shell.publish(on_ruler(r)),
+                            RulerOut::Tapped(at) => {
+                                if let Some(f) = &self.on_ruler_tap {
+                                    shell.publish(f(at));
+                                }
+                            }
+                            RulerOut::Held => {}
                         }
                         shell.capture_event();
                         return;

@@ -75,6 +75,24 @@ pub fn instrument_turned(kind: u8, raw: f32) -> f32 {
     at(kind, 0.0, 0.0, 0.0, 1.0).turned_to(raw).angle
 }
 
+/// The angle as it reads on the instrument (whole degrees 0–359, counter-clockwise as on paper).
+#[uniffi::export]
+pub fn instrument_shown_degrees(angle: f32) -> i32 {
+    instruments::shown_degrees(angle)
+}
+
+/// The instrument angle (radians) for `deg` as people read it (its angle field).
+#[uniffi::export]
+pub fn instrument_angle_of_degrees(deg: f32) -> f32 {
+    instruments::angle_of_degrees(deg)
+}
+
+/// Degrees typed into the angle field ("45", "45°", "45,5", "-30"), else null.
+#[uniffi::export]
+pub fn instrument_parse_degrees(text: String) -> Option<f32> {
+    instruments::parse_degrees(&text)
+}
+
 /// What the degree scale reads at (x, y) (Geodreieck, protractor), else null.
 #[uniffi::export]
 #[allow(clippy::too_many_arguments)]
