@@ -186,8 +186,11 @@ fn pdf_import_insert_and_export() {
     assert_eq!(h.app.entries[0].title, "Vorlesung 03");
     let pdf_pages = |h: &Harness| open(h).pages.pages.iter().filter(|p| p.placed.spec.pdf.is_some()).count();
     assert_eq!(pdf_pages(&h), 2);
-    // Inside the notebook it is inserted after the current page.
+    // Dropped inside the notebook it asks first ("Wohin?"): appended to this notebook after the
+    // page in view is preselected.
     h.message(Message::FileDropped(file));
+    assert!(matches!(h.app.incoming.as_ref().map(|i| &i.to), Some(n0te_desktop::importer::To::Append(id)) if *id == open(&h).id));
+    h.message(Message::Incoming(n0te_desktop::importer::Msg::Confirm));
     assert_eq!(pdf_pages(&h), 4);
     // Tiles render in the background and show up on a later frame.
     h.events(&[]);
@@ -208,6 +211,112 @@ fn pdf_import_insert_and_export() {
     assert!(std::fs::metadata(&picked).unwrap().len() < bytes.len() as u64);
 }
 
+
+/// Whether `label` shows, in whatever case the design writes it (headings whisper in the dot
+/// designs, buttons shout in the mono ones).
+fn shows(h: &mut Harness, label: &str) -> bool {
+    [label.to_string(), n0te_desktop::theme::cased(label), label.to_uppercase(), label.to_lowercase()].iter().any(|l| h.find(l.as_str()).is_some())
+}
+
+/// "Wohin?": a dropped PDF asks where it goes. In the library the folder open there is
+/// preselected; a second file joins the list; a subfolder is made right in the dialog; every
+/// file becomes a notebook in it. Inside a notebook, appending to it after the page in view is
+/// preselected; another notebook can be picked (at its end); Esc leaves it.
+#[test]
+fn a_dropped_pdf_asks_where_it_goes() {
+    use n0te_desktop::importer::{Msg as I, To};
+    use n0te_desktop::shelf::{Msg as S, Pick};
+    let root = temp_root("wohin");
+    let lib = Library::open(&root).unwrap();
+    let uni = lib.create_notebook("Physik").unwrap();
+    uni.set_folder("Uni").unwrap();
+    lib.save_notebook(&uni).unwrap();
+    let mut h = Harness::new(App::new(&root), "tiny-skia", Size::new(1600.0, 900.0), 1.0).unwrap();
+    let skript = root.join("Skript_2.pdf");
+    let blatt = root.join("Blatt.pdf");
+    std::fs::write(&skript, two_page_pdf(&h.app)).unwrap();
+    std::fs::write(&blatt, two_page_pdf(&h.app)).unwrap();
+    h.message(Message::Shelf(S::Pick(Pick::Folder("Uni".into()))));
+    h.message(Message::FileDropped(skript.clone()));
+    let inc = h.app.incoming.clone().expect("it asks");
+    assert_eq!((inc.folder.as_str(), &inc.to, inc.files[0].title.as_str()), ("Uni", &To::New, "Skript 2"));
+    h.frame();
+    assert!(shows(&mut h, "Wohin mit „Skript 2“?"), "the dialog shows");
+    // A second file dropped joins the list (one dialog for both).
+    h.message(Message::FileDropped(blatt.clone()));
+    assert_eq!(h.app.incoming.as_ref().unwrap().files.len(), 2);
+    // A subfolder of "Uni", made right here.
+    h.message(Message::Incoming(I::NewFolder(true)));
+    h.message(Message::Incoming(I::NewFolderName("Mathe".into())));
+    h.message(Message::Incoming(I::MakeFolder));
+    assert_eq!(h.app.incoming.as_ref().unwrap().folder, "Uni/Mathe");
+    h.message(Message::Incoming(I::Title(0, "Analysis".into())));
+    h.frame();
+    h.message(Message::Incoming(I::Confirm));
+    assert!(h.app.incoming.is_none());
+    let mut made: Vec<&str> = h.app.entries.iter().filter(|e| e.folder == "Uni/Mathe").map(|e| e.title.as_str()).collect();
+    made.sort();
+    assert_eq!(made, vec!["Analysis", "Blatt"]);
+    assert!(matches!(h.app.screen, Screen::Library), "several: the library shows them");
+    assert_eq!(h.app.shelf.pick, Pick::Folder("Uni/Mathe".into()));
+    // Inside a notebook: appended after the page in view, preselected.
+    let analysis = h.app.entries.iter().find(|e| e.title == "Analysis").unwrap().id.clone();
+    h.message(Message::Open(analysis.clone()));
+    h.events(&[]);
+    let pdf_pages = |h: &Harness| open(h).pages.pages.iter().filter(|p| p.placed.spec.pdf.is_some()).count();
+    assert_eq!(pdf_pages(&h), 2);
+    h.message(Message::FileDropped(blatt.clone()));
+    assert_eq!(h.app.incoming.as_ref().unwrap().to, To::Append(analysis.clone()));
+    assert_eq!(h.app.incoming.as_ref().unwrap().folder, "Uni/Mathe", "a new notebook would go beside the open one");
+    h.frame();
+    h.message(Message::Incoming(I::Confirm));
+    assert_eq!(pdf_pages(&h), 4);
+    // Another notebook, found by the search: its pages at its end; the open one stays as it was.
+    h.message(Message::FileDropped(skript.clone()));
+    h.message(Message::Incoming(I::Query("phys".into())));
+    h.frame();
+    h.message(Message::Incoming(I::Append(uni.id())));
+    h.message(Message::Incoming(I::Confirm));
+    assert_eq!(pdf_pages(&h), 4);
+    let physik = Library::open(&root).unwrap().load_notebook(&uni.id()).unwrap();
+    assert_eq!(physik.sheet_count(), 2, "both PDF pages went to the end of “Physik”");
+    // Esc leaves the dialog, nothing happens.
+    h.message(Message::FileDropped(skript));
+    assert!(h.app.incoming.is_some());
+    let iced::Event::Keyboard(e) = h.key_event(iced::keyboard::Key::Named(Named::Escape), None)[0].clone() else { unreachable!() };
+    h.message(Message::Key(e));
+    assert!(h.app.incoming.is_none());
+    assert_eq!(pdf_pages(&h), 4);
+}
+
+/// A dropped `.n0te` notebook that is new here asks for its folder; one already here merges
+/// without asking.
+#[test]
+fn a_new_notebook_file_asks_for_its_folder() {
+    use n0te_desktop::importer::Msg as I;
+    let root = temp_root("wohin-bundle");
+    let other = temp_root("wohin-bundle-src");
+    let src = Library::open(&other).unwrap();
+    let nb = src.create_notebook("Mitgebracht").unwrap();
+    nb.add_sheet(None, 0, &n0te_core::notebook::SheetSpec::a4(n0te_core::notebook::Background::Grid)).unwrap();
+    src.save_notebook(&nb).unwrap();
+    let file = root.join("Mitgebracht.n0te");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(&file, src.export_bundle(&nb.id()).unwrap()).unwrap();
+    let mut h = Harness::new(App::new(&root), "tiny-skia", Size::new(1600.0, 900.0), 1.0).unwrap();
+    h.message(Message::FileDropped(file.clone()));
+    assert!(h.app.incoming.is_some(), "new here: it asks");
+    h.message(Message::Incoming(I::NewFolder(true)));
+    h.message(Message::Incoming(I::NewFolderName("Archiv".into())));
+    h.message(Message::Incoming(I::MakeFolder));
+    h.message(Message::Incoming(I::Confirm));
+    assert_eq!(h.app.entries.iter().find(|e| e.id == nb.id()).map(|e| e.folder.as_str()), Some("Archiv"));
+    // Again: already here, merged at once (its folder stays).
+    h.message(Message::Back);
+    h.message(Message::FileDropped(file));
+    assert!(h.app.incoming.is_none());
+    assert_eq!(h.app.entries.iter().find(|e| e.id == nb.id()).map(|e| e.folder.as_str()), Some("Archiv"));
+}
 
 #[test]
 fn a_pdfs_table_of_contents_becomes_groups_and_its_links_jump() {

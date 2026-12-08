@@ -108,6 +108,8 @@ pub enum Message {
     WindowSize(iced::Size),
     ShowPdfImport(bool),
     ImportPdf(PathBuf),
+    /// "Wohin?": the dialog for PDFs (and notebooks) that came in (importer.rs).
+    Incoming(crate::importer::Msg),
     ShowExport(bool),
     ExportMode(ExportWhat),
     /// PDF export: side pages at the end (else right after their page); remembered.
@@ -450,6 +452,8 @@ pub struct App {
     pub pdf: Option<Arc<Pdf>>,
     pub show_pdf_import: bool,
     pub pdfs: Vec<(PathBuf, SystemTime)>,
+    /// "Wohin?": files that came in, asking where they go (importer.rs).
+    pub incoming: Option<crate::importer::Incoming>,
     /// Export panel open, with the main sheets picked for "Auswahl".
     pub export: Option<HashSet<String>>,
     /// The scope chosen in the export dialog.
@@ -632,6 +636,7 @@ impl App {
             pdf,
             show_pdf_import: false,
             pdfs: Vec::new(),
+            incoming: None,
             export: None,
             export_mode: ExportWhat::All,
             last_export: None,
@@ -822,7 +827,7 @@ impl App {
 
     /// Shows notebook `id`: from the library alone; in a notebook in the pane messages are for
     /// (the same notebook again keeps its search and outline until read again).
-    fn open(&mut self, id: &str) -> Result<(), String> {
+    pub(crate) fn open(&mut self, id: &str) -> Result<(), String> {
         let key = match &self.screen {
             Screen::Notebook(s) => s.key(),
             Screen::Library => self.new_key(),
@@ -1490,8 +1495,9 @@ impl App {
             Message::FileDropped(p) => {
                 let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
                 return match ext.as_str() {
-                    "n0te" => self.handle(Message::Import(p)),
-                    "pdf" => self.handle(Message::ImportPdf(p)),
+                    // A notebook new here asks for its folder; one already here is merged.
+                    "n0te" if !crate::importer::bundle_is_new(&self.lib, &p) => self.handle(Message::Import(p)),
+                    "n0te" | "pdf" => self.handle(Message::Incoming(crate::importer::Msg::Add(p))),
                     // A design file (from an AI, or copied from the tablet).
                     "json" | "n0style" => match std::fs::metadata(&p) {
                         Ok(m) if m.len() as usize <= n0te_core::design::MAX_BYTES => self.handle(Message::DesignText(std::fs::read_to_string(&p).ok())),
@@ -1516,6 +1522,7 @@ impl App {
                 self.show_pdf_import = false;
                 self.import_pdf(&path);
             }
+            Message::Incoming(m) => return self.on_incoming(m),
             Message::ShowExport(on) => {
                 self.export = on.then(HashSet::new);
                 self.export_mode = ExportWhat::All;
@@ -2569,7 +2576,7 @@ impl App {
 
     /// Sheets of notebook `nb` changed (None: maybe all; empty: the notebook's pages): their
     /// headings are read again, new sheets' too, and a search in a pane showing it runs again.
-    fn changed(&mut self, nb: &str, sheets: Option<&[String]>) {
+    pub(crate) fn changed(&mut self, nb: &str, sheets: Option<&[String]>) {
         let due = self.headings_due.entry(nb.to_string()).or_default();
         match sheets {
             Some(s) => due.sheets.extend(s.iter().cloned()),
@@ -3352,7 +3359,7 @@ impl App {
 
     /// Lays out every pane showing notebook `id` again (its document changed), keeping their
     /// cameras.
-    fn relayout_book(&mut self, id: &str) {
+    pub(crate) fn relayout_book(&mut self, id: &str) {
         let layout = self.settings.layout();
         let Screen::Notebook(s) = &mut self.screen else { return };
         for o in s.panes.iter_mut().filter(|o| o.id == id) {
@@ -3866,6 +3873,13 @@ impl App {
                 _ => Task::none(),
             };
         }
+        // "Wohin?" takes the keys while it asks.
+        if self.incoming.is_some() {
+            if let Key::Named(Named::Escape) = key.as_ref() {
+                self.incoming = None;
+            }
+            return Task::none();
+        }
         // The plot panel is open: Esc leaves a row being edited or cancels, the rest waits.
         if self.plot_edit.is_some() {
             return match key.as_ref() {
@@ -4054,6 +4068,8 @@ impl App {
             Some(crate::webcam::view(s).map(Message::Scan))
         } else if let Some(w) = &self.size_warning {
             Some(self.size_warning_view(w))
+        } else if let Some(i) = &self.incoming {
+            Some(crate::importer::view(self, i))
         } else if let Some((q, sel)) = &self.palette {
             Some(palette::view(q, &self.palette_items(), *sel))
         } else if self.show_help {
@@ -4091,6 +4107,8 @@ impl App {
             Some(Message::Scan(crate::webcam::Msg::Close))
         } else if self.size_warning.is_some() {
             Some(Message::ConfirmSize(false))
+        } else if self.incoming.is_some() {
+            Some(Message::Incoming(crate::importer::Msg::Cancel))
         } else if self.palette.is_some() {
             Some(Message::ClosePalette)
         } else if self.show_help {
