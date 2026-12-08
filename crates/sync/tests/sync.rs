@@ -550,6 +550,48 @@ fn the_laser_reaches_guests_through_the_owner_and_guests_point_back() {
 }
 
 #[test]
+fn the_lasers_look_goes_with_it_to_the_laptop_and_its_guests_once_a_stroke() {
+    use n0te_core::laser::{AUTO, COLOURS, Pointer, Trail};
+    let (rl, rt, rg) = (root("look-l"), root("look-t"), root("look-g"));
+    let laptop = engine(&rl, "Laptop");
+    let tablet = engine(&rt, "Tablet");
+    pair(&laptop, &tablet);
+    wait("online", || laptop.devices().iter().all(|d| d.online) && tablet.devices().iter().all(|d| d.online));
+    let (nb, sheet) = notebook_with_strokes(&rl, "Vortrag", 1);
+    wait("the tablet has the notebook", || strokes(&rt, &nb, &sheet) == 1);
+    let guest = engine(&rg, "Mia");
+    let (guest_events, tablet_events, laptop_events) = (guest.events().unwrap(), tablet.events().unwrap(), laptop.events().unwrap());
+    guest.join(&laptop.create_invite(&nb, Role::Read, 0).unwrap()).unwrap();
+    wait("the guest is in", || guest.joined().iter().all(|j| j.online));
+
+    // The tablet points in green, large, with a long trail: the laptop and its guest are told.
+    let tid = tablet.node_id();
+    let looks = |colour: u32| {
+        let tid = tid.clone();
+        move |e: &Event| matches!(e, Event::LaserLook { who, colour: c, .. } if *who == tid && *c == colour)
+    };
+    let pts: Vec<[f32; 3]> = (0..9).map(|i| [100.0 + i as f32, 200.0, i as f32 * 16.0]).collect();
+    tablet.set_laser_look(Pointer::new(COLOURS[1], 1.6, Trail::Long));
+    tablet.send_laser(&nb, &sheet, &pts[..3], true);
+    let e = wait_event(&laptop_events, "the look at the laptop", looks(COLOURS[1]));
+    assert!(matches!(e, Event::LaserLook { size, trail, .. } if size == 1.6 && trail == Trail::Long.code()), "{e:?}");
+    wait_event(&guest_events, "the look passed on to the guest", looks(COLOURS[1]));
+    // More of the same stroke: no look again; a changed look goes with the next samples.
+    tablet.send_laser(&nb, &sheet, &pts[3..6], true);
+    tablet.set_laser_look(Pointer::new(COLOURS[2], 1.0, Trail::Dot));
+    tablet.send_laser(&nb, &sheet, &pts[6..], false);
+    wait_event(&guest_events, "the changed look at the guest", looks(COLOURS[2]));
+    std::thread::sleep(Duration::from_millis(400));
+    let more: Vec<Event> = laptop_events.try_iter().filter(|e| matches!(e, Event::LaserLook { .. })).collect();
+    assert_eq!(more.len(), 1, "once a stroke and when it changes: {more:?}");
+
+    // A guest that chose nothing goes as "automatic": the others keep showing its guest colour.
+    guest.send_laser(&nb, &sheet, &pts[..3], false);
+    let e = wait_event(&tablet_events, "the guest's look at the tablet", |e| matches!(e, Event::LaserLook { .. }));
+    assert!(matches!(&e, Event::LaserLook { who, colour, .. } if *who == guest.node_id() && *colour == AUTO), "{e:?}");
+}
+
+#[test]
 fn a_picture_reaches_a_guest_of_the_laptop_also_when_the_laptop_gets_it_later() {
     // The tablet pastes a cut-out; the guest is connected to the laptop. The laptop passes the
     // page on at once and the guest asks it for the picture before the laptop has it from the

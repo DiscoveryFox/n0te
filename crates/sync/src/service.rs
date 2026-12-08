@@ -49,6 +49,7 @@ fn event_json(e: &Event) -> Option<String> {
         Event::LiveErase { device, notebook, sheet, ids, dabs } => json!({ "t": "erase", "device": device, "notebook": notebook, "sheet": sheet, "ids": ids, "dabs": dabs }),
         Event::LiveCancel { device, notebook, sheet, stroke } => json!({ "t": "cancel", "device": device, "notebook": notebook, "sheet": sheet, "stroke": stroke }),
         Event::Laser { device, notebook, sheet, who, samples, down, guest } => json!({ "t": "laser", "device": device, "notebook": notebook, "sheet": sheet, "who": who, "samples": samples, "down": down, "guest": guest }),
+        Event::LaserLook { device, notebook, who, colour, size, trail } => json!({ "t": "laser_look", "device": device, "notebook": notebook, "who": who, "colour": colour, "size": size, "trail": trail }),
         Event::OpenRequest { device, notebook } => json!({ "t": "open", "device": device, "notebook": notebook }),
         Event::FollowRequest { device, on } => json!({ "t": "follow", "device": device, "on": on }),
         Event::GuestJoined { invite, notebook, name, device } => json!({ "t": "guest", "invite": invite, "notebook": notebook, "name": name, "device": device, "on": true }),
@@ -638,8 +639,12 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
             engine.send_live_cancel(&arg(1, "Notizbuch")?, &arg(2, "Blatt")?, args.get(3).and_then(|v| v.parse::<u64>().ok()).unwrap_or(0));
             String::new()
         }
-        // laser <notebook> <sheet> <samples json array of [x, y, t_ms]> <down 1/0>
+        // laser <notebook> <sheet> <samples json array of [x, y, t_ms]> <down 1/0> [<colour> <size> <trail>]
+        // (the look: 0xAARRGGBB as a number, times the standard size, "dot"/"short"/"long"/"keep")
         "laser" => {
+            if let (Some(c), Some(s), Some(t)) = (args.get(5).and_then(|v| v.parse::<u32>().ok()), args.get(6).and_then(|v| v.parse::<f32>().ok()), args.get(7)) {
+                engine.set_laser_look(n0te_core::laser::Pointer::new(c, s, n0te_core::laser::Trail::named(t)));
+            }
             let samples: Vec<[f32; 3]> = args.get(3).and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
             engine.send_laser(&arg(1, "Notizbuch")?, &arg(2, "Blatt")?, &samples, args.get(4).is_some_and(|d| d == "1"));
             String::new()

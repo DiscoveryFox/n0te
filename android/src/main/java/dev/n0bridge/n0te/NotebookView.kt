@@ -464,7 +464,7 @@ class NotebookView(context: Context) : View(context) {
     private var laserOutPage: Placed? = null
     private var laserOutAt = 0L
 
-    /** Another device's (or a guest's) laser pointer, played back smoothly. */
+    /** Another device's (or a guest's) laser pointer, played back smoothly; [colour] its automatic one (red, or its guest colour). */
     private class RemoteLaser(val sheetId: String, val colour: Int) { val replay = LaserReplay() }
     private val remoteLasers = HashMap<String, RemoteLaser>()
 
@@ -1380,7 +1380,7 @@ class NotebookView(context: Context) : View(context) {
             c.drawPath(ri.path, remoteInkPaint)
             c.restore()
         }
-        for (rv in remotes.values) {
+        for ((device, rv) in remotes) {
             val p = m.placed.firstOrNull { it.sheetId == rv.sheetId } ?: continue
             val r = RectF(rv.rect).apply { offset(p.rect.left, p.rect.top) }
             // Guests and owners: shown or not when they arrive (Settings.guestFrames).
@@ -1390,7 +1390,10 @@ class NotebookView(context: Context) : View(context) {
                 remoteLabel.textSize = 10f / scale
                 c.drawText(rv.name.uppercase(), r.left + 5f / scale, r.top + 13f / scale, remoteLabel)
             }
-            rv.laser?.let { c.drawCircle(p.rect.left + it.x, p.rect.top + it.y, 6f / scale, remoteLaser) }
+            rv.laser?.let {
+                remoteLaser.color = Laser.shown(device, LASER_RED).colour; remoteLaser.alpha = 0xE6
+                c.drawCircle(p.rect.left + it.x, p.rect.top + it.y, 6f / scale, remoteLaser)
+            }
         }
     }
 
@@ -2504,8 +2507,9 @@ class NotebookView(context: Context) : View(context) {
     /**
      * The laser trail (kept in page coordinates, so it stays on the content while scrolling):
      * short — the last moment of the pen's path; long — seconds; keep — all of it while the pen
-     * is down. Each pen-down is a segment that fades after the pen lifts. The look comes from
-     * the core (the same on every device); other devices' and guests' pointers in their colours.
+     * is down; dot — only the dot. Each pen-down is a segment that fades after the pen lifts. The
+     * look comes from the core (the same on every device): this tablet's in its colour and size
+     * (Laser.own), other devices' and guests' as they told (Laser.shown).
      */
     private fun drawLaser(c: Canvas) {
         if (laser.isEmpty() && remoteLasers.isEmpty()) return
@@ -2513,55 +2517,32 @@ class NotebookView(context: Context) : View(context) {
         val px = scale / density
         val active = if (action == Action.LASER) laserSeg else -1
         val segs = laser.map { it[3].toInt() }.distinct()
+        val own = Laser.own
         for (seg in segs) {
             val pts = laser.filter { it[3].toInt() == seg }
             val samples = ArrayList<Float>(pts.size * 3)
             for (q in pts) { samples += q[0]; samples += q[1]; samples += q[2] }
             val lifted = if (seg == active) -1f else laserEnded[seg]?.let { since(it) } ?: -1f
-            val look = laserLook(samples, now, lifted, Settings.laserTrail, px)
+            val look = laserLook(samples, now, lifted, own.trail, own.size, px)
             if (look.gone) { laser.removeAll { it[3].toInt() == seg }; laserEnded.remove(seg); continue }
-            drawLook(c, look, 0f, 0f, LASER_RED)
+            drawLook(c, look, 0f, 0f, own)
         }
         val m = model
         val gone = ArrayList<String>()
         for ((who, rl) in remoteLasers) {
             val p = m?.placed?.firstOrNull { it.sheetId == rl.sheetId }
-            val look = rl.replay.look(now, Settings.laserTrail, px)
+            val shown = Laser.shown(who, rl.colour)
+            val look = rl.replay.look(now, shown.trail, shown.size, px)
             if (look.gone) { gone += who; continue }
-            if (p != null) drawLook(c, look, p.rect.left, p.rect.top, rl.colour)
+            if (p != null) drawLook(c, look, p.rect.left, p.rect.top, shown)
         }
         gone.forEach { remoteLasers.remove(it) }
         if (laser.isNotEmpty() || remoteLasers.isNotEmpty()) postInvalidateOnAnimation()
     }
 
-    /** One pointer's look (page points offset by [ox], [oy]): the glow, the trail, the dot. */
-    private fun drawLook(c: Canvas, l: FfiLaserLook, ox: Float, oy: Float, colour: Int) {
-        laserFill.color = colour
-        fun quads(q: List<Float>, k: Float) {
-            var i = 0
-            while (i + 8 < q.size) {
-                laserPath.rewind()
-                laserPath.moveTo((q[i] + ox) * scale + tx, (q[i + 1] + oy) * scale + ty)
-                laserPath.lineTo((q[i + 2] + ox) * scale + tx, (q[i + 3] + oy) * scale + ty)
-                laserPath.lineTo((q[i + 4] + ox) * scale + tx, (q[i + 5] + oy) * scale + ty)
-                laserPath.lineTo((q[i + 6] + ox) * scale + tx, (q[i + 7] + oy) * scale + ty)
-                laserPath.close()
-                laserFill.alpha = (255 * k * q[i + 8]).toInt().coerceIn(0, 255)
-                c.drawPath(laserPath, laserFill)
-                i += 9
-            }
-        }
-        quads(l.glow, 0.22f)
-        quads(l.core, 1f)
-        if (l.dot.size == 3) {
-            val x = (l.dot[0] + ox) * scale + tx; val y = (l.dot[1] + oy) * scale + ty; val a = l.dot[2]
-            val r = LASER_DOT * density
-            laserFill.alpha = (255 * 0.16f * a).toInt(); c.drawCircle(x, y, r * 3f, laserFill)
-            laserFill.alpha = (255 * 0.32f * a).toInt(); c.drawCircle(x, y, r * 1.8f, laserFill)
-            laserFill.alpha = (255 * a).toInt(); c.drawCircle(x, y, r, laserFill)
-            laserFill.color = 0xFFFFFFFF.toInt(); laserFill.alpha = (230 * a).toInt(); c.drawCircle(x, y, r * 0.4f, laserFill)
-        }
-    }
+    /** One pointer's look (page points offset by [ox], [oy]) in its colour and size: the glow, the trail, the dot. */
+    private fun drawLook(c: Canvas, l: FfiLaserLook, ox: Float, oy: Float, shown: Laser.Look) =
+        Laser.draw(c, l, scale, ox * scale + tx, oy * scale + ty, shown.colour, LASER_DOT * density * shown.size, laserFill, laserPath)
 
     /** The pointer to the other devices: samples relative to the page in focus at pen-down. */
     private fun laserSend(wx: Float, wy: Float, t: Float) {
@@ -3322,9 +3303,10 @@ class NotebookView(context: Context) : View(context) {
             c.drawCircle(hoverX, hoverY, max(3f, eraserBaseRadius() * scale), cursorPaint)
         } else if (tool == Tool.LASER) {
             // Hovering: the dot as it will look, a little fainter.
-            laserFill.color = LASER_RED
-            laserFill.alpha = 40; c.drawCircle(hoverX, hoverY, LASER_DOT * density * 1.8f, laserFill)
-            laserFill.alpha = 200; c.drawCircle(hoverX, hoverY, LASER_DOT * density, laserFill)
+            val own = Laser.own
+            laserFill.color = own.colour
+            laserFill.alpha = 40; c.drawCircle(hoverX, hoverY, LASER_DOT * density * own.size * 1.8f, laserFill)
+            laserFill.alpha = 200; c.drawCircle(hoverX, hoverY, LASER_DOT * density * own.size, laserFill)
         } else if (tool == Tool.PEN || tool == Tool.MARKER) {
             cursorPaint.color = freeInk ?: Tools.inks[colorIdx]
             val k = if (loupeOpen && loupeStrip().contains(hoverX, hoverY)) loupeScale() else scale
@@ -3770,7 +3752,7 @@ class NotebookView(context: Context) : View(context) {
             // Laser pointer: anywhere, doesn't touch the selection or the pages.
             action = Action.LASER; target = null
             laserSeg++
-            if (Settings.laserTrail == "short") { laser.clear(); laserEnded.clear() }
+            if (Laser.own.trail.let { it == "short" || it == "dot" }) { laser.clear(); laserEnded.clear() }
             val t0 = since(SystemClock.uptimeMillis())
             laser += floatArrayOf(wx, wy, t0, laserSeg.toFloat())
             laserOut.clear(); laserOutPage = null

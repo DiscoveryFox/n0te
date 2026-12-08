@@ -20,6 +20,7 @@ pub mod indexer;
 pub mod images;
 pub mod inkpic;
 pub mod ios;
+pub mod laser_ui;
 pub mod latex;
 pub mod library;
 pub mod libsearch;

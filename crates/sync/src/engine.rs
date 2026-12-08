@@ -270,6 +270,17 @@ struct Inner {
     synced_dirty: AtomicBool,
     /// The guests of our own devices (connected, waiting), as they last told us.
     remote: Mutex<HashMap<EndpointId, (Vec<RemoteGuest>, Vec<RemoteGuest>)>>,
+    /// Our laser pointer's look, and what went out last (see [`Engine::send_laser`]).
+    laser: Mutex<LaserOut>,
+}
+
+/// Our laser pointer's look as set, the look last sent (with its notebook), whether the
+/// pointer is down.
+#[derive(Default)]
+struct LaserOut {
+    look: n0te_core::laser::Pointer,
+    sent: Option<(String, n0te_core::laser::Pointer)>,
+    down: bool,
 }
 
 /// Blobs waited for on behalf of peers at most (each a few bytes of bookkeeping).
@@ -420,6 +431,7 @@ impl Engine {
             synced: Mutex::new(std::fs::read(synced_path(&root_for_synced)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()),
             synced_dirty: AtomicBool::new(false),
             remote: Mutex::new(HashMap::new()),
+            laser: Mutex::new(LaserOut::default()),
         });
         // Changes made before we started count as seen; the first announce covers them.
         for id in inner.lib.notebook_ids().unwrap_or_default() {
@@ -741,12 +753,34 @@ impl Engine {
     /// notebook; the owner passes it on to its guests and own devices (guests point too).
     pub fn send_laser(&self, notebook: &str, sheet: &str, samples: &[[f32; 3]], down: bool) {
         let who = self.inner.ep.id().to_string();
+        // Its look first, each time it goes down (someone may have joined since) and when it
+        // changed: as a message, so it arrives (older peers ignore it).
+        let look = {
+            let mut o = self.inner.laser.lock().expect("laser");
+            let due = !o.down || o.sent.as_ref().is_none_or(|(nb, l)| nb != notebook || *l != o.look);
+            o.down = down;
+            let look = o.look;
+            due.then(|| {
+                o.sent = Some((notebook.to_string(), look));
+                look
+            })
+        };
+        if let Some(l) = look {
+            let live = Live::LaserLook { notebook: notebook.into(), who: who.clone(), colour: l.wire_colour(), size: l.size, trail: l.trail.code() };
+            self.inner.send_message_to(notebook, None, |_| true, live);
+        }
         let chunks: Vec<&[[f32; 3]]> = if samples.is_empty() { vec![&[][..]] } else { samples.chunks(60).collect() };
         let n = chunks.len();
         for (i, c) in chunks.into_iter().enumerate() {
             let live = Live::Laser { notebook: notebook.into(), sheet: sheet.into(), who: who.clone(), samples: c.to_vec(), down: down || i + 1 < n, guest: false };
             self.inner.send_live(notebook, None, live);
         }
+    }
+
+    /// How this device's laser pointer looks to the others (the person's choice: colour, size,
+    /// trail); it goes out with the pointer (see [`Engine::send_laser`]).
+    pub fn set_laser_look(&self, look: n0te_core::laser::Pointer) {
+        self.inner.laser.lock().expect("laser").look = look;
     }
 
     /// Erasing as it happens on `sheet`: strokes just hidden by the stroke eraser and / or new
@@ -2356,6 +2390,17 @@ impl Inner {
         }
     }
 
+    /// Live to the sessions with `nb` whose kind `to` accepts (but not `except`), always as a
+    /// message on the stream (it must arrive; datagrams may be lost).
+    fn send_message_to(&self, nb: &str, except: Option<EndpointId>, to: impl Fn(&Kind) -> bool, live: Live) {
+        let bytes = proto::encode(&live);
+        for s in self.sessions_for(nb) {
+            if Some(s.peer) != except && to(&s.kind) {
+                s.send(Msg::Live(bytes.clone()));
+            }
+        }
+    }
+
     fn on_live(&self, s: &Arc<Session>, live: Live) {
         // A guest's view and live strokes also go to our own devices (the tablet sees the
         // laptop's guests), marked with the guest's id.
@@ -2426,6 +2471,8 @@ impl Inner {
             }
             Live::Laser { notebook, sheet, who, samples, down, guest } if s.kind.covers(&notebook) && samples.len() <= 240 => {
                 let guest = guest || matches!(s.kind, Kind::Guest { .. });
+                // A guest points only for itself (its look is kept by that name).
+                let who = if matches!(s.kind, Kind::Guest { .. }) { s.id() } else { who };
                 let on = Live::Laser { notebook: notebook.clone(), sheet: sheet.clone(), who: who.clone(), samples: samples.clone(), down, guest };
                 match s.kind {
                     Kind::Own => self.send_live_to(&notebook, Some(s.peer), |k| matches!(k, Kind::Guest { .. }), on),
@@ -2433,6 +2480,17 @@ impl Inner {
                     Kind::Host { .. } => {}
                 }
                 (self.emit)(Event::Laser { device: s.id(), notebook, sheet, who, samples, down, guest });
+            }
+            // A pointer's look goes the laser's way, as a message. A guest speaks only for itself.
+            Live::LaserLook { notebook, who, colour, size, trail } if s.kind.covers(&notebook) => {
+                let who = if matches!(s.kind, Kind::Guest { .. }) { s.id() } else { who };
+                let on = Live::LaserLook { notebook: notebook.clone(), who: who.clone(), colour, size, trail };
+                match s.kind {
+                    Kind::Own => self.send_message_to(&notebook, Some(s.peer), |k| matches!(k, Kind::Guest { .. }), on),
+                    Kind::Guest { .. } => self.send_message_to(&notebook, Some(s.peer), |_| true, on),
+                    Kind::Host { .. } => {}
+                }
+                (self.emit)(Event::LaserLook { device: s.id(), notebook, who, colour, size, trail });
             }
             _ => {}
         }

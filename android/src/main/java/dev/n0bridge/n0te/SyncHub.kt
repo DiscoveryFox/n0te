@@ -203,6 +203,8 @@ object SyncHub : SyncListener {
                 is FfiSyncEvent.LatexResult -> latexWaiting.remove(event.id.toLong())?.invoke(event.latex, event.engine, event.error)
                 // A picture that came after its page (a cut-out pasted elsewhere): shown at once.
                 is FfiSyncEvent.BlobArrived -> Images.arrived(event.id)
+                // How someone's laser pointer looks (sent when it goes down): drawn so.
+                is FfiSyncEvent.LaserLook -> Laser.heard(event.who, event.colour.toInt(), event.size, event.trail)
                 // The cloud's state (accounts, a backup done, a sign-in finished): the settings ask again.
                 is FfiSyncEvent.CloudChanged -> CloudUi.refresh()
                 // Someone renamed (an own device, a guest, an owner): the lists show it at once.
@@ -294,7 +296,9 @@ object SyncHub : SyncListener {
     fun laser(notebook: String, sheet: String, samples: FloatArray, down: Boolean) {
         val e = engine ?: return
         if (!sharing(notebook)) return
-        N0te.io.execute { runCatching { e.sendLaser(notebook, sheet, samples.toList(), down) } }
+        // With its look: the engine tells the others when it goes down or the look changed.
+        val look = Laser.own
+        N0te.io.execute { runCatching { e.setLaserLook(look.colour.toUInt(), look.size, look.trail); e.sendLaser(notebook, sheet, samples.toList(), down) } }
     }
 
     /** Erasing as it happens: strokes just hidden and / or area-eraser dabs (x, y, r triples). */

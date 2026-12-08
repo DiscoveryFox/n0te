@@ -1264,6 +1264,8 @@ pub struct RemoteMark {
     pub rect: Rect,
     pub laser: Option<(f32, f32)>,
     pub name: String,
+    /// The laser point's colour (0xAARRGGBB): its device's look, else red.
+    pub laser_colour: u32,
 }
 
 /// Where a clicked link in a PDF page goes.
@@ -1278,8 +1280,27 @@ pub enum LinkHit {
 /// Another device's (or a guest's) laser pointer, played back smoothly (core `laser`).
 pub struct LaserMark {
     pub sheet_id: String,
+    /// Its colour and trail at its size: the look it sent, else red (a guest's colour) and this
+    /// app's trail.
     pub colour: u32,
+    pub style: n0te_core::laser::Style,
+    pub guest: bool,
     pub replay: n0te_core::laser::Replay,
+}
+
+impl LaserMark {
+    /// `who`'s pointer (as a guest or not) with its `look`.
+    pub fn new(sheet_id: &str, who: &str, guest: bool, look: &n0te_core::laser::Pointer) -> LaserMark {
+        let mut m = LaserMark { sheet_id: sheet_id.to_string(), colour: 0, style: n0te_core::laser::Style::SHORT, guest, replay: Default::default() };
+        m.set_look(who, look);
+        m
+    }
+
+    /// Its look came (or changed).
+    pub fn set_look(&mut self, who: &str, look: &n0te_core::laser::Pointer) {
+        self.colour = look.shown_colour(who, self.guest);
+        self.style = look.style();
+    }
 }
 
 /// This app's own laser pointer: the mouse while L is held (n0te Laptop), the laser tool
@@ -1296,6 +1317,8 @@ pub struct OwnLaser {
     pub out: Vec<[f32; 3]>,
     pub lift_out: bool,
     pub sent_at: f32,
+    /// How it looks (the settings' laser look).
+    pub look: n0te_core::laser::Pointer,
 }
 
 impl OwnLaser {
@@ -1322,7 +1345,7 @@ impl OwnLaser {
 
     /// Something to draw or send.
     pub fn busy(&self, now: f32) -> bool {
-        self.mouse || self.lift_out || !self.out.is_empty() || (self.sheet_id.is_some() && self.lifted.is_none_or(|t| now - t < n0te_core::laser::Style::SHORT.fade_ms))
+        self.mouse || self.lift_out || !self.out.is_empty() || (self.sheet_id.is_some() && self.lifted.is_none_or(|t| now - t < self.look.style().fade_ms))
     }
 }
 
@@ -1334,7 +1357,7 @@ pub fn laser_now() -> f32 {
 
 /// One pointer's look as a mesh in its sheet's points (draw scaled by `zoom`, which makes the
 /// trail's screen-pixel widths right): the glow, the trail, the dot.
-fn laser_mesh(look: &n0te_core::laser::Look, colour: u32, zoom: f32) -> Option<Mesh> {
+fn laser_mesh(look: &n0te_core::laser::Look, colour: u32, dot: f32, zoom: f32) -> Option<Mesh> {
     let base = argb(colour);
     let mut vertices: Vec<SolidVertex2D> = Vec::new();
     let mut indices: Vec<u32> = Vec::new();
@@ -1353,7 +1376,7 @@ fn laser_mesh(look: &n0te_core::laser::Look, colour: u32, zoom: f32) -> Option<M
         quad(&q, 1.0, &mut vertices, &mut indices);
     }
     if let Some((x, y, a)) = look.dot {
-        let r = n0te_core::laser::Style::SHORT.dot / zoom.max(1e-3);
+        let r = dot / zoom.max(1e-3);
         let mut disc = |radius: f32, c: Color| {
             let n = vertices.len() as u32;
             let packed = color::pack(c);
@@ -3210,14 +3233,14 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
             }
             // Laser pointers: everyone's, then this app's own on top.
             let now = laser_now();
-            let style = n0te_core::laser::Style::SHORT;
             let own = pages.own_laser.borrow();
-            let own_look = own.sheet_id.as_ref().map(|s| (s.clone(), n0te_core::laser::OWN, n0te_core::laser::ribbon(&own.samples, now, own.lifted, style)));
+            let own_style = own.look.style();
+            let own_look = own.sheet_id.as_ref().map(|s| (s.clone(), own.look.colour, own_style.dot, n0te_core::laser::ribbon(&own.samples, now, own.lifted, own_style)));
             drop(own);
-            let looks: Vec<(String, u32, n0te_core::laser::Look)> = pages.lasers.borrow().values().map(|m| (m.sheet_id.clone(), m.colour, m.replay.look(now, style))).chain(own_look).collect();
-            for (sheet, colour, look) in looks {
+            let looks: Vec<(String, u32, f32, n0te_core::laser::Look)> = pages.lasers.borrow().values().map(|m| (m.sheet_id.clone(), m.colour, m.style.dot, m.replay.look(now, m.style))).chain(own_look).collect();
+            for (sheet, colour, dot, look) in looks {
                 let Some(sh) = shown.iter().find(|s| s.page.placed.sheet_id == sheet) else { continue };
-                let Some(mesh) = laser_mesh(&look, colour, cam.zoom) else { continue };
+                let Some(mesh) = laser_mesh(&look, colour, dot, cam.zoom) else { continue };
                 let at = cam.to_screen(bounds, sh.origin.x, sh.origin.y);
                 r.with_translation(Vector::new(at.x, at.y), |r| {
                     r.with_transformation(Transformation::scale(cam.zoom), |r| r.draw_mesh(mesh));
@@ -3307,7 +3330,7 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
                     let c = cam.to_screen(bounds, o.x0 + x, o.y0 + y);
                     r.fill_quad(
                         renderer::Quad { bounds: Rectangle::new(Point::new(c.x - 7.0, c.y - 7.0), Size::new(14.0, 14.0)), border: iced::Border { radius: 7.0.into(), ..Default::default() }, ..Default::default() },
-                        Color::from_rgba8(255, 59, 48, 0.9),
+                        Color { a: 0.9, ..argb(m.laser_colour) },
                     );
                 }
             }

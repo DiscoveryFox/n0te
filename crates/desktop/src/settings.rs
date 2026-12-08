@@ -67,6 +67,8 @@ pub struct Settings {
     pub person_name: String,
     /// "Wie heißt du?" was asked once (answered or "Später").
     pub name_asked: bool,
+    /// The laser pointer's look (colour, size, trail), here and at the others.
+    pub laser: n0te_core::laser::Pointer,
 }
 
 /// How many open times the settings keep.
@@ -117,6 +119,7 @@ impl Default for Settings {
             formula_tex: false,
             person_name: String::new(),
             name_asked: false,
+            laser: n0te_core::laser::Pointer::default(),
         }
     }
 }
@@ -170,6 +173,10 @@ impl Settings {
                 "export_sides" => s.export_sides_at_end = v == "end",
                 "decor" => s.decor = v != "0",
                 "decor_motion" => s.decor_motion = v != "0",
+                // The laser's look (colour as hex AARRGGBB, size times the standard, trail by name).
+                "laser_colour" => s.laser = n0te_core::laser::Pointer::new(u32::from_str_radix(v, 16).ok().filter(|c| *c != 0).unwrap_or(s.laser.colour), s.laser.size, s.laser.trail),
+                "laser_size" => s.laser = n0te_core::laser::Pointer::new(s.laser.colour, v.parse().unwrap_or(s.laser.size), s.laser.trail),
+                "laser_trail" => s.laser.trail = n0te_core::laser::Trail::named(v),
                 _ => {}
             }
         }
@@ -236,6 +243,7 @@ impl Settings {
             // The person's name: one line, no line breaks.
             + &format!("person_name={}\nname_asked={}\n", self.person_name.replace(['\n', '\r'], " ").trim(), u8::from(self.name_asked))
             + &format!("formula_engine={}\n", if self.formula_tex { "tex" } else { "builtin" })
+            + &format!("laser_colour={:08X}\nlaser_size={}\nlaser_trail={}\n", self.laser.colour, self.laser.size, self.laser.trail.name())
     }
 
     pub fn layout(&self) -> Options {
@@ -341,6 +349,16 @@ mod tests {
         assert_eq!((s.paper, s.dot_spacing, s.grid_size), (Background::Dots, 14.0, 17.0));
         assert_eq!(Settings::parse(&s.text()), s);
         assert_eq!(Settings::parse("paper=TEXT\n").paper, Background::Grid, "only the papers a new notebook can have");
+    }
+
+    #[test]
+    fn the_laser_look_survives_a_save_and_older_files_get_the_red_one() {
+        use n0te_core::laser::{COLOURS, Pointer, Trail};
+        assert_eq!(Settings::parse("theme=sepia\n").laser, Pointer::default(), "a file from before: red, medium, short");
+        let s = Settings { laser: Pointer::new(COLOURS[1], 1.6, Trail::Dot), ..Settings::default() };
+        assert_eq!(Settings::parse(&s.text()), s);
+        let bad = Settings::parse("laser_colour=zz\nlaser_size=99\nlaser_trail=sparkle\n").laser;
+        assert_eq!((bad.colour, bad.size, bad.trail), (n0te_core::laser::OWN, 4.0, Trail::Short));
     }
 
     #[test]

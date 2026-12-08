@@ -45,6 +45,8 @@ pub enum Menu {
     Arrows,
     Width(usize),
     Color(usize),
+    /// The laser pointer's look (laser_ui.rs).
+    Laser,
 }
 
 /// What "+" adds.
@@ -465,6 +467,7 @@ pub fn layers<'a>(app: &'a App, s: &'a Split, base: Element<'a, Message>) -> Ele
             Menu::Live => Some(live_menu(app)),
             Menu::Guests => Some(guests_menu(app, o)),
             Menu::Hold => Some(hold_menu(app, o, at.center())),
+            Menu::Laser => Some(crate::laser_ui::menu(app)),
             _ => tablet::toolbar::menu(app, m),
         };
         card.map(|c| (c, at))

@@ -22,8 +22,11 @@ object Settings {
     fun dump(): String = p?.all?.entries?.sortedBy { it.key }?.joinToString("\n") { "${it.key} = ${it.value}" } ?: ""
     /** How long a "+" beside a page must be held before it adds a page (0: a tap is enough). */
     val handleHoldMs get() = f("handle_hold_ms", 500f)
-    /** Laser trail: "short" (fades right behind the pen), "long" (seconds), "keep" (all of it while drawing). */
+    /** Laser trail: "dot" (none), "short" (fades right behind the pen), "long" (seconds), "keep" (all of it while drawing). */
     val laserTrail get() = str("laser_trail", "short")
+    /** The laser's colour (AARRGGBB hex; null: red) and size (times the standard): see [Laser]. */
+    val laserColour: Int? get() = str("laser_colour", "").toLongOrNull(16)?.toInt()
+    val laserSize get() = f("laser_size", 1f)
     /** With the page lock: a swipe inside a zoomed-in page keeps gliding (bounded by the page). */
     val lockMomentum get() = b("lock_momentum", true)
     /** A soft band behind the main column, so side pages read as beside it. */

@@ -147,6 +147,10 @@ class SettingsActivity : ComponentActivity() {
                                 SliderRow("pencil_softness", "Weiche Kante", Settings.pencilSoftness, 0f, 1f, PERCENT, "Links gleichmäßig, rechts weicher Rand mit dunklem Kern bei Druck") { Pencil.refresh(); pencilVersion++ }
                                 SliderRow("pencil_opacity", "Deckkraft", Settings.pencilOpacity, 0.3f, 1f, PERCENT, "Gilt für neue Striche") { pencilVersion++ }
                             }
+                            // The laser's look (also in its menu: hold the laser in the bar).
+                            Card("Laserpointer", "Deine anderen Geräte und Gäste sehen ihn so (ältere Versionen: rot).") {
+                                LaserLookPicker(Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                            }
                         }
                         "pages" -> {
                             Card("Zoom beim Öffnen", "Wie groß eine Seite erscheint, wenn du ein Notizbuch öffnest (auch im Zoom-Menü)") {
@@ -227,14 +231,6 @@ class SettingsActivity : ComponentActivity() {
                             Toggle("tool_tape", "Abdeckband", "Bänder über Teile einer Seite legen, die verdecken, was darunter steht, bis du sie antippst: zum Lernen", Settings.toolTape)
                             Toggle("tool_fill", "Füllen", "Eine Farbe aus der Leiste in eine umrandete Fläche ziehen füllt sie (Fläche oder Schraffur: im Farbmenü)", Settings.toolFill)
                             Toggle("tool_favourites", "Favoriten-Stifte", "Bis zu sechs Stifte mit Farbe und Breite, mit einem Tipp gewählt (+ merkt den aktuellen)", Settings.toolFavourites)
-                            if (Settings.toolLaser) Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Laserspur", color = Ui.Chalk, fontSize = 15.sp)
-                                androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf("short" to "Kurz", "long" to "Lang (4 s)", "keep" to "Bleibt beim Zeichnen").forEach { (v, l) ->
-                                        Choice(l, Settings.laserTrail == v) { Settings.set("laser_trail", v); tick++ }
-                                    }
-                                }
-                            }
                         }
                         "diag" -> {
                             TestModeCard(this@SettingsActivity, tick) { tick++ }

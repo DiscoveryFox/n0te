@@ -136,6 +136,13 @@ pub enum Live {
     /// person's (they suggest it when asked for a name); to guests and owners the person's name
     /// only (`device` empty).
     Names { device: String, person: String },
+    /// How `who`'s laser pointer looks (added after 0.47; older peers can't decode it, ignore
+    /// it and draw the pointer red as ever): `colour` 0xAARRGGBB (0: automatic, red or a
+    /// guest's own colour), `size` times the standard size, `trail` 0 dot, 1 short, 2 long,
+    /// 3 keep (unknown: short). Sent with the pointer's first samples each time it goes down
+    /// (and when the look changes), as a message, not a datagram, so it isn't lost; passed on
+    /// like [`Live::Laser`]. Receivers keep the last look per `who`.
+    LaserLook { notebook: String, who: String, colour: u32, size: f32, trail: u8 },
 }
 
 /// A guest of the owner as its own devices hear of it ([`Live::Guests`]).
@@ -324,5 +331,36 @@ mod tests {
         assert!(PairCode::parse("hallo").is_err());
         let other = SecretKey::generate().public();
         assert_ne!(pair_proof(&[7; 32], &key.public(), &other), pair_proof(&[8; 32], &key.public(), &other));
+    }
+
+    /// `Live` as 0.47 knew it (no `LaserLook`).
+    #[derive(Debug, Serialize, Deserialize, PartialEq)]
+    enum Live047 {
+        Presence { notebook: String, sheet: Option<String>, viewport: [f32; 4], zoom: f32, laser: Option<[f32; 2]> },
+        Stroke { notebook: String, sheet: String, stroke: u64, seq: u32, brush: LiveBrush, samples: Vec<u8>, done: bool },
+        Erase { notebook: String, sheet: String, ids: Vec<String>, dabs: Vec<[f32; 3]> },
+        Laser { notebook: String, sheet: String, who: String, samples: Vec<[f32; 3]>, down: bool, guest: bool },
+        Cancel { notebook: String, sheet: String, stroke: u64 },
+        Summon { notebook: String, sheet: String, viewport: [f32; 4], guest: Option<String> },
+        Cloud { data: Vec<u8> },
+        Guests { guests: Vec<RemoteGuest>, waiting: Vec<RemoteGuest> },
+        Relay { guest: String, live: Vec<u8> },
+        GuestAct { device: String, act: GuestAct },
+        Names { device: String, person: String },
+    }
+
+    #[test]
+    fn the_laser_look_is_new_to_older_peers_and_the_old_laser_still_decodes() {
+        let look = Live::LaserLook { notebook: "nb".into(), who: "tablet".into(), colour: 0xFF30D158, size: 1.6, trail: 2 };
+        let bytes = encode(&look);
+        assert_eq!(decode::<Live>(&bytes).unwrap(), look);
+        assert!(decode::<Live047>(&bytes).is_err(), "an older peer can't decode it (and ignores it)");
+        // The laser itself is what it was, both ways.
+        let old = Live047::Laser { notebook: "nb".into(), sheet: "s".into(), who: "tablet".into(), samples: vec![[1.0, 2.0, 3.0]], down: true, guest: false };
+        let new = Live::Laser { notebook: "nb".into(), sheet: "s".into(), who: "tablet".into(), samples: vec![[1.0, 2.0, 3.0]], down: true, guest: false };
+        assert_eq!(encode(&old), encode(&new));
+        assert_eq!(decode::<Live>(&encode(&old)).unwrap(), new);
+        let names = Live047::Names { device: "d".into(), person: "p".into() };
+        assert_eq!(decode::<Live>(&encode(&names)).unwrap(), Live::Names { device: "d".into(), person: "p".into() });
     }
 }

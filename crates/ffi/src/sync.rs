@@ -60,6 +60,9 @@ pub enum FfiSyncEvent {
     /// A laser pointer moving: samples as x, y, t (ms) triples since the last one, `down` false
     /// when it lifts. `who` points (an own device, the owner or a guest), `guest` as a guest.
     Laser { device: String, notebook: String, sheet: String, who: String, samples: Vec<f32>, down: bool, guest: bool },
+    /// How `who`'s laser pointer looks: `colour` 0xAARRGGBB (0: automatic, see
+    /// `laser_shown_colour`), `size` times the standard, `trail` "dot", "short", "long", "keep".
+    LaserLook { device: String, notebook: String, who: String, colour: u32, size: f32, trail: String },
     /// A stroke another device sent live won't be kept (it scribbled something out): drop it.
     LiveCancel { device: String, notebook: String, sheet: String, stroke: u64 },
     OpenRequest { device: String, notebook: String },
@@ -209,6 +212,10 @@ fn event(e: Event) -> FfiSyncEvent {
         Event::LiveErase { device, notebook, sheet, ids, dabs } => FfiSyncEvent::LiveErase { device, notebook, sheet, ids, dabs: dabs.iter().flatten().copied().collect() },
         Event::LiveCancel { device, notebook, sheet, stroke } => FfiSyncEvent::LiveCancel { device, notebook, sheet, stroke },
         Event::Laser { device, notebook, sheet, who, samples, down, guest } => FfiSyncEvent::Laser { device, notebook, sheet, who, samples: samples.iter().flatten().copied().collect(), down, guest },
+        Event::LaserLook { device, notebook, who, colour, size, trail } => {
+            let l = n0te_core::laser::Pointer::from_wire(colour, size, trail);
+            FfiSyncEvent::LaserLook { device, notebook, who, colour: l.colour, size: l.size, trail: l.trail.name().into() }
+        }
         Event::LiveStroke { device, notebook, sheet, stroke, seq, brush, samples, done } => FfiSyncEvent::LiveStroke {
             device,
             notebook,
@@ -356,6 +363,14 @@ impl SyncEngine {
         self.with(|e| {
             let s: Vec<[f32; 3]> = samples.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
             e.send_laser(&notebook, &sheet, &s, down);
+            Ok(())
+        })
+    }
+    /// How this device's laser pointer looks to the others: colour (0xAARRGGBB), size (times the
+    /// standard), trail ("dot", "short", "long", "keep"). It goes out with the pointer.
+    pub fn set_laser_look(&self, colour: u32, size: f32, trail: String) -> R<()> {
+        self.with(|e| {
+            e.set_laser_look(n0te_core::laser::Pointer::new(colour, size, n0te_core::laser::Trail::named(&trail)));
             Ok(())
         })
     }

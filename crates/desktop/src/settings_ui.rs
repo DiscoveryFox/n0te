@@ -429,6 +429,7 @@ fn section(app: &App, sec: Section) -> Vec<Element<'_, Message>> {
                 Some(tr("Zwei Finger verschieben, auseinander und zusammen zoomt.")),
                 toggle(tr("Schwung"), Some(tr("Die Seiten gleiten nach dem Wischen weiter, mit Finger, Maus oder Touchpad; ein Tipp hält sie an")), st.momentum, Message::Momentum(!st.momentum)),
             ));
+            v.push(card(tr("Laserpointer"), Some(tr("Deine anderen Geräte und Gäste sehen ihn so (ältere Versionen: rot).")), container(crate::laser_ui::picker(st.laser)).padding([8, 16])));
             v
         }
         Section::Pages => vec![

@@ -111,4 +111,13 @@ fn gui_session_gets_events_and_sends_live_commands() {
     let tablet_id = tablet.node_id();
     writeln!(session, "{}", serde_json::to_string(&["open", tablet_id.as_str(), "nb1"]).unwrap()).unwrap();
     recv_until(&tablet_events, "open request", |e| matches!(e, Event::OpenRequest { notebook, .. } if notebook == "nb1"));
+
+    // The laser with its look (colour, size, trail) through the session: the tablet is told.
+    let green = n0te_core::laser::COLOURS[1];
+    writeln!(session, "{}", serde_json::to_string(&["laser", "nb1", "s1", "[[1,2,3]]", "1", &green.to_string(), "1.6", "long"]).unwrap()).unwrap();
+    recv_until(&tablet_events, "the laptop's laser look", |e| matches!(e, Event::LaserLook { colour, size, trail: 2, .. } if *colour == green && *size == 1.6));
+    // And the tablet's look reaches the GUI as a JSON line.
+    tablet.set_laser_look(n0te_core::laser::Pointer::new(green, 0.7, n0te_core::laser::Trail::Dot));
+    tablet.send_laser("nb1", "s1", &[[1.0, 2.0, 3.0]], false);
+    recv_until(&lines, "the tablet's laser look", |v| v["t"] == "laser_look" && v["who"] == tablet_id.as_str() && v["colour"] == green && v["trail"] == 0);
 }

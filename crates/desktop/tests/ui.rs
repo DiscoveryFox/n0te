@@ -1184,6 +1184,48 @@ fn laser_pointers_of_others_show_and_fade_and_l_makes_the_mouse_one() {
 }
 
 #[test]
+fn others_lasers_show_in_their_look_and_the_own_look_is_set_in_the_settings() {
+    use n0te_core::laser::{COLOURS, Pointer, Trail};
+    use n0te_desktop::laser_ui::{self, Msg as L};
+    use n0te_desktop::live::LiveEvent;
+    let (mut h, _root, nb) = blank_notebook("laserlook");
+    let sheet = open(&h).pages.pages[0].placed.sheet_id.clone();
+    let samples: Vec<[f32; 3]> = (0..10).map(|i| [100.0 + i as f32 * 5.0, 200.0, 5000.0 + i as f32 * 16.0]).collect();
+    let point = |who: &str, guest: bool| Message::Live(LiveEvent::Laser { notebook: nb.clone(), sheet: sheet.clone(), who: who.into(), samples: samples.clone(), down: true, guest });
+    // The tablet told its look first: green, large, a long trail.
+    let green = Pointer::new(COLOURS[1], 1.6, Trail::Long);
+    h.message(Message::Live(LiveEvent::LaserLook { who: "tab".into(), look: green }));
+    h.message(point("tab", false));
+    {
+        let lasers = open(&h).pages.lasers.borrow();
+        assert_eq!((lasers["tab"].colour, lasers["tab"].style), (COLOURS[1], green.style()));
+    }
+    // An older app tells nothing: red, the standard size, this app's trail.
+    h.message(point("old", false));
+    assert_eq!(open(&h).pages.lasers.borrow()["old"].colour, n0te_core::laser::OWN);
+    // A guest's "automatic" colour stays its guest colour; a look that comes later applies at once.
+    h.message(point("mia", true));
+    h.message(Message::Live(LiveEvent::LaserLook { who: "mia".into(), look: Pointer::from_wire(0, 0.7, Trail::Dot.code()) }));
+    {
+        let lasers = open(&h).pages.lasers.borrow();
+        assert_eq!(lasers["mia"].colour, n0te_core::laser::colour("mia", true));
+        assert_eq!(lasers["mia"].style, n0te_core::laser::Style::DOT.sized(0.7));
+    }
+
+    // Our own look: picked in the settings (Eingabe), this app's pointer has it at once.
+    h.message(Message::ShowSettings(true));
+    h.message(Message::SettingsUi(n0te_desktop::settings_ui::Msg::Section(n0te_desktop::settings_ui::Section::Input)));
+    h.events(&[]);
+    let blue = h.bounds_of(laser_ui::id("colour-2")).expect("the laser's colours in the settings");
+    h.click(blue.center());
+    let trail = h.bounds_of(laser_ui::id("trail-keep")).expect("the trails");
+    h.click(trail.center());
+    h.message(Message::Laser(L::Size(n0te_core::laser::SIZES[2])));
+    assert_eq!(h.app.settings.laser, Pointer::new(COLOURS[2], 1.6, Trail::Keep));
+    assert_eq!(open(&h).pages.own_laser.borrow().look, h.app.settings.laser);
+}
+
+#[test]
 fn a_scribble_from_elsewhere_goes_and_finished_strokes_dont_stay_for_good() {
     use n0te_desktop::live::LiveEvent;
     let (mut h, _root, nb) = blank_notebook("cancel");
