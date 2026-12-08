@@ -2768,7 +2768,7 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
         }
         if let Some(on_pen) = &self.on_pen {
             use crate::tablet::pen::{PenEvent, Phase};
-            let ev = |phase, p: Point, since| PenEvent { phase, samples: vec![mouse_sample(p, since)], eraser: false, barrel: false, real: false };
+            let ev = |phase, p: Point, since| PenEvent { phase, samples: vec![mouse_sample(p, since)], eraser: false, barrel: false, button2: false, real: false };
             match event {
                 Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                     if let Some(p) = cursor.position_over(bounds) {
@@ -2814,7 +2814,7 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
                     // A finger on a spot that acts like the pen (a "+"), or writing with a finger.
                     let spot = matches!(*t, touch::Event::FingerPressed { position, .. } if self.spots.iter().any(|s| s.distance(position) < crate::tablet::tools::HANDLE_HIT));
                     if self.finger_draws || spot || state.finger_pen.is_some() {
-                        let fe = |phase, p: Point, since| PenEvent { phase, samples: vec![mouse_sample(p, since)], eraser: false, barrel: false, real: false };
+                        let fe = |phase, p: Point, since| PenEvent { phase, samples: vec![mouse_sample(p, since)], eraser: false, barrel: false, button2: false, real: false };
                         match *t {
                             touch::Event::FingerPressed { id, position } if state.fingers.is_empty() && state.finger_pen.is_none() && bounds.contains(position) => {
                                 let now = std::time::Instant::now();
@@ -2826,7 +2826,7 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
                             }
                             touch::Event::FingerPressed { .. } if state.finger_pen.is_some() => {
                                 // A second finger: what the first wrote goes, the two pan / zoom.
-                                shell.publish(on_pen(PenEvent { phase: Phase::Cancel, samples: Vec::new(), eraser: false, barrel: false, real: false }));
+                                shell.publish(on_pen(PenEvent { phase: Phase::Cancel, samples: Vec::new(), eraser: false, barrel: false, button2: false, real: false }));
                                 state.finger_pen = None;
                             }
                             touch::Event::FingerMoved { id, position } if state.finger_pen.is_some_and(|f| f.0 == id.0) => {

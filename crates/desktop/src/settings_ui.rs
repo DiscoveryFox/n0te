@@ -393,16 +393,24 @@ fn section(app: &App, sec: Section) -> Vec<Element<'_, Message>> {
                             t.write_flow,
                             Message::Tablet(T::WriteFlow(!t.write_flow)),
                         ),
-                        // The barrel button: what it does while held (it always erased).
+                        // The pen's buttons and its eraser end: what each does while used (as on
+                        // the tablet; Windows reports button 2 where the pen has a second one).
                         container(
                             column![
-                                text(tr("Stifttaste")).size(15).font(theme::title_font()),
-                                text(tr("Was die Taste am Stift macht, solange sie gedrückt ist")).size(12).color(p().muted),
+                                text(tr("Stifttasten")).size(15).font(theme::title_font()),
+                                text(tr("Was die Tasten am Stift und das Radierer-Ende machen, solange sie benutzt werden")).size(12).color(p().muted),
+                                text(tr("Stifttaste 1")).size(13).color(p().text),
                                 choices(crate::tablet::BARREL.iter().map(|(k, l)| (tr(l), t.barrel == *k, Message::Tablet(T::Barrel(k)))).collect()),
+                                text(tr("Stifttaste 2")).size(13).color(p().text),
+                                choices(crate::tablet::BARREL.iter().map(|(k, l)| (tr(l), t.barrel2 == *k, Message::Tablet(T::Barrel2(k)))).collect()),
+                                text(tr("Radierer-Ende")).size(13).color(p().text),
+                                choices(crate::tablet::BARREL.iter().map(|(k, l)| (tr(l), t.eraser_end == *k, Message::Tablet(T::EraserEnd(k)))).collect()),
                             ]
                             .spacing(6)
                         )
                         .padding([10, 16]),
+                        toggle(tr("Stift testen"), Some(tr("Eine Fläche zum Schreiben: zeigt Druck, Neigung, Tasten und Radierer-Ende, wie sie ankommen")), t.pen_test.is_some(), Message::Tablet(T::PenTest(t.pen_test.is_none()))),
+                        container(crate::tablet::pentest::view(t)).padding([4, 16]),
                     ],
                 ));
             }

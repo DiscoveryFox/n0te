@@ -13,6 +13,7 @@
 pub mod keyboard;
 pub mod overlay;
 pub mod pen;
+pub mod pentest;
 pub mod extras;
 pub mod recognize;
 pub mod toolbar;
@@ -118,6 +119,13 @@ pub enum Msg {
     FillHatch(bool),
     /// What the barrel button does (a key of [`BARREL`]).
     Barrel(&'static str),
+    /// What button 2 and the eraser end do (keys of [`BARREL`]).
+    Barrel2(&'static str),
+    EraserEnd(&'static str),
+    /// "Stift testen": its pad shows (or not); where it is in the window; its trail emptied.
+    PenTest(bool),
+    PenTestAt(Rectangle),
+    PenTestClear,
     /// The fountain pen's character (the pen menu).
     Fountain(FountainSet),
     /// The selection's line: the next of solid, dashed, dotted, dash-dot.
@@ -303,6 +311,11 @@ pub struct Tablet {
     /// What the pen's barrel button does while held (as on the tablet): "erase", "mark",
     /// "select", "laser" or "none".
     pub barrel: &'static str,
+    /// The same for button 2 and the eraser end (Android's pen_button2, pen_eraser_end).
+    pub barrel2: &'static str,
+    pub eraser_end: &'static str,
+    /// "Stift testen" in the settings, while it shows.
+    pub pen_test: Option<pentest::PenTest>,
     /// The compass, while it is chosen and laid down.
     pub compass: Option<CompassState>,
     /// The pen's line (core ink DASH_*: solid, dashed, dotted, dash-dot; pencils stay solid).
@@ -388,6 +401,9 @@ impl Default for Tablet {
             instrument_opacity: n0te_core::instruments::OPACITY,
             fill_hatch: false,
             barrel: "erase",
+            barrel2: "erase",
+            eraser_end: "erase",
+            pen_test: None,
             compass: None,
             flow: None,
             hover: None,
@@ -482,6 +498,8 @@ impl Tablet {
                 "instrument_opacity" => t.instrument_opacity = v.parse::<f32>().ok().filter(|o| o.is_finite()).map_or(n0te_core::instruments::OPACITY, |o| o.clamp(n0te_core::instruments::OPACITY_MIN, n0te_core::instruments::OPACITY_MAX)),
                 "fill_hatch" => t.fill_hatch = v == "1",
                 "barrel" => t.barrel = BARREL.iter().find(|(k, _)| *k == v).map_or("erase", |(k, _)| k),
+                "barrel2" => t.barrel2 = BARREL.iter().find(|(k, _)| *k == v).map_or("erase", |(k, _)| k),
+                "eraser_end" => t.eraser_end = BARREL.iter().find(|(k, _)| *k == v).map_or("erase", |(k, _)| k),
                 "favourites" => t.favourites = v.split(';').filter_map(Favourite::from_key).take(MAX_FAVOURITES).collect(),
                 _ => {}
             }
@@ -523,6 +541,7 @@ impl Tablet {
             u8::from(self.fill_hatch),
             self.barrel,
         );
+        let text = format!("{text}barrel2={}\neraser_end={}\n", self.barrel2, self.eraser_end);
         let path = Self::conf_path();
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -580,6 +599,10 @@ impl App {
     /// The canvas areas of the panes (window coordinates), where the pen writes instead of
     /// tapping; none while a panel or dialog covers the pages.
     pub fn ink_areas(&self) -> Vec<Rectangle> {
+        // The settings' pen test: its pad.
+        if self.show_settings {
+            return self.tablet.pen_test.as_ref().and_then(|t| t.bounds).into_iter().collect();
+        }
         let Screen::Notebook(s) = &self.screen else { return Vec::new() };
         if self.palette.is_some() || self.show_settings || self.show_help || self.history.is_some() || self.share.is_some() || self.page_panel || self.show_pdf_import || self.picture.open || self.plot_edit.is_some() || self.chrome.menu.is_some() || self.export.is_some() || s.menu.is_some() {
             return Vec::new();
@@ -764,6 +787,29 @@ impl App {
             // How a colour dragged into an area fills it (the pen stays the pen).
             Msg::FillHatch(on) => self.tablet.fill_hatch = on,
             Msg::Barrel(b) => self.tablet.barrel = BARREL.iter().find(|(k, _)| *k == b).map_or("erase", |(k, _)| k),
+            Msg::Barrel2(b) => {
+                self.tablet.barrel2 = BARREL.iter().find(|(k, _)| *k == b).map_or("erase", |(k, _)| k);
+                if self.persist_settings {
+                    self.tablet.save();
+                }
+            }
+            Msg::EraserEnd(b) => {
+                self.tablet.eraser_end = BARREL.iter().find(|(k, _)| *k == b).map_or("erase", |(k, _)| k);
+                if self.persist_settings {
+                    self.tablet.save();
+                }
+            }
+            Msg::PenTest(on) => self.tablet.pen_test = on.then(pentest::PenTest::default),
+            Msg::PenTestAt(r) => {
+                if let Some(t) = &mut self.tablet.pen_test {
+                    t.bounds = Some(r);
+                }
+            }
+            Msg::PenTestClear => {
+                if let Some(t) = &mut self.tablet.pen_test {
+                    t.trail.clear();
+                }
+            }
             Msg::Fountain(f) => {
                 let o = &mut self.tablet.fountain;
                 match f {
@@ -922,6 +968,15 @@ impl App {
 
     /// A pen event (window coordinates).
     pub(crate) fn on_pen(&mut self, e: PenEvent) -> Task<Message> {
+        // The settings' pen test shows: the pen writes on its pad only.
+        if self.show_settings {
+            let mut test = self.tablet.pen_test.take();
+            if let Some(t) = &mut test {
+                t.record(&e, &self.tablet);
+            }
+            self.tablet.pen_test = test;
+            return Task::none();
+        }
         match e.phase {
             Phase::Down => {
                 let Some(s) = e.last() else { return Task::none() };
@@ -972,19 +1027,13 @@ impl App {
         split.active = key;
         let Some(o) = split.pane(key) else { return Task::none() };
         let notebook = o.id.clone();
-        // The eraser end erases; the barrel button lends what it is set to for this stroke.
-        let tool = if e.eraser {
-            Tool::Eraser
-        } else if e.barrel {
-            match self.tablet.barrel {
-                "erase" => Tool::Eraser,
-                "mark" => Tool::Marker,
-                "select" => Tool::Lasso,
-                "laser" => Tool::Laser,
-                _ => self.tablet.tool,
-            }
-        } else {
-            self.tablet.tool
+        // The eraser end and the buttons lend what they are set to for this stroke.
+        let tool = match pentest::action(&self.tablet, pentest::input(e)) {
+            "erase" => Tool::Eraser,
+            "mark" => Tool::Marker,
+            "select" => Tool::Lasso,
+            "laser" => Tool::Laser,
+            _ => self.tablet.tool,
         };
         // Through the magnifier only ink and the eraser, on its page.
         if map.is_some() && !matches!(tool, Tool::Pen | Tool::Marker | Tool::Eraser) {
@@ -1094,7 +1143,8 @@ impl App {
             }
             Tool::Eraser => {
                 let radius = self.tablet.eraser_size / cam.zoom;
-                let mode = if e.eraser || (e.barrel && self.tablet.barrel == "erase") { EraserMode::Stroke } else { self.tablet.eraser_mode };
+                let lent = pentest::input(e) != pentest::Input::Tip && pentest::action(&self.tablet, pentest::input(e)) == "erase";
+                let mode = if lent { EraserMode::Stroke } else { self.tablet.eraser_mode };
                 self.tablet.erasing = Some(Erasing { pane: key, notebook, sheet: placed.sheet_id.clone(), origin, mode, path: vec![(local.0, local.1, radius)], hit: Vec::new(), map });
                 self.erase_step();
             }

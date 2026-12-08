@@ -91,7 +91,7 @@ fn pen_events_carry_pressure_and_the_eraser_end_erases() {
     let old: Vec<String> = strokes(&h, &nb, &sheet).into_iter().map(|s| s.id).collect();
     let before = old.len();
     let sample = |x: f32, p: f32, t: u32| Sample { x: a.x + x, y: a.y, pressure: p, tilt: (0.0, 0.0), t_ms: t };
-    let ev = |phase, samples: Vec<Sample>, eraser| PenEvent { phase, samples, eraser, barrel: false, real: true };
+    let ev = |phase, samples: Vec<Sample>, eraser| PenEvent { phase, samples, eraser, barrel: false, button2: false, real: true };
     // A ballpoint, so the stored pressure is the pen's (the fountain pen reshapes it).
     h.message(Message::Tablet(Msg::Pen(n0te_core::pens::PenType::Ballpoint)));
     h.message(Message::Pen(ev(Phase::Down, vec![sample(0.0, 0.2, 1000)], false)));
@@ -117,7 +117,7 @@ fn the_barrel_button_does_what_it_is_set_to() {
     let old: Vec<String> = strokes(&h, &nb, &sheet).into_iter().map(|s| s.id).collect();
     let sample = |x: f32, t: u32| Sample { x: a.x + x, y: a.y, pressure: 0.5, tilt: (0.0, 0.0), t_ms: t };
     let stroke = |h: &mut Harness, barrel: bool, t0: u32| {
-        let ev = |phase, samples: Vec<Sample>| PenEvent { phase, samples, eraser: false, barrel, real: true };
+        let ev = |phase, samples: Vec<Sample>| PenEvent { phase, samples, eraser: false, barrel, button2: false, real: true };
         h.message(Message::Pen(ev(Phase::Down, vec![sample(0.0, t0)])));
         h.message(Message::Pen(ev(Phase::Move, (1..12).map(|i| sample(i as f32 * 8.0, t0 + i * 8)).collect())));
         h.message(Message::Pen(ev(Phase::Up, vec![sample(100.0, t0 + 100)])));
@@ -262,10 +262,10 @@ fn a_move_the_system_cancels_leaves_the_selection_and_the_next_stroke_is_stored(
     assert!(h.app.tablet.selection.is_some());
     let before = strokes(&h, &nb, &sheet);
     // The pen goes down on the selection and moves it, then Windows takes the pen away.
-    let ev = |phase, x: f32, y: f32, t: u32| Message::Pen(PenEvent { phase, samples: vec![Sample { x, y, pressure: 0.5, tilt: (0.0, 0.0), t_ms: t }], eraser: false, barrel: false, real: true });
+    let ev = |phase, x: f32, y: f32, t: u32| Message::Pen(PenEvent { phase, samples: vec![Sample { x, y, pressure: 0.5, tilt: (0.0, 0.0), t_ms: t }], eraser: false, barrel: false, button2: false, real: true });
     h.message(ev(Phase::Down, a.x + 30.0, a.y, 100));
     h.message(ev(Phase::Move, a.x + 60.0, a.y + 20.0, 120));
-    h.message(Message::Pen(PenEvent { phase: Phase::Cancel, samples: Vec::new(), eraser: false, barrel: false, real: true }));
+    h.message(Message::Pen(PenEvent { phase: Phase::Cancel, samples: Vec::new(), eraser: false, barrel: false, button2: false, real: true }));
     assert!(!h.app.tablet.busy(), "nothing under way after the cancel");
     assert!(open(&h).pages.erasing.borrow().is_empty() && open(&h).pages.live.borrow().is_empty(), "the selection shows where it was");
     let unchanged = strokes(&h, &nb, &sheet);
@@ -1222,4 +1222,64 @@ fn the_tools_wrap_onto_more_rows_in_a_window_snapped_to_half_the_screen() {
         let c = open(&h).camera;
         assert!(c.viewport.height > size.height * 0.5, "the pages keep room under the bar: {c:?}");
     }
+}
+
+#[test]
+fn button_2_and_the_eraser_end_do_what_they_are_set_to() {
+    let mut h = opened("pen-buttons");
+    let (nb, sheet, a) = first_page(&h, 0.5, 0.75);
+    let old: Vec<String> = strokes(&h, &nb, &sheet).into_iter().map(|s| s.id).collect();
+    let sample = |x: f32, t: u32| Sample { x: a.x + x, y: a.y, pressure: 0.5, tilt: (0.0, 0.0), t_ms: t };
+    let stroke = |h: &mut Harness, eraser: bool, button2: bool, t0: u32| {
+        let ev = |phase, samples: Vec<Sample>| PenEvent { phase, samples, eraser, barrel: false, button2, real: true };
+        h.message(Message::Pen(ev(Phase::Down, vec![sample(0.0, t0)])));
+        h.message(Message::Pen(ev(Phase::Move, (1..12).map(|i| sample(i as f32 * 8.0, t0 + i * 8)).collect())));
+        h.message(Message::Pen(ev(Phase::Up, vec![sample(100.0, t0 + 100)])));
+    };
+    // Button 2 set to mark: the marker for that stroke.
+    h.message(Message::Tablet(Msg::Barrel2("mark")));
+    stroke(&mut h, false, true, 1000);
+    let s = strokes(&h, &nb, &sheet);
+    let new = s.iter().find(|st| !old.contains(&st.id)).expect("drawn");
+    assert_eq!(new.brush.base_kind(), n0te_core::ink::KIND_MARKER, "with the marker");
+    assert_eq!(h.app.tablet.tool, Tool::Pen);
+    // The eraser end set to nothing: it writes like the tip.
+    h.message(Message::Tablet(Msg::EraserEnd("none")));
+    let before = strokes(&h, &nb, &sheet).len();
+    stroke(&mut h, true, false, 3000);
+    assert_eq!(strokes(&h, &nb, &sheet).len(), before + 1, "written with the eraser end");
+    // Back to erasing (the default): it takes the strokes it crosses.
+    h.message(Message::Tablet(Msg::EraserEnd("erase")));
+    stroke(&mut h, true, false, 5000);
+    assert!(strokes(&h, &nb, &sheet).len() < before + 1, "erased");
+    assert_eq!((h.app.tablet.barrel2, h.app.tablet.eraser_end), ("mark", "erase"));
+}
+
+#[test]
+fn the_pen_test_in_the_settings_shows_what_the_pen_reports() {
+    let mut h = opened("pen-test");
+    h.message(Message::ShowSettings(true));
+    h.message(Message::SettingsUi(n0te_desktop::settings_ui::Msg::Section(n0te_desktop::settings_ui::Section::Input)));
+    h.message(Message::Tablet(Msg::PenTest(true)));
+    h.frame();
+    h.events(&[]);
+    let pad = h.bounds_of(n0te_desktop::tablet::pentest::pad_id()).expect("the pad shows");
+    let test = h.app.tablet.pen_test.as_ref().expect("on");
+    assert!(test.bounds.is_some(), "it said where it is");
+    assert_eq!(h.app.ink_areas(), vec![test.bounds.unwrap()], "the pen writes on the pad only");
+    // A stroke with button 1 held: drawn on the pad (not on a page), the button shown.
+    let c = pad.center();
+    let s = |x: f32, p: f32| Sample { x: c.x + x, y: c.y, pressure: p, tilt: (20.0, -10.0), t_ms: 0 };
+    let ev = |phase, samples| Message::Pen(PenEvent { phase, samples, eraser: false, barrel: true, button2: false, real: true });
+    h.message(ev(Phase::Down, vec![s(0.0, 0.3)]));
+    h.message(ev(Phase::Move, vec![s(10.0, 0.5), s(20.0, 0.8)]));
+    h.message(ev(Phase::Up, vec![s(20.0, 0.0)]));
+    let test = h.app.tablet.pen_test.as_ref().unwrap();
+    assert_eq!(test.trail.len(), 2);
+    assert!(test.last.as_ref().is_some_and(|e| e.barrel));
+    h.frame();
+    assert!(h.find("Stifttaste 1: radiert damit").is_some(), "what n0te does with it");
+    // Off again: no pad, no ink area.
+    h.message(Message::Tablet(Msg::PenTest(false)));
+    assert!(h.app.ink_areas().is_empty());
 }

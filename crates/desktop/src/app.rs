@@ -1491,7 +1491,13 @@ impl App {
                     return self.check_update();
                 }
             }
-            Message::Pen(e) => return self.on_pen(e),
+            Message::Pen(e) => {
+                // The pen on the page catches gliding pages, as a finger does.
+                if e.phase == crate::tablet::pen::Phase::Down {
+                    self.glide = None;
+                }
+                return self.on_pen(e);
+            }
             Message::Tablet(m) => return self.on_tablet(m),
             Message::Chrome(m) => return self.on_chrome(m),
             Message::PenAttached(_) => {}
