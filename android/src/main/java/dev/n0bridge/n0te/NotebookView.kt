@@ -414,6 +414,9 @@ class NotebookView(context: Context) : View(context) {
     /** Slide mode (Slides.kt): the slide the view stays on (world rect; null: off) and what a swipe past it does (1 on, -1 back). */
     var slide: RectF? = null
     var onSlideSwipe: ((Int) -> Unit)? = null
+    /** Presenting the slide: only it shows (no "+" beside it, no group titles, no neighbours). */
+    var presenting = false
+        set(v) { if (field != v) { field = v; invalidate() } }
     /** The scale that fits the slide into the view (with a little room). */
     fun slideFitScale(r: RectF) = min((width - 40f * density) / r.width().coerceAtLeast(1f), (height - 40f * density) / r.height().coerceAtLeast(1f))
     /** A pan let go in slide mode: far enough across (or down) at the fitting zoom turns the slide. */
@@ -736,7 +739,7 @@ class NotebookView(context: Context) : View(context) {
     /** The "+" handles beside the current page row (none while drawing or in board mode). */
     fun handles(): List<Handle> {
         val m = model ?: return emptyList()
-        if (!Settings.handles || readOnly || board != null || (action != Action.NONE && action != Action.HANDLE)) return emptyList()
+        if (!Settings.handles || readOnly || presenting || board != null || (action != Action.NONE && action != Action.HANDLE)) return emptyList()
         val cur = currentSheet() ?: return emptyList()
         if (cur.rect.width() * scale < 160f) return emptyList()
         val row = m.placed.filter { it.mainNode == cur.node }
@@ -2136,10 +2139,26 @@ class NotebookView(context: Context) : View(context) {
     }
 
     override fun onDraw(c: Canvas) {
-        if (!PerfBench.on) { drawFrame(c); return }
+        if (!PerfBench.on) { drawFrame(c); coverAroundSlide(c); return }
         val t = System.nanoTime()
         drawFrame(c)
+        coverAroundSlide(c)
         PerfBench.drawNs += System.nanoTime() - t
+    }
+
+    private val slideCover = Paint()
+
+    /** Presenting: what lies around the slide (the pages before and after it) stays dark. */
+    private fun coverAroundSlide(c: Canvas) {
+        val r = slide ?: return
+        if (!presenting) return
+        val l = toScreenX(r.left); val t = toScreenY(r.top); val rr = toScreenX(r.right); val b = toScreenY(r.bottom)
+        val p = slideCover.apply { color = bgColor }
+        val w = width.toFloat(); val h = height.toFloat()
+        if (t > 0f) c.drawRect(0f, 0f, w, t, p)
+        if (b < h) c.drawRect(0f, b, w, h, p)
+        if (l > 0f) c.drawRect(0f, t.coerceAtLeast(0f), l, b.coerceAtMost(h), p)
+        if (rr < w) c.drawRect(rr, t.coerceAtLeast(0f), w, b.coerceAtMost(h), p)
     }
 
     private fun drawFrame(c: Canvas) {
@@ -2195,7 +2214,7 @@ class NotebookView(context: Context) : View(context) {
         fun spaceShift(r: RectF) = if (sd != null && sd.grow != 0f && r.top >= sd.page.rect.bottom - 0.5f) sd.grow else 0f
         /** While space goes into a page sideways, the other pages of its row move with its edges. */
         fun spaceShiftX(p: Placed) = sd?.rowShift(p) ?: 0f
-        for (h in m.headers) {
+        if (!presenting) for (h in m.headers) {
             val r0 = if (animating) m.prevHeaders[h.node]?.let { lerp(it, h.rect) } ?: h.rect else h.rect
             val r = spaceShift(r0).let { if (it != 0f) RectF(r0).apply { offset(0f, it) } else r0 }
             if (RectF.intersects(r, vis)) drawHeader(c, if (r === h.rect) h else Header(h.node, h.title, h.depth, h.collapsed, h.count, r))

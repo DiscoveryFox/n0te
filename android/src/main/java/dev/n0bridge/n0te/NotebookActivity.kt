@@ -5108,6 +5108,7 @@ class NotebookActivity : ComponentActivity() {
             view.onSlideSwipe = { turnSlide(it) }
             showSlide(sheet)
             if (present != (was?.present == true)) presentPane(this, present)
+            view.presenting = present
             if (present && was?.present != true) flash("Präsentation: wischen oder links/rechts tippen blättert, ✕ beendet")
         }
 
@@ -5115,6 +5116,7 @@ class NotebookActivity : ComponentActivity() {
         fun stopSlides(keep: Boolean) {
             val s = slides ?: return
             if (s.present) presentPane(this, false)
+            view.presenting = false
             if (keep) { slides = s.copy(present = false); showSlide(s.sheet); return }
             slides = null
             view.slide = null
