@@ -1075,7 +1075,8 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
             val (r, reloads) = res.getOrNull() ?: return@background then(null)
             for ((st, strokes, texts) in reloads) { st.texts = texts; applyReload(st, Result.success(strokes)) }
             if (record && r.sheets.isNotEmpty()) {
-                undoStack.addLast(Step(emptyList(), turn = nodes to quarters))
+                // Only the pages that turned: undo must not turn one that refused.
+                undoStack.addLast(Step(emptyList(), turn = r.nodes to quarters))
                 while (undoStack.size > 500) undoStack.removeFirst()
                 redoStack.clear()
                 onUndoState?.invoke()
