@@ -3029,7 +3029,7 @@ class NotebookView(context: Context) : View(context) {
         haloPaint.strokeWidth = halo
         for (im in st.images) if (im.id in st.floating) drawBox(c, im)
         // Turned pictures, text boxes and tapes: their outline as they lie.
-        fun outline(q: FloatArray) = c.drawPath(Path().apply { moveTo(q[0], q[1]); lineTo(q[2], q[3]); lineTo(q[4], q[5]); lineTo(q[6], q[7]); close() }, haloPaint)
+        fun outline(q: List<Float>) = c.drawPath(Path().apply { moveTo(q[0], q[1]); lineTo(q[2], q[3]); lineTo(q[4], q[5]); lineTo(q[6], q[7]); close() }, haloPaint)
         for (im in st.images) if (im.id in ids) outline(uniffi.n0te_ffi.turnedCorners(im.x, im.y, im.w, im.h, im.angle, true))
         for (t in st.texts) if (t.id in ids) TextBoxes.upright(t).let { r -> outline(uniffi.n0te_ffi.turnedCorners(r.left, r.top, r.width(), r.height(), t.angle, false)) }
         for (s in st.strokes) if (s.id in ids) c.drawPath(s.path, haloPaint)
