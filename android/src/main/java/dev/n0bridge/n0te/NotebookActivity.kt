@@ -2584,6 +2584,11 @@ class NotebookActivity : ComponentActivity() {
                 "live" -> Dropdown("live") { LiveMenu() }
                 "eraser" -> Dropdown("eraser") { EraserMenu() }
                 "tape" -> Dropdown("tape") { TapeMenu() }
+                "laser" -> Dropdown("laser") {
+                    Section("Laserpointer")
+                    LaserLookPicker(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { view.invalidate() }
+                    Note("Deine anderen Geräte und Gäste sehen ihn so (ältere Versionen: rot).")
+                }
                 "hold" -> Dropdown("hold", compact = true) { HoldMenu() }
                 "guests" -> Dropdown("guests") { GuestsMenu() }
                 "split" -> Dropdown("split", width = 440.dp) { SplitMenu() }
@@ -3709,7 +3714,10 @@ class NotebookActivity : ComponentActivity() {
             }
             EraserBtn()
             if (Settings.toolLasso) SelectBtn()
-            if (Settings.toolLaser) IconBtn(Glyph.LASER, selected = tool == NotebookView.Tool.LASER) { tool = NotebookView.Tool.LASER; applyTools() }
+            // Laser: tap selects it (tap again or hold: its colour, size and trail).
+            if (Settings.toolLaser) IconBtn(Glyph.LASER, selected = tool == NotebookView.Tool.LASER, key = "laser", onLongClick = { menu = "laser" }) {
+                if (tool == NotebookView.Tool.LASER) menu = "laser" else { tool = NotebookView.Tool.LASER; applyTools() }
+            }
             IconBtn(Glyph.TEXT, selected = tool == NotebookView.Tool.TEXT) { tool = NotebookView.Tool.TEXT; applyTools(); flash("Text: tippen schreibt, ziehen verschiebt") }
             Divider()
             // Colours: tap picks, hold changes the colour, swipe sideways switches the palette (the
