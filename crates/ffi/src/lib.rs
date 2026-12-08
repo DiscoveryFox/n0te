@@ -26,6 +26,7 @@ mod laser;
 mod search;
 mod snap;
 mod tape;
+mod toolbar;
 pub mod sync;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
