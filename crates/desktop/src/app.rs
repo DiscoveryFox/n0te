@@ -282,6 +282,9 @@ pub enum Message {
     WaylandDisplay(Option<usize>),
     Gesture(Gesture),
     Glide(Instant),
+    /// A finger or mouse drag let go in motion in a pane: the pages glide on (px/s, the way
+    /// the view moves).
+    Fling(f32, f32),
     Momentum(bool),
     /// "auto", "de" or "en".
     Language(String),
@@ -1525,6 +1528,13 @@ impl App {
                 self.settings.language = l;
                 if self.persist_settings {
                     self.settings.save();
+                }
+            }
+            Message::Fling(vx, vy) => {
+                if self.settings.momentum
+                    && let Screen::Notebook(s) = &self.screen
+                {
+                    self.glide = Some((s.key(), vx, vy, Instant::now()));
                 }
             }
             Message::Momentum(on) => {
@@ -4396,7 +4406,7 @@ impl App {
     /// and the outline floating at the left (as on the tablet).
     pub(crate) fn pane_view<'a>(&'a self, o: &'a Open, active: bool) -> Element<'a, Message> {
         let current = o.pages.current_number(&o.camera);
-        let page_view = pages::page_view(&o.pages, o.camera, Message::Camera, Message::Fold).zoom_lock(o.zoom_lock);
+        let page_view = pages::page_view(&o.pages, o.camera, Message::Camera, Message::Fold).zoom_lock(o.zoom_lock).on_fling(Message::Fling);
         // n0te Tablet: the pen (and the mouse) write; laptop: a double click makes a text box.
         let tablet = crate::mode() == crate::Mode::Tablet;
         let page_view: Element<'a, Message> = if tablet {

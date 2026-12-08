@@ -397,7 +397,7 @@ fn section(app: &App, sec: Section) -> Vec<Element<'_, Message>> {
             v.push(card(
                 "Touchpad",
                 Some(tr("Zwei Finger verschieben, auseinander und zusammen zoomt.")),
-                toggle(tr("Schwung"), Some(tr("Die Seite gleitet nach dem Wischen weiter; Finger auflegen hält sie an")), st.momentum, Message::Momentum(!st.momentum)),
+                toggle(tr("Schwung"), Some(tr("Die Seiten gleiten nach dem Wischen weiter, mit Finger, Maus oder Touchpad; ein Tipp hält sie an")), st.momentum, Message::Momentum(!st.momentum)),
             ));
             v
         }

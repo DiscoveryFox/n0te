@@ -989,7 +989,7 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Für Geräte ohne Stift: ein Finger schreibt wie der Stift, zwei verschieben und zoomen", "For devices without a pen: one finger writes like the pen, two move and zoom"),
     ("Hineingezoomt: den Stift im markierten Streifen rechts absetzen schiebt die Seite weiter; am Seitenrand eine Zeile tiefer (auf Linien und Kästchen)", "Zoomed in: lifting the pen in the marked strip on the right moves the page on; at the page's edge one line down (on lines and squares)"),
     ("Schwung", "Momentum"),
-    ("Die Seite gleitet nach dem Wischen weiter; Finger auflegen hält sie an", "The page glides on after a swipe; touch to stop it"),
+    ("Die Seiten gleiten nach dem Wischen weiter, mit Finger, Maus oder Touchpad; ein Tipp hält sie an", "The pages glide on after a swipe with a finger, the mouse or the touchpad; a tap stops them"),
     ("Seiten", "Pages"),
     ("Inhaltsverzeichnis von PDFs übernehmen", "Take over the table of contents of PDFs"),
     ("Beim Import werden Kapitel zu Gruppen, einseitige Kapitel zu Seitentiteln", "When importing, chapters become groups, one-page chapters page titles"),
