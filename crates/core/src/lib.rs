@@ -22,6 +22,7 @@ pub mod outline_drop;
 pub mod pens;
 pub mod pictures;
 pub mod plot;
+pub mod present;
 pub mod scribble;
 pub mod search;
 pub mod shapes;

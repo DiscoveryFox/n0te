@@ -1766,6 +1766,7 @@ impl App {
             }
             Message::DoneText => self.finish_text(),
             Message::Tick => {
+                self.slides_tick();
                 // Finished strokes from elsewhere whose stored stroke never came (scribbled away,
                 // or a message lost): gone after a few seconds, also when nobody draws on.
                 if let Screen::Notebook(s) = &self.screen {

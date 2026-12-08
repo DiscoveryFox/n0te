@@ -137,7 +137,9 @@ pub fn toast(app: &App) -> Option<Element<'_, Message>> {
 }
 
 fn toast_lift(app: &App) -> f32 {
-    if matches!(app.screen, crate::app::Screen::Library) && app.shelf.selected.is_some() { 92.0 } else { 22.0 }
+    // Presenting: above the controls under the slide (slides.rs).
+    let presenting = matches!(&app.screen, crate::app::Screen::Notebook(s) if s.panes.iter().any(crate::slides::presents));
+    if matches!(app.screen, crate::app::Screen::Library) && app.shelf.selected.is_some() || presenting { 92.0 } else { 22.0 }
 }
 
 /// Where the toast is (window px, a little generous): the pen taps it instead of writing there.

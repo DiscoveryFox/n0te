@@ -23,6 +23,7 @@ mod edit;
 mod formula;
 mod instruments;
 mod laser;
+mod present;
 mod search;
 mod snap;
 mod tape;

@@ -49,6 +49,8 @@ object Settings {
     val exportSidesAtEnd get() = b("export_sides_at_end", false)
     /** Slide mode: side pages are slides too (left ones, the page, right ones); else only the main pages. */
     val slidesSides get() = b("slides_sides", false)
+    /** Presenting: the controls fade after a few seconds ("Knöpfe ausblenden"); a finger tap brings them back. */
+    val slidesHide get() = b("slides_hide", false)
     /** The design's decorations behind the library (snow, stars, …). */
     val decorShow get() = b("decor_show", true)
     /** Decorations move (snow falls, stars twinkle); off: they hold still. */

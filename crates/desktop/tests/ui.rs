@@ -206,6 +206,124 @@ fn slide_mode_shows_one_slide_at_a_time() {
     assert!(matches!(h.app.screen, Screen::Notebook(_)), "Esc left slide mode, not the notebook");
 }
 
+/// Presenting: the slide on the screen, the part of the screen it may show in (the pane, as
+/// drawn: stretched with Strecken) and the controls' rectangle, all in window coordinates.
+fn present_rects(h: &mut Harness) -> (iced::Rectangle, iced::Rectangle, iced::Rectangle) {
+    use n0te_desktop::slides;
+    h.events(&[]);
+    h.events(&[]);
+    let controls = [false, true].into_iter().filter_map(|u| h.bounds_of(slides::controls_id(u))).find(|r| r.x > -1000.0).expect("the controls show");
+    let o = open(h);
+    let sl = o.slides.as_ref().expect("slide mode");
+    let r = o.pages.pages[o.pages.page_of_sheet(&sl.sheet).unwrap()].placed.rect;
+    let pane = slides::screen_rect(o);
+    let k = (pane.width / o.camera.viewport.width, pane.height / o.camera.viewport.height);
+    let view = iced::Rectangle::new(o.camera.origin, o.camera.viewport);
+    let st = |p: Point| Point::new(pane.x + (p.x - pane.x) * k.0, pane.y + (p.y - pane.y) * k.1);
+    let (a, b) = (st(o.camera.to_screen(view, r.x0, r.y0)), st(o.camera.to_screen(view, r.x1, r.y1)));
+    (iced::Rectangle::new(a, Size::new(b.x - a.x, b.y - a.y)), pane, controls)
+}
+
+/// The part of `a` that `b` covers (0: none).
+fn overlap(a: iced::Rectangle, b: iced::Rectangle) -> f32 {
+    let w = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
+    let h = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
+    if w <= 0.0 || h <= 0.0 { 0.0 } else { w * h }
+}
+
+/// Presenting fits the slide as chosen (Einpassen, An Breite, An Höhe, Füllen, Strecken) as
+/// large as the window allows, and its controls never cover it: a row below it or a column
+/// beside it. Editing, the bar under the slide doesn't cover it either.
+#[test]
+fn presenting_fits_the_slide_as_chosen_and_the_controls_never_cover_it() {
+    use n0te_core::present::Fit;
+    use n0te_desktop::slides::{self, Msg as S};
+    let mut h = opened("present-fit");
+    h.message(Message::Slides(S::Start(false)));
+    h.events(&[]);
+    h.events(&[]);
+    // Editing: the bar under the slide.
+    let bar = h.bounds_of(slides::bar_id()).expect("the bar under the slide");
+    {
+        let o = open(&h);
+        let sl = o.slides.as_ref().unwrap();
+        let r = o.pages.pages[o.pages.page_of_sheet(&sl.sheet).unwrap()].placed.rect;
+        let view = iced::Rectangle::new(o.camera.origin, o.camera.viewport);
+        let (a, b) = (o.camera.to_screen(view, r.x0, r.y0), o.camera.to_screen(view, r.x1, r.y1));
+        let slide = iced::Rectangle::new(a, Size::new(b.x - a.x, b.y - a.y));
+        assert_eq!(overlap(slide, bar), 0.0, "editing: the bar {bar:?} is below the slide {slide:?}");
+    }
+    h.message(Message::Slides(S::Start(true)));
+    slides::SOFTWARE_STRETCH.store(true, std::sync::atomic::Ordering::Relaxed);
+    let window = iced::Rectangle::new(Point::ORIGIN, Size::new(1600.0, 900.0));
+    for fit in Fit::ALL {
+        h.message(Message::Slides(S::Fit(fit)));
+        let (slide, pane, controls) = present_rects(&mut h);
+        let shown = slide.intersection(&pane).expect("the slide shows");
+        assert_eq!(overlap(shown, controls), 0.0, "{fit:?}: the controls {controls:?} lie beside the slide {shown:?}");
+        assert!(overlap(controls, window) > controls.width * controls.height - 1.0, "{fit:?}: the controls are on the screen");
+        let near = |a: f32, b: f32| (a - b).abs() < 1.5;
+        match fit {
+            Fit::Whole => {
+                assert!(slide.x >= pane.x - 1.0 && slide.y >= pane.y - 1.0 && slide.x + slide.width <= pane.x + pane.width + 1.0 && slide.y + slide.height <= pane.y + pane.height + 1.0, "the whole slide: {slide:?} in {pane:?}");
+                assert!(near(slide.width, pane.width) || near(slide.height, pane.height), "as large as it gets: {slide:?} in {pane:?}");
+                // A page on a wide screen: the controls stand beside it and cost nothing.
+                assert!(near(slide.height, 900.0), "the whole height: {slide:?}");
+            }
+            Fit::Width => assert!(near(slide.width, pane.width) && near(slide.y, pane.y), "{fit:?}: the width fills, from the top: {slide:?} in {pane:?}"),
+            Fit::Height => assert!(near(slide.height, pane.height), "{fit:?}: {slide:?} in {pane:?}"),
+            Fit::Fill => assert!(slide.x <= pane.x + 1.0 && slide.y <= pane.y + 1.0 && slide.x + slide.width >= pane.x + pane.width - 1.0 && slide.y + slide.height >= pane.y + pane.height - 1.0, "{fit:?}: covers {pane:?}: {slide:?}"),
+            Fit::Stretch => {
+                assert!(near(slide.x, pane.x) && near(slide.y, pane.y) && near(slide.width, pane.width) && near(slide.height, pane.height), "{fit:?}: exactly the pane: {slide:?} vs {pane:?}");
+                let r = slide.width / slide.height;
+                let o = open(&h);
+                let p = o.pages.pages[o.pages.page_of_sheet(&o.slides.as_ref().unwrap().sheet).unwrap()].placed.rect;
+                assert!((r - p.width() / p.height()).abs() > 0.1, "distorted: {r} vs {}", p.width() / p.height());
+            }
+        }
+    }
+    slides::SOFTWARE_STRETCH.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(h.app.settings.slides_fit, "stretch", "kept in the settings");
+    h.message(Message::Slides(S::Fit(Fit::Whole)));
+}
+
+/// "Knöpfe ausblenden": the slide takes the whole window, the controls fade after a while and
+/// come back when the pointer moves; n0te Laptop's clicks at the edges turn the slide.
+#[test]
+fn hidden_controls_fade_and_come_back_and_the_edges_turn() {
+    use n0te_desktop::slides::{self, Msg as S};
+    let mut h = opened("present-hide");
+    h.message(Message::Slides(S::Start(true)));
+    h.message(Message::Slides(S::Hide(true)));
+    let (_, pane, _) = present_rects(&mut h);
+    assert!(pane.width >= 1599.0 && pane.height >= 899.0, "the whole window: {pane:?}");
+    if let Screen::Notebook(s) = &mut h.app.screen
+        && let Some(sl) = s.slides.as_mut()
+    {
+        sl.woke = std::time::Instant::now() - slides::FADE - std::time::Duration::from_millis(100);
+    }
+    h.message(Message::Tick);
+    assert!(open(&h).slides.as_ref().unwrap().faded, "faded");
+    h.events(&[]);
+    assert!(open(&h).slides.as_ref().unwrap().controls.get().is_none(), "not shown");
+    h.move_to(Point::new(800.0, 450.0));
+    assert!(!open(&h).slides.as_ref().unwrap().faded, "the pointer moved: back");
+    h.message(Message::Slides(S::Hide(false)));
+    // The edges: a click near the right edge turns on, near the left one back; the middle doesn't.
+    let sheet = |h: &Harness| open(h).slides.as_ref().unwrap().sheet.clone();
+    let first = sheet(&h);
+    let (_, pane, _) = present_rects(&mut h);
+    let y = pane.y + pane.height / 2.0;
+    h.click(Point::new(pane.x + pane.width / 2.0, y));
+    assert_eq!(sheet(&h), first, "the middle doesn't turn");
+    h.click(Point::new(pane.x + pane.width - 10.0, y));
+    let second = sheet(&h);
+    assert_ne!(second, first, "the right edge turns on");
+    h.click(Point::new(pane.x + 10.0, y));
+    assert_eq!(sheet(&h), first, "the left edge back");
+    assert!(!h.app.settings.slides_hide);
+}
+
 #[test]
 fn importing_a_bundle_adds_and_opens_the_notebook() {
     let tablet = Library::open(temp_root("tablet")).unwrap();
