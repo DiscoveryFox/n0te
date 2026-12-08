@@ -283,7 +283,11 @@ private fun Account(activity: Activity, a: JSONObject) {
                 Btn("Abbrechen", BtnKind.QUIET) { CloudUi.consent = null }
             }
         }
-        if (protecting == "running") Note("Kopien im Papierkorb oder Versionsverlauf deines Cloud-Anbieters können noch eine Weile mit dem alten Schlüssel lesbar sein.")
+        if (protecting == "running") {
+            Note("Kopien im Papierkorb oder Versionsverlauf deines Cloud-Anbieters können noch eine Weile mit dem alten Schlüssel lesbar sein.")
+            // Until vault.json names the new key it can still be called off (nothing changed yet).
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { Btn("Abbrechen", BtnKind.QUIET) { CloudUi.run(listOf("protect", id, "cancel")) } }
+        }
         if (state != "locked" && state != "replaced") Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Btn("Jetzt abgleichen") { CloudUi.run(listOf("sync-now", id)) }
             Btn("Jetzt sichern", BtnKind.PRIMARY) { CloudUi.run(listOf("backup-now", id, "Von Hand")) }

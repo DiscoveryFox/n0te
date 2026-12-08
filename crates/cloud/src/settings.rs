@@ -105,6 +105,11 @@ pub struct Account {
     /// iPad: the folder's security-scoped bookmark (base64), to reach it after a restart.
     #[serde(default)]
     pub bookmark: String,
+    /// Folder accounts: the folder the user chose (`path` is the vault in it: the folder itself
+    /// or its "n0te" folder, see `Cloud::folder_vault`). Empty for accounts of older versions
+    /// (their `path` is the chosen folder).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub chosen: String,
     #[serde(default)]
     pub token: Option<Token>,
     /// The vault this account holds and its key (base64), once known.
@@ -205,6 +210,7 @@ impl Account {
             label,
             path: String::new(),
             bookmark: String::new(),
+            chosen: String::new(),
             token: None,
             vault: String::new(),
             key: String::new(),

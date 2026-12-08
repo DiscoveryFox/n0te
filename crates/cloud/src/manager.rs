@@ -342,7 +342,26 @@ impl Cloud {
     /// switches protection on with consent). Without the key (a protected vault this device never
     /// saw) the account waits for the recovery code.
     fn attach(&self, id: &str, share: bool) -> Result<()> {
-        let acc = self.account(id)?;
+        let mut acc = self.account(id)?;
+        if acc.kind == Kind::Folder && !acc.chosen.is_empty() {
+            let want = self.folder_vault(&acc)?;
+            if want != acc.path {
+                // Another device (0.46, or one that chose the folder itself) keeps the vault
+                // elsewhere in the chosen folder: that one it is, so all sync through one. This
+                // device's notes go into it; the vault it used stays where it is.
+                n0te_platform::diag::log("cloud", format!("{id}: Speicher im gewählten Ordner gefunden, wechsle zu {want}"));
+                self.repos.lock().unwrap().remove(id);
+                self.update(id, |a| {
+                    a.path = want.clone();
+                    a.vault.clear();
+                    a.key.clear();
+                    a.recovery.clear();
+                    a.recovery_unconfirmed = false;
+                    a.offer = None;
+                });
+                acc = self.account(id)?;
+            }
+        }
         if acc.kind != Kind::Folder && acc.token.is_none() {
             self.set_live(id, |l| {
                 l.state = "login".into();
@@ -452,6 +471,11 @@ impl Cloud {
                 a.recovery_unconfirmed = false;
             }
         });
+        if vf.rekeyed_from.is_some()
+            && let Err(e) = repo::finish_staged(&*backend, &key, &vf.id)
+        {
+            n0te_platform::diag::error("cloud", format!("{id}: neu Verschlüsseltes an seinen Platz: {e}"));
+        }
         self.opened(id, backend, key, &vf.id, share)?;
         // New to a vault that has objects already (another device's, or everything after a
         // re-key): ask before uploading what may be there.
@@ -471,6 +495,55 @@ impl Cloud {
         };
         if changed {
             self.emit(CloudEvent::Status);
+        }
+    }
+
+    /// Where a folder account's vault is: the chosen folder's own (made there by 0.46 or a device
+    /// that chose the folder itself) wins, then the one in its "n0te" folder; a new one goes into
+    /// "n0te" (the chosen folder itself when it is called n0te). The same on every device.
+    fn folder_vault(&self, acc: &Account) -> Result<String> {
+        let chosen = PathBuf::from(&acc.chosen);
+        let at = |p: &Path| -> Result<bool> {
+            let mut a = acc.clone();
+            a.path = p.to_string_lossy().into_owned();
+            self.backend(&a)?.exists("vault.json")
+        };
+        let named = chosen.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("n0te"));
+        let p = if named || at(&chosen)? { chosen } else { chosen.join("n0te") };
+        Ok(p.to_string_lossy().into_owned())
+    }
+
+    /// Before writing (and every half hour): is the vault still the one this device writes to?
+    /// Another device may have switched protection on (a new key: stop writing with the old one
+    /// and take the new key or ask for the code), wiped it, or another vault may have come.
+    /// False if this account must not write now.
+    fn vault_unchanged(&self, acc: &Account, repo: &Repo, now: u64) -> Result<bool> {
+        self.set_live(&acc.id, |l| l.last_probe = now);
+        let found = repo::probe(&**repo.backend())?;
+        let moved = acc.kind == Kind::Folder && !acc.chosen.is_empty() && self.folder_vault(acc)? != acc.path;
+        match found {
+            // Protection may have been switched off elsewhere.
+            Some(vf) if vf.id == repo.vault && !moved => {
+                self.note_protected(&acc.id, vf.protected());
+                Ok(true)
+            }
+            // Protection switched on elsewhere (a new key), a key from an own device waits for
+            // it, or the chosen folder's own vault turned up: attaching again sorts it out.
+            Some(vf) if moved || vf.rekeyed_from.as_deref() == Some(repo.vault.as_str()) || acc.offer.as_ref().is_some_and(|o| o.vault == vf.id) => {
+                self.repos.lock().unwrap().remove(&acc.id);
+                self.attach(&acc.id, false)?;
+                Ok(false)
+            }
+            found => {
+                self.repos.lock().unwrap().remove(&acc.id);
+                let msg = if found.is_none() { "Der n0te-Speicher in dieser Cloud wurde gelöscht. Trennen und neu verbinden legt einen neuen an." } else { "In dieser Cloud liegt jetzt ein anderer n0te-Speicher als bisher. Zum Übernehmen: trennen und neu verbinden." };
+                self.set_live(&acc.id, |l| {
+                    l.state = "replaced".into();
+                    l.message = msg.into();
+                    l.busy.clear();
+                });
+                Ok(false)
+            }
         }
     }
 
@@ -525,6 +598,9 @@ impl Cloud {
                 Job::SyncNow(id) => {
                     let acc = self.account(&id)?;
                     let repo = self.repo(&id).ok_or_else(|| Error::Invalid("Konto nicht bereit".into()))?;
+                    if !self.vault_unchanged(&acc, &repo, now)? {
+                        return Ok(String::new());
+                    }
                     self.set_live(&id, |l| l.busy = "Lädt hoch …".into());
                     let generation = self.change_gen.load(Ordering::Relaxed);
                     repo.push(&self.lib, acc.blobs, now)?;
@@ -547,6 +623,9 @@ impl Cloud {
                 Job::Backup { id, label, manual } => {
                     let acc = self.account(&id)?;
                     let repo = self.repo(&id).ok_or_else(|| Error::Invalid("Konto nicht bereit".into()))?;
+                    if !self.vault_unchanged(&acc, &repo, now)? {
+                        return Ok(String::new());
+                    }
                     self.set_live(&id, |l| l.busy = "Sichert …".into());
                     let b = repo.backup(&self.lib, &label, manual, acc.blobs, now)?;
                     self.update(&id, |a| {
@@ -607,14 +686,16 @@ impl Cloud {
     }
 
     /// Switches protection on: everything sealed again with the new key (see `repo::Rekey`);
-    /// started again where it stopped after an error or a restart (the tick does that).
+    /// started again where it stopped after an error or a restart (the tick does that). Stops
+    /// as soon as it isn't wanted any more (cancelled, the account disconnected or wiped).
     fn rekey(&self, id: &str, now: u64) -> Result<String> {
         let acc = self.account(id)?;
         let Some(p) = acc.rekey.clone().filter(|p| p.confirmed) else { return Ok(String::new()) };
         let (old, new) = (Key::from_b64(&p.old_key)?, Key::from_b64(&p.key)?);
+        let go = || self.account(id).ok().and_then(|a| a.rekey).is_some_and(|r| r.confirmed && r.key == p.key);
         let backend = self.backend(&acc)?;
         let path = self.rekey_path(id);
-        let mut rk = Rekey::open(backend.clone(), old.clone(), new.clone(), &path);
+        let mut rk = Rekey::open(backend.clone(), old.clone(), new.clone(), &p.vault, &path);
         let mut tell = |done: usize, total: usize| {
             let pct = if total == 0 { 100 } else { (done * 100 / total).min(100) };
             let shown = self.live.lock().unwrap().get(id).and_then(|l| l.rekey_pct);
@@ -626,17 +707,22 @@ impl Cloud {
             }
         };
         tell(0, 1);
-        let vf = repo::probe(&*backend)?.ok_or_else(|| Error::Invalid("Der n0te-Speicher in dieser Cloud wurde gelöscht".into()))?;
+        // Given up before the switch: nothing was switched, nothing old is deleted; the copies
+        // are garbage the clean-up takes.
+        let give_up = |why: &str| -> Error {
+            self.update(id, |a| a.rekey = None);
+            let _ = std::fs::remove_file(&path);
+            let _ = repo::drop_staged(&*backend, &p.vault);
+            self.set_live(id, |l| l.rekey_pct = None);
+            Error::Invalid(why.to_string())
+        };
+        let Some(vf) = repo::probe(&*backend)? else { return Err(give_up("Der n0te-Speicher in dieser Cloud wurde gelöscht; der Schutz ist nicht eingeschaltet")) };
         if !(vf.id == p.vault && vf.matches(&new)) {
             if vf.id != p.old_vault || !vf.matches(&old) {
-                // Changed under us before the switch (wiped, or replaced elsewhere): nothing was
-                // switched, nothing is deleted; the copies are garbage the clean-up takes.
-                self.update(id, |a| a.rekey = None);
-                let _ = std::fs::remove_file(&path);
-                return Err(Error::Invalid("Der n0te-Speicher wurde inzwischen auf einem anderen Gerät geändert; der Schutz ist nicht eingeschaltet".into()));
+                return Err(give_up("Der n0te-Speicher wurde inzwischen auf einem anderen Gerät geändert; der Schutz ist nicht eingeschaltet"));
             }
-            rk.copy(&mut tell)?;
-            rk.switch(&vf, &p.vault, &p.code, now, &mut tell)?;
+            rk.copy(&mut tell, &go)?;
+            rk.switch(&vf, &p.code, now, &mut tell, &go)?;
         }
         // vault.json names the new key: this device follows it at once (stopped from here on,
         // attach and this job go on with the new key).
@@ -650,15 +736,12 @@ impl Cloud {
             }
         });
         self.note_protected(id, true);
-        let map = rk.finish(&mut tell)?;
-        // This device's memory of the vault goes over to the new one: nothing is uploaded again.
-        if let Some(r) = self.repo(id) {
-            if r.vault == p.old_vault {
-                r.carry_over(&p.vault, &map);
-            }
-            r.forget_memory();
-        }
-        let _ = std::fs::remove_file(self.root.join("cloud").join("vaults").join(format!("{}.json", repo::safe_device(&p.old_vault))));
+        let map = rk.finish(&mut tell, &|| true)?;
+        // This device's memory of the old vault goes over to the new one (also when it went on
+        // after a restart): nothing is uploaded again.
+        let vaults = self.root.join("cloud").join("vaults");
+        repo::carry_over_file(&vaults, &p.old_vault, &p.vault, &map);
+        let _ = std::fs::remove_file(vaults.join(format!("{}.json", repo::safe_device(&p.old_vault))));
         self.repos.lock().unwrap().remove(id);
         self.update(id, |a| a.rekey = None);
         self.set_live(id, |l| l.rekey_pct = None);
@@ -688,6 +771,18 @@ impl Cloud {
             let generation = self.change_gen.load(Ordering::Relaxed);
             let r = (|| -> Result<bool> {
                 let mut did = false;
+                let changed_at = self.changed_at.load(Ordering::Relaxed);
+                let due_push = !live.pushed_once || (live.pushed_gen < generation && now.saturating_sub(changed_at) >= s.push_after_s);
+                let writes = !acc.pending_backup.is_empty()
+                    || ((acc.sync || acc.backup) && due_push)
+                    || (acc.backup && now.saturating_sub(acc.last_backup) >= acc.every_h.max(1) as u64 * 3600)
+                    || (now.saturating_sub(acc.last_gc) >= 86_400 && acc.last_backup > 0);
+                // Before writing anything (and every half hour): is the vault still the one this
+                // device writes to? (Protection switched on elsewhere, a wipe, a new vault: never
+                // go on writing with the old key.)
+                if (writes || now.saturating_sub(live.last_probe) >= 1800) && !self.vault_unchanged(acc, &repo, now)? {
+                    return Ok(false);
+                }
                 // The backup before an update: first, kept 30 days whatever the retention says.
                 if !acc.pending_backup.is_empty() {
                     self.set_live(&acc.id, |l| l.busy = "Sichert den Stand vor dem Update …".into());
@@ -698,35 +793,7 @@ impl Cloud {
                     });
                     did = true;
                 }
-                // Every half hour: is the vault still the one this device writes to? (A wipe
-                // from another device, or a new vault: stop writing with the old key.)
-                if now.saturating_sub(live.last_probe) >= 1800 {
-                    self.set_live(&acc.id, |l| l.last_probe = now);
-                    match repo::probe(&**repo.backend())? {
-                        // Protection may have been switched off elsewhere.
-                        Some(vf) if vf.id == repo.vault => self.note_protected(&acc.id, vf.protected()),
-                        // Protection switched on elsewhere (a new key), or a key from an own
-                        // device waits for it: attaching again sorts it out.
-                        Some(vf) if vf.rekeyed_from.as_deref() == Some(repo.vault.as_str()) || acc.offer.as_ref().is_some_and(|o| o.vault == vf.id) => {
-                            self.repos.lock().unwrap().remove(&acc.id);
-                            self.attach(&acc.id, false)?;
-                            return Ok(false);
-                        }
-                        found => {
-                            self.repos.lock().unwrap().remove(&acc.id);
-                            let msg = if found.is_none() { "Der n0te-Speicher in dieser Cloud wurde gelöscht. Trennen und neu verbinden legt einen neuen an." } else { "In dieser Cloud liegt jetzt ein anderer n0te-Speicher als bisher. Zum Übernehmen: trennen und neu verbinden." };
-                            self.set_live(&acc.id, |l| {
-                                l.state = "replaced".into();
-                                l.message = msg.into();
-                                l.busy.clear();
-                            });
-                            return Ok(false);
-                        }
-                    }
-                }
-                let changed_at = self.changed_at.load(Ordering::Relaxed);
                 // Uploading also serves backups (they freeze the heads), so it runs for either.
-                let due_push = !live.pushed_once || (live.pushed_gen < generation && now.saturating_sub(changed_at) >= s.push_after_s);
                 if (acc.sync || acc.backup) && due_push {
                     self.set_live(&acc.id, |l| l.busy = "Lädt hoch …".into());
                     repo.push(&self.lib, acc.blobs, now)?;
@@ -871,6 +938,7 @@ impl Cloud {
             return Err(Error::Invalid("kein Ordner gewählt".into()));
         }
         let chosen = PathBuf::from(path.trim());
+        let chosen_s = chosen.to_string_lossy().into_owned();
         // The iPad's folder comes with a bookmark scoped to it: taken as it is.
         let (p, label) = if bookmark.is_empty() {
             if !chosen.is_absolute() {
@@ -886,7 +954,7 @@ impl Cloud {
             (chosen, if label.is_empty() { shown } else { label.to_string() })
         };
         let path: &str = &p.to_string_lossy();
-        let existing = self.settings.lock().unwrap().accounts.iter().find(|a| a.kind == Kind::Folder && a.path == path).map(|a| a.id.clone());
+        let existing = self.settings.lock().unwrap().accounts.iter().find(|a| a.kind == Kind::Folder && (a.path == path || a.path == chosen_s || (!a.chosen.is_empty() && a.chosen == chosen_s))).map(|a| a.id.clone());
         let id = match existing {
             Some(id) => {
                 self.update(&id, |a| a.bookmark = bookmark.to_string());
@@ -896,6 +964,8 @@ impl Cloud {
                 let id = self.new_id(Kind::Folder);
                 let mut a = Account::new(id.clone(), Kind::Folder, label);
                 a.path = path.to_string();
+                // Attaching settles where the vault is (folder_vault), on every device alike.
+                a.chosen = chosen_s;
                 a.bookmark = bookmark.to_string();
                 self.settings.lock().unwrap().accounts.push(a);
                 self.save();
@@ -1244,15 +1314,23 @@ impl Cloud {
                         Ok(json!({"code": code}))
                     }
                     "cancel" => {
-                        if !running {
-                            self.update(id, |x| x.rekey = None);
-                            self.emit(CloudEvent::Status);
+                        // Before the switch it stops (the job notices); after it, it must finish.
+                        if acc.rekey.as_ref().is_some_and(|p| p.switched) {
+                            return Err(Error::Invalid("Der Schutz ist schon eingeschaltet; n0te räumt nur noch auf".into()));
                         }
+                        self.update(id, |x| x.rekey = None);
+                        let _ = std::fs::remove_file(self.rekey_path(id));
+                        self.set_live(id, |l| l.rekey_pct = None);
+                        self.emit(CloudEvent::Status);
                         done()
                     }
                     "off" | "aus" | "0" | "false" => {
-                        if running {
+                        if acc.rekey.as_ref().is_some_and(|p| p.switched) {
                             return Err(Error::Invalid("Der Schutz wird gerade eingeschaltet; danach lässt er sich wieder ausschalten".into()));
+                        }
+                        // Not switched yet: the vault is as it was; the re-key just stops.
+                        if running {
+                            let _ = std::fs::remove_file(self.rekey_path(id));
                         }
                         let repo = self.repo(id).ok_or_else(|| Error::Invalid("Konto nicht bereit".into()))?;
                         let key = Key::from_b64(&acc.key)?;
@@ -1349,11 +1427,10 @@ impl Cloud {
             "wipe" => {
                 // Everything n0te keeps in this account, then the account itself.
                 let acc = self.account(a(1))?;
-                if acc.rekey.as_ref().is_some_and(|p| p.confirmed) {
-                    return Err(Error::Invalid("Der Schutz wird gerade eingeschaltet; bitte warten, bis das fertig ist".into()));
-                }
+                // A re-key running stops (it is no longer wanted once the account is gone).
+                self.update(a(1), |x| x.rekey = None);
                 let backend = self.backend(&acc)?;
-                for dir in ["objects", "devices", "backups"] {
+                for dir in ["objects", "devices", "backups", repo::REKEY_DIR] {
                     for e in backend.list(dir)? {
                         backend.delete(&format!("{dir}/{}", e.name))?;
                     }

@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex};
 use n0te_core::store::Library;
 use serde::{Deserialize, Serialize};
 
-use crate::backend::Backend;
+use crate::backend::{Backend, Entry};
 use crate::crypto::{self, Key};
 use crate::{Error, Result};
 
@@ -156,25 +156,33 @@ pub fn set_protection(backend: &dyn Backend, key: &Key, protected: bool) -> Resu
 
 // --- protection on: a new key --------------------------------------------------------------
 
+/// The cloud folder where a re-key keeps the new heads and backups until vault.json names the
+/// new key (`<vault>~h~<head file>`, `<vault>~b~<backup file>`, sealed with the new key).
+pub const REKEY_DIR: &str = "rekey";
+
 /// Switching protection on: everything in the vault sealed again with a new key, resumable and
 /// safe to interrupt anywhere. (The old key was in the clear in vault.json: anyone with access to
 /// the account could have read it, so protection needs a new one.)
 ///
 /// 1. [`Rekey::copy`]: every object the heads and backups need is copied, sealed with the new
-///    key under its new name; the new heads and backups are kept on this device (`progress`),
-///    nothing old is touched. The vault works on as before meanwhile.
+///    key under its new name; the new heads and backups go into [`REKEY_DIR`] in the cloud, next
+///    to the old ones. Nothing old is touched; the vault works on as before meanwhile.
 /// 2. [`Rekey::switch`]: vault.json names the new key (a new vault id, the key wrapped by the
 ///    recovery code, `rekeyed_from` naming the old vault). The point of no return.
-/// 3. [`Rekey::finish`]: copies what other devices wrote with the old key in between, writes the
-///    new heads and backups over the old ones, then deletes the old objects.
+/// 3. [`Rekey::finish`]: copies what other devices wrote with the old key in between, moves the
+///    new heads and backups into place ([`finish_staged`], which any device holding the new key
+///    can do as well: the device that started may be gone), then deletes the old objects.
 ///
-/// Interrupted, it starts again from `progress` with the same new key (the manager keeps it
-/// until the end); old objects go only once vault.json names the new key and the new heads and
-/// backups are written.
+/// Interrupted, it starts again with the same new key (the manager keeps it until the end); its
+/// progress (`progress`, on this device) belongs to that key and that vault and is dropped
+/// otherwise. Old objects go only once vault.json names the new key and every new head and
+/// backup is in place; what is left behind (the starter gone) is old garbage the clean-up takes.
 pub struct Rekey {
     backend: Arc<dyn Backend>,
     old: Key,
     new: Key,
+    /// The new vault's id.
+    vault: String,
     path: PathBuf,
     p: Progress,
     /// Objects copied since the progress was last saved.
@@ -183,28 +191,95 @@ pub struct Rekey {
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Progress {
+    /// Which re-key this is: the new key's id, the old key's id, the new vault's id.
+    #[serde(default)]
+    key_id: String,
+    #[serde(default)]
+    old_key_id: String,
+    #[serde(default)]
+    vault: String,
     /// Old object id → new object id.
     #[serde(default)]
     objects: HashMap<String, String>,
     /// Old objects found missing or unreadable (a head named something gone already).
     #[serde(default)]
     missing: HashSet<String>,
-    /// Head file → (tag of the old one copied, the new one sealed, base64).
+    /// Head file → tag of the old one copied (its copy is staged in the cloud).
     #[serde(default)]
-    heads: BTreeMap<String, (String, String)>,
-    /// Backup file → (tag of the old one copied, the new one sealed, base64).
+    heads: BTreeMap<String, String>,
+    /// Backup file → tag of the old one copied.
     #[serde(default)]
-    backups: BTreeMap<String, (String, String)>,
+    backups: BTreeMap<String, String>,
+}
+
+/// Stops a re-key that is no longer wanted (the account disconnected, cancelled, wiped).
+fn wanted(go: &dyn Fn() -> bool) -> Result<()> {
+    if go() { Ok(()) } else { Err(Error::Cancelled) }
+}
+
+/// The staged copy's name for a head (`h`) or backup (`b`) file of `vault`.
+fn staged(vault: &str, kind: char, name: &str) -> String {
+    format!("{vault}~{kind}~{name}")
+}
+
+/// Moves the new heads and backups a re-key staged for `vault` into place (sealed with `key`,
+/// the vault's key now): a head or backup already sealed with it stays (a device writes with
+/// the new key already), a backup deleted meanwhile isn't brought back. Any device holding the
+/// new key may do it, and again: it is idempotent. Returns how many went into place.
+pub fn finish_staged(backend: &dyn Backend, key: &Key, vault: &str) -> Result<usize> {
+    let prefix = format!("{vault}~");
+    let entries: Vec<Entry> = backend.list(REKEY_DIR)?.into_iter().filter(|e| e.name.starts_with(&prefix)).collect();
+    if entries.is_empty() {
+        return Ok(0);
+    }
+    let backups: HashSet<String> = backend.list("backups")?.into_iter().map(|e| e.name).collect();
+    let fresh = |path: &str| -> Result<bool> { Ok(backend.get(path)?.is_some_and(|b| key.open(&b).is_ok())) };
+    let mut moved = 0;
+    for e in entries {
+        let rest = &e.name[prefix.len()..];
+        let target = match rest.split_once('~') {
+            Some(("h", name)) => Some(format!("devices/{name}")),
+            Some(("b", name)) if backups.contains(name) => Some(format!("backups/{name}")),
+            _ => None,
+        };
+        let from = format!("{REKEY_DIR}/{}", e.name);
+        if let Some(target) = target
+            && !fresh(&target)?
+            && let Some(data) = backend.get(&from)?
+        {
+            // Only a copy that is really sealed with the vault's key now.
+            if key.open(&data).is_ok() {
+                backend.put(&target, &data)?;
+                moved += 1;
+            }
+        }
+        backend.delete(&from)?;
+    }
+    n0te_platform::diag::log("cloud", format!("Neu verschlüsselt: {moved} Köpfe und Backups an ihren Platz"));
+    Ok(moved)
 }
 
 impl Rekey {
-    /// From `old` to `new` in `backend`, remembering how far it got in `progress` (a file).
-    pub fn open(backend: Arc<dyn Backend>, old: Key, new: Key, progress: &Path) -> Rekey {
-        let p = std::fs::read(progress).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        Rekey { backend, old, new, path: progress.to_path_buf(), p, unsaved: 0 }
+    /// From `old` to `new` (vault `vault`) in `backend`, remembering how far it got in
+    /// `progress` (a file). Progress of another re-key (another key or vault) is dropped.
+    pub fn open(backend: Arc<dyn Backend>, old: Key, new: Key, vault: &str, progress: &Path) -> Rekey {
+        let p: Progress = std::fs::read(progress).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let p = if p.key_id == new.id() && p.old_key_id == old.id() && p.vault == vault {
+            p
+        } else {
+            if !p.key_id.is_empty() {
+                n0te_platform::diag::log("cloud", "Neu verschlüsseln: alter Fortschritt gehört zu einem anderen Schlüssel, verworfen");
+            }
+            Progress { key_id: new.id(), old_key_id: old.id(), vault: vault.to_string(), ..Default::default() }
+        };
+        Rekey { backend, old, new, vault: vault.to_string(), path: progress.to_path_buf(), p, unsaved: 0 }
     }
 
-    fn save(&mut self) {
+    fn save(&mut self, go: &dyn Fn() -> bool) {
+        // A re-key nobody wants any more leaves nothing behind (the account was disconnected).
+        if !go() {
+            return;
+        }
         if let Some(d) = self.path.parent() {
             let _ = std::fs::create_dir_all(d);
         }
@@ -221,13 +296,14 @@ impl Rekey {
     /// The new name of old object `o`, copying it first if needed (`plain`: the new contents
     /// instead of the old ones: a head kept by a backup, whose references change). None if it
     /// is gone or unreadable.
-    fn object(&mut self, o: &str, plain: Option<&dyn Fn(&mut Rekey, Vec<u8>) -> Result<Vec<u8>>>) -> Result<Option<String>> {
+    fn object(&mut self, o: &str, plain: Option<&dyn Fn(&mut Rekey, Vec<u8>, &dyn Fn() -> bool) -> Result<Vec<u8>>>, go: &dyn Fn() -> bool) -> Result<Option<String>> {
         if let Some(n) = self.p.objects.get(o) {
             return Ok(Some(n.clone()));
         }
         if self.p.missing.contains(o) {
             return Ok(None);
         }
+        wanted(go)?;
         // A provider's error ends the run (it starts again later); a damaged object stays as
         // damaged as it was.
         let Some(sealed) = self.backend.get(&format!("objects/{o}"))? else {
@@ -243,7 +319,7 @@ impl Rekey {
             }
         };
         let new_plain = match plain {
-            Some(f) => f(self, old_plain)?,
+            Some(f) => f(self, old_plain, go)?,
             None => old_plain,
         };
         let n = self.new.object_id(&new_plain);
@@ -251,27 +327,27 @@ impl Rekey {
         self.p.objects.insert(o.to_string(), n.clone());
         self.unsaved += 1;
         if self.unsaved >= 25 {
-            self.save();
+            self.save(go);
         }
         Ok(Some(n))
     }
 
     /// A head with every reference renamed (copying what it needs). Missing objects keep their
     /// old names (the head was missing them before as well).
-    fn new_head(&mut self, h: &Head) -> Result<Head> {
+    fn new_head(&mut self, h: &Head, go: &dyn Fn() -> bool) -> Result<Head> {
         let mut h = h.clone();
         for nb in h.notebooks.values_mut() {
-            if let Some(n) = self.object(&nb.index.o, None)? {
+            if let Some(n) = self.object(&nb.index.o, None, go)? {
                 nb.index.o = n;
             }
             for d in nb.sheets.values_mut() {
-                if let Some(n) = self.object(&d.o, None)? {
+                if let Some(n) = self.object(&d.o, None, go)? {
                     d.o = n;
                 }
             }
         }
         for o in h.blobs.values_mut() {
-            if let Some(n) = self.object(o, None)? {
+            if let Some(n) = self.object(o, None, go)? {
                 *o = n;
             }
         }
@@ -279,11 +355,12 @@ impl Rekey {
     }
 
     /// Copies everything the heads and backups need that isn't copied yet (also what changed
-    /// since an earlier run). `progress(done, total)` after each object.
-    pub fn copy(&mut self, progress: &mut dyn FnMut(usize, usize)) -> Result<()> {
+    /// since an earlier run) and stages the new heads and backups in the cloud.
+    /// `progress(done, total)` after each object; `go` false stops it (nothing more written).
+    pub fn copy(&mut self, progress: &mut dyn FnMut(usize, usize), go: &dyn Fn() -> bool) -> Result<()> {
         let mut heads: Vec<(String, String, Head)> = Vec::new();
         for e in self.backend.list("devices")? {
-            if !e.name.ends_with(".head") || self.p.heads.get(&e.name).is_some_and(|(t, _)| *t == e.tag) {
+            if !e.name.ends_with(".head") || self.p.heads.get(&e.name) == Some(&e.tag) {
                 continue;
             }
             let Some(b) = self.backend.get(&format!("devices/{}", e.name))? else { continue };
@@ -294,7 +371,7 @@ impl Rekey {
         }
         let mut backups: Vec<(String, String, BackupManifest)> = Vec::new();
         for e in self.backend.list("backups")? {
-            if !e.name.ends_with(".bak") || self.p.backups.get(&e.name).is_some_and(|(t, _)| *t == e.tag) {
+            if !e.name.ends_with(".bak") || self.p.backups.get(&e.name) == Some(&e.tag) {
                 continue;
             }
             let Some(b) = self.backend.get(&format!("backups/{}", e.name))? else { continue };
@@ -316,37 +393,41 @@ impl Rekey {
         let start = self.p.objects.len();
         let mut tell = |me: &Rekey| progress((me.p.objects.len() - start).min(total), total);
         for (name, tag, h) in heads {
-            let new = self.new_head(&h)?;
+            let new = self.new_head(&h, go)?;
             tell(self);
-            let sealed = self.new.seal(&serde_json::to_vec(&new).expect("serializable"));
-            self.p.heads.insert(name, (tag, b64(&sealed)));
+            wanted(go)?;
+            self.backend.put(&format!("{REKEY_DIR}/{}", staged(&self.vault, 'h', &name)), &self.new.seal(&serde_json::to_vec(&new).expect("serializable")))?;
+            self.p.heads.insert(name, tag);
         }
         for (name, tag, mut m) in backups {
             for r in m.heads.iter_mut() {
-                let renamed = |me: &mut Rekey, plain: Vec<u8>| -> Result<Vec<u8>> {
+                let renamed = |me: &mut Rekey, plain: Vec<u8>, go: &dyn Fn() -> bool| -> Result<Vec<u8>> {
                     let h: Head = serde_json::from_slice(&plain).map_err(|e| Error::Damaged(format!("Kopf: {e}")))?;
-                    Ok(serde_json::to_vec(&me.new_head(&h)?).expect("serializable"))
+                    Ok(serde_json::to_vec(&me.new_head(&h, go)?).expect("serializable"))
                 };
-                if let Some(n) = self.object(&r.o, Some(&renamed))? {
+                if let Some(n) = self.object(&r.o, Some(&renamed), go)? {
                     r.o = n;
                 }
                 tell(self);
             }
-            let sealed = self.new.seal(&serde_json::to_vec(&m).expect("serializable"));
-            self.p.backups.insert(name, (tag, b64(&sealed)));
+            wanted(go)?;
+            self.backend.put(&format!("{REKEY_DIR}/{}", staged(&self.vault, 'b', &name)), &self.new.seal(&serde_json::to_vec(&m).expect("serializable")))?;
+            self.p.backups.insert(name, tag);
         }
-        self.save();
+        self.save(go);
         Ok(())
     }
 
-    /// Points vault.json to the new key: a new vault `id` whose key the recovery `code` opens.
-    /// Only if vault.json is still `expect` (else nothing changes: another device changed the
-    /// vault meanwhile). Every copy is checked to be there first (copied again if not).
-    pub fn switch(&mut self, expect: &VaultFile, id: &str, code: &str, now: u64, progress: &mut dyn FnMut(usize, usize)) -> Result<VaultFile> {
+    /// Points vault.json to the new key: the new vault whose key the recovery `code` opens. Only
+    /// if vault.json is still `expect` (else nothing changes: another device changed the vault
+    /// meanwhile). Every copy is checked to be there first (copied again if not).
+    pub fn switch(&mut self, expect: &VaultFile, code: &str, now: u64, progress: &mut dyn FnMut(usize, usize), go: &dyn Fn() -> bool) -> Result<VaultFile> {
         for round in 0..3 {
             let there: HashSet<String> = self.backend.list("objects")?.into_iter().map(|e| e.name).collect();
+            let staged_now: HashSet<String> = self.backend.list(REKEY_DIR)?.into_iter().map(|e| e.name).collect();
             let lost: Vec<String> = self.p.objects.iter().filter(|(_, n)| !there.contains(*n)).map(|(o, _)| o.clone()).collect();
-            if lost.is_empty() {
+            let unstaged = self.p.heads.keys().any(|h| !staged_now.contains(&staged(&self.vault, 'h', h))) || self.p.backups.keys().any(|b| !staged_now.contains(&staged(&self.vault, 'b', b)));
+            if lost.is_empty() && !unstaged {
                 break;
             }
             if round == 2 {
@@ -355,18 +436,19 @@ impl Rekey {
             for o in lost {
                 self.p.objects.remove(&o);
             }
-            // What named them is made again.
+            // What named them is made (and staged) again.
             self.p.heads.clear();
             self.p.backups.clear();
-            self.copy(progress)?;
+            self.copy(progress, go)?;
         }
+        wanted(go)?;
         let now_vf = probe(&*self.backend)?.ok_or_else(|| Error::Invalid("Der n0te-Speicher in dieser Cloud wurde gelöscht".into()))?;
         if now_vf.id != expect.id || now_vf.key_id != expect.key_id {
             return Err(Error::Invalid("Der n0te-Speicher wurde inzwischen auf einem anderen Gerät geändert; der Schutz ist nicht eingeschaltet".into()));
         }
         let vf = VaultFile {
             format: FORMAT,
-            id: id.to_string(),
+            id: self.vault.clone(),
             created: now,
             key_id: self.new.id(),
             wrapped: Some(b64(&crypto::recovery_key(code)?.seal(self.new.bytes()))),
@@ -377,27 +459,13 @@ impl Rekey {
         Ok(vf)
     }
 
-    /// After [`Rekey::switch`]: copies what was written with the old key in between, writes the
-    /// new heads and backups over the old ones and deletes the old objects. Returns old object
-    /// id → new one (for this device's memory of the vault, [`Repo::carry_over`]).
-    pub fn finish(&mut self, progress: &mut dyn FnMut(usize, usize)) -> Result<HashMap<String, String>> {
-        self.copy(progress)?;
-        let fresh = |me: &Rekey, path: &str| -> Result<bool> { Ok(me.backend.get(path)?.is_some_and(|b| me.new.open(&b).is_ok())) };
-        for (name, (_, sealed)) in self.p.heads.clone() {
-            let path = format!("devices/{name}");
-            // A device that writes with the new key already keeps its own, newer head.
-            if !fresh(self, &path)? {
-                self.backend.put(&path, &unb64(&sealed))?;
-            }
-        }
-        let present: HashSet<String> = self.backend.list("backups")?.into_iter().map(|e| e.name).collect();
-        for (name, (_, sealed)) in self.p.backups.clone() {
-            let path = format!("backups/{name}");
-            // Thinned or deleted meanwhile: not brought back.
-            if present.contains(&name) && !fresh(self, &path)? {
-                self.backend.put(&path, &unb64(&sealed))?;
-            }
-        }
+    /// After [`Rekey::switch`]: copies what was written with the old key in between, moves the
+    /// new heads and backups into place, then deletes the old objects. Returns old object id →
+    /// new one (for this device's memory of the vault, [`carry_over_file`]).
+    pub fn finish(&mut self, progress: &mut dyn FnMut(usize, usize), go: &dyn Fn() -> bool) -> Result<HashMap<String, String>> {
+        self.copy(progress, go)?;
+        finish_staged(&*self.backend, &self.new, &self.vault)?;
+        // Every new head and backup is in place: the old objects can go.
         let old: Vec<String> = self.p.objects.keys().cloned().collect();
         for o in old {
             self.backend.delete(&format!("objects/{o}"))?;
@@ -407,6 +475,21 @@ impl Rekey {
         n0te_platform::diag::log("cloud", format!("Neu verschlüsselt: {} Objekte, {} Köpfe, {} Backups", map.len(), self.p.heads.len(), self.p.backups.len()));
         Ok(map)
     }
+
+    /// The old→new object names copied so far (to carry this device's memory over when the
+    /// re-key ends elsewhere).
+    pub fn copied(&self) -> &HashMap<String, String> {
+        &self.p.objects
+    }
+}
+
+/// Drops what a re-key staged for vault `vault` (a re-key given up before its switch).
+pub fn drop_staged(backend: &dyn Backend, vault: &str) -> Result<()> {
+    let prefix = format!("{vault}~");
+    for e in backend.list(REKEY_DIR)?.into_iter().filter(|e| e.name.starts_with(&prefix)) {
+        backend.delete(&format!("{REKEY_DIR}/{}", e.name))?;
+    }
+    Ok(())
 }
 
 // --- manifests -----------------------------------------------------------------------------
@@ -592,6 +675,21 @@ pub struct RestoreReport {
     pub errors: Vec<String>,
 }
 
+/// This device's memory of vault `old`, carried over to `new`, which replaced it with a new key
+/// (`map`: old object id → new one, from [`Rekey::finish`]): nothing is uploaded again.
+pub fn carry_over_file(state_dir: &Path, old: &str, new: &str, map: &HashMap<String, String>) {
+    let Some(st) = std::fs::read(state_dir.join(format!("{}.json", safe_device(old)))).ok().and_then(|b| serde_json::from_slice::<LocalState>(&b).ok()) else { return };
+    let m = |o: &String| map.get(o).cloned();
+    let carried = LocalState {
+        uploaded: st.uploaded.iter().filter_map(m).collect(),
+        files: st.files.iter().filter_map(|(k, f)| m(&f.o).map(|o| (k.clone(), FileMemo { o, ..f.clone() }))).collect(),
+        last_refs: st.last_refs.iter().filter_map(m).collect(),
+        ..Default::default()
+    };
+    let _ = std::fs::create_dir_all(state_dir);
+    let _ = n0te_core::store::write_atomic(&state_dir.join(format!("{}.json", safe_device(new))), &serde_json::to_vec(&carried).expect("serializable"));
+}
+
 // --- the repo ------------------------------------------------------------------------------
 
 pub struct Repo {
@@ -653,23 +751,6 @@ impl Repo {
     /// PDFs).
     pub fn check_existing(&self) {
         self.check_existing.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    /// This device's memory of the vault, carried over to `vault`, which replaced it with a new
-    /// key (`map`: old object id → new one, from [`Rekey::finish`]): nothing is uploaded again.
-    pub fn carry_over(&self, vault: &str, map: &HashMap<String, String>) {
-        let new = {
-            let st = self.state.lock().unwrap();
-            let m = |o: &String| map.get(o).cloned();
-            LocalState {
-                uploaded: st.uploaded.iter().filter_map(m).collect(),
-                files: st.files.iter().filter_map(|(k, f)| m(&f.o).map(|o| (k.clone(), FileMemo { o, ..f.clone() }))).collect(),
-                last_refs: st.last_refs.iter().filter_map(m).collect(),
-                ..Default::default()
-            }
-        };
-        let path = self.state_path.with_file_name(format!("{}.json", safe_device(vault)));
-        let _ = n0te_core::store::write_atomic(&path, &serde_json::to_vec(&new).expect("serializable"));
     }
 
     /// Forgets this device's memory of the vault (it was replaced).

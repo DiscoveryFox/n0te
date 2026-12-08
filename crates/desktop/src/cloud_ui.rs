@@ -716,6 +716,8 @@ fn account_view<'a>(app: &'a App, a: &Value) -> Element<'a, Message> {
     }
     if protecting == "running" {
         body.push(container(note(tr("Kopien im Papierkorb oder Versionsverlauf deines Cloud-Anbieters können noch eine Weile mit dem alten Schlüssel lesbar sein."))).padding([4, 16]).into());
+        // Until vault.json names the new key it can still be called off (nothing changed yet).
+        body.push(container(ui::btn(tr("Abbrechen"), Kind::Quiet).on_press(msg(Msg::ProtectCancel(id.clone())))).padding([0, 16]).into());
     }
     let mut actions = row![].spacing(8).align_y(Alignment::Center);
     if !matches!(state, "locked" | "replaced") {
