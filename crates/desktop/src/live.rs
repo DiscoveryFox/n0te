@@ -83,6 +83,8 @@ pub enum LiveEvent {
     /// A laser pointer: samples (x, y in `sheet` points, t ms on its clock) since the last one;
     /// `who` points (an own device, the owner or a guest), `guest` as a guest.
     Laser { notebook: String, sheet: String, who: String, samples: Vec<[f32; 3]>, down: bool, guest: bool },
+    /// How `who`'s laser pointer looks (made safe).
+    LaserLook { who: String, look: n0te_core::laser::Pointer },
     /// A stroke `device` sent live won't be kept (it scribbled something out).
     Cancel { device: String, notebook: String, stroke: u64 },
     Open { device: String, notebook: String },
@@ -166,6 +168,10 @@ fn parse(line: &str) -> Option<LiveEvent> {
                 .unwrap_or_default(),
             down: v["down"].as_bool().unwrap_or(false),
             guest: v["guest"].as_bool().unwrap_or(false),
+        },
+        "laser_look" => LiveEvent::LaserLook {
+            who: s("who"),
+            look: n0te_core::laser::Pointer::from_wire(v["colour"].as_u64().unwrap_or(0) as u32, v["size"].as_f64().unwrap_or(1.0) as f32, v["trail"].as_u64().map_or(1, |t| t.min(255) as u8)),
         },
         "open" => LiveEvent::Open { device: s("device"), notebook: s("notebook") },
         "follow" => LiveEvent::Follow { device: s("device"), on: v["on"].as_bool().unwrap_or(false) },
@@ -511,6 +517,11 @@ mod tests {
         assert!(matches!(s, LiveEvent::Stroke { stroke: 7, brush: (2.0, 0.5, 0xFF000000, 1), done: true, .. }));
         assert_eq!(parse(r#"{"t":"blob","id":"b1"}"#), Some(LiveEvent::Blob { id: "b1".into() }));
         assert_eq!(parse(r#"{"t":"something new"}"#), None);
+        // A laser's look: green, large, long trail; nonsense made safe.
+        let l = parse(r#"{"t":"laser_look","device":"d","notebook":"n","who":"tab","colour":4281389400,"size":1.6,"trail":2}"#).unwrap();
+        assert_eq!(l, LiveEvent::LaserLook { who: "tab".into(), look: n0te_core::laser::Pointer::new(0xFF30D158, 1.6, n0te_core::laser::Trail::Long) });
+        let bad = parse(r#"{"t":"laser_look","who":"x","size":1e9,"trail":77}"#).unwrap();
+        assert_eq!(bad, LiveEvent::LaserLook { who: "x".into(), look: n0te_core::laser::Pointer::new(0, 4.0, n0te_core::laser::Trail::Short) });
     }
 
     #[test]

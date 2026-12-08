@@ -97,6 +97,8 @@ pub enum Message {
     FormulaReady,
     /// Show the other device's view as a red frame.
     RemoteFrame(bool),
+    /// The laser pointer's look (laser_ui.rs).
+    Laser(crate::laser_ui::Msg),
     FileDropped(PathBuf),
     /// The iPad: a link or file opened with n0te, the pencil's double tap, the keyboard.
     Ios(crate::ios::Event),
@@ -552,6 +554,8 @@ pub struct App {
     pub pending_summon: Option<(String, String, [f32; 4], String)>,
     /// Last view each device showed: (sheet, viewport in sheet points) — jump there.
     pub last_views: std::collections::HashMap<String, (String, [f32; 4])>,
+    /// How others' laser pointers look, by who points (as they told us).
+    pub laser_looks: HashMap<String, n0te_core::laser::Pointer>,
     /// The invite whose settings are open in the share panel.
     pub invite_open: Option<String>,
     /// When where this laptop looks was last sent, per notebook.
@@ -728,6 +732,7 @@ impl App {
             follow_host: None,
             pending_summon: None,
             last_views: std::collections::HashMap::new(),
+            laser_looks: HashMap::new(),
             invite_open: None,
             presence_at: HashMap::new(),
             pair_code: None,
@@ -1009,6 +1014,7 @@ impl App {
             pages.set_big(move |sheet| std::fs::metadata(dir.join(format!("{sheet}.loro"))).is_ok_and(|m| m.len() > BIG_SHEET_BYTES));
         }
         pages.show_remote_frame.set(self.settings.remote_frame);
+        pages.own_laser.borrow_mut().look = self.settings.laser;
         pages
     }
 
@@ -1089,7 +1095,7 @@ impl App {
         let Screen::Notebook(s) = &self.screen else { return };
         let now = crate::pages::laser_now();
         for o in &s.panes {
-            o.pages.lasers.borrow_mut().retain(|_, m| !m.replay.look(now, n0te_core::laser::Style::SHORT).gone);
+            o.pages.lasers.borrow_mut().retain(|_, m| !m.replay.look(now, m.style).gone);
             let mut own = o.pages.own_laser.borrow_mut();
             let due = own.lift_out || (!own.out.is_empty() && now - own.sent_at >= 33.0);
             let Some(sheet) = own.sheet_id.clone().filter(|_| due) else { continue };
@@ -1098,7 +1104,9 @@ impl App {
             own.lift_out = false;
             own.sent_at = now;
             if let Some(sync) = &self.sync {
-                sync.send(&["laser".to_string(), o.id.clone(), sheet, serde_json::to_string(&samples).unwrap_or_default(), if down { "1" } else { "0" }.to_string()]);
+                // With its look (the others draw it so; older services ignore the extra words).
+                let l = own.look;
+                sync.send(&["laser".to_string(), o.id.clone(), sheet, serde_json::to_string(&samples).unwrap_or_default(), if down { "1" } else { "0" }.to_string(), l.colour.to_string(), l.size.to_string(), l.trail.name().to_string()]);
             }
         }
     }
@@ -2281,6 +2289,7 @@ impl App {
             Message::ShowHelp(on) => self.show_help = on,
             Message::ShowSettings(on) => self.show_settings = on,
             Message::SettingsUi(m) => return crate::settings_ui::update(self, m),
+            Message::Laser(m) => crate::laser_ui::update(self, m),
             Message::Cloud(m) => return crate::cloud_ui::update(self, m),
             Message::Me(m) => return crate::me::update(self, m),
             Message::DiagTick => {
@@ -2928,6 +2937,7 @@ impl App {
                     .or_else(|| self.joined.iter().find(|j| j.owner == device).map(|j| j.owner_name.clone()))
                     .unwrap_or_else(|| tr("Gast").into());
                 let following = self.live_session.as_ref().is_some_and(|l| l.follow_them && l.device == device);
+                let laser_colour = self.laser_looks.get(&device).map_or(n0te_core::laser::OWN, |l| l.shown_colour(&device, guest.is_some()));
                 let Screen::Notebook(s) = &mut self.screen else { return Task::none() };
                 let main = s.main;
                 // Every pane showing the notebook shows the frame. Looking nowhere (e.g. the owner
@@ -2936,7 +2946,7 @@ impl App {
                     let mut marks = o.pages.remote.borrow_mut();
                     marks.retain(|m| m.name != name);
                     if let Some(sheet) = &sheet {
-                        marks.push(crate::pages::RemoteMark { sheet_id: sheet.clone(), rect: n0te_core::ink::Rect::new(viewport[0], viewport[1], viewport[2], viewport[3]), laser: laser.map(|l| (l[0], l[1])), name: name.clone() });
+                        marks.push(crate::pages::RemoteMark { sheet_id: sheet.clone(), rect: n0te_core::ink::Rect::new(viewport[0], viewport[1], viewport[2], viewport[3]), laser: laser.map(|l| (l[0], l[1])), name: name.clone(), laser_colour });
                     }
                 }
                 // Following the tablet: the main pane (★) shows what it shows.
@@ -2980,10 +2990,25 @@ impl App {
                         if lasers.get(&who).is_some_and(|m| m.sheet_id != sheet) {
                             lasers.remove(&who);
                         }
-                        let m = lasers.entry(who.clone()).or_insert_with(|| crate::pages::LaserMark { sheet_id: sheet.clone(), colour: n0te_core::laser::colour(&who, guest), replay: Default::default() });
+                        // Its look as it told us, else red (a guest's colour) with our own trail.
+                        let look = self.laser_looks.get(&who).copied().unwrap_or_else(|| n0te_core::laser::Pointer::unknown(&self.settings.laser));
+                        let m = lasers.entry(who.clone()).or_insert_with(|| crate::pages::LaserMark::new(&sheet, &who, guest, &look));
                         m.replay.add(&burst, down, now);
                     }
                 }
+            }
+            LiveEvent::LaserLook { who, look } => {
+                if let Screen::Notebook(s) = &self.screen {
+                    for o in &s.panes {
+                        if let Some(m) = o.pages.lasers.borrow_mut().get_mut(&who) {
+                            m.set_look(&who, &look);
+                        }
+                    }
+                }
+                if self.laser_looks.len() >= 256 {
+                    self.laser_looks.clear();
+                }
+                self.laser_looks.insert(who, look);
             }
             LiveEvent::Open { device, notebook } => {
                 let name = self.devices.iter().find(|d| d.id == device).map(|d| d.name.clone()).unwrap_or_else(|| "Tablet".into());

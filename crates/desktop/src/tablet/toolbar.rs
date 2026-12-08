@@ -171,7 +171,12 @@ pub fn tools(app: &App) -> Vec<Element<'_, Message>> {
         .into(),
         tr("Auswahl"),
     ));
-    out.push(tip(container(ui::tool(Glyph::Laser, t.tool == Tool::Laser, true).on_press(msg(Msg::Tool(Tool::Laser)))).id(tool_id("laser")).into(), tr("Laser")));
+    // The laser: chosen, a click opens its look (colour, size, trail), as does a right click.
+    let laser_on = t.tool == Tool::Laser;
+    out.push(tip(
+        anchored(container(ui::tool(Glyph::Laser, laser_on, true).on_press(hover())).id(tool_id("laser")), move |b| if laser_on { open(Menu::Laser, b) } else { msg(Msg::Tool(Tool::Laser)) }).on_hold(|b| open(Menu::Laser, b)).into(),
+        tr("Laser · nochmal klicken: Farbe, Größe, Spur"),
+    ));
     out.push(tip(container(ui::tool(Glyph::Text, t.tool == Tool::Text, true).on_press(msg(Msg::Tool(Tool::Text)))).id(tool_id("text")).into(), tr("Text: tippen schreibt")));
     out.push(ui::bar_divider());
     // Colours: a click picks, a right click opens the palettes (the menu says which colour),

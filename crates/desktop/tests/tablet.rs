@@ -532,6 +532,47 @@ fn the_pen_tools_open_their_menus_on_a_second_click_or_a_right_click() {
 }
 
 #[test]
+fn the_laser_clicked_again_or_right_clicked_opens_its_look_and_points_in_it() {
+    use n0te_core::laser::{COLOURS, Trail};
+    use n0te_desktop::editor::{self, Menu};
+    use n0te_desktop::laser_ui;
+    use n0te_desktop::tablet::toolbar::tool_id;
+    let mut h = opened("lasermenu");
+    let menu = |h: &Harness| h.app.chrome.menu.map(|(m, _)| m);
+    let laser = h.bounds_of(tool_id("laser")).expect("the laser");
+    // The first click picks it, the second opens its look.
+    h.click(laser.center());
+    assert_eq!((h.app.tablet.tool, menu(&h)), (Tool::Laser, None));
+    h.click(laser.center());
+    assert_eq!(menu(&h), Some(Menu::Laser));
+    let yellow = h.bounds_of(laser_ui::id("colour-3")).expect("the colours");
+    h.click(yellow.center());
+    let long = h.bounds_of(laser_ui::id("trail-long")).expect("the trails");
+    h.click(long.center());
+    let big = h.bounds_of(laser_ui::id("size-2")).expect("the sizes");
+    h.click(big.center());
+    assert_eq!(menu(&h), Some(Menu::Laser), "it stays open while choosing");
+    let look = h.app.settings.laser;
+    assert_eq!((look.colour, look.trail, look.size), (COLOURS[3], Trail::Long, n0te_core::laser::SIZES[2]));
+    h.message(Message::Chrome(editor::Msg::Close));
+    // A right click opens it too (with another tool chosen).
+    h.message(Message::Tablet(Msg::Tool(Tool::Pen)));
+    let laser = h.bounds_of(tool_id("laser")).unwrap();
+    h.right_click(laser.center());
+    assert_eq!(menu(&h), Some(Menu::Laser));
+    h.message(Message::Chrome(editor::Msg::Close));
+    // Pointing: the pointer has the look.
+    h.message(Message::Tablet(Msg::Tool(Tool::Laser)));
+    let (_, _, at) = first_page(&h, 0.5, 0.4);
+    h.message(Message::Tablet(Msg::Tool(Tool::Laser)));
+    drag(&mut h, at, Point::new(at.x + 60.0, at.y + 20.0), 6);
+    let o = open(&h);
+    let own = o.pages.own_laser.borrow();
+    assert!(own.sheet_id.is_some(), "it pointed");
+    assert_eq!(own.look, look);
+}
+
+#[test]
 fn n0te_tablet_writes_with_a_peer_id_of_its_own() {
     // n0te Laptop and n0te Tablet may run at once on one machine: one Loro peer id for both
     // would make clashing edits.
