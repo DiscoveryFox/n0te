@@ -24,5 +24,6 @@
   "shadows": true,
   "decorations": [
     { "kind": "leaves", "colors": ["#c2410c", "#d97706", "#a16207", "#b91c1c"], "amount": 0.4 }
-  ]
+  ],
+  "preview": { "mark": "❦", "pattern": "stripes" }
 }

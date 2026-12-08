@@ -573,6 +573,49 @@ fn holding_the_pen_still_makes_a_wobbly_line_straight() {
     assert!(x1 - x0 > 150.0 / open(&h).camera.zoom, "as long as drawn");
 }
 
+/// A rectangle drawn and held forms while the pen is still down (a ring pulses out from the pen:
+/// no buzz on a pen laptop) and is stored clean; a stroke that is no shape is looked at again
+/// while the pen rests on (every 0.1 s, not once per rest).
+#[test]
+fn a_held_shape_forms_before_the_pen_lifts_and_a_resting_pen_is_looked_at_again() {
+    let mut h = opened("held-shape");
+    let (nb, sheet, a) = first_page(&h, 0.3, 0.55);
+    let old: Vec<String> = strokes(&h, &nb, &sheet).into_iter().map(|s| s.id).collect();
+    let corners = [(0.0, 0.0), (160.0, 0.0), (160.0, 100.0), (0.0, 100.0), (0.0, 0.0)];
+    h.press_at(a);
+    for w in corners.windows(2) {
+        for i in 1..=10 {
+            let t = i as f32 / 10.0;
+            h.move_to(Point::new(a.x + w[0].0 + (w[1].0 - w[0].0) * t, a.y + w[0].1 + (w[1].1 - w[0].1) * t + if i % 2 == 0 { 1.5 } else { -1.5 }));
+        }
+    }
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    h.message(Message::Tablet(Msg::Frame));
+    assert!(h.app.tablet.pulse.is_some(), "snapped while held: the ring pulses");
+    h.release();
+    let s = strokes(&h, &nb, &sheet).into_iter().find(|s| !old.contains(&s.id)).expect("stored");
+    let (x0, x1) = s.points.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.x), hi.max(p.x)));
+    let (y0, y1) = s.points.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.y), hi.max(p.y)));
+    assert!(s.points.iter().all(|p| (p.x - x0).abs().min((p.x - x1).abs()).min((p.y - y0).abs()).min((p.y - y1).abs()) < 0.01), "a clean rectangle");
+    // The ring fades by itself.
+    std::thread::sleep(n0te_desktop::tablet::PULSE);
+    h.message(Message::Tablet(Msg::Frame));
+    assert!(h.app.tablet.pulse.is_none());
+
+    // A wave is no shape: nothing snaps, and the check comes again soon (not only at the arrow hold).
+    let b = Point::new(a.x, a.y + 160.0);
+    h.press_at(b);
+    for i in 1..=40 {
+        h.move_to(Point::new(b.x + i as f32 * 6.0, b.y + 25.0 * (i as f32 / 3.0).sin()));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(560));
+    h.message(Message::Tablet(Msg::Frame));
+    assert!(h.app.tablet.pulse.is_none(), "no shape");
+    let next = h.app.tablet_due().expect("still looking");
+    assert!(next <= std::time::Instant::now() + std::time::Duration::from_millis(160), "again within a tenth of a second or so");
+    h.release();
+}
+
 /// The notebook's sheet spec as laid out now.
 fn spec_of(h: &Harness, sheet: &str) -> n0te_core::notebook::SheetSpec {
     open(h).pages.pages.iter().find(|p| p.placed.sheet_id == sheet).expect("page").placed.spec.clone()
@@ -627,6 +670,50 @@ fn the_pen_follows_the_rulers_edge_and_fingers_move_and_turn_it() {
     assert_eq!(open(&h).camera, cam_before, "the pages didn't move meanwhile");
     h.message(Message::Tablet(Msg::Ruler(false)));
     assert!(h.app.tablet.ruler.is_none());
+}
+
+/// The Geodreieck made larger by its grip (pen), smaller by a pinch, and fitted to the view far
+/// zoomed in; each size is kept for that instrument.
+#[test]
+fn an_instrument_is_resized_by_its_grip_a_pinch_and_fit_to_the_view() {
+    use iced::touch::{Event as T, Finger};
+    let mut h = opened("instrument-size");
+    h.message(Message::Tablet(Msg::Instrument(1)));
+    let r = h.app.tablet.ruler.expect("laid down").1;
+    assert_eq!(r.size(), 1.0);
+    // The grip dragged outwards along the long side: larger.
+    let g = r.page(r.grip().0, r.grip().1);
+    let gs = win(&h, g.0, g.1);
+    drag(&mut h, gs, Point::new(gs.x + 120.0, gs.y), 8);
+    let big = h.app.tablet.ruler.unwrap().1;
+    assert!(big.size() > 1.2, "larger: {}", big.size());
+    assert!((big.cx - r.cx).abs() < 1e-3 && (big.cy - r.cy).abs() < 1e-3, "about its 0");
+    assert_eq!(h.app.tablet.instrument_scales[1], big.size(), "kept");
+    // Two fingers on it pinched together: smaller (turning alone didn't resize it, above).
+    let c = win(&h, big.cx, big.cy - 40.0);
+    let (a0, b0) = (Point::new(c.x - 80.0, c.y), Point::new(c.x + 80.0, c.y));
+    h.events(&[iced::Event::Touch(T::FingerPressed { id: Finger(1), position: a0 })]);
+    h.events(&[iced::Event::Touch(T::FingerPressed { id: Finger(2), position: b0 })]);
+    h.events(&[iced::Event::Touch(T::FingerMoved { id: Finger(1), position: Point::new(c.x - 30.0, c.y) })]);
+    h.events(&[iced::Event::Touch(T::FingerMoved { id: Finger(2), position: Point::new(c.x + 30.0, c.y) })]);
+    let small = h.app.tablet.ruler.unwrap().1;
+    assert!(small.size() < big.size() * 0.5, "smaller: {} from {}", small.size(), big.size());
+    h.events(&[iced::Event::Touch(T::FingerLifted { id: Finger(1), position: a0 }), iced::Event::Touch(T::FingerLifted { id: Finger(2), position: b0 })]);
+    // Far zoomed in, "An Ansicht anpassen": whole in the view.
+    h.message(Message::Chrome(n0te_desktop::editor::Msg::ZoomTo(8.0)));
+    h.events(&[]);
+    h.message(Message::Tablet(Msg::InstrumentFit));
+    let fit = h.app.tablet.ruler.unwrap().1;
+    let v = open(&h).camera.view_rect();
+    assert!(fit.outline().iter().all(|&(x, y)| {
+        let (px, py) = fit.page(x, y);
+        px >= v.x0 && px <= v.x1 && py >= v.y0 && py <= v.y1
+    }), "in view: {fit:?} {v:?}");
+    assert_eq!(h.app.tablet.instrument_scales[1], fit.size());
+    // Laid down again: as large as it was made.
+    h.message(Message::Tablet(Msg::Instrument(0)));
+    h.message(Message::Tablet(Msg::Instrument(1)));
+    assert_eq!(h.app.tablet.ruler.unwrap().1.size(), fit.size());
 }
 
 #[test]
@@ -898,6 +985,52 @@ fn favourite_pens_are_kept_picked_and_let_go() {
     assert_eq!((h.app.tablet.tool, h.app.tablet.color), (Tool::Marker, 1));
     h.message(Message::Tablet(Msg::RemoveFavourite(0)));
     assert_eq!(h.app.tablet.favourites.len(), 1);
+}
+
+/// Every tool can be a favourite (the eraser with its mode and size, a way to select, the laser,
+/// filling with a colour), six to a page; a swipe across them pages on.
+#[test]
+fn favourites_keep_any_tool_and_page_by_a_swipe() {
+    use n0te_desktop::tablet::{EraserMode, Favourite, Msg, Tool};
+    let mut h = opened("favs-tools");
+    h.message(Message::Tablet(Msg::Tool(Tool::Eraser)));
+    h.message(Message::Tablet(Msg::EraserMode(EraserMode::Area)));
+    h.message(Message::Tablet(Msg::EraserSize(24.0)));
+    h.message(Message::Tablet(Msg::AddFavourite));
+    h.message(Message::Tablet(Msg::Tool(Tool::Space)));
+    h.message(Message::Tablet(Msg::AddFavourite));
+    h.message(Message::Tablet(Msg::Tool(Tool::Laser)));
+    h.message(Message::Tablet(Msg::AddFavourite));
+    h.message(Message::Tablet(Msg::Color(4)));
+    h.message(Message::Tablet(Msg::FillHatch(true)));
+    h.message(Message::Tablet(Msg::AddFillFavourite));
+    assert_eq!(
+        h.app.tablet.favourites[..3],
+        [Favourite::Eraser { area: true, size: 24 }, Favourite::Select(Tool::Space), Favourite::Laser]
+    );
+    assert!(matches!(h.app.tablet.favourites[3], Favourite::Fill { color: 4, hatch: true, .. }));
+    // Picking the eraser favourite from the pen: the area eraser, that big.
+    h.message(Message::Tablet(Msg::EraserMode(EraserMode::Stroke)));
+    h.message(Message::Tablet(Msg::Tool(Tool::Pen)));
+    h.message(Message::Tablet(Msg::Favourite(0)));
+    assert_eq!((h.app.tablet.tool, h.app.tablet.eraser_mode, h.app.tablet.eraser_size), (Tool::Eraser, EraserMode::Area, 24.0));
+    h.message(Message::Tablet(Msg::Favourite(1)));
+    assert_eq!(h.app.tablet.tool, Tool::Space);
+    h.message(Message::Tablet(Msg::Favourite(3)));
+    assert_eq!((h.app.tablet.tool, h.app.tablet.fill_hatch), (Tool::Fill, true));
+    // Pens up to a second page; the bar shows six, a swipe across them shows the rest.
+    h.message(Message::Tablet(Msg::Tool(Tool::Pen)));
+    for c in 0..4 {
+        h.message(Message::Tablet(Msg::Color(c)));
+        h.message(Message::Tablet(Msg::AddFavourite));
+    }
+    assert_eq!(h.app.tablet.favourites.len(), 8);
+    assert_eq!(h.app.tablet.favourite_pages(), (1, 2), "the page the new one went on");
+    h.frame();
+    let row = h.bounds_of(n0te_desktop::tablet::toolbar::tool_id("favourites")).expect("the favourites in the bar");
+    let (from, to) = (Point::new(row.x + row.width * 0.2, row.center_y()), Point::new(row.x + row.width * 0.2 + 80.0, row.center_y()));
+    drag(&mut h, from, to, 6);
+    assert_eq!(h.app.tablet.favourite_pages().0, 0, "swiped back to the first page");
 }
 
 #[test]

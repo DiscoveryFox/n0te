@@ -201,24 +201,49 @@ object Tools {
     fun resetPalette() { Palettes.defaults[palette].copyInto(palettes[palette]); prefs?.edit()?.apply { for (i in 0 until 6) remove("p${palette}ink$i") }?.apply() }
 
     /**
-     * A favourite pen: the tool (pen or marker), pen type, colour and width, picked with one tap.
-     * Kept per device ("fav": entries "P|FOUNTAIN|ARGB|width" separated by ';').
+     * A favourite: a tool as it was set, picked again with one tap. [tool]: "P" pen, "M" marker
+     * (pen type, colour, width, line), "E" eraser ([mode] "stroke"/"area", [width] its size, 0
+     * automatic), "S" a way to select ([mode] free/rect/snip/space), "T" tape (colour, width),
+     * "F" filling (colour, [mode] "tint"/"hatch"), "L" the laser. Kept per device ("fav":
+     * entries separated by ';'): pens as before ("P|FOUNTAIN|ARGB|width|dash"), the other tools
+     * in forms an older app drops ("E|area|12.0", "S|rect", "T|ARGB|20.0", "F|ARGB|hatch", "L").
      */
-    data class Favourite(val marker: Boolean, val pen: PenType, val color: Int, val width: Float, val dash: Int = 0) {
-        fun encode() = "${if (marker) "M" else "P"}|${pen.name}|${color.toLong() and 0xFFFFFFFFL}|$width|$dash"
+    data class Favourite(val tool: String, val pen: PenType = PenType.FOUNTAIN, val color: Int = 0, val width: Float = 0f, val dash: Int = 0, val mode: String = "") {
+        constructor(marker: Boolean, pen: PenType, color: Int, width: Float, dash: Int = 0) : this(if (marker) "M" else "P", pen, color, width, dash)
+        val marker get() = tool == "M"
+        val isPen get() = tool == "P" || tool == "M"
+        fun encode() = when (tool) {
+            "E" -> "E|$mode|$width"
+            "S" -> "S|$mode"
+            "T" -> "T|${color.toLong() and 0xFFFFFFFFL}|$width"
+            "F" -> "F|${color.toLong() and 0xFFFFFFFFL}|$mode"
+            "L" -> "L"
+            else -> "$tool|${pen.name}|${color.toLong() and 0xFFFFFFFFL}|$width|$dash"
+        }
         companion object {
+            val SELECT_MODES = setOf("free", "rect", "snip", "space")
             fun decode(s: String): Favourite? {
                 val f = s.split('|')
+                fun argb(v: String) = v.toLongOrNull()?.toInt()?.let { it or 0xFF000000.toInt() }
+                when (f[0]) {
+                    "E" -> if (f.size == 3) return Favourite("E", mode = if (f[1] == "area") "area" else "stroke", width = f[2].toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 60f) ?: return null)
+                    "S" -> return if (f.size == 2 && f[1] in SELECT_MODES) Favourite("S", mode = f[1]) else null
+                    "T" -> if (f.size == 3) return Favourite("T", color = argb(f[1]) ?: return null, width = f[2].toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(MIN_W, 80f) ?: return null)
+                    "F" -> if (f.size == 3) return Favourite("F", color = argb(f[1]) ?: return null, mode = if (f[2] == "hatch") "hatch" else "tint")
+                    "L" -> return if (f.size == 1) Favourite("L") else null
+                }
                 if (f.size != 4 && f.size != 5) return null
                 val pen = runCatching { PenType.valueOf(f[1]) }.getOrNull() ?: return null
-                val color = f[2].toLongOrNull()?.toInt() ?: return null
+                val color = argb(f[2]) ?: return null
                 val width = f[3].toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(MIN_W, MAX_W) ?: return null
-                return Favourite(f[0] == "M", pen, color or 0xFF000000.toInt(), width, f.getOrNull(4)?.toIntOrNull()?.coerceIn(0, 3) ?: 0)
+                return Favourite(f[0] == "M", pen, color, width, f.getOrNull(4)?.toIntOrNull()?.coerceIn(0, 3) ?: 0)
             }
         }
     }
 
-    const val MAX_FAVOURITES = 6
+    /** At most this many favourites, six to a page of the bar (a swipe pages through them). */
+    const val MAX_FAVOURITES = 18
+    const val FAVOURITES_PAGE = 6
     val favourites = ArrayList<Favourite>()
     private fun loadFavourites() {
         favourites.clear()

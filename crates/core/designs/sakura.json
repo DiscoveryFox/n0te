@@ -24,5 +24,6 @@
   "shadows": true,
   "decorations": [
     { "kind": "petals", "colors": ["#f9a8c2", "#fbcfe0", "#f472a6"], "amount": 0.45 }
-  ]
+  ],
+  "preview": { "mark": "✿", "pattern": "waves" }
 }

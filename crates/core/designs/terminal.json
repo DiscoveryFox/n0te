@@ -24,5 +24,6 @@
   "shadows": false,
   "decorations": [
     { "kind": "scanlines", "colors": ["#39ff6a"], "amount": 0.35 }
-  ]
+  ],
+  "preview": { "mark": ">_", "pattern": "lines" }
 }

@@ -185,9 +185,36 @@ impl App {
         }
         let Some(o) = self.pane_ref(key) else { return };
         let v = o.camera.view_rect();
-        // Another instrument where the last one lay (and as it was turned).
+        // Another instrument where the last one lay (and as it was turned), as large as it was made.
         let (cx, cy, angle) = keep.filter(|k| k.0 == key).map_or(((v.x0 + v.x1) / 2.0, (v.y0 + v.y1) / 2.0, 0.0), |k| (k.1, k.2, k.3));
-        self.tablet.ruler = Some((key, tools::Ruler { angle, ..tools::Ruler::new(tools::instrument_kind(self.tablet.instrument), cx, cy) }));
+        let scale = self.tablet.instrument_scales[self.tablet.instrument.min(2) as usize];
+        self.tablet.ruler = Some((key, tools::Ruler { angle, ..tools::Ruler::new(tools::instrument_kind(self.tablet.instrument), cx, cy) }.scaled(scale)));
+    }
+
+    /// "An Ansicht anpassen": the instrument sized and placed to lie whole in the middle of its
+    /// pane's view (very large or far out of sight when zoomed in, it is usable again).
+    pub(crate) fn fit_instrument(&mut self) {
+        let Some((key, r)) = self.tablet.ruler else { return };
+        let Some(o) = self.pane_ref(key) else { return };
+        let f = r.fitted(o.camera.view_rect());
+        self.tablet.ruler = Some((key, f));
+        self.tablet.keep_scale(&f);
+    }
+
+    /// The pen down on the instrument's grip (within [`tools::GRIP_HIT_PX`]): it resizes the
+    /// instrument from now on (see [`App::extras_move`]).
+    pub(crate) fn grip_down(&mut self, key: crate::split::PaneKey, cam: &crate::pages::Camera, at: Point) -> bool {
+        let Some((k, r)) = self.tablet.ruler else { return false };
+        if k != key || self.tablet.compass.is_some() {
+            return false;
+        }
+        let (gx, gy) = r.grip();
+        let g = r.page(gx, gy);
+        if (g.0 - at.x).hypot(g.1 - at.y) * cam.zoom > tools::GRIP_HIT_PX {
+            return false;
+        }
+        self.tablet.gripping = Some((key, r, (at.x, at.y)));
+        true
     }
 
     // --- the paint bucket ------------------------------------------------------------------------
@@ -942,6 +969,14 @@ impl App {
     /// The pen moved to window point `p`: a "+", space or the magnifier's corner it holds follow.
     /// Whether it held one.
     pub(crate) fn extras_move(&mut self, p: Point) -> bool {
+        if let Some((key, r0, from)) = self.tablet.gripping {
+            if let Some(cam) = super::pane_camera(&self.screen, key) {
+                let at = cam.to_page(iced::Rectangle::new(cam.origin, cam.viewport), p);
+                let r = r0.grip_dragged(from, (at.x, at.y));
+                self.tablet.ruler = Some((key, r));
+            }
+            return true;
+        }
         if let Some(h) = &mut self.tablet.handle {
             let (dx, dy) = (p.x - h.down.x, p.y - h.down.y);
             h.drag = match h.handle.dir {
@@ -1006,6 +1041,12 @@ impl App {
     /// The pen lifted: a "+" adds its page (unless dragged back), space goes in, the
     /// magnifier's corner is let go. Whether one of them had the pen.
     pub(crate) fn extras_up(&mut self) -> bool {
+        if self.tablet.gripping.take().is_some() {
+            if let Some((_, r)) = self.tablet.ruler {
+                self.tablet.keep_scale(&r);
+            }
+            return true;
+        }
         if let Some(h) = self.tablet.handle.take() {
             if h.drag > -HANDLE_CANCEL {
                 self.add_page_at(h.pane, &h.handle);

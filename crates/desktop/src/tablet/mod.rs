@@ -70,10 +70,14 @@ pub enum Msg {
     Palette(usize),
     /// The pen's line: solid, dashed, dotted, dash-dot.
     Dash(u8),
-    /// Picks a favourite pen (its index); keys 1–6 do too.
+    /// Picks a favourite (its index); keys 1–6 do too (on the page shown).
     Favourite(usize),
-    /// Keeps the pen as it is now as a favourite.
+    /// Keeps the tool as it is now as a favourite.
     AddFavourite,
+    /// Keeps filling with the colour in use (a tint or hatching) as a favourite.
+    AddFillFavourite,
+    /// The next (1) or the previous (-1) page of favourites (a swipe across them).
+    FavouritePage(i32),
     /// Lets go of a favourite (right click or the pen's side button on it).
     RemoveFavourite(usize),
     EraserMode(EraserMode),
@@ -100,6 +104,8 @@ pub enum Msg {
     Instrument(u8),
     /// How opaque the instruments are (the instrument menu's slider).
     InstrumentOpacity(f32),
+    /// "An Ansicht anpassen": the instrument sized and placed to lie whole in the view.
+    InstrumentFit,
     /// The writing magnifier on / off.
     Loupe(bool),
     /// Its frame back or on along the line.
@@ -154,15 +160,15 @@ struct Drawing {
     /// Samples already sent live, and how many live messages went out.
     sent: usize,
     seq: u32,
-    /// Where the pen last settled (shapes snap when it rests there long enough).
+    /// Where the pen last settled (shapes snap when it rests there long enough; the hold
+    /// checks run again while it rests on).
     rest: snap::Rest,
-    /// The hold checks that already ran since the pen settled: (shape, arrow).
-    fired: (bool, bool),
     /// The stroke snapped to a shape and follows the pen while it stays down.
     held: Option<snap::Held>,
     snapped: bool,
-    /// When the pen went down (for the hold timers), in the stroke's own milliseconds.
-    started: std::time::Instant,
+    /// The hold timers' clock: the latest sample's time (the stroke's own ms) and when it came;
+    /// between samples the time counts on from there (one clock, the samples').
+    clock: (u32, std::time::Instant),
     /// The strokes around it as possible lines for arrowheads (ids alongside) and the area they
     /// were read from, read when first needed.
     lines: Option<(n0te_core::ink::Rect, (Vec<String>, Vec<n0te_core::arrows::LineStroke>))>,
@@ -173,6 +179,16 @@ struct Drawing {
     /// Along the ruler's edge (-1 top, 1 bottom; 0 free).
     edge: i8,
 }
+
+impl Drawing {
+    /// Now on the hold timers' clock (the stroke's own ms).
+    fn now_ms(&self) -> u32 {
+        self.clock.0.saturating_add(self.clock.1.elapsed().as_millis().min(u32::MAX as u128) as u32)
+    }
+}
+
+/// How long the ring that shows a snap (no buzz on a pen laptop) takes to fade.
+pub const PULSE: std::time::Duration = std::time::Duration::from_millis(420);
 
 /// The eraser under way.
 struct Erasing {
@@ -246,33 +262,77 @@ pub struct Selection {
     pub bounds: n0te_core::ink::Rect,
 }
 
-/// n0te Tablet's state (in [`App`]; unused in n0te Laptop).
-/// A favourite pen: marker or pen, its type, palette, colour and width slot.
+/// A favourite: a tool as it was set, picked again with one click.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Favourite {
-    pub dash: u8,
-    pub marker: bool,
-    pub pen: PenType,
-    pub palette: usize,
-    pub color: usize,
-    pub width: usize,
+pub enum Favourite {
+    /// The pen or the marker: its type, palette, colour and width slot, its line.
+    Pen { marker: bool, pen: PenType, palette: usize, color: usize, width: usize, dash: u8 },
+    /// The eraser: whole strokes or only an area, its size (px).
+    Eraser { area: bool, size: u16 },
+    /// A way to select: the lasso, or putting space in.
+    Select(Tool),
+    Laser,
+    /// The paint bucket: a colour, as a tint or hatched.
+    Fill { palette: usize, color: usize, hatch: bool },
 }
 
-/// At most this many favourites.
-pub const MAX_FAVOURITES: usize = 6;
+/// At most this many favourites, this many to a page of the bar (a swipe pages through them).
+pub const MAX_FAVOURITES: usize = 18;
+pub const FAVOURITES_PAGE: usize = 6;
 
 impl Favourite {
+    /// As kept in tablet.conf. Pens as before ("P|pen|palette|colour|width|line", "M|…"); the
+    /// other tools in forms an older app drops ("E|area|12", "S|lasso", "L", "F|0|3|1").
     fn key(&self) -> String {
-        format!("{}|{}|{}|{}|{}|{}", if self.marker { "M" } else { "P" }, self.pen.key(), self.palette, self.color, self.width, self.dash)
+        match *self {
+            Favourite::Pen { marker, pen, palette, color, width, dash } => format!("{}|{}|{palette}|{color}|{width}|{dash}", if marker { "M" } else { "P" }, pen.key()),
+            Favourite::Eraser { area, size } => format!("E|{}|{size}", if area { "area" } else { "stroke" }),
+            Favourite::Select(t) => format!("S|{}", if t == Tool::Space { "space" } else { "lasso" }),
+            Favourite::Laser => "L".into(),
+            Favourite::Fill { palette, color, hatch } => format!("F|{palette}|{color}|{}", u8::from(hatch)),
+        }
     }
     fn from_key(s: &str) -> Option<Favourite> {
         let f: Vec<&str> = s.split('|').collect();
+        let n = pens::PALETTES.len();
         let (m, pen, palette, color, width, dash) = match f.as_slice() {
+            ["E", mode, size] => return Some(Favourite::Eraser { area: *mode == "area", size: size.parse::<f32>().ok().filter(|s| s.is_finite())?.clamp(3.0, 60.0) as u16 }),
+            ["S", "space"] => return Some(Favourite::Select(Tool::Space)),
+            ["S", "lasso"] => return Some(Favourite::Select(Tool::Lasso)),
+            ["L"] => return Some(Favourite::Laser),
+            ["F", pa, c, h] => return Some(Favourite::Fill { palette: pa.parse::<usize>().ok()? % n, color: c.parse::<usize>().ok()? % 6, hatch: *h == "1" }),
             [m, p, pa, c, w] => (*m, *p, *pa, *c, *w, "0"),
             [m, p, pa, c, w, d] => (*m, *p, *pa, *c, *w, *d),
             _ => return None,
         };
-        Some(Favourite { dash: dash.parse::<u8>().unwrap_or(0).min(3), marker: m == "M", pen: PenType::from_key(pen)?, palette: palette.parse::<usize>().ok()? % pens::PALETTES.len(), color: color.parse::<usize>().ok()? % 6, width: width.parse::<usize>().ok()? % 4 })
+        Some(Favourite::Pen { dash: dash.parse::<u8>().unwrap_or(0).min(3), marker: m == "M", pen: PenType::from_key(pen)?, palette: palette.parse::<usize>().ok()? % n, color: color.parse::<usize>().ok()? % 6, width: width.parse::<usize>().ok()? % 4 })
+    }
+}
+
+#[cfg(test)]
+mod favourite_tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_of_favourite_is_kept_and_old_ones_still_load() {
+        let all = [
+            Favourite::Pen { marker: false, pen: PenType::Fountain, palette: 1, color: 2, width: 3, dash: 1 },
+            Favourite::Pen { marker: true, pen: PenType::Ballpoint, palette: 0, color: 4, width: 0, dash: 0 },
+            Favourite::Eraser { area: true, size: 24 },
+            Favourite::Eraser { area: false, size: 10 },
+            Favourite::Select(Tool::Lasso),
+            Favourite::Select(Tool::Space),
+            Favourite::Laser,
+            Favourite::Fill { palette: 0, color: 5, hatch: true },
+        ];
+        for f in all {
+            assert_eq!(Favourite::from_key(&f.key()), Some(f), "{}", f.key());
+        }
+        // As older versions kept pens (five and six fields).
+        assert!(matches!(Favourite::from_key("P|FOUNTAIN|0|2|1"), Some(Favourite::Pen { marker: false, dash: 0, .. })));
+        // Unknown kinds (from a newer version) are dropped.
+        assert_eq!(Favourite::from_key("X|whatever"), None);
+        assert_eq!(Favourite::from_key("S|snip"), None);
     }
 }
 
@@ -294,10 +354,18 @@ pub struct CompassState {
 pub const BARREL: [(&str, &str); 5] = [("erase", "Radieren"), ("mark", "Markieren"), ("select", "Auswählen"), ("laser", "Laserpointer"), ("none", "Nichts")];
 
 pub struct Tablet {
+    /// A stroke just snapped to a shape while the pen is held: the ring pulsing out from the pen
+    /// (pane, page point, since when).
+    pub pulse: Option<(PaneKey, Point, std::time::Instant)>,
     /// The instrument the ruler button lays down (0 ruler, 1 Geodreieck, 2 protractor, 3 compass).
     pub instrument: u8,
     /// How opaque an instrument's body is (core instruments::OPACITY by default).
     pub instrument_opacity: f32,
+    /// How large each instrument is made (ruler, Geodreieck, protractor; 1 true size), kept.
+    pub instrument_scales: [f32; 3],
+    /// The pen on an instrument's grip, resizing it: the pane, the instrument as it was, where
+    /// the pen went down (page points).
+    pub(crate) gripping: Option<(PaneKey, tools::Ruler, (f32, f32))>,
     /// The bucket hatches (else a see-through tint).
     pub fill_hatch: bool,
     /// What the pen's barrel button does while held (as on the tablet): "erase", "mark",
@@ -309,6 +377,8 @@ pub struct Tablet {
     pub dash: u8,
     /// Favourite pens, picked with one tap (or keys 1–6).
     pub favourites: Vec<Favourite>,
+    /// The page of favourites the bar shows ([`FAVOURITES_PAGE`] to a page).
+    pub fav_page: usize,
     pub tool: Tool,
     /// The tool before the current one (the Apple Pencil's double tap switches back to it).
     pub last_tool: Tool,
@@ -383,9 +453,13 @@ impl Default for Tablet {
             finger_draws: false,
             write_flow: false,
             favourites: Vec::new(),
+            fav_page: 0,
             dash: 0,
             instrument: 0,
+            pulse: None,
             instrument_opacity: n0te_core::instruments::OPACITY,
+            instrument_scales: [1.0; 3],
+            gripping: None,
             fill_hatch: false,
             barrel: "erase",
             compass: None,
@@ -432,7 +506,23 @@ impl Tablet {
 
     /// The pen as it is now as a favourite (None for the other tools).
     pub fn current_favourite(&self) -> Option<Favourite> {
-        matches!(self.tool, Tool::Pen | Tool::Marker).then_some(Favourite { dash: if self.tool == Tool::Marker { 0 } else { self.dash }, marker: self.tool == Tool::Marker, pen: self.pen, palette: self.palette, color: self.color, width: self.width })
+        Some(match self.tool {
+            Tool::Pen | Tool::Marker => {
+                let marker = self.tool == Tool::Marker;
+                Favourite::Pen { dash: if marker { 0 } else { self.dash }, marker, pen: self.pen, palette: self.palette, color: self.color, width: self.width }
+            }
+            Tool::Eraser => Favourite::Eraser { area: self.eraser_mode == EraserMode::Area, size: self.eraser_size.round().clamp(3.0, 60.0) as u16 },
+            Tool::Lasso | Tool::Space => Favourite::Select(self.tool),
+            Tool::Laser => Favourite::Laser,
+            Tool::Fill => Favourite::Fill { palette: self.palette, color: self.color, hatch: self.fill_hatch },
+            Tool::Text => return None,
+        })
+    }
+
+    /// The page of favourites the bar shows (0…), and how many pages there are.
+    pub fn favourite_pages(&self) -> (usize, usize) {
+        let pages = self.favourites.len().div_ceil(FAVOURITES_PAGE).max(1);
+        (self.fav_page.min(pages - 1), pages)
     }
 
 /// Where the tool choice is kept: tablet.conf next to the app's settings.
@@ -480,6 +570,11 @@ impl Tablet {
                 "dash" => t.dash = v.parse::<u8>().unwrap_or(0).min(3),
                 "instrument" => t.instrument = v.parse::<u8>().unwrap_or(0).min(3),
                 "instrument_opacity" => t.instrument_opacity = v.parse::<f32>().ok().filter(|o| o.is_finite()).map_or(n0te_core::instruments::OPACITY, |o| o.clamp(n0te_core::instruments::OPACITY_MIN, n0te_core::instruments::OPACITY_MAX)),
+                "instrument_scales" => {
+                    for (i, s) in v.split(',').filter_map(|s| s.trim().parse::<f32>().ok()).take(3).enumerate() {
+                        t.instrument_scales[i] = n0te_core::instruments::Instrument::new(n0te_core::instruments::Kind::Ruler, 0.0, 0.0).scaled(s).size();
+                    }
+                }
                 "fill_hatch" => t.fill_hatch = v == "1",
                 "barrel" => t.barrel = BARREL.iter().find(|(k, _)| *k == v).map_or("erase", |(k, _)| k),
                 "favourites" => t.favourites = v.split(';').filter_map(Favourite::from_key).take(MAX_FAVOURITES).collect(),
@@ -502,7 +597,7 @@ impl Tablet {
         let widths = self.widths.iter().map(|w| format!("{w:.2}")).collect::<Vec<_>>().join(",");
         let f = &self.fountain;
         let text = format!(
-            "pen={}\ntool={tool}\npalette={}\ncolor={}\nwidth={}\nwidths={widths}\neraser={}\neraser_size={:.1}\nfp_sensitivity={:.2}\nfp_speed={:.2}\nfp_nib={}\nfp_taper={}\npencil_opacity={:.2}\nfinger_draws={}\nwrite_flow={}\nfavourites={}\ndash={}\ninstrument={}\ninstrument_opacity={:.2}\nfill_hatch={}\nbarrel={}\n",
+            "pen={}\ntool={tool}\npalette={}\ncolor={}\nwidth={}\nwidths={widths}\neraser={}\neraser_size={:.1}\nfp_sensitivity={:.2}\nfp_speed={:.2}\nfp_nib={}\nfp_taper={}\npencil_opacity={:.2}\nfinger_draws={}\nwrite_flow={}\nfavourites={}\ndash={}\ninstrument={}\ninstrument_opacity={:.2}\ninstrument_scales={}\nfill_hatch={}\nbarrel={}\n",
             self.pen.key(),
             self.palette,
             self.color,
@@ -520,6 +615,7 @@ impl Tablet {
             self.dash,
             self.instrument,
             self.instrument_opacity,
+            self.instrument_scales.iter().map(|s| format!("{s:.3}")).collect::<Vec<_>>().join(","),
             u8::from(self.fill_hatch),
             self.barrel,
         );
@@ -614,7 +710,7 @@ impl App {
     pub(crate) fn on_tablet(&mut self, m: Msg) -> Task<Message> {
         let remember = matches!(
             m,
-            Msg::Tool(_) | Msg::Pen(_) | Msg::Color(_) | Msg::Width(_) | Msg::Palette(_) | Msg::EraserMode(_) | Msg::FingerDraws(_) | Msg::WriteFlow(_) | Msg::Favourite(_) | Msg::AddFavourite | Msg::RemoveFavourite(_) | Msg::Dash(_) | Msg::Instrument(_) | Msg::InstrumentOpacity(_) | Msg::SetWidth(..) | Msg::EraserSize(_) | Msg::FillHatch(_) | Msg::Barrel(_) | Msg::Fountain(_)
+            Msg::Tool(_) | Msg::Pen(_) | Msg::Color(_) | Msg::Width(_) | Msg::Palette(_) | Msg::EraserMode(_) | Msg::FingerDraws(_) | Msg::WriteFlow(_) | Msg::Favourite(_) | Msg::AddFavourite | Msg::AddFillFavourite | Msg::RemoveFavourite(_) | Msg::Dash(_) | Msg::Instrument(_) | Msg::InstrumentOpacity(_) | Msg::SetWidth(..) | Msg::EraserSize(_) | Msg::FillHatch(_) | Msg::Barrel(_) | Msg::Fountain(_)
         );
         // A choice in a menu closes it (sliders and switches keep it open).
         // Not a palette: its menu pages through them (arrows, names, swipes) and stays open.
@@ -623,6 +719,11 @@ impl App {
         }
         if let Msg::Tool(t @ (Tool::Space | Tool::Lasso)) = m {
             self.chrome.select_space = t == Tool::Space;
+        }
+        if let Msg::Favourite(i) = m
+            && let Some(Favourite::Select(t)) = self.tablet.favourites.get(i)
+        {
+            self.chrome.select_space = *t == Tool::Space;
         }
         if let Msg::Tool(t) = m
             && t != Tool::Space
@@ -665,16 +766,45 @@ impl App {
                 }
             }
             Msg::Favourite(i) => {
-                if let Some(f) = t.favourites.get(i).copied() {
-                    t.tool = if f.marker { Tool::Marker } else { Tool::Pen };
-                    t.pen = f.pen;
-                    t.palette = f.palette;
-                    t.color = f.color;
-                    t.width = f.width;
-                    if !f.marker {
-                        t.dash = f.dash;
+                match t.favourites.get(i).copied() {
+                    Some(Favourite::Pen { marker, pen, palette, color, width, dash }) => {
+                        t.tool = if marker { Tool::Marker } else { Tool::Pen };
+                        t.pen = pen;
+                        t.palette = palette;
+                        t.color = color;
+                        t.width = width;
+                        if !marker {
+                            t.dash = dash;
+                        }
                     }
-                    t.selection = None;
+                    Some(Favourite::Eraser { area, size }) => {
+                        t.tool = Tool::Eraser;
+                        t.eraser_mode = if area { EraserMode::Area } else { EraserMode::Stroke };
+                        t.eraser_size = size as f32;
+                    }
+                    Some(Favourite::Select(tool)) => t.tool = tool,
+                    Some(Favourite::Laser) => t.tool = Tool::Laser,
+                    Some(Favourite::Fill { palette, color, hatch }) => {
+                        t.tool = Tool::Fill;
+                        t.palette = palette;
+                        t.color = color;
+                        t.fill_hatch = hatch;
+                    }
+                    None => return Task::none(),
+                }
+                t.selection = None;
+            }
+            Msg::FavouritePage(d) => {
+                let (at, pages) = t.favourite_pages();
+                t.fav_page = (at as i32 + d).rem_euclid(pages as i32) as usize;
+            }
+            Msg::AddFillFavourite => {
+                let f = Favourite::Fill { palette: t.palette, color: t.color, hatch: t.fill_hatch };
+                if !t.favourites.contains(&f) && t.favourites.len() < MAX_FAVOURITES {
+                    t.favourites.push(f);
+                    t.fav_page = (t.favourites.len() - 1) / FAVOURITES_PAGE;
+                    self.chrome.menu = None;
+                    self.say(crate::i18n::tr("Als Favorit gemerkt · Rechtsklick entfernt").to_string());
                 }
             }
             Msg::Dash(d) => {
@@ -687,12 +817,14 @@ impl App {
                     && t.favourites.len() < MAX_FAVOURITES
                 {
                     t.favourites.push(f);
+                    t.fav_page = (t.favourites.len() - 1) / FAVOURITES_PAGE;
                     self.say(crate::i18n::tr("Als Favorit gemerkt · Rechtsklick entfernt").to_string());
                 }
             }
             Msg::RemoveFavourite(i) => {
                 if i < t.favourites.len() {
                     t.favourites.remove(i);
+                    t.fav_page = t.favourite_pages().0;
                 }
             }
             Msg::Width(i) => {
@@ -740,6 +872,7 @@ impl App {
             Msg::Frame => self.tablet_frame(),
             Msg::Ruler(on) => self.set_ruler(on),
             Msg::InstrumentOpacity(o) => self.tablet.instrument_opacity = o.clamp(n0te_core::instruments::OPACITY_MIN, n0te_core::instruments::OPACITY_MAX),
+            Msg::InstrumentFit => self.fit_instrument(),
             Msg::Instrument(k) => {
                 // The one on the page picked again: laid anew in the middle of the view (it stayed
                 // where it was, also out of sight).
@@ -896,6 +1029,7 @@ impl App {
             Msg::RulerMoved(key, r) => {
                 if self.tablet.ruler.is_some_and(|(k, _)| k == key) {
                     self.tablet.ruler = Some((key, r));
+                    self.tablet.keep_scale(&r);
                 }
             }
             Msg::Loupe(on) => self.set_loupe(on),
@@ -961,6 +1095,10 @@ impl App {
         }
         // A "+" beside the current row: a page there (tap, or drag outwards).
         if self.handle_down(key, &cam, p) {
+            return Task::none();
+        }
+        // The instrument's grip: dragging it makes the instrument larger or smaller.
+        if self.grip_down(key, &cam, at) {
             return Task::none();
         }
         self.pen_down_at(e, s, key, cam, at, None)
@@ -1081,10 +1219,9 @@ impl App {
                     sent: 0,
                     seq: 0,
                     rest: snap::Rest::new(local.0, local.1, 0),
-                    fired: (false, false),
                     held: None,
                     snapped: false,
-                    started: std::time::Instant::now(),
+                    clock: (0, std::time::Instant::now()),
                     lines: None,
                     replaces: Vec::new(),
                     map,
@@ -1182,6 +1319,7 @@ impl App {
             }
             let (x, y) = (at.x - d.origin.0, at.y - d.origin.1);
             let t = s.t_ms.wrapping_sub(d.t0);
+            d.clock = (t, std::time::Instant::now());
             // Snapped: the shape follows the pen (a line's end, a box's corner).
             if let Some(h) = &mut d.held {
                 let u = h.pen_at(x, y, t, cam.zoom, 1.0);
@@ -1195,9 +1333,7 @@ impl App {
                 return;
             }
             // Moving on from where it rested: the hold checks start over.
-            if d.rest.moved(x, y, t, cam.zoom) {
-                d.fired = (false, false);
-            }
+            d.rest.moved(x, y, t, snap::still(cam.zoom, 0.0));
             // Skip samples that hardly move (a resting pen floods them).
             if d.points.last().is_some_and(|p| (p.x - x).hypot(p.y - y) < snap::MIN_STEP_PX / cam.zoom) {
                 return;
@@ -1292,13 +1428,13 @@ impl App {
             }
             // Rested long enough before lifting: a shape or an arrowhead after all.
             let mut changed = d.snapped;
-            let held = (d.started.elapsed().as_millis() as u32).saturating_sub(d.rest.since());
+            let held = d.rest.held_ms(d.now_ms());
             // Only a pen resting before it lifts makes a shape or a head (else nothing to read);
             // never along the ruler.
             if !d.snapped && d.edge == 0 && d.points.len() > 4 && held > snap::LIFT_HOLD_MS {
                 let zoom = pane_camera(&self.screen, d.pane).map(|c| c.zoom).unwrap_or(1.0);
                 let lines = self.drawing_lines(&mut d);
-                if let Some(sn) = snap::on_lift(&d.points, zoom, held, &lines.1, self.tablet.snap_options()) {
+                if let Some(sn) = snap::on_lift(&d.points, snap::still(zoom, 0.0), held, &lines.1, self.tablet.snap_options()) {
                     if let Some(i) = sn.delete
                         && let Some(id) = lines.0.get(i)
                     {
@@ -1684,6 +1820,16 @@ impl Tablet {
     pub fn snap_options(&self) -> snap::Options {
         snap::Options { shapes: true, arrows: true, pen: self.tool == Tool::Pen }
     }
+
+    /// Remembers how large the instrument `r` was made (each kind its own size, kept).
+    pub(crate) fn keep_scale(&mut self, r: &tools::Ruler) {
+        let k = match r.kind {
+            tools::InstrumentKind::Ruler => 0,
+            tools::InstrumentKind::SetSquare => 1,
+            tools::InstrumentKind::Protractor => 2,
+        };
+        self.instrument_scales[k] = r.size();
+    }
 }
 
 impl App {
@@ -1719,28 +1865,22 @@ impl App {
         d.lines.as_ref().map(|l| l.1.clone()).unwrap_or_default()
     }
 
-    /// Every frame while the pen draws: the hold timers (a shape after 0.5 s at rest, an arrow
-    /// after 0.9 s), as on the tablet.
+    /// Every frame while the pen draws: the hold checks (a shape from 0.5 s at rest, an arrow
+    /// from 0.9 s, looked at again every 0.1 s while the pen rests on), as on the tablet.
     pub(crate) fn tablet_frame(&mut self) {
         self.loupe_timer();
         self.flow_timer();
+        if self.tablet.pulse.as_ref().is_some_and(|p| p.2.elapsed() >= PULSE) {
+            self.tablet.pulse = None;
+        }
         let Some(mut d) = self.tablet.drawing.take() else { return };
         if !d.snapped && d.edge == 0 && d.points.len() >= 5 {
-            let held = (d.started.elapsed().as_millis() as u32).saturating_sub(d.rest.since());
             let o = self.tablet.snap_options();
-            let due = if !d.fired.0 && held >= snap::SHAPE_HOLD_MS {
-                d.fired.0 = true;
-                Some(snap::Hold::Shape)
-            } else if o.arrows && !d.fired.1 && held >= snap::ARROW_HOLD_MS {
-                d.fired.1 = true;
-                Some(snap::Hold::Arrow)
-            } else {
-                None
-            };
-            if let Some(hold) = due {
+            let now = d.now_ms();
+            if let Some(hold) = d.rest.due(now, o.arrows) {
                 let zoom = pane_camera(&self.screen, d.pane).map(|c| c.zoom).unwrap_or(1.0);
                 let lines = self.drawing_lines(&mut d);
-                if let Some(sn) = snap::on_hold(hold, &d.points, zoom, &lines.1, o) {
+                if let Some(sn) = snap::on_hold(hold, &d.points, snap::still(zoom, 0.0), &lines.1, o) {
                     if let Some(i) = sn.delete
                         && let Some(id) = lines.0.get(i)
                     {
@@ -1755,6 +1895,8 @@ impl App {
                     d.held = snap::Held::new(&sn.shape, pen.0, pen.1);
                     d.points = sn.shape.points;
                     d.snapped = true;
+                    // No buzz on a pen laptop: a ring pulses out from the pen instead.
+                    self.tablet.pulse = Some((d.pane, Point::new(pen.0 + d.origin.0, pen.1 + d.origin.1), std::time::Instant::now()));
                 }
             }
         }
@@ -1772,13 +1914,11 @@ impl App {
             && d.edge == 0
             && d.points.len() >= 5
         {
-            let rested = d.started + std::time::Duration::from_millis(d.rest.since() as u64);
-            if !d.fired.0 {
-                at(rested + std::time::Duration::from_millis(snap::SHAPE_HOLD_MS as u64));
-            }
-            if self.tablet.snap_options().arrows && !d.fired.1 {
-                at(rested + std::time::Duration::from_millis(snap::ARROW_HOLD_MS as u64));
-            }
+            at(d.clock.1 + std::time::Duration::from_millis(d.rest.next_due().saturating_sub(d.clock.0) as u64));
+        }
+        // The snap's pulse: a frame now and then until it has faded.
+        if let Some(p) = &self.tablet.pulse {
+            at(std::time::Instant::now().min(p.2 + PULSE));
         }
         if let Some(t) = self.tablet.loupe.as_ref().and_then(|l| l.advance_at) {
             at(t);
@@ -1791,7 +1931,7 @@ impl App {
 
     /// Whether the hold timers need frames now.
     pub fn tablet_wants_frames(&self) -> bool {
-        self.tablet.drawing.as_ref().is_some_and(|d| !d.snapped) || self.tablet.loupe.as_ref().is_some_and(|l| l.advance_at.is_some()) || self.tablet.flow.as_ref().is_some_and(|f| f.due.is_some())
+        self.tablet.drawing.as_ref().is_some_and(|d| !d.snapped) || self.tablet.pulse.is_some() || self.tablet.loupe.as_ref().is_some_and(|l| l.advance_at.is_some()) || self.tablet.flow.as_ref().is_some_and(|f| f.due.is_some())
     }
 }
 

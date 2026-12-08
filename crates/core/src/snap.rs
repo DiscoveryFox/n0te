@@ -1,20 +1,22 @@
 //! When a stroke becomes a shape or an arrow, and what the pen does with it while it stays
-//! down: the rules around [`crate::shapes`] and [`crate::arrows`] as the Android tablet's
-//! NotebookView.kt applies them (`actionMove`, `trySnap`, `moveHeldLine`, `wiggle`,
-//! `moveHeldShape`, `commitInk`), for any view to follow:
+//! down: the same rules for n0te Tablet (Windows, iPad) and the Android tablet (through the FFI):
 //!
-//! 1. While the pen is down, a [`Rest`] tracks where it last settled. On every move event
-//!    (before the sample is appended) call [`Rest::moved`]; each time it returns true, (re)start
-//!    two timers: after [`SHAPE_HOLD_MS`] call [`on_hold`] with [`Hold::Shape`], after
-//!    [`ARROW_HOLD_MS`] with [`Hold::Arrow`].
+//! 1. While the pen is down, a [`Rest`] tracks where it last settled (within [`still`]: the
+//!    pen's tremor). On every move event (before the sample is appended) call [`Rest::moved`].
+//!    While it rests, [`Rest::due`] says when to look again (every [`HOLD_RETRY_MS`] from
+//!    [`SHAPE_HOLD_MS`] on) and which hold that is; call [`on_hold`] with it. Time is the
+//!    samples' own clock (ms since the stroke began); between samples the view counts on from
+//!    the last one.
 //! 2. When [`on_hold`] returns a [`Snap`], the stroke's samples become `snap.shape.points` at
-//!    once (light tick), the stroke `snap.delete` (an earlier barb) is deleted, and
-//!    [`Held::new`] says what moving the pen does from now on: a line's end follows it
+//!    once (a tick or a visible pulse), the stroke `snap.delete` (an earlier barb) is deleted,
+//!    and [`Held::new`] says what moving the pen does from now on: a line's end follows it
 //!    ([`HeldLine`]: 15°/45° snapping, a wiggle frees it), a closed shape's corner follows it
-//!    ([`HeldDrag`]: resize), an arrow stays as it is. The timers no longer matter.
+//!    ([`HeldDrag`]: resize), an arrow stays as it is. No more hold checks.
 //! 3. At pen-up of a stroke that did not snap: [`on_lift`] (the pen held still at the end
 //!    still makes a shape or a head). A stroke that snapped is stored as it shows.
 //!
+//! [`on_hold`] decides as [`on_lift`] does for the same rest, so what forms while the pen is
+//! held is what lifting would have made (only a head in the making waits for the arrow hold).
 //! Nothing snaps while a stroke runs along the ruler or after it crossed onto another page
 //! (the view checks that before calling).
 
@@ -24,11 +26,13 @@ use crate::arrows::{self, LineStroke};
 use crate::ink::InkPoint;
 use crate::shapes::{self, HeldShape, Shape, ShapeKind, atan2, hypot, round_half_up};
 
-/// How far the pen may stray (screen px) and still rest: [`Rest`], and `still` for the
-/// recognisers (`STILL_PX / scale` sheet points).
+/// How far the pen may stray (screen px) and still rest, at least: see [`still`].
 pub const STILL_PX: f32 = 6.0;
 /// The pen resting this long (from where it last moved off) snaps the stroke to a shape.
 pub const SHAPE_HOLD_MS: u32 = 500;
+/// While the pen keeps resting, the hold check runs again this often (its tremor adds samples,
+/// a head in the making may turn out to be none).
+pub const HOLD_RETRY_MS: u32 = 100;
 /// Arrows want a longer hold than shapes (writing pauses for half a second, not for a whole one).
 pub const ARROW_HOLD_MS: u32 = 900;
 /// At pen-up: the pen rested longer than this at the end (shapes, triangle heads).
@@ -66,29 +70,59 @@ impl Default for Options {
     }
 }
 
-/// Where the pen last settled while a stroke is drawn, and since when.
+/// How far (sheet points) the pen may stray and still rest, the view showing `scale` screen px
+/// per sheet point and `px_per_mm` screen px per millimetre of glass (0: unknown): [`STILL_PX`]
+/// or a millimetre, whichever is more (a hand trembles about that much, however fine the
+/// screen). Also the recognisers' `still`.
+pub fn still(scale: f32, px_per_mm: f32) -> f32 {
+    let px = if px_per_mm.is_finite() { STILL_PX.max(px_per_mm) } else { STILL_PX };
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    px / scale
+}
+
+/// Where the pen last settled while a stroke is drawn, since when, and when the hold check
+/// last looked at it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Rest {
     since: u32,
     x: f32,
     y: f32,
+    tried: Option<u32>,
 }
 
 impl Rest {
     /// The pen went down at (x, y) (sheet points) at `t_ms` (ms since the stroke began).
     pub fn new(x: f32, y: f32, t_ms: u32) -> Rest {
-        Rest { since: t_ms, x, y }
+        Rest { since: t_ms, x, y, tried: None }
     }
 
-    /// The pen at (x, y) at `t_ms`, the view showing `scale` screen px per sheet point: true when
-    /// it moved off where it rested (more than [`STILL_PX`]); it rests here from now on, so the
-    /// hold timers start over.
-    pub fn moved(&mut self, x: f32, y: f32, t_ms: u32, scale: f32) -> bool {
-        if hypot(x - self.x, y - self.y) > STILL_PX / scale {
-            *self = Rest { since: t_ms, x, y };
+    /// The pen at (x, y) at `t_ms`, `still` from [`still`]: true when it moved off where it
+    /// rested; it rests here from now on, so the hold checks start over.
+    pub fn moved(&mut self, x: f32, y: f32, t_ms: u32, still: f32) -> bool {
+        if hypot(x - self.x, y - self.y) > still {
+            *self = Rest::new(x, y, t_ms);
             true
         } else {
             false
+        }
+    }
+
+    /// At `now_ms`: the hold check to run now (it counts as run), or None. The first after
+    /// [`SHAPE_HOLD_MS`] of rest, then every [`HOLD_RETRY_MS`]; from [`ARROW_HOLD_MS`] on (with
+    /// `arrows`) as [`Hold::Arrow`].
+    pub fn due(&mut self, now_ms: u32, arrows: bool) -> Option<Hold> {
+        if now_ms < self.next_due() {
+            return None;
+        }
+        self.tried = Some(now_ms);
+        Some(if arrows && self.held_ms(now_ms) >= ARROW_HOLD_MS { Hold::Arrow } else { Hold::Shape })
+    }
+
+    /// When (ms since the stroke began) the next hold check is due, the pen resting on.
+    pub fn next_due(&self) -> u32 {
+        match self.tried {
+            None => self.since.saturating_add(SHAPE_HOLD_MS),
+            Some(t) => t.saturating_add(HOLD_RETRY_MS),
         }
     }
 
@@ -134,16 +168,16 @@ impl Snap {
     }
 }
 
-/// A hold timer fired while the stroke `points` (all of it so far) is being drawn: what it
-/// becomes, or None (it goes on as drawn). `scale`: screen px per sheet point; `lines`: the
-/// strokes on its page (without hidden ones) for heads at their ends, see [`LineStroke::of`].
-/// A head in the making (a V or a barb at a line's end) is left alone by the shapes: it waits
-/// for the arrow hold. NotebookView.kt `trySnap`.
-pub fn on_hold(hold: Hold, points: &[InkPoint], scale: f32, lines: &[LineStroke], o: Options) -> Option<Snap> {
+/// A hold check ([`Rest::due`]) while the stroke `points` (all of it so far) is being drawn:
+/// what it becomes, or None (it goes on as drawn; the check runs again while the pen rests).
+/// `still` from [`still`]; `lines`: the strokes on its page (without hidden ones) for heads at
+/// their ends, see [`LineStroke::of`]. The same as [`on_lift`] after that long a rest, except
+/// that a head in the making (a V or a barb at a line's end) is left alone at the shape hold:
+/// it waits for the arrow hold, which then makes a head, or a shape after all.
+pub fn on_hold(hold: Hold, points: &[InkPoint], still: f32, lines: &[LineStroke], o: Options) -> Option<Snap> {
     if !o.shapes || points.len() < 5 {
         return None;
     }
-    let still = STILL_PX / scale;
     let heads = o.arrows && o.pen && points.len() <= MAX_HEAD_SAMPLES;
     match hold {
         Hold::Shape => {
@@ -168,8 +202,8 @@ pub fn on_hold(hold: Hold, points: &[InkPoint], scale: f32, lines: &[LineStroke]
                     return Some(Snap::arrow(h, Some(first)));
                 }
             }
-            let r = shapes::trimmed(points, still)?;
-            arrows::from_stroke(&points[r], false).map(|h| Snap::arrow(h, None))
+            // As lifting after the long rest: a shape, or an arrow drawn in one stroke.
+            shapes::detect(points, still, true).map(|shape| Snap { shape, delete: None })
         }
     }
 }
@@ -179,12 +213,11 @@ pub fn on_hold(hold: Hold, points: &[InkPoint], scale: f32, lines: &[LineStroke]
 /// Held still at the end (only then: writing never turns into shapes): a head at a line's end
 /// (a V or two barbs after [`ARROW_HOLD_MS`], a triangle after [`LIFT_HOLD_MS`]), or a clean
 /// line, triangle, rectangle, ellipse, … (an arrow in one stroke after [`ARROW_HOLD_MS`]).
-/// NotebookView.kt `commitInk` (a scribble over ink that erases it is checked before this; the
+/// `still` from [`still`]. (A scribble over ink that erases it is checked before this; the
 /// fountain pen's thin lift-off ([`crate::pens::Fountain::taper_end`]) is for strokes that
-/// stayed as drawn).
-pub fn on_lift(points: &[InkPoint], scale: f32, held_ms: u32, lines: &[LineStroke], o: Options) -> Option<Snap> {
+/// stayed as drawn.)
+pub fn on_lift(points: &[InkPoint], still: f32, held_ms: u32, lines: &[LineStroke], o: Options) -> Option<Snap> {
     let n = points.len();
-    let still = STILL_PX / scale;
     let held = o.shapes && n > 3 && held_ms > LIFT_HOLD_MS;
     let held_long = held && o.arrows && held_ms > ARROW_HOLD_MS;
     let heads = o.pen && n <= MAX_HEAD_SAMPLES;
@@ -450,39 +483,87 @@ mod tests {
 
     const RECT: [(f32, f32); 5] = [(100.0, 100.0), (300.0, 100.0), (300.0, 220.0), (100.0, 220.0), (100.0, 100.0)];
 
+    /// `still` at 100 % on a screen of unknown density: 6 points.
+    const S: f32 = STILL_PX;
+
     #[test]
     fn the_pen_rests_until_it_moves_off() {
         let mut r = Rest::new(0.0, 0.0, 0);
-        assert!(!r.moved(5.9, 0.0, 10, 1.0));
-        assert!(r.moved(6.1, 0.0, 20, 1.0));
+        assert!(!r.moved(5.9, 0.0, 10, still(1.0, 0.0)));
+        assert!(r.moved(6.1, 0.0, 20, still(1.0, 0.0)));
         assert_eq!((r.since(), r.held_ms(620)), (20, 600));
         // Zoomed in twice: 6 screen px are 3 sheet points.
-        assert!(r.moved(9.2, 0.0, 30, 2.0));
+        assert!(r.moved(9.2, 0.0, 30, still(2.0, 0.0)));
         r.relocate(0.0, 0.0);
         assert_eq!(r.since(), 30);
-        assert!(!r.moved(2.9, 0.0, 40, 2.0));
+        assert!(!r.moved(2.9, 0.0, 40, still(2.0, 0.0)));
+    }
+
+    #[test]
+    fn the_rest_window_is_six_px_or_a_millimetre_of_glass() {
+        assert_eq!(still(1.0, 0.0), 6.0);
+        assert_eq!(still(2.0, 3.8), 3.0, "a laptop screen: 6 px are more than a millimetre");
+        // A dense tablet (12.6 px per mm): a millimetre, zoomed in twice 6.3 points.
+        assert!((still(2.0, 12.6) - 6.3).abs() < 1e-4);
+        assert_eq!(still(0.0, f32::NAN), 6.0, "nonsense in: the default");
+    }
+
+    #[test]
+    fn a_resting_pen_is_looked_at_again_and_again() {
+        let mut r = Rest::new(0.0, 0.0, 0);
+        assert_eq!(r.next_due(), SHAPE_HOLD_MS);
+        assert_eq!(r.due(499, true), None);
+        assert_eq!(r.due(500, true), Some(Hold::Shape));
+        assert_eq!(r.due(550, true), None, "not again at once");
+        assert_eq!(r.next_due(), 600);
+        assert_eq!(r.due(601, true), Some(Hold::Shape));
+        assert_eq!(r.due(905, true), Some(Hold::Arrow), "after the long hold: as an arrow");
+        assert_eq!(r.due(1005, true), Some(Hold::Arrow), "and on");
+        assert_eq!(r.due(1105, false), Some(Hold::Shape), "arrows off: shapes only");
+        // Moving off starts over.
+        assert!(r.moved(20.0, 0.0, 1200, S));
+        assert_eq!(r.due(1600, true), None);
+        assert_eq!(r.due(1700, true), Some(Hold::Shape));
+    }
+
+    /// Whatever lifting after a long rest makes, holding that long makes too: an open curve
+    /// (an arc), a shape that only wanted another look.
+    #[test]
+    fn holding_makes_what_lifting_would() {
+        let o = Options::default();
+        let arc: Vec<(f32, f32)> = (0..=40).map(|i| {
+            let a = std::f32::consts::PI * i as f32 / 40.0;
+            (200.0 + 80.0 * a.cos(), 200.0 - 80.0 * a.sin())
+        }).collect();
+        let cases = [path(&RECT, 10), path(&arc, 10), path(&[(100.0, 200.0), (300.0, 200.0), (276.0, 186.0), (300.0, 200.0), (278.0, 216.0)], 10)];
+        for pts in &cases {
+            let lift = on_lift(pts, S, ARROW_HOLD_MS + 50, &[], o).map(|s| s.shape);
+            let hold = on_hold(Hold::Arrow, pts, S, &[], o).map(|s| s.shape);
+            assert_eq!(hold, lift);
+            assert!(hold.is_some());
+        }
     }
 
     #[test]
     fn holds_snap_shapes_and_leave_heads_for_the_long_hold() {
         let o = Options::default();
         let rect = path(&RECT, 10);
-        let snap = on_hold(Hold::Shape, &rect, 1.0, &[], o).expect("a rectangle");
+        let snap = on_hold(Hold::Shape, &rect, S, &[], o).expect("a rectangle");
         assert_eq!((snap.shape.kind, snap.delete), (ShapeKind::Rectangle, None));
         assert!(matches!(Held::new(&snap.shape, 100.0, 100.0), Some(Held::Shape(_))));
-        assert_eq!(on_hold(Hold::Shape, &rect, 1.0, &[], Options { shapes: false, ..o }), None, "shapes off");
-        assert_eq!(on_hold(Hold::Shape, &rect[..4], 1.0, &[], o), None, "too few samples");
+        assert_eq!(on_hold(Hold::Shape, &rect, S, &[], Options { shapes: false, ..o }), None, "shapes off");
+        assert_eq!(on_hold(Hold::Shape, &rect[..4], S, &[], o), None, "too few samples");
 
         // A V at a line's end: no shape at the short hold (a head in the making), a head at the long one.
         let line = path(&[(100.0, 200.0), (300.0, 202.0)], 0);
         let lines = [line_stroke(&line)];
         let vee = path(&[(282.0, 186.0), (302.0, 199.0), (279.0, 217.0)], 0);
-        assert_eq!(on_hold(Hold::Shape, &vee, 1.0, &lines, o), None);
-        let head = on_hold(Hold::Arrow, &vee, 1.0, &lines, o).expect("a head");
+        assert_eq!(on_hold(Hold::Shape, &vee, S, &lines, o), None);
+        let head = on_hold(Hold::Arrow, &vee, S, &lines, o).expect("a head");
         assert_eq!(head.shape.kind, ShapeKind::Arrow);
         assert!(Held::new(&head.shape, 279.0, 217.0).is_none(), "an arrow stays as it is");
-        assert_eq!(on_hold(Hold::Arrow, &vee, 1.0, &lines, Options { arrows: false, ..o }), None, "arrows off");
-        assert_eq!(on_hold(Hold::Arrow, &vee, 1.0, &lines, Options { pen: false, ..o }), None, "the marker draws no heads");
+        assert_eq!(on_hold(Hold::Arrow, &vee, S, &lines, Options { arrows: false, ..o }), None, "arrows off");
+        assert_eq!(on_hold(Hold::Arrow, &vee, S, &lines, Options { pen: false, ..o }), None, "the marker draws no heads");
 
         // A small triangle at a line's end: its head at once.
         let e = arrows::ends(&line).unwrap().end;
@@ -493,19 +574,19 @@ mod tests {
             })
             .collect();
         let tri = path(&tri, 0);
-        assert_eq!(on_hold(Hold::Shape, &tri, 1.0, &lines, o).map(|s| s.shape.kind), Some(ShapeKind::Arrow));
+        assert_eq!(on_hold(Hold::Shape, &tri, S, &lines, o).map(|s| s.shape.kind), Some(ShapeKind::Arrow));
 
         // An arrow in one stroke: only at the long hold.
         let both = path(&[(100.0, 200.0), (300.0, 200.0), (276.0, 186.0), (300.0, 200.0), (278.0, 216.0)], 0);
-        assert_eq!(on_hold(Hold::Shape, &both, 1.0, &[], o), None);
-        assert_eq!(on_hold(Hold::Arrow, &both, 1.0, &[], o).map(|s| s.shape.kind), Some(ShapeKind::Arrow));
+        assert_eq!(on_hold(Hold::Shape, &both, S, &[], o), None);
+        assert_eq!(on_hold(Hold::Arrow, &both, S, &[], o).map(|s| s.shape.kind), Some(ShapeKind::Arrow));
 
         // The second of two barbs: waits at the short hold, then the head, and the first barb goes.
         let first = path(&[(e.x - 1.0, e.y + 1.0), (e.x - 18.0, e.y - 12.0)], 0);
         let with_first = [line_stroke(&line), line_stroke(&first)];
         let second = path(&[(e.x + 1.0, e.y), (e.x - 17.0, e.y + 13.0)], 0);
-        assert_eq!(on_hold(Hold::Shape, &second, 1.0, &with_first, o), None);
-        let pair = on_hold(Hold::Arrow, &second, 1.0, &with_first, o).expect("a head from two barbs");
+        assert_eq!(on_hold(Hold::Shape, &second, S, &with_first, o), None);
+        let pair = on_hold(Hold::Arrow, &second, S, &with_first, o).expect("a head from two barbs");
         assert_eq!((pair.shape.kind, pair.delete), (ShapeKind::Arrow, Some(1)));
     }
 
@@ -513,24 +594,24 @@ mod tests {
     fn lifting_after_a_rest_still_makes_shapes_and_heads() {
         let o = Options::default();
         let rect = path(&RECT, 10);
-        assert_eq!(on_lift(&rect, 1.0, 300, &[], o), None, "no rest: as drawn");
-        assert_eq!(on_lift(&rect, 1.0, 700, &[], o).map(|s| s.shape.kind), Some(ShapeKind::Rectangle));
+        assert_eq!(on_lift(&rect, S, 300, &[], o), None, "no rest: as drawn");
+        assert_eq!(on_lift(&rect, S, 700, &[], o).map(|s| s.shape.kind), Some(ShapeKind::Rectangle));
         let line = path(&[(100.0, 200.0), (300.0, 202.0)], 0);
         let lines = [line_stroke(&line)];
         let vee = path(&[(282.0, 186.0), (302.0, 199.0), (279.0, 217.0)], 0);
-        assert_eq!(on_lift(&vee, 1.0, 700, &lines, o), None, "a V needs the long rest");
-        assert_eq!(on_lift(&vee, 1.0, 950, &lines, o).map(|s| s.shape.kind), Some(ShapeKind::Arrow));
+        assert_eq!(on_lift(&vee, S, 700, &lines, o), None, "a V needs the long rest");
+        assert_eq!(on_lift(&vee, S, 950, &lines, o).map(|s| s.shape.kind), Some(ShapeKind::Arrow));
         let both = path(&[(100.0, 200.0), (300.0, 200.0), (276.0, 186.0), (300.0, 200.0), (278.0, 216.0)], 0);
-        assert_eq!(on_lift(&both, 1.0, 700, &[], o), None);
-        assert_eq!(on_lift(&both, 1.0, 950, &[], o).map(|s| s.shape.kind), Some(ShapeKind::Arrow));
-        assert_eq!(on_lift(&both, 1.0, 950, &[], Options { arrows: false, ..o }), None);
+        assert_eq!(on_lift(&both, S, 700, &[], o), None);
+        assert_eq!(on_lift(&both, S, 950, &[], o).map(|s| s.shape.kind), Some(ShapeKind::Arrow));
+        assert_eq!(on_lift(&both, S, 950, &[], Options { arrows: false, ..o }), None);
     }
 
     #[test]
     fn a_held_line_snaps_to_angles_and_a_wiggle_frees_it() {
         let o = Options::default();
         let raw = path(&[(100.0, 100.0), (300.0, 100.0)], 10);
-        let snap = on_hold(Hold::Shape, &raw, 1.0, &[], o).expect("a line");
+        let snap = on_hold(Hold::Shape, &raw, S, &[], o).expect("a line");
         assert_eq!(snap.shape.kind, ShapeKind::Line);
         let Some(Held::Line(mut held)) = Held::new(&snap.shape, 300.0, 100.0) else { panic!("a held line") };
         let at = |deg: f32, len: f32| (100.0 + len * deg.to_radians().cos(), 100.0 + len * deg.to_radians().sin());
@@ -573,7 +654,7 @@ mod tests {
     #[test]
     fn a_held_shape_follows_the_pen_after_a_little_play() {
         let o = Options::default();
-        let snap = on_hold(Hold::Shape, &path(&RECT, 10), 1.0, &[], o).expect("a rectangle");
+        let snap = on_hold(Hold::Shape, &path(&RECT, 10), S, &[], o).expect("a rectangle");
         let Some(mut held) = Held::new(&snap.shape, 100.0, 100.0) else { panic!("held") };
         // The pen shifting a little (as it lifts) changes nothing.
         assert_eq!(held.pen_at(102.0, 101.0, 900, 1.0, 1.0), HeldUpdate::default());

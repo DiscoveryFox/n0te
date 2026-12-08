@@ -54,7 +54,8 @@ laptop or back, copy it on one device and paste it on the other.
   "decorations": [
     { "kind": "snow", "colors": ["#ffffff"], "amount": 0.55 },
     { "kind": "lights", "colors": ["#f5c542", "#d7263d", "#3fa34d", "#4a90e2"], "amount": 0.7 }
-  ]
+  ],
+  "preview": { "background": "#15301f", "accent": "#f6efe1", "mark": "❄", "pattern": "dots" }
 }
 ```
 
@@ -80,6 +81,7 @@ laptop or back, copy it on one device and paste it on the other.
 | `fill` | – | How secondary buttons and cards are drawn: `"outline"` (thin frames), `"tonal"` (tinted surfaces without frames), `"rule"` (hairlines). |
 | `shadows` | – | Soft shadows under cards and dialogs. |
 | `decorations` | – | Up to three, drawn behind the notebook library: `snow`, `lights`, `stars`, `grid`, `petals`, `leaves`, `scanlines`. Each takes `colors` (a list) and `amount` (0 to 1). You can also write just the name: `"decorations": ["snow"]`. |
+| `preview` | – | How the design shows itself in the small square on its card: `background` and `accent` (colours; the design's own when left out), `mark` (a symbol, an emoji or a short word, up to 4 characters, drawn big in the accent) and `pattern` (`dots`, `grid`, `lines`, `stripes`, `waves`, `checks`). Every part is optional. Without it, n0te draws the square from the design's colours: a bar of its surface, its heading face, its buttons, its paper and its decorations. |
 
 Colours are written `"#RRGGBB"`, `"#RGB"` or `"rgb(r, g, b)"`.
 
@@ -93,7 +95,11 @@ Warnings don't stop the import; n0te shows what it adjusted:
 - radii outside 0 to 32;
 - low but still readable contrast;
 - unknown decorations;
-- more than three decorations.
+- more than three decorations;
+- anything wrong in `preview` (it is only looks: the rest of it is kept).
+
+**Older n0te versions.** The format stays at version 1: everything new is optional. An older
+n0te reads a file with a `preview` and only warns "unknown, ignored"; it draws its own square.
 
 **Storage.**
 
@@ -103,6 +109,10 @@ Warnings don't stop the import; n0te shows what it adjusted:
 
 There is one `<id>.json` per design. If you import a design with the same name again, it replaces
 the old one.
+
+**Sharing.** Every card has "Teilen" (Share), the built-in designs too. On the tablet it opens the
+share sheet with the design's file; on the laptop the file goes to your downloads folder
+("Öffnen" shows it there); on the iPad the share sheet opens.
 
 Decorations move only behind the library, never while you write. They can be switched off, or
 held still, under Settings › Design. They also hold still when Android's "remove animations" is
@@ -129,6 +139,8 @@ on.
 - Herbst (Autumn): falling leaves.
 - Terminal: scanlines.
 - Hoher Kontrast (High contrast).
+
+Each special design has a `preview` for its card square (❄, ✎, Aa, ☾, ✿, ❦, >_, ◐ on a pattern).
 
 Their files are in [`crates/core/designs/`](../crates/core/designs/) and make good starting
 points.

@@ -50,6 +50,8 @@ pub struct Palette {
     pub dark: bool,
     pub style: Style,
     pub decor: Vec<Decor>,
+    /// How it shows itself in the square on its card (None: a miniature from its colours).
+    pub preview: Option<n0te_core::design::Preview>,
     /// Ships with n0te (imported ones can be copied out and deleted).
     pub builtin: bool,
     /// The design as a file.
@@ -95,6 +97,7 @@ fn leak(d: &Design) -> &'static Palette {
         dark: d.dark,
         style: Style { button: d.radius[0], card: d.radius[1], panel: d.radius[2], label: d.label, heading: d.heading, fill: d.fill, lift: d.shadows },
         decor: d.decor.clone(),
+        preview: d.preview.clone(),
         builtin: d.builtin,
         json: n0te_core::design::to_json(d),
     }))

@@ -40,14 +40,23 @@ pub const SET_SQUARE_LEN: f32 = 160.0 * MM;
 /// The protractor's radius.
 pub const PROTRACTOR_R: f32 = 50.0 * MM;
 
+/// How much smaller or larger than true size an instrument may be made (a pinch, its grip, "An
+/// Ansicht anpassen"): small enough to see it whole far zoomed in, large enough far out.
+pub const SCALE_MIN: f32 = 0.05;
+pub const SCALE_MAX: f32 = 6.0;
+
 /// An instrument lying on the pages: its kind, the point it turns about (page points: the
-/// ruler's middle, the Geodreieck's 0, the protractor's centre) and its angle (radians).
+/// ruler's middle, the Geodreieck's 0, the protractor's centre), its angle (radians) and its
+/// size (1: true size). Made smaller or larger, its millimetre marks stay true page
+/// millimetres (there are more or fewer of them) and its degree marks stay degrees; marks and
+/// numbers grow and shrink with it, so they read the same on screen.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Instrument {
     pub kind: Kind,
     pub cx: f32,
     pub cy: f32,
     pub angle: f32,
+    pub scale: f32,
 }
 
 /// A mark of a scale (instrument coordinates): a line from `a` to `b`, `level` 0 small, 1
@@ -72,7 +81,67 @@ pub struct Label {
 
 impl Instrument {
     pub fn new(kind: Kind, cx: f32, cy: f32) -> Instrument {
-        Instrument { kind, cx, cy, angle: 0.0 }
+        Instrument { kind, cx, cy, angle: 0.0, scale: 1.0 }
+    }
+
+    /// Its size as used (a scale out of range or no number: within [`SCALE_MIN`]…[`SCALE_MAX`], 1).
+    pub fn size(&self) -> f32 {
+        if self.scale.is_finite() && self.scale > 0.0 { self.scale.clamp(SCALE_MIN, SCALE_MAX) } else { 1.0 }
+    }
+
+    /// Made `scale` times true size (clamped), its turning point staying where it is.
+    pub fn scaled(&self, scale: f32) -> Instrument {
+        Instrument { scale: if scale.is_finite() { scale.clamp(SCALE_MIN, SCALE_MAX) } else { self.size() }, ..*self }
+    }
+
+    /// Made `scale` times true size about the page point (px, py), which stays put (a pinch).
+    pub fn scaled_about(&self, scale: f32, px: f32, py: f32) -> Instrument {
+        let s = self.scaled(scale);
+        let k = s.size() / self.size();
+        Instrument { cx: px + (self.cx - px) * k, cy: py + (self.cy - py) * k, ..s }
+    }
+
+    /// Its length at true size (page points): the ruler's, the Geodreieck's long side, the
+    /// protractor's diameter.
+    pub fn true_length(&self) -> f32 {
+        match self.kind {
+            Kind::Ruler => RULER_LEN,
+            Kind::SetSquare => SET_SQUARE_LEN,
+            Kind::Protractor => 2.0 * PROTRACTOR_R,
+        }
+    }
+
+    /// "An Ansicht anpassen": sized and placed to lie whole in the middle of `view` (the part of
+    /// the pages on screen, page points), level, about two thirds as long as the view is wide
+    /// (or high, if that is less).
+    pub fn fitted(&self, view: crate::ink::Rect) -> Instrument {
+        let room = (view.width() * 0.66).min(view.height() * if self.kind == Kind::Ruler { 0.9 } else { 1.1 });
+        let scale = (room / self.true_length()).clamp(SCALE_MIN, SCALE_MAX);
+        let (cx, mut cy) = ((view.x0 + view.x1) / 2.0, (view.y0 + view.y1) / 2.0);
+        // The Geodreieck's and the protractor's 0 sits on the long side: the body above it.
+        if self.kind != Kind::Ruler {
+            cy += self.true_length() * scale * 0.2;
+        }
+        Instrument { kind: self.kind, cx, cy, angle: 0.0, scale }
+    }
+
+    /// Where its grip is (instrument coordinates): dragging it makes the instrument larger or
+    /// smaller. At the ruler's right end, the Geodreieck's and the protractor's right corner.
+    pub fn grip(&self) -> (f32, f32) {
+        let s = self.size();
+        match self.kind {
+            Kind::Ruler => (RULER_LEN / 2.0 * s - 14.0 * s, 0.0),
+            Kind::SetSquare => (SET_SQUARE_LEN / 2.0 * s - 22.0 * s, -8.0 * s),
+            Kind::Protractor => (PROTRACTOR_R * s - 14.0 * s, -6.0 * s),
+        }
+    }
+
+    /// The size its grip, dragged from `from` to `to` (page points), makes: as much larger as
+    /// the grip got farther from the turning point.
+    pub fn grip_dragged(&self, from: (f32, f32), to: (f32, f32)) -> Instrument {
+        let d0 = (from.0 - self.cx).hypot(from.1 - self.cy).max(1e-3);
+        let d1 = (to.0 - self.cx).hypot(to.1 - self.cy);
+        self.scaled(self.size() * d1 / d0)
     }
 
     /// A page point in the instrument's own coordinates (x along its base, y across: negative
@@ -91,17 +160,18 @@ impl Instrument {
 
     /// Its outline (instrument coordinates), a closed polygon.
     pub fn outline(&self) -> Vec<(f32, f32)> {
+        let s = self.size();
         match self.kind {
             Kind::Ruler => {
-                let (l, w) = (RULER_LEN / 2.0, RULER_W / 2.0);
+                let (l, w) = (RULER_LEN / 2.0 * s, RULER_W / 2.0 * s);
                 vec![(-l, -w), (l, -w), (l, w), (-l, w)]
             }
             Kind::SetSquare => {
-                let h = SET_SQUARE_LEN / 2.0;
+                let h = SET_SQUARE_LEN / 2.0 * s;
                 vec![(-h, 0.0), (0.0, -h), (h, 0.0)]
             }
             Kind::Protractor => {
-                let r = PROTRACTOR_R;
+                let r = PROTRACTOR_R * s;
                 let mut out: Vec<(f32, f32)> = (0..=60).map(|i| {
                     let a = std::f32::consts::PI * i as f32 / 60.0;
                     (r * a.cos(), -r * a.sin())
@@ -114,16 +184,17 @@ impl Instrument {
 
     /// Its straight edges a pen can draw along (instrument coordinates).
     pub fn edges(&self) -> Vec<((f32, f32), (f32, f32))> {
+        let s = self.size();
         match self.kind {
             Kind::Ruler => {
-                let (l, w) = (RULER_LEN / 2.0, RULER_W / 2.0);
+                let (l, w) = (RULER_LEN / 2.0 * s, RULER_W / 2.0 * s);
                 vec![((-l, -w), (l, -w)), ((-l, w), (l, w))]
             }
             Kind::SetSquare => {
-                let h = SET_SQUARE_LEN / 2.0;
+                let h = SET_SQUARE_LEN / 2.0 * s;
                 vec![((-h, 0.0), (h, 0.0)), ((-h, 0.0), (0.0, -h)), ((0.0, -h), (h, 0.0))]
             }
-            Kind::Protractor => vec![((-PROTRACTOR_R, 0.0), (PROTRACTOR_R, 0.0))],
+            Kind::Protractor => vec![((-PROTRACTOR_R * s, 0.0), (PROTRACTOR_R * s, 0.0))],
         }
     }
 
@@ -211,57 +282,68 @@ impl Instrument {
         Some((-ly).atan2(lx).to_degrees().clamp(0.0, 180.0))
     }
 
-    /// The scale's marks and numbers (instrument coordinates).
+    /// The scale's marks and numbers (instrument coordinates). Millimetres are page
+    /// millimetres at any size: a smaller instrument has fewer of them, a larger one more; the
+    /// marks' lengths and the numbers' size go with its size. Made very small (a millimetre
+    /// under 1.5 points of mark length), only every fifth and tenth millimetre is marked; very
+    /// large, numbers come every centimetre still.
     pub fn scale(&self) -> (Vec<Mark>, Vec<Label>) {
         let mut marks = Vec::new();
         let mut labels = Vec::new();
+        let s = self.size();
+        // Too small to tell single millimetres apart: only every fifth.
+        let step = if s < 0.3 { 5 } else { 1 };
         let mm_marks = |marks: &mut Vec<Mark>, labels: &mut Vec<Label>, from: f32, to: f32, zero: f32, y: f32, dir: f32, numbered: bool| {
             let first = ((from - zero) / MM).ceil() as i32;
             let last = ((to - zero) / MM).floor() as i32;
             for k in first..=last {
+                if k % step != 0 {
+                    continue;
+                }
                 let x = zero + k as f32 * MM;
                 let (level, len) = if k % 10 == 0 { (2, 12.0) } else if k % 5 == 0 { (1, 8.0) } else { (0, 5.0) };
-                marks.push(Mark { a: (x, y), b: (x, y + dir * len), level });
+                marks.push(Mark { a: (x, y), b: (x, y + dir * len * s), level });
                 if numbered && k % 10 == 0 {
-                    labels.push(Label { x, y: y + dir * 20.0, text: format!("{}", (k / 10).abs()), turn: 0.0, size: 9.0 });
+                    labels.push(Label { x, y: y + dir * 20.0 * s, text: format!("{}", (k / 10).abs()), turn: 0.0, size: 9.0 * s });
                 }
             }
         };
         match self.kind {
             Kind::Ruler => {
-                let (l, w) = (RULER_LEN / 2.0, RULER_W / 2.0);
-                mm_marks(&mut marks, &mut labels, -l + 4.0, l - 4.0, -l + 8.0, -w, 1.0, true);
-                mm_marks(&mut marks, &mut labels, -l + 4.0, l - 4.0, -l + 8.0, w, -1.0, false);
+                let (l, w) = (RULER_LEN / 2.0 * s, RULER_W / 2.0 * s);
+                mm_marks(&mut marks, &mut labels, -l + 4.0 * s, l - 4.0 * s, -l + 8.0 * s, -w, 1.0, true);
+                mm_marks(&mut marks, &mut labels, -l + 4.0 * s, l - 4.0 * s, -l + 8.0 * s, w, -1.0, false);
             }
             Kind::SetSquare => {
-                let h = SET_SQUARE_LEN / 2.0;
+                let h = SET_SQUARE_LEN / 2.0 * s;
                 // Millimetres both ways from the 0 in the middle of the long side.
-                mm_marks(&mut marks, &mut labels, -h + 6.0, h - 6.0, 0.0, 0.0, -1.0, true);
+                mm_marks(&mut marks, &mut labels, -h + 6.0 * s, h - 6.0 * s, 0.0, 0.0, -1.0, true);
                 // Degrees round the 0, inside the triangle.
-                let r = 0.3 * SET_SQUARE_LEN;
-                degree_marks(&mut marks, &mut labels, r, 6.0);
+                let r = 0.3 * SET_SQUARE_LEN * s;
+                degree_marks(&mut marks, &mut labels, r, 6.0 * s, s);
             }
-            Kind::Protractor => degree_marks(&mut marks, &mut labels, PROTRACTOR_R, 10.0),
+            Kind::Protractor => degree_marks(&mut marks, &mut labels, PROTRACTOR_R * s, 10.0 * s, s),
         }
         (marks, labels)
     }
 }
 
 /// Degree marks every degree on the arc of radius `r` about the origin (above the base), a
-/// number every 10°.
-fn degree_marks(marks: &mut Vec<Mark>, labels: &mut Vec<Label>, r: f32, inset: f32) {
+/// number every 10°; marks and numbers `s` times their true size.
+fn degree_marks(marks: &mut Vec<Mark>, labels: &mut Vec<Label>, r: f32, inset: f32, s: f32) {
     let r = r - inset;
     for d in 0..=180 {
         let a = (d as f32).to_radians();
-        let (c, s) = (a.cos(), -a.sin());
+        let (c, sn) = (a.cos(), -a.sin());
         let (level, len) = if d % 10 == 0 { (2, 12.0) } else if d % 5 == 0 { (1, 8.0) } else { (0, 5.0) };
-        marks.push(Mark { a: (r * c, r * s), b: ((r - len) * c, (r - len) * s), level });
+        let len = len * s;
+        marks.push(Mark { a: (r * c, r * sn), b: ((r - len) * c, (r - len) * sn), level });
         if d % 10 == 0 && d != 0 && d != 180 {
-            let rl = r - 22.0;
-            labels.push(Label { x: rl * c, y: rl * s, text: d.to_string(), turn: std::f32::consts::FRAC_PI_2 - a, size: 8.0 });
+            let rl = r - 22.0 * s;
+            labels.push(Label { x: rl * c, y: rl * sn, text: d.to_string(), turn: std::f32::consts::FRAC_PI_2 - a, size: 8.0 * s });
         }
     }
-    marks.push(Mark { a: (0.0, 0.0), b: (0.0, -10.0), level: 2 });
+    marks.push(Mark { a: (0.0, 0.0), b: (0.0, -10.0 * s), level: 2 });
 }
 
 /// How far along the segment a–b a point lies (0 at a, 1 at b) and how far from its line.
@@ -422,6 +504,54 @@ mod tests {
         assert!((g.reads(400.0, 300.0).unwrap() - 45.0).abs() < 0.01);
         let (marks, labels) = g.scale();
         assert!(marks.len() > 300 && labels.iter().any(|l| l.text == "90") && labels.iter().any(|l| l.text == "7"), "{} marks", marks.len());
+    }
+
+    #[test]
+    fn made_smaller_or_larger_its_millimetres_stay_millimetres() {
+        let r = Instrument::new(Kind::Ruler, 0.0, 0.0);
+        let half = r.scaled(0.5);
+        assert_eq!(half.outline()[1], (RULER_LEN / 4.0, -RULER_W / 4.0));
+        // Marks one page millimetre apart, half as many; numbers half as big.
+        let (m1, l1) = r.scale();
+        let (m2, l2) = half.scale();
+        let xs: Vec<f32> = m2.iter().filter(|m| m.a.1 < 0.0).map(|m| m.a.0).collect();
+        assert!(xs.windows(2).all(|w| (w[1] - w[0] - MM).abs() < 1e-3));
+        assert!((m2.len() as f32 / m1.len() as f32 - 0.5).abs() < 0.05);
+        assert!((l2[0].size - l1[0].size / 2.0).abs() < 1e-4);
+        // The edge it draws along moved with it.
+        assert_eq!(half.edge_at(10.0, -RULER_W / 4.0 - 2.0, 4.0), Some(0));
+        // Clamped, and nonsense reads as true size.
+        assert_eq!(r.scaled(100.0).size(), SCALE_MAX);
+        assert_eq!(Instrument { scale: f32::NAN, ..r }.size(), 1.0);
+        // A pinch about a point keeps that point where it is.
+        let g = Instrument::new(Kind::SetSquare, 100.0, 100.0);
+        let p = g.page(40.0, -30.0);
+        let big = g.scaled_about(2.0, p.0, p.1);
+        let q = big.page(80.0, -60.0);
+        assert!((q.0 - p.0).abs() < 1e-3 && (q.1 - p.1).abs() < 1e-3, "{q:?} {p:?}");
+        // The grip: dragged twice as far out, twice as big.
+        let grip = g.page(g.grip().0, g.grip().1);
+        let to = (100.0 + (grip.0 - 100.0) * 2.0, 100.0 + (grip.1 - 100.0) * 2.0);
+        assert!((g.grip_dragged(grip, to).size() - 2.0).abs() < 1e-3);
+        // Very small: every fifth millimetre only.
+        let tiny = Instrument::new(Kind::Ruler, 0.0, 0.0).scaled(0.1);
+        assert!(tiny.scale().0.iter().filter(|m| m.a.1 < 0.0).count() < 8);
+    }
+
+    #[test]
+    fn fitted_to_the_view_it_lies_whole_in_the_middle() {
+        use crate::ink::Rect;
+        // Zoomed in far: a view 120 × 80 points.
+        let view = Rect::new(1000.0, 500.0, 1120.0, 580.0);
+        for kind in [Kind::Ruler, Kind::SetSquare, Kind::Protractor] {
+            let f = Instrument::new(kind, 0.0, 0.0).fitted(view);
+            assert_eq!(f.angle, 0.0);
+            assert!(f.size() < 1.0);
+            for (x, y) in f.outline() {
+                let (px, py) = f.page(x, y);
+                assert!(px >= view.x0 && px <= view.x1 && py >= view.y0 && py <= view.y1, "{kind:?}: ({px}, {py}) outside");
+            }
+        }
     }
 
     #[test]

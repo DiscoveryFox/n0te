@@ -22,6 +22,17 @@ pub struct FfiDecor {
     pub animated: bool,
 }
 
+/// How a design shows itself in the small square on its card (core `design::Preview`):
+/// ground and accent (null: the design's own), a mark (may be empty), a pattern ("dots",
+/// "grid", "lines", "stripes", "waves", "checks"; empty: none; skip ones you don't know).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiPreview {
+    pub background: Option<u32>,
+    pub accent: Option<u32>,
+    pub mark: String,
+    pub pattern: String,
+}
+
 /// A design. Colours are 0xRRGGBB.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiDesign {
@@ -53,6 +64,8 @@ pub struct FfiDesign {
     pub fill: String,
     pub shadows: bool,
     pub decor: Vec<FfiDecor>,
+    /// How it shows itself on its card (null: draw a miniature from its colours).
+    pub preview: Option<FfiPreview>,
     /// Ships with n0te: can't be deleted.
     pub builtin: bool,
     /// The design as a file, to share it.
@@ -87,6 +100,7 @@ impl From<&Design> for FfiDesign {
             fill: d.fill.id().into(),
             shadows: d.shadows,
             decor: d.decor.iter().map(|x| FfiDecor { kind: x.kind.id().into(), colors: x.colors.clone(), amount: x.amount, animated: x.kind.animated() }).collect(),
+            preview: d.preview.as_ref().map(|p| FfiPreview { background: p.background, accent: p.accent, mark: p.mark.clone(), pattern: p.pattern.map(|x| x.id().to_string()).unwrap_or_default() }),
             builtin: d.builtin,
             json: design::to_json(d),
         }
