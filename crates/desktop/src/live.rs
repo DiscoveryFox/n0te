@@ -96,6 +96,8 @@ pub enum LiveEvent {
     JoinWaiting { owner: String },
     /// As a guest: the owner brings this view to `viewport` on `sheet` (sheet points).
     Summoned { device: String, notebook: String, sheet: String, viewport: [f32; 4] },
+    /// As a guest: the owner (`device`) leads this view in `notebook` (`on`), or let go.
+    Lead { device: String, notebook: String, on: bool },
     Revoked { notebook: String },
     /// A picture or PDF arrived after the page that shows it.
     Blob { id: String },
@@ -174,6 +176,7 @@ fn parse(line: &str) -> Option<LiveEvent> {
         "waiting" => LiveEvent::Waiting { name: s("name"), notebook: s("notebook"), device: s("device"), on: v["on"].as_bool().unwrap_or(false) },
         "join_waiting" => LiveEvent::JoinWaiting { owner: s("owner") },
         "summoned" => LiveEvent::Summoned { device: s("device"), notebook: s("notebook"), sheet: s("sheet"), viewport: f4("viewport").unwrap_or_default() },
+        "lead" => LiveEvent::Lead { device: s("device"), notebook: s("notebook"), on: v["on"].as_bool().unwrap_or(false) },
         "revoked" => LiveEvent::Revoked { notebook: s("notebook") },
         "blob" => LiveEvent::Blob { id: s("id") },
         "host" => LiveEvent::Host { notebook: s("notebook"), on: v["on"].as_bool().unwrap_or(false) },
@@ -391,6 +394,17 @@ pub fn guests() -> Vec<Guest> {
     guest_list("guests-json")
 }
 
+/// Whom this device leads in `notebook` (they follow its view): all guests, and guests one by
+/// one (ids). None without the service.
+pub fn leading(notebook: &str) -> Option<(bool, Vec<String>)> {
+    parse_leading(&request(&["leads-json", notebook]).ok()?)
+}
+
+fn parse_leading(json: &str) -> Option<(bool, Vec<String>)> {
+    let v: Value = serde_json::from_str(json).ok()?;
+    Some((v["all"].as_bool()?, v["guests"].as_array()?.iter().filter_map(|g| g.as_str().map(str::to_string)).collect()))
+}
+
 /// New guests waiting to be let in (invites with approval).
 pub fn waiting() -> Vec<Guest> {
     guest_list("waiting-json")
@@ -511,6 +525,9 @@ mod tests {
         assert!(matches!(s, LiveEvent::Stroke { stroke: 7, brush: (2.0, 0.5, 0xFF000000, 1), done: true, .. }));
         assert_eq!(parse(r#"{"t":"blob","id":"b1"}"#), Some(LiveEvent::Blob { id: "b1".into() }));
         assert_eq!(parse(r#"{"t":"something new"}"#), None);
+        assert_eq!(parse(r#"{"t":"lead","device":"o","notebook":"n","on":true}"#), Some(LiveEvent::Lead { device: "o".into(), notebook: "n".into(), on: true }));
+        assert_eq!(parse_leading(r#"{"all":true,"guests":["a","b"]}"#), Some((true, vec!["a".to_string(), "b".to_string()])));
+        assert_eq!(parse_leading("not json"), None);
     }
 
     #[test]
