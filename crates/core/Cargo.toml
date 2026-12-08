@@ -13,5 +13,7 @@ blake3.workspace = true
 sha1_smol = "1"
 # Design files (designs.rs): read leniently, with errors people and AIs can act on.
 serde_json = "1"
+# Sharing the browser pane (webshare.rs): a guest's input as the sync protocol carries it.
+serde = { version = "1", features = ["derive"] }
 
 [dev-dependencies]

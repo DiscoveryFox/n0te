@@ -31,5 +31,6 @@ pub mod store;
 pub mod tape;
 pub mod turn;
 pub mod versions;
+pub mod webshare;
 
 pub use error::{Error, Result};

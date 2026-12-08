@@ -4891,6 +4891,7 @@ version = "0.47.0"
 dependencies = [
  "blake3",
  "loro",
+ "serde",
  "serde_json",
  "sha1_smol",
  "thiserror 2.0.21",
