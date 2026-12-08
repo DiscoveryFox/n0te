@@ -99,6 +99,10 @@ pub enum Event {
     /// lifts). `device` sent it here, `who` points (an own device, the owner or a guest, passed
     /// on by the owner), `guest` whether it points as a guest.
     Laser { device: String, notebook: String, sheet: String, who: String, samples: Vec<[f32; 3]>, down: bool, guest: bool },
+    /// How `who`'s laser pointer looks (sent when it goes down): colour (0xAARRGGBB, 0:
+    /// automatic), size (times the standard), trail (core `laser::Trail::code`). As it came:
+    /// make it safe with `n0te_core::laser::Pointer::from_wire`.
+    LaserLook { device: String, notebook: String, who: String, colour: u32, size: f32, trail: u8 },
     /// A stroke `device` sent live won't be kept (it scribbled something out): drop it.
     LiveCancel { device: String, notebook: String, sheet: String, stroke: u64 },
     /// An own device asks to open a notebook (live session button).
