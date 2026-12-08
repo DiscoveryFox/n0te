@@ -1398,7 +1398,7 @@ class NotebookView(context: Context) : View(context) {
         if (!sel.multi) {
             m.copyStrokes(sel.sheetId, sel.ids) { data ->
                 N0te.clip = Clip(data, RectF(sel.bounds))
-                if (cut) deleteSelection(sel)
+                if (cut) cutCopied(sel)
                 then()
             }
             return
@@ -1414,7 +1414,7 @@ class NotebookView(context: Context) : View(context) {
                 all += data.map { shifted(it, p.rect.left - u.left, p.rect.top - u.top) }
                 if (--left == 0) {
                     N0te.clip = Clip(all, RectF(0f, 0f, u.width(), u.height()))
-                    if (cut) deleteSelection(sel)
+                    if (cut) cutCopied(sel)
                     then()
                 }
             }
@@ -1836,6 +1836,19 @@ class NotebookView(context: Context) : View(context) {
         sel ?: return
         if (selection === sel) clearSelection()
         for (part in sel.parts) model?.deleteStrokes(part.sheetId, part.ids)
+    }
+
+    /**
+     * "Ausschneiden": only what was copied (the strokes) goes; pictures, text boxes and tapes the
+     * lasso took stay where they are (the clipboard holds strokes only).
+     */
+    private fun cutCopied(sel: Selection) {
+        if (selection === sel) clearSelection()
+        val m = model ?: return
+        for (part in sel.parts) {
+            val strokes = m.sheets[part.sheetId]?.strokes?.mapNotNullTo(HashSet()) { s -> s.id.takeIf { it in part.ids } } ?: continue
+            if (strokes.isNotEmpty()) m.deleteStrokes(part.sheetId, strokes)
+        }
     }
 
     fun recolorSelection(color: Int) {

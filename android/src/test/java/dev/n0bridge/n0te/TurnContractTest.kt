@@ -44,6 +44,23 @@ class TurnContractTest {
         assertTrue(h.allStrokes().single().bounds[0] < 20f)
     }
 
+    @Test fun undoAfterTurningBackTakesBackTheStrokeNotTheTurn() {
+        val nb = NoteLibrary.open(dir.absolutePath).createNotebook("Rückgängig")
+        val sid = nb.addSheet(null, 0u, a4)[1]
+        val board = nb.addSheet(null, 1u, FfiSheetSpec(0f, 0f, FfiBackground.DOTS, 24f, null, 0u))[0]
+        val node = (nb.outline(true).first() as FfiOutlineRow.Sheet).node
+        val h = nb.openSheet(sid)
+        h.addStroke(pen, line(10f, 20f, 110f, 20f))
+        val r = nb.turnPages(listOf(node, board), 1)
+        assertEquals("only the page that turned is reported (the board refused)", listOf(node), r.nodes)
+        assertEquals(1u, r.refused)
+        // The app's undo turns back; the next undo of the page is the stroke.
+        nb.turnPages(r.nodes, -1)
+        assertTrue(h.undo())
+        assertTrue("the stroke is gone, not the turn", h.allStrokes().isEmpty())
+        assertEquals(595f, (nb.outline(true).first() as FfiOutlineRow.Sheet).spec.width, 0f)
+    }
+
     @Test fun picturesAndTextBoxesAreLassoedAndTurnAsAWhole() {
         val nb = NoteLibrary.open(dir.absolutePath).createNotebook("Lasso")
         val h = nb.openSheet(nb.addSheet(null, 0u, a4)[1])

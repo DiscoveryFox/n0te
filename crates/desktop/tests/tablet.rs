@@ -727,8 +727,21 @@ fn pages_turn_with_what_is_on_them_and_undo_turns_them_back() {
     assert_eq!((back.width, back.height), (before.width, before.height));
     let b2 = mine(&h);
     assert!((b2.x0 - b0.x0).abs() < 0.1 && (b2.y0 - b0.y0).abs() < 0.1, "undo turned it back: {b2:?}");
+    // The undo before that takes back the stroke (the turn is no step of the page's own undo),
+    // and the page stays upright.
+    h.message(Message::Tablet(Msg::Undo));
+    assert!(strokes(&h, &nb, &sheet).iter().all(|s| old.contains(&s.id)), "the second undo takes back the stroke");
+    assert_eq!(spec_of(&h, &sheet).width, before.width, "the page stays upright");
+    let others: Vec<n0te_core::ink::Rect> = strokes(&h, &nb, &sheet).iter().map(|s| s.bounds).collect();
+    // Redo: the stroke again, then the turn again.
+    h.message(Message::Tablet(Msg::Redo));
+    let b3 = mine(&h);
+    assert!((b3.x0 - b0.x0).abs() < 0.1 && (b3.y0 - b0.y0).abs() < 0.1, "the stroke is back where it was: {b3:?}");
     h.message(Message::Tablet(Msg::Redo));
     assert_eq!(spec_of(&h, &sheet).width, before.height, "redo turns it again");
+    let b4 = mine(&h);
+    assert!((b4.x1 - (before.height - b0.y0)).abs() < 1.0, "turned with the page: {b4:?}");
+    assert!(!others.is_empty());
 }
 
 #[test]
