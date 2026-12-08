@@ -32,9 +32,22 @@ impl Drop for Dev {
     }
 }
 
+/// The vault in memory. A folder account also asks whether the chosen folder itself holds a
+/// vault (`Cloud::folder_vault`): here it never does (an empty memory answers that).
 fn factory(mem: &Arc<Mem>) -> Factory {
     let mem = mem.clone();
-    Arc::new(move |_acc, _tokens| Ok(mem.clone() as Arc<dyn Backend>))
+    let empty = Arc::new(Mem::new());
+    Arc::new(move |acc, _tokens| Ok(if in_chosen_itself(acc) { empty.clone() } else { mem.clone() } as Arc<dyn Backend>))
+}
+
+/// Whether `acc` points at the chosen folder itself (not at the vault in its n0te folder).
+fn in_chosen_itself(acc: &n0te_cloud::settings::Account) -> bool {
+    acc.kind == n0te_cloud::oauth::Kind::Folder && !acc.chosen.is_empty() && acc.path == acc.chosen && !acc.chosen.ends_with("n0te")
+}
+
+/// Real folders on disk (the folder backend), for where a folder's vault is.
+fn folders() -> Factory {
+    Arc::new(|acc, _tokens| Ok(Arc::new(n0te_cloud::backend::Folder::new(&acc.path)) as Arc<dyn Backend>))
 }
 
 fn open(root: &Path, name: &str, mem: &Arc<Mem>) -> (Arc<Cloud>, Arc<Mutex<Vec<CloudEvent>>>) {
@@ -583,7 +596,8 @@ fn an_interrupted_rekey_goes_on_where_it_stopped_and_loses_nothing() {
     let root = tmp("flaky");
     let fac: Factory = {
         let f = flaky.clone();
-        Arc::new(move |_a, _t| Ok(f.clone() as Arc<dyn Backend>))
+        let empty = Arc::new(Mem::new());
+        Arc::new(move |a, _t| Ok(if in_chosen_itself(a) { empty.clone() as Arc<dyn Backend> } else { f.clone() as Arc<dyn Backend> }))
     };
     let start = |root: &Path| Cloud::open(root, "laptop", "laptop", Arc::new(|_| {}), fac.clone()).unwrap();
     for i in 0..4 {
@@ -631,6 +645,12 @@ fn an_interrupted_rekey_goes_on_where_it_stopped_and_loses_nothing() {
     c.work(T0 + 20_000);
     let a = account(&c);
     assert_eq!((a["state"].as_str(), a["protected"].as_bool(), a["protecting"].as_str()), (Some("ok"), Some(true), Some("")), "{a}");
+    // Its memory of the old vault came over although it went on after a restart: nothing is
+    // uploaded again.
+    let puts = mem.put_count.load(Ordering::Relaxed);
+    cmd(&c, &["sync-now", "folder-1"]).unwrap();
+    c.work(T0 + 20_000);
+    assert!(mem.put_count.load(Ordering::Relaxed) - puts <= 1, "only its own head again, not the library");
     for p in sealed_files(&mem) {
         // The other device (old key, never told) wrote its head with the old key in between:
         // it rewrites it once it has the new key.
@@ -685,4 +705,252 @@ fn switching_protection_off_is_seen_by_the_other_devices_and_old_protected_vault
     assert_eq!(cmd(&b.cloud, &["recovery-code", "google-1"]).unwrap()["code"], "");
     a.shutdown();
     let _ = std::fs::remove_dir_all(root_a);
+}
+
+/// A folder account on a flaky memory cloud (`fail` decides which puts fail).
+fn flaky_device(tag: &str) -> (Arc<Mem>, Arc<Flaky>, PathBuf, Factory) {
+    let mem = Arc::new(Mem::new());
+    let flaky = Arc::new(Flaky { mem: mem.clone(), fail: Mutex::new(Box::new(|_, _| false)) });
+    let fac: Factory = {
+        let f = flaky.clone();
+        let empty = Arc::new(Mem::new());
+        Arc::new(move |a, _t| Ok(if in_chosen_itself(a) { empty.clone() as Arc<dyn Backend> } else { f.clone() as Arc<dyn Backend> }))
+    };
+    (mem, flaky, tmp(tag), fac)
+}
+
+#[test]
+fn a_leftover_rekey_progress_of_another_key_is_never_used() {
+    let (mem, flaky, root, fac) = flaky_device("leftover");
+    write_notebook(&root, "Heft");
+    let c = Cloud::open(&root, "laptop", "laptop", Arc::new(|_| {}), fac).unwrap();
+    cmd(&c, &["connect", "folder", root.join("f").to_str().unwrap()]).unwrap();
+    c.work(T0);
+    cmd(&c, &["backup-now", "folder-1", "Vorher"]).unwrap();
+    c.work(T0 + 1);
+    // A first try copies everything but can't switch (vault.json won't write): progress stays.
+    *flaky.fail.lock().unwrap() = Box::new(|path, _| path == "vault.json");
+    cmd(&c, &["protect", "folder-1", "prepare"]).unwrap();
+    cmd(&c, &["protect", "folder-1", "on"]).unwrap();
+    c.work(T0 + 2);
+    let progress = root.join("cloud").join("rekey-folder-1.json");
+    let stale = std::fs::read(&progress).expect("the first try's progress");
+    // Disconnected meanwhile, and a worker that saved once more puts the file back …
+    cmd(&c, &["disconnect", "folder-1"]).unwrap();
+    assert!(!progress.exists(), "disconnecting drops the progress");
+    std::fs::write(&progress, &stale).unwrap();
+    // … then connected again (the same account id) and protected with another key.
+    *flaky.fail.lock().unwrap() = Box::new(|_, _| false);
+    cmd(&c, &["connect", "folder", root.join("f").to_str().unwrap()]).unwrap();
+    c.work(T0 + 3);
+    let code = protect(&c, "folder-1", T0 + 4);
+    let key = n0te_cloud::repo::probe(&*mem).unwrap().unwrap().unlock(&code).unwrap();
+    // Every head and backup is the new key's (the first try's copies are garbage for the clean-up).
+    for p in sealed_files(&mem).into_iter().filter(|p| p.starts_with("devices/") || p.starts_with("backups/")) {
+        assert!(key.open(&mem.raw(&p).unwrap()).is_ok(), "{p} isn't sealed with the vault's key");
+    }
+    let list = cmd(&c, &["backups", "folder-1"]).unwrap();
+    let file = list["backups"].as_array().unwrap().iter().find(|b| b["label"] == "Vorher").expect("the backup is readable")["file"].as_str().unwrap().to_string();
+    cmd(&c, &["restore", "folder-1", &file, "*", "copy"]).unwrap();
+    c.work(T0 + 5);
+    assert!(cmd(&c, &["status"]).unwrap()["result"].as_str().unwrap().contains("wiederhergestellt"));
+    c.shutdown();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_rekey_can_always_be_given_up_and_never_hangs() {
+    // vault.json gone under a running re-key: it gives up instead of "running" forever.
+    let mem = Arc::new(Mem::new());
+    let d = dev("gone", &mem);
+    write_notebook(&d.root, "N");
+    cmd(&d.cloud, &["connect", "folder", d.root.join("f").to_str().unwrap()]).unwrap();
+    d.cloud.work(T0);
+    cmd(&d.cloud, &["protect", "folder-1", "prepare"]).unwrap();
+    cmd(&d.cloud, &["protect", "folder-1", "on"]).unwrap();
+    mem.delete("vault.json").unwrap();
+    d.cloud.work(T0 + 1);
+    assert_eq!(account(&d.cloud)["protecting"], "", "given up");
+    assert!(cmd(&d.cloud, &["status"]).unwrap()["result"].as_str().unwrap().contains("gelöscht"));
+    cmd(&d.cloud, &["wipe", "folder-1"]).unwrap();
+
+    // Cancelled before it ran (or while it runs, before the switch): the vault stays as it was.
+    let mem = Arc::new(Mem::new());
+    let d = dev("cancel", &mem);
+    write_notebook(&d.root, "N");
+    cmd(&d.cloud, &["connect", "folder", d.root.join("f").to_str().unwrap()]).unwrap();
+    d.cloud.work(T0);
+    let before = n0te_cloud::repo::probe(&*mem).unwrap().unwrap();
+    cmd(&d.cloud, &["protect", "folder-1", "prepare"]).unwrap();
+    cmd(&d.cloud, &["protect", "folder-1", "on"]).unwrap();
+    cmd(&d.cloud, &["protect", "folder-1", "cancel"]).unwrap();
+    d.cloud.work(T0 + 1);
+    assert_eq!(account(&d.cloud)["protecting"], "");
+    assert_eq!(n0te_cloud::repo::probe(&*mem).unwrap().unwrap(), before);
+
+    // Disconnected while it runs: it stops and leaves no progress behind.
+    let (mem, _flaky, root, fac) = flaky_device("stop");
+    for i in 0..6 {
+        write_notebook(&root, &format!("Heft {i}"));
+    }
+    let c = Cloud::open(&root, "laptop", "laptop", Arc::new(|_| {}), fac).unwrap();
+    cmd(&c, &["connect", "folder", root.join("f").to_str().unwrap()]).unwrap();
+    c.work(T0);
+    let before = n0te_cloud::repo::probe(&*mem).unwrap().unwrap();
+    cmd(&c, &["protect", "folder-1", "prepare"]).unwrap();
+    cmd(&c, &["protect", "folder-1", "on"]).unwrap();
+    mem.put_delay_ms.store(40, Ordering::Relaxed);
+    let worker = {
+        let c = c.clone();
+        std::thread::spawn(move || c.work(T0 + 1))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    cmd(&c, &["disconnect", "folder-1"]).unwrap();
+    worker.join().unwrap();
+    mem.put_delay_ms.store(0, Ordering::Relaxed);
+    assert!(!root.join("cloud").join("rekey-folder-1.json").exists(), "nothing left behind");
+    assert_eq!(n0te_cloud::repo::probe(&*mem).unwrap().unwrap(), before, "never switched");
+    c.shutdown();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_device_that_missed_the_switch_never_writes_with_the_old_key() {
+    let mem = Arc::new(Mem::new());
+    let laptop_root = tmp("miss-l");
+    with_google_account(&laptop_root, "", "");
+    let (laptop, _) = open(&laptop_root, "laptop", &mem);
+    write_notebook(&laptop_root, "Laptop");
+    laptop.work(T0);
+    let tablet = dev("miss-t", &mem);
+    tablet.cloud.receive_share("Laptop", &laptop.share_payload(None)).unwrap();
+    tablet.cloud.work(T0 + 1);
+    let old_key = n0te_cloud::repo::probe(&*mem).unwrap().unwrap().plain_key().unwrap();
+    let code = protect(&laptop, "google-1", T0 + 2);
+    let new_key = n0te_cloud::repo::probe(&*mem).unwrap().unwrap().unlock(&code).unwrap();
+    // The tablet hasn't heard (no half-hour look yet), writes something and its upload is due.
+    write_notebook(&tablet.root, "Tablet");
+    tablet.cloud.note_change();
+    tablet.cloud.work(n0te_cloud_now() + 60);
+    let t = account(&tablet.cloud);
+    assert_eq!(t["state"], "locked", "it noticed before writing: {t}");
+    for p in sealed_files(&mem) {
+        let raw = mem.raw(&p).unwrap();
+        assert!(old_key.open(&raw).is_err() && new_key.open(&raw).is_ok(), "{p}: written with the old key after the switch");
+    }
+    laptop.shutdown();
+    let _ = std::fs::remove_dir_all(laptop_root);
+}
+
+#[test]
+fn every_device_finds_the_one_vault_in_a_chosen_folder() {
+    let base = tmp("chosen");
+    let noop: Arc<dyn Fn(CloudEvent) + Send + Sync> = Arc::new(|_| {});
+    // A device of 0.46 (or the iPad) connected the chosen folder itself: its vault is right in it.
+    let old_account = |root: &Path, folder: &Path| {
+        std::fs::create_dir_all(root.join("cloud")).unwrap();
+        let a = serde_json::json!({ "accounts": [{ "id": "folder-1", "kind": "folder", "label": "Ordner", "path": folder }], "last_version": env!("CARGO_PKG_VERSION") });
+        std::fs::write(root.join("cloud").join("cloud.json"), a.to_string()).unwrap();
+    };
+    let has = |root: &Path, title: &str| Library::open(root).unwrap().notebook_ids().unwrap().iter().any(|id| Library::open(root).unwrap().load_notebook(id).unwrap().title() == title);
+
+    let chosen = base.join("OneDrive");
+    std::fs::create_dir_all(&chosen).unwrap();
+    let old_root = base.join("old");
+    old_account(&old_root, &chosen);
+    write_notebook(&old_root, "Vom alten Gerät");
+    let old = Cloud::open(&old_root, "old", "old", noop.clone(), folders()).unwrap();
+    old.work(T0);
+    assert!(chosen.join("vault.json").exists());
+    // A device of this version choosing the same folder uses that vault, not a second one.
+    let new_root = base.join("new");
+    write_notebook(&new_root, "Vom neuen Gerät");
+    let new = Cloud::open(&new_root, "new", "new", noop.clone(), folders()).unwrap();
+    cmd(&new, &["connect", "folder", chosen.to_str().unwrap()]).unwrap();
+    new.work(T0 + 1);
+    let a = account(&new);
+    assert_eq!((PathBuf::from(a["path"].as_str().unwrap()), a["state"].as_str()), (chosen.clone(), Some("ok")), "{a}");
+    assert!(!chosen.join("n0te").join("vault.json").exists(), "no second vault");
+    assert!(has(&new_root, "Vom alten Gerät"));
+    // And a device choosing the n0te folder of a folder whose vault is there finds it too.
+    let third = base.join("third");
+    let c3 = Cloud::open(&third, "third", "third", noop.clone(), folders()).unwrap();
+    cmd(&c3, &["connect", "folder", base.join("Dropbox").to_str().unwrap()]).unwrap();
+    c3.work(T0 + 2);
+    assert!(base.join("Dropbox").join("n0te").join("vault.json").exists());
+    let fourth = base.join("fourth");
+    let c4 = Cloud::open(&fourth, "fourth", "fourth", noop.clone(), folders()).unwrap();
+    cmd(&c4, &["connect", "folder", base.join("Dropbox").join("n0te").to_str().unwrap()]).unwrap();
+    c4.work(T0 + 3);
+    assert_eq!(PathBuf::from(account(&c4)["path"].as_str().unwrap()), base.join("Dropbox").join("n0te"));
+
+    // The other way round: this version first (its vault in "n0te"), then a 0.46 device makes
+    // one in the folder itself. The new device moves over at its next write; both sync.
+    let later = base.join("Nextcloud");
+    std::fs::create_dir_all(&later).unwrap();
+    let new2_root = base.join("new2");
+    write_notebook(&new2_root, "Zuerst da");
+    let new2 = Cloud::open(&new2_root, "new2", "new2", noop.clone(), folders()).unwrap();
+    cmd(&new2, &["connect", "folder", later.to_str().unwrap()]).unwrap();
+    new2.work(T0 + 4);
+    assert!(later.join("n0te").join("vault.json").exists());
+    let old2_root = base.join("old2");
+    old_account(&old2_root, &later);
+    write_notebook(&old2_root, "Vom 0.46-Gerät");
+    let old2 = Cloud::open(&old2_root, "old2", "old2", noop.clone(), folders()).unwrap();
+    old2.work(T0 + 5);
+    assert!(later.join("vault.json").exists(), "two vaults for a moment");
+    cmd(&new2, &["sync-now", "folder-1"]).unwrap();
+    new2.work(T0 + 6);
+    cmd(&new2, &["sync-now", "folder-1"]).unwrap();
+    new2.work(T0 + 7);
+    assert_eq!(PathBuf::from(account(&new2)["path"].as_str().unwrap()), later, "the chosen folder's own vault wins");
+    assert!(has(&new2_root, "Vom 0.46-Gerät"));
+    cmd(&old2, &["sync-now", "folder-1"]).unwrap();
+    old2.work(T0 + 8);
+    assert!(has(&old2_root, "Zuerst da"), "and the 0.46 device gets the new one's notes");
+    for c in [old, new, c3, c4, new2, old2] {
+        c.shutdown();
+    }
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
+fn another_device_finishes_a_rekey_whose_starter_is_gone() {
+    let (mem, flaky, laptop_root, fac) = flaky_device("gone-l");
+    with_google_account(&laptop_root, "", "");
+    let laptop = Cloud::open(&laptop_root, "laptop", "laptop", Arc::new(|_| {}), fac).unwrap();
+    let (nb, _) = write_notebook(&laptop_root, "Mitschrift");
+    laptop.work(T0);
+    cmd(&laptop, &["backup-now", "google-1", "Vorher"]).unwrap();
+    laptop.work(T0 + 1);
+    let tablet = dev("gone-t", &mem);
+    tablet.cloud.receive_share("Laptop", &laptop.share_payload(None)).unwrap();
+    tablet.cloud.work(T0 + 2);
+    let backups_before = cmd(&tablet.cloud, &["backups", "google-1"]).unwrap()["backups"].as_array().unwrap().len();
+    // The laptop switches, then is gone before its new heads and backups are in place.
+    *flaky.fail.lock().unwrap() = Box::new(|path, mem| (path.starts_with("devices/") || path.starts_with("backups/")) && n0te_cloud::repo::probe(mem).ok().flatten().is_some_and(|v| v.rekeyed_from.is_some()));
+    cmd(&laptop, &["protect", "google-1", "prepare"]).unwrap();
+    let code = cmd(&laptop, &["recovery-code", "google-1"]).unwrap()["code"].as_str().unwrap().to_string();
+    cmd(&laptop, &["protect", "google-1", "on"]).unwrap();
+    laptop.work(T0 + 3);
+    laptop.shutdown();
+    drop(laptop);
+    let vf = n0te_cloud::repo::probe(&*mem).unwrap().unwrap();
+    assert!(vf.rekeyed_from.is_some(), "switched");
+    let new_key = vf.unlock(&code).unwrap();
+    // The tablet gets the new code: it puts the laptop's new heads and backups in place.
+    cmd(&tablet.cloud, &["unlock", "google-1", &code]).unwrap();
+    let list = cmd(&tablet.cloud, &["backups", "google-1"]).unwrap();
+    let list = list["backups"].as_array().unwrap();
+    assert_eq!(list.len(), backups_before, "every backup readable with the new key");
+    for p in mem.paths().into_iter().filter(|p| p.starts_with("devices/") || p.starts_with("backups/")) {
+        assert!(new_key.open(&mem.raw(&p).unwrap()).is_ok(), "{p}");
+    }
+    assert!(mem.paths().iter().all(|p| !p.starts_with("rekey/")), "nothing left staged");
+    let file = list.iter().find(|b| b["label"] == "Vorher").unwrap()["file"].as_str().unwrap().to_string();
+    cmd(&tablet.cloud, &["restore", "google-1", &file, &nb, "copy"]).unwrap();
+    tablet.cloud.work(T0 + 4);
+    assert!(cmd(&tablet.cloud, &["status"]).unwrap()["result"].as_str().unwrap().contains("wiederhergestellt"));
+    let _ = std::fs::remove_dir_all(laptop_root);
 }

@@ -33,7 +33,9 @@ pub fn make(acc: &Account) -> Box<dyn FolderIo> {
         // A folder of the app's own (no bookmark): plain access.
         return Box::new(PlainIo);
     }
-    Box::new(ICloudIo { stored: PathBuf::from(&acc.path), root: OnceLock::new(), bookmark })
+    // The bookmark is the chosen folder's; the vault may be in its "n0te" folder.
+    let stored = if acc.chosen.is_empty() { &acc.path } else { &acc.chosen };
+    Box::new(ICloudIo { stored: PathBuf::from(stored), root: OnceLock::new(), bookmark })
 }
 
 /// A folder's bookmark (base64) for later access, made while the picker's access is open.
