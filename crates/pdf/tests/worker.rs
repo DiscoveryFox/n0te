@@ -56,7 +56,7 @@ fn worker(e: PdfEngine, docs: Vec<Vec<u8>>, open_docs: usize) -> (PdfWorker, Rec
 }
 
 fn req(doc: &str, page: u32, scale: f32, tile: Tile, priority: u32, view: u32, generation: u64) -> TileRequest {
-    TileRequest { doc: doc.into(), page, scale, tile, priority, view, generation }
+    TileRequest { doc: doc.into(), page, scale, tile, turns: 0, priority, view, generation }
 }
 
 fn pixel(img: &Rgba, x: u32, y: u32) -> [u8; 4] {
@@ -173,9 +173,9 @@ fn export_through_the_worker() {
     let line: Vec<InkPoint> = (0..=40).map(|i| InkPoint { x: 100.0 + i as f32 * 7.5, y: 300.0, pressure: 0.5, t_ms: i * 8 }).collect();
     let black = Brush { width: 6.0, thinning: 0.0, color: 0xFF00_0000, kind: 0 };
     let sheets = vec![
-        ExportSheet { source: SheetSource::Pdf { doc: "0".into(), page: 2 }, strokes: vec![(line.clone(), black)], paper: None, texts: vec![], images: vec![], gaps: vec![] },
-        ExportSheet { source: SheetSource::Blank { width: 400.0, height: 400.0 }, strokes: vec![(line, black)], paper: None, texts: vec![], images: vec![], gaps: vec![] },
-        ExportSheet { source: SheetSource::Pdf { doc: "0".into(), page: 0 }, strokes: vec![], paper: None, texts: vec![], images: vec![], gaps: vec![] },
+        ExportSheet { source: SheetSource::Pdf { doc: "0".into(), page: 2 }, strokes: vec![(line.clone(), black)], paper: None, texts: vec![], images: vec![], gaps: vec![], turns: 0 },
+        ExportSheet { source: SheetSource::Blank { width: 400.0, height: 400.0 }, strokes: vec![(line, black)], paper: None, texts: vec![], images: vec![], gaps: vec![], turns: 0 },
+        ExportSheet { source: SheetSource::Pdf { doc: "0".into(), page: 0 }, strokes: vec![], paper: None, texts: vec![], images: vec![], gaps: vec![], turns: 0 },
     ];
     let out = e.open(w.export(priority::INTERACTIVE, &sheets).unwrap()).unwrap();
     assert_eq!(out.page_count(), 3);
@@ -185,7 +185,7 @@ fn export_through_the_worker() {
         let img = out.render_page(p, out.page_size(p).unwrap().width as u32).unwrap();
         assert_eq!(pixel(&img, 250, 300), [0, 0, 0, 255], "ink on page {p}");
     }
-    let missing = [ExportSheet { source: SheetSource::Pdf { doc: "7".into(), page: 0 }, strokes: vec![], paper: None, texts: vec![], images: vec![], gaps: vec![] }];
+    let missing = [ExportSheet { source: SheetSource::Pdf { doc: "7".into(), page: 0 }, strokes: vec![], paper: None, texts: vec![], images: vec![], gaps: vec![], turns: 0 }];
     assert!(w.export(0, &missing).is_err());
 }
 
@@ -200,6 +200,7 @@ fn export_draws_paper_ruling_under_no_ink() {
         texts: vec![],
         images: vec![],
         gaps: vec![],
+        turns: 0,
     }];
     let out = e.open(w.export(priority::INTERACTIVE, &sheets).unwrap()).unwrap();
     let img = out.render_page(0, 400).unwrap(); // 2 px per point
@@ -218,9 +219,10 @@ fn export_typesets_text_boxes_that_pdf_readers_can_read() {
         source: SheetSource::Blank { width: 595.0, height: 842.0 },
         strokes: vec![],
         paper: None,
-        texts: vec![n0te_pdf::PdfText { x: 60.0, y: 80.0, w: 300.0, size: 14.0, text: text.into() }],
+        texts: vec![n0te_pdf::PdfText { x: 60.0, y: 80.0, w: 300.0, size: 14.0, text: text.into(), angle: 0.0 }],
         images: vec![],
         gaps: vec![],
+        turns: 0,
     }];
     let out = e.open(w.export(priority::INTERACTIVE, &sheets).unwrap()).unwrap();
     let read = out.page_text(0).unwrap().text();
@@ -293,8 +295,9 @@ fn export_embeds_images_upright_where_they_are_placed() {
         strokes: vec![],
         paper: None,
         texts: vec![],
-        images: vec![n0te_pdf::PdfImage { jpeg: RED_JPEG.to_vec(), x: 20.0, y: 30.0, w: 100.0, h: 50.0 }],
+        images: vec![n0te_pdf::PdfImage { jpeg: RED_JPEG.to_vec(), x: 20.0, y: 30.0, w: 100.0, h: 50.0, angle: 0.0 }],
         gaps: vec![],
+        turns: 0,
     }];
     let out = e.open(w.export(priority::INTERACTIVE, &sheets).unwrap()).unwrap();
     let img = out.render_page(0, 200).unwrap(); // 1 px per point
@@ -329,8 +332,32 @@ const BLUE: [u8; 4] = [30, 90, 200, 255];
 const RED: [u8; 4] = [215, 25, 33, 255];
 const WHITE: [u8; 4] = [255, 255, 255, 255];
 
+#[test]
+fn a_turned_pdf_page_renders_and_exports_turned() {
+    let e = engine();
+    let pdf = make_pdf(&e, 1);
+    let doc = e.open(pdf.clone()).unwrap();
+    // Turned once (clockwise) the A4 page lies across, its pixels those of the turned page; the
+    // blue box low on the left of the upright page is at the top left.
+    let s = 0.5;
+    let full = n0te_pdf::page_pixels(n0te_pdf::PageSize { width: 842.0, height: 595.0 }, s);
+    let img = doc.render_tile_turned(0, s, 1, Tile { x: 0, y: 0, width: full.0, height: full.1 }).unwrap();
+    assert_eq!((img.width, img.height), full);
+    // Upright its middle is at (80, 722) from the top left; turned at (842 − 722, 80).
+    let p = pixel(&img, 60, 40);
+    assert!(p[2] > 150 && p[0] < 100, "the blue box at the top left: {p:?}");
+    let upright = pixel(&doc.render_tile(0, s, Tile { x: 0, y: 0, width: 298, height: 421 }).unwrap(), 40, 361);
+    assert!(upright[2] > 150, "upright it is low on the left: {upright:?}");
+    // Exported, the copied page turns with its /Rotate.
+    let (w, _rx, _) = worker(e, vec![pdf], 4);
+    let sheets = vec![ExportSheet { source: SheetSource::Pdf { doc: "0".into(), page: 0 }, strokes: vec![], paper: None, texts: vec![], images: vec![], gaps: vec![], turns: 1 }];
+    let out = e.open(w.export(priority::INTERACTIVE, &sheets).unwrap()).unwrap();
+    let size = out.page_size(0).unwrap();
+    assert!(size.width > size.height, "lies across: {size:?}");
+}
+
 fn pdf_sheet(doc: &str, strokes: Vec<(Vec<InkPoint>, Brush)>, gaps: Vec<(f32, f32)>) -> ExportSheet {
-    ExportSheet { source: SheetSource::Pdf { doc: doc.into(), page: 0 }, strokes, paper: None, texts: vec![], images: vec![], gaps }
+    ExportSheet { source: SheetSource::Pdf { doc: doc.into(), page: 0 }, strokes, paper: None, texts: vec![], images: vec![], gaps, turns: 0 }
 }
 
 fn hline(y: f32) -> Vec<InkPoint> {

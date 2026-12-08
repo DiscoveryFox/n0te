@@ -108,7 +108,7 @@ fn the_palette_offers_english_commands() {
     h.message(Message::OpenPalette);
     h.type_text("rotate");
     h.frame();
-    assert_shows(&mut h, &["Rotate page", "Ctrl R · portrait ↔ landscape"]);
+    assert_shows(&mut h, &["Rotate page", "Ctrl R · by 90° with everything on it, PDF too"]);
     escape(&mut h);
     h.message(Message::OpenPalette);
     h.type_text("new text page");

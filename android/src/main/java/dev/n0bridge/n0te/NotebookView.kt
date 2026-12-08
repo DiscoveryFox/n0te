@@ -1079,7 +1079,7 @@ class NotebookView(context: Context) : View(context) {
     private fun textAt(p: Placed, lx: Float, ly: Float): uniffi.n0te_ffi.FfiTextBox? {
         val st = model?.sheets?.get(p.sheetId) ?: return null
         val slack = 6f / scale
-        return st.texts.lastOrNull { TextBoxes.bounds(it).apply { inset(-slack, -slack) }.contains(lx, ly) }
+        return st.texts.lastOrNull { TextBoxes.contains(it, lx, ly, slack) }
     }
 
     /** With the text tool: dashed frames around the text boxes; the one being edited in red. */
@@ -1186,7 +1186,7 @@ class NotebookView(context: Context) : View(context) {
             val ids = InkLines.word(boxes, s.id).toSet()
             return HoldPick(p, st.strokes.filter { it.id in ids }.ifEmpty { listOf(s) }, null)
         }
-        val im = st.images.lastOrNull { tx >= it.x && tx <= it.x + it.w && ty >= it.y && ty <= it.y + it.h } ?: return null
+        val im = st.images.lastOrNull { onImage(it, tx, ty) } ?: return null
         return HoldPick(p, null, im)
     }
 
@@ -1194,7 +1194,7 @@ class NotebookView(context: Context) : View(context) {
         val im = h.image
         if (h.strokes != null) selectStrokes(h.p.sheetId, h.strokes)
         else if (im != null) {
-            selection = Selection(h.p.sheetId, setOf(im.id), RectF(im.x, im.y, im.x + im.w, im.y + im.h))
+            selection = Selection(h.p.sheetId, setOf(im.id), turnedBox(im))
             listener?.onSelectionChanged(selection)
         }
     }
@@ -1497,12 +1497,12 @@ class NotebookView(context: Context) : View(context) {
      * PDF straight from the PDF engine at that resolution, then images, text and ink on top —
      * whatever the zoom; stored as a JPEG and put on the clipboard to paste anywhere.
      */
-    private fun snip(m: NotebookModel, p: Placed, st: SheetState, r: RectF) {
+    private fun snip(m: NotebookModel, p: Placed, st: SheetState, r: RectF, toPicture: ((android.graphics.Bitmap?) -> Unit)? = null) {
         val s = minOf(8f, 4096f / maxOf(r.width(), r.height()), kotlin.math.sqrt(14_000_000f / (r.width() * r.height()))).coerceAtLeast(1f)
         val wPx = (r.width() * s).toInt().coerceAtLeast(1); val hPx = (r.height() * s).toInt().coerceAtLeast(1)
-        listener?.onMessage("Ausschnitt wird aufgenommen …")
+        listener?.onMessage(if (toPicture == null) "Ausschnitt wird aufgenommen …" else "Bild wird erstellt …")
         // Until it is on the clipboard, "Einfügen" waits for it (not the clipboard from before).
-        N0te.snipping = true
+        if (toPicture == null) N0te.snipping = true
         /** One rendered piece of the PDF: [q] its region in the PDF as printed, lying [shift] lower on the page. */
         class Piece(val q: RectF, val shift: Float, var bmp: android.graphics.Bitmap? = null)
         fun compose(pieces: List<Piece>) {
@@ -1524,6 +1524,8 @@ class NotebookView(context: Context) : View(context) {
             for (im in st.images) drawBox(c, im)
             for (stroke in st.strokes) if (RectF.intersects(stroke.bounds, r)) drawStroke(c, stroke)
             TextBoxes.draw(c, st.texts)
+            // "Als Bild": the picture goes to the caller, not to the clipboard.
+            if (toPicture != null) return toPicture(bmp)
             N0te.background({
                 val bytes = Images.jpeg(bmp, 93)
                 N0te.library.putBlob(bytes)
@@ -1548,7 +1550,22 @@ class NotebookView(context: Context) : View(context) {
         }
         if (pieces.isEmpty()) return compose(emptyList())
         var left = pieces.size
-        for (pc in pieces) PdfTiles.snip(blob, p.spec.pdfPage, p.spec.width, base, s, pc.q) { b -> pc.bmp = b; if (--left == 0) compose(pieces) }
+        for (pc in pieces) PdfTiles.snip(blob, p.spec.pdfPage, p.spec.width, base, s, pc.q, p.spec.turns) { b -> pc.bmp = b; if (--left == 0) compose(pieces) }
+    }
+
+    /**
+     * "Als Bild": the selection's area of its page (everything there, as a cut-out would take it),
+     * rendered at up to 8 px per point; [then] gets the picture (null: nothing to take).
+     */
+    fun pictureOfSelection(then: (android.graphics.Bitmap?) -> Unit) {
+        val m = model ?: return then(null)
+        val sel = selection ?: return then(null)
+        val p = placedFor(sel.sheetId) ?: return then(null)
+        val st = m.sheets[sel.sheetId] ?: return then(null)
+        val r = RectF(sel.bounds).apply { inset(-6f, -6f) }
+        if (!p.isBoard) r.intersect(0f, 0f, p.rect.width(), p.rect.height())
+        if (r.width() < 2f || r.height() < 2f) return then(null)
+        snip(m, p, st, r, then)
     }
 
     private fun polyExtent(poly: FloatArray): Float {
@@ -1569,10 +1586,39 @@ class NotebookView(context: Context) : View(context) {
             if (im.plot != null) { drawBox(c, im); continue }
             val dst = RectF(im.x, im.y, im.x + im.w, im.y + im.h)
             val bmp = Images.get(im.blob)
+            // Turned about its middle (core turn).
+            if (im.angle != 0f) { c.save(); c.rotate(Math.toDegrees(im.angle.toDouble()).toFloat(), dst.centerX(), dst.centerY()) }
             if (bmp != null) c.drawBitmap(bmp, null, dst, imagePaint)
             else c.drawRect(dst, shadowPaint) // still arriving (sync)
+            if (im.angle != 0f) c.restore()
         }
         c.restore()
+    }
+
+    /** The box around an image or a coordinate system as it lies (turned about its middle). */
+    private fun turnedBox(im: uniffi.n0te_ffi.FfiImage): RectF {
+        if (im.angle == 0f) return RectF(im.x, im.y, im.x + im.w, im.y + im.h)
+        val q = uniffi.n0te_ffi.turnedCorners(im.x, im.y, im.w, im.h, im.angle, true)
+        return RectF(minOf(q[0], q[2], q[4], q[6]), minOf(q[1], q[3], q[5], q[7]), maxOf(q[0], q[2], q[4], q[6]), maxOf(q[1], q[3], q[5], q[7]))
+    }
+
+    /** Whether page point (x, y) is on an image or a coordinate system (turned as it is). */
+    private fun onImage(im: uniffi.n0te_ffi.FfiImage, x: Float, y: Float): Boolean {
+        val cx = im.x + im.w / 2; val cy = im.y + im.h / 2
+        val c = kotlin.math.cos(im.angle); val s = kotlin.math.sin(im.angle)
+        val lx = c * (x - cx) + s * (y - cy); val ly = -s * (x - cx) + c * (y - cy)
+        return abs(lx) <= im.w / 2 && abs(ly) <= im.h / 2
+    }
+
+    /** The box around everything [ids] names on [st] as it lies: strokes, turned pictures, text boxes, tapes. */
+    private fun boundsOf(st: SheetState, ids: Set<String>): RectF {
+        val b = RectF()
+        fun add(r: RectF) { if (b.isEmpty) b.set(r) else b.union(r) }
+        for (s in st.strokes) if (s.id in ids) add(RectF(s.bounds))
+        for (im in st.images) if (im.id in ids) add(turnedBox(im))
+        for (t in st.texts) if (t.id in ids) add(TextBoxes.bounds(t))
+        for (t in st.tapes) if (t.id in ids) add(RectF(minOf(t.x0, t.x1) - t.w / 2, minOf(t.y0, t.y1) - t.w / 2, maxOf(t.x0, t.x1) + t.w / 2, maxOf(t.y0, t.y1) + t.w / 2))
+        return b
     }
 
     /** A coordinate system being edited: drawn as in the editor (in its stored box), not as stored. */
@@ -1583,7 +1629,11 @@ class NotebookView(context: Context) : View(context) {
     private fun drawBox(c: Canvas, im: uniffi.n0te_ffi.FfiImage) {
         val plot = plotDraft?.takeIf { it.id == im.id }?.copy(x = im.x, y = im.y, w = im.w, h = im.h) ?: im.plot
         if (plot != null) { Plots.strokes(plot)?.forEach { drawStroke(c, it) }; return }
-        Images.get(im.blob)?.let { b -> c.drawBitmap(b, null, RectF(im.x, im.y, im.x + im.w, im.y + im.h), imagePaint) }
+        Images.get(im.blob)?.let { b ->
+            if (im.angle != 0f) { c.save(); c.rotate(Math.toDegrees(im.angle.toDouble()).toFloat(), im.x + im.w / 2, im.y + im.h / 2) }
+            c.drawBitmap(b, null, RectF(im.x, im.y, im.x + im.w, im.y + im.h), imagePaint)
+            if (im.angle != 0f) c.restore()
+        }
     }
 
     // --- coordinate systems ------------------------------------------------------------------
@@ -1915,7 +1965,7 @@ class NotebookView(context: Context) : View(context) {
             val st = m.sheets[part.sheetId] ?: continue
             val r = RectF()
             for (s in st.strokes) if (s.id in part.ids) { if (r.isEmpty) r.set(s.bounds) else r.union(s.bounds); widest = max(widest, s.width) }
-            for (im in st.images) if (im.id in part.ids) { if (r.isEmpty) r.set(im.x, im.y, im.x + im.w, im.y + im.h) else r.union(im.x, im.y, im.x + im.w, im.y + im.h) }
+            for (im in st.images) if (im.id in part.ids) { if (r.isEmpty) r.set(turnedBox(im)) else r.union(turnedBox(im)) }
             if (r.isEmpty) r.set(part.bounds)
             r.offset(p.rect.left, p.rect.top)
             if (b.isEmpty) b.set(r) else b.union(r)
@@ -2808,7 +2858,7 @@ class NotebookView(context: Context) : View(context) {
         c.save()
         c.translate(p.rect.left, p.rect.top)
         if (!unbounded) c.clipRect(0f, 0f, p.rect.width(), p.rect.height())
-        for (t in st.tapes) if (t.id !in st.hidden) Tapes.draw(c, t, tapeOpen(t.id))
+        for (t in st.tapes) if (t.id !in st.hidden && t.id !in st.floating) Tapes.draw(c, t, tapeOpen(t.id))
         c.restore()
     }
 
@@ -2867,7 +2917,7 @@ class NotebookView(context: Context) : View(context) {
 
     /** Text boxes and ink straight onto [c] (pictures of pages); with [vis] (page points) only what is in it. */
     private fun drawStrokes(c: Canvas, st: SheetState, vis: RectF? = null) {
-        if (st.texts.isNotEmpty()) TextBoxes.draw(c, st.texts, skip = editingText?.takeIf { it.first == st.id }?.second)
+        if (st.texts.isNotEmpty()) TextBoxes.draw(c, st.texts, skip = editingText?.takeIf { it.first == st.id }?.second, skipAll = st.floating)
         for (s in st.strokes) {
             if (s.id in st.hidden || s.id in st.floating) continue
             if (vis != null && !RectF.intersects(s.bounds, vis)) continue
@@ -3013,9 +3063,7 @@ class NotebookView(context: Context) : View(context) {
         // Recorded in screen pixels (a layer drawn at the page's zoom stays sharp).
         val z = scale
         if (!e.node.hasDisplayList() || e.version != st.version || e.ids !== ids || e.floating !== st.floating || e.halo != halo || e.zoom != z || e.texel != pencilTexel) {
-            val b = RectF()
-            for (s in st.strokes) if (s.id in ids) { if (b.isEmpty) b.set(s.bounds) else b.union(s.bounds) }
-            for (im in st.images) if (im.id in ids) { if (b.isEmpty) b.set(im.x, im.y, im.x + im.w, im.y + im.h) else b.union(im.x, im.y, im.x + im.w, im.y + im.h) }
+            val b = boundsOf(st, ids)
             b.inset(-halo - 2f, -halo - 2f)
             val l = kotlin.math.floor(b.left * z).toInt(); val t = kotlin.math.floor(b.top * z).toInt()
             val r = kotlin.math.ceil(b.right * z).toInt(); val bt = kotlin.math.ceil(b.bottom * z).toInt()
@@ -3038,9 +3086,16 @@ class NotebookView(context: Context) : View(context) {
     private fun recordSelectedInk(c: Canvas, st: SheetState, ids: Set<String>, halo: Float) {
         haloPaint.strokeWidth = halo
         for (im in st.images) if (im.id in st.floating) drawBox(c, im)
-        for (im in st.images) if (im.id in ids) c.drawRect(im.x, im.y, im.x + im.w, im.y + im.h, haloPaint)
+        // Turned pictures, text boxes and tapes: their outline as they lie.
+        fun outline(q: List<Float>) = c.drawPath(Path().apply { moveTo(q[0], q[1]); lineTo(q[2], q[3]); lineTo(q[4], q[5]); lineTo(q[6], q[7]); close() }, haloPaint)
+        for (im in st.images) if (im.id in ids) outline(uniffi.n0te_ffi.turnedCorners(im.x, im.y, im.w, im.h, im.angle, true))
+        for (t in st.texts) if (t.id in ids) TextBoxes.upright(t).let { r -> outline(uniffi.n0te_ffi.turnedCorners(r.left, r.top, r.width(), r.height(), t.angle, false)) }
         for (s in st.strokes) if (s.id in ids) c.drawPath(s.path, haloPaint)
-        if (st.floating.isNotEmpty()) for (s in st.strokes) if (s.id in st.floating) drawStroke(c, s)
+        if (st.floating.isNotEmpty()) {
+            TextBoxes.draw(c, st.texts.filter { it.id in st.floating })
+            for (t in st.tapes) if (t.id in st.floating) Tapes.draw(c, t, tapeOpen(t.id))
+            for (s in st.strokes) if (s.id in st.floating) drawStroke(c, s)
+        }
     }
 
     /** The selected parts' bounds together (world coordinates, without a running move). */
@@ -3078,12 +3133,11 @@ class NotebookView(context: Context) : View(context) {
 
     /**
      * The grips of a one-page selection (world coordinates): corners, sides, and above the top a
-     * knob to turn it (only when it is all strokes: images don't turn). Null where none is.
+     * knob to turn it (strokes, pictures, graphs, text boxes and tapes all turn). Null where none is.
      */
     private fun grips(sel: Selection, p: Placed): List<PointF?> {
         val b = RectF(sel.bounds).apply { inset(-selPad(), -selPad()); offset(p.rect.left, p.rect.top) }
-        val st = model?.sheets?.get(sel.sheetId)
-        val turns = st != null && st.images.none { it.id in sel.ids }
+        val turns = !readOnly
         // Sides only where the box is big enough on screen to grab them apart from the corners.
         val wide = b.width() * scale > 70f * density; val tall = b.height() * scale > 70f * density
         return listOf(
@@ -3165,9 +3219,7 @@ class NotebookView(context: Context) : View(context) {
             val st = m.state(sel.sheetId)
             st.floating = emptySet(); st.invalidateNode()
             // The selection follows: its new box from what it now covers.
-            val b = RectF()
-            for (s in st.strokes) if (s.id in sel.ids) { if (b.isEmpty) b.set(s.bounds) else b.union(s.bounds) }
-            for (im in st.images) if (im.id in sel.ids) { val r = RectF(im.x, im.y, im.x + im.w, im.y + im.h); if (b.isEmpty) b.set(r) else b.union(r) }
+            val b = boundsOf(st, sel.ids)
             if (selection === sel) {
                 selection = Selection(sel.sheetId, sel.ids, if (b.isEmpty) sel.bounds else b)
                 listener?.onSelectionChanged(selection)
@@ -3409,7 +3461,7 @@ class NotebookView(context: Context) : View(context) {
                 val axisTol = PageAxis.tolerance(stylus, density, scale)
                 for (im in st.images.reversed()) {
                     val plot = im.plot ?: continue
-                    if (!plot.interactive || !RectF(im.x, im.y, im.x + im.w, im.y + im.h).apply { inset(-tol, -tol) }.contains(x, y)) continue
+                    if (!plot.interactive || im.angle != 0f || !RectF(im.x, im.y, im.x + im.w, im.y + im.h).apply { inset(-tol, -tol) }.contains(x, y)) continue
                     val id = uniffi.n0te_ffi.plotHit(plot, x, y, tol)
                     val info = id?.let { h -> uniffi.n0te_ffi.plotInfo(plot).firstOrNull { it.id == h } }
                     if (id != null && info != null && (info.draggable || info.sliderValue != null)) {
@@ -4193,29 +4245,19 @@ class NotebookView(context: Context) : View(context) {
     /** Where the view was before following links (back goes there), newest last. */
     private val linkBack = ArrayList<FloatArray>()
 
-    /** Which height of the PDF page is at [y] of a sheet with space inserted ([gaps]: at, height pairs); null in the space. */
-    private fun baseY(gaps: List<Float>, y: Float): Float? {
-        var src = 0f; var shift = 0f
-        var i = 0
-        while (i + 1 < gaps.size) {
-            val at = gaps[i]; val h = gaps[i + 1]
-            if (y < at + shift) return if (y >= src + shift) y - shift else null
-            if (y < at + shift + h) return null
-            shift += h; src = at; i += 2
-        }
-        return if (y >= src + shift) y - shift else null
-    }
-
     /** A tap at (wx, wy) on a link (in a text box, or of a PDF page) follows it; true if there was one. */
     private fun linkTap(wx: Float, wy: Float): Boolean {
         val m = model ?: return false
         val p = board ?: m.placed.firstOrNull { it.rect.contains(wx, wy) } ?: return false
         // A web address in a text box (or a text page's text): opens like a link in a PDF.
-        textAt(p, wx - p.rect.left, wy - p.rect.top)?.let { b -> TextBoxes.linkAt(b, wx - p.rect.left - b.x, wy - p.rect.top - b.y) }?.let { return openUri(it) }
+        textAt(p, wx - p.rect.left, wy - p.rect.top)?.let { b -> TextBoxes.local(b, wx - p.rect.left, wy - p.rect.top).let { (lx, ly) -> TextBoxes.linkAt(b, lx, ly) } }?.let { return openUri(it) }
         val blob = p.spec.pdfBlob ?: return false
         val page = p.spec.pdfPage.toInt()
-        val lx = wx - p.rect.left
-        val ly = baseY(p.spec.gaps, wy - p.rect.top) ?: return false
+        // On the PDF page as printed (a turned page turned back, inserted space left out).
+        val q = uniffi.n0te_ffi.pdfPoint(p.spec, wx - p.rect.left, wy - p.rect.top)
+        if (q.size < 2) return false
+        val lx = q[0]
+        val ly = q[1]
         val known = links[blob to page]
         if (known == null) {
             // Read once in the background, then act on this tap.
@@ -5294,7 +5336,7 @@ class NotebookView(context: Context) : View(context) {
         val out = ArrayList<FfiScribbleTarget>()
         for (s in st.strokes) if (s.id !in st.hidden && RectF.intersects(area, s.bounds)) out += FfiScribbleTarget(s.id, bytesOf(s.outline, s.outline.size), false)
         for (im in st.images) {
-            val box = RectF(im.x, im.y, im.x + im.w, im.y + im.h)
+            val box = turnedBox(im)
             if (RectF.intersects(area, box)) out += FfiScribbleTarget(im.id, bytesOf(floatArrayOf(box.left, box.top, box.right, box.bottom), 4), true)
         }
         return out
@@ -5446,8 +5488,8 @@ class NotebookView(context: Context) : View(context) {
                 return
             }
             // Else the image or coordinate system there.
-            st.images.lastOrNull { tx0 >= it.x && tx0 <= it.x + it.w && ty0 >= it.y && ty0 <= it.y + it.h }?.let { im ->
-                selection = Selection(p.sheetId, setOf(im.id), RectF(im.x, im.y, im.x + im.w, im.y + im.h))
+            st.images.lastOrNull { onImage(it, tx0, ty0) }?.let { im ->
+                selection = Selection(p.sheetId, setOf(im.id), turnedBox(im))
                 selDx = 0f; selDy = 0f; selScale = 1f
                 listener?.onSelectionChanged(selection)
             }
@@ -5474,10 +5516,24 @@ class NotebookView(context: Context) : View(context) {
             // Images whose middle lies inside; a coordinate system mostly inside (its middle and
             // three corners), so circling a label written on it takes the label, not the graph.
             for (im in st.images) {
-                val corners = if (im.plot == null) 4 else listOf(im.x to im.y, im.x + im.w to im.y, im.x to im.y + im.h, im.x + im.w to im.y + im.h).count { (cx, cy) -> pointInPolygon(cx, cy, lp) }
+                val q = uniffi.n0te_ffi.turnedCorners(im.x, im.y, im.w, im.h, im.angle, true)
+                val corners = if (im.plot == null) 4 else (0 until 4).count { pointInPolygon(q[2 * it], q[2 * it + 1], lp) }
                 if (pointInPolygon(im.x + im.w / 2, im.y + im.h / 2, lp) && corners >= 3) {
                     ids += im.id
-                    val r = RectF(im.x, im.y, im.x + im.w, im.y + im.h)
+                    val r = turnedBox(im)
+                    if (b.isEmpty) b.set(r) else b.union(r)
+                }
+            }
+            // Text boxes and tapes whose middle lies inside (core lasso_objects' rule).
+            for (t in st.texts) {
+                if (t.id == BODY_ID) continue
+                val (mx, my) = TextBoxes.middle(t)
+                if (pointInPolygon(mx, my, lp)) { ids += t.id; val r = TextBoxes.bounds(t); if (b.isEmpty) b.set(r) else b.union(r) }
+            }
+            for (t in st.tapes) {
+                if (pointInPolygon((t.x0 + t.x1) / 2, (t.y0 + t.y1) / 2, lp)) {
+                    ids += t.id
+                    val r = RectF(minOf(t.x0, t.x1) - t.w / 2, minOf(t.y0, t.y1) - t.w / 2, maxOf(t.x0, t.x1) + t.w / 2, maxOf(t.y0, t.y1) + t.w / 2)
                     if (b.isEmpty) b.set(r) else b.union(r)
                 }
             }
@@ -5618,7 +5674,9 @@ class NotebookView(context: Context) : View(context) {
         val src = placedFor(sel.sheetId)
         val moved = src?.let { selectionRectWorld(sel) }
         val dst = if (board == null && moved != null) m.placed.firstOrNull { it.rect.contains(moved.centerX(), moved.centerY()) } else null
-        if (src != null && dst != null && dst.sheetId != sel.sheetId) {
+        val st0 = m.sheets[sel.sheetId]
+        val boxesOnly = st0 != null && (st0.texts.any { it.id in sel.ids } || st0.tapes.any { it.id in sel.ids })
+        if (src != null && dst != null && dst.sheetId != sel.sheetId && !boxesOnly) {
             m.moveStrokes(sel.sheetId, dst.sheetId, sel.ids, dx, dy, k, sel.bounds.left, sel.bounds.top, src.rect.left - dst.rect.left, src.rect.top - dst.rect.top) { added ->
                 selectStrokes(dst.sheetId, added)
             }

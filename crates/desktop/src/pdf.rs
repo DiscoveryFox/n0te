@@ -24,7 +24,8 @@ const BUDGET: usize = 256 * 1024 * 1024;
 const VIEW: u32 = 1;
 
 /// (blob, page, scale bits, tile x, tile y)
-pub type Key = (String, u32, u32, u32, u32);
+/// (blob, page, scale bits, tile x, tile y, quarter turns).
+pub type Key = (String, u32, u32, u32, u32, u8);
 
 #[derive(Default)]
 pub struct Tiles {
@@ -154,7 +155,7 @@ impl Pdf {
             move |blob| Ok(lib.blob(blob)?),
             move |r: TileResult| {
                 let q = &r.request;
-                let k = (q.doc.clone(), q.page, q.scale.to_bits(), q.tile.x / TILE, q.tile.y / TILE);
+                let k = (q.doc.clone(), q.page, q.scale.to_bits(), q.tile.x / TILE, q.tile.y / TILE, q.turns);
                 let mut t = sink_tiles.lock().unwrap_or_else(|p| p.into_inner());
                 match r.image {
                     Ok(img) => {
@@ -190,9 +191,11 @@ impl Pdf {
         Subscription::run(ready_stream)
     }
 
-    /// The tiles of `blob` page `page` (`size` points) at `scale` that intersect `part` (page
-    /// points, page-relative): (tile in page points, image if cached). Missing ones are requested.
-    pub fn tiles_for(&self, blob: &str, page: u32, size: PageSize, scale: f32, part: n0te_core::ink::Rect, prio: u32) -> Vec<(n0te_core::ink::Rect, Option<Handle>)> {
+    /// The tiles of `blob` page `page` turned `turns` quarter turns (`size` points, as turned) at
+    /// `scale` that intersect `part` (page points, page-relative): (tile in page points, image if
+    /// cached). Missing ones are requested.
+    #[allow(clippy::too_many_arguments)]
+    pub fn tiles_for(&self, blob: &str, page: u32, turns: u8, size: PageSize, scale: f32, part: n0te_core::ink::Rect, prio: u32) -> Vec<(n0te_core::ink::Rect, Option<Handle>)> {
         let (pw, ph) = page_pixels(size, scale);
         let x0 = ((part.x0 * scale).max(0.0) as u32).min(pw - 1) / TILE;
         let y0 = ((part.y0 * scale).max(0.0) as u32).min(ph - 1) / TILE;
@@ -205,11 +208,11 @@ impl Pdf {
             for tx in x0..=x1 {
                 let (x, y) = (tx * TILE, ty * TILE);
                 let (w, h) = (TILE.min(pw - x), TILE.min(ph - y));
-                let k = (blob.to_string(), page, scale.to_bits(), tx, ty);
+                let k = (blob.to_string(), page, scale.to_bits(), tx, ty, turns);
                 let rect = n0te_core::ink::Rect::new(x as f32 / scale, y as f32 / scale, (x + w) as f32 / scale, (y + h) as f32 / scale);
                 let img = t.get(&k);
                 if img.is_none() && t.wanted(&k) {
-                    missing.push(TileRequest { doc: blob.to_string(), page, scale, tile: Tile { x, y, width: w, height: h }, priority: prio, view: VIEW, generation: 0 });
+                    missing.push(TileRequest { doc: blob.to_string(), page, scale, tile: Tile { x, y, width: w, height: h }, turns, priority: prio, view: VIEW, generation: 0 });
                 }
                 out.push((rect, img));
             }
@@ -219,6 +222,13 @@ impl Pdf {
             self.worker.request(missing);
         }
         out
+    }
+
+    /// A tile of `blob` page `page` turned `turns` times at `scale` px per point (a cut-out's
+    /// background). Blocks until the worker rendered it: call it off the UI thread.
+    pub fn render_turned(&self, blob: &str, page: u32, turns: u8, scale: f32, tile: Tile) -> Result<n0te_pdf::Rgba, String> {
+        let b = blob.to_string();
+        self.worker.call(priority::INTERACTIVE, move |d| d.get(&b)?.render_tile_turned(page, scale, turns, tile)).map_err(|e| e.to_string())?.map_err(|e| e.to_string())
     }
 
     /// Imports a PDF into `nb` (one sheet per page) at `index` under `parent`, with its table of
@@ -358,7 +368,7 @@ mod tests {
     #[test]
     fn a_tile_that_failed_is_not_asked_for_on_every_frame() {
         let mut t = Tiles::default();
-        let k: Key = ("blob".into(), 0, 1.0f32.to_bits(), 0, 0);
+        let k: Key = ("blob".into(), 0, 1.0f32.to_bits(), 0, 0, 0);
         assert!(t.wanted(&k), "first time: asked for");
         assert!(!t.wanted(&k), "on its way: not again");
         t.fail(k.clone());

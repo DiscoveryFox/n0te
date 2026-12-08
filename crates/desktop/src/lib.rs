@@ -4,6 +4,7 @@
 pub mod app;
 pub mod blocks;
 pub mod board_pages;
+pub mod clip_image;
 pub mod cloud_ui;
 pub mod crash;
 pub mod decor;
@@ -36,11 +37,13 @@ pub mod settings;
 pub mod settings_ui;
 pub mod shelf;
 pub mod slides;
+pub mod snip;
 pub mod sidebar;
 pub mod split;
 pub mod tablet;
 pub mod theme;
 pub mod tour;
+pub mod turned_text;
 #[cfg(feature = "typst-math")]
 pub mod typst_math;
 pub mod ui;

@@ -169,7 +169,7 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
      * One edit to undo: the sheets it touched (moving strokes between pages touches two) and,
      * for space inserted into a page, the page's height and gaps before and after.
      */
-    private class Step(val sheets: List<String>, val reshape: Reshape? = null, val resize: Resize? = null, val pages: Boolean = false)
+    private class Step(val sheets: List<String>, val reshape: Reshape? = null, val resize: Resize? = null, val pages: Boolean = false, val turn: Pair<List<String>, Int>? = null)
     private class Reshape(val node: String, val before: Pair<Float, List<Float>>, val after: Pair<Float, List<Float>>)
     /** A page made wider by space inserted sideways: its width and height before and after. */
     private class Resize(val node: String, val before: Pair<Float, Float>, val after: Pair<Float, Float>)
@@ -498,6 +498,11 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
     private fun history(from: ArrayDeque<Step>, to: ArrayDeque<Step>, back: Boolean, op: (SheetHandle) -> Boolean) {
         commitPendingTexts()
         val step = from.removeLastOrNull() ?: return
+        // Pages turned: turned back (or again), content and all.
+        step.turn?.let { (nodes, q) ->
+            turnPages(nodes, if (back) -q else q, record = false) { r -> if (r != null) to.addLast(step); onUndoState?.invoke() }
+            return
+        }
         if (step.pages) {
             // A page edit (delete, add, move, rename, paper, size): the notebook's own history.
             N0te.background({ (if (back) nb.pageUndo() else nb.pageRedo()).also { if (it) nb.save() } }) { r ->
@@ -759,8 +764,9 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
                     for (im in hs.images().filter { it.id in ids }) {
                         val nx = ox + (im.x - ox) * k + dx + shiftX; val ny = oy + (im.y - oy) * k + dy + shiftY
                         val plot = im.plot
-                        if (plot != null) hd.addPlot(plot.copy(x = nx, y = ny, w = im.w * k, h = im.h * k))
-                        else hd.addImage(im.blob, nx, ny, im.w * k, im.h * k)
+                        val id = if (plot != null) hd.addPlot(plot.copy(x = nx, y = ny, w = im.w * k, h = im.h * k)) else hd.addImage(im.blob, nx, ny, im.w * k, im.h * k)
+                        // A turned one stays turned (about its new middle).
+                        if (plot == null && im.angle != 0f) hd.spin(listOf(id), nx + im.w * k / 2, ny + im.h * k / 2, kotlin.math.cos(im.angle), kotlin.math.sin(im.angle))
                     }
                     hs.remove(ids.toList())
                     dst.images = hd.images()
@@ -891,6 +897,8 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
         for (s in st.strokes) if (s.id !in c.ids) out += s else byId[s.id]?.let { out += it }
         st.strokes = out
         st.handle?.let { h -> st.images = runCatching { h.images() }.getOrDefault(st.images); st.tapes = tapesOf(h) }
+        // Text boxes moved, turned or deleted with a selection come back as they are now.
+        if (st.texts.any { it.id in c.ids }) st.handle?.let { h -> st.texts = runCatching { h.textBoxesWithBody(st.pageWidth) }.getOrDefault(st.texts) }
         st.hidden.clear()
         st.floating = emptySet()
         st.invalidateNode()
@@ -1046,6 +1054,44 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
             val (parent, index) = positionAfter(afterNode)
             nb.importPdf(svc, bytes, parent, index, Settings.pdfChapterDepth).size
         }) { r -> then(r) }
+    }
+
+    /**
+     * Turns pages ([nodes], main or side sheets) by [quarters] quarter turns clockwise (−1: one
+     * back) with everything on them, PDF pages too (core turn_pages; boards and PDF pages with
+     * inserted space stay). One step of the undo timeline, which turns them back. [then] gets
+     * what turned (null if it failed).
+     */
+    fun turnPages(nodes: List<String>, quarters: Int, record: Boolean = true, then: (uniffi.n0te_ffi.FfiTurned?) -> Unit = {}) {
+        if (nodes.isEmpty()) return then(null)
+        commitPendingTexts()
+        val loaded = sheets.values.filter { it.handle != null }.associateBy { it.id }
+        N0te.background({
+            val r = nb.turnPages(nodes, quarters)
+            nb.save()
+            // Pages on screen read their content again (the core turned it in their handles).
+            r to r.sheets.mapNotNull { id -> loaded[id]?.let { st -> val h = st.handle!!; Triple(st, reloadStrokes(h), h.textBoxesWithBody(st.pageWidth)) } }
+        }) { res ->
+            val (r, reloads) = res.getOrNull() ?: return@background then(null)
+            for ((st, strokes, texts) in reloads) { st.texts = texts; applyReload(st, Result.success(strokes)) }
+            if (record && r.sheets.isNotEmpty()) {
+                undoStack.addLast(Step(emptyList(), turn = nodes to quarters))
+                while (undoStack.size > 500) undoStack.removeFirst()
+                redoStack.clear()
+                onUndoState?.invoke()
+            }
+            refreshOutline { then(r) }
+        }
+    }
+
+    /** Deletes several pages or groups as ONE step of the undo timeline; [then] gets how many went. */
+    fun deleteNodes(nodes: List<String>, then: (Int) -> Unit = {}) {
+        pageEdit({ nb.deleteNodes(nodes).toInt() }) { r -> then(r.getOrDefault(0)) }
+    }
+
+    /** Moves several main pages (in their order) to [index] under [parent] (null: the main column) as ONE step. */
+    fun moveNodes(nodes: List<String>, parent: String?, index: Int, then: (Int) -> Unit = {}) {
+        pageEdit({ nb.moveNodes(nodes, parent, index.toUInt()).toInt() }) { r -> then(r.getOrDefault(0)) }
     }
 
     /** Changes the paper of sheets ([nodes], main or side sheets), then relayouts. */

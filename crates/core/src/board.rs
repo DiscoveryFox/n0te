@@ -167,7 +167,7 @@ pub fn sheets(board: &Sheet, plan: &Plan, peer: u64) -> Result<Vec<Vec<Sheet>>> 
 /// The notebook itself is the caller's to save. The new sheet ids (main pages first in each row).
 pub fn convert(lib: &Library, nb: &Notebook, notebook: &str, node: &str, board: &Sheet, plan: &Plan, background: Background, spacing: f32) -> Result<Vec<Vec<String>>> {
     let made = sheets(board, plan, lib.peer())?;
-    let spec = SheetSpec { width: plan.width, height: plan.height, background, spacing, pdf: None, gaps: Vec::new() };
+    let spec = SheetSpec { width: plan.width, height: plan.height, background, spacing, pdf: None, gaps: Vec::new(), turns: 0 };
     let pages: Vec<(SheetSpec, Vec<SheetSpec>)> = plan.rows.iter().map(|row| (spec.clone(), vec![spec.clone(); row.len().saturating_sub(1)])).collect();
     // The documents first: the pages never show up empty on another device.
     let ids = nb.replace_undoable(node, &pages)?;

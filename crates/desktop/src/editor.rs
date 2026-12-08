@@ -70,8 +70,8 @@ pub struct Chrome {
     pub paper: Option<Background>,
     /// The zoom stays as it is: the wheel with Ctrl and two fingers only move the pages.
     pub zoom_lock: bool,
-    /// The selection tool puts space in (else the lasso), the last way picked.
-    pub select_space: bool,
+    /// The selection tool's last way picked (lasso, rectangle, space …; None: the lasso).
+    pub select_last: Option<crate::tablet::Tool>,
     /// A colour being dragged out of the bar to fill an area: which, and where the pointer is.
     pub color_drag: Option<(u32, Point)>,
 }
@@ -886,6 +886,12 @@ fn page_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
         let rename = Message::Outline(sidebar::Msg::Rename(node.clone()));
         items.push(ui::item(Glyph::Menu, tr("Umbenennen …"), None, rename));
     }
+    // Turned for real: what is on it turns too, a PDF's page as well (Hoch/Quer only changes the format).
+    if !spec.is_board() {
+        items.push(ui::divider());
+        items.push(ui::item(Glyph::Reload, tr("Seite drehen ↻"), Some("Strg+R"), Message::TurnPages(vec![node.clone()], 1)));
+        items.push(ui::item(Glyph::Undo, tr("Zurückdrehen ↺"), None, Message::TurnPages(vec![node.clone()], -1)));
+    }
     items.push(ui::divider());
     if side == 0 && o.pages.mains().len() <= 1 {
         items.push(ui::note(tr("Die letzte Seite eines Notizbuchs bleibt.")));
@@ -1049,9 +1055,9 @@ impl App {
             (_, Add::Board) => SheetSpec::board(),
             (Some(p), _) if p.spec.pdf.is_none() && !p.is_board() && p.spec.background != Background::Text => {
                 let spacing = if p.spec.background == paper && p.spec.spacing >= 4.0 { p.spec.spacing } else { default_spacing(paper) };
-                SheetSpec { width: p.spec.width, height: p.spec.height, background: paper, spacing, pdf: None, gaps: Vec::new() }
+                SheetSpec { width: p.spec.width, height: p.spec.height, background: paper, spacing, pdf: None, gaps: Vec::new(), turns: 0 }
             }
-            _ => SheetSpec { width: self.settings.new_w, height: self.settings.new_h, background: paper, spacing: default_spacing(paper), pdf: None, gaps: Vec::new() },
+            _ => SheetSpec { width: self.settings.new_w, height: self.settings.new_h, background: paper, spacing: default_spacing(paper), pdf: None, gaps: Vec::new(), turns: 0 },
         };
         let (parent, index) = crate::pdf::position_after(&o.nb, at.as_ref().map(|p| p.node.as_str()));
         let main = at.as_ref().map(|p| p.main_node.clone());

@@ -80,6 +80,7 @@ fn spec(r: &mut Rng) -> FfiSheetSpec {
         pdf_blob: if r.below(2) == 0 { Some(r.id()) } else { None },
         pdf_page: r.u64() as u32,
         gaps,
+        turns: r.u64() as u8,
     }
 }
 
@@ -129,6 +130,7 @@ fn plot(r: &mut Rng) -> FfiPlot {
         align: true,
         interactive: true,
         objs: vec![],
+        angle: r.f(),
     };
     for line in ["A = (1, 2)", "f(x) = x^2 - 1", "a = Schieberegler(0, 5, 0.5)", "g(x) = f(x) für 0 ≤ x ≤ 2", "T1 = Text(\"ä\")"] {
         p = plot_add(p, line.into()).unwrap();
@@ -212,7 +214,7 @@ fn library_notebook_and_sheet_calls_take_any_arguments() {
     let lib = NoteLibrary::open(dir.s()).unwrap();
     let mut r = Rng(3);
     let nb = lib.clone().create_notebook("ä".into()).unwrap();
-    let a4 = FfiSheetSpec { width: 595.0, height: 842.0, background: FfiBackground::Grid, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![] };
+    let a4 = FfiSheetSpec { width: 595.0, height: 842.0, background: FfiBackground::Grid, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![], turns: 0 };
     let ids = nb.add_sheet(None, 0, a4.clone()).unwrap();
     let side = nb.add_side_sheet(ids[0].clone(), true, u32::MAX, a4.clone()).unwrap();
     let group = nb.add_group(None, u32::MAX, "G".into()).unwrap();

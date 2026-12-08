@@ -117,7 +117,8 @@ object PdfTiles : TileSink {
         return b
     }
 
-    private fun key(blob: String, page: UInt, b: Float, tx: Int, ty: Int) = "$blob/$page/$b/$tx/$ty"
+    /** A tile's cache key; a page turned in n0te (FfiSheetSpec.turns) has tiles of its own. */
+    private fun key(blob: String, page: UInt, b: Float, tx: Int, ty: Int, turns: UByte = 0u) = if (turns.toInt() == 0) "$blob/$page/$b/$tx/$ty" else "$blob/$page/$b/$tx/$ty/t$turns"
 
 
     /**
@@ -146,10 +147,10 @@ object PdfTiles : TileSink {
             if (gaps.isNotEmpty()) { c.save(); c.clipRect(clip) }
             // Underneath: the thumbnail (a few tiles for the whole page).
             val thumb = pdfThumbScale(p.spec.width, base)
-            drawLevel(c, blob, page, origin, p.spec.width, base, thumb, clip, out, priority = 10u, slot)
+            drawLevel(c, blob, page, origin, p.spec.width, base, thumb, clip, out, priority = 10u, slot, p.spec.turns)
             if (b > thumb) {
                 val part = RectF(max(vis.left, clip.left), max(vis.top, clip.top), min(vis.right, clip.right), min(vis.bottom, clip.bottom))
-                if (part.width() > 0 && part.height() > 0) drawLevel(c, blob, page, origin, p.spec.width, base, b, part, out, priority = 0u, slot)
+                if (part.width() > 0 && part.height() > 0) drawLevel(c, blob, page, origin, p.spec.width, base, b, part, out, priority = 0u, slot, p.spec.turns)
             }
             if (gaps.isNotEmpty()) c.restore()
         }
@@ -169,7 +170,7 @@ object PdfTiles : TileSink {
     }
 
     /** [w]×[h]: the PDF page in points (the sheet's size, exactly what the worker renders). */
-    private fun drawLevel(c: Canvas, blob: String, page: UInt, r: RectF, w: Float, h: Float, b: Float, part: RectF, out: MutableList<FfiTileRequest>, priority: UInt, slot: Slot) {
+    private fun drawLevel(c: Canvas, blob: String, page: UInt, r: RectF, w: Float, h: Float, b: Float, part: RectF, out: MutableList<FfiTileRequest>, priority: UInt, slot: Slot, turns: UByte) {
         val (pw, ph) = pagePixels(w, h, b)
         val x0 = ((part.left - r.left) * b).toInt().coerceIn(0, pw - 1) / TILE
         val y0 = ((part.top - r.top) * b).toInt().coerceIn(0, ph - 1) / TILE
@@ -178,13 +179,13 @@ object PdfTiles : TileSink {
         for (ty in y0..y1) for (tx in x0..x1) {
             val x = tx * TILE; val y = ty * TILE
             val tw = min(TILE, pw - x); val th = min(TILE, ph - y)
-            val k = key(blob, page, b, tx, ty)
+            val k = key(blob, page, b, tx, ty, turns)
             val bmp = cache.get(k)
             if (bmp != null) {
                 dst.set(r.left + x / b, r.top + y / b, r.left + (x + tw) / b, r.top + (y + th) / b)
                 c.drawBitmap(bmp, null, dst, paint)
             } else if (waiting.ask(k, slot.view, android.os.SystemClock.uptimeMillis())) {
-                out += FfiTileRequest(blob, page, b, x.toUInt(), y.toUInt(), tw.toUInt(), th.toUInt(), priority, slot.view, slot.generation)
+                out += FfiTileRequest(blob, page, b, x.toUInt(), y.toUInt(), tw.toUInt(), th.toUInt(), priority, slot.view, slot.generation, turns)
             }
         }
     }
@@ -209,16 +210,16 @@ object PdfTiles : TileSink {
      * Renders part of a PDF page at [scale] pixels per point (the region in page points), for a
      * screenshot in full resolution whatever the zoom; [done] on the main thread (null: failed).
      */
-    fun snip(blob: String, page: UInt, pageW: Float, pageH: Float, scale: Float, region: RectF, done: (Bitmap?) -> Unit) {
+    fun snip(blob: String, page: UInt, pageW: Float, pageH: Float, scale: Float, region: RectF, turns: UByte = 0u, done: (Bitmap?) -> Unit) {
         val svc = N0te.pdf ?: return done(null)
         val (pw, ph) = pagePixels(pageW, pageH, scale)
         val x = (region.left * scale).toInt().coerceIn(0, pw - 1)
         val y = (region.top * scale).toInt().coerceIn(0, ph - 1)
         val w = (ceil(region.right * scale).toInt() - x).coerceIn(1, pw - x)
         val h = (ceil(region.bottom * scale).toInt() - y).coerceIn(1, ph - y)
-        val k = key(blob, page, scale, x, y) + "/$w/$h/snip"
+        val k = key(blob, page, scale, x, y, turns) + "/$w/$h/snip"
         snips.getOrPut(k) { ArrayList(1) } += done
-        runCatching { svc.requestTiles(listOf(FfiTileRequest(blob, page, scale, x.toUInt(), y.toUInt(), w.toUInt(), h.toUInt(), 0u, SNIP_VIEW, SNIP_GENERATION))) }
+        runCatching { svc.requestTiles(listOf(FfiTileRequest(blob, page, scale, x.toUInt(), y.toUInt(), w.toUInt(), h.toUInt(), 0u, SNIP_VIEW, SNIP_GENERATION, turns))) }
             .onFailure { snips.remove(k)?.forEach { it(null) } }
     }
 
@@ -226,13 +227,13 @@ object PdfTiles : TileSink {
     override fun onTile(tile: FfiTile) {
         val r = tile.request
         if (r.view == SNIP_VIEW) {
-            val k = key(r.blob, r.page, r.scale, r.x.toInt(), r.y.toInt()) + "/${r.width}/${r.height}/snip"
+            val k = key(r.blob, r.page, r.scale, r.x.toInt(), r.y.toInt(), r.turns) + "/${r.width}/${r.height}/snip"
             val bmp = if (tile.error == null && tile.rgba.size >= r.width.toInt() * r.height.toInt() * 4)
                 Bitmap.createBitmap(r.width.toInt(), r.height.toInt(), Bitmap.Config.ARGB_8888).also { it.copyPixelsFromBuffer(ByteBuffer.wrap(tile.rgba)) } else null
             N0te.main.post { snips.remove(k)?.forEach { it(bmp) } }
             return
         }
-        val k = key(r.blob, r.page, r.scale, (r.x.toInt() / TILE), (r.y.toInt() / TILE))
+        val k = key(r.blob, r.page, r.scale, (r.x.toInt() / TILE), (r.y.toInt() / TILE), r.turns)
         if (tile.error != null || tile.rgba.size < r.width.toInt() * r.height.toInt() * 4) {
             android.util.Log.w(N0te.TAG, "PDF tile $k: ${tile.error ?: "short buffer"}")
             N0te.main.post { waiting.failed(k, android.os.SystemClock.uptimeMillis()) }

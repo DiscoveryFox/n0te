@@ -48,7 +48,7 @@ mitex-spec-gen = { version = "=0.2.4", features = ["prebuilt"], optional = true 
 # Touchpad gestures (pinch, glide after a swipe) straight from Wayland: winit has none on Linux.
 # n0te Tablet's pen on Windows: WM_POINTER through a window subclass (tablet/pen.rs).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Registry", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_Pointer", "Win32_UI_Shell", "Win32_UI_TabletPC", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Registry", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_Pointer", "Win32_UI_Shell", "Win32_UI_TabletPC", "Win32_UI_WindowsAndMessaging"] }
 # Handwriting search: the system's ink recognizer (tablet/recognize.rs). Camera pictures for
 # QR scanning: WinRT MediaCapture + MediaFrameReader (webcam/win.rs).
 # Native file dialogs (dialogs.rs): IFileOpenDialog; page OCR (Media_Ocr) and the recogniser's language.

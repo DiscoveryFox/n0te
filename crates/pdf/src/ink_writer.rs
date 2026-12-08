@@ -144,6 +144,8 @@ pub struct PdfImage {
     pub y: f32,
     pub w: f32,
     pub h: f32,
+    /// Turned about its middle (radians, clockwise on the page).
+    pub angle: f32,
 }
 
 /// Width, height and colour components of a baseline or progressive JPEG.
@@ -237,6 +239,7 @@ struct PdfImagePlace {
     y: f32,
     w: f32,
     h: f32,
+    angle: f32,
 }
 
 fn build_update(
@@ -340,7 +343,7 @@ fn build_update(
                 let name = unique_name(&xo, &format!("N0teImg{k}"));
                 xo.set(&name, Obj::Ref(num, 0));
                 image_objects.push((num, &im.jpeg, *pw, *ph, *comps));
-                image_names.push((name, PdfImagePlace { x: im.x, y: im.y, w: im.w, h: im.h }));
+                image_names.push((name, PdfImagePlace { x: im.x, y: im.y, w: im.w, h: im.h, angle: im.angle }));
             }
             res.set("XObject", Obj::Dict(xo));
         }
@@ -757,7 +760,7 @@ struct Split<'a> {
 fn split_page<'a>(file: &File<'a>, p: SplitPage<'a, '_>, page: &mut Dict<'a>, res: &mut Dict<'a>, alloc: &mut dyn FnMut() -> u32, seen: &mut HashSet<u32>) -> Result<Split<'a>> {
     let total: f32 = p.gaps.iter().map(|g| g.1).sum();
     // The same bands the apps draw (`at` is measured on the page as it is in this PDF).
-    let spec = SheetSpec { width: p.width as f32, height: p.height as f32 + total, background: Background::Blank, spacing: 0.0, pdf: None, gaps: p.gaps.to_vec() };
+    let spec = SheetSpec { width: p.width as f32, height: p.height as f32 + total, background: Background::Blank, spacing: 0.0, pdf: None, gaps: p.gaps.to_vec(), turns: 0 };
     let bands = spec.bands();
 
     // Grow the page downwards as displayed: move the edge of the box that is the bottom on screen
@@ -1007,6 +1010,7 @@ fn image_content(out: &mut Vec<u8>, plan: &Plan) {
             out.push(b' ');
         }
         out.extend_from_slice(b"cm\n");
+        turn_about(out, p.angle, p.x + p.w / 2.0, p.y + p.h / 2.0);
         for v in [p.w as f64, 0.0, 0.0, -(p.h as f64), p.x as f64, (p.y + p.h) as f64] {
             write_num(out, v, 3);
             out.push(b' ');
@@ -1143,6 +1147,12 @@ fn text_content(out: &mut Vec<u8>, plan: &Plan) {
     use crate::text_layout::{Face, layout, pdf_string};
     let Some(names) = &plan.fonts else { return };
     for t in plan.texts {
+        // A turned text box: its lines turned about its top-left corner.
+        let turned = crate::text_layout::turned(t);
+        if turned {
+            out.extend_from_slice(b"q\n");
+            turn_about(out, t.angle, t.x, t.y);
+        }
         for line in layout(t) {
             let font = match line.face {
                 Face::Regular => &names[0],
@@ -1160,7 +1170,25 @@ fn text_content(out: &mut Vec<u8>, plan: &Plan) {
             out.extend_from_slice(&pdf_string(&line.bytes));
             out.extend_from_slice(b" Tj ET\n");
         }
+        if turned {
+            out.extend_from_slice(b"Q\n");
+        }
     }
+}
+
+/// `cm` turning page coordinates (y down) by `angle` radians clockwise about (cx, cy); nothing
+/// for an upright object.
+fn turn_about(out: &mut Vec<u8>, angle: f32, cx: f32, cy: f32) {
+    if !angle.is_finite() || angle == 0.0 {
+        return;
+    }
+    let (c, s) = ((angle as f64).cos(), (angle as f64).sin());
+    let (cx, cy) = (cx as f64, cy as f64);
+    for v in [c, s, -s, c, cx - c * cx + s * cy, cy - s * cx - c * cy] {
+        write_num(out, v, 5);
+        out.push(b' ');
+    }
+    out.extend_from_slice(b"cm\n");
 }
 
 /// The update being written: objects and their offsets in the final file.

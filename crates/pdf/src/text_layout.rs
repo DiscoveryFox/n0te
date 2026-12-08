@@ -10,6 +10,13 @@ pub struct PdfText {
     pub size: f32,
     /// Markdown.
     pub text: String,
+    /// Turned about its top-left corner (radians, clockwise on the page).
+    pub angle: f32,
+}
+
+/// Whether a text box is turned (drawn with a turn about its top-left corner).
+pub fn turned(t: &PdfText) -> bool {
+    t.angle.is_finite() && t.angle != 0.0
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -189,7 +196,7 @@ mod tests {
 
     #[test]
     fn wraps_by_width_and_hangs_bullets() {
-        let t = PdfText { x: 10.0, y: 20.0, w: 120.0, size: 12.0, text: "# Merke\n- Eine Folge konvergiert, wenn sie beschränkt ist\nEnde".into() };
+        let t = PdfText { x: 10.0, y: 20.0, w: 120.0, size: 12.0, text: "# Merke\n- Eine Folge konvergiert, wenn sie beschränkt ist\nEnde".into(), angle: 0.0 };
         let lines = layout(&t);
         assert_eq!(lines[0].face, Face::Bold);
         assert!((lines[0].size - 19.2).abs() < 0.01);

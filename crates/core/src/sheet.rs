@@ -13,6 +13,7 @@ use crate::ink::{self, Brush, InkPoint, Rect};
 use crate::plot::{LabelMode, LineStyle, Obj, Plot, PointStyle, Slider, Snap, Style};
 use crate::scribble;
 use crate::tape::{Tape, TapeObj};
+use crate::turn::{Pivot, Turned};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stroke {
@@ -35,6 +36,16 @@ pub struct ImageObj {
     pub y: f32,
     pub w: f32,
     pub h: f32,
+    /// Turned about its middle (radians, clockwise; see [`crate::turn`]). Apps that predate it
+    /// show the picture upright about the same middle.
+    pub angle: f32,
+}
+
+impl ImageObj {
+    /// Its box as it lies on the page.
+    pub fn turned(&self) -> Turned {
+        Turned::new(self.x, self.y, self.w, self.h, self.angle, Pivot::Center)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -47,6 +58,22 @@ pub struct TextBox {
     pub size: f32,
     /// Markdown.
     pub text: String,
+    /// Turned about its top-left corner (radians, clockwise; see [`crate::turn`]): typed upright,
+    /// shown turned. Apps that predate it show it upright from the same corner.
+    pub angle: f32,
+}
+
+impl TextBox {
+    /// Its box as it lies on the page, `h` tall (the app's own height for its text; the core
+    /// guesses one with [`TextBox::height`]).
+    pub fn turned(&self, h: f32) -> Turned {
+        Turned::new(self.x, self.y, self.w, h, self.angle, Pivot::TopLeft)
+    }
+
+    /// About how tall its text is (lines and their length at its size).
+    pub fn height(&self) -> f32 {
+        text_box_height(self)
+    }
 }
 
 /// What sticks out of a page of a given size ([`Sheet::outside`]).
@@ -189,6 +216,134 @@ impl Sheet {
             .collect()
     }
 
+    /// What a lasso (closed polygon, x,y pairs) takes that isn't a stroke: pictures and text
+    /// boxes whose middle lies inside, tapes whose middle does, graphs mostly inside (their
+    /// middle and three corners: circling a label written on one takes the label, not the
+    /// graph). Text boxes are as tall as [`TextBox::height`] guesses.
+    pub fn lasso_objects(&self, polygon: &[f32]) -> Vec<String> {
+        if polygon.len() < 6 {
+            return Vec::new();
+        }
+        let inside = |(x, y): (f32, f32)| point_in_polygon(x, y, polygon);
+        let mut out = Vec::new();
+        for i in self.images() {
+            if inside(i.turned().middle()) {
+                out.push(i.id);
+            }
+        }
+        for p in self.plots() {
+            let t = p.turned();
+            if inside(t.middle()) && t.corners().into_iter().filter(|&c| inside(c)).count() >= 3 {
+                out.push(p.id);
+            }
+        }
+        for t in self.text_boxes() {
+            if inside(t.turned(text_box_height(&t)).middle()) {
+                out.push(t.id);
+            }
+        }
+        for t in self.tapes() {
+            if inside(((t.tape.x0 + t.tape.x1) / 2.0, (t.tape.y0 + t.tape.y1) / 2.0)) {
+                out.push(t.id);
+            }
+        }
+        out
+    }
+
+    /// Everything a lasso takes: strokes ([`Sheet::lasso`]) and the rest ([`Sheet::lasso_objects`]).
+    pub fn lasso_all(&self, polygon: &[f32]) -> Vec<String> {
+        let mut ids = self.lasso(polygon);
+        ids.extend(self.lasso_objects(polygon));
+        ids
+    }
+
+    /// The box around the objects `ids` as they lie on the page (strokes with their width,
+    /// turned boxes as turned; text boxes as tall as [`TextBox::height`] guesses). Empty when
+    /// none of them is here.
+    pub fn bounds_of(&self, ids: &[String]) -> Rect {
+        let want: std::collections::HashSet<&str> = ids.iter().map(String::as_str).collect();
+        let mut r = Rect::EMPTY;
+        self.objects.for_each(|k, v| {
+            if want.contains(k)
+                && let ValueOrContainer::Value(LoroValue::Binary(b)) = v
+                && let Some(bb) = stroke_bounds(&b)
+            {
+                r = r.union(&bb);
+            }
+        });
+        for i in self.images().into_iter().filter(|i| want.contains(i.id.as_str())) {
+            r = r.union(&i.turned().bounds());
+        }
+        for p in self.plots().into_iter().filter(|p| want.contains(p.id.as_str())) {
+            r = r.union(&p.turned().bounds());
+        }
+        for t in self.text_boxes().into_iter().filter(|t| want.contains(t.id.as_str())) {
+            r = r.union(&t.turned(text_box_height(&t)).bounds());
+        }
+        for t in self.tapes().into_iter().filter(|t| want.contains(t.id.as_str())) {
+            r = r.union(&t.tape.bounds());
+        }
+        r
+    }
+
+    /// Turns everything on a `w` × `h` page by `q` quarter turns clockwise, as the page itself
+    /// turns ([`crate::turn::page_point`]; the page is `h` × `w` after an odd `q`): strokes and
+    /// fills, tapes, pictures, graphs and text boxes, in one step to undo. Headings and what the
+    /// handwriting says follow their strokes. A text page's body flows anew in the new width.
+    pub fn turn_page(&self, q: u8, w: f32, h: f32) -> Result<usize> {
+        let q = q % 4;
+        if q == 0 {
+            return Ok(0);
+        }
+        if !(w.is_finite() && h.is_finite()) {
+            return Err(Error::Invalid("bad page size".into()));
+        }
+        let at = |x: f32, y: f32| crate::turn::page_point(q, w, h, x, y);
+        let mut n = 0;
+        let mut strokes = Vec::new();
+        self.objects.for_each(|k, v| {
+            if let ValueOrContainer::Value(LoroValue::Binary(b)) = v
+                && known(&b)
+            {
+                strokes.push(k.to_string());
+            }
+        });
+        for id in &strokes {
+            if let Some(mut s) = self.stroke(id)? {
+                for p in &mut s.points {
+                    (p.x, p.y) = at(p.x, p.y);
+                }
+                self.objects.insert(id, LoroValue::Binary(encode_stroke(&s.brush, &s.points).into()))?;
+                n += 1;
+            }
+        }
+        for t in self.tapes() {
+            if let Some(m) = self.tape_map(&t.id) {
+                let ((x0, y0), (x1, y1)) = (at(t.tape.x0, t.tape.y0), at(t.tape.x1, t.tape.y1));
+                write_tape(&m, &Tape { x0, y0, x1, y1, ..t.tape })?;
+                n += 1;
+            }
+        }
+        let ids: Vec<String> = self.images().into_iter().map(|i| i.id).chain(self.plots().into_iter().map(|p| p.id)).collect();
+        for id in ids {
+            if let Some(m) = self.boxed_map(&id) {
+                write_turned(&m, &boxed_turned(&m).page_turned(q, w, h))?;
+                n += 1;
+            }
+        }
+        for tb in self.text_boxes() {
+            if let Some(m) = self.text_map(&tb.id) {
+                let t = tb.turned(text_box_height(&tb)).page_turned(q, w, h);
+                m.insert("x", t.x as f64)?;
+                m.insert("y", t.y as f64)?;
+                set_angle(&m, t.angle)?;
+                n += 1;
+            }
+        }
+        self.doc.commit();
+        Ok(n)
+    }
+
     /// Adds a finished stroke; returns its id.
     pub fn add_stroke(&self, brush: Brush, points: &[InkPoint]) -> Result<String> {
         if !points.iter().any(sample_ok) {
@@ -272,9 +427,8 @@ impl Sheet {
             .iter()
             .map(|s| if s.brush.base_kind() == ink::KIND_FILL { scribble::Target::boxed(s.id.clone(), s.bounds) } else { scribble::Target::stroke(s.id.clone(), &s.points, s.brush.width) })
             .collect();
-        let boxes = self.images().into_iter().map(|i| (i.id, i.x, i.y, i.w, i.h)).chain(self.plots().into_iter().map(|p| (p.id, p.x, p.y, p.w, p.h)));
-        for (id, x, y, w, h) in boxes {
-            let r = Rect::new(x, y, x + w, y + h);
+        let boxes = self.images().into_iter().map(|i| (i.turned().bounds(), i.id)).chain(self.plots().into_iter().map(|p| (p.turned().bounds(), p.id)));
+        for (r, id) in boxes {
             if r.intersects(&area) {
                 out.push(scribble::Target::boxed(id, r));
             }
@@ -351,7 +505,7 @@ impl Sheet {
                 && let Some(blob) = map_str(&m, "blob")
             {
                 let f = |key: &str| map_f64(&m, key).unwrap_or(0.0) as f32;
-                out.push(ImageObj { id: k.to_string(), blob, x: f("x"), y: f("y"), w: f("w"), h: f("h") });
+                out.push(ImageObj { id: k.to_string(), blob, x: f("x"), y: f("y"), w: f("w"), h: f("h"), angle: crate::turn::norm(f("angle")) });
                 z.push(map_f64(&m, "z").unwrap_or(0.0));
             }
         });
@@ -458,6 +612,7 @@ impl Sheet {
         let z = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as f64).unwrap_or(0.0);
         m.insert("z", z)?;
         write_plot(&m, p)?;
+        set_angle(&m, p.angle)?;
         self.doc.commit();
         Ok(id)
     }
@@ -491,7 +646,7 @@ impl Sheet {
     pub fn plot_strokes(&self) -> Vec<Stroke> {
         self.plots()
             .iter()
-            .flat_map(|p| crate::plot::render(p))
+            .flat_map(|p| crate::plot::render_turned(p))
             .map(|(brush, points)| Stroke { id: String::new(), bounds: bounds_of(&points, brush.width), brush, points })
             .collect()
     }
@@ -501,6 +656,12 @@ impl Sheet {
             Some(ValueOrContainer::Container(Container::Map(m))) if map_str(&m, "kind").as_deref() == Some("text") => Some(m),
             _ => None,
         }
+    }
+
+    /// One text box by id.
+    pub fn text_box(&self, id: &str) -> Option<TextBox> {
+        self.text_map(id)?;
+        self.text_boxes().into_iter().find(|t| t.id == id)
     }
 
     /// Replaces a text box's text (as a minimal edit, so concurrent typing elsewhere survives).
@@ -544,7 +705,7 @@ impl Sheet {
         let mut out = self.text_boxes();
         let body = self.page_text();
         if !body.trim().is_empty() {
-            out.insert(0, TextBox { id: BODY_ID.into(), x: 56.0, y: 64.0, w: (page_width - 112.0).max(100.0), size: 12.0, text: body });
+            out.insert(0, TextBox { id: BODY_ID.into(), x: 56.0, y: 64.0, w: (page_width - 112.0).max(100.0), size: 12.0, text: body, angle: 0.0 });
         }
         out
     }
@@ -561,7 +722,7 @@ impl Sheet {
                     Some(ValueOrContainer::Container(Container::Text(t))) => t.to_string(),
                     _ => String::new(),
                 };
-                out.push(TextBox { id: k.to_string(), x: f("x", 0.0), y: f("y", 0.0), w: f("w", 200.0), size: f("size", 14.0), text });
+                out.push(TextBox { id: k.to_string(), x: f("x", 0.0), y: f("y", 0.0), w: f("w", 200.0), size: f("size", 14.0), text, angle: crate::turn::norm(f("angle", 0.0)) });
             }
         });
         out.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
@@ -629,6 +790,15 @@ impl Sheet {
                 write_tape(&m, &Tape { x0, y0, x1, y1, w: t.tape.w * scale, ..t.tape })?;
                 continue;
             }
+            if let Some(m) = self.text_map(id) {
+                // A text box: its corner moves, its width and letters scale.
+                let f = |key: &str, d: f64| map_f64(&m, key).unwrap_or(d) as f32;
+                m.insert("x", (ox + (f("x", 0.0) - ox) * scale + dx) as f64)?;
+                m.insert("y", (oy + (f("y", 0.0) - oy) * scale + dy) as f64)?;
+                m.insert("w", (f("w", 200.0) * scale).max(20.0) as f64)?;
+                m.insert("size", (f("size", 14.0) * scale).clamp(4.0, 200.0) as f64)?;
+                continue;
+            }
             if let Some(mut s) = self.stroke(id)? {
                 for p in &mut s.points {
                     p.x = ox + (p.x - ox) * scale + dx;
@@ -651,13 +821,27 @@ impl Sheet {
         }
         for id in ids {
             if let Some(m) = self.boxed_map(id) {
-                let f = |key: &str| map_f64(&m, key).unwrap_or(0.0) as f32;
-                let (x0, x1) = (ax + (f("x") - ax) * kx, ax + (f("x") + f("w") - ax) * kx);
-                let (y0, y1) = (ay + (f("y") - ay) * ky, ay + (f("y") + f("h") - ay) * ky);
-                m.insert("x", x0.min(x1) as f64)?;
-                m.insert("y", y0.min(y1) as f64)?;
-                m.insert("w", (x1 - x0).abs().max(1.0) as f64)?;
-                m.insert("h", (y1 - y0).abs().max(1.0) as f64)?;
+                let t = boxed_turned(&m).stretched(ax, ay, kx, ky);
+                write_turned(&m, &Turned { w: t.w.max(1.0), h: t.h.max(1.0), ..t })?;
+                continue;
+            }
+            if let Some(m) = self.text_map(id)
+                && let Some(tb) = self.text_box(id)
+            {
+                // Its corner moves, it gets as wide as its side stretched; the letters stay.
+                let t = tb.turned(text_box_height(&tb)).stretched(ax, ay, kx, ky);
+                m.insert("x", t.x as f64)?;
+                m.insert("y", t.y as f64)?;
+                m.insert("w", t.w.max(20.0) as f64)?;
+                set_angle(&m, t.angle)?;
+                continue;
+            }
+            if let Some(m) = self.tape_map(id)
+                && let Some(t) = self.tapes().into_iter().find(|t| t.id == *id)
+            {
+                let at = |x: f32, y: f32| (ax + (x - ax) * kx, ay + (y - ay) * ky);
+                let ((x0, y0), (x1, y1)) = (at(t.tape.x0, t.tape.y0), at(t.tape.x1, t.tape.y1));
+                write_tape(&m, &Tape { x0, y0, x1, y1, ..t.tape })?;
                 continue;
             }
             if let Some(mut s) = self.stroke(id)? {
@@ -672,15 +856,41 @@ impl Sheet {
         Ok(())
     }
 
-    /// Turns and stretches strokes about the anchor (ax, ay): every point p becomes
+    /// Turns and stretches what is selected about the anchor (ax, ay): every point p becomes
     /// a + (re + i·im)·(p − a) in complex terms (angle and length of (re, im) are the rotation
-    /// and the stretch). The width stays: dragging a line's end changes its length and angle,
-    /// not its thickness.
+    /// and the stretch). Strokes and tapes turn through their points, keeping their width
+    /// (dragging a line's end changes its length and angle, not its thickness); pictures, graphs
+    /// and text boxes turn as a whole (their angle, see [`crate::turn`]).
     pub fn spin(&self, ids: &[String], ax: f32, ay: f32, re: f32, im: f32) -> Result<()> {
         if !(re.is_finite() && im.is_finite()) || re * re + im * im < 1e-6 {
             return Err(Error::Invalid("bad rotation".into()));
         }
         for id in ids {
+            if let Some(m) = self.boxed_map(id) {
+                write_turned(&m, &boxed_turned(&m).spun(ax, ay, re, im))?;
+                continue;
+            }
+            if let Some(m) = self.text_map(id)
+                && let Some(tb) = self.text_box(id)
+            {
+                let k = re.hypot(im);
+                let t = tb.turned(text_box_height(&tb)).spun(ax, ay, re, im);
+                m.insert("x", t.x as f64)?;
+                m.insert("y", t.y as f64)?;
+                if (k - 1.0).abs() > 1e-4 {
+                    m.insert("w", (tb.w * k).max(20.0) as f64)?;
+                    m.insert("size", (tb.size * k).clamp(4.0, 200.0) as f64)?;
+                }
+                set_angle(&m, t.angle)?;
+                continue;
+            }
+            if let Some(m) = self.tape_map(id)
+                && let Some(t) = self.tapes().into_iter().find(|t| t.id == *id)
+            {
+                let ((x0, y0), (x1, y1)) = (crate::turn::rotate(t.tape.x0, t.tape.y0, ax, ay, re, im), crate::turn::rotate(t.tape.x1, t.tape.y1, ax, ay, re, im));
+                write_tape(&m, &Tape { x0, y0, x1, y1, ..t.tape })?;
+                continue;
+            }
             if let Some(mut s) = self.stroke(id)? {
                 for p in &mut s.points {
                     let (dx, dy) = (p.x - ax, p.y - ay);
@@ -802,13 +1012,13 @@ impl Sheet {
             }
         });
         for i in self.images() {
-            take(Rect { x0: i.x, y0: i.y, x1: i.x + i.w, y1: i.y + i.h });
+            take(i.turned().bounds());
         }
         for p in self.plots() {
-            take(Rect { x0: p.x, y0: p.y, x1: p.x + p.w, y1: p.y + p.h });
+            take(p.turned().bounds());
         }
         for t in self.text_boxes() {
-            take(Rect { x0: t.x, y0: t.y, x1: t.x + t.w, y1: t.y + text_box_height(&t) });
+            take(t.turned(text_box_height(&t)).bounds());
         }
         for t in self.tapes() {
             take(t.tape.bounds());
@@ -849,7 +1059,7 @@ impl Sheet {
             }
         }
         for i in self.images() {
-            if past(Rect { x0: i.x, y0: i.y, x1: i.x + i.w, y1: i.y + i.h })
+            if past(i.turned().bounds())
                 && let Some(m) = self.image_map(&i.id)
             {
                 m.insert(key, (if down { i.y } else { i.x } + d) as f64)?;
@@ -857,7 +1067,7 @@ impl Sheet {
             }
         }
         for p in self.plots() {
-            if past(Rect { x0: p.x, y0: p.y, x1: p.x + p.w, y1: p.y + p.h })
+            if past(p.turned().bounds())
                 && let Some(m) = self.plot_map(&p.id)
             {
                 m.insert(key, (if down { p.y } else { p.x } + d) as f64)?;
@@ -865,7 +1075,7 @@ impl Sheet {
             }
         }
         for t in self.text_boxes() {
-            if past(Rect { x0: t.x, y0: t.y, x1: t.x + t.w, y1: t.y + text_box_height(&t) })
+            if past(t.turned(text_box_height(&t)).bounds())
                 && let Some(m) = self.text_map(&t.id)
             {
                 m.insert(key, (if down { t.y } else { t.x } + d) as f64)?;
@@ -1055,7 +1265,8 @@ impl Sheet {
         // The objects of coordinate systems ("sin" finds f(x) = 2sin x, "Schneide" finds S).
         for p in self.plots() {
             for o in &p.objs {
-                out.push(SearchText { kind: HitKind::Plot, text: o.def.trim().to_string(), alts: Vec::new(), strokes: Vec::new(), x0: p.x, y0: p.y, x1: p.x + p.w, y1: p.y + p.h });
+                let b = p.turned().bounds();
+                out.push(SearchText { kind: HitKind::Plot, text: o.def.trim().to_string(), alts: Vec::new(), strokes: Vec::new(), x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 });
             }
         }
         out
@@ -1114,13 +1325,9 @@ impl Sheet {
                 o.strokes += 1;
             }
         });
-        o.images = self.images().iter().filter(|i| out_of(i.x, i.y, i.x + i.w, i.y + i.h)).count()
-            + self.plots().iter().filter(|p| out_of(p.x, p.y, p.x + p.w, p.y + p.h)).count();
-        o.texts = self
-            .text_boxes()
-            .iter()
-            .filter(|t| out_of(t.x, t.y, t.x + t.w, t.y + text_box_height(t)))
-            .count();
+        let out_r = |r: Rect| out_of(r.x0, r.y0, r.x1, r.y1);
+        o.images = self.images().iter().filter(|i| out_r(i.turned().bounds())).count() + self.plots().iter().filter(|p| out_r(p.turned().bounds())).count();
+        o.texts = self.text_boxes().iter().filter(|t| out_r(t.turned(text_box_height(t)).bounds())).count();
         o
     }
 
@@ -1231,6 +1438,30 @@ impl Sheet {
     pub(crate) fn has_seen(&self, bytes: &[u8]) -> bool {
         *self.seen.lock().unwrap_or_else(|p| p.into_inner()) == Some(blake3::hash(bytes))
     }
+}
+
+/// A picture's or a graph's box (it turns about its middle).
+fn boxed_turned(m: &LoroMap) -> Turned {
+    let f = |key: &str| map_f64(m, key).unwrap_or(0.0) as f32;
+    Turned::new(f("x"), f("y"), f("w"), f("h"), crate::turn::norm(f("angle")), Pivot::Center)
+}
+
+/// A picture's or a graph's box written back (place, size, angle).
+fn write_turned(m: &LoroMap, t: &Turned) -> Result<()> {
+    for (k, v) in [("x", t.x), ("y", t.y), ("w", t.w), ("h", t.h)] {
+        m.insert(k, v as f64)?;
+    }
+    set_angle(m, t.angle)
+}
+
+/// An object's angle: only written when it is turned or was before (an upright object of an
+/// older app stays as it was stored).
+fn set_angle(m: &LoroMap, angle: f32) -> Result<()> {
+    let a = crate::turn::norm(angle);
+    if a != 0.0 || m.get("angle").is_some() {
+        m.insert("angle", a as f64)?;
+    }
+    Ok(())
 }
 
 fn write_tape(m: &LoroMap, t: &Tape) -> Result<()> {
@@ -1423,6 +1654,7 @@ fn read_plot(id: &str, m: &LoroMap) -> Plot {
         align: map_bool(m, "align").unwrap_or(true),
         interactive: map_bool(m, "interactive").unwrap_or(false),
         objs: Vec::new(),
+        angle: crate::turn::norm(f("angle", 0.0) as f32),
     };
     if let Some(ValueOrContainer::Container(Container::Map(objs))) = m.get("objs") {
         objs.for_each(|k, v| {
@@ -2136,7 +2368,7 @@ mod tests {
         let s = Sheet::create(5).unwrap();
         let id = s.add_image("ab12", 10.0, 20.0, 100.0, 50.0).unwrap();
         s.add_text_box(0.0, 0.0, 100.0, 12.0, "hi").unwrap();
-        assert_eq!(s.images(), vec![ImageObj { id: id.clone(), blob: "ab12".into(), x: 10.0, y: 20.0, w: 100.0, h: 50.0 }]);
+        assert_eq!(s.images(), vec![ImageObj { id: id.clone(), blob: "ab12".into(), x: 10.0, y: 20.0, w: 100.0, h: 50.0, angle: 0.0 }]);
         // A later image lies on top (last).
         std::thread::sleep(std::time::Duration::from_millis(3));
         let top = s.add_image("cd34", 0.0, 0.0, 10.0, 10.0).unwrap();
@@ -2188,6 +2420,92 @@ mod tests {
         s.transform(std::slice::from_ref(&a), 10.0, 0.0, 1.0, 0.0, 0.0).unwrap();
         assert_eq!(s.tapes()[0].tape.x0, 10.0);
         assert!(s.add_tape(&Tape { w: f32::NAN, ..t }).is_err());
+    }
+
+    #[test]
+    fn every_kind_of_selection_turns_scales_and_stretches() {
+        use crate::tape::Tape;
+        use std::f32::consts::FRAC_PI_2;
+        let s = Sheet::create(8).unwrap();
+        let line = s.add_stroke(Brush::default(), &[InkPoint { x: 0.0, y: 0.0, pressure: 0.5, t_ms: 0 }, InkPoint { x: 100.0, y: 0.0, pressure: 0.5, t_ms: 9 }]).unwrap();
+        let img = s.add_image("b", 0.0, 0.0, 100.0, 40.0).unwrap();
+        let txt = s.add_text_box(10.0, 10.0, 200.0, 14.0, "Hallo").unwrap();
+        let tape = s.add_tape(&Tape { x0: 0.0, y0: 100.0, x1: 50.0, y1: 100.0, w: 20.0, color: 0xFFCCCCCC }).unwrap();
+        let mut plot = crate::plot::Plot::centered(0.0, 200.0, 100.0, 60.0, 20.0, 0xFF000000, 1.0);
+        plot.id = s.add_plot(&plot).unwrap();
+        let all = vec![line.clone(), img.clone(), txt.clone(), tape.clone(), plot.id.clone()];
+        // The lasso takes them all (pictures, text boxes, tapes and graphs too).
+        let around = [-20.0, -20.0, 300.0, -20.0, 300.0, 300.0, -20.0, 300.0];
+        let mut taken = s.lasso_all(&around);
+        taken.sort();
+        let mut want = all.clone();
+        want.sort();
+        assert_eq!(taken, want);
+        // A quarter turn clockwise about the origin.
+        s.spin(&all, 0.0, 0.0, 0.0, 1.0).unwrap();
+        let i = &s.images()[0];
+        assert!((i.angle - FRAC_PI_2).abs() < 1e-4, "the picture turned: {i:?}");
+        assert!((i.turned().middle().0 + 20.0).abs() < 1e-3 && (i.turned().middle().1 - 50.0).abs() < 1e-3, "about the origin: {:?}", i.turned().middle());
+        let t = s.text_box(&txt).unwrap();
+        assert!((t.x + 10.0).abs() < 1e-3 && (t.y - 10.0).abs() < 1e-3 && (t.angle - FRAC_PI_2).abs() < 1e-4, "text turns about its corner: {t:?}");
+        let tp = &s.tapes()[0].tape;
+        assert!((tp.x0 + 100.0).abs() < 1e-3 && tp.y0.abs() < 1e-3 && (tp.y1 - 50.0).abs() < 1e-3, "tape through its ends: {tp:?}");
+        let p = &s.plots()[0];
+        assert!((p.angle - FRAC_PI_2).abs() < 1e-4);
+        // Its ink turns with it (what the PDF export draws).
+        let ink = crate::plot::render_turned(p);
+        let b = ink.iter().flat_map(|(_, pts)| pts.iter()).fold(Rect::EMPTY, |r, q| r.include(q.x, q.y));
+        assert!(b.width() < b.height(), "drawn standing: {b:?}");
+        // set_plot (the graph's editor) leaves the angle alone.
+        s.set_plot(&crate::plot::Plot { angle: 0.0, ..p.clone() }).unwrap();
+        assert!((s.plots()[0].angle - FRAC_PI_2).abs() < 1e-4);
+        // Scaled about the origin: text grows, the picture keeps its angle.
+        s.transform(&all, 0.0, 0.0, 2.0, 0.0, 0.0).unwrap();
+        let t = s.text_box(&txt).unwrap();
+        assert!((t.size - 28.0).abs() < 1e-3 && (t.w - 400.0).abs() < 1e-3);
+        assert!((s.images()[0].angle - FRAC_PI_2).abs() < 1e-4 && (s.images()[0].w - 200.0).abs() < 1e-3);
+        // The box around the selection holds the turned picture standing.
+        let r = s.bounds_of(std::slice::from_ref(&img));
+        assert!((r.width() - 80.0).abs() < 1e-2 && (r.height() - 200.0).abs() < 1e-2, "{r:?}");
+        // Stretched down: the standing picture gets longer (its width).
+        s.stretch(std::slice::from_ref(&img), 0.0, 0.0, 1.0, 2.0).unwrap();
+        assert!((s.images()[0].w - 400.0).abs() < 1e-2 && (s.images()[0].h - 80.0).abs() < 1e-2);
+        // Older data (no angle) reads upright; turning back to upright keeps a 0 stored.
+        s.spin(std::slice::from_ref(&img), 0.0, 0.0, 0.0, -1.0).unwrap();
+        assert_eq!(s.images()[0].angle, 0.0);
+    }
+
+    #[test]
+    fn a_turned_page_takes_everything_on_it_along_and_four_turns_bring_it_back() {
+        use crate::tape::Tape;
+        let s = Sheet::create(8).unwrap();
+        let (w, h) = (595.0, 842.0);
+        let st = s.add_stroke(Brush::default(), &[InkPoint { x: 10.0, y: 20.0, pressure: 0.5, t_ms: 0 }, InkPoint { x: 110.0, y: 20.0, pressure: 0.5, t_ms: 9 }]).unwrap();
+        let img = s.add_image("b", 100.0, 100.0, 80.0, 40.0).unwrap();
+        s.add_text_box(56.0, 300.0, 200.0, 12.0, "Text").unwrap();
+        s.add_tape(&Tape { x0: 50.0, y0: 600.0, x1: 150.0, y1: 600.0, w: 20.0, color: 1 }).unwrap();
+        // A quarter turn: the page is 842 × 595 now; (10, 20) goes to (842 − 20, 10).
+        assert_eq!(s.turn_page(1, w, h).unwrap(), 4);
+        let p0 = s.stroke(&st).unwrap().unwrap().points[0];
+        assert!((p0.x - 822.0).abs() < 0.05 && (p0.y - 10.0).abs() < 0.05, "{p0:?}");
+        assert!(s.outside(h, w).is_empty(), "everything is on the turned page");
+        let i = s.images().into_iter().find(|i| i.id == img).unwrap();
+        assert!((i.angle - std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+        // One undo step takes it all back.
+        assert!(s.undo().unwrap());
+        assert!((s.stroke(&st).unwrap().unwrap().points[0].x - 10.0).abs() < 0.05);
+        // Four quarter turns: everything where it was, upright.
+        let (mut pw, mut ph) = (w, h);
+        for _ in 0..4 {
+            s.turn_page(1, pw, ph).unwrap();
+            (pw, ph) = (ph, pw);
+        }
+        let p = s.stroke(&st).unwrap().unwrap().points[0];
+        assert!((p.x - 10.0).abs() < 0.05 && (p.y - 20.0).abs() < 0.05, "{p:?}");
+        let i = s.images().into_iter().find(|i| i.id == img).unwrap();
+        assert!(i.angle == 0.0 && (i.x - 100.0).abs() < 1e-2 && (i.y - 100.0).abs() < 1e-2, "{i:?}");
+        let t = &s.text_boxes()[0];
+        assert!(t.angle == 0.0 && (t.x - 56.0).abs() < 1e-2 && (t.y - 300.0).abs() < 1e-2);
     }
 
     #[test]

@@ -16,6 +16,23 @@ pub use expr::{Cmp, Curve, Expr, Func, NAMES_OF_FNS, check, fn_name, handwritten
 pub use font::{glyph, layout, text_width};
 pub use geo::{End, Kind, LabelMode, Obj, PointStyle, Slider, Style, Val, ViewRange, bounds_of, definition, domain_ends, domain_parts, evaluate, exact_fraction, fmt_expr, fmt_expr_in, fmt_num, format_val, free_point, latex_expr, latex_input, latex_row, latex_val, moved_on, moved_point, name_of, new_object, next_name, renamed, row_latex, row_text, with_domain};
 pub use points::{PointKind, SpecialPoint, area, special_points, zeros_of};
+
+/// The plot drawn as ink ([`render`]) where it lies on the page: turned about its box's middle
+/// by its angle (what every renderer and the PDF export draw).
+pub fn render_turned(p: &Plot) -> Vec<(crate::ink::Brush, Vec<crate::ink::InkPoint>)> {
+    let mut ink = render(p);
+    let t = p.turned();
+    if t.is_turned() {
+        let (cx, cy) = t.pivot_point();
+        let (c, s) = (p.angle.cos(), p.angle.sin());
+        for (_, pts) in &mut ink {
+            for q in pts.iter_mut() {
+                (q.x, q.y) = crate::turn::rotate(q.x, q.y, cx, cy, c, s);
+            }
+        }
+    }
+    ink
+}
 pub use render::{curve, hit, nice_step, pi_label, render, slider_track, tick_label};
 
 use std::collections::HashSet;
@@ -124,6 +141,9 @@ pub struct Plot {
     /// Points and sliders can be dragged on the page itself.
     pub interactive: bool,
     pub objs: Vec<Obj>,
+    /// How far the box is turned about its middle (radians, clockwise; see [`crate::turn`]).
+    /// Only the selection's turning changes it (`Sheet::spin`): `Sheet::set_plot` leaves it.
+    pub angle: f32,
 }
 
 /// Colours given to new objects in turn (GeoGebra-like, on white paper).
@@ -157,7 +177,13 @@ impl Plot {
             align: false,
             interactive: false,
             objs: Vec::new(),
+            angle: 0.0,
         }
+    }
+
+    /// Its box as it lies on the page (turned about its middle).
+    pub fn turned(&self) -> crate::turn::Turned {
+        crate::turn::Turned::new(self.x, self.y, self.w, self.h, self.angle, crate::turn::Pivot::Center)
     }
 
     /// Whether the ranges and the box can be drawn.

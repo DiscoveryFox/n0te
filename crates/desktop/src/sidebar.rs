@@ -128,9 +128,23 @@ pub struct Outline {
     /// While a page or group is dragged in the list: the row it is over ("" = the end, under
     /// the list), where it goes when let go ([`drop_place`]).
     pub drop_on: Option<String>,
-    /// "Verschieben …": the page or group being moved (its dialog with the places).
+    /// "Verschieben …": the page or group being moved (its dialog with the places; "" = the
+    /// picked pages).
     pub moving: Option<String>,
+    /// Pages picked to turn, move or delete together (Strg+click, Shift+click, or a click while
+    /// [`Outline::picking`]), in the order picked; the last one is where Shift+click counts from.
+    pub picked: Vec<String>,
+    /// "Auswählen": a click picks a page instead of showing it.
+    pub picking: bool,
 }
+
+/// The picked pages of `o`'s outline in outline order (gone ones left out).
+fn picked_in_order(o: &Open) -> Vec<String> {
+    o.nb.outline(true).into_iter().filter_map(|r| if let OutlineRow::Sheet { node, .. } = r { o.outline.picked.contains(&node).then_some(node) } else { None }).collect()
+}
+
+/// What `asked` holds after the first click on "Löschen" for the picked pages.
+const ASKED_PICKED: &str = "\u{1}picked";
 
 /// Outlines longer than this many rows are made only around what shows: building, laying out
 /// and updating a thousand rows' widgets took most of every frame in a long notebook.
@@ -310,6 +324,17 @@ pub enum Msg {
     FoldAll(bool),
     /// The list scrolled: to (y, px), showing (height, px).
     Scrolled(f32, f32),
+    /// A page's row clicked (node, sheet): shows it; with Strg (or while picking) picks it,
+    /// with Shift picks the pages from the last one picked to it.
+    Click(String, String),
+    /// "Auswählen" on / off (off lets go of what is picked).
+    Picking(bool),
+    /// Every page picked (or none, when all are).
+    PickAll,
+    /// The picked pages turned (quarter turns, −1 back), moved (the places), deleted (asks first).
+    TurnPicked(i32),
+    MovePicked,
+    DeletePicked,
 }
 
 fn om(m: Msg) -> Message {
@@ -388,9 +413,48 @@ pub fn view<'a>(app: &'a App, o: &'a Open, current: u32, ids: Ids) -> Element<'a
         if dragging(app, o) && !only {
             body = body.push(end_drop(o));
         }
-        body = body.push(footer(o, ids));
+        body = body.push(if o.outline.picking || !o.outline.picked.is_empty() { pick_bar(o, ids) } else { footer(o, ids) });
     }
     container(body).padding([10, 0]).width(WIDTH).height(Length::Fill).style(panel_style).into()
+}
+
+/// A footer button: icon and word, framed (Android's FootBtn).
+fn foot_btn<'a>(g: crate::ui::Glyph, label: &str, m: Msg, danger: bool, id: iced::widget::Id) -> Element<'a, Message> {
+    let color = if danger { theme::p().accent } else { theme::p().text };
+    let b = button(row![crate::ui::glyph(g, color, 15.0), text(label.to_string()).size(12.5).color(color)].spacing(6).align_y(Alignment::Center)).padding([7, 10]).on_press(om(m)).style(move |_, status| button::Style {
+        background: matches!(status, button::Status::Hovered | button::Status::Pressed).then(|| theme::alpha(theme::p().text, 0.06).into()),
+        border: iced::Border { color: if danger { theme::p().accent } else { theme::p().border }, width: 1.0, radius: 10.0.into() },
+        ..Default::default()
+    });
+    container(b).id(id).into()
+}
+
+/// The outline picking pages (Strg+click, Shift+click or "Auswählen"): how many, all or none,
+/// turn them (↻, ↺), move them, delete them, done. Each is one step of the undo timeline.
+fn pick_bar(o: &Open, ids: Ids) -> Element<'_, Message> {
+    use crate::ui::Glyph;
+    let n = o.outline.picked.len();
+    let pages = o.rows.iter().filter(|r| matches!(r, OutlineRow::Sheet { .. })).count();
+    let said = match n {
+        0 => tr("Seiten anklicken zum Auswählen").to_string(),
+        1 => tr("1 Seite ausgewählt").to_string(),
+        n => trf("{} Seiten ausgewählt", &[&n]),
+    };
+    let mut r = row![foot_btn(Glyph::Check, if n == pages { tr("Keine") } else { tr("Alle") }, Msg::PickAll, false, ids.named("pick-all"))].spacing(6);
+    if n > 0 {
+        let sure = o.outline.asked.as_deref() == Some(ASKED_PICKED);
+        r = r.push(foot_btn(Glyph::Reload, tr("Drehen ↻"), Msg::TurnPicked(1), false, ids.named("pick-turn")));
+        r = r.push(foot_btn(Glyph::Undo, "↺", Msg::TurnPicked(-1), false, ids.named("pick-turn-back")));
+        r = r.push(foot_btn(Glyph::Group, tr("Verschieben …"), Msg::MovePicked, false, ids.named("pick-move")));
+        r = r.push(foot_btn(Glyph::Trash, if sure { tr("Wirklich löschen?") } else { tr("Löschen") }, Msg::DeletePicked, true, ids.named("pick-delete")));
+    }
+    r = r.push(foot_btn(Glyph::Close, tr("Fertig"), Msg::Picking(false), false, ids.named("pick-done")));
+    column![
+        container(container(Space::new()).height(1).width(Length::Fill).style(theme::hairline)).padding([0, 12]),
+        container(text(said).size(11.5).color(theme::p().muted)).padding(Padding { top: 8.0, right: 10.0, bottom: 0.0, left: 16.0 }),
+        container(r.wrap().vertical_spacing(6)).padding(Padding { top: 6.0, right: 10.0, bottom: 0.0, left: 12.0 }),
+    ]
+    .into()
 }
 
 /// A page or a group more; every group folded or open (FootBtn: icon and word, framed).
@@ -404,7 +468,7 @@ fn footer(o: &Open, ids: Ids) -> Element<'_, Message> {
         });
         container(b).id(ids.named(id))
     };
-    let mut r = row![foot(Glyph::Plus, tr("Seite"), Msg::AddPage, "add-page"), foot(Glyph::Group, tr("Gruppe"), Msg::AddGroup, "add-group"), Space::new().width(Length::Fill)].spacing(6).align_y(Alignment::Center);
+    let mut r = row![foot(Glyph::Plus, tr("Seite"), Msg::AddPage, "add-page"), foot(Glyph::Group, tr("Gruppe"), Msg::AddGroup, "add-group"), foot(Glyph::Check, tr("Auswählen"), Msg::Picking(true), "picking"), Space::new().width(Length::Fill)].spacing(6).align_y(Alignment::Center);
     let groups: Vec<bool> = o.rows.iter().filter_map(|r| if let OutlineRow::Group { collapsed, .. } = r { Some(*collapsed) } else { None }).collect();
     if !groups.is_empty() {
         let open = groups.iter().any(|c| !c);
@@ -665,12 +729,17 @@ fn outline<'a>(app: &'a App, o: &'a Open, current: u32, ids: Ids) -> Column<'a, 
                 content = content.push(Space::new().width(6));
                 // Only a page that differs from the usual A4 says its format ("A4 quer", "A5 hoch").
                 content = content.push(text(format_tag(spec)).font(theme::meta_font()).size(11).color(theme::p().muted));
+                let picked = o.outline.picked.contains(node);
+                if picked || o.outline.picking {
+                    content = content.push(Space::new().width(6));
+                    content = content.push(text(if picked { "☑" } else { "☐" }).size(14).color(if picked { theme::p().accent } else { theme::p().muted }));
+                }
                 let b = button(content)
-                    .on_press(Message::Jump(sheet_id.clone()))
+                    .on_press(om(Msg::Click(node.clone(), sheet_id.clone())))
                     .padding(Padding { top: 4.0, bottom: 4.0, left: indent, right: 10.0 })
                     .width(Length::Fill)
                     .height(page_row_h(pages, at))
-                    .style(theme::row(n == current));
+                    .style(theme::row(n == current || picked));
                 page_row(b, node, sheet_id, &name, Drop::of(moving, o, node), ids)
                 });
                 // The page's headings, under its name: a click shows the heading on the page.
@@ -732,7 +801,8 @@ fn pictures_view<'a>(o: &'a Open, headings: &HashMap<String, Vec<Heading>>, curr
                     .spacing(6)
                     .align_y(Alignment::Center)
                     .height(PICTURE_LABEL_H);
-                    let b = button(column![picture, label].spacing(5)).on_press(Message::Jump(sheet_id.clone())).padding(3).style(theme::row(false));
+                    let picked = o.outline.picked.contains(node);
+                    let b = button(column![picture, label].spacing(5)).on_press(om(Msg::Click(node.clone(), sheet_id.clone()))).padding(3).style(theme::row(picked));
                     Some(page_row(b, node, sheet_id, &name, Drop::of(moving, o, node), ids))
                 })
                 .collect();
@@ -881,7 +951,7 @@ fn move_dialog<'a>(o: &'a Open, node: &str) -> Element<'a, Message> {
     ]
     .spacing(12);
     let foot = row![Space::new().width(Length::Fill), button(theme::btn(tr("Fertig"))).padding(theme::pad()).on_press(om(Msg::CloseMove)).style(theme::accent_button)];
-    let title = if group { tr("Gruppe verschieben") } else { tr("Seite verschieben") };
+    let title = if node.is_empty() { tr("Seiten verschieben") } else if group { tr("Gruppe verschieben") } else { tr("Seite verschieben") };
     shelf::dialog_layer(shelf::frame(title, tr("Tippe auf eine Gruppe: dorthin, ans Ende. In der Liste kannst du auch ziehen.").to_string(), body.into(), foot.into(), 440.0), om(Msg::CloseMove))
 }
 
@@ -1090,6 +1160,22 @@ impl App {
                     s.moving = Some(node);
                 }
             }
+            Msg::MoveTo(node, group) if node.is_empty() => {
+                // The picked pages, in outline order, to the end of the group (or of the main column).
+                let Some(o) = self.pane() else { return Task::none() };
+                let picked = picked_in_order(o);
+                let mut n = 0;
+                self.edit_notebook(|nb| {
+                    n = nb.move_nodes(&picked, group.as_deref(), usize::MAX)?;
+                    Ok(())
+                });
+                self.say(if n == 1 { tr("1 Seite verschoben").to_string() } else { trf("{} Seiten verschoben", &[&n]) });
+                if let Some(s) = self.outline_mut() {
+                    s.moving = None;
+                    s.picked.clear();
+                    s.picking = false;
+                }
+            }
             Msg::MoveTo(node, group) => {
                 let Some(o) = self.pane() else { return Task::none() };
                 let all = o.nb.outline(true);
@@ -1179,6 +1265,94 @@ impl App {
                 let groups: Vec<String> = o.rows.iter().filter_map(|r| if let OutlineRow::Group { node, collapsed, .. } = r { (*collapsed != fold).then(|| node.clone()) } else { None }).collect();
                 self.edit_notebook_quietly(|nb| groups.iter().try_for_each(|g| nb.set_collapsed(g, fold)));
             }
+            Msg::Click(node, sheet) => {
+                let (cmd, shift) = (self.mods.command(), self.mods.shift());
+                let Some(o) = self.pane_mut() else { return Task::none() };
+                let pages: Vec<String> = o.rows.iter().filter_map(|r| if let OutlineRow::Sheet { node, .. } = r { Some(node.clone()) } else { None }).collect();
+                let s = &mut o.outline;
+                s.asked = None;
+                if shift && let Some(from) = s.picked.last().cloned() {
+                    // From the last one picked to this one, in outline order.
+                    let (a, b) = (pages.iter().position(|n| *n == from), pages.iter().position(|n| *n == node));
+                    if let (Some(a), Some(b)) = (a, b) {
+                        for n in &pages[a.min(b)..=a.max(b)] {
+                            if !s.picked.contains(n) {
+                                s.picked.push(n.clone());
+                            }
+                        }
+                        s.picked.retain(|n| *n != node);
+                        s.picked.push(node);
+                    }
+                    return Task::none();
+                }
+                if cmd || shift || s.picking {
+                    match s.picked.iter().position(|n| *n == node) {
+                        Some(i) => {
+                            s.picked.remove(i);
+                        }
+                        None => s.picked.push(node),
+                    }
+                    return Task::none();
+                }
+                s.picked.clear();
+                return self.handle(Message::Jump(sheet));
+            }
+            Msg::Picking(on) => {
+                if let Some(s) = self.outline_mut() {
+                    s.picking = on;
+                    s.asked = None;
+                    if !on {
+                        s.picked.clear();
+                    }
+                }
+            }
+            Msg::PickAll => {
+                let Some(o) = self.pane_mut() else { return Task::none() };
+                let pages: Vec<String> = o.rows.iter().filter_map(|r| if let OutlineRow::Sheet { node, .. } = r { Some(node.clone()) } else { None }).collect();
+                let all = pages.iter().all(|p| o.outline.picked.contains(p));
+                o.outline.picked = if all { Vec::new() } else { pages };
+                o.outline.picking = true;
+                o.outline.asked = None;
+            }
+            Msg::TurnPicked(q) => {
+                let Some(o) = self.pane() else { return Task::none() };
+                let picked = picked_in_order(o);
+                self.turn_pages(&picked, q, true);
+            }
+            Msg::MovePicked => {
+                if let Some(s) = self.outline_mut() {
+                    s.asked = None;
+                    s.moving = Some(String::new());
+                }
+            }
+            Msg::DeletePicked => {
+                let Some(o) = self.pane_mut() else { return Task::none() };
+                let picked = picked_in_order(o);
+                if o.outline.asked.as_deref() != Some(ASKED_PICKED) {
+                    o.outline.asked = Some(ASKED_PICKED.into());
+                    return Task::none();
+                }
+                o.outline.asked = None;
+                // The last page stays: not every page at once.
+                if picked.len() >= o.pages.mains().len() {
+                    self.say(tr("Die letzte Seite eines Notizbuchs bleibt: nicht alle löschen"));
+                    return Task::none();
+                }
+                let id = o.id.clone();
+                self.finish_text();
+                self.close_text_page();
+                let mut n = 0;
+                self.edit_notebook(|nb| {
+                    n = picked.iter().filter(|p| nb.delete(p).is_ok()).count();
+                    Ok(())
+                });
+                self.undo_delete = Some(id);
+                if let Some(s) = self.outline_mut() {
+                    s.picked.clear();
+                    s.picking = false;
+                }
+                self.say(if n == 1 { tr("Seite gelöscht").to_string() } else { trf("{} Seiten gelöscht", &[&n]) });
+            }
             Msg::AddPage => return self.add_page(),
             Msg::Scrolled(y, h) => {
                 if let Some(s) = self.outline_mut() {
@@ -1238,7 +1412,7 @@ impl App {
         let at = o.pages.index_of_number(current).map(|i| &o.pages.pages[i].placed);
         let spec = match at.map(|p| &p.spec) {
             Some(s) if s.pdf.is_none() && !s.is_board() && s.background != Background::Text => SheetSpec { gaps: Vec::new(), ..s.clone() },
-            _ => SheetSpec { width: self.settings.new_w, height: self.settings.new_h, background: self.new_paper, spacing: self.new_spacing, pdf: None, gaps: Vec::new() },
+            _ => SheetSpec { width: self.settings.new_w, height: self.settings.new_h, background: self.new_paper, spacing: self.new_spacing, pdf: None, gaps: Vec::new(), turns: 0 },
         };
         let (parent, index) = pdf::position_after(&o.nb, at.map(|p| p.node.as_str()));
         let mut made = None;

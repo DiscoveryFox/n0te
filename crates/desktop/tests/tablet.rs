@@ -191,6 +191,26 @@ fn the_lasso_selects_and_delete_removes() {
 }
 
 #[test]
+fn a_rectangle_selects_what_it_covers() {
+    let mut h = opened("rect");
+    let (nb, sheet, a) = first_page(&h, 0.4, 0.75);
+    let old: Vec<String> = strokes(&h, &nb, &sheet).into_iter().map(|s| s.id).collect();
+    drag(&mut h, a, Point::new(a.x + 80.0, a.y), 6);
+    drag(&mut h, Point::new(a.x, a.y + 60.0), Point::new(a.x + 80.0, a.y + 60.0), 6);
+    let new: Vec<String> = strokes(&h, &nb, &sheet).into_iter().map(|s| s.id).filter(|id| !old.contains(id)).collect();
+    assert_eq!(new.len(), 2);
+    h.message(Message::Tablet(Msg::Tool(Tool::Rect)));
+    // A box around the upper stroke only, dragged corner to corner.
+    drag(&mut h, Point::new(a.x - 20.0, a.y - 20.0), Point::new(a.x + 100.0, a.y + 25.0), 4);
+    let sel = h.app.tablet.selection.clone().expect("something selected");
+    assert_eq!(sel.ids.len(), 1, "just the upper stroke: {:?}", sel.ids);
+    assert!(new.contains(&sel.ids[0]));
+    assert_eq!(h.app.tablet.tool, Tool::Rect, "the tool stays the rectangle");
+    assert_eq!(h.app.chrome.select_last, Some(Tool::Rect), "the selection button remembers it");
+    h.screenshot(shots().join("tablet-02b-rect.png"));
+}
+
+#[test]
 fn one_finger_pans_two_fingers_zoom() {
     use iced::touch::{Event as T, Finger};
     let mut h = opened("touch");
@@ -614,6 +634,162 @@ fn a_held_shape_forms_before_the_pen_lifts_and_a_resting_pen_is_looked_at_again(
     let next = h.app.tablet_due().expect("still looking");
     assert!(next <= std::time::Instant::now() + std::time::Duration::from_millis(160), "again within a tenth of a second or so");
     h.release();
+}
+
+/// Like [`opened`], with `prep` changing the library first (before anything is kept open).
+fn opened_after(tag: &str, prep: impl FnOnce(&Library, &str)) -> Harness {
+    assert!(n0te_desktop::set_mode(Mode::Tablet));
+    let root = temp_root(tag);
+    let lib = Library::open(&root).unwrap();
+    let id = demo::save_into(&lib);
+    prep(&lib, &id);
+    drop(lib);
+    let size = Size::new(1400.0, 900.0);
+    let mut h = Harness::new(App::new(&root), "wgpu", size, 1.0).or_else(|| Harness::new(App::new(&root), "tiny-skia", size, 1.0)).expect("a renderer");
+    h.message(Message::Open(id));
+    h.events(&[]);
+    h.events(&[]);
+    h
+}
+
+/// The first main page that is no board, as the library has it: (sheet id, width, height).
+fn first_plain(lib: &Library, nb: &str) -> (String, f32, f32) {
+    let book = lib.load_notebook(nb).unwrap();
+    book.outline(false)
+        .into_iter()
+        .find_map(|r| match r {
+            n0te_core::notebook::OutlineRow::Sheet { sheet_id, spec, .. } if !spec.is_board() => Some((sheet_id, spec.width, spec.height)),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn a_selection_with_a_picture_and_text_turns_with_its_knob_and_undo_turns_it_back() {
+    let mut h = opened_after("knob", |lib, nb| {
+        let (sheet, w, hh) = first_plain(lib, nb);
+        let s = lib.load_sheet(nb, &sheet).unwrap();
+        s.add_image("b".repeat(64).as_str(), w * 0.3, hh * 0.78, 60.0, 30.0).unwrap();
+        s.add_text_box(w * 0.3, hh * 0.84, 120.0, 14.0, "Drehen").unwrap();
+        lib.save_sheet(nb, &sheet, &s).unwrap();
+    });
+    let (nb, sheet, a) = first_page(&h, 0.27, 0.75);
+    let (_, _, b) = first_page(&h, 0.6, 0.9);
+    h.message(Message::Tablet(Msg::Tool(Tool::Rect)));
+    drag(&mut h, a, b, 4);
+    let sel = h.app.tablet.selection.clone().expect("selected");
+    let s = h.app.lib.load_sheet(&nb, &sheet).unwrap();
+    let (img, txt) = (s.images()[0].id.clone(), s.text_boxes().iter().find(|t| t.text == "Drehen").unwrap().id.clone());
+    assert!(sel.ids.contains(&img) && sel.ids.contains(&txt), "the picture and the text box are taken: {:?}", sel.ids);
+    // The knob above the frame, dragged a quarter turn round its middle (it snaps to 90°).
+    let page = open(&h).pages.pages.iter().find(|p| p.placed.sheet_id == sheet).unwrap().placed.rect;
+    let zoom = open(&h).camera.zoom;
+    let (kx, ky) = n0te_desktop::tablet::knob_at(&sel.bounds, zoom);
+    let (cx, cy) = ((sel.bounds.x0 + sel.bounds.x1) / 2.0, (sel.bounds.y0 + sel.bounds.y1) / 2.0);
+    let r = (ky - cy).abs();
+    h.press_at(win(&h, page.x0 + kx, page.y0 + ky));
+    for i in 1..=8 {
+        let t = -std::f32::consts::FRAC_PI_2 + std::f32::consts::FRAC_PI_2 * (i as f32 / 8.0) * 1.02;
+        h.move_to(win(&h, page.x0 + cx + r * t.cos(), page.y0 + cy + r * t.sin()));
+    }
+    h.screenshot(shots().join("tablet-12-turning.png"));
+    h.release();
+    let angle = |h: &Harness| {
+        let s = { assert!(n0te_desktop::saver::flush()); h.app.lib.load_sheet(&nb, &sheet).unwrap() };
+        (s.images().iter().find(|i| i.id == img).unwrap().angle, s.text_boxes().iter().find(|t| t.id == txt).unwrap().angle)
+    };
+    let (ai, at) = angle(&h);
+    assert!((ai - std::f32::consts::FRAC_PI_2).abs() < 1e-3 && (at - std::f32::consts::FRAC_PI_2).abs() < 1e-3, "a quarter turn: {ai} {at}");
+    h.screenshot(shots().join("tablet-13-turned.png"));
+    h.message(Message::Tablet(Msg::Undo));
+    assert_eq!(angle(&h), (0.0, 0.0), "undo turns them back");
+}
+
+#[test]
+fn pages_turn_with_what_is_on_them_and_undo_turns_them_back() {
+    let mut h = opened("turnpage");
+    let (nb, sheet, a) = first_page(&h, 0.3, 0.2);
+    let old: Vec<String> = strokes(&h, &nb, &sheet).into_iter().map(|s| s.id).collect();
+    drag(&mut h, a, Point::new(a.x + 60.0, a.y), 6);
+    let mine = |h: &Harness| strokes(h, &nb, &sheet).into_iter().find(|s| !old.contains(&s.id)).unwrap().bounds;
+    let before = spec_of(&h, &sheet);
+    let b0 = mine(&h);
+    let node = open(&h).pages.pages.iter().find(|p| p.placed.sheet_id == sheet).unwrap().placed.node.clone();
+    h.message(Message::TurnPages(vec![node], 1));
+    let after = spec_of(&h, &sheet);
+    assert_eq!((after.width, after.height), (before.height, before.width), "the page lies across");
+    let b1 = mine(&h);
+    // Near the top on the upright page, near the right edge on the turned one.
+    assert!((b1.x1 - (before.height - b0.y0)).abs() < 1.0 && (b1.y0 - b0.x0).abs() < 1.0, "the ink turned with it: {b0:?} → {b1:?}");
+    h.screenshot(shots().join("tablet-14-page-turned.png"));
+    h.message(Message::Tablet(Msg::Undo));
+    let back = spec_of(&h, &sheet);
+    assert_eq!((back.width, back.height), (before.width, before.height));
+    let b2 = mine(&h);
+    assert!((b2.x0 - b0.x0).abs() < 0.1 && (b2.y0 - b0.y0).abs() < 0.1, "undo turned it back: {b2:?}");
+    h.message(Message::Tablet(Msg::Redo));
+    assert_eq!(spec_of(&h, &sheet).width, before.height, "redo turns it again");
+}
+
+#[test]
+fn picked_pages_in_the_outline_turn_and_go_together() {
+    use n0te_desktop::sidebar::Msg as O;
+    let mut h = opened("pick");
+    let plain: Vec<(String, String, f32)> = open(&h)
+        .rows
+        .iter()
+        .filter_map(|r| match r {
+            n0te_core::notebook::OutlineRow::Sheet { node, sheet_id, spec, .. } if !spec.is_board() && spec.gaps.is_empty() => Some((node.clone(), sheet_id.clone(), spec.width)),
+            _ => None,
+        })
+        .take(2)
+        .collect();
+    assert_eq!(plain.len(), 2, "two pages to pick");
+    let pages = open(&h).rows.len();
+    h.message(Message::Outline(O::Picking(true)));
+    for (node, sheet, _) in &plain {
+        h.message(Message::Outline(O::Click(node.clone(), sheet.clone())));
+    }
+    assert_eq!(open(&h).outline.picked.len(), 2);
+    h.message(Message::Outline(O::TurnPicked(1)));
+    for (_, sheet, w) in &plain {
+        assert_ne!(spec_of(&h, sheet).width, *w, "turned");
+    }
+    h.message(Message::Tablet(Msg::Undo));
+    for (_, sheet, w) in &plain {
+        assert_eq!(spec_of(&h, sheet).width, *w, "both back with one undo");
+    }
+    // Deleting asks first, then both go as one step.
+    h.message(Message::Outline(O::DeletePicked));
+    assert_eq!(open(&h).rows.len(), pages, "asked first");
+    h.message(Message::Outline(O::DeletePicked));
+    assert_eq!(open(&h).rows.len(), pages - 2);
+    h.message(Message::Tablet(Msg::Undo));
+    assert_eq!(open(&h).rows.len(), pages, "one undo brings both back");
+}
+
+#[test]
+fn a_cut_out_pastes_as_a_picture_and_saves_as_a_png() {
+    let mut h = opened("snip");
+    h.app.export_dir = h.app.root.join("out");
+    let (nb, sheet, a) = first_page(&h, 0.3, 0.6);
+    drag(&mut h, a, Point::new(a.x + 80.0, a.y + 10.0), 6);
+    h.message(Message::Tablet(Msg::Tool(Tool::Snip)));
+    drag(&mut h, Point::new(a.x - 20.0, a.y - 20.0), Point::new(a.x + 120.0, a.y + 40.0), 4);
+    assert!(!h.app.tablet.clip_is_empty(), "the cut-out is on n0te's clipboard");
+    assert!(h.app.tablet.snipped.is_some(), "the toast offers \"Als Bild speichern\"");
+    assert!(h.app.status.as_deref().unwrap_or("").contains("Ausschnitt"), "{:?}", h.app.status);
+    h.message(Message::Tablet(Msg::SavePicture));
+    let files: Vec<_> = std::fs::read_dir(h.app.root.join("out")).unwrap().flatten().map(|e| e.path()).collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    let png = std::fs::read(&files[0]).unwrap();
+    assert!(files[0].extension().is_some_and(|e| e == "png") && png.starts_with(&[0x89, b'P', b'N', b'G']));
+    // Pasted: a picture in the middle of the view.
+    let count = |h: &Harness| open(h).pages.pages.iter().map(|p| { assert!(n0te_desktop::saver::flush()); h.app.lib.load_sheet(&nb, &p.placed.sheet_id).unwrap().images().len() }).sum::<usize>();
+    let before = count(&h);
+    h.message(Message::Tablet(Msg::Paste));
+    assert_eq!(count(&h), before + 1, "pasted as a picture");
+    let _ = sheet;
 }
 
 /// The notebook's sheet spec as laid out now.

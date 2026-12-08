@@ -148,6 +148,7 @@ class InkChunks(private val name: String) {
     private var texts: RenderNode? = null
     private var textsOf: Any? = null
     private var textsSkip: String? = null
+    private var textsFloating: Set<String>? = null
     private var keeper: RenderNode? = null
     private var keeperOf: List<Chunk>? = null
 
@@ -446,7 +447,7 @@ class InkChunks(private val name: String) {
 
     private fun drawTexts(c: Canvas, st: SheetState, skip: String?) {
         val n = texts ?: RenderNode("$name-texts").also { it.setClipToBounds(false); texts = it }
-        if (textsOf !== st.texts || textsSkip != skip || !n.hasDisplayList()) {
+        if (textsOf !== st.texts || textsSkip != skip || textsFloating !== st.floating || !n.hasDisplayList()) {
             // Recorded at the node's size: a 0 × 0 node recorded nothing (every text box was
             // missing on the page, only the editor over it showed text). Around all the boxes,
             // also left of or above the page (boards).
@@ -457,9 +458,10 @@ class InkChunks(private val name: String) {
             n.setPosition(l, t, maxOf(l + 1, ceil(u.right).toInt()), maxOf(t + 1, ceil(u.bottom).toInt()))
             val rc = n.beginRecording()
             rc.translate(-l.toFloat(), -t.toFloat())
-            TextBoxes.draw(rc, st.texts, skip = skip)
+            // Text boxes being moved with a selection are drawn with it.
+            TextBoxes.draw(rc, st.texts, skip = skip, skipAll = st.floating)
             n.endRecording()
-            textsOf = st.texts; textsSkip = skip
+            textsOf = st.texts; textsSkip = skip; textsFloating = st.floating
             recorded++
         }
         c.drawRenderNode(n)

@@ -39,7 +39,7 @@ impl SheetHandle {
         lock(&self.sheet)
             .text_boxes()
             .into_iter()
-            .map(|t| crate::FfiTextBox { id: t.id, x: t.x, y: t.y, w: t.w, size: t.size, text: t.text })
+            .map(|t| crate::FfiTextBox { id: t.id, x: t.x, y: t.y, w: t.w, size: t.size, text: t.text, angle: t.angle })
             .collect()
     }
     /// Text boxes plus a text page's body as a box in the margins of a `page_width` page.
@@ -47,7 +47,7 @@ impl SheetHandle {
         lock(&self.sheet)
             .text_boxes_with_body(page_width)
             .into_iter()
-            .map(|t| crate::FfiTextBox { id: t.id, x: t.x, y: t.y, w: t.w, size: t.size, text: t.text })
+            .map(|t| crate::FfiTextBox { id: t.id, x: t.x, y: t.y, w: t.w, size: t.size, text: t.text, angle: t.angle })
             .collect()
     }
     /// Every stroke's id, box and kind (no points: cheap).
@@ -116,8 +116,8 @@ impl SheetHandle {
     /// The page's images and then its plots (as images without a blob, see `FfiImage::plot`).
     pub fn images(&self) -> Vec<crate::FfiImage> {
         let s = lock(&self.sheet);
-        let mut out: Vec<crate::FfiImage> = s.images().into_iter().map(|i| crate::FfiImage { id: i.id, blob: i.blob, x: i.x, y: i.y, w: i.w, h: i.h, plot: None }).collect();
-        out.extend(s.plots().into_iter().map(|p| crate::FfiImage { id: p.id.clone(), blob: String::new(), x: p.x, y: p.y, w: p.w, h: p.h, plot: Some(p.into()) }));
+        let mut out: Vec<crate::FfiImage> = s.images().into_iter().map(|i| crate::FfiImage { id: i.id, blob: i.blob, x: i.x, y: i.y, w: i.w, h: i.h, plot: None, angle: i.angle }).collect();
+        out.extend(s.plots().into_iter().map(|p| crate::FfiImage { id: p.id.clone(), blob: String::new(), x: p.x, y: p.y, w: p.w, h: p.h, angle: p.angle, plot: Some(p.into()) }));
         out
     }
     /// Puts a coordinate system on the page; returns its id.
@@ -207,6 +207,17 @@ impl SheetHandle {
     /// Stroke ids inside the lasso polygon (packed LE f32 x,y pairs).
     pub fn lasso(&self, polygon: Vec<u8>) -> Vec<String> {
         lock(&self.sheet).lasso(&floats(&polygon))
+    }
+    /// What else the lasso takes (core `Sheet::lasso_objects`): pictures, graphs, text boxes
+    /// and tapes, by the same rules on every device.
+    pub fn lasso_objects(&self, polygon: Vec<u8>) -> Vec<String> {
+        lock(&self.sheet).lasso_objects(&floats(&polygon))
+    }
+    /// The box around objects `ids` as they lie (turned ones turned): x0, y0, x1, y1; empty
+    /// when none of them is here.
+    pub fn bounds_of(&self, ids: Vec<String>) -> Vec<f32> {
+        let r = lock(&self.sheet).bounds_of(&ids);
+        if r.is_empty() { Vec::new() } else { vec![r.x0, r.y0, r.x1, r.y1] }
     }
     pub fn stroke_count(&self) -> u32 {
         lock(&self.sheet).len() as u32
@@ -327,6 +338,65 @@ impl NotebookHandle {
     pub fn sheet_order(&self) -> Vec<String> {
         lock(&self.nb).sheet_order()
     }
+
+    /// Deletes several pages or groups (each with what is under it) as ONE page-history step;
+    /// how many went.
+    pub fn delete_nodes(&self, nodes: Vec<String>) -> R<u32> {
+        Ok(lock(&self.nb).undoable(|nb| Ok::<u32, n0te_core::Error>(nodes.iter().filter(|n| nb.delete(n).is_ok()).count() as u32))?)
+    }
+    /// Moves several pages or groups, in their order, to `index` under `parent` (None: the main
+    /// column) as ONE page-history step; how many moved.
+    pub fn move_nodes(&self, nodes: Vec<String>, parent: Option<String>, index: u32) -> R<u32> {
+        Ok(lock(&self.nb).undoable(|nb| nb.move_nodes(&nodes, parent.as_deref(), index as usize))? as u32)
+    }
+
+    /// Turns pages (`nodes`, main or side sheets) by `quarters` quarter turns clockwise (−1:
+    /// one back) with everything on them (core `Notebook::turn` + `Sheet::turn_page`): an open
+    /// sheet turns in its handle, any other in its file. Each turned sheet is saved; save the
+    /// notebook after. Undo turns them back (`quarters` negated). Boards and PDF pages split by
+    /// inserted space are left as they are (counted in `refused`).
+    pub fn turn_pages(&self, nodes: Vec<String>, quarters: i32) -> R<FfiTurned> {
+        let id = self.id();
+        let mut out = FfiTurned { sheets: Vec::new(), refused: 0 };
+        for node in nodes {
+            let turned = lock(&self.nb).turn(&node, quarters);
+            let Ok((sheet_id, before, _)) = turned else {
+                out.refused += 1;
+                continue;
+            };
+            let q = n0te_core::turn::quarters(quarters);
+            match self.open_sheet_handle(&sheet_id) {
+                Some(h) => {
+                    let s = lock(&h.sheet);
+                    s.turn_page(q, before.width, before.height)?;
+                    self.lib.inner.save_sheet(&id, &sheet_id, &s)?;
+                }
+                None => {
+                    let s = self.lib.inner.load_sheet(&id, &sheet_id)?;
+                    s.turn_page(q, before.width, before.height)?;
+                    self.lib.inner.save_sheet(&id, &sheet_id, &s)?;
+                }
+            }
+            out.sheets.push(sheet_id);
+        }
+        Ok(out)
+    }
+}
+
+/// Pages turned ([`NotebookHandle::turn_pages`]): the sheets that turned and how many refused.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiTurned {
+    pub sheets: Vec<String>,
+    pub refused: u32,
+}
+
+/// The corners of a box at (x, y), w × h turned by `angle` (radians, clockwise) about its middle
+/// (`center`: pictures, graphs) or its top-left corner (text boxes): 8 floats, top-left,
+/// top-right, bottom-right, bottom-left of the upright box (core `turn::Turned`).
+#[uniffi::export]
+pub fn turned_corners(x: f32, y: f32, w: f32, h: f32, angle: f32, center: bool) -> Vec<f32> {
+    use n0te_core::turn::{Pivot, Turned};
+    Turned::new(x, y, w, h, angle, if center { Pivot::Center } else { Pivot::TopLeft }).corners().iter().flat_map(|&(a, b)| [a, b]).collect()
 }
 
 fn pairs(b: &[u8]) -> Vec<(f32, f32)> {
@@ -402,7 +472,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("n0te-ffi-edit-{}", n0te_core::ids::new_id(5)));
         let lib = NoteLibrary::open(dir.to_string_lossy().into_owned()).unwrap();
         let nb = lib.create_notebook("x".into()).unwrap();
-        let spec = crate::FfiSheetSpec { width: 595.0, height: 842.0, background: crate::FfiBackground::Blank, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![] };
+        let spec = crate::FfiSheetSpec { width: 595.0, height: 842.0, background: crate::FfiBackground::Blank, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![], turns: 0 };
         let ids = nb.add_sheet(None, 0, spec).unwrap();
         let sheet: Arc<SheetHandle> = nb.clone().open_sheet(ids[1].clone()).unwrap();
         let pack = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
@@ -428,7 +498,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("n0te-ffi-scribble-{}", n0te_core::ids::new_id(5)));
         let lib = NoteLibrary::open(dir.to_string_lossy().into_owned()).unwrap();
         let nb = lib.create_notebook("x".into()).unwrap();
-        let spec = crate::FfiSheetSpec { width: 595.0, height: 842.0, background: crate::FfiBackground::Blank, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![] };
+        let spec = crate::FfiSheetSpec { width: 595.0, height: 842.0, background: crate::FfiBackground::Blank, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![], turns: 0 };
         let ids = nb.add_sheet(None, 0, spec).unwrap();
         let sheet: Arc<SheetHandle> = nb.clone().open_sheet(ids[1].clone()).unwrap();
         let pack = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
@@ -459,7 +529,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("n0te-ffi-many-{}", n0te_core::ids::new_id(5)));
         let lib = NoteLibrary::open(dir.to_string_lossy().into_owned()).unwrap();
         let nb = lib.create_notebook("x".into()).unwrap();
-        let spec = crate::FfiSheetSpec { width: 595.0, height: 842.0, background: crate::FfiBackground::Blank, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![] };
+        let spec = crate::FfiSheetSpec { width: 595.0, height: 842.0, background: crate::FfiBackground::Blank, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![], turns: 0 };
         let ids = nb.add_sheet(None, 0, spec).unwrap();
         let sheet: Arc<SheetHandle> = nb.clone().open_sheet(ids[1].clone()).unwrap();
         let pack = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
@@ -499,7 +569,7 @@ mod kind_tests {
         let dir = std::env::temp_dir().join(format!("n0te-ffi-kind-{}", n0te_core::ids::new_id(6)));
         let lib = NoteLibrary::open(dir.to_string_lossy().into_owned()).unwrap();
         let nb = lib.create_notebook("k".into()).unwrap();
-        let ids = nb.add_sheet(None, 0, FfiSheetSpec { width: 595.0, height: 842.0, background: FfiBackground::Blank, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![] }).unwrap();
+        let ids = nb.add_sheet(None, 0, FfiSheetSpec { width: 595.0, height: 842.0, background: FfiBackground::Blank, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![], turns: 0 }).unwrap();
         let sheet = nb.open_sheet(ids[1].clone()).unwrap();
         let pack = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
         let s = sheet.add_stroke(FfiBrush { width: 2.0, thinning: 0.3, color: 0xC8333333, kind: 1 }, pack(&[1.0, 1.0, 0.5, 0.0, 9.0, 9.0, 0.5, 4.0])).unwrap();

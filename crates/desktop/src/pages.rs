@@ -497,7 +497,7 @@ impl Page {
     fn picture_ink(&self, load: &Loader, tol: f32) -> Vec<(Vec<ink::InkPoint>, ink::Brush)> {
         let content = self.content(load);
         let mut buf = Vec::new();
-        let plots = content.plots.iter().flat_map(n0te_core::plot::render);
+        let plots = content.plots.iter().flat_map(n0te_core::plot::render_turned);
         let mut out: Vec<(Vec<ink::InkPoint>, ink::Brush)> = plots.map(|(b, p)| (decimate(&p, tol, &mut buf).to_vec(), b)).collect();
         out.extend(content.strokes.iter().map(|s| (decimate(&s.points, tol, &mut buf).to_vec(), s.brush)));
         out
@@ -774,8 +774,7 @@ impl Page {
 
     /// The topmost plot at a sheet point (a few points around its box count).
     fn plot_at(&self, load: &Loader, x: f32, y: f32) -> Option<String> {
-        let m = 4.0;
-        self.content(load).plots.iter().rev().find(|p| x >= p.x - m && x <= p.x + p.w + m && y >= p.y - m && y <= p.y + p.h + m).map(|p| p.id.clone())
+        self.content(load).plots.iter().rev().find(|p| p.turned().contains(x, y, 4.0)).map(|p| p.id.clone())
     }
 }
 
@@ -1841,7 +1840,7 @@ impl Pages {
                 // The text page's body, inside the page margins (an empty page shows a hint).
                 let text = if c.body.trim().is_empty() { tr("*Leere Textseite — anklicken zum Schreiben*").to_string() } else { c.body.clone() };
                 let w = (p.placed.rect.width() - 112.0).max(100.0);
-                out.push((p.placed.sheet_id.clone(), p.placed.rect, TextBox { id: n0te_core::sheet::BODY_ID.into(), x: 56.0, y: 64.0, w, size: 12.0, text }));
+                out.push((p.placed.sheet_id.clone(), p.placed.rect, TextBox { id: n0te_core::sheet::BODY_ID.into(), x: 56.0, y: 64.0, w, size: 12.0, text, angle: 0.0 }));
             }
             for t in &c.texts {
                 out.push((p.placed.sheet_id.clone(), p.placed.rect, t.clone()));
@@ -1857,8 +1856,8 @@ impl Pages {
         let page = self.page_at(x, y)?;
         let (blob, n) = page.placed.spec.pdf.clone()?;
         let pdf = self.pdf.as_ref()?;
-        let lx = x - page.placed.rect.x0;
-        let ly = page.placed.spec.base_y(y - page.placed.rect.y0)?;
+        // On the PDF page as printed (a turned page turned back).
+        let (lx, ly) = page.placed.spec.pdf_point(x - page.placed.rect.x0, y - page.placed.rect.y0)?;
         let key = (blob.clone(), n);
         let cached = self.links.borrow().get(&key).cloned();
         let links = cached.unwrap_or_else(|| {
@@ -1937,7 +1936,7 @@ impl Pages {
             .rev()
             .find(|t| {
                 let lines = t.text.lines().count().max(1) as f32;
-                lx >= t.x - 4.0 && lx <= t.x + t.w + 4.0 && ly >= t.y - 4.0 && ly <= t.y + lines * t.size * 1.5 + 4.0
+                t.turned(lines * t.size * 1.5).contains(lx, ly, 4.0)
             })
             .map(|t| (page.placed.sheet_id.clone(), t.id.clone()))
     }
@@ -1970,11 +1969,11 @@ impl Pages {
             // inside its place on the page (the blank space between stays paper).
             let place = Rectangle::new(Point::new(at.x + part.dst.x0 * cam.zoom, at.y + part.dst.y0 * cam.zoom), Size::new(part.dst.width() * cam.zoom, part.dst.height() * cam.zoom));
             let Some(clip) = (if spec.gaps.is_empty() { Some(clip) } else { place.intersection(&clip) }) else { continue };
-            let mut levels = vec![pdf.tiles_for(blob, *index, size, pdf::THUMB, part.src, n0te_pdf::worker::priority::BACKGROUND)];
+            let mut levels = vec![pdf.tiles_for(blob, *index, spec.turns, size, pdf::THUMB, part.src, n0te_pdf::worker::priority::BACKGROUND)];
             if b > pdf::THUMB
                 && let Some(seen) = part.visible
             {
-                levels.push(pdf.tiles_for(blob, *index, size, b, seen, n0te_pdf::worker::priority::VISIBLE));
+                levels.push(pdf.tiles_for(blob, *index, spec.turns, size, b, seen, n0te_pdf::worker::priority::VISIBLE));
             }
             let draw = |r: &mut iced::Renderer| {
                 for tiles in levels {
@@ -2013,7 +2012,7 @@ impl Pages {
                 continue;
             };
             let bounds = Rectangle::new(Point::new(at.x + img.x * cam.zoom, at.y + img.y * cam.zoom), Size::new(img.w * cam.zoom, img.h * cam.zoom));
-            r.draw_image(Image::new(handle).filter_method(FilterMethod::Linear), bounds, clip);
+            r.draw_image(Image::new(handle).filter_method(FilterMethod::Linear).rotation(iced::Radians(img.angle)), bounds, clip);
         }
     }
 
@@ -3023,7 +3022,7 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
                     if matches!(r, iced::Renderer::Secondary(_)) {
                         // The software renderer: the coordinate systems drawn as ink.
                         let content = sh.page.content(&pages.load);
-                        let ink: Vec<(ink::Brush, Vec<ink::InkPoint>)> = content.plots.iter().flat_map(n0te_core::plot::render).collect();
+                        let ink: Vec<(ink::Brush, Vec<ink::InkPoint>)> = content.plots.iter().flat_map(n0te_core::plot::render_turned).collect();
                         let rect = sh.page.rect();
                         let mut frame = canvas::Frame::new(r, Size::new(rect.width(), rect.height()));
                         fill_ink(&mut frame, ink.iter().map(|(b, p)| (p.as_slice(), b)));

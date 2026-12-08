@@ -52,6 +52,23 @@ pub fn ink_picture<'a>(strokes: impl IntoIterator<Item = (&'a [InkPoint], &'a Br
     let mut pix = tiny_skia::Pixmap::new(pw, ph)?;
     let (sx, sy) = (pw as f32 / w, ph as f32 / h);
     let transform = tiny_skia::Transform::from_scale(sx, sy);
+    if !paint_strokes(&mut pix, strokes, transform, sx.max(sy)) {
+        return None;
+    }
+    // iced takes straight (not premultiplied) RGBA.
+    let mut rgba = Vec::with_capacity(pix.data().len());
+    for p in pix.pixels() {
+        let c = p.demultiply();
+        rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+    }
+    Some(image::Handle::from_rgba(pw, ph, rgba))
+}
+
+/// Paints `strokes` (page points) into `pix` through `transform` (page points to pixels,
+/// `px_per_pt` of them per point): ink as on the page (pencils in three bands), lines thinner
+/// than a pixel as faint hairlines. Whether anything was painted.
+pub fn paint_strokes<'a>(pix: &mut tiny_skia::Pixmap, strokes: impl IntoIterator<Item = (&'a [InkPoint], &'a Brush)>, transform: tiny_skia::Transform, px_per_pt: f32) -> bool {
+    let (sx, sy) = (px_per_pt, px_per_pt);
     // Samples closer than half a pixel add nothing at this size.
     let tol = 0.5 / sx.max(sy);
     let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
@@ -95,24 +112,15 @@ pub fn ink_picture<'a>(strokes: impl IntoIterator<Item = (&'a [InkPoint], &'a Br
         }
         if brush.kind == KIND_PENCIL {
             // Three translucent bands like the page view (without the grain).
-            drawn |= fill(&mut pix, &mut paint, &ink::outline(pts, brush), iced::Color { a: base.a * PENCIL_ALPHA[0], ..base });
+            drawn |= fill(&mut *pix, &mut paint, &ink::outline(pts, brush), iced::Color { a: base.a * PENCIL_ALPHA[0], ..base });
             for (i, b) in ink::pencil_layer_brushes(brush).iter().enumerate() {
-                drawn |= fill(&mut pix, &mut paint, &ink::outline(pts, b), iced::Color { a: base.a * PENCIL_ALPHA[i + 1], ..base });
+                drawn |= fill(&mut *pix, &mut paint, &ink::outline(pts, b), iced::Color { a: base.a * PENCIL_ALPHA[i + 1], ..base });
             }
         } else {
-            drawn |= fill(&mut pix, &mut paint, &ink::outline(pts, brush), base);
+            drawn |= fill(&mut *pix, &mut paint, &ink::outline(pts, brush), base);
         }
     }
-    if !drawn {
-        return None;
-    }
-    // iced takes straight (not premultiplied) RGBA.
-    let mut rgba = Vec::with_capacity(pix.data().len());
-    for p in pix.pixels() {
-        let c = p.demultiply();
-        rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
-    }
-    Some(image::Handle::from_rgba(pw, ph, rgba))
+    drawn
 }
 
 #[cfg(test)]
