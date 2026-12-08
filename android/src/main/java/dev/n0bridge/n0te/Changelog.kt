@@ -11,6 +11,30 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("0.47.0", "8. Dez. 2026", "Drehen, Folien, Suche und Formeln auf dem Gerät", listOf(
+            "Handschrift → Formel ohne Laptop: der Formel-Leser läuft direkt auf dem Tablet – einmal laden (ca. 120 MB, Einstellungen › Text & Formeln), danach offline und ohne Konto. Fehlt er, bietet das Tablet ihn an",
+            "Drehen: jede Auswahl dreht sich am Knopf, auch Bilder, Graphen, Text und Abdeckband; Seiten drehen sich mitsamt Inhalt, auch PDF-Seiten, auch im Export",
+            "Gliederung: „Auswählen“ – mehrere Seiten auf einmal drehen, verschieben oder löschen",
+            "Folienmodus (Zoom-Menü): immer eine Folie, Weiter/Zurück, auch mit Presenter; „Präsentieren“ im Vollbild mit Stift und Laser; Seitenblätter wahlweise als Folien",
+            "Die Suche der Bibliothek findet jetzt auch Handschrift, Text und PDF-Inhalt aller Notizbücher; eingescannte Folien werden per Texterkennung gelesen",
+            "„Wohin?“: eine PDF fragt, wohin sie soll – neues Notizbuch in einem Ordner (auch neuer Unterordner) oder an ein Notizbuch anhängen",
+            "Boards lassen sich in normale Seiten umwandeln: mehrere Seiten im Raster oder eine große Seite; Rückgängig holt das Board zurück",
+            "Rückgängig gilt jetzt auch für Seiten: Löschen, Einfügen, Verschieben, Umbenennen, Drehen, Papier, Format, PDF einfügen – in einer Reihe mit der Tinte",
+            "Favoriten für jedes Werkzeug (auch Radierer, Lasso, Rechteck, Ausschnitt, Platz, Laser, Füllen), zum Durchwischen, mit eigenem Symbol",
+            "Formen entstehen schon beim Halten zuverlässig; Rechteck, Dreieck und Kreis mit Lücke werden geschlossen",
+            "Füllungen sind glatt und lassen sich radieren, auch von innen; der Flächenradierer schneidet Löcher hinein",
+            "Geodreieck, Lineal und Winkelmesser: größer und kleiner (zwei Finger, Griff, „An Ansicht anpassen“), deutlich sichtbarer, Deckkraft einstellbar",
+            "Dünnere Stifte ab 0,05 mm, der Stärke-Regler ist logarithmisch; das Lasso nimmt eine Gerade schon, wenn ein Viertel von ihr drin ist",
+            "„Als Bild“ in der Auswahl speichert ein Bild in Bilder/n0te und teilt es; Ausschnitt-Werkzeug kopiert einen Bereich in voller Auflösung",
+            "Designs: Teilen auf jeder Karte, gleich große Karten, Designs können ihre Kartenvorschau gestalten",
+            "Eigener Name für die Leute, mit denen du teilst: einmal gefragt, sofort wirksam, nie in der Cloud",
+            "Die Gäste des Laptops erscheinen auch auf dem Tablet: einlassen, ablehnen, entfernen, herholen",
+            "Neuer Ordner sofort, Name direkt eingeben; Notizbücher auf „Neuer Ordner“ ziehen",
+            "Cloud: Ende-zu-Ende-Schutz ist aus, bis du ihn mit Zustimmung einschaltest – dann mit neuem Code und neuem Schlüssel; kein veralteter Wiederherstellungscode mehr",
+            "Testmodus mit Zeitlimit, Hinweis auf jedem Bildschirm und Erinnerung alle 5 Minuten",
+            "Meldungen verschwinden von selbst; ein Tipp schließt sie, ohne darunter zu schreiben",
+            "Die Leiste bricht nach ihrer echten Breite um: „+“ und „Teilen“ bleiben immer sichtbar; Formeln, die nicht gelesen werden können, sind markiert",
+        )),
         Entry("0.46.0", "3. Dez. 2026", "Deine eigene Cloud", listOf(
             "Neu: Einstellungen → Cloud & Backup – Google Drive, OneDrive oder (auf dem iPad) iCloud Drive als Briefkasten zwischen deinen Geräten und für Backups, Ende-zu-Ende-verschlüsselt: der Anbieter sieht nur Zufallsdaten",
             "Einmal anmelden genügt: gekoppelte Geräte bekommen das Konto über die direkte, verschlüsselte Verbindung mit",

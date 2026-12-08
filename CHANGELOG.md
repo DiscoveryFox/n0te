@@ -6,6 +6,101 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [0.47.0] - 2026-12-08
+
+A big round of wishes: pages and selections turn, slide mode, a search through everything,
+handwriting → formula right on the device, pictures, undo for page edits, and n0te Tablet at
+home on Windows 2-in-1s.
+
+### Added
+
+- Handwriting → LaTeX without a laptop: a formula reader on the device (Pix2Text-MFR 1.5, MIT),
+  loaded once with one tap in Settings › Text & Formeln (about 120 MB, then offline, no
+  account). The Android tablet reads with its own when it is loaded, else asks the laptop; the
+  laptop answers with its own when n0bridge isn't there; if neither has one, the tablet offers
+  the download. n0te Tablet: "Formel" in the lasso's bar; the result can be edited, inserted
+  below, put in place of the handwriting or copied.
+- Formulas without installing LaTeX on Windows and Linux: n0te Laptop and n0te Tablet set them
+  with the built-in engine (Typst); Settings › Text & Formeln › "Installiertes LaTeX" uses TeX
+  Live or MiKTeX instead. Android marks a formula it can't read.
+- Turning: every selection turns with its knob (snaps to 15°), pictures, graphs, text boxes and
+  tape too; pages turn with everything on them, PDF pages too, also in the PDF export ("Seite
+  drehen ↻ / Zurückdrehen ↺" in the page menu, Ctrl+R / Ctrl+Shift+R; Hoch/Quer stays).
+- Outline: pick several pages (Ctrl/Shift+click or "Auswählen", "Alle") and turn, move or delete
+  them in one step; on the desktop drag pages into the gaps between rows, the depth follows the
+  sideways movement, the list scrolls by itself at its edges.
+- Slide mode (zoom menu; per pane): one slide at a time with Weiter/Zurück, arrow keys, Page
+  up/down, space or a presenter remote; "Präsentieren" full screen with pen, laser and eraser.
+  Main pages are the slides; side pages too if switched on.
+- The library search finds what the pages say: handwriting, text, PDF text of every notebook;
+  hits show page and snippet and open the notebook there. Scanned PDF pages are read once with
+  text recognition (Windows OCR, Vision on the iPad, ML Kit on Android), synced, searchable
+  everywhere.
+- "Wohin?": an incoming PDF asks where it goes: a new notebook in a folder (also a new
+  subfolder) or added to a notebook (after the page in view). A proper dialog on Android too.
+- Boards turn into ordinary pages ("In Seiten umwandeln …"): several pages in a grid (A4, A5,
+  Letter) or one large page; one undo brings the board back.
+- n0te Tablet: rectangle selection; a cut-out tool that copies a region in full resolution (PDF,
+  pictures, ink, text) to n0te and the system clipboard; "Als Bild speichern" for selections and
+  cut-outs (Android: "Als Bild" saves to Pictures/n0te and shares).
+- n0te Laptop / n0te Tablet: pictures onto pages through "+" › Bild (a file or the newest
+  pictures), by dropping files and with Ctrl+V.
+- Favourites for every tool: pen, marker, eraser (mode and size), lasso, rectangle, cut-out,
+  insert space, laser and fill; six per page, swipe to page through them; their own icon.
+- Set square, ruler and protractor resize: two fingers, a grip at the end, "An Ansicht
+  anpassen"; their opacity is set in the instrument menu ("Deckkraft").
+- Designs: "Teilen" on every card, cards all the same height, designs can style their own card
+  preview (`"preview"` in the design file, docs/styles.md).
+- Your own name for the people you share with: asked once, shown to guests and owners at once,
+  never stored in the cloud.
+- The laptop's guests show on the paired tablet too: admit, deny, remove and summon them there.
+- Test mode with a time limit (15 min to 2 h or unlimited), a chip on every screen and a
+  reminder every 5 minutes.
+- Cloud folder: one-tap suggestions (OneDrive, Google Drive, iCloud, Nextcloud, Dropbox) and
+  "Ordner wählen …" with the system's folder dialog; signing in is shown as the recommended way.
+- n0te Tablet: pen button 1, button 2 and the eraser end each erase, mark, select, point
+  (laser) or do nothing; "Stift testen" shows pressure, tilt, buttons and samples live.
+- n0te Laptop / n0te Tablet: a notebook exports as a .n0te file (card menu, share dialog).
+- New folders right away: "Neuer Ordner" is made and named in place; dropping notebooks on the
+  "Neuer Ordner" tile makes it and moves them in; "+ Ordner" on Start and Alle too.
+
+### Changed
+
+- Cloud: end-to-end protection is off until you switch it on, with consent; switching it on
+  makes a new recovery code and seals everything again with a new key. Clouds that 0.46 made
+  protected stay protected; the switch can be cancelled while it runs and finishes even if the
+  device that started it goes away. After switching it on, 0.46 devices must reconnect with the
+  new code. Every device of this version uses the same vault in a chosen folder.
+- Undo covers page edits on every device: deleting, adding, moving, renaming and turning pages,
+  their paper and size, an imported PDF and a board turned into pages are undone with Ctrl+Z /
+  the undo button, in the same timeline as the ink (n0te Laptop too).
+- Shapes form while the pen is held (looked at again every tenth of a second); on Windows a ring
+  shows it. A rectangle, triangle, circle or ellipse drawn with a gap closes.
+- Fills have smooth edges and fill small pockets; the area eraser cuts holes in fills; both
+  erasers reach a fill from its inside.
+- Thinner pens: from 0.05 mm; the width slider is logarithmic.
+- The lasso takes a straight line already when a quarter of it is inside (writing: half).
+- Set square, ruler and protractor are clearly visible: a more opaque body, a light rim, opaque
+  marks.
+- Messages go by themselves after a few seconds; a tap with pen or finger closes them and never
+  writes on the page under them.
+- n0te Tablet / n0te Laptop on touch screens: the on-screen keyboard opens for every text field
+  tapped with a finger or the pen; finger and mouse swipes glide on ("Schwung", on by default);
+  n0te Laptop pans with one finger and zooms with two.
+- Small windows: n0te works in a window snapped to half the screen (from 480 × 400): bars wrap,
+  the library's sidebar and the settings' sections fold away, dialogs scroll.
+- Split view: each pane has its own zoom lock.
+- Android: the toolbar wraps by its real width, "+" and "Teilen" are never pushed out of view.
+- n0te Tablet: Ctrl+R turns the page (Hoch/Quer stays in the palette).
+- Windows: the colour palette menu stays open when tapped; swipe through the palettes.
+
+### Fixed
+
+- Deleting a side page from the page menu deleted its whole row (n0te Laptop / n0te Tablet).
+  The page menu now works on the sheet in view or held; deleting a page says how many side
+  pages go with it.
+- Other devices showed an old recovery code after it changed.
+
 ## [0.46.0] - 2026-12-03
 
 Your own cloud: sync and backups in Google Drive, OneDrive or iCloud Drive; a test mode to share.
