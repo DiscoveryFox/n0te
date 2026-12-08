@@ -19,6 +19,10 @@ use crate::proto::{self, ALPN, Auth, CHUNK, DocKey, GuestAct, Invite, Live, Live
 use crate::state::{self, Banned, DeviceRecord, InviteRecord, JoinedRecord, PendingPair, State};
 use crate::{Error, Event, Result};
 
+/// Sharing a browser page with guests (engine/web.rs).
+mod web;
+pub use web::WebShared;
+
 pub struct EngineOptions {
     /// Shown to other devices ("Laptop", "Tablet").
     pub device_name: String,
@@ -272,6 +276,8 @@ struct Inner {
     remote: Mutex<HashMap<EndpointId, (Vec<RemoteGuest>, Vec<RemoteGuest>)>>,
     /// Our laser pointer's look, and what went out last (see [`Engine::send_laser`]).
     laser: Mutex<LaserOut>,
+    /// Browser pages shared with guests (engine/web.rs).
+    web: Mutex<web::WebState>,
 }
 
 /// Our laser pointer's look as set, the look last sent (with its notebook), whether the
@@ -432,6 +438,7 @@ impl Engine {
             synced_dirty: AtomicBool::new(false),
             remote: Mutex::new(HashMap::new()),
             laser: Mutex::new(LaserOut::default()),
+            web: Mutex::new(web::WebState::default()),
         });
         // Changes made before we started count as seen; the first announce covers them.
         for id in inner.lib.notebook_ids().unwrap_or_default() {
@@ -1547,6 +1554,9 @@ async fn run_session(inner: Arc<Inner>, peer: EndpointId, kind: Kind, est: Estab
         }
         Kind::Host { notebook, .. } => (inner.emit)(Event::HostOnline { notebook: notebook.clone(), online: true }),
     }
+    // A shared browser page: its announcement, and its pictures on streams of their own.
+    inner.web_session_started(&session);
+    let frames = tokio::spawn(web::read_frames(inner.clone(), session.clone()));
     // Writer.
     let writer = tokio::spawn(async move {
         while let Some(m) = rx.recv().await {
@@ -1585,6 +1595,7 @@ async fn run_session(inner: Arc<Inner>, peer: EndpointId, kind: Kind, est: Estab
     }
     writer.abort();
     datagrams.abort();
+    frames.abort();
     conn.close(0u32.into(), b"bye");
     inner.unregister(&session);
     Ok(())
@@ -1912,6 +1923,7 @@ impl Inner {
         };
         s.ended.notify_waiters();
         if removed {
+            self.web_session_ended(s);
             match &s.kind {
                 Kind::Own => {
                     (self.emit)(Event::DeviceOffline { id: s.id() });
@@ -2424,6 +2436,7 @@ impl Inner {
                     Ok(Live::Stroke { notebook, sheet, stroke, seq, brush, samples, done }) => (self.emit)(Event::LiveStroke { device: guest, notebook, sheet, stroke, seq, brush, samples, done }),
                     Ok(Live::Cancel { notebook, sheet, stroke }) => (self.emit)(Event::LiveCancel { device: guest, notebook, sheet, stroke }),
                     Ok(Live::Erase { notebook, sheet, ids, dabs }) => (self.emit)(Event::LiveErase { device: guest, notebook, sheet, ids, dabs }),
+                    Ok(Live::WebInput { notebook, id, input }) => self.on_relayed_web_input(s, guest, notebook, id, input),
                     _ => {}
                 }
             }
@@ -2492,6 +2505,13 @@ impl Inner {
                 }
                 (self.emit)(Event::LaserLook { device: s.id(), notebook, who, colour, size, trail });
             }
+            // A shared browser page (engine/web.rs): announced by an own device or the owner (never
+            // a guest), watched by guests and own devices, used by guests with write rights.
+            Live::WebShare { notebook, id, on, url, title, w, h, by } if s.kind.covers(&notebook) && !matches!(s.kind, Kind::Guest { .. }) => {
+                self.on_web_share(s, notebook, id, on, n0te_core::webshare::Page { url, title, w, h }, by)
+            }
+            Live::WebWatch { notebook, id, on } if s.kind.covers(&notebook) && !matches!(s.kind, Kind::Host { .. }) => self.on_web_watch(s, notebook, id, on),
+            Live::WebInput { notebook, id, input } if s.kind.covers(&notebook) => self.on_web_input(s, notebook, id, input),
             _ => {}
         }
     }

@@ -120,4 +120,23 @@ fn gui_session_gets_events_and_sends_live_commands() {
     tablet.set_laser_look(n0te_core::laser::Pointer::new(green, 0.7, n0te_core::laser::Trail::Dot));
     tablet.send_laser("nb1", "s1", &[[1.0, 2.0, 3.0]], false);
     recv_until(&lines, "the tablet's laser look", |v| v["t"] == "laser_look" && v["who"] == tablet_id.as_str() && v["colour"] == green && v["trail"] == 0);
+
+    // A web page shared through the session: announced (to the tablet too), its pictures as
+    // base64 reach a device that watches it; the tablet's page comes to the GUI as JSON lines.
+    writeln!(session, "{}", serde_json::to_string(&["web-share", "nb1", "on", "https://example.org/", "Beispiel", "800", "600"]).unwrap()).unwrap();
+    recv_until(&tablet_events, "the laptop's shared page", |e| matches!(e, Event::WebShare { on: true, url, w: 800, h: 600, .. } if url == "https://example.org/"));
+    tablet.web_watch("nb1", true);
+    let jpeg = vec![0xFF, 0xD8, 1, 2, 3, 0xFF, 0xD9];
+    writeln!(session, "{}", serde_json::to_string(&["web-frame", "nb1", "2", "1", &n0te_core::webshare::base64(&jpeg)]).unwrap()).unwrap();
+    recv_until(&tablet_events, "the laptop's picture", |e| matches!(e, Event::WebFrame { jpeg: j, w: 2, h: 1, .. } if *j == jpeg));
+    let shared: Value = serde_json::from_str(request(&sock, &["web-json", "nb1"])["out"].as_str().unwrap()).unwrap();
+    assert_eq!((shared["mine"].as_bool(), shared["watchers"].as_u64(), shared["title"].as_str()), (Some(true), Some(1), Some("Beispiel")));
+    writeln!(session, "[\"web-share\",\"nb1\",\"off\"]").unwrap();
+    recv_until(&tablet_events, "the laptop's page no longer shared", |e| matches!(e, Event::WebShare { on: false, .. }));
+    tablet.web_share("nb2", Some(n0te_core::webshare::Page { url: "https://example.com/t".into(), title: "T".into(), w: 400, h: 300 }));
+    recv_until(&lines, "the tablet's page as a JSON line", |v| v["t"] == "web_share" && v["notebook"] == "nb2" && v["on"] == true && v["w"] == 400);
+    writeln!(session, "[\"web-watch\",\"nb2\",\"1\"]").unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(tablet.web_frame("nb2", 1, 1, jpeg.clone()));
+    recv_until(&lines, "the tablet's picture as base64", |v| v["t"] == "web_frame" && v["notebook"] == "nb2" && v["jpeg"].as_str().and_then(n0te_core::webshare::unbase64).is_some_and(|j| j == jpeg));
 }
