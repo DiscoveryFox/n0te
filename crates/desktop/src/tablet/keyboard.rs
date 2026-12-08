@@ -1,12 +1,94 @@
-//! The Windows touch keyboard for n0te Tablet. Windows shows it by itself only for text fields
-//! it can see through UI Automation, which iced doesn't provide yet; so when typing starts on a
-//! device without a hardware keyboard (text tool, search, invites), n0te Tablet opens it: the
-//! keyboard host's `ITipInvocation::Toggle` (the interface Windows' own shell uses), starting
-//! TabTip.exe first if it isn't running. That is a call into another process (and a short wait
-//! for TabTip to start): it runs on a thread of its own, in the order asked, so the window never
-//! waits for it. Elsewhere this does nothing.
+//! The Windows touch keyboard, for both programs. Windows shows it by itself only for text
+//! fields it can see through UI Automation, which iced doesn't provide; so n0te asks for it
+//! whenever a text field has the focus after a tap with a finger or the pen (or any click while
+//! the 2-in-1 is folded into a tablet), and hides it once no field has the focus any more (see
+//! [`Focus`] and `App::touch_keyboard`). Canvas text boxes in n0te Tablet ask for it too.
+//!
+//! The way in is the system's `InputPane` for our window (`IInputPaneInterop::GetForWindow`,
+//! then `TryShow` / `TryHide`, on the window's thread: [`set_visible_on`]). Where that fails
+//! (older Windows 10) the keyboard host's `ITipInvocation::Toggle` is the fallback, starting
+//! TabTip.exe first if it isn't running: a call into another process (and a short wait for TabTip
+//! to start), on a thread of its own, in the order asked, so the window never waits for it.
+//! Elsewhere all of this does nothing.
 
-/// Shows the touch keyboard (Windows; true if it was asked to show).
+use iced::advanced::widget::operation::{Focusable, Operation, Outcome};
+
+/// An operation that tells whether any text field (text input, text editor) has the focus.
+/// Fields without an id count too (iced's own `find_focused` skips those).
+#[derive(Debug, Default)]
+pub struct Focus {
+    focused: bool,
+}
+
+impl Operation<bool> for Focus {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation<bool>)) {
+        if !self.focused {
+            operate(self);
+        }
+    }
+    fn focusable(&mut self, _id: Option<&iced::widget::Id>, _bounds: iced::Rectangle, state: &mut dyn Focusable) {
+        self.focused |= state.is_focused();
+    }
+    fn finish(&self) -> Outcome<bool> {
+        Outcome::Some(self.focused)
+    }
+}
+
+/// What the app knows about the touch keyboard.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct State {
+    /// The last press on the window was a finger or the pen (or the device is a slate).
+    pub touch: bool,
+    /// A text field had the focus when last looked.
+    pub field: bool,
+    /// The keyboard was asked to show (and not to hide since).
+    pub shown: bool,
+}
+
+impl State {
+    /// Whether the keyboard should show now: a field has the focus after a touch, or a canvas
+    /// text box is being typed in (`editing`, n0te Tablet).
+    pub fn wanted(&self, editing: bool) -> bool {
+        (self.field && self.touch) || editing
+    }
+}
+
+/// Whether the 2-in-1 is folded into a tablet (Windows' slate mode: no keyboard to type on).
+pub fn slate_mode() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CONVERTIBLESLATEMODE};
+        // SAFETY: a plain system metric (0 = slate mode).
+        unsafe { GetSystemMetrics(SM_CONVERTIBLESLATEMODE) == 0 }
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Shows (`want`) or hides the touch keyboard for window `w`; runs on the window's thread
+/// (`iced::window::run`). The system's input pane first; the keyboard host as a fallback.
+pub fn set_visible_on(w: &dyn iced::window::Window, want: bool) -> bool {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::RawWindowHandle;
+        if let Ok(handle) = w.window_handle()
+            && let RawWindowHandle::Win32(h) = handle.as_raw()
+            && pane::set(h.hwnd.get() as *mut core::ffi::c_void, want)
+        {
+            return true;
+        }
+        request(want)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (w, want);
+        false
+    }
+}
+
+/// Shows the touch keyboard through the keyboard host (Windows; true if it was asked to show).
 pub fn show() -> bool {
     request(true)
 }
@@ -43,6 +125,26 @@ fn request(want: bool) -> bool {
 #[cfg(not(windows))]
 fn request(_want: bool) -> bool {
     false
+}
+
+#[cfg(windows)]
+mod pane {
+    //! `Windows.UI.ViewManagement.InputPane` for a Win32 window (Windows 10 1803 and later).
+    use windows::UI::ViewManagement::InputPane;
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    use windows::Win32::System::WinRT::IInputPaneInterop;
+
+    pub fn set(hwnd: *mut core::ffi::c_void, want: bool) -> bool {
+        // SAFETY: COM is (normally already) set up on the window's thread; then WinRT calls on
+        // our own live window.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let Ok(interop) = windows::core::factory::<InputPane, IInputPaneInterop>() else { return false };
+            let Ok(pane) = interop.GetForWindow::<InputPane>(HWND(hwnd)) else { return false };
+            if want { pane.TryShow() } else { pane.TryHide() }.unwrap_or(false)
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -109,5 +211,23 @@ mod win {
             ((*vtbl).release)(tip);
             ok
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_keyboard_wants_a_focused_field_after_a_touch_or_a_canvas_text_box() {
+        let mut s = State::default();
+        assert!(!s.wanted(false));
+        s.field = true;
+        assert!(!s.wanted(false), "a mouse click into a field: the hardware keyboard types");
+        s.touch = true;
+        assert!(s.wanted(false), "a finger or the pen into a field");
+        s.field = false;
+        assert!(!s.wanted(false), "no field has the focus any more");
+        assert!(s.wanted(true), "typing on the page");
     }
 }

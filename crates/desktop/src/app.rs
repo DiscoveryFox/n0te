@@ -312,6 +312,13 @@ pub enum Message {
     Pane(PaneKey, Box<Message>),
     Activate(PaneKey),
     Split(split::Msg),
+    /// The touch keyboard: a press on the window by a finger or the pen (true) or the mouse; a
+    /// lift, Enter, Escape or Tab (after a short pause a look whether a text field has the
+    /// focus); that look; what it found (see [`crate::tablet::keyboard`]).
+    Pressed(bool),
+    Lifted(bool),
+    FocusLook,
+    FieldFocused(bool),
 }
 
 /// The text box being edited: its sheet stays open while typing. Only in the active pane (the
@@ -582,6 +589,10 @@ pub struct App {
     update_at: Option<Instant>,
     /// When the app started (the first update look waits a little).
     started: Instant,
+    /// The touch keyboard (Windows): a touch, a focused field, asked to show.
+    pub kb: crate::tablet::keyboard::State,
+    /// When a finger or the pen last pressed (a click the system makes of it isn't the mouse).
+    touched_at: Option<Instant>,
 }
 
 /// The library folder, the one the sync service uses: `$N0TE_LIBRARY`, else
@@ -708,6 +719,8 @@ impl App {
             update: crate::updater::Status::Idle,
             update_at: None,
             started: Instant::now(),
+            kb: Default::default(),
+            touched_at: None,
         };
         // Folders made here that are still empty (the settings keep them).
         app.shelf.made = app.settings.lib_folders.iter().cloned().collect();
@@ -779,8 +792,14 @@ impl App {
             iced::event::listen_with(|e, _, _| match e {
                 iced::Event::Window(iced::window::Event::FileDropped(p)) => Some(Message::FileDropped(p)),
                 iced::Event::Window(iced::window::Event::Resized(size) | iced::window::Event::Opened { size, .. }) => Some(Message::WindowSize(size)),
-                // A click (or a finger) catches a gliding page.
-                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)) | iced::Event::Touch(iced::touch::Event::FingerPressed { .. }) => Some(Message::Gesture(Gesture::Touch)),
+                // A click (or a finger) catches a gliding page; after a finger or the pen the
+                // touch keyboard follows the focus.
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)) => Some(Message::Pressed(false)),
+                iced::Event::Touch(iced::touch::Event::FingerPressed { .. }) => Some(Message::Pressed(true)),
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(_)) => Some(Message::Lifted(false)),
+                iced::Event::Touch(iced::touch::Event::FingerLifted { .. }) => Some(Message::Lifted(true)),
+                // Enter, Escape or Tab (on the touch keyboard too) may close or leave the field.
+                iced::Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::Enter | Named::Escape | Named::Tab), .. }) => Some(Message::Lifted(false)),
                 _ => None,
             }),
             iced::window::open_events().map(Message::WindowOpened),
@@ -1078,11 +1097,11 @@ impl App {
         }
         let typing = self.editing.is_some();
         let task = self.handle(message);
-        // n0te Tablet: the touch keyboard comes up when typing starts, and goes when it ends
-        // (Windows; Windows doesn't do it by itself for iced's text fields).
-        if crate::mode() == crate::Mode::Tablet && self.persist_settings && typing != self.editing.is_some() {
-            if self.editing.is_some() { crate::tablet::keyboard::show() } else { crate::tablet::keyboard::hide() };
+        if typing && self.editing.is_none() {
+            // The canvas text box (a field with the focus) is gone.
+            self.kb.field = false;
         }
+        let task = self.touch_keyboard(task);
         // Between messages they are for the active pane.
         if let Screen::Notebook(s) = &mut self.screen {
             let active = s.active;
@@ -1469,6 +1488,25 @@ impl App {
                 }
             }
             Message::Gesture(g) => return self.gesture(g),
+            Message::Pressed(touch) => {
+                let now = Instant::now();
+                if touch {
+                    self.touched_at = Some(now);
+                }
+                // A click Windows makes of a tap right after it is still the finger's.
+                let recent = self.touched_at.is_some_and(|t| now.saturating_duration_since(t) < std::time::Duration::from_millis(500));
+                self.kb.touch = touch || recent || crate::tablet::keyboard::slate_mode();
+                return self.gesture(Gesture::Touch);
+            }
+            // A field takes the focus on the press, a button's dialog (rename, new folder) right
+            // after the lift: a short pause later is when to look.
+            Message::Lifted(touch) => {
+                if touch || self.kb.touch || self.kb.shown {
+                    return Task::perform(search::after(std::time::Duration::from_millis(120)), |_| Message::FocusLook);
+                }
+            }
+            Message::FocusLook => return iced::advanced::widget::operate(crate::tablet::keyboard::Focus::default()).map(Message::FieldFocused),
+            Message::FieldFocused(f) => self.kb.field = f,
             Message::Glide(now) => {
                 if let Screen::Notebook(s) = &mut self.screen {
                     for o in s.panes.iter_mut().filter(|o| o.pages.flash.as_ref().is_some_and(|f| f.done())) {
@@ -3482,6 +3520,22 @@ impl App {
         ]
         .spacing(14);
         crate::ui::centered(container(col).padding(24).width(Length::Fixed(520.0)).style(theme::panel))
+    }
+
+    /// The touch keyboard follows what is wanted (see [`crate::tablet::keyboard::State`]): asked
+    /// on the window's thread (Windows; tests only keep the state).
+    fn touch_keyboard(&mut self, task: Task<Message>) -> Task<Message> {
+        let editing = crate::mode() == crate::Mode::Tablet && self.editing.is_some();
+        let want = self.kb.wanted(editing);
+        if want == self.kb.shown {
+            return task;
+        }
+        self.kb.shown = want;
+        if !self.persist_settings {
+            return task;
+        }
+        let ask = iced::window::latest().and_then(move |id| iced::window::run(id, move |w| crate::tablet::keyboard::set_visible_on(w, want))).discard();
+        Task::batch([task, ask])
     }
 
     /// A touchpad gesture: a pinch zooms around the fingers (and pans as they move) in the pane
