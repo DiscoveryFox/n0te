@@ -270,16 +270,17 @@ pub fn bar<'a>(app: &'a App, s: &'a Split) -> Element<'a, Message> {
     let mut first = nav_group(app, s, o, title_px);
     first.push(ui::bar_divider());
     let history = if read_only { vec![widgets::tip(container(anchored(ui::tool(Glyph::Share, app.chrome.menu.is_some_and(|(m, _)| m == Menu::Share), true).on_press(hover()), |b| open(Menu::Share, b))).id(id("share")), tr("Exportieren & teilen"))] } else { history_group(app, o) };
+    // (Rows too long for a narrow window flow onto more.)
     let bars: Element<'a, Message> = if two {
         first.extend(history);
-        column![ui::bar(first), ui::bar(middle)].spacing(6).align_x(Alignment::Center).into()
+        column![ui::bar_wrap(first), ui::bar_wrap(middle)].spacing(6).align_x(Alignment::Center).into()
     } else {
         if !middle.is_empty() {
             first.extend(middle);
             first.push(ui::bar_divider());
         }
         first.extend(history);
-        ui::bar(first)
+        ui::bar_wrap(first)
     };
     container(bars).padding(Padding { top: 8.0, right: 8.0, bottom: 0.0, left: 8.0 }).center_x(Length::Fill).style(theme::chrome).into()
 }
@@ -422,7 +423,7 @@ pub fn floating(app: &App, s: &Split, o: &Open) -> Vec<Rectangle> {
     let view = Rectangle::new(c.origin, c.viewport);
     let mut out = Vec::new();
     if o.sidebar {
-        out.push(Rectangle::new(Point::new(view.x + SIDE_LEFT, view.y + SIDE_TOP), Size::new(sidebar::WIDTH, (view.height - SIDE_TOP - SIDE_BOTTOM).max(0.0))));
+        out.push(Rectangle::new(Point::new(view.x + SIDE_LEFT, view.y + SIDE_TOP), Size::new(sidebar::WIDTH.min((view.width - SIDE_LEFT).max(0.0)), (view.height - SIDE_TOP - SIDE_BOTTOM).max(0.0))));
     }
     let list = chip_list(app, s, o);
     let w: f32 = list.iter().map(Chip::width).sum::<f32>() + 8.0 * list.len().saturating_sub(1) as f32;
@@ -780,14 +781,15 @@ fn share_dialog<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
     let line = |title: &str, sub: &str, b: Element<'a, Message>| -> Element<'a, Message> {
         row![column![text(title.to_string()).size(15), text(sub.to_string()).size(12).color(p().muted)].spacing(2).width(Length::Fill), b].spacing(12).align_y(Alignment::Center).into()
     };
-    let mut col = column![head, theme::caption(tr("Als PDF")), tiles, sides, actions, Space::new().height(4), theme::caption(tr("Als Notizbuch"))].spacing(14);
+    let mut col = column![theme::caption(tr("Als PDF")), tiles, sides, actions, Space::new().height(4), theme::caption(tr("Als Notizbuch"))].spacing(14);
     col = col.push(line(tr("Als .n0te-Datei"), tr("Das ganze Notizbuch zum Importieren in n0te, auf jedem Gerät"), ui::btn(tr("Exportieren"), Kind::Secondary).on_press(Message::ExportBundle(o.id.clone())).into()));
     if crate::app::n0bridge_installed() {
         col = col.push(line(tr("An das Tablet schicken"), tr("Als .n0te-Datei, zum Öffnen in n0te. Mit Sync nicht nötig."), ui::btn(tr("Senden"), Kind::Secondary).on_press(Message::SendToTablet).into()));
     }
     col = col.push(line(tr("Gäste einladen"), tr("Ein Link, direkt von diesem Gerät, ohne Server"), ui::btn(tr("Gäste …"), Kind::Secondary).on_press(Message::ShowShare(true)).into()));
     col = col.push(line(tr("Verlauf"), tr("Frühere Stände dieses Notizbuchs, als Kopie wiederherstellen"), ui::btn(tr("Verlauf …"), Kind::Secondary).on_press(Message::ShowHistory(true)).into()));
-    container(col).padding(24).width(600).style(theme::panel).into()
+    // A low window (snapped beside another): the heading stays, the rest scrolls.
+    container(column![head, scrollable(col.padding(Padding { right: 10.0, ..Padding::ZERO })).style(theme::scroll_dark).height(Length::Shrink)].spacing(14)).padding(24).width(600).style(theme::panel).into()
 }
 
 /// The history: checkpoints of this notebook; restoring makes a copy.

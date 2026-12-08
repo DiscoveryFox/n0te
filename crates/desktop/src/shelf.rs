@@ -155,6 +155,8 @@ pub struct Shelf {
     pub pictures: crate::library::Pictures,
     /// The update dialog was answered for this version ("Später").
     pub update_asked: Option<String>,
+    /// A narrow window: the sidebar (folded away there) is out over the notebooks.
+    pub side_open: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -209,6 +211,8 @@ pub enum Msg {
     Pictures(crate::library::Pictures),
     /// The update dialog's "Später" (for this version).
     UpdateLater(String),
+    /// A narrow window: the sidebar out over the notebooks (☰) or away again.
+    Side(bool),
 }
 
 fn sm(m: Msg) -> Message {
@@ -646,6 +650,11 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
     if let (false, Pick::Tag(t)) = (searching, &s.pick) {
         heading = heading.push(container(dot(tag_colour(t), 14.0)).padding(Padding { right: 12.0, ..Padding::ZERO }));
     }
+    // A narrow window: the sidebar is folded away, ☰ brings it out.
+    if side_folded(app) {
+        let menu = button(container(ui::glyph(Glyph::Menu, theme::p().text, 20.0)).center(36)).padding(0).width(36).height(36).on_press(sm(Msg::Side(!s.side_open))).style(quiet_style(10.0));
+        heading = heading.push(container(widgets::tip(menu, tr("Ordner und Tags"))).id(side_button_id()).padding(Padding { right: 10.0, ..Padding::ZERO }));
+    }
     heading = heading.push(theme::heading(&title, 30.0));
     // In a folder: a subfolder right here.
     if let (false, Pick::Folder(f)) = (searching, &s.pick) {
@@ -681,12 +690,27 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
             .push(Space::new().width(6))
             .push(ui::btn(if picking { tr("Fertig") } else { tr("Auswählen") }, Kind::Quiet).on_press(sm(Msg::Select(!picking))));
     }
-    let head: Element<'_, Message> = if narrow { column![bar, controls].spacing(12).into() } else { bar.push(controls).into() };
+    // (Flowing onto more rows where even that is too narrow.)
+    let head: Element<'_, Message> = if narrow { column![bar, controls.wrap().vertical_spacing(8)].spacing(12).into() } else { bar.push(controls).into() };
     container(head).padding(Padding { top: 20.0, right: 24.0, bottom: 6.0, left: 32.0 }).width(Length::Fill).into()
 }
 
 /// Narrower than this (logical px) the library's search and order go below its heading.
 pub const NARROW_LIBRARY: f32 = 1100.0;
+
+/// Narrower than this (a window snapped to half a 2-in-1's screen) the sidebar folds away: ☰
+/// brings it out over the notebooks.
+pub const NARROW_SIDEBAR: f32 = 760.0;
+
+/// Whether the sidebar is folded away (a narrow window, see [`NARROW_SIDEBAR`]).
+pub fn side_folded(app: &App) -> bool {
+    app.window.width < NARROW_SIDEBAR && !app.entries.is_empty()
+}
+
+/// ☰ in a narrow window.
+pub fn side_button_id() -> iced::widget::Id {
+    iced::widget::Id::new("n0te-library-side")
+}
 
 /// The search field (SearchBox): a loupe, what is typed, ✕ to empty it (Esc does too; Ctrl+F
 /// gets there).
@@ -1167,10 +1191,12 @@ const TRI_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
 impl App {
     pub(crate) fn on_shelf(&mut self, m: Msg) -> Task<Message> {
         match m {
+            Msg::Side(open) => self.shelf.side_open = open,
             Msg::Pick(p) => {
                 self.shelf.pick = p;
                 self.shelf.query.clear();
                 self.shelf.menu = None;
+                self.shelf.side_open = false;
             }
             Msg::Fold(path) => {
                 if !self.shelf.folded.remove(&path) {

@@ -58,9 +58,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
         layers = layers.push(container(bar).align_bottom(Length::Fill).center_x(Length::Fill).padding(Padding { bottom: 22.0, ..Padding::ZERO }));
     }
     let mut middle = row![].height(Length::Fill);
-    // Nothing in the library yet: no sidebar (as on the tablet).
-    if !app.entries.is_empty() {
+    // Nothing in the library yet: no sidebar (as on the tablet). A narrow window: it is folded
+    // away and comes out over the notebooks (☰; a tap beside or a pick puts it away).
+    let folded = shelf::side_folded(app);
+    if !app.entries.is_empty() && !folded {
         middle = middle.push(shelf::sidebar(app));
+    }
+    if folded && s.side_open {
+        layers = layers.push(ui::scrim_layer(Message::Shelf(shelf::Msg::Side(false))));
+        layers = layers.push(container(iced::widget::opaque(shelf::sidebar(app))).height(Length::Fill));
     }
     middle = middle.push(container(layers).width(Length::Fill).height(Length::Fill).style(theme::chrome));
     column![head(app), container(Space::new()).height(1).width(Length::Fill).style(theme::hairline), middle].into()
@@ -1039,7 +1045,8 @@ fn create_dialog(app: &App) -> Element<'_, Message> {
             .style(|_, _| button::Style::default());
         let foot = shelf::buttons(vec![ui::btn(tr("Abbrechen"), Kind::Quiet).on_press(Message::CancelCreate).into(), ui::btn(tr("Anlegen"), Kind::Primary).on_press(Message::Create).into()]);
         // Heading, switch and buttons always show; the rest scrolls.
-        let middle = container(scrollable(create_middle(app)).style(theme::scroll_dark)).max_height((room.height - 230.0).max(160.0));
+        // A narrow window (snapped to half the screen): no preview beside, the fields get the room.
+        let middle = container(scrollable(create_middle(app, width < 600.0)).style(theme::scroll_dark)).max_height((room.height - 230.0).max(160.0));
         panel(width, 26.0, 14.0, vec![heading.into(), middle.into(), switch.into(), foot])
     })
     .width(Length::Shrink)
@@ -1047,7 +1054,7 @@ fn create_dialog(app: &App) -> Element<'_, Message> {
     .into()
 }
 
-fn create_middle(app: &App) -> Element<'_, Message> {
+fn create_middle(app: &App, narrow: bool) -> Element<'_, Message> {
     let title = app.creating.as_deref().unwrap_or("");
     let paper = app.new_paper;
     let spacing = app.new_spacing;
@@ -1079,6 +1086,9 @@ fn create_middle(app: &App) -> Element<'_, Message> {
     }
     left = left.push(theme::caption("Format"));
     left = left.push(format_picker(app));
+    if narrow {
+        return left.padding(Padding { right: 6.0, ..Padding::ZERO }).into();
+    }
     // The page as it will look (the pattern to scale).
     let preview_w = if w > h { 220.0 } else { 190.0 };
     let right = column![

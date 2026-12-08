@@ -1199,3 +1199,27 @@ fn a_toast_goes_by_itself_and_a_tap_closes_it() {
     let c = Point::new(toast.center_x(), toast.center_y());
     assert!(!h.app.ink_areas().iter().any(|a| a.contains(c)), "the pen taps the toast");
 }
+
+#[test]
+fn the_tools_wrap_onto_more_rows_in_a_window_snapped_to_half_the_screen() {
+    use n0te_desktop::editor::id;
+    use n0te_desktop::tablet::toolbar::tool_id;
+    assert!(n0te_desktop::set_mode(Mode::Tablet));
+    for size in [Size::new(480.0, 600.0), Size::new(640.0, 800.0), Size::new(720.0, 900.0)] {
+        let root = temp_root("halfscreen");
+        let nb = demo::save_into(&Library::open(&root).unwrap());
+        let mut h = Harness::new(App::new(&root), "tiny-skia", size, 1.0).expect("a renderer");
+        h.message(Message::Open(nb.clone()));
+        h.message(Message::WindowSize(size));
+        h.events(&[]);
+        h.events(&[]);
+        // Every tool and button of the bar lies in the window (rows wrap instead of being cut off).
+        let ids = [tool_id("pen"), tool_id("eraser"), tool_id("laser"), tool_id("color-5"), tool_id("width-3"), id("back"), id("undo"), id("add"), id("share")];
+        for t in ids {
+            let b = h.bounds_of(t.clone()).unwrap_or_else(|| panic!("{t:?} shows at {size:?}"));
+            assert!(b.x >= 0.0 && b.x + b.width <= size.width + 0.5 && b.y + b.height <= size.height, "{t:?} at {b:?} is cut off at {size:?}");
+        }
+        let c = open(&h).camera;
+        assert!(c.viewport.height > size.height * 0.5, "the pages keep room under the bar: {c:?}");
+    }
+}

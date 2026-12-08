@@ -57,6 +57,11 @@ fn organised_in(tag: &str, size: Size) -> (Harness, std::path::PathBuf, std::col
     (h, root, ids)
 }
 
+fn click_on(h: &mut Harness, id: iced::widget::Id) {
+    let b = h.bounds_of(id.clone()).unwrap_or_else(|| panic!("{id:?} shown"));
+    h.click(b.center());
+}
+
 /// What the window's event subscription says about a press and a lift (the harness runs no
 /// subscriptions): a finger or the pen (`touch`), else the mouse.
 fn pressed_and_lifted(h: &mut Harness, touch: bool) {
@@ -142,6 +147,14 @@ fn the_zoom_lock_holds_in_its_own_pane_only() {
 
 // --- 5: the pages glide after a swipe --------------------------------------------------------------
 
+/// The finger's last move and its lift in one go (as quickly as a flick ends; a frame of the
+/// harness takes longer than a pause that counts as resting).
+fn flick_up(h: &mut Harness, at: Point) {
+    let id = iced::touch::Finger(1);
+    h.cursor = iced::mouse::Cursor::Available(at);
+    h.events(&[iced::Event::Touch(iced::touch::Event::FingerMoved { id, position: at }), iced::Event::Touch(iced::touch::Event::FingerLifted { id, position: at })]);
+}
+
 #[test]
 fn a_swipe_with_a_finger_or_the_mouse_lets_the_pages_glide_until_a_touch() {
     let mut h = opened("glide");
@@ -149,10 +162,10 @@ fn a_swipe_with_a_finger_or_the_mouse_lets_the_pages_glide_until_a_touch() {
     let mid = Point::new(c.origin.x + c.viewport.width / 2.0, c.origin.y + c.viewport.height / 2.0);
     // A finger swiped up quickly and lifted while moving: the pages move on.
     h.finger_down(1, mid);
-    for i in 1..=5 {
+    for i in 1..=4 {
         h.finger_move(1, Point::new(mid.x, mid.y - i as f32 * 30.0));
     }
-    h.finger_up(1, Point::new(mid.x, mid.y - 150.0));
+    flick_up(&mut h, Point::new(mid.x, mid.y - 150.0));
     let (_, vx, vy, at) = h.app.glide.expect("the pages glide on");
     assert!(vy > 0.0 && vx.abs() < 1.0, "down the notebook: ({vx}, {vy})");
     let before = open(&h).camera;
@@ -171,19 +184,21 @@ fn a_swipe_with_a_finger_or_the_mouse_lets_the_pages_glide_until_a_touch() {
     assert!(h.app.glide.is_none() && open(&h).camera.y > c.y, "moved, rested, stays");
     // A mouse drag (n0te Laptop) too.
     h.press_at(mid);
-    for i in 1..=5 {
+    for i in 1..=4 {
         h.move_to(Point::new(mid.x, mid.y - i as f32 * 30.0));
     }
-    h.release();
+    let end = Point::new(mid.x, mid.y - 150.0);
+    h.cursor = iced::mouse::Cursor::Available(end);
+    h.events(&[iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: end }), iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left))]);
     assert!(h.app.glide.is_some(), "the mouse flicks too");
     h.message(Message::Pressed(false));
     // Schwung off: no glide.
     h.message(Message::Momentum(false));
     h.finger_down(1, mid);
-    for i in 1..=5 {
+    for i in 1..=4 {
         h.finger_move(1, Point::new(mid.x, mid.y + i as f32 * 30.0));
     }
-    h.finger_up(1, Point::new(mid.x, mid.y + 150.0));
+    flick_up(&mut h, Point::new(mid.x, mid.y + 150.0));
     assert!(h.app.glide.is_none(), "off in the settings");
 }
 
@@ -199,4 +214,106 @@ fn two_fingers_zoom_the_pages_in_n0te_laptop_too() {
     h.finger_up(1, Point::new(mid.x - 50.0, mid.y));
     assert!(open(&h).camera.zoom > c.zoom * 1.5, "spread: zoomed in ({} → {})", c.zoom, open(&h).camera.zoom);
     assert!(h.app.glide.is_none(), "a pinch doesn't glide");
+}
+
+// --- 17: small windows ------------------------------------------------------------------------
+
+/// The window sizes of a 2-in-1's screen split with another app (and a little more).
+const SMALL: [Size; 3] = [Size::new(480.0, 600.0), Size::new(640.0, 800.0), Size::new(720.0, 900.0)];
+
+/// The widget `id` shows and lies wholly in the window.
+#[track_caller]
+fn in_window(h: &mut Harness, id: iced::widget::Id, what: &str) {
+    let b = h.bounds_of(id).unwrap_or_else(|| panic!("{what} shows at {:?}", h.size));
+    let (w, hh) = (h.size.width, h.size.height);
+    assert!(b.x >= -0.5 && b.y >= -0.5 && b.x + b.width <= w + 0.5 && b.y + b.height <= hh + 0.5, "{what} at {b:?} is cut off in a {w}×{hh} window");
+}
+
+/// A picture of the window, with N0TE_SHOTS=dir (to look at).
+fn shot(h: &mut Harness, name: &str) {
+    if let Some(dir) = std::env::var_os("N0TE_SHOTS") {
+        let _ = std::fs::create_dir_all(&dir);
+        h.screenshot(std::path::Path::new(&dir).join(format!("{name}-{}x{}.png", h.size.width, h.size.height)));
+    }
+}
+
+#[test]
+fn the_smallest_window_is_half_a_2_in_1_screen() {
+    assert_eq!(n0te_desktop::MIN_WINDOW, (480.0, 400.0));
+}
+
+#[test]
+fn the_editor_keeps_every_button_in_reach_in_small_windows() {
+    use n0te_desktop::editor::id;
+    for size in SMALL {
+        let mut h = opened_in("small-editor", size);
+        h.message(Message::WindowSize(size));
+        h.frame();
+        shot(&mut h, "editor");
+        for (name, what) in [("back", "Zurück"), ("outline", "Gliederung"), ("settings", "Einstellungen"), ("undo", "Rückgängig"), ("add", "+"), ("share", "Teilen"), ("chip-zoom", "the zoom chip")] {
+            in_window(&mut h, id(name), what);
+        }
+        // The page view still has room under the bar.
+        let c = open(&h).camera;
+        assert!(c.viewport.height > size.height * 0.6 && c.viewport.width >= size.width - 1.0, "{c:?} in {size:?}");
+        // The outline floats over the pages, within the window.
+        if !open(&h).sidebar {
+            h.message(Message::ToggleSidebar);
+        }
+        h.frame();
+        shot(&mut h, "outline");
+        in_window(&mut h, n0te_desktop::sidebar::list_id(), "the outline");
+        // The menus and dialogs of the bar fit too.
+        click_on(&mut h, id("share"));
+        shot(&mut h, "share");
+        h.message(Message::ShowExport(true));
+        h.frame();
+        shot(&mut h, "export");
+        h.message(Message::ShowExport(false));
+    }
+}
+
+#[test]
+fn the_library_folds_its_sidebar_away_in_a_small_window() {
+    use n0te_desktop::shelf::{self, Pick};
+    for size in SMALL {
+        let (mut h, _root, _ids) = organised_in("small-library", size);
+        h.message(Message::WindowSize(size));
+        h.frame();
+        shot(&mut h, "library");
+        // ☰ instead of the sidebar; the search in reach.
+        assert!(h.bounds_of(shelf::folder_id("Uni")).is_none(), "the sidebar is away at {size:?}");
+        in_window(&mut h, shelf::search_id(), "the search");
+        in_window(&mut h, shelf::side_button_id(), "☰");
+        click_on(&mut h, shelf::side_button_id());
+        shot(&mut h, "library-side");
+        in_window(&mut h, shelf::folder_id("Uni"), "a folder in the sidebar");
+        // A pick puts it away again.
+        click_on(&mut h, shelf::folder_id("Uni"));
+        assert_eq!(h.app.shelf.pick, Pick::Folder("Uni".into()));
+        assert!(!h.app.shelf.side_open && h.bounds_of(shelf::folder_id("Uni")).is_none());
+        // "Neues Notizbuch" fits the window.
+        h.message(Message::StartCreate);
+        h.frame();
+        shot(&mut h, "create");
+        in_window(&mut h, n0te_desktop::library::create_id(), "the new notebook's title");
+        h.message(Message::CancelCreate);
+    }
+    // Wide: the sidebar is there, no ☰.
+    let (mut h, _root, _ids) = organised("wide-library");
+    assert!(h.bounds_of(shelf::folder_id("Uni")).is_some() && h.bounds_of(shelf::side_button_id()).is_none());
+}
+
+#[test]
+fn the_settings_put_their_sections_on_top_in_a_small_window() {
+    for size in SMALL {
+        let (mut h, _root, _ids) = organised_in("small-settings", size);
+        h.message(Message::WindowSize(size));
+        h.message(Message::ShowSettings(true));
+        h.frame();
+        shot(&mut h, "settings");
+        in_window(&mut h, n0te_desktop::settings_ui::content_id(), "the settings' content");
+        let content = h.bounds_of(n0te_desktop::settings_ui::content_id()).unwrap();
+        assert!(content.width >= size.width - 40.0 || size.width >= n0te_desktop::settings_ui::NARROW_SETTINGS, "the content has the width: {content:?}");
+    }
 }

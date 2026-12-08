@@ -195,9 +195,18 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let head = row![back, container(heading(tr("Einstellungen"), 26.0)).padding(Padding { left: 10.0, ..Padding::ZERO })].align_y(Alignment::Center).padding([14, 20]);
     let nav = Column::with_children(sections().into_iter().map(|sec| nav_item(sec.label(), sec == open, msg(Msg::Section(sec))))).spacing(4).padding(Padding { top: 6.0, right: 8.0, bottom: 16.0, left: 16.0 });
     let nav = scrollable(nav).direction(thin()).width(250).height(Length::Fill).style(scroll_style);
-    let body = Column::with_children(section(app, open)).spacing(22).padding(Padding { top: 6.0, right: 32.0, bottom: 32.0, left: 20.0 }).width(Length::Fill);
+    // A narrow window (snapped to half the screen): the sections flow above, the content gets
+    // the whole width.
+    let narrow = app.window.width < NARROW_SETTINGS;
+    let body = Column::with_children(section(app, open)).spacing(22).padding(Padding { top: 6.0, right: if narrow { 16.0 } else { 32.0 }, bottom: 32.0, left: if narrow { 16.0 } else { 20.0 } }).width(Length::Fill);
     let content = scrollable(body).id(content_id()).direction(thin()).width(Length::Fill).height(Length::Fill).style(scroll_style);
-    let mut screen: Element<'_, Message> = container(column![head, row![nav, content].height(Length::Fill)]).width(Length::Fill).height(Length::Fill).style(theme::chrome).into();
+    let main: Element<'_, Message> = if narrow {
+        let chips = row(sections().into_iter().map(|sec| ui::small_choice(sec.label(), sec == open).on_press(msg(Msg::Section(sec))).into())).spacing(6).wrap().vertical_spacing(6);
+        column![container(chips).padding(Padding { top: 0.0, right: 16.0, bottom: 10.0, left: 16.0 }), content].height(Length::Fill).into()
+    } else {
+        row![nav, content].height(Length::Fill).into()
+    };
+    let mut screen: Element<'_, Message> = container(column![head, main]).width(Length::Fill).height(Length::Fill).style(theme::chrome).into();
     if let Some(said) = &app.status {
         screen = stack![screen, container(toast(said)).width(Length::Fill).height(Length::Fill).align_x(Alignment::Center).align_y(Alignment::End).padding(24)].into();
     }
@@ -211,6 +220,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         _ => screen,
     }
 }
+
+/// Narrower than this the sections go above the content (see [`view`]).
+pub const NARROW_SETTINGS: f32 = 720.0;
 
 /// A thin scroll bar, as on Android.
 fn thin() -> scrollable::Direction {
