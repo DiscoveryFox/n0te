@@ -79,6 +79,8 @@ pub enum FfiSyncEvent {
     Summoned { device: String, notebook: String, sheet: String, viewport: Vec<f32> },
     /// The cloud's state changed: ask `cloud_command(["status"])` again.
     CloudChanged,
+    /// Someone renamed itself (an own device, a guest, an owner): ask for devices and guests again.
+    NamesChanged,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -89,6 +91,9 @@ pub struct FfiGuest {
     /// Its id (presence and live strokes carry it).
     pub device: String,
     pub write: bool,
+    /// "" for our guest; else the own device it is the guest of (the laptop's guest, seen
+    /// here): let in, removed and summoned through it.
+    pub via: String,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -179,7 +184,7 @@ fn device(d: n0te_sync::DeviceInfo) -> FfiDevice {
 }
 
 fn guest(g: n0te_sync::GuestInfo) -> FfiGuest {
-    FfiGuest { invite: g.invite, notebook: g.notebook, name: g.name, device: g.device, write: g.role == Role::ReadWrite }
+    FfiGuest { invite: g.invite, notebook: g.notebook, name: g.name, device: g.device, write: g.role == Role::ReadWrite, via: g.via.unwrap_or_default() }
 }
 
 fn role(r: Role) -> FfiRole {
@@ -226,6 +231,7 @@ fn event(e: Event) -> FfiSyncEvent {
         Event::JoinWaiting { owner } => FfiSyncEvent::JoinWaiting { owner },
         Event::Summoned { device, notebook, sheet, viewport } => FfiSyncEvent::Summoned { device, notebook, sheet, viewport: viewport.to_vec() },
         Event::CloudChanged => FfiSyncEvent::CloudChanged,
+        Event::NamesChanged => FfiSyncEvent::NamesChanged,
     }
 }
 
@@ -429,6 +435,18 @@ impl SyncEngine {
     /// Changes an invite's rights; its guests reconnect with them at once.
     pub fn set_role(&self, invite: String, role: FfiRole) -> R<()> {
         self.with(|e| Ok(e.set_role(&invite, if role == FfiRole::ReadWrite { Role::ReadWrite } else { Role::Read })?))
+    }
+    /// This tablet's name (own devices see it) and the person's (guests, owners, invite links):
+    /// at once, connected peers are told. An empty person's name means the device's.
+    pub fn set_names(&self, device: String, person: String) -> R<()> {
+        self.with(|e| {
+            e.set_names(Some(&device), Some(&person));
+            Ok(())
+        })
+    }
+    /// A person's name a paired device uses already ("" if none): suggested when asking.
+    pub fn person_hint(&self) -> String {
+        self.with(|e| Ok(e.person_hint().unwrap_or_default())).unwrap_or_default()
     }
     /// Whether our guests see where we look.
     pub fn set_share_view(&self, on: bool) -> R<()> {

@@ -58,6 +58,17 @@ fn account(c: &Cloud) -> Value {
     cmd(c, &["status"]).unwrap()["accounts"][0].clone()
 }
 
+/// Switches protection on as the apps do (prepare: the code shown; on: saved, go) and lets the
+/// worker seal everything again. Returns the new recovery code.
+fn protect(c: &Cloud, id: &str, now: u64) -> String {
+    let code = cmd(c, &["protect", id, "prepare"]).unwrap()["code"].as_str().unwrap().to_string();
+    cmd(c, &["protect", id, "on"]).unwrap();
+    c.work(now);
+    let a = cmd(c, &["status"]).unwrap()["accounts"].as_array().unwrap().iter().find(|a| a["id"] == id).cloned().unwrap();
+    assert_eq!((a["protected"].as_bool(), a["protecting"].as_str(), a["state"].as_str()), (Some(true), Some(""), Some("ok")), "{a}");
+    code
+}
+
 fn write_notebook(root: &Path, title: &str) -> (String, String) {
     let lib = Library::open(root).unwrap();
     let nb = lib.create_notebook(title).unwrap();
@@ -94,16 +105,16 @@ fn a_folder_account_connects_uploads_and_backs_up_on_its_own() {
     d.cloud.work(T0);
     let a = account(&d.cloud);
     assert_eq!(a["state"], "ok", "{a}");
-    assert_eq!(a["protected"], true);
-    assert_eq!(a["recovery_unconfirmed"], true, "the user still has to save the code");
+    // Protection is the user's choice (off for a new vault): no code to save.
+    assert_eq!(a["protected"], false);
+    assert_eq!(a["recovery_unconfirmed"], false);
+    assert_eq!(a["protecting"], "");
     assert!(a["last_push"].as_u64().unwrap() >= T0);
     assert_eq!(a["last_backup"], T0, "the first backup comes at once");
     assert_eq!(a["next_backup"], T0 + 24 * 3600);
     assert!(mem.paths().iter().any(|p| p.starts_with("devices/laptop")));
-    let code = cmd(&d.cloud, &["recovery-code", &id]).unwrap()["code"].as_str().unwrap().to_string();
-    assert_eq!(code.len(), 39);
-    cmd(&d.cloud, &["confirm-code", &id]).unwrap();
-    assert_eq!(account(&d.cloud)["recovery_unconfirmed"], false);
+    assert_eq!(cmd(&d.cloud, &["recovery-code", &id]).unwrap()["code"], "");
+    assert!(n0te_cloud::repo::probe(&*mem).unwrap().unwrap().plain_key().is_some(), "readable by every n0te version");
     let backups = cmd(&d.cloud, &["backups", &id]).unwrap();
     assert_eq!(backups["backups"].as_array().unwrap().len(), 1);
     assert_eq!(backups["backups"][0]["notebooks"].as_object().unwrap().len(), 1);
@@ -125,6 +136,35 @@ fn a_folder_account_connects_uploads_and_backs_up_on_its_own() {
     again.work(T0 + 25 * 3600);
     assert_eq!(account(&again)["state"], "ok");
     again.shutdown();
+}
+
+#[test]
+fn a_chosen_folder_gets_a_n0te_folder_and_relative_paths_are_refused() {
+    let mem = Arc::new(Mem::new());
+    let d = dev("d", &mem);
+    let chosen = d.root.join("OneDrive");
+    std::fs::create_dir_all(&chosen).unwrap();
+    std::fs::write(chosen.join("Urlaub.jpg"), b"jpeg").unwrap();
+    for bad in ["OneDrive", "./OneDrive", "  "] {
+        assert!(cmd(&d.cloud, &["connect", "folder", bad]).is_err(), "{bad:?} must be refused");
+    }
+    assert!(!d.cloud.active());
+    cmd(&d.cloud, &["connect", "folder", chosen.to_str().unwrap()]).unwrap();
+    let a = account(&d.cloud);
+    assert_eq!(PathBuf::from(a["path"].as_str().unwrap()), chosen.join("n0te"), "n0te keeps to a folder of its own");
+    assert_eq!(a["label"], "OneDrive › n0te");
+    assert!(chosen.join("n0te").is_dir());
+    // The same folder again, or the n0te folder in it: the same account.
+    cmd(&d.cloud, &["connect", "folder", chosen.to_str().unwrap()]).unwrap();
+    cmd(&d.cloud, &["connect", "folder", chosen.join("n0te").to_str().unwrap()]).unwrap();
+    assert_eq!(cmd(&d.cloud, &["status"]).unwrap()["accounts"].as_array().unwrap().len(), 1);
+    // A folder an older version connected directly (its vault is right in it) stays as it is.
+    let old = d.root.join("Nextcloud");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("vault.json"), b"{}").unwrap();
+    assert_eq!(n0te_cloud::manager::vault_folder(&old), old);
+    assert_eq!(n0te_cloud::manager::vault_folder(&d.root.join("Dropbox")), d.root.join("Dropbox").join("n0te"));
+    assert_eq!(n0te_cloud::manager::vault_folder(&d.root.join("N0TE")), d.root.join("N0TE"));
 }
 
 #[test]
@@ -172,7 +212,8 @@ fn a_protected_vault_waits_for_its_recovery_code() {
     let first = dev("first", &mem);
     cmd(&first.cloud, &["connect", "folder", first.root.join("f").to_str().unwrap()]).unwrap();
     first.cloud.work(T0);
-    let code = cmd(&first.cloud, &["recovery-code", "folder-1"]).unwrap()["code"].as_str().unwrap().to_string();
+    let code = protect(&first.cloud, "folder-1", T0);
+    assert_eq!(cmd(&first.cloud, &["recovery-code", "folder-1"]).unwrap()["code"], code.as_str());
 
     // A new device signed in to the same cloud but has no key.
     let root = tmp("newdev");
@@ -378,7 +419,7 @@ fn a_stale_recovery_code_is_not_shown_and_the_update_backup_waits_for_the_networ
     let a = dev("a", &mem);
     cmd(&a.cloud, &["connect", "folder", a.root.join("f").to_str().unwrap()]).unwrap();
     a.cloud.work(T0);
-    let old = cmd(&a.cloud, &["recovery-code", "folder-1"]).unwrap()["code"].as_str().unwrap().to_string();
+    let old = protect(&a.cloud, "folder-1", T0);
     // Another device makes a new code (protection off and on): this device's old one is void.
     let vf = n0te_cloud::repo::probe(&*mem).unwrap().unwrap();
     let key = vf.unlock(&old).unwrap();
@@ -407,4 +448,241 @@ fn a_stale_recovery_code_is_not_shown_and_the_update_backup_waits_for_the_networ
     let list = cmd(&c, &["backups", "folder-1"]).unwrap();
     assert!(list["backups"].as_array().unwrap().iter().all(|b| b["file"] != update["file"]), "gone after its month");
     c.shutdown();
+}
+
+/// Every file n0te keeps in the vault, apart from vault.json.
+fn sealed_files(mem: &Mem) -> Vec<String> {
+    mem.paths().into_iter().filter(|p| p != "vault.json").collect()
+}
+
+#[test]
+fn protection_comes_with_a_new_key_and_everything_is_sealed_again() {
+    let mem = Arc::new(Mem::new());
+    let laptop_root = tmp("laptop");
+    with_google_account(&laptop_root, "", "");
+    let (laptop, _) = open(&laptop_root, "laptop", &mem);
+    let (nb, _) = write_notebook(&laptop_root, "Tagebuch");
+    laptop.work(T0);
+    cmd(&laptop, &["backup-now", "google-1", "Vorher"]).unwrap();
+    laptop.work(T0 + 1);
+    let before = n0te_cloud::repo::probe(&*mem).unwrap().unwrap();
+    let old_key = before.plain_key().expect("unprotected: the key in the clear");
+    let old_files = sealed_files(&mem);
+    // A paired tablet has the account (and the old key); its first backup comes at once.
+    let tablet = dev("tablet", &mem);
+    tablet.cloud.receive_share("Laptop", &laptop.share_payload(None)).unwrap();
+    tablet.cloud.work(T0 + 2);
+    assert_eq!(account(&tablet.cloud)["state"], "ok");
+    let backups_before = cmd(&laptop, &["backups", "google-1"]).unwrap()["backups"].as_array().unwrap().len();
+    assert_eq!(backups_before, 3);
+
+    // Step one: the code is made and shown; nothing in the cloud changes yet.
+    let code = cmd(&laptop, &["protect", "google-1", "prepare"]).unwrap()["code"].as_str().unwrap().to_string();
+    assert_eq!(account(&laptop)["protecting"], "confirm");
+    assert_eq!(cmd(&laptop, &["recovery-code", "google-1"]).unwrap()["code"], code.as_str(), "shown again on request");
+    laptop.work(T0 + 3);
+    assert_eq!(n0te_cloud::repo::probe(&*mem).unwrap().unwrap(), before, "not a byte changed before the user said go");
+    // Called off, and asked again: a fresh code.
+    cmd(&laptop, &["protect", "google-1", "cancel"]).unwrap();
+    assert_eq!(account(&laptop)["protecting"], "");
+    let code2 = cmd(&laptop, &["protect", "google-1", "prepare"]).unwrap()["code"].as_str().unwrap().to_string();
+    assert_ne!(code2, code);
+    // Step two: saved, go.
+    cmd(&laptop, &["protect", "google-1", "on"]).unwrap();
+    assert_eq!(account(&laptop)["protecting"], "running");
+    laptop.work(T0 + 4);
+    let a = account(&laptop);
+    assert_eq!((a["protected"].as_bool(), a["protecting"].as_str(), a["recovery_unconfirmed"].as_bool()), (Some(true), Some(""), Some(false)), "{a}");
+    assert!(cmd(&laptop, &["status"]).unwrap()["result"].as_str().unwrap().contains("Papierkorb"), "honest about the provider's copies");
+    // Nothing is uploaded again (this device's memory of the vault came along).
+    let puts = mem.put_count.load(Ordering::Relaxed);
+    cmd(&laptop, &["sync-now", "google-1"]).unwrap();
+    laptop.work(T0 + 5);
+    assert!(mem.put_count.load(Ordering::Relaxed) - puts <= 1, "at most its own head again");
+
+    // The cloud: a new vault, protected by the code, naming the old one; not one file the old
+    // key opens, the old objects gone.
+    let after = n0te_cloud::repo::probe(&*mem).unwrap().unwrap();
+    assert!(after.protected() && after.plain_key().is_none());
+    assert_ne!(after.id, before.id);
+    assert_eq!(after.rekeyed_from.as_deref(), Some(before.id.as_str()));
+    let new_key = after.unlock(&code2).expect("the code opens it");
+    assert!(after.unlock(&code).is_err(), "the cancelled code doesn't");
+    for p in sealed_files(&mem) {
+        let raw = mem.raw(&p).unwrap();
+        assert!(old_key.open(&raw).is_err(), "{p} still opens with the old key");
+        assert!(new_key.open(&raw).is_ok(), "{p} doesn't open with the new key");
+    }
+    assert!(old_files.iter().filter(|p| p.starts_with("objects/")).all(|p| mem.raw(p).is_none()), "old objects are deleted");
+    assert_eq!(cmd(&laptop, &["recovery-code", "google-1"]).unwrap()["code"], code2.as_str());
+
+    // Backups survived, and restore with the new key.
+    let list = cmd(&laptop, &["backups", "google-1"]).unwrap();
+    let list = list["backups"].as_array().unwrap();
+    assert_eq!(list.len(), backups_before);
+    let file = list.iter().find(|b| b["label"] == "Vorher").unwrap()["file"].as_str().unwrap().to_string();
+    cmd(&laptop, &["restore", "google-1", &file, &nb, "copy"]).unwrap();
+    laptop.work(T0 + 6);
+    let lib = Library::open(&laptop_root).unwrap();
+    assert!(lib.notebook_ids().unwrap().iter().any(|id| *id != nb && lib.load_notebook(id).unwrap().title().contains("Tagebuch (Backup")), "restored from the re-sealed backup");
+
+    // The tablet notices at its next look: the new code is needed …
+    tablet.cloud.work(T0 + 1900);
+    let t = account(&tablet.cloud);
+    assert_eq!(t["state"], "locked", "{t}");
+    assert!(t["message"].as_str().unwrap().contains("anderen Gerät"), "{t}");
+    // … or the laptop hands the key on when they meet.
+    tablet.cloud.receive_share("Laptop", &laptop.share_payload(None)).unwrap();
+    tablet.cloud.work(T0 + 1901);
+    let t = account(&tablet.cloud);
+    assert_eq!((t["state"].as_str(), t["protected"].as_bool()), (Some("ok"), Some(true)), "{t}");
+    assert_eq!(cmd(&tablet.cloud, &["recovery-code", "google-1"]).unwrap()["code"], code2.as_str(), "the tablet shows the new code, not a stale one");
+    let (nb2, _) = write_notebook(&tablet.root, "Vom Tablet");
+    cmd(&tablet.cloud, &["sync-now", "google-1"]).unwrap();
+    tablet.cloud.work(T0 + 1902);
+    cmd(&laptop, &["sync-now", "google-1"]).unwrap();
+    laptop.work(T0 + 1903);
+    assert_eq!(Library::open(&laptop_root).unwrap().load_notebook(&nb2).unwrap().title(), "Vom Tablet", "both sync with the new key");
+    for p in sealed_files(&mem) {
+        assert!(new_key.open(&mem.raw(&p).unwrap()).is_ok(), "{p} isn't sealed with the new key");
+    }
+    laptop.shutdown();
+    let _ = std::fs::remove_dir_all(laptop_root);
+}
+
+/// Memory, failing writes on demand: `fail` says which put fails now.
+type FailRule = Box<dyn Fn(&str, &Mem) -> bool + Send>;
+
+struct Flaky {
+    mem: Arc<Mem>,
+    fail: Mutex<FailRule>,
+}
+
+impl Backend for Flaky {
+    fn list(&self, dir: &str) -> n0te_cloud::Result<Vec<n0te_cloud::backend::Entry>> {
+        self.mem.list(dir)
+    }
+    fn get(&self, path: &str) -> n0te_cloud::Result<Option<Vec<u8>>> {
+        self.mem.get(path)
+    }
+    fn put(&self, path: &str, data: &[u8]) -> n0te_cloud::Result<()> {
+        if (self.fail.lock().unwrap())(path, &self.mem) {
+            return Err(n0te_cloud::Error::Net(format!("{path}: Verbindung weg")));
+        }
+        self.mem.put(path, data)
+    }
+    fn delete(&self, path: &str) -> n0te_cloud::Result<()> {
+        self.mem.delete(path)
+    }
+}
+
+#[test]
+fn an_interrupted_rekey_goes_on_where_it_stopped_and_loses_nothing() {
+    let mem = Arc::new(Mem::new());
+    let flaky = Arc::new(Flaky { mem: mem.clone(), fail: Mutex::new(Box::new(|_, _| false)) });
+    let root = tmp("flaky");
+    let fac: Factory = {
+        let f = flaky.clone();
+        Arc::new(move |_a, _t| Ok(f.clone() as Arc<dyn Backend>))
+    };
+    let start = |root: &Path| Cloud::open(root, "laptop", "laptop", Arc::new(|_| {}), fac.clone()).unwrap();
+    for i in 0..4 {
+        write_notebook(&root, &format!("Heft {i}"));
+    }
+    let c = start(&root);
+    cmd(&c, &["connect", "folder", root.join("f").to_str().unwrap()]).unwrap();
+    c.work(T0);
+    let before = n0te_cloud::repo::probe(&*mem).unwrap().unwrap();
+    let old_key = before.plain_key().unwrap();
+
+    // The connection drops while copying: vault.json stays as it was, the old vault works on.
+    let puts = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let p2 = puts.clone();
+    *flaky.fail.lock().unwrap() = Box::new(move |path, _| path.starts_with("objects/") && p2.fetch_add(1, Ordering::Relaxed) >= 3);
+    let code = cmd(&c, &["protect", "folder-1", "prepare"]).unwrap()["code"].as_str().unwrap().to_string();
+    cmd(&c, &["protect", "folder-1", "on"]).unwrap();
+    c.work(T0 + 10);
+    assert_eq!(account(&c)["state"], "error");
+    assert_eq!(account(&c)["protecting"], "running", "it will go on");
+    assert_eq!(n0te_cloud::repo::probe(&*mem).unwrap().unwrap(), before);
+    let other = dev("other", &mem);
+    cmd(&other.cloud, &["connect", "folder", other.root.join("g").to_str().unwrap()]).unwrap();
+    other.cloud.work(T0 + 11);
+    assert_eq!(Library::open(&other.root).unwrap().notebook_ids().unwrap().len(), 4, "still readable with the old key meanwhile");
+
+    // Then it stops right after vault.json names the new key (the new heads aren't written).
+    *flaky.fail.lock().unwrap() = Box::new(|path, mem| path.starts_with("devices/") && n0te_cloud::repo::probe(mem).ok().flatten().is_some_and(|v| v.rekeyed_from.is_some()));
+    c.work(T0 + 5000);
+    let now = n0te_cloud::repo::probe(&*mem).unwrap().unwrap();
+    assert_eq!(now.rekeyed_from.as_deref(), Some(before.id.as_str()), "switched");
+    let new_key = now.unlock(&code).unwrap();
+    // A restart, as after a crash at that point (the account still names the old key).
+    c.shutdown();
+    let path = root.join("cloud").join("cloud.json");
+    let mut v: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let pending = v["accounts"][0]["rekey"].clone();
+    assert_eq!(pending["confirmed"], true);
+    v["accounts"][0]["key"] = pending["old_key"].clone();
+    v["accounts"][0]["vault"] = pending["old_vault"].clone();
+    v["accounts"][0]["rekey"]["switched"] = false.into();
+    std::fs::write(&path, v.to_string()).unwrap();
+    *flaky.fail.lock().unwrap() = Box::new(|_, _| false);
+    let c = start(&root);
+    c.work(T0 + 20_000);
+    let a = account(&c);
+    assert_eq!((a["state"].as_str(), a["protected"].as_bool(), a["protecting"].as_str()), (Some("ok"), Some(true), Some("")), "{a}");
+    for p in sealed_files(&mem) {
+        // The other device (old key, never told) wrote its head with the old key in between:
+        // it rewrites it once it has the new key.
+        if p.starts_with("devices/other") {
+            continue;
+        }
+        let raw = mem.raw(&p).unwrap();
+        assert!(new_key.open(&raw).is_ok() && old_key.open(&raw).is_err(), "{p}");
+    }
+    // Everything is there: a new device with the code gets all four notebooks.
+    let fresh = dev("fresh", &mem);
+    cmd(&fresh.cloud, &["connect", "folder", fresh.root.join("f").to_str().unwrap()]).unwrap();
+    fresh.cloud.work(T0 + 20_001);
+    assert_eq!(account(&fresh.cloud)["state"], "locked");
+    cmd(&fresh.cloud, &["unlock", "folder-1", &code]).unwrap();
+    cmd(&fresh.cloud, &["sync-now", "folder-1"]).unwrap();
+    fresh.cloud.work(T0 + 20_002);
+    assert!(Library::open(&fresh.root).unwrap().notebook_ids().unwrap().len() >= 4, "nothing lost");
+    assert!(!root.join("cloud").join("rekey-folder-1.json").exists(), "the progress is cleaned up");
+    c.shutdown();
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn switching_protection_off_is_seen_by_the_other_devices_and_old_protected_vaults_stay() {
+    let mem = Arc::new(Mem::new());
+    // A vault an older n0te made: protected from the start.
+    let (vf, _key, code) = n0te_cloud::repo::create_vault(&*mem, true, T0).unwrap().unwrap();
+    let code = code.unwrap();
+    assert!(vf.protected());
+    let root_a = tmp("a");
+    with_google_account(&root_a, "", "");
+    let (a, _) = open(&root_a, "a", &mem);
+    a.work(T0);
+    assert_eq!(account(&a)["state"], "locked");
+    cmd(&a, &["unlock", "google-1", &code]).unwrap();
+    a.work(T0 + 1);
+    let acc = account(&a);
+    assert_eq!((acc["state"].as_str(), acc["protected"].as_bool()), (Some("ok"), Some(true)), "an existing protected vault stays protected: {acc}");
+    assert_eq!(n0te_cloud::repo::probe(&*mem).unwrap().unwrap(), vf, "and nothing about it changed");
+    // A second device has it too (with the code).
+    let b = dev("b", &mem);
+    b.cloud.receive_share("A", &a.share_payload(None)).unwrap();
+    b.cloud.work(T0 + 2);
+    assert_eq!(cmd(&b.cloud, &["recovery-code", "google-1"]).unwrap()["code"], code.as_str());
+    // Off on device A: B shows it unprotected at its next look, and no stale code.
+    cmd(&a, &["protect", "google-1", "off"]).unwrap();
+    assert_eq!(account(&a)["protected"], false);
+    assert!(n0te_cloud::repo::probe(&*mem).unwrap().unwrap().plain_key().is_some());
+    b.cloud.work(T0 + 1900);
+    assert_eq!(account(&b.cloud)["protected"], false, "from vault.json, not from what B remembers");
+    assert_eq!(cmd(&b.cloud, &["recovery-code", "google-1"]).unwrap()["code"], "");
+    a.shutdown();
+    let _ = std::fs::remove_dir_all(root_a);
 }

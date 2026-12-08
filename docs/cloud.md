@@ -1,10 +1,12 @@
 # Cloud and backups (maintainers)
 
-n0te can keep an end-to-end encrypted copy of the library in the user's own Google Drive,
-OneDrive or a folder (iCloud Drive on the iPad; on a computer any folder another program syncs).
-It serves two things, set per account: **sync** between devices that never meet directly, and
-**backups** to go back to after a lost device or an update that broke something. n0te still runs
-no server: the cloud is the user's, and it only ever sees encrypted files.
+n0te can keep a copy of the library in the user's own Google Drive, OneDrive or a folder (iCloud
+Drive on the iPad; on a computer a folder another program syncs, n0te using a folder `n0te`
+inside it). It serves two things, set per account: **sync** between devices that never meet
+directly, and **backups** to go back to after a lost device or an update that broke something.
+n0te still runs no server: the cloud is the user's. Files are always sealed, but **end-to-end
+protection is off by default** (the key sits in `vault.json`, so whoever has the account can read
+the notes); the user switches it on with consent, see "Protection" below.
 
 The code: `crates/cloud` (n0te-cloud), started by the sync engine (`crates/sync`), driven by the
 apps with `cloud …` commands (`crates/desktop/src/cloud_ui.rs`, `android/…/CloudSettings.kt`).
@@ -100,8 +102,22 @@ backups/<unix>-<device>.bak  sealed: a backup = the heads of all devices at that
 ### Keys and signing in
 
 - The vault key is 32 random bytes; every file is sealed with XChaCha20-Poly1305 (a fresh nonce
-  each). The recovery code (32 base32 characters, 160 bits) wraps it; it is shown when the vault
-  is made and can be shown again on a device that has the key.
+  each). A new vault keeps it in the clear in `vault.json` (readable by every n0te version).
+- **Protection** (the user's choice, never the default): a consent step ("Ich habe verstanden:
+  Ohne Wiederherstellungscode sind alle meine Cloud-Daten verloren"), then `cloud protect <id>
+  prepare` makes a **new** key and recovery code (32 base32 characters, 160 bits) and shows it,
+  and `cloud protect <id> on` (the user saved it) seals everything again with the new key in the
+  background (`repo::Rekey`): copy every needed object under its new name, keep the new heads and
+  backups on the device (`cloud/rekey-<account>.json`), then switch `vault.json` (a new vault id,
+  the key wrapped by the code, `rekeyed_from` naming the old vault), then write the new heads and
+  backups and delete the old objects. Interrupted anywhere, it goes on with the same key; old
+  objects go only after the switch. The old key was in the clear, so the old key must not open
+  anything any more; copies in the provider's trash or version history may stay readable a while.
+  Own devices get the new key over the paired connection (an offer, taken once `vault.json` names
+  it); others (and older versions) ask for the new code. `cloud protect <id> off` (asked first in
+  the apps) puts the key back in the clear. Vaults made protected by older versions stay
+  protected. What the settings call "protected" is read from `vault.json`, and a recovery code a
+  device shows must still open it.
 - Signing in: OAuth with PKCE and a loopback redirect (`http://127.0.0.1:<port>/` for Google,
   `http://localhost:<port>/` for Microsoft) on every platform. Phones and the iPad come back with
   `n0te://cloud-done` (Android: CloudDoneActivity; iPad: the ASWebAuthenticationSession closes).

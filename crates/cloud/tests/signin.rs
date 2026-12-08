@@ -104,7 +104,7 @@ fn connecting_google_through_the_manager() {
     let s = cmd(&["status"]).unwrap();
     let a = &s["accounts"][0];
     assert_eq!((a["label"].as_str(), a["state"].as_str(), a["kind"].as_str()), (Some("anna@example.org"), Some("ok"), Some("google")), "{s}");
-    assert_eq!(a["recovery_unconfirmed"], true);
+    assert_eq!((a["recovery_unconfirmed"].as_bool(), a["protected"].as_bool()), (Some(false), Some(false)), "protection is the user's choice later");
     assert!(s["login"].is_null());
     assert!(mem.paths().contains(&"vault.json".to_string()));
     let shared = events.lock().unwrap().iter().find_map(|e| match e {

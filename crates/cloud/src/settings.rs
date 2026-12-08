@@ -151,6 +151,42 @@ pub struct Account {
     /// out of reach at the time).
     #[serde(default)]
     pub pending_backup: String,
+    /// Protection being switched on (everything sealed again with a new key, `repo::Rekey`):
+    /// kept until it is done, so an interrupted run goes on with the same key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rekey: Option<PendingKey>,
+    /// A key another of the user's devices handed over that differs from this one's (protection
+    /// switched on there, or a new code): taken once vault.json names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offer: Option<Offer>,
+}
+
+/// Protection on its way: the new key, its recovery code and vault id, and the old ones.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PendingKey {
+    pub key: String,
+    pub code: String,
+    pub vault: String,
+    pub old_key: String,
+    pub old_vault: String,
+    /// The user saved the code and said go.
+    #[serde(default)]
+    pub confirmed: bool,
+    /// The code was shown before (else it still has to be confirmed afterwards).
+    #[serde(default)]
+    pub code_seen: bool,
+    /// vault.json names the new key already.
+    #[serde(default)]
+    pub switched: bool,
+}
+
+/// A vault key from another own device.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Offer {
+    pub vault: String,
+    pub key: String,
+    #[serde(default)]
+    pub recovery: String,
 }
 
 fn yes() -> bool {
@@ -186,6 +222,8 @@ impl Account {
             last_backup: 0,
             last_gc: 0,
             pending_backup: String::new(),
+            rekey: None,
+            offer: None,
         }
     }
 }

@@ -6,7 +6,9 @@
 //! - **Backups**: points in time to go back to after losing a device or an update that broke
 //!   something: a notebook or everything, as a copy, or in place on all devices.
 //!
-//! End-to-end encrypted: the provider sees random bytes (see [`crypto`]). Signed in once, an
+//! Every file is sealed (see [`crypto`]); end-to-end protection with a recovery code is the
+//! user's choice (off by default: the key then sits in vault.json, see [`repo::Rekey`] for
+//! switching it on). Signed in once, an
 //! account goes to the user's other paired devices too. [`manager::Cloud`] runs it all inside
 //! the sync engine; [`repo`] is what lies in the cloud; [`backend`] talks to the providers.
 

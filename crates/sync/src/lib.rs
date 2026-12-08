@@ -126,4 +126,7 @@ pub enum Event {
     /// The cloud's state changed (accounts, a backup done, a sign-in finished): ask for it again
     /// with `Engine::cloud_command(["status"])`.
     CloudChanged,
+    /// An own device, a guest or the owner of a joined notebook renamed itself: ask for the
+    /// devices and guests again.
+    NamesChanged,
 }

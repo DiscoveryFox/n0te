@@ -6,12 +6,14 @@ import android.graphics.Paint
 import android.graphics.drawable.Drawable
 import android.text.style.ReplacementSpan
 import android.util.LruCache
+import androidx.compose.ui.graphics.toArgb
 import ru.noties.jlatexmath.JLatexMathAndroid
 import ru.noties.jlatexmath.JLatexMathDrawable
 
 /**
  * LaTeX formulas (`$…$`, `$$…$$`) drawn with JLaTeXMath, cached by formula, size and colour.
- * A formula that doesn't parse stays as its source text.
+ * Commands it lacks are written its way first ([TexPrep]); a formula that still doesn't parse
+ * shows as its source behind a warning sign ([MathSpan]), never silently as text.
  */
 object TexMath {
     class Formula(val drawable: Drawable, val width: Int, val height: Int, val depth: Int)
@@ -31,6 +33,9 @@ object TexMath {
         }, "n0te-tex").apply { priority = Thread.MIN_PRIORITY + 1 }.start()
     }
 
+    /** Whether formulas can be drawn at all (JLaTeXMath loaded). */
+    val usable get() = ready
+
     /** One formula built at a time (the warm-up above runs aside of the UI). */
     private val building = Any()
 
@@ -40,7 +45,8 @@ object TexMath {
         cache.get(key)?.let { return it as? Formula }
         val f = synchronized(building) {
             runCatching {
-                val d = JLatexMathDrawable.builder(if (display) "\\displaystyle $latex" else latex).textSize(size).color(color).padding(0).build()
+                val tex = TexPrep.prepare(latex)
+                val d = JLatexMathDrawable.builder(if (display) "\\displaystyle $tex" else tex).textSize(size).color(color).padding(0).build()
                 d.setBounds(0, 0, d.intrinsicWidth, d.intrinsicHeight)
                 Formula(d, d.intrinsicWidth, d.intrinsicHeight, d.icon().iconDepth)
             }.getOrNull()
@@ -54,8 +60,11 @@ object TexMath {
 open class MathSpan(private val latex: String, private val display: Boolean) : ReplacementSpan() {
     private fun formula(paint: Paint) = TexMath.drawable(latex, paint.textSize * (if (display) 1.15f else 1f), paint.color, display)
 
+    /** What shows when JLaTeXMath can't read the formula: its source behind a warning sign. */
+    private val failed get() = if (TexMath.usable) "⚠ $latex" else latex
+
     override fun getSize(paint: Paint, text: CharSequence?, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int {
-        val f = formula(paint) ?: return paint.measureText(latex).toInt()
+        val f = formula(paint) ?: return paint.measureText(failed).toInt()
         if (fm != null) {
             paint.getFontMetricsInt(fm)
             val ascent = -(f.height - f.depth)
@@ -67,7 +76,12 @@ open class MathSpan(private val latex: String, private val display: Boolean) : R
 
     override fun draw(canvas: Canvas, text: CharSequence?, start: Int, end: Int, x: Float, top: Int, y: Int, bottom: Int, paint: Paint) {
         val f = formula(paint)
-        if (f == null) { canvas.drawText(latex, x, y.toFloat(), paint); return }
+        if (f == null) {
+            // Visibly not a formula (the accent colour), so a typo in it gets noticed.
+            val p = if (TexMath.usable) Paint(paint).apply { color = Ui.Red.toArgb() } else paint
+            canvas.drawText(failed, x, y.toFloat(), p)
+            return
+        }
         canvas.save()
         canvas.translate(x, (y - (f.height - f.depth)).toFloat())
         f.drawable.draw(canvas)
