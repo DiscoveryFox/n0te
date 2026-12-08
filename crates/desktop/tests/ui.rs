@@ -142,6 +142,70 @@ fn page_down_pages_and_escape_returns_to_the_library() {
     assert!(matches!(h.app.screen, Screen::Library));
 }
 
+/// Slide mode: on from the zoom menu, the view fits one slide; the keys and "Weiter" go slide by
+/// slide; the view stays on the slide and a pull past it turns; side pages count only when
+/// switched on; presenting hides the bars, Esc goes back to editing, then out.
+#[test]
+fn slide_mode_shows_one_slide_at_a_time() {
+    use n0te_desktop::slides::{self, Msg as S};
+    let mut h = opened("slides");
+    let key = |h: &Harness, k: Named| match h.key_event(iced::keyboard::Key::Named(k), None)[0].clone() {
+        iced::Event::Keyboard(e) => Message::Key(e),
+        _ => unreachable!(),
+    };
+    let mains: Vec<String> = open(&h).pages.pages.iter().filter(|p| p.placed.side == 0 && !p.placed.is_board()).map(|p| p.placed.sheet_id.clone()).collect();
+    assert!(mains.len() >= 3);
+    // The zoom menu offers it.
+    h.message(Message::Chrome(n0te_desktop::editor::Msg::Open(n0te_desktop::editor::Menu::Zoom, iced::Rectangle::new(Point::new(1400.0, 800.0), Size::new(60.0, 28.0)))));
+    h.frame();
+    assert!(shows(&mut h, "Folienmodus"));
+    h.message(Message::Slides(S::Start(false)));
+    let fitted = |h: &Harness| {
+        let o = open(h);
+        let sheet = o.slides.as_ref().expect("slide mode").sheet.clone();
+        let r = o.pages.pages[o.pages.page_of_sheet(&sheet).unwrap()].placed.rect;
+        let v = o.camera.view_rect();
+        assert!(v.x0 <= r.x0 + 0.5 && v.y0 <= r.y0 + 0.5 && v.x1 >= r.x1 - 0.5 && v.y1 >= r.y1 - 0.5, "the whole slide shows: {r:?} in {v:?}");
+        sheet
+    };
+    assert_eq!(fitted(&h), mains[0]);
+    h.frame();
+    assert!(shows(&mut h, "Präsentieren"), "the bar under the slide");
+    // Keys and "Weiter".
+    let m = key(&h, Named::PageDown);
+    h.message(m);
+    assert_eq!(fitted(&h), mains[1]);
+    h.message(Message::Slides(S::Next));
+    assert_eq!(fitted(&h), mains[2]);
+    let m = key(&h, Named::ArrowLeft);
+    h.message(m);
+    assert_eq!(fitted(&h), mains[1]);
+    // Panning stays on the slide; pulled far past it, it turns.
+    let c = open(&h).camera;
+    h.message(Message::Camera(n0te_desktop::pages::Camera { y: c.y + 40.0 / c.zoom, ..c }));
+    assert_eq!(fitted(&h), mains[1], "a small pull doesn't turn");
+    h.message(Message::Camera(n0te_desktop::pages::Camera { y: c.y + 2000.0 / c.zoom, ..c }));
+    assert_eq!(fitted(&h), mains[2], "a pull past the slide turns");
+    // Side pages as slides: more of them, in reading order (left ones, the page, right ones).
+    let only_mains = slides::list(open(&h), false).len();
+    h.message(Message::Slides(S::Sides(true)));
+    let all = slides::list(open(&h), true);
+    assert!(all.len() > only_mains, "the demo has side pages");
+    h.message(Message::Slides(S::Sides(false)));
+    // Presenting: the bars go, Esc back to editing, then out.
+    h.message(Message::Slides(S::Start(true)));
+    assert!(open(&h).slides.as_ref().unwrap().present);
+    h.frame();
+    assert!(h.bounds_of(n0te_desktop::editor::id("back")).is_none(), "no bar while presenting");
+    let m = key(&h, Named::Escape);
+    h.message(m);
+    assert!(!open(&h).slides.as_ref().unwrap().present);
+    let m = key(&h, Named::Escape);
+    h.message(m);
+    assert!(open(&h).slides.is_none());
+    assert!(matches!(h.app.screen, Screen::Notebook(_)), "Esc left slide mode, not the notebook");
+}
+
 #[test]
 fn importing_a_bundle_adds_and_opens_the_notebook() {
     let tablet = Library::open(temp_root("tablet")).unwrap();

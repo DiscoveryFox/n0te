@@ -408,6 +408,35 @@ class NotebookActivity : ComponentActivity() {
         outState.putStringArrayList(STATE_CAMERAS, ArrayList(panes.map { it.view.cameraState() ?: "" }))
     }
 
+    /** Presenting a pane: it alone over the whole screen, the system bars away (a swipe brings them back for a moment). */
+    private var maxedBeforePresent: Pane? = null
+    private fun presentPane(p: Pane, on: Boolean) {
+        val c = androidx.core.view.WindowCompat.getInsetsController(window, window.decorView)
+        if (on) {
+            maxedBeforePresent = maxed
+            if (panes.size > 1) showAlone(p)
+            c.systemBarsBehavior = androidx.core.view.WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            c.hide(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        } else {
+            if (panes.size > 1) showAlone(maxedBeforePresent)
+            c.show(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    /** A keyboard or a presenter in slide mode: Bild↓ / → / space on, Bild↑ / ← back, Esc leaves. */
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        val a = active
+        val s = a?.slides
+        if (a != null && s != null && a.textEdit == null) {
+            val k = Slides.key(event.keyCode)
+            if (k != null) {
+                if (event.action == android.view.KeyEvent.ACTION_DOWN) { if (k == 0) a.stopSlides(s.present) else a.turnSlide(k) }
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     @Deprecated("predictive back handled by the toolbar")
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
@@ -416,6 +445,7 @@ class NotebookActivity : ComponentActivity() {
         a.graph?.let { g -> if (g.keys.active != null) { g.keys.active = null; return } }
         // A graph being edited: back finishes it (kept). It used to close the notebook and the edits were gone.
         if (a.graph != null) { a.finishGraph(true); return }
+        a.slides?.let { s -> a.stopSlides(s.present); return }
         if (a.view.board != null) { a.view.exitBoard(); return }
         // Followed a link in a PDF: back goes back to where it was.
         if (a.view.linkBack()) return
@@ -964,8 +994,8 @@ class NotebookActivity : ComponentActivity() {
             }
             panes.forEach { androidx.compose.runtime.key(it) { it.Ghost() } }
             val a = active
-            if (a == null || a.graph != null) toolbarRect = null
-            if (a != null && a.graph == null) androidx.compose.runtime.key(a) {
+            if (a == null || a.graph != null || a.slides?.present == true) toolbarRect = null
+            if (a != null && a.graph == null && a.slides?.present != true) androidx.compose.runtime.key(a) {
                 // With a web page beside: compact, over the notebook only (it glides there and back).
                 val w = web
                 val full = slotRects.takeIf { it.isNotEmpty() }?.let { rs -> Area(0, 0, rs.maxOf { it.right }, rs.maxOf { it.bottom }) }
@@ -1437,6 +1467,7 @@ class NotebookActivity : ComponentActivity() {
         fun onModelChanged() {
             val m = model ?: return
             modelTick++
+            slidesRelayout()
             for ((id, st) in m.sheets) if (pageVersions[id] != st.version) pageVersions[id] = st.version
             // Opening: the page at the default size (page width is what fitWidth already did).
             if (!defaultSizeApplied && m.placed.isNotEmpty()) {
@@ -2339,6 +2370,19 @@ class NotebookActivity : ComponentActivity() {
             val barDp = with(dens) { barSpace.toDp() }
             val headUp = split && graph == null
             Box(Modifier.fillMaxSize()) {
+                // Slide mode (Slides.kt): presenting shows only its controls.
+                slides?.let { s ->
+                    @Suppress("UNUSED_VARIABLE") val moved = modelTick
+                    val list = Slides.list(model?.placed.orEmpty(), Slides.sides)
+                    val i = list.indexOf(s.sheet)
+                    if (s.present) {
+                        PresentControls(Slides.counter(list, s.sheet), i > 0, i in 0 until list.size - 1,
+                            when (tool) { NotebookView.Tool.PEN -> 0; NotebookView.Tool.LASER -> 1; NotebookView.Tool.ERASER -> 2; else -> -1 }, { turnSlide(it) },
+                            { t -> tool = when (t) { 1 -> NotebookView.Tool.LASER; 2 -> NotebookView.Tool.ERASER; else -> NotebookView.Tool.PEN }; applyTools() }, { stopSlides(true) })
+                        return@Box
+                    }
+                    SlideBar(Slides.counter(list, s.sheet), i > 0, i in 0 until list.size - 1, Modifier.align(Alignment.BottomCenter).padding(bottom = 64.dp), { turnSlide(it) }, { startSlides(true) }, { stopSlides(false) })
+                }
                 if (headUp) PaneHead(Modifier.align(Alignment.TopCenter).padding(top = barDp + 8.dp))
                 val sideTop = maxOf(barDp + 8.dp, 16.dp) + (if (headUp) 48.dp else 0.dp)
                 if (sidebar && graph == null) Sidebar(Modifier.align(Alignment.CenterStart).padding(start = 10.dp, top = if (split || barDp > 0.dp) sideTop else 76.dp, bottom = 16.dp))
@@ -3267,6 +3311,20 @@ class NotebookActivity : ComponentActivity() {
                 Item(Glyph.RIGHT, "Seitenbreite", "Seite füllt die Breite") { menu = null; view.currentSheet()?.let { view.fitSheet(it, whole = false) } }
                 MenuDivider()
             }
+            // Slide mode (Slides.kt).
+            Section("Folien")
+            if (slides != null) {
+                Item(Glyph.MAXIMIZE, "Präsentieren", "Vollbild, nur die Folie") { startSlides(true) }
+                Item(Glyph.CLOSE, "Folienmodus beenden") { menu = null; stopSlides(false) }
+            } else {
+                Item(Glyph.PAGE, "Folienmodus", "Immer eine Folie, Weiter und Zurück") { startSlides(false) }
+                Item(Glyph.MAXIMIZE, "Präsentieren", "Vollbild, nur die Folie") { startSlides(true) }
+            }
+            Item(Glyph.RIGHT, "Seitenblätter als Folien", trailing = if (Slides.sides) "AN" else "AUS") {
+                Settings.set("slides_sides", !Slides.sides); tick++
+                slides?.let { s -> model?.let { m -> if (s.sheet !in Slides.list(m.placed, Slides.sides)) m.placed.firstOrNull { it.sheetId == s.sheet }?.let { p -> m.placed.firstOrNull { it.node == p.mainNode }?.let { showSlide(it.sheetId) } } } }
+            }
+            MenuDivider()
             if (!inBoard) {
                 Section("Standard beim Öffnen")
                 Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -4763,6 +4821,60 @@ class NotebookActivity : ComponentActivity() {
 
         /** A line width as pens are sold: "0,35 mm", "1,2 mm". */
         fun penMm(pt: Float): String { val mm = pt * 0.3528f; return if (mm < 1f) "%.2f mm".format(mm) else "%.1f mm".format(mm) }
+
+        /** Slide mode (Slides.kt): presenting or editing, the slide shown. */
+        var slides by mutableStateOf<Slides.State?>(null)
+
+        /** Slide mode on, at the page in view; [present]: immersive, without bars. */
+        fun startSlides(present: Boolean) {
+            val m = model ?: return
+            val list = Slides.list(m.placed, Slides.sides)
+            val sheet = slides?.sheet ?: view.focusedSheet()?.sheetId?.takeIf { it in list } ?: view.currentSheet()?.sheetId?.takeIf { it in list } ?: list.firstOrNull() ?: return
+            val was = slides
+            slides = Slides.State(present, sheet)
+            menu = null
+            if (lock != NotebookView.Lock.NONE) applyLock(NotebookView.Lock.NONE)
+            view.onSlideSwipe = { turnSlide(it) }
+            showSlide(sheet)
+            if (present != (was?.present == true)) presentPane(this, present)
+            if (present && was?.present != true) flash("Präsentation: wischen oder links/rechts tippen blättert, ✕ beendet")
+        }
+
+        /** From presenting back to editing ([keep]) or slide mode off. */
+        fun stopSlides(keep: Boolean) {
+            val s = slides ?: return
+            if (s.present) presentPane(this, false)
+            if (keep) { slides = s.copy(present = false); showSlide(s.sheet); return }
+            slides = null
+            view.slide = null
+            if (view.board != null) view.exitBoard()
+        }
+
+        fun turnSlide(by: Int) {
+            val s = slides ?: return
+            val m = model ?: return
+            Slides.step(Slides.list(m.placed, Slides.sides), s.sheet, by)?.let { showSlide(it) }
+        }
+
+        /** Shows slide [sheet] fitted (a board on its own, its content fitted); the view stays on it. */
+        fun showSlide(sheet: String) {
+            val p = model?.placed?.firstOrNull { it.sheetId == sheet } ?: return
+            slides = slides?.copy(sheet = sheet)
+            if (p.isBoard) { view.slide = null; view.enterBoard(p); return }
+            if (view.board != null) view.exitBoard()
+            view.slide = android.graphics.RectF(p.rect)
+            view.post { view.fitSheet(p, whole = true) }
+        }
+
+        /** The slide's place after the pages moved (added, folded); a slide that is gone gives way to the first. */
+        fun slidesRelayout() {
+            val s = slides ?: return
+            val m = model ?: return
+            val list = Slides.list(m.placed, Slides.sides)
+            val sheet = if (s.sheet in list) s.sheet else list.firstOrNull() ?: return stopSlides(false)
+            val p = m.placed.firstOrNull { it.sheetId == sheet } ?: return
+            if (!p.isBoard && view.slide != p.rect) { view.slide = android.graphics.RectF(p.rect); if (sheet != s.sheet) showSlide(sheet) }
+        }
 
         /** "In Seiten umwandeln …" open for a board: its node and sheet. */
         var boardPages by mutableStateOf<Pair<String, String>?>(null)

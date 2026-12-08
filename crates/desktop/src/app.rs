@@ -112,6 +112,8 @@ pub enum Message {
     Incoming(crate::importer::Msg),
     /// "In Seiten umwandeln …": a board becomes pages (board_pages.rs).
     BoardPages(crate::board_pages::Msg),
+    /// Slide mode of the active pane (slides.rs).
+    Slides(crate::slides::Msg),
     ShowExport(bool),
     ExportMode(ExportWhat),
     /// PDF export: side pages at the end (else right after their page); remembered.
@@ -408,6 +410,8 @@ pub struct Open {
     pub text_page: Option<TextPage>,
     /// A page to show once the view knows its size (opened beside at a page).
     pub start: Option<String>,
+    /// Slide mode in this pane (slides.rs).
+    pub slides: Option<crate::slides::Slides>,
     /// When its zoom last changed: while zooming, the text boxes take sizes of a few steps only
     /// (see [`text_zoom`]), laid out exactly once the zoom has rested for [`TEXT_SETTLE`].
     pub zoomed_at: Option<Instant>,
@@ -906,6 +910,7 @@ impl App {
             outline: sidebar::Outline::default(),
             text_page: None,
             start: None,
+            slides: None,
             zoomed_at: None,
         })
     }
@@ -1155,6 +1160,8 @@ impl App {
                 let id = s.id.clone();
                 let o = &mut ***s;
                 let before = o.camera;
+                // Slide mode: the view stays on the slide; pulled past it, it turns.
+                let (c, turn) = if o.slides.is_some() { crate::slides::keep(o, c) } else { (c, 0) };
                 o.camera = c;
                 if c.zoom != before.zoom {
                     o.zoomed_at = Some(Instant::now());
@@ -1181,6 +1188,9 @@ impl App {
                     && self.summoned_to(&sheet, r)
                 {
                     self.say(trf("{} hat dich zu sich geholt", &[&name]));
+                }
+                if turn != 0 {
+                    return self.handle(Message::Slides(if turn > 0 { crate::slides::Msg::Next } else { crate::slides::Msg::Prev }));
                 }
             }
             Message::Fold(node) => {
@@ -1529,6 +1539,7 @@ impl App {
             }
             Message::Incoming(m) => return self.on_incoming(m),
             Message::BoardPages(m) => return self.on_board_pages(m),
+            Message::Slides(m) => return self.on_slides(m),
             Message::ShowExport(on) => {
                 self.export = on.then(HashSet::new);
                 self.export_mode = ExportWhat::All;
@@ -3025,7 +3036,7 @@ impl App {
     }
 
     /// Where this laptop looks in notebook `nb`, to who sees it, at most 10× a second.
-    fn send_presence(&mut self, nb: &str) {
+    pub(crate) fn send_presence(&mut self, nb: &str) {
         if self.sync.is_none() || !self.watched(nb) || self.presence_at.get(nb).is_some_and(|t| t.elapsed().as_millis() < 100) {
             return;
         }
@@ -3374,6 +3385,7 @@ impl App {
             o.pages.relayout(nl::layout(&o.rows, &o.nb.outline(true), layout));
             o.camera = o.pages.clamp(o.camera);
         }
+        self.slides_relayout();
     }
 
     /// Every notebook on screen laid out again (the gaps between pages changed).
@@ -3931,6 +3943,12 @@ impl App {
             }
             return Task::none();
         }
+        // Slide mode: the keys turn the slides (not while typing).
+        if self.editing.is_none() && !m.command() && self.pane().is_some_and(|o| o.text_page.is_none())
+            && let Some(t) = self.slide_key(&key)
+        {
+            return t;
+        }
         // Writing: Ctrl+B / Ctrl+I format like in a word processor (not the outline toggle).
         if m.command() && !m.shift() && let Key::Character(c @ ("b" | "i")) = key.as_ref() {
             let mark = if c == "b" { "**" } else { "*" };
@@ -4318,6 +4336,10 @@ impl App {
     /// The notebook screen: the bar for the active pane (editor.rs), the panes (one, or two side
     /// by side), the status bar; the menus and dialogs of the bar and the chips over them.
     fn notebook_view<'a>(&'a self, s: &'a Split) -> Element<'a, Message> {
+        // Presenting (slides.rs): that pane alone, without bars.
+        if let Some(o) = s.panes.iter().find(|o| o.slides.as_ref().is_some_and(|sl| sl.present)) {
+            return crate::editor::layers(self, s, crate::slides::presenting(self, o));
+        }
         let body = column![crate::editor::bar(self, s), split::view(self, s)];
         crate::editor::layers(self, s, body.into())
     }
@@ -4355,9 +4377,17 @@ impl App {
             }
             layers.push(container(empty).center(Length::Fill).into());
         }
-        if let Screen::Notebook(s) = &self.screen {
+        // Presenting: no chips, no outline; editing slides: Weiter/Zurück below the slide.
+        let presenting = o.slides.as_ref().is_some_and(|sl| sl.present);
+        if let Screen::Notebook(s) = &self.screen
+            && !presenting
+        {
             layers.push(crate::editor::chips(self, s, o));
         }
+        if o.slides.is_some() && !presenting {
+            layers.push(crate::slides::bar(self, o));
+        }
+        let sidebar = o.sidebar && !presenting;
         // The outline floats over the pages at the left (nothing under it gets the pointer).
         let outline = |o: &'a Open| -> Element<'a, Message> {
             container(iced::widget::opaque(sidebar::view(self, o, current, sidebar::Ids { other: !active })))
@@ -4369,13 +4399,13 @@ impl App {
             // A text page on its own: the outline beside it (it would cover the text).
             Some(t) if !t.docked => {
                 let mut body = row![];
-                if o.sidebar {
+                if sidebar {
                     body = body.push(outline(o));
                 }
                 body.push(self.text_page_view(t, o)).height(Length::Fill).into()
             }
             Some(t) => {
-                if o.sidebar {
+                if sidebar {
                     layers.push(outline(o));
                 }
                 let canvas: Element<'a, Message> = iced::widget::Stack::with_children(layers).into();
@@ -4383,7 +4413,7 @@ impl App {
             }
             // (A row as with a text page beside it: opening one keeps the pages' widgets.)
             None => {
-                if o.sidebar {
+                if sidebar {
                     layers.push(outline(o));
                 }
                 let canvas: Element<'a, Message> = iced::widget::Stack::with_children(layers).into();

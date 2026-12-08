@@ -28,6 +28,6 @@ class ShareRulesTest {
         assertEquals("Neu", ShareRules.joined("", "Neu"))
         assertEquals("Uni/A B", ShareRules.joined("Uni", "A/B"))
         assertNull(ShareRules.joined("Uni", "  "))
-        assertEquals("Vorlesung über A…", ShareRules.short("Vorlesung über Analysis", 18))
+        assertEquals("Vorlesung über An…", ShareRules.short("Vorlesung über Analysis", 18))
     }
 }

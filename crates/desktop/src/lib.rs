@@ -29,6 +29,7 @@ pub mod search;
 pub mod settings;
 pub mod settings_ui;
 pub mod shelf;
+pub mod slides;
 pub mod sidebar;
 pub mod split;
 pub mod tablet;

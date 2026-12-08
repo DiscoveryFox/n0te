@@ -675,7 +675,10 @@ fn zoom_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
             ui::item(Glyph::Right, tr("Seitenbreite"), None, cm(Msg::Fit(false))),
             ui::divider(),
             container(presets).padding([6, 14]).into(),
-        ],
+        ]
+        .into_iter()
+        .chain(crate::slides::menu_items(app, o))
+        .collect(),
     )
 }
 
