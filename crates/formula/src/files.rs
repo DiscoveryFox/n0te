@@ -20,7 +20,7 @@ const BASE: &str = "https://huggingface.co/breezedeus/pix2text-mfr-1.5/resolve/1
 pub const FILES: [(&str, u64, &str); 3] = [
     ("encoder_model.onnx", 87_510_770, "080a3f660f08bc9ebcacdd96e34be6b6400f8c7e62d7cd0dd8251badc37f610b"),
     ("decoder_model.onnx", 32_026_253, "917deb98e91a0453c5f234f58a0f32f9fb037de8527c7eb4ed394daf9e692f2a"),
-    ("tokenizer.json", 113_168, ""),
+    ("tokenizer.json", 113_168, "4ffbeb2143e6a38324bb6111b7a8109530d38a076a8439aa5777535f0a32758a"),
 ];
 
 /// All files together (what the download costs).
