@@ -1,0 +1,467 @@
+package dev.n0bridge.n0te
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.os.SystemClock
+import android.view.InputDevice
+import android.view.KeyCharacterMap
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewConfiguration
+import android.view.Window
+import android.widget.FrameLayout
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import uniffi.n0te_ffi.FfiRole
+import uniffi.n0te_ffi.FfiWebInput
+import uniffi.n0te_ffi.webFit
+import uniffi.n0te_ffi.webFrameDue
+import uniffi.n0te_ffi.webFrameSize
+import uniffi.n0te_ffi.webInside
+import uniffi.n0te_ffi.webRules
+import uniffi.n0te_ffi.webToPage
+
+/**
+ * The browser pane shared with guests (0.48), pure parts (tested on the JVM): a guest's touch on
+ * the picture as input for the owner's page, keys both ways, the input's names. The geometry
+ * and the pace come from the core (`webshare`, the same on every device).
+ */
+object WebInputs {
+    /** A finger on the picture shown at [shown] (x, y, w, h px) as input for a [w]×[h] page; a touch starting beside the picture is none. */
+    fun pointer(phase: String, x: Float, y: Float, shown: List<Float>, w: Int, h: Int): FfiWebInput? {
+        if (phase == "cancel" || (phase == "down" && !webInside(x, y, shown))) return null
+        val p = webToPage(x, y, shown, w.toUInt(), h.toUInt())
+        return FfiWebInput.Pointer(phase, p[0], p[1], "left", 0u)
+    }
+
+    /** The phase of a touch's action ("down", "move", "up", "cancel"), or null for others. */
+    fun phase(action: Int): String? = when (action) {
+        MotionEvent.ACTION_DOWN -> "down"
+        MotionEvent.ACTION_MOVE -> "move"
+        MotionEvent.ACTION_UP -> "up"
+        MotionEvent.ACTION_CANCEL -> "cancel"
+        else -> null
+    }
+
+    /** The owner's side: a touch action for a phase. */
+    fun action(phase: String): Int = when (phase) {
+        "down" -> MotionEvent.ACTION_DOWN
+        "move" -> MotionEvent.ACTION_MOVE
+        "up" -> MotionEvent.ACTION_UP
+        else -> MotionEvent.ACTION_CANCEL
+    }
+
+    private val KEYS = listOf(
+        "Enter" to KeyEvent.KEYCODE_ENTER, "Backspace" to KeyEvent.KEYCODE_DEL, "Delete" to KeyEvent.KEYCODE_FORWARD_DEL,
+        "Tab" to KeyEvent.KEYCODE_TAB, "Escape" to KeyEvent.KEYCODE_ESCAPE, "ArrowLeft" to KeyEvent.KEYCODE_DPAD_LEFT,
+        "ArrowRight" to KeyEvent.KEYCODE_DPAD_RIGHT, "ArrowUp" to KeyEvent.KEYCODE_DPAD_UP, "ArrowDown" to KeyEvent.KEYCODE_DPAD_DOWN,
+        "Home" to KeyEvent.KEYCODE_MOVE_HOME, "End" to KeyEvent.KEYCODE_MOVE_END, "PageUp" to KeyEvent.KEYCODE_PAGE_UP,
+        "PageDown" to KeyEvent.KEYCODE_PAGE_DOWN,
+    )
+
+    /** Android's key code of a named key ("Enter", "ArrowLeft", …), or 0. */
+    fun keyCode(name: String): Int = KEYS.firstOrNull { it.first == name }?.second ?: 0
+
+    /** The name of a key code, or null when it isn't one of the named keys. */
+    fun keyName(code: Int): String? = KEYS.firstOrNull { it.second == code }?.first
+
+    /** Modifier bits (1 Shift, 2 Ctrl, 4 Alt, 8 Meta) of a key event's meta state, and back. */
+    fun mods(meta: Int): UInt = ((if (meta and KeyEvent.META_SHIFT_ON != 0) 1 else 0) or (if (meta and KeyEvent.META_CTRL_ON != 0) 2 else 0) or
+        (if (meta and KeyEvent.META_ALT_ON != 0) 4 else 0) or (if (meta and KeyEvent.META_META_ON != 0) 8 else 0)).toUInt()
+    fun meta(mods: UInt): Int = (if (mods and 1u != 0u) KeyEvent.META_SHIFT_ON else 0) or (if (mods and 2u != 0u) KeyEvent.META_CTRL_ON else 0) or
+        (if (mods and 4u != 0u) KeyEvent.META_ALT_ON else 0) or (if (mods and 8u != 0u) KeyEvent.META_META_ON else 0)
+
+    /**
+     * A hardware key on the guest's side as input, pressed ([down]) or let go: named keys as
+     * keys, a letter with Ctrl / ⌘ as a shortcut, other letters as text when pressed; null for
+     * what isn't any of them.
+     */
+    fun fromKey(code: Int, char: Int, meta: Int, down: Boolean): FfiWebInput? {
+        val m = mods(meta)
+        keyName(code)?.let { return FfiWebInput.Key(it, down, m) }
+        if (char == 0) return null
+        val c = String(Character.toChars(char))
+        return if (m and 10u != 0u) FfiWebInput.Key(c.lowercase(), down, m) else if (down) FfiWebInput.Text(c) else null
+    }
+
+    /** A key pressed and let go (the bar's Enter and Backspace). */
+    fun press(key: String): List<FfiWebInput> = listOf(FfiWebInput.Key(key, true, 0u), FfiWebInput.Key(key, false, 0u))
+
+    /** The bar's short form of who shares and where: "geteilt von Alex · example.org". */
+    fun caption(owner: String, url: String): String = listOf(if (owner.isBlank()) "geteilt" else "geteilt von $owner", WebLinks.shown(url)).filter { it.isNotBlank() }.joinToString(" · ")
+}
+
+/**
+ * Shares a [WebPane]'s page with the notebook's guests: tells the sync engine what is shared
+ * (address, title, the view's size, again when they change), sends pictures of the page while
+ * it changes (the core's pace: at most ten a second, a refresh every two seconds; at most 1280
+ * px wide, JPEG; one the same as the last isn't sent) and puts guests' input into the page as
+ * touches, wheel turns, keys and text. The engine sends each guest only the newest picture, so
+ * a slow one gets fewer. Main thread.
+ */
+class WebSharer(private val pane: WebPane, val notebook: String, private val window: Window) {
+    private val rules = webRules()
+    private var lastAt = -1L
+    private var busy = false
+    private var lastHash = 0
+    private var announced: List<Any>? = null
+    private var running = false
+    private var downAt = 0L
+    private val tick = object : Runnable {
+        override fun run() {
+            if (!running) return
+            step()
+            pane.web.postDelayed(this, 40)
+        }
+    }
+
+    fun start() {
+        if (running) return
+        running = true
+        pane.dirty = true
+        pane.web.post(tick)
+    }
+
+    fun stop() {
+        if (!running) return
+        running = false
+        pane.web.removeCallbacks(tick)
+        SyncHub.webShare(notebook, null)
+    }
+
+    private fun step() {
+        val w = pane.web
+        if (w.width < 8 || w.height < 8) return
+        // What is shared: told again when the address, the title or the size changed.
+        val now = listOf(pane.url, pane.title, w.width, w.height)
+        if (now != announced) {
+            announced = now
+            SyncHub.webShare(notebook, WebPage(pane.url, pane.title, w.width, w.height))
+        }
+        val t = SystemClock.uptimeMillis()
+        if (!webFrameDue(if (lastAt < 0) -1 else t - lastAt, pane.dirty, busy)) return
+        pane.dirty = false
+        busy = true
+        pane.capture(window) { bmp ->
+            if (bmp == null || !running) { bmp?.recycle(); busy = false; return@capture }
+            N0te.io.execute {
+                val size = webFrameSize(bmp.width.toUInt(), bmp.height.toUInt())
+                val img = if (size[0].toInt() != bmp.width) Bitmap.createScaledBitmap(bmp, size[0].toInt(), size[1].toInt(), true) else bmp
+                val out = java.io.ByteArrayOutputStream()
+                img.compress(Bitmap.CompressFormat.JPEG, rules.quality.toInt(), out)
+                val jpeg = out.toByteArray()
+                val hash = jpeg.contentHashCode()
+                val changed = hash != lastHash
+                if (changed) SyncHub.engine?.let { e -> runCatching { e.webFrame(notebook, img.width.toUInt(), img.height.toUInt(), jpeg) } }
+                if (img !== bmp) img.recycle()
+                bmp.recycle()
+                N0te.main.post { busy = false; lastAt = SystemClock.uptimeMillis(); if (changed) lastHash = hash }
+            }
+        }
+    }
+
+    /** A guest's input (checked and made safe by the engine) into the page. */
+    fun inject(input: FfiWebInput) {
+        val w = pane.web
+        val now = SystemClock.uptimeMillis()
+        when (input) {
+            is FfiWebInput.Pointer -> {
+                // Touch semantics: a tap clicks, a drag scrolls; the mouse hovering does nothing here.
+                if (input.button == "none") return
+                val action = WebInputs.action(input.phase)
+                fun touch(a: Int) {
+                    val ev = MotionEvent.obtain(downAt, now, a, input.x, input.y, 0)
+                    ev.source = InputDevice.SOURCE_TOUCHSCREEN
+                    w.dispatchTouchEvent(ev)
+                    ev.recycle()
+                }
+                if (action == MotionEvent.ACTION_DOWN) {
+                    // The last one never lifted (its end was lost): given up first.
+                    if (downAt != 0L) touch(MotionEvent.ACTION_CANCEL)
+                    downAt = now
+                }
+                // A move or lift without a down (it came before sharing began): nothing.
+                if (downAt == 0L) return
+                touch(action)
+                if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) downAt = 0L
+            }
+            is FfiWebInput.Wheel -> {
+                val vc = ViewConfiguration.get(w.context)
+                val props = arrayOf(MotionEvent.PointerProperties().apply { id = 0; toolType = MotionEvent.TOOL_TYPE_MOUSE })
+                val coords = arrayOf(MotionEvent.PointerCoords().apply {
+                    x = input.x; y = input.y
+                    setAxisValue(MotionEvent.AXIS_VSCROLL, -input.dy / vc.scaledVerticalScrollFactor)
+                    setAxisValue(MotionEvent.AXIS_HSCROLL, input.dx / vc.scaledHorizontalScrollFactor)
+                })
+                val ev = MotionEvent.obtain(now, now, MotionEvent.ACTION_SCROLL, 1, props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0)
+                w.dispatchGenericMotionEvent(ev)
+                ev.recycle()
+            }
+            is FfiWebInput.Key -> {
+                val meta = WebInputs.meta(input.mods)
+                val code = WebInputs.keyCode(input.key).takeIf { it != 0 }
+                    ?: KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(input.key.toCharArray())?.firstOrNull { it.action == KeyEvent.ACTION_DOWN }?.keyCode
+                    ?: return
+                w.requestFocus()
+                w.dispatchKeyEvent(KeyEvent(now, now, if (input.down) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP, code, 0, meta))
+            }
+            is FfiWebInput.Text -> type(input.text)
+        }
+    }
+
+    /** Text as key presses where the keyboard map has them, else inserted at the page's cursor. */
+    private fun type(text: String) {
+        val w = pane.web
+        w.requestFocus()
+        val events = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray())
+        if (events != null) events.forEach { w.dispatchKeyEvent(it) }
+        else w.evaluateJavascript("document.execCommand('insertText', false, ${org.json.JSONObject.quote(text)})", null)
+    }
+}
+
+/** What a shared page is (as SyncHub tells the engine). */
+data class WebPage(val url: String, val title: String, val w: Int, val h: Int)
+
+/**
+ * A page the owner shares, beside the notebook on a guest's tablet: the live picture (drawn as
+ * large as fits), the owner's address and title for the bar, and with write rights touches, the
+ * keyboard and the bar's text field going into the owner's page. Read-only guests just watch.
+ */
+class SharedPage(context: Context, var notebook: String, var id: ULong) {
+    var url by mutableStateOf("")
+    var title by mutableStateOf("")
+    var owner by mutableStateOf("")
+    var w = 1
+    var h = 1
+    /** The guest may use the page (write rights). */
+    var write by mutableStateOf(false)
+    /** Its place in the split: 0 left (top when upright), 1 right (bottom). */
+    var slot = 1
+    /** A picture arrived (the bar says "Warte auf das Bild" until then). */
+    var pictured by mutableStateOf(false)
+    private var newest = 0L
+
+    val view = PictureView(context)
+    /** What the split lays out: the room for the bar at the top ([topRoom]), the picture. */
+    val container = FrameLayout(context).apply {
+        addView(view, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+    }
+
+    fun topRoom(px: Int) {
+        val p = px.coerceAtLeast(0)
+        if (container.paddingTop != p) container.setPadding(0, p, 0, 0)
+    }
+
+    fun background(color: Int) = container.setBackgroundColor(color)
+
+    /** The announcement (again: the address, title or size changed). */
+    fun update(url: String, title: String, owner: String, w: Int, h: Int) {
+        this.url = url; this.title = title; this.owner = owner; this.w = w.coerceAtLeast(1); this.h = h.coerceAtLeast(1)
+    }
+
+    /** A picture: decoded off the main thread, shown if nothing newer came meanwhile. */
+    fun frame(seq: Long, jpeg: ByteArray) {
+        val mine = ++newest
+        N0te.io.execute {
+            val bmp = runCatching { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) }.getOrNull() ?: return@execute
+            N0te.main.post {
+                if (mine != newest) { bmp.recycle(); return@post }
+                view.show(bmp)
+                pictured = true
+            }
+        }
+    }
+
+    fun send(input: FfiWebInput) {
+        if (write) SyncHub.webInput(notebook, input)
+    }
+
+    /** The live picture; touches (and keys while it has the focus) go to the owner's page. */
+    inner class PictureView(context: Context) : View(context) {
+        private var bmp: Bitmap? = null
+        private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+        private var shown: List<Float> = listOf(0f, 0f, 0f, 0f)
+        private var down = false
+
+        init {
+            isFocusable = true
+            isFocusableInTouchMode = true
+        }
+
+        fun show(b: Bitmap) {
+            bmp?.recycle()
+            bmp = b
+            invalidate()
+        }
+
+        private val note = Paint(Paint.ANTI_ALIAS_FLAG).apply { textAlign = Paint.Align.CENTER; textSize = 15f * resources.displayMetrics.scaledDensity }
+
+        override fun onDraw(canvas: Canvas) {
+            val b = bmp
+            if (b == null) {
+                note.color = Ui.Muted.toArgb()
+                canvas.drawText("Warte auf das Bild …", width / 2f, height / 2f, note)
+                return
+            }
+            val pad = 8f * resources.displayMetrics.density
+            val f = webFit(b.width.toFloat(), b.height.toFloat(), width - 2 * pad, height - 2 * pad)
+            shown = listOf(f[0] + pad, f[1] + pad, f[2], f[3])
+            canvas.drawBitmap(b, null, RectF(shown[0], shown[1], shown[0] + shown[2], shown[1] + shown[3]), paint)
+        }
+
+        override fun onTouchEvent(e: MotionEvent): Boolean {
+            if (!write) return false
+            val phase = WebInputs.phase(e.actionMasked) ?: return true
+            if (phase == "down") requestFocus()
+            if (phase != "down" && !down) return true
+            // Given up (the system took the touch): the owner's side hears of it with the next down.
+            if (phase == "cancel") { down = false; return true }
+            val input = WebInputs.pointer(phase, e.x, e.y, shown, w, h) ?: return true
+            down = phase == "down" || phase == "move"
+            send(input)
+            return true
+        }
+
+        override fun onGenericMotionEvent(e: MotionEvent): Boolean {
+            if (!write || e.actionMasked != MotionEvent.ACTION_SCROLL || !webInside(e.x, e.y, shown)) return super.onGenericMotionEvent(e)
+            val vc = ViewConfiguration.get(context)
+            val p = webToPage(e.x, e.y, shown, w.toUInt(), h.toUInt())
+            val k = if (shown[2] > 0f) w / shown[2] else 1f
+            send(FfiWebInput.Wheel(p[0], p[1], e.getAxisValue(MotionEvent.AXIS_HSCROLL) * vc.scaledHorizontalScrollFactor * k, -e.getAxisValue(MotionEvent.AXIS_VSCROLL) * vc.scaledVerticalScrollFactor * k, WebInputs.mods(e.metaState)))
+            return true
+        }
+
+        override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+            if (!write) return super.onKeyDown(keyCode, event)
+            val input = WebInputs.fromKey(keyCode, event.unicodeChar, event.metaState, true) ?: return super.onKeyDown(keyCode, event)
+            send(input)
+            return true
+        }
+
+        override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+            if (!write) return super.onKeyUp(keyCode, event)
+            val input = WebInputs.fromKey(keyCode, event.unicodeChar, event.metaState, false) ?: return super.onKeyUp(keyCode, event)
+            send(input)
+            return true
+        }
+
+        fun release() {
+            bmp?.recycle()
+            bmp = null
+        }
+    }
+
+    fun destroy() = view.release()
+}
+
+/** Before the first share to guests who may write: they act in the page as the owner would. */
+@Composable
+fun WebShareConfirm(onClose: () -> Unit, onConfirm: () -> Unit) {
+    androidx.compose.ui.window.Dialog(onDismissRequest = onClose) {
+        N0teType {
+            Column(Modifier.width(440.dp).panel().padding(26.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Heading("Mit Gästen teilen?", 22.sp)
+                Text("Gäste mit Schreibrecht können auf dieser Seite tippen und klicken, auch wo du angemeldet bist. Gäste, die nur lesen dürfen, sehen zu.", color = Ui.Muted, fontSize = 14.sp, lineHeight = 20.sp)
+                Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Btn("Abbrechen", BtnKind.QUIET) { onClose() }
+                    Spacer(Modifier.weight(1f))
+                    Btn("Teilen", BtnKind.PRIMARY) { onConfirm() }
+                }
+            }
+        }
+    }
+}
+
+/** Under the web page's bar while it is shared: what guests can do, and stop. */
+@Composable
+fun SharedMarker(writers: Boolean, onStop: () -> Unit) {
+    Row(Modifier.padding(top = 6.dp).clip(RoundedCornerShape(16.dp)).background(Ui.Red).padding(start = 12.dp, end = 4.dp, top = 3.dp, bottom = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(if (writers) "● Geteilt · Gäste mit Schreibrecht können bedienen" else "● Geteilt · Gäste sehen zu", color = Ui.OnAccent, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        Text("Beenden", color = Ui.OnAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(start = 8.dp).clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = "Teilen beenden") { onStop() }.padding(horizontal = 10.dp, vertical = 5.dp))
+    }
+}
+
+/**
+ * The bar of a page the owner shares (a guest's side): who shares it and where, its title; with
+ * write rights a field to type into the page, Enter and Backspace; close (only here).
+ */
+@Composable
+fun SharedBar(s: SharedPage, modifier: Modifier, onClose: () -> Unit) {
+    val write = SyncHub.joinedRole(s.notebook)?.role == FfiRole.READ_WRITE
+    SideEffect { s.write = write }
+    var typed by remember { mutableStateOf("") }
+    @Composable
+    fun Round(g: Glyph, label: String, onClick: () -> Unit) =
+        Box(Modifier.size(38.dp).clip(CircleShape).clickable(onClickLabel = label, onClick = onClick), contentAlignment = Alignment.Center) { GlyphIcon(g, Ui.Chalk, 20.dp) }
+    fun send() {
+        if (typed.isNotEmpty()) { s.send(FfiWebInput.Text(typed)); typed = "" }
+    }
+    Column(modifier) {
+        Row(Modifier.fillMaxWidth().bar(24f).padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CAST, Ui.Red, 20.dp) }
+            Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+                Text(s.title.ifBlank { WebLinks.shown(s.url) }, color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(WebInputs.caption(s.owner, s.url) + if (write) "" else " · nur ansehen", color = Ui.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            Round(Glyph.CLOSE, "Schließen", onClose)
+        }
+        if (write) Row(Modifier.padding(top = 6.dp).fillMaxWidth().bar(24f).padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f).padding(horizontal = 4.dp).height(34.dp).clip(RoundedCornerShape(17.dp)).background(Ui.Black.copy(alpha = 0.7f)).padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
+                if (typed.isEmpty()) Text("In die Seite tippen …", color = Ui.Muted, fontSize = 14.sp)
+                BasicTextField(typed, { typed = it }, singleLine = true, textStyle = TextStyle(color = Ui.Chalk, fontSize = 14.sp), cursorBrush = SolidColor(Ui.Red),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send), keyboardActions = KeyboardActions(onSend = { send() }), modifier = Modifier.fillMaxWidth())
+            }
+            Round(Glyph.SEND, "Senden") { send() }
+            Round(Glyph.RETURN, "Eingabetaste") { send(); WebInputs.press("Enter").forEach { s.send(it) } }
+            Round(Glyph.BACK, "Zeichen löschen") { WebInputs.press("Backspace").forEach { s.send(it) } }
+        }
+    }
+}
+
+/** A guest's offer to see the page the owner shares when it isn't beside the notebook (closed, or the place is taken). */
+@Composable
+fun SharedOffer(owner: String, modifier: Modifier, onOpen: () -> Unit) {
+    Row(modifier.clip(RoundedCornerShape(16.dp)).background(Ui.Red).clickable(onClickLabel = "Ansehen") { onOpen() }.padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+        GlyphIcon(Glyph.CAST, Ui.OnAccent, 16.dp)
+        Text("${owner.ifBlank { "Der Besitzer" }} teilt eine Webseite · Ansehen", color = Ui.OnAccent, fontSize = 13.sp, modifier = Modifier.padding(start = 8.dp))
+    }
+}
