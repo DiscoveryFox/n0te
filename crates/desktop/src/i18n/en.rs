@@ -112,6 +112,8 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Zurück", "Back"),
     ("Weiter", "Next"),
     ("Laserpointer (oder L halten)", "Laser pointer (or hold L)"),
+    ("Laserpointer (oder L halten) · Rechtsklick: Farbe, Größe, Spur", "Laser pointer (or hold L) · right click: color, size, trail"),
+    ("Laserpointer · nochmal tippen: Farbe, Größe, Spur", "Laser pointer · tap again: color, size, trail"),
     ("Präsentation beenden (Esc)", "End the presentation (Esc)"),
     ("Folie anpassen", "Slide fit"),
     ("Präsentieren: Folie anpassen", "Presenting: slide fit"),
