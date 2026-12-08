@@ -144,9 +144,11 @@ pub fn on_live(app: &mut App, e: LiveEvent) -> Task<Message> {
                 _ => {}
             }
         }
-        LiveEvent::WebFrame { notebook, id, w, h, jpeg, .. } => {
-            if let Some(v) = app.shared.viewer.as_mut().filter(|v| v.notebook == notebook && v.share.id == id) {
-                v.picture = Some((image::Handle::from_bytes(jpeg), w, h));
+        LiveEvent::WebFrame { notebook, id, jpeg, .. } => {
+            if let Some(v) = app.shared.viewer.as_mut().filter(|v| v.notebook == notebook && v.share.id == id)
+                && let Some((rgba, w, h)) = decode_frame(&jpeg)
+            {
+                v.picture = Some((image::Handle::from_rgba(w, h, rgba), w, h));
             }
         }
         // The owner's side (input for this app's shared pane): the browser pane takes it.
@@ -191,7 +193,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         }
         Msg::Typed(t) => {
             if let Some(v) = app.shared.viewer.as_mut() {
-                v.typed = t;
+                v.typed = t.chars().take(webshare::GUEST_TEXT_MAX).collect();
             }
         }
         Msg::SendTyped => {
@@ -409,8 +411,6 @@ impl<M> Widget<M, Theme, iced::Renderer> for Surface<'_, M> {
                 let (Some(at), true) = (at, st.focused) else { return };
                 let button = match btn {
                     mouse::Button::Left => Button::Left,
-                    mouse::Button::Right => Button::Right,
-                    mouse::Button::Middle => Button::Middle,
                     _ => return,
                 };
                 st.down = Some(button);
@@ -616,6 +616,28 @@ pub fn confirm<'a, M: Clone + 'a>(cancel: M, share: M) -> Element<'a, M> {
     ui::centered(container(col).padding(26).width(440).style(theme::panel))
 }
 
+/// A picture of a shared page as it came from the owner, made pixels (RGBA, w, h): only a JPEG,
+/// its size read from its header first, none over [`webshare::MAX_SIDE`] a side or
+/// [`webshare::MAX_FRAME`] bytes, decoded with limits (a hostile owner's picture can't eat
+/// the guest's memory).
+pub fn decode_frame(jpeg: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
+    use ::image::{ImageFormat, ImageReader, Limits};
+    let reader = || ImageReader::with_format(std::io::Cursor::new(jpeg), ImageFormat::Jpeg);
+    let (w, h) = reader().into_dimensions().ok()?;
+    if !webshare::frame_ok(w, h, jpeg.len()) {
+        return None;
+    }
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(webshare::MAX_SIDE);
+    limits.max_image_height = Some(webshare::MAX_SIDE);
+    limits.max_alloc = Some(4 * webshare::MAX_SIDE as u64 * webshare::MAX_SIDE as u64 + (8 << 20));
+    let mut r = reader();
+    r.limits(limits);
+    let img = r.decode().ok()?.into_rgba8();
+    let (w, h) = img.dimensions();
+    Some((img.into_raw(), w, h))
+}
+
 /// A picture as the guests get it: scaled to [`webshare::frame_size`], JPEG at
 /// [`webshare::QUALITY`].
 pub fn jpeg_of(rgba: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
@@ -632,6 +654,26 @@ pub fn jpeg_of(rgba: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
 mod tests {
     use super::*;
     use iced::keyboard::{Key as IKey, Modifiers, key::Named};
+
+    #[test]
+    fn an_owners_picture_is_decoded_only_when_it_is_a_jpeg_of_a_sane_size() {
+        let ok = jpeg_of(&[90u8; 40 * 30 * 4], 40, 30).unwrap();
+        let (rgba, w, h) = decode_frame(&ok).expect("a small JPEG");
+        assert_eq!((w, h, rgba.len()), (40, 30, 40 * 30 * 4));
+        // Wider than 4096 px by its header: refused before decoding.
+        let wide = ::image::RgbImage::from_pixel(webshare::MAX_SIDE + 1, 1, ::image::Rgb([1, 2, 3]));
+        let mut big = Vec::new();
+        ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut big, 50).encode_image(&wide).unwrap();
+        assert!(decode_frame(&big).is_none());
+        // Not a JPEG (a PNG), garbage, too many bytes: refused.
+        let mut png = Vec::new();
+        ::image::RgbImage::from_pixel(4, 4, ::image::Rgb([0, 0, 0])).write_to(&mut std::io::Cursor::new(&mut png), ::image::ImageFormat::Png).unwrap();
+        assert!(decode_frame(&png).is_none());
+        assert!(decode_frame(&[0xFF, 0xD8, 1, 2, 3]).is_none());
+        let mut padded = ok.clone();
+        padded.resize(webshare::MAX_FRAME + 1, 0);
+        assert!(decode_frame(&padded).is_none());
+    }
 
     #[test]
     fn keys_go_to_the_page_as_keys_shortcuts_or_text() {
