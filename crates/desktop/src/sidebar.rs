@@ -8,8 +8,8 @@
 use std::collections::{HashMap, HashSet};
 
 use iced::widget::text::Span;
-use iced::widget::{Column, Space, button, column, container, rich_text, row, scrollable, span, stack, svg, text, text_input};
-use iced::{Alignment, Color, Element, Font, Length, Padding, Point, Task};
+use iced::widget::{Column, Space, button, column, container, pin, rich_text, row, scrollable, span, stack, svg, text, text_input};
+use iced::{Alignment, Color, Element, Font, Length, Padding, Point, Rectangle, Task};
 
 use n0te_core::notebook::{Background, OutlineRow, SheetSpec};
 use n0te_core::search::{HitKind, words};
@@ -130,7 +130,33 @@ pub struct Outline {
     pub drop_on: Option<String>,
     /// "Verschieben …": the page or group being moved (its dialog with the places).
     pub moving: Option<String>,
+    /// A row dragged in the list (not the pictures or the marked pages): the gap it would land
+    /// in, picked by the pointer (see [`n0te_core::outline_drop`]).
+    pub gap: Option<GapDrag>,
 }
+
+/// A row being dragged in the outline's list: where the drag started (window x: the sideways
+/// move picks the depth), where the pointer is, the list's place in the window and the rows'
+/// tops and bottoms in it (asked once the drag starts, again after it scrolled), where the row
+/// would land now, and whether the list scrolls by itself (the pointer near its top or bottom).
+#[derive(Debug, Clone, Default)]
+pub struct GapDrag {
+    pub start_x: f32,
+    pub at: Point,
+    pub list: Option<Rectangle>,
+    pub rows: HashMap<String, (f32, f32)>,
+    pub target: Option<n0te_core::outline_drop::Target>,
+    pub scrolling: bool,
+    /// Where the list was at the last step of scrolling by itself (it stops once a step
+    /// didn't move it: at the top or the bottom).
+    pub edge_from: Option<f32>,
+}
+
+/// One level deeper per this much sideways (px), as on the tablet.
+const LEVEL_PX: f32 = 24.0;
+/// Near the list's top or bottom (px) a dragged row scrolls it, this far each step.
+const EDGE_PX: f32 = 36.0;
+const EDGE_STEP: f32 = 14.0;
 
 /// Outlines longer than this many rows are made only around what shows: building, laying out
 /// and updating a thousand rows' widgets took most of every frame in a long notebook.
@@ -310,6 +336,10 @@ pub enum Msg {
     FoldAll(bool),
     /// The list scrolled: to (y, px), showing (height, px).
     Scrolled(f32, f32),
+    /// While a row is dragged: the list's place in the window and its rows' tops and bottoms
+    /// (from the list's top); a step of scrolling by itself near an edge.
+    RowsAt(Rectangle, Vec<(String, f32, f32)>),
+    EdgeScroll,
 }
 
 fn om(m: Msg) -> Message {
@@ -377,13 +407,23 @@ pub fn view<'a>(app: &'a App, o: &'a Open, current: u32, ids: Ids) -> Element<'a
         );
     }
     let list = if only {
-        marked_pages(o, &app.headings, &marked, current, ids)
+        marked_pages(o, &app.headings, &marked, current, dragging(app, o), ids)
     } else if pictures {
         pictures_view(o, &app.headings, current, dragging(app, o), ids)
     } else {
         outline(app, o, current, ids)
     };
-    body = body.push(scrollable(list.padding(pad)).id(ids.list()).on_scroll(|v| om(Msg::Scrolled(v.absolute_offset().y, v.bounds().height))).style(theme::scroll_dark).height(Length::Fill));
+    // Where a dragged row would land: a line in the gap, indented as deep as it goes. (Always a
+    // layer over the rows, so the rows keep their state, the drag's too, when it comes and goes.)
+    let line: Element<'a, Message> = match o.outline.gap.as_ref().and_then(|g| g.target.as_ref()).filter(|_| !only && !pictures && dragging(app, o)) {
+        Some(n0te_core::outline_drop::Target::Gap { depth, line_y, .. }) => {
+            let x = pad.left + 10.0 + *depth as f32 * 14.0;
+            pin(container(drop_line()).width(Length::Fixed((WIDTH - x - pad.right - 8.0).max(40.0)))).x(x).y((line_y - 1.5).max(0.0)).into()
+        }
+        _ => Space::new().into(),
+    };
+    let list: Element<'a, Message> = stack![list.padding(pad), line].into();
+    body = body.push(scrollable(list).id(ids.list()).on_scroll(|v| om(Msg::Scrolled(v.absolute_offset().y, v.bounds().height))).style(theme::scroll_dark).height(Length::Fill));
     if !app.read_only_nb(&o.id) {
         if dragging(app, o) && !only {
             body = body.push(end_drop(o));
@@ -771,7 +811,7 @@ fn pictures_view<'a>(o: &'a Open, headings: &HashMap<String, Vec<Heading>>, curr
 
 /// The marked pages wherever they are (in folded groups they don't show): picture, number,
 /// name, a ribbon that unmarks; a click shows the page.
-fn marked_pages<'a>(o: &'a Open, headings: &HashMap<String, Vec<Heading>>, marked: &[&'a String], current: u32, ids: Ids) -> Column<'a, Message> {
+fn marked_pages<'a>(o: &'a Open, headings: &HashMap<String, Vec<Heading>>, marked: &[&'a String], current: u32, moving: bool, ids: Ids) -> Column<'a, Message> {
     let mut list = column![].spacing(2);
     if marked.is_empty() {
         return list.push(container(text(tr("Die gemerkten Seiten liegen in zugeklappten Gruppen.")).size(12).color(theme::p().muted)).padding([8, 10]));
@@ -800,7 +840,7 @@ fn marked_pages<'a>(o: &'a Open, headings: &HashMap<String, Vec<Heading>>, marke
         .spacing(10)
         .align_y(Alignment::Center);
         let b = button(content).on_press(Message::Jump(p.sheet_id.clone())).padding([5, 8]).width(Length::Fill).style(theme::row(on));
-        list = list.push(page_row(b, node, &p.sheet_id, &name, Drop::default(), ids));
+        list = list.push(page_row(b, node, &p.sheet_id, &name, Drop::of(moving, o, node), ids));
     }
     list
 }
@@ -943,6 +983,38 @@ pub fn reveal_current(app: &mut App) -> Task<Message> {
     iced::advanced::widget::operate(Reveal { list: list_id(), target: page_id(&o.pages.pages[i].placed.node), scroll: None, found: None })
 }
 
+/// Finds the list and the rows it shows: (the list's place in the window, each row's node, top
+/// and bottom from the list's top as if it weren't scrolled).
+struct RowsAt {
+    list: iced::widget::Id,
+    rows: HashMap<iced::widget::Id, String>,
+    scroll: Option<(Rectangle, Rectangle)>,
+    found: Vec<(String, Rectangle)>,
+}
+
+impl iced::advanced::widget::Operation<(Rectangle, Vec<(String, f32, f32)>)> for RowsAt {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation<(Rectangle, Vec<(String, f32, f32)>)>)) {
+        operate(self);
+    }
+    fn container(&mut self, id: Option<&iced::widget::Id>, bounds: Rectangle) {
+        if let Some(n) = id.and_then(|id| self.rows.get(id)) {
+            self.found.push((n.clone(), bounds));
+        }
+    }
+    fn scrollable(&mut self, id: Option<&iced::widget::Id>, bounds: Rectangle, content: Rectangle, _translation: iced::Vector, _state: &mut dyn iced::advanced::widget::operation::Scrollable) {
+        if id == Some(&self.list) {
+            self.scroll = Some((bounds, content));
+        }
+    }
+    fn finish(&self) -> iced::advanced::widget::operation::Outcome<(Rectangle, Vec<(String, f32, f32)>)> {
+        use iced::advanced::widget::operation::Outcome;
+        match self.scroll {
+            Some((bounds, content)) => Outcome::Some((bounds, self.found.iter().map(|(n, b)| (n.clone(), b.y - content.y, b.y + b.height - content.y)).collect())),
+            None => Outcome::None,
+        }
+    }
+}
+
 /// Finds a row and the list it is in, then scrolls the list there.
 struct Reveal {
     list: iced::widget::Id,
@@ -1056,7 +1128,20 @@ impl App {
                 }
             }
             Msg::Drag(node, sheet, name, d) => {
-                // Let go over a row of the list: it moves there (instead of opening beside).
+                // Let go in a gap of the list: it lands there, as deep as the sideways move said.
+                if matches!(d, widgets::Drag::End)
+                    && let Some(target) = self.outline_mut().and_then(|s| s.gap.take()).and_then(|g| g.target)
+                {
+                    if let Some(s) = self.outline_mut() {
+                        s.drop_on = None;
+                    }
+                    if let Screen::Notebook(s) = &mut self.screen {
+                        s.drag = None;
+                    }
+                    return self.land_in_gap(&node, target);
+                }
+                // Let go over a row (pictures, marked pages, "Ans Ende"): it moves there
+                // (instead of opening beside).
                 if matches!(d, widgets::Drag::End)
                     && let Some(target) = self.outline_mut().and_then(|s| s.drop_on.take())
                 {
@@ -1065,15 +1150,51 @@ impl App {
                     }
                     return self.move_node_to(&node, &target);
                 }
-                if matches!(d, widgets::Drag::Start(_))
-                    && let Some(s) = self.outline_mut()
-                {
-                    s.drop_on = None;
+                let mut more = Task::none();
+                match d {
+                    widgets::Drag::Start(at) => {
+                        let list_view = !self.settings.outline_pictures;
+                        let mut gaps = false;
+                        if let Some(o) = self.pane_mut() {
+                            o.outline.drop_on = None;
+                            let only = o.outline.only_marked && !o.marked.is_empty();
+                            o.outline.gap = (list_view && !only && !o.search.active()).then(|| GapDrag { start_x: at.x, at, ..Default::default() });
+                            gaps = o.outline.gap.is_some();
+                        }
+                        if gaps {
+                            more = self.ask_rows_at();
+                        }
+                    }
+                    widgets::Drag::Move(at) => more = self.gap_moved(&node, at),
+                    widgets::Drag::End => {
+                        if let Some(s) = self.outline_mut() {
+                            s.gap = None;
+                        }
+                    }
                 }
-                return self.drag_page(node, sheet, name, d);
+                return Task::batch([more, self.drag_page(node, sheet, name, d)]);
             }
+            Msg::RowsAt(list, rows) => {
+                let node = match &self.screen {
+                    Screen::Notebook(s) => s.drag.as_ref().map(|d| d.node.clone()),
+                    Screen::Library => None,
+                };
+                if let Some(g) = self.outline_mut().and_then(|s| s.gap.as_mut()) {
+                    g.list = Some(list);
+                    g.rows = rows.into_iter().map(|(n, t, b)| (n, (t, b))).collect();
+                    let at = g.at;
+                    if let Some(node) = node {
+                        return self.gap_moved(&node, at);
+                    }
+                }
+            }
+            Msg::EdgeScroll => return self.edge_scroll(),
             Msg::DropOver(target) => {
-                if let Some(s) = self.outline_mut() {
+                // In the list the gaps decide (only "Ans Ende" under it counts).
+                let gaps = self.pane().and_then(|o| o.outline.gap.as_ref()).is_some_and(|g| g.target.is_some());
+                if let Some(s) = self.outline_mut()
+                    && (!gaps || target.is_empty())
+                {
                     s.drop_on = Some(target);
                 }
             }
@@ -1181,8 +1302,13 @@ impl App {
             }
             Msg::AddPage => return self.add_page(),
             Msg::Scrolled(y, h) => {
+                let dragging = self.outline_mut().is_some_and(|s| s.gap.is_some());
                 if let Some(s) = self.outline_mut() {
                     s.scroll = Some((y, h));
+                }
+                // Dragging: the rows made for the new place are asked for again.
+                if dragging {
+                    return self.ask_rows_at();
                 }
             }
             Msg::AddGroup => {
@@ -1204,6 +1330,87 @@ impl App {
             }
         }
         Task::none()
+    }
+
+    /// Asks where the list and its rows are (a drag started, or the list scrolled under it).
+    fn ask_rows_at(&self) -> Task<Message> {
+        let Some(o) = self.pane() else { return Task::none() };
+        let ids = self.outline_ids();
+        let rows: HashMap<iced::widget::Id, String> = o.rows.iter().map(|r| {
+            let n = match r {
+                OutlineRow::Group { node, .. } | OutlineRow::Sheet { node, .. } => node.clone(),
+            };
+            (ids.page(&n), n)
+        }).collect();
+        iced::advanced::widget::operate(RowsAt { list: ids.list(), rows, scroll: None, found: Vec::new() }).map(|(list, rows)| om(Msg::RowsAt(list, rows)))
+    }
+
+    /// The ids of the outline of the pane messages are for.
+    fn outline_ids(&self) -> Ids {
+        Ids { other: matches!(&self.screen, Screen::Notebook(s) if s.key() != s.active) }
+    }
+
+    /// The dragged row's pointer moved to `at` (window): the gap it would land in now; near
+    /// the list's top or bottom the list starts scrolling by itself.
+    fn gap_moved(&mut self, node: &str, at: Point) -> Task<Message> {
+        let Some(o) = self.pane_mut() else { return Task::none() };
+        let scroll = o.outline.scroll.map_or(0.0, |s| s.0);
+        let Some(g) = o.outline.gap.as_mut() else { return Task::none() };
+        g.at = at;
+        let Some(list) = g.list else { return Task::none() };
+        // Over the list (not beside it: the other pane takes the page there).
+        let over = at.x >= list.x && at.x <= list.x + list.width && at.y >= list.y - EDGE_PX && at.y <= list.y + list.height + EDGE_PX;
+        g.target = if over { n0te_core::outline_drop::compute(&o.rows, &g.rows, node, at.x - g.start_x, at.y - list.y + scroll, LEVEL_PX) } else { None };
+        o.outline.drop_on = match &g.target {
+            Some(n0te_core::outline_drop::Target::Into(group)) => Some(group.clone()),
+            _ => o.outline.drop_on.take().filter(|t| t.is_empty()),
+        };
+        let near = over && (at.y < list.y + EDGE_PX || at.y > list.y + list.height - EDGE_PX);
+        if near && !g.scrolling {
+            g.scrolling = true;
+            return Task::done(om(Msg::EdgeScroll));
+        }
+        Task::none()
+    }
+
+    /// A step of the list scrolling by itself under a dragged row near its top or bottom; the
+    /// next one a moment later while the pointer stays there.
+    fn edge_scroll(&mut self) -> Task<Message> {
+        let ids = self.outline_ids();
+        let Some(o) = self.pane_mut() else { return Task::none() };
+        let now = o.outline.scroll.map_or(0.0, |s| s.0);
+        let Some(g) = o.outline.gap.as_mut() else { return Task::none() };
+        // The last step didn't move it (the top or the bottom): stop until the pointer moves.
+        if g.edge_from == Some(now) {
+            g.scrolling = false;
+            g.edge_from = None;
+            return Task::none();
+        }
+        let dy = match g.list {
+            Some(list) if g.at.y < list.y + EDGE_PX => -EDGE_STEP,
+            Some(list) if g.at.y > list.y + list.height - EDGE_PX => EDGE_STEP,
+            _ => {
+                g.scrolling = false;
+                g.edge_from = None;
+                return Task::none();
+            }
+        };
+        g.edge_from = Some(now);
+        use iced::advanced::widget::operation::scrollable::AbsoluteOffset;
+        let step = iced::widget::operation::scroll_by(ids.list(), AbsoluteOffset { x: 0.0, y: dy });
+        Task::batch([step, Task::perform(crate::search::after(std::time::Duration::from_millis(40)), |_| om(Msg::EdgeScroll))])
+    }
+
+    /// The dragged row `node` lets go in the gap `target`: it moves there (into a group: at
+    /// its end, the group opening if it was folded).
+    fn land_in_gap(&mut self, node: &str, target: n0te_core::outline_drop::Target) -> Task<Message> {
+        match target {
+            n0te_core::outline_drop::Target::Into(group) => self.move_node_to(node, &group),
+            n0te_core::outline_drop::Target::Gap { parent, index, .. } => {
+                self.edit_notebook(|nb| nb.move_node(node, parent.as_deref(), index));
+                Task::none()
+            }
+        }
     }
 
     /// A row dragged in the outline was let go over `target` (a row's node, "" = the end).

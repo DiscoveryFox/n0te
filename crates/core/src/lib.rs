@@ -17,6 +17,7 @@ pub mod inklines;
 pub mod laser;
 pub mod layout;
 pub mod notebook;
+pub mod outline_drop;
 pub mod pens;
 pub mod plot;
 pub mod scribble;

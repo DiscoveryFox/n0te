@@ -373,3 +373,81 @@ fn a_free_folder_name_counts_on() {
     assert_eq!(free_folder_path(["Uni/WS26"].into_iter(), "Uni", "Neuer Ordner"), "Uni/Neuer Ordner");
     assert_eq!(free_folder_path(["Uni/Neuer Ordner"].into_iter(), "Uni/", "Neuer Ordner"), "Uni/Neuer Ordner 2");
 }
+
+// --- 8: dragging pages in the outline ---------------------------------------------------------------
+
+/// The outline's rows as (node, depth, group) in order.
+fn outline_rows(h: &Harness) -> Vec<(String, u32, bool)> {
+    open(h)
+        .rows
+        .iter()
+        .map(|r| match r {
+            n0te_core::notebook::OutlineRow::Group { node, depth, .. } => (node.clone(), *depth, true),
+            n0te_core::notebook::OutlineRow::Sheet { node, depth, .. } => (node.clone(), *depth, false),
+        })
+        .collect()
+}
+
+/// Drags the row of `node` with the mouse to `to` (in steps), then lets go.
+fn drag_row(h: &mut Harness, node: &str, to: Point) {
+    let from = h.bounds_of(n0te_desktop::sidebar::page_id(node)).unwrap_or_else(|| panic!("row {node} shows")).center();
+    h.press_at(from);
+    for i in 1..=6 {
+        let k = i as f32 / 6.0;
+        h.move_to(Point::new(from.x + (to.x - from.x) * k, from.y + (to.y - from.y) * k));
+    }
+    h.release();
+}
+
+#[test]
+fn a_page_dragged_in_the_outline_lands_in_the_gap_and_the_sideways_move_picks_the_depth() {
+    let mut h = opened("outline-drag");
+    if !open(&h).sidebar {
+        h.message(Message::ToggleSidebar);
+    }
+    h.frame();
+    let rows = outline_rows(&h);
+    // The demo: a page, then an open group with pages in it.
+    assert!(!rows[0].2 && rows[1].2 && rows[2].1 == 1 && rows[3].1 == 1, "a page, then an open group: {rows:?}");
+    let (a, g, c1, c2) = (rows[0].0.clone(), rows[1].0.clone(), rows[2].0.clone(), rows[3].0.clone());
+    let row = |h: &mut Harness, n: &str| h.bounds_of(n0te_desktop::sidebar::page_id(n)).unwrap_or_else(|| panic!("row {n} shows"));
+    // The page into the gap between the group's first two pages: in the group, after the first.
+    let r1 = row(&mut h, &c1);
+    drag_row(&mut h, &a, Point::new(r1.center_x(), r1.y + r1.height * 0.9));
+    let rows = outline_rows(&h);
+    let pos = |rows: &[(String, u32, bool)], n: &str| rows.iter().position(|r| r.0 == n).unwrap();
+    assert_eq!(pos(&rows, &a), pos(&rows, &c1) + 1, "right after the first page: {rows:?}");
+    assert!(pos(&rows, &a) < pos(&rows, &c2) && rows[pos(&rows, &a)].1 == 1, "in the group");
+    assert!(open(&h).outline.gap.is_none(), "the drag is over");
+    // The group's last page a little down and one level to the left: out of it, right after it.
+    let gi = pos(&rows, &g);
+    let last = rows[gi + 1..].iter().take_while(|r| r.1 > 0).last().unwrap().0.clone();
+    let lb = row(&mut h, &last);
+    drag_row(&mut h, &last, Point::new(lb.center_x() - 40.0, lb.y + lb.height * 0.75));
+    let rows = outline_rows(&h);
+    let p = pos(&rows, &last);
+    assert_eq!(rows[p].1, 0, "at the top level now: {rows:?}");
+    let group_end = gi + 1 + rows[gi + 1..].iter().take_while(|r| r.1 > 0).count();
+    assert_eq!(p, group_end, "right after the group");
+}
+
+#[test]
+fn the_gap_in_the_outline_follows_the_rules_of_the_tablet() {
+    use n0te_core::outline_drop::{Target, compute};
+    let h = opened("outline-gap");
+    let o = open(&h);
+    let first = match &o.rows[0] {
+        n0te_core::notebook::OutlineRow::Sheet { node, .. } | n0te_core::notebook::OutlineRow::Group { node, .. } => node.clone(),
+    };
+    let bounds: std::collections::HashMap<String, (f32, f32)> = o
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(i, r)| match r {
+            n0te_core::notebook::OutlineRow::Sheet { node, .. } | n0te_core::notebook::OutlineRow::Group { node, .. } => (node.clone(), (i as f32 * 30.0, i as f32 * 30.0 + 30.0)),
+        })
+        .collect();
+    // Above everything: the first gap of the main column.
+    let t = compute(&o.rows, &bounds, &first, 0.0, -10.0, 24.0);
+    assert!(matches!(t, Some(Target::Gap { parent: None, index: 0, depth: 0, .. })), "{t:?}");
+}
