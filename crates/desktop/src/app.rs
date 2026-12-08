@@ -3574,11 +3574,11 @@ impl App {
         if record {
             let n = turned.len();
             let said = match (n, refused) {
-                (0, _) if nodes.len() == 1 => tr("Diese Seite dreht sich nicht (Board, oder PDF mit eingefügtem Platz)").to_string(),
+                (0, _) if nodes.len() == 1 => tr("Diese Seite dreht sich nicht (Board, Textseite oder PDF mit eingefügtem Platz)").to_string(),
                 (0, _) => tr("Keine dieser Seiten dreht sich").to_string(),
                 (1, 0) => tr("Seite gedreht").to_string(),
                 (n, 0) => trf("{} Seiten gedreht", &[&n]),
-                (n, r) => trf("{} Seiten gedreht · {} nicht (Board oder PDF mit eingefügtem Platz)", &[&n, &r]),
+                (n, r) => trf("{} Seiten gedreht · {} nicht (Board, Textseite oder PDF mit eingefügtem Platz)", &[&n, &r]),
             };
             self.say(said);
         }

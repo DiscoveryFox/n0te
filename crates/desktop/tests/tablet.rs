@@ -752,7 +752,7 @@ fn picked_pages_in_the_outline_turn_and_go_together() {
         .rows
         .iter()
         .filter_map(|r| match r {
-            n0te_core::notebook::OutlineRow::Sheet { node, sheet_id, spec, .. } if !spec.is_board() && spec.gaps.is_empty() => Some((node.clone(), sheet_id.clone(), spec.width)),
+            n0te_core::notebook::OutlineRow::Sheet { node, sheet_id, spec, .. } if !spec.is_board() && spec.gaps.is_empty() && spec.background != n0te_core::notebook::Background::Text => Some((node.clone(), sheet_id.clone(), spec.width)),
             _ => None,
         })
         .take(2)

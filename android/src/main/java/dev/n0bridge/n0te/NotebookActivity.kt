@@ -4046,8 +4046,8 @@ class NotebookActivity : ComponentActivity() {
             model?.turnPages(nodes, quarters) { r ->
                 when {
                     r == null -> flash("Drehen ging nicht")
-                    r.sheets.isEmpty() -> flash(if (nodes.size == 1) "Diese Seite dreht sich nicht (Board, oder PDF mit eingefügtem Platz)" else "Keine dieser Seiten dreht sich")
-                    else -> flash((if (r.sheets.size == 1) "Seite gedreht" else "${r.sheets.size} Seiten gedreht") + (if (r.refused > 0u) " · ${r.refused} nicht (Board oder PDF mit eingefügtem Platz)" else ""))
+                    r.sheets.isEmpty() -> flash(if (nodes.size == 1) "Diese Seite dreht sich nicht (Board, Textseite oder PDF mit eingefügtem Platz)" else "Keine dieser Seiten dreht sich")
+                    else -> flash((if (r.sheets.size == 1) "Seite gedreht" else "${r.sheets.size} Seiten gedreht") + (if (r.refused > 0u) " · ${r.refused} nicht (Board, Textseite oder PDF mit eingefügtem Platz)" else ""))
                 }
             }
         }

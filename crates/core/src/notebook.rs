@@ -765,6 +765,11 @@ impl Notebook {
         if before.is_board() {
             return Err(Error::Invalid("boards don't turn".into()));
         }
+        // A text page's body is laid out upright on its page: turned ink and tape would no
+        // longer lie on the lines they belong to.
+        if before.background == Background::Text {
+            return Err(Error::Invalid("text pages don't turn".into()));
+        }
         if !before.gaps.is_empty() {
             return Err(Error::Invalid("a PDF page with space inserted doesn't turn".into()));
         }
@@ -1371,6 +1376,8 @@ mod tests {
         assert!(other.sheet_specs().values().any(|s| s.pdf.is_some() && s.turns == 1 && s.width == 842.0));
         let (board, _) = nb.add_sheet(None, 2, &SheetSpec::board()).unwrap();
         assert!(nb.turn(&board, 1).is_err(), "boards don't turn");
+        let (text, _) = nb.add_sheet(None, 2, &SheetSpec::a4(Background::Text)).unwrap();
+        assert!(nb.turn(&text, 1).is_err(), "text pages don't turn");
         let (split, _) = nb.add_sheet(None, 3, &SheetSpec { pdf: Some(("c".repeat(64), 0)), gaps: vec![(100.0, 50.0)], height: 892.0, ..SheetSpec::a4(Background::Blank) }).unwrap();
         assert!(nb.turn(&split, 1).is_err(), "a PDF page split by space doesn't turn");
         let g = nb.add_group(None, 4, "G").unwrap();
