@@ -42,6 +42,8 @@ fn the_cloud_screens_show_every_state_and_ask_before_restoring() {
     std::fs::create_dir_all(&run).unwrap();
     // SAFETY: the only test in this binary, before any thread reads the environment.
     unsafe { std::env::set_var("XDG_RUNTIME_DIR", &run) };
+    // Test mode's switch in a scratch folder, not the machine's.
+    n0te_platform::diag::init(Some(run.join("diag")), "test");
     i18n::set(Lang::De);
     let root = std::env::temp_dir().join(format!("n0te-cloud-ui-{}", n0te_core::ids::new_id(9)));
     demo::save_into(&Library::open(&root).unwrap());
@@ -145,6 +147,23 @@ fn the_cloud_screens_show_every_state_and_ask_before_restoring() {
     h.frame();
     assert!(shows(&mut h, "Testmodus"));
     assert!(shows(&mut h, "Protokoll teilen"));
+    // A time limit (an hour unless chosen); the reminder and the end show over every screen.
+    // (Never switched on here: the switch is the machine's own test mode.)
+    assert!(shows(&mut h, "Wie lange") && shows(&mut h, "1 Stunde") && shows(&mut h, "Bis ich ihn ausschalte"));
+    h.message(Message::Cloud(Cloud::DiagMinutes(15)));
+    assert_eq!(h.app.cloud.diag_minutes, Some(15));
+    h.app.cloud.diag_banner = Some(n0te_desktop::cloud_ui::DiagBanner::Reminder(10));
+    h.message(Message::ShowSettings(false));
+    h.frame();
+    assert!(shows(&mut h, "Testmodus läuft seit 10 min – er zeichnet alles auf, was n0te tut"), "the reminder shows over the library");
+    assert!(shows(&mut h, "Ausschalten") && shows(&mut h, "Protokoll teilen"));
+    h.app.cloud.diag_banner = Some(n0te_desktop::cloud_ui::DiagBanner::Expired);
+    h.frame();
+    assert!(shows(&mut h, "Testmodus ist abgelaufen und jetzt aus."));
+    assert!(!shows(&mut h, "Ausschalten"), "off already");
+    h.message(Message::Cloud(Cloud::DiagBannerClose));
+    h.frame();
+    assert!(!shows(&mut h, "Testmodus ist abgelaufen und jetzt aus."));
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&run);
 }

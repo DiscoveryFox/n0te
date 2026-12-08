@@ -22,6 +22,24 @@ pub fn diag_set_enabled(on: bool) -> R<()> {
     diag::set_enabled(on).map_err(|e| N0teError::Failed { msg: e.to_string() })
 }
 
+/// Turns test mode on for `minutes` (0: until turned off), or off.
+#[uniffi::export]
+pub fn diag_set_enabled_for(on: bool, minutes: u32) -> R<()> {
+    diag::set_enabled_for(on, minutes as u64).map_err(|e| N0teError::Failed { msg: e.to_string() })
+}
+
+/// While on: [started, ends] (unix ms; ends 0: no limit); empty when off.
+#[uniffi::export]
+pub fn diag_times() -> Vec<u64> {
+    diag::times().map(|(s, e)| vec![s, e]).unwrap_or_default()
+}
+
+/// When test mode ran out of time (unix ms), told once; 0 if it didn't.
+#[uniffi::export]
+pub fn diag_take_expired() -> u64 {
+    diag::take_expired().unwrap_or(0)
+}
+
 #[uniffi::export]
 pub fn diag_enabled() -> bool {
     diag::enabled()

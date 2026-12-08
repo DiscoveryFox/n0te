@@ -48,7 +48,26 @@ pub struct State {
     pub diag: Option<Value>,
     /// Where the last shared record went.
     pub diag_file: Option<PathBuf>,
+    /// How long test mode stays on when switched on (minutes; 0: until switched off; None:
+    /// the default, an hour).
+    pub diag_minutes: Option<u64>,
+    /// The last five minutes reminded of (minutes since test mode went on).
+    pub diag_reminded: u64,
+    /// "Testmodus läuft seit …" or "… ist abgelaufen", over every screen until closed.
+    pub diag_banner: Option<DiagBanner>,
 }
+
+/// What the test mode banner says.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DiagBanner {
+    /// On for this many minutes.
+    Reminder(u64),
+    /// Its time ran out: it is off.
+    Expired,
+}
+
+/// Test mode's time limit unless chosen otherwise (minutes).
+pub const DIAG_DEFAULT_MINUTES: u64 = 60;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Confirm {
@@ -105,6 +124,11 @@ pub enum Msg {
     DiagShare,
     DiagShared(Result<PathBuf, String>),
     DiagClear,
+    /// How long test mode stays on (0: until switched off).
+    DiagMinutes(u64),
+    DiagBannerClose,
+    /// The chip: to SETTINGS › Diagnose.
+    DiagOpen,
 }
 
 fn msg(m: Msg) -> Message {
@@ -294,14 +318,30 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             st.diag = Some(serde_json::json!({ "on": n0te_platform::diag::enabled(), "events": events, "frames": frames, "bytes": bytes }));
         }
         Msg::DiagToggle(on) => {
-            if let Err(e) = n0te_platform::diag::set_enabled(on) {
+            let minutes = st.diag_minutes.unwrap_or(DIAG_DEFAULT_MINUTES);
+            if let Err(e) = n0te_platform::diag::set_enabled_for(on, minutes) {
                 st.error = Some(e.to_string());
             }
+            st.diag_reminded = 0;
+            st.diag_banner = None;
             // The service records too (same folder on computers; inside the app on the iPad).
-            let _ = crate::live::request(&["diag", if on { "on" } else { "off" }]);
+            let _ = crate::live::request(&["diag", if on { "on" } else { "off" }, &minutes.to_string()]);
             return Task::done(msg(Msg::DiagRefresh));
         }
+        Msg::DiagMinutes(m) => {
+            st.diag_minutes = Some(m);
+            // On already: the new limit counts from now.
+            if n0te_platform::diag::enabled() {
+                let _ = n0te_platform::diag::set_enabled_for(true, m);
+            }
+        }
+        Msg::DiagBannerClose => st.diag_banner = None,
+        Msg::DiagOpen => {
+            st.diag_banner = None;
+            return Task::batch([Task::done(Message::ShowSettings(true)), Task::done(Message::SettingsUi(crate::settings_ui::Msg::Section(crate::settings_ui::Section::Diagnose)))]);
+        }
         Msg::DiagShare => {
+            st.diag_banner = None;
             n0te_platform::diag::log("diag", "Protokoll wird geteilt");
             return Task::perform(async { export_record() }, |r| msg(Msg::DiagShared(r)));
         }
@@ -886,7 +926,21 @@ pub fn diag_view(app: &App) -> Element<'_, Message> {
         msg(Msg::DiagToggle(!on))
     )]
     .spacing(6);
+    // How long it stays on (a reminder every five minutes while it is).
+    let minutes = st.diag_minutes.unwrap_or(DIAG_DEFAULT_MINUTES);
+    col = col.push(container(caption(tr("Wie lange"))).padding([6, 16]));
+    col = col.push(choices(vec![
+        (tr("15 Minuten"), minutes == 15, msg(Msg::DiagMinutes(15))),
+        (tr("30 Minuten"), minutes == 30, msg(Msg::DiagMinutes(30))),
+        (tr("1 Stunde"), minutes == 60, msg(Msg::DiagMinutes(60))),
+        (tr("2 Stunden"), minutes == 120, msg(Msg::DiagMinutes(120))),
+        (tr("Bis ich ihn ausschalte"), minutes == 0, msg(Msg::DiagMinutes(0))),
+    ]));
     let mut inner = column![].spacing(8);
+    if let Some((start, end)) = n0te_platform::diag::times() {
+        let since = n0te_platform::local_time(start / 1000);
+        inner = inner.push(note(if end > 0 { trf("Läuft seit {}, geht um {} von selbst aus", &[&since, &n0te_platform::local_time(end / 1000)]) } else { trf("Läuft seit {}, ohne Zeitlimit", &[&since]) }));
+    }
     if let Some(d) = &st.diag {
         inner = inner.push(note(trf("{} Ereignisse · {} Bilder · {}", &[&d["events"].as_u64().unwrap_or(0), &d["frames"].as_u64().unwrap_or(0), &size(d["bytes"].as_u64().unwrap_or(0))])));
     }
@@ -912,16 +966,70 @@ pub fn diag_view(app: &App) -> Element<'_, Message> {
 
 // --- test mode: the record ---------------------------------------------------------------
 
-/// A tick a second while test mode is on (a picture of the window each time it changed).
+/// A tick a second while test mode is on (a picture of the window each time it changed), and
+/// one more when it went off (its time ran out: the app offers the record then).
 pub fn diag_ticks() -> iced::futures::stream::BoxStream<'static, ()> {
     use iced::futures::StreamExt;
     let (tx, rx) = iced::futures::channel::mpsc::unbounded();
     std::thread::spawn(move || {
-        while n0te_platform::diag::enabled() && tx.unbounded_send(()).is_ok() {
+        loop {
+            let on = n0te_platform::diag::enabled();
+            if tx.unbounded_send(()).is_err() || !on {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(1000));
         }
     });
     rx.boxed()
+}
+
+/// Every tick while test mode is on: a reminder every five minutes, and when its time ran out,
+/// that it is off (with "Protokoll teilen").
+pub fn diag_tick(app: &mut App) {
+    let st = &mut app.cloud;
+    if n0te_platform::diag::take_expired().is_some() {
+        st.diag_banner = Some(DiagBanner::Expired);
+        st.diag_reminded = 0;
+        return;
+    }
+    let Some((start, _)) = n0te_platform::diag::times() else { return };
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let mark = now.saturating_sub(start) / 60_000 / 5 * 5;
+    if mark >= 5 && mark > st.diag_reminded {
+        st.diag_reminded = mark;
+        st.diag_banner = Some(DiagBanner::Reminder(mark));
+    }
+}
+
+/// Over every screen: a chip while test mode is on (it leads to the settings), and the banner
+/// (a reminder every five minutes, or that it ran out).
+pub fn diag_layer(app: &App) -> Option<Element<'_, Message>> {
+    let times = n0te_platform::diag::times();
+    let banner = app.cloud.diag_banner;
+    if times.is_none() && banner.is_none() {
+        return None;
+    }
+    let mut col = column![].spacing(8);
+    if let Some(b) = banner {
+        let said = match b {
+            DiagBanner::Reminder(m) => trf("Testmodus läuft seit {} min – er zeichnet alles auf, was n0te tut", &[&m]),
+            DiagBanner::Expired => tr("Testmodus ist abgelaufen und jetzt aus.").to_string(),
+        };
+        let mut r = row![text(said).size(13).color(p().text)].spacing(6).align_y(Alignment::Center);
+        if b != DiagBanner::Expired {
+            r = r.push(ui::btn(tr("Ausschalten"), Kind::Quiet).padding([4, 8]).on_press(msg(Msg::DiagToggle(false))));
+        }
+        r = r.push(ui::btn(tr("Protokoll teilen"), Kind::Primary).padding([4, 8]).on_press(msg(Msg::DiagShare)));
+        r = r.push(button(ui::glyph(ui::Glyph::Close, p().muted, 14.0)).padding(5).on_press(msg(Msg::DiagBannerClose)).style(theme::ghost));
+        col = col.push(container(r).padding(iced::Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 16.0 }).max_width(760).style(ui::bar_style(20.0)));
+    }
+    if let Some((_, end)) = times {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        let label = if end > 0 { trf("Testmodus · noch {} min", &[&(end.saturating_sub(now) / 60_000 + 1)]) } else { tr("Testmodus läuft").to_string() };
+        let chip = button(row![text("●").size(12).color(p().accent), text(label).size(12).font(theme::meta_font()).color(p().text)].spacing(6).align_y(Alignment::Center)).padding([5, 12]).on_press(msg(Msg::DiagOpen)).style(theme::ghost);
+        col = col.push(container(chip).style(ui::bar_style(14.0)));
+    }
+    Some(container(col).align_bottom(Length::Fill).align_left(Length::Fill).padding(iced::Padding { bottom: 22.0, left: 16.0, ..iced::Padding::ZERO }).into())
 }
 
 /// Messages that only say that time passed or a picture is ready: not worth a line each.

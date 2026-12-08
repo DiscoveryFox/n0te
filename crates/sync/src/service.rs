@@ -539,8 +539,13 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
         "cloud" => serde_json::to_string(&engine.cloud_command(&args[1..]).map_err(e)?).unwrap_or_default(),
         // Test mode: on/off for every process of n0te here, or the record as a zip (JSON).
         "diag" => match args.get(1).map(String::as_str).unwrap_or("status") {
+            // on [minutes]: with a time limit (the apps write the switch themselves; this keeps it).
             "on" | "off" => {
-                n0te_platform::diag::set_enabled(args[1] == "on").map_err(|e| e.to_string())?;
+                match args.get(2).and_then(|m| m.parse::<u64>().ok()) {
+                    Some(m) if args[1] == "on" => n0te_platform::diag::set_enabled_for(true, m),
+                    _ => n0te_platform::diag::set_enabled(args[1] == "on"),
+                }
+                .map_err(|e| e.to_string())?;
                 serde_json::json!({ "on": n0te_platform::diag::enabled() }).to_string()
             }
             "export" => {

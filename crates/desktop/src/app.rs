@@ -2116,6 +2116,7 @@ impl App {
             Message::SettingsUi(m) => return crate::settings_ui::update(self, m),
             Message::Cloud(m) => return crate::cloud_ui::update(self, m),
             Message::DiagTick => {
+                crate::cloud_ui::diag_tick(self);
                 if let Some(id) = self.diag_window {
                     return iced::window::screenshot(id).map(Message::DiagShot);
                 }
@@ -4078,7 +4079,9 @@ impl App {
         };
         // What n0te said last, at the bottom (Android's toast; there is no status bar).
         let toast = library::toast(self).unwrap_or_else(|| Space::new().into());
-        let all = stack![base, scrim, overlay, toast];
+        // Test mode: its chip and reminders over every screen.
+        let diag = crate::cloud_ui::diag_layer(self).unwrap_or_else(|| Space::new().into());
+        let all = stack![base, scrim, overlay, toast, diag];
         // The iPad: clear of the screen's rounded corners, the home indicator and the keyboard.
         if crate::ios::supported() { container(all).padding(crate::ios::insets()).into() } else { all.into() }
     }

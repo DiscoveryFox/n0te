@@ -411,6 +411,14 @@ fun TestModeCard(activity: Activity, tick: Int, onChange: () -> Unit) {
         Toggle("Testmodus", "Zeichnet genau auf, was n0te tut: jede Berührung, jeder Knopf, Sync und Cloud, dazu etwa jede Sekunde ein Bild des Bildschirms – fast wie eine Bildschirmaufnahme", Diag.on) {
             Diag.setEnabled(!Diag.on); onChange()
         }
+        // How long it stays on (a reminder every five minutes while it is).
+        Caption("Wie lange", Modifier.padding(start = 16.dp, top = 6.dp))
+        val minutes = Diag.minutes
+        Choices(listOf(15 to "15 Minuten", 30 to "30 Minuten", 60 to "1 Stunde", 120 to "2 Stunden", 0 to "Bis ich ihn ausschalte").map { (m, l) -> Triple(l, minutes == m) { Diag.minutes = m; onChange() } })
+        Diag.times()?.let { (start, end) ->
+            val clock = java.text.SimpleDateFormat("HH:mm", java.util.Locale.GERMANY)
+            Note(if (end > 0) "Läuft seit ${clock.format(java.util.Date(start))}, geht um ${clock.format(java.util.Date(end))} von selbst aus" else "Läuft seit ${clock.format(java.util.Date(start))}, ohne Zeitlimit")
+        }
         val (events, frames, bytes) = Diag.summary().let { Triple(it.getOrElse(0) { 0 }, it.getOrElse(1) { 0 }, it.getOrElse(2) { 0 }) }
         Note("$events Ereignisse · $frames Bilder · ${size(bytes)}")
         Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

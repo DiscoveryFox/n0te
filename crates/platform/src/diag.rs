@@ -60,12 +60,34 @@ fn process() -> String {
     PROCESS.get().map(|m| m.lock().unwrap_or_else(|p| p.into_inner()).clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| "n0te".into())
 }
 
-/// Whether test mode is on (the switch file, looked at every couple of seconds).
+/// The switch file's contents: when test mode started and when it ends (ms; 0: no limit).
+/// Older versions wrote only the start.
+fn parse_on(text: &str) -> (u64, u64) {
+    let mut it = text.split_whitespace().map(|n| n.parse::<u64>().unwrap_or(0));
+    (it.next().unwrap_or(0), it.next().unwrap_or(0))
+}
+
+/// Whether test mode is on (the switch file, looked at every couple of seconds). Past its time
+/// limit it goes off here, for every process (the first to notice deletes the switch and leaves
+/// a note for the app, see [`take_expired`]).
 pub fn enabled() -> bool {
     let now = now_ms();
     let last = CHECKED.load(Ordering::Relaxed);
     if now.saturating_sub(last) >= RECHECK_MS && CHECKED.compare_exchange(last, now, Ordering::Relaxed, Ordering::Relaxed).is_ok() {
-        let on = dir().join("on").is_file();
+        let d = dir();
+        let mut on = false;
+        if let Ok(text) = fs::read_to_string(d.join("on")) {
+            let (_, end) = parse_on(&text);
+            if end > 0 && now >= end {
+                write_line("diag", "Testmodus nach Ablauf der Zeit aus");
+                let _ = fs::remove_file(d.join("on"));
+                let _ = fs::write(d.join("expired"), end.to_string());
+            } else {
+                on = true;
+            }
+        } else if d.join("on").is_file() {
+            on = true;
+        }
         let was = ON.swap(on, Ordering::Relaxed);
         if on && !was {
             session_header();
@@ -77,25 +99,62 @@ pub fn enabled() -> bool {
     ON.load(Ordering::Relaxed)
 }
 
-/// Turns test mode on or off for every process of n0te on this device. Turning it on starts a
-/// fresh record (the old one is deleted: a record is about one problem).
+/// Turns test mode on or off for every process of n0te on this device, without a time limit.
+/// Turning it on starts a fresh record (the old one is deleted: a record is about one problem);
+/// on while on already changes nothing (a limit set stays).
 pub fn set_enabled(on: bool) -> io::Result<()> {
+    if on && dir().join("on").is_file() {
+        return Ok(());
+    }
+    set_enabled_for(on, 0)
+}
+
+/// Turns test mode on for `minutes` (0: until it is turned off), or off. On again while on sets
+/// a new limit from now and keeps the record.
+pub fn set_enabled_for(on: bool, minutes: u64) -> io::Result<()> {
     let d = dir();
+    let _ = fs::remove_file(d.join("expired"));
     if on {
-        if !d.join("on").is_file() {
-            clear()?;
-        }
+        let started = match fs::read_to_string(d.join("on")) {
+            Ok(t) => parse_on(&t).0,
+            Err(_) => {
+                clear()?;
+                0
+            }
+        };
+        let now = now_ms();
+        let start = if started > 0 { started } else { now };
+        let end = if minutes > 0 { now + minutes * 60_000 } else { 0 };
         fs::create_dir_all(d.join("frames"))?;
-        fs::write(d.join("on"), now_ms().to_string())?;
+        fs::write(d.join("on"), format!("{start} {end}"))?;
     } else {
         let _ = fs::remove_file(d.join("on"));
     }
     CHECKED.store(0, Ordering::Relaxed);
     enabled();
     if on {
-        log("diag", "Testmodus an");
+        log("diag", if minutes > 0 { format!("Testmodus an für {minutes} min") } else { "Testmodus an, ohne Zeitlimit".into() });
     }
     Ok(())
+}
+
+/// While test mode is on: when it started and when it ends (unix ms; end 0: no limit).
+pub fn times() -> Option<(u64, u64)> {
+    if !enabled() {
+        return None;
+    }
+    let text = fs::read_to_string(dir().join("on")).ok()?;
+    let (start, end) = parse_on(&text);
+    Some((start, end))
+}
+
+/// Test mode ran out of time (and is off): when (unix ms), told once (to the app that offers
+/// to share the record then).
+pub fn take_expired() -> Option<u64> {
+    let path = dir().join("expired");
+    let at = fs::read_to_string(&path).ok()?.trim().parse().ok();
+    let _ = fs::remove_file(path);
+    at
 }
 
 /// Deletes the record (not the switch).
@@ -427,6 +486,27 @@ mod tests {
         assert_eq!(fs::metadata(d.join("log.jsonl")).unwrap().len(), before, "off again: nothing more");
         set_enabled(true).unwrap();
         assert!(summary().0 <= 2, "turning it on again starts a fresh record");
+        set_enabled(false).unwrap();
+
+        // A time limit: it says when it ends, on again (another process asking) keeps it, and
+        // once past it is off for everyone, with a note told once.
+        set_enabled_for(true, 30).unwrap();
+        let (start, end) = times().unwrap();
+        assert!(end >= start + 30 * 60_000 - 1000 && end <= now_ms() + 30 * 60_000, "{start} {end}");
+        set_enabled(true).unwrap();
+        assert_eq!(times().unwrap().1, end, "the limit stays");
+        assert_eq!(take_expired(), None);
+        fs::write(d.join("on"), format!("{start} {}", now_ms() - 1)).unwrap();
+        CHECKED.store(0, Ordering::Relaxed);
+        assert!(!enabled(), "past its time: off");
+        assert!(!d.join("on").exists());
+        assert!(take_expired().is_some());
+        assert_eq!(take_expired(), None, "told once");
+        // The switch as older versions write it: on, without a limit.
+        fs::write(d.join("on"), now_ms().to_string()).unwrap();
+        CHECKED.store(0, Ordering::Relaxed);
+        assert!(enabled());
+        assert_eq!(times().unwrap().1, 0);
         set_enabled(false).unwrap();
         fs::remove_dir_all(d).unwrap();
     }
