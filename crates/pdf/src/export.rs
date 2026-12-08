@@ -63,6 +63,30 @@ impl PdfEngine {
         Ok(self.assemble_locked(pages)?.save_to_bytes()?)
     }
 
+    /// [`PdfEngine::assemble`] with page `i` turned `turns[i]` more quarter turns clockwise (its
+    /// `/Rotate`; a page turned in n0te). Missing entries are 0.
+    pub fn assemble_turned(&self, pages: &[PageSource], turns: &[u8]) -> Result<Vec<u8>> {
+        use pdfium_render::prelude::PdfPageRenderRotation as R;
+        let _g = lock();
+        let doc = self.assemble_locked(pages)?;
+        for (i, &t) in turns.iter().enumerate().filter(|(_, t)| **t % 4 != 0) {
+            let mut page = doc.pages().get(i as i32)?;
+            let now = match page.rotation() {
+                Ok(R::Degrees90) => 1,
+                Ok(R::Degrees180) => 2,
+                Ok(R::Degrees270) => 3,
+                _ => 0,
+            };
+            page.set_rotation(match (now + t) % 4 {
+                1 => R::Degrees90,
+                2 => R::Degrees180,
+                3 => R::Degrees270,
+                _ => R::None,
+            });
+        }
+        Ok(doc.save_to_bytes()?)
+    }
+
     fn assemble_locked(&self, pages: &[PageSource]) -> Result<PdfDocument<'static>> {
         let pdfium = &self.e.pdfium;
 

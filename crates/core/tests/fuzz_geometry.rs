@@ -238,6 +238,7 @@ fn notebooks_and_layout_take_any_page_size() {
             spacing: r.nasty_f32(),
             pdf: if r.chance(30) { Some(("b".repeat(64), r.u64() as u32)) } else { None },
             gaps: (0..r.below(4)).map(|_| (r.nasty_f32(), r.nasty_f32())).collect(),
+            turns: r.below(5) as u8,
         };
         if let Ok((node, _)) = nb.add_sheet(None, r.below(10), &spec) {
             let _ = nb.add_side_sheet(&node, if r.chance(50) { Side::Left } else { Side::Right }, r.below(3), &spec);

@@ -225,7 +225,7 @@ fn bench_worker(e: &PdfEngine, path: &str) {
     );
     w.call(0, |d| d.get("doc").map(|_| ())).unwrap().unwrap(); // open once, outside the timings
     let pages = SAMPLE_PAGES.min(sizes.len() as u32);
-    let req = |page: u32, scale: f32, tile: Tile, prio: u32, generation: u64| TileRequest { doc: "doc".into(), page, scale, tile, priority: prio, view: 0, generation };
+    let req = |page: u32, scale: f32, tile: Tile, prio: u32, generation: u64| TileRequest { doc: "doc".into(), page, scale, tile, turns: 0, priority: prio, view: 0, generation };
     println!("== worker tiles from {name} ({TILE}² px, results through the sink)");
 
     for (label, zoom) in [("1600 px wide pages", 1.0f32), ("4x zoom", ZOOM)] {

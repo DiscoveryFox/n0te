@@ -62,6 +62,9 @@ pub struct TileRequest {
     /// Pixels per point; the page is `page_pixels(size, scale)` pixels.
     pub scale: f32,
     pub tile: Tile,
+    /// Quarter turns clockwise the page is drawn with (n0te: `SheetSpec::turns`); the page's
+    /// pixels are then those of the turned page.
+    pub turns: u8,
     /// Lower runs first.
     pub priority: u32,
     /// Generations are counted per view.
@@ -70,8 +73,8 @@ pub struct TileRequest {
 }
 
 impl TileRequest {
-    fn key(&self) -> (&str, u32, u32, Tile) {
-        (&self.doc, self.page, self.scale.to_bits(), self.tile)
+    fn key(&self) -> (&str, u32, u32, u8, Tile) {
+        (&self.doc, self.page, self.scale.to_bits(), self.turns, self.tile)
     }
 }
 
@@ -297,6 +300,7 @@ impl PdfWorker {
     /// only part that needs pdfium), then the ink is added on the calling thread.
     pub fn export(&self, priority: u32, sheets: &[ExportSheet]) -> Result<Vec<u8>> {
         let sources: Vec<SheetSource> = sheets.iter().map(|s| s.source.clone()).collect();
+        let turns: Vec<u8> = sheets.iter().map(|s| if matches!(s.source, SheetSource::Pdf { .. }) { s.turns % 4 } else { 0 }).collect();
         let bytes = self.call(priority, move |docs| -> Result<Vec<u8>> {
             // Keep every source open for the whole assembly, even beyond the LRU's capacity.
             let mut open: Vec<(&str, Arc<PdfDoc>)> = Vec::new();
@@ -316,7 +320,7 @@ impl PdfWorker {
                     SheetSource::Blank { width, height } => PageSource::Blank { width: *width, height: *height },
                 })
                 .collect();
-            docs.engine().assemble(&pages)
+            docs.engine().assemble_turned(&pages, &turns)
         })??;
         let strokes: Vec<Vec<Stroke>> = sheets.iter().map(|s| s.strokes.iter().map(|(p, b)| Stroke { points: p, brush: *b }).collect()).collect();
         let refs: Vec<&[Stroke]> = strokes.iter().map(Vec::as_slice).collect();
@@ -361,6 +365,10 @@ pub struct ExportSheet {
     /// Space inserted into a PDF page (`SheetSpec::gaps`): the page gets that much longer and
     /// its PDF splits there (see [`crate::ink_writer`]). Empty for other pages.
     pub gaps: Vec<(f32, f32)>,
+    /// A PDF page turned in n0te (`SheetSpec::turns`): the copied page's `/Rotate` turns that
+    /// many more quarter turns clockwise (ink, text and pictures are in the turned page's
+    /// coordinates, as the writer takes them).
+    pub turns: u8,
 }
 
 fn run(shared: &Shared, mut docs: Docs, sink: Box<Sink>) {
@@ -380,7 +388,7 @@ fn run(shared: &Shared, mut docs: Docs, sink: Box<Sink>) {
         };
         match work {
             Work::Tile(req) => {
-                let image = catch_unwind(AssertUnwindSafe(|| docs.get(&req.doc)?.render_tile(req.page, req.scale, req.tile)))
+                let image = catch_unwind(AssertUnwindSafe(|| docs.get(&req.doc)?.render_tile_turned(req.page, req.scale, req.turns, req.tile)))
                     .unwrap_or_else(|_| Err(Error::Worker("panic while rendering".into())));
                 let request = shared.lock().in_flight.take().unwrap_or(req);
                 let _ = catch_unwind(AssertUnwindSafe(|| sink(TileResult { request, image })));
@@ -397,7 +405,7 @@ mod tests {
     use super::*;
 
     fn req(doc: &str, x: u32, priority: u32, view: u32, generation: u64) -> TileRequest {
-        TileRequest { doc: doc.into(), page: 0, scale: 1.0, tile: Tile { x, y: 0, width: 8, height: 8 }, priority, view, generation }
+        TileRequest { doc: doc.into(), page: 0, scale: 1.0, tile: Tile { x, y: 0, width: 8, height: 8 }, turns: 0, priority, view, generation }
     }
 
     fn order(st: &mut State) -> Vec<(u32, u64)> {

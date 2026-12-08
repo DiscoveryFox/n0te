@@ -43,6 +43,10 @@ pub struct FfiTileRequest {
     pub priority: u32,
     pub view: u32,
     pub generation: u64,
+    /// Quarter turns clockwise the page is drawn with (`FfiSheetSpec.turns`): x, y, width and
+    /// height are then pixels of the turned page.
+    #[uniffi(default)]
+    pub turns: u8,
 }
 
 /// A rendered tile: `width * height * 4` bytes of RGBA, rows top to bottom, opaque (so it can
@@ -104,6 +108,7 @@ fn to_ffi_request(r: TileRequest) -> FfiTileRequest {
         priority: r.priority,
         view: r.view,
         generation: r.generation,
+        turns: r.turns,
     }
 }
 
@@ -113,6 +118,7 @@ fn from_ffi_request(r: FfiTileRequest) -> TileRequest {
         page: r.page,
         scale: r.scale,
         tile: Tile { x: r.x, y: r.y, width: r.width, height: r.height },
+        turns: r.turns % 4,
         priority: r.priority,
         view: r.view,
         generation: r.generation,
@@ -380,7 +386,7 @@ mod tests {
         assert!(nb.import_pdf(pdf.clone(), b"not a pdf".to_vec(), None, 0, 0).is_err());
 
         assert_eq!(pdf_page_pixels(595.0, 842.0, 2.0), vec![1190, 1684]);
-        let req = FfiTileRequest { blob: blob.clone(), page: 1, scale: 2.0, x: 0, y: 0, width: 256, height: 256, priority: 0, view: 0, generation: 1 };
+        let req = FfiTileRequest { blob: blob.clone(), page: 1, scale: 2.0, x: 0, y: 0, width: 256, height: 256, priority: 0, view: 0, generation: 1, turns: 0 };
         pdf.request_tiles(vec![req.clone(), FfiTileRequest { page: 9, ..req.clone() }]);
         let mut tiles: Vec<FfiTile> = (0..2).map(|_| rx.recv_timeout(Duration::from_secs(10)).unwrap()).collect();
         tiles.sort_by_key(|t| t.request.page);

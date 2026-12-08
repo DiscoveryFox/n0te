@@ -77,7 +77,7 @@ fn write(sheet: &n0te_ffi::SheetHandle, rng: &mut Rng, area: (f32, f32, f32, f32
 }
 
 fn spec(w: f32, h: f32, bg: FfiBackground, spacing: f32) -> FfiSheetSpec {
-    FfiSheetSpec { width: w, height: h, background: bg, spacing, pdf_blob: None, pdf_page: 0, gaps: vec![] }
+    FfiSheetSpec { width: w, height: h, background: bg, spacing, pdf_blob: None, pdf_page: 0, gaps: vec![], turns: 0 }
 }
 
 fn main() {

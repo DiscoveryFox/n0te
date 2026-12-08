@@ -184,6 +184,9 @@ pub struct FfiTextBox {
     pub w: f32,
     pub size: f32,
     pub text: String,
+    /// Turned about its top-left corner (radians, clockwise; core `turn`): typed upright.
+    #[uniffi(default)]
+    pub angle: f32,
 }
 
 /// An image on a page: a blob placed at (x, y), w × h page points.
@@ -199,6 +202,9 @@ pub struct FfiImage {
     /// like an image, drawn from [`plot_strokes`].
     #[uniffi(default)]
     pub plot: Option<FfiPlot>,
+    /// Turned about its middle (radians, clockwise; core `turn`).
+    #[uniffi(default)]
+    pub angle: f32,
 }
 
 /// How an object of a construction is drawn (see the core's `Style`). line: 0 solid, 1 dashed,
@@ -267,6 +273,9 @@ pub struct FfiPlot {
     pub align: bool,
     pub interactive: bool,
     pub objs: Vec<FfiObj>,
+    /// Turned about its middle (radians, clockwise); `set_plot` leaves the stored angle alone.
+    #[uniffi(default)]
+    pub angle: f32,
 }
 
 impl From<n0te_core::plot::Style> for FfiStyle {
@@ -373,6 +382,7 @@ impl From<n0te_core::plot::Plot> for FfiPlot {
             align: p.align,
             interactive: p.interactive,
             objs: p.objs.into_iter().map(|o| FfiObj { id: o.id, def: o.def, order: o.order, style: o.style.into() }).collect(),
+            angle: p.angle,
         }
     }
 }
@@ -407,6 +417,7 @@ impl From<FfiPlot> for n0te_core::plot::Plot {
             align: p.align,
             interactive: p.interactive,
             objs: p.objs.into_iter().map(|o| n0te_core::plot::Obj { id: o.id, def: o.def, order: o.order, style: o.style.into() }).collect(),
+            angle: p.angle,
         }
     }
 }
@@ -440,7 +451,7 @@ pub struct FfiObjInfo {
 /// A plot as ink (page points), ready to draw like strokes.
 #[uniffi::export]
 pub fn plot_strokes(plot: FfiPlot) -> Vec<FfiStroke> {
-    n0te_core::plot::render(&plot.into())
+    n0te_core::plot::render_turned(&plot.into())
         .into_iter()
         .map(|(brush, points)| to_ffi(n0te_core::sheet::Stroke { id: String::new(), bounds: n0te_core::sheet::bounds_of(&points, brush.width), brush, points }))
         .collect()
@@ -891,6 +902,10 @@ pub struct FfiSheetSpec {
     /// PDF as printed; `height` includes it.
     #[uniffi(default)]
     pub gaps: Vec<f32>,
+    /// PDF pages: quarter turns clockwise the PDF is drawn with (core `SheetSpec::turns`);
+    /// width × height are the page as turned.
+    #[uniffi(default)]
+    pub turns: u8,
 }
 
 fn pairs(v: &[f32]) -> Vec<(f32, f32)> {
@@ -904,7 +919,7 @@ fn flat(v: &[(f32, f32)]) -> Vec<f32> {
 impl From<FfiSheetSpec> for SheetSpec {
     fn from(s: FfiSheetSpec) -> Self {
         let gaps = pairs(&s.gaps);
-        SheetSpec { width: s.width, height: s.height, background: s.background.into(), spacing: s.spacing, pdf: s.pdf_blob.map(|b| (b, s.pdf_page)), gaps }
+        SheetSpec { width: s.width, height: s.height, background: s.background.into(), spacing: s.spacing, pdf: s.pdf_blob.map(|b| (b, s.pdf_page)), gaps, turns: s.turns % 4 }
     }
 }
 
@@ -915,6 +930,13 @@ pub struct FfiBand {
     pub src: f32,
     pub len: f32,
     pub dst: f32,
+}
+
+/// Where page point (x, y) of a PDF page is on the PDF page as printed (upright, without
+/// inserted space: where its links and text are): [x, y], empty in inserted space.
+#[uniffi::export]
+pub fn pdf_point(spec: FfiSheetSpec, x: f32, y: f32) -> Vec<f32> {
+    SheetSpec::from(spec).pdf_point(x, y).map(|(a, b)| vec![a, b]).unwrap_or_default()
 }
 
 /// How a page's background lies on it: one band, one more per gap of inserted space.
@@ -967,7 +989,7 @@ impl From<SheetSpec> for FfiSheetSpec {
             None => (None, 0),
         };
         let gaps = flat(&s.gaps);
-        FfiSheetSpec { width: s.width, height: s.height, background: s.background.into(), spacing: s.spacing, pdf_blob, pdf_page, gaps }
+        FfiSheetSpec { width: s.width, height: s.height, background: s.background.into(), spacing: s.spacing, pdf_blob, pdf_page, gaps, turns: s.turns }
     }
 }
 
@@ -1404,7 +1426,7 @@ pub fn run_core_bench(root: String) -> R<BenchResult> {
     let t = Instant::now();
     let nb = lib.clone().create_notebook("Bench".into())?;
     let mut group = None;
-    let a4 = FfiSheetSpec { width: 595.0, height: 842.0, background: FfiBackground::Grid, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![] };
+    let a4 = FfiSheetSpec { width: 595.0, height: 842.0, background: FfiBackground::Grid, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![], turns: 0 };
     let mut first_sheet = String::new();
     for i in 0..500u32 {
         if i % 25 == 0 {

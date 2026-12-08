@@ -2,7 +2,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
-use pdfium_render::prelude::{PdfBitmap, PdfBitmapFormat, PdfColor, PdfPage, PdfRenderConfig};
+use pdfium_render::prelude::{PdfBitmap, PdfBitmapFormat, PdfColor, PdfPage, PdfPageRenderRotation, PdfRenderConfig};
 
 use crate::{Error, PageSize, PdfDoc, Result, lock};
 
@@ -70,15 +70,36 @@ impl PdfDoc {
     /// Like [`PdfDoc::render_tile`], into a caller-owned RGBA buffer of exactly
     /// `tile.width * tile.height * 4` bytes (lets a tile cache reuse its buffers).
     pub fn render_tile_into(&self, page: u32, scale: f32, tile: Tile, out: &mut [u8]) -> Result<()> {
+        self.render_tile_into_turned(page, scale, 0, tile, out)
+    }
+
+    /// Renders `tile` of the page turned `turns` quarter turns clockwise (n0te: a PDF page the
+    /// user turned, `SheetSpec::turns`) and drawn at `scale`: the page is then
+    /// `page_pixels(turned size, scale)` pixels, its width and height swapped for odd turns.
+    pub fn render_tile_turned(&self, page: u32, scale: f32, turns: u8, tile: Tile) -> Result<Rgba> {
+        check_size(tile)?;
+        let mut data = vec![0u8; tile.width as usize * tile.height as usize * 4];
+        self.render_tile_into_turned(page, scale, turns, tile, &mut data)?;
+        Ok(Rgba { width: tile.width, height: tile.height, data })
+    }
+
+    /// [`PdfDoc::render_tile_turned`] into a caller-owned buffer.
+    pub fn render_tile_into_turned(&self, page: u32, scale: f32, turns: u8, tile: Tile, out: &mut [u8]) -> Result<()> {
         if !(scale.is_finite() && scale > 0.0) {
             return Err(Error::Invalid(format!("bad scale {scale}")));
         }
         let _g = lock();
-        let full = page_pixels(self.size_locked(page)?, scale);
-        self.render_locked(page, full, tile, out)
+        let size = self.size_locked(page)?;
+        let size = if turns % 2 == 1 { PageSize { width: size.height, height: size.width } } else { size };
+        let full = page_pixels(size, scale);
+        self.render_locked_turned(page, full, tile, out, turns % 4)
     }
 
     fn render_locked(&self, page: u32, full: (u32, u32), tile: Tile, out: &mut [u8]) -> Result<()> {
+        self.render_locked_turned(page, full, tile, out, 0)
+    }
+
+    fn render_locked_turned(&self, page: u32, full: (u32, u32), tile: Tile, out: &mut [u8], turns: u8) -> Result<()> {
         // Checked sums: x + width past u32 must not wrap around into the page.
         let inside = |at: u32, len: u32, max: u32| at.checked_add(len).is_some_and(|end| end <= max);
         if tile.width == 0 || tile.height == 0 || !inside(tile.x, tile.width, full.0) || !inside(tile.y, tile.height, full.1) {
@@ -94,12 +115,12 @@ impl PdfDoc {
         let (mx, my) = (TILE_OVERSCAN.min(tile.x), TILE_OVERSCAN.min(tile.y));
         self.with_page(page, |p| {
             if mx == 0 && my == 0 {
-                return render_into(p, full, tile, out);
+                return render_into(p, full, tile, out, turns);
             }
             let wide = Tile { x: tile.x - mx, y: tile.y - my, width: tile.width + mx, height: tile.height + my };
             let mut scratch = SCRATCH.lock().unwrap_or_else(PoisonError::into_inner);
             scratch.resize(wide.width as usize * wide.height as usize * 4, 0);
-            render_into(p, full, wide, &mut scratch)?;
+            render_into(p, full, wide, &mut scratch, turns)?;
             let (row, wide_row) = (tile.width as usize * 4, wide.width as usize * 4);
             for (y, dst) in out.chunks_exact_mut(row).enumerate() {
                 let src = (y + my as usize) * wide_row + mx as usize * 4;
@@ -130,11 +151,18 @@ pub const TILE_OVERSCAN: u32 = 64;
 /// Reused buffer for overscanned tiles (only touched under the crate lock).
 static SCRATCH: Mutex<Vec<u8>> = Mutex::new(Vec::new());
 
-/// Renders `tile` of the page laid out at `full` pixels straight into `out`; pdfium clips to the
-/// bitmap.
-fn render_into(p: &PdfPage, full: (u32, u32), tile: Tile, out: &mut [u8]) -> Result<()> {
+/// Renders `tile` of the page laid out at `full` pixels (turned `turns` quarter turns clockwise:
+/// `full` is the turned page) straight into `out`; pdfium clips to the bitmap.
+fn render_into(p: &PdfPage, full: (u32, u32), tile: Tile, out: &mut [u8], turns: u8) -> Result<()> {
     let mut bitmap = PdfBitmap::from_bytes(tile.width as i32, tile.height as i32, PdfBitmapFormat::BGRA, out)?;
+    let rotation = match turns % 4 {
+        1 => PdfPageRenderRotation::Degrees90,
+        2 => PdfPageRenderRotation::Degrees180,
+        3 => PdfPageRenderRotation::Degrees270,
+        _ => PdfPageRenderRotation::None,
+    };
     let config = PdfRenderConfig::new()
+        .rotate(rotation, false)
         .set_fixed_size(full.0 as i32, full.1 as i32)
         .set_origin(-(tile.x as i32), -(tile.y as i32))
         .set_reverse_byte_order(true) // BGRA -> RGBA

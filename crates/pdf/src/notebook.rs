@@ -115,7 +115,7 @@ fn place(nb: &Notebook, pdf: &StoredPdf, parts: &[Part], parent: Option<&str>, m
         match part {
             Part::Page { page, title } => {
                 let Some(&size) = pdf.pages.get(*page as usize) else { continue };
-                let spec = SheetSpec { width: size.width, height: size.height, background: Background::Blank, spacing: 20.0, pdf: Some((pdf.blob.clone(), *page)), gaps: Vec::new() };
+                let spec = SheetSpec { width: size.width, height: size.height, background: Background::Blank, spacing: 20.0, pdf: Some((pdf.blob.clone(), *page)), gaps: Vec::new(), turns: 0 };
                 let (node, sheet_id) = nb.add_sheet(parent, index, &spec)?;
                 if let Some(t) = title {
                     nb.set_title_of(&node, t)?;
@@ -137,7 +137,7 @@ fn place(nb: &Notebook, pdf: &StoredPdf, parts: &[Part], parent: Option<&str>, m
 pub fn add_pdf_sheets(nb: &Notebook, pdf: &StoredPdf, parent: Option<&str>, index: usize) -> Result<Vec<ImportedSheet>> {
     let mut out = Vec::with_capacity(pdf.pages.len());
     for (i, &size) in pdf.pages.iter().enumerate() {
-        let spec = SheetSpec { width: size.width, height: size.height, background: Background::Blank, spacing: 20.0, pdf: Some((pdf.blob.clone(), i as u32)), gaps: Vec::new() };
+        let spec = SheetSpec { width: size.width, height: size.height, background: Background::Blank, spacing: 20.0, pdf: Some((pdf.blob.clone(), i as u32)), gaps: Vec::new(), turns: 0 };
         let (node, sheet_id) = nb.add_sheet(parent, index.saturating_add(i), &spec)?;
         out.push(ImportedSheet { node, sheet_id, page: i as u32, size });
     }
@@ -198,9 +198,9 @@ pub fn export_sheets_with_images(
         let spec = &specs[&id];
         let (strokes, boxes, imgs) = content(&id)?;
         let mut images: Vec<crate::ink_writer::PdfImage> =
-            imgs.into_iter().filter_map(|i| blob(&i.blob).map(|jpeg| crate::ink_writer::PdfImage { jpeg, x: i.x, y: i.y, w: i.w, h: i.h })).collect();
+            imgs.into_iter().filter_map(|i| blob(&i.blob).map(|jpeg| crate::ink_writer::PdfImage { jpeg, x: i.x, y: i.y, w: i.w, h: i.h, angle: i.angle })).collect();
         let mut ink: Vec<(Vec<InkPoint>, Brush)> = strokes.into_iter().map(|s| (s.points, s.brush)).collect();
-        let mut texts: Vec<crate::text_layout::PdfText> = boxes.into_iter().filter(|t| !t.text.trim().is_empty()).map(|t| crate::text_layout::PdfText { x: t.x, y: t.y, w: t.w, size: t.size, text: t.text }).collect();
+        let mut texts: Vec<crate::text_layout::PdfText> = boxes.into_iter().filter(|t| !t.text.trim().is_empty()).map(|t| crate::text_layout::PdfText { x: t.x, y: t.y, w: t.w, size: t.size, text: t.text, angle: t.angle }).collect();
         let mut paper = (spec.pdf.is_none() && !spec.is_board()).then_some(crate::ink_writer::Paper { background: spec.background, spacing: spec.spacing, origin: (0.0, 0.0) });
         let source = match &spec.pdf {
             Some((blob, page)) => SheetSource::Pdf { doc: blob.clone(), page: *page },
@@ -217,7 +217,7 @@ pub fn export_sheets_with_images(
         };
         // Space inserted into a PDF page splits its PDF; other pages are simply as long as they are.
         let gaps = if spec.pdf.is_some() { spec.gaps.clone() } else { Vec::new() };
-        out.push(ExportSheet { source, strokes: ink, paper, texts, images, gaps });
+        out.push(ExportSheet { source, strokes: ink, paper, texts, images, gaps, turns: spec.turns });
     }
     Ok(out)
 }
@@ -283,8 +283,8 @@ mod tests {
         let content = |_: &str| -> Result<(Vec<sheet::Stroke>, Vec<sheet::TextBox>, Vec<sheet::ImageObj>)> {
             Ok((
                 vec![stroke(0.0, 0.0)],
-                vec![sheet::TextBox { id: "t".into(), x: -300.0, y: -200.0, w: 200.0, size: 14.0, text: "Hallo\nzwei Zeilen".into() }],
-                vec![sheet::ImageObj { id: "i".into(), blob: "b".into(), x: 900.0, y: 700.0, w: 300.0, h: 200.0 }],
+                vec![sheet::TextBox { id: "t".into(), x: -300.0, y: -200.0, w: 200.0, size: 14.0, text: "Hallo\nzwei Zeilen".into(), angle: 0.0 }],
+                vec![sheet::ImageObj { id: "i".into(), blob: "b".into(), x: 900.0, y: 700.0, w: 300.0, h: 200.0, angle: 0.0 }],
             ))
         };
         let pages = export_sheets_with_images(&nb, Some(&[board]), ExportOrder::Inline, content, |_| Some(vec![0xFF, 0xD8])).unwrap();

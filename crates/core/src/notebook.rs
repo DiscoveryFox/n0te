@@ -24,6 +24,10 @@ pub struct SheetSpec {
     /// Blank space inserted into a PDF page (sorted): at `.0` page points down the PDF as
     /// printed, `.1` points of empty paper, the rest of the PDF below. `height` includes them.
     pub gaps: Vec<(f32, f32)>,
+    /// PDF pages: quarter turns clockwise the PDF is drawn with (0–3, [`Notebook::turn`]);
+    /// `width` × `height` are the page as turned. "Down the PDF as printed" for the gaps means
+    /// down the turned PDF. Other pages turn their content only (0 here).
+    pub turns: u8,
 }
 
 /// A stretch of the background and where it lies on the page: from `src` (page points down
@@ -37,10 +41,10 @@ pub struct Band {
 
 impl SheetSpec {
     pub fn a4(background: Background) -> Self {
-        SheetSpec { width: 595.0, height: 842.0, background, spacing: 20.0, pdf: None, gaps: Vec::new() }
+        SheetSpec { width: 595.0, height: 842.0, background, spacing: 20.0, pdf: None, gaps: Vec::new(), turns: 0 }
     }
     pub fn board() -> Self {
-        SheetSpec { width: 0.0, height: 0.0, background: Background::Dots, spacing: 24.0, pdf: None, gaps: Vec::new() }
+        SheetSpec { width: 0.0, height: 0.0, background: Background::Dots, spacing: 24.0, pdf: None, gaps: Vec::new(), turns: 0 }
     }
     pub fn is_board(&self) -> bool {
         self.width <= 0.0 || self.height <= 0.0
@@ -67,6 +71,13 @@ impl SheetSpec {
     /// inserted into it.
     pub fn base_y(&self, y: f32) -> Option<f32> {
         self.bands().into_iter().find(|b| y >= b.dst && y < b.dst + b.len).map(|b| b.src + y - b.dst)
+    }
+
+    /// Where page point (x, y) is on the PDF page as printed (upright, without inserted space:
+    /// how a PDF's links and text are placed); None in inserted space.
+    pub fn pdf_point(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        let y = self.base_y(y)?;
+        Some(crate::turn::page_point((4 - self.turns % 4) % 4, self.width, self.base_height(), x, y))
     }
 
     /// Where height `base` of the PDF page is on this sheet (inserted space pushes it down).
@@ -357,6 +368,9 @@ const K_SPACING: &str = "spacing";
 const K_PDF: &str = "pdf";
 const K_PDF_PAGE: &str = "pdf_page";
 const K_GAPS: &str = "gaps";
+/// PDF pages turned ([`SheetSpec::turns`]): apps that predate it draw the PDF upright, squeezed
+/// into the turned page (the ink, text and pictures on it are where they belong).
+const K_TURNS: &str = "turns";
 
 fn gaps_text(gaps: &[(f32, f32)]) -> String {
     gaps.iter().map(|(a, h)| format!("{a}:{h}")).collect::<Vec<_>>().join(";")
@@ -575,6 +589,9 @@ impl Notebook {
             if !spec.gaps.is_empty() {
                 m.insert(K_GAPS, gaps_text(&spec.gaps))?;
             }
+            if spec.turns % 4 != 0 {
+                m.insert(K_TURNS, (spec.turns % 4) as i64)?;
+            }
         }
         if let Some(s) = side {
             m.insert(K_SIDE, s.as_str())?;
@@ -680,6 +697,46 @@ impl Notebook {
         Ok(())
     }
 
+    /// Turns a sheet by `quarters` quarter turns clockwise (−1: one back), as a page of paper
+    /// turns: width and height swap for odd turns and a PDF page draws its PDF turned
+    /// ([`SheetSpec::turns`]). What is on it turns with it: that is the caller's part, in the
+    /// sheet's own document ([`crate::sheet::Sheet::turn_page`] with the size before, which this
+    /// returns: the sheet id and the spec before and after). Boards don't turn, nor do PDF pages
+    /// with space inserted (their PDF is split across the page).
+    pub fn turn(&self, node: &str, quarters: i32) -> Result<(String, SheetSpec, SheetSpec)> {
+        let id = self.node(node)?;
+        if self.kind(id) != "sheet" {
+            return Err(Error::Invalid("only sheets turn".into()));
+        }
+        let before = self.spec(id);
+        if before.is_board() {
+            return Err(Error::Invalid("boards don't turn".into()));
+        }
+        if !before.gaps.is_empty() {
+            return Err(Error::Invalid("a PDF page with space inserted doesn't turn".into()));
+        }
+        let q = crate::turn::quarters(quarters);
+        let mut after = before.clone();
+        if q % 2 == 1 {
+            (after.width, after.height) = (before.height, before.width);
+        }
+        if before.pdf.is_some() {
+            after.turns = (before.turns + q) % 4;
+        }
+        let sheet = self.meta_string(id, K_SHEET);
+        if q == 0 {
+            return Ok((sheet, before, after));
+        }
+        let m = self.tree.get_meta(id)?;
+        m.insert(K_W, after.width as f64)?;
+        m.insert(K_H, after.height as f64)?;
+        if before.pdf.is_some() {
+            m.insert(K_TURNS, after.turns as i64)?;
+        }
+        self.commit();
+        Ok((sheet, before, after))
+    }
+
     /// Space inserted into or taken out of a sheet (see [`plan_space`]): its new height and,
     /// for a PDF page, where its background splits. Also what undoing that puts back.
     pub fn reshape(&self, node: &str, height: f32, gaps: &[(f32, f32)]) -> Result<()> {
@@ -701,6 +758,32 @@ impl Notebook {
         m.insert(K_GAPS, gaps_text(gaps))?;
         self.commit();
         Ok(())
+    }
+
+    /// Moves several nodes (groups or main sheets) to `index` under `parent` (None = main
+    /// column), one after the other in the order given (the outline's picked pages, kept in
+    /// their order); nodes that can't go there (side sheets, a group into itself) stay. How many
+    /// moved.
+    pub fn move_nodes(&self, nodes: &[String], parent: Option<&str>, index: usize) -> Result<usize> {
+        let p = self.parent_for_new(parent)?;
+        let mut at = index.min(self.child_count(p));
+        let mut moved = 0;
+        for node in nodes {
+            // Already under the parent before the place: taking it out moves the place up one.
+            let before = self.node(node).ok().and_then(|id| {
+                let kids = self.tree.children(p).unwrap_or_default();
+                kids.iter().position(|k| *k == id)
+            });
+            let target = match before {
+                Some(i) if i < at => at - 1,
+                _ => at,
+            };
+            if self.move_node(node, parent, target).is_ok() {
+                moved += 1;
+                at = target + 1;
+            }
+        }
+        Ok(moved)
     }
 
     /// Deletes a node with everything under it (a sheet takes its side sheets along).
@@ -870,6 +953,7 @@ impl Notebook {
             height: num(K_H),
             background: Background::parse(&self.meta_string(id, K_BG)),
             spacing: num(K_SPACING),
+            turns: if pdf.is_some() { (self.meta_f64(id, K_TURNS) as i64).rem_euclid(4) as u8 } else { 0 },
             pdf,
             gaps: parse_gaps(&self.meta_string(id, K_GAPS)),
         }
@@ -1155,6 +1239,59 @@ mod tests {
         // It syncs like every other change.
         let other = Notebook::load(2, &nb.snapshot().unwrap()).unwrap();
         assert!(other.sheet_specs().values().any(|s| (s.width, s.height) == (842.0, 595.0)));
+    }
+
+    #[test]
+    fn a_page_turns_by_quarters_pdf_pages_too_but_not_boards_or_split_pdf_pages() {
+        let nb = Notebook::create(1, "Drehen").unwrap();
+        let (plain, sheet) = nb.add_sheet(None, 0, &SheetSpec::a4(Background::Lines)).unwrap();
+        let (id, before, after) = nb.turn(&plain, 1).unwrap();
+        assert_eq!(id, sheet);
+        assert_eq!((before.width, before.height, after.width, after.height, after.turns), (595.0, 842.0, 842.0, 595.0, 0), "plain pages only swap their size");
+        assert_eq!(nb.turn(&plain, 2).unwrap().2.width, 842.0, "half a turn keeps the size");
+        let (pdf, _) = nb.add_sheet(None, 1, &SheetSpec { pdf: Some(("b".repeat(64), 0)), ..SheetSpec::a4(Background::Blank) }).unwrap();
+        let (_, _, a) = nb.turn(&pdf, -1).unwrap();
+        assert_eq!((a.width, a.height, a.turns), (842.0, 595.0, 3), "a quarter back is three forward");
+        nb.turn(&pdf, 1).unwrap();
+        let spec = nb.sheet_specs().into_values().find(|s| s.pdf.is_some()).unwrap();
+        assert_eq!((spec.width, spec.turns), (595.0, 0), "upright again");
+        nb.turn(&pdf, 1).unwrap();
+        // Another device (and a copy loaded again) sees the turned PDF page.
+        let other = Notebook::load(2, &nb.snapshot().unwrap()).unwrap();
+        assert!(other.sheet_specs().values().any(|s| s.pdf.is_some() && s.turns == 1 && s.width == 842.0));
+        let (board, _) = nb.add_sheet(None, 2, &SheetSpec::board()).unwrap();
+        assert!(nb.turn(&board, 1).is_err(), "boards don't turn");
+        let (split, _) = nb.add_sheet(None, 3, &SheetSpec { pdf: Some(("c".repeat(64), 0)), gaps: vec![(100.0, 50.0)], height: 892.0, ..SheetSpec::a4(Background::Blank) }).unwrap();
+        assert!(nb.turn(&split, 1).is_err(), "a PDF page split by space doesn't turn");
+        let g = nb.add_group(None, 4, "G").unwrap();
+        assert!(nb.turn(&g, 1).is_err());
+        // Turned pages undo as one page edit.
+        nb.undoable(|n| n.turn(&plain, 1).map(|_| ())).unwrap();
+        assert!(nb.undo().unwrap());
+        assert!(nb.sheet_specs().values().any(|s| s.pdf.is_none() && !s.is_board() && s.width == 842.0));
+    }
+
+    #[test]
+    fn picked_pages_move_together_in_their_order() {
+        let nb = Notebook::create(1, "Mehrere").unwrap();
+        let a4 = SheetSpec::a4(Background::Grid);
+        let nodes: Vec<NodeId> = (0..5).map(|i| nb.add_sheet(None, i, &a4).unwrap().0).collect();
+        for (i, t) in ["A", "B", "C", "D", "E"].iter().enumerate() {
+            nb.set_title_of(&nodes[i], t).unwrap();
+        }
+        let g = nb.add_group(None, 5, "G").unwrap();
+        let names = |nb: &Notebook| nb.outline(true).into_iter().map(|r| match r { OutlineRow::Group { title, .. } | OutlineRow::Sheet { title, .. } => title }).collect::<Vec<_>>();
+        // B and D into the group, in their order.
+        assert_eq!(nb.move_nodes(&[nodes[1].clone(), nodes[3].clone()], Some(&g), 0).unwrap(), 2);
+        assert_eq!(names(&nb), ["A", "C", "E", "G", "B", "D"]);
+        // E and A to the start of the main column: E first.
+        assert_eq!(nb.move_nodes(&[nodes[4].clone(), nodes[0].clone()], None, 0).unwrap(), 2);
+        assert_eq!(names(&nb), ["E", "A", "C", "G", "B", "D"]);
+        // A and C to the end (after the group), A first; as one undo step.
+        nb.undoable(|n| n.move_nodes(&[nodes[0].clone(), nodes[2].clone()], None, usize::MAX)).unwrap();
+        assert_eq!(names(&nb), ["E", "G", "B", "D", "A", "C"]);
+        assert!(nb.undo().unwrap());
+        assert_eq!(names(&nb), ["E", "A", "C", "G", "B", "D"]);
     }
 
     #[test]
