@@ -25,8 +25,8 @@
 //! `view`). Its newest picture is [`WebView::frame`] (RGBA plus [`FrameInfo`]; `frame_seq` counts
 //! up with every new one, [`Frame::jpeg`] makes a smaller JPEG); the app hears of new pictures
 //! as `Message::Web(pane::Msg::Changed)` (from [`subscription`]), the place to send them on. A
-//! guest's input goes in with [`WebView::input`] after core's `WebInput::guest_safe` (the
-//! position is clamped into the page there).
+//! guest's input goes in with [`WebView::guest_input`] after core's `webshare::for_guest`: it never
+//! counts as the owner's gesture, so links and downloads it causes are asked about ([`Outside`]).
 
 pub mod pane;
 
@@ -148,8 +148,8 @@ pub struct State {
     pub cursor: Cursor,
     /// The page's focus is somewhere text can be typed (the on-screen keyboard may show).
     pub editable: bool,
-    /// Links the page sent to the system (mail, phone …, downloads): the app opens them.
-    pub outside: Vec<String>,
+    /// Links and downloads the page asks to hand to the system: the pane opens them or asks.
+    pub outside: Vec<Outside>,
     /// The engine stopped working (why).
     pub failed: Option<String>,
 }
@@ -225,6 +225,55 @@ pub struct WebView {
     engine: Box<dyn Engine>,
     /// The size last asked for (so the same size isn't asked again every frame).
     size: Mutex<(u32, u32, f32)>,
+    /// When the owner's own and a guest's last press or key came.
+    gestures: Mutex<(Option<Instant>, Option<Instant>)>,
+}
+
+/// A press, a release, a key or text: what makes a page's request the person's own.
+fn is_gesture(i: &WebInput) -> bool {
+    matches!(i, WebInput::Pointer { phase: Phase::Down | Phase::Up, .. } | WebInput::Key { down: true, .. } | WebInput::Text(_))
+}
+
+/// How long after the owner's click or key the page's request still counts as theirs.
+pub const GESTURE_WINDOW: Duration = Duration::from_secs(3);
+
+/// At most this many inputs of a page wait for its engine (Linux): beyond that the oldest go, so
+/// a flood of input can neither freeze the pane nor grow without end.
+pub const MAX_BACKLOG: usize = 256;
+
+static BACKLOG_PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// An engine's input backlog was `n` long just now.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn note_backlog(n: usize) {
+    BACKLOG_PEAK.fetch_max(n, Ordering::Relaxed);
+}
+
+/// The longest input backlog a page had so far (tests: never above [`MAX_BACKLOG`]).
+pub fn backlog_peak() -> usize {
+    BACKLOG_PEAK.load(Ordering::Relaxed)
+}
+
+/// Something a page asks to hand to the system: a link (mail, phone, maps, store; only after a
+/// click in the page, the engine sees to that) or a download (for the browser). It leaves n0te
+/// by itself only after the owner's own click or key and never while the page is shared; else
+/// the pane asks the owner.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outside {
+    pub url: String,
+    pub download: bool,
+    /// When the engine heard of it.
+    pub at: Instant,
+}
+
+impl Outside {
+    pub fn link(url: String) -> Outside {
+        Outside { url, download: false, at: Instant::now() }
+    }
+
+    pub fn download(url: String) -> Outside {
+        Outside { url, download: true, at: Instant::now() }
+    }
 }
 
 impl std::fmt::Debug for WebView {
@@ -245,7 +294,7 @@ impl WebView {
         }
         let shared: Shared = Arc::new(Mutex::new(State { url: url.trim().to_string(), title: url.trim().to_string(), loading: true, ..State::default() }));
         let engine = platform_open(url.trim(), opts, shared.clone())?;
-        Ok(WebView { shared, engine, size: Mutex::new((opts.width, opts.height, opts.scale)) })
+        Ok(WebView { shared, engine, size: Mutex::new((opts.width, opts.height, opts.scale)), gestures: Mutex::new((None, None)) })
     }
 
     /// Everything the engine said last.
@@ -271,10 +320,35 @@ impl WebView {
         lock(&self.shared).title.clone()
     }
 
-    /// Input for the page (page px), from the pane or a guest; out-of-view positions are clamped.
+    /// The owner's own input for the page (the pane's mouse, fingers, pen, keys; page px):
+    /// out-of-view positions are clamped. A press or a key here counts as the owner's gesture
+    /// ([`WebView::owner_gesture`]).
     pub fn input(&self, i: WebInput) {
+        if is_gesture(&i) {
+            self.gestures.lock().unwrap_or_else(|p| p.into_inner()).0 = Some(Instant::now());
+        }
+        self.send_input(i);
+    }
+
+    /// A guest's input (a shared page; already checked by core's `webshare::for_guest`): never
+    /// the owner's gesture, so nothing it makes the page ask for leaves n0te by itself.
+    pub fn guest_input(&self, i: WebInput) {
+        if is_gesture(&i) {
+            self.gestures.lock().unwrap_or_else(|p| p.into_inner()).1 = Some(Instant::now());
+        }
+        self.send_input(i);
+    }
+
+    fn send_input(&self, i: WebInput) {
         let (w, h, _) = *self.size.lock().unwrap_or_else(|p| p.into_inner());
         self.engine.send(Command::Input(i.clamped(w as f32, h as f32)));
+    }
+
+    /// Whether `o` follows the owner's own click or key (within [`GESTURE_WINDOW`] before it, no
+    /// guest's press in between): only then it may leave n0te without asking.
+    pub fn owner_gesture(&self, o: &Outside) -> bool {
+        let (owner, guest) = *self.gestures.lock().unwrap_or_else(|p| p.into_inner());
+        owner.is_some_and(|t| o.at >= t && o.at.duration_since(t) <= GESTURE_WINDOW && guest.is_none_or(|g| g < t))
     }
 
     /// Goes to `url`; false (and nothing happens) when it isn't a web page.
@@ -330,8 +404,8 @@ impl WebView {
         self.engine.send(Command::Focus(on));
     }
 
-    /// The links the page handed to the system since the last call.
-    pub fn take_outside(&self) -> Vec<String> {
+    /// What the page asked to hand to the system since the last call.
+    pub fn take_outside(&self) -> Vec<Outside> {
         std::mem::take(&mut lock(&self.shared).outside)
     }
 

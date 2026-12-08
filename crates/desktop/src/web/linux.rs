@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use n0te_core::webshare::{self, Button, Key, Mods, Phase, WebInput};
 
-use super::{Command, Cursor, Engine, Frame, Options, Shared, lock, wake};
+use super::{Command, Cursor, Engine, Frame, MAX_BACKLOG, Options, Outside, Shared, lock, wake};
 
 type P = *mut c_void;
 type Callback = unsafe extern "C" fn();
@@ -340,8 +340,18 @@ enum Job {
     Do(u64, Command),
 }
 
+impl Job {
+    /// Input for page `id` (what a flood is made of).
+    fn is_input_for(&self, id: u64) -> bool {
+        matches!(self, Job::Do(i, Command::Input(_)) if *i == id)
+    }
+}
+
+/// What waits for the GTK thread. Bounded: a page has at most [`MAX_BACKLOG`] inputs waiting,
+/// beyond that its oldest input goes (a flood of a guest's input can neither freeze the pane
+/// nor grow without end); opening, closing, navigating and resizing are never dropped.
 struct Thread {
-    tx: Mutex<mpsc::Sender<Job>>,
+    jobs: Mutex<std::collections::VecDeque<Job>>,
 }
 
 static THREAD: OnceLock<Result<Thread, String>> = OnceLock::new();
@@ -350,7 +360,6 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static DRAIN_QUEUED: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
-    static JOBS: RefCell<Option<mpsc::Receiver<Job>>> = const { RefCell::new(None) };
     static VIEWS: RefCell<HashMap<u64, Rc<View>>> = RefCell::new(HashMap::new());
     /// One web context per place pages keep their data (None: nothing kept).
     static CONTEXTS: RefCell<HashMap<Option<PathBuf>, usize>> = RefCell::new(HashMap::new());
@@ -360,14 +369,13 @@ fn thread() -> Result<&'static Thread, String> {
     THREAD
         .get_or_init(|| {
             load()?;
-            let (tx, rx) = mpsc::channel::<Job>();
             let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
             std::thread::Builder::new()
                 .name("n0te-web".into())
-                .spawn(move || run(rx, ready_tx))
+                .spawn(move || run(ready_tx))
                 .map_err(|e| e.to_string())?;
             match ready_rx.recv_timeout(Duration::from_secs(15)) {
-                Ok(Ok(())) => Ok(Thread { tx: Mutex::new(tx) }),
+                Ok(Ok(())) => Ok(Thread { jobs: Mutex::new(std::collections::VecDeque::new()) }),
                 Ok(Err(e)) => Err(e),
                 Err(_) => Err(crate::i18n::tr("WebKitGTK startet nicht").to_string()),
             }
@@ -376,7 +384,7 @@ fn thread() -> Result<&'static Thread, String> {
         .map_err(|e| e.clone())
 }
 
-fn run(rx: mpsc::Receiver<Job>, ready: mpsc::Sender<Result<(), String>>) {
+fn run(ready: mpsc::Sender<Result<(), String>>) {
     let a = api();
     // SAFETY: GTK is initialised and used on this thread only. setlocale stays as it is (GTK
     // would set the whole process's C locale: decimal commas in other libraries' numbers).
@@ -387,7 +395,6 @@ fn run(rx: mpsc::Receiver<Job>, ready: mpsc::Sender<Result<(), String>>) {
             return;
         }
     }
-    JOBS.with(|j| *j.borrow_mut() = Some(rx));
     let _ = ready.send(Ok(()));
     loop {
         // SAFETY: the default main context, iterated on this thread only.
@@ -397,20 +404,39 @@ fn run(rx: mpsc::Receiver<Job>, ready: mpsc::Sender<Result<(), String>>) {
 
 fn send(job: Job) {
     let Ok(t) = thread() else { return };
-    if t.tx.lock().unwrap_or_else(|p| p.into_inner()).send(job).is_err() {
-        return;
-    }
+    let backlog = push(&mut t.jobs.lock().unwrap_or_else(|p| p.into_inner()), job);
+    super::note_backlog(backlog);
     if !DRAIN_QUEUED.swap(true, Ordering::AcqRel) {
         // SAFETY: g_idle_add may be called from any thread (the default main context).
         unsafe { (api().g_idle_add)(drain, std::ptr::null_mut()) };
     }
 }
 
+/// Queues `job`; for an input, the page's oldest waiting input goes when [`MAX_BACKLOG`] wait
+/// already. Returns how many inputs of that page wait now (0 for other jobs).
+fn push(q: &mut std::collections::VecDeque<Job>, job: Job) -> usize {
+    let mut waiting = 0;
+    if let Job::Do(id, Command::Input(_)) = &job {
+        let id = *id;
+        waiting = q.iter().filter(|j| j.is_input_for(id)).count();
+        if waiting >= MAX_BACKLOG
+            && let Some(oldest) = q.iter().position(|j| j.is_input_for(id))
+        {
+            q.remove(oldest);
+            waiting -= 1;
+        }
+        waiting += 1;
+    }
+    q.push_back(job);
+    waiting
+}
+
 unsafe extern "C" fn drain(_: P) -> c_int {
     DRAIN_QUEUED.store(false, Ordering::Release);
-    loop {
-        let job = JOBS.with(|j| j.borrow().as_ref().and_then(|rx| rx.try_recv().ok()));
-        let Some(job) = job else { break };
+    let Ok(t) = thread() else { return 0 };
+    // All that waits now, taken at once (what comes meanwhile asks for the next drain).
+    let jobs = std::mem::take(&mut *t.jobs.lock().unwrap_or_else(|p| p.into_inner()));
+    for job in jobs {
         match job {
             Job::Open { id, url, data_dir, width, height, shared } => create(id, &url, data_dir, width, height, shared),
             Job::Do(id, c) => command(id, c),
@@ -665,7 +691,14 @@ fn is_press(i: &WebInput) -> bool {
 fn queue(id: u64, v: &View, i: WebInput) {
     let since = v.pressed_at.get().elapsed();
     if !v.held.borrow().is_empty() || (is_key(&i) && since < KEY_AFTER_PRESS) {
-        v.held.borrow_mut().push_back(i);
+        let mut held = v.held.borrow_mut();
+        // Bounded like the job queue: the oldest goes.
+        if held.len() >= MAX_BACKLOG {
+            held.pop_front();
+        }
+        held.push_back(i);
+        super::note_backlog(held.len());
+        drop(held);
         flush_later(id, v, KEY_AFTER_PRESS.saturating_sub(since));
         return;
     }
@@ -1109,12 +1142,13 @@ unsafe extern "C" fn on_policy(wv: P, decision: P, kind: c_int, data: P) -> c_in
                 } else {
                     (a.webkit_policy_decision_ignore)(decision);
                     if webshare::goes_outside(&uri) && gesture {
-                        outside(id, uri);
+                        outside(id, Outside::link(uri));
                     }
                 }
                 1
             }
-            // A response the view can't show: a download, for the browser.
+            // A response the view can't show: a download (the pane hands it to the browser only on
+            // the owner's word: see `Outside`).
             2 => {
                 if (a.webkit_response_policy_decision_is_mime_type_supported)(decision) != 0 {
                     return 0;
@@ -1122,7 +1156,7 @@ unsafe extern "C" fn on_policy(wv: P, decision: P, kind: c_int, data: P) -> c_in
                 let uri = text((a.webkit_uri_request_get_uri)((a.webkit_response_policy_decision_get_request)(decision)));
                 (a.webkit_policy_decision_ignore)(decision);
                 if webshare::is_web(&uri) {
-                    outside(id, uri);
+                    outside(id, Outside::download(uri));
                 }
                 1
             }
@@ -1131,9 +1165,9 @@ unsafe extern "C" fn on_policy(wv: P, decision: P, kind: c_int, data: P) -> c_in
     }
 }
 
-fn outside(id: u64, uri: String) {
+fn outside(id: u64, o: Outside) {
     if let Some(v) = view(id) {
-        lock(&v.shared).outside.push(uri);
+        lock(&v.shared).outside.push(o);
         wake();
     }
 }
@@ -1180,6 +1214,28 @@ unsafe extern "C" fn on_authenticate(_wv: P, request: P, _data: P) -> c_int {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flood_of_input_drops_the_oldest_and_keeps_everything_else() {
+        let input = |id: u64, n: u32| Job::Do(id, Command::Input(WebInput::Text(n.to_string())));
+        let mut q = std::collections::VecDeque::new();
+        push(&mut q, Job::Do(1, Command::Navigate("https://x.org/".into())));
+        push(&mut q, input(2, 0));
+        let mut most = 0;
+        for n in 0..5000 {
+            most = most.max(push(&mut q, input(1, n)));
+            if n == 2500 {
+                push(&mut q, Job::Do(1, Command::Resize(10, 10, 1.0)));
+            }
+        }
+        assert_eq!(most, MAX_BACKLOG);
+        let ones: Vec<&Job> = q.iter().filter(|j| j.is_input_for(1)).collect();
+        assert_eq!(ones.len(), MAX_BACKLOG, "page 1: only the newest inputs wait");
+        assert!(matches!(ones.last(), Some(Job::Do(_, Command::Input(WebInput::Text(t)))) if t == "4999"));
+        assert!(matches!(q.front(), Some(Job::Do(1, Command::Navigate(_)))), "navigating is never dropped");
+        assert!(q.iter().any(|j| matches!(j, Job::Do(1, Command::Resize(..)))), "nor resizing");
+        assert!(q.iter().any(|j| j.is_input_for(2)), "another page's input stays");
+    }
 
     #[test]
     fn cairo_pixels_become_straight_rgba() {

@@ -16,7 +16,7 @@ use iced::keyboard::{self, Key as IKey, key::Named};
 use iced::widget::{Space, button, column, container, opaque, row, stack, text};
 use iced::{Alignment, Border, Color, Element, Event, Length, Padding, Point, Rectangle, Size, Task, Theme};
 
-use super::{Button, Cursor, Frame, Key, Mods, Options, Phase, WebInput, WebView};
+use super::{Button, Cursor, Frame, Key, Mods, Options, Outside, Phase, WebInput, WebView};
 use crate::app::{App, Message, Screen};
 use crate::i18n::{tr, trf};
 use crate::ui::{self, Glyph};
@@ -44,6 +44,9 @@ pub struct Pane {
     pub asking: bool,
     /// The notebook's invites (asked when the page opened): who it could be shared with.
     pub invites: Vec<crate::live::Invite>,
+    /// What the page asked to open outside n0te that waits for the owner's word (one shown at a
+    /// time, at most [`MAX_ASKS`] waiting).
+    pub asks: std::collections::VecDeque<Outside>,
 }
 
 /// The page shared with the guests of a notebook: what goes out ([`Sharer`]), through which
@@ -79,7 +82,7 @@ impl SharedPane for Shared<'_> {
         // Checked by the sync engine already; made safe here once more.
         let (w, h) = self.view.size();
         if let Some(i) = webshare::for_guest(input, w, h) {
-            self.view.input(i);
+            self.view.guest_input(i);
         }
     }
 }
@@ -102,7 +105,7 @@ impl Pane {
     /// Opens `url` in a new page (cookies and logins kept in `data_dir`, None: kept nowhere).
     pub fn open(url: &str, data_dir: Option<std::path::PathBuf>) -> Pane {
         let opts = Options { data_dir, width: 800, height: 700, scale: 0.0 };
-        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new() }
+        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new() }
     }
 
     /// Sends what changed to the guests (address, title, a picture when one is due).
@@ -160,6 +163,8 @@ pub enum Msg {
     ShareOk(bool),
     /// While shared: time to send what changed (a picture held back by the pace).
     Tick,
+    /// The page's request to open a link or a download outside n0te: yes or no.
+    Outside(bool),
 }
 
 fn wm(m: Msg) -> Message {
@@ -241,11 +246,29 @@ pub fn view<'a>(app: &'a App, p: &'a Pane) -> Element<'a, Message> {
         container(bar).padding(Padding { top: 8.0, right: 10.0, bottom: 0.0, left: 10.0 }),
         container(line).padding([0, 22]),
         marker,
+        ask(p),
         container(card).padding(Padding { top: 6.0, right: 8.0, bottom: 8.0, left: 8.0 }).width(Length::Fill).height(Length::Fill),
     ]
     .width(Length::Fill)
     .height(Length::Fill)
     .into()
+}
+
+/// What the page asked to open outside n0te, while it waits for the owner's word: "Die Seite
+/// möchte … öffnen / herunterladen", Nein / Öffnen (one at a time).
+fn ask<'a>(p: &'a Pane) -> Element<'a, Message> {
+    let Some(o) = p.asks.front() else { return Space::new().into() };
+    let what: String = o.url.chars().take(80).collect();
+    let line = if o.download { trf("Die Seite möchte {} herunterladen", &[&what]) } else { trf("Die Seite möchte {} öffnen", &[&what]) };
+    let row = row![
+        ui::glyph(if o.download { Glyph::Down } else { Glyph::Link }, theme::p().text, 18.0),
+        text(line).size(13).color(theme::p().text).width(Length::Fill),
+        container(ui::btn(tr("Nein"), ui::Kind::Quiet).on_press(wm(Msg::Outside(false)))).id(id("ask-no")),
+        container(ui::btn(tr("Öffnen"), ui::Kind::Primary).on_press(wm(Msg::Outside(true)))).id(id("ask-open")),
+    ]
+    .spacing(10)
+    .align_y(Alignment::Center);
+    container(container(row).padding([6, 12]).style(ui::menu_style)).padding(Padding { top: 6.0, right: 10.0, bottom: 0.0, left: 10.0 }).into()
 }
 
 /// The notebook beside the web page (the one its guests see it in).
@@ -367,6 +390,8 @@ const SLOP: f32 = 8.0;
 /// One line of a mouse wheel (page px).
 const LINE: f32 = 40.0;
 const RADIUS: f32 = 16.0;
+/// At most this many of the page's requests to open something outside wait for an answer.
+const MAX_ASKS: usize = 4;
 
 /// The page's picture, taking the pane's input into the page.
 struct Page<'a> {
@@ -770,18 +795,34 @@ impl App {
         let mut task = Task::none();
         match m {
             Msg::Changed => {
-                // Links the page handed to the system (one every 2 s at most).
-                for u in view.map(|v| v.take_outside()).unwrap_or_default() {
+                // Links and downloads the page asks to hand to the system: at once only after
+                // the owner's own click or key and while the page isn't shared (one every 2 s at
+                // most); else the owner is asked.
+                for o in view.map(|v| v.take_outside()).unwrap_or_default() {
+                    let theirs = p.sharing.is_none() && view.is_some_and(|v| v.owner_gesture(&o));
                     let now = Instant::now();
-                    if p.handed.is_none_or(|t| now.duration_since(t).as_secs_f32() >= 2.0) {
+                    if !theirs {
+                        if p.asks.len() < MAX_ASKS && !p.asks.iter().any(|a| a.url == o.url) {
+                            p.asks.push_back(o);
+                        }
+                    } else if p.handed.is_none_or(|t| now.duration_since(t).as_secs_f32() >= 2.0) {
                         p.handed = Some(now);
-                        out = Some(u);
+                        out = Some(o.url);
                     }
                 }
                 // A new picture for the guests.
                 p.tick();
             }
             Msg::Tick => p.tick(),
+            // The owner's word on what the page asked to open.
+            Msg::Outside(yes) => {
+                if let Some(o) = p.asks.pop_front()
+                    && yes
+                    && (webshare::is_web(&o.url) || webshare::goes_outside(&o.url))
+                {
+                    out = Some(o.url);
+                }
+            }
             Msg::Share | Msg::ShareOk(_) => {
                 p.tools = None;
                 if let Some(mut sh) = p.sharing.take_if(|_| matches!(m, Msg::Share)) {

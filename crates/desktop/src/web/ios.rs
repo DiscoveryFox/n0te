@@ -29,7 +29,7 @@ use objc2_foundation::{NSObject, NSObjectProtocol, NSString, NSTimer, NSURL, NSU
 
 use n0te_core::webshare::{self, Button, Key, Phase, WebInput};
 
-use super::{Command, Engine, Frame, Options, Shared, lock, wake};
+use super::{Command, Engine, Frame, Options, Outside, Shared, lock, wake};
 use crate::i18n::tr;
 
 // WKWebView's framework (classes are looked up by name).
@@ -373,8 +373,8 @@ fn refresh(id: u64, wk: &AnyObject) {
     });
 }
 
-fn outside(id: u64, uri: String) {
-    with(id, |v| lock(&v.shared).outside.push(uri));
+fn outside(id: u64, o: Outside) {
+    with(id, |v| lock(&v.shared).outside.push(o));
     wake();
 }
 
@@ -409,7 +409,7 @@ define_class!(
             }
             handler.call((0,));
             if webshare::goes_outside(&uri) && tapped {
-                outside(*self.ivars(), uri);
+                outside(*self.ivars(), Outside::link(uri));
             }
         }
 
