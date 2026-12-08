@@ -44,7 +44,8 @@ n0te Laptop, n0te Tablet and the iPad app set LaTeX formulas with [Typst](https:
 is next to them; changed to work with Typst 0.15 and without the xarrow package) and the fonts
 of typst-assets: New Computer Modern and New Computer Modern Math (GUST Font License),
 Libertinus Serif (SIL Open Font License 1.1) and DejaVu Sans Mono (Bitstream Vera / DejaVu
-license).
+license); their license texts are in `crates/desktop/typst/typst-assets-NOTICE.txt` and in
+`licenses/formulas` of the Windows packages.
 
 The formula reader (handwriting → LaTeX) is not shipped: on request, the apps download the
 model [Pix2Text-MFR 1.5](https://huggingface.co/breezedeus/pix2text-mfr-1.5) (MIT License,
