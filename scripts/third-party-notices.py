@@ -55,15 +55,20 @@ LLVM libc (Apache-2.0 with LLVM exception), simdutf and zlib (zlib License). The
 ship with every build: `licenses/pdfium` in the Windows packages, `LICENSE` and `licenses/` in
 each pdfium-binaries archive.
 
-## Formulas on the iPad
+## Formulas
 
-The iPad app sets LaTeX formulas with [Typst](https://typst.app) (Apache-2.0, listed with the
-crates below). It carries the Typst definitions of [MiTeX](https://github.com/mitex-rs/mitex)
+n0te Laptop, n0te Tablet and the iPad app set LaTeX formulas with [Typst](https://typst.app)
+(Apache-2.0, listed with the crates below). It carries the Typst definitions of [MiTeX](https://github.com/mitex-rs/mitex)
 0.2.4 (`crates/desktop/typst/mitex`, Apache-2.0, Copyright the MiTeX authors; the license text
 is next to them; changed to work with Typst 0.15 and without the xarrow package) and the fonts
 of typst-assets: New Computer Modern and New Computer Modern Math (GUST Font License),
 Libertinus Serif (SIL Open Font License 1.1) and DejaVu Sans Mono (Bitstream Vera / DejaVu
 license).
+
+The formula reader (handwriting → LaTeX) is not shipped: on request, the apps download the
+model [Pix2Text-MFR 1.5](https://huggingface.co/breezedeus/pix2text-mfr-1.5) (MIT License,
+Copyright breezedeus) from Hugging Face, pinned to one revision and checked by SHA-256. It runs
+with [tract](https://github.com/sonos/tract) (Apache-2.0 OR MIT, listed with the crates below).
 
 ## Android app libraries
 
@@ -72,7 +77,7 @@ license).
 | AndroidX (core-ktx, activity-compose, graphics-core, input-motionprediction) and Jetpack Compose (ui, material3) | Apache License 2.0 |
 | Kotlin standard library, kotlinx.coroutines | Apache License 2.0 |
 | JNA 5.19.1 (`net.java.dev.jna:jna`) | Apache License 2.0 (dual-licensed with LGPL-2.1-or-later; used under Apache-2.0) |
-| Google code scanner (`com.google.android.gms:play-services-code-scanner`) and ML Kit digital ink recognition (`com.google.mlkit:digital-ink-recognition`) | [ML Kit Terms of Service](https://developers.google.com/ml-kit/terms), [Android SDK License](https://developer.android.com/studio/terms) (Google Play services) |
+| Google code scanner (`com.google.android.gms:play-services-code-scanner`), ML Kit digital ink recognition (`com.google.mlkit:digital-ink-recognition`) and ML Kit text recognition (`com.google.android.gms:play-services-mlkit-text-recognition`) | [ML Kit Terms of Service](https://developers.google.com/ml-kit/terms), [Android SDK License](https://developer.android.com/studio/terms) (Google Play services) |
 | JLaTeXMath for Android (`ru.noties:jlatexmath-android` 0.2.0) | GNU General Public License v2 (as its Maven POM states; upstream [JLaTeXMath](https://github.com/opencollab/jlatexmath) is GPL-2.0-or-later with a linking exception) |
 
 ## Rust crates
