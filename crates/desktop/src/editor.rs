@@ -68,8 +68,6 @@ pub struct Chrome {
     pub page_for: Option<String>,
     /// The paper "+" gives new pages (None: the page in view's).
     pub paper: Option<Background>,
-    /// The zoom stays as it is: the wheel with Ctrl and two fingers only move the pages.
-    pub zoom_lock: bool,
     /// The selection tool's last way picked (lasso, rectangle, space …; None: the lasso).
     pub select_last: Option<crate::tablet::Tool>,
     /// A colour being dragged out of the bar to fill an area: which, and where the pointer is.
@@ -272,16 +270,17 @@ pub fn bar<'a>(app: &'a App, s: &'a Split) -> Element<'a, Message> {
     let mut first = nav_group(app, s, o, title_px);
     first.push(ui::bar_divider());
     let history = if read_only { vec![widgets::tip(container(anchored(ui::tool(Glyph::Share, app.chrome.menu.is_some_and(|(m, _)| m == Menu::Share), true).on_press(hover()), |b| open(Menu::Share, b))).id(id("share")), tr("Exportieren & teilen"))] } else { history_group(app, o) };
+    // (Rows too long for a narrow window flow onto more.)
     let bars: Element<'a, Message> = if two {
         first.extend(history);
-        column![ui::bar(first), ui::bar(middle)].spacing(6).align_x(Alignment::Center).into()
+        column![ui::bar_wrap(first), ui::bar_wrap(middle)].spacing(6).align_x(Alignment::Center).into()
     } else {
         if !middle.is_empty() {
             first.extend(middle);
             first.push(ui::bar_divider());
         }
         first.extend(history);
-        ui::bar(first)
+        ui::bar_wrap(first)
     };
     container(bars).padding(Padding { top: 8.0, right: 8.0, bottom: 0.0, left: 8.0 }).center_x(Length::Fill).style(theme::chrome).into()
 }
@@ -380,7 +379,7 @@ pub fn chips<'a>(app: &'a App, s: &'a Split, o: &'a Open) -> Element<'a, Message
             }
             Chip::Following { label, stop } => widgets::tip(ui::chip(ui::chip_text(&label, p().on_accent).font(theme::label_font()), false, true).on_press(stop), tr("Nicht mehr folgen")),
             Chip::Zoom(label) => {
-                let locked = app.chrome.zoom_lock;
+                let locked = o.zoom_lock;
                 let open_now = menu == Some(Menu::Zoom);
                 let fg = if locked || open_now { p().chrome } else { p().muted };
                 let words = row![ui::glyph(if locked { Glyph::Lock } else { Glyph::Unlock }, fg, 14.0), ui::chip_text(&label, fg)].spacing(4).align_y(Alignment::Center);
@@ -424,7 +423,7 @@ pub fn floating(app: &App, s: &Split, o: &Open) -> Vec<Rectangle> {
     let view = Rectangle::new(c.origin, c.viewport);
     let mut out = Vec::new();
     if o.sidebar {
-        out.push(Rectangle::new(Point::new(view.x + SIDE_LEFT, view.y + SIDE_TOP), Size::new(sidebar::WIDTH, (view.height - SIDE_TOP - SIDE_BOTTOM).max(0.0))));
+        out.push(Rectangle::new(Point::new(view.x + SIDE_LEFT, view.y + SIDE_TOP), Size::new(sidebar::WIDTH.min((view.width - SIDE_LEFT).max(0.0)), (view.height - SIDE_TOP - SIDE_BOTTOM).max(0.0))));
     }
     let list = chip_list(app, s, o);
     let w: f32 = list.iter().map(Chip::width).sum::<f32>() + 8.0 * list.len().saturating_sub(1) as f32;
@@ -474,6 +473,8 @@ pub fn layers<'a>(app: &'a App, s: &'a Split, base: Element<'a, Message>) -> Ele
         modal(app.share_panel(invites), Message::ShowShare(false))
     } else if app.show_pdf_import {
         modal(pdf_dialog(app), Message::ShowPdfImport(false))
+    } else if app.picture.open {
+        modal(crate::images::dialog(app), Message::Picture(crate::images::Msg::Close))
     } else if let Some((Menu::Share, _)) = app.chrome.menu {
         modal(share_dialog(app, o), cm(Msg::Close))
     } else if let Some((card, at)) = card {
@@ -520,7 +521,7 @@ fn add_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
         ui::section(trc("insert", "Einfügen")),
     ];
     let notes_on = o.text_page.as_ref().is_some_and(|t| t.docked);
-    let mut things = vec![(Glyph::Pdf, "PDF".to_string(), Some(Message::ShowPdfImport(true))), (Glyph::Plot, tr("Graph").to_string(), Some(Message::InsertPlot)), (Glyph::Text, if notes_on { tr("Notizen zu") } else { tr("Notizen") }.to_string(), Some(Message::ToggleNotes))];
+    let mut things = vec![(Glyph::Pdf, "PDF".to_string(), Some(Message::ShowPdfImport(true))), (Glyph::Picture, tr("Bild").to_string(), Some(Message::Picture(crate::images::Msg::Open(None)))), (Glyph::Plot, tr("Graph").to_string(), Some(Message::InsertPlot)), (Glyph::Text, if notes_on { tr("Notizen zu") } else { tr("Notizen") }.to_string(), Some(Message::ToggleNotes))];
     if tablet && !app.tablet.clip_is_empty() {
         things.push((Glyph::Paste, tr("Einfügen").to_string(), Some(Message::Tablet(tablet::Msg::Paste))));
     }
@@ -638,6 +639,7 @@ fn hold_menu<'a>(app: &'a App, o: &'a Open, at: Point) -> Element<'a, Message> {
         }
         if !text_page {
             r = r.push(ui::labeled_btn(Glyph::Plot, tr("Graph"), run(Message::InsertPlot)));
+            r = r.push(ui::labeled_btn(Glyph::Picture, tr("Bild"), run(Message::Picture(crate::images::Msg::Open(Some(at))))));
         }
         if !text_page && !page.is_board() {
             r = r.push(ui::labeled_btn(Glyph::Space, tr("Platz"), run(Message::Tablet(tablet::Msg::Tool(tablet::Tool::Space)))));
@@ -657,9 +659,9 @@ fn on_off(on: bool) -> &'static str {
 }
 
 /// The zoom: lock it, fit the page, a few zooms.
-fn zoom_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
+fn zoom_menu<'a>(_app: &'a App, o: &'a Open) -> Element<'a, Message> {
     let zoom = (o.camera.zoom * 100.0).round() as i32;
-    let locked = app.chrome.zoom_lock;
+    let locked = o.zoom_lock;
     let mut presets = row![].spacing(6);
     for z in [50, 75, 100, 150, 200, 300] {
         presets = presets.push(ui::small_choice(&z.to_string(), zoom == z).on_press(cm(Msg::ZoomTo(z as f32 / 100.0))));
@@ -785,14 +787,15 @@ fn share_dialog<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
     let line = |title: &str, sub: &str, b: Element<'a, Message>| -> Element<'a, Message> {
         row![column![text(title.to_string()).size(15), text(sub.to_string()).size(12).color(p().muted)].spacing(2).width(Length::Fill), b].spacing(12).align_y(Alignment::Center).into()
     };
-    let mut col = column![head, theme::caption(tr("Als PDF")), tiles, sides, actions, Space::new().height(4), theme::caption(tr("Als Notizbuch"))].spacing(14);
+    let mut col = column![theme::caption(tr("Als PDF")), tiles, sides, actions, Space::new().height(4), theme::caption(tr("Als Notizbuch"))].spacing(14);
     col = col.push(line(tr("Als .n0te-Datei"), tr("Das ganze Notizbuch zum Importieren in n0te, auf jedem Gerät"), ui::btn(tr("Exportieren"), Kind::Secondary).on_press(Message::ExportBundle(o.id.clone())).into()));
     if crate::app::n0bridge_installed() {
         col = col.push(line(tr("An das Tablet schicken"), tr("Als .n0te-Datei, zum Öffnen in n0te. Mit Sync nicht nötig."), ui::btn(tr("Senden"), Kind::Secondary).on_press(Message::SendToTablet).into()));
     }
     col = col.push(line(tr("Gäste einladen"), tr("Ein Link, direkt von diesem Gerät, ohne Server"), ui::btn(tr("Gäste …"), Kind::Secondary).on_press(Message::ShowShare(true)).into()));
     col = col.push(line(tr("Verlauf"), tr("Frühere Stände dieses Notizbuchs, als Kopie wiederherstellen"), ui::btn(tr("Verlauf …"), Kind::Secondary).on_press(Message::ShowHistory(true)).into()));
-    container(col).padding(24).width(600).style(theme::panel).into()
+    // A low window (snapped beside another): the heading stays, the rest scrolls.
+    container(column![head, scrollable(col.padding(Padding { right: 10.0, ..Padding::ZERO })).style(theme::scroll_dark).height(Length::Shrink)].spacing(14)).padding(24).width(600).style(theme::panel).into()
 }
 
 /// The history: checkpoints of this notebook; restoring makes a copy.
@@ -993,8 +996,11 @@ impl App {
                     o.camera = fit(o, whole);
                 }
             }
+            // Each pane its own (two notebooks side by side: one may stay put).
             Msg::ZoomLock(on) => {
-                self.chrome.zoom_lock = on;
+                if let Some(o) = self.pane_mut() {
+                    o.zoom_lock = on;
+                }
                 self.chrome.menu = None;
                 self.say(if on { tr("Zoom gesperrt: Strg + Mausrad und zwei Finger verschieben nur noch") } else { tr("Zoom frei") });
             }

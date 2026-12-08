@@ -2305,6 +2305,65 @@ impl Camera {
     }
 }
 
+/// The motion of a drag that moves the view (a finger, the mouse), for the glide after it: the
+/// camera's last moments, in screen pixels. At the lift the speed over the last [`FLICK_SPAN`]
+/// is where the pages glide on (Android's fling): none when the drag rested before the lift,
+/// was slow, or zoomed just then.
+#[derive(Debug, Default, Clone)]
+pub struct Flick {
+    /// (when, camera position × zoom, zoom), oldest first, at most [`FLICK_KEEP`] old.
+    samples: Vec<(std::time::Instant, Point, f32)>,
+}
+
+/// How far back the speed at the lift looks.
+pub const FLICK_SPAN: std::time::Duration = std::time::Duration::from_millis(80);
+const FLICK_KEEP: std::time::Duration = std::time::Duration::from_millis(150);
+/// A drag resting this long before the lift doesn't glide.
+const FLICK_REST: std::time::Duration = std::time::Duration::from_millis(70);
+/// Slower than this (px/s) it doesn't glide; faster, it glides at most this fast.
+const FLICK_MIN: f32 = 250.0;
+const FLICK_MAX: f32 = 8000.0;
+
+impl Flick {
+    /// A drag starts with the view at `cam`.
+    pub fn start(&mut self, at: std::time::Instant, cam: Camera) {
+        self.samples.clear();
+        self.push(at, cam);
+    }
+
+    /// The drag moved the view to `cam`.
+    pub fn push(&mut self, at: std::time::Instant, cam: Camera) {
+        self.samples.retain(|s| at.saturating_duration_since(s.0) <= FLICK_KEEP);
+        self.samples.push((at, Point::new(cam.x * cam.zoom, cam.y * cam.zoom), cam.zoom));
+    }
+
+    pub fn clear(&mut self) {
+        self.samples.clear();
+    }
+
+    /// The drag ends at `now`: the glide's velocity (screen px/s, the way the view moves:
+    /// positive is right / down), if it glides.
+    pub fn release(&mut self, now: std::time::Instant) -> Option<(f32, f32)> {
+        let samples = std::mem::take(&mut self.samples);
+        let &(t1, p1, z1) = samples.last()?;
+        if now.saturating_duration_since(t1) > FLICK_REST {
+            return None;
+        }
+        let &(t0, p0, z0) = samples.iter().find(|s| t1.saturating_duration_since(s.0) <= FLICK_SPAN)?;
+        let dt = t1.saturating_duration_since(t0).as_secs_f32();
+        if dt < 0.002 || (z1 - z0).abs() > 1e-4 * z1.max(1e-3) {
+            return None;
+        }
+        let (vx, vy) = ((p1.x - p0.x) / dt, (p1.y - p0.y) / dt);
+        let speed = vx.hypot(vy);
+        if speed < FLICK_MIN {
+            return None;
+        }
+        let k = (FLICK_MAX / speed).min(1.0);
+        Some((vx * k, vy * k))
+    }
+}
+
 /// The page view widget.
 pub struct PageView<'a, Message> {
     pages: &'a Pages,
@@ -2330,10 +2389,12 @@ pub struct PageView<'a, Message> {
     spots: Vec<Point>,
     /// The zoom stays: the wheel with Ctrl and two fingers only move the pages.
     zoom_lock: bool,
+    /// A drag that moved the view ended in motion: the velocity to glide on with (px/s).
+    on_fling: Option<Box<dyn Fn(f32, f32) -> Message + 'a>>,
 }
 
 pub fn page_view<'a, Message>(pages: &'a Pages, camera: Camera, on_camera: impl Fn(Camera) -> Message + 'a, on_fold: impl Fn(String) -> Message + 'a) -> PageView<'a, Message> {
-    PageView { pages, camera, on_camera: Box::new(on_camera), on_fold: Box::new(on_fold), on_double: None, on_plot: None, on_link: None, on_pen: None, finger_draws: false, slot: Slot::Main, fixed: false, ruler: None, on_ruler: None, spots: Vec::new(), zoom_lock: false }
+    PageView { pages, camera, on_camera: Box::new(on_camera), on_fold: Box::new(on_fold), on_double: None, on_plot: None, on_link: None, on_pen: None, finger_draws: false, slot: Slot::Main, fixed: false, ruler: None, on_ruler: None, spots: Vec::new(), zoom_lock: false, on_fling: None }
 }
 
 impl<'a, Message> PageView<'a, Message> {
@@ -2360,6 +2421,13 @@ impl<'a, Message> PageView<'a, Message> {
     /// The zoom locked (the zoom chip): the wheel with Ctrl and two fingers only move the pages.
     pub fn zoom_lock(mut self, on: bool) -> Self {
         self.zoom_lock = on;
+        self
+    }
+
+    /// A finger or mouse drag that moved the view ends in motion: (vx, vy) px/s, the way the
+    /// view moves, for the pages to glide on.
+    pub fn on_fling(mut self, f: impl Fn(f32, f32) -> Message + 'a) -> Self {
+        self.on_fling = Some(Box::new(f));
         self
     }
 
@@ -2429,6 +2497,8 @@ struct State {
     ruler_drag: Option<RulerDrag>,
     /// A board on its own: its little map shows until then (after the view moved).
     mini_until: Option<std::time::Instant>,
+    /// The motion of the drag moving the view (finger or mouse), for the glide after it.
+    flick: Flick,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2496,6 +2566,86 @@ const LINE_PX: f32 = 48.0;
 
 impl<Message> PageView<'_, Message> {
     /// The view moved: on a board on its own its little map shows for a moment.
+    /// Fingers on the view that don't write: one pans, two pan and zoom (unless the zoom is
+    /// locked); a quick tap follows a link; lifted in motion, the pages glide on.
+    fn touch_pan(&self, state: &mut State, t: iced::touch::Event, cam: Camera, bounds: Rectangle, shell: &mut Shell<'_, Message>) {
+        use iced::touch;
+        let before: Vec<Point> = state.fingers.iter().map(|f| f.1).collect();
+        match t {
+            touch::Event::FingerPressed { id, position } => {
+                if bounds.contains(position) && state.fingers.len() < 2 {
+                    state.tap = state.fingers.is_empty().then(|| (id.0, position, std::time::Instant::now()));
+                    if state.fingers.is_empty() {
+                        state.flick.start(std::time::Instant::now(), cam);
+                    }
+                    state.fingers.push((id.0, position));
+                    shell.capture_event();
+                }
+                return;
+            }
+            touch::Event::FingerMoved { id, position } => {
+                let Some(f) = state.fingers.iter_mut().find(|f| f.0 == id.0) else { return };
+                f.1 = position;
+                if state.tap.is_some_and(|(t, p, _)| t == id.0 && p.distance(position) > 8.0) {
+                    state.tap = None;
+                }
+            }
+            touch::Event::FingerLifted { id, position } => {
+                state.fingers.retain(|f| f.0 != id.0);
+                // The last finger lifted in motion: the pages glide on.
+                if state.fingers.is_empty()
+                    && let Some((vx, vy)) = state.flick.release(std::time::Instant::now())
+                    && let Some(f) = &self.on_fling
+                {
+                    shell.publish(f(vx, vy));
+                }
+                // A tap on a link follows it (also where the mouse is the pen).
+                if let Some((t, start, at)) = state.tap.take()
+                    && t == id.0
+                    && at.elapsed().as_millis() < 450
+                    && start.distance(position) <= 8.0
+                    && let Some(m) = self.on_link.as_ref().and_then(|f| {
+                        let p = cam.to_page(bounds, position);
+                        self.pages.link_at(p.x, p.y).map(f)
+                    })
+                {
+                    shell.publish(m);
+                    shell.capture_event();
+                }
+                return;
+            }
+            touch::Event::FingerLost { id, .. } => {
+                state.fingers.retain(|f| f.0 != id.0);
+                state.tap = None;
+                state.flick.clear();
+                return;
+            }
+        }
+        let after: Vec<Point> = state.fingers.iter().map(|f| f.1).collect();
+        let next = match (before.as_slice(), after.as_slice()) {
+            ([a], [b]) => Some(Camera { x: cam.x - (b.x - a.x) / cam.zoom, y: cam.y - (b.y - a.y) / cam.zoom, ..cam }),
+            ([a0, a1], [b0, b1]) => {
+                let (ca, cb) = (Point::new((a0.x + a1.x) / 2.0, (a0.y + a1.y) / 2.0), Point::new((b0.x + b1.x) / 2.0, (b0.y + b1.y) / 2.0));
+                let (da, db) = (a0.distance(*a1).max(1.0), b0.distance(*b1).max(1.0));
+                let zoom = if self.zoom_lock { cam.zoom } else { (cam.zoom * db / da).clamp(MIN_ZOOM, MAX_ZOOM) };
+                // The page point under the old centre stays under the new one.
+                let anchor = cam.to_page(bounds, ca);
+                Some(Camera { x: anchor.x - (cb.x - bounds.x) / zoom, y: anchor.y - (cb.y - bounds.y) / zoom, zoom, ..cam })
+            }
+            _ => None,
+        };
+        if let Some(c) = next {
+            let c = self.pages.clamp(c);
+            if c != cam {
+                state.pending = Some((self.pages.id, self.camera, c));
+                state.flick.push(std::time::Instant::now(), c);
+                shell.publish((self.on_camera)(c));
+                self.moved(state, shell);
+            }
+            shell.capture_event();
+        }
+    }
+
     fn moved(&self, state: &mut State, shell: &mut Shell<'_, Message>) {
         if self.pages.board.is_some() && !self.fixed {
             let until = std::time::Instant::now() + std::time::Duration::from_millis(900);
@@ -2637,7 +2787,7 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
         }
         if let Some(on_pen) = &self.on_pen {
             use crate::tablet::pen::{PenEvent, Phase};
-            let ev = |phase, p: Point, since| PenEvent { phase, samples: vec![mouse_sample(p, since)], eraser: false, barrel: false, real: false };
+            let ev = |phase, p: Point, since| PenEvent { phase, samples: vec![mouse_sample(p, since)], eraser: false, barrel: false, button2: false, real: false };
             match event {
                 Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                     if let Some(p) = cursor.position_over(bounds) {
@@ -2683,7 +2833,7 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
                     // A finger on a spot that acts like the pen (a "+"), or writing with a finger.
                     let spot = matches!(*t, touch::Event::FingerPressed { position, .. } if self.spots.iter().any(|s| s.distance(position) < crate::tablet::tools::HANDLE_HIT));
                     if self.finger_draws || spot || state.finger_pen.is_some() {
-                        let fe = |phase, p: Point, since| PenEvent { phase, samples: vec![mouse_sample(p, since)], eraser: false, barrel: false, real: false };
+                        let fe = |phase, p: Point, since| PenEvent { phase, samples: vec![mouse_sample(p, since)], eraser: false, barrel: false, button2: false, real: false };
                         match *t {
                             touch::Event::FingerPressed { id, position } if state.fingers.is_empty() && state.finger_pen.is_none() && bounds.contains(position) => {
                                 let now = std::time::Instant::now();
@@ -2695,7 +2845,7 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
                             }
                             touch::Event::FingerPressed { .. } if state.finger_pen.is_some() => {
                                 // A second finger: what the first wrote goes, the two pan / zoom.
-                                shell.publish(on_pen(PenEvent { phase: Phase::Cancel, samples: Vec::new(), eraser: false, barrel: false, real: false }));
+                                shell.publish(on_pen(PenEvent { phase: Phase::Cancel, samples: Vec::new(), eraser: false, barrel: false, button2: false, real: false }));
                                 state.finger_pen = None;
                             }
                             touch::Event::FingerMoved { id, position } if state.finger_pen.is_some_and(|f| f.0 == id.0) => {
@@ -2717,72 +2867,16 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
                             _ => {}
                         }
                     }
-                    let before: Vec<Point> = state.fingers.iter().map(|f| f.1).collect();
-                    match *t {
-                        touch::Event::FingerPressed { id, position } => {
-                            if bounds.contains(position) && state.fingers.len() < 2 {
-                                state.tap = state.fingers.is_empty().then(|| (id.0, position, std::time::Instant::now()));
-                                state.fingers.push((id.0, position));
-                                shell.capture_event();
-                            }
-                            return;
-                        }
-                        touch::Event::FingerMoved { id, position } => {
-                            let Some(f) = state.fingers.iter_mut().find(|f| f.0 == id.0) else { return };
-                            f.1 = position;
-                            if state.tap.is_some_and(|(t, p, _)| t == id.0 && p.distance(position) > 8.0) {
-                                state.tap = None;
-                            }
-                        }
-                        touch::Event::FingerLifted { id, position } => {
-                            state.fingers.retain(|f| f.0 != id.0);
-                            // A tap on a link follows it (also where the mouse is the pen).
-                            if let Some((t, start, at)) = state.tap.take()
-                                && t == id.0
-                                && at.elapsed().as_millis() < 450
-                                && start.distance(position) <= 8.0
-                                && let Some(m) = self.on_link.as_ref().and_then(|f| {
-                                    let p = cam.to_page(bounds, position);
-                                    self.pages.link_at(p.x, p.y).map(f)
-                                })
-                            {
-                                shell.publish(m);
-                                shell.capture_event();
-                            }
-                            return;
-                        }
-                        touch::Event::FingerLost { id, .. } => {
-                            state.fingers.retain(|f| f.0 != id.0);
-                            state.tap = None;
-                            return;
-                        }
-                    }
-                    let after: Vec<Point> = state.fingers.iter().map(|f| f.1).collect();
-                    let next = match (before.as_slice(), after.as_slice()) {
-                        ([a], [b]) => Some(Camera { x: cam.x - (b.x - a.x) / cam.zoom, y: cam.y - (b.y - a.y) / cam.zoom, ..cam }),
-                        ([a0, a1], [b0, b1]) => {
-                            let (ca, cb) = (Point::new((a0.x + a1.x) / 2.0, (a0.y + a1.y) / 2.0), Point::new((b0.x + b1.x) / 2.0, (b0.y + b1.y) / 2.0));
-                            let (da, db) = (a0.distance(*a1).max(1.0), b0.distance(*b1).max(1.0));
-                            let zoom = if self.zoom_lock { cam.zoom } else { (cam.zoom * db / da).clamp(MIN_ZOOM, MAX_ZOOM) };
-                            // The page point under the old centre stays under the new one.
-                            let anchor = cam.to_page(bounds, ca);
-                            Some(Camera { x: anchor.x - (cb.x - bounds.x) / zoom, y: anchor.y - (cb.y - bounds.y) / zoom, zoom, ..cam })
-                        }
-                        _ => None,
-                    };
-                    if let Some(c) = next {
-                        let c = self.pages.clamp(c);
-                        if c != cam {
-                            state.pending = Some((self.pages.id, self.camera, c));
-                            shell.publish((self.on_camera)(c));
-                            self.moved(state, shell);
-                        }
-                        shell.capture_event();
-                    }
+                    self.touch_pan(state, *t, cam, bounds, shell);
                     return;
                 }
                 _ => {}
             }
+        }
+        // n0te Laptop on a touch screen: one finger pans, two pan and zoom (a tap follows a link).
+        if let Event::Touch(t) = event {
+            self.touch_pan(state, *t, cam, bounds, shell);
+            return;
         }
         let mut fold = None;
         let next = match event {
@@ -2811,6 +2905,7 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left | mouse::Button::Middle)) => {
                 if let Some(p) = cursor.position_over(bounds) {
                     state.drag = Some((p, p, false));
+                    state.flick.start(std::time::Instant::now(), cam);
                     shell.capture_event();
                 }
                 None
@@ -2835,7 +2930,15 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
                 None => None,
             },
             Event::Mouse(mouse::Event::ButtonReleased(button @ (mouse::Button::Left | mouse::Button::Middle))) => {
-                if let Some((start, _, false)) = state.drag.take() {
+                let drag = state.drag.take();
+                // A drag let go in motion: the pages glide on.
+                if let Some((_, _, true)) = drag
+                    && let Some((vx, vy)) = state.flick.release(std::time::Instant::now())
+                    && let Some(f) = &self.on_fling
+                {
+                    shell.publish(f(vx, vy));
+                }
+                if let Some((start, _, false)) = drag {
                     let at = cam.to_page(bounds, start);
                     let double = state.last_click.is_some_and(|(t, p)| t.elapsed().as_millis() < 400 && p.distance(at) * cam.zoom < 8.0);
                     state.last_click = if double { None } else { Some((std::time::Instant::now(), at)) };
@@ -2872,6 +2975,9 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
             let c = self.pages.clamp(c);
             if c != cam {
                 state.pending = Some((self.pages.id, self.camera, c));
+                if state.drag.is_some() {
+                    state.flick.push(std::time::Instant::now(), c);
+                }
                 shell.publish((self.on_camera)(c));
                 self.moved(state, shell);
             }
@@ -3311,6 +3417,39 @@ impl<'a, Message: 'a> From<Thumb<'a>> for Element<'a, Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flick_glides_with_the_speed_of_its_last_moments() {
+        use std::time::{Duration, Instant};
+        let t0 = Instant::now();
+        let ms = |n: u64| t0 + Duration::from_millis(n);
+        let cam = |x: f32, y: f32, zoom: f32| Camera { x, y, zoom, ..Camera::default() };
+        // 10 page points every 10 ms at zoom 2: 2000 screen px/s to the right.
+        let mut f = Flick::default();
+        f.start(ms(0), cam(0.0, 0.0, 2.0));
+        for i in 1..=6 {
+            f.push(ms(i * 10), cam(i as f32 * 10.0, 0.0, 2.0));
+        }
+        let (vx, vy) = f.release(ms(65)).expect("glides");
+        assert!((vx - 2000.0).abs() < 1.0 && vy.abs() < 0.01, "({vx}, {vy})");
+        assert!(f.release(ms(66)).is_none(), "once");
+        // Rested before the lift, slow, or zooming: no glide.
+        f.start(ms(0), cam(0.0, 0.0, 1.0));
+        f.push(ms(10), cam(0.0, 50.0, 1.0));
+        assert!(f.release(ms(200)).is_none(), "rested");
+        f.start(ms(0), cam(0.0, 0.0, 1.0));
+        f.push(ms(40), cam(0.0, 4.0, 1.0));
+        assert!(f.release(ms(45)).is_none(), "slow (100 px/s)");
+        f.start(ms(0), cam(0.0, 0.0, 1.0));
+        f.push(ms(10), cam(20.0, 0.0, 1.2));
+        assert!(f.release(ms(15)).is_none(), "zoomed");
+        // Only the last moments count: a slow start, a fast end; capped.
+        f.start(ms(0), cam(0.0, 0.0, 1.0));
+        f.push(ms(200), cam(0.0, 1.0, 1.0));
+        f.push(ms(210), cam(0.0, 201.0, 1.0));
+        let (_, vy) = f.release(ms(212)).expect("glides");
+        assert_eq!(vy, 8000.0, "capped");
+    }
 
     /// The area the triangles of the first mesh cover, counted once per triangle (overlaps twice).
     fn painted_area(meshes: &[Mesh]) -> f32 {

@@ -100,7 +100,7 @@ impl App {
                     let first = s.remove(0);
                     let last = s.pop().unwrap_or(first);
                     for (phase, samples) in [(Phase::Down, vec![first]), (Phase::Move, s), (Phase::Up, vec![last])] {
-                        tasks.push(self.on_pen(PenEvent { phase, samples, eraser: false, barrel: false, real: true }));
+                        tasks.push(self.on_pen(PenEvent { phase, samples, eraser: false, barrel: false, button2: false, real: true }));
                     }
                 }
                 iced::Task::batch(tasks)

@@ -89,7 +89,7 @@ fn samples(t: &UITouch, event: Option<&UIEvent>, view: &UIView) -> Vec<Sample> {
 }
 
 fn event(phase: Phase, samples: Vec<Sample>) -> PenEvent {
-    PenEvent { phase, samples, eraser: false, barrel: false, real: true }
+    PenEvent { phase, samples, eraser: false, barrel: false, button2: false, real: true }
 }
 
 /// Whether `t` is ours (the pencil drawing on the canvas); sends what it did.

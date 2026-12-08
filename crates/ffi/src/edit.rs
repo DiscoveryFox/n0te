@@ -426,6 +426,13 @@ pub struct FfiScribble {
 
 /// Whether a stroke (packed samples) moves like a scribble at all: cheap, before gathering
 /// what it might cover.
+/// A new folder's path in `parent` ("" = at the top): `base` ("Neuer Ordner"), or "base 2", …
+/// when that is taken among `existing` (core `free_folder_path`).
+#[uniffi::export]
+pub fn free_folder_path(existing: Vec<String>, parent: String, base: String) -> String {
+    n0te_core::notebook::free_folder_path(existing.iter().map(String::as_str), &parent, &base)
+}
+
 #[uniffi::export]
 pub fn scribble_moves(samples: Vec<u8>) -> bool {
     n0te_core::scribble::motion(&crate::points_of(&samples)).is_some()

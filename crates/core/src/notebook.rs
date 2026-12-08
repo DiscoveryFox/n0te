@@ -138,6 +138,25 @@ pub fn folder_path(folder: &str) -> String {
     folder.split('/').map(str::trim).filter(|p| !p.is_empty()).collect::<Vec<_>>().join("/")
 }
 
+/// A new folder in `parent` ("" = at the top) named `base` ("Neuer Ordner"), or "base 2",
+/// "base 3", … when that is taken among `existing` (folder paths; their parents count too): its
+/// whole path, tidied like [`folder_path`].
+pub fn free_folder_path<'a>(existing: impl IntoIterator<Item = &'a str>, parent: &str, base: &str) -> String {
+    let mut taken = std::collections::HashSet::new();
+    for f in existing {
+        let f = folder_path(f);
+        for (i, c) in f.char_indices() {
+            if c == '/' {
+                taken.insert(f[..i].to_string());
+            }
+        }
+        taken.insert(f);
+    }
+    let parent = folder_path(parent);
+    let base = folder_path(&base.replace('/', " "));
+    (1..).map(|n| folder_path(&if n == 1 { format!("{parent}/{base}") } else { format!("{parent}/{base} {n}") })).find(|p| !taken.contains(p)).unwrap_or_default()
+}
+
 /// Space inserted at `y` (`dy` > 0) or taken out (`dy` < 0) on a page, with `below` what lies
 /// under the line. Nothing ever leaves its page: what is pushed past the bottom makes the page
 /// longer; a PDF page splits at the line (the PDF below moves down with the ink, so notes stay

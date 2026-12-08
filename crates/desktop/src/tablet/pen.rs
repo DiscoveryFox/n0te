@@ -57,10 +57,13 @@ pub struct Sample {
 pub struct PenEvent {
     pub phase: Phase,
     pub samples: Vec<Sample>,
-    /// The eraser end (or the eraser button) is in use.
+    /// The eraser end is in use (the pen turned over).
     pub eraser: bool,
-    /// The barrel (side) button is held.
+    /// Button 1, the barrel (side) button, is held.
     pub barrel: bool,
+    /// Button 2 is held: a second side button (Windows reports it as the eraser button while
+    /// the pen isn't turned over, as the Lenovo and Surface pens' upper button).
+    pub button2: bool,
     /// From a real pen (false: a mouse standing in for one).
     pub real: bool,
 }
@@ -491,8 +494,11 @@ mod win {
         }
     }
 
-    fn flags(info: &POINTER_PEN_INFO) -> (bool, bool) {
-        (info.penFlags & (PEN_FLAG_ERASER | PEN_FLAG_INVERTED) != 0, info.penFlags & PEN_FLAG_BARREL != 0)
+    /// (eraser end, button 1, button 2): the pen turned over; the barrel button; the side
+    /// button Windows calls the eraser button while the pen isn't turned over.
+    fn flags(info: &POINTER_PEN_INFO) -> (bool, bool, bool) {
+        let f = info.penFlags;
+        (f & PEN_FLAG_INVERTED != 0, f & PEN_FLAG_BARREL != 0, f & PEN_FLAG_ERASER != 0 && f & PEN_FLAG_INVERTED == 0)
     }
 
     unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM, _id: usize, _data: usize) -> LRESULT {
@@ -526,7 +532,7 @@ mod win {
                 }
                 let pflags = info.pointerInfo.pointerFlags;
                 IN_RANGE.store(pflags & POINTER_FLAG_INRANGE != 0 && msg != WM_POINTERLEAVE, Ordering::Relaxed);
-                let (eraser, barrel) = flags(&info);
+                let (eraser, barrel, button2) = flags(&info);
                 let ours = pen.active == Some(id);
                 match msg {
                     WM_POINTERDOWN => {
@@ -537,14 +543,14 @@ mod win {
                         }
                         pen.active = Some(id);
                         drop(pen);
-                        send(PenEvent { phase: Phase::Down, samples: vec![s], eraser, barrel, real: true });
+                        send(PenEvent { phase: Phase::Down, samples: vec![s], eraser, barrel, button2, real: true });
                         0
                     }
                     WM_POINTERUPDATE if ours => {
                         if pflags & POINTER_FLAG_CANCELED != 0 {
                             pen.active = None;
                             drop(pen);
-                            send(PenEvent { phase: Phase::Cancel, samples: Vec::new(), eraser, barrel, real: true });
+                            send(PenEvent { phase: Phase::Cancel, samples: Vec::new(), eraser, barrel, button2, real: true });
                             return 0;
                         }
                         // Every sample since the last message (the history is newest first).
@@ -555,7 +561,7 @@ mod win {
                         let rects = &mut pen.rects;
                         let samples: Vec<Sample> = if got { hist[..n as usize].iter().rev().map(|i| sample(hwnd, i, rects)).collect() } else { vec![sample(hwnd, &info, rects)] };
                         drop(pen);
-                        send(PenEvent { phase: Phase::Move, samples, eraser, barrel, real: true });
+                        send(PenEvent { phase: Phase::Move, samples, eraser, barrel, button2, real: true });
                         0
                     }
                     WM_POINTERUPDATE => {
@@ -568,9 +574,9 @@ mod win {
                             // Over the canvas every move (its cursor follows); elsewhere (the bars)
                             // only the moment it leaves: each event redraws the whole window.
                             if over {
-                                send(PenEvent { phase: Phase::Hover, samples: vec![s], eraser, barrel, real: true });
+                                send(PenEvent { phase: Phase::Hover, samples: vec![s], eraser, barrel, button2, real: true });
                             } else if was {
-                                send(PenEvent { phase: Phase::Leave, samples: vec![s], eraser, barrel, real: true });
+                                send(PenEvent { phase: Phase::Leave, samples: vec![s], eraser, barrel, button2, real: true });
                             }
                         } else {
                             drop(pen);
@@ -581,19 +587,19 @@ mod win {
                         let s = sample(hwnd, &info, &mut pen.rects);
                         pen.active = None;
                         drop(pen);
-                        send(PenEvent { phase: Phase::Up, samples: vec![s], eraser, barrel, real: true });
+                        send(PenEvent { phase: Phase::Up, samples: vec![s], eraser, barrel, button2, real: true });
                         0
                     }
                     WM_POINTERCAPTURECHANGED if ours => {
                         pen.active = None;
                         drop(pen);
-                        send(PenEvent { phase: Phase::Cancel, samples: Vec::new(), eraser, barrel, real: true });
+                        send(PenEvent { phase: Phase::Cancel, samples: Vec::new(), eraser, barrel, button2, real: true });
                         0
                     }
                     WM_POINTERLEAVE => {
                         pen.over = false;
                         drop(pen);
-                        send(PenEvent { phase: Phase::Leave, samples: Vec::new(), eraser, barrel, real: true });
+                        send(PenEvent { phase: Phase::Leave, samples: Vec::new(), eraser, barrel, button2, real: true });
                         pass()
                     }
                     _ => {

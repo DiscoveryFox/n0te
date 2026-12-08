@@ -3380,7 +3380,8 @@ fn the_bars_plus_adds_pages_and_its_menus_close_by_a_click_beside_or_esc() {
     // A click beside a menu closes it and does nothing else; Esc too.
     click_on(&mut h, editor::id("add"));
     let mains = open(&h).pages.mains().len();
-    h.click(Point::new(800.0, 500.0));
+    // (Clear of the menu, which grew a row with "Bild".)
+    h.click(Point::new(1400.0, 800.0));
     assert_eq!((menu(&h), open(&h).pages.mains().len()), (None, mains));
     click_on(&mut h, editor::id("share"));
     assert_eq!(menu(&h), Some(Menu::Share));
@@ -3415,7 +3416,7 @@ fn the_chips_show_the_page_and_zoom_and_the_zoom_locks() {
     assert_eq!(h.app.chrome.menu.map(|(m, _)| m), Some(Menu::Zoom));
     let lock = h.find(n0te_desktop::i18n::tr("Zoom sperren")).expect("Zoom sperren");
     h.click(lock.center());
-    assert!(h.app.chrome.zoom_lock && h.app.chrome.menu.is_none());
+    assert!(open(&h).zoom_lock && h.app.chrome.menu.is_none());
     let c0 = open(&h).camera;
     h.set_modifiers(iced::keyboard::Modifiers::CTRL);
     h.scroll(Point::new(900.0, 450.0), 0.0, 100.0);
@@ -3425,7 +3426,7 @@ fn the_chips_show_the_page_and_zoom_and_the_zoom_locks() {
     assert!(open(&h).camera.y > c0.y, "the wheel still pans");
     // A click on the chip unlocks it; the menu's zooms zoom.
     click_on(&mut h, editor::id("chip-zoom"));
-    assert!(!h.app.chrome.zoom_lock);
+    assert!(!open(&h).zoom_lock);
     h.message(Message::Chrome(editor::Msg::ZoomTo(2.0)));
     assert_eq!(open(&h).camera.zoom, 2.0);
     // The outline floats over the pages: the pages keep the whole width.

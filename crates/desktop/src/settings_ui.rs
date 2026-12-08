@@ -202,9 +202,18 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let head = row![back, container(heading(tr("Einstellungen"), 26.0)).padding(Padding { left: 10.0, ..Padding::ZERO })].align_y(Alignment::Center).padding([14, 20]);
     let nav = Column::with_children(sections().into_iter().map(|sec| nav_item(sec.label(), sec == open, msg(Msg::Section(sec))))).spacing(4).padding(Padding { top: 6.0, right: 8.0, bottom: 16.0, left: 16.0 });
     let nav = scrollable(nav).direction(thin()).width(250).height(Length::Fill).style(scroll_style);
-    let body = Column::with_children(section(app, open)).spacing(22).padding(Padding { top: 6.0, right: 32.0, bottom: 32.0, left: 20.0 }).width(Length::Fill);
+    // A narrow window (snapped to half the screen): the sections flow above, the content gets
+    // the whole width.
+    let narrow = app.window.width < NARROW_SETTINGS;
+    let body = Column::with_children(section(app, open)).spacing(22).padding(Padding { top: 6.0, right: if narrow { 16.0 } else { 32.0 }, bottom: 32.0, left: if narrow { 16.0 } else { 20.0 } }).width(Length::Fill);
     let content = scrollable(body).id(content_id()).direction(thin()).width(Length::Fill).height(Length::Fill).style(scroll_style);
-    let mut screen: Element<'_, Message> = container(column![head, row![nav, content].height(Length::Fill)]).width(Length::Fill).height(Length::Fill).style(theme::chrome).into();
+    let main: Element<'_, Message> = if narrow {
+        let chips = row(sections().into_iter().map(|sec| ui::small_choice(sec.label(), sec == open).on_press(msg(Msg::Section(sec))).into())).spacing(6).wrap().vertical_spacing(6);
+        column![container(chips).padding(Padding { top: 0.0, right: 16.0, bottom: 10.0, left: 16.0 }), content].height(Length::Fill).into()
+    } else {
+        row![nav, content].height(Length::Fill).into()
+    };
+    let mut screen: Element<'_, Message> = container(column![head, main]).width(Length::Fill).height(Length::Fill).style(theme::chrome).into();
     if let Some(said) = &app.status {
         screen = stack![screen, container(toast(said)).width(Length::Fill).height(Length::Fill).align_x(Alignment::Center).align_y(Alignment::End).padding(24)].into();
     }
@@ -218,6 +227,9 @@ pub fn view(app: &App) -> Element<'_, Message> {
         _ => screen,
     }
 }
+
+/// Narrower than this the sections go above the content (see [`view`]).
+pub const NARROW_SETTINGS: f32 = 720.0;
 
 /// A thin scroll bar, as on Android.
 fn thin() -> scrollable::Direction {
@@ -388,23 +400,31 @@ fn section(app: &App, sec: Section) -> Vec<Element<'_, Message>> {
                             t.write_flow,
                             Message::Tablet(T::WriteFlow(!t.write_flow)),
                         ),
-                        // The barrel button: what it does while held (it always erased).
+                        // The pen's buttons and its eraser end: what each does while used (as on
+                        // the tablet; Windows reports button 2 where the pen has a second one).
                         container(
                             column![
-                                text(tr("Stifttaste")).size(15).font(theme::title_font()),
-                                text(tr("Was die Taste am Stift macht, solange sie gedrückt ist")).size(12).color(p().muted),
+                                text(tr("Stifttasten")).size(15).font(theme::title_font()),
+                                text(tr("Was die Tasten am Stift und das Radierer-Ende machen, solange sie benutzt werden")).size(12).color(p().muted),
+                                text(tr("Stifttaste 1")).size(13).color(p().text),
                                 choices(crate::tablet::BARREL.iter().map(|(k, l)| (tr(l), t.barrel == *k, Message::Tablet(T::Barrel(k)))).collect()),
+                                text(tr("Stifttaste 2")).size(13).color(p().text),
+                                choices(crate::tablet::BARREL.iter().map(|(k, l)| (tr(l), t.barrel2 == *k, Message::Tablet(T::Barrel2(k)))).collect()),
+                                text(tr("Radierer-Ende")).size(13).color(p().text),
+                                choices(crate::tablet::BARREL.iter().map(|(k, l)| (tr(l), t.eraser_end == *k, Message::Tablet(T::EraserEnd(k)))).collect()),
                             ]
                             .spacing(6)
                         )
                         .padding([10, 16]),
+                        toggle(tr("Stift testen"), Some(tr("Eine Fläche zum Schreiben: zeigt Druck, Neigung, Tasten und Radierer-Ende, wie sie ankommen")), t.pen_test.is_some(), Message::Tablet(T::PenTest(t.pen_test.is_none()))),
+                        container(crate::tablet::pentest::view(t)).padding([4, 16]),
                     ],
                 ));
             }
             v.push(card(
                 "Touchpad",
                 Some(tr("Zwei Finger verschieben, auseinander und zusammen zoomt.")),
-                toggle(tr("Schwung"), Some(tr("Die Seite gleitet nach dem Wischen weiter; Finger auflegen hält sie an")), st.momentum, Message::Momentum(!st.momentum)),
+                toggle(tr("Schwung"), Some(tr("Die Seiten gleiten nach dem Wischen weiter, mit Finger, Maus oder Touchpad; ein Tipp hält sie an")), st.momentum, Message::Momentum(!st.momentum)),
             ));
             v
         }

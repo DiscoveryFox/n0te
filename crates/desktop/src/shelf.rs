@@ -116,6 +116,8 @@ pub enum Drop {
     Pin,
     /// A tag in the sidebar: it is added.
     Tag(String),
+    /// "Neuer Ordner" in this folder ("" = at the top): made, and they go in.
+    NewFolder(String),
 }
 
 /// Notebooks being dragged: which, where the pointer is (window), what is under it.
@@ -155,6 +157,11 @@ pub struct Shelf {
     pub pictures: crate::library::Pictures,
     /// The update dialog was answered for this version ("Später").
     pub update_asked: Option<String>,
+    /// A narrow window: the sidebar (folded away there) is out over the notebooks.
+    pub side_open: bool,
+    /// A folder just made ("Neuer Ordner", the one in view): its name as typed in the heading,
+    /// which is a field until Enter, "Fertig" or a step elsewhere names it.
+    pub naming: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -209,6 +216,13 @@ pub enum Msg {
     Pictures(crate::library::Pictures),
     /// The update dialog's "Später" (for this version).
     UpdateLater(String),
+    /// A narrow window: the sidebar out over the notebooks (☰) or away again.
+    Side(bool),
+    /// The name of the folder just made, typed in its heading; named (Enter, "Fertig"); left
+    /// as it was (Esc).
+    Naming(String),
+    NamingDone,
+    NamingCancel,
 }
 
 fn sm(m: Msg) -> Message {
@@ -548,7 +562,8 @@ pub fn sidebar(app: &App) -> Element<'_, Message> {
         Pick::Folder(f) => f.clone(),
         _ => String::new(),
     };
-    let plus = button(container(ui::glyph(Glyph::Plus, muted, 16.0)).center(30)).padding(0).width(30).height(30).on_press(sm(Msg::Act(Target::Folder(inside), Action::NewFolder))).style(quiet_style(8.0));
+    let plus = button(container(ui::glyph(Glyph::NewFolder, muted, 18.0)).center(30)).padding(0).width(30).height(30).on_press(sm(Msg::Act(Target::Folder(inside), Action::NewFolder))).style(quiet_style(8.0));
+    let plus = widgets::tip(container(plus).id(side_new_folder_id()), tr("Neuer Ordner"));
     list = list.push(container(row![container(theme::caption(tr("Ordner"))).width(Length::Fill), plus].align_y(Alignment::Center)).padding(Padding { top: 16.0, right: 0.0, bottom: 2.0, left: 10.0 }));
     let rows = folder_rows(app.entries.iter().map(|e| e.folder.as_str()), s.empty.iter().map(String::as_str));
     if rows.is_empty() {
@@ -646,11 +661,30 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
     if let (false, Pick::Tag(t)) = (searching, &s.pick) {
         heading = heading.push(container(dot(tag_colour(t), 14.0)).padding(Padding { right: 12.0, ..Padding::ZERO }));
     }
-    heading = heading.push(theme::heading(&title, 30.0));
-    // In a folder: a subfolder right here.
-    if let (false, Pick::Folder(f)) = (searching, &s.pick) {
-        let add = ui::small_choice(tr("+ Ordner"), false).on_press(sm(Msg::Act(Target::Folder(f.clone()), Action::NewFolder)));
-        heading = heading.push(Space::new().width(14)).push(widgets::tip(container(add).id(new_subfolder_id()), tr("Neuer Unterordner")));
+    // A narrow window: the sidebar is folded away, ☰ brings it out.
+    if side_folded(app) {
+        let menu = button(container(ui::glyph(Glyph::Menu, theme::p().text, 20.0)).center(36)).padding(0).width(36).height(36).on_press(sm(Msg::Side(!s.side_open))).style(quiet_style(10.0));
+        heading = heading.push(container(widgets::tip(menu, tr("Ordner und Tags"))).id(side_button_id()).padding(Padding { right: 10.0, ..Padding::ZERO }));
+    }
+    match (searching, &s.pick, &s.naming) {
+        // A folder just made: its name to type over (or keep).
+        (false, Pick::Folder(_), Some(typed)) => {
+            let field = text_input(tr("Name des Ordners"), typed).id(naming_id()).on_input(|t| sm(Msg::Naming(t))).on_submit(sm(Msg::NamingDone)).size(24).padding([4, 10]).width(Length::Fixed(320.0)).style(theme::field);
+            heading = heading.push(widgets::on_escape(field, sm(Msg::NamingCancel))).push(Space::new().width(10)).push(ui::small_choice(tr("Fertig"), true).on_press(sm(Msg::NamingDone)));
+        }
+        _ => heading = heading.push(theme::heading(&title, 30.0)),
+    }
+    // A folder right here: a subfolder in a folder, one at the top on the start and in "Alle".
+    let into = match (searching, &s.pick) {
+        (false, Pick::Folder(f)) => Some(f.clone()),
+        (false, Pick::Home | Pick::All) => Some(String::new()),
+        _ => None,
+    };
+    if let Some(f) = into.filter(|_| s.naming.is_none()) {
+        let label = row![ui::glyph(Glyph::NewFolder, theme::p().text, 16.0), text(theme::cased(tr("Ordner"))).font(theme::label_font()).size(12)].spacing(6).align_y(Alignment::Center);
+        let tip = if f.is_empty() { tr("Neuer Ordner") } else { tr("Neuer Unterordner") };
+        let add = ui::small_choice_content(label, false).on_press(sm(Msg::Act(Target::Folder(f), Action::NewFolder)));
+        heading = heading.push(Space::new().width(14)).push(widgets::tip(container(add).id(new_subfolder_id()), tip));
     }
     left = left.push(heading);
     let mut facts = if count == 1 { trf("{} Notizbuch", &[&count]) } else { trf("{} Notizbücher", &[&count]) };
@@ -681,12 +715,37 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
             .push(Space::new().width(6))
             .push(ui::btn(if picking { tr("Fertig") } else { tr("Auswählen") }, Kind::Quiet).on_press(sm(Msg::Select(!picking))));
     }
-    let head: Element<'_, Message> = if narrow { column![bar, controls].spacing(12).into() } else { bar.push(controls).into() };
+    // (Flowing onto more rows where even that is too narrow.)
+    let head: Element<'_, Message> = if narrow { column![bar, controls.wrap().vertical_spacing(8)].spacing(12).into() } else { bar.push(controls).into() };
     container(head).padding(Padding { top: 20.0, right: 24.0, bottom: 6.0, left: 32.0 }).width(Length::Fill).into()
 }
 
 /// Narrower than this (logical px) the library's search and order go below its heading.
 pub const NARROW_LIBRARY: f32 = 1100.0;
+
+/// Narrower than this (a window snapped to half a 2-in-1's screen) the sidebar folds away: ☰
+/// brings it out over the notebooks.
+pub const NARROW_SIDEBAR: f32 = 760.0;
+
+/// Whether the sidebar is folded away (a narrow window, see [`NARROW_SIDEBAR`]).
+pub fn side_folded(app: &App) -> bool {
+    app.window.width < NARROW_SIDEBAR && !app.entries.is_empty()
+}
+
+/// The name field of a folder just made (its heading).
+pub fn naming_id() -> iced::widget::Id {
+    iced::widget::Id::new("n0te-folder-naming")
+}
+
+/// The sidebar's "+" by "Ordner".
+pub fn side_new_folder_id() -> iced::widget::Id {
+    iced::widget::Id::new("n0te-side-new-folder")
+}
+
+/// ☰ in a narrow window.
+pub fn side_button_id() -> iced::widget::Id {
+    iced::widget::Id::new("n0te-library-side")
+}
 
 /// The search field (SearchBox): a loupe, what is typed, ✕ to empty it (Esc does too; Ctrl+F
 /// gets there).
@@ -754,15 +813,19 @@ pub fn folder_tile<'a>(app: &'a App, r: &FolderRow, width: f32) -> Element<'a, M
     container(drop_target(b, Some(Target::Folder(r.path.clone())), Drop::Folder(r.path.clone()), app.shelf.drag.is_some())).id(tile_id(&r.path)).into()
 }
 
-/// "Neuer Ordner" on the start, after the folders (NewFolderTile).
-pub fn new_folder_tile<'a>(width: f32, parent: &str) -> Element<'a, Message> {
+/// "Neuer Ordner" on the start, after the folders (NewFolderTile): a click makes it at once,
+/// notebooks dropped on it go into the new folder.
+pub fn new_folder_tile<'a>(app: &'a App, width: f32, parent: &str) -> Element<'a, Message> {
     let label = if parent.is_empty() { tr("Neuer Ordner") } else { tr("Neuer Unterordner") };
-    let content = row![ui::glyph(Glyph::Plus, theme::p().muted, 22.0), text(label).size(14).color(theme::p().muted)].spacing(12).align_y(Alignment::Center);
-    let b = button(content).padding([18, 16]).width(width).on_press(sm(Msg::Act(Target::Folder(parent.to_string()), Action::NewFolder))).style(|_, status| {
-        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-        button::Style { background: hovered.then(|| Background::Color(theme::alpha(theme::p().text, 0.05))), border: Border { color: theme::p().border, width: 1.0, radius: theme::s().card.min(18.0).into() }, ..Default::default() }
+    let drop = Drop::NewFolder(parent.to_string());
+    let over = app.shelf.drag.as_ref().is_some_and(|d| d.over.as_ref() == Some(&drop));
+    let content = row![ui::glyph(Glyph::NewFolder, if over { theme::p().text } else { theme::p().muted }, 22.0), text(label).size(14).color(theme::p().muted)].spacing(12).align_y(Alignment::Center);
+    let b = button(content).padding([18, 16]).width(width).on_press(sm(Msg::Act(Target::Folder(parent.to_string()), Action::NewFolder))).style(move |_, status| {
+        let hovered = over || matches!(status, button::Status::Hovered | button::Status::Pressed);
+        let border = if over { theme::p().accent } else { theme::p().border };
+        button::Style { background: hovered.then(|| Background::Color(theme::alpha(theme::p().text, 0.05))), border: Border { color: border, width: if over { 1.5 } else { 1.0 }, radius: theme::s().card.min(18.0).into() }, ..Default::default() }
     });
-    container(b).id(new_folder_id()).into()
+    container(drop_target(b, None, drop, app.shelf.drag.is_some())).id(new_folder_id()).into()
 }
 
 /// A section of the start: its caption, how many, a hairline.
@@ -1167,10 +1230,16 @@ const TRI_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0
 impl App {
     pub(crate) fn on_shelf(&mut self, m: Msg) -> Task<Message> {
         match m {
+            Msg::Side(open) => self.shelf.side_open = open,
+            Msg::Naming(t) => self.shelf.naming = Some(t),
+            Msg::NamingDone => self.name_made_folder(),
+            Msg::NamingCancel => self.shelf.naming = None,
             Msg::Pick(p) => {
+                self.name_made_folder();
                 self.shelf.pick = p;
                 self.shelf.query.clear();
                 self.shelf.menu = None;
+                self.shelf.side_open = false;
             }
             Msg::Fold(path) => {
                 if !self.shelf.folded.remove(&path) {
@@ -1310,11 +1379,12 @@ impl App {
                         d.at = at;
                     }
                 }
-                Drag::End => {
-                    if let Some(Dragging { ids, over: Some(to), .. }) = self.shelf.drag.take() {
-                        self.drop_on(&ids, to);
-                    }
-                }
+                Drag::End => match self.shelf.drag.take() {
+                    // On "Neuer Ordner": made, and they go in.
+                    Some(Dragging { ids, over: Some(Drop::NewFolder(parent)), .. }) => return self.make_folder(&parent, &ids),
+                    Some(Dragging { ids, over: Some(to), .. }) => self.drop_on(&ids, to),
+                    _ => {}
+                },
             },
             Msg::Over(drop, on) => {
                 if let Some(d) = &mut self.shelf.drag {
@@ -1433,10 +1503,7 @@ impl App {
                 self.shelf.dialog = Some(Dialog::Folder { text: name(&f).to_string(), path: f });
                 return focus_all();
             }
-            (Target::Folder(f), Action::NewFolder) => {
-                self.shelf.dialog = Some(Dialog::Name { what: Naming::NewFolder(f), text: String::new() });
-                return iced::widget::operation::focus(field_id());
-            }
+            (Target::Folder(f), Action::NewFolder) => return self.make_folder(&f, &[]),
             (Target::Folder(f), Action::Dissolve) if !f.is_empty() => {
                 let up = parent(&f).to_string();
                 self.move_folder(&f, &up);
@@ -1586,11 +1653,52 @@ impl App {
         self.keep_made();
     }
 
+    /// A new folder in `parent` ("" = at the top) at once: "Neuer Ordner" ("Neuer Ordner 2" when
+    /// that is taken), opened, its name in the heading ready to type over — it works without a
+    /// keyboard, and the name can wait. `ids`: notebooks dropped on "Neuer Ordner" go in.
+    pub(crate) fn make_folder(&mut self, parent: &str, ids: &[String]) -> Task<Message> {
+        self.name_made_folder();
+        let existing: Vec<String> = self.entries.iter().map(|e| e.folder.clone()).chain(self.shelf.empty.iter().cloned()).collect();
+        let path = n0te_core::notebook::free_folder_path(existing.iter().map(String::as_str), parent, tr("Neuer Ordner"));
+        self.shelf.folded.remove(parent);
+        self.shelf.menu = None;
+        self.shelf.dialog = None;
+        self.shelf.asked = None;
+        if ids.is_empty() {
+            self.shelf.empty.insert(path.clone());
+            self.shelf.made.insert(path.clone());
+            self.keep_made();
+        } else {
+            self.move_to(ids, &path);
+            if let Some(sel) = &mut self.shelf.selected {
+                sel.clear();
+            }
+        }
+        self.shelf.naming = Some(name(&path).to_string());
+        self.shelf.pick = Pick::Folder(path);
+        self.shelf.query.clear();
+        self.shelf.side_open = false;
+        iced::widget::operation::focus(naming_id()).chain(iced::widget::operation::select_all(naming_id()))
+    }
+
+    /// The folder just made gets the name typed in its heading (none typed: it keeps its own).
+    fn name_made_folder(&mut self) {
+        let Some(typed) = self.shelf.naming.take() else { return };
+        let Pick::Folder(f) = self.shelf.pick.clone() else { return };
+        let typed = folder_name(&typed);
+        if !typed.is_empty() && typed != name(&f) {
+            self.move_folder(&f, &join(parent(&f), &typed));
+        }
+    }
+
     /// Dragged notebooks let go on a sidebar row: into a folder (or none), pinned, a tag on.
     fn drop_on(&mut self, ids: &[String], to: Drop) {
         match to {
             Drop::Folder(f) => self.move_to(ids, &f),
             Drop::Top => self.move_to(ids, ""),
+            Drop::NewFolder(p) => {
+                let _ = self.make_folder(&p, ids);
+            }
             Drop::Pin => {
                 let ids: Vec<String> = ids.iter().filter(|id| self.entries.iter().any(|e| e.id == **id && !e.pinned)).cloned().collect();
                 let n = self.organize(&ids, |nb| nb.set_pinned(true));

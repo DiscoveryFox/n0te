@@ -301,6 +301,9 @@ pub enum Message {
     WaylandDisplay(Option<usize>),
     Gesture(Gesture),
     Glide(Instant),
+    /// A finger or mouse drag let go in motion in a pane: the pages glide on (px/s, the way
+    /// the view moves).
+    Fling(f32, f32),
     Momentum(bool),
     /// "auto", "de" or "en".
     Language(String),
@@ -331,6 +334,15 @@ pub enum Message {
     Pane(PaneKey, Box<Message>),
     Activate(PaneKey),
     Split(split::Msg),
+    /// The touch keyboard: a press on the window by a finger or the pen (true) or the mouse; a
+    /// lift, Enter, Escape or Tab (after a short pause a look whether a text field has the
+    /// focus); that look; what it found (see [`crate::tablet::keyboard`]).
+    Pressed(bool),
+    Lifted(bool),
+    FocusLook,
+    FieldFocused(bool),
+    /// Pictures onto pages: the dialog, files, the clipboard (images.rs).
+    Picture(crate::images::Msg),
 }
 
 /// The text box being edited: its sheet stays open while typing. Only in the active pane (the
@@ -428,6 +440,9 @@ pub struct Open {
     /// When its zoom last changed: while zooming, the text boxes take sizes of a few steps only
     /// (see [`text_zoom`]), laid out exactly once the zoom has rested for [`TEXT_SETTLE`].
     pub zoomed_at: Option<Instant>,
+    /// The zoom stays as it is (the zoom chip): the wheel with Ctrl and two fingers only move
+    /// the pages. Each pane its own, like the tablet's.
+    pub zoom_lock: bool,
 }
 
 /// How long the zoom rests before the text boxes are laid out at its exact size again.
@@ -617,6 +632,12 @@ pub struct App {
     update_at: Option<Instant>,
     /// When the app started (the first update look waits a little).
     started: Instant,
+    /// The touch keyboard (Windows): a touch, a focused field, asked to show.
+    pub kb: crate::tablet::keyboard::State,
+    /// When a finger or the pen last pressed (a click the system makes of it isn't the mouse).
+    touched_at: Option<Instant>,
+    /// "Bild einfügen" and where pictures go (images.rs).
+    pub picture: crate::images::State,
 }
 
 /// The library folder, the one the sync service uses: `$N0TE_LIBRARY`, else
@@ -751,6 +772,9 @@ impl App {
             update: crate::updater::Status::Idle,
             update_at: None,
             started: Instant::now(),
+            kb: Default::default(),
+            touched_at: None,
+            picture: Default::default(),
         };
         // Folders made here that are still empty (the settings keep them).
         app.shelf.made = app.settings.lib_folders.iter().cloned().collect();
@@ -823,8 +847,14 @@ impl App {
             iced::event::listen_with(|e, _, _| match e {
                 iced::Event::Window(iced::window::Event::FileDropped(p)) => Some(Message::FileDropped(p)),
                 iced::Event::Window(iced::window::Event::Resized(size) | iced::window::Event::Opened { size, .. }) => Some(Message::WindowSize(size)),
-                // A click (or a finger) catches a gliding page.
-                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)) | iced::Event::Touch(iced::touch::Event::FingerPressed { .. }) => Some(Message::Gesture(Gesture::Touch)),
+                // A click (or a finger) catches a gliding page; after a finger or the pen the
+                // touch keyboard follows the focus.
+                iced::Event::Mouse(iced::mouse::Event::ButtonPressed(_)) => Some(Message::Pressed(false)),
+                iced::Event::Touch(iced::touch::Event::FingerPressed { .. }) => Some(Message::Pressed(true)),
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(_)) => Some(Message::Lifted(false)),
+                iced::Event::Touch(iced::touch::Event::FingerLifted { .. }) => Some(Message::Lifted(true)),
+                // Enter, Escape or Tab (on the touch keyboard too) may close or leave the field.
+                iced::Event::Keyboard(keyboard::Event::KeyPressed { key: Key::Named(Named::Enter | Named::Escape | Named::Tab), .. }) => Some(Message::Lifted(false)),
                 _ => None,
             }),
             iced::window::open_events().map(Message::WindowOpened),
@@ -945,6 +975,7 @@ impl App {
             start: None,
             slides: None,
             zoomed_at: None,
+            zoom_lock: false,
         })
     }
 
@@ -1103,6 +1134,7 @@ impl App {
         self.history = None;
         self.show_pdf_import = false;
         self.export = None;
+        self.picture.open = false;
         if let Screen::Notebook(s) = &mut self.screen {
             s.menu = None;
         }
@@ -1125,11 +1157,11 @@ impl App {
         }
         let typing = self.editing.is_some();
         let task = self.handle(message);
-        // n0te Tablet: the touch keyboard comes up when typing starts, and goes when it ends
-        // (Windows; Windows doesn't do it by itself for iced's text fields).
-        if crate::mode() == crate::Mode::Tablet && self.persist_settings && typing != self.editing.is_some() {
-            if self.editing.is_some() { crate::tablet::keyboard::show() } else { crate::tablet::keyboard::hide() };
+        if typing && self.editing.is_none() {
+            // The canvas text box (a field with the focus) is gone.
+            self.kb.field = false;
         }
+        let task = self.touch_keyboard(task);
         // Between messages they are for the active pane.
         if let Screen::Notebook(s) = &mut self.screen {
             let active = s.active;
@@ -1517,7 +1549,13 @@ impl App {
                     return self.check_update();
                 }
             }
-            Message::Pen(e) => return self.on_pen(e),
+            Message::Pen(e) => {
+                // The pen on the page catches gliding pages, as a finger does.
+                if e.phase == crate::tablet::pen::Phase::Down {
+                    self.glide = None;
+                }
+                return self.on_pen(e);
+            }
             Message::Tablet(m) => return self.on_tablet(m),
             Message::Formula(m) => return self.on_formula(m),
             Message::Chrome(m) => return self.on_chrome(m),
@@ -1528,6 +1566,26 @@ impl App {
                 }
             }
             Message::Gesture(g) => return self.gesture(g),
+            Message::Pressed(touch) => {
+                let now = Instant::now();
+                if touch {
+                    self.touched_at = Some(now);
+                }
+                // A click Windows makes of a tap right after it is still the finger's.
+                let recent = self.touched_at.is_some_and(|t| now.saturating_duration_since(t) < std::time::Duration::from_millis(500));
+                self.kb.touch = touch || recent || crate::tablet::keyboard::slate_mode();
+                return self.gesture(Gesture::Touch);
+            }
+            // A field takes the focus on the press, a button's dialog (rename, new folder) right
+            // after the lift: a short pause later is when to look.
+            Message::Lifted(touch) => {
+                if touch || self.kb.touch || self.kb.shown {
+                    return Task::perform(search::after(std::time::Duration::from_millis(120)), |_| Message::FocusLook);
+                }
+            }
+            Message::FocusLook => return iced::advanced::widget::operate(crate::tablet::keyboard::Focus::default()).map(Message::FieldFocused),
+            Message::FieldFocused(f) => self.kb.field = f,
+            Message::Picture(m) => return self.on_picture(m),
             Message::Glide(now) => {
                 if let Screen::Notebook(s) = &mut self.screen {
                     for o in s.panes.iter_mut().filter(|o| o.pages.flash.as_ref().is_some_and(|f| f.done())) {
@@ -1542,6 +1600,13 @@ impl App {
                 self.settings.language = l;
                 if self.persist_settings {
                     self.settings.save();
+                }
+            }
+            Message::Fling(vx, vy) => {
+                if self.settings.momentum
+                    && let Screen::Notebook(s) = &self.screen
+                {
+                    self.glide = Some((s.key(), vx, vy, Instant::now()));
                 }
             }
             Message::Momentum(on) => {
@@ -1559,6 +1624,8 @@ impl App {
                     // A notebook new here asks for its folder; one already here is merged.
                     "n0te" if !crate::importer::bundle_is_new(&self.lib, &p) => self.handle(Message::Import(p)),
                     "n0te" | "pdf" => self.handle(Message::Incoming(crate::importer::Msg::Add(p))),
+                    // A picture: onto the page in view.
+                    e if crate::images::EXTENSIONS.contains(&e) => self.handle(Message::Picture(crate::images::Msg::Insert(vec![p]))),
                     // A design file (from an AI, or copied from the tablet).
                     "json" | "n0style" => match std::fs::metadata(&p) {
                         Ok(m) if m.len() as usize <= n0te_core::design::MAX_BYTES => self.handle(Message::DesignText(std::fs::read_to_string(&p).ok())),
@@ -1568,7 +1635,7 @@ impl App {
                         }
                     },
                     _ => {
-                        self.say(tr("Nur PDF-, .n0te- und Design-Dateien (.json)"));
+                        self.say(tr("Nur PDF-, .n0te-, Bild- und Design-Dateien (.json)"));
                         Task::none()
                     }
                 };
@@ -2589,7 +2656,7 @@ impl App {
 
     /// Changes a sheet of the open notebook and stores it (it syncs from there); false if it
     /// didn't work (said in the status bar).
-    fn edit_sheet(&mut self, sheet_id: &str, f: impl FnOnce(&Sheet) -> n0te_core::Result<()>) -> bool {
+    pub(crate) fn edit_sheet(&mut self, sheet_id: &str, f: impl FnOnce(&Sheet) -> n0te_core::Result<()>) -> bool {
         if self.read_only() {
             self.say(tr("Nur lesen: ändern kann, wer dich eingeladen hat"));
             return false;
@@ -3613,6 +3680,22 @@ impl App {
         crate::ui::centered(container(col).padding(24).width(Length::Fixed(520.0)).style(theme::panel))
     }
 
+    /// The touch keyboard follows what is wanted (see [`crate::tablet::keyboard::State`]): asked
+    /// on the window's thread (Windows; tests only keep the state).
+    fn touch_keyboard(&mut self, task: Task<Message>) -> Task<Message> {
+        let editing = crate::mode() == crate::Mode::Tablet && self.editing.is_some();
+        let want = self.kb.wanted(editing);
+        if want == self.kb.shown {
+            return task;
+        }
+        self.kb.shown = want;
+        if !self.persist_settings {
+            return task;
+        }
+        let ask = iced::window::latest().and_then(move |id| iced::window::run(id, move |w| crate::tablet::keyboard::set_visible_on(w, want))).discard();
+        Task::batch([task, ask])
+    }
+
     /// A touchpad gesture: a pinch zooms around the fingers (and pans as they move) in the pane
     /// under them, a swipe that ends in motion lets the page glide on (in the active pane: the
     /// swipe scrolled it, which made it active), fingers on the touchpad catch it.
@@ -3646,7 +3729,7 @@ impl App {
                 let anchor = Point::new(c.x + p.x / c.zoom, c.y + p.y / c.zoom);
                 let p = Point::new(p.x + dx, p.y + dy);
                 // The zoom locked (its chip): the fingers only move the pages.
-                let zoom = if self.chrome.zoom_lock { c.zoom } else { (z0 * scale).clamp(pages::MIN_ZOOM, pages::MAX_ZOOM) };
+                let zoom = if o.zoom_lock { c.zoom } else { (z0 * scale).clamp(pages::MIN_ZOOM, pages::MAX_ZOOM) };
                 let next = o.pages.clamp(Camera { x: anchor.x - p.x / zoom, y: anchor.y - p.y / zoom, zoom, ..c });
                 self.pinch = Some((key, z0, p));
                 self.handle(Message::Pane(key, Box::new(Message::Camera(next))))
@@ -4138,6 +4221,8 @@ impl App {
         // same timeline as n0te Tablet's above, without ink).
         if m.command() && self.editing.is_none() && self.pane().is_some_and(|o| o.text_page.is_none()) {
             match (m.shift(), key.as_ref()) {
+                // Ctrl+V with nothing of n0te's own copied: a picture from the system clipboard.
+                (false, Key::Character("v")) => return self.handle(Message::Picture(crate::images::Msg::Paste)),
                 (false, Key::Character("z")) => return self.handle(Message::Tablet(crate::tablet::Msg::Undo)),
                 (true, Key::Character("z" | "Z")) | (_, Key::Character("y")) => return self.handle(Message::Tablet(crate::tablet::Msg::Redo)),
                 _ => {}
@@ -4508,7 +4593,7 @@ impl App {
     /// and the outline floating at the left (as on the tablet).
     pub(crate) fn pane_view<'a>(&'a self, o: &'a Open, active: bool) -> Element<'a, Message> {
         let current = o.pages.current_number(&o.camera);
-        let page_view = pages::page_view(&o.pages, o.camera, Message::Camera, Message::Fold).zoom_lock(self.chrome.zoom_lock);
+        let page_view = pages::page_view(&o.pages, o.camera, Message::Camera, Message::Fold).zoom_lock(o.zoom_lock).on_fling(Message::Fling);
         // n0te Tablet: the pen (and the mouse) write; laptop: a double click makes a text box.
         let tablet = crate::mode() == crate::Mode::Tablet;
         let page_view: Element<'a, Message> = if tablet {

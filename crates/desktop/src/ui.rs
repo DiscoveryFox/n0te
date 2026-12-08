@@ -174,6 +174,12 @@ pub fn bar<'a, M: 'a>(items: Vec<Element<'a, M>>) -> Element<'a, M> {
     container(row(items).spacing(2).align_y(Alignment::Center)).padding([6, 8]).style(bar_style(24.0)).into()
 }
 
+/// A bar whose tools flow onto more rows where the window is too narrow for one (a window
+/// snapped to half the screen): everything stays in reach, nothing is cut off.
+pub fn bar_wrap<'a, M: 'a>(items: Vec<Element<'a, M>>) -> Element<'a, M> {
+    container(row(items).spacing(2).align_y(Alignment::Center).wrap().vertical_spacing(4)).padding([6, 8]).style(bar_style(24.0)).into()
+}
+
 /// A thin upright line between groups of tools.
 pub fn bar_divider<'a, M: 'a>() -> Element<'a, M> {
     container(container(Space::new()).width(1).height(22).style(|_| container::Style { background: Some(p().border.into()), ..Default::default() })).padding([0, 6]).into()

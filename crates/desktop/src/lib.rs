@@ -17,6 +17,7 @@ pub mod handover;
 pub mod i18n;
 pub mod importer;
 pub mod indexer;
+pub mod images;
 pub mod inkpic;
 pub mod ios;
 pub mod latex;
@@ -170,6 +171,9 @@ pub fn run(import: Option<std::path::PathBuf>) -> iced::Result {
     run_as(Mode::Laptop, import)
 }
 
+/// The smallest window (logical px).
+pub const MIN_WINDOW: (f32, f32) = (480.0, 400.0);
+
 /// Runs the app as `mode` (see [`Mode`]).
 pub fn run_as(mode: Mode, import: Option<std::path::PathBuf>) -> iced::Result {
     set_mode(mode);
@@ -184,8 +188,9 @@ pub fn run_as(mode: Mode, import: Option<std::path::PathBuf>) -> iced::Result {
         .title(App::title)
         .theme(App::theme)
         .subscription(App::subscription)
-        // Narrower than this the bars can't fit their buttons any more.
-        .window(iced::window::Settings { icon: window_icon(mode), exit_on_close_request: false, min_size: Some(iced::Size::new(960.0, 600.0)), ..Default::default() })
+        // Small enough for half a 2-in-1's screen (a window snapped to one side): the bars wrap
+        // onto more rows, the library's sidebar folds away, the settings' sections go on top.
+        .window(iced::window::Settings { icon: window_icon(mode), exit_on_close_request: false, min_size: Some(iced::Size::new(MIN_WINDOW.0, MIN_WINDOW.1)), ..Default::default() })
         .window_size((1440.0, 900.0))
         .antialiasing(true)
         .default_font(theme::SANS);

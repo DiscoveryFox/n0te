@@ -180,7 +180,7 @@ fn the_settings_speak_english() {
         (Section::Text, vec!["Center formulas", "A line with only $$…$$ and formula blocks sit in the middle"], vec!["Formeln zentrieren"]),
         (Section::Language, vec!["Automatic", "Deutsch", "English", "Automatic: on Windows, the system's language."], vec!["Automatisch"]),
         (Section::Devices, vec!["Sync straight between tablet and laptop, without a server and without n0bridge."], vec![]),
-        (Section::Input, vec!["Touchpad", "Momentum", "The page glides on after a swipe; touch to stop it"], vec!["Schwung"]),
+        (Section::Input, vec!["Touchpad", "Momentum", "The pages glide on after a swipe with a finger, the mouse or the touchpad; a tap stops them"], vec!["Schwung"]),
         (Section::Diagnose, vec!["Crash reports", "No new crash since the last start.", "Files", "Library", footer.as_str()], vec!["Dateien", "Bibliothek"]),
         (Section::News, vec![newest.as_str()], vec!["neueste"]),
     ];

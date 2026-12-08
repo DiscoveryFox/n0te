@@ -158,7 +158,7 @@ fn main() {
         }
         // The pen-up itself, as the app's update runs it (its background tasks left out: the
         // real app runs them on other threads).
-        let lift = n0te_desktop::tablet::pen::PenEvent { phase: n0te_desktop::tablet::pen::Phase::Up, samples: Vec::new(), eraser: false, barrel: false, real: false };
+        let lift = n0te_desktop::tablet::pen::PenEvent { phase: n0te_desktop::tablet::pen::Phase::Up, samples: Vec::new(), eraser: false, barrel: false, button2: false, real: false };
         let t = Instant::now();
         let _ = h.app.update(Message::Pen(lift));
         let ui = t.elapsed().as_secs_f32() * 1000.0;

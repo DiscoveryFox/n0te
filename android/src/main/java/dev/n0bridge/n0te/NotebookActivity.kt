@@ -2773,7 +2773,8 @@ class NotebookActivity : ComponentActivity() {
             }
             androidx.compose.ui.window.Dialog(onDismissRequest = { menu = null }) {
                 N0teType {
-                    Column(Modifier.width(600.dp).panel().padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    // (Scrolls in a low window: another app beside or below it.)
+                    Column(Modifier.width(600.dp).panel().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Heading("Exportieren & teilen", 22.sp)
                             Spacer(Modifier.weight(1f))
@@ -3535,7 +3536,8 @@ class NotebookActivity : ComponentActivity() {
                     var number = 0
                     val numbered = rows.map { r -> if (r is FfiOutlineRow.Sheet) { number++; r to number } else r to 0 }
                     if (asMap) PageMap(numbered, picked)
-                    else LazyColumn(Modifier.fillMaxWidth().height(420.dp).padding(vertical = 6.dp)) {
+                    // As tall as fits a low window (another app beside or below it), at most 420.
+                    else LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 420.dp).padding(vertical = 6.dp)) {
                         items(numbered, key = { (r, _) -> when (r) { is FfiOutlineRow.Group -> r.node; is FfiOutlineRow.Sheet -> r.node } }) { (r, n) ->
                             when (r) {
                                 is FfiOutlineRow.Group -> {
@@ -5178,7 +5180,7 @@ class NotebookActivity : ComponentActivity() {
         fun SizeWarning(o: uniffi.n0te_ffi.FfiOutside, apply: () -> Unit) {
             androidx.compose.ui.window.Dialog(onDismissRequest = { sizeWarning = null }) {
                 N0teType {
-                    Column(Modifier.width(480.dp).panel().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(Modifier.width(480.dp).panel().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Heading("Nicht alles passt auf die Seite", 20.sp)
                         val where = if (o.pages > 1u) " (auf ${o.pages} Seiten)" else ""
                         Text("${o.text} ${if (o.strokes + o.images + o.texts == 1u) "ragt" else "ragen"} dann über den Rand$where und " +
