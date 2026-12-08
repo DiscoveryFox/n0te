@@ -411,11 +411,12 @@ pub fn view<'a>(app: &'a App, o: &'a Open, current: u32, ids: Ids) -> Element<'a
     }
     let title = o.nb.title();
     let title = if title.trim().is_empty() { tr("Ohne Titel").to_string() } else { title };
-    let head = row![
-        column![theme::caption(tr("Gliederung")), text(fit(&title, 24)).size(17).font(theme::SANS_BOLD).color(theme::p().text).wrapping(text::Wrapping::None), text(counts.join(" · ")).size(11.5).color(theme::p().muted).wrapping(text::Wrapping::None)].spacing(1).width(Length::Fill),
-        pick,
-    ]
-    .align_y(Alignment::Center);
+    let mut head = row![column![theme::caption(tr("Gliederung")), text(fit(&title, 24)).size(17).font(theme::SANS_BOLD).color(theme::p().text).wrapping(text::Wrapping::None), text(counts.join(" · ")).size(11.5).color(theme::p().muted).wrapping(text::Wrapping::None)].spacing(1).width(Length::Fill)].align_y(Alignment::Center);
+    // The bar's ⚙ taken out of it (Leiste anpassen): here instead.
+    if app.settings.toolbar.settings_in_outline() {
+        head = head.push(widgets::tip(container(ui::tool(Glyph::Settings, false, true).on_press(Message::ShowSettings(true))).id(ids.named("settings")), tr("Einstellungen (Strg ,)")));
+    }
+    let head = head.push(pick);
     let mut body = column![
         container(head).padding(Padding { top: 4.0, right: 10.0, bottom: 8.0, left: 16.0 }),
         container(field(&search.query, ids)).padding([4, 12]),
