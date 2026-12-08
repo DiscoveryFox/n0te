@@ -24,5 +24,6 @@
   "shadows": false,
   "decorations": [
     { "kind": "grid", "colors": ["#cfe0ff"], "amount": 0.5 }
-  ]
+  ],
+  "preview": { "mark": "✎", "pattern": "grid" }
 }

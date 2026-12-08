@@ -35,6 +35,13 @@ data class Style(
 /** Something drawn behind the library (snow, fairy lights, stars, …); colours 0xAARRGGBB. */
 data class Decor(val kind: String, val colors: List<Long>, val amount: Float, val animated: Boolean)
 
+/**
+ * How a design shows itself in the square on its card (core design "preview"): ground and accent
+ * (0xAARRGGBB; null: the design's own), a mark (may be empty), a pattern ("dots", "grid",
+ * "lines", "stripes", "waves", "checks"; empty: none).
+ */
+data class Preview(val bg: Long?, val accent: Long?, val mark: String, val pattern: String)
+
 /** A design: colours for n0te's chrome (and the paper tint on screen; exports stay white) and its style. */
 data class Theme(
     val id: String, val name: String,
@@ -49,6 +56,8 @@ data class Theme(
     val author: String = "",
     /** The design as a file (to share it). */
     val json: String = "",
+    /** How it shows itself on its card (null: a miniature from its colours). */
+    val preview: Preview? = null,
 )
 
 /**
@@ -106,6 +115,7 @@ object Themes {
         onAccent = argb(d.onAccent),
         decor = d.decor.map { x -> Decor(x.kind, x.colors.map(::argb), x.amount, x.animated) },
         builtin = d.builtin, author = d.author, json = d.json,
+        preview = d.preview?.let { p -> Preview(p.background?.let(::argb), p.accent?.let(::argb), p.mark, p.pattern) },
     )
 
     /** The system bars in the design's background (they stayed black, and dark icons vanished on light designs). */

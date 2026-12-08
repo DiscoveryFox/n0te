@@ -118,6 +118,59 @@ pub struct Decor {
     pub amount: f32,
 }
 
+/// A pattern behind a design's card square ([`Preview`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pattern {
+    Dots,
+    Grid,
+    Lines,
+    Stripes,
+    Waves,
+    Checks,
+}
+
+impl Pattern {
+    pub const ALL: [Pattern; 6] = [Self::Dots, Self::Grid, Self::Lines, Self::Stripes, Self::Waves, Self::Checks];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Dots => "dots",
+            Self::Grid => "grid",
+            Self::Lines => "lines",
+            Self::Stripes => "stripes",
+            Self::Waves => "waves",
+            Self::Checks => "checks",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        Some(match norm(id).as_str() {
+            "dots" | "dotted" | "polka" => Self::Dots,
+            "grid" | "squares" | "graph" => Self::Grid,
+            "lines" | "ruled" | "lined" => Self::Lines,
+            "stripes" | "diagonal" | "striped" => Self::Stripes,
+            "waves" | "wavy" => Self::Waves,
+            "checks" | "checkered" | "checkerboard" => Self::Checks,
+            _ => return None,
+        })
+    }
+}
+
+/// How a design shows itself in the small square on its card, if it says (`"preview"` in the
+/// file; an older n0te warns "unknown, ignored" and draws its own): a ground and an accent (the
+/// design's background and accent when left out), a mark in the middle (a glyph, an emoji or a
+/// short word, up to [`MAX_MARK`] characters) and a pattern behind it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Preview {
+    pub background: Option<u32>,
+    pub accent: Option<u32>,
+    pub mark: String,
+    pub pattern: Option<Pattern>,
+}
+
+/// The longest mark in a [`Preview`] (characters).
+pub const MAX_MARK: usize = 4;
+
 /// The colours of a design, 0xRRGGBB.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Colors {
@@ -161,6 +214,8 @@ pub struct Design {
     /// Soft shadows under cards and dialogs.
     pub shadows: bool,
     pub decor: Vec<Decor>,
+    /// How it shows itself on its card (None: the apps draw a miniature from its colours).
+    pub preview: Option<Preview>,
     /// Ships with n0te (can't be deleted or replaced).
     pub builtin: bool,
 }
@@ -477,7 +532,7 @@ fn is_slug(id: &str) -> bool {
 
 const TOP_KEYS: &[&str] = &[
     "n0te_style", "id", "name", "name_en", "description", "description_en", "desc", "desc_en", "author", "dark", "colors", "colours", "corners",
-    "radius", "labels", "headings", "fill", "shadows", "decorations", "decoration", "$schema",
+    "radius", "labels", "headings", "fill", "shadows", "decorations", "decoration", "preview", "$schema",
 ];
 const COLOR_KEYS: &[&str] = &[
     "background", "bg", "surface", "surface_2", "surface2", "elevated", "border", "text", "foreground", "fg", "muted", "accent", "on_accent", "onaccent", "paper",
@@ -603,6 +658,7 @@ pub fn parse(text: &str) -> Result<Parsed, Vec<Problem>> {
         }),
     };
     let decor = read_decor(&mut r, &obj);
+    let preview = read_preview(&mut r, &obj);
 
     // Stop here if the basics are broken: the checks below need the colours.
     let (Some(background), Some(surface), Some(text_c), Some(accent)) = (background, surface, text_c, accent) else {
@@ -684,10 +740,57 @@ pub fn parse(text: &str) -> Result<Parsed, Vec<Problem>> {
             fill,
             shadows,
             decor,
+            preview,
             builtin: false,
         },
         warnings: r.warnings,
     })
+}
+
+/// The card square's `"preview"`: anything wrong in it is a warning (left out), never an error:
+/// it is only looks.
+fn read_preview(r: &mut Reader, obj: &Map<String, Value>) -> Option<Preview> {
+    let v = get(obj, &["preview"])?;
+    let Value::Object(o) = v else {
+        r.warn("preview", "muss ein Objekt sein: { \"mark\": \"…\", \"pattern\": \"…\" }, ignoriert", "must be an object: { \"mark\": \"…\", \"pattern\": \"…\" }, ignored");
+        return None;
+    };
+    r.unknown_keys(o, &["background", "bg", "accent", "mark", "text", "emoji", "glyph", "pattern"], "preview");
+    let mut colour = |keys: &[&str]| -> Option<u32> {
+        let v = get(o, keys)?;
+        let c = v.as_str().and_then(parse_color);
+        if c.is_none() {
+            r.warn(&format!("preview.{}", keys[0]), format!("{v} ist keine Farbe, ignoriert"), format!("{v} is not a colour, ignored"));
+        }
+        c
+    };
+    let background = colour(&["background", "bg"]);
+    let accent = colour(&["accent"]);
+    let mut mark = String::new();
+    if let Some(m) = get(o, &["mark", "text", "emoji", "glyph"]) {
+        match m.as_str() {
+            Some(s) => {
+                let s: String = s.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string();
+                if s.chars().count() > MAX_MARK {
+                    r.warn("preview.mark", format!("auf {MAX_MARK} Zeichen gekürzt"), format!("shortened to {MAX_MARK} characters"));
+                }
+                mark = s.chars().take(MAX_MARK).collect();
+            }
+            None => r.warn("preview.mark", "muss Text sein, ignoriert", "must be text, ignored"),
+        }
+    }
+    let pattern = match get(o, &["pattern"]).map(|p| (p, p.as_str().and_then(Pattern::from_id))) {
+        None => None,
+        Some((_, Some(p))) => Some(p),
+        Some((p, None)) if p.as_str().is_some_and(|s| norm(s) == "none") => None,
+        Some((p, None)) => {
+            let names: Vec<&str> = Pattern::ALL.iter().map(|k| k.id()).collect();
+            r.warn("preview.pattern", format!("{p} kennt n0te nicht, ignoriert (es gibt: {})", names.join(", ")), format!("n0te doesn't know {p}, ignored (there are: {})", names.join(", ")));
+            None
+        }
+    };
+    let p = Preview { background, accent, mark, pattern };
+    (p != Preview::default()).then_some(p)
 }
 
 fn read_decor(r: &mut Reader, obj: &Map<String, Value>) -> Vec<Decor> {
@@ -841,16 +944,31 @@ pub fn to_json(d: &Design) -> String {
         num(d.radius[0]), num(d.radius[1]), num(d.radius[2])
     );
     s += &format!("  \"labels\": \"{}\",\n  \"headings\": \"{}\",\n  \"fill\": \"{}\",\n  \"shadows\": {}", label_id(d.label), heading_id(d.heading), fill_id(d.fill), d.shadows);
-    if d.decor.is_empty() {
-        s += "\n}\n";
-    } else {
+    if !d.decor.is_empty() {
         s += ",\n  \"decorations\": [\n";
         for (i, dec) in d.decor.iter().enumerate() {
             let cols: Vec<String> = dec.colors.iter().map(|c| format!("\"{}\"", hex(*c))).collect();
             s += &format!("    {{ \"kind\": \"{}\", \"colors\": [{}], \"amount\": {} }}{}\n", dec.kind.id(), cols.join(", "), num(dec.amount), if i + 1 < d.decor.len() { "," } else { "" });
         }
-        s += "  ]\n}\n";
+        s += "  ]";
     }
+    if let Some(p) = &d.preview {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(c) = p.background {
+            parts.push(format!("\"background\": \"{}\"", hex(c)));
+        }
+        if let Some(c) = p.accent {
+            parts.push(format!("\"accent\": \"{}\"", hex(c)));
+        }
+        if !p.mark.is_empty() {
+            parts.push(format!("\"mark\": {}", q(&p.mark)));
+        }
+        if let Some(pt) = p.pattern {
+            parts.push(format!("\"pattern\": \"{}\"", pt.id()));
+        }
+        s += &format!(",\n  \"preview\": {{ {} }}", parts.join(", "));
+    }
+    s += "\n}\n";
     s
 }
 
@@ -998,6 +1116,8 @@ pub fn ai_prompt(english: bool) -> String {
     let example = to_json(&builtins()[6]);
     let decor: Vec<&str> = DecorKind::ALL.iter().map(|k| k.id()).collect();
     let decor = decor.join(", ");
+    let patterns: Vec<&str> = Pattern::ALL.iter().map(|k| k.id()).collect();
+    let patterns = patterns.join(", ");
     if english {
         format!(
             r##"You design a look ("style") for n0te, a handwriting notes app for tablets and laptops. Describe the style as ONE JSON object in exactly this format and answer with nothing but that JSON (no explanation).
@@ -1026,6 +1146,7 @@ Format (version 1):
 - "fill": how secondary buttons and cards look: "outline" (thin frames), "tonal" (tinted surfaces, no frames), "rule" (hairlines, technical)
 - "shadows": true for soft shadows under cards and dialogs
 - "decorations": optional, up to {MAX_DECOR}, drawn behind the notebook library: [{{ "kind": "...", "colors": ["#RRGGBB", ...], "amount": 0 … 1 }}]. Kinds: {decor}.
+- "preview": optional, how the style shows itself in the small square on its card: {{ "background": "#RRGGBB", "accent": "#RRGGBB", "mark": a symbol, emoji or short word (at most {MAX_MARK} characters), "pattern": one of {patterns} }}. Every part is optional (background and accent default to the style's own).
 
 Make it beautiful and consistent: pick a clear mood, a harmonious palette, readable contrast, and corners, labels, headings and fill that match the mood. Example (the built-in Christmas style):
 
@@ -1059,6 +1180,7 @@ Format (Version 1):
 - "fill": wie Nebenknöpfe und Karten aussehen: "outline" (feine Rahmen), "tonal" (getönte Flächen ohne Rahmen), "rule" (Haarlinien, technisch)
 - "shadows": true für weiche Schatten unter Karten und Dialogen
 - "decorations": optional, höchstens {MAX_DECOR}, hinter der Notizbuch-Bibliothek: [{{ "kind": "...", "colors": ["#RRGGBB", ...], "amount": 0 … 1 }}]. Arten: {decor}.
+- "preview": optional, wie sich das Design im kleinen Quadrat auf seiner Karte zeigt: {{ "background": "#RRGGBB", "accent": "#RRGGBB", "mark": ein Zeichen, Emoji oder kurzes Wort (höchstens {MAX_MARK} Zeichen), "pattern": eines von {patterns} }}. Jeder Teil ist optional (background und accent sind sonst die des Designs).
 
 Mach es schön und stimmig: eine klare Stimmung, eine harmonische Palette, gut lesbare Kontraste, und Ecken, Beschriftung, Titel und Füllung, die zur Stimmung passen. Beispiel (das eingebaute Weihnachts-Design):
 
@@ -1118,6 +1240,28 @@ mod tests {
         assert_eq!((s.colors.paper, s.label, s.heading), (0xFBF6EA, Label::Serif, Heading::Serif));
         assert_eq!(find("oled", &[]).radius, [0.0; 3]);
         assert_eq!(find("no-such-design", &[]).id, "nothing");
+    }
+
+    #[test]
+    fn a_design_can_say_how_its_card_square_looks() {
+        let with = MINIMAL.replace("\"colors\"", "\"preview\":{\"background\":\"#203040\",\"mark\":\"✿\",\"pattern\":\"waves\"},\"colors\"");
+        let p = ok(&with);
+        assert!(p.warnings.is_empty(), "{:?}", p.warnings);
+        assert_eq!(p.design.preview, Some(Preview { background: Some(0x203040), accent: None, mark: "✿".into(), pattern: Some(Pattern::Waves) }));
+        // Written and read back the same; still format 1, so an older n0te only warns.
+        let text = to_json(&p.design);
+        assert!(text.contains("\"n0te_style\": 1") && text.contains("\"preview\""));
+        assert_eq!(ok(&text).design.preview, p.design.preview);
+        // Only looks: mistakes in it are warnings, the rest of it stays.
+        let bad = MINIMAL.replace("\"colors\"", "\"preview\":{\"accent\":\"blau\",\"mark\":\"abcdefgh\",\"pattern\":\"zigzag\",\"glow\":1},\"colors\"");
+        let p = ok(&bad);
+        assert_eq!(p.design.preview.as_ref().map(|v| v.mark.as_str()), Some("abcd"));
+        assert_eq!(p.warnings.len(), 4, "{:?}", p.warnings.iter().map(|w| w.text(true)).collect::<Vec<_>>());
+        assert!(ok(&MINIMAL.replace("\"colors\"", "\"preview\":[1],\"colors\"")).design.preview.is_none());
+        // The special built-ins show themselves; the classics are drawn from their colours.
+        assert!(builtins()[CLASSICS..].iter().all(|d| d.preview.as_ref().is_some_and(|p| !p.mark.is_empty())));
+        assert!(builtins()[..CLASSICS].iter().all(|d| d.preview.is_none()));
+        assert!(ai_prompt(true).contains("\"preview\"") && ai_prompt(false).contains("\"preview\""));
     }
 
     #[test]

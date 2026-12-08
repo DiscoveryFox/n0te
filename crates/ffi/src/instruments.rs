@@ -1,5 +1,6 @@
 //! The drawing instruments for the tablet (core `instruments`): ruler, Geodreieck, protractor,
-//! compass. `kind`: 0 ruler, 1 Geodreieck, 2 protractor.
+//! compass. `kind`: 0 ruler, 1 Geodreieck, 2 protractor; `scale`: its size (1 true size; its
+//! millimetres stay page millimetres).
 
 use n0te_core::instruments::{self, Compass, Instrument, Kind};
 
@@ -11,8 +12,8 @@ fn kind(k: u8) -> Kind {
     }
 }
 
-fn at(k: u8, cx: f32, cy: f32, angle: f32) -> Instrument {
-    Instrument { kind: kind(k), cx, cy, angle }
+fn at(k: u8, cx: f32, cy: f32, angle: f32, scale: f32) -> Instrument {
+    Instrument { kind: kind(k), cx, cy, angle, scale }
 }
 
 /// How an instrument looks, in its own coordinates (draw it translated to its point and turned
@@ -36,8 +37,8 @@ pub struct FfiScaleLabel {
 }
 
 #[uniffi::export]
-pub fn instrument_shape(kind: u8) -> FfiInstrumentShape {
-    let i = at(kind, 0.0, 0.0, 0.0);
+pub fn instrument_shape(kind: u8, scale: f32) -> FfiInstrumentShape {
+    let i = at(kind, 0.0, 0.0, 0.0, scale);
     let (marks, labels) = i.scale();
     FfiInstrumentShape {
         outline: i.outline().into_iter().flat_map(|(x, y)| [x, y]).collect(),
@@ -48,34 +49,68 @@ pub fn instrument_shape(kind: u8) -> FfiInstrumentShape {
 }
 
 #[uniffi::export]
-pub fn instrument_contains(kind: u8, cx: f32, cy: f32, angle: f32, x: f32, y: f32) -> bool {
-    at(kind, cx, cy, angle).contains(x, y)
+#[allow(clippy::too_many_arguments)]
+pub fn instrument_contains(kind: u8, cx: f32, cy: f32, angle: f32, scale: f32, x: f32, y: f32) -> bool {
+    at(kind, cx, cy, angle, scale).contains(x, y)
 }
 
 /// The edge a pen at (x, y) is at, within `tol` page points: its index, or -1.
 #[uniffi::export]
-pub fn instrument_edge_at(kind: u8, cx: f32, cy: f32, angle: f32, x: f32, y: f32, tol: f32) -> i32 {
-    at(kind, cx, cy, angle).edge_at(x, y, tol).map_or(-1, |e| e as i32)
+#[allow(clippy::too_many_arguments)]
+pub fn instrument_edge_at(kind: u8, cx: f32, cy: f32, angle: f32, scale: f32, x: f32, y: f32, tol: f32) -> i32 {
+    at(kind, cx, cy, angle, scale).edge_at(x, y, tol).map_or(-1, |e| e as i32)
 }
 
 /// (x, y) moved onto edge `edge`, half a line `width` outside it.
 #[uniffi::export]
 #[allow(clippy::too_many_arguments)]
-pub fn instrument_snap(kind: u8, cx: f32, cy: f32, angle: f32, x: f32, y: f32, edge: u32, width: f32) -> Vec<f32> {
-    let (sx, sy) = at(kind, cx, cy, angle).snap(x, y, edge as usize, width);
+pub fn instrument_snap(kind: u8, cx: f32, cy: f32, angle: f32, scale: f32, x: f32, y: f32, edge: u32, width: f32) -> Vec<f32> {
+    let (sx, sy) = at(kind, cx, cy, angle, scale).snap(x, y, edge as usize, width);
     vec![sx, sy]
 }
 
 /// The angle turned to `raw`, snapping (ruler 45°, the others 15°).
 #[uniffi::export]
 pub fn instrument_turned(kind: u8, raw: f32) -> f32 {
-    at(kind, 0.0, 0.0, 0.0).turned_to(raw).angle
+    at(kind, 0.0, 0.0, 0.0, 1.0).turned_to(raw).angle
 }
 
 /// What the degree scale reads at (x, y) (Geodreieck, protractor), else null.
 #[uniffi::export]
-pub fn instrument_reads(kind: u8, cx: f32, cy: f32, angle: f32, x: f32, y: f32) -> Option<f32> {
-    at(kind, cx, cy, angle).reads(x, y)
+#[allow(clippy::too_many_arguments)]
+pub fn instrument_reads(kind: u8, cx: f32, cy: f32, angle: f32, scale: f32, x: f32, y: f32) -> Option<f32> {
+    at(kind, cx, cy, angle, scale).reads(x, y)
+}
+
+/// "An Ansicht anpassen": the instrument sized and placed to lie whole in the middle of the
+/// visible area (x0, y0, x1, y1, page points): (cx, cy, angle, scale).
+#[uniffi::export]
+pub fn instrument_fitted(kind: u8, x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<f32> {
+    let f = at(kind, 0.0, 0.0, 0.0, 1.0).fitted(n0te_core::ink::Rect::new(x0, y0, x1, y1));
+    vec![f.cx, f.cy, f.angle, f.size()]
+}
+
+/// The instrument made `new_scale` times true size about the page point (px, py) (a pinch):
+/// (cx, cy, scale).
+#[uniffi::export]
+#[allow(clippy::too_many_arguments)]
+pub fn instrument_scaled_about(kind: u8, cx: f32, cy: f32, angle: f32, scale: f32, new_scale: f32, px: f32, py: f32) -> Vec<f32> {
+    let s = at(kind, cx, cy, angle, scale).scaled_about(new_scale, px, py);
+    vec![s.cx, s.cy, s.size()]
+}
+
+/// Where the grip that resizes it is (instrument coordinates, x, y).
+#[uniffi::export]
+pub fn instrument_grip(kind: u8, scale: f32) -> Vec<f32> {
+    let (x, y) = at(kind, 0.0, 0.0, 0.0, scale).grip();
+    vec![x, y]
+}
+
+/// The size its grip dragged from (fx, fy) to (tx, ty) (page points) makes.
+#[uniffi::export]
+#[allow(clippy::too_many_arguments)]
+pub fn instrument_grip_dragged(kind: u8, cx: f32, cy: f32, scale: f32, fx: f32, fy: f32, tx: f32, ty: f32) -> f32 {
+    at(kind, cx, cy, 0.0, scale).grip_dragged((fx, fy), (tx, ty)).size()
 }
 
 /// The compass's arc round (cx, cy) with radius `r` from angle `a0` turning by `sweep`, as

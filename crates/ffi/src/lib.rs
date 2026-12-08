@@ -24,6 +24,7 @@ mod formula;
 mod instruments;
 mod laser;
 mod search;
+mod snap;
 mod tape;
 pub mod sync;
 

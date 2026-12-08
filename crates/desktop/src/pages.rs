@@ -1119,7 +1119,9 @@ impl MeshBuilder {
     /// A stroke (pencils are three translucent bands like on the tablet, without the grain).
     fn push(&mut self, points: &[ink::InkPoint], brush: &ink::Brush) {
         let base = argb(brush.color);
-        if brush.base_kind() == ink::KIND_MARKER {
+        // A highlighter, and a filled area (one smooth path, its edge anti-aliased like the
+        // tablet's, no rows): flat. A hatched fill is its bars.
+        if brush.base_kind() == ink::KIND_MARKER || (brush.base_kind() == ink::KIND_FILL && brush.dash() == ink::DASH_SOLID) {
             self.flat(points, brush, base);
             return;
         }
@@ -2437,6 +2439,10 @@ struct RulerDrag {
     ruler: crate::tablet::tools::Ruler,
     raw: f32,
     line: f32,
+    /// Two fingers: how far apart they came down and the size then (a pinch resizes).
+    pinch: (f32, f32),
+    /// One finger on the grip: the instrument as it was and where the finger went down (page).
+    grip: Option<(crate::tablet::tools::Ruler, Point)>,
 }
 
 fn mouse_sample(p: Point, since: std::time::Instant) -> crate::tablet::pen::Sample {
@@ -2509,15 +2515,19 @@ fn ruler_touch(drag: &mut Option<RulerDrag>, ruler: crate::tablet::tools::Ruler,
     match (t, drag.as_mut()) {
         (T::FingerPressed { id, position }, None) => {
             let at = cam.to_page(bounds, position);
-            if !first || !bounds.contains(position) || !ruler.contains(at.x, at.y) {
+            let (gx, gy) = ruler.page(ruler.grip().0, ruler.grip().1);
+            let on_grip = (gx - at.x).hypot(gy - at.y) * cam.zoom <= crate::tablet::tools::GRIP_HIT_PX;
+            if !first || !bounds.contains(position) || !(ruler.contains(at.x, at.y) || on_grip) {
                 return None;
             }
-            *drag = Some(RulerDrag { a: (id.0, position), b: None, ruler, raw: ruler.angle, line: 0.0 });
+            *drag = Some(RulerDrag { a: (id.0, position), b: None, ruler, raw: ruler.angle, line: 0.0, pinch: (1.0, ruler.size()), grip: on_grip.then_some((ruler, at)) });
             Some(None)
         }
         (T::FingerPressed { id, position }, Some(d)) if d.b.is_none() => {
             d.b = Some((id.0, position));
             d.line = angle(d.a.1, position);
+            d.pinch = (d.a.1.distance(position).max(1.0), d.ruler.size());
+            d.grip = None;
             Some(None)
         }
         (T::FingerPressed { .. }, Some(_)) => Some(None),
@@ -2541,7 +2551,17 @@ fn ruler_touch(drag: &mut Option<RulerDrag>, ruler: crate::tablet::tools::Ruler,
                     d.raw += turn;
                     d.line = line;
                     let moved = crate::tablet::tools::Ruler { cx: d.ruler.cx + (m1.x - m0.x) / cam.zoom, cy: d.ruler.cy + (m1.y - m0.y) / cam.zoom, ..d.ruler };
-                    d.ruler = moved.turned_to(d.raw);
+                    // Pinched apart or together: larger or smaller about the fingers' middle.
+                    let size = crate::tablet::tools::pinched(d.pinch.1, d.a.1.distance(b1) / d.pinch.0);
+                    let mid = cam.to_page(bounds, m1);
+                    d.ruler = moved.turned_to(d.raw).scaled_about(size, mid.x, mid.y);
+                }
+                _ if d.grip.is_some() => {
+                    // On the grip: larger or smaller as the finger goes out or in.
+                    if let Some((r0, from)) = d.grip {
+                        let to = cam.to_page(bounds, d.a.1);
+                        d.ruler = r0.grip_dragged((from.x, from.y), (to.x, to.y));
+                    }
                 }
                 _ => d.ruler = crate::tablet::tools::Ruler { cx: d.ruler.cx + (d.a.1.x - a0.x) / cam.zoom, cy: d.ruler.cy + (d.a.1.y - a0.y) / cam.zoom, ..d.ruler },
             }

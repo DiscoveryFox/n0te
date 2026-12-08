@@ -21,5 +21,6 @@
   "labels": "sans",
   "headings": "serif",
   "fill": "outline",
-  "shadows": false
+  "shadows": false,
+  "preview": { "mark": "Aa", "pattern": "lines" }
 }

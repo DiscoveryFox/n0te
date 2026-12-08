@@ -21,5 +21,6 @@
   "labels": "sans",
   "headings": "sans",
   "fill": "outline",
-  "shadows": false
+  "shadows": false,
+  "preview": { "mark": "◐", "pattern": "checks" }
 }

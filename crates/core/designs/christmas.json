@@ -25,5 +25,6 @@
   "decorations": [
     { "kind": "snow", "colors": ["#ffffff"], "amount": 0.55 },
     { "kind": "lights", "colors": ["#f5c542", "#d7263d", "#3fa34d", "#4a90e2"], "amount": 0.7 }
-  ]
+  ],
+  "preview": { "background": "#15301f", "accent": "#f6efe1", "mark": "❄", "pattern": "dots" }
 }

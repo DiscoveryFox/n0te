@@ -225,6 +225,9 @@ pub enum Message {
     DesignSave(bool),
     DesignDiscard,
     DesignCopy(String),
+    /// A design's file handed out: saved to the export folder ("Öffnen" shows it; the iPad's
+    /// share sheet).
+    DesignShare(String),
     DesignDelete(Option<String>),
     DesignDeleteConfirmed(String),
     DecorShow(bool),
@@ -2221,6 +2224,19 @@ impl App {
                     return iced::clipboard::write(t.json.clone());
                 }
             }
+            Message::DesignShare(id) => {
+                if let Some(t) = theme::all().into_iter().find(|t| t.id == id) {
+                    let path = free_path(&self.export_dir, &format!("n0te-Design {}", t.title()), "json");
+                    match n0te_core::store::write_atomic(&path, t.json.as_bytes()) {
+                        Ok(()) => {
+                            self.say(trf("Design gespeichert: {}", &[&path.display()]));
+                            // "Öffnen": its folder (the file opens in n0te's import); on the iPad the share sheet.
+                            self.last_export = Some(if cfg!(target_os = "ios") { path.clone() } else { path.parent().map(Path::to_path_buf).unwrap_or(path) });
+                        }
+                        Err(e) => self.say(trf("Speichern ging nicht: {}", &[&e])),
+                    }
+                }
+            }
             Message::DesignDelete(id) => self.design_deleting = id,
             Message::DesignDeleteConfirmed(id) => {
                 self.design_deleting = None;
@@ -4037,8 +4053,10 @@ impl App {
                 (true, _, Key::Character("v")) if !self.tablet.clip_is_empty() => Some(T::Paste),
                 (false, _, Key::Named(Named::Delete | Named::Backspace)) if self.tablet.selection.is_some() => Some(T::DeleteSelection),
                 (false, _, Key::Named(Named::Escape)) if self.tablet.selection.is_some() => Some(T::ClearSelection),
-                // 1–6: the favourite pens.
-                (false, false, Key::Character(c @ ("1" | "2" | "3" | "4" | "5" | "6"))) if c.parse::<usize>().is_ok_and(|n| n <= self.tablet.favourites.len()) => c.parse::<usize>().ok().map(|n| T::Favourite(n - 1)),
+                // 1–6: the favourites on the page the bar shows.
+                (false, false, Key::Character(c @ ("1" | "2" | "3" | "4" | "5" | "6"))) if c.parse::<usize>().is_ok_and(|n| self.tablet.favourite_pages().0 * crate::tablet::FAVOURITES_PAGE + n <= self.tablet.favourites.len()) => {
+                    c.parse::<usize>().ok().map(|n| T::Favourite(self.tablet.favourite_pages().0 * crate::tablet::FAVOURITES_PAGE + n - 1))
+                }
                 _ => None,
             };
             if let Some(t) = t {

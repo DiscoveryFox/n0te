@@ -51,6 +51,9 @@ struct Overlay {
     flow: Option<(Rectangle, &'static str, Option<f32>)>,
     /// The instrument body's opacity (the instrument menu's slider).
     opacity: f32,
+    /// A stroke just snapped to a shape: where the pen is (page) and how far the ring has
+    /// pulsed out (0–1).
+    pulse: Option<(Point, f32)>,
 }
 
 fn dashed(color: Color, width: f32, on: &'static [f32]) -> Stroke<'static> {
@@ -101,6 +104,13 @@ impl canvas::Program<Message> for Overlay {
                 align_y: iced::alignment::Vertical::Center,
                 ..canvas::Text::default()
             });
+        }
+        if let Some((p, k)) = self.pulse {
+            // A ring growing and fading from the pen (the tablet buzzes instead).
+            let c = at(p.x, p.y);
+            let fade = 1.0 - k;
+            frame.fill(&Path::circle(c, 8.0 + 30.0 * k), Color { a: 0.18 * fade, ..accent });
+            frame.stroke(&Path::circle(c, 8.0 + 30.0 * k), Stroke::default().with_color(Color { a: 0.85 * fade, ..accent }).with_width(2.5));
         }
         if let Some((g, a)) = self.ghost {
             let (p, q) = (at(g.x0, g.y0), at(g.x1, g.y1));
@@ -173,7 +183,27 @@ fn draw_ruler(frame: &mut canvas::Frame, r: &tools::Ruler, at: &dyn Fn(f32, f32)
             ..canvas::Text::default()
         });
     }
-    let mid = if r.kind == tools::InstrumentKind::Ruler { on_page(0.0, 0.0) } else { on_page(0.0, -60.0) };
+    // The grip: a dot with arrows out and in, at the instrument's end (drag it to resize).
+    let (gx, gy) = r.grip();
+    let g = on_page(gx, gy);
+    let along = {
+        let (a, b) = (on_page(0.0, 0.0), on_page(1.0, 0.0));
+        let l = a.distance(b).max(1e-3);
+        ((b.x - a.x) / l, (b.y - a.y) / l)
+    };
+    frame.fill(&Path::circle(g, 9.0), Color { a: 0.85, ..tick });
+    let arrows = Path::new(|b| {
+        for s in [-1.0f32, 1.0] {
+            let tip = Point::new(g.x + along.0 * 6.0 * s, g.y + along.1 * 6.0 * s);
+            b.move_to(Point::new(g.x - along.0 * 2.0 * s, g.y - along.1 * 2.0 * s));
+            b.line_to(tip);
+            b.move_to(Point::new(tip.x - along.0 * 3.0 * s - along.1 * 3.0, tip.y - along.1 * 3.0 * s + along.0 * 3.0));
+            b.line_to(tip);
+            b.line_to(Point::new(tip.x - along.0 * 3.0 * s + along.1 * 3.0, tip.y - along.1 * 3.0 * s - along.0 * 3.0));
+        }
+    });
+    frame.stroke(&arrows, Stroke::default().with_color(Color::from_rgba8(br, bg, bb, 1.0)).with_width(1.5));
+    let mid = if r.kind == tools::InstrumentKind::Ruler { on_page(0.0, 0.0) } else { on_page(0.0, -60.0 * r.size()) };
     frame.fill_text(canvas::Text {
         content: format!("{:.0}°", r.degrees()),
         position: mid,
@@ -322,13 +352,14 @@ fn view<'a>(app: &'a App, t: &'a Tablet, o: &'a Open) -> Option<Element<'a, Mess
         Some((Rectangle::new(Point::new(band.x - o.camera.origin.x, band.y - o.camera.origin.y), band.size()), glyph, line))
     });
     let held = held.map(|h| h.handle.dir);
+    let pulse = t.pulse.filter(|p| p.0 == o.key).map(|p| (p.1, (p.2.elapsed().as_secs_f32() / super::PULSE.as_secs_f32()).min(1.0))).filter(|p| p.1 < 1.0);
     // The "+" and the hovering pen's ring are round boxes (no meshes: a layer with meshes costs
     // the GPU a pass over the whole pane, and these show in nearly every frame).
     let marks = (hover.is_some() || !handles.is_empty()).then(|| Element::from(Marks { camera: o.camera, hover, handles, held }));
-    if lasso.is_none() && frame.is_none() && ruler.is_none() && compass.is_none() && ghost.is_none() && space.is_none() && loupe.is_none() && flow.is_none() {
+    if lasso.is_none() && frame.is_none() && ruler.is_none() && compass.is_none() && ghost.is_none() && space.is_none() && loupe.is_none() && flow.is_none() && pulse.is_none() {
         return marks;
     }
-    let drawn: Element<'a, Message> = canvas::Canvas::new(Overlay { camera: o.camera, lasso, frame, ruler, compass, ink: crate::pages::argb(t.ink() | 0xFF00_0000), ghost, space, loupe, flow, opacity: t.instrument_opacity }).width(Length::Fill).height(Length::Fill).into();
+    let drawn: Element<'a, Message> = canvas::Canvas::new(Overlay { camera: o.camera, lasso, frame, ruler, compass, ink: crate::pages::argb(t.ink() | 0xFF00_0000), ghost, space, loupe, flow, opacity: t.instrument_opacity, pulse }).width(Length::Fill).height(Length::Fill).into();
     Some(match marks {
         Some(m) => iced::widget::stack![drawn, m].into(),
         None => drawn,
