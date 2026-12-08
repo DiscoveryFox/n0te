@@ -67,18 +67,32 @@ pub fn install_from(base: &str, files: &[(&str, u64, &str)], dir: &Path, progres
             continue;
         }
         let part = dir.join(format!("{name}.part"));
+        let r = fetch(base, name, size, sha, &part, &path, done, total, progress, cancel);
+        if r.is_err() {
+            // Nothing half-loaded stays behind (up to 87 MB).
+            let _ = std::fs::remove_file(&part);
+        }
+        r?;
+        done += size;
+        progress(done, total);
+    }
+    Ok(())
+}
+
+/// One file to `part`, checked, then renamed to `path`.
+#[allow(clippy::too_many_arguments)]
+fn fetch(base: &str, name: &str, size: u64, sha: &str, part: &Path, path: &Path, done: u64, total: u64, progress: &dyn Fn(u64, u64), cancel: &AtomicBool) -> Result<()> {
+    {
         let mut resp = client().get(format!("{base}/{name}")).send().map_err(|e| Error::Net(e.to_string()))?;
         if !resp.status().is_success() {
             return Err(Error::Net(format!("{name}: HTTP {}", resp.status().as_u16())));
         }
-        let mut out = std::fs::File::create(&part).map_err(|e| Error::Io(e.to_string()))?;
+        let mut out = std::fs::File::create(part).map_err(|e| Error::Io(e.to_string()))?;
         let mut hash = Sha256::new();
         let mut got = 0u64;
         let mut buf = vec![0u8; 256 * 1024];
         loop {
             if cancel.load(Ordering::Relaxed) {
-                drop(out);
-                let _ = std::fs::remove_file(&part);
                 return Err(Error::Cancelled);
             }
             let n = resp.read(&mut buf).map_err(|e| Error::Net(e.to_string()))?;
@@ -97,14 +111,10 @@ pub fn install_from(base: &str, files: &[(&str, u64, &str)], dir: &Path, progres
         drop(out);
         let hex: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
         if got != size || (!sha.is_empty() && hex != sha) {
-            let _ = std::fs::remove_file(&part);
             return Err(Error::Damaged(name.to_string()));
         }
-        std::fs::rename(&part, &path).map_err(|e| Error::Io(e.to_string()))?;
-        done += size;
-        progress(done, total);
+        std::fs::rename(part, path).map_err(|e| Error::Io(e.to_string()))
     }
-    Ok(())
 }
 
 fn client() -> &'static reqwest::blocking::Client {
@@ -121,7 +131,9 @@ fn client() -> &'static reqwest::blocking::Client {
         reqwest::blocking::Client::builder()
             .user_agent(concat!("n0te/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(std::time::Duration::from_secs(20))
-            .timeout(std::time::Duration::from_secs(1800))
+            // Per read (reqwest's blocking client): a stalled connection fails within a
+            // minute instead of hanging (the download goes on from the last whole file).
+            .timeout(std::time::Duration::from_secs(60))
             .tls_backend_preconfigured(tls)
             .build()
             .expect("HTTP client")

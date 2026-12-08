@@ -170,8 +170,14 @@ impl App {
     fn read_selection(&mut self) -> Task<Message> {
         let Some(sel) = self.tablet.selection.clone() else { return Task::none() };
         let Some(sheet) = self.tablet_sheet(&sel.notebook, &sel.sheet) else { return Task::none() };
-        let strokes: Vec<_> = sheet.strokes_in(None).into_iter().filter(|s| sel.ids.contains(&s.id)).collect();
-        let Some(png) = picture(&strokes, sel.bounds) else { return Task::none() };
+        let strokes: Vec<_> = sheet.strokes_in(None).into_iter().filter(|s| sel.ids.contains(&s.id) && s.brush.base_kind() != ink::KIND_FILL).collect();
+        // Only the handwriting is read, and only it is replaced: pictures, graphs and text the
+        // lasso took too stay where they are.
+        let bounds = strokes.iter().fold(Rect::EMPTY, |r, s| r.union(&s.bounds));
+        let Some(png) = picture(&strokes, bounds) else { return Task::none() };
+        let mut sel = sel;
+        sel.ids = strokes.iter().map(|s| s.id.clone()).collect();
+        sel.bounds = bounds;
         self.formula.reading = Some(sel);
         self.say(tr("Lese die Formel …"));
         let (tx, rx) = iced::futures::channel::oneshot::channel();

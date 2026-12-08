@@ -351,6 +351,10 @@ pub struct Notebook {
     undo: std::sync::Mutex<loro::UndoManager>,
     /// Set while [`Notebook::undoable`] runs: its commits are recorded.
     recording: std::sync::atomic::AtomicBool,
+    /// Set by the undo manager whenever it records a change (see [`Notebook::last_step_recorded`]).
+    pushed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Whether the last [`Notebook::undoable`] step changed anything.
+    recorded: std::sync::atomic::AtomicBool,
     /// Opened from a library with its own peer id: held until dropped (see `store::PeerLease`).
     pub(crate) lease: Option<crate::store::PeerLease>,
 }
@@ -427,7 +431,16 @@ impl Notebook {
         let mut undo = loro::UndoManager::new(&doc);
         undo.add_exclude_origin_prefix(EDIT_ORIGIN);
         undo.set_max_undo_steps(100);
-        Ok(Notebook { doc, tree, meta, undo: std::sync::Mutex::new(undo), recording: std::sync::atomic::AtomicBool::new(false), lease: None })
+        let pushed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = pushed.clone();
+        undo.set_on_push(Some(Box::new(move |kind, _, _| {
+            if matches!(kind, loro::UndoOrRedo::Undo) {
+                seen.store(true, std::sync::atomic::Ordering::Release);
+            }
+            loro::UndoItemMeta::new()
+        })));
+        let recorded = std::sync::atomic::AtomicBool::new(false);
+        Ok(Notebook { doc, tree, meta, undo: std::sync::Mutex::new(undo), recording: std::sync::atomic::AtomicBool::new(false), pushed, recorded, lease: None })
     }
 
     pub fn id(&self) -> String {
@@ -867,11 +880,20 @@ impl Notebook {
         let mut um = self.undo.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         // Fails only while a group is open, which the guard above rules out.
         let _ = um.group_start();
+        self.pushed.store(false, Ordering::Release);
         self.recording.store(true, Ordering::Release);
         let r = f(self);
         self.recording.store(false, Ordering::Release);
         um.group_end();
+        self.recorded.store(self.pushed.load(Ordering::Acquire), Ordering::Release);
         r
+    }
+
+    /// Whether the last [`Notebook::undoable`] step changed anything: a name confirmed as it
+    /// was, the same paper again or a move that moved nothing records no step, so an app's
+    /// undo timeline must not get an entry for it (its undo would take back an older edit).
+    pub fn last_step_recorded(&self) -> bool {
+        self.recorded.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Takes back the last [`Notebook::undoable`] step; false when there is none.
@@ -1409,6 +1431,28 @@ mod tests {
         assert_eq!(titles(&nb, true), after);
         let _ = c;
         assert!(!nb.redo().unwrap());
+    }
+
+    /// A step that changes nothing (a name confirmed as it was, the same paper again, nothing
+    /// moved) is no step: the apps add no entry to their timeline for it.
+    #[test]
+    fn a_page_edit_that_changes_nothing_is_no_step() {
+        let nb = Notebook::create(1, "x").unwrap();
+        let (a, _) = nb.add_sheet(None, 0, &SheetSpec::a4(Background::Grid)).unwrap();
+        nb.undoable(|nb| nb.set_title_of(&a, "Eins")).unwrap();
+        assert!(nb.last_step_recorded());
+        nb.undoable(|nb| nb.set_title_of(&a, "Eins")).unwrap();
+        assert!(!nb.last_step_recorded(), "the same name again");
+        nb.undoable(|nb| nb.set_paper(&a, Background::Grid, 0.0).map(|_| ())).unwrap();
+        let again = nb.last_step_recorded();
+        nb.undoable(|nb| nb.move_nodes(&[], None, 0)).unwrap();
+        assert!(!nb.last_step_recorded(), "nothing moved");
+        // One undo takes back the name (the paper, if it was no change, is no step).
+        let steps = 1 + usize::from(again);
+        for _ in 0..steps {
+            assert!(nb.undo().unwrap());
+        }
+        assert!(!nb.undo().unwrap(), "no empty steps left over");
     }
 
     #[test]

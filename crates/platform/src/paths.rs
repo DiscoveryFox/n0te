@@ -55,9 +55,17 @@ pub fn library_root() -> PathBuf {
 }
 
 /// Models downloaded on request (the formula reader): `<library>/models` (the library ignores
-/// folders it doesn't know; the cloud takes notebooks only).
+/// folders it doesn't know; the cloud takes notebooks only); Windows: `%LOCALAPPDATA%\n0te\models`
+/// (120 MB must not roam with the profile).
 pub fn models_dir() -> PathBuf {
-    library_root().join("models")
+    #[cfg(windows)]
+    {
+        local().join("n0te").join("models")
+    }
+    #[cfg(not(windows))]
+    {
+        library_root().join("models")
+    }
 }
 
 /// Settings of the apps: `$XDG_CONFIG_HOME/n0te` (`~/.config/n0te`); Windows:

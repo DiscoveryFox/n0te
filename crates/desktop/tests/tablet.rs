@@ -926,6 +926,14 @@ fn space_goes_in_downwards_and_sideways_and_undo_takes_it_out() {
     h.message(Message::Tablet(Msg::Undo));
     assert!((y_of(&below[0].id, &strokes(&h, &nb, &sheet)) - below[0].bounds.y0).abs() < 0.05, "undone");
     assert_eq!(spec_of(&h, &sheet).height, 842.0);
+    // Redo puts it back, undo takes it out again, and that was its only step: one more undo
+    // leaves the page alone (it used to bring back the longer page without the ink moving).
+    h.message(Message::Tablet(Msg::Redo));
+    assert!((y_of(&below[0].id, &strokes(&h, &nb, &sheet)) - below[0].bounds.y0 - d).abs() < 0.05, "redone");
+    h.message(Message::Tablet(Msg::Undo));
+    h.message(Message::Tablet(Msg::Undo));
+    assert_eq!(spec_of(&h, &sheet).height, 842.0, "no leftover step");
+    assert!((y_of(&below[0].id, &strokes(&h, &nb, &sheet)) - below[0].bounds.y0).abs() < 0.05);
 
     // Sideways: what lies right of the line moves right, the page gets wider if pushed.
     let start = win(&h, page.x0 + 300.0, page.y0 + 400.0);

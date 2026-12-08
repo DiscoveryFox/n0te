@@ -2297,7 +2297,10 @@ class NotebookActivity : ComponentActivity() {
         private fun askLatex(sel: NotebookView.Selection, png: ByteArray) {
             val found = { latex: String, engine: String ->
                 latexText = latex
-                latexFound = LatexFound(sel.sheetId, sel.ids, android.graphics.RectF(sel.bounds), engine)
+                // "Ersetzen" replaces only the handwriting: pictures, graphs, text and tape the
+                // lasso took too stay.
+                val strokes = model?.sheets?.get(sel.sheetId)?.strokes?.mapTo(HashSet()) { it.id } ?: emptySet<String>()
+                latexFound = LatexFound(sel.sheetId, sel.ids.filterTo(HashSet()) { it in strokes }, android.graphics.RectF(sel.bounds), engine)
             }
             // The tablet's own reader (if loaded) first: offline, no laptop needed.
             if (FormulaReader.installed()) {

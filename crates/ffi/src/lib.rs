@@ -1248,6 +1248,11 @@ impl NotebookHandle {
     pub fn page_redo(&self) -> R<bool> {
         Ok(lock(&self.nb).redo()?)
     }
+    /// Whether the last page edit changed anything (a name confirmed unchanged is no step: the
+    /// app's undo timeline gets no entry for it).
+    pub fn last_step_recorded(&self) -> bool {
+        lock(&self.nb).last_step_recorded()
+    }
     pub fn set_collapsed(&self, group: String, collapsed: bool) -> R<()> {
         Ok(lock(&self.nb).set_collapsed(&group, collapsed)?)
     }

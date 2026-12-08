@@ -927,10 +927,13 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
         onUndoState?.invoke()
     }
 
-    /** Runs page edit [edit] in the background, then a step for it (if it worked) and [then]. */
+    /** Runs page edit [edit] in the background, then a step for it (if it worked and changed
+     *  something: a name confirmed unchanged is none, its undo would take back an older edit)
+     *  and [then]. */
     private fun <T> pageEdit(edit: () -> T, then: (Result<T>) -> Unit) {
-        N0te.background({ edit().also { nb.save() } }) { r ->
-            if (r.isSuccess) pushPageStep()
+        var recorded = false
+        N0te.background({ edit().also { recorded = nb.lastStepRecorded(); nb.save() } }) { r ->
+            if (r.isSuccess && recorded) pushPageStep()
             refreshOutline { then(r) }
         }
     }

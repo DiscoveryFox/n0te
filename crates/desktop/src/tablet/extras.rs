@@ -501,8 +501,9 @@ impl App {
         let Screen::Notebook(s) = &self.screen else { return };
         let Some(key) = s.panes.iter().find(|o| o.id == nb).map(|o| o.key) else { return };
         let (node, from, to) = (node.to_string(), from.clone(), to.clone());
+        // Quietly: the space tool keeps its own step (Edit::Space), which undoes this too.
         self.in_pane(key, |app| {
-            app.edit_notebook(|n| {
+            app.edit_notebook_quietly(|n| {
                 if from.width != to.width {
                     n.set_size(&node, to.width, to.height)?;
                 }

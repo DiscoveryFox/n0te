@@ -3497,7 +3497,9 @@ impl App {
         }
         let Some(o) = self.pane() else { return };
         let done = if undoable { o.nb.undoable(f) } else { f(&o.nb) };
-        if undoable && done.is_ok() {
+        // Only a step that changed something (a name confirmed unchanged is none): else the
+        // next undo would take back an older page edit.
+        if undoable && done.is_ok() && o.nb.last_step_recorded() {
             let id = o.id.clone();
             self.tablet.undo.push(crate::tablet::Edit::Notebook(id));
             self.tablet.redo.clear();
