@@ -753,7 +753,7 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Dieses Format für jede Seite (keine PDF-Seiten)", "This format for every page (not PDF pages)"),
     ("Papier und Format für jede Seite (keine PDF-Seiten)", "Paper and format for every page (not PDF pages)"),
     ("Seite gedreht: {}", "Page rotated: {}"),
-    ("PDF-Seiten und Boards lassen sich nicht drehen", "PDF pages and boards can't be rotated"),
+    ("Hoch/Quer geht nicht bei PDF-Seiten und Boards · mit Inhalt drehen: Strg+R", "No portrait/landscape for PDF pages and boards · rotate with the content: Ctrl+R"),
     ("{} für {} Seiten übernommen", "{} applied to {} pages"),
     ("Nicht alles passt auf die Seite", "Not everything fits on the page"),
     ("{} ragt dann über den Rand{} und wird abgeschnitten, auch im PDF.", "{} would then stick out over the edge{} and be cut off, in the PDF too."),

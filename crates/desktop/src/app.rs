@@ -1389,7 +1389,7 @@ impl App {
                     let (w, h) = format::oriented(spec.width, spec.height, spec.width <= spec.height);
                     self.resize(vec![node], w, h, Some(trf("Seite gedreht: {}", &[&sidebar::format_name(w, h)])));
                 }
-                Some(_) => self.say(tr("PDF-Seiten und Boards lassen sich nicht drehen")),
+                Some(_) => self.say(tr("Hoch/Quer geht nicht bei PDF-Seiten und Boards · mit Inhalt drehen: Strg+R")),
                 None => {}
             },
             Message::PageToAll => {
