@@ -581,7 +581,7 @@ impl App {
     /// tapping; none while a panel or dialog covers the pages.
     pub fn ink_areas(&self) -> Vec<Rectangle> {
         let Screen::Notebook(s) = &self.screen else { return Vec::new() };
-        if self.palette.is_some() || self.show_settings || self.show_help || self.history.is_some() || self.share.is_some() || self.page_panel || self.show_pdf_import || self.plot_edit.is_some() || self.chrome.menu.is_some() || self.export.is_some() || s.menu.is_some() {
+        if self.palette.is_some() || self.show_settings || self.show_help || self.history.is_some() || self.share.is_some() || self.page_panel || self.show_pdf_import || self.picture.open || self.plot_edit.is_some() || self.chrome.menu.is_some() || self.export.is_some() || s.menu.is_some() {
             return Vec::new();
         }
         let areas = s.panes.iter().filter(|o| o.text_page.as_ref().is_none_or(|t| t.docked)).map(|o| Rectangle::new(o.camera.origin, o.camera.viewport)).collect();

@@ -451,3 +451,60 @@ fn the_gap_in_the_outline_follows_the_rules_of_the_tablet() {
     let t = compute(&o.rows, &bounds, &first, 0.0, -10.0, 24.0);
     assert!(matches!(t, Some(Target::Gap { parent: None, index: 0, depth: 0, .. })), "{t:?}");
 }
+
+// --- 20: pictures through "+" ----------------------------------------------------------------------
+
+/// A PNG file of `w` × `h` px in a temporary folder.
+fn png_file(tag: &str, w: u32, h: u32) -> std::path::PathBuf {
+    let dir = temp_root(tag);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("bild.png");
+    let img = image::RgbaImage::from_pixel(w, h, image::Rgba([20, 120, 220, 255]));
+    image::DynamicImage::ImageRgba8(img).save(&path).unwrap();
+    path
+}
+
+/// The images on the sheet in the middle of the view (as stored).
+fn images_in_view(h: &Harness) -> (Vec<n0te_core::sheet::ImageObj>, n0te_core::layout::Placed) {
+    let o = open(h);
+    let c = o.camera;
+    let (cx, cy) = (c.x + c.viewport.width / c.zoom / 2.0, c.y + c.viewport.height / c.zoom / 2.0);
+    let page = o.pages.sheet_at(cx, cy).or_else(|| o.pages.index_of_number(o.pages.current_number(&c)).map(|i| &o.pages.pages[i].placed)).unwrap().clone();
+    let sheet = h.app.lib.load_sheet(&o.id, &page.sheet_id).unwrap();
+    (sheet.images(), page)
+}
+
+#[test]
+fn a_picture_goes_onto_the_page_in_view_from_the_dialog_or_a_drop() {
+    use n0te_desktop::editor::{self, Menu};
+    use n0te_desktop::images::Msg as P;
+    let mut h = opened("picture");
+    // "+" offers "Bild"; it opens the picture dialog.
+    h.message(Message::Chrome(editor::Msg::Open(Menu::Add, iced::Rectangle::new(Point::new(1200.0, 40.0), Size::new(38.0, 38.0)))));
+    assert!(h.find(n0te_desktop::i18n::tr("Bild")).is_some(), "Bild in the + menu");
+    h.message(Message::Picture(P::Open(None)));
+    assert!(h.app.picture.open && h.bounds_of(n0te_desktop::images::pick_id()).is_some(), "the dialog with Datei wählen");
+    let (before, _) = images_in_view(&h);
+    // A file from it: on the page in view, sized for it, the dialog closed.
+    let file = png_file("picture-a", 800, 600);
+    h.message(Message::Picture(P::Insert(vec![file.clone()])));
+    let (after, page) = images_in_view(&h);
+    assert_eq!(after.len(), before.len() + 1, "one picture more");
+    let img = after.iter().find(|i| !before.contains(i)).unwrap();
+    assert!((img.w / img.h - 800.0 / 600.0).abs() < 0.01 && img.w <= page.rect.width() * 0.6 + 0.5, "{img:?}");
+    assert!(img.x >= 0.0 && img.x + img.w <= page.rect.width() + 0.5 && img.y >= 0.0, "on the page");
+    assert!(h.app.lib.blob_path(&img.blob).is_ok_and(|p| p.exists()), "stored as a blob");
+    assert!(!h.app.picture.open);
+    // Dropped on the window: onto the page too, a little beside the one before.
+    h.message(Message::FileDropped(png_file("picture-b", 300, 300)));
+    let (more, _) = images_in_view(&h);
+    assert_eq!(more.len(), after.len() + 1);
+    let second = more.iter().find(|i| !after.contains(i)).unwrap();
+    assert!(second.x != img.x || second.y != img.y, "not on top of the first");
+    // Something that isn't a picture is said, nothing is added.
+    let bad = temp_root("picture-bad").with_extension("png");
+    std::fs::write(&bad, b"not a picture").unwrap();
+    h.message(Message::Picture(P::Insert(vec![bad])));
+    assert_eq!(images_in_view(&h).0.len(), more.len());
+    assert!(h.app.status.as_deref().is_some_and(|s| s.contains(n0te_desktop::i18n::tr("Bild nicht lesbar: {}").trim_end_matches("{}"))), "{:?}", h.app.status);
+}

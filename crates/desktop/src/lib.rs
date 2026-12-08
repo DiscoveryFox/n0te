@@ -12,6 +12,7 @@ pub mod editor;
 pub mod gestures;
 pub mod handover;
 pub mod i18n;
+pub mod images;
 pub mod inkpic;
 pub mod ios;
 pub mod latex;

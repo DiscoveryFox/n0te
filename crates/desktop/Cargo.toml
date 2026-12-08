@@ -20,8 +20,9 @@ n0te-core.workspace = true
 n0te-pdf.workspace = true
 n0te-platform.workspace = true
 serde_json = "1"
-# Test mode: pictures of the window as JPEGs (cloud_ui.rs); the camera's MJPEG on Linux.
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
+# Test mode: pictures of the window as JPEGs (cloud_ui.rs); the camera's MJPEG on Linux;
+# pictures put on pages (images.rs: what they come as, stored as JPEG).
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 iced = { version = "0.14", default-features = false, features = ["wgpu", "tiny-skia", "wayland", "x11", "crisp", "thread-pool", "canvas", "advanced", "highlighter", "image", "qr_code", "svg"] }
 raw-window-handle = "0.6"
 # Small page pictures drawn on the CPU once instead of as meshes every frame (inkpic.rs); the
@@ -46,7 +47,7 @@ mitex-spec-gen = { version = "=0.2.4", features = ["prebuilt"], optional = true 
 # Touchpad gestures (pinch, glide after a swipe) straight from Wayland: winit has none on Linux.
 # n0te Tablet's pen on Windows: WM_POINTER through a window subclass (tablet/pen.rs).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Registry", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_Pointer", "Win32_UI_Shell", "Win32_UI_TabletPC", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Globalization", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Registry", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_Pointer", "Win32_UI_Shell", "Win32_UI_TabletPC", "Win32_UI_WindowsAndMessaging"] }
 # Handwriting search: the system's ink recognizer (tablet/recognize.rs). Camera pictures for
 # QR scanning: WinRT MediaCapture + MediaFrameReader (webcam/win.rs).
 # Native file dialogs (dialogs.rs): IFileOpenDialog.

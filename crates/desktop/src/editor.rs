@@ -473,6 +473,8 @@ pub fn layers<'a>(app: &'a App, s: &'a Split, base: Element<'a, Message>) -> Ele
         modal(app.share_panel(invites), Message::ShowShare(false))
     } else if app.show_pdf_import {
         modal(pdf_dialog(app), Message::ShowPdfImport(false))
+    } else if app.picture.open {
+        modal(crate::images::dialog(app), Message::Picture(crate::images::Msg::Close))
     } else if let Some((Menu::Share, _)) = app.chrome.menu {
         modal(share_dialog(app, o), cm(Msg::Close))
     } else if let Some((card, at)) = card {
@@ -519,7 +521,7 @@ fn add_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
         ui::section(trc("insert", "Einfügen")),
     ];
     let notes_on = o.text_page.as_ref().is_some_and(|t| t.docked);
-    let mut things = vec![(Glyph::Pdf, "PDF".to_string(), Some(Message::ShowPdfImport(true))), (Glyph::Plot, tr("Graph").to_string(), Some(Message::InsertPlot)), (Glyph::Text, if notes_on { tr("Notizen zu") } else { tr("Notizen") }.to_string(), Some(Message::ToggleNotes))];
+    let mut things = vec![(Glyph::Pdf, "PDF".to_string(), Some(Message::ShowPdfImport(true))), (Glyph::Picture, tr("Bild").to_string(), Some(Message::Picture(crate::images::Msg::Open(None)))), (Glyph::Plot, tr("Graph").to_string(), Some(Message::InsertPlot)), (Glyph::Text, if notes_on { tr("Notizen zu") } else { tr("Notizen") }.to_string(), Some(Message::ToggleNotes))];
     if tablet && !app.tablet.clip_is_empty() {
         things.push((Glyph::Paste, tr("Einfügen").to_string(), Some(Message::Tablet(tablet::Msg::Paste))));
     }
@@ -637,6 +639,7 @@ fn hold_menu<'a>(app: &'a App, o: &'a Open, at: Point) -> Element<'a, Message> {
         }
         if !text_page {
             r = r.push(ui::labeled_btn(Glyph::Plot, tr("Graph"), run(Message::InsertPlot)));
+            r = r.push(ui::labeled_btn(Glyph::Picture, tr("Bild"), run(Message::Picture(crate::images::Msg::Open(Some(at))))));
         }
         if !text_page && !page.is_board() {
             r = r.push(ui::labeled_btn(Glyph::Space, tr("Platz"), run(Message::Tablet(tablet::Msg::Tool(tablet::Tool::Space)))));

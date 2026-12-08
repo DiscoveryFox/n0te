@@ -3067,7 +3067,8 @@ fn the_bars_plus_adds_pages_and_its_menus_close_by_a_click_beside_or_esc() {
     // A click beside a menu closes it and does nothing else; Esc too.
     click_on(&mut h, editor::id("add"));
     let mains = open(&h).pages.mains().len();
-    h.click(Point::new(800.0, 500.0));
+    // (Clear of the menu, which grew a row with "Bild".)
+    h.click(Point::new(1400.0, 800.0));
     assert_eq!((menu(&h), open(&h).pages.mains().len()), (None, mains));
     click_on(&mut h, editor::id("share"));
     assert_eq!(menu(&h), Some(Menu::Share));

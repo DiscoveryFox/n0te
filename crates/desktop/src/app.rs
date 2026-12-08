@@ -322,6 +322,8 @@ pub enum Message {
     Lifted(bool),
     FocusLook,
     FieldFocused(bool),
+    /// Pictures onto pages: the dialog, files, the clipboard (images.rs).
+    Picture(crate::images::Msg),
 }
 
 /// The text box being edited: its sheet stays open while typing. Only in the active pane (the
@@ -599,6 +601,8 @@ pub struct App {
     pub kb: crate::tablet::keyboard::State,
     /// When a finger or the pen last pressed (a click the system makes of it isn't the mouse).
     touched_at: Option<Instant>,
+    /// "Bild einfügen" and where pictures go (images.rs).
+    pub picture: crate::images::State,
 }
 
 /// The library folder, the one the sync service uses: `$N0TE_LIBRARY`, else
@@ -727,6 +731,7 @@ impl App {
             started: Instant::now(),
             kb: Default::default(),
             touched_at: None,
+            picture: Default::default(),
         };
         // Folders made here that are still empty (the settings keep them).
         app.shelf.made = app.settings.lib_folders.iter().cloned().collect();
@@ -1084,6 +1089,7 @@ impl App {
         self.history = None;
         self.show_pdf_import = false;
         self.export = None;
+        self.picture.open = false;
         if let Screen::Notebook(s) = &mut self.screen {
             s.menu = None;
         }
@@ -1514,6 +1520,7 @@ impl App {
             }
             Message::FocusLook => return iced::advanced::widget::operate(crate::tablet::keyboard::Focus::default()).map(Message::FieldFocused),
             Message::FieldFocused(f) => self.kb.field = f,
+            Message::Picture(m) => return self.on_picture(m),
             Message::Glide(now) => {
                 if let Screen::Notebook(s) = &mut self.screen {
                     for o in s.panes.iter_mut().filter(|o| o.pages.flash.as_ref().is_some_and(|f| f.done())) {
@@ -1551,6 +1558,8 @@ impl App {
                 return match ext.as_str() {
                     "n0te" => self.handle(Message::Import(p)),
                     "pdf" => self.handle(Message::ImportPdf(p)),
+                    // A picture: onto the page in view.
+                    e if crate::images::EXTENSIONS.contains(&e) => self.handle(Message::Picture(crate::images::Msg::Insert(vec![p]))),
                     // A design file (from an AI, or copied from the tablet).
                     "json" | "n0style" => match std::fs::metadata(&p) {
                         Ok(m) if m.len() as usize <= n0te_core::design::MAX_BYTES => self.handle(Message::DesignText(std::fs::read_to_string(&p).ok())),
@@ -1560,7 +1569,7 @@ impl App {
                         }
                     },
                     _ => {
-                        self.say(tr("Nur PDF-, .n0te- und Design-Dateien (.json)"));
+                        self.say(tr("Nur PDF-, .n0te-, Bild- und Design-Dateien (.json)"));
                         Task::none()
                     }
                 };
@@ -2555,7 +2564,7 @@ impl App {
 
     /// Changes a sheet of the open notebook and stores it (it syncs from there); false if it
     /// didn't work (said in the status bar).
-    fn edit_sheet(&mut self, sheet_id: &str, f: impl FnOnce(&Sheet) -> n0te_core::Result<()>) -> bool {
+    pub(crate) fn edit_sheet(&mut self, sheet_id: &str, f: impl FnOnce(&Sheet) -> n0te_core::Result<()>) -> bool {
         if self.read_only() {
             self.say(tr("Nur lesen: ändern kann, wer dich eingeladen hat"));
             return false;
@@ -4054,6 +4063,8 @@ impl App {
         // same timeline as n0te Tablet's above, without ink).
         if m.command() && self.editing.is_none() && self.pane().is_some_and(|o| o.text_page.is_none()) {
             match (m.shift(), key.as_ref()) {
+                // Ctrl+V with nothing of n0te's own copied: a picture from the system clipboard.
+                (false, Key::Character("v")) => return self.handle(Message::Picture(crate::images::Msg::Paste)),
                 (false, Key::Character("z")) => return self.handle(Message::Tablet(crate::tablet::Msg::Undo)),
                 (true, Key::Character("z" | "Z")) | (_, Key::Character("y")) => return self.handle(Message::Tablet(crate::tablet::Msg::Redo)),
                 _ => {}

@@ -19,6 +19,7 @@ pub mod layout;
 pub mod notebook;
 pub mod outline_drop;
 pub mod pens;
+pub mod pictures;
 pub mod plot;
 pub mod scribble;
 pub mod search;
