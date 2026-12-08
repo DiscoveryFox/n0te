@@ -28,7 +28,9 @@ n0te is and does, see the [README](../README.md).
   pinned, hash-checked prebuilt libraries into `third_party/pdfium/` (gitignored).
 - Linux builds of n0te Laptop: `pkg-config`, Wayland and xkbcommon headers (`libwayland-dev
   libxkbcommon-dev` on Debian/Ubuntu).
-- Formulas in n0te Laptop: a local TeX with `latex` and `dvisvgm` (TeX Live; Windows untested).
+- Formulas: built in (Typst with MiTeX, feature `typst-math`, on by default); a local TeX with
+  `latex` and `dvisvgm` (TeX Live, MiKTeX) only if chosen in Settings › Text & Formeln.
+  `--no-default-features` builds the TeX-only programs.
 - Android: JDK 17 or newer, Gradle 9.9 (no wrapper in the repo), Android SDK 35, NDK
   27.2.12479018, `rustup target add aarch64-linux-android`.
 
@@ -118,7 +120,7 @@ the icon (an asset catalog from `packaging/ios/icons/AppIcon-1024.png`, plus pla
 `pdfium.framework` (`scripts/fetch-pdfium.sh ios-device-arm64`) into `n0te.app`, signs it (ad
 hoc, or `SIGN_IDENTITY` + `PROVISIONING_PROFILE`) and zips the .ipa. On Linux,
 `scripts/ioscheck.sh` type-checks the whole iPad build (`cargo check` against stub C headers,
-nothing is linked). The iPad build has the `typst-math` feature on: LaTeX formulas are set by
+nothing is linked). Every build has the `typst-math` feature on (the default): LaTeX formulas are set by
 Typst inside the app (`crates/desktop/src/typst_math.rs`, MiTeX's Typst definitions in
 `crates/desktop/typst/mitex`); `cargo test -p n0te-desktop --features typst-math --lib
 typst_math` tests that on any machine.

@@ -67,6 +67,11 @@ pub struct VaultFile {
     /// The key in the clear (the user chose no protection).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
+    /// The vault this one replaced when protection was switched on (everything sealed again
+    /// with a new key, see [`Rekey`]): devices that knew that one ask for the new code (or take
+    /// the new key from a paired device) instead of calling it replaced. Older versions ignore it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rekeyed_from: Option<String>,
 }
 
 impl VaultFile {
@@ -132,19 +137,276 @@ fn vault_file(key: &Key, id: String, protected: bool, now: u64) -> Result<(Vault
     } else {
         (None, Some(key.to_b64()), None)
     };
-    Ok((VaultFile { format: FORMAT, id, created: now, key_id: key.id(), wrapped, key: plain }, code))
+    Ok((VaultFile { format: FORMAT, id, created: now, key_id: key.id(), wrapped, key: plain, rekeyed_from: None }, code))
 }
 
 /// Switches a vault between protected (a new recovery code, returned) and unprotected. The key
-/// stays, so other devices go on as before.
+/// stays, so other devices go on as before. The apps switch protection off with it; on takes a
+/// new key ([`Rekey`]): a key that was in the clear may have been read.
 pub fn set_protection(backend: &dyn Backend, key: &Key, protected: bool) -> Result<Option<String>> {
     let old = probe(backend)?.ok_or_else(|| Error::Invalid("kein Speicher".into()))?;
     if !old.matches(key) {
         return Err(Error::Invalid("falscher Schlüssel".into()));
     }
-    let (file, code) = vault_file(key, old.id.clone(), protected, old.created)?;
+    let (mut file, code) = vault_file(key, old.id.clone(), protected, old.created)?;
+    file.rekeyed_from = old.rekeyed_from.clone();
     backend.put("vault.json", &serde_json::to_vec_pretty(&file).expect("serializable"))?;
     Ok(code)
+}
+
+// --- protection on: a new key --------------------------------------------------------------
+
+/// Switching protection on: everything in the vault sealed again with a new key, resumable and
+/// safe to interrupt anywhere. (The old key was in the clear in vault.json: anyone with access to
+/// the account could have read it, so protection needs a new one.)
+///
+/// 1. [`Rekey::copy`]: every object the heads and backups need is copied, sealed with the new
+///    key under its new name; the new heads and backups are kept on this device (`progress`),
+///    nothing old is touched. The vault works on as before meanwhile.
+/// 2. [`Rekey::switch`]: vault.json names the new key (a new vault id, the key wrapped by the
+///    recovery code, `rekeyed_from` naming the old vault). The point of no return.
+/// 3. [`Rekey::finish`]: copies what other devices wrote with the old key in between, writes the
+///    new heads and backups over the old ones, then deletes the old objects.
+///
+/// Interrupted, it starts again from `progress` with the same new key (the manager keeps it
+/// until the end); old objects go only once vault.json names the new key and the new heads and
+/// backups are written.
+pub struct Rekey {
+    backend: Arc<dyn Backend>,
+    old: Key,
+    new: Key,
+    path: PathBuf,
+    p: Progress,
+    /// Objects copied since the progress was last saved.
+    unsaved: usize,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Progress {
+    /// Old object id → new object id.
+    #[serde(default)]
+    objects: HashMap<String, String>,
+    /// Old objects found missing or unreadable (a head named something gone already).
+    #[serde(default)]
+    missing: HashSet<String>,
+    /// Head file → (tag of the old one copied, the new one sealed, base64).
+    #[serde(default)]
+    heads: BTreeMap<String, (String, String)>,
+    /// Backup file → (tag of the old one copied, the new one sealed, base64).
+    #[serde(default)]
+    backups: BTreeMap<String, (String, String)>,
+}
+
+impl Rekey {
+    /// From `old` to `new` in `backend`, remembering how far it got in `progress` (a file).
+    pub fn open(backend: Arc<dyn Backend>, old: Key, new: Key, progress: &Path) -> Rekey {
+        let p = std::fs::read(progress).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        Rekey { backend, old, new, path: progress.to_path_buf(), p, unsaved: 0 }
+    }
+
+    fn save(&mut self) {
+        if let Some(d) = self.path.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = n0te_core::store::write_atomic(&self.path, &serde_json::to_vec(&self.p).expect("serializable"));
+        self.unsaved = 0;
+    }
+
+    /// Opens a small file sealed with the old key (a head, a backup) as `T`; None if it isn't
+    /// one (damaged, or already sealed with the new key).
+    fn open_old<T: serde::de::DeserializeOwned>(&self, sealed: &[u8]) -> Option<T> {
+        self.old.open(sealed).ok().and_then(|p| serde_json::from_slice(&p).ok())
+    }
+
+    /// The new name of old object `o`, copying it first if needed (`plain`: the new contents
+    /// instead of the old ones: a head kept by a backup, whose references change). None if it
+    /// is gone or unreadable.
+    fn object(&mut self, o: &str, plain: Option<&dyn Fn(&mut Rekey, Vec<u8>) -> Result<Vec<u8>>>) -> Result<Option<String>> {
+        if let Some(n) = self.p.objects.get(o) {
+            return Ok(Some(n.clone()));
+        }
+        if self.p.missing.contains(o) {
+            return Ok(None);
+        }
+        // A provider's error ends the run (it starts again later); a damaged object stays as
+        // damaged as it was.
+        let Some(sealed) = self.backend.get(&format!("objects/{o}"))? else {
+            self.p.missing.insert(o.to_string());
+            return Ok(None);
+        };
+        let old_plain = match self.old.open(&sealed) {
+            Ok(p) if self.old.object_id(&p) == o => p,
+            _ => {
+                n0te_platform::diag::error("cloud", format!("Neu verschlüsseln: Objekt {o} unlesbar, ausgelassen"));
+                self.p.missing.insert(o.to_string());
+                return Ok(None);
+            }
+        };
+        let new_plain = match plain {
+            Some(f) => f(self, old_plain)?,
+            None => old_plain,
+        };
+        let n = self.new.object_id(&new_plain);
+        self.backend.put(&format!("objects/{n}"), &self.new.seal(&new_plain))?;
+        self.p.objects.insert(o.to_string(), n.clone());
+        self.unsaved += 1;
+        if self.unsaved >= 25 {
+            self.save();
+        }
+        Ok(Some(n))
+    }
+
+    /// A head with every reference renamed (copying what it needs). Missing objects keep their
+    /// old names (the head was missing them before as well).
+    fn new_head(&mut self, h: &Head) -> Result<Head> {
+        let mut h = h.clone();
+        for nb in h.notebooks.values_mut() {
+            if let Some(n) = self.object(&nb.index.o, None)? {
+                nb.index.o = n;
+            }
+            for d in nb.sheets.values_mut() {
+                if let Some(n) = self.object(&d.o, None)? {
+                    d.o = n;
+                }
+            }
+        }
+        for o in h.blobs.values_mut() {
+            if let Some(n) = self.object(o, None)? {
+                *o = n;
+            }
+        }
+        Ok(h)
+    }
+
+    /// Copies everything the heads and backups need that isn't copied yet (also what changed
+    /// since an earlier run). `progress(done, total)` after each object.
+    pub fn copy(&mut self, progress: &mut dyn FnMut(usize, usize)) -> Result<()> {
+        let mut heads: Vec<(String, String, Head)> = Vec::new();
+        for e in self.backend.list("devices")? {
+            if !e.name.ends_with(".head") || self.p.heads.get(&e.name).is_some_and(|(t, _)| *t == e.tag) {
+                continue;
+            }
+            let Some(b) = self.backend.get(&format!("devices/{}", e.name))? else { continue };
+            match self.open_old::<Head>(&b) {
+                Some(h) => heads.push((e.name, e.tag, h)),
+                None => n0te_platform::diag::log("cloud", format!("Neu verschlüsseln: Kopf {} nicht mit dem alten Schlüssel lesbar, ausgelassen", e.name)),
+            }
+        }
+        let mut backups: Vec<(String, String, BackupManifest)> = Vec::new();
+        for e in self.backend.list("backups")? {
+            if !e.name.ends_with(".bak") || self.p.backups.get(&e.name).is_some_and(|(t, _)| *t == e.tag) {
+                continue;
+            }
+            let Some(b) = self.backend.get(&format!("backups/{}", e.name))? else { continue };
+            match self.open_old::<BackupManifest>(&b) {
+                Some(m) => backups.push((e.name, e.tag, m)),
+                None => n0te_platform::diag::log("cloud", format!("Neu verschlüsseln: Backup {} nicht mit dem alten Schlüssel lesbar, ausgelassen", e.name)),
+            }
+        }
+        // How much there is to do: the objects the heads name, and the heads backups keep (what
+        // those name is counted as it comes).
+        let mut todo: HashSet<String> = HashSet::new();
+        for (_, _, h) in &heads {
+            todo.extend(h.refs().filter(|o| !self.p.objects.contains_key(*o)).cloned());
+        }
+        for (_, _, m) in &backups {
+            todo.extend(m.heads.iter().map(|r| r.o.clone()).filter(|o| !self.p.objects.contains_key(o)));
+        }
+        let total = todo.len();
+        let start = self.p.objects.len();
+        let mut tell = |me: &Rekey| progress((me.p.objects.len() - start).min(total), total);
+        for (name, tag, h) in heads {
+            let new = self.new_head(&h)?;
+            tell(self);
+            let sealed = self.new.seal(&serde_json::to_vec(&new).expect("serializable"));
+            self.p.heads.insert(name, (tag, b64(&sealed)));
+        }
+        for (name, tag, mut m) in backups {
+            for r in m.heads.iter_mut() {
+                let renamed = |me: &mut Rekey, plain: Vec<u8>| -> Result<Vec<u8>> {
+                    let h: Head = serde_json::from_slice(&plain).map_err(|e| Error::Damaged(format!("Kopf: {e}")))?;
+                    Ok(serde_json::to_vec(&me.new_head(&h)?).expect("serializable"))
+                };
+                if let Some(n) = self.object(&r.o, Some(&renamed))? {
+                    r.o = n;
+                }
+                tell(self);
+            }
+            let sealed = self.new.seal(&serde_json::to_vec(&m).expect("serializable"));
+            self.p.backups.insert(name, (tag, b64(&sealed)));
+        }
+        self.save();
+        Ok(())
+    }
+
+    /// Points vault.json to the new key: a new vault `id` whose key the recovery `code` opens.
+    /// Only if vault.json is still `expect` (else nothing changes: another device changed the
+    /// vault meanwhile). Every copy is checked to be there first (copied again if not).
+    pub fn switch(&mut self, expect: &VaultFile, id: &str, code: &str, now: u64, progress: &mut dyn FnMut(usize, usize)) -> Result<VaultFile> {
+        for round in 0..3 {
+            let there: HashSet<String> = self.backend.list("objects")?.into_iter().map(|e| e.name).collect();
+            let lost: Vec<String> = self.p.objects.iter().filter(|(_, n)| !there.contains(*n)).map(|(o, _)| o.clone()).collect();
+            if lost.is_empty() {
+                break;
+            }
+            if round == 2 {
+                return Err(Error::Net("Neu verschlüsselte Dateien verschwinden in der Cloud; später noch einmal".into()));
+            }
+            for o in lost {
+                self.p.objects.remove(&o);
+            }
+            // What named them is made again.
+            self.p.heads.clear();
+            self.p.backups.clear();
+            self.copy(progress)?;
+        }
+        let now_vf = probe(&*self.backend)?.ok_or_else(|| Error::Invalid("Der n0te-Speicher in dieser Cloud wurde gelöscht".into()))?;
+        if now_vf.id != expect.id || now_vf.key_id != expect.key_id {
+            return Err(Error::Invalid("Der n0te-Speicher wurde inzwischen auf einem anderen Gerät geändert; der Schutz ist nicht eingeschaltet".into()));
+        }
+        let vf = VaultFile {
+            format: FORMAT,
+            id: id.to_string(),
+            created: now,
+            key_id: self.new.id(),
+            wrapped: Some(b64(&crypto::recovery_key(code)?.seal(self.new.bytes()))),
+            key: None,
+            rekeyed_from: Some(expect.id.clone()),
+        };
+        self.backend.put("vault.json", &serde_json::to_vec_pretty(&vf).expect("serializable"))?;
+        Ok(vf)
+    }
+
+    /// After [`Rekey::switch`]: copies what was written with the old key in between, writes the
+    /// new heads and backups over the old ones and deletes the old objects. Returns old object
+    /// id → new one (for this device's memory of the vault, [`Repo::carry_over`]).
+    pub fn finish(&mut self, progress: &mut dyn FnMut(usize, usize)) -> Result<HashMap<String, String>> {
+        self.copy(progress)?;
+        let fresh = |me: &Rekey, path: &str| -> Result<bool> { Ok(me.backend.get(path)?.is_some_and(|b| me.new.open(&b).is_ok())) };
+        for (name, (_, sealed)) in self.p.heads.clone() {
+            let path = format!("devices/{name}");
+            // A device that writes with the new key already keeps its own, newer head.
+            if !fresh(self, &path)? {
+                self.backend.put(&path, &unb64(&sealed))?;
+            }
+        }
+        let present: HashSet<String> = self.backend.list("backups")?.into_iter().map(|e| e.name).collect();
+        for (name, (_, sealed)) in self.p.backups.clone() {
+            let path = format!("backups/{name}");
+            // Thinned or deleted meanwhile: not brought back.
+            if present.contains(&name) && !fresh(self, &path)? {
+                self.backend.put(&path, &unb64(&sealed))?;
+            }
+        }
+        let old: Vec<String> = self.p.objects.keys().cloned().collect();
+        for o in old {
+            self.backend.delete(&format!("objects/{o}"))?;
+        }
+        let map = std::mem::take(&mut self.p.objects);
+        let _ = std::fs::remove_file(&self.path);
+        n0te_platform::diag::log("cloud", format!("Neu verschlüsselt: {} Objekte, {} Köpfe, {} Backups", map.len(), self.p.heads.len(), self.p.backups.len()));
+        Ok(map)
+    }
 }
 
 // --- manifests -----------------------------------------------------------------------------
@@ -341,6 +603,9 @@ pub struct Repo {
     app: String,
     state_path: PathBuf,
     state: Mutex<LocalState>,
+    /// Ask the provider before uploading an object this device has no memory of (it may be
+    /// there already): a device new to an existing vault, until its first upload is through.
+    check_existing: std::sync::atomic::AtomicBool,
 }
 
 /// Whether the library has a blob (a file of some size: hashing every PDF on each pull would be
@@ -370,11 +635,46 @@ impl Repo {
             app: env!("CARGO_PKG_VERSION").to_string(),
             state_path,
             state: Mutex::new(state),
+            check_existing: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
     pub fn backend(&self) -> &Arc<dyn Backend> {
         &self.backend
+    }
+
+    /// Whether this device has no memory of the vault yet (it never uploaded or merged here).
+    pub fn fresh(&self) -> bool {
+        !self.state_path.exists()
+    }
+
+    /// Asks the provider before uploading objects until the next upload is through (a device
+    /// new to a vault that has most of its objects already: after a re-key, another device's
+    /// PDFs).
+    pub fn check_existing(&self) {
+        self.check_existing.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// This device's memory of the vault, carried over to `vault`, which replaced it with a new
+    /// key (`map`: old object id → new one, from [`Rekey::finish`]): nothing is uploaded again.
+    pub fn carry_over(&self, vault: &str, map: &HashMap<String, String>) {
+        let new = {
+            let st = self.state.lock().unwrap();
+            let m = |o: &String| map.get(o).cloned();
+            LocalState {
+                uploaded: st.uploaded.iter().filter_map(m).collect(),
+                files: st.files.iter().filter_map(|(k, f)| m(&f.o).map(|o| (k.clone(), FileMemo { o, ..f.clone() }))).collect(),
+                last_refs: st.last_refs.iter().filter_map(m).collect(),
+                ..Default::default()
+            }
+        };
+        let path = self.state_path.with_file_name(format!("{}.json", safe_device(vault)));
+        let _ = n0te_core::store::write_atomic(&path, &serde_json::to_vec(&new).expect("serializable"));
+    }
+
+    /// Forgets this device's memory of the vault (it was replaced).
+    pub fn forget_memory(&self) {
+        let _ = std::fs::remove_file(&self.state_path);
     }
 
     pub fn device(&self) -> &str {
@@ -398,6 +698,10 @@ impl Repo {
 
     fn put_object(&self, o: &str, plain: &[u8], report: &mut PushReport) -> Result<()> {
         if self.state.lock().unwrap().uploaded.contains(o) {
+            return Ok(());
+        }
+        if self.check_existing.load(std::sync::atomic::Ordering::Relaxed) && self.backend.exists(&format!("objects/{o}"))? {
+            self.state.lock().unwrap().uploaded.insert(o.to_string());
             return Ok(());
         }
         let sealed = self.key.seal(plain);
@@ -546,6 +850,9 @@ impl Repo {
             Ok(())
         })();
         self.save_state();
+        if result.is_ok() {
+            self.check_existing.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
         n0te_platform::diag::log("cloud", format!("Hochladen: {} Objekte, {} B, Kopf neu: {} {}", report.uploaded, report.bytes, report.head, result.as_ref().err().map(|e| format!("– Fehler: {e}")).unwrap_or_default()));
         result.map(|_| report)
     }

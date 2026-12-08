@@ -19,6 +19,8 @@ printf '#pragma once\n#include <stddef.h>\nvoid *memcpy(void*,const void*,size_t
 printf '#pragma once\n#include <stddef.h>\nvoid abort(void);void *malloc(size_t);void free(void*);\n' > "$stub/stdlib.h"
 printf '#pragma once\n' > "$stub/stdio.h"
 printf '#pragma once\n' > "$stub/errno.h"
+# stacker (typst's evaluator: formulas built in) asks Windows for the current fiber.
+printf '#pragma once\ntypedef void *PVOID;\nPVOID GetCurrentFiber(void);\n' > "$stub/windows.h"
 t="${target//-/_}"
 if [[ $target == aarch64-* ]]; then
 	# ring compiles its C code for ARM64 Windows with plain clang whatever CC says, and clang

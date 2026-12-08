@@ -11,6 +11,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.PixelCopy
 import android.view.Window
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.FileProvider
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -48,15 +49,114 @@ object Diag {
             previous?.uncaughtException(t, e)
         }
         if (on) startFrames()
+        startWatch()
     }
 
+    /** How long test mode stays on when switched on (minutes; 0: until switched off). On already: the new limit counts from now. */
+    var minutes: Int
+        get() = Settings.str("diag_minutes", "60").toIntOrNull() ?: 60
+        set(v) {
+            Settings.set("diag_minutes", v.toString())
+            if (on) runCatching { uniffi.n0te_ffi.diagSetEnabledFor(true, v.toUInt()) }
+            refreshOverlay()
+        }
+
     fun setEnabled(v: Boolean) {
-        runCatching { uniffi.n0te_ffi.diagSetEnabled(v) }.onFailure { Log.w(N0te.TAG, "diag: ${it.message}") }
+        runCatching { uniffi.n0te_ffi.diagSetEnabledFor(v, minutes.toUInt()) }.onFailure { Log.w(N0te.TAG, "diag: ${it.message}") }
         on = v
+        reminded = 0
+        banner = null
         if (v) {
             log("diag", deviceFacts().replace("\n", " · "))
             startFrames()
+            startWatch()
         }
+        refreshOverlay()
+    }
+
+    /** While on: (started, ends) in unix ms, ends 0 without a limit. */
+    fun times(): Pair<Long, Long>? = runCatching { uniffi.n0te_ffi.diagTimes() }.getOrNull()?.takeIf { it.size == 2 }?.let { it[0].toLong() to it[1].toLong() }
+
+    // --- time limit, chip and reminders -----------------------------------------------------
+
+    private var reminded = 0L
+    private var watching = false
+    /** The banner over every screen: what it says, and whether "Ausschalten" goes with it. */
+    private var banner: Pair<String, Boolean>? = null
+    private const val OVERLAY = "n0te-diag-overlay"
+
+    /** Every 15 s while on: the chip's minutes, a reminder every five minutes, and when the time ran out (off for every process), the offer to share. */
+    private fun startWatch() {
+        if (watching) return
+        watching = true
+        N0te.main.post(object : Runnable {
+            override fun run() {
+                val t = times()
+                if (t == null) {
+                    on = false
+                    watching = false
+                    if (runCatching { uniffi.n0te_ffi.diagTakeExpired() }.getOrDefault(0uL) > 0uL) banner = "Testmodus ist abgelaufen und jetzt aus." to false
+                    refreshOverlay()
+                    return
+                }
+                val mark = (System.currentTimeMillis() - t.first) / 60_000 / 5 * 5
+                if (mark >= 5 && mark > reminded) {
+                    reminded = mark
+                    banner = "Testmodus läuft seit $mark min – er zeichnet alles auf, was n0te tut" to true
+                }
+                refreshOverlay()
+                N0te.main.postDelayed(this, 15_000)
+            }
+        })
+    }
+
+    /** The chip (while on) and the banner, laid over the screen in front (any activity). */
+    fun refreshOverlay() {
+        val a = front?.get() ?: return
+        val root = a.window?.decorView as? android.widget.FrameLayout ?: return
+        root.findViewWithTag<android.view.View>(OVERLAY)?.let { root.removeView(it) }
+        val t = if (on) times() else null
+        val b = banner
+        if (t == null && b == null) return
+        val dp = a.resources.displayMetrics.density
+        fun px(v: Int) = (v * dp).toInt()
+        fun pill(v: android.view.View) {
+            v.background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = px(18).toFloat(); setColor(Ui.Bar.toArgb()); setStroke(px(1), Ui.Border.toArgb()) }
+        }
+        fun label(text: String, size: Float, color: Int) = android.widget.TextView(a).apply { this.text = text; textSize = size; setTextColor(color) }
+        fun action(text: String, strong: Boolean, onClick: () -> Unit) = label(text, 14f, if (strong) Ui.Red.toArgb() else Ui.Chalk.toArgb()).apply {
+            setPadding(px(10), px(6), px(10), px(6))
+            setOnClickListener { log("ui", "Testmodus-Hinweis: $text"); onClick() }
+        }
+        val box = android.widget.LinearLayout(a).apply { orientation = android.widget.LinearLayout.VERTICAL; tag = OVERLAY }
+        if (b != null) {
+            val row = android.widget.LinearLayout(a).apply {
+                orientation = android.widget.LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(px(16), px(4), px(6), px(4))
+                pill(this)
+            }
+            row.addView(label(b.first, 13f, Ui.Chalk.toArgb()), android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            if (b.second) row.addView(action("Ausschalten", false) { setEnabled(false) })
+            row.addView(action("Protokoll teilen", true) { banner = null; refreshOverlay(); share(a) { err -> if (err != null) android.widget.Toast.makeText(a, err, android.widget.Toast.LENGTH_LONG).show() } })
+            row.addView(action("×", false) { banner = null; refreshOverlay() })
+            box.addView(row, android.widget.LinearLayout.LayoutParams(px(560).coerceAtMost(root.width - px(32)).coerceAtLeast(px(200)), android.view.ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = px(8) })
+        }
+        if (t != null) {
+            val left = if (t.second > 0) " · noch ${(t.second - System.currentTimeMillis()).coerceAtLeast(0) / 60_000 + 1} min" else ""
+            val chip = label("● Testmodus$left", 12f, Ui.Chalk.toArgb()).apply {
+                setPadding(px(12), px(5), px(12), px(5))
+                pill(this)
+                setOnClickListener { a.startActivity(Intent(a, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_SECTION, "diag")) }
+            }
+            box.addView(chip, android.widget.LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        // Bottom left, clear of the system bars.
+        val insets = androidx.core.view.ViewCompat.getRootWindowInsets(root)?.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+        root.addView(box, android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, android.view.Gravity.BOTTOM or android.view.Gravity.START).apply {
+            leftMargin = px(16) + (insets?.left ?: 0)
+            bottomMargin = px(16) + (insets?.bottom ?: 0)
+        })
     }
 
     fun log(category: String, message: String) {
@@ -84,6 +184,8 @@ object Diag {
         override fun onActivityResumed(a: Activity) {
             front = WeakReference(a)
             log("screen", "${a.javaClass.simpleName} vorne")
+            // The chip and a banner follow to the screen in front.
+            if (on || banner != null) a.window?.decorView?.post { refreshOverlay() }
         }
         override fun onActivityPaused(a: Activity) = log("screen", "${a.javaClass.simpleName} pausiert")
         override fun onActivityDestroyed(a: Activity) = log("screen", "${a.javaClass.simpleName} geschlossen")

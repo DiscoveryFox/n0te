@@ -1,10 +1,10 @@
-//! End-to-end encryption: everything n0te puts into a cloud is sealed with the vault key
-//! (XChaCha20-Poly1305, a random nonce per file), so the provider only ever sees random bytes
-//! and file names that tell nothing (object ids are keyed hashes).
+//! Sealing: everything n0te puts into a cloud is sealed with the vault key (XChaCha20-Poly1305,
+//! a random nonce per file); file names tell nothing (object ids are keyed hashes).
 //!
-//! The vault key is 32 random bytes. It stays on the devices; the cloud holds it only wrapped by
-//! the recovery code (or, if the user chose so, in the clear: then anyone with access to the
-//! cloud account can read the notes, and a new device needs nothing but the sign-in).
+//! The vault key is 32 random bytes. A new vault keeps it in the clear in vault.json (anyone
+//! with access to the cloud account can read the notes, and a new device needs nothing but the
+//! sign-in); with protection, which the user switches on, the cloud holds a new key only
+//! wrapped by the recovery code, and the provider sees nothing it can read.
 
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};

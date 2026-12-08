@@ -18,6 +18,9 @@ pub struct DeviceRecord {
     pub paired: u64,
     #[serde(default)]
     pub last_seen: u64,
+    /// The person's name that device uses for guests (a suggestion when this one asks for one).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub person: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -113,6 +116,13 @@ impl State {
     }
     pub fn save_invites(&self) -> Result<()> {
         store(&self.dir.join("invites.json"), &self.invites)
+    }
+    /// The person's name (shown to guests, owners and in invite links), as the app last set it.
+    pub fn person(&self) -> String {
+        fs::read(self.dir.join("person.json")).ok().and_then(|b| serde_json::from_slice::<String>(&b).ok()).unwrap_or_default()
+    }
+    pub fn save_person(&self, name: &str) -> Result<()> {
+        store(&self.dir.join("person.json"), &name.to_string())
     }
     pub fn save_joined(&self) -> Result<()> {
         store(&self.dir.join("joined.json"), &self.joined)

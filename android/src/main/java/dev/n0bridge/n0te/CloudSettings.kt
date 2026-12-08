@@ -47,6 +47,9 @@ object CloudUi {
     var shownCode by mutableStateOf<Pair<String, String>?>(null)
     var code by mutableStateOf("")
     var confirm by mutableStateOf<Confirm?>(null)
+    /** Switching protection on, before anything happens: the account, and whether "Ich habe verstanden …" is ticked. */
+    var consent by mutableStateOf<String?>(null)
+    var consentTicked by mutableStateOf(false)
 
     /** A step that needs a second tap: what is asked, the button, whether it is dangerous, what it does. */
     class Confirm(val question: String, val yes: String, val danger: Boolean, val args: List<String>)
@@ -201,7 +204,25 @@ private fun Account(activity: Activity, a: JSONObject) {
         if (state == "login") Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) { Btn("Neu anmelden", BtnKind.PRIMARY) { connect(activity, kind) } }
 
         val shown = CloudUi.shownCode?.takeIf { it.first == id }?.second
-        if (a.optBoolean("recovery_unconfirmed")) {
+        val protecting = a.optString("protecting")
+        if (protecting == "confirm") {
+            // Protection on its way: the new code first; nothing is sealed before it is saved.
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Wiederherstellungscode sichern", color = Ui.Red, fontSize = 15.sp)
+                Text("Schreib ihn auf oder speichere ihn in deinem Passwortmanager. Verlierst du alle deine Geräte, öffnet nur dieser Code deine Cloud-Daten wieder – ohne ihn sind sie verloren. Erst wenn du ihn gesichert hast, verschlüsselt n0te alles neu.", color = Ui.Muted, fontSize = 12.sp)
+                if (shown != null) {
+                    Text(shown, color = Ui.Chalk, fontSize = 17.sp, fontFamily = Type.Mono)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Btn("Kopieren") { copy(activity, shown) }
+                        Btn("Ich habe ihn gesichert – jetzt schützen", BtnKind.PRIMARY) { CloudUi.shownCode = null; CloudUi.run(listOf("protect", id, "on")) }
+                        Btn("Abbrechen", BtnKind.QUIET) { CloudUi.shownCode = null; CloudUi.run(listOf("protect", id, "cancel")) }
+                    }
+                } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Btn("Code anzeigen", BtnKind.PRIMARY) { showCode(id) }
+                    Btn("Abbrechen", BtnKind.QUIET) { CloudUi.run(listOf("protect", id, "cancel")) }
+                }
+            }
+        } else if (a.optBoolean("recovery_unconfirmed")) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Wiederherstellungscode sichern", color = Ui.Red, fontSize = 15.sp)
                 Text("Deine Notizen liegen verschlüsselt in der Cloud. Verlierst du alle Geräte, öffnet nur dieser Code sie wieder. Schreib ihn auf oder speichere ihn in deinem Passwortmanager.", color = Ui.Muted, fontSize = 12.sp)
@@ -240,11 +261,29 @@ private fun Account(activity: Activity, a: JSONObject) {
         }
         val blobs = a.optBoolean("blobs", true)
         Toggle("PDFs und Bilder mit hochladen", "Für vollständige Backups; aus: nur deine Schrift und Seiten", blobs) { set("blobs", !blobs) }
-        val prot = a.optBoolean("protected", true)
+        // Protection only with consent: on asks first (and shows the code), off asks too.
+        val prot = a.optBoolean("protected", false)
         Toggle("Mit Wiederherstellungscode schützen",
-            if (prot) "Ende-zu-Ende-verschlüsselt: ohne deine Geräte oder den Code kann niemand die Daten lesen" else "Aus: wer Zugang zu deinem Cloud-Konto hat, kann die Notizen lesen; ein neues Gerät braucht nur die Anmeldung", prot) {
-            CloudUi.run(listOf("protect", id, if (prot) "off" else "on"))
+            if (prot) "An: Ende-zu-Ende-verschlüsselt. Lesen kann nur, wer eines deiner Geräte oder den Wiederherstellungscode hat – auch der Anbieter nicht."
+            else "Aus: Wer Zugang zu deinem Cloud-Konto hat (auch der Anbieter), kann die Notizen lesen. Ein neues Gerät braucht nur die Anmeldung.", prot || protecting == "running") {
+            when {
+                prot -> CloudUi.confirm = CloudUi.Confirm("Schutz ausschalten? Dann kann jeder mit Zugang zu deinem Cloud-Konto (auch der Anbieter) deine Notizen lesen, und dein Wiederherstellungscode gilt nicht mehr.", "Ausschalten", true, listOf("protect", id, "off"))
+                protecting.isEmpty() -> { CloudUi.consent = id; CloudUi.consentTicked = false }
+            }
         }
+        if (CloudUi.consent == id && !prot) Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Mit Wiederherstellungscode schützen?", color = Ui.Red, fontSize = 15.sp)
+            Text("Danach kann deine Notizen in dieser Cloud nur noch lesen, wer eines deiner Geräte oder den Wiederherstellungscode hat – auch der Anbieter nicht. Dafür verschlüsselt n0te alles in dieser Cloud mit einem neuen Schlüssel neu; das kann je nach Menge ein paar Minuten dauern.", color = Ui.Muted, fontSize = 12.sp)
+            Toggle("Ich habe verstanden: Ohne Wiederherstellungscode sind alle meine Cloud-Daten verloren", null, CloudUi.consentTicked) { CloudUi.consentTicked = !CloudUi.consentTicked }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Btn("Weiter: Code anzeigen", BtnKind.PRIMARY, enabled = CloudUi.consentTicked) {
+                    CloudUi.consent = null
+                    CloudUi.run(listOf("protect", id, "prepare")) { o -> o.optString("code").takeIf { it.isNotEmpty() }?.let { CloudUi.shownCode = id to it }; CloudUi.refresh() }
+                }
+                Btn("Abbrechen", BtnKind.QUIET) { CloudUi.consent = null }
+            }
+        }
+        if (protecting == "running") Note("Kopien im Papierkorb oder Versionsverlauf deines Cloud-Anbieters können noch eine Weile mit dem alten Schlüssel lesbar sein.")
         if (state != "locked" && state != "replaced") Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Btn("Jetzt abgleichen") { CloudUi.run(listOf("sync-now", id)) }
             Btn("Jetzt sichern", BtnKind.PRIMARY) { CloudUi.run(listOf("backup-now", id, "Von Hand")) }
@@ -319,7 +358,7 @@ private fun Backups(id: String, list: List<JSONObject>) {
 @Composable
 private fun Connect(activity: Activity, s: JSONObject, first: Boolean) {
     CloudCard("Verbinden") {
-        if (first) Note("Sync und Backups in deiner eigenen Cloud, zusätzlich zum direkten Sync zwischen deinen Geräten. Ende-zu-Ende-verschlüsselt: der Anbieter sieht nur Zufallsdaten. Einmal anmelden genügt: gekoppelte Geräte bekommen das Konto mit.")
+        if (first) Note("Sync und Backups in deiner eigenen Cloud, zusätzlich zum direkten Sync zwischen deinen Geräten. Einmal anmelden genügt: gekoppelte Geräte bekommen das Konto mit. Auf Wunsch schützt ein Wiederherstellungscode die Daten Ende-zu-Ende (beim Konto einschalten).")
         s.optJSONObject("login")?.let { l ->
             val name = if (l.optString("kind") == "google") "Google Drive" else "OneDrive"
             Text("Anmeldung bei $name läuft im Browser …", color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
@@ -332,9 +371,12 @@ private fun Connect(activity: Activity, s: JSONObject, first: Boolean) {
         val p = s.optJSONObject("providers") ?: JSONObject()
         val google = p.optBoolean("google")
         val onedrive = p.optBoolean("onedrive")
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Btn("Google Drive", if (google) BtnKind.PRIMARY else BtnKind.QUIET, enabled = google, keepCase = true) { connect(activity, "google") }
-            Btn("OneDrive", if (onedrive) BtnKind.PRIMARY else BtnKind.QUIET, enabled = onedrive, keepCase = true) { connect(activity, "onedrive") }
+        // Signing in is all it takes: no folder, no path; the account reaches the other devices.
+        Text("Empfohlen: anmelden – kein Pfad nötig", color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+        Note("Ein Tipp, dann im Browser anmelden. n0te legt in deinem Konto einen eigenen App-Ordner an und findet ihn auf deinen anderen Geräten wieder.")
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Btn("Mit Google Drive anmelden", if (google) BtnKind.PRIMARY else BtnKind.QUIET, enabled = google, keepCase = true) { connect(activity, "google") }
+            Btn("Mit OneDrive anmelden", if (onedrive) BtnKind.PRIMARY else BtnKind.QUIET, enabled = onedrive, keepCase = true) { connect(activity, "onedrive") }
         }
         if (!google || !onedrive) Note("Ausgegraut: in dieser n0te-Version noch nicht eingerichtet (es fehlt die App-Registrierung beim Anbieter).")
         Note("iCloud Drive gibt es auf dem iPad (Einstellungen › Cloud & Backup dort); Backups dort enthalten auch die Notizbücher dieses Tablets, sobald beide gekoppelt sind.")
@@ -368,6 +410,14 @@ fun TestModeCard(activity: Activity, tick: Int, onChange: () -> Unit) {
     CloudCard("Testmodus", "Für Fehler, die nur bei dir auftreten: einschalten, den Fehler auslösen, Protokoll teilen.") {
         Toggle("Testmodus", "Zeichnet genau auf, was n0te tut: jede Berührung, jeder Knopf, Sync und Cloud, dazu etwa jede Sekunde ein Bild des Bildschirms – fast wie eine Bildschirmaufnahme", Diag.on) {
             Diag.setEnabled(!Diag.on); onChange()
+        }
+        // How long it stays on (a reminder every five minutes while it is).
+        Caption("Wie lange", Modifier.padding(start = 16.dp, top = 6.dp))
+        val minutes = Diag.minutes
+        Choices(listOf(15 to "15 Minuten", 30 to "30 Minuten", 60 to "1 Stunde", 120 to "2 Stunden", 0 to "Bis ich ihn ausschalte").map { (m, l) -> Triple(l, minutes == m) { Diag.minutes = m; onChange() } })
+        Diag.times()?.let { (start, end) ->
+            val clock = java.text.SimpleDateFormat("HH:mm", java.util.Locale.GERMANY)
+            Note(if (end > 0) "Läuft seit ${clock.format(java.util.Date(start))}, geht um ${clock.format(java.util.Date(end))} von selbst aus" else "Läuft seit ${clock.format(java.util.Date(start))}, ohne Zeitlimit")
         }
         val (events, frames, bytes) = Diag.summary().let { Triple(it.getOrElse(0) { 0 }, it.getOrElse(1) { 0 }, it.getOrElse(2) { 0 }) }
         Note("$events Ereignisse · $frames Bilder · ${size(bytes)}")

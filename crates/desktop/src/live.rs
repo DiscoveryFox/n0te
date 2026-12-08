@@ -238,6 +238,18 @@ impl Session {
 }
 
 /// A one-shot command to the service; its text output or the error.
+/// The person's name for guests, owners and invite links (the service applies it at once and
+/// keeps it).
+pub fn set_name(name: &str) -> Result<(), String> {
+    request(&["set-name", name]).map(|_| ())
+}
+
+/// The service's names: (device, person as set, a person's name a paired device uses).
+pub fn names() -> Option<(String, String, Option<String>)> {
+    let v: Value = serde_json::from_str(&request(&["name-json"]).ok()?).ok()?;
+    Some((v["device"].as_str()?.to_string(), v["person"].as_str().unwrap_or_default().to_string(), v["hint"].as_str().filter(|h| !h.is_empty()).map(str::to_string)))
+}
+
 pub fn request(args: &[&str]) -> Result<String, String> {
     request_within(args, limit_for(args.first().copied().unwrap_or_default()))
 }

@@ -122,6 +122,38 @@ pub enum Live {
     /// devices, so it needn't sign in again; added after 0.45. Only ever sent to and accepted
     /// from own devices (never guests). Older peers can't decode it and ignore it.
     Cloud { data: Vec<u8> },
+    /// An owner's guests, passed to its own devices (added after 0.46; older peers can't decode
+    /// it and ignore it): who is connected and who waits at the door, the whole list each time
+    /// it changes and when an own device connects, so the tablet sees the laptop's guests.
+    Guests { guests: Vec<RemoteGuest>, waiting: Vec<RemoteGuest> },
+    /// A guest's live message (an encoded Presence, Stroke, Cancel or Erase), passed on by the
+    /// owner to its own devices with the guest's id (added after 0.46).
+    Relay { guest: String, live: Vec<u8> },
+    /// An own device asks the owner to let a waiting guest in, turn it away or remove it
+    /// (added after 0.46).
+    GuestAct { device: String, act: GuestAct },
+    /// "My name for you" changed (added after 0.46): to own devices the device's name and the
+    /// person's (they suggest it when asked for a name); to guests and owners the person's name
+    /// only (`device` empty).
+    Names { device: String, person: String },
+}
+
+/// A guest of the owner as its own devices hear of it ([`Live::Guests`]).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RemoteGuest {
+    pub invite: String,
+    pub notebook: String,
+    pub name: String,
+    pub device: String,
+    pub write: bool,
+}
+
+/// What an own device asks the owner to do with one of its guests ([`Live::GuestAct`]).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum GuestAct {
+    Admit,
+    Deny,
+    Remove,
 }
 
 pub fn encode<T: Serialize>(v: &T) -> Vec<u8> {

@@ -61,6 +61,12 @@ pub struct Settings {
     /// Slide mode: side pages are slides too (left ones, the page, right ones); else only the
     /// main pages.
     pub slides_sides: bool,
+    /// Formulas set by the installed TeX instead of the built-in engine (latex.rs).
+    pub formula_tex: bool,
+    /// The person's name for guests, owners and invite links (me.rs); "" until given.
+    pub person_name: String,
+    /// "Wie heißt du?" was asked once (answered or "Später").
+    pub name_asked: bool,
 }
 
 /// How many open times the settings keep.
@@ -108,6 +114,9 @@ impl Default for Settings {
             decor: true,
             decor_motion: true,
             slides_sides: false,
+            formula_tex: false,
+            person_name: String::new(),
+            name_asked: false,
         }
     }
 }
@@ -126,6 +135,9 @@ impl Settings {
             let v = v.trim();
             match k.trim() {
                 "theme" => s.theme = v.to_string(),
+                "formula_engine" => s.formula_tex = v == "tex",
+                "person_name" => s.person_name = v.to_string(),
+                "name_asked" => s.name_asked = v == "1",
                 "row_gap" => s.row_gap = v.parse().unwrap_or(s.row_gap).clamp(4.0, 200.0),
                 "side_gap" => s.side_gap = v.parse().unwrap_or(s.side_gap).clamp(4.0, 200.0),
                 "remote_frame" => s.remote_frame = v != "0",
@@ -221,6 +233,9 @@ impl Settings {
             u8::from(self.pdf_chapters),
             u8::from(self.links_beside),
         ) + &format!("slides_sides={}\n", u8::from(self.slides_sides))
+            // The person's name: one line, no line breaks.
+            + &format!("person_name={}\nname_asked={}\n", self.person_name.replace(['\n', '\r'], " ").trim(), u8::from(self.name_asked))
+            + &format!("formula_engine={}\n", if self.formula_tex { "tex" } else { "builtin" })
     }
 
     pub fn layout(&self) -> Options {

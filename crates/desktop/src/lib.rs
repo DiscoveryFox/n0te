@@ -24,6 +24,7 @@ pub mod libsearch;
 pub mod live;
 pub mod markdown;
 pub mod ocr;
+pub mod me;
 pub mod mdstyle;
 pub mod pages;
 pub mod palette;

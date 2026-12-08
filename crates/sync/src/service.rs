@@ -61,6 +61,7 @@ fn event_json(e: &Event) -> Option<String> {
         Event::Summoned { device, notebook, sheet, viewport } => json!({ "t": "summoned", "device": device, "notebook": notebook, "sheet": sheet, "viewport": viewport }),
         Event::SyncError { message } => json!({ "t": "error", "message": message }),
         Event::CloudChanged => json!({ "t": "cloud" }),
+        Event::NamesChanged => json!({ "t": "names" }),
         // A picture (or PDF) that came after its page: n0te Laptop draws it now.
         Event::BlobArrived { id } => json!({ "t": "blob", "id": id }),
     };
@@ -459,6 +460,17 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
             engine.set_role(&id, if write { Role::ReadWrite } else { Role::Read }).map_err(e)?;
             if write { "Gäste dürfen jetzt schreiben.".into() } else { "Gäste dürfen jetzt nur lesen.".into() }
         }
+        // set-name <name>: the person's name for guests, owners and invite links (applies at
+        // once, kept for the next start); empty: the device's name again
+        "set-name" => {
+            engine.set_names(None, Some(&args[1..].join(" ")));
+            "OK".into()
+        }
+        // name-json: the names, and a person's name a paired device has (a suggestion)
+        "name-json" => {
+            let (device, person) = engine.names();
+            serde_json::json!({ "device": device, "person": person, "hint": engine.person_hint() }).to_string()
+        }
         // share-view on|off: whether guests see where this laptop looks
         "share-view" => {
             engine.set_share_view(arg(1, "on|off")? != "off");
@@ -466,7 +478,7 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
         }
         // Per notebook how far it got to the other devices and the cloud (the library's mark).
         "sync-json" => serde_json::to_string(&engine.sync_states().iter().map(|s| serde_json::json!({ "notebook": s.notebook, "verdict": s.verdict(), "synced": s.synced, "behind": s.behind, "syncing": s.syncing, "cloud": s.cloud })).collect::<Vec<_>>()).unwrap_or_default(),
-        "guests-json" => serde_json::to_string(&engine.status().guests.iter().map(|g| serde_json::json!({ "invite": g.invite, "notebook": g.notebook, "name": g.name, "device": g.device, "write": g.role == Role::ReadWrite })).collect::<Vec<_>>()).unwrap_or_default(),
+        "guests-json" => serde_json::to_string(&engine.status().guests.iter().map(|g| serde_json::json!({ "invite": g.invite, "notebook": g.notebook, "name": g.name, "device": g.device, "write": g.role == Role::ReadWrite, "via": g.via })).collect::<Vec<_>>()).unwrap_or_default(),
         "set-expiry" => {
             let id = arg(1, "Einladungs-ID")?;
             let days: u64 = arg(2, "Tage (0 = ohne Ablauf)")?.parse().map_err(|_| "Tage als Zahl".to_string())?;
@@ -539,8 +551,13 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
         "cloud" => serde_json::to_string(&engine.cloud_command(&args[1..]).map_err(e)?).unwrap_or_default(),
         // Test mode: on/off for every process of n0te here, or the record as a zip (JSON).
         "diag" => match args.get(1).map(String::as_str).unwrap_or("status") {
+            // on [minutes]: with a time limit (the apps write the switch themselves; this keeps it).
             "on" | "off" => {
-                n0te_platform::diag::set_enabled(args[1] == "on").map_err(|e| e.to_string())?;
+                match args.get(2).and_then(|m| m.parse::<u64>().ok()) {
+                    Some(m) if args[1] == "on" => n0te_platform::diag::set_enabled_for(true, m),
+                    _ => n0te_platform::diag::set_enabled(args[1] == "on"),
+                }
+                .map_err(|e| e.to_string())?;
                 serde_json::json!({ "on": n0te_platform::diag::enabled() }).to_string()
             }
             "export" => {
