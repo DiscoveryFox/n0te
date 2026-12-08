@@ -80,6 +80,27 @@ impl SheetSpec {
         Some(crate::turn::page_point((4 - self.turns % 4) % 4, self.width, self.base_height(), x, y))
     }
 
+    /// The PDF page's own size as printed (upright, without inserted space): width and height
+    /// swap back for odd [`SheetSpec::turns`]. Boxes on the PDF page (its text, what OCR read)
+    /// are in these points.
+    pub fn pdf_size(&self) -> (f32, f32) {
+        let (w, h) = (self.width, self.base_height());
+        if self.turns % 2 == 1 { (h, w) } else { (w, h) }
+    }
+
+    /// Where a box on the PDF page as printed (upright, without inserted space: its text layer,
+    /// what OCR read) lies on this sheet: turned with the page, moved down by the space
+    /// inserted above it. The inverse of [`SheetSpec::pdf_point`] for boxes.
+    pub fn sheet_rect(&self, r: crate::ink::Rect) -> crate::ink::Rect {
+        let (uw, uh) = self.pdf_size();
+        let q = self.turns % 4;
+        let a = crate::turn::page_point(q, uw, uh, r.x0, r.y0);
+        let b = crate::turn::page_point(q, uw, uh, r.x1, r.y1);
+        let (x0, y0, x1, y1) = (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1));
+        let shift = self.bands().iter().find(|b| y0 >= b.src && y0 < b.src + b.len).map(|b| b.dst - b.src).unwrap_or(0.0);
+        crate::ink::Rect::new(x0, y0 + shift, x1, y1 + shift)
+    }
+
     /// Where height `base` of the PDF page is on this sheet (inserted space pushes it down).
     pub fn sheet_y(&self, base: f32) -> f32 {
         let bands = self.bands();

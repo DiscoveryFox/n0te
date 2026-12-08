@@ -158,8 +158,13 @@ impl App {
 /// OCR of one PDF page (worker thread): drawn sharp enough, read, in page points. None when it
 /// couldn't be drawn (tried again next time).
 fn read_page(pdf: &crate::pdf::Pdf, blob: &str, page: u32, spec: &SheetSpec) -> Option<Vec<(String, Rect)>> {
-    let page_w = if spec.width > 0.0 { spec.width } else { return None };
-    let px = crate::ocr::width_for(page_w, spec.base_height());
+    // The PDF page as printed (upright, also when the page is turned): pdfium draws it so, and
+    // OCR boxes are kept in its points.
+    let (page_w, page_h) = spec.pdf_size();
+    if page_w <= 0.0 || page_h <= 0.0 {
+        return None;
+    }
+    let px = crate::ocr::width_for(page_w, page_h);
     let img = pdf.render_page(blob, page, px)?;
     Some(crate::ocr::to_page(crate::ocr::read(img.width, img.height, &img.data), img.width, page_w))
 }
