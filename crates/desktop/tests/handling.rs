@@ -149,6 +149,12 @@ fn the_zoom_lock_holds_in_its_own_pane_only() {
 
 /// Whether the frames since `t` came quickly enough for a flick (see `pages::Flick`: the
 /// speed is taken over the last 400 ms; a busy machine's harness frames can take longer).
+/// A touch screen's pace between two moves (the harness alone makes them within microseconds,
+/// which is no swipe: the flick's speed needs a few milliseconds between its samples).
+fn pace() {
+    std::thread::sleep(std::time::Duration::from_millis(10));
+}
+
 fn in_time(t: std::time::Instant) -> bool {
     t.elapsed() < std::time::Duration::from_millis(350)
 }
@@ -170,10 +176,13 @@ fn a_swipe_with_a_finger_or_the_mouse_lets_the_pages_glide_until_a_touch() {
     // A finger swiped up quickly and lifted while moving: the pages move on.
     h.finger_down(1, mid);
     for i in 1..=3 {
+        pace();
         h.finger_move(1, Point::new(mid.x, mid.y - i as f32 * 30.0));
     }
+    pace();
     let t = std::time::Instant::now();
     h.finger_move(1, Point::new(mid.x, mid.y - 120.0));
+    pace();
     flick_up(&mut h, Point::new(mid.x, mid.y - 320.0));
     assert!(open(&h).camera.y > c.y, "the finger moved the pages");
     // (A machine too busy to make the harness's two last frames in time makes no flick of it,
@@ -198,10 +207,13 @@ fn a_swipe_with_a_finger_or_the_mouse_lets_the_pages_glide_until_a_touch() {
     // A mouse drag (n0te Laptop) too.
     h.press_at(mid);
     for i in 1..=3 {
+        pace();
         h.move_to(Point::new(mid.x, mid.y - i as f32 * 30.0));
     }
+    pace();
     let t = std::time::Instant::now();
     h.move_to(Point::new(mid.x, mid.y - 120.0));
+    pace();
     let end = Point::new(mid.x, mid.y - 320.0);
     h.cursor = iced::mouse::Cursor::Available(end);
     h.events(&[iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: end }), iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left))]);
@@ -211,8 +223,10 @@ fn a_swipe_with_a_finger_or_the_mouse_lets_the_pages_glide_until_a_touch() {
     h.message(Message::Momentum(false));
     h.finger_down(1, mid);
     for i in 1..=4 {
+        pace();
         h.finger_move(1, Point::new(mid.x, mid.y + i as f32 * 30.0));
     }
+    pace();
     flick_up(&mut h, Point::new(mid.x, mid.y + 150.0));
     assert!(h.app.glide.is_none(), "off in the settings");
 }
