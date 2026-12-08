@@ -987,6 +987,52 @@ fn favourite_pens_are_kept_picked_and_let_go() {
     assert_eq!(h.app.tablet.favourites.len(), 1);
 }
 
+/// Every tool can be a favourite (the eraser with its mode and size, a way to select, the laser,
+/// filling with a colour), six to a page; a swipe across them pages on.
+#[test]
+fn favourites_keep_any_tool_and_page_by_a_swipe() {
+    use n0te_desktop::tablet::{EraserMode, Favourite, Msg, Tool};
+    let mut h = opened("favs-tools");
+    h.message(Message::Tablet(Msg::Tool(Tool::Eraser)));
+    h.message(Message::Tablet(Msg::EraserMode(EraserMode::Area)));
+    h.message(Message::Tablet(Msg::EraserSize(24.0)));
+    h.message(Message::Tablet(Msg::AddFavourite));
+    h.message(Message::Tablet(Msg::Tool(Tool::Space)));
+    h.message(Message::Tablet(Msg::AddFavourite));
+    h.message(Message::Tablet(Msg::Tool(Tool::Laser)));
+    h.message(Message::Tablet(Msg::AddFavourite));
+    h.message(Message::Tablet(Msg::Color(4)));
+    h.message(Message::Tablet(Msg::FillHatch(true)));
+    h.message(Message::Tablet(Msg::AddFillFavourite));
+    assert_eq!(
+        h.app.tablet.favourites[..3],
+        [Favourite::Eraser { area: true, size: 24 }, Favourite::Select(Tool::Space), Favourite::Laser]
+    );
+    assert!(matches!(h.app.tablet.favourites[3], Favourite::Fill { color: 4, hatch: true, .. }));
+    // Picking the eraser favourite from the pen: the area eraser, that big.
+    h.message(Message::Tablet(Msg::EraserMode(EraserMode::Stroke)));
+    h.message(Message::Tablet(Msg::Tool(Tool::Pen)));
+    h.message(Message::Tablet(Msg::Favourite(0)));
+    assert_eq!((h.app.tablet.tool, h.app.tablet.eraser_mode, h.app.tablet.eraser_size), (Tool::Eraser, EraserMode::Area, 24.0));
+    h.message(Message::Tablet(Msg::Favourite(1)));
+    assert_eq!(h.app.tablet.tool, Tool::Space);
+    h.message(Message::Tablet(Msg::Favourite(3)));
+    assert_eq!((h.app.tablet.tool, h.app.tablet.fill_hatch), (Tool::Fill, true));
+    // Pens up to a second page; the bar shows six, a swipe across them shows the rest.
+    h.message(Message::Tablet(Msg::Tool(Tool::Pen)));
+    for c in 0..4 {
+        h.message(Message::Tablet(Msg::Color(c)));
+        h.message(Message::Tablet(Msg::AddFavourite));
+    }
+    assert_eq!(h.app.tablet.favourites.len(), 8);
+    assert_eq!(h.app.tablet.favourite_pages(), (1, 2), "the page the new one went on");
+    h.frame();
+    let row = h.bounds_of(n0te_desktop::tablet::toolbar::tool_id("favourites")).expect("the favourites in the bar");
+    let (from, to) = (Point::new(row.x + row.width * 0.2, row.center_y()), Point::new(row.x + row.width * 0.2 + 80.0, row.center_y()));
+    drag(&mut h, from, to, 6);
+    assert_eq!(h.app.tablet.favourite_pages().0, 0, "swiped back to the first page");
+}
+
 #[test]
 fn the_geodreieck_guides_the_pen_and_the_compass_draws_round_its_needle() {
     use n0te_desktop::tablet::Msg;

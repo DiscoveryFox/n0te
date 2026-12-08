@@ -264,6 +264,10 @@ class NotebookActivity : ComponentActivity() {
 
     private var selectDir by mutableIntStateOf(1)
 
+    /** The page of favourites the bar shows, and the way the last swipe went. */
+    private var favPage by mutableIntStateOf(0)
+    private var favDir by mutableIntStateOf(1)
+
     /** The selection tool's mode (Settings.selectMode), as state: the button follows the menu. */
     private var selectMode by mutableStateOf(Settings.selectMode)
 
@@ -2887,6 +2891,11 @@ class NotebookActivity : ComponentActivity() {
                         MenuRow(label, null, { Settings.set("fill_hatch", h); tick++ },
                             trailing = if (Settings.fillHatch == h) { { Text("✓", color = Ui.Red, fontSize = 15.sp) } } else null)
                     }
+                    // Filling with this colour as one tap (a favourite in the bar).
+                    MenuRow("Füllen als Favorit merken", null, {
+                        val f = Tools.Favourite("F", color = Tools.inks[i], mode = if (Settings.fillHatch) "hatch" else "tint")
+                        if (Tools.addFavourite(f)) { favDir = 1; favPage = (Tools.favourites.size - 1) / Tools.FAVOURITES_PAGE; tick++; menu = null; flash("Als Favorit gemerkt · halten entfernt") }
+                    })
                 }
                 MenuDivider()
                 PaletteSwitcher()
@@ -3604,41 +3613,115 @@ class NotebookActivity : ComponentActivity() {
             if (Settings.toolFavourites) { Divider(); Favourites() }
         }
 
-        /** The pen as it is now, as a favourite. */
-        fun currentFavourite() = Tools.Favourite(tool == NotebookView.Tool.MARKER, Tools.pen, freeInk ?: Tools.inks[colorIdx], freeWidth ?: Tools.widths[widthIdx], if (tool == NotebookView.Tool.MARKER) 0 else Tools.dash)
+        /** The tool as it is now, as a favourite (null: the text tool, nothing to keep). */
+        fun currentFavourite(): Tools.Favourite? {
+            val ink = freeInk ?: Tools.inks[colorIdx]
+            val w = freeWidth ?: Tools.widths[widthIdx]
+            return when (tool) {
+                NotebookView.Tool.PEN, NotebookView.Tool.MARKER -> Tools.Favourite(tool == NotebookView.Tool.MARKER, Tools.pen, ink, w, if (tool == NotebookView.Tool.MARKER) 0 else Tools.dash)
+                NotebookView.Tool.ERASER -> Tools.Favourite("E", mode = if (eraserArea) "area" else "stroke", width = if (Settings.eraserAuto) 0f else Settings.eraserSize)
+                NotebookView.Tool.LASSO -> Tools.Favourite("S", mode = selectMode)
+                NotebookView.Tool.TAPE -> Tools.Favourite("T", color = ink, width = w)
+                NotebookView.Tool.FILL -> Tools.Favourite("F", color = ink, mode = if (Settings.fillHatch) "hatch" else "tint")
+                NotebookView.Tool.LASER -> Tools.Favourite("L")
+                NotebookView.Tool.TEXT -> null
+            }
+        }
 
-        /** Picks a favourite: its tool, pen type, colour (its palette slot when one holds it) and width. */
+        /** The colour [c] in use: its palette slot when one holds it, else as a free colour. */
+        fun useInk(c: Int) {
+            val slot = Tools.findInk(c)
+            if (slot != null) { if (slot.first != Tools.palette) Tools.choosePalette(slot.first); colorIdx = slot.second; freeInk = null } else freeInk = c
+        }
+
+        /** Picks a favourite: its tool and how it was set (a pen's type, colour and width, the eraser's mode and size, …). */
         fun useFavourite(f: Tools.Favourite) {
-            tool = if (f.marker) NotebookView.Tool.MARKER else NotebookView.Tool.PEN
-            Tools.choosePen(f.pen)
-            if (!f.marker) Tools.chooseDash(f.dash)
-            val slot = Tools.findInk(f.color)
-            if (slot != null) { if (slot.first != Tools.palette) Tools.choosePalette(slot.first); colorIdx = slot.second; freeInk = null } else freeInk = f.color
-            val wi = Tools.widths.indexOfFirst { kotlin.math.abs(it - f.width) < 0.01f }
-            if (wi >= 0) { widthIdx = wi; freeWidth = null } else freeWidth = f.width
+            when (f.tool) {
+                "E" -> {
+                    tool = NotebookView.Tool.ERASER
+                    eraserArea = f.mode == "area"; Settings.set("eraser_mode", f.mode)
+                    if (f.width <= 0f) Settings.set("eraser_auto", true) else { Settings.set("eraser_auto", false); Settings.set("eraser_size", f.width) }
+                }
+                "S" -> { selectMode = f.mode; Settings.set("select_mode", f.mode); tool = NotebookView.Tool.LASSO }
+                "L" -> tool = NotebookView.Tool.LASER
+                "F" -> { tool = NotebookView.Tool.FILL; useInk(f.color); Settings.set("fill_hatch", f.mode == "hatch") }
+                "T" -> {
+                    tool = NotebookView.Tool.TAPE; useInk(f.color)
+                    val wi = Tools.widths.indexOfFirst { kotlin.math.abs(it - f.width) < 0.01f }
+                    if (wi >= 0) { widthIdx = wi; freeWidth = null } else freeWidth = f.width
+                }
+                else -> {
+                    tool = if (f.marker) NotebookView.Tool.MARKER else NotebookView.Tool.PEN
+                    Tools.choosePen(f.pen)
+                    if (!f.marker) Tools.chooseDash(f.dash)
+                    useInk(f.color)
+                    val wi = Tools.widths.indexOfFirst { kotlin.math.abs(it - f.width) < 0.01f }
+                    if (wi >= 0) { widthIdx = wi; freeWidth = null } else freeWidth = f.width
+                }
+            }
             applyTools(); tick++
         }
 
-        /** Favourite pens: tap picks one, hold removes it, "+" keeps the pen as it is now. */
+        /** A favourite's mark: a pen as its stroke (colour, about its width; a marker as a bar), another tool as its icon. */
+        @Composable
+        fun FavouriteMark(f: Tools.Favourite) {
+            val d = (3f + f.width * 2.2f).coerceIn(5f, 20f).dp
+            when (f.tool) {
+                "M" -> Box(Modifier.size(width = 18.dp, height = d.coerceAtMost(10.dp)).clip(androidx.compose.foundation.shape.RoundedCornerShape(2.dp)).background(Color(f.color).copy(alpha = 0.55f)))
+                "P" -> Box(Modifier.size(d).clip(CircleShape).background(Color(f.color)))
+                "E" -> Box { GlyphIcon(Glyph.ERASER, Ui.Chalk, 20.dp); if (f.mode == "area") Box(Modifier.align(Alignment.BottomEnd).size(7.dp).border(1.5.dp, Ui.Red, CircleShape)) }
+                "S" -> GlyphIcon(when (f.mode) { "snip" -> Glyph.CUT; "rect" -> Glyph.PAGE; "space" -> Glyph.SPACE; else -> Glyph.LASSO }, Ui.Chalk, 20.dp)
+                "T" -> GlyphIcon(Glyph.TAPE, Color(f.color), 20.dp)
+                "F" -> GlyphIcon(Glyph.BUCKET, Color(f.color).copy(alpha = if (f.mode == "hatch") 0.75f else 1f), 20.dp)
+                else -> GlyphIcon(Glyph.LASER, Ui.Chalk, 20.dp)
+            }
+        }
+
+        /**
+         * Favourites: tap picks one, hold removes it, "+" keeps the tool as it is now. Six to a
+         * page; a swipe across them pages on (sliding over like the palettes; dots say where).
+         */
         @Composable
         fun Favourites() {
             @Suppress("UNUSED_VARIABLE") val t = tick
-            val now = if (tool == NotebookView.Tool.PEN || tool == NotebookView.Tool.MARKER) currentFavourite() else null
-            Tools.favourites.toList().forEach { f ->
-                val on = f == now
-                Box(Modifier.size(32.dp).clip(CircleShape).background(if (on) Ui.Chalk.copy(alpha = 0.18f) else Color.Transparent)
-                    .border(1.dp, if (on) Ui.Chalk else Ui.Muted.copy(alpha = 0.5f), CircleShape)
-                    .toolTap(onLongClick = { Tools.removeFavourite(f); tick++; flash("Favorit entfernt") }) { useFavourite(f) },
-                    contentAlignment = Alignment.Center) {
-                    // The stroke as it writes: its colour, about its width; a marker as a bar.
-                    val d = (3f + f.width * 2.2f).coerceIn(5f, 20f).dp
-                    if (f.marker) Box(Modifier.size(width = 18.dp, height = d.coerceAtMost(10.dp)).clip(androidx.compose.foundation.shape.RoundedCornerShape(2.dp)).background(Color(f.color).copy(alpha = 0.55f)))
-                    else Box(Modifier.size(d).clip(CircleShape).background(Color(f.color)))
+            val now = currentFavourite()
+            val pages = ((Tools.favourites.size + Tools.FAVOURITES_PAGE - 1) / Tools.FAVOURITES_PAGE).coerceAtLeast(1)
+            val page = favPage.coerceIn(0, pages - 1)
+            if (Tools.favourites.isNotEmpty()) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.pointerInput(pages) {
+                    var acc = 0f
+                    val step = 36.dp.toPx()
+                    detectHorizontalDragGestures(onDragStart = { acc = 0f }) { change, dx ->
+                        acc += dx
+                        if (pages > 1 && kotlin.math.abs(acc) >= step) {
+                            change.consume()
+                            favDir = if (acc < 0) 1 else -1
+                            favPage = (favPage.coerceIn(0, pages - 1) + favDir + pages) % pages
+                            acc = 0f
+                        }
+                    }
+                }) {
+                    androidx.compose.animation.AnimatedContent(targetState = page, transitionSpec = { slideDir(favDir) }, label = "favourites") { shown ->
+                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Tools.favourites.drop(shown * Tools.FAVOURITES_PAGE).take(Tools.FAVOURITES_PAGE).forEach { f ->
+                                val on = f == now
+                                Box(Modifier.size(32.dp).clip(CircleShape).background(if (on) Ui.Chalk.copy(alpha = 0.18f) else Color.Transparent)
+                                    .border(1.dp, if (on) Ui.Chalk else Ui.Muted.copy(alpha = 0.5f), CircleShape)
+                                    .toolTap(onLongClick = { Tools.removeFavourite(f); tick++; flash("Favorit entfernt") }) { useFavourite(f) },
+                                    contentAlignment = Alignment.Center) { FavouriteMark(f) }
+                            }
+                        }
+                    }
+                    if (pages > 1) Row(Modifier.padding(top = 1.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        for (k in 0 until pages) Box(Modifier.size(4.dp).clip(CircleShape).background(if (k == page) Ui.Red else Ui.Border))
+                    }
                 }
             }
             // Always there (greyed when there is nothing to keep), so the tools beside it never move.
             val canAdd = now != null && Tools.favourites.size < Tools.MAX_FAVOURITES && now !in Tools.favourites
-            IconBtn(Glyph.FAVORITE, enabled = canAdd) { if (now != null && Tools.addFavourite(now)) { tick++; flash("Als Favorit gemerkt · halten entfernt") } }
+            IconBtn(Glyph.FAVORITE, enabled = canAdd) {
+                if (now != null && Tools.addFavourite(now)) { favDir = 1; favPage = (Tools.favourites.size - 1) / Tools.FAVOURITES_PAGE; tick++; flash("Als Favorit gemerkt · halten entfernt") }
+            }
         }
 
         @Composable

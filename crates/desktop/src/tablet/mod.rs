@@ -70,10 +70,14 @@ pub enum Msg {
     Palette(usize),
     /// The pen's line: solid, dashed, dotted, dash-dot.
     Dash(u8),
-    /// Picks a favourite pen (its index); keys 1–6 do too.
+    /// Picks a favourite (its index); keys 1–6 do too (on the page shown).
     Favourite(usize),
-    /// Keeps the pen as it is now as a favourite.
+    /// Keeps the tool as it is now as a favourite.
     AddFavourite,
+    /// Keeps filling with the colour in use (a tint or hatching) as a favourite.
+    AddFillFavourite,
+    /// The next (1) or the previous (-1) page of favourites (a swipe across them).
+    FavouritePage(i32),
     /// Lets go of a favourite (right click or the pen's side button on it).
     RemoveFavourite(usize),
     EraserMode(EraserMode),
@@ -258,33 +262,77 @@ pub struct Selection {
     pub bounds: n0te_core::ink::Rect,
 }
 
-/// n0te Tablet's state (in [`App`]; unused in n0te Laptop).
-/// A favourite pen: marker or pen, its type, palette, colour and width slot.
+/// A favourite: a tool as it was set, picked again with one click.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Favourite {
-    pub dash: u8,
-    pub marker: bool,
-    pub pen: PenType,
-    pub palette: usize,
-    pub color: usize,
-    pub width: usize,
+pub enum Favourite {
+    /// The pen or the marker: its type, palette, colour and width slot, its line.
+    Pen { marker: bool, pen: PenType, palette: usize, color: usize, width: usize, dash: u8 },
+    /// The eraser: whole strokes or only an area, its size (px).
+    Eraser { area: bool, size: u16 },
+    /// A way to select: the lasso, or putting space in.
+    Select(Tool),
+    Laser,
+    /// The paint bucket: a colour, as a tint or hatched.
+    Fill { palette: usize, color: usize, hatch: bool },
 }
 
-/// At most this many favourites.
-pub const MAX_FAVOURITES: usize = 6;
+/// At most this many favourites, this many to a page of the bar (a swipe pages through them).
+pub const MAX_FAVOURITES: usize = 18;
+pub const FAVOURITES_PAGE: usize = 6;
 
 impl Favourite {
+    /// As kept in tablet.conf. Pens as before ("P|pen|palette|colour|width|line", "M|…"); the
+    /// other tools in forms an older app drops ("E|area|12", "S|lasso", "L", "F|0|3|1").
     fn key(&self) -> String {
-        format!("{}|{}|{}|{}|{}|{}", if self.marker { "M" } else { "P" }, self.pen.key(), self.palette, self.color, self.width, self.dash)
+        match *self {
+            Favourite::Pen { marker, pen, palette, color, width, dash } => format!("{}|{}|{palette}|{color}|{width}|{dash}", if marker { "M" } else { "P" }, pen.key()),
+            Favourite::Eraser { area, size } => format!("E|{}|{size}", if area { "area" } else { "stroke" }),
+            Favourite::Select(t) => format!("S|{}", if t == Tool::Space { "space" } else { "lasso" }),
+            Favourite::Laser => "L".into(),
+            Favourite::Fill { palette, color, hatch } => format!("F|{palette}|{color}|{}", u8::from(hatch)),
+        }
     }
     fn from_key(s: &str) -> Option<Favourite> {
         let f: Vec<&str> = s.split('|').collect();
+        let n = pens::PALETTES.len();
         let (m, pen, palette, color, width, dash) = match f.as_slice() {
+            ["E", mode, size] => return Some(Favourite::Eraser { area: *mode == "area", size: size.parse::<f32>().ok().filter(|s| s.is_finite())?.clamp(3.0, 60.0) as u16 }),
+            ["S", "space"] => return Some(Favourite::Select(Tool::Space)),
+            ["S", "lasso"] => return Some(Favourite::Select(Tool::Lasso)),
+            ["L"] => return Some(Favourite::Laser),
+            ["F", pa, c, h] => return Some(Favourite::Fill { palette: pa.parse::<usize>().ok()? % n, color: c.parse::<usize>().ok()? % 6, hatch: *h == "1" }),
             [m, p, pa, c, w] => (*m, *p, *pa, *c, *w, "0"),
             [m, p, pa, c, w, d] => (*m, *p, *pa, *c, *w, *d),
             _ => return None,
         };
-        Some(Favourite { dash: dash.parse::<u8>().unwrap_or(0).min(3), marker: m == "M", pen: PenType::from_key(pen)?, palette: palette.parse::<usize>().ok()? % pens::PALETTES.len(), color: color.parse::<usize>().ok()? % 6, width: width.parse::<usize>().ok()? % 4 })
+        Some(Favourite::Pen { dash: dash.parse::<u8>().unwrap_or(0).min(3), marker: m == "M", pen: PenType::from_key(pen)?, palette: palette.parse::<usize>().ok()? % n, color: color.parse::<usize>().ok()? % 6, width: width.parse::<usize>().ok()? % 4 })
+    }
+}
+
+#[cfg(test)]
+mod favourite_tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_of_favourite_is_kept_and_old_ones_still_load() {
+        let all = [
+            Favourite::Pen { marker: false, pen: PenType::Fountain, palette: 1, color: 2, width: 3, dash: 1 },
+            Favourite::Pen { marker: true, pen: PenType::Ballpoint, palette: 0, color: 4, width: 0, dash: 0 },
+            Favourite::Eraser { area: true, size: 24 },
+            Favourite::Eraser { area: false, size: 10 },
+            Favourite::Select(Tool::Lasso),
+            Favourite::Select(Tool::Space),
+            Favourite::Laser,
+            Favourite::Fill { palette: 0, color: 5, hatch: true },
+        ];
+        for f in all {
+            assert_eq!(Favourite::from_key(&f.key()), Some(f), "{}", f.key());
+        }
+        // As older versions kept pens (five and six fields).
+        assert!(matches!(Favourite::from_key("P|FOUNTAIN|0|2|1"), Some(Favourite::Pen { marker: false, dash: 0, .. })));
+        // Unknown kinds (from a newer version) are dropped.
+        assert_eq!(Favourite::from_key("X|whatever"), None);
+        assert_eq!(Favourite::from_key("S|snip"), None);
     }
 }
 
@@ -329,6 +377,8 @@ pub struct Tablet {
     pub dash: u8,
     /// Favourite pens, picked with one tap (or keys 1–6).
     pub favourites: Vec<Favourite>,
+    /// The page of favourites the bar shows ([`FAVOURITES_PAGE`] to a page).
+    pub fav_page: usize,
     pub tool: Tool,
     /// The tool before the current one (the Apple Pencil's double tap switches back to it).
     pub last_tool: Tool,
@@ -403,6 +453,7 @@ impl Default for Tablet {
             finger_draws: false,
             write_flow: false,
             favourites: Vec::new(),
+            fav_page: 0,
             dash: 0,
             instrument: 0,
             pulse: None,
@@ -455,7 +506,23 @@ impl Tablet {
 
     /// The pen as it is now as a favourite (None for the other tools).
     pub fn current_favourite(&self) -> Option<Favourite> {
-        matches!(self.tool, Tool::Pen | Tool::Marker).then_some(Favourite { dash: if self.tool == Tool::Marker { 0 } else { self.dash }, marker: self.tool == Tool::Marker, pen: self.pen, palette: self.palette, color: self.color, width: self.width })
+        Some(match self.tool {
+            Tool::Pen | Tool::Marker => {
+                let marker = self.tool == Tool::Marker;
+                Favourite::Pen { dash: if marker { 0 } else { self.dash }, marker, pen: self.pen, palette: self.palette, color: self.color, width: self.width }
+            }
+            Tool::Eraser => Favourite::Eraser { area: self.eraser_mode == EraserMode::Area, size: self.eraser_size.round().clamp(3.0, 60.0) as u16 },
+            Tool::Lasso | Tool::Space => Favourite::Select(self.tool),
+            Tool::Laser => Favourite::Laser,
+            Tool::Fill => Favourite::Fill { palette: self.palette, color: self.color, hatch: self.fill_hatch },
+            Tool::Text => return None,
+        })
+    }
+
+    /// The page of favourites the bar shows (0…), and how many pages there are.
+    pub fn favourite_pages(&self) -> (usize, usize) {
+        let pages = self.favourites.len().div_ceil(FAVOURITES_PAGE).max(1);
+        (self.fav_page.min(pages - 1), pages)
     }
 
 /// Where the tool choice is kept: tablet.conf next to the app's settings.
@@ -643,7 +710,7 @@ impl App {
     pub(crate) fn on_tablet(&mut self, m: Msg) -> Task<Message> {
         let remember = matches!(
             m,
-            Msg::Tool(_) | Msg::Pen(_) | Msg::Color(_) | Msg::Width(_) | Msg::Palette(_) | Msg::EraserMode(_) | Msg::FingerDraws(_) | Msg::WriteFlow(_) | Msg::Favourite(_) | Msg::AddFavourite | Msg::RemoveFavourite(_) | Msg::Dash(_) | Msg::Instrument(_) | Msg::InstrumentOpacity(_) | Msg::SetWidth(..) | Msg::EraserSize(_) | Msg::FillHatch(_) | Msg::Barrel(_) | Msg::Fountain(_)
+            Msg::Tool(_) | Msg::Pen(_) | Msg::Color(_) | Msg::Width(_) | Msg::Palette(_) | Msg::EraserMode(_) | Msg::FingerDraws(_) | Msg::WriteFlow(_) | Msg::Favourite(_) | Msg::AddFavourite | Msg::AddFillFavourite | Msg::RemoveFavourite(_) | Msg::Dash(_) | Msg::Instrument(_) | Msg::InstrumentOpacity(_) | Msg::SetWidth(..) | Msg::EraserSize(_) | Msg::FillHatch(_) | Msg::Barrel(_) | Msg::Fountain(_)
         );
         // A choice in a menu closes it (sliders and switches keep it open).
         // Not a palette: its menu pages through them (arrows, names, swipes) and stays open.
@@ -652,6 +719,11 @@ impl App {
         }
         if let Msg::Tool(t @ (Tool::Space | Tool::Lasso)) = m {
             self.chrome.select_space = t == Tool::Space;
+        }
+        if let Msg::Favourite(i) = m
+            && let Some(Favourite::Select(t)) = self.tablet.favourites.get(i)
+        {
+            self.chrome.select_space = *t == Tool::Space;
         }
         if let Msg::Tool(t) = m
             && t != Tool::Space
@@ -694,16 +766,45 @@ impl App {
                 }
             }
             Msg::Favourite(i) => {
-                if let Some(f) = t.favourites.get(i).copied() {
-                    t.tool = if f.marker { Tool::Marker } else { Tool::Pen };
-                    t.pen = f.pen;
-                    t.palette = f.palette;
-                    t.color = f.color;
-                    t.width = f.width;
-                    if !f.marker {
-                        t.dash = f.dash;
+                match t.favourites.get(i).copied() {
+                    Some(Favourite::Pen { marker, pen, palette, color, width, dash }) => {
+                        t.tool = if marker { Tool::Marker } else { Tool::Pen };
+                        t.pen = pen;
+                        t.palette = palette;
+                        t.color = color;
+                        t.width = width;
+                        if !marker {
+                            t.dash = dash;
+                        }
                     }
-                    t.selection = None;
+                    Some(Favourite::Eraser { area, size }) => {
+                        t.tool = Tool::Eraser;
+                        t.eraser_mode = if area { EraserMode::Area } else { EraserMode::Stroke };
+                        t.eraser_size = size as f32;
+                    }
+                    Some(Favourite::Select(tool)) => t.tool = tool,
+                    Some(Favourite::Laser) => t.tool = Tool::Laser,
+                    Some(Favourite::Fill { palette, color, hatch }) => {
+                        t.tool = Tool::Fill;
+                        t.palette = palette;
+                        t.color = color;
+                        t.fill_hatch = hatch;
+                    }
+                    None => return Task::none(),
+                }
+                t.selection = None;
+            }
+            Msg::FavouritePage(d) => {
+                let (at, pages) = t.favourite_pages();
+                t.fav_page = (at as i32 + d).rem_euclid(pages as i32) as usize;
+            }
+            Msg::AddFillFavourite => {
+                let f = Favourite::Fill { palette: t.palette, color: t.color, hatch: t.fill_hatch };
+                if !t.favourites.contains(&f) && t.favourites.len() < MAX_FAVOURITES {
+                    t.favourites.push(f);
+                    t.fav_page = (t.favourites.len() - 1) / FAVOURITES_PAGE;
+                    self.chrome.menu = None;
+                    self.say(crate::i18n::tr("Als Favorit gemerkt · Rechtsklick entfernt").to_string());
                 }
             }
             Msg::Dash(d) => {
@@ -716,12 +817,14 @@ impl App {
                     && t.favourites.len() < MAX_FAVOURITES
                 {
                     t.favourites.push(f);
+                    t.fav_page = (t.favourites.len() - 1) / FAVOURITES_PAGE;
                     self.say(crate::i18n::tr("Als Favorit gemerkt · Rechtsklick entfernt").to_string());
                 }
             }
             Msg::RemoveFavourite(i) => {
                 if i < t.favourites.len() {
                     t.favourites.remove(i);
+                    t.fav_page = t.favourite_pages().0;
                 }
             }
             Msg::Width(i) => {

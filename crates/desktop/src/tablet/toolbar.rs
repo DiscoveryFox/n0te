@@ -63,7 +63,7 @@ pub fn tools_w(t: &Tablet) -> f32 {
     let tools = 4.0 * TOOL + 2.0 * WIDE + 5.0 * GAP;
     let colors = 6.0 * 30.0;
     let widths = 4.0 * 32.0 + 3.0 * GAP;
-    let favs = (t.favourites.len() as f32) * (32.0 + GAP) + TOOL;
+    let favs = (t.favourites.len().min(super::FAVOURITES_PAGE) as f32) * (32.0 + GAP) + TOOL;
     tools + 2.0 * (GAP + DIVIDER + GAP) + colors + widths + GAP + DIVIDER + GAP + favs
 }
 
@@ -83,12 +83,26 @@ fn select_icon<'a>(space: bool, tint: Color) -> Element<'a, Message> {
     ui::glyph(if space { Glyph::Space } else { Glyph::Lasso }, tint, 22.0)
 }
 
-/// A favourite pen: its colour, about its width (a marker as a bar), ringed when it is the pen.
-fn favourite<'a>(c: u32, width: f32, marker: bool, on: bool, i: usize) -> Element<'a, Message> {
-    let fill = if marker { Color { a: 0.55, ..argb(c | 0xFF00_0000) } } else { argb(c | 0xFF00_0000) };
-    let d = (3.0 + width * 2.2).clamp(5.0, 20.0);
-    let (w, h, r) = if marker { (18.0, d.min(10.0), 2.0) } else { (d, d, d / 2.0) };
-    let mark = container(Space::new().width(w).height(h)).style(move |_: &Theme| container::Style { background: Some(fill.into()), border: Border { radius: r.into(), ..Default::default() }, ..Default::default() });
+/// A favourite: a pen as its colour about its width (a marker as a bar), another tool as its
+/// icon (the bucket in its colour), ringed when it is the tool in use.
+fn favourite<'a>(t: &Tablet, f: super::Favourite, on: bool, i: usize) -> Element<'a, Message> {
+    use super::Favourite as F;
+    let mark: Element<'a, Message> = match f {
+        F::Pen { marker, palette, color, width, .. } => {
+            let c = pens::PALETTES[palette % pens::PALETTES.len()][color % 6];
+            let fill = if marker { Color { a: 0.55, ..argb(c | 0xFF00_0000) } } else { argb(c | 0xFF00_0000) };
+            let d = (3.0 + t.widths[width % 4] * 2.2).clamp(5.0, 20.0);
+            let (w, h, r) = if marker { (18.0, d.min(10.0), 2.0) } else { (d, d, d / 2.0) };
+            container(Space::new().width(w).height(h)).style(move |_: &Theme| container::Style { background: Some(fill.into()), border: Border { radius: r.into(), ..Default::default() }, ..Default::default() }).into()
+        }
+        F::Eraser { area, .. } => container(eraser_icon(area, p().text)).padding(Padding { right: if area { 4.0 } else { 0.0 }, ..Padding::ZERO }).into(),
+        F::Select(tool) => select_icon(tool == Tool::Space, p().text),
+        F::Laser => ui::glyph(Glyph::Laser, p().text, 20.0),
+        F::Fill { palette, color, hatch } => {
+            let c = argb(pens::PALETTES[palette % pens::PALETTES.len()][color % 6] | 0xFF00_0000);
+            ui::glyph(Glyph::Bucket, if hatch { Color { a: 0.75, ..c } } else { c }, 20.0)
+        }
+    };
     let b = iced::widget::button(container(mark).center(32))
         .padding(0)
         .width(32)
@@ -157,13 +171,27 @@ pub fn tools(app: &App) -> Vec<Element<'_, Message>> {
     for (i, w) in t.widths.iter().enumerate() {
         out.push(container(anchored(ui::width_dot(*w, i == t.width).on_press(msg(Msg::Width(i))), |_| hover()).on_hold(move |b| open(Menu::Width(i), b))).id(tool_id(&format!("width-{i}"))).into());
     }
-    // Favourite pens: a click picks one, a right click lets it go, "+" keeps the pen as it is now.
+    // Favourites: a click picks one, a right click lets it go, "+" keeps the tool as it is now.
+    // Six to a page; a swipe across them pages on (dots under them say where).
     let now = t.current_favourite();
     let addable = now.is_some_and(|f| !t.favourites.contains(&f)) && t.favourites.len() < MAX_FAVOURITES;
     out.push(ui::bar_divider());
-    for (i, f) in t.favourites.iter().enumerate() {
-        let c = pens::PALETTES[f.palette % pens::PALETTES.len()][f.color % 6];
-        out.push(favourite(c, t.widths[f.width % 4], f.marker, now == Some(*f), i));
+    let (page, pages) = t.favourite_pages();
+    let first = page * super::FAVOURITES_PAGE;
+    let mut favs = row![].spacing(GAP).align_y(Alignment::Center);
+    for (i, f) in t.favourites.iter().enumerate().skip(first).take(super::FAVOURITES_PAGE) {
+        favs = favs.push(favourite(t, *f, now == Some(*f), i));
+    }
+    if pages > 1 {
+        let mut dots = row![].spacing(4);
+        for k in 0..pages {
+            let c = if k == page { p().accent } else { p().border };
+            dots = dots.push(container(Space::new()).width(4).height(4).style(move |_: &Theme| container::Style { background: Some(c.into()), border: Border { radius: 2.0.into(), ..Default::default() }, ..Default::default() }));
+        }
+        let paged = column![favs, dots].spacing(1).align_x(Alignment::Center);
+        out.push(container(widgets::swipe(paged, |d| msg(Msg::FavouritePage(if d < 0 { 1 } else { -1 })))).id(tool_id("favourites")).into());
+    } else if !t.favourites.is_empty() {
+        out.push(container(favs).id(tool_id("favourites")).into());
     }
     // "+" keeps its place while it can't be used (another tool): the bar doesn't shift.
     if addable {
@@ -386,6 +414,8 @@ fn palette_menu(t: &Tablet, _slot: usize) -> Element<'_, Message> {
             ui::section(tr("Füllen · Farbe in eine Fläche ziehen")),
             ui::item(Glyph::Bucket, tr("Fläche (durchscheinend)"), check(!t.fill_hatch), msg(Msg::FillHatch(false))),
             ui::item(Glyph::Bucket, tr("Schraffur"), check(t.fill_hatch), msg(Msg::FillHatch(true))),
+            // Filling with this colour as one click (a favourite in the bar).
+            ui::item(Glyph::Favorite, tr("Füllen als Favorit merken"), None, msg(Msg::AddFillFavourite)),
         ],
     )
 }
