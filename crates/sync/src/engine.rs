@@ -746,6 +746,8 @@ impl Engine {
         };
         for s in removed {
             s.conn.close(4u32.into(), b"role");
+            // (Its end won't find it in the map: a shared page's watcher goes now.)
+            self.inner.web_session_ended(&s);
             if let Kind::Guest { invite, notebook, .. } = &s.kind {
                 (self.inner.emit)(Event::GuestLeft { invite: invite.clone(), notebook: notebook.clone(), device: s.id() });
             }
@@ -1076,6 +1078,7 @@ impl Engine {
         // (outside the lock, listeners may call back in).
         for s in removed {
             s.conn.close(3u32.into(), b"revoked");
+            self.inner.web_session_ended(&s);
             if let Kind::Guest { invite, notebook, .. } = &s.kind {
                 (self.inner.emit)(Event::GuestLeft { invite: invite.clone(), notebook: notebook.clone(), device: s.id() });
             }
@@ -1880,6 +1883,7 @@ impl Inner {
         }
         for s in sessions {
             s.conn.close(5u32.into(), b"removed");
+            self.web_session_ended(&s);
             if let Kind::Guest { invite, notebook, .. } = &s.kind {
                 (self.emit)(Event::GuestLeft { invite: invite.clone(), notebook: notebook.clone(), device: s.id() });
             }
@@ -1948,17 +1952,23 @@ impl Inner {
     }
 
     fn register(&self, s: &Arc<Session>) -> bool {
-        let mut map = self.sessions.lock().expect("sessions");
-        if let Some(old) = map.get(&s.key()) {
-            // Both dialed at once: keep the connection dialed by the smaller id; a reconnect
-            // in the same direction replaces the old one.
-            let new_wins = if old.dialed_by_me == s.dialed_by_me { true } else { s.dialed_by_me == (self.ep.id() < s.peer) };
-            if !new_wins {
-                return false;
+        let replaced = {
+            let mut map = self.sessions.lock().expect("sessions");
+            if let Some(old) = map.get(&s.key()) {
+                // Both dialed at once: keep the connection dialed by the smaller id; a reconnect
+                // in the same direction replaces the old one.
+                let new_wins = if old.dialed_by_me == s.dialed_by_me { true } else { s.dialed_by_me == (self.ep.id() < s.peer) };
+                if !new_wins {
+                    return false;
+                }
+                old.conn.close(2u32.into(), b"replaced");
             }
-            old.conn.close(2u32.into(), b"replaced");
+            map.insert(s.key(), s.clone())
+        };
+        // The old connection watches a shared page no more (the new one asks anew).
+        if let Some(old) = replaced {
+            self.web_session_dropped(&old);
         }
-        map.insert(s.key(), s.clone());
         true
     }
 
@@ -1975,6 +1985,10 @@ impl Inner {
             }
         };
         s.ended.notify_waiters();
+        if !removed {
+            // Replaced or taken out already: whatever it still watched goes.
+            self.web_session_dropped(s);
+        }
         if removed {
             self.web_session_ended(s);
             match &s.kind {

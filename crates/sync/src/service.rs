@@ -714,7 +714,7 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
         }
         // web-json <notebook>: what is shared there, as known here (null: nothing)
         "web-json" => match engine.web_shared(&arg(1, "Notizbuch")?) {
-            Some(w) => serde_json::json!({ "id": w.id, "url": w.page.url, "title": w.page.title, "w": w.page.w, "h": w.page.h, "by": w.by, "mine": w.mine, "watchers": w.watchers }).to_string(),
+            Some(w) => serde_json::json!({ "id": w.id, "url": w.page.url, "title": w.page.title, "w": w.page.w, "h": w.page.h, "by": w.by, "mine": w.mine, "watchers": w.watchers, "frames_sent": w.frames_sent }).to_string(),
             None => "null".into(),
         },
         other => return Err(format!("unbekannter Befehl {other} (n0te-sync help)")),

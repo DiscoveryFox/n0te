@@ -225,24 +225,37 @@ fn a_slow_viewer_gets_the_newest_picture_never_a_queue() {
     wait("in", || owner.status().guests.len() == 1);
     owner.web_share(&nb, Some(page()));
     wait_event(&events, "shared", is_share(true));
-    guest.web_watch(&nb, true);
-    wait("watching", || owner.web_shared(&nb).is_some_and(|w| w.watchers == 1));
-    // Far more (and larger) pictures than a link takes at once: most are replaced by newer ones
-    // before they go; the last one always arrives.
-    let n = 60u8;
-    for i in 1..=n {
-        assert!(owner.web_frame(&nb, 1280, 1600, jpeg(i, 400_000)));
-    }
-    let mut got: Vec<u8> = Vec::new();
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while got.last() != Some(&n) && Instant::now() < deadline {
-        if let Ok(Event::WebFrame { jpeg, .. }) = events.recv_timeout(Duration::from_millis(500)) {
-            got.push(jpeg[5]);
+    // (Built before: pushing them must not depend on how fast pictures are made.)
+    let frames: Vec<Vec<u8>> = (1..=90u8).map(|i| jpeg(i, 400_000)).collect();
+    let pictures = |events: &Receiver<Event>, last: u8| {
+        let mut got: Vec<u8> = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while got.last() != Some(&last) && Instant::now() < deadline {
+            if let Ok(Event::WebFrame { jpeg, .. }) = events.recv_timeout(Duration::from_millis(500)) {
+                got.push(jpeg[5]);
+            }
         }
+        got
+    };
+    // Sixty pictures before the guest watches: none waits in a queue, the newest goes, once.
+    for f in &frames[..60] {
+        assert!(owner.web_frame(&nb, 1280, 1600, f.clone()));
     }
-    assert_eq!(got.last(), Some(&n), "the newest arrives: {got:?}");
-    assert!(got.len() < n as usize / 2, "most were dropped, not queued: {got:?}");
-    assert!(got.windows(2).all(|w| w[0] < w[1]), "in order, never an older one after a newer: {got:?}");
+    guest.web_watch(&nb, true);
+    let got = pictures(&events, 60);
+    assert_eq!(got, vec![60], "only the newest");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(events.try_iter().all(|e| !matches!(e, Event::WebFrame { .. })), "nothing older after it");
+    assert_eq!(owner.web_shared(&nb).unwrap().frames_sent, 1);
+    // Thirty back to back while it watches: in order, never an older one after a newer, the
+    // last one arrives (how many in between depends on the link).
+    for f in &frames[60..] {
+        assert!(owner.web_frame(&nb, 1280, 1600, f.clone()));
+    }
+    let got = pictures(&events, 90);
+    assert_eq!(got.last(), Some(&90), "the newest arrives: {got:?}");
+    assert!(got.windows(2).all(|w| w[0] < w[1]) && got.iter().all(|i| *i > 60), "in order, each once: {got:?}");
+    wait("all sent that went", || owner.web_shared(&nb).is_some_and(|w| w.frames_sent == 1 + got.len() as u64));
 }
 
 /// A guest client speaking the protocol by hand: it tries what the app never would.
@@ -302,4 +315,104 @@ fn a_guest_cannot_announce_a_page_send_pictures_or_use_one_without_write_rights(
     assert!(!got.is_empty() && got.iter().all(|e| matches!(e, Event::WebInput { input: WebInput::Pointer { x, .. }, .. } if *x == 7.0)), "only the writer's input for this share: {got:?}");
     let w = owner.web_shared(&nb).unwrap();
     assert!(w.mine && w.id == id && w.page.url == "https://example.org/wiki", "still the owner's own page");
+}
+
+/// The owner, a guest with write rights in, the page shared and watched (one picture there).
+fn shared_with_a_writer(tag: &str) -> (Engine, Engine, String, Receiver<Event>, Receiver<Event>) {
+    let (ro, rg) = (root(&format!("{tag}-o")), root(&format!("{tag}-g")));
+    let owner = engine(&ro, "Laptop");
+    let nb = notebook(&ro, "Rate");
+    let guest = engine(&rg, "Mia");
+    let (owner_events, guest_events) = (owner.events().unwrap(), guest.events().unwrap());
+    guest.join(&owner.create_invite(&nb, Role::ReadWrite, 0).unwrap()).unwrap();
+    wait("in", || owner.status().guests.len() == 1);
+    owner.web_share(&nb, Some(page()));
+    wait_event(&guest_events, "shared", is_share(true));
+    owner.web_frame(&nb, 64, 48, jpeg(1, 3000));
+    guest.web_watch(&nb, true);
+    wait_event(&guest_events, "the first picture", |e| matches!(e, Event::WebFrame { seq: 1, .. }));
+    (owner, guest, nb, owner_events, guest_events)
+}
+
+#[test]
+fn a_guest_sending_too_much_input_has_the_excess_dropped() {
+    let (_owner, guest, nb, owner_events, _guest_events) = shared_with_a_writer("rate");
+    // 300 moves at once: about a second's worth (60) gets through.
+    for i in 0..300 {
+        guest.web_input(&nb, tap(Phase::Move, i as f32, 1.0));
+    }
+    std::thread::sleep(Duration::from_millis(800));
+    let moves = owner_events.try_iter().filter(|e| matches!(e, Event::WebInput { input: WebInput::Pointer { .. }, .. })).count();
+    assert!((55..=110).contains(&moves), "{moves} of 300 moves");
+    // Typing: 256 characters at once, then 200 a second; the rest is dropped.
+    std::thread::sleep(Duration::from_millis(1100));
+    for _ in 0..6 {
+        guest.web_input(&nb, WebInput::Text("x".repeat(100)));
+    }
+    std::thread::sleep(Duration::from_millis(600));
+    let texts = owner_events.try_iter().filter(|e| matches!(e, Event::WebInput { input: WebInput::Text(_), .. })).count();
+    assert!((2..=3).contains(&texts), "{texts} of 6 texts of 100 characters");
+    // A text longer than 256 characters never goes.
+    std::thread::sleep(Duration::from_millis(1500));
+    guest.web_input(&nb, WebInput::Text("y".repeat(300)));
+    none_of(&owner_events, "an overlong text", |e| matches!(e, Event::WebInput { input: WebInput::Text(_), .. }));
+}
+
+#[test]
+fn watching_off_and_on_again_sends_no_picture_twice_and_a_revoked_guest_watches_no_more() {
+    let (owner, guest, nb, _owner_events, guest_events) = shared_with_a_writer("rewatch");
+    wait("one picture sent", || owner.web_shared(&nb).is_some_and(|w| w.frames_sent == 1 && w.watchers == 1));
+    // Off and on (also quickly, again and again): the guest shows its own copy at once, the
+    // owner sends nothing it sent before.
+    for _ in 0..3 {
+        guest.web_watch(&nb, false);
+        guest.web_watch(&nb, true);
+        wait_event(&guest_events, "the picture again, from the guest's own copy", |e| matches!(e, Event::WebFrame { seq: 1, .. }));
+    }
+    std::thread::sleep(Duration::from_millis(2500));
+    let w = owner.web_shared(&nb).unwrap();
+    assert_eq!((w.frames_sent, w.watchers), (1, 1), "no picture twice, still watching");
+    // A newer one goes.
+    owner.web_frame(&nb, 64, 48, jpeg(2, 3000));
+    wait_event(&guest_events, "the newer picture", |e| matches!(e, Event::WebFrame { seq: 2, .. }));
+    wait("two pictures sent", || owner.web_shared(&nb).is_some_and(|w| w.frames_sent == 2));
+    // The invite revoked: its watcher goes at once.
+    let invite = owner.list_invites().into_iter().find(|i| i.notebook == nb).unwrap().id;
+    owner.revoke(&invite).unwrap();
+    assert_eq!(owner.web_shared(&nb).unwrap().watchers, 0, "a revoked guest watches no more");
+    owner.web_frame(&nb, 64, 48, jpeg(3, 3000));
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(owner.web_shared(&nb).unwrap().frames_sent, 2);
+}
+
+#[test]
+fn a_guest_of_the_laptop_closing_and_opening_its_pane_doesnt_flip_the_laptops_request_to_the_tablet() {
+    let (rl, rt, rg) = (root("flip-l"), root("flip-t"), root("flip-g"));
+    let laptop = engine(&rl, "Laptop");
+    let tablet = engine(&rt, "Tablet");
+    pair(&laptop, &tablet);
+    let nb = notebook(&rl, "Seminar");
+    wait("the tablet has the notebook", || Library::open(&rt).ok().is_some_and(|l| l.load_notebook(&nb).is_ok()));
+    let guest = engine(&rg, "Mia");
+    let guest_events = guest.events().unwrap();
+    guest.join(&laptop.create_invite(&nb, Role::Read, 0).unwrap()).unwrap();
+    wait("the tablet sees the laptop's guest", || tablet.status().guests.len() == 1);
+    tablet.web_share(&nb, Some(page()));
+    wait_event(&guest_events, "shared", is_share(true));
+    tablet.web_frame(&nb, 64, 48, jpeg(1, 3000));
+    guest.web_watch(&nb, true);
+    wait_event(&guest_events, "the picture", |e| matches!(e, Event::WebFrame { seq: 1, .. }));
+    wait("the laptop watches for its guest", || tablet.web_shared(&nb).is_some_and(|w| w.watchers == 1));
+    // The guest closes its pane: the laptop's own watcher goes off, its request to the tablet stays.
+    std::thread::sleep(Duration::from_millis(1100));
+    guest.web_watch(&nb, false);
+    wait("the guest watches no more at the laptop", || laptop.web_shared(&nb).is_some_and(|w| w.watchers == 0));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(tablet.web_shared(&nb).unwrap().watchers, 1, "still asked by the laptop");
+    guest.web_watch(&nb, true);
+    tablet.web_frame(&nb, 64, 48, jpeg(2, 3000));
+    wait_event(&guest_events, "the newer picture through the laptop", |e| matches!(e, Event::WebFrame { seq: 2, .. }));
+    wait("both pictures went to the laptop", || tablet.web_shared(&nb).is_some_and(|w| w.frames_sent == 2));
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(tablet.web_shared(&nb).unwrap().frames_sent, 2, "one picture each, none twice");
 }
