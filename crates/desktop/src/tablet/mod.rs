@@ -2060,12 +2060,18 @@ impl App {
         strokes.extend(s.strokes_in(Some(r)).into_iter().map(|st| (st.points, st.brush)));
         let images: Vec<(n0te_core::turn::Turned, String)> = s.images().iter().filter(|i| i.turned().bounds().intersects(&r)).map(|i| (i.turned(), i.blob.clone())).collect();
         let tapes: Vec<([f32; 8], u32)> = s.tapes().iter().map(|t| (t.tape.corners(), t.tape.color)).collect();
+        let texts: Vec<crate::snip::TextPiece> = s
+            .text_boxes_with_body(placed.rect.width())
+            .into_iter()
+            .filter(|t| t.turned(t.height()).bounds().intersects(&r))
+            .map(|t| crate::snip::TextPiece { x: t.x, y: t.y, w: t.w, size: t.size, angle: t.angle, text: t.text })
+            .collect();
         let images: Vec<(n0te_core::turn::Turned, Vec<u8>)> = images.into_iter().filter_map(|(t, b)| self.lib.blob(&b).ok().map(|bytes| (t, bytes))).collect();
         let pdf = match (&spec.pdf, pdf) {
             (Some((blob, page)), Some(pdf)) => Some(crate::snip::PdfPart { pdf, blob: blob.clone(), page: *page, turns: spec.turns, width: spec.width, base: spec.base_height(), bands: spec.bands() }),
             _ => None,
         };
-        let job = crate::snip::Job { region: r, scale: crate::snip::scale_for(r.width(), r.height()), strokes, images, tapes, pdf };
+        let job = crate::snip::Job { region: r, scale: crate::snip::scale_for(r.width(), r.height()), strokes, images, tapes, texts, pdf };
         self.say(crate::i18n::tr(if to_file { "Bild wird erstellt …" } else { "Ausschnitt wird aufgenommen …" }));
         let (tx, rx) = iced::futures::channel::oneshot::channel();
         std::thread::spawn(move || {

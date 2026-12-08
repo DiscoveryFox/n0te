@@ -1,8 +1,8 @@
 //! Cut-outs ("Ausschnitt"), as the Android app makes them: a part of one page rendered fresh at
 //! up to 8 px per point whatever the zoom — the PDF straight from the PDF engine at that
-//! resolution, then pictures, graphs, tapes and ink on top. Text boxes are left out (there is no
-//! text rasterizer on the CPU here). Made on a worker thread; the picture becomes a JPEG for
-//! n0te's own paste, a PNG for the system clipboard and "Als Bild speichern".
+//! resolution, then pictures, graphs, tapes, text boxes (plain lines, laid out by iced's text
+//! engine) and ink on top. Made on a worker thread; the picture becomes a JPEG for n0te's own
+//! paste, a PNG for the system clipboard and "Als Bild speichern".
 
 use std::sync::Arc;
 
@@ -20,7 +20,20 @@ pub struct Job {
     pub images: Vec<(Turned, Vec<u8>)>,
     /// Tapes: corners (x, y pairs) and colour; drawn covering.
     pub tapes: Vec<([f32; 8], u32)>,
+    /// Text boxes (a text page's body too).
+    pub texts: Vec<TextPiece>,
     pub pdf: Option<PdfPart>,
+}
+
+/// A text box on a cut-out: its top-left corner, width and letter size (page points), its angle
+/// about that corner, its Markdown.
+pub struct TextPiece {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub size: f32,
+    pub angle: f32,
+    pub text: String,
 }
 
 /// A PDF page's background: the page (turned `turns` times, `width` × `base` points as it lies,
@@ -87,8 +100,51 @@ pub fn render(job: Job) -> Result<Picture, String> {
             pix.fill_path(&path, &paint, tiny_skia::FillRule::Winding, t, None);
         }
     }
+    for tx in &job.texts {
+        draw_text(&mut pix, tx, t, s);
+    }
     crate::inkpic::paint_strokes(&mut pix, job.strokes.iter().map(|(p, b)| (p.as_slice(), b)), t, s);
     Ok(Picture { pixmap: pix, w_pt: r.width(), h_pt: r.height() })
+}
+
+/// A text box's lines (plain, headings bold and larger) laid out at the cut-out's scale into a
+/// picture of the box, which goes onto the cut-out from the box's corner, turned about it.
+fn draw_text(pix: &mut tiny_skia::Pixmap, t: &TextPiece, page: tiny_skia::Transform, s: f32) {
+    use iced::advanced::graphics::text::{cosmic_text as ct, font_system};
+    let lines = crate::turned_text::plain_lines(&t.text);
+    if lines.iter().all(|(l, _)| l.trim().is_empty()) || !(t.w > 0.0 && t.size > 0.0) {
+        return;
+    }
+    let (w_px, size_px) = ((t.w * s).ceil().clamp(1.0, 8192.0), (t.size * s).clamp(1.0, 2000.0));
+    let Ok(mut system) = font_system().write() else { return };
+    let fs = system.raw();
+    let mut runs: Vec<(ct::Buffer, f32)> = Vec::new();
+    let mut y = 0.0;
+    for (line, heading) in &lines {
+        let sz = if *heading { size_px * 1.25 } else { size_px };
+        let mut b = ct::Buffer::new(fs, ct::Metrics::new(sz, sz * 1.4));
+        b.set_size(fs, Some(w_px), None);
+        let attrs = ct::Attrs::new().family(ct::Family::SansSerif).weight(if *heading { ct::Weight::BOLD } else { ct::Weight::NORMAL });
+        b.set_text(fs, line, &attrs, ct::Shaping::Advanced, None);
+        b.shape_until_scroll(fs, false);
+        let h = b.layout_runs().map(|r| r.line_height).sum::<f32>().max(sz * 1.4);
+        runs.push((b, y));
+        y += h;
+    }
+    let Some(mut tp) = tiny_skia::Pixmap::new(w_px as u32 + 2, (y.ceil() as u32 + 2).min(16_384)) else { return };
+    let mut cache = ct::SwashCache::new();
+    let mut paint = tiny_skia::Paint::default();
+    for (b, oy) in &runs {
+        b.draw(fs, &mut cache, ct::Color::rgb(0x11, 0x11, 0x14), |x, yy, w, h, c| {
+            if let Some(r) = tiny_skia::Rect::from_xywh(x as f32, yy as f32 + oy, w as f32, h as f32) {
+                paint.set_color_rgba8(c.r(), c.g(), c.b(), c.a());
+                tp.fill_rect(r, &paint, tiny_skia::Transform::identity(), None);
+            }
+        });
+    }
+    drop(system);
+    let place = tiny_skia::Transform::from_scale(1.0 / s, 1.0 / s).post_rotate(t.angle.to_degrees()).post_translate(t.x, t.y).post_concat(page);
+    pix.draw_pixmap(0, 0, tp.as_ref(), &tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() }, place, None);
 }
 
 /// The PDF where the region shows it, band by band (inserted space splits it), each piece
@@ -172,7 +228,7 @@ mod tests {
     fn ink_and_tapes_land_in_the_picture_on_white() {
         let line: Vec<InkPoint> = (0..20).map(|i| InkPoint { x: 10.0 + i as f32 * 4.0, y: 20.0, pressure: 0.5, t_ms: i * 8 }).collect();
         let brush = Brush { width: 3.0, thinning: 0.0, color: 0xFF00_0000, kind: 0 };
-        let job = Job { region: Rect::new(0.0, 0.0, 100.0, 60.0), scale: 2.0, strokes: vec![(line, brush)], images: Vec::new(), tapes: vec![([0.0, 40.0, 100.0, 40.0, 100.0, 60.0, 0.0, 60.0], 0xFFFF_0000)], pdf: None };
+        let job = Job { region: Rect::new(0.0, 0.0, 100.0, 60.0), scale: 2.0, strokes: vec![(line, brush)], images: Vec::new(), tapes: vec![([0.0, 40.0, 100.0, 40.0, 100.0, 60.0, 0.0, 60.0], 0xFFFF_0000)], texts: Vec::new(), pdf: None };
         let p = render(job).unwrap();
         assert_eq!((p.pixmap.width(), p.pixmap.height()), (200, 120));
         let px = |x: u32, y: u32| p.pixmap.pixel(x, y).map(|c| (c.red(), c.green(), c.blue())).unwrap();
@@ -181,5 +237,16 @@ mod tests {
         assert_eq!(px(100, 110), (255, 0, 0), "the tape covers");
         assert!(p.png().unwrap().starts_with(&[0x89, b'P', b'N', b'G']));
         assert!(p.jpeg(90).unwrap().starts_with(&[0xFF, 0xD8]));
+    }
+
+    #[test]
+    fn text_boxes_are_written_into_the_cut_out() {
+        let text = TextPiece { x: 5.0, y: 5.0, w: 90.0, size: 14.0, angle: 0.0, text: "# Titel\nHallo Welt".into() };
+        let job = Job { region: Rect::new(0.0, 0.0, 100.0, 60.0), scale: 2.0, strokes: Vec::new(), images: Vec::new(), tapes: Vec::new(), texts: vec![text], pdf: None };
+        let p = render(job).unwrap();
+        // Where the machine has fonts (fontconfig finds none in a bare container): dark letters.
+        let has_fonts = iced::advanced::graphics::text::font_system().write().map(|mut f| f.raw().db().faces().count() > 1).unwrap_or(false);
+        let dark = p.pixmap.pixels().iter().filter(|c| c.red() < 120).count();
+        assert!(!has_fonts || dark > 50, "letters drawn: {dark} dark pixels");
     }
 }
