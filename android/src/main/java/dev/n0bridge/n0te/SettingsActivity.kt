@@ -212,8 +212,11 @@ class SettingsActivity : ComponentActivity() {
                                 FormatPicker(w, h, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { nw, nh -> Settings.setNewSize(nw, nh); tick++ }
                             }
                         }
-                        "text" -> Card("Text & Formeln") {
-                            Toggle("formula_center", "Formeln zentrieren", "Eine Zeile nur mit \$\$…\$\$ steht in der Mitte", Settings.formulaCenter)
+                        "text" -> {
+                            Card("Text & Formeln") {
+                                Toggle("formula_center", "Formeln zentrieren", "Eine Zeile nur mit \$\$…\$\$ steht in der Mitte", Settings.formulaCenter)
+                            }
+                            FormulaCard()
                         }
                         "toolbar" -> Card("Werkzeugleiste", "Welche Werkzeuge oben angeboten werden") {
                             Toggle("tool_marker", "Textmarker", null, Settings.toolMarker)
@@ -451,6 +454,40 @@ class SettingsActivity : ComponentActivity() {
     }
 
     /** A titled group of settings. */
+    @Composable
+    /** The formula reader: load it once (about 120 MB), see how far, remove it. */
+    @Composable
+    private fun FormulaCard() {
+        var state by remember { mutableStateOf(if (FormulaReader.loading) -1 else if (FormulaReader.installed()) 101 else 0) }
+        var error by remember { mutableStateOf<String?>(null) }
+        // While loading: the percent, looked at twice a second.
+        androidx.compose.runtime.LaunchedEffect(state < 0 || state in 1..100) {
+            while (FormulaReader.loading) { state = FormulaReader.progress().coerceAtLeast(1); kotlinx.coroutines.delay(500) }
+        }
+        Card("Formel-Leser (Handschrift → LaTeX)", "Liest handgeschriebene Formeln auf dem Tablet selbst: ohne Laptop, ohne Internet, ohne Konto. Einmal laden, danach offline.") {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                when {
+                    FormulaReader.loading || state in 1..100 -> {
+                        Text("Lädt … ${state.coerceIn(0, 100)} %", color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        Btn("Abbrechen", BtnKind.QUIET) { FormulaReader.cancel() }
+                    }
+                    state == 101 -> {
+                        Text("Bereit · Pix2Text-MFR 1.5", color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        Btn("Entfernen", BtnKind.QUIET) { FormulaReader.remove(); state = 0 }
+                    }
+                    else -> {
+                        Text(error?.let { "Ging nicht: $it" } ?: "Nicht geladen", color = Ui.Muted, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        Btn("Laden (${FormulaReader.sizeMb} MB)", BtnKind.PRIMARY) {
+                            error = null
+                            state = 1
+                            FormulaReader.install { e -> if (e == null) state = 101 else { error = e.message; state = 0 } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     @Composable
     private fun Card(title: String, sub: String? = null, boxed: Boolean = true, content: @Composable () -> Unit) {
         Column(Modifier.widthIn(max = 820.dp).fillMaxWidth()) {

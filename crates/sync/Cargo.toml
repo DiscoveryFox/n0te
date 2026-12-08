@@ -13,6 +13,7 @@ path = "src/main.rs"
 n0te-core.workspace = true
 n0te-cloud.workspace = true
 n0te-platform.workspace = true
+n0te-formula.workspace = true
 loro.workspace = true
 thiserror.workspace = true
 blake3.workspace = true

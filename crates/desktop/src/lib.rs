@@ -9,6 +9,7 @@ pub mod decor;
 pub mod demo;
 pub mod dialogs;
 pub mod editor;
+pub mod formula_ui;
 pub mod gestures;
 pub mod handover;
 pub mod i18n;

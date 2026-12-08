@@ -573,6 +573,8 @@ pub fn selection_bar<'a>(t: &'a Tablet) -> Option<Element<'a, Message>> {
     for (g, l, m) in selection_actions() {
         bar = bar.push(ui::labeled_btn(g, l, msg(m)));
     }
+    // Handwriting → LaTeX (the formula reader, on this device or n0bridge's).
+    bar = bar.push(ui::labeled_btn(Glyph::Text, tr("Formel"), Message::Formula(crate::formula_ui::Msg::Read)));
     // The line: its menu at the button (the four lines, the selection's ticked).
     bar = bar.push(container(anchored(ui::labeled_btn(Glyph::Pen, tr("Linie"), hover()), |b| open(Menu::Line, b))).id(tool_id("line")));
     // Arrowheads for the selected lines.
@@ -585,8 +587,8 @@ pub fn selection_bar<'a>(t: &'a Tablet) -> Option<Element<'a, Message>> {
 /// How big [`selection_bar`] is (logical px), for its place and to keep the pen off it.
 pub fn selection_bar_size(t: &Tablet) -> Option<Size> {
     t.selection.as_ref()?;
-    let actions: f32 = selection_actions().iter().map(|(_, l, _)| ui::labeled_btn_w(l)).sum();
-    let items = 6.0 + 1.0 + 4.0 + 1.0 + 1.0;
+    let actions: f32 = selection_actions().iter().map(|(_, l, _)| ui::labeled_btn_w(l)).sum::<f32>() + ui::labeled_btn_w(tr("Formel"));
+    let items = 6.0 + 1.0 + 5.0 + 1.0 + 1.0;
     let w = 24.0 + 6.0 * 22.0 + 2.0 * DIVIDER + actions + TOOL + (items - 1.0) * 6.0;
     Some(Size::new(w, 54.0))
 }

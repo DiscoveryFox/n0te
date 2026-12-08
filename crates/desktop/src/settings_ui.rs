@@ -420,11 +420,14 @@ fn section(app: &App, sec: Section) -> Vec<Element<'_, Message>> {
             ),
         ],
         Section::Paper => paper(app),
-        Section::Text => vec![card(
-            tr("Text & Formeln"),
-            None,
-            toggle(tr("Formeln zentrieren"), Some(tr("Eine Zeile nur mit $$…$$ und Formelblöcke stehen in der Mitte")), st.formula_center, Message::FormulaCenter(!st.formula_center)),
-        )],
+        Section::Text => vec![
+            card(
+                tr("Text & Formeln"),
+                None,
+                toggle(tr("Formeln zentrieren"), Some(tr("Eine Zeile nur mit $$…$$ und Formelblöcke stehen in der Mitte")), st.formula_center, Message::FormulaCenter(!st.formula_center)),
+            ),
+            crate::formula_ui::card(app),
+        ],
         Section::Language => vec![card(
             tr("Sprache"),
             Some(tr("Automatisch: unter Windows die Sprache des Systems.")),

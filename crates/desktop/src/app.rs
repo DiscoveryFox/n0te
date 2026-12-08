@@ -266,6 +266,8 @@ pub enum Message {
     /// n0te Tablet: a pen event (window coordinates), a tool bar action, the pen backend started.
     Pen(crate::tablet::pen::PenEvent),
     Tablet(crate::tablet::Msg),
+    /// The formula reader (download, reading handwriting into LaTeX).
+    Formula(crate::formula_ui::Msg),
     /// The editor's bar, chips, menus and dialogs (editor.rs).
     Chrome(crate::editor::Msg),
     PenAttached(bool),
@@ -539,6 +541,8 @@ pub struct App {
     pub bundles: Vec<Bundle>,
     pub screen: Screen,
     pub status: Option<String>,
+    /// The formula reader: its download, a reading and its result.
+    pub formula: crate::formula_ui::State,
     /// When [`App::status`] was said: it goes by itself after [`flash_ms`].
     pub status_at: Option<std::time::Instant>,
     pub creating: Option<String>,
@@ -685,6 +689,7 @@ impl App {
             screen: Screen::Library,
             status: None,
             status_at: None,
+            formula: Default::default(),
             creating: None,
             new_paper: Background::Grid,
             new_spacing: 17.0,
@@ -1461,6 +1466,7 @@ impl App {
             }
             Message::Pen(e) => return self.on_pen(e),
             Message::Tablet(m) => return self.on_tablet(m),
+            Message::Formula(m) => return self.on_formula(m),
             Message::Chrome(m) => return self.on_chrome(m),
             Message::PenAttached(_) => {}
             Message::WaylandDisplay(display) => {
@@ -4107,7 +4113,7 @@ impl App {
             let key = self.plot_pane;
             Some(Element::from(crate::widgets::on_escape(e.view(), crate::plots::Msg::Escape)).map(move |m| split::route(key, Message::Plot(m))))
         } else {
-            None
+            crate::formula_ui::dialog(self)
         };
         // Always the same layers, so what is under an overlay keeps its state (scrolling, a
         // field's text) while one opens and closes.

@@ -54,6 +54,12 @@ pub fn library_root() -> PathBuf {
     }
 }
 
+/// Models downloaded on request (the formula reader): `<library>/models` (the library ignores
+/// folders it doesn't know; the cloud takes notebooks only).
+pub fn models_dir() -> PathBuf {
+    library_root().join("models")
+}
+
 /// Settings of the apps: `$XDG_CONFIG_HOME/n0te` (`~/.config/n0te`); Windows:
 /// `%APPDATA%\n0te\config` (the library ignores folders it doesn't know).
 pub fn config_dir() -> PathBuf {

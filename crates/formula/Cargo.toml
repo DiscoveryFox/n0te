@@ -1,0 +1,17 @@
+[package]
+name = "n0te-formula"
+description = "Handwriting to LaTeX on the device itself: Pix2Text-MFR (an ONNX model downloaded once) run by tract, pure Rust on every platform"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+tract-onnx = "0.23"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+serde_json = "1"
+sha2 = "0.10"
+# The download: the reqwest/rustls the rest of n0te uses, ring as crypto, Mozilla's roots.
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+webpki-roots = "1"

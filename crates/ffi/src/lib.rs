@@ -20,6 +20,7 @@ uniffi::setup_scaffolding!();
 
 mod android;
 mod edit;
+mod formula;
 mod instruments;
 mod laser;
 mod tape;

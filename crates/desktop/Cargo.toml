@@ -16,6 +16,8 @@ name = "n0te-tablet"
 path = "src/bin/tablet.rs"
 
 [dependencies]
+# The formula reader's files (download, where they are); reading goes through the service.
+n0te-formula.workspace = true
 n0te-core.workspace = true
 n0te-pdf.workspace = true
 n0te-platform.workspace = true

@@ -1,7 +1,8 @@
-//! Handwriting → LaTeX for the tablet (the lasso's "LaTeX" button). The laptop has the
-//! recognizers: first n0bridge's configured engine (`n0bridge latex --test`: local Pix2Text or
-//! Claude, as the user set it for sketches), else n0bridge's local Pix2Text worker directly
-//! (offline; started once and kept warm). Returns (LaTeX, engine).
+//! Handwriting → LaTeX for the tablet (the lasso's "LaTeX" button) and this computer's own
+//! lasso. In this order: n0bridge's configured engine (`n0bridge latex --test`: local Pix2Text
+//! or Claude, as the user set it for sketches; Linux), n0te's own formula reader if it was
+//! downloaded (Settings › Text & Formeln; every platform, offline), else n0bridge's local
+//! Pix2Text worker directly (offline; started once and kept warm). Returns (LaTeX, engine).
 
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -9,14 +10,26 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+/// What the tablet shows when no reader is there (its app offers the download then).
+pub const NO_READER: &str = "Kein Formel-Leser: in den Einstellungen › Text & Formeln laden (einmal ca. 120 MB, danach offline)";
+
 pub fn recognize(png: &[u8]) -> Result<(String, String), String> {
-    let via_n0bridge = n0bridge(png);
-    match via_n0bridge {
-        Ok(r) => Ok(r),
-        Err(e1) => match local(png) {
-            Ok(latex) => Ok((latex, format!("lokal (Pix2Text) · n0bridge: {}", short(&e1)))),
-            Err(e2) => Err(format!("n0bridge: {e1}; lokal: {e2}")),
-        },
+    let e1 = match n0bridge(png) {
+        Ok(r) => return Ok(r),
+        Err(e) => e,
+    };
+    let dir = n0te_formula::files::dir(&n0te_platform::paths::models_dir());
+    let own = n0te_formula::files::installed(&dir);
+    if own {
+        match n0te_formula::read(&dir, png) {
+            Ok(latex) => return Ok((latex, n0te_formula::files::NAME.to_string())),
+            Err(e) => return Err(format!("{}: {e}", n0te_formula::files::NAME)),
+        }
+    }
+    match local(png) {
+        Ok(latex) => Ok((latex, format!("lokal (Pix2Text) · n0bridge: {}", short(&e1)))),
+        // Nothing here reads formulas: say where the reader is loaded (one tap, no account).
+        Err(_) => Err(NO_READER.to_string()),
     }
 }
 

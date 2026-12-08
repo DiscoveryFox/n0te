@@ -2227,6 +2227,8 @@ class NotebookActivity : ComponentActivity() {
 
         var latexFound by mutableStateOf<LatexFound?>(null)
         var latexText by mutableStateOf("")
+        /** No formula reader (here or on the laptop): the dialog offering the tablet's own. */
+        var offerReader by mutableStateOf(false)
 
         /** The lasso's LaTeX button: the laptop reads the handwriting, a dialog shows the result. */
         fun recognizeSelection() {
@@ -2237,12 +2239,44 @@ class NotebookActivity : ComponentActivity() {
         }
 
         private fun askLatex(sel: NotebookView.Selection, png: ByteArray) {
-            val asked = SyncHub.requestLatex(png) { latex, engine, error ->
-                if (error != null) { flash("LaTeX: $error"); return@requestLatex }
+            val found = { latex: String, engine: String ->
                 latexText = latex
                 latexFound = LatexFound(sel.sheetId, sel.ids, android.graphics.RectF(sel.bounds), engine)
             }
-            flash(if (asked) "Lese die Formel … (auf dem Laptop)" else "Laptop nicht verbunden — die Formel wird dort gelesen")
+            // The tablet's own reader (if loaded) first: offline, no laptop needed.
+            if (FormulaReader.installed()) {
+                flash("Lese die Formel …")
+                FormulaReader.read(png) { r -> r.fold({ found(it, "Pix2Text-MFR 1.5 · Tablet") }, { flash("LaTeX: ${it.message}") }) }
+                return
+            }
+            val asked = SyncHub.requestLatex(png) { latex, engine, error ->
+                if (error != null) {
+                    // The laptop has no reader either: offer the tablet's own.
+                    if (error.startsWith("Kein Formel-Leser")) offerReader = true else flash("LaTeX: $error")
+                    return@requestLatex
+                }
+                found(latex, engine)
+            }
+            if (asked) flash("Lese die Formel … (auf dem Laptop)") else offerReader = true
+        }
+
+        /** No reader here and no laptop that reads: load the tablet's own (one tap, then offline). */
+        @Composable
+        fun OfferReaderDialog() {
+            androidx.compose.ui.window.Dialog(onDismissRequest = { offerReader = false }) {
+                Column(Modifier.widthIn(max = 460.dp).clip(RoundedCornerShape(20.dp)).background(Ui.Bar).padding(22.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Formel-Leser laden?", color = Ui.Chalk, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Damit liest das Tablet handgeschriebene Formeln selbst – ohne Laptop, ohne Internet, ohne Konto. Einmal ca. ${FormulaReader.sizeMb} MB laden (am besten im WLAN), danach offline.", color = Ui.Muted, fontSize = 14.sp, lineHeight = 19.sp)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                        Btn("Später", BtnKind.QUIET) { offerReader = false }
+                        Btn("Laden", BtnKind.PRIMARY) {
+                            offerReader = false
+                            flash("Formel-Leser lädt … (Einstellungen › Text & Formeln zeigt, wie weit)")
+                            FormulaReader.install { e -> flash(if (e == null) "Formel-Leser bereit: Formel nochmal auswählen und LaTeX tippen" else "Formel-Leser: ${e.message}") }
+                        }
+                    }
+                }
+            }
         }
 
         /** The recognized formula as a text box ($$…$$) below the handwriting, or in its place. */
@@ -2387,6 +2421,7 @@ class NotebookActivity : ComponentActivity() {
                     androidx.compose.runtime.LaunchedEffect(g, keysUp) { if (keysUp) { kotlinx.coroutines.delay(60); keepGraphAboveKeys() } }
                 }
                 LatexDialog()
+                if (offerReader) OfferReaderDialog()
                 // Live: this view's position every 2 s while the laptop is connected (it shows a frame).
                 androidx.compose.runtime.LaunchedEffect(Unit) {
                     while (true) {
