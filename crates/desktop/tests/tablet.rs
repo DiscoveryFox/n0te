@@ -573,6 +573,49 @@ fn holding_the_pen_still_makes_a_wobbly_line_straight() {
     assert!(x1 - x0 > 150.0 / open(&h).camera.zoom, "as long as drawn");
 }
 
+/// A rectangle drawn and held forms while the pen is still down (a ring pulses out from the pen:
+/// no buzz on a pen laptop) and is stored clean; a stroke that is no shape is looked at again
+/// while the pen rests on (every 0.1 s, not once per rest).
+#[test]
+fn a_held_shape_forms_before_the_pen_lifts_and_a_resting_pen_is_looked_at_again() {
+    let mut h = opened("held-shape");
+    let (nb, sheet, a) = first_page(&h, 0.3, 0.55);
+    let old: Vec<String> = strokes(&h, &nb, &sheet).into_iter().map(|s| s.id).collect();
+    let corners = [(0.0, 0.0), (160.0, 0.0), (160.0, 100.0), (0.0, 100.0), (0.0, 0.0)];
+    h.press_at(a);
+    for w in corners.windows(2) {
+        for i in 1..=10 {
+            let t = i as f32 / 10.0;
+            h.move_to(Point::new(a.x + w[0].0 + (w[1].0 - w[0].0) * t, a.y + w[0].1 + (w[1].1 - w[0].1) * t + if i % 2 == 0 { 1.5 } else { -1.5 }));
+        }
+    }
+    std::thread::sleep(std::time::Duration::from_millis(600));
+    h.message(Message::Tablet(Msg::Frame));
+    assert!(h.app.tablet.pulse.is_some(), "snapped while held: the ring pulses");
+    h.release();
+    let s = strokes(&h, &nb, &sheet).into_iter().find(|s| !old.contains(&s.id)).expect("stored");
+    let (x0, x1) = s.points.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.x), hi.max(p.x)));
+    let (y0, y1) = s.points.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p.y), hi.max(p.y)));
+    assert!(s.points.iter().all(|p| (p.x - x0).abs().min((p.x - x1).abs()).min((p.y - y0).abs()).min((p.y - y1).abs()) < 0.01), "a clean rectangle");
+    // The ring fades by itself.
+    std::thread::sleep(n0te_desktop::tablet::PULSE);
+    h.message(Message::Tablet(Msg::Frame));
+    assert!(h.app.tablet.pulse.is_none());
+
+    // A wave is no shape: nothing snaps, and the check comes again soon (not only at the arrow hold).
+    let b = Point::new(a.x, a.y + 160.0);
+    h.press_at(b);
+    for i in 1..=40 {
+        h.move_to(Point::new(b.x + i as f32 * 6.0, b.y + 25.0 * (i as f32 / 3.0).sin()));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(560));
+    h.message(Message::Tablet(Msg::Frame));
+    assert!(h.app.tablet.pulse.is_none(), "no shape");
+    let next = h.app.tablet_due().expect("still looking");
+    assert!(next <= std::time::Instant::now() + std::time::Duration::from_millis(160), "again within a tenth of a second or so");
+    h.release();
+}
+
 /// The notebook's sheet spec as laid out now.
 fn spec_of(h: &Harness, sheet: &str) -> n0te_core::notebook::SheetSpec {
     open(h).pages.pages.iter().find(|p| p.placed.sheet_id == sheet).expect("page").placed.spec.clone()

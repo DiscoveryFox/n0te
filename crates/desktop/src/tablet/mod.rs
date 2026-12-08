@@ -154,15 +154,15 @@ struct Drawing {
     /// Samples already sent live, and how many live messages went out.
     sent: usize,
     seq: u32,
-    /// Where the pen last settled (shapes snap when it rests there long enough).
+    /// Where the pen last settled (shapes snap when it rests there long enough; the hold
+    /// checks run again while it rests on).
     rest: snap::Rest,
-    /// The hold checks that already ran since the pen settled: (shape, arrow).
-    fired: (bool, bool),
     /// The stroke snapped to a shape and follows the pen while it stays down.
     held: Option<snap::Held>,
     snapped: bool,
-    /// When the pen went down (for the hold timers), in the stroke's own milliseconds.
-    started: std::time::Instant,
+    /// The hold timers' clock: the latest sample's time (the stroke's own ms) and when it came;
+    /// between samples the time counts on from there (one clock, the samples').
+    clock: (u32, std::time::Instant),
     /// The strokes around it as possible lines for arrowheads (ids alongside) and the area they
     /// were read from, read when first needed.
     lines: Option<(n0te_core::ink::Rect, (Vec<String>, Vec<n0te_core::arrows::LineStroke>))>,
@@ -173,6 +173,16 @@ struct Drawing {
     /// Along the ruler's edge (-1 top, 1 bottom; 0 free).
     edge: i8,
 }
+
+impl Drawing {
+    /// Now on the hold timers' clock (the stroke's own ms).
+    fn now_ms(&self) -> u32 {
+        self.clock.0.saturating_add(self.clock.1.elapsed().as_millis().min(u32::MAX as u128) as u32)
+    }
+}
+
+/// How long the ring that shows a snap (no buzz on a pen laptop) takes to fade.
+pub const PULSE: std::time::Duration = std::time::Duration::from_millis(420);
 
 /// The eraser under way.
 struct Erasing {
@@ -294,6 +304,9 @@ pub struct CompassState {
 pub const BARREL: [(&str, &str); 5] = [("erase", "Radieren"), ("mark", "Markieren"), ("select", "Auswählen"), ("laser", "Laserpointer"), ("none", "Nichts")];
 
 pub struct Tablet {
+    /// A stroke just snapped to a shape while the pen is held: the ring pulsing out from the pen
+    /// (pane, page point, since when).
+    pub pulse: Option<(PaneKey, Point, std::time::Instant)>,
     /// The instrument the ruler button lays down (0 ruler, 1 Geodreieck, 2 protractor, 3 compass).
     pub instrument: u8,
     /// How opaque an instrument's body is (core instruments::OPACITY by default).
@@ -385,6 +398,7 @@ impl Default for Tablet {
             favourites: Vec::new(),
             dash: 0,
             instrument: 0,
+            pulse: None,
             instrument_opacity: n0te_core::instruments::OPACITY,
             fill_hatch: false,
             barrel: "erase",
@@ -1081,10 +1095,9 @@ impl App {
                     sent: 0,
                     seq: 0,
                     rest: snap::Rest::new(local.0, local.1, 0),
-                    fired: (false, false),
                     held: None,
                     snapped: false,
-                    started: std::time::Instant::now(),
+                    clock: (0, std::time::Instant::now()),
                     lines: None,
                     replaces: Vec::new(),
                     map,
@@ -1182,6 +1195,7 @@ impl App {
             }
             let (x, y) = (at.x - d.origin.0, at.y - d.origin.1);
             let t = s.t_ms.wrapping_sub(d.t0);
+            d.clock = (t, std::time::Instant::now());
             // Snapped: the shape follows the pen (a line's end, a box's corner).
             if let Some(h) = &mut d.held {
                 let u = h.pen_at(x, y, t, cam.zoom, 1.0);
@@ -1195,9 +1209,7 @@ impl App {
                 return;
             }
             // Moving on from where it rested: the hold checks start over.
-            if d.rest.moved(x, y, t, cam.zoom) {
-                d.fired = (false, false);
-            }
+            d.rest.moved(x, y, t, snap::still(cam.zoom, 0.0));
             // Skip samples that hardly move (a resting pen floods them).
             if d.points.last().is_some_and(|p| (p.x - x).hypot(p.y - y) < snap::MIN_STEP_PX / cam.zoom) {
                 return;
@@ -1292,13 +1304,13 @@ impl App {
             }
             // Rested long enough before lifting: a shape or an arrowhead after all.
             let mut changed = d.snapped;
-            let held = (d.started.elapsed().as_millis() as u32).saturating_sub(d.rest.since());
+            let held = d.rest.held_ms(d.now_ms());
             // Only a pen resting before it lifts makes a shape or a head (else nothing to read);
             // never along the ruler.
             if !d.snapped && d.edge == 0 && d.points.len() > 4 && held > snap::LIFT_HOLD_MS {
                 let zoom = pane_camera(&self.screen, d.pane).map(|c| c.zoom).unwrap_or(1.0);
                 let lines = self.drawing_lines(&mut d);
-                if let Some(sn) = snap::on_lift(&d.points, zoom, held, &lines.1, self.tablet.snap_options()) {
+                if let Some(sn) = snap::on_lift(&d.points, snap::still(zoom, 0.0), held, &lines.1, self.tablet.snap_options()) {
                     if let Some(i) = sn.delete
                         && let Some(id) = lines.0.get(i)
                     {
@@ -1719,28 +1731,22 @@ impl App {
         d.lines.as_ref().map(|l| l.1.clone()).unwrap_or_default()
     }
 
-    /// Every frame while the pen draws: the hold timers (a shape after 0.5 s at rest, an arrow
-    /// after 0.9 s), as on the tablet.
+    /// Every frame while the pen draws: the hold checks (a shape from 0.5 s at rest, an arrow
+    /// from 0.9 s, looked at again every 0.1 s while the pen rests on), as on the tablet.
     pub(crate) fn tablet_frame(&mut self) {
         self.loupe_timer();
         self.flow_timer();
+        if self.tablet.pulse.as_ref().is_some_and(|p| p.2.elapsed() >= PULSE) {
+            self.tablet.pulse = None;
+        }
         let Some(mut d) = self.tablet.drawing.take() else { return };
         if !d.snapped && d.edge == 0 && d.points.len() >= 5 {
-            let held = (d.started.elapsed().as_millis() as u32).saturating_sub(d.rest.since());
             let o = self.tablet.snap_options();
-            let due = if !d.fired.0 && held >= snap::SHAPE_HOLD_MS {
-                d.fired.0 = true;
-                Some(snap::Hold::Shape)
-            } else if o.arrows && !d.fired.1 && held >= snap::ARROW_HOLD_MS {
-                d.fired.1 = true;
-                Some(snap::Hold::Arrow)
-            } else {
-                None
-            };
-            if let Some(hold) = due {
+            let now = d.now_ms();
+            if let Some(hold) = d.rest.due(now, o.arrows) {
                 let zoom = pane_camera(&self.screen, d.pane).map(|c| c.zoom).unwrap_or(1.0);
                 let lines = self.drawing_lines(&mut d);
-                if let Some(sn) = snap::on_hold(hold, &d.points, zoom, &lines.1, o) {
+                if let Some(sn) = snap::on_hold(hold, &d.points, snap::still(zoom, 0.0), &lines.1, o) {
                     if let Some(i) = sn.delete
                         && let Some(id) = lines.0.get(i)
                     {
@@ -1755,6 +1761,8 @@ impl App {
                     d.held = snap::Held::new(&sn.shape, pen.0, pen.1);
                     d.points = sn.shape.points;
                     d.snapped = true;
+                    // No buzz on a pen laptop: a ring pulses out from the pen instead.
+                    self.tablet.pulse = Some((d.pane, Point::new(pen.0 + d.origin.0, pen.1 + d.origin.1), std::time::Instant::now()));
                 }
             }
         }
@@ -1772,13 +1780,11 @@ impl App {
             && d.edge == 0
             && d.points.len() >= 5
         {
-            let rested = d.started + std::time::Duration::from_millis(d.rest.since() as u64);
-            if !d.fired.0 {
-                at(rested + std::time::Duration::from_millis(snap::SHAPE_HOLD_MS as u64));
-            }
-            if self.tablet.snap_options().arrows && !d.fired.1 {
-                at(rested + std::time::Duration::from_millis(snap::ARROW_HOLD_MS as u64));
-            }
+            at(d.clock.1 + std::time::Duration::from_millis(d.rest.next_due().saturating_sub(d.clock.0) as u64));
+        }
+        // The snap's pulse: a frame now and then until it has faded.
+        if let Some(p) = &self.tablet.pulse {
+            at(std::time::Instant::now().min(p.2 + PULSE));
         }
         if let Some(t) = self.tablet.loupe.as_ref().and_then(|l| l.advance_at) {
             at(t);
@@ -1791,7 +1797,7 @@ impl App {
 
     /// Whether the hold timers need frames now.
     pub fn tablet_wants_frames(&self) -> bool {
-        self.tablet.drawing.as_ref().is_some_and(|d| !d.snapped) || self.tablet.loupe.as_ref().is_some_and(|l| l.advance_at.is_some()) || self.tablet.flow.as_ref().is_some_and(|f| f.due.is_some())
+        self.tablet.drawing.as_ref().is_some_and(|d| !d.snapped) || self.tablet.pulse.is_some() || self.tablet.loupe.as_ref().is_some_and(|l| l.advance_at.is_some()) || self.tablet.flow.as_ref().is_some_and(|f| f.due.is_some())
     }
 }
 

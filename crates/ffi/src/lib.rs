@@ -22,6 +22,7 @@ mod android;
 mod edit;
 mod instruments;
 mod laser;
+mod snap;
 mod tape;
 pub mod sync;
 

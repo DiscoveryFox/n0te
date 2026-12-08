@@ -37,6 +37,13 @@ import uniffi.n0te_ffi.LaserReplay
 import uniffi.n0te_ffi.laserColour
 import uniffi.n0te_ffi.laserLook
 import uniffi.n0te_ffi.scribbleJudge
+import uniffi.n0te_ffi.FfiLineStroke
+import uniffi.n0te_ffi.FfiSnapOptions
+import uniffi.n0te_ffi.SnapHeld
+import uniffi.n0te_ffi.SnapRest
+import uniffi.n0te_ffi.snapOnHold
+import uniffi.n0te_ffi.snapOnLift
+import uniffi.n0te_ffi.snapStill
 import uniffi.n0te_ffi.scribbleMoves
 import uniffi.n0te_ffi.strokeOutline
 import uniffi.n0te_ffi.strokeLayers
@@ -168,16 +175,12 @@ class NotebookView(context: Context) : View(context) {
     private var presenceAt = 0L
     /** Shape correction: the stroke snapped to a shape while the pen was held still. */
     private var snapped = false
-    private val holdCheck = Runnable { trySnap(arrows = false) }
-    /** Arrows want a longer hold than shapes (writing pauses for half a second, not for a whole one). */
-    private val arrowCheck = Runnable { trySnap(arrows = true) }
-    /** A line snapped while the pen is still down: its start (page points); moving the pen moves its end. */
-    private var lineHeld = false
-    private var lineAX = 0f
-    private var lineAY = 0f
-    private var linePressure = 0.5f
-    /** The angle the held line snapped to last (degrees), for a tick when it snaps to another. */
-    private var lineSnapDeg: Int? = null
+    /** The hold checks while the pen rests (core snap: from half a second on, again every 0.1 s). */
+    private val holdCheck = Runnable { holdDue() }
+    /** Where the pen rests while it draws, and when to look at the stroke again (core snap). */
+    private var rest: SnapRest? = null
+    /** A line or closed shape snapped while the pen is still down: moving the pen changes it (core snap). */
+    private var held: SnapHeld? = null
     /**
      * Space going into (or out of) a page while the pen drags: the line at [y] (page points), what
      * lies below it, and the current plan (how far that moves, the page's height and gaps after).
@@ -216,26 +219,8 @@ class NotebookView(context: Context) : View(context) {
     private val spaceLine = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val spaceText = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = Typeface.MONOSPACE }
 
-    /** A closed shape snapped while the pen is still down: dragging the pen changes its size. */
-    private var shapeHeld: Shapes.HeldShape? = null
-    /** Where the pen was when the held shape snapped (page points), and whether it has moved off since. */
-    private var shapeHeldX = 0f
-    private var shapeHeldY = 0f
-    private var shapeDragging = false
-    /** The held shape is a square / circle right now (a tick when it becomes one). */
-    private var shapeSquare = false
     /** No live samples to the laptop while a held line or shape changes (it gets the finished one). */
     private var liveHold = false
-    /** Wiggled off: the held line follows the pen at any angle (wiggling again: snapping back on). */
-    private var lineFree = false
-    /** Wiggle detection: the pen across the line (screen px) — its last extremes, the turns' times. */
-    private var lineNx = 0f
-    private var lineNy = 0f
-    private var wiggleDir = 0
-    private var wiggleHi = 0f
-    private var wiggleLo = 0f
-    private val wiggleTurns = ArrayDeque<Long>()
-    private var wiggleQuietUntil = 0L
     // Live erasing not yet sent (batched, ≤ 20×/s).
     private val eraseIds = ArrayList<String>()
     private val eraseDabs = ArrayList<Float>()
@@ -386,9 +371,6 @@ class NotebookView(context: Context) : View(context) {
     /** The stroke was replaced by a recognised shape at pen-up. */
     private var shaped = false
     private var lastPressure = 0.5f
-    private var stillSince = 0L
-    private var stillX = 0f
-    private var stillY = 0f
     private var liveOutline = FloatArray(0)
     private var liveLayers: List<FloatArray> = emptyList()
     private var liveLayerPaths: List<Path> = emptyList()
@@ -3745,7 +3727,7 @@ class NotebookView(context: Context) : View(context) {
         startInk(ex - q.rect.left, ey - q.rect.top, cur[2], preInk[0][3].toLong() + timeBase, actionStylus)
         appendInk(cur[0] - q.rect.left, cur[1] - q.rect.top, lastPressure, t)
         preInk.clear()
-        stillSince = t; stillX = wx - q.rect.left; stillY = wy - q.rect.top
+        rest = SnapRest(wx - q.rect.left, wy - q.rect.top, (t - strokeStart).coerceAtLeast(0L).toUInt())
         if (!batch) updateLive()
     }
 
@@ -3754,15 +3736,15 @@ class NotebookView(context: Context) : View(context) {
         action = Action.INK
         count = 0
         snapped = false
-        lineHeld = false; liveHold = false; lineSnapDeg = null; lineFree = false
-        shapeHeld = null
-        removeCallbacks(holdCheck); removeCallbacks(arrowCheck)
+        liveHold = false
+        held = null
+        removeCallbacks(holdCheck)
         liveSent = 0; liveSeq = 0; liveStrokeId = System.nanoTime()
         liveChunks.clear(); liveChunkedTo = 0; liveTail = false
         splitStroke = false
         strokeStart = now
         lastPressure = normPressure(pressure, stylus)
-        stillSince = now; stillX = lx; stillY = ly
+        rest = SnapRest(lx, ly, 0u)
         liveColor = brush.color.toInt()
         removeCallbacks(flowCheck)
         removeCallbacks(loupeAdvance)
@@ -3881,9 +3863,8 @@ class NotebookView(context: Context) : View(context) {
             Action.PRE_INK -> preInkMove(wx, wy, pressure, t, batch)
             Action.INK -> {
                 if (snapped) {
-                    // A held line: its end follows the pen; other shapes stay until the pen lifts.
-                    if (lineHeld) target?.let { p -> moveHeldLine(wx - p.rect.left, wy - p.rect.top, t, batch) }
-                    else shapeHeld?.let { h -> target?.let { p -> moveHeldShape(h, wx - p.rect.left, wy - p.rect.top, t, batch) } }
+                    // A held line's end or a held shape's corner follows the pen; an arrow stays.
+                    held?.let { h -> target?.let { p -> moveHeld(h, wx - p.rect.left, wy - p.rect.top, t, batch) } }
                     return
                 }
                 var p = target ?: return
@@ -3895,14 +3876,8 @@ class NotebookView(context: Context) : View(context) {
                 if (snapEdge != 0) { val q = snapToRuler(wx, wy, snapEdge); lx = q[0] - p.rect.left; ly = q[1] - p.rect.top }
                 val pr = lastPressure * 0.6f + normPressure(pressure, actionStylus) * 0.4f
                 lastPressure = pr
-                if (hypot(lx - stillX, ly - stillY) > 6f / aScale) {
-                    stillSince = t; stillX = lx; stillY = ly
-                    // Held still for half a second from here: snap to a shape (while drawing).
-                    if (Settings.shapes) {
-                        removeCallbacks(holdCheck); postDelayed(holdCheck, 500)
-                        removeCallbacks(arrowCheck); if (Settings.arrows) postDelayed(arrowCheck, ARROW_HOLD_MS)
-                    }
-                }
+                // Held still from here: the stroke snaps to a shape (while drawing).
+                if (rest?.moved(lx, ly, (t - strokeStart).coerceAtLeast(0L).toUInt(), stillPts()) == true && Settings.shapes) holdLater()
                 val bx = samples[(count - 1) * 4]; val by = samples[(count - 1) * 4 + 1]
                 if (hypot(lx - bx, ly - by) >= 0.4f / aScale) appendInk(lx, ly, pr, t)
                 // Only when a sample came (a resting pen sends events too, hundreds a second).
@@ -5065,7 +5040,7 @@ class NotebookView(context: Context) : View(context) {
                 }
             }
         }
-        removeCallbacks(holdCheck); removeCallbacks(arrowCheck)
+        removeCallbacks(holdCheck)
         /** The stroke becomes [shape] (a head, a shape, an arrow). */
         fun become(shape: FloatArray) {
             shaped = true
@@ -5079,15 +5054,15 @@ class NotebookView(context: Context) : View(context) {
         }
         // Held still at the end (only then: writing never turns into shapes): an arrowhead at
         // a line's end, or a clean line, triangle, rectangle, ellipse, arrow (not along the ruler).
-        val held = Settings.shapes && !snapped && !splitStroke && snapEdge == 0 && n > 3 && now - stillSince > 600
-        val heldLong = held && Settings.arrows && now - stillSince > ARROW_HOLD_MS
-        if (heldLong && tool == Tool.PEN && n <= 600) {
-            arrowHead(m, p, n)?.let { become(it) } ?: barbPair(m, p, n)?.let { (head, first) -> m.deleteStrokes(p.sheetId, listOf(first)); become(head) }
-        } else if (held && Settings.arrows && tool == Tool.PEN && n <= 600) {
-            // A triangle at a line's end: a head, not a triangle turned the way it was drawn.
-            arrowHead(m, p, n, triangles = true)?.let { become(it) }
+        // The core decides, with the same rules as n0te Tablet.
+        val restMs = rest?.heldMs((now - strokeStart).coerceAtLeast(0L).toUInt()) ?: 0u
+        if (Settings.shapes && !snapped && !splitStroke && snapEdge == 0 && n > 3 && restMs > 600u) {
+            val (ids, lines) = snapLines(m, p)
+            snapOnLift(bytesOf(samples, n * 4), stillPts(), restMs, lines, snapOptions())?.let { sn ->
+                sn.delete?.let { i -> ids.getOrNull(i.toInt())?.let { m.deleteStrokes(p.sheetId, listOf(it)) } }
+                become(floatsOf(sn.samples))
+            }
         }
-        if (held && !shaped && n > 4) Shapes.recognize(samples, n, still = 6f / aScale, arrows = heldLong)?.let { become(it) }
         // The fountain pen lifts off thin (not for a snapped shape).
         if (fountainOn && !snapped && !shaped) {
             Fountain.taperEnd(samples, n, fountainOpts)
@@ -5108,74 +5083,6 @@ class NotebookView(context: Context) : View(context) {
         postOnAnimation { postOnAnimation { inkLayer?.clear() } }
     }
 
-    /**
-     * The stroke just drawn ([n] samples) as the head of an arrow: a "V" (or a small triangle)
-     * with its point at the end of a line on [p] (straight or curved), opening back along it.
-     * A closed triangle at a line's end is a head however it was turned (it then points the way
-     * the line does). [triangles]: only such triangles (they need no long hold). Null if no head.
-     */
-    private fun arrowHead(m: NotebookModel, p: Placed, n: Int, triangles: Boolean = false): FloatArray? {
-        val st = m.sheets[p.sheetId] ?: return null
-        val r = Shapes.trimmed(samples, n, 6f / aScale) ?: return null
-        var x0 = Float.MAX_VALUE; var y0 = Float.MAX_VALUE; var x1 = -Float.MAX_VALUE; var y1 = -Float.MAX_VALUE
-        for (i in r) { x0 = min(x0, samples[i * 4]); x1 = max(x1, samples[i * 4]); y0 = min(y0, samples[i * 4 + 1]); y1 = max(y1, samples[i * 4 + 1]) }
-        if (max(x1 - x0, y1 - y0) > 120f) return null // a head, not a drawing
-        val reach = max(8f, 0.5f * max(x1 - x0, y1 - y0))
-        val area = RectF(x0 - reach, y0 - reach, x1 + reach, y1 + reach)
-        // The nearest line end first (several may be close).
-        val cands = ArrayList<Pair<Float, () -> FloatArray?>>()
-        for (s in st.strokes) {
-            val e = s.ends
-            if (e.size < 9 || s.id in st.hidden || !RectF.intersects(s.bounds, area) || e[8] < 30f) continue
-            for (k in 0..1) {
-                val o = k * 4
-                if (!area.contains(e[o], e[o + 1])) continue
-                cands += hypot(e[o] - (x0 + x1) / 2, e[o + 1] - (y0 + y1) / 2) to {
-                    Arrows.closedHead(samples, r.first, r.last, e[o], e[o + 1], e[o + 2], e[o + 3], e[8])
-                        ?: if (triangles) null else Arrows.head(samples, r.first, r.last, e[o], e[o + 1], e[o + 2], e[o + 3], e[8])
-                }
-            }
-        }
-        for ((_, f) in cands.sortedBy { it.first }) f()?.let { return it }
-        return null
-    }
-
-    /**
-     * The stroke just drawn ([n] samples) as the second barb of a head drawn in two strokes: a
-     * short straight stroke at a line's end on [p], with an earlier one at the same end on the
-     * other side of the line. The head and the earlier barb's id (it goes), or null.
-     */
-    private fun barbPair(m: NotebookModel, p: Placed, n: Int): Pair<FloatArray, String>? {
-        val st = m.sheets[p.sheetId] ?: return null
-        val r = Shapes.trimmed(samples, n, 6f / aScale) ?: return null
-        var x0 = Float.MAX_VALUE; var y0 = Float.MAX_VALUE; var x1 = -Float.MAX_VALUE; var y1 = -Float.MAX_VALUE
-        for (i in r) { x0 = min(x0, samples[i * 4]); x1 = max(x1, samples[i * 4]); y0 = min(y0, samples[i * 4 + 1]); y1 = max(y1, samples[i * 4 + 1]) }
-        if (max(x1 - x0, y1 - y0) > 80f) return null
-        val reach = max(10f, max(x1 - x0, y1 - y0))
-        val area = RectF(x0 - reach, y0 - reach, x1 + reach, y1 + reach)
-        val near = st.strokes.filter { it.ends.size >= 9 && it.id !in st.hidden && RectF.intersects(it.bounds, area) }
-        for (line in near) {
-            val e = line.ends
-            if (e[8] < 30f) continue
-            for (k in 0..1) {
-                val o = k * 4
-                val tx = e[o]; val ty = e[o + 1]; val bx = e[o + 2]; val by = e[o + 3]
-                if (!area.contains(tx, ty)) continue
-                val b2 = Arrows.barb(samples, r.first, r.last, tx, ty, bx, by, e[8]) ?: continue
-                // A line, not another barb: well longer than the barbs.
-                if (e[8] < max(25f, 2.5f * hypot(b2[0], b2[1]))) continue
-                for (other in near) {
-                    if (other.id == line.id) continue
-                    val f = other.ends
-                    val b1 = Arrows.barbFrom(f[0], f[1], f[4], f[5], f[8], tx, ty, bx, by, e[8]) ?: continue
-                    val head = Arrows.headFromBarbs(floatArrayOf(b1[0], b1[1], b2[2]), b2, tx, ty, bx, by, e[8], samples[r.first * 4 + 3], samples[r.last * 4 + 3]) ?: continue
-                    return head to other.id
-                }
-            }
-        }
-        return null
-    }
-
     /** How far the first [n] samples spread (page points). */
     private fun inkExtent(n: Int): Float {
         if (n <= 0) return 0f
@@ -5185,101 +5092,68 @@ class NotebookView(context: Context) : View(context) {
     }
 
     /**
-     * The held line's end at (lx, ly): straight from its start, snapping to 45° steps (within 6°)
-     * and 15° steps (within 3°), with a tick at each new step.
+     * The pen at (lx, ly) while a snapped stroke is held: a line's end follows it (angle steps, a
+     * wiggle frees it), a closed shape's corner does (after a little play), with a tick at each
+     * new step or when it becomes a square or circle (core snap).
      */
-    private fun moveHeldLine(lx: Float, ly: Float, t: Long, batch: Boolean) {
-        var dx = lx - lineAX; var dy = ly - lineAY
-        wiggle((dx * lineNx + dy * lineNy) * aScale, t)
-        val len = hypot(dx, dy)
-        if (len < 3f / aScale) return
-        val deg = Math.toDegrees(kotlin.math.atan2(dy, dx).toDouble())
-        val snap = if (lineFree) null else LineGrip.snap(deg)
-        if (snap != null) { dx = (len * kotlin.math.cos(Math.toRadians(snap))).toFloat(); dy = (len * kotlin.math.sin(Math.toRadians(snap))).toFloat() }
-        val step = snap?.let { Math.round(it).toInt() }
-        if (step != lineSnapDeg) {
-            if (step != null) performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
-            lineSnapDeg = step
+    private fun moveHeld(h: SnapHeld, lx: Float, ly: Float, t: Long, batch: Boolean) {
+        val u = h.penAt(lx, ly, (t - strokeStart).coerceAtLeast(0L).toUInt(), aScale, density)
+        u.freed?.let { free ->
+            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+            listener?.onMessage(if (free) "Linie frei: rastet nicht mehr ein" else "Linie rastet wieder ein")
         }
-        val line = Shapes.line(lineAX, lineAY, lineAX + dx, lineAY + dy, linePressure, 0f, (t - strokeStart).toFloat())
-        samples = if (line.size > samples.size) line.copyOf(line.size * 2) else samples
-        System.arraycopy(line, 0, samples, 0, line.size)
-        count = line.size / 4
-        if (!batch) updateLive()
-    }
-
-    /**
-     * The pen at (lx, ly) while a snapped shape is held: the corner nearest where it snapped moves
-     * with the pen (after a little play, so the pen shifting as it lifts changes nothing), with a
-     * tick when a rectangle or ellipse becomes a square or circle.
-     */
-    private fun moveHeldShape(h: Shapes.HeldShape, lx: Float, ly: Float, t: Long, batch: Boolean) {
-        val dx = lx - shapeHeldX; val dy = ly - shapeHeldY
-        if (!shapeDragging) { if (hypot(dx, dy) * aScale < 6f) return; shapeDragging = true }
-        val out = h.drag(dx, dy, (t - strokeStart).toFloat())
-        if (h.square != shapeSquare) {
-            if (h.square) performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
-            shapeSquare = h.square
-        }
+        if (u.tick) performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
+        val out = u.samples?.let { floatsOf(it) } ?: return
         samples = if (out.size > samples.size) out.copyOf(out.size * 2) else samples
         System.arraycopy(out, 0, samples, 0, out.size)
         count = out.size / 4
         if (!batch) updateLive()
     }
 
-    /**
-     * A quick wiggle across a held line (three turns back and forth of 6 dp or more within
-     * 0.8 s) switches its angle snapping off, another one back on. [p]: the pen across the line
-     * (screen px), [t]: its time.
-     */
-    private fun wiggle(p: Float, t: Long) {
-        if (t < wiggleQuietUntil) return
-        val amp = 6f * density
-        when {
-            wiggleDir == 0 -> { wiggleHi = p; wiggleLo = p; wiggleDir = 2 }
-            wiggleDir == 2 -> {
-                wiggleHi = max(wiggleHi, p); wiggleLo = min(wiggleLo, p)
-                if (wiggleHi - p > amp) { wiggleDir = -1; wiggleLo = p } else if (p - wiggleLo > amp) { wiggleDir = 1; wiggleHi = p }
-            }
-            wiggleDir == 1 -> if (p > wiggleHi) wiggleHi = p else if (wiggleHi - p > amp) { wiggleDir = -1; wiggleLo = p; wiggleTurns.addLast(t) }
-            else -> if (p < wiggleLo) wiggleLo = p else if (p - wiggleLo > amp) { wiggleDir = 1; wiggleHi = p; wiggleTurns.addLast(t) }
-        }
-        while (wiggleTurns.isNotEmpty() && t - wiggleTurns.first() > 800) wiggleTurns.removeFirst()
-        if (wiggleTurns.size >= 3) {
-            lineFree = !lineFree
-            wiggleTurns.clear(); wiggleDir = 0
-            wiggleQuietUntil = t + 600
-            lineSnapDeg = null
-            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-            listener?.onMessage(if (lineFree) "Linie frei: rastet nicht mehr ein" else "Linie rastet wieder ein")
-        }
+    /** How far (page points) the pen may tremble and still rest: 6 px or a millimetre of glass (core snap). */
+    private fun stillPts(): Float = snapStill(aScale, resources.displayMetrics.xdpi / 25.4f)
+
+    private fun snapOptions() = FfiSnapOptions(Settings.shapes, Settings.arrows, tool == Tool.PEN)
+
+    /** The hold check runs when the core says it is due (the pen resting on: again and again). */
+    private fun holdLater() {
+        removeCallbacks(holdCheck)
+        val r = rest ?: return
+        val now = SystemClock.uptimeMillis() - strokeStart
+        postDelayed(holdCheck, (r.nextDue().toLong() - now).coerceAtLeast(1L))
     }
 
-    /** The pen rests mid-stroke: a recognisable shape replaces the stroke right away (with a tick). */
+    private fun holdDue() {
+        val r = rest ?: return
+        if (action != Action.INK || snapped || !Settings.shapes) return
+        val now = (SystemClock.uptimeMillis() - strokeStart).coerceAtLeast(0L).toUInt()
+        r.due(now, Settings.arrows)?.let { trySnap(arrows = it == 1.toUByte()) }
+        if (action == Action.INK && !snapped) holdLater()
+    }
+
+    /** The strokes near the one being drawn on [p] as lines for arrowheads (their ids alongside); none when it can't be a head. */
+    private fun snapLines(m: NotebookModel?, p: Placed?): Pair<List<String>, List<FfiLineStroke>> {
+        val st = p?.let { m?.sheets?.get(it.sheetId) } ?: return emptyList<String>() to emptyList()
+        if (!Settings.arrows || tool != Tool.PEN || count > 600) return emptyList<String>() to emptyList()
+        var x0 = Float.MAX_VALUE; var y0 = Float.MAX_VALUE; var x1 = -Float.MAX_VALUE; var y1 = -Float.MAX_VALUE
+        for (i in 0 until count) { x0 = min(x0, samples[i * 4]); x1 = max(x1, samples[i * 4]); y0 = min(y0, samples[i * 4 + 1]); y1 = max(y1, samples[i * 4 + 1]) }
+        val area = RectF(x0 - 200f, y0 - 200f, x1 + 200f, y1 + 200f)
+        val near = st.strokes.filter { it.id !in st.hidden && RectF.intersects(it.bounds, area) }
+        return near.map { it.id } to near.map { s -> FfiLineStroke(listOf(s.bounds.left, s.bounds.top, s.bounds.right, s.bounds.bottom), s.ends.toList()) }
+    }
+
     /**
-     * The pen rests: after half a second a shape ([arrows] false), after [ARROW_HOLD_MS] an arrow
+     * The pen rests: from half a second on a shape ([arrows] false), from 0.9 s an arrow
      * ([arrows] true: a head at a line's end — a V, a triangle, the second of two barbs — or an
-     * arrow drawn in one stroke). A head in the making is left alone by the shapes.
+     * arrow drawn in one stroke, else a shape after all). The core decides, as at pen-up.
      */
     private fun trySnap(arrows: Boolean) {
         if (action != Action.INK || snapped || !Settings.shapes || splitStroke || snapEdge != 0 || count < 5) return
         val m0 = model; val p0 = target
-        val heads = Settings.arrows && tool == Tool.PEN && m0 != null && p0 != null && count <= 600
-        val snap: Shapes.Shape = if (!arrows) {
-            // A triangle at a line's end becomes its head at once; a V waits for the longer hold.
-            val tri = if (heads) arrowHead(m0!!, p0!!, count, triangles = true) else null
-            if (tri != null) Shapes.Shape("arrow", tri)
-            else {
-                if (heads && (arrowHead(m0!!, p0!!, count) != null || barbPair(m0, p0, count) != null)) return
-                Shapes.detect(samples, count, still = 6f / aScale, arrows = false) ?: return
-            }
-        } else {
-            if (!Settings.arrows) return
-            val head = if (heads) arrowHead(m0!!, p0!!, count) ?: barbPair(m0, p0, count)?.let { (h, first) -> m0.deleteStrokes(p0.sheetId, listOf(first)); h } else null
-            head?.let { Shapes.Shape("arrow", it) } ?: Shapes.trimmed(samples, count, 6f / aScale)?.let { r -> Arrows.fromStroke(samples, r.first, r.last) }?.let { Shapes.Shape("arrow", it) } ?: return
-        }
-        val kind = snap.kind; val shape = snap.samples
-        val penX = samples[(count - 1) * 4]; val penY = samples[(count - 1) * 4 + 1]
+        val (ids, lines) = snapLines(m0, p0)
+        val snap = snapOnHold(arrows, bytesOf(samples, count * 4), stillPts(), lines, snapOptions()) ?: return
+        snap.delete?.let { i -> ids.getOrNull(i.toInt())?.let { id -> if (m0 != null && p0 != null) m0.deleteStrokes(p0.sheetId, listOf(id)) } }
+        val shape = floatsOf(snap.samples)
         // The laptop: the raw stroke ends here, the shape follows as a new one.
         sendLiveSamples(true)
         liveSent = 0; liveSeq = 0; liveStrokeId = System.nanoTime()
@@ -5288,20 +5162,10 @@ class NotebookView(context: Context) : View(context) {
         System.arraycopy(shape, 0, samples, 0, shape.size)
         count = shape.size / 4
         snapped = true
-        if (kind == "line") {
-            // Still holding: moving the pen now changes its length and angle (it stays straight).
-            lineHeld = true; liveHold = true
-            lineAX = samples[0]; lineAY = samples[1]; linePressure = samples[2]
-            // Across the line as snapped: where a wiggle is measured.
-            val ex = samples[(count - 1) * 4] - lineAX; val ey = samples[(count - 1) * 4 + 1] - lineAY
-            val l = hypot(ex, ey).coerceAtLeast(1e-3f)
-            lineNx = -ey / l; lineNy = ex / l
-            wiggleDir = 0; wiggleTurns.clear()
-        } else if (snap.corners != null || snap.ellipse != null) {
-            // Still holding a closed shape: dragging now changes its size (the corner by the pen follows).
-            shapeHeld = Shapes.HeldShape(snap, penX, penY); liveHold = true
-            shapeHeldX = penX; shapeHeldY = penY; shapeDragging = false; shapeSquare = false
-        }
+        // Still holding: moving the pen now changes a line's length and angle (it stays straight)
+        // or a closed shape's size (the corner by the pen follows).
+        held = snap.held
+        liveHold = held != null
         performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK)
         updateLive()
     }
@@ -5325,7 +5189,7 @@ class NotebookView(context: Context) : View(context) {
         count = 0
         splitStroke = true
         append(lx, ly, pr, t)
-        stillX = lx; stillY = ly
+        rest?.relocate(lx, ly)
     }
 
     /** What a scribble over the path (n samples) on [p]'s sheet could cover: strokes by their outline, pictures and graphs by their box. */
@@ -5345,7 +5209,7 @@ class NotebookView(context: Context) : View(context) {
     }
 
     private fun cancelInk() {
-        removeCallbacks(holdCheck); removeCallbacks(arrowCheck)
+        removeCallbacks(holdCheck)
         mapLoupe = false
         count = 0
         livePath.rewind()
@@ -5706,8 +5570,6 @@ class NotebookView(context: Context) : View(context) {
         /** A long live stroke's pieces: samples per piece, and how far the next goes back over it. */
         const val LIVE_CHUNK = 128
         const val LIVE_OVERLAP = 4
-        /** How long the pen rests before an arrow is tidied (shapes: half a second). */
-        const val ARROW_HOLD_MS = 900L
         /** One millimetre in page points. */
         const val MM = 72f / 25.4f
         /** Where the line one writes on sits in the frame (share of its height from the top). */

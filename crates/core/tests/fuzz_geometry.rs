@@ -170,11 +170,11 @@ fn shapes_arrows_and_snapping_take_any_stroke() {
             step("arrows::barb_pair");
             let _ = arrows::barb_pair(&pts, still, &lines);
             step("snap::on_hold");
-            let _ = snap::on_hold(snap::Hold::Shape, &pts, scale, &lines, o);
+            let _ = snap::on_hold(snap::Hold::Shape, &pts, snap::still(scale, r.nasty_f32()), &lines, o);
             step("snap::on_hold");
-            let _ = snap::on_hold(snap::Hold::Arrow, &pts, scale, &lines, o);
+            let _ = snap::on_hold(snap::Hold::Arrow, &pts, still, &lines, o);
             step("snap::on_lift");
-            let _ = snap::on_lift(&pts, scale, r.u64() as u32, &lines, o);
+            let _ = snap::on_lift(&pts, still, r.u64() as u32, &lines, o);
             step("snap::HeldLine::new");
             if let Some(mut hl) = snap::HeldLine::new(&pts) {
                 let _ = hl.free();
@@ -183,7 +183,9 @@ fn shapes_arrows_and_snapping_take_any_stroke() {
                 }
             }
             let mut rest = snap::Rest::new(r.nasty_f32(), r.nasty_f32(), 0);
-            let _ = rest.moved(r.nasty_f32(), r.nasty_f32(), r.u64() as u32, scale);
+            let _ = rest.moved(r.nasty_f32(), r.nasty_f32(), r.u64() as u32, still);
+            let _ = rest.due(r.u64() as u32, r.chance(50));
+            let _ = rest.next_due();
             let _ = rest.held_ms(r.u64() as u32);
         });
     }
