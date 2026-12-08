@@ -23,10 +23,13 @@ mod edit;
 mod formula;
 mod instruments;
 mod laser;
+mod present;
 mod search;
 mod snap;
 mod tape;
+mod toolbar;
 pub mod sync;
+mod webshare;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum N0teError {

@@ -57,14 +57,19 @@ const WIDE: f32 = 44.0;
 const GAP: f32 = 2.0;
 const DIVIDER: f32 = 13.0;
 
-/// How wide the tool group is at most (px): with every favourite there is and "+", so the bar
-/// keeps its rows (and its height) whatever tool is picked.
-pub fn tools_w(t: &Tablet) -> f32 {
-    let tools = 4.0 * TOOL + 2.0 * WIDE + 5.0 * GAP;
-    let colors = 6.0 * 30.0;
-    let widths = 4.0 * 32.0 + 3.0 * GAP;
-    let favs = (t.favourites.len().min(super::FAVOURITES_PAGE) as f32) * (32.0 + GAP) + TOOL;
-    tools + 2.0 * (GAP + DIVIDER + GAP) + colors + widths + GAP + DIVIDER + GAP + favs
+/// How wide pen-tool item `id` of the bar is (px; None: not one of the pens'), as many colours
+/// and widths as the bar shows; the favourites with every one there is (a page of them) and "+",
+/// so the bar keeps its rows (and its height) whatever tool is picked.
+pub fn item_w(t: &Tablet, bar: &n0te_core::toolbar::Bar, id: &str) -> Option<f32> {
+    let favs = t.favourites.len().min(super::FAVOURITES_PAGE) as f32;
+    Some(match id {
+        "pen" | "marker" | "laser" | "text" => TOOL,
+        "eraser" | "select" => WIDE,
+        "colors" => f32::from(bar.colors) * 30.0,
+        "widths" => f32::from(bar.widths) * (32.0 + GAP) - GAP,
+        "favourites" => favs * (32.0 + GAP) + TOOL,
+        _ => return None,
+    })
 }
 
 /// The eraser's icon: the area mode carries a small ring at its foot.
@@ -136,93 +141,108 @@ fn favourite<'a>(t: &Tablet, f: super::Favourite, on: bool, i: usize) -> Element
     crate::widgets::pointer(b).on_right(move |_| msg(Msg::RemoveFavourite(i))).into()
 }
 
-/// The tool group (ToolGroup): pen, marker, eraser, selection, laser, text | colours | widths |
-/// favourites. A second click on the pen, the eraser or the selection opens its menu, as does a
-/// right click on it (and on a colour or a width). There is no bucket: a colour dragged out of
-/// the bar into a closed area fills it.
-pub fn tools(app: &App) -> Vec<Element<'_, Message>> {
+/// A pen-tool item of the bar by its id (core toolbar.rs; as the Android app's ToolGroup): pen,
+/// marker, eraser, selection, laser, text, the colours, the widths, the favourites (empty for
+/// any other id). A second click on the pen, the eraser or the selection opens its menu, as
+/// does a right click on it (and on a colour or a width). There is no bucket: a colour dragged
+/// out of the bar into a closed area fills it.
+pub fn tool_item<'a>(app: &'a App, id: &str) -> Vec<Element<'a, Message>> {
     let t = &app.tablet;
     let menu = app.chrome.menu.map(|(m, _)| m);
-    let mut out: Vec<Element<'_, Message>> = Vec::new();
+    let mut out: Vec<Element<'a, Message>> = Vec::new();
     let tip = |e: Element<'static, Message>, label: &'static str| widgets::tip(e, label);
-    let pen_on = t.tool == Tool::Pen;
-    out.push(tip(
-        anchored(container(ui::tool(Glyph::Pen, pen_on, true).on_press(hover())).id(tool_id("pen")), move |b| if pen_on { open(Menu::Pen, b) } else { msg(Msg::Tool(Tool::Pen)) }).on_hold(|b| open(Menu::Pen, b)).into(),
-        tr("Stift · nochmal klicken: Stiftart"),
-    ));
-    out.push(tip(container(ui::tool(Glyph::Marker, t.tool == Tool::Marker, true).on_press(msg(Msg::Tool(Tool::Marker)))).id(tool_id("marker")).into(), tr("Marker")));
-    let eraser_on = t.tool == Tool::Eraser;
-    let tint = if eraser_on { p().chrome } else { p().text };
-    out.push(tip(
-        anchored(container(ui::round(eraser_icon(t.eraser_mode == EraserMode::Area, tint), WIDE, eraser_on).on_press(hover())).id(tool_id("eraser")), move |b| if eraser_on { open(Menu::Eraser, b) } else { msg(Msg::Tool(Tool::Eraser)) })
-            .on_hold(|b| open(Menu::Eraser, b))
-            .into(),
-        tr("Radierer"),
-    ));
-    let select_on = matches!(t.tool, Tool::Lasso | Tool::Rect | Tool::Snip | Tool::Space);
-    let tint = if select_on { p().chrome } else { p().text };
-    let last = app.chrome.select_last.unwrap_or(Tool::Lasso);
-    let shown = if select_on { t.tool } else { last };
-    out.push(tip(
-        anchored(container(ui::round(select_icon(shown, tint), WIDE, select_on).on_press(hover())).id(tool_id("select")), move |b| {
-            if select_on { open(Menu::Select, b) } else { msg(Msg::Tool(last)) }
-        })
-        .on_hold(|b| open(Menu::Select, b))
-        .into(),
-        tr("Auswahl"),
-    ));
-    // The laser: chosen, a click opens its look (colour, size, trail), as does a right click.
-    let laser_on = t.tool == Tool::Laser;
-    out.push(tip(
-        anchored(container(ui::tool(Glyph::Laser, laser_on, true).on_press(hover())).id(tool_id("laser")), move |b| if laser_on { open(Menu::Laser, b) } else { msg(Msg::Tool(Tool::Laser)) }).on_hold(|b| open(Menu::Laser, b)).into(),
-        tr("Laser · nochmal klicken: Farbe, Größe, Spur"),
-    ));
-    out.push(tip(container(ui::tool(Glyph::Text, t.tool == Tool::Text, true).on_press(msg(Msg::Tool(Tool::Text)))).id(tool_id("text")).into(), tr("Text: tippen schreibt")));
-    out.push(ui::bar_divider());
-    // Colours: a click picks, a right click opens the palettes (the menu says which colour),
-    // dragged out into a closed area a colour fills it.
-    let pal = pens::PALETTES[t.palette % pens::PALETTES.len()];
-    let mut colors = row![].spacing(0).align_y(Alignment::Center);
-    for (i, c) in pal.iter().enumerate() {
-        let on = i == t.color && matches!(t.tool, Tool::Pen | Tool::Marker) || (menu == Some(Menu::Color(i)));
-        let rgb = *c & 0x00FF_FFFF;
-        let swatch = anchored(ui::swatch(argb(*c | 0xFF00_0000), on).on_press(msg(Msg::Color(i))), |_| hover()).on_hold(move |b| open(Menu::Color(i), b));
-        let dragged = widgets::drag_source(swatch, move |at| Message::Chrome(crate::editor::Msg::ColorDrag(rgb, at)), move |at| Message::Chrome(crate::editor::Msg::ColorDrop(rgb, at)));
-        colors = colors.push(tip(container(dragged).id(tool_id(&format!("color-{i}"))).into(), tr("Farbe · in eine umrandete Fläche ziehen füllt sie")));
-    }
-    out.push(colors.into());
-    out.push(ui::bar_divider());
-    // Widths: a click picks, a right click opens its slider.
-    for (i, w) in t.widths.iter().enumerate() {
-        out.push(container(anchored(ui::width_dot(*w, i == t.width).on_press(msg(Msg::Width(i))), |_| hover()).on_hold(move |b| open(Menu::Width(i), b))).id(tool_id(&format!("width-{i}"))).into());
-    }
-    // Favourites: a click picks one, a right click lets it go, "+" keeps the tool as it is now.
-    // Six to a page; a swipe across them pages on (dots under them say where).
-    let now = t.current_favourite();
-    let addable = now.is_some_and(|f| !t.favourites.contains(&f)) && t.favourites.len() < MAX_FAVOURITES;
-    out.push(ui::bar_divider());
-    let (page, pages) = t.favourite_pages();
-    let first = page * super::FAVOURITES_PAGE;
-    let mut favs = row![].spacing(GAP).align_y(Alignment::Center);
-    for (i, f) in t.favourites.iter().enumerate().skip(first).take(super::FAVOURITES_PAGE) {
-        favs = favs.push(favourite(t, *f, now == Some(*f), i));
-    }
-    if pages > 1 {
-        let mut dots = row![].spacing(4);
-        for k in 0..pages {
-            let c = if k == page { p().accent } else { p().border };
-            dots = dots.push(container(Space::new()).width(4).height(4).style(move |_: &Theme| container::Style { background: Some(c.into()), border: Border { radius: 2.0.into(), ..Default::default() }, ..Default::default() }));
+    match id {
+        "pen" => {
+            let pen_on = t.tool == Tool::Pen;
+            out.push(tip(
+                anchored(container(ui::tool(Glyph::Pen, pen_on, true).on_press(hover())).id(tool_id("pen")), move |b| if pen_on { open(Menu::Pen, b) } else { msg(Msg::Tool(Tool::Pen)) }).on_hold(|b| open(Menu::Pen, b)).into(),
+                tr("Stift · nochmal klicken: Stiftart"),
+            ));
         }
-        let paged = column![favs, dots].spacing(1).align_x(Alignment::Center);
-        out.push(container(widgets::swipe(paged, |d| msg(Msg::FavouritePage(if d < 0 { 1 } else { -1 })))).id(tool_id("favourites")).into());
-    } else if !t.favourites.is_empty() {
-        out.push(container(favs).id(tool_id("favourites")).into());
-    }
-    // "+" keeps its place while it can't be used (another tool): the bar doesn't shift.
-    if addable {
-        out.push(tip(container(ui::tool(Glyph::Favorite, false, true).on_press(msg(Msg::AddFavourite))).id(tool_id("favourite")).into(), tr("Als Favorit merken · Rechtsklick entfernt")));
-    } else {
-        out.push(Space::new().width(TOOL).height(TOOL).into());
+        "marker" => out.push(tip(container(ui::tool(Glyph::Marker, t.tool == Tool::Marker, true).on_press(msg(Msg::Tool(Tool::Marker)))).id(tool_id("marker")).into(), tr("Marker"))),
+        "eraser" => {
+            let eraser_on = t.tool == Tool::Eraser;
+            let tint = if eraser_on { p().chrome } else { p().text };
+            out.push(tip(
+                anchored(container(ui::round(eraser_icon(t.eraser_mode == EraserMode::Area, tint), WIDE, eraser_on).on_press(hover())).id(tool_id("eraser")), move |b| if eraser_on { open(Menu::Eraser, b) } else { msg(Msg::Tool(Tool::Eraser)) })
+                    .on_hold(|b| open(Menu::Eraser, b))
+                    .into(),
+                tr("Radierer"),
+            ));
+        }
+        "select" => {
+            let select_on = matches!(t.tool, Tool::Lasso | Tool::Rect | Tool::Snip | Tool::Space);
+            let tint = if select_on { p().chrome } else { p().text };
+            let last = app.chrome.select_last.unwrap_or(Tool::Lasso);
+            let shown = if select_on { t.tool } else { last };
+            out.push(tip(
+                anchored(container(ui::round(select_icon(shown, tint), WIDE, select_on).on_press(hover())).id(tool_id("select")), move |b| {
+                    if select_on { open(Menu::Select, b) } else { msg(Msg::Tool(last)) }
+                })
+                .on_hold(|b| open(Menu::Select, b))
+                .into(),
+                tr("Auswahl"),
+            ));
+        }
+        // The laser: chosen, a click opens its look (colour, size, trail), as does a right click.
+        "laser" => {
+            let laser_on = t.tool == Tool::Laser;
+            out.push(tip(
+                anchored(container(ui::tool(Glyph::Laser, laser_on, true).on_press(hover())).id(tool_id("laser")), move |b| if laser_on { open(Menu::Laser, b) } else { msg(Msg::Tool(Tool::Laser)) }).on_hold(|b| open(Menu::Laser, b)).into(),
+                tr("Laser · nochmal klicken: Farbe, Größe, Spur"),
+            ))
+        }
+        "text" => out.push(tip(container(ui::tool(Glyph::Text, t.tool == Tool::Text, true).on_press(msg(Msg::Tool(Tool::Text)))).id(tool_id("text")).into(), tr("Text: tippen schreibt"))),
+        // Colours (as many as the bar shows): a click picks, a right click opens the palettes
+        // (the menu says which colour), dragged out into a closed area a colour fills it.
+        "colors" => {
+            let pal = pens::PALETTES[t.palette % pens::PALETTES.len()];
+            let mut colors = row![].spacing(0).align_y(Alignment::Center);
+            for (i, c) in pal.iter().enumerate().take(usize::from(app.settings.toolbar.colors)) {
+                let on = i == t.color && matches!(t.tool, Tool::Pen | Tool::Marker) || (menu == Some(Menu::Color(i)));
+                let rgb = *c & 0x00FF_FFFF;
+                let swatch = anchored(ui::swatch(argb(*c | 0xFF00_0000), on).on_press(msg(Msg::Color(i))), |_| hover()).on_hold(move |b| open(Menu::Color(i), b));
+                let dragged = widgets::drag_source(swatch, move |at| Message::Chrome(crate::editor::Msg::ColorDrag(rgb, at)), move |at| Message::Chrome(crate::editor::Msg::ColorDrop(rgb, at)));
+                colors = colors.push(tip(container(dragged).id(tool_id(&format!("color-{i}"))).into(), tr("Farbe · in eine umrandete Fläche ziehen füllt sie")));
+            }
+            out.push(colors.into());
+        }
+        // Widths (as many as the bar shows): a click picks, a right click opens its slider.
+        "widths" => {
+            for (i, w) in t.widths.iter().enumerate().take(usize::from(app.settings.toolbar.widths)) {
+                out.push(container(anchored(ui::width_dot(*w, i == t.width).on_press(msg(Msg::Width(i))), |_| hover()).on_hold(move |b| open(Menu::Width(i), b))).id(tool_id(&format!("width-{i}"))).into());
+            }
+        }
+        // Favourites: a click picks one, a right click lets it go, "+" keeps the tool as it is now.
+        // Six to a page; a swipe across them pages on (dots under them say where).
+        "favourites" => {
+            let now = t.current_favourite();
+            let addable = now.is_some_and(|f| !t.favourites.contains(&f)) && t.favourites.len() < MAX_FAVOURITES;
+            let (page, pages) = t.favourite_pages();
+            let first = page * super::FAVOURITES_PAGE;
+            let mut favs = row![].spacing(GAP).align_y(Alignment::Center);
+            for (i, f) in t.favourites.iter().enumerate().skip(first).take(super::FAVOURITES_PAGE) {
+                favs = favs.push(favourite(t, *f, now == Some(*f), i));
+            }
+            if pages > 1 {
+                let mut dots = row![].spacing(4);
+                for k in 0..pages {
+                    let c = if k == page { p().accent } else { p().border };
+                    dots = dots.push(container(Space::new()).width(4).height(4).style(move |_: &Theme| container::Style { background: Some(c.into()), border: Border { radius: 2.0.into(), ..Default::default() }, ..Default::default() }));
+                }
+                let paged = column![favs, dots].spacing(1).align_x(Alignment::Center);
+                out.push(container(widgets::swipe(paged, |d| msg(Msg::FavouritePage(if d < 0 { 1 } else { -1 })))).id(tool_id("favourites")).into());
+            } else if !t.favourites.is_empty() {
+                out.push(container(favs).id(tool_id("favourites")).into());
+            }
+            // "+" keeps its place while it can't be used (another tool): the bar doesn't shift.
+            if addable {
+                out.push(tip(container(ui::tool(Glyph::Favorite, false, true).on_press(msg(Msg::AddFavourite))).id(tool_id("favourite")).into(), tr("Als Favorit merken · Rechtsklick entfernt")));
+            } else {
+                out.push(Space::new().width(TOOL).height(TOOL).into());
+            }
+        }
+        _ => {}
     }
     out
 }

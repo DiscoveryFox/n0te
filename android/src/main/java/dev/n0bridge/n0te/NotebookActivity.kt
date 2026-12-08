@@ -49,6 +49,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -186,6 +187,8 @@ class NotebookActivity : ComponentActivity() {
     private var tick by mutableIntStateOf(0) // bumps when presets change, so swatches redraw
 
     private var settingsOpen = false
+    /** "Leiste anpassen" open over the notebook (held on the bar's empty spot or its ⚙). */
+    private var barEditing by mutableStateOf(false)
     /** The default paper when the settings were opened (new pages follow it only when it changed). */
     private var paperBeforeSettings = Settings.defaultPaper
 
@@ -296,6 +299,16 @@ class NotebookActivity : ComponentActivity() {
     /** A web page beside the notebook (a link followed in a PDF), or null; [webRect]: where. */
     private var web by mutableStateOf<WebPane?>(null)
     private var webRect by mutableStateOf(Area.NONE)
+    /** As a guest: the page the owner shares, beside the notebook in the web page's place (WebShare.kt), or null. */
+    private var seen by mutableStateOf<SharedPage?>(null)
+    /** Shares closed here by hand (✕): not opened again by themselves, a chip offers them. */
+    private val seenClosed = HashSet<ULong>()
+    /** Invites per notebook (any; any with write rights), asked when a web page opens: who could see it shared. */
+    private var webInvites by mutableStateOf<Map<String, Boolean>>(emptyMap())
+    private var webShareAsk by mutableStateOf<WebPane?>(null)
+    /** What stands in the split's other place (the web page, or the shared one) and which place it is. */
+    private val sideView: View? get() = web?.container ?: seen?.container
+    private val sideSlot: Int get() = web?.slot ?: seen?.slot ?: 1
     /** The shared toolbar's bounds: touching it doesn't change the active pane. */
     private var toolbarRect: androidx.compose.ui.geometry.Rect? = null
 
@@ -350,18 +363,18 @@ class NotebookActivity : ComponentActivity() {
             setBackgroundColor(android.graphics.Color.BLACK)
             onLaidOut = { r ->
                 if (r != slotRects) slotRects = r
-                // With a web page beside: the notebook has the other place.
-                val w = web
-                val mine = if (w != null && r.size == 2) listOf(r[1 - w.slot]) else r
+                // With a web page (or a shared one) beside: the notebook has the other place.
+                val side = sideView
+                val mine = if (side != null && r.size == 2) listOf(r[1 - sideSlot]) else r
                 if (mine != paneRects) paneRects = mine
-                val wr = if (w != null) r.getOrElse(w.slot) { Area.NONE } else Area.NONE
+                val wr = if (side != null) r.getOrElse(sideSlot) { Area.NONE } else Area.NONE
                 if (wr != webRect) webRect = wr
             }
             // Each pane's container in its pane's place (swapping changes the panes' order only).
             slotOf = { v ->
-                val w = web
-                if (w != null && v === w.container) w.slot
-                else panes.indexOfFirst { it.container === v }.let { i -> if (w != null && i == 0) 1 - w.slot else i }
+                val side = sideView
+                if (side != null && v === side) sideSlot
+                else panes.indexOfFirst { it.container === v }.let { i -> if (side != null && i == 0) 1 - sideSlot else i }
             }
         }
         // The design's type for all of it (the sidebar, dialogs and the status line had the system font).
@@ -462,6 +475,7 @@ class NotebookActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         web?.resume()
+        seen?.let { SyncHub.webWatch(it.notebook, true) }
         SyncHub.listen(syncListener)
         SyncHub.refreshGuests()
         // Changed elsewhere while paused (nobody listened): read it now, not only at the next change.
@@ -476,11 +490,7 @@ class NotebookActivity : ComponentActivity() {
         if (settingsOpen) {
             // Back from the settings: apply what changed.
             settingsOpen = false
-            if (!Settings.toolMarker && tool == NotebookView.Tool.MARKER) tool = NotebookView.Tool.PEN
-            if (!Settings.toolLasso && tool == NotebookView.Tool.LASSO) tool = NotebookView.Tool.PEN
-            if (!Settings.toolRuler) rulerOn = false
-            if (!Settings.toolLaser && tool == NotebookView.Tool.LASER) tool = NotebookView.Tool.PEN
-            if (!Settings.toolTape && tool == NotebookView.Tool.TAPE) tool = NotebookView.Tool.PEN
+            keepToolsInBar()
             Pencil.refresh()
             // Only when the default changed there: else every visit reset a grid notebook's new pages to lines.
             if (Settings.defaultPaper != paperBeforeSettings) panes.forEach { it.newPaper = Settings.defaultPaper }
@@ -491,6 +501,15 @@ class NotebookActivity : ComponentActivity() {
         }
     }
 
+    /** A tool whose button was taken out of the bar isn't kept on: the pen instead. */
+    private fun keepToolsInBar() {
+        if (!Settings.toolMarker && tool == NotebookView.Tool.MARKER) tool = NotebookView.Tool.PEN
+        if (!Settings.toolLasso && tool == NotebookView.Tool.LASSO) tool = NotebookView.Tool.PEN
+        if (!Settings.toolRuler) rulerOn = false
+        if (!Settings.toolLaser && tool == NotebookView.Tool.LASER) tool = NotebookView.Tool.PEN
+        if (!Settings.toolTape && tool == NotebookView.Tool.TAPE) tool = NotebookView.Tool.PEN
+    }
+
     override fun onPause() {
         if (isFinishing && laptopFollows) {
             SyncHub.laptop?.let { SyncHub.setFollow(it.id, false) }
@@ -498,6 +517,8 @@ class NotebookActivity : ComponentActivity() {
         }
         SyncHub.unlisten(syncListener)
         web?.pause()
+        // Away: no pictures of a shared page meanwhile (they come again with the newest).
+        seen?.let { SyncHub.webWatch(it.notebook, false) }
         remoteSeen.clear()
         for (p in panes) remoteSeen[p.nbId] = SyncHub.remoteChangeCount(p.nbId)
         if (SyncHub.openNotebook == mainPane?.nbId) SyncHub.openNotebook = null
@@ -512,6 +533,7 @@ class NotebookActivity : ComponentActivity() {
 
     override fun onDestroy() {
         dropWeb()
+        dropSeen()
         panes.forEach { it.inkOverlay.release() }
         Handwriting.offChange(handwritingListener)
         if (PdfTiles.listener === redraw) PdfTiles.listener = null
@@ -550,8 +572,8 @@ class NotebookActivity : ComponentActivity() {
     }
 
     private fun addPane(p: Pane, index: Int = panes.size) {
-        // A second notebook takes the web page's place.
-        if (panes.isNotEmpty()) dropWeb()
+        // A second notebook takes the web page's place (or the shared one's).
+        if (panes.isNotEmpty()) { dropWeb(); dropSeen() }
         val container = p.build()
         panes.add(index, p)
         splitLayout.addView(container, index)
@@ -616,6 +638,9 @@ class NotebookActivity : ComponentActivity() {
     private fun openWeb(from: Pane, url: String) {
         from.menu = null
         showAlone(null)
+        // A page the owner shares gives way (the chip offers it again).
+        panes.forEach { p -> SyncHub.webShares[p.nbId]?.let { seenClosed.add(it.id) } }
+        dropSeen()
         web?.let { it.closing = false; it.load(url); return }
         panes.firstOrNull { it !== from }?.let { closePane(it) }
         val w = WebPane(this, url) { u -> openOutside(u) }
@@ -646,6 +671,73 @@ class NotebookActivity : ComponentActivity() {
         splitLayout.removeView(w.container)
         w.destroy()
         splitLayout.requestLayout()
+    }
+
+    /**
+     * As a guest: the page the owner shares in a notebook on screen, beside it (WebShare.kt). It
+     * opens by itself when the place is free; closed by hand (or with a web page or a second
+     * notebook there) a chip offers it. Called whenever shares or panes change.
+     */
+    private fun showShares(open: Boolean = false) {
+        val e = panes.firstNotNullOfOrNull { p -> SyncHub.webShares[p.nbId]?.takeIf { SyncHub.joinedRole(p.nbId) != null } }
+        val s = seen
+        if (e == null) { dropSeen(); return }
+        if (s != null && s.notebook == e.notebook) {
+            if (s.id != e.id) { s.id = e.id; s.pictured = false }
+            s.update(e.url, e.title, e.by, e.w.toInt(), e.h.toInt())
+            return
+        }
+        if (!open && (e.id in seenClosed || web != null || panes.size > 1)) return
+        seenClosed.remove(e.id)
+        dropSeen()
+        val n = SharedPage(this, e.notebook, e.id)
+        n.update(e.url, e.title, e.by, e.w.toInt(), e.h.toInt())
+        n.background(Ui.Black.toArgb())
+        seen = n
+        // It takes the web page's place, or the other notebook's.
+        dropWeb()
+        panes.firstOrNull { it.nbId != e.notebook }?.let { closePane(it) }
+        showAlone(null)
+        splitLayout.addView(n.container)
+        splitLayout.requestLayout()
+        SyncHub.webWatch(e.notebook, true)
+    }
+
+    /** Takes the shared page away (here only: the owner goes on sharing). */
+    private fun dropSeen() {
+        val s = seen ?: return
+        seen = null
+        webRect = Area.NONE
+        splitLayout.removeView(s.container)
+        s.destroy()
+        SyncHub.webWatch(s.notebook, false)
+        splitLayout.requestLayout()
+    }
+
+    /** The web page beside, shared with the notebook's guests or no longer (asks first when guests may use it). */
+    private fun toggleWebShare(w: WebPane) {
+        w.sharer?.let { it.stop(); w.sharer = null; return }
+        val nb = panes.firstOrNull()?.nbId ?: return
+        if (webWriters(nb) && Settings.str("web_share_ok", "") != "1") { webShareAsk = w; return }
+        startWebShare(w, nb)
+    }
+
+    private fun startWebShare(w: WebPane, nb: String) {
+        WebSharer(w, nb, window).also { w.sharer = it }.start()
+        act.flash("Geteilt: deine Gäste sehen die Seite")
+    }
+
+    /** Guests in [nb] (here or at the laptop) or invites to it: someone a page could be shared with. */
+    private fun webGuests(nb: String) = SyncHub.joinedRole(nb) == null && SyncHub.engine != null && (SyncHub.guests.any { it.notebook == nb } || webInvites.containsKey(nb))
+    private fun webWriters(nb: String) = SyncHub.guests.any { it.notebook == nb && it.write } || webInvites[nb] == true
+
+    private fun refreshWebInvites() {
+        val e = SyncHub.engine ?: return
+        N0te.io.execute {
+            val list = runCatching { e.listInvites() }.getOrNull() ?: return@execute
+            val m = list.filter { !it.revoked }.groupBy { it.notebook }.mapValues { (_, v) -> v.any { it.role == uniffi.n0te_ffi.FfiRole.READ_WRITE } }
+            N0te.main.post { webInvites = m }
+        }
     }
 
     /** A link that leaves n0te (mail, phone, a page in the browser). */
@@ -774,6 +866,10 @@ class NotebookActivity : ComponentActivity() {
                         }
                     }
                 }
+                // With the notebook's guests, as a live picture (only when there are guests or invites).
+                androidx.compose.runtime.LaunchedEffect(w) { refreshWebInvites() }
+                val nb = panes.firstOrNull()?.nbId
+                if (nb != null && (w.sharer != null || webGuests(nb))) Btn(Glyph.CAST, if (w.sharer != null) "Teilen beenden" else "Mit Gästen teilen", selected = w.sharer != null) { toggleWebShare(w) }
                 Btn(Glyph.SHARE, "Teilen") { shareWeb(w) }
                 // In the browser: its own icon (Chrome, Firefox, …), else a globe.
                 val app = browserApp
@@ -784,6 +880,8 @@ class NotebookActivity : ComponentActivity() {
                 Btn(Glyph.SWAP, "Seiten tauschen") { swapPanes() }
                 Btn(Glyph.CLOSE, "Schließen") { closeWeb() }
             }
+            // Shared: what guests can do there, and stop (the page has a red frame meanwhile).
+            w.sharer?.let { sh -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { SharedMarker(webWriters(sh.notebook)) { toggleWebShare(w) } } }
             // Loading: a thin line under the bar.
             Box(Modifier.padding(horizontal = 22.dp).height(2.dp).fillMaxWidth()) {
                 if (w.loading && w.progress in 1..99) Box(Modifier.fillMaxWidth(w.progress / 100f).height(2.dp).clip(RoundedCornerShape(1.dp)).background(Ui.Red))
@@ -852,6 +950,13 @@ class NotebookActivity : ComponentActivity() {
             splitLayout.requestLayout()
             return
         }
+        seen?.let { s ->
+            s.slot = 1 - s.slot
+            split = 1f - split
+            splitLayout.fraction = split
+            splitLayout.requestLayout()
+            return
+        }
         if (panes.size < 2) return
         val a = panes[0]
         panes.removeAt(0)
@@ -891,10 +996,11 @@ class NotebookActivity : ComponentActivity() {
         if (old === p) return
         mainPane = p
         publishOpen()
-        old?.view?.followDevice = null
+        // (A pane led by the owner keeps following it.)
+        old?.let { it.view.followDevice = it.ledBy }
         val laptop = SyncHub.laptop?.takeIf { it.online }
-        if (laptop != null && (laptopFollows || following != null) && old?.nbId != p.nbId) SyncHub.requestOpen(laptop.id, p.nbId)
-        p.view.followDevice = following
+        if (laptop != null && (laptopFollows || following == laptop.id) && old?.nbId != p.nbId) SyncHub.requestOpen(laptop.id, p.nbId)
+        p.view.followDevice = p.ledBy ?: following
         p.view.pushPresence()
     }
 
@@ -904,6 +1010,7 @@ class NotebookActivity : ComponentActivity() {
     private fun publishOpen() {
         SyncHub.openNotebook = mainPane?.nbId ?: panes.firstOrNull()?.nbId
         SyncHub.openNotebooks = panes.map { it.nbId }.toSet()
+        showShares()
     }
 
     /**
@@ -921,6 +1028,14 @@ class NotebookActivity : ComponentActivity() {
 
     /** Sync events to the panes showing that notebook; following the laptop is the main pane's. */
     private fun onSync(e: uniffi.n0te_ffi.FfiSyncEvent) {
+        when (e) {
+            // A shared web page (WebShare.kt): the owner's, shown beside; a guest's input for this tablet's.
+            is uniffi.n0te_ffi.FfiSyncEvent.WebShare -> { showShares(); return }
+            is uniffi.n0te_ffi.FfiSyncEvent.WebFrame -> { seen?.takeIf { it.notebook == e.notebook && it.id == e.id }?.frame(e.seq.toLong(), e.jpeg); return }
+            is uniffi.n0te_ffi.FfiSyncEvent.WebInput -> { web?.sharer?.takeIf { it.notebook == e.notebook }?.inject(e.input); return }
+            is uniffi.n0te_ffi.FfiSyncEvent.GuestJoined, is uniffi.n0te_ffi.FfiSyncEvent.GuestLeft -> if (web != null) refreshWebInvites()
+            else -> {}
+        }
         when (e) {
             is uniffi.n0te_ffi.FfiSyncEvent.FollowRequest, is uniffi.n0te_ffi.FfiSyncEvent.DeviceOffline -> mainPane?.onSync(e)
             else -> panes.toList().forEach { it.onSync(e) }
@@ -975,12 +1090,36 @@ class NotebookActivity : ComponentActivity() {
                                 w.topRoom(room.toInt())
                             })
                             if (webSnip) SnipOverlay(w, roomTop, Modifier.fillMaxSize())
+                            // Shared with guests: a red frame around the card (outside the page, so not in its pictures).
+                            if (w.sharer != null) Box(Modifier.padding(top = (with(density) { roomTop.toDp() } - 3.dp).coerceAtLeast(0.dp), start = 5.dp, end = 5.dp, bottom = 5.dp).fillMaxSize()
+                                .border(3.dp, Ui.Red, RoundedCornerShape(19.dp)))
                         }
                     }
                 }
             }
+            // As a guest: the page the owner shares, its bar over its picture (WebShare.kt).
+            seen?.let { s ->
+                androidx.compose.runtime.key(s) {
+                    val r = webRect
+                    if (!r.isEmpty) {
+                        val bg = Ui.Black.toArgb()
+                        androidx.compose.runtime.SideEffect { s.background(bg) }
+                        Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(r.left, r.top) }.size(with(density) { r.width().toDp() }, with(density) { r.height().toDp() })) {
+                            val gap = with(density) { 4.dp.toPx() }
+                            SharedBar(s, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp, start = 10.dp, end = 10.dp).onGloballyPositioned { c ->
+                                s.topRoom((c.boundsInRoot().bottom - r.top + gap).toInt())
+                            }) { seenClosed.add(s.id); dropSeen() }
+                        }
+                    }
+                }
+            }
+            // As a guest, a shared page that isn't beside the notebook: offered.
+            if (seen == null) panes.firstNotNullOfOrNull { p -> SyncHub.webShares[p.nbId]?.takeIf { SyncHub.joinedRole(p.nbId) != null } }?.let { e ->
+                SharedOffer(e.by, Modifier.align(Alignment.BottomCenter).padding(bottom = 64.dp)) { showShares(open = true) }
+            }
+            webShareAsk?.let { w -> WebShareConfirm(onClose = { webShareAsk = null }) { webShareAsk = null; Settings.set("web_share_ok", "1"); panes.firstOrNull()?.let { startWebShare(w, it.nbId) } } }
             val sr = slotRects
-            if ((isSplit || web != null) && sr.size == 2) SplitDivider(sr[0], sr[1])
+            if ((isSplit || sideView != null) && sr.size == 2) SplitDivider(sr[0], sr[1])
             // A page dragged out of the outline: where it would open beside (bright when it would).
             panes.firstOrNull { p -> p.dragNode != null && p.dragMoved && p.rows.any { it is FfiOutlineRow.Sheet && it.node == p.dragNode } }?.let { src ->
                 val si = panes.indexOf(src)
@@ -1003,8 +1142,9 @@ class NotebookActivity : ComponentActivity() {
                 // With a web page beside: compact, over the notebook only (it glides there and back).
                 val w = web
                 val full = slotRects.takeIf { it.isNotEmpty() }?.let { rs -> Area(0, 0, rs.maxOf { it.right }, rs.maxOf { it.bottom }) }
-                val over = if (w != null && !w.closing && paneRects.size == 1) paneRects[0] else full
-                val compact = w != null && !w.closing
+                val sideOpen = (w != null && !w.closing) || seen != null
+                val over = if (sideOpen && paneRects.size == 1) paneRects[0] else full
+                val compact = sideOpen
                 // Glides when the web page comes or goes; follows at once otherwise (turning the
                 // tablet, dragging the divider), and starts where it is (no growing in).
                 val leftA = remember { androidx.compose.animation.core.Animatable(-1f) }
@@ -1031,6 +1171,7 @@ class NotebookActivity : ComponentActivity() {
                     }, compact)
                 }
             }
+            if (barEditing) BarEditorDialog { barEditing = false; keepToolsInBar(); applyTools(); tick++ }
             // The colour being dragged to fill: a drop of it under the finger.
             colorDrop?.let { d ->
                 Box(Modifier.offset { androidx.compose.ui.unit.IntOffset((d.at.x - 20.dp.toPx()).toInt(), (d.at.y - 20.dp.toPx()).toInt()) }.size(40.dp)
@@ -1071,9 +1212,10 @@ class NotebookActivity : ComponentActivity() {
                     when (val rel = SplitGeometry.release(split)) {
                         is SplitGeometry.Release.Close -> {
                             val w = web
+                            val shared = seen
                             when {
-                                w == null -> panes.getOrNull(rel.pane)?.let { closePane(it) }
-                                rel.pane == w.slot -> closeWeb()
+                                w == null && shared == null -> panes.getOrNull(rel.pane)?.let { closePane(it) }
+                                rel.pane == sideSlot -> if (w != null) closeWeb() else if (shared != null) { seenClosed.add(shared.id); dropSeen() }
                                 // The notebook doesn't close for the web page: it keeps a little room.
                                 else -> { split = if (rel.pane == 0) SplitGeometry.CLOSE_AT else 1f - SplitGeometry.CLOSE_AT; splitLayout.fraction = split }
                             }
@@ -1086,7 +1228,7 @@ class NotebookActivity : ComponentActivity() {
                 change.consume()
                 at += if (across) d.x else d.y
                 split = (at / totalNow).coerceIn(0.05f, 0.95f)
-                closingPane = SplitGeometry.closing(split).let { c -> web?.let { w -> if (c >= 0 && c != w.slot) -1 else c } ?: c }
+                closingPane = SplitGeometry.closing(split).let { c -> if (sideView != null && c >= 0 && c != sideSlot) -1 else c }
                 splitLayout.fraction = split.coerceIn(0.1f, 0.9f)
             }
         }
@@ -1486,6 +1628,8 @@ class NotebookActivity : ComponentActivity() {
                 PdfOcr.start(m.nb)
                 // Opened because the owner summoned us: go where it looks (after the camera is set).
                 SyncHub.takeSummon(nbId)?.let { e -> view.postDelayed({ summonedTo(e) }, 500) }
+                // Opened while the owner leads: following at once.
+                SyncHub.led[nbId]?.let { applyLead(it) }
                 // New pages get this notebook's paper (as created), not the global default.
                 m.placed.firstOrNull { it.side == 0 && !it.isBoard && it.spec.pdfBlob == null && it.spec.background != FfiBackground.TEXT }?.let { newPaper = it.spec.background }
                 // Where it was left last time (page, zoom, position); else the first page at the default size.
@@ -1987,7 +2131,7 @@ class NotebookActivity : ComponentActivity() {
                     val own = SyncHub.devices.any { it.id == e.device }
                     if (SyncHub.isGuest(e.device)) guestPages = guestPages + (e.device to sheet)
                     if (!own && !Settings.guestFrames) {
-                        if (view.followDevice == e.device) view.lookAt(sheet, android.graphics.RectF(v[0], v[1], v[2], v[3]))
+                        if (view.followDevice == e.device) view.followTo(sheet, android.graphics.RectF(v[0], v[1], v[2], v[3]))
                         return
                     }
                     val name = SyncHub.nameOf(e.device)
@@ -2003,14 +2147,20 @@ class NotebookActivity : ComponentActivity() {
                 // The owner brings this view to its own (the main pane's, when the notebook is open twice).
                 is uniffi.n0te_ffi.FfiSyncEvent.Summoned -> if (e.notebook == id && presenceOwner(id) === this) summonedTo(e)
                 is uniffi.n0te_ffi.FfiSyncEvent.GuestWaiting -> if (e.notebook == id && e.on && leads) flash("${e.name} möchte herein · tippe unten rechts auf „wartet“")
-                is uniffi.n0te_ffi.FfiSyncEvent.GuestLeft -> if (e.notebook == id) { guestPages = guestPages - e.device; view.hideRemote(e.device) }
+                is uniffi.n0te_ffi.FfiSyncEvent.GuestLeft -> if (e.notebook == id) {
+                    guestPages = guestPages - e.device; view.hideRemote(e.device)
+                    // Following a guest who left ends.
+                    if (following == e.device) { following = null; view.followDevice = ledBy }
+                }
+                // As a guest: the owner leads this view, or let go.
+                is uniffi.n0te_ffi.FfiSyncEvent.Led -> if (e.notebook == id) applyLead(SyncHub.led[id])
                 is uniffi.n0te_ffi.FfiSyncEvent.LiveErase -> if (e.notebook == id) view.remoteErase(e.sheet, e.ids)
                 // Pointers: own devices', the owner's and guests' (each in its colour).
                 is uniffi.n0te_ffi.FfiSyncEvent.LiveCancel -> if (e.notebook == id) view.remoteCancel(e.device, e.stroke.toLong())
                 is uniffi.n0te_ffi.FfiSyncEvent.Laser -> if (e.notebook == id) view.remoteLaser(e.who, e.sheet, e.samples.toFloatArray(), e.down, e.guest)
                 is uniffi.n0te_ffi.FfiSyncEvent.FollowRequest -> {
                     following = if (e.on) e.device else null
-                    view.followDevice = following
+                    view.followDevice = ledBy ?: following
                     // The laptop leads now: it stopped following this view when it asked.
                     if (e.on) laptopFollows = false
                     flash(if (e.on) "Folgt dem Laptop" else "Folgen beendet")
@@ -2018,7 +2168,7 @@ class NotebookActivity : ComponentActivity() {
                 is uniffi.n0te_ffi.FfiSyncEvent.DeviceOffline -> if (e.id == following || laptopFollows) {
                     // Gone (or restarting): nobody follows anyone any more.
                     following = null
-                    view.followDevice = null
+                    view.followDevice = ledBy
                     laptopFollows = false
                 }
                 is uniffi.n0te_ffi.FfiSyncEvent.AccessRevoked -> if (e.notebook == id && leads) flash("Die Einladung wurde widerrufen")
@@ -2441,15 +2591,28 @@ class NotebookActivity : ComponentActivity() {
                 // Slide mode (Slides.kt): presenting shows only its controls.
                 slides?.let { s ->
                     @Suppress("UNUSED_VARIABLE") val moved = modelTick
+                    @Suppress("UNUSED_VARIABLE") val ticked = tick
                     val list = Slides.list(model?.placed.orEmpty(), Slides.sides)
                     val i = list.indexOf(s.sheet)
                     if (s.present) {
-                        PresentControls(Slides.counter(list, s.sheet), i > 0, i in 0 until list.size - 1,
-                            when (tool) { NotebookView.Tool.PEN -> 0; NotebookView.Tool.LASER -> 1; NotebookView.Tool.ERASER -> 2; else -> -1 }, { turnSlide(it) },
-                            { t -> tool = when (t) { 1 -> NotebookView.Tool.LASER; 2 -> NotebookView.Tool.ERASER; else -> NotebookView.Tool.PEN }; applyTools() }, { stopSlides(true) })
+                        val inking = tool == NotebookView.Tool.PEN || tool == NotebookView.Tool.MARKER
+                        val pen = Slides.Pen(Tools.inks.toList(), if (inking && freeInk == null) colorIdx else -1, Tools.widths.toList(), if (freeWidth == null) widthIdx else -1)
+                        // A colour or width picked while presenting: the pen as in the bar (the editor shows it afterwards).
+                        val ink = { if (!inking) tool = NotebookView.Tool.PEN; applyTools(); tick++ }
+                        PresentControls(stage, Slides.counter(list, s.sheet), i > 0, i in 0 until list.size - 1,
+                            when (tool) { NotebookView.Tool.PEN -> 0; NotebookView.Tool.LASER -> 1; NotebookView.Tool.ERASER -> 2; else -> -1 },
+                            pen, Slides.fit, Slides.hide, presentWake, Slides.Actions(
+                                turn = { turnSlide(it) },
+                                pick = { t -> tool = when (t) { 1 -> NotebookView.Tool.LASER; 2 -> NotebookView.Tool.ERASER; else -> NotebookView.Tool.PEN }; applyTools() },
+                                pickInk = { c -> colorIdx = c; freeInk = null; ink() },
+                                pickWidth = { w -> widthIdx = w; freeWidth = null; ink() },
+                                setFit = { f -> setSlideFit(f) },
+                                setHide = { h -> setSlideHide(h) },
+                                laserHold = { view.invalidate() },
+                                stop = { stopSlides(true) }))
                         return@Box
                     }
-                    SlideBar(Slides.counter(list, s.sheet), i > 0, i in 0 until list.size - 1, Modifier.align(Alignment.BottomCenter).padding(bottom = 64.dp), { turnSlide(it) }, { startSlides(true) }, { stopSlides(false) })
+                    SlideBar(Slides.counter(list, s.sheet), i > 0, i in 0 until list.size - 1, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 14.dp), { turnSlide(it) }, { startSlides(true) }, { stopSlides(false) })
                 }
                 if (headUp) PaneHead(Modifier.align(Alignment.TopCenter).padding(top = barDp + 8.dp))
                 val sideTop = maxOf(barDp + 8.dp, 16.dp) + (if (headUp) 48.dp else 0.dp)
@@ -2530,10 +2693,11 @@ class NotebookActivity : ComponentActivity() {
                     if (inBoard || currentIsBoard) BoardChip()
                     GuestChip()
                     LiveChip()
-                    following?.let {
-                        // Tap: stop following (moving the page by hand stops it too).
-                        Text(Voice.cased("● Folgt ${SyncHub.nameOf(it)}"), color = Ui.OnAccent, fontSize = 11.sp, fontFamily = Voice.metaFont, fontWeight = FontWeight.Bold,
-                            modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(Ui.Red).clickable { following = null; view.followDevice = null }.padding(horizontal = 10.dp, vertical = 5.dp))
+                    // Led by the owner: can't be stopped here. Following: tap stops it (moving the
+                    // page by hand stops it too).
+                    Follow.chip(ledBy?.let { SyncHub.nameOf(it) }, following?.let { SyncHub.nameOf(it) })?.let { (label, stoppable) ->
+                        Text(Voice.cased(label), color = Ui.OnAccent, fontSize = 11.sp, fontFamily = Voice.metaFont, fontWeight = FontWeight.Bold,
+                            modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(Ui.Red).then(if (stoppable) Modifier.clickable { following = null; view.followDevice = null } else Modifier).padding(horizontal = 10.dp, vertical = 5.dp))
                     }
                     if (Settings.showZoom) ZoomChip()
                     PageChip(Modifier)
@@ -3471,6 +3635,10 @@ class NotebookActivity : ComponentActivity() {
                 Settings.set("slides_sides", !Slides.sides); tick++
                 slides?.let { s -> model?.let { m -> if (s.sheet !in Slides.list(m.placed, Slides.sides)) m.placed.firstOrNull { it.sheetId == s.sheet }?.let { p -> m.placed.firstOrNull { it.node == p.mainNode }?.let { showSlide(it.sheetId) } } } }
             }
+            // Presenting: how the slide fills the screen, the controls fading.
+            Section("Präsentieren: Folie anpassen")
+            FitChips(Slides.fit) { setSlideFit(it) }
+            Item(Glyph.HAND, "Knöpfe ausblenden", trailing = if (Slides.hide) "AN" else "AUS") { setSlideHide(!Slides.hide) }
             MenuDivider()
             if (!inBoard) {
                 Section("Standard beim Öffnen")
@@ -3678,25 +3846,32 @@ class NotebookActivity : ComponentActivity() {
         @Composable
         fun Toolbar(modifier: Modifier, compact: Boolean = false) {
             androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
-                // One bar when everything fits the width (measured, not guessed: favourites and
-                // the tape make it wider), else two rows; rows that still don't fit slide
-                // sideways, so "+" and "Teilen" at the end are never cut off. Compact (a web page
-                // beside) is always two rows.
+                // As the user arranged it (Leiste anpassen, core toolbar.rs): one bar when
+                // everything fits the width (measured, not guessed: favourites and the tape make
+                // it wider), else two rows as split there (the pens below by default); rows that
+                // still don't fit slide sideways, so nothing at the end is ever cut off. Compact
+                // (a web page beside) is always two rows; "Immer eine Leiste" always one.
+                // Holding an empty spot of it opens the editor.
                 val fit = Modifier.widthIn(max = maxWidth - 16.dp)
                 val room = maxWidth - 16.dp
+                val bar = Settings.toolbar
+                val hold = { barEditing = true }
                 Column(modifier.align(Alignment.TopCenter).animateContentSize(androidx.compose.animation.core.tween(300)), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     val texting = textEdit != null
                     if (readOnly) {
                         // A guest who may only read: no tools, a clear note instead.
-                        Bar(fit, true) { NavGroup(); Divider(); ReadOnlyNote() }
+                        val nav = remember(bar) { uniffi.n0te_ffi.toolbarRows(bar, BarItems.nav, false, false).firstOrNull().orEmpty() }
+                        Bar(fit, true) { nav.forEach { BarItem(it) }; Divider(); ReadOnlyNote() }
                     } else {
-                        OneOrTwoRows(
+                        val one = remember(bar, texting) { uniffi.n0te_ffi.toolbarRows(bar, BarItems.has, false, texting).firstOrNull().orEmpty() }
+                        val two = remember(bar, texting) { uniffi.n0te_ffi.toolbarRows(bar, BarItems.has, true, texting) }
+                        if (bar.oneRow) Bar(fit, true, onHold = hold) { one.forEach { BarItem(it) } }
+                        else OneOrTwoRows(
                             room = if (compact) 0.dp else room,
-                            one = { Bar { NavGroup(); Divider(); if (texting) TextTools() else ToolGroup(); Divider(); HistoryGroup() } },
+                            one = { Bar(onHold = hold) { one.forEach { BarItem(it) } } },
                             two = {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Bar(fit, true) { NavGroup(); Divider(); HistoryGroup() }
-                                    Bar(fit, true) { if (texting) TextTools() else ToolGroup() }
+                                    two.forEach { r -> Bar(fit, true, onHold = hold) { r.forEach { BarItem(it) } } }
                                 }
                             },
                         )
@@ -3720,54 +3895,80 @@ class NotebookActivity : ComponentActivity() {
         }
 
         @Composable
-        fun Bar(fit: Modifier = Modifier, scroll: Boolean = false, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+        fun Bar(fit: Modifier = Modifier, scroll: Boolean = false, onHold: (() -> Unit)? = null, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
             Row(
-                fit.bar(24f).then(if (scroll) Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()) else Modifier).padding(horizontal = 8.dp, vertical = 6.dp),
+                fit.bar(24f).then(if (scroll) Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()) else Modifier)
+                    // (The buttons take their own presses: only an empty spot is held here.)
+                    .then(if (onHold != null) Modifier.pointerInput(Unit) { detectTapGestures(onLongPress = { onHold() }) } else Modifier)
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)
             ) { content() }
         }
 
+        /** One item of the bar by its id (core toolbar.rs), a divider ("|") or the text tools. */
         @Composable
-        fun androidx.compose.foundation.layout.RowScope.NavGroup() {
-            IconBtn(Glyph.BACK) { model?.flush(); finish() }
-            IconBtn(Glyph.MENU, selected = sidebar) { sidebar = !sidebar; held = null; inlineRename = null; confirmDelete = null }
-            // The title takes what room is left (the tools come first).
-            // Always as wide: a long or short title never moves the tools.
-            Text(title, color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.width(132.dp).padding(horizontal = 6.dp))
-            IconBtn(Glyph.SETTINGS) { openSettings() }
-            // ⧉: another notebook (or this one again) beside this one.
-            IconBtn(Glyph.SPLIT, selected = menu == "split", key = "split") { menu = if (menu == "split") null else "split" }
+        fun androidx.compose.foundation.layout.RowScope.BarItem(id: String) {
+            @Suppress("UNUSED_VARIABLE") val t = tick
+            when (id) {
+                "|" -> Divider()
+                // While a text box is typed in: its formatting where the pens are.
+                "text_tools" -> TextTools()
+                "back" -> IconBtn(Glyph.BACK) { model?.flush(); finish() }
+                "outline" -> IconBtn(Glyph.MENU, selected = sidebar) { sidebar = !sidebar; held = null; inlineRename = null; confirmDelete = null }
+                // The title takes what room is left (the tools come first).
+                // Always as wide: a long or short title never moves the tools.
+                "title" -> Text(title, color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.width(132.dp).padding(horizontal = 6.dp))
+                // Held: the bar's editor (Leiste anpassen).
+                "settings" -> IconBtn(Glyph.SETTINGS, onLongClick = { barEditing = true }) { openSettings() }
+                // ⧉: another notebook (or this one again) beside this one.
+                "split" -> IconBtn(Glyph.SPLIT, selected = menu == "split", key = "split") { menu = if (menu == "split") null else "split" }
+                // Pen: tap selects it (tap again or hold for the pen type).
+                "pen" -> IconBtn(Glyph.PEN, selected = tool == NotebookView.Tool.PEN, key = "pen",
+                    onLongClick = { menu = "pen" }) { if (tool == NotebookView.Tool.PEN) menu = "pen" else { tool = NotebookView.Tool.PEN; applyTools() } }
+                "marker" -> IconBtn(Glyph.MARKER, selected = tool == NotebookView.Tool.MARKER) { tool = NotebookView.Tool.MARKER; applyTools() }
+                // Masking tape: tap selects it (tap again or hold: open or cover all, take this page's off).
+                "tape" -> IconBtn(Glyph.TAPE, selected = tool == NotebookView.Tool.TAPE, key = "tape", onLongClick = { menu = "tape" }) {
+                    if (tool == NotebookView.Tool.TAPE) menu = "tape" else { tool = NotebookView.Tool.TAPE; applyTools(); flash("Abdeckband: ziehen legt ein Band, antippen deckt auf") }
+                }
+                "eraser" -> EraserBtn()
+                "select" -> SelectBtn()
+                // Laser: tap selects it (tap again or hold: its colour, size and trail).
+                "laser" -> IconBtn(Glyph.LASER, selected = tool == NotebookView.Tool.LASER, key = "laser", onLongClick = { menu = "laser" }) {
+                    if (tool == NotebookView.Tool.LASER) menu = "laser" else { tool = NotebookView.Tool.LASER; applyTools() }
+                }
+                "text" -> IconBtn(Glyph.TEXT, selected = tool == NotebookView.Tool.TEXT) { tool = NotebookView.Tool.TEXT; applyTools(); flash("Text: tippen schreibt, ziehen verschiebt") }
+                "colors" -> Colors()
+                "widths" -> Widths()
+                "favourites" -> Favourites()
+                "undo" -> IconBtn(Glyph.UNDO, enabled = canUndo) { model?.undo() }
+                "redo" -> IconBtn(Glyph.REDO, enabled = canRedo) { model?.redo() }
+                // Pen-only (default) vs. finger drawing.
+                "hand" -> IconBtn(Glyph.HAND, selected = !penOnly) { penOnly = !penOnly; applyTools() }
+                // The instrument: tap lays it down / takes it away, hold picks which one.
+                "instrument" -> IconBtn(INSTRUMENTS.getOrNull(instrument)?.first ?: Glyph.RULER, selected = rulerOn, key = "instrument", onLongClick = { menu = "instrument" }) { rulerOn = !rulerOn; applyTools() }
+                // Always in its place (greyed in a board, where it doesn't write); a board is opened
+                // and left with its chip at the bottom, so nothing here comes and goes.
+                "loupe" -> IconBtn(Glyph.LOUPE, selected = loupe, enabled = !inBoard) { toggleLoupe() }
+                "add" -> IconBtn(Glyph.PLUS, selected = menu == "add", key = "add") { menu = if (menu == "add") null else "add" }
+                "share" -> IconBtn(Glyph.SHARE, selected = menu == "export", key = "export") { menu = if (menu == "export") null else "export" }
+            }
         }
 
+        /**
+         * Colours (as many of the palette's as the bar shows): tap picks, hold changes the colour,
+         * swipe sideways switches the palette (the swatches slide over to the next palette), drag
+         * one down into a closed area to fill it.
+         */
         @Composable
-        fun ToolGroup() {
-            @Suppress("UNUSED_VARIABLE") val t = tick
-            // Pen: tap selects it (tap again or hold for the pen type).
-            IconBtn(Glyph.PEN, selected = tool == NotebookView.Tool.PEN, key = "pen",
-                onLongClick = { menu = "pen" }) { if (tool == NotebookView.Tool.PEN) menu = "pen" else { tool = NotebookView.Tool.PEN; applyTools() } }
-            if (Settings.toolMarker) IconBtn(Glyph.MARKER, selected = tool == NotebookView.Tool.MARKER) { tool = NotebookView.Tool.MARKER; applyTools() }
-            // Masking tape: tap selects it (tap again or hold: open or cover all, take this page's off).
-            if (Settings.toolTape) IconBtn(Glyph.TAPE, selected = tool == NotebookView.Tool.TAPE, key = "tape", onLongClick = { menu = "tape" }) {
-                if (tool == NotebookView.Tool.TAPE) menu = "tape" else { tool = NotebookView.Tool.TAPE; applyTools(); flash("Abdeckband: ziehen legt ein Band, antippen deckt auf") }
-            }
-            EraserBtn()
-            if (Settings.toolLasso) SelectBtn()
-            // Laser: tap selects it (tap again or hold: its colour, size and trail).
-            if (Settings.toolLaser) IconBtn(Glyph.LASER, selected = tool == NotebookView.Tool.LASER, key = "laser", onLongClick = { menu = "laser" }) {
-                if (tool == NotebookView.Tool.LASER) menu = "laser" else { tool = NotebookView.Tool.LASER; applyTools() }
-            }
-            IconBtn(Glyph.TEXT, selected = tool == NotebookView.Tool.TEXT) { tool = NotebookView.Tool.TEXT; applyTools(); flash("Text: tippen schreibt, ziehen verschiebt") }
-            Divider()
-            // Colours: tap picks, hold changes the colour, swipe sideways switches the palette (the
-            // swatches slide over to the next palette), drag one down into a closed area to fill it.
+        fun Colors() {
             androidx.compose.animation.AnimatedContent(
                 targetState = Tools.palette,
                 transitionSpec = { slideDir(paletteDir) },
                 label = "palette",
             ) { _ ->
             Row(Modifier.paletteSwipe().height(38.dp), verticalAlignment = Alignment.CenterVertically) {
-                Tools.inks.forEachIndexed { i, c ->
+                Tools.inks.take(Settings.toolbar.colors.toInt()).forEachIndexed { i, c ->
                     Box(Modifier.anchor("color$i").size(30.dp).clip(CircleShape).colorDrag(c)
                         .toolTap(onLongClick = { colorIdx = i; freeInk = null; applyTools(); menu = "color:$i" }) {
                             colorIdx = i; freeInk = null; if (tool == NotebookView.Tool.ERASER || tool == NotebookView.Tool.LASSO) tool = NotebookView.Tool.PEN; applyTools()
@@ -3779,9 +3980,12 @@ class NotebookActivity : ComponentActivity() {
                 }
             }
             }
-            Divider()
-            // Widths: tap picks, hold opens the slider.
-            Tools.widths.forEachIndexed { i, w ->
+        }
+
+        /** Widths (as many as the bar shows): tap picks, hold opens the slider. */
+        @Composable
+        fun Widths() {
+            Tools.widths.take(Settings.toolbar.widths.toInt()).forEachIndexed { i, w ->
                 // Selected size: white disc with a black dot (clear at a glance); others: grey dots.
                 val on = widthIdx == i && freeWidth == null
                 Box(Modifier.anchor("width$i").size(32.dp).clip(CircleShape).background(if (on) Ui.Chalk else Color.Transparent)
@@ -3791,7 +3995,6 @@ class NotebookActivity : ComponentActivity() {
                     Box(Modifier.size((2.5f + w * 1.9f).coerceAtMost(22f).dp).clip(CircleShape).background(if (on) Ui.Black else Ui.Muted))
                 }
             }
-            if (Settings.toolFavourites) { Divider(); Favourites() }
         }
 
         /** The tool as it is now, as a favourite (null: the text tool, nothing to keep). */
@@ -3905,22 +4108,6 @@ class NotebookActivity : ComponentActivity() {
             }
         }
 
-        @Composable
-        fun HistoryGroup() {
-            IconBtn(Glyph.UNDO, enabled = canUndo) { model?.undo() }
-            IconBtn(Glyph.REDO, enabled = canRedo) { model?.redo() }
-            Divider()
-            // Pen-only (default) vs. finger drawing.
-            IconBtn(Glyph.HAND, selected = !penOnly) { penOnly = !penOnly; applyTools() }
-            // The instrument: tap lays it down / takes it away, hold picks which one.
-            if (Settings.toolRuler) IconBtn(INSTRUMENTS.getOrNull(instrument)?.first ?: Glyph.RULER, selected = rulerOn, key = "instrument", onLongClick = { menu = "instrument" }) { rulerOn = !rulerOn; applyTools() }
-            // Always in its place (greyed in a board, where it doesn't write); a board is opened
-            // and left with its chip at the bottom, so nothing here comes and goes.
-            if (Settings.toolLoupe) IconBtn(Glyph.LOUPE, selected = loupe, enabled = !inBoard) { toggleLoupe() }
-            IconBtn(Glyph.PLUS, selected = menu == "add", key = "add") { menu = if (menu == "add") null else "add" }
-            IconBtn(Glyph.SHARE, selected = menu == "export", key = "export") { menu = if (menu == "export") null else "export" }
-        }
-
         /**
          * The outline. Tap: open the page / fold the group. Hold: quick actions (rename, delete,
          * more) and drag to move — up/down between rows, sideways to go into or out of a group,
@@ -3946,6 +4133,8 @@ class NotebookActivity : ComponentActivity() {
                         Text(listOfNotNull("$pageCount ${if (pageCount == 1) "Seite" else "Seiten"}", groups.takeIf { it > 0 }?.let { "$it ${if (it == 1) "Gruppe" else "Gruppen"}" },
                             marks.size.takeIf { it > 0 }?.let { "$it gemerkt" }).joinToString(" · "), color = Ui.Muted, fontSize = 11.5.sp, modifier = Modifier.padding(top = 1.dp))
                     }
+                    // The bar's ⚙ taken out of it (Leiste anpassen): here instead.
+                    if (uniffi.n0te_ffi.toolbarSettingsInOutline(Settings.toolbar)) IconBtn(Glyph.SETTINGS, onLongClick = { barEditing = true }) { openSettings() }
                     // List or pictures, as one switch.
                     Row(Modifier.clip(RoundedCornerShape(10.dp)).background(Ui.Black).border(1.dp, Ui.Border, RoundedCornerShape(10.dp)).padding(2.dp)) {
                         ViewPick(Glyph.LIST, !outlinePics) { outlinePics = false; Settings.set("outline_view", "list") }
@@ -5142,6 +5331,22 @@ class NotebookActivity : ComponentActivity() {
 
         /** Slide mode (Slides.kt): presenting or editing, the slide shown. */
         var slides by mutableStateOf<Slides.State?>(null)
+        /** Presenting: where the view put the slide and its controls (NotebookView.stage). */
+        var stage by mutableStateOf<uniffi.n0te_ffi.FfiStage?>(null)
+        /** Presenting: finger taps on the slide (they bring faded controls back). */
+        var presentWake by mutableIntStateOf(0)
+
+        /** How a presented slide fills the screen (kept in the settings); the slide fits anew. */
+        fun setSlideFit(f: String) {
+            Settings.set("slides_fit", f); tick++
+            panes.forEach { p -> p.view.slideFit = f; if (p.slides?.present == true) p.view.fitSlide() }
+        }
+
+        /** "Knöpfe ausblenden" on or off (kept in the settings). */
+        fun setSlideHide(h: Boolean) {
+            Settings.set("slides_hide", h); tick++
+            panes.forEach { p -> p.view.slideHide = h; if (p.slides?.present == true) p.view.fitSlide() }
+        }
 
         /** Slide mode on, at the page in view; [present]: immersive, without bars. */
         fun startSlides(present: Boolean) {
@@ -5153,6 +5358,10 @@ class NotebookActivity : ComponentActivity() {
             menu = null
             if (lock != NotebookView.Lock.NONE) applyLock(NotebookView.Lock.NONE)
             view.onSlideSwipe = { turnSlide(it) }
+            view.onPresentTap = { presentWake++ }
+            view.onStage = { stage = it }
+            view.slideFit = Slides.fit
+            view.slideHide = Slides.hide
             showSlide(sheet)
             if (present != (was?.present == true)) presentPane(this, present)
             view.presenting = present
@@ -5183,7 +5392,7 @@ class NotebookActivity : ComponentActivity() {
             if (p.isBoard) { view.slide = null; view.enterBoard(p); return }
             if (view.board != null) view.exitBoard()
             view.slide = android.graphics.RectF(p.rect)
-            view.post { view.fitSheet(p, whole = true) }
+            view.post { view.fitSlide() }
         }
 
         /** The slide's place after the pages moved (added, folded); a slide that is gone gives way to the first. */
@@ -5318,6 +5527,38 @@ class NotebookActivity : ComponentActivity() {
             }
         }
 
+        /** As a guest: the owner leads this view (its device id): followed, the hand can't end it. */
+        var ledBy by mutableStateOf<String?>(null)
+
+        /** The owner leads this view ([by]) or let go: followed and locked, or back to what was before. */
+        fun applyLead(by: String?) {
+            val was = ledBy
+            if (was == by) return
+            ledBy = by
+            view.followLocked = by != null
+            view.followDevice = by ?: following?.takeIf { mainPane === this || it == was }
+            if (by != null) lastViews[by]?.let { view.followTo(it.first, it.second) }
+            if (leads) flash(if (by != null) "${SyncHub.nameOf(by)} führt · deine Ansicht geht mit" else "${SyncHub.nameOf(was ?: "")} führt nicht mehr")
+        }
+
+        /** Whom this device leads in this notebook (the engine's; another own device may take over). */
+        var leading by mutableStateOf(uniffi.n0te_ffi.FfiLeading(false, emptyList()))
+
+        fun refreshLeading() {
+            val e = SyncHub.engine ?: return
+            val id = nbId
+            N0te.background({ e.leading(id) }) { r -> r.getOrNull()?.let { leading = it } }
+        }
+
+        /** One guest (or everyone, [device] null) follows this view and can't end it, or is let go. */
+        fun lead(device: String?, on: Boolean) {
+            val id = nbId
+            leading = if (device == null) leading.copy(all = on) else leading.copy(guests = if (on) leading.guests + device else leading.guests - device)
+            guestCall("Folgen lassen fehlgeschlagen", then = { refreshLeading() }) { it.setLead(id, device, on) }
+            flash(Follow.told(device?.let { SyncHub.nameOf(it) }, on))
+            if (on) view.pushPresence()
+        }
+
         /** Brings one guest (or all, [device] null) to where I look. */
         fun summon(device: String?) {
             val id = nbId
@@ -5362,7 +5603,9 @@ class NotebookActivity : ComponentActivity() {
                     if (last == null || !view.lookAt(last.first, last.second)) flash(if (host.online) "$name zeigt die Ansicht gerade nicht" else "$name ist gerade nicht verbunden")
                 })
                 val follows = following == host.owner
-                MenuRow("$name folgen", "Deine Ansicht geht mit · selbst verschieben beendet es", {
+                // Led by the owner: on, and only the owner ends it.
+                if (ledBy != null) MenuRow("$name folgen", "$name führt · nur $name kann es beenden", null) { dev.n0bridge.n0te.Switch(true) }
+                else MenuRow("$name folgen", "Deine Ansicht geht mit · selbst verschieben beendet es", {
                     menu = null
                     if (follows) { following = null; view.followDevice = null }
                     else {
@@ -5393,7 +5636,21 @@ class NotebookActivity : ComponentActivity() {
                     menu = null
                     lastViews[g.device]?.let { view.lookAt(it.first, it.second) } ?: flash("${g.name} zeigt die Ansicht gerade nicht")
                 }) { Btn("Holen", BtnKind.QUIET) { summon(g.device) } }
+                // Follow the guest's view; the guest follows mine (on, and fixed, while everyone does).
+                val follows = following == g.device
+                val led = Follow.leads(leading.all, leading.guests, g.device)
+                Row(Modifier.padding(start = 18.dp, end = 12.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SmallChoice("Folgen", follows) {
+                        menu = null
+                        if (follows) { following = null; view.followDevice = null }
+                        else { following = g.device; view.followDevice = g.device; lastViews[g.device]?.let { view.followTo(it.first, it.second) } }
+                    }
+                    SmallChoice("Folgt mir", led, enabled = Follow.leadSwitchable(leading.all)) { lead(g.device, !led) }
+                }
             }
+            // Whom this device leads here: asked again when the menu opens and guests come and go.
+            androidx.compose.runtime.LaunchedEffect(here.size) { refreshLeading() }
+            if (here.isNotEmpty()) MenuRow("Alle folgen mir", "Sehen immer, was du siehst · auch wer später kommt", { lead(null, !leading.all) }) { dev.n0bridge.n0te.Switch(leading.all) }
             if (here.size > 1) MenuRow("Alle zu mir holen", "Alle sehen, was du gerade siehst", { summon(null) })
             MenuDivider()
             MenuRow("Einladen und verwalten …", null, { menu = null; guestsOpen = true })

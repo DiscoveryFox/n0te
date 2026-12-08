@@ -222,15 +222,9 @@ class SettingsActivity : ComponentActivity() {
                             }
                             FormulaCard()
                         }
-                        "toolbar" -> Card("Werkzeugleiste", "Welche Werkzeuge oben angeboten werden") {
-                            Toggle("tool_marker", "Textmarker", null, Settings.toolMarker)
-                            Toggle("tool_lasso", "Lasso", null, Settings.toolLasso)
-                            Toggle("tool_ruler", "Lineal & Instrumente", "Lineal, Geodreieck, Winkelmesser und Zirkel (den Knopf halten zum Wählen)", Settings.toolRuler)
-                            Toggle("tool_loupe", "Schreiblupe", "Groß schreiben, klein auf der Seite: ein Schreibfeld zeigt einen Rahmen der Seite vergrößert", Settings.toolLoupe)
-                            Toggle("tool_laser", "Laserpointer", "Leuchtende Spur, verschwindet von selbst (wird nicht gespeichert)", Settings.toolLaser)
-                            Toggle("tool_tape", "Abdeckband", "Bänder über Teile einer Seite legen, die verdecken, was darunter steht, bis du sie antippst: zum Lernen", Settings.toolTape)
+                        "toolbar" -> Card("Werkzeugleiste", "Leiste anpassen: welche Knöpfe sie zeigt und in welcher Reihenfolge, eine oder zwei Leisten. Im Notizbuch: eine freie Stelle der Leiste (oder ⚙) halten") {
+                            BarEditor(listMax = 560.dp)
                             Toggle("tool_fill", "Füllen", "Eine Farbe aus der Leiste in eine umrandete Fläche ziehen füllt sie (Fläche oder Schraffur: im Farbmenü)", Settings.toolFill)
-                            Toggle("tool_favourites", "Favoriten-Stifte", "Bis zu sechs Stifte mit Farbe und Breite, mit einem Tipp gewählt (+ merkt den aktuellen)", Settings.toolFavourites)
                         }
                         "diag" -> {
                             TestModeCard(this@SettingsActivity, tick) { tick++ }

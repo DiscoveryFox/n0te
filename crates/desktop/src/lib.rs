@@ -2,6 +2,7 @@
 //! laid out and drawn like on the tablet; `.n0te` bundles carry notebooks between devices.
 
 pub mod app;
+pub mod bar_editor;
 pub mod blocks;
 pub mod board_pages;
 pub mod clip_image;
@@ -37,6 +38,7 @@ pub mod saver;
 pub mod search;
 pub mod settings;
 pub mod settings_ui;
+pub mod shared_page;
 pub mod shelf;
 pub mod slides;
 pub mod snip;

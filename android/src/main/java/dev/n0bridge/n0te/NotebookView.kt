@@ -176,6 +176,11 @@ class NotebookView(context: Context) : View(context) {
     val remoteInk = HashMap<String, RemoteInk>()
     /** Follow this device's view (live session). */
     var followDevice: String? = null
+    /** Led by the owner: moving by hand doesn't end following, the view goes back when the fingers lift. */
+    var followLocked = false
+    /** Where [followDevice] looks last (sheet, rect in its points): where a locked view goes back to. */
+    private var followAt: Pair<String, RectF>? = null
+    private var snapBack = false
     private var liveStrokeId = 0L
     private var liveSent = 0
     private var liveSeq = 0
@@ -417,12 +422,102 @@ class NotebookView(context: Context) : View(context) {
         set(v) { field = v; if (v != Lock.NONE) lockCenterX = (currentRowSheetAtCenter() ?: currentSheet())?.rect?.centerX() ?: 0f; snapLockedX(); changed() }
     /** Slide mode (Slides.kt): the slide the view stays on (world rect; null: off) and what a swipe past it does (1 on, -1 back). */
     var slide: RectF? = null
+        set(v) { field = v; updateStage() }
     var onSlideSwipe: ((Int) -> Unit)? = null
     /** Presenting the slide: only it shows (no "+" beside it, no group titles, no neighbours). */
     var presenting = false
-        set(v) { if (field != v) { field = v; invalidate() } }
-    /** The scale that fits the slide into the view (with a little room). */
-    fun slideFitScale(r: RectF) = min((width - 40f * density) / r.width().coerceAtLeast(1f), (height - 40f * density) / r.height().coerceAtLeast(1f))
+        set(v) { if (field != v) { field = v; updateStage(); invalidate() } }
+    /** Presenting: how the slide fills the screen (Slides.fits: "fit", "width", "height", "fill", "stretch"). */
+    var slideFit = "fit"
+        set(v) { if (field != v) { field = v; updateStage() } }
+    /** Presenting with "Knöpfe ausblenden": the slide takes the whole screen, the controls float. */
+    var slideHide = false
+        set(v) { if (field != v) { field = v; updateStage() } }
+    /** Presenting: a finger tap on the slide (not at its edges): faded controls come back. */
+    var onPresentTap: (() -> Unit)? = null
+    /** Presenting: where the slide and its controls are (core present::stage, this view's px; null: not presenting a page). */
+    var stage: uniffi.n0te_ffi.FfiStage? = null
+        private set
+    var onStage: ((uniffi.n0te_ffi.FfiStage?) -> Unit)? = null
+
+    /**
+     * The presenting layout anew (the view, the slide, the fit or "Knöpfe ausblenden" changed).
+     * Strecken: this view is drawn stretched (its scale about the area's corner): it lays the
+     * slide out at its own shape in a part of itself and the stretch makes that part the area,
+     * so the pen's ink, the laser and every hit test work in its own coordinates (Android maps
+     * the touches through the scale) and strokes are stored undistorted.
+     */
+    fun updateStage() {
+        val r = slide
+        val st = if (presenting && r != null && width > 0 && height > 0) {
+            val cut = androidx.core.view.ViewCompat.getRootWindowInsets(this)?.getInsets(androidx.core.view.WindowInsetsCompat.Type.displayCutout())
+            val safe = RectF((cut?.left ?: 0).toFloat(), (cut?.top ?: 0).toFloat(), width - (cut?.right ?: 0).toFloat(), height - (cut?.bottom ?: 0).toFloat())
+            Slides.stage(safe, r.width(), r.height(), slideFit, slideHide, density)
+        } else null
+        stage = st
+        val k = stretchOf(st)
+        if (st != null && k != null) { pivotX = st.area[0]; pivotY = st.area[1]; scaleX = k.first; scaleY = k.second }
+        else if (scaleX != 1f || scaleY != 1f) { scaleX = 1f; scaleY = 1f }
+        onStage?.invoke(st)
+    }
+
+    /** Strecken: the factors this view is stretched by (across, down; one of them 1), null when it isn't. */
+    private fun stretchOf(st: uniffi.n0te_ffi.FfiStage?): Pair<Float, Float>? {
+        if (st == null || abs(st.scaleX - st.scaleY) <= 1e-4f * st.scaleX) return null
+        val s = min(st.scaleX, st.scaleY)
+        return st.scaleX / s to st.scaleY / s
+    }
+
+    /** Drawn stretched (Strecken): the low-latency layer, a surface of its own, can't follow; the live stroke is drawn here then. */
+    private val stretched get() = scaleX != 1f || scaleY != 1f
+
+    /**
+     * Slide mode: where in this view the slide fits — presenting, the stage's area (stretched:
+     * the part of this view the stretch turns into it); editing, between the tool bar and the
+     * bar under the slide.
+     */
+    private fun slideFrame(): RectF {
+        val st = stage
+        if (st != null) {
+            val a = RectF(st.area[0], st.area[1], st.area[2], st.area[3])
+            stretchOf(st)?.let { (fx, fy) -> a.right = a.left + a.width() / fx; a.bottom = a.top + a.height() / fy }
+            return a
+        }
+        val nav = androidx.core.view.ViewCompat.getRootWindowInsets(this)?.getInsets(androidx.core.view.WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+        val side = 20f * density
+        val f = RectF(side, 104f * density, width - side, height - nav - Slides.BAR_ROOM * density)
+        return if (f.width() > 1f && f.height() > 1f) f else RectF(0f, 0f, width.toFloat(), height.toFloat())
+    }
+
+    /** Presenting: the part of this view that is the screen (stretched: the part that becomes the slide's area). */
+    private fun seen(): RectF = if (stretched) slideFrame() else RectF(0f, 0f, width.toFloat(), height.toFloat())
+
+    /** The scale that fits the slide into its frame (presenting: as chosen; stretched: its even part). */
+    fun slideFitScale(r: RectF): Float {
+        stage?.let { return min(it.scaleX, it.scaleY) }
+        val f = slideFrame()
+        return min(f.width() / r.width().coerceAtLeast(1f), f.height() / r.height().coerceAtLeast(1f))
+    }
+
+    /** Slide mode: the slide fitted into its frame (centred; one taller than the frame from its top, as core present::placed). */
+    fun fitSlide(animate: Boolean = true) {
+        val r = slide ?: return
+        if (width == 0 || height == 0) return
+        val f = slideFrame()
+        val s1 = slideFitScale(r)
+        val w = r.width() * s1; val h = r.height() * s1
+        val x = f.left + (f.width() - w) / 2f
+        val y = if (h <= f.height() + 0.5f) f.top + (f.height() - h) / 2f else f.top
+        moveTo(s1, x - r.left * s1, y - r.top * s1, animate)
+    }
+
+    /** Presenting: a finger in the outer tenth at either side turns the slide (-1 left, 1 right, 0 elsewhere); the pen writes there. */
+    private fun edgeAt(x: Float): Int {
+        if (!presenting) return 0
+        val f = seen()
+        val zone = f.width() * Slides.EDGE
+        return when { x < f.left + zone -> -1; x > f.right - zone -> 1; else -> 0 }
+    }
     /** A pan let go in slide mode: far enough across (or down) at the fitting zoom turns the slide. */
     private fun slideSwipe(dx: Float, dy: Float): Boolean {
         val r = slide ?: return false
@@ -1071,13 +1166,16 @@ class NotebookView(context: Context) : View(context) {
 
     private fun clampTransform() {
         if (board != null) return // infinite
-        // Slide mode: never smaller than the slide fitting, never past its edges.
+        // Slide mode: never smaller than the slide fitting, never past its edges (presenting:
+        // the slide covers its area; editing, zoomed in, it may go under the bars).
         slide?.let { r ->
             val fit = slideFitScale(r)
             if (scale < fit) scale = fit
+            val f = slideFrame()
             val m = 20f * density
-            tx = if (r.width() * scale + 2 * m <= width) width / 2f - r.centerX() * scale else tx.coerceIn(width - m - r.right * scale, m - r.left * scale)
-            ty = if (r.height() * scale + 2 * m <= height) height / 2f - r.centerY() * scale else ty.coerceIn(height - m - r.bottom * scale, m - r.top * scale)
+            val o = if (stage != null) f else RectF(m, m, width - m, height - m)
+            tx = if (r.width() * scale <= f.width() + 0.5f) f.centerX() - r.centerX() * scale else tx.coerceIn(o.right - r.right * scale, o.left - r.left * scale)
+            ty = if (r.height() * scale <= f.height() + 0.5f) f.centerY() - r.centerY() * scale else ty.coerceIn(o.bottom - r.bottom * scale, o.top - r.top * scale)
             return
         }
         val m = model ?: return
@@ -1145,7 +1243,8 @@ class NotebookView(context: Context) : View(context) {
         if (!force && now - presenceAt < 100) return
         presenceAt = now
         val p = focusedSheet() ?: return
-        val r = floatArrayOf(toWorldX(0f) - p.rect.left, toWorldY(0f) - p.rect.top, toWorldX(width.toFloat()) - p.rect.left, toWorldY(height.toFloat()) - p.rect.top)
+        val v = seen()
+        val r = floatArrayOf(toWorldX(v.left) - p.rect.left, toWorldY(v.top) - p.rect.top, toWorldX(v.right) - p.rect.left, toWorldY(v.bottom) - p.rect.top)
         val laser = laserScreen?.let { floatArrayOf(toWorldX(it.x) - p.rect.left, toWorldY(it.y) - p.rect.top) }
         sink.presence(p.sheetId, r, scale, laser)
     }
@@ -1274,6 +1373,8 @@ class NotebookView(context: Context) : View(context) {
 
     /** A device left: its frame goes. */
     fun hideRemote(device: String) {
+        // Followed and looking nowhere: nothing to go back to meanwhile.
+        if (device == followDevice) followAt = null
         // Its strokes being drawn go with it (a device that left never finishes them).
         val ink = remoteInk.keys.removeAll { it.startsWith("$device/") }
         if (remotes.remove(device) != null || ink) invalidate()
@@ -1287,8 +1388,14 @@ class NotebookView(context: Context) : View(context) {
     /** Another device's view: shown as a frame; followed if it is the one to follow. */
     fun showRemote(device: String, view: RemoteView) {
         remotes[device] = view
-        if (followDevice == device) lookAt(view.sheetId, view.rect)
+        if (followDevice == device) followTo(view.sheetId, view.rect)
         invalidate()
+    }
+
+    /** The followed device looks at [rect] of [sheetId]: there (and back there after a locked hand move). */
+    fun followTo(sheetId: String, rect: RectF) {
+        followAt = sheetId to RectF(rect)
+        lookAt(sheetId, rect)
     }
 
     /** Last known view of another device (null: it hasn't shown where it looks). */
@@ -1314,6 +1421,8 @@ class NotebookView(context: Context) : View(context) {
     /** Moving the page by hand ends following (it would snap back with the next update). */
     private fun breakFollow() {
         if (followDevice == null) return
+        // Led: it can't end here; the view goes back when the fingers lift.
+        if (followLocked) { snapBack = true; return }
         followDevice = null
         listener?.onFollowStopped()
     }
@@ -2115,6 +2224,8 @@ class NotebookView(context: Context) : View(context) {
             ty = anchor - wy * scale
             clampTransform()
         }
+        // Slide mode: the slide fits the new size (and presenting, its controls move with it).
+        if (slide != null) { updateStage(); fitSlide(animate = false) }
         // The zoom shown and the text editor over the page follow (rotated, or the panes resized).
         post { listener?.onViewState() }
     }
@@ -3293,7 +3404,11 @@ class NotebookView(context: Context) : View(context) {
     val busy: Boolean get() = action != Action.NONE || penId != -1 || gesture != Gesture.NONE
 
     /** Draws the hover cursor on [cursorLayer] (screen coordinates, as this view's). */
-    fun drawCursorLayer(c: Canvas) = drawCursor(c)
+    fun drawCursorLayer(c: Canvas) {
+        // Stretched (Strecken): the layer beside this view isn't; the cursor goes where the pen is.
+        if (stretched) c.concat(matrix)
+        drawCursor(c)
+    }
 
     private fun drawCursor(c: Canvas) {
         if (hoverX.isNaN() || action != Action.NONE || !Settings.hoverCursor) return
@@ -3699,7 +3814,8 @@ class NotebookView(context: Context) : View(context) {
                 val f = active[0]
                 val onSelection = selection != null && hitSelection(f.x, f.y) != Action.NONE
                 val onHandle = handleAt(f.x, f.y) != null
-                if (!navigateOnly && !readOnly && (!penOnly || onSelection || onHandle) && !afterPinch && action == Action.NONE && gesture == Gesture.NONE) {
+                // Presenting: a finger at the slide's edges turns it (a tap) or moves it, never writes.
+                if (!navigateOnly && !readOnly && (!penOnly || onSelection || onHandle) && !afterPinch && action == Action.NONE && gesture == Gesture.NONE && edgeAt(f.downX) == 0) {
                     beginAction(f.id, stylus = false, f.x, f.y, 0.5f, now, erasing = tool == Tool.ERASER)
                 } else if (action == Action.NONE) {
                     gesture = if (afterPinch) Gesture.PAN else Gesture.PAN_PENDING
@@ -4207,7 +4323,12 @@ class NotebookView(context: Context) : View(context) {
         // Nor a tap on the page (it cleared the selection, folded a group, fitted the page).
         if (!canceled && !f.rejected && gesture == Gesture.PAN_PENDING && id == panId && now - f.downAt < 400 &&
             hypot(f.x - f.downX, f.y - f.downY) < touchSlop
-        ) onTap(f.x, f.y)
+        ) {
+            // Presenting: a tap at the edges turns the slide, elsewhere it brings faded controls back.
+            val edge = edgeAt(f.downX)
+            if (edge != 0) onSlideSwipe?.invoke(edge)
+            else { if (presenting) onPresentTap?.invoke(); onTap(f.x, f.y) }
+        }
         // A finger that only touched the instrument: its angle field.
         if (!canceled && !f.rejected && gesture == Gesture.RULER && id == rulerA && rulerB == -1 && rulerTap && now - f.downAt < 400 &&
             hypot(f.x - f.downX, f.y - f.downY) < touchSlop
@@ -4228,6 +4349,11 @@ class NotebookView(context: Context) : View(context) {
             afterPinch = false
             gesture = Gesture.NONE
             velocity?.recycle(); velocity = null
+            if (snapBack) {
+                snapBack = false
+                val at = followAt
+                if (followLocked && at != null) lookAt(at.first, at.second)
+            }
         }
     }
 
@@ -5100,7 +5226,7 @@ class NotebookView(context: Context) : View(context) {
         val p = target ?: return
         liveStale = false
         val b = brush
-        val ov0 = inkLayer
+        val ov0 = inkLayer?.takeIf { !stretched }
         val chunkable = ov0 != null && ov0.active && !snapped && b.kind.toInt() == 0 && (liveColor ushr 24) == 0xFF
         if (!chunkable || count < liveChunkedTo) { liveChunks.clear(); liveChunkedTo = 0 }
         if (chunkable && ov0 != null && (liveChunkedTo > 0 || count >= LIVE_CHUNK + 2 * LIVE_OVERLAP)) {
@@ -5132,7 +5258,7 @@ class NotebookView(context: Context) : View(context) {
         val pencil = b.kind == KIND_PENCIL.toUByte()
         liveLayers = if (pencil) strokeLayers(b, bytes).map { floatsOf(it) } else emptyList()
         sendLiveSamples(false)
-        val ov = inkLayer
+        val ov = inkLayer?.takeIf { !stretched }
         if (ov != null && ov.active) {
             // Straight into screen coordinates for the low-latency layer (new paths each time: its
             // thread draws them later).

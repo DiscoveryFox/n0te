@@ -61,6 +61,11 @@ pub struct Settings {
     /// Slide mode: side pages are slides too (left ones, the page, right ones); else only the
     /// main pages.
     pub slides_sides: bool,
+    /// Presenting: how a slide fills the screen (core `present::Fit` key: "fit", "width",
+    /// "height", "fill", "stretch").
+    pub slides_fit: String,
+    /// Presenting: the controls fade after a few seconds ("Knöpfe ausblenden").
+    pub slides_hide: bool,
     /// Formulas set by the installed TeX instead of the built-in engine (latex.rs).
     pub formula_tex: bool,
     /// The person's name for guests, owners and invite links (me.rs); "" until given.
@@ -69,6 +74,8 @@ pub struct Settings {
     pub name_asked: bool,
     /// The laser pointer's look (colour, size, trail), here and at the others.
     pub laser: n0te_core::laser::Pointer,
+    /// The editor's bar as arranged ("Leiste anpassen"; n0te Laptop shows its part of it).
+    pub toolbar: n0te_core::toolbar::Bar,
 }
 
 /// How many open times the settings keep.
@@ -116,10 +123,13 @@ impl Default for Settings {
             decor: true,
             decor_motion: true,
             slides_sides: false,
+            slides_fit: "fit".into(),
+            slides_hide: false,
             formula_tex: false,
             person_name: String::new(),
             name_asked: false,
             laser: n0te_core::laser::Pointer::default(),
+            toolbar: n0te_core::toolbar::Bar::default(),
         }
     }
 }
@@ -141,6 +151,7 @@ impl Settings {
                 "formula_engine" => s.formula_tex = v == "tex",
                 "person_name" => s.person_name = v.to_string(),
                 "name_asked" => s.name_asked = v == "1",
+                "toolbar" => s.toolbar = n0te_core::toolbar::Bar::parse(v),
                 "row_gap" => s.row_gap = v.parse().unwrap_or(s.row_gap).clamp(4.0, 200.0),
                 "side_gap" => s.side_gap = v.parse().unwrap_or(s.side_gap).clamp(4.0, 200.0),
                 "remote_frame" => s.remote_frame = v != "0",
@@ -148,6 +159,8 @@ impl Settings {
                 "pdf_chapters" => s.pdf_chapters = v != "0",
                 "links_beside" => s.links_beside = v != "0",
                 "slides_sides" => s.slides_sides = v == "1",
+                "slides_fit" => s.slides_fit = n0te_core::present::Fit::from_key(v).key().into(),
+                "slides_hide" => s.slides_hide = v == "1",
                 "guest_frames" => s.guest_frames = v != "0",
                 "share_view" => s.share_view = v != "0",
                 "momentum" => s.momentum = v != "0",
@@ -240,10 +253,12 @@ impl Settings {
             u8::from(self.pdf_chapters),
             u8::from(self.links_beside),
         ) + &format!("slides_sides={}\n", u8::from(self.slides_sides))
+            + &format!("slides_fit={}\nslides_hide={}\n", self.slides_fit, u8::from(self.slides_hide))
             // The person's name: one line, no line breaks.
             + &format!("person_name={}\nname_asked={}\n", self.person_name.replace(['\n', '\r'], " ").trim(), u8::from(self.name_asked))
             + &format!("formula_engine={}\n", if self.formula_tex { "tex" } else { "builtin" })
             + &format!("laser_colour={:08X}\nlaser_size={}\nlaser_trail={}\n", self.laser.colour, self.laser.size, self.laser.trail.name())
+            + &format!("toolbar={}\n", self.toolbar.text())
     }
 
     pub fn layout(&self) -> Options {
@@ -359,6 +374,17 @@ mod tests {
         assert_eq!(Settings::parse(&s.text()), s);
         let bad = Settings::parse("laser_colour=zz\nlaser_size=99\nlaser_trail=sparkle\n").laser;
         assert_eq!((bad.colour, bad.size, bad.trail), (n0te_core::laser::OWN, 4.0, Trail::Short));
+    }
+
+    #[test]
+    fn the_arranged_bar_survives_a_save_and_old_files_get_the_default() {
+        let mut s = Settings::default();
+        s.toolbar.set_shown("title", false);
+        s.toolbar.move_item(5, 0);
+        s.toolbar.one_row = true;
+        s.toolbar.colors = 4;
+        assert_eq!(Settings::parse(&s.text()), s);
+        assert_eq!(Settings::parse("theme=sepia\n").toolbar, n0te_core::toolbar::Bar::default());
     }
 
     #[test]

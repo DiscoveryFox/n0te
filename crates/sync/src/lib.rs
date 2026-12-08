@@ -38,7 +38,7 @@ mod recognize {
 mod engine;
 mod state;
 
-pub use engine::{DeviceInfo, Engine, EngineOptions, GuestInfo, InviteInfo, InviteOptions, JoinedInfo, NbSync, Status};
+pub use engine::{DeviceInfo, Engine, EngineOptions, GuestInfo, InviteInfo, InviteOptions, JoinedInfo, NbSync, Status, WebShared};
 pub use state::Banned;
 
 /// Android: lets iroh read the active network's DNS servers over JNI. Without it iroh falls
@@ -126,6 +126,9 @@ pub enum Event {
     JoinWaiting { owner: String },
     /// The owner (or an own device) brings this view to `viewport` on `sheet` (sheet points).
     Summoned { device: String, notebook: String, sheet: String, viewport: [f32; 4] },
+    /// Guest side: the owner leads our view in `notebook` (`on`): follow `device`'s presence,
+    /// and moving by hand doesn't end it; or it let go (also when the connection went).
+    Led { device: String, notebook: String, on: bool },
     SyncError { message: String },
     /// The cloud's state changed (accounts, a backup done, a sign-in finished): ask for it again
     /// with `Engine::cloud_command(["status"])`.
@@ -133,4 +136,14 @@ pub enum Event {
     /// An own device, a guest or the owner of a joined notebook renamed itself: ask for the
     /// devices and guests again.
     NamesChanged,
+    /// A browser page shared in `notebook` (by the owner; `device` brought the news), its
+    /// address or title changed, or it is no longer shared (`on` false; also when the owner's
+    /// connection went). `id` names the share, `w` × `h` the page in page px (input goes in
+    /// those), `by` the person sharing. Guests show it ([`Engine::web_watch`] for its pictures).
+    WebShare { device: String, notebook: String, id: u64, on: bool, url: String, title: String, w: u32, h: u32, by: String },
+    /// A picture (JPEG, `w` × `h` px) of the page shared in `notebook`, while this app watches it.
+    WebFrame { notebook: String, id: u64, seq: u32, w: u32, h: u32, jpeg: Vec<u8> },
+    /// A guest's input for the page this device shares in `notebook` (checked: a guest with write
+    /// rights, this share; made safe for the page's size): put it into the page.
+    WebInput { notebook: String, guest: String, input: n0te_core::webshare::WebInput },
 }

@@ -1695,3 +1695,259 @@ fn the_pen_test_in_the_settings_shows_what_the_pen_reports() {
     h.message(Message::Tablet(Msg::PenTest(false)));
     assert!(h.app.ink_areas().is_empty());
 }
+
+/// Presenting: the slide's sheet, its rectangle (page points) and where it lies on the screen.
+fn presented(h: &Harness) -> (String, String, n0te_core::ink::Rect, Rectangle) {
+    let o = open(h);
+    let sheet = o.slides.as_ref().expect("slide mode").sheet.clone();
+    let r = o.pages.pages[o.pages.page_of_sheet(&sheet).unwrap()].placed.rect;
+    (o.id.clone(), sheet, r, n0te_desktop::slides::screen_rect(o))
+}
+
+/// Presenting with Strecken: the slide fills the screen exactly, distorted; the pen (and the
+/// mouse standing in for it) writes where it is, stored in page points (so undistorted when
+/// the page is seen as ever).
+#[test]
+fn presenting_stretched_the_pen_writes_where_it_is() {
+    use n0te_core::present::Fit;
+    use n0te_desktop::slides::{self, Msg as S};
+    slides::SOFTWARE_STRETCH.store(true, std::sync::atomic::Ordering::Relaxed);
+    let mut h = opened("present-stretch");
+    h.message(Message::Tablet(Msg::Tool(Tool::Pen)));
+    h.message(Message::Tablet(Msg::Pen(n0te_core::pens::PenType::Ballpoint)));
+    h.message(Message::Slides(S::Start(true)));
+    h.message(Message::Slides(S::Fit(Fit::Stretch)));
+    h.events(&[]);
+    h.events(&[]);
+    let k = open(&h).slides.as_ref().unwrap().stretch.get();
+    assert!(k.0 > 1.05 || k.1 > 1.05, "stretched: {k:?}");
+    let (nb, sheet, r, area) = presented(&h);
+    // The slide fills the area: a window point is this point of the page.
+    let page = |p: Point| ((p.x - area.x) / area.width * r.width(), (p.y - area.y) / area.height * r.height());
+    let at = |fx: f32, fy: f32| Point::new(area.x + area.width * fx, area.y + area.height * fy);
+    let old: Vec<String> = strokes(&h, &nb, &sheet).into_iter().map(|s| s.id).collect();
+    // The mouse, the pen's stand-in: through the page view.
+    let (a, b) = (at(0.3, 0.3), at(0.6, 0.35));
+    drag(&mut h, a, b, 12);
+    // The pen from the system, in window coordinates.
+    let (c, d) = (at(0.3, 0.7), at(0.6, 0.75));
+    let ev = |phase, p: Point, t: u32| Message::Pen(PenEvent { phase, samples: vec![Sample { x: p.x, y: p.y, pressure: 0.5, tilt: (0.0, 0.0), t_ms: t }], eraser: false, barrel: false, button2: false, real: true });
+    h.message(ev(Phase::Down, c, 1000));
+    for i in 1..=10u32 {
+        let t = i as f32 / 10.0;
+        h.message(ev(Phase::Move, Point::new(c.x + (d.x - c.x) * t, c.y + (d.y - c.y) * t), 1000 + i * 12));
+    }
+    h.message(ev(Phase::Up, d, 1130));
+    let mut new: Vec<_> = strokes(&h, &nb, &sheet).into_iter().filter(|s| !old.contains(&s.id)).collect();
+    assert_eq!(new.len(), 2, "both strokes on the slide");
+    h.screenshot(shots().join("tablet-present-stretch.png"));
+    new.sort_by(|x, y| x.points[0].y.total_cmp(&y.points[0].y));
+    for (s, (from, to)) in new.iter().zip([(a, b), (c, d)]) {
+        let (p0, p1) = (s.points.first().unwrap(), s.points.last().unwrap());
+        let (e0, e1) = (page(from), page(to));
+        assert!((p0.x - e0.0).abs() < 3.0 && (p0.y - e0.1).abs() < 3.0, "starts where the pen went down: {:?} vs {e0:?}", (p0.x, p0.y));
+        assert!((p1.x - e1.0).abs() < 3.0 && (p1.y - e1.1).abs() < 3.0, "ends where it lifted: {:?} vs {e1:?}", (p1.x, p1.y));
+    }
+    // Where the pen writes on the screen: the stretched slide (less the toast's place).
+    let areas = h.app.ink_areas();
+    let (x0, y0) = (areas.iter().map(|a| a.x).fold(f32::MAX, f32::min), areas.iter().map(|a| a.y).fold(f32::MAX, f32::min));
+    let (x1, y1) = (areas.iter().map(|a| a.x + a.width).fold(0.0, f32::max), areas.iter().map(|a| a.y + a.height).fold(0.0, f32::max));
+    assert!((x0 - area.x).abs() < 1.0 && (y0 - area.y).abs() < 1.0 && (x1 - area.x - area.width).abs() < 1.0 && (y1 - area.y - area.height).abs() < 1.0, "{areas:?} vs {area:?}");
+    slides::SOFTWARE_STRETCH.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Presenting: the pen writes at the slide's edges too; a finger tap there turns the slide (not
+/// one in the middle); the controls lie outside the slide; picking the pen again opens its
+/// colours and widths, and a colour picked there is the pen's.
+#[test]
+fn presenting_the_pen_writes_at_the_edges_a_finger_there_turns_and_the_pen_shows_its_colours() {
+    use n0te_core::present::Fit;
+    use n0te_desktop::slides::{self, Msg as S};
+    let mut h = opened("present-edges");
+    h.message(Message::Tablet(Msg::Tool(Tool::Pen)));
+    h.message(Message::Slides(S::Start(true)));
+    // The page fills the width: its edges are the screen's.
+    h.message(Message::Slides(S::Fit(Fit::Width)));
+    h.events(&[]);
+    h.events(&[]);
+    let (nb, sheet, _, area) = presented(&h);
+    let y = area.y + area.height * 0.5;
+    let x = area.x + area.width * 0.03;
+    let before = strokes(&h, &nb, &sheet).len();
+    drag(&mut h, Point::new(x, y), Point::new(x + 20.0, y + 30.0), 8);
+    assert_eq!(strokes(&h, &nb, &sheet).len(), before + 1, "the pen wrote in the edge zone");
+    assert_eq!(presented(&h).1, sheet, "and didn't turn");
+    h.screenshot(shots().join("tablet-present-width.png"));
+    // The controls: a row below the slide, not over it.
+    let row = h.bounds_of(slides::controls_id(false)).expect("the row");
+    assert!(row.y >= area.y + area.height - 0.5, "below the slide: {row:?} vs {area:?}");
+    // A finger: the middle doesn't turn, the right edge does.
+    h.tap(Point::new(area.x + area.width * 0.5, y));
+    assert_eq!(presented(&h).1, sheet, "a tap in the middle");
+    h.tap(Point::new(area.x + area.width * 0.97, y));
+    let next = presented(&h).1;
+    assert_ne!(next, sheet, "a tap at the right edge turns on");
+    h.tap(Point::new(area.x + area.width * 0.02, y));
+    assert_eq!(presented(&h).1, sheet, "at the left edge back");
+    // The pen picked again: its colours and widths; a colour picked closes the card.
+    h.events(&[]);
+    let pen = h.bounds_of(slides::button_id("pen", false)).expect("the pen");
+    h.click(pen.center());
+    assert!(open(&h).slides.as_ref().unwrap().menu.is_some(), "the pen's card");
+    h.events(&[]);
+    let color = h.bounds_of(iced::widget::Id::from("n0te-present-color-2")).expect("a colour");
+    h.click(color.center());
+    assert_eq!(h.app.tablet.color, 2);
+    assert!(open(&h).slides.as_ref().unwrap().menu.is_none(), "closed");
+    h.events(&[]);
+    h.click(pen.center());
+    h.events(&[]);
+    let width = h.bounds_of(iced::widget::Id::from("n0te-present-width-3")).expect("a width");
+    h.click(width.center());
+    assert_eq!(h.app.tablet.width, 3);
+    assert_eq!(h.app.tablet.tool, Tool::Pen);
+}
+
+#[test]
+fn the_bar_shows_what_was_arranged() {
+    use n0te_desktop::bar_editor::Msg as B;
+    use n0te_desktop::editor;
+    use n0te_desktop::tablet::toolbar::tool_id;
+    let mut h = opened("bar-arranged");
+    let shown = |h: &mut Harness, id: iced::widget::Id| h.bounds_of(id).is_some();
+    assert!(shown(&mut h, tool_id("marker")) && shown(&mut h, tool_id("color-5")) && shown(&mut h, tool_id("width-3")));
+    // The marker and ⧉ hidden, undo first, three colours, two widths.
+    h.message(Message::Bar(B::Shown("marker", false)));
+    h.message(Message::Bar(B::Shown("split", false)));
+    h.message(Message::Bar(B::Colors(3)));
+    h.message(Message::Bar(B::Widths(2)));
+    let undo = h.app.settings.toolbar.items.iter().position(|it| it.id == "undo").unwrap();
+    h.app.settings.toolbar.move_item(undo, 0);
+    h.events(&[]);
+    assert!(!shown(&mut h, tool_id("marker")), "a hidden button is gone");
+    assert!(!shown(&mut h, n0te_desktop::split::button_id()));
+    assert!(shown(&mut h, tool_id("color-2")) && !shown(&mut h, tool_id("color-3")), "three colours");
+    assert!(shown(&mut h, tool_id("width-1")) && !shown(&mut h, tool_id("width-2")), "two widths");
+    let (undo, back) = (h.bounds_of(editor::id("undo")).unwrap(), h.bounds_of(editor::id("back")).unwrap());
+    assert!(undo.x < back.x, "the order kept: {undo:?} before {back:?}");
+    // Back can't be hidden.
+    h.message(Message::Bar(B::Shown("back", false)));
+    h.events(&[]);
+    assert!(shown(&mut h, editor::id("back")));
+    // The marker in use when its button goes: the pen instead.
+    h.message(Message::Bar(B::Shown("marker", true)));
+    h.message(Message::Tablet(Msg::Tool(Tool::Marker)));
+    h.message(Message::Bar(B::Shown("marker", false)));
+    assert_eq!(h.app.tablet.tool, Tool::Pen);
+    // Back to the start.
+    h.message(Message::Bar(B::Reset));
+    assert_eq!(h.app.settings.toolbar, n0te_core::toolbar::Bar::default());
+    h.events(&[]);
+    assert!(shown(&mut h, tool_id("marker")) && shown(&mut h, tool_id("color-5")));
+}
+
+#[test]
+fn always_one_bar_gives_one_row_where_two_were() {
+    use n0te_desktop::bar_editor::Msg as B;
+    use n0te_desktop::editor;
+    use n0te_desktop::tablet::toolbar::tool_id;
+    let mut h = opened("bar-one-row");
+    h.size = Size::new(1000.0, 800.0);
+    h.events(&[]);
+    h.events(&[]);
+    let (pen, back) = (h.bounds_of(tool_id("pen")).unwrap(), h.bounds_of(editor::id("back")).unwrap());
+    assert!(pen.y > back.y + back.height, "too narrow for one: two bars");
+    let two_top = open(&h).camera.origin.y;
+    // The eraser moved up into the first bar.
+    h.message(Message::Bar(B::Lower("eraser", false)));
+    h.events(&[]);
+    let (eraser, back) = (h.bounds_of(tool_id("eraser")).unwrap(), h.bounds_of(editor::id("back")).unwrap());
+    assert!((eraser.center_y() - back.center_y()).abs() < 4.0, "the eraser beside back: {eraser:?} {back:?}");
+    // "Immer eine Leiste": one bar (it slides sideways), the pages higher up.
+    h.message(Message::Bar(B::OneRow(true)));
+    h.events(&[]);
+    h.events(&[]);
+    let (pen, back) = (h.bounds_of(tool_id("pen")).unwrap(), h.bounds_of(editor::id("back")).unwrap());
+    assert!((pen.center_y() - back.center_y()).abs() < 4.0, "one row: {pen:?} {back:?}");
+    assert!(open(&h).camera.origin.y < two_top - 30.0, "one bar is lower than two");
+    // Its far end (share) is past the window's edge and reached by sliding it.
+    let share = h.bounds_of(editor::id("share")).unwrap();
+    assert!(share.x + share.width > 1000.0, "cut off at first: {share:?}");
+    let end = Point::new(1000.0 - 16.0 - 19.0, share.center_y());
+    let back = h.bounds_of(editor::id("back")).unwrap();
+    h.scroll(back.center(), -2000.0, 0.0);
+    h.events(&[]);
+    h.click(end);
+    assert_eq!(h.app.chrome.menu.map(|(m, _)| m), Some(editor::Menu::Share), "share slid into reach");
+}
+
+#[test]
+fn the_bar_editor_opens_from_the_bar_and_reorders() {
+    use n0te_desktop::bar_editor::Msg as B;
+    use n0te_desktop::editor;
+    use n0te_desktop::widgets::Drag;
+    let mut h = opened("bar-editor");
+    // A right click on ⚙ (a button without a menu of its own): the editor over the notebook.
+    let gear = h.bounds_of(editor::id("settings")).unwrap();
+    h.right_click(gear.center());
+    assert!(h.app.bar_edit.open, "the editor opened");
+    assert!(!h.app.show_settings, "not the settings");
+    assert!(h.find(n0te_desktop::i18n::tr("Immer eine Leiste")).is_some());
+    assert!(h.app.ink_areas().is_empty(), "the pen doesn't write under it");
+    // (Esc as the keyboard subscription delivers it.)
+    let iced::Event::Keyboard(esc) = h.key_event(iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape), None)[0].clone() else { unreachable!() };
+    h.message(Message::Key(esc));
+    assert!(!h.app.bar_edit.open, "Esc closes it");
+    // A right click on a button with a menu of its own still opens that menu.
+    let ruler = h.bounds_of(editor::id("ruler")).unwrap();
+    h.right_click(ruler.center());
+    assert!(!h.app.bar_edit.open);
+    assert_eq!(h.app.chrome.menu.map(|(m, _)| m), Some(editor::Menu::Instrument));
+    h.message(Message::Chrome(editor::Msg::Close));
+    // A finger held on a free spot of the bar (beside the title) opens it too.
+    let title_end = h.bounds_of(editor::id("settings")).unwrap();
+    let spot = Point::new(title_end.x - 4.0, title_end.center_y());
+    h.finger_down(7, spot);
+    std::thread::sleep(n0te_desktop::widgets::HOLD + std::time::Duration::from_millis(50));
+    h.events(&[iced::Event::Window(iced::window::Event::RedrawRequested(std::time::Instant::now()))]);
+    h.finger_up(7, spot);
+    assert!(h.app.bar_edit.open, "held on the bar");
+    // Dragging the first item (back) three rows down puts it after the next three.
+    h.message(Message::Bar(B::Drag(0, Drag::Start(Point::new(100.0, 300.0)))));
+    h.message(Message::Bar(B::Drag(0, Drag::Move(Point::new(100.0, 300.0 + 3.0 * 48.0)))));
+    h.events(&[]);
+    h.message(Message::Bar(B::Drag(0, Drag::End)));
+    let ids: Vec<&str> = h.app.settings.toolbar.items.iter().map(|it| it.id).take(4).collect();
+    assert_eq!(ids, ["outline", "title", "settings", "back"]);
+    // Settings hidden: the outline carries it.
+    h.message(Message::Bar(B::Shown("settings", false)));
+    h.message(Message::Bar(B::Open(false)));
+    h.events(&[]);
+    assert!(h.bounds_of(editor::id("settings")).is_none());
+    if !open(&h).sidebar {
+        h.message(Message::ToggleSidebar);
+    }
+    h.events(&[]);
+    h.events(&[]);
+    assert!(h.bounds_of(iced::widget::Id::from("settings")).is_some(), "⚙ in the outline's head");
+    h.message(Message::Bar(B::Shown("settings", true)));
+    h.events(&[]);
+    assert!(h.bounds_of(iced::widget::Id::from("settings")).is_none(), "back in the bar, not the outline");
+}
+
+#[test]
+fn the_settings_have_the_bar_editor() {
+    let mut h = opened("bar-settings");
+    h.message(Message::ShowSettings(true));
+    h.message(Message::SettingsUi(n0te_desktop::settings_ui::Msg::Section(n0te_desktop::settings_ui::Section::Toolbar)));
+    h.frame();
+    // (Buttons and choices shout in the mono designs.)
+    for label in ["Immer eine Leiste", "Zurücksetzen", "Lineal & Instrumente", "Favoriten-Stifte", "Unten"] {
+        let l = n0te_desktop::i18n::tr(label);
+        assert!(h.find(l).is_some() || h.find(n0te_desktop::theme::cased(l).as_str()).is_some(), "{label}");
+    }
+    assert!(h.find(n0te_desktop::i18n::tr("Abdeckband")).is_none(), "the tablet's own tape isn't here");
+    let before = h.app.settings.toolbar.shown("laser");
+    h.message(Message::Bar(n0te_desktop::bar_editor::Msg::Shown("laser", false)));
+    assert!(before && !h.app.settings.toolbar.shown("laser"));
+}

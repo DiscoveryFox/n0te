@@ -206,6 +206,124 @@ fn slide_mode_shows_one_slide_at_a_time() {
     assert!(matches!(h.app.screen, Screen::Notebook(_)), "Esc left slide mode, not the notebook");
 }
 
+/// Presenting: the slide on the screen, the part of the screen it may show in (the pane, as
+/// drawn: stretched with Strecken) and the controls' rectangle, all in window coordinates.
+fn present_rects(h: &mut Harness) -> (iced::Rectangle, iced::Rectangle, iced::Rectangle) {
+    use n0te_desktop::slides;
+    h.events(&[]);
+    h.events(&[]);
+    let controls = [false, true].into_iter().filter_map(|u| h.bounds_of(slides::controls_id(u))).find(|r| r.x > -1000.0).expect("the controls show");
+    let o = open(h);
+    let sl = o.slides.as_ref().expect("slide mode");
+    let r = o.pages.pages[o.pages.page_of_sheet(&sl.sheet).unwrap()].placed.rect;
+    let pane = slides::screen_rect(o);
+    let k = (pane.width / o.camera.viewport.width, pane.height / o.camera.viewport.height);
+    let view = iced::Rectangle::new(o.camera.origin, o.camera.viewport);
+    let st = |p: Point| Point::new(pane.x + (p.x - pane.x) * k.0, pane.y + (p.y - pane.y) * k.1);
+    let (a, b) = (st(o.camera.to_screen(view, r.x0, r.y0)), st(o.camera.to_screen(view, r.x1, r.y1)));
+    (iced::Rectangle::new(a, Size::new(b.x - a.x, b.y - a.y)), pane, controls)
+}
+
+/// The part of `a` that `b` covers (0: none).
+fn overlap(a: iced::Rectangle, b: iced::Rectangle) -> f32 {
+    let w = (a.x + a.width).min(b.x + b.width) - a.x.max(b.x);
+    let h = (a.y + a.height).min(b.y + b.height) - a.y.max(b.y);
+    if w <= 0.0 || h <= 0.0 { 0.0 } else { w * h }
+}
+
+/// Presenting fits the slide as chosen (Einpassen, An Breite, An Höhe, Füllen, Strecken) as
+/// large as the window allows, and its controls never cover it: a row below it or a column
+/// beside it. Editing, the bar under the slide doesn't cover it either.
+#[test]
+fn presenting_fits_the_slide_as_chosen_and_the_controls_never_cover_it() {
+    use n0te_core::present::Fit;
+    use n0te_desktop::slides::{self, Msg as S};
+    let mut h = opened("present-fit");
+    h.message(Message::Slides(S::Start(false)));
+    h.events(&[]);
+    h.events(&[]);
+    // Editing: the bar under the slide.
+    let bar = h.bounds_of(slides::bar_id()).expect("the bar under the slide");
+    {
+        let o = open(&h);
+        let sl = o.slides.as_ref().unwrap();
+        let r = o.pages.pages[o.pages.page_of_sheet(&sl.sheet).unwrap()].placed.rect;
+        let view = iced::Rectangle::new(o.camera.origin, o.camera.viewport);
+        let (a, b) = (o.camera.to_screen(view, r.x0, r.y0), o.camera.to_screen(view, r.x1, r.y1));
+        let slide = iced::Rectangle::new(a, Size::new(b.x - a.x, b.y - a.y));
+        assert_eq!(overlap(slide, bar), 0.0, "editing: the bar {bar:?} is below the slide {slide:?}");
+    }
+    h.message(Message::Slides(S::Start(true)));
+    slides::SOFTWARE_STRETCH.store(true, std::sync::atomic::Ordering::Relaxed);
+    let window = iced::Rectangle::new(Point::ORIGIN, Size::new(1600.0, 900.0));
+    for fit in Fit::ALL {
+        h.message(Message::Slides(S::Fit(fit)));
+        let (slide, pane, controls) = present_rects(&mut h);
+        let shown = slide.intersection(&pane).expect("the slide shows");
+        assert_eq!(overlap(shown, controls), 0.0, "{fit:?}: the controls {controls:?} lie beside the slide {shown:?}");
+        assert!(overlap(controls, window) > controls.width * controls.height - 1.0, "{fit:?}: the controls are on the screen");
+        let near = |a: f32, b: f32| (a - b).abs() < 1.5;
+        match fit {
+            Fit::Whole => {
+                assert!(slide.x >= pane.x - 1.0 && slide.y >= pane.y - 1.0 && slide.x + slide.width <= pane.x + pane.width + 1.0 && slide.y + slide.height <= pane.y + pane.height + 1.0, "the whole slide: {slide:?} in {pane:?}");
+                assert!(near(slide.width, pane.width) || near(slide.height, pane.height), "as large as it gets: {slide:?} in {pane:?}");
+                // A page on a wide screen: the controls stand beside it and cost nothing.
+                assert!(near(slide.height, 900.0), "the whole height: {slide:?}");
+            }
+            Fit::Width => assert!(near(slide.width, pane.width) && near(slide.y, pane.y), "{fit:?}: the width fills, from the top: {slide:?} in {pane:?}"),
+            Fit::Height => assert!(near(slide.height, pane.height), "{fit:?}: {slide:?} in {pane:?}"),
+            Fit::Fill => assert!(slide.x <= pane.x + 1.0 && slide.y <= pane.y + 1.0 && slide.x + slide.width >= pane.x + pane.width - 1.0 && slide.y + slide.height >= pane.y + pane.height - 1.0, "{fit:?}: covers {pane:?}: {slide:?}"),
+            Fit::Stretch => {
+                assert!(near(slide.x, pane.x) && near(slide.y, pane.y) && near(slide.width, pane.width) && near(slide.height, pane.height), "{fit:?}: exactly the pane: {slide:?} vs {pane:?}");
+                let r = slide.width / slide.height;
+                let o = open(&h);
+                let p = o.pages.pages[o.pages.page_of_sheet(&o.slides.as_ref().unwrap().sheet).unwrap()].placed.rect;
+                assert!((r - p.width() / p.height()).abs() > 0.1, "distorted: {r} vs {}", p.width() / p.height());
+            }
+        }
+    }
+    slides::SOFTWARE_STRETCH.store(false, std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(h.app.settings.slides_fit, "stretch", "kept in the settings");
+    h.message(Message::Slides(S::Fit(Fit::Whole)));
+}
+
+/// "Knöpfe ausblenden": the slide takes the whole window, the controls fade after a while and
+/// come back when the pointer moves; n0te Laptop's clicks at the edges turn the slide.
+#[test]
+fn hidden_controls_fade_and_come_back_and_the_edges_turn() {
+    use n0te_desktop::slides::{self, Msg as S};
+    let mut h = opened("present-hide");
+    h.message(Message::Slides(S::Start(true)));
+    h.message(Message::Slides(S::Hide(true)));
+    let (_, pane, _) = present_rects(&mut h);
+    assert!(pane.width >= 1599.0 && pane.height >= 899.0, "the whole window: {pane:?}");
+    if let Screen::Notebook(s) = &mut h.app.screen
+        && let Some(sl) = s.slides.as_mut()
+    {
+        sl.woke = std::time::Instant::now() - slides::FADE - std::time::Duration::from_millis(100);
+    }
+    h.message(Message::Tick);
+    assert!(open(&h).slides.as_ref().unwrap().faded, "faded");
+    h.events(&[]);
+    assert!(open(&h).slides.as_ref().unwrap().controls.get().is_none(), "not shown");
+    h.move_to(Point::new(800.0, 450.0));
+    assert!(!open(&h).slides.as_ref().unwrap().faded, "the pointer moved: back");
+    h.message(Message::Slides(S::Hide(false)));
+    // The edges: a click near the right edge turns on, near the left one back; the middle doesn't.
+    let sheet = |h: &Harness| open(h).slides.as_ref().unwrap().sheet.clone();
+    let first = sheet(&h);
+    let (_, pane, _) = present_rects(&mut h);
+    let y = pane.y + pane.height / 2.0;
+    h.click(Point::new(pane.x + pane.width / 2.0, y));
+    assert_eq!(sheet(&h), first, "the middle doesn't turn");
+    h.click(Point::new(pane.x + pane.width - 10.0, y));
+    let second = sheet(&h);
+    assert_ne!(second, first, "the right edge turns on");
+    h.click(Point::new(pane.x + 10.0, y));
+    assert_eq!(sheet(&h), first, "the left edge back");
+    assert!(!h.app.settings.slides_hide);
+}
+
 #[test]
 fn importing_a_bundle_adds_and_opens_the_notebook() {
     let tablet = Library::open(temp_root("tablet")).unwrap();
@@ -1538,6 +1656,89 @@ fn as_a_guest_jump_follow_and_get_summoned_and_the_panels_draw() {
     if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
         h.screenshot(std::path::Path::new(&dir).join("share-owner-side.png"));
     }
+}
+
+/// The guests menu's following: the owner follows a guest (moving by hand ends it, the chip
+/// shows it); led by the owner, a guest's view follows and goes back after a hand move, its
+/// chip and menu say so and can't end it, until the owner lets go.
+#[test]
+fn the_owner_follows_a_guest_and_a_led_guest_goes_back_after_moving_by_hand() {
+    use n0te_desktop::editor::Menu;
+    use n0te_desktop::live::{Guest, Joined, LiveEvent};
+    let mut h = opened("lead");
+    let (nb, sheet) = {
+        let o = open(&h);
+        (o.id.clone(), o.pages.pages[3].placed.sheet_id.clone())
+    };
+    let cam = |h: &Harness| open(h).camera;
+    let presence = |dev: &str, r: [f32; 4]| Message::Live(LiveEvent::Presence { device: dev.into(), notebook: nb.clone(), sheet: Some(sheet.clone()), viewport: r, zoom: 1.0, laser: None });
+    let guests_menu = |h: &mut Harness| h.app.chrome.menu = Some((Menu::Guests, iced::Rectangle::new(Point::new(1300.0, 850.0), Size::new(120.0, 28.0))));
+
+    // Owner: the menu offers following each guest, being followed, and everyone following.
+    h.app.guests = vec![Guest { invite: "inv1".into(), notebook: nb.clone(), name: "Mia".into(), device: "dev-mia".into(), write: false }];
+    guests_menu(&mut h);
+    for label in ["Folgen", "Folgt mir", "Alle folgen mir"] {
+        assert!(shows(&mut h, label), "{label}");
+    }
+    // Following Mia: there at once, along with her, the chip says so; moving by hand ends it.
+    h.message(presence("dev-mia", [20.0, 30.0, 320.0, 230.0]));
+    let before = cam(&h);
+    h.message(Message::FollowGuest("dev-mia".into(), true));
+    assert_eq!(h.app.follow_host.as_deref(), Some("dev-mia"));
+    let first = cam(&h);
+    assert!(first.y != before.y, "went to Mia's view");
+    h.message(presence("dev-mia", [20.0, 400.0, 320.0, 600.0]));
+    let along = cam(&h);
+    assert!(along.y > first.y, "followed Mia further down");
+    h.app.chrome.menu = None;
+    assert!(shows(&mut h, "● Folgt Mia"), "the chip");
+    h.message(Message::Camera(along));
+    assert!(h.app.follow_host.is_none(), "moving by hand stops following");
+    assert_eq!(h.app.status.as_deref(), Some("Folgen beendet"));
+    // Following a guest who leaves ends too.
+    h.message(Message::FollowGuest("dev-mia".into(), true));
+    h.message(Message::Live(LiveEvent::Guest { name: "Mia".into(), notebook: nb.clone(), device: "dev-mia".into(), on: false }));
+    assert!(h.app.follow_host.is_none());
+
+    // Guest: the owner leads.
+    h.app.guests.clear();
+    h.app.joined = vec![Joined { notebook: nb.clone(), owner: "dev-owner".into(), owner_name: "Alex".into(), write: false, online: true }];
+    h.message(presence("dev-owner", [20.0, 30.0, 320.0, 230.0]));
+    h.message(Message::Live(LiveEvent::Lead { device: "dev-owner".into(), notebook: nb.clone(), on: true }));
+    assert_eq!(h.app.status.as_deref(), Some("Alex führt · deine Ansicht geht mit"));
+    let led = cam(&h);
+    assert!((led.y - first.y).abs() < 1.0, "at the owner's view at once");
+    h.message(presence("dev-owner", [20.0, 400.0, 320.0, 600.0]));
+    let there = cam(&h);
+    assert!(there.y > led.y, "follows the owner");
+    // A hand move doesn't end it: the view goes back when the hand lets go.
+    let mut moved = there;
+    moved.y += 250.0;
+    h.message(Message::Camera(moved));
+    assert!(h.app.led.contains_key(&nb), "still led");
+    assert!(cam(&h).y > there.y + 100.0, "moved for now");
+    h.message(Message::Lifted(true));
+    assert!((cam(&h).y - there.y).abs() < 1.0, "back at the owner's view: {} vs {}", cam(&h).y, there.y);
+    // The chip and the menu say who leads, without a way to end it.
+    assert!(shows(&mut h, "● Alex führt"), "the chip");
+    guests_menu(&mut h);
+    assert!(shows(&mut h, "Alex führt · nur Alex kann es beenden"));
+    h.message(Message::FollowHost(false));
+    h.message(presence("dev-owner", [20.0, 700.0, 320.0, 800.0]));
+    assert!(cam(&h).y > there.y, "still follows (only the owner ends it)");
+    h.app.chrome.menu = None;
+
+    // The owner lets go: free again.
+    h.message(Message::Live(LiveEvent::Lead { device: "dev-owner".into(), notebook: nb.clone(), on: false }));
+    assert_eq!(h.app.status.as_deref(), Some("Alex führt nicht mehr"));
+    let free = cam(&h);
+    h.message(presence("dev-owner", [20.0, 30.0, 320.0, 230.0]));
+    assert_eq!(cam(&h).y, free.y, "not following any more");
+    let mut moved = free;
+    moved.y -= 200.0;
+    h.message(Message::Camera(moved));
+    h.message(Message::Lifted(true));
+    assert_eq!(cam(&h).y, moved.y, "stays where the hand put it");
 }
 
 #[test]
@@ -3585,4 +3786,108 @@ fn a_notebook_card_shows_whether_it_reached_the_other_devices() {
     assert!(h.bounds_of(shelf::sync_mark_id(&a)).is_some());
     // Its tooltip (an overlay the harness doesn't search) says where it is missing.
     assert_eq!(h.app.sync_marks[&a].line(), "Noch nicht auf: Tablet");
+}
+
+#[test]
+fn n0te_laptop_arranges_its_part_of_the_bar() {
+    use n0te_desktop::bar_editor::Msg as B;
+    use n0te_desktop::editor;
+    let mut h = opened("laptop-bar");
+    assert!(h.bounds_of(n0te_desktop::split::button_id()).is_some());
+    // ⧉ hidden, share first: as arranged; the pens are none of the laptop's.
+    h.message(Message::Bar(B::Shown("split", false)));
+    let share = h.app.settings.toolbar.items.iter().position(|it| it.id == "share").unwrap();
+    h.app.settings.toolbar.move_item(share, 0);
+    h.events(&[]);
+    assert!(h.bounds_of(n0te_desktop::split::button_id()).is_none(), "a hidden button is gone");
+    let (share, back) = (h.bounds_of(editor::id("share")).unwrap(), h.bounds_of(editor::id("back")).unwrap());
+    assert!(share.x < back.x, "the order kept");
+    assert!(h.bounds_of(n0te_desktop::tablet::toolbar::tool_id("pen")).is_none());
+    // The editor lists only what the laptop has.
+    h.message(Message::Bar(B::Open(true)));
+    h.frame();
+    assert!(h.find("Rückgängig").is_some() && h.find("Teilen").is_some());
+    assert!(h.find("Radierer").is_none() && h.find("Schreiblupe").is_none(), "no pens on the laptop");
+    h.message(Message::Bar(B::Open(false)));
+    assert!(!n0te_desktop::bar_editor::has("pen") && n0te_desktop::bar_editor::has("board"), "the laptop's part");
+}
+
+#[test]
+fn a_page_the_owner_shares_shows_beside_the_notebook_and_only_a_writer_uses_it() {
+    use n0te_core::webshare::{Button, Key, Phase, WebInput};
+    use n0te_desktop::live::{Joined, LiveEvent};
+    use n0te_desktop::shared_page::Msg;
+    let mut h = opened("sharedpage");
+    let nb = open(&h).id.clone();
+    let joined = |write: bool| vec![Joined { notebook: nb.clone(), owner: "dev-owner".into(), owner_name: "Alex".into(), write, online: true }];
+    h.app.joined = joined(true);
+    let share = |on: bool| Message::Live(LiveEvent::WebShare { device: "dev-owner".into(), notebook: nb.clone(), id: 7, on, url: "https://example.org/wiki".into(), title: "Beispiel".into(), w: 800, h: 600, by: "Alex".into() });
+
+    // Shared: it opens beside the notebook, waiting for its picture.
+    h.message(share(true));
+    h.frame();
+    assert!(h.app.shared.viewer.is_some(), "opened beside the notebook");
+    assert!(h.find("Warte auf das Bild …").is_some() && h.find("Beispiel").is_some() && h.find("geteilt von Alex · example.org").is_some());
+    let jpeg = n0te_desktop::shared_page::jpeg_of(&[180u8; 400 * 300 * 4], 400, 300).unwrap();
+    h.message(Message::Live(LiveEvent::WebFrame { notebook: nb.clone(), id: 7, seq: 1, w: 400, h: 300, jpeg: jpeg.clone() }));
+    // Another share's picture isn't this one's.
+    h.message(Message::Live(LiveEvent::WebFrame { notebook: nb.clone(), id: 8, seq: 1, w: 10, h: 10, jpeg: jpeg.clone() }));
+    h.frame();
+    assert!(matches!(&h.app.shared.viewer, Some(v) if v.picture.as_ref().is_some_and(|(_, w, _)| *w == 400)), "the picture shows");
+    assert!(h.find("Warte auf das Bild …").is_none());
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("shared-page-guest.png"));
+    }
+
+    // A click in the middle of the picture (the pane is the window's right part): down and up
+    // in the middle of the owner's page.
+    let field = h.bounds_of(n0te_desktop::shared_page::field_id()).expect("a writer has the field");
+    let middle = Point::new(field.x + field.width / 2.0 + 40.0, (field.y + field.height + 900.0) / 2.0);
+    h.click(middle);
+    let v = h.app.shared.viewer.as_ref().unwrap();
+    assert_eq!(v.sent, 2, "down and up");
+    match &v.last {
+        Some(WebInput::Pointer { phase: Phase::Up, x, y, button: Button::Left, .. }) => assert!((300.0..500.0).contains(x) && (200.0..400.0).contains(y), "({x}, {y})"),
+        other => panic!("{other:?}"),
+    }
+    // A finger (n0te Tablet, the iPad) does the same.
+    h.tap(middle);
+    assert_eq!(h.app.shared.viewer.as_ref().unwrap().sent, 4);
+    assert!(matches!(h.app.shared.viewer.as_ref().unwrap().last, Some(WebInput::Pointer { phase: Phase::Up, button: Button::Left, .. })));
+    // The picture has the focus: keys go to the page (not to the notebook).
+    h.type_text("a");
+    assert_eq!(h.app.shared.viewer.as_ref().unwrap().last, Some(WebInput::Text("a".into())));
+    h.press(Named::Enter);
+    assert!(matches!(h.app.shared.viewer.as_ref().unwrap().last, Some(WebInput::Key { key: Key::Enter, down: false, .. })));
+    // The field: text for the on-screen keyboard.
+    h.message(Message::Shared(Msg::Typed("Hallo".into())));
+    h.message(Message::Shared(Msg::SendTyped));
+    assert_eq!(h.app.shared.viewer.as_ref().unwrap().last, Some(WebInput::Text("Hallo".into())));
+    let sent = h.app.shared.viewer.as_ref().unwrap().sent;
+
+    // Read only: watching, nothing goes, no field.
+    h.app.joined = joined(false);
+    h.frame();
+    assert!(h.bounds_of(n0te_desktop::shared_page::field_id()).is_none());
+    assert!(h.find("geteilt von Alex · example.org · nur ansehen").is_some());
+    h.click(middle);
+    h.message(Message::Shared(Msg::Press(Key::Enter)));
+    assert_eq!(h.app.shared.viewer.as_ref().unwrap().sent, sent, "a reader sends nothing");
+
+    // Closed here: a chip offers it again; the owner going on doesn't reopen it by itself.
+    h.message(Message::Shared(Msg::Close));
+    h.message(share(true));
+    h.frame();
+    assert!(h.app.shared.viewer.is_none());
+    assert!(h.find("Alex teilt eine Webseite · Ansehen").is_some());
+    h.message(Message::Shared(Msg::Open(nb.clone())));
+    assert!(h.app.shared.viewer.is_some());
+    // The owner stops: gone, no chip.
+    h.message(share(false));
+    h.frame();
+    assert!(h.app.shared.viewer.is_none() && h.find("Alex teilt eine Webseite · Ansehen").is_none());
+    // Not a guest there: an own device's share isn't shown here.
+    h.app.joined.clear();
+    h.message(share(true));
+    assert!(h.app.shared.viewer.is_none());
 }

@@ -60,11 +60,17 @@ fn event_json(e: &Event) -> Option<String> {
         Event::GuestWaiting { invite, notebook, name, device, on } => json!({ "t": "waiting", "invite": invite, "notebook": notebook, "name": name, "device": device, "on": on }),
         Event::JoinWaiting { owner } => json!({ "t": "join_waiting", "owner": owner }),
         Event::Summoned { device, notebook, sheet, viewport } => json!({ "t": "summoned", "device": device, "notebook": notebook, "sheet": sheet, "viewport": viewport }),
+        Event::Led { device, notebook, on } => json!({ "t": "lead", "device": device, "notebook": notebook, "on": on }),
         Event::SyncError { message } => json!({ "t": "error", "message": message }),
         Event::CloudChanged => json!({ "t": "cloud" }),
         Event::NamesChanged => json!({ "t": "names" }),
         // A picture (or PDF) that came after its page: n0te Laptop draws it now.
         Event::BlobArrived { id } => json!({ "t": "blob", "id": id }),
+        // A shared browser page: its announcement, its pictures (JPEG as base64) while the app
+        // watches, a guest's input for this device's page.
+        Event::WebShare { device, notebook, id, on, url, title, w, h, by } => json!({ "t": "web_share", "device": device, "notebook": notebook, "id": id, "on": on, "url": url, "title": title, "w": w, "h": h, "by": by }),
+        Event::WebFrame { notebook, id, seq, w, h, jpeg } => json!({ "t": "web_frame", "notebook": notebook, "id": id, "seq": seq, "w": w, "h": h, "jpeg": n0te_core::webshare::base64(jpeg) }),
+        Event::WebInput { notebook, guest, input } => json!({ "t": "web_input", "notebook": notebook, "guest": guest, "input": input }),
     };
     Some(v.to_string())
 }
@@ -185,6 +191,7 @@ fn describe(e: &Event) -> Option<String> {
         Event::GuestWaiting { name, on: false, .. } => format!("{name} wartet nicht mehr"),
         Event::JoinWaiting { owner } => format!("Warte, bis {owner} dich hereinlässt …"),
         Event::Summoned { notebook, .. } => format!("Zum Besitzer geholt: {notebook}"),
+        Event::Led { notebook, on, .. } => format!("{}: {notebook}", if *on { "Der Besitzer führt" } else { "Der Besitzer führt nicht mehr" }),
         Event::AccessRevoked { notebook } => format!("Zugriff widerrufen: {notebook}"),
         Event::HostOnline { notebook, online } => format!("Besitzer {}: {notebook}", if *online { "verbunden" } else { "getrennt" }),
         Event::SyncError { message } => format!("Fehler: {message}"),
@@ -516,6 +523,18 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
             let n = engine.summon(&arg(1, "Notizbuch")?, args.get(7).map(String::as_str), &arg(2, "Seite")?, [f(3), f(4), f(5), f(6)]).map_err(e)?;
             if n == 1 { "Gast geholt.".into() } else { format!("{n} Gäste geholt.") }
         }
+        // lead <notebook> on|off [device]: guests (all, or one) follow this device's view and
+        // can't stop it; off lets them go
+        "lead" => {
+            let on = arg(2, "on|off")? != "off";
+            engine.set_lead(&arg(1, "Notizbuch")?, args.get(3).map(String::as_str), on).map_err(e)?;
+            if on { "Gäste folgen dir.".into() } else { "Gäste folgen dir nicht mehr.".into() }
+        }
+        // leads-json <notebook>: whom this device leads there (all, guests one by one)
+        "leads-json" => {
+            let (all, guests) = engine.leading(&arg(1, "Notizbuch")?);
+            serde_json::json!({ "all": all, "guests": guests }).to_string()
+        }
         "waiting-json" => serde_json::to_string(&engine.status().waiting.iter().map(|g| serde_json::json!({ "invite": g.invite, "notebook": g.notebook, "name": g.name, "device": g.device, "write": g.role == Role::ReadWrite })).collect::<Vec<_>>()).unwrap_or_default(),
         "join" => {
             let pin = args.iter().position(|a| a == "--pin").and_then(|i| args.get(i + 1)).cloned();
@@ -664,6 +683,40 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
             engine.set_follow(&arg(1, "Gerät")?, args.get(2).is_some_and(|v| v == "1")).map_err(e)?;
             String::new()
         }
+        // A browser page shared with the notebook's guests (see n0te_core::webshare):
+        // web-share <notebook> on <url> <title> <w> <h> | web-share <notebook> off
+        "web-share" => {
+            let nb = arg(1, "Notizbuch")?;
+            let page = (arg(2, "on|off")? == "on").then(|| {
+                let n = |i: usize| args.get(i).and_then(|v| v.parse::<u32>().ok()).unwrap_or(1);
+                n0te_core::webshare::Page { url: args.get(3).cloned().unwrap_or_default(), title: args.get(4).cloned().unwrap_or_default(), w: n(5), h: n(6) }
+            });
+            engine.web_share(&nb, page);
+            String::new()
+        }
+        // web-frame <notebook> <w> <h> <JPEG as base64>: a picture of the shared page
+        "web-frame" => {
+            let n = |i: usize| args.get(i).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+            let jpeg = n0te_core::webshare::unbase64(&arg(4, "Bild")?).ok_or("Bild ist kein Base64")?;
+            engine.web_frame(&arg(1, "Notizbuch")?, n(2), n(3), jpeg);
+            String::new()
+        }
+        // web-watch <notebook> 1|0: this app shows the page shared there (its pictures come then)
+        "web-watch" => {
+            engine.web_watch(&arg(1, "Notizbuch")?, args.get(2).is_some_and(|v| v == "1"));
+            String::new()
+        }
+        // web-input <notebook> <json WebInput>: as a guest with write rights, into the owner's page
+        // ("0" when it couldn't go: no error, a gesture would report one per move)
+        "web-input" => {
+            let input: n0te_core::webshare::WebInput = serde_json::from_str(&arg(2, "Eingabe")?).map_err(|err| format!("Eingabe: {err}"))?;
+            if engine.web_input(&arg(1, "Notizbuch")?, input) { "1".into() } else { "0".into() }
+        }
+        // web-json <notebook>: what is shared there, as known here (null: nothing)
+        "web-json" => match engine.web_shared(&arg(1, "Notizbuch")?) {
+            Some(w) => serde_json::json!({ "id": w.id, "url": w.page.url, "title": w.page.title, "w": w.page.w, "h": w.page.h, "by": w.by, "mine": w.mine, "watchers": w.watchers }).to_string(),
+            None => "null".into(),
+        },
         other => return Err(format!("unbekannter Befehl {other} (n0te-sync help)")),
     })
 }

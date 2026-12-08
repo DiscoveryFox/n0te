@@ -51,6 +51,9 @@ object SyncHub : SyncListener {
     /** Notebooks we joined as a guest (with our rights and whether the owner is there). */
     var joined by mutableStateOf<List<uniffi.n0te_ffi.FfiJoined>>(emptyList())
         private set
+    /** As a guest: notebooks whose owner leads our view (→ the owner's device id); Compose state. */
+    var led by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
 
     /** Who a device id is: own device, guest, or the owner of a joined notebook. */
     fun nameOf(device: String): String =
@@ -179,6 +182,8 @@ object SyncHub : SyncListener {
                     refreshDevices()
                 }
                 is FfiSyncEvent.Paired -> refreshDevices()
+                // Kept here too: a notebook opened while led follows at once.
+                is FfiSyncEvent.Led -> led = if (event.on) led + (event.notebook to event.device) else led - event.notebook
                 // HostOnline: as a guest, the chip "Gast bei …" shows whether the owner is reachable.
                 is FfiSyncEvent.GuestJoined, is FfiSyncEvent.GuestLeft, is FfiSyncEvent.RoleChanged, is FfiSyncEvent.AccessRevoked, is FfiSyncEvent.HostOnline -> refreshGuests()
                 is FfiSyncEvent.Summoned -> if (openNotebook != event.notebook && event.notebook !in openNotebooks) {
@@ -205,6 +210,8 @@ object SyncHub : SyncListener {
                 is FfiSyncEvent.BlobArrived -> Images.arrived(event.id)
                 // How someone's laser pointer looks (sent when it goes down): drawn so.
                 is FfiSyncEvent.LaserLook -> Laser.heard(event.who, event.colour.toInt(), event.size, event.trail)
+                // A page shared in a notebook (as a guest: the owner's), also while it isn't open.
+                is FfiSyncEvent.WebShare -> webShares = if (event.on) webShares + (event.notebook to event) else webShares - event.notebook
                 // The cloud's state (accounts, a backup done, a sign-in finished): the settings ask again.
                 is FfiSyncEvent.CloudChanged -> CloudUi.refresh()
                 // Someone renamed (an own device, a guest, an owner): the lists show it at once.
@@ -313,6 +320,28 @@ object SyncHub : SyncListener {
      * its owner. Guests and hosts got nothing live before (only own devices counted).
      */
     fun sharing(notebook: String) = online || guests.any { it.notebook == notebook } || joined.any { it.notebook == notebook && it.online }
+
+    /** Pages shared in notebooks as heard (as a guest: the owner's), by notebook; Compose state. */
+    var webShares by mutableStateOf<Map<String, FfiSyncEvent.WebShare>>(emptyMap())
+        private set
+
+    /** Shares this tablet's web page in [notebook] with its guests (again when it changed), or stops (null). */
+    fun webShare(notebook: String, page: WebPage?) {
+        val e = engine ?: return
+        N0te.io.execute { runCatching { e.webShare(notebook, page != null, page?.url ?: "", page?.title ?: "", (page?.w ?: 1).toUInt(), (page?.h ?: 1).toUInt()) } }
+    }
+
+    /** As a guest: this tablet shows the page shared in [notebook] (its pictures come), or no longer. */
+    fun webWatch(notebook: String, on: Boolean) {
+        val e = engine ?: return
+        N0te.io.execute { runCatching { e.webWatch(notebook, on) } }
+    }
+
+    /** As a guest with write rights: input into the owner's page (in order: one thread). */
+    fun webInput(notebook: String, input: uniffi.n0te_ffi.FfiWebInput) {
+        val e = engine ?: return
+        N0te.io.execute { runCatching { e.webInput(notebook, input) } }
+    }
 
     fun liveStroke(notebook: String, sheet: String, stroke: Long, seq: Int, brush: FfiBrush, samples: ByteArray, done: Boolean) {
         val e = engine ?: return

@@ -80,10 +80,29 @@ pub enum FfiSyncEvent {
     JoinWaiting { owner: String },
     /// The owner brings this view to `viewport` (sheet points) on `sheet`.
     Summoned { device: String, notebook: String, sheet: String, viewport: Vec<f32> },
+    /// Guest side: the owner leads this view (`on`): follow `device`, the hand can't end it;
+    /// or it let go.
+    Led { device: String, notebook: String, on: bool },
     /// The cloud's state changed: ask `cloud_command(["status"])` again.
     CloudChanged,
     /// Someone renamed itself (an own device, a guest, an owner): ask for devices and guests again.
     NamesChanged,
+    /// A browser page shared in `notebook` (as a guest: by the owner), changed or off (`on`
+    /// false). `id` names the share, `w` × `h` the page in page px (input goes in those).
+    WebShare { device: String, notebook: String, id: u64, on: bool, url: String, title: String, w: u32, h: u32, by: String },
+    /// A picture (JPEG, `w` × `h` px) of the shared page, while `web_watch` is on.
+    WebFrame { notebook: String, id: u64, seq: u32, w: u32, h: u32, jpeg: Vec<u8> },
+    /// A guest's input for the page this tablet shares (checked and made safe by the engine).
+    WebInput { notebook: String, guest: String, input: crate::webshare::FfiWebInput },
+}
+
+/// Whom this device leads in a notebook ([`SyncEngine::set_lead`]).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiLeading {
+    /// All guests, also those who come later.
+    pub all: bool,
+    /// Guests led one by one (ids).
+    pub guests: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -237,8 +256,12 @@ fn event(e: Event) -> FfiSyncEvent {
         Event::GuestWaiting { invite, notebook, name, device, on } => FfiSyncEvent::GuestWaiting { invite, notebook, name, device, on },
         Event::JoinWaiting { owner } => FfiSyncEvent::JoinWaiting { owner },
         Event::Summoned { device, notebook, sheet, viewport } => FfiSyncEvent::Summoned { device, notebook, sheet, viewport: viewport.to_vec() },
+        Event::Led { device, notebook, on } => FfiSyncEvent::Led { device, notebook, on },
         Event::CloudChanged => FfiSyncEvent::CloudChanged,
         Event::NamesChanged => FfiSyncEvent::NamesChanged,
+        Event::WebShare { device, notebook, id, on, url, title, w, h, by } => FfiSyncEvent::WebShare { device, notebook, id, on, url, title, w, h, by },
+        Event::WebFrame { notebook, id, seq, w, h, jpeg } => FfiSyncEvent::WebFrame { notebook, id, seq, w, h, jpeg },
+        Event::WebInput { notebook, guest, input } => FfiSyncEvent::WebInput { notebook, guest, input: crate::webshare::from_core(input) },
     }
 }
 
@@ -381,6 +404,29 @@ impl SyncEngine {
             Ok(())
         })
     }
+    /// Shares this tablet's web page in `notebook` with the notebook's guests (`on`; again when
+    /// its address, title or size changes) or stops. `w` × `h`: the page view in px.
+    pub fn web_share(&self, notebook: String, on: bool, url: String, title: String, w: u32, h: u32) -> R<()> {
+        self.with(|e| {
+            e.web_share(&notebook, on.then_some(n0te_core::webshare::Page { url, title, w, h }));
+            Ok(())
+        })
+    }
+    /// A picture of the shared page (JPEG, `w` × `h` px) for whoever watches; false: dropped.
+    pub fn web_frame(&self, notebook: String, w: u32, h: u32, jpeg: Vec<u8>) -> R<bool> {
+        self.with(|e| Ok(e.web_frame(&notebook, w, h, jpeg)))
+    }
+    /// As a guest: this app shows the page shared in `notebook` (its pictures come), or not.
+    pub fn web_watch(&self, notebook: String, on: bool) -> R<()> {
+        self.with(|e| {
+            e.web_watch(&notebook, on);
+            Ok(())
+        })
+    }
+    /// As a guest with write rights: input into the owner's page; false when it can't go.
+    pub fn web_input(&self, notebook: String, input: crate::webshare::FfiWebInput) -> R<bool> {
+        self.with(|e| Ok(crate::webshare::to_core(input).is_some_and(|i| e.web_input(&notebook, i))))
+    }
     pub fn request_open(&self, device: String, notebook: String) -> R<()> {
         self.with(|e| Ok(e.request_open(&device, &notebook)?))
     }
@@ -399,6 +445,19 @@ impl SyncEngine {
     pub fn summon(&self, notebook: String, device: Option<String>, sheet: String, viewport: Vec<f32>) -> R<u32> {
         let v = |i: usize| viewport.get(i).copied().unwrap_or(0.0);
         self.with(|e| Ok(e.summon(&notebook, device.as_deref(), &sheet, [v(0), v(1), v(2), v(3)])? as u32))
+    }
+    /// Guests follow this view and can't stop it (`on`), or are let go: one (`guest`) or all
+    /// of `notebook`'s, also later ones; the laptop's guests through the laptop.
+    pub fn set_lead(&self, notebook: String, guest: Option<String>, on: bool) -> R<()> {
+        self.with(|e| Ok(e.set_lead(&notebook, guest.as_deref(), on)?))
+    }
+    /// Whom this device leads in `notebook`.
+    pub fn leading(&self, notebook: String) -> FfiLeading {
+        self.with(|e| {
+            let (all, guests) = e.leading(&notebook);
+            Ok(FfiLeading { all, guests })
+        })
+        .unwrap_or(FfiLeading { all: false, guests: Vec::new() })
     }
     /// Lets a waiting guest in (`yes`) or turns it away.
     pub fn admit(&self, device: String, yes: bool) -> R<()> {

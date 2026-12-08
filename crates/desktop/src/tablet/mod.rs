@@ -766,14 +766,16 @@ impl App {
             return self.tablet.pen_test.as_ref().and_then(|t| t.area()).into_iter().collect();
         }
         let Screen::Notebook(s) = &self.screen else { return Vec::new() };
-        if self.palette.is_some() || self.show_settings || self.show_help || self.history.is_some() || self.share.is_some() || self.page_panel || self.show_pdf_import || self.picture.open || self.plot_edit.is_some() || self.chrome.menu.is_some() || self.export.is_some() || s.menu.is_some() {
+        if self.palette.is_some() || self.show_settings || self.show_help || self.history.is_some() || self.share.is_some() || self.page_panel || self.show_pdf_import || self.picture.open || self.plot_edit.is_some() || self.chrome.menu.is_some() || self.export.is_some() || s.menu.is_some() || self.bar_edit.open {
             return Vec::new();
         }
-        let areas = s.panes.iter().filter(|o| o.text_page.as_ref().is_none_or(|t| t.docked)).map(|o| Rectangle::new(o.camera.origin, o.camera.viewport)).collect();
+        let areas = s.panes.iter().filter(|o| o.text_page.as_ref().is_none_or(|t| t.docked) && !crate::slides::menu_open(o)).map(crate::slides::screen_rect).collect();
         // The outline and the chips float over the pages: the pen taps them like a finger.
         let mut areas = self.without_loupe_controls(areas);
         let toast = crate::library::toast_rect(self, self.window);
-        for hole in s.panes.iter().flat_map(|o| crate::editor::floating(self, s, o)).chain(toast) {
+        // (Presenting: no outline, no chips; its controls where they float over the slide.)
+        let shown = s.panes.iter().filter(|o| !crate::slides::presents(o)).flat_map(|o| crate::editor::floating(self, s, o));
+        for hole in shown.chain(toast).chain(s.panes.iter().filter_map(crate::slides::floating)) {
             areas = areas.into_iter().flat_map(|a| extras::subtract(a, hole)).collect();
         }
         areas
@@ -1210,6 +1212,9 @@ impl App {
             self.tablet.pen_test = test;
             return Task::none();
         }
+        // Presenting stretched: into the pane's own coordinates (slides.rs).
+        let mut e = e;
+        self.unstretch_pen(&mut e);
         match e.phase {
             Phase::Down => {
                 let Some(s) = e.last() else { return Task::none() };

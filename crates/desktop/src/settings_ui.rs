@@ -35,6 +35,8 @@ pub enum Section {
     Pages,
     Paper,
     Text,
+    /// "Leiste anpassen" (bar_editor.rs).
+    Toolbar,
     /// Desktop only (Android follows the system).
     Language,
     /// Windows only (the updater).
@@ -58,6 +60,7 @@ impl Section {
             Section::Pages => tr("Seiten & Ansicht"),
             Section::Paper => tr("Papier"),
             Section::Text => tr("Text & Formeln"),
+            Section::Toolbar => tr("Werkzeugleiste"),
             Section::Language => tr("Sprache"),
             Section::Updates => tr("Updates"),
             Section::Diagnose => tr("Diagnose"),
@@ -70,7 +73,7 @@ impl Section {
 /// The sections this program shows.
 pub fn sections() -> Vec<Section> {
     use Section::*;
-    let mut v = vec![Design, Devices, Cloud, Input, Pages, Paper, Text, Language];
+    let mut v = vec![Design, Devices, Cloud, Input, Pages, Paper, Text, Toolbar, Language];
     if crate::updater::supported() {
         v.push(Updates);
     }
@@ -461,6 +464,11 @@ fn section(app: &App, sec: Section) -> Vec<Element<'_, Message>> {
             }
             vec![card(tr("Text & Formeln"), None, col), crate::formula_ui::card(app)]
         }
+        Section::Toolbar => vec![card(
+            tr("Leiste anpassen"),
+            Some(tr("Welche Knöpfe die Leiste oben zeigt und in welcher Reihenfolge, eine oder zwei Leisten. Im Notizbuch: Rechtsklick auf eine freie Stelle der Leiste (oder einen Finger darauf halten)")),
+            crate::bar_editor::editor(app, false),
+        )],
         Section::Language => vec![card(
             tr("Sprache"),
             Some(tr("Automatisch: unter Windows die Sprache des Systems.")),
