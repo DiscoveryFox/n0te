@@ -2317,7 +2317,9 @@ pub struct Flick {
 
 /// How far back the speed at the lift looks.
 pub const FLICK_SPAN: std::time::Duration = std::time::Duration::from_millis(80);
-const FLICK_KEEP: std::time::Duration = std::time::Duration::from_millis(150);
+/// Samples are kept this long: on a slow machine (or a busy one) moves may come further apart
+/// than [`FLICK_SPAN`], and the one before the last still gives the speed.
+const FLICK_KEEP: std::time::Duration = std::time::Duration::from_millis(400);
 /// A drag resting this long before the lift doesn't glide.
 const FLICK_REST: std::time::Duration = std::time::Duration::from_millis(70);
 /// Slower than this (px/s) it doesn't glide; faster, it glides at most this fast.
@@ -2349,7 +2351,11 @@ impl Flick {
         if now.saturating_duration_since(t1) > FLICK_REST {
             return None;
         }
-        let &(t0, p0, z0) = samples.iter().find(|s| t1.saturating_duration_since(s.0) <= FLICK_SPAN)?;
+        // The oldest sample of the last moments; just the last one there (moves came slowly):
+        // the one before it.
+        let first = samples.iter().position(|s| t1.saturating_duration_since(s.0) <= FLICK_SPAN)?;
+        let first = if first + 1 == samples.len() { first.checked_sub(1)? } else { first };
+        let (t0, p0, z0) = samples[first];
         let dt = t1.saturating_duration_since(t0).as_secs_f32();
         if dt < 0.002 || (z1 - z0).abs() > 1e-4 * z1.max(1e-3) {
             return None;
@@ -3449,6 +3455,12 @@ mod tests {
         f.push(ms(210), cam(0.0, 201.0, 1.0));
         let (_, vy) = f.release(ms(212)).expect("glides");
         assert_eq!(vy, 8000.0, "capped");
+        // Moves coming slowly (a busy machine: 150 ms apart): the last two give the speed.
+        f.start(ms(0), cam(0.0, 0.0, 1.0));
+        f.push(ms(150), cam(0.0, 150.0, 1.0));
+        f.push(ms(300), cam(0.0, 450.0, 1.0));
+        let (_, vy) = f.release(ms(305)).expect("glides");
+        assert!((vy - 2000.0).abs() < 1.0, "{vy}");
     }
 
     /// The area the triangles of the first mesh cover, counted once per triangle (overlaps twice).

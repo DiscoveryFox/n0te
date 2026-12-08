@@ -206,22 +206,12 @@ impl Window {
     }
 }
 
-/// A row's key (from its node): keyed columns want keys that are `Copy`.
-fn row_key(name: &str) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    name.hash(&mut h);
-    h.finish()
-}
-
 /// Builds a column row by row, making only the rows a [`Window`] shows; the others are empty
-/// room of the same height (so the list scrolls as if they were there). The rows are keyed
-/// (by node): their widgets' state — a drag under way — stays with them when the rows made
-/// change as the list scrolls.
+/// room of the same height (so the list scrolls as if they were there). (When the rows made
+/// change as the list scrolls, a row's widget state may pass to another: a drag under way
+/// doesn't rely on it, see `Msg::Drag`.)
 struct Rows<'a> {
-    list: iced::widget::keyed::Column<'a, u64, Message>,
-    /// Empty rooms so far (their keys).
-    rooms: usize,
+    list: Column<'a, Message>,
     window: Option<Window>,
     spacing: f32,
     /// Where the next row starts (px in the list) and the room skipped since the last row made.
@@ -231,16 +221,16 @@ struct Rows<'a> {
 
 impl<'a> Rows<'a> {
     fn new(spacing: f32, window: Option<Window>) -> Self {
-        Rows { list: iced::widget::keyed::Column::new().spacing(spacing), rooms: 0, window, spacing, y: 0.0, skipped: 0.0 }
+        Rows { list: column![].spacing(spacing), window, spacing, y: 0.0, skipped: 0.0 }
     }
 
-    /// A row `h` tall, `key` naming it: made by `make` when it shows.
-    fn push(&mut self, key: String, h: f32, make: impl FnOnce() -> Element<'a, Message>) {
+    /// A row `h` tall: made by `make` when it shows.
+    fn push(&mut self, h: f32, make: impl FnOnce() -> Element<'a, Message>) {
         let shows = self.window.is_none_or(|w| self.y + h >= w.top && self.y <= w.bottom);
         if shows {
             self.flush();
-            let list = std::mem::replace(&mut self.list, iced::widget::keyed::Column::new());
-            self.list = list.push(row_key(&key), make());
+            let list = std::mem::replace(&mut self.list, column![]);
+            self.list = list.push(make());
         } else {
             self.skipped += h + self.spacing;
         }
@@ -249,14 +239,13 @@ impl<'a> Rows<'a> {
 
     fn flush(&mut self) {
         if self.skipped > 0.0 {
-            let list = std::mem::replace(&mut self.list, iced::widget::keyed::Column::new());
-            self.list = list.push(row_key(&format!("~room{}", self.rooms)), Space::new().height(self.skipped - self.spacing).into());
-            self.rooms += 1;
+            let list = std::mem::replace(&mut self.list, column![]);
+            self.list = list.push(Space::new().height(self.skipped - self.spacing));
             self.skipped = 0.0;
         }
     }
 
-    fn finish(mut self) -> iced::widget::keyed::Column<'a, u64, Message> {
+    fn finish(mut self) -> Column<'a, Message> {
         self.flush();
         self.list
     }
@@ -723,7 +712,7 @@ pub fn move_targets(rows: &[OutlineRow], node: &str) -> Vec<(String, u32, String
         .collect()
 }
 
-fn outline<'a>(app: &'a App, o: &'a Open, current: u32, ids: Ids) -> iced::widget::keyed::Column<'a, u64, Message> {
+fn outline<'a>(app: &'a App, o: &'a Open, current: u32, ids: Ids) -> Column<'a, Message> {
     let (rows, pages, headings) = (&o.rows, &o.pages, &app.headings);
     let numbers: HashMap<&str, u32> = pages.pages.iter().filter(|p| p.placed.side == 0).map(|p| (p.placed.node.as_str(), p.placed.number)).collect();
     // Where each sheet is laid out (looking it up row by row went through every page each time).
@@ -735,7 +724,7 @@ fn outline<'a>(app: &'a App, o: &'a Open, current: u32, ids: Ids) -> iced::widge
     let moving = dragging(app, o);
     for r in rows {
         match r {
-            OutlineRow::Group { node, depth, title, collapsed, count } => list.push(node.clone(), GROUP_H, || {
+            OutlineRow::Group { node, depth, title, collapsed, count } => list.push(GROUP_H, || {
                 let drop = Drop::of(moving, o, node);
                 let content = row![
                     text(if *collapsed { "▸" } else { "▾" }).font(theme::SANS_BOLD).size(12).color(theme::p().accent).width(18),
@@ -759,7 +748,7 @@ fn outline<'a>(app: &'a App, o: &'a Open, current: u32, ids: Ids) -> iced::widge
                 let named_by = (title.trim().is_empty()).then(|| heads.iter().position(|h| !h.text.trim().is_empty())).flatten();
                 let at = index.get(sheet_id.as_str()).copied();
                 let indent = 10.0 + *depth as f32 * 14.0;
-                list.push(node.clone(), page_row_h(pages, at), || {
+                list.push(page_row_h(pages, at), || {
                 let name = name_of(o, headings, title, sheet_id, spec);
                 let sides = format!("{}{}", if left.is_empty() { String::new() } else { format!("‹{} ", left.len()) }, if right.is_empty() { String::new() } else { format!("{}›", right.len()) });
                 let picture: Element<'a, Message> = match at {
@@ -797,7 +786,7 @@ fn outline<'a>(app: &'a App, o: &'a Open, current: u32, ids: Ids) -> iced::widge
                 });
                 // The page's headings, under its name: a click shows the heading on the page.
                 for (_, h) in heads.iter().enumerate().filter(|(i, _)| Some(*i) != named_by) {
-                    list.push(format!("{node}#{}", h.id), HEADING_H, || {
+                    list.push(HEADING_H, || {
                         let label = if h.text.trim().is_empty() { tr("Überschrift") } else { h.text.trim() };
                         let content = row![
                             text("—").size(11).color(theme::p().muted).width(16),
@@ -824,7 +813,7 @@ fn outline<'a>(app: &'a App, o: &'a Open, current: u32, ids: Ids) -> iced::widge
 
 /// The outline as page pictures, two to a row, "01 Name" under each; groups as headings
 /// across that fold; the page in view outlined in the accent, marked ones with a ribbon.
-fn pictures_view<'a>(o: &'a Open, headings: &HashMap<String, Vec<Heading>>, current: u32, moving: bool, ids: Ids) -> iced::widget::keyed::Column<'a, u64, Message> {
+fn pictures_view<'a>(o: &'a Open, headings: &HashMap<String, Vec<Heading>>, current: u32, moving: bool, ids: Ids) -> Column<'a, Message> {
     let marked: HashSet<&str> = o.marked.iter().map(String::as_str).collect();
     let index: HashMap<&str, usize> = o.pages.pages.iter().enumerate().map(|(i, p)| (p.placed.sheet_id.as_str(), i)).collect();
     let mut list = Rows::new(PICTURES_SPACING, Window::of(o.rows.len(), o.outline.scroll.map(|(y, h)| (y - 6.0, h))));
@@ -836,11 +825,7 @@ fn pictures_view<'a>(o: &'a Open, headings: &HashMap<String, Vec<Heading>>, curr
         }
         let h = pair.iter().map(|(_, i)| picture_h(&o.pages, *i)).fold(0.0, f32::max);
         let items = std::mem::take(pair);
-        let key = match items.first() {
-            Some((OutlineRow::Sheet { node, .. } | OutlineRow::Group { node, .. }, _)) => node.clone(),
-            None => String::new(),
-        };
-        list.push(key, h, || {
+        list.push(h, || {
             let cells: Vec<Element<'a, Message>> = items
                 .into_iter()
                 .filter_map(|(r, i)| {
@@ -870,7 +855,7 @@ fn pictures_view<'a>(o: &'a Open, headings: &HashMap<String, Vec<Heading>>, curr
         match r {
             OutlineRow::Group { node, depth, title, collapsed, count } => {
                 flush(&mut list, &mut pair);
-                list.push(node.clone(), PICTURE_GROUP_H, || {
+                list.push(PICTURE_GROUP_H, || {
                 let content = row![
                     text(if *collapsed { "▸" } else { "▾" }).font(theme::SANS_BOLD).size(12).color(theme::p().accent).width(18),
                     text(fit(if title.trim().is_empty() { tr("Gruppe") } else { title }, 26)).font(theme::SANS_BOLD).size(13.5).wrapping(text::Wrapping::None),
