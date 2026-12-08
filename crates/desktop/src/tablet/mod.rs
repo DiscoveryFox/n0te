@@ -43,6 +43,9 @@ pub enum Tool {
     Lasso,
     /// A rectangle dragged out selects what it covers (by the lasso's rule).
     Rect,
+    /// "Ausschnitt": a rectangle dragged out becomes a picture of that part of the page
+    /// (n0te's paste, the system clipboard, "Als Bild speichern").
+    Snip,
     /// Tap: a new text box there, or edit the one tapped.
     Text,
     /// A red point the others see (live session, guests).
@@ -129,6 +132,28 @@ pub enum Msg {
     SetSelectionArrows(u8),
     /// The selection's lines of handwriting turned level (each about its middle).
     Straighten,
+    /// "Als Bild": the selection's part of the page as a picture file in the export folder.
+    SelectionPicture,
+    /// A cut-out was made (notebook, the pictures or why not, whether it goes into a file).
+    Snipped(std::sync::Arc<Result<Snipped, String>>, bool),
+    /// "Als Bild speichern" in the toast after a cut-out.
+    SavePicture,
+}
+
+/// A cut-out made ([`crate::snip`]): as PNG (system clipboard, file) and JPEG (n0te's paste),
+/// its pixels and its size in page points.
+pub struct Snipped {
+    pub png: Vec<u8>,
+    pub jpeg: Vec<u8>,
+    pub px: (u32, u32),
+    pub rgba: Vec<u8>,
+    pub size: (f32, f32),
+}
+
+impl std::fmt::Debug for Snipped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Snipped({}×{} px)", self.px.0, self.px.1)
+    }
 }
 
 /// One of the fountain pen's options, as the pen menu sets it.
@@ -222,6 +247,8 @@ struct Lassoing {
     polygon: Vec<f32>,
     /// A rectangle (the corner it started at, sheet points) instead of a free loop.
     rect: Option<(f32, f32)>,
+    /// A cut-out, not a selection.
+    snip: bool,
 }
 
 /// One of this app's edits, for undo / redo.
@@ -366,6 +393,10 @@ pub struct Tablet {
     down: Option<(Point, u32, u32)>,
     /// Copied strokes, relative to their top-left corner.
     clip: Vec<(Brush, Vec<InkPoint>)>,
+    /// A cut-out to paste instead (its blob, size in page points).
+    clip_image: Option<(String, f32, f32)>,
+    /// The last cut-out as PNG while the toast offers "Als Bild speichern".
+    pub snipped: Option<Vec<u8>>,
     /// Sheets whose handwriting is to be read (since when), and whether a read runs.
     index_due: HashMap<(String, String), std::time::Instant>,
     indexing: bool,
@@ -420,6 +451,8 @@ impl Default for Tablet {
             moving: None,
             down: None,
             clip: Vec::new(),
+            clip_image: None,
+            snipped: None,
             index_due: HashMap::new(),
             indexing: false,
             sheets: HashMap::new(),
@@ -472,6 +505,7 @@ impl Tablet {
                         "eraser" => Tool::Eraser,
                         "lasso" => Tool::Lasso,
                         "rect" => Tool::Rect,
+                        "snip" => Tool::Snip,
                         "text" => Tool::Text,
                         "space" => Tool::Space,
                         _ => Tool::Pen,
@@ -513,6 +547,7 @@ impl Tablet {
             Tool::Eraser => "eraser",
             Tool::Lasso => "lasso",
             Tool::Rect => "rect",
+            Tool::Snip => "snip",
             Tool::Text => "text",
             Tool::Space => "space",
             Tool::Pen | Tool::Laser | Tool::Fill => "pen",
@@ -569,7 +604,7 @@ impl Tablet {
 
     /// Whether something was copied (Einfügen shows).
     pub fn clip_is_empty(&self) -> bool {
-        self.clip.is_empty()
+        self.clip.is_empty() && self.clip_image.is_none()
     }
 
     pub fn can_undo(&self) -> bool {
@@ -639,7 +674,7 @@ impl App {
         if matches!(m, Msg::Pen(_) | Msg::EraserMode(_) | Msg::Tool(_) | Msg::FillHatch(_) | Msg::Instrument(_)) && !matches!(m, Msg::Pen(PenType::Fountain)) {
             self.chrome.menu = None;
         }
-        if let Msg::Tool(t @ (Tool::Space | Tool::Lasso | Tool::Rect)) = m {
+        if let Msg::Tool(t @ (Tool::Space | Tool::Lasso | Tool::Rect | Tool::Snip)) = m {
             self.chrome.select_last = Some(t);
         }
         if let Msg::Tool(t) = m
@@ -750,6 +785,7 @@ impl App {
                 // Only strokes are copied: only they are cut (pictures and text stay).
                 let copied: Vec<String> = sel.ids.iter().filter(|id| sheet.stroke(id).ok().flatten().is_some()).cloned().collect();
                 self.tablet.clip = clip;
+                self.tablet.clip_image = None;
                 if matches!(m, Msg::Cut) {
                     self.tablet.selection = None;
                     self.edit_tracked(&sel.notebook, &sel.sheet, |s| s.remove(&copied));
@@ -757,6 +793,16 @@ impl App {
                 self.say(crate::i18n::trf("{} Striche kopiert", &[&self.tablet.clip.len()]));
             }
             Msg::Paste => self.paste_strokes(),
+            Msg::SelectionPicture => {
+                let Some(sel) = self.tablet.selection.clone() else { return Task::none() };
+                return self.start_snip(&sel.notebook, &sel.sheet, sel.bounds.inflate(6.0), true);
+            }
+            Msg::Snipped(r, to_file) => return self.snipped(&r, to_file),
+            Msg::SavePicture => {
+                if let Some(png) = self.tablet.snipped.take() {
+                    self.save_picture(&png);
+                }
+            }
             Msg::Frame => self.tablet_frame(),
             Msg::Ruler(on) => self.set_ruler(on),
             Msg::InstrumentOpacity(o) => self.tablet.instrument_opacity = o.clamp(n0te_core::instruments::OPACITY_MIN, n0te_core::instruments::OPACITY_MAX),
@@ -1124,10 +1170,10 @@ impl App {
                 self.tablet.erasing = Some(Erasing { pane: key, notebook, sheet: placed.sheet_id.clone(), origin, mode, path: vec![(local.0, local.1, radius)], hit: Vec::new(), map });
                 self.erase_step();
             }
-            Tool::Lasso | Tool::Rect => {
+            Tool::Lasso | Tool::Rect | Tool::Snip => {
                 self.tablet.selection = None;
-                let rect = (tool == Tool::Rect).then_some(local);
-                self.tablet.lassoing = Some(Lassoing { pane: key, notebook, sheet: placed.sheet_id.clone(), origin, polygon: vec![local.0, local.1], rect });
+                let rect = matches!(tool, Tool::Rect | Tool::Snip).then_some(local);
+                self.tablet.lassoing = Some(Lassoing { pane: key, notebook, sheet: placed.sheet_id.clone(), origin, polygon: vec![local.0, local.1], rect, snip: tool == Tool::Snip });
                 self.tablet.lasso_outline = Some((key, vec![at]));
             }
             Tool::Text | Tool::Laser | Tool::Space | Tool::Fill => {}
@@ -1447,6 +1493,11 @@ impl App {
             self.tablet.lasso_outline = None;
             if l.polygon.len() < 6 {
                 return Task::none();
+            }
+            // A cut-out: the box dragged out, on its page.
+            if l.snip {
+                let r = l.polygon.chunks_exact(2).fold(n0te_core::ink::Rect::EMPTY, |r, p| r.include(p[0], p[1]));
+                return self.start_snip(&l.notebook, &l.sheet, r, false);
             }
             let Some(sheet) = self.tablet_sheet(&l.notebook, &l.sheet) else { return Task::none() };
             // Strokes, pictures, graphs, text boxes and tapes (core lasso rules).
@@ -1890,6 +1941,23 @@ impl App {
 const STAMP_FRESH: std::time::Duration = std::time::Duration::from_millis(150);
 
 /// A live-ink key for a preview stroke (selection being moved).
+/// The time as a file name likes it: 2026-12-08 15-30-12 (local time is not known here: UTC).
+fn chrono_stamp() -> String {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let (days, rest) = (secs / 86_400, secs % 86_400);
+    // Days since 1970 to a date (Howard Hinnant's civil_from_days).
+    let z = days as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!("{y:04}-{m:02}-{d:02} {:02}-{:02}-{:02}", rest / 3600, rest % 3600 / 60, rest % 60)
+}
+
 /// Where the selection's turning knob is (sheet points): above the middle of its frame.
 pub fn knob_at(bounds: &n0te_core::ink::Rect, zoom: f32) -> (f32, f32) {
     ((bounds.x0 + bounds.x1) / 2.0, bounds.y0 - (6.0 + KNOB_PX) / zoom)
@@ -1924,6 +1992,9 @@ fn hash_id(s: &str) -> u64 {
 impl App {
     /// Pastes the copied strokes in the middle of the active pane's view, on the sheet there.
     fn paste_strokes(&mut self) {
+        if let Some((blob, w, h)) = self.tablet.clip_image.clone() {
+            return self.paste_image(&blob, w, h);
+        }
         if self.tablet.clip.is_empty() {
             return;
         }
@@ -1947,6 +2018,106 @@ impl App {
                 self.tablet.tool = Tool::Lasso;
             }
             self.tablet.selection = Some(Selection { notebook: nb, sheet: p.sheet_id, ids, bounds: n0te_core::ink::Rect::new(x0, y0, x0 + w, y0 + h) });
+        }
+    }
+
+    /// A cut-out pasted in the middle of the view (a picture on the page there), selected.
+    fn paste_image(&mut self, blob: &str, w: f32, h: f32) {
+        let Screen::Notebook(split) = &self.screen else { return };
+        let o = split.active_pane();
+        let v = o.camera.view_rect();
+        let (cx, cy) = ((v.x0 + v.x1) / 2.0, (v.y0 + v.y1) / 2.0);
+        let Some(p) = o.pages.sheet_at(cx, cy).cloned() else { return };
+        let nb = o.id.clone();
+        let (x0, y0) = (cx - p.rect.x0 - w / 2.0, cy - p.rect.y0 - h / 2.0);
+        let mut id = String::new();
+        self.edit_tracked(&nb, &p.sheet_id, |s| {
+            id = s.add_image(blob, x0, y0, w, h)?;
+            Ok(())
+        });
+        if !id.is_empty() {
+            if !matches!(self.tablet.tool, Tool::Lasso | Tool::Rect) {
+                self.tablet.tool = Tool::Lasso;
+            }
+            self.tablet.selection = Some(Selection { notebook: nb, sheet: p.sheet_id, ids: vec![id], bounds: n0te_core::ink::Rect::new(x0, y0, x0 + w, y0 + h) });
+        }
+    }
+
+    /// Makes a cut-out of `region` (sheet points) of `sheet`, on a worker thread: for n0te's
+    /// paste and the system clipboard, or (`to_file`) as a picture in the export folder.
+    pub(crate) fn start_snip(&mut self, nb: &str, sheet: &str, region: n0te_core::ink::Rect, to_file: bool) -> Task<Message> {
+        let Screen::Notebook(split) = &self.screen else { return Task::none() };
+        let Some(placed) = split.panes.iter().filter(|o| o.id == nb).find_map(|o| o.pages.pages.iter().find(|p| p.placed.sheet_id == sheet)).map(|p| p.placed.clone()) else { return Task::none() };
+        let spec = placed.spec.clone();
+        // On the page (a board has no edge).
+        let r = if placed.is_board() { region } else { n0te_core::ink::Rect::new(region.x0.max(0.0), region.y0.max(0.0), region.x1.min(placed.rect.width()), region.y1.min(placed.rect.height())) };
+        if r.is_empty() || r.width() < 4.0 || r.height() < 4.0 {
+            return Task::none();
+        }
+        let pdf = self.pdf.clone();
+        let Some(s) = self.tablet_sheet(nb, sheet) else { return Task::none() };
+        let mut strokes: Vec<(Vec<InkPoint>, Brush)> = s.plots().iter().flat_map(n0te_core::plot::render_turned).map(|(b, p)| (p, b)).collect();
+        strokes.extend(s.strokes_in(Some(r)).into_iter().map(|st| (st.points, st.brush)));
+        let images: Vec<(n0te_core::turn::Turned, String)> = s.images().iter().filter(|i| i.turned().bounds().intersects(&r)).map(|i| (i.turned(), i.blob.clone())).collect();
+        let tapes: Vec<([f32; 8], u32)> = s.tapes().iter().map(|t| (t.tape.corners(), t.tape.color)).collect();
+        let images: Vec<(n0te_core::turn::Turned, Vec<u8>)> = images.into_iter().filter_map(|(t, b)| self.lib.blob(&b).ok().map(|bytes| (t, bytes))).collect();
+        let pdf = match (&spec.pdf, pdf) {
+            (Some((blob, page)), Some(pdf)) => Some(crate::snip::PdfPart { pdf, blob: blob.clone(), page: *page, turns: spec.turns, width: spec.width, base: spec.base_height(), bands: spec.bands() }),
+            _ => None,
+        };
+        let job = crate::snip::Job { region: r, scale: crate::snip::scale_for(r.width(), r.height()), strokes, images, tapes, pdf };
+        self.say(crate::i18n::tr(if to_file { "Bild wird erstellt …" } else { "Ausschnitt wird aufgenommen …" }));
+        let (tx, rx) = iced::futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let made = crate::snip::render(job).and_then(|p| {
+                let (png, jpeg) = (p.png()?, p.jpeg(93)?);
+                Ok(Snipped { png, jpeg, px: (p.pixmap.width(), p.pixmap.height()), rgba: p.rgba(), size: (p.w_pt, p.h_pt) })
+            });
+            let _ = tx.send(made);
+        });
+        Task::perform(rx, move |r| Message::Tablet(Msg::Snipped(std::sync::Arc::new(r.unwrap_or_else(|_| Err("abgebrochen".into()))), to_file)))
+    }
+
+    /// A cut-out arrived: into a file, or onto n0te's clipboard (a picture to paste) and the
+    /// system's (other apps), with "Als Bild speichern" in the toast.
+    fn snipped(&mut self, r: &Result<Snipped, String>, to_file: bool) -> Task<Message> {
+        let s = match r {
+            Ok(s) => s,
+            Err(e) => {
+                self.say(crate::i18n::trf("Ausschnitt fehlgeschlagen: {}", &[e]));
+                return Task::none();
+            }
+        };
+        if to_file {
+            self.save_picture(&s.png);
+            return Task::none();
+        }
+        match self.lib.put_blob(&s.jpeg) {
+            Ok(blob) => {
+                self.tablet.clip_image = Some((blob, s.size.0, s.size.1));
+                self.tablet.clip.clear();
+            }
+            Err(e) => {
+                self.say(crate::i18n::trf("Ausschnitt fehlgeschlagen: {}", &[&e]));
+                return Task::none();
+            }
+        }
+        // The system clipboard too (not in tests: they never touch the desktop's clipboard).
+        let system = self.persist_settings && crate::clip_image::put(&s.png, s.px.0, s.px.1, &s.rgba);
+        self.say(crate::i18n::tr(if system { "Ausschnitt in der Zwischenablage · Einfügen setzt ihn auf die Seite" } else { "Ausschnitt kopiert · Einfügen setzt ihn auf die Seite" }));
+        self.tablet.snipped = Some(s.png.clone());
+        Task::none()
+    }
+
+    /// A picture (PNG) into the export folder; the toast says where, "Öffnen" shows it.
+    fn save_picture(&mut self, png: &[u8]) {
+        let path = crate::app::free_path(&self.export_dir, &format!("n0te {}", chrono_stamp()), "png");
+        match n0te_core::store::write_atomic(&path, png) {
+            Ok(_) => {
+                self.say(crate::i18n::trf("Als Bild gespeichert: {}", &[&path.display()]));
+                self.last_export = Some(if cfg!(target_os = "ios") { path.clone() } else { path.parent().map(std::path::Path::to_path_buf).unwrap_or(path) });
+            }
+            Err(e) => self.say(crate::i18n::trf("Speichern fehlgeschlagen: {}", &[&e])),
         }
     }
 

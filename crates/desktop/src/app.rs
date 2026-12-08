@@ -1071,8 +1071,10 @@ impl App {
     pub(crate) fn say(&mut self, s: impl Into<String>) {
         self.status = Some(s.into());
         self.status_at = Some(std::time::Instant::now());
-        // "Öffnen" belongs to the export just told, not to whatever is said next.
+        // "Öffnen" belongs to the export just told, not to whatever is said next ("Als Bild
+        // speichern" to the cut-out).
         self.last_export = None;
+        self.tablet.snipped = None;
     }
 
     /// Runs a message, then what it left to do in the background: headings to read (again), a
@@ -1646,7 +1648,7 @@ impl App {
             Message::TickRest => {
                 // The toast goes by itself (Android's flash): longer with "Öffnen" or "Rückgängig".
                 if let (Some(said), Some(at)) = (&self.status, self.status_at) {
-                    let action = self.last_export.is_some() || self.undo_delete.is_some();
+                    let action = self.last_export.is_some() || self.undo_delete.is_some() || self.tablet.snipped.is_some();
                     if at.elapsed().as_millis() as u64 >= flash_ms(said, action) {
                         self.status = None;
                         self.status_at = None;

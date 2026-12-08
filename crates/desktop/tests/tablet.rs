@@ -725,6 +725,30 @@ fn picked_pages_in_the_outline_turn_and_go_together() {
     assert_eq!(open(&h).rows.len(), pages, "one undo brings both back");
 }
 
+#[test]
+fn a_cut_out_pastes_as_a_picture_and_saves_as_a_png() {
+    let mut h = opened("snip");
+    h.app.export_dir = h.app.root.join("out");
+    let (nb, sheet, a) = first_page(&h, 0.3, 0.6);
+    drag(&mut h, a, Point::new(a.x + 80.0, a.y + 10.0), 6);
+    h.message(Message::Tablet(Msg::Tool(Tool::Snip)));
+    drag(&mut h, Point::new(a.x - 20.0, a.y - 20.0), Point::new(a.x + 120.0, a.y + 40.0), 4);
+    assert!(!h.app.tablet.clip_is_empty(), "the cut-out is on n0te's clipboard");
+    assert!(h.app.tablet.snipped.is_some(), "the toast offers \"Als Bild speichern\"");
+    assert!(h.app.status.as_deref().unwrap_or("").contains("Ausschnitt"), "{:?}", h.app.status);
+    h.message(Message::Tablet(Msg::SavePicture));
+    let files: Vec<_> = std::fs::read_dir(h.app.root.join("out")).unwrap().flatten().map(|e| e.path()).collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    let png = std::fs::read(&files[0]).unwrap();
+    assert!(files[0].extension().is_some_and(|e| e == "png") && png.starts_with(&[0x89, b'P', b'N', b'G']));
+    // Pasted: a picture in the middle of the view.
+    let count = |h: &Harness| open(h).pages.pages.iter().map(|p| { assert!(n0te_desktop::saver::flush()); h.app.lib.load_sheet(&nb, &p.placed.sheet_id).unwrap().images().len() }).sum::<usize>();
+    let before = count(&h);
+    h.message(Message::Tablet(Msg::Paste));
+    assert_eq!(count(&h), before + 1, "pasted as a picture");
+    let _ = sheet;
+}
+
 /// The notebook's sheet spec as laid out now.
 fn spec_of(h: &Harness, sheet: &str) -> n0te_core::notebook::SheetSpec {
     open(h).pages.pages.iter().find(|p| p.placed.sheet_id == sheet).expect("page").placed.spec.clone()

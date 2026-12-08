@@ -83,6 +83,7 @@ fn select_icon<'a>(tool: Tool, tint: Color) -> Element<'a, Message> {
     match tool {
         Tool::Space => ui::glyph(Glyph::Space, tint, 22.0),
         Tool::Rect => canvas::Canvas::new(DashedBox(tint)).width(22).height(22).into(),
+        Tool::Snip => ui::glyph(Glyph::Crop, tint, 22.0),
         _ => ui::glyph(Glyph::Lasso, tint, 22.0),
     }
 }
@@ -144,7 +145,7 @@ pub fn tools(app: &App) -> Vec<Element<'_, Message>> {
             .into(),
         tr("Radierer"),
     ));
-    let select_on = matches!(t.tool, Tool::Lasso | Tool::Rect | Tool::Space);
+    let select_on = matches!(t.tool, Tool::Lasso | Tool::Rect | Tool::Snip | Tool::Space);
     let tint = if select_on { p().chrome } else { p().text };
     let last = app.chrome.select_last.unwrap_or(Tool::Lasso);
     let shown = if select_on { t.tool } else { last };
@@ -304,6 +305,7 @@ fn select_menu(t: &Tablet) -> Element<'_, Message> {
             ui::section(tr("Auswahl")),
             ui::item(Glyph::Lasso, tr("Lasso"), (t.tool == Tool::Lasso).then_some("✓"), msg(Msg::Tool(Tool::Lasso))),
             ui::item(Glyph::Page, tr("Rechteck"), (t.tool == Tool::Rect).then_some("✓"), msg(Msg::Tool(Tool::Rect))),
+            ui::item(Glyph::Crop, tr("Ausschnitt"), (t.tool == Tool::Snip).then_some("✓"), msg(Msg::Tool(Tool::Snip))),
             ui::item(Glyph::Space, tr("Platz einfügen"), (t.tool == Tool::Space).then_some("✓"), msg(Msg::Tool(Tool::Space))),
         ],
     )
@@ -457,11 +459,13 @@ impl canvas::Program<Message> for Sample {
 // --- the selection's bar ----------------------------------------------------------------------
 
 /// The selection's actions as icons with a small label (Android's SelectionBar).
-fn selection_actions() -> [(Glyph, &'static str, Msg); 4] {
+fn selection_actions() -> [(Glyph, &'static str, Msg); 5] {
     [
         (Glyph::Copy, tr("Kopieren"), Msg::Copy),
         (Glyph::Cut, tr("Ausschneiden"), Msg::Cut),
         (Glyph::Trash, tr("Löschen"), Msg::DeleteSelection),
+        // Its part of the page as a picture file (export folder).
+        (Glyph::Picture, tr("Als Bild"), Msg::SelectionPicture),
         // Slanted lines of handwriting onto the level.
         (Glyph::Ruler, tr("Begradigen"), Msg::Straighten),
     ]
@@ -606,7 +610,7 @@ pub fn selection_bar<'a>(t: &'a Tablet) -> Option<Element<'a, Message>> {
 pub fn selection_bar_size(t: &Tablet) -> Option<Size> {
     t.selection.as_ref()?;
     let actions: f32 = selection_actions().iter().map(|(_, l, _)| ui::labeled_btn_w(l)).sum();
-    let items = 6.0 + 1.0 + 4.0 + 1.0 + 1.0;
+    let items = 6.0 + 1.0 + 5.0 + 1.0 + 1.0;
     let w = 24.0 + 6.0 * 22.0 + 2.0 * DIVIDER + actions + TOOL + (items - 1.0) * 6.0;
     Some(Size::new(w, 54.0))
 }

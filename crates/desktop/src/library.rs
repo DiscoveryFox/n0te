@@ -118,6 +118,9 @@ pub fn toast(app: &App) -> Option<Element<'_, Message>> {
     if let Some(p) = &app.last_export {
         r = r.push(ui::btn(tr("Öffnen"), Kind::Quiet).padding([4, 8]).on_press(Message::OpenPath(p.clone())));
     }
+    if app.tablet.snipped.is_some() {
+        r = r.push(ui::btn(tr("Als Bild speichern"), Kind::Quiet).padding([4, 8]).on_press(Message::Tablet(crate::tablet::Msg::SavePicture)));
+    }
     if app.undo_delete.as_ref().is_some_and(|nb| matches!(&app.screen, crate::app::Screen::Notebook(s) if s.shows(nb))) {
         r = r.push(ui::btn(tr("Rückgängig"), Kind::Quiet).padding([4, 8]).on_press(Message::Outline(crate::sidebar::Msg::Undo)));
     }
@@ -134,7 +137,7 @@ fn toast_lift(app: &App) -> f32 {
 /// Where the toast is (window px, a little generous): the pen taps it instead of writing there.
 pub fn toast_rect(app: &App, window: iced::Size) -> Option<iced::Rectangle> {
     let said = app.status.as_ref()?;
-    let buttons = app.last_export.is_some() as u8 as f32 * 80.0 + app.undo_delete.is_some() as u8 as f32 * 110.0;
+    let buttons = app.last_export.is_some() as u8 as f32 * 80.0 + app.undo_delete.is_some() as u8 as f32 * 110.0 + app.tablet.snipped.is_some() as u8 as f32 * 150.0;
     let w = (said.chars().count() as f32 * 7.6 + 24.0 + 34.0 + buttons + 24.0).min(744.0);
     let h = 52.0;
     Some(iced::Rectangle::new(iced::Point::new((window.width - w) / 2.0, window.height - toast_lift(app) - h + 4.0), iced::Size::new(w, h)))
