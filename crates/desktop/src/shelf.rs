@@ -159,9 +159,10 @@ pub struct Shelf {
     pub update_asked: Option<String>,
     /// A narrow window: the sidebar (folded away there) is out over the notebooks.
     pub side_open: bool,
-    /// A folder just made ("Neuer Ordner", the one in view): its name as typed in the heading,
-    /// which is a field until Enter, "Fertig" or a step elsewhere names it.
-    pub naming: Option<String>,
+    /// A folder just made ("Neuer Ordner"): its path and its name as typed in its heading,
+    /// which is a field (while that folder shows) until Enter, "Fertig" or a step elsewhere names
+    /// it. Renamed, moved or dissolved some other way meanwhile, it is forgotten.
+    pub naming: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone)]
@@ -668,7 +669,7 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
     }
     match (searching, &s.pick, &s.naming) {
         // A folder just made: its name to type over (or keep).
-        (false, Pick::Folder(_), Some(typed)) => {
+        (false, Pick::Folder(f), Some((made, typed))) if f == made => {
             let field = text_input(tr("Name des Ordners"), typed).id(naming_id()).on_input(|t| sm(Msg::Naming(t))).on_submit(sm(Msg::NamingDone)).size(24).padding([4, 10]).width(Length::Fixed(320.0)).style(theme::field);
             heading = heading.push(widgets::on_escape(field, sm(Msg::NamingCancel))).push(Space::new().width(10)).push(ui::small_choice(tr("Fertig"), true).on_press(sm(Msg::NamingDone)));
         }
@@ -680,7 +681,7 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
         (false, Pick::Home | Pick::All) => Some(String::new()),
         _ => None,
     };
-    if let Some(f) = into.filter(|_| s.naming.is_none()) {
+    if let Some(f) = into.filter(|f| s.naming.as_ref().is_none_or(|(made, _)| made != f)) {
         let label = row![ui::glyph(Glyph::NewFolder, theme::p().text, 16.0), text(theme::cased(tr("Ordner"))).font(theme::label_font()).size(12)].spacing(6).align_y(Alignment::Center);
         let tip = if f.is_empty() { tr("Neuer Ordner") } else { tr("Neuer Unterordner") };
         let add = ui::small_choice_content(label, false).on_press(sm(Msg::Act(Target::Folder(f), Action::NewFolder)));
@@ -1231,8 +1232,14 @@ impl App {
     pub(crate) fn on_shelf(&mut self, m: Msg) -> Task<Message> {
         match m {
             Msg::Side(open) => self.shelf.side_open = open,
-            Msg::Naming(t) => self.shelf.naming = Some(t),
-            Msg::NamingDone => self.name_made_folder(),
+            Msg::Naming(t) => {
+                if let Some((_, typed)) = &mut self.shelf.naming {
+                    *typed = t;
+                }
+            }
+            Msg::NamingDone => {
+                self.name_made_folder();
+            }
             Msg::NamingCancel => self.shelf.naming = None,
             Msg::Pick(p) => {
                 self.name_made_folder();
@@ -1636,6 +1643,10 @@ impl App {
     /// every notebook inside gets the new path, the sidebar's folds, the empty folders and the
     /// folder in view follow.
     pub(crate) fn move_folder(&mut self, from: &str, to: &str) {
+        // A folder just made that is renamed, moved or dissolved this way forgets its typed name.
+        if self.shelf.naming.as_ref().is_some_and(|(made, _)| within(made, from)) {
+            self.shelf.naming = None;
+        }
         let changes: Vec<(String, String)> = self.entries.iter().filter_map(|e| moved(&e.folder, from, to).map(|f| (e.id.clone(), f))).collect();
         for (id, f) in &changes {
             self.organize_one(id, |nb| nb.set_folder(f));
@@ -1657,7 +1668,12 @@ impl App {
     /// that is taken), opened, its name in the heading ready to type over — it works without a
     /// keyboard, and the name can wait. `ids`: notebooks dropped on "Neuer Ordner" go in.
     pub(crate) fn make_folder(&mut self, parent: &str, ids: &[String]) -> Task<Message> {
-        self.name_made_folder();
+        // The folder made before gets its name first; it may be the parent asked for.
+        let parent = match self.name_made_folder() {
+            Some((from, to)) => moved(parent, &from, &to).unwrap_or_else(|| parent.to_string()),
+            None => parent.to_string(),
+        };
+        let parent = parent.as_str();
         let existing: Vec<String> = self.entries.iter().map(|e| e.folder.clone()).chain(self.shelf.empty.iter().cloned()).collect();
         let path = n0te_core::notebook::free_folder_path(existing.iter().map(String::as_str), parent, tr("Neuer Ordner"));
         self.shelf.folded.remove(parent);
@@ -1674,21 +1690,25 @@ impl App {
                 sel.clear();
             }
         }
-        self.shelf.naming = Some(name(&path).to_string());
+        self.shelf.naming = Some((path.clone(), name(&path).to_string()));
         self.shelf.pick = Pick::Folder(path);
         self.shelf.query.clear();
         self.shelf.side_open = false;
         iced::widget::operation::focus(naming_id()).chain(iced::widget::operation::select_all(naming_id()))
     }
 
-    /// The folder just made gets the name typed in its heading (none typed: it keeps its own).
-    fn name_made_folder(&mut self) {
-        let Some(typed) = self.shelf.naming.take() else { return };
-        let Pick::Folder(f) = self.shelf.pick.clone() else { return };
+    /// The folder just made gets the name typed in its heading (none typed: it keeps its own);
+    /// (from, to) if it was renamed.
+    fn name_made_folder(&mut self) -> Option<(String, String)> {
+        let (f, typed) = self.shelf.naming.take()?;
         let typed = folder_name(&typed);
-        if !typed.is_empty() && typed != name(&f) {
-            self.move_folder(&f, &join(parent(&f), &typed));
+        let exists = self.shelf.empty.contains(&f) || self.entries.iter().any(|e| within(&e.folder, &f));
+        if !exists || typed.is_empty() || typed == name(&f) {
+            return None;
         }
+        let to = join(parent(&f), &typed);
+        self.move_folder(&f, &to);
+        Some((f, to))
     }
 
     /// Dragged notebooks let go on a sidebar row: into a folder (or none), pinned, a tag on.

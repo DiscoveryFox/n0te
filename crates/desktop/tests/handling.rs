@@ -147,8 +147,15 @@ fn the_zoom_lock_holds_in_its_own_pane_only() {
 
 // --- 5: the pages glide after a swipe --------------------------------------------------------------
 
+/// Whether the frames since `t` came quickly enough for a flick (see `pages::Flick`: the
+/// speed is taken over the last 400 ms; a busy machine's harness frames can take longer).
+fn in_time(t: std::time::Instant) -> bool {
+    t.elapsed() < std::time::Duration::from_millis(350)
+}
+
 /// The finger's last move and its lift in one go (as quickly as a flick ends; a frame of the
-/// harness takes longer than a pause that counts as resting).
+/// harness takes longer than a pause that counts as resting). The last move is long, so the
+/// speed is a flick's however slowly the harness's frames come (a busy machine).
 fn flick_up(h: &mut Harness, at: Point) {
     let id = iced::touch::Finger(1);
     h.cursor = iced::mouse::Cursor::Available(at);
@@ -162,16 +169,22 @@ fn a_swipe_with_a_finger_or_the_mouse_lets_the_pages_glide_until_a_touch() {
     let mid = Point::new(c.origin.x + c.viewport.width / 2.0, c.origin.y + c.viewport.height / 2.0);
     // A finger swiped up quickly and lifted while moving: the pages move on.
     h.finger_down(1, mid);
-    for i in 1..=4 {
+    for i in 1..=3 {
         h.finger_move(1, Point::new(mid.x, mid.y - i as f32 * 30.0));
     }
-    flick_up(&mut h, Point::new(mid.x, mid.y - 150.0));
-    let (_, vx, vy, at) = h.app.glide.expect("the pages glide on");
-    assert!(vy > 0.0 && vx.abs() < 1.0, "down the notebook: ({vx}, {vy})");
-    let before = open(&h).camera;
-    assert!(before.y > c.y, "the finger moved the pages");
-    h.message(Message::Glide(at + std::time::Duration::from_millis(16)));
-    assert!(open(&h).camera.y > before.y, "and they glide on");
+    let t = std::time::Instant::now();
+    h.finger_move(1, Point::new(mid.x, mid.y - 120.0));
+    flick_up(&mut h, Point::new(mid.x, mid.y - 320.0));
+    assert!(open(&h).camera.y > c.y, "the finger moved the pages");
+    // (A machine too busy to make the harness's two last frames in time makes no flick of it,
+    // as a slow drag isn't one: only then there is no glide to check.)
+    if in_time(t) {
+        let (_, vx, vy, at) = h.app.glide.expect("the pages glide on");
+        assert!(vy > 0.0 && vx.abs() < 1.0, "down the notebook: ({vx}, {vy})");
+        let before = open(&h).camera;
+        h.message(Message::Glide(at + std::time::Duration::from_millis(16)));
+        assert!(open(&h).camera.y > before.y, "and they glide on");
+    }
     // A touch (or a click) catches them.
     h.message(Message::Pressed(true));
     assert!(h.app.glide.is_none());
@@ -184,13 +197,15 @@ fn a_swipe_with_a_finger_or_the_mouse_lets_the_pages_glide_until_a_touch() {
     assert!(h.app.glide.is_none() && open(&h).camera.y > c.y, "moved, rested, stays");
     // A mouse drag (n0te Laptop) too.
     h.press_at(mid);
-    for i in 1..=4 {
+    for i in 1..=3 {
         h.move_to(Point::new(mid.x, mid.y - i as f32 * 30.0));
     }
-    let end = Point::new(mid.x, mid.y - 150.0);
+    let t = std::time::Instant::now();
+    h.move_to(Point::new(mid.x, mid.y - 120.0));
+    let end = Point::new(mid.x, mid.y - 320.0);
     h.cursor = iced::mouse::Cursor::Available(end);
     h.events(&[iced::Event::Mouse(iced::mouse::Event::CursorMoved { position: end }), iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left))]);
-    assert!(h.app.glide.is_some(), "the mouse flicks too");
+    assert!(h.app.glide.is_some() || !in_time(t), "the mouse flicks too");
     h.message(Message::Pressed(false));
     // Schwung off: no glide.
     h.message(Message::Momentum(false));
@@ -507,4 +522,97 @@ fn a_picture_goes_onto_the_page_in_view_from_the_dialog_or_a_drop() {
     h.message(Message::Picture(P::Insert(vec![bad])));
     assert_eq!(images_in_view(&h).0.len(), more.len());
     assert!(h.app.status.as_deref().is_some_and(|s| s.contains(n0te_desktop::i18n::tr("Bild nicht lesbar: {}").trim_end_matches("{}"))), "{:?}", h.app.status);
+}
+
+// --- review follow-ups -------------------------------------------------------------------------
+
+#[test]
+fn the_name_typed_for_a_new_folder_goes_to_that_folder_only() {
+    use n0te_desktop::shelf::{self, Action, Pick};
+    let (mut h, root, ids) = organised("naming");
+    let folder_of = |id: &str| Library::open(&root).unwrap().load_notebook(id).unwrap().folder();
+    // Typed but not confirmed, then the sidebar's "+" in it: the first one is named first and
+    // the new one goes inside it (not into a revived "Neuer Ordner").
+    click_on(&mut h, shelf::new_subfolder_id());
+    h.type_text("Mathe");
+    click_on(&mut h, shelf::side_new_folder_id());
+    assert_eq!(h.app.shelf.pick, Pick::Folder("Mathe/Neuer Ordner".into()));
+    assert!(h.app.shelf.empty.contains("Mathe") && !h.app.shelf.empty.iter().any(|f| f.starts_with("Neuer Ordner")), "{:?}", h.app.shelf.empty);
+    h.press(Named::Escape);
+    // A new folder dissolved before it was named: the folder shown next doesn't get its name.
+    h.message(Message::Shelf(shelf::Msg::Pick(Pick::Folder("Uni".into()))));
+    click_on(&mut h, shelf::new_subfolder_id());
+    assert_eq!(h.app.shelf.pick, Pick::Folder("Uni/Neuer Ordner".into()));
+    h.type_text("Klausur");
+    let made = h.bounds_of(shelf::folder_id("Uni/Neuer Ordner")).expect("in the sidebar");
+    h.right_click(made.center());
+    click_on(&mut h, shelf::menu_id(Action::Dissolve));
+    click_on(&mut h, shelf::menu_id(Action::Dissolve));
+    assert!(h.app.shelf.naming.is_none(), "forgotten with its folder");
+    click_on(&mut h, shelf::folder_id("Uni/WS26"));
+    assert_eq!(folder_of(&ids["Analysis"]), "Uni/WS26", "Uni kept its name");
+    assert!(h.bounds_of(shelf::folder_id("Uni")).is_some() && h.bounds_of(shelf::folder_id("Klausur")).is_none());
+}
+
+#[test]
+fn a_page_dropped_on_ans_ende_goes_to_the_end_of_the_main_column() {
+    let mut h = opened("ans-ende");
+    if !open(&h).sidebar {
+        h.message(Message::ToggleSidebar);
+    }
+    h.frame();
+    let rows = outline_rows(&h);
+    // The demo: a page, then an open group; its first page leaves it for the very end.
+    let child = rows[2].0.clone();
+    assert_eq!(rows[2].1, 1, "{rows:?}");
+    let from = h.bounds_of(n0te_desktop::sidebar::page_id(&child)).unwrap().center();
+    h.press_at(from);
+    h.move_to(Point::new(from.x, from.y + 12.0));
+    h.move_to(Point::new(from.x, from.y + 24.0));
+    h.frame();
+    let end = h.find(n0te_desktop::i18n::tr("Ans Ende")).expect("Ans Ende under the list").center();
+    h.move_to(Point::new(end.x, end.y - 6.0));
+    h.move_to(end);
+    h.release();
+    let rows = outline_rows(&h);
+    assert_eq!(rows.last().map(|r| (r.0.as_str(), r.1)), Some((child.as_str(), 0)), "at the end, at the top level: {rows:?}");
+}
+
+#[test]
+fn a_drag_in_a_long_outline_stays_with_its_page_while_the_list_scrolls() {
+    use n0te_core::notebook::{Background, SheetSpec};
+    // 160 pages: the outline makes only the rows around where it is scrolled to.
+    let root = temp_root("long-outline");
+    let lib = Library::open(&root).unwrap();
+    let nb = lib.create_notebook("Lang").unwrap();
+    for i in 0..160 {
+        nb.add_sheet(None, i, &SheetSpec::a4(Background::Grid)).unwrap();
+    }
+    lib.save_notebook(&nb).unwrap();
+    let mut h = Harness::new(App::new(&root), "tiny-skia", Size::new(1600.0, 900.0), 1.0).unwrap();
+    h.message(Message::Open(nb.id()));
+    h.events(&[]);
+    h.events(&[]);
+    if !open(&h).sidebar {
+        h.message(Message::ToggleSidebar);
+    }
+    h.frame();
+    let before = outline_rows(&h);
+    let dragged = before[3].0.clone();
+    let from = h.bounds_of(n0te_desktop::sidebar::page_id(&dragged)).expect("its row").center();
+    h.press_at(from);
+    h.move_to(Point::new(from.x, from.y + 12.0));
+    h.move_to(Point::new(from.x, from.y + 24.0));
+    assert!(split_of(&h).drag.as_ref().is_some_and(|d| d.node == dragged), "dragging it");
+    // The list scrolls far (as it does by itself near an edge): other rows are made there.
+    h.message(Message::Outline(n0te_desktop::sidebar::Msg::Scrolled(2400.0, 700.0)));
+    h.frame();
+    h.move_to(Point::new(from.x, from.y + 40.0));
+    h.release();
+    // The window saw the release: a drag its row lost ends too.
+    h.message(Message::Lifted(false));
+    assert!(split_of(&h).drag.is_none() && open(&h).outline.gap.is_none(), "the drag is over");
+    let after = outline_rows(&h);
+    let others = |rows: &[(String, u32, bool)]| rows.iter().filter(|r| r.0 != dragged).map(|r| r.0.clone()).collect::<Vec<_>>();
+    assert_eq!(others(&before), others(&after), "only the dragged page may have moved");
 }

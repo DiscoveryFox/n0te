@@ -136,6 +136,8 @@ pub enum Msg {
     /// "Stift testen": its pad shows (or not); where it is in the window; its trail emptied.
     PenTest(bool),
     PenTestAt(Rectangle),
+    /// The settings scrolled: how far, and where they show (the pad moves with them).
+    PenTestScroll(f32, Rectangle),
     PenTestClear,
     /// The fountain pen's character (the pen menu).
     Fountain(FountainSet),
@@ -754,7 +756,7 @@ impl App {
     pub fn ink_areas(&self) -> Vec<Rectangle> {
         // The settings' pen test: its pad.
         if self.show_settings {
-            return self.tablet.pen_test.as_ref().and_then(|t| t.bounds).into_iter().collect();
+            return self.tablet.pen_test.as_ref().and_then(|t| t.area()).into_iter().collect();
         }
         let Screen::Notebook(s) = &self.screen else { return Vec::new() };
         if self.palette.is_some() || self.show_settings || self.show_help || self.history.is_some() || self.share.is_some() || self.page_panel || self.show_pdf_import || self.picture.open || self.plot_edit.is_some() || self.chrome.menu.is_some() || self.export.is_some() || s.menu.is_some() {
@@ -1006,6 +1008,12 @@ impl App {
             Msg::PenTestAt(r) => {
                 if let Some(t) = &mut self.tablet.pen_test {
                     t.bounds = Some(r);
+                }
+            }
+            Msg::PenTestScroll(y, view) => {
+                if let Some(t) = &mut self.tablet.pen_test {
+                    t.scroll = y;
+                    t.view = Some(view);
                 }
             }
             Msg::PenTestClear => {

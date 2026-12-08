@@ -207,7 +207,9 @@ impl Window {
 }
 
 /// Builds a column row by row, making only the rows a [`Window`] shows; the others are empty
-/// room of the same height (so the list scrolls as if they were there).
+/// room of the same height (so the list scrolls as if they were there). (When the rows made
+/// change as the list scrolls, a row's widget state may pass to another: a drag under way
+/// doesn't rely on it, see `Msg::Drag`.)
 struct Rows<'a> {
     list: Column<'a, Message>,
     window: Option<Window>,
@@ -431,12 +433,12 @@ pub fn view<'a>(app: &'a App, o: &'a Open, current: u32, ids: Ids) -> Element<'a
                 .padding([4, 12]),
         );
     }
-    let list = if only {
-        marked_pages(o, &app.headings, &marked, current, dragging(app, o), ids)
+    let list: Element<'a, Message> = if only {
+        marked_pages(o, &app.headings, &marked, current, dragging(app, o), ids).padding(pad).into()
     } else if pictures {
-        pictures_view(o, &app.headings, current, dragging(app, o), ids)
+        pictures_view(o, &app.headings, current, dragging(app, o), ids).padding(pad).into()
     } else {
-        outline(app, o, current, ids)
+        outline(app, o, current, ids).padding(pad).into()
     };
     // Where a dragged row would land: a line in the gap, indented as deep as it goes. (Always a
     // layer over the rows, so the rows keep their state, the drag's too, when it comes and goes.)
@@ -447,7 +449,7 @@ pub fn view<'a>(app: &'a App, o: &'a Open, current: u32, ids: Ids) -> Element<'a
         }
         _ => Space::new().into(),
     };
-    let list: Element<'a, Message> = stack![list.padding(pad), line].into();
+    let list: Element<'a, Message> = stack![list, line].into();
     body = body.push(scrollable(list).id(ids.list()).on_scroll(|v| om(Msg::Scrolled(v.absolute_offset().y, v.bounds().height))).style(theme::scroll_dark).height(Length::Fill));
     if !app.read_only_nb(&o.id) {
         if dragging(app, o) && !only {
@@ -910,7 +912,8 @@ fn marked_pages<'a>(o: &'a Open, headings: &HashMap<String, Vec<Heading>>, marke
         .spacing(10)
         .align_y(Alignment::Center);
         let b = button(content).on_press(Message::Jump(p.sheet_id.clone())).padding([5, 8]).width(Length::Fill).style(theme::row(on));
-        list = list.push(page_row(b, node, &p.sheet_id, &name, Drop::of(moving, o, node), ids));
+        // (A side page stays with its page: no drops on it.)
+        list = list.push(page_row(b, node, &p.sheet_id, &name, Drop::of(moving && p.side == 0, o, node), ids));
     }
     list
 }
@@ -1198,8 +1201,22 @@ impl App {
                 }
             }
             Msg::Drag(node, sheet, name, d) => {
+                // Moves and the end are the row's whose drag started (rows of a long list are
+                // made anew as it scrolls; a stray end after the drag ended does nothing).
+                let started = match &self.screen {
+                    Screen::Notebook(s) => s.drag.as_ref().map(|g| (g.node.clone(), g.sheet.clone(), g.name.clone())),
+                    Screen::Library => None,
+                };
+                let (node, sheet, name) = match (d, started) {
+                    (widgets::Drag::Start(_), _) => (node, sheet, name),
+                    (_, Some(started)) => started,
+                    (_, None) => return Task::none(),
+                };
+                // Over "Ans Ende" under the list: to the end of the main column.
+                let to_end = self.pane().is_some_and(|o| o.outline.drop_on.as_deref() == Some(""));
                 // Let go in a gap of the list: it lands there, as deep as the sideways move said.
                 if matches!(d, widgets::Drag::End)
+                    && !to_end
                     && let Some(target) = self.outline_mut().and_then(|s| s.gap.take()).and_then(|g| g.target)
                 {
                     if let Some(s) = self.outline_mut() {
@@ -1533,7 +1550,7 @@ impl App {
         g.at = at;
         let Some(list) = g.list else { return Task::none() };
         // Over the list (not beside it: the other pane takes the page there).
-        let over = at.x >= list.x && at.x <= list.x + list.width && at.y >= list.y - EDGE_PX && at.y <= list.y + list.height + EDGE_PX;
+        let over = at.x >= list.x && at.x <= list.x + list.width && at.y >= list.y && at.y <= list.y + list.height;
         g.target = if over { n0te_core::outline_drop::compute(&o.rows, &g.rows, node, at.x - g.start_x, at.y - list.y + scroll, LEVEL_PX) } else { None };
         o.outline.drop_on = match &g.target {
             Some(n0te_core::outline_drop::Target::Into(group)) => Some(group.clone()),
@@ -1594,6 +1611,12 @@ impl App {
             return Task::none();
         }
         let all = o.nb.outline(true);
+        // Side pages aren't rows of the outline: they stay with their page.
+        let row = |n: &str| all.iter().any(|r| matches!(r, OutlineRow::Group { node: x, .. } | OutlineRow::Sheet { node: x, .. } if x == n));
+        if !row(node) || (!target.is_empty() && !row(target)) {
+            self.say(tr("Seitenblätter bleiben bei ihrer Seite"));
+            return Task::none();
+        }
         let into = all.iter().any(|r| matches!(r, OutlineRow::Group { node: n, .. } if n == target));
         let Some((parent, index)) = drop_place(&all, node, target) else {
             self.say(tr("Eine Gruppe kann nicht in sich selbst"));

@@ -30,6 +30,18 @@ object LibraryOrg {
     /** A folder path tidied: parts trimmed, empty ones left out (like the core). */
     fun clean(path: String) = path.split('/').map { it.trim() }.filter { it.isNotEmpty() }.joinToString("/")
 
+    /**
+     * Where folder [path] goes when it is named [typed] (a "/" in it doesn't nest); null when
+     * nothing changes: the same name, or none typed (it keeps its own, it isn't merged into its
+     * parent).
+     */
+    fun renamedTo(path: String, typed: String): String? {
+        val name = typed.replace("/", " ").trim()
+        if (name.isEmpty()) return null
+        val to = clean(parent(path) + "/" + name)
+        return to.takeIf { it.isNotEmpty() && it != path }
+    }
+
     /** Every folder (with the ones above it) of [folders] and [extra] (made but still empty), sorted. */
     fun allFolders(folders: Collection<String>, extra: Collection<String> = emptyList()): List<String> {
         val out = sortedSetOf(compareBy<String>({ it.lowercase() }, { it }))

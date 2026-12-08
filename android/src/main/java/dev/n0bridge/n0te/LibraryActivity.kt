@@ -1238,8 +1238,8 @@ class LibraryActivity : ComponentActivity() {
 
     /** Folder [path] gets the name [name]: what is in it ([inside]), empty folders in it and the place shown go along. */
     private fun renameFolder(path: String, name: String, inside: List<Entry> = entries.orEmpty().filter { LibraryOrg.renamed(it.folder, path, path) != null }) {
-        val to = LibraryOrg.clean(LibraryOrg.parent(path) + "/" + name.replace("/", " "))
-        if (to.isEmpty() || to == path) return
+        // Nothing typed keeps the name (it isn't merged into its parent).
+        val to = LibraryOrg.renamedTo(path, name) ?: return
         extraFolders.replaceAll { LibraryOrg.renamed(it, path, to) ?: it }
         keepFolders()
         (place as? LibraryOrg.Place.Folder)?.let { f -> LibraryOrg.renamed(f.path, path, to)?.let { place = LibraryOrg.Place.Folder(it) } }

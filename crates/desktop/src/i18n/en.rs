@@ -1082,6 +1082,7 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Hineingezoomt: den Stift im markierten Streifen rechts absetzen schiebt die Seite weiter; am Seitenrand eine Zeile tiefer (auf Linien und Kästchen)", "Zoomed in: lifting the pen in the marked strip on the right moves the page on; at the page's edge one line down (on lines and squares)"),
     ("Schwung", "Momentum"),
     ("Ordner und Tags", "Folders and tags"),
+    ("Seitenblätter bleiben bei ihrer Seite", "Side pages stay with their page"),
     // Pictures onto pages (images.rs).
     ("Bild", "Picture"),
     ("Bilder", "Pictures"),
