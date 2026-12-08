@@ -453,8 +453,6 @@ class SettingsActivity : ComponentActivity() {
         }.onFailure { pairStatus = "QR-Scanner nicht verfügbar — Code unten einfügen" }
     }
 
-    /** A titled group of settings. */
-    @Composable
     /** The formula reader: load it once (about 120 MB), see how far, remove it. */
     @Composable
     private fun FormulaCard() {
@@ -488,6 +486,7 @@ class SettingsActivity : ComponentActivity() {
         }
     }
 
+    /** A titled group of settings. */
     @Composable
     private fun Card(title: String, sub: String? = null, boxed: Boolean = true, content: @Composable () -> Unit) {
         Column(Modifier.widthIn(max = 820.dp).fillMaxWidth()) {
