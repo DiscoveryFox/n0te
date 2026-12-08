@@ -199,7 +199,8 @@ fn own_key(id: EndpointId) -> SessionKey {
 
 struct Session {
     peer: EndpointId,
-    name: String,
+    /// What the peer calls itself (it may rename itself while connected: [`Live::Names`]).
+    name: Mutex<String>,
     kind: Kind,
     conn: Connection,
     tx: mpsc::UnboundedSender<Msg>,
@@ -221,6 +222,9 @@ impl Session {
     fn id(&self) -> String {
         self.peer.to_string()
     }
+    fn name(&self) -> String {
+        self.name.lock().expect("name").clone()
+    }
     fn key(&self) -> SessionKey {
         (self.peer, self.kind.invite().map(str::to_string))
     }
@@ -231,7 +235,10 @@ struct Inner {
     lib: Library,
     ep: Endpoint,
     key: SecretKey,
-    name: String,
+    /// This device's name (own devices see it).
+    name: Mutex<String>,
+    /// The person's name (guests, owners of notebooks we joined, invite links); "": the device's.
+    person: Mutex<String>,
     guest_ignores_role: bool,
     /// Whether guests get our presence (where we look, the laser); own devices always do.
     share_view: AtomicBool,
@@ -374,6 +381,7 @@ impl Engine {
         let lib = Library::open_as(&root, "sync")?;
         let key = state::load_or_create_key(&root)?;
         let state = State::load(&root)?;
+        let person = state.person();
         let ep = rt.block_on(bind(key.clone(), opts.local_only))?;
         let (events_tx, events_rx) = std::sync::mpsc::channel();
         let emit: Box<dyn Fn(Event) + Send + Sync> = match opts.listener {
@@ -390,7 +398,8 @@ impl Engine {
             lib,
             ep,
             key,
-            name: opts.device_name,
+            name: Mutex::new(opts.device_name),
+            person: Mutex::new(person),
             guest_ignores_role: opts.guest_ignores_role,
             share_view: AtomicBool::new(true),
             emit,
@@ -430,8 +439,8 @@ impl Engine {
             }
         });
         let started = match opts.cloud_backends {
-            Some(f) => n0te_cloud::Cloud::start_with(&inner.root, &device, &inner.name, on_event, f),
-            None => n0te_cloud::Cloud::start(&inner.root, &device, &inner.name, on_event),
+            Some(f) => n0te_cloud::Cloud::start_with(&inner.root, &device, &inner.device_name(), on_event, f),
+            None => n0te_cloud::Cloud::start(&inner.root, &device, &inner.device_name(), on_event),
         };
         match started {
             Ok(c) => {
@@ -497,7 +506,7 @@ impl Engine {
             st.pending.push(PendingPair { secret, expires: now + 15 * 60 });
             st.save_pending()?;
         }
-        Ok(PairCode { addr: inner.ep.addr(), secret, name: inner.name.clone() }.to_text())
+        Ok(PairCode { addr: inner.ep.addr(), secret, name: inner.device_name() }.to_text())
     }
 
     /// Pairs with the device that made `code`; both sides trust each other from now on.
@@ -509,7 +518,7 @@ impl Engine {
         }
         let proof = proto::pair_proof(&code.secret, &code.addr.id, &inner.ep.id());
         let est = self.rt().block_on(connect(&inner, code.addr.clone(), Auth::Pair { proof }))?;
-        let device = DeviceRecord { id: code.addr.id.to_string(), name: est.name.clone(), addr: code.addr.clone(), paired: now_secs(), last_seen: now_secs() };
+        let device = DeviceRecord { id: code.addr.id.to_string(), name: est.name.clone(), addr: code.addr.clone(), paired: now_secs(), last_seen: now_secs(), person: String::new() };
         let info = inner.add_device(device);
         (inner.emit)(Event::Paired { device: info.clone() });
         spawn_dial(self.rt(), &inner, code.addr.id, Some(est));
@@ -543,7 +552,7 @@ impl Engine {
         let guests = sessions
             .values()
             .filter_map(|s| match &s.kind {
-                Kind::Guest { invite, notebook, role } => Some(GuestInfo { invite: invite.clone(), notebook: notebook.clone(), name: s.name.clone(), device: s.id(), role: *role, via: None }),
+                Kind::Guest { invite, notebook, role } => Some(GuestInfo { invite: invite.clone(), notebook: notebook.clone(), name: s.name(), device: s.id(), role: *role, via: None }),
                 _ => None,
             })
             .collect();
@@ -620,6 +629,36 @@ impl Engine {
     /// Tell the engine a notebook was saved here (it also notices by itself within a second).
     pub fn notify_local_change(&self, notebook: &str) {
         self.inner.mark_dirty(notebook);
+    }
+
+    /// This device's name (own devices see it) and the person's (guests, owners of notebooks we
+    /// joined, invite links); None keeps one, an empty person's name means the device's. Takes
+    /// effect at once: connected peers are told (older ones see it when they connect again). The
+    /// person's name is kept for the next start.
+    pub fn set_names(&self, device: Option<&str>, person: Option<&str>) {
+        let inner = &self.inner;
+        let clean = |s: &str| s.trim().chars().take(64).collect::<String>();
+        let mut changed = false;
+        if let Some(d) = device.map(clean).filter(|d| !d.is_empty()) {
+            changed |= std::mem::replace(&mut *inner.name.lock().expect("name"), d.clone()) != d;
+        }
+        if let Some(p) = person.map(clean) {
+            changed |= std::mem::replace(&mut *inner.person.lock().expect("person"), p.clone()) != p;
+            let _ = inner.state.lock().expect("state").save_person(&p);
+        }
+        if changed {
+            inner.tell_names();
+        }
+    }
+
+    /// (device's name, person's name as set: "" if none).
+    pub fn names(&self) -> (String, String) {
+        (self.inner.device_name(), self.inner.person.lock().expect("person").clone())
+    }
+
+    /// A person's name one of the own devices uses already (to suggest when this one asks).
+    pub fn person_hint(&self) -> Option<String> {
+        self.inner.state.lock().expect("state").devices.iter().map(|d| d.person.clone()).find(|p| !p.is_empty())
     }
 
     /// Where this device looks in `notebook` (viewport in page points: x0, y0, x1, y1) and its
@@ -807,7 +846,7 @@ impl Engine {
         let mut idb = [0u8; 12];
         rand::Rng::fill(&mut rand::rng(), &mut idb);
         let id = data_encoding::HEXLOWER.encode(&idb);
-        let invite = Invite { v: 1, id: id.clone(), notebook: notebook.into(), title: title.clone(), role, expires, owner: inner.ep.addr(), owner_name: inner.name.clone() };
+        let invite = Invite { v: 1, id: id.clone(), notebook: notebook.into(), title: title.clone(), role, expires, owner: inner.ep.addr(), owner_name: inner.person_name() };
         // The web form: clickable in every chat, opens n0te (docs/j.html on GitHub Pages; the
         // invite stays behind the #). Both forms are read everywhere since 0.40.
         let link = SignedInvite::sign(&invite, &inner.key).to_web_link();
@@ -1139,7 +1178,9 @@ async fn connect(inner: &Arc<Inner>, addr: EndpointAddr, auth: Auth) -> Result<E
         .map_err(|_| Error::Net("Gerät nicht erreichbar".into()))?
         .map_err(|e| Error::Net(e.to_string()))?;
     let (mut send, mut recv) = conn.open_bi().await.map_err(|e| Error::Net(e.to_string()))?;
-    proto::write_msg(&mut send, &Msg::Hello { proto: PROTO, name: inner.name.clone(), addr: inner.ep.addr(), auth }).await?;
+    // Own devices know us by the device's name, guests and owners by the person's.
+    let name = if matches!(auth, Auth::Own | Auth::Pair { .. }) { inner.device_name() } else { inner.person_name() };
+    proto::write_msg(&mut send, &Msg::Hello { proto: PROTO, name, addr: inner.ep.addr(), auth }).await?;
     let mut reply = tokio::time::timeout(Duration::from_secs(15), proto::read_msg(&mut recv)).await.map_err(|_| Error::Net("keine Antwort".into()))??;
     if let Msg::Waiting { name } = reply {
         // The owner lets new guests in by hand: wait for it (a few minutes at most).
@@ -1359,7 +1400,7 @@ async fn accept_one(inner: Arc<Inner>, conn: Connection) -> Result<()> {
                     st.pending.remove(i);
                     let _ = st.save_pending();
                     drop(st);
-                    let info = inner.add_device(DeviceRecord { id: peer.to_string(), name: name.clone(), addr: addr.clone(), paired: now, last_seen: now });
+                    let info = inner.add_device(DeviceRecord { id: peer.to_string(), name: name.clone(), addr: addr.clone(), paired: now, last_seen: now, person: String::new() });
                     (inner.emit)(Event::Paired { device: info });
                     Ok(Kind::Own)
                 }
@@ -1382,7 +1423,7 @@ async fn accept_one(inner: Arc<Inner>, conn: Connection) -> Result<()> {
             inner.lobby.lock().expect("lobby").push(Knock { invite: invite.clone(), notebook: notebook.clone(), name: name.clone(), device: peer, role, tx });
             (inner.emit)(Event::GuestWaiting { invite: invite.clone(), notebook: notebook.clone(), name: name.clone(), device: peer.to_string(), on: true });
             inner.relay_guests();
-            let _ = proto::write_msg(&mut send, &Msg::Waiting { name: inner.name.clone() }).await;
+            let _ = proto::write_msg(&mut send, &Msg::Waiting { name: inner.person_name() }).await;
             let answer = tokio::select! {
                 a = rx => a.ok(),
                 _ = conn.closed() => None,
@@ -1418,7 +1459,8 @@ async fn accept_one(inner: Arc<Inner>, conn: Connection) -> Result<()> {
         Kind::Guest { notebook, role, .. } => (Some(notebook.clone()), Some(*role)),
         _ => (None, None),
     };
-    proto::write_msg(&mut send, &Msg::Welcome { name: inner.name.clone(), scope: scope.clone(), role }).await?;
+    let me = if kind == Kind::Own { inner.device_name() } else { inner.person_name() };
+    proto::write_msg(&mut send, &Msg::Welcome { name: me, scope: scope.clone(), role }).await?;
     if kind == Kind::Own {
         // An own device dialing us also gets a dial loop here (to come back after drops).
         inner.ensure_dial_loop(peer);
@@ -1433,7 +1475,7 @@ async fn run_session(inner: Arc<Inner>, peer: EndpointId, kind: Kind, est: Estab
     let (tx, mut rx) = mpsc::unbounded_channel::<Msg>();
     let session = Arc::new(Session {
         peer,
-        name,
+        name: Mutex::new(name),
         kind: kind.clone(),
         conn: conn.clone(),
         tx,
@@ -1455,11 +1497,12 @@ async fn run_session(inner: Arc<Inner>, peer: EndpointId, kind: Kind, est: Estab
             if let Some(data) = inner.cloud.get().and_then(|c| c.shareable()) {
                 session.send(Msg::Live(proto::encode(&Live::Cloud { data })));
             }
-            // Our guests, so it shows them too.
+            // Our guests, so it shows them too; and our names (the person's is a suggestion there).
             inner.relay_guests();
+            session.send(Msg::Live(proto::encode(&Live::Names { device: inner.device_name(), person: inner.person.lock().expect("person").clone() })));
         }
         Kind::Guest { invite, notebook, .. } => {
-            (inner.emit)(Event::GuestJoined { invite: invite.clone(), notebook: notebook.clone(), name: session.name.clone(), device: session.id() });
+            (inner.emit)(Event::GuestJoined { invite: invite.clone(), notebook: notebook.clone(), name: session.name(), device: session.id() });
             inner.relay_guests();
         }
         Kind::Host { notebook, .. } => (inner.emit)(Event::HostOnline { notebook: notebook.clone(), online: true }),
@@ -1613,6 +1656,73 @@ impl Inner {
         }
     }
 
+    fn device_name(&self) -> String {
+        self.name.lock().expect("name").clone()
+    }
+
+    /// The name guests and owners see: the person's, or the device's if none is set.
+    fn person_name(&self) -> String {
+        let p = self.person.lock().expect("person").clone();
+        if p.is_empty() { self.device_name() } else { p }
+    }
+
+    /// Tells every connected peer our names (own devices both, guests and owners the person's).
+    fn tell_names(&self) {
+        let (device, person) = (self.device_name(), self.person.lock().expect("person").clone());
+        let to_own = proto::encode(&Live::Names { device, person });
+        let to_others = proto::encode(&Live::Names { device: String::new(), person: self.person_name() });
+        for s in self.sessions.lock().expect("sessions").values() {
+            s.send(Msg::Live(if s.kind == Kind::Own { to_own.clone() } else { to_others.clone() }));
+        }
+    }
+
+    /// A peer renamed itself (see [`Live::Names`]).
+    fn on_names(&self, s: &Arc<Session>, device: String, person: String) {
+        let clean = |x: &str| x.trim().chars().take(64).collect::<String>();
+        let (device, person) = (clean(&device), clean(&person));
+        let mut changed = false;
+        match &s.kind {
+            Kind::Own => {
+                let id = s.id();
+                let mut st = self.state.lock().expect("state");
+                if let Some(d) = st.devices.iter_mut().find(|d| d.id == id) {
+                    if !device.is_empty() && d.name != device {
+                        d.name = device.clone();
+                        changed = true;
+                    }
+                    if d.person != person {
+                        d.person = person;
+                        changed = true;
+                    }
+                    if changed {
+                        let _ = st.save_devices();
+                    }
+                }
+                drop(st);
+                if !device.is_empty() {
+                    *s.name.lock().expect("name") = device;
+                }
+            }
+            Kind::Guest { .. } | Kind::Host { .. } if !person.is_empty() && person != s.name() => {
+                *s.name.lock().expect("name") = person.clone();
+                changed = true;
+                if let Kind::Host { invite, .. } = &s.kind {
+                    let mut st = self.state.lock().expect("state");
+                    if let Some(j) = st.joined.iter_mut().find(|j| j.invite == *invite) {
+                        j.owner_name = person;
+                        let _ = st.save_joined();
+                    }
+                } else {
+                    self.relay_guests();
+                }
+            }
+            _ => {}
+        }
+        if changed {
+            (self.emit)(Event::NamesChanged);
+        }
+    }
+
     /// Lets a guest waiting here in or turns it away; false if none waits with this id.
     fn admit_here(&self, id: EndpointId, yes: bool) -> bool {
         let knock = {
@@ -1644,7 +1754,7 @@ impl Inner {
         let waiting = self.lobby.lock().expect("lobby").iter().find(|k| k.device == id).map(|k| (k.invite.clone(), k.name.clone()));
         {
             let mut st = self.state.lock().expect("state");
-            let name_of = |inv: &str| sessions.iter().find(|s| matches!(&s.kind, Kind::Guest { invite, .. } if invite == inv)).map(|s| s.name.clone());
+            let name_of = |inv: &str| sessions.iter().find(|s| matches!(&s.kind, Kind::Guest { invite, .. } if invite == inv)).map(|s| s.name());
             let mut hit = false;
             for r in st.invites.iter_mut() {
                 let here = name_of(&r.id).or_else(|| waiting.as_ref().filter(|(i, _)| *i == r.id).map(|(_, n)| n.clone()));
@@ -1682,7 +1792,7 @@ impl Inner {
             .expect("sessions")
             .values()
             .filter_map(|s| match &s.kind {
-                Kind::Guest { invite, notebook, role } => Some(RemoteGuest { invite: invite.clone(), notebook: notebook.clone(), name: s.name.clone(), device: s.id(), write: *role == Role::ReadWrite }),
+                Kind::Guest { invite, notebook, role } => Some(RemoteGuest { invite: invite.clone(), notebook: notebook.clone(), name: s.name(), device: s.id(), write: *role == Role::ReadWrite }),
                 _ => None,
             })
             .collect();
@@ -2255,6 +2365,7 @@ impl Inner {
         }
         match live {
             Live::Guests { guests, waiting } if s.kind == Kind::Own => self.on_remote_guests(s.peer, guests, waiting),
+            Live::Names { device, person } => self.on_names(s, device, person),
             // Only a guest of that device, and only what a guest may send.
             Live::Relay { guest, live } if s.kind == Kind::Own && self.remote.lock().expect("remote").get(&s.peer).is_some_and(|(g, _)| g.iter().any(|x| x.device == guest)) => {
                 match proto::decode::<Live>(&live) {
@@ -2294,9 +2405,9 @@ impl Inner {
             // the summons they know (also older ones).
             Live::Cloud { data } if s.kind == Kind::Own => {
                 if let Some(c) = self.cloud.get()
-                    && let Err(e) = c.receive_share(&s.name, &data)
+                    && let Err(e) = c.receive_share(&s.name(), &data)
                 {
-                    (self.emit)(Event::SyncError { message: format!("Cloud-Konto von {}: {e}", s.name) });
+                    (self.emit)(Event::SyncError { message: format!("Cloud-Konto von {}: {e}", s.name()) });
                 }
             }
             Live::Summon { notebook, sheet, viewport, guest } if s.kind == Kind::Own => {

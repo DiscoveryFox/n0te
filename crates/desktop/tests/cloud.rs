@@ -164,6 +164,27 @@ fn the_cloud_screens_show_every_state_and_ask_before_restoring() {
     h.message(Message::Cloud(Cloud::DiagBannerClose));
     h.frame();
     assert!(!shows(&mut h, "Testmodus ist abgelaufen und jetzt aus."));
+
+    // The person's name: in SETTINGS › Tablet/Laptop with where it goes, and the question once.
+    h.message(Message::ShowSettings(true));
+    h.message(Message::SettingsUi(Msg::Section(Section::Devices)));
+    h.frame();
+    assert!(shows(&mut h, "Dein Name"));
+    assert!(shows(&mut h, n0te_desktop::me::privacy()), "honest about where the name goes");
+    h.message(Message::Me(n0te_desktop::me::Msg::Input("  Mia ".into())));
+    h.message(Message::Me(n0te_desktop::me::Msg::Save));
+    assert_eq!((h.app.settings.person_name.as_str(), h.app.settings.name_asked), ("Mia", true));
+    h.message(Message::ShowSettings(false));
+    h.app.me.asking = true;
+    h.app.me.field.clear();
+    h.message(Message::Me(n0te_desktop::me::Msg::Hint(Some("Felix".into()))));
+    h.frame();
+    assert!(shows(&mut h, "Wie heißt du?"));
+    assert_eq!(h.app.me.field, "Felix", "a paired device's name is suggested");
+    h.message(Message::Me(n0te_desktop::me::Msg::Later));
+    h.frame();
+    assert!(!shows(&mut h, "Wie heißt du?"), "asked once");
+    assert!(n0te_desktop::me::is_default("Tablet") && n0te_desktop::me::is_default(" laptop ") && !n0te_desktop::me::is_default("Mia"));
     let _ = std::fs::remove_dir_all(&root);
     let _ = std::fs::remove_dir_all(&run);
 }

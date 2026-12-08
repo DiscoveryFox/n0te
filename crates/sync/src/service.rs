@@ -61,6 +61,7 @@ fn event_json(e: &Event) -> Option<String> {
         Event::Summoned { device, notebook, sheet, viewport } => json!({ "t": "summoned", "device": device, "notebook": notebook, "sheet": sheet, "viewport": viewport }),
         Event::SyncError { message } => json!({ "t": "error", "message": message }),
         Event::CloudChanged => json!({ "t": "cloud" }),
+        Event::NamesChanged => json!({ "t": "names" }),
         // A picture (or PDF) that came after its page: n0te Laptop draws it now.
         Event::BlobArrived { id } => json!({ "t": "blob", "id": id }),
     };
@@ -458,6 +459,17 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
             let write = matches!(arg(2, "read|write")?.as_str(), "write" | "rw");
             engine.set_role(&id, if write { Role::ReadWrite } else { Role::Read }).map_err(e)?;
             if write { "Gäste dürfen jetzt schreiben.".into() } else { "Gäste dürfen jetzt nur lesen.".into() }
+        }
+        // set-name <name>: the person's name for guests, owners and invite links (applies at
+        // once, kept for the next start); empty: the device's name again
+        "set-name" => {
+            engine.set_names(None, Some(&args[1..].join(" ")));
+            "OK".into()
+        }
+        // name-json: the names, and a person's name a paired device has (a suggestion)
+        "name-json" => {
+            let (device, person) = engine.names();
+            serde_json::json!({ "device": device, "person": person, "hint": engine.person_hint() }).to_string()
         }
         // share-view on|off: whether guests see where this laptop looks
         "share-view" => {

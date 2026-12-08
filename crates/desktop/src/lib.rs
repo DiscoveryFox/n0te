@@ -18,6 +18,7 @@ pub mod latex;
 pub mod library;
 pub mod live;
 pub mod markdown;
+pub mod me;
 pub mod mdstyle;
 pub mod pages;
 pub mod palette;

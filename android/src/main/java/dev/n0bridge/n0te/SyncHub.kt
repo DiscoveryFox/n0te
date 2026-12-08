@@ -114,7 +114,7 @@ object SyncHub : SyncListener {
             val r = runCatching { SyncEngine.start(N0te.root.path, Settings.displayName.also { startedName = it }, this) }
             N0te.main.post {
                 starting = false
-                r.onSuccess { engine = it; startError = null; attempts = 0; refreshDevices(); refreshGuests(); N0te.io.execute { runCatching { it.setShareView(Settings.shareView) } }; watchNetwork(it) }
+                r.onSuccess { engine = it; startError = null; attempts = 0; refreshDevices(); refreshGuests(); N0te.io.execute { runCatching { it.setShareView(Settings.shareView) } }; PersonName.apply(); watchNetwork(it) }
                     .onFailure { e ->
                         Log.w(N0te.TAG, "sync engine: ${e.message}")
                         startError = e.message ?: e.toString()
@@ -205,6 +205,8 @@ object SyncHub : SyncListener {
                 is FfiSyncEvent.BlobArrived -> Images.arrived(event.id)
                 // The cloud's state (accounts, a backup done, a sign-in finished): the settings ask again.
                 is FfiSyncEvent.CloudChanged -> CloudUi.refresh()
+                // Someone renamed (an own device, a guest, an owner): the lists show it at once.
+                is FfiSyncEvent.NamesChanged -> { refreshDevices(); refreshGuests() }
                 is FfiSyncEvent.OpenRequest -> if (openNotebook != event.notebook && event.notebook !in openNotebooks) {
                     // The laptop's LIVE button: open the notebook here (the app is in front).
                     if (openHere?.invoke(event.notebook, event.device) != true) runCatching {

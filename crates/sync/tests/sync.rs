@@ -842,3 +842,44 @@ fn the_laptops_guests_show_on_the_tablet_which_may_let_them_in_and_remove_them()
     drop(laptop);
     wait("the laptop's guests are gone from the tablet", || tablet.status().guests.iter().all(|g| g.via.is_none()));
 }
+
+#[test]
+fn guests_see_the_persons_name_own_devices_the_device_name_and_renames_apply_at_once() {
+    let (rl, rt, rg) = (root("nm-l"), root("nm-t"), root("nm-g"));
+    let laptop = engine(&rl, "Laptop");
+    let tablet = engine(&rt, "Tablet");
+    pair(&laptop, &tablet);
+    wait("online", || laptop.devices().iter().all(|d| d.online) && tablet.devices().iter().all(|d| d.online));
+    let tablet_events = tablet.events().unwrap();
+    laptop.set_names(None, Some("Felix"));
+    assert_eq!(laptop.names(), ("Laptop".to_string(), "Felix".to_string()));
+    // The tablet learns it (to suggest when it asks for a name); it still calls the laptop "Laptop".
+    wait("the tablet knows the laptop's person name", || tablet.person_hint().as_deref() == Some("Felix"));
+    assert_eq!(tablet.devices()[0].name, "Laptop");
+    wait_event(&tablet_events, "told on the tablet", |e| matches!(e, Event::NamesChanged));
+
+    // A guest sees the person, in the link and while connected.
+    let (nb, sheet) = notebook_with_strokes(&rl, "Mathe", 1);
+    let link = laptop.create_invite(&nb, Role::Read, 0).unwrap();
+    let guest = engine(&rg, "Mia");
+    guest.join(&link).unwrap();
+    wait("the guest has the notebook", || strokes(&rg, &nb, &sheet) == 1);
+    assert_eq!(guest.joined()[0].owner_name, "Felix");
+    wait("the laptop lists Mia", || laptop.status().guests.iter().any(|g| g.name == "Mia"));
+
+    // Renames reach the others at once: the guest's at the laptop (and the tablet, through it),
+    // the owner's at the guest.
+    guest.set_names(None, Some("Mia K."));
+    wait("the laptop shows Mia's new name", || laptop.status().guests.iter().any(|g| g.name == "Mia K."));
+    wait("the tablet too", || tablet.status().guests.iter().any(|g| g.name == "Mia K."));
+    laptop.set_names(None, Some("Felix F."));
+    wait("the guest shows the owner's new name", || guest.joined()[0].owner_name == "Felix F.");
+    // The device's name for own devices changes at once too.
+    laptop.set_names(Some("Arbeitslaptop"), None);
+    wait("the tablet shows the laptop's new device name", || tablet.devices()[0].name == "Arbeitslaptop");
+
+    // Kept for the next start (the service sets no person's name of its own).
+    drop(laptop);
+    let laptop = engine(&rl, "Laptop");
+    assert_eq!(laptop.names().1, "Felix F.");
+}

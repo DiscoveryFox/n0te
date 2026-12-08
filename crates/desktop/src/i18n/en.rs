@@ -1215,6 +1215,13 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("iCloud Drive: Ordner wählen", "iCloud Drive: choose a folder"),
     ("Wähle (oder lege an) einen Ordner in iCloud Drive, z. B. „n0te“. iPadOS hält ihn mit iCloud abgeglichen.", "Choose (or make) a folder in iCloud Drive, e.g. \"n0te\". iPadOS keeps it in sync with iCloud."),
     ("Ordner verbinden", "Connect folder"),
+    // The person's name (me.rs): asked once, in the settings, where it goes.
+    ("Wie heißt du?", "What's your name?"),
+    ("Wer mit dir teilt oder von dir eingeladen wird, sieht diesen Namen – so ist klar, wer wer ist. Deine Geräte behalten ihre Gerätenamen.", "People who share with you or whom you invite see this name – so it's clear who is who. Your devices keep their device names."),
+    ("z. B. Alex", "e.g. Alex"),
+    ("Dein Name", "Your name"),
+    ("Leute, mit denen du teilst, sehen ihn; deine eigenen Geräte sehen den Gerätenamen.", "People you share with see it; your own devices see the device name."),
+    ("Dein Name geht nur an deine eigenen Geräte und an Leute, mit denen du teilst (auch in Einladungslinks). n0te hat keinen Server.", "Your name only goes to your own devices and to people you share with (in invite links too). n0te has no server."),
     // Connecting: signing in first, folders found on the computer, the folder dialog.
     ("Empfohlen: anmelden – kein Pfad nötig", "Recommended: sign in – no path needed"),
     ("Ein Klick, dann im Browser anmelden. n0te legt in deinem Konto einen eigenen App-Ordner an und findet ihn auf deinen anderen Geräten wieder.", "One click, then sign in in the browser. n0te makes its own app folder in your account and finds it again on your other devices."),

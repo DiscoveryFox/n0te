@@ -363,7 +363,7 @@ fn section(app: &App, sec: Section) -> Vec<Element<'_, Message>> {
     let st = &app.settings;
     match sec {
         Section::Design => vec![titled(tr("Design"), Some(tr("Farben, Formen und Schrift. Exportierte PDFs bleiben weiß.")), designs(app))],
-        Section::Devices => vec![card(sec.label(), Some(tr("Sync direkt zwischen Tablet und Laptop, ohne Server und ohne n0bridge.")), devices(app))],
+        Section::Devices => vec![card(sec.label(), Some(tr("Sync direkt zwischen Tablet und Laptop, ohne Server und ohne n0bridge.")), devices(app)), card(tr("Dein Name"), None, crate::me::settings_card(app))],
         Section::Cloud => crate::cloud_ui::view(app),
         Section::Input => {
             let mut v = Vec::new();

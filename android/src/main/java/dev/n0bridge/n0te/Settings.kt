@@ -32,8 +32,12 @@ object Settings {
     val writeFlow get() = b("write_flow", false)
     /** The selection tool's mode: "free" (lasso), "rect" (box) or "snip" (screenshot of a part of the page). */
     val selectMode get() = str("select_mode", "free")
-    /** This tablet's name for the laptop and for guests (applies when the app starts). */
+    /** This tablet's name on the user's other devices (applies at once). */
     val displayName get() = str("display_name", "Tablet").ifBlank { "Tablet" }
+    /** The person's name for guests, owners of joined notebooks and invite links (PersonName); "" until given. */
+    val personName get() = str("person_name", "").trim()
+    /** The name question was asked once (answered, or "Später"). */
+    val nameAsked get() = b("name_asked", false)
     /** Show where guests are looking (their frames, named). */
     val guestFrames get() = b("guest_frames", true)
     /** Guests see where this tablet is looking. */

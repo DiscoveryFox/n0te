@@ -398,11 +398,15 @@ class SettingsActivity : ComponentActivity() {
                 }
             }
             net?.let { Text(it, color = Ui.Muted, fontSize = 12.sp, fontFamily = Type.Mono) }
-            // The name the laptop and guests see (applies when the app starts again).
+            // Your name (guests, owners, invite links) and this device's (your other devices); both at once.
+            var person by remember { mutableStateOf(Settings.personName) }
+            Text("Dein Name", color = Ui.Chalk, fontSize = 14.sp)
+            Field(person, "z. B. Alex") { person = it; Settings.set("person_name", it.trim()); Settings.set("name_asked", true); PersonName.apply() }
+            Text(PersonName.PRIVACY, color = Ui.Muted, fontSize = 12.sp)
             var name by remember { mutableStateOf(Settings.displayName) }
-            Text("Name für Laptop und Gäste", color = Ui.Chalk, fontSize = 14.sp)
-            Field(name, "z. B. Alex’ Tablet") { name = it; Settings.set("display_name", it.trim()) }
-            if (name.trim() != SyncHub.startedName) Text("Gilt nach dem nächsten Start der App.", color = Ui.Muted, fontSize = 12.sp)
+            Text("Name dieses Geräts", color = Ui.Chalk, fontSize = 14.sp)
+            Field(name, "z. B. Tablet") { name = it; Settings.set("display_name", it.trim()); PersonName.apply() }
+            Text("So heißt dieses Tablet auf deinen anderen Geräten (Laptop, iPad).", color = Ui.Muted, fontSize = 12.sp)
             if (SyncHub.devices.isEmpty()) Text("Noch kein Laptop gekoppelt. Am Laptop: n0te → Einstellungen → Geräte → Tablet koppeln, dann hier QR scannen (oder den Code einfügen).", color = Ui.Muted, fontSize = 13.sp)
             SyncHub.devices.forEach { d ->
                 Row(verticalAlignment = Alignment.CenterVertically) {

@@ -109,6 +109,8 @@ class LibraryActivity : ComponentActivity() {
     private var news by mutableStateOf<Changelog.Entry?>(null)
     /** The report of a crash since the last start (CrashLog), shown once. */
     private var crash by mutableStateOf<String?>(null)
+    /** "Wie heißt du?" once, while no name is set (PersonName). */
+    private var askName by mutableStateOf(false)
     private val syncListener: (uniffi.n0te_ffi.FfiSyncEvent) -> Unit = { e ->
         if (e is uniffi.n0te_ffi.FfiSyncEvent.RemoteChanged || e is uniffi.n0te_ffi.FfiSyncEvent.Paired) reloadSoon()
         // Something came or a device came and went: the sync marks may have moved on.
@@ -252,6 +254,7 @@ class LibraryActivity : ComponentActivity() {
         Themes.applyWindow(this)
         news = Changelog.unseen(this)
         crash = CrashLog.unseen(CrashLog.dir(this))
+        askName = PersonName.shouldAsk
         savedInstanceState?.getStringArray("export_for")?.takeIf { it.size == 2 }?.let { exportFor = it[0] to it[1] }
         // Only a fresh start: rebuilt (a new design, the system ended the app), the link was
         // dealt with already and the join dialog came back.
@@ -509,6 +512,7 @@ class LibraryActivity : ComponentActivity() {
         tagFor?.let { TagDialog(it, list.orEmpty()) }
         news?.let { NewsDialog(it) }
         crash?.takeIf { news == null }?.let { CrashDialog(it) { crash = null } }
+        if (askName && news == null && crash == null) NameQuestion { askName = false }
         // A downloaded update: asked once when the app comes up; later the button at the top.
         (Updater.state as? Updater.State.Ready)?.takeIf { news == null && Updater.asked != it.release.version }?.let { UpdateDialog(it.release) }
         pinFor?.let { PinDialog(it) }

@@ -132,6 +132,10 @@ pub enum Live {
     /// An own device asks the owner to let a waiting guest in, turn it away or remove it
     /// (added after 0.46).
     GuestAct { device: String, act: GuestAct },
+    /// "My name for you" changed (added after 0.46): to own devices the device's name and the
+    /// person's (they suggest it when asked for a name); to guests and owners the person's name
+    /// only (`device` empty).
+    Names { device: String, person: String },
 }
 
 /// A guest of the owner as its own devices hear of it ([`Live::Guests`]).

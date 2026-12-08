@@ -197,6 +197,8 @@ pub enum Message {
     PaletteRun(Option<usize>),
     ShowHelp(bool),
     ShowSettings(bool),
+    /// The person's name (me.rs).
+    Me(crate::me::Msg),
     /// The settings screen: its sections, the AI dialog, paper for new notebooks (settings_ui.rs).
     SettingsUi(crate::settings_ui::Msg),
     /// SETTINGS › Cloud & Backup and the test mode.
@@ -481,6 +483,8 @@ pub struct App {
     pub sync: Option<Arc<live::Session>>,
     /// SETTINGS › Cloud & Backup (and the test mode's state).
     pub cloud: crate::cloud_ui::State,
+    /// The person's name and its question (me.rs).
+    pub me: crate::me::State,
     /// The window, for test mode's pictures.
     pub diag_window: Option<iced::window::Id>,
     pub devices: Vec<live::Device>,
@@ -650,6 +654,7 @@ impl App {
             crash: None,
             sync: None,
             cloud: Default::default(),
+            me: Default::default(),
             diag_window: None,
             devices: Vec::new(),
             devices_at: None,
@@ -743,7 +748,8 @@ impl App {
         let pen = if crate::mode() == crate::Mode::Tablet { iced::window::latest().and_then(|id| iced::window::run(id, crate::tablet::pen::attach)).map(Message::PenAttached) } else { Task::none() };
         // The library's pictures (pages written on last, first pages as covers), drawn aside.
         let pictures = library::load_pictures(&app);
-        (app, Task::batch([task, gestures, pen, pictures]))
+        let me = crate::me::start(&mut app);
+        (app, Task::batch([task, gestures, pen, pictures, me]))
     }
 
     pub fn theme(&self) -> Theme {
@@ -2115,6 +2121,7 @@ impl App {
             Message::ShowSettings(on) => self.show_settings = on,
             Message::SettingsUi(m) => return crate::settings_ui::update(self, m),
             Message::Cloud(m) => return crate::cloud_ui::update(self, m),
+            Message::Me(m) => return crate::me::update(self, m),
             Message::DiagTick => {
                 crate::cloud_ui::diag_tick(self);
                 if let Some(id) = self.diag_window {
@@ -4081,7 +4088,9 @@ impl App {
         let toast = library::toast(self).unwrap_or_else(|| Space::new().into());
         // Test mode: its chip and reminders over every screen.
         let diag = crate::cloud_ui::diag_layer(self).unwrap_or_else(|| Space::new().into());
-        let all = stack![base, scrim, overlay, toast, diag];
+        // "Wie heißt du?" once (me.rs).
+        let me = crate::me::question(self).unwrap_or_else(|| Space::new().into());
+        let all = stack![base, scrim, overlay, toast, diag, me];
         // The iPad: clear of the screen's rounded corners, the home indicator and the keyboard.
         if crate::ios::supported() { container(all).padding(crate::ios::insets()).into() } else { all.into() }
     }
