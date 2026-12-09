@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds n0te for Linux x64 on a GitHub runner (Ubuntu) and packs it: n0te (n0te Laptop and
 # n0te Tablet, one program) and n0te-sync, with pdfium, the launcher entry, the icon, the .n0te
-# file type, the user service and install.sh, as dist/n0te-<version>-linux-x64.tar.gz.
+# file type, the user service and install.sh, as dist/n0te-<version>-linux-x64.tar.gz; then
+# packages.sh makes the .deb, the .rpm and the AppImage from the same build.
 #
 #   packaging/linux/build.sh 0.48.0
 #
@@ -13,7 +14,7 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
 
 sudo apt-get update -q
-sudo apt-get install -yq --no-install-recommends pkg-config libwayland-dev libxkbcommon-dev
+sudo apt-get install -yq --no-install-recommends pkg-config libwayland-dev libxkbcommon-dev rpm
 scripts/fetch-pdfium.sh linux-x64
 cargo build --release --locked -p n0te-desktop -p n0te-sync
 
@@ -40,4 +41,4 @@ cp crates/desktop/typst/mitex/LICENSE "$stage/licenses/formulas/MiTeX-LICENSE.tx
 echo "$version" > "$stage/VERSION"
 tar -C "$root/dist" -czf "$root/dist/$name.tar.gz" "$name"
 rm -rf "$stage"
-ls -la "$root/dist"
+"$root/packaging/linux/packages.sh" "$version"

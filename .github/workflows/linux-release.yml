@@ -1,7 +1,7 @@
-# Adds the Linux x64 archive (n0te + n0te-sync with install.sh) to a release made before the
+# Adds the Linux x64 builds (an archive with install.sh, .deb, .rpm, AppImage) to a release made before the
 # release workflow built Linux: Actions › "Linux for a release" › Run workflow, with the tag.
 # It builds that tag's sources (the packaging scripts come from main), uploads
-# n0te-<version>-linux-x64.tar.gz and puts its checksum into the release's SHA256SUMS.txt.
+# n0te-<version>-linux-* and puts their checksums into the release's SHA256SUMS.txt.
 name: Linux for a release
 
 on:
@@ -46,12 +46,12 @@ jobs:
         run: packaging/linux/build.sh "${{ steps.v.outputs.version }}"
       - name: Add to the release
         run: |
-          file="dist/n0te-${{ steps.v.outputs.version }}-linux-x64.tar.gz"
-          gh release upload "$TAG" "$file" --clobber
+          files=(dist/n0te-${{ steps.v.outputs.version }}-linux-*)
+          gh release upload "$TAG" "${files[@]}" --clobber
           mkdir -p sums
           gh release download "$TAG" -p SHA256SUMS.txt -D sums --clobber
-          grep -v -- '-linux-x64.tar.gz$' sums/SHA256SUMS.txt > sums/new || true
-          (cd dist && sha256sum -- "$(basename "$file")") >> sums/new
+          grep -v -- '-linux-' sums/SHA256SUMS.txt > sums/new || true
+          (cd dist && sha256sum -- n0te-*-linux-*) >> sums/new
           mv sums/new sums/SHA256SUMS.txt
           cat sums/SHA256SUMS.txt
           gh release upload "$TAG" sums/SHA256SUMS.txt --clobber

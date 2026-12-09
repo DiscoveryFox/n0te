@@ -1,5 +1,6 @@
 # A tag v<version> releases the whole suite: n0te Laptop + n0te Tablet + n0te-sync for Windows
-# x64 and ARM64 (installer, portable zip) and Linux x64 (an archive with install.sh), the iPad app (n0te-<version>-ipad.ipa, signed ad hoc
+# x64 and ARM64 (installer, portable zip) and Linux x64 (an archive with install.sh, .deb, .rpm,
+# AppImage), the iPad app (n0te-<version>-ipad.ipa, signed ad hoc
 # for AltStore / SideStore / Sideloadly unless the Apple signing secrets are set) and, when the
 # signing secrets are set, the Android APK.
 # The tag must match the Cargo workspace version and the Android versionName, and CHANGELOG.md
@@ -284,12 +285,12 @@ jobs:
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost && df -h /
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build and pack (n0te, n0te-sync, pdfium, install.sh)
+      - name: Build and pack (archive with install.sh, .deb, .rpm, AppImage)
         run: packaging/linux/build.sh "${{ needs.version.outputs.version }}"
       - uses: actions/upload-artifact@v4
         with:
           name: n0te-linux
-          path: dist/*.tar.gz
+          path: dist/n0te-*-linux-*
           if-no-files-found: error
 
   publish:
