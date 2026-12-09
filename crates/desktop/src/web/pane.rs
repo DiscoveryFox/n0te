@@ -47,6 +47,8 @@ pub struct Pane {
     /// What the page asked to open outside n0te that waits for the owner's word (one shown at a
     /// time, at most [`MAX_ASKS`] waiting).
     pub asks: std::collections::VecDeque<Outside>,
+    /// When the page finished loading while no picture of it had come (cleared by a picture).
+    pub loaded_at: Option<Instant>,
 }
 
 /// The page shared with the guests of a notebook: what goes out ([`Sharer`]), through which
@@ -105,7 +107,7 @@ impl Pane {
     /// Opens `url` in a new page (cookies and logins kept in `data_dir`, None: kept nowhere).
     pub fn open(url: &str, data_dir: Option<std::path::PathBuf>) -> Pane {
         let opts = Options { data_dir, width: 800, height: 700, scale: 0.0 };
-        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new() }
+        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None }
     }
 
     /// Sends what changed to the guests (address, title, a picture when one is due).
@@ -230,6 +232,8 @@ pub fn view<'a>(app: &'a App, p: &'a Pane) -> Element<'a, Message> {
     };
     let card: Element<'a, Message> = match (&p.view, state) {
         (Ok(_), Some(s)) if s.failed.is_some() => missing(p, s.failed.unwrap_or_default()),
+        // Loaded, but the engine gives no picture of it: the browser instead of a blank page.
+        (Ok(_), Some(s)) if no_pictures(p.loaded_at.map(|t| t.elapsed()), s.frame.is_some()) => missing(p, tr("Der Browser dieses Systems gibt kein Bild der Seite").into()),
         (Ok(v), Some(s)) => {
             let page = Element::from(Page { view: v, frame: s.frame, cursor: s.cursor, editable: s.editable, shared: p.sharing.is_some() });
             let page = container(page).id(page_id());
@@ -392,6 +396,14 @@ const LINE: f32 = 40.0;
 const RADIUS: f32 = 16.0;
 /// At most this many of the page's requests to open something outside wait for an answer.
 const MAX_ASKS: usize = 4;
+/// A page that finished loading and gave no picture within this long can't be shown here.
+pub const FRAME_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Whether the pane gives up on showing the page (and offers the browser): it finished loading
+/// `loaded_for` ago and no picture came within [`FRAME_WAIT`].
+pub fn no_pictures(loaded_for: Option<std::time::Duration>, has_frame: bool) -> bool {
+    !has_frame && loaded_for.is_some_and(|d| d >= FRAME_WAIT)
+}
 
 /// The page's picture, taking the pane's input into the page.
 struct Page<'a> {
@@ -810,6 +822,14 @@ impl App {
                         out = Some(o.url);
                     }
                 }
+                // Loaded without a picture: since when (the pane gives up after [`FRAME_WAIT`]).
+                if let Some(s) = view.map(|v| v.state()) {
+                    match (s.frame.is_some(), !s.loading && s.progress >= 1.0) {
+                        (true, _) => p.loaded_at = None,
+                        (false, true) => p.loaded_at = p.loaded_at.or(Some(Instant::now())),
+                        (false, false) => {}
+                    }
+                }
                 // A new picture for the guests.
                 p.tick();
             }
@@ -948,4 +968,22 @@ fn picture(f: &Frame, part: Option<Rectangle>) -> Result<crate::images::Prepared
     let jpeg = super::encode_jpeg(&rgba, w, h, max, 92).ok_or_else(|| tr("Kein Bild von der Seite möglich").to_string())?;
     let (w, h) = if w > max { (max, ((h as u64 * max as u64) / w as u64).max(1) as u32) } else { (w, h) };
     Ok(crate::images::Prepared { jpeg, w, h })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_loaded_page_without_pictures_gives_way_to_the_browser_after_a_while() {
+        // Still loading, or loaded just now: the page (white until its picture comes).
+        assert!(!no_pictures(None, false));
+        assert!(!no_pictures(Some(Duration::from_millis(4900)), false));
+        // Loaded five seconds ago and still no picture: "Webseiten gehen hier nicht".
+        assert!(no_pictures(Some(FRAME_WAIT), false));
+        assert!(no_pictures(Some(Duration::from_secs(60)), false));
+        // A picture came: the page.
+        assert!(!no_pictures(Some(Duration::from_secs(60)), true));
+    }
 }

@@ -1235,6 +1235,7 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Geteilt: deine Gäste sehen die Seite", "Shared: your guests see the page"),
     ("Die Seite möchte {} öffnen", "The page wants to open {}"),
     ("Die Seite möchte {} herunterladen", "The page wants to download {}"),
+    ("Der Browser dieses Systems gibt kein Bild der Seite", "This system's browser gives no picture of the page"),
     ("Stifttaste", "Pen button"),
     ("Was die Taste am Stift macht, solange sie gedrückt ist", "What the button on the pen does while it is held"),
     ("Radieren", "Erase"),

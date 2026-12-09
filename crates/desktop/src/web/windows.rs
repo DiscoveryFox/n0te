@@ -34,8 +34,8 @@ use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::GetDpiForSystem;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, HWND_MESSAGE, MSG, PostMessageW, RegisterClassW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE,
-    WINDOW_STYLE, WM_APP, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetSystemMetrics, HWND_MESSAGE, KillTimer, MSG, PostMessageW, RegisterClassW, SM_CXVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SWP_NOZORDER, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_TIMER, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
 };
 use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
@@ -44,8 +44,23 @@ use n0te_core::webshare::{self, Button, Key, Mods, Phase, WebInput};
 use super::{Command, Engine, Frame, Options, Outside, Shared, lock, wake};
 use crate::i18n::{tr, trf};
 
-/// Where the page windows are: off every monitor.
-const OFF: i32 = -32000;
+/// Where a page window is: right of all monitors with room to spare, recomputed whenever it is
+/// placed (not at -32000: Windows parks minimised windows there, and Chromium may take a window
+/// there for a minimised one that needn't draw).
+fn parking() -> (i32, i32) {
+    // SAFETY: plain queries.
+    let (x, y, w) = unsafe { (GetSystemMetrics(SM_XVIRTUALSCREEN), GetSystemMetrics(SM_YVIRTUALSCREEN), GetSystemMetrics(SM_CXVIRTUALSCREEN)) };
+    parked(x, y, w)
+}
+
+/// [`parking`] for a virtual screen at (`x`, `y`), `w` wide.
+fn parked(x: i32, y: i32, w: i32) -> (i32, i32) {
+    (x.saturating_add(w.max(0)).saturating_add(200), y)
+}
+
+/// No screencast picture for this long: the page is photographed instead (`Page.captureScreenshot`),
+/// once a second, until the screencast gives pictures.
+const SHOT_AFTER: Duration = Duration::from_secs(1);
 /// The browser's switches: draw although the window is hidden from sight.
 const ARGS: &str = "--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling";
 const WM_JOBS: u32 = WM_APP + 0x4e;
@@ -118,6 +133,11 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         drain();
         return LRESULT(0);
     }
+    // A page's second-a-time timer (its number is the timer's): a photo when the screencast is quiet.
+    if msg == WM_TIMER {
+        shot(wp.0 as u64);
+        return LRESULT(0);
+    }
     // SAFETY: the default handling of a window of ours.
     unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
 }
@@ -185,6 +205,12 @@ struct View {
     /// The mouse button held, and the last press (when, where, how many in a row).
     held: Cell<Option<Button>>,
     clicks: Cell<(Instant, f32, f32, u32)>,
+    /// When the screencast last gave a picture; a photo is on its way; the last photo's
+    /// fingerprint (an unchanged one isn't a new picture); what the log was told already.
+    screencast_at: Cell<Option<Instant>>,
+    shooting: Cell<bool>,
+    last_shot: Cell<u64>,
+    told: Cell<u8>,
 }
 
 fn view(id: u64) -> Option<Rc<View>> {
@@ -216,14 +242,19 @@ fn failed(id: u64, why: String) {
 fn create(id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u32, scale: f32, shared: Shared) {
     let scale = if scale > 0.0 { scale } else { system_scale() };
     let (pw, ph) = px((width, height), scale);
-    // SAFETY: a window of our class on this thread, shown without taking the focus.
+    let (x, y) = parking();
+    // SAFETY: a window of our class on this thread, shown without taking the focus; the timer
+    // (on the thread's message window, numbered as the page) ends with the page.
     let host = unsafe {
-        let Ok(host) = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("n0te-web"), w!("n0te web"), WS_POPUP, OFF, OFF, pw, ph, None, None, instance(), None) else {
+        let Ok(host) = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, w!("n0te-web"), w!("n0te web"), WS_POPUP, x, y, pw, ph, None, None, instance(), None) else {
             lock(&shared).failed = Some(tr("WebView2 startet nicht").to_string());
             wake();
             return;
         };
         let _ = ShowWindow(host, SW_SHOWNOACTIVATE);
+        if let Ok(t) = thread() {
+            SetTimer(Some(HWND(t.pump as *mut _)), id as usize, 1000, None);
+        }
         host
     };
     let v = View {
@@ -237,6 +268,10 @@ fn create(id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u
         seq: Cell::new(0),
         held: Cell::new(None),
         clicks: Cell::new((Instant::now() - Duration::from_secs(5), 0.0, 0.0, 0)),
+        screencast_at: Cell::new(None),
+        shooting: Cell::new(false),
+        last_shot: Cell::new(0),
+        told: Cell::new(0),
     };
     VIEWS.with(|m| m.borrow_mut().insert(id, Rc::new(v)));
     let folder = data_dir.unwrap_or_else(|| std::env::temp_dir().join(format!("n0te-web-{}", std::process::id())));
@@ -451,18 +486,69 @@ unsafe fn events(id: u64, web: &ICoreWebView2) -> windows::core::Result<()> {
 
 /// A screencast frame: acknowledged (so the next comes), decoded, the page's new picture.
 fn frame(id: u64, web: &ICoreWebView2, json: &str) {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else { return };
+    let v = serde_json::from_str::<serde_json::Value>(json).unwrap_or_default();
+    // Acknowledged first, whatever comes of it: without the answer no next picture comes.
     let session = v["sessionId"].as_i64().unwrap_or(0);
-    let Some(data) = v["data"].as_str().and_then(super::base64_decode) else { return };
-    let decoded = ::image::load_from_memory_with_format(&data, ::image::ImageFormat::Jpeg).map(|i| i.to_rgba8());
     cdp(web, "Page.screencastFrameAck", &format!(r#"{{"sessionId":{session}}}"#));
-    let (Ok(img), Some(view)) = (decoded, view(id)) else { return };
+    let Some(data) = v["data"].as_str() else { return };
+    if picture(id, data, false)
+        && let Some(view) = view(id)
+    {
+        view.screencast_at.set(Some(Instant::now()));
+        tell(&view, 1, "n0te web (WebView2): pictures from the screencast");
+    }
+}
+
+/// A picture of the page (base64 JPEG) as its newest frame; `shot`: a photo, only taken when it
+/// differs from the last one. False when it wasn't one.
+fn picture(id: u64, data: &str, shot: bool) -> bool {
+    let Some(view) = view(id) else { return false };
+    if shot {
+        let print = data.bytes().step_by(7).fold(0xcbf2_9ce4_8422_2325u64 ^ data.len() as u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+        if print == view.last_shot.replace(print) {
+            return true;
+        }
+    }
+    let Some(bytes) = super::base64_decode(data) else { return false };
+    let Ok(img) = ::image::load_from_memory_with_format(&bytes, ::image::ImageFormat::Jpeg).map(|i| i.to_rgba8()) else { return false };
     let (w, h) = img.dimensions();
     view.seq.set(view.seq.get() + 1);
     let width = view.size.get().0.max(1);
     let f = Frame::new(view.seq.get(), w, h, w as f32 / width as f32, img.into_raw());
     lock(&view.shared).frame = Some(f);
     wake();
+    true
+}
+
+/// Once per page and kind, a line for the log (what a CI run of the web tests shows).
+fn tell(v: &View, bit: u8, what: &str) {
+    if v.told.get() & bit == 0 {
+        v.told.set(v.told.get() | bit);
+        eprintln!("{what}");
+    }
+}
+
+/// The page's timer: no screencast picture for [`SHOT_AFTER`] (WebView2 may not draw a window no
+/// one sees for the screencast): a photo of it (`Page.captureScreenshot`), one at a time.
+fn shot(id: u64) {
+    let Some(v) = view(id) else { return };
+    let Some(web) = web_of(&v) else { return };
+    if v.shooting.get() || v.screencast_at.get().is_some_and(|t| t.elapsed() < SHOT_AFTER) {
+        return;
+    }
+    v.shooting.set(true);
+    let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, json| {
+        let Some(v) = view(id) else { return Ok(()) };
+        v.shooting.set(false);
+        let data = serde_json::from_str::<serde_json::Value>(&json).ok().and_then(|j| j["data"].as_str().map(str::to_string));
+        match (hr, data) {
+            (Ok(()), Some(d)) if picture(id, &d, true) => tell(&v, 2, "n0te web (WebView2): no screencast picture, the page is photographed (Page.captureScreenshot)"),
+            _ => tell(&v, 4, &format!("n0te web (WebView2): no picture of the page: {json}")),
+        }
+        Ok(())
+    }));
+    // SAFETY: WebView2's call on its thread.
+    let _ = unsafe { web.CallDevToolsProtocolMethod(w!("Page.captureScreenshot"), w!(r#"{"format":"jpeg","quality":80}"#), &done) };
 }
 
 fn progress(id: u64, p: f32, loading: bool) {
@@ -506,6 +592,9 @@ fn command(id: u64, c: Command) {
         let controller = v.controller.borrow_mut().take();
         // SAFETY: WebView2's and the window's own calls on this thread.
         unsafe {
+            if let Ok(t) = thread() {
+                let _ = KillTimer(Some(HWND(t.pump as *mut _)), id as usize);
+            }
             if let Some(c) = controller {
                 let _ = c.Close();
             }
@@ -522,7 +611,8 @@ fn command(id: u64, c: Command) {
         let controller = v.controller.borrow().clone();
         // SAFETY: as above.
         unsafe {
-            let _ = SetWindowPos(v.host, None, OFF, OFF, pw, ph, SWP_NOACTIVATE | SWP_NOZORDER);
+            let (x, y) = parking();
+            let _ = SetWindowPos(v.host, None, x, y, pw, ph, SWP_NOACTIVATE | SWP_NOZORDER);
             if let Some(c) = controller {
                 if let Ok(c3) = c.cast::<ICoreWebView2Controller3>() {
                     let _ = c3.SetRasterizationScale(v.scale.get() as f64);
@@ -684,6 +774,14 @@ fn editable(id: u64, web: &ICoreWebView2) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn page_windows_wait_right_of_every_monitor_not_where_minimised_ones_go() {
+        assert_eq!(parked(-1920, -200, 3840), (2120, -200));
+        assert_eq!(parked(0, 0, 2560), (2760, 0));
+        assert_ne!(parked(0, 0, 0).0, -32000);
+        assert_eq!(parked(i32::MAX - 10, 0, 100).0, i32::MAX);
+    }
 
     #[test]
     fn keys_and_modifiers_speak_cdp() {
