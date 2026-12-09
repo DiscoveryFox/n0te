@@ -1,5 +1,5 @@
 # A tag v<version> releases the whole suite: n0te Laptop + n0te Tablet + n0te-sync for Windows
-# x64 and ARM64 (installer, portable zip), the iPad app (n0te-<version>-ipad.ipa, signed ad hoc
+# x64 and ARM64 (installer, portable zip) and Linux x64 (an archive with install.sh), the iPad app (n0te-<version>-ipad.ipa, signed ad hoc
 # for AltStore / SideStore / Sideloadly unless the Apple signing secrets are set) and, when the
 # signing secrets are set, the Android APK.
 # The tag must match the Cargo workspace version and the Android versionName, and CHANGELOG.md
@@ -274,9 +274,27 @@ jobs:
           path: dist/*.ipa
           if-no-files-found: error
 
+  linux:
+    name: Linux x64
+    needs: version
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - name: Room on the runner's disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost && df -h /
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and pack (n0te, n0te-sync, pdfium, install.sh)
+        run: packaging/linux/build.sh "${{ needs.version.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: n0te-linux
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
   publish:
     name: GitHub release
-    needs: [version, windows-packages, android, ios]
+    needs: [version, windows-packages, linux, android, ios]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -297,6 +315,10 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: n0te-ipad-ipa
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: n0te-linux
           path: dist
       - name: Checksums and notes
         run: |

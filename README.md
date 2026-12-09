@@ -35,7 +35,7 @@ devices meet again (CRDTs). Devices talk directly to each other, end-to-end encr
 | App | For | Status | Get it |
 |---|---|---|---|
 | **n0te for Android** | Android tablets with a pen (S Pen and similar): the writing app | In daily use | `n0te-<version>-android.apk` from [Releases](https://github.com/DiscoveryFox/n0te/releases) |
-| **n0te Laptop** | Windows and Linux, keyboard and mouse: read, organise, type, PDFs, graphs, live with the tablet | Linux: in daily use · Windows: new (x64 and ARM64), sync still being ported | Windows: installer or zip from [Releases](https://github.com/DiscoveryFox/n0te/releases) · Linux: [build from source](#build-from-source) |
+| **n0te Laptop** | Windows and Linux, keyboard and mouse: read, organise, type, PDFs, graphs, live with the tablet | Linux: in daily use · Windows: new (x64 and ARM64), sync still being ported | Windows: installer or zip, Linux: an archive with install script, from [Releases](https://github.com/DiscoveryFox/n0te/releases) |
 | **n0te Tablet** | Windows pen and touch devices (Surface, Snapdragon laptops …): the Android app's tools on Windows | Preview: today it shows the n0te Laptop interface; pen input and the tablet tools are being built | Same Windows installer, tick "n0te Tablet" |
 | **n0te for iPad** | iPads with an Apple Pencil (iPadOS 17 or newer): the writing app | New: n0te Tablet built for iPadOS; built and run in the simulator by CI, not yet tried on a real iPad | `n0te-<version>-ipad.ipa` from [Releases](https://github.com/DiscoveryFox/n0te/releases), see [Install › iPad](#ipad) |
 
@@ -366,20 +366,17 @@ connections to your other devices).
 
 ### Linux
 
-No packages yet: build n0te Laptop and n0te-sync [from source](#build-from-source), then
+Download `n0te-<version>-linux-x64.tar.gz` from [Releases](https://github.com/DiscoveryFox/n0te/releases)
+(built on Ubuntu 22.04; runs on current distributions), unpack it and run its install script:
 
 ```sh
-install -Dm755 target/release/n0te ~/.local/bin/n0te
-install -Dm755 target/release/n0te-sync ~/.local/bin/n0te-sync
-install -Dm644 third_party/pdfium/linux-x64/lib/libpdfium.so ~/.local/lib/n0te/libpdfium.so
-install -Dm644 packaging/n0te.desktop ~/.local/share/applications/n0te.desktop
-install -Dm644 packaging/n0te.svg ~/.local/share/icons/hicolor/scalable/apps/n0te.svg
-install -Dm644 packaging/n0te-mime.xml ~/.local/share/mime/packages/n0te.xml
-install -Dm644 packaging/n0te-sync.service ~/.config/systemd/user/n0te-sync.service
-update-mime-database ~/.local/share/mime
-update-desktop-database ~/.local/share/applications   # n0te:// invite links open n0te
-systemctl --user daemon-reload && systemctl --user enable --now n0te-sync
+tar xzf n0te-<version>-linux-x64.tar.gz && cd n0te-<version>-linux-x64
+./install.sh --enable    # n0te and n0te-sync into ~/.local, n0te-sync started now and at login
 ```
+
+Updating is the same with `./install.sh` (it restarts n0te-sync if it runs). The browser pane
+uses the system's WebKitGTK (`webkit2gtk-4.1`) if it is installed. To build it yourself instead:
+[Build from source](#build-from-source).
 
 The library lives in `~/.local/share/n0te`.
 
@@ -408,6 +405,7 @@ its changes (from [CHANGELOG.md](CHANGELOG.md)) and has these files:
 | `n0te-<version>-windows-x64-setup.exe` | Windows installer, Intel/AMD |
 | `n0te-<version>-windows-arm64-setup.exe` | Windows installer, ARM (Snapdragon) |
 | `n0te-<version>-windows-<arch>-portable.zip` | The same programs without installing |
+| `n0te-<version>-linux-x64.tar.gz` | n0te and n0te-sync for Linux x64, with `install.sh` (see [Install › Linux](#linux)) |
 | `n0te-<version>-android.apk` | The Android app (when release signing is set up) |
 | `n0te-<version>-ipad.ipa` | The iPad app (see [Install › iPad](#ipad)) |
 | `SHA256SUMS.txt` | Checksums of all files |

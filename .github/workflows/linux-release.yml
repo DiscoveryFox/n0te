@@ -1,0 +1,57 @@
+# Adds the Linux x64 archive (n0te + n0te-sync with install.sh) to a release made before the
+# release workflow built Linux: Actions › "Linux for a release" › Run workflow, with the tag.
+# It builds that tag's sources (the packaging scripts come from main), uploads
+# n0te-<version>-linux-x64.tar.gz and puts its checksum into the release's SHA256SUMS.txt.
+name: Linux for a release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release's tag, e.g. v0.48.0"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  N0TE_GOOGLE_CLIENT_ID: ${{ vars.N0TE_GOOGLE_CLIENT_ID }}
+  N0TE_GOOGLE_CLIENT_SECRET: ${{ secrets.N0TE_GOOGLE_CLIENT_SECRET }}
+  N0TE_ONEDRIVE_CLIENT_ID: ${{ vars.N0TE_ONEDRIVE_CLIENT_ID }}
+
+jobs:
+  linux:
+    name: Linux x64 for ${{ inputs.tag }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.tag }}
+    steps:
+      - name: Room on the runner's disk
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost && df -h /
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0
+      - name: The packaging scripts from main
+        run: git checkout origin/main -- packaging/linux
+      - id: v
+        name: The tag's version
+        run: echo "version=$(scripts/version.sh check "$TAG")" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build and pack
+        run: packaging/linux/build.sh "${{ steps.v.outputs.version }}"
+      - name: Add to the release
+        run: |
+          file="dist/n0te-${{ steps.v.outputs.version }}-linux-x64.tar.gz"
+          gh release upload "$TAG" "$file" --clobber
+          mkdir -p sums
+          gh release download "$TAG" -p SHA256SUMS.txt -D sums --clobber
+          grep -v -- '-linux-x64.tar.gz$' sums/SHA256SUMS.txt > sums/new || true
+          (cd dist && sha256sum -- "$(basename "$file")") >> sums/new
+          mv sums/new sums/SHA256SUMS.txt
+          cat sums/SHA256SUMS.txt
+          gh release upload "$TAG" sums/SHA256SUMS.txt --clobber
