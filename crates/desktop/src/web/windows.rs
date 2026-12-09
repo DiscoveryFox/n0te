@@ -41,7 +41,7 @@ use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
 use n0te_core::webshare::{self, Button, Key, Mods, Phase, WebInput};
 
-use super::{Command, Engine, Frame, Options, Shared, lock, wake};
+use super::{Command, Engine, Frame, Options, Outside, Shared, lock, wake};
 use crate::i18n::{tr, trf};
 
 /// Where the page windows are: off every monitor.
@@ -336,9 +336,9 @@ fn take(get: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> String {
     if get(&mut p).is_ok() && !p.is_null() { take_pwstr(p) } else { String::new() }
 }
 
-fn outside(id: u64, uri: String) {
+fn outside(id: u64, o: Outside) {
     if let Some(v) = view(id) {
-        lock(&v.shared).outside.push(uri);
+        lock(&v.shared).outside.push(o);
         wake();
     }
 }
@@ -359,7 +359,7 @@ unsafe fn events(id: u64, web: &ICoreWebView2) -> windows::core::Result<()> {
                 let mut user = BOOL::default();
                 let _ = args.IsUserInitiated(&mut user);
                 if webshare::goes_outside(&uri) && user.as_bool() {
-                    outside(id, uri);
+                    outside(id, Outside::link(uri));
                 }
                 Ok(())
             })),
@@ -402,7 +402,7 @@ unsafe fn events(id: u64, web: &ICoreWebView2) -> windows::core::Result<()> {
             })),
             &mut token,
         )?;
-        // A download: for the browser.
+        // A download: for the browser, on the owner's word (the pane decides, see `Outside`).
         if let Ok(w4) = web.cast::<ICoreWebView2_4>() {
             w4.add_DownloadStarting(
                 &DownloadStartingEventHandler::create(Box::new(move |_, args| {
@@ -411,7 +411,7 @@ unsafe fn events(id: u64, web: &ICoreWebView2) -> windows::core::Result<()> {
                     let op = a.DownloadOperation()?;
                     let uri = take(|p| op.Uri(p));
                     if webshare::is_web(&uri) {
-                        outside(id, uri);
+                        outside(id, Outside::download(uri));
                     }
                     Ok(())
                 })),
@@ -428,7 +428,7 @@ unsafe fn events(id: u64, web: &ICoreWebView2) -> windows::core::Result<()> {
                     let mut user = BOOL::default();
                     let _ = a.IsUserInitiated(&mut user);
                     if webshare::goes_outside(&uri) && user.as_bool() {
-                        outside(id, uri);
+                        outside(id, Outside::link(uri));
                     }
                     Ok(())
                 })),

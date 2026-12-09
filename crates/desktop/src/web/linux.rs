@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use n0te_core::webshare::{self, Button, Key, Mods, Phase, WebInput};
 
-use super::{Command, Cursor, Engine, Frame, Options, Shared, lock, wake};
+use super::{Command, Cursor, Engine, Frame, MAX_BACKLOG, Options, Outside, Shared, lock, wake};
 
 type P = *mut c_void;
 type Callback = unsafe extern "C" fn();
@@ -64,7 +64,6 @@ struct Api {
     g_signal_connect_data: unsafe extern "C" fn(P, *const c_char, Callback, P, P, c_int) -> u64,
     g_free: unsafe extern "C" fn(P),
     g_error_free: unsafe extern "C" fn(P),
-    g_idle_add: unsafe extern "C" fn(SourceFn, P) -> c_uint,
     g_timeout_add: unsafe extern "C" fn(c_uint, SourceFn, P) -> c_uint,
     g_main_context_iteration: unsafe extern "C" fn(P, c_int) -> c_int,
     cairo_surface_flush: unsafe extern "C" fn(P),
@@ -186,7 +185,6 @@ unsafe fn load_api() -> Result<Api, String> {
         g_signal_connect_data,
         g_free,
         g_error_free,
-        g_idle_add,
         g_timeout_add,
         g_main_context_iteration,
         cairo_surface_flush,
@@ -329,9 +327,6 @@ const PX_PER_SCROLL_UNIT: f64 = 40.0;
 
 /// At most this often a new picture (ms between the starts of two snapshots).
 const FRAME_GAP_MS: u64 = 33;
-/// Keys right after a press wait this long (WebKit sends mouse and key events on queues of their
-/// own: a key could reach the page before the click that focuses its field).
-const KEY_AFTER_PRESS: Duration = Duration::from_millis(150);
 
 // --- the thread ----------------------------------------------------------------------------------
 
@@ -340,8 +335,24 @@ enum Job {
     Do(u64, Command),
 }
 
+impl Job {
+    /// Input for page `id` (what a flood is made of).
+    fn is_input_for(&self, id: u64) -> bool {
+        matches!(self, Job::Do(i, Command::Input(_)) if *i == id)
+    }
+
+    /// A move or a scroll for page `id`: what goes first when too much waits (a press, a key or
+    /// text only when nothing else is left to drop).
+    fn is_motion_for(&self, id: u64) -> bool {
+        matches!(self, Job::Do(i, Command::Input(WebInput::Pointer { phase: Phase::Move, .. } | WebInput::Wheel { .. })) if *i == id)
+    }
+}
+
+/// What waits for the GTK thread. Bounded: a page has at most [`MAX_BACKLOG`] inputs waiting,
+/// beyond that its oldest input goes (a flood of a guest's input can neither freeze the pane
+/// nor grow without end); opening, closing, navigating and resizing are never dropped.
 struct Thread {
-    tx: Mutex<mpsc::Sender<Job>>,
+    jobs: Mutex<std::collections::VecDeque<Job>>,
 }
 
 static THREAD: OnceLock<Result<Thread, String>> = OnceLock::new();
@@ -350,7 +361,6 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static DRAIN_QUEUED: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
-    static JOBS: RefCell<Option<mpsc::Receiver<Job>>> = const { RefCell::new(None) };
     static VIEWS: RefCell<HashMap<u64, Rc<View>>> = RefCell::new(HashMap::new());
     /// One web context per place pages keep their data (None: nothing kept).
     static CONTEXTS: RefCell<HashMap<Option<PathBuf>, usize>> = RefCell::new(HashMap::new());
@@ -360,14 +370,13 @@ fn thread() -> Result<&'static Thread, String> {
     THREAD
         .get_or_init(|| {
             load()?;
-            let (tx, rx) = mpsc::channel::<Job>();
             let (ready_tx, ready_rx) = mpsc::channel::<Result<(), String>>();
             std::thread::Builder::new()
                 .name("n0te-web".into())
-                .spawn(move || run(rx, ready_tx))
+                .spawn(move || run(ready_tx))
                 .map_err(|e| e.to_string())?;
             match ready_rx.recv_timeout(Duration::from_secs(15)) {
-                Ok(Ok(())) => Ok(Thread { tx: Mutex::new(tx) }),
+                Ok(Ok(())) => Ok(Thread { jobs: Mutex::new(std::collections::VecDeque::new()) }),
                 Ok(Err(e)) => Err(e),
                 Err(_) => Err(crate::i18n::tr("WebKitGTK startet nicht").to_string()),
             }
@@ -376,7 +385,7 @@ fn thread() -> Result<&'static Thread, String> {
         .map_err(|e| e.clone())
 }
 
-fn run(rx: mpsc::Receiver<Job>, ready: mpsc::Sender<Result<(), String>>) {
+fn run(ready: mpsc::Sender<Result<(), String>>) {
     let a = api();
     // SAFETY: GTK is initialised and used on this thread only. setlocale stays as it is (GTK
     // would set the whole process's C locale: decimal commas in other libraries' numbers).
@@ -387,7 +396,6 @@ fn run(rx: mpsc::Receiver<Job>, ready: mpsc::Sender<Result<(), String>>) {
             return;
         }
     }
-    JOBS.with(|j| *j.borrow_mut() = Some(rx));
     let _ = ready.send(Ok(()));
     loop {
         // SAFETY: the default main context, iterated on this thread only.
@@ -397,20 +405,41 @@ fn run(rx: mpsc::Receiver<Job>, ready: mpsc::Sender<Result<(), String>>) {
 
 fn send(job: Job) {
     let Ok(t) = thread() else { return };
-    if t.tx.lock().unwrap_or_else(|p| p.into_inner()).send(job).is_err() {
-        return;
-    }
+    let backlog = push(&mut t.jobs.lock().unwrap_or_else(|p| p.into_inner()), job);
+    super::note_backlog(backlog);
     if !DRAIN_QUEUED.swap(true, Ordering::AcqRel) {
-        // SAFETY: g_idle_add may be called from any thread (the default main context).
-        unsafe { (api().g_idle_add)(drain, std::ptr::null_mut()) };
+        // SAFETY: g_timeout_add may be called from any thread (the default main context). A
+        // timeout of 0 at the default priority, not an idle source: a busy page can't starve it.
+        unsafe { (api().g_timeout_add)(0, drain, std::ptr::null_mut()) };
     }
+}
+
+/// Queues `job`; for an input, when [`MAX_BACKLOG`] of the page's inputs wait already, its oldest
+/// waiting move or scroll goes (its oldest input if there is none: a flood of moves never costs
+/// a click or a key). Returns how many inputs of that page wait now (0 for other jobs).
+fn push(q: &mut std::collections::VecDeque<Job>, job: Job) -> usize {
+    let mut waiting = 0;
+    if let Job::Do(id, Command::Input(_)) = &job {
+        let id = *id;
+        waiting = q.iter().filter(|j| j.is_input_for(id)).count();
+        if waiting >= MAX_BACKLOG
+            && let Some(oldest) = q.iter().position(|j| j.is_motion_for(id)).or_else(|| q.iter().position(|j| j.is_input_for(id)))
+        {
+            q.remove(oldest);
+            waiting -= 1;
+        }
+        waiting += 1;
+    }
+    q.push_back(job);
+    waiting
 }
 
 unsafe extern "C" fn drain(_: P) -> c_int {
     DRAIN_QUEUED.store(false, Ordering::Release);
-    loop {
-        let job = JOBS.with(|j| j.borrow().as_ref().and_then(|rx| rx.try_recv().ok()));
-        let Some(job) = job else { break };
+    let Ok(t) = thread() else { return 0 };
+    // All that waits now, taken at once (what comes meanwhile asks for the next drain).
+    let jobs = std::mem::take(&mut *t.jobs.lock().unwrap_or_else(|p| p.into_inner()));
+    for job in jobs {
         match job {
             Job::Open { id, url, data_dir, width, height, shared } => create(id, &url, data_dir, width, height, shared),
             Job::Do(id, c) => command(id, c),
@@ -455,11 +484,15 @@ struct View {
     seq: Cell<u64>,
     /// Mouse buttons held (GDK's masks).
     buttons: Cell<c_uint>,
-    /// Keys and text that wait for a press just before them (see [`queue`]), when that press was,
-    /// a timer to send them is set.
+    /// Keys and text (and what came after them) waiting for presses before them (see [`queue`]).
     held: RefCell<std::collections::VecDeque<WebInput>>,
-    pressed_at: Cell<Instant>,
-    flushing: Cell<bool>,
+    /// Mouse events that keys must wait for, sent and known to be handled (a lower bound), and
+    /// a round trip to the page on its way ([`trip`]).
+    sent: Cell<u64>,
+    done: Cell<u64>,
+    trip: Cell<bool>,
+    /// After a release is handled, ask whether the page's focus takes text.
+    ask_editable: Cell<bool>,
     started: Instant,
 }
 
@@ -547,8 +580,10 @@ fn create(id: u64, url: &str, data_dir: Option<PathBuf>, width: u32, height: u32
         seq: Cell::new(0),
         buttons: Cell::new(0),
         held: RefCell::new(std::collections::VecDeque::new()),
-        pressed_at: Cell::new(now - Duration::from_secs(1)),
-        flushing: Cell::new(false),
+        sent: Cell::new(0),
+        done: Cell::new(0),
+        trip: Cell::new(false),
+        ask_editable: Cell::new(false),
         started: now,
     };
     VIEWS.with(|m| m.borrow_mut().insert(id, Rc::new(v)));
@@ -586,7 +621,7 @@ fn command(id: u64, c: Command) {
                 (a.gtk_widget_set_size_request)(v.wv, w as c_int, h as c_int);
                 (a.gtk_window_resize)(v.win, w as c_int, h as c_int);
             }
-            Command::Input(i) => queue(id, &v, i),
+            Command::Input(i) => queue(&v, i),
             // Only into focus: a page that lost it would drop the keys a guest types into it.
             Command::Focus(on) => {
                 if on {
@@ -656,53 +691,79 @@ fn is_key(i: &WebInput) -> bool {
     matches!(i, WebInput::Key { .. } | WebInput::Text(_))
 }
 
-fn is_press(i: &WebInput) -> bool {
-    matches!(i, WebInput::Pointer { phase: Phase::Down | Phase::Up, .. })
-}
-
-/// Input in the order it came: keys and text within [`KEY_AFTER_PRESS`] of a press wait (and
-/// whatever comes after them waits behind them).
-fn queue(id: u64, v: &View, i: WebInput) {
-    let since = v.pressed_at.get().elapsed();
-    if !v.held.borrow().is_empty() || (is_key(&i) && since < KEY_AFTER_PRESS) {
-        v.held.borrow_mut().push_back(i);
-        flush_later(id, v, KEY_AFTER_PRESS.saturating_sub(since));
+/// Input in the order it came. WebKit sends mouse and key events to the page on queues of their
+/// own, so a key right after a click could reach the page before the click that focuses its
+/// field: keys (and whatever comes after them) wait until every press and release sent so far
+/// is known to be handled ([`View::sent`] / [`View::done`], see [`on_trip`]).
+fn queue(v: &View, i: WebInput) {
+    if !v.held.borrow().is_empty() || (is_key(&i) && v.done.get() < v.sent.get()) {
+        let mut held = v.held.borrow_mut();
+        // Bounded like the job queue: the oldest move or scroll goes (else the oldest).
+        if held.len() >= MAX_BACKLOG {
+            let motion = held.iter().position(|w| matches!(w, WebInput::Pointer { phase: Phase::Move, .. } | WebInput::Wheel { .. }));
+            held.remove(motion.unwrap_or(0));
+        }
+        held.push_back(i);
+        super::note_backlog(held.len());
+        drop(held);
+        trip(v);
         return;
     }
     send_input(v, i);
 }
 
 fn send_input(v: &View, i: WebInput) {
-    if is_press(&i) {
-        v.pressed_at.set(Instant::now());
-    }
     // SAFETY: GTK thread, a live view.
     unsafe { input(v, i) };
 }
 
-fn flush_later(id: u64, v: &View, wait: Duration) {
-    if !v.flushing.replace(true) {
-        // SAFETY: GTK thread; the timer's data is the page's number.
-        unsafe { (api().g_timeout_add)(wait.as_millis().max(1) as c_uint, on_flush, id as usize as P) };
+/// A round trip to the page (a script in n0te's own world that does nothing), unless one is on
+/// its way. WebKit has one mouse event at the page at a time and sends the next when the page
+/// says it handled it; the page answers in order, so when the script's answer is back, at least
+/// one more of the mouse events queued before it is handled.
+fn trip(v: &View) {
+    if v.done.get() < v.sent.get() && !v.trip.replace(true) {
+        // SAFETY: GTK thread, a live view; the answer comes to `on_trip` with the number.
+        unsafe { (api().webkit_web_view_evaluate_javascript)(v.wv, c"0".as_ptr(), -1, c"n0te".as_ptr(), std::ptr::null(), std::ptr::null_mut(), on_trip, v.id as usize as P) };
     }
 }
 
-unsafe extern "C" fn on_flush(data: P) -> c_int {
-    let id = id_of(data);
-    let Some(v) = view(id) else { return 0 };
-    v.flushing.set(false);
+unsafe extern "C" fn on_trip(source: P, result: P, data: P) {
+    let a = api();
+    let mut error: P = std::ptr::null_mut();
+    // SAFETY: the evaluation's own source and result; what comes back is ours to release.
+    unsafe {
+        let value = (a.webkit_web_view_evaluate_javascript_finish)(source, result, &mut error);
+        if !value.is_null() {
+            (a.g_object_unref)(value);
+        }
+        if !error.is_null() {
+            (a.g_error_free)(error);
+        }
+    }
+    let Some(v) = view(id_of(data)) else { return };
+    v.trip.set(false);
+    // (An error is an answer too: the page went on past it.)
+    if v.done.get() < v.sent.get() {
+        v.done.set(v.done.get() + 1);
+    }
+    // What waited and may go now (a press among it waits for its own round trips again).
     loop {
         let next = v.held.borrow().front().cloned();
         let Some(i) = next else { break };
-        let since = v.pressed_at.get().elapsed();
-        if is_key(&i) && since < KEY_AFTER_PRESS {
-            flush_later(id, &v, KEY_AFTER_PRESS - since);
+        if is_key(&i) && v.done.get() < v.sent.get() {
             break;
         }
         v.held.borrow_mut().pop_front();
         send_input(&v, i);
     }
-    0
+    if v.done.get() < v.sent.get() {
+        trip(&v);
+    } else if v.ask_editable.replace(false) {
+        // The click is handled: can the page's focus take text now?
+        // SAFETY: GTK thread, a live view.
+        unsafe { (a.webkit_web_view_evaluate_javascript)(v.wv, EDITABLE_JS.as_ptr(), -1, c"n0te".as_ptr(), std::ptr::null(), std::ptr::null_mut(), on_editable, data) };
+    }
 }
 
 unsafe fn input(v: &View, i: WebInput) {
@@ -747,10 +808,14 @@ unsafe fn input(v: &View, i: WebInput) {
                     v.buttons.set(v.buttons.get() & !held);
                 }
                 dispatch(v, ev);
+                // Keys wait until this is handled: the press or release itself, and up to two
+                // queued mouse moves before it (WebKit coalesces moves to one sent, one waiting).
+                v.sent.set(v.sent.get() + 3);
                 if phase == Phase::Up {
-                    // Once the page has moved its focus: can it take text there?
-                    (a.g_timeout_add)(120, on_ask_editable, v.id as usize as P);
+                    // Once the page has handled it: can its focus take text there?
+                    v.ask_editable.set(true);
                 }
+                trip(v);
             }
             WebInput::Wheel { x, y, dx, dy, mods } => {
                 let ev = (a.gdk_event_new)(GDK_SCROLL);
@@ -807,14 +872,6 @@ unsafe fn input(v: &View, i: WebInput) {
 /// Whether the page's focus takes text (asked in a world of its own, apart from the page's
 /// scripts).
 const EDITABLE_JS: &CStr = c"(()=>{const a=document.activeElement;return !!a&&(a.isContentEditable||/^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))})()";
-
-unsafe extern "C" fn on_ask_editable(data: P) -> c_int {
-    if let Some(v) = view(id_of(data)) {
-        // SAFETY: GTK thread, a live view; the answer comes to `on_editable` with the number.
-        unsafe { (api().webkit_web_view_evaluate_javascript)(v.wv, EDITABLE_JS.as_ptr(), -1, c"n0te".as_ptr(), std::ptr::null(), std::ptr::null_mut(), on_editable, data) };
-    }
-    0
-}
 
 unsafe extern "C" fn on_editable(source: P, result: P, data: P) {
     let a = api();
@@ -1109,12 +1166,13 @@ unsafe extern "C" fn on_policy(wv: P, decision: P, kind: c_int, data: P) -> c_in
                 } else {
                     (a.webkit_policy_decision_ignore)(decision);
                     if webshare::goes_outside(&uri) && gesture {
-                        outside(id, uri);
+                        outside(id, Outside::link(uri));
                     }
                 }
                 1
             }
-            // A response the view can't show: a download, for the browser.
+            // A response the view can't show: a download (the pane hands it to the browser only on
+            // the owner's word: see `Outside`).
             2 => {
                 if (a.webkit_response_policy_decision_is_mime_type_supported)(decision) != 0 {
                     return 0;
@@ -1122,7 +1180,7 @@ unsafe extern "C" fn on_policy(wv: P, decision: P, kind: c_int, data: P) -> c_in
                 let uri = text((a.webkit_uri_request_get_uri)((a.webkit_response_policy_decision_get_request)(decision)));
                 (a.webkit_policy_decision_ignore)(decision);
                 if webshare::is_web(&uri) {
-                    outside(id, uri);
+                    outside(id, Outside::download(uri));
                 }
                 1
             }
@@ -1131,9 +1189,9 @@ unsafe extern "C" fn on_policy(wv: P, decision: P, kind: c_int, data: P) -> c_in
     }
 }
 
-fn outside(id: u64, uri: String) {
+fn outside(id: u64, o: Outside) {
     if let Some(v) = view(id) {
-        lock(&v.shared).outside.push(uri);
+        lock(&v.shared).outside.push(o);
         wake();
     }
 }
@@ -1180,6 +1238,41 @@ unsafe extern "C" fn on_authenticate(_wv: P, request: P, _data: P) -> c_int {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_flood_of_input_drops_the_oldest_and_keeps_everything_else() {
+        let input = |id: u64, n: u32| Job::Do(id, Command::Input(WebInput::Text(n.to_string())));
+        let mut q = std::collections::VecDeque::new();
+        push(&mut q, Job::Do(1, Command::Navigate("https://x.org/".into())));
+        push(&mut q, input(2, 0));
+        let mut most = 0;
+        for n in 0..5000 {
+            most = most.max(push(&mut q, input(1, n)));
+            if n == 2500 {
+                push(&mut q, Job::Do(1, Command::Resize(10, 10, 1.0)));
+            }
+        }
+        assert_eq!(most, MAX_BACKLOG);
+        let ones: Vec<&Job> = q.iter().filter(|j| j.is_input_for(1)).collect();
+        assert_eq!(ones.len(), MAX_BACKLOG, "page 1: only the newest inputs wait");
+        assert!(matches!(ones.last(), Some(Job::Do(_, Command::Input(WebInput::Text(t)))) if t == "4999"));
+        assert!(matches!(q.front(), Some(Job::Do(1, Command::Navigate(_)))), "navigating is never dropped");
+        assert!(q.iter().any(|j| matches!(j, Job::Do(1, Command::Resize(..)))), "nor resizing");
+        assert!(q.iter().any(|j| j.is_input_for(2)), "another page's input stays");
+        // A flood of moves after a click: the moves go, the click and the typing stay.
+        let mut q = std::collections::VecDeque::new();
+        let pointer = |phase| Job::Do(3, Command::Input(WebInput::Pointer { phase, x: 1.0, y: 1.0, button: Button::Left, mods: Mods::NONE }));
+        push(&mut q, pointer(Phase::Down));
+        push(&mut q, pointer(Phase::Up));
+        for _ in 0..5000 {
+            assert!(push(&mut q, pointer(Phase::Move)) <= MAX_BACKLOG);
+        }
+        push(&mut q, input(3, 7));
+        assert!(matches!(q.front(), Some(Job::Do(3, Command::Input(WebInput::Pointer { phase: Phase::Down, .. })))), "the click stays");
+        assert!(matches!(q.get(1), Some(Job::Do(3, Command::Input(WebInput::Pointer { phase: Phase::Up, .. })))));
+        assert!(matches!(q.back(), Some(Job::Do(3, Command::Input(WebInput::Text(_))))), "the typing stays");
+        assert_eq!(q.len(), MAX_BACKLOG);
+    }
 
     #[test]
     fn cairo_pixels_become_straight_rgba() {

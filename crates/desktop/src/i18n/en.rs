@@ -1233,6 +1233,8 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Link in den Notizen", "Link in the notes"),
     ("Keine Seite im Blick", "No page in view"),
     ("Geteilt: deine Gäste sehen die Seite", "Shared: your guests see the page"),
+    ("Die Seite möchte {} öffnen", "The page wants to open {}"),
+    ("Die Seite möchte {} herunterladen", "The page wants to download {}"),
     ("Stifttaste", "Pen button"),
     ("Was die Taste am Stift macht, solange sie gedrückt ist", "What the button on the pen does while it is held"),
     ("Radieren", "Erase"),

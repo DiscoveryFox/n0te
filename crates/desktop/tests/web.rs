@@ -45,6 +45,7 @@ a{position:absolute;left:40px;display:block;width:200px;height:30px;background:#
 <a href="mailto:x@example.org" style="top:250px">mail</a>
 <a href="file:///etc/passwd" style="top:300px">datei</a>
 <a href="/two" target="_blank" style="top:350px">neu</a>
+<a href="/file.zip" style="top:400px">zip</a>
 <script>
 const i = document.getElementById('i');
 const show = () => document.title = 'v=' + i.value + ';y=' + Math.round(scrollY);
@@ -105,8 +106,10 @@ fn a_local_page_shows_and_takes_clicks_typing_scrolling_and_links() {
 
     // A mail link goes to the system, a file link nowhere, a web link here.
     click(&v, 100.0, 265.0);
-    assert!(v.wait_until(WAIT, |s| s.outside.iter().any(|u| u == "mailto:x@example.org")), "{:?}", v.state().outside);
-    assert_eq!(v.take_outside(), vec!["mailto:x@example.org".to_string()]);
+    assert!(v.wait_until(WAIT, |s| s.outside.iter().any(|o| o.url == "mailto:x@example.org" && !o.download)), "{:?}", v.state().outside);
+    let links = v.take_outside();
+    assert_eq!(links.iter().map(|o| o.url.as_str()).collect::<Vec<_>>(), ["mailto:x@example.org"]);
+    assert!(v.owner_gesture(&links[0]), "after the owner's own click");
     click(&v, 100.0, 315.0);
     std::thread::sleep(Duration::from_millis(500));
     assert_eq!(v.url(), url, "a file link isn't followed");
@@ -126,7 +129,7 @@ fn a_local_page_shows_and_takes_clicks_typing_scrolling_and_links() {
     assert!(v.navigate(&format!("{url}two#x")));
     // A download is handed to the browser.
     assert!(v.navigate(&format!("{url}file.zip")));
-    assert!(v.wait_until(WAIT, |s| s.outside.iter().any(|u| u.ends_with("/file.zip"))), "{:?}", v.state().outside);
+    assert!(v.wait_until(WAIT, |s| s.outside.iter().any(|o| o.download && o.url.ends_with("/file.zip"))), "{:?}", v.state().outside);
 }
 
 #[test]
@@ -410,4 +413,91 @@ fn the_owner_shares_the_page_pictures_go_out_and_only_a_writers_input_comes_in()
     assert_eq!(page_of(&h).title(), "v=Gast;y=0", "not shared: no guest input");
     click_on(&mut h, pane::id("share"));
     assert!(split_of(&h).web.as_ref().unwrap().sharing.is_some() && !split_of(&h).web.as_ref().unwrap().asking);
+}
+
+#[test]
+fn while_shared_a_guests_mail_link_and_download_ask_the_owner_first() {
+    use n0te_desktop::live::{Guest, LiveEvent};
+    if !engine_here() {
+        return;
+    }
+    let url = serve();
+    let mut h = notebook("pane-ask");
+    h.message(Message::OpenLink(LinkHit::Uri(url.clone())));
+    h.events(&[]);
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=;y=0"));
+    let nb = split_of(&h).panes[0].id.clone();
+    h.app.guests = vec![Guest { invite: "inv".into(), notebook: nb.clone(), name: "Gast".into(), device: "writer".into(), write: true }];
+    h.app.settings.web_share_ok = true;
+    h.events(&[]);
+    click_on(&mut h, pane::id("share"));
+    assert!(split_of(&h).web.as_ref().unwrap().sharing.is_some());
+    let asks = |h: &Harness| split_of(h).web.as_ref().map(|w| w.asks.iter().map(|o| (o.url.clone(), o.download)).collect::<Vec<_>>()).unwrap_or_default();
+    let guest_click = |h: &mut Harness, y: f32| {
+        for phase in [Phase::Down, Phase::Up] {
+            h.message(Message::Live(LiveEvent::WebInput { notebook: nb.clone(), guest: "writer".into(), input: WebInput::Pointer { phase, x: 100.0, y, button: Button::Left, mods: Mods::NONE } }));
+        }
+    };
+    let opened = |h: &Harness| h.app.status.as_deref().is_some_and(|s| s.starts_with("Öffne"));
+
+    // The guest clicks the mail link: not opened, the owner is asked.
+    guest_click(&mut h, 265.0);
+    assert!(page_of(&h).wait_until(WAIT, |s| !s.outside.is_empty()), "the page asked");
+    h.message(Message::Web(Msg::Changed));
+    assert_eq!(asks(&h), vec![("mailto:x@example.org".to_string(), false)]);
+    assert!(!opened(&h), "nothing opened by itself: {:?}", h.app.status);
+    assert!(shows(&mut h, "Die Seite möchte mailto:x@example.org öffnen"));
+    click_on(&mut h, pane::id("ask-no"));
+    assert!(asks(&h).is_empty() && !opened(&h), "no: nothing opens");
+
+    // The guest clicks a download: asked too; the owner says yes, it goes to the browser.
+    guest_click(&mut h, 415.0);
+    assert!(page_of(&h).wait_until(WAIT, |s| s.outside.iter().any(|o| o.download)), "the download came");
+    h.message(Message::Web(Msg::Changed));
+    assert_eq!(asks(&h), vec![(format!("{url}file.zip"), true)]);
+    assert!(!opened(&h));
+    assert!(shows(&mut h, &format!("Die Seite möchte {url}file.zip herunterladen")));
+    click_on(&mut h, pane::id("ask-open"));
+    assert_eq!(h.app.status, Some(format!("Öffne {url}file.zip")));
+    assert!(asks(&h).is_empty());
+
+    // Not shared any more: the owner's own click on the mail link opens it at once …
+    click_on(&mut h, pane::id("share"));
+    assert!(split_of(&h).web.as_ref().unwrap().sharing.is_none());
+    h.events(&[]);
+    std::thread::sleep(Duration::from_millis(200));
+    let card = h.bounds_of(pane::page_id()).unwrap();
+    h.click(Point::new(card.x + 100.0, card.y + 265.0));
+    assert!(page_of(&h).wait_until(WAIT, |s| !s.outside.is_empty()));
+    h.message(Message::Web(Msg::Changed));
+    assert_eq!(h.app.status.as_deref(), Some("Öffne mailto:x@example.org"));
+    assert!(asks(&h).is_empty());
+    // … but a download the owner didn't click (the page's own doing) is asked about.
+    std::thread::sleep(GESTURE_WAIT);
+    assert!(page_of(&h).navigate(&format!("{url}file.zip")));
+    assert!(page_of(&h).wait_until(WAIT, |s| s.outside.iter().any(|o| o.download)));
+    h.message(Message::Web(Msg::Changed));
+    assert_eq!(asks(&h), vec![(format!("{url}file.zip"), true)]);
+}
+
+/// Past the owner's gesture window.
+const GESTURE_WAIT: Duration = Duration::from_millis(3200);
+
+#[test]
+fn a_flood_of_injected_input_stays_bounded_and_the_page_still_answers() {
+    if !engine_here() {
+        return;
+    }
+    let url = serve();
+    let v = WebView::open(&url, &Options { data_dir: None, width: 640, height: 480, scale: 1.0 }).expect("the engine opens a page");
+    assert!(v.wait_until(WAIT, |s| s.title == "v=;y=0"));
+    click(&v, 150.0, 120.0);
+    std::thread::sleep(Duration::from_millis(300));
+    // Far more than the engine takes at once, as fast as it goes (a guest's flood).
+    for n in 0..30_000 {
+        v.guest_input(WebInput::Pointer { phase: Phase::Move, x: (n % 600) as f32, y: 300.0, button: Button::None, mods: Mods::NONE });
+    }
+    v.input(WebInput::Text("ok".into()));
+    assert!(web::backlog_peak() <= web::MAX_BACKLOG, "the backlog stayed bounded: {}", web::backlog_peak());
+    assert!(v.wait_until(WAIT, |s| s.title == "v=ok;y=0"), "the page still answers: {:?}", v.title());
 }
