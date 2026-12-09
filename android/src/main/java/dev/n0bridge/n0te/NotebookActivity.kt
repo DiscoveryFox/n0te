@@ -1118,6 +1118,8 @@ class NotebookActivity : ComponentActivity() {
                 SharedOffer(e.by, Modifier.align(Alignment.BottomCenter).padding(bottom = 64.dp)) { showShares(open = true) }
             }
             webShareAsk?.let { w -> WebShareConfirm(onClose = { webShareAsk = null }) { webShareAsk = null; Settings.set("web_share_ok", "1"); panes.firstOrNull()?.let { startWebShare(w, it.nbId) } } }
+            // Shared: the page wants to open a link out or a download; the owner decides.
+            web?.let { w -> w.asking?.let { a -> OutsideAsk(a) { w.answer(it) } } }
             val sr = slotRects
             if ((isSplit || sideView != null) && sr.size == 2) SplitDivider(sr[0], sr[1])
             // A page dragged out of the outline: where it would open beside (bright when it would).

@@ -53,6 +53,8 @@ import androidx.compose.ui.unit.sp
 import uniffi.n0te_ffi.FfiRole
 import uniffi.n0te_ffi.FfiWebInput
 import uniffi.n0te_ffi.webFit
+import uniffi.n0te_ffi.webFrameOk
+import uniffi.n0te_ffi.webTextMax
 import uniffi.n0te_ffi.webFrameDue
 import uniffi.n0te_ffi.webFrameSize
 import uniffi.n0te_ffi.webInside
@@ -127,6 +129,27 @@ object WebInputs {
 
     /** The bar's short form of who shares and where: "geteilt von Alex · example.org". */
     fun caption(owner: String, url: String): String = listOf(if (owner.isBlank()) "geteilt" else "geteilt von $owner", WebLinks.shown(url)).filter { it.isNotBlank() }.joinToString(" · ")
+
+    /** A picture from the owner may be decoded: a JPEG (its header read first) of a sane size (core `frame_ok`). */
+    fun frameFits(mime: String?, w: Int, h: Int, size: Int): Boolean =
+        mime == "image/jpeg" && w > 0 && h > 0 && webFrameOk(w.toUInt(), h.toUInt(), size.toULong())
+
+    /** What the bar's field takes at most (the owner drops longer texts). */
+    val textMax: Int by lazy { webTextMax().toInt() }
+}
+
+/**
+ * At most [max] things waiting for the main thread (a guest's input, pictures): more are
+ * dropped, so a flood can't pile up there. [take] before posting, [done] when it runs.
+ */
+class Backlog(private val max: Int) {
+    private val n = java.util.concurrent.atomic.AtomicInteger()
+    fun take(): Boolean {
+        if (n.incrementAndGet() > max) { n.decrementAndGet(); return false }
+        return true
+    }
+    fun done() { n.decrementAndGet() }
+    val waiting: Int get() = n.get()
 }
 
 /**
@@ -301,6 +324,10 @@ class SharedPage(context: Context, var notebook: String, var id: ULong) {
     fun frame(seq: Long, jpeg: ByteArray) {
         val mine = ++newest
         N0te.io.execute {
+            // Its header first: only a JPEG of a sane size is decoded (an owner can't send a bomb).
+            val head = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            runCatching { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, head) }
+            if (!WebInputs.frameFits(head.outMimeType, head.outWidth, head.outHeight, jpeg.size)) return@execute
             val bmp = runCatching { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) }.getOrNull() ?: return@execute
             N0te.main.post {
                 if (mine != newest) { bmp.recycle(); return@post }
@@ -392,6 +419,24 @@ class SharedPage(context: Context, var notebook: String, var id: ULong) {
     fun destroy() = view.release()
 }
 
+/** While the page is shared: it wants to open a link out (mail, phone, maps, the store) or a download; the owner decides. */
+@Composable
+fun OutsideAsk(a: WebPane.Asked, onAnswer: (Boolean) -> Unit) {
+    androidx.compose.ui.window.Dialog(onDismissRequest = { onAnswer(false) }) {
+        N0teType {
+            Column(Modifier.width(440.dp).panel().padding(26.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Heading("Die Seite möchte ${WebLinks.asking(a.uri.toString(), a.download)} öffnen", 20.sp)
+                Text("Sie ist mit Gästen geteilt: das kann auch ein Gast angetippt haben.", color = Ui.Muted, fontSize = 14.sp, lineHeight = 20.sp)
+                Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Btn("Nein", BtnKind.QUIET) { onAnswer(false) }
+                    Spacer(Modifier.weight(1f))
+                    Btn("Öffnen", BtnKind.PRIMARY) { onAnswer(true) }
+                }
+            }
+        }
+    }
+}
+
 /** Before the first share to guests who may write: they act in the page as the owner would. */
 @Composable
 fun WebShareConfirm(onClose: () -> Unit, onConfirm: () -> Unit) {
@@ -447,7 +492,7 @@ fun SharedBar(s: SharedPage, modifier: Modifier, onClose: () -> Unit) {
         if (write) Row(Modifier.padding(top = 6.dp).fillMaxWidth().bar(24f).padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f).padding(horizontal = 4.dp).height(34.dp).clip(RoundedCornerShape(17.dp)).background(Ui.Black.copy(alpha = 0.7f)).padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
                 if (typed.isEmpty()) Text("In die Seite tippen …", color = Ui.Muted, fontSize = 14.sp)
-                BasicTextField(typed, { typed = it }, singleLine = true, textStyle = TextStyle(color = Ui.Chalk, fontSize = 14.sp), cursorBrush = SolidColor(Ui.Red),
+                BasicTextField(typed, { typed = it.take(WebInputs.textMax) }, singleLine = true, textStyle = TextStyle(color = Ui.Chalk, fontSize = 14.sp), cursorBrush = SolidColor(Ui.Red),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send), keyboardActions = KeyboardActions(onSend = { send() }), modifier = Modifier.fillMaxWidth())
             }
             Round(Glyph.SEND, "Senden") { send() }

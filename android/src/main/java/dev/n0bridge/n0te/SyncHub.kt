@@ -168,8 +168,19 @@ object SyncHub : SyncListener {
     fun listen(l: (FfiSyncEvent) -> Unit) = listeners.add(l)
     fun unlisten(l: (FfiSyncEvent) -> Unit) = listeners.remove(l)
 
+    /** A guest's input and the shared page's pictures waiting for the main thread: bounded (the rest is dropped). */
+    private val webInputs = Backlog(64)
+    private val webFrames = Backlog(3)
+
     override fun onEvent(event: FfiSyncEvent) {
+        val backlog = when (event) {
+            is FfiSyncEvent.WebInput -> webInputs
+            is FfiSyncEvent.WebFrame -> webFrames
+            else -> null
+        }
+        if (backlog != null && !backlog.take()) return
         N0te.main.post {
+            backlog?.done()
             when (event) {
                 is FfiSyncEvent.RemoteChanged -> remoteChanges[event.notebook] = remoteChangeCount(event.notebook) + 1
                 is FfiSyncEvent.DeviceOnline -> {

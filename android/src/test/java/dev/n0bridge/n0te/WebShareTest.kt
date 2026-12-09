@@ -66,6 +66,39 @@ class WebShareTest {
         assertEquals(listOf(FfiWebInput.Key("Enter", true, 0u), FfiWebInput.Key("Enter", false, 0u)), WebInputs.press("Enter"))
     }
 
+    @Test fun linksOutAndDownloadsNeedATapAndWhileSharedTheOwnerIsAsked() {
+        assertEquals(WebLinks.Leave.DROP, WebLinks.leave(gesture = false, shared = false))
+        assertEquals(WebLinks.Leave.DROP, WebLinks.leave(gesture = false, shared = true))
+        assertEquals(WebLinks.Leave.OPEN, WebLinks.leave(gesture = true, shared = false))
+        assertEquals(WebLinks.Leave.ASK, WebLinks.leave(gesture = true, shared = true))
+        assertTrue(WebLinks.recentlyTouched(10_000, 12_000))
+        assertFalse("too long ago", WebLinks.recentlyTouched(10_000, 10_000 + WebLinks.GESTURE_MS + 1))
+        assertFalse("never touched", WebLinks.recentlyTouched(0, 500))
+        assertEquals("eine E-Mail an a@b.de", WebLinks.asking("mailto:a@b.de?subject=x", false))
+        assertEquals("einen Anruf bei +49123", WebLinks.asking("tel:+49123", false))
+        assertEquals("den Play Store", WebLinks.asking("market://details?id=x", false))
+        assertEquals("einen Download (example.org)", WebLinks.asking("https://www.example.org/a.zip", true))
+    }
+
+    @Test fun picturesFromTheOwnerAreDecodedOnlyWhenTheyAreSaneJpegs() {
+        assertTrue(WebInputs.frameFits("image/jpeg", 1280, 800, 150_000))
+        assertFalse(WebInputs.frameFits("image/png", 10, 10, 100))
+        assertFalse(WebInputs.frameFits(null, 10, 10, 100))
+        assertFalse("too wide", WebInputs.frameFits("image/jpeg", 5000, 10, 100))
+        assertFalse("not read", WebInputs.frameFits("image/jpeg", -1, -1, 100))
+        assertFalse("too many bytes", WebInputs.frameFits("image/jpeg", 100, 100, (4 shl 20) + 1))
+        assertEquals(256, WebInputs.textMax)
+    }
+
+    @Test fun aGuestsFloodCantPileUpOnTheMainThread() {
+        val b = Backlog(3)
+        assertEquals(listOf(true, true, true, false, false), (1..5).map { b.take() })
+        assertEquals(3, b.waiting)
+        b.done()
+        assertTrue(b.take())
+        assertFalse(b.take())
+    }
+
     @Test fun theBarSaysWhoSharesWhere() {
         assertEquals("geteilt von Alex · example.org", WebInputs.caption("Alex", "https://www.example.org/x"))
         assertEquals("geteilt · example.org", WebInputs.caption("", "https://example.org"))

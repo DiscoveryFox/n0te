@@ -42,6 +42,37 @@ object WebLinks {
 
     private val OUTSIDE = listOf("mailto:", "tel:", "geo:", "market:")
 
+    /** What happens to a link that leaves n0te (mail, phone, maps, the store) or a download. */
+    enum class Leave { OPEN, ASK, DROP }
+
+    /**
+     * Only when tapped for ([gesture]; a page can't open them by itself); while the page is
+     * shared with guests ([shared]) the owner is asked first (a guest may have tapped).
+     */
+    fun leave(gesture: Boolean, shared: Boolean): Leave = when {
+        !gesture -> Leave.DROP
+        shared -> Leave.ASK
+        else -> Leave.OPEN
+    }
+
+    /** A download counts as tapped for when the page was touched at most this long before (ms). */
+    const val GESTURE_MS = 3000L
+    fun recentlyTouched(touchedAt: Long, now: Long): Boolean = touchedAt > 0 && now - touchedAt in 0..GESTURE_MS
+
+    /** What the owner is asked about: "Die Seite möchte <this> öffnen". */
+    fun asking(url: String, download: Boolean): String {
+        val u = url.trim()
+        val rest = u.substringAfter(':').substringBefore('?')
+        return when {
+            download -> "einen Download (${shown(u)})"
+            u.startsWith("mailto:", ignoreCase = true) -> "eine E-Mail an ${rest.ifBlank { "…" }}"
+            u.startsWith("tel:", ignoreCase = true) -> "einen Anruf bei ${rest.ifBlank { "…" }}"
+            u.startsWith("geo:", ignoreCase = true) -> "eine Karte"
+            u.startsWith("market:", ignoreCase = true) -> "den Play Store"
+            else -> shown(u)
+        }
+    }
+
     /** `[text](https://…)` in a text box. */
     val MD_LINK = Regex("\\[([^\\]]+)]\\((https?://[^)\\s]+)\\)")
     /** A bare web address: up to a space or bracket, without a full stop or comma after it. */
@@ -70,6 +101,14 @@ class WebPane(context: Context, url: String, private val outside: (Uri) -> Unit)
     @Volatile var dirty = false
     /** Shared with the notebook's guests (a live picture; guests with write rights may use it), or null. */
     var sharer by mutableStateOf<WebSharer?>(null)
+    /** When the page was last touched (by the owner or, while shared, a guest). */
+    private var touchedAt = 0L
+    /** A link out or a download the owner is asked about (shared with guests), or null. */
+    data class Asked(val uri: Uri, val download: Boolean)
+    var asking by mutableStateOf<Asked?>(null)
+        private set
+    /** After a "Nein": no new question until then (a page asking again and again). */
+    private var quietUntil = 0L
 
     val web: WebView = object : WebView(context) {
         override fun onDraw(canvas: android.graphics.Canvas) {
@@ -94,7 +133,7 @@ class WebPane(context: Context, url: String, private val outside: (Uri) -> Unit)
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val u = request.url.toString()
                 if (WebLinks.isWeb(u)) return false
-                if (WebLinks.goesOutside(u)) outside(request.url)
+                if (WebLinks.goesOutside(u)) leave(request.url, request.hasGesture(), false)
                 return true
             }
 
@@ -120,8 +159,26 @@ class WebPane(context: Context, url: String, private val outside: (Uri) -> Unit)
             }
             override fun onReceivedTitle(view: WebView, t: String?) { if (!t.isNullOrBlank()) this@WebPane.title = t }
         }
-        setDownloadListener { u, _, _, _, _ -> if (WebLinks.isWeb(u)) outside(Uri.parse(u)) }
+        // A download only right after a touch on the page (it has no gesture of its own).
+        setDownloadListener { u, _, _, _, _ -> if (WebLinks.isWeb(u)) leave(Uri.parse(u), WebLinks.recentlyTouched(touchedAt, android.os.SystemClock.uptimeMillis()), true) }
+        setOnTouchListener { _, e -> if (e.actionMasked == android.view.MotionEvent.ACTION_UP) touchedAt = android.os.SystemClock.uptimeMillis(); false }
         loadUrl(url)
+    }
+
+    /** A link out or a download: opened, asked about (one question at a time) or dropped. */
+    private fun leave(uri: Uri, gesture: Boolean, download: Boolean) {
+        when (WebLinks.leave(gesture, sharer != null)) {
+            WebLinks.Leave.OPEN -> outside(uri)
+            WebLinks.Leave.ASK -> if (asking == null && android.os.SystemClock.uptimeMillis() >= quietUntil) asking = Asked(uri, download)
+            WebLinks.Leave.DROP -> {}
+        }
+    }
+
+    /** The owner's answer to [asking]. */
+    fun answer(open: Boolean) {
+        val a = asking ?: return
+        asking = null
+        if (open) outside(a.uri) else quietUntil = android.os.SystemClock.uptimeMillis() + 3000
     }
 
     private fun history(v: WebView) {
