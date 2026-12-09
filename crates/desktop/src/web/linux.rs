@@ -64,7 +64,6 @@ struct Api {
     g_signal_connect_data: unsafe extern "C" fn(P, *const c_char, Callback, P, P, c_int) -> u64,
     g_free: unsafe extern "C" fn(P),
     g_error_free: unsafe extern "C" fn(P),
-    g_idle_add: unsafe extern "C" fn(SourceFn, P) -> c_uint,
     g_timeout_add: unsafe extern "C" fn(c_uint, SourceFn, P) -> c_uint,
     g_main_context_iteration: unsafe extern "C" fn(P, c_int) -> c_int,
     cairo_surface_flush: unsafe extern "C" fn(P),
@@ -186,7 +185,6 @@ unsafe fn load_api() -> Result<Api, String> {
         g_signal_connect_data,
         g_free,
         g_error_free,
-        g_idle_add,
         g_timeout_add,
         g_main_context_iteration,
         cairo_surface_flush,
@@ -342,6 +340,12 @@ impl Job {
     fn is_input_for(&self, id: u64) -> bool {
         matches!(self, Job::Do(i, Command::Input(_)) if *i == id)
     }
+
+    /// A move or a scroll for page `id`: what goes first when too much waits (a press, a key or
+    /// text only when nothing else is left to drop).
+    fn is_motion_for(&self, id: u64) -> bool {
+        matches!(self, Job::Do(i, Command::Input(WebInput::Pointer { phase: Phase::Move, .. } | WebInput::Wheel { .. })) if *i == id)
+    }
 }
 
 /// What waits for the GTK thread. Bounded: a page has at most [`MAX_BACKLOG`] inputs waiting,
@@ -404,20 +408,22 @@ fn send(job: Job) {
     let backlog = push(&mut t.jobs.lock().unwrap_or_else(|p| p.into_inner()), job);
     super::note_backlog(backlog);
     if !DRAIN_QUEUED.swap(true, Ordering::AcqRel) {
-        // SAFETY: g_idle_add may be called from any thread (the default main context).
-        unsafe { (api().g_idle_add)(drain, std::ptr::null_mut()) };
+        // SAFETY: g_timeout_add may be called from any thread (the default main context). A
+        // timeout of 0 at the default priority, not an idle source: a busy page can't starve it.
+        unsafe { (api().g_timeout_add)(0, drain, std::ptr::null_mut()) };
     }
 }
 
-/// Queues `job`; for an input, the page's oldest waiting input goes when [`MAX_BACKLOG`] wait
-/// already. Returns how many inputs of that page wait now (0 for other jobs).
+/// Queues `job`; for an input, when [`MAX_BACKLOG`] of the page's inputs wait already, its oldest
+/// waiting move or scroll goes (its oldest input if there is none: a flood of moves never costs
+/// a click or a key). Returns how many inputs of that page wait now (0 for other jobs).
 fn push(q: &mut std::collections::VecDeque<Job>, job: Job) -> usize {
     let mut waiting = 0;
     if let Job::Do(id, Command::Input(_)) = &job {
         let id = *id;
         waiting = q.iter().filter(|j| j.is_input_for(id)).count();
         if waiting >= MAX_BACKLOG
-            && let Some(oldest) = q.iter().position(|j| j.is_input_for(id))
+            && let Some(oldest) = q.iter().position(|j| j.is_motion_for(id)).or_else(|| q.iter().position(|j| j.is_input_for(id)))
         {
             q.remove(oldest);
             waiting -= 1;
@@ -692,9 +698,10 @@ fn is_key(i: &WebInput) -> bool {
 fn queue(v: &View, i: WebInput) {
     if !v.held.borrow().is_empty() || (is_key(&i) && v.done.get() < v.sent.get()) {
         let mut held = v.held.borrow_mut();
-        // Bounded like the job queue: the oldest goes.
+        // Bounded like the job queue: the oldest move or scroll goes (else the oldest).
         if held.len() >= MAX_BACKLOG {
-            held.pop_front();
+            let motion = held.iter().position(|w| matches!(w, WebInput::Pointer { phase: Phase::Move, .. } | WebInput::Wheel { .. }));
+            held.remove(motion.unwrap_or(0));
         }
         held.push_back(i);
         super::note_backlog(held.len());
@@ -1252,6 +1259,19 @@ mod tests {
         assert!(matches!(q.front(), Some(Job::Do(1, Command::Navigate(_)))), "navigating is never dropped");
         assert!(q.iter().any(|j| matches!(j, Job::Do(1, Command::Resize(..)))), "nor resizing");
         assert!(q.iter().any(|j| j.is_input_for(2)), "another page's input stays");
+        // A flood of moves after a click: the moves go, the click and the typing stay.
+        let mut q = std::collections::VecDeque::new();
+        let pointer = |phase| Job::Do(3, Command::Input(WebInput::Pointer { phase, x: 1.0, y: 1.0, button: Button::Left, mods: Mods::NONE }));
+        push(&mut q, pointer(Phase::Down));
+        push(&mut q, pointer(Phase::Up));
+        for _ in 0..5000 {
+            assert!(push(&mut q, pointer(Phase::Move)) <= MAX_BACKLOG);
+        }
+        push(&mut q, input(3, 7));
+        assert!(matches!(q.front(), Some(Job::Do(3, Command::Input(WebInput::Pointer { phase: Phase::Down, .. })))), "the click stays");
+        assert!(matches!(q.get(1), Some(Job::Do(3, Command::Input(WebInput::Pointer { phase: Phase::Up, .. })))));
+        assert!(matches!(q.back(), Some(Job::Do(3, Command::Input(WebInput::Text(_))))), "the typing stays");
+        assert_eq!(q.len(), MAX_BACKLOG);
     }
 
     #[test]
