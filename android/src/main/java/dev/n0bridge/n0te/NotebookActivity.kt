@@ -2747,7 +2747,7 @@ class NotebookActivity : ComponentActivity() {
                 "export" -> ExportDialog()
                 "pen" -> Dropdown("pen") { PenMenu() }
                 "instrument" -> Dropdown("instrument") { InstrumentMenu() }
-                "angle" -> Dropdown("angle", width = 300.dp) { Column { AngleControls() } }
+                "angle" -> Dropdown("angle", width = 340.dp) { Column { AngleControls() } }
                 "line" -> Dropdown("line") { LineMenu() }
                 "arrows" -> Dropdown("arrows") { ArrowMenu() }
                 "zoom" -> Dropdown("zoom") { ZoomMenu() }
@@ -3279,6 +3279,7 @@ class NotebookActivity : ComponentActivity() {
          * The instrument's angle (a tap on it, or its menu): −1° / the degrees, typed / +1°, and
          * the usual angles at one tap. It turns about its point (the Geodreieck's 0) at once.
          */
+        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
         @Composable
         fun AngleControls() {
             var deg by remember { mutableStateOf(view.instrumentDegrees) }
@@ -3301,7 +3302,9 @@ class NotebookActivity : ComponentActivity() {
                 }
                 Btn("+1°", keepCase = true) { set(deg + 1f) }
             }
-            Row(Modifier.padding(horizontal = 14.dp, vertical = 4.dp).horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            // The usual angles, wrapping onto a second line where the menu is narrow (none cut off).
+            androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 for (a in listOf(0, 30, 45, 60, 90, 180)) Choice("$a°", deg == a, keepCase = true) { set(a.toFloat()) }
             }
         }
