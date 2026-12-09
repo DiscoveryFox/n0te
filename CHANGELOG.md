@@ -56,9 +56,12 @@ pages beside the notebook on every device, shared live with guests.
 
 ### Known issues
 
-- The browser pane on Windows (WebView2) and the iPad (WKWebView) has only been built, not yet
-  run on a device. On the iPad, input into the page is emulated: pages that accept only real
-  touches may not react.
+- The browser pane on Windows (WebView2) has run on GitHub's Windows machines, not yet on a pen
+  device: pages show and take input; links that open a new window may not open, and where
+  Windows doesn't hand over its own pictures the page is photographed once a second (a shared
+  page then updates more slowly). If no picture comes at all, the pane offers "Im Browser
+  öffnen" instead of staying blank. On the iPad (WKWebView) it has only been built; input into
+  the page is emulated there, so pages that accept only real touches may not react.
 - Strecken shows as Einpassen where n0te draws without the graphics card (software renderer).
 - Guests on 0.47 don't follow ("Folgt mir") and don't see shared web pages.
 
