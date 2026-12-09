@@ -6,6 +6,12 @@
 //! installed, and starts the app again (`/RELAUNCH=`). A portable copy (not where the installer
 //! put n0te) is never changed; it only says that a new version is out.
 //!
+//! Linux: an AppImage replaces itself with the new one, a copy installed from the archive into
+//! ~/.local runs the new archive's install.sh (n0te-sync restarts with it), both checked by
+//! SHA-256 and applied at the next start (or "Neu starten"); a .deb / .rpm in /usr only says
+//! that a new version is out (the system's package manager installs it); a build from source
+//! is left alone.
+//!
 //! The iPad app can't replace itself (an app put on the iPad with AltStore, SideStore or a
 //! developer account is updated by those): it only looks for a newer release with an iPad app
 //! (`n0te-<version>-ipad.ipa`) and offers its page ([`Status::Available`]).
@@ -47,7 +53,7 @@ pub struct Release {
 
 /// Whether the updater runs on this system at all.
 pub fn supported() -> bool {
-    cfg!(any(windows, target_os = "ios"))
+    cfg!(any(windows, target_os = "ios", target_os = "linux"))
 }
 
 /// This PC's installer architecture.
@@ -120,7 +126,11 @@ pub fn apply_pending(relaunch: &str) -> bool {
     {
         win::apply_pending(relaunch)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        lin::apply_pending(relaunch)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = relaunch;
         false
@@ -143,7 +153,11 @@ pub fn check(repo: &str) -> Status {
     {
         ipad::check(repo)
     }
-    #[cfg(not(any(windows, target_os = "ios")))]
+    #[cfg(target_os = "linux")]
+    {
+        lin::check(repo)
+    }
+    #[cfg(not(any(windows, target_os = "ios", target_os = "linux")))]
     {
         let _ = repo;
         Status::Idle
@@ -316,9 +330,233 @@ mod win {
     }
 }
 
+/// How this copy of n0te was installed on Linux, which decides how it is updated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinuxInstall {
+    /// An AppImage (its file, `$APPIMAGE`): replaced by the new AppImage.
+    AppImage(std::path::PathBuf),
+    /// Installed from the archive into ~/.local (that bin folder): the new archive's install.sh.
+    Archive(std::path::PathBuf),
+    /// A .deb / .rpm in /usr: only "a new version is out".
+    Package,
+    /// Anything else (a build from source): no updates.
+    Other,
+}
+
+/// Which [`LinuxInstall`] the program at `exe` is (`appimage`: `$APPIMAGE`, `home`: `$HOME`).
+pub fn linux_install(appimage: Option<&str>, exe: &std::path::Path, home: Option<&std::path::Path>) -> LinuxInstall {
+    if let Some(a) = appimage.filter(|a| !a.is_empty()) {
+        return LinuxInstall::AppImage(std::path::PathBuf::from(a));
+    }
+    if let Some(bin) = home.map(|h| h.join(".local").join("bin"))
+        && exe.parent() == Some(bin.as_path())
+    {
+        return LinuxInstall::Archive(bin);
+    }
+    if exe.starts_with("/usr") {
+        return LinuxInstall::Package;
+    }
+    LinuxInstall::Other
+}
+
+/// The release file a Linux install of `kind` updates from, for `version`.
+pub fn linux_asset(kind: &LinuxInstall, version: &str) -> String {
+    match kind {
+        LinuxInstall::AppImage(_) => format!("n0te-{version}-linux-x86_64.AppImage"),
+        _ => format!("n0te-{version}-linux-x64.tar.gz"),
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod lin {
+    use super::{LinuxInstall, Release, Status, VERSION, linux_asset, linux_install, newer, pick_named, sum_for};
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, PathBuf};
+
+    fn dir() -> PathBuf {
+        n0te_platform::paths::cache_dir().with_file_name("updates")
+    }
+
+    fn pending_file() -> PathBuf {
+        dir().join("pending.txt")
+    }
+
+    fn current() -> LinuxInstall {
+        let appimage = std::env::var("APPIMAGE").ok();
+        let exe = std::env::current_exe().unwrap_or_default();
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        linux_install(appimage.as_deref(), &exe, home.as_deref())
+    }
+
+    fn client() -> Result<reqwest::blocking::Client, String> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        reqwest::blocking::Client::builder()
+            .user_agent(concat!("n0te-updater/", env!("CARGO_PKG_VERSION")))
+            .timeout(std::time::Duration::from_secs(600))
+            .build()
+            .map_err(|e| e.to_string())
+    }
+
+    fn sha256_of(path: &Path) -> Result<String, String> {
+        let mut f = std::fs::File::open(path).map_err(|e| e.to_string())?;
+        let mut h = Sha256::new();
+        let mut buf = vec![0u8; 1 << 16];
+        loop {
+            let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 {
+                break;
+            }
+            h.update(&buf[..n]);
+        }
+        Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    }
+
+    pub fn check(repo: &str) -> Status {
+        match run(repo) {
+            Ok(s) => s,
+            Err(e) => Status::Failed(e),
+        }
+    }
+
+    fn run(repo: &str) -> Result<Status, String> {
+        let kind = current();
+        // A build from source, or a machine the releases have no build for: nothing to do.
+        if kind == LinuxInstall::Other || !cfg!(target_arch = "x86_64") {
+            return Ok(Status::Idle);
+        }
+        let c = client()?;
+        let url = format!("https://api.github.com/repos/{repo}/releases?per_page=20");
+        let resp = c.get(&url).header("Accept", "application/vnd.github+json").send().map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("GitHub: {}", resp.status()));
+        }
+        let json: serde_json::Value = serde_json::from_str(&resp.text().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+        let Some(rel) = pick_named(&json, VERSION, |v| linux_asset(&kind, v)) else { return Ok(Status::UpToDate) };
+        if kind == LinuxInstall::Package {
+            return Ok(Status::Available(rel.version, rel.page));
+        }
+        if let Some((v, path)) = read_pending()
+            && v == rel.version
+            && path.exists()
+        {
+            return Ok(Status::Ready(v));
+        }
+        let sha = match &rel.sha256 {
+            Some(s) => s.clone(),
+            None => sums(&c, &json, &rel)?.ok_or("keine Prüfsumme in der Release")?,
+        };
+        std::fs::create_dir_all(dir()).map_err(|e| e.to_string())?;
+        let dest = dir().join(&rel.asset);
+        let part = dir().join(format!("{}.part", rel.asset));
+        let mut resp = c.get(&rel.url).send().map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("Download: {}", resp.status()));
+        }
+        let mut out = std::fs::File::create(&part).map_err(|e| e.to_string())?;
+        resp.copy_to(&mut out).map_err(|e| e.to_string())?;
+        drop(out);
+        let got = sha256_of(&part)?;
+        if got != sha {
+            let _ = std::fs::remove_file(&part);
+            return Err("Prüfsumme stimmt nicht; Update verworfen".into());
+        }
+        std::fs::rename(&part, &dest).map_err(|e| e.to_string())?;
+        let ready = match &kind {
+            LinuxInstall::AppImage(_) => {
+                std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+                dest
+            }
+            _ => {
+                // The archive unpacked next to it; its install.sh runs at the next start.
+                let out = dir().join(format!("n0te-{}", rel.version));
+                let _ = std::fs::remove_dir_all(&out);
+                std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+                let ok = std::process::Command::new("tar").arg("xzf").arg(&dest).arg("-C").arg(&out).arg("--strip-components=1").status().is_ok_and(|s| s.success());
+                let _ = std::fs::remove_file(&dest);
+                if !ok || !out.join("install.sh").is_file() {
+                    let _ = std::fs::remove_dir_all(&out);
+                    return Err("Update ließ sich nicht entpacken".into());
+                }
+                out
+            }
+        };
+        std::fs::write(pending_file(), format!("{}\n{}\n", rel.version, ready.display())).map_err(|e| e.to_string())?;
+        Ok(Status::Ready(rel.version))
+    }
+
+    /// The file's SHA-256 from the release's SHA256SUMS.txt.
+    fn sums(c: &reqwest::blocking::Client, json: &serde_json::Value, rel: &Release) -> Result<Option<String>, String> {
+        let Some(r) = json.as_array().and_then(|a| a.iter().find(|r| r["assets"].as_array().is_some_and(|a| a.iter().any(|a| a["name"].as_str() == Some(rel.asset.as_str()))))) else { return Ok(None) };
+        let Some(url) = r["assets"].as_array().and_then(|a| a.iter().find(|a| a["name"].as_str() == Some("SHA256SUMS.txt"))).and_then(|a| a["browser_download_url"].as_str()) else { return Ok(None) };
+        let text = c.get(url).send().and_then(|r| r.text()).map_err(|e| e.to_string())?;
+        Ok(sum_for(&text, &rel.asset))
+    }
+
+    fn read_pending() -> Option<(String, PathBuf)> {
+        let text = std::fs::read_to_string(pending_file()).ok()?;
+        let mut l = text.lines();
+        Some((l.next()?.trim().to_string(), PathBuf::from(l.next()?.trim())))
+    }
+
+    /// At start (or "Neu starten"): the downloaded update goes in and n0te starts again. True:
+    /// the new n0te runs, the caller ends this one.
+    pub fn apply_pending(relaunch: &str) -> bool {
+        let _ = relaunch; // one program on Linux
+        let Some((v, path)) = read_pending() else { return false };
+        // Gone either way: a failed update must not start over at every launch.
+        let _ = std::fs::remove_file(pending_file());
+        if !newer(&v, VERSION) {
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_dir_all(&path);
+            return false;
+        }
+        match current() {
+            LinuxInstall::AppImage(file) if path.is_file() => {
+                // Copied next to the AppImage (the same file system), then moved over it in one step.
+                let staged = file.with_extension("new");
+                let moved = std::fs::copy(&path, &staged).is_ok()
+                    && std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755)).is_ok()
+                    && std::fs::rename(&staged, &file).is_ok();
+                let _ = std::fs::remove_file(&staged);
+                let _ = std::fs::remove_file(&path);
+                moved && n0te_platform::spawn_detached(&file, &[]).is_ok()
+            }
+            LinuxInstall::Archive(bin) if path.join("install.sh").is_file() => {
+                let ok = std::process::Command::new("sh").arg(path.join("install.sh")).status().is_ok_and(|s| s.success());
+                let _ = std::fs::remove_dir_all(&path);
+                ok && n0te_platform::spawn_detached(&bin.join("n0te"), &[]).is_ok()
+            }
+            _ => false,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_knows_how_it_was_installed_and_what_it_updates_from() {
+        use std::path::{Path, PathBuf};
+        let home = Path::new("/home/anna");
+        assert_eq!(linux_install(Some("/home/anna/Apps/n0te.AppImage"), Path::new("/tmp/.mount_x/usr/bin/n0te"), Some(home)), LinuxInstall::AppImage(PathBuf::from("/home/anna/Apps/n0te.AppImage")));
+        assert_eq!(linux_install(Some(""), Path::new("/home/anna/.local/bin/n0te"), Some(home)), LinuxInstall::Archive(PathBuf::from("/home/anna/.local/bin")));
+        assert_eq!(linux_install(None, Path::new("/usr/bin/n0te"), Some(home)), LinuxInstall::Package);
+        assert_eq!(linux_install(None, Path::new("/home/anna/src/n0te/target/release/n0te"), Some(home)), LinuxInstall::Other);
+        assert_eq!(linux_asset(&LinuxInstall::AppImage(PathBuf::new()), "0.49.0"), "n0te-0.49.0-linux-x86_64.AppImage");
+        assert_eq!(linux_asset(&LinuxInstall::Archive(PathBuf::new()), "0.49.0"), "n0te-0.49.0-linux-x64.tar.gz");
+        let json = serde_json::json!([
+            { "tag_name": "v0.49.0", "draft": false, "prerelease": false, "html_url": "p49", "assets": [
+                { "name": "n0te-0.49.0-linux-x64.tar.gz", "browser_download_url": "tar" },
+                { "name": "n0te-0.49.0-linux-x86_64.AppImage", "browser_download_url": "app", "digest": "sha256:AA" }
+            ] }
+        ]);
+        let r = pick_named(&json, "0.48.0", |v| linux_asset(&LinuxInstall::AppImage(PathBuf::new()), v)).expect("0.49.0");
+        assert_eq!((r.url.as_str(), r.sha256.as_deref()), ("app", Some("aa")));
+        assert_eq!(pick_named(&json, "0.48.0", |v| linux_asset(&LinuxInstall::Package, v)).unwrap().url, "tar");
+    }
 
     #[test]
     fn versions_compare() {

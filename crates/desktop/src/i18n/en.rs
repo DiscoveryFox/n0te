@@ -1329,6 +1329,7 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Sucht nach Updates …", "Looking for updates …"),
     ("Version {}: aktuell", "Version {}: up to date"),
     ("n0te {} ist bereit: installiert sich beim nächsten Start", "n0te {} is ready: it installs at the next start"),
+    ("n0te {} ist da: das neue Paket von der Release-Seite installieren", "n0te {} is out: install the new package from the release page"),
     ("n0te {} ist da (tragbare Version: bitte neu herunterladen)", "n0te {} is out (portable copy: please download it again)"),
     ("Update-Suche ging nicht: {}", "Couldn't look for updates: {}"),
     ("Updates", "Updates"),

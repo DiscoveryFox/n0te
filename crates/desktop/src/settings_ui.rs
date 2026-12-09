@@ -663,7 +663,7 @@ fn mix(base: Color, top: Color) -> Color {
     Color { r: base.r * (1.0 - a) + top.r * a, g: base.g * (1.0 - a) + top.g * a, b: base.b * (1.0 - a) + top.b * a, a: base.a.max(a) }
 }
 
-/// SETTINGS › Updates (Windows): on by themselves or not, a look now, the ready version to
+/// SETTINGS › Updates (Windows, Linux): on by themselves or not, a look now, the ready version to
 /// install, what the last look found.
 fn updates(app: &App) -> Element<'_, Message> {
     use crate::updater::{Status, VERSION};
@@ -672,6 +672,7 @@ fn updates(app: &App) -> Element<'_, Message> {
         Status::Checking => tr("Sucht nach Updates …").to_string(),
         Status::UpToDate => trf("Version {}: aktuell", &[&VERSION]),
         Status::Ready(v) => trf("n0te {} ist bereit: installiert sich beim nächsten Start", &[v]),
+        Status::Available(v, _) if cfg!(target_os = "linux") => trf("n0te {} ist da: das neue Paket von der Release-Seite installieren", &[v]),
         Status::Available(v, _) => trf("n0te {} ist da (tragbare Version: bitte neu herunterladen)", &[v]),
         Status::Failed(e) => trf("Update-Suche ging nicht: {}", &[e]),
     };

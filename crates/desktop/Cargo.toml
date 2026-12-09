@@ -108,6 +108,10 @@ image = { version = "0.25", default-features = false, features = ["jpeg"] }
 # kdialog when there is no portal), on a small runtime of its own while a dialog is open.
 ashpd = { version = "0.13", default-features = false, features = ["file_chooser", "tokio"] }
 tokio = { version = "1", default-features = false, features = ["rt"] }
+# Updates from the GitHub releases (updater.rs: AppImage, the ~/.local archive), as on Windows.
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+sha2 = "0.10"
 
 [features]
 # LaTeX formulas set by Typst inside the app: formulas work out of the box (Windows, Linux and
