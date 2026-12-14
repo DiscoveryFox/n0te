@@ -746,6 +746,65 @@ fn a_selection_with_a_picture_and_text_turns_with_its_knob_and_undo_turns_it_bac
     assert_eq!(angle(&h), (0.0, 0.0), "undo turns them back");
 }
 
+/// A red picture (16 × 8 px PNG) put on the first plain page at (x, y), w × h points: its id.
+fn red_picture(lib: &Library, nb: &str, at: (f32, f32), size: (f32, f32)) -> String {
+    let (sheet, ..) = first_plain(lib, nb);
+    let png = std::env::temp_dir().join(format!("n0te-red-{}-{}.png", std::process::id(), n0te_core::ids::new_id(9)));
+    harness::save_png(&png, &[215, 25, 33, 255].repeat(16 * 8), 16, 8);
+    let blob = lib.put_blob(&std::fs::read(&png).unwrap()).unwrap();
+    let _ = std::fs::remove_file(&png);
+    let s = lib.load_sheet(nb, &sheet).unwrap();
+    let id = s.add_image(&blob, at.0, at.1, size.0, size.1).unwrap();
+    lib.save_sheet(nb, &sheet, &s).unwrap();
+    id
+}
+
+/// How many pixels of the frame inside the window rectangle `r` are the red picture's.
+fn red_pixels(h: &mut Harness, r: Rectangle) -> usize {
+    let (rgba, _) = h.frame_rgba();
+    let w = (h.size.width * h.scale).round() as usize;
+    let mut n = 0;
+    for y in r.y.max(0.0) as usize..(r.y + r.height).min(h.size.height) as usize {
+        for x in r.x.max(0.0) as usize..(r.x + r.width).min(h.size.width) as usize {
+            let p = &rgba[(y * w + x) * 4..(y * w + x) * 4 + 4];
+            n += (p[0] > 180 && p[1] < 70 && p[2] < 80) as usize;
+        }
+    }
+    n
+}
+
+#[test]
+fn a_deleted_picture_goes_from_the_screen_at_once() {
+    let mut h = opened_after("delpic", |lib, nb| {
+        let (_, w, hh) = first_plain(lib, nb);
+        red_picture(lib, nb, (w * 0.3, hh * 0.78), (160.0, 80.0));
+    });
+    let (nb, sheet, a) = first_page(&h, 0.27, 0.75);
+    let (_, _, b) = first_page(&h, 0.6, 0.9);
+    let pic = h.app.lib.load_sheet(&nb, &sheet).unwrap().images()[0].clone();
+    let page = open(&h).pages.pages.iter().find(|p| p.placed.sheet_id == sheet).unwrap().placed.rect;
+    let (p0, p1) = (win(&h, page.x0 + pic.x, page.y0 + pic.y), win(&h, page.x0 + pic.x + pic.w, page.y0 + pic.y + pic.h));
+    let area = Rectangle::new(p0, Size::new(p1.x - p0.x, p1.y - p0.y));
+    h.frame();
+    let before = red_pixels(&mut h, area);
+    assert!(before as f32 > area.width * area.height * 0.5, "the picture shows: {before} red pixels in {area:?}");
+    // Selected with the rectangle and deleted: gone from the screen at once (it stayed until
+    // the notebook was opened again: the page kept the pictures it had read).
+    h.message(Message::Tablet(Msg::Tool(Tool::Rect)));
+    drag(&mut h, a, b, 4);
+    assert!(h.app.tablet.selection.as_ref().is_some_and(|s| s.ids.contains(&pic.id)), "the picture is selected");
+    h.message(Message::Tablet(Msg::DeleteSelection));
+    h.events(&[]);
+    h.frame();
+    assert_eq!(red_pixels(&mut h, area), 0, "the deleted picture is gone from the screen");
+    assert!(h.app.lib.load_sheet(&nb, &sheet).unwrap().images().is_empty());
+    // Undo brings it back on the screen too.
+    h.message(Message::Tablet(Msg::Undo));
+    h.events(&[]);
+    h.frame();
+    assert!(red_pixels(&mut h, area) > before / 2, "undo shows it again");
+}
+
 #[test]
 fn pages_turn_with_what_is_on_them_and_undo_turns_them_back() {
     let mut h = opened("turnpage");

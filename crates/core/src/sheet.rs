@@ -942,6 +942,7 @@ impl Sheet {
         }
         let diff = self.doc.diff(&mark.0, &now).ok()?;
         let objects = self.objects.id();
+        let mut deleted = false;
         for (cid, d) in diff.iter() {
             if *cid != objects {
                 c.other = true;
@@ -958,9 +959,23 @@ impl Sheet {
                         c.other = true;
                         c.gone.push(k.to_string());
                     }
+                    None => {
+                        deleted = true;
+                        c.gone.push(k.to_string());
+                    }
                     _ => c.gone.push(k.to_string()),
                 }
             }
+        }
+        // Something deleted: a stroke, or a picture, text box, graph or tape (a container)? A
+        // deletion doesn't say what it took; the way back does (it puts the container back).
+        // Without this a deleted picture stayed on the screen until the page was read again.
+        if deleted && !c.other {
+            let back = self.doc.diff(&now, &mark.0).ok()?;
+            c.other = back.iter().any(|(cid, d)| match d {
+                loro::event::Diff::Map(m) if *cid == objects => m.updated.values().any(|v| matches!(v, Some(ValueOrContainer::Container(_)))),
+                _ => *cid != objects,
+            });
         }
         Some(c)
     }
@@ -2163,6 +2178,23 @@ mod tests {
         let copy = Sheet::load(2, &s.snapshot().unwrap()).unwrap();
         let ch = copy.changes_since(&m1).unwrap();
         assert!(ch.other && ch.strokes.is_empty());
+        // A picture (or text box) deleted is something else too: a view keeping what it read
+        // must read the pictures again (a deleted picture stayed on the screen, item 15).
+        let pic = s.add_image("ab12", 10.0, 20.0, 100.0, 50.0).unwrap();
+        let m2 = s.version_mark();
+        s.remove(std::slice::from_ref(&pic)).unwrap();
+        let ch = s.changes_since(&m2).unwrap();
+        assert!(ch.other, "a deleted picture counts");
+        assert_eq!(ch.gone, vec![pic]);
+        let text = s.text_boxes()[0].id.clone();
+        let m3 = s.version_mark();
+        s.remove(&[text]).unwrap();
+        assert!(s.changes_since(&m3).unwrap().other, "a deleted text box counts");
+        // A deleted stroke alone still doesn't.
+        let m4 = s.version_mark();
+        s.remove(std::slice::from_ref(&c)).unwrap();
+        let ch = s.changes_since(&m4).unwrap();
+        assert!(!ch.other && ch.gone == vec![c.clone()]);
         // A history the copy doesn't have: can't tell.
         let other = Sheet::create(3).unwrap();
         other.add_stroke(brush, &[p(1.0, 1.0), p(2.0, 2.0)]).unwrap();
