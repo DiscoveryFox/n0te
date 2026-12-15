@@ -2698,6 +2698,8 @@ impl Inner {
             }
             Live::WebWatch { notebook, id, on } if s.kind.covers(&notebook) && !matches!(s.kind, Kind::Host { .. }) => self.on_web_watch(s, notebook, id, on),
             Live::WebInput { notebook, id, input } if s.kind.covers(&notebook) => self.on_web_input(s, notebook, id, input),
+            Live::WebState { notebook, id, typing, field, typist } if s.kind.covers(&notebook) && !matches!(s.kind, Kind::Guest { .. }) => self.on_web_state(s, notebook, id, typing, field, typist),
+            Live::WebTake { notebook, id, tiles } if s.kind.covers(&notebook) && matches!(s.kind, Kind::Guest { .. }) => self.on_web_take(s, notebook, id, tiles),
             _ => {}
         }
     }

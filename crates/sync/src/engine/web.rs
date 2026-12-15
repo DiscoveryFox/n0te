@@ -7,8 +7,8 @@
 //! - Pictures go only to those who asked ([`Live::WebWatch`]): guests showing the page, and own
 //!   devices for their guests who do (they ask the sharer while one of theirs watches). Each
 //!   picture goes on a QUIC stream of its own: per share one slot ([`watch`]) holds the newest
-//!   picture, per watcher a task sends whatever is newest whenever the last one arrived. A slow
-//!   watcher gets fewer pictures, never a queue, and a new one gets the newest at once.
+//!   picture, per watcher a task sends whatever is newest whenever fewer than two are on their
+//!   way. A slow watcher gets fewer pictures, never a queue, and a new one gets the newest at once.
 //! - A watcher's task lives as long as its session: watching on and off only flips a switch, and
 //!   a picture already sent to that peer is never sent again (toggling can't force pictures).
 //!   Toggles of one peer apply at most once a second; an own device stops asking the sharer only
@@ -20,7 +20,7 @@
 //!   checks again (the guest's rights as its owner told it, the notebook, the share, the rate).
 
 use super::*;
-use n0te_core::webshare::{self, Page, WebInput};
+use n0te_core::webshare::{self, Page, Tile, WebInput};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::Instant;
 use tokio::sync::watch;
@@ -48,6 +48,8 @@ struct Watcher {
     session: Arc<Session>,
     /// Watching (pictures go) or not (the task waits).
     on: watch::Sender<bool>,
+    /// It takes changed parts ([`Live::WebTake`]), else whole pictures only.
+    tiles: watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
     /// When a toggle was last applied; one that came sooner waits here and applies later.
     toggled: Instant,
@@ -62,8 +64,14 @@ struct Web {
     /// Who shares: None this device, else the session it came from (an own device, or the owner
     /// when this device is a guest).
     from: Option<SessionKey>,
-    /// The newest picture: its number and the encoded [`Live::WebFrame`].
-    frame: watch::Sender<Option<(u32, Bytes)>>,
+    /// The pictures a watcher may need: the newest whole one and the changed parts after it.
+    frame: watch::Sender<Arc<Chain>>,
+    /// The newest whole picture's size (changed parts must fit it).
+    key_size: (u32, u32),
+    /// What the app was last told: whole pictures only ([`Event::WebWhole`]).
+    whole: bool,
+    /// Peers that said they take changed parts ([`Live::WebTake`], before or after watching).
+    takes: HashSet<SessionKey>,
     watchers: HashMap<SessionKey, Watcher>,
     /// `from` was asked for pictures.
     asked: bool,
@@ -72,6 +80,50 @@ struct Web {
     seq: u32,
     /// Pictures sent from here (tests and the service's `web-json`).
     sent: Arc<AtomicU64>,
+    /// Its state for viewers (guests may type, whose field, who typed): see [`Live::WebState`].
+    state: Option<(bool, String, String)>,
+}
+
+/// What a share's watchers may need: the newest whole picture and the changed parts after it,
+/// in order (each painted over the one before).
+#[derive(Default)]
+struct Chain {
+    /// The newest whole picture: its number and the encoded [`Live::WebFrame`].
+    key: Option<(u32, Bytes)>,
+    /// Changed parts after it: their number and the encoded [`Live::WebTiles`].
+    after: Vec<(u32, Bytes)>,
+}
+
+/// Changed parts after a whole picture at most (then the next one goes whole).
+const MAX_AFTER: usize = 240;
+
+impl Chain {
+    fn newest(&self) -> Option<u32> {
+        self.after.last().map(|a| a.0).or(self.key.as_ref().map(|k| k.0))
+    }
+
+    /// What a watcher that has picture `had` needs now, and what it has then: changed parts
+    /// since `had` when it takes them (`tiles`) and `had` is in the chain, else the whole one
+    /// (and, taking them, the parts after it). Nothing when it is up to date.
+    fn for_watcher(&self, had: Option<u32>, tiles: bool) -> (Vec<Bytes>, Option<u32>) {
+        let Some((kseq, key)) = &self.key else { return (Vec::new(), had) };
+        if !tiles {
+            return if had == Some(*kseq) { (Vec::new(), had) } else { (vec![key.clone()], Some(*kseq)) };
+        }
+        let newest = self.newest();
+        if had == newest {
+            return (Vec::new(), had);
+        }
+        let from = match had {
+            Some(h) if h == *kseq => Some(0),
+            Some(h) => self.after.iter().position(|a| a.0 == h).map(|i| i + 1),
+            None => None,
+        };
+        match from {
+            Some(i) => (self.after[i..].iter().map(|a| a.1.clone()).collect(), newest),
+            None => (std::iter::once(key.clone()).chain(self.after.iter().map(|a| a.1.clone())).collect(), newest),
+        }
+    }
 }
 
 /// What is left to do once the lock is let go.
@@ -90,7 +142,11 @@ enum Later {
 
 impl Web {
     fn new(id: u64, page: Page, by: String, from: Option<SessionKey>) -> Web {
-        Web { id, page, by, from, frame: watch::channel(None).0, watchers: HashMap::new(), asked: false, unask_since: None, seq: 0, sent: Arc::new(AtomicU64::new(0)) }
+        Web { id, page, by, from, frame: watch::channel(Arc::new(Chain::default())).0, key_size: (0, 0), whole: false, takes: HashSet::new(), watchers: HashMap::new(), asked: false, unask_since: None, seq: 0, sent: Arc::new(AtomicU64::new(0)), state: None }
+    }
+
+    fn state_live(&self, nb: &str) -> Option<Live> {
+        self.state.as_ref().map(|(typing, field, typist)| Live::WebState { notebook: nb.into(), id: self.id, typing: *typing, field: field.clone(), typist: typist.clone() })
     }
 
     fn live(&self, nb: &str, on: bool) -> Live {
@@ -103,6 +159,11 @@ impl Web {
 
     fn watching(&self) -> usize {
         self.watchers.values().filter(|w| *w.on.borrow()).count()
+    }
+
+    /// Someone watching takes no changed parts: whole pictures only.
+    fn wants_whole(&self) -> bool {
+        self.watchers.values().any(|w| *w.on.borrow() && !*w.tiles.borrow())
     }
 
     /// Pictures are wanted here: this app shows the page, or someone watches through us.
@@ -121,6 +182,12 @@ impl Web {
             self.unask_since = None;
             if !self.asked || again {
                 self.asked = true;
+                // As a guest (this app shows it): changed parts are fine (said first, so the
+                // sharer never sends whole ones for nothing). An own device passing pictures on
+                // asks for whole ones (its guests may be older).
+                if from.1.is_some() {
+                    todo.push(Todo::Send(from.clone(), Live::WebTake { notebook: nb.into(), id, tiles: true }));
+                }
                 todo.push(Todo::Send(from, watch(true)));
             }
             return;
@@ -179,6 +246,11 @@ pub struct WebShared {
     pub frames_sent: u64,
 }
 
+/// A device id or a name as a share's state carries it: no control characters, 64 at most.
+fn clean_word(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).take(64).collect()
+}
+
 /// A steady clock in ms (the guests' input allowances).
 fn now_ms() -> u64 {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
@@ -200,6 +272,13 @@ impl Engine {
         self.inner.web_frame_here(notebook, w, h, jpeg)
     }
 
+    /// Only the changed parts of the next picture of the page this device shares in `notebook`
+    /// (`tiles` over the last picture, `w` × `h` px as it was). False (dropped: send it whole)
+    /// when there is no whole picture of that size before it or too many parts came since.
+    pub fn web_tiles(&self, notebook: &str, w: u32, h: u32, tiles: Vec<Tile>) -> bool {
+        self.inner.web_tiles_here(notebook, w, h, tiles)
+    }
+
     /// Whether this app shows the page shared in `notebook` (as a guest): its pictures come as
     /// [`Event::WebFrame`] then (the newest one here at once). Kept for the notebook while on,
     /// also while the owner is away.
@@ -212,6 +291,19 @@ impl Engine {
     /// again). False when it can't go: nothing shared, read only, the owner not connected.
     pub fn web_input(&self, notebook: &str, input: WebInput) -> bool {
         self.inner.web_input_here(notebook, input)
+    }
+
+    /// The state of the page this device shares in `notebook` for its viewers (only when it
+    /// changed): guests may type (`typing`), whose tap focused a field (`field`, a guest's device
+    /// id, "" none), who typed a moment ago (`typist`, a name, "" no one).
+    pub fn web_state(&self, notebook: &str, typing: bool, field: &str, typist: &str) {
+        let _rt = self.rt().enter();
+        self.inner.web_state_here(notebook, typing, field, typist);
+    }
+
+    /// The state of the page shared in `notebook` as known here (guests may type, field, typist).
+    pub fn web_state_of(&self, notebook: &str) -> Option<(bool, String, String)> {
+        self.inner.web().shares.get(notebook).and_then(|w| w.state.clone())
     }
 
     /// What is shared in `notebook`, as known here.
@@ -229,43 +321,72 @@ impl Engine {
     }
 }
 
-/// Sends a watcher the newest picture whenever it watches and has not had that one yet: the
-/// newest at once when it starts, then each newer one once the last arrived (meanwhile newer
-/// ones replace each other). Watching off and on again sends nothing it had.
-async fn send_frames(s: Arc<Session>, mut frames: watch::Receiver<Option<(u32, Bytes)>>, mut on: watch::Receiver<bool>, count: Arc<AtomicU64>) {
+/// Pictures on their way to one watcher at most (sent, not yet acknowledged): the next goes
+/// while the last is still arriving, so a picture doesn't wait a round trip (0.48: one).
+const IN_FLIGHT: usize = 2;
+
+/// Sends a watcher what it needs whenever it watches ([`Chain::for_watcher`]): the newest
+/// picture at once when it starts (whole, and the changed parts after it if it takes them), then
+/// each change as soon as fewer than [`IN_FLIGHT`] pictures are on their way (meanwhile newer
+/// whole ones replace each other; changed parts all go, in order). Watching off and on again
+/// sends nothing it had. Each on a stream of its own, opened one after another.
+async fn send_frames(s: Arc<Session>, mut frames: watch::Receiver<Arc<Chain>>, mut on: watch::Receiver<bool>, mut tiles: watch::Receiver<bool>, count: Arc<AtomicU64>) {
     let mut had: Option<u32> = None;
+    let room = Arc::new(tokio::sync::Semaphore::new(IN_FLIGHT));
     loop {
-        let newest = { frames.borrow_and_update().clone() };
         let watching = { *on.borrow_and_update() };
-        if watching
-            && let Some((seq, bytes)) = newest
-            && had != Some(seq)
-        {
-            if s.conn.close_reason().is_some() {
-                return;
+        tiles.borrow_and_update();
+        if watching {
+            let Ok(permit) = room.clone().acquire_owned().await else { return };
+            // What is needed now (newer pictures may have come while waiting for room).
+            let takes = *tiles.borrow();
+            let (todo, next) = { frames.borrow_and_update().for_watcher(had, takes) };
+            if !todo.is_empty() {
+                if s.conn.close_reason().is_some() {
+                    return;
+                }
+                let mut permit = Some(permit);
+                for bytes in todo {
+                    let p = match permit.take() {
+                        Some(p) => p,
+                        None => match room.clone().acquire_owned().await {
+                            Ok(p) => p,
+                            Err(_) => return,
+                        },
+                    };
+                    match send_frame(&s.conn, &bytes).await {
+                        Ok(st) => {
+                            count.fetch_add(1, AtomicOrdering::Relaxed);
+                            // Room again once it arrived (its data acknowledged), or after a while.
+                            tokio::spawn(async move {
+                                let _ = tokio::time::timeout(Duration::from_secs(10), st.stopped()).await;
+                                drop(p);
+                            });
+                        }
+                        Err(()) => drop(p),
+                    }
+                }
+                had = next;
+                continue;
             }
-            if send_frame(&s.conn, &bytes).await.is_ok() {
-                count.fetch_add(1, AtomicOrdering::Relaxed);
-            }
-            had = Some(seq);
-            continue;
+            had = next;
         }
         tokio::select! {
             r = frames.changed() => if r.is_err() { return },
             r = on.changed() => if r.is_err() { return },
+            r = tiles.changed() => if r.is_err() { return },
         }
     }
 }
 
-async fn send_frame(conn: &Connection, bytes: &[u8]) -> std::result::Result<(), ()> {
+/// Opens a stream for a picture and writes it (finished); the stream, to wait for its arrival.
+async fn send_frame(conn: &Connection, bytes: &[u8]) -> std::result::Result<iroh::endpoint::SendStream, ()> {
     let mut st = conn.open_uni().await.map_err(|_| ())?;
     // Behind the session's own stream (document updates, the laser's look).
     let _ = st.set_priority(-1);
     st.write_all(bytes).await.map_err(|_| ())?;
     st.finish().map_err(|_| ())?;
-    // Until it arrived (its data acknowledged), so a slow link gets the next only then.
-    let _ = tokio::time::timeout(Duration::from_secs(10), st.stopped()).await;
-    Ok(())
+    Ok(st)
 }
 
 /// Reads the pictures `s` sends on streams of their own (as long as the session runs). Only own
@@ -277,8 +398,10 @@ pub(super) async fn read_frames(inner: Arc<Inner>, s: Arc<Session>) {
             continue;
         }
         let Ok(data) = r.read_to_end(webshare::MAX_FRAME + 4096).await else { continue };
-        if let Ok(Live::WebFrame { notebook, id, seq, w, h, jpeg }) = proto::decode::<Live>(&data) {
-            inner.on_web_frame(&s, notebook, id, seq, w, h, jpeg, data);
+        match proto::decode::<Live>(&data) {
+            Ok(Live::WebFrame { notebook, id, seq, w, h, jpeg }) => inner.on_web_frame(&s, notebook, id, seq, w, h, jpeg, data),
+            Ok(Live::WebTiles { notebook, id, seq, base, w, h, tiles }) => inner.on_web_tiles(&s, notebook, id, seq, base, w, h, tiles, data),
+            _ => {}
         }
     }
 }
@@ -340,6 +463,7 @@ impl Inner {
             }
         }
         self.web_todo(todo);
+        self.tell_whole();
     }
 
     /// Whether a guest may send `input` now (its allowance); takes its share if so.
@@ -388,6 +512,38 @@ impl Inner {
         self.send_message_to(nb, None, |k| !matches!(k, Kind::Host { .. }), msg);
     }
 
+    fn web_state_here(&self, nb: &str, typing: bool, field: &str, typist: &str) {
+        let msg = {
+            let mut st = self.web();
+            let Some(w) = st.shares.get_mut(nb).filter(|w| w.from.is_none()) else { return };
+            let next = (typing, clean_word(field), clean_word(typist));
+            if w.state.as_ref() == Some(&next) {
+                return;
+            }
+            w.state = Some(next);
+            w.state_live(nb)
+        };
+        if let Some(msg) = msg {
+            self.send_message_to(nb, None, |k| !matches!(k, Kind::Host { .. }), msg);
+        }
+    }
+
+    /// A share's state from where it comes (an own device, or the owner): kept, to the app, and
+    /// from an own device on to our guests.
+    pub(super) fn on_web_state(&self, s: &Arc<Session>, nb: String, id: u64, typing: bool, field: String, typist: String) {
+        let key = s.key();
+        let (field, typist) = (clean_word(&field), clean_word(&typist));
+        {
+            let mut st = self.web();
+            let Some(w) = st.shares.get_mut(&nb).filter(|w| w.from.as_ref() == Some(&key) && w.id == id) else { return };
+            w.state = Some((typing, field.clone(), typist.clone()));
+        }
+        (self.emit)(Event::WebState { notebook: nb.clone(), id, typing, field: field.clone(), typist: typist.clone() });
+        if s.kind == Kind::Own {
+            self.send_message_to(&nb, None, |k| matches!(k, Kind::Guest { .. }), Live::WebState { notebook: nb.clone(), id, typing, field, typist });
+        }
+    }
+
     fn web_frame_here(&self, nb: &str, w: u32, h: u32, jpeg: Vec<u8>) -> bool {
         if jpeg.len() > webshare::MAX_FRAME {
             return false;
@@ -396,7 +552,24 @@ impl Inner {
         let Some(s) = st.shares.get_mut(nb).filter(|s| s.from.is_none()) else { return false };
         s.seq = s.seq.wrapping_add(1).max(1);
         let bytes = Bytes::from(proto::encode(&Live::WebFrame { notebook: nb.into(), id: s.id, seq: s.seq, w, h, jpeg }));
-        s.frame.send_replace(Some((s.seq, bytes)));
+        s.key_size = (w, h);
+        s.frame.send_replace(Arc::new(Chain { key: Some((s.seq, bytes)), after: Vec::new() }));
+        true
+    }
+
+    fn web_tiles_here(&self, nb: &str, w: u32, h: u32, tiles: Vec<Tile>) -> bool {
+        if tiles.iter().map(|t| t.jpeg.len()).sum::<usize>() > webshare::MAX_FRAME || !webshare::tiles_ok(&tiles, w, h) {
+            return false;
+        }
+        let mut st = self.web();
+        let Some(s) = st.shares.get_mut(nb).filter(|s| s.from.is_none()) else { return false };
+        let chain = s.frame.borrow().clone();
+        let Some(base) = chain.newest().filter(|_| s.key_size == (w, h) && chain.after.len() < MAX_AFTER) else { return false };
+        s.seq = s.seq.wrapping_add(1).max(1);
+        let bytes = Bytes::from(proto::encode(&Live::WebTiles { notebook: nb.into(), id: s.id, seq: s.seq, base, w, h, tiles }));
+        let mut after = chain.after.clone();
+        after.push((s.seq, bytes));
+        s.frame.send_replace(Arc::new(Chain { key: chain.key.clone(), after }));
         true
     }
 
@@ -413,17 +586,19 @@ impl Inner {
                 Some(w) => {
                     w.ask(nb, on, false, &mut todo);
                     // Shown again: the newest picture here at once (the owner doesn't send one
-                    // it sent before).
-                    if on && w.from.is_some() { w.frame.borrow().clone() } else { None }
+                    // it sent before): the whole one and the changed parts after it.
+                    if on && w.from.is_some() { w.frame.borrow().for_watcher(None, true).0 } else { Vec::new() }
                 }
-                None => None,
+                None => Vec::new(),
             }
         };
         self.web_todo(todo);
-        if let Some((_, bytes)) = cached
-            && let Ok(Live::WebFrame { notebook, id, seq, w, h, jpeg }) = proto::decode::<Live>(&bytes)
-        {
-            (self.emit)(Event::WebFrame { notebook, id, seq, w, h, jpeg });
+        for bytes in cached {
+            match proto::decode::<Live>(&bytes) {
+                Ok(Live::WebFrame { notebook, id, seq, w, h, jpeg }) => (self.emit)(Event::WebFrame { notebook, id, seq, w, h, jpeg }),
+                Ok(Live::WebTiles { notebook, id, seq, base, w, h, tiles }) => (self.emit)(Event::WebTiles { notebook, id, seq, base, w, h, tiles }),
+                _ => {}
+            }
         }
     }
 
@@ -529,8 +704,9 @@ impl Inner {
                 // A first watch (or the peer's new connection): its watcher and task.
                 _ if on => {
                     let (tx, rx) = watch::channel(true);
-                    let task = tokio::spawn(send_frames(s.clone(), w.frame.subscribe(), rx, w.sent.clone()));
-                    if let Some(old) = w.watchers.insert(key.clone(), Watcher { session: s.clone(), on: tx, task, toggled: now, pending: None }) {
+                    let (tiles, tiles_rx) = watch::channel(w.takes.contains(&key));
+                    let task = tokio::spawn(send_frames(s.clone(), w.frame.subscribe(), rx, tiles_rx, w.sent.clone()));
+                    if let Some(old) = w.watchers.insert(key.clone(), Watcher { session: s.clone(), on: tx, tiles, task, toggled: now, pending: None }) {
                         old.task.abort();
                     }
                 }
@@ -539,6 +715,72 @@ impl Inner {
             w.ask(&nb, app, false, &mut todo);
         }
         self.web_todo(todo);
+        self.tell_whole();
+    }
+
+    /// A guest watching takes changed parts (or not).
+    pub(super) fn on_web_take(&self, s: &Arc<Session>, nb: String, id: u64, tiles: bool) {
+        {
+            let mut st = self.web();
+            let Some(w) = st.shares.get_mut(&nb).filter(|w| w.id == id) else { return };
+            if tiles {
+                w.takes.insert(s.key());
+            } else {
+                w.takes.remove(&s.key());
+            }
+            if let Some(x) = w.watchers.get(&s.key()).filter(|x| Arc::ptr_eq(&x.session, s)) {
+                x.tiles.send_replace(tiles);
+            }
+        }
+        self.tell_whole();
+    }
+
+    /// Tells the app when its shares' watchers need whole pictures only, or no longer
+    /// ([`Event::WebWhole`]).
+    fn tell_whole(&self) {
+        let mut out = Vec::new();
+        {
+            let mut st = self.web();
+            for (nb, w) in st.shares.iter_mut().filter(|(_, w)| w.from.is_none()) {
+                let whole = w.wants_whole();
+                if whole != w.whole {
+                    w.whole = whole;
+                    out.push(Event::WebWhole { notebook: nb.clone(), on: whole });
+                }
+            }
+        }
+        for e in out {
+            (self.emit)(e);
+        }
+    }
+
+    /// Changed parts from the sharer (as a guest; own devices ask for whole pictures): kept on
+    /// the picture they belong to, to the app while it shows the page.
+    #[allow(clippy::too_many_arguments)]
+    fn on_web_tiles(&self, s: &Arc<Session>, nb: String, id: u64, seq: u32, base: u32, w: u32, h: u32, tiles: Vec<Tile>, data: Vec<u8>) {
+        let key = s.key();
+        if !webshare::frame_ok(w, h, data.len()) || !webshare::tiles_ok(&tiles, w, h) {
+            return;
+        }
+        let app = {
+            let st = self.web();
+            let Some(sh) = st.shares.get(&nb) else { return };
+            if sh.from.as_ref() != Some(&key) || sh.id != id || !s.kind.covers(&nb) {
+                return;
+            }
+            let chain = sh.frame.borrow().clone();
+            // Only on the picture it belongs to (the next whole one sets things right).
+            if chain.newest() != Some(base) || chain.after.len() >= MAX_AFTER {
+                return;
+            }
+            let mut after = chain.after.clone();
+            after.push((seq, Bytes::from(data)));
+            sh.frame.send_replace(Arc::new(Chain { key: chain.key.clone(), after }));
+            st.app.contains(&nb)
+        };
+        if app {
+            (self.emit)(Event::WebTiles { notebook: nb, id, seq, base, w, h, tiles });
+        }
     }
 
     /// A picture from the sharer (or from the own device / owner that passes it on).
@@ -552,7 +794,7 @@ impl Inner {
                 return;
             }
             // The newest, for those watching through us (and the next one to come).
-            sh.frame.send_replace(Some((seq, Bytes::from(data))));
+            sh.frame.send_replace(Arc::new(Chain { key: Some((seq, Bytes::from(data))), after: Vec::new() }));
             st.app.contains(&nb)
         };
         if app {
@@ -625,7 +867,7 @@ impl Inner {
                     Kind::Guest { notebook, .. } => notebook == *nb,
                     Kind::Host { .. } => false,
                 })
-                .map(|(nb, w)| w.live(nb, true))
+                .flat_map(|(nb, w)| std::iter::once(w.live(nb, true)).chain(w.state_live(nb)))
                 .collect()
         };
         for l in msgs {
@@ -647,6 +889,7 @@ impl Inner {
             }
         }
         self.web_todo(todo);
+        self.tell_whole();
     }
 
     /// A session ended (closed, revoked, removed, its rights changed): it watches nothing any
@@ -666,6 +909,7 @@ impl Inner {
                 }
             }
             for (nb, w) in shares.iter_mut() {
+                w.takes.remove(&key);
                 w.drop_watcher(&key, s);
                 w.ask(nb, app.contains(nb), false, &mut todo);
             }
@@ -677,5 +921,6 @@ impl Inner {
                 self.send_message_to(&nb, None, |k| matches!(k, Kind::Guest { .. }), live);
             }
         }
+        self.tell_whole();
     }
 }

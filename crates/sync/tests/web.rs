@@ -337,21 +337,21 @@ fn shared_with_a_writer(tag: &str) -> (Engine, Engine, String, Receiver<Event>, 
 #[test]
 fn a_guest_sending_too_much_input_has_the_excess_dropped() {
     let (_owner, guest, nb, owner_events, _guest_events) = shared_with_a_writer("rate");
-    // 300 moves at once: about a second's worth (60) gets through.
-    for i in 0..300 {
+    // 600 moves at once: about a second's worth (120) gets through.
+    for i in 0..600 {
         guest.web_input(&nb, tap(Phase::Move, i as f32, 1.0));
     }
     std::thread::sleep(Duration::from_millis(800));
     let moves = owner_events.try_iter().filter(|e| matches!(e, Event::WebInput { input: WebInput::Pointer { .. }, .. })).count();
-    assert!((55..=110).contains(&moves), "{moves} of 300 moves");
-    // Typing: 256 characters at once, then 200 a second; the rest is dropped.
+    assert!((110..=240).contains(&moves), "{moves} of 600 moves");
+    // Typing (a paste in pieces): 4096 characters at once, then 2000 a second; the rest is dropped.
     std::thread::sleep(Duration::from_millis(1100));
-    for _ in 0..6 {
+    for _ in 0..60 {
         guest.web_input(&nb, WebInput::Text("x".repeat(100)));
     }
     std::thread::sleep(Duration::from_millis(600));
     let texts = owner_events.try_iter().filter(|e| matches!(e, Event::WebInput { input: WebInput::Text(_), .. })).count();
-    assert!((2..=3).contains(&texts), "{texts} of 6 texts of 100 characters");
+    assert!((40..=50).contains(&texts), "{texts} of 60 texts of 100 characters");
     // A text longer than 256 characters never goes.
     std::thread::sleep(Duration::from_millis(1500));
     guest.web_input(&nb, WebInput::Text("y".repeat(300)));
@@ -415,4 +415,105 @@ fn a_guest_of_the_laptop_closing_and_opening_its_pane_doesnt_flip_the_laptops_re
     wait("both pictures went to the laptop", || tablet.web_shared(&nb).is_some_and(|w| w.frames_sent == 2));
     std::thread::sleep(Duration::from_millis(400));
     assert_eq!(tablet.web_shared(&nb).unwrap().frames_sent, 2, "one picture each, none twice");
+}
+
+#[test]
+fn the_shared_pages_state_reaches_its_guests_also_through_the_laptop_and_late_ones() {
+    let (rl, rt, rg, rn) = (root("state-l"), root("state-t"), root("state-g"), root("state-n"));
+    let laptop = engine(&rl, "Laptop");
+    let tablet = engine(&rt, "Tablet");
+    pair(&laptop, &tablet);
+    let nb = notebook(&rl, "Seminar");
+    wait("the tablet has the notebook", || Library::open(&rt).ok().is_some_and(|l| l.load_notebook(&nb).is_ok()));
+    let guest = engine(&rg, "Mia");
+    let guest_events = guest.events().unwrap();
+    guest.join(&laptop.create_invite(&nb, Role::ReadWrite, 0).unwrap()).unwrap();
+    wait("the tablet sees the laptop's guest", || tablet.status().guests.len() == 1);
+    // The laptop shares: its guest hears who may type and whose field has the focus.
+    laptop.web_share(&nb, Some(page()));
+    wait_event(&guest_events, "shared", is_share(true));
+    laptop.web_state(&nb, true, &guest.node_id(), "Mia");
+    let e = wait_event(&guest_events, "the state", |e| matches!(e, Event::WebState { .. }));
+    assert!(matches!(&e, Event::WebState { notebook, typing: true, field, typist, .. } if *notebook == nb && *field == guest.node_id() && typist == "Mia"), "{e:?}");
+    // The same again: nothing goes; typing switched off: it does.
+    laptop.web_state(&nb, true, &guest.node_id(), "Mia");
+    none_of(&guest_events, "an unchanged state", |e| matches!(e, Event::WebState { .. }));
+    laptop.web_state(&nb, false, "", "");
+    wait_event(&guest_events, "typing off", |e| matches!(e, Event::WebState { typing: false, .. }));
+    // Someone joining later hears the share and its state at once.
+    let late = engine(&rn, "Lea");
+    let late_events = late.events().unwrap();
+    late.join(&laptop.create_invite(&nb, Role::Read, 0).unwrap()).unwrap();
+    wait_event(&late_events, "the page for the late guest", is_share(true));
+    wait_event(&late_events, "and its state", |e| matches!(e, Event::WebState { typing: false, .. }));
+    // The tablet shares instead (the laptop stops): its state goes through the laptop.
+    laptop.web_share(&nb, None);
+    wait_event(&guest_events, "off", is_share(false));
+    tablet.web_share(&nb, Some(page()));
+    wait_event(&guest_events, "the tablet's page", is_share(true));
+    tablet.web_state(&nb, true, "", "Alex");
+    wait_event(&guest_events, "the tablet's state through the laptop", |e| matches!(e, Event::WebState { typist, .. } if typist == "Alex"));
+    assert_eq!(guest.web_state_of(&nb), Some((true, String::new(), "Alex".into())));
+}
+
+fn tile(x: u32, y: u32, tag: u8) -> n0te_core::webshare::Tile {
+    n0te_core::webshare::Tile { x, y, w: 32, h: 32, jpeg: jpeg(tag, 300) }
+}
+
+#[test]
+fn after_a_whole_picture_a_guest_gets_only_the_changed_parts_and_an_older_one_whole_pictures() {
+    let (owner, guest, nb, owner_events, guest_events) = shared_with_a_writer("tiles");
+    // (The first picture, 64 × 48, went whole.) Changed parts on it reach the guest, in order.
+    assert!(owner.web_tiles(&nb, 64, 48, vec![tile(0, 0, 7)]));
+    assert!(owner.web_tiles(&nb, 64, 48, vec![tile(32, 16, 8)]));
+    let e = wait_event(&guest_events, "the first parts", |e| matches!(e, Event::WebTiles { .. }));
+    assert!(matches!(&e, Event::WebTiles { seq: 2, base: 1, w: 64, h: 48, tiles, .. } if tiles.len() == 1 && tiles[0].jpeg[3] == 7), "{e:?}");
+    let e = wait_event(&guest_events, "the next parts", |e| matches!(e, Event::WebTiles { .. }));
+    assert!(matches!(&e, Event::WebTiles { seq: 3, base: 2, .. }), "{e:?}");
+    // Parts that don't fit the picture are refused (the app sends it whole then).
+    assert!(!owner.web_tiles(&nb, 80, 48, vec![tile(0, 0, 9)]), "another size");
+    assert!(!owner.web_tiles(&nb, 64, 48, vec![tile(48, 0, 9)]), "past the edge");
+    // Shown again: the whole picture and the parts after it, from the guest's own copy.
+    std::thread::sleep(Duration::from_millis(1100));
+    guest.web_watch(&nb, false);
+    guest.web_watch(&nb, true);
+    wait_event(&guest_events, "the whole one again", |e| matches!(e, Event::WebFrame { seq: 1, .. }));
+    wait_event(&guest_events, "its parts again", |e| matches!(e, Event::WebTiles { seq: 2, .. }));
+    wait_event(&guest_events, "in order", |e| matches!(e, Event::WebTiles { seq: 3, .. }));
+    // Nobody wanted whole pictures only so far.
+    assert!(!owner_events.try_iter().any(|e| matches!(e, Event::WebWhole { on: true, .. })));
+
+    // An older guest (it watches, but never says it takes parts): the app hears "whole only",
+    // and that guest gets whole pictures.
+    let addr = owner.addr();
+    let link = owner.create_invite(&nb, Role::Read, 0).unwrap();
+    let id = owner.web_shared(&nb).unwrap().id;
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let got: Vec<&'static str> = rt.block_on(async {
+        let ep = Endpoint::builder(presets::Minimal).relay_mode(RelayMode::Disabled).bind_addr("127.0.0.1:0").unwrap().secret_key(SecretKey::generate()).alpns(vec![ALPN.to_vec()]).bind().await.unwrap();
+        let conn = ep.connect(addr.clone(), ALPN).await.unwrap();
+        let (mut send, mut recv) = conn.open_bi().await.unwrap();
+        let invite = proto::encode(&SignedInvite::parse_link(&link).unwrap());
+        proto::write_msg(&mut send, &Msg::Hello { proto: proto::PROTO, name: "Alt".into(), addr: ep.addr(), auth: Auth::Guest { invite } }).await.unwrap();
+        assert!(matches!(proto::read_msg(&mut recv).await.unwrap(), Msg::Welcome { .. }));
+        proto::write_msg(&mut send, &Msg::Live(proto::encode(&Live::WebWatch { notebook: nb.clone(), id, on: true }))).await.unwrap();
+        let mut kinds = Vec::new();
+        let _ = tokio::time::timeout(Duration::from_secs(4), async {
+            while let Ok(mut r) = conn.accept_uni().await {
+                let Ok(data) = r.read_to_end(1 << 22).await else { continue };
+                kinds.push(match proto::decode::<Live>(&data) {
+                    Ok(Live::WebFrame { .. }) => "whole",
+                    Ok(Live::WebTiles { .. }) => "parts",
+                    _ => "other",
+                });
+            }
+        })
+        .await;
+        conn.close(0u32.into(), b"done");
+        ep.close().await;
+        kinds
+    });
+    assert_eq!(got, vec!["whole"], "the older guest got the whole picture only");
+    wait_event(&owner_events, "whole pictures only", |e| matches!(e, Event::WebWhole { on: true, .. }));
+    wait_event(&owner_events, "parts again once it left", |e| matches!(e, Event::WebWhole { on: false, .. }));
 }

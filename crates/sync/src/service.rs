@@ -71,6 +71,9 @@ fn event_json(e: &Event) -> Option<String> {
         Event::WebShare { device, notebook, id, on, url, title, w, h, by } => json!({ "t": "web_share", "device": device, "notebook": notebook, "id": id, "on": on, "url": url, "title": title, "w": w, "h": h, "by": by }),
         Event::WebFrame { notebook, id, seq, w, h, jpeg } => json!({ "t": "web_frame", "notebook": notebook, "id": id, "seq": seq, "w": w, "h": h, "jpeg": n0te_core::webshare::base64(jpeg) }),
         Event::WebInput { notebook, guest, input } => json!({ "t": "web_input", "notebook": notebook, "guest": guest, "input": input }),
+        Event::WebState { notebook, id, typing, field, typist } => json!({ "t": "web_state", "notebook": notebook, "id": id, "typing": typing, "field": field, "typist": typist }),
+        Event::WebTiles { notebook, id, seq, base, w, h, tiles } => json!({ "t": "web_tiles", "notebook": notebook, "id": id, "seq": seq, "base": base, "w": w, "h": h, "tiles": tiles.iter().map(|t| json!([t.x, t.y, t.w, t.h, n0te_core::webshare::base64(&t.jpeg)])).collect::<Vec<_>>() }),
+        Event::WebWhole { notebook, on } => json!({ "t": "web_whole", "notebook": notebook, "on": on }),
     };
     Some(v.to_string())
 }
@@ -700,6 +703,21 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
             let jpeg = n0te_core::webshare::unbase64(&arg(4, "Bild")?).ok_or("Bild ist kein Base64")?;
             engine.web_frame(&arg(1, "Notizbuch")?, n(2), n(3), jpeg);
             String::new()
+        }
+        // web-state <notebook> <typing 1|0> <field: a guest's device id or ""> <typist: a name or "">:
+        // the shared page's state for its viewers
+        "web-state" => {
+            let s = |i: usize| args.get(i).cloned().unwrap_or_default();
+            engine.web_state(&arg(1, "Notizbuch")?, s(2) == "1", &s(3), &s(4));
+            String::new()
+        }
+        // web-tiles <notebook> <w> <h> <json [[x, y, w, h, "JPEG as base64"], …]>: only the changed
+        // parts of the next picture ("0": refused, send it whole)
+        "web-tiles" => {
+            let n = |i: usize| args.get(i).and_then(|v| v.parse::<u32>().ok()).unwrap_or(0);
+            let parts: Vec<(u32, u32, u32, u32, String)> = serde_json::from_str(&arg(4, "Teile")?).map_err(|err| format!("Teile: {err}"))?;
+            let tiles = parts.into_iter().map(|(x, y, w, h, b)| n0te_core::webshare::unbase64(&b).map(|jpeg| n0te_core::webshare::Tile { x, y, w, h, jpeg })).collect::<Option<Vec<_>>>().ok_or("Teil ist kein Base64")?;
+            if engine.web_tiles(&arg(1, "Notizbuch")?, n(2), n(3), tiles) { "1".into() } else { "0".into() }
         }
         // web-watch <notebook> 1|0: this app shows the page shared there (its pictures come then)
         "web-watch" => {

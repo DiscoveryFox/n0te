@@ -91,6 +91,24 @@ pub(crate) fn from_core(i: WebInput) -> FfiWebInput {
     }
 }
 
+/// A changed part of a shared page's picture: a JPEG of `w` × `h` px to paint at (`x`, `y`).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiWebTile {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub jpeg: Vec<u8>,
+}
+
+/// Whether changed parts that came for a `w` × `h` picture may be painted (inside it, not too
+/// many, not too many bytes).
+#[uniffi::export]
+pub fn web_tiles_ok(tiles: Vec<FfiWebTile>, w: u32, h: u32) -> bool {
+    let tiles: Vec<webshare::Tile> = tiles.into_iter().map(|t| webshare::Tile { x: t.x, y: t.y, w: t.w, h: t.h, jpeg: t.jpeg }).collect();
+    webshare::tiles_ok(&tiles, w, h)
+}
+
 /// How the pictures go: at most `max_w` × `max_h` px, `max_fps` a second while the page
 /// changes, JPEG `quality`, at least every `refresh_ms` (an unchanged one isn't sent).
 #[derive(Debug, Clone, uniffi::Record)]
@@ -130,6 +148,29 @@ pub fn web_text_max() -> u32 {
 #[uniffi::export]
 pub fn web_frame_due(since_ms: i64, dirty: bool, busy: bool) -> bool {
     webshare::frame_due(since_ms, dirty, busy)
+}
+
+/// The next picture, if one is due, and how: "rough" while the page moves (smaller, more
+/// compressed), "sharp" otherwise (also the last one once more when it rested after rough ones);
+/// null: none due (core `next_shot`).
+#[uniffi::export]
+pub fn web_next_shot(since_ms: i64, dirty: bool, busy: bool, rough_last: bool) -> Option<String> {
+    webshare::next_shot(since_ms, dirty, busy, rough_last).map(|s| if s == webshare::Shot::Rough { "rough".into() } else { "sharp".into() })
+}
+
+/// A picture's size as it goes (`rough` or sharp) for a `w` × `h` page view: [w, h, JPEG quality].
+#[uniffi::export]
+pub fn web_shot(w: u32, h: u32, rough: bool) -> Vec<u32> {
+    let shot = if rough { webshare::Shot::Rough } else { webshare::Shot::Sharp };
+    let (w, h) = webshare::shot_size(w, h, shot);
+    vec![w, h, webshare::shot_quality(shot) as u32]
+}
+
+/// A guest's paste in pieces the owner takes (each at most `web_text_max` characters, no
+/// control characters but line breaks and tabs).
+#[uniffi::export]
+pub fn web_text_pieces(text: String) -> Vec<String> {
+    webshare::text_pieces(&text)
 }
 
 /// Where a picture shows in a room, as large as fits, in the middle: [x, y, w, h].
