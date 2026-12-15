@@ -67,6 +67,8 @@ pub struct Pane {
     pub pressed_by: Option<String>,
     /// The address bar open for typing: what is typed so far (None: it shows the host).
     pub editing: Option<String>,
+    /// When it opened: the field grows over the whole bar, the controls slide away ([`BAR_GROW`]).
+    pub edit_at: Option<Instant>,
     /// The page last kept among the recent addresses (each kept once it has loaded).
     kept: String,
     // pkg B
@@ -187,6 +189,9 @@ impl Tail {
 /// has it by then).
 const TAIL: std::time::Duration = std::time::Duration::from_millis(250);
 
+/// How long the address field takes to grow over the bar.
+pub const BAR_GROW: std::time::Duration = std::time::Duration::from_millis(180);
+
 /// How long the badge says who typed after their last key.
 pub const TYPING: std::time::Duration = std::time::Duration::from_millis(2500);
 
@@ -258,7 +263,7 @@ impl Pane {
     /// Opens `url` in a new page (cookies and logins kept in `data_dir`, None: kept nowhere).
     pub fn open(url: &str, data_dir: Option<std::path::PathBuf>) -> Pane {
         let opts = Options { data_dir: data_dir.clone(), width: 800, height: 700, scale: 0.0 };
-        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, kept: String::new(), more: None, list: None, find: None, found_on: String::new(), prefs: Prefs::default(), starred: false, kept_title: String::new(), into: Default::default(), marking: None, mark_look: (MarkKind::Marker, webmark::COLOURS[0]), markers: webmark::Markers::default(), marks_url: url.trim().to_string(), card: std::cell::Cell::new(Rectangle::default()) }
+        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, edit_at: None, kept: String::new(), more: None, list: None, find: None, found_on: String::new(), prefs: Prefs::default(), starred: false, kept_title: String::new(), into: Default::default(), marking: None, mark_look: (MarkKind::Marker, webmark::COLOURS[0]), markers: webmark::Markers::default(), marks_url: url.trim().to_string(), card: std::cell::Cell::new(Rectangle::default()) }
     }
 
     /// The pane with `prefs` (its page and every new tab follow them).
@@ -445,6 +450,21 @@ impl Pane {
     /// The page's address now (what was asked for while there is no page).
     pub fn url(&self) -> String {
         self.view.as_ref().map(|v| v.url()).unwrap_or_else(|_| self.asked.clone())
+    }
+
+    /// How far the address field has grown over the bar: 0 among the controls, 1 the whole bar
+    /// (easing out over [`BAR_GROW`] after it opened; closing, the controls are back at once).
+    pub fn bar_open(&self) -> f32 {
+        if self.editing.is_none() {
+            return 0.0;
+        }
+        let t = self.edit_at.map_or(1.0, |at| (at.elapsed().as_secs_f32() / BAR_GROW.as_secs_f32()).min(1.0));
+        1.0 - (1.0 - t).powi(3)
+    }
+
+    /// The address field is still growing (the app draws every frame meanwhile).
+    pub fn bar_growing(&self) -> bool {
+        self.editing.is_some() && self.edit_at.is_some_and(|at| at.elapsed() < BAR_GROW)
     }
 
     pub fn title(&self) -> String {
@@ -996,11 +1016,11 @@ fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>, badge: Op
         Some(b) => container(widgets::anchored(button(b).padding(0).on_press(wm(Msg::Pressed)).style(|_, _| button::Style::default()), |r| wm(Msg::Badge(Some(r))))).id(id("badge")).into(),
         None => Space::new().into(),
     };
-    let row = row![
-        back,
-        forward,
-        reload,
-        address,
+    // Typing an address: the field grows over the whole bar, the controls slide away to both
+    // sides (squeezed and cut off as it grows; back at once when it closes).
+    let trail_w = 7.0 * 40.0 + if share.is_some() { 40.0 } else { 0.0 } + if p.sharing.is_some() { 110.0 } else { 0.0 };
+    let lead: Element<'a, Message> = row![back, forward, reload].spacing(2).align_y(Alignment::Center).into();
+    let trail: Element<'a, Message> = row![
         badge,
         tool(Glyph::Plus, tr("Neuer Tab"), "new-tab", ok.then_some(Msg::NewTab), false),
         mark,
@@ -1021,8 +1041,18 @@ fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>, badge: Op
         tool(Glyph::Close, tr("Schließen"), "close", Some(Msg::Close), false),
     ]
     .spacing(2)
-    .align_y(Alignment::Center);
-    container(row).padding([5, 6]).width(Length::Fill).style(ui::bar_style(24.0)).into()
+    .align_y(Alignment::Center)
+    .into();
+    let f = p.bar_open();
+    let squeeze = |e: Element<'a, Message>, w: f32| -> Element<'a, Message> { container(e).width(Length::Fixed((w * (1.0 - f)).max(0.0))).clip(true).into() };
+    let row = if f <= 0.0 {
+        row![lead, address, trail]
+    } else if f >= 1.0 {
+        row![address]
+    } else {
+        row![squeeze(lead, 3.0 * 40.0), address, squeeze(trail, trail_w)]
+    };
+    container(row.spacing(2).align_y(Alignment::Center)).padding([5, 6]).width(Length::Fill).style(ui::bar_style(24.0)).into()
 }
 
 /// No page: why, and the browser instead.
@@ -1763,6 +1793,7 @@ impl App {
                 // The address to change (nothing at the search's own page), all of it selected.
                 let url = p.url();
                 p.editing = Some(if url == start || n0te_core::browser::is_start(&url, engine, &home) { String::new() } else { url });
+                p.edit_at = Some(Instant::now());
                 p.tools = None;
                 task = Task::batch([iced::widget::operation::focus(id("address-input")), iced::widget::operation::select_all(id("address-input"))]);
             }
@@ -1909,6 +1940,7 @@ impl App {
             Msg::NewTab => {
                 if p.new_tab(&start) {
                     p.editing = Some(String::new());
+                    p.edit_at = Some(Instant::now());
                     task = iced::widget::operation::focus(id("address-input"));
                 } else {
                     say = Some(trf("Höchstens {} Tabs", &[&MAX_TABS]));
@@ -2028,6 +2060,7 @@ impl App {
             return opened;
         }
         p.editing = Some(String::new());
+        p.edit_at = Some(Instant::now());
         p.tick();
         Task::batch([opened, iced::widget::operation::focus(id("address-input"))])
     }

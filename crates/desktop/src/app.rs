@@ -970,7 +970,7 @@ impl App {
             // while the pen rested.)
             if crate::mode() == crate::Mode::Tablet && self.tablet_wants_frames() { Subscription::run(crate::tablet::pen::due_ticks).map(|_| Message::Tablet(crate::tablet::Msg::Frame)) } else { Subscription::none() },
             // The frame clock: a gliding page, a found spot fading, laser pointers.
-            if self.glide.is_some() || self.follow_anim.is_some() || self.lasers_moving() || crate::slides::changing(self) || matches!(&self.screen, Screen::Notebook(s) if s.panes.iter().any(|o| o.pages.flash.as_ref().is_some_and(|f| !f.done()))) {
+            if self.glide.is_some() || self.follow_anim.is_some() || self.lasers_moving() || crate::slides::changing(self) || matches!(&self.screen, Screen::Notebook(s) if s.panes.iter().any(|o| o.pages.flash.as_ref().is_some_and(|f| !f.done())) || s.web.as_ref().is_some_and(|w| w.bar_growing())) {
                 iced::window::frames().map(Message::Glide)
             } else {
                 Subscription::none()

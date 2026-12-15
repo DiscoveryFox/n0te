@@ -13,6 +13,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import kotlinx.coroutines.launch
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -1038,12 +1039,18 @@ class NotebookActivity : ComponentActivity() {
         androidx.compose.runtime.LaunchedEffect(w.url, w.loading, w.title, w.current) { if (!w.loading) browserFollow(w) }
         Column(modifier) {
             Row(Modifier.fillMaxWidth().bar(24f).padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                Btn(Glyph.BACK, "Zurück", w.canBack) { w.back() }
-                Btn(Glyph.FORWARD, "Vor", w.canForward) { w.forward() }
-                if (w.loading) Btn(Glyph.CLOSE, "Laden abbrechen") { w.stop() } else Btn(Glyph.RELOAD, "Neu laden") { w.reload() }
+                // Typing an address: the field grows over the whole bar, the controls slide away
+                // to both sides (and come back when it closes).
+                val editing = webEditing
+                AnimatedVisibility(visible = editing == null, enter = webBarIn(), exit = webBarOut()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Btn(Glyph.BACK, "Zurück", w.canBack) { w.back() }
+                        Btn(Glyph.FORWARD, "Vor", w.canForward) { w.forward() }
+                        if (w.loading) Btn(Glyph.CLOSE, "Laden abbrechen") { w.stop() } else Btn(Glyph.RELOAD, "Neu laden") { w.reload() }
+                    }
+                }
                 // The address: a lock for https, the host; a tap opens it for typing (an address
                 // or a search; the recent pages that fit under it).
-                val editing = webEditing
                 if (editing != null) WebAddressField(w, editing)
                 else Row(Modifier.weight(1f).padding(horizontal = 4.dp).height(38.dp).clip(RoundedCornerShape(19.dp)).background(Ui.Black.copy(alpha = 0.7f))
                     .clickable(onClickLabel = "Adresse eingeben") {
@@ -1085,6 +1092,8 @@ class NotebookActivity : ComponentActivity() {
                     // ★ at the address's end: red while the page is a bookmark.
                     WebStar(w)
                 }
+                AnimatedVisibility(visible = editing == null, enter = webBarIn(), exit = webBarOut()) {
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
                 // A new tab at the search's page, the address bar ready (links that open a new
                 // window get one too).
                 Btn(Glyph.PLUS, "Neuer Tab", w.tabs.size < WebPane.MAX_TABS) {
@@ -1143,6 +1152,8 @@ class NotebookActivity : ComponentActivity() {
                 WebMoreMenu(w)
                 Btn(Glyph.SWAP, "Seiten tauschen") { swapPanes() }
                 Btn(Glyph.CLOSE, "Schließen") { closeWeb() }
+                }
+                }
             }
             // Two tabs or more: the strip under the bar (title, ✕; the one shown stands out).
             if (w.tabs.size > 1) Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 5.dp).fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1375,6 +1386,12 @@ class NotebookActivity : ComponentActivity() {
             }
         }
     }
+
+    /** The web bar's controls coming back / sliding away while the address field grows over the bar. */
+    private fun webBarIn() = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180, delayMillis = 60)) +
+        androidx.compose.animation.expandHorizontally(androidx.compose.animation.core.tween(240))
+    private fun webBarOut() = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)) +
+        androidx.compose.animation.shrinkHorizontally(androidx.compose.animation.core.tween(240))
 
     /** A thin line between menu parts. */
     @Composable

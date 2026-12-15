@@ -605,6 +605,13 @@ fn the_browser_opens_from_plus_takes_addresses_and_suggests_pages_seen() {
     assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=;y=0"), "{:?}", page_of(&h).title());
     h.events(&[]);
     assert!(h.bounds_of(pane::id("address-input")).is_some(), "the field");
+    // It grows over the whole bar, the controls slide away.
+    std::thread::sleep(pane::BAR_GROW + Duration::from_millis(30));
+    h.events(&[]);
+    assert!(h.bounds_of(pane::id("new-tab")).is_none() && h.bounds_of(pane::id("back")).is_none(), "the field has the whole bar");
+    let field = h.bounds_of(pane::id("address")).unwrap();
+    let card = h.bounds_of(pane::page_id()).unwrap();
+    assert!(field.width > card.width * 0.85, "{field:?} in {card:?}");
     // Nothing typed: Enter keeps it open.
     h.message(Message::Web(Msg::Go));
     assert!(split_of(&h).web.as_ref().is_some_and(|w| w.editing.is_some()));
@@ -624,6 +631,9 @@ fn the_browser_opens_from_plus_takes_addresses_and_suggests_pages_seen() {
     assert!(h.bounds_of(pane::id("suggest-0")).is_none(), "none fits");
     h.message(Message::Web(Msg::GoTo(url.clone())));
     assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=;y=0"), "{:?}", page_of(&h).title());
+    // Closed: the controls are back at once.
+    h.events(&[]);
+    assert!(h.bounds_of(pane::id("new-tab")).is_some() && h.bounds_of(pane::id("back")).is_some(), "the controls are back");
     // "+" again with the page open: a second tab, ready for typing.
     h.message(Message::Web(Msg::Start));
     let p = split_of(&h).web.as_ref().unwrap();
