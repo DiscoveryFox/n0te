@@ -9,6 +9,7 @@ pub mod board;
 pub mod design;
 pub mod error;
 pub mod fill;
+pub mod follow;
 pub mod format;
 pub mod glyphs;
 pub mod ids;

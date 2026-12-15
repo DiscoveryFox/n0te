@@ -1425,10 +1425,50 @@ class NotebookView(context: Context) : View(context) {
         invalidate()
     }
 
-    /** The followed device looks at [rect] of [sheetId]: there (and back there after a locked hand move). */
+    /**
+     * The followed device looks at [rect] of [sheetId]: this view eases there (core `follow`),
+     * and back there after a locked hand move. Updates come up to ten times a second: a new one
+     * on the way changes where it goes (each one started a jump of its own before). While the
+     * hand moves the view, it waits (no tug of war).
+     */
     fun followTo(sheetId: String, rect: RectF) {
         followAt = sheetId to RectF(rect)
-        lookAt(sheetId, rect)
+        if (board != null || fingers.isNotEmpty()) return
+        val p = model?.placed?.firstOrNull { it.sheetId == sheetId } ?: return
+        if (rect.width() <= 1f) return
+        val s1 = (width / rect.width()).coerceIn(minScale(), maxScale())
+        followTarget = floatArrayOf(p.rect.left + rect.centerX(), p.rect.top + rect.centerY(), s1)
+        if (!followRunning) {
+            followRunning = true
+            followLast = SystemClock.uptimeMillis()
+            postOnAnimation(followFrame)
+        }
+    }
+
+    /** Where following goes (middle x, y in content points, scale), the last frame, whether it runs. */
+    private var followTarget: FloatArray? = null
+    private var followLast = 0L
+    private var followRunning = false
+    private val followFrame = object : Runnable {
+        override fun run() {
+            val to = followTarget
+            // Arrived, or the hand took over: it stops (the next update starts it again).
+            if (to == null || fingers.isNotEmpty() || width == 0) { followRunning = false; return }
+            // The pen is writing (or erasing, selecting …): the page holds still under it; on afterwards.
+            if (action != Action.NONE && action != Action.TAP) { followLast = SystemClock.uptimeMillis(); postOnAnimation(this); return }
+            val now = SystemClock.uptimeMillis()
+            val dt = (now - followLast) / 1000f
+            followLast = now
+            val cur = listOf((width / 2f - tx) / scale, (height / 2f - ty) / scale, scale)
+            val r = uniffi.n0te_ffi.followStep(cur, to.toList(), dt, width.toFloat(), height.toFloat())
+            anim?.cancel()
+            scroller.forceFinished(true)
+            scale = r[2]
+            tx = width / 2f - r[0] * r[2]
+            ty = height / 2f - r[1] * r[2]
+            changed()
+            if (r[3] >= 1f) { followTarget = null; followRunning = false } else postOnAnimation(this)
+        }
     }
 
     /** Last known view of another device (null: it hasn't shown where it looks). */
@@ -4472,7 +4512,7 @@ class NotebookView(context: Context) : View(context) {
             if (snapBack) {
                 snapBack = false
                 val at = followAt
-                if (followLocked && at != null) lookAt(at.first, at.second)
+                if (followLocked && at != null) followTo(at.first, at.second)
             }
         }
     }

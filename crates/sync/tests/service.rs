@@ -80,7 +80,8 @@ fn gui_session_gets_events_and_sends_live_commands() {
             }
         }
     });
-    recv_until(&lines, "hello", |v| v["t"] == "hello");
+    // (A 0.49 service says it beats and takes `open-notebooks`.)
+    recv_until(&lines, "hello", |v| v["t"] == "hello" && v["beats"] == true);
 
     // Pair a "tablet" engine with a code fetched over the socket.
     let code = request(&sock, &["pair-code"])["out"].as_str().unwrap().to_string();
@@ -148,4 +149,15 @@ fn gui_session_gets_events_and_sends_live_commands() {
     std::thread::sleep(Duration::from_millis(200));
     assert!(tablet.web_frame("nb2", 1, 1, jpeg.clone()));
     recv_until(&lines, "the tablet's picture as base64", |v| v["t"] == "web_frame" && v["notebook"] == "nb2" && v["jpeg"].as_str().and_then(n0te_core::webshare::unbase64).is_some_and(|j| j == jpeg));
+
+    // The notebooks open in this app: taken (no error), and the session beats while quiet.
+    writeln!(session, "[\"open-notebooks\",\"nb1\",\"nb2\"]").unwrap();
+    let mut errors = Vec::new();
+    recv_until(&lines, "a beat", |v| {
+        if v["t"] == "error" {
+            errors.push(v.to_string());
+        }
+        v["t"] == "beat"
+    });
+    assert!(errors.is_empty(), "{errors:?}");
 }

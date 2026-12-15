@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use bytes::Bytes;
 use iroh::endpoint::{Connection, RecvStream, SendStream, presets};
@@ -36,11 +36,19 @@ pub struct EngineOptions {
     /// Test hook: the cloud's backends (tests use memory; by default the real providers).
     #[doc(hidden)]
     pub cloud_backends: Option<n0te_cloud::manager::Factory>,
+    /// Test hook: how long a peer that beats may stay silent before its link counts as stalled
+    /// (default [`STALL_AFTER`]; beats go every fifth of it).
+    #[doc(hidden)]
+    pub stall_after: Option<Duration>,
+    /// Test hook: talk like 0.48 (never say which notebooks are open, no beats, no household):
+    /// such a guest is in while connected.
+    #[doc(hidden)]
+    pub like_048: bool,
 }
 
 impl EngineOptions {
     pub fn new(device_name: impl Into<String>) -> Self {
-        EngineOptions { device_name: device_name.into(), local_only: false, listener: None, guest_ignores_role: false, cloud_backends: None }
+        EngineOptions { device_name: device_name.into(), local_only: false, listener: None, guest_ignores_role: false, cloud_backends: None, stall_after: None, like_048: false }
     }
 }
 
@@ -87,6 +95,8 @@ pub struct InviteInfo {
     pub members: usize,
     /// Devices the owner removed.
     pub banned: Vec<Banned>,
+    /// "Für eine Person": the first device and its own paired devices only.
+    pub person: bool,
 }
 
 /// How a new invite lets guests in.
@@ -98,11 +108,16 @@ pub struct InviteOptions {
     pub single: bool,
     /// New guests have to give it (devices already in don't).
     pub pin: Option<String>,
+    /// "Für eine Person": the first device that comes in binds it; then only that device and
+    /// its own paired devices may (the same person's laptop and tablet).
+    pub person: bool,
 }
 
 /// Why a guest was turned away (the app asks for the PIN on these).
 pub const PIN_NEEDED: &str = "PIN nötig";
 pub const PIN_WRONG: &str = "PIN falsch";
+/// Why another person's device was turned away by an invite "für eine Person".
+pub const ONE_PERSON: &str = "Diese Einladung gilt nur für eine Person";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct JoinedInfo {
@@ -114,6 +129,9 @@ pub struct JoinedInfo {
     pub owner_name: String,
     pub online: bool,
     pub revoked: bool,
+    /// The owner (or one of its own devices) has the notebook open right now (as it told us;
+    /// owners before 0.49 don't tell).
+    pub live: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -217,11 +235,77 @@ struct Session {
     blobs_in: Mutex<HashMap<String, Vec<u8>>>,
     wanted: Mutex<HashSet<String>>,
     ended: Notify,
+    /// A guest of ours: whether it has the notebook open ([`Live::Attend`]).
+    attend: Mutex<Attend>,
+    /// The notebooks the peer says it has open (own devices, the owner of a joined notebook).
+    their_open: Mutex<HashSet<String>>,
+    /// When something last came from the peer: a piece of a frame or a datagram.
+    last_in: Mutex<Instant>,
+    /// The peer beats ([`Live::Beat`]): its silence means a stalled link.
+    beats: AtomicBool,
+    /// A frame from the peer is being handled (its silence meanwhile is ours).
+    busy: AtomicBool,
+    /// A summons for this guest waiting until it has the notebook (or has it open): sent right
+    /// after the notebook's updates, so it never comes before the page it points at.
+    owed_summon: Mutex<Option<OwedSummon>>,
+}
+
+/// A summons kept for a session ([`Session::owed_summon`]).
+struct OwedSummon {
+    notebook: String,
+    sheet: String,
+    viewport: [f32; 4],
+    until: Instant,
+}
+
+/// How long a summons waits for its guest (to get the notebook, to open it).
+const SUMMON_WAIT: Duration = Duration::from_secs(30);
+
+/// A summons that came before the page it points at ([`Inner::held`]), handed to the app once
+/// the page is here.
+struct HeldSummon {
+    device: String,
+    notebook: String,
+    sheet: String,
+    viewport: [f32; 4],
+    until: Instant,
+}
+
+/// How long a summons waits here for its page to arrive.
+const HOLD_SUMMON: Duration = Duration::from_secs(60);
+
+/// How long a peer that beats may be silent before its link counts as stalled.
+pub const STALL_AFTER: Duration = Duration::from_secs(25);
+
+/// Whether a guest of ours is in the notebook ([`Live::Attend`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Attend {
+    /// Nothing heard yet: its first message tells (an attendance, or something else).
+    Unknown,
+    /// An older guest that never says: in while connected (as before 0.49).
+    Legacy,
+    /// It has the notebook open.
+    Open,
+    /// Connected (syncing in the background), but it doesn't have the notebook open.
+    Closed,
+}
+
+impl Attend {
+    fn present(self) -> bool {
+        matches!(self, Attend::Legacy | Attend::Open)
+    }
 }
 
 impl Session {
     fn send(&self, m: Msg) {
         let _ = self.tx.send(m);
+    }
+    /// A guest of ours that is in the notebook now (others: false).
+    fn present(&self) -> bool {
+        matches!(self.kind, Kind::Guest { .. }) && self.attend.lock().expect("attend").present()
+    }
+    fn heard_now(&self) {
+        *self.last_in.lock().expect("last_in") = Instant::now();
     }
     fn id(&self) -> String {
         self.peer.to_string()
@@ -286,7 +370,27 @@ struct Inner {
     led: Mutex<HashSet<String>>,
     /// Browser pages shared with guests (engine/web.rs).
     web: Mutex<web::WebState>,
+    /// The notebooks this device's apps have open, per app ([`Engine::set_open`]).
+    open_by: Mutex<HashMap<String, HashSet<String>>>,
+    /// Summons that came before their page ([`HeldSummon`]).
+    held: Mutex<Vec<HeldSummon>>,
+    /// Woken when the network changed: dial loops waiting to try again try at once.
+    kick: Notify,
+    /// How long a beating peer may be silent ([`STALL_AFTER`]).
+    stall_after: Duration,
+    /// Test hook ([`Engine::hold_writes`]): nothing is written to any peer while on.
+    hold_writes: AtomicBool,
+    /// Guests sent away to come straight back (new rights): their return isn't announced.
+    quiet_return: Mutex<HashMap<SessionKey, Instant>>,
+    /// Test hook ([`EngineOptions::like_048`]).
+    like_048: bool,
+    /// Summons for a guest of ours by name whose session isn't up yet (it just came in): handed
+    /// to its session when it starts.
+    early_summons: Mutex<Vec<(EndpointId, OwedSummon)>>,
 }
+
+/// How long a guest sent away to come back with new rights may take to be back quietly.
+const QUIET_RETURN: Duration = Duration::from_secs(20);
 
 /// Our laser pointer's look as set, the look last sent (with its notebook), whether the
 /// pointer is down.
@@ -452,6 +556,14 @@ impl Engine {
             presence: Mutex::new(HashMap::new()),
             led: Mutex::new(HashSet::new()),
             web: Mutex::new(web::WebState::default()),
+            open_by: Mutex::new(HashMap::new()),
+            held: Mutex::new(Vec::new()),
+            kick: Notify::new(),
+            stall_after: opts.stall_after.unwrap_or(STALL_AFTER),
+            hold_writes: AtomicBool::new(false),
+            quiet_return: Mutex::new(HashMap::new()),
+            like_048: opts.like_048,
+            early_summons: Mutex::new(Vec::new()),
         });
         // Changes made before we started count as seen; the first announce covers them.
         for id in inner.lib.notebook_ids().unwrap_or_default() {
@@ -581,17 +693,20 @@ impl Engine {
     pub fn status(&self) -> Status {
         let inner = &self.inner;
         let sessions = inner.sessions.lock().expect("sessions");
+        // Guests count while they have the notebook open (merely running n0te at home doesn't).
         let guests = sessions
             .values()
+            .filter(|s| s.present())
             .filter_map(|s| match &s.kind {
                 Kind::Guest { invite, notebook, role } => Some(GuestInfo { invite: invite.clone(), notebook: notebook.clone(), name: s.name(), device: s.id(), role: *role, via: None }),
                 _ => None,
             })
             .collect();
-        let online_hosts: HashSet<String> = sessions
+        // Joined invites whose owner is connected (and whether it has the notebook open).
+        let online_hosts: HashMap<String, bool> = sessions
             .values()
             .filter_map(|s| match &s.kind {
-                Kind::Host { invite, .. } => Some(invite.clone()),
+                Kind::Host { invite, notebook, .. } => Some((invite.clone(), s.their_open.lock().expect("open").contains(notebook))),
                 _ => None,
             })
             .collect();
@@ -611,12 +726,25 @@ impl Engine {
             waiting.extend(w.iter().map(|x| remote_info(x, via)));
         }
         let st = inner.state.lock().expect("state");
-        let joined = st
+        let mut joined: Vec<JoinedInfo> = st
             .joined
             .iter()
-            .map(|j| JoinedInfo { invite: j.invite.clone(), notebook: j.notebook.clone(), title: j.title.clone(), role: j.role, owner: j.owner.clone(), owner_name: j.owner_name.clone(), online: online_hosts.contains(&j.invite), revoked: j.revoked })
+            .map(|j| JoinedInfo {
+                invite: j.invite.clone(),
+                notebook: j.notebook.clone(),
+                title: j.title.clone(),
+                role: j.role,
+                owner: j.owner.clone(),
+                owner_name: j.owner_name.clone(),
+                online: online_hosts.contains_key(&j.invite),
+                revoked: j.revoked,
+                live: online_hosts.get(&j.invite).copied().unwrap_or(false),
+            })
             .collect();
         drop(st);
+        // Where one can join now first: the owner in it, then reachable, then the rest, taken
+        // back ones last (else as joined: a stable sort).
+        joined.sort_by_key(|j| if j.revoked { 3 } else if j.live { 0 } else if j.online { 1 } else { 2 });
         let mut last_sync: Vec<(String, u64)> = inner.last_sync.lock().expect("sync").iter().map(|(k, v)| (k.clone(), *v)).collect();
         last_sync.sort();
         let addr = inner.ep.addr();
@@ -661,6 +789,44 @@ impl Engine {
     /// Tell the engine a notebook was saved here (it also notices by itself within a second).
     pub fn notify_local_change(&self, notebook: &str) {
         self.inner.mark_dirty(notebook);
+    }
+
+    /// Which notebooks app `app` has open now, all of them each time (any name, one per window
+    /// or process; an empty list when it closes). A guest is "in" a joined notebook — listed at
+    /// the owner, "… ist dazugekommen", summoned — only while one of its apps has it open;
+    /// merely running n0te keeps it syncing in the background. The owner's guests hear the same
+    /// of the owner (their "Geteilt mit mir" shows it live).
+    pub fn set_open(&self, app: &str, notebooks: &[String]) {
+        let changed: Vec<String> = {
+            let mut by = self.inner.open_by.lock().expect("open");
+            let before: HashSet<String> = by.values().flatten().cloned().collect();
+            let set: HashSet<String> = notebooks.iter().filter(|n| !n.is_empty()).cloned().collect();
+            if set.is_empty() {
+                by.remove(app);
+            } else {
+                by.insert(app.to_string(), set);
+            }
+            let after: HashSet<String> = by.values().flatten().cloned().collect();
+            before.symmetric_difference(&after).cloned().collect()
+        };
+        for nb in changed {
+            self.inner.tell_open(&nb);
+        }
+    }
+
+    /// The network may have changed (Android tells: iroh can't see it there): paths are looked
+    /// for again, and connections waiting to be dialled again are dialled at once.
+    pub fn network_change(&self) {
+        let ep = self.inner.ep.clone();
+        self.rt().spawn(async move { ep.network_change().await });
+        self.inner.kick.notify_waiters();
+    }
+
+    /// Test hook: nothing is written to any peer while `on` (the connections stay up: a stalled
+    /// link as the other side sees it).
+    #[doc(hidden)]
+    pub fn hold_writes(&self, on: bool) {
+        self.inner.hold_writes.store(on, Ordering::SeqCst);
     }
 
     /// This device's name (own devices see it) and the person's (guests, owners of notebooks we
@@ -750,9 +916,11 @@ impl Engine {
             s.conn.close(4u32.into(), b"role");
             // (Its end won't find it in the map: a shared page's watcher goes now.)
             self.inner.web_session_ended(&s);
-            if let Kind::Guest { invite, notebook, .. } = &s.kind {
-                (self.inner.emit)(Event::GuestLeft { invite: invite.clone(), notebook: notebook.clone(), device: s.id() });
+            // It comes straight back with the new rights: no "gone" and "here again" for that.
+            if s.present() {
+                self.inner.quiet_return.lock().expect("quiet").insert(s.key(), Instant::now() + QUIET_RETURN);
             }
+            self.inner.guest_gone(&s, true);
         }
         self.inner.relay_guests();
         Ok(())
@@ -876,20 +1044,34 @@ impl Engine {
     /// how many were reached. Their app jumps there ([`Event::Summoned`]).
     pub fn summon(&self, notebook: &str, device: Option<&str>, sheet: &str, viewport: [f32; 4]) -> Result<usize> {
         let only = device.map(parse_id).transpose()?;
-        let msg = Msg::Summon { notebook: notebook.into(), sheet: sheet.into(), viewport };
         let sessions = self.inner.sessions_for(notebook);
+        // Everyone in the notebook, or the one asked for: also when it is connected but hasn't
+        // opened the notebook yet (it comes as soon as it does).
         let targets: Vec<&Arc<Session>> = sessions
             .iter()
-            .filter(|s| matches!(s.kind, Kind::Guest { .. }) || (only.is_some() && s.kind == Kind::Own))
-            .filter(|s| only.is_none_or(|d| s.peer == d))
+            .filter(|s| match only {
+                Some(d) => s.peer == d && matches!(s.kind, Kind::Guest { .. } | Kind::Own),
+                None => s.present(),
+            })
             .collect();
         // Guests connected to an own device (the laptop), not here: it passes the summons on.
         let own: Vec<&Arc<Session>> = sessions.iter().filter(|s| s.kind == Kind::Own && only.is_none_or(|d| s.peer != d)).collect();
+        // A guest of ours that just came in, its session not quite up: it gets it when it is.
+        if let Some(d) = only
+            && targets.is_empty()
+            && own.is_empty()
+            && self.inner.state.lock().expect("state").invites.iter().any(|r| r.notebook == notebook && !r.revoked && r.members.contains(&d.to_string()))
+        {
+            let mut early = self.inner.early_summons.lock().expect("early");
+            early.retain(|(p, o)| *p != d && o.until > Instant::now());
+            early.push((d, OwedSummon { notebook: notebook.into(), sheet: sheet.into(), viewport, until: Instant::now() + SUMMON_WAIT }));
+            return Ok(1);
+        }
         if targets.is_empty() && own.is_empty() {
             return Err(Error::Net(if only.is_some() { "Gast ist nicht verbunden".into() } else { "Kein Gast verbunden".into() }));
         }
         for s in &targets {
-            s.send(msg.clone());
+            self.inner.summon_session(s, notebook, sheet, viewport);
         }
         // On the stream, not as a datagram: a summons lost on the way is one that did nothing.
         let relay = proto::encode(&Live::Summon { notebook: notebook.into(), sheet: sheet.into(), viewport, guest: device.map(str::to_string) });
@@ -974,6 +1156,8 @@ impl Engine {
             pin: opts.pin.map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
             members: Vec::new(),
             banned: Vec::new(),
+            person: opts.person,
+            household: Vec::new(),
         });
         st.save_invites()?;
         Ok(link)
@@ -981,7 +1165,7 @@ impl Engine {
 
     pub fn list_invites(&self) -> Vec<InviteInfo> {
         let sessions = self.inner.sessions.lock().expect("sessions");
-        let online = |id: &str| sessions.values().filter(|s| matches!(&s.kind, Kind::Guest { invite, .. } if invite == id)).count();
+        let online = |id: &str| sessions.values().filter(|s| s.present() && matches!(&s.kind, Kind::Guest { invite, .. } if invite == id)).count();
         self.inner
             .state
             .lock()
@@ -1003,6 +1187,7 @@ impl Engine {
                 pin: r.pin.clone(),
                 members: r.members.len(),
                 banned: r.banned.clone(),
+                person: r.person,
             })
             .collect()
     }
@@ -1098,9 +1283,7 @@ impl Engine {
         for s in removed {
             s.conn.close(3u32.into(), b"revoked");
             self.inner.web_session_ended(&s);
-            if let Kind::Guest { invite, notebook, .. } = &s.kind {
-                (self.inner.emit)(Event::GuestLeft { invite: invite.clone(), notebook: notebook.clone(), device: s.id() });
-            }
+            self.inner.guest_gone(&s, false);
         }
         // Waiting ones of this invite are turned away; own devices hear who is left.
         let knocking: Vec<EndpointId> = self.inner.lobby.lock().expect("lobby").iter().filter(|k| k.invite == invite).map(|k| k.device).collect();
@@ -1366,11 +1549,12 @@ async fn dial_loop(inner: Arc<Inner>, id: EndpointId, mut first: Option<Establis
             Err(Error::Rejected(reason)) => (inner.emit)(Event::SyncError { message: format!("Gerät lehnt ab: {reason}") }),
             Err(_) => {}
         }
-        tokio::select! {
-            _ = tokio::time::sleep(backoff) => {}
+        let kicked = tokio::select! {
+            _ = tokio::time::sleep(backoff) => false,
+            _ = inner.kick.notified() => true,
             _ = inner.shutdown.notified() => break,
-        }
-        backoff = (backoff * 2).min(Duration::from_secs(60));
+        };
+        backoff = if kicked { Duration::from_secs(1) } else { (backoff * 2).min(Duration::from_secs(60)) };
     }
     inner.dialing.lock().expect("dialing").remove(&id);
 }
@@ -1467,11 +1651,13 @@ async fn host_loop(inner: Arc<Inner>, invite: String, mut first: Option<Establis
             }
             Err(_) => {}
         }
-        tokio::select! {
-            _ = tokio::time::sleep(backoff) => {}
+        // A guest waits at most a short while to try again: its view stands still meanwhile.
+        let kicked = tokio::select! {
+            _ = tokio::time::sleep(backoff) => false,
+            _ = inner.kick.notified() => true,
             _ = inner.shutdown.notified() => break,
-        }
-        backoff = (backoff * 2).min(Duration::from_secs(60));
+        };
+        backoff = if kicked { Duration::from_secs(1) } else { (backoff * 2).min(Duration::from_secs(20)) };
     }
 }
 
@@ -1601,10 +1787,32 @@ async fn run_session(inner: Arc<Inner>, peer: EndpointId, kind: Kind, est: Estab
         blobs_in: Mutex::new(HashMap::new()),
         wanted: Mutex::new(HashSet::new()),
         ended: Notify::new(),
+        attend: Mutex::new(Attend::Unknown),
+        their_open: Mutex::new(HashSet::new()),
+        last_in: Mutex::new(Instant::now()),
+        beats: AtomicBool::new(false),
+        busy: AtomicBool::new(false),
+        owed_summon: Mutex::new(None),
     });
+    // As a guest: whether we have the notebook open is the very first thing the owner hears
+    // (by it, it tells us from a guest before 0.49, which counts as in while connected).
+    let first_open = match &kind {
+        Kind::Host { notebook, .. } if !inner.like_048 => {
+            let open = inner.open_here(notebook);
+            session.send(Inner::attend_msg(notebook, open));
+            Some((notebook.clone(), open))
+        }
+        _ => None,
+    };
     if !inner.register(&session) {
         conn.close(2u32.into(), b"duplicate");
         return Ok(());
+    }
+    // (Opened or closed meanwhile: it wasn't in the map to be told.)
+    if let Some((nb, open)) = first_open
+        && inner.open_here(&nb) != open
+    {
+        session.send(Inner::attend_msg(&nb, !open));
     }
     match &kind {
         Kind::Own => {
@@ -1620,22 +1828,50 @@ async fn run_session(inner: Arc<Inner>, peer: EndpointId, kind: Kind, est: Estab
             for (notebook, guest) in inner.my_leads() {
                 session.send(Msg::Live(proto::encode(&Live::Lead { notebook, guest, on: true })));
             }
+            // The notebooks open here (our guests hear whether the person is in one).
+            for nb in inner.open_set() {
+                session.send(Inner::attend_msg(&nb, true));
+            }
         }
-        Kind::Guest { invite, notebook, .. } => {
-            (inner.emit)(Event::GuestJoined { invite: invite.clone(), notebook: notebook.clone(), name: session.name(), device: session.id() });
-            inner.relay_guests();
-            // Led (all guests, or it before it went): it follows again at once.
-            inner.tell_lead(&session, notebook, None);
+        Kind::Guest { notebook, .. } => {
+            // In the notebook once it says it has it open (an older guest: at its first message;
+            // see `Inner::on_msg`). Whether we are in it, for its "Geteilt mit mir".
+            if inner.open_mine(notebook) {
+                session.send(Inner::attend_msg(notebook, true));
+            }
+            // Summoned by name before its session was up.
+            let early = {
+                let mut early = inner.early_summons.lock().expect("early");
+                let now = Instant::now();
+                early.retain(|(_, o)| o.until > now);
+                early.iter().position(|(p, o)| *p == peer && o.notebook == *notebook).map(|i| early.remove(i).1)
+            };
+            if let Some(o) = early {
+                *session.owed_summon.lock().expect("summon") = Some(o);
+            }
         }
-        Kind::Host { notebook, .. } => (inner.emit)(Event::HostOnline { notebook: notebook.clone(), online: true }),
+        Kind::Host { notebook, .. } => {
+            (inner.emit)(Event::HostOnline { notebook: notebook.clone(), online: true });
+            // Our own devices: an invite "für eine Person" lets them in too.
+            if !inner.like_048 {
+                session.send(Msg::Live(proto::encode(&Live::Household { devices: inner.device_ids() })));
+            }
+        }
     }
     // A shared browser page: its announcement, and its pictures on streams of their own.
     inner.web_session_started(&session);
     let frames = tokio::spawn(web::read_frames(inner.clone(), session.clone()));
     // Writer.
+    let (w_inner, w_conn) = (inner.clone(), conn.clone());
     let writer = tokio::spawn(async move {
         while let Some(m) = rx.recv().await {
+            while w_inner.hold_writes.load(Ordering::SeqCst) {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
             if proto::write_msg(&mut send, &m).await.is_err() {
+                // A session that can't send any more only seems alive (the peer would wait for
+                // our news forever): both ends start over.
+                w_conn.close(7u32.into(), b"write failed");
                 break;
             }
         }
@@ -1645,11 +1881,14 @@ async fn run_session(inner: Arc<Inner>, peer: EndpointId, kind: Kind, est: Estab
     let dg_session = session.clone();
     let datagrams = tokio::spawn(async move {
         while let Ok(d) = dg_session.conn.read_datagram().await {
+            dg_session.heard_now();
             if let Ok(live) = proto::decode::<Live>(&d) {
                 dg_inner.on_live(&dg_session, live);
             }
         }
     });
+    // "Still here" every few seconds; a peer that beats and falls silent has a stalled link.
+    let beats = tokio::spawn(beat_loop(inner.clone(), session.clone()));
     // Start: tell the peer what we have.
     let notebooks: Vec<String> = match kind.scope() {
         Some(nb) => vec![nb.to_string()],
@@ -1662,18 +1901,47 @@ async fn run_session(inner: Arc<Inner>, peer: EndpointId, kind: Kind, est: Estab
     // Reader.
     loop {
         let msg = tokio::select! {
-            m = proto::read_msg(&mut recv) => m,
+            m = proto::read_msg_with(&mut recv, || session.heard_now()) => m,
             _ = inner.shutdown.notified() => break,
         };
         let Ok(msg) = msg else { break };
+        session.busy.store(true, Ordering::SeqCst);
         inner.on_msg(&session, msg);
+        session.busy.store(false, Ordering::SeqCst);
+        session.heard_now();
     }
     writer.abort();
     datagrams.abort();
     frames.abort();
+    beats.abort();
     conn.close(0u32.into(), b"bye");
     inner.unregister(&session);
     Ok(())
+}
+
+/// Beats to the peer of `s` and watches its beats: a peer that beat once and then stays silent
+/// (no frame, no piece of one, no datagram) for [`Inner::stall_after`] while we aren't busy with
+/// one of its frames has a stalled link. Its connection is closed; the loops dial again and the
+/// new session catches up (a guest's view froze before, while its app still worked).
+async fn beat_loop(inner: Arc<Inner>, s: Arc<Session>) {
+    if inner.like_048 {
+        return;
+    }
+    let every = (inner.stall_after / 5).max(Duration::from_millis(200));
+    let beat = proto::encode(&Live::Beat);
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(every) => {}
+            _ = inner.shutdown.notified() => return,
+        }
+        s.send(Msg::Live(beat.clone()));
+        let silent = s.last_in.lock().expect("last_in").elapsed();
+        if s.beats.load(Ordering::SeqCst) && !s.busy.load(Ordering::SeqCst) && silent > inner.stall_after {
+            crate::service::log_file(&format!("Verbindung zu {} hängt ({} s still): neu verbinden", s.name(), silent.as_secs()));
+            s.conn.close(6u32.into(), b"stalled");
+            return;
+        }
+    }
 }
 
 /// Announces notebooks that changed here.
@@ -1903,21 +2171,20 @@ impl Inner {
         for s in sessions {
             s.conn.close(5u32.into(), b"removed");
             self.web_session_ended(&s);
-            if let Kind::Guest { invite, notebook, .. } = &s.kind {
-                (self.emit)(Event::GuestLeft { invite: invite.clone(), notebook: notebook.clone(), device: s.id() });
-            }
+            self.guest_gone(&s, false);
         }
         self.relay_guests();
         Ok(())
     }
 
-    /// Our guests (connected and waiting) to our own devices: the tablet sees the laptop's.
+    /// Our guests (in the notebook, and waiting) to our own devices: the tablet sees the laptop's.
     fn relay_guests(&self) {
         let guests: Vec<RemoteGuest> = self
             .sessions
             .lock()
             .expect("sessions")
             .values()
+            .filter(|s| s.present())
             .filter_map(|s| match &s.kind {
                 Kind::Guest { invite, notebook, role } => Some(RemoteGuest { invite: invite.clone(), notebook: notebook.clone(), name: s.name(), device: s.id(), write: *role == Role::ReadWrite }),
                 _ => None,
@@ -1930,19 +2197,26 @@ impl Inner {
         }
     }
 
-    /// An own device's guests changed: kept, and told as guests coming and going.
+    /// An own device's guests changed: kept, and told as guests coming and going. Its first list
+    /// (it just connected) only fills the list: those guests were there already.
     fn on_remote_guests(&self, from: EndpointId, guests: Vec<RemoteGuest>, waiting: Vec<RemoteGuest>) {
-        let (old_g, old_w) = self.remote.lock().expect("remote").insert(from, (guests.clone(), waiting.clone())).unwrap_or_default();
-        self.tell_remote_changes(&old_g, &old_w, &guests, &waiting);
+        let old = self.remote.lock().expect("remote").insert(from, (guests.clone(), waiting.clone()));
+        let quiet = old.is_none();
+        let (old_g, old_w) = old.unwrap_or_default();
+        self.tell_remote_changes(&old_g, &old_w, &guests, &waiting, quiet);
     }
 
-    fn tell_remote_changes(&self, old_g: &[RemoteGuest], old_w: &[RemoteGuest], guests: &[RemoteGuest], waiting: &[RemoteGuest]) {
+    fn tell_remote_changes(&self, old_g: &[RemoteGuest], old_w: &[RemoteGuest], guests: &[RemoteGuest], waiting: &[RemoteGuest], quiet: bool) {
         let same = |a: &RemoteGuest, b: &RemoteGuest| a.device == b.device && a.invite == b.invite;
         for g in guests.iter().filter(|g| !old_g.iter().any(|o| same(o, g))) {
-            (self.emit)(Event::GuestJoined { invite: g.invite.clone(), notebook: g.notebook.clone(), name: g.name.clone(), device: g.device.clone() });
+            (self.emit)(Event::GuestJoined { invite: g.invite.clone(), notebook: g.notebook.clone(), name: g.name.clone(), device: g.device.clone(), quiet });
         }
         for o in old_g.iter().filter(|o| !guests.iter().any(|g| same(o, g))) {
-            (self.emit)(Event::GuestLeft { invite: o.invite.clone(), notebook: o.notebook.clone(), device: o.device.clone() });
+            (self.emit)(Event::GuestLeft { invite: o.invite.clone(), notebook: o.notebook.clone(), device: o.device.clone(), quiet });
+        }
+        // Still there, but renamed or with other rights: the lists must show it too.
+        if guests.iter().any(|g| old_g.iter().any(|o| same(o, g) && o != g)) || waiting.iter().any(|w| old_w.iter().any(|o| same(o, w) && o != w)) {
+            (self.emit)(Event::GuestsChanged);
         }
         for w in waiting.iter().filter(|w| !old_w.iter().any(|o| same(o, w))) {
             (self.emit)(Event::GuestWaiting { invite: w.invite.clone(), notebook: w.notebook.clone(), name: w.name.clone(), device: w.device.clone(), on: true });
@@ -1981,6 +2255,12 @@ impl Inner {
                     return false;
                 }
                 old.conn.close(2u32.into(), b"replaced");
+                // A guest's new connection carries on where the old one was (in the notebook or
+                // not): no "gone" and "here again" for a mere reconnect.
+                let was = *old.attend.lock().expect("attend");
+                if was != Attend::Unknown {
+                    *s.attend.lock().expect("attend") = was;
+                }
             }
             map.insert(s.key(), s.clone())
         };
@@ -2013,16 +2293,21 @@ impl Inner {
             match &s.kind {
                 Kind::Own => {
                     (self.emit)(Event::DeviceOffline { id: s.id() });
-                    // Its guests aren't ours to show any more.
-                    if let Some((g, w)) = self.remote.lock().expect("remote").remove(&s.peer) {
-                        self.tell_remote_changes(&g, &w, &[], &[]);
+                    // Its guests aren't ours to show any more (they didn't leave: quietly).
+                    let gone = self.remote.lock().expect("remote").remove(&s.peer);
+                    if let Some((g, w)) = gone {
+                        self.tell_remote_changes(&g, &w, &[], &[], true);
                     }
                     // The guests it led here are free (it leads them again when it comes back).
                     self.drop_leads_of(s.peer);
+                    // Whether the person is in a notebook may have changed with it.
+                    let open: Vec<String> = s.their_open.lock().expect("open").drain().collect();
+                    for nb in open {
+                        self.tell_guests_open(&nb);
+                    }
                 }
-                Kind::Guest { invite, notebook, .. } => {
-                    (self.emit)(Event::GuestLeft { invite: invite.clone(), notebook: notebook.clone(), device: s.id() });
-                    self.relay_guests();
+                Kind::Guest { .. } => {
+                    self.guest_gone(s, false);
                 }
                 Kind::Host { notebook, .. } => {
                     (self.emit)(Event::HostOnline { notebook: notebook.clone(), online: false });
@@ -2031,6 +2316,179 @@ impl Inner {
                 }
             }
         }
+    }
+
+    // --- who has a notebook open ([`Live::Attend`]) --------------------------------------------
+
+    fn attend_msg(nb: &str, open: bool) -> Msg {
+        Msg::Live(proto::encode(&Live::Attend { notebook: nb.to_string(), open }))
+    }
+
+    /// The notebooks this device's apps have open.
+    fn open_set(&self) -> HashSet<String> {
+        self.open_by.lock().expect("open").values().flatten().cloned().collect()
+    }
+
+    /// One of this device's apps has `nb` open.
+    fn open_here(&self, nb: &str) -> bool {
+        self.open_by.lock().expect("open").values().any(|s| s.contains(nb))
+    }
+
+    /// This device or one of its own devices has `nb` open (what our guests hear).
+    fn open_mine(&self, nb: &str) -> bool {
+        self.open_here(nb) || self.sessions.lock().expect("sessions").values().any(|s| s.kind == Kind::Own && s.their_open.lock().expect("open").contains(nb))
+    }
+
+    /// Whether `nb` is open here changed: own devices and the owner (we are its guest) hear
+    /// whether this device has it open, our guests whether the person has (here or elsewhere).
+    fn tell_open(&self, nb: &str) {
+        if self.like_048 {
+            return;
+        }
+        let (here, mine) = (self.open_here(nb), self.open_mine(nb));
+        for s in self.sessions_for(nb) {
+            s.send(Self::attend_msg(nb, if matches!(s.kind, Kind::Guest { .. }) { mine } else { here }));
+        }
+    }
+
+    /// An own device opened or closed `nb` (or went): our guests in it hear whether the person
+    /// still has it open.
+    fn tell_guests_open(&self, nb: &str) {
+        let mine = self.open_mine(nb);
+        for s in self.sessions_for(nb).into_iter().filter(|s| matches!(s.kind, Kind::Guest { .. })) {
+            s.send(Self::attend_msg(nb, mine));
+        }
+    }
+
+    /// A peer says whether it has `nb` open: a guest of ours comes into the notebook or leaves
+    /// it; an own device's or the owner's is kept (our guests hear the person's; the app's
+    /// "Geteilt mit mir" shows the owner's).
+    fn on_attend(&self, s: &Arc<Session>, nb: String, open: bool) {
+        if !s.kind.covers(&nb) {
+            return;
+        }
+        if matches!(s.kind, Kind::Guest { .. }) {
+            self.set_attend(s, if open { Attend::Open } else { Attend::Closed });
+            return;
+        }
+        let changed = {
+            let mut o = s.their_open.lock().expect("open");
+            if open { o.insert(nb.clone()) } else { o.remove(&nb) }
+        };
+        if !changed {
+            return;
+        }
+        match s.kind {
+            Kind::Own => self.tell_guests_open(&nb),
+            _ => (self.emit)(Event::GuestsChanged),
+        }
+    }
+
+    /// Guest session `s` is in the notebook from now on, or no longer: announced (unless it is
+    /// back after a change of rights), listed on own devices, led and summoned as it comes in.
+    fn set_attend(&self, s: &Arc<Session>, new: Attend) {
+        let was = std::mem::replace(&mut *s.attend.lock().expect("attend"), new);
+        if was.present() == new.present() {
+            return;
+        }
+        let Kind::Guest { invite, notebook, .. } = &s.kind else { return };
+        if new.present() {
+            let quiet = {
+                let mut q = self.quiet_return.lock().expect("quiet");
+                let now = Instant::now();
+                q.retain(|_, until| *until > now);
+                q.remove(&s.key()).is_some()
+            };
+            (self.emit)(Event::GuestJoined { invite: invite.clone(), notebook: notebook.clone(), name: s.name(), device: s.id(), quiet });
+            self.relay_guests();
+            // Led (all guests, or it before it went): it follows at once.
+            self.tell_lead(s, notebook, None);
+            self.pay_summon(s);
+        } else {
+            (self.emit)(Event::GuestLeft { invite: invite.clone(), notebook: notebook.clone(), device: s.id(), quiet: false });
+            self.relay_guests();
+        }
+    }
+
+    /// Guest session `s` is gone (closed here or by it): if it was in the notebook, it left.
+    fn guest_gone(&self, s: &Session, quiet: bool) {
+        let was = std::mem::replace(&mut *s.attend.lock().expect("attend"), Attend::Closed);
+        if let Kind::Guest { invite, notebook, .. } = &s.kind
+            && was.present()
+        {
+            (self.emit)(Event::GuestLeft { invite: invite.clone(), notebook: notebook.clone(), device: s.id(), quiet });
+            self.relay_guests();
+        }
+    }
+
+    // --- summons ------------------------------------------------------------------------------
+
+    /// Brings `s`'s view to `viewport` on `sheet`: now, or — a guest that hasn't got the notebook
+    /// yet (just joined) or hasn't opened it — right after it has (for a while).
+    fn summon_session(&self, s: &Session, nb: &str, sheet: &str, viewport: [f32; 4]) {
+        *s.owed_summon.lock().expect("summon") = Some(OwedSummon { notebook: nb.to_string(), sheet: sheet.to_string(), viewport, until: Instant::now() + SUMMON_WAIT });
+        self.pay_summon(s);
+    }
+
+    /// Sends `s` the summons it waits for, if it can come now (see [`Inner::summon_session`]).
+    fn pay_summon(&self, s: &Session) {
+        let ready = match s.kind {
+            Kind::Guest { .. } => {
+                let nb = match s.owed_summon.lock().expect("summon").as_ref() {
+                    Some(o) => o.notebook.clone(),
+                    None => return,
+                };
+                // Sent after the notebook's updates (one stream, in order): never before its page.
+                s.present() && s.their.lock().expect("their").get(&(nb, DocKey::Index)).is_some_and(|v| !v.is_empty())
+            }
+            _ => true,
+        };
+        let mut owed = s.owed_summon.lock().expect("summon");
+        if owed.as_ref().is_some_and(|o| o.until < Instant::now()) {
+            *owed = None;
+        }
+        if ready && let Some(o) = owed.take() {
+            s.send(Msg::Summon { notebook: o.notebook, sheet: o.sheet, viewport: o.viewport });
+        }
+    }
+
+    /// The owner (or an own device) summons this view: to the app now, or — its page isn't here
+    /// yet (just joined, a page just added) — as soon as it is (for a while). The newest per
+    /// notebook wins.
+    fn summoned(&self, device: String, notebook: String, sheet: String, viewport: [f32; 4]) {
+        if self.has_page(&notebook, &sheet) {
+            (self.emit)(Event::Summoned { device, notebook, sheet, viewport });
+            return;
+        }
+        let mut held = self.held.lock().expect("held");
+        held.retain(|h| h.notebook != notebook);
+        held.push(HeldSummon { device, notebook, sheet, viewport, until: Instant::now() + HOLD_SUMMON });
+    }
+
+    /// `nb` changed here: a summons held for it goes to the app once its page is here.
+    fn release_held(&self, nb: &str) {
+        let h = {
+            let mut held = self.held.lock().expect("held");
+            let now = Instant::now();
+            held.retain(|h| h.until > now);
+            match held.iter().position(|h| h.notebook == nb) {
+                Some(i) => held.remove(i),
+                None => return,
+            }
+        };
+        if self.has_page(&h.notebook, &h.sheet) {
+            (self.emit)(Event::Summoned { device: h.device, notebook: h.notebook, sheet: h.sheet, viewport: h.viewport });
+        } else {
+            let mut held = self.held.lock().expect("held");
+            if !held.iter().any(|x| x.notebook == h.notebook) {
+                held.push(h);
+            }
+        }
+    }
+
+    /// Notebook `nb` is here and has page `sheet` (the app can show it).
+    fn has_page(&self, nb: &str, sheet: &str) -> bool {
+        self.lib.load_notebook(nb).is_ok_and(|n| n.sheet_specs().contains_key(sheet))
     }
 
     fn ensure_dial_loop(self: &Arc<Self>, id: EndpointId) {
@@ -2070,7 +2528,36 @@ impl Inner {
         let info = DeviceInfo { id: d.id.clone(), name: d.name.clone(), online: false, last_seen: d.last_seen };
         st.devices.push(d);
         let _ = st.save_devices();
+        drop(st);
+        // Owners of notebooks we joined "für eine Person" let the new device in too.
+        let household = proto::encode(&Live::Household { devices: self.device_ids() });
+        for s in self.sessions.lock().expect("sessions").values().filter(|s| matches!(s.kind, Kind::Host { .. })) {
+            s.send(Msg::Live(household.clone()));
+        }
         info
+    }
+
+    /// Our own paired devices' ids.
+    fn device_ids(&self) -> Vec<String> {
+        self.state.lock().expect("state").devices.iter().map(|d| d.id.clone()).collect()
+    }
+
+    /// A guest of ours tells its own devices: kept for an invite "für eine Person" it is in
+    /// (they may come in with it too; never more than a few).
+    fn on_household(&self, s: &Session, devices: Vec<String>) {
+        let Kind::Guest { invite, .. } = &s.kind else { return };
+        let me = s.id();
+        let mut st = self.state.lock().expect("state");
+        let Some(r) = st.invites.iter_mut().find(|r| r.id == *invite && r.person && r.members.contains(&me)) else { return };
+        let before = r.household.len();
+        for d in devices.into_iter().filter(|d| parse_id(d).is_ok() && *d != me) {
+            if !r.household.contains(&d) && r.household.len() < 16 {
+                r.household.push(d);
+            }
+        }
+        if r.household.len() != before {
+            let _ = st.save_invites();
+        }
     }
 
     fn device_info(&self, id: &EndpointId, online: bool) -> DeviceInfo {
@@ -2104,6 +2591,11 @@ impl Inner {
         if rec.members.contains(&dev) {
             return Ok(false);
         }
+        // "Für eine Person": after its first device, only that person's own devices (they skip
+        // approval and PIN: the person was let in).
+        if rec.person && !rec.members.is_empty() {
+            return if rec.household.contains(&dev) { Ok(false) } else { Err(ONE_PERSON.into()) };
+        }
         if rec.single && !rec.members.is_empty() {
             return Err("Diese Einladung wurde schon benutzt".into());
         }
@@ -2124,6 +2616,9 @@ impl Inner {
         let Some(r) = st.invites.iter_mut().find(|r| r.id == invite) else { return Err("Einladung unbekannt".into()) };
         if r.members.contains(&dev) {
             return Ok(());
+        }
+        if r.person && !r.members.is_empty() && !r.household.contains(&dev) {
+            return Err(ONE_PERSON.into());
         }
         if r.single && !r.members.is_empty() {
             return Err("Diese Einladung wurde schon benutzt".into());
@@ -2232,10 +2727,20 @@ impl Inner {
                 self.send_missing(&s, &mine, &known);
             }
             s.send(Msg::Announce { state: mine.clone(), want_reply: true });
+            self.pay_summon(&s);
         }
     }
 
     fn on_msg(&self, s: &Arc<Session>, msg: Msg) {
+        // A guest's first message tells its kind: one that says whether it has the notebook open
+        // (0.49 on) is in only while it has; one that starts with anything else is older and in
+        // while connected, as it always was.
+        if matches!(s.kind, Kind::Guest { .. }) && *s.attend.lock().expect("attend") == Attend::Unknown {
+            let says = matches!(&msg, Msg::Live(b) if matches!(proto::decode::<Live>(b), Ok(Live::Attend { .. })));
+            if !says {
+                self.set_attend(s, Attend::Legacy);
+            }
+        }
         match msg {
             Msg::Announce { state, want_reply } => self.on_announce(s, state, want_reply),
             Msg::Updates { notebook, doc, data } => self.on_updates(s, notebook, doc, data),
@@ -2249,7 +2754,7 @@ impl Inner {
             Msg::Follow { on } if s.kind == Kind::Own => (self.emit)(Event::FollowRequest { device: s.id(), on }),
             // Only the owner (or an own device) may move this view, and only in its notebook.
             Msg::Summon { notebook, sheet, viewport } if (s.kind == Kind::Own || matches!(s.kind, Kind::Host { .. })) && s.kind.covers(&notebook) => {
-                (self.emit)(Event::Summoned { device: s.id(), notebook, sheet, viewport })
+                self.summoned(s.id(), notebook, sheet, viewport)
             }
             Msg::Shot if s.kind == Kind::Own => (self.emit)(Event::ScreenshotRequest { device: s.id() }),
             Msg::LatexRequest { id, png } if s.kind == Kind::Own => (self.emit)(Event::LatexRequest { device: s.id(), id, png }),
@@ -2296,6 +2801,8 @@ impl Inner {
         if !mine.index.is_empty() {
             self.want_missing_blobs(s, &nb);
         }
+        // A summons waiting for this guest to have the notebook: right after its updates.
+        self.pay_summon(s);
     }
 
     fn on_updates(&self, s: &Arc<Session>, nb: String, doc: DocKey, data: Vec<u8>) {
@@ -2324,6 +2831,8 @@ impl Inner {
                 };
                 (self.emit)(Event::RemoteChanged { notebook: nb.clone(), index, sheets });
                 self.mark_dirty(&nb);
+                // A summons that came before its page: the page may be here now.
+                self.release_held(&nb);
                 match &doc {
                     DocKey::Index => self.want_missing_blobs(s, &nb),
                     // A sheet that changed may carry new images.
@@ -2686,8 +3195,12 @@ impl Inner {
             Live::Summon { notebook, sheet, viewport, guest } if s.kind == Kind::Own => {
                 let only = guest.as_deref().and_then(|g| parse_id(g).ok());
                 for g in self.sessions_for(&notebook) {
-                    if matches!(g.kind, Kind::Guest { .. }) && only.is_none_or(|d| g.peer == d) {
-                        g.send(Msg::Summon { notebook: notebook.clone(), sheet: sheet.clone(), viewport });
+                    let to = match only {
+                        Some(d) => g.peer == d && matches!(g.kind, Kind::Guest { .. }),
+                        None => g.present(),
+                    };
+                    if to {
+                        self.summon_session(&g, &notebook, &sheet, viewport);
                     }
                 }
             }
@@ -2721,6 +3234,10 @@ impl Inner {
             }
             Live::WebWatch { notebook, id, on } if s.kind.covers(&notebook) && !matches!(s.kind, Kind::Host { .. }) => self.on_web_watch(s, notebook, id, on),
             Live::WebInput { notebook, id, input } if s.kind.covers(&notebook) => self.on_web_input(s, notebook, id, input),
+            Live::Attend { notebook, open } => self.on_attend(s, notebook, open),
+            // (Any frame counts as heard; a beat also says the peer beats.)
+            Live::Beat => s.beats.store(true, Ordering::SeqCst),
+            Live::Household { devices } if matches!(s.kind, Kind::Guest { .. }) => self.on_household(s, devices),
             _ => {}
         }
     }

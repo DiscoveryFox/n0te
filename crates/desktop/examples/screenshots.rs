@@ -247,6 +247,7 @@ fn main() {
         pin: pin.map(Into::into),
         members,
         banned: vec![],
+        person: false,
     };
     h.app.share = Some(vec![invite("inv-rw", true, None, 1, 1), invite("inv-ro", false, Some("4821"), 1, 2)]);
     h.app.invite_open = Some("inv-ro".into());

@@ -79,8 +79,36 @@ object SyncHub : SyncListener {
     private val listeners = CopyOnWriteArrayList<(FfiSyncEvent) -> Unit>()
     /** The notebook open right now (an open request for another one starts it). */
     @Volatile var openNotebook: String? = null
-    /** Every notebook on screen (two side by side); [openNotebook] is the main one. */
+    /**
+     * Every notebook on screen (two side by side); [openNotebook] is the main one. The engine
+     * hears it: as a guest, having a joined notebook open is being "in" it (the owner sees the
+     * guest, "… ist dazugekommen"); merely running n0te syncs in the background, unseen.
+     */
     @Volatile var openNotebooks: Set<String> = emptySet()
+        set(v) {
+            field = v
+            // None open while the screen merely pauses (the settings, a picker, the screen off):
+            // told after a grace, not at once (the owner saw the guest come and go each time).
+            N0te.main.removeCallbacks(tellLater)
+            if (v.isEmpty()) N0te.main.postDelayed(tellLater, 30_000) else tellOpen()
+        }
+    private val tellLater = Runnable { tellOpen() }
+    private var told: List<String>? = null
+
+    /** The notebook screen closed for good: the engine hears at once. */
+    fun closedNow() {
+        N0te.main.removeCallbacks(tellLater)
+        tellOpen()
+    }
+
+    /** Tells the engine which notebooks are open here (in order: the I/O thread). */
+    private fun tellOpen() {
+        val e = engine ?: return
+        val list = openNotebooks.toList().sorted()
+        if (list == told) return
+        told = list
+        N0te.io.execute { runCatching { e.setOpen(list) } }
+    }
     /**
      * The notebook screen in front, which can open a notebook asked for from outside (the
      * laptop's LIVE, a summon) in its main pane: true when it did. Main thread.
@@ -119,7 +147,7 @@ object SyncHub : SyncListener {
             val r = runCatching { SyncEngine.start(N0te.root.path, Settings.displayName.also { startedName = it }, this) }
             N0te.main.post {
                 starting = false
-                r.onSuccess { engine = it; startError = null; attempts = 0; refreshDevices(); refreshGuests(); N0te.io.execute { runCatching { it.setShareView(Settings.shareView) } }; PersonName.apply(); watchNetwork(it) }
+                r.onSuccess { engine = it; startError = null; attempts = 0; refreshDevices(); refreshGuests(); told = null; tellOpen(); N0te.io.execute { runCatching { it.setShareView(Settings.shareView) } }; PersonName.apply(); watchNetwork(it) }
                     .onFailure { e ->
                         Log.w(N0te.TAG, "sync engine: ${e.message}")
                         startError = e.message ?: e.toString()
@@ -136,12 +164,18 @@ object SyncHub : SyncListener {
     private fun watchNetwork(e: SyncEngine) {
         val cm = app.getSystemService(android.net.ConnectivityManager::class.java) ?: return
         fun tell(metered: Boolean) = N0te.io.execute { runCatching { e.setMetered(metered) } }
+        // iroh can't see network changes on Android: told here, connections find their way
+        // again at once (a guest's view stood still for minutes after Wi-Fi → mobile data).
+        fun changed() = N0te.io.execute { runCatching { e.networkChange() } }
         tell(cm.isActiveNetworkMetered)
         runCatching {
             cm.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
                 override fun onCapabilitiesChanged(n: android.net.Network, caps: android.net.NetworkCapabilities) {
                     tell(!caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
                 }
+                override fun onAvailable(n: android.net.Network) = changed()
+                override fun onLost(n: android.net.Network) = changed()
+                override fun onLinkPropertiesChanged(n: android.net.Network, lp: android.net.LinkProperties) = changed()
             })
         }.onFailure { Log.w(N0te.TAG, "network callback: ${it.message}") }
     }
@@ -198,7 +232,8 @@ object SyncHub : SyncListener {
                 // Kept here too: a notebook opened while led follows at once.
                 is FfiSyncEvent.Led -> led = if (event.on) led + (event.notebook to event.device) else led - event.notebook
                 // HostOnline: as a guest, the chip "Gast bei …" shows whether the owner is reachable.
-                is FfiSyncEvent.GuestJoined, is FfiSyncEvent.GuestLeft, is FfiSyncEvent.RoleChanged, is FfiSyncEvent.AccessRevoked, is FfiSyncEvent.HostOnline -> refreshGuests()
+                // GuestsChanged: names, rights, whether an owner is in a joined notebook (the library's "Geteilt mit mir").
+                is FfiSyncEvent.GuestJoined, is FfiSyncEvent.GuestLeft, is FfiSyncEvent.GuestsChanged, is FfiSyncEvent.RoleChanged, is FfiSyncEvent.AccessRevoked, is FfiSyncEvent.HostOnline -> refreshGuests()
                 is FfiSyncEvent.Summoned -> if (openNotebook != event.notebook && event.notebook !in openNotebooks) {
                     // Brought to the owner while elsewhere: open that notebook there.
                     pendingSummon = event

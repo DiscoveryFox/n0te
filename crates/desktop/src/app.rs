@@ -59,8 +59,11 @@ const BIG_SHEET_BYTES: u64 = 512 * 1024;
 pub struct Polled {
     pub devices: Vec<live::Device>,
     pub guests: Vec<live::Guest>,
-    pub joined: Vec<live::Joined>,
+    /// Every notebook joined, also revoked ones ([`App::shared_with_me`]).
+    pub joined: Vec<live::SharedNb>,
     pub waiting: Vec<live::Guest>,
+    /// [`App::guests_gen`] when the poll started: older than a fresh look since, it is dropped.
+    pub generation: u64,
     /// Per notebook how far it got to the other devices (asked only while the library shows).
     pub marks: Option<HashMap<String, live::SyncMark>>,
     /// Whom this device leads in the notebooks on screen ([`App::leading`]).
@@ -214,6 +217,10 @@ pub enum Message {
     ShowHistory(bool),
     Restore(u64),
     Invite(bool, u64),
+    /// The next invite: for one person (true) or for everyone with the link.
+    InvitePerson(bool),
+    /// "Geteilt mit mir": a taken back notebook out of the list (the copy here stays).
+    LeaveShared(String),
     Revoke(String),
     CopyText(String),
     StartJoin,
@@ -587,6 +594,31 @@ pub struct App {
     /// Summoned into a notebook that wasn't open: it was opened; this is where to go (notebook,
     /// sheet, view, who) once its view knows its size.
     pub pending_summon: Option<(String, String, [f32; 4], String)>,
+    /// Since when [`App::pending_summon`] waits (it is tried each second for a while).
+    pending_summon_at: Option<Instant>,
+    /// Every notebook joined as a guest, also revoked ones (the library's "Geteilt mit mir").
+    pub shared_with_me: Vec<live::SharedNb>,
+    /// Counts up with every fresh look at the guests: a poll started before can't put an older
+    /// list back (a guest then showed only 10 s later, or vanished again).
+    guests_gen: u64,
+    /// The notebooks on screen as last told to the sync service (None: tell again). As a guest,
+    /// having a joined notebook open is being "in" it.
+    open_told: Option<Vec<String>>,
+    /// When the sync session last said anything, and whether it beats (0.49 services do).
+    live_at: Instant,
+    live_beats: bool,
+    /// Joined notebooks on screen whose owner went: "wieder verbunden" (and a fresh read) when
+    /// it is back.
+    pub host_lost: std::collections::HashSet<String>,
+    /// Joined but not here yet: opened once it arrives.
+    pub join_open: Option<String>,
+    /// Joining: what happens meanwhile ("Verbinde …", "Warte, bis … dich hereinlässt"), shown in
+    /// the library until it is done (a toast was gone long before the owner decided).
+    pub join_busy: Option<String>,
+    /// The next invite is for one person (else for everyone with the link).
+    pub invite_person: bool,
+    /// Following another view: the pane, where it goes, the last frame (it eases there).
+    pub follow_anim: Option<(PaneKey, Camera, Instant)>,
     /// Last view each device showed: (sheet, viewport in sheet points) — jump there.
     pub last_views: std::collections::HashMap<String, (String, [f32; 4])>,
     /// How others' laser pointers look, by who points (as they told us).
@@ -773,6 +805,17 @@ impl App {
             led: HashMap::new(),
             led_moved: None,
             pending_summon: None,
+            pending_summon_at: None,
+            shared_with_me: Vec::new(),
+            guests_gen: 0,
+            open_told: None,
+            live_at: Instant::now(),
+            live_beats: false,
+            host_lost: Default::default(),
+            join_open: None,
+            join_busy: None,
+            invite_person: false,
+            follow_anim: None,
             last_views: std::collections::HashMap::new(),
             laser_looks: HashMap::new(),
             shared: Default::default(),
@@ -916,7 +959,7 @@ impl App {
             // while the pen rested.)
             if crate::mode() == crate::Mode::Tablet && self.tablet_wants_frames() { Subscription::run(crate::tablet::pen::due_ticks).map(|_| Message::Tablet(crate::tablet::Msg::Frame)) } else { Subscription::none() },
             // The frame clock: a gliding page, a found spot fading, laser pointers.
-            if self.glide.is_some() || self.lasers_moving() || crate::slides::changing(self) || matches!(&self.screen, Screen::Notebook(s) if s.panes.iter().any(|o| o.pages.flash.as_ref().is_some_and(|f| !f.done()))) {
+            if self.glide.is_some() || self.follow_anim.is_some() || self.lasers_moving() || crate::slides::changing(self) || matches!(&self.screen, Screen::Notebook(s) if s.panes.iter().any(|o| o.pages.flash.as_ref().is_some_and(|f| !f.done()))) {
                 iced::window::frames().map(Message::Glide)
             } else {
                 Subscription::none()
@@ -1281,6 +1324,7 @@ impl App {
                 let Screen::Notebook(s) = &mut self.screen else { return Task::none() };
                 let speaks = s.owner(&s.id) == Some(s.key());
                 let id = s.id.clone();
+                let key = s.key();
                 let o = &mut ***s;
                 let before = o.camera;
                 // Slide mode: the view stays on the slide; pulled past it, it turns.
@@ -1298,6 +1342,10 @@ impl App {
                 }
                 // Moved by hand (not resized): following ends (it would snap back). Led by the
                 // owner, it doesn't: the view goes back to the owner's when the hand lets go.
+                // The hand wins over a view easing to someone else's (no tug of war).
+                if before.viewport == c.viewport && self.follow_anim.is_some_and(|a| a.0 == key) {
+                    self.follow_anim = None;
+                }
                 if speaks && before.viewport == c.viewport && self.led.contains_key(&id) {
                     self.led_moved = Some(Instant::now());
                 } else if speaks && before.viewport == c.viewport && self.follow_host.take().is_some() {
@@ -1681,6 +1729,7 @@ impl App {
                     }
                 }
                 self.send_lasers();
+                self.follow_step(now);
                 return self.glide_step(now);
             }
             Message::Language(l) => {
@@ -1860,6 +1909,21 @@ impl App {
                 if self.led_moved.is_some_and(|t| t.elapsed().as_millis() > 600) {
                     self.back_to_leader();
                 }
+                // The service hears which notebooks are open here (a guest is "in" one only then).
+                self.keep_session();
+                // A summons that couldn't be shown yet (the page wasn't laid out): again, a while.
+                if let Some((nb, sheet, r, name)) = self.pending_summon.clone() {
+                    if self.pending_summon_at.is_some_and(|t| t.elapsed().as_secs() > 20) {
+                        self.pending_summon = None;
+                        self.pending_summon_at = None;
+                    } else if let Some(key) = self.pane_showing(&nb)
+                        && self.in_pane(key, |app| app.summoned_to(&sheet, r)) == Some(true)
+                    {
+                        self.pending_summon = None;
+                        self.pending_summon_at = None;
+                        self.say(trf("{} hat dich zu sich geholt", &[&name]));
+                    }
+                }
                 // The toast goes by itself (Android's flash): longer with "Öffnen" or "Rückgängig".
                 if let (Some(said), Some(at)) = (&self.status, self.status_at) {
                     let action = self.last_export.is_some() || self.undo_delete.is_some() || self.tablet.snipped.is_some();
@@ -1895,11 +1959,12 @@ impl App {
                                 Screen::Notebook(s) => s.notebooks(),
                                 Screen::Library => Vec::new(),
                             };
+                            let generation = self.guests_gen;
                             poll = Task::perform(
                                 async move {
                                     let guests = live::guests();
                                     let leading = leading_in(&on_screen, &guests);
-                                    Box::new(Polled { devices: live::devices(), guests, joined: live::joined(), waiting: live::waiting(), marks: library.then(live::sync_marks), leading })
+                                    Box::new(Polled { devices: live::devices(), guests, joined: live::joined_all(), waiting: live::waiting(), generation, marks: library.then(live::sync_marks), leading })
                                 },
                                 Message::Polled,
                             );
@@ -1925,13 +1990,14 @@ impl App {
             }
             Message::Polled(p) => {
                 self.devices = p.devices;
-                if self.sync.is_some() {
+                if let Some(m) = p.marks.filter(|_| self.sync.is_some()) {
+                    self.sync_marks = m;
+                }
+                // Not if the guests were looked at afresh meanwhile (an event): this is older.
+                if self.sync.is_some() && p.generation == self.guests_gen {
                     self.guests = p.guests;
-                    self.joined = p.joined;
+                    self.set_joined(p.joined);
                     self.waiting = p.waiting;
-                    if let Some(m) = p.marks {
-                        self.sync_marks = m;
-                    }
                     self.leading = p.leading;
                 }
             }
@@ -2120,6 +2186,9 @@ impl App {
                 if rw {
                     args.push("--rw");
                 }
+                if self.invite_person {
+                    args.push("--person");
+                }
                 if days != "0" {
                     args.push("--days");
                     args.push(&days);
@@ -2134,6 +2203,13 @@ impl App {
                     }
                     Err(e) => self.say(trf("Einladen: {}", &[&e])),
                 }
+            }
+            Message::InvitePerson(on) => self.invite_person = on,
+            Message::LeaveShared(invite) => {
+                if let Err(e) = live::request(&["leave", &invite]) {
+                    self.say(trf("Entfernen: {}", &[&e]));
+                }
+                self.refresh_guests();
             }
             Message::SetRole(id, write) => {
                 match live::request(&["set-role", &id, if write { "write" } else { "read" }]) {
@@ -2170,6 +2246,8 @@ impl App {
                     let _ = self.open(&id);
                     self.say(tr("Beigetreten"));
                 } else {
+                    // It opens by itself once it arrives (unless something else is open then).
+                    self.join_open = Some(id);
                     self.say(tr("Beigetreten — das Notizbuch kommt, sobald der Besitzer erreichbar ist"));
                 }
             }
@@ -2257,7 +2335,10 @@ impl App {
                     self.say(trf("Einlass: {}", &[&e]));
                 }
                 self.refresh_guests();
-                return self.handle(Message::ShowShare(true));
+                // (From the guests panel, or the library's strip: only an open panel shows anew.)
+                if self.share.is_some() {
+                    return self.handle(Message::ShowShare(true));
+                }
             }
             Message::RemoveGuest(device) => {
                 if self.removing.as_deref() != Some(device.as_str()) {
@@ -2354,7 +2435,7 @@ impl App {
                 // The link itself, also out of a pasted sentence or its web form.
                 let link = crate::invite_in(&link).unwrap_or(link);
                 let pin = self.join_pin.take().filter(|p| !p.is_empty());
-                self.say(tr("Verbinde mit dem Besitzer …"));
+                self.join_busy = Some(tr("Verbinde mit dem Besitzer …").into());
                 // Off the UI thread: with approval the owner may take a while to let us in.
                 return Task::perform(
                     async move {
@@ -2370,6 +2451,7 @@ impl App {
                 );
             }
             Message::Joined(link, r) => {
+                self.join_busy = None;
                 match r {
                     Err(e) if e.contains("PIN") => {
                         // The invite has a PIN: the field shows, then join again.
@@ -3025,9 +3107,17 @@ impl App {
 
     /// What the sync service reports.
     fn on_live(&mut self, e: LiveEvent) -> Task<Message> {
+        self.live_at = Instant::now();
         match e {
-            LiveEvent::Hello { .. } => {
-                // Connected to the sync service: who's around, and whether guests see this view.
+            LiveEvent::Beat => {}
+            LiveEvent::Guests => self.refresh_guests(),
+            LiveEvent::Hello { beats, .. } => {
+                // Connected to the sync service: who's around, and whether guests see this view;
+                // it hears anew which notebooks are open here (a 0.48 service, still running after
+                // an update, knows nothing of that: not asked).
+                self.open_told = None;
+                self.live_beats = beats;
+                self.keep_session();
                 self.refresh_guests();
                 if !self.settings.share_view
                     && let Some(sync) = &self.sync
@@ -3038,7 +3128,18 @@ impl App {
             LiveEvent::Changed { notebook, index, sheets } => match &self.screen {
                 Screen::Notebook(s) if s.shows(&notebook) => self.refresh_open(&notebook, index, &sheets),
                 Screen::Notebook(_) => {}
-                Screen::Library => self.refresh(),
+                Screen::Library => {
+                    self.refresh();
+                    // Joined a moment ago, and now it is here: open it (as joining would have).
+                    if self.join_open.as_deref() == Some(notebook.as_str())
+                        && self.lib.load_notebook(&notebook).is_ok_and(|n| n.sheet_count() > 0)
+                    {
+                        self.join_open = None;
+                        if self.open(&notebook).is_ok() {
+                            self.say(tr("Beigetreten"));
+                        }
+                    }
+                }
             },
             LiveEvent::Online { .. } | LiveEvent::Offline { .. } | LiveEvent::Paired { .. } => {
                 // Reconnected or gone: the other app may have restarted, so nobody follows anyone
@@ -3071,7 +3172,7 @@ impl App {
                     && let Some(s) = &sheet
                 {
                     let s = s.clone();
-                    self.in_pane(owner, |app| app.look_at(&s, viewport));
+                    self.follow_to(owner, &s, viewport);
                 }
                 // Named: own device, guest or the owner; guests' frames only when wanted.
                 let guest = self.guests.iter().find(|g| g.device == device);
@@ -3100,15 +3201,12 @@ impl App {
                         marks.push(crate::pages::RemoteMark { sheet_id: sheet.clone(), rect: n0te_core::ink::Rect::new(viewport[0], viewport[1], viewport[2], viewport[3]), laser: laser.map(|l| (l[0], l[1])), name: name.clone(), laser_colour });
                     }
                 }
-                // Following the tablet: the main pane (★) shows what it shows.
-                if let (true, Some(sheet), Some(o)) = (following, &sheet, s.pane_mut(main).filter(|o| o.id == notebook))
-                    && let Some(page) = o.pages.pages.iter().find(|p| p.placed.sheet_id == *sheet).map(|p| p.placed.rect)
-                    && viewport[2] - viewport[0] > 1.0
+                // Following the tablet: the main pane (★) shows what it shows, easing there.
+                if let (true, Some(sheet)) = (following, &sheet)
+                    && s.pane(main).is_some_and(|o| o.id == notebook)
                 {
-                    let c = o.camera;
-                    let zoom = (c.viewport.width / (viewport[2] - viewport[0])).clamp(pages::MIN_ZOOM, pages::MAX_ZOOM);
-                    let (cx, cy) = (page.x0 + (viewport[0] + viewport[2]) / 2.0, page.y0 + (viewport[1] + viewport[3]) / 2.0);
-                    o.camera = o.pages.clamp(Camera { x: cx - c.viewport.width / zoom / 2.0, y: cy - c.viewport.height / zoom / 2.0, zoom, ..c });
+                    let sheet = sheet.clone();
+                    self.follow_to(main, &sheet, viewport);
                 }
             }
             LiveEvent::Stroke { device, notebook, sheet, stroke, brush, samples, done } => {
@@ -3222,12 +3320,15 @@ impl App {
                     self.live_session = Some(LiveSession { device, name, follow_them: true, they_follow: false });
                 }
             }
-            LiveEvent::Guest { name, on, device, .. } => {
+            LiveEvent::Guest { name, on, device, quiet, .. } => {
                 // Following a guest who left ends.
                 if !on && self.follow_host.as_deref() == Some(device.as_str()) {
                     self.follow_host = None;
                 }
-                self.say(if on { trf("{} ist dazugekommen", &[&name]) } else { trf("{} ist gegangen", &[&self.guests.iter().find(|g| g.device == device).map(|g| g.name.clone()).unwrap_or_else(|| tr("Ein Gast").into())]) });
+                // (Quiet: only the lists change, e.g. the tablet's guests as it connects.)
+                if !quiet {
+                    self.say(if on { trf("{} ist dazugekommen", &[&name]) } else { trf("{} ist gegangen", &[&self.guests.iter().find(|g| g.device == device).map(|g| g.name.clone()).unwrap_or_else(|| tr("Ein Gast").into())]) });
+                }
                 if !on && let Screen::Notebook(s) = &self.screen {
                     let gone = self.guests.iter().find(|g| g.device == device).map(|g| g.name.clone());
                     if let Some(gone) = gone {
@@ -3254,13 +3355,17 @@ impl App {
                     return self.handle(Message::ShowShare(true));
                 }
             }
-            LiveEvent::JoinWaiting { owner } => self.say(trf("Warte, bis {} dich hereinlässt …", &[&owner])),
+            LiveEvent::JoinWaiting { owner } => self.join_busy = Some(trf("Warte, bis {} dich hereinlässt …", &[&owner])),
             LiveEvent::Summoned { device, notebook, sheet, viewport } => {
                 let name = self.joined.iter().find(|j| j.owner == device).map(|j| j.owner_name.clone()).or_else(|| self.devices.iter().find(|d| d.id == device).map(|d| d.name.clone())).unwrap_or_else(|| tr("Der Besitzer").into());
                 // The pane that speaks for the notebook goes (the main one when it shows it twice).
                 if let Some(key) = self.pane_showing(&notebook) {
                     if self.in_pane(key, |app| app.summoned_to(&sheet, viewport)) == Some(true) {
                         self.say(trf("{} hat dich zu sich geholt", &[&name]));
+                    } else {
+                        // Its page isn't laid out yet (it just came): tried again each second.
+                        self.pending_summon = Some((notebook, sheet, viewport, name));
+                        self.pending_summon_at = Some(Instant::now());
                     }
                 } else if self.entries.iter().any(|e| e.id == notebook) || self.lib.load_notebook(&notebook).is_ok() {
                     // Not open (closed since, or never opened): opened, as the tablet does, in the
@@ -3274,6 +3379,7 @@ impl App {
                     };
                     if opened {
                         self.pending_summon = Some((notebook, sheet, viewport, name));
+                        self.pending_summon_at = Some(Instant::now());
                     }
                 }
             }
@@ -3306,8 +3412,21 @@ impl App {
             // A picture that came after its page: pages look for missing pictures every time
             // they are drawn, and this message makes them draw.
             LiveEvent::Blob { .. } => {}
-            // The chip "Gast bei …" shows whether the owner is reachable.
-            LiveEvent::Host { .. } => self.refresh_guests(),
+            // The chip "Gast bei …" shows whether the owner is reachable. Gone while its notebook
+            // is open: said (the view would only stand still); back: read afresh, said again.
+            LiveEvent::Host { notebook, on } => {
+                self.refresh_guests();
+                let owner = self.shared_with_me.iter().find(|j| j.notebook == notebook).map(|j| j.owner_name.clone()).unwrap_or_else(|| tr("Besitzer").into());
+                let shown = matches!(&self.screen, Screen::Notebook(s) if s.shows(&notebook));
+                if !on && shown && self.host_lost.insert(notebook.clone()) {
+                    self.say(trf("Verbindung zu {} unterbrochen · wird wiederhergestellt …", &[&owner]));
+                } else if on && self.host_lost.remove(&notebook) {
+                    if shown {
+                        self.refresh_open(&notebook, true, &[]);
+                    }
+                    self.say(trf("Wieder verbunden mit {}", &[&owner]));
+                }
+            }
             LiveEvent::Error { message } => self.say(format!("Sync: {message}")),
             LiveEvent::Cloud => return crate::cloud_ui::refresh(),
             LiveEvent::Disconnected => self.sync = None,
@@ -3372,8 +3491,10 @@ impl App {
     /// Who is connected around our notebooks (guests here, owners of joined ones).
     fn refresh_guests(&mut self) {
         if self.sync.is_some() {
+            // A poll on its way is older now.
+            self.guests_gen += 1;
             self.guests = live::guests();
-            self.joined = live::joined();
+            self.set_joined(live::joined_all());
             self.waiting = live::waiting();
             let on_screen = match &self.screen {
                 Screen::Notebook(s) => s.notebooks(),
@@ -3381,6 +3502,87 @@ impl App {
             };
             self.leading = leading_in(&on_screen, &self.guests);
         }
+    }
+
+    /// The notebooks joined: all of them for the library ("Geteilt mit mir"), the ones that still
+    /// count for everything else.
+    pub fn set_joined(&mut self, all: Vec<live::SharedNb>) {
+        self.joined = all.iter().filter(|j| !j.revoked).map(live::SharedNb::joined).collect();
+        self.shared_with_me = all;
+    }
+
+    /// Tells the sync service which notebooks are on screen when that changed (as a guest that
+    /// is being "in" a joined one), and connects anew when the session went silent.
+    fn keep_session(&mut self) {
+        let Some(sync) = self.sync.clone() else { return };
+        if !self.live_beats {
+            return;
+        }
+        // A 0.49 service beats every 5 s: silence that long means a hung session (the view froze).
+        if self.live_at.elapsed() > live::SESSION_SILENT {
+            self.sync = None;
+            self.open_told = None;
+            self.live_beats = false;
+            self.live_at = Instant::now();
+            return;
+        }
+        let mut open = match &self.screen {
+            Screen::Notebook(s) => s.notebooks(),
+            Screen::Library => Vec::new(),
+        };
+        open.sort();
+        open.dedup();
+        if self.open_told.as_ref() != Some(&open) {
+            let args: Vec<String> = std::iter::once("open-notebooks".to_string()).chain(open.iter().cloned()).collect();
+            if sync.send(&args) {
+                self.open_told = Some(open);
+            }
+        }
+    }
+
+    /// Following someone in pane `key`: there, easing ([`n0te_core::follow`]); a new place on
+    /// the way just changes where it goes. Not while the hand moves this view (led: it goes back
+    /// when the hand lets go).
+    fn follow_to(&mut self, key: PaneKey, sheet: &str, r: [f32; 4]) {
+        if self.led_moved.is_some() {
+            return;
+        }
+        let Screen::Notebook(s) = &self.screen else { return };
+        let Some(o) = s.pane(key) else { return };
+        let Some(page) = o.pages.pages.iter().find(|p| p.placed.sheet_id == sheet).map(|p| p.placed.rect) else { return };
+        if r[2] - r[0] <= 1.0 {
+            return;
+        }
+        let c = o.camera;
+        let zoom = (c.viewport.width / (r[2] - r[0])).clamp(pages::MIN_ZOOM, pages::MAX_ZOOM);
+        let (cx, cy) = (page.x0 + (r[0] + r[2]) / 2.0, page.y0 + (r[1] + r[3]) / 2.0);
+        let to = o.pages.clamp(Camera { x: cx - c.viewport.width / zoom / 2.0, y: cy - c.viewport.height / zoom / 2.0, zoom, ..c });
+        let last = self.follow_anim.as_ref().filter(|a| a.0 == key).map_or_else(Instant::now, |a| a.2);
+        self.follow_anim = (to != c).then_some((key, to, last));
+    }
+
+    /// One frame of following (the frame clock runs while it is on its way).
+    fn follow_step(&mut self, now: Instant) {
+        let Some((key, to, last)) = self.follow_anim else { return };
+        // The pen is writing (n0te Tablet): the page holds still under it; on afterwards.
+        if crate::mode() == crate::Mode::Tablet && self.tablet.busy() {
+            self.follow_anim = Some((key, to, now));
+            return;
+        }
+        let Screen::Notebook(s) = &mut self.screen else {
+            self.follow_anim = None;
+            return;
+        };
+        let Some(o) = s.pane_mut(key) else {
+            self.follow_anim = None;
+            return;
+        };
+        let c = o.camera;
+        let look = |c: &Camera| n0te_core::follow::Look { cx: c.x + c.viewport.width / c.zoom / 2.0, cy: c.y + c.viewport.height / c.zoom / 2.0, zoom: c.zoom };
+        let dt = now.saturating_duration_since(last).as_secs_f32();
+        let (next, there) = n0te_core::follow::step(look(&c), look(&to), dt, c.viewport.width, c.viewport.height);
+        o.camera = if there { to } else { o.pages.clamp(Camera { x: next.cx - c.viewport.width / next.zoom / 2.0, y: next.cy - c.viewport.height / next.zoom / 2.0, zoom: next.zoom, ..c }) };
+        self.follow_anim = (!there).then_some((key, to, now));
     }
 
     /// Where this laptop looks in notebook `nb`: the view of the pane that speaks for it.
@@ -3408,7 +3610,8 @@ impl App {
             if self.glide.as_ref().is_some_and(|g| g.0 == key) {
                 self.glide = None;
             }
-            self.in_pane(key, |app| app.look_at(&sheet, r));
+            // Easing back, not a jump.
+            self.follow_to(key, &sheet, r);
         }
     }
 
@@ -4742,6 +4945,9 @@ impl App {
             if i.single {
                 facts.push(tr("ein Gerät").into());
             }
+            if i.person {
+                facts.push(tr("eine Person").into());
+            }
             if let Some(p) = &i.pin {
                 facts.push(format!("PIN {p}"));
             }
@@ -4770,10 +4976,13 @@ impl App {
                     ]
                     .spacing(6),
                     option(tr("Neue Gäste erst bestätigen").into(), i.approve, Message::SetInviteOptions(i.id.clone(), !i.approve, i.single)),
-                    option(tr("Nur für ein Gerät").into(), i.single, Message::SetInviteOptions(i.id.clone(), i.approve, !i.single)),
-                    option(match &i.pin { Some(p) => trf("PIN {} · getrennt vom Link sagen", &[p]), None => tr("PIN verlangen").into() }, i.pin.is_some(), Message::SetPin(i.id.clone(), i.pin.is_none())),
                 ]
                 .spacing(8);
+                // ("Für eine Person" binds already: one device of it would be less.)
+                if !i.person {
+                    more = more.push(option(tr("Nur für ein Gerät").into(), i.single, Message::SetInviteOptions(i.id.clone(), i.approve, !i.single)));
+                }
+                more = more.push(option(match &i.pin { Some(p) => trf("PIN {} · getrennt vom Link sagen", &[p]), None => tr("PIN verlangen").into() }, i.pin.is_some(), Message::SetPin(i.id.clone(), i.pin.is_none())));
                 if i.pin.is_some() {
                     more = more.push(row![Space::new().width(Length::Fill), quiet(tr("Neue PIN"), Message::SetPin(i.id.clone(), true))]);
                 }
@@ -4788,6 +4997,15 @@ impl App {
                 card = card.push(container(more).padding(Padding { top: 0.0, right: 14.0, bottom: 12.0, left: 14.0 }));
             }
             col = col.push(container(card).width(Length::Fill).style(theme::group));
+        }
+        // A new link: for everyone who has it, or for one person (and that person's own devices).
+        col = col.push(
+            row![muted(tr("Neuer Link").into()), ui::choice(tr("Für alle mit Link"), !self.invite_person).on_press(Message::InvitePerson(false)), ui::choice(tr("Für eine Person"), self.invite_person).on_press(Message::InvitePerson(true))]
+                .spacing(8)
+                .align_y(Alignment::Center),
+        );
+        if self.invite_person {
+            col = col.push(muted(tr("Nur wer den Link als Erstes öffnet, mit den eigenen Geräten (Laptop, Tablet) — sonst niemand.").into()));
         }
         col = col.push(
             row![muted(tr("Gäste dürfen").into()), ui::btn(tr("Nur lesen"), Kind::Secondary).on_press(Message::Invite(false, 7)), ui::btn(tr("Lesen & schreiben"), Kind::Secondary).on_press(Message::Invite(true, 7)), muted(tr("· 7 Tage, änderbar").into())]

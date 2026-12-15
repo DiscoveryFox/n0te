@@ -70,7 +70,8 @@ pub fn start_service() {
 /// What the service reports.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LiveEvent {
-    Hello { node: String },
+    /// Connected. `beats`: a 0.49 service (it beats, it takes `open-notebooks`).
+    Hello { node: String, beats: bool },
     Changed { notebook: String, index: bool, sheets: Vec<String> },
     Online { id: String, name: String },
     Offline { id: String },
@@ -91,7 +92,13 @@ pub enum LiveEvent {
     /// An own device asks to show page `sheet` of `notebook` beside what is open (a split).
     OpenBeside { device: String, notebook: String, sheet: String },
     Follow { device: String, on: bool },
-    Guest { name: String, notebook: String, device: String, on: bool },
+    /// A guest came into one of our notebooks (opened it) or left it; `quiet`: nothing to say
+    /// (an own device's guests as it connects or goes), only the lists change.
+    Guest { name: String, notebook: String, device: String, on: bool, quiet: bool },
+    /// Who is in our notebooks, or what we know of joined ones, changed otherwise: ask again.
+    Guests,
+    /// The service is still there (every few seconds when nothing else comes).
+    Beat,
     /// As a guest: the owner changed our rights.
     Role { notebook: String, write: bool },
     /// Owner: a new guest waits to be let in (`on`), or no longer.
@@ -129,7 +136,7 @@ fn parse(line: &str) -> Option<LiveEvent> {
         Some([a.first()?.as_f64()? as f32, a.get(1)?.as_f64()? as f32, a.get(2)?.as_f64()? as f32, a.get(3)?.as_f64()? as f32])
     };
     Some(match v["t"].as_str()? {
-        "hello" => LiveEvent::Hello { node: s("node") },
+        "hello" => LiveEvent::Hello { node: s("node"), beats: v["beats"].as_bool().unwrap_or(false) },
         "changed" => LiveEvent::Changed {
             notebook: s("notebook"),
             index: v["index"].as_bool().unwrap_or(true),
@@ -188,7 +195,9 @@ fn parse(line: &str) -> Option<LiveEvent> {
         "open" => LiveEvent::Open { device: s("device"), notebook: s("notebook") },
         "open_beside" => LiveEvent::OpenBeside { device: s("device"), notebook: s("notebook"), sheet: s("sheet") },
         "follow" => LiveEvent::Follow { device: s("device"), on: v["on"].as_bool().unwrap_or(false) },
-        "guest" => LiveEvent::Guest { name: s("name"), notebook: s("notebook"), device: s("device"), on: v["on"].as_bool().unwrap_or(false) },
+        "guest" => LiveEvent::Guest { name: s("name"), notebook: s("notebook"), device: s("device"), on: v["on"].as_bool().unwrap_or(false), quiet: v["quiet"].as_bool().unwrap_or(false) },
+        "guests" => LiveEvent::Guests,
+        "beat" => LiveEvent::Beat,
         "role" => LiveEvent::Role { notebook: s("notebook"), write: v["write"].as_bool().unwrap_or(false) },
         "waiting" => LiveEvent::Waiting { name: s("name"), notebook: s("notebook"), device: s("device"), on: v["on"].as_bool().unwrap_or(false) },
         "join_waiting" => LiveEvent::JoinWaiting { owner: s("owner") },
@@ -247,6 +256,19 @@ pub fn subscription() -> Subscription<LiveEvent> {
 /// An open session with the service.
 pub struct Session {
     out: Mutex<Stream>,
+}
+
+/// An app that hears nothing from its session for this long (the service beats every 5 s)
+/// takes it for dead and connects again: a hung session froze the view without a word.
+pub const SESSION_SILENT: std::time::Duration = std::time::Duration::from_secs(20);
+
+impl Drop for Session {
+    /// Shut both ways: the reader thread ends too (it says `Disconnected`).
+    fn drop(&mut self) {
+        if let Ok(s) = self.out.lock() {
+            let _ = s.shutdown();
+        }
+    }
 }
 
 impl Session {
@@ -388,6 +410,8 @@ pub struct Invite {
     pub members: u64,
     /// Removed devices: (device, name).
     pub banned: Vec<(String, String)>,
+    /// "Für eine Person": the first device and that person's own devices only.
+    pub person: bool,
 }
 
 pub fn invites() -> Vec<Invite> {
@@ -412,6 +436,7 @@ pub fn invites() -> Vec<Invite> {
                         .as_array()
                         .map(|b| b.iter().map(|x| (x["device"].as_str().unwrap_or_default().to_string(), x["name"].as_str().unwrap_or_default().to_string())).collect())
                         .unwrap_or_default(),
+                    person: i["person"].as_bool().unwrap_or(false),
                 })
                 .collect()
         })
@@ -531,19 +556,56 @@ pub struct Joined {
     pub online: bool,
 }
 
+/// A notebook shared with us, as the library's "Geteilt mit mir" shows it.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct SharedNb {
+    pub notebook: String,
+    pub owner: String,
+    pub owner_name: String,
+    pub write: bool,
+    /// The owner is connected (it can be joined now).
+    pub online: bool,
+    /// The invite, the notebook's title as invited.
+    pub invite: String,
+    pub title: String,
+    /// The owner took it back (or it expired): the copy here stays, nothing new comes.
+    pub revoked: bool,
+    /// The owner (or one of its devices) has it open right now.
+    pub live: bool,
+}
+
+impl SharedNb {
+    pub fn joined(&self) -> Joined {
+        Joined { notebook: self.notebook.clone(), owner: self.owner.clone(), owner_name: self.owner_name.clone(), write: self.write, online: self.online }
+    }
+}
+
+/// The notebooks we joined that still count (not revoked).
 pub fn joined() -> Vec<Joined> {
+    joined_all().iter().filter(|j| !j.revoked).map(SharedNb::joined).collect()
+}
+
+/// Every notebook we joined, also revoked ones ("Geteilt mit mir").
+pub fn joined_all() -> Vec<SharedNb> {
     let Ok(out) = request(&["joined-json"]) else { return Vec::new() };
-    let v: Value = serde_json::from_str(&out).unwrap_or(Value::Null);
+    parse_joined(&out)
+}
+
+fn parse_joined(json: &str) -> Vec<SharedNb> {
+    let v: Value = serde_json::from_str(json).unwrap_or(Value::Null);
     v.as_array()
         .map(|a| {
             a.iter()
-                .filter(|j| !j["revoked"].as_bool().unwrap_or(false))
-                .map(|j| Joined {
+                .map(|j| SharedNb {
                     notebook: j["notebook"].as_str().unwrap_or_default().into(),
                     owner: j["owner_id"].as_str().unwrap_or_default().into(),
                     owner_name: j["owner_name"].as_str().unwrap_or_default().into(),
                     write: j["write"].as_bool().unwrap_or(false),
                     online: j["online"].as_bool().unwrap_or(false),
+                    invite: j["invite"].as_str().unwrap_or_default().into(),
+                    title: j["title"].as_str().unwrap_or_default().into(),
+                    revoked: j["revoked"].as_bool().unwrap_or(false),
+                    live: j["live"].as_bool().unwrap_or(false),
                 })
                 .collect()
         })
@@ -583,6 +645,30 @@ mod tests {
         // A picture from the tablet on the clipboard here (or not).
         assert_eq!(parse(r#"{"t":"clip","device":"d","name":"Tablet","ok":true}"#), Some(LiveEvent::Clip { name: "Tablet".into(), ok: true }));
         assert_eq!(parse(r#"{"t":"clip","name":"Tablet"}"#), Some(LiveEvent::Clip { name: "Tablet".into(), ok: false }));
+        // Guests coming and going (quietly or not), the lists changed, the service's beat.
+        assert_eq!(
+            parse(r#"{"t":"guest","invite":"i","notebook":"n","name":"Mia","device":"d","on":true,"quiet":true}"#),
+            Some(LiveEvent::Guest { name: "Mia".into(), notebook: "n".into(), device: "d".into(), on: true, quiet: true })
+        );
+        // From a 0.48 service (no "quiet"): said.
+        assert!(matches!(parse(r#"{"t":"guest","notebook":"n","device":"d","on":false}"#), Some(LiveEvent::Guest { on: false, quiet: false, .. })));
+        assert_eq!(parse(r#"{"t":"guests"}"#), Some(LiveEvent::Guests));
+        assert_eq!(parse(r#"{"t":"beat"}"#), Some(LiveEvent::Beat));
+        assert_eq!(parse(r#"{"t":"hello","node":"n","beats":true}"#), Some(LiveEvent::Hello { node: "n".into(), beats: true }));
+        assert_eq!(parse(r#"{"t":"hello","node":"n"}"#), Some(LiveEvent::Hello { node: "n".into(), beats: false }), "a 0.48 service");
+    }
+
+    #[test]
+    fn joined_notebooks_read_with_their_state_also_revoked_ones() {
+        let all = parse_joined(
+            r#"[{"invite":"i1","notebook":"n1","title":"Mathe","owner":"Alex","owner_id":"o","owner_name":"Alex","write":true,"online":true,"revoked":false,"live":true},
+                {"invite":"i2","notebook":"n2","title":"Alt","owner_name":"Bea","owner_id":"p","write":false,"online":false,"revoked":true}]"#,
+        );
+        assert_eq!(all.len(), 2);
+        assert_eq!((all[0].title.as_str(), all[0].live, all[0].write, all[0].revoked), ("Mathe", true, true, false));
+        // A 0.48 service says nothing of "live".
+        assert_eq!((all[1].invite.as_str(), all[1].live, all[1].revoked), ("i2", false, true));
+        assert!(parse_joined("nonsense").is_empty());
     }
 
     #[test]

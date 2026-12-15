@@ -113,10 +113,15 @@ pub enum Event {
     OpenBeside { device: String, notebook: String, sheet: String },
     /// An own device asks this one to follow (or stop following) its view.
     FollowRequest { device: String, on: bool },
-    /// Owner side: a guest connected / left.
-    /// `device`: the guest's id (its presence and live strokes carry it).
-    GuestJoined { invite: String, notebook: String, name: String, device: String },
-    GuestLeft { invite: String, notebook: String, device: String },
+    /// Owner side: a guest came into the notebook (opened it) / left it (closed it, or went).
+    /// `device`: the guest's id (its presence and live strokes carry it). `quiet`: nothing to
+    /// announce (an own device's guests as it connects or goes, a guest back after a change of
+    /// rights): only the lists change.
+    GuestJoined { invite: String, notebook: String, name: String, device: String, quiet: bool },
+    GuestLeft { invite: String, notebook: String, device: String, quiet: bool },
+    /// Who is in our notebooks, or what we know of joined ones (the owner has it open), changed
+    /// otherwise (a name, a right): ask for the guests and joined notebooks again.
+    GuestsChanged,
     /// Guest side: the owner changed our rights (read ↔ read-write).
     RoleChanged { notebook: String, write: bool },
     /// Guest side: the owner revoked (or let expire) our invite.

@@ -33,6 +33,9 @@ pub enum Pick {
     /// A folder ("Uni/WS26"): its notebooks, its subfolders as tiles before them.
     Folder(String),
     Tag(String),
+    /// Notebooks others shared with us (joined as a guest): who has them, whether they are
+    /// there now, join / open.
+    Shared,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -376,6 +379,8 @@ pub fn shown<'a>(entries: &'a [Entry], pick: &Pick, query: &str, sort: Sort) -> 
             Pick::Pinned => e.pinned,
             Pick::Folder(f) => e.folder == *f,
             Pick::Tag(t) => has_tag(e, t),
+            // (Shown as a list of their own: `library::shared_list`.)
+            Pick::Shared => false,
         })
         .collect();
     out.sort_by(|a, b| {
@@ -561,6 +566,11 @@ pub fn sidebar(app: &App) -> Element<'_, Message> {
         let b = side_row(Glyph::Pin, tr("Angeheftet"), Some(pinned), picked(&Pick::Pinned), over(Drop::Pin), Msg::Pick(Pick::Pinned));
         list = list.push(container(drop_target(b, None, Drop::Pin, dragging.is_some())).id(side_id("pinned")));
     }
+    // Shared with me: what others shared (joined as a guest), when there is any.
+    if !app.shared_with_me.is_empty() {
+        let n = app.shared_with_me.iter().filter(|j| !j.revoked).count();
+        list = list.push(container(side_row(Glyph::Share, tr("Geteilt mit mir"), Some(n), picked(&Pick::Shared), false, Msg::Pick(Pick::Shared))).id(side_id("shared")));
+    }
     if dragging.is_some_and(|d| d.ids.iter().any(|id| app.entries.iter().any(|e| e.id == *id && !e.folder.is_empty()))) {
         let b = side_row(Glyph::UpArrow, tr("Ohne Ordner"), None, false, over(Drop::Top), Msg::Pick(Pick::Home));
         list = list.push(container(drop_target(b, None, Drop::Top, true)).id(side_id("top")));
@@ -663,6 +673,7 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
             Pick::Pinned => tr("Angeheftet").to_string(),
             Pick::Folder(f) => name(f).to_string(),
             Pick::Tag(t) => t.clone(),
+            Pick::Shared => tr("Geteilt mit mir").to_string(),
         }
     };
     let mut heading = row![].align_y(Alignment::Center);
@@ -1833,6 +1844,7 @@ impl App {
         let gone = match &self.shelf.pick {
             Pick::Tag(t) => !self.entries.iter().any(|e| has_tag(e, t)),
             Pick::Pinned => !self.entries.iter().any(|e| e.pinned),
+            Pick::Shared => self.shared_with_me.is_empty(),
             _ => false,
         };
         if gone {

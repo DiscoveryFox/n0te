@@ -35,6 +35,14 @@ fn open(h: &Harness) -> &n0te_desktop::app::Open {
     }
 }
 
+/// Lets a view that eases (following someone) get there: a second and a half of frames.
+fn settle(h: &mut Harness) {
+    let t0 = std::time::Instant::now();
+    for i in 1..=90 {
+        h.message(Message::Glide(t0 + std::time::Duration::from_millis(16 * i)));
+    }
+}
+
 #[test]
 fn wheel_pans_ctrl_wheel_zooms_and_outline_jumps() {
     let mut h = opened("wheel");
@@ -1385,6 +1393,7 @@ fn live_events_show_the_tablet_and_changes_from_it() {
     h.app.live_session = Some(n0te_desktop::app::LiveSession { device: "tab".into(), name: "Tablet".into(), follow_them: true, they_follow: false });
     let before = open(&h).camera;
     h.message(Message::Live(LiveEvent::Presence { device: "tab".into(), notebook: nb.clone(), sheet: Some(sheet.clone()), viewport: [100.0, 500.0, 400.0, 700.0], zoom: 2.0, laser: Some([150.0, 550.0]) }));
+    settle(&mut h);
     let o = open(&h);
     assert_eq!(o.pages.remote.borrow().len(), 1);
     assert_eq!(o.pages.remote.borrow()[0].laser, Some((150.0, 550.0)));
@@ -1564,6 +1573,7 @@ fn guests_are_named_their_frames_can_be_hidden_and_the_share_panel_lists_them() 
         pin: Some("4821".into()),
         members: 2,
         banned: vec![("dev-ben".into(), "Ben".into())],
+        person: false,
     }]);
     h.events(&[]);
     // "Entfernen" asks first: one click only arms it (nothing sent yet).
@@ -1627,6 +1637,7 @@ fn as_a_guest_jump_follow_and_get_summoned_and_the_panels_draw() {
     h.message(Message::FollowHost(true));
     assert_eq!(h.app.follow_host.as_deref(), Some("dev-owner"));
     h.message(Message::Live(presence([20.0, 400.0, 320.0, 600.0])));
+    settle(&mut h);
     let followed = cam(&h);
     assert!(followed.y > jumped.y, "followed further down");
     h.message(Message::Camera(followed));
@@ -1649,7 +1660,7 @@ fn as_a_guest_jump_follow_and_get_summoned_and_the_panels_draw() {
         Guest { invite: "inv1".into(), notebook: nb.clone(), name: "Mia".into(), device: "dev-mia".into(), write: false },
         Guest { invite: "inv1".into(), notebook: nb.clone(), name: "Ben".into(), device: "dev-ben".into(), write: true },
     ];
-    let inv = |id: &str, rw: bool, pin: Option<&str>| Invite { id: id.into(), notebook: nb.clone(), rw, revoked: false, online: 1, link: format!("n0te://invite/{id}"), expires: 0, approve: pin.is_some(), single: false, pin: pin.map(Into::into), members: 1, banned: vec![] };
+    let inv = |id: &str, rw: bool, pin: Option<&str>| Invite { id: id.into(), notebook: nb.clone(), rw, revoked: false, online: 1, link: format!("n0te://invite/{id}"), expires: 0, approve: pin.is_some(), single: false, pin: pin.map(Into::into), members: 1, banned: vec![], person: false };
     h.app.share = Some(vec![inv("inv1", false, None), inv("inv2", true, Some("4821"))]);
     h.app.invite_open = Some("inv2".into());
     h.events(&[]);
@@ -1688,6 +1699,7 @@ fn the_owner_follows_a_guest_and_a_led_guest_goes_back_after_moving_by_hand() {
     let first = cam(&h);
     assert!(first.y != before.y, "went to Mia's view");
     h.message(presence("dev-mia", [20.0, 400.0, 320.0, 600.0]));
+    settle(&mut h);
     let along = cam(&h);
     assert!(along.y > first.y, "followed Mia further down");
     h.app.chrome.menu = None;
@@ -1697,7 +1709,7 @@ fn the_owner_follows_a_guest_and_a_led_guest_goes_back_after_moving_by_hand() {
     assert_eq!(h.app.status.as_deref(), Some("Folgen beendet"));
     // Following a guest who leaves ends too.
     h.message(Message::FollowGuest("dev-mia".into(), true));
-    h.message(Message::Live(LiveEvent::Guest { name: "Mia".into(), notebook: nb.clone(), device: "dev-mia".into(), on: false }));
+    h.message(Message::Live(LiveEvent::Guest { name: "Mia".into(), notebook: nb.clone(), device: "dev-mia".into(), on: false, quiet: false }));
     assert!(h.app.follow_host.is_none());
 
     // Guest: the owner leads.
@@ -1709,6 +1721,7 @@ fn the_owner_follows_a_guest_and_a_led_guest_goes_back_after_moving_by_hand() {
     let led = cam(&h);
     assert!((led.y - first.y).abs() < 1.0, "at the owner's view at once");
     h.message(presence("dev-owner", [20.0, 400.0, 320.0, 600.0]));
+    settle(&mut h);
     let there = cam(&h);
     assert!(there.y > led.y, "follows the owner");
     // A hand move doesn't end it: the view goes back when the hand lets go.
@@ -1718,6 +1731,7 @@ fn the_owner_follows_a_guest_and_a_led_guest_goes_back_after_moving_by_hand() {
     assert!(h.app.led.contains_key(&nb), "still led");
     assert!(cam(&h).y > there.y + 100.0, "moved for now");
     h.message(Message::Lifted(true));
+    settle(&mut h);
     assert!((cam(&h).y - there.y).abs() < 1.0, "back at the owner's view: {} vs {}", cam(&h).y, there.y);
     // The chip and the menu say who leads, without a way to end it.
     assert!(shows(&mut h, "● Alex führt"), "the chip");
@@ -1725,6 +1739,7 @@ fn the_owner_follows_a_guest_and_a_led_guest_goes_back_after_moving_by_hand() {
     assert!(shows(&mut h, "Alex führt · nur Alex kann es beenden"));
     h.message(Message::FollowHost(false));
     h.message(presence("dev-owner", [20.0, 700.0, 320.0, 800.0]));
+    settle(&mut h);
     assert!(cam(&h).y > there.y, "still follows (only the owner ends it)");
     h.app.chrome.menu = None;
 
@@ -3515,6 +3530,7 @@ fn live_events_reach_every_pane_of_their_notebook_and_the_main_pane_leads() {
     let samples: Vec<u8> = [100.0f32, 600.0, 0.5, 0.0, 140.0, 610.0, 0.5, 8.0].iter().flat_map(|f| f.to_le_bytes()).collect();
     h.message(Message::Live(LiveEvent::Stroke { device: "tab".into(), notebook: demo.clone(), sheet: first.clone(), stroke: 1, brush: (2.0, 0.5, 0xFF111111, 0), samples, done: false }));
     h.message(Message::Live(LiveEvent::Presence { device: "tab".into(), notebook: demo.clone(), sheet: Some(first.clone()), viewport: [100.0, 500.0, 400.0, 700.0], zoom: 2.0, laser: None }));
+    settle(&mut h);
     let s = split_of(&h);
     for p in &s.panes {
         assert_eq!((p.pages.live.borrow().len(), p.pages.remote.borrow().len()), (1, 1));
@@ -3890,4 +3906,133 @@ fn a_page_the_owner_shares_shows_beside_the_notebook_and_only_a_writer_uses_it()
     h.app.joined.clear();
     h.message(share(true));
     assert!(h.app.shared.viewer.is_none());
+}
+
+/// Following eases to the other view instead of jumping with each update; a newer place on the
+/// way changes where it goes; the hand wins at once (following ends, the view stays).
+#[test]
+fn a_followed_view_eases_there_and_the_hand_wins() {
+    use n0te_desktop::live::{Guest, LiveEvent};
+    use std::time::Duration;
+    let mut h = opened("ease");
+    let (nb, sheet) = {
+        let o = open(&h);
+        (o.id.clone(), o.pages.pages[3].placed.sheet_id.clone())
+    };
+    let cam = |h: &Harness| open(h).camera;
+    let presence = |r: [f32; 4]| Message::Live(LiveEvent::Presence { device: "dev-mia".into(), notebook: nb.clone(), sheet: Some(sheet.clone()), viewport: r, zoom: 1.0, laser: None });
+    h.app.guests = vec![Guest { invite: "inv1".into(), notebook: nb.clone(), name: "Mia".into(), device: "dev-mia".into(), write: false }];
+    h.message(presence([20.0, 30.0, 320.0, 230.0]));
+    h.message(Message::FollowGuest("dev-mia".into(), true));
+    let start = cam(&h);
+    // She scrolls on: no jump with the update, a part of the way each frame.
+    h.message(presence([20.0, 130.0, 320.0, 330.0]));
+    assert_eq!(cam(&h).y, start.y, "no jump with the update");
+    let t0 = std::time::Instant::now();
+    h.message(Message::Glide(t0 + Duration::from_millis(16)));
+    let first = cam(&h);
+    assert!(first.y > start.y && first.y < start.y + 60.0, "on its way: {} → {}", start.y, first.y);
+    // A newer place on the way: it keeps going, now there.
+    h.message(presence([20.0, 230.0, 320.0, 430.0]));
+    h.message(Message::Glide(t0 + Duration::from_millis(32)));
+    assert!(cam(&h).y > first.y, "still on its way");
+    settle(&mut h);
+    let page = open(&h).pages.pages.iter().find(|p| p.placed.sheet_id == sheet).unwrap().placed.rect;
+    let c = cam(&h);
+    assert!((c.y + c.viewport.height / c.zoom / 2.0 - (page.y0 + 330.0)).abs() < 1.0, "there: {c:?}");
+    assert!(h.app.follow_anim.is_none(), "arrived");
+    // On its way again, the hand moves the page: it stays where the hand put it.
+    h.message(presence([20.0, 30.0, 320.0, 230.0]));
+    h.message(Message::Glide(std::time::Instant::now() + Duration::from_millis(16)));
+    let mid = cam(&h);
+    h.message(Message::Camera(mid));
+    assert!(h.app.follow_anim.is_none() && h.app.follow_host.is_none(), "the hand ended it");
+    settle(&mut h);
+    assert_eq!(cam(&h).y, mid.y, "no tug of war");
+}
+
+/// "Geteilt mit mir": on the start page what can be joined now; in the sidebar everything shared
+/// with me, taken back ones greyed; "Beitreten" opens it.
+#[test]
+fn shared_with_me_lists_what_others_shared_and_joins_it() {
+    use n0te_desktop::live::SharedNb;
+    use n0te_desktop::shelf::{Msg as S, Pick};
+    let root = temp_root("sharedlib");
+    let id = demo::save_into(&Library::open(&root).unwrap());
+    let mut h = Harness::new(App::new(&root), "tiny-skia", Size::new(1600.0, 900.0), 1.0).expect("tiny-skia renderer");
+    let title = h.app.entries[0].title.clone();
+    h.app.set_joined(vec![
+        SharedNb { notebook: id.clone(), owner: "dev-alex".into(), owner_name: "Alex".into(), write: true, online: true, invite: "i1".into(), title: title.clone(), revoked: false, live: true },
+        SharedNb { notebook: "gone".into(), owner: "dev-bea".into(), owner_name: "Bea".into(), invite: "i2".into(), title: "Altes Heft".into(), revoked: true, ..Default::default() },
+    ]);
+    assert_eq!(h.app.joined.len(), 1, "a taken back one doesn't count as joined");
+    h.events(&[]);
+    assert!(shows(&mut h, "Geteilt mit mir"), "the section and the sidebar");
+    assert!(h.find("von Alex · schreiben · Alex ist gerade drin").is_some());
+    assert!(h.find("Altes Heft").is_none(), "only what can be joined now on the start page");
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("shared-with-me-start.png"));
+    }
+    // Everything shared with me, in the sidebar's place.
+    h.message(Message::Shelf(S::Pick(Pick::Shared)));
+    h.events(&[]);
+    assert!(h.find("Altes Heft").is_some() && h.find("von Bea · nur lesen · zurückgenommen").is_some());
+    assert!(shows(&mut h, "Aus der Liste"));
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("shared-with-me.png"));
+    }
+    let label = "Beitreten";
+    let join = [label.to_string(), n0te_desktop::theme::cased(label), label.to_uppercase()].iter().find_map(|l| h.find(l.as_str())).expect("Beitreten");
+    h.click(Point::new(join.x + join.width / 2.0, join.y + join.height / 2.0));
+    h.events(&[]);
+    assert!(matches!(&h.app.screen, Screen::Notebook(s) if s.id == id), "opened");
+}
+
+/// Sharing: a new link for everyone with it or for one person (said what it means); an invite
+/// for one person says so and doesn't offer "Nur für ein Gerät" (it binds already).
+#[test]
+fn an_invite_for_one_person_is_chosen_when_sharing() {
+    use n0te_desktop::live::Invite;
+    let mut h = opened("person");
+    let nb = open(&h).id.clone();
+    let hint = "Nur wer den Link als Erstes öffnet, mit den eigenen Geräten (Laptop, Tablet) — sonst niemand.";
+    h.message(Message::ShowShare(true));
+    h.events(&[]);
+    assert!(shows(&mut h, "Für alle mit Link") && shows(&mut h, "Für eine Person"));
+    assert!(h.find(hint).is_none());
+    h.message(Message::InvitePerson(true));
+    assert!(h.app.invite_person);
+    h.events(&[]);
+    assert!(h.find(hint).is_some());
+    h.app.share = Some(vec![Invite { id: "p1".into(), notebook: nb, rw: true, revoked: false, online: 0, link: "n0te://invite/p1".into(), expires: 0, approve: false, single: false, pin: None, members: 1, banned: vec![], person: true }]);
+    h.app.invite_open = Some("p1".into());
+    h.events(&[]);
+    assert!(h.find("ohne Ablauf · eine Person").is_some());
+    assert!(!shows(&mut h, "Nur für ein Gerät"));
+    assert!(shows(&mut h, "Neue Gäste erst bestätigen"));
+}
+
+/// As a guest: the owner's connection going while its notebook is open is said (the view would
+/// only stand still), and so is its return. Guests listed quietly (an own device's, as it
+/// connects) aren't announced.
+#[test]
+fn a_lost_owner_is_said_and_its_return_and_quiet_guests_are_not() {
+    use n0te_desktop::live::{LiveEvent, SharedNb};
+    let mut h = opened("hostlost");
+    let nb = open(&h).id.clone();
+    h.app.set_joined(vec![SharedNb { notebook: nb.clone(), owner: "dev-owner".into(), owner_name: "Alex".into(), online: true, invite: "i".into(), title: "Demo".into(), ..Default::default() }]);
+    h.message(Message::Live(LiveEvent::Host { notebook: nb.clone(), on: false }));
+    assert_eq!(h.app.status.as_deref(), Some("Verbindung zu Alex unterbrochen · wird wiederhergestellt …"));
+    assert!(h.app.host_lost.contains(&nb));
+    h.message(Message::Live(LiveEvent::Host { notebook: nb.clone(), on: true }));
+    assert_eq!(h.app.status.as_deref(), Some("Wieder verbunden mit Alex"));
+    assert!(h.app.host_lost.is_empty());
+    // Online again without having been lost: nothing to say.
+    h.app.status = None;
+    h.message(Message::Live(LiveEvent::Host { notebook: nb.clone(), on: true }));
+    assert!(h.app.status.is_none());
+    h.message(Message::Live(LiveEvent::Guest { name: "Mia".into(), notebook: nb.clone(), device: "dev-mia".into(), on: true, quiet: true }));
+    assert!(h.app.status.is_none(), "quiet");
+    h.message(Message::Live(LiveEvent::Guest { name: "Mia".into(), notebook: nb.clone(), device: "dev-mia".into(), on: true, quiet: false }));
+    assert_eq!(h.app.status.as_deref(), Some("Mia ist dazugekommen"));
 }

@@ -71,8 +71,12 @@ pub enum FfiSyncEvent {
     /// An own device asks to show page `sheet` of `notebook` beside what is open (a split).
     OpenBeside { device: String, notebook: String, sheet: String },
     FollowRequest { device: String, on: bool },
-    GuestJoined { invite: String, notebook: String, name: String, device: String },
-    GuestLeft { invite: String, notebook: String, device: String },
+    /// Owner side: a guest came into the notebook (opened it) / left it. `quiet`: nothing to
+    /// announce (only the lists change: an own device's guests as it connects or goes …).
+    GuestJoined { invite: String, notebook: String, name: String, device: String, quiet: bool },
+    GuestLeft { invite: String, notebook: String, device: String, quiet: bool },
+    /// Who is in our notebooks or what we know of joined ones changed otherwise: ask again.
+    GuestsChanged,
     RoleChanged { notebook: String, write: bool },
     AccessRevoked { notebook: String },
     /// Guest side: the connection to the owner of a joined notebook came up / went down.
@@ -142,6 +146,8 @@ pub struct FfiInvite {
     pub members: u32,
     /// Devices the owner removed (can be let back).
     pub banned: Vec<FfiBanned>,
+    /// "Für eine Person": the first device and that person's own devices only.
+    pub person: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -160,6 +166,8 @@ pub struct FfiJoined {
     pub owner_name: String,
     pub online: bool,
     pub revoked: bool,
+    /// The owner (or one of its own devices) has it open right now.
+    pub live: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -253,8 +261,9 @@ fn event(e: Event) -> FfiSyncEvent {
         Event::OpenRequest { device, notebook } => FfiSyncEvent::OpenRequest { device, notebook },
         Event::OpenBeside { device, notebook, sheet } => FfiSyncEvent::OpenBeside { device, notebook, sheet },
         Event::FollowRequest { device, on } => FfiSyncEvent::FollowRequest { device, on },
-        Event::GuestJoined { invite, notebook, name, device } => FfiSyncEvent::GuestJoined { invite, notebook, name, device },
-        Event::GuestLeft { invite, notebook, device } => FfiSyncEvent::GuestLeft { invite, notebook, device },
+        Event::GuestJoined { invite, notebook, name, device, quiet } => FfiSyncEvent::GuestJoined { invite, notebook, name, device, quiet },
+        Event::GuestLeft { invite, notebook, device, quiet } => FfiSyncEvent::GuestLeft { invite, notebook, device, quiet },
+        Event::GuestsChanged => FfiSyncEvent::GuestsChanged,
         Event::RoleChanged { notebook, write } => FfiSyncEvent::RoleChanged { notebook, write },
         Event::AccessRevoked { notebook } => FfiSyncEvent::AccessRevoked { notebook },
         Event::HostOnline { notebook, online } => FfiSyncEvent::HostOnline { notebook, online },
@@ -343,6 +352,22 @@ impl SyncEngine {
     pub fn set_metered(&self, metered: bool) -> R<()> {
         self.with(|e| {
             e.set_metered(metered);
+            Ok(())
+        })
+    }
+    /// The notebooks this app has open now (all of them each time; empty: none). As a guest it
+    /// is "in" a joined notebook only while it has it open; merely running syncs in the background.
+    pub fn set_open(&self, notebooks: Vec<String>) -> R<()> {
+        self.with(|e| {
+            e.set_open("app", &notebooks);
+            Ok(())
+        })
+    }
+    /// The network changed (Android's ConnectivityManager knows, iroh can't see it there):
+    /// connections look for their paths again and redial at once.
+    pub fn network_change(&self) -> R<()> {
+        self.with(|e| {
+            e.network_change();
             Ok(())
         })
     }
@@ -451,9 +476,11 @@ impl SyncEngine {
     pub fn create_invite(&self, notebook: String, role: FfiRole, expires: u64) -> R<String> {
         self.with(|e| Ok(e.create_invite(&notebook, if role == FfiRole::ReadWrite { Role::ReadWrite } else { Role::Read }, expires)?))
     }
-    /// An invite with approval, single use and / or a PIN.
-    pub fn create_invite_with(&self, notebook: String, role: FfiRole, expires: u64, approve: bool, single: bool, pin: Option<String>) -> R<String> {
-        self.with(|e| Ok(e.create_invite_with(&notebook, if role == FfiRole::ReadWrite { Role::ReadWrite } else { Role::Read }, expires, n0te_sync::InviteOptions { approve, single, pin })?))
+    /// An invite with approval, single use and / or a PIN; `person`: "für eine Person" (the
+    /// first device and that person's own devices only) instead of "für alle mit Link".
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_invite_with(&self, notebook: String, role: FfiRole, expires: u64, approve: bool, single: bool, pin: Option<String>, person: bool) -> R<String> {
+        self.with(|e| Ok(e.create_invite_with(&notebook, if role == FfiRole::ReadWrite { Role::ReadWrite } else { Role::Read }, expires, n0te_sync::InviteOptions { approve, single, pin, person })?))
     }
     /// Brings one guest's (`device`) or all guests' views to ours; how many were reached.
     pub fn summon(&self, notebook: String, device: Option<String>, sheet: String, viewport: Vec<f32>) -> R<u32> {
@@ -513,6 +540,7 @@ impl SyncEngine {
                     pin: i.pin,
                     members: i.members as u32,
                     banned: i.banned.into_iter().map(|b| FfiBanned { device: b.device, name: b.name }).collect(),
+                    person: i.person,
                 })
                 .collect())
         })
@@ -576,7 +604,7 @@ impl SyncEngine {
 }
 
 fn joined(j: n0te_sync::JoinedInfo) -> FfiJoined {
-    FfiJoined { invite: j.invite, notebook: j.notebook, title: j.title, role: role(j.role), owner: j.owner, owner_name: j.owner_name, online: j.online, revoked: j.revoked }
+    FfiJoined { invite: j.invite, notebook: j.notebook, title: j.title, role: role(j.role), owner: j.owner, owner_name: j.owner_name, online: j.online, revoked: j.revoked, live: j.live }
 }
 
 #[uniffi::export]

@@ -192,6 +192,7 @@ fn a_guest_can_never_lead_the_owner_or_the_other_guests() {
     let owner_events = owner.events().unwrap();
     let link = owner.create_invite(&nb, n0te_sync::Role::ReadWrite, 0).unwrap();
     let mia = engine(&rg, "Mia");
+    mia.set_open("app", std::slice::from_ref(&nb));
     let mia_events = mia.events().unwrap();
     mia.join(&link).unwrap();
     wait("mia is in", || owner.status().guests.len() == 1);

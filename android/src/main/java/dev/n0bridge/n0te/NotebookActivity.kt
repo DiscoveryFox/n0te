@@ -527,6 +527,8 @@ class NotebookActivity : ComponentActivity() {
         for (p in panes) remoteSeen[p.nbId] = SyncHub.remoteChangeCount(p.nbId)
         if (SyncHub.openNotebook == mainPane?.nbId) SyncHub.openNotebook = null
         if (SyncHub.openNotebooks == panes.map { it.nbId }.toSet()) SyncHub.openNotebooks = emptySet()
+        // Closed for good (not just paused): the owner of a joined notebook hears it at once.
+        if (isFinishing) SyncHub.closedNow()
         SyncHub.openHere = null
         SyncHub.openBesideHere = null
         // The main pane last: when one notebook is open twice, its view is where it opens next time.
@@ -2284,9 +2286,21 @@ class NotebookActivity : ComponentActivity() {
                     if (leads) flash(if (e.write) "Du darfst jetzt mitschreiben" else "Ab jetzt nur noch lesen")
                 }
                 // A new guest sees where I look right away (it can jump there / follow).
-                is uniffi.n0te_ffi.FfiSyncEvent.GuestJoined -> if (e.notebook == id) { if (leads) flash("${e.name} ist dazugekommen"); view.pushPresence() }
+                is uniffi.n0te_ffi.FfiSyncEvent.GuestJoined -> if (e.notebook == id) { if (leads && !e.quiet) flash("${e.name} ist dazugekommen"); view.pushPresence() }
                 // The owner brings this view to its own (the main pane's, when the notebook is open twice).
                 is uniffi.n0te_ffi.FfiSyncEvent.Summoned -> if (e.notebook == id && presenceOwner(id) === this) summonedTo(e)
+                // As a guest: the owner's connection went (the view would only stand still: said),
+                // or is back (read afresh: whatever came meanwhile shows).
+                is uniffi.n0te_ffi.FfiSyncEvent.HostOnline -> if (e.notebook == id && leads) {
+                    val owner = SyncHub.joinedRole(id)?.ownerName ?: "dem Besitzer"
+                    if (!e.online && !hostLost) { hostLost = true; flash("Verbindung zu $owner unterbrochen · wird wiederhergestellt …") }
+                    else if (e.online && hostLost) {
+                        hostLost = false
+                        val m = model
+                        m?.refreshFromDisk(true, emptyList()) { ids -> panes.filter { it.model === m }.forEach { it.reloaded(ids) } }
+                        flash("Wieder verbunden mit $owner")
+                    }
+                }
                 is uniffi.n0te_ffi.FfiSyncEvent.GuestWaiting -> if (e.notebook == id && e.on && leads) flash("${e.name} möchte herein · tippe unten rechts auf „wartet“")
                 is uniffi.n0te_ffi.FfiSyncEvent.GuestLeft -> if (e.notebook == id) {
                     guestPages = guestPages - e.device; view.hideRemote(e.device)
@@ -2373,11 +2387,36 @@ class NotebookActivity : ComponentActivity() {
             Box(Modifier.size(38.dp).clip(CircleShape).clickable(onClickLabel = label, onClick = onClick), contentAlignment = Alignment.Center) { GlyphIcon(g, Ui.Chalk, 20.dp) }
         }
 
+        /** As a guest: the owner's connection went while this notebook was open. */
+        var hostLost = false
+
+        /** A summons whose page isn't laid out here yet (it just arrived): tried again for a while. */
+        private var summonWaiting: uniffi.n0te_ffi.FfiSyncEvent.Summoned? = null
+        private var summonUntil = 0L
+        private val summonRetry = object : Runnable {
+            override fun run() {
+                val e = summonWaiting ?: return
+                if (closed || android.os.SystemClock.uptimeMillis() > summonUntil) { summonWaiting = null; return }
+                if (applySummon(e)) summonWaiting = null else N0te.main.postDelayed(this, 300)
+            }
+        }
+
         /** Jumps to where the owner (or own laptop) asked; says who brought us here. */
         fun summonedTo(e: uniffi.n0te_ffi.FfiSyncEvent.Summoned) {
+            if (e.viewport.size < 4) return
+            if (applySummon(e)) { summonWaiting = null; return }
+            // The page came with the summons and isn't in the model yet: again until it is.
+            summonWaiting = e
+            summonUntil = android.os.SystemClock.uptimeMillis() + 15_000
+            N0te.main.removeCallbacks(summonRetry)
+            N0te.main.postDelayed(summonRetry, 300)
+        }
+
+        private fun applySummon(e: uniffi.n0te_ffi.FfiSyncEvent.Summoned): Boolean {
             val v = e.viewport
-            if (v.size < 4) return
-            if (view.lookAt(e.sheet, android.graphics.RectF(v[0], v[1], v[2], v[3]))) flash("${SyncHub.nameOf(e.device)} hat dich zu sich geholt")
+            if (!view.lookAt(e.sheet, android.graphics.RectF(v[0], v[1], v[2], v[3]))) return false
+            flash("${SyncHub.nameOf(e.device)} hat dich zu sich geholt")
+            return true
         }
 
         /**
@@ -2527,13 +2566,17 @@ class NotebookActivity : ComponentActivity() {
             }
         }
 
-        /** An invite link to this notebook (guests connect straight to this tablet / the laptop). */
-        fun invite(rw: Boolean, done: () -> Unit = {}) {
+        /**
+         * An invite link to this notebook (guests connect straight to this tablet / the laptop):
+         * for everyone with the link, or [person]: for the first one who uses it, with that
+         * person's own devices, nobody else.
+         */
+        fun invite(rw: Boolean, person: Boolean = false, done: () -> Unit = {}) {
             menu = null
             val engine = SyncHub.engine ?: return flash("Sync startet noch …")
             val id = nbId
             val expires = (System.currentTimeMillis() / 1000 + 7 * 86_400).toULong()
-            N0te.background({ engine.createInvite(id, if (rw) uniffi.n0te_ffi.FfiRole.READ_WRITE else uniffi.n0te_ffi.FfiRole.READ, expires) }) { r ->
+            N0te.background({ engine.createInviteWith(id, if (rw) uniffi.n0te_ffi.FfiRole.READ_WRITE else uniffi.n0te_ffi.FfiRole.READ, expires, false, false, null, person) }) { r ->
                 r.onSuccess { link ->
                     done()
                     (getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("n0te", link))
@@ -5938,6 +5981,7 @@ class NotebookActivity : ComponentActivity() {
             var removing by remember { mutableStateOf<String?>(null) }
             var expanded by remember { mutableStateOf<String?>(null) }
             var inviting by remember { mutableStateOf(false) }
+            var forPerson by remember { mutableStateOf(false) }
             var tickLocal by remember { mutableIntStateOf(0) }
             androidx.compose.runtime.LaunchedEffect(tickLocal, SyncHub.guests, SyncHub.waiting) {
                 val e = engine ?: return@LaunchedEffect
@@ -5992,7 +6036,7 @@ class NotebookActivity : ComponentActivity() {
                                 inv.expires.toLong() < System.currentTimeMillis() / 1000 -> "abgelaufen"
                                 else -> "bis " + java.text.SimpleDateFormat("d. MMM", java.util.Locale.GERMAN).format(java.util.Date(inv.expires.toLong() * 1000))
                             }
-                            val extras = listOfNotNull(if (inv.approve) "bestätigen" else null, if (inv.single) "ein Gerät" else null, inv.pin?.let { "PIN $it" })
+                            val extras = listOfNotNull(if (inv.approve) "bestätigen" else null, if (inv.single) "ein Gerät" else null, if (inv.person) "eine Person" else null, inv.pin?.let { "PIN $it" })
                             Column(Modifier.fillMaxWidth().group()) {
                                 Row(Modifier.fillMaxWidth().clickable { expanded = if (open) null else inv.id }.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Column(Modifier.weight(1f)) {
@@ -6021,7 +6065,8 @@ class NotebookActivity : ComponentActivity() {
                                         }
                                     }
                                     Option("Neue Gäste erst bestätigen", inv.approve) { act("Ändern fehlgeschlagen") { it.setInviteOptions(inv.id, !inv.approve, inv.single) } }
-                                    Option("Nur für ein Gerät", inv.single) { act("Ändern fehlgeschlagen") { it.setInviteOptions(inv.id, inv.approve, !inv.single) } }
+                                    // ("Für eine Person" binds already: one device of it would be less.)
+                                    if (!inv.person) Option("Nur für ein Gerät", inv.single) { act("Ändern fehlgeschlagen") { it.setInviteOptions(inv.id, inv.approve, !inv.single) } }
                                     Option(inv.pin?.let { "PIN $it · getrennt vom Link sagen" } ?: "PIN verlangen", inv.pin != null) {
                                         act("PIN ändern fehlgeschlagen") { it.setPin(inv.id, if (inv.pin != null) null else (java.security.SecureRandom().nextInt(9000) + 1000).toString()) }
                                     }
@@ -6038,12 +6083,20 @@ class NotebookActivity : ComponentActivity() {
                                 }
                             }
                         }
-                        // New link: first what guests may do.
+                        // New link: for whom, then what guests may do.
                         if (!inviting) Btn("+ Einladen") { inviting = true }
-                        else Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Gäste dürfen", color = Ui.Muted, fontSize = 13.sp)
-                            Btn("Nur lesen") { inviting = false; invite(rw = false) { tickLocal++ } }
-                            Btn("Lesen & schreiben") { inviting = false; invite(rw = true) { tickLocal++ } }
+                        else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Neuer Link", color = Ui.Muted, fontSize = 13.sp)
+                                Choice("Für alle mit Link", !forPerson) { forPerson = false }
+                                Choice("Für eine Person", forPerson) { forPerson = true }
+                            }
+                            if (forPerson) Text("Nur wer den Link als Erstes öffnet, mit den eigenen Geräten (Laptop, Tablet) — sonst niemand.", color = Ui.Muted, fontSize = 12.sp)
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("Gäste dürfen", color = Ui.Muted, fontSize = 13.sp)
+                                Btn("Nur lesen") { inviting = false; invite(rw = false, person = forPerson) { tickLocal++ } }
+                                Btn("Lesen & schreiben") { inviting = false; invite(rw = true, person = forPerson) { tickLocal++ } }
+                            }
                         }
                         Box(Modifier.fillMaxWidth().height(1.dp).background(Ui.Border))
                         @Composable fun ViewSwitch(title: String, on: Boolean, flip: () -> Unit) {

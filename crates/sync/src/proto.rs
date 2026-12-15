@@ -175,6 +175,22 @@ pub enum Live {
     /// it): an own device asks another to open page `sheet` of `notebook` in a split beside
     /// what it shows. Only ever sent to and accepted from own devices.
     OpenBeside { notebook: String, sheet: String },
+    /// Whether the sender's apps have `notebook` open (added after 0.48; older peers can't decode
+    /// it and ignore it). A guest sends it as the very first message of every connection to the
+    /// owner and whenever it opens or closes the notebook: it counts as "in the notebook" (listed,
+    /// "… ist dazugekommen", summoned) only while it has it open — merely running n0te at home
+    /// keeps it syncing in the background, unseen. An older guest never sends it: its first message
+    /// is something else, and it counts as in while connected (as before). The owner and own
+    /// devices send theirs too (a guest's "Geteilt mit mir" shows where the owner is in it now).
+    Attend { notebook: String, open: bool },
+    /// "Still here" (added after 0.48; older peers ignore it): every few seconds on the session's
+    /// stream. A peer that sent one once and then falls silent for long has a stalled link: the
+    /// connection is closed and dialled again (a guest's view froze before, until a restart).
+    Beat,
+    /// A guest's own paired devices (added after 0.48; older owners ignore it): sent to the owner
+    /// after joining. An invite "für eine Person" lets in the first device that uses it and these
+    /// — the same person's laptop and tablet — nobody else.
+    Household { devices: Vec<String> },
 }
 
 /// A guest of the owner as its own devices hear of it ([`Live::Guests`]).
@@ -211,14 +227,24 @@ pub async fn write_msg(w: &mut (impl AsyncWriteExt + Unpin), m: &Msg) -> Result<
 }
 
 pub async fn read_msg(r: &mut (impl AsyncReadExt + Unpin)) -> Result<Msg> {
+    read_msg_with(r, || {}).await
+}
+
+/// [`read_msg`], telling `progress` each time a piece of the frame came (a big snapshot on a
+/// slow link takes long, but it moves: not a stalled link).
+pub async fn read_msg_with(r: &mut (impl AsyncReadExt + Unpin), mut progress: impl FnMut()) -> Result<Msg> {
     let mut len = [0u8; 4];
     r.read_exact(&mut len).await.map_err(|e| Error::Net(e.to_string()))?;
+    progress();
     let len = u32::from_be_bytes(len) as usize;
     if len > MAX_FRAME {
         return Err(Error::Protocol(format!("frame of {len} bytes")));
     }
     let mut body = vec![0u8; len];
-    r.read_exact(&mut body).await.map_err(|e| Error::Net(e.to_string()))?;
+    for piece in body.chunks_mut(64 << 10) {
+        r.read_exact(piece).await.map_err(|e| Error::Net(e.to_string()))?;
+        progress();
+    }
     decode(&body)
 }
 
@@ -394,6 +420,54 @@ mod tests {
         assert_eq!(decode::<Live>(&encode(&old)).unwrap(), new);
         let names = Live047::Names { device: "d".into(), person: "p".into() };
         assert_eq!(decode::<Live>(&encode(&names)).unwrap(), Live::Names { device: "d".into(), person: "p".into() });
+    }
+
+    /// `Live` as 0.48 knew it (up to `WebInput`).
+    #[derive(Debug, Serialize, Deserialize, PartialEq)]
+    #[allow(dead_code)]
+    enum Live048 {
+        Presence { notebook: String, sheet: Option<String>, viewport: [f32; 4], zoom: f32, laser: Option<[f32; 2]> },
+        Stroke { notebook: String, sheet: String, stroke: u64, seq: u32, brush: LiveBrush, samples: Vec<u8>, done: bool },
+        Erase { notebook: String, sheet: String, ids: Vec<String>, dabs: Vec<[f32; 3]> },
+        Laser { notebook: String, sheet: String, who: String, samples: Vec<[f32; 3]>, down: bool, guest: bool },
+        Cancel { notebook: String, sheet: String, stroke: u64 },
+        Summon { notebook: String, sheet: String, viewport: [f32; 4], guest: Option<String> },
+        Cloud { data: Vec<u8> },
+        Guests { guests: Vec<RemoteGuest>, waiting: Vec<RemoteGuest> },
+        Relay { guest: String, live: Vec<u8> },
+        GuestAct { device: String, act: GuestAct },
+        Names { device: String, person: String },
+        LaserLook { notebook: String, who: String, colour: u32, size: f32, trail: u8 },
+        Lead { notebook: String, guest: Option<String>, on: bool },
+        WebShare { notebook: String, id: u64, on: bool, url: String, title: String, w: u32, h: u32, by: String },
+        WebWatch { notebook: String, id: u64, on: bool },
+        WebFrame { notebook: String, id: u64, seq: u32, w: u32, h: u32, jpeg: Vec<u8> },
+        WebInput { notebook: String, id: u64, input: n0te_core::webshare::WebInput },
+    }
+
+    #[test]
+    fn attendance_beats_and_households_are_new_to_0_48_and_the_rest_still_decodes() {
+        for live in [Live::Attend { notebook: "nb".into(), open: true }, Live::Beat, Live::Household { devices: vec!["a".into(), "b".into()] }] {
+            let bytes = encode(&live);
+            assert_eq!(decode::<Live>(&bytes).unwrap(), live);
+            assert!(decode::<Live048>(&bytes).is_err(), "a 0.48 peer can't decode it (and ignores it): {live:?}");
+        }
+        // What 0.48 sends still reads the same.
+        let lead = Live048::Lead { notebook: "nb".into(), guest: None, on: true };
+        assert_eq!(decode::<Live>(&encode(&lead)).unwrap(), Live::Lead { notebook: "nb".into(), guest: None, on: true });
+        let watch = Live048::WebWatch { notebook: "nb".into(), id: 3, on: false };
+        assert_eq!(decode::<Live>(&encode(&watch)).unwrap(), Live::WebWatch { notebook: "nb".into(), id: 3, on: false });
+    }
+
+    #[tokio::test]
+    async fn a_frame_read_in_pieces_reports_its_progress() {
+        let msg = Msg::Updates { notebook: "nb".into(), doc: DocKey::Index, data: vec![7u8; 200 << 10] };
+        let mut wire = Vec::new();
+        write_msg(&mut wire, &msg).await.unwrap();
+        let mut n = 0;
+        let back = read_msg_with(&mut wire.as_slice(), || n += 1).await.unwrap();
+        assert_eq!(back, msg);
+        assert!(n >= 4, "length + 200 KiB in 64 KiB pieces: {n}");
     }
 
     #[test]

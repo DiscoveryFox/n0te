@@ -131,7 +131,14 @@ class LibraryActivity : ComponentActivity() {
             e is uniffi.n0te_ffi.FfiSyncEvent.DeviceOffline || e is uniffi.n0te_ffi.FfiSyncEvent.CloudChanged) refreshSync()
         // Joining an invite with approval: the owner lets us in by hand.
         if (e is uniffi.n0te_ffi.FfiSyncEvent.JoinWaiting) busy = "Warte, bis ${e.owner} dich hereinlässt …"
+        // Joined a moment ago and it hadn't arrived: here now, it opens (as joining would have).
+        if (e is uniffi.n0te_ffi.FfiSyncEvent.RemoteChanged && e.notebook == joinOpen) {
+            val id = e.notebook
+            N0te.background({ N0te.library.loadNotebook(id).use { it.sheetCount() > 0u } }) { r -> if (r.getOrNull() == true && joinOpen == id) { joinOpen = null; open(id) } }
+        }
     }
+    /** Joined, but the notebook hadn't arrived: opened once it does. */
+    private var joinOpen: String? = null
     /** How far each notebook got to the other own devices and the cloud (by id; empty while the sync engine isn't running). */
     private var syncStates by mutableStateOf<Map<String, uniffi.n0te_ffi.FfiNbSync>>(emptyMap())
     private var syncAsking = false
@@ -358,7 +365,10 @@ class LibraryActivity : ComponentActivity() {
             SyncHub.refreshGuests()
             r.onSuccess { (id, ready) ->
                 reload()
-                if (ready) open(id) else android.widget.Toast.makeText(this, "Beigetreten — das Notizbuch kommt, sobald der Besitzer erreichbar ist.", android.widget.Toast.LENGTH_LONG).show()
+                if (ready) open(id) else {
+                    joinOpen = id
+                    android.widget.Toast.makeText(this, "Beigetreten — das Notizbuch kommt, sobald der Besitzer erreichbar ist, und öffnet sich dann.", android.widget.Toast.LENGTH_LONG).show()
+                }
             }.onFailure {
                 val msg = it.message.orEmpty()
                 // The invite has a PIN: ask for it (again, if it was wrong).
@@ -521,6 +531,17 @@ class LibraryActivity : ComponentActivity() {
                 }
             }
             Box(Modifier.fillMaxWidth().height(1.dp).background(Ui.Border))
+            // Someone at the door of one of our notebooks: let in or turn away right here (it
+            // waited unseen until that notebook was opened).
+            SyncHub.waiting.forEach { g ->
+                val title = list?.firstOrNull { it.id == g.notebook }?.title ?: "…"
+                Row(Modifier.fillMaxWidth().group().padding(horizontal = 28.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("${g.name} möchte in „$title“", color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                    Btn("Nein", BtnKind.QUIET) { admit(g.device, false) }
+                    Spacer(Modifier.width(8.dp))
+                    Btn("Herein", BtnKind.PRIMARY) { admit(g.device, true) }
+                }
+            }
             Row(Modifier.fillMaxSize()) {
                 if (!list.isNullOrEmpty()) Sidebar(list)
                 Box(Modifier.weight(1f).fillMaxSize()) {
@@ -624,6 +645,8 @@ class LibraryActivity : ComponentActivity() {
             val pins = list.count { it.pinned }
             // While dragging: "pinned" and "in no folder" take what is dropped there.
             if (pins > 0 || dragging != null) SideRow(Glyph.PIN, "Angeheftet", pins, place == LibraryOrg.Place.Pinned && query.isBlank(), key = "pin") { place = LibraryOrg.Place.Pinned; query = "" }
+            // What others shared with us (joined as a guest), when there is any.
+            if (SyncHub.joined.isNotEmpty()) SideRow(Glyph.SHARE, "Geteilt mit mir", SyncHub.joined.count { !it.revoked }, place == LibraryOrg.Place.Shared && query.isBlank()) { place = LibraryOrg.Place.Shared; query = "" }
             if (dragging != null && dragging.orEmpty().any { it.folder.isNotEmpty() }) SideRow(Glyph.UP_ARROW, "Ohne Ordner", null, false, key = "top") {}
             Row(Modifier.fillMaxWidth().padding(start = 10.dp, top = 16.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Caption("Ordner", Modifier.weight(1f))
@@ -699,6 +722,8 @@ class LibraryActivity : ComponentActivity() {
                 LibraryOrg.Place.Pinned -> e.pinned
                 is LibraryOrg.Place.Folder -> e.folder == p.path
                 is LibraryOrg.Place.Tag -> e.tags.any { it.equals(p.name, ignoreCase = true) }
+                // (A list of its own: sharedItems.)
+                LibraryOrg.Place.Shared -> false
             }
         }.sortedWith(order)
         val subfolders = if (!searching && p is LibraryOrg.Place.Folder) LibraryOrg.allFolders(all.orEmpty().map { it.folder }, extraFolders).filter { LibraryOrg.parent(it) == p.path } else emptyList()
@@ -722,6 +747,7 @@ class LibraryActivity : ComponentActivity() {
                         p == LibraryOrg.Place.Pinned -> "Angeheftet"
                         p is LibraryOrg.Place.Folder -> LibraryOrg.name(p.path)
                         p is LibraryOrg.Place.Tag -> p.name
+                        p == LibraryOrg.Place.Shared -> "Geteilt mit mir"
                         else -> "Bibliothek"
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -768,7 +794,9 @@ class LibraryActivity : ComponentActivity() {
                     horizontalArrangement = Arrangement.spacedBy(20.dp), verticalArrangement = Arrangement.spacedBy(if (asList) 6.dp else 20.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
-                    if (home) homeItems(all, order) else {
+                    if (home) homeItems(all, order)
+                    else if (p == LibraryOrg.Place.Shared && !searching) sharedItems(all, onlyNow = false)
+                    else {
                         items(subfolders, key = { "folder:$it" }) { f -> FolderTile(f, all) }
                         // Inside a folder: a new subfolder after its subfolders (a tile, or a row in the list).
                         if (!searching && p is LibraryOrg.Place.Folder) item(key = "newfolder:${p.path}") { NewFolderTile(p.path) }
@@ -827,6 +855,8 @@ class LibraryActivity : ComponentActivity() {
                 }
             }
         }
+        // Shared with me, where one can join now (the owner is in it, or reachable).
+        sharedItems(all, onlyNow = true)
         val pins = all.filter { it.pinned }.sortedWith(order)
         if (pins.isNotEmpty()) { section("Angeheftet", pins.size); notebooks(pins, showFolder = true) }
         val top = LibraryOrg.allFolders(all.map { it.folder }, extraFolders).filter { !it.contains('/') }
@@ -835,6 +865,62 @@ class LibraryActivity : ComponentActivity() {
         item(key = "newfolder") { NewFolderTile() }
         val loose = all.filter { it.folder.isEmpty() && !it.pinned }.sortedWith(order)
         if (loose.isNotEmpty()) { section("Ohne Ordner", loose.size); notebooks(loose, showFolder = false) }
+    }
+
+    /**
+     * "Geteilt mit mir": notebooks others shared with us, in the engine's order (the owner in it
+     * now first, then reachable ones, the rest, taken back ones last); [onlyNow]: only those one
+     * can join now (the start page, under a heading of its own).
+     */
+    private fun androidx.compose.foundation.lazy.grid.LazyGridScope.sharedItems(all: List<Entry>, onlyNow: Boolean) {
+        val list = SyncHub.joined.filter { !onlyNow || (it.online && !it.revoked) }
+        if (onlyNow) { if (list.isEmpty()) return; section("Geteilt mit mir", list.size) }
+        items(list, key = { "shared:${it.invite}" }, span = { GridItemSpan(maxLineSpan) }) { j -> SharedRow(j, all.firstOrNull { it.id == j.notebook }) }
+        if (!onlyNow && list.isEmpty()) item(span = { GridItemSpan(maxLineSpan) }) { Text("Noch nichts. Eine Einladung öffnen: oben „Einladung“.", color = Ui.Muted, fontSize = 14.sp) }
+    }
+
+    /** One notebook shared with us: title, from whom, rights, whether it can be joined now; Beitreten / Öffnen. */
+    @Composable
+    private fun SharedRow(j: uniffi.n0te_ffi.FfiJoined, here: Entry?) {
+        val on = j.online && !j.revoked
+        val state = when {
+            j.revoked -> "zurückgenommen"
+            j.live -> "${j.ownerName} ist gerade drin"
+            j.online -> "erreichbar"
+            else -> "gerade nicht erreichbar"
+        }
+        val rights = if (j.role == uniffi.n0te_ffi.FfiRole.READ_WRITE) "schreiben" else "nur lesen"
+        Row(Modifier.fillMaxWidth().group().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(8.dp).clip(androidx.compose.foundation.shape.CircleShape).background(if (j.live) Ui.Red else if (on) Ui.Red.copy(alpha = 0.55f) else Ui.Muted.copy(alpha = 0.6f)))
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text(here?.title ?: j.title, color = if (j.revoked) Ui.Muted else Ui.Chalk, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("von ${j.ownerName} · $rights · $state", color = Ui.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            when {
+                here == null && !j.revoked -> Text("kommt noch …", color = Ui.Muted, fontSize = 13.sp)
+                j.revoked -> Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Btn("Aus der Liste", BtnKind.QUIET) { leave(j.invite) }
+                    if (here != null) Btn("Öffnen", BtnKind.SECONDARY) { open(j.notebook) }
+                }
+                on -> Btn("Beitreten", BtnKind.PRIMARY) { open(j.notebook) }
+                else -> Btn("Öffnen", BtnKind.SECONDARY) { open(j.notebook) }
+            }
+        }
+    }
+
+    /** A guest at the door: let in or turned away (from the library's strip). */
+    private fun admit(device: String, yes: Boolean) {
+        val e = SyncHub.engine ?: return
+        N0te.background({ e.admit(device, yes) }) { r ->
+            r.onFailure { android.widget.Toast.makeText(this, "Einlass fehlgeschlagen: ${it.message}", android.widget.Toast.LENGTH_SHORT).show() }
+            SyncHub.refreshGuests()
+        }
+    }
+
+    /** A taken back notebook out of "Geteilt mit mir" (the copy here stays). */
+    private fun leave(invite: String) {
+        val e = SyncHub.engine ?: return
+        N0te.background({ e.leave(invite) }) { SyncHub.refreshGuests() }
     }
 
     /** A page changed lately: its picture, its name, the notebook and when. */

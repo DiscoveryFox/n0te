@@ -8,6 +8,26 @@ import org.junit.Test
 
 /** Following in the guests menu: who follows this view, which switch can change, the chip. */
 class FollowTest {
+    /** Following eases (core `follow` through the FFI): part of the way each frame, far away a jump. */
+    @Test
+    fun followingEasesThereFrameByFrameAndJumpsFromFarAway() {
+        var cur = listOf(300f, 400f, 1f)
+        val to = listOf(300f, 700f, 1.2f)
+        val first = uniffi.n0te_ffi.followStep(cur, to, 1f / 60, 1200f, 800f)
+        assertTrue("a little, not all the way: $first", first[1] > 400f && first[1] < 480f && first[3] == 0f)
+        var frames = 0
+        while (frames < 120) {
+            val r = uniffi.n0te_ffi.followStep(cur, to, 1f / 60, 1200f, 800f)
+            cur = r.take(3)
+            frames++
+            if (r[3] == 1f) break
+        }
+        assertEquals(to, cur)
+        assertTrue("smooth but quick: $frames frames", frames in 10..70)
+        val far = uniffi.n0te_ffi.followStep(listOf(0f, 0f, 1f), listOf(0f, 9000f, 1f), 1f / 60, 1200f, 800f)
+        assertEquals(listOf(0f, 9000f, 1f, 1f), far)
+    }
+
     @Test
     fun aGuestFollowsWhenEveryoneDoesOrItAlone() {
         assertTrue(Follow.leads(all = true, guests = emptyList(), guest = "mia"))

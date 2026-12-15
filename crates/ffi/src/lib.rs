@@ -20,6 +20,7 @@ uniffi::setup_scaffolding!();
 
 mod android;
 mod edit;
+mod follow;
 mod formula;
 mod import;
 mod instruments;

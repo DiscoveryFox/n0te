@@ -21,6 +21,8 @@ fn root(tag: &str) -> PathBuf {
 fn engine(root: &Path, name: &str) -> Engine {
     let mut o = EngineOptions::new(name);
     o.local_only = true;
+    // Guests here talk like 0.48: in the notebook while connected (no app says it has it open).
+    o.like_048 = true;
     Engine::start(root, o).expect("engine")
 }
 
@@ -29,6 +31,7 @@ fn pushy_guest(root: &Path, name: &str) -> Engine {
     let mut o = EngineOptions::new(name);
     o.local_only = true;
     o.guest_ignores_role = true;
+    o.like_048 = true;
     Engine::start(root, o).expect("engine")
 }
 
