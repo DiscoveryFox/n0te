@@ -150,6 +150,8 @@ pub struct State {
     pub editable: bool,
     /// Links and downloads the page asks to hand to the system: the pane opens them or asks.
     pub outside: Vec<Outside>,
+    /// Web pages a click asked to open in a new window: the pane opens them as tabs.
+    pub new_tabs: Vec<String>,
     /// The engine stopped working (why).
     pub failed: Option<String>,
 }
@@ -227,6 +229,9 @@ pub struct WebView {
     size: Mutex<(u32, u32, f32)>,
     /// When the owner's own and a guest's last press or key came.
     gestures: Mutex<(Option<Instant>, Option<Instant>)>,
+    /// The last press on the page was a guest's (its focus is theirs: a field it focused takes
+    /// their typing, the owner's on-screen keyboard stays away).
+    guest_pressed: AtomicBool,
 }
 
 /// A press, a release, a key or text: what makes a page's request the person's own.
@@ -294,7 +299,7 @@ impl WebView {
         }
         let shared: Shared = Arc::new(Mutex::new(State { url: url.trim().to_string(), title: url.trim().to_string(), loading: true, ..State::default() }));
         let engine = platform_open(url.trim(), opts, shared.clone())?;
-        Ok(WebView { shared, engine, size: Mutex::new((opts.width, opts.height, opts.scale)), gestures: Mutex::new((None, None)) })
+        Ok(WebView { shared, engine, size: Mutex::new((opts.width, opts.height, opts.scale)), gestures: Mutex::new((None, None)), guest_pressed: AtomicBool::new(false) })
     }
 
     /// Everything the engine said last.
@@ -327,6 +332,9 @@ impl WebView {
         if is_gesture(&i) {
             self.gestures.lock().unwrap_or_else(|p| p.into_inner()).0 = Some(Instant::now());
         }
+        if matches!(i, WebInput::Pointer { phase: Phase::Down, .. }) {
+            self.guest_pressed.store(false, Ordering::Relaxed);
+        }
         self.send_input(i);
     }
 
@@ -336,7 +344,16 @@ impl WebView {
         if is_gesture(&i) {
             self.gestures.lock().unwrap_or_else(|p| p.into_inner()).1 = Some(Instant::now());
         }
+        if matches!(i, WebInput::Pointer { phase: Phase::Down, .. }) {
+            self.guest_pressed.store(true, Ordering::Relaxed);
+        }
         self.send_input(i);
+    }
+
+    /// Whether the page's focus is the owner's: the last press on it was theirs (not a guest's).
+    /// Only then a field there brings up the owner's input method and on-screen keyboard.
+    pub fn owners_focus(&self) -> bool {
+        !self.guest_pressed.load(Ordering::Relaxed)
     }
 
     fn send_input(&self, i: WebInput) {
@@ -409,6 +426,11 @@ impl WebView {
         std::mem::take(&mut lock(&self.shared).outside)
     }
 
+    /// The web pages a click asked to open in a new window since the last call (for new tabs).
+    pub fn take_new_tabs(&self) -> Vec<String> {
+        std::mem::take(&mut lock(&self.shared).new_tabs)
+    }
+
     /// Waits (at most `timeout`) until `done` is true of the state (tests, and nothing else).
     pub fn wait_until(&self, timeout: Duration, done: impl Fn(&State) -> bool) -> bool {
         let end = Instant::now() + timeout;
@@ -466,6 +488,21 @@ pub(crate) fn wake() {
         return;
     }
     LISTENERS.lock().unwrap_or_else(|p| p.into_inner()).retain(|tx| tx.unbounded_send(()).is_ok());
+}
+
+/// A click in page `shared` asked for `url` in a new window: a new tab (web pages only, a few
+/// at a time at most); the app hears of it.
+#[cfg_attr(not(any(target_os = "linux", windows, target_os = "ios")), allow(dead_code))]
+pub(crate) fn new_tab(shared: &Shared, url: String) {
+    if !n0te_core::webshare::is_web(&url) {
+        return;
+    }
+    let mut s = lock(shared);
+    if s.new_tabs.len() < 4 {
+        s.new_tabs.push(url);
+    }
+    drop(s);
+    wake();
 }
 
 /// The app looks at the pages now: the next change wakes it again.

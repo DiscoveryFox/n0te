@@ -1,6 +1,7 @@
 //! The web pane's look and what its controls do, as the Android app's WebPane: beside the
 //! notebook in the split (in place of a second notebook), its bar at the top — back, forward,
-//! reload (stop while it loads), the address (lock + host; a click copies it), "In die Notizen"
+//! reload (stop while it loads), the address (lock + host; a click copies it), "Geteilt" while
+//! shared, + (a new tab; two or more show as a strip under the bar), "In die Notizen"
 //! (a picture of the page, a cut-out of it, its link), the browser, swap, close — a thin line
 //! under it while the page loads, and the page below as a card (16 px corners, 8 px from the
 //! edges). The page is a picture ([`super::Frame`]); the pane's mouse, fingers, pen and keys go
@@ -24,12 +25,18 @@ use crate::shared_page::{SharedPane, Sharer};
 use crate::{theme, widgets};
 use n0te_core::webshare;
 
-/// A web page beside the notebook.
+/// A web page beside the notebook, with tabs: the one shown is `view` (also what is shared),
+/// the others wait in `tabs`.
 pub struct Pane {
-    /// The page, or why this computer can't show it here.
+    /// The page shown, or why this computer can't show it here.
     pub view: Result<WebView, String>,
     /// The address it was opened at (what "Im Browser öffnen" opens without an engine).
     pub asked: String,
+    /// The other tabs in the strip's order; the one shown has place `at` among them.
+    pub tabs: Vec<Tab>,
+    pub at: usize,
+    /// Where cookies and logins stay (new tabs open with it).
+    data_dir: Option<std::path::PathBuf>,
     /// Its place: 0 left (top when upright), 1 right (bottom).
     pub slot: usize,
     /// "In die Notizen" is open, at this control (window).
@@ -49,14 +56,40 @@ pub struct Pane {
     pub asks: std::collections::VecDeque<Outside>,
     /// When the page finished loading while no picture of it had come (cleared by a picture).
     pub loaded_at: Option<Instant>,
+    /// Who typed into the shared page last and when (the badge says "… tippt" for a moment).
+    pub typist: Option<(String, Instant)>,
+    /// The shared badge's menu is open, at the badge (window).
+    pub badge: Option<Rectangle>,
+    /// The guest whose press on the shared page came last (their field, their keyboard).
+    pub pressed_by: Option<String>,
 }
 
-/// The page shared with the guests of a notebook: what goes out ([`Sharer`]), through which
-/// service, the last picture handed over.
+/// How long the badge says who typed after their last key.
+pub const TYPING: std::time::Duration = std::time::Duration::from_millis(2500);
+
+/// A tab not shown: its page (running on behind) and the address it was opened at.
+pub struct Tab {
+    pub view: Result<WebView, String>,
+    pub asked: String,
+}
+
+/// At most this many tabs in a pane.
+pub const MAX_TABS: usize = 8;
+
+impl Tab {
+    fn title(&self) -> String {
+        self.view.as_ref().map(|v| v.title()).unwrap_or_else(|_| self.asked.clone())
+    }
+}
+
+/// The page shared with the guests of a notebook: what goes out ([`Sharer`], to the sync
+/// service), the last picture handed over.
 pub struct Sharing {
     pub sharer: Sharer,
-    session: Option<std::sync::Arc<crate::live::Session>>,
     seen: u64,
+    /// Guests with write rights may type into the page ("Gäste dürfen tippen", on by default):
+    /// off, their keys and text are dropped here (clicks and scrolling still go).
+    pub typing: bool,
 }
 
 /// The pane's page as sharing sees it (shared_page's [`SharedPane`]).
@@ -75,10 +108,10 @@ impl SharedPane for Shared<'_> {
     fn page_size(&self) -> (u32, u32) {
         self.view.size()
     }
-    fn take_frame(&mut self) -> Option<(Vec<u8>, u32, u32)> {
+    fn take_frame(&mut self) -> Option<(bytes::Bytes, u32, u32)> {
         let f = self.view.frame().filter(|f| f.info.seq != *self.seen)?;
         *self.seen = f.info.seq;
-        Some((f.rgba.to_vec(), f.info.width, f.info.height))
+        Some((f.rgba.clone(), f.info.width, f.info.height))
     }
     fn input(&mut self, input: WebInput) {
         // Checked by the sync engine already; made safe here once more.
@@ -93,12 +126,7 @@ impl Drop for Pane {
     /// Closed (or replaced, or the notebook left): the guests' copies close too.
     fn drop(&mut self) {
         if let Some(mut s) = self.sharing.take() {
-            let session = s.session.clone();
-            s.sharer.stop(&mut |c| {
-                if let Some(se) = &session {
-                    se.send(&c);
-                }
-            });
+            s.sharer.stop();
         }
     }
 }
@@ -106,8 +134,8 @@ impl Drop for Pane {
 impl Pane {
     /// Opens `url` in a new page (cookies and logins kept in `data_dir`, None: kept nowhere).
     pub fn open(url: &str, data_dir: Option<std::path::PathBuf>) -> Pane {
-        let opts = Options { data_dir, width: 800, height: 700, scale: 0.0 };
-        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None }
+        let opts = Options { data_dir: data_dir.clone(), width: 800, height: 700, scale: 0.0 };
+        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None }
     }
 
     /// Sends what changed to the guests (address, title, a picture when one is due).
@@ -115,13 +143,92 @@ impl Pane {
         let (Some(sh), Ok(view)) = (self.sharing.as_mut(), self.view.as_ref()) else { return };
         let mut seen = sh.seen;
         let mut pane = Shared { view, seen: &mut seen };
-        let session = sh.session.clone();
-        sh.sharer.tick(&mut pane, Instant::now(), &mut |c| {
-            if let Some(s) = &session {
-                s.send(&c);
-            }
-        });
+        sh.sharer.tick(&mut pane, Instant::now());
         sh.seen = seen;
+        // Its state for the viewers: may they type, whose field has the focus, who typed.
+        let field = if view.state().editable && !view.owners_focus() { self.pressed_by.clone().unwrap_or_default() } else { String::new() };
+        let typist = self.typist.as_ref().filter(|(_, t)| t.elapsed() < TYPING).map(|(n, _)| n.clone()).unwrap_or_default();
+        sh.sharer.state(sh.typing, &field, &typist);
+    }
+
+    /// How many tabs (the one shown among them).
+    pub fn tab_count(&self) -> usize {
+        self.tabs.len() + 1
+    }
+
+    /// The title of the tab at strip place `i`.
+    pub fn tab_title(&self, i: usize) -> String {
+        match i.cmp(&self.at) {
+            std::cmp::Ordering::Equal => self.title(),
+            std::cmp::Ordering::Less => self.tabs.get(i).map(Tab::title).unwrap_or_default(),
+            std::cmp::Ordering::Greater => self.tabs.get(i - 1).map(Tab::title).unwrap_or_default(),
+        }
+    }
+
+    /// The tab shown, taken out (its place stays `at`).
+    fn take_shown(&mut self, with: Tab) -> Tab {
+        let old = Tab { view: std::mem::replace(&mut self.view, with.view), asked: std::mem::replace(&mut self.asked, with.asked) };
+        // A new page: its own pictures, its own questions.
+        self.loaded_at = None;
+        self.asks.clear();
+        self.tools = None;
+        self.snip = false;
+        if let Some(sh) = self.sharing.as_mut() {
+            sh.seen = 0;
+        }
+        old
+    }
+
+    /// A new tab with `url` right of the one shown, shown (false: too many already).
+    pub fn new_tab(&mut self, url: &str) -> bool {
+        if self.tab_count() >= MAX_TABS {
+            return false;
+        }
+        let opts = Options { data_dir: self.data_dir.clone(), width: 800, height: 700, scale: 0.0 };
+        let fresh = Tab { view: WebView::open(url, &opts), asked: url.trim().to_string() };
+        // The size the shown one has (the new one takes its place).
+        if let (Ok(old), Ok(new)) = (&self.view, &fresh.view) {
+            let (w, h) = old.size();
+            new.resize(w, h, 0.0);
+        }
+        let old = self.take_shown(fresh);
+        self.tabs.insert(self.at, old);
+        self.at += 1;
+        true
+    }
+
+    /// Shows the tab at strip place `i`.
+    pub fn show_tab(&mut self, i: usize) {
+        if i == self.at || i >= self.tab_count() {
+            return;
+        }
+        let k = if i < self.at { i } else { i - 1 };
+        let next = self.tabs.remove(k);
+        let old = self.take_shown(next);
+        let k = if i < self.at { self.at - 1 } else { self.at };
+        self.tabs.insert(k, old);
+        self.at = i;
+    }
+
+    /// Closes the tab at strip place `i`; false when it was the last (the pane closes then).
+    pub fn close_tab(&mut self, i: usize) -> bool {
+        if self.tabs.is_empty() {
+            return false;
+        }
+        if i == self.at {
+            // Its right neighbour shows (the left one at the end).
+            let k = if self.at < self.tabs.len() { self.at } else { self.at - 1 };
+            let next = self.tabs.remove(k);
+            self.at = k;
+            drop(self.take_shown(next));
+        } else if i < self.tab_count() {
+            let k = if i < self.at { i } else { i - 1 };
+            self.tabs.remove(k);
+            if i < self.at {
+                self.at -= 1;
+            }
+        }
+        true
     }
 
     /// The page's address now (what was asked for while there is no page).
@@ -167,6 +274,14 @@ pub enum Msg {
     Tick,
     /// The page's request to open a link or a download outside n0te: yes or no.
     Outside(bool),
+    /// The shared badge's menu opened at the badge (window) or closed.
+    Badge(Option<Rectangle>),
+    /// "Gäste dürfen tippen" on or off (while shared).
+    GuestsType(bool),
+    /// A new tab (the page shown once more), show the tab at a strip place, close one.
+    NewTab,
+    ShowTab(usize),
+    CloseTab(usize),
 }
 
 fn wm(m: Msg) -> Message {
@@ -212,11 +327,14 @@ fn share_ticks() -> iced::futures::channel::mpsc::UnboundedReceiver<()> {
 pub fn view<'a>(app: &'a App, p: &'a Pane) -> Element<'a, Message> {
     let state = p.view.as_ref().ok().map(|v| v.state());
     // Sharing with the notebook's guests: the button when someone could see it (only in our own
-    // notebooks), the marker and a frame while it is shared.
+    // notebooks), a small badge while it is shared.
     let nb = beside(app).unwrap_or_default();
     let owner = !app.joined.iter().any(|j| j.notebook == nb);
     let share = (p.sharing.is_some() || (owner && state.is_some() && crate::shared_page::anyone(&app.guests, &p.invites, &nb))).then_some(p.sharing.is_some());
-    let bar = bar(p, state.as_ref(), share);
+    // Shared: a small badge in the address (who types, what guests can do).
+    let typing = p.typist.as_ref().filter(|(_, t)| t.elapsed() < TYPING).map(|(who, _)| who.as_str());
+    let badge = p.sharing.as_ref().map(|_| crate::shared_page::shared_badge(crate::shared_page::writers(&app.guests, &p.invites, &nb), typing));
+    let bar = bar(p, state.as_ref(), share, badge);
     let loading = state.as_ref().is_some_and(|s| s.loading && s.progress > 0.0 && s.progress < 1.0);
     let progress = state.as_ref().map_or(0.0, |s| s.progress);
     // Loading: a thin line under the bar.
@@ -235,27 +353,52 @@ pub fn view<'a>(app: &'a App, p: &'a Pane) -> Element<'a, Message> {
         // Loaded, but the engine gives no picture of it: the browser instead of a blank page.
         (Ok(_), Some(s)) if no_pictures(p.loaded_at.map(|t| t.elapsed()), s.frame.is_some()) => missing(p, tr("Der Browser dieses Systems gibt kein Bild der Seite").into()),
         (Ok(v), Some(s)) => {
-            let page = Element::from(Page { view: v, frame: s.frame, cursor: s.cursor, editable: s.editable, shared: p.sharing.is_some() });
+            // A field a guest tapped is theirs: the owner's keyboard stays away.
+            let page = Element::from(Page { view: v, frame: s.frame, cursor: s.cursor, editable: s.editable && v.owners_focus() });
             let page = container(page).id(page_id());
             if p.snip { stack![page, Element::from(Snip { from: None }), snip_hint()].into() } else { page.into() }
         }
         (Err(why), _) => missing(p, why.clone()),
         (Ok(_), None) => Space::new().into(),
     };
-    let marker: Element<'a, Message> = match &p.sharing {
-        Some(_) => container(crate::shared_page::shared_marker(crate::shared_page::writers(&app.guests, &p.invites, &nb), wm(Msg::Share))).padding(Padding { top: 6.0, ..Padding::ZERO }).center_x(Length::Fill).into(),
-        None => Space::new().into(),
-    };
     column![
         container(bar).padding(Padding { top: 8.0, right: 10.0, bottom: 0.0, left: 10.0 }),
+        strip(p),
         container(line).padding([0, 22]),
-        marker,
         ask(p),
         container(card).padding(Padding { top: 6.0, right: 8.0, bottom: 8.0, left: 8.0 }).width(Length::Fill).height(Length::Fill),
     ]
     .width(Length::Fill)
     .height(Length::Fill)
     .into()
+}
+
+/// The tabs under the bar (two or more): each its title and ✕; the one shown stands out.
+fn strip<'a>(p: &'a Pane) -> Element<'a, Message> {
+    if p.tab_count() < 2 {
+        return Space::new().into();
+    }
+    let mut tabs = row![].spacing(4).align_y(Alignment::Center);
+    for i in 0..p.tab_count() {
+        let on = i == p.at;
+        let title: String = p.tab_title(i).chars().take(24).collect();
+        let close = widgets::tip(
+            button(container(ui::glyph(Glyph::Close, theme::p().muted, 12.0)).center(20)).padding(0).width(20).height(20).on_press(wm(Msg::CloseTab(i))).style(ui::item_style(false)),
+            tr("Tab schließen"),
+        );
+        let pill = button(row![text(title).size(12).wrapping(text::Wrapping::None), close].spacing(4).align_y(Alignment::Center))
+            .padding(Padding { top: 3.0, right: 4.0, bottom: 3.0, left: 10.0 })
+            .on_press(wm(Msg::ShowTab(i)))
+            .style(move |_, status| button::Style {
+                background: Some(if on { theme::p().surface } else { theme::alpha(theme::p().chrome, if matches!(status, button::Status::Hovered) { 0.9 } else { 0.6 }) }.into()),
+                text_color: if on { theme::p().text } else { theme::p().muted },
+                border: Border { radius: 12.0.into(), ..Default::default() },
+                ..Default::default()
+            });
+        tabs = tabs.push(container(pill).id(id(&format!("tab-{i}"))).max_width(220));
+    }
+    let tabs = iced::widget::scrollable(tabs).direction(iced::widget::scrollable::Direction::Horizontal(iced::widget::scrollable::Scrollbar::new().width(2).scroller_width(2)));
+    container(tabs).padding(Padding { top: 5.0, right: 16.0, bottom: 0.0, left: 16.0 }).into()
 }
 
 /// What the page asked to open outside n0te, while it waits for the owner's word: "Die Seite
@@ -284,7 +427,7 @@ fn beside(app: &App) -> Option<String> {
 }
 
 /// The bar, as a browser's (WebBar).
-fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>) -> Element<'a, Message> {
+fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>, badge: Option<Element<'a, Message>>) -> Element<'a, Message> {
     let ok = s.is_some();
     let tool = |g: Glyph, label: &'static str, what: &str, on: Option<Msg>, selected: bool| -> Element<'a, Message> {
         let mut b = ui::tool(g, selected, on.is_some());
@@ -318,11 +461,18 @@ fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>) -> Elemen
     let address = widgets::tip(container(address).padding([0, 4]).width(Length::Fill).id(id("address")), tr("Link kopieren"));
     // Into the notes: opens its menu below it.
     let notes = widgets::tip(container(widgets::anchored(ui::tool(Glyph::Camera, p.tools.is_some(), ok).on_press_maybe(ok.then_some(wm(Msg::Pressed))), |r| wm(Msg::Tools(Some(r))))).id(id("notes")), tr("In die Notizen"));
+    // Shared: the small badge after the address (a click: guests may type, stop sharing).
+    let badge: Element<'a, Message> = match badge {
+        Some(b) => container(widgets::anchored(button(b).padding(0).on_press(wm(Msg::Pressed)).style(|_, _| button::Style::default()), |r| wm(Msg::Badge(Some(r))))).id(id("badge")).into(),
+        None => Space::new().into(),
+    };
     let row = row![
         back,
         forward,
         reload,
         address,
+        badge,
+        tool(Glyph::Plus, tr("Neuer Tab"), "new-tab", ok.then_some(Msg::NewTab), false),
         notes,
         // With guests to share it with: "Mit Gästen teilen" (Android's place, after the notes).
         share.map_or_else(|| Space::new().into(), |on| Element::from(container(crate::shared_page::share_button(on, wm(Msg::Share))).id(id("share")))),
@@ -368,6 +518,20 @@ pub fn layer<'a>(p: &'a Pane) -> Element<'a, Message> {
     if p.asking {
         return stack![crate::ui::scrim_layer(wm(Msg::ShareOk(false))), crate::shared_page::confirm(wm(Msg::ShareOk(false)), wm(Msg::ShareOk(true)))].into();
     }
+    // The shared badge's menu: guests may type, stop sharing.
+    if let (Some(at), Some(sh)) = (p.badge, p.sharing.as_ref()) {
+        let stop = container(button(row![ui::glyph(Glyph::Cast, theme::p().text, 20.0), text(tr("Teilen beenden")).size(15)].spacing(14).align_y(Alignment::Center)).padding([10, 16]).width(Length::Fill).on_press(wm(Msg::Share)).style(ui::item_style(false))).id(id("badge-stop"));
+        let menu = ui::menu(
+            320.0,
+            vec![
+                ui::section(tr("Geteilt")),
+                container(ui::switch_row(tr("Gäste dürfen tippen"), Some(tr("Gäste mit Schreibrecht tippen in Felder der Seite")), sh.typing, wm(Msg::GuestsType(!sh.typing)))).id(id("badge-typing")).into(),
+                ui::divider(),
+                stop.into(),
+            ],
+        );
+        return stack![widgets::dismiss(wm(Msg::Badge(None))), widgets::popup(at, opaque(menu))].into();
+    }
     let Some(at) = p.tools else { return Space::new().into() };
     let item = |g: Glyph, title: &str, sub: String, m: Msg, what: &str| -> Element<'a, Message> {
         let words = column![text(title.to_string()).size(15), text(sub).size(12).color(theme::p().muted)].spacing(2);
@@ -411,8 +575,6 @@ struct Page<'a> {
     frame: Option<Frame>,
     cursor: Cursor,
     editable: bool,
-    /// Shared with guests: framed in the accent (around the page, not in its pictures).
-    shared: bool,
 }
 
 #[derive(Default)]
@@ -636,12 +798,6 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
             let ring = Rectangle { x: b.x - m, y: b.y - m, width: b.width + 2.0 * m, height: b.height + 2.0 * m };
             renderer.fill_quad(renderer::Quad { bounds: ring, border: Border { color: theme::p().chrome, width: m, radius: (RADIUS + m).into() }, ..Default::default() }, Color::TRANSPARENT);
         }
-        // Shared with guests: a red frame around the card (as on Android).
-        if self.shared {
-            let m = 4.0;
-            let frame = Rectangle { x: b.x - m, y: b.y - m, width: b.width + 2.0 * m, height: b.height + 2.0 * m };
-            renderer.fill_quad(renderer::Quad { bounds: frame, border: Border { color: theme::p().accent, width: 3.0, radius: (RADIUS + m).into() }, ..Default::default() }, Color::TRANSPARENT);
-        }
     }
 }
 
@@ -776,13 +932,34 @@ impl App {
     /// A guest's input for the page shared in notebook `nb` (from the sync service, which lets
     /// only guests with write rights through): into the page while it is shared there. A guest
     /// known here as one who may only read is turned away here too.
+    /// The sync engine: someone watching the page shared in `nb` takes whole pictures only
+    /// (`on`, an older guest or an own device passing them on), or changed parts are fine again.
+    pub(crate) fn web_whole(&mut self, nb: &str, on: bool) {
+        if let Screen::Notebook(s) = &mut self.screen
+            && let Some(sh) = s.web.as_mut().and_then(|p| p.sharing.as_mut()).filter(|sh| sh.sharer.notebook == nb)
+        {
+            sh.sharer.whole(on);
+        }
+    }
+
     pub(crate) fn guest_input(&mut self, nb: &str, guest: &str, input: WebInput) {
         if self.guests.iter().any(|g| g.device == guest && g.notebook == nb && !g.write) {
             return;
         }
+        let name = self.guests.iter().find(|g| g.device == guest).map_or_else(|| tr("Gast").to_string(), |g| g.name.clone());
         let Screen::Notebook(s) = &mut self.screen else { return };
         let Some(p) = s.web.as_mut() else { return };
         let (Some(sh), Ok(view)) = (p.sharing.as_mut(), p.view.as_ref()) else { return };
+        if matches!(input, WebInput::Pointer { phase: super::Phase::Down, .. }) && sh.sharer.notebook == nb {
+            p.pressed_by = Some(guest.to_string());
+        }
+        if matches!(input, WebInput::Key { .. } | WebInput::Text(_)) && sh.sharer.notebook == nb {
+            // "Gäste dürfen tippen" off: clicks and scrolling only.
+            if !sh.typing {
+                return;
+            }
+            p.typist = Some((name, Instant::now()));
+        }
         let mut pane = Shared { view, seen: &mut sh.seen };
         sh.sharer.input(&mut pane, nb, input);
     }
@@ -807,6 +984,8 @@ impl App {
         let mut task = Task::none();
         match m {
             Msg::Changed => {
+                // Clicks that asked for a new window: new tabs (after the rest is done).
+                let fresh = view.map(|v| v.take_new_tabs()).unwrap_or_default();
                 // Links and downloads the page asks to hand to the system: at once only after
                 // the owner's own click or key and while the page isn't shared (one every 2 s at
                 // most); else the owner is asked.
@@ -832,6 +1011,9 @@ impl App {
                 }
                 // A new picture for the guests.
                 p.tick();
+                for u in fresh {
+                    p.new_tab(&u);
+                }
             }
             Msg::Tick => p.tick(),
             // The owner's word on what the page asked to open.
@@ -845,12 +1027,9 @@ impl App {
             }
             Msg::Share | Msg::ShareOk(_) => {
                 p.tools = None;
+                p.badge = None;
                 if let Some(mut sh) = p.sharing.take_if(|_| matches!(m, Msg::Share)) {
-                    sh.sharer.stop(&mut |c| {
-                        if let Some(se) = &sh.session {
-                            se.send(&c);
-                        }
-                    });
+                    sh.sharer.stop();
                 } else {
                     let start = match m {
                         Msg::Share if view.is_some() && writers && !asked_ok => {
@@ -865,7 +1044,12 @@ impl App {
                         }
                     };
                     if start {
-                        p.sharing = Some(Sharing { sharer: Sharer::new(&nb), session, seen: 0 });
+                        let sink: crate::shared_page::Sink = std::sync::Arc::new(move |c: Vec<String>| {
+                            if let Some(se) = &session {
+                                se.send(&c);
+                            }
+                        });
+                        p.sharing = Some(Sharing { sharer: Sharer::new(&nb, sink), seen: 0, typing: true });
                         p.tick();
                         say = Some(tr("Geteilt: deine Gäste sehen die Seite").into());
                     }
@@ -876,6 +1060,31 @@ impl App {
             Msg::Reload => view.into_iter().for_each(|v| v.reload()),
             Msg::Stop => view.into_iter().for_each(|v| v.stop()),
             Msg::Tools(at) => p.tools = if p.tools.is_some() || view.is_none() { None } else { at },
+            Msg::Badge(at) => p.badge = if p.badge.is_some() || p.sharing.is_none() { None } else { at },
+            Msg::NewTab => {
+                let url = p.url();
+                if !p.new_tab(&url) {
+                    say = Some(trf("Höchstens {} Tabs", &[&MAX_TABS]));
+                }
+                p.tick();
+            }
+            Msg::ShowTab(i) => {
+                p.show_tab(i);
+                p.tick();
+            }
+            Msg::CloseTab(i) => {
+                if !p.close_tab(i) {
+                    s.web = None;
+                    s.dragging = None;
+                } else {
+                    p.tick();
+                }
+            }
+            Msg::GuestsType(on) => {
+                if let Some(sh) = p.sharing.as_mut() {
+                    sh.typing = on;
+                }
+            }
             Msg::Pressed => {}
             Msg::Snip(on) => {
                 p.tools = None;

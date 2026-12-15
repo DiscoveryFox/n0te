@@ -120,10 +120,12 @@ fn a_local_page_shows_and_takes_clicks_typing_scrolling_and_links() {
     assert!(red, "the new page's picture");
     v.back();
     assert!(v.wait_until(WAIT, |s| s.url == url && s.can_forward), "back: {:?}", v.state());
-    // A link that wants a new window opens here.
+    // A link that wants a new window: a new tab for the pane (this page stays).
     assert!(v.wait_until(WAIT, |s| s.title.starts_with("v=")), "{:?}", v.state().title);
     click(&v, 100.0, 365.0);
-    assert!(v.wait_until(WAIT, |s| s.title == "Zwei"), "the new window's page came here: {:?}", v.state());
+    assert!(v.wait_until(WAIT, |s| s.new_tabs.iter().any(|u| u.ends_with("/two"))), "a new tab asked for: {:?}", v.state().new_tabs);
+    assert_eq!(v.take_new_tabs().len(), 1);
+    assert!(v.title().starts_with("v="), "the page stays: {}", v.title());
     // Only web addresses are asked for.
     assert!(!v.navigate("file:///etc/passwd"));
     assert!(v.navigate(&format!("{url}two#x")));
@@ -377,10 +379,18 @@ fn the_owner_shares_the_page_pictures_go_out_and_only_a_writers_input_comes_in()
     click_on(&mut h, pane::id("share"));
     h.message(Message::Web(Msg::ShareOk(true)));
     assert!(h.app.settings.web_share_ok, "asked once on this device");
-    let frames = |h: &Harness| split_of(h).web.as_ref().and_then(|w| w.sharing.as_ref()).map_or(0, |s| s.sharer.frames);
+    let frames = |h: &Harness| split_of(h).web.as_ref().and_then(|w| w.sharing.as_ref()).map_or(0, |s| s.sharer.frames());
+    // (Pictures are encoded on a thread of their own.)
+    let settle = |h: &Harness, n: u64| {
+        let end = std::time::Instant::now() + WAIT;
+        while frames(h) < n && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    settle(&h, 1);
     assert_eq!(frames(&h), 1, "shared: the first picture went out");
     h.events(&[]);
-    assert!(shows(&mut h, "● Geteilt · Gäste mit Schreibrecht können bedienen"), "the marker");
+    assert!(shows(&mut h, "Geteilt") && !shows(&mut h, "● Geteilt · Gäste mit Schreibrecht können bedienen"), "a small badge, no banner");
     if let Some(path) = std::env::var_os("N0TE_WEB_SHARE_SHOT") {
         h.message(Message::Web(Msg::Changed));
         h.screenshot(path);
@@ -391,7 +401,23 @@ fn the_owner_shares_the_page_pictures_go_out_and_only_a_writers_input_comes_in()
     send(&mut h, "writer", WebInput::Pointer { phase: Phase::Down, x: 150.0, y: 120.0, button: Button::Left, mods: Mods::NONE });
     send(&mut h, "writer", WebInput::Pointer { phase: Phase::Up, x: 150.0, y: 120.0, button: Button::Left, mods: Mods::NONE });
     send(&mut h, "writer", WebInput::Text("Gast".into()));
+    // The badge says who typed (for a moment).
+    h.events(&[]);
+    assert!(shows(&mut h, "writer tippt"), "who is typing");
     assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=Gast;y=0"), "the writer typed: {:?}", page_of(&h).title());
+    // The owner's input method stays away from the guest's field.
+    assert!(!page_of(&h).owners_focus(), "the guest's press: their focus");
+    // "Gäste dürfen tippen" off (the badge's menu): their keys and text are dropped.
+    click_on(&mut h, pane::id("badge"));
+    assert!(h.bounds_of(pane::id("badge-typing")).is_some(), "the badge's menu");
+    click_on(&mut h, pane::id("badge-typing"));
+    assert!(!split_of(&h).web.as_ref().unwrap().sharing.as_ref().unwrap().typing);
+    send(&mut h, "writer", WebInput::Text("Q".into()));
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(page_of(&h).title(), "v=Gast;y=0", "typing is off");
+    h.message(Message::Web(Msg::GuestsType(true)));
+    h.message(Message::Web(Msg::Badge(None)));
+    assert!(split_of(&h).web.as_ref().unwrap().badge.is_none(), "the menu closed");
     // A read-only guest's doesn't; nor input for another notebook, nor a paste shortcut.
     send(&mut h, "reader", WebInput::Text("X".into()));
     h.message(Message::Live(LiveEvent::WebInput { notebook: "anderes".into(), guest: "writer".into(), input: WebInput::Text("Y".into()) }));
@@ -403,6 +429,7 @@ fn the_owner_shares_the_page_pictures_go_out_and_only_a_writers_input_comes_in()
     std::thread::sleep(Duration::from_millis(150));
     h.message(Message::Web(Msg::Changed));
     h.message(Message::Web(Msg::Tick));
+    settle(&h, 2);
     assert!(frames(&h) >= 2, "the changed page went out: {}", frames(&h));
 
     // Stopped: the guests' copies close; shared again, nothing is asked.
@@ -500,4 +527,49 @@ fn a_flood_of_injected_input_stays_bounded_and_the_page_still_answers() {
     v.input(WebInput::Text("ok".into()));
     assert!(web::backlog_peak() <= web::MAX_BACKLOG, "the backlog stayed bounded: {}", web::backlog_peak());
     assert!(v.wait_until(WAIT, |s| s.title == "v=ok;y=0"), "the page still answers: {:?}", v.title());
+}
+
+#[test]
+fn the_pane_has_tabs_new_ones_from_plus_and_from_links_and_sharing_follows_the_one_shown() {
+    if !engine_here() {
+        return;
+    }
+    let url = serve();
+    let mut h = notebook("pane-tabs");
+    h.message(Message::OpenLink(LinkHit::Uri(url.clone())));
+    h.events(&[]);
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=;y=0" && s.frame.is_some()));
+    // One tab: no strip.
+    assert!(h.bounds_of(pane::id("tab-0")).is_none());
+    // "+": the page once more in a new tab, shown, the strip with both.
+    click_on(&mut h, pane::id("new-tab"));
+    h.events(&[]);
+    let p = split_of(&h).web.as_ref().unwrap();
+    assert_eq!((p.tab_count(), p.at), (2, 1));
+    assert!(h.bounds_of(pane::id("tab-0")).is_some() && h.bounds_of(pane::id("tab-1")).is_some(), "the strip");
+    // A link that wants a new window opens a third tab.
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=;y=0"));
+    page_of(&h).input(WebInput::Pointer { phase: Phase::Down, x: 100.0, y: 365.0, button: Button::Left, mods: Mods::NONE });
+    page_of(&h).input(WebInput::Pointer { phase: Phase::Up, x: 100.0, y: 365.0, button: Button::Left, mods: Mods::NONE });
+    assert!(page_of(&h).wait_until(WAIT, |s| !s.new_tabs.is_empty()));
+    h.message(Message::Web(Msg::Changed));
+    let p = split_of(&h).web.as_ref().unwrap();
+    assert_eq!((p.tab_count(), p.at), (3, 2), "a new tab right of the one shown");
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "Zwei"), "{:?}", page_of(&h).title());
+    // Shared: the one shown goes out; another shown, its address is announced.
+    let nb = split_of(&h).panes[0].id.clone();
+    h.app.guests = vec![n0te_desktop::live::Guest { invite: "inv".into(), notebook: nb, name: "Mia".into(), device: "mia".into(), write: false }];
+    h.events(&[]);
+    click_on(&mut h, pane::id("share"));
+    assert!(split_of(&h).web.as_ref().unwrap().sharing.is_some());
+    h.message(Message::Web(Msg::ShowTab(0)));
+    let p = split_of(&h).web.as_ref().unwrap();
+    assert_eq!(p.at, 0);
+    assert!(p.url().starts_with(&url) && !p.url().ends_with("two"), "{}", p.url());
+    // Closing tabs: the shown one gives way to its neighbour, the last one closes the pane.
+    h.message(Message::Web(Msg::CloseTab(0)));
+    assert_eq!(split_of(&h).web.as_ref().unwrap().tab_count(), 2);
+    h.message(Message::Web(Msg::CloseTab(1)));
+    h.message(Message::Web(Msg::CloseTab(0)));
+    assert!(split_of(&h).web.is_none(), "the last tab closed the pane");
 }

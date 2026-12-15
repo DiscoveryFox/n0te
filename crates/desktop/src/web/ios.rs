@@ -378,6 +378,11 @@ fn outside(id: u64, o: Outside) {
     wake();
 }
 
+/// A tapped link asked for a new window: a new tab of the pane.
+fn new_tab(id: u64, url: String) {
+    with(id, |v| super::new_tab(&v.shared, url));
+}
+
 // --- the delegate: which links stay -----------------------------------------------------------------
 
 define_class!(
@@ -413,7 +418,8 @@ define_class!(
             }
         }
 
-        /// WKUIDelegate: no second window, the page opens here.
+        /// WKUIDelegate: no second window; a tapped link's opens as a new tab of the pane, a
+        /// page's own here.
         #[unsafe(method(webView:createWebViewWithConfiguration:forNavigationAction:windowFeatures:))]
         fn new_window(&self, wv: &AnyObject, _config: &AnyObject, action: &AnyObject, _features: &AnyObject) -> *mut AnyObject {
             // SAFETY: as above; loading into the same web view.
@@ -421,7 +427,11 @@ define_class!(
                 let req: Option<Retained<AnyObject>> = msg_send![action, request];
                 let url: Option<Retained<NSURL>> = req.and_then(|r| msg_send![&*r, URL]);
                 let uri = ns(url.and_then(|u| u.absoluteString()));
-                if webshare::is_web(&uri) {
+                // WKNavigationTypeLinkActivated (0): a tap on a link.
+                let kind: isize = msg_send![action, navigationType];
+                if webshare::is_web(&uri) && kind == 0 {
+                    new_tab(*self.ivars(), uri);
+                } else if webshare::is_web(&uri) {
                     load(wv, &uri);
                 }
             }

@@ -2984,8 +2984,9 @@ impl App {
     /// What the sync service reports.
     fn on_live(&mut self, e: LiveEvent) -> Task<Message> {
         match e {
-            LiveEvent::Hello { .. } => {
+            LiveEvent::Hello { node } => {
                 // Connected to the sync service: who's around, and whether guests see this view.
+                self.shared.me = node;
                 self.refresh_guests();
                 if !self.settings.share_view
                     && let Some(sync) = &self.sync
@@ -3244,7 +3245,7 @@ impl App {
             LiveEvent::Cloud => return crate::cloud_ui::refresh(),
             LiveEvent::Disconnected => self.sync = None,
             // A shared web page (shared_page.rs).
-            e @ (LiveEvent::WebShare { .. } | LiveEvent::WebFrame { .. } | LiveEvent::WebInput { .. }) => return crate::shared_page::on_live(self, e),
+            e @ (LiveEvent::WebShare { .. } | LiveEvent::WebFrame { .. } | LiveEvent::WebInput { .. } | LiveEvent::WebState { .. } | LiveEvent::WebTiles { .. } | LiveEvent::WebWhole { .. }) => return crate::shared_page::on_live(self, e),
         }
         Task::none()
     }

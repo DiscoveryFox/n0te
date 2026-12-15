@@ -416,10 +416,17 @@ unsafe fn events(id: u64, web: &ICoreWebView2) -> windows::core::Result<()> {
         web.add_NewWindowRequested(
             &NewWindowRequestedEventHandler::create(Box::new(move |wv, args| {
                 let Some(args) = args else { return Ok(()) };
-                // No second window: the page opens here.
+                // No second window: a click's opens as a new tab of the pane, a page's own (no
+                // click) here.
                 args.SetHandled(true)?;
                 let uri = take(|p| args.Uri(p));
-                if let (true, Some(wv)) = (webshare::is_web(&uri), wv) {
+                let mut user = BOOL::default();
+                let _ = args.IsUserInitiated(&mut user);
+                if webshare::is_web(&uri) && user.as_bool() {
+                    if let Some(v) = view(id) {
+                        super::new_tab(&v.shared, uri);
+                    }
+                } else if let (true, Some(wv)) = (webshare::is_web(&uri), wv) {
                     wv.Navigate(&HSTRING::from(uri))?;
                 }
                 Ok(())

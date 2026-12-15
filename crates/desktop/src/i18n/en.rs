@@ -1530,6 +1530,16 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("„Teilen“ packt alles in eine Datei und öffnet das Teilen-Menü (WhatsApp, Mail, AirDrop). Sie enthält Bilder deiner Notizen: schick sie nur, wem du sie zeigen willst.", "\"Share\" packs everything into one file and opens the share sheet (WhatsApp, Mail, AirDrop). It holds pictures of your notes: send it only to someone you want to show them to."),
     ("„Teilen“ packt alles in eine Zip-Datei in Downloads und öffnet den Ordner: dann z. B. in WhatsApp oder eine Mail ziehen. Sie enthält Bilder deiner Notizen: schick sie nur, wem du sie zeigen willst.", "\"Share\" packs everything into a zip file in Downloads and opens the folder: then drag it into WhatsApp or an e-mail, for example. It holds pictures of your notes: send it only to someone you want to show them to."),
     ("Für Fehler, die nur bei dir auftreten: einschalten, den Fehler auslösen, Protokoll teilen.", "For problems that only you have: switch it on, make the problem happen, share the record."),
+    // pkg W
+    ("Geteilt", "Shared"),
+    ("{} tippt", "{} is typing"),
+    ("Geteilt · Gäste mit Schreibrecht können bedienen", "Shared · guests who may write can use it"),
+    ("Geteilt · Gäste sehen zu", "Shared · guests are watching"),
+    ("Gäste dürfen tippen", "Guests may type"),
+    ("Gäste mit Schreibrecht tippen in Felder der Seite", "Guests who may write type into the page's fields"),
+    ("Neuer Tab", "New tab"),
+    ("Tab schließen", "Close tab"),
+    ("Höchstens {} Tabs", "{} tabs at most"),
 ];
 
 /// German texts that need other English words in some places: (context, German, English),
