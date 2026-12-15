@@ -502,6 +502,8 @@ class NotebookActivity : ComponentActivity() {
         super.onResume()
         web?.resume()
         panes.forEach { it.livePages.paused = false }
+        // Einstellungen › Browser may have changed meanwhile.
+        web?.applyPrefs(webDarkNow(), Settings.webDesktop)
         seen?.let { SyncHub.webWatch(it.notebook, true) }
         SyncHub.listen(syncListener)
         SyncHub.refreshGuests()
@@ -680,6 +682,7 @@ class NotebookActivity : ComponentActivity() {
         web?.let { it.closing = false; it.load(url); return }
         panes.firstOrNull { it !== from }?.let { closePane(it) }
         val w = WebPane(this, url) { u -> openOutside(u) }
+        w.applyPrefs(webDarkNow(), Settings.webDesktop)
         w.onEmpty = { closeWeb() }
         w.slot = 1
         w.background(Ui.Black.toArgb())
@@ -696,6 +699,7 @@ class NotebookActivity : ComponentActivity() {
         webSnip = false
         webTools = false
         webEditing = null
+        webMore = false; webList = null; webFind = null
         w.closing = true
     }
 
@@ -761,7 +765,7 @@ class NotebookActivity : ComponentActivity() {
     }
 
     private fun startWebShare(w: WebPane, nb: String) {
-        WebSharer(w, nb, window).also { w.sharer = it }.start()
+        WebSharer(w, nb, window).also { it.guestsType = Settings.webGuestsType; w.sharer = it }.start()
         act.flash("Geteilt: deine Gäste sehen die Seite")
     }
 
@@ -801,29 +805,66 @@ class NotebookActivity : ComponentActivity() {
      */
     private fun startBrowser(from: Pane) {
         from.menu = null
-        val start = uniffi.n0te_ffi.webStart()
+        val start = Browser.start()
         val w = web
         if (w != null && !w.closing) {
             if (w.newTab(start) == null) return from.flash("Höchstens ${WebPane.MAX_TABS} Tabs")
-        } else openWeb(from, start)
+        } else {
+            // "Tabs wiederherstellen": the tabs of last time, the one shown then shown.
+            val (tabs, at) = Browser.keptTabs()
+            if (Settings.webRestore && tabs.isNotEmpty() && w == null) {
+                openWeb(from, tabs[0])
+                web?.let { p -> tabs.drop(1).forEach { p.newTab(it) }; p.tabs.getOrNull(at)?.let { p.show(it) } }
+                return
+            }
+            openWeb(from, start)
+        }
         webEditing = androidx.compose.ui.text.input.TextFieldValue("")
     }
 
-    /** The address bar's Enter (or a recent page picked): the address, or a search for what was typed. */
+    /** The address bar's Enter (or a page picked): the address, or a search for what was typed (the engine chosen). */
     private fun webGo(w: WebPane, typed: String) {
-        val u = uniffi.n0te_ffi.webAddress(typed) ?: return
+        val u = Browser.address(typed) ?: return
         webEditing = null
         w.load(u)
     }
 
-    /** The recent pages the address bar suggests, newest first (core `webshare::remember`). */
-    private fun webRecent(): List<String> = Settings.str("web_recent", "").split(' ').filter { it.isNotBlank() }
+    // pkg B: ⋮, the bookmarks / the history over the page, the find bar
+    private var webKeptTitle = ""
+    private var webMore by mutableStateOf(false)
+    /** "bookmarks" or "history" over the page (null: none) and what is searched in the history. */
+    private var webList by mutableStateOf<String?>(null)
+    private var webListQuery by mutableStateOf("")
+    /** "Auf der Seite suchen" is open: what is searched for. */
+    private var webFind by mutableStateOf<String?>(null)
+    private var webFoundOn = ""
+    /** Counts changes to the bookmarks and the history (what shows them redraws). */
+    private var webMarks by mutableIntStateOf(0)
 
-    /** Page [url] has loaded: first among the recent pages (once). */
-    private fun rememberWeb(url: String) {
-        if (url == webKept || !WebLinks.isWeb(url)) return
-        webKept = url
-        Settings.set("web_recent", uniffi.n0te_ffi.webRemember(webRecent(), url).joinToString(" "))
+    /** Web pages dark: the setting on and the design dark. */
+    private fun webDarkNow() = Settings.webDark && Ui.theme.dark
+
+    /**
+     * The page shown loaded: into the history (its title when it comes), its host's zoom, the
+     * search again on a new page, the tabs kept to bring back.
+     */
+    private fun browserFollow(w: WebPane) {
+        val url = w.url
+        if (!WebLinks.isWeb(url)) return
+        if (url != webKept) { webKept = url; webKeptTitle = w.title; Browser.visited(url, w.title); webMarks++ }
+        else if (w.title != webKeptTitle) { webKeptTitle = w.title; Browser.retitle(url, w.title) }
+        val z = Browser.zoomOf(url)
+        if (z != w.current.zoom) w.current.zoomTo(z)
+        webFind?.takeIf { it.isNotEmpty() && webFoundOn != url }?.let { webFoundOn = url; w.find(it) }
+        if (Settings.webRestore) Browser.keepTabs(w.tabs.map { it.url }.filter { WebLinks.isWeb(it) }, w.tabs.indexOf(w.current))
+    }
+
+    /** Zoom in, out (or 100 % for null), kept for the page's host. */
+    private fun webZoom(w: WebPane, up: Boolean?) {
+        val t = w.current
+        val z = if (up == null) 100 else Browser.zoomStep(t.zoom, up)
+        t.zoomTo(z)
+        Browser.setZoom(w.url, z)
     }
 
     /**
@@ -903,8 +944,8 @@ class NotebookActivity : ComponentActivity() {
                 .clickable(enabled = enabled, onClickLabel = label, onClick = onClick), contentAlignment = Alignment.Center) {
                 GlyphIcon(g, if (enabled) Ui.Chalk else Ui.Muted.copy(alpha = 0.5f), 20.dp)
             }
-        // A page that loaded: among the recent pages the address bar suggests.
-        androidx.compose.runtime.LaunchedEffect(w.url, w.loading) { if (!w.loading) rememberWeb(w.url) }
+        // A page that loaded: into the history (title too), its host's zoom, the search again, the tabs kept.
+        androidx.compose.runtime.LaunchedEffect(w.url, w.loading, w.title, w.current) { if (!w.loading) browserFollow(w) }
         Column(modifier) {
             Row(Modifier.fillMaxWidth().bar(24f).padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 Btn(Glyph.BACK, "Zurück", w.canBack) { w.back() }
@@ -917,13 +958,13 @@ class NotebookActivity : ComponentActivity() {
                 else Row(Modifier.weight(1f).padding(horizontal = 4.dp).height(38.dp).clip(RoundedCornerShape(19.dp)).background(Ui.Black.copy(alpha = 0.7f))
                     .clickable(onClickLabel = "Adresse eingeben") {
                         val u = w.url
-                        val t = if (u == uniffi.n0te_ffi.webStart()) "" else u
+                        val t = if (Browser.isStart(u)) "" else u
                         webTools = false
                         webEditing = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(0, t.length))
                     }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     GlyphIcon(if (w.url.startsWith("https://", ignoreCase = true)) Glyph.LOCK else Glyph.GLOBE, Ui.Muted, 15.dp)
                     Spacer(Modifier.width(7.dp))
-                    Text(WebLinks.shown(w.url), color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    Text(WebLinks.shown(w.url), color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = w.sharer == null))
                     // Shared with guests: a small badge (who types), no banner or frame.
                     w.sharer?.let { sh ->
                         Spacer(Modifier.weight(1f))
@@ -951,11 +992,13 @@ class NotebookActivity : ComponentActivity() {
                             }
                         }
                     }
+                    // ★ at the address's end: red while the page is a bookmark.
+                    WebStar(w)
                 }
                 // A new tab at the search's page, the address bar ready (links that open a new
                 // window get one too).
                 Btn(Glyph.PLUS, "Neuer Tab", w.tabs.size < WebPane.MAX_TABS) {
-                    if (w.newTab(uniffi.n0te_ffi.webStart()) != null) webEditing = androidx.compose.ui.text.input.TextFieldValue("")
+                    if (w.newTab(Browser.start()) != null) webEditing = androidx.compose.ui.text.input.TextFieldValue("")
                 }
                 // Into the notes: a picture of the page, a cut-out of it, its link.
                 Box {
@@ -1003,6 +1046,8 @@ class NotebookActivity : ComponentActivity() {
                     if (app != null) androidx.compose.foundation.Image(app.second, contentDescription = null, modifier = Modifier.size(22.dp))
                     else GlyphIcon(Glyph.GLOBE, Ui.Chalk, 20.dp)
                 }
+                // ⋮: bookmarks, history, find, zoom, the desktop version, the browser's settings.
+                WebMoreMenu(w)
                 Btn(Glyph.SWAP, "Seiten tauschen") { swapPanes() }
                 Btn(Glyph.CLOSE, "Schließen") { closeWeb() }
             }
@@ -1017,6 +1062,8 @@ class NotebookActivity : ComponentActivity() {
                     }
                 }
             }
+            // "Auf der Seite suchen": the field, "n von m", ↑ ↓, ✕.
+            webFind?.let { q -> WebFindBar(w, q) }
             // Loading: a thin line under the bar.
             Box(Modifier.padding(horizontal = 22.dp).height(2.dp).fillMaxWidth()) {
                 if (w.loading && w.progress in 1..99) Box(Modifier.fillMaxWidth(w.progress / 100f).height(2.dp).clip(RoundedCornerShape(1.dp)).background(Ui.Red))
@@ -1031,8 +1078,8 @@ class NotebookActivity : ComponentActivity() {
     @Composable
     private fun androidx.compose.foundation.layout.RowScope.WebAddressField(w: WebPane, value: androidx.compose.ui.text.input.TextFieldValue) {
         val focus = remember { androidx.compose.ui.focus.FocusRequester() }
-        val recent = remember { webRecent() }
-        val fits = remember(value.text) { uniffi.n0te_ffi.webSuggest(recent, value.text, 6u) }
+        // Bookmarks first, then the pages seen (titles too).
+        val fits = remember(value.text, webMarks) { Browser.suggestions(value.text) }
         val shape = RoundedCornerShape(19.dp)
         // The list is as wide as the field (it would run off the screen's edge otherwise).
         var fieldW by remember { mutableIntStateOf(0) }
@@ -1042,7 +1089,7 @@ class NotebookActivity : ComponentActivity() {
                 GlyphIcon(Glyph.SEARCH, Ui.Muted, 15.dp)
                 Spacer(Modifier.width(7.dp))
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
-                    if (value.text.isEmpty()) Text("Adresse oder Suche", color = Ui.Muted, fontSize = 14.sp, maxLines = 1)
+                    if (value.text.isEmpty()) Text("Mit ${Browser.engineName()} suchen oder Adresse eingeben", color = Ui.Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     BasicTextField(value, { webEditing = it }, singleLine = true, textStyle = TextStyle(color = Ui.Chalk, fontSize = 14.sp), cursorBrush = SolidColor(Ui.Red),
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri, imeAction = androidx.compose.ui.text.input.ImeAction.Go),
                         keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { webGo(w, value.text) }),
@@ -1058,10 +1105,11 @@ class NotebookActivity : ComponentActivity() {
                 properties = androidx.compose.ui.window.PopupProperties(focusable = false)) {
                 N0teType {
                     Column(Modifier.width(with(androidx.compose.ui.platform.LocalDensity.current) { fieldW.toDp() }.coerceAtLeast(240.dp)).panel().padding(vertical = 6.dp)) {
-                        fits.forEach { u ->
-                            Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Öffnen") { webGo(w, u) }.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                                GlyphIcon(Glyph.GLOBE, Ui.Muted, 15.dp)
-                                Text(uniffi.n0te_ffi.webShownFull(u), color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 10.dp))
+                        fits.forEach { f ->
+                            Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Öffnen") { webGo(w, f.url) }.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                                GlyphIcon(if (f.bookmark) Glyph.STAR else Glyph.GLOBE, if (f.bookmark) Ui.Red else Ui.Muted, 15.dp)
+                                if (f.title.isNotBlank()) Text(f.title, color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 10.dp).weight(1f, fill = false))
+                                Text(uniffi.n0te_ffi.webShownFull(f.url), color = if (f.title.isBlank()) Ui.Chalk else Ui.Muted, fontSize = if (f.title.isBlank()) 14.sp else 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 10.dp))
                             }
                         }
                     }
@@ -1069,6 +1117,170 @@ class NotebookActivity : ComponentActivity() {
             }
         }
         androidx.compose.runtime.LaunchedEffect(Unit) { focus.requestFocus() }
+    }
+
+    // --- pkg B: ★, ⋮, the find bar, the bookmarks and the history, a link's menu -----------------
+
+    /** ★ in the address: red while the page is a bookmark; a tap keeps it or lets it go. */
+    @Composable
+    private fun WebStar(w: WebPane) {
+        val on = remember(w.url, webMarks) { Browser.isBookmark(w.url) }
+        Box(Modifier.size(30.dp).clip(CircleShape).clickable(enabled = WebLinks.isWeb(w.url), onClickLabel = if (on) "Lesezeichen entfernen" else "Lesezeichen") {
+            val now = Browser.toggleStar(w.url, w.title)
+            webMarks++
+            act.flash(if (now) "Lesezeichen gespeichert" else "Lesezeichen entfernt")
+        }, contentAlignment = Alignment.Center) {
+            GlyphIcon(Glyph.STAR, if (on) Ui.Red else Ui.Muted, 16.dp)
+        }
+    }
+
+    /** "⋮" and its menu: Lesezeichen, Verlauf, Auf der Seite suchen, Zoom − 100 % +, Desktop-Version, Browser-Einstellungen. */
+    @Composable
+    private fun WebMoreMenu(w: WebPane) {
+        Box {
+            Box(Modifier.size(38.dp).clip(CircleShape).background(if (webMore) Ui.Chalk.copy(alpha = 0.14f) else Color.Transparent).clickable(onClickLabel = "Mehr") { webMore = !webMore; webTools = false },
+                contentAlignment = Alignment.Center) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp), horizontalAlignment = Alignment.CenterHorizontally) { repeat(3) { Box(Modifier.size(4.dp).clip(CircleShape).background(Ui.Chalk)) } }
+            }
+            if (webMore) androidx.compose.ui.window.Popup(alignment = Alignment.TopEnd, offset = androidx.compose.ui.unit.IntOffset(0, with(androidx.compose.ui.platform.LocalDensity.current) { 50.dp.roundToPx() }),
+                onDismissRequest = { webMore = false }, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
+                N0teType {
+                    Column(Modifier.width(300.dp).panel().padding(vertical = 8.dp)) {
+                        @Composable
+                        fun Item(g: Glyph, title: String, onClick: () -> Unit) =
+                            Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                                GlyphIcon(g, Ui.Chalk, 20.dp)
+                                Text(title, color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.padding(start = 14.dp))
+                            }
+                        Item(Glyph.STAR, "Lesezeichen") { webMore = false; webEditing = null; webList = "bookmarks" }
+                        Item(Glyph.LIST, "Verlauf") { webMore = false; webEditing = null; webListQuery = ""; webList = "history" }
+                        Item(Glyph.SEARCH, "Auf der Seite suchen") { webMore = false; if (webFind == null) webFind = "" }
+                        // Zoom: − 100 % + (the text of pages from this host).
+                        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                            GlyphIcon(Glyph.LOUPE, Ui.Chalk, 20.dp)
+                            Text("Zoom", color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.padding(start = 14.dp).weight(1f))
+                            Box(Modifier.size(40.dp, 34.dp).clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "Kleiner") { webZoom(w, false) }, contentAlignment = Alignment.Center) { Text("−", color = Ui.Chalk, fontSize = 18.sp) }
+                            Text("${w.current.zoom} %", color = Ui.Chalk, fontSize = 14.sp, fontFamily = Voice.metaFont, modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "100 %") { webZoom(w, null) }.padding(horizontal = 8.dp, vertical = 6.dp))
+                            Box(Modifier.size(40.dp, 34.dp).clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "Größer") { webZoom(w, true) }, contentAlignment = Alignment.Center) { Text("+", color = Ui.Chalk, fontSize = 18.sp) }
+                        }
+                        Row(Modifier.fillMaxWidth().clickable { w.current.askDesktop(!w.current.desktop) }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            GlyphIcon(Glyph.LAPTOP, Ui.Chalk, 20.dp)
+                            Column(Modifier.padding(start = 14.dp).weight(1f)) {
+                                Text("Desktop-Version", color = Ui.Chalk, fontSize = 15.sp)
+                                Text("Diese Seite wie auf einem Computer", color = Ui.Muted, fontSize = 12.sp)
+                            }
+                            Switch(w.current.desktop)
+                        }
+                        MenuDividerLine()
+                        Item(Glyph.SETTINGS, "Browser-Einstellungen") {
+                            webMore = false
+                            startActivity(Intent(this@NotebookActivity, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_SECTION, "browser"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /** "Auf der Seite suchen" under the bar: the field (Enter: the next match), "n von m", ↑ ↓, ✕. */
+    @Composable
+    private fun WebFindBar(w: WebPane, q: String) {
+        val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+        val shape = RoundedCornerShape(20.dp)
+        Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 5.dp).fillMaxWidth().bar(20f).padding(start = 12.dp, end = 4.dp, top = 3.dp, bottom = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlyphIcon(Glyph.SEARCH, Ui.Muted, 16.dp)
+            Box(Modifier.weight(1f).padding(start = 8.dp).height(34.dp).clip(shape).background(Ui.Black.copy(alpha = 0.7f)).padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
+                if (q.isEmpty()) Text("Auf der Seite suchen", color = Ui.Muted, fontSize = 14.sp, maxLines = 1)
+                BasicTextField(q, { t -> webFind = t; webFoundOn = w.url; w.find(t) }, singleLine = true, textStyle = TextStyle(color = Ui.Chalk, fontSize = 14.sp), cursorBrush = SolidColor(Ui.Red),
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
+                    keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { w.findNext(true) }),
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus))
+            }
+            Text(Browser.findLabel(q, w.current.findActive, w.current.findTotal), color = Ui.Muted, fontSize = 13.sp, maxLines = 1, modifier = Modifier.padding(horizontal = 10.dp))
+            @Composable
+            fun Small(g: Glyph, label: String, onClick: () -> Unit) =
+                Box(Modifier.size(34.dp).clip(CircleShape).clickable(onClickLabel = label, onClick = onClick), contentAlignment = Alignment.Center) { GlyphIcon(g, Ui.Chalk, 16.dp) }
+            Small(Glyph.UP_ARROW, "Vorheriger Treffer") { w.findNext(false) }
+            Small(Glyph.DOWN_ARROW, "Nächster Treffer") { w.findNext(true) }
+            Small(Glyph.CLOSE, "Suche schließen") { webFind = null; webFoundOn = ""; w.find("") }
+        }
+        androidx.compose.runtime.LaunchedEffect(Unit) { focus.requestFocus() }
+    }
+
+    /**
+     * Over the page: the bookmarks or the history (a tap opens, ✕ or holding takes out; the
+     * history searchable), and the menu of a link held (new tab, copy, share).
+     */
+    @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+    @Composable
+    private fun androidx.compose.foundation.layout.BoxScope.WebOverlays(w: WebPane, top: Float, r: Area) {
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        webList?.let { kind ->
+            val history = kind == "history"
+            val rows = remember(kind, webListQuery, webMarks) {
+                if (history) Browser.history(webListQuery).map { Triple(it.url, it.title, if (it.at > 0) timeAgo(it.at) else "") }
+                else Browser.bookmarks().map { Triple(it.url, it.title, "") }
+            }
+            Column(Modifier.align(Alignment.TopEnd).padding(top = with(density) { top.toDp() }, end = 12.dp, start = 12.dp).widthIn(max = 520.dp).heightIn(max = 520.dp).panel().padding(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(if (history) "Verlauf" else "Lesezeichen", color = Ui.Chalk, fontSize = 16.sp, modifier = Modifier.weight(1f).padding(start = 6.dp))
+                    Box(Modifier.size(30.dp).clip(CircleShape).clickable(onClickLabel = "Schließen") { webList = null }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CLOSE, Ui.Muted, 14.dp) }
+                }
+                if (history) Box(Modifier.padding(vertical = 6.dp).fillMaxWidth().height(36.dp).clip(RoundedCornerShape(18.dp)).background(Ui.Black.copy(alpha = 0.7f)).padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
+                    if (webListQuery.isEmpty()) Text("Im Verlauf suchen", color = Ui.Muted, fontSize = 14.sp)
+                    BasicTextField(webListQuery, { webListQuery = it }, singleLine = true, textStyle = TextStyle(color = Ui.Chalk, fontSize = 14.sp), cursorBrush = SolidColor(Ui.Red), modifier = Modifier.fillMaxWidth())
+                }
+                if (rows.isEmpty()) Text(
+                    when { !history -> "Noch keine Lesezeichen: ★ in der Adressleiste merkt sich eine Seite"; webListQuery.isEmpty() -> "Noch keine Seiten besucht"; else -> "Nichts gefunden" },
+                    color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(12.dp))
+                LazyColumn {
+                    items(rows, key = { it.first }) { (url, title, ago) ->
+                        val remove: () -> Unit = { if (history) Browser.forget(url) else Browser.unstar(url); webMarks++ }
+                        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).combinedClickable(onLongClick = remove) { webList = null; webGo(w, url) }.padding(horizontal = 8.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            GlyphIcon(if (history) Glyph.GLOBE else Glyph.STAR, if (history) Ui.Muted else Ui.Red, 15.dp)
+                            Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                                Text(title.ifBlank { uniffi.n0te_ffi.webShownFull(url) }, color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(listOf(uniffi.n0te_ffi.webShownFull(url), ago).filter { it.isNotEmpty() }.joinToString("  ·  "), color = Ui.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            Box(Modifier.size(28.dp).clip(CircleShape).clickable(onClickLabel = if (history) "Aus dem Verlauf nehmen" else "Lesezeichen entfernen", onClick = remove), contentAlignment = Alignment.Center) {
+                                GlyphIcon(Glyph.CLOSE, Ui.Muted, 12.dp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // A link held: In neuem Tab öffnen, Link kopieren, Link teilen (at the press).
+        w.linkMenu?.let { m ->
+            val at = IntArray(2).also { w.web.getLocationInWindow(it) }
+            val x = (at[0] - r.left + m.x).toInt()
+            val y = (at[1] - r.top + m.y).toInt()
+            androidx.compose.ui.window.Popup(alignment = Alignment.TopStart, offset = androidx.compose.ui.unit.IntOffset(x, y), onDismissRequest = { w.linkMenu = null },
+                properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
+                N0teType {
+                    Column(Modifier.width(280.dp).panel().padding(vertical = 8.dp)) {
+                        Text(uniffi.n0te_ffi.webShownFull(m.url), color = Ui.Muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                        @Composable
+                        fun Item(g: Glyph, title: String, onClick: () -> Unit) =
+                            Row(Modifier.fillMaxWidth().clickable { w.linkMenu = null; onClick() }.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                                GlyphIcon(g, Ui.Chalk, 20.dp)
+                                Text(title, color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.padding(start = 14.dp))
+                            }
+                        Item(Glyph.PLUS, "In neuem Tab öffnen") { if (w.newTab(m.url) == null) act.flash("Höchstens ${WebPane.MAX_TABS} Tabs") }
+                        Item(Glyph.COPY, "Link kopieren") {
+                            val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                            cm.setPrimaryClip(android.content.ClipData.newPlainText(m.url, m.url))
+                            act.flash("Link kopiert")
+                        }
+                        Item(Glyph.SHARE, "Link teilen") {
+                            val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, m.url) }
+                            runCatching { startActivity(Intent.createChooser(send, "Link teilen")) }.onFailure { act.flash("Teilen geht hier nicht") }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /** A thin line between menu parts. */
@@ -1279,6 +1491,8 @@ class NotebookActivity : ComponentActivity() {
                                 w.topRoom(room.toInt())
                             })
                             if (webSnip) SnipOverlay(w, roomTop, Modifier.fillMaxSize())
+                            // The bookmarks or the history over the page; a long press on a link's menu.
+                            WebOverlays(w, roomTop, r)
                         }
                     }
                 }

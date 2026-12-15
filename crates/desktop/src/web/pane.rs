@@ -68,6 +68,39 @@ pub struct Pane {
     pub editing: Option<String>,
     /// The page last kept among the recent addresses (each kept once it has loaded).
     kept: String,
+    // pkg B
+    /// "⋮" is open, at this control (window).
+    pub more: Option<Rectangle>,
+    /// The bookmarks or the history over the page.
+    pub list: Option<List>,
+    /// "Auf der Seite suchen" is open: what is searched for.
+    pub find: Option<String>,
+    /// The page the search last ran on (it runs again on a new one).
+    found_on: String,
+    /// How its pages come (from Einstellungen › Browser).
+    pub prefs: Prefs,
+    /// The page shown is a bookmark (★ filled).
+    pub starred: bool,
+    /// The page's title as last kept in the history.
+    kept_title: String,
+}
+
+/// How the pane's pages come (Einstellungen › Browser; pkg B).
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Prefs {
+    /// Dark pages (the setting on and the design dark).
+    pub dark: bool,
+    /// The desktop version (the iPad).
+    pub desktop: bool,
+    /// What the address bar searches with.
+    pub engine: n0te_core::browser::Engine,
+}
+
+/// A list over the page (⋮): the bookmarks, or the history with what is searched for in it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum List {
+    Bookmarks,
+    History(String),
 }
 
 /// How long the badge says who typed after their last key.
@@ -141,7 +174,25 @@ impl Pane {
     /// Opens `url` in a new page (cookies and logins kept in `data_dir`, None: kept nowhere).
     pub fn open(url: &str, data_dir: Option<std::path::PathBuf>) -> Pane {
         let opts = Options { data_dir: data_dir.clone(), width: 800, height: 700, scale: 0.0 };
-        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, kept: String::new() }
+        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, kept: String::new(), more: None, list: None, find: None, found_on: String::new(), prefs: Prefs::default(), starred: false, kept_title: String::new() }
+    }
+
+    /// The pane with `prefs` (its page and every new tab follow them).
+    pub fn with_prefs(mut self, prefs: Prefs) -> Pane {
+        self.apply(prefs);
+        self
+    }
+
+    /// Every page of the pane comes as `prefs` say from now on.
+    pub fn apply(&mut self, prefs: Prefs) {
+        let desktop_changed = prefs.desktop != self.prefs.desktop;
+        self.prefs = prefs;
+        for v in std::iter::once(&self.view).chain(self.tabs.iter().map(|t| &t.view)).filter_map(|v| v.as_ref().ok()) {
+            v.set_dark(prefs.dark);
+            if desktop_changed || prefs.desktop {
+                v.set_desktop(prefs.desktop);
+            }
+        }
     }
 
     /// Sends what changed to the guests (address, title, a picture when one is due).
@@ -179,6 +230,8 @@ impl Pane {
         self.asks.clear();
         self.tools = None;
         self.snip = false;
+        self.more = None;
+        self.found_on.clear();
         if let Some(sh) = self.sharing.as_mut() {
             sh.seen = 0;
         }
@@ -192,6 +245,12 @@ impl Pane {
         }
         let opts = Options { data_dir: self.data_dir.clone(), width: 800, height: 700, scale: 0.0 };
         let fresh = Tab { view: WebView::open(url, &opts), asked: url.trim().to_string() };
+        if let Ok(v) = &fresh.view {
+            v.set_dark(self.prefs.dark);
+            if self.prefs.desktop {
+                v.set_desktop(true);
+            }
+        }
         // The size the shown one has (the new one takes its place).
         if let (Ok(old), Ok(new)) = (&self.view, &fresh.view) {
             let (w, h) = old.size();
@@ -235,6 +294,16 @@ impl Pane {
             }
         }
         true
+    }
+
+    /// The address of the tab at strip place `i`.
+    pub fn tab_url(&self, i: usize) -> String {
+        let of = |t: &Tab| t.view.as_ref().map(|v| v.url()).unwrap_or_else(|_| t.asked.clone());
+        match i.cmp(&self.at) {
+            std::cmp::Ordering::Equal => self.url(),
+            std::cmp::Ordering::Less => self.tabs.get(i).map(of).unwrap_or_default(),
+            std::cmp::Ordering::Greater => self.tabs.get(i - 1).map(of).unwrap_or_default(),
+        }
     }
 
     /// The page's address now (what was asked for while there is no page).
@@ -300,6 +369,89 @@ pub enum Msg {
     Go,
     /// A recent page picked under the address bar.
     GoTo(String),
+    // pkg B: ⋮, ★, bookmarks, history, find, zoom, shortcuts
+    /// "⋮" opened at its control (window) or closed.
+    More(Option<Rectangle>),
+    /// ★: the page shown becomes a bookmark, or no longer is one.
+    Star,
+    /// The bookmarks or the history over the page (None: closed).
+    List(Option<List>),
+    /// What is typed into the history's search.
+    ListTyped(String),
+    /// A bookmark taken out, a page taken out of the history.
+    Unstar(String),
+    Forget(String),
+    /// "Auf der Seite suchen" opened or closed.
+    Find(bool),
+    FindTyped(String),
+    /// The next match (true) or the one before.
+    FindNext(bool),
+    /// Zoom in (Some(true)), out (Some(false)), back to 100 % (None).
+    Zoom(Option<bool>),
+    /// The desktop version of the page shown, on or off (the iPad).
+    Desktop,
+    /// Einstellungen › Browser.
+    Settings,
+    /// A browser's shortcut while the page has the keyboard.
+    Shortcut(Shortcut),
+}
+
+/// The browser's shortcuts while the page has the keyboard (Ctrl+L, Ctrl+T …).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shortcut {
+    Address,
+    NewTab,
+    CloseTab,
+    NextTab,
+    PrevTab,
+    Reload,
+    Back,
+    Forward,
+    Find,
+    Star,
+    ZoomIn,
+    ZoomOut,
+    ZoomReset,
+}
+
+impl Msg {
+    /// One of Einstellungen › Browser's things (pkg B: [`App::on_browser`]).
+    fn browser(&self) -> bool {
+        matches!(
+            self,
+            Msg::More(_) | Msg::Star | Msg::List(_) | Msg::ListTyped(_) | Msg::Unstar(_) | Msg::Forget(_) | Msg::Find(_) | Msg::FindTyped(_) | Msg::FindNext(_) | Msg::Zoom(_) | Msg::Desktop | Msg::Settings | Msg::Shortcut(_)
+        )
+    }
+}
+
+/// The browser shortcut a key is (Ctrl / ⌘ + L, T, W, R, F, D, +, −, 0, Tab; F5; Alt + ← →).
+pub fn shortcut(key: &IKey, m: keyboard::Modifiers) -> Option<Shortcut> {
+    let cmd = m.control() || m.logo();
+    Some(match key.as_ref() {
+        IKey::Named(Named::Tab) if m.control() => {
+            if m.shift() {
+                Shortcut::PrevTab
+            } else {
+                Shortcut::NextTab
+            }
+        }
+        IKey::Named(Named::F5) => Shortcut::Reload,
+        IKey::Named(Named::ArrowLeft) if m.alt() && !cmd => Shortcut::Back,
+        IKey::Named(Named::ArrowRight) if m.alt() && !cmd => Shortcut::Forward,
+        IKey::Character(c) if cmd && !m.alt() => match c.to_lowercase().as_str() {
+            "l" => Shortcut::Address,
+            "t" => Shortcut::NewTab,
+            "w" => Shortcut::CloseTab,
+            "r" => Shortcut::Reload,
+            "f" => Shortcut::Find,
+            "d" => Shortcut::Star,
+            "+" | "=" => Shortcut::ZoomIn,
+            "-" => Shortcut::ZoomOut,
+            "0" => Shortcut::ZoomReset,
+            _ => return None,
+        },
+        _ => return None,
+    })
 }
 
 fn wm(m: Msg) -> Message {
@@ -344,6 +496,7 @@ fn share_ticks() -> iced::futures::channel::mpsc::UnboundedReceiver<()> {
 /// The pane: bar, loading line, the page card (or why there is none).
 pub fn view<'a>(app: &'a App, p: &'a Pane) -> Element<'a, Message> {
     let state = p.view.as_ref().ok().map(|v| v.state());
+    let find = find_bar(p, state.as_ref());
     // Sharing with the notebook's guests: the button when someone could see it (only in our own
     // notebooks), a small badge while it is shared.
     let nb = beside(app).unwrap_or_default();
@@ -384,9 +537,15 @@ pub fn view<'a>(app: &'a App, p: &'a Pane) -> Element<'a, Message> {
         Some(list) => stack![card, list].into(),
         None => card,
     };
+    // The bookmarks or the history (⋮), over the page.
+    let card = match list_panel(app, p) {
+        Some(list) => stack![card, list].into(),
+        None => card,
+    };
     column![
         container(bar).padding(Padding { top: 8.0, right: 10.0, bottom: 0.0, left: 10.0 }),
         strip(p),
+        find,
         container(line).padding([0, 22]),
         ask(p),
         container(card).padding(Padding { top: 6.0, right: 8.0, bottom: 8.0, left: 8.0 }).width(Length::Fill).height(Length::Fill),
@@ -403,15 +562,21 @@ const SUGGESTED: usize = 6;
 /// goes there).
 fn suggestions<'a>(app: &'a App, p: &'a Pane) -> Option<Element<'a, Message>> {
     let typed = p.editing.as_deref()?;
-    let fits = webshare::suggest(&app.settings.web_recent, typed, SUGGESTED);
+    // Bookmarks first, then the pages seen (titles too).
+    let fits = n0te_core::browser::suggestions(&app.settings.web_bookmarks, &app.settings.web_history, typed, SUGGESTED);
     if fits.is_empty() {
         return None;
     }
     let mut col = column![].spacing(2);
-    for (i, u) in fits.into_iter().enumerate() {
-        let shown = webshare::shown_full(&u);
-        let line = row![ui::glyph(Glyph::Globe, theme::p().muted, 14.0), text(shown).size(13).color(theme::p().text).wrapping(text::Wrapping::None)].spacing(10).align_y(Alignment::Center);
-        let b = button(container(line).clip(true)).padding([7, 12]).width(Length::Fill).on_press(wm(Msg::GoTo(u))).style(ui::item_style(false));
+    for (i, f) in fits.into_iter().enumerate() {
+        let shown = webshare::shown_full(&f.url);
+        let words: Element<'a, Message> = if f.title.is_empty() {
+            text(shown).size(13).color(theme::p().text).wrapping(text::Wrapping::None).into()
+        } else {
+            row![text(f.title).size(13).color(theme::p().text).wrapping(text::Wrapping::None), text(shown).size(12).color(theme::p().muted).wrapping(text::Wrapping::None)].spacing(10).align_y(Alignment::Center).into()
+        };
+        let line = row![ui::glyph(if f.bookmark { Glyph::Star } else { Glyph::Globe }, if f.bookmark { theme::p().accent } else { theme::p().muted }, 14.0), words].spacing(10).align_y(Alignment::Center);
+        let b = button(container(line).clip(true)).padding([7, 12]).width(Length::Fill).on_press(wm(Msg::GoTo(f.url))).style(ui::item_style(false));
         col = col.push(container(b).id(id(&format!("suggest-{i}"))));
     }
     let panel = container(col).padding(6).max_width(560).style(ui::menu_style);
@@ -444,6 +609,94 @@ fn strip<'a>(p: &'a Pane) -> Element<'a, Message> {
     }
     let tabs = iced::widget::scrollable(tabs).direction(iced::widget::scrollable::Direction::Horizontal(iced::widget::scrollable::Scrollbar::new().width(2).scroller_width(2)));
     container(tabs).padding(Padding { top: 5.0, right: 16.0, bottom: 0.0, left: 16.0 }).into()
+}
+
+// --- pkg B: ⋮, the find bar, the bookmarks and the history ---------------------------------------
+
+/// "⋮": three dots one above the other (no glyph of its own).
+fn more_dots<'a>() -> Element<'a, Message> {
+    let dot = || container(Space::new()).width(4).height(4).style(|_| container::Style { background: Some(theme::p().text.into()), border: Border { radius: 2.0.into(), ..Default::default() }, ..Default::default() });
+    column![dot(), dot(), dot()].spacing(3).into()
+}
+
+/// "Auf der Seite suchen" under the bar: the field, "n von m", ↑ ↓, ✕.
+fn find_bar<'a>(p: &'a Pane, s: Option<&super::State>) -> Element<'a, Message> {
+    let Some(q) = &p.find else { return Space::new().into() };
+    let count = match s.and_then(|s| s.find) {
+        _ if q.is_empty() => String::new(),
+        Some((_, 0)) => tr("Nichts gefunden").to_string(),
+        Some((n, m)) => trf("{} von {}", &[&n, &m]),
+        None => "…".to_string(),
+    };
+    let small = |g: Glyph, label: &'static str, m: Msg, what: &str| -> Element<'a, Message> {
+        widgets::tip(container(button(container(ui::glyph(g, theme::p().text, 16.0)).center(32)).padding(0).width(32).height(32).on_press(wm(m)).style(ui::item_style(false))).id(id(what)), label)
+    };
+    let field = iced::widget::text_input(tr("Auf der Seite suchen"), q).id(id("find-input")).on_input(|t| wm(Msg::FindTyped(t))).on_submit(wm(Msg::FindNext(true))).size(14).padding([7, 12]).style(theme::field);
+    let row = row![
+        ui::glyph(Glyph::Search, theme::p().muted, 16.0),
+        field,
+        text(count).size(13).color(theme::p().muted).wrapping(text::Wrapping::None),
+        small(Glyph::UpArrow, tr("Vorheriger Treffer"), Msg::FindNext(false), "find-prev"),
+        small(Glyph::DownArrow, tr("Nächster Treffer"), Msg::FindNext(true), "find-next"),
+        small(Glyph::Close, tr("Suche schließen"), Msg::Find(false), "find-close"),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    container(container(row).padding([4, 12]).width(Length::Fill).style(ui::bar_style(20.0))).padding(Padding { top: 5.0, right: 16.0, bottom: 0.0, left: 16.0 }).id(id("find")).into()
+}
+
+/// How many rows a list shows at most.
+const LISTED: usize = 200;
+
+/// The bookmarks or the history over the page (⋮): a click opens, ✕ takes out; the history can
+/// be searched (title or address).
+fn list_panel<'a>(app: &'a App, p: &'a Pane) -> Option<Element<'a, Message>> {
+    use n0te_core::browser;
+    let list = p.list.as_ref()?;
+    let (title, rows): (&str, Vec<(String, String, String, bool)>) = match list {
+        List::Bookmarks => (tr("Lesezeichen"), app.settings.web_bookmarks.iter().take(LISTED).map(|b| (b.url.clone(), b.title.clone(), String::new(), true)).collect()),
+        List::History(q) => (
+            tr("Verlauf"),
+            browser::history_find(&app.settings.web_history, q, LISTED)
+                .into_iter()
+                .map(|v| {
+                    let when = if v.at == 0 { String::new() } else { crate::library::age(std::time::UNIX_EPOCH + std::time::Duration::from_millis(v.at)) };
+                    (v.url, v.title, when, false)
+                })
+                .collect(),
+        ),
+    };
+    let close = widgets::tip(container(button(container(ui::glyph(Glyph::Close, theme::p().muted, 14.0)).center(30)).padding(0).width(30).height(30).on_press(wm(Msg::List(None))).style(ui::item_style(false))).id(id("list-close")), tr("Schließen"));
+    let mut col = column![row![text(title.to_string()).size(16).color(theme::p().text).width(Length::Fill), close].align_y(Alignment::Center)].spacing(4);
+    if let List::History(q) = list {
+        col = col.push(iced::widget::text_input(tr("Im Verlauf suchen"), q).id(id("list-search")).on_input(|t| wm(Msg::ListTyped(t))).size(14).padding([7, 12]).style(theme::field));
+    }
+    let mut items = column![].spacing(2);
+    if rows.is_empty() {
+        let empty = match list {
+            List::Bookmarks => tr("Noch keine Lesezeichen: ★ in der Adressleiste merkt sich eine Seite"),
+            List::History(q) if q.is_empty() => tr("Noch keine Seiten besucht"),
+            List::History(_) => tr("Nichts gefunden"),
+        };
+        items = items.push(container(text(empty).size(13).color(theme::p().muted)).padding([10, 12]));
+    }
+    for (i, (url, name, when, mark)) in rows.into_iter().enumerate() {
+        let shown = webshare::shown_full(&url);
+        let head = if name.is_empty() { shown.clone() } else { name };
+        let mut sub = row![text(shown).size(12).color(theme::p().muted).wrapping(text::Wrapping::None)].spacing(10);
+        if !when.is_empty() {
+            sub = sub.push(text(when).size(12).color(theme::p().muted).wrapping(text::Wrapping::None));
+        }
+        let words = column![text(head).size(14).color(theme::p().text).wrapping(text::Wrapping::None), sub].spacing(1);
+        let line = row![ui::glyph(if mark { Glyph::Star } else { Glyph::Globe }, if mark { theme::p().accent } else { theme::p().muted }, 15.0), container(words).clip(true).width(Length::Fill)].spacing(10).align_y(Alignment::Center);
+        let open = button(line).padding([6, 10]).width(Length::Fill).on_press(wm(Msg::GoTo(url.clone()))).style(ui::item_style(false));
+        let remove = if mark { Msg::Unstar(url) } else { Msg::Forget(url) };
+        let x = widgets::tip(button(container(ui::glyph(Glyph::Close, theme::p().muted, 12.0)).center(28)).padding(0).width(28).height(28).on_press(wm(remove)).style(ui::item_style(false)), if mark { tr("Lesezeichen entfernen") } else { tr("Aus dem Verlauf nehmen") });
+        items = items.push(container(row![open, x].spacing(4).align_y(Alignment::Center)).id(id(&format!("list-{i}"))));
+    }
+    col = col.push(iced::widget::scrollable(items).height(Length::Shrink).direction(iced::widget::scrollable::Direction::Vertical(iced::widget::scrollable::Scrollbar::new().width(3).scroller_width(3))));
+    let panel = container(col).padding(10).max_width(560).max_height(520).style(ui::menu_style);
+    Some(container(opaque(panel)).padding(Padding { top: 4.0, right: 12.0, bottom: 12.0, left: 12.0 }).width(Length::Fill).align_x(Alignment::End).into())
 }
 
 /// What the page asked to open outside n0te, while it waits for the owner's word: "Die Seite
@@ -488,7 +741,8 @@ fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>, badge: Op
     // search; Enter goes there, ✕ closes it).
     let address: Element<'a, Message> = match &p.editing {
         Some(typed) => {
-            let field = iced::widget::text_input(tr("Adresse oder Suche"), typed)
+            let hint = trf("Mit {} suchen oder Adresse eingeben", &[&p.prefs.engine.name()]);
+            let field = iced::widget::text_input(&hint, typed)
                 .id(id("address-input"))
                 .on_input(|t| wm(Msg::Typed(t)))
                 .on_submit(wm(Msg::Go))
@@ -510,7 +764,7 @@ fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>, badge: Op
             ]
             .spacing(7)
             .align_y(Alignment::Center);
-            let shown = button(container(shown).padding([0, 12]).center_y(38).clip(true))
+            let shown = button(container(shown).padding(Padding { top: 0.0, right: 40.0, bottom: 0.0, left: 12.0 }).center_y(38).clip(true))
                 .padding(0)
                 .width(Length::Fill)
                 .on_press(wm(Msg::Edit(true)))
@@ -520,6 +774,20 @@ fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>, badge: Op
                     border: Border { radius: 19.0.into(), ..Default::default() },
                     ..Default::default()
                 });
+            // ★ at the address's end: in the accent while the page is a bookmark.
+            let star = widgets::tip(
+                container(
+                    button(container(ui::glyph(Glyph::Star, if p.starred { theme::p().accent } else { theme::p().muted }, 16.0)).center(30))
+                        .padding(0)
+                        .width(30)
+                        .height(30)
+                        .on_press_maybe(ok.then_some(wm(Msg::Star)))
+                        .style(ui::item_style(false)),
+                )
+                .id(id("star")),
+                if p.starred { tr("Lesezeichen entfernen") } else { tr("Lesezeichen") },
+            );
+            let shown = stack![shown, container(star).padding(Padding { top: 0.0, right: 4.0, bottom: 0.0, left: 0.0 }).width(Length::Fill).height(38).align_x(Alignment::End).align_y(Alignment::Center)];
             widgets::tip(container(shown).padding([0, 4]).width(Length::Fill).id(id("address")), tr("Adresse oder Suche eingeben"))
         }
     };
@@ -541,6 +809,15 @@ fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>, badge: Op
         // With guests to share it with: "Mit Gästen teilen" (Android's place, after the notes).
         share.map_or_else(|| Space::new().into(), |on| Element::from(container(crate::shared_page::share_button(on, wm(Msg::Share))).id(id("share")))),
         tool(Glyph::Globe, tr("Im Browser öffnen"), "browser", Some(Msg::Browser), false),
+        // ⋮: bookmarks, history, find, zoom, the browser's settings (pkg B).
+        widgets::tip(container(widgets::anchored(button(container(more_dots()).center(38)).padding(0).width(38).height(38).on_press(wm(Msg::Pressed)).style(move |t, st| {
+            let mut b = ui::item_style(false)(t, st);
+            b.border.radius = 19.0.into();
+            if p.more.is_some() {
+                b.background = Some(theme::alpha(theme::p().text, 0.14).into());
+            }
+            b
+        }), |r| wm(Msg::More(Some(r))))).id(id("more")), tr("Mehr")),
         tool(Glyph::Swap, tr("Seiten tauschen"), "swap", Some(Msg::Swap), false),
         tool(Glyph::Close, tr("Schließen"), "close", Some(Msg::Close), false),
     ]
@@ -596,6 +873,10 @@ pub fn layer<'a>(p: &'a Pane) -> Element<'a, Message> {
         );
         return stack![widgets::dismiss(wm(Msg::Badge(None))), widgets::popup(at, opaque(menu))].into();
     }
+    // ⋮: bookmarks, history, find, zoom, the desktop version, the browser's settings (pkg B).
+    if let Some(at) = p.more {
+        return stack![widgets::dismiss(wm(Msg::More(None))), widgets::popup(at, opaque(more_menu(p)))].into();
+    }
     let Some(at) = p.tools else { return Space::new().into() };
     let item = |g: Glyph, title: &str, sub: String, m: Msg, what: &str| -> Element<'a, Message> {
         let words = column![text(title.to_string()).size(15), text(sub).size(12).color(theme::p().muted)].spacing(2);
@@ -614,6 +895,42 @@ pub fn layer<'a>(p: &'a Pane) -> Element<'a, Message> {
         ],
     );
     stack![widgets::dismiss(wm(Msg::Tools(None))), widgets::popup(at, opaque(menu))].into()
+}
+
+/// The "⋮" menu.
+fn more_menu<'a>(p: &'a Pane) -> Element<'a, Message> {
+    let item = |g: Glyph, title: &str, m: Msg, what: &str| -> Element<'a, Message> {
+        container(button(row![ui::glyph(g, theme::p().text, 20.0), text(title.to_string()).size(15)].spacing(14).align_y(Alignment::Center)).padding([10, 16]).width(Length::Fill).on_press(wm(m)).style(ui::item_style(false))).id(id(what)).into()
+    };
+    let view = p.view.as_ref().ok();
+    let zoom = view.map_or(100, |v| v.zoom().1);
+    let step = |label: &str, m: Msg, what: &str| -> Element<'a, Message> {
+        container(button(container(text(label.to_string()).size(18)).center(34)).padding(0).width(40).height(34).on_press(wm(m)).style(ui::item_style(false))).id(id(what)).into()
+    };
+    let zoom_row = row![
+        ui::glyph(Glyph::Loupe, theme::p().text, 20.0),
+        text(tr("Zoom")).size(15).width(Length::Fill),
+        step("−", Msg::Zoom(Some(false)), "zoom-out"),
+        container(button(text(format!("{zoom} %")).size(14).font(theme::meta_font())).padding([6, 8]).on_press(wm(Msg::Zoom(None))).style(ui::item_style(false))).id(id("zoom-reset")),
+        step("+", Msg::Zoom(Some(true)), "zoom-in"),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
+    let mut items = vec![
+        item(Glyph::Star, tr("Lesezeichen"), Msg::List(Some(List::Bookmarks)), "more-bookmarks"),
+        item(Glyph::List, tr("Verlauf"), Msg::List(Some(List::History(String::new()))), "more-history"),
+        item(Glyph::Search, tr("Auf der Seite suchen"), Msg::Find(true), "more-find"),
+        container(zoom_row).padding(Padding { top: 4.0, right: 12.0, bottom: 4.0, left: 16.0 }).into(),
+    ];
+    // Only where the engine isn't a desktop browser already (the iPad).
+    if cfg!(target_os = "ios")
+        && let Some(v) = view
+    {
+        items.push(container(ui::switch_row(tr("Desktop-Version"), Some(tr("Diese Seite wie auf einem Computer")), v.desktop(), wm(Msg::Desktop))).id(id("more-desktop")).into());
+    }
+    items.push(ui::divider());
+    items.push(item(Glyph::Settings, tr("Browser-Einstellungen"), Msg::Settings, "more-settings"));
+    ui::menu(300.0, items)
 }
 
 // --- the page --------------------------------------------------------------------------------------
@@ -650,6 +967,10 @@ struct PageState {
     pressed: Option<Button>,
     /// A finger on the page: which, where it went down, where it was last, whether it scrolls.
     finger: Option<(iced::touch::Finger, Point, Point, bool)>,
+    /// The modifier keys held (Ctrl + click opens a link in a new tab, Ctrl + wheel zooms).
+    mods: keyboard::Modifiers,
+    /// Ctrl + wheel turned this far since the last zoom step (px).
+    zoom_wheel: f32,
 }
 
 pub(crate) fn mods(m: keyboard::Modifiers) -> Mods {
@@ -721,7 +1042,33 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
         let st = tree.state.downcast_mut::<PageState>();
         let b = layout.bounds();
         let send = |i: WebInput| self.view.input(i);
+        let held = mods(st.mods);
         match event {
+            Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => st.mods = *m,
+            // The browser's shortcuts while the page has the keyboard (pkg B); the address bar
+            // and the find bar take the keyboard themselves.
+            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) if st.focused && !shell.is_event_captured() && shortcut(key, *modifiers).is_some() => {
+                let Some(k) = shortcut(key, *modifiers) else { return };
+                if matches!(k, Shortcut::Address | Shortcut::NewTab | Shortcut::Find) {
+                    self.set_focus(st, false);
+                }
+                shell.publish(wm(Msg::Shortcut(k)));
+                shell.capture_event();
+                return;
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) if st.mods.control() && cursor.is_over(b) => {
+                // Ctrl + wheel: zoom, a step per notch (a touchpad's pixels add up first).
+                st.zoom_wheel += match delta {
+                    mouse::ScrollDelta::Lines { y, .. } => y * LINE,
+                    mouse::ScrollDelta::Pixels { y, .. } => *y,
+                };
+                if st.zoom_wheel.abs() >= LINE {
+                    shell.publish(wm(Msg::Zoom(Some(st.zoom_wheel > 0.0))));
+                    st.zoom_wheel = 0.0;
+                }
+                shell.capture_event();
+                return;
+            }
             Event::Mouse(mouse::Event::ButtonPressed(btn)) => {
                 let Some(pos) = cursor.position_over(b) else {
                     self.set_focus(st, false);
@@ -731,7 +1078,7 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
                 self.set_focus(st, true);
                 let (x, y) = Self::at(b, pos);
                 st.pressed = Some(button);
-                send(WebInput::Pointer { phase: Phase::Down, x, y, button, mods: Mods::NONE });
+                send(WebInput::Pointer { phase: Phase::Down, x, y, button, mods: held });
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::ButtonReleased(btn)) => {
@@ -740,7 +1087,7 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
                     st.pressed = None;
                     let pos = cursor.position().unwrap_or(b.position());
                     let (x, y) = Self::at(b, pos);
-                    send(WebInput::Pointer { phase: Phase::Up, x, y, button, mods: Mods::NONE });
+                    send(WebInput::Pointer { phase: Phase::Up, x, y, button, mods: held });
                     shell.capture_event();
                 }
             }
@@ -757,7 +1104,7 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
                     mouse::ScrollDelta::Lines { x, y } => (-x * LINE, -y * LINE),
                     mouse::ScrollDelta::Pixels { x, y } => (-x, -y),
                 };
-                send(WebInput::Wheel { x, y, dx, dy, mods: Mods::NONE });
+                send(WebInput::Wheel { x, y, dx, dy, mods: held });
                 shell.capture_event();
             }
             // A finger (or the pen, which comes as one): a tap clicks, a drag scrolls.
@@ -962,6 +1309,7 @@ impl App {
     /// one is open, else a new one; a second notebook gives way to it.
     pub(crate) fn open_web(&mut self, url: &str) -> Task<Message> {
         let data = self.persist_settings.then(super::data_dir);
+        let prefs = self.web_prefs();
         let Screen::Notebook(s) = &mut self.screen else { return Task::none() };
         s.maxed = None;
         s.menu = None;
@@ -972,7 +1320,7 @@ impl App {
                 Ok(v) => {
                     v.navigate(url);
                 }
-                Err(_) => *w = Pane::open(url, data),
+                Err(_) => *w = Pane::open(url, data).with_prefs(prefs),
             }
             return Task::none();
         }
@@ -988,7 +1336,7 @@ impl App {
             _ => Vec::new(),
         };
         let Screen::Notebook(s) = &mut self.screen else { return Task::none() };
-        let mut p = Pane::open(url, data);
+        let mut p = Pane::open(url, data).with_prefs(prefs);
         p.invites = invites;
         s.web = Some(p);
         Task::none()
@@ -1030,13 +1378,23 @@ impl App {
     }
 
     pub(crate) fn on_web(&mut self, m: Msg) -> Task<Message> {
+        // Einstellungen › Browser's things (pkg B) apart; then the pane follows the page shown
+        // (its history, zoom, search, ★, the tabs to bring back).
+        let task = if m.browser() { self.on_browser(m) } else { self.web_message(m) };
+        self.browser_follow();
+        task
+    }
+
+    fn web_message(&mut self, m: Msg) -> Task<Message> {
         if let Msg::Changed = m {
             super::seen();
         }
         if let Msg::Start = m {
             return self.start_browser();
         }
-        let start = self.web_start.clone();
+        let start = self.browser_start();
+        let (engine, home) = (self.settings.web_engine, self.settings.web_home.clone());
+        let guests_type = self.settings.web_guests_type;
         let read_only = self.read_only();
         // Sharing: guests who may write would use the page (asks first, once per device).
         let writers = matches!(m, Msg::Share) && matches!(&self.screen, Screen::Notebook(s) if s.web.as_ref().zip(s.panes.first()).is_some_and(|(p, o)| crate::shared_page::writers(&self.guests, &p.invites, &o.id)));
@@ -1051,14 +1409,14 @@ impl App {
         let mut note: Option<String> = None;
         let mut confirmed = false;
         let mut task = Task::none();
-        // A page that loaded: among the recent addresses (once the pane is let go of).
-        let mut visited: Option<String> = None;
         match m {
             Msg::Start => {}
+            // (Einstellungen › Browser's own: App::on_browser.)
+            Msg::More(_) | Msg::Star | Msg::List(_) | Msg::ListTyped(_) | Msg::Unstar(_) | Msg::Forget(_) | Msg::Find(_) | Msg::FindTyped(_) | Msg::FindNext(_) | Msg::Zoom(_) | Msg::Desktop | Msg::Settings | Msg::Shortcut(_) => {}
             Msg::Edit(true) => {
                 // The address to change (nothing at the search's own page), all of it selected.
                 let url = p.url();
-                p.editing = Some(if url == start { String::new() } else { url });
+                p.editing = Some(if url == start || n0te_core::browser::is_start(&url, engine, &home) { String::new() } else { url });
                 p.tools = None;
                 task = Task::batch([iced::widget::operation::focus(id("address-input")), iced::widget::operation::select_all(id("address-input"))]);
             }
@@ -1074,7 +1432,7 @@ impl App {
                     _ => p.editing.clone(),
                 };
                 // (Nothing typed: the bar stays open.)
-                if let Some(u) = typed.as_deref().and_then(webshare::address) {
+                if let Some(u) = typed.as_deref().and_then(|t| webshare::address_in(engine, t)) {
                     p.editing = None;
                     if !view.is_some_and(|v| v.navigate(&u)) {
                         p.asked = u;
@@ -1083,15 +1441,6 @@ impl App {
                 }
             }
             Msg::Changed => {
-                if let Some(v) = view
-                    && !v.state().loading
-                {
-                    let url = v.url();
-                    if url != p.kept && webshare::is_web(&url) {
-                        p.kept = url.clone();
-                        visited = Some(url);
-                    }
-                }
                 // Clicks that asked for a new window: new tabs (after the rest is done).
                 let fresh = view.map(|v| v.take_new_tabs()).unwrap_or_default();
                 // Links and downloads the page asks to hand to the system: at once only after
@@ -1157,7 +1506,7 @@ impl App {
                                 se.send(&c);
                             }
                         });
-                        p.sharing = Some(Sharing { sharer: Sharer::new(&nb, sink), seen: 0, typing: true });
+                        p.sharing = Some(Sharing { sharer: Sharer::new(&nb, sink), seen: 0, typing: guests_type });
                         p.tick();
                         say = Some(tr("Geteilt: deine Gäste sehen die Seite").into());
                     }
@@ -1246,12 +1595,6 @@ impl App {
                 self.settings.save();
             }
         }
-        if let Some(u) = visited {
-            webshare::remember(&mut self.settings.web_recent, &u);
-            if self.persist_settings {
-                self.settings.save();
-            }
-        }
         if let Some(n) = note {
             say = Some(if self.put_text(&n) { tr("Link in den Notizen") } else { tr("Keine Seite im Blick") }.into());
         }
@@ -1272,8 +1615,23 @@ impl App {
     /// there, the address bar ready for typing.
     pub(crate) fn start_browser(&mut self) -> Task<Message> {
         self.chrome.menu = None;
-        let start = self.web_start.clone();
+        let start = self.browser_start();
         let open = matches!(&self.screen, Screen::Notebook(s) if s.web.is_some());
+        // "Tabs wiederherstellen": the tabs of last time instead (the one shown then shows).
+        let (tabs, at) = self.settings.web_tabs.clone();
+        if !open && self.settings.web_restore && !tabs.is_empty() {
+            let opened = self.open_web(&tabs[0]);
+            if let Screen::Notebook(s) = &mut self.screen
+                && let Some(p) = &mut s.web
+            {
+                for u in &tabs[1..] {
+                    p.new_tab(u);
+                }
+                p.show_tab(at);
+                p.tick();
+            }
+            return opened;
+        }
         let opened = if open { Task::none() } else { self.open_web(&start) };
         let Screen::Notebook(s) = &mut self.screen else { return opened };
         let Some(p) = &mut s.web else { return opened };
@@ -1284,6 +1642,245 @@ impl App {
         p.editing = Some(String::new());
         p.tick();
         Task::batch([opened, iced::widget::operation::focus(id("address-input"))])
+    }
+
+    // --- pkg B: Einstellungen › Browser, ⋮, ★, the find bar, zoom, shortcuts ------------------
+
+    /// Where the browser from "+" and a new tab start: the start page set, else the search
+    /// engine's (tests: their own page, `App::web_start`).
+    pub(crate) fn browser_start(&self) -> String {
+        if self.web_start != webshare::START { self.web_start.clone() } else { self.settings.web_start() }
+    }
+
+    /// How the pane's pages come now (Einstellungen › Browser, the design).
+    pub(crate) fn web_prefs(&self) -> Prefs {
+        Prefs { dark: self.settings.web_dark && theme::p().dark, desktop: self.settings.web_desktop, engine: self.settings.web_engine }
+    }
+
+    /// The settings changed: the open pages follow.
+    pub(crate) fn web_apply_prefs(&mut self) {
+        let prefs = self.web_prefs();
+        if let Screen::Notebook(s) = &mut self.screen
+            && let Some(p) = &mut s.web
+        {
+            p.apply(prefs);
+        }
+    }
+
+    /// Esc: the web pane's ⋮ menu, the list over the page, the address bar or the find bar
+    /// closes (one at a time); false when none is open.
+    pub(crate) fn web_escape(&mut self) -> bool {
+        let Screen::Notebook(s) = &mut self.screen else { return false };
+        let Some(p) = &mut s.web else { return false };
+        if p.more.take().is_some() || p.list.take().is_some() || p.editing.take().is_some() {
+            return true;
+        }
+        if p.find.take().is_some() {
+            p.found_on.clear();
+            if let Ok(v) = &p.view {
+                v.find("", 0);
+            }
+            return true;
+        }
+        false
+    }
+
+    fn save_settings(&self) {
+        if self.persist_settings {
+            self.settings.save();
+        }
+    }
+
+    /// After every message: the page shown goes into the history once it loaded (its title
+    /// when it comes), its host's zoom applies, the search runs again on a new page, ★ shows
+    /// whether it is a bookmark, the tabs are kept to bring back; the design's darkness follows.
+    fn browser_follow(&mut self) {
+        use n0te_core::browser;
+        let prefs = self.web_prefs();
+        let restore = self.settings.web_restore;
+        let Screen::Notebook(s) = &mut self.screen else { return };
+        let Some(p) = &mut s.web else { return };
+        if p.prefs != prefs {
+            p.apply(prefs);
+        }
+        let mut changed = false;
+        if let Ok(v) = p.view.as_ref() {
+            let st = v.state();
+            let url = st.url.clone();
+            if !st.loading && webshare::is_web(&url) {
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+                if url != p.kept {
+                    p.kept = url.clone();
+                    p.kept_title = st.title.clone();
+                    browser::visited(&mut self.settings.web_history, &url, &st.title, now);
+                    changed = true;
+                } else if st.title != p.kept_title {
+                    p.kept_title = st.title.clone();
+                    changed |= browser::retitle(&mut self.settings.web_history, &url, &st.title);
+                }
+                // The search again on a new page.
+                if let Some(q) = p.find.as_ref().filter(|q| !q.is_empty())
+                    && p.found_on != url
+                {
+                    p.found_on = url.clone();
+                    v.find(q, 0);
+                }
+            }
+            // Each host its own zoom.
+            let host = browser::host_of(&url);
+            if !host.is_empty() && v.zoom().0 != host {
+                v.set_zoom(&host, browser::zoom_of(&self.settings.web_zoom, &url));
+            }
+            p.starred = browser::is_bookmark(&self.settings.web_bookmarks, &url);
+        }
+        // The tabs to bring back (kept only when they changed).
+        if restore {
+            let urls: Vec<String> = (0..p.tab_count()).map(|i| p.tab_url(i)).collect();
+            let kept = (urls.into_iter().filter(|u| webshare::is_web(u)).collect::<Vec<_>>(), p.at);
+            if kept.0.len() == p.tab_count() && kept != self.settings.web_tabs {
+                self.settings.web_tabs = kept;
+                changed = true;
+            }
+        }
+        if changed {
+            self.save_settings();
+        }
+    }
+
+    /// ⋮, ★, the bookmarks and the history, the find bar, zoom, the desktop version, shortcuts.
+    fn on_browser(&mut self, m: Msg) -> Task<Message> {
+        use n0te_core::browser;
+        // Shortcuts: what the bar's controls do.
+        if let Msg::Shortcut(k) = m {
+            let tabs = match &self.screen {
+                Screen::Notebook(s) => s.web.as_ref().map(|p| (p.at, p.tab_count())),
+                Screen::Library => None,
+            };
+            let Some((at, n)) = tabs else { return Task::none() };
+            let m = match k {
+                Shortcut::Address => Msg::Edit(true),
+                Shortcut::NewTab => Msg::NewTab,
+                Shortcut::CloseTab => Msg::CloseTab(at),
+                Shortcut::NextTab => Msg::ShowTab((at + 1) % n),
+                Shortcut::PrevTab => Msg::ShowTab((at + n - 1) % n),
+                Shortcut::Reload => Msg::Reload,
+                Shortcut::Back => Msg::Back,
+                Shortcut::Forward => Msg::Forward,
+                Shortcut::Find => Msg::Find(true),
+                Shortcut::Star => Msg::Star,
+                Shortcut::ZoomIn => Msg::Zoom(Some(true)),
+                Shortcut::ZoomOut => Msg::Zoom(Some(false)),
+                Shortcut::ZoomReset => Msg::Zoom(None),
+            };
+            return self.on_web(m);
+        }
+        if let Msg::Settings = m {
+            if let Screen::Notebook(s) = &mut self.screen
+                && let Some(p) = &mut s.web
+            {
+                p.more = None;
+            }
+            self.show_settings = true;
+            self.settings_page.section = crate::settings_ui::Section::Browser;
+            return iced::widget::operation::snap_to(crate::settings_ui::content_id(), iced::widget::operation::RelativeOffset::START);
+        }
+        let Screen::Notebook(s) = &mut self.screen else { return Task::none() };
+        let Some(p) = &mut s.web else { return Task::none() };
+        let view = p.view.as_ref().ok();
+        let mut say: Option<String> = None;
+        let mut task = Task::none();
+        let mut save = false;
+        match m {
+            Msg::More(at) => {
+                p.more = if p.more.is_some() { None } else { at };
+                p.tools = None;
+            }
+            Msg::Star => {
+                p.more = None;
+                let (url, title) = (p.url(), p.title());
+                if webshare::is_web(&url) {
+                    let on = browser::toggle_bookmark(&mut self.settings.web_bookmarks, &url, &title);
+                    p.starred = on;
+                    say = Some(if on { tr("Lesezeichen gespeichert") } else { tr("Lesezeichen entfernt") }.into());
+                    save = true;
+                }
+            }
+            Msg::List(l) => {
+                p.more = None;
+                p.editing = None;
+                p.list = l;
+                if matches!(p.list, Some(List::History(_))) {
+                    task = iced::widget::operation::focus(id("list-search"));
+                }
+            }
+            Msg::ListTyped(t) => {
+                if let Some(List::History(q)) = p.list.as_mut() {
+                    *q = t;
+                }
+            }
+            Msg::Unstar(u) => {
+                browser::remove_bookmark(&mut self.settings.web_bookmarks, &u);
+                save = true;
+            }
+            Msg::Forget(u) => {
+                browser::forget(&mut self.settings.web_history, &u);
+                save = true;
+            }
+            Msg::Find(on) => {
+                p.more = None;
+                if on {
+                    let q = p.find.get_or_insert_with(String::new).clone();
+                    if let Some(v) = view.filter(|_| !q.is_empty()) {
+                        v.find(&q, 0);
+                    }
+                    task = Task::batch([iced::widget::operation::focus(id("find-input")), iced::widget::operation::select_all(id("find-input"))]);
+                } else {
+                    p.find = None;
+                    p.found_on.clear();
+                    if let Some(v) = view {
+                        v.find("", 0);
+                    }
+                }
+            }
+            Msg::FindTyped(t) => {
+                if let Some(v) = view {
+                    v.find(&t, 0);
+                    p.found_on = v.url();
+                }
+                p.find = Some(t);
+            }
+            Msg::FindNext(forward) => {
+                if let (Some(v), Some(q)) = (view, p.find.as_ref().filter(|q| !q.is_empty())) {
+                    v.find(q, if forward { 1 } else { -1 });
+                }
+            }
+            Msg::Zoom(dir) => {
+                if let Some(v) = view {
+                    let url = v.url();
+                    let now = v.zoom().1;
+                    let z = dir.map_or(100, |up| browser::zoom_step(now, up));
+                    v.set_zoom(&browser::host_of(&url), z);
+                    browser::set_zoom(&mut self.settings.web_zoom, &url, z);
+                    save = true;
+                    if p.more.is_none() {
+                        say = Some(trf("Zoom {} %", &[&z]));
+                    }
+                }
+            }
+            Msg::Desktop => {
+                if let Some(v) = view {
+                    v.set_desktop(!v.desktop());
+                }
+            }
+            _ => {}
+        }
+        if save {
+            self.save_settings();
+        }
+        if let Some(t) = say {
+            self.say(t);
+        }
+        task
     }
 
     /// `note` as a text box on the page in the middle of the view; false if there is none.

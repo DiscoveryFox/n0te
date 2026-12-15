@@ -76,6 +76,25 @@ object Settings {
     val arrows get() = b("arrows", true)
     /** Where a link in a PDF opens: "beside" (the split's other pane: a page of the notebook, or a web page in n0te) or "here" (the view jumps; web pages in the browser). */
     val linksOpen: String get() = str("links_open", "beside")
+    // Browser (Einstellungen › Browser; the lists in core `browser`'s text formats, see Browser.kt)
+    /** The address bar's search engine (core `browser::Engine` key: google, duckduckgo, ecosia, bing, startpage). */
+    val webEngine get() = str("web_engine", "google")
+    /** Where new tabs and "+ → Browser" start ("": the search engine's page). */
+    val webHome get() = str("web_home", "")
+    /** Pages in their desktop version (a computer's user agent) for new tabs. */
+    val webDesktop get() = b("web_desktop", false)
+    /** Web pages dark in dark designs (Android 13+: the WebView darkens them). */
+    val webDark get() = b("web_dark", false)
+    /** "+ → Browser" opens the tabs of last time ([webTabs]). */
+    val webRestore get() = b("web_restore", false)
+    /** Guests with write rights may type into a shared page (how sharing starts). */
+    val webGuestsType get() = b("web_guests_type", true)
+    /** The pages seen with titles and when (core `browser::history_text`); before 0.50 only addresses ("web_recent"). */
+    val webHistory: String get() = if (has("web_history")) str("web_history", "") else uniffi.n0te_ffi.browserHistoryFromRecent(str("web_recent", "").split(' ').filter { it.isNotBlank() })
+    /** The bookmarks (★), the zoom of each host, the tabs open last (core `browser` texts). */
+    val webBookmarks get() = str("web_bookmarks", "")
+    val webZoom get() = str("web_zoom", "")
+    val webTabs get() = str("web_tabs", "")
     /**
      * What the pen's button 1 does while held (see [PenButtons]): "erase" (default), "mark" (the
      * marker), "select" (the lasso), "laser" or "none". Before it was only erase yes/no, and

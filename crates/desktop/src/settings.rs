@@ -95,9 +95,28 @@ pub struct Settings {
     pub slides_vertical: bool,
     /// The split may have more than two panes (up to four, any of them split again).
     pub many_panes: bool,
-    /// The web pages opened lately, newest first (core `webshare::remember`): the address bar
-    /// suggests them.
-    pub web_recent: Vec<String>,
+    // pkg B: Einstellungen › Browser (core `browser`)
+    /// The address bar's search engine.
+    pub web_engine: n0te_core::browser::Engine,
+    /// Where new tabs and "+ → Browser" start ("": the search engine's page).
+    pub web_home: String,
+    /// Pages come in their desktop version (the iPad's engine; the others are desktop browsers).
+    pub web_desktop: bool,
+    /// Web pages dark in dark designs.
+    pub web_dark: bool,
+    /// The browser opens with the tabs of last time ([`Settings::web_tabs`]).
+    pub web_restore: bool,
+    /// The tabs open last (addresses in the strip's order, the place of the one shown).
+    pub web_tabs: (Vec<String>, usize),
+    /// Guests with write rights may type into a shared page (how sharing starts).
+    pub web_guests_type: bool,
+    /// The pages seen, with titles and when, newest first: the history and the address bar's
+    /// suggestions (0.49.2 kept only addresses as "web_recent").
+    pub web_history: Vec<n0te_core::browser::Visit>,
+    /// The pages kept with ★, newest first.
+    pub web_bookmarks: Vec<n0te_core::browser::Bookmark>,
+    /// The zoom of each host (%; only those not at 100).
+    pub web_zoom: Vec<(String, u32)>,
 }
 
 /// How far a jump zooms in unless set otherwise ([`Settings::jump_zoom`]).
@@ -167,7 +186,16 @@ impl Default for Settings {
             slides_ms: 300,
             slides_vertical: false,
             many_panes: false,
-            web_recent: Vec::new(),
+            web_engine: n0te_core::browser::Engine::Google,
+            web_home: String::new(),
+            web_desktop: false,
+            web_dark: false,
+            web_restore: false,
+            web_tabs: (Vec::new(), 0),
+            web_guests_type: true,
+            web_history: Vec::new(),
+            web_bookmarks: Vec::new(),
+            web_zoom: Vec::new(),
         }
     }
 }
@@ -181,6 +209,8 @@ pub fn path() -> PathBuf {
 impl Settings {
     pub fn parse(text: &str) -> Settings {
         let mut s = Settings::default();
+        // 0.49.2's addresses without titles: the history unless there is one.
+        let mut recent: Vec<String> = Vec::new();
         for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             let v = v.trim();
@@ -242,9 +272,23 @@ impl Settings {
                 "slides_vertical" => s.slides_vertical = v == "1",
                 "many_panes" => s.many_panes = v == "1",
                 // Addresses have no spaces: one line, separated by them.
-                "web_recent" => s.web_recent = v.split(' ').filter(|u| n0te_core::webshare::is_web(u)).take(n0te_core::webshare::RECENT_MAX).map(str::to_string).collect(),
+                "web_recent" => recent = v.split(' ').filter(|u| n0te_core::webshare::is_web(u)).take(n0te_core::webshare::RECENT_MAX).map(str::to_string).collect(),
+                "web_engine" => s.web_engine = n0te_core::browser::Engine::from_key(v),
+                "web_home" => s.web_home = n0te_core::browser::home_page(v).unwrap_or_default(),
+                "web_desktop" => s.web_desktop = v == "1",
+                "web_dark" => s.web_dark = v == "1",
+                "web_restore" => s.web_restore = v == "1",
+                "web_tabs" => s.web_tabs = n0te_core::browser::tabs_parse(v),
+                "web_guests_type" => s.web_guests_type = v != "0",
+                // (Not trimmed: a title may end in a space before the separator.)
+                "web_history" => s.web_history = n0te_core::browser::history_parse(line.split_once('=').map_or("", |(_, v)| v)),
+                "web_bookmarks" => s.web_bookmarks = n0te_core::browser::bookmarks_parse(line.split_once('=').map_or("", |(_, v)| v)),
+                "web_zoom" => s.web_zoom = n0te_core::browser::zooms_parse(v),
                 _ => {}
             }
+        }
+        if s.web_history.is_empty() {
+            s.web_history = n0te_core::browser::history_from_recent(&recent);
         }
         s
     }
@@ -316,7 +360,30 @@ impl Settings {
             + &format!("jump_zoom={}\nsnip_paper={}\npicture_paper={}\n", self.jump_zoom, u8::from(self.snip_paper), u8::from(self.picture_paper))
             + &format!("pdf_used={}\n", self.pdf_used.iter().map(|(p, t)| format!("{t}{FOLDER_SEP}{}", p.replace(['\n', '\r', '\u{1e}'], ""))).collect::<Vec<_>>().join("\u{1e}"))
             + &format!("slides_transition={}\nslides_ms={}\nslides_vertical={}\nmany_panes={}\n", self.slides_transition, self.slides_ms, u8::from(self.slides_vertical), u8::from(self.many_panes))
-            + &format!("web_recent={}\n", self.web_recent.iter().filter(|u| !u.contains(char::is_whitespace)).map(String::as_str).collect::<Vec<_>>().join(" "))
+            + &self.browser_text()
+    }
+
+    /// Einstellungen › Browser's lines of the settings file (pkg B).
+    fn browser_text(&self) -> String {
+        use n0te_core::browser as b;
+        format!(
+            "web_engine={}\nweb_home={}\nweb_desktop={}\nweb_dark={}\nweb_restore={}\nweb_tabs={}\nweb_guests_type={}\nweb_history={}\nweb_bookmarks={}\nweb_zoom={}\n",
+            self.web_engine.key(),
+            b::home_page(&self.web_home).unwrap_or_default(),
+            u8::from(self.web_desktop),
+            u8::from(self.web_dark),
+            u8::from(self.web_restore),
+            b::tabs_text(&self.web_tabs.0, self.web_tabs.1),
+            u8::from(self.web_guests_type),
+            b::history_text(&self.web_history),
+            b::bookmarks_text(&self.web_bookmarks),
+            b::zooms_text(&self.web_zoom),
+        )
+    }
+
+    /// Where new tabs and "+ → Browser" start (the start page set, else the search engine's).
+    pub fn web_start(&self) -> String {
+        n0te_core::browser::start(self.web_engine, &self.web_home)
     }
 
     pub fn layout(&self) -> Options {
@@ -426,10 +493,9 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(Settings::parse(&s.text()), s);
-        // The address bar's recent pages too (web pages only).
-        let s = Settings { web_recent: vec!["https://de.wikipedia.org/wiki/Rust".into(), "http://localhost:8080/".into()], ..Settings::default() };
-        assert_eq!(Settings::parse(&s.text()), s);
-        assert_eq!(Settings::parse("web_recent=https://a.de javascript:x  file:///x http://b.de\n").web_recent, ["https://a.de", "http://b.de"]);
+        // 0.49.2's recent pages become the history (web pages only).
+        let old = Settings::parse("web_recent=https://a.de javascript:x  file:///x http://b.de\n").web_history;
+        assert_eq!(old.iter().map(|v| v.url.as_str()).collect::<Vec<_>>(), ["https://a.de", "http://b.de"]);
         let bad = Settings::parse("slides_transition=wobble\nslides_ms=99999\npdf_used=x\n");
         assert_eq!((bad.slides_transition.as_str(), bad.slides_ms, bad.pdf_used.len()), ("none", 2000, 0));
     }
@@ -464,6 +530,27 @@ mod tests {
         s.toolbar.colors = 4;
         assert_eq!(Settings::parse(&s.text()), s);
         assert_eq!(Settings::parse("theme=sepia\n").toolbar, n0te_core::toolbar::Bar::default());
+    }
+
+    #[test]
+    fn the_browser_settings_survive_a_save() {
+        use n0te_core::browser::{self, Engine};
+        let d = Settings::default();
+        assert!(d.web_engine == Engine::Google && d.web_home.is_empty() && !d.web_desktop && !d.web_dark && !d.web_restore && d.web_guests_type && d.links_beside);
+        assert_eq!(d.web_start(), "https://www.google.com/");
+        let mut s = Settings { web_engine: Engine::DuckDuckGo, web_home: "https://moodle.uni.de/".into(), web_desktop: true, web_dark: true, web_restore: true, web_guests_type: false, ..Settings::default() };
+        s.web_tabs = (vec!["https://a.de/".into(), "https://b.de/".into()], 1);
+        browser::visited(&mut s.web_history, "https://de.wikipedia.org/wiki/Rust", "Rust – Wikipedia ", 1_765_800_000_000);
+        browser::visited(&mut s.web_history, "http://localhost:8080/", "", 1_765_800_000_001);
+        browser::toggle_bookmark(&mut s.web_bookmarks, "https://moodle.uni.de/", "Moodle = Uni");
+        browser::set_zoom(&mut s.web_zoom, "https://de.wikipedia.org/", 125);
+        let back = Settings::parse(&s.text());
+        assert_eq!(back, s);
+        assert_eq!(back.web_start(), "https://moodle.uni.de/");
+        // A history kept wins over 0.49.2's addresses.
+        let both = Settings::parse(&format!("web_recent=https://old.de\n{}", s.text()));
+        assert_eq!(both.web_history, s.web_history);
+        assert_eq!(Settings::parse("web_engine=altavista\nweb_home=javascript:x\n").web_start(), "https://www.google.com/");
     }
 
     #[test]

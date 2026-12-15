@@ -55,6 +55,8 @@ struct View {
     last: Cell<u64>,
     still: Cell<u32>,
     ticks: Cell<u64>,
+    /// The page's zoom (`pageZoom`, 1.0: 100 %): input comes in view points, the page takes CSS px.
+    zoom: Cell<f64>,
 }
 
 /// Opens a page (the engine of a [`super::WebView`]).
@@ -109,7 +111,7 @@ fn create(mtm: MainThreadMarker, id: u64, url: &str, opts: &Options, shared: Sha
         let timer = NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.1, true, &block);
         (wk, delegate, timer)
     };
-    let v = View { wk, _delegate: delegate, timer, shared, size: Cell::new((w, h)), seq: Cell::new(0), busy: Cell::new(false), last: Cell::new(0), still: Cell::new(0), ticks: Cell::new(0) };
+    let v = View { wk, _delegate: delegate, timer, shared, size: Cell::new((w, h)), seq: Cell::new(0), busy: Cell::new(false), last: Cell::new(0), still: Cell::new(0), ticks: Cell::new(0), zoom: Cell::new(1.0) };
     VIEWS.with(|m| m.borrow_mut().insert(id, v));
     Ok(())
 }
@@ -161,13 +163,69 @@ fn command(id: u64, c: Command) {
                 }
                 // (The page's focus follows the emulated presses.)
                 Command::Focus(true | false) | Command::Close => {}
-                Command::Input(i) => return Some(script(&i)),
+                Command::Input(i) => return Some(script(&i, v.zoom.get())),
+                Command::Zoom(z) => {
+                    let z = (z as f64).clamp(0.25, 5.0);
+                    v.zoom.set(z);
+                    let _: () = msg_send![&*v.wk, setPageZoom: z];
+                }
+                Command::Find(q, step) => return Some(format!("{FIND_MARK}{}", super::find_script(&q, step))),
+                // UIUserInterfaceStyle dark (2) or as the system (0): pages with a dark look show it.
+                Command::Dark(on) => {
+                    let _: () = msg_send![&*v.wk, setOverrideUserInterfaceStyle: if on { 2isize } else { 0isize }];
+                }
+                // Safari on a Mac (iPadOS' WKWebView asks for the mobile version in a narrow pane).
+                Command::Desktop(on) => {
+                    let agent = on.then(|| NSString::from_str(n0te_core::browser::MAC_SAFARI));
+                    let _: () = msg_send![&*v.wk, setCustomUserAgent: agent.as_deref()];
+                    let _: *mut AnyObject = msg_send![&*v.wk, reload];
+                }
             }
         }
         None
     });
     if let Some(Some(js)) = js && !js.is_empty() {
-        eval(id, &js);
+        match js.strip_prefix(FIND_MARK) {
+            Some(find) => eval_found(id, find),
+            None => eval(id, &js),
+        }
+    }
+}
+
+/// Marks a script of "Auf der Seite suchen" (its answer is "n/m", not the focus).
+const FIND_MARK: &str = "\u{1}find:";
+
+/// "Cookies & Anmeldungen löschen": every kind of a site's data WebKit keeps goes.
+pub(super) fn clear() {
+    let run = || {
+        // SAFETY: WKWebsiteDataStore's documented class methods, on the main thread.
+        unsafe {
+            let Ok(class) = class(c"WKWebsiteDataStore") else { return };
+            let store: Retained<AnyObject> = msg_send![class, defaultDataStore];
+            let types: Retained<AnyObject> = msg_send![class, allWebsiteDataTypes];
+            let Some(date) = AnyClass::get(c"NSDate") else { return };
+            let past: Retained<AnyObject> = msg_send![date, distantPast];
+            let done = block2::RcBlock::new(|| {});
+            let _: () = msg_send![&*store, removeDataOfTypes: &*types, modifiedSince: &*past, completionHandler: &*done];
+        }
+    };
+    match MainThreadMarker::new() {
+        Some(_) => run(),
+        None => dispatch2::DispatchQueue::main().exec_async(run),
+    }
+}
+
+/// Runs the search script; its answer ("n/m") goes into the state.
+fn eval_found(id: u64, js: &str) {
+    let Some(wk) = with(id, |v| v.wk.clone()) else { return };
+    let done = block2::RcBlock::new(move |result: *mut AnyObject, _error: *mut AnyObject| {
+        // SAFETY: the page's answer (an NSString for a string), alive during the call.
+        let Some(answer) = (unsafe { result.as_ref() }).and_then(|r| r.downcast_ref::<NSString>()).map(|s| s.to_string()) else { return };
+        with(id, |v| super::found(&v.shared, &answer));
+    });
+    // SAFETY: evaluateJavaScript:completionHandler: on the main thread.
+    unsafe {
+        let _: () = msg_send![&*wk, evaluateJavaScript: &*NSString::from_str(js), completionHandler: &*done];
     }
 }
 
@@ -176,6 +234,14 @@ fn eval(id: u64, js: &str) {
     let Some(wk) = with(id, |v| v.wk.clone()) else { return };
     let done = block2::RcBlock::new(move |result: *mut AnyObject, _error: *mut AnyObject| {
         if result.is_null() {
+            return;
+        }
+        // A Ctrl + click or middle click on a link: "tab:" and its address, for a new tab.
+        // SAFETY: the page's answer, alive during the call.
+        if let Some(u) = unsafe { &*result }.downcast_ref::<NSString>().map(|s| s.to_string()) {
+            if let Some(url) = u.strip_prefix("tab:") {
+                new_tab(id, url.to_string());
+            }
             return;
         }
         // SAFETY: the page's answer, an NSNumber for a boolean.
@@ -196,15 +262,16 @@ fn eval(id: u64, js: &str) {
 }
 
 /// The emulation (see the module's docs): `k` what, at (`x`, `y`) page px, button `b`, scrolled by
-/// (`dx`, `dy`), text or key name `t`. Answers whether the focus takes text.
-const EMULATE: &str = r#"(function(k,x,y,b,dx,dy,t){
+/// (`dx`, `dy`), text or key name `t`, Ctrl / ⌘ held `c`. Answers whether the focus takes text;
+/// a middle click or one with Ctrl / ⌘ on a link answers "tab:" and the link (a new tab).
+const EMULATE: &str = r#"(function(k,x,y,b,dx,dy,t,c){
 var w=window,d=document,n=w.__n0te||(w.__n0te={});
 function at(){return d.elementFromPoint(x,y)||d.body;}
 function o(btns){return {bubbles:true,cancelable:true,composed:true,clientX:x,clientY:y,screenX:x,screenY:y,button:b,buttons:btns,view:w,pointerId:1,pointerType:'touch',isPrimary:true};}
 function fire(e,list,btns){for(var i=0;i<list.length;i++){var C=list[i][0]==='p'&&w.PointerEvent?PointerEvent:MouseEvent;e.dispatchEvent(new C(list[i],o(btns)));}}
 var a=d.activeElement;
 if(k==='down'){var e=at();n.down=e;fire(e,['pointerdown','mousedown'],1);var f=e.closest('input,textarea,select,[contenteditable],[tabindex]');if(f&&f.focus){f.focus();}else if(a&&a.blur&&a!==d.body){a.blur();}}
-else if(k==='up'){var e=at();fire(e,['pointerup','mouseup'],0);var s=n.down;n.down=null;if(s&&b===0&&(s===e||s.contains(e)||e.contains(s))){e.click();}}
+else if(k==='up'){var e=at();fire(e,['pointerup','mouseup'],0);var s=n.down;n.down=null;var l=e.closest&&e.closest('a[href]');if(s&&l&&(b===1||c)&&/^https?:/i.test(l.href)){return 'tab:'+l.href;}if(s&&b===0&&(s===e||s.contains(e)||e.contains(s))){e.click();}}
 else if(k==='move'){fire(at(),['pointermove','mousemove'],n.down?1:0);}
 else if(k==='wheel'){var e=at();while(e&&e!==d.body&&e!==d.documentElement){var c=getComputedStyle(e);if((/(auto|scroll)/.test(c.overflowY)&&e.scrollHeight>e.clientHeight)||(/(auto|scroll)/.test(c.overflowX)&&e.scrollWidth>e.clientWidth)){e.scrollBy(dx,dy);break;}e=e.parentElement;}if(!e||e===d.body||e===d.documentElement){w.scrollBy(dx,dy);}}
 else if(k==='text'){if(!d.execCommand('insertText',false,t)&&a&&'value' in a){var p=a.selectionStart==null?a.value.length:a.selectionStart,q=a.selectionEnd==null?p:a.selectionEnd;a.value=a.value.slice(0,p)+t+a.value.slice(q);a.selectionStart=a.selectionEnd=p+t.length;a.dispatchEvent(new InputEvent('input',{bubbles:true,data:t,inputType:'insertText'}));}}
@@ -223,13 +290,15 @@ fn js_str(s: &str) -> String {
     serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into())
 }
 
-/// The emulation's call for one input.
-fn script(i: &WebInput) -> String {
+/// The emulation's call for one input (positions from view points to CSS px at `zoom`).
+fn script(i: &WebInput, zoom: f64) -> String {
+    let z = zoom.max(0.25) as f32;
     let b = |b: Button| match b {
         Button::Middle => 1,
         Button::Right => 2,
         _ => 0,
     };
+    let ctrl = matches!(i, WebInput::Pointer { mods, .. } if mods.ctrl || mods.meta);
     let (k, x, y, btn, dx, dy, t) = match i {
         WebInput::Pointer { phase, x, y, button, .. } => (
             match phase {
@@ -237,14 +306,14 @@ fn script(i: &WebInput) -> String {
                 Phase::Up => "up",
                 Phase::Move => "move",
             },
-            *x,
-            *y,
+            *x / z,
+            *y / z,
             b(*button),
             0.0,
             0.0,
             String::new(),
         ),
-        WebInput::Wheel { x, y, dx, dy, .. } => ("wheel", *x, *y, 0, *dx, *dy, String::new()),
+        WebInput::Wheel { x, y, dx, dy, .. } => ("wheel", *x / z, *y / z, 0, *dx, *dy, String::new()),
         WebInput::Text(t) => ("text", 0.0, 0.0, 0, 0.0, 0.0, t.clone()),
         WebInput::Key { key, down: true, .. } => (
             "key",
@@ -273,7 +342,7 @@ fn script(i: &WebInput) -> String {
         // A key let go: nothing (the press did it all).
         WebInput::Key { down: false, .. } => return String::new(),
     };
-    format!("{EMULATE}({},{x},{y},{btn},{dx},{dy},{})", js_str(k), js_str(&t))
+    format!("{EMULATE}({},{x},{y},{btn},{dx},{dy},{},{ctrl})", js_str(k), js_str(&t))
 }
 
 // --- pictures and state -------------------------------------------------------------------------------

@@ -6,6 +6,7 @@
 
 pub mod arrows;
 pub mod board;
+pub mod browser;
 pub mod design;
 pub mod error;
 pub mod fill;

@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    CallDevToolsProtocolMethodCompletedHandler, ContentLoadingEventHandler, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, DevToolsProtocolEventReceivedEventHandler,
+    CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, ContentLoadingEventHandler, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, DevToolsProtocolEventReceivedEventHandler,
     DocumentTitleChangedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler, HistoryChangedEventHandler, LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
     NewWindowRequestedEventHandler, PermissionRequestedEventHandler, SourceChangedEventHandler, take_pwstr,
 };
@@ -76,6 +76,8 @@ const WM_JOBS: u32 = WM_APP + 0x4e;
 enum Job {
     Open { id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u32, scale: f32, shared: Shared },
     Do(u64, Command),
+    /// What pages kept in a folder goes (cookies, logins, storage, the cache).
+    Clear(PathBuf),
 }
 
 struct Thread {
@@ -165,7 +167,35 @@ fn drain() {
         match job {
             Job::Open { id, url, data_dir, width, height, scale, shared } => create(id, url, data_dir, width, height, scale, shared),
             Job::Do(id, c) => command(id, c),
+            Job::Clear(dir) => clear_here(dir),
         }
+    }
+}
+
+/// "Cookies & Anmeldungen löschen" for the pages that keep their data in `dir`: through an open
+/// page's profile (all pages share it), else from the disk.
+pub(super) fn clear(dir: PathBuf) {
+    if matches!(THREAD.get(), Some(Ok(_))) {
+        send(Job::Clear(dir));
+    } else {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn clear_here(dir: PathBuf) {
+    let web = VIEWS.with(|m| m.borrow().values().find_map(|v| web_of(v)));
+    let cleared = web.is_some_and(|web| {
+        // SAFETY: WebView2's calls on its thread.
+        unsafe {
+            web.cast::<ICoreWebView2_13>()
+                .and_then(|w| w.Profile())
+                .and_then(|p| p.cast::<ICoreWebView2Profile2>())
+                .and_then(|p| p.ClearBrowsingDataAll(&ClearBrowsingDataCompletedHandler::create(Box::new(|_| Ok(())))))
+                .is_ok()
+        }
+    });
+    if !cleared {
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
@@ -222,6 +252,8 @@ struct View {
     shot_at: Cell<Option<Instant>>,
     poked: Cell<Instant>,
     told: Cell<u8>,
+    /// The page's zoom (1.0: 100 %): input comes in pane px, DevTools takes it in CSS px.
+    zoom: Cell<f32>,
 }
 
 fn view(id: u64) -> Option<Rc<View>> {
@@ -285,6 +317,7 @@ fn create(id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u
         shot_at: Cell::new(None),
         poked: Cell::new(Instant::now()),
         told: Cell::new(0),
+        zoom: Cell::new(1.0),
     };
     VIEWS.with(|m| m.borrow_mut().insert(id, Rc::new(v)));
     let folder = data_dir.unwrap_or_else(|| std::env::temp_dir().join(format!("n0te-web-{}", std::process::id())));
@@ -690,8 +723,40 @@ fn command(id: u64, c: Command) {
             Command::Focus(false) => {}
             Command::Input(i) => input(id, &v, &web, i),
             Command::Resize(..) | Command::Close => {}
+            Command::Zoom(z) => {
+                let z = z.clamp(0.25, 5.0);
+                v.zoom.set(z);
+                if let Some(c) = v.controller.borrow().clone() {
+                    let _ = c.SetZoomFactor(z as f64);
+                }
+            }
+            Command::Find(q, step) => find(id, &web, &q, step),
+            // Pages with a dark look show it, the others are darkened (Chromium's auto dark mode).
+            Command::Dark(on) => {
+                if let Ok(p) = web.cast::<ICoreWebView2_13>().and_then(|w| w.Profile()) {
+                    let _ = p.SetPreferredColorScheme(if on { COREWEBVIEW2_PREFERRED_COLOR_SCHEME_DARK } else { COREWEBVIEW2_PREFERRED_COLOR_SCHEME_AUTO });
+                }
+                cdp(&web, "Emulation.setAutoDarkModeOverride", if on { r#"{"enabled":true}"# } else { "{}" });
+            }
+            // WebView2 is a desktop browser already.
+            Command::Desktop(_) => {}
         }
     }
+}
+
+/// "Auf der Seite suchen" (web/mod.rs' script); the answer goes into the page's state.
+fn find(id: u64, web: &ICoreWebView2, q: &str, step: i32) {
+    let done = ExecuteScriptCompletedHandler::create(Box::new(move |hr, result| {
+        if hr.is_ok()
+            && let Some(v) = view(id)
+        {
+            let answer = serde_json::from_str::<String>(&result).unwrap_or(result);
+            super::found(&v.shared, &answer);
+        }
+        Ok(())
+    }));
+    // SAFETY: WebView2's call on its thread.
+    let _ = unsafe { web.ExecuteScript(&HSTRING::from(super::find_script(q, step)), &done) };
 }
 
 /// CDP's modifier bits.
@@ -743,8 +808,11 @@ fn key_info(k: Key) -> (String, String, u32, Option<&'static str>) {
 }
 
 fn input(id: u64, v: &View, web: &ICoreWebView2, i: WebInput) {
+    // Pane px to the page's CSS px (they differ while the page is zoomed).
+    let z = v.zoom.get().max(0.25);
     match i {
         WebInput::Pointer { phase, x, y, button, mods } => {
+            let (x, y) = (x / z, y / z);
             let m = modifiers(mods);
             let (kind, count, b) = match phase {
                 Phase::Down => {
@@ -769,7 +837,7 @@ fn input(id: u64, v: &View, web: &ICoreWebView2, i: WebInput) {
             }
         }
         WebInput::Wheel { x, y, dx, dy, mods } => {
-            let p = serde_json::json!({ "type": "mouseWheel", "x": x, "y": y, "deltaX": dx, "deltaY": dy, "modifiers": modifiers(mods) });
+            let p = serde_json::json!({ "type": "mouseWheel", "x": x / z, "y": y / z, "deltaX": dx, "deltaY": dy, "modifiers": modifiers(mods) });
             cdp(web, "Input.dispatchMouseEvent", &p.to_string());
         }
         WebInput::Key { key, down, mods } => {

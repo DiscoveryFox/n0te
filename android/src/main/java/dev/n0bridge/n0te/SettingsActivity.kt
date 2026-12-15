@@ -80,7 +80,7 @@ class SettingsActivity : ComponentActivity() {
 
     private val sections = listOf(
         "design" to "Design", "laptop" to "Laptop", "cloud" to "Cloud & Backup", "input" to "Stift & Eingabe", "pages" to "Seiten & Ansicht",
-        "paper" to "Papier", "text" to "Text & Formeln", "toolbar" to "Werkzeugleiste", "updates" to "Updates", "diag" to "Diagnose", "news" to "Neuigkeiten", "about" to "Über n0te",
+        "paper" to "Papier", "text" to "Text & Formeln", "toolbar" to "Werkzeugleiste", "browser" to "Browser", "updates" to "Updates", "diag" to "Diagnose", "news" to "Neuigkeiten", "about" to "Über n0te",
     )
 
     @Composable
@@ -184,13 +184,6 @@ class SettingsActivity : ComponentActivity() {
                                 Toggle("groups", "Gruppen", "Seiten zu einklappbaren Gruppen zusammenfassen", Settings.groups)
                                 Toggle("pdf_chapters", "Inhaltsverzeichnis von PDFs übernehmen", "Beim Import werden Kapitel zu Gruppen, einseitige Kapitel zu Seitentiteln", Settings.pdfChapters)
                                 Toggle("many_panes", "Mehr als zwei Bereiche", "Im Splitscreen bis zu vier: ⧉ → „Bereich teilen“ teilt den aktiven nebeneinander oder untereinander", Settings.manyPanes)
-                                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("Links in PDFs öffnen", color = Ui.Chalk, fontSize = 15.sp)
-                                    Text("Eine Seite des Notizbuchs oder eine Webseite daneben im Splitscreen von n0te; oder hier (Webseiten dann im Browser)", color = Ui.Muted, fontSize = 12.sp)
-                                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        listOf("beside" to "Daneben", "here" to "Hier").forEach { (v, l) -> Choice(l, Settings.linksOpen == v) { Settings.set("links_open", v); tick++ } }
-                                    }
-                                }
                             }
                             Card("Ansicht") {
                                 Toggle("main_column", "Hauptspalte hervorheben", "Ein sanftes Band hinter den Hauptseiten, wenn es Seitenblätter gibt", Settings.mainColumn)
@@ -230,6 +223,7 @@ class SettingsActivity : ComponentActivity() {
                             }
                             FormulaCard()
                         }
+                        "browser" -> BrowserSection()
                         "toolbar" -> Card("Werkzeugleiste", "Leiste anpassen: welche Knöpfe sie zeigt und in welcher Reihenfolge, eine oder zwei Leisten. Im Notizbuch: eine freie Stelle der Leiste (oder ⚙) halten") {
                             BarEditor(listMax = 560.dp)
                             Toggle("tool_fill", "Füllen", "Eine Farbe aus der Leiste in eine umrandete Fläche ziehen füllt sie (Fläche oder Schraffur: im Farbmenü)", Settings.toolFill)
@@ -481,6 +475,94 @@ class SettingsActivity : ComponentActivity() {
                             error = null
                             state = 1
                             FormulaReader.install { e -> if (e == null) state = 101 else { error = e.message; state = 0 } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- pkg B: Einstellungen › Browser ------------------------------------------------------------
+
+    /** What is asked before it goes: "history" or "cookies". */
+    private var browserClear by mutableStateOf<String?>(null)
+    /** The start page being typed ("Eigene Adresse" chosen; null: the one kept shows). */
+    private var homeTyped by mutableStateOf<String?>(null)
+
+    /** Suchmaschine, Startseite, Links, Webseiten (desktop version, dark, tabs, guests), Daten. */
+    @Composable
+    private fun BrowserSection() {
+        Card("Suchmaschine", "Womit die Adressleiste sucht, was keine Adresse ist") {
+            androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                uniffi.n0te_ffi.browserEngines().forEach { e -> Choice(e.name, Settings.webEngine == e.key, keepCase = true) { Settings.set("web_engine", e.key); tick++ } }
+            }
+        }
+        Card("Startseite", "Was „+ → Browser“ und ein neuer Tab zeigen") {
+            val own = homeTyped != null || Settings.webHome.isNotEmpty()
+            androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Choice("Die Suchseite", !own) { homeTyped = null; Settings.set("web_home", ""); tick++ }
+                Choice("Eigene Adresse", own) { homeTyped = Settings.webHome; tick++ }
+            }
+            if (own) Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                val typed = homeTyped ?: Settings.webHome
+                val save = {
+                    val u = uniffi.n0te_ffi.browserHomePage(typed)
+                    if (u == null) android.widget.Toast.makeText(this@SettingsActivity, "Keine Webadresse", android.widget.Toast.LENGTH_SHORT).show()
+                    else { Settings.set("web_home", u); homeTyped = u; android.widget.Toast.makeText(this@SettingsActivity, "Startseite gespeichert", android.widget.Toast.LENGTH_SHORT).show() }
+                }
+                Box(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(Ui.Black).border(1.dp, Ui.Border, RoundedCornerShape(10.dp)).padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    if (typed.isEmpty()) Text("https://…", color = Ui.Muted, fontSize = 15.sp)
+                    androidx.compose.foundation.text.BasicTextField(typed, { homeTyped = it }, singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(color = Ui.Chalk, fontSize = 15.sp),
+                        cursorBrush = androidx.compose.ui.graphics.SolidColor(Ui.Red),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri, imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { save() }),
+                        modifier = Modifier.fillMaxWidth())
+                }
+                Btn("Speichern", BtnKind.SECONDARY) { save() }
+            }
+        }
+        // (Its old place: Seiten & Ansicht › Links in PDFs öffnen; the key stays.)
+        Card("Links aus Notizen und PDFs", "Eine Webseite (oder Seite des Notizbuchs), auf die ein Link zeigt: im Splitscreen daneben oder im Browser des Systems (Seiten: die Ansicht springt hin)") {
+            androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("beside" to "Daneben in n0te", "here" to "Im Browser des Systems").forEach { (v, l) -> Choice(l, Settings.linksOpen == v) { Settings.set("links_open", v); tick++ } }
+            }
+        }
+        Card("Webseiten") {
+            Toggle("web_desktop", "Desktop-Version anfordern", "Webseiten kommen wie auf einem Computer, nicht in der Handy-Ansicht", Settings.webDesktop)
+            Toggle("web_dark", "Webseiten dunkel",
+                if (android.os.Build.VERSION.SDK_INT >= 33) "In dunklen Designs: Seiten, die es können, kommen dunkel, die anderen werden abgedunkelt"
+                else "In dunklen Designs: Seiten, die eine dunkle Ansicht haben, zeigen sie (Abdunkeln: ab Android 13)", Settings.webDark)
+            Toggle("web_restore", "Tabs wiederherstellen", "„+ → Browser“ öffnet die Tabs von zuletzt", Settings.webRestore)
+            Toggle("web_guests_type", "Gäste dürfen tippen", "So beginnt das Teilen einer Seite: Gäste mit Schreibrecht tippen in Felder der Seite", Settings.webGuestsType)
+        }
+        Card("Daten", "Lesezeichen und Zoom bleiben") {
+            Row(Modifier.fillMaxWidth().clickable { browserClear = "history" }.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Verlauf löschen", color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                Text("${Browser.history("", 1000).size} Seiten", color = Ui.Muted, fontSize = 12.sp)
+            }
+            Column(Modifier.fillMaxWidth().clickable { browserClear = "cookies" }.padding(horizontal = 16.dp, vertical = 11.dp)) {
+                Text("Cookies & Anmeldungen löschen", color = Ui.Chalk, fontSize = 15.sp)
+                Text("Webseiten melden dich ab und vergessen, was sie gespeichert haben", color = Ui.Muted, fontSize = 12.sp)
+            }
+        }
+        browserClear?.let { what ->
+            val history = what == "history"
+            androidx.compose.ui.window.Dialog(onDismissRequest = { browserClear = null }) {
+                N0teType {
+                    Column(Modifier.width(440.dp).panel().padding(26.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Heading(if (history) "Verlauf löschen?" else "Cookies & Anmeldungen löschen?", 22.sp)
+                        Text(if (history) "Die Liste der besuchten Seiten auf diesem Gerät geht. Lesezeichen bleiben." else "Webseiten melden dich ab und vergessen, was sie auf diesem Gerät gespeichert haben.",
+                            color = Ui.Muted, fontSize = 14.sp, lineHeight = 20.sp)
+                        Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Btn("Abbrechen", BtnKind.QUIET) { browserClear = null }
+                            Spacer(Modifier.weight(1f))
+                            Btn("Löschen", BtnKind.DANGER) {
+                                browserClear = null
+                                if (history) Browser.clearHistory() else Browser.clearData(this@SettingsActivity)
+                                android.widget.Toast.makeText(this@SettingsActivity, if (history) "Verlauf gelöscht" else "Cookies und Anmeldungen gelöscht", android.widget.Toast.LENGTH_SHORT).show()
+                                tick++
+                            }
                         }
                     }
                 }

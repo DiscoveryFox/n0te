@@ -107,6 +107,16 @@ struct Api {
     webkit_web_view_evaluate_javascript: unsafe extern "C" fn(P, *const c_char, isize, *const c_char, *const c_char, P, AsyncReady, P),
     webkit_web_view_evaluate_javascript_finish: unsafe extern "C" fn(P, P, *mut P) -> P,
     jsc_value_to_boolean: unsafe extern "C" fn(P) -> c_int,
+    // pkg B: zoom, find, dark pages, clearing the data, links into new tabs.
+    webkit_web_view_set_zoom_level: unsafe extern "C" fn(P, f64),
+    jsc_value_to_string: unsafe extern "C" fn(P) -> *mut c_char,
+    gtk_settings_get_default: unsafe extern "C" fn() -> P,
+    g_object_set: unsafe extern "C" fn(P, *const c_char, ...),
+    webkit_web_context_get_website_data_manager: unsafe extern "C" fn(P) -> P,
+    webkit_website_data_manager_clear: unsafe extern "C" fn(P, c_uint, i64, P, P, P),
+    webkit_navigation_action_get_navigation_type: unsafe extern "C" fn(P) -> c_int,
+    webkit_navigation_action_get_mouse_button: unsafe extern "C" fn(P) -> c_uint,
+    webkit_navigation_action_get_modifiers: unsafe extern "C" fn(P) -> c_uint,
 }
 
 // SAFETY: plain function pointers into loaded libraries (which stay loaded).
@@ -228,6 +238,15 @@ unsafe fn load_api() -> Result<Api, String> {
         webkit_web_view_evaluate_javascript,
         webkit_web_view_evaluate_javascript_finish,
         jsc_value_to_boolean,
+        webkit_web_view_set_zoom_level,
+        jsc_value_to_string,
+        gtk_settings_get_default,
+        g_object_set,
+        webkit_web_context_get_website_data_manager,
+        webkit_website_data_manager_clear,
+        webkit_navigation_action_get_navigation_type,
+        webkit_navigation_action_get_mouse_button,
+        webkit_navigation_action_get_modifiers,
     ))
 }
 
@@ -333,6 +352,8 @@ const FRAME_GAP_MS: u64 = 33;
 enum Job {
     Open { id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u32, shared: Shared },
     Do(u64, Command),
+    /// What pages kept in a folder goes (cookies, logins, storage, the cache).
+    Clear(PathBuf),
 }
 
 impl Job {
@@ -443,9 +464,37 @@ unsafe extern "C" fn drain(_: P) -> c_int {
         match job {
             Job::Open { id, url, data_dir, width, height, shared } => create(id, &url, data_dir, width, height, shared),
             Job::Do(id, c) => command(id, c),
+            Job::Clear(dir) => clear_here(dir),
         }
     }
     0
+}
+
+/// Every kind of a site's data WebKit keeps (WEBKIT_WEBSITE_DATA_ALL).
+const WEBSITE_DATA_ALL: c_uint = (1 << 14) - 1;
+
+/// "Cookies & Anmeldungen löschen" for the pages that keep their data in `dir`: through WebKit
+/// while it runs, else from the disk.
+pub(super) fn clear(dir: PathBuf) {
+    if matches!(THREAD.get(), Some(Ok(_))) {
+        send(Job::Clear(dir));
+    } else {
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+fn clear_here(dir: PathBuf) {
+    let a = api();
+    match CONTEXTS.with(|c| c.borrow().get(&Some(dir.clone())).copied()) {
+        // SAFETY: GTK thread; the context lives as long as the thread, its data manager with it.
+        Some(ctx) => unsafe {
+            let manager = (a.webkit_web_context_get_website_data_manager)(ctx as P);
+            (a.webkit_website_data_manager_clear)(manager, WEBSITE_DATA_ALL, 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+        },
+        None => {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
 }
 
 /// Opens a page (the engine of a [`super::WebView`]).
@@ -629,7 +678,46 @@ fn command(id: u64, c: Command) {
                 }
             }
             Command::Close => {}
+            Command::Zoom(z) => (a.webkit_web_view_set_zoom_level)(v.wv, z.clamp(0.25, 5.0) as f64),
+            Command::Find(q, step) => find(&v, &q, step),
+            // Pages that have a dark look show it (WebKitGTK follows GTK's dark preference).
+            Command::Dark(on) => (a.g_object_set)((a.gtk_settings_get_default)(), c"gtk-application-prefer-dark-theme".as_ptr(), c_int::from(on), std::ptr::null::<c_char>()),
+            // WebKitGTK is a desktop browser already.
+            Command::Desktop(_) => {}
         }
+    }
+}
+
+/// "Auf der Seite suchen" (web/mod.rs' script, in n0te's own world: the page's scripts can't
+/// see or change it); the answer comes to [`on_found`].
+fn find(v: &View, q: &str, step: i32) {
+    let js = CString::new(super::find_script(q, step)).unwrap_or_default();
+    // SAFETY: GTK thread, a live view; the answer comes with the page's number.
+    unsafe { (api().webkit_web_view_evaluate_javascript)(v.wv, js.as_ptr(), -1, c"n0te".as_ptr(), std::ptr::null(), std::ptr::null_mut(), on_found, v.id as usize as P) };
+}
+
+unsafe extern "C" fn on_found(source: P, result: P, data: P) {
+    let a = api();
+    let mut error: P = std::ptr::null_mut();
+    // SAFETY: the evaluation's own source and result; the value and its text are ours to free.
+    let answer = unsafe {
+        let value = (a.webkit_web_view_evaluate_javascript_finish)(source, result, &mut error);
+        if !error.is_null() {
+            (a.g_error_free)(error);
+        }
+        if value.is_null() {
+            return;
+        }
+        let t = (a.jsc_value_to_string)(value);
+        let s = text(t);
+        if !t.is_null() {
+            (a.g_free)(t as P);
+        }
+        (a.g_object_unref)(value);
+        s
+    };
+    if let Some(v) = view(id_of(data)) {
+        super::found(&v.shared, &answer);
     }
 }
 
@@ -1153,7 +1241,19 @@ unsafe extern "C" fn on_policy(wv: P, decision: P, kind: c_int, data: P) -> c_in
                 let uri = text((a.webkit_uri_request_get_uri)((a.webkit_navigation_action_get_request)(action)));
                 let gesture = (a.webkit_navigation_action_is_user_gesture)(action) != 0;
                 if webshare::is_web(&uri) || webshare::page_internal(&uri) {
-                    if kind == 0 {
+                    // Ctrl + click or a middle click on a link: a new tab of the pane (this page
+                    // stays), as in a browser.
+                    let tab = kind == 0
+                        && gesture
+                        && webshare::is_web(&uri)
+                        && (a.webkit_navigation_action_get_navigation_type)(action) == 0
+                        && ((a.webkit_navigation_action_get_mouse_button)(action) == 2 || (a.webkit_navigation_action_get_modifiers)(action) & CONTROL_MASK != 0);
+                    if tab {
+                        (a.webkit_policy_decision_ignore)(decision);
+                        if let Some(v) = view(id) {
+                            super::new_tab(&v.shared, uri);
+                        }
+                    } else if kind == 0 {
                         (a.webkit_policy_decision_use)(decision);
                     } else {
                         // No second window: a click's opens as a new tab of the pane, a page's own

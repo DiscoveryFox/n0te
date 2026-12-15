@@ -608,7 +608,7 @@ fn the_browser_opens_from_plus_takes_addresses_and_suggests_pages_seen() {
     h.message(Message::Web(Msg::Go));
     assert!(page_of(&h).wait_until(WAIT, |s| s.title == "Zwei" && !s.loading), "{:?}", page_of(&h).title());
     h.message(Message::Web(Msg::Changed));
-    assert_eq!(h.app.settings.web_recent.first(), Some(&format!("{url}two")));
+    assert_eq!(h.app.settings.web_history.first().map(|v| (v.url.clone(), v.title.clone())), Some((format!("{url}two"), "Zwei".to_string())));
     // Typing again: the page seen fits and shows under the bar; a click goes there.
     click_on(&mut h, pane::id("address"));
     h.message(Message::Web(Msg::Typed("127.0.0.1".into())));
