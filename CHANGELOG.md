@@ -89,6 +89,8 @@ of your devices' clipboards.
 
 - Windows-only parts (touch keyboard, WebView2, pen holds, big turned pictures) are checked by CI
   and type checks; they were not tried on a Windows device before this release.
+- Windows (WebView2): a link that wants a new window doesn't open a tab yet ("+" does); on Linux
+  and Android it does.
 
 ## [0.48.0] - 2026-12-08
 

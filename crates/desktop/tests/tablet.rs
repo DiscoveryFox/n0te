@@ -875,11 +875,20 @@ fn a_deleted_picture_goes_from_the_screen_at_once() {
     h.frame();
     assert_eq!(red_pixels(&mut h, area), 0, "the deleted picture is gone from the screen");
     assert!(h.app.lib.load_sheet(&nb, &sheet).unwrap().images().is_empty());
-    // Undo brings it back on the screen too.
+    // Undo brings it back on the screen too (a few frames: with the GPU renderer, as on the
+    // Windows runner, a picture dropped from the atlas is uploaded again a frame later).
     h.message(Message::Tablet(Msg::Undo));
     h.events(&[]);
-    h.frame();
-    assert!(red_pixels(&mut h, area) > before / 2, "undo shows it again");
+    let mut back = 0;
+    for _ in 0..6 {
+        h.frame();
+        back = red_pixels(&mut h, area);
+        if back > before / 2 {
+            break;
+        }
+        h.events(&[]);
+    }
+    assert!(back > before / 2, "undo shows it again: {back} of {before} red pixels");
 }
 
 #[test]
