@@ -1566,7 +1566,8 @@ impl App {
             }
             Message::WindowOpened(id) => {
                 self.diag_window = Some(id);
-                let gestures = iced::window::run(id, crate::gestures::wayland_display).map(Message::WaylandDisplay);
+                // (Windows: the touch keyboard floats over n0te, the window stays put.)
+                let gestures = Task::batch([iced::window::run(id, crate::gestures::wayland_display).map(Message::WaylandDisplay), iced::window::run(id, crate::tablet::keyboard::keep_put).discard()]);
                 if crate::mode() == crate::Mode::Tablet {
                     return Task::batch([gestures, iced::window::run(id, crate::tablet::pen::attach).map(Message::PenAttached)]);
                 }
