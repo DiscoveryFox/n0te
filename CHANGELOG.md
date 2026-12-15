@@ -6,6 +6,17 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [0.50.1] - 2026-12-15
+
+Room for the address.
+
+### Changed
+
+- Typing an address in the browser, the field grows over the whole web bar while the other
+  controls slide away to both sides, and they come back when it closes (tablet: animated both
+  ways; n0te Laptop/Tablet: the field grows, the controls are back at once). The placeholder and
+  long addresses can be read whole.
+
 ## [0.50.0] - 2026-12-15
 
 The browser grows up: open it from "+", type addresses and searches, keep web pages in the

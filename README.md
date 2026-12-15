@@ -426,6 +426,7 @@ its changes (from [CHANGELOG.md](CHANGELOG.md)) and has these files:
 
 | Version | Date | Highlights |
 |---|---|---|
+| [0.50.1](https://github.com/DiscoveryFox/n0te/releases/tag/v0.50.1) | 2026-12-15 | Typing an address, the field grows over the whole browser bar |
 | [0.50.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.50.0) | 2026-12-15 | Browser from "+" with an address bar, bookmarks, history, find and zoom; live web pages in the notebook; the whole page or a PDF into the notebook; marking web pages with the pen (guests too); Einstellungen › Browser |
 | [0.49.1](https://github.com/DiscoveryFox/n0te/releases/tag/v0.49.1) | 2026-12-15 | Picking pages to export shows them as pictures, with a preview of the PDF |
 | [0.49.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.49.0) | 2026-12-15 | Guests counted only with the notebook open, "Geteilt mit mir" and invites for one person, a shared browser that keeps up (guests type, tabs), own pen and highlighter inks with a new colour menu, turned pictures in one piece, PDF import anywhere, export preview, up to four panes, "Senden" to any device's clipboard |

@@ -11,6 +11,9 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("0.50.1", "15. Dez. 2026", "Platz für die Adresse", listOf(
+            "Adresse antippen: das Feld wächst über die ganze Browser-Leiste, die Knöpfe gleiten zur Seite und kommen beim Schließen zurück – der Platzhalter und lange Adressen sind ganz zu lesen",
+        )),
         Entry("0.50.0", "15. Dez. 2026", "Der Browser wird erwachsen", listOf(
             "„+“ → Browser: eine Webseite neben dem Notizbuch, die Adressleiste gleich zum Tippen bereit; Adresse, Name wie „wikipedia.org“ oder Suchbegriffe – darunter Lesezeichen und zuletzt besuchte Seiten, die passen",
             "Webseiten als Seiten im Notizbuch: „+“ → Webseite oder im Browser „Als Live-Seite einfügen“ – lebendig, in festem Format (A4, Tablet, Laptop, Quadrat), mit dem Finger bedienen, mit dem Stift darauf schreiben, Vollbild wie ein Board; ein Bild davon kommt in Exporte und auf andere Geräte",
@@ -18,7 +21,7 @@ object Changelog {
             "PDFs aus dem Browser: „Ins Notizbuch einfügen“ lädt sie herunter und fügt die Seiten ein, wo du willst",
             "Markieren im Browser: mit dem Stift Marker, Stift oder Laser (verblasst), fünf Farben – die Markierungen scrollen mit der Seite, sind auf Bildschirmfotos und für Gäste zu sehen; Gäste mit Schreibrecht markieren mit",
             "Einstellungen › Browser: Suchmaschine, Startseite, Links daneben oder im Browser, Desktop-Version, dunkle Webseiten, Tabs wiederherstellen, Verlauf und Cookies löschen",
-            "„⋮“ im Browser: Lesezeichen (★), Verlauf mit Titeln, Auf der Seite suchen, Zoom pro Website; Link halten: neuer Tab, kopieren, teilen",
+            "Das Menü „Mehr“ (drei Punkte) im Browser: Lesezeichen (★), Verlauf mit Titeln, Auf der Seite suchen, Zoom pro Website; Link halten: neuer Tab, kopieren, teilen",
             "Behoben: eine Textseite, an der man gerade schreibt, war in Gliederung und Export-Vorschau leer; der Seitenzähler im Board zeigt die offene Seite",
         )),
         Entry("0.49.1", "15. Dez. 2026", "Export mit Vorschau", listOf(
