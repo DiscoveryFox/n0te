@@ -5,8 +5,11 @@
 //!
 //! - Pictures: the DevTools protocol's screencast (`Page.startScreencast`): JPEGs only when the
 //!   page changed, the next one after the last is acknowledged (no queue builds up), every
-//!   second compositor frame (~30 a second at most). The browser's occlusion and background
-//!   throttling are off, so the page draws although no one sees its window.
+//!   compositor frame (up to 60 a second). The browser's occlusion and background throttling
+//!   are off, so the page draws although no one sees its window. Where the screencast gives no
+//!   pictures the page is photographed instead (`Page.captureScreenshot`): five times a second
+//!   for two seconds after the page was touched, else once a second; a page whose screencast
+//!   works is never photographed (two sources of slightly different pictures flickered).
 //! - Input: `Input.dispatchMouseEvent` / `dispatchKeyEvent` / `insertText`: real (trusted) input
 //!   for the page; focus is emulated, the window never takes the keyboard from n0te.
 //! - Links: `NavigationStarting` keeps web pages, hands mail / phone / maps / store links the
@@ -58,9 +61,14 @@ fn parked(x: i32, y: i32, w: i32) -> (i32, i32) {
     (x.saturating_add(w.max(0)).saturating_add(200), y)
 }
 
-/// No screencast picture for this long: the page is photographed instead (`Page.captureScreenshot`),
-/// once a second, until the screencast gives pictures.
-const SHOT_AFTER: Duration = Duration::from_secs(1);
+/// Without screencast pictures the page is photographed instead (`Page.captureScreenshot`):
+/// while it was touched in the last [`BUSY`] this often (the first this long after the touch),
+/// else every [`SHOT_IDLE`].
+const SHOT_BUSY: Duration = Duration::from_millis(200);
+const SHOT_IDLE: Duration = Duration::from_secs(1);
+const BUSY: Duration = Duration::from_secs(2);
+/// The page's timer (a photo when due).
+const TICK_MS: u32 = 100;
 /// The browser's switches: draw although the window is hidden from sight.
 const ARGS: &str = "--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling";
 const WM_JOBS: u32 = WM_APP + 0x4e;
@@ -206,10 +214,13 @@ struct View {
     held: Cell<Option<Button>>,
     clicks: Cell<(Instant, f32, f32, u32)>,
     /// When the screencast last gave a picture; a photo is on its way; the last photo's
-    /// fingerprint (an unchanged one isn't a new picture); what the log was told already.
+    /// fingerprint (an unchanged one isn't a new picture) and when it was asked for; when the
+    /// page was last touched (input, a new size, an address); what the log was told already.
     screencast_at: Cell<Option<Instant>>,
     shooting: Cell<bool>,
     last_shot: Cell<u64>,
+    shot_at: Cell<Option<Instant>>,
+    poked: Cell<Instant>,
     told: Cell<u8>,
 }
 
@@ -253,7 +264,7 @@ fn create(id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u
         };
         let _ = ShowWindow(host, SW_SHOWNOACTIVATE);
         if let Ok(t) = thread() {
-            SetTimer(Some(HWND(t.pump as *mut _)), id as usize, 1000, None);
+            SetTimer(Some(HWND(t.pump as *mut _)), id as usize, TICK_MS, None);
         }
         host
     };
@@ -271,6 +282,8 @@ fn create(id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u
         screencast_at: Cell::new(None),
         shooting: Cell::new(false),
         last_shot: Cell::new(0),
+        shot_at: Cell::new(None),
+        poked: Cell::new(Instant::now()),
         told: Cell::new(0),
     };
     VIEWS.with(|m| m.borrow_mut().insert(id, Rc::new(v)));
@@ -363,7 +376,7 @@ fn cdp(web: &ICoreWebView2, method: &str, params: &str) {
 }
 
 fn screencast(web: &ICoreWebView2) {
-    cdp(web, "Page.startScreencast", r#"{"format":"jpeg","quality":85,"everyNthFrame":2}"#);
+    cdp(web, "Page.startScreencast", r#"{"format":"jpeg","quality":85,"everyNthFrame":1}"#);
 }
 
 fn take(get: impl FnOnce(*mut PWSTR) -> windows::core::Result<()>) -> String {
@@ -491,7 +504,10 @@ fn frame(id: u64, web: &ICoreWebView2, json: &str) {
     let session = v["sessionId"].as_i64().unwrap_or(0);
     cdp(web, "Page.screencastFrameAck", &format!(r#"{{"sessionId":{session}}}"#));
     let Some(data) = v["data"].as_str() else { return };
-    if picture(id, data, false)
+    // The page's width in page px as this picture shows it (a picture from before a resize
+    // keeps its own scale).
+    let css_w = v["metadata"]["deviceWidth"].as_f64().filter(|w| *w > 0.0).map(|w| w as f32);
+    if picture(id, data, false, css_w)
         && let Some(view) = view(id)
     {
         view.screencast_at.set(Some(Instant::now()));
@@ -500,8 +516,9 @@ fn frame(id: u64, web: &ICoreWebView2, json: &str) {
 }
 
 /// A picture of the page (base64 JPEG) as its newest frame; `shot`: a photo, only taken when it
-/// differs from the last one. False when it wasn't one.
-fn picture(id: u64, data: &str, shot: bool) -> bool {
+/// differs from the last one; `css_w`: the page's width it shows (page px; None: the view's).
+/// False when it wasn't one.
+fn picture(id: u64, data: &str, shot: bool, css_w: Option<f32>) -> bool {
     let Some(view) = view(id) else { return false };
     if shot {
         let print = data.bytes().step_by(7).fold(0xcbf2_9ce4_8422_2325u64 ^ data.len() as u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
@@ -513,8 +530,8 @@ fn picture(id: u64, data: &str, shot: bool) -> bool {
     let Ok(img) = ::image::load_from_memory_with_format(&bytes, ::image::ImageFormat::Jpeg).map(|i| i.to_rgba8()) else { return false };
     let (w, h) = img.dimensions();
     view.seq.set(view.seq.get() + 1);
-    let width = view.size.get().0.max(1);
-    let f = Frame::new(view.seq.get(), w, h, w as f32 / width as f32, img.into_raw());
+    let width = css_w.unwrap_or(view.size.get().0.max(1) as f32);
+    let f = Frame::new(view.seq.get(), w, h, w as f32 / width, img.into_raw());
     lock(&view.shared).frame = Some(f);
     wake();
     true
@@ -528,27 +545,41 @@ fn tell(v: &View, bit: u8, what: &str) {
     }
 }
 
-/// The page's timer: no screencast picture for [`SHOT_AFTER`] (WebView2 may not draw a window no
-/// one sees for the screencast): a photo of it (`Page.captureScreenshot`), one at a time.
+/// The page's timer: a photo of it (`Page.captureScreenshot`, one at a time) when [`shot_due`]
+/// says so (WebView2 may not draw a window no one sees for the screencast).
 fn shot(id: u64) {
     let Some(v) = view(id) else { return };
     let Some(web) = web_of(&v) else { return };
-    if v.shooting.get() || v.screencast_at.get().is_some_and(|t| t.elapsed() < SHOT_AFTER) {
+    if v.shooting.get() || !shot_due(v.screencast_at.get(), v.poked.get(), v.shot_at.get(), Instant::now()) {
         return;
     }
     v.shooting.set(true);
+    v.shot_at.set(Some(Instant::now()));
     let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, json| {
         let Some(v) = view(id) else { return Ok(()) };
         v.shooting.set(false);
         let data = serde_json::from_str::<serde_json::Value>(&json).ok().and_then(|j| j["data"].as_str().map(str::to_string));
         match (hr, data) {
-            (Ok(()), Some(d)) if picture(id, &d, true) => tell(&v, 2, "n0te web (WebView2): no screencast picture, the page is photographed (Page.captureScreenshot)"),
+            (Ok(()), Some(d)) if picture(id, &d, true, None) => tell(&v, 2, "n0te web (WebView2): no screencast picture, the page is photographed (Page.captureScreenshot)"),
             _ => tell(&v, 4, &format!("n0te web (WebView2): no picture of the page: {json}")),
         }
         Ok(())
     }));
     // SAFETY: WebView2's call on its thread.
     let _ = unsafe { web.CallDevToolsProtocolMethod(w!("Page.captureScreenshot"), w!(r#"{"format":"jpeg","quality":80}"#), &done) };
+}
+
+/// Whether the page is photographed now: never once its screencast gave a picture (a photo now
+/// and then between screencast pictures flickered: two slightly different sources); else every
+/// [`SHOT_BUSY`] for [`BUSY`] after the page was touched (`poked`), every [`SHOT_IDLE`]
+/// otherwise. `screencast`: its last picture; `shot`: the last photo asked for.
+fn shot_due(screencast: Option<Instant>, poked: Instant, shot: Option<Instant>, now: Instant) -> bool {
+    if screencast.is_some() {
+        return false;
+    }
+    let since = now.saturating_duration_since(poked);
+    let every = if since < BUSY { SHOT_BUSY } else { SHOT_IDLE };
+    since >= SHOT_BUSY && shot.is_none_or(|s| now.saturating_duration_since(s) >= every)
 }
 
 fn progress(id: u64, p: f32, loading: bool) {
@@ -601,6 +632,9 @@ fn command(id: u64, c: Command) {
             let _ = DestroyWindow(v.host);
         }
         return;
+    }
+    if !matches!(c, Command::Focus(_)) {
+        v.poked.set(Instant::now());
     }
     if let Command::Resize(w, h, scale) = c {
         v.size.set((w, h));
@@ -781,6 +815,22 @@ mod tests {
         assert_eq!(parked(0, 0, 2560), (2760, 0));
         assert_ne!(parked(0, 0, 0).0, -32000);
         assert_eq!(parked(i32::MAX - 10, 0, 100).0, i32::MAX);
+    }
+
+    #[test]
+    fn a_page_whose_screencast_works_is_never_photographed() {
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+        // The screencast gave a picture: no photo, whatever happens.
+        assert!(!shot_due(Some(at(50)), at(0), None, at(60_000)));
+        assert!(!shot_due(Some(at(50)), at(1000), None, at(2100)));
+        // No screencast: photos five times a second after a touch, then once a second.
+        assert!(!shot_due(None, at(0), None, at(100)));
+        assert!(shot_due(None, at(0), None, at(250)));
+        assert!(!shot_due(None, at(0), Some(at(250)), at(400)));
+        assert!(shot_due(None, at(0), Some(at(250)), at(460)));
+        assert!(!shot_due(None, at(0), Some(at(5000)), at(5500)), "resting: once a second");
+        assert!(shot_due(None, at(0), Some(at(5000)), at(6000)));
     }
 
     #[test]

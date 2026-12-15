@@ -269,6 +269,8 @@ pub fn bar<'a>(app: &'a App, s: &'a Split) -> Element<'a, Message> {
     let texting = read_only || app.editing.as_ref().is_some_and(|e| e.pane == o.key);
     // The window's width: where the rightmost pane ends (the pages reach the window's edge).
     let width = s.panes.iter().map(|p| p.camera.origin.x + p.camera.viewport.width).fold(0.0, f32::max);
+    // A web page right of the notebook: the bar still spans the window (not two rows for half).
+    let width = if s.web.is_some() { width.max(app.window.width) } else { width };
     let layout = &app.settings.toolbar;
     let boards = o.pages.pages.iter().any(|p| p.placed.is_board());
     let has = |id: &str| if read_only { toolbar::group(id) == Some(toolbar::Group::Nav) || id == "share" } else { crate::bar_editor::has(id) && (id != "board" || boards) };

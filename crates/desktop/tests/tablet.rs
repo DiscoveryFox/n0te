@@ -1951,3 +1951,26 @@ fn the_settings_have_the_bar_editor() {
     h.message(Message::Bar(n0te_desktop::bar_editor::Msg::Shown("laser", false)));
     assert!(before && !h.app.settings.toolbar.shown("laser"));
 }
+
+#[test]
+fn a_web_page_beside_the_notebook_leaves_the_pen_bar_where_it_was() {
+    use n0te_desktop::editor;
+    use n0te_desktop::pages::LinkHit;
+    use n0te_desktop::tablet::toolbar::tool_id;
+    let mut h = opened("bar-web");
+    h.message(Message::WindowSize(h.size));
+    h.events(&[]);
+    let (pen, back) = (h.bounds_of(tool_id("pen")).unwrap(), h.bounds_of(editor::id("back")).unwrap());
+    assert!((pen.center_y() - back.center_y()).abs() < 4.0, "one bar across the window: {pen:?} {back:?}");
+    // A web page opens right of the notebook (no engine needed for the bar).
+    n0te_desktop::web::pretend_missing(Some("kein Browser im Test"));
+    h.message(Message::OpenLink(LinkHit::Uri("https://example.org/x".into())));
+    n0te_desktop::web::pretend_missing(None);
+    h.events(&[]);
+    h.events(&[]);
+    let Screen::Notebook(s) = &h.app.screen else { panic!("notebook") };
+    assert!(s.web.as_ref().is_some_and(|w| w.slot == 1), "the page on the right");
+    let (pen2, back2) = (h.bounds_of(tool_id("pen")).unwrap(), h.bounds_of(editor::id("back")).unwrap());
+    assert!((pen2.center_y() - back2.center_y()).abs() < 4.0, "still one bar (not two for half the window): {pen2:?} {back2:?}");
+    assert!((pen2.x - pen.x).abs() < 1.0 && (pen2.y - pen.y).abs() < 1.0, "the pens stay put: {pen:?} → {pen2:?}");
+}
