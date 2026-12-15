@@ -32,6 +32,13 @@ class LivePagesTest {
     }
 
     @Test
+    fun aPictureOfOneColourIsBlank() {
+        assertTrue(WebPageRules.blank(IntArray(81) { -1 }))
+        assertTrue(WebPageRules.blank(IntArray(0)))
+        assertFalse(WebPageRules.blank(IntArray(81) { if (it == 40) 0xFF3366CC.toInt() else -1 }))
+    }
+
+    @Test
     fun theCoreMakesWebPagesAndSaysWhichRunAndWhenAPictureIsDue() {
         val formats = uniffi.n0te_ffi.webFormats()
         assertEquals(listOf("a4", "a4-landscape", "tablet", "laptop", "square"), formats.map { it.id })

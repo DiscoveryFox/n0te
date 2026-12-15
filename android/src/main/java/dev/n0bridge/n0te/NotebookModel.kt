@@ -990,13 +990,14 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
 
     // --- live web pages (LivePages) -------------------------------------------------------------
 
-    /** Stores [jpeg] as web page [sheetId]'s picture over its [w] × [h] page (no undo step). */
-    fun setWebSnapshot(sheetId: String, jpeg: ByteArray, w: Float, h: Float, then: () -> Unit = {}) {
+    /** Stores [jpeg] as web page [sheetId]'s picture over its [w] × [h] page (no undo step); [then] gets its blob (null: not stored). */
+    fun setWebSnapshot(sheetId: String, jpeg: ByteArray, w: Float, h: Float, then: (String?) -> Unit = {}) {
         val st = state(sheetId)
         withEdit(st) { hd ->
-            N0te.background({ hd.setWebSnapshot(N0te.library.putBlob(jpeg), w, h) }) { r ->
-                if (r.getOrDefault(false)) { st.invalidateNode(); markDirty(sheetId); onChanged() }
-                then()
+            N0te.background({ N0te.library.putBlob(jpeg).also { hd.setWebSnapshot(it, w, h) } }) { r ->
+                val blob = r.getOrNull()
+                if (blob != null) { st.invalidateNode(); markDirty(sheetId); onChanged() }
+                then(blob)
             }
         }
     }

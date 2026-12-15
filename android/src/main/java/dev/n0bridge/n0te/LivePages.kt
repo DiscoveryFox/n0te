@@ -15,6 +15,8 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.compose.foundation.background
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -68,6 +70,9 @@ object WebPageRules {
 
     /** The host a page's bar shows ("wikipedia.org"). */
     fun title(url: String): String = WebLinks.shown(url)
+
+    /** Whether a picture's pixels looked at are all one colour (the engine drew nothing into it). */
+    fun blank(px: IntArray): Boolean = px.isEmpty() || px.all { it == px[0] }
 }
 
 /**
@@ -104,6 +109,8 @@ class LivePages(private val context: Context, private val view: NotebookView) : 
         var snappedAt = -1L
         var asked = false
         var busy = false
+        /** When its picture last came out blank (the engine drew nothing): not tried again for a while. */
+        var blankAt = -1L
         /** When the page was last touched (a download or a mail link counts as asked for then). */
         var touchedAt = 0L
 
@@ -342,6 +349,7 @@ class LivePages(private val context: Context, private val view: NotebookView) : 
         val m = view.model ?: return
         if (readOnly() || l.busy) return
         val now = SystemClock.uptimeMillis()
+        if (why != "asked" && l.blankAt >= 0 && now - l.blankAt < BLANK_WAIT_MS) return
         val hasOne = m.sheets[l.sheetId]?.webSnap() != null
         if (!uniffi.n0te_ffi.webSnapshotDue(why, if (l.snappedAt >= 0) now - l.snappedAt else -1L, hasOne)) return
         val p = view.webPlaces().firstOrNull { it.sheetId == l.sheetId } ?: m.placed.firstOrNull { it.sheetId == l.sheetId } ?: return
@@ -357,17 +365,28 @@ class LivePages(private val context: Context, private val view: NotebookView) : 
             c.scale(w / lp.width.toFloat(), h / lp.height.toFloat())
             l.web.draw(c)
         }.isSuccess
-        if (!ok) { bmp.recycle(); return }
+        // Nothing drawn (one colour all over): not kept over a picture that shows something.
+        val blank = !ok || WebPageRules.blank(IntArray(BLANK_GRID * BLANK_GRID) { i -> bmp.getPixel((i % BLANK_GRID) * (w - 1) / (BLANK_GRID - 1), (i / BLANK_GRID) * (h - 1) / (BLANK_GRID - 1)) })
+        if (blank) {
+            android.util.Log.w(N0te.TAG, "web page ${l.sheetId}: its picture came out blank (drawn: $ok, ${w}×$h)")
+            l.blankAt = now
+            bmp.recycle()
+            return
+        }
         l.busy = true
         l.asked = false
         l.snappedAt = now
         val (pw, ph) = p.spec.width to p.spec.height
         N0te.background({
-            java.io.ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, q, it) }.toByteArray().also { bmp.recycle() }
+            java.io.ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, q, it) }.toByteArray()
         }) { r ->
             l.busy = false
-            val jpeg = r.getOrNull() ?: return@background
-            m.setWebSnapshot(l.sheetId, jpeg, pw, ph)
+            val jpeg = r.getOrNull() ?: run { bmp.recycle(); return@background }
+            m.setWebSnapshot(l.sheetId, jpeg, pw, ph) { blob ->
+                android.util.Log.i(N0te.TAG, "web page ${l.sheetId}: picture kept (${w}×$h, ${jpeg.size} bytes, $blob)")
+                // Shown at once (outline, the page while it doesn't run) without decoding it again.
+                if (blob != null) Images.prime(blob, bmp) else bmp.recycle()
+            }
         }
     }
 
@@ -406,6 +425,10 @@ class LivePages(private val context: Context, private val view: NotebookView) : 
     companion object {
         /** A page that never rests (a video) gets its picture after this long anyway. */
         const val RESTLESS_MS = 20_000L
+        /** After a blank picture, the next try (ms). */
+        const val BLANK_WAIT_MS = 10_000L
+        /** Pixels looked at to tell a blank picture: this many across and down. */
+        const val BLANK_GRID = 9
         const val BAR_W_DP = 270f
         const val BAR_H_DP = 44f
         /** A page this narrow on the screen (dp) gets no bar. */
@@ -502,7 +525,25 @@ fun WebPageDialog(ask: WebPageAsk, onDone: (url: String, format: String) -> Unit
         N0teType {
             Column(Modifier.width(560.dp).panel().padding(22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Caption(if (ask.page != null) "Adresse ändern" else "Webseite einfügen")
-                Field(typed, "Adresse oder Suche") { typed = it }
+                // The address field takes the typing at once (the keyboard comes up); Enter inserts.
+                val focus = androidx.compose.runtime.remember { androidx.compose.ui.focus.FocusRequester() }
+                val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+                var field by androidx.compose.runtime.remember(ask) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(ask.typed, androidx.compose.ui.text.TextRange(0, ask.typed.length))) }
+                Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Ui.Black).border(1.dp, Ui.Border, RoundedCornerShape(12.dp)).padding(horizontal = 14.dp, vertical = 12.dp)) {
+                    if (field.text.isEmpty()) Text("Adresse oder Suche", color = Ui.Muted, fontSize = 15.sp)
+                    androidx.compose.foundation.text.BasicTextField(field, { field = it; typed = it.text }, singleLine = true,
+                        textStyle = androidx.compose.ui.text.TextStyle(color = Ui.Chalk, fontSize = 15.sp),
+                        cursorBrush = androidx.compose.ui.graphics.SolidColor(Ui.Red),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri, imeAction = androidx.compose.ui.text.input.ImeAction.Go),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { url?.let { onDone(it, format) } }),
+                        modifier = Modifier.fillMaxWidth().focusRequester(focus))
+                }
+                androidx.compose.runtime.LaunchedEffect(ask) {
+                    // (The dialog's window first: a moment after it opens.)
+                    kotlinx.coroutines.delay(80)
+                    runCatching { focus.requestFocus() }
+                    keyboard?.show()
+                }
                 Caption("Format")
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     for (f in uniffi.n0te_ffi.webFormats()) SmallChoice(f.name, format == f.id) { format = f.id }

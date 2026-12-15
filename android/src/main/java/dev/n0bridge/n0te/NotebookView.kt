@@ -814,6 +814,22 @@ class NotebookView(context: Context) : View(context) {
         scrollTo(sheetId)
     }
 
+    /** Shows page [sheetId] whole, centred below [top] px (room above it for the toolbar and its own bar). */
+    fun showWhole(sheetId: String, top: Float) {
+        val p = model?.placed?.firstOrNull { it.sheetId == sheetId } ?: return
+        if (width <= 0 || board != null) { scrollTo(sheetId); return }
+        scroller.forceFinished(true)
+        anim?.cancel()
+        val margin = 16f * density
+        val roomH = (height - top - margin).coerceAtLeast(1f)
+        scale = min((width - 2 * margin) / p.rect.width(), roomH / p.rect.height()).coerceIn(minScale(), maxScale())
+        tx = width / 2f - p.rect.centerX() * scale
+        if (lock != Lock.NONE) lockCenterX = p.rect.centerX()
+        ty = top + (roomH - p.rect.height() * scale).coerceAtLeast(0f) / 2f - p.rect.top * scale
+        clampTransform()
+        changed()
+    }
+
     /** Shows [sheetId] at the top (and its row centred horizontally on side sheets). */
     fun scrollTo(sheetId: String) {
         val p = model?.placed?.firstOrNull { it.sheetId == sheetId } ?: return
@@ -2376,8 +2392,12 @@ class NotebookView(context: Context) : View(context) {
         return renderPage(m, p, w)
     }
 
+    /** The last page picture lacked a picture still being decoded (keep it only until that is there). */
+    var thumbMissed = false; private set
+
     /** A page as a picture [w] pixels wide: paper, PDF, pictures and graphs, text, ink (a board: its first screen). */
     private fun renderPage(m: NotebookModel, p: Placed, w: Int): android.graphics.Bitmap {
+        thumbMissed = false
         val r = if (p.isBoard) RectF(0f, 0f, NotebookModel.BOARD_W, NotebookModel.BOARD_H).apply { offset(p.rect.left, p.rect.top) } else p.rect
         val k = w / r.width()
         val bmp = android.graphics.Bitmap.createBitmap(w, (r.height() * k).toInt().coerceIn(1, w * 6), android.graphics.Bitmap.Config.ARGB_8888)
@@ -2395,8 +2415,9 @@ class NotebookView(context: Context) : View(context) {
                 // Ink and boxes lie in the page's own coordinates.
                 c.save()
                 c.translate(p.rect.left, p.rect.top)
-                st.webSnap()?.let { drawBox(c, it) }
-                for (im in st.images) drawBox(c, im)
+                // A picture not decoded yet: this one is drawn again once it is ([thumbMissed]).
+                st.webSnap()?.let { if (Images.get(it.blob) == null) thumbMissed = true; drawBox(c, it) }
+                for (im in st.images) { if (im.plot == null && Images.get(im.blob) == null) thumbMissed = true; drawBox(c, im) }
                 drawStrokes(c, st, picture = true)
                 c.restore()
             }

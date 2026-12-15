@@ -54,6 +54,13 @@ object Images {
     /** Called on the main thread when an image became available (redraw). */
     var listener: (() -> Unit)? = null
 
+    /** A picture this app just made of [blob] (a web page's): there at once, without decoding it again. */
+    fun prime(blob: String, bmp: Bitmap) {
+        cache.put(blob, bmp)
+        missing.remove(blob)
+        listener?.invoke()
+    }
+
     /** The decoded image, or null (then it is being loaded and [listener] fires when ready). */
     fun get(blob: String): Bitmap? {
         cache.get(blob)?.let { return it }

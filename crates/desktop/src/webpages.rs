@@ -213,13 +213,13 @@ fn ticks() -> iced::futures::channel::mpsc::UnboundedReceiver<()> {
 
 /// "Webseite" in "+".
 pub fn add_item() -> (Glyph, String, Option<Message>) {
-    (Glyph::Globe, tr("Webseite").to_string(), Some(wm(Msg::New)))
+    (Glyph::WebPage, tr("Webseite").to_string(), Some(wm(Msg::New)))
 }
 
 /// "Als Live-Seite einfügen" in the web pane's "In die Notizen".
 pub fn pane_item<'a>() -> Element<'a, Message> {
     let words = column![text(tr("Als Live-Seite einfügen")).size(15), text(tr("Die Webseite als Seite im Notizbuch, die mitläuft")).size(12).color(theme::p().muted)].spacing(2);
-    container(button(row![ui::glyph(Glyph::Globe, theme::p().text, 22.0), words].spacing(14).align_y(Alignment::Center)).padding([10, 16]).width(Length::Fill).on_press(wm(Msg::FromPane)).style(ui::item_style(false))).id(crate::web::pane::id("live-page")).into()
+    container(button(row![ui::glyph(Glyph::WebPage, theme::p().text, 22.0), words].spacing(14).align_y(Alignment::Center)).padding([10, 16]).width(Length::Fill).on_press(wm(Msg::FromPane)).style(ui::item_style(false))).id(crate::web::pane::id("live-page")).into()
 }
 
 // --- the bar on each web page --------------------------------------------------------------------
@@ -532,11 +532,8 @@ impl App {
         if let Some(o) = self.pane_mut()
             && let Some(i) = o.pages.page_of_sheet(&sheet)
         {
-            // The whole page in view.
-            let c = o.camera;
             let r = o.pages.pages[i].placed.rect;
-            let zoom = (c.viewport.width / (r.width() + 48.0)).min(c.viewport.height / (r.height() + 96.0)).clamp(crate::pages::MIN_ZOOM, crate::pages::MAX_ZOOM);
-            o.camera = o.pages.camera_for(i, &crate::pages::Camera { zoom, ..c });
+            o.camera = whole_page(o.camera, r);
         }
         self.web_pages_follow();
         self.say(tr("Webseite eingefügt"));
@@ -785,6 +782,16 @@ impl App {
             self.store_sheet(nb, sheet, &s);
         }
     }
+}
+
+/// The camera that shows page `r` whole with its bar above it (below the top of the view),
+/// in the middle of what is left.
+pub fn whole_page(c: crate::pages::Camera, r: n0te_core::ink::Rect) -> crate::pages::Camera {
+    let top = BAR_H + 12.0;
+    let room_h = (c.viewport.height - top - 16.0).max(1.0);
+    let zoom = ((c.viewport.width - 48.0).max(1.0) / r.width().max(1.0)).min(room_h / r.height().max(1.0)).clamp(crate::pages::MIN_ZOOM, crate::pages::MAX_ZOOM);
+    let below = top + ((room_h - r.height() * zoom).max(0.0)) / 2.0;
+    crate::pages::Camera { x: r.x0 + r.width() / 2.0 - c.viewport.width / zoom / 2.0, y: r.y0 - below / zoom, zoom, ..c }
 }
 
 /// Makes the JPEG of a web page's picture off the UI thread.
