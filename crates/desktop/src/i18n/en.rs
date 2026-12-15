@@ -1573,7 +1573,6 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Links aus Notizen und PDFs", "Links in notes and PDFs"),
     ("Eine Webseite (oder Seite des Notizbuchs), auf die ein Link zeigt: im Splitscreen daneben oder im Browser des Systems (Seiten: die Ansicht springt hin)", "A web page (or a page of the notebook) a link points to: beside it in the split screen, or in the system's browser (pages: the view jumps there)"),
     ("Daneben in n0te", "Beside it in n0te"),
-    ("Im Browser des Systems", "In the system's browser"),
     ("Webseiten", "Web pages"),
     ("Webseiten dunkel", "Dark web pages"),
     ("Tabs wiederherstellen", "Restore tabs"),
