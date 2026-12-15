@@ -1024,7 +1024,9 @@ class NotebookActivity : ComponentActivity() {
         val recent = remember { webRecent() }
         val fits = remember(value.text) { uniffi.n0te_ffi.webSuggest(recent, value.text, 6u) }
         val shape = RoundedCornerShape(19.dp)
-        Box(Modifier.weight(1f).padding(horizontal = 4.dp)) {
+        // The list is as wide as the field (it would run off the screen's edge otherwise).
+        var fieldW by remember { mutableIntStateOf(0) }
+        Box(Modifier.weight(1f).padding(horizontal = 4.dp).onSizeChanged { fieldW = it.width }) {
             Row(Modifier.fillMaxWidth().height(38.dp).clip(shape).background(Ui.Black.copy(alpha = 0.7f)).border(1.dp, Ui.Red, shape).padding(start = 12.dp, end = 4.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 GlyphIcon(Glyph.SEARCH, Ui.Muted, 15.dp)
@@ -1045,7 +1047,7 @@ class NotebookActivity : ComponentActivity() {
                 offset = androidx.compose.ui.unit.IntOffset(0, with(androidx.compose.ui.platform.LocalDensity.current) { 42.dp.roundToPx() }),
                 properties = androidx.compose.ui.window.PopupProperties(focusable = false)) {
                 N0teType {
-                    Column(Modifier.widthIn(min = 280.dp, max = 520.dp).panel().padding(vertical = 6.dp)) {
+                    Column(Modifier.width(with(androidx.compose.ui.platform.LocalDensity.current) { fieldW.toDp() }.coerceAtLeast(240.dp)).panel().padding(vertical = 6.dp)) {
                         fits.forEach { u ->
                             Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Öffnen") { webGo(w, u) }.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                                 GlyphIcon(Glyph.GLOBE, Ui.Muted, 15.dp)
@@ -4221,7 +4223,8 @@ class NotebookActivity : ComponentActivity() {
                                 else if (board) GlyphIcon(Glyph.BOARD, Ui.Muted, 20.dp)
                                 else Text(place, color = Color(0xFF777777), fontSize = 11.sp, maxLines = 1)
                             }
-                            Text("${k + 1}. $place", color = Ui.Muted, fontSize = 10.sp, maxLines = 1, modifier = Modifier.padding(top = 3.dp))
+                            // Its place, and where it comes in the PDF when that differs ("3." under "2 L1").
+                            Text(if (place == "${k + 1}") place else "${k + 1}. $place", color = Ui.Muted, fontSize = 10.sp, maxLines = 1, modifier = Modifier.padding(top = 3.dp))
                         }
                     }
                 }

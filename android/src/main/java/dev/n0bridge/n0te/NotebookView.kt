@@ -2290,7 +2290,7 @@ class NotebookView(context: Context) : View(context) {
                 c.save()
                 c.translate(p.rect.left, p.rect.top)
                 for (im in st.images) drawBox(c, im)
-                drawStrokes(c, st)
+                drawStrokes(c, st, picture = true)
                 c.restore()
             }
         } finally {
@@ -3191,9 +3191,13 @@ class NotebookView(context: Context) : View(context) {
         invalidate()
     }
 
-    /** Text boxes and ink straight onto [c] (pictures of pages); with [vis] (page points) only what is in it. */
-    private fun drawStrokes(c: Canvas, st: SheetState, vis: RectF? = null) {
-        if (st.texts.isNotEmpty()) TextBoxes.draw(c, st.texts, skip = editingText?.takeIf { it.first == st.id }?.second, skipAll = st.floating)
+    /**
+     * Text boxes and ink straight onto [c] (pictures of pages); with [vis] (page points) only what
+     * is in it. On screen the text being typed is the editor's; a [picture] of the page has it too
+     * (a text page being written showed blank in the outline and the export's preview).
+     */
+    private fun drawStrokes(c: Canvas, st: SheetState, vis: RectF? = null, picture: Boolean = false) {
+        if (st.texts.isNotEmpty()) TextBoxes.draw(c, st.texts, skip = if (picture) null else editingText?.takeIf { it.first == st.id }?.second, skipAll = st.floating)
         for (s in st.strokes) {
             if (s.id in st.hidden || s.id in st.floating) continue
             if (vis != null && !RectF.intersects(s.bounds, vis)) continue

@@ -1799,7 +1799,9 @@ fn export_preview<'a>(o: &'a Open, picked: &HashSet<String>, mode: ExportWhat, s
             Some(i) => crate::pages::thumb(&o.pages, i, 54.0, false).into(),
             None => container(text(label.clone()).size(12).color(iced::Color::from_rgb8(0x77, 0x77, 0x77))).center_x(54).center_y(72).style(|_| container::Style { background: Some(iced::Color::WHITE.into()), border: Border { color: theme::p().border, width: 1.0, radius: 3.0.into() }, ..Default::default() }).into(),
         };
-        strip = strip.push(column![picture, text(format!("{}. {label}", k + 1)).size(10).color(theme::p().muted).wrapping(text::Wrapping::None)].spacing(3).align_x(Alignment::Center));
+        // Its place, and where it comes in the PDF when that differs ("3." under "2 L1").
+        let under = if label == (k + 1).to_string() { label } else { format!("{}. {label}", k + 1) };
+        strip = strip.push(column![picture, text(under).size(10).color(theme::p().muted).wrapping(text::Wrapping::None)].spacing(3).align_x(Alignment::Center));
     }
     let n = ids.len();
     let mut facts = if n == 1 { tr("1 Seite").to_string() } else { trf("{} Seiten", &[&n]) };
