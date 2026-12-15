@@ -6,6 +6,20 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [0.49.1] - 2026-12-15
+
+Picking pages to export shows them.
+
+### Changed
+
+- Tablet (Android): "Seiten wählen …" in the export shows every page and side page as a picture
+  (its number in the corner, picked ones framed) instead of a numbered box, and below the pages
+  a preview of the PDF: the picked pages in the PDF's order as pictures, how many and which
+  formats, updated with every tap. The export dialog's preview of the whole notebook or this
+  page shows pictures too.
+- n0te Laptop / Tablet: the export dialog's page map shows each page's picture as well (the
+  preview strip below it already did).
+
 ## [0.49.0] - 2026-12-15
 
 The list of 14 December: guests who only count once they open the notebook, a shared browser that
