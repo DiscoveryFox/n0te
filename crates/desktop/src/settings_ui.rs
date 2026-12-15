@@ -107,6 +107,11 @@ pub enum Msg {
     Close,
     /// Formulas: the installed TeX (`true`) or built in.
     FormulaTex(bool),
+    /// How far a jump to a page zooms in (share of the width; 0: not at all).
+    JumpZoom(f32),
+    /// The page's paper under a cut-out / under "Als Bild".
+    SnipPaper(bool),
+    PicturePaper(bool),
 }
 
 /// The scrolling column of the open section.
@@ -168,6 +173,19 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::FormulaTex(on) => {
             app.settings.formula_tex = on;
             crate::latex::use_installed_tex(on);
+            save(app);
+        }
+        Msg::JumpZoom(v) => {
+            // The far left is "Aus".
+            app.settings.jump_zoom = if v < 0.2 { 0.0 } else { v.clamp(0.0, 1.0) };
+            save(app);
+        }
+        Msg::SnipPaper(on) => {
+            app.settings.snip_paper = on;
+            save(app);
+        }
+        Msg::PicturePaper(on) => {
+            app.settings.picture_paper = on;
             save(app);
         }
     }
@@ -354,6 +372,58 @@ pub(crate) fn toggle<'a>(title: &str, sub: Option<&str>, value: bool, m: Message
     button(row![words.width(Length::Fill), ui::switch(value)].spacing(12).align_y(Alignment::Center)).padding([11, 16]).width(Length::Fill).on_press(m).style(ui::item_style(false)).into()
 }
 
+/// How far a jump to a page zooms in: the live sample (a screen with the page as the jump leaves
+/// it), and the slider from "Aus" to the page's full width.
+fn jump_zoom<'a>(want: f32) -> Element<'a, Message> {
+    let shown = if want <= 0.0 { tr("Aus: Zoom bleibt").to_string() } else { trf("{} % der ganzen Seite", &[&format!("{:.0}", want * 100.0)]) };
+    column![
+        container(iced::widget::canvas(JumpSample(want)).width(Length::Fill).height(132)).padding([6, 16]),
+        slider_row(tr("Mindestens so groß"), want, 0.0..=1.0, shown, None, |v| msg(Msg::JumpZoom(v))),
+    ]
+    .into()
+}
+
+/// The jump's live sample: a view with pages far zoomed out (dashed, as before the jump) and the
+/// page jumped to at the top as big as the setting makes it (as on the tablet's settings).
+struct JumpSample(f32);
+
+impl<M> iced::widget::canvas::Program<M> for JumpSample {
+    type State = ();
+    fn draw(&self, _: &(), r: &iced::Renderer, _: &Theme, b: iced::Rectangle, _: iced::mouse::Cursor) -> Vec<iced::widget::canvas::Geometry> {
+        use iced::widget::canvas::{Frame, LineDash, Path, Stroke};
+        use iced::{Point, Size};
+        let mut f = Frame::new(r, b.size());
+        let (sw, sh) = (b.width, b.height);
+        f.fill(&Path::rounded_rectangle(Point::ORIGIN, b.size(), 8.0.into()), p().surface_2);
+        // Page points → sample pixels when the whole page fits (an A4 page, a little room).
+        let (aw, ah) = (595.0, 842.0);
+        let pad = 10.0;
+        let fit = ((sw - 2.0 * pad) / aw).min((sh - 2.0 * pad) / ah);
+        let far = 0.25 * fit;
+        let k = n0te_core::layout::jump_zoom(self.0, sw - 2.0 * pad, sh - 2.0 * pad, aw, ah, far);
+        // Far out before: small pages one below the other.
+        let (fw, fh) = (aw * far, ah * far);
+        let mut y = pad;
+        let dash = Stroke { line_dash: LineDash { segments: &[6.0, 5.0], offset: 0 }, ..Stroke::default().with_color(p().muted).with_width(1.0) };
+        while y < sh {
+            f.stroke(&Path::rectangle(Point::new((sw - fw) / 2.0, y), Size::new(fw, fh)), dash.clone());
+            y += fh + 6.0;
+        }
+        // After: the page jumped to, at the top, with its lines and a heading.
+        let (pw, ph) = (aw * k, ah * k);
+        let x0 = (sw - pw) / 2.0;
+        f.fill_rectangle(Point::new(x0, pad), Size::new(pw, ph.min(sh - pad)), Color::WHITE);
+        f.fill_rectangle(Point::new(x0 + pw * 0.08, pad + ph * 0.06), Size::new(pw * 0.4, (ph * 0.025).max(2.0)), p().accent);
+        let mut ly = pad + ph * 0.14;
+        while ly < sh.min(pad + ph * 0.95) {
+            f.stroke(&Path::line(Point::new(x0 + pw * 0.08, ly), Point::new(x0 + pw * 0.92, ly)), Stroke::default().with_color(theme::PATTERN).with_width(1.0));
+            ly += (ph * 0.06).max(4.0);
+        }
+        f.stroke(&Path::rectangle(Point::new(x0, pad), Size::new(pw, ph.min(sh - pad))), Stroke::default().with_color(p().accent).with_width(1.5));
+        vec![f.into_geometry()]
+    }
+}
+
 /// A number on a slider: its name and value above, a line under it.
 fn slider_row<'a>(title: &str, value: f32, range: std::ops::RangeInclusive<f32>, shown: String, sub: Option<&str>, on: impl Fn(f32) -> Message + 'a) -> Element<'a, Message> {
     let mut col = column![
@@ -450,6 +520,15 @@ fn section(app: &App, sec: Section) -> Vec<Element<'_, Message>> {
                 column![
                     slider_row(tr("Zwischen Seiten (unten)"), st.row_gap.clamp(8.0, 120.0), 8.0..=120.0, mm(st.row_gap, 0), None, Message::SetRowGap),
                     slider_row(tr("Zu Seitenblättern (seitlich)"), st.side_gap.clamp(8.0, 120.0), 8.0..=120.0, mm(st.side_gap, 0), None, Message::SetSideGap),
+                ],
+            ),
+            card(tr("Sprung aus der Gliederung"), Some(tr("Weit herausgezoomt zoomt ein Klick auf eine Seite in der Gliederung hinein, bis die Seite mindestens so groß ist (100 %: die ganze Seite füllt die Ansicht). Das Beispiel zeigt es.")), jump_zoom(st.jump_zoom)),
+            card(
+                tr("Bilder einer Seite"),
+                None,
+                column![
+                    toggle(tr("Ausschnitt mit Hintergrund"), Some(tr("Kästchen, Linien oder Punkte der Seite im Ausschnitt (aus: weiß, passt auf jede Seite)")), st.snip_paper, msg(Msg::SnipPaper(!st.snip_paper))),
+                    toggle(tr("„Als Bild“ mit Hintergrund"), Some(tr("Kästchen, Linien oder Punkte der Seite im Bild einer Auswahl")), st.picture_paper, msg(Msg::PicturePaper(!st.picture_paper))),
                 ],
             ),
         ],

@@ -178,6 +178,8 @@ impl App {
         let mut sel = sel;
         sel.ids = strokes.iter().map(|s| s.id.clone()).collect();
         sel.bounds = bounds;
+        sel.frame = None;
+        sel.text = false;
         self.formula.reading = Some(sel);
         self.say(tr("Lese die Formel …"));
         let (tx, rx) = iced::futures::channel::oneshot::channel();

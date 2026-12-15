@@ -154,6 +154,42 @@ impl Turned {
     }
 }
 
+/// A selection's frame when it is one turned thing (a picture, graph, text box or tape, no
+/// strokes): that thing's own box as it lies, about its middle, so the frame turns with it and
+/// its knob stays at the same side of it. None: the upright box around the selection is the
+/// frame (several things, strokes, or nothing turned).
+pub fn selection_frame(boxes: &[Turned], strokes: usize) -> Option<Turned> {
+    match boxes {
+        [b] if strokes == 0 && b.is_turned() => {
+            let (cx, cy) = b.middle();
+            Some(Turned::new(cx - b.w / 2.0, cy - b.h / 2.0, b.w, b.h, b.angle, Pivot::Center))
+        }
+        _ => None,
+    }
+}
+
+impl Turned {
+    /// The same box `pad` larger on every side (same middle, same angle).
+    pub fn grown(&self, pad: f32) -> Turned {
+        let (cx, cy) = self.middle();
+        let (w, h) = ((self.w + 2.0 * pad).max(0.0), (self.h + 2.0 * pad).max(0.0));
+        Turned { x: cx - w / 2.0, y: cy - h / 2.0, w, h, angle: self.angle, pivot: Pivot::Center }
+    }
+
+    /// The middle of its top side and the knob `gap` beyond it (a selection's turning knob, on
+    /// the side that was the top before it turned).
+    pub fn knob(&self, gap: f32) -> ((f32, f32), (f32, f32)) {
+        (self.to_page(self.w / 2.0, 0.0), self.to_page(self.w / 2.0, -gap))
+    }
+
+    /// Scaling from its bottom-right corner with the pen at page point (x, y): how much (the
+    /// top-left corner stays, the box keeps its shape), within `lo`..`hi`.
+    pub fn corner_scale(&self, x: f32, y: f32, lo: f32, hi: f32) -> f32 {
+        let (lx, ly) = self.to_local(x, y);
+        (lx / self.w.max(1e-3)).max(ly / self.h.max(1e-3)).clamp(lo, hi)
+    }
+}
+
 /// Where point (x, y) of a `w` × `h` page lands when the page turns `q` quarter turns clockwise
 /// (the page is then `h` × `w` for odd `q`): its top-left corner goes to the top-right first.
 pub fn page_point(q: u8, w: f32, h: f32, x: f32, y: f32) -> (f32, f32) {
@@ -211,6 +247,30 @@ mod tests {
         // Flipped by a negative stretch: moved over, not mirrored or turned.
         let f = b.stretched(0.0, 0.0, -1.0, 1.0);
         assert!(close(f.middle(), (-50.0, 20.0)) && f.angle == 0.0);
+    }
+
+    #[test]
+    fn one_turned_thing_selected_has_its_own_turned_frame_with_the_knob_on_its_top_side() {
+        let pic = Turned::new(0.0, 0.0, 100.0, 40.0, FRAC_PI_2, Pivot::Center);
+        let f = selection_frame(&[pic], 0).expect("its own frame");
+        assert!(close(f.middle(), (50.0, 20.0)) && f.w == 100.0 && f.h == 40.0 && f.angle == FRAC_PI_2);
+        // Turned clockwise a quarter: its top side is now on the right, the knob beyond it.
+        let (top, knob) = f.knob(30.0);
+        assert!(close(top, (70.0, 20.0)) && close(knob, (100.0, 20.0)), "{top:?} {knob:?}");
+        let g = f.grown(5.0);
+        assert!(close(g.middle(), f.middle()) && g.w == 110.0 && g.h == 50.0);
+        // The corner that was bottom-right (now bottom-left) dragged out: twice as big.
+        let (bx, by) = f.to_page(200.0, 80.0);
+        assert!((f.corner_scale(bx, by, 0.1, 10.0) - 2.0).abs() < 1e-3);
+        // Upright, with strokes, or several things: the upright box around them.
+        assert!(selection_frame(&[Turned { angle: 0.0, ..pic }], 0).is_none());
+        assert!(selection_frame(&[pic], 1).is_none() && selection_frame(&[pic, pic], 0).is_none());
+        // A text box turns about its corner; its frame is the same box about its middle.
+        let t = Turned::new(10.0, 10.0, 100.0, 20.0, FRAC_PI_2, Pivot::TopLeft);
+        let ft = selection_frame(&[t], 0).unwrap();
+        for (a, b) in t.corners().iter().zip(ft.corners()) {
+            assert!(close(*a, b), "{a:?} {b:?}");
+        }
     }
 
     #[test]

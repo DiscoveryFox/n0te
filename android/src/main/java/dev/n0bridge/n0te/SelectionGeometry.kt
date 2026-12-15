@@ -101,3 +101,55 @@ object LineGrip {
         return Drag((len * cos(Math.toRadians(s))).toFloat(), (len * sin(Math.toRadians(s))).toFloat(), true, Math.round(s).toInt())
     }
 }
+
+/**
+ * A selection's frame when it is one turned thing (a picture, graph or text box, no strokes):
+ * that thing's box as it lies, so the frame turns with it and its knob stays at the same side of
+ * it (core `turn::selection_frame`). Middle ([cx], [cy]), size [w] × [h] in page points, [angle]
+ * in radians (clockwise on the page, whose y runs down).
+ */
+class TurnedFrame(val cx: Float, val cy: Float, val w: Float, val h: Float, val angle: Float) {
+    private val c = cos(angle)
+    private val s = sin(angle)
+
+    /** Point (lx, ly) of the upright frame (relative to its middle) on the page: x, y. */
+    fun at(lx: Float, ly: Float): FloatArray = floatArrayOf(cx + c * lx - s * ly, cy + s * lx + c * ly)
+
+    /** Page point (x, y) in the upright frame (relative to its middle). */
+    fun local(x: Float, y: Float): FloatArray {
+        val dx = x - cx; val dy = y - cy
+        return floatArrayOf(c * dx + s * dy, -s * dx + c * dy)
+    }
+
+    /** The same frame [pad] larger on every side. */
+    fun grown(pad: Float) = TurnedFrame(cx, cy, (w + 2 * pad).coerceAtLeast(0f), (h + 2 * pad).coerceAtLeast(0f), angle)
+
+    /** Its corners on the page: top-left, top-right, bottom-right, bottom-left of the upright frame (x0, y0, … x3, y3). */
+    fun corners(): FloatArray {
+        val out = FloatArray(8)
+        val pts = arrayOf(floatArrayOf(-w / 2, -h / 2), floatArrayOf(w / 2, -h / 2), floatArrayOf(w / 2, h / 2), floatArrayOf(-w / 2, h / 2))
+        for (i in 0..3) { val p = at(pts[i][0], pts[i][1]); out[2 * i] = p[0]; out[2 * i + 1] = p[1] }
+        return out
+    }
+
+    /** The middle of its top side (the side that was the top before it turned). */
+    fun topMiddle(): FloatArray = at(0f, -h / 2)
+
+    /** The turning knob, [gap] beyond the middle of its top side. */
+    fun knob(gap: Float): FloatArray = at(0f, -h / 2 - gap)
+
+    /** Whether page point (x, y) lies inside. */
+    fun contains(x: Float, y: Float): Boolean {
+        val l = local(x, y)
+        return abs(l[0]) <= w / 2 && abs(l[1]) <= h / 2
+    }
+
+    companion object {
+        /** From a turned box's corners on the page (core `turnedCorners`: top-left, top-right, bottom-right, bottom-left); null when it isn't turned. */
+        fun of(q: List<Float>, angle: Float): TurnedFrame? {
+            if (q.size < 8 || angle == 0f) return null
+            val w = hypot(q[2] - q[0], q[3] - q[1]); val h = hypot(q[6] - q[0], q[7] - q[1])
+            return TurnedFrame((q[0] + q[4]) / 2, (q[1] + q[5]) / 2, w, h, angle)
+        }
+    }
+}

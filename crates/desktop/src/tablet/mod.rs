@@ -21,7 +21,7 @@ pub mod tools;
 
 use std::collections::HashMap;
 
-use iced::{Point, Rectangle, Task};
+use iced::{Point, Rectangle, Size, Task};
 use n0te_core::ink::{Brush, InkPoint};
 use n0te_core::pens::{self, Fountain, FountainOptions, PenType};
 use n0te_core::sheet::Sheet;
@@ -266,6 +266,17 @@ struct Moving {
     /// The selected pictures, graphs, text boxes and tapes as boxes (their outlines move with
     /// the pen; strokes move as ink).
     boxes: Vec<n0te_core::turn::Turned>,
+    /// The selection's turned frame ([`Selection::frame`]): it scales from that frame's corner.
+    frame: Option<n0te_core::turn::Turned>,
+    /// A text box's width grip taken: the box as it was, and its width now.
+    widen: Option<(n0te_core::sheet::TextBox, f32)>,
+}
+
+impl Moving {
+    /// The point scaling keeps where it is: the top-left corner of the frame (as it lies).
+    fn anchor(&self) -> (f32, f32) {
+        self.frame.map_or((self.bounds.x0, self.bounds.y0), |f| f.to_page(0.0, 0.0))
+    }
 }
 
 /// A lasso being drawn.
@@ -313,6 +324,80 @@ pub struct Selection {
     pub ids: Vec<String>,
     /// Around the selected strokes, in the sheet's points.
     pub bounds: n0te_core::ink::Rect,
+    /// One turned picture, graph, text box or tape selected (no strokes): its own box as it
+    /// lies, which the frame, its corner and its knob follow (core `turn::selection_frame`).
+    /// None: the upright `bounds` are the frame.
+    pub frame: Option<n0te_core::turn::Turned>,
+    /// One typed text box selected: the grip on the right side of its frame sets its width
+    /// (the text wraps anew).
+    pub text: bool,
+}
+
+/// What of a selection the pen took ([`Selection::hit`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Grip {
+    /// The knob: it turns.
+    Knob,
+    /// The frame's bottom-right corner: it scales.
+    Corner,
+    /// A text box's right side: its width.
+    Width,
+    /// Inside: it moves.
+    Inside,
+}
+
+impl Selection {
+    /// The selection's turning knob (sheet points): beyond the side that is the top of its frame.
+    pub fn knob(&self, zoom: f32) -> (f32, f32) {
+        match &self.frame {
+            Some(f) => f.grown(FRAME_PAD_PX / zoom).knob(KNOB_PX / zoom).1,
+            None => knob_at(&self.bounds, zoom),
+        }
+    }
+
+    /// The width grip of one selected text box (sheet points): the middle of its frame's right
+    /// side.
+    pub fn width_grip(&self, zoom: f32) -> Option<(f32, f32)> {
+        if !self.text {
+            return None;
+        }
+        let pad = FRAME_PAD_PX / zoom;
+        Some(match &self.frame {
+            Some(f) => {
+                let g = f.grown(pad);
+                g.to_page(g.w, g.h / 2.0)
+            }
+            None => (self.bounds.x1 + pad, (self.bounds.y0 + self.bounds.y1) / 2.0),
+        })
+    }
+
+    /// What the pen at `local` (sheet points) takes: the knob, a text box's width grip, the
+    /// corner that scales it (bottom-right of its frame), or inside; None: off it.
+    fn hit(&self, local: (f32, f32), zoom: f32) -> Option<Grip> {
+        let reach = 22.0 / zoom;
+        let near = |p: (f32, f32)| (local.0 - p.0).hypot(local.1 - p.1) < reach;
+        if near(self.knob(zoom)) {
+            return Some(Grip::Knob);
+        }
+        if self.width_grip(zoom).is_some_and(near) {
+            return Some(Grip::Width);
+        }
+        let (inside, corner) = match &self.frame {
+            Some(f) => {
+                let c = f.grown(FRAME_PAD_PX / zoom);
+                let (x, y) = c.to_page(c.w, c.h);
+                (f.grown(10.0 / zoom).contains(local.0, local.1, 0.0), (local.0 - x).hypot(local.1 - y) < reach)
+            }
+            None => {
+                let b = self.bounds.inflate(10.0 / zoom);
+                (b.contains(local.0, local.1), (local.0 - b.x1).hypot(local.1 - b.y1) < reach)
+            }
+        };
+        if corner {
+            return Some(Grip::Corner);
+        }
+        inside.then_some(Grip::Inside)
+    }
 }
 
 /// A favourite: a tool as it was set, picked again with one click.
@@ -775,7 +860,20 @@ impl App {
         let toast = crate::library::toast_rect(self, self.window);
         // (Presenting: no outline, no chips; its controls where they float over the slide.)
         let shown = s.panes.iter().filter(|o| !crate::slides::presents(o)).flat_map(|o| crate::editor::floating(self, s, o));
-        for hole in shown.chain(toast).chain(s.panes.iter().filter_map(crate::slides::floating)) {
+        // The text box being typed into, with its grips to move it and to set its width: the pen
+        // taps and drags there like a finger instead of writing over it (pkg S, item 26).
+        let typing = self.editing.as_ref().and_then(|e| {
+            let o = s.pane(e.pane)?;
+            let page = o.pages.pages.iter().find(|p| p.placed.sheet_id == e.sheet_id)?.placed.rect;
+            let c = o.camera;
+            let at = c.to_screen(Rectangle::new(c.origin, c.viewport), page.x0 + e.x, page.y0 + e.y);
+            let w = (e.w * c.zoom).max(150.0);
+            // Its lines as they wrap (about half a letter size per character), at least one.
+            let per_line = (e.w / (e.size * 0.5).max(1.0)).max(1.0);
+            let lines: f32 = e.content.text().lines().map(|l| (l.chars().count() as f32 / per_line).ceil().max(1.0)).sum::<f32>().max(1.0);
+            Some(Rectangle::new(Point::new(at.x - 8.0, at.y - 36.0), Size::new(w + 16.0, 36.0 + lines * e.size * c.zoom * 1.4 + 24.0)))
+        });
+        for hole in shown.chain(toast).chain(s.panes.iter().filter_map(crate::slides::floating)).chain(typing) {
             areas = areas.into_iter().flat_map(|a| extras::subtract(a, hole)).collect();
         }
         areas
@@ -1318,24 +1416,21 @@ impl App {
             && sel.notebook == notebook
             && sel.sheet == placed.sheet_id
         {
-            let pad = 10.0 / cam.zoom;
-            let b = sel.bounds.inflate(pad);
             // The knob above the frame turns the selection (about its middle).
             let (cx, cy) = ((sel.bounds.x0 + sel.bounds.x1) / 2.0, (sel.bounds.y0 + sel.bounds.y1) / 2.0);
-            let knob = knob_at(&sel.bounds, cam.zoom);
-            let on_knob = (local.0 - knob.0).hypot(local.1 - knob.1) < 22.0 / cam.zoom;
-            if on_knob || b.contains(local.0, local.1) {
-                let corner = !on_knob && (local.0 - b.x1).hypot(local.1 - b.y1) < 22.0 / cam.zoom;
+            if let Some(grip) = sel.hit(local, cam.zoom) {
+                let (on_knob, corner) = (grip == Grip::Knob, grip == Grip::Corner);
                 let Some(sheet) = self.tablet_sheet(&notebook, &placed.sheet_id) else { return Task::none() };
                 let strokes = sel.ids.iter().filter_map(|id| sheet.stroke(id).ok().flatten()).map(|st| (st.id, st.brush, st.points)).collect();
                 let boxes = selection_boxes(sheet, &sel.ids);
+                let widen = if grip == Grip::Width { sheet.text_boxes().into_iter().find(|t| sel.ids.first() == Some(&t.id)).map(|t| (t.clone(), t.w)) } else { None };
                 if let Screen::Notebook(split) = &mut self.screen
                     && let Some(o) = split.pane_mut(key)
                 {
                     o.pages.live_erase(&placed.sheet_id, &sel.ids, &[]);
                 }
                 let turn = on_knob.then(|| ((local.1 - cy).atan2(local.0 - cx), 0.0));
-                self.tablet.moving = Some(Moving { pane: key, sheet: placed.sheet_id.clone(), origin, start: local, scale_mode: corner, strokes, bounds: sel.bounds, dx: 0.0, dy: 0.0, scale: 1.0, turn, boxes });
+                self.tablet.moving = Some(Moving { pane: key, sheet: placed.sheet_id.clone(), origin, start: local, scale_mode: corner, strokes, bounds: sel.bounds, dx: 0.0, dy: 0.0, scale: 1.0, turn, boxes, frame: sel.frame, widen });
                 return Task::none();
             }
             self.tablet.selection = None;
@@ -1441,22 +1536,30 @@ impl App {
             let at = cam.to_page(Rectangle::new(cam.origin, cam.viewport), Point::new(s.x, s.y));
             let (x, y) = (at.x - m.origin.0, at.y - m.origin.1);
             let (cx, cy) = ((m.bounds.x0 + m.bounds.x1) / 2.0, (m.bounds.y0 + m.bounds.y1) / 2.0);
-            if let Some((from, now)) = &mut m.turn {
+            if let Some((tb, w)) = &mut m.widen {
+                // A text box's width grip: as wide as from its left side to the pen.
+                *w = tb.turned(tb.height()).to_local(x, y).0.max(20.0);
+            } else if let Some((from, now)) = &mut m.turn {
                 // Turning: snaps to steps of 15° when close to one (level and square are easy).
                 let a = n0te_core::turn::norm((y - cy).atan2(x - cx) - *from);
                 let step = 15f32.to_radians();
                 let near = (a / step).round() * step;
                 *now = if (a - near).abs() < 3f32.to_radians() { near } else { a };
             } else if m.scale_mode {
-                let (w0, h0) = (m.bounds.width().max(1.0), m.bounds.height().max(1.0));
-                let k = ((x - m.bounds.x0) / w0).max((y - m.bounds.y0) / h0).max(0.1);
-                m.scale = k.clamp(0.1, 10.0);
+                m.scale = match &m.frame {
+                    // A turned frame: along its own sides, from its corner.
+                    Some(f) => f.corner_scale(x, y, 0.1, 10.0),
+                    None => {
+                        let (w0, h0) = (m.bounds.width().max(1.0), m.bounds.height().max(1.0));
+                        ((x - m.bounds.x0) / w0).max((y - m.bounds.y0) / h0).clamp(0.1, 10.0)
+                    }
+                };
             } else {
                 m.dx = x - m.start.0;
                 m.dy = y - m.start.1;
             }
             let (sheet, pane) = (m.sheet.clone(), m.pane);
-            let (ox, oy, k, dx, dy) = (m.bounds.x0, m.bounds.y0, m.scale, m.dx, m.dy);
+            let ((ox, oy), k, dx, dy) = (m.anchor(), m.scale, m.dx, m.dy);
             let angle = m.turn.map_or(0.0, |t| t.1);
             let (c, s) = (angle.cos(), angle.sin());
             let at_now = |px: f32, py: f32| if m.turn.is_some() { n0te_core::turn::rotate(px, py, cx, cy, c, s) } else { (ox + (px - ox) * k + dx, oy + (py - oy) * k + dy) };
@@ -1476,11 +1579,19 @@ impl App {
                 })
                 .collect();
             let r = m.bounds;
-            let frame = [at_now(r.x0, r.y0), at_now(r.x1, r.y0), at_now(r.x1, r.y1), at_now(r.x0, r.y1)];
+            let widened = m.widen.as_ref().map(|(tb, w)| n0te_core::turn::Turned { w: *w, ..tb.turned(tb.height()) });
+            let frame = match (&widened, &m.frame) {
+                (Some(t), _) => t.corners(),
+                (None, Some(f)) => f.corners().map(|(x, y)| at_now(x, y)),
+                (None, None) => [at_now(r.x0, r.y0), at_now(r.x1, r.y0), at_now(r.x1, r.y1), at_now(r.x0, r.y1)],
+            };
             let ghosts: Vec<[(f32, f32); 4]> = m
                 .boxes
                 .iter()
                 .map(|b| {
+                    if let Some(t) = &widened {
+                        return t.corners();
+                    }
                     let t = if m.turn.is_some() { b.spun(cx, cy, c, s) } else { b.scaled(ox, oy, k, dx, dy) };
                     t.corners()
                 })
@@ -1593,14 +1704,30 @@ impl App {
                 }
                 return Task::none();
             };
+            // A text box's width set by its grip: the text wraps anew (one undo step).
+            if let Some((tb, w)) = &m.widen {
+                if (w - tb.w).abs() > 0.5 {
+                    let (id, w) = (tb.id.clone(), *w);
+                    self.edit_tracked(&sel.notebook, &sel.sheet, |s| s.place_text_box(&id, tb.x, tb.y, w, tb.size));
+                    let b = self.tablet_sheet(&sel.notebook, &sel.sheet).map(|s| (s.bounds_of(&sel.ids), selection_frame_of(s, &sel.ids)));
+                    if let (Some(sel), Some((b, frame))) = (&mut self.tablet.selection, b.filter(|b| !b.0.is_empty())) {
+                        sel.bounds = b;
+                        sel.frame = frame;
+                    }
+                } else {
+                    self.reload_kept(m.pane, &sel.notebook, &m.sheet);
+                }
+                return Task::none();
+            }
             // Turned by the knob: about the middle, everything selected (one undo step).
             if let Some((_, a)) = m.turn {
                 if a.abs() > 0.2f32.to_radians() {
                     let (cx, cy) = ((m.bounds.x0 + m.bounds.x1) / 2.0, (m.bounds.y0 + m.bounds.y1) / 2.0);
                     self.edit_tracked(&sel.notebook, &sel.sheet, |s| s.spin(&sel.ids, cx, cy, a.cos(), a.sin()));
-                    let b = self.tablet_sheet(&sel.notebook, &sel.sheet).map(|s| s.bounds_of(&sel.ids));
-                    if let (Some(sel), Some(b)) = (&mut self.tablet.selection, b.filter(|b| !b.is_empty())) {
+                    let b = self.tablet_sheet(&sel.notebook, &sel.sheet).map(|s| (s.bounds_of(&sel.ids), selection_frame_of(s, &sel.ids)));
+                    if let (Some(sel), Some((b, frame))) = (&mut self.tablet.selection, b.filter(|b| !b.0.is_empty())) {
                         sel.bounds = b;
+                        sel.frame = frame;
                     }
                 } else {
                     self.reload_kept(m.pane, &sel.notebook, &m.sheet);
@@ -1608,11 +1735,12 @@ impl App {
                 return Task::none();
             }
             if m.dx != 0.0 || m.dy != 0.0 || m.scale != 1.0 {
-                let (dx, dy, k, ox, oy) = (m.dx, m.dy, m.scale, m.bounds.x0, m.bounds.y0);
+                let (dx, dy, k, (ox, oy)) = (m.dx, m.dy, m.scale, m.anchor());
                 self.edit_tracked(&sel.notebook, &sel.sheet, |s| s.transform(&sel.ids, dx, dy, k, ox, oy));
                 if let Some(sel) = &mut self.tablet.selection {
                     let b = m.bounds;
                     sel.bounds = n0te_core::ink::Rect::new(ox + (b.x0 - ox) * k + dx, oy + (b.y0 - oy) * k + dy, ox + (b.x1 - ox) * k + dx, oy + (b.y1 - oy) * k + dy);
+                    sel.frame = sel.frame.map(|f| f.scaled(ox, oy, k, dx, dy));
                 }
             } else {
                 self.reload_kept(m.pane, &sel.notebook, &m.sheet);
@@ -1727,7 +1855,9 @@ impl App {
             // Strokes, pictures, graphs, text boxes and tapes (core lasso rules).
             let ids = sheet.lasso_all(&l.polygon);
             let bounds = sheet.bounds_of(&ids);
-            self.tablet.selection = (!ids.is_empty()).then(|| Selection { notebook: l.notebook, sheet: l.sheet, ids, bounds });
+            let frame = selection_frame_of(sheet, &ids);
+            let text = one_text_box(sheet, &ids);
+            self.tablet.selection = (!ids.is_empty()).then(|| Selection { notebook: l.notebook, sheet: l.sheet, ids, bounds, frame, text });
         }
         Task::none()
     }
@@ -2102,6 +2232,9 @@ impl App {
         if self.tablet.pulse.as_ref().is_some_and(|p| p.2.elapsed() >= PULSE) {
             self.tablet.pulse = None;
         }
+        if self.pen_hold_select() {
+            return;
+        }
         let Some(mut d) = self.tablet.drawing.take() else { return };
         if !d.snapped && d.edge == 0 && d.points.len() >= 5 {
             let o = self.tablet.snap_options();
@@ -2131,6 +2264,80 @@ impl App {
         }
         self.tablet.drawing = Some(d);
         self.show_drawing();
+    }
+
+    /// The pen held still on a picture, graph or typed text box for [`HOLD_SELECT_MS`] at the
+    /// start of a stroke (items 6, 8): no dot, the thing is selected (its frame, its grips, the
+    /// selection's bar) and the pen, still down, carries it on.
+    fn pen_hold_select(&mut self) -> bool {
+        let Some(d) = &self.tablet.drawing else { return false };
+        if d.snapped || d.edge != 0 || d.map.is_some() || d.now_ms() < HOLD_SELECT_MS {
+            return false;
+        }
+        let Some(first) = d.points.first().copied() else { return false };
+        let Some(cam) = pane_camera(&self.screen, d.pane) else { return false };
+        let still = 6.0 / cam.zoom;
+        if d.points.iter().any(|p| (p.x - first.x).hypot(p.y - first.y) > still) {
+            return false;
+        }
+        let (pane, notebook, sheet_id, origin, live) = (d.pane, d.notebook.clone(), d.sheet.clone(), d.origin, d.live_id);
+        let Some(sheet) = self.tablet_sheet(&notebook, &sheet_id) else { return false };
+        let Some(id) = object_at(sheet, first.x, first.y, 4.0 / cam.zoom) else { return false };
+        // The dot it would have made goes (here and live at the others).
+        self.tablet.drawing = None;
+        if let Screen::Notebook(split) = &mut self.screen
+            && let Some(o) = split.pane_mut(pane)
+        {
+            o.pages.live.borrow_mut().remove(&(LOCAL.to_string(), live));
+        }
+        self.select_object(&notebook, &sheet_id, id);
+        // The pen carries it on (lifted where it is, it just stays selected).
+        if let Some(sel) = self.tablet.selection.clone()
+            && let Some(sheet) = self.tablet_sheet(&notebook, &sheet_id)
+        {
+            let boxes = selection_boxes(sheet, &sel.ids);
+            if let Screen::Notebook(split) = &mut self.screen
+                && let Some(o) = split.pane_mut(pane)
+            {
+                o.pages.live_erase(&sheet_id, &sel.ids, &[]);
+            }
+            self.tablet.moving = Some(Moving { pane, sheet: sheet_id, origin, start: (first.x, first.y), scale_mode: false, strokes: Vec::new(), bounds: sel.bounds, dx: 0.0, dy: 0.0, scale: 1.0, turn: None, boxes, frame: sel.frame, widen: None });
+        }
+        self.tablet.pulse = Some((pane, Point::new(first.x + origin.0, first.y + origin.1), std::time::Instant::now()));
+        true
+    }
+
+    /// Selects one picture, graph or typed text box (by id) on `sheet_id`: its frame and grips
+    /// show, and the selection's bar with what it can do.
+    pub(crate) fn select_object(&mut self, notebook: &str, sheet_id: &str, id: String) {
+        let Some(sheet) = self.tablet_sheet(notebook, sheet_id) else { return };
+        let ids = vec![id];
+        let bounds = sheet.bounds_of(&ids);
+        let frame = selection_frame_of(sheet, &ids);
+        let text = one_text_box(sheet, &ids);
+        self.tablet.selection = Some(Selection { notebook: notebook.to_string(), sheet: sheet_id.to_string(), ids, bounds, frame, text });
+    }
+
+    /// A finger held (or a right click) at window point `at` (n0te Tablet): on a picture, graph
+    /// or typed text box it is selected, with its frame, its grips and the selection's bar right
+    /// away, instead of the hold menu (items 6, 8). False: nothing there.
+    pub(crate) fn hold_select(&mut self, at: Point) -> bool {
+        if crate::mode() != crate::Mode::Tablet {
+            return false;
+        }
+        let Some((key, cam, p)) = locate(self, at.x, at.y) else { return false };
+        let Screen::Notebook(split) = &self.screen else { return false };
+        let Some(o) = split.pane(key) else { return false };
+        let notebook = o.id.clone();
+        let Some(placed) = o.pages.sheet_at(p.x, p.y).cloned() else { return false };
+        if self.read_only_nb(&notebook) {
+            return false;
+        }
+        let (lx, ly) = (p.x - placed.rect.x0, p.y - placed.rect.y0);
+        let Some(sheet) = self.tablet_sheet(&notebook, &placed.sheet_id) else { return false };
+        let Some(id) = object_at(sheet, lx, ly, 4.0 / cam.zoom) else { return false };
+        self.select_object(&notebook, &placed.sheet_id, id);
+        true
     }
 
     /// When the hold timers are next due (a resting pen's shape or arrowhead, the magnifier
@@ -2194,6 +2401,38 @@ pub fn knob_at(bounds: &n0te_core::ink::Rect, zoom: f32) -> (f32, f32) {
 /// How far above the selection's frame its turning knob sits (px).
 pub const KNOB_PX: f32 = 30.0;
 
+/// How far the selection's frame lies outside what it holds (px).
+pub const FRAME_PAD_PX: f32 = 6.0;
+
+/// The pen held this long (ms) without moving on a picture, graph or text box selects it.
+pub const HOLD_SELECT_MS: u32 = 500;
+
+/// Whether `ids` is one typed text box (its width can be set, see [`Selection::text`]).
+pub(crate) fn one_text_box(sheet: &Sheet, ids: &[String]) -> bool {
+    matches!(ids, [id] if sheet.text_boxes().iter().any(|t| t.id == *id))
+}
+
+/// The typed text box, picture or graph at sheet point (x, y), topmost first (`tol` sheet points
+/// around counted in for text boxes).
+pub(crate) fn object_at(sheet: &Sheet, x: f32, y: f32, tol: f32) -> Option<String> {
+    let texts = sheet.text_boxes();
+    if let Some(t) = texts.iter().rev().find(|t| t.turned(t.height()).contains(x, y, tol)) {
+        return Some(t.id.clone());
+    }
+    let images = sheet.images();
+    if let Some(i) = images.iter().rev().find(|i| i.turned().contains(x, y, 0.0)) {
+        return Some(i.id.clone());
+    }
+    sheet.plots().iter().rev().find(|p| p.turned().contains(x, y, 0.0)).map(|p| p.id.clone())
+}
+
+/// One turned picture, graph, text box or tape selected (no strokes): its own box as it lies
+/// (see [`Selection::frame`]).
+pub(crate) fn selection_frame_of(sheet: &Sheet, ids: &[String]) -> Option<n0te_core::turn::Turned> {
+    let boxes = selection_boxes(sheet, ids);
+    n0te_core::turn::selection_frame(&boxes, ids.len().saturating_sub(boxes.len()))
+}
+
 /// The selected pictures, graphs, text boxes and tapes as boxes on the page (their outlines
 /// follow the pen while the selection moves or turns).
 fn selection_boxes(sheet: &Sheet, ids: &[String]) -> Vec<n0te_core::turn::Turned> {
@@ -2245,7 +2484,7 @@ impl App {
             if !matches!(self.tablet.tool, Tool::Lasso | Tool::Rect) {
                 self.tablet.tool = Tool::Lasso;
             }
-            self.tablet.selection = Some(Selection { notebook: nb, sheet: p.sheet_id, ids, bounds: n0te_core::ink::Rect::new(x0, y0, x0 + w, y0 + h) });
+            self.tablet.selection = Some(Selection { notebook: nb, sheet: p.sheet_id, ids, bounds: n0te_core::ink::Rect::new(x0, y0, x0 + w, y0 + h), frame: None, text: false });
         }
     }
 
@@ -2267,7 +2506,7 @@ impl App {
             if !matches!(self.tablet.tool, Tool::Lasso | Tool::Rect) {
                 self.tablet.tool = Tool::Lasso;
             }
-            self.tablet.selection = Some(Selection { notebook: nb, sheet: p.sheet_id, ids: vec![id], bounds: n0te_core::ink::Rect::new(x0, y0, x0 + w, y0 + h) });
+            self.tablet.selection = Some(Selection { notebook: nb, sheet: p.sheet_id, ids: vec![id], bounds: n0te_core::ink::Rect::new(x0, y0, x0 + w, y0 + h), frame: None, text: false });
         }
     }
 
@@ -2299,7 +2538,10 @@ impl App {
             (Some((blob, page)), Some(pdf)) => Some(crate::snip::PdfPart { pdf, blob: blob.clone(), page: *page, turns: spec.turns, width: spec.width, base: spec.base_height(), bands: spec.bands() }),
             _ => None,
         };
-        let job = crate::snip::Job { region: r, scale: crate::snip::scale_for(r.width(), r.height()), strokes, images, tapes, texts, pdf };
+        // The page's paper under it, as the settings say (pkg S: "Ausschnitt" and "Als Bild" each).
+        let with_paper = if to_file { self.settings.picture_paper } else { self.settings.snip_paper };
+        let paper = (with_paper && pdf.is_none()).then(|| n0te_core::paper::ruling(spec.background, spec.spacing, (!placed.is_board()).then(|| (placed.rect.width(), placed.rect.height())), r));
+        let job = crate::snip::Job { region: r, scale: crate::snip::scale_for(r.width(), r.height()), strokes, images, tapes, texts, pdf, paper };
         self.say(crate::i18n::tr(if to_file { "Bild wird erstellt …" } else { "Ausschnitt wird aufgenommen …" }));
         let (tx, rx) = iced::futures::channel::oneshot::channel();
         std::thread::spawn(move || {

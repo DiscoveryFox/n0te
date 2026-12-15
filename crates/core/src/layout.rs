@@ -131,6 +131,37 @@ pub fn layout(visible: &[OutlineRow], all: &[OutlineRow], opt: Options) -> Layou
     out
 }
 
+/// The zoom for a jump to a page (the outline): zoomed in so that the page is at least `want`
+/// times as big as the whole page fitting the view (`view_w` × `view_h` pixels, the page
+/// `page_w` × `page_h` points), never zoomed out; `want` 0 (or less): the zoom stays. Zoomed far
+/// out, a page tapped in the outline is then readable; at the usual zooms nothing changes.
+pub fn jump_zoom(want: f32, view_w: f32, view_h: f32, page_w: f32, page_h: f32, zoom: f32) -> f32 {
+    if want <= 0.0 || view_w <= 0.0 || view_h <= 0.0 || page_w <= 0.0 || page_h <= 0.0 {
+        return zoom;
+    }
+    zoom.max(want.min(1.0) * (view_w / page_w).min(view_h / page_h))
+}
+
+/// Which of the main pages (`pages`: top and bottom of each, in order) is the current one in a
+/// view showing `top`..`bottom` (page points): the first, from the top, of which at least half
+/// shows or that fills at least half the view. Zoomed in that is the page in the middle of the
+/// view; zoomed far out, with several pages in view, it is the page at the top (where a jump
+/// from the outline puts a page), not the one that happens to be in the middle. Else the page
+/// nearest the middle of the view; None without pages.
+pub fn current_page(pages: &[(f32, f32)], top: f32, bottom: f32) -> Option<usize> {
+    let view = (bottom - top).max(1e-3);
+    let shows = |&(t, b): &(f32, f32)| {
+        let seen = (b.min(bottom) - t.max(top)).max(0.0);
+        seen > 0.0 && (seen >= (b - t) * 0.5 || seen >= view * 0.5)
+    };
+    if let Some(i) = pages.iter().position(shows) {
+        return Some(i);
+    }
+    let mid = (top + bottom) / 2.0;
+    let off = |&(t, b): &(f32, f32)| if mid < t { t - mid } else if mid > b { mid - b } else { 0.0 };
+    (0..pages.len()).min_by(|&a, &b| off(&pages[a]).total_cmp(&off(&pages[b])))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -163,5 +194,38 @@ mod tests {
         let folded = layout(&nb.outline(false), &nb.outline(true), Options::default());
         assert_eq!(folded.sheets.last().unwrap().number, 3);
         assert_eq!(folded.sheets.iter().filter(|p| p.side == 0).count(), 2);
+    }
+
+    #[test]
+    fn the_current_page_is_the_one_at_the_top_when_zoomed_out_and_the_middle_one_zoomed_in() {
+        // Pages 842 tall with 40 between them.
+        let pages: Vec<(f32, f32)> = (0..10).map(|i| (i as f32 * 882.0, i as f32 * 882.0 + 842.0)).collect();
+        // Zoomed far out (the view shows about five pages), page 3 just jumped to (at the top):
+        // page 3, though page 5 is in the middle.
+        let top = 3.0 * 882.0 - 28.0;
+        assert_eq!(current_page(&pages, top, top + 4400.0), Some(3));
+        // Scrolled on so that most of page 3 is gone above: page 4.
+        let top = 3.0 * 882.0 + 600.0;
+        assert_eq!(current_page(&pages, top, top + 4400.0), Some(4));
+        // Zoomed in (a third of a page in view): the page in view, also across a page edge.
+        assert_eq!(current_page(&pages, 2.0 * 882.0 + 100.0, 2.0 * 882.0 + 380.0), Some(2));
+        assert_eq!(current_page(&pages, 2.0 * 882.0 + 760.0, 2.0 * 882.0 + 1040.0), Some(3), "most of the view is page 3");
+        assert_eq!(current_page(&pages, 2.0 * 882.0 + 600.0, 2.0 * 882.0 + 900.0), Some(2), "most of the view is page 2");
+        // Between pages, past the end: the nearest.
+        assert_eq!(current_page(&pages, 9000.0, 9200.0), Some(9));
+        assert_eq!(current_page(&[], 0.0, 100.0), None);
+    }
+
+    #[test]
+    fn a_jump_zooms_in_to_the_size_asked_for_never_out() {
+        // An A4 page in a 1200 × 842 px view at zoom 0.2: the whole page fits at 1.0 (its
+        // height), three quarters of that asked for.
+        assert!((jump_zoom(0.75, 1200.0, 842.0, 595.0, 842.0, 0.2) - 0.75).abs() < 1e-4);
+        // A tall view (a tablet): its width decides.
+        assert!((jump_zoom(0.5, 1190.0, 2000.0, 595.0, 842.0, 0.2) - 1.0).abs() < 1e-4);
+        // Already bigger: the zoom stays; switched off: too.
+        assert_eq!(jump_zoom(0.75, 1200.0, 842.0, 595.0, 842.0, 2.0), 2.0);
+        assert_eq!(jump_zoom(0.0, 1200.0, 842.0, 595.0, 842.0, 0.2), 0.2);
+        assert!((jump_zoom(3.0, 1200.0, 842.0, 595.0, 842.0, 0.2) - 1.0).abs() < 1e-4, "at most the whole page");
     }
 }

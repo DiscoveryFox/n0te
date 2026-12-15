@@ -23,6 +23,8 @@ pub struct Job {
     /// Text boxes (a text page's body too).
     pub texts: Vec<TextPiece>,
     pub pdf: Option<PdfPart>,
+    /// The page's paper (its squares, lines or dots) under all of it; None: white.
+    pub paper: Option<n0te_core::paper::Ruling>,
 }
 
 /// A text box on a cut-out: its top-left corner, width and letter size (page points), its angle
@@ -69,11 +71,14 @@ pub fn render(job: Job) -> Result<Picture, String> {
     let (pw, ph) = ((r.width() * s).round().max(1.0) as u32, (r.height() * s).round().max(1.0) as u32);
     let mut pix = tiny_skia::Pixmap::new(pw, ph).ok_or_else(|| "zu groß".to_string())?;
     pix.fill(tiny_skia::Color::WHITE);
+    // Page points → pixels of the cut-out.
+    let t = tiny_skia::Transform::from_translate(-r.x0, -r.y0).post_scale(s, s);
+    if let Some(paper) = &job.paper {
+        draw_paper(&mut pix, paper, t, s);
+    }
     if let Some(p) = &job.pdf {
         draw_pdf(&mut pix, p, r, s);
     }
-    // Page points → pixels of the cut-out.
-    let t = tiny_skia::Transform::from_translate(-r.x0, -r.y0).post_scale(s, s);
     for (b, bytes) in &job.images {
         let Some(img) = decode(bytes) else { continue };
         let (iw, ih) = (img.width() as f32, img.height() as f32);
@@ -105,6 +110,37 @@ pub fn render(job: Job) -> Result<Picture, String> {
     }
     crate::inkpic::paint_strokes(&mut pix, job.strokes.iter().map(|(p, b)| (p.as_slice(), b)), t, s);
     Ok(Picture { pixmap: pix, w_pt: r.width(), h_pt: r.height() })
+}
+
+/// The page's paper ruling (core `paper::ruling`) at the cut-out's scale: its lines at least a
+/// pixel wide, so they show in a picture of any size.
+fn draw_paper(pix: &mut tiny_skia::Pixmap, paper: &n0te_core::paper::Ruling, t: tiny_skia::Transform, s: f32) {
+    use n0te_core::paper as pp;
+    let colour = |argb: u32| {
+        let c = crate::pages::argb(argb);
+        tiny_skia::Color::from_rgba(c.r, c.g, c.b, c.a).unwrap_or(tiny_skia::Color::BLACK)
+    };
+    let mut paint = tiny_skia::Paint { anti_alias: true, ..Default::default() };
+    for (lines, argb, w) in [(&paper.lines, pp::LINE_ARGB, pp::LINE_W), (&paper.margins, pp::MARGIN_ARGB, pp::MARGIN_W)] {
+        let mut pb = tiny_skia::PathBuilder::new();
+        for l in lines.iter() {
+            pb.move_to(l[0], l[1]);
+            pb.line_to(l[2], l[3]);
+        }
+        if let Some(path) = pb.finish() {
+            paint.set_color(colour(argb));
+            let stroke = tiny_skia::Stroke { width: w.max(1.0 / s), ..Default::default() };
+            pix.stroke_path(&path, &paint, &stroke, t, None);
+        }
+    }
+    let mut pb = tiny_skia::PathBuilder::new();
+    for &(x, y) in &paper.dots {
+        pb.push_circle(x, y, pp::DOT_R.max(0.6 / s));
+    }
+    if let Some(path) = pb.finish() {
+        paint.set_color(colour(pp::DOT_ARGB));
+        pix.fill_path(&path, &paint, tiny_skia::FillRule::Winding, t, None);
+    }
 }
 
 /// A text box's lines (plain, headings bold and larger) laid out at the cut-out's scale into a
@@ -228,7 +264,7 @@ mod tests {
     fn ink_and_tapes_land_in_the_picture_on_white() {
         let line: Vec<InkPoint> = (0..20).map(|i| InkPoint { x: 10.0 + i as f32 * 4.0, y: 20.0, pressure: 0.5, t_ms: i * 8 }).collect();
         let brush = Brush { width: 3.0, thinning: 0.0, color: 0xFF00_0000, kind: 0 };
-        let job = Job { region: Rect::new(0.0, 0.0, 100.0, 60.0), scale: 2.0, strokes: vec![(line, brush)], images: Vec::new(), tapes: vec![([0.0, 40.0, 100.0, 40.0, 100.0, 60.0, 0.0, 60.0], 0xFFFF_0000)], texts: Vec::new(), pdf: None };
+        let job = Job { region: Rect::new(0.0, 0.0, 100.0, 60.0), scale: 2.0, strokes: vec![(line, brush)], images: Vec::new(), tapes: vec![([0.0, 40.0, 100.0, 40.0, 100.0, 60.0, 0.0, 60.0], 0xFFFF_0000)], texts: Vec::new(), pdf: None, paper: None };
         let p = render(job).unwrap();
         assert_eq!((p.pixmap.width(), p.pixmap.height()), (200, 120));
         let px = |x: u32, y: u32| p.pixmap.pixel(x, y).map(|c| (c.red(), c.green(), c.blue())).unwrap();
@@ -240,9 +276,28 @@ mod tests {
     }
 
     #[test]
+    fn the_pages_paper_goes_under_a_cut_out_when_asked() {
+        use n0te_core::notebook::Background;
+        // Squares 17 pt apart, a cut-out (10..60, 10..60) of an A4 page at 4 px per point.
+        let region = Rect::new(10.0, 10.0, 60.0, 60.0);
+        let paper = n0te_core::paper::ruling(Background::Grid, 17.0, Some((595.0, 842.0)), region);
+        let job = |paper| Job { region, scale: 4.0, strokes: Vec::new(), images: Vec::new(), tapes: Vec::new(), texts: Vec::new(), pdf: None, paper };
+        let with = render(job(Some(paper))).unwrap();
+        let px = |p: &Picture, x: f32, y: f32| p.pixmap.pixel(((x - 10.0) * 4.0) as u32, ((y - 10.0) * 4.0) as u32).map(|c| (c.red(), c.green(), c.blue())).unwrap();
+        // On the line x = 17 (and y = 34): the light blue-grey; between lines white.
+        let on = px(&with, 17.0, 25.0);
+        assert!(on != (255, 255, 255) && on.2 > on.0, "a square's line: {on:?}");
+        assert_ne!(px(&with, 40.0, 34.0), (255, 255, 255));
+        assert_eq!(px(&with, 25.0, 25.0), (255, 255, 255), "between the lines");
+        // Without: white all over (the cut-out fits on any page).
+        let without = render(job(None)).unwrap();
+        assert!(without.pixmap.pixels().iter().all(|c| c.red() == 255 && c.green() == 255 && c.blue() == 255));
+    }
+
+    #[test]
     fn text_boxes_are_written_into_the_cut_out() {
         let text = TextPiece { x: 5.0, y: 5.0, w: 90.0, size: 14.0, angle: 0.0, text: "# Titel\nHallo Welt".into() };
-        let job = Job { region: Rect::new(0.0, 0.0, 100.0, 60.0), scale: 2.0, strokes: Vec::new(), images: Vec::new(), tapes: Vec::new(), texts: vec![text], pdf: None };
+        let job = Job { region: Rect::new(0.0, 0.0, 100.0, 60.0), scale: 2.0, strokes: Vec::new(), images: Vec::new(), tapes: Vec::new(), texts: vec![text], pdf: None, paper: None };
         let p = render(job).unwrap();
         // Where the machine has fonts (fontconfig finds none in a bare container): dark letters.
         let has_fonts = iced::advanced::graphics::text::font_system().write().map(|mut f| f.raw().db().faces().count() > 1).unwrap_or(false);

@@ -39,6 +39,11 @@ struct Overlay {
     lasso: Option<Vec<Point>>,
     /// The selection's frame in page coordinates.
     frame: Option<Rect>,
+    /// One turned thing selected: its frame as it lies (page coordinates; the knob beyond the
+    /// side that is its top).
+    turned: Option<n0te_core::turn::Turned>,
+    /// One typed text box selected: the grip that sets its width (page coordinates).
+    width_grip: Option<(f32, f32)>,
     /// The selection while the pen moves, scales or turns it: its frame and its boxes'
     /// outlines (page coordinates).
     moving: Option<([(f32, f32); 4], Vec<[(f32, f32); 4]>)>,
@@ -141,6 +146,13 @@ impl canvas::Program<Message> for Overlay {
                 b.close();
             })
         };
+        if let Some((x, y)) = self.width_grip.filter(|_| self.moving.is_none()) {
+            // A text box's width: a small upright pill on the middle of its right side.
+            let c = at(x, y);
+            let pill = Path::rounded_rectangle(Point::new(c.x - 5.0, c.y - 12.0), Size::new(10.0, 24.0), 5.0.into());
+            frame.fill(&pill, Color::WHITE);
+            frame.stroke(&pill, Stroke::default().with_color(accent).with_width(1.5));
+        }
         if let Some((f, ghosts)) = &self.moving {
             // Where the selection goes: its frame and its pictures', graphs' and text boxes' outlines.
             frame.stroke(&quad(f), dashed(accent, 1.5, &[6.0, 4.0]));
@@ -149,6 +161,18 @@ impl canvas::Program<Message> for Overlay {
                 frame.fill(&q, Color { a: 0.08, ..accent });
                 frame.stroke(&q, Stroke::default().with_color(accent).with_width(1.2));
             }
+        } else if let Some(t) = self.turned {
+            let zoom = self.camera.zoom;
+            let g = t.grown(super::FRAME_PAD_PX / zoom);
+            let q = quad(&g.corners());
+            frame.fill(&q, Color { a: 0.06, ..accent });
+            frame.stroke(&q, Stroke::default().with_color(accent).with_width(1.5));
+            let (top, knob) = g.knob(super::KNOB_PX / zoom);
+            let (top, knob) = (at(top.0, top.1), at(knob.0, knob.1));
+            frame.stroke(&Path::line(top, knob), Stroke::default().with_color(accent).with_width(1.2));
+            frame.fill(&Path::circle(knob, 11.0), Color::WHITE);
+            frame.stroke(&Path::circle(knob, 11.0), Stroke::default().with_color(accent).with_width(1.5));
+            frame.fill(&Path::circle(knob, 5.5), accent);
         } else if let Some(r) = self.frame {
             let a = at(r.x0, r.y0);
             let b = at(r.x1, r.y1);
@@ -346,6 +370,16 @@ fn view<'a>(app: &'a App, t: &'a Tablet, o: &'a Open) -> Option<Element<'a, Mess
         let (x0, y0) = (placed.placed.rect.x0, placed.placed.rect.y0);
         Some(Rect::new(r.x0 + x0, r.y0 + y0, r.x1 + x0, r.y1 + y0))
     });
+    let width_grip = t.selection.as_ref().filter(|s| s.notebook == o.id).and_then(|s| {
+        let (x, y) = s.width_grip(o.camera.zoom)?;
+        let r = o.pages.pages.iter().find(|p| p.placed.sheet_id == s.sheet)?.placed.rect;
+        Some((x + r.x0, y + r.y0))
+    });
+    let turned = t.selection.as_ref().filter(|s| s.notebook == o.id).and_then(|s| {
+        let f = s.frame?;
+        let r = o.pages.pages.iter().find(|p| p.placed.sheet_id == s.sheet)?.placed.rect;
+        Some(n0te_core::turn::Turned { x: f.x + r.x0, y: f.y + r.y0, ..f })
+    });
     // Hovering: a ring as big as the eraser (eraser) or the line (pens), not while writing.
     let hover = t.hover.filter(|(k, _)| *k == o.key && !t.busy()).map(|(_, p)| {
         let r = match t.tool {
@@ -391,7 +425,7 @@ fn view<'a>(app: &'a App, t: &'a Tablet, o: &'a Open) -> Option<Element<'a, Mess
     if lasso.is_none() && frame.is_none() && moving.is_none() && ruler.is_none() && compass.is_none() && ghost.is_none() && space.is_none() && loupe.is_none() && flow.is_none() && pulse.is_none() {
         return marks;
     }
-    let drawn: Element<'a, Message> = canvas::Canvas::new(Overlay { camera: o.camera, lasso, frame, moving, ruler, compass, ink: crate::pages::argb(t.ink() | 0xFF00_0000), ghost, space, loupe, flow, opacity: t.instrument_opacity, pulse }).width(Length::Fill).height(Length::Fill).into();
+    let drawn: Element<'a, Message> = canvas::Canvas::new(Overlay { camera: o.camera, lasso, frame, turned, width_grip, moving, ruler, compass, ink: crate::pages::argb(t.ink() | 0xFF00_0000), ghost, space, loupe, flow, opacity: t.instrument_opacity, pulse }).width(Length::Fill).height(Length::Fill).into();
     Some(match marks {
         Some(m) => iced::widget::stack![drawn, m].into(),
         None => drawn,

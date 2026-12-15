@@ -1530,6 +1530,17 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("„Teilen“ packt alles in eine Datei und öffnet das Teilen-Menü (WhatsApp, Mail, AirDrop). Sie enthält Bilder deiner Notizen: schick sie nur, wem du sie zeigen willst.", "\"Share\" packs everything into one file and opens the share sheet (WhatsApp, Mail, AirDrop). It holds pictures of your notes: send it only to someone you want to show them to."),
     ("„Teilen“ packt alles in eine Zip-Datei in Downloads und öffnet den Ordner: dann z. B. in WhatsApp oder eine Mail ziehen. Sie enthält Bilder deiner Notizen: schick sie nur, wem du sie zeigen willst.", "\"Share\" packs everything into a zip file in Downloads and opens the folder: then drag it into WhatsApp or an e-mail, for example. It holds pictures of your notes: send it only to someone you want to show them to."),
     ("Für Fehler, die nur bei dir auftreten: einschalten, den Fehler auslösen, Protokoll teilen.", "For problems that only you have: switch it on, make the problem happen, share the record."),
+    // pkg S
+    ("Sprung aus der Gliederung", "Jumping from the outline"),
+    ("Weit herausgezoomt zoomt ein Klick auf eine Seite in der Gliederung hinein, bis die Seite mindestens so groß ist (100 %: die ganze Seite füllt die Ansicht). Das Beispiel zeigt es.", "Zoomed far out, clicking a page in the outline zooms in until the page is at least this big (100 %: the whole page fills the view). The sample shows it."),
+    ("Mindestens so groß", "At least this big"),
+    ("Aus: Zoom bleibt", "Off: the zoom stays"),
+    ("{} % der ganzen Seite", "{} % of the whole page"),
+    ("Bilder einer Seite", "Pictures of a page"),
+    ("Ausschnitt mit Hintergrund", "Cut-out with the paper"),
+    ("Kästchen, Linien oder Punkte der Seite im Ausschnitt (aus: weiß, passt auf jede Seite)", "The page's squares, lines or dots in the cut-out (off: white, fits on any page)"),
+    ("„Als Bild“ mit Hintergrund", "“As picture” with the paper"),
+    ("Kästchen, Linien oder Punkte der Seite im Bild einer Auswahl", "The page's squares, lines or dots in the picture of a selection"),
 ];
 
 /// German texts that need other English words in some places: (context, German, English),
