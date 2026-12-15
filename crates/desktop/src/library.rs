@@ -46,7 +46,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
             Pick::Folder(f) if !searching => shelf::subfolders(&rows, f).len(),
             _ => 0,
         };
-        (shelf::shown(&app.entries, &s.pick, &s.query, s.sort).len(), tiles)
+        let n = if s.pick == Pick::Shared && !searching { app.shared_with_me.len() } else { shelf::shown(&app.entries, &s.pick, &s.query, s.sort).len() };
+        (n, tiles)
     };
     let main = column![shelf::toolbar(app, count, folders), responsive(move |size| body(app, size.width))];
     let mut layers = iced::widget::Stack::new().push(main).width(Length::Fill).height(Length::Fill);
@@ -69,7 +70,20 @@ pub fn view(app: &App) -> Element<'_, Message> {
         layers = layers.push(container(iced::widget::opaque(shelf::sidebar(app))).height(Length::Fill));
     }
     middle = middle.push(container(layers).width(Length::Fill).height(Length::Fill).style(theme::chrome));
-    column![head(app), container(Space::new()).height(1).width(Length::Fill).style(theme::hairline), middle].into()
+    let mut page = column![head(app), container(Space::new()).height(1).width(Length::Fill).style(theme::hairline)];
+    // Joining: connecting, or waiting for the owner to let us in (it may take a while).
+    if let Some(busy) = &app.join_busy {
+        page = page.push(container(text(busy.clone()).size(14).color(theme::p().accent)).padding([8, 28]).width(Length::Fill).style(theme::group));
+    }
+    // Someone at the door of one of our notebooks: let in or turn away right here (it waited
+    // unseen until that notebook was opened).
+    for g in &app.waiting {
+        let title = app.entries.iter().find(|e| e.id == g.notebook).map_or("…", |e| e.title.as_str());
+        let words = text(trf("{} möchte in „{}“", &[&g.name, &fit(title, 40)])).size(14).color(theme::p().text).width(Length::Fill);
+        let knock = row![words, ui::btn(tr("Nein"), Kind::Quiet).on_press(Message::Admit(g.device.clone(), false)), ui::btn(tr("Herein"), Kind::Primary).on_press(Message::Admit(g.device.clone(), true))].spacing(8).align_y(Alignment::Center);
+        page = page.push(container(knock).padding([8, 28]).width(Length::Fill).style(theme::group));
+    }
+    page.push(middle).into()
 }
 
 /// The head: the wordmark, then (flowing to a second line in a narrow window) the sync chip, an
@@ -182,6 +196,11 @@ fn body(app: &App, width: f32) -> Element<'_, Message> {
     }
     if s.pick == Pick::Home && !searching {
         start(app, &mut items, cols, cell);
+    } else if s.pick == Pick::Shared && !searching {
+        items.extend(shared_rows(app, false));
+        if app.shared_with_me.is_empty() {
+            items.push(text(tr("Noch nichts. Eine Einladung öffnen: oben „Einladung“.")).size(14).color(theme::p().muted).into());
+        }
     } else {
         let rows = shelf::folder_rows(app.entries.iter().map(|e| e.folder.as_str()), s.empty.iter().map(String::as_str));
         let subfolders: Vec<&FolderRow> = match &s.pick {
@@ -230,6 +249,12 @@ fn start<'a>(app: &'a App, items: &mut Vec<Element<'a, Message>>, cols: usize, c
         items.push(shelf::section_head("Zuletzt geöffnet", tr("Zuletzt geöffnet"), None));
         items.push(side_scroll(iced::widget::Row::with_children(recent(app).into_iter().map(|e| card(app, e, true, 150.0, true))).spacing(16)));
     }
+    // Shared with me, where one can join now (the owner is in it, or reachable).
+    let now = shared_rows(app, true);
+    if !now.is_empty() {
+        items.push(shelf::section_head("Geteilt mit mir", tr("Geteilt mit mir"), Some(now.len())));
+        items.extend(now);
+    }
     let pins = shelf::shown(&app.entries, &Pick::Pinned, "", s.sort);
     if !pins.is_empty() {
         items.push(shelf::section_head("Angeheftet", tr("Angeheftet"), Some(pins.len())));
@@ -246,6 +271,51 @@ fn start<'a>(app: &'a App, items: &mut Vec<Element<'a, Message>>, cols: usize, c
         items.push(shelf::section_head("Ohne Ordner", tr("Ohne Ordner"), Some(loose.len())));
         notebooks(app, items, loose, false, cols, cell);
     }
+}
+
+/// "Geteilt mit mir": notebooks others shared with us, in the engine's order (the owner in it
+/// now first, then reachable ones, then the rest, taken back last); `now`: only those that can
+/// be joined now.
+pub(crate) fn shared_rows(app: &App, now: bool) -> Vec<Element<'_, Message>> {
+    app.shared_with_me.iter().filter(|j| !now || (j.online && !j.revoked)).map(|j| shared_row(app, j)).collect()
+}
+
+/// One notebook shared with us: its title, from whom, the rights, whether it can be joined now;
+/// "Beitreten" (the owner is there) or "Öffnen" (the copy here), taken back ones greyed.
+fn shared_row<'a>(app: &'a App, j: &'a crate::live::SharedNb) -> Element<'a, Message> {
+    let p = theme::p();
+    let here = app.entries.iter().find(|e| e.id == j.notebook);
+    let title = here.map(|e| e.title.clone()).unwrap_or_else(|| j.title.clone());
+    let state = if j.revoked {
+        tr("zurückgenommen").to_string()
+    } else if j.live {
+        trf("{} ist gerade drin", &[&j.owner_name])
+    } else if j.online {
+        tr("erreichbar").to_string()
+    } else {
+        tr("gerade nicht erreichbar").to_string()
+    };
+    let facts = format!("{} · {} · {}", trf("von {}", &[&j.owner_name]), if j.write { tr("schreiben") } else { tr("nur lesen") }, state);
+    let on = j.online && !j.revoked;
+    let dot = container(Space::new()).width(8).height(8).style(move |_| container::Style {
+        background: Some((if j.live { p.accent } else if on { theme::alpha(p.accent, 0.55) } else { theme::alpha(p.muted, 0.6) }).into()),
+        border: iced::Border { radius: 4.0.into(), ..Default::default() },
+        ..Default::default()
+    });
+    let words = column![
+        text(fit(&title, 48)).size(15).font(theme::SANS_MEDIUM).color(if j.revoked { p.muted } else { p.text }),
+        text(facts).size(12).color(p.muted),
+    ]
+    .spacing(2)
+    .width(Length::Fill);
+    let action: Element<'a, Message> = match (here, j.revoked) {
+        (None, false) => text(tr("kommt noch …")).size(13).color(p.muted).into(),
+        (None, true) => ui::btn(tr("Aus der Liste"), Kind::Quiet).on_press(Message::LeaveShared(j.invite.clone())).into(),
+        (Some(_), true) => row![ui::btn(tr("Aus der Liste"), Kind::Quiet).on_press(Message::LeaveShared(j.invite.clone())), ui::btn(tr("Öffnen"), Kind::Secondary).on_press(Message::Open(j.notebook.clone()))].spacing(6).into(),
+        (Some(_), false) if on => ui::btn(tr("Beitreten"), Kind::Primary).on_press(Message::Open(j.notebook.clone())).into(),
+        (Some(_), false) => ui::btn(tr("Öffnen"), Kind::Secondary).on_press(Message::Open(j.notebook.clone())).into(),
+    };
+    container(row![dot, words, action].spacing(12).align_y(Alignment::Center)).padding([10, 14]).width(Length::Fill).style(theme::group).into()
 }
 
 /// A row that scrolls sideways: its scrollbar shows only while the pointer is over it.
