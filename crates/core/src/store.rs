@@ -493,10 +493,11 @@ impl Library {
         Ok(())
     }
 
-    /// The blobs of every image on the notebook's sheets (sync wants them, bundles carry them).
+    /// The blobs of every image on the notebook's sheets, web pages' pictures too (sync wants
+    /// them, bundles carry them).
     pub fn image_blobs(&self, notebook: &str) -> Vec<String> {
         let Ok(nb) = self.load_notebook(notebook) else { return Vec::new() };
-        let mut out: Vec<String> = nb.sheet_order().iter().filter_map(|s| self.load_sheet(notebook, s).ok()).flat_map(|s| s.images().into_iter().map(|i| i.blob)).collect();
+        let mut out: Vec<String> = nb.sheet_order().iter().filter_map(|s| self.load_sheet(notebook, s).ok()).flat_map(|s| s.images_with_web().into_iter().map(|i| i.blob)).collect();
         out.sort();
         out.dedup();
         out

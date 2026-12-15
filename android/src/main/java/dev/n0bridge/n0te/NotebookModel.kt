@@ -147,6 +147,14 @@ class SheetState(val id: String) {
     /** Counts the sheet's changes (the outline's page pictures are drawn anew when it moves on). */
     var version = 0; private set
 
+    /** A live web page's last picture (core `Sheet::web_snapshot`; read again when the sheet changed). */
+    fun webSnap(): uniffi.n0te_ffi.FfiImage? {
+        if (webSnapAt != version) { webSnapAt = version; webSnapIs = runCatching { handle?.webSnapshot() }.getOrNull() }
+        return webSnapIs
+    }
+    private var webSnapAt = -1
+    private var webSnapIs: uniffi.n0te_ffi.FfiImage? = null
+
     /** Something drawn changed: the ink's chunks with changed strokes are recorded anew when they show. */
     fun invalidateNode() {
         version++
@@ -978,6 +986,36 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
     private fun withEdit(st: SheetState, f: (SheetHandle) -> Unit) {
         if (st.handle != null) dirty += st.id
         withHandle(st, f)
+    }
+
+    // --- live web pages (LivePages) -------------------------------------------------------------
+
+    /** Stores [jpeg] as web page [sheetId]'s picture over its [w] × [h] page (no undo step). */
+    fun setWebSnapshot(sheetId: String, jpeg: ByteArray, w: Float, h: Float, then: () -> Unit = {}) {
+        val st = state(sheetId)
+        withEdit(st) { hd ->
+            N0te.background({ hd.setWebSnapshot(N0te.library.putBlob(jpeg), w, h) }) { r ->
+                if (r.getOrDefault(false)) { st.invalidateNode(); markDirty(sheetId); onChanged() }
+                then()
+            }
+        }
+    }
+
+    /** Web page [node] shows [url] now: "Adresse ändern" as a page-history step ([step]), or where it went inside, quietly. */
+    fun setWebUrl(node: String, url: String, step: Boolean) {
+        if (step) pageEdit({ nb.setWebUrl(node, url, true) }) {}
+        else N0te.background({ nb.setWebUrl(node, url, false); nb.save(); SyncHub.notifyChanged(nb.id()) }) { if (it.isSuccess) refreshOutline() }
+    }
+
+    /** "Als Bild festhalten": web page [node] becomes an ordinary page, its last picture an ordinary picture on it. */
+    fun freezeWeb(node: String, sheetId: String, then: () -> Unit = {}) {
+        val st = state(sheetId)
+        withEdit(st) { hd ->
+            N0te.background({ hd.freezeWebSnapshot() }) { r ->
+                if (r.isSuccess) { st.handle?.let { h -> st.images = runCatching { h.images() }.getOrDefault(st.images) }; st.invalidateNode(); markDirty(sheetId) }
+                pageEdit({ nb.unweb(node) }) { then() }
+            }
+        }
     }
 
     // --- structure ---------------------------------------------------------------------------

@@ -959,7 +959,7 @@ impl App {
             return self.tablet.pen_test.as_ref().and_then(|t| t.area()).into_iter().collect();
         }
         let Screen::Notebook(s) = &self.screen else { return Vec::new() };
-        if self.palette.is_some() || self.show_settings || self.show_help || self.history.is_some() || self.share.is_some() || self.page_panel || self.show_pdf_import || self.picture.open || self.plot_edit.is_some() || self.chrome.menu.is_some() || self.export.is_some() || s.menu.is_some() || self.bar_edit.open {
+        if self.palette.is_some() || self.show_settings || self.show_help || self.history.is_some() || self.share.is_some() || self.page_panel || self.show_pdf_import || self.picture.open || self.plot_edit.is_some() || self.chrome.menu.is_some() || self.export.is_some() || s.menu.is_some() || self.bar_edit.open || crate::webpages::asking(self) {
             return Vec::new();
         }
         let areas = s.panes.iter().filter(|o| o.text_page.as_ref().is_none_or(|t| t.docked) && !crate::slides::menu_open(o)).map(crate::slides::screen_rect).collect();
@@ -967,7 +967,7 @@ impl App {
         let mut areas = self.without_loupe_controls(areas);
         let toast = crate::library::toast_rect(self, self.window);
         // (Presenting: no outline, no chips; its controls where they float over the slide.)
-        let shown = s.panes.iter().filter(|o| !crate::slides::presents(o)).flat_map(|o| crate::editor::floating(self, s, o));
+        let shown = s.panes.iter().filter(|o| !crate::slides::presents(o)).flat_map(|o| crate::editor::floating(self, s, o).into_iter().chain(crate::webpages::bar_rects(o)));
         // The text box being typed into, with its grips to move it and to set its width: the pen
         // taps and drags there like a finger instead of writing over it (pkg S, item 26).
         let typing = self.editing.as_ref().and_then(|e| {

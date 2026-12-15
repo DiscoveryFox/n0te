@@ -760,7 +760,7 @@ struct Split<'a> {
 fn split_page<'a>(file: &File<'a>, p: SplitPage<'a, '_>, page: &mut Dict<'a>, res: &mut Dict<'a>, alloc: &mut dyn FnMut() -> u32, seen: &mut HashSet<u32>) -> Result<Split<'a>> {
     let total: f32 = p.gaps.iter().map(|g| g.1).sum();
     // The same bands the apps draw (`at` is measured on the page as it is in this PDF).
-    let spec = SheetSpec { width: p.width as f32, height: p.height as f32 + total, background: Background::Blank, spacing: 0.0, pdf: None, gaps: p.gaps.to_vec(), turns: 0 };
+    let spec = SheetSpec { width: p.width as f32, height: p.height as f32 + total, background: Background::Blank, spacing: 0.0, pdf: None, gaps: p.gaps.to_vec(), turns: 0, web: None };
     let bands = spec.bands();
 
     // Grow the page downwards as displayed: move the edge of the box that is the bottom on screen

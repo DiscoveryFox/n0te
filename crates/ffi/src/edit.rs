@@ -526,7 +526,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("n0te-ffi-edit-{}", n0te_core::ids::new_id(5)));
         let lib = NoteLibrary::open(dir.to_string_lossy().into_owned()).unwrap();
         let nb = lib.create_notebook("x".into()).unwrap();
-        let spec = crate::FfiSheetSpec { width: 595.0, height: 842.0, background: crate::FfiBackground::Blank, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![], turns: 0 };
+        let spec = crate::FfiSheetSpec { width: 595.0, height: 842.0, background: crate::FfiBackground::Blank, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![], turns: 0, web_url: None };
         let ids = nb.add_sheet(None, 0, spec).unwrap();
         let sheet: Arc<SheetHandle> = nb.clone().open_sheet(ids[1].clone()).unwrap();
         let pack = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
@@ -552,7 +552,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("n0te-ffi-scribble-{}", n0te_core::ids::new_id(5)));
         let lib = NoteLibrary::open(dir.to_string_lossy().into_owned()).unwrap();
         let nb = lib.create_notebook("x".into()).unwrap();
-        let spec = crate::FfiSheetSpec { width: 595.0, height: 842.0, background: crate::FfiBackground::Blank, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![], turns: 0 };
+        let spec = crate::FfiSheetSpec { width: 595.0, height: 842.0, background: crate::FfiBackground::Blank, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![], turns: 0, web_url: None };
         let ids = nb.add_sheet(None, 0, spec).unwrap();
         let sheet: Arc<SheetHandle> = nb.clone().open_sheet(ids[1].clone()).unwrap();
         let pack = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
@@ -583,7 +583,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("n0te-ffi-many-{}", n0te_core::ids::new_id(5)));
         let lib = NoteLibrary::open(dir.to_string_lossy().into_owned()).unwrap();
         let nb = lib.create_notebook("x".into()).unwrap();
-        let spec = crate::FfiSheetSpec { width: 595.0, height: 842.0, background: crate::FfiBackground::Blank, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![], turns: 0 };
+        let spec = crate::FfiSheetSpec { width: 595.0, height: 842.0, background: crate::FfiBackground::Blank, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![], turns: 0, web_url: None };
         let ids = nb.add_sheet(None, 0, spec).unwrap();
         let sheet: Arc<SheetHandle> = nb.clone().open_sheet(ids[1].clone()).unwrap();
         let pack = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
@@ -623,7 +623,7 @@ mod kind_tests {
         let dir = std::env::temp_dir().join(format!("n0te-ffi-kind-{}", n0te_core::ids::new_id(6)));
         let lib = NoteLibrary::open(dir.to_string_lossy().into_owned()).unwrap();
         let nb = lib.create_notebook("k".into()).unwrap();
-        let ids = nb.add_sheet(None, 0, FfiSheetSpec { width: 595.0, height: 842.0, background: FfiBackground::Blank, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![], turns: 0 }).unwrap();
+        let ids = nb.add_sheet(None, 0, FfiSheetSpec { width: 595.0, height: 842.0, background: FfiBackground::Blank, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![], turns: 0, web_url: None }).unwrap();
         let sheet = nb.open_sheet(ids[1].clone()).unwrap();
         let pack = |v: &[f32]| v.iter().flat_map(|f| f.to_le_bytes()).collect::<Vec<u8>>();
         let s = sheet.add_stroke(FfiBrush { width: 2.0, thinning: 0.3, color: 0xC8333333, kind: 1 }, pack(&[1.0, 1.0, 0.5, 0.0, 9.0, 9.0, 0.5, 4.0])).unwrap();

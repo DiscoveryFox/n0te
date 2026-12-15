@@ -286,8 +286,99 @@ class NotebookView(context: Context) : View(context) {
 
     var selection: Selection? = null; private set
 
-    /** Full-screen board (infinite canvas): world = the board's own coordinates, unbounded. */
+    /** Full-screen board (infinite canvas): world = the board's own coordinates, unbounded. Also a
+     *  live web page full screen ("Vollbild", LivePages): the page alone, filling the view. */
     var board: Placed? = null; private set
+
+    /**
+     * Live web pages as pages (LivePages): each runs behind this view, moved with it; the view
+     * leaves its page clear where it shows (ink over it), hands it one finger (a tap clicks, a
+     * drag scrolls it; a second finger moves and zooms the notebook again) and the pen writes.
+     */
+    interface WebLayer {
+        /** Web page [sheetId] shows behind the view now (its page is left clear). */
+        fun shows(sheetId: String): Boolean
+        /** A finger on web page [sheetId]: [action] (MotionEvent's) at page point (x, y). */
+        fun touch(sheetId: String, action: Int, x: Float, y: Float, downTime: Long, eventTime: Long)
+        /** A finger went down elsewhere: the keyboard is the notebook's again. */
+        fun elsewhere() {}
+    }
+    var webLayer: WebLayer? = null
+    /** The finger on a web page (its pointer id, -1: none) and that page. */
+    private var webFinger = -1
+    private var webSheet: Placed? = null
+    private val webClip = RectF()
+
+    /** The web pages that can show now: the one full screen alone, else every one laid out. */
+    fun webPlaces(): List<Placed> {
+        board?.let { return if (it.spec.webUrl != null) listOf(it) else emptyList() }
+        return model?.placed?.filter { it.spec.webUrl != null && !it.isBoard }.orEmpty()
+    }
+
+    /** Where page [p] (in this view's coordinates) is on the screen. */
+    fun screenRect(p: Placed): RectF = RectF(toScreenX(p.rect.left), toScreenY(p.rect.top), toScreenX(p.rect.right), toScreenY(p.rect.bottom))
+
+    /** What the view shows, in page coordinates. */
+    fun worldView(): RectF = RectF(toWorldX(0f), toWorldY(0f), toWorldX(width.toFloat()), toWorldY(height.toFloat()))
+
+    /** Whether web page [p] shows live behind the view (else its picture is drawn). */
+    private fun webShown(p: Placed) = p.spec.webUrl != null && webLayer?.shows(p.sheetId) == true
+
+    /** The desk (and the main column's band) leave the live web pages clear. */
+    private fun clipOutWebPages(c: Canvas, world: Boolean) {
+        for (p in webPlaces()) if (webShown(p)) {
+            if (world) c.clipOutRect(p.rect) else { webClip.set(screenRect(p)); c.clipOutRect(webClip) }
+        }
+    }
+
+    /** A web page's last picture over the whole page (canvas in world coordinates). */
+    private fun drawWebSnapshot(c: Canvas, p: Placed, st: SheetState?) {
+        val im = st?.webSnap() ?: return
+        val bmp = Images.get(im.blob) ?: return
+        c.drawBitmap(bmp, null, p.rect, imagePaint)
+    }
+
+    /**
+     * A finger on a live web page (not the pen, not a palm, nothing else going on): it goes into
+     * the page until it lifts; a second finger takes both over to move and zoom the notebook.
+     */
+    private fun webTouch(ev: MotionEvent): Boolean {
+        val wl = webLayer ?: return false
+        val sheet = webSheet
+        if (webFinger != -1 && sheet != null) {
+            val i = ev.findPointerIndex(webFinger)
+            fun send(action: Int, idx: Int) {
+                val x = toWorldX(ev.getX(idx)) - sheet.rect.left; val y = toWorldY(ev.getY(idx)) - sheet.rect.top
+                wl.touch(sheet.sheetId, action, x, y, ev.downTime, ev.eventTime)
+            }
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_MOVE -> if (i >= 0) send(MotionEvent.ACTION_MOVE, i)
+                MotionEvent.ACTION_POINTER_DOWN -> {
+                    // The pen, or a second finger: the page lets go; two fingers move the notebook.
+                    if (i >= 0) send(MotionEvent.ACTION_CANCEL, i)
+                    webFinger = -1; webSheet = null
+                    if (isStylus(ev.getToolType(ev.actionIndex))) return false
+                    if (i >= 0) pointerDown(ev, i)
+                    pointerDown(ev, ev.actionIndex)
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> if (ev.getPointerId(ev.actionIndex) == webFinger) {
+                    send(MotionEvent.ACTION_UP, ev.actionIndex)
+                    webFinger = -1; webSheet = null
+                }
+                MotionEvent.ACTION_CANCEL -> { if (i >= 0) send(MotionEvent.ACTION_CANCEL, i); webFinger = -1; webSheet = null }
+            }
+            return true
+        }
+        if (ev.actionMasked != MotionEvent.ACTION_DOWN || isStylus(ev.getToolType(0))) return false
+        if (penNear(ev.eventTime) || isPalm(ev, 0) || fingers.isNotEmpty() || penId != -1 || action != Action.NONE || loupeOpen) return false
+        val x = ev.x; val y = ev.y
+        val wx = toWorldX(x); val wy = toWorldY(y)
+        val p = webPlaces().firstOrNull { it.rect.contains(wx, wy) && webShown(it) }
+        if (p == null || handleAt(x, y) != null) { wl.elsewhere(); return false }
+        webFinger = ev.getPointerId(0); webSheet = p
+        wl.touch(p.sheetId, MotionEvent.ACTION_DOWN, wx - p.rect.left, wy - p.rect.top, ev.downTime, ev.eventTime)
+        return true
+    }
     private var columnTransform = floatArrayOf(1f, 0f, 0f)
 
     /**
@@ -896,7 +987,8 @@ class NotebookView(context: Context) : View(context) {
 
     /** Opens a board full screen (infinite canvas). */
     fun enterBoard(p: Placed) {
-        if (!p.isBoard || board != null) return
+        if ((!p.isBoard && p.spec.webUrl == null) || board != null) return
+        if (!p.isBoard) { enterWebFull(p); return }
         clearSelection()
         closeLoupe()
         // The instrument's point was in the page column's coordinates: laid down anew in the board.
@@ -913,6 +1005,20 @@ class NotebookView(context: Context) : View(context) {
         st?.strokes?.forEach { fit.union(it.bounds) }
         val s1 = (min(width / fit.width(), height / fit.height()) * 0.9f).coerceIn(minScale(), maxScale())
         animateTo(s1, width / 2f - fit.centerX() * s1, height / 2f - fit.centerY() * s1)
+        changed()
+    }
+
+    /** A web page full screen ("Vollbild"): the page alone, filling the view below the room for its bar. */
+    private fun enterWebFull(p: Placed) {
+        clearSelection()
+        closeLoupe()
+        columnTransform = floatArrayOf(scale, tx, ty)
+        board = Placed(p.sheetId, p.node, p.mainNode, p.spec, RectF(0f, 0f, p.rect.width(), p.rect.height()), p.side, p.number)
+        tx += p.rect.left * scale
+        ty += p.rect.top * scale
+        val top = WEB_BAR_DP * density
+        val s1 = min((width - 16f * density) / p.rect.width(), (height - top - 8f * density) / p.rect.height()).coerceIn(minScale(), maxScale())
+        animateTo(s1, width / 2f - p.rect.width() / 2f * s1, top + ((height - top - 8f * density) - p.rect.height() * s1).coerceAtLeast(0f) / 2f)
         changed()
     }
 
@@ -2289,6 +2395,7 @@ class NotebookView(context: Context) : View(context) {
                 // Ink and boxes lie in the page's own coordinates.
                 c.save()
                 c.translate(p.rect.left, p.rect.top)
+                st.webSnap()?.let { drawBox(c, it) }
                 for (im in st.images) drawBox(c, im)
                 drawStrokes(c, st, picture = true)
                 c.restore()
@@ -2400,7 +2507,10 @@ class NotebookView(context: Context) : View(context) {
     private fun drawFrame(c: Canvas) {
         val m = model
         if (m != null && drawCarried(c, m)) return
+        // (Live web pages show through their pages: the desk leaves them clear.)
+        c.save(); clipOutWebPages(c, world = false)
         c.drawColor(bgColor)
+        c.restore()
         if (m == null) return
         val texel = Pencil.texelFor(scale)
         if (texel != pencilTexel || Pencil.generation != pencilGeneration) {
@@ -2444,7 +2554,7 @@ class NotebookView(context: Context) : View(context) {
         val e = 1f - (1f - af) * (1f - af) * (1f - af)
         fun lerp(a: RectF, b: RectF) = RectF(a.left + (b.left - a.left) * e, a.top + (b.top - a.top) * e, a.right + (b.right - a.right) * e, a.bottom + (b.bottom - a.bottom) * e)
         fun headerAbove(r: RectF, hs: Collection<RectF>) = hs.filter { it.top <= r.top }.maxByOrNull { it.top }
-        if (Settings.mainColumn && !animating) drawMainColumn(c, m, vis)
+        if (Settings.mainColumn && !animating) { c.save(); clipOutWebPages(c, world = true); drawMainColumn(c, m, vis); c.restore() }
         val sd = space
         /** While space goes into a page, everything further down moves with its bottom. */
         fun spaceShift(r: RectF) = if (sd != null && sd.grow != 0f && r.top >= sd.page.rect.bottom - 0.5f) sd.grow else 0f
@@ -2478,8 +2588,11 @@ class NotebookView(context: Context) : View(context) {
             c.save()
             if (off != 0f || offX != 0f) c.translate(offX, off)
             if (alpha < 1f) c.saveLayerAlpha(p.rect.left - 2f, p.rect.top - 2f, p.rect.right + 2f, p.rect.bottom + 2f, (alpha * 255).toInt())
-            drawPaper(c, p, v)
+            // A live web page: clear (it shows behind); one not running here: its last picture.
+            val webLive = !animating && webShown(p)
+            drawPaper(c, p, v, clear = webLive)
             if (p.spec.pdfBlob != null) PdfTiles.draw(c, p, scale, v, tileRequests, pdfSlot)
+            if (p.spec.webUrl != null && !webLive) drawWebSnapshot(c, p, m.sheets[p.sheetId])
             m.sheets[p.sheetId]?.let { drawImages(c, p, it); drawInk(c, p, it, v) }
             if (alpha < 1f) c.restore()
             c.restore()
@@ -2855,6 +2968,7 @@ class NotebookView(context: Context) : View(context) {
 
     /** Full-screen board: white paper everywhere, dots in view, ink unclipped, minimap. */
     private fun drawBoard(c: Canvas, m: NotebookModel, b: Placed, vis: RectF) {
+        if (b.spec.webUrl != null) { drawWebFull(c, m, b, vis); return }
         c.drawColor(paperColor)
         c.save()
         c.translate(tx, ty)
@@ -2875,6 +2989,26 @@ class NotebookView(context: Context) : View(context) {
         c.restore()
         drawLaser(c)
         if (Settings.minimap && SystemClock.uptimeMillis() < miniUntil) m.sheets[b.sheetId]?.let { drawMinimap(c, it, vis) }
+    }
+
+    /** A web page full screen: the desk around it, the page clear (live) or its picture, the ink over it. */
+    private fun drawWebFull(c: Canvas, m: NotebookModel, b: Placed, vis: RectF) {
+        val webLive = webShown(b)
+        c.save(); clipOutWebPages(c, world = false)
+        c.drawColor(bgColor)
+        c.restore()
+        c.save()
+        c.translate(tx, ty)
+        c.scale(scale, scale)
+        m.ensureLoaded(b.sheetId)
+        if (!webLive) { c.drawRect(b.rect, paperPaint); drawWebSnapshot(c, b, m.sheets[b.sheetId]) }
+        m.sheets[b.sheetId]?.let { drawImages(c, b, it); drawInk(c, b, it, vis) }
+        if (action == Action.INK && inkLayer?.active != true) drawLive(c)
+        drawTapeDraft(c)
+        drawLassoAndSelection(c, m)
+        drawRuler(c)
+        c.restore()
+        drawLaser(c)
     }
 
     /** The board's ink as the minimap shows it (recorded once while the minimap stays the same), its bounds. */
@@ -3077,14 +3211,16 @@ class NotebookView(context: Context) : View(context) {
         }
     }
 
-    private fun drawPaper(c: Canvas, p: Placed, vis: RectF) {
+    private fun drawPaper(c: Canvas, p: Placed, vis: RectF, clear: Boolean = false) {
         val r = p.rect
-        c.drawRect(r.left - 1f, r.top - 1f, r.right + 1f, r.bottom + 1f, shadowPaint)
-        c.drawRect(r, paperPaint)
-        val step = p.spec.spacing.takeIf { it >= 4f } ?: 20f
-        val kind = if (p.isBoard) FfiBackground.DOTS else if (p.spec.pdfBlob != null) FfiBackground.BLANK else p.spec.background
-        val area = RectF(max(r.left, vis.left), max(r.top, vis.top), min(r.right, vis.right), min(r.bottom, vis.bottom))
-        if (area.width() > 0 && area.height() > 0) drawPattern(c, kind, r, area, step)
+        if (!clear) {
+            c.drawRect(r.left - 1f, r.top - 1f, r.right + 1f, r.bottom + 1f, shadowPaint)
+            c.drawRect(r, paperPaint)
+            val step = p.spec.spacing.takeIf { it >= 4f } ?: 20f
+            val kind = if (p.isBoard) FfiBackground.DOTS else if (p.spec.pdfBlob != null) FfiBackground.BLANK else p.spec.background
+            val area = RectF(max(r.left, vis.left), max(r.top, vis.top), min(r.right, vis.right), min(r.bottom, vis.bottom))
+            if (area.width() > 0 && area.height() > 0) drawPattern(c, kind, r, area, step)
+        }
         labelPaint.textSize = 10f
         if (Settings.pageNumbers) {
             // Main pages: number left of the page; side pages: "3 L1" above their corner.
@@ -3916,6 +4052,7 @@ class NotebookView(context: Context) : View(context) {
     override fun onTouchEvent(ev: MotionEvent): Boolean {
         if (graphTouch(ev)) return true
         if (interactiveTouch(ev)) return true
+        if (webTouch(ev)) return true
         if (ev.actionMasked == MotionEvent.ACTION_BUTTON_PRESS || ev.actionMasked == MotionEvent.ACTION_BUTTON_RELEASE) {
             if (isStylus(ev.getToolType(0))) heldButton = PenButtons.input(MotionEvent.TOOL_TYPE_STYLUS, ev.buttonState)
             return true
@@ -6085,6 +6222,8 @@ class NotebookView(context: Context) : View(context) {
         const val HANDLE_PX = 9f
         const val MARGIN_PT = 40f
         const val HANDLE_R = 15f
+        /** Room (dp) above a web page full screen for its bar. */
+        const val WEB_BAR_DP = 56f
         /** A line's end dragged this far (dp) across the line turns it (closer, only its length changes). */
         const val END_TURN_DP = 28f
         /** The biggest layer a selection gets (pixels a side, pixels in all: 32 MB). */

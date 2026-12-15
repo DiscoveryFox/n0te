@@ -111,6 +111,8 @@ pub enum Message {
     Laser(crate::laser_ui::Msg),
     /// The web page beside the notebook (web/pane.rs).
     Web(crate::web::pane::Msg),
+    /// Live web pages as pages of the notebook (webpages.rs).
+    WebPage(crate::webpages::Msg),
     /// A page the owner shares, beside the notebook (shared_page.rs).
     Shared(crate::shared_page::Msg),
     FileDropped(PathBuf),
@@ -525,6 +527,8 @@ pub struct App {
     pub incoming: Option<crate::importer::Incoming>,
     /// "In Seiten umwandeln …" open for a board (board_pages.rs).
     pub board_pages: Option<crate::board_pages::Dialog>,
+    /// Live web pages: their dialog and bar menu (webpages.rs).
+    pub webpages: crate::webpages::Ui,
     /// The library's search in the content (libsearch.rs).
     pub lib_search: crate::libsearch::State,
     /// Reads every page of the notebooks on screen for the search (indexer.rs).
@@ -770,6 +774,7 @@ impl App {
             pdf_pick: Default::default(),
             incoming: None,
             board_pages: None,
+            webpages: Default::default(),
             lib_search: Default::default(),
             indexer: Default::default(),
             export: None,
@@ -935,6 +940,8 @@ impl App {
             live::subscription().map(Message::Live),
             // A web page beside: its new pictures, title, address (web/).
             crate::web::pane::subscription(self),
+            // Web pages in the notebook: theirs, and a tick (webpages.rs).
+            crate::webpages::subscription(self),
             // Test mode: a picture of the window every second (kept only when it changed).
             if n0te_platform::diag::enabled() { Subscription::run(crate::cloud_ui::diag_ticks).map(|_| Message::DiagTick) } else { Subscription::none() },
             crate::handover::subscription().map(Message::HandedOver),
@@ -1379,6 +1386,8 @@ impl App {
                 if turn != 0 {
                     return self.handle(Message::Slides(if turn > 0 { crate::slides::Msg::Next } else { crate::slides::Msg::Prev }));
                 }
+                // Web pages coming into view start, those leaving it stop.
+                self.web_pages_follow();
             }
             Message::Fold(node) => {
                 let Some(o) = self.pane() else { return Task::none() };
@@ -1545,7 +1554,7 @@ impl App {
                 let folder = self.shelf.new_in.clone();
                 let made = self.lib.create_notebook(&title).and_then(|nb| {
                     let (w, h) = (self.settings.new_w, self.settings.new_h);
-                    nb.add_sheet(None, 0, &SheetSpec { width: w, height: h, background: self.new_paper, spacing: self.new_spacing, pdf: None, gaps: Vec::new(), turns: 0 })?;
+                    nb.add_sheet(None, 0, &SheetSpec { width: w, height: h, background: self.new_paper, spacing: self.new_spacing, pdf: None, gaps: Vec::new(), turns: 0, web: None })?;
                     if !folder.is_empty() {
                         nb.set_folder(&folder)?;
                     }
@@ -1815,6 +1824,7 @@ impl App {
             }
             Message::Incoming(m) => return self.on_incoming(m),
             Message::BoardPages(m) => return self.on_board_pages(m),
+            Message::WebPage(m) => return self.on_web_page(m),
             Message::Slides(m) => return self.on_slides(m),
             Message::LibSearch(m) => return self.on_lib_search(m),
             Message::IndexRead(r) => self.on_index_read(r),
@@ -4642,6 +4652,12 @@ impl App {
                 _ => Task::none(),
             };
         }
+        // Live web pages: their dialog or menu closes, a page full screen goes back.
+        if let Key::Named(Named::Escape) = key.as_ref()
+            && self.web_page_escape()
+        {
+            return Task::none();
+        }
         // A menu of the editor's bar or chips, a dialog over the notebook: Esc closes it.
         if let Key::Named(Named::Escape) = key.as_ref()
             && (self.chrome.menu.is_some() || self.page_panel || self.history.is_some() || self.share.is_some() || self.show_pdf_import || self.bar_edit.open)
@@ -5130,6 +5146,7 @@ impl App {
         };
         let mut layers: Vec<Element<'a, Message>> = vec![page_view];
         layers.extend(self.text_layers(o));
+        layers.extend(crate::webpages::layers(self, o));
         if tablet {
             layers.extend(crate::tablet::overlay::layers(self, o));
         }

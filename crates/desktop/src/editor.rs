@@ -516,6 +516,10 @@ pub fn layers<'a>(app: &'a App, s: &'a Split, base: Element<'a, Message>) -> Ele
         modal(crate::bar_editor::dialog(app), Message::Bar(crate::bar_editor::Msg::Open(false)))
     } else if app.picture.open {
         modal(crate::images::dialog(app), Message::Picture(crate::images::Msg::Close))
+    } else if let Some(d) = &app.webpages.dialog {
+        modal(crate::webpages::dialog(d), Message::WebPage(crate::webpages::Msg::Cancel))
+    } else if let Some((card, at)) = crate::webpages::menu(app) {
+        menu(card, at, Message::WebPage(crate::webpages::Msg::Menu(None)))
     } else if let Some((Menu::Share, _)) = app.chrome.menu {
         modal(share_dialog(app, o), cm(Msg::Close))
     } else if let Some((card, at)) = card {
@@ -568,6 +572,8 @@ fn add_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
     }
     // A web page beside the notebook, at the search's page, the address bar ready for typing.
     things.push((Glyph::Globe, "Browser".to_string(), Some(Message::Web(crate::web::pane::Msg::Start))));
+    // A live web page as a page of the notebook (webpages.rs).
+    things.push(crate::webpages::add_item());
     col = col.push(ui::tile_rows(things));
     col = col.push(ui::section(tr("Papier für neue Seiten")));
     let now = new_paper(app, o);
@@ -589,7 +595,7 @@ fn new_paper(app: &App, o: &Open) -> Background {
     if let Some(b) = app.chrome.paper {
         return b;
     }
-    let plain = |p: &n0te_core::layout::Placed| p.spec.pdf.is_none() && !p.is_board() && p.spec.background != Background::Text;
+    let plain = |p: &n0te_core::layout::Placed| p.spec.pdf.is_none() && !p.is_board() && !p.spec.is_web() && p.spec.background != Background::Text;
     let current = o.pages.index_of_number(o.pages.current_number(&o.camera)).map(|i| &o.pages.pages[i].placed).filter(|p| plain(p));
     current.or_else(|| o.pages.pages.iter().map(|p| &p.placed).find(|p| p.side == 0 && plain(p))).map(|p| p.spec.background).unwrap_or(app.new_paper)
 }
@@ -1116,9 +1122,9 @@ impl App {
             (_, Add::Board) => SheetSpec::board(),
             (Some(p), _) if p.spec.pdf.is_none() && !p.is_board() && p.spec.background != Background::Text => {
                 let spacing = if p.spec.background == paper && p.spec.spacing >= 4.0 { p.spec.spacing } else { default_spacing(paper) };
-                SheetSpec { width: p.spec.width, height: p.spec.height, background: paper, spacing, pdf: None, gaps: Vec::new(), turns: 0 }
+                SheetSpec { width: p.spec.width, height: p.spec.height, background: paper, spacing, pdf: None, gaps: Vec::new(), turns: 0, web: None }
             }
-            _ => SheetSpec { width: self.settings.new_w, height: self.settings.new_h, background: paper, spacing: default_spacing(paper), pdf: None, gaps: Vec::new(), turns: 0 },
+            _ => SheetSpec { width: self.settings.new_w, height: self.settings.new_h, background: paper, spacing: default_spacing(paper), pdf: None, gaps: Vec::new(), turns: 0, web: None },
         };
         let (parent, index) = crate::pdf::position_after(&o.nb, at.as_ref().map(|p| p.node.as_str()));
         let main = at.as_ref().map(|p| p.main_node.clone());

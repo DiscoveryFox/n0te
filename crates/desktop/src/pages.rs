@@ -102,6 +102,9 @@ pub struct SheetContent {
     pub images: Vec<(n0te_core::sheet::ImageObj, std::path::PathBuf)>,
     /// Coordinate systems (drawn as ink under the strokes).
     pub plots: Vec<Plot>,
+    /// A live web page's last picture with its file (webpages.rs: shown while the page doesn't
+    /// run here).
+    pub web: Option<(n0te_core::sheet::ImageObj, std::path::PathBuf)>,
 }
 
 impl SheetContent {
@@ -117,16 +120,16 @@ impl SheetContent {
             let mut out: HashSet<&str> = ch.gone.iter().map(String::as_str).collect();
             // A picture, text box or graph deleted is only named as gone (a deletion doesn't say
             // what it took): read them again then too, else a deleted picture stayed on the screen.
-            let other = ch.other || old.images.iter().map(|(i, _)| &i.id).chain(old.texts.iter().map(|t| &t.id)).chain(old.plots.iter().map(|p| &p.id)).any(|id| out.contains(id.as_str()));
+            let other = ch.other || old.images.iter().chain(old.web.iter()).map(|(i, _)| &i.id).chain(old.texts.iter().map(|t| &t.id)).chain(old.plots.iter().map(|p| &p.id)).any(|id| out.contains(id.as_str()));
             out.extend(ch.strokes.iter().map(|s| s.id.as_str()));
             let mut strokes: Vec<Rc<Stroke>> = old.strokes.iter().filter(|s| !out.contains(s.id.as_str())).cloned().collect();
             strokes.extend(ch.strokes.into_iter().map(Rc::new));
-            let (texts, body, images, plots) = if other {
-                (sheet.text_boxes(), sheet.page_text(), sheet.images().into_iter().filter_map(|i| image(&i).map(|p| (i, p))).collect(), sheet.plots())
+            let (texts, body, images, plots, web) = if other {
+                (sheet.text_boxes(), sheet.page_text(), sheet.images().into_iter().filter_map(|i| image(&i).map(|p| (i, p))).collect(), sheet.plots(), sheet.web_snapshot().and_then(|i| image(&i).map(|p| (i, p))))
             } else {
-                (old.texts.clone(), old.body.clone(), old.images.clone(), old.plots.clone())
+                (old.texts.clone(), old.body.clone(), old.images.clone(), old.plots.clone(), old.web.clone())
             };
-            return SheetContent { strokes, version, texts, body, images, plots };
+            return SheetContent { strokes, version, texts, body, images, plots, web };
         }
         Fetched::read(sheet, image).into_content()
     }
@@ -141,6 +144,7 @@ pub struct Fetched {
     body: String,
     images: Vec<(n0te_core::sheet::ImageObj, std::path::PathBuf)>,
     plots: Vec<Plot>,
+    web: Option<(n0te_core::sheet::ImageObj, std::path::PathBuf)>,
 }
 
 impl Fetched {
@@ -153,11 +157,12 @@ impl Fetched {
             body: sheet.page_text(),
             images: sheet.images().into_iter().filter_map(|i| image(&i).map(|p| (i, p))).collect(),
             plots: sheet.plots(),
+            web: sheet.web_snapshot().and_then(|i| image(&i).map(|p| (i, p))),
         }
     }
 
     fn into_content(self) -> SheetContent {
-        SheetContent { strokes: self.strokes.into_iter().map(Rc::new).collect(), version: self.version, texts: self.texts, body: self.body, images: self.images, plots: self.plots }
+        SheetContent { strokes: self.strokes.into_iter().map(Rc::new).collect(), version: self.version, texts: self.texts, body: self.body, images: self.images, plots: self.plots, web: self.web }
     }
 }
 
@@ -311,6 +316,19 @@ pub type Loader = Box<dyn Fn(&str, Option<&n0te_core::sheet::Sheet>, Option<&She
 thread_local! {
     /// Image handles per file (iced decodes and caches by handle).
     static IMAGES: RefCell<HashMap<std::path::PathBuf, iced::advanced::image::Handle>> = RefCell::new(HashMap::new());
+}
+
+/// The image of the file at `path` (read once; None while the file isn't there).
+fn image_handle(path: &std::path::Path) -> Option<iced::advanced::image::Handle> {
+    IMAGES.with(|m| {
+        let mut m = m.borrow_mut();
+        if let Some(h) = m.get(path) {
+            return Some(h.clone());
+        }
+        let h = iced::advanced::image::Handle::from_bytes(std::fs::read(path).ok()?);
+        m.insert(path.to_path_buf(), h.clone());
+        Some(h)
+    })
 }
 
 /// A background tile: (view, level of detail, column, row, the paper's extent it was cut to).
@@ -1646,8 +1664,11 @@ pub struct Pages {
     links: RefCell<HashMap<(String, u32), std::rc::Rc<Vec<n0te_pdf::PdfLink>>>>,
     /// The spot just jumped to, lighting up.
     pub flash: Option<Flash>,
-    /// A board open on its own (n0te Tablet): endless paper, nothing else shown.
+    /// A board open on its own (n0te Tablet): endless paper, nothing else shown. Also a web
+    /// page full screen (webpages.rs): the page filling the view.
     pub board: Option<BoardMode>,
+    /// The live web pages running here (webpages.rs).
+    pub webs: crate::webpages::Webs,
     /// Space going into a page while the pen drags (n0te Tablet): how the pages look meanwhile.
     pub space: RefCell<Option<SpacePreview>>,
     pub pages: Vec<Page>,
@@ -1693,6 +1714,7 @@ impl Pages {
             cancelled: RefCell::new(HashMap::new()),
             flash: None,
             board: None,
+            webs: Default::default(),
             space: RefCell::new(None),
             pages: layout.sheets.into_iter().map(Page::new).collect(),
             headers: layout.headers,
@@ -1987,8 +2009,17 @@ impl Pages {
     /// Opens board `sheet_id` on its own, the view fitting its frame and everything drawn
     /// around it (`cam`: the pages' camera, kept to go back to). The new camera.
     pub fn enter_board(&mut self, sheet_id: &str, cam: Camera) -> Option<Camera> {
-        let page = self.pages.iter().find(|p| p.placed.sheet_id == sheet_id && p.placed.is_board())?;
+        let page = self.pages.iter().find(|p| p.placed.sheet_id == sheet_id && (p.placed.is_board() || p.placed.spec.is_web()))?;
         let r = page.rect();
+        // A web page full screen: the page fills the view (room above it for its bar).
+        if page.placed.spec.is_web() {
+            const TOP: f32 = 48.0;
+            let zoom = ((cam.viewport.width - 16.0) / r.width().max(1.0)).min((cam.viewport.height - TOP - 8.0) / r.height().max(1.0)).clamp(MIN_ZOOM, MAX_ZOOM);
+            self.board = Some(BoardMode { sheet_id: sheet_id.to_string(), back: cam });
+            let x = r.x0 + r.width() / 2.0 - cam.viewport.width / zoom / 2.0;
+            let y = r.y0 - (TOP + ((cam.viewport.height - TOP - 8.0) - r.height() * zoom).max(0.0) / 2.0) / zoom;
+            return Some(Camera { x, y, zoom, ..cam });
+        }
         let mut fit = r;
         for s in &page.content(&self.load).strokes {
             fit = fit.union(&Rect::new(s.bounds.x0 + r.x0, s.bounds.y0 + r.y0, s.bounds.x1 + r.x0, s.bounds.y1 + r.y0));
@@ -2092,6 +2123,18 @@ impl Pages {
     fn draw_images(&self, r: &mut iced::Renderer, page: &Page, at: Point, cam: &Camera, clip: Rectangle) {
         use iced::advanced::image::{FilterMethod, Image, Renderer as _};
         let content = page.content(&self.load);
+        // A live web page: its newest picture over the whole page while it runs here, else the
+        // last one kept (webpages.rs); under everything else on it.
+        if page.placed.spec.is_web() {
+            let whole = Rectangle::new(at, Size::new(page.placed.rect.width() * cam.zoom, page.placed.rect.height() * cam.zoom));
+            if let Some(f) = self.webs.frame(&page.placed.sheet_id) {
+                r.draw_image(Image::new(f.handle.clone()).filter_method(FilterMethod::Linear), whole, clip);
+            } else if let Some((_, path)) = &content.web
+                && let Some(handle) = image_handle(path)
+            {
+                r.draw_image(Image::new(handle).filter_method(FilterMethod::Linear), whole, clip);
+            }
+        }
         for (img, path) in &content.images {
             // From the bytes: blobs have no file extension, which the decoder would go by (a file
             // not there yet is looked for again next time; one read is never looked at again).
@@ -2109,6 +2152,11 @@ impl Pages {
             let bounds = Rectangle::new(Point::new(at.x + img.x * cam.zoom, at.y + img.y * cam.zoom), Size::new(img.w * cam.zoom, img.h * cam.zoom));
             r.draw_image(Image::new(handle).filter_method(FilterMethod::Linear).rotation(iced::Radians(img.angle)), bounds, clip);
         }
+    }
+
+    /// Whether web page `sheet` has a picture kept (another device's counts).
+    pub fn has_web_snapshot(&self, sheet: &str) -> bool {
+        self.pages.iter().find(|p| p.placed.sheet_id == sheet).is_some_and(|p| p.content(&self.load).web.is_some())
     }
 
     /// A new layout (fold, unfold): pages that only moved keep their strokes and caches.
@@ -2253,7 +2301,9 @@ impl Pages {
     /// further down (beside it) moved along.
     fn shown(&self, view: &Rect) -> Vec<Shown<'_>> {
         if let Some(p) = self.board_page() {
-            return vec![Shown { page: p, origin: Point::new(p.rect().x0, p.rect().y0), extent: None, spec: None, parts: vec![(None, (0.0, 0.0))] }];
+            // (A web page full screen is a page of its size; a board endless.)
+            let extent = (!p.placed.is_board()).then(|| p.size());
+            return vec![Shown { page: p, origin: Point::new(p.rect().x0, p.rect().y0), extent, spec: None, parts: vec![(None, (0.0, 0.0))] }];
         }
         let space = self.space.borrow();
         let target = space.as_ref().and_then(|sp| self.pages.iter().find(|p| p.placed.sheet_id == sp.sheet_id).map(|p| (sp, p)));
@@ -2617,6 +2667,11 @@ struct State {
     mini_until: Option<std::time::Instant>,
     /// The motion of the drag moving the view (finger or mouse), for the glide after it.
     flick: Flick,
+    /// A mouse button held since it went down on a live web page (its sheet id).
+    web_press: Option<(String, crate::web::Button)>,
+    /// One finger on a live web page: (finger, sheet id, where it went down, where it was
+    /// last, whether it scrolls).
+    web_finger: Option<(u64, String, Point, Point, bool)>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2780,8 +2835,228 @@ impl<Message> PageView<'_, Message> {
         }
     }
 
+    /// The live web page at window point `p` and where on it (CSS px of the page).
+    fn web_at(&self, p: Point, cam: &Camera, bounds: Rectangle) -> Option<(String, (f32, f32))> {
+        if !bounds.contains(p) {
+            return None;
+        }
+        let at = cam.to_page(bounds, p);
+        let page = self.pages.pages.iter().map(|p| &p.placed).find(|q| q.spec.is_web() && q.rect.contains(at.x, at.y) && self.pages.board.as_ref().is_none_or(|b| b.sheet_id == q.sheet_id))?;
+        if !self.pages.webs.is_live(&page.sheet_id) {
+            return None;
+        }
+        Some((page.sheet_id.clone(), self.web_point(page, at)))
+    }
+
+    /// Page point `at` on web page `page` in its CSS px (clamped to it).
+    fn web_point(&self, page: &n0te_core::layout::Placed, at: Point) -> (f32, f32) {
+        n0te_core::webpage::to_css(page.rect.width(), page.rect.height(), at.x - page.rect.x0, at.y - page.rect.y0)
+    }
+
+    /// Window point `p` on web page `sheet` (CSS px, clamped to the page: a drag that leaves it).
+    fn web_point_of(&self, sheet: &str, p: Point, cam: &Camera, bounds: Rectangle) -> Option<(f32, f32)> {
+        let page = self.pages.pages.iter().map(|p| &p.placed).find(|q| q.sheet_id == sheet)?;
+        Some(self.web_point(page, cam.to_page(bounds, p)))
+    }
+
+    /// Mouse, fingers and keys for the live web pages (webpages.rs): a press on one goes into it
+    /// (it takes the keyboard), the wheel scrolls it (with Ctrl/⌘ the notebook zooms), one finger
+    /// taps (a click) or scrolls; a second finger hands over to the notebook (pan, zoom). True:
+    /// the event was the page's.
+    #[allow(clippy::too_many_arguments)]
+    fn web_event(&self, state: &mut State, event: &Event, cursor: mouse::Cursor, cam: Camera, bounds: Rectangle, clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, Message>) -> bool {
+        use crate::web::{Button, Mods, Phase, WebInput};
+        let webs = &self.pages.webs;
+        if webs.running() == 0 {
+            state.web_press = None;
+            state.web_finger = None;
+            return false;
+        }
+        let cam = &cam;
+        // A field of a web page has the keyboard: the input method (and the on-screen keyboard)
+        // may come.
+        if webs.typing() {
+            shell.request_input_method::<&str>(&iced::advanced::InputMethod::Enabled { cursor: Rectangle::new(Point::new(bounds.x + 20.0, bounds.y + 20.0), Size::new(1.0, 20.0)), purpose: iced::advanced::input_method::Purpose::Normal, preedit: None });
+        }
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(b @ (mouse::Button::Left | mouse::Button::Right))) => {
+                // (Writing with the mouse already, n0te Tablet: it writes on.)
+                if state.mouse_pen.is_some() || state.drag.is_some() {
+                    return false;
+                }
+                let Some(pos) = cursor.position() else { return false };
+                let Some((sheet, (x, y))) = self.web_at(pos, cam, bounds) else {
+                    if cursor.is_over(bounds) {
+                        webs.set_focus(None);
+                    }
+                    return false;
+                };
+                let button = if *b == mouse::Button::Left { Button::Left } else { Button::Right };
+                webs.set_focus(Some(&sheet));
+                webs.input(&sheet, WebInput::Pointer { phase: Phase::Down, x, y, button, mods: crate::web::pane::mods(state.modifiers) });
+                state.web_press = Some((sheet, button));
+                shell.capture_event();
+                true
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left | mouse::Button::Right)) => {
+                let Some((sheet, button)) = state.web_press.take() else { return false };
+                let pos = cursor.position().unwrap_or(Point::ORIGIN);
+                if let Some((x, y)) = self.web_point_of(&sheet, pos, cam, bounds) {
+                    webs.input(&sheet, WebInput::Pointer { phase: Phase::Up, x, y, button, mods: crate::web::pane::mods(state.modifiers) });
+                }
+                shell.capture_event();
+                true
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                if let Some((sheet, button)) = &state.web_press {
+                    if let Some((x, y)) = self.web_point_of(sheet, *position, cam, bounds) {
+                        webs.input(sheet, WebInput::Pointer { phase: Phase::Move, x, y, button: *button, mods: Mods::NONE });
+                    }
+                    shell.capture_event();
+                    return true;
+                }
+                // Hovering: links light up (the notebook still sees the pointer).
+                if state.mouse_pen.is_none()
+                    && state.drag.is_none()
+                    && let Some((sheet, (x, y))) = self.web_at(*position, cam, bounds)
+                {
+                    webs.input(&sheet, WebInput::Pointer { phase: Phase::Move, x, y, button: Button::None, mods: Mods::NONE });
+                }
+                false
+            }
+            Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
+                if state.modifiers.command() {
+                    return false;
+                }
+                let Some(pos) = cursor.position() else { return false };
+                let Some((sheet, (x, y))) = self.web_at(pos, cam, bounds) else { return false };
+                let (dx, dy) = match delta {
+                    mouse::ScrollDelta::Lines { x, y } => (-x * 40.0, -y * 40.0),
+                    mouse::ScrollDelta::Pixels { x, y } => (-x, -y),
+                };
+                let (dx, dy) = if state.modifiers.shift() && dx == 0.0 { (dy, 0.0) } else { (dx, dy) };
+                webs.input(&sheet, WebInput::Wheel { x, y, dx, dy, mods: Mods::NONE });
+                shell.capture_event();
+                true
+            }
+            Event::Touch(t) => {
+                use iced::touch;
+                // A palm resting while the pen writes: nothing for the page either.
+                if crate::mode() == crate::Mode::Tablet && crate::tablet::pen::in_range() {
+                    state.web_finger = None;
+                    return false;
+                }
+                match *t {
+                    touch::Event::FingerPressed { id, position } => {
+                        if let Some((first, _, _, last, _)) = state.web_finger.take() {
+                            // A second finger: the two move and zoom the notebook (the first
+                            // goes to them where it is now).
+                            if state.fingers.is_empty() {
+                                state.fingers.push((first, last));
+                            }
+                            let _ = id;
+                            return false;
+                        }
+                        if !state.fingers.is_empty() || state.finger_pen.is_some() || state.ruler_drag.is_some() {
+                            return false;
+                        }
+                        let Some((sheet, _)) = self.web_at(position, cam, bounds) else {
+                            // A finger elsewhere on the notebook: the keyboard is its again.
+                            if bounds.contains(position) {
+                                webs.set_focus(None);
+                            }
+                            return false;
+                        };
+                        webs.set_focus(Some(&sheet));
+                        state.web_finger = Some((id.0, sheet, position, position, false));
+                        shell.capture_event();
+                        true
+                    }
+                    touch::Event::FingerMoved { id, position } => {
+                        let Some((f, sheet, start, last, moving)) = state.web_finger.as_mut() else { return false };
+                        if *f != id.0 {
+                            return false;
+                        }
+                        if !*moving && start.distance(position) > 8.0 {
+                            *moving = true;
+                        }
+                        if *moving {
+                            let k = cam.zoom.max(1e-3);
+                            let css = webs.css(sheet).unwrap_or((1280, 800));
+                            let page_w = self.pages.pages.iter().find(|p| p.placed.sheet_id == *sheet).map_or(1.0, |p| p.placed.rect.width().max(1.0));
+                            // Window px → CSS px of the page.
+                            let s = css.0 as f32 / page_w / k;
+                            if let Some((x, y)) = self.web_point_of(sheet, position, cam, bounds) {
+                                webs.input(sheet, WebInput::Wheel { x, y, dx: (last.x - position.x) * s, dy: (last.y - position.y) * s, mods: Mods::NONE });
+                            }
+                            *last = position;
+                        }
+                        shell.capture_event();
+                        true
+                    }
+                    touch::Event::FingerLifted { id, .. } => {
+                        let Some((f, sheet, start, _, moving)) = state.web_finger.clone() else { return false };
+                        if f != id.0 {
+                            return false;
+                        }
+                        state.web_finger = None;
+                        if !moving && let Some((x, y)) = self.web_point_of(&sheet, start, cam, bounds) {
+                            webs.input(&sheet, WebInput::Pointer { phase: Phase::Down, x, y, button: Button::Left, mods: Mods::NONE });
+                            webs.input(&sheet, WebInput::Pointer { phase: Phase::Up, x, y, button: Button::Left, mods: Mods::NONE });
+                        }
+                        shell.capture_event();
+                        true
+                    }
+                    touch::Event::FingerLost { id, .. } => {
+                        if state.web_finger.as_ref().is_some_and(|f| f.0 == id.0) {
+                            state.web_finger = None;
+                            return true;
+                        }
+                        false
+                    }
+                }
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, text, .. }) => {
+                let Some(sheet) = webs.focus().filter(|s| webs.is_live(s)) else { return false };
+                let m = crate::web::pane::mods(*modifiers);
+                state.modifiers = *modifiers;
+                // Paste: the system's clipboard as typed text (the engine can't reach it).
+                if (m.ctrl || m.meta) && !m.alt && matches!(key.as_ref(), keyboard::Key::Character("v")) {
+                    if let Some(t) = clipboard.read(iced::advanced::clipboard::Kind::Standard).filter(|t| !t.is_empty()) {
+                        webs.input(&sheet, WebInput::Text(t));
+                    }
+                    shell.capture_event();
+                    return true;
+                }
+                if let Some(k) = crate::web::pane::key_of(key, *modifiers) {
+                    webs.input(&sheet, WebInput::Key { key: k, down: true, mods: m });
+                } else if let Some(t) = text.as_ref().filter(|t| !t.is_empty() && !t.chars().any(char::is_control)) {
+                    webs.input(&sheet, WebInput::Text(t.to_string()));
+                } else {
+                    return false;
+                }
+                shell.capture_event();
+                true
+            }
+            Event::Keyboard(keyboard::Event::KeyReleased { key, modifiers, .. }) => {
+                let Some(sheet) = webs.focus().filter(|s| webs.is_live(s)) else { return false };
+                let Some(k) = crate::web::pane::key_of(key, *modifiers) else { return false };
+                webs.input(&sheet, WebInput::Key { key: k, down: false, mods: crate::web::pane::mods(*modifiers) });
+                shell.capture_event();
+                true
+            }
+            Event::InputMethod(iced::advanced::input_method::Event::Commit(t)) if !t.is_empty() => {
+                let Some(sheet) = webs.focus().filter(|s| webs.is_live(s)) else { return false };
+                webs.input(&sheet, WebInput::Text(t.clone()));
+                shell.capture_event();
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn moved(&self, state: &mut State, shell: &mut Shell<'_, Message>) {
-        if self.pages.board.is_some() && !self.fixed {
+        if self.pages.board_page().is_some_and(|p| p.placed.is_board()) && !self.fixed {
             let until = std::time::Instant::now() + std::time::Duration::from_millis(900);
             state.mini_until = Some(until);
             shell.request_redraw_at(until + std::time::Duration::from_millis(20));
@@ -2923,6 +3198,10 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
             let next = Camera { origin: bounds.position(), ..next };
             state.pending = Some((self.pages.id, self.camera, next));
             shell.publish((self.on_camera)(next));
+            return;
+        }
+        // Live web pages: the mouse and one finger use them (the pen writes).
+        if !self.fixed && self.web_event(state, event, cursor, cam, bounds, _clipboard, shell) {
             return;
         }
         if let Some(on_pen) = &self.on_pen {
@@ -3201,8 +3480,8 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
         let shown = pages.shown(&view);
         let visible: Vec<&Page> = shown.iter().map(|s| s.page).collect();
         let board = pages.board.is_some();
-        // A board on its own: paper everywhere.
-        if board {
+        // A board on its own: paper everywhere (a web page full screen: the desk around it).
+        if board && pages.board_page().is_some_and(|p| p.placed.is_board()) {
             renderer.fill_quad(renderer::Quad { bounds, ..Default::default() }, theme::p().paper);
         }
         // The screen rectangle of a part (page-local `clip`) of a page drawn at `at`.

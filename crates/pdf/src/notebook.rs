@@ -115,7 +115,7 @@ fn place(nb: &Notebook, pdf: &StoredPdf, parts: &[Part], parent: Option<&str>, m
         match part {
             Part::Page { page, title } => {
                 let Some(&size) = pdf.pages.get(*page as usize) else { continue };
-                let spec = SheetSpec { width: size.width, height: size.height, background: Background::Blank, spacing: 20.0, pdf: Some((pdf.blob.clone(), *page)), gaps: Vec::new(), turns: 0 };
+                let spec = SheetSpec { width: size.width, height: size.height, background: Background::Blank, spacing: 20.0, pdf: Some((pdf.blob.clone(), *page)), gaps: Vec::new(), turns: 0, web: None };
                 let (node, sheet_id) = nb.add_sheet(parent, index, &spec)?;
                 if let Some(t) = title {
                     nb.set_title_of(&node, t)?;
@@ -137,7 +137,7 @@ fn place(nb: &Notebook, pdf: &StoredPdf, parts: &[Part], parent: Option<&str>, m
 pub fn add_pdf_sheets(nb: &Notebook, pdf: &StoredPdf, parent: Option<&str>, index: usize) -> Result<Vec<ImportedSheet>> {
     let mut out = Vec::with_capacity(pdf.pages.len());
     for (i, &size) in pdf.pages.iter().enumerate() {
-        let spec = SheetSpec { width: size.width, height: size.height, background: Background::Blank, spacing: 20.0, pdf: Some((pdf.blob.clone(), i as u32)), gaps: Vec::new(), turns: 0 };
+        let spec = SheetSpec { width: size.width, height: size.height, background: Background::Blank, spacing: 20.0, pdf: Some((pdf.blob.clone(), i as u32)), gaps: Vec::new(), turns: 0, web: None };
         let (node, sheet_id) = nb.add_sheet(parent, index.saturating_add(i), &spec)?;
         out.push(ImportedSheet { node, sheet_id, page: i as u32, size });
     }
@@ -202,8 +202,15 @@ pub fn export_sheets_with_images(
         let mut ink: Vec<(Vec<InkPoint>, Brush)> = strokes.into_iter().map(|s| (s.points, s.brush)).collect();
         let mut texts: Vec<crate::text_layout::PdfText> = boxes.into_iter().filter(|t| !t.text.trim().is_empty()).map(|t| crate::text_layout::PdfText { x: t.x, y: t.y, w: t.w, size: t.size, text: t.text, angle: t.angle }).collect();
         let mut paper = (spec.pdf.is_none() && !spec.is_board()).then_some(crate::ink_writer::Paper { background: spec.background, spacing: spec.spacing, origin: (0.0, 0.0) });
+        // A live web page: its last picture (among the images, first) and its address in a
+        // strip under it (the page a little taller than its format).
+        if let Some(url) = spec.web.as_ref().filter(|_| spec.is_web()) {
+            paper = None;
+            texts.push(crate::text_layout::PdfText { x: 8.0, y: spec.height + 4.0, w: (spec.width - 16.0).max(40.0), size: 8.0, text: url.clone(), angle: 0.0 });
+        }
         let source = match &spec.pdf {
             Some((blob, page)) => SheetSource::Pdf { doc: blob.clone(), page: *page },
+            None if spec.is_web() => SheetSource::Blank { width: spec.width, height: spec.height + WEB_CAPTION },
             None if !spec.is_board() => SheetSource::Blank { width: spec.width, height: spec.height },
             None => match board_page(&mut ink, &mut texts, &mut images) {
                 Some(b) => {
@@ -221,6 +228,9 @@ pub fn export_sheets_with_images(
     }
     Ok(out)
 }
+
+/// The strip under a web page's picture in an export that holds its address (points).
+pub const WEB_CAPTION: f32 = 18.0;
 
 /// A board's page: its size, how much it was scaled to fit, and where the board's (0, 0) went.
 struct BoardPage {
@@ -304,6 +314,28 @@ mod tests {
         assert!((paper.origin.0 - (300.0 + BOARD_MARGIN)).abs() < 0.01 && (paper.origin.1 - (200.0 + BOARD_MARGIN)).abs() < 0.01, "{:?}", paper.origin);
         let step = if SheetSpec::board().spacing < 4.0 { 24.0 } else { SheetSpec::board().spacing };
         assert!((paper.spacing - step).abs() < 0.01, "{}", paper.spacing);
+    }
+
+    #[test]
+    fn a_web_page_exports_as_its_picture_with_its_address_under_it() {
+        let nb = Notebook::create(1, "x").unwrap();
+        let spec = n0te_core::webpage::new_spec("https://example.org/page", "laptop").unwrap();
+        let (_, web) = nb.add_sheet(None, 0, &spec).unwrap();
+        // What the apps hand in: the picture first (Sheet::images_with_web), then the rest.
+        let s = sheet::Sheet::create(1).unwrap();
+        s.set_web_snapshot("snap", 960.0, 540.0).unwrap();
+        s.add_image("pic", 10.0, 10.0, 50.0, 50.0).unwrap();
+        let content = |_: &str| -> Result<(Vec<sheet::Stroke>, Vec<sheet::TextBox>, Vec<sheet::ImageObj>)> { Ok((vec![stroke(5.0, 5.0)], Vec::new(), s.images_with_web())) };
+        let pages = export_sheets_with_images(&nb, Some(&[web]), ExportOrder::Inline, content, |_| Some(vec![0xFF, 0xD8])).unwrap();
+        let SheetSource::Blank { width, height } = pages[0].source else { panic!("a blank page") };
+        assert_eq!((width, height), (960.0, 540.0 + WEB_CAPTION));
+        assert_eq!(pages[0].images.len(), 2);
+        assert_eq!((pages[0].images[0].x, pages[0].images[0].w, pages[0].images[0].h), (0.0, 960.0, 540.0), "the picture covers the page, under the rest");
+        assert!(pages[0].paper.is_none());
+        let caption = pages[0].texts.last().expect("the address");
+        assert_eq!(caption.text, "https://example.org/page");
+        assert!(caption.y >= 540.0 && caption.y + caption.size < 540.0 + WEB_CAPTION);
+        assert_eq!(pages[0].strokes.len(), 1);
     }
 
     #[test]
