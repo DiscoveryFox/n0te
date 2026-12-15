@@ -68,6 +68,9 @@ class ShareActivity : ComponentActivity() {
     private var newFolder by mutableStateOf<String?>(null)
     /** The search over the folders. */
     private var folderQuery by mutableStateOf("")
+    /** Appending a PDF: where its pages go ("" where the notebook was open last, "start", "end", "after:<node>") and the notebook's pages. */
+    private var place by mutableStateOf("")
+    private var placePages by mutableStateOf<List<PdfPlaces.PageRef>>(emptyList())
     private var query by mutableStateOf("")
     private var picked by mutableStateOf<String?>(null)
 
@@ -125,12 +128,13 @@ class ShareActivity : ComponentActivity() {
     /**
      * Reads the shared items here (this window holds the permission to read them), stores
      * pictures as n0te images and PDFs in the cache, then opens the notebook with what to place:
-     * "img|blob|w|h" or "pdf|path".
+     * "img|blob|w|h" or "pdf|path|place" (place: where its pages go, "" where it was open last).
      */
     private fun into(id: String) {
         if (busy) return
         busy = true
         val uris = shared()
+        val at = place
         N0te.background({
             uris.mapNotNull { uri ->
                 val type = contentResolver.getType(uri) ?: ""
@@ -142,7 +146,7 @@ class ShareActivity : ComponentActivity() {
                         // Straight into the file: a big PDF isn't held in memory on the way.
                         val f = java.io.File(cacheDir, "shared-${System.nanoTime()}.pdf")
                         f.outputStream().use { input.copyTo(it) }
-                        "pdf|${f.path}"
+                        "pdf|${f.path}|$at"
                     } else Images.prepare(input.readBytes())?.let { (jpeg, w, h) -> "img|${N0te.library.putBlob(jpeg)}|$w|$h" }
                 }
             }
@@ -224,7 +228,7 @@ class ShareActivity : ComponentActivity() {
                     if (pdf != null) {
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             Way(asNew, "Neues Notizbuch", "Eine Seite pro PDF-Seite", Modifier.weight(1f)) { asNew = true }
-                            Way(!asNew, "An Notizbuch anhängen", "Nach der Seite, an der es zuletzt offen war", Modifier.weight(1f)) { asNew = false }
+                            Way(!asNew, "An Notizbuch anhängen", "Am Anfang, nach einer Seite, am Ende oder wo es zuletzt offen war", Modifier.weight(1f)) { asNew = false }
                         }
                     }
                     if (pdf != null && asNew) NewNotebook() else Notebooks()
@@ -320,6 +324,17 @@ class ShareActivity : ComponentActivity() {
             else -> {
                 val shown = list.filter { LibraryOrg.matches(it.title, it.folder, it.tags, query) }
                 if (shown.isEmpty()) Text("Kein Notizbuch gefunden.", color = Ui.Muted, fontSize = 14.sp)
+                // A PDF into a notebook: where its pages go (the picked notebook's pages in a strip).
+                val target = picked
+                if (pdf != null && target != null) {
+                    androidx.compose.runtime.LaunchedEffect(target) {
+                        place = ""
+                        placePages = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            runCatching { N0te.library.loadNotebook(target).use { PdfPlaces.pages(it.outline(true)) } }.getOrDefault(emptyList())
+                        }
+                    }
+                    PdfPlaceChooser(place, placePages, last = true) { place = it }
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     shown.take(30).forEach { nb ->
                         val on = nb.id == picked

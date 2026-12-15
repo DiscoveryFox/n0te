@@ -1538,6 +1538,13 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Alle Ordner", "All folders"),
     ("Weitere", "More"),
     ("Kein Ordner gefunden.", "No folder found."),
+    ("Am Anfang, nach einer Seite oder am Ende", "At the start, after a page or at the end"),
+    ("Wohin im Notizbuch", "Where in the notebook"),
+    ("Nach einer Seite …", "After a page …"),
+    ("Nach Seite {}", "After page {}"),
+    ("nach {}", "after {}"),
+    ("eingefügt {}", "added {}"),
+    ("mit Papier und PDF-Seiten wie im Notizbuch", "with paper and PDF pages as in the notebook"),
 ];
 
 /// German texts that need other English words in some places: (context, German, English),

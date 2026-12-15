@@ -869,26 +869,8 @@ fn history_dialog(list: &[(u64, String)]) -> Element<'_, Message> {
 /// PDFs to insert after the page in view (Downloads, Documents); a file dropped on the window
 /// works too.
 fn pdf_dialog(app: &App) -> Element<'_, Message> {
-    let head = row![theme::heading(tr("PDF einfügen"), 22.0), Space::new().width(Length::Fill), ui::btn(tr("Schließen"), Kind::Quiet).on_press(Message::ShowPdfImport(false))].align_y(Alignment::Center);
-    let mut col = column![head, theme::caption(tr("Nach der aktuellen Seite"))].spacing(12);
-    if app.pdfs.is_empty() {
-        col = col.push(text(tr("Keine PDFs in Downloads oder Dokumente.")).size(13).color(p().muted));
-    }
-    let mut list = column![].spacing(2);
-    for (path, _) in app.pdfs.iter().take(12) {
-        let name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let dir = path.parent().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        list = list.push(
-            iced::widget::button(row![ui::glyph(Glyph::Pdf, p().muted, 19.0), column![text(crate::library::fit(&name, 52)).size(14), text(dir).size(11.5).font(theme::meta_font()).color(p().muted)].spacing(1)].spacing(14).align_y(Alignment::Center))
-                .padding([8, 10])
-                .width(Length::Fill)
-                .on_press(Message::ImportPdf(path.clone()))
-                .style(ui::item_style(false)),
-        );
-    }
-    col = col.push(scrollable(list).style(theme::scroll_dark).height(Length::Shrink));
-    col = col.push(text(tr("Oder eine PDF- bzw. .n0te-Datei ins Fenster ziehen.")).size(12).color(p().muted));
-    container(col).padding(24).width(600).max_height(640).style(theme::panel).into()
+    // Where the pages go, "Datei wählen …", the PDFs with their first pages (pdf_pick.rs).
+    crate::pdf_pick::dialog(app)
 }
 
 /// The page chip's menu: the page in view's paper and format (also for every page), renaming,

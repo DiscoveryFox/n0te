@@ -59,6 +59,10 @@ pub struct Incoming {
     /// The notebook open when the files came and the main page in view (its node): appended
     /// to it, the pages go right after that page.
     pub here: Option<(String, Option<String>)>,
+    /// Appending: where the pages go in that notebook (after the page in view of the open one,
+    /// else at its end), and its pages (for the strip to pick from).
+    pub place: n0te_core::import::Place,
+    pub pages: Vec<crate::pdf_pick::PageRef>,
 }
 
 impl Incoming {
@@ -84,6 +88,8 @@ pub enum Msg {
     MakeFolder,
     /// "An Notizbuch anhängen": that notebook; the search over them.
     Append(String),
+    /// Where in it the pages go.
+    Place(n0te_core::import::Place),
     Query(String),
     Confirm,
     Cancel,
@@ -188,10 +194,7 @@ pub fn view<'a>(app: &'a App, inc: &'a Incoming) -> Element<'a, Message> {
             middle = middle.push(r);
         }
         if inc.pdfs_only() {
-            let append_sub = match (&inc.to, &inc.here) {
-                (To::Append(id), Some((here, _))) if id == here => tr("Nach der Seite, die gerade offen ist").to_string(),
-                _ => tr("Die Seiten kommen ans Ende").to_string(),
-            };
+            let append_sub = tr("Am Anfang, nach einer Seite oder am Ende").to_string();
             let tiles = row![
                 ui::scope_tile(tr("Neues Notizbuch"), &if n == 1 { tr("Eine Seite pro PDF-Seite").to_string() } else { tr("Jede Datei ein Notizbuch").to_string() }, new, im(Msg::New)),
                 ui::scope_tile(tr("An Notizbuch anhängen"), &append_sub, !new, im(Msg::Append(match (&inc.to, &inc.here) {
@@ -205,6 +208,14 @@ pub fn view<'a>(app: &'a App, inc: &'a Incoming) -> Element<'a, Message> {
             middle = middle.push(tiles);
         }
         middle = middle.push(if new { folders(app, inc) } else { notebooks(app, inc) });
+        // Appending: where the pages go (a strip of the notebook's pages; pictures for the open one).
+        if let (To::Append(id), true) = (&inc.to, inc.pdfs_only()) {
+            let open = match &app.screen {
+                Screen::Notebook(s) => s.panes.iter().find(|o| o.id == *id),
+                Screen::Library => None,
+            };
+            middle = middle.push(crate::pdf_pick::places(&inc.place, &inc.pages, open, |pl| im(Msg::Place(pl))));
+        }
         let go = match &inc.to {
             To::New => ui::btn(if n == 1 { tr("Anlegen") } else { tr("Alle anlegen") }, Kind::Primary).on_press_maybe((n > 0).then(|| im(Msg::Confirm))),
             To::Append(id) => ui::btn(tr("Anhängen"), Kind::Primary).on_press_maybe((!id.is_empty() && app.entries.iter().any(|e| e.id == *id)).then(|| im(Msg::Confirm))),
@@ -247,7 +258,8 @@ fn folders<'a>(app: &'a App, inc: &'a Incoming) -> Element<'a, Message> {
 fn notebooks<'a>(app: &'a App, inc: &'a Incoming) -> Element<'a, Message> {
     let search = widgets::on_escape(ui::field(tr("Notizbuch suchen"), &inc.query).id(search_id()).on_input(|t| im(Msg::Query(t))), im(Msg::Cancel));
     let mut list = column![].spacing(4);
-    let shown = candidates(app, inc, 8);
+    // (Six: where the pages go comes below.)
+    let shown = candidates(app, inc, 6);
     if shown.is_empty() {
         list = list.push(text(tr("Kein Notizbuch gefunden.")).size(13).color(theme::p().muted));
     }
@@ -279,6 +291,20 @@ impl App {
             Msg::Confirm => {
                 if let Some(inc) = self.incoming.take() {
                     return self.take_in(inc);
+                }
+            }
+            Msg::Append(id) => {
+                // Another notebook: the pages go after its page in view if it is the open one, else
+                // at its end; its pages for the strip.
+                let pages = self.page_refs_of(&id);
+                let Some(inc) = &mut self.incoming else { return Task::none() };
+                if inc.pdfs_only() && !id.is_empty() {
+                    if inc.to != To::Append(id.clone()) {
+                        let here = inc.here.as_ref().filter(|(h, _)| *h == id).and_then(|(_, n)| n.clone());
+                        inc.place = crate::pdf_pick::default_place(here.as_deref());
+                        inc.pages = pages;
+                    }
+                    inc.to = To::Append(id);
                 }
             }
             _ => {
@@ -323,17 +349,24 @@ impl App {
                             self.keep_made();
                         }
                     }
-                    Msg::Append(id) => {
-                        if inc.pdfs_only() && !id.is_empty() {
-                            inc.to = To::Append(id);
-                        }
-                    }
+                    Msg::Append(_) => {}
+                    Msg::Place(pl) => inc.place = pl,
                     Msg::Query(q) => inc.query = q,
                     Msg::Add(_) | Msg::Cancel | Msg::Confirm => {}
                 }
             }
         }
         Task::none()
+    }
+
+    /// The main pages of notebook `id` (the pane's when it is open, else read from the library).
+    fn page_refs_of(&self, id: &str) -> Vec<crate::pdf_pick::PageRef> {
+        if let Screen::Notebook(s) = &self.screen
+            && let Some(o) = s.panes.iter().find(|o| o.id == id)
+        {
+            return crate::pdf_pick::page_refs(&o.nb);
+        }
+        self.lib.load_notebook(id).map(|nb| crate::pdf_pick::page_refs(&nb)).unwrap_or_default()
     }
 
     /// A file came: the dialog opens with it, or lists it with the ones already there.
@@ -365,7 +398,12 @@ impl App {
             (Some((id, _)), FileKind::Pdf) => To::Append(id.clone()),
             _ => To::New,
         };
-        self.incoming = Some(Incoming { files: vec![file], to, folder, new_folder: None, folder_query: String::new(), query: String::new(), here });
+        let place = crate::pdf_pick::default_place(here.as_ref().and_then(|(_, n)| n.as_deref()));
+        let pages = match &to {
+            To::Append(id) => self.page_refs_of(id),
+            To::New => Vec::new(),
+        };
+        self.incoming = Some(Incoming { files: vec![file], to, folder, new_folder: None, folder_query: String::new(), query: String::new(), here, place, pages });
         self.show_pdf_import = false;
         self.show_imports = false;
     }
@@ -462,8 +500,8 @@ impl App {
                 Err(e) => return self.say(trf("Import fehlgeschlagen: {}", &[&e])),
             },
         };
-        let after = inc.here.as_ref().filter(|(h, _)| h == id).and_then(|(_, node)| node.clone());
-        let (parent, index) = crate::pdf::position_after(&nb, after.as_deref());
+        // Where the dialog says: at the start, after a page, at the end.
+        let (parent, index) = n0te_core::import::position(&nb.outline(true), &inc.place);
         // Last file first at the same place: they end up in the order given.
         let mut pages = 0;
         for f in inc.files.iter().rev() {

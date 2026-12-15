@@ -1,9 +1,9 @@
-//! What the import dialogs offer, the same on every device: the folder for a new notebook (the
+//! What the import (and export) dialogs offer, the same on every device: the folder for a new notebook (the
 //! ones used lately first, then all of them as a tree, searchable — a strip of tiles was lost
 //! with many folders), where a PDF's pages go in a notebook (at the start, after a page, at the
 //! end), and the PDFs to suggest (the ones taken in lately first, then the newest files).
 
-use crate::notebook::{OutlineRow, folder_path};
+use crate::notebook::{ExportOrder, Notebook, OutlineRow, folder_path};
 
 /// A folder to choose: its path, its name, the path it lies in ("Uni › WS26", "" at the top)
 /// and how deep it is (0 at the top).
@@ -133,6 +133,16 @@ pub fn position(rows: &[OutlineRow], place: &Place) -> (Option<String>, usize) {
     end
 }
 
+/// What an export will hold, in the PDF's order: the sheets (all, or the `selected` ones), side
+/// sheets right after their page or all at the end (`order`) — the export's preview.
+pub fn export_list(nb: &Notebook, selected: Option<&[String]>, order: ExportOrder) -> Vec<String> {
+    let all = nb.sheet_order_by(order);
+    match selected {
+        None => all,
+        Some(sel) => all.into_iter().filter(|id| sel.contains(id)).collect(),
+    }
+}
+
 /// A PDF to suggest: where it is and when it was changed or taken in last (ms since 1970).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecentFile {
@@ -229,6 +239,18 @@ mod tests {
             assert_eq!(Place::from_key(&p.key()), p);
         }
         assert_eq!((Place::from_key(""), Place::from_key("after:")), (Place::End, Place::End));
+    }
+
+    #[test]
+    fn the_export_preview_lists_the_sheets_in_the_pdfs_order() {
+        use crate::notebook::Side;
+        let nb = Notebook::create(1, "p").unwrap();
+        let (a, sa) = nb.add_sheet(None, 0, &SheetSpec::a4(Background::Blank)).unwrap();
+        let (_, sb) = nb.add_sheet(None, 1, &SheetSpec::a4(Background::Blank)).unwrap();
+        let (_, right) = nb.add_side_sheet(&a, Side::Right, 0, &SheetSpec::a4(Background::Blank)).unwrap();
+        assert_eq!(export_list(&nb, None, ExportOrder::Inline), vec![sa.clone(), right.clone(), sb.clone()]);
+        assert_eq!(export_list(&nb, None, ExportOrder::SidesAtEnd), vec![sa.clone(), sb.clone(), right.clone()]);
+        assert_eq!(export_list(&nb, Some(&[right.clone(), sa.clone()]), ExportOrder::Inline), vec![sa, right], "the picked ones in the PDF's order");
     }
 
     #[test]

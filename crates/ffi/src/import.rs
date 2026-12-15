@@ -80,3 +80,13 @@ impl NotebookHandle {
         FfiPlaceAt { parent, index: index as u32 }
     }
 }
+
+#[uniffi::export]
+impl NotebookHandle {
+    /// What an export will hold, in the PDF's order (core `import::export_list`): the sheet ids,
+    /// all or the `selected` ones, side sheets after their page or all at the end.
+    pub fn export_list(&self, selected: Option<Vec<String>>, sides_at_end: bool) -> Vec<String> {
+        let order = if sides_at_end { n0te_core::notebook::ExportOrder::SidesAtEnd } else { n0te_core::notebook::ExportOrder::Inline };
+        import::export_list(&lock(&self.nb), selected.as_deref(), order)
+    }
+}

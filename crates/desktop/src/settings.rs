@@ -78,7 +78,12 @@ pub struct Settings {
     pub laser: n0te_core::laser::Pointer,
     /// The editor's bar as arranged ("Leiste anpassen"; n0te Laptop shows its part of it).
     pub toolbar: n0te_core::toolbar::Bar,
+    /// PDFs taken in lately: (path, unix ms), newest first (offered first when importing).
+    pub pdf_used: Vec<(String, u64)>,
 }
+
+/// How many PDFs taken in the settings keep.
+pub const PDF_USED_KEPT: usize = 12;
 
 /// How many open times the settings keep.
 pub const OPENED_KEPT: usize = 40;
@@ -133,6 +138,7 @@ impl Default for Settings {
             name_asked: false,
             laser: n0te_core::laser::Pointer::default(),
             toolbar: n0te_core::toolbar::Bar::default(),
+            pdf_used: Vec::new(),
         }
     }
 }
@@ -194,6 +200,11 @@ impl Settings {
                 "laser_colour" => s.laser = n0te_core::laser::Pointer::new(u32::from_str_radix(v, 16).ok().filter(|c| *c != 0).unwrap_or(s.laser.colour), s.laser.size, s.laser.trail),
                 "laser_size" => s.laser = n0te_core::laser::Pointer::new(s.laser.colour, v.parse().unwrap_or(s.laser.size), s.laser.trail),
                 "laser_trail" => s.laser.trail = n0te_core::laser::Trail::named(v),
+                // "ms<US>path<RS>ms<US>path" (a path may hold ':' and ';').
+                "pdf_used" => {
+                    s.pdf_used = v.split('\u{1e}').filter_map(|p| p.split_once(FOLDER_SEP)).filter_map(|(t, p)| Some((p.to_string(), t.parse().ok()?))).filter(|(p, _)| !p.is_empty()).collect();
+                    s.pdf_used.truncate(PDF_USED_KEPT);
+                }
                 _ => {}
             }
         }
@@ -264,6 +275,7 @@ impl Settings {
             + &format!("formula_engine={}\n", if self.formula_tex { "tex" } else { "builtin" })
             + &format!("laser_colour={:08X}\nlaser_size={}\nlaser_trail={}\n", self.laser.colour, self.laser.size, self.laser.trail.name())
             + &format!("toolbar={}\n", self.toolbar.text())
+            + &format!("pdf_used={}\n", self.pdf_used.iter().map(|(p, t)| format!("{t}{FOLDER_SEP}{}", p.replace(['\n', '\r', '\u{1e}'], ""))).collect::<Vec<_>>().join("\u{1e}"))
     }
 
     pub fn layout(&self) -> Options {
@@ -358,6 +370,14 @@ mod tests {
         assert_eq!(s.lib_opened[0].0, "n59");
         let d = Settings::default();
         assert!(!d.lib_list && !d.outline_pictures && d.lib_folders.is_empty());
+    }
+
+    #[test]
+    fn pdfs_taken_in_survive_a_save() {
+        assert!(Settings::default().pdf_used.is_empty());
+        let s = Settings { pdf_used: vec![(r"C:\Users\a;b\Blatt 1.pdf".into(), 30), ("/home/u/Downloads/x:y.pdf".into(), 20)], ..Settings::default() };
+        assert_eq!(Settings::parse(&s.text()), s);
+        assert!(Settings::parse("pdf_used=x\n").pdf_used.is_empty());
     }
 
     #[test]

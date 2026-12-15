@@ -115,6 +115,7 @@ fn two_open(tag: &str) -> (Harness, String, String) {
     let lib = Library::open(&root).unwrap();
     let demo = n0te_desktop::demo::save_into(&lib);
     let other = lib.create_notebook("Zweites").unwrap();
+    other.add_sheet(None, 0, &n0te_core::notebook::SheetSpec::a4(n0te_core::notebook::Background::Grid)).unwrap();
     lib.save_notebook(&other).unwrap();
     let mut h = Harness::new(App::new(&root), "tiny-skia", Size::new(1600.0, 900.0), 1.0).expect("tiny-skia renderer");
     h.message(Message::Open(demo.clone()));
@@ -198,4 +199,97 @@ fn the_import_finds_its_folder_by_a_search_among_many() {
     assert_eq!((inc.folder.as_str(), inc.folder_query.as_str()), ("Fach 07/Übungen", ""), "picked; the search is done");
     h.message(Message::Incoming(I::Confirm));
     assert!(h.app.entries.iter().any(|e| e.title == "Musterloesung" && e.folder == "Fach 07/Übungen"));
+}
+
+// --- 2: where a PDF's pages go in a notebook ------------------------------------------------------
+
+fn open_of(h: &Harness) -> &n0te_desktop::app::Open {
+    let s = split_of(h);
+    s.active_pane()
+}
+
+/// The sheets of the open notebook in outline order: (sheet id, a PDF page).
+fn sheets(h: &Harness) -> Vec<(String, bool)> {
+    open_of(h).nb.outline(true).into_iter().filter_map(|r| match r {
+        n0te_core::notebook::OutlineRow::Sheet { sheet_id, spec, .. } => Some((sheet_id, spec.pdf.is_some())),
+        _ => None,
+    }).collect()
+}
+
+#[test]
+fn a_dropped_pdf_goes_where_it_is_told_at_the_start_after_a_page_or_at_the_end() {
+    use n0te_core::import::Place;
+    use n0te_desktop::importer::{Msg as I, To};
+    let (mut h, demo, _) = two_open("place");
+    let file = temp_root("place-file").with_extension("pdf");
+    std::fs::write(&file, pdf_of(&h.app, 2)).unwrap();
+    let before = sheets(&h).len();
+    // Dropped in the notebook: appended after the page in view, preselected; the strip lists its pages.
+    h.message(Message::FileDropped(file.clone()));
+    let inc = h.app.incoming.clone().unwrap();
+    assert_eq!(inc.to, To::Append(demo.clone()));
+    assert!(matches!(inc.place, Place::After(_)), "{:?}", inc.place);
+    assert!(!inc.pages.is_empty(), "its pages for the strip");
+    h.frame();
+    assert!(h.bounds_of(n0te_desktop::pdf_pick::place_id("start")).is_some(), "the place chips");
+    // At the start.
+    h.message(Message::Incoming(I::Place(Place::Start)));
+    h.message(Message::Incoming(I::Confirm));
+    let s = sheets(&h);
+    assert_eq!(s.len(), before + 2);
+    assert!(s[0].1 && s[1].1 && !s[2].1, "the PDF's two pages come first");
+    // At the end.
+    h.message(Message::FileDropped(file.clone()));
+    h.message(Message::Incoming(I::Place(Place::End)));
+    h.message(Message::Incoming(I::Confirm));
+    let s = sheets(&h);
+    assert!(s[s.len() - 1].1 && s[s.len() - 2].1, "and at the end");
+}
+
+// --- 13: PDFs like pictures: the ones taken in lately first, with their first pages ---------------
+
+#[test]
+fn pdf_einfuegen_offers_the_pdfs_taken_in_lately_and_puts_the_pages_where_chosen() {
+    use n0te_core::import::Place;
+    let (mut h, _demo, _) = two_open("pdfpick");
+    let file = temp_root("pdfpick-file").with_extension("pdf");
+    std::fs::write(&file, pdf_of(&h.app, 1)).unwrap();
+    h.app.settings.pdf_used = vec![(file.to_string_lossy().into_owned(), 10), ("/gone/away.pdf".into(), 20)];
+    let list = n0te_desktop::pdf_pick::recent(&h.app);
+    assert_eq!(list.first().map(|r| (r.path.clone(), r.used)), Some((file.clone(), true)), "taken in lately first; a gone one left out");
+    assert!(!list.iter().any(|r| r.path.to_string_lossy() == "/gone/away.pdf"));
+    h.message(Message::ShowPdfImport(true));
+    assert!(matches!(h.app.pdf_pick.place, Place::After(_)), "after the page in view at first");
+    h.frame();
+    assert!(h.bounds_of(n0te_desktop::pdf_pick::pick_id()).is_some(), "Datei wählen …");
+    assert!(h.bounds_of(n0te_desktop::pdf_pick::recent_id(0)).is_some(), "the PDF taken in lately");
+    // At the start: its page comes first; it leads the list next time.
+    h.message(Message::PdfPick(n0te_desktop::pdf_pick::Msg::Place(Place::Start)));
+    let recent = h.bounds_of(n0te_desktop::pdf_pick::recent_id(0)).unwrap();
+    h.click(recent.center());
+    assert!(!h.app.show_pdf_import, "the dialog closes");
+    assert!(sheets(&h)[0].1, "the PDF's page is the first");
+    assert_eq!(h.app.settings.pdf_used[0].0, file.to_string_lossy());
+}
+
+// --- 3: the export shows what it will hold --------------------------------------------------------
+
+#[test]
+fn the_export_shows_a_preview_of_its_pages() {
+    use n0te_desktop::app::ExportWhat;
+    let (mut h, _demo, _) = two_open("preview");
+    h.message(Message::ShowExport(true));
+    h.frame();
+    let all = h.bounds_of(n0te_desktop::library::export_preview_id()).expect("the preview");
+    assert!(all.width > 100.0);
+    let n = open_of(&h).nb.sheet_order_by(n0te_core::notebook::ExportOrder::Inline).len();
+    assert!(n > 1);
+    assert_eq!(n0te_core::import::export_list(&open_of(&h).nb, None, n0te_core::notebook::ExportOrder::Inline).len(), n, "all of them");
+    // This page only: its page (and its side pages).
+    h.message(Message::ExportMode(ExportWhat::Current));
+    h.frame();
+    assert!(h.bounds_of(n0te_desktop::library::export_preview_id()).is_some());
+    let o = open_of(&h);
+    let sel = n0te_desktop::library::export_selection(o, &Default::default(), ExportWhat::Current).unwrap();
+    assert!(!sel.is_empty() && sel.len() < n);
 }

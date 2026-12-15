@@ -234,16 +234,7 @@ class NotebookActivity : ComponentActivity() {
         val p = pickFor?.takeIf { it in panes } ?: active ?: return@registerForActivityResult
         pickFor = null
         if (uri == null) return@registerForActivityResult
-        val m = p.model ?: return@registerForActivityResult
-        p.status = "Importiere PDF …"
-        N0te.background({ contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("nicht lesbar") }) { r ->
-            r.onSuccess { bytes ->
-                m.importPdfAfter(bytes, p.view.currentSheet()?.node) { res ->
-                    p.status = res.fold({ "$it Seiten eingefügt" }, { "Import fehlgeschlagen: ${it.message}" })
-                    N0te.main.postDelayed({ p.status = null }, 2500)
-                }
-            }.onFailure { p.status = "PDF nicht lesbar"; N0te.main.postDelayed({ p.status = null }, 2500) }
-        }
+        p.importPdfUri(uri)
     }
 
     /** The notebook as a `.n0te` file where the system's save dialog said (the pane that asked for it). */
@@ -1734,7 +1725,8 @@ class NotebookActivity : ComponentActivity() {
                 "board" -> m.addSheetAfter(cur?.node, NotebookModel.boardSpec()) { view.scrollTo(it) }
                 "left", "right" -> cur?.let { m.addSideSheet(it.mainNode, where == "right", newSpec()) { s -> view.showPage(s) } }
                 "group" -> m.addGroupAfter(cur?.node, "Neue Gruppe") { node -> renaming = node to "Neue Gruppe" }
-                "pdf" -> { pickFor = this@Pane; pickPdf.launch(arrayOf("application/pdf")) }
+                // "PDF einfügen": where the pages go (after this page at first), the PDFs taken in lately (PdfPick.kt).
+                "pdf" -> openPdfDialog(cur?.node)
                 "text" -> m.addSheetAfter(cur?.node, NotebookModel.defaultSpec(FfiBackground.TEXT)) { sid ->
                     view.showPage(sid)
                     drawOnTextPages = false
@@ -2086,7 +2078,35 @@ class NotebookActivity : ComponentActivity() {
             }
         }
 
-        /** What "Teilen → n0te" prepared ("img|blob|w|h", "pdf|path"): onto the page in view. */
+        /** "PDF einfügen" is open, where the pages go ("start", "end", "after:<node>"), the notebook's main pages. */
+        var pdfDialog by mutableStateOf(false)
+        var pdfPlace by mutableStateOf("end")
+        var pdfPages by mutableStateOf<List<PdfPlaces.PageRef>>(emptyList())
+
+        fun openPdfDialog(after: String?) {
+            val m = model ?: return
+            pdfPlace = after?.let { PdfPlaces.after(it) } ?: "end"
+            N0te.background({ PdfPlaces.pages(m.nb.outline(true)) }) { r -> pdfPages = r.getOrDefault(emptyList()) }
+            pdfDialog = true
+        }
+
+        /** The PDF at [uri] into this notebook where "PDF einfügen" says; it leads the recent ones next time. */
+        fun importPdfUri(uri: android.net.Uri) {
+            val m = model ?: return
+            RecentPdfs.note(this@NotebookActivity, uri)
+            val place = pdfPlace
+            status = "Importiere PDF …"
+            N0te.background({ contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("nicht lesbar") }) { r ->
+                r.onSuccess { bytes ->
+                    m.importPdfAt(bytes, place) { res ->
+                        status = res.fold({ "$it Seiten eingefügt" }, { "Import fehlgeschlagen: ${it.message}" })
+                        N0te.main.postDelayed({ status = null }, 2500)
+                    }
+                }.onFailure { status = "PDF nicht lesbar"; N0te.main.postDelayed({ status = null }, 2500) }
+            }
+        }
+
+        /** What "Teilen → n0te" prepared ("img|blob|w|h", "pdf|path[|place]"): onto the page in view (a PDF where the dialog said). */
         fun placeShared(items: List<String>) {
             val m = model ?: return
             tool = NotebookView.Tool.LASSO; applyTools()
@@ -2095,7 +2115,12 @@ class NotebookActivity : ComponentActivity() {
                 when (f[0]) {
                     "img" -> if (f.size >= 4) view.insertImage(f[1], f[2].toIntOrNull() ?: 800, f[3].toIntOrNull() ?: 600)
                     "pdf" -> N0te.background({ java.io.File(f[1]).let { file -> file.readBytes().also { file.delete() } } }) { r ->
-                        r.onSuccess { bytes -> m.importPdfAfter(bytes, view.currentSheet()?.node) { res -> flash(res.fold({ n -> "$n PDF-Seiten eingefügt" }, { e -> "PDF-Import fehlgeschlagen: ${e.message}" })) } }
+                        r.onSuccess { bytes ->
+                            val done = { res: Result<Int> -> flash(res.fold({ n -> "$n PDF-Seiten eingefügt" }, { e -> "PDF-Import fehlgeschlagen: ${e.message}" })) }
+                            // A place from "Wohin?" (start, after a page, end); none: after the page it was open at.
+                            val place = f.getOrNull(2).orEmpty()
+                            if (place.isNotEmpty()) m.importPdfAt(bytes, place, done) else m.importPdfAfter(bytes, view.currentSheet()?.node, done)
+                        }
                             .onFailure { flash("Die geteilte PDF ist nicht lesbar") }
                     }
                 }
@@ -2778,6 +2803,9 @@ class NotebookActivity : ComponentActivity() {
                 "export" -> ExportDialog()
                 "pen" -> Dropdown("pen") { PenMenu() }
                 "instrument" -> Dropdown("instrument") { InstrumentMenu() }
+                if (pdfDialog) PdfPickDialog(pdfPages, pdfPlace, { pdfPlace = it },
+                    onPick = { pdfDialog = false; pickFor = this@Pane; pickPdf.launch(arrayOf("application/pdf")) },
+                    onTake = { uri -> pdfDialog = false; importPdfUri(uri) }, onClose = { pdfDialog = false })
                 "angle" -> Dropdown("angle", width = 340.dp) { Column { AngleControls() } }
                 "line" -> Dropdown("line") { LineMenu() }
                 "arrows" -> Dropdown("arrows") { ArrowMenu() }
@@ -3077,6 +3105,9 @@ class NotebookActivity : ComponentActivity() {
                     for (d in 0..3) {
                         val on = Tools.dash == d
                         val st = Ui.theme.style
+                        // What the PDF will hold, before it is shared: its pages in their order, how many, formats.
+                        if (scope == "pick") Text("Die Vorschau zeigt „Seiten wählen …“: dort die Seiten antippen.", color = Ui.Muted, fontSize = 12.sp)
+                        else ExportPreview(scope == "all", sidesAtEnd)
                         val shape = RoundedCornerShape(minOf(st.button, 12f).dp)
                         // The line itself, as in the selection's Linie menu.
                         Box(Modifier.weight(1f).height(40.dp).clip(shape)
@@ -3113,6 +3144,39 @@ class NotebookActivity : ComponentActivity() {
             }
             Opt("Druck", sens, 0.2f..0.95f) { sens = it; Tools.setFountain(sensitivity = it); ver++ }
             Opt("Tempo", speed, 0f..1f) { speed = it; Tools.setFountain(speed = it); ver++ }
+        /** The export's preview: how many pages, their formats, the pages in the PDF's order (side pages "3 L1"). */
+        @Composable
+        fun ExportPreview(all: Boolean, sidesAtEnd: Boolean) {
+            val m = model ?: return
+            var ids by remember { mutableStateOf<List<String>?>(null) }
+            androidx.compose.runtime.LaunchedEffect(all, sidesAtEnd) {
+                val sel = if (all) null else view.currentSheet()?.let { cur -> m.placed.filter { it.mainNode == cur.node }.map { it.sheetId } } ?: emptyList()
+                ids = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { m.nb.exportList(sel, sidesAtEnd) }.getOrNull() }
+            }
+            val list = ids ?: return
+            val byId = m.placed.associateBy { it.sheetId }
+            val formats = list.mapNotNull { byId[it] }.map { if (it.isBoard) "Board" else Formats.describe(it.spec.width, it.spec.height) }.distinct()
+            val facts = listOf(if (list.size == 1) "1 Seite" else "${list.size} Seiten") + formats + "mit Papier und PDF-Seiten wie im Notizbuch"
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Caption("Vorschau")
+                    Text(Voice.cased(facts.joinToString(" · ")), color = Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont, maxLines = 2, modifier = Modifier.padding(start = 10.dp))
+                }
+                Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                    list.take(60).forEachIndexed { k, id ->
+                        val p = byId[id]
+                        val aspect = p?.let { if (it.isBoard) 0.75f else (it.spec.height / it.spec.width.coerceAtLeast(1f)).coerceIn(0.3f, 1.8f) } ?: 1.414f
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(Modifier.size(44.dp, (44 * aspect).dp).clip(RoundedCornerShape(3.dp)).background(Color.White).border(1.dp, Ui.Border, RoundedCornerShape(3.dp)), contentAlignment = Alignment.Center) {
+                                Text(p?.label ?: "", color = Color(0xFF777777), fontSize = 11.sp, maxLines = 1)
+                            }
+                            Text("${k + 1}.", color = Ui.Muted, fontSize = 10.sp)
+                        }
+                    }
+                }
+            }
+        }
+
             Row(Modifier.padding(start = 16.dp, end = 12.dp, top = 4.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Feder", color = Ui.Chalk, fontSize = 13.sp, modifier = Modifier.width(60.dp))
                 Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(5.dp)) {

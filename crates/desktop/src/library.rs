@@ -14,7 +14,7 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Renderer as _};
 use iced::advanced::widget::{Tree, Widget};
 use iced::alignment::Horizontal;
-use iced::widget::canvas::{self, LineDash, Path as Shape, Stroke};
+use iced::widget::canvas::{self, Path as Shape, Stroke};
 use iced::widget::{Space, button, canvas as canvas_widget, column, container, opaque, responsive, row, scrollable, stack, text};
 use iced::{Alignment, Border, Color, Element, Length, Padding, Point, Rectangle, Renderer, Size, Task, Theme, Transformation, Vector, mouse};
 
@@ -1362,18 +1362,13 @@ fn file_row<'a>(name: String, facts: String, label: &str, on: Message) -> Elemen
     .into()
 }
 
-fn pdf_rows(pdfs: &[(PathBuf, SystemTime)]) -> Vec<Element<'_, Message>> {
-    if pdfs.is_empty() {
+fn pdf_rows(app: &App) -> Vec<Element<'_, Message>> {
+    // The ones taken in lately first, each with its first page (pdf_pick.rs); a click asks where it goes.
+    let list = crate::pdf_pick::recent(app);
+    if list.is_empty() {
         return vec![text(tr("Keine PDFs in Downloads oder Dokumente.")).size(13).color(theme::p().muted).into()];
     }
-    pdfs.iter()
-        .take(12)
-        .map(|(path, modified)| {
-            let name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            let dir = path.parent().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            file_row(fit(&name, 46), format!("{dir} · {}", age(*modified)), tr("Nehmen"), Message::Incoming(crate::importer::Msg::Add(path.clone())))
-        })
-        .collect()
+    list.iter().enumerate().map(|(i, r)| crate::pdf_pick::pdf_row(app, r, i, Message::Incoming(crate::importer::Msg::Add(r.path.clone())))).collect()
 }
 
 /// "Importieren": notebooks the tablet sent (.n0te in Downloads) and PDFs that become a new
@@ -1395,7 +1390,7 @@ fn imports_dialog(app: &App) -> Element<'_, Message> {
     list = list.push(text(merge).size(12).color(theme::p().muted));
     list = list.push(Space::new().height(6));
     list = list.push(theme::caption(tr("PDF importieren: wird ein neues Notizbuch")));
-    for r in pdf_rows(&app.pdfs) {
+    for r in pdf_rows(app) {
         list = list.push(r);
     }
     let parts = vec![
@@ -1409,7 +1404,7 @@ fn imports_dialog(app: &App) -> Element<'_, Message> {
 
 /// A PDF to import (Ctrl O in the library).
 fn pdf_dialog(app: &App) -> Element<'_, Message> {
-    let list = iced::widget::Column::with_children(pdf_rows(&app.pdfs)).spacing(10);
+    let list = iced::widget::Column::with_children(pdf_rows(app)).spacing(2);
     let parts = vec![
         theme::heading(tr("PDF importieren"), 20.0).into(),
         text(tr("PDF importieren: wird ein neues Notizbuch")).size(13).color(theme::p().muted).into(),
@@ -1579,6 +1574,8 @@ pub fn export_dialog<'a>(o: &'a Open, picked: &'a HashSet<String>, mode: ExportW
         .align_y(Alignment::Center)
         .into(),
     );
+    // What the PDF will hold, before it is saved: its pages in their order, how many, formats.
+    parts.push(export_preview(o, picked, mode, sides_at_end));
     let ready = mode != ExportWhat::Picked || !picked.is_empty();
     parts.push(
         row![
@@ -1593,10 +1590,78 @@ pub fn export_dialog<'a>(o: &'a Open, picked: &'a HashSet<String>, mode: ExportW
     ui::centered(panel(640.0, 24.0, 14.0, parts))
 }
 
+/// The sheets an export takes (None: all): this page with its side pages, or the picked ones.
+pub fn export_selection(o: &Open, picked: &HashSet<String>, mode: ExportWhat) -> Option<Vec<String>> {
+    let row = |main: &str| -> Vec<String> {
+        let mut r: Vec<&n0te_core::layout::Placed> = o.pages.pages.iter().map(|p| &p.placed).filter(|p| p.main_node == main).collect();
+        r.sort_by_key(|p| p.side);
+        r.into_iter().map(|p| p.sheet_id.clone()).collect()
+    };
+    match mode {
+        ExportWhat::All => None,
+        ExportWhat::Current => {
+            let current = o.pages.current_number(&o.camera);
+            Some(o.pages.index_of_number(current).map(|i| row(&o.pages.pages[i].placed.node)).unwrap_or_default())
+        }
+        // Each picked page on its own (a side page without its page works too).
+        ExportWhat::Picked => Some(every_page(o).into_iter().filter(|p| picked.contains(&p.node)).map(|p| p.sheet_id).collect()),
+    }
+}
+
+/// The export dialog's id of its preview strip.
+pub fn export_preview_id() -> iced::widget::Id {
+    iced::widget::Id::new("n0te-export-preview")
+}
+
+/// The export's preview: how many pages, in which formats, and the pages themselves in the
+/// PDF's order (pictures; a page in a folded group as its number), "L1"/"R1" for side pages.
+fn export_preview<'a>(o: &'a Open, picked: &HashSet<String>, mode: ExportWhat, sides_at_end: bool) -> Element<'a, Message> {
+    let order = if sides_at_end { n0te_core::notebook::ExportOrder::SidesAtEnd } else { n0te_core::notebook::ExportOrder::Inline };
+    let ids = n0te_core::import::export_list(&o.nb, export_selection(o, picked, mode).as_deref(), order);
+    let all = every_page(o);
+    let mut formats: Vec<String> = Vec::new();
+    let mut strip = row![].spacing(8).align_y(Alignment::End);
+    for (k, id) in ids.iter().enumerate() {
+        let placed = all.iter().find(|p| p.sheet_id == *id);
+        if let Some(p) = placed {
+            let f = if p.is_board() { "Board".to_string() } else { crate::sidebar::format_name(p.rect.width(), p.rect.height()) };
+            if !formats.contains(&f) {
+                formats.push(f);
+            }
+        }
+        if k >= 60 {
+            continue;
+        }
+        let label = match placed {
+            Some(p) if p.side < 0 => format!("{} L{}", p.number, -p.side),
+            Some(p) if p.side > 0 => format!("{} R{}", p.number, p.side),
+            Some(p) => p.number.to_string(),
+            None => String::new(),
+        };
+        let picture: Element<'a, Message> = match o.pages.pages.iter().position(|x| x.placed.sheet_id == *id) {
+            Some(i) => crate::pages::thumb(&o.pages, i, 54.0, false).into(),
+            None => container(text(label.clone()).size(12).color(iced::Color::from_rgb8(0x77, 0x77, 0x77))).center_x(54).center_y(72).style(|_| container::Style { background: Some(iced::Color::WHITE.into()), border: Border { color: theme::p().border, width: 1.0, radius: 3.0.into() }, ..Default::default() }).into(),
+        };
+        strip = strip.push(column![picture, text(format!("{}. {label}", k + 1)).size(10).color(theme::p().muted).wrapping(text::Wrapping::None)].spacing(3).align_x(Alignment::Center));
+    }
+    let n = ids.len();
+    let mut facts = if n == 1 { tr("1 Seite").to_string() } else { trf("{} Seiten", &[&n]) };
+    if !formats.is_empty() {
+        facts += &format!(" · {}", formats.join(", "));
+    }
+    facts += &format!(" · {}", tr("mit Papier und PDF-Seiten wie im Notizbuch"));
+    let strip: Element<'a, Message> = if n == 0 {
+        text(tr("Keine Seite gewählt")).size(13).color(theme::p().muted).into()
+    } else {
+        scrollable(container(strip).padding(Padding { bottom: 6.0, ..Padding::ZERO })).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(3).scroller_width(3))).style(scroll_quiet).into()
+    };
+    container(column![row![theme::caption(tr("Vorschau")), Space::new().width(10), text(theme::cased(&facts)).font(theme::meta_font()).size(12).color(theme::p().muted)].align_y(Alignment::Center), strip].spacing(8)).id(export_preview_id()).into()
+}
+
 // --- small things ------------------------------------------------------------------------------
 
 /// When something happened, short ("vor 5 min", "gestern", "vor 3 Tagen").
-fn age(t: SystemTime) -> String {
+pub(crate) fn age(t: SystemTime) -> String {
     let s = SystemTime::now().duration_since(t).map(|d| d.as_secs()).unwrap_or(0);
     match s {
         0..=59 => tr("gerade eben").into(),
