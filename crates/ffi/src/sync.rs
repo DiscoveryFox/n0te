@@ -111,6 +111,9 @@ pub enum FfiSyncEvent {
     WebTiles { notebook: String, id: u64, seq: u32, base: u32, w: u32, h: u32, tiles: Vec<crate::webshare::FfiWebTile> },
     /// The page this tablet shares: someone watching takes whole pictures only (`on`), or not.
     WebWhole { notebook: String, on: bool },
+    /// A guest's mark for the page this tablet shares (checked and made safe by the engine): into
+    /// the page (`web_mark_script` with the guest's own number).
+    WebMark { notebook: String, guest: String, mark: crate::webmark::FfiWebMark },
 }
 
 /// Whom this device leads in a notebook ([`SyncEngine::set_lead`]).
@@ -289,6 +292,7 @@ fn event(e: Event) -> FfiSyncEvent {
         Event::WebState { notebook, id, typing, field, typist } => FfiSyncEvent::WebState { notebook, id, typing, field, typist },
         Event::WebTiles { notebook, id, seq, base, w, h, tiles } => FfiSyncEvent::WebTiles { notebook, id, seq, base, w, h, tiles: tiles.into_iter().map(|t| crate::webshare::FfiWebTile { x: t.x, y: t.y, w: t.w, h: t.h, jpeg: t.jpeg }).collect() },
         Event::WebWhole { notebook, on } => FfiSyncEvent::WebWhole { notebook, on },
+        Event::WebMark { notebook, guest, mark } => FfiSyncEvent::WebMark { notebook, guest, mark: crate::webmark::from_core(mark) },
     }
 }
 
@@ -481,6 +485,10 @@ impl SyncEngine {
     /// As a guest with write rights: input into the owner's page; false when it can't go.
     pub fn web_input(&self, notebook: String, input: crate::webshare::FfiWebInput) -> R<bool> {
         self.with(|e| Ok(crate::webshare::to_core(input).is_some_and(|i| e.web_input(&notebook, i))))
+    }
+    /// As a guest with write rights: a mark on the owner's page; false when it can't go.
+    pub fn web_mark(&self, notebook: String, mark: crate::webmark::FfiWebMark) -> R<bool> {
+        self.with(|e| Ok(crate::webmark::to_core(mark).is_some_and(|m| e.web_mark(&notebook, m))))
     }
     pub fn request_open(&self, device: String, notebook: String) -> R<()> {
         self.with(|e| Ok(e.request_open(&device, &notebook)?))

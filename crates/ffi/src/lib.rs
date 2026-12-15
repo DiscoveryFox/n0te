@@ -32,6 +32,7 @@ mod snap;
 mod tape;
 mod toolbar;
 pub mod sync;
+mod webmark;
 mod webshare;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]

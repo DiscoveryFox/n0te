@@ -78,6 +78,7 @@ fn event_json(e: &Event) -> Option<String> {
         Event::WebState { notebook, id, typing, field, typist } => json!({ "t": "web_state", "notebook": notebook, "id": id, "typing": typing, "field": field, "typist": typist }),
         Event::WebTiles { notebook, id, seq, base, w, h, tiles } => json!({ "t": "web_tiles", "notebook": notebook, "id": id, "seq": seq, "base": base, "w": w, "h": h, "tiles": tiles.iter().map(|t| json!([t.x, t.y, t.w, t.h, n0te_core::webshare::base64(&t.jpeg)])).collect::<Vec<_>>() }),
         Event::WebWhole { notebook, on } => json!({ "t": "web_whole", "notebook": notebook, "on": on }),
+        Event::WebMark { notebook, guest, mark } => json!({ "t": "web_mark", "notebook": notebook, "guest": guest, "mark": mark }),
     };
     Some(v.to_string())
 }
@@ -772,6 +773,12 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
         "web-input" => {
             let input: n0te_core::webshare::WebInput = serde_json::from_str(&arg(2, "Eingabe")?).map_err(|err| format!("Eingabe: {err}"))?;
             if engine.web_input(&arg(1, "Notizbuch")?, input) { "1".into() } else { "0".into() }
+        }
+        // web-mark <notebook> <json WebMark>: as a guest with write rights, a mark on the owner's
+        // page ("0" when it couldn't go, as web-input)
+        "web-mark" => {
+            let mark: n0te_core::webmark::WebMark = serde_json::from_str(&arg(2, "Markierung")?).map_err(|err| format!("Markierung: {err}"))?;
+            if engine.web_mark(&arg(1, "Notizbuch")?, mark) { "1".into() } else { "0".into() }
         }
         // web-json <notebook>: what is shared there, as known here (null: nothing)
         "web-json" => match engine.web_shared(&arg(1, "Notizbuch")?) {

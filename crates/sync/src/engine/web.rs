@@ -18,8 +18,12 @@
 //!   `webshare::INPUTS_PER_S` inputs and `CHARS_PER_S` characters a second per guest; an own
 //!   device passes it to the sharer as a relayed guest message ([`Live::Relay`]) and the sharer
 //!   checks again (the guest's rights as its owner told it, the notebook, the share, the rate).
+//! - Marks (0.50, [`Live::WebMark`]) go the way of input: from guests with write rights, for the
+//!   share that is on, counted against the same allowance, made safe with core
+//!   `webmark::for_guest`; the sharer's app puts them into the page.
 
 use super::*;
+use n0te_core::webmark::{self, WebMark};
 use n0te_core::webshare::{self, Page, Tile, WebInput};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::Instant;
@@ -293,6 +297,12 @@ impl Engine {
         self.inner.web_input_here(notebook, input)
     }
 
+    /// As a guest with write rights: a mark on the page shared in `notebook` (the owner checks
+    /// again). False when it can't go: nothing shared, read only, the owner not connected.
+    pub fn web_mark(&self, notebook: &str, mark: WebMark) -> bool {
+        self.inner.web_mark_here(notebook, mark)
+    }
+
     /// The state of the page this device shares in `notebook` for its viewers (only when it
     /// changed): guests may type (`typing`), whose tap focused a field (`field`, a guest's device
     /// id, "" none), who typed a moment ago (`typist`, a name, "" no one).
@@ -476,6 +486,16 @@ impl Inner {
         st.allowances.entry(guest.to_string()).or_insert_with(|| webshare::Allowance::new(now)).take(input, now)
     }
 
+    /// Whether a guest may send a mark now (it counts as an input of its allowance).
+    fn web_allow_one(&self, guest: &str) -> bool {
+        let now = now_ms();
+        let mut st = self.web();
+        if st.allowances.len() > 1024 && !st.allowances.contains_key(guest) {
+            st.allowances.clear();
+        }
+        st.allowances.entry(guest.to_string()).or_insert_with(|| webshare::Allowance::new(now)).take_one(now)
+    }
+
     fn web_share_here(&self, nb: &str, page: Option<Page>) {
         let mut todo: Vec<Todo> = Vec::new();
         let msg = {
@@ -603,6 +623,16 @@ impl Inner {
     }
 
     fn web_input_here(&self, nb: &str, input: WebInput) -> bool {
+        self.to_sharer(nb, |nb, id| Live::WebInput { notebook: nb.into(), id, input })
+    }
+
+    fn web_mark_here(&self, nb: &str, mark: WebMark) -> bool {
+        self.to_sharer(nb, |nb, id| Live::WebMark { notebook: nb.into(), id, mark })
+    }
+
+    /// As a guest with write rights: `live` (made for the share's id) to the owner of the page
+    /// shared in `nb`. False when it can't go.
+    fn to_sharer(&self, nb: &str, live: impl FnOnce(&str, u64) -> Live) -> bool {
         let (key, id) = {
             let st = self.web();
             match st.shares.get(nb) {
@@ -616,7 +646,7 @@ impl Inner {
         if *role != Role::ReadWrite && !self.guest_ignores_role {
             return false;
         }
-        s.send(Msg::Live(proto::encode(&Live::WebInput { notebook: nb.into(), id, input })));
+        s.send(Msg::Live(proto::encode(&live(nb, id))));
         true
     }
 
@@ -842,6 +872,49 @@ impl Inner {
             && self.web_allow(&guest, &input)
         {
             (self.emit)(Event::WebInput { notebook: nb, guest, input });
+        }
+    }
+
+    /// A guest's mark: as its input ([`Self::on_web_input`]): write rights, the share that is on,
+    /// within its allowance, made safe for the page; to the app if this device shares, else to the
+    /// own device that does.
+    pub(super) fn on_web_mark(&self, s: &Arc<Session>, nb: String, id: u64, mark: WebMark) {
+        let Kind::Guest { role: Role::ReadWrite, .. } = &s.kind else { return };
+        let (from, page) = {
+            let st = self.web();
+            match st.shares.get(&nb) {
+                Some(w) if w.id == id => (w.from.clone(), w.page.clone()),
+                _ => return,
+            }
+        };
+        let Some(mark) = webmark::for_guest(mark, page.w, page.h) else { return };
+        if !self.web_allow_one(&s.id()) {
+            return;
+        }
+        match from {
+            None => (self.emit)(Event::WebMark { notebook: nb, guest: s.id(), mark }),
+            Some(k) if k.1.is_none() => self.send_to_key(&k, Live::Relay { guest: s.id(), live: proto::encode(&Live::WebMark { notebook: nb, id, mark }) }),
+            Some(_) => {}
+        }
+    }
+
+    /// A guest's mark passed on by an own device: as [`Self::on_relayed_web_input`].
+    pub(super) fn on_relayed_web_mark(&self, s: &Arc<Session>, guest: String, nb: String, id: u64, mark: WebMark) {
+        let may = self.remote.lock().expect("remote").get(&s.peer).is_some_and(|(g, _)| g.iter().any(|x| x.device == guest && x.notebook == nb && x.write));
+        if !may {
+            return;
+        }
+        let page = {
+            let st = self.web();
+            match st.shares.get(&nb) {
+                Some(w) if w.from.is_none() && w.id == id => w.page.clone(),
+                _ => return,
+            }
+        };
+        if let Some(mark) = webmark::for_guest(mark, page.w, page.h)
+            && self.web_allow_one(&guest)
+        {
+            (self.emit)(Event::WebMark { notebook: nb, guest, mark });
         }
     }
 

@@ -166,4 +166,8 @@ pub enum Event {
     /// takes no changed parts, an older guest or an own device passing them on), or changed
     /// parts are fine again.
     WebWhole { notebook: String, on: bool },
+    /// A guest's mark for the page this device shares in `notebook` (checked: a guest with write
+    /// rights, this share, within its allowance; made safe for the page's size): put it into the
+    /// page (`n0te_core::webmark::script`, the guest's own number as `who`).
+    WebMark { notebook: String, guest: String, mark: n0te_core::webmark::WebMark },
 }
