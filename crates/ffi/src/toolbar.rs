@@ -19,11 +19,13 @@ pub struct FfiBar {
     pub colors: u8,
     pub widths: u8,
     pub one_row: bool,
+    /// A row too wide slides sideways (true) or flows onto another (false); None: as the app does.
+    pub scroll: Option<bool>,
 }
 
 impl From<&Bar> for FfiBar {
     fn from(b: &Bar) -> Self {
-        FfiBar { items: b.items.iter().map(|it| FfiBarItem { id: it.id.to_string(), shown: it.shown, lower: it.lower }).collect(), colors: b.colors, widths: b.widths, one_row: b.one_row }
+        FfiBar { items: b.items.iter().map(|it| FfiBarItem { id: it.id.to_string(), shown: it.shown, lower: it.lower }).collect(), colors: b.colors, widths: b.widths, one_row: b.one_row, scroll: b.scroll }
     }
 }
 
@@ -34,7 +36,7 @@ impl From<&FfiBar> for Bar {
             .iter()
             .filter_map(|it| toolbar::ITEMS.iter().find(|(id, _)| *id == it.id).map(|(id, _)| Item { id, shown: it.shown, lower: it.lower }))
             .collect();
-        Bar { items, colors: b.colors, widths: b.widths, one_row: b.one_row }.normalized()
+        Bar { items, colors: b.colors, widths: b.widths, one_row: b.one_row, scroll: b.scroll }.normalized()
     }
 }
 

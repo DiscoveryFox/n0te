@@ -155,6 +155,17 @@ fun BarEditor(listMax: Dp) {
             }
             Switch(bar.oneRow)
         }
+        // Too many buttons for the screen: a row slides sideways (as it comes here) or flows onto another.
+        if (!bar.oneRow) {
+            val slides = bar.scroll != false
+            Row(Modifier.fillMaxWidth().clickable { set(bar.copy(scroll = !slides)) }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Zu breite Reihen seitlich schieben", color = Ui.Chalk, fontSize = 15.sp)
+                    Text("Sonst rutschen Knöpfe, die nicht mehr passen, in eine weitere Reihe", color = Ui.Muted, fontSize = 12.sp)
+                }
+                Switch(slides)
+            }
+        }
         Box(Modifier.padding(horizontal = 12.dp).fillMaxWidth().height(1.dp).background(Ui.Border))
         BarItemList(bar, listMax, ::set)
         Box(Modifier.padding(horizontal = 12.dp).fillMaxWidth().height(1.dp).background(Ui.Border))

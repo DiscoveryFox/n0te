@@ -2139,3 +2139,25 @@ fn the_settings_have_the_bar_editor() {
     h.message(Message::Bar(n0te_desktop::bar_editor::Msg::Shown("laser", false)));
     assert!(before && !h.app.settings.toolbar.shown("laser"));
 }
+
+/// "Zu breite Reihen seitlich schieben": in a narrow window a row of the bar that doesn't fit
+/// slides sideways instead of flowing onto another row (the pages start higher).
+#[test]
+fn rows_too_wide_slide_sideways_when_chosen() {
+    use n0te_desktop::bar_editor::Msg as B;
+    use n0te_desktop::tablet::toolbar::tool_id;
+    let mut h = opened("bar-slide");
+    h.size = Size::new(520.0, 800.0);
+    h.events(&[]);
+    h.events(&[]);
+    let (pen, w) = (h.bounds_of(tool_id("pen")).unwrap(), h.bounds_of(tool_id("width-3")).unwrap());
+    assert!(w.center_y() > pen.center_y() + 20.0, "as it comes the pens flow onto another row: {pen:?} {w:?}");
+    let flowing_top = open(&h).camera.origin.y;
+    h.message(Message::Bar(B::Scroll(true)));
+    assert_eq!(h.app.settings.toolbar.scroll, Some(true));
+    h.events(&[]);
+    h.events(&[]);
+    let (pen, w) = (h.bounds_of(tool_id("pen")).unwrap(), h.bounds_of(tool_id("width-3")).unwrap());
+    assert!((w.center_y() - pen.center_y()).abs() < 4.0, "one row that slides: {pen:?} {w:?}");
+    assert!(open(&h).camera.origin.y < flowing_top - 20.0, "the pages higher up");
+}

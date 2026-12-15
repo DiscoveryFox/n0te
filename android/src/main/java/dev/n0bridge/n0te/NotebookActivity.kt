@@ -3923,13 +3923,15 @@ class NotebookActivity : ComponentActivity() {
                     } else {
                         val one = remember(bar, texting) { uniffi.n0te_ffi.toolbarRows(bar, BarItems.has, false, texting).firstOrNull().orEmpty() }
                         val two = remember(bar, texting) { uniffi.n0te_ffi.toolbarRows(bar, BarItems.has, true, texting) }
+                        // "Zu breite Reihen seitlich schieben" off: a row too wide flows onto another.
+                        val flow = bar.scroll == false
                         if (bar.oneRow) Bar(fit, true, onHold = hold) { one.forEach { BarItem(it) } }
                         else OneOrTwoRows(
                             room = if (compact) 0.dp else room,
                             one = { Bar(onHold = hold) { one.forEach { BarItem(it) } } },
                             two = {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    two.forEach { r -> Bar(fit, true, onHold = hold) { r.forEach { BarItem(it) } } }
+                                    two.forEach { r -> if (flow) FlowBar(fit, hold) { r.forEach { BarItem(it) } } else Bar(fit, true, onHold = hold) { r.forEach { BarItem(it) } } }
                                 }
                             },
                         )
@@ -3960,6 +3962,16 @@ class NotebookActivity : ComponentActivity() {
                     .then(if (onHold != null) Modifier.pointerInput(Unit) { detectTapGestures(onLongPress = { onHold() }) } else Modifier)
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) { content() }
+        }
+
+        /** A bar whose buttons flow onto another row where they don't fit (instead of sliding). */
+        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+        @Composable
+        fun FlowBar(fit: Modifier, onHold: () -> Unit, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
+            androidx.compose.foundation.layout.FlowRow(
+                fit.bar(24f).pointerInput(Unit) { detectTapGestures(onLongPress = { onHold() }) }.padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(4.dp),
             ) { content() }
         }
 

@@ -37,6 +37,8 @@ pub enum Msg {
     Colors(u8),
     Widths(u8),
     OneRow(bool),
+    /// Rows too wide slide sideways (else they flow onto another row).
+    Scroll(bool),
     Reset,
     /// The handle of the item at that place (among this app's items) dragged.
     Drag(usize, Drag),
@@ -84,6 +86,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::Colors(n) => bar.colors = n.clamp(1, toolbar::MAX_COLORS),
         Msg::Widths(n) => bar.widths = n.clamp(1, toolbar::MAX_WIDTHS),
         Msg::OneRow(on) => bar.one_row = on,
+        Msg::Scroll(on) => bar.scroll = Some(on),
         Msg::Reset => *bar = Bar::default(),
         Msg::Drag(i, Drag::Start(at)) => {
             app.bar_edit.drag = Some((i, at.y, at.y));
@@ -151,6 +154,8 @@ pub fn editor(app: &App, scroll: bool) -> Element<'_, Message> {
     column![
         container(preview).padding([8, 16]),
         crate::settings_ui::toggle(tr("Immer eine Leiste"), Some(sub), bar.one_row, msg(Msg::OneRow(!bar.one_row))),
+        // Too many buttons for the window: a row slides sideways instead of flowing onto more.
+        if bar.one_row { Element::from(Space::new()) } else { crate::settings_ui::toggle(tr("Zu breite Reihen seitlich schieben"), Some(tr("Sonst rutschen Knöpfe, die nicht mehr passen, in eine weitere Reihe")), bar.scroll == Some(true), msg(Msg::Scroll(bar.scroll != Some(true)))) },
         container(line()).padding([0, 12]),
         list,
         container(line()).padding([0, 12]),
@@ -234,10 +239,10 @@ fn mark<'a>(app: &App, id: &str, tint: iced::Color, n: usize, size: f32) -> Elem
     }
     match id {
         "colors" => {
-            let pal = n0te_core::pens::PALETTES[app.tablet.palette % n0te_core::pens::PALETTES.len()];
+            let pal = app.tablet.set().colors();
             Row::with_children(pal.iter().take(n).map(|c| dot(size * 0.42, crate::pages::argb(*c | 0xFF00_0000)))).spacing(2).align_y(Alignment::Center).into()
         }
-        "widths" => Row::with_children(app.tablet.widths.iter().take(n).map(|w| dot((2.5 + w * 1.2).min(size * 0.5), tint))).spacing(2).align_y(Alignment::Center).into(),
+        "widths" => Row::with_children(app.tablet.set().widths.iter().take(n).map(|w| dot((2.5 + w * 1.2).min(size * 0.5), tint))).spacing(2).align_y(Alignment::Center).into(),
         _ => text("Aa").size(size * 0.6).font(theme::SANS_BOLD).color(tint).into(),
     }
 }
