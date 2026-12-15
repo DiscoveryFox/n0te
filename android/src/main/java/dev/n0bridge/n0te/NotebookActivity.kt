@@ -501,6 +501,7 @@ class NotebookActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         web?.resume()
+        panes.forEach { it.livePages.paused = false }
         seen?.let { SyncHub.webWatch(it.notebook, true) }
         SyncHub.listen(syncListener)
         SyncHub.refreshGuests()
@@ -976,6 +977,15 @@ class NotebookActivity : ComponentActivity() {
                                 Item(Glyph.CAMERA, "Bildschirmfoto", "Was du von der Seite siehst, als Bild auf die Seite im Blick") { webTools = false; captureToNotes(w) }
                                 Item(Glyph.CROP, "Ausschnitt", "Einen Rahmen um einen Teil der Webseite ziehen") { webTools = false; webSnip = true }
                                 Item(Glyph.LINK, "Link", "Titel und Adresse als Text auf die Seite") { webTools = false; linkToNotes(w) }
+                                Item(Glyph.GLOBE, "Als Live-Seite einfügen", "Die Webseite als Seite im Notizbuch, die mitläuft") {
+                                    webTools = false
+                                    val target = mainPane ?: panes.firstOrNull()
+                                    if (target != null && target.readOnly) {
+                                        target.flash("Nur lesen: hier kommt nichts dazu")
+                                    } else if (target != null) {
+                                        target.webAsk = WebPageAsk(w.url, uniffi.n0te_ffi.webDefaultFormat(), null)
+                                    }
+                                }
                                 MenuDividerLine()
                                 Item(Glyph.COPY, "Link kopieren", WebLinks.shown(w.url)) { webTools = false; copyLink(w) }
                             }
@@ -1524,6 +1534,10 @@ class NotebookActivity : ComponentActivity() {
 
         val view = NotebookView(this@NotebookActivity)
         val inkOverlay = InkOverlay(this@NotebookActivity)
+        /** Live web pages as pages of this notebook (LivePages): behind the page view. */
+        val livePages = LivePages(this@NotebookActivity, view)
+        /** "Webseite einfügen" / "Adresse ändern" asked (null: not). */
+        var webAsk by mutableStateOf<WebPageAsk?>(null)
         var model: NotebookModel? = null
         /** The pane's views: pages, live ink, the text editor. */
         lateinit var container: FrameLayout
@@ -1565,6 +1579,9 @@ class NotebookActivity : ComponentActivity() {
                 addView(inkOverlay, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                 addView(inline, FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             }
+            livePages.outside = { u -> openOutside(u) }
+            livePages.readOnly = { readOnly }
+            livePages.attach(container)
             return container
         }
 
@@ -1608,6 +1625,8 @@ class NotebookActivity : ComponentActivity() {
             saveThumbnail()
             // Next time the notebook opens where it was left.
             view.cameraState()?.let { Settings.set("last_view_$nbId", it) }
+            // Away: the web pages stop (their last pictures kept).
+            livePages.paused = true
             model?.flush()
         }
 
@@ -1620,6 +1639,7 @@ class NotebookActivity : ComponentActivity() {
             // Nobody looks at it here any more: the others' frame of mine goes.
             if (panes.none { it !== this && it.nbId == nbId } && SyncHub.sharing(nbId)) SyncHub.presence(nbId, null, FloatArray(4), 0f, null)
             inkOverlay.release()
+            livePages.destroy()
         }
 
         /** Two panes: which notebook, which page, ★ (laptop and guests), shown alone, close. */
@@ -1954,6 +1974,39 @@ class NotebookActivity : ComponentActivity() {
         }
 
         // --- actions ----------------------------------------------------------------------------
+
+        /** What a web page's bar does. */
+        val webActions = WebPageActions(
+            full = { p, on -> if (on) { if (view.board == null) view.enterBoard(p) } else view.exitBoard() },
+            reload = { p -> livePages.reload(p.sheetId) },
+            back = { p -> livePages.back(p.sheetId) },
+            forward = { p -> livePages.forward(p.sheetId) },
+            address = { p ->
+                val f = uniffi.n0te_ffi.webFormats().firstOrNull { kotlin.math.abs(it.width - p.spec.width) < 1.5f && kotlin.math.abs(it.height - p.spec.height) < 1.5f }?.id ?: uniffi.n0te_ffi.webDefaultFormat()
+                webAsk = WebPageAsk(livePages.urlOf(p) ?: "", f, p)
+            },
+            beside = { p -> livePages.urlOf(p)?.let { openWeb(this, it) } },
+            browser = { p -> livePages.urlOf(p)?.let { openOutside(android.net.Uri.parse(it), browserApp?.first) } },
+            freeze = { p ->
+                if (view.board?.sheetId == p.sheetId) view.exitBoard()
+                livePages.freeze(p.sheetId) { model?.freezeWeb(p.node, p.sheetId) { flash("Als Bild festgehalten") } }
+            },
+        )
+
+        /** The web page dialog's answer: a new web page after the one in view (shown), or the page's new address and format. */
+        fun webPageDone(a: WebPageAsk, url: String, format: String) {
+            val m = model ?: return
+            val page = a.page
+            if (page == null) {
+                val spec = uniffi.n0te_ffi.webPageSpec(url, format) ?: return
+                m.addSheetAfter(view.currentSheet()?.node, spec) { view.scrollTo(it); flash("Webseite eingefügt") }
+                return
+            }
+            m.setWebUrl(page.node, url, true)
+            uniffi.n0te_ffi.webFormats().firstOrNull { it.id == format }?.let { f ->
+                if (kotlin.math.abs(f.width - page.spec.width) > 1f || kotlin.math.abs(f.height - page.spec.height) > 1f) m.setSize(listOf(page.node), f.width, f.height)
+            }
+        }
 
         fun addPage(where: String) {
             val m = model ?: return
@@ -3048,6 +3101,10 @@ class NotebookActivity : ComponentActivity() {
                     androidx.compose.runtime.LaunchedEffect(g, graphBig, graphPanel) { kotlinx.coroutines.delay(60); fitGraph() }
                     androidx.compose.runtime.LaunchedEffect(g, keysUp) { if (keysUp) { kotlinx.coroutines.delay(60); keepGraphAboveKeys() } }
                 }
+                // Live web pages: each one's bar; the dialog that makes one or changes it.
+                @Suppress("UNUSED_VARIABLE") val viewMoved = zoom + currentPage
+                if (slides == null && graph == null) WebPageBars(livePages, view.webPlaces(), view.board?.takeIf { it.spec.webUrl != null }?.sheetId, readOnly, webActions)
+                webAsk?.let { a -> WebPageDialog(a, onDone = { url, format -> webAsk = null; webPageDone(a, url, format) }, onCancel = { webAsk = null }) }
                 LatexDialog()
                 if (pdfDialog) PdfPickDialog(pdfPages, pdfPlace, { pdfPlace = it },
                     onPick = { pdfDialog = false; pickFor = this@Pane; pickPdf.launch(arrayOf("application/pdf")) },
@@ -3283,6 +3340,8 @@ class NotebookActivity : ComponentActivity() {
                     if (sysImage) add(Triple(Glyph.PASTE, "Zwischenabl.") { menu = null; pasteSystemImage() })
                     // A web page beside the notebook, at the search's page, the address bar ready.
                     add(Triple(Glyph.GLOBE, "Browser") { startBrowser(this@Pane) })
+                    // A live web page as a page of the notebook (LivePages).
+                    if (!readOnly) add(Triple(Glyph.GLOBE, "Webseite") { menu = null; webAsk = WebPageAsk("", uniffi.n0te_ffi.webDefaultFormat(), null) })
                 })
                 Section("Papier für neue Seiten")
                 Row(Modifier.padding(horizontal = 14.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -4843,7 +4902,7 @@ class NotebookActivity : ComponentActivity() {
             heads.firstOrNull { it.node == r.node }?.text?.takeIf { it.isNotBlank() }
                 ?: (if (r.spec.background == FfiBackground.TEXT) model?.sheets?.get(r.sheetId)?.texts?.firstOrNull()?.text?.lineSequence()
                     ?.map { it.trim().trimStart('#', '-', '*', '>', ' ') }?.firstOrNull { it.isNotBlank() }?.take(60) else null)
-                ?: if (r.spec.width <= 0f) "Board" else if (r.spec.pdfBlob != null) "PDF-Seite ${r.spec.pdfPage + 1u}" else if (r.spec.background == FfiBackground.TEXT) "Textseite" else "Seite"
+                ?: if (r.spec.width <= 0f) "Board" else if (r.spec.pdfBlob != null) "PDF-Seite ${r.spec.pdfPage + 1u}" else if (r.spec.webUrl != null) "Webseite · ${WebPageRules.title(r.spec.webUrl ?: "")}" else if (r.spec.background == FfiBackground.TEXT) "Textseite" else "Seite"
         }
 
         /** Small pictures of pages, drawn anew when their page changes. */
