@@ -123,6 +123,8 @@ pub enum Message {
     ImportPdf(PathBuf),
     /// "PDF einfügen": where the pages go, a file picked, the PDFs' pictures (pdf_pick.rs).
     PdfPick(crate::pdf_pick::Msg),
+    /// "Auf … daneben öffnen": an own device (its id) shows this page (sheet) beside its notebook.
+    OpenBesideOn(String, String),
     /// "Wohin?": the dialog for PDFs (and notebooks) that came in (importer.rs).
     Incoming(crate::importer::Msg),
     /// "In Seiten umwandeln …": a board becomes pages (board_pages.rs).
@@ -1925,6 +1927,19 @@ impl App {
                 }
             }
             Message::Live(e) => return self.on_live(e),
+            Message::OpenBesideOn(device, sheet) => {
+                self.page_panel = false;
+                self.chrome.menu = None;
+                let Some(nb) = self.notebook_id() else { return Task::none() };
+                let name = self.devices.iter().find(|d| d.id == device).map(|d| d.name.clone()).unwrap_or_else(|| "Tablet".into());
+                match &self.sync {
+                    Some(s) => {
+                        s.send(&["open-beside".into(), device, nb, sheet]);
+                        self.say(trf("{} zeigt die Seite daneben", &[&name]));
+                    }
+                    None => self.say(tr("Kein Gerät online: Tablet koppeln (Einstellungen) und n0te dort öffnen")),
+                }
+            }
             Message::StartLive => {
                 let Some(d) = self.devices.iter().find(|d| d.online).cloned() else {
                     self.say(tr("Kein Gerät online: Tablet koppeln (Einstellungen) und n0te dort öffnen"));
@@ -3125,6 +3140,29 @@ impl App {
                     self.laser_looks.clear();
                 }
                 self.laser_looks.insert(who, look);
+            }
+            // "Auf dem Laptop daneben öffnen" from the tablet: that page in a split beside what is
+            // open (the notebook opens with it when none is).
+            LiveEvent::OpenBeside { device, notebook, sheet } => {
+                let name = self.devices.iter().find(|d| d.id == device).map(|d| d.name.clone()).unwrap_or_else(|| "Tablet".into());
+                if !self.entries.iter().any(|e| e.id == notebook) && self.lib.load_notebook(&notebook).is_err() {
+                    return Task::none();
+                }
+                let task = match &self.screen {
+                    Screen::Notebook(_) => self.open_beside(&notebook, Some(sheet)),
+                    Screen::Library => {
+                        if let Err(e) = self.open(&notebook) {
+                            self.say(e);
+                            return Task::none();
+                        }
+                        if let Screen::Notebook(s) = &mut self.screen {
+                            s.start = Some(sheet);
+                        }
+                        Task::none()
+                    }
+                };
+                self.say(trf("{} zeigt hier eine Seite daneben", &[&name]));
+                return task;
             }
             LiveEvent::Open { device, notebook } => {
                 let name = self.devices.iter().find(|d| d.id == device).map(|d| d.name.clone()).unwrap_or_else(|| "Tablet".into());

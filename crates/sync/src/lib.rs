@@ -107,6 +107,8 @@ pub enum Event {
     LiveCancel { device: String, notebook: String, sheet: String, stroke: u64 },
     /// An own device asks to open a notebook (live session button).
     OpenRequest { device: String, notebook: String },
+    /// An own device asks to show page `sheet` of `notebook` beside what is open (a split).
+    OpenBeside { device: String, notebook: String, sheet: String },
     /// An own device asks this one to follow (or stop following) its view.
     FollowRequest { device: String, on: bool },
     /// Owner side: a guest connected / left.

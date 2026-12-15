@@ -920,6 +920,12 @@ fn page_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
         let rename = Message::Outline(sidebar::Msg::Rename(node.clone()));
         items.push(ui::item(Glyph::Menu, tr("Umbenennen …"), None, rename));
     }
+    // This page beside what an own device shows (a split there); not in a notebook of someone else.
+    if !app.joined.iter().any(|j| j.notebook == o.id) {
+        for d in app.devices.iter().filter(|d| d.online) {
+            items.push(ui::item(Glyph::Split, &trf("Auf {} daneben öffnen", &[&d.name]), None, Message::OpenBesideOn(d.id.clone(), target.sheet_id.clone())));
+        }
+    }
     // Turned for real: what is on it turns too, a PDF's page as well (Hoch/Quer only changes the format).
     if !spec.is_board() {
         items.push(ui::divider());

@@ -88,6 +88,8 @@ pub enum LiveEvent {
     /// A stroke `device` sent live won't be kept (it scribbled something out).
     Cancel { device: String, notebook: String, stroke: u64 },
     Open { device: String, notebook: String },
+    /// An own device asks to show page `sheet` of `notebook` beside what is open (a split).
+    OpenBeside { device: String, notebook: String, sheet: String },
     Follow { device: String, on: bool },
     Guest { name: String, notebook: String, device: String, on: bool },
     /// As a guest: the owner changed our rights.
@@ -182,6 +184,7 @@ fn parse(line: &str) -> Option<LiveEvent> {
             look: n0te_core::laser::Pointer::from_wire(v["colour"].as_u64().unwrap_or(0) as u32, v["size"].as_f64().unwrap_or(1.0) as f32, v["trail"].as_u64().map_or(1, |t| t.min(255) as u8)),
         },
         "open" => LiveEvent::Open { device: s("device"), notebook: s("notebook") },
+        "open_beside" => LiveEvent::OpenBeside { device: s("device"), notebook: s("notebook"), sheet: s("sheet") },
         "follow" => LiveEvent::Follow { device: s("device"), on: v["on"].as_bool().unwrap_or(false) },
         "guest" => LiveEvent::Guest { name: s("name"), notebook: s("notebook"), device: s("device"), on: v["on"].as_bool().unwrap_or(false) },
         "role" => LiveEvent::Role { notebook: s("notebook"), write: v["write"].as_bool().unwrap_or(false) },
@@ -556,6 +559,7 @@ mod tests {
         let s = parse(r#"{"t":"live","device":"d","notebook":"n","sheet":"s","stroke":7,"seq":0,"brush":{"width":2,"thinning":0.5,"color":4278190080,"kind":1},"samples":[0,0,128,63],"done":true}"#).unwrap();
         assert!(matches!(s, LiveEvent::Stroke { stroke: 7, brush: (2.0, 0.5, 0xFF000000, 1), done: true, .. }));
         assert_eq!(parse(r#"{"t":"blob","id":"b1"}"#), Some(LiveEvent::Blob { id: "b1".into() }));
+        assert_eq!(parse(r#"{"t":"open_beside","device":"tab","notebook":"n","sheet":"s"}"#), Some(LiveEvent::OpenBeside { device: "tab".into(), notebook: "n".into(), sheet: "s".into() }));
         assert_eq!(parse(r#"{"t":"something new"}"#), None);
         // A laser's look: green, large, long trail; nonsense made safe.
         let l = parse(r#"{"t":"laser_look","device":"d","notebook":"n","who":"tab","colour":4281389400,"size":1.6,"trail":2}"#).unwrap();

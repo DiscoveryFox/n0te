@@ -487,6 +487,8 @@ class NotebookActivity : ComponentActivity() {
             // Back from the settings: apply what changed.
             settingsOpen = false
             keepToolsInBar()
+        // The laptop's "Auf dem Tablet daneben öffnen": that page beside the active pane.
+        SyncHub.openBesideHere = { nb, sheet -> openBeside(act, nb, sheet); act.flash("Der Laptop zeigt hier eine Seite daneben"); true }
             Pencil.refresh()
             // Only when the default changed there: else every visit reset a grid notebook's new pages to lines.
             if (Settings.defaultPaper != paperBeforeSettings) panes.forEach { it.newPaper = Settings.defaultPaper }
@@ -526,6 +528,7 @@ class NotebookActivity : ComponentActivity() {
         if (isFinishing) for (nb in panes.map { it.nbId }.distinct()) if (SyncHub.sharing(nb)) SyncHub.presence(nb, null, FloatArray(4), 0f, null)
         super.onPause()
     }
+        SyncHub.openBesideHere = null
 
     override fun onDestroy() {
         dropWeb()
@@ -5443,6 +5446,15 @@ class NotebookActivity : ComponentActivity() {
         }
 
         /** A line width as pens are sold: "0,35 mm", "1,2 mm". */
+            // This page beside what the laptop shows (a split there); not in someone else's notebook.
+            SyncHub.laptop?.takeIf { it.online && SyncHub.joinedRole(nbId) == null }?.let { l ->
+                MenuDivider()
+                Item(Glyph.LAPTOP, "Auf ${l.name} daneben öffnen", "Diese Seite neben dem, was dort offen ist") {
+                    menu = null
+                    SyncHub.requestOpenBeside(l.id, nbId, p.sheetId)
+                    flash("${l.name} zeigt die Seite daneben")
+                }
+            }
         fun penMm(pt: Float): String { val mm = pt * 0.3528f; return if (mm < 1f) "%.2f mm".format(mm) else "%.1f mm".format(mm) }
 
         /** Slide mode (Slides.kt): presenting or editing, the slide shown. */

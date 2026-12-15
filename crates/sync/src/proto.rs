@@ -168,6 +168,10 @@ pub enum Live {
     /// rights, only while that share is on, made safe with `n0te_core::webshare::for_guest`; the
     /// owner passes it to the own device that shares as a [`Live::Relay`].
     WebInput { notebook: String, id: u64, input: n0te_core::webshare::WebInput },
+    /// "Show this page beside yours" (added after 0.48; older peers can't decode it and ignore
+    /// it): an own device asks another to open page `sheet` of `notebook` in a split beside
+    /// what it shows. Only ever sent to and accepted from own devices.
+    OpenBeside { notebook: String, sheet: String },
 }
 
 /// A guest of the owner as its own devices hear of it ([`Live::Guests`]).

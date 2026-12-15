@@ -66,6 +66,8 @@ pub enum FfiSyncEvent {
     /// A stroke another device sent live won't be kept (it scribbled something out): drop it.
     LiveCancel { device: String, notebook: String, sheet: String, stroke: u64 },
     OpenRequest { device: String, notebook: String },
+    /// An own device asks to show page `sheet` of `notebook` beside what is open (a split).
+    OpenBeside { device: String, notebook: String, sheet: String },
     FollowRequest { device: String, on: bool },
     GuestJoined { invite: String, notebook: String, name: String, device: String },
     GuestLeft { invite: String, notebook: String, device: String },
@@ -246,6 +248,7 @@ fn event(e: Event) -> FfiSyncEvent {
             done,
         },
         Event::OpenRequest { device, notebook } => FfiSyncEvent::OpenRequest { device, notebook },
+        Event::OpenBeside { device, notebook, sheet } => FfiSyncEvent::OpenBeside { device, notebook, sheet },
         Event::FollowRequest { device, on } => FfiSyncEvent::FollowRequest { device, on },
         Event::GuestJoined { invite, notebook, name, device } => FfiSyncEvent::GuestJoined { invite, notebook, name, device },
         Event::GuestLeft { invite, notebook, device } => FfiSyncEvent::GuestLeft { invite, notebook, device },
@@ -429,6 +432,10 @@ impl SyncEngine {
     }
     pub fn request_open(&self, device: String, notebook: String) -> R<()> {
         self.with(|e| Ok(e.request_open(&device, &notebook)?))
+    }
+    /// Asks an own device to show page `sheet` of `notebook` beside what it shows.
+    pub fn request_open_beside(&self, device: String, notebook: String, sheet: String) -> R<()> {
+        self.with(|e| Ok(e.request_open_beside(&device, &notebook, &sheet)?))
     }
     pub fn set_follow(&self, device: String, on: bool) -> R<()> {
         self.with(|e| Ok(e.set_follow(&device, on)?))

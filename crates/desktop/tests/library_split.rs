@@ -317,3 +317,26 @@ fn presenting_the_next_slide_slides_in_and_the_transition_is_kept() {
     h.message(Message::Slides(S::Prev));
     assert!(!slides::changing(&h.app));
 }
+
+// --- 30: a page beside on the other device ---------------------------------------------------------
+
+#[test]
+fn a_page_opens_beside_when_an_own_device_asks_and_the_page_menu_offers_it() {
+    use n0te_desktop::live::{Device, LiveEvent};
+    let (mut h, demo, other) = two_open("beside-remote");
+    let sheet = h.app.lib.load_notebook(&other).ok().and_then(|nb| nb.outline(true).into_iter().find_map(|r| match r {
+        n0te_core::notebook::OutlineRow::Sheet { sheet_id, .. } => Some(sheet_id),
+        _ => None,
+    }));
+    h.message(Message::Live(LiveEvent::OpenBeside { device: "tab".into(), notebook: other.clone(), sheet: sheet.clone().unwrap_or_default() }));
+    h.events(&[]);
+    let s = split_of(&h);
+    assert_eq!(s.panes.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec![demo.as_str(), other.as_str()], "beside the open one");
+    // The page menu offers it for an own device that is online.
+    h.app.devices = vec![Device { id: "tab".into(), name: "Tablet".into(), online: true }];
+    h.message(Message::ShowPage(true));
+    h.frame();
+    assert!(h.find("Auf Tablet daneben öffnen").is_some(), "in the page menu");
+    h.message(Message::OpenBesideOn("tab".into(), "s1".into()));
+    assert!(!h.app.page_panel, "the menu closes");
+}

@@ -1555,6 +1555,9 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("nach {}", "after {}"),
     ("eingefügt {}", "added {}"),
     ("mit Papier und PDF-Seiten wie im Notizbuch", "with paper and PDF pages as in the notebook"),
+    ("{} zeigt die Seite daneben", "{} shows the page beside"),
+    ("{} zeigt hier eine Seite daneben", "{} shows a page beside here"),
+    ("Auf {} daneben öffnen", "Open beside on {}"),
 ];
 
 /// German texts that need other English words in some places: (context, German, English),
