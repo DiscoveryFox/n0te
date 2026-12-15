@@ -608,6 +608,7 @@ pub fn layer<'a>(p: &'a Pane) -> Element<'a, Message> {
             item(Glyph::Camera, tr("Bildschirmfoto"), tr("Was du von der Seite siehst, als Bild auf die Seite im Blick").into(), Msg::Picture, "picture"),
             item(Glyph::Crop, tr("Ausschnitt"), tr("Einen Rahmen um einen Teil der Webseite ziehen").into(), Msg::Snip(true), "snip"),
             item(Glyph::Link, tr("Link"), tr("Titel und Adresse als Text auf die Seite").into(), Msg::LinkToNotes, "link"),
+            crate::webpages::pane_item(),
             ui::divider(),
             item(Glyph::Copy, tr("Link kopieren"), webshare::shown(&p.url()), Msg::CopyLink, "copy"),
         ],
@@ -651,12 +652,12 @@ struct PageState {
     finger: Option<(iced::touch::Finger, Point, Point, bool)>,
 }
 
-fn mods(m: keyboard::Modifiers) -> Mods {
+pub(crate) fn mods(m: keyboard::Modifiers) -> Mods {
     Mods { shift: m.shift(), ctrl: m.control(), alt: m.alt(), meta: m.logo() }
 }
 
 /// The key a pressed iced key stands for (None: text, or nothing for the page).
-fn key_of(key: &IKey, m: keyboard::Modifiers) -> Option<Key> {
+pub(crate) fn key_of(key: &IKey, m: keyboard::Modifiers) -> Option<Key> {
     Some(match key.as_ref() {
         IKey::Named(Named::Enter) => Key::Enter,
         IKey::Named(Named::Tab) => Key::Tab,

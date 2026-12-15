@@ -548,6 +548,8 @@ pub fn page_name(title: &str, spec: &SheetSpec, first_heading: Option<&str>, fir
     match spec.pdf {
         Some((_, page)) => trf("PDF-Seite {}", &[&(page + 1)]),
         None if spec.is_board() => "Board".into(),
+        // A live web page: its host.
+        None if spec.is_web() => trf("Webseite · {}", &[&n0te_core::webpage::title(spec.web.as_deref().unwrap_or_default())]),
         None if spec.background == Background::Text => tr("Textseite").into(),
         None => tr("Seite").into(),
     }
@@ -1642,7 +1644,7 @@ impl App {
         let current = o.pages.current_number(&o.camera);
         let at = o.pages.index_of_number(current).map(|i| &o.pages.pages[i].placed);
         let spec = match at.map(|p| &p.spec) {
-            Some(s) if s.pdf.is_none() && !s.is_board() && s.background != Background::Text => SheetSpec { gaps: Vec::new(), ..s.clone() },
+            Some(s) if s.pdf.is_none() && !s.is_board() && s.background != Background::Text => SheetSpec { gaps: Vec::new(), web: None, ..s.clone() },
             _ => SheetSpec { width: self.settings.new_w, height: self.settings.new_h, background: self.new_paper, spacing: self.new_spacing, pdf: None, gaps: Vec::new(), turns: 0, web: None },
         };
         let (parent, index) = pdf::position_after(&o.nb, at.map(|p| p.node.as_str()));

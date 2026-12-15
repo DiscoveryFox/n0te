@@ -398,7 +398,7 @@ impl App {
         let Some(o) = self.pane_ref(key) else { return };
         let like = o.pages.pages.iter().map(|p| &p.placed).find(|p| p.node == h.main_node).map(|p| p.spec.clone());
         let spec = match like {
-            Some(s) if s.pdf.is_none() && !s.is_board() && s.background != Background::Text => SheetSpec { gaps: Vec::new(), ..s },
+            Some(s) if s.pdf.is_none() && !s.is_board() && s.background != Background::Text => SheetSpec { gaps: Vec::new(), web: None, ..s },
             _ => SheetSpec { width: self.settings.new_w, height: self.settings.new_h, background: self.new_paper, spacing: self.new_spacing, pdf: None, gaps: Vec::new(), turns: 0, web: None },
         };
         let (parent, index) = crate::pdf::position_after(&o.nb, Some(&h.main_node));
