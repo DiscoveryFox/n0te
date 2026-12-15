@@ -75,6 +75,7 @@ fn glyph_of(k: HitKind) -> Glyph {
         HitKind::Heading => Glyph::Heading,
         HitKind::Pdf => Glyph::Pdf,
         HitKind::Plot => Glyph::Plot,
+        HitKind::Web => Glyph::Link,
     }
 }
 

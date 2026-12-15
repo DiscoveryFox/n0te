@@ -355,6 +355,14 @@ impl Walk {
 /// Returns the new pages' (node, sheet id).
 #[allow(clippy::too_many_arguments)]
 pub fn add_pages(lib: &Library, nb: &Notebook, notebook: &str, parent: Option<&str>, index: usize, plan: &Plan, blobs: &[String], paper: Background, caption: &str) -> Result<Vec<(String, String)>> {
+    add_pages_from(lib, nb, notebook, parent, index, plan, blobs, paper, caption, None, &[])
+}
+
+/// [`add_pages`] with where the web page came from (pkg2 Q): each new page keeps `source` as its
+/// own (the notebook's "Quellen") and its part of the web page's text, `lines[i]` for page i
+/// (`websource::lines_on_pages`), for the search.
+#[allow(clippy::too_many_arguments)]
+pub fn add_pages_from(lib: &Library, nb: &Notebook, notebook: &str, parent: Option<&str>, index: usize, plan: &Plan, blobs: &[String], paper: Background, caption: &str, source: Option<&crate::websource::Source>, lines: &[Vec<(String, crate::ink::Rect)>]) -> Result<Vec<(String, String)>> {
     if plan.pages.is_empty() || blobs.len() != plan.tiles().count() {
         return Err(Error::Invalid("no pictures for the pages".into()));
     }
@@ -375,6 +383,12 @@ pub fn add_pages(lib: &Library, nb: &Notebook, notebook: &str, parent: Option<&s
         }
         if i == 0 && !caption.trim().is_empty() {
             sheet.add_text_box(24.0, 7.0, (p.width - 48.0).max(40.0), 8.0, caption.trim())?;
+        }
+        if let Some(src) = source {
+            sheet.set_page_source(src)?;
+        }
+        if let Some(l) = lines.get(i).filter(|l| !l.is_empty()) {
+            sheet.set_web_lines(l)?;
         }
         lib.save_sheet(notebook, sheet_id, &sheet)?;
     }
@@ -661,6 +675,41 @@ mod tests {
         assert_eq!(nb.sheet_order().len(), 1);
         // Pictures and plan must match.
         assert!(add_pages(&lib, &nb, &id, None, 0, &p, &blobs[..1], Background::Blank, "").is_err());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn pages_of_a_web_page_keep_its_source_and_text_and_make_the_quellen() {
+        use crate::websource::{self, Source};
+        let root = std::env::temp_dir().join(format!("n0te-webnotes-src-{}-{}", std::process::id(), crate::ids::new_id(3)));
+        let lib = Library::open(&root).unwrap();
+        let nb = lib.create_notebook("Web").unwrap();
+        let id = nb.id();
+        let (_, first) = nb.add_sheet(None, 0, &SheetSpec::a4(Background::Blank)).unwrap();
+        // A picture from another page on page 1.
+        let pic = Source::new("Bilder", "https://b.de/", 100, "2026-12-14").unwrap();
+        let s1 = lib.load_sheet(&id, &first).unwrap();
+        s1.add_image_from("blob", 0.0, 0.0, 10.0, 10.0, &pic).unwrap();
+        lib.save_sheet(&id, &first, &s1).unwrap();
+        let keys: Vec<u64> = (0..2000).collect();
+        let p = plan(Format::A4, 1000, 2000, &keys, true);
+        let blobs: Vec<String> = p.tiles().map(|_| lib.put_blob(b"jpeg").unwrap()).collect();
+        let src = Source::new("Pythagoras", "https://a.de/p", 200, "2026-12-15").unwrap();
+        let lines = websource::lines_on_pages(&[websource::WebLine { text: "Hypotenuse".into(), x: 0.0, y: 1500.0, w: 100.0, h: 20.0 }], &p, 1.0);
+        let made = add_pages_from(&lib, &nb, &id, None, 1, &p, &blobs, Background::Blank, "Pythagoras\nhttps://a.de/p", Some(&src), &lines).unwrap();
+        let second = lib.load_sheet(&id, &made[1].1).unwrap();
+        assert_eq!(second.page_source(), Some(src.clone()));
+        assert_eq!(second.search("hypotenuse", 595.0).len(), 1, "the text on the page it is on");
+        assert!(lib.load_sheet(&id, &made[0].1).unwrap().search("hypotenuse", 595.0).is_empty());
+        // "Quellen": both pages of the web page once (pages 2 and 3), then the picture's.
+        let list = websource::notebook_sources(&lib, &nb, &id);
+        assert_eq!(list.len(), 2);
+        assert_eq!((list[0].source.url.as_str(), list[0].pages.clone()), ("https://a.de/p", vec![2, 3]));
+        assert_eq!((list[1].source.title.as_str(), list[1].pages.clone()), ("Bilder", vec![1]));
+        let (_, page) = websource::add_sources_page(&lib, &nb, &id, &list).unwrap();
+        assert_eq!(nb.sheet_order().last(), Some(&page), "at the end");
+        assert_eq!(nb.sheet_specs()[&page].background, Background::Text);
+        assert!(lib.load_sheet(&id, &page).unwrap().page_text().starts_with("# Quellen\n\n1. Pythagoras — [a.de/p](https://a.de/p)"));
         let _ = std::fs::remove_dir_all(root);
     }
 

@@ -15,6 +15,11 @@ use crate::scribble;
 use crate::tape::{Tape, TapeObj};
 use crate::turn::{Pivot, Turned};
 
+// pkg2 Q: things from the web (sources, link cards, a web page's own source and text).
+#[path = "sheet_web.rs"]
+mod web;
+pub use web::{Card, ExportParts, SOURCE_GAP, SOURCE_SIZE, SourceLine};
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Stroke {
     pub id: String,
@@ -245,7 +250,7 @@ impl Sheet {
             }
         }
         for t in self.text_boxes() {
-            if inside(t.turned(text_box_height(&t)).middle()) {
+            if inside(t.turned(self.box_height(&t)).middle()) {
                 out.push(t.id);
             }
         }
@@ -285,7 +290,7 @@ impl Sheet {
             r = r.union(&p.turned().bounds());
         }
         for t in self.text_boxes().into_iter().filter(|t| want.contains(t.id.as_str())) {
-            r = r.union(&t.turned(text_box_height(&t)).bounds());
+            r = r.union(&t.turned(self.box_height(&t)).bounds());
         }
         for t in self.tapes().into_iter().filter(|t| want.contains(t.id.as_str())) {
             r = r.union(&t.tape.bounds());
@@ -343,7 +348,7 @@ impl Sheet {
         }
         for tb in self.text_boxes() {
             if let Some(m) = self.text_map(&tb.id) {
-                let t = tb.turned(text_box_height(&tb)).page_turned(q, w, h);
+                let t = tb.turned(self.box_height(&tb)).page_turned(q, w, h);
                 m.insert("x", t.x as f64)?;
                 m.insert("y", t.y as f64)?;
                 set_angle(&m, t.angle)?;
@@ -917,7 +922,7 @@ impl Sheet {
                 && let Some(tb) = self.text_box(id)
             {
                 // Its corner moves, it gets as wide as its side stretched; the letters stay.
-                let t = tb.turned(text_box_height(&tb)).stretched(ax, ay, kx, ky);
+                let t = tb.turned(self.box_height(&tb)).stretched(ax, ay, kx, ky);
                 m.insert("x", t.x as f64)?;
                 m.insert("y", t.y as f64)?;
                 m.insert("w", t.w.max(20.0) as f64)?;
@@ -962,7 +967,7 @@ impl Sheet {
                 && let Some(tb) = self.text_box(id)
             {
                 let k = re.hypot(im);
-                let t = tb.turned(text_box_height(&tb)).spun(ax, ay, re, im);
+                let t = tb.turned(self.box_height(&tb)).spun(ax, ay, re, im);
                 m.insert("x", t.x as f64)?;
                 m.insert("y", t.y as f64)?;
                 if (k - 1.0).abs() > 1e-4 {
@@ -1106,7 +1111,7 @@ impl Sheet {
             take(p.turned().bounds());
         }
         for t in self.text_boxes() {
-            take(t.turned(text_box_height(&t)).bounds());
+            take(t.turned(self.box_height(&t)).bounds());
         }
         for t in self.tapes() {
             take(t.tape.bounds());
@@ -1163,7 +1168,7 @@ impl Sheet {
             }
         }
         for t in self.text_boxes() {
-            if past(t.turned(text_box_height(&t)).bounds())
+            if past(t.turned(self.box_height(&t)).bounds())
                 && let Some(m) = self.text_map(&t.id)
             {
                 m.insert(key, (if down { t.y } else { t.x } + d) as f64)?;
@@ -1337,7 +1342,7 @@ impl Sheet {
         for l in self.index_lines() {
             out.push(SearchText { kind: HitKind::Ink, text: l.text, alts: l.alts, strokes: l.strokes, x0: l.x0, y0: l.y0, x1: l.x1, y1: l.y1 });
         }
-        for t in self.text_boxes_with_body(page_width) {
+        for t in self.text_boxes_with_body(page_width).into_iter().filter(|t| !self.is_card(&t.id)) {
             // Line by line, so a long text page points at the line that matched.
             let line_h = t.size * 1.4;
             let per_line = (t.w / (t.size * 0.5)).max(1.0);
@@ -1357,6 +1362,8 @@ impl Sheet {
                 out.push(SearchText { kind: HitKind::Plot, text: o.def.trim().to_string(), alts: Vec::new(), strokes: Vec::new(), x0: b.x0, y0: b.y0, x1: b.x1, y1: b.y1 });
             }
         }
+        // What the page showed as a web page, link cards (pkg2 Q).
+        out.extend(self.web_search_texts());
         out
     }
 
@@ -1418,7 +1425,7 @@ impl Sheet {
         });
         let out_r = |r: Rect| out_of(r.x0, r.y0, r.x1, r.y1);
         o.images = self.images().iter().filter(|i| out_r(i.turned().bounds())).count() + self.plots().iter().filter(|p| out_r(p.turned().bounds())).count();
-        o.texts = self.text_boxes().iter().filter(|t| out_r(t.turned(text_box_height(t)).bounds())).count();
+        o.texts = self.text_boxes().iter().filter(|t| out_r(t.turned(self.box_height(t)).bounds())).count();
         o
     }
 
@@ -1445,7 +1452,7 @@ impl Sheet {
         out.extend(self.images().into_iter().map(|i| (i.id, Rect { x0: i.x, y0: i.y, x1: i.x + i.w, y1: i.y + i.h })));
         out.extend(self.plots().into_iter().map(|p| (p.id, Rect { x0: p.x, y0: p.y, x1: p.x + p.w, y1: p.y + p.h })));
         out.extend(self.text_boxes().into_iter().map(|t| {
-            let h = text_box_height(&t);
+            let h = self.box_height(&t);
             (t.id, Rect { x0: t.x, y0: t.y, x1: t.x + t.w, y1: t.y + h })
         }));
         out.extend(self.tapes().into_iter().map(|t| (t.id, t.tape.bounds())));

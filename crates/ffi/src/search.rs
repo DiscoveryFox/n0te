@@ -19,6 +19,7 @@ fn kind(k: HitKind) -> FfiHitKind {
         HitKind::Heading => FfiHitKind::Heading,
         HitKind::Pdf => FfiHitKind::Pdf,
         HitKind::Plot => FfiHitKind::Plot,
+        HitKind::Web => FfiHitKind::Web,
     }
 }
 
