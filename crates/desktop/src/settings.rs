@@ -86,10 +86,22 @@ pub struct Settings {
     /// selection made a picture ("Als Bild").
     pub snip_paper: bool,
     pub picture_paper: bool,
+    /// PDFs taken in lately: (path, unix ms), newest first (offered first when importing).
+    pub pdf_used: Vec<(String, u64)>,
+    /// Presenting: how one slide gives way to the next (core `present::Transition` key) and
+    /// how long it takes (ms); `slides_vertical`: the slides go top to bottom (else left to right).
+    pub slides_transition: String,
+    pub slides_ms: u32,
+    pub slides_vertical: bool,
+    /// The split may have more than two panes (up to four, any of them split again).
+    pub many_panes: bool,
 }
 
 /// How far a jump zooms in unless set otherwise ([`Settings::jump_zoom`]).
 pub const JUMP_ZOOM: f32 = 0.75;
+
+/// How many PDFs taken in the settings keep.
+pub const PDF_USED_KEPT: usize = 12;
 
 /// How many open times the settings keep.
 pub const OPENED_KEPT: usize = 40;
@@ -147,6 +159,11 @@ impl Default for Settings {
             jump_zoom: JUMP_ZOOM,
             snip_paper: false,
             picture_paper: true,
+            pdf_used: Vec::new(),
+            slides_transition: "none".into(),
+            slides_ms: 300,
+            slides_vertical: false,
+            many_panes: false,
         }
     }
 }
@@ -211,6 +228,15 @@ impl Settings {
                 "jump_zoom" => s.jump_zoom = v.parse().unwrap_or(s.jump_zoom).clamp(0.0, 1.0),
                 "snip_paper" => s.snip_paper = v == "1",
                 "picture_paper" => s.picture_paper = v != "0",
+                // "ms<US>path<RS>ms<US>path" (a path may hold ':' and ';').
+                "pdf_used" => {
+                    s.pdf_used = v.split('\u{1e}').filter_map(|p| p.split_once(FOLDER_SEP)).filter_map(|(t, p)| Some((p.to_string(), t.parse().ok()?))).filter(|(p, _)| !p.is_empty()).collect();
+                    s.pdf_used.truncate(PDF_USED_KEPT);
+                }
+                "slides_transition" => s.slides_transition = n0te_core::present::Transition::from_key(v).key().into(),
+                "slides_ms" => s.slides_ms = v.parse().unwrap_or(s.slides_ms).clamp(100, 2000),
+                "slides_vertical" => s.slides_vertical = v == "1",
+                "many_panes" => s.many_panes = v == "1",
                 _ => {}
             }
         }
@@ -282,6 +308,8 @@ impl Settings {
             + &format!("laser_colour={:08X}\nlaser_size={}\nlaser_trail={}\n", self.laser.colour, self.laser.size, self.laser.trail.name())
             + &format!("toolbar={}\n", self.toolbar.text())
             + &format!("jump_zoom={}\nsnip_paper={}\npicture_paper={}\n", self.jump_zoom, u8::from(self.snip_paper), u8::from(self.picture_paper))
+            + &format!("pdf_used={}\n", self.pdf_used.iter().map(|(p, t)| format!("{t}{FOLDER_SEP}{}", p.replace(['\n', '\r', '\u{1e}'], ""))).collect::<Vec<_>>().join("\u{1e}"))
+            + &format!("slides_transition={}\nslides_ms={}\nslides_vertical={}\nmany_panes={}\n", self.slides_transition, self.slides_ms, u8::from(self.slides_vertical), u8::from(self.many_panes))
     }
 
     pub fn layout(&self) -> Options {
@@ -376,6 +404,23 @@ mod tests {
         assert_eq!(s.lib_opened[0].0, "n59");
         let d = Settings::default();
         assert!(!d.lib_list && !d.outline_pictures && d.lib_folders.is_empty());
+    }
+
+    #[test]
+    fn pdfs_taken_in_slides_and_panes_survive_a_save() {
+        let d = Settings::default();
+        assert!(d.pdf_used.is_empty() && d.slides_transition == "none" && !d.slides_vertical && !d.many_panes);
+        let s = Settings {
+            pdf_used: vec![(r"C:\Users\a;b\Blatt 1.pdf".into(), 30), ("/home/u/Downloads/x:y.pdf".into(), 20)],
+            slides_transition: "zoom".into(),
+            slides_ms: 450,
+            slides_vertical: true,
+            many_panes: true,
+            ..Settings::default()
+        };
+        assert_eq!(Settings::parse(&s.text()), s);
+        let bad = Settings::parse("slides_transition=wobble\nslides_ms=99999\npdf_used=x\n");
+        assert_eq!((bad.slides_transition.as_str(), bad.slides_ms, bad.pdf_used.len()), ("none", 2000, 0));
     }
 
     #[test]

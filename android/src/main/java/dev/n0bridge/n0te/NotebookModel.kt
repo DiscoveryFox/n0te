@@ -1050,6 +1050,15 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
         pageEdit({ nb.moveNode(node, parent, index.toUInt()) }) {}
     }
 
+    /** Imports a PDF (one sheet per page) at [place]: "start", "end" or "after:<node>" (core `import::position`). */
+    fun importPdfAt(bytes: ByteArray, place: String, then: (Result<Int>) -> Unit) {
+        val svc = N0te.pdf ?: return then(Result.failure(IllegalStateException("PDF nicht verfügbar")))
+        pageEdit({
+            val at = nb.importPlace(place)
+            nb.importPdf(svc, bytes, at.parent, at.index, Settings.pdfChapterDepth).size
+        }) { r -> then(r) }
+    }
+
     /** Imports a PDF (one sheet per page) right after the main sheet [afterNode]. */
     fun importPdfAfter(bytes: ByteArray, afterNode: String?, then: (Result<Int>) -> Unit) {
         val svc = N0te.pdf ?: return then(Result.failure(IllegalStateException("PDF nicht verfügbar")))

@@ -121,6 +121,10 @@ pub enum Message {
     WindowSize(iced::Size),
     ShowPdfImport(bool),
     ImportPdf(PathBuf),
+    /// "PDF einfügen": where the pages go, a file picked, the PDFs' pictures (pdf_pick.rs).
+    PdfPick(crate::pdf_pick::Msg),
+    /// "Auf … daneben öffnen": an own device (its id) shows this page (sheet) beside its notebook.
+    OpenBesideOn(String, String),
     /// "Wohin?": the dialog for PDFs (and notebooks) that came in (importer.rs).
     Incoming(crate::importer::Msg),
     /// "In Seiten umwandeln …": a board becomes pages (board_pages.rs).
@@ -265,6 +269,8 @@ pub enum Message {
     HandedOver(String),
     /// Links in PDFs open beside (the split's other pane) or here.
     LinksBeside(bool),
+    /// "Mehr als zwei Bereiche" in the split (split.rs).
+    ManyPanes(bool),
     /// A link in a PDF page was clicked.
     OpenLink(crate::pages::LinkHit),
     /// Back to where the view was before following a link (Alt+←).
@@ -506,6 +512,8 @@ pub struct App {
     pub pdf: Option<Arc<Pdf>>,
     pub show_pdf_import: bool,
     pub pdfs: Vec<(PathBuf, SystemTime)>,
+    /// "PDF einfügen": where the pages go, the PDFs' first pages (pdf_pick.rs).
+    pub pdf_pick: crate::pdf_pick::State,
     /// "Wohin?": files that came in, asking where they go (importer.rs).
     pub incoming: Option<crate::importer::Incoming>,
     /// "In Seiten umwandeln …" open for a board (board_pages.rs).
@@ -724,6 +732,7 @@ impl App {
             pdf,
             show_pdf_import: false,
             pdfs: Vec::new(),
+            pdf_pick: Default::default(),
             incoming: None,
             board_pages: None,
             lib_search: Default::default(),
@@ -907,7 +916,7 @@ impl App {
             // while the pen rested.)
             if crate::mode() == crate::Mode::Tablet && self.tablet_wants_frames() { Subscription::run(crate::tablet::pen::due_ticks).map(|_| Message::Tablet(crate::tablet::Msg::Frame)) } else { Subscription::none() },
             // The frame clock: a gliding page, a found spot fading, laser pointers.
-            if self.glide.is_some() || self.lasers_moving() || matches!(&self.screen, Screen::Notebook(s) if s.panes.iter().any(|o| o.pages.flash.as_ref().is_some_and(|f| !f.done()))) {
+            if self.glide.is_some() || self.lasers_moving() || crate::slides::changing(self) || matches!(&self.screen, Screen::Notebook(s) if s.panes.iter().any(|o| o.pages.flash.as_ref().is_some_and(|f| !f.done()))) {
                 iced::window::frames().map(Message::Glide)
             } else {
                 Subscription::none()
@@ -1378,6 +1387,7 @@ impl App {
                     self.bundles = find_bundles(&bundle_dirs());
                     // The panel offers PDFs beside the bundles: the ones there now.
                     self.pdfs = pdf::recent_pdfs();
+                    return self.pdf_thumbs();
                 }
             }
             Message::Import(path) => match std::fs::read(&path).map_err(|e| e.to_string()).and_then(|b| self.lib.import_bundle(&b).map_err(|e| e.to_string())) {
@@ -1722,8 +1732,10 @@ impl App {
                 self.show_pdf_import = on;
                 if on {
                     self.pdfs = pdf::recent_pdfs();
+                    return self.pdf_pick_opened();
                 }
             }
+            Message::PdfPick(m) => return self.on_pdf_pick(m),
             Message::ImportPdf(path) => {
                 self.show_pdf_import = false;
                 self.import_pdf(&path);
@@ -1924,6 +1936,19 @@ impl App {
                 }
             }
             Message::Live(e) => return self.on_live(e),
+            Message::OpenBesideOn(device, sheet) => {
+                self.page_panel = false;
+                self.chrome.menu = None;
+                let Some(nb) = self.notebook_id() else { return Task::none() };
+                let name = self.devices.iter().find(|d| d.id == device).map(|d| d.name.clone()).unwrap_or_else(|| "Tablet".into());
+                match &self.sync {
+                    Some(s) => {
+                        s.send(&["open-beside".into(), device, nb, sheet]);
+                        self.say(trf("{} zeigt die Seite daneben", &[&name]));
+                    }
+                    None => self.say(tr("Kein Gerät online: Tablet koppeln (Einstellungen) und n0te dort öffnen")),
+                }
+            }
             Message::StartLive => {
                 let Some(d) = self.devices.iter().find(|d| d.online).cloned() else {
                     self.say(tr("Kein Gerät online: Tablet koppeln (Einstellungen) und n0te dort öffnen"));
@@ -2559,6 +2584,12 @@ impl App {
                     self.settings.save();
                 }
             }
+            Message::ManyPanes(on) => {
+                self.settings.many_panes = on;
+                if self.persist_settings {
+                    self.settings.save();
+                }
+            }
             Message::PdfChapters(on) => {
                 self.settings.pdf_chapters = on;
                 if self.persist_settings {
@@ -3129,6 +3160,29 @@ impl App {
                     self.laser_looks.clear();
                 }
                 self.laser_looks.insert(who, look);
+            }
+            // "Auf dem Laptop daneben öffnen" from the tablet: that page in a split beside what is
+            // open (the notebook opens with it when none is).
+            LiveEvent::OpenBeside { device, notebook, sheet } => {
+                let name = self.devices.iter().find(|d| d.id == device).map(|d| d.name.clone()).unwrap_or_else(|| "Tablet".into());
+                if !self.entries.iter().any(|e| e.id == notebook) && self.lib.load_notebook(&notebook).is_err() {
+                    return Task::none();
+                }
+                let task = match &self.screen {
+                    Screen::Notebook(_) => self.open_beside(&notebook, Some(sheet)),
+                    Screen::Library => {
+                        if let Err(e) = self.open(&notebook) {
+                            self.say(e);
+                            return Task::none();
+                        }
+                        if let Screen::Notebook(s) = &mut self.screen {
+                            s.start = Some(sheet);
+                        }
+                        Task::none()
+                    }
+                };
+                self.say(trf("{} zeigt hier eine Seite daneben", &[&name]));
+                return task;
             }
             LiveEvent::Open { device, notebook } => {
                 let name = self.devices.iter().find(|d| d.id == device).map(|d| d.name.clone()).unwrap_or_else(|| "Tablet".into());
@@ -4201,11 +4255,11 @@ impl App {
             Err(e) => return self.say(trf("Nicht lesbar: {}", &[&e])),
         };
         let name = path.file_stem().map(|s| s.to_string_lossy().replace('_', " ")).unwrap_or_else(|| "PDF".into());
+        self.pdf_used(path);
         match &self.screen {
             Screen::Notebook(o) => {
-                let current = o.pages.current_number(&o.camera);
-                let node = o.pages.index_of_number(current).map(|i| o.pages.pages[i].placed.node.clone());
-                let (parent, index) = pdf::position_after(&o.nb, node.as_deref());
+                // Where "PDF einfügen" says: at the start, after a page (the one in view), at the end.
+                let (parent, index) = n0te_core::import::position(&o.nb.outline(true), &self.pdf_pick.place);
                 match pdf.import(&self.lib, &o.nb, bytes, parent.as_deref(), index, if self.settings.pdf_chapters { 2 } else { 0 }) {
                     Ok(n) => {
                         self.relayout();
@@ -4265,23 +4319,8 @@ impl App {
             return Task::none();
         }
         let Screen::Notebook(o) = &self.screen else { return Task::none() };
-        let row = |main: &str| -> Vec<String> {
-            let mut r: Vec<&n0te_core::layout::Placed> = o.pages.pages.iter().map(|p| &p.placed).filter(|p| p.main_node == main).collect();
-            r.sort_by_key(|p| p.side);
-            r.into_iter().map(|p| p.sheet_id.clone()).collect()
-        };
-        let selected: Option<Vec<String>> = match what {
-            ExportWhat::All => None,
-            ExportWhat::Current => {
-                let current = o.pages.current_number(&o.camera);
-                o.pages.index_of_number(current).map(|i| row(&o.pages.pages[i].placed.node))
-            }
-            ExportWhat::Picked => {
-                // Each picked page on its own (a side page without its page works too).
-                let picked = self.export.clone().unwrap_or_default();
-                Some(library::every_page(o).into_iter().filter(|p| picked.contains(&p.node)).map(|p| p.sheet_id).collect())
-            }
-        };
+        // (The same list the dialog's preview shows.)
+        let selected: Option<Vec<String>> = library::export_selection(o, &self.export.clone().unwrap_or_default(), what);
         if selected.as_ref().is_some_and(|s| s.is_empty()) {
             self.say(tr("Keine Seite gewählt"));
             return Task::none();

@@ -14,7 +14,7 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer::{self, Renderer as _};
 use iced::advanced::widget::{Tree, Widget};
 use iced::alignment::Horizontal;
-use iced::widget::canvas::{self, LineDash, Path as Shape, Stroke};
+use iced::widget::canvas::{self, Path as Shape, Stroke};
 use iced::widget::{Space, button, canvas as canvas_widget, column, container, opaque, responsive, row, scrollable, stack, text};
 use iced::{Alignment, Border, Color, Element, Length, Padding, Point, Rectangle, Renderer, Size, Task, Theme, Transformation, Vector, mouse};
 
@@ -200,6 +200,11 @@ fn body(app: &App, width: f32) -> Element<'_, Message> {
             tiles.push(shelf::new_folder_tile(app, cell, f));
         }
         grid_rows(&mut items, tiles, cols);
+        // In a folder the notebooks are a section of their own below the folder tiles (a clean
+        // grid: the short folder tiles never share a row with the tall covers).
+        if !searching && matches!(s.pick, Pick::Folder(_)) && !shown.is_empty() {
+            items.push(shelf::section_head("Notizbücher", tr("Notizbücher"), Some(shown.len())));
+        }
         // Where a notebook lies says something only outside its folder.
         notebooks(app, &mut items, shown, searching || !matches!(s.pick, Pick::Folder(_)), cols, cell);
         // Searching: what the pages say, below the titles (libsearch.rs).
@@ -1125,18 +1130,8 @@ fn create_middle(app: &App, narrow: bool) -> Element<'_, Message> {
 fn folder_chooser(app: &App) -> Element<'_, Message> {
     let s = &app.shelf;
     let folder = s.new_in.as_str();
-    let rows = shelf::folder_rows(app.entries.iter().map(|e| e.folder.as_str()), s.empty.iter().map(String::as_str));
-    let head = row![container(theme::caption(tr("Ordner"))).width(Length::Fill), text(if folder.is_empty() { tr("Ohne Ordner").to_string() } else { folder.replace('/', " › ") }).size(12).color(theme::p().muted)].align_y(Alignment::Center);
-    let mut tiles = vec![chooser_tile(FolderKind::Loose, tr("Ohne Ordner"), None, folder.is_empty(), sm(Msg::NewIn(String::new())))];
-    for r in &rows {
-        let sub = (r.depth > 0).then(|| trf("in {}", &[&shelf::name(shelf::parent(&r.path))]));
-        tiles.push(chooser_tile(FolderKind::Folder, &r.name, sub, folder == r.path, sm(Msg::NewIn(r.path.clone()))));
-    }
-    tiles.push(chooser_tile(FolderKind::New, tr("Neuer Ordner"), None, s.new_in_name.is_some(), sm(Msg::NewInAdd)));
-    let strip = scrollable(container(iced::widget::Row::with_children(tiles).spacing(10)).padding(Padding { bottom: 6.0, ..Padding::ZERO }))
-        .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(3).scroller_width(3)))
-        .style(scroll_quiet);
-    let mut col = column![head, strip].spacing(8);
+    let new = if folder.is_empty() { tr("Neuer Ordner") } else { tr("Neuer Unterordner") };
+    let mut col = column![folder_picker(app, folder, &s.new_in_query, |f| sm(Msg::NewIn(f)), |q| sm(Msg::NewInQuery(q)), (new, s.new_in_name.is_some(), sm(Msg::NewInAdd)), "new")].spacing(8);
     if let Some(name) = &s.new_in_name {
         let hint = if folder.is_empty() { tr("Name des Ordners").to_string() } else { trf("Neuer Ordner in „{}“", &[&shelf::name(folder)]) };
         let ready = !shelf::folder_name(name).is_empty();
@@ -1152,93 +1147,69 @@ fn folder_chooser(app: &App) -> Element<'_, Message> {
     col.into()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FolderKind {
-    Folder,
-    /// No folder: a loose page.
-    Loose,
-    /// Make a new one: a dashed folder with a plus.
-    New,
+/// A row of the folder picker (`site`: "new" for the new notebook, "import" for the import).
+pub fn folder_row_id(site: &str, path: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("n0te-folder-pick-{site}-{path}"))
 }
 
-/// A folder as a picture to click (the chooser's tile): red is the folder chosen; "Neuer
-/// Ordner" open is only lit.
-pub(crate) fn chooser_tile<'a>(kind: FolderKind, name: &str, sub: Option<String>, on: bool, msg: Message) -> Element<'a, Message> {
-    let ink = if on { if kind == FolderKind::New { theme::p().text } else { theme::p().accent } } else { theme::p().muted };
-    let content = column![
-        canvas_widget(FolderPicture { kind, ink }).width(58).height(44),
-        Space::new().height(7),
-        text(fit(name, 12)).size(13).font(if on { theme::SANS_BOLD } else { theme::SANS }).color(theme::p().text).wrapping(text::Wrapping::None),
-        text(fit(&sub.unwrap_or_else(|| " ".into()), 16)).size(10).color(theme::p().muted).wrapping(text::Wrapping::None),
-    ]
-    .align_x(Alignment::Center);
-    button(content)
-        .padding([10, 8])
-        .width(104)
-        .on_press(msg)
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            let line = if on { if kind == FolderKind::New { theme::alpha(theme::p().text, 0.7) } else { theme::p().accent } } else { theme::p().border };
-            button::Style {
-                background: if on { Some(theme::p().surface_2.into()) } else if hovered { Some(theme::alpha(theme::p().text, 0.05).into()) } else { None },
-                text_color: theme::p().text,
-                border: Border { color: line, width: if on { 2.0 } else { 1.0 }, radius: 14.0.into() },
-                ..Default::default()
-            }
-        })
-        .into()
+/// The folder picker's search field.
+pub fn folder_search_id(site: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("n0te-folder-search-{site}"))
 }
 
-struct FolderPicture {
-    kind: FolderKind,
-    ink: Color,
-}
-
-impl<M> canvas::Program<M> for FolderPicture {
-    type State = ();
-
-    fn draw(&self, _state: &(), renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<canvas::Geometry> {
-        let mut f = canvas::Frame::new(renderer, bounds.size());
-        let (w, h) = (bounds.width, bounds.height);
-        let r = 5.0;
-        let ink = self.ink;
-        match self.kind {
-            FolderKind::Loose => {
-                let pw = h * 0.78;
-                let x0 = (w - pw) / 2.0;
-                f.stroke(&Shape::rounded_rectangle(Point::new(x0 + 1.0, 1.0), Size::new(pw - 2.0, h - 2.0), r.into()), Stroke::default().with_color(ink).with_width(2.0));
-                for k in 1..=3 {
-                    let y = h * k as f32 / 4.5;
-                    f.stroke(&Shape::line(Point::new(x0 + 7.0, y), Point::new(x0 + pw - 7.0, y)), Stroke::default().with_color(Color { a: 0.6, ..ink }).with_width(1.5));
-                }
-            }
-            FolderKind::New => {
-                let dashed = Stroke { line_dash: LineDash { segments: &[6.0, 4.0], offset: 0 }, ..Stroke::default().with_color(ink).with_width(2.0) };
-                f.stroke(&Shape::rounded_rectangle(Point::new(1.0, h * 0.12), Size::new(w - 2.0, h * 0.88 - 1.0), r.into()), dashed);
-                let c = Point::new(w / 2.0, h * 0.56);
-                let plus = Stroke::default().with_color(ink).with_width(2.5);
-                f.stroke(&Shape::line(Point::new(c.x - 9.0, c.y), Point::new(c.x + 9.0, c.y)), plus);
-                f.stroke(&Shape::line(Point::new(c.x, c.y - 9.0), Point::new(c.x, c.y + 9.0)), plus);
-            }
-            FolderKind::Folder => {
-                // The back with its tab, the front over it.
-                let back = Shape::new(|b| {
-                    b.move_to(Point::new(0.0, r));
-                    b.quadratic_curve_to(Point::ORIGIN, Point::new(r, 0.0));
-                    b.line_to(Point::new(w * 0.38, 0.0));
-                    b.line_to(Point::new(w * 0.48, h * 0.14));
-                    b.line_to(Point::new(w - r, h * 0.14));
-                    b.quadratic_curve_to(Point::new(w, h * 0.14), Point::new(w, h * 0.14 + r));
-                    b.line_to(Point::new(w, h));
-                    b.line_to(Point::new(0.0, h));
-                    b.close();
-                });
-                f.fill(&back, Color { a: 0.5, ..ink });
-                f.fill(&Shape::rounded_rectangle(Point::new(0.0, h * 0.3), Size::new(w, h * 0.7), r.into()), ink);
-            }
+/// The folders to pick from for a new notebook (the import's, "Neues Notizbuch"): the one chosen
+/// (its path), a search, then "Ohne Ordner", the ones used lately and all of them as a tree (the
+/// hits while searching, with their paths) in a list that scrolls, and the new folder's row
+/// (`new`: label, open, message). A strip of tiles was lost with many folders.
+pub(crate) fn folder_picker<'a>(app: &'a App, chosen: &str, query: &str, pick: impl Fn(String) -> Message + 'a, typed: impl Fn(String) -> Message + 'a, new: (&str, bool, Message), site: &'a str) -> Element<'a, Message> {
+    let s = &app.shelf;
+    let rows = shelf::folder_rows(app.entries.iter().map(|e| e.folder.as_str()), s.empty.iter().map(String::as_str));
+    // Used lately: the folders of the notebooks changed last (the one chosen first).
+    let mut by_age: Vec<&Entry> = app.entries.iter().collect();
+    by_age.sort_by_key(|e| std::cmp::Reverse(e.modified));
+    let used: Vec<&str> = std::iter::once(chosen).chain(by_age.iter().map(|e| e.folder.as_str())).collect();
+    let choices = n0te_core::import::folder_choices(rows.iter().map(|r| r.path.as_str()), used, query, 4);
+    let head = row![container(theme::caption(tr("Ordner"))).width(Length::Fill), text(if chosen.is_empty() { tr("Ohne Ordner").to_string() } else { chosen.replace('/', " › ") }).size(12).color(theme::p().muted)].align_y(Alignment::Center);
+    let search = widgets::on_escape(ui::field(tr("Ordner suchen"), query).id(folder_search_id(site)).on_input(typed), pick(chosen.to_string()));
+    let line = |g: Glyph, name: String, within: String, indent: usize, on: bool, msg: Message, id: iced::widget::Id| -> Element<'a, Message> {
+        let mut r = row![Space::new().width(indent as f32 * 18.0), ui::glyph(g, if on { theme::p().accent } else { theme::p().muted }, 18.0), text(fit(&name, 40)).size(14).font(if on { theme::SANS_BOLD } else { theme::SANS }).color(theme::p().text).wrapping(text::Wrapping::None)].spacing(10).align_y(Alignment::Center);
+        if !within.is_empty() {
+            r = r.push(text(fit(&within, 36)).size(12).color(theme::p().muted).wrapping(text::Wrapping::None));
         }
-        vec![f.into_geometry()]
+        r = r.push(Space::new().width(Length::Fill));
+        if on {
+            r = r.push(ui::glyph(Glyph::Check, theme::p().accent, 16.0));
+        }
+        container(button(r).padding([7, 10]).width(Length::Fill).on_press(msg).style(ui::item_style(on))).id(id).into()
+    };
+    let searching = !query.trim().is_empty();
+    let mut list = column![].spacing(1);
+    if !searching {
+        list = list.push(line(Glyph::Page, tr("Ohne Ordner").to_string(), String::new(), 0, chosen.is_empty(), pick(String::new()), folder_row_id(site, "")));
     }
+    if !choices.recent.is_empty() {
+        list = list.push(container(theme::caption(tr("Zuletzt verwendet"))).padding(Padding { top: 8.0, right: 0.0, bottom: 2.0, left: 10.0 }));
+        for c in &choices.recent {
+            list = list.push(line(Glyph::Folder, c.name.clone(), c.within.clone(), 0, chosen == c.path, pick(c.path.clone()), folder_row_id(site, &format!("recent-{}", c.path))));
+        }
+    }
+    if !choices.all.is_empty() {
+        if !choices.recent.is_empty() || !searching {
+            list = list.push(container(theme::caption(if searching { tr("Weitere") } else { tr("Alle Ordner") })).padding(Padding { top: 8.0, right: 0.0, bottom: 2.0, left: 10.0 }));
+        }
+        for c in &choices.all {
+            // The tree: indented; a hit of the search: with its path.
+            let (indent, within) = if searching { (0, c.within.clone()) } else { (c.depth, String::new()) };
+            list = list.push(line(Glyph::Folder, c.name.clone(), within, indent, chosen == c.path, pick(c.path.clone()), folder_row_id(site, &c.path)));
+        }
+    }
+    if searching && choices.recent.is_empty() && choices.all.is_empty() {
+        list = list.push(container(text(tr("Kein Ordner gefunden.")).size(13).color(theme::p().muted)).padding([8, 10]));
+    }
+    let (label, open, msg) = new;
+    let add = line(Glyph::NewFolder, label.to_string(), String::new(), 0, open, msg, folder_row_id(site, "+"));
+    let list = container(scrollable(container(list).padding(Padding { right: 10.0, ..Padding::ZERO })).style(theme::scroll_dark)).max_height(236.0);
+    column![head, search, list, add].spacing(8).into()
 }
 
 /// A page of the chosen paper at its spacing, drawn to scale for the format (PaperPreview).
@@ -1400,18 +1371,13 @@ fn file_row<'a>(name: String, facts: String, label: &str, on: Message) -> Elemen
     .into()
 }
 
-fn pdf_rows(pdfs: &[(PathBuf, SystemTime)]) -> Vec<Element<'_, Message>> {
-    if pdfs.is_empty() {
+fn pdf_rows(app: &App) -> Vec<Element<'_, Message>> {
+    // The ones taken in lately first, each with its first page (pdf_pick.rs); a click asks where it goes.
+    let list = crate::pdf_pick::recent(app);
+    if list.is_empty() {
         return vec![text(tr("Keine PDFs in Downloads oder Dokumente.")).size(13).color(theme::p().muted).into()];
     }
-    pdfs.iter()
-        .take(12)
-        .map(|(path, modified)| {
-            let name = path.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            let dir = path.parent().and_then(|d| d.file_name()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            file_row(fit(&name, 46), format!("{dir} · {}", age(*modified)), tr("Nehmen"), Message::Incoming(crate::importer::Msg::Add(path.clone())))
-        })
-        .collect()
+    list.iter().enumerate().map(|(i, r)| crate::pdf_pick::pdf_row(app, r, i, Message::Incoming(crate::importer::Msg::Add(r.path.clone())))).collect()
 }
 
 /// "Importieren": notebooks the tablet sent (.n0te in Downloads) and PDFs that become a new
@@ -1433,7 +1399,7 @@ fn imports_dialog(app: &App) -> Element<'_, Message> {
     list = list.push(text(merge).size(12).color(theme::p().muted));
     list = list.push(Space::new().height(6));
     list = list.push(theme::caption(tr("PDF importieren: wird ein neues Notizbuch")));
-    for r in pdf_rows(&app.pdfs) {
+    for r in pdf_rows(app) {
         list = list.push(r);
     }
     let parts = vec![
@@ -1447,7 +1413,7 @@ fn imports_dialog(app: &App) -> Element<'_, Message> {
 
 /// A PDF to import (Ctrl O in the library).
 fn pdf_dialog(app: &App) -> Element<'_, Message> {
-    let list = iced::widget::Column::with_children(pdf_rows(&app.pdfs)).spacing(10);
+    let list = iced::widget::Column::with_children(pdf_rows(app)).spacing(2);
     let parts = vec![
         theme::heading(tr("PDF importieren"), 20.0).into(),
         text(tr("PDF importieren: wird ein neues Notizbuch")).size(13).color(theme::p().muted).into(),
@@ -1673,6 +1639,8 @@ pub fn export_dialog<'a>(o: &'a Open, picked: &'a HashSet<String>, mode: ExportW
         .align_y(Alignment::Center)
         .into(),
     );
+    // What the PDF will hold, before it is saved: its pages in their order, how many, formats.
+    parts.push(export_preview(o, picked, mode, sides_at_end));
     let ready = mode != ExportWhat::Picked || !picked.is_empty();
     parts.push(
         row![
@@ -1687,10 +1655,78 @@ pub fn export_dialog<'a>(o: &'a Open, picked: &'a HashSet<String>, mode: ExportW
     ui::centered(panel(640.0, 24.0, 14.0, parts))
 }
 
+/// The sheets an export takes (None: all): this page with its side pages, or the picked ones.
+pub fn export_selection(o: &Open, picked: &HashSet<String>, mode: ExportWhat) -> Option<Vec<String>> {
+    let row = |main: &str| -> Vec<String> {
+        let mut r: Vec<&n0te_core::layout::Placed> = o.pages.pages.iter().map(|p| &p.placed).filter(|p| p.main_node == main).collect();
+        r.sort_by_key(|p| p.side);
+        r.into_iter().map(|p| p.sheet_id.clone()).collect()
+    };
+    match mode {
+        ExportWhat::All => None,
+        ExportWhat::Current => {
+            let current = o.pages.current_number(&o.camera);
+            Some(o.pages.index_of_number(current).map(|i| row(&o.pages.pages[i].placed.node)).unwrap_or_default())
+        }
+        // Each picked page on its own (a side page without its page works too).
+        ExportWhat::Picked => Some(every_page(o).into_iter().filter(|p| picked.contains(&p.node)).map(|p| p.sheet_id).collect()),
+    }
+}
+
+/// The export dialog's id of its preview strip.
+pub fn export_preview_id() -> iced::widget::Id {
+    iced::widget::Id::new("n0te-export-preview")
+}
+
+/// The export's preview: how many pages, in which formats, and the pages themselves in the
+/// PDF's order (pictures; a page in a folded group as its number), "L1"/"R1" for side pages.
+fn export_preview<'a>(o: &'a Open, picked: &HashSet<String>, mode: ExportWhat, sides_at_end: bool) -> Element<'a, Message> {
+    let order = if sides_at_end { n0te_core::notebook::ExportOrder::SidesAtEnd } else { n0te_core::notebook::ExportOrder::Inline };
+    let ids = n0te_core::import::export_list(&o.nb, export_selection(o, picked, mode).as_deref(), order);
+    let all = every_page(o);
+    let mut formats: Vec<String> = Vec::new();
+    let mut strip = row![].spacing(8).align_y(Alignment::End);
+    for (k, id) in ids.iter().enumerate() {
+        let placed = all.iter().find(|p| p.sheet_id == *id);
+        if let Some(p) = placed {
+            let f = if p.is_board() { "Board".to_string() } else { crate::sidebar::format_name(p.rect.width(), p.rect.height()) };
+            if !formats.contains(&f) {
+                formats.push(f);
+            }
+        }
+        if k >= 60 {
+            continue;
+        }
+        let label = match placed {
+            Some(p) if p.side < 0 => format!("{} L{}", p.number, -p.side),
+            Some(p) if p.side > 0 => format!("{} R{}", p.number, p.side),
+            Some(p) => p.number.to_string(),
+            None => String::new(),
+        };
+        let picture: Element<'a, Message> = match o.pages.pages.iter().position(|x| x.placed.sheet_id == *id) {
+            Some(i) => crate::pages::thumb(&o.pages, i, 54.0, false).into(),
+            None => container(text(label.clone()).size(12).color(iced::Color::from_rgb8(0x77, 0x77, 0x77))).center_x(54).center_y(72).style(|_| container::Style { background: Some(iced::Color::WHITE.into()), border: Border { color: theme::p().border, width: 1.0, radius: 3.0.into() }, ..Default::default() }).into(),
+        };
+        strip = strip.push(column![picture, text(format!("{}. {label}", k + 1)).size(10).color(theme::p().muted).wrapping(text::Wrapping::None)].spacing(3).align_x(Alignment::Center));
+    }
+    let n = ids.len();
+    let mut facts = if n == 1 { tr("1 Seite").to_string() } else { trf("{} Seiten", &[&n]) };
+    if !formats.is_empty() {
+        facts += &format!(" · {}", formats.join(", "));
+    }
+    facts += &format!(" · {}", tr("mit Papier und PDF-Seiten wie im Notizbuch"));
+    let strip: Element<'a, Message> = if n == 0 {
+        text(tr("Keine Seite gewählt")).size(13).color(theme::p().muted).into()
+    } else {
+        scrollable(container(strip).padding(Padding { bottom: 6.0, ..Padding::ZERO })).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(3).scroller_width(3))).style(scroll_quiet).into()
+    };
+    container(column![row![theme::caption(tr("Vorschau")), Space::new().width(10), text(theme::cased(&facts)).font(theme::meta_font()).size(12).color(theme::p().muted)].align_y(Alignment::Center), strip].spacing(8)).id(export_preview_id()).into()
+}
+
 // --- small things ------------------------------------------------------------------------------
 
 /// When something happened, short ("vor 5 min", "gestern", "vor 3 Tagen").
-fn age(t: SystemTime) -> String {
+pub(crate) fn age(t: SystemTime) -> String {
     let s = SystemTime::now().duration_since(t).map(|d| d.as_secs()).unwrap_or(0);
     match s {
         0..=59 => tr("gerade eben").into(),

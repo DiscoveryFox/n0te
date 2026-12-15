@@ -53,6 +53,7 @@ fn event_json(e: &Event) -> Option<String> {
         Event::Laser { device, notebook, sheet, who, samples, down, guest } => json!({ "t": "laser", "device": device, "notebook": notebook, "sheet": sheet, "who": who, "samples": samples, "down": down, "guest": guest }),
         Event::LaserLook { device, notebook, who, colour, size, trail } => json!({ "t": "laser_look", "device": device, "notebook": notebook, "who": who, "colour": colour, "size": size, "trail": trail }),
         Event::OpenRequest { device, notebook } => json!({ "t": "open", "device": device, "notebook": notebook }),
+        Event::OpenBeside { device, notebook, sheet } => json!({ "t": "open_beside", "device": device, "notebook": notebook, "sheet": sheet }),
         Event::FollowRequest { device, on } => json!({ "t": "follow", "device": device, "on": on }),
         Event::GuestJoined { invite, notebook, name, device } => json!({ "t": "guest", "invite": invite, "notebook": notebook, "name": name, "device": device, "on": true }),
         Event::GuestLeft { invite, notebook, device } => json!({ "t": "guest", "invite": invite, "notebook": notebook, "device": device, "on": false }),
@@ -199,6 +200,7 @@ fn describe(e: &Event) -> Option<String> {
         Event::SyncError { message } => format!("Fehler: {message}"),
         Event::CloudChanged => return None,
         Event::OpenRequest { notebook, .. } => format!("Öffnen angefragt: {notebook}"),
+        Event::OpenBeside { notebook, sheet, .. } => format!("Daneben öffnen angefragt: {notebook} / {sheet}"),
         _ => return None,
     })
 }
@@ -692,6 +694,11 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
         }
         "open" => {
             engine.request_open(&arg(1, "Gerät")?, &arg(2, "Notizbuch")?).map_err(e)?;
+            String::new()
+        }
+        // open-beside <device> <notebook> <sheet>: that page beside what the device shows.
+        "open-beside" => {
+            engine.request_open_beside(&arg(1, "Gerät")?, &arg(2, "Notizbuch")?, &arg(3, "Blatt")?).map_err(e)?;
             String::new()
         }
         "follow" => {

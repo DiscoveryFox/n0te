@@ -171,6 +171,10 @@ pub enum Live {
     /// A picture for this device's clipboard ("Senden" on a selection, added after 0.48; own
     /// devices only, older ones can't decode it and ignore it): PNG.
     Clip { png: Vec<u8> },
+    /// "Show this page beside yours" (added after 0.48; older peers can't decode it and ignore
+    /// it): an own device asks another to open page `sheet` of `notebook` in a split beside
+    /// what it shows. Only ever sent to and accepted from own devices.
+    OpenBeside { notebook: String, sheet: String },
 }
 
 /// A guest of the owner as its own devices hear of it ([`Live::Guests`]).

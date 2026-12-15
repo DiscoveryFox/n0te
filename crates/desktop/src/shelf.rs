@@ -150,6 +150,8 @@ pub struct Shelf {
     /// "Neues Notizbuch": the folder it goes into ("" = none) and a folder being named there.
     pub new_in: String,
     pub new_in_name: Option<String>,
+    /// The search over the folders of "Neues Notizbuch".
+    pub new_in_query: String,
     /// "Als Standard für neue Notizbücher merken".
     pub new_default: bool,
     /// The pages written on last, with their pictures ("Zuletzt bearbeitet"), and the first
@@ -208,6 +210,7 @@ pub enum Msg {
     /// "Neues Notizbuch": a folder for it ("" = none); "Neuer Ordner" there (open / closed),
     /// its name, made.
     NewIn(String),
+    NewInQuery(String),
     NewInAdd,
     NewInName(String),
     NewInMake,
@@ -671,22 +674,27 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
         let menu = button(container(ui::glyph(Glyph::Menu, theme::p().text, 20.0)).center(36)).padding(0).width(36).height(36).on_press(sm(Msg::Side(!s.side_open))).style(quiet_style(10.0));
         heading = heading.push(container(widgets::tip(menu, tr("Ordner und Tags"))).id(side_button_id()).padding(Padding { right: 10.0, ..Padding::ZERO }));
     }
-    match (searching, &s.pick, &s.naming) {
-        // A folder just made: its name to type over (or keep).
-        (false, Pick::Folder(f), Some((made, typed))) if f == made => {
-            let field = text_input(tr("Name des Ordners"), typed).id(naming_id()).on_input(|t| sm(Msg::Naming(t))).on_submit(sm(Msg::NamingDone)).size(24).padding([4, 10]).width(Length::Fixed(320.0)).style(theme::field);
-            heading = heading.push(widgets::on_escape(field, sm(Msg::NamingCancel))).push(Space::new().width(10)).push(ui::small_choice(tr("Fertig"), true).on_press(sm(Msg::NamingDone)));
-        }
-        _ => heading = heading.push(theme::heading(&title, 30.0)),
-    }
     // A folder right here: a subfolder in a folder, one at the top on the start and in "Alle".
     let into = match (searching, &s.pick) {
         (false, Pick::Folder(f)) => Some(f.clone()),
         (false, Pick::Home | Pick::All) => Some(String::new()),
         _ => None,
     };
+    match (searching, &s.pick, &s.naming) {
+        // A folder just made: its name to type over (or keep).
+        (false, Pick::Folder(f), Some((made, typed))) if f == made => {
+            let field = text_input(tr("Name des Ordners"), typed).id(naming_id()).on_input(|t| sm(Msg::Naming(t))).on_submit(sm(Msg::NamingDone)).size(24).padding([4, 10]).width(Length::Fixed(320.0)).style(theme::field);
+            heading = heading.push(widgets::on_escape(field, sm(Msg::NamingCancel))).push(Space::new().width(10)).push(ui::small_choice(tr("Fertig"), true).on_press(sm(Msg::NamingDone)));
+        }
+        _ => {
+            // A long name is cut at the end (it squeezed "+ Ordner" into a tall empty pill).
+            let room = if into.is_some() { NEW_FOLDER_ROOM } else { 0.0 };
+            let name = container(theme::heading(&fit(&title, 60), 30.0).wrapping(text::Wrapping::None)).clip(true);
+            heading = heading.push(widgets::leave_room_right(name, room));
+        }
+    }
     if let Some(f) = into.filter(|f| s.naming.as_ref().is_none_or(|(made, _)| made != f)) {
-        let label = row![ui::glyph(Glyph::NewFolder, theme::p().text, 16.0), text(theme::cased(tr("Ordner"))).font(theme::label_font()).size(12)].spacing(6).align_y(Alignment::Center);
+        let label = row![ui::glyph(Glyph::NewFolder, theme::p().text, 16.0), text(theme::cased(tr("Ordner"))).font(theme::label_font()).size(12).wrapping(text::Wrapping::None)].spacing(6).align_y(Alignment::Center);
         let tip = if f.is_empty() { tr("Neuer Ordner") } else { tr("Neuer Unterordner") };
         let add = ui::small_choice_content(label, false).on_press(sm(Msg::Act(Target::Folder(f), Action::NewFolder)));
         heading = heading.push(Space::new().width(14)).push(widgets::tip(container(add).id(new_subfolder_id()), tip));
@@ -724,6 +732,10 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
     let head: Element<'_, Message> = if narrow { column![bar, controls.wrap().vertical_spacing(8)].spacing(12).into() } else { bar.push(controls).into() };
     container(head).padding(Padding { top: 20.0, right: 24.0, bottom: 6.0, left: 32.0 }).width(Length::Fill).into()
 }
+
+/// What "+ Ordner" beside the heading needs (with the room before it, generous): a long name
+/// leaves it this much.
+const NEW_FOLDER_ROOM: f32 = 130.0;
 
 /// Narrower than this (logical px) the library's search and order go below its heading.
 pub const NARROW_LIBRARY: f32 = 1100.0;
@@ -799,6 +811,9 @@ pub fn select_bar(app: &App) -> Option<Element<'_, Message>> {
     Some(container(bar).padding([8, 14]).style(ui::bar_style(24.0)).into())
 }
 
+/// How tall a folder tile and "Neuer Ordner" are (the same: one clean row of them).
+pub const FOLDER_TILE_H: f32 = 74.0;
+
 /// A subfolder in the grid (FolderTile): opens on a click, takes dropped cards; a right click
 /// opens the folder's dialog. `width`: the grid cell's.
 pub fn folder_tile<'a>(app: &'a App, r: &FolderRow, width: f32) -> Element<'a, Message> {
@@ -814,7 +829,7 @@ pub fn folder_tile<'a>(app: &'a App, r: &FolderRow, width: f32) -> Element<'a, M
     ]
     .spacing(12)
     .align_y(Alignment::Center);
-    let b = button(content).padding([18, 16]).width(width).on_press(sm(Msg::Pick(Pick::Folder(r.path.clone())))).style(theme::card_ticked(over));
+    let b = button(container(content).center_y(Length::Fill)).padding([18, 16]).width(width).height(FOLDER_TILE_H).on_press(sm(Msg::Pick(Pick::Folder(r.path.clone())))).style(theme::card_ticked(over));
     container(drop_target(b, Some(Target::Folder(r.path.clone())), Drop::Folder(r.path.clone()), app.shelf.drag.is_some())).id(tile_id(&r.path)).into()
 }
 
@@ -825,7 +840,7 @@ pub fn new_folder_tile<'a>(app: &'a App, width: f32, parent: &str) -> Element<'a
     let drop = Drop::NewFolder(parent.to_string());
     let over = app.shelf.drag.as_ref().is_some_and(|d| d.over.as_ref() == Some(&drop));
     let content = row![ui::glyph(Glyph::NewFolder, if over { theme::p().text } else { theme::p().muted }, 22.0), text(label).size(14).color(theme::p().muted)].spacing(12).align_y(Alignment::Center);
-    let b = button(content).padding([18, 16]).width(width).on_press(sm(Msg::Act(Target::Folder(parent.to_string()), Action::NewFolder))).style(move |_, status| {
+    let b = button(container(content).center_y(Length::Fill)).padding([18, 16]).width(width).height(FOLDER_TILE_H).on_press(sm(Msg::Act(Target::Folder(parent.to_string()), Action::NewFolder))).style(move |_, status| {
         let hovered = over || matches!(status, button::Status::Hovered | button::Status::Pressed);
         let border = if over { theme::p().accent } else { theme::p().border };
         button::Style { background: hovered.then(|| Background::Color(theme::alpha(theme::p().text, 0.05))), border: Border { color: border, width: if over { 1.5 } else { 1.0 }, radius: theme::s().card.min(18.0).into() }, ..Default::default() }
@@ -1409,6 +1424,7 @@ impl App {
             Msg::NewIn(path) => {
                 self.shelf.new_in = path;
                 self.shelf.new_in_name = None;
+                self.shelf.new_in_query.clear();
             }
             Msg::NewInAdd => {
                 self.shelf.new_in_name = if self.shelf.new_in_name.is_some() { None } else { Some(String::new()) };
@@ -1417,6 +1433,7 @@ impl App {
                 }
             }
             Msg::NewInName(n) => self.shelf.new_in_name = Some(n),
+            Msg::NewInQuery(q) => self.shelf.new_in_query = q,
             Msg::NewInMake => {
                 let typed = self.shelf.new_in_name.as_deref().map(folder_name).unwrap_or_default();
                 let path = join(&self.shelf.new_in, &typed);

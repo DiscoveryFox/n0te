@@ -830,6 +830,12 @@ impl Engine {
         Ok(())
     }
 
+    /// Asks an own device to show page `sheet` of `notebook` beside what it shows (a split).
+    pub fn request_open_beside(&self, device: &str, notebook: &str, sheet: &str) -> Result<()> {
+        self.own_session(device)?.send(Msg::Live(proto::encode(&Live::OpenBeside { notebook: notebook.into(), sheet: sheet.into() })));
+        Ok(())
+    }
+
     /// Asks an own device (the laptop) to read handwriting as LaTeX (answer: `Event::LatexResult`).
     pub fn request_latex(&self, device: &str, id: u64, png: &[u8]) -> Result<()> {
         self.own_session(device)?.send(Msg::LatexRequest { id, png: png.to_vec() });
@@ -2635,6 +2641,8 @@ impl Inner {
                     _ => {}
                 }
             }
+            // "Show this page beside yours": only from an own device.
+            Live::OpenBeside { notebook, sheet } if s.kind == Kind::Own => (self.emit)(Event::OpenBeside { device: s.id(), notebook, sheet }),
             Live::GuestAct { device, act } if s.kind == Kind::Own => {
                 if let Ok(id) = parse_id(&device) {
                     match act {

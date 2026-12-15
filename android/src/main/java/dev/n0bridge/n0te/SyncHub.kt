@@ -86,6 +86,8 @@ object SyncHub : SyncListener {
      * laptop's LIVE, a summon) in its main pane: true when it did. Main thread.
      */
     var openHere: ((String, String?) -> Boolean)? = null
+    /** The notebook screen in front, which can show a page beside (a split) asked for by an own device: true when it did. Main thread. */
+    var openBesideHere: ((String, String) -> Boolean)? = null
     private lateinit var app: Context
 
     /** The activity in front (for screenshot requests from the laptop). */
@@ -229,6 +231,10 @@ object SyncHub : SyncListener {
                 is FfiSyncEvent.CloudChanged -> CloudUi.refresh()
                 // Someone renamed (an own device, a guest, an owner): the lists show it at once.
                 is FfiSyncEvent.NamesChanged -> { refreshDevices(); refreshGuests() }
+                // "Auf dem Tablet daneben öffnen" from the laptop: that page beside what is open (else the notebook at that page).
+                is FfiSyncEvent.OpenBeside -> if (openBesideHere?.invoke(event.notebook, event.sheet) != true) runCatching {
+                    app.startActivity(Intent(app, NotebookActivity::class.java).putExtra(NotebookActivity.EXTRA_ID, event.notebook).putExtra(NotebookActivity.EXTRA_SHEET, event.sheet).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
                 is FfiSyncEvent.OpenRequest -> if (openNotebook != event.notebook && event.notebook !in openNotebooks) {
                     // The laptop's LIVE button: open the notebook here (the app is in front).
                     if (openHere?.invoke(event.notebook, event.device) != true) runCatching {
@@ -299,6 +305,12 @@ object SyncHub : SyncListener {
     }
 
     /** Asks the laptop to open [notebook] (live: it shows this view, laser and strokes). */
+    /** Asks an own device to show page [sheet] of [notebook] beside what it shows (a split there). */
+    fun requestOpenBeside(device: String, notebook: String, sheet: String) {
+        val e = engine ?: return
+        N0te.io.execute { runCatching { e.requestOpenBeside(device, notebook, sheet) }.onFailure { Log.w(N0te.TAG, "open beside: ${it.message}") } }
+    }
+
     fun requestOpen(device: String, notebook: String) {
         val e = engine ?: return
         N0te.io.execute { runCatching { e.requestOpen(device, notebook) }.onFailure { Log.w(N0te.TAG, "open: ${it.message}") } }

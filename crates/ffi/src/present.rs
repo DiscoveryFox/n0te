@@ -34,3 +34,12 @@ pub fn present_stage(fit: String, screen: Vec<f32>, slide_w: f32, slide_h: f32, 
     let st = present::stage(screen, (slide_w, slide_h), Fit::from_key(&fit), Cluster { row: (row_w, row_h), column, gap }, hide);
     FfiStage { area: rect(st.area), slide: rect(st.slide), scale_x: st.scale.0, scale_y: st.scale.1, controls: rect(st.controls), right: st.place == Place::Right, over: st.over }
 }
+
+/// The old and the new slide at `t` (0…1) of a change by `transition` ("none", "fade",
+/// "slide", "zoom"; else none), `forward` to the next one, `vertical` top to bottom: [old dx,
+/// dy, scale, alpha, new dx, dy, scale, alpha] (dx, dy: shares of the screen).
+#[uniffi::export]
+pub fn present_looks(transition: String, t: f32, forward: bool, vertical: bool) -> Vec<f32> {
+    let (o, n) = present::looks(present::Transition::from_key(&transition), t, forward, vertical);
+    vec![o.dx, o.dy, o.scale, o.alpha, n.dx, n.dy, n.scale, n.alpha]
+}

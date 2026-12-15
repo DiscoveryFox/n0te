@@ -33,6 +33,7 @@ pub mod mdstyle;
 pub mod pages;
 pub mod palette;
 pub mod pdf;
+pub mod pdf_pick;
 pub mod plots;
 pub mod saver;
 pub mod search;

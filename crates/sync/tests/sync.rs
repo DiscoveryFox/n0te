@@ -687,6 +687,9 @@ fn live_presence_strokes_and_open_requests() {
     let tablet = a.devices()[0].id.clone();
     a.request_open(&tablet, &nb).unwrap();
     wait_event(&events, "open request", |e| matches!(e, Event::OpenRequest { notebook, .. } if *notebook == nb));
+    // "Auf dem Tablet daneben öffnen": that page beside what the tablet shows.
+    a.request_open_beside(&tablet, &nb, &sheet).unwrap();
+    wait_event(&events, "open beside", |e| matches!(e, Event::OpenBeside { notebook, sheet: s, .. } if *notebook == nb && *s == sheet));
     a.send_presence(&nb, Some(&sheet), [0.0, 0.0, 595.0, 842.0], 1.5, Some([100.0, 200.0]));
     let p = wait_event(&events, "presence", |e| matches!(e, Event::Presence { .. }));
     assert!(matches!(p, Event::Presence { zoom, laser: Some([x, _]), .. } if zoom == 1.5 && x == 100.0));

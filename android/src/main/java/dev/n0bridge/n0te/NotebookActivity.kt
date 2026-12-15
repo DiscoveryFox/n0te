@@ -78,6 +78,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -233,16 +234,7 @@ class NotebookActivity : ComponentActivity() {
         val p = pickFor?.takeIf { it in panes } ?: active ?: return@registerForActivityResult
         pickFor = null
         if (uri == null) return@registerForActivityResult
-        val m = p.model ?: return@registerForActivityResult
-        p.status = "Importiere PDF …"
-        N0te.background({ contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("nicht lesbar") }) { r ->
-            r.onSuccess { bytes ->
-                m.importPdfAfter(bytes, p.view.currentSheet()?.node) { res ->
-                    p.status = res.fold({ "$it Seiten eingefügt" }, { "Import fehlgeschlagen: ${it.message}" })
-                    N0te.main.postDelayed({ p.status = null }, 2500)
-                }
-            }.onFailure { p.status = "PDF nicht lesbar"; N0te.main.postDelayed({ p.status = null }, 2500) }
-        }
+        p.importPdfUri(uri)
     }
 
     /** The notebook as a `.n0te` file where the system's save dialog said (the pane that asked for it). */
@@ -333,7 +325,15 @@ class NotebookActivity : ComponentActivity() {
     /** The pane that asked for a picture or a PDF (the answer goes there). */
     private var pickFor: Pane? = null
     private val act: Pane get() = active ?: panes.first()
+    /** More than two panes (settings): how the room is cut (core panes as text; "" the usual split), the cuts as laid out, the next pane's key. */
+    private var cuts by mutableStateOf("")
+    private var gridCuts by mutableStateOf<List<uniffi.n0te_ffi.FfiPaneCut>>(emptyList())
+    private var paneKeys = 1L
     private val isSplit get() = panes.size > 1 && maxed == null
+    /** A divider on screen (two panes, or a web page beside): the chips are in its menu then, not over the pages. */
+    private val divided get() = isSplit || sideView != null
+    /** The divider's menu (a tap on the divider), at that root point, or null. */
+    private var dividerAt by mutableStateOf<androidx.compose.ui.geometry.Offset?>(null)
 
     private val syncListener: (uniffi.n0te_ffi.FfiSyncEvent) -> Unit = { e -> onSync(e) }
     /** Remote changes per notebook when paused (see [SyncHub.remoteChangeCount]). */
@@ -370,6 +370,8 @@ class NotebookActivity : ComponentActivity() {
                 val wr = if (side != null) r.getOrElse(sideSlot) { Area.NONE } else Area.NONE
                 if (wr != webRect) webRect = wr
             }
+            keys = { panes.map { it.key } }
+            onCuts = { c -> if (c != gridCuts) gridCuts = c }
             // Each pane's container in its pane's place (swapping changes the panes' order only).
             slotOf = { v ->
                 val side = sideView
@@ -485,6 +487,8 @@ class NotebookActivity : ComponentActivity() {
         }
         publishOpen()
         SyncHub.openHere = { nb, device -> openFromOutside(nb, device) }
+        // The laptop's "Auf dem Tablet daneben öffnen": that page beside the active pane.
+        SyncHub.openBesideHere = { nb, sheet -> openBeside(act, nb, sheet); act.flash("Der Laptop zeigt hier eine Seite daneben"); true }
         if (Ui.theme.id != themeId) { recreate(); return }
         canPaste = N0te.clip != null
         if (settingsOpen) {
@@ -524,6 +528,7 @@ class NotebookActivity : ComponentActivity() {
         if (SyncHub.openNotebook == mainPane?.nbId) SyncHub.openNotebook = null
         if (SyncHub.openNotebooks == panes.map { it.nbId }.toSet()) SyncHub.openNotebooks = emptySet()
         SyncHub.openHere = null
+        SyncHub.openBesideHere = null
         // The main pane last: when one notebook is open twice, its view is where it opens next time.
         panes.sortedBy { it === mainPane }.forEach { it.pause() }
         // Closed: the laptop and guests no longer see a frame of where this tablet looked.
@@ -586,6 +591,8 @@ class NotebookActivity : ComponentActivity() {
     private fun closePane(p: Pane) {
         if (panes.size < 2 || p !in panes) return
         val wasMain = mainPane === p
+        // More than two: its part goes to the part beside it (one left: the usual split).
+        if (cuts.isNotEmpty()) { cuts = uniffi.n0te_ffi.panesWithout(cuts, p.key.toULong()); splitLayout.cuts = cuts }
         p.close()
         panes.remove(p)
         splitLayout.removeView(p.container)
@@ -607,6 +614,8 @@ class NotebookActivity : ComponentActivity() {
         panes.removeAt(i)
         splitLayout.removeView(old.container)
         val p = Pane(nb, sheet, null, live, null)
+        // More than two: the new one where the old one was.
+        if (cuts.isNotEmpty()) { cuts = cuts.replace(Regex("p${old.key}(?![0-9])"), "p${p.key}"); splitLayout.cuts = cuts }
         addPane(p, i)
         if (wasActive) active = p
         if (wasMain) { mainPane = null; setMain(p) }
@@ -617,7 +626,7 @@ class NotebookActivity : ComponentActivity() {
     /** Opens [nb] (at [sheet]) beside [from]: in the other pane when there are two. */
     private fun openBeside(from: Pane, nb: String, sheet: String?) {
         from.menu = null
-        val other = panes.firstOrNull { it !== from }
+        val other = if (cuts.isNotEmpty()) uniffi.n0te_ffi.panesNextAfter(cuts, from.key.toULong())?.let { k -> panes.firstOrNull { it.key.toULong() == k } } else panes.firstOrNull { it !== from }
         if (other != null) {
             showAlone(null)
             if (other.nbId == nb) { if (sheet != null) other.view.showPage(sheet) }
@@ -958,6 +967,8 @@ class NotebookActivity : ComponentActivity() {
             return
         }
         if (panes.size < 2) return
+        // More than two: the active one and the one beside it in its cut.
+        if (cuts.isNotEmpty()) { cuts = uniffi.n0te_ffi.panesSwap(cuts, act.key.toULong()); splitLayout.cuts = cuts; return }
         val a = panes[0]
         panes.removeAt(0)
         panes.add(a)
@@ -1121,7 +1132,9 @@ class NotebookActivity : ComponentActivity() {
             // Shared: the page wants to open a link out or a download; the owner decides.
             web?.let { w -> w.asking?.let { a -> OutsideAsk(a) { w.answer(it) } } }
             val sr = slotRects
-            if ((isSplit || sideView != null) && sr.size == 2) SplitDivider(sr[0], sr[1])
+            if (cuts.isEmpty() && (isSplit || sideView != null) && sr.size == 2) SplitDivider(sr[0], sr[1])
+            if (cuts.isNotEmpty() && maxed == null) gridCuts.forEach { c -> androidx.compose.runtime.key(c.index) { CutDivider(c) } }
+            dividerAt?.let { at -> if (divided && (sr.size == 2 || cuts.isNotEmpty())) DividerMenu(at) else androidx.compose.runtime.SideEffect { dividerAt = null } }
             // A page dragged out of the outline: where it would open beside (bright when it would).
             panes.firstOrNull { p -> p.dragNode != null && p.dragMoved && p.rows.any { it is FfiOutlineRow.Sheet && it.node == p.dragNode } }?.let { src ->
                 val si = panes.indexOf(src)
@@ -1185,6 +1198,54 @@ class NotebookActivity : ComponentActivity() {
         }
     }
 
+    /** More than two panes: the strip at one cut — dragged, it moves that cut; a tap: the chips' menu. */
+    @Composable
+    private fun CutDivider(c: uniffi.n0te_ffi.FfiPaneCut) {
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val touch = with(density) { 32.dp.toPx() }
+        val mid = if (c.across) c.x + c.w * c.at else c.y + c.h * c.at
+        val cut by androidx.compose.runtime.rememberUpdatedState(c)
+        val drag = Modifier.pointerInput(c.index, c.across) {
+            var at = 0f
+            detectDragGestures(onDragStart = { at = if (cut.across) cut.x + cut.w * cut.at else cut.y + cut.h * cut.at }) { change, d ->
+                change.consume()
+                at += if (cut.across) d.x else d.y
+                val share = if (cut.across) (at - cut.x) / cut.w.coerceAtLeast(1f) else (at - cut.y) / cut.h.coerceAtLeast(1f)
+                cuts = uniffi.n0te_ffi.panesSetAt(cuts, cut.index.toUInt(), share)
+                splitLayout.cuts = cuts
+            }
+        }
+        val origin = if (c.across) androidx.compose.ui.geometry.Offset(mid - touch / 2, c.y) else androidx.compose.ui.geometry.Offset(c.x, mid - touch / 2)
+        val tap = Modifier.pointerInput(c.index, origin) { detectTapGestures { p -> dividerAt = if (dividerAt != null) null else origin + p } }
+        val (w, h) = if (c.across) touch to c.h else c.w to touch
+        Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(origin.x.toInt(), origin.y.toInt()) }.size(with(density) { w.toDp() }, with(density) { h.toDp() }).then(tap).then(drag), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(if (c.across) 6.dp else 56.dp, if (c.across) 56.dp else 6.dp).clip(RoundedCornerShape(3.dp)).background(if (dividerAt != null) Ui.Red else Ui.Muted))
+        }
+    }
+
+    /**
+     * "Bereich teilen" (more than two panes, in the settings): pane [p] split once more, side by
+     * side ([across]) or above each other; the new part shows the same notebook at the page in
+     * view (⧉ → another notebook goes there).
+     */
+    private fun splitPane(p: Pane, across: Boolean) {
+        p.menu = null
+        if (!Settings.manyPanes || sideView != null || panes.size >= 4) { p.flash("Höchstens 4 Bereiche"); return }
+        val n = Pane(p.nbId, p.view.currentSheet()?.sheetId, null, null, null)
+        val wide = splitLayout.width >= splitLayout.height
+        val base = when {
+            cuts.isNotEmpty() -> cuts
+            panes.size == 2 -> uniffi.n0te_ffi.panesTwo(wide, split, panes[0].key.toULong(), panes[1].key.toULong())
+            else -> "p${p.key}"
+        }
+        val next = uniffi.n0te_ffi.panesSplit(base, p.key.toULong(), n.key.toULong(), across)
+        if (next.isEmpty()) return
+        showAlone(null)
+        addPane(n, panes.indexOf(p) + 1)
+        cuts = next
+        splitLayout.cuts = next
+    }
+
     /** The strip between the panes: drag it to share the room (it snaps to thirds and the half); to an edge closes that pane. */
     @Composable
     private fun SplitDivider(r0: Area, r1: Area) {
@@ -1234,13 +1295,46 @@ class NotebookActivity : ComponentActivity() {
                 splitLayout.fraction = split.coerceIn(0.1f, 0.9f)
             }
         }
+        // A tap (no drag): its menu with the chips that lay over the pages.
+        val origin = if (across) androidx.compose.ui.geometry.Offset(mid - touch / 2, r0.top.toFloat()) else androidx.compose.ui.geometry.Offset(r0.left.toFloat(), mid - touch / 2)
+        val tap = Modifier.pointerInput(across, origin) { detectTapGestures { p -> dividerAt = if (dividerAt != null) null else origin + p } }
+        val lit = dividerAt != null
         if (across) {
-            Box(Modifier.offset { androidx.compose.ui.unit.IntOffset((mid - touch / 2).toInt(), 0) }.size(with(density) { touch.toDp() }, with(density) { r0.height().toDp() }).then(drag), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(6.dp, 56.dp).clip(RoundedCornerShape(3.dp)).background(Ui.Muted))
+            Box(Modifier.offset { androidx.compose.ui.unit.IntOffset((mid - touch / 2).toInt(), 0) }.size(with(density) { touch.toDp() }, with(density) { r0.height().toDp() }).then(tap).then(drag), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(6.dp, 56.dp).clip(RoundedCornerShape(3.dp)).background(if (lit) Ui.Red else Ui.Muted))
             }
         } else {
-            Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(0, (mid - touch / 2).toInt()) }.size(with(density) { r0.width().toDp() }, with(density) { touch.toDp() }).then(drag), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(56.dp, 6.dp).clip(RoundedCornerShape(3.dp)).background(Ui.Muted))
+            Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(0, (mid - touch / 2).toInt()) }.size(with(density) { r0.width().toDp() }, with(density) { touch.toDp() }).then(tap).then(drag), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(56.dp, 6.dp).clip(RoundedCornerShape(3.dp)).background(if (lit) Ui.Red else Ui.Muted))
+            }
+        }
+    }
+
+    /**
+     * The divider's menu (a tap on it): each notebook on screen with its chips — guests, live,
+     * following, zoom, page — which lay over its pages before. Their own menus open from here.
+     */
+    @Composable
+    private fun DividerMenu(at: androidx.compose.ui.geometry.Offset) {
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        // A tap beside closes it.
+        Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { dividerAt = null } })
+        var size by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+        val room = window.decorView.let { androidx.compose.ui.unit.IntSize(it.width, it.height) }
+        val gap = with(density) { 14.dp.roundToPx() }
+        val (x, y) = SplitGeometry.menuAt(at.x.toInt(), at.y.toInt(), size.width, size.height, room.width, room.height, gap)
+        // Beside a web page: the notebook's pane only.
+        val shown = if (sideView != null) panes.take(1) else panes.toList()
+        Column(Modifier.offset { androidx.compose.ui.unit.IntOffset(x, y) }.onSizeChanged { size = it }.panel().padding(10.dp).widthIn(max = 520.dp)) {
+            shown.forEachIndexed { i, p ->
+                androidx.compose.runtime.key(p) {
+                    if (i > 0) Box(Modifier.padding(vertical = 6.dp).fillMaxWidth().height(1.dp).background(Ui.Border))
+                    Row(Modifier.padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (p === mainPane && shown.size > 1) GlyphIcon(Glyph.STAR, Ui.Red, 13.dp)
+                        Text(p.title, color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 6.dp))
+                    }
+                    Row(Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { p.PaneChips() }
+                }
             }
         }
     }
@@ -1262,6 +1356,8 @@ class NotebookActivity : ComponentActivity() {
     /** One notebook on screen (alone, or one of two side by side): its page view, ink layer, outline, menus. */
     @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
     private inner class Pane(val nbId: String, var startSheet: String?, var shareItems: ArrayList<String>?, val liveDevice: String?, var startCamera: String?) : NotebookView.Listener {
+        /** Names the pane in the cuts (more than two panes). */
+        val key: Long = paneKeys++
 
         val view = NotebookView(this@NotebookActivity)
         val inkOverlay = InkOverlay(this@NotebookActivity)
@@ -1407,6 +1503,15 @@ class NotebookActivity : ComponentActivity() {
                     if (maxed == null) Tile(Glyph.MAXIMIZE, "Nur diesen", Modifier.weight(1f)) { menu = null; showAlone(this@Pane) }
                     else Tile(Glyph.RESTORE, "Beide zeigen", Modifier.weight(1f)) { menu = null; showAlone(null) }
                     Tile(Glyph.CLOSE, "Anderen zu", Modifier.weight(1f)) { menu = null; closePane(other) }
+                }
+                MenuDivider()
+            }
+            // More than two panes (settings): this pane split once more.
+            if (Settings.manyPanes && !searching && sideView == null && panes.size < 4) {
+                Section("Bereich teilen")
+                Row(Modifier.padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Tile(Glyph.SPLIT, "Nebeneinander", Modifier.weight(1f)) { splitPane(this@Pane, true) }
+                    Tile(Glyph.SPLIT, "Untereinander", Modifier.weight(1f)) { splitPane(this@Pane, false) }
                 }
                 MenuDivider()
             }
@@ -1695,7 +1800,8 @@ class NotebookActivity : ComponentActivity() {
                 "board" -> m.addSheetAfter(cur?.node, NotebookModel.boardSpec()) { view.scrollTo(it) }
                 "left", "right" -> cur?.let { m.addSideSheet(it.mainNode, where == "right", newSpec()) { s -> view.showPage(s) } }
                 "group" -> m.addGroupAfter(cur?.node, "Neue Gruppe") { node -> renaming = node to "Neue Gruppe" }
-                "pdf" -> { pickFor = this@Pane; pickPdf.launch(arrayOf("application/pdf")) }
+                // "PDF einfügen": where the pages go (after this page at first), the PDFs taken in lately (PdfPick.kt).
+                "pdf" -> openPdfDialog(cur?.node)
                 "text" -> m.addSheetAfter(cur?.node, NotebookModel.defaultSpec(FfiBackground.TEXT)) { sid ->
                     view.showPage(sid)
                     drawOnTextPages = false
@@ -2047,7 +2153,35 @@ class NotebookActivity : ComponentActivity() {
             }
         }
 
-        /** What "Teilen → n0te" prepared ("img|blob|w|h", "pdf|path"): onto the page in view. */
+        /** "PDF einfügen" is open, where the pages go ("start", "end", "after:<node>"), the notebook's main pages. */
+        var pdfDialog by mutableStateOf(false)
+        var pdfPlace by mutableStateOf("end")
+        var pdfPages by mutableStateOf<List<PdfPlaces.PageRef>>(emptyList())
+
+        fun openPdfDialog(after: String?) {
+            val m = model ?: return
+            pdfPlace = after?.let { PdfPlaces.after(it) } ?: "end"
+            N0te.background({ PdfPlaces.pages(m.nb.outline(true)) }) { r -> pdfPages = r.getOrDefault(emptyList()) }
+            pdfDialog = true
+        }
+
+        /** The PDF at [uri] into this notebook where "PDF einfügen" says; it leads the recent ones next time. */
+        fun importPdfUri(uri: android.net.Uri) {
+            val m = model ?: return
+            RecentPdfs.note(this@NotebookActivity, uri)
+            val place = pdfPlace
+            status = "Importiere PDF …"
+            N0te.background({ contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("nicht lesbar") }) { r ->
+                r.onSuccess { bytes ->
+                    m.importPdfAt(bytes, place) { res ->
+                        status = res.fold({ "$it Seiten eingefügt" }, { "Import fehlgeschlagen: ${it.message}" })
+                        N0te.main.postDelayed({ status = null }, 2500)
+                    }
+                }.onFailure { status = "PDF nicht lesbar"; N0te.main.postDelayed({ status = null }, 2500) }
+            }
+        }
+
+        /** What "Teilen → n0te" prepared ("img|blob|w|h", "pdf|path[|place]"): onto the page in view (a PDF where the dialog said). */
         fun placeShared(items: List<String>) {
             val m = model ?: return
             tool = NotebookView.Tool.LASSO; applyTools()
@@ -2056,7 +2190,12 @@ class NotebookActivity : ComponentActivity() {
                 when (f[0]) {
                     "img" -> if (f.size >= 4) view.insertImage(f[1], f[2].toIntOrNull() ?: 800, f[3].toIntOrNull() ?: 600)
                     "pdf" -> N0te.background({ java.io.File(f[1]).let { file -> file.readBytes().also { file.delete() } } }) { r ->
-                        r.onSuccess { bytes -> m.importPdfAfter(bytes, view.currentSheet()?.node) { res -> flash(res.fold({ n -> "$n PDF-Seiten eingefügt" }, { e -> "PDF-Import fehlgeschlagen: ${e.message}" })) } }
+                        r.onSuccess { bytes ->
+                            val done = { res: Result<Int> -> flash(res.fold({ n -> "$n PDF-Seiten eingefügt" }, { e -> "PDF-Import fehlgeschlagen: ${e.message}" })) }
+                            // A place from "Wohin?" (start, after a page, end); none: after the page it was open at.
+                            val place = f.getOrNull(2).orEmpty()
+                            if (place.isNotEmpty()) m.importPdfAt(bytes, place, done) else m.importPdfAfter(bytes, view.currentSheet()?.node, done)
+                        }
                             .onFailure { flash("Die geteilte PDF ist nicht lesbar") }
                     }
                 }
@@ -2705,6 +2844,9 @@ class NotebookActivity : ComponentActivity() {
                     androidx.compose.runtime.LaunchedEffect(g, keysUp) { if (keysUp) { kotlinx.coroutines.delay(60); keepGraphAboveKeys() } }
                 }
                 LatexDialog()
+                if (pdfDialog) PdfPickDialog(pdfPages, pdfPlace, { pdfPlace = it },
+                    onPick = { pdfDialog = false; pickFor = this@Pane; pickPdf.launch(arrayOf("application/pdf")) },
+                    onTake = { uri -> pdfDialog = false; importPdfUri(uri) }, onClose = { pdfDialog = false })
                 if (offerReader) OfferReaderDialog()
                 // Live: this view's position every 2 s while the laptop is connected (it shows a frame).
                 androidx.compose.runtime.LaunchedEffect(Unit) {
@@ -2734,16 +2876,8 @@ class NotebookActivity : ComponentActivity() {
                     // On a text page: typing or writing on it (was in the tool bar, where it moved the tools).
                     if (onTextPage && textEdit == null) ModeSwitch()
                     if (inBoard || currentIsBoard) BoardChip()
-                    GuestChip()
-                    LiveChip()
-                    // Led by the owner: can't be stopped here. Following: tap stops it (moving the
-                    // page by hand stops it too).
-                    Follow.chip(ledBy?.let { SyncHub.nameOf(it) }, following?.let { SyncHub.nameOf(it) })?.let { (label, stoppable) ->
-                        Text(Voice.cased(label), color = Ui.OnAccent, fontSize = 11.sp, fontFamily = Voice.metaFont, fontWeight = FontWeight.Bold,
-                            modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(Ui.Red).then(if (stoppable) Modifier.clickable { following = null; view.followDevice = null } else Modifier).padding(horizontal = 10.dp, vertical = 5.dp))
-                    }
-                    if (Settings.showZoom) ZoomChip()
-                    PageChip(Modifier)
+                    // In a split they are in the divider's menu (they covered the pages).
+                    if (!divided) PaneChips()
                 }
                 if (dropHint) Box(Modifier.fillMaxSize().padding(24.dp).border(3.dp, Ui.Red, RoundedCornerShape(24.dp)), contentAlignment = Alignment.Center) {
                     Text(Voice.cased("Hier ablegen: Bild oder PDF"), color = Ui.OnAccent, fontSize = 16.sp, fontFamily = Voice.labelFont, fontWeight = FontWeight.Bold,
@@ -3012,6 +3146,9 @@ class NotebookActivity : ComponentActivity() {
                             SmallChoice("Direkt nach ihrer Seite", !sidesAtEnd) { sidesAtEnd = false; Settings.set("export_sides_at_end", false) }
                             SmallChoice("Am Ende", sidesAtEnd) { sidesAtEnd = true; Settings.set("export_sides_at_end", true) }
                         }
+                        // What the PDF will hold, before it is shared: its pages in their order, how many, formats.
+                        if (scope == "pick") Text("Die Vorschau zeigt „Seiten wählen …“: dort die Seiten antippen.", color = Ui.Muted, fontSize = 12.sp)
+                        else ExportPreview(scope == "all", sidesAtEnd)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                             // Only worth saying where the screen is dark.
                             Text(if (Ui.theme.dark) "Die Seiten bleiben weiß." else "", color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
@@ -3042,6 +3179,39 @@ class NotebookActivity : ComponentActivity() {
                                 Text("Ein Link, direkt von diesem Gerät, ohne Server", color = Ui.Muted, fontSize = 12.sp)
                             }
                             Btn("Gäste …") { menu = null; guestsOpen = true }
+                        }
+                    }
+                }
+            }
+        }
+
+        /** The export's preview: how many pages, their formats, the pages in the PDF's order (side pages "3 L1"). */
+        @Composable
+        fun ExportPreview(all: Boolean, sidesAtEnd: Boolean) {
+            val m = model ?: return
+            var ids by remember { mutableStateOf<List<String>?>(null) }
+            androidx.compose.runtime.LaunchedEffect(all, sidesAtEnd) {
+                val sel = if (all) null else view.currentSheet()?.let { cur -> m.placed.filter { it.mainNode == cur.node }.map { it.sheetId } } ?: emptyList()
+                ids = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { m.nb.exportList(sel, sidesAtEnd) }.getOrNull() }
+            }
+            val list = ids ?: return
+            val byId = m.placed.associateBy { it.sheetId }
+            val formats = list.mapNotNull { byId[it] }.map { if (it.isBoard) "Board" else Formats.describe(it.spec.width, it.spec.height) }.distinct()
+            val facts = listOf(if (list.size == 1) "1 Seite" else "${list.size} Seiten") + formats + "mit Papier und PDF-Seiten wie im Notizbuch"
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Caption("Vorschau")
+                    Text(Voice.cased(facts.joinToString(" · ")), color = Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont, maxLines = 2, modifier = Modifier.padding(start = 10.dp))
+                }
+                Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                    list.take(60).forEachIndexed { k, id ->
+                        val p = byId[id]
+                        val aspect = p?.let { if (it.isBoard) 0.75f else (it.spec.height / it.spec.width.coerceAtLeast(1f)).coerceIn(0.3f, 1.8f) } ?: 1.414f
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Box(Modifier.size(44.dp, (44 * aspect).dp).clip(RoundedCornerShape(3.dp)).background(Color.White).border(1.dp, Ui.Border, RoundedCornerShape(3.dp)), contentAlignment = Alignment.Center) {
+                                Text(p?.label ?: "", color = Color(0xFF777777), fontSize = 11.sp, maxLines = 1)
+                            }
+                            Text("${k + 1}.", color = Ui.Muted, fontSize = 10.sp)
                         }
                     }
                 }
@@ -3623,6 +3793,21 @@ class NotebookActivity : ComponentActivity() {
             }
         }
 
+        /** The pane's chips: guests, live, following, zoom, page (at its bottom, or in the divider's menu). */
+        @Composable
+        fun PaneChips() {
+            GuestChip()
+            LiveChip()
+            // Led by the owner: can't be stopped here. Following: tap stops it (moving the
+            // page by hand stops it too).
+            Follow.chip(ledBy?.let { SyncHub.nameOf(it) }, following?.let { SyncHub.nameOf(it) })?.let { (label, stoppable) ->
+                Text(Voice.cased(label), color = Ui.OnAccent, fontSize = 11.sp, fontFamily = Voice.metaFont, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(Ui.Red).then(if (stoppable) Modifier.clickable { following = null; view.followDevice = null } else Modifier).padding(horizontal = 10.dp, vertical = 5.dp))
+            }
+            if (Settings.showZoom) ZoomChip()
+            PageChip(Modifier)
+        }
+
         /** "125 %" — tap: lock on/off (the mode used last), hold: zoom menu with both lock modes. */
         @Composable
         fun ZoomChip() {
@@ -3685,6 +3870,7 @@ class NotebookActivity : ComponentActivity() {
             Section("Präsentieren: Folie anpassen")
             FitChips(Slides.fit) { setSlideFit(it) }
             Item(Glyph.HAND, "Knöpfe ausblenden", trailing = if (Slides.hide) "AN" else "AUS") { setSlideHide(!Slides.hide) }
+            TransitionChips { tick++ }
             MenuDivider()
             if (!inBoard) {
                 Section("Standard beim Öffnen")
@@ -5302,6 +5488,15 @@ class NotebookActivity : ComponentActivity() {
                     renaming = p.node to t
                 }
             }
+            // This page beside what the laptop shows (a split there); not in someone else's notebook.
+            SyncHub.laptop?.takeIf { it.online && SyncHub.joinedRole(nbId) == null }?.let { l ->
+                MenuDivider()
+                Item(Glyph.LAPTOP, "Auf ${l.name} daneben öffnen", "Diese Seite neben dem, was dort offen ist") {
+                    menu = null
+                    SyncHub.requestOpenBeside(l.id, nbId, p.sheetId)
+                    flash("${l.name} zeigt die Seite daneben")
+                }
+            }
             if (!p.isBoard) {
                 // Really turned: what is on it turns too (Hoch/Quer above only changes the format).
                 MenuDivider()
@@ -5429,7 +5624,32 @@ class NotebookActivity : ComponentActivity() {
         fun turnSlide(by: Int) {
             val s = slides ?: return
             val m = model ?: return
-            Slides.step(Slides.list(m.placed, Slides.sides), s.sheet, by)?.let { showSlide(it) }
+            Slides.step(Slides.list(m.placed, Slides.sides), s.sheet, by)?.let { showSlide(it); if (s.present) slideIn(by > 0) }
+        }
+
+        /** Presenting: the new slide comes in as the settings' "Übergang" says (core present::looks: moved, scaled, faded). */
+        private var slideAnim: android.animation.ValueAnimator? = null
+        fun slideIn(forward: Boolean) {
+            val tr = Slides.transition
+            slideAnim?.cancel()
+            if (tr == "none") return
+            val vertical = Slides.vertical
+            val v = view
+            slideAnim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = Slides.transitionMs
+                interpolator = android.view.animation.LinearInterpolator()
+                addUpdateListener { a ->
+                    val l = uniffi.n0te_ffi.presentLooks(tr, a.animatedFraction, forward, vertical)
+                    v.translationX = l[4] * v.width; v.translationY = l[5] * v.height
+                    v.scaleX = l[6]; v.scaleY = l[6]; v.alpha = l[7]
+                }
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        v.translationX = 0f; v.translationY = 0f; v.scaleX = 1f; v.scaleY = 1f; v.alpha = 1f
+                    }
+                })
+                start()
+            }
         }
 
         /** Shows slide [sheet] fitted (a board on its own, its content fitted); the view stays on it. */
