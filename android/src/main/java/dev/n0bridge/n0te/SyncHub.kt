@@ -171,11 +171,14 @@ object SyncHub : SyncListener {
     /** A guest's input and the shared page's pictures waiting for the main thread: bounded (the rest is dropped). */
     private val webInputs = Backlog(64)
     private val webFrames = Backlog(3)
+    /** Changed parts build on each other: many may wait (dropping one leaves the picture until the next whole one). */
+    private val webTiles = Backlog(240)
 
     override fun onEvent(event: FfiSyncEvent) {
         val backlog = when (event) {
             is FfiSyncEvent.WebInput -> webInputs
             is FfiSyncEvent.WebFrame -> webFrames
+            is FfiSyncEvent.WebTiles -> webTiles
             else -> null
         }
         if (backlog != null && !backlog.take()) return
@@ -341,6 +344,16 @@ object SyncHub : SyncListener {
         val e = engine ?: return
         N0te.io.execute { runCatching { e.webShare(notebook, page != null, page?.url ?: "", page?.title ?: "", (page?.w ?: 1).toUInt(), (page?.h ?: 1).toUInt()) } }
     }
+
+    /** The state of the page this tablet shares in [notebook] for its viewers: guests may type, whose tap focused a field (a device id or ""), who typed a moment ago (a name or ""). */
+    fun webState(notebook: String, typing: Boolean, field: String, typist: String) {
+        val e = engine ?: return
+        N0te.io.execute { runCatching { e.webState(notebook, typing, field, typist) } }
+    }
+
+    /** This tablet's device id (a field the owner says is ours brings up our keyboard), or "". */
+    val me: String get() = myId.ifEmpty { (runCatching { engine?.nodeId() }.getOrNull() ?: "").also { myId = it } }
+    private var myId = ""
 
     /** As a guest: this tablet shows the page shared in [notebook] (its pictures come), or no longer. */
     fun webWatch(notebook: String, on: Boolean) {

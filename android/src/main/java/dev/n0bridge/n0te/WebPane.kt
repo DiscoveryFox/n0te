@@ -80,41 +80,32 @@ object WebLinks {
 }
 
 /**
- * A web page beside a notebook, as a pane of the split screen: a link in a PDF followed with
- * Einstellungen › Seiten & Ansicht › Links in PDFs öffnen: Daneben. Web pages only; mail,
- * phone and store links on it go to the system ([outside]), downloads too. No access to files
- * or content, no bridge from the page into n0te.
+ * One tab of the [WebPane]: its WebView and what it shows (Compose state). Web pages only;
+ * mail, phone and store links on it go to the system, downloads too; a link a click opens in a
+ * new window becomes a new tab. No access to files or content, no bridge from the page into n0te.
  */
-class WebPane(context: Context, url: String, private val outside: (Uri) -> Unit) {
+class WebTab(context: Context, url: String, private val pane: WebPane) {
     var title by mutableStateOf(url)
     var url by mutableStateOf(url)
     /** Loading: 0–100. */
     var progress by mutableIntStateOf(0)
-    var loading by mutableStateOf(true)
+    var loading by mutableStateOf(url.isNotEmpty())
     var canBack by mutableStateOf(false)
     var canForward by mutableStateOf(false)
-    /** Going away (slides out, then the activity removes it). */
-    var closing by mutableStateOf(false)
-    /** Its place in the split: 0 left (top when upright), 1 right (bottom). */
-    var slot = 1
     /** The page drew (or scrolled) since a picture was last taken: shared with guests, a new one is due. */
     @Volatile var dirty = false
-    /** Shared with the notebook's guests (a live picture; guests with write rights may use it), or null. */
-    var sharer by mutableStateOf<WebSharer?>(null)
     /** When the page was last touched (by the owner or, while shared, a guest). */
-    private var touchedAt = 0L
-    /** A link out or a download the owner is asked about (shared with guests), or null. */
-    data class Asked(val uri: Uri, val download: Boolean)
-    var asking by mutableStateOf<Asked?>(null)
-        private set
-    /** After a "Nein": no new question until then (a page asking again and again). */
-    private var quietUntil = 0L
+    var touchedAt = 0L
 
     val web: WebView = object : WebView(context) {
         override fun onDraw(canvas: android.graphics.Canvas) {
             super.onDraw(canvas)
             dirty = true
         }
+        // A field a guest focused is theirs: no keyboard here (see WebPane.guestFocus).
+        override fun onCheckIsTextEditor(): Boolean = !pane.guestFocus && super.onCheckIsTextEditor()
+        override fun onCreateInputConnection(outAttrs: android.view.inputmethod.EditorInfo): android.view.inputmethod.InputConnection? =
+            if (pane.guestFocus) null else super.onCreateInputConnection(outAttrs)
         override fun onScrollChanged(l: Int, t: Int, oldl: Int, oldt: Int) {
             super.onScrollChanged(l, t, oldl, oldt)
             dirty = true
@@ -128,45 +119,179 @@ class WebPane(context: Context, url: String, private val outside: (Uri) -> Unit)
         settings.displayZoomControls = false
         settings.loadWithOverviewMode = true
         settings.useWideViewPort = true
-        settings.setSupportMultipleWindows(false)
+        // A new window (target="_blank", window.open after a click) is a new tab.
+        settings.setSupportMultipleWindows(true)
         webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                 val u = request.url.toString()
                 if (WebLinks.isWeb(u)) return false
-                if (WebLinks.goesOutside(u)) leave(request.url, request.hasGesture(), false)
+                if (WebLinks.goesOutside(u)) pane.leave(request.url, request.hasGesture(), false)
                 return true
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
-                url?.let { this@WebPane.url = it }
+                url?.let { this@WebTab.url = it }
                 history(view)
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
-                this@WebPane.loading = true
+                this@WebTab.loading = true
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
-                this@WebPane.loading = false
+                this@WebTab.loading = false
                 history(view)
-                view.title?.takeIf { it.isNotBlank() }?.let { this@WebPane.title = it }
+                view.title?.takeIf { it.isNotBlank() }?.let { this@WebTab.title = it }
             }
         }
         webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView, newProgress: Int) {
-                this@WebPane.progress = newProgress
-                if (newProgress >= 100) this@WebPane.loading = false
+                this@WebTab.progress = newProgress
+                if (newProgress >= 100) this@WebTab.loading = false
             }
-            override fun onReceivedTitle(view: WebView, t: String?) { if (!t.isNullOrBlank()) this@WebPane.title = t }
+            override fun onReceivedTitle(view: WebView, t: String?) { if (!t.isNullOrBlank()) this@WebTab.title = t }
+            override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message): Boolean {
+                // Only for a click (a page can't open tabs by itself), and not too many.
+                if (!isUserGesture) return false
+                val t = pane.newTab(null) ?: return false
+                (resultMsg.obj as? WebView.WebViewTransport)?.webView = t.web
+                resultMsg.sendToTarget()
+                return true
+            }
         }
         // A download only right after a touch on the page (it has no gesture of its own).
-        setDownloadListener { u, _, _, _, _ -> if (WebLinks.isWeb(u)) leave(Uri.parse(u), WebLinks.recentlyTouched(touchedAt, android.os.SystemClock.uptimeMillis()), true) }
-        setOnTouchListener { _, e -> if (e.actionMasked == android.view.MotionEvent.ACTION_UP) touchedAt = android.os.SystemClock.uptimeMillis(); false }
-        loadUrl(url)
+        setDownloadListener { u, _, _, _, _ -> if (WebLinks.isWeb(u)) pane.leave(Uri.parse(u), WebLinks.recentlyTouched(touchedAt, android.os.SystemClock.uptimeMillis()), true) }
+        setOnTouchListener { v, e ->
+            if (e.actionMasked == android.view.MotionEvent.ACTION_UP) touchedAt = android.os.SystemClock.uptimeMillis()
+            pane.touched(v, e)
+            false
+        }
+        if (url.isNotEmpty()) loadUrl(url)
+    }
+
+    private fun history(v: WebView) {
+        canBack = v.canGoBack()
+        canForward = v.canGoForward()
+    }
+
+    fun destroy() {
+        web.stopLoading()
+        (web.parent as? ViewGroup)?.removeView(web)
+        web.destroy()
+    }
+}
+
+/**
+ * A web page beside a notebook, as a pane of the split screen, with tabs: a link in a PDF
+ * followed with Einstellungen › Seiten & Ansicht › Links in PDFs öffnen: Daneben. The tab shown
+ * ([current]) is what the bar controls and what is shared with guests; the others run on behind.
+ */
+class WebPane(private val context: Context, url: String, private val outside: (Uri) -> Unit) {
+    /** The tabs in the strip's order. */
+    val tabs = androidx.compose.runtime.mutableStateListOf<WebTab>()
+    /** The tab shown. */
+    var current by mutableStateOf(WebTab(context, url, this).also { tabs.add(it) })
+        private set
+    /** The last tab was closed: the pane goes (set by the activity). */
+    var onEmpty: () -> Unit = {}
+
+    // What the bar shows: the tab shown's.
+    val title: String get() = current.title
+    val url: String get() = current.url
+    val progress: Int get() = current.progress
+    val loading: Boolean get() = current.loading
+    val canBack: Boolean get() = current.canBack
+    val canForward: Boolean get() = current.canForward
+    /** The tab shown drew since a picture was last taken (sharing). */
+    var dirty: Boolean
+        get() = current.dirty
+        set(v) { current.dirty = v }
+    /** The tab shown's page. */
+    val web: WebView get() = current.web
+
+    /** Going away (slides out, then the activity removes it). */
+    var closing by mutableStateOf(false)
+    /** Its place in the split: 0 left (top when upright), 1 right (bottom). */
+    var slot = 1
+    /** Shared with the notebook's guests (a live picture; guests with write rights may use it), or null. */
+    var sharer by mutableStateOf<WebSharer?>(null)
+
+    /**
+     * The last press on the page was a guest's (injected while shared): a field it focuses is
+     * theirs, so this tablet's keyboard stays away (no input connection, hidden if the page
+     * asks for it). The owner's own touch takes the focus back.
+     */
+    var guestFocus = false
+        private set
+    /** A guest's input is being put in right now (its touches aren't the owner's). */
+    private var injecting = false
+
+    /** Runs [put] (a guest's input into the page) as theirs: see [guestFocus]. */
+    fun asGuest(down: Boolean, put: () -> Unit) {
+        injecting = true
+        try {
+            if (down) guestFocus = true
+            put()
+        } finally {
+            injecting = false
+        }
+        if (down) keepKeyboardAway()
+    }
+
+    /** A touch on a tab's page: the owner's own takes the page's focus back. */
+    internal fun touched(v: View, e: android.view.MotionEvent) {
+        if (!injecting && e.actionMasked == android.view.MotionEvent.ACTION_DOWN && guestFocus) {
+            guestFocus = false
+            (v.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)?.restartInput(v)
+        }
+    }
+
+    private fun keepKeyboardAway() {
+        val w = web
+        val imm = w.context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager ?: return
+        // The page asks for the keyboard a moment after the field took the focus.
+        for (delay in longArrayOf(0, 120, 400)) w.postDelayed({ if (guestFocus) imm.hideSoftInputFromWindow(w.windowToken, 0) }, delay)
+    }
+
+    /** A link out or a download the owner is asked about (shared with guests), or null. */
+    data class Asked(val uri: Uri, val download: Boolean)
+    var asking by mutableStateOf<Asked?>(null)
+        private set
+    /** After a "Nein": no new question until then (a page asking again and again). */
+    private var quietUntil = 0L
+
+    /** A new tab right of the one shown, shown: [url] loaded (null: the page fills it, a new window it opened); null when there are [MAX_TABS] already. */
+    fun newTab(url: String?): WebTab? {
+        if (tabs.size >= MAX_TABS) return null
+        val t = WebTab(context, url ?: "", this)
+        tabs.add(tabs.indexOf(current) + 1, t)
+        show(t)
+        return t
+    }
+
+    /** Shows tab [t]. */
+    fun show(t: WebTab) {
+        if (t === current || t !in tabs) return
+        card.removeView(current.web)
+        current.web.onPause()
+        current = t
+        if (t.web.parent == null) card.addView(t.web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        t.web.onResume()
+        t.dirty = true
+    }
+
+    /** Closes tab [t] (its right neighbour shows, the left one at the end); the last one closes the pane. */
+    fun close(t: WebTab) {
+        val i = tabs.indexOf(t)
+        if (i < 0) return
+        if (tabs.size == 1) { onEmpty(); return }
+        if (t === current) show(tabs[if (i + 1 < tabs.size) i + 1 else i - 1])
+        tabs.remove(t)
+        t.destroy()
     }
 
     /** A link out or a download: opened, asked about (one question at a time) or dropped. */
-    private fun leave(uri: Uri, gesture: Boolean, download: Boolean) {
+    internal fun leave(uri: Uri, gesture: Boolean, download: Boolean) {
         when (WebLinks.leave(gesture, sharer != null)) {
             WebLinks.Leave.OPEN -> outside(uri)
             WebLinks.Leave.ASK -> if (asking == null && android.os.SystemClock.uptimeMillis() >= quietUntil) asking = Asked(uri, download)
@@ -181,11 +306,6 @@ class WebPane(context: Context, url: String, private val outside: (Uri) -> Unit)
         if (open) outside(a.uri) else quietUntil = android.os.SystemClock.uptimeMillis() + 3000
     }
 
-    private fun history(v: WebView) {
-        canBack = v.canGoBack()
-        canForward = v.canGoForward()
-    }
-
     /** The page as a card with round corners, inset from the pane's edges. */
     private val card = FrameLayout(context).apply {
         clipToOutline = true
@@ -195,7 +315,7 @@ class WebPane(context: Context, url: String, private val outside: (Uri) -> Unit)
             }
         }
         setBackgroundColor(android.graphics.Color.WHITE)
-        addView(web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        addView(current.web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
     /** What the split lays out: the design's background, the bar's room at the top ([topRoom]), the card. */
@@ -205,15 +325,15 @@ class WebPane(context: Context, url: String, private val outside: (Uri) -> Unit)
     }
 
     fun load(u: String) {
-        url = u
-        title = u
+        current.url = u
+        current.title = u
         web.loadUrl(u)
     }
 
     fun back(): Boolean = if (web.canGoBack()) { web.goBack(); true } else false
     fun forward() { if (web.canGoForward()) web.goForward() }
     fun reload() = web.reload()
-    fun stop() { web.stopLoading(); loading = false }
+    fun stop() { web.stopLoading(); current.loading = false }
 
     /** Room at the pane's top (px) for the bar over it. */
     fun topRoom(px: Int) {
@@ -245,8 +365,12 @@ class WebPane(context: Context, url: String, private val outside: (Uri) -> Unit)
     fun destroy() {
         sharer?.stop()
         sharer = null
-        web.stopLoading()
-        (web.parent as? ViewGroup)?.removeView(web)
-        web.destroy()
+        tabs.toList().forEach { it.destroy() }
+        tabs.clear()
+    }
+
+    companion object {
+        /** At most this many tabs. */
+        const val MAX_TABS = 8
     }
 }

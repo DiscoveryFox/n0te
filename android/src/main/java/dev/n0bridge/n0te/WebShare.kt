@@ -36,14 +36,18 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -55,10 +59,11 @@ import uniffi.n0te_ffi.FfiWebInput
 import uniffi.n0te_ffi.webFit
 import uniffi.n0te_ffi.webFrameOk
 import uniffi.n0te_ffi.webTextMax
-import uniffi.n0te_ffi.webFrameDue
-import uniffi.n0te_ffi.webFrameSize
+import uniffi.n0te_ffi.webNextShot
+import uniffi.n0te_ffi.webShot
+import uniffi.n0te_ffi.webTextPieces
+import uniffi.n0te_ffi.webTilesOk
 import uniffi.n0te_ffi.webInside
-import uniffi.n0te_ffi.webRules
 import uniffi.n0te_ffi.webToPage
 
 /**
@@ -127,6 +132,18 @@ object WebInputs {
     /** A key pressed and let go (the bar's Enter and Backspace). */
     fun press(key: String): List<FfiWebInput> = listOf(FfiWebInput.Key(key, true, 0u), FfiWebInput.Key(key, false, 0u))
 
+    /** Whether the page's focus is somewhere text can be typed (run in the page; "true" or "false"). */
+    const val FIELD_JS = "(()=>{const a=document.activeElement;return !!a&&(a.isContentEditable||/^(INPUT|TEXTAREA|SELECT)\$/.test(a.tagName))})()"
+
+    /** How long the badge says who typed after their last key (ms). */
+    const val TYPING_MS = 2500L
+
+    /** Input that is typing (keys and text), not pointing: who sent it is shown. */
+    fun typing(input: FfiWebInput): Boolean = input is FfiWebInput.Text || input is FfiWebInput.Key
+
+    /** The shared page's badge: "Geteilt", or who types in it right now ("Mia tippt"). */
+    fun badge(typing: String?): String = if (typing.isNullOrBlank()) "Geteilt" else "$typing tippt"
+
     /** The bar's short form of who shares and where: "geteilt von Alex · example.org". */
     fun caption(owner: String, url: String): String = listOf(if (owner.isBlank()) "geteilt" else "geteilt von $owner", WebLinks.shown(url)).filter { it.isNotBlank() }.joinToString(" · ")
 
@@ -136,6 +153,9 @@ object WebInputs {
 
     /** What the bar's field takes at most (the owner drops longer texts). */
     val textMax: Int by lazy { webTextMax().toInt() }
+
+    /** What the bar's field takes at most: a paste, sent in pieces of [textMax]. */
+    const val PASTE_MAX = 4096
 }
 
 /**
@@ -155,15 +175,27 @@ class Backlog(private val max: Int) {
 /**
  * Shares a [WebPane]'s page with the notebook's guests: tells the sync engine what is shared
  * (address, title, the view's size, again when they change), sends pictures of the page while
- * it changes (the core's pace: at most ten a second, a refresh every two seconds; at most 1280
- * px wide, JPEG; one the same as the last isn't sent) and puts guests' input into the page as
+ * it changes (the core's pace: up to thirty a second, rough while it moves and sharp once it
+ * rests, a refresh every two seconds; at most 1280 px wide, JPEG; one the same as the last isn't
+ * sent) and puts guests' input into the page as
  * touches, wheel turns, keys and text. The engine sends each guest only the newest picture, so
  * a slow one gets fewer. Main thread.
  */
 class WebSharer(private val pane: WebPane, val notebook: String, private val window: Window) {
-    private val rules = webRules()
+    /** Who typed into the page a moment ago (a guest's name: the badge says "… tippt"), or null. */
+    var typist by mutableStateOf<String?>(null)
+        private set
+    /** Guests with write rights may type ("Gäste dürfen tippen", on by default): off, their keys and text are dropped (clicks and scrolling still go). */
+    var guestsType by mutableStateOf(true)
+    private var typedAt = 0L
+    /** The guest whose press came last, and whether it put the page's focus into a field (theirs). */
+    private var pressedBy = ""
+    private var guestField = false
+    /** The state last told to the viewers. */
+    private var told: Triple<Boolean, String, String>? = null
     private var lastAt = -1L
     private var busy = false
+    private var roughLast = false
     private var lastHash = 0
     private var announced: List<Any>? = null
     private var running = false
@@ -172,7 +204,8 @@ class WebSharer(private val pane: WebPane, val notebook: String, private val win
         override fun run() {
             if (!running) return
             step()
-            pane.web.postDelayed(this, 40)
+            // (On the main thread, not on the page's view: a tab not shown runs no posts.)
+            N0te.main.postDelayed(this, 16)
         }
     }
 
@@ -180,13 +213,13 @@ class WebSharer(private val pane: WebPane, val notebook: String, private val win
         if (running) return
         running = true
         pane.dirty = true
-        pane.web.post(tick)
+        N0te.main.post(tick)
     }
 
     fun stop() {
         if (!running) return
         running = false
-        pane.web.removeCallbacks(tick)
+        N0te.main.removeCallbacks(tick)
         SyncHub.webShare(notebook, null)
     }
 
@@ -199,17 +232,21 @@ class WebSharer(private val pane: WebPane, val notebook: String, private val win
             announced = now
             SyncHub.webShare(notebook, WebPage(pane.url, pane.title, w.width, w.height))
         }
+        tellState()
         val t = SystemClock.uptimeMillis()
-        if (!webFrameDue(if (lastAt < 0) -1 else t - lastAt, pane.dirty, busy)) return
+        // Rough while the page moves (smaller, more compressed: keeps up), sharp once it rests.
+        val shot = webNextShot(if (lastAt < 0) -1 else t - lastAt, pane.dirty, busy, roughLast) ?: return
+        val rough = shot == "rough"
+        roughLast = rough
         pane.dirty = false
         busy = true
         pane.capture(window) { bmp ->
             if (bmp == null || !running) { bmp?.recycle(); busy = false; return@capture }
             N0te.io.execute {
-                val size = webFrameSize(bmp.width.toUInt(), bmp.height.toUInt())
+                val size = webShot(bmp.width.toUInt(), bmp.height.toUInt(), rough)
                 val img = if (size[0].toInt() != bmp.width) Bitmap.createScaledBitmap(bmp, size[0].toInt(), size[1].toInt(), true) else bmp
                 val out = java.io.ByteArrayOutputStream()
-                img.compress(Bitmap.CompressFormat.JPEG, rules.quality.toInt(), out)
+                img.compress(Bitmap.CompressFormat.JPEG, size[2].toInt(), out)
                 val jpeg = out.toByteArray()
                 val hash = jpeg.contentHashCode()
                 val changed = hash != lastHash
@@ -221,8 +258,37 @@ class WebSharer(private val pane: WebPane, val notebook: String, private val win
         }
     }
 
-    /** A guest's input (checked and made safe by the engine) into the page. */
-    fun inject(input: FfiWebInput) {
+    /** A guest's input goes in: not their keys and text while typing is off. */
+    fun takes(input: FfiWebInput): Boolean = guestsType || !WebInputs.typing(input)
+
+    /** Guest [name] typed: the badge says so for [WebInputs.TYPING_MS]. */
+    fun typing(name: String) {
+        val at = SystemClock.uptimeMillis()
+        typedAt = at
+        typist = name
+        N0te.main.postDelayed({ if (typedAt == at) typist = null }, WebInputs.TYPING_MS)
+    }
+
+    /** A guest's ([guest]) input (checked and made safe by the engine) into the page, as theirs (this tablet's keyboard stays away). */
+    fun inject(guest: String, input: FfiWebInput) {
+        val down = input is FfiWebInput.Pointer && input.phase == "down"
+        if (down) { pressedBy = guest; guestField = false }
+        pane.asGuest(down) { put(input) }
+        // A tap: did it put the focus into a field? (Then the guest's own keyboard comes up.)
+        if (input is FfiWebInput.Pointer && input.phase == "up") pane.web.postDelayed({
+            pane.web.evaluateJavascript(WebInputs.FIELD_JS) { r -> guestField = r == "true" && pane.guestFocus }
+        }, 150)
+    }
+
+    /** Tells the viewers what changed: guests may type, whose field has the focus, who typed. */
+    private fun tellState() {
+        val now = Triple(guestsType, if (guestField && pane.guestFocus) pressedBy else "", typist ?: "")
+        if (now == told) return
+        told = now
+        SyncHub.webState(notebook, now.first, now.second, now.third)
+    }
+
+    private fun put(input: FfiWebInput) {
         val w = pane.web
         val now = SystemClock.uptimeMillis()
         when (input) {
@@ -300,7 +366,18 @@ class SharedPage(context: Context, var notebook: String, var id: ULong) {
     var slot = 1
     /** A picture arrived (the bar says "Warte auf das Bild" until then). */
     var pictured by mutableStateOf(false)
-    private var newest = 0L
+    /** The owner lets guests type (else the bar has no field), who typed a moment ago (a name or ""). */
+    var typing by mutableStateOf(true)
+    var typist by mutableStateOf("")
+    /** The owner says our tap put the page's focus into a field: the bar's field takes the keys (counts up each time). */
+    var fieldAsks by mutableIntStateOf(0)
+
+    /** The owner's state of the page (see [SyncHub.webState]). */
+    fun state(typing: Boolean, field: String, typist: String) {
+        this.typing = typing
+        this.typist = typist
+        if (typing && field.isNotEmpty() && field == SyncHub.me) fieldAsks++
+    }
 
     val view = PictureView(context)
     /** What the split lays out: the room for the bar at the top ([topRoom]), the picture. */
@@ -320,20 +397,65 @@ class SharedPage(context: Context, var notebook: String, var id: ULong) {
         this.url = url; this.title = title; this.owner = owner; this.w = w.coerceAtLeast(1); this.h = h.coerceAtLeast(1)
     }
 
-    /** A picture: decoded off the main thread, shown if nothing newer came meanwhile. */
+    /** Pictures are painted in order on a thread of their own; the picture so far is [canvas] (that thread's only). */
+    private val painter = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private var canvas: Bitmap? = null
+    private var canvasSeq = -1L
+    /** The newest whole picture that came (older work is skipped). */
+    @Volatile private var latestWhole = -1L
+
+    /** Decodes a picture from the owner: only a JPEG of a sane size (its header read first: an owner can't send a bomb). */
+    private fun decode(jpeg: ByteArray): Bitmap? {
+        val head = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        runCatching { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, head) }
+        if (!WebInputs.frameFits(head.outMimeType, head.outWidth, head.outHeight, jpeg.size)) return null
+        return runCatching { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) }.getOrNull()
+    }
+
+    /** Shows a copy of the picture so far (the painter goes on painting on its own). */
+    private fun showCanvas(seq: Long) {
+        val c = canvas ?: return
+        val copy = c.copy(Bitmap.Config.ARGB_8888, false) ?: return
+        N0te.main.post {
+            if (seq < latestWhole) { copy.recycle(); return@post }
+            view.show(copy)
+            pictured = true
+        }
+    }
+
+    /** Another share in the same place (its pictures count anew). */
+    fun restart() {
+        latestWhole = -1
+        painter.execute { canvas?.recycle(); canvas = null; canvasSeq = -1 }
+    }
+
+    /** A whole picture: decoded off the main thread, shown if nothing newer came meanwhile. */
     fun frame(seq: Long, jpeg: ByteArray) {
-        val mine = ++newest
-        N0te.io.execute {
-            // Its header first: only a JPEG of a sane size is decoded (an owner can't send a bomb).
-            val head = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            runCatching { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size, head) }
-            if (!WebInputs.frameFits(head.outMimeType, head.outWidth, head.outHeight, jpeg.size)) return@execute
-            val bmp = runCatching { BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) }.getOrNull() ?: return@execute
-            N0te.main.post {
-                if (mine != newest) { bmp.recycle(); return@post }
-                view.show(bmp)
-                pictured = true
+        latestWhole = seq
+        painter.execute {
+            if (seq < latestWhole) return@execute
+            val bmp = decode(jpeg) ?: return@execute
+            canvas?.recycle()
+            canvas = bmp.copy(Bitmap.Config.ARGB_8888, true)
+            bmp.recycle()
+            canvasSeq = seq
+            showCanvas(seq)
+        }
+    }
+
+    /** Only the changed parts of the next picture: painted onto the picture they belong to (else left until the next whole one). */
+    fun tiles(seq: Long, base: Long, w: Int, h: Int, tiles: List<uniffi.n0te_ffi.FfiWebTile>) {
+        painter.execute {
+            val c = canvas ?: return@execute
+            if (seq < latestWhole || canvasSeq != base || c.width != w || c.height != h || !webTilesOk(tiles, w.toUInt(), h.toUInt())) return@execute
+            val draw = Canvas(c)
+            for (t in tiles) {
+                val part = decode(t.jpeg) ?: continue
+                draw.drawBitmap(part, t.x.toFloat(), t.y.toFloat(), null)
+                part.recycle()
             }
+            canvasSeq = seq
+            showCanvas(seq)
         }
     }
 
@@ -398,6 +520,13 @@ class SharedPage(context: Context, var notebook: String, var id: ULong) {
 
         override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
             if (!write) return super.onKeyDown(keyCode, event)
+            // A paste: this tablet's own clipboard as text (the owner's never reaches the page).
+            if (keyCode == KeyEvent.KEYCODE_V && event.isCtrlPressed) {
+                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                val text = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                webTextPieces(text).forEach { send(FfiWebInput.Text(it)) }
+                return true
+            }
             val input = WebInputs.fromKey(keyCode, event.unicodeChar, event.metaState, true) ?: return super.onKeyDown(keyCode, event)
             send(input)
             return true
@@ -416,7 +545,11 @@ class SharedPage(context: Context, var notebook: String, var id: ULong) {
         }
     }
 
-    fun destroy() = view.release()
+    fun destroy() {
+        view.release()
+        painter.execute { canvas?.recycle(); canvas = null }
+        painter.shutdown()
+    }
 }
 
 /** While the page is shared: it wants to open a link out (mail, phone, maps, the store) or a download; the owner decides. */
@@ -455,13 +588,17 @@ fun WebShareConfirm(onClose: () -> Unit, onConfirm: () -> Unit) {
     }
 }
 
-/** Under the web page's bar while it is shared: what guests can do, and stop. */
+/**
+ * In the web page's address while it is shared: small, a dot and "Geteilt", or who types in the
+ * page right now ("Mia tippt"). No banner, no frame (the share button stops it).
+ */
 @Composable
-fun SharedMarker(writers: Boolean, onStop: () -> Unit) {
-    Row(Modifier.padding(top = 6.dp).clip(RoundedCornerShape(16.dp)).background(Ui.Red).padding(start = 12.dp, end = 4.dp, top = 3.dp, bottom = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(if (writers) "● Geteilt · Gäste mit Schreibrecht können bedienen" else "● Geteilt · Gäste sehen zu", color = Ui.OnAccent, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-        Text("Beenden", color = Ui.OnAccent, fontSize = 13.sp, fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(start = 8.dp).clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = "Teilen beenden") { onStop() }.padding(horizontal = 10.dp, vertical = 5.dp))
+fun SharedBadge(writers: Boolean, typing: String?, onClick: () -> Unit) {
+    Row(Modifier.padding(start = 6.dp).clip(RoundedCornerShape(10.dp)).background(Ui.Chalk.copy(alpha = 0.08f)).clickable(onClickLabel = "Geteilt", onClick = onClick).padding(horizontal = 8.dp, vertical = 2.dp)
+        .semantics { contentDescription = if (writers) "Geteilt · Gäste mit Schreibrecht können bedienen" else "Geteilt · Gäste sehen zu" },
+        verticalAlignment = Alignment.CenterVertically) {
+        Box(Modifier.size(6.dp).clip(CircleShape).background(Ui.Red))
+        Text(WebInputs.badge(typing), color = Ui.Muted, fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(start = 5.dp))
     }
 }
 
@@ -478,22 +615,27 @@ fun SharedBar(s: SharedPage, modifier: Modifier, onClose: () -> Unit) {
     fun Round(g: Glyph, label: String, onClick: () -> Unit) =
         Box(Modifier.size(38.dp).clip(CircleShape).clickable(onClickLabel = label, onClick = onClick), contentAlignment = Alignment.Center) { GlyphIcon(g, Ui.Chalk, 20.dp) }
     fun send() {
-        if (typed.isNotEmpty()) { s.send(FfiWebInput.Text(typed)); typed = "" }
+        // (A long paste goes in pieces the owner takes.)
+        if (typed.isNotEmpty()) { webTextPieces(typed).forEach { s.send(FfiWebInput.Text(it)) }; typed = "" }
     }
     Column(modifier) {
         Row(Modifier.fillMaxWidth().bar(24f).padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
             Box(Modifier.size(38.dp), contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CAST, Ui.Red, 20.dp) }
             Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
                 Text(s.title.ifBlank { WebLinks.shown(s.url) }, color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                Text(WebInputs.caption(s.owner, s.url) + if (write) "" else " · nur ansehen", color = Ui.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(WebInputs.caption(s.owner, s.url) + (if (write) "" else " · nur ansehen") + (if (s.typist.isBlank()) "" else " · ${s.typist} tippt"), color = Ui.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Round(Glyph.CLOSE, "Schließen", onClose)
         }
-        if (write) Row(Modifier.padding(top = 6.dp).fillMaxWidth().bar(24f).padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        // Our tap put the owner's page into a field: the field takes the keys (the keyboard comes up).
+        val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+        val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
+        androidx.compose.runtime.LaunchedEffect(s.fieldAsks) { if (s.fieldAsks > 0 && write && s.typing) runCatching { focus.requestFocus(); keyboard?.show() } }
+        if (write && s.typing) Row(Modifier.padding(top = 6.dp).fillMaxWidth().bar(24f).padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f).padding(horizontal = 4.dp).height(34.dp).clip(RoundedCornerShape(17.dp)).background(Ui.Black.copy(alpha = 0.7f)).padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
                 if (typed.isEmpty()) Text("In die Seite tippen …", color = Ui.Muted, fontSize = 14.sp)
-                BasicTextField(typed, { typed = it.take(WebInputs.textMax) }, singleLine = true, textStyle = TextStyle(color = Ui.Chalk, fontSize = 14.sp), cursorBrush = SolidColor(Ui.Red),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send), keyboardActions = KeyboardActions(onSend = { send() }), modifier = Modifier.fillMaxWidth())
+                BasicTextField(typed, { typed = it.take(WebInputs.PASTE_MAX) }, singleLine = true, textStyle = TextStyle(color = Ui.Chalk, fontSize = 14.sp), cursorBrush = SolidColor(Ui.Red),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send), keyboardActions = KeyboardActions(onSend = { send() }), modifier = Modifier.fillMaxWidth().focusRequester(focus))
             }
             Round(Glyph.SEND, "Senden") { send() }
             Round(Glyph.RETURN, "Eingabetaste") { send(); WebInputs.press("Enter").forEach { s.send(it) } }
