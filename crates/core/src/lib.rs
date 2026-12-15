@@ -42,5 +42,6 @@ pub mod webpage;
 pub mod webnotes;
 pub mod webmark;
 pub mod webshare;
+pub mod ytdlp;
 
 pub use error::{Error, Result};

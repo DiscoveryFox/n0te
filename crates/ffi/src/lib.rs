@@ -37,6 +37,7 @@ mod webnotes;
 mod webmark;
 mod webshare;
 mod webpage;
+mod ytdlp;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum N0teError {
