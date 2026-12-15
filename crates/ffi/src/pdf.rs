@@ -251,10 +251,10 @@ impl NotebookHandle {
         };
         if let Some(open) = self.open_sheet_handle(sheet_id) {
             let s = lock(&open.sheet);
-            return Ok((ink(&s), s.text_boxes_with_body(width), s.images()));
+            return Ok((ink(&s), s.text_boxes_with_body(width), s.images_with_web()));
         }
         let s = self.lib.inner.load_sheet(nb_id, sheet_id)?;
-        Ok((ink(&s), s.text_boxes_with_body(width), s.images()))
+        Ok((ink(&s), s.text_boxes_with_body(width), s.images_with_web()))
     }
 
     fn export_bytes(&self, pdf: &PdfService, sheet_ids: Option<Vec<String>>, sides_at_end: bool) -> R<(Vec<u8>, u32)> {

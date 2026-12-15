@@ -1643,7 +1643,7 @@ impl App {
         let at = o.pages.index_of_number(current).map(|i| &o.pages.pages[i].placed);
         let spec = match at.map(|p| &p.spec) {
             Some(s) if s.pdf.is_none() && !s.is_board() && s.background != Background::Text => SheetSpec { gaps: Vec::new(), ..s.clone() },
-            _ => SheetSpec { width: self.settings.new_w, height: self.settings.new_h, background: self.new_paper, spacing: self.new_spacing, pdf: None, gaps: Vec::new(), turns: 0 },
+            _ => SheetSpec { width: self.settings.new_w, height: self.settings.new_h, background: self.new_paper, spacing: self.new_spacing, pdf: None, gaps: Vec::new(), turns: 0, web: None },
         };
         let (parent, index) = pdf::position_after(&o.nb, at.map(|p| p.node.as_str()));
         let mut made = None;

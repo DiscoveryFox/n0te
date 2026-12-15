@@ -81,6 +81,11 @@ fn spec(r: &mut Rng) -> FfiSheetSpec {
         pdf_page: r.u64() as u32,
         gaps,
         turns: r.u64() as u8,
+        web_url: match r.below(3) {
+            0 => Some("https://example.org/".into()),
+            1 => Some(r.id()),
+            _ => None,
+        },
     }
 }
 
@@ -214,7 +219,7 @@ fn library_notebook_and_sheet_calls_take_any_arguments() {
     let lib = NoteLibrary::open(dir.s()).unwrap();
     let mut r = Rng(3);
     let nb = lib.clone().create_notebook("ä".into()).unwrap();
-    let a4 = FfiSheetSpec { width: 595.0, height: 842.0, background: FfiBackground::Grid, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![], turns: 0 };
+    let a4 = FfiSheetSpec { width: 595.0, height: 842.0, background: FfiBackground::Grid, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![], turns: 0, web_url: None };
     let ids = nb.add_sheet(None, 0, a4.clone()).unwrap();
     let side = nb.add_side_sheet(ids[0].clone(), true, u32::MAX, a4.clone()).unwrap();
     let group = nb.add_group(None, u32::MAX, "G".into()).unwrap();

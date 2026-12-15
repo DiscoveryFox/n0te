@@ -33,6 +33,7 @@ mod tape;
 mod toolbar;
 pub mod sync;
 mod webshare;
+mod webpage;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum N0teError {
@@ -915,6 +916,9 @@ pub struct FfiSheetSpec {
     /// width × height are the page as turned.
     #[uniffi(default)]
     pub turns: u8,
+    /// A live web page's address (core `SheetSpec::web`, `webpage`); null for other pages.
+    #[uniffi(default)]
+    pub web_url: Option<String>,
 }
 
 fn pairs(v: &[f32]) -> Vec<(f32, f32)> {
@@ -928,7 +932,7 @@ fn flat(v: &[(f32, f32)]) -> Vec<f32> {
 impl From<FfiSheetSpec> for SheetSpec {
     fn from(s: FfiSheetSpec) -> Self {
         let gaps = pairs(&s.gaps);
-        SheetSpec { width: s.width, height: s.height, background: s.background.into(), spacing: s.spacing, pdf: s.pdf_blob.map(|b| (b, s.pdf_page)), gaps, turns: s.turns % 4 }
+        SheetSpec { width: s.width, height: s.height, background: s.background.into(), spacing: s.spacing, pdf: s.pdf_blob.map(|b| (b, s.pdf_page)), gaps, turns: s.turns % 4, web: s.web_url.filter(|u| n0te_core::webshare::is_web(u)) }
     }
 }
 
@@ -998,7 +1002,7 @@ impl From<SheetSpec> for FfiSheetSpec {
             None => (None, 0),
         };
         let gaps = flat(&s.gaps);
-        FfiSheetSpec { width: s.width, height: s.height, background: s.background.into(), spacing: s.spacing, pdf_blob, pdf_page, gaps, turns: s.turns }
+        FfiSheetSpec { width: s.width, height: s.height, background: s.background.into(), spacing: s.spacing, pdf_blob, pdf_page, gaps, turns: s.turns, web_url: s.web }
     }
 }
 
@@ -1497,7 +1501,7 @@ pub fn run_core_bench(root: String) -> R<BenchResult> {
     let t = Instant::now();
     let nb = lib.clone().create_notebook("Bench".into())?;
     let mut group = None;
-    let a4 = FfiSheetSpec { width: 595.0, height: 842.0, background: FfiBackground::Grid, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![], turns: 0 };
+    let a4 = FfiSheetSpec { width: 595.0, height: 842.0, background: FfiBackground::Grid, spacing: 20.0, pdf_blob: None, pdf_page: 0, gaps: vec![], turns: 0, web_url: None };
     let mut first_sheet = String::new();
     for i in 0..500u32 {
         if i % 25 == 0 {

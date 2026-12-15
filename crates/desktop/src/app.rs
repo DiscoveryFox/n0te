@@ -1545,7 +1545,7 @@ impl App {
                 let folder = self.shelf.new_in.clone();
                 let made = self.lib.create_notebook(&title).and_then(|nb| {
                     let (w, h) = (self.settings.new_w, self.settings.new_h);
-                    nb.add_sheet(None, 0, &SheetSpec { width: w, height: h, background: self.new_paper, spacing: self.new_spacing, pdf: None, gaps: Vec::new(), turns: 0 })?;
+                    nb.add_sheet(None, 0, &SheetSpec { width: w, height: h, background: self.new_paper, spacing: self.new_spacing, pdf: None, gaps: Vec::new(), turns: 0, web: None })?;
                     if !folder.is_empty() {
                         nb.set_folder(&folder)?;
                     }

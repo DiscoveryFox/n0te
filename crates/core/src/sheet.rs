@@ -165,6 +165,8 @@ impl Sheet {
         // A page turned is undone in the app's timeline by turning it back (with the page's size
         // in the notebook): the sheet's own undo leaves it alone.
         undo.add_exclude_origin_prefix(TURN_ORIGIN);
+        // A web page's picture of itself, taken now and then: no edit of the user's either.
+        undo.add_exclude_origin_prefix(WEB_ORIGIN);
         Ok(Sheet { doc, objects, undo: Mutex::new(undo), lease: None, seen: Mutex::new(None) })
     }
 
@@ -510,6 +512,7 @@ impl Sheet {
         let mut z: Vec<f64> = Vec::new();
         self.objects.for_each(|k, v| {
             if let ValueOrContainer::Container(Container::Map(m)) = v
+                && k != WEB_SNAPSHOT_ID
                 && map_str(&m, "kind").as_deref() == Some("image")
                 && let Some(blob) = map_str(&m, "blob")
             {
@@ -534,10 +537,83 @@ impl Sheet {
     }
 
     fn image_map(&self, id: &str) -> Option<LoroMap> {
+        if id == WEB_SNAPSHOT_ID {
+            return None;
+        }
         match self.objects.get(id) {
             Some(ValueOrContainer::Container(Container::Map(m))) if map_str(&m, "kind").as_deref() == Some("image") => Some(m),
             _ => None,
         }
+    }
+
+    // --- a live web page's picture -------------------------------------------------------------
+
+    /// A live web page's last picture ([`crate::notebook::SheetSpec::web`]): what shows before the
+    /// page has loaded, on devices without a web engine, in exports and outlines. Stored as a
+    /// picture with the id [`WEB_SNAPSHOT_ID`] over the whole page, under everything else, so
+    /// apps that predate web pages show (and export, and sync) it as an ordinary picture. Not
+    /// among [`Sheet::images`]: nothing selects, moves or erases it.
+    pub fn web_snapshot(&self) -> Option<ImageObj> {
+        let m = match self.objects.get(WEB_SNAPSHOT_ID) {
+            Some(ValueOrContainer::Container(Container::Map(m))) => m,
+            _ => return None,
+        };
+        let blob = map_str(&m, "blob").filter(|b| !b.is_empty())?;
+        let f = |key: &str| map_f64(&m, key).unwrap_or(0.0) as f32;
+        let (w, h) = (f("w"), f("h"));
+        (w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()).then(|| ImageObj { id: WEB_SNAPSHOT_ID.to_string(), blob, x: 0.0, y: 0.0, w, h, angle: 0.0 })
+    }
+
+    /// Puts `blob` (a JPEG of the page, see [`crate::webpage`]) as the web page's picture over
+    /// the whole `w` × `h` page; the same picture again changes nothing (false). Not an edit of
+    /// the user's: undo leaves it alone.
+    pub fn set_web_snapshot(&self, blob: &str, w: f32, h: f32) -> Result<bool> {
+        if blob.is_empty() || !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) {
+            return Err(Error::Invalid("web snapshot: blob and size".into()));
+        }
+        if self.web_snapshot().is_some_and(|i| i.blob == blob && i.w == w && i.h == h) {
+            return Ok(false);
+        }
+        // (A map like every picture's: two devices putting one at once, the last one stays.)
+        let m = match self.objects.get(WEB_SNAPSHOT_ID) {
+            Some(ValueOrContainer::Container(Container::Map(m))) => m,
+            _ => self.objects.insert_container(WEB_SNAPSHOT_ID, LoroMap::new())?,
+        };
+        m.insert("kind", "image")?;
+        m.insert("blob", blob)?;
+        // Under every other picture (older apps stack pictures by "z").
+        m.insert("z", 0.0)?;
+        for (k, v) in [("x", 0.0), ("y", 0.0), ("w", w), ("h", h)] {
+            m.insert(k, v as f64)?;
+        }
+        self.doc.set_next_commit_origin(WEB_ORIGIN);
+        self.doc.commit();
+        Ok(true)
+    }
+
+    /// "Als Bild festhalten": the web page's last picture becomes an ordinary picture of the page
+    /// (selectable, under the ink); its id, or None without a picture. An edit like any other
+    /// (undo takes it back).
+    pub fn freeze_web_snapshot(&self) -> Result<Option<String>> {
+        let Some(snap) = self.web_snapshot() else { return Ok(None) };
+        self.objects.delete(WEB_SNAPSHOT_ID)?;
+        let id = ids::new_id(self.doc.peer_id());
+        let m = self.objects.insert_container(&id, LoroMap::new())?;
+        m.insert("kind", "image")?;
+        m.insert("blob", snap.blob.as_str())?;
+        // Under the pictures put on it (they were on top of it already).
+        m.insert("z", 0.0)?;
+        for (k, v) in [("x", 0.0), ("y", 0.0), ("w", snap.w), ("h", snap.h)] {
+            m.insert(k, v as f64)?;
+        }
+        self.doc.commit();
+        Ok(Some(id))
+    }
+
+    /// The pictures an export draws: a web page's picture first (under the rest), then
+    /// [`Sheet::images`].
+    pub fn images_with_web(&self) -> Vec<ImageObj> {
+        self.web_snapshot().into_iter().chain(self.images()).collect()
     }
 
     // --- masking tape ------------------------------------------------------------------------
@@ -594,6 +670,9 @@ impl Sheet {
 
     /// An image's or a plot's map: the objects that are a box on the page.
     fn boxed_map(&self, id: &str) -> Option<LoroMap> {
+        if id == WEB_SNAPSHOT_ID {
+            return None;
+        }
         match self.objects.get(id) {
             Some(ValueOrContainer::Container(Container::Map(m))) if matches!(map_str(&m, "kind").as_deref(), Some("image") | Some("plot")) => Some(m),
             _ => None,
@@ -1965,6 +2044,10 @@ fn known(b: &[u8]) -> bool {
 const INDEX_ORIGIN: &str = "index";
 /// Pages turned ([`Sheet::turn_page`]) carry this origin: undo skips them too.
 const TURN_ORIGIN: &str = "turn";
+/// A web page's picture of itself ([`Sheet::set_web_snapshot`]): undo skips it too.
+const WEB_ORIGIN: &str = "web";
+/// The object id of a live web page's picture ([`Sheet::web_snapshot`]).
+pub const WEB_SNAPSHOT_ID: &str = "__web";
 /// Separators inside a stored index line / heading (control characters, never typed).
 const SEP_FIELD: char = '\u{1f}';
 /// What OCR read is kept with this version ("v" in the map "ocr"). 2: boxes on the PDF page as
@@ -2093,6 +2176,44 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_web_pages_picture_lies_under_everything_and_is_no_picture_of_the_users() {
+        let s = Sheet::create(1).unwrap();
+        assert!(s.web_snapshot().is_none());
+        let img = s.add_image("pic", 10.0, 10.0, 50.0, 50.0).unwrap();
+        assert!(s.set_web_snapshot("snap1", 960.0, 540.0).unwrap());
+        assert!(!s.set_web_snapshot("snap1", 960.0, 540.0).unwrap(), "the same picture again changes nothing");
+        assert_eq!(s.web_snapshot().map(|i| (i.blob, i.w, i.h)), Some(("snap1".to_string(), 960.0, 540.0)));
+        // Not among the pictures: nothing selects, moves or erases it; exports draw it first.
+        assert_eq!(s.images().iter().map(|i| i.id.as_str()).collect::<Vec<_>>(), vec![img.as_str()]);
+        assert_eq!(s.images_with_web().iter().map(|i| i.blob.as_str()).collect::<Vec<_>>(), vec!["snap1", "pic"]);
+        assert!(s.lasso_objects(&[-100.0, -100.0, 2000.0, -100.0, 2000.0, 2000.0, -100.0, 2000.0]).iter().all(|id| id != WEB_SNAPSHOT_ID));
+        assert!(s.object_boxes().iter().all(|(id, _)| id != WEB_SNAPSHOT_ID));
+        s.transform(&[WEB_SNAPSHOT_ID.to_string()], 50.0, 50.0, 2.0, 0.0, 0.0).unwrap();
+        s.place_image(WEB_SNAPSHOT_ID, 5.0, 5.0, 5.0, 5.0).unwrap_err();
+        assert_eq!(s.web_snapshot().map(|i| (i.x, i.y, i.w)), Some((0.0, 0.0, 960.0)));
+        // A new picture isn't undone (undo takes back the user's picture instead).
+        s.set_web_snapshot("snap2", 960.0, 540.0).unwrap();
+        assert!(s.undo().unwrap());
+        assert_eq!(s.web_snapshot().map(|i| i.blob), Some("snap2".to_string()));
+        assert!(s.images().is_empty());
+        // An app that predates web pages sees an ordinary picture over the whole page, under the rest.
+        let m = match s.objects.get(WEB_SNAPSHOT_ID) {
+            Some(ValueOrContainer::Container(Container::Map(m))) => m,
+            _ => panic!("stored as a map"),
+        };
+        assert_eq!((map_str(&m, "kind").as_deref(), map_f64(&m, "z"), map_f64(&m, "w")), (Some("image"), Some(0.0), Some(960.0)));
+        // On another device too.
+        let b = Sheet::load(2, &s.snapshot().unwrap()).unwrap();
+        assert_eq!(b.web_snapshot().map(|i| i.blob), Some("snap2".to_string()));
+        // "Als Bild festhalten": an ordinary picture now, under the others.
+        let id = s.freeze_web_snapshot().unwrap().unwrap();
+        assert!(s.web_snapshot().is_none());
+        assert_eq!(s.images().first().map(|i| (i.id.clone(), i.blob.clone(), i.w)), Some((id, "snap2".to_string(), 960.0)));
+        assert_eq!(s.freeze_web_snapshot().unwrap(), None);
+        assert!(s.set_web_snapshot("", 1.0, 1.0).is_err());
+    }
 
     #[test]
     fn a_lasso_takes_a_straight_line_from_a_quarter_and_writing_from_half() {

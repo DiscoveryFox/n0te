@@ -28,6 +28,11 @@ pub struct SheetSpec {
     /// `width` × `height` are the page as turned. "Down the PDF as printed" for the gaps means
     /// down the turned PDF. Other pages turn their content only (0 here).
     pub turns: u8,
+    /// A live web page as a page of the notebook (its address, a web page only: see
+    /// [`crate::webpage`]): every device loads it itself at the page's fixed size; its last
+    /// picture is the sheet's web snapshot ([`crate::sheet::Sheet::web_snapshot`]). Apps that
+    /// predate it show a blank page of its size with that picture on it.
+    pub web: Option<String>,
 }
 
 /// A stretch of the background and where it lies on the page: from `src` (page points down
@@ -41,13 +46,17 @@ pub struct Band {
 
 impl SheetSpec {
     pub fn a4(background: Background) -> Self {
-        SheetSpec { width: 595.0, height: 842.0, background, spacing: 20.0, pdf: None, gaps: Vec::new(), turns: 0 }
+        SheetSpec { width: 595.0, height: 842.0, background, spacing: 20.0, pdf: None, gaps: Vec::new(), turns: 0, web: None }
     }
     pub fn board() -> Self {
-        SheetSpec { width: 0.0, height: 0.0, background: Background::Dots, spacing: 24.0, pdf: None, gaps: Vec::new(), turns: 0 }
+        SheetSpec { width: 0.0, height: 0.0, background: Background::Dots, spacing: 24.0, pdf: None, gaps: Vec::new(), turns: 0, web: None }
     }
     pub fn is_board(&self) -> bool {
         self.width <= 0.0 || self.height <= 0.0
+    }
+    /// A live web page ([`SheetSpec::web`]; never a board).
+    pub fn is_web(&self) -> bool {
+        self.web.is_some() && !self.is_board()
     }
     /// The background's own height (a PDF page as printed), without the space inserted into it.
     pub fn base_height(&self) -> f32 {
@@ -186,8 +195,9 @@ pub fn free_folder_path<'a>(existing: impl IntoIterator<Item = &'a str>, parent:
 /// (the printed sheet never shrinks).
 pub fn plan_space(spec: &SheetSpec, y: f32, dy: f32, below: Below) -> SpacePlan {
     let mut plan = SpacePlan { dy: 0.0, height: spec.height, gaps: spec.gaps.clone() };
-    // A spec as the app hands it in may be anything (`clamp` below panics on a NaN height).
-    if !dy.is_finite() || dy == 0.0 || !spec.width.is_finite() || !spec.height.is_finite() || !y.is_finite() {
+    // A spec as the app hands it in may be anything (`clamp` below panics on a NaN height); a
+    // web page keeps its size (nothing moves on it).
+    if !dy.is_finite() || dy == 0.0 || !spec.width.is_finite() || !spec.height.is_finite() || !y.is_finite() || spec.is_web() {
         return plan;
     }
     let max = crate::format::MAX_PT;
@@ -275,7 +285,7 @@ pub fn plan_space(spec: &SheetSpec, y: f32, dy: f32, below: Below) -> SpacePlan 
 /// its width (nothing moves), and so does a board's infinite paper (there is room anyway).
 pub fn plan_space_x(spec: &SheetSpec, x: f32, dx: f32, right: Below) -> SpacePlanX {
     let mut plan = SpacePlanX { dx: 0.0, width: spec.width };
-    if !dx.is_finite() || dx == 0.0 || spec.pdf.is_some() {
+    if !dx.is_finite() || dx == 0.0 || spec.pdf.is_some() || spec.is_web() {
         return plan;
     }
     if spec.is_board() {
@@ -415,15 +425,23 @@ const K_GAPS: &str = "gaps";
 /// PDF pages turned ([`SheetSpec::turns`]): apps that predate it draw the PDF upright, squeezed
 /// into the turned page (the ink, text and pictures on it are where they belong).
 const K_TURNS: &str = "turns";
+/// A live web page's address ([`SheetSpec::web`]): apps that predate it don't read it.
+const K_WEB: &str = "web";
 
 fn gaps_text(gaps: &[(f32, f32)]) -> String {
     gaps.iter().map(|(a, h)| format!("{a}:{h}")).collect::<Vec<_>>().join(";")
 }
 
-/// A new page's size and spacing must be numbers (a width or height of 0 or less is a board).
+/// A new page's size and spacing must be numbers (a width or height of 0 or less is a board);
+/// a live web page has a size of its own and a web address.
 fn check_spec(spec: &SheetSpec) -> Result<()> {
     if !(spec.width.is_finite() && spec.height.is_finite() && spec.spacing.is_finite()) {
         return Err(Error::Invalid(format!("page size {}×{} pt, spacing {}", spec.width, spec.height, spec.spacing)));
+    }
+    if let Some(url) = &spec.web
+        && (spec.is_board() || spec.pdf.is_some() || !crate::webshare::is_web(url))
+    {
+        return Err(Error::Invalid(format!("a live web page needs a size and a web address, not {url}")));
     }
     Ok(())
 }
@@ -646,6 +664,9 @@ impl Notebook {
                 m.insert(K_TURNS, (spec.turns % 4) as i64)?;
             }
         }
+        if let Some(url) = &spec.web {
+            m.insert(K_WEB, url.trim())?;
+        }
         if let Some(s) = side {
             m.insert(K_SIDE, s.as_str())?;
         }
@@ -750,6 +771,29 @@ impl Notebook {
         Ok(())
     }
 
+    /// A live web page's address changed ("Adresse ändern", [`SheetSpec::web`]): every device
+    /// loads the new one. `None` makes it an ordinary page ("Als Bild festhalten": its last
+    /// picture stays on it as a picture, see [`crate::sheet::Sheet::freeze_web_snapshot`]).
+    /// Only web pages take a new address; nothing but a web address is taken.
+    pub fn set_web(&self, node: &str, url: Option<&str>) -> Result<()> {
+        let id = self.node(node)?;
+        if self.kind(id) != "sheet" || !self.spec(id).is_web() {
+            return Err(Error::Invalid("only a web page has an address".into()));
+        }
+        let m = self.tree.get_meta(id)?;
+        match url {
+            Some(u) if crate::webshare::is_web(u) => {
+                m.insert(K_WEB, u.trim())?;
+            }
+            Some(u) => return Err(Error::Invalid(format!("not a web address: {u}"))),
+            None => {
+                m.delete(K_WEB)?;
+            }
+        }
+        self.commit();
+        Ok(())
+    }
+
     /// Turns a sheet by `quarters` quarter turns clockwise (−1: one back), as a page of paper
     /// turns: width and height swap for odd turns and a PDF page draws its PDF turned
     /// ([`SheetSpec::turns`]). What is on it turns with it: that is the caller's part, in the
@@ -769,6 +813,10 @@ impl Notebook {
         // longer lie on the lines they belong to.
         if before.background == Background::Text {
             return Err(Error::Invalid("text pages don't turn".into()));
+        }
+        // A web page stays upright at its size (it would only change its format).
+        if before.is_web() {
+            return Err(Error::Invalid("web pages don't turn".into()));
         }
         if !before.gaps.is_empty() {
             return Err(Error::Invalid("a PDF page with space inserted doesn't turn".into()));
@@ -805,6 +853,10 @@ impl Notebook {
         let spec = self.spec(id);
         if spec.is_board() {
             return Err(Error::Invalid("boards have no height".into()));
+        }
+        // A web page keeps the size of its format (space can't go into the web page).
+        if spec.is_web() && (height - spec.height).abs() > 0.01 {
+            return Err(Error::Invalid("web pages keep their size".into()));
         }
         let ok = height.is_finite() && (crate::format::MIN_PT..=crate::format::MAX_PT).contains(&height);
         let gaps_ok = gaps.iter().all(|g| g.0.is_finite() && g.1.is_finite() && g.1 > 0.0);
@@ -1071,6 +1123,8 @@ impl Notebook {
             turns: if pdf.is_some() { (self.meta_f64(id, K_TURNS) as i64).rem_euclid(4) as u8 } else { 0 },
             pdf,
             gaps: parse_gaps(&self.meta_string(id, K_GAPS)),
+            // Only a web address counts (another device's damaged value: an ordinary page).
+            web: Some(self.meta_string(id, K_WEB)).filter(|u| crate::webshare::is_web(u)),
         }
     }
 
@@ -1571,5 +1625,55 @@ mod tests {
         assert_eq!(titles(&nb, true), vec!["S[0|0]", "G:G(0)"]);
         nb.delete(&g).unwrap();
         assert_eq!(titles(&nb, true), vec!["S[0|0]"]);
+    }
+    #[test]
+    fn web_pages_keep_their_address_and_size_and_older_apps_see_a_page_of_that_size() {
+        let nb = Notebook::create(1, "x").unwrap();
+        let spec = crate::webpage::new_spec("https://example.org/a", "laptop").unwrap();
+        let (node, sheet) = nb.add_sheet(None, 0, &spec).unwrap();
+        let (plain, _) = nb.add_sheet(None, 1, &SheetSpec::a4(Background::Grid)).unwrap();
+        // Round trip, also on another device.
+        let b = Notebook::load(2, &nb.snapshot().unwrap()).unwrap();
+        for n in [&nb, &b] {
+            let specs = n.sheet_specs();
+            assert_eq!(specs[&sheet], spec);
+            assert!(specs[&sheet].is_web());
+            assert_eq!(specs.values().filter(|s| s.web.is_none()).count(), 1, "the other page is no web page");
+        }
+        // What an app that predates web pages reads (the keys it knows): a blank page of the
+        // format's size (the web page's picture lies on it as a picture, see sheet.rs).
+        let id = nb.node(&node).unwrap();
+        assert_eq!((nb.meta_f64(id, K_W), nb.meta_f64(id, K_H), nb.meta_string(id, K_BG)), (960.0, 540.0, "blank".to_string()));
+        // No web page without a size or a web address.
+        assert!(nb.add_sheet(None, 0, &SheetSpec { web: Some("https://x.test".into()), ..SheetSpec::board() }).is_err());
+        assert!(nb.add_sheet(None, 0, &SheetSpec { web: Some("file:///etc/passwd".into()), ..SheetSpec::a4(Background::Blank) }).is_err());
+        // It doesn't turn and takes no space; a new format is fine.
+        assert!(nb.turn(&node, 1).is_err());
+        assert!(nb.reshape(&node, 900.0, &[]).is_err());
+        assert_eq!(plan_space(&spec, 100.0, 50.0, Below::default()).height, 540.0);
+        assert_eq!(plan_space_x(&spec, 100.0, 50.0, Below::default()).width, 960.0);
+        nb.set_size(&node, 960.0, 600.0).unwrap();
+        // A new address; never anything but a web page; None: an ordinary page.
+        nb.set_web(&node, Some("https://example.org/b")).unwrap();
+        assert_eq!(nb.sheet_specs()[&sheet].web.as_deref(), Some("https://example.org/b"));
+        assert!(nb.set_web(&node, Some("javascript:alert(1)")).is_err());
+        assert!(nb.set_web(&plain, Some("https://example.org/")).is_err(), "only web pages");
+        nb.set_web(&node, None).unwrap();
+        let s = &nb.sheet_specs()[&sheet];
+        assert!(s.web.is_none() && !s.is_web());
+        assert_eq!((s.width, s.height), (960.0, 600.0));
+        // A damaged address from another device: an ordinary page.
+        nb.tree.get_meta(id).unwrap().insert(K_WEB, "file:///x").unwrap();
+        assert!(nb.sheet_specs()[&sheet].web.is_none());
+    }
+
+    #[test]
+    fn notebooks_without_web_pages_read_as_before() {
+        // A notebook as 0.49 wrote it: no "web" key anywhere.
+        let old = Notebook::create(1, "x").unwrap();
+        old.add_sheet(None, 0, &SheetSpec::a4(Background::Lines)).unwrap();
+        old.add_sheet(None, 1, &SheetSpec::board()).unwrap();
+        let nb = Notebook::load(2, &old.snapshot().unwrap()).unwrap();
+        assert!(nb.sheet_specs().values().all(|s| s.web.is_none() && !s.is_web()));
     }
 }

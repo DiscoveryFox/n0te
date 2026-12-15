@@ -1116,9 +1116,9 @@ impl App {
             (_, Add::Board) => SheetSpec::board(),
             (Some(p), _) if p.spec.pdf.is_none() && !p.is_board() && p.spec.background != Background::Text => {
                 let spacing = if p.spec.background == paper && p.spec.spacing >= 4.0 { p.spec.spacing } else { default_spacing(paper) };
-                SheetSpec { width: p.spec.width, height: p.spec.height, background: paper, spacing, pdf: None, gaps: Vec::new(), turns: 0 }
+                SheetSpec { width: p.spec.width, height: p.spec.height, background: paper, spacing, pdf: None, gaps: Vec::new(), turns: 0, web: None }
             }
-            _ => SheetSpec { width: self.settings.new_w, height: self.settings.new_h, background: paper, spacing: default_spacing(paper), pdf: None, gaps: Vec::new(), turns: 0 },
+            _ => SheetSpec { width: self.settings.new_w, height: self.settings.new_h, background: paper, spacing: default_spacing(paper), pdf: None, gaps: Vec::new(), turns: 0, web: None },
         };
         let (parent, index) = crate::pdf::position_after(&o.nb, at.as_ref().map(|p| p.node.as_str()));
         let main = at.as_ref().map(|p| p.main_node.clone());
