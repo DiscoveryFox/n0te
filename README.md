@@ -426,6 +426,7 @@ its changes (from [CHANGELOG.md](CHANGELOG.md)) and has these files:
 
 | Version | Date | Highlights |
 |---|---|---|
+| [0.49.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.49.0) | 2026-12-15 | Guests counted only with the notebook open, "Geteilt mit mir" and invites for one person, a shared browser that keeps up (guests type, tabs), own pen and highlighter inks with a new colour menu, turned pictures in one piece, PDF import anywhere, export preview, up to four panes, "Senden" to any device's clipboard |
 | [0.48.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.48.0) | 2026-12-08 | A bar you arrange yourself, presenting as large as the screen allows (fit, width, height, fill, stretch), the laser your way, following in the guests menu, the Geodreieck at a typed angle, web pages beside the notebook on every device and shared live with guests |
 | [0.47.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.47.0) | 2026-12-08 | Pages and selections turn, slide mode, the library searches every page, handwriting → LaTeX on the device, built-in formulas on Windows, pictures, undo for page edits, n0te Tablet at home on Windows 2-in-1s |
 | [0.46.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.46.0) | 2026-12-03 | Your own cloud: sync and backups in Google Drive, OneDrive or iCloud Drive; a test mode to share |

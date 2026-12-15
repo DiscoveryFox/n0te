@@ -11,6 +11,22 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("0.49.0", "15. Dez. 2026", "Gäste, schneller Browser, eigene Marker-Farben", listOf(
+            "„Senden“ auf einer Auswahl: als Bild in die Zwischenablage eines anderen deiner Geräte – Laptop, Windows-Tablet oder Tablet (eins online: direkt; mehrere: du wählst). Geht über n0te-sync, auch unter Windows und wenn n0te dort nicht offen ist",
+            "Gäste erscheinen erst, wenn sie das Notizbuch wirklich öffnen; Gästelisten auf allen Geräten sofort richtig. „Holen“ klappt auch gleich nach dem Beitritt",
+            "Neu: „Geteilt mit mir“ in der Bibliothek; Einladung „Für eine Person“ oder „Für alle mit Link“; wartende Gäste direkt aus der Bibliothek hereinlassen",
+            "Hängende Verbindungen heilen sich selbst („wird wiederhergestellt“); Folgen gleitet weich, ohne gegen die Hand zu ziehen",
+            "Geteilte Webseite viel schneller (bis 30 Bilder/s, beim Tippen nur die geänderten Stellen); Gäste mit Schreibrecht tippen frei, ihre eigene Tastatur geht auf; statt rotem Rahmen ein kleines „Geteilt“-Abzeichen; Browser mit Tabs",
+            "Stift und Marker haben eigene Paletten (Marker: Leuchtfarben) und Breiten und merken sich Farbe und Größe; neues Farbmenü (Farbe halten): Farbfeld, Farbton, Pipette, Vorlagen, zuletzt verwendet",
+            "Farbe einer Auswahl ändern ändert nicht mehr die Stiftfarbe; Wischen über die Farben wechselt die Palette wieder",
+            "Füllen erkennt Formen mit kleinen Lücken, gestrichelte Umrisse und Formen aus mehreren Strichen als geschlossen",
+            "Favoriten zeigen den Strich ihres Stifts; Laser: neue Spuren „Solange der Stift da ist“ und „Bis Taste“; Leiste: „Zu breite Reihen seitlich schieben“",
+            "Große gedrehte Bilder bleiben ganz, Rahmen und Drehknopf drehen mit; gelöschte Bilder verschwinden sofort; getippten Text lange drücken wählt ihn aus und trägt ihn; Textfeld-Breite per Griff",
+            "Gliederung markiert die angesprungene Seite; weit herausgezoomt zoomt der Sprung hinein (einstellbar, mit Vorschau); Ausschnitt und „Als Bild“ wahlweise mit Kästchen/Linien",
+            "PDF-Import: wählbar, wo die Seiten hinkommen; zuletzt verwendete und neueste PDFs mit Vorschau; Export zeigt vorher eine Vorschau; Import-Fenster mittig, Ordnerwahl mit Suche und Ordnerbaum",
+            "Präsentieren mit Übergängen (Überblenden, Schieben, Zoomen), Tempo und Richtung; Splitscreen ohne Pillen über den Seiten (Tipp auf den Trennstrich), bis zu vier Bereiche, Seite auf dem anderen Gerät daneben öffnen",
+            "Updates zeigen, was neu ist – auch übersprungene Versionen; .n0te-Dateien öffnen mit n0te („Öffnen mit“)",
+        )),
         Entry("0.48.0", "8. Dez. 2026", "Deine Leiste, große Folien, Webseiten teilen", listOf(
             "„Leiste anpassen“: jeden Knopf ein- oder ausblenden und per Ziehen umordnen, wie viele Farben und Breiten, „Immer eine Leiste“ (seitlich schiebbar) oder zwei Leisten nach deiner Wahl – in Einstellungen › Werkzeugleiste oder eine freie Stelle der Leiste halten",
             "Präsentieren so groß wie möglich: Einpassen, An Breite, An Höhe, Füllen oder Strecken (verzerrt, der Stift schreibt trotzdem genau unter der Spitze)",

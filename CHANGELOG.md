@@ -6,6 +6,90 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [0.49.0] - 2026-12-15
+
+The list of 14 December: guests who only count once they open the notebook, a shared browser that
+keeps up (and lets guests type), separate pen and highlighter inks with a new colour menu, turned
+pictures that stay whole, a tidier library and import, more panes, and sending a selection to any
+of your devices' clipboards.
+
+### Added
+
+- "Senden" on a selection puts it as a picture on another of your devices' clipboards — the laptop,
+  a Windows 2-in-1 or the tablet (one online: straight there; several: you pick). It goes through
+  n0te-sync, so it works on Windows too and when n0te isn't open there. n0te Tablet: "An …" in the
+  note after a cut-out.
+- "Geteilt mit mir" in the library (sidebar and start page): notebooks others share with you, the
+  ones open right now first, with Beitreten / Öffnen.
+- Invites "Für eine Person" or "Für alle mit Link": a person invite lets in the first device that
+  uses it and that person's own paired devices, nobody else.
+- Waiting guests can be let in straight from the library.
+- Browser tabs: "+", links that want a new window open as tabs; the tab you see is the one shared.
+- Pen and highlighter have their own palettes (highlighter colours) and widths and remember colour
+  and size.
+- A new colour menu (hold or right-click a colour): colour field, hue, pipette, the whole palette,
+  presets, recent colours — on n0te Tablet too.
+- Favourites show their pen's stroke: kind, colour, width, line.
+- Laser: new trails "Solange der Stift da ist" and "Bis Taste".
+- Toolbar option "Zu breite Reihen seitlich schieben".
+- Text boxes get a width grip; the text rewraps.
+- Holding a picture, graph or text box selects it and shows its menu; a pen held still on it
+  carries it (n0te Tablet).
+- Cut-outs and "Als Bild" can include the page's squares, lines or dots (Settings › Bilder einer
+  Seite).
+- Jumping from the outline zooms in when you are far out (setting with a live sample).
+- PDF import: choose where the pages go (start, after page N, end).
+- "PDF einfügen" like pictures: PDFs used lately and the newest in Downloads, with a preview.
+- Export shows a preview of its pages first.
+- Presenting: transitions (fade, slide, zoom), speed and direction (left→right or top→bottom).
+- More than two panes in split screen (Settings): up to four, each can be split again.
+- Open a page beside on your other device (page menu).
+- Updates show what's new: the update dialog and Settings › Updates list the changes of every
+  version the update brings, also skipped ones (Android too).
+- .n0te files open with n0te on Android ("Öffnen mit"); a .n0te file opened while n0te runs goes to
+  the open window instead of a second one (Windows, Linux).
+
+### Changed
+
+- Guests appear (and "… ist dazugekommen" shows) only once they actually open the notebook, not
+  when they merely start n0te; guest lists are right at once on every device.
+- Following glides smoothly instead of jumping and never fights your hand.
+- Shared web page much faster: up to 30 pictures a second, rougher while scrolling and sharp after,
+  only the changed parts while typing (on a local network a change reaches the guest in a few ms
+  instead of about 50 ms).
+- Guests with write rights type freely in a shared page (not clipboard keys or browser commands)
+  and paste from their own clipboard; a guest's tap into a field brings up their keyboard, not the
+  owner's. "Gäste dürfen tippen" can be switched off per page.
+- Shared web page: a small "Geteilt" badge (it shows who is typing) instead of the red frame and
+  banner.
+- Split screen: no chips over the pages — a tap on the divider shows them.
+- Import dialog in the middle; folder choice with a search, "Zuletzt verwendet" and a folder tree.
+- Library: long folder names no longer squeeze "+ Ordner"; folder tiles one height, notebooks a
+  section of their own.
+- Fill treats shapes with small gaps, dashed outlines and shapes of several strokes as closed;
+  dropping onto a line fills the area beside it.
+
+### Fixed
+
+- Windows: the on-screen keyboard no longer pushes n0te up; it lies over the bottom edge and the
+  window stays put (also with the browser).
+- Windows: beside the browser the pen bar stays where it is; no more slow flicker.
+- Windows: a big turned picture is drawn in one piece; its frame and knob turn along.
+- Windows: a deleted picture vanishes at once.
+- "Holen" works right after a guest joins and to new pages.
+- Stalled connections heal themselves ("Verbindung … wird wiederhergestellt") — a guest's view no
+  longer freezes until a restart.
+- Recolouring a selection no longer changes the pen's colour.
+- Swiping across the colours switches the palette again (Android), now on n0te Tablet too.
+- The outline marks the page jumped to, also when zoomed far out.
+- Copying a selection "to the laptop" only reached a Linux laptop with n0bridge; "Senden" reaches
+  any of your devices.
+
+### Known issues
+
+- Windows-only parts (touch keyboard, WebView2, pen holds, big turned pictures) are checked by CI
+  and type checks; they were not tried on a Windows device before this release.
+
 ## [0.48.0] - 2026-12-08
 
 Wishes after 0.47: a bar you arrange yourself, presenting as large as the screen allows, the
