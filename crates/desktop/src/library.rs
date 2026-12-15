@@ -1624,11 +1624,33 @@ pub fn pdf_panel<'a>(pdfs: &'a [(PathBuf, SystemTime)], title: &'a str) -> Eleme
     container(list).padding(18).width(Length::Fill).max_width(900).style(theme::panel).into()
 }
 
-/// A page on the export's map: its shape (upright, landscape, a board) and number, filled in the
-/// accent when picked.
-fn map_tile<'a>(node: &str, spec: &n0te_core::notebook::SheetSpec, label: String, on: bool, small: bool) -> Element<'a, Message> {
-    let k = if small { 0.85 } else { 1.0 };
-    let (w, h) = if spec.is_board() { (58.0, 40.0) } else if spec.width > spec.height { (48.0, 34.0) } else { (34.0, 46.0) };
+/// A page on the export's map: its picture in its shape with its number in the corner, framed in
+/// the accent when picked. A board, or a page in a folded group (not laid out, no picture): its
+/// shape and number, filled in the accent when picked.
+fn map_tile<'a>(o: &'a Open, node: &str, spec: &n0te_core::notebook::SheetSpec, label: String, on: bool, small: bool) -> Element<'a, Message> {
+    let k = if small { 0.8 } else { 1.0 };
+    let laid = if spec.is_board() { None } else { o.pages.pages.iter().position(|p| p.placed.node == node) };
+    if let Some(i) = laid {
+        let w = (if spec.width > spec.height { 74.0 } else { 52.0 }) * k;
+        let corner = container(text(label).font(theme::MONO).size(9).color(if on { theme::p().on_accent } else { Color::from_rgb8(0x55, 0x55, 0x5C) }))
+            .padding([1, 3])
+            .style(move |_: &Theme| container::Style {
+                background: Some((if on { theme::p().accent } else { Color { a: 0.85, ..Color::WHITE } }).into()),
+                border: Border { radius: 3.0.into(), ..Default::default() },
+                ..Default::default()
+            });
+        let face = stack![crate::pages::thumb(&o.pages, i, w, on), container(corner).align_bottom(Length::Fill).align_left(Length::Fill).padding(2)];
+        return button(face)
+            .padding(0)
+            .on_press(Message::TogglePick(node.to_string()))
+            .style(|_: &Theme, status| button::Style {
+                // Hovered: a veil over the picture, so the tile answers the pointer.
+                background: matches!(status, button::Status::Hovered).then(|| theme::alpha(theme::p().accent, 0.12).into()),
+                ..Default::default()
+            })
+            .into();
+    }
+    let (w, h) = if spec.is_board() { (84.0, 58.0) } else if spec.width > spec.height { (74.0, 52.0) } else { (52.0, 74.0) };
     let words = text(label).font(theme::MONO).size(10).color(if on { theme::p().on_accent } else { Color::from_rgb8(0x55, 0x55, 0x5C) });
     button(container(words).center(Length::Fill))
         .padding(0)
@@ -1686,11 +1708,11 @@ pub fn export_dialog<'a>(o: &'a Open, picked: &'a HashSet<String>, mode: ExportW
                     number += 1;
                     let mut line = row![].spacing(6).align_y(Alignment::Center);
                     for (i, side) in left.iter().enumerate().rev() {
-                        line = line.push(map_tile(&side.node, &side.spec, format!("L{}", i + 1), picked.contains(&side.node), true));
+                        line = line.push(map_tile(o, &side.node, &side.spec, format!("L{}", i + 1), picked.contains(&side.node), true));
                     }
-                    line = line.push(map_tile(&node, &spec, format!("{number:02}"), picked.contains(&node), false));
+                    line = line.push(map_tile(o, &node, &spec, format!("{number:02}"), picked.contains(&node), false));
                     for (i, side) in right.iter().enumerate() {
-                        line = line.push(map_tile(&side.node, &side.spec, format!("R{}", i + 1), picked.contains(&side.node), true));
+                        line = line.push(map_tile(o, &side.node, &side.spec, format!("R{}", i + 1), picked.contains(&side.node), true));
                     }
                     map = map.push(line);
                 }

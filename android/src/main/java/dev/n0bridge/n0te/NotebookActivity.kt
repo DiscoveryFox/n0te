@@ -2605,7 +2605,7 @@ class NotebookActivity : ComponentActivity() {
         /** Pages picked in the dialog (main pages and side pages each on their own), in notebook order. */
         fun exportPicked(rows: List<FfiOutlineRow.Sheet>, picked: Set<String>, toLaptop: Boolean) {
             pagePicker = null
-            val ids = rows.flatMap { r -> r.left.reversed().map { it.sheetId } + r.sheetId + r.right.map { it.sheetId } }.filter { it in picked }
+            val ids = pickedInOrder(rows, picked)
             if (ids.isEmpty()) return flash("Keine Seite ausgewählt")
             exportIds(ids, if (ids.size == 1) "-1-Seite" else "-${ids.size}-Seiten", toLaptop)
         }
@@ -3259,7 +3259,7 @@ class NotebookActivity : ComponentActivity() {
                             SmallChoice("Am Ende", sidesAtEnd) { sidesAtEnd = true; Settings.set("export_sides_at_end", true) }
                         }
                         // What the PDF will hold, before it is shared: its pages in their order, how many, formats.
-                        if (scope == "pick") Text("Die Vorschau zeigt „Seiten wählen …“: dort die Seiten antippen.", color = Ui.Muted, fontSize = 12.sp)
+                        if (scope == "pick") Text("Unter „Seiten wählen …“ die Seiten antippen; die Vorschau dort zeigt, was ins PDF kommt.", color = Ui.Muted, fontSize = 12.sp)
                         else ExportPreview(scope == "all", sidesAtEnd)
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                             // Only worth saying where the screen is dark.
@@ -3301,33 +3301,15 @@ class NotebookActivity : ComponentActivity() {
         @Composable
         fun ExportPreview(all: Boolean, sidesAtEnd: Boolean) {
             val m = model ?: return
-            var ids by remember { mutableStateOf<List<String>?>(null) }
+            // The pages in the PDF's order and every page's format and place (also in folded groups).
+            var shown by remember { mutableStateOf<Pair<List<String>, PageFacts>?>(null) }
             androidx.compose.runtime.LaunchedEffect(all, sidesAtEnd) {
                 val sel = if (all) null else view.currentSheet()?.let { cur -> m.placed.filter { it.mainNode == cur.node }.map { it.sheetId } } ?: emptyList()
-                ids = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { m.nb.exportList(sel, sidesAtEnd) }.getOrNull() }
+                shown = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { m.nb.exportList(sel, sidesAtEnd) to pageFacts(m.nb.outline(true)) }.getOrNull() }
             }
-            val list = ids ?: return
-            val byId = m.placed.associateBy { it.sheetId }
-            val formats = list.mapNotNull { byId[it] }.map { if (it.isBoard) "Board" else Formats.describe(it.spec.width, it.spec.height) }.distinct()
-            val facts = listOf(if (list.size == 1) "1 Seite" else "${list.size} Seiten") + formats + "mit Papier und PDF-Seiten wie im Notizbuch"
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Caption("Vorschau")
-                    Text(Voice.cased(facts.joinToString(" · ")), color = Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont, maxLines = 2, modifier = Modifier.padding(start = 10.dp))
-                }
-                Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
-                    list.take(60).forEachIndexed { k, id ->
-                        val p = byId[id]
-                        val aspect = p?.let { if (it.isBoard) 0.75f else (it.spec.height / it.spec.width.coerceAtLeast(1f)).coerceIn(0.3f, 1.8f) } ?: 1.414f
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Box(Modifier.size(44.dp, (44 * aspect).dp).clip(RoundedCornerShape(3.dp)).background(Color.White).border(1.dp, Ui.Border, RoundedCornerShape(3.dp)), contentAlignment = Alignment.Center) {
-                                Text(p?.label ?: "", color = Color(0xFF777777), fontSize = 11.sp, maxLines = 1)
-                            }
-                            Text("${k + 1}.", color = Ui.Muted, fontSize = 10.sp)
-                        }
-                    }
-                }
-            }
+            androidx.compose.runtime.DisposableEffect(Unit) { onDispose { dropPreviewPictures() } }
+            val (list, facts) = shown ?: return
+            PdfPreview(list, facts)
         }
 
         @Composable
@@ -4058,8 +4040,8 @@ class NotebookActivity : ComponentActivity() {
          * and right, boards wide, groups as a line; a tap picks or drops one.
          */
         @Composable
-        fun PageMap(numbered: List<Pair<FfiOutlineRow, Int>>, picked: MutableList<String>) {
-            LazyColumn(Modifier.fillMaxWidth().height(420.dp).padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        fun PageMap(numbered: List<Pair<FfiOutlineRow, Int>>, picked: MutableList<String>, modifier: Modifier = Modifier) {
+            LazyColumn(modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 items(numbered, key = { (r, _) -> when (r) { is FfiOutlineRow.Group -> r.node; is FfiOutlineRow.Sheet -> r.node } }) { (r, n) ->
                     when (r) {
                         is FfiOutlineRow.Group -> Text(r.title, color = Ui.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -4074,20 +4056,79 @@ class NotebookActivity : ComponentActivity() {
             }
         }
 
-        /** A page on the map: its shape (upright, landscape, a board), its number, filled when picked. */
+        /**
+         * A page on the map: its picture in its shape (upright, landscape, a board), its number
+         * in the corner; picked: framed and the number filled.
+         */
         @Composable
         fun MapTile(id: String, spec: uniffi.n0te_ffi.FfiSheetSpec, label: String, picked: MutableList<String>, small: Boolean) {
             val on = id in picked
-            val k = if (small) 0.85f else 1f
+            val k = if (small) 0.8f else 1f
+            val board = spec.width <= 0f || spec.height <= 0f
             val (w, h) = when {
-                spec.width <= 0f -> 58f to 40f
-                spec.width > spec.height -> 48f to 34f
-                else -> 34f to 46f
+                board -> 84f to 58f
+                spec.width > spec.height -> 74f to 52f
+                else -> 52f to 74f
             }
-            Box(Modifier.size((w * k).dp, (h * k).dp).clip(RoundedCornerShape(4.dp)).background(if (on) Ui.Red else Ui.Paper)
-                .border(1.dp, if (on) Ui.Red else Ui.Border, RoundedCornerShape(4.dp)).clickable { if (on) picked.remove(id) else picked.add(id) },
+            // Drawn at the main tile's size (side tiles shown a bit smaller), one picture per page.
+            val px = with(androidx.compose.ui.platform.LocalDensity.current) { w.dp.roundToPx() }.coerceAtLeast(8)
+            val shape = RoundedCornerShape(4.dp)
+            Box(Modifier.size((w * k).dp, (h * k).dp).clip(shape).background(if (board) Ui.Elevated else Ui.Paper)
+                .border(if (on) 2.5.dp else 1.dp, if (on) Ui.Red else Ui.Border, shape).clickable { if (on) picked.remove(id) else picked.add(id) },
                 contentAlignment = Alignment.Center) {
-                Text(label, color = if (on) Ui.OnAccent else Color(0xFF55555C), fontSize = 10.sp, fontFamily = Type.Mono, maxLines = 1)
+                val img = if (board) null else sheetImage(id, false, px, "map:$id")
+                if (img != null) androidx.compose.foundation.Image(img, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop, alignment = Alignment.TopCenter)
+                else if (board) GlyphIcon(Glyph.BOARD, Ui.Muted, 18.dp)
+                Text(label, color = if (on) Ui.OnAccent else Color(0xFF55555C), fontSize = 9.sp, fontFamily = Type.Mono, maxLines = 1,
+                    modifier = Modifier.align(Alignment.BottomStart).background(if (on) Ui.Red else Color.White.copy(alpha = 0.85f), RoundedCornerShape(topEnd = 4.dp))
+                        .padding(horizontal = 3.dp, vertical = 1.dp))
+            }
+        }
+
+        /** The preview's own pictures go when it closes (the outline keeps its own). */
+        fun dropPreviewPictures() {
+            thumbs.keys.removeAll { it.startsWith("map:") || it.startsWith("pdf:") }
+        }
+
+        /**
+         * What an export holds, before it is shared: how many pages, their formats, and the pages
+         * themselves in the PDF's order as pictures ("1. 3 L1" under each). Lazy: a long
+         * notebook draws only the pictures in view.
+         */
+        @Composable
+        fun PdfPreview(ids: List<String>, facts: PageFacts) {
+            val formats = ids.mapNotNull { facts.spec[it] }.map { it.width to it.height }.distinct()
+                .map { (w, h) -> if (w <= 0f || h <= 0f) "Board" else Formats.describe(w, h) }.distinct()
+            val head = listOf(if (ids.size == 1) "1 Seite" else "${ids.size} Seiten") + formats + "mit Papier und PDF-Seiten wie im Notizbuch"
+            val px = with(androidx.compose.ui.platform.LocalDensity.current) { 54.dp.roundToPx() }.coerceAtLeast(8)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Caption("Vorschau")
+                    Text(Voice.cased(if (ids.isEmpty()) "Keine Seite gewählt" else head.joinToString(" · ")), color = Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont, maxLines = 2,
+                        modifier = Modifier.padding(start = 10.dp))
+                }
+                if (ids.isNotEmpty()) androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
+                    items(ids.withIndex().toList(), key = { it.value }) { (k, id) ->
+                        val s = facts.spec[id]
+                        val board = s != null && (s.width <= 0f || s.height <= 0f)
+                        val aspect = when {
+                            s == null -> 1.414f
+                            board -> 0.75f
+                            else -> (s.height / s.width).coerceIn(0.3f, 1.8f)
+                        }
+                        val place = facts.label[id] ?: ""
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            val shape = RoundedCornerShape(3.dp)
+                            Box(Modifier.size(54.dp, (54 * aspect).dp).clip(shape).background(if (board) Ui.Elevated else Ui.Paper).border(1.dp, Ui.Border, shape), contentAlignment = Alignment.Center) {
+                                val img = if (s == null || board) null else sheetImage(id, false, px, "pdf:$id")
+                                if (img != null) androidx.compose.foundation.Image(img, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop, alignment = Alignment.TopCenter)
+                                else if (board) GlyphIcon(Glyph.BOARD, Ui.Muted, 20.dp)
+                                else Text(place, color = Color(0xFF777777), fontSize = 11.sp, maxLines = 1)
+                            }
+                            Text("${k + 1}. $place", color = Ui.Muted, fontSize = 10.sp, maxLines = 1, modifier = Modifier.padding(top = 3.dp))
+                        }
+                    }
+                }
             }
         }
 
@@ -4101,8 +4142,9 @@ class NotebookActivity : ComponentActivity() {
                     view.currentSheet()?.let { cur -> sheets.firstOrNull { it.node == cur.node || it.left.any { s -> s.node == cur.node } || it.right.any { s -> s.node == cur.node } }?.let { l += rowIds(it) } }
                 }
             }
+            androidx.compose.runtime.DisposableEffect(Unit) { onDispose { dropPreviewPictures() } }
             Dialog(onDismissRequest = { pagePicker = null }) {
-                Column(Modifier.width(460.dp).panel().padding(vertical = 14.dp)) {
+                Column(Modifier.width(580.dp).panel().padding(vertical = 14.dp)) {
                     // The map shows where the pages lie (side pages left and right of theirs, boards);
                     // the list names them.
                     var asMap by remember { mutableStateOf(true) }
@@ -4119,9 +4161,10 @@ class NotebookActivity : ComponentActivity() {
                     }
                     var number = 0
                     val numbered = rows.map { r -> if (r is FfiOutlineRow.Sheet) { number++; r to number } else r to 0 }
-                    if (asMap) PageMap(numbered, picked)
-                    // As tall as fits a low window (another app beside or below it), at most 420.
-                    else LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 420.dp).padding(vertical = 6.dp)) {
+                    // As tall as fits a low window (another app beside or below it), at most 380
+                    // (the preview below needs its room).
+                    if (asMap) PageMap(numbered, picked, Modifier.weight(1f, fill = false).heightIn(max = 380.dp))
+                    else LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 380.dp).padding(vertical = 6.dp)) {
                         items(numbered, key = { (r, _) -> when (r) { is FfiOutlineRow.Group -> r.node; is FfiOutlineRow.Sheet -> r.node } }) { (r, n) ->
                             when (r) {
                                 is FfiOutlineRow.Group -> {
@@ -4174,9 +4217,20 @@ class NotebookActivity : ComponentActivity() {
                         }
                     }
                     val pickedSet = picked.toSet()
-                    val total = pickedSet.size
-                    Text(if (total == 0) "Keine Seite gewählt" else if (total == 1) "1 Seite" else "$total Seiten", color = Ui.Muted, fontSize = 12.sp,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                    // The PDF as it will be: the picked pages in its order (side pages where the
+                    // export dialog put them), as pictures, with how many and which formats.
+                    val m = model
+                    val facts = remember(rows) { pageFacts(rows) }
+                    val inOrder = pickedInOrder(rows, pickedSet)
+                    var order by remember { mutableStateOf(inOrder) }
+                    androidx.compose.runtime.LaunchedEffect(inOrder) {
+                        order = if (m == null || inOrder.isEmpty()) inOrder
+                        else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { m.nb.exportList(inOrder, Settings.exportSidesAtEnd) }.getOrNull() } ?: inOrder
+                    }
+                    Box(Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(1.dp).background(Ui.Border))
+                    Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 8.dp)) { PdfPreview(order, facts) }
+                    // Only worth saying where the screen is dark.
+                    if (Ui.theme.dark) Text("Die Seiten bleiben im PDF weiß.", color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 6.dp))
                     Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Btn("Abbrechen", BtnKind.QUIET) { pagePicker = null }
                         Spacer(Modifier.weight(1f))
@@ -4699,41 +4753,50 @@ class NotebookActivity : ComponentActivity() {
         /** Small pictures of pages, drawn anew when their page changes. */
         val thumbs = HashMap<String, Pair<Int, androidx.compose.ui.graphics.ImageBitmap>>()
 
-        /** A page as a little picture [w] wide (a board: its icon). */
+        /**
+         * The picture of page [sheetId], [px] pixels wide, drawn as time allows (null: a board,
+         * a page not laid out, or not drawn yet). Kept under [key]: one size per key, so places
+         * showing a page at another size at the same time use their own key ("pdf:…").
+         */
         @Composable
-        fun PageThumb(r: FfiOutlineRow.Sheet, w: androidx.compose.ui.unit.Dp, current: Boolean = false, box: Boolean = false, boxRatio: Float = 1.3f,
-                      boxAlign: Alignment = Alignment.Center, overlay: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit = {}) {
+        fun sheetImage(sheetId: String, board: Boolean, px: Int, key: String = sheetId): androidx.compose.ui.graphics.ImageBitmap? {
             @Suppress("UNUSED_VARIABLE") val t = tick
             // Read so a page that loaded (or changed) since gets its picture (just this page's).
-            @Suppress("UNUSED_VARIABLE") val changes = pageVersions[r.sheetId]
+            @Suppress("UNUSED_VARIABLE") val changes = pageVersions[sheetId]
             @Suppress("UNUSED_VARIABLE") val due = thumbTick
-            val density = androidx.compose.ui.platform.LocalDensity.current
-            val px = with(density) { w.roundToPx() }.coerceAtLeast(8)
-            val board = r.spec.width <= 0f
-            val aspect = if (board) 0.75f else (r.spec.height / r.spec.width).coerceIn(0.3f, 3f)
-            val st = model?.sheets?.get(r.sheetId)
-            val version = st?.version ?: -1
-            val img = remember(r.sheetId, version, px, rows, due) {
-                val had = thumbs[r.sheetId]?.takeIf { it.second.width == px && version >= 0 }
+            val version = model?.sheets?.get(sheetId)?.version ?: -1
+            return remember(sheetId, version, px, rows, due) {
+                val had = thumbs[key]?.takeIf { it.second.width == px && version >= 0 }
                 when {
                     had != null && had.first == version -> had.second
                     // Just changed (being written on): the picture it had for a while longer, drawn
                     // anew once the pen rests (drawing a page here takes a while on a full one).
-                    had != null && thumbHeldBack(r.sheetId) -> had.second
+                    had != null && thumbHeldBack(sheetId) -> had.second
                     board -> null
                     // Many to draw at once (the outline opening): a few per frame, the rest next.
                     !thumbTimeLeft() -> { thumbNextFrame(); had?.second }
                     else -> {
                         val t0 = android.os.SystemClock.uptimeMillis()
-                        view.pageThumb(r.sheetId, px)?.asImageBitmap()?.also {
+                        view.pageThumb(sheetId, px)?.asImageBitmap()?.also {
                             val now = android.os.SystemClock.uptimeMillis()
                             thumbSpent += now - t0
-                            thumbDrawnAt[r.sheetId] = now
-                            if (model?.sheets?.get(r.sheetId)?.handle != null) thumbs[r.sheetId] = version to it
+                            thumbDrawnAt[sheetId] = now
+                            if (model?.sheets?.get(sheetId)?.handle != null) thumbs[key] = version to it
                         }
                     }
                 }
             }
+        }
+
+        /** A page as a little picture [w] wide (a board: its icon). */
+        @Composable
+        fun PageThumb(r: FfiOutlineRow.Sheet, w: androidx.compose.ui.unit.Dp, current: Boolean = false, box: Boolean = false, boxRatio: Float = 1.3f,
+                      boxAlign: Alignment = Alignment.Center, overlay: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit = {}) {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val px = with(density) { w.roundToPx() }.coerceAtLeast(8)
+            val board = r.spec.width <= 0f
+            val aspect = if (board) 0.75f else (r.spec.height / r.spec.width).coerceIn(0.3f, 3f)
+            val img = sheetImage(r.sheetId, board, px)
             val shape = RoundedCornerShape(3.dp)
             // In a list: always the same upright box (rows keep one height), the page fitted in.
             val (bw, bh) = if (box) w to w * boxRatio else w to w * aspect
