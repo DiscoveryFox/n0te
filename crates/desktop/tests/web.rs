@@ -624,3 +624,148 @@ fn the_browser_opens_from_plus_takes_addresses_and_suggests_pages_seen() {
     let p = split_of(&h).web.as_ref().unwrap();
     assert_eq!((p.tab_count(), p.at, p.editing.as_deref()), (2, 1, Some("")));
 }
+
+/// Whether the page's own picture is red (a red mark) at (`x`, `y`) page px.
+fn red_at(s: &web::State, x: f32, y: f32) -> bool {
+    s.frame.as_ref().and_then(|f| f.pixel((x * f.info.scale) as u32, (y * f.info.scale) as u32)).is_some_and(|p| p[0] > 190 && p[1] < 120 && p[2] < 120)
+}
+
+/// Where the page's picture is red (for a failing test's message).
+fn where_red(s: &web::State) -> String {
+    let Some(f) = s.frame.as_ref() else { return "no picture".into() };
+    let mut out = format!("{:?}; red:", f.info);
+    let mut n = 0;
+    for y in (0..f.info.height).step_by(2) {
+        for x in (0..f.info.width).step_by(2) {
+            if f.pixel(x, y).is_some_and(|p| p[0] > 190 && p[1] < 120 && p[2] < 120) {
+                n += 1;
+                if n < 12 {
+                    out += &format!(" ({x},{y})");
+                }
+            }
+        }
+    }
+    format!("{out} … {n} in all")
+}
+
+/// A drag of the mouse over the page card from `a` to `b` (card px), in steps.
+fn drag(h: &mut Harness, card: Rectangle, a: (f32, f32), b: (f32, f32)) {
+    h.press_at(Point::new(card.x + a.0, card.y + a.1));
+    for i in 1..=8 {
+        let t = i as f32 / 8.0;
+        h.move_to(Point::new(card.x + a.0 + (b.0 - a.0) * t, card.y + a.1 + (b.1 - a.1) * t));
+    }
+    h.release();
+}
+
+#[test]
+fn marking_draws_into_the_page_scrolls_with_it_clicks_nothing_and_goes_with_the_address() {
+    if !engine_here() {
+        return;
+    }
+    let url = serve();
+    let mut h = notebook("pane-mark");
+    h.message(Message::OpenLink(LinkHit::Uri(url.clone())));
+    h.events(&[]);
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=;y=0" && s.frame.as_ref().is_some_and(|f| !f.is_blank())), "{:?}", page_of(&h).title());
+    // "Markieren": the strip under the bar (how, the colours, clear, end).
+    click_on(&mut h, pane::id("mark"));
+    assert!(split_of(&h).web.as_ref().unwrap().marking.is_some(), "marking");
+    h.events(&[]);
+    for what in ["mark-marker", "mark-pen", "mark-laser", "mark-colour-0", "mark-colour-4", "mark-clear", "mark-end"] {
+        assert!(h.bounds_of(pane::id(what)).is_some(), "{what} in the strip");
+    }
+    // A red pen, across the field and the link (neither is used: no focus, no new page).
+    click_on(&mut h, pane::id("mark-pen"));
+    click_on(&mut h, pane::id("mark-colour-1"));
+    let card = h.bounds_of(pane::page_id()).unwrap();
+    drag(&mut h, card, (60.0, 120.0), (420.0, 120.0));
+    // At once over the page (n0te draws it), then in the page's own picture.
+    let (rgba, _) = h.frame_rgba();
+    let px = pixel(&rgba, 1600.0, card.x + 380.0, card.y + 120.0);
+    assert!(px[0] > 190 && px[2] < 140, "the stroke shows at once: {px:?}");
+    assert!(page_of(&h).wait_until(WAIT, |s| red_at(s, 380.0, 120.0)), "the stroke is in the page: {}", where_red(&page_of(&h).state()));
+    drag(&mut h, card, (60.0, 215.0), (420.0, 215.0));
+    assert!(page_of(&h).wait_until(WAIT, |s| red_at(s, 380.0, 215.0)), "the second one too");
+    std::thread::sleep(Duration::from_millis(400));
+    let s = page_of(&h).state();
+    assert_eq!((s.title.as_str(), s.url.as_str(), s.editable), ("v=;y=0", url.as_str(), false), "nothing was clicked or typed into");
+    // It is part of the page: it scrolls with it.
+    page_of(&h).input(WebInput::Wheel { x: 300.0, y: 300.0, dx: 0.0, dy: 40.0, mods: Mods::NONE });
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title.starts_with("v=;y=") && !s.title.ends_with("y=0")), "{:?}", page_of(&h).title());
+    // (The page settles where the engine's scrolling ends.)
+    std::thread::sleep(Duration::from_millis(600));
+    let dy: f32 = page_of(&h).title().trim_start_matches("v=;y=").parse().unwrap();
+    assert!((20.0..=200.0).contains(&dy), "scrolled by {dy}");
+    let (a, b) = (120.0 - dy, 215.0 - dy);
+    assert!(page_of(&h).wait_until(WAIT, |s| (a < 4.0 || red_at(s, 380.0, a)) && red_at(s, 380.0, b) && !red_at(s, 380.0, 215.0) && !red_at(s, 380.0, 120.0)), "moved up with the page by {dy}: {}", where_red(&page_of(&h).state()));
+    // "Alle löschen".
+    click_on(&mut h, pane::id("mark-clear"));
+    assert!(page_of(&h).wait_until(WAIT, |s| !red_at(s, 380.0, a.max(4.0)) && !red_at(s, 380.0, b)), "cleared");
+    page_of(&h).input(WebInput::Wheel { x: 300.0, y: 300.0, dx: 0.0, dy: -4000.0, mods: Mods::NONE });
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=;y=0"), "back at the top: {:?}", page_of(&h).title());
+
+    // The laser fades by itself.
+    click_on(&mut h, pane::id("mark-laser"));
+    drag(&mut h, card, (60.0, 300.0), (420.0, 300.0));
+    assert!(page_of(&h).wait_until(WAIT, |s| red_at(s, 380.0, 300.0)), "the laser in the page");
+    assert!(page_of(&h).wait_until(Duration::from_secs(6), |s| !red_at(s, 380.0, 300.0)), "and gone a moment later");
+
+    // Another address (here within the page): the marks go.
+    click_on(&mut h, pane::id("mark-pen"));
+    drag(&mut h, card, (60.0, 300.0), (420.0, 300.0));
+    assert!(page_of(&h).wait_until(WAIT, |s| red_at(s, 380.0, 300.0)));
+    assert!(page_of(&h).navigate(&format!("{url}#weiter")));
+    assert!(page_of(&h).wait_until(WAIT, |s| s.url.ends_with("#weiter")), "{:?}", page_of(&h).url());
+    h.message(Message::Web(Msg::Changed));
+    assert!(page_of(&h).wait_until(WAIT, |s| !red_at(s, 380.0, 300.0)), "gone with the address");
+
+    // Esc ends marking; the mouse uses the page again.
+    h.press(iced::keyboard::key::Named::Escape);
+    assert!(split_of(&h).web.as_ref().unwrap().marking.is_none(), "marking ended");
+    h.events(&[]);
+    assert!(h.bounds_of(pane::id("mark-clear")).is_none(), "the strip went");
+}
+
+#[test]
+fn a_writers_marks_go_into_the_shared_page_a_readers_dont() {
+    use n0te_core::webmark::{COLOURS, MarkKind, WebMark};
+    use n0te_desktop::live::{Guest, LiveEvent};
+    if !engine_here() {
+        return;
+    }
+    let url = serve();
+    let mut h = notebook("pane-mark-guests");
+    h.message(Message::OpenLink(LinkHit::Uri(url.clone())));
+    h.events(&[]);
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=;y=0" && s.frame.as_ref().is_some_and(|f| !f.is_blank())));
+    let nb = split_of(&h).panes[0].id.clone();
+    let guest = |device: &str, write: bool| Guest { invite: "inv".into(), notebook: nb.clone(), name: device.into(), device: device.into(), write };
+    h.app.guests = vec![guest("writer", true), guest("reader", false)];
+    h.app.settings.web_share_ok = true;
+    let line = |y: f32, done: bool| WebMark::Draw { stroke: 1, kind: MarkKind::Pen, colour: COLOURS[1], points: vec![[60.0, y], [240.0, y], [420.0, y]], done };
+    let send = |h: &mut Harness, who: &str, mark: WebMark| h.message(Message::Live(LiveEvent::WebMark { notebook: nb.clone(), guest: who.into(), mark }));
+    // Not shared: nothing goes in.
+    send(&mut h, "writer", line(120.0, true));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!red_at(&page_of(&h).state(), 380.0, 120.0), "not shared");
+    click_on(&mut h, pane::id("share"));
+    assert!(split_of(&h).web.as_ref().unwrap().sharing.is_some());
+    // The writer's stroke (in pieces, the end last), then the reader's.
+    send(&mut h, "writer", line(120.0, false));
+    send(&mut h, "writer", WebMark::Draw { stroke: 1, kind: MarkKind::Pen, colour: COLOURS[1], points: vec![], done: true });
+    assert!(page_of(&h).wait_until(WAIT, |s| red_at(s, 380.0, 120.0)), "the writer's mark in the page");
+    send(&mut h, "reader", line(300.0, true));
+    send(&mut h, "writer", WebMark::Draw { stroke: 2, kind: MarkKind::Pen, colour: COLOURS[1], points: vec![[60.0, 200.0], [420.0, 200.0]], done: true });
+    assert!(page_of(&h).wait_until(WAIT, |s| red_at(s, 380.0, 200.0)), "the writer's next one");
+    assert!(!red_at(&page_of(&h).state(), 380.0, 300.0), "not the reader's");
+    // The writer clears its own; the owner's stay.
+    click_on(&mut h, pane::id("mark"));
+    click_on(&mut h, pane::id("mark-pen"));
+    click_on(&mut h, pane::id("mark-colour-1"));
+    let card = h.bounds_of(pane::page_id()).unwrap();
+    drag(&mut h, card, (60.0, 400.0), (420.0, 400.0));
+    assert!(page_of(&h).wait_until(WAIT, |s| red_at(s, 380.0, 400.0)), "the owner's");
+    send(&mut h, "writer", WebMark::Clear);
+    assert!(page_of(&h).wait_until(WAIT, |s| !red_at(s, 380.0, 120.0) && !red_at(s, 380.0, 200.0) && red_at(s, 380.0, 400.0)), "the writer's went, the owner's stayed");
+}

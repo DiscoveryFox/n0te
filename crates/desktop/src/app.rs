@@ -3465,7 +3465,7 @@ impl App {
             LiveEvent::Cloud => return crate::cloud_ui::refresh(),
             LiveEvent::Disconnected => self.sync = None,
             // A shared web page (shared_page.rs).
-            e @ (LiveEvent::WebShare { .. } | LiveEvent::WebFrame { .. } | LiveEvent::WebInput { .. } | LiveEvent::WebState { .. } | LiveEvent::WebTiles { .. } | LiveEvent::WebWhole { .. }) => return crate::shared_page::on_live(self, e),
+            e @ (LiveEvent::WebShare { .. } | LiveEvent::WebFrame { .. } | LiveEvent::WebInput { .. } | LiveEvent::WebState { .. } | LiveEvent::WebTiles { .. } | LiveEvent::WebWhole { .. } | LiveEvent::WebMark { .. }) => return crate::shared_page::on_live(self, e),
         }
         Task::none()
     }

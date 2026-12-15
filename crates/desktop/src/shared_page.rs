@@ -17,6 +17,7 @@ use iced::advanced::widget::{self, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, mouse};
 use iced::widget::{Space, button, column, container, image, row, text, text_input};
 use iced::{Alignment, Border, Color, Element, Event, Length, Padding, Point, Rectangle, Size, Task, Theme};
+use n0te_core::webmark::{self, MarkKind, WebMark};
 use n0te_core::webshare::{self, Button, Key, Mods, Phase, WebInput};
 
 use crate::app::{App, Message, Screen};
@@ -55,7 +56,16 @@ pub struct Viewer {
     /// The owner lets guests type (else the field goes), who typed a moment ago (a name).
     pub typing: bool,
     pub typist: String,
+    /// Marking the page with the pen (write rights), while on; how it marked last.
+    pub marking: Option<crate::web::pane::Marking>,
+    pub mark_look: (MarkKind, u32),
+    /// Marks sent to the owner so far, and the last one (the tests look).
+    pub marks: u64,
+    pub last_mark: Option<WebMark>,
 }
+
+/// How long a guest's own stroke shows over the picture (the owner's picture has it by then).
+pub const TAIL: std::time::Duration = std::time::Duration::from_millis(900);
 
 /// A picture as it came: whole, or changed parts over picture `base`.
 #[derive(Debug, Clone)]
@@ -132,6 +142,14 @@ pub enum Msg {
     Open(String),
     /// Pictures of share `id` painted (the picture as it is now), or not.
     Decoded(u64, Option<Canvas>),
+    /// "Markieren" on or off (write rights): the pen (the mouse, a finger) marks the page.
+    Mark(bool),
+    MarkKind(MarkKind),
+    MarkColour(u32),
+    /// "Meine löschen": this guest's marks off the page.
+    ClearMine,
+    /// Marking at a point of the page (page px).
+    Draw(Phase, f32, f32),
 }
 
 fn send(app: &App, args: &[String]) {
@@ -168,7 +186,7 @@ fn open(app: &mut App, nb: String, share: Heard) {
     }
     app.shared.closed.remove(&share.id);
     send(app, &["web-watch".into(), nb.clone(), "1".into()]);
-    app.shared.viewer = Some(Viewer { notebook: nb, share, picture: None, typed: String::new(), sent: 0, last: None, decoding: false, waiting: Vec::new(), canvas: None, typing: true, typist: String::new() });
+    app.shared.viewer = Some(Viewer { notebook: nb, share, picture: None, typed: String::new(), sent: 0, last: None, decoding: false, waiting: Vec::new(), canvas: None, typing: true, typist: String::new(), marking: None, mark_look: (MarkKind::Marker, webmark::COLOURS[0]), marks: 0, last_mark: None });
 }
 
 fn close(app: &mut App) {
@@ -228,6 +246,8 @@ pub fn on_live(app: &mut App, e: LiveEvent) -> Task<Message> {
         LiveEvent::WebWhole { notebook, on } => app.web_whole(&notebook, on),
         // The owner's side (input for this app's shared pane): the browser pane takes it.
         LiveEvent::WebInput { notebook, guest, input } => app.guest_input(&notebook, &guest, input),
+        // A guest's mark on it (checked by the service): into the page.
+        LiveEvent::WebMark { notebook, guest, mark } => app.guest_mark(&notebook, &guest, mark),
         // The owner's word on the page: may we type, who typed, whose field has the focus (ours:
         // the field takes the keys, the on-screen keyboard may come).
         LiveEvent::WebState { notebook, id, typing, field, typist } => {
@@ -283,7 +303,56 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             send(app, &["web-input".into(), nb, serde_json::to_string(&i).unwrap_or_default()]);
         }
     };
+    let mark = |app: &mut App, marks: Vec<WebMark>| {
+        let Some(v) = app.shared.viewer.as_mut() else { return };
+        let nb = v.notebook.clone();
+        let json: Vec<String> = marks.iter().map(|m| serde_json::to_string(m).unwrap_or_default()).collect();
+        v.marks += marks.len() as u64;
+        if let Some(m) = marks.into_iter().last() {
+            v.last_mark = Some(m);
+        }
+        for j in json {
+            send(app, &["web-mark".into(), nb.clone(), j]);
+        }
+    };
     match m {
+        Msg::Mark(on) => {
+            let write = app.shared.viewer.as_ref().is_some_and(|v| writes(app, &v.notebook));
+            if let Some(v) = app.shared.viewer.as_mut() {
+                v.marking = (on && write).then(|| crate::web::pane::Marking::new(v.mark_look.0, v.mark_look.1));
+            }
+        }
+        Msg::MarkKind(k) => {
+            if let Some(v) = app.shared.viewer.as_mut() {
+                v.mark_look.0 = k;
+                if let Some(m) = v.marking.as_mut() {
+                    m.drawing.kind = k;
+                }
+            }
+        }
+        Msg::MarkColour(c) => {
+            if let Some(v) = app.shared.viewer.as_mut() {
+                v.mark_look.1 = c;
+                if let Some(m) = v.marking.as_mut() {
+                    m.drawing.colour = c;
+                }
+            }
+        }
+        Msg::ClearMine => {
+            if app.shared.viewer.as_ref().is_some_and(|v| writes(app, &v.notebook)) {
+                mark(app, vec![WebMark::Clear]);
+            }
+        }
+        Msg::Draw(phase, x, y) => {
+            let write = app.shared.viewer.as_ref().is_some_and(|v| writes(app, &v.notebook));
+            let Some(v) = app.shared.viewer.as_mut() else { return Task::none() };
+            let (w, h) = (v.share.w as f32, v.share.h as f32);
+            let marks = match v.marking.as_mut() {
+                Some(m) if write => m.point(phase, x.clamp(0.0, w), y.clamp(0.0, h)),
+                _ => Vec::new(),
+            };
+            mark(app, marks);
+        }
         Msg::Input(i) => {
             if app.shared.viewer.as_ref().is_some_and(|v| writes(app, &v.notebook)) {
                 input(app, i);
@@ -381,11 +450,17 @@ fn pane<'a>(app: &'a App, v: &'a Viewer) -> Element<'a, Msg> {
         ]
         .width(Length::Fill)
         .clip(true),
+        // With write rights: marking with the pen (the strip under the bar while on).
+        if write { mark_button(v.marking.is_some()) } else { Space::new().into() },
         round(Glyph::Close, Msg::Close, tr("Schließen")),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
     let mut col = column![container(head).padding([2, 6]).style(ui::bar_style(18.0))].spacing(6);
+    if let Some(m) = v.marking.as_ref().filter(|_| write) {
+        let id_of = |w: &str| iced::widget::Id::from(format!("n0te-shared-{w}"));
+        col = col.push(crate::web::pane::strip_of(m.drawing.kind, m.drawing.colour, tr("Meine löschen"), Msg::MarkKind, Msg::MarkColour, Msg::ClearMine, Msg::Mark(false), &id_of, Length::Fill));
+    }
     if write_keys {
         let field = text_input(tr("In die Seite tippen …"), &v.typed).on_input(Msg::Typed).on_submit(Msg::SendTyped).padding([7, 12]).size(14).style(theme::field).id(field_id());
         col = col.push(
@@ -399,8 +474,21 @@ fn pane<'a>(app: &'a App, v: &'a Viewer) -> Element<'a, Msg> {
         None => container(text(tr("Warte auf das Bild …")).size(14).color(theme::p().muted)).center(Length::Fill).into(),
     };
     let size = v.picture.as_ref().map_or((0.0, 0.0), |(_, w, h)| (*w as f32, *h as f32));
-    col = col.push(surface(picture, size, (v.share.w, v.share.h), write, Msg::Input));
+    let marking = v.marking.as_ref().filter(|_| write).map(|m| (m.tail.newest(TAIL), Box::new(|p: Phase, x: f32, y: f32| Msg::Draw(p, x, y)) as Box<dyn Fn(Phase, f32, f32) -> Msg>));
+    col = col.push(surface_marking(picture, size, (v.share.w, v.share.h), write, Msg::Input, marking));
     container(col).padding(Padding { top: 8.0, right: 8.0, bottom: 8.0, left: 8.0 }).style(theme::chrome).into()
+}
+
+/// "Markieren" in the shared page's bar (on: filled).
+fn mark_button<'a>(on: bool) -> Element<'a, Msg> {
+    let tint = if on { theme::p().chrome } else { theme::p().text };
+    let b = button(container(ui::glyph(Glyph::Marker, tint, 18.0)).center(34)).padding(0).width(34).height(34).on_press(Msg::Mark(!on)).style(move |t, st| if on { button::Style { background: Some(theme::p().text.into()), border: Border { radius: 17.0.into(), ..Default::default() }, ..Default::default() } } else { ui::item_style(false)(t, st) });
+    crate::widgets::tip(container(b).id(mark_id()), if on { tr("Markieren beenden") } else { tr("Markieren") })
+}
+
+/// The shared page's "Markieren" button.
+pub fn mark_id() -> iced::widget::Id {
+    iced::widget::Id::new("shared-page-mark")
 }
 
 /// What the guest's field takes at most (a paste, sent in pieces).
@@ -417,7 +505,17 @@ pub fn field_id() -> iced::widget::Id {
 /// page while the picture has the focus (a press on it gives it, one elsewhere takes it). All in
 /// page px of the `page` (w × h), the picture being `picture` px shown as large as fits.
 pub fn surface<'a, M: 'a>(content: Element<'a, M>, picture: (f32, f32), page: (u32, u32), write: bool, on_input: impl Fn(WebInput) -> M + 'a) -> Element<'a, M> {
-    Element::new(Surface { content, picture, page, write, on_input: Box::new(on_input) })
+    surface_marking(content, picture, page, write, on_input, None)
+}
+
+/// The stroke shown over the picture while marking (its newest points, page px, kind, colour)
+/// and what a point of the pen becomes.
+pub type MarkingOn<'a, M> = (Option<(Vec<[f32; 2]>, MarkKind, u32)>, Box<dyn Fn(Phase, f32, f32) -> M + 'a>);
+
+/// [`surface`], marking (`marking`): a press, drag and lift on the picture (the mouse, a finger,
+/// the pen) are a mark in page px instead of input; the wheel still scrolls.
+pub fn surface_marking<'a, M: 'a>(content: Element<'a, M>, picture: (f32, f32), page: (u32, u32), write: bool, on_input: impl Fn(WebInput) -> M + 'a, marking: Option<MarkingOn<'a, M>>) -> Element<'a, M> {
+    Element::new(Surface { content, picture, page, write, on_input: Box::new(on_input), marking })
 }
 
 struct Surface<'a, M> {
@@ -426,6 +524,7 @@ struct Surface<'a, M> {
     page: (u32, u32),
     write: bool,
     on_input: Box<dyn Fn(WebInput) -> M + 'a>,
+    marking: Option<MarkingOn<'a, M>>,
 }
 
 #[derive(Default)]
@@ -537,6 +636,41 @@ impl<M> Widget<M, Theme, iced::Renderer> for Surface<'_, M> {
         if !self.write {
             return;
         }
+        if let Some((_, on_mark)) = &self.marking {
+            let page = |p: Point| {
+                let [x, y] = webshare::to_page(p.x, p.y, shown, self.page.0, self.page.1);
+                (x, y)
+            };
+            let mark = |shell: &mut Shell<'_, M>, phase: Phase, p: Point| {
+                let (x, y) = page(p);
+                shell.publish(on_mark(phase, x, y));
+                shell.capture_event();
+            };
+            match event {
+                Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) if cursor.position().is_some_and(on_picture) => {
+                    st.focused = true;
+                    st.down = Some(Button::Left);
+                    mark(shell, Phase::Down, cursor.position().unwrap_or_default());
+                    return;
+                }
+                Event::Mouse(mouse::Event::CursorMoved { position }) if st.down.is_some() && st.finger.is_none() => return mark(shell, Phase::Move, *position),
+                Event::Mouse(mouse::Event::ButtonReleased(_)) if st.down.is_some() && st.finger.is_none() => {
+                    st.down = None;
+                    return mark(shell, Phase::Up, cursor.position().unwrap_or_default());
+                }
+                Event::Touch(T::FingerPressed { id, position }) if on_picture(*position) && st.finger.is_none() => {
+                    st.focused = true;
+                    st.finger = Some(id.0);
+                    return mark(shell, Phase::Down, *position);
+                }
+                Event::Touch(T::FingerMoved { id, position }) if st.finger == Some(id.0) => return mark(shell, Phase::Move, *position),
+                Event::Touch(T::FingerLifted { id, position } | T::FingerLost { id, position }) if st.finger == Some(id.0) => {
+                    st.finger = None;
+                    return mark(shell, Phase::Up, *position);
+                }
+                _ => {}
+            }
+        }
         match event {
             Event::Mouse(mouse::Event::ButtonPressed(btn)) => {
                 let at = cursor.position();
@@ -624,7 +758,12 @@ impl<M> Widget<M, Theme, iced::Renderer> for Surface<'_, M> {
     }
     fn mouse_interaction(&self, _tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, _viewport: &Rectangle, _renderer: &iced::Renderer) -> mouse::Interaction {
         let s = self.shown(layout.bounds());
-        if self.write && cursor.position().is_some_and(|p| webshare::inside(p.x, p.y, s)) { mouse::Interaction::Pointer } else { mouse::Interaction::default() }
+        let over = self.write && cursor.position().is_some_and(|p| webshare::inside(p.x, p.y, s));
+        match (over, self.marking.is_some()) {
+            (true, true) => mouse::Interaction::Crosshair,
+            (true, false) => mouse::Interaction::Pointer,
+            _ => mouse::Interaction::default(),
+        }
     }
     fn draw(&self, tree: &Tree, renderer: &mut iced::Renderer, theme: &Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
         let child = layout.children().next().unwrap_or(layout);
@@ -636,6 +775,14 @@ impl<M> Widget<M, Theme, iced::Renderer> for Surface<'_, M> {
                 renderer::Quad { bounds: Rectangle { x: x - 1.0, y: y - 1.0, width: w + 2.0, height: h + 2.0 }, border: Border { color: theme::alpha(theme::p().text, 0.25), width: 1.0, radius: 3.0.into() }, ..Default::default() },
                 Color::TRANSPARENT,
             );
+        }
+        // Marking: this guest's stroke at once (the owner's picture brings it a moment later).
+        if let Some((Some((pts, kind, colour)), _)) = &self.marking
+            && self.picture.0 > 0.0
+        {
+            let [x, y, w, h] = self.shown(layout.bounds());
+            let (kx, ky) = (w / self.page.0.max(1) as f32, h / self.page.1.max(1) as f32);
+            crate::web::pane::draw_tail_scaled(renderer, Rectangle { x, y, width: w, height: h }, pts, kx, ky, *kind, *colour);
         }
     }
     fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &iced::Renderer, operation: &mut dyn widget::Operation) {

@@ -134,6 +134,9 @@ pub enum LiveEvent {
     WebTiles { notebook: String, id: u64, seq: u32, base: u32, w: u32, h: u32, tiles: Vec<n0te_core::webshare::Tile> },
     /// The page this app shares: someone watching takes whole pictures only (`on`), or not.
     WebWhole { notebook: String, on: bool },
+    /// A guest's mark for the page this app shares in `notebook` (checked by the service: a
+    /// guest with write rights, this share): into the page.
+    WebMark { notebook: String, guest: String, mark: n0te_core::webmark::WebMark },
 }
 
 fn parse(line: &str) -> Option<LiveEvent> {
@@ -254,6 +257,7 @@ fn parse(line: &str) -> Option<LiveEvent> {
                 .collect::<Option<Vec<_>>>()?,
         },
         "web_whole" => LiveEvent::WebWhole { notebook: s("notebook"), on: v["on"].as_bool().unwrap_or(false) },
+        "web_mark" => LiveEvent::WebMark { notebook: s("notebook"), guest: s("guest"), mark: serde_json::from_value(v["mark"].clone()).ok()? },
         "web_state" => LiveEvent::WebState { notebook: s("notebook"), id: v["id"].as_u64()?, typing: v["typing"].as_bool().unwrap_or(true), field: s("field"), typist: s("typist") },
         _ => return None,
     })
@@ -673,6 +677,10 @@ mod tests {
         assert_eq!(st, LiveEvent::WebState { notebook: "n".into(), id: 7, typing: false, field: "g".into(), typist: "Mia".into() });
         let i = parse(r#"{"t":"web_input","notebook":"n","guest":"g","input":{"Text":"hallo"}}"#).unwrap();
         assert_eq!(i, LiveEvent::WebInput { notebook: "n".into(), guest: "g".into(), input: n0te_core::webshare::WebInput::Text("hallo".into()) });
+        let m = parse(r#"{"t":"web_mark","notebook":"n","guest":"g","mark":{"Draw":{"stroke":2,"kind":"Laser","colour":4294967295,"points":[[1.0,2.5]],"done":true}}}"#).unwrap();
+        assert_eq!(m, LiveEvent::WebMark { notebook: "n".into(), guest: "g".into(), mark: n0te_core::webmark::WebMark::Draw { stroke: 2, kind: n0te_core::webmark::MarkKind::Laser, colour: u32::MAX, points: vec![[1.0, 2.5]], done: true } });
+        assert_eq!(parse(r#"{"t":"web_mark","notebook":"n","guest":"g","mark":"Clear"}"#), Some(LiveEvent::WebMark { notebook: "n".into(), guest: "g".into(), mark: n0te_core::webmark::WebMark::Clear }));
+        assert_eq!(parse(r#"{"t":"web_mark","notebook":"n","guest":"g","mark":{"Spray":1}}"#), None);
         // A picture from the tablet on the clipboard here (or not).
         assert_eq!(parse(r#"{"t":"clip","device":"d","name":"Tablet","ok":true}"#), Some(LiveEvent::Clip { name: "Tablet".into(), ok: true }));
         assert_eq!(parse(r#"{"t":"clip","name":"Tablet"}"#), Some(LiveEvent::Clip { name: "Tablet".into(), ok: false }));

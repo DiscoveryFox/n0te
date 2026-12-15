@@ -128,40 +128,43 @@ pub fn for_guest(mark: WebMark, w: u32, h: u32) -> Option<WebMark> {
     }
 }
 
-/// The marks of a page, in the page (one expression that yields the page's marks object, made
-/// once per document and kept there: `draw`, `drop`, `clear`). An SVG layer over the content,
-/// positioned in the document (it scrolls with it), no pointer events, the highest layer; put
-/// back when the page removed it. Strokes by `who` (0 the owner, a guest's number) and its
-/// stroke number.
-pub const MARKS_JS: &str = r#"(function(){var w=window,d=document,M=w.__n0teMarks;if(M)return M;
-var NS='http://www.w3.org/2000/svg';M=w.__n0teMarks={s:new Map(),mx:1,my:1,g:null};
-M.layer=function(){var g=M.g;if(!g){g=M.g=d.createElementNS(NS,'svg');g.setAttribute('aria-hidden','true');
-g.style.cssText='position:absolute;left:0;top:0;width:1px;height:1px;overflow:visible;pointer-events:none;z-index:2147483647;margin:0;padding:0;border:0;background:none;opacity:1;transform:none;filter:none';}
-if(!g.isConnected)(d.documentElement||d.body).appendChild(g);return g;};
-M.at=function(fx,fy){var v=w.visualViewport;var x=v?v.pageLeft+fx*v.width:w.scrollX+fx*w.innerWidth;var y=v?v.pageTop+fy*v.height:w.scrollY+fy*w.innerHeight;return[Math.round(x*10)/10,Math.round(y*10)/10];};
-M.rm=function(k){var s=M.s.get(k);if(s){s.e.forEach(function(e){e.remove();});M.s.delete(k);}};
-M.draw=function(who,id,kind,col,width,op,pts,done){var k=who+':'+id,s=M.s.get(k);
-if(!s){var v=w.visualViewport,z=v&&v.scale>0?v.scale:1,c='rgb('+(col>>16&255)+','+(col>>8&255)+','+(col&255)+')';
-s={who:who,kind:kind,n:0,p:'',e:[]};var mk=function(wd,o){var p=d.createElementNS(NS,'path');p.setAttribute('fill','none');p.setAttribute('stroke',c);p.setAttribute('stroke-width',String(wd/z));p.setAttribute('stroke-opacity',String(o));p.setAttribute('stroke-linecap','round');p.setAttribute('stroke-linejoin','round');s.e.push(p);};
+/// The marks of a page, in the page: one expression that yields the functions `draw`, `drop`
+/// and `clear`. Everything is kept in the page's document, nothing in the script's globals (a
+/// world of n0te's own may be new for each script, as WebKitGTK's): an SVG layer over the
+/// content, positioned in the document (it scrolls with it), no pointer events, the highest
+/// layer, made anew when the page removed it; a path per stroke (a laser: two) named by `who`
+/// (0 the owner, a guest's number) and its stroke number. A laser fades by the page's own
+/// animation and goes with the next mark.
+pub const MARKS_JS: &str = r#"(function(){var w=window,d=document,NS='http://www.w3.org/2000/svg';
+function all(g,q){return Array.prototype.slice.call(g.querySelectorAll(q));}
+function layer(make){var g=d.querySelector('svg[data-n0te-marks]');if(!g&&make){g=d.createElementNS(NS,'svg');g.setAttribute('data-n0te-marks','1');g.setAttribute('aria-hidden','true');
+g.style.cssText='position:absolute;left:0;top:0;width:1px;height:1px;overflow:visible;pointer-events:none;z-index:2147483647;margin:0;padding:0;border:0;background:none;opacity:1;transform:none;filter:none;display:block';
+(d.documentElement||d.body).appendChild(g);}return g;}
+function at(fx,fy){var v=w.visualViewport;var x=v?v.pageLeft+fx*v.width:w.scrollX+fx*w.innerWidth;var y=v?v.pageTop+fy*v.height:w.scrollY+fy*w.innerHeight;return[Math.round(x*10)/10,Math.round(y*10)/10];}
+return{draw:function(who,id,kind,col,width,op,pts,done){var g=layer(1),now=Date.now(),k=who+':'+id;
+all(g,'path[data-end]').forEach(function(p){if(+p.getAttribute('data-end')<now)p.remove();});
+var ps=all(g,'path[data-k="'+k+'"]');
+if(!ps.length){var v=w.visualViewport,z=v&&v.scale>0?v.scale:1,c='rgb('+(col>>16&255)+','+(col>>8&255)+','+(col&255)+')';
+var mk=function(wd,o){var p=d.createElementNS(NS,'path');p.setAttribute('data-k',k);p.setAttribute('data-who',String(who));p.setAttribute('data-n','0');p.setAttribute('fill','none');p.setAttribute('stroke',c);p.setAttribute('stroke-width',String(wd/z));p.setAttribute('stroke-opacity',String(o));p.setAttribute('stroke-linecap','round');p.setAttribute('stroke-linejoin','round');g.appendChild(p);ps.push(p);};
 if(kind===2){mk(width*3.2,0.25);mk(width,1);}else{mk(width,op);}
-M.s.set(k,s);var g=M.layer();s.e.forEach(function(e){g.appendChild(e);});
-while(M.s.size>STROKES){M.rm(M.s.keys().next().value);}}
-else{M.layer();}
-for(var i=0;i+1<pts.length&&s.n<STROKE_POINTS;i+=2){var q=M.at(pts[i],pts[i+1]);s.p+=(s.n?'L':'M')+q[0]+' '+q[1]+(s.n?'':'l0.01 0');s.n++;if(q[0]>M.mx)M.mx=q[0];if(q[1]>M.my)M.my=q[1];}
-s.e.forEach(function(e){e.setAttribute('d',s.p);});M.g.style.width=Math.ceil(M.mx)+'px';M.g.style.height=Math.ceil(M.my)+'px';
-if(done&&kind===2&&!s.f){s.f=1;setTimeout(function(){s.e.forEach(function(e){e.style.transition='opacity FADEms linear';e.style.opacity='0';});setTimeout(function(){if(M.s.get(k)===s)M.rm(k);},FADE+50);},STAYS);}
-return 0;};
-M.drop=function(who,id){M.rm(who+':'+id);return 0;};
-M.clear=function(who){Array.from(M.s.keys()).forEach(function(k){if(who<0||M.s.get(k).who===who)M.rm(k);});return 0;};
-return M;})()"#;
+while(g.childElementCount>MAXPATHS)g.firstElementChild.remove();}
+var n=+ps[0].getAttribute('data-n'),dd=ps[0].getAttribute('d')||'',mx=parseFloat(g.style.width)||1,my=parseFloat(g.style.height)||1;
+for(var i=0;i+1<pts.length&&n<STROKE_POINTS;i+=2){var q=at(pts[i],pts[i+1]);dd+=(n?'L':'M')+q[0]+' '+q[1]+(n?'':'l0.01 0');n++;if(q[0]>mx)mx=q[0];if(q[1]>my)my=q[1];}
+ps.forEach(function(p){p.setAttribute('d',dd);p.setAttribute('data-n',String(n));});g.style.width=Math.ceil(mx)+'px';g.style.height=Math.ceil(my)+'px';
+if(done&&kind===2&&!ps[0].hasAttribute('data-end')){ps.forEach(function(p){p.setAttribute('data-end',String(now+STAYS+FADE+100));
+if(p.animate){p.animate([{opacity:1},{opacity:0}],{duration:FADE,delay:STAYS,fill:'forwards'});}else{p.style.transition='opacity FADEms linear STAYSms';p.style.opacity='0';}});}
+return 0;},
+drop:function(who,id){var g=layer(0);if(g)all(g,'path[data-k="'+who+':'+id+'"]').forEach(function(p){p.remove();});return 0;},
+clear:function(who){var g=layer(0);if(g)all(g,who<0?'path':'path[data-who="'+who+'"]').forEach(function(p){p.remove();});return 0;}};})()"#;
 
 /// [`MARKS_JS`] with its limits put in.
 fn marks_js() -> String {
     MARKS_JS
         .replace("STROKE_POINTS", &STROKE_POINTS.to_string())
-        .replace("STROKES", &STROKES.to_string())
+        .replace("MAXPATHS", &(2 * STROKES).to_string())
         .replace("FADEms", &format!("{FADE_MS}ms"))
-        .replace("FADE+50", &(FADE_MS + 50).to_string())
+        .replace("STAYSms", &format!("{LASER_STAYS_MS}ms"))
+        .replace("FADE", &FADE_MS.to_string())
         .replace("STAYS", &LASER_STAYS_MS.to_string())
 }
 
@@ -360,9 +363,10 @@ mod tests {
     fn the_script_carries_numbers_only() {
         let s = script(2, &WebMark::Draw { stroke: 9, kind: MarkKind::Laser, colour: 0xFFFF_3B30, points: vec![[400.0, 150.0], [800.0, 600.0], [-1.0, f32::NAN]], done: true }, 800.0, 600.0);
         assert!(s.ends_with(".draw(2,9,2,16726832,4,1,[0.5,0.25,1,1],1)"), "{}", &s[s.len() - 60..]);
-        assert!(s.starts_with("(function(){") && s.contains("__n0teMarks"));
-        assert!(!s.contains("STROKES") && !s.contains("STAYS") && !s.contains("FADE+"), "limits put in");
-        assert!(s.contains(&format!("M.s.size>{STROKES}")) && s.contains(&format!("s.n<{STROKE_POINTS}")));
+        assert!(s.starts_with("(function(){") && s.contains("data-n0te-marks"));
+        assert!(!s.contains("MAXPATHS") && !s.contains("STROKE_POINTS") && !s.contains("STAYS") && !s.contains("FADE"), "limits put in");
+        assert!(s.contains(&format!("childElementCount>{}", 2 * STROKES)) && s.contains(&format!("n<{STROKE_POINTS}")) && s.contains(&format!("duration:{FADE_MS},delay:{LASER_STAYS_MS}")));
+        assert!(!s.contains("__n0te"), "nothing kept in the script's globals");
         assert_eq!(script(3, &WebMark::Clear, 1.0, 1.0), format!("{}.clear(3)", marks_js()));
         assert!(clear_all_script().ends_with(".clear(-1)") && drop_script(0, 4).ends_with(".drop(0,4)"));
         // Whatever comes: the call after the page's script is digits, commas, dots and brackets.

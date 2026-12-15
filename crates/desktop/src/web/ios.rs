@@ -162,12 +162,24 @@ fn command(id: u64, c: Command) {
                 // (The page's focus follows the emulated presses.)
                 Command::Focus(true | false) | Command::Close => {}
                 Command::Input(i) => return Some(script(&i)),
+                Command::Script(js) => {
+                    run(&v.wk, &js);
+                }
             }
         }
         None
     });
     if let Some(Some(js)) = js && !js.is_empty() {
         eval(id, &js);
+    }
+}
+
+/// Runs n0te's own script in the page (its marks); its answer isn't used.
+fn run(wk: &AnyObject, js: &str) {
+    let done = block2::RcBlock::new(|_result: *mut AnyObject, _error: *mut AnyObject| {});
+    // SAFETY: evaluateJavaScript:completionHandler: on the main thread.
+    unsafe {
+        let _: () = msg_send![wk, evaluateJavaScript: &*NSString::from_str(js), completionHandler: &*done];
     }
 }
 
