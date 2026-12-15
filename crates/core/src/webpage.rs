@@ -187,6 +187,19 @@ mod tests {
     }
 
     #[test]
+    fn a_web_page_is_laid_out_at_its_formats_size_among_the_others() {
+        let nb = crate::notebook::Notebook::create(1, "x").unwrap();
+        nb.add_sheet(None, 0, &SheetSpec::a4(Background::Grid)).unwrap();
+        let (_, web) = nb.add_sheet(None, 1, &new_spec("https://example.org/", "tablet").unwrap()).unwrap();
+        let rows = nb.outline(true);
+        let l = crate::layout::layout(&rows, &rows, crate::layout::Options::default());
+        let p = l.sheets.iter().find(|p| p.sheet_id == web).expect("laid out");
+        assert_eq!((p.rect.width(), p.rect.height()), (960.0, 600.0));
+        assert!(p.spec.is_web() && !p.is_board());
+        assert_eq!(crate::layout::display_size(&p.spec), (960.0, 600.0));
+    }
+
+    #[test]
     fn the_viewport_is_a_desktop_layout_in_the_page_shape() {
         assert_eq!(viewport(960.0, 540.0), (1280, 720));
         assert_eq!(viewport(960.0, 600.0), (1280, 800));

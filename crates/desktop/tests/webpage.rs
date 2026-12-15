@@ -193,9 +193,11 @@ fn a_web_page_from_plus_runs_on_its_page_takes_mouse_and_keys_the_pen_writes_and
     if let Some(path) = std::env::var_os("N0TE_WEBPAGE_SHOT") {
         h.screenshot(path);
     }
-    // Its bar above it.
+    // Its bar above it (the pen taps it, as a finger would: no ink there).
     for what in ["back", "forward", "reload", "full", "more"] {
-        assert!(h.bounds_of(webpages::id(what)).is_some(), "{what} on the page's bar");
+        let b = h.bounds_of(webpages::id(what)).unwrap_or_else(|| panic!("{what} on the page's bar"));
+        let mid = Point::new(b.x + b.width / 2.0, b.y + b.height / 2.0);
+        assert!(!h.app.ink_areas().iter().any(|a| a.contains(mid)), "{what}: the pen doesn't write there");
     }
 
     // The mouse uses the page: a click into the field, typing.

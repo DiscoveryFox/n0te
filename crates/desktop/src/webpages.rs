@@ -233,19 +233,9 @@ const MIN_PAGE: f32 = 220.0;
 /// Over the pages of pane `o`: each web page's bar above its top right corner (while the page
 /// is large enough to use), in the pane's own coordinates.
 pub fn layers<'a>(app: &'a App, o: &'a crate::app::Open) -> Vec<Element<'a, Message>> {
-    let cam = o.camera;
-    if cam.viewport.width <= 0.0 || o.slides.is_some() {
-        return Vec::new();
-    }
-    let view = cam.view_rect();
     let full = o.pages.board.as_ref().map(|b| b.sheet_id.as_str());
-    let read_only = app.read_only_nb(&o.id);
     let mut out = Vec::new();
-    for p in o.pages.pages.iter().map(|p| &p.placed).filter(|p| p.spec.is_web() && full.is_none_or(|f| f == p.sheet_id) && p.rect.intersects(&view)) {
-        let w = p.rect.width() * cam.zoom;
-        if w < MIN_PAGE {
-            continue;
-        }
+    for (p, at) in bar_places(o) {
         let state = o.pages.webs.state(&p.sheet_id);
         let on_full = full.is_some();
         let tool = |g: Glyph, on: bool, enabled: bool, m: Option<Msg>, what: &str, tip: &'static str| -> Element<'a, Message> {
@@ -263,24 +253,54 @@ pub fn layers<'a>(app: &'a App, o: &'a crate::app::Open) -> Vec<Element<'a, Mess
             host,
             tool(Glyph::Back, false, state.as_ref().is_some_and(|s| s.can_back), Some(Msg::Back(sheet.clone())), "back", "Zurück"),
             tool(Glyph::Forward, false, state.as_ref().is_some_and(|s| s.can_forward), Some(Msg::Forward(sheet.clone())), "forward", "Vor"),
-            tool(Glyph::Reload, loading, !read_only || state.is_some(), Some(Msg::Reload(sheet.clone())), "reload", "Aktualisieren"),
+            tool(Glyph::Reload, loading, state.is_some(), Some(Msg::Reload(sheet.clone())), "reload", "Aktualisieren"),
             if on_full { tool(Glyph::Restore, true, true, Some(Msg::Full(sheet.clone(), false)), "full", "Vollbild beenden") } else { tool(Glyph::Maximize, false, true, Some(Msg::Full(sheet.clone(), true)), "full", "Vollbild") },
             more,
         ]
         .spacing(0)
         .align_y(Alignment::Center);
         let bar = container(bar).padding([3, 3]).width(Length::Fixed(BAR_W)).height(Length::Fixed(BAR_H)).style(|_| container::Style { background: Some(theme::alpha(theme::p().surface, 0.94).into()), border: iced::Border { radius: 22.0.into(), ..Default::default() }, ..Default::default() });
-        // Right-aligned to the page, just above it (on it when its top is out of view).
-        let bar_w = BAR_W;
-        let right = (p.rect.x1 - cam.x) * cam.zoom;
-        let top = (p.rect.y0 - cam.y) * cam.zoom;
-        let bottom = (p.rect.y1 - cam.y) * cam.zoom;
-        let x = (right - bar_w).clamp(4.0, (cam.viewport.width - bar_w - 4.0).max(4.0));
-        let y = (top - BAR_H - 2.0).clamp(4.0, (bottom - BAR_H).max(4.0));
         // (Solid to the pointer: a press on it never reaches the page under it.)
-        out.push(pin(iced::widget::opaque(bar)).x(x).y(y).into());
+        out.push(pin(iced::widget::opaque(bar)).x(at.x).y(at.y).into());
     }
     out
+}
+
+/// Each web page's bar in pane `o` and where it goes (pane coordinates): right-aligned to the
+/// page just above it (on it while its top is out of view), for pages in view large enough to
+/// use (the one full screen alone).
+fn bar_places(o: &crate::app::Open) -> Vec<(&n0te_core::layout::Placed, iced::Point)> {
+    let cam = o.camera;
+    if cam.viewport.width <= 0.0 || o.slides.is_some() {
+        return Vec::new();
+    }
+    let view = cam.view_rect();
+    let full = o.pages.board.as_ref().map(|b| b.sheet_id.as_str());
+    o.pages
+        .pages
+        .iter()
+        .map(|p| &p.placed)
+        .filter(|p| p.spec.is_web() && full.is_none_or(|f| f == p.sheet_id) && p.rect.intersects(&view) && p.rect.width() * cam.zoom >= MIN_PAGE)
+        .map(|p| {
+            let right = (p.rect.x1 - cam.x) * cam.zoom;
+            let top = (p.rect.y0 - cam.y) * cam.zoom;
+            let bottom = (p.rect.y1 - cam.y) * cam.zoom;
+            let x = (right - BAR_W).clamp(4.0, (cam.viewport.width - BAR_W - 4.0).max(4.0));
+            let y = (top - BAR_H - 2.0).clamp(4.0, (bottom - BAR_H).max(4.0));
+            (p, iced::Point::new(x, y))
+        })
+        .collect()
+}
+
+/// Where the web pages' bars are in the window: the pen taps them like a finger (n0te Tablet's
+/// ink areas leave them out).
+pub fn bar_rects(o: &crate::app::Open) -> Vec<Rectangle> {
+    bar_places(o).into_iter().map(|(_, at)| Rectangle::new(iced::Point::new(o.camera.origin.x + at.x, o.camera.origin.y + at.y), iced::Size::new(BAR_W, BAR_H))).collect()
+}
+
+/// Whether the web pages' dialog or a bar's menu is open (the pen writes nowhere meanwhile).
+pub fn asking(app: &App) -> bool {
+    app.webpages.dialog.is_some() || app.webpages.menu.is_some()
 }
 
 /// The open "…" menu of a web page's bar and where (window), for the editor's layers.

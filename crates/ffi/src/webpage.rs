@@ -56,7 +56,7 @@ pub fn web_live_pages(ids: Vec<String>, rects: Vec<f32>, view: Vec<f32>, max: u3
     if view.len() < 4 {
         return Vec::new();
     }
-    let pages: Vec<(String, n0te_core::ink::Rect)> = ids.into_iter().zip(rects.chunks_exact(4)).map(|(id, r)| (id, n0te_core::ink::Rect::new(r[0], r[1], r[2], r[3]))).collect();
+    let pages: Vec<(String, n0te_core::ink::Rect)> = ids.into_iter().zip(rects.as_chunks::<4>().0).map(|(id, r)| (id, n0te_core::ink::Rect::new(r[0], r[1], r[2], r[3]))).collect();
     webpage::live_pages(&pages, n0te_core::ink::Rect::new(view[0], view[1], view[2], view[3]), max as usize, keep.as_deref())
 }
 
@@ -116,7 +116,12 @@ impl NotebookHandle {
     /// (`step`), or where the page went inside (a link, back, forward) quietly.
     pub fn set_web_url(&self, node: String, url: String, step: bool) -> R<()> {
         let nb = lock(&self.nb);
-        Ok(if step { nb.undoable(|nb| nb.set_web(&node, Some(&url)))? } else { nb.set_web(&node, Some(&url))? })
+        if step {
+            nb.undoable(|nb| nb.set_web(&node, Some(&url)))?;
+        } else {
+            nb.set_web(&node, Some(&url))?;
+        }
+        Ok(())
     }
     /// "Als Bild festhalten" on the notebook's side: the web page becomes an ordinary page of
     /// its size (call the sheet's `freeze_web_snapshot` too). One page-history step.
