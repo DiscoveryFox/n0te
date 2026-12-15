@@ -78,6 +78,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -334,6 +335,10 @@ class NotebookActivity : ComponentActivity() {
     private var pickFor: Pane? = null
     private val act: Pane get() = active ?: panes.first()
     private val isSplit get() = panes.size > 1 && maxed == null
+    /** A divider on screen (two panes, or a web page beside): the chips are in its menu then, not over the pages. */
+    private val divided get() = isSplit || sideView != null
+    /** The divider's menu (a tap on the divider), at that root point, or null. */
+    private var dividerAt by mutableStateOf<androidx.compose.ui.geometry.Offset?>(null)
 
     private val syncListener: (uniffi.n0te_ffi.FfiSyncEvent) -> Unit = { e -> onSync(e) }
     /** Remote changes per notebook when paused (see [SyncHub.remoteChangeCount]). */
@@ -1122,6 +1127,7 @@ class NotebookActivity : ComponentActivity() {
             web?.let { w -> w.asking?.let { a -> OutsideAsk(a) { w.answer(it) } } }
             val sr = slotRects
             if ((isSplit || sideView != null) && sr.size == 2) SplitDivider(sr[0], sr[1])
+            dividerAt?.let { at -> if (divided && sr.size == 2) DividerMenu(at) else androidx.compose.runtime.SideEffect { dividerAt = null } }
             // A page dragged out of the outline: where it would open beside (bright when it would).
             panes.firstOrNull { p -> p.dragNode != null && p.dragMoved && p.rows.any { it is FfiOutlineRow.Sheet && it.node == p.dragNode } }?.let { src ->
                 val si = panes.indexOf(src)
@@ -1234,13 +1240,46 @@ class NotebookActivity : ComponentActivity() {
                 splitLayout.fraction = split.coerceIn(0.1f, 0.9f)
             }
         }
+        // A tap (no drag): its menu with the chips that lay over the pages.
+        val origin = if (across) androidx.compose.ui.geometry.Offset(mid - touch / 2, r0.top.toFloat()) else androidx.compose.ui.geometry.Offset(r0.left.toFloat(), mid - touch / 2)
+        val tap = Modifier.pointerInput(across, origin) { detectTapGestures { p -> dividerAt = if (dividerAt != null) null else origin + p } }
+        val lit = dividerAt != null
         if (across) {
-            Box(Modifier.offset { androidx.compose.ui.unit.IntOffset((mid - touch / 2).toInt(), 0) }.size(with(density) { touch.toDp() }, with(density) { r0.height().toDp() }).then(drag), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(6.dp, 56.dp).clip(RoundedCornerShape(3.dp)).background(Ui.Muted))
+            Box(Modifier.offset { androidx.compose.ui.unit.IntOffset((mid - touch / 2).toInt(), 0) }.size(with(density) { touch.toDp() }, with(density) { r0.height().toDp() }).then(tap).then(drag), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(6.dp, 56.dp).clip(RoundedCornerShape(3.dp)).background(if (lit) Ui.Red else Ui.Muted))
             }
         } else {
-            Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(0, (mid - touch / 2).toInt()) }.size(with(density) { r0.width().toDp() }, with(density) { touch.toDp() }).then(drag), contentAlignment = Alignment.Center) {
-                Box(Modifier.size(56.dp, 6.dp).clip(RoundedCornerShape(3.dp)).background(Ui.Muted))
+            Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(0, (mid - touch / 2).toInt()) }.size(with(density) { r0.width().toDp() }, with(density) { touch.toDp() }).then(tap).then(drag), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(56.dp, 6.dp).clip(RoundedCornerShape(3.dp)).background(if (lit) Ui.Red else Ui.Muted))
+            }
+        }
+    }
+
+    /**
+     * The divider's menu (a tap on it): each notebook on screen with its chips — guests, live,
+     * following, zoom, page — which lay over its pages before. Their own menus open from here.
+     */
+    @Composable
+    private fun DividerMenu(at: androidx.compose.ui.geometry.Offset) {
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        // A tap beside closes it.
+        Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { dividerAt = null } })
+        var size by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
+        val room = window.decorView.let { androidx.compose.ui.unit.IntSize(it.width, it.height) }
+        val gap = with(density) { 14.dp.roundToPx() }
+        val (x, y) = SplitGeometry.menuAt(at.x.toInt(), at.y.toInt(), size.width, size.height, room.width, room.height, gap)
+        // Beside a web page: the notebook's pane only.
+        val shown = if (sideView != null) panes.take(1) else panes.toList()
+        Column(Modifier.offset { androidx.compose.ui.unit.IntOffset(x, y) }.onSizeChanged { size = it }.panel().padding(10.dp).widthIn(max = 520.dp)) {
+            shown.forEachIndexed { i, p ->
+                androidx.compose.runtime.key(p) {
+                    if (i > 0) Box(Modifier.padding(vertical = 6.dp).fillMaxWidth().height(1.dp).background(Ui.Border))
+                    Row(Modifier.padding(horizontal = 6.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (p === mainPane && shown.size > 1) GlyphIcon(Glyph.STAR, Ui.Red, 13.dp)
+                        Text(p.title, color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 6.dp))
+                    }
+                    Row(Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { p.PaneChips() }
+                }
             }
         }
     }
@@ -2693,16 +2732,8 @@ class NotebookActivity : ComponentActivity() {
                     // On a text page: typing or writing on it (was in the tool bar, where it moved the tools).
                     if (onTextPage && textEdit == null) ModeSwitch()
                     if (inBoard || currentIsBoard) BoardChip()
-                    GuestChip()
-                    LiveChip()
-                    // Led by the owner: can't be stopped here. Following: tap stops it (moving the
-                    // page by hand stops it too).
-                    Follow.chip(ledBy?.let { SyncHub.nameOf(it) }, following?.let { SyncHub.nameOf(it) })?.let { (label, stoppable) ->
-                        Text(Voice.cased(label), color = Ui.OnAccent, fontSize = 11.sp, fontFamily = Voice.metaFont, fontWeight = FontWeight.Bold,
-                            modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(Ui.Red).then(if (stoppable) Modifier.clickable { following = null; view.followDevice = null } else Modifier).padding(horizontal = 10.dp, vertical = 5.dp))
-                    }
-                    if (Settings.showZoom) ZoomChip()
-                    PageChip(Modifier)
+                    // In a split they are in the divider's menu (they covered the pages).
+                    if (!divided) PaneChips()
                 }
                 if (dropHint) Box(Modifier.fillMaxSize().padding(24.dp).border(3.dp, Ui.Red, RoundedCornerShape(24.dp)), contentAlignment = Alignment.Center) {
                     Text(Voice.cased("Hier ablegen: Bild oder PDF"), color = Ui.OnAccent, fontSize = 16.sp, fontFamily = Voice.labelFont, fontWeight = FontWeight.Bold,
@@ -3580,6 +3611,21 @@ class NotebookActivity : ComponentActivity() {
                     acc = 0f
                 }
             }
+        }
+
+        /** The pane's chips: guests, live, following, zoom, page (at its bottom, or in the divider's menu). */
+        @Composable
+        fun PaneChips() {
+            GuestChip()
+            LiveChip()
+            // Led by the owner: can't be stopped here. Following: tap stops it (moving the
+            // page by hand stops it too).
+            Follow.chip(ledBy?.let { SyncHub.nameOf(it) }, following?.let { SyncHub.nameOf(it) })?.let { (label, stoppable) ->
+                Text(Voice.cased(label), color = Ui.OnAccent, fontSize = 11.sp, fontFamily = Voice.metaFont, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clip(RoundedCornerShape(12.dp)).background(Ui.Red).then(if (stoppable) Modifier.clickable { following = null; view.followDevice = null } else Modifier).padding(horizontal = 10.dp, vertical = 5.dp))
+            }
+            if (Settings.showZoom) ZoomChip()
+            PageChip(Modifier)
         }
 
         /** "125 %" — tap: lock on/off (the mode used last), hold: zoom menu with both lock modes. */

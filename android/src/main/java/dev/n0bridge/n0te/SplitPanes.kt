@@ -66,6 +66,17 @@ object SplitGeometry {
         else -> -1
     }
 
+    /**
+     * Where the divider's menu ([w]×[h] px) goes when the divider is tapped at ([x], [y]) in a
+     * [roomW]×[roomH] window: right of the tap, its middle at the tap's height; left of it
+     * when there is no room on the right; always [gap] px inside the window.
+     */
+    fun menuAt(x: Int, y: Int, w: Int, h: Int, roomW: Int, roomH: Int, gap: Int): Pair<Int, Int> {
+        val right = x + gap
+        val left = if (right + w > roomW - gap) x - gap - w else right
+        return left.coerceAtLeast(gap) to (y - h / 2).coerceIn(gap, (roomH - h - gap).coerceAtLeast(gap))
+    }
+
     /** What is kept when the activity is rebuilt: notebook ids, then "main|active|fraction". */
     fun saveState(ids: List<String>, main: Int, active: Int, fraction: Float): String =
         (ids + "$main|$active|$fraction").joinToString("\n")

@@ -125,7 +125,8 @@ pub fn view<'a>(d: &'a Dialog) -> Element<'a, Message> {
     col = col.push(text(tr("Alles kommt ganz auf die Seite, auf der seine Mitte liegt. Das Board verschwindet; Rückgängig holt es zurück.")).size(12).color(theme::p().muted));
     let go = ui::btn(tr("Umwandeln"), Kind::Primary).on_press_maybe(plan.is_some().then(|| bm(Msg::Convert)));
     col = col.push(crate::shelf::buttons(vec![ui::btn(tr("Abbrechen"), Kind::Quiet).on_press(bm(Msg::Cancel)).into(), go.into()]));
-    container(col).padding(26).width(Length::Fixed(600.0)).style(theme::panel).into()
+    // In the middle of the window, solid to the pointer.
+    ui::centered(container(col).padding(26).width(Length::Fixed(600.0)).style(theme::panel))
 }
 
 impl App {

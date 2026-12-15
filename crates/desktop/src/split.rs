@@ -125,6 +125,9 @@ pub struct Split {
     pub drag: Option<PageDrag>,
     /// A web page beside the notebook (web/pane.rs), in place of a second notebook.
     pub web: Option<crate::web::pane::Pane>,
+    /// The divider's menu (a click on it), at that window point: the chips of the panes (in a
+    /// split they no longer lie over the pages).
+    pub divider_menu: Option<Point>,
     /// The pane the message being handled is for: the active one, unless a pane's own message
     /// (from its view, or a task it started) is handled. `Deref` gives this pane, so the code
     /// written for one open notebook works on the right one.
@@ -154,7 +157,7 @@ pub struct Menu {
 impl Split {
     pub fn new(first: Open) -> Self {
         let k = first.key;
-        Split { panes: vec![first], active: k, main: k, fraction: 0.5, maxed: None, dragging: None, menu: None, drag: None, web: None, target: k }
+        Split { panes: vec![first], active: k, main: k, fraction: 0.5, maxed: None, dragging: None, menu: None, drag: None, web: None, divider_menu: None, target: k }
     }
 
     fn at(&self) -> usize {
@@ -190,6 +193,12 @@ impl Split {
     /// Two panes, both shown.
     pub fn is_split(&self) -> bool {
         self.panes.len() > 1 && self.maxed.is_none()
+    }
+
+    /// A divider on screen (two panes, or a web page beside): the chips are in its menu then,
+    /// not over the pages.
+    pub fn divided(&self) -> bool {
+        self.is_split() || self.web.is_some()
     }
 
     /// The pane that tells others where I look in `nb`: the main one when it shows it, else
@@ -281,6 +290,11 @@ pub enum Msg {
     /// The divider dragged to a share of the room; let go there.
     Drag(f32),
     Release(f32),
+    /// The divider's menu at a window point (a click on the divider), or closed.
+    DividerMenu(Option<Point>),
+    /// A control in the divider's menu, for pane `key`: it becomes the active one (the menus
+    /// it opens are about it), the divider's menu closes.
+    For(PaneKey, Box<Message>),
 }
 
 fn sm(m: Msg) -> Message {
@@ -301,6 +315,11 @@ pub fn menu_id(what: &str) -> iced::widget::Id {
 /// The ⧉ button in the toolbar.
 pub fn button_id() -> iced::widget::Id {
     iced::widget::Id::new("n0te-split-button")
+}
+
+/// The divider's menu (its card).
+pub fn divider_menu_id() -> iced::widget::Id {
+    iced::widget::Id::new("n0te-split-divider-menu")
 }
 
 /// A pane head's button: "main", "swap", "alone", "close", for the pane at `index`.
@@ -350,7 +369,8 @@ fn room<'a>(app: &'a App, s: &'a Split, size: Size) -> Element<'a, Message> {
         _ => Space::new().into(),
     };
     let panes: Element<'a, Message> = if across { row![slot(0), gap, slot(1)].height(Length::Fill).into() } else { column![slot(0), gap, slot(1)].width(Length::Fill).into() };
-    let divider: Element<'a, Message> = if both { widgets::divider(across, fraction.clamp(0.1, 0.9), |f| sm(Msg::Drag(f)), |f| sm(Msg::Release(f))).into() } else { Space::new().into() };
+    // A click or tap on it: the chips' menu (they no longer lie over the pages).
+    let divider: Element<'a, Message> = if both { widgets::divider(across, fraction.clamp(0.1, 0.9), |f| sm(Msg::Drag(f)), |f| sm(Msg::Release(f))).on_tap(|at| sm(Msg::DividerMenu(Some(at)))).into() } else { Space::new().into() };
     // (Beside a web page only the web page closes at an edge.)
     let hint: Element<'a, Message> = match (both, s.dragging.and_then(closing).filter(|i| web.is_none_or(|w| w.slot == *i)).and_then(|i| rects.get(i))) {
         (true, Some(r)) => {
@@ -453,7 +473,37 @@ pub fn layers<'a>(app: &'a App, s: &'a Split, base: Element<'a, Message>) -> Ele
         None => Space::new().into(),
     };
     let web: Element<'a, Message> = s.web.as_ref().map_or_else(|| Space::new().into(), crate::web::pane::layer);
-    stack![base, drag, menu, web].into()
+    let divider: Element<'a, Message> = match s.divider_menu.filter(|_| s.divided()) {
+        Some(at) => stack![widgets::dismiss(sm(Msg::DividerMenu(None))), widgets::popup(Rectangle::new(Point::new(at.x - 8.0, at.y - 8.0), Size::new(16.0, 16.0)), opaque(divider_sheet(app, s)))].into(),
+        None => Space::new().into(),
+    };
+    stack![base, drag, menu, web, divider].into()
+}
+
+/// The divider's menu: for each notebook on screen its name (★ the main pane) and its chips —
+/// guests, live, following, zoom, page — as they were at the bottom of its pane.
+fn divider_sheet<'a>(app: &'a App, s: &'a Split) -> Element<'a, Message> {
+    let mut col = column![].spacing(6);
+    // Beside a web page: the notebook's pane only.
+    let panes: Vec<&'a Open> = if s.web.is_some() { s.panes.iter().take(1).collect() } else { s.panes.iter().collect() };
+    for (i, p) in panes.iter().enumerate() {
+        let key = p.key;
+        let title = p.nb.title();
+        let title = if title.trim().is_empty() { tr("Ohne Titel").to_string() } else { fit(&title, 34) };
+        let main = s.main == key && panes.len() > 1;
+        let mut head = row![].spacing(6).align_y(Alignment::Center);
+        if main {
+            head = head.push(ui::glyph(Glyph::Star, theme::p().accent, 13.0));
+        }
+        head = head.push(text(title).font(theme::SANS_BOLD).size(13).color(theme::p().text).wrapping(text::Wrapping::None));
+        if i > 0 {
+            col = col.push(ui::divider());
+        }
+        col = col.push(container(head).padding([4, 6]));
+        let chips: Element<'a, Message> = crate::editor::chip_row(app, s, p).into();
+        col = col.push(container(chips.map(move |m| sm(Msg::For(key, Box::new(m))))).padding(Padding { top: 0.0, right: 6.0, bottom: 6.0, left: 6.0 }));
+    }
+    container(col).id(divider_menu_id()).padding(10).style(theme::menu).into()
 }
 
 /// The ⧉ menu (SplitMenu): with two panes swap, one alone, close the other; a page of this
@@ -597,7 +647,21 @@ impl App {
             }
             Msg::Close(key) => self.close_pane(key),
             Msg::Main(key) => self.set_main(key),
-            Msg::Drag(f) => s.dragging = Some(f.clamp(0.0, 1.0)),
+            Msg::Drag(f) => {
+                s.dragging = Some(f.clamp(0.0, 1.0));
+                s.divider_menu = None;
+            }
+            Msg::DividerMenu(at) => {
+                s.divider_menu = at.filter(|_| s.divided());
+                s.menu = None;
+                self.chrome.menu = None;
+                self.page_panel = false;
+            }
+            Msg::For(key, m) => {
+                s.divider_menu = None;
+                self.activate(key);
+                return self.handle(route(key, *m));
+            }
             Msg::Release(f) => {
                 s.dragging = None;
                 match release(f) {
@@ -665,7 +729,7 @@ impl App {
                     if self.persist_settings {
                         self.settings.save();
                     }
-                    self.say(tr("Zwei nebeneinander: der Strich in der Mitte ändert die Breite, ★ ist für Live und Gäste"));
+                    self.say(tr("Zwei nebeneinander: den Strich in der Mitte ziehen ändert die Breite, ein Klick darauf zeigt Zoom, Seite, Live und Gäste"));
                 }
             }
             Err(e) => self.say(trf("Notizbuch nicht lesbar: {}", &[&e])),

@@ -196,6 +196,11 @@ fn body(app: &App, width: f32) -> Element<'_, Message> {
             tiles.push(shelf::new_folder_tile(app, cell, f));
         }
         grid_rows(&mut items, tiles, cols);
+        // In a folder the notebooks are a section of their own below the folder tiles (a clean
+        // grid: the short folder tiles never share a row with the tall covers).
+        if !searching && matches!(s.pick, Pick::Folder(_)) && !shown.is_empty() {
+            items.push(shelf::section_head("Notizbücher", tr("Notizbücher"), Some(shown.len())));
+        }
         // Where a notebook lies says something only outside its folder.
         notebooks(app, &mut items, shown, searching || !matches!(s.pick, Pick::Folder(_)), cols, cell);
         // Searching: what the pages say, below the titles (libsearch.rs).

@@ -65,6 +65,9 @@ import androidx.compose.ui.graphics.asImageBitmap
 import uniffi.n0te_ffi.FfiBackground
 import uniffi.n0te_ffi.FfiSheetSpec
 
+/** How tall a folder tile and "Neuer Ordner" are (dp; the same: one clean row of them). */
+private const val FOLDER_TILE_H = 74
+
 /** The library: notebooks grouped by folder. Opens a notebook, creates one. */
 class LibraryActivity : ComponentActivity() {
 
@@ -703,7 +706,8 @@ class LibraryActivity : ComponentActivity() {
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (!searching && p is LibraryOrg.Place.Tag) Box(Modifier.padding(end = 12.dp).size(14.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Color(LibraryOrg.tagColor(p.name))))
-                        if (!searching && p is LibraryOrg.Place.Folder && p.path == folderNaming) FolderNameField(p.path) else Heading(title, 30.sp)
+                        // A long name ends in "…": it squeezed "+ Ordner" into a tall empty pill.
+                        if (!searching && p is LibraryOrg.Place.Folder && p.path == folderNaming) FolderNameField(p.path) else Heading(title, 30.sp, Modifier.weight(1f, fill = false), oneLine = true)
                         // A folder right here: a subfolder in a folder, at the top on the start and in "Alle".
                         val into = when { searching -> null; p is LibraryOrg.Place.Folder -> p.path; p == LibraryOrg.Place.Home || p == LibraryOrg.Place.All -> ""; else -> null }
                         if (into != null && folderNaming == null) Box(Modifier.padding(start = 14.dp)) { NewFolderChip { makeFolder(into) } }
@@ -748,6 +752,8 @@ class LibraryActivity : ComponentActivity() {
                         items(subfolders, key = { "folder:$it" }) { f -> FolderTile(f, all) }
                         // Inside a folder: a new subfolder after its subfolders (a tile, or a row in the list).
                         if (!searching && p is LibraryOrg.Place.Folder) item(key = "newfolder:${p.path}") { NewFolderTile(p.path) }
+                        // The notebooks a section of their own: the short folder tiles never share a row with the tall covers.
+                        if (!searching && p is LibraryOrg.Place.Folder && shown.isNotEmpty()) section("Notizbücher", shown.size)
                         notebooks(shown, showFolder = searching || p !is LibraryOrg.Place.Folder)
                         // Searching: what the pages say, below the titles.
                         if (searching) item(span = { GridItemSpan(maxLineSpan) }, key = "content") { ContentResults(content, contentBusy) { nb, sheet -> open(nb, sheet) } }
@@ -844,7 +850,7 @@ class LibraryActivity : ComponentActivity() {
         val shape = RoundedCornerShape(minOf(Ui.theme.style.card, 18f).dp)
         val key = "newfolder:$parent"
         val over = dropOn == key
-        Row(Modifier.onGloballyPositioned { if (dragging != null) targets[key] = it.boundsInRoot() }.clip(shape)
+        Row(Modifier.height(FOLDER_TILE_H.dp).onGloballyPositioned { if (dragging != null) targets[key] = it.boundsInRoot() }.clip(shape)
             .background(if (over) Ui.Red.copy(alpha = 0.3f) else Color.Transparent).border(1.dp, if (over) Ui.Red else Ui.Border, shape)
             .clickable { makeFolder(parent) }.padding(horizontal = 16.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
             GlyphIcon(Glyph.NEW_FOLDER, Ui.Muted, 22.dp)
@@ -974,7 +980,7 @@ class LibraryActivity : ComponentActivity() {
     @Composable
     private fun FolderTile(path: String, all: List<Entry>) {
         val n = all.count { it.folder == path || it.folder.startsWith("$path/") }
-        Row(Modifier.cardBox().combinedClickable(onLongClick = { folderFor = path }) { place = LibraryOrg.Place.Folder(path) }.padding(horizontal = 16.dp, vertical = 18.dp),
+        Row(Modifier.height(FOLDER_TILE_H.dp).cardBox().combinedClickable(onLongClick = { folderFor = path }) { place = LibraryOrg.Place.Folder(path) }.padding(horizontal = 16.dp, vertical = 18.dp),
             verticalAlignment = Alignment.CenterVertically) {
             GlyphIcon(Glyph.FOLDER, Ui.Chalk, 26.dp)
             Column(Modifier.padding(start = 12.dp)) {
@@ -1277,7 +1283,7 @@ class LibraryActivity : ComponentActivity() {
         Row(Modifier.clip(RoundedCornerShape(minOf(st.button, 10f).dp)).background(if (st.fill == Fill.TONAL) Voice.tonal else Ui.Elevated)
             .clickable(onClick = onClick).padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
             GlyphIcon(Glyph.NEW_FOLDER, Ui.Chalk, 16.dp)
-            Text(Voice.cased("Ordner"), color = Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.labelFont, letterSpacing = Voice.labelSpacing, modifier = Modifier.padding(start = 6.dp))
+            Text(Voice.cased("Ordner"), color = Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.labelFont, letterSpacing = Voice.labelSpacing, maxLines = 1, softWrap = false, modifier = Modifier.padding(start = 6.dp))
         }
     }
 

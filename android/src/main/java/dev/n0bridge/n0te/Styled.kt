@@ -155,12 +155,15 @@ fun Caption(text: String, modifier: Modifier = Modifier) {
 
 /** A heading in the design's display face. */
 @Composable
-fun Heading(text: String, size: TextUnit = 28.sp, modifier: Modifier = Modifier) {
+fun Heading(text: String, size: TextUnit = 28.sp, modifier: Modifier = Modifier, oneLine: Boolean = false) {
+    // One line: a long one ends in "…" (it never squeezes what stands beside it).
+    val lines = if (oneLine) 1 else Int.MAX_VALUE
+    val cut = if (oneLine) androidx.compose.ui.text.style.TextOverflow.Ellipsis else androidx.compose.ui.text.style.TextOverflow.Clip
     when (Ui.theme.style.heading) {
-        HeadingFace.DOT -> Text(text.lowercase(), modifier, color = Ui.Chalk, fontSize = size * 1.3f, fontFamily = Type.Dot)
-        HeadingFace.MONO -> Text(text.uppercase(), modifier, color = Ui.Chalk, fontSize = size * 0.8f, fontFamily = Type.Mono, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
-        HeadingFace.SANS -> Text(text, modifier, color = Ui.Chalk, fontSize = size, fontFamily = Type.Sans, fontWeight = FontWeight.Bold)
-        HeadingFace.SERIF -> Text(text, modifier, color = Ui.Chalk, fontSize = size * 1.05f, fontFamily = Type.Serif, fontWeight = FontWeight.Medium)
+        HeadingFace.DOT -> Text(text.lowercase(), modifier, color = Ui.Chalk, fontSize = size * 1.3f, fontFamily = Type.Dot, maxLines = lines, overflow = cut)
+        HeadingFace.MONO -> Text(text.uppercase(), modifier, color = Ui.Chalk, fontSize = size * 0.8f, fontFamily = Type.Mono, fontWeight = FontWeight.Bold, letterSpacing = 2.sp, maxLines = lines, overflow = cut)
+        HeadingFace.SANS -> Text(text, modifier, color = Ui.Chalk, fontSize = size, fontFamily = Type.Sans, fontWeight = FontWeight.Bold, maxLines = lines, overflow = cut)
+        HeadingFace.SERIF -> Text(text, modifier, color = Ui.Chalk, fontSize = size * 1.05f, fontFamily = Type.Serif, fontWeight = FontWeight.Medium, maxLines = lines, overflow = cut)
     }
 }
 

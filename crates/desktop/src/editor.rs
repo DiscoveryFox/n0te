@@ -377,8 +377,16 @@ fn dotted<'a>(label: &str, color: Color) -> Element<'a, Message> {
 }
 
 /// The chips at the bottom right of pane `o` (guests, live, following, zoom, page), each with
-/// its menu.
+/// its menu. In a split they are in the divider's menu instead (they covered the pages).
 pub fn chips<'a>(app: &'a App, s: &'a Split, o: &'a Open) -> Element<'a, Message> {
+    if s.divided() {
+        return Space::new().into();
+    }
+    container(chip_row(app, s, o)).padding(Padding { top: 18.0, right: 18.0, bottom: chips_bottom(app, o), left: 18.0 }).align_right(Length::Fill).align_bottom(Length::Fill).into()
+}
+
+/// The chips of pane `o` in a row (at its bottom right, or in the split's divider menu).
+pub fn chip_row<'a>(app: &'a App, s: &'a Split, o: &'a Open) -> iced::widget::Row<'a, Message> {
     let menu = app.chrome.menu.map(|(m, _)| m);
     let mut r = row![].spacing(8).align_y(Alignment::Center);
     for c in chip_list(app, s, o) {
@@ -413,7 +421,7 @@ pub fn chips<'a>(app: &'a App, s: &'a Split, o: &'a Open) -> Element<'a, Message
         };
         r = r.push(e);
     }
-    container(r).padding(Padding { top: 18.0, right: 18.0, bottom: chips_bottom(app, o), left: 18.0 }).align_right(Length::Fill).align_bottom(Length::Fill).into()
+    r
 }
 
 /// The room under the chips (px): 18, or above the magnifier's strip and its buttons while it
@@ -443,9 +451,12 @@ pub fn floating(app: &App, s: &Split, o: &Open) -> Vec<Rectangle> {
     if o.sidebar {
         out.push(Rectangle::new(Point::new(view.x + SIDE_LEFT, view.y + SIDE_TOP), Size::new(sidebar::WIDTH.min((view.width - SIDE_LEFT).max(0.0)), (view.height - SIDE_TOP - SIDE_BOTTOM).max(0.0))));
     }
-    let list = chip_list(app, s, o);
-    let w: f32 = list.iter().map(Chip::width).sum::<f32>() + 8.0 * list.len().saturating_sub(1) as f32;
-    out.push(Rectangle::new(Point::new(view.x + view.width - 18.0 - w, view.y + view.height - chips_bottom(app, o) - 28.0), Size::new(w, 28.0)));
+    // (In a split the chips are in the divider's menu.)
+    if !s.divided() {
+        let list = chip_list(app, s, o);
+        let w: f32 = list.iter().map(Chip::width).sum::<f32>() + 8.0 * list.len().saturating_sub(1) as f32;
+        out.push(Rectangle::new(Point::new(view.x + view.width - 18.0 - w, view.y + view.height - chips_bottom(app, o) - 28.0), Size::new(w, 28.0)));
+    }
     out
 }
 
@@ -455,8 +466,10 @@ pub fn floating(app: &App, s: &Split, o: &Open) -> Vec<Rectangle> {
 fn page_anchor(app: &App, o: &Open) -> Rectangle {
     let c = o.camera;
     let view = Rectangle::new(c.origin, c.viewport);
-    // Clicked in another window size (or another pane): where the chip is now.
-    app.chrome.page_at.filter(|r| view.contains(r.center())).unwrap_or_else(|| Rectangle::new(Point::new(view.x + view.width - 80.0, view.y + view.height - 46.0), Size::new(62.0, 28.0)))
+    // Clicked in another window size (or another pane): where the chip is now. (In a split
+    // the chip is in the divider's menu, which may lie over the other pane.)
+    let divided = matches!(&app.screen, Screen::Notebook(s) if s.divided());
+    app.chrome.page_at.filter(|r| divided || view.contains(r.center())).unwrap_or_else(|| Rectangle::new(Point::new(view.x + view.width - 80.0, view.y + view.height - 46.0), Size::new(62.0, 28.0)))
 }
 
 /// The menus and dialogs over the notebook (`base`): the open menu at its control, the page

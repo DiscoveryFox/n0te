@@ -291,10 +291,18 @@ impl<'a, Message: Clone + 'a> From<OnEscape<'a, Message>> for Element<'a, Messag
 pub struct LeaveRoom<'a, Message> {
     content: Element<'a, Message>,
     below: f32,
+    right: f32,
 }
 
 pub fn leave_room<'a, Message>(content: impl Into<Element<'a, Message>>, below: f32) -> LeaveRoom<'a, Message> {
-    LeaveRoom { content: content.into(), below }
+    LeaveRoom { content: content.into(), below, right: 0.0 }
+}
+
+/// `content` laid out with `right` pixels less width than it is offered: in a row, what comes
+/// after it keeps that much room (a long folder name beside its "+ Ordner" button: the name is
+/// cut, the button keeps its size).
+pub fn leave_room_right<'a, Message>(content: impl Into<Element<'a, Message>>, right: f32) -> LeaveRoom<'a, Message> {
+    LeaveRoom { content: content.into(), below: 0.0, right }
 }
 
 impl<'a, Message> Widget<Message, Theme, iced::Renderer> for LeaveRoom<'a, Message> {
@@ -308,8 +316,9 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for LeaveRoom<'a, Messa
         self.content.as_widget().size()
     }
     fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
-        let max = limits.max().height;
-        let limits = if max.is_finite() { limits.max_height((max - self.below).max(0.0)) } else { *limits };
+        let max = limits.max();
+        let limits = if max.height.is_finite() { limits.max_height((max.height - self.below).max(0.0)) } else { *limits };
+        let limits = if max.width.is_finite() { limits.max_width((max.width - self.right).max(0.0)) } else { limits };
         self.content.as_widget_mut().layout(&mut tree.children[0], renderer, &limits)
     }
     fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &iced::Renderer, operation: &mut dyn Operation) {
@@ -670,10 +679,20 @@ pub struct Divider<'a, Message> {
     at: f32,
     on_drag: Box<dyn Fn(f32) -> Message + 'a>,
     on_release: Box<dyn Fn(f32) -> Message + 'a>,
+    /// A click or tap that didn't move it (window point): its menu.
+    on_tap: Option<Box<dyn Fn(Point) -> Message + 'a>>,
 }
 
 pub fn divider<'a, Message>(across: bool, at: f32, on_drag: impl Fn(f32) -> Message + 'a, on_release: impl Fn(f32) -> Message + 'a) -> Divider<'a, Message> {
-    Divider { across, at, on_drag: Box::new(on_drag), on_release: Box::new(on_release) }
+    Divider { across, at, on_drag: Box::new(on_drag), on_release: Box::new(on_release), on_tap: None }
+}
+
+impl<'a, Message> Divider<'a, Message> {
+    /// A click or tap on it that doesn't move it reports where (the split's menu at its divider).
+    pub fn on_tap(mut self, f: impl Fn(Point) -> Message + 'a) -> Self {
+        self.on_tap = Some(Box::new(f));
+        self
+    }
 }
 
 #[derive(Default)]
@@ -682,7 +701,13 @@ struct DividerState {
     held: Option<f32>,
     /// The finger holding it (touch).
     finger: Option<u64>,
+    /// Where it was taken, and whether it moved since (else letting go is a tap).
+    from: Option<Point>,
+    moved: bool,
 }
+
+/// How far a held divider moves before it is dragged rather than tapped (px).
+const DIVIDER_SLOP: f32 = 4.0;
 
 /// How far either side of the cut the pointer grabs the divider (px).
 const GRAB: f32 = 7.0;
@@ -699,6 +724,22 @@ impl<Message> Divider<'_, Message> {
     fn share(&self, b: Rectangle, p: Point) -> f32 {
         let s = if self.across { (p.x - b.x) / b.width } else { (p.y - b.y) / b.height };
         s.clamp(0.0, 1.0)
+    }
+    /// Whether the held divider is dragged now (it moved past `slop` once; without a tap
+    /// to report, at once).
+    fn dragged(&self, state: &mut DividerState, at: Point, slop: f32) -> bool {
+        if !state.moved && (self.on_tap.is_none() || state.from.is_none_or(|f| f.distance(at) > slop)) {
+            state.moved = true;
+        }
+        state.moved
+    }
+    /// What letting go says: a tap (it didn't move) or where it rests.
+    fn let_go(&self, state: &mut DividerState, share: f32) -> Message {
+        let from = state.from.take();
+        match (&self.on_tap, from) {
+            (Some(tap), Some(p)) if !state.moved => tap(p),
+            _ => (self.on_release)(share),
+        }
     }
 }
 
@@ -722,18 +763,21 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for Divider<'a, Message
             Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
                 if let Some(p) = cursor.position_over(b).filter(|p| self.over(b, *p)) {
                     state.held = Some(self.share(b, p));
+                    (state.from, state.moved) = (Some(p), false);
                     shell.capture_event();
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) if state.held.is_some() => {
-                let s = self.share(b, *position);
-                state.held = Some(s);
-                shell.publish((self.on_drag)(s));
+                if self.dragged(state, *position, DIVIDER_SLOP) {
+                    let s = self.share(b, *position);
+                    state.held = Some(s);
+                    shell.publish((self.on_drag)(s));
+                }
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => {
                 if let Some(s) = state.held.take() {
-                    shell.publish((self.on_release)(s));
+                    shell.publish(self.let_go(state, s));
                     shell.capture_event();
                 }
             }
@@ -743,19 +787,22 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for Divider<'a, Message
                 if b.contains(*position) && wide <= 16.0 {
                     state.finger = Some(id.0);
                     state.held = Some(self.share(b, *position));
+                    (state.from, state.moved) = (Some(*position), false);
                     shell.capture_event();
                 }
             }
             Event::Touch(iced::touch::Event::FingerMoved { id, position }) if state.finger == Some(id.0) => {
-                let s = self.share(b, *position);
-                state.held = Some(s);
-                shell.publish((self.on_drag)(s));
+                if self.dragged(state, *position, TOUCH_SLOP) {
+                    let s = self.share(b, *position);
+                    state.held = Some(s);
+                    shell.publish((self.on_drag)(s));
+                }
                 shell.capture_event();
             }
             Event::Touch(iced::touch::Event::FingerLifted { id, .. } | iced::touch::Event::FingerLost { id, .. }) if state.finger == Some(id.0) => {
                 state.finger = None;
                 if let Some(s) = state.held.take() {
-                    shell.publish((self.on_release)(s));
+                    shell.publish(self.let_go(state, s));
                     shell.capture_event();
                 }
             }

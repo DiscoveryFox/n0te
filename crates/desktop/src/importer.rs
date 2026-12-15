@@ -161,7 +161,7 @@ pub fn search_id() -> iced::widget::Id {
 /// The dialog (WhereTo): heading, the files with their titles, the two ways as tiles, then
 /// the folders or the notebooks, and the buttons. The middle scrolls in a low window.
 pub fn view<'a>(app: &'a App, inc: &'a Incoming) -> Element<'a, Message> {
-    responsive(move |room| {
+    let dialog = responsive(move |room| {
         let width = 680.0f32.min(room.width - 32.0).max(340.0);
         let n = inc.files.len();
         let heading = if n == 1 { trf("Wohin mit „{}“?", &[&fit(&inc.files[0].title, 40)]) } else { trf("{} Dateien: wohin?", &[&n]) };
@@ -209,8 +209,9 @@ pub fn view<'a>(app: &'a App, inc: &'a Incoming) -> Element<'a, Message> {
         container(column![theme::heading(&heading, 22.0), middle, foot].spacing(16)).padding(26).width(width).style(theme::panel).into()
     })
     .width(Length::Shrink)
-    .height(Length::Shrink)
-    .into()
+    .height(Length::Shrink);
+    // In the middle of the window (it stuck to the top left corner), solid to the pointer.
+    ui::centered(dialog)
 }
 
 /// The folders as tiles (the folder chooser of "Neues Notizbuch"): none, every folder, a new

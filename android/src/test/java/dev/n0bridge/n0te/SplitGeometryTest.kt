@@ -59,6 +59,14 @@ class SplitGeometryTest {
         assertEquals(0, SplitGeometry.readState("nb-a\n7|9|5")!!.main)
     }
 
+    @Test fun theDividersMenuOpensBesideTheTapAndStaysOnScreen() {
+        // Right of the tap, its middle at the tap's height.
+        assertEquals(1294 to 600, SplitGeometry.menuAt(1280, 800, 500, 400, 2560, 1600, 14))
+        // No room on the right: left of it; near the top or bottom edge: inside the window.
+        assertEquals(1766 to 14, SplitGeometry.menuAt(2280, 50, 500, 400, 2560, 1600, 14))
+        assertEquals(1294 to 1186, SplitGeometry.menuAt(1280, 1590, 500, 400, 2560, 1600, 14))
+    }
+
     @Test fun areasKnowWhatTheyContain() {
         val a = Area(10, 10, 20, 20)
         assertTrue(a.contains(10, 10)); assertTrue(!a.contains(20, 20)); assertTrue(!Area.NONE.contains(0, 0))
