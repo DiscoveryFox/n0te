@@ -115,10 +115,13 @@ impl SheetContent {
             && let Some(ch) = sheet.changes_since(v)
         {
             let mut out: HashSet<&str> = ch.gone.iter().map(String::as_str).collect();
+            // A picture, text box or graph deleted is only named as gone (a deletion doesn't say
+            // what it took): read them again then too, else a deleted picture stayed on the screen.
+            let other = ch.other || old.images.iter().map(|(i, _)| &i.id).chain(old.texts.iter().map(|t| &t.id)).chain(old.plots.iter().map(|p| &p.id)).any(|id| out.contains(id.as_str()));
             out.extend(ch.strokes.iter().map(|s| s.id.as_str()));
             let mut strokes: Vec<Rc<Stroke>> = old.strokes.iter().filter(|s| !out.contains(s.id.as_str())).cloned().collect();
             strokes.extend(ch.strokes.into_iter().map(Rc::new));
-            let (texts, body, images, plots) = if ch.other {
+            let (texts, body, images, plots) = if other {
                 (sheet.text_boxes(), sheet.page_text(), sheet.images().into_iter().filter_map(|i| image(&i).map(|p| (i, p))).collect(), sheet.plots())
             } else {
                 (old.texts.clone(), old.body.clone(), old.images.clone(), old.plots.clone())
