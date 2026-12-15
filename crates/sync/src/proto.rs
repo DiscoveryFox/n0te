@@ -191,6 +191,21 @@ pub enum Live {
     /// after joining. An invite "für eine Person" lets in the first device that uses it and these
     /// — the same person's laptop and tablet — nobody else.
     Household { devices: Vec<String> },
+    /// The shared page's state for its viewers (added in 0.49; older peers can't decode it and
+    /// ignore it): whether guests with write rights may type (`typing`), which guest's tap put
+    /// the page's focus into a field (`field`, their device id: that guest's own keyboard comes
+    /// up; empty: none, or the owner's), who typed a moment ago (`typist`, a name; empty: no
+    /// one). From the sharer (never a guest), passed on by own devices like [`Live::WebShare`],
+    /// sent again to whoever connects while it is shared.
+    WebState { notebook: String, id: u64, typing: bool, field: String, typist: String },
+    /// Only the changed parts of the shared page's next picture (added in 0.49): picture `seq`
+    /// is picture `base` (`w` × `h` px) with `tiles` painted over it. On a stream of its own like
+    /// [`Live::WebFrame`], in order, only to watchers that said they take them ([`Live::WebTake`]);
+    /// everyone else gets whole pictures.
+    WebTiles { notebook: String, id: u64, seq: u32, base: u32, w: u32, h: u32, tiles: Vec<n0te_core::webshare::Tile> },
+    /// A guest watching the shared page takes changed parts ([`Live::WebTiles`]) too (added in
+    /// 0.49; sent after its [`Live::WebWatch`]). Own devices passing pictures on don't.
+    WebTake { notebook: String, id: u64, tiles: bool },
 }
 
 /// A guest of the owner as its own devices hear of it ([`Live::Guests`]).

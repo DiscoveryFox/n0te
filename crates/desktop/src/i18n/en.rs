@@ -1608,6 +1608,16 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Für eine Person", "For one person"),
     ("Nur wer den Link als Erstes öffnet, mit den eigenen Geräten (Laptop, Tablet) — sonst niemand.", "Only whoever opens the link first, with their own devices (laptop, tablet) — nobody else."),
     ("{} möchte in „{}“", "{} would like to join \"{}\""),
+    // pkg W
+    ("Geteilt", "Shared"),
+    ("{} tippt", "{} is typing"),
+    ("Geteilt · Gäste mit Schreibrecht können bedienen", "Shared · guests who may write can use it"),
+    ("Geteilt · Gäste sehen zu", "Shared · guests are watching"),
+    ("Gäste dürfen tippen", "Guests may type"),
+    ("Gäste mit Schreibrecht tippen in Felder der Seite", "Guests who may write type into the page's fields"),
+    ("Neuer Tab", "New tab"),
+    ("Tab schließen", "Close tab"),
+    ("Höchstens {} Tabs", "{} tabs at most"),
 ];
 
 /// German texts that need other English words in some places: (context, German, English),

@@ -1156,9 +1156,14 @@ unsafe extern "C" fn on_policy(wv: P, decision: P, kind: c_int, data: P) -> c_in
                     if kind == 0 {
                         (a.webkit_policy_decision_use)(decision);
                     } else {
-                        // No second window: the page opens here.
+                        // No second window: a click's opens as a new tab of the pane, a page's own
+                        // (no click) here.
                         (a.webkit_policy_decision_ignore)(decision);
-                        if webshare::is_web(&uri) {
+                        if webshare::is_web(&uri) && gesture {
+                            if let Some(v) = view(id) {
+                                super::new_tab(&v.shared, uri);
+                            }
+                        } else if webshare::is_web(&uri) {
                             let c = CString::new(uri).unwrap_or_default();
                             (a.webkit_web_view_load_uri)(wv, c.as_ptr());
                         }

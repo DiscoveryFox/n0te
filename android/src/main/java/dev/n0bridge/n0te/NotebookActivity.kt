@@ -655,6 +655,7 @@ class NotebookActivity : ComponentActivity() {
         web?.let { it.closing = false; it.load(url); return }
         panes.firstOrNull { it !== from }?.let { closePane(it) }
         val w = WebPane(this, url) { u -> openOutside(u) }
+        w.onEmpty = { closeWeb() }
         w.slot = 1
         w.background(Ui.Black.toArgb())
         // Off to the side until the slide moves it in (no flash of it in place first).
@@ -694,7 +695,7 @@ class NotebookActivity : ComponentActivity() {
         val s = seen
         if (e == null) { dropSeen(); return }
         if (s != null && s.notebook == e.notebook) {
-            if (s.id != e.id) { s.id = e.id; s.pictured = false }
+            if (s.id != e.id) { s.id = e.id; s.pictured = false; s.restart() }
             s.update(e.url, e.title, e.by, e.w.toInt(), e.h.toInt())
             return
         }
@@ -760,6 +761,8 @@ class NotebookActivity : ComponentActivity() {
 
     /** The web page's tools menu is open / a cut-out is being framed. */
     private var webTools by mutableStateOf(false)
+    /** The shared web page's badge menu is open (guests may type, stop sharing). */
+    private var webBadge by mutableStateOf(false)
     private var webSnip by mutableStateOf(false)
 
     /**
@@ -849,8 +852,37 @@ class NotebookActivity : ComponentActivity() {
                     .clickable(onClickLabel = "Link kopieren") { copyLink(w) }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     GlyphIcon(if (w.url.startsWith("https://", ignoreCase = true)) Glyph.LOCK else Glyph.GLOBE, Ui.Muted, 15.dp)
                     Spacer(Modifier.width(7.dp))
-                    Text(WebLinks.shown(w.url), color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(WebLinks.shown(w.url), color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                    // Shared with guests: a small badge (who types), no banner or frame.
+                    w.sharer?.let { sh ->
+                        Spacer(Modifier.weight(1f))
+                        Box {
+                            SharedBadge(webWriters(sh.notebook), sh.typist) { webBadge = !webBadge }
+                            if (webBadge) androidx.compose.ui.window.Popup(alignment = Alignment.TopEnd, offset = androidx.compose.ui.unit.IntOffset(0, with(androidx.compose.ui.platform.LocalDensity.current) { 36.dp.roundToPx() }),
+                                onDismissRequest = { webBadge = false }, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
+                                N0teType {
+                                    Column(Modifier.width(320.dp).panel().padding(vertical = 8.dp)) {
+                                        Text(Voice.cased("Geteilt"), color = Ui.Muted, fontSize = 11.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                                        Row(Modifier.fillMaxWidth().clickable { sh.guestsType = !sh.guestsType }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            Column(Modifier.weight(1f)) {
+                                                Text("Gäste dürfen tippen", color = Ui.Chalk, fontSize = 15.sp)
+                                                Text("Gäste mit Schreibrecht tippen in Felder der Seite", color = Ui.Muted, fontSize = 12.sp, lineHeight = 15.sp)
+                                            }
+                                            Switch(sh.guestsType)
+                                        }
+                                        MenuDividerLine()
+                                        Row(Modifier.fillMaxWidth().clickable { webBadge = false; toggleWebShare(w) }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                            GlyphIcon(Glyph.CAST, Ui.Chalk, 22.dp)
+                                            Text("Teilen beenden", color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.padding(start = 14.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
+                // A new tab: the page once more (links that open a new window get one too).
+                Btn(Glyph.PLUS, "Neuer Tab", w.tabs.size < WebPane.MAX_TABS) { w.newTab(w.url) }
                 // Into the notes: a picture of the page, a cut-out of it, its link.
                 Box {
                     Btn(Glyph.CAMERA, "In die Notizen", selected = webTools) { webTools = !webTools }
@@ -891,8 +923,17 @@ class NotebookActivity : ComponentActivity() {
                 Btn(Glyph.SWAP, "Seiten tauschen") { swapPanes() }
                 Btn(Glyph.CLOSE, "Schließen") { closeWeb() }
             }
-            // Shared: what guests can do there, and stop (the page has a red frame meanwhile).
-            w.sharer?.let { sh -> Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { SharedMarker(webWriters(sh.notebook)) { toggleWebShare(w) } } }
+            // Two tabs or more: the strip under the bar (title, ✕; the one shown stands out).
+            if (w.tabs.size > 1) Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 5.dp).fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                w.tabs.forEach { t ->
+                    val on = t === w.current
+                    Row(Modifier.widthIn(max = 220.dp).clip(RoundedCornerShape(12.dp)).background(if (on) Ui.Elevated else Ui.Bar.copy(alpha = 0.6f)).clickable(onClickLabel = "Tab zeigen") { w.show(t) }
+                        .padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text(t.title.ifBlank { WebLinks.shown(t.url) }, color = if (on) Ui.Chalk else Ui.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+                        Box(Modifier.size(24.dp).clip(CircleShape).clickable(onClickLabel = "Tab schließen") { w.close(t) }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CLOSE, Ui.Muted, 12.dp) }
+                    }
+                }
+            }
             // Loading: a thin line under the bar.
             Box(Modifier.padding(horizontal = 22.dp).height(2.dp).fillMaxWidth()) {
                 if (w.loading && w.progress in 1..99) Box(Modifier.fillMaxWidth(w.progress / 100f).height(2.dp).clip(RoundedCornerShape(1.dp)).background(Ui.Red))
@@ -1045,7 +1086,12 @@ class NotebookActivity : ComponentActivity() {
             // A shared web page (WebShare.kt): the owner's, shown beside; a guest's input for this tablet's.
             is uniffi.n0te_ffi.FfiSyncEvent.WebShare -> { showShares(); return }
             is uniffi.n0te_ffi.FfiSyncEvent.WebFrame -> { seen?.takeIf { it.notebook == e.notebook && it.id == e.id }?.frame(e.seq.toLong(), e.jpeg); return }
-            is uniffi.n0te_ffi.FfiSyncEvent.WebInput -> { web?.sharer?.takeIf { it.notebook == e.notebook }?.inject(e.input); return }
+            is uniffi.n0te_ffi.FfiSyncEvent.WebTiles -> { seen?.takeIf { it.notebook == e.notebook && it.id == e.id }?.tiles(e.seq.toLong(), e.base.toLong(), e.w.toInt(), e.h.toInt(), e.tiles); return }
+            is uniffi.n0te_ffi.FfiSyncEvent.WebState -> { seen?.takeIf { it.notebook == e.notebook && it.id == e.id }?.state(e.typing, e.field, e.typist); return }
+            is uniffi.n0te_ffi.FfiSyncEvent.WebInput -> {
+                web?.sharer?.takeIf { it.notebook == e.notebook && it.takes(e.input) }?.let { sh -> sh.inject(e.guest, e.input); if (WebInputs.typing(e.input)) sh.typing(SyncHub.nameOf(e.guest)) }
+                return
+            }
             is uniffi.n0te_ffi.FfiSyncEvent.GuestJoined, is uniffi.n0te_ffi.FfiSyncEvent.GuestLeft -> if (web != null) refreshWebInvites()
             else -> {}
         }
@@ -1103,9 +1149,6 @@ class NotebookActivity : ComponentActivity() {
                                 w.topRoom(room.toInt())
                             })
                             if (webSnip) SnipOverlay(w, roomTop, Modifier.fillMaxSize())
-                            // Shared with guests: a red frame around the card (outside the page, so not in its pictures).
-                            if (w.sharer != null) Box(Modifier.padding(top = (with(density) { roomTop.toDp() } - 3.dp).coerceAtLeast(0.dp), start = 5.dp, end = 5.dp, bottom = 5.dp).fillMaxSize()
-                                .border(3.dp, Ui.Red, RoundedCornerShape(19.dp)))
                         }
                     }
                 }

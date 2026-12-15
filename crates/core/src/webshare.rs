@@ -106,32 +106,42 @@ impl WebInput {
         }
     }
 
-    /// Whether a guest with write rights may send this to the owner's page (a whitelist):
+    /// Whether a guest with write rights may send this to the owner's page. Since 0.49 guests
+    /// type freely: every key and shortcut that stays in the page, but nothing that reaches past
+    /// it:
     /// - pointing with the main button (a finger, the pen) or none (hovering): no middle click
     ///   (on Linux it pastes the owner's selection), no right click (the browser's menu);
     /// - scrolling;
-    /// - the arrows, Home/End, PageUp/PageDown, also with Shift and/or Ctrl (selecting, moving
-    ///   by words); Backspace, Delete, Enter, Tab, Escape without any modifier (Shift+Delete
-    ///   cuts, Shift+Insert pastes: no other key and no other combination);
-    /// - Ctrl/Cmd + A, Z, Y (select all, undo, redo; with Shift too) and no other shortcut:
-    ///   paste would put the owner's clipboard into the page, copy/cut overwrite it,
-    ///   Ctrl+P/S/O … open the browser's dialogs;
+    /// - no clipboard: Ctrl/Cmd + V, C, X and Shift+Delete would put the owner's clipboard into
+    ///   the page or overwrite it (a guest pastes from their own clipboard, as text);
+    /// - no browser: Alt/Cmd + ←/→ and Cmd + [ / ] go back and forward, Ctrl/Cmd + P, S, O, N,
+    ///   T, W, Q, R, L, J, H, D print, save, open, reload, open windows, the address, downloads,
+    ///   history, bookmarks;
     /// - text without control characters (but line breaks and tabs), at most
     ///   [`GUEST_TEXT_MAX`] characters.
     pub fn guest_safe(&self) -> bool {
-        let moving = |m: &Mods| !m.alt && !m.meta;
-        let plain = |m: &Mods| *m == Mods::NONE;
         match self {
             WebInput::Pointer { button, .. } => matches!(button, Button::Left | Button::None),
             WebInput::Wheel { .. } => true,
             WebInput::Key { key, mods, .. } => match key {
-                Key::Left | Key::Right | Key::Up | Key::Down | Key::Home | Key::End | Key::PageUp | Key::PageDown => moving(mods),
-                Key::Backspace | Key::Delete | Key::Enter | Key::Tab | Key::Escape => plain(mods),
-                Key::Char(c) => !mods.alt && (mods.ctrl || mods.meta) && matches!(c.to_ascii_lowercase(), 'a' | 'z' | 'y'),
+                Key::Left | Key::Right => !mods.alt && !mods.meta,
+                Key::Delete => !mods.shift,
+                Key::Char(c) if mods.ctrl || mods.meta => !GUEST_NO_SHORTCUT.contains(&c.to_ascii_lowercase()),
+                _ => true,
             },
             WebInput::Text(t) => t.chars().count() <= GUEST_TEXT_MAX && t.chars().all(|c| !c.is_control() || c == '\n' || c == '\t'),
         }
     }
+}
+
+/// Letters a guest's Ctrl / Cmd shortcut never has ([`WebInput::guest_safe`]): the clipboard
+/// and the browser's own.
+const GUEST_NO_SHORTCUT: [char; 17] = ['v', 'c', 'x', 'p', 's', 'o', 'n', 't', 'w', 'q', 'r', 'l', 'j', 'h', 'd', '[', ']'];
+
+/// A guest's text longer than [`GUEST_TEXT_MAX`] (a paste) in pieces that may go one by one.
+pub fn text_pieces(text: &str) -> Vec<String> {
+    let clean: Vec<char> = text.chars().filter(|c| !c.is_control() || *c == '\n' || *c == '\t').collect();
+    clean.chunks(GUEST_TEXT_MAX).map(|c| c.iter().collect()).collect()
 }
 
 /// What a frame (a picture of the page) is: its number (counts up with every new picture of
@@ -200,14 +210,23 @@ pub fn share_text(title: &str, url: &str) -> String {
 // page px its input takes: the desktop pane's page px, Android's WebView pixels), pictures go
 // at most [`MAX_W`] wide and [`MAX_FPS`] a second while the page changes, guests with write
 // rights send [`WebInput`] in those page px ([`to_page`] from a tap on the shown picture), the
-// owner's side takes only what [`for_guest`] lets through.
+// owner's side takes only what [`for_guest`] lets through. While the page moves pictures go
+// rough and smaller, once it rests sharp again ([`next_shot`]).
 
 /// Pictures of a shared page are at most this wide (px); the height follows.
 pub const MAX_W: u32 = 1280;
 /// … and at most this tall.
 pub const MAX_H: u32 = 2048;
-/// At most this many pictures a second while the page changes.
-pub const MAX_FPS: u32 = 10;
+/// At most this many pictures a second while the page changes (0.48: 10).
+pub const MAX_FPS: u32 = 30;
+/// Pictures this close together (ms) are a page in motion (scrolling, a video): they go rough
+/// ([`Shot::Rough`]: smaller, more compressed, so they keep up), and once it rests this long
+/// the last one goes again sharp.
+pub const SETTLE_MS: i64 = 250;
+/// A rough picture is at most this wide (px) …
+pub const ROUGH_W: u32 = 960;
+/// … and this JPEG quality.
+pub const ROUGH_QUALITY: u8 = 50;
 /// A picture at least this often (ms) even if the page didn't say it changed (video, a canvas);
 /// one the same as the last isn't sent (the caller compares).
 pub const REFRESH_MS: i64 = 2000;
@@ -225,8 +244,9 @@ pub fn frame_ok(w: u32, h: u32, bytes: usize) -> bool {
 }
 
 /// A guest's input allowance (the owner's side keeps one per guest): at most [`INPUTS_PER_S`]
-/// inputs and [`CHARS_PER_S`] typed characters a second (bursts up to a second's worth, one
-/// text of [`GUEST_TEXT_MAX`] at most); what is more is dropped.
+/// inputs and [`CHARS_PER_S`] typed characters a second (bursts up to a second's worth of
+/// inputs and [`CHARS_BURST`] characters, one text of [`GUEST_TEXT_MAX`] at most); what is more
+/// is dropped.
 #[derive(Debug, Clone, Copy)]
 pub struct Allowance {
     inputs: f32,
@@ -234,12 +254,14 @@ pub struct Allowance {
     at_ms: u64,
 }
 
-pub const INPUTS_PER_S: f32 = 60.0;
-pub const CHARS_PER_S: f32 = 200.0;
+pub const INPUTS_PER_S: f32 = 120.0;
+pub const CHARS_PER_S: f32 = 2000.0;
+/// A guest's characters at once at most (a paste of a few pieces).
+pub const CHARS_BURST: f32 = 4096.0;
 
 impl Allowance {
     pub fn new(now_ms: u64) -> Allowance {
-        Allowance { inputs: INPUTS_PER_S, chars: GUEST_TEXT_MAX as f32, at_ms: now_ms }
+        Allowance { inputs: INPUTS_PER_S, chars: CHARS_BURST, at_ms: now_ms }
     }
 
     /// Whether `input` may go now (`now_ms` on a steady clock); takes its share if so.
@@ -247,7 +269,7 @@ impl Allowance {
         let dt = now_ms.saturating_sub(self.at_ms) as f32 / 1000.0;
         self.at_ms = self.at_ms.max(now_ms);
         self.inputs = (self.inputs + dt * INPUTS_PER_S).min(INPUTS_PER_S);
-        self.chars = (self.chars + dt * CHARS_PER_S).min(GUEST_TEXT_MAX as f32);
+        self.chars = (self.chars + dt * CHARS_PER_S).min(CHARS_BURST);
         let chars = match input {
             WebInput::Text(t) => t.chars().count() as f32,
             _ => 0.0,
@@ -307,10 +329,153 @@ pub fn frame_size(w: u32, h: u32) -> (u32, u32) {
 /// the first at once, then when the page changed (`dirty`) and 1 / [`MAX_FPS`] s went by, or
 /// [`REFRESH_MS`] went by anyway. `since_ms`: since the last picture went (negative: none yet).
 pub fn frame_due(since_ms: i64, dirty: bool, busy: bool) -> bool {
+    next_shot(since_ms, dirty, busy, false).is_some()
+}
+
+/// How the next picture goes: rough while the page moves, sharp otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shot {
+    /// At most [`ROUGH_W`] wide, JPEG quality [`ROUGH_QUALITY`]: keeps up while it moves.
+    Rough,
+    /// At most [`MAX_W`] wide, JPEG quality [`QUALITY`].
+    Sharp,
+}
+
+/// The next picture, if one is due ([`frame_due`]), and how: a change that comes within
+/// [`SETTLE_MS`] of the last picture is motion and goes [`Shot::Rough`], one after a pause goes
+/// sharp; when the last went rough (`rough_last`) and the page rested [`SETTLE_MS`], the same
+/// picture goes once more sharp.
+pub fn next_shot(since_ms: i64, dirty: bool, busy: bool, rough_last: bool) -> Option<Shot> {
     if busy {
-        return false;
+        return None;
     }
-    since_ms < 0 || (dirty && since_ms >= 1000 / MAX_FPS as i64) || since_ms >= REFRESH_MS
+    if since_ms < 0 {
+        return Some(Shot::Sharp);
+    }
+    if dirty && since_ms >= 1000 / MAX_FPS as i64 {
+        return Some(if since_ms < SETTLE_MS { Shot::Rough } else { Shot::Sharp });
+    }
+    ((rough_last && since_ms >= SETTLE_MS) || since_ms >= REFRESH_MS).then_some(Shot::Sharp)
+}
+
+/// The size of a picture of a `w` × `h` page view as it goes ([`frame_size`] when sharp, at most
+/// [`ROUGH_W`] wide when rough).
+pub fn shot_size(w: u32, h: u32, shot: Shot) -> (u32, u32) {
+    let (fw, fh) = frame_size(w, h);
+    match shot {
+        Shot::Sharp => (fw, fh),
+        Shot::Rough if fw > ROUGH_W => (ROUGH_W, ((fh as f64 * ROUGH_W as f64 / fw as f64).round() as u32).max(1)),
+        Shot::Rough => (fw, fh),
+    }
+}
+
+/// The JPEG quality of a picture as it goes.
+pub fn shot_quality(shot: Shot) -> u8 {
+    match shot {
+        Shot::Sharp => QUALITY,
+        Shot::Rough => ROUGH_QUALITY,
+    }
+}
+
+// --- only the changed parts -----------------------------------------------------------------
+//
+// Between whole pictures the owner sends only what changed (0.49, to guests that take it): the
+// parts of the picture on a grid of [`TILE`] px that differ from the last one, neighbours merged
+// into rectangles, each a JPEG ([`Tile`]); a picture where much changed (scrolling) goes whole.
+
+/// A changed part of a picture: a JPEG of `w` × `h` px to paint at (`x`, `y`) (picture px).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tile {
+    pub x: u32,
+    pub y: u32,
+    pub w: u32,
+    pub h: u32,
+    pub jpeg: Vec<u8>,
+}
+
+/// The grid changed parts are found on (px; JPEG's blocks fit it).
+pub const TILE: u32 = 32;
+/// A picture with more than this share of it changed goes whole.
+pub const TILES_SHARE: f32 = 0.4;
+/// At most this many changed parts in one picture (else it goes whole).
+pub const MAX_TILES: usize = 96;
+
+/// The parts of a `w` × `h` picture (rows of `bpp` bytes a px, top to bottom) that differ
+/// between `old` and `new`: rectangles (x, y, w, h) on a grid of [`TILE`] px, neighbours
+/// merged (runs along a row, then the same run in the rows below). Empty: nothing changed;
+/// None: better sent whole (more than [`TILES_SHARE`] changed, more than [`MAX_TILES`] parts, or
+/// the two aren't pictures of that size).
+pub fn changed_parts(old: &[u8], new: &[u8], w: u32, h: u32, bpp: usize) -> Option<Vec<[u32; 4]>> {
+    let (wu, hu) = (w as usize, h as usize);
+    if w == 0 || h == 0 || old.len() != wu * hu * bpp || new.len() != old.len() {
+        return None;
+    }
+    let (gw, gh) = (w.div_ceil(TILE) as usize, h.div_ceil(TILE) as usize);
+    let mut changed = vec![false; gw * gh];
+    let t = TILE as usize;
+    for y in 0..hu {
+        let row = y * wu * bpp;
+        let g = y / t * gw;
+        for gx in 0..gw {
+            if changed[g + gx] {
+                continue;
+            }
+            let (a, b) = (row + gx * t * bpp, row + ((gx + 1) * t).min(wu) * bpp);
+            if old[a..b] != new[a..b] {
+                changed[g + gx] = true;
+            }
+        }
+    }
+    // Runs along each grid row, then a run continues downwards while the row below has the same.
+    let mut done: Vec<[usize; 4]> = Vec::new();
+    let mut open: Vec<[usize; 4]> = Vec::new();
+    let mut area = 0usize;
+    for gy in 0..gh {
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        let mut gx = 0;
+        while gx < gw {
+            if changed[gy * gw + gx] {
+                let start = gx;
+                while gx < gw && changed[gy * gw + gx] {
+                    gx += 1;
+                }
+                runs.push((start, gx));
+            } else {
+                gx += 1;
+            }
+        }
+        let mut next: Vec<[usize; 4]> = Vec::new();
+        for (a, b) in runs {
+            area += b - a;
+            match open.iter().position(|r| r[0] == a && r[2] == b) {
+                Some(i) => {
+                    let mut r = open.swap_remove(i);
+                    r[3] = gy + 1;
+                    next.push(r);
+                }
+                None => next.push([a, gy, b, gy + 1]),
+            }
+        }
+        done.append(&mut open);
+        open = next;
+        if done.len() + open.len() > MAX_TILES {
+            return None;
+        }
+    }
+    done.append(&mut open);
+    if area as f32 > TILES_SHARE * (gw * gh) as f32 {
+        return None;
+    }
+    let px = |g: usize, max: u32| ((g * t) as u32).min(max);
+    Some(done.into_iter().map(|[x0, y0, x1, y1]| [px(x0, w), px(y0, h), px(x1, w) - px(x0, w), px(y1, h) - px(y0, h)]).collect())
+}
+
+/// Whether changed parts that came for a `w` × `h` picture may be painted: inside it, not too
+/// many, not too many bytes (a guest's defence against an owner sending nonsense).
+pub fn tiles_ok(tiles: &[Tile], w: u32, h: u32) -> bool {
+    tiles.len() <= MAX_TILES
+        && tiles.iter().map(|t| t.jpeg.len()).sum::<usize>() <= MAX_FRAME
+        && tiles.iter().all(|t| t.w > 0 && t.h > 0 && t.x.checked_add(t.w).is_some_and(|r| r <= w) && t.y.checked_add(t.h).is_some_and(|b| b <= h))
 }
 
 /// Where a `pic_w` × `pic_h` picture shows in a `room_w` × `room_h` room: as large as fits,
@@ -424,13 +589,24 @@ mod tests {
         let key = |c: char, ctrl: bool| WebInput::Key { key: Key::Char(c), down: true, mods: Mods { ctrl, ..Mods::NONE } };
         assert!(!key('v', true).guest_safe(), "paste would hand them the owner's clipboard");
         assert!(!key('c', true).guest_safe() && !key('p', true).guest_safe() && !key('s', true).guest_safe());
-        assert!(key('a', true).guest_safe() && key('Z', true).guest_safe());
+        assert!(key('a', true).guest_safe() && key('Z', true).guest_safe() && key('b', true).guest_safe(), "editing shortcuts are fine");
         assert!(WebInput::Key { key: Key::Enter, down: true, mods: Mods::NONE }.guest_safe());
         assert!(!WebInput::Key { key: Key::Left, down: true, mods: Mods { alt: true, ..Mods::NONE } }.guest_safe(), "Alt+← is the browser's back");
         assert!(WebInput::Text("Grüße\n".into()).guest_safe());
         assert!(!WebInput::Text("a\u{1b}[2J".into()).guest_safe());
         assert!(!WebInput::Text("x".repeat(GUEST_TEXT_MAX + 1)).guest_safe());
         assert!(WebInput::Wheel { x: 1.0, y: 1.0, dx: 0.0, dy: 3.0, mods: Mods::NONE }.guest_safe());
+    }
+
+    #[test]
+    fn a_long_paste_goes_in_pieces_without_control_characters() {
+        let t = format!("{}\u{1b}\n{}", "a".repeat(300), "b".repeat(10));
+        let p = text_pieces(&t);
+        assert_eq!(p.len(), 2);
+        assert_eq!(p[0].chars().count(), GUEST_TEXT_MAX);
+        assert!(p.iter().all(|x| WebInput::Text(x.clone()).guest_safe()));
+        assert_eq!(p.concat(), format!("{}\n{}", "a".repeat(300), "b".repeat(10)));
+        assert!(text_pieces("").is_empty());
     }
 
     #[test]
@@ -449,7 +625,7 @@ mod tests {
     }
 
     #[test]
-    fn guests_click_only_with_the_main_button_and_use_only_the_whitelisted_keys() {
+    fn guests_click_only_with_the_main_button_and_type_freely_but_not_past_the_page() {
         let click = |button: Button| WebInput::Pointer { phase: Phase::Down, x: 1.0, y: 1.0, button, mods: Mods::NONE };
         assert!(click(Button::Left).guest_safe() && click(Button::None).guest_safe());
         assert!(!click(Button::Middle).guest_safe(), "a middle click pastes the owner's selection on Linux");
@@ -457,27 +633,31 @@ mod tests {
         let key = |key: Key, mods: Mods| WebInput::Key { key, down: true, mods };
         let (shift, ctrl, alt, meta) = (Mods { shift: true, ..Mods::NONE }, Mods { ctrl: true, ..Mods::NONE }, Mods { alt: true, ..Mods::NONE }, Mods { meta: true, ..Mods::NONE });
         let both = Mods { shift: true, ctrl: true, ..Mods::NONE };
-        // Moving and selecting: plain, Shift, Ctrl, both; never Alt or Cmd.
-        for k in [Key::Left, Key::Right, Key::Up, Key::Down, Key::Home, Key::End, Key::PageUp, Key::PageDown] {
-            for m in [Mods::NONE, shift, ctrl, both] {
+        // Moving and selecting with any modifier, but never back or forward (Alt/Cmd + ←/→).
+        for k in [Key::Up, Key::Down, Key::Home, Key::End, Key::PageUp, Key::PageDown] {
+            for m in [Mods::NONE, shift, ctrl, both, alt, meta] {
                 assert!(key(k, m).guest_safe(), "{k:?} {m:?}");
             }
-            assert!(!key(k, alt).guest_safe() && !key(k, meta).guest_safe(), "{k:?}");
         }
-        // Editing keys only plain (Shift+Delete cuts into the owner's clipboard).
+        for k in [Key::Left, Key::Right] {
+            assert!(key(k, both).guest_safe() && !key(k, alt).guest_safe() && !key(k, meta).guest_safe(), "{k:?}");
+        }
+        // Editing keys with modifiers too (Ctrl+Backspace deletes a word), but Shift+Delete cuts.
         for k in [Key::Backspace, Key::Delete, Key::Enter, Key::Tab, Key::Escape] {
-            assert!(key(k, Mods::NONE).guest_safe(), "{k:?}");
-            for m in [shift, ctrl, alt, meta, both] {
-                assert!(!key(k, m).guest_safe(), "{k:?} {m:?}");
+            for m in [Mods::NONE, ctrl, alt, both] {
+                assert!(key(k, m).guest_safe() || (k == Key::Delete && m.shift), "{k:?} {m:?}");
             }
         }
-        // Select all, undo, redo with Ctrl or Cmd (and Shift); nothing else, no letters alone.
-        assert!(key(Key::Char('a'), ctrl).guest_safe() && key(Key::Char('z'), meta).guest_safe() && key(Key::Char('z'), both).guest_safe());
-        for c in ['v', 'c', 'x', 'p', 's', 'o', 'w', 't', 'n', 'l'] {
+        assert!(!key(Key::Delete, shift).guest_safe(), "Shift+Delete cuts into the owner's clipboard");
+        assert!(key(Key::Tab, shift).guest_safe() && key(Key::Enter, shift).guest_safe());
+        // Shortcuts: editing ones yes, the clipboard's and the browser's no.
+        for c in ['a', 'z', 'y', 'b', 'i', 'u', 'k', 'e', 'f', 'g', '1'] {
+            assert!(key(Key::Char(c), ctrl).guest_safe() && key(Key::Char(c), meta).guest_safe() && key(Key::Char(c), both).guest_safe(), "{c}");
+        }
+        for c in ['v', 'c', 'x', 'p', 's', 'o', 'w', 't', 'n', 'l', 'r', 'q', 'V'] {
             assert!(!key(Key::Char(c), ctrl).guest_safe() && !key(Key::Char(c), meta).guest_safe(), "{c}");
         }
-        assert!(!key(Key::Char('a'), Mods::NONE).guest_safe(), "letters come as text");
-        assert!(!key(Key::Char('z'), Mods { ctrl: true, alt: true, ..Mods::NONE }).guest_safe());
+        assert!(key(Key::Char('a'), Mods::NONE).guest_safe() && key(Key::Char('x'), alt).guest_safe(), "no Ctrl/Cmd: no browser shortcut");
         // The owner's side keeps Shift on a click, nothing else.
         let ctrl_click = WebInput::Pointer { phase: Phase::Down, x: 1.0, y: 1.0, button: Button::Left, mods: Mods { shift: true, ctrl: true, meta: true, ..Mods::NONE } };
         assert_eq!(for_guest(ctrl_click, 10, 10), Some(WebInput::Pointer { phase: Phase::Down, x: 1.0, y: 1.0, button: Button::Left, mods: shift }));
@@ -486,18 +666,19 @@ mod tests {
     }
 
     #[test]
-    fn a_guest_sends_at_most_sixty_inputs_and_two_hundred_characters_a_second() {
+    fn a_guest_sends_at_most_120_inputs_and_2000_characters_a_second() {
         let tap = WebInput::Pointer { phase: Phase::Move, x: 1.0, y: 1.0, button: Button::Left, mods: Mods::NONE };
         let mut a = Allowance::new(1000);
-        let went = (0..200).filter(|_| a.take(&tap, 1000)).count();
-        assert_eq!(went, 60, "a second's worth at once, the rest dropped");
+        let went = (0..400).filter(|_| a.take(&tap, 1000)).count();
+        assert_eq!(went, 120, "a second's worth at once, the rest dropped");
         assert!(!a.take(&tap, 1005));
-        assert!(a.take(&tap, 1020), "it comes back over time");
+        assert!(a.take(&tap, 1010), "it comes back over time");
         let mut a = Allowance::new(0);
-        assert!(a.take(&WebInput::Text("x".repeat(GUEST_TEXT_MAX)), 0), "one long text");
-        assert!(!a.take(&WebInput::Text("x".repeat(10)), 10), "then the characters are spent");
-        assert!(a.take(&WebInput::Text("x".repeat(100)), 510), "half a second later: a hundred");
-        assert!(!a.take(&WebInput::Text("x".repeat(100)), 520));
+        let piece = WebInput::Text("x".repeat(GUEST_TEXT_MAX));
+        assert_eq!((0..20).filter(|_| a.take(&piece, 0)).count(), 16, "a paste of 4096 characters at once");
+        assert!(!a.take(&WebInput::Text("x".repeat(10)), 1), "then the characters are spent");
+        assert!(a.take(&WebInput::Text("x".repeat(200)), 101), "a tenth of a second later: two hundred");
+        assert!(!a.take(&WebInput::Text("x".repeat(200)), 102));
     }
 
     #[test]
@@ -509,17 +690,72 @@ mod tests {
     }
 
     #[test]
-    fn pictures_are_at_most_1280_wide_and_ten_a_second_while_the_page_changes() {
+    fn pictures_are_at_most_1280_wide_and_thirty_a_second_while_the_page_changes() {
         assert_eq!(frame_size(800, 1200), (800, 1200));
         assert_eq!(frame_size(2560, 1600), (1280, 800));
         assert_eq!(frame_size(1000, 9000), (228, 2048));
         assert_eq!(frame_size(0, 0), (1, 1));
         assert!(frame_due(-1, false, false), "the first at once");
         assert!(!frame_due(-1, true, true), "not while one is on its way");
-        assert!(!frame_due(50, true, false), "at most ten a second");
-        assert!(frame_due(100, true, false));
+        assert!(!frame_due(20, true, false), "at most thirty a second");
+        assert!(frame_due(34, true, false));
         assert!(!frame_due(1500, false, false), "unchanged: not yet");
         assert!(frame_due(REFRESH_MS, false, false), "but now and then anyway");
+    }
+
+    #[test]
+    fn a_moving_page_goes_rough_and_once_it_rests_sharp_again() {
+        assert_eq!(next_shot(-1, true, false, false), Some(Shot::Sharp), "the first sharp");
+        assert_eq!(next_shot(40, true, false, false), Some(Shot::Rough), "changes in quick succession: motion");
+        assert_eq!(next_shot(10, true, false, false), None, "not faster than thirty a second");
+        assert_eq!(next_shot(600, true, false, false), Some(Shot::Sharp), "a change after a pause: sharp at once");
+        assert_eq!(next_shot(100, false, false, true), None, "still moving maybe");
+        assert_eq!(next_shot(SETTLE_MS, false, false, true), Some(Shot::Sharp), "rested: the last one again, sharp");
+        assert_eq!(next_shot(SETTLE_MS, false, false, false), None, "already sharp");
+        assert_eq!(next_shot(SETTLE_MS, true, true, true), None, "busy");
+        assert_eq!(shot_size(2560, 1600, Shot::Sharp), (1280, 800));
+        assert_eq!(shot_size(2560, 1600, Shot::Rough), (960, 600));
+        assert_eq!(shot_size(800, 600, Shot::Rough), (800, 600), "small ones stay");
+        assert!(shot_quality(Shot::Rough) < shot_quality(Shot::Sharp));
+    }
+
+    #[test]
+    fn only_the_changed_parts_go_merged_into_rectangles() {
+        let (w, h) = (200u32, 100u32);
+        let old = vec![255u8; (w * h * 3) as usize];
+        let mut new = old.clone();
+        let mut dot = |x: u32, y: u32| {
+            let i = ((y * w + x) * 3) as usize;
+            new[i] = 0;
+        };
+        assert_eq!(changed_parts(&old, &old, w, h, 3), Some(vec![]), "nothing changed");
+        // A glyph typed at (40, 10) and its neighbour block: one rectangle of two blocks.
+        dot(40, 10);
+        dot(70, 12);
+        // A caret further down, spanning two grid rows: one rectangle two blocks tall.
+        dot(150, 31);
+        dot(150, 32);
+        let mut parts = changed_parts(&old, &new, w, h, 3).unwrap();
+        parts.sort();
+        assert_eq!(parts, vec![[32, 0, 64, 32], [128, 0, 32, 64]]);
+        // The edge: a block cut by the picture's border is as wide as what is left of it.
+        let mut edge = old.clone();
+        edge[((99 * w + 199) * 3) as usize] = 1;
+        assert_eq!(changed_parts(&old, &edge, w, h, 3), Some(vec![[192, 96, 8, 4]]));
+        // Much changed: whole; another size: whole.
+        let dark = vec![0u8; old.len()];
+        assert_eq!(changed_parts(&old, &dark, w, h, 3), None);
+        assert_eq!(changed_parts(&old, &old[3..], w, h, 3), None);
+    }
+
+    #[test]
+    fn changed_parts_from_elsewhere_are_painted_only_inside_the_picture() {
+        let t = |x, y, w, h| Tile { x, y, w, h, jpeg: vec![0xFF, 0xD8] };
+        assert!(tiles_ok(&[t(0, 0, 32, 32), t(96, 64, 4, 36)], 100, 100));
+        assert!(!tiles_ok(&[t(90, 0, 32, 32)], 100, 100), "past the right edge");
+        assert!(!tiles_ok(&[t(0, 0, 0, 32)], 100, 100), "empty");
+        assert!(!tiles_ok(&[t(u32::MAX, 0, 2, 2)], 100, 100), "overflowing");
+        assert!(!tiles_ok(&vec![t(0, 0, 1, 1); MAX_TILES + 1], 100, 100), "too many");
     }
 
     #[test]

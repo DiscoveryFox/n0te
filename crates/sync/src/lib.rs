@@ -155,4 +155,15 @@ pub enum Event {
     /// A guest's input for the page this device shares in `notebook` (checked: a guest with write
     /// rights, this share; made safe for the page's size): put it into the page.
     WebInput { notebook: String, guest: String, input: n0te_core::webshare::WebInput },
+    /// The state of the page shared in `notebook` (as a guest: the owner's, see
+    /// [`proto::Live::WebState`]): guests may type, whose tap focused a field (a device id), who
+    /// typed a moment ago (a name).
+    WebState { notebook: String, id: u64, typing: bool, field: String, typist: String },
+    /// The changed parts of the next picture of the page shared in `notebook` (while this app
+    /// watches it): picture `seq` is picture `base` (`w` × `h` px) with `tiles` painted over it.
+    WebTiles { notebook: String, id: u64, seq: u32, base: u32, w: u32, h: u32, tiles: Vec<n0te_core::webshare::Tile> },
+    /// The page this device shares in `notebook`: whole pictures only (`on`: someone watching
+    /// takes no changed parts, an older guest or an own device passing them on), or changed
+    /// parts are fine again.
+    WebWhole { notebook: String, on: bool },
 }

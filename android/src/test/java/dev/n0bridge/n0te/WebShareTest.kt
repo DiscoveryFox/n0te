@@ -12,7 +12,11 @@ import uniffi.n0te_ffi.webFit
 import uniffi.n0te_ffi.webForGuest
 import uniffi.n0te_ffi.webFrameDue
 import uniffi.n0te_ffi.webFrameSize
+import uniffi.n0te_ffi.webNextShot
 import uniffi.n0te_ffi.webRules
+import uniffi.n0te_ffi.webShot
+import uniffi.n0te_ffi.webTextPieces
+import uniffi.n0te_ffi.webTilesOk
 
 /** Sharing the web page with guests: where a tap lands, the pictures' pace and size, keys both ways. */
 class WebShareTest {
@@ -34,17 +38,23 @@ class WebShareTest {
         assertNull(WebInputs.phase(MotionEvent.ACTION_HOVER_MOVE))
     }
 
-    @Test fun picturesGoAtMostTenASecondWhileThePageChangesAndAtMost1280Wide() {
+    @Test fun picturesGoUpToThirtyASecondRoughWhileMovingAndAtMost1280Wide() {
         assertEquals(listOf(1280u, 800u), webFrameSize(2560u, 1600u))
         assertEquals(listOf(800u, 1200u), webFrameSize(800u, 1200u))
         assertTrue("the first at once", webFrameDue(-1, false, false))
         assertFalse("not while one is on its way", webFrameDue(500, true, true))
-        assertFalse("at most ten a second", webFrameDue(50, true, false))
-        assertTrue(webFrameDue(100, true, false))
+        assertFalse("at most thirty a second", webFrameDue(20, true, false))
+        assertTrue(webFrameDue(40, true, false))
         assertFalse("unchanged: not yet", webFrameDue(1500, false, false))
         assertTrue("now and then anyway", webFrameDue(webRules().refreshMs, false, false))
         assertEquals(1280u, webRules().maxW)
-        assertEquals(10u, webRules().maxFps)
+        assertEquals(30u, webRules().maxFps)
+        assertEquals("sharp", webNextShot(-1, true, false, false))
+        assertEquals("rough", webNextShot(40, true, false, false))
+        assertEquals("sharp", webNextShot(300, false, false, true))
+        assertNull(webNextShot(10, true, false, false))
+        assertEquals(listOf(960u, 600u), webShot(2560u, 1600u, true).take(2))
+        assertTrue(webShot(2560u, 1600u, true)[2] < webShot(2560u, 1600u, false)[2])
     }
 
     @Test fun keysGoBothWaysAndAPasteNeverReachesTheOwnersPage() {
@@ -61,6 +71,10 @@ class WebShareTest {
         assertEquals(FfiWebInput.Key("v", true, 2u), paste)
         assertNull("the owner's side drops a paste", webForGuest(paste!!, 100u, 100u))
         assertEquals(FfiWebInput.Key("a", true, 2u), webForGuest(FfiWebInput.Key("a", true, 2u), 100u, 100u))
+        assertEquals("guests type freely: bold", FfiWebInput.Key("b", true, 2u), webForGuest(FfiWebInput.Key("b", true, 2u), 100u, 100u))
+        // A guest's own paste goes as text, in pieces the owner takes.
+        val pieces = webTextPieces("x".repeat(600))
+        assertEquals(listOf(256, 256, 88), pieces.map { it.length })
         assertEquals(3u, WebInputs.mods(KeyEvent.META_SHIFT_ON or KeyEvent.META_CTRL_ON))
         assertEquals(KeyEvent.META_META_ON, WebInputs.meta(8u))
         assertEquals(listOf(FfiWebInput.Key("Enter", true, 0u), FfiWebInput.Key("Enter", false, 0u)), WebInputs.press("Enter"))
@@ -97,6 +111,20 @@ class WebShareTest {
         b.done()
         assertTrue(b.take())
         assertFalse(b.take())
+    }
+
+    @Test fun changedPartsFromTheOwnerArePaintedOnlyInsideThePicture() {
+        val part = { x: UInt, w: UInt -> uniffi.n0te_ffi.FfiWebTile(x, 0u, w, 32u, byteArrayOf(-1, -40)) }
+        assertTrue(webTilesOk(listOf(part(0u, 32u), part(32u, 32u)), 64u, 48u))
+        assertFalse("past the edge", webTilesOk(listOf(part(48u, 32u)), 64u, 48u))
+        assertFalse("empty", webTilesOk(listOf(part(0u, 0u)), 64u, 48u))
+    }
+
+    @Test fun theBadgeSaysWhoTypesAndOnlyTypingCounts() {
+        assertEquals("Geteilt", WebInputs.badge(null))
+        assertEquals("Mia tippt", WebInputs.badge("Mia"))
+        assertTrue(WebInputs.typing(FfiWebInput.Text("a")) && WebInputs.typing(FfiWebInput.Key("Enter", true, 0u)))
+        assertFalse(WebInputs.typing(FfiWebInput.Pointer("down", 1f, 1f, "left", 0u)))
     }
 
     @Test fun theBarSaysWhoSharesWhere() {

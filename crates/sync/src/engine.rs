@@ -3238,6 +3238,8 @@ impl Inner {
             // (Any frame counts as heard; a beat also says the peer beats.)
             Live::Beat => s.beats.store(true, Ordering::SeqCst),
             Live::Household { devices } if matches!(s.kind, Kind::Guest { .. }) => self.on_household(s, devices),
+            Live::WebState { notebook, id, typing, field, typist } if s.kind.covers(&notebook) && !matches!(s.kind, Kind::Guest { .. }) => self.on_web_state(s, notebook, id, typing, field, typist),
+            Live::WebTake { notebook, id, tiles } if s.kind.covers(&notebook) && matches!(s.kind, Kind::Guest { .. }) => self.on_web_take(s, notebook, id, tiles),
             _ => {}
         }
     }

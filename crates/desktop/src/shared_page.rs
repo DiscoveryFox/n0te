@@ -46,6 +46,63 @@ pub struct Viewer {
     /// Inputs sent to the owner so far, and the last one (the tests look).
     pub sent: u64,
     pub last: Option<WebInput>,
+    /// Pictures are being decoded (off the window's thread); what came meanwhile waits: the
+    /// newest whole picture and the changed parts after it (older ones are dropped).
+    decoding: bool,
+    waiting: Vec<Pic>,
+    /// The picture as painted so far (changed parts go onto it).
+    canvas: Option<Canvas>,
+    /// The owner lets guests type (else the field goes), who typed a moment ago (a name).
+    pub typing: bool,
+    pub typist: String,
+}
+
+/// A picture as it came: whole, or changed parts over picture `base`.
+#[derive(Debug, Clone)]
+pub enum Pic {
+    Whole(u32, Vec<u8>),
+    Parts { seq: u32, base: u32, w: u32, h: u32, tiles: Vec<webshare::Tile> },
+}
+
+/// A picture as painted: RGBA, its size, its number.
+#[derive(Debug, Clone)]
+pub struct Canvas {
+    pub rgba: Vec<u8>,
+    pub w: u32,
+    pub h: u32,
+    pub seq: u32,
+}
+
+/// At most this many pictures wait for decoding (else the changed parts go until the next
+/// whole one).
+const MAX_WAITING: usize = 240;
+
+/// Paints `pics` in order onto `canvas` (a whole one starts anew; changed parts only onto the
+/// picture they belong to, decoded with [`decode_frame`]'s limits).
+pub fn paint(mut canvas: Option<Canvas>, pics: Vec<Pic>) -> Option<Canvas> {
+    for p in pics {
+        match p {
+            Pic::Whole(seq, jpeg) => {
+                if let Some((rgba, w, h)) = decode_frame(&jpeg) {
+                    canvas = Some(Canvas { rgba, w, h, seq });
+                }
+            }
+            Pic::Parts { seq, base, w, h, tiles } => {
+                let Some(c) = canvas.as_mut().filter(|c| c.seq == base && (c.w, c.h) == (w, h) && webshare::tiles_ok(&tiles, w, h)) else { continue };
+                for t in tiles {
+                    let Some((rgba, tw, th)) = decode_frame(&t.jpeg) else { continue };
+                    for row in 0..th.min(t.h) {
+                        let src = (row * tw * 4) as usize;
+                        let dst = (((t.y + row) * w + t.x) * 4) as usize;
+                        let n = (tw.min(t.w) * 4) as usize;
+                        c.rgba[dst..dst + n].copy_from_slice(&rgba[src..src + n]);
+                    }
+                }
+                c.seq = seq;
+            }
+        }
+    }
+    canvas
 }
 
 /// The app's side of it (`App::shared`).
@@ -56,6 +113,9 @@ pub struct State {
     pub heard: HashMap<String, Heard>,
     /// Shares closed here by hand: not opened again by themselves.
     pub closed: HashSet<u64>,
+    /// This device's id (from the sync service's hello): a field the owner says is ours brings
+    /// up our keyboard.
+    pub me: String,
 }
 
 #[derive(Debug, Clone)]
@@ -70,6 +130,8 @@ pub enum Msg {
     Close,
     /// The chip: show it (again).
     Open(String),
+    /// Pictures of share `id` painted (the picture as it is now), or not.
+    Decoded(u64, Option<Canvas>),
 }
 
 fn send(app: &App, args: &[String]) {
@@ -106,7 +168,7 @@ fn open(app: &mut App, nb: String, share: Heard) {
     }
     app.shared.closed.remove(&share.id);
     send(app, &["web-watch".into(), nb.clone(), "1".into()]);
-    app.shared.viewer = Some(Viewer { notebook: nb, share, picture: None, typed: String::new(), sent: 0, last: None });
+    app.shared.viewer = Some(Viewer { notebook: nb, share, picture: None, typed: String::new(), sent: 0, last: None, decoding: false, waiting: Vec::new(), canvas: None, typing: true, typist: String::new() });
 }
 
 fn close(app: &mut App) {
@@ -136,6 +198,8 @@ pub fn on_live(app: &mut App, e: LiveEvent) -> Task<Message> {
                 Some(v) if v.notebook == notebook => {
                     if v.share.id != id {
                         v.picture = None;
+                        v.waiting.clear();
+                        v.canvas = None;
                     }
                     v.share = heard;
                 }
@@ -144,18 +208,52 @@ pub fn on_live(app: &mut App, e: LiveEvent) -> Task<Message> {
                 _ => {}
             }
         }
-        LiveEvent::WebFrame { notebook, id, jpeg, .. } => {
-            if let Some(v) = app.shared.viewer.as_mut().filter(|v| v.notebook == notebook && v.share.id == id)
-                && let Some((rgba, w, h)) = decode_frame(&jpeg)
-            {
-                v.picture = Some((image::Handle::from_rgba(w, h, rgba), w, h));
+        LiveEvent::WebFrame { notebook, id, seq, jpeg, .. } => {
+            if let Some(v) = app.shared.viewer.as_mut().filter(|v| v.notebook == notebook && v.share.id == id) {
+                // A whole picture: what waited before it is no longer needed.
+                v.waiting.clear();
+                v.waiting.push(Pic::Whole(seq, jpeg));
+                return start_painting(v);
             }
         }
+        LiveEvent::WebTiles { notebook, id, seq, base, w, h, tiles } => {
+            if let Some(v) = app.shared.viewer.as_mut().filter(|v| v.notebook == notebook && v.share.id == id) {
+                if v.waiting.len() < MAX_WAITING {
+                    v.waiting.push(Pic::Parts { seq, base, w, h, tiles });
+                }
+                return start_painting(v);
+            }
+        }
+        // The owner's side: someone watching takes whole pictures only (or not).
+        LiveEvent::WebWhole { notebook, on } => app.web_whole(&notebook, on),
         // The owner's side (input for this app's shared pane): the browser pane takes it.
         LiveEvent::WebInput { notebook, guest, input } => app.guest_input(&notebook, &guest, input),
+        // The owner's word on the page: may we type, who typed, whose field has the focus (ours:
+        // the field takes the keys, the on-screen keyboard may come).
+        LiveEvent::WebState { notebook, id, typing, field, typist } => {
+            let me = app.shared.me.clone();
+            let write = writes(app, &notebook);
+            if let Some(v) = app.shared.viewer.as_mut().filter(|v| v.notebook == notebook && v.share.id == id) {
+                v.typing = typing;
+                v.typist = typist;
+                if write && typing && !me.is_empty() && field == me {
+                    return Task::batch([iced::widget::operation::focus(field_id()), Task::done(Message::FocusLook)]);
+                }
+            }
+        }
         _ => {}
     }
     Task::none()
+}
+
+/// Paints what waits off the window's thread (unless that runs already).
+fn start_painting(v: &mut Viewer) -> Task<Message> {
+    if v.decoding || v.waiting.is_empty() {
+        return Task::none();
+    }
+    v.decoding = true;
+    let (id, canvas, pics) = (v.share.id, v.canvas.take(), std::mem::take(&mut v.waiting));
+    Task::perform(crate::dialogs::off_thread(move || paint(canvas, pics)), move |c| Message::Shared(Msg::Decoded(id, c)))
 }
 
 /// Notebook `nb` was opened: a page shared there shows beside it.
@@ -193,13 +291,16 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         }
         Msg::Typed(t) => {
             if let Some(v) = app.shared.viewer.as_mut() {
-                v.typed = t.chars().take(webshare::GUEST_TEXT_MAX).collect();
+                v.typed = t.chars().take(PASTE_MAX).collect();
             }
         }
         Msg::SendTyped => {
             let t = app.shared.viewer.as_mut().map(|v| std::mem::take(&mut v.typed)).unwrap_or_default();
             if !t.is_empty() && app.shared.viewer.as_ref().is_some_and(|v| writes(app, &v.notebook)) {
-                input(app, WebInput::Text(t));
+                // (A long paste goes in pieces the owner takes.)
+                for piece in webshare::text_pieces(&t) {
+                    input(app, WebInput::Text(piece));
+                }
             }
         }
         Msg::Press(k) => {
@@ -218,6 +319,18 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             if let Some(h) = app.heard_share(&nb).cloned() {
                 open(app, nb, h);
             }
+        }
+        Msg::Decoded(id, canvas) => {
+            let Some(v) = app.shared.viewer.as_mut() else { return Task::none() };
+            v.decoding = false;
+            // (A picture of a share that ended meanwhile isn't shown.)
+            if v.share.id == id {
+                if let Some(c) = &canvas {
+                    v.picture = Some((image::Handle::from_rgba(c.w, c.h, c.rgba.clone()), c.w, c.h));
+                }
+                v.canvas = canvas;
+            }
+            return start_painting(v);
         }
     }
     Task::none()
@@ -256,6 +369,10 @@ fn pane<'a>(app: &'a App, v: &'a Viewer) -> Element<'a, Msg> {
     let title = if v.share.title.trim().is_empty() { webshare::shown(&v.share.url) } else { v.share.title.clone() };
     let by = if v.share.by.trim().is_empty() { tr("geteilt").to_string() } else { trf("geteilt von {}", &[&v.share.by]) };
     let caption = format!("{by} · {}{}", webshare::shown(&v.share.url), if write { String::new() } else { format!(" · {}", tr("nur ansehen")) });
+    // Who typed a moment ago (the owner says so).
+    let caption = if v.typist.trim().is_empty() { caption } else { format!("{caption} · {}", trf("{} tippt", &[&v.typist])) };
+    // The owner switched typing off: no field (clicks and scrolling still go).
+    let write_keys = write && v.typing;
     let head = row![
         container(ui::glyph(Glyph::Cast, theme::p().accent, 18.0)).center(34),
         column![
@@ -269,7 +386,7 @@ fn pane<'a>(app: &'a App, v: &'a Viewer) -> Element<'a, Msg> {
     .spacing(6)
     .align_y(Alignment::Center);
     let mut col = column![container(head).padding([2, 6]).style(ui::bar_style(18.0))].spacing(6);
-    if write {
+    if write_keys {
         let field = text_input(tr("In die Seite tippen …"), &v.typed).on_input(Msg::Typed).on_submit(Msg::SendTyped).padding([7, 12]).size(14).style(theme::field).id(field_id());
         col = col.push(
             container(row![field, round(Glyph::Send, Msg::SendTyped, tr("Senden")), round(Glyph::Return, Msg::Press(Key::Enter), tr("Eingabetaste")), round(Glyph::Back, Msg::Press(Key::Backspace), tr("Zeichen löschen"))].spacing(4).align_y(Alignment::Center))
@@ -285,6 +402,9 @@ fn pane<'a>(app: &'a App, v: &'a Viewer) -> Element<'a, Msg> {
     col = col.push(surface(picture, size, (v.share.w, v.share.h), write, Msg::Input));
     container(col).padding(Padding { top: 8.0, right: 8.0, bottom: 8.0, left: 8.0 }).style(theme::chrome).into()
 }
+
+/// What the guest's field takes at most (a paste, sent in pieces).
+pub const PASTE_MAX: usize = 4096;
 
 pub fn field_id() -> iced::widget::Id {
     iced::widget::Id::new("shared-page-field")
@@ -344,18 +464,31 @@ fn named(key: &iced::keyboard::Key) -> Option<Key> {
 }
 
 /// A key as input for the page: named keys, letters with Ctrl / ⌘ as shortcuts (pressed or let
-/// go), other letters as text when pressed. Pure (tested).
+/// go), other letters as text when pressed — also what AltGr types (Ctrl+Alt on Windows: @, €,
+/// { on a German keyboard). Pure (tested).
 pub fn key_input(key: &iced::keyboard::Key, m: iced::keyboard::Modifiers, text: Option<&str>, down: bool) -> Option<WebInput> {
     let mods = mods(m);
     if let Some(k) = named(key) {
         return Some(WebInput::Key { key: k, down, mods });
     }
-    if mods.ctrl || mods.meta {
+    let printable = |t: &&str| !t.is_empty() && t.chars().all(|c| !c.is_control());
+    let alt_gr = mods.ctrl && mods.alt && !mods.meta && text.is_some_and(|t| printable(&t));
+    if (mods.ctrl || mods.meta) && !alt_gr {
         let iced::keyboard::Key::Character(c) = key else { return None };
         return c.chars().next().map(|c| WebInput::Key { key: Key::Char(c.to_ascii_lowercase()), down, mods });
     }
-    let t = text.filter(|t| down && !t.is_empty() && t.chars().all(|c| !c.is_control()))?;
+    let t = text.filter(|t| down && printable(t))?;
     Some(WebInput::Text(t.to_string()))
+}
+
+/// Ctrl+V / ⌘V (or Shift+Insert): a paste, from the guest's own clipboard.
+fn is_paste(key: &iced::keyboard::Key, m: iced::keyboard::Modifiers) -> bool {
+    use iced::keyboard::{Key as K, key::Named as N};
+    match key.as_ref() {
+        K::Character(c) => (m.control() || m.logo()) && !m.alt() && c.eq_ignore_ascii_case("v"),
+        K::Named(N::Insert) => m.shift(),
+        _ => false,
+    }
 }
 
 impl<M> Surface<'_, M> {
@@ -392,7 +525,7 @@ impl<M> Widget<M, Theme, iced::Renderer> for Surface<'_, M> {
         let child = self.content.as_widget_mut().layout(&mut tree.children[0], renderer, &layout::Limits::new(Size::ZERO, size));
         layout::Node::with_children(size, vec![child])
     }
-    fn update(&mut self, tree: &mut Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor, _renderer: &iced::Renderer, _clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, M>, _viewport: &Rectangle) {
+    fn update(&mut self, tree: &mut Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor, _renderer: &iced::Renderer, clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, M>, _viewport: &Rectangle) {
         use iced::touch::Event as T;
         let b = layout.bounds();
         let shown = self.shown(b);
@@ -465,6 +598,15 @@ impl<M> Widget<M, Theme, iced::Renderer> for Surface<'_, M> {
                 st.finger = None;
                 st.down = None;
             }
+            // A paste: the guest's own clipboard as text (in pieces the owner takes).
+            Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, .. }) if st.focused && is_paste(key, *modifiers) => {
+                if let Some(t) = clipboard.read(iced::advanced::clipboard::Kind::Standard) {
+                    for piece in webshare::text_pieces(&t) {
+                        shell.publish((self.on_input)(WebInput::Text(piece)));
+                    }
+                }
+                shell.capture_event();
+            }
             Event::Keyboard(iced::keyboard::Event::KeyPressed { key, modifiers, text, .. }) if st.focused => {
                 if let Some(i) = key_input(key, *modifiers, text.as_deref(), true) {
                     shell.publish((self.on_input)(i));
@@ -487,11 +629,11 @@ impl<M> Widget<M, Theme, iced::Renderer> for Surface<'_, M> {
     fn draw(&self, tree: &Tree, renderer: &mut iced::Renderer, theme: &Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
         let child = layout.children().next().unwrap_or(layout);
         self.content.as_widget().draw(&tree.children[0], renderer, theme, style, child, cursor, viewport);
-        // Keys go to the page: a frame in the accent says so.
+        // Keys go to the page: a thin quiet line says so (no coloured frame).
         if tree.state.downcast_ref::<Inner>().focused && self.picture.0 > 0.0 {
             let [x, y, w, h] = self.shown(layout.bounds());
             renderer.fill_quad(
-                renderer::Quad { bounds: Rectangle { x: x - 2.0, y: y - 2.0, width: w + 4.0, height: h + 4.0 }, border: Border { color: theme::p().accent, width: 2.0, radius: 4.0.into() }, ..Default::default() },
+                renderer::Quad { bounds: Rectangle { x: x - 1.0, y: y - 1.0, width: w + 2.0, height: h + 2.0 }, border: Border { color: theme::alpha(theme::p().text, 0.25), width: 1.0, radius: 3.0.into() }, ..Default::default() },
                 Color::TRANSPARENT,
             );
         }
@@ -512,60 +654,101 @@ pub trait SharedPane {
     fn title(&self) -> String;
     /// The page's visible area in page px (what input coordinates refer to).
     fn page_size(&self) -> (u32, u32);
-    /// The newest picture if it changed since the last call: RGBA, width, height (px).
-    fn take_frame(&mut self) -> Option<(Vec<u8>, u32, u32)>;
+    /// The newest picture if it changed since the last call: RGBA (shared, not copied), width,
+    /// height (px).
+    fn take_frame(&mut self) -> Option<(bytes::Bytes, u32, u32)>;
     /// Input for the page (a guest's, checked by the sync engine).
     fn input(&mut self, input: WebInput);
 }
 
+/// Where the sharer's commands for the sync service go (the app's session; tests collect them).
+pub type Sink = std::sync::Arc<dyn Fn(Vec<String>) + Send + Sync>;
+
 /// Shares a [`SharedPane`] with the guests of notebook `notebook` through the sync service:
 /// the announcement (again when address, title or size change), pictures at the core's pace
-/// (at most ten a second while it changes, at most 1280 px wide, JPEG; an unchanged one isn't
-/// sent), and guests' input into the pane ([`Sharer::input`] with the service's `web_input`).
+/// ([`webshare::next_shot`]: up to thirty a second while it changes, rough while it moves,
+/// sharp again once it rests; an unchanged one isn't sent), and guests' input into the pane
+/// ([`Sharer::input`] with the service's `web_input`). Pictures are scaled and encoded on a
+/// thread of their own (never the window's): the newest waiting one wins, none queue up.
 pub struct Sharer {
     pub notebook: String,
+    sink: Sink,
     announced: Option<(String, String, u32, u32)>,
+    /// When the last picture went to the encoder and whether it went rough.
     last: Option<std::time::Instant>,
-    last_jpeg: u64,
-    /// Pictures sent so far (tests).
-    pub frames: u64,
+    rough_last: bool,
+    /// The newest picture not handed over yet, and the last one handed over (for its sharp
+    /// second go once the page rests).
+    fresh: Option<(bytes::Bytes, u32, u32)>,
+    held: Option<(bytes::Bytes, u32, u32)>,
+    encoder: Encoder,
+    /// The state last told (guests may type, whose field, who typed).
+    told: Option<(bool, String, String)>,
 }
 
 impl Sharer {
-    pub fn new(notebook: &str) -> Sharer {
-        Sharer { notebook: notebook.to_string(), announced: None, last: None, last_jpeg: 0, frames: 0 }
+    pub fn new(notebook: &str, sink: Sink) -> Sharer {
+        Sharer { notebook: notebook.to_string(), encoder: Encoder::start(notebook, sink.clone()), sink, announced: None, last: None, rough_last: false, fresh: None, held: None, told: None }
     }
 
-    /// Called often (every frame of the app): announces what changed and sends a picture when
-    /// one is due. `send` takes a command for the sync service.
-    pub fn tick(&mut self, pane: &mut dyn SharedPane, now: std::time::Instant, send: &mut dyn FnMut(Vec<String>)) {
+    /// Pictures sent so far (tests).
+    pub fn frames(&self) -> u64 {
+        self.encoder.shared.sent.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Of those, the ones that went as changed parts only (tests).
+    pub fn parts(&self) -> u64 {
+        self.encoder.shared.parts.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whole pictures only (the sync engine: someone watching takes no changed parts), or not.
+    pub fn whole(&self, on: bool) {
+        self.encoder.whole(on);
+    }
+
+    /// Whether no picture waits for or is in the encoder (tests).
+    pub fn idle(&self) -> bool {
+        !self.encoder.busy()
+    }
+
+    /// Called often (on each new picture of the page, and ten times a second while shared):
+    /// announces what changed and hands a picture to the encoder when one is due.
+    pub fn tick(&mut self, pane: &mut dyn SharedPane, now: std::time::Instant) {
         let (w, h) = pane.page_size();
         let page = (pane.url(), pane.title(), w.max(1), h.max(1));
         if self.announced.as_ref() != Some(&page) {
-            send(vec!["web-share".into(), self.notebook.clone(), "on".into(), page.0.clone(), page.1.clone(), page.2.to_string(), page.3.to_string()]);
+            (self.sink)(vec!["web-share".into(), self.notebook.clone(), "on".into(), page.0.clone(), page.1.clone(), page.2.to_string(), page.3.to_string()]);
             self.announced = Some(page);
         }
+        if let Some(f) = pane.take_frame() {
+            self.fresh = Some(f);
+        }
         let since = self.last.map_or(-1, |t| now.saturating_duration_since(t).as_millis() as i64);
-        if !webshare::frame_due(since, true, false) {
-            return;
-        }
-        let Some((rgba, fw, fh)) = pane.take_frame() else { return };
+        let Some(shot) = webshare::next_shot(since, self.fresh.is_some(), self.encoder.busy(), self.rough_last) else { return };
+        let Some(picture) = self.fresh.take().or_else(|| self.held.clone()) else { return };
+        self.held = Some(picture.clone());
         self.last = Some(now);
-        let Some(jpeg) = jpeg_of(&rgba, fw, fh) else { return };
-        let digest = jpeg.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3));
-        if digest == self.last_jpeg {
+        self.rough_last = shot == webshare::Shot::Rough;
+        self.encoder.put(picture, shot);
+    }
+
+    /// The page's state for its viewers (told when it changed, after the announcement): guests
+    /// may type, whose tap focused a field (a guest's device id, "" none), who typed a moment
+    /// ago (a name, "" no one).
+    pub fn state(&mut self, typing: bool, field: &str, typist: &str) {
+        let next = (typing, field.to_string(), typist.to_string());
+        if self.announced.is_none() || self.told.as_ref() == Some(&next) {
             return;
         }
-        self.last_jpeg = digest;
-        let (jw, jh) = webshare::frame_size(fw, fh);
-        self.frames += 1;
-        send(vec!["web-frame".into(), self.notebook.clone(), jw.to_string(), jh.to_string(), webshare::base64(&jpeg)]);
+        (self.sink)(vec!["web-state".into(), self.notebook.clone(), if typing { "1" } else { "0" }.into(), next.1.clone(), next.2.clone()]);
+        self.told = Some(next);
     }
 
     /// Stops sharing (the guests' panes close).
-    pub fn stop(&mut self, send: &mut dyn FnMut(Vec<String>)) {
-        send(vec!["web-share".into(), self.notebook.clone(), "off".into()]);
+    pub fn stop(&mut self) {
+        (self.sink)(vec!["web-share".into(), self.notebook.clone(), "off".into()]);
         self.announced = None;
+        self.told = None;
     }
 
     /// A guest's input from the service (`web_input`) for this notebook, into the pane.
@@ -576,6 +759,160 @@ impl Sharer {
     }
 }
 
+/// The sharer's encoder thread: takes the newest picture waiting ([`Encoder::put`] replaces
+/// one not taken yet), scales and encodes it as it goes ([`webshare::Shot`]), drops it when it
+/// is the same as the last one sent, else sends it. Ends with its sharer.
+struct Encoder {
+    shared: std::sync::Arc<EncoderShared>,
+}
+
+#[derive(Default)]
+struct EncoderShared {
+    /// The picture waiting, or None; `stop` once the sharer is gone.
+    slot: std::sync::Mutex<(Option<Job>, bool)>,
+    ready: std::sync::Condvar,
+    /// A picture is being encoded right now.
+    working: std::sync::atomic::AtomicBool,
+    sent: std::sync::atomic::AtomicU64,
+    /// Of those, only changed parts (tests).
+    parts: std::sync::atomic::AtomicU64,
+    /// Someone watching takes whole pictures only (the sync engine says so).
+    whole: std::sync::atomic::AtomicBool,
+}
+
+/// A picture for the encoder: RGBA, its size, how it goes.
+type Job = (bytes::Bytes, u32, u32, webshare::Shot);
+
+/// What the guests have, as the encoder last sent it: the picture (RGB, as sent), when it went
+/// whole, how many bytes that was and how many changed parts went since.
+struct Sent {
+    rgb: Vec<u8>,
+    w: u32,
+    h: u32,
+    at: std::time::Instant,
+    whole_bytes: usize,
+    part_bytes: usize,
+}
+
+/// A whole picture at least this often (a guest that lost a part gets right again).
+const WHOLE_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// What changed against what the guests have.
+enum Change {
+    /// Nothing.
+    Same,
+    /// These parts, of a picture `w` × `h` px.
+    Parts(Vec<webshare::Tile>, u32, u32),
+}
+
+/// The change of picture `rgba` (`w` × `h`) against what the guests have (`g`, updated when parts
+/// go): sharp parts while their picture is sharp, else parts of the size the shot asks for;
+/// None: send it whole (much changed, another size, a whole one is due).
+fn changed_on(g: &mut Sent, rgba: &[u8], w: u32, h: u32, shot: webshare::Shot) -> Option<Change> {
+    if g.at.elapsed() >= WHOLE_EVERY || g.part_bytes > 2 * g.whole_bytes.max(64 << 10) {
+        return None;
+    }
+    let sharp = webshare::shot_size(w, h, webshare::Shot::Sharp);
+    let size = if (g.w, g.h) == sharp { webshare::Shot::Sharp } else if (g.w, g.h) == webshare::shot_size(w, h, shot) { shot } else { return None };
+    let (rgb, sw, sh) = scaled_rgb(rgba, w, h, size)?;
+    let parts = webshare::changed_parts(&g.rgb, &rgb, sw, sh, 3)?;
+    if parts.is_empty() {
+        return Some(Change::Same);
+    }
+    let q = webshare::shot_quality(size);
+    let mut tiles = Vec::with_capacity(parts.len());
+    for [x, y, tw, th] in parts {
+        let mut part = Vec::with_capacity((tw * th * 3) as usize);
+        for row in y..y + th {
+            let i = ((row * sw + x) * 3) as usize;
+            part.extend_from_slice(&rgb[i..i + (tw * 3) as usize]);
+        }
+        tiles.push(webshare::Tile { x, y, w: tw, h: th, jpeg: jpeg_rgb(&part, tw, th, q)? });
+    }
+    g.part_bytes += tiles.iter().map(|t| t.jpeg.len()).sum::<usize>();
+    g.rgb = rgb;
+    Some(Change::Parts(tiles, sw, sh))
+}
+
+impl Encoder {
+    fn start(notebook: &str, sink: Sink) -> Encoder {
+        let shared = std::sync::Arc::new(EncoderShared::default());
+        let (me, nb) = (shared.clone(), notebook.to_string());
+        let _ = std::thread::Builder::new().name("n0te-web-share".into()).spawn(move || {
+            let mut last_digest = 0u64;
+            let mut guests: Option<Sent> = None;
+            loop {
+                let job = {
+                    let mut slot = me.slot.lock().unwrap_or_else(|p| p.into_inner());
+                    loop {
+                        if slot.1 {
+                            return;
+                        }
+                        if let Some(j) = slot.0.take() {
+                            me.working.store(true, std::sync::atomic::Ordering::SeqCst);
+                            break j;
+                        }
+                        slot = me.ready.wait(slot).unwrap_or_else(|p| p.into_inner());
+                    }
+                };
+                let (rgba, w, h, shot) = job;
+                let whole = me.whole.load(std::sync::atomic::Ordering::Relaxed);
+                // Only the changed parts, on the picture the guests have, when that is possible.
+                match (!whole).then(|| guests.as_mut().and_then(|g| changed_on(g, &rgba, w, h, shot))).flatten() {
+                    Some(Change::Same) => {}
+                    Some(Change::Parts(tiles, tw, th)) => {
+                        let json = serde_json::to_string(&tiles.iter().map(|t| (t.x, t.y, t.w, t.h, webshare::base64(&t.jpeg))).collect::<Vec<_>>()).unwrap_or_default();
+                        sink(vec!["web-tiles".into(), nb.clone(), tw.to_string(), th.to_string(), json]);
+                        // (A whole picture like the one before these parts is new again.)
+                        last_digest = 0;
+                        me.sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        me.parts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    None => {
+                        if let Some((rgb, jw, jh)) = scaled_rgb(&rgba, w, h, shot)
+                            && let Some(jpeg) = jpeg_rgb(&rgb, jw, jh, webshare::shot_quality(shot))
+                        {
+                            let digest = jpeg.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100_0000_01b3));
+                            if digest != last_digest {
+                                last_digest = digest;
+                                sink(vec!["web-frame".into(), nb.clone(), jw.to_string(), jh.to_string(), webshare::base64(&jpeg)]);
+                                me.sent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                                guests = Some(Sent { rgb, w: jw, h: jh, at: std::time::Instant::now(), whole_bytes: jpeg.len(), part_bytes: 0 });
+                            }
+                        }
+                    }
+                }
+                me.working.store(false, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        Encoder { shared }
+    }
+
+    fn put(&self, rgba: (bytes::Bytes, u32, u32), shot: webshare::Shot) {
+        let mut slot = self.shared.slot.lock().unwrap_or_else(|p| p.into_inner());
+        slot.0 = Some((rgba.0, rgba.1, rgba.2, shot));
+        self.shared.ready.notify_one();
+    }
+
+    /// Whole pictures only (someone watching takes no changed parts), or changed parts again.
+    fn whole(&self, on: bool) {
+        self.shared.whole.store(on, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A picture waits or is being encoded.
+    fn busy(&self) -> bool {
+        self.shared.working.load(std::sync::atomic::Ordering::SeqCst) || self.shared.slot.lock().map(|s| s.0.is_some()).unwrap_or(false)
+    }
+}
+
+impl Drop for Encoder {
+    fn drop(&mut self) {
+        let mut slot = self.shared.slot.lock().unwrap_or_else(|p| p.into_inner());
+        slot.1 = true;
+        self.shared.ready.notify_one();
+    }
+}
+
 /// Someone a page in `nb` could be shared with: guests connected there or invites to it (the
 /// bar's "Mit Gästen teilen" shows only then).
 pub fn anyone(guests: &[crate::live::Guest], invites: &[crate::live::Invite], nb: &str) -> bool {
@@ -583,7 +920,7 @@ pub fn anyone(guests: &[crate::live::Guest], invites: &[crate::live::Invite], nb
 }
 
 /// Guests who may write could use a page shared in `nb` (one connected with write rights, or a
-/// write invite): sharing asks first ([`confirm`]), the marker says so ([`shared_marker`]).
+/// write invite): sharing asks first ([`confirm`]), the badge's tip says so ([`shared_badge`]).
 pub fn writers(guests: &[crate::live::Guest], invites: &[crate::live::Invite], nb: &str) -> bool {
     guests.iter().any(|g| g.notebook == nb && g.write) || invites.iter().any(|i| i.notebook == nb && i.rw && !i.revoked)
 }
@@ -594,15 +931,19 @@ pub fn share_button<'a, M: Clone + 'a>(on: bool, m: M) -> Element<'a, M> {
     crate::widgets::tip(button(container(ui::glyph(Glyph::Cast, tint, 20.0)).center(38)).padding(0).width(38).height(38).on_press(m).style(ui::item_style(false)), if on { tr("Teilen beenden") } else { tr("Mit Gästen teilen") })
 }
 
-/// Under the browser pane's bar while it is shared: what guests can do there, and stop. The
-/// pane frames its page in the accent meanwhile (outside the page, so not in its pictures).
-pub fn shared_marker<'a, M: Clone + 'a>(writers: bool, stop: M) -> Element<'a, M> {
-    let label = if writers { tr("● Geteilt · Gäste mit Schreibrecht können bedienen") } else { tr("● Geteilt · Gäste sehen zu") };
-    let end = button(text(tr("Beenden")).font(theme::SANS_BOLD).size(13).color(Color::WHITE)).padding([4, 10]).on_press(stop).style(|_, _| button::Style { background: None, ..Default::default() });
-    container(row![text(label).size(13).color(Color::WHITE).wrapping(text::Wrapping::None), end].spacing(6).align_y(Alignment::Center))
-        .padding(Padding { top: 2.0, right: 2.0, bottom: 2.0, left: 12.0 })
-        .style(|_| container::Style { background: Some(theme::p().accent.into()), border: Border { radius: 16.0.into(), ..Default::default() }, ..Default::default() })
-        .into()
+/// In the browser pane's bar while it is shared (at the end of the address), small: a dot and
+/// "Geteilt", or who types in the page right now ("Mia tippt"); its tip says what guests can do.
+/// No frame, no banner (the share button stops it).
+pub fn shared_badge<'a, M: 'a>(writers: bool, typing: Option<&str>) -> Element<'a, M> {
+    let label = match typing {
+        Some(who) => trf("{} tippt", &[&who]),
+        None => tr("Geteilt").to_string(),
+    };
+    let dot = container(Space::new()).width(6).height(6).style(|_| container::Style { background: Some(theme::p().accent.into()), border: Border { radius: 3.0.into(), ..Default::default() }, ..Default::default() });
+    let chip = container(row![dot, ui::chip_text(&label, theme::p().muted)].spacing(5).align_y(Alignment::Center))
+        .padding([2, 8])
+        .style(|_| container::Style { background: Some(theme::alpha(theme::p().surface, 0.9).into()), border: Border { radius: 10.0.into(), ..Default::default() }, ..Default::default() });
+    crate::widgets::tip(chip, if writers { tr("Geteilt · Gäste mit Schreibrecht können bedienen") } else { tr("Geteilt · Gäste sehen zu") })
 }
 
 /// Before the first share to guests who may write: they act in the page as the owner would.
@@ -641,12 +982,36 @@ pub fn decode_frame(jpeg: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
 /// A picture as the guests get it: scaled to [`webshare::frame_size`], JPEG at
 /// [`webshare::QUALITY`].
 pub fn jpeg_of(rgba: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
-    let img = ::image::RgbaImage::from_raw(w, h, rgba.to_vec())?;
-    let (fw, fh) = webshare::frame_size(w, h);
-    let img = if (fw, fh) != (w, h) { ::image::imageops::resize(&img, fw, fh, ::image::imageops::FilterType::Triangle) } else { img };
-    let rgb = ::image::DynamicImage::ImageRgba8(img).to_rgb8();
+    encode_shot(rgba, w, h, webshare::Shot::Sharp).map(|(j, _, _)| j)
+}
+
+/// A picture as it goes ([`webshare::shot_size`], [`webshare::shot_quality`]): the JPEG and
+/// its size. Scaled straight to RGB (no second copy of the pixels).
+pub fn encode_shot(rgba: &[u8], w: u32, h: u32, shot: webshare::Shot) -> Option<(Vec<u8>, u32, u32)> {
+    let (rgb, fw, fh) = scaled_rgb(rgba, w, h, shot)?;
+    Some((jpeg_rgb(&rgb, fw, fh, webshare::shot_quality(shot))?, fw, fh))
+}
+
+/// RGBA pixels scaled to the size a picture goes as ([`webshare::shot_size`]), as RGB.
+fn scaled_rgb(rgba: &[u8], w: u32, h: u32, shot: webshare::Shot) -> Option<(Vec<u8>, u32, u32)> {
+    if w == 0 || h == 0 || rgba.len() < (w as usize) * (h as usize) * 4 {
+        return None;
+    }
+    let (fw, fh) = webshare::shot_size(w, h, shot);
+    let rgb = if (fw, fh) == (w, h) {
+        rgba[..(w as usize) * (h as usize) * 4].as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect()
+    } else {
+        let view = ::image::ImageBuffer::<::image::Rgba<u8>, &[u8]>::from_raw(w, h, &rgba[..(w as usize) * (h as usize) * 4])?;
+        let scaled = ::image::imageops::resize(&view, fw, fh, ::image::imageops::FilterType::Triangle);
+        ::image::DynamicImage::ImageRgba8(scaled).into_rgb8().into_raw()
+    };
+    Some((rgb, fw, fh))
+}
+
+/// RGB pixels as a JPEG.
+fn jpeg_rgb(rgb: &[u8], w: u32, h: u32, quality: u8) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, webshare::QUALITY).encode_image(&rgb).ok()?;
+    ::image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality).encode(rgb, w, h, ::image::ExtendedColorType::Rgb8).ok()?;
     Some(out)
 }
 
@@ -683,11 +1048,15 @@ mod tests {
         assert_eq!(key_input(&IKey::Character("a".into()), Modifiers::empty(), None, false), None, "typed text isn't let go");
         assert_eq!(key_input(&IKey::Character("A".into()), Modifiers::CTRL, Some("\u{1}"), true), Some(WebInput::Key { key: Key::Char('a'), down: true, mods: Mods { ctrl: true, ..Mods::NONE } }));
         assert_eq!(key_input(&IKey::Named(Named::F5), Modifiers::empty(), None, true), None);
+        // AltGr (Ctrl+Alt on Windows) types its sign, it is no shortcut.
+        assert_eq!(key_input(&IKey::Character("q".into()), Modifiers::CTRL | Modifiers::ALT, Some("@"), true), Some(WebInput::Text("@".into())));
+        assert!(is_paste(&IKey::Character("V".into()), Modifiers::CTRL) && is_paste(&IKey::Named(Named::Insert), Modifiers::SHIFT));
+        assert!(!is_paste(&IKey::Character("v".into()), Modifiers::empty()) && !is_paste(&IKey::Character("v".into()), Modifiers::CTRL | Modifiers::ALT));
     }
 
     struct Fake {
         url: String,
-        frames: Vec<(Vec<u8>, u32, u32)>,
+        frames: Vec<(bytes::Bytes, u32, u32)>,
         got: Vec<WebInput>,
     }
 
@@ -701,7 +1070,7 @@ mod tests {
         fn page_size(&self) -> (u32, u32) {
             (800, 600)
         }
-        fn take_frame(&mut self) -> Option<(Vec<u8>, u32, u32)> {
+        fn take_frame(&mut self) -> Option<(bytes::Bytes, u32, u32)> {
             self.frames.pop()
         }
         fn input(&mut self, input: WebInput) {
@@ -710,31 +1079,110 @@ mod tests {
     }
 
     #[test]
-    fn the_desktop_pane_is_announced_and_sends_new_pictures_at_most_ten_a_second() {
-        let picture = |v: u8| (vec![v; 1600 * 1200 * 4], 1600, 1200);
-        let mut pane = Fake { url: "https://example.org/".into(), frames: vec![picture(9), picture(9), picture(7)], got: vec![] };
-        let mut s = Sharer::new("nb");
-        let mut out: Vec<Vec<String>> = Vec::new();
+    fn after_a_whole_picture_only_the_changed_parts_go_and_a_guest_paints_them_on() {
+        let (w, h) = (640u32, 480u32);
+        let page = |dot: Option<(u32, u32)>| {
+            let mut px = vec![240u8; (w * h * 4) as usize];
+            if let Some((x, y)) = dot {
+                for yy in y..y + 20 {
+                    for xx in x..x + 12 {
+                        let i = ((yy * w + xx) * 4) as usize;
+                        px[i..i + 3].copy_from_slice(&[10, 10, 10]);
+                    }
+                }
+            }
+            (bytes::Bytes::from(px), w, h)
+        };
+        let mut pane = Fake { url: "https://example.org/".into(), frames: vec![page(Some((300, 200))), page(Some((100, 40))), page(None)], got: vec![] };
+        let out: std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>> = Default::default();
+        let sink: Sink = { let out = out.clone(); std::sync::Arc::new(move |c| out.lock().unwrap().push(c)) };
+        let mut s = Sharer::new("nb", sink);
         let t0 = std::time::Instant::now();
-        s.tick(&mut pane, t0, &mut |c| out.push(c));
-        assert_eq!(out[0][..5], ["web-share", "nb", "on", "https://example.org/", "Seite"]);
-        assert_eq!(out[1][..4], ["web-frame", "nb", "1280", "960"], "scaled to 1280 wide");
-        let jpeg = webshare::unbase64(&out[1][4]).unwrap();
+        let ms = |n: u64| std::time::Duration::from_millis(n);
+        for at in [0, 400, 800] {
+            s.tick(&mut pane, t0 + ms(at));
+            settled(&s);
+        }
+        let got: Vec<Vec<String>> = out.lock().unwrap().iter().filter(|c| c[0] != "web-share" && c[0] != "web-state").cloned().collect();
+        assert_eq!(got.iter().map(|c| c[0].as_str()).collect::<Vec<_>>(), ["web-frame", "web-tiles", "web-tiles"], "one whole picture, then the parts");
+        assert_eq!((s.frames(), s.parts()), (3, 2));
+        let parts: Vec<(u32, u32, u32, u32, String)> = serde_json::from_str(&got[1][4]).unwrap();
+        assert_eq!(parts.iter().map(|p| (p.0, p.1, p.2, p.3)).collect::<Vec<_>>(), vec![(96, 32, 32, 32)], "the glyph's block");
+        // The guest: the whole picture, then the parts on it; parts on another picture are left.
+        let whole = webshare::unbase64(&got[0][4]).unwrap();
+        let tiles = |c: &Vec<String>| -> Vec<webshare::Tile> { serde_json::from_str::<Vec<(u32, u32, u32, u32, String)>>(&c[4]).unwrap().into_iter().map(|(x, y, w, h, b)| webshare::Tile { x, y, w, h, jpeg: webshare::unbase64(&b).unwrap() }).collect() };
+        let c = paint(None, vec![Pic::Whole(1, whole.clone()), Pic::Parts { seq: 2, base: 1, w, h, tiles: tiles(&got[1]) }]).unwrap();
+        let px = |c: &Canvas, x: u32, y: u32| c.rgba[((y * c.w + x) * 4) as usize];
+        assert!(px(&c, 105, 50) < 60, "the new glyph is painted");
+        assert_eq!(c.seq, 2);
+        let c = paint(Some(c), vec![Pic::Parts { seq: 9, base: 7, w, h, tiles: tiles(&got[2]) }]).unwrap();
+        assert_eq!(c.seq, 2, "parts of another picture are left");
+        // Someone watching takes whole pictures only: whole again.
+        s.whole(true);
+        pane.frames = vec![page(Some((10, 10)))];
+        s.tick(&mut pane, t0 + ms(1200));
+        settled(&s);
+        assert_eq!(out.lock().unwrap().last().unwrap()[0], "web-frame");
+    }
+
+    /// Waits (a few seconds at most) until the sharer's encoder is done.
+    fn settled(s: &Sharer) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !s.idle() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn the_desktop_pane_is_announced_and_sends_new_pictures_rough_while_moving_sharp_at_rest() {
+        let picture = |v: u8| (bytes::Bytes::from(vec![v; 1600 * 1200 * 4]), 1600, 1200);
+        let mut pane = Fake { url: "https://example.org/".into(), frames: vec![picture(9), picture(9), picture(7)], got: vec![] };
+        let out: std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>> = Default::default();
+        let sink: Sink = { let out = out.clone(); std::sync::Arc::new(move |c| out.lock().unwrap().push(c)) };
+        let mut s = Sharer::new("nb", sink);
+        let ms = |n: u64| std::time::Duration::from_millis(n);
+        let t0 = std::time::Instant::now();
+        let took = |out: &std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>| out.lock().unwrap().clone();
+        s.tick(&mut pane, t0);
+        settled(&s);
+        let got = took(&out);
+        assert_eq!(got[0][..5], ["web-share", "nb", "on", "https://example.org/", "Seite"]);
+        assert_eq!(got[1][..4], ["web-frame", "nb", "1280", "960"], "the first sharp, scaled to 1280 wide");
+        let jpeg = webshare::unbase64(&got[1][4]).unwrap();
         assert_eq!(&jpeg[..2], &[0xFF, 0xD8]);
-        // Too soon: nothing; later the next picture; the same again: not sent.
-        s.tick(&mut pane, t0 + std::time::Duration::from_millis(30), &mut |c| out.push(c));
-        assert_eq!(out.len(), 2);
-        s.tick(&mut pane, t0 + std::time::Duration::from_millis(150), &mut |c| out.push(c));
-        s.tick(&mut pane, t0 + std::time::Duration::from_millis(300), &mut |c| out.push(c));
-        assert_eq!((s.frames, out.len()), (2, 3));
+        // Too soon: nothing; a moment later the next, rough (the page moves); the same again
+        // isn't sent.
+        s.tick(&mut pane, t0 + ms(10));
+        settled(&s);
+        assert_eq!(took(&out).len(), 2);
+        s.tick(&mut pane, t0 + ms(40));
+        settled(&s);
+        assert_eq!(took(&out)[2][..4], ["web-frame", "nb", "960", "720"], "moving: rough");
+        s.tick(&mut pane, t0 + ms(80));
+        settled(&s);
+        assert_eq!((s.frames(), took(&out).len()), (2, 3), "nothing new, still moving maybe");
+        // At rest: the last one once more, sharp.
+        s.tick(&mut pane, t0 + ms(40 + webshare::SETTLE_MS as u64));
+        settled(&s);
+        assert_eq!(took(&out)[3][..4], ["web-frame", "nb", "1280", "960"], "rested: sharp again");
+        // The refresh a while later is the same picture: not sent again.
+        s.tick(&mut pane, t0 + ms(40 + webshare::SETTLE_MS as u64 + webshare::REFRESH_MS as u64));
+        settled(&s);
+        assert_eq!((s.frames(), took(&out).len()), (3, 4), "the same picture isn't sent twice");
         // The address changes: announced again. Input for this notebook reaches the pane.
         pane.url = "https://example.org/b".into();
-        s.tick(&mut pane, t0 + std::time::Duration::from_millis(310), &mut |c| out.push(c));
-        assert_eq!(out[3][3], "https://example.org/b");
+        s.tick(&mut pane, t0 + ms(2400));
+        assert!(took(&out).iter().any(|c| c[0] == "web-share" && c[3] == "https://example.org/b"));
         s.input(&mut pane, "nb", WebInput::Text("x".into()));
         s.input(&mut pane, "other", WebInput::Text("y".into()));
         assert_eq!(pane.got, vec![WebInput::Text("x".into())]);
-        s.stop(&mut |c| out.push(c));
-        assert_eq!(out.last().unwrap()[..3], ["web-share", "nb", "off"]);
+        // The state: told once, again only when it changes.
+        s.state(true, "mia", "Mia");
+        s.state(true, "mia", "Mia");
+        s.state(false, "", "");
+        let states: Vec<Vec<String>> = took(&out).into_iter().filter(|c| c[0] == "web-state").collect();
+        assert_eq!(states, vec![vec!["web-state".to_string(), "nb".into(), "1".into(), "mia".into(), "Mia".into()], vec!["web-state".to_string(), "nb".into(), "0".into(), "".into(), "".into()]]);
+        s.stop();
+        assert_eq!(took(&out).last().unwrap()[..3], ["web-share", "nb", "off"]);
     }
 }

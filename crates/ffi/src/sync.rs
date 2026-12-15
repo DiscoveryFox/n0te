@@ -102,6 +102,15 @@ pub enum FfiSyncEvent {
     WebFrame { notebook: String, id: u64, seq: u32, w: u32, h: u32, jpeg: Vec<u8> },
     /// A guest's input for the page this tablet shares (checked and made safe by the engine).
     WebInput { notebook: String, guest: String, input: crate::webshare::FfiWebInput },
+    /// The shared page's state (as a guest: the owner's): guests may type, whose tap focused a
+    /// field (a device id: this tablet's own keyboard comes up when it is ours), who typed a
+    /// moment ago (a name).
+    WebState { notebook: String, id: u64, typing: bool, field: String, typist: String },
+    /// The changed parts of the next picture of the shared page (while `web_watch` is on):
+    /// picture `seq` is picture `base` (`w` × `h` px) with `tiles` painted over it.
+    WebTiles { notebook: String, id: u64, seq: u32, base: u32, w: u32, h: u32, tiles: Vec<crate::webshare::FfiWebTile> },
+    /// The page this tablet shares: someone watching takes whole pictures only (`on`), or not.
+    WebWhole { notebook: String, on: bool },
 }
 
 /// Whom this device leads in a notebook ([`SyncEngine::set_lead`]).
@@ -277,6 +286,9 @@ fn event(e: Event) -> FfiSyncEvent {
         Event::WebShare { device, notebook, id, on, url, title, w, h, by } => FfiSyncEvent::WebShare { device, notebook, id, on, url, title, w, h, by },
         Event::WebFrame { notebook, id, seq, w, h, jpeg } => FfiSyncEvent::WebFrame { notebook, id, seq, w, h, jpeg },
         Event::WebInput { notebook, guest, input } => FfiSyncEvent::WebInput { notebook, guest, input: crate::webshare::from_core(input) },
+        Event::WebState { notebook, id, typing, field, typist } => FfiSyncEvent::WebState { notebook, id, typing, field, typist },
+        Event::WebTiles { notebook, id, seq, base, w, h, tiles } => FfiSyncEvent::WebTiles { notebook, id, seq, base, w, h, tiles: tiles.into_iter().map(|t| crate::webshare::FfiWebTile { x: t.x, y: t.y, w: t.w, h: t.h, jpeg: t.jpeg }).collect() },
+        Event::WebWhole { notebook, on } => FfiSyncEvent::WebWhole { notebook, on },
     }
 }
 
@@ -450,6 +462,14 @@ impl SyncEngine {
     /// A picture of the shared page (JPEG, `w` × `h` px) for whoever watches; false: dropped.
     pub fn web_frame(&self, notebook: String, w: u32, h: u32, jpeg: Vec<u8>) -> R<bool> {
         self.with(|e| Ok(e.web_frame(&notebook, w, h, jpeg)))
+    }
+    /// The state of the page this tablet shares in `notebook`, for its viewers: guests may type,
+    /// whose tap focused a field (a guest's device id, or ""), who typed a moment ago (a name, or "").
+    pub fn web_state(&self, notebook: String, typing: bool, field: String, typist: String) -> R<()> {
+        self.with(|e| {
+            e.web_state(&notebook, typing, &field, &typist);
+            Ok(())
+        })
     }
     /// As a guest: this app shows the page shared in `notebook` (its pictures come), or not.
     pub fn web_watch(&self, notebook: String, on: bool) -> R<()> {

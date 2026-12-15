@@ -101,6 +101,40 @@ pub fn set_visible_on(w: &dyn iced::window::Window, want: bool, toggle: bool) ->
     }
 }
 
+/// Keeps window `w` where it is while the touch keyboard is up (Windows; elsewhere false and
+/// nothing happens): the keyboard floats over the bottom of n0te instead of pushing the whole
+/// window up or squeezing it (then a moment later back). Runs on the window's thread
+/// (`iced::window::run`), once.
+///
+/// Two ways the system moves a window for its keyboard, both refused: it pans the window (the
+/// input pane's `Showing` is answered "the app keeps its field in view itself"), and a docked
+/// keyboard shrinks the work area, which resizes a maximised window ([`pushed`] in its
+/// `WM_WINDOWPOSCHANGING`, while the keyboard is up).
+pub fn keep_put(w: &dyn iced::window::Window) -> bool {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::RawWindowHandle;
+        let Ok(handle) = w.window_handle() else { return false };
+        let RawWindowHandle::Win32(h) = handle.as_raw() else { return false };
+        // SAFETY: winit's live top-level window, on its own thread.
+        unsafe { keep::install(h.hwnd.get() as *mut core::ffi::c_void) }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = w;
+        false
+    }
+}
+
+/// Whether a window at `now` (left, top, right, bottom; screen px) asked to go to `to` is being
+/// pushed by the touch keyboard: the same left and right edges, but its top higher up or its
+/// bottom higher up (shorter). A change of width (another monitor, the user) is never that.
+pub fn pushed(now: [i32; 4], to: [i32; 4]) -> bool {
+    let [l, t, r, b] = now;
+    let [l2, t2, r2, b2] = to;
+    l == l2 && r == r2 && (t2 < t || b2 < b) && (t2, b2) != (t, b)
+}
+
 /// Shows the touch keyboard through the keyboard host (Windows; true if it was asked to show).
 pub fn show() -> bool {
     request(true)
@@ -156,6 +190,84 @@ mod pane {
             let Ok(interop) = windows::core::factory::<InputPane, IInputPaneInterop>() else { return false };
             let Ok(pane) = interop.GetForWindow::<InputPane>(HWND(hwnd)) else { return false };
             if want { pane.TryShow() } else { pane.TryHide() }.unwrap_or(false)
+        }
+    }
+}
+
+#[cfg(windows)]
+mod keep {
+    //! [`super::keep_put`]: the input pane's events and a window subclass.
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows::Foundation::TypedEventHandler;
+    use windows::UI::ViewManagement::{InputPane, InputPaneVisibilityEventArgs};
+    use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+    use windows::Win32::System::WinRT::IInputPaneInterop;
+    use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsZoomed, SWP_NOMOVE, SWP_NOSIZE, WINDOWPOS, WM_WINDOWPOSCHANGING};
+
+    const SUBCLASS_ID: usize = 0x6b65_6570; // "keep"
+    /// The input pane said it shows (and not yet that it hides).
+    static UP: AtomicBool = AtomicBool::new(false);
+    static INSTALLED: AtomicBool = AtomicBool::new(false);
+
+    fn pane(hwnd: *mut core::ffi::c_void) -> Option<InputPane> {
+        // SAFETY: COM on the window's thread (normally set up already), our own live window.
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let interop = windows::core::factory::<InputPane, IInputPaneInterop>().ok()?;
+            interop.GetForWindow::<InputPane>(windows::Win32::Foundation::HWND(hwnd)).ok()
+        }
+    }
+
+    /// Whether the keyboard covers part of the screen now.
+    fn keyboard_up(hwnd: *mut core::ffi::c_void) -> bool {
+        UP.load(Ordering::Relaxed) || pane(hwnd).and_then(|p| p.OccludedRect().ok()).is_some_and(|r| r.Height > 0.0 && r.Width > 0.0)
+    }
+
+    pub unsafe fn install(hwnd: *mut core::ffi::c_void) -> bool {
+        if INSTALLED.swap(true, Ordering::SeqCst) {
+            return true;
+        }
+        if let Some(p) = pane(hwnd) {
+            // "The app keeps its field in view itself": no panning of the window.
+            let _ = p.Showing(&TypedEventHandler::<InputPane, InputPaneVisibilityEventArgs>::new(|_, args| {
+                UP.store(true, Ordering::Relaxed);
+                if let Some(a) = args.as_ref() {
+                    let _ = a.SetEnsuredFocusedElementInView(true);
+                }
+                Ok(())
+            }));
+            let _ = p.Hiding(&TypedEventHandler::<InputPane, InputPaneVisibilityEventArgs>::new(|_, args| {
+                UP.store(false, Ordering::Relaxed);
+                if let Some(a) = args.as_ref() {
+                    let _ = a.SetEnsuredFocusedElementInView(true);
+                }
+                Ok(())
+            }));
+            // (The handlers live as long as the window; the pane is the window's.)
+        }
+        // SAFETY: a subclass of our own window on its thread.
+        unsafe { SetWindowSubclass(hwnd as HWND, Some(proc_), SUBCLASS_ID, 0) != 0 }
+    }
+
+    unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, _id: usize, _data: usize) -> LRESULT {
+        // SAFETY: the message's WINDOWPOS (the system's, writable while it is being sent);
+        // plain queries of our own window.
+        unsafe {
+            if msg == WM_WINDOWPOSCHANGING && lp != 0 && IsZoomed(hwnd) != 0 {
+                let pos = &mut *(lp as *mut WINDOWPOS);
+                if pos.flags & (SWP_NOMOVE | SWP_NOSIZE) != (SWP_NOMOVE | SWP_NOSIZE) {
+                    let mut r: RECT = std::mem::zeroed();
+                    GetWindowRect(hwnd, &mut r);
+                    let (x, y) = if pos.flags & SWP_NOMOVE != 0 { (r.left, r.top) } else { (pos.x, pos.y) };
+                    let (w, h) = if pos.flags & SWP_NOSIZE != 0 { (r.right - r.left, r.bottom - r.top) } else { (pos.cx, pos.cy) };
+                    if super::pushed([r.left, r.top, r.right, r.bottom], [x, y, x + w, y + h]) && keyboard_up(hwnd as *mut _) {
+                        pos.flags |= SWP_NOMOVE | SWP_NOSIZE;
+                    }
+                }
+            }
+            DefSubclassProc(hwnd, msg, wp, lp)
         }
     }
 }
@@ -245,5 +357,16 @@ mod tests {
         s.field = false;
         assert!(!s.wanted(false), "no field has the focus any more");
         assert!(s.wanted(true), "typing on the page");
+    }
+
+    #[test]
+    fn only_the_keyboards_push_up_or_squeeze_is_refused() {
+        let full = [0, 0, 1920, 1040];
+        assert!(pushed(full, [0, 0, 1920, 640]), "a docked keyboard: the work area shrinks");
+        assert!(pushed(full, [0, -300, 1920, 740]), "panned up");
+        assert!(!pushed(full, full), "nothing changes");
+        assert!(!pushed([0, 0, 1920, 640], full), "back to full size when it hides");
+        assert!(!pushed(full, [1920, 0, 3840, 1040]), "to another monitor");
+        assert!(!pushed(full, [0, 0, 1280, 700]), "another width: not the keyboard");
     }
 }

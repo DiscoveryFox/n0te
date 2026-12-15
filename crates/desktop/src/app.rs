@@ -1631,7 +1631,8 @@ impl App {
             }
             Message::WindowOpened(id) => {
                 self.diag_window = Some(id);
-                let gestures = iced::window::run(id, crate::gestures::wayland_display).map(Message::WaylandDisplay);
+                // (Windows: the touch keyboard floats over n0te, the window stays put.)
+                let gestures = Task::batch([iced::window::run(id, crate::gestures::wayland_display).map(Message::WaylandDisplay), iced::window::run(id, crate::tablet::keyboard::keep_put).discard()]);
                 if crate::mode() == crate::Mode::Tablet {
                     return Task::batch([gestures, iced::window::run(id, crate::tablet::pen::attach).map(Message::PenAttached)]);
                 }
@@ -3111,10 +3112,11 @@ impl App {
         match e {
             LiveEvent::Beat => {}
             LiveEvent::Guests => self.refresh_guests(),
-            LiveEvent::Hello { beats, .. } => {
+            LiveEvent::Hello { node, beats } => {
                 // Connected to the sync service: who's around, and whether guests see this view;
                 // it hears anew which notebooks are open here (a 0.48 service, still running after
                 // an update, knows nothing of that: not asked).
+                self.shared.me = node;
                 self.open_told = None;
                 self.live_beats = beats;
                 self.keep_session();
@@ -3431,7 +3433,7 @@ impl App {
             LiveEvent::Cloud => return crate::cloud_ui::refresh(),
             LiveEvent::Disconnected => self.sync = None,
             // A shared web page (shared_page.rs).
-            e @ (LiveEvent::WebShare { .. } | LiveEvent::WebFrame { .. } | LiveEvent::WebInput { .. }) => return crate::shared_page::on_live(self, e),
+            e @ (LiveEvent::WebShare { .. } | LiveEvent::WebFrame { .. } | LiveEvent::WebInput { .. } | LiveEvent::WebState { .. } | LiveEvent::WebTiles { .. } | LiveEvent::WebWhole { .. }) => return crate::shared_page::on_live(self, e),
         }
         Task::none()
     }

@@ -126,6 +126,14 @@ pub enum LiveEvent {
     WebFrame { notebook: String, id: u64, seq: u32, w: u32, h: u32, jpeg: Vec<u8> },
     /// A guest's input for this app's shared page (checked by the sync engine).
     WebInput { notebook: String, guest: String, input: n0te_core::webshare::WebInput },
+    /// The shared page's state (as a guest: the owner's): guests may type, whose tap focused a
+    /// field (a device id), who typed a moment ago (a name).
+    WebState { notebook: String, id: u64, typing: bool, field: String, typist: String },
+    /// Only the changed parts of the shared page's next picture: picture `seq` is picture `base`
+    /// (`w` × `h` px) with `tiles` painted over it.
+    WebTiles { notebook: String, id: u64, seq: u32, base: u32, w: u32, h: u32, tiles: Vec<n0te_core::webshare::Tile> },
+    /// The page this app shares: someone watching takes whole pictures only (`on`), or not.
+    WebWhole { notebook: String, on: bool },
 }
 
 fn parse(line: &str) -> Option<LiveEvent> {
@@ -229,6 +237,24 @@ fn parse(line: &str) -> Option<LiveEvent> {
             jpeg: n0te_core::webshare::unbase64(v["jpeg"].as_str()?)?,
         },
         "web_input" => LiveEvent::WebInput { notebook: s("notebook"), guest: s("guest"), input: serde_json::from_value(v["input"].clone()).ok()? },
+        "web_tiles" => LiveEvent::WebTiles {
+            notebook: s("notebook"),
+            id: v["id"].as_u64()?,
+            seq: v["seq"].as_u64().unwrap_or(0) as u32,
+            base: v["base"].as_u64().unwrap_or(0) as u32,
+            w: v["w"].as_u64().unwrap_or(0) as u32,
+            h: v["h"].as_u64().unwrap_or(0) as u32,
+            tiles: v["tiles"]
+                .as_array()?
+                .iter()
+                .map(|t| {
+                    let n = |i: usize| t.get(i).and_then(Value::as_u64).map(|n| n.min(u32::MAX as u64) as u32);
+                    Some(n0te_core::webshare::Tile { x: n(0)?, y: n(1)?, w: n(2)?, h: n(3)?, jpeg: n0te_core::webshare::unbase64(t.get(4)?.as_str()?)? })
+                })
+                .collect::<Option<Vec<_>>>()?,
+        },
+        "web_whole" => LiveEvent::WebWhole { notebook: s("notebook"), on: v["on"].as_bool().unwrap_or(false) },
+        "web_state" => LiveEvent::WebState { notebook: s("notebook"), id: v["id"].as_u64()?, typing: v["typing"].as_bool().unwrap_or(true), field: s("field"), typist: s("typist") },
         _ => return None,
     })
 }
@@ -640,6 +666,11 @@ mod tests {
         let f = parse(r#"{"t":"web_frame","notebook":"n","id":7,"seq":2,"w":640,"h":480,"jpeg":"/9j/2Q=="}"#).unwrap();
         assert_eq!(f, LiveEvent::WebFrame { notebook: "n".into(), id: 7, seq: 2, w: 640, h: 480, jpeg: vec![0xFF, 0xD8, 0xFF, 0xD9] });
         assert_eq!(parse(r#"{"t":"web_frame","notebook":"n","id":7,"jpeg":"not base64!"}"#), None);
+        let t = parse(r#"{"t":"web_tiles","notebook":"n","id":7,"seq":3,"base":2,"w":64,"h":48,"tiles":[[0,0,32,32,"/9j/2Q=="]]}"#).unwrap();
+        assert!(matches!(&t, LiveEvent::WebTiles { seq: 3, base: 2, tiles, .. } if tiles.len() == 1 && tiles[0].w == 32 && tiles[0].jpeg == [0xFF, 0xD8, 0xFF, 0xD9]), "{t:?}");
+        assert_eq!(parse(r#"{"t":"web_whole","notebook":"n","on":true}"#), Some(LiveEvent::WebWhole { notebook: "n".into(), on: true }));
+        let st = parse(r#"{"t":"web_state","notebook":"n","id":7,"typing":false,"field":"g","typist":"Mia"}"#).unwrap();
+        assert_eq!(st, LiveEvent::WebState { notebook: "n".into(), id: 7, typing: false, field: "g".into(), typist: "Mia".into() });
         let i = parse(r#"{"t":"web_input","notebook":"n","guest":"g","input":{"Text":"hallo"}}"#).unwrap();
         assert_eq!(i, LiveEvent::WebInput { notebook: "n".into(), guest: "g".into(), input: n0te_core::webshare::WebInput::Text("hallo".into()) });
         // A picture from the tablet on the clipboard here (or not).

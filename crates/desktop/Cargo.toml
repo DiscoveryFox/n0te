@@ -126,6 +126,8 @@ embed-resource = "3.0"
 
 [dev-dependencies]
 iced_test = "0.14"
+# The shared browser page's speed test (tests/webspeed.rs): real engines on 127.0.0.1.
+n0te-sync.workspace = true
 png = "0.18"
 # QR codes to scan in the webcam tests (the crate iced's qr_code widget draws with).
 qrcode = { version = "0.13", default-features = false }
