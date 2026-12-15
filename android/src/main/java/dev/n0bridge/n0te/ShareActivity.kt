@@ -7,8 +7,9 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -65,6 +66,8 @@ class ShareActivity : ComponentActivity() {
     private var title by mutableStateOf("")
     private var folder by mutableStateOf("")
     private var newFolder by mutableStateOf<String?>(null)
+    /** The search over the folders. */
+    private var folderQuery by mutableStateOf("")
     private var query by mutableStateOf("")
     private var picked by mutableStateOf<String?>(null)
 
@@ -247,7 +250,11 @@ class ShareActivity : ComponentActivity() {
         }
     }
 
-    /** Title and folder of the new notebook: the folders as tiles, a subfolder named right here. */
+    /**
+     * Title and folder of the new notebook: the folders in a list — a search, "Ohne Ordner", the
+     * ones used lately, all of them as a tree (a strip of tiles was lost with many folders) — and
+     * a subfolder named right here.
+     */
     @Composable
     private fun NewNotebook() {
         Field(title, "Titel", label = "Titel") { title = it }
@@ -256,14 +263,27 @@ class ShareActivity : ComponentActivity() {
             Caption("Ordner", Modifier.weight(1f))
             Text(if (folder.isEmpty()) "Ohne Ordner" else folder.replace("/", " › "), color = Ui.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            FolderTile(Glyph.PAGE, "Ohne Ordner", null, folder.isEmpty()) { folder = ""; newFolder = null }
-            folders.forEach { f ->
-                val parent = LibraryOrg.parent(f)
-                FolderTile(Glyph.FOLDER, LibraryOrg.name(f), if (parent.isEmpty()) null else "in ${LibraryOrg.name(parent)}", folder == f) { folder = f; newFolder = null }
-            }
-            FolderTile(Glyph.PLUS, if (folder.isEmpty()) "Neuer Ordner" else "Neuer Unterordner", null, newFolder != null) { newFolder = if (newFolder == null) "" else null }
+        Field(folderQuery, "Ordner suchen") { folderQuery = it }
+        // Used lately: the one chosen, then the folders of the notebooks changed last (the list is newest first).
+        val choices = androidx.compose.runtime.remember(folders, folder, folderQuery, notebooks) {
+            uniffi.n0te_ffi.folderChoices(folders, listOf(folder) + notebooks.orEmpty().map { it.folder }, folderQuery, 4u)
         }
+        val searching = folderQuery.isNotBlank()
+        val pick = { f: String -> folder = f; newFolder = null; folderQuery = "" }
+        Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            if (!searching) FolderLine(Glyph.PAGE, "Ohne Ordner", "", 0, folder.isEmpty()) { pick("") }
+            if (choices.recent.isNotEmpty()) {
+                Caption("Zuletzt verwendet", Modifier.padding(start = 10.dp, top = 8.dp, bottom = 2.dp))
+                choices.recent.forEach { c -> FolderLine(Glyph.FOLDER, c.name, c.within, 0, folder == c.path) { pick(c.path) } }
+            }
+            if (choices.all.isNotEmpty()) {
+                if (choices.recent.isNotEmpty() || !searching) Caption(if (searching) "Weitere" else "Alle Ordner", Modifier.padding(start = 10.dp, top = 8.dp, bottom = 2.dp))
+                // The tree: indented; a hit of the search: with its path.
+                choices.all.forEach { c -> FolderLine(Glyph.FOLDER, c.name, if (searching) c.within else "", if (searching) 0 else c.depth.toInt(), folder == c.path) { pick(c.path) } }
+            }
+            if (searching && choices.recent.isEmpty() && choices.all.isEmpty()) Text("Kein Ordner gefunden.", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(10.dp))
+        }
+        FolderLine(Glyph.PLUS, if (folder.isEmpty()) "Neuer Ordner" else "Neuer Unterordner", "", 0, newFolder != null) { newFolder = if (newFolder == null) "" else null }
         newFolder?.let { typed ->
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Field(typed, if (folder.isEmpty()) "Name des Ordners" else "Neuer Ordner in „${LibraryOrg.name(folder)}“", modifier = Modifier.weight(1f)) { newFolder = it }
@@ -273,13 +293,16 @@ class ShareActivity : ComponentActivity() {
         }
     }
 
+    /** A folder in the list: indented by [depth], [within] its path (search hits, recent ones); the chosen one ticked. */
     @Composable
-    private fun FolderTile(g: Glyph, name: String, sub: String?, on: Boolean, click: () -> Unit) {
-        Column(Modifier.width(104.dp).option(on).clickable(onClick = click).padding(horizontal = 8.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            GlyphIcon(g, if (on) Ui.Red else Ui.Muted, 30.dp)
-            Spacer(Modifier.size(6.dp))
-            Text(name, color = Ui.Chalk, fontSize = 13.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(sub ?: " ", color = Ui.Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    private fun FolderLine(g: Glyph, name: String, within: String, depth: Int, on: Boolean, click: () -> Unit) {
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (on) Ui.Elevated else Color.Transparent).clickable(onClick = click)
+            .padding(start = (10 + depth * 18).dp, end = 10.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            GlyphIcon(g, if (on) Ui.Red else Ui.Muted, 18.dp)
+            Text(name, color = Ui.Chalk, fontSize = 14.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 10.dp).weight(1f, fill = false))
+            if (within.isNotEmpty()) Text(within, color = Ui.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 10.dp).weight(1f, fill = false))
+            Spacer(Modifier.weight(0.01f))
+            if (on) GlyphIcon(Glyph.CHECK, Ui.Red, 16.dp)
         }
     }
 

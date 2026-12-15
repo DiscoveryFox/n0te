@@ -150,6 +150,8 @@ pub struct Shelf {
     /// "Neues Notizbuch": the folder it goes into ("" = none) and a folder being named there.
     pub new_in: String,
     pub new_in_name: Option<String>,
+    /// The search over the folders of "Neues Notizbuch".
+    pub new_in_query: String,
     /// "Als Standard für neue Notizbücher merken".
     pub new_default: bool,
     /// The pages written on last, with their pictures ("Zuletzt bearbeitet"), and the first
@@ -206,6 +208,7 @@ pub enum Msg {
     /// "Neues Notizbuch": a folder for it ("" = none); "Neuer Ordner" there (open / closed),
     /// its name, made.
     NewIn(String),
+    NewInQuery(String),
     NewInAdd,
     NewInName(String),
     NewInMake,
@@ -1417,6 +1420,7 @@ impl App {
             Msg::NewIn(path) => {
                 self.shelf.new_in = path;
                 self.shelf.new_in_name = None;
+                self.shelf.new_in_query.clear();
             }
             Msg::NewInAdd => {
                 self.shelf.new_in_name = if self.shelf.new_in_name.is_some() { None } else { Some(String::new()) };
@@ -1425,6 +1429,7 @@ impl App {
                 }
             }
             Msg::NewInName(n) => self.shelf.new_in_name = Some(n),
+            Msg::NewInQuery(q) => self.shelf.new_in_query = q,
             Msg::NewInMake => {
                 let typed = self.shelf.new_in_name.as_deref().map(folder_name).unwrap_or_default();
                 let path = join(&self.shelf.new_in, &typed);

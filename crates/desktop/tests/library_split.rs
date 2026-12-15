@@ -170,3 +170,32 @@ fn in_a_split_the_chips_are_in_the_dividers_menu() {
     assert_eq!(s.active, a, "and it is the active one");
     assert!(s.divider_menu.is_none());
 }
+
+// --- 37: many folders: a search and a tree, the recent ones first -------------------------------
+
+#[test]
+fn the_import_finds_its_folder_by_a_search_among_many() {
+    use n0te_desktop::importer::Msg as I;
+    let mut books: Vec<(String, String)> = (0..14).map(|i| (format!("Blatt {i}"), format!("Fach {i:02}/Übungen"))).collect();
+    books.push(("Skript".into(), "HM1/Klausurvorbereitung".into()));
+    let refs: Vec<(&str, &str)> = books.iter().map(|(t, f)| (t.as_str(), f.as_str())).collect();
+    let (mut h, root, _) = library("folders", Size::new(1600.0, 900.0), &refs);
+    let file = root.join("Musterloesung.pdf");
+    std::fs::write(&file, pdf_of(&h.app, 1)).unwrap();
+    h.message(Message::FileDropped(file));
+    h.frame();
+    // The notebook changed last: its folder is offered first.
+    assert!(h.bounds_of(n0te_desktop::library::folder_row_id("import", "recent-HM1/Klausurvorbereitung")).is_some(), "used lately");
+    assert!(h.bounds_of(n0te_desktop::importer::folder_tile_id("")).is_some(), "Ohne Ordner");
+    // A search: only what matches, with its path.
+    h.message(Message::Incoming(I::FolderQuery("übung 07".into())));
+    h.frame();
+    assert!(h.bounds_of(n0te_desktop::importer::folder_tile_id("Fach 07/Übungen")).is_some());
+    assert!(h.bounds_of(n0te_desktop::importer::folder_tile_id("Fach 08/Übungen")).is_none());
+    let row = h.bounds_of(n0te_desktop::importer::folder_tile_id("Fach 07/Übungen")).unwrap();
+    h.click(row.center());
+    let inc = h.app.incoming.as_ref().unwrap();
+    assert_eq!((inc.folder.as_str(), inc.folder_query.as_str()), ("Fach 07/Übungen", ""), "picked; the search is done");
+    h.message(Message::Incoming(I::Confirm));
+    assert!(h.app.entries.iter().any(|e| e.title == "Musterloesung" && e.folder == "Fach 07/Übungen"));
+}

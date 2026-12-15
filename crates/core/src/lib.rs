@@ -12,6 +12,7 @@ pub mod fill;
 pub mod format;
 pub mod glyphs;
 pub mod ids;
+pub mod import;
 pub mod ink;
 pub mod instruments;
 pub mod inklines;

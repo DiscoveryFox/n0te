@@ -13,7 +13,7 @@ use iced::{Alignment, Element, Length, Padding, Task};
 
 use crate::app::{App, Message, Screen};
 use crate::i18n::{tr, trf};
-use crate::library::{self, FolderKind, Site, chooser_tile, fit};
+use crate::library::{self, Site, fit};
 use crate::shelf::{self, Pick};
 use crate::theme;
 use crate::ui::{self, Glyph, Kind};
@@ -52,6 +52,8 @@ pub struct Incoming {
     pub folder: String,
     /// "Neuer Unterordner" being named (inside [`Incoming::folder`]).
     pub new_folder: Option<String>,
+    /// The search over the folders.
+    pub folder_query: String,
     /// The search over the notebooks to append to.
     pub query: String,
     /// The notebook open when the files came and the main page in view (its node): appended
@@ -77,6 +79,8 @@ pub enum Msg {
     /// "Neuer Unterordner": the field open / closed, its text, made.
     NewFolder(bool),
     NewFolderName(String),
+    /// The search over the folders.
+    FolderQuery(String),
     MakeFolder,
     /// "An Notizbuch anhängen": that notebook; the search over them.
     Append(String),
@@ -142,8 +146,9 @@ pub fn title_id(i: usize) -> iced::widget::Id {
     iced::widget::Id::from(format!("n0te-incoming-title-{i}"))
 }
 
+/// A folder's row in the dialog ("" none, "+" the new one).
 pub fn folder_tile_id(path: &str) -> iced::widget::Id {
-    iced::widget::Id::from(format!("n0te-incoming-folder-{path}"))
+    library::folder_row_id("import", path)
 }
 
 pub fn notebook_id(id: &str) -> iced::widget::Id {
@@ -214,23 +219,14 @@ pub fn view<'a>(app: &'a App, inc: &'a Incoming) -> Element<'a, Message> {
     ui::centered(dialog)
 }
 
-/// The folders as tiles (the folder chooser of "Neues Notizbuch"): none, every folder, a new
-/// one inside the one chosen.
+/// The folder chooser of "Neues Notizbuch": a search, then none, the ones used lately and all
+/// of them as a tree in a list (with many folders a strip of tiles was lost), a new one inside
+/// the one chosen.
 fn folders<'a>(app: &'a App, inc: &'a Incoming) -> Element<'a, Message> {
     let folder = inc.folder.as_str();
-    let rows = shelf::folder_rows(app.entries.iter().map(|e| e.folder.as_str()), app.shelf.empty.iter().map(String::as_str));
-    let head = row![container(theme::caption(tr("Ordner"))).width(Length::Fill), text(if folder.is_empty() { tr("Ohne Ordner").to_string() } else { folder.replace('/', " › ") }).size(12).color(theme::p().muted)].align_y(Alignment::Center);
-    let mut tiles = vec![container(chooser_tile(FolderKind::Loose, tr("Ohne Ordner"), None, folder.is_empty(), im(Msg::Folder(String::new())))).id(folder_tile_id("")).into()];
-    for r in &rows {
-        let sub = (r.depth > 0).then(|| trf("in {}", &[&shelf::name(shelf::parent(&r.path))]));
-        tiles.push(container(chooser_tile(FolderKind::Folder, &r.name, sub, folder == r.path, im(Msg::Folder(r.path.clone())))).id(folder_tile_id(&r.path)).into());
-    }
     let label = if folder.is_empty() { tr("Neuer Ordner") } else { tr("Neuer Unterordner") };
-    tiles.push(container(chooser_tile(FolderKind::New, label, None, inc.new_folder.is_some(), im(Msg::NewFolder(inc.new_folder.is_none())))).id(folder_tile_id("+")).into());
-    let strip = scrollable(container(iced::widget::Row::with_children(tiles).spacing(10)).padding(Padding { bottom: 6.0, ..Padding::ZERO }))
-        .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(3).scroller_width(3)))
-        .style(library::scroll_quiet);
-    let mut col = column![head, strip].spacing(8);
+    let picker = library::folder_picker(app, folder, &inc.folder_query, |f| im(Msg::Folder(f)), |q| im(Msg::FolderQuery(q)), (label, inc.new_folder.is_some(), im(Msg::NewFolder(inc.new_folder.is_none()))), "import");
+    let mut col = column![picker].spacing(8);
     if let Some(name) = &inc.new_folder {
         let hint = if folder.is_empty() { tr("Name des Ordners").to_string() } else { trf("Neuer Ordner in „{}“", &[&shelf::name(folder)]) };
         let ready = !shelf::folder_name(name).is_empty();
@@ -303,7 +299,9 @@ impl App {
                         inc.to = To::New;
                         inc.folder = f;
                         inc.new_folder = None;
+                        inc.folder_query.clear();
                     }
+                    Msg::FolderQuery(q) => inc.folder_query = q,
                     Msg::NewFolder(on) => {
                         inc.new_folder = on.then(String::new);
                         if on {
@@ -367,7 +365,7 @@ impl App {
             (Some((id, _)), FileKind::Pdf) => To::Append(id.clone()),
             _ => To::New,
         };
-        self.incoming = Some(Incoming { files: vec![file], to, folder, new_folder: None, query: String::new(), here });
+        self.incoming = Some(Incoming { files: vec![file], to, folder, new_folder: None, folder_query: String::new(), query: String::new(), here });
         self.show_pdf_import = false;
         self.show_imports = false;
     }

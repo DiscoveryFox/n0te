@@ -21,6 +21,7 @@ uniffi::setup_scaffolding!();
 mod android;
 mod edit;
 mod formula;
+mod import;
 mod instruments;
 mod laser;
 mod present;

@@ -1121,18 +1121,8 @@ fn create_middle(app: &App, narrow: bool) -> Element<'_, Message> {
 fn folder_chooser(app: &App) -> Element<'_, Message> {
     let s = &app.shelf;
     let folder = s.new_in.as_str();
-    let rows = shelf::folder_rows(app.entries.iter().map(|e| e.folder.as_str()), s.empty.iter().map(String::as_str));
-    let head = row![container(theme::caption(tr("Ordner"))).width(Length::Fill), text(if folder.is_empty() { tr("Ohne Ordner").to_string() } else { folder.replace('/', " › ") }).size(12).color(theme::p().muted)].align_y(Alignment::Center);
-    let mut tiles = vec![chooser_tile(FolderKind::Loose, tr("Ohne Ordner"), None, folder.is_empty(), sm(Msg::NewIn(String::new())))];
-    for r in &rows {
-        let sub = (r.depth > 0).then(|| trf("in {}", &[&shelf::name(shelf::parent(&r.path))]));
-        tiles.push(chooser_tile(FolderKind::Folder, &r.name, sub, folder == r.path, sm(Msg::NewIn(r.path.clone()))));
-    }
-    tiles.push(chooser_tile(FolderKind::New, tr("Neuer Ordner"), None, s.new_in_name.is_some(), sm(Msg::NewInAdd)));
-    let strip = scrollable(container(iced::widget::Row::with_children(tiles).spacing(10)).padding(Padding { bottom: 6.0, ..Padding::ZERO }))
-        .direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(3).scroller_width(3)))
-        .style(scroll_quiet);
-    let mut col = column![head, strip].spacing(8);
+    let new = if folder.is_empty() { tr("Neuer Ordner") } else { tr("Neuer Unterordner") };
+    let mut col = column![folder_picker(app, folder, &s.new_in_query, |f| sm(Msg::NewIn(f)), |q| sm(Msg::NewInQuery(q)), (new, s.new_in_name.is_some(), sm(Msg::NewInAdd)), "new")].spacing(8);
     if let Some(name) = &s.new_in_name {
         let hint = if folder.is_empty() { tr("Name des Ordners").to_string() } else { trf("Neuer Ordner in „{}“", &[&shelf::name(folder)]) };
         let ready = !shelf::folder_name(name).is_empty();
@@ -1148,93 +1138,69 @@ fn folder_chooser(app: &App) -> Element<'_, Message> {
     col.into()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FolderKind {
-    Folder,
-    /// No folder: a loose page.
-    Loose,
-    /// Make a new one: a dashed folder with a plus.
-    New,
+/// A row of the folder picker (`site`: "new" for the new notebook, "import" for the import).
+pub fn folder_row_id(site: &str, path: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("n0te-folder-pick-{site}-{path}"))
 }
 
-/// A folder as a picture to click (the chooser's tile): red is the folder chosen; "Neuer
-/// Ordner" open is only lit.
-pub(crate) fn chooser_tile<'a>(kind: FolderKind, name: &str, sub: Option<String>, on: bool, msg: Message) -> Element<'a, Message> {
-    let ink = if on { if kind == FolderKind::New { theme::p().text } else { theme::p().accent } } else { theme::p().muted };
-    let content = column![
-        canvas_widget(FolderPicture { kind, ink }).width(58).height(44),
-        Space::new().height(7),
-        text(fit(name, 12)).size(13).font(if on { theme::SANS_BOLD } else { theme::SANS }).color(theme::p().text).wrapping(text::Wrapping::None),
-        text(fit(&sub.unwrap_or_else(|| " ".into()), 16)).size(10).color(theme::p().muted).wrapping(text::Wrapping::None),
-    ]
-    .align_x(Alignment::Center);
-    button(content)
-        .padding([10, 8])
-        .width(104)
-        .on_press(msg)
-        .style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            let line = if on { if kind == FolderKind::New { theme::alpha(theme::p().text, 0.7) } else { theme::p().accent } } else { theme::p().border };
-            button::Style {
-                background: if on { Some(theme::p().surface_2.into()) } else if hovered { Some(theme::alpha(theme::p().text, 0.05).into()) } else { None },
-                text_color: theme::p().text,
-                border: Border { color: line, width: if on { 2.0 } else { 1.0 }, radius: 14.0.into() },
-                ..Default::default()
-            }
-        })
-        .into()
+/// The folder picker's search field.
+pub fn folder_search_id(site: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("n0te-folder-search-{site}"))
 }
 
-struct FolderPicture {
-    kind: FolderKind,
-    ink: Color,
-}
-
-impl<M> canvas::Program<M> for FolderPicture {
-    type State = ();
-
-    fn draw(&self, _state: &(), renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<canvas::Geometry> {
-        let mut f = canvas::Frame::new(renderer, bounds.size());
-        let (w, h) = (bounds.width, bounds.height);
-        let r = 5.0;
-        let ink = self.ink;
-        match self.kind {
-            FolderKind::Loose => {
-                let pw = h * 0.78;
-                let x0 = (w - pw) / 2.0;
-                f.stroke(&Shape::rounded_rectangle(Point::new(x0 + 1.0, 1.0), Size::new(pw - 2.0, h - 2.0), r.into()), Stroke::default().with_color(ink).with_width(2.0));
-                for k in 1..=3 {
-                    let y = h * k as f32 / 4.5;
-                    f.stroke(&Shape::line(Point::new(x0 + 7.0, y), Point::new(x0 + pw - 7.0, y)), Stroke::default().with_color(Color { a: 0.6, ..ink }).with_width(1.5));
-                }
-            }
-            FolderKind::New => {
-                let dashed = Stroke { line_dash: LineDash { segments: &[6.0, 4.0], offset: 0 }, ..Stroke::default().with_color(ink).with_width(2.0) };
-                f.stroke(&Shape::rounded_rectangle(Point::new(1.0, h * 0.12), Size::new(w - 2.0, h * 0.88 - 1.0), r.into()), dashed);
-                let c = Point::new(w / 2.0, h * 0.56);
-                let plus = Stroke::default().with_color(ink).with_width(2.5);
-                f.stroke(&Shape::line(Point::new(c.x - 9.0, c.y), Point::new(c.x + 9.0, c.y)), plus);
-                f.stroke(&Shape::line(Point::new(c.x, c.y - 9.0), Point::new(c.x, c.y + 9.0)), plus);
-            }
-            FolderKind::Folder => {
-                // The back with its tab, the front over it.
-                let back = Shape::new(|b| {
-                    b.move_to(Point::new(0.0, r));
-                    b.quadratic_curve_to(Point::ORIGIN, Point::new(r, 0.0));
-                    b.line_to(Point::new(w * 0.38, 0.0));
-                    b.line_to(Point::new(w * 0.48, h * 0.14));
-                    b.line_to(Point::new(w - r, h * 0.14));
-                    b.quadratic_curve_to(Point::new(w, h * 0.14), Point::new(w, h * 0.14 + r));
-                    b.line_to(Point::new(w, h));
-                    b.line_to(Point::new(0.0, h));
-                    b.close();
-                });
-                f.fill(&back, Color { a: 0.5, ..ink });
-                f.fill(&Shape::rounded_rectangle(Point::new(0.0, h * 0.3), Size::new(w, h * 0.7), r.into()), ink);
-            }
+/// The folders to pick from for a new notebook (the import's, "Neues Notizbuch"): the one chosen
+/// (its path), a search, then "Ohne Ordner", the ones used lately and all of them as a tree (the
+/// hits while searching, with their paths) in a list that scrolls, and the new folder's row
+/// (`new`: label, open, message). A strip of tiles was lost with many folders.
+pub(crate) fn folder_picker<'a>(app: &'a App, chosen: &str, query: &str, pick: impl Fn(String) -> Message + 'a, typed: impl Fn(String) -> Message + 'a, new: (&str, bool, Message), site: &'a str) -> Element<'a, Message> {
+    let s = &app.shelf;
+    let rows = shelf::folder_rows(app.entries.iter().map(|e| e.folder.as_str()), s.empty.iter().map(String::as_str));
+    // Used lately: the folders of the notebooks changed last (the one chosen first).
+    let mut by_age: Vec<&Entry> = app.entries.iter().collect();
+    by_age.sort_by(|a, b| b.modified.cmp(&a.modified));
+    let used: Vec<&str> = std::iter::once(chosen).chain(by_age.iter().map(|e| e.folder.as_str())).collect();
+    let choices = n0te_core::import::folder_choices(rows.iter().map(|r| r.path.as_str()), used, query, 4);
+    let head = row![container(theme::caption(tr("Ordner"))).width(Length::Fill), text(if chosen.is_empty() { tr("Ohne Ordner").to_string() } else { chosen.replace('/', " › ") }).size(12).color(theme::p().muted)].align_y(Alignment::Center);
+    let search = widgets::on_escape(ui::field(tr("Ordner suchen"), query).id(folder_search_id(site)).on_input(typed), pick(chosen.to_string()));
+    let line = |g: Glyph, name: String, within: String, indent: usize, on: bool, msg: Message, id: iced::widget::Id| -> Element<'a, Message> {
+        let mut r = row![Space::new().width(indent as f32 * 18.0), ui::glyph(g, if on { theme::p().accent } else { theme::p().muted }, 18.0), text(fit(&name, 40)).size(14).font(if on { theme::SANS_BOLD } else { theme::SANS }).color(theme::p().text).wrapping(text::Wrapping::None)].spacing(10).align_y(Alignment::Center);
+        if !within.is_empty() {
+            r = r.push(text(fit(&within, 36)).size(12).color(theme::p().muted).wrapping(text::Wrapping::None));
         }
-        vec![f.into_geometry()]
+        r = r.push(Space::new().width(Length::Fill));
+        if on {
+            r = r.push(ui::glyph(Glyph::Check, theme::p().accent, 16.0));
+        }
+        container(button(r).padding([7, 10]).width(Length::Fill).on_press(msg).style(ui::item_style(on))).id(id).into()
+    };
+    let searching = !query.trim().is_empty();
+    let mut list = column![].spacing(1);
+    if !searching {
+        list = list.push(line(Glyph::Page, tr("Ohne Ordner").to_string(), String::new(), 0, chosen.is_empty(), pick(String::new()), folder_row_id(site, "")));
     }
+    if !choices.recent.is_empty() {
+        list = list.push(container(theme::caption(tr("Zuletzt verwendet"))).padding(Padding { top: 8.0, right: 0.0, bottom: 2.0, left: 10.0 }));
+        for c in &choices.recent {
+            list = list.push(line(Glyph::Folder, c.name.clone(), c.within.clone(), 0, chosen == c.path, pick(c.path.clone()), folder_row_id(site, &format!("recent-{}", c.path))));
+        }
+    }
+    if !choices.all.is_empty() {
+        if !choices.recent.is_empty() || !searching {
+            list = list.push(container(theme::caption(if searching { tr("Weitere") } else { tr("Alle Ordner") })).padding(Padding { top: 8.0, right: 0.0, bottom: 2.0, left: 10.0 }));
+        }
+        for c in &choices.all {
+            // The tree: indented; a hit of the search: with its path.
+            let (indent, within) = if searching { (0, c.within.clone()) } else { (c.depth, String::new()) };
+            list = list.push(line(Glyph::Folder, c.name.clone(), within, indent, chosen == c.path, pick(c.path.clone()), folder_row_id(site, &c.path)));
+        }
+    }
+    if searching && choices.recent.is_empty() && choices.all.is_empty() {
+        list = list.push(container(text(tr("Kein Ordner gefunden.")).size(13).color(theme::p().muted)).padding([8, 10]));
+    }
+    let (label, open, msg) = new;
+    let add = line(Glyph::NewFolder, label.to_string(), String::new(), 0, open, msg, folder_row_id(site, "+"));
+    let list = container(scrollable(container(list).padding(Padding { right: 10.0, ..Padding::ZERO })).style(theme::scroll_dark)).max_height(236.0);
+    column![head, search, list, add].spacing(8).into()
 }
 
 /// A page of the chosen paper at its spacing, drawn to scale for the format (PaperPreview).

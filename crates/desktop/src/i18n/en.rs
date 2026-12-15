@@ -1533,6 +1533,11 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     // pkg L
     ("Notizbücher", "Notebooks"),
     ("Zwei nebeneinander: den Strich in der Mitte ziehen ändert die Breite, ein Klick darauf zeigt Zoom, Seite, Live und Gäste", "Side by side: drag the line in the middle to set the width, click it for zoom, page, live and guests"),
+    ("Ordner suchen", "Search folders"),
+    ("Zuletzt verwendet", "Used lately"),
+    ("Alle Ordner", "All folders"),
+    ("Weitere", "More"),
+    ("Kein Ordner gefunden.", "No folder found."),
 ];
 
 /// German texts that need other English words in some places: (context, German, English),
