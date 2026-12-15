@@ -177,6 +177,34 @@ pub fn size_text(bytes: u64) -> String {
     }
 }
 
+/// Whether a cookie of `domain` and `path` (secure-only: `secure`) goes with a request for `url`
+/// (RFC 6265 domain and path matching; the iPad hands out all of a store's cookies at once and
+/// n0te picks the page's for a download).
+pub fn cookie_applies(url: &str, domain: &str, path: &str, secure: bool) -> bool {
+    let u = url.trim();
+    let https = u.to_ascii_lowercase().starts_with("https://");
+    if secure && !https {
+        return false;
+    }
+    let rest = u.split_once("://").map_or("", |(_, r)| r);
+    let host_port = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host_port.rsplit_once('@').map_or(host_port, |(_, h)| h);
+    let host = if host.starts_with('[') { host.split_inclusive(']').next().unwrap_or(host) } else { host.split(':').next().unwrap_or(host) }.to_ascii_lowercase();
+    let d = domain.trim().trim_start_matches('.').to_ascii_lowercase();
+    if d.is_empty() || !(host == d || host.ends_with(&format!(".{d}"))) {
+        return false;
+    }
+    let req_path = rest.find('/').map_or("/", |i| &rest[i..]);
+    let req_path = req_path.split(['?', '#']).next().unwrap_or("/");
+    let p = if path.trim().is_empty() { "/" } else { path.trim() };
+    req_path == p || (req_path.starts_with(p) && (p.ends_with('/') || req_path[p.len()..].starts_with('/')))
+}
+
+/// A `Cookie` header from name–value pairs (pairs that would break it are left out).
+pub fn cookie_header<'a>(pairs: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+    pairs.into_iter().filter(|(n, v)| !n.is_empty() && !n.contains([';', '=', '\r', '\n']) && !v.contains([';', '\r', '\n'])).map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("; ")
+}
+
 // --- uploads: "Aus n0te" ------------------------------------------------------------------------
 
 /// A file for a page at most this big (bytes): a notebook's pages as a PDF.
@@ -360,6 +388,19 @@ mod tests {
         }
         assert_eq!(l.len(), DOWNLOADS_MAX);
         assert!(downloads_parse("").is_empty());
+    }
+
+    #[test]
+    fn cookies_go_only_to_their_site_and_path() {
+        assert!(cookie_applies("https://moodle.uni.de/pluginfile.php/1/a.pdf", ".uni.de", "/", true));
+        assert!(cookie_applies("https://moodle.uni.de/x", "moodle.uni.de", "", false));
+        assert!(!cookie_applies("https://evil-uni.de/x", "uni.de", "/", false));
+        assert!(!cookie_applies("http://moodle.uni.de/x", "moodle.uni.de", "/", true), "secure only over https");
+        assert!(cookie_applies("https://a.de/kurs/5/datei", "a.de", "/kurs", false));
+        assert!(!cookie_applies("https://a.de/kursx", "a.de", "/kurs", false));
+        assert!(cookie_applies("https://user@a.de:8443/kurs/", "a.de", "/kurs/", false));
+        assert!(!cookie_applies("https://a.de/", "", "/", false));
+        assert_eq!(cookie_header([("MoodleSession", "abc"), ("bad;", "x"), ("b", "1\r\nX: y"), ("c", "3")]), "MoodleSession=abc; c=3");
     }
 
     #[test]

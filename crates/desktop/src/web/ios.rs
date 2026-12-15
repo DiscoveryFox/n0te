@@ -182,10 +182,10 @@ fn command(id: u64, c: Command) {
                 }
                 Command::Script(js, answer) => notes::script(&v.wk, &js, answer),
                 Command::Shot(answer) => notes::shot(&v.wk, answer),
-                // (WKWebView's cookie store only hands out every site's cookies at once: none.)
-                Command::Cookies(_, answer) => {
-                    let _ = answer.send(Ok(String::new()));
-                }
+                // The page's cookies for a PDF or a download (pkg2 T: picked from all of the store's).
+                Command::Cookies(url, answer) => notes::cookies(&v.wk, &url, answer),
+                // (No file chooser here: input is emulated, a file field never opens.)
+                Command::Files(_) => {}
                 Command::Run(js) => {
                     run(&v.wk, &js);
                 }
@@ -504,6 +504,50 @@ mod notes {
         // SAFETY: takeSnapshotWithConfiguration:completionHandler: (nil: what shows) on the main thread.
         unsafe {
             let _: () = msg_send![wk, takeSnapshotWithConfiguration: std::ptr::null::<AnyObject>(), completionHandler: &*done];
+        }
+    }
+
+    /// The cookies of the page's data store that go with a request for `url` (`Cookie` header;
+    /// WKHTTPCookieStore hands out all of them at once, core `webfiles` picks).
+    pub(super) fn cookies(wk: &AnyObject, url: &str, answer: Answer<String>) {
+        let url = url.to_string();
+        let answer = std::cell::RefCell::new(Some(answer));
+        let done = block2::RcBlock::new(move |list: *mut AnyObject| {
+            let Some(a) = answer.borrow_mut().take() else { return };
+            let mut pairs: Vec<(String, String)> = Vec::new();
+            if !list.is_null() {
+                // SAFETY: an NSArray of NSHTTPCookie, read with their documented properties.
+                unsafe {
+                    let n: usize = msg_send![&*list, count];
+                    for i in 0..n.min(2000) {
+                        let c: *mut AnyObject = msg_send![&*list, objectAtIndex: i];
+                        if c.is_null() {
+                            continue;
+                        }
+                        let s = |sel: &str| -> String {
+                            let r: Option<Retained<NSString>> = match sel {
+                                "name" => msg_send![&*c, name],
+                                "value" => msg_send![&*c, value],
+                                "domain" => msg_send![&*c, domain],
+                                _ => msg_send![&*c, path],
+                            };
+                            ns(r)
+                        };
+                        let secure: bool = msg_send![&*c, isSecure];
+                        if n0te_core::webfiles::cookie_applies(&url, &s("domain"), &s("path"), secure) {
+                            pairs.push((s("name"), s("value")));
+                        }
+                    }
+                }
+            }
+            let _ = a.send(Ok(n0te_core::webfiles::cookie_header(pairs.iter().map(|(n, v)| (n.as_str(), v.as_str())))));
+        });
+        // SAFETY: the view's data store's cookie store, asked on the main thread.
+        unsafe {
+            let config: Retained<AnyObject> = msg_send![wk, configuration];
+            let store: Retained<AnyObject> = msg_send![&*config, websiteDataStore];
+            let jar: Retained<AnyObject> = msg_send![&*store, httpCookieStore];
+            let _: () = msg_send![&*jar, getAllCookies: &*done];
         }
     }
 

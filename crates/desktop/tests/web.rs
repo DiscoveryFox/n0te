@@ -81,7 +81,7 @@ fn a_local_page_shows_and_takes_clicks_typing_scrolling_and_links() {
     };
     let url = serve();
     let wakes = web::wakes();
-    let v = WebView::open(&url, &Options { data_dir: None, width: 640, height: 480, scale: 1.0 }).expect("the engine opens a page");
+    let v = WebView::open(&url, &Options { data_dir: None, width: 640, height: 480, scale: 1.0, private: false }).expect("the engine opens a page");
     assert!(v.wait_until(WAIT, |s| s.title == "v=;y=0" && s.frame.as_ref().is_some_and(|f| !f.is_blank())), "a picture of the page: {:?}", v.state());
     assert!(web::wakes() > wakes, "the engine told the app");
     // The picture shows the page: blue where nothing else is.
@@ -145,7 +145,7 @@ fn the_page_follows_the_panes_size() {
         return;
     };
     let url = serve();
-    let v = WebView::open(&url, &Options { data_dir: None, width: 400, height: 300, scale: 1.0 }).expect("the engine opens a page");
+    let v = WebView::open(&url, &Options { data_dir: None, width: 400, height: 300, scale: 1.0, private: false }).expect("the engine opens a page");
     assert!(v.wait_until(WAIT, |s| s.frame.as_ref().is_some_and(|f| (f.info.page_size().0 - 400.0).abs() < 1.0)), "{:?}", v.frame());
     v.resize(700, 500, 1.0);
     assert!(v.wait_until(WAIT, |s| s.frame.as_ref().is_some_and(|f| (f.info.page_size().0 - 700.0).abs() < 1.0 && (f.info.page_size().1 - 500.0).abs() < 1.0)), "{:?}", v.frame());
@@ -488,7 +488,8 @@ fn while_shared_a_guests_mail_link_and_download_ask_the_owner_first() {
     click_on(&mut h, pane::id("ask-no"));
     assert!(asks(&h).is_empty() && !opened(&h), "no: nothing opens");
 
-    // The guest clicks a download: asked too; the owner says yes, it goes to the browser.
+    // The guest clicks a download: asked too; the owner says yes, n0te downloads it (pkg2 T: into
+    // the Downloads folder; a test's own folder here).
     guest_click(&mut h, 415.0);
     assert!(page_of(&h).wait_until(WAIT, |s| s.outside.iter().any(|o| o.download)), "the download came");
     h.message(Message::Web(Msg::Changed));
@@ -496,7 +497,7 @@ fn while_shared_a_guests_mail_link_and_download_ask_the_owner_first() {
     assert!(!opened(&h));
     assert!(shows(&mut h, &format!("Die Seite möchte {url}file.zip herunterladen")));
     click_on(&mut h, pane::id("ask-open"));
-    assert_eq!(h.app.status, Some(format!("Öffne {url}file.zip")));
+    assert_eq!(h.app.status.as_deref(), Some("Heruntergeladen: file.zip"));
     assert!(asks(&h).is_empty());
 
     // Not shared any more: the owner's own click on the mail link opens it at once …
@@ -527,7 +528,7 @@ fn a_flood_of_injected_input_stays_bounded_and_the_page_still_answers() {
         return;
     };
     let url = serve();
-    let v = WebView::open(&url, &Options { data_dir: None, width: 640, height: 480, scale: 1.0 }).expect("the engine opens a page");
+    let v = WebView::open(&url, &Options { data_dir: None, width: 640, height: 480, scale: 1.0, private: false }).expect("the engine opens a page");
     assert!(v.wait_until(WAIT, |s| s.title == "v=;y=0"));
     click(&v, 150.0, 120.0);
     std::thread::sleep(Duration::from_millis(300));

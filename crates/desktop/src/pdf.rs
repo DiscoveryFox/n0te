@@ -245,6 +245,20 @@ impl Pdf {
         self.worker.call(priority::BACKGROUND, move |d| d.get(&b)?.render_page(page, width_px)).ok().and_then(|r| r.ok())
     }
 
+    /// The first page of a PDF not stored (`bytes`) drawn `width_px` wide (pkg2 T: a page of
+    /// the notebook as a picture for a web page's file field).
+    pub fn render_bytes(&self, bytes: Vec<u8>, width_px: u32) -> Option<n0te_pdf::Rgba> {
+        let key = format!("n0te-picture-{}", n0te_core::ids::new_id(12));
+        self.worker
+            .call(priority::INTERACTIVE, move |d| {
+                let r = d.insert(&key, bytes).and_then(|doc| doc.render_page(0, width_px));
+                d.forget(&key);
+                r
+            })
+            .ok()
+            .and_then(|r| r.ok())
+    }
+
     /// The links on a page of a stored PDF (page points of the PDF page, top-left origin).
     pub fn links(&self, blob: &str, page: u32) -> Vec<n0te_pdf::PdfLink> {
         let b = blob.to_string();

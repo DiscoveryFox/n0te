@@ -103,6 +103,10 @@ struct Api {
     webkit_policy_decision_ignore: unsafe extern "C" fn(P),
     webkit_hit_test_result_get_context: unsafe extern "C" fn(P) -> c_uint,
     webkit_file_chooser_request_cancel: unsafe extern "C" fn(P),
+    // pkg2 T: "Aus n0te" answers the page's file field.
+    webkit_file_chooser_request_get_mime_types: unsafe extern "C" fn(P) -> *const *const c_char,
+    webkit_file_chooser_request_get_select_multiple: unsafe extern "C" fn(P) -> c_int,
+    webkit_file_chooser_request_select_files: unsafe extern "C" fn(P, *const *const c_char),
     webkit_authentication_request_cancel: unsafe extern "C" fn(P),
     webkit_web_view_evaluate_javascript: unsafe extern "C" fn(P, *const c_char, isize, *const c_char, *const c_char, P, AsyncReady, P),
     webkit_web_view_evaluate_javascript_finish: unsafe extern "C" fn(P, P, *mut P) -> P,
@@ -234,6 +238,9 @@ unsafe fn load_api() -> Result<Api, String> {
         webkit_policy_decision_ignore,
         webkit_hit_test_result_get_context,
         webkit_file_chooser_request_cancel,
+        webkit_file_chooser_request_get_mime_types,
+        webkit_file_chooser_request_get_select_multiple,
+        webkit_file_chooser_request_select_files,
         webkit_authentication_request_cancel,
         webkit_web_view_evaluate_javascript,
         webkit_web_view_evaluate_javascript_finish,
@@ -354,6 +361,8 @@ enum Job {
     Do(u64, Command),
     /// What pages kept in a folder goes (cookies, logins, storage, the cache).
     Clear(PathBuf),
+    /// What private tabs had goes (WebKit's ephemeral data, pkg2 T).
+    ClearPrivate,
 }
 
 impl Job {
@@ -465,6 +474,16 @@ unsafe extern "C" fn drain(_: P) -> c_int {
             Job::Open { id, url, data_dir, width, height, shared } => create(id, &url, data_dir, width, height, shared),
             Job::Do(id, c) => command(id, c),
             Job::Clear(dir) => clear_here(dir),
+            Job::ClearPrivate => {
+                if let Some(ctx) = CONTEXTS.with(|c| c.borrow().get(&None).copied()) {
+                    // SAFETY: GTK thread; the context lives as long as the thread.
+                    unsafe {
+                        let a = api();
+                        let manager = (a.webkit_web_context_get_website_data_manager)(ctx as P);
+                        (a.webkit_website_data_manager_clear)(manager, WEBSITE_DATA_ALL, 0, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut());
+                    }
+                }
+            }
         }
     }
     0
@@ -494,6 +513,13 @@ fn clear_here(dir: PathBuf) {
         None => {
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+}
+
+/// The last private tab closed: what they had goes (cookies, storage, the cache).
+pub(super) fn forget_private() {
+    if matches!(THREAD.get(), Some(Ok(_))) {
+        send(Job::ClearPrivate);
     }
 }
 
@@ -543,6 +569,8 @@ struct View {
     /// After a release is handled, ask whether the page's focus takes text.
     ask_editable: Cell<bool>,
     started: Instant,
+    /// The page's file field asks (pkg2 T): WebKit's request, kept until n0te answers it.
+    chooser: Cell<P>,
 }
 
 fn view(id: u64) -> Option<Rc<View>> {
@@ -634,6 +662,7 @@ fn create(id: u64, url: &str, data_dir: Option<PathBuf>, width: u32, height: u32
         trip: Cell::new(false),
         ask_editable: Cell::new(false),
         started: now,
+        chooser: Cell::new(std::ptr::null_mut()),
     };
     VIEWS.with(|m| m.borrow_mut().insert(id, Rc::new(v)));
     let uri = CString::new(url).unwrap_or_default();
@@ -645,6 +674,7 @@ fn command(id: u64, c: Command) {
     let a = api();
     if let Command::Close = c {
         let Some(v) = VIEWS.with(|v| v.borrow_mut().remove(&id)) else { return };
+        answer_chooser(&v, None);
         // SAFETY: GTK thread; destroying the window destroys the view in it. Handlers that
         // still fire find no page with this number.
         unsafe {
@@ -692,6 +722,7 @@ fn command(id: u64, c: Command) {
             Command::Script(js, answer) => notes::script(&v, &js, answer),
             Command::Shot(answer) => notes::shot(&v, answer),
             Command::Cookies(url, answer) => notes::cookies(&v, &url, answer),
+            Command::Files(paths) => answer_chooser(&v, paths),
         }
     }
 }
@@ -1357,10 +1388,56 @@ unsafe extern "C" fn on_context_menu(_wv: P, _menu: P, _event: P, _hit: P, _data
     1
 }
 
-unsafe extern "C" fn on_file_chooser(_wv: P, request: P, _data: P) -> c_int {
-    // SAFETY: the request lives through the handler.
-    unsafe { (api().webkit_file_chooser_request_cancel)(request) };
+/// A page's file field asks for a file (pkg2 T): n0te asks the person ("Aus n0te" or a file of
+/// their own, files.rs) and answers later ([`answer_chooser`]); no window of GTK's own.
+unsafe extern "C" fn on_file_chooser(_wv: P, request: P, data: P) -> c_int {
+    let a = api();
+    let Some(v) = view(id_of(data)) else {
+        // SAFETY: the request lives through the handler.
+        unsafe { (a.webkit_file_chooser_request_cancel)(request) };
+        return 1;
+    };
+    // One question at a time: an older one is answered with nothing.
+    answer_chooser(&v, None);
+    // SAFETY: the request lives through the handler; kept with a reference of ours until
+    // answered. Its MIME types are a NULL-terminated array of C strings it owns.
+    let (accept, multiple) = unsafe {
+        v.chooser.set((a.g_object_ref)(request));
+        let mut types = Vec::new();
+        let list = (a.webkit_file_chooser_request_get_mime_types)(request);
+        if !list.is_null() {
+            let mut i = 0;
+            while !(*list.add(i)).is_null() && i < 64 {
+                types.push(CStr::from_ptr(*list.add(i)).to_string_lossy().into_owned());
+                i += 1;
+            }
+        }
+        (types.join(","), (a.webkit_file_chooser_request_get_select_multiple)(request) != 0)
+    };
+    lock(&v.shared).file_ask = Some((accept, multiple));
+    wake();
     1
+}
+
+/// n0te's answer to the page's file field: these files (absolute paths), or none (cancelled).
+fn answer_chooser(v: &View, paths: Option<Vec<PathBuf>>) {
+    let request = v.chooser.replace(std::ptr::null_mut());
+    if request.is_null() {
+        return;
+    }
+    let a = api();
+    let files: Vec<CString> = paths.unwrap_or_default().iter().filter(|p| p.is_absolute() && p.is_file()).filter_map(|p| CString::new(p.to_string_lossy().as_bytes()).ok()).collect();
+    // SAFETY: GTK thread; our own reference to the request, given up here once.
+    unsafe {
+        if files.is_empty() {
+            (a.webkit_file_chooser_request_cancel)(request);
+        } else {
+            let mut ptrs: Vec<*const c_char> = files.iter().map(|f| f.as_ptr()).collect();
+            ptrs.push(std::ptr::null());
+            (a.webkit_file_chooser_request_select_files)(request, ptrs.as_ptr());
+        }
+        (a.g_object_unref)(request);
+    }
 }
 
 unsafe extern "C" fn on_script_dialog(_wv: P, _dialog: P, _data: P) -> c_int {

@@ -86,7 +86,7 @@ fn zoom_changes_the_pages_width_and_find_counts_and_selects() {
         return;
     };
     let url = serve();
-    let v = WebView::open(&url, &Options { data_dir: None, width: 640, height: 480, scale: 1.0 }).expect("the engine opens a page");
+    let v = WebView::open(&url, &Options { data_dir: None, width: 640, height: 480, scale: 1.0, private: false }).expect("the engine opens a page");
     assert!(v.wait_until(WAIT, |s| s.title.starts_with("w=640;")), "{:?}", v.title());
     // 200 %: the page is half as wide in CSS px; back to 100 %.
     v.set_zoom("127.0.0.1", 200);
@@ -122,7 +122,7 @@ fn ctrl_click_and_the_middle_button_open_a_link_in_a_new_tab() {
         return;
     };
     let url = serve();
-    let v = WebView::open(&url, &Options { data_dir: None, width: 640, height: 480, scale: 1.0 }).expect("the engine opens a page");
+    let v = WebView::open(&url, &Options { data_dir: None, width: 640, height: 480, scale: 1.0, private: false }).expect("the engine opens a page");
     // Clicked once the page shows, as a person would: Chromium (WebView2) drops input to a page
     // that hasn't painted yet, and the title comes before that.
     assert!(v.wait_until(WAIT, |s| s.title.starts_with("w=640;") && s.frame.as_ref().is_some_and(|f| !f.is_blank())), "{:?}", v.state());
@@ -147,7 +147,7 @@ fn clearing_the_data_signs_pages_out() {
     };
     let url = serve();
     let dir = std::env::temp_dir().join(format!("n0te-browser-data-{}-{}", std::process::id(), n0te_core::ids::new_id(9)));
-    let v = WebView::open(&format!("{url}set"), &Options { data_dir: Some(dir.clone()), width: 400, height: 300, scale: 1.0 }).expect("a page");
+    let v = WebView::open(&format!("{url}set"), &Options { data_dir: Some(dir.clone()), width: 400, height: 300, scale: 1.0, private: false }).expect("a page");
     assert!(v.wait_until(WAIT, |s| s.title == "set" && !s.loading), "{:?}", v.title());
     assert!(v.navigate(&format!("{url}cookie")));
     assert!(v.wait_until(WAIT, |s| s.title == "c=n0te=1"), "the cookie: {:?}", v.title());
