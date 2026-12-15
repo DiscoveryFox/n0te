@@ -13,6 +13,8 @@ object LibraryOrg {
         object Pinned : Place()
         data class Folder(val path: String) : Place()
         data class Tag(val name: String) : Place()
+        /** Notebooks others shared with us (joined as a guest): whose, whether one can join now. */
+        object Shared : Place()
     }
 
     /** A folder in the sidebar: its path, name, depth, how many notebooks (with its subfolders'), whether it has subfolders. */
