@@ -52,14 +52,19 @@ const show = () => document.title = 'v=' + i.value + ';y=' + Math.round(scrollY)
 i.addEventListener('input', show); addEventListener('scroll', show);
 </script></body></html>"#;
 
+/// One page engine at a time: several starting at once take longer than the tests wait on a
+/// small Windows runner (WebView2), and fail now and then.
+static ENGINE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// Whether this machine can show pages here (a display, and WebKitGTK on Linux): tests that
-/// need it say so and stop where there is none (a CI runner without a display).
-fn engine_here() -> bool {
+/// need it say so and stop where there is none (a CI runner without a display). While the guard
+/// is held, no other test of this file runs an engine.
+fn engine_here() -> Option<std::sync::MutexGuard<'static, ()>> {
     if cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
         eprintln!("no display: the web engine isn't tried");
-        return false;
+        return None;
     }
-    true
+    Some(ENGINE.lock().unwrap_or_else(|p| p.into_inner()))
 }
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -71,9 +76,9 @@ fn click(v: &WebView, x: f32, y: f32) {
 
 #[test]
 fn a_local_page_shows_and_takes_clicks_typing_scrolling_and_links() {
-    if !engine_here() {
+    let Some(_engine) = engine_here() else {
         return;
-    }
+    };
     let url = serve();
     let wakes = web::wakes();
     let v = WebView::open(&url, &Options { data_dir: None, width: 640, height: 480, scale: 1.0 }).expect("the engine opens a page");
@@ -136,9 +141,9 @@ fn a_local_page_shows_and_takes_clicks_typing_scrolling_and_links() {
 
 #[test]
 fn the_page_follows_the_panes_size() {
-    if !engine_here() {
+    let Some(_engine) = engine_here() else {
         return;
-    }
+    };
     let url = serve();
     let v = WebView::open(&url, &Options { data_dir: None, width: 400, height: 300, scale: 1.0 }).expect("the engine opens a page");
     assert!(v.wait_until(WAIT, |s| s.frame.as_ref().is_some_and(|f| (f.info.page_size().0 - 400.0).abs() < 1.0)), "{:?}", v.frame());
@@ -201,9 +206,9 @@ fn pixel(rgba: &[u8], w: f32, x: f32, y: f32) -> [u8; 4] {
 
 #[test]
 fn a_web_link_opens_beside_the_notebook_shows_the_page_and_takes_the_panes_input() {
-    if !engine_here() {
+    let Some(_engine) = engine_here() else {
         return;
-    }
+    };
     let url = serve();
     let mut h = notebook("pane");
     h.message(Message::OpenLink(LinkHit::Uri(url.clone())));
@@ -270,9 +275,9 @@ fn a_web_link_opens_beside_the_notebook_shows_the_page_and_takes_the_panes_input
 
 #[test]
 fn the_web_pane_gives_way_to_a_notebook_and_closes_at_its_edge() {
-    if !engine_here() {
+    let Some(_engine) = engine_here() else {
         return;
-    }
+    };
     let url = serve();
     let mut h = notebook("pane-split");
     // Let go at its edge it closes; at the notebook's edge the notebook keeps a little room.
@@ -325,9 +330,9 @@ fn without_an_engine_the_pane_says_so_and_offers_the_browser() {
 
 #[test]
 fn a_picture_a_cut_out_and_the_link_of_the_page_go_into_the_notes() {
-    if !engine_here() {
+    let Some(_engine) = engine_here() else {
         return;
-    }
+    };
     let url = serve();
     let mut h = notebook("pane-notes");
     h.message(Message::OpenLink(LinkHit::Uri(url.clone())));
@@ -362,9 +367,9 @@ fn a_picture_a_cut_out_and_the_link_of_the_page_go_into_the_notes() {
 #[test]
 fn the_owner_shares_the_page_pictures_go_out_and_only_a_writers_input_comes_in() {
     use n0te_desktop::live::{Guest, LiveEvent};
-    if !engine_here() {
+    let Some(_engine) = engine_here() else {
         return;
-    }
+    };
     let url = serve();
     let mut h = notebook("pane-share");
     h.message(Message::OpenLink(LinkHit::Uri(url.clone())));
@@ -451,9 +456,9 @@ fn the_owner_shares_the_page_pictures_go_out_and_only_a_writers_input_comes_in()
 #[test]
 fn while_shared_a_guests_mail_link_and_download_ask_the_owner_first() {
     use n0te_desktop::live::{Guest, LiveEvent};
-    if !engine_here() {
+    let Some(_engine) = engine_here() else {
         return;
-    }
+    };
     let url = serve();
     let mut h = notebook("pane-ask");
     h.message(Message::OpenLink(LinkHit::Uri(url.clone())));
@@ -518,9 +523,9 @@ const GESTURE_WAIT: Duration = Duration::from_millis(3200);
 
 #[test]
 fn a_flood_of_injected_input_stays_bounded_and_the_page_still_answers() {
-    if !engine_here() {
+    let Some(_engine) = engine_here() else {
         return;
-    }
+    };
     let url = serve();
     let v = WebView::open(&url, &Options { data_dir: None, width: 640, height: 480, scale: 1.0 }).expect("the engine opens a page");
     assert!(v.wait_until(WAIT, |s| s.title == "v=;y=0"));
@@ -537,9 +542,9 @@ fn a_flood_of_injected_input_stays_bounded_and_the_page_still_answers() {
 
 #[test]
 fn the_pane_has_tabs_new_ones_from_plus_and_from_links_and_sharing_follows_the_one_shown() {
-    if !engine_here() {
+    let Some(_engine) = engine_here() else {
         return;
-    }
+    };
     let url = serve();
     let mut h = notebook("pane-tabs");
     // (A new tab starts at the search's page: here this test's own page, never the internet.)
@@ -586,9 +591,9 @@ fn the_pane_has_tabs_new_ones_from_plus_and_from_links_and_sharing_follows_the_o
 
 #[test]
 fn the_browser_opens_from_plus_takes_addresses_and_suggests_pages_seen() {
-    if !engine_here() {
+    let Some(_engine) = engine_here() else {
         return;
-    }
+    };
     let url = serve();
     let mut h = notebook("pane-start");
     // (The search's page in the app; here this test's own page, never the internet.)
@@ -660,9 +665,9 @@ fn drag(h: &mut Harness, card: Rectangle, a: (f32, f32), b: (f32, f32)) {
 
 #[test]
 fn marking_draws_into_the_page_scrolls_with_it_clicks_nothing_and_goes_with_the_address() {
-    if !engine_here() {
+    let Some(_engine) = engine_here() else {
         return;
-    }
+    };
     let url = serve();
     let mut h = notebook("pane-mark");
     h.message(Message::OpenLink(LinkHit::Uri(url.clone())));
@@ -731,9 +736,9 @@ fn marking_draws_into_the_page_scrolls_with_it_clicks_nothing_and_goes_with_the_
 fn a_writers_marks_go_into_the_shared_page_a_readers_dont() {
     use n0te_core::webmark::{COLOURS, MarkKind, WebMark};
     use n0te_desktop::live::{Guest, LiveEvent};
-    if !engine_here() {
+    let Some(_engine) = engine_here() else {
         return;
-    }
+    };
     let url = serve();
     let mut h = notebook("pane-mark-guests");
     h.message(Message::OpenLink(LinkHit::Uri(url.clone())));

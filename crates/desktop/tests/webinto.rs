@@ -59,13 +59,18 @@ fn serve() -> String {
     format!("http://{addr}/")
 }
 
-/// Whether this machine can show pages here (a display; WebKitGTK on Linux).
-fn engine_here() -> bool {
+/// One page engine at a time: several starting at once take longer than the tests wait on a
+/// small Windows runner (WebView2), and fail now and then.
+static ENGINE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Whether this machine can show pages here (a display on Linux); while the guard is held, no
+/// other test of this file runs an engine.
+fn engine_here() -> Option<std::sync::MutexGuard<'static, ()>> {
     if cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
         eprintln!("no display: the web engine isn't tried");
-        return false;
+        return None;
     }
-    true
+    Some(ENGINE.lock().unwrap_or_else(|p| p.into_inner()))
 }
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -98,9 +103,9 @@ fn band_of(p: [u8; 3]) -> Option<usize> {
 
 #[test]
 fn the_whole_page_goes_into_the_notebook_as_pages_cut_at_the_format_in_order() {
-    if !engine_here() {
+    let Some(_engine) = engine_here() else {
         return;
-    }
+    };
     let url = serve();
     let (mut h, root) = notebook("whole");
     h.message(Message::OpenLink(LinkHit::Uri(format!("{url}long"))));
@@ -175,9 +180,9 @@ fn the_whole_page_goes_into_the_notebook_as_pages_cut_at_the_format_in_order() {
 
 #[test]
 fn a_pdf_the_page_leads_to_is_asked_about_downloaded_with_its_cookies_and_imported() {
-    if !engine_here() {
+    let Some(_engine) = engine_here() else {
         return;
-    }
+    };
     let url = serve();
     let (mut h, root) = notebook("pdf");
     let downloads = root.join("Downloads");

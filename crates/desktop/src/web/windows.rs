@@ -183,7 +183,8 @@ pub(super) fn clear(dir: PathBuf) {
 }
 
 fn clear_here(dir: PathBuf) {
-    let web = VIEWS.with(|m| m.borrow().values().find_map(|v| web_of(v)));
+    // A page open on this folder clears its profile (WebView2 holds the files); none: the folder goes.
+    let web = VIEWS.with(|m| m.borrow().values().filter(|v| v.folder == dir).find_map(|v| web_of(v)));
     let cleared = web.is_some_and(|web| {
         // SAFETY: WebView2's calls on its thread.
         unsafe {
@@ -254,6 +255,8 @@ struct View {
     told: Cell<u8>,
     /// The page's zoom (1.0: 100 %): input comes in pane px, DevTools takes it in CSS px.
     zoom: Cell<f32>,
+    /// Where its cookies and logins are kept (its environment's user data folder).
+    folder: PathBuf,
 }
 
 fn view(id: u64) -> Option<Rc<View>> {
@@ -300,6 +303,7 @@ fn create(id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u
         }
         host
     };
+    let folder = data_dir.unwrap_or_else(|| std::env::temp_dir().join(format!("n0te-web-{}", std::process::id())));
     let v = View {
         host,
         shared,
@@ -318,9 +322,9 @@ fn create(id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u
         poked: Cell::new(Instant::now()),
         told: Cell::new(0),
         zoom: Cell::new(1.0),
+        folder: folder.clone(),
     };
     VIEWS.with(|m| m.borrow_mut().insert(id, Rc::new(v)));
-    let folder = data_dir.unwrap_or_else(|| std::env::temp_dir().join(format!("n0te-web-{}", std::process::id())));
     let options = CoreWebView2EnvironmentOptions::default();
     // SAFETY: the options object is ours until it is handed over below.
     unsafe { options.set_additional_browser_arguments(ARGS.to_string()) };

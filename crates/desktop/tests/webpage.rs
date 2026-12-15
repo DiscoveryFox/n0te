@@ -55,13 +55,18 @@ const show = () => document.title = 'v=' + i.value + ';y=' + Math.round(scrollY)
 i.addEventListener('input', show); addEventListener('scroll', show);
 </script></body></html>"#;
 
-/// Whether this machine can show pages here (a display, and WebKitGTK on Linux).
-fn engine_here() -> bool {
+/// One page engine at a time: several starting at once take longer than the tests wait on a
+/// small Windows runner (WebView2), and fail now and then.
+static ENGINE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Whether this machine can show pages here (a display on Linux); while the guard is held, no
+/// other test of this file runs an engine.
+fn engine_here() -> Option<std::sync::MutexGuard<'static, ()>> {
     if cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
         eprintln!("no display: the web engine isn't tried");
-        return false;
+        return None;
     }
-    true
+    Some(ENGINE.lock().unwrap_or_else(|p| p.into_inner()))
 }
 
 const WAIT: Duration = Duration::from_secs(25);
@@ -155,9 +160,9 @@ fn wait_snapshot(h: &mut Harness, nb: &str, sheet: &str) -> n0te_core::sheet::Im
 
 #[test]
 fn a_web_page_from_plus_runs_on_its_page_takes_mouse_and_keys_the_pen_writes_and_its_picture_is_kept() {
-    if !engine_here() {
+    let Some(_engine) = engine_here() else {
         return;
-    }
+    };
     let url = serve();
     let mut h = opened("plus");
     let nb = open(&h).id.clone();
@@ -269,9 +274,9 @@ fn a_web_page_from_plus_runs_on_its_page_takes_mouse_and_keys_the_pen_writes_and
 
 #[test]
 fn a_page_from_the_web_pane_moves_elsewhere_and_becomes_a_picture() {
-    if !engine_here() {
+    let Some(_engine) = engine_here() else {
         return;
-    }
+    };
     let url = serve();
     let mut h = opened("pane");
     let nb = open(&h).id.clone();

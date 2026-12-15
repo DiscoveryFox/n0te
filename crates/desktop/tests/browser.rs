@@ -59,13 +59,18 @@ const t = () => document.title = 'w=' + innerWidth + ';s=' + String(getSelection
 addEventListener('resize', t); document.addEventListener('selectionchange', t); setInterval(t, 150); t();
 </script></body></html>"#;
 
-/// Whether this machine can show pages here (a display, and WebKitGTK on Linux).
-fn engine_here() -> bool {
+/// One page engine at a time: several starting at once take longer than the tests wait on a
+/// small Windows runner (WebView2), and fail now and then.
+static ENGINE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Whether this machine can show pages here (a display on Linux); while the guard is held, no
+/// other test of this file runs an engine.
+fn engine_here() -> Option<std::sync::MutexGuard<'static, ()>> {
     if cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_none() && std::env::var_os("DISPLAY").is_none() {
         eprintln!("no display: the web engine isn't tried");
-        return false;
+        return None;
     }
-    true
+    Some(ENGINE.lock().unwrap_or_else(|p| p.into_inner()))
 }
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -77,9 +82,9 @@ fn click(v: &WebView, x: f32, y: f32, button: Button, mods: Mods) {
 
 #[test]
 fn zoom_changes_the_pages_width_and_find_counts_and_selects() {
-    if !engine_here() {
+    let Some(_engine) = engine_here() else {
         return;
-    }
+    };
     let url = serve();
     let v = WebView::open(&url, &Options { data_dir: None, width: 640, height: 480, scale: 1.0 }).expect("the engine opens a page");
     assert!(v.wait_until(WAIT, |s| s.title.starts_with("w=640;")), "{:?}", v.title());
@@ -113,9 +118,9 @@ fn zoom_changes_the_pages_width_and_find_counts_and_selects() {
 
 #[test]
 fn ctrl_click_and_the_middle_button_open_a_link_in_a_new_tab() {
-    if !engine_here() {
+    let Some(_engine) = engine_here() else {
         return;
-    }
+    };
     let url = serve();
     let v = WebView::open(&url, &Options { data_dir: None, width: 640, height: 480, scale: 1.0 }).expect("the engine opens a page");
     assert!(v.wait_until(WAIT, |s| s.title.starts_with("w=640;")), "{:?}", v.title());
@@ -135,9 +140,9 @@ fn ctrl_click_and_the_middle_button_open_a_link_in_a_new_tab() {
 
 #[test]
 fn clearing_the_data_signs_pages_out() {
-    if !engine_here() {
+    let Some(_engine) = engine_here() else {
         return;
-    }
+    };
     let url = serve();
     let dir = std::env::temp_dir().join(format!("n0te-browser-data-{}-{}", std::process::id(), n0te_core::ids::new_id(9)));
     let v = WebView::open(&format!("{url}set"), &Options { data_dir: Some(dir.clone()), width: 400, height: 300, scale: 1.0 }).expect("a page");
@@ -223,9 +228,9 @@ fn settle(h: &mut Harness, title: &str) {
 
 #[test]
 fn the_star_bookmarks_the_history_keeps_titles_and_the_menu_opens_them() {
-    if !engine_here() {
+    let Some(_engine) = engine_here() else {
         return;
-    }
+    };
     let url = serve();
     let mut h = notebook("star");
     h.app.web_start = url.clone();
@@ -276,9 +281,9 @@ fn the_star_bookmarks_the_history_keeps_titles_and_the_menu_opens_them() {
 
 #[test]
 fn find_zoom_and_the_shortcuts_work_while_the_page_has_the_keyboard() {
-    if !engine_here() {
+    let Some(_engine) = engine_here() else {
         return;
-    }
+    };
     let url = serve();
     let mut h = notebook("keys");
     h.app.web_start = url.clone();
@@ -339,9 +344,9 @@ fn find_zoom_and_the_shortcuts_work_while_the_page_has_the_keyboard() {
 
 #[test]
 fn the_tabs_of_last_time_come_back_and_the_search_engine_is_the_one_chosen() {
-    if !engine_here() {
+    let Some(_engine) = engine_here() else {
         return;
-    }
+    };
     let url = serve();
     let mut h = notebook("restore");
     h.app.web_start = url.clone();
