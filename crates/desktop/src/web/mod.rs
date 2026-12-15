@@ -185,6 +185,7 @@ pub(crate) enum Command {
     /// A fresh picture of what shows now: RGBA, width, height (px).
     Shot(Answer<(Vec<u8>, u32, u32)>),
     /// The page's cookies for an address as a `Cookie` header ("": none, or none to be had).
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
     Cookies(String, Answer<String>),
 }
 

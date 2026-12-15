@@ -327,8 +327,8 @@ pub fn fetch_pdf(url: &str, referer: &str, cookies: &str, dir: &Path, progress: 
             head.extend_from_slice(&buf[..n.min(1024 - head.len())]);
         }
         file.write_all(&buf[..n]).map_err(|e| fail(trf("Speichern fehlgeschlagen: {}", &[&e])))?;
-        if total > 0 {
-            progress.store(((got * 1000) / total).min(1000) as u32, Ordering::Relaxed);
+        if let Some(per_mille) = (got * 1000).checked_div(total) {
+            progress.store(per_mille.min(1000) as u32, Ordering::Relaxed);
         }
     }
     drop(file);
