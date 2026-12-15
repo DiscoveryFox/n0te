@@ -3054,7 +3054,8 @@ class NotebookActivity : ComponentActivity() {
                 null -> {}
                 else -> when {
                     m.startsWith("width:") -> m.removePrefix("width:").toIntOrNull()?.let { i -> Dropdown("width$i") { WidthMenu(i) } }
-                    m.startsWith("color:") -> m.removePrefix("color:").toIntOrNull()?.let { i -> Dropdown("color$i") { ColorMenu(i) } }
+                    // The colour menu sets its own width (two columns on a wide screen): not the menus' 400 dp cap.
+                    m.startsWith("color:") -> m.removePrefix("color:").toIntOrNull()?.let { i -> Dropdown("color$i", compact = true) { ColorMenu(i) } }
                 }
             }
             renaming?.let { (node, old) -> RenameDialog(node, old) }

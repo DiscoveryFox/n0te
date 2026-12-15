@@ -760,7 +760,10 @@ class LibraryActivity : ComponentActivity() {
                     }
                     all?.let { a ->
                         val folders = LibraryOrg.allFolders(a.map { it.folder }, extraFolders).count { !it.contains('/') }
+                        val sharedN = SyncHub.joined.count { !it.revoked }
                         val facts = if (home) "${a.size} ${if (a.size == 1) "Notizbuch" else "Notizbücher"}" + if (folders > 0) " · $folders Ordner" else ""
+                            // "Geteilt mit mir" lists what others share (not notebooks of this library).
+                            else if (p == LibraryOrg.Place.Shared && !searching) "$sharedN ${if (sharedN == 1) "Notizbuch" else "Notizbücher"}"
                             else "${shown.size} ${if (shown.size == 1) "Notizbuch" else "Notizbücher"}" + if (subfolders.isNotEmpty()) " · ${subfolders.size} Ordner" else ""
                         Text(Voice.cased(facts), color = Ui.Muted, fontSize = 13.sp, fontFamily = Voice.metaFont, letterSpacing = Voice.labelSpacing)
                     }
