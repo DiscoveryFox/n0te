@@ -37,6 +37,7 @@ pub mod tape;
 pub mod toolbar;
 pub mod turn;
 pub mod versions;
+pub mod webnotes;
 pub mod webshare;
 
 pub use error::{Error, Result};

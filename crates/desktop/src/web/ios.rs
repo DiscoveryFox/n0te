@@ -29,7 +29,7 @@ use objc2_foundation::{NSObject, NSObjectProtocol, NSString, NSTimer, NSURL, NSU
 
 use n0te_core::webshare::{self, Button, Key, Phase, WebInput};
 
-use super::{Command, Engine, Frame, Options, Outside, Shared, lock, wake};
+use super::{Answer, Command, Engine, Frame, Options, Outside, Shared, lock, wake};
 use crate::i18n::tr;
 
 // WKWebView's framework (classes are looked up by name).
@@ -162,6 +162,12 @@ fn command(id: u64, c: Command) {
                 // (The page's focus follows the emulated presses.)
                 Command::Focus(true | false) | Command::Close => {}
                 Command::Input(i) => return Some(script(&i)),
+                Command::Script(js, answer) => notes::script(&v.wk, &js, answer),
+                Command::Shot(answer) => notes::shot(&v.wk, answer),
+                // (WKWebView's cookie store only hands out every site's cookies at once: none.)
+                Command::Cookies(_, answer) => {
+                    let _ = answer.send(Ok(String::new()));
+                }
             }
         }
         None
@@ -354,10 +360,13 @@ fn refresh(id: u64, wk: &AnyObject) {
         let f: bool = msg_send![wk, canGoForward];
         (ns(u.and_then(|u| u.absoluteString())), ns(t), p as f32, l, b, f)
     };
-    with(id, |v| {
+    let address = url.clone();
+    let loaded = with(id, |v| {
         let mut s = lock(&v.shared);
         let title = if title.trim().is_empty() { if url.is_empty() { s.url.clone() } else { url.clone() } } else { title };
         let changed = (!url.is_empty() && s.url != url) || s.title != title || (s.progress - progress).abs() > 0.01 || s.loading != loading || s.can_back != back || s.can_forward != forward;
+        // Loaded just now: a PDF (WKWebView shows them itself)? Asked below, the state let go.
+        let loaded = s.loading && !loading && !url.is_empty();
         if changed {
             if !url.is_empty() {
                 s.url = url;
@@ -370,7 +379,78 @@ fn refresh(id: u64, wk: &AnyObject) {
             drop(s);
             wake();
         }
+        loaded
     });
+    // The pane asks whether a PDF goes into the notebook (into.rs).
+    if loaded == Some(true) {
+        notes::pdf_shown(id, wk, &address);
+    }
+}
+
+// --- into the notes (into.rs): n0te's own scripts, fresh pictures, PDFs -------------------------------
+
+mod notes {
+    use super::*;
+
+    /// Runs one of n0te's own scripts; its answer (a string) goes back.
+    pub(super) fn script(wk: &AnyObject, js: &str, answer: Answer<String>) {
+        let answer = std::cell::RefCell::new(Some(answer));
+        let done = block2::RcBlock::new(move |result: *mut AnyObject, _error: *mut AnyObject| {
+            let Some(a) = answer.borrow_mut().take() else { return };
+            if result.is_null() {
+                let _ = a.send(Err("script failed".into()));
+                return;
+            }
+            // SAFETY: the script answers JSON.stringify(…): an NSString.
+            let text: Option<Retained<NSString>> = unsafe { msg_send![&*result, description] };
+            let _ = a.send(Ok(ns(text)));
+        });
+        // SAFETY: evaluateJavaScript:completionHandler: on the main thread.
+        unsafe {
+            let _: () = msg_send![wk, evaluateJavaScript: &*NSString::from_str(js), completionHandler: &*done];
+        }
+    }
+
+    /// A fresh picture of what shows.
+    pub(super) fn shot(wk: &AnyObject, answer: Answer<(Vec<u8>, u32, u32)>) {
+        let answer = std::cell::RefCell::new(Some(answer));
+        let done = block2::RcBlock::new(move |image: *mut AnyObject, _error: *mut AnyObject| {
+            let Some(a) = answer.borrow_mut().take() else { return };
+            // SAFETY: a UIImage (or nil).
+            let pixels = if image.is_null() { None } else { unsafe { pixels_of(&*image) } };
+            let _ = a.send(pixels.ok_or_else(|| "no picture".to_string()));
+        });
+        // SAFETY: takeSnapshotWithConfiguration:completionHandler: (nil: what shows) on the main thread.
+        unsafe {
+            let _: () = msg_send![wk, takeSnapshotWithConfiguration: std::ptr::null::<AnyObject>(), completionHandler: &*done];
+        }
+    }
+
+    /// A page that just loaded: a PDF by its address, else by what the page says it is.
+    pub(super) fn pdf_shown(id: u64, wk: &AnyObject, url: &str) {
+        if !webshare::is_web(url) {
+            return;
+        }
+        if n0te_core::webnotes::is_pdf(url, "", "") {
+            outside(id, Outside::pdf(url.to_string()));
+            return;
+        }
+        let url = url.to_string();
+        let done = block2::RcBlock::new(move |result: *mut AnyObject, _error: *mut AnyObject| {
+            if result.is_null() {
+                return;
+            }
+            // SAFETY: document.contentType: an NSString.
+            let kind: Option<Retained<NSString>> = unsafe { msg_send![&*result, description] };
+            if ns(kind).eq_ignore_ascii_case("application/pdf") {
+                outside(id, Outside::pdf(url.clone()));
+            }
+        });
+        // SAFETY: evaluateJavaScript:completionHandler: on the main thread.
+        unsafe {
+            let _: () = msg_send![wk, evaluateJavaScript: &*NSString::from_str("document.contentType"), completionHandler: &*done];
+        }
+    }
 }
 
 fn outside(id: u64, o: Outside) {

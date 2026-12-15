@@ -28,6 +28,7 @@
 //! guest's input goes in with [`WebView::guest_input`] after core's `webshare::for_guest`: it never
 //! counts as the owner's gesture, so links and downloads it causes are asked about ([`Outside`]).
 
+pub mod into;
 pub mod pane;
 
 #[cfg(target_os = "linux")]
@@ -178,7 +179,17 @@ pub(crate) enum Command {
     /// keeps its focus: a guest may still type into it).
     Focus(bool),
     Close,
+    // Into the notes (into.rs): n0te's own questions to the page, each answered once.
+    /// Runs one of n0te's own scripts (core `webnotes`) in the page: its answer (JSON text).
+    Script(String, Answer<String>),
+    /// A fresh picture of what shows now: RGBA, width, height (px).
+    Shot(Answer<(Vec<u8>, u32, u32)>),
+    /// The page's cookies for an address as a `Cookie` header ("": none, or none to be had).
+    Cookies(String, Answer<String>),
 }
+
+/// Where an engine answers one of n0te's own questions ([`Command::Script`] …).
+pub(crate) type Answer<T> = std::sync::mpsc::Sender<Result<T, String>>;
 
 /// A platform's engine for one page: takes commands (from any thread), tells through the
 /// [`State`] it was given and [`wake`].
@@ -224,7 +235,7 @@ pub fn data_dir() -> PathBuf {
 /// ([`input`](Self::input)). Closed when dropped.
 pub struct WebView {
     shared: Shared,
-    engine: Box<dyn Engine>,
+    engine: Arc<dyn Engine>,
     /// The size last asked for (so the same size isn't asked again every frame).
     size: Mutex<(u32, u32, f32)>,
     /// When the owner's own and a guest's last press or key came.
@@ -267,17 +278,24 @@ pub fn backlog_peak() -> usize {
 pub struct Outside {
     pub url: String,
     pub download: bool,
+    /// A PDF (a link to one, a download of one): the pane asks whether it goes into the notebook.
+    pub pdf: bool,
     /// When the engine heard of it.
     pub at: Instant,
 }
 
 impl Outside {
     pub fn link(url: String) -> Outside {
-        Outside { url, download: false, at: Instant::now() }
+        Outside { url, download: false, pdf: false, at: Instant::now() }
     }
 
     pub fn download(url: String) -> Outside {
-        Outside { url, download: true, at: Instant::now() }
+        Outside { url, download: true, pdf: false, at: Instant::now() }
+    }
+
+    /// A PDF the page leads to (core `webnotes::is_pdf`).
+    pub fn pdf(url: String) -> Outside {
+        Outside { url, download: true, pdf: true, at: Instant::now() }
     }
 }
 
@@ -298,7 +316,7 @@ impl WebView {
             return Err(why);
         }
         let shared: Shared = Arc::new(Mutex::new(State { url: url.trim().to_string(), title: url.trim().to_string(), loading: true, ..State::default() }));
-        let engine = platform_open(url.trim(), opts, shared.clone())?;
+        let engine = Arc::from(platform_open(url.trim(), opts, shared.clone())?);
         Ok(WebView { shared, engine, size: Mutex::new((opts.width, opts.height, opts.scale)), gestures: Mutex::new((None, None)), guest_pressed: AtomicBool::new(false) })
     }
 

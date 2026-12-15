@@ -68,6 +68,8 @@ pub struct Pane {
     pub editing: Option<String>,
     /// The page last kept among the recent addresses (each kept once it has loaded).
     kept: String,
+    /// Into the notebook: the whole page as pages, PDFs (into.rs).
+    pub into: super::into::State,
 }
 
 /// How long the badge says who typed after their last key.
@@ -141,7 +143,7 @@ impl Pane {
     /// Opens `url` in a new page (cookies and logins kept in `data_dir`, None: kept nowhere).
     pub fn open(url: &str, data_dir: Option<std::path::PathBuf>) -> Pane {
         let opts = Options { data_dir: data_dir.clone(), width: 800, height: 700, scale: 0.0 };
-        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, kept: String::new() }
+        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, kept: String::new(), into: Default::default() }
     }
 
     /// Sends what changed to the guests (address, title, a picture when one is due).
@@ -177,6 +179,7 @@ impl Pane {
         // A new page: its own pictures, its own questions.
         self.loaded_at = None;
         self.asks.clear();
+        self.into.pdf = None;
         self.tools = None;
         self.snip = false;
         if let Some(sh) = self.sharing.as_mut() {
@@ -300,6 +303,8 @@ pub enum Msg {
     Go,
     /// A recent page picked under the address bar.
     GoTo(String),
+    /// Into the notebook: the whole page as pages, PDFs (into.rs).
+    Into(super::into::Msg),
 }
 
 fn wm(m: Msg) -> Message {
@@ -378,6 +383,11 @@ pub fn view<'a>(app: &'a App, p: &'a Pane) -> Element<'a, Message> {
         }
         (Err(why), _) => missing(p, why.clone()),
         (Ok(_), None) => Space::new().into(),
+    };
+    // Photographing the whole page, downloading a PDF: how far (into.rs).
+    let card = match super::into::chip(p) {
+        Some(chip) => stack![card, chip].into(),
+        None => card,
     };
     // Typing an address: the recent pages that fit, over the top of the page.
     let card = match suggestions(app, p) {
@@ -578,6 +588,10 @@ fn snip_hint<'a>() -> Element<'a, Message> {
 
 /// Over everything: "In die Notizen" while it is open.
 pub fn layer<'a>(p: &'a Pane) -> Element<'a, Message> {
+    // "Ganze Seite als Seiten", a PDF's question (into.rs).
+    if let Some(l) = super::into::layer(p) {
+        return l;
+    }
     // "Mit Gästen teilen?" before the first share to guests who may write.
     if p.asking {
         return stack![crate::ui::scrim_layer(wm(Msg::ShareOk(false))), crate::shared_page::confirm(wm(Msg::ShareOk(false)), wm(Msg::ShareOk(true)))].into();
@@ -608,6 +622,7 @@ pub fn layer<'a>(p: &'a Pane) -> Element<'a, Message> {
             item(Glyph::Camera, tr("Bildschirmfoto"), tr("Was du von der Seite siehst, als Bild auf die Seite im Blick").into(), Msg::Picture, "picture"),
             item(Glyph::Crop, tr("Ausschnitt"), tr("Einen Rahmen um einen Teil der Webseite ziehen").into(), Msg::Snip(true), "snip"),
             item(Glyph::Link, tr("Link"), tr("Titel und Adresse als Text auf die Seite").into(), Msg::LinkToNotes, "link"),
+            item(Glyph::Page, tr("Ganze Seite als Seiten"), tr("Die ganze Webseite als neue Seiten ins Notizbuch").into(), Msg::Into(super::into::Msg::Open), "whole"),
             ui::divider(),
             item(Glyph::Copy, tr("Link kopieren"), webshare::shown(&p.url()), Msg::CopyLink, "copy"),
         ],
@@ -1035,6 +1050,9 @@ impl App {
         if let Msg::Start = m {
             return self.start_browser();
         }
+        if let Msg::Into(m) = m {
+            return self.on_into(m);
+        }
         let start = self.web_start.clone();
         let read_only = self.read_only();
         // Sharing: guests who may write would use the page (asks first, once per device).
@@ -1053,7 +1071,7 @@ impl App {
         // A page that loaded: among the recent addresses (once the pane is let go of).
         let mut visited: Option<String> = None;
         match m {
-            Msg::Start => {}
+            Msg::Start | Msg::Into(_) => {}
             Msg::Edit(true) => {
                 // The address to change (nothing at the search's own page), all of it selected.
                 let url = p.url();
@@ -1097,6 +1115,11 @@ impl App {
                 // the owner's own click or key and while the page isn't shared (one every 2 s at
                 // most); else the owner is asked.
                 for o in view.map(|v| v.take_outside()).unwrap_or_default() {
+                    // A PDF: into the notebook? (asked, into.rs)
+                    if o.pdf {
+                        p.into.pdf_asked(o.url);
+                        continue;
+                    }
                     let theirs = p.sharing.is_none() && view.is_some_and(|v| v.owner_gesture(&o));
                     let now = Instant::now();
                     if !theirs {
