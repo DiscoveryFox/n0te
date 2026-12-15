@@ -96,6 +96,16 @@ class WebTab(context: Context, url: String, private val pane: WebPane) {
     @Volatile var dirty = false
     /** When the page was last touched (by the owner or, while shared, a guest). */
     var touchedAt = 0L
+    // pkg B: find, zoom, the desktop version, dark pages
+    /** "Auf der Seite suchen": the match shown (from 0) and how many there are (-1: no search). */
+    var findActive by mutableIntStateOf(0)
+    var findTotal by mutableIntStateOf(-1)
+    /** The page's text zoom (%: Einstellungen keep one per host). */
+    var zoom by mutableIntStateOf(100)
+        private set
+    /** The desktop version is asked for (this tab). */
+    var desktop by mutableStateOf(false)
+        private set
 
     val web: WebView = object : WebView(context) {
         override fun onDraw(canvas: android.graphics.Canvas) {
@@ -159,9 +169,13 @@ class WebTab(context: Context, url: String, private val pane: WebPane) {
                 return true
             }
         }
+        setFindListener { active, total, _ -> findActive = active; findTotal = total }
+        // A long press on a link: new tab, copy, share (WebPane.linkMenu).
+        setOnLongClickListener { pane.longPress(this) }
         // A download only right after a touch on the page (it has no gesture of its own).
         setDownloadListener { u, _, _, _, _ -> if (WebLinks.isWeb(u)) pane.leave(Uri.parse(u), WebLinks.recentlyTouched(touchedAt, android.os.SystemClock.uptimeMillis()), true) }
         setOnTouchListener { v, e ->
+            if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) pane.touchAt = e.x to e.y
             if (e.actionMasked == android.view.MotionEvent.ACTION_UP) touchedAt = android.os.SystemClock.uptimeMillis()
             pane.touched(v, e)
             false
@@ -172,6 +186,25 @@ class WebTab(context: Context, url: String, private val pane: WebPane) {
     private fun history(v: WebView) {
         canBack = v.canGoBack()
         canForward = v.canGoForward()
+    }
+
+    /** Text at [z] % (WebView's page zoom for text; pinching zooms everything). */
+    fun zoomTo(z: Int) {
+        zoom = z
+        web.settings.textZoom = z
+    }
+
+    /** The desktop version: a computer's user agent (core `browser::desktop_agent`), the page again. */
+    fun askDesktop(on: Boolean) {
+        if (on == desktop) return
+        desktop = on
+        web.settings.userAgentString = if (on) Browser.desktopAgent(android.webkit.WebSettings.getDefaultUserAgent(web.context)) else null
+        if (url.isNotEmpty()) web.reload()
+    }
+
+    /** Pages darkened by the WebView (Android 13+, the app's theme is dark). */
+    fun setDark(on: Boolean) {
+        if (android.os.Build.VERSION.SDK_INT >= 33) web.settings.isAlgorithmicDarkeningAllowed = on
     }
 
     fun destroy() {
@@ -260,10 +293,56 @@ class WebPane(private val context: Context, url: String, private val outside: (U
     /** After a "Nein": no new question until then (a page asking again and again). */
     private var quietUntil = 0L
 
+    // pkg B: prefs for new tabs, finding, the long-press menu on links
+    /** New tabs come dark / in the desktop version (Einstellungen › Browser). */
+    private var dark = false
+    private var desktop = false
+
+    /** Every tab dark / in the desktop version from now on (the settings, the design). */
+    fun applyPrefs(dark: Boolean, desktop: Boolean) {
+        val changed = desktop != this.desktop
+        this.dark = dark
+        this.desktop = desktop
+        tabs.forEach { t -> t.setDark(dark); if (changed) t.askDesktop(desktop) }
+    }
+
+    /** "Auf der Seite suchen" in the tab shown ("" ends it: the marking goes). */
+    fun find(q: String) {
+        val t = current
+        if (q.isEmpty()) { t.web.clearMatches(); t.findTotal = -1 } else t.web.findAllAsync(q)
+    }
+
+    fun findNext(forward: Boolean) = current.web.findNext(forward)
+
+    /** A long press on a link: [url] and where (px in the page view). */
+    data class LinkMenu(val url: String, val x: Float, val y: Float)
+    var linkMenu by mutableStateOf<LinkMenu?>(null)
+    /** Where the page was last pressed (px in the page view). */
+    internal var touchAt = 0f to 0f
+
+    /** The owner's long press on a link offers it ([linkMenu]); else the page's own (text selection). */
+    internal fun longPress(v: WebView): Boolean {
+        if (injecting) return false
+        val r = v.hitTestResult
+        val (x, y) = touchAt
+        return when (r.type) {
+            WebView.HitTestResult.SRC_ANCHOR_TYPE -> r.extra?.takeIf { WebLinks.isWeb(it) }?.let { linkMenu = LinkMenu(it, x, y); true } ?: false
+            // A picture in a link: its address comes asynchronously.
+            WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
+                val h = Handler(Looper.getMainLooper()) { m -> m.data.getString("url")?.takeIf { WebLinks.isWeb(it) }?.let { linkMenu = LinkMenu(it, x, y) }; true }
+                v.requestFocusNodeHref(h.obtainMessage())
+                true
+            }
+            else -> false
+        }
+    }
+
     /** A new tab right of the one shown, shown: [url] loaded (null: the page fills it, a new window it opened); null when there are [MAX_TABS] already. */
     fun newTab(url: String?): WebTab? {
         if (tabs.size >= MAX_TABS) return null
         val t = WebTab(context, url ?: "", this)
+        t.setDark(dark)
+        if (desktop) t.askDesktop(true)
         tabs.add(tabs.indexOf(current) + 1, t)
         show(t)
         return t
