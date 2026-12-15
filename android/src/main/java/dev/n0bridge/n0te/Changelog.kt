@@ -11,10 +11,15 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
-        Entry("0.49.2", "15. Dez. 2026", "Browser über „+“", listOf(
-            "„+“ → Browser: eine Webseite neben dem Notizbuch, auf der Suchseite, die Adressleiste gleich zum Tippen bereit; ist schon eine Seite offen, ein neuer Tab",
-            "Adressleiste antippen und eintippen: eine Webadresse, einen Namen wie „wikipedia.org“ oder einfach Suchbegriffe (Google). Darunter die zuletzt besuchten Seiten, die passen",
-            "„+“ im Browser öffnet einen neuen, leeren Tab zum Tippen statt die Seite noch einmal; „Link kopieren“ steckt jetzt im Kamera-Menü",
+        Entry("0.50.0", "15. Dez. 2026", "Der Browser wird erwachsen", listOf(
+            "„+“ → Browser: eine Webseite neben dem Notizbuch, die Adressleiste gleich zum Tippen bereit; Adresse, Name wie „wikipedia.org“ oder Suchbegriffe – darunter Lesezeichen und zuletzt besuchte Seiten, die passen",
+            "Webseiten als Seiten im Notizbuch: „+“ → Webseite oder im Browser „Als Live-Seite einfügen“ – lebendig, in festem Format (A4, Tablet, Laptop, Quadrat), mit dem Finger bedienen, mit dem Stift darauf schreiben, Vollbild wie ein Board; ein Bild davon kommt in Exporte und auf andere Geräte",
+            "„Ganze Seite als Seiten“: die ganze Webseite (nicht nur was zu sehen ist) als neue Seiten ins Notizbuch, an Lücken zwischen Zeilen geschnitten, Titel und Adresse auf der ersten",
+            "PDFs aus dem Browser: „Ins Notizbuch einfügen“ lädt sie herunter und fügt die Seiten ein, wo du willst",
+            "Markieren im Browser: mit dem Stift Marker, Stift oder Laser (verblasst), fünf Farben – die Markierungen scrollen mit der Seite, sind auf Bildschirmfotos und für Gäste zu sehen; Gäste mit Schreibrecht markieren mit",
+            "Einstellungen › Browser: Suchmaschine, Startseite, Links daneben oder im Browser, Desktop-Version, dunkle Webseiten, Tabs wiederherstellen, Verlauf und Cookies löschen",
+            "„⋮“ im Browser: Lesezeichen (★), Verlauf mit Titeln, Auf der Seite suchen, Zoom pro Website; Link halten: neuer Tab, kopieren, teilen",
+            "Behoben: eine Textseite, an der man gerade schreibt, war in Gliederung und Export-Vorschau leer; der Seitenzähler im Board zeigt die offene Seite",
         )),
         Entry("0.49.1", "15. Dez. 2026", "Export mit Vorschau", listOf(
             "„Seiten wählen …“ beim Export zeigt jede Seite und jedes Seitenblatt als Bild (Nummer in der Ecke, gewählte umrandet) statt als Kästchen",

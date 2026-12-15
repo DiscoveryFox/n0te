@@ -6,25 +6,63 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
-## [0.49.2] - 2026-12-15
+## [0.50.0] - 2026-12-15
 
-A browser of its own: open it from "+", type addresses and searches, new tabs start empty.
+The browser grows up: open it from "+", type addresses and searches, keep web pages in the
+notebook (live or as pictures), mark them with the pen while you study together, and set it up
+under Einstellungen › Browser.
 
 ### Added
 
 - "+" → Browser (tablet, n0te Laptop and n0te Tablet): a web page beside the notebook at the
-  search's page, the address bar ready for typing; with a page already open, a new tab.
-- The address bar takes what you type: a web address, a host ("wikipedia.org",
-  "de.wikipedia.org/wiki/Rust", "localhost:8080") or anything else as a Google search. Only
-  web pages ever open there ("file:", "javascript:" … are searched for, not opened). Under the
-  bar the pages you visited lately that fit what you type; a tap goes there.
+  start page, the address bar ready for typing; with a page already open, a new tab.
+- The address bar takes a web address, a host ("wikipedia.org", "localhost:8080") or anything
+  else as a search with the search engine you chose. Only web pages ever open there ("file:",
+  "javascript:" … are searched for, not opened). Under the bar: your bookmarks and the pages you
+  visited that fit what you type.
+- Web pages as pages of a notebook: "+" → Webseite, or "Als Live-Seite einfügen" in the browser's
+  camera menu, puts a live web page of a fixed format (A4 portrait/landscape, tablet, laptop,
+  square) into the notebook. Use it with a finger or the mouse, write on it with the pen, open it
+  full screen like a board, change its address, keep it as a picture. A picture of it goes into
+  PDF exports, the outline and onto other devices (0.49 shows that picture on a plain page).
+- "Ganze Seite als Seiten" (camera menu): the whole web page, not only what shows, as new pages
+  (A4 portrait/landscape, tablet, or one long page) with the paper you pick, cut between lines,
+  the page's title and address on the first one.
+- PDFs from the browser: a PDF link asks "Ins Notizbuch einfügen" — n0te downloads it (with the
+  page's sign-in where the browser allows) and you choose where its pages go.
+- Marking web pages ("Markieren" in the browser bar): with the pen (the mouse on the laptop) as
+  marker, pen or laser (fades), five colours, "Alle löschen". Marks belong to the page: they
+  scroll with it and show in screenshots and to the guests of a shared page; another address
+  clears them. Guests with write rights mark shared pages too ("Meine löschen").
+- Einstellungen › Browser: search engine (Google, DuckDuckGo, Ecosia, Bing, Startpage), start
+  page, where links from notes and PDFs open, desktop version (tablet, iPad), dark pages in dark
+  designs, restore tabs, guests may type, clear history and clear cookies & sign-ins.
+- A "⋮" menu in the browser bar: bookmarks, history, find on page, zoom, desktop version,
+  browser settings. ★ in the address bar keeps a bookmark; the history shows titles and when,
+  and can be searched; find on page shows "n von m" with ↑ ↓; zoom is kept per site.
+- n0te Laptop/Tablet: Ctrl+L, Ctrl+T, Ctrl+W, Ctrl+Tab, Ctrl+R/F5, Alt+←/→, Ctrl+F, Ctrl+D,
+  Ctrl+Plus/Minus/0 and Ctrl+wheel in the browser; Ctrl+click or the middle button opens a link in
+  a new tab. Tablet: holding a link offers "In neuem Tab öffnen", "Link kopieren", "Link teilen".
 
 ### Changed
 
-- "+" in the browser opens a new tab at the search's page, ready for typing, instead of the page
-  once more.
-- A tap on the address opens it for typing; "Link kopieren" is in the camera menu ("In die
-  Notizen").
+- "+" in the browser opens a new tab at the start page, ready for typing, instead of the page once
+  more. A tap on the address opens it for typing; "Link kopieren" is in the camera menu.
+- "Links aus Notizen und PDFs" moved from Seiten & Ansicht to Einstellungen › Browser.
+
+### Fixed
+
+- A text page being written showed blank in the outline and the export's preview (tablet).
+- The export preview names a page "3" instead of "3. 3".
+- In a board the page counter showed the page from the column, not the open page (tablet).
+- A page's picture drawn while one of its images was still loading stayed without that image in
+  the outline (tablet).
+
+### Known issues
+
+- Windows and the iPad were only type-checked for the new browser features; the Linux desktop and
+  the Android emulator were tried. The iPad sends no cookies when downloading a PDF.
+- On Linux in n0te Tablet mode the pen arrives as a finger, so it scrolls instead of marking.
 
 ## [0.49.1] - 2026-12-15
 
