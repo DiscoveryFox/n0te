@@ -1857,7 +1857,7 @@ impl App {
             let bounds = sheet.bounds_of(&ids);
             let frame = selection_frame_of(sheet, &ids);
             let text = one_text_box(sheet, &ids);
-            self.tablet.selection = (!ids.is_empty()).then(|| Selection { notebook: l.notebook, sheet: l.sheet, ids, bounds, frame, text });
+            self.tablet.selection = (!ids.is_empty()).then_some(Selection { notebook: l.notebook, sheet: l.sheet, ids, bounds, frame, text });
         }
         Task::none()
     }

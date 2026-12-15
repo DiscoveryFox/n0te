@@ -406,7 +406,7 @@ impl<M> iced::widget::canvas::Program<M> for JumpSample {
         let mut y = pad;
         let dash = Stroke { line_dash: LineDash { segments: &[6.0, 5.0], offset: 0 }, ..Stroke::default().with_color(p().muted).with_width(1.0) };
         while y < sh {
-            f.stroke(&Path::rectangle(Point::new((sw - fw) / 2.0, y), Size::new(fw, fh)), dash.clone());
+            f.stroke(&Path::rectangle(Point::new((sw - fw) / 2.0, y), Size::new(fw, fh)), dash);
             y += fh + 6.0;
         }
         // After: the page jumped to, at the top, with its lines and a heading.
