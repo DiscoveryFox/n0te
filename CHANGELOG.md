@@ -63,6 +63,8 @@ under Einstellungen › Browser.
 - Windows and the iPad were only type-checked for the new browser features; the Linux desktop and
   the Android emulator were tried. The iPad sends no cookies when downloading a PDF.
 - On Linux in n0te Tablet mode the pen arrives as a finger, so it scrolls instead of marking.
+- Windows (WebView2): Ctrl+click, the middle button and links that open a new window don't always
+  become a new tab (as before for new-window links); the address bar's "+" always works.
 
 ## [0.49.1] - 2026-12-15
 
