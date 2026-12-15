@@ -367,6 +367,8 @@ class NotebookActivity : ComponentActivity() {
         if (Handwriting.ready) panes.mapNotNull { it.model }.distinct().forEach { it.indexAll() }
     }
     private val redraw: () -> Unit = { panes.forEach { it.view.invalidate() } }
+    /** A picture arrived (decoded): the pages and the outline's page pictures that lacked it. */
+    private val redrawPictures: () -> Unit = { panes.forEach { it.view.invalidate(); it.thumbTick++ } }
     private val redrawPlots: () -> Unit = { panes.forEach { it.view.invalidate() }; tick++ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -415,7 +417,7 @@ class NotebookActivity : ComponentActivity() {
             addView(chrome, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
         })
         PdfTiles.listener = redraw
-        Images.listener = redraw
+        Images.listener = redrawPictures
         Plots.listener = redrawPlots
         // Handwriting search: the recogniser's model (loaded once over Wi-Fi); once it is
         // there, the notebooks' pages are read in the background.
@@ -569,7 +571,7 @@ class NotebookActivity : ComponentActivity() {
         panes.forEach { it.inkOverlay.release() }
         Handwriting.offChange(handwritingListener)
         if (PdfTiles.listener === redraw) PdfTiles.listener = null
-        if (Images.listener === redraw) Images.listener = null
+        if (Images.listener === redrawPictures) Images.listener = null
         if (Plots.listener === redrawPlots) Plots.listener = null
         super.onDestroy()
     }
@@ -977,7 +979,7 @@ class NotebookActivity : ComponentActivity() {
                                 Item(Glyph.CAMERA, "Bildschirmfoto", "Was du von der Seite siehst, als Bild auf die Seite im Blick") { webTools = false; captureToNotes(w) }
                                 Item(Glyph.CROP, "Ausschnitt", "Einen Rahmen um einen Teil der Webseite ziehen") { webTools = false; webSnip = true }
                                 Item(Glyph.LINK, "Link", "Titel und Adresse als Text auf die Seite") { webTools = false; linkToNotes(w) }
-                                Item(Glyph.GLOBE, "Als Live-Seite einfügen", "Die Webseite als Seite im Notizbuch, die mitläuft") {
+                                Item(Glyph.WEB_PAGE, "Als Live-Seite einfügen", "Die Webseite als Seite im Notizbuch, die mitläuft") {
                                     webTools = false
                                     val target = mainPane ?: panes.firstOrNull()
                                     if (target != null && target.readOnly) {
@@ -1873,6 +1875,10 @@ class NotebookActivity : ComponentActivity() {
         private val thumbDrawnAt = HashMap<String, Long>()
         private val thumbPlanned = HashSet<String>()
         var currentIsBoard by mutableStateOf(false)
+        /** A web page is open full screen (its chip says so). */
+        var inWebFull by mutableStateOf(false)
+        /** How far the toolbar reaches into this pane (px), as the overlay was last laid out. */
+        var barSpacePx = 0f
 
         fun openSettings() {
             menu = null
@@ -1957,9 +1963,11 @@ class NotebookActivity : ComponentActivity() {
                 updateWordMode(cur)
                 placeInline()
             }
-            currentPage = cur?.number ?: 0
+            // (A board or a web page full screen: its own number.)
+            currentPage = view.board?.number ?: cur?.number ?: 0
             currentIsBoard = cur?.isBoard == true
             inBoard = view.board != null
+            inWebFull = view.board?.spec?.webUrl != null
             zoom = view.zoomPercent()
         }
 
@@ -1999,7 +2007,8 @@ class NotebookActivity : ComponentActivity() {
             val page = a.page
             if (page == null) {
                 val spec = uniffi.n0te_ffi.webPageSpec(url, format) ?: return
-                m.addSheetAfter(view.currentSheet()?.node, spec) { view.scrollTo(it); flash("Webseite eingefügt") }
+                // The whole page in view, its own bar below the toolbar.
+                m.addSheetAfter(view.currentSheet()?.node, spec) { view.showWhole(it, barSpacePx + (LivePages.BAR_H_DP + 14f) * resources.displayMetrics.density); flash("Webseite eingefügt") }
                 return
             }
             m.setWebUrl(page.node, url, true)
@@ -3023,6 +3032,7 @@ class NotebookActivity : ComponentActivity() {
          * [barSpace]: px of this pane under the shared toolbar.
          */
         fun Overlay(split: Boolean, barSpace: Float) {
+            barSpacePx = barSpace
             val dens = androidx.compose.ui.platform.LocalDensity.current
             val barDp = with(dens) { barSpace.toDp() }
             val headUp = split && graph == null
@@ -3341,7 +3351,7 @@ class NotebookActivity : ComponentActivity() {
                     // A web page beside the notebook, at the search's page, the address bar ready.
                     add(Triple(Glyph.GLOBE, "Browser") { startBrowser(this@Pane) })
                     // A live web page as a page of the notebook (LivePages).
-                    if (!readOnly) add(Triple(Glyph.GLOBE, "Webseite") { menu = null; webAsk = WebPageAsk("", uniffi.n0te_ffi.webDefaultFormat(), null) })
+                    if (!readOnly) add(Triple(Glyph.WEB_PAGE, "Webseite") { menu = null; webAsk = WebPageAsk("", uniffi.n0te_ffi.webDefaultFormat(), null) })
                 })
                 Section("Papier für neue Seiten")
                 Row(Modifier.padding(horizontal = 14.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -3737,8 +3747,8 @@ class NotebookActivity : ComponentActivity() {
                     .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                GlyphIcon(Glyph.BOARD, if (inBoard) Ui.Black else Ui.Chalk, 14.dp)
-                Text(Voice.cased(if (inBoard) "Board verlassen" else "Board öffnen"), color = if (inBoard) Ui.Black else Ui.Chalk, fontSize = 11.sp,
+                GlyphIcon(if (inWebFull) Glyph.RESTORE else Glyph.BOARD, if (inBoard) Ui.Black else Ui.Chalk, 14.dp)
+                Text(Voice.cased(if (inWebFull) "Vollbild verlassen" else if (inBoard) "Board verlassen" else "Board öffnen"), color = if (inBoard) Ui.Black else Ui.Chalk, fontSize = 11.sp,
                     fontFamily = Voice.metaFont, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 6.dp))
             }
         }
@@ -4936,7 +4946,7 @@ class NotebookActivity : ComponentActivity() {
                             val now = android.os.SystemClock.uptimeMillis()
                             thumbSpent += now - t0
                             thumbDrawnAt[sheetId] = now
-                            if (model?.sheets?.get(sheetId)?.handle != null) thumbs[key] = version to it
+                            if (model?.sheets?.get(sheetId)?.handle != null && !view.thumbMissed) thumbs[key] = version to it
                         }
                     }
                 }

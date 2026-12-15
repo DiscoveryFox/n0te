@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** Line icons drawn on a 24-unit grid (thin, even strokes: the Nothing look). */
-enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE, SWAP, SET_SQUARE, PROTRACTOR, COMPASS, FORWARD, RELOAD, CAMERA, GLOBE, LINK, CROP, TAPE, SYNCED, UNSYNCED, FAVORITE, PICTURE, NEW_FOLDER, CAST }
+enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE, SWAP, SET_SQUARE, PROTRACTOR, COMPASS, FORWARD, RELOAD, CAMERA, GLOBE, LINK, CROP, TAPE, SYNCED, UNSYNCED, FAVORITE, PICTURE, NEW_FOLDER, CAST, WEB_PAGE }
 
 @Composable
 fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
@@ -166,6 +166,14 @@ fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
             Glyph.COMPASS -> { drawCircle(tint, 1.8f * k, Offset(12f * k, 4.5f * k), style = st); line(11.2f, 6.2f, 6.5f, 20.5f); line(12.8f, 6.2f, 17.5f, 20.5f); line(8.5f, 14.5f, 15.5f, 14.5f) }
             // Swap the two panes: an arrow each way.
             Glyph.SWAP -> { line(4f, 8f, 20f, 8f); line(16f, 4f, 20f, 8f, 16f, 12f); line(20f, 16f, 4f, 16f); line(8f, 12f, 4f, 16f, 8f, 20f) }
+            // A web page as a page of the notebook: a page with a globe at its corner.
+            Glyph.WEB_PAGE -> {
+                line(11.5f, 21f, 4f, 21f, 4f, 3f, 17f, 3f, 17f, 11.5f)
+                line(7f, 8f, 14f, 8f); line(7f, 12f, 11f, 12f)
+                drawCircle(tint, 5f * k, Offset(16.5f * k, 16.5f * k), style = st)
+                drawOval(tint, topLeft = Offset(14.2f * k, 11.5f * k), size = Size(4.6f * k, 10f * k), style = st)
+                line(11.5f, 16.5f, 21.5f, 16.5f)
+            }
             Glyph.PDF -> { line(6f, 3f, 14f, 3f, 19f, 8f, 19f, 21f, 6f, 21f, 6f, 3f); line(14f, 3f, 14f, 8f, 19f, 8f); line(9f, 14f, 16f, 14f); line(9f, 17f, 14f, 17f) }
         }
     }
