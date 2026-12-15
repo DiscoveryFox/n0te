@@ -956,6 +956,8 @@ class NotebookActivity : ComponentActivity() {
                 Btn(Glyph.PLUS, "Neuer Tab", w.tabs.size < WebPane.MAX_TABS) {
                     if (w.newTab(uniffi.n0te_ffi.webStart()) != null) webEditing = androidx.compose.ui.text.input.TextFieldValue("")
                 }
+                // Marking with the pen (on: its strip over the page; WebMarks.kt).
+                Btn(Glyph.MARKER, if (w.marking != null) "Markieren beenden" else "Markieren", selected = w.marking != null) { webTools = false; w.mark(w.marking == null) }
                 // Into the notes: a picture of the page, a cut-out of it, its link.
                 Box {
                     Btn(Glyph.CAMERA, "In die Notizen", selected = webTools) { webTools = !webTools }
@@ -1210,6 +1212,8 @@ class NotebookActivity : ComponentActivity() {
                 web?.sharer?.takeIf { it.notebook == e.notebook && it.takes(e.input) }?.let { sh -> sh.inject(e.guest, e.input); if (WebInputs.typing(e.input)) sh.typing(SyncHub.nameOf(e.guest)) }
                 return
             }
+            // A guest's mark on this tablet's shared page (WebMarks.kt).
+            is uniffi.n0te_ffi.FfiSyncEvent.WebMark -> { web?.takeIf { it.sharer?.notebook == e.notebook }?.guestMark(e.guest, e.mark); return }
             is uniffi.n0te_ffi.FfiSyncEvent.GuestJoined, is uniffi.n0te_ffi.FfiSyncEvent.GuestLeft -> if (web != null) refreshWebInvites()
             else -> {}
         }
@@ -1257,7 +1261,8 @@ class NotebookActivity : ComponentActivity() {
                     if (!r.isEmpty) {
                         val dx = ((1f - slide.value) * (r.width() + 60) * (if (w.slot == 1) 1 else -1)).toInt()
                         val bg = Ui.Black.toArgb()
-                        androidx.compose.runtime.SideEffect { w.container.translationX = dx.toFloat(); w.background(bg) }
+                        val pen = penOnly
+                        androidx.compose.runtime.SideEffect { w.container.translationX = dx.toFloat(); w.background(bg); w.marksView.penOnly = pen }
                         var roomTop by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
                         Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(r.left + dx, r.top) }.size(with(density) { r.width().toDp() }, with(density) { r.height().toDp() })) {
                             val gap = with(density) { 8.dp.toPx() }
@@ -1267,6 +1272,9 @@ class NotebookActivity : ComponentActivity() {
                                 w.topRoom(room.toInt())
                             })
                             if (webSnip) SnipOverlay(w, roomTop, Modifier.fillMaxSize())
+                            // Marking: how, the colour, clear, end — floating over the page's bottom (it keeps its size).
+                            if (w.marking != null) MarkStrip(w.markKind, w.markColour, "Alle löschen", Modifier.align(Alignment.BottomCenter).padding(bottom = 20.dp).widthIn(max = 448.dp),
+                                { w.markLook(kind = it) }, { w.markLook(colour = it) }, { w.clearMarks() }) { w.mark(false) }
                         }
                     }
                 }
@@ -1277,7 +1285,8 @@ class NotebookActivity : ComponentActivity() {
                     val r = webRect
                     if (!r.isEmpty) {
                         val bg = Ui.Black.toArgb()
-                        androidx.compose.runtime.SideEffect { s.background(bg) }
+                        val pen = penOnly
+                        androidx.compose.runtime.SideEffect { s.background(bg); s.penOnly = pen }
                         Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(r.left, r.top) }.size(with(density) { r.width().toDp() }, with(density) { r.height().toDp() })) {
                             val gap = with(density) { 4.dp.toPx() }
                             SharedBar(s, Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp, start = 10.dp, end = 10.dp).onGloballyPositioned { c ->
