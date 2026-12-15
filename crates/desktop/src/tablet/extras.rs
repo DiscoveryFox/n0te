@@ -244,9 +244,10 @@ impl App {
     fn fill_with(&mut self, nb: &str, placed: &Placed, at: Point, ink: u32, hatch: bool) {
         let (lx, ly) = (at.x - placed.rect.x0, at.y - placed.rect.y0);
         let Some(s) = self.tablet_sheet(nb, &placed.sheet_id) else { return };
-        let walls: Vec<Vec<f32>> = s.strokes().iter().filter(|st| st.brush.base_kind() != n0te_core::ink::KIND_FILL).map(|st| n0te_core::ink::outline(&st.points, &st.brush)).collect();
+        // Every stroke a wall (drawn solid), the gaps a hand leaves at their ends bridged.
+        let walls = n0te_core::fill::walls_of(&s.strokes(), &[]);
         let area = if placed.is_board() { Rect::new(lx - 600.0, ly - 600.0, lx + 600.0, ly + 600.0) } else { Rect::new(0.0, 0.0, placed.rect.width(), placed.rect.height()) };
-        let Some(poly) = n0te_core::fill::region(&walls, lx, ly, area, 3.0) else {
+        let Some(poly) = n0te_core::fill::region_of(&walls, lx, ly, area, 3.0) else {
             self.say(tr("Die Fläche ist nicht geschlossen").to_string());
             return;
         };

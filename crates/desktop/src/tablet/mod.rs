@@ -71,9 +71,27 @@ pub enum EraserMode {
 pub enum Msg {
     Tool(Tool),
     Pen(PenType),
+    /// Colour slot `i` of the palette: the pen's colour, or (something selected) the selection's
+    /// colour while the pen keeps its own.
     Color(usize),
+    /// The selection gets this colour (0xAARRGGBB, its bar's swatches); the pen keeps its own.
+    Recolor(u32),
     Width(usize),
+    /// Palette `i` of the colours shown (the pen's, or the marker's while it is in use).
     Palette(usize),
+    /// Colour slot `i` of the palette shown set to a colour (the colour menu), and picked.
+    SetColor(usize, u32),
+    /// The palette shown back as it comes.
+    ResetPalette,
+    /// The laser's strokes that stay are let go (the laser button again; trails "hover", "hold").
+    LaserClear,
+    /// "Farbe aufnehmen" for colour slot `i`: the next touch of the pen on a page takes the ink
+    /// there (the colour menu's pipette).
+    Pipette(usize),
+    /// The colour menu's picker moved: slot, hue, saturation, brightness (not applied yet).
+    ColorHsv(usize, f32, f32, f32),
+    /// Another slot of the palette in the colour menu: picked, and the menu edits it.
+    EditSlot(usize),
     /// The pen's line: solid, dashed, dotted, dash-dot.
     Dash(u8),
     /// Picks a favourite (its index); keys 1–6 do too (on the page shown).
@@ -176,6 +194,19 @@ impl std::fmt::Debug for Snipped {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Snipped({}×{} px)", self.px.0, self.px.1)
     }
+}
+
+/// The colour menu's picker while it moves: which slot (of which palette and inks, starting
+/// from which colour) and the hue, saturation and brightness so far.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColorEdit {
+    pub slot: usize,
+    pub palette: usize,
+    pub marker: bool,
+    pub from: u32,
+    pub h: f32,
+    pub s: f32,
+    pub v: f32,
 }
 
 /// One of the fountain pen's options, as the pen menu sets it.
@@ -403,17 +434,17 @@ impl Selection {
 }
 
 /// A favourite: a tool as it was set, picked again with one click.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Favourite {
-    /// The pen or the marker: its type, palette, colour and width slot, its line.
-    Pen { marker: bool, pen: PenType, palette: usize, color: usize, width: usize, dash: u8 },
+    /// The pen or the marker: its type, colour (0xAARRGGBB), width (points), its line.
+    Pen { marker: bool, pen: PenType, color: u32, width: f32, dash: u8 },
     /// The eraser: whole strokes or only an area, its size (px).
     Eraser { area: bool, size: u16 },
     /// A way to select: the lasso, or putting space in.
     Select(Tool),
     Laser,
     /// The paint bucket: a colour, as a tint or hatched.
-    Fill { palette: usize, color: usize, hatch: bool },
+    Fill { color: u32, hatch: bool },
 }
 
 /// At most this many favourites, this many to a page of the bar (a swipe pages through them).
@@ -421,33 +452,42 @@ pub const MAX_FAVOURITES: usize = 18;
 pub const FAVOURITES_PAGE: usize = 6;
 
 impl Favourite {
-    /// As kept in tablet.conf. Pens as before ("P|pen|palette|colour|width|line", "M|…"); the
-    /// other tools in forms an older app drops ("E|area|12", "S|lasso", "L", "F|0|3|1").
+    /// As kept in tablet.conf: pens with their own colour and width ("P|pen|#RRGGBB|2.00|line",
+    /// "M|…"; before 0.49 a palette and slots: "P|pen|palette|colour|width|line", still read),
+    /// the other tools in forms an older app drops ("E|area|12", "S|lasso", "L", "F|#RRGGBB|1").
     fn key(&self) -> String {
         match *self {
-            Favourite::Pen { marker, pen, palette, color, width, dash } => format!("{}|{}|{palette}|{color}|{width}|{dash}", if marker { "M" } else { "P" }, pen.key()),
+            Favourite::Pen { marker, pen, color, width, dash } => format!("{}|{}|#{:06X}|{width:.2}|{dash}", if marker { "M" } else { "P" }, pen.key(), color & 0x00FF_FFFF),
             Favourite::Eraser { area, size } => format!("E|{}|{size}", if area { "area" } else { "stroke" }),
             Favourite::Select(t) => format!("S|{}", match t { Tool::Space => "space", Tool::Rect => "rect", Tool::Snip => "snip", _ => "lasso" }),
             Favourite::Laser => "L".into(),
-            Favourite::Fill { palette, color, hatch } => format!("F|{palette}|{color}|{}", u8::from(hatch)),
+            Favourite::Fill { color, hatch } => format!("F|#{:06X}|{}", color & 0x00FF_FFFF, u8::from(hatch)),
         }
     }
-    fn from_key(s: &str) -> Option<Favourite> {
+    /// Reads a [`key`](Self::key); `widths`: the width presets an older pen's slot meant.
+    fn from_key(s: &str, widths: &[f32; 4]) -> Option<Favourite> {
         let f: Vec<&str> = s.split('|').collect();
         let n = pens::PALETTES.len();
-        let (m, pen, palette, color, width, dash) = match f.as_slice() {
+        let hex = |c: &str| c.strip_prefix('#').and_then(|h| u32::from_str_radix(h, 16).ok()).filter(|v| *v <= 0x00FF_FFFF).map(|v| v | 0xFF00_0000);
+        let old = |pa: &str, c: &str| Some(pens::PALETTES[pa.parse::<usize>().ok()? % n][c.parse::<usize>().ok()? % 6]);
+        let (m, pen, color, width, dash) = match f.as_slice() {
             ["E", mode, size] => return Some(Favourite::Eraser { area: *mode == "area", size: size.parse::<f32>().ok().filter(|s| s.is_finite())?.clamp(3.0, 60.0) as u16 }),
             ["S", "space"] => return Some(Favourite::Select(Tool::Space)),
             ["S", "lasso"] => return Some(Favourite::Select(Tool::Lasso)),
             ["S", "rect"] => return Some(Favourite::Select(Tool::Rect)),
             ["S", "snip"] => return Some(Favourite::Select(Tool::Snip)),
             ["L"] => return Some(Favourite::Laser),
-            ["F", pa, c, h] => return Some(Favourite::Fill { palette: pa.parse::<usize>().ok()? % n, color: c.parse::<usize>().ok()? % 6, hatch: *h == "1" }),
-            [m, p, pa, c, w] => (*m, *p, *pa, *c, *w, "0"),
-            [m, p, pa, c, w, d] => (*m, *p, *pa, *c, *w, *d),
+            ["F", c, h] => return Some(Favourite::Fill { color: hex(c)?, hatch: *h == "1" }),
+            ["F", pa, c, h] => return Some(Favourite::Fill { color: old(pa, c)?, hatch: *h == "1" }),
+            [m, p, c, w, d] if c.starts_with('#') => (*m, *p, hex(c)?, w.parse::<f32>().ok().filter(|w| w.is_finite())?.clamp(pens::MIN_WIDTH, pens::MAX_WIDTH), *d),
+            [m, p, pa, c, w] => (*m, *p, old(pa, c)?, widths[w.parse::<usize>().ok()? % 4], "0"),
+            [m, p, pa, c, w, d] => (*m, *p, old(pa, c)?, widths[w.parse::<usize>().ok()? % 4], *d),
             _ => return None,
         };
-        Some(Favourite::Pen { dash: dash.parse::<u8>().unwrap_or(0).min(3), marker: m == "M", pen: PenType::from_key(pen)?, palette: palette.parse::<usize>().ok()? % n, color: color.parse::<usize>().ok()? % 6, width: width.parse::<usize>().ok()? % 4 })
+        if m != "P" && m != "M" {
+            return None;
+        }
+        Some(Favourite::Pen { dash: dash.parse::<u8>().unwrap_or(0).min(3), marker: m == "M", pen: PenType::from_key(pen)?, color, width })
     }
 }
 
@@ -458,8 +498,8 @@ mod favourite_tests {
     #[test]
     fn every_kind_of_favourite_is_kept_and_old_ones_still_load() {
         let all = [
-            Favourite::Pen { marker: false, pen: PenType::Fountain, palette: 1, color: 2, width: 3, dash: 1 },
-            Favourite::Pen { marker: true, pen: PenType::Ballpoint, palette: 0, color: 4, width: 0, dash: 0 },
+            Favourite::Pen { marker: false, pen: PenType::Fountain, color: 0xFFF2A2B1, width: 3.2, dash: 1 },
+            Favourite::Pen { marker: true, pen: PenType::Ballpoint, color: 0xFFFFE600, width: 1.4, dash: 0 },
             Favourite::Eraser { area: true, size: 24 },
             Favourite::Eraser { area: false, size: 10 },
             Favourite::Select(Tool::Lasso),
@@ -467,16 +507,20 @@ mod favourite_tests {
             Favourite::Select(Tool::Rect),
             Favourite::Select(Tool::Snip),
             Favourite::Laser,
-            Favourite::Fill { palette: 0, color: 5, hatch: true },
+            Favourite::Fill { color: 0xFF7B3FD0, hatch: true },
         ];
+        let w = pens::WIDTHS;
         for f in all {
-            assert_eq!(Favourite::from_key(&f.key()), Some(f), "{}", f.key());
+            assert_eq!(Favourite::from_key(&f.key(), &w), Some(f), "{}", f.key());
         }
-        // As older versions kept pens (five and six fields).
-        assert!(matches!(Favourite::from_key("P|FOUNTAIN|0|2|1"), Some(Favourite::Pen { marker: false, dash: 0, .. })));
+        // As older versions kept pens (five and six fields: palette and slots) and fills.
+        assert_eq!(Favourite::from_key("P|FOUNTAIN|0|2|1", &w), Some(Favourite::Pen { marker: false, pen: PenType::Fountain, color: pens::PALETTES[0][2], width: w[1], dash: 0 }));
+        assert_eq!(Favourite::from_key("M|BALLPOINT|1|0|3|0", &[1.0, 2.0, 3.0, 4.5]), Some(Favourite::Pen { marker: true, pen: PenType::Ballpoint, color: pens::PALETTES[1][0], width: 4.5, dash: 0 }));
+        assert_eq!(Favourite::from_key("F|0|3|1", &w), Some(Favourite::Fill { color: pens::PALETTES[0][3], hatch: true }));
         // Unknown kinds (from a newer version) are dropped.
-        assert_eq!(Favourite::from_key("X|whatever"), None);
-        assert_eq!(Favourite::from_key("S|zauberstab"), None);
+        assert_eq!(Favourite::from_key("X|whatever", &w), None);
+        assert_eq!(Favourite::from_key("X|FOUNTAIN|#123456|2|0", &w), None);
+        assert_eq!(Favourite::from_key("S|zauberstab", &w), None);
     }
 }
 
@@ -532,10 +576,17 @@ pub struct Tablet {
     /// The tool before the current one (the Apple Pencil's double tap switches back to it).
     pub last_tool: Tool,
     pub pen: PenType,
-    pub palette: usize,
-    pub color: usize,
-    pub width: usize,
-    pub widths: [f32; 4],
+    /// The pen's and the marker's inks (`[0]` pen, `[1]` marker): each its own palettes,
+    /// widths, colour and width in use. The bar shows the one of the tool in use ([`Tablet::set`]).
+    pub inks: [pens::InkSet; 2],
+    /// The marker was the last of the two in use (the bar shows its inks for the other tools).
+    pub marker_last: bool,
+    /// The colour menu's picker, moved but not applied yet.
+    pub color_edit: Option<ColorEdit>,
+    /// Colours set lately in the colour menu (newest first, at most 10).
+    pub recent: Vec<u32>,
+    /// The colour menu's pipette is out for this colour slot.
+    pub pipette: Option<usize>,
     pub fountain: FountainOptions,
     pub pencil_opacity: f32,
     pub eraser_mode: EraserMode,
@@ -600,10 +651,11 @@ impl Default for Tablet {
             tool: Tool::Pen,
             last_tool: Tool::Pen,
             pen: PenType::Fountain,
-            palette: 0,
-            color: 0,
-            width: 1,
-            widths: pens::WIDTHS,
+            inks: [pens::InkSet::pen(), pens::InkSet::marker()],
+            marker_last: false,
+            color_edit: None,
+            recent: Vec::new(),
+            pipette: None,
             fountain: FountainOptions::default(),
             pencil_opacity: pens::PENCIL_OPACITY,
             eraser_mode: EraserMode::Stroke,
@@ -674,12 +726,12 @@ impl Tablet {
         Some(match self.tool {
             Tool::Pen | Tool::Marker => {
                 let marker = self.tool == Tool::Marker;
-                Favourite::Pen { dash: if marker { 0 } else { self.dash }, marker, pen: self.pen, palette: self.palette, color: self.color, width: self.width }
+                Favourite::Pen { dash: if marker { 0 } else { self.dash }, marker, pen: self.pen, color: self.ink(), width: self.set().width_now() }
             }
             Tool::Eraser => Favourite::Eraser { area: self.eraser_mode == EraserMode::Area, size: self.eraser_size.round().clamp(3.0, 60.0) as u16 },
             Tool::Lasso | Tool::Space | Tool::Rect | Tool::Snip => Favourite::Select(self.tool),
             Tool::Laser => Favourite::Laser,
-            Tool::Fill => Favourite::Fill { palette: self.palette, color: self.color, hatch: self.fill_hatch },
+            Tool::Fill => Favourite::Fill { color: self.ink(), hatch: self.fill_hatch },
             Tool::Text => return None,
         })
     }
@@ -717,14 +769,23 @@ impl Tablet {
                         _ => Tool::Pen,
                     }
                 }
-                "palette" => t.palette = v.parse().unwrap_or(0) % pens::PALETTES.len(),
-                "color" => t.color = v.parse().unwrap_or(0) % 6,
-                "width" => t.width = v.parse().unwrap_or(1) % 4,
-                "widths" => {
-                    for (i, w) in v.split(',').filter_map(|w| w.trim().parse::<f32>().ok()).take(4).enumerate() {
-                        t.widths[i] = w.clamp(pens::MIN_WIDTH, pens::MAX_WIDTH);
+                // The pen's inks (as before 0.49, when the marker shared them), the marker's own.
+                "palette" | "marker_palette" => {
+                    let set = &mut t.inks[usize::from(k.trim() != "palette")];
+                    set.palette = v.parse().unwrap_or(0) % set.palettes.len();
+                }
+                "color" | "marker_color" => t.inks[usize::from(k.trim() != "color")].color = v.parse().unwrap_or(0) % 6,
+                "width" | "marker_width" => t.inks[usize::from(k.trim() != "width")].width = v.parse().unwrap_or(1) % 4,
+                "widths" | "marker_widths" => {
+                    let set = &mut t.inks[usize::from(k.trim() != "widths")];
+                    for (i, w) in v.split(',').filter_map(|w| w.trim().parse::<f32>().ok()).filter(|w| w.is_finite()).take(4).enumerate() {
+                        set.widths[i] = w.clamp(pens::MIN_WIDTH, pens::MAX_WIDTH);
                     }
                 }
+                "colors" => t.inks[0].read_colors(v),
+                "marker_colors" => t.inks[1].read_colors(v),
+                "marker_last" => t.marker_last = v == "1",
+                "recent" => t.recent = v.split(',').filter_map(|c| u32::from_str_radix(c.trim(), 16).ok()).filter(|c| *c <= 0x00FF_FFFF).map(|c| c | 0xFF00_0000).take(10).collect(),
                 "eraser" => t.eraser_mode = if v == "area" { EraserMode::Area } else { EraserMode::Stroke },
                 "eraser_size" => t.eraser_size = num(t.eraser_size).clamp(3.0, 60.0),
                 "fp_sensitivity" => t.fountain.sensitivity = num(t.fountain.sensitivity).clamp(0.0, 1.0),
@@ -746,7 +807,7 @@ impl Tablet {
                 "barrel" => t.barrel = BARREL.iter().find(|(k, _)| *k == v).map_or("erase", |(k, _)| k),
                 "barrel2" => t.barrel2 = BARREL.iter().find(|(k, _)| *k == v).map_or("erase", |(k, _)| k),
                 "eraser_end" => t.eraser_end = BARREL.iter().find(|(k, _)| *k == v).map_or("erase", |(k, _)| k),
-                "favourites" => t.favourites = v.split(';').filter_map(Favourite::from_key).take(MAX_FAVOURITES).collect(),
+                "favourites" => t.favourites = v.split(';').filter_map(|f| Favourite::from_key(f, &t.inks[0].widths)).take(MAX_FAVOURITES).collect(),
                 _ => {}
             }
         }
@@ -765,14 +826,16 @@ impl Tablet {
             Tool::Space => "space",
             Tool::Pen | Tool::Laser | Tool::Fill => "pen",
         };
-        let widths = self.widths.iter().map(|w| format!("{w:.2}")).collect::<Vec<_>>().join(",");
+        let widths = |set: &pens::InkSet| set.widths.iter().map(|w| format!("{w:.2}")).collect::<Vec<_>>().join(",");
+        let [pen, marker] = &self.inks;
         let f = &self.fountain;
         let text = format!(
-            "pen={}\ntool={tool}\npalette={}\ncolor={}\nwidth={}\nwidths={widths}\neraser={}\neraser_size={:.1}\nfp_sensitivity={:.2}\nfp_speed={:.2}\nfp_nib={}\nfp_taper={}\npencil_opacity={:.2}\nfinger_draws={}\nwrite_flow={}\nfavourites={}\ndash={}\ninstrument={}\ninstrument_opacity={:.2}\ninstrument_scales={}\nfill_hatch={}\nbarrel={}\n",
+            "pen={}\ntool={tool}\npalette={}\ncolor={}\nwidth={}\nwidths={}\neraser={}\neraser_size={:.1}\nfp_sensitivity={:.2}\nfp_speed={:.2}\nfp_nib={}\nfp_taper={}\npencil_opacity={:.2}\nfinger_draws={}\nwrite_flow={}\nfavourites={}\ndash={}\ninstrument={}\ninstrument_opacity={:.2}\ninstrument_scales={}\nfill_hatch={}\nbarrel={}\n",
             self.pen.key(),
-            self.palette,
-            self.color,
-            self.width,
+            pen.palette,
+            pen.color,
+            pen.width,
+            widths(pen),
             if self.eraser_mode == EraserMode::Area { "area" } else { "stroke" },
             self.eraser_size,
             f.sensitivity,
@@ -791,6 +854,17 @@ impl Tablet {
             self.barrel,
         );
         let text = format!("{text}barrel2={}\neraser_end={}\n", self.barrel2, self.eraser_end);
+        let text = format!(
+            "{text}colors={}\nmarker_palette={}\nmarker_color={}\nmarker_width={}\nmarker_widths={}\nmarker_colors={}\nmarker_last={}\nrecent={}\n",
+            pen.colors_text(),
+            marker.palette,
+            marker.color,
+            marker.width,
+            widths(marker),
+            marker.colors_text(),
+            u8::from(self.marker_last),
+            self.recent.iter().map(|c| format!("{:06X}", c & 0x00FF_FFFF)).collect::<Vec<_>>().join(",")
+        );
         let path = Self::conf_path();
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -798,9 +872,34 @@ impl Tablet {
         let _ = n0te_core::store::write_atomic(&path, text.as_bytes());
     }
 
+    /// Whether the bar shows the marker's inks: while it is the tool, or (another tool) when it
+    /// was the last of pen and marker.
+    pub fn marker_shown(&self) -> bool {
+        match self.tool {
+            Tool::Marker => true,
+            Tool::Pen => false,
+            _ => self.marker_last,
+        }
+    }
+
+    /// The inks the bar shows (the pen's or the marker's).
+    pub fn set(&self) -> &pens::InkSet {
+        &self.inks[usize::from(self.marker_shown())]
+    }
+
+    pub fn set_mut(&mut self) -> &mut pens::InkSet {
+        let k = usize::from(self.marker_shown());
+        &mut self.inks[k]
+    }
+
     /// The colour in use (0xAARRGGBB).
     pub fn ink(&self) -> u32 {
-        pens::PALETTES[self.palette % pens::PALETTES.len()][self.color % 6]
+        self.set().ink()
+    }
+
+    /// Colour slot `i` of the palette shown (0xAARRGGBB).
+    pub fn slot_ink(&self, i: usize) -> u32 {
+        self.set().slot(i)
     }
 
     /// The brush the pen writes with now.
@@ -808,13 +907,20 @@ impl Tablet {
         self.brush_for(self.tool)
     }
 
-    /// The brush of `tool` (the barrel button lends the marker for a stroke).
+    /// The brush of `tool` (the barrel button lends the marker for a stroke): the marker with
+    /// its own colour and width, everything else as the pen.
     pub fn brush_for(&self, tool: Tool) -> Brush {
-        let w = self.widths[self.width % 4];
+        let [pen, marker] = &self.inks;
         match tool {
-            Tool::Marker => pens::marker_brush(self.ink(), w),
-            _ => pens::pen_brush(self.pen, self.ink(), w, &self.fountain, self.pencil_opacity).with_dash(self.dash),
+            Tool::Marker => pens::marker_brush(marker.ink(), marker.width_now()),
+            _ => pens::pen_brush(self.pen, pen.ink(), pen.width_now(), &self.fountain, self.pencil_opacity).with_dash(self.dash),
         }
+    }
+
+    /// The tool for a colour or a width picked while another tool is in use: the marker when
+    /// its inks show, else the pen.
+    fn inking(&self) -> Tool {
+        if self.marker_shown() { Tool::Marker } else { Tool::Pen }
     }
 
     /// Whether something was copied (Einfügen shows).
@@ -901,11 +1007,11 @@ impl App {
     pub(crate) fn on_tablet(&mut self, m: Msg) -> Task<Message> {
         let remember = matches!(
             m,
-            Msg::Tool(_) | Msg::Pen(_) | Msg::Color(_) | Msg::Width(_) | Msg::Palette(_) | Msg::EraserMode(_) | Msg::FingerDraws(_) | Msg::WriteFlow(_) | Msg::Favourite(_) | Msg::AddFavourite | Msg::AddFillFavourite | Msg::RemoveFavourite(_) | Msg::Dash(_) | Msg::Instrument(_) | Msg::InstrumentOpacity(_) | Msg::SetWidth(..) | Msg::EraserSize(_) | Msg::FillHatch(_) | Msg::Barrel(_) | Msg::Fountain(_)
+            Msg::Tool(_) | Msg::Pen(_) | Msg::Color(_) | Msg::Width(_) | Msg::Palette(_) | Msg::SetColor(..) | Msg::ResetPalette | Msg::EditSlot(_) | Msg::EraserMode(_) | Msg::FingerDraws(_) | Msg::WriteFlow(_) | Msg::Favourite(_) | Msg::AddFavourite | Msg::AddFillFavourite | Msg::RemoveFavourite(_) | Msg::Dash(_) | Msg::Instrument(_) | Msg::InstrumentOpacity(_) | Msg::SetWidth(..) | Msg::EraserSize(_) | Msg::FillHatch(_) | Msg::Barrel(_) | Msg::Fountain(_)
         );
         // A choice in a menu closes it (sliders and switches keep it open).
         // Not a palette: its menu pages through them (arrows, names, swipes) and stays open.
-        if matches!(m, Msg::Pen(_) | Msg::EraserMode(_) | Msg::Tool(_) | Msg::FillHatch(_) | Msg::Instrument(_)) && !matches!(m, Msg::Pen(PenType::Fountain)) {
+        if matches!(m, Msg::Pen(_) | Msg::EraserMode(_) | Msg::Tool(_) | Msg::Instrument(_) | Msg::SetColor(..) | Msg::Pipette(_)) && !matches!(m, Msg::Pen(PenType::Fountain)) {
             self.chrome.menu = None;
         }
         if let Msg::Tool(t @ (Tool::Space | Tool::Lasso | Tool::Rect | Tool::Snip)) = m {
@@ -926,6 +1032,16 @@ impl App {
         let task = self.tablet_action(m);
         if self.tablet.tool != before {
             self.tablet.last_tool = before;
+            // Away from the laser: what it kept fades.
+            if before == Tool::Laser {
+                self.release_laser();
+            }
+        }
+        // The last of pen and marker: its inks show while another tool is in use.
+        match self.tablet.tool {
+            Tool::Pen => self.tablet.marker_last = false,
+            Tool::Marker => self.tablet.marker_last = true,
+            _ => {}
         }
         if remember && self.persist_settings {
             self.tablet.save();
@@ -947,23 +1063,31 @@ impl App {
                 t.tool = Tool::Pen;
             }
             Msg::Color(i) => {
-                t.color = i;
-                if !matches!(t.tool, Tool::Pen | Tool::Marker) {
-                    t.tool = Tool::Pen;
-                }
+                // Something selected: the colour goes to it; the pen keeps its own (and the tool
+                // stays), so recolouring never changes what the bar has picked.
                 if let Some(sel) = t.selection.clone() {
-                    let color = t.ink();
+                    let color = t.slot_ink(i);
                     self.edit_tracked(&sel.notebook, &sel.sheet, |s| s.recolor(&sel.ids, color));
+                } else {
+                    t.set_mut().pick(i);
+                    if !matches!(t.tool, Tool::Pen | Tool::Marker) {
+                        t.tool = t.inking();
+                    }
+                }
+            }
+            Msg::Recolor(color) => {
+                if let Some(sel) = t.selection.clone() {
+                    self.edit_tracked(&sel.notebook, &sel.sheet, |s| s.recolor(&sel.ids, color | 0xFF00_0000));
                 }
             }
             Msg::Favourite(i) => {
                 match t.favourites.get(i).copied() {
-                    Some(Favourite::Pen { marker, pen, palette, color, width, dash }) => {
+                    Some(Favourite::Pen { marker, pen, color, width, dash }) => {
                         t.tool = if marker { Tool::Marker } else { Tool::Pen };
                         t.pen = pen;
-                        t.palette = palette;
-                        t.color = color;
-                        t.width = width;
+                        let set = &mut t.inks[usize::from(marker)];
+                        set.use_ink(color);
+                        set.use_width(width);
                         if !marker {
                             t.dash = dash;
                         }
@@ -975,10 +1099,9 @@ impl App {
                     }
                     Some(Favourite::Select(tool)) => t.tool = tool,
                     Some(Favourite::Laser) => t.tool = Tool::Laser,
-                    Some(Favourite::Fill { palette, color, hatch }) => {
+                    Some(Favourite::Fill { color, hatch }) => {
                         t.tool = Tool::Fill;
-                        t.palette = palette;
-                        t.color = color;
+                        t.set_mut().use_ink(color);
                         t.fill_hatch = hatch;
                     }
                     None => return Task::none(),
@@ -990,7 +1113,7 @@ impl App {
                 t.fav_page = (at as i32 + d).rem_euclid(pages as i32) as usize;
             }
             Msg::AddFillFavourite => {
-                let f = Favourite::Fill { palette: t.palette, color: t.color, hatch: t.fill_hatch };
+                let f = Favourite::Fill { color: t.ink(), hatch: t.fill_hatch };
                 if !t.favourites.contains(&f) && t.favourites.len() < MAX_FAVOURITES {
                     t.favourites.push(f);
                     t.fav_page = (t.favourites.len() - 1) / FAVOURITES_PAGE;
@@ -1019,12 +1142,46 @@ impl App {
                 }
             }
             Msg::Width(i) => {
-                t.width = i;
+                t.set_mut().pick_width(i);
                 if !matches!(t.tool, Tool::Pen | Tool::Marker) {
-                    t.tool = Tool::Pen;
+                    t.tool = t.inking();
                 }
             }
-            Msg::Palette(i) => t.palette = i % pens::PALETTES.len(),
+            Msg::Palette(i) => t.set_mut().show(i),
+            Msg::SetColor(i, argb) => {
+                let c = argb | 0xFF00_0000;
+                t.set_mut().set_slot(i, c);
+                t.color_edit = None;
+                t.recent.retain(|x| *x != c);
+                t.recent.insert(0, c);
+                t.recent.truncate(10);
+                if !matches!(t.tool, Tool::Pen | Tool::Marker) {
+                    t.tool = t.inking();
+                }
+            }
+            Msg::ColorHsv(slot, h, sv, v) => {
+                let set = t.set();
+                t.color_edit = Some(ColorEdit { slot, palette: set.palette, marker: t.marker_shown(), from: set.slot(slot), h: h.clamp(0.0, 360.0), s: sv.clamp(0.0, 1.0), v: v.clamp(0.0, 1.0) });
+            }
+            Msg::LaserClear => {
+                self.release_laser();
+            }
+            Msg::Pipette(i) => {
+                self.tablet.pipette = Some(i);
+                self.say(crate::i18n::tr("Tippe auf die Farbe, die du aufnehmen willst").to_string());
+            }
+            Msg::EditSlot(j) => {
+                t.set_mut().pick(j);
+                t.color_edit = None;
+                if !matches!(t.tool, Tool::Pen | Tool::Marker) {
+                    t.tool = t.inking();
+                }
+                // The menu stays where it is and edits that slot now.
+                if let Some((crate::editor::Menu::Color(_), at)) = self.chrome.menu {
+                    self.chrome.menu = Some((crate::editor::Menu::Color(j), at));
+                }
+            }
+            Msg::ResetPalette => t.set_mut().reset_palette(),
             Msg::EraserMode(mode) => {
                 t.eraser_mode = mode;
                 t.tool = Tool::Eraser;
@@ -1118,8 +1275,9 @@ impl App {
             }
             Msg::SetWidth(i, w) => {
                 if i < 4 {
-                    self.tablet.widths[i] = w.clamp(pens::MIN_WIDTH, pens::MAX_WIDTH);
-                    self.tablet.width = i;
+                    let set = self.tablet.set_mut();
+                    set.widths[i] = w.clamp(pens::MIN_WIDTH, pens::MAX_WIDTH);
+                    set.pick_width(i);
                 }
             }
             Msg::EraserSize(r) => self.tablet.eraser_size = r.clamp(3.0, 60.0),
@@ -1343,16 +1501,50 @@ impl App {
                     self.pen_move(s);
                 }
                 let tap = self.tablet.down.take().is_some_and(|(_, t0, far)| far == t0 && e.last().is_none_or(|s| s.t_ms.wrapping_sub(t0) < 400));
-                return self.pen_up(tap);
+                let pointing = self.tablet.laser.is_some();
+                let task = self.pen_up(tap);
+                // "Solange der Stift da ist" with a mouse or a finger (nothing hovers): a lift lets go.
+                if pointing && !e.real && self.settings.laser.trail == n0te_core::laser::Trail::Hover {
+                    self.release_laser();
+                }
+                return task;
             }
             Phase::Cancel => self.pen_cancel(),
             Phase::Hover => self.tablet.hover = e.last().and_then(|s| locate(self, s.x, s.y)).map(|(k, _, at)| (k, at)),
-            Phase::Leave => self.tablet.hover = None,
+            Phase::Leave => {
+                self.tablet.hover = None;
+                // The pen left the screen (out of reach: no sample; onto the bars it has one): what
+                // it pointed (and kept while it was there) fades.
+                if e.samples.is_empty() && self.settings.laser.trail == n0te_core::laser::Trail::Hover {
+                    self.release_laser();
+                }
+            }
         }
         Task::none()
     }
 
+    /// Lets go of this app's laser strokes that stay (trails "hover", "hold"), in every pane:
+    /// they fade here and at the others. Whether there were any.
+    pub(crate) fn release_laser(&mut self) -> bool {
+        let Screen::Notebook(split) = &self.screen else { return false };
+        let now = crate::pages::laser_now();
+        let mut any = false;
+        for o in &split.panes {
+            any |= o.pages.own_laser.borrow_mut().release(now);
+        }
+        any
+    }
+
+    /// Whether this app's laser has strokes that stay (the laser button lets go of them).
+    pub fn laser_held(&self) -> bool {
+        matches!(&self.screen, Screen::Notebook(split) if split.panes.iter().any(|o| o.pages.own_laser.borrow().marks.held() > 0 || { let l = o.pages.own_laser.borrow(); l.look.trail.stays() && l.lifted.is_some() && !l.samples.is_empty() }))
+    }
+
     fn pen_down(&mut self, e: &PenEvent, s: pen::Sample) -> Task<Message> {
+        // The laser's strokes that stay: the pen's button lets go of them ("bis Taste").
+        if self.tablet.tool == Tool::Laser && (e.barrel || e.button2) && self.release_laser() {
+            return Task::none();
+        }
         self.pen_cancel();
         let Some((key, cam, at)) = locate(self, s.x, s.y) else { return Task::none() };
         let p = Point::new(s.x, s.y);
@@ -1399,6 +1591,19 @@ impl App {
         }
         // The pen writes on the sheet it went down on (boards included).
         let Some(placed) = o.pages.sheet_at(at.x, at.y).cloned() else { return Task::none() };
+        // The colour menu's pipette: the ink here goes into its slot.
+        if let Some(slot) = self.tablet.pipette.take() {
+            let (lx, ly) = (at.x - placed.rect.x0, at.y - placed.rect.y0);
+            let reach = 6.0 / cam.zoom.max(0.05);
+            let found = self.tablet_sheet(&notebook, &placed.sheet_id).and_then(|s| n0te_core::fill::color_at(&s.strokes_in(Some(n0te_core::ink::Rect::new(lx - 30.0, ly - 30.0, lx + 30.0, ly + 30.0))), lx, ly, reach));
+            return match found {
+                Some(c) => self.on_tablet(Msg::SetColor(slot, c)),
+                None => {
+                    self.say(crate::i18n::tr("Hier ist keine Farbe").to_string());
+                    Task::none()
+                }
+            };
+        }
         let text_hit = o.pages.text_at(at.x, at.y);
         if tool == Tool::Laser {
             self.tablet.laser = Some((key, at));

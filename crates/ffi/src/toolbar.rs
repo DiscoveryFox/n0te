@@ -19,11 +19,13 @@ pub struct FfiBar {
     pub colors: u8,
     pub widths: u8,
     pub one_row: bool,
+    /// A row too wide slides sideways (true) or flows onto another (false); None: as the app does.
+    pub scroll: Option<bool>,
 }
 
 impl From<&Bar> for FfiBar {
     fn from(b: &Bar) -> Self {
-        FfiBar { items: b.items.iter().map(|it| FfiBarItem { id: it.id.to_string(), shown: it.shown, lower: it.lower }).collect(), colors: b.colors, widths: b.widths, one_row: b.one_row }
+        FfiBar { items: b.items.iter().map(|it| FfiBarItem { id: it.id.to_string(), shown: it.shown, lower: it.lower }).collect(), colors: b.colors, widths: b.widths, one_row: b.one_row, scroll: b.scroll }
     }
 }
 
@@ -34,7 +36,7 @@ impl From<&FfiBar> for Bar {
             .iter()
             .filter_map(|it| toolbar::ITEMS.iter().find(|(id, _)| *id == it.id).map(|(id, _)| Item { id, shown: it.shown, lower: it.lower }))
             .collect();
-        Bar { items, colors: b.colors, widths: b.widths, one_row: b.one_row }.normalized()
+        Bar { items, colors: b.colors, widths: b.widths, one_row: b.one_row, scroll: b.scroll }.normalized()
     }
 }
 
@@ -147,4 +149,37 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[1][0], "pen");
     }
+}
+
+/// The pen's or the marker's inks as they come (core pens::InkSet): the palettes' names, their
+/// colours (six each, 0xAARRGGBB) and the four widths (points).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiInkDefaults {
+    pub names: Vec<String>,
+    pub palettes: Vec<Vec<u32>>,
+    pub widths: Vec<f32>,
+    /// The colour menu's presets (the same for both).
+    pub presets: Vec<u32>,
+}
+
+#[uniffi::export]
+pub fn ink_defaults(marker: bool) -> FfiInkDefaults {
+    let set = if marker { n0te_core::pens::InkSet::marker() } else { n0te_core::pens::InkSet::pen() };
+    FfiInkDefaults { names: set.names().iter().map(|n| n.to_string()).collect(), palettes: set.palettes.iter().map(|p| p.to_vec()).collect(), widths: set.widths.to_vec(), presets: n0te_core::pens::PRESETS.to_vec() }
+}
+
+/// A favourite pen's mark in the bar (core pens::favourite_line): the short line it draws on a
+/// 24 × 24 square as pieces (x0, y0, x1, y1, width: five numbers each) and how opaque. `pen`:
+/// FOUNTAIN, BALLPOINT, PENCIL or BRUSH.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiFavouriteLine {
+    pub segments: Vec<f32>,
+    pub alpha: f32,
+}
+
+#[uniffi::export]
+pub fn favourite_line(marker: bool, pen: String, width: f32, dash: u8) -> FfiFavouriteLine {
+    let pen = n0te_core::pens::PenType::from_key(&pen).unwrap_or(n0te_core::pens::PenType::Fountain);
+    let l = n0te_core::pens::favourite_line(marker, pen, width, dash);
+    FfiFavouriteLine { segments: l.segments.iter().flat_map(|s| [s.0, s.1, s.2, s.3, s.4]).collect(), alpha: l.alpha }
 }

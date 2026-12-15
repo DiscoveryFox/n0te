@@ -50,19 +50,34 @@ pub enum Trail {
     Long,
     /// All of it while the pen is down.
     Keep,
+    /// Everything pointed stays while the pen is at the tablet (down or hovering) and fades when
+    /// it leaves (added in 0.49: older apps show a short trail).
+    Hover,
+    /// Everything pointed stays until it is cleared: a key, the pen's button, the laser button
+    /// again, another tool (added in 0.49: older apps show a short trail).
+    Hold,
 }
 
 impl Trail {
-    pub const ALL: [Trail; 4] = [Trail::Dot, Trail::Short, Trail::Long, Trail::Keep];
+    pub const ALL: [Trail; 6] = [Trail::Dot, Trail::Short, Trail::Long, Trail::Keep, Trail::Hover, Trail::Hold];
 
-    /// Its name in the settings ("dot", "short", "long", "keep").
+    /// Its name in the settings ("dot", "short", "long", "keep", "hover", "hold").
     pub fn name(self) -> &'static str {
         match self {
             Trail::Dot => "dot",
             Trail::Short => "short",
             Trail::Long => "long",
             Trail::Keep => "keep",
+            Trail::Hover => "hover",
+            Trail::Hold => "hold",
         }
+    }
+
+    /// Whether what is pointed stays after the pen lifts (each stroke of it, whole, without its
+    /// dot) until it is let go ([`Marks::release`]): when the pen leaves ([`Trail::Hover`]) or
+    /// the marks are cleared ([`Trail::Hold`]).
+    pub fn stays(self) -> bool {
+        matches!(self, Trail::Hover | Trail::Hold)
     }
 
     /// By its name; anything else is the short trail.
@@ -86,6 +101,7 @@ impl Trail {
             Trail::Short => Style::SHORT,
             Trail::Long => Style::LONG,
             Trail::Keep => Style::KEEP,
+            Trail::Hover | Trail::Hold => Style::STAY,
         }
     }
 }
@@ -165,6 +181,8 @@ impl Style {
     pub const KEEP: Style = Style { trail_ms: f32::INFINITY, fade_ms: 2000.0, width: 4.0, dot: 4.5 };
     /// No trail: only the dot.
     pub const DOT: Style = Style { trail_ms: 0.0, fade_ms: 300.0, width: 4.0, dot: 4.5 };
+    /// Strokes that stay until let go ([`Trail::stays`]): all of each, fading once let go.
+    pub const STAY: Style = Style { trail_ms: f32::INFINITY, fade_ms: 1200.0, width: 4.0, dot: 4.5 };
 
     /// By the setting's name ("dot", "short", "long", "keep").
     pub fn named(name: &str) -> Style {
@@ -287,6 +305,64 @@ pub fn ribbon(samples: &[(f32, f32, f32)], now: f32, lifted: Option<f32>, style:
     Look { pieces, dot, gone: false }
 }
 
+/// The laser's earlier strokes that stay ([`Trail::stays`]): each as it was drawn (x, y, t),
+/// whole and without its dot, until it is let go, then fading over the style's `fade_ms`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Marks {
+    /// The strokes, oldest first, each with when it was let go (None: still there).
+    pub strokes: Vec<(Samples, Option<f32>)>,
+}
+
+/// A pointer's samples: x, y (page points), t (ms).
+pub type Samples = Vec<(f32, f32, f32)>;
+
+/// At most this many strokes stay (the oldest go first).
+pub const MARKS_MAX: usize = 200;
+
+impl Marks {
+    /// A stroke done (the pen lifted): it stays.
+    pub fn keep(&mut self, stroke: Vec<(f32, f32, f32)>) {
+        if stroke.iter().any(|p| p.0.is_finite() && p.1.is_finite()) {
+            self.strokes.push((stroke, None));
+            if self.strokes.len() > MARKS_MAX {
+                self.strokes.remove(0);
+            }
+        }
+    }
+
+    /// Everything that stays is let go at `now`: it fades.
+    pub fn release(&mut self, now: f32) {
+        for s in &mut self.strokes {
+            s.1.get_or_insert(now);
+        }
+    }
+
+    /// Strokes that still stay (not let go).
+    pub fn held(&self) -> usize {
+        self.strokes.iter().filter(|s| s.1.is_none()).count()
+    }
+
+    /// What to draw at `now` (each stroke a look of its own, none with a dot); strokes faded
+    /// out are forgotten.
+    pub fn looks(&mut self, now: f32, style: Style) -> Vec<Look> {
+        let stay = Style { trail_ms: f32::INFINITY, ..style };
+        self.strokes.retain(|s| s.1.is_none_or(|t| now - t < stay.fade_ms.max(1.0)));
+        self.strokes
+            .iter()
+            .map(|(pts, released)| {
+                let mut l = ribbon(pts, now, *released, stay);
+                l.dot = None;
+                l
+            })
+            .filter(|l| !l.pieces.is_empty())
+            .collect()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.strokes.is_empty()
+    }
+}
+
 /// How a look shows in a `w` × `h` preview (the laser menu, the settings): a wave drawn across
 /// it, the pen still down at its end; in the preview's own units (one unit a screen pixel).
 pub fn preview(look: &Pointer, w: f32, h: f32) -> Look {
@@ -343,10 +419,18 @@ pub struct Replay {
     /// When the pen lifted (local clock).
     pub lifted: Option<f32>,
     last_remote: f32,
+    /// Its earlier strokes, when its trail stays ([`Replay::stays`]).
+    pub marks: Marks,
+    stays: bool,
 }
 
 /// How late remote pointers are shown (ms): enough to bridge a late burst.
 pub const DELAY_MS: f32 = 90.0;
+
+/// A laser message on this sheet (none, with no samples, the pen up) lets go of the pointer's
+/// strokes that stay (0.49; older apps take it for a pointer on a page they don't have and draw
+/// nothing).
+pub const RELEASE_SHEET: &str = "";
 
 impl Replay {
     /// Takes a burst received at `now` (local clock); `down` false: the pen lifted after it.
@@ -357,7 +441,11 @@ impl Replay {
             let off = now + DELAY_MS - t;
             if self.offset.is_none_or(|o| self.lifted.is_some() || (o - off).abs() > 1000.0) {
                 self.offset = Some(off);
-                self.samples.clear();
+                // A trail that stays keeps the stroke before.
+                let done = std::mem::take(&mut self.samples);
+                if self.stays && self.lifted.is_some() {
+                    self.marks.keep(done);
+                }
                 self.lifted = None;
             }
             let o = self.offset.unwrap_or(off);
@@ -373,14 +461,51 @@ impl Replay {
         }
     }
 
-    /// The look at `now` (local clock): only what has "happened" by then.
+    /// The look at `now` (local clock): only what has "happened" by then. A trail that stays
+    /// shows its stroke whole after the lift, without the dot, until let go.
     pub fn look(&self, now: f32, style: Style) -> Look {
         let shown: Vec<(f32, f32, f32)> = self.samples.iter().copied().filter(|s| s.2 <= now).collect();
         let lifted = self.lifted.filter(|&t| t <= now);
         if shown.is_empty() {
-            return Look { gone: self.samples.is_empty() && self.lifted.is_some(), ..Look::default() };
+            return Look { gone: self.samples.is_empty() && self.lifted.is_some() && self.marks.is_empty(), ..Look::default() };
+        }
+        if self.stays && lifted.is_some() {
+            let mut l = ribbon(&shown, now, None, Style { trail_ms: f32::INFINITY, ..style });
+            l.dot = None;
+            return l;
         }
         ribbon(&shown, now, lifted, style)
+    }
+
+    /// Whether its trail stays ([`Trail::stays`]): set from its look.
+    pub fn stays(&mut self, on: bool) {
+        if self.stays && !on {
+            // No longer: what stayed goes.
+            self.marks.release(self.lifted.unwrap_or(0.0));
+        }
+        self.stays = on;
+    }
+
+    /// Its strokes that stayed are let go at `now` (the pointing device let go of them: a
+    /// laser message on no sheet, see [`RELEASE_SHEET`]); the last one too once lifted.
+    pub fn release(&mut self, now: f32) {
+        if self.lifted.is_some() {
+            let done = std::mem::take(&mut self.samples);
+            self.marks.keep(done);
+        }
+        self.marks.release(now);
+    }
+
+    /// Everything to draw at `now`: the strokes that stay (or fade), then the current one; and
+    /// whether it is all gone.
+    pub fn looks(&mut self, now: f32, style: Style) -> (Vec<Look>, bool) {
+        let mut out = self.marks.looks(now, style);
+        let current = self.look(now, style);
+        let gone = current.gone && out.is_empty();
+        if !current.gone && (!current.pieces.is_empty() || current.dot.is_some()) {
+            out.push(current);
+        }
+        (out, gone)
     }
 }
 
@@ -440,6 +565,41 @@ mod tests {
         // The lift fades it out; then it's gone.
         r.add(&[], false, 1500.0);
         assert!(r.look(5000.0, Style::SHORT).gone);
+    }
+
+    #[test]
+    fn a_trail_that_stays_keeps_every_stroke_until_let_go() {
+        assert!(Trail::Hover.stays() && Trail::Hold.stays() && !Trail::Keep.stays());
+        assert_eq!(Trail::from_code(Trail::Hold.code()), Trail::Hold);
+        assert_eq!(Trail::named("hover"), Trail::Hover);
+        // A remote pointer: two strokes, both stay after their lifts, without a dot, unfaded.
+        let mut r = Replay::default();
+        r.stays(true);
+        let a = line(10, 1000.0);
+        let b: Vec<(f32, f32, f32)> = line(10, 3000.0).into_iter().map(|p| (p.0, p.1 + 50.0, p.2)).collect();
+        r.add(&a, false, 100.0);
+        r.add(&b, false, 2100.0);
+        let (looks, gone) = r.looks(60_000.0, Trail::Hold.style());
+        assert!(!gone && looks.len() == 2, "{} looks", looks.len());
+        assert!(looks.iter().all(|l| l.dot.is_none() && l.pieces.iter().all(|p| p.alpha == 1.0)));
+        // Let go: they fade, then they're gone.
+        r.release(60_000.0);
+        let (fading, _) = r.looks(60_600.0, Trail::Hold.style());
+        assert!(fading.len() == 2 && fading.iter().all(|l| l.pieces.iter().all(|p| p.alpha < 0.6)));
+        let (none, gone) = r.looks(62_000.0, Trail::Hold.style());
+        assert!(none.is_empty() && gone);
+        // Marks on their own: kept, counted, let go.
+        let mut m = Marks::default();
+        m.keep(a.clone());
+        m.keep(Vec::new());
+        assert_eq!(m.held(), 1);
+        m.release(10.0);
+        assert_eq!(m.held(), 0);
+        // A short trail forgets the stroke before, as ever.
+        let mut short = Replay::default();
+        short.add(&a, false, 100.0);
+        short.add(&b, true, 2100.0);
+        assert_eq!(short.looks(2200.0, Style::SHORT).0.len(), 1);
     }
 
     #[test]

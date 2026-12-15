@@ -1618,6 +1618,23 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Neuer Tab", "New tab"),
     ("Tab schließen", "Close tab"),
     ("Höchstens {} Tabs", "{} tabs at most"),
+    // pkg T
+    ("Leuchtfarben", "Bright"),
+    ("Sanft", "Soft"),
+    ("Kräftig", "Strong"),
+    ("Farbe {}", "Colour {}"),
+    ("Vorlagen", "Presets"),
+    ("Palette zurücksetzen", "Reset palette"),
+    ("Eine Farbe aus der Leiste in eine umrandete Fläche ziehen füllt sie", "Drag a colour from the bar into an outlined area to fill it"),
+    ("Solange der Stift da ist", "While the pen is near"),
+    ("Bis Taste", "Until a key"),
+    ("Farbe aufnehmen", "Pick up a colour"),
+    ("Tippe auf die Farbe, die du aufnehmen willst", "Tap the colour you want to pick up"),
+    ("Hier ist keine Farbe", "There's no colour here"),
+    ("Zu breite Reihen seitlich schieben", "Slide rows that are too wide"),
+    ("Sonst rutschen Knöpfe, die nicht mehr passen, in eine weitere Reihe", "Otherwise buttons that don't fit move onto another row"),
+    ("Alles Gezeigte bleibt, solange der Stift am Bildschirm ist, und verblasst, wenn er geht.", "Everything pointed at stays while the pen is at the screen and fades when it leaves."),
+    ("Alles Gezeigte bleibt, bis du eine Taste, die Stifttaste oder den Laser-Knopf drückst.", "Everything pointed at stays until you press a key, the pen's button or the laser button."),
 ];
 
 /// German texts that need other English words in some places: (context, German, English),

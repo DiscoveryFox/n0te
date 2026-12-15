@@ -48,7 +48,15 @@ object Laser {
     val red: Int get() = choices.colour.toInt()
 
     fun sizeName(i: Int) = listOf("Klein", "Mittel", "Groß").getOrElse(i) { "Groß" }
-    fun trailName(t: String) = when (t) { "dot" -> "Nur Punkt"; "short" -> "Kurz"; "long" -> "Lang"; "keep" -> "Ganzer Weg"; else -> t }
+    fun trailName(t: String) = when (t) { "dot" -> "Nur Punkt"; "short" -> "Kurz"; "long" -> "Lang"; "keep" -> "Ganzer Weg"; "hover" -> "Solange der Stift da ist"; "hold" -> "Bis Taste"; else -> t }
+    /** What a trail that stays does (core laser Trail::stays), said under the choices. */
+    fun trailNote(t: String) = when (t) {
+        "hover" -> "Alles Gezeigte bleibt, solange der Stift am Bildschirm ist, und verblasst, wenn er geht."
+        "hold" -> "Alles Gezeigte bleibt, bis du die Stifttaste oder den Laser-Knopf drückst."
+        else -> null
+    }
+    /** Whether [trail] keeps what was pointed after the pen lifts, until let go. */
+    fun stays(trail: String) = trail == "hover" || trail == "hold"
 
     /** Made safe: an opaque colour, the size within 0.25 … 4, a trail there is (else the short one). */
     fun look(colour: Int, size: Float, trail: String) =
@@ -136,6 +144,7 @@ fun LaserLookPicker(modifier: Modifier = Modifier, onChange: () -> Unit = {}) {
         androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Laser.trails.forEach { t -> SmallChoice(Laser.trailName(t), look.trail == t) { pick(look.copy(trail = t)) } }
         }
+        Laser.trailNote(look.trail)?.let { Text(it, color = Ui.Muted, fontSize = 12.sp, lineHeight = 16.sp) }
     }
 }
 

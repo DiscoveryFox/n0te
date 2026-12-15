@@ -950,6 +950,16 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
     /** Called when an undo step was added (the bar's undo / redo buttons follow). */
     var onUndoState: (() -> Unit)? = null
 
+    /**
+     * The paint bucket on sheet [sheetId] (core fill::region_of): the samples of the fill a tap
+     * at ([x], [y]) makes within [area], empty when it isn't closed; [done] on the main thread.
+     */
+    fun fillRegion(sheetId: String, x: Float, y: Float, area: List<Float>, done: (ByteArray) -> Unit) {
+        val st = state(sheetId)
+        val skip = st.hidden.toList()
+        withHandle(st) { h -> N0te.background({ h.fillRegion(x, y, area, 3f, skip) }) { r -> r.getOrNull()?.let(done) } }
+    }
+
     private fun withHandle(st: SheetState, f: (SheetHandle) -> Unit) {
         st.handle?.let(f) ?: run {
             // Not loaded yet (drawn right after opening): load, then do it. At the width the

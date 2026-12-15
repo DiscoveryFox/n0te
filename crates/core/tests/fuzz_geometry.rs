@@ -283,8 +283,16 @@ fn the_paint_bucket_and_the_area_eraser_take_any_walls_and_paths() {
         let gap = if r.chance(10) { r.nasty_f32() } else { r.range(0.0, 6.0) };
         let path: Vec<(f32, f32, f32)> = (0..r.below(12)).map(|_| if r.chance(10) { (r.nasty_f32(), r.nasty_f32(), r.nasty_f32()) } else { (r.range(0.0, 600.0), r.range(0.0, 600.0), r.range(0.0, 40.0)) }).collect();
         let desc = format!("walls {walls:?} page {page:?} tap ({x}, {y}) gap {gap} path {path:?}");
+        // The same as strokes: walls drawn solid, the gaps at their ends bridged.
+        let strokes: Vec<Stroke> = (0..r.below(6))
+            .map(|k| {
+                let points = stroke(&mut r);
+                Stroke { id: format!("f{k}"), brush: brush(&mut r), bounds: Rect::EMPTY, points }
+            })
+            .collect();
         timed(&w, || desc.clone(), || {
             let filled = n0te_core::fill::region(&walls, x, y, page, gap);
+            let _ = n0te_core::fill::region_of(&n0te_core::fill::walls_of(&strokes, &[]), x, y, page, gap);
             // A fill (one just made, or any polygon) cut by an eraser: pieces, never a panic.
             let poly: Vec<(f32, f32)> = filled.unwrap_or_else(|| stroke(&mut r).iter().map(|p| (p.x, p.y)).collect());
             if let Some(pieces) = n0te_core::fill::cut(&poly, &path) {

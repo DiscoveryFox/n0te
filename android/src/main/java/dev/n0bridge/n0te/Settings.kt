@@ -184,7 +184,7 @@ object Settings {
     }
 }
 
-/** Named colour palettes; swipe across the colours in the toolbar to switch. */
+/** Named colour palettes (the pen's, the marker's); swipe across the colours in the toolbar to switch. */
 object Palettes {
     val names = listOf("Standard", "Pastell", "Neon", "Erde", "Grau", "Textmarker")
     val defaults: List<IntArray> = listOf(
@@ -195,4 +195,17 @@ object Palettes {
         intArrayOf(0xFF000000.toInt(), 0xFF333333.toInt(), 0xFF555555.toInt(), 0xFF777777.toInt(), 0xFF999999.toInt(), 0xFFBBBBBB.toInt()),
         intArrayOf(0xFFFFE600.toInt(), 0xFF7CFC00.toInt(), 0xFF00E1FF.toInt(), 0xFFFF6EC7.toInt(), 0xFFFFA500.toInt(), 0xFFB388FF.toInt()),
     )
+    /** The marker's own palettes and widths (core pens::MARKER_PALETTES, MARKER_WIDTHS): highlighter colours. */
+    val markerNames = listOf("Leuchtfarben", "Sanft", "Kräftig")
+    val markerDefaults: List<IntArray> = listOf(
+        intArrayOf(0xFFFFE600.toInt(), 0xFF7CFC00.toInt(), 0xFF00E1FF.toInt(), 0xFFFF6EC7.toInt(), 0xFFFFA500.toInt(), 0xFFB388FF.toInt()),
+        intArrayOf(0xFFFFF176.toInt(), 0xFFC5E1A5.toInt(), 0xFFB3E5FC.toInt(), 0xFFF8BBD0.toInt(), 0xFFFFCC80.toInt(), 0xFFD1C4E9.toInt()),
+        intArrayOf(0xFFFFC400.toInt(), 0xFF00C853.toInt(), 0xFF2979FF.toInt(), 0xFFFF1744.toInt(), 0xFFFF6D00.toInt(), 0xFFD500F9.toInt()),
+    )
+    val markerWidths = floatArrayOf(1.4f, 2.0f, 3.0f, 4.4f)
+    /** The colour menu's presets (core pens::PRESETS). */
+    val presets = listOf(
+        0xFF111111, 0xFF4A4A4F, 0xFF8A8A92, 0xFF1E5BD8, 0xFF2F7DF6, 0xFF0AA4B8, 0xFF138A47, 0xFF34B36B, 0xFF8CBF26,
+        0xFFD71921, 0xFFF0483E, 0xFFE0408A, 0xFFE08A00, 0xFFF5B400, 0xFFFFD60A, 0xFF7B3FD0, 0xFFA066F0, 0xFF8B5A2B,
+    ).map { it.toInt() }
 }

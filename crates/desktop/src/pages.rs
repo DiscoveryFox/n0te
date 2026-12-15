@@ -1303,6 +1303,7 @@ impl LaserMark {
     pub fn set_look(&mut self, who: &str, look: &n0te_core::laser::Pointer) {
         self.colour = look.shown_colour(who, self.guest);
         self.style = look.style();
+        self.replay.stays(look.trail.stays());
     }
 }
 
@@ -1322,13 +1323,30 @@ pub struct OwnLaser {
     pub sent_at: f32,
     /// How it looks (the settings' laser look).
     pub look: n0te_core::laser::Pointer,
+    /// Earlier strokes that stay (a trail that [stays](n0te_core::laser::Trail::stays)), on
+    /// the sheet they were drawn on; and how many times the others are still to be told that
+    /// they were let go.
+    pub marks: n0te_core::laser::Marks,
+    pub marks_sheet: Option<String>,
+    pub release_out: u8,
 }
 
 impl OwnLaser {
-    /// The pointer at (x, y) of `sheet` (sheet points): a new trail after a lift.
+    /// The pointer at (x, y) of `sheet` (sheet points): a new trail after a lift (the one
+    /// before stays when the trail does, on the same sheet).
     pub fn point(&mut self, sheet: &str, x: f32, y: f32, now: f32) {
         if self.lifted.is_some() || self.sheet_id.as_deref() != Some(sheet) {
-            self.samples.clear();
+            let done = std::mem::take(&mut self.samples);
+            if self.look.trail.stays() && self.lifted.is_some() {
+                if self.marks_sheet.as_deref() != self.sheet_id.as_deref() {
+                    self.marks.release(now);
+                }
+                self.marks.keep(done);
+                self.marks_sheet = self.sheet_id.clone();
+            }
+            if self.marks_sheet.as_deref() != Some(sheet) {
+                self.marks.release(now);
+            }
             self.lifted = None;
             self.sheet_id = Some(sheet.to_string());
         }
@@ -1348,7 +1366,48 @@ impl OwnLaser {
 
     /// Something to draw or send.
     pub fn busy(&self, now: f32) -> bool {
-        self.mouse || self.lift_out || !self.out.is_empty() || (self.sheet_id.is_some() && self.lifted.is_none_or(|t| now - t < self.look.style().fade_ms))
+        let fading = self.marks.strokes.iter().any(|s| s.1.is_some());
+        let stays = self.look.trail.stays() && self.lifted.is_some();
+        self.mouse || self.lift_out || self.release_out > 0 || fading || !self.out.is_empty() || (self.sheet_id.is_some() && !stays && self.lifted.is_none_or(|t| now - t < self.look.style().fade_ms))
+    }
+
+    /// Lets go of the strokes that stay (the pen left, a key, the laser button): they fade, here
+    /// and at the others. Whether there were any.
+    pub fn release(&mut self, now: f32) -> bool {
+        if self.look.trail.stays() && self.lifted.is_some() && !self.samples.is_empty() {
+            let done = std::mem::take(&mut self.samples);
+            if self.marks_sheet.as_deref() != self.sheet_id.as_deref() {
+                self.marks.release(now);
+            }
+            self.marks.keep(done);
+            self.marks_sheet = self.sheet_id.clone();
+        }
+        let any = self.marks.held() > 0;
+        if any {
+            self.marks.release(now);
+            self.release_out = 3;
+        }
+        any
+    }
+
+    /// What to draw at `now` on which sheet: the strokes that stay (or fade), then the current one.
+    pub fn looks(&mut self, now: f32) -> Vec<(String, n0te_core::laser::Look)> {
+        let style = self.look.style();
+        let mut out: Vec<(String, n0te_core::laser::Look)> = match &self.marks_sheet {
+            Some(sheet) => self.marks.looks(now, style).into_iter().map(|l| (sheet.clone(), l)).collect(),
+            None => Vec::new(),
+        };
+        if let Some(sheet) = &self.sheet_id {
+            let current = if self.look.trail.stays() && self.lifted.is_some() {
+                let mut l = n0te_core::laser::ribbon(&self.samples, now, None, n0te_core::laser::Style { trail_ms: f32::INFINITY, ..style });
+                l.dot = None;
+                l
+            } else {
+                n0te_core::laser::ribbon(&self.samples, now, self.lifted, style)
+            };
+            out.push((sheet.clone(), current));
+        }
+        out
     }
 }
 
@@ -3255,11 +3314,13 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for PageView<'a, Messag
             }
             // Laser pointers: everyone's, then this app's own on top.
             let now = laser_now();
-            let own = pages.own_laser.borrow();
-            let own_style = own.look.style();
-            let own_look = own.sheet_id.as_ref().map(|s| (s.clone(), own.look.colour, own_style.dot, n0te_core::laser::ribbon(&own.samples, now, own.lifted, own_style)));
+            let mut own = pages.own_laser.borrow_mut();
+            let (own_colour, own_dot) = (own.look.colour, own.look.style().dot);
+            let own_looks: Vec<(String, u32, f32, n0te_core::laser::Look)> = own.looks(now).into_iter().map(|(s, l)| (s, own_colour, own_dot, l)).collect();
             drop(own);
-            let looks: Vec<(String, u32, f32, n0te_core::laser::Look)> = pages.lasers.borrow().values().map(|m| (m.sheet_id.clone(), m.colour, m.style.dot, m.replay.look(now, m.style))).chain(own_look).collect();
+            // Each pointer's strokes that stay (trails that stay) and its current one.
+            let looks: Vec<(String, u32, f32, n0te_core::laser::Look)> =
+                pages.lasers.borrow_mut().values_mut().flat_map(|m| m.replay.looks(now, m.style).0.into_iter().map(|l| (m.sheet_id.clone(), m.colour, m.style.dot, l)).collect::<Vec<_>>()).chain(own_looks).collect();
             for (sheet, colour, dot, look) in looks {
                 let Some(sh) = shown.iter().find(|s| s.page.placed.sheet_id == sheet) else { continue };
                 let Some(mesh) = laser_mesh(&look, colour, dot, cam.zoom) else { continue };

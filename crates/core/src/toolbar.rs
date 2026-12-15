@@ -129,11 +129,15 @@ pub struct Bar {
     pub widths: u8,
     /// Always one bar (it slides sideways where it doesn't fit); else two where one doesn't fit.
     pub one_row: bool,
+    /// A row still too wide for the window slides sideways (true) or flows onto another row
+    /// (false); None: as the app does it unless told (Android slides, n0te Tablet / Laptop flow).
+    /// Stored as `scroll=1` / `scroll=0` (added in 0.49; older apps skip it).
+    pub scroll: Option<bool>,
 }
 
 impl Default for Bar {
     fn default() -> Self {
-        Bar { items: ITEMS.iter().map(|&(id, g)| Item { id, shown: true, lower: is_tool(g) }).collect(), colors: MAX_COLORS, widths: MAX_WIDTHS, one_row: false }
+        Bar { items: ITEMS.iter().map(|&(id, g)| Item { id, shown: true, lower: is_tool(g) }).collect(), colors: MAX_COLORS, widths: MAX_WIDTHS, one_row: false, scroll: None }
     }
 }
 
@@ -176,6 +180,7 @@ impl Bar {
                 "colors" => b.colors = v.parse::<u8>().unwrap_or(MAX_COLORS).clamp(1, MAX_COLORS),
                 "widths" => b.widths = v.parse::<u8>().unwrap_or(MAX_WIDTHS).clamp(1, MAX_WIDTHS),
                 "one" => b.one_row = v == "1",
+                "scroll" => b.scroll = Some(v == "1"),
                 _ => {}
             }
         }
@@ -215,7 +220,8 @@ impl Bar {
     /// The bar as one line, for the settings (what [`Bar::parse`] reads back).
     pub fn text(&self) -> String {
         let items: Vec<String> = self.items.iter().map(|it| format!("{}{}{}", if it.shown { "" } else { "-" }, it.id, if it.lower { "/2" } else { "" })).collect();
-        format!("items={};colors={};widths={};one={}", items.join(","), self.colors, self.widths, u8::from(self.one_row))
+        let scroll = self.scroll.map(|s| format!(";scroll={}", u8::from(s))).unwrap_or_default();
+        format!("items={};colors={};widths={};one={}{scroll}", items.join(","), self.colors, self.widths, u8::from(self.one_row))
     }
 
     fn item(&self, id: &str) -> Option<&Item> {
@@ -347,6 +353,13 @@ mod tests {
         // A newer version's button is dropped, the rest kept as they were.
         let newer = t.replace("items=", "items=zauberstab/2,-laserschwert,");
         assert_eq!(Bar::parse(&newer), b);
+        // Rows too wide slide or flow as chosen; unset: as the app does it.
+        assert_eq!(b.scroll, None);
+        assert!(!t.contains("scroll"));
+        for on in [true, false] {
+            let s = Bar { scroll: Some(on), ..b.clone() };
+            assert_eq!(Bar::parse(&s.text()), s);
+        }
         // Nonsense is the default.
         assert_eq!(Bar::parse(""), Bar::default());
         assert_eq!(Bar::parse("garbage;;=;colors=99"), Bar { colors: 6, ..Bar::default() });

@@ -49,6 +49,9 @@ class BarLayoutTest {
         b = toolbarMoved(b, 5u, 0u)
         b = b.copy(colors = 3u, widths = 2u, oneRow = true)
         assertEquals(b, toolbarParse(toolbarText(b)))
+        // Rows too wide: as the app does it (unset: Android slides them), slide, or flow on.
+        assertEquals(null, b.scroll)
+        for (s in listOf(true, false)) assertEquals(b.copy(scroll = s), toolbarParse(toolbarText(b.copy(scroll = s))))
         assertEquals("pen", b.items[0].id)
         val row = toolbarRows(b, BarItems.has, false, false)[0]
         assertFalse(row.contains("title"))

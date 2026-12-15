@@ -285,14 +285,19 @@ pub fn bar<'a>(app: &'a App, s: &'a Split) -> Element<'a, Message> {
         _ => 140.0,
     };
     let render = |row: &[&'static str]| -> Vec<Element<'a, Message>> { row.iter().flat_map(|id| bar_item(app, s, o, id, title_px, read_only)).collect() };
-    // (Rows too long for a narrow window flow onto more, unless it is one bar always.)
-    let bars: Element<'a, Message> = if layout.one_row {
+    // (Rows too long for a narrow window flow onto more, unless it is one bar always or they
+    // are to slide: "Zu breite Reihen schieben".)
+    let slide = |r: &[&'static str]| -> Element<'a, Message> {
         // (A thin scroll bar along its foot for the mouse; fingers and touchpads slide it.)
-        scrollable(ui::bar(render(&rows[0]))).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(3).scroller_width(3).margin(1))).style(theme::scroll_dark).into()
+        scrollable(ui::bar(render(r))).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::new().width(3).scroller_width(3).margin(1))).style(theme::scroll_dark).into()
+    };
+    let row_of = |r: &[&'static str]| if layout.scroll == Some(true) { slide(r) } else { ui::bar_wrap(render(r)) };
+    let bars: Element<'a, Message> = if layout.one_row {
+        slide(&rows[0])
     } else if rows.len() > 1 {
-        iced::widget::Column::with_children(rows.iter().map(|r| ui::bar_wrap(render(r)))).spacing(6).align_x(Alignment::Center).into()
+        iced::widget::Column::with_children(rows.iter().map(|r| row_of(r))).spacing(6).align_x(Alignment::Center).into()
     } else {
-        ui::bar_wrap(render(&rows[0]))
+        row_of(&rows[0])
     };
     let bars = crate::bar_editor::held(bars, Message::Bar(crate::bar_editor::Msg::Open(true)));
     container(bars).padding(Padding { top: 8.0, right: 8.0, bottom: 0.0, left: 8.0 }).center_x(Length::Fill).style(theme::chrome).into()

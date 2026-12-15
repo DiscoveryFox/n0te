@@ -1185,8 +1185,17 @@ impl App {
         let Screen::Notebook(s) = &self.screen else { return };
         let now = crate::pages::laser_now();
         for o in &s.panes {
-            o.pages.lasers.borrow_mut().retain(|_, m| !m.replay.look(now, m.style).gone);
+            o.pages.lasers.borrow_mut().retain(|_, m| !m.replay.looks(now, m.style).1);
             let mut own = o.pages.own_laser.borrow_mut();
+            // Strokes that stayed let go: told a few times over (a laser message may be lost).
+            if own.release_out > 0 && now - own.sent_at >= 120.0 {
+                own.release_out -= 1;
+                own.sent_at = now;
+                if let Some(sync) = &self.sync {
+                    let l = own.look;
+                    sync.send(&["laser".to_string(), o.id.clone(), n0te_core::laser::RELEASE_SHEET.to_string(), "[]".to_string(), "0".to_string(), l.colour.to_string(), l.size.to_string(), l.trail.name().to_string()]);
+                }
+            }
             let due = own.lift_out || (!own.out.is_empty() && now - own.sent_at >= 33.0);
             let Some(sheet) = own.sheet_id.clone().filter(|_| due) else { continue };
             let samples = std::mem::take(&mut own.out);
@@ -1420,6 +1429,10 @@ impl App {
                         if own.mouse {
                             own.mouse = false;
                             own.lift(crate::pages::laser_now());
+                            // "Solange der Stift da ist": for the mouse, while L is held.
+                            if own.look.trail == n0te_core::laser::Trail::Hover {
+                                own.release(crate::pages::laser_now());
+                            }
                         }
                     }
                 }
@@ -1427,7 +1440,13 @@ impl App {
             // Alt+←: back to where the view was before following a link in a PDF.
             Message::Key(keyboard::Event::KeyPressed { key: Key::Named(Named::ArrowLeft), modifiers, .. }) if modifiers.alt() && !self.link_back.is_empty() && self.editing.is_none() => return self.handle(Message::LinkBack),
             Message::Key(keyboard::Event::ModifiersChanged(m)) => self.mods = m,
-            Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => return self.shortcut(key, modifiers),
+            Message::Key(keyboard::Event::KeyPressed { key, modifiers, .. }) => {
+                // The laser's strokes that stay "bis Taste": a key lets go of them (Esc only that).
+                if self.settings.laser.trail == n0te_core::laser::Trail::Hold && self.release_laser() && key == Key::Named(Named::Escape) {
+                    return Task::none();
+                }
+                return self.shortcut(key, modifiers);
+            }
             Message::Key(_) => {}
             Message::ShowImports(on) => {
                 self.show_imports = on;
@@ -3235,6 +3254,15 @@ impl App {
             LiveEvent::Laser { notebook, sheet, who, samples, down, guest } => {
                 if let Screen::Notebook(s) = &self.screen {
                     let now = crate::pages::laser_now();
+                    // On no sheet: that pointer lets go of its strokes that stay.
+                    if sheet == n0te_core::laser::RELEASE_SHEET && !down && samples.is_empty() {
+                        for o in s.panes.iter().filter(|o| o.id == notebook) {
+                            if let Some(m) = o.pages.lasers.borrow_mut().get_mut(&who) {
+                                m.replay.release(now);
+                            }
+                        }
+                        return Task::none();
+                    }
                     let burst: Vec<(f32, f32, f32)> = samples.iter().map(|s| (s[0], s[1], s[2])).collect();
                     for o in s.panes.iter().filter(|o| o.id == notebook) {
                         let mut lasers = o.pages.lasers.borrow_mut();

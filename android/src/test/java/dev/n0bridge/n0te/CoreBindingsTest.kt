@@ -56,6 +56,40 @@ class CoreBindingsTest {
         }
     }
 
+    /** The bucket on a sheet: a dashed box and a circle that doesn't quite meet are closed; open paper isn't. */
+    @Test
+    fun theBucketFindsHandDrawnOutlinesClosed() {
+        val dir = Files.createTempDirectory("n0te-fill").toFile()
+        try {
+            val nb = NoteLibrary.open(dir.absolutePath).createNotebook("Füllen")
+            val ids = nb.addSheet(null, 0u, FfiSheetSpec(595f, 842f, FfiBackground.BLANK, 20f, null, 0u))
+            val sheet = nb.openSheet(ids[1])
+            val area = listOf(0f, 0f, 595f, 842f)
+            // A dashed box (its drawing has gaps of several points).
+            val box = ArrayList<Float>()
+            val corners = listOf(100f to 100f, 300f to 100f, 300f to 250f, 100f to 250f, 100f to 100f)
+            var t = 0f
+            for (k in 0 until 4) for (i in 0 until 40) {
+                val (x0, y0) = corners[k]; val (x1, y1) = corners[k + 1]
+                box += listOf(x0 + (x1 - x0) * i / 40f, y0 + (y1 - y0) * i / 40f, 0.5f, t); t += 8f
+            }
+            box += listOf(100f, 100f, 0.5f, t)
+            sheet.addStroke(FfiBrush(3.2f, 0f, 0xFF111111u, (1 shl 4).toUByte()), pack(*box.toFloatArray()))
+            assertTrue("the dashed box", sheet.fillRegion(200f, 175f, area, 3f, emptyList()).isNotEmpty())
+            // A circle whose ends stay about 20 points apart.
+            val ring = ArrayList<Float>()
+            for (i in 0..120) {
+                val a = 0.3f + 6.0f * i / 120f
+                ring += listOf(300f + 70f * kotlin.math.cos(a), 500f + 70f * kotlin.math.sin(a), 0.5f, i * 8f)
+            }
+            sheet.addStroke(FfiBrush(1.6f, 0f, 0xFF111111u, 0u), pack(*ring.toFloatArray()))
+            assertTrue("the circle", sheet.fillRegion(300f, 500f, area, 3f, emptyList()).isNotEmpty())
+            assertTrue("open paper", sheet.fillRegion(500f, 780f, area, 3f, emptyList()).isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     /** Space sideways: what lies right of the line moves, the page gets wider; with nothing below, down makes the page longer. */
     @Test
     fun spaceGoesInSidewaysAndBelowEmptyPaper() {
