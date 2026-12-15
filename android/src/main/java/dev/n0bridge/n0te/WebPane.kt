@@ -172,8 +172,13 @@ class WebTab(context: Context, url: String, private val pane: WebPane) {
         setFindListener { active, total, _ -> findActive = active; findTotal = total }
         // A long press on a link: new tab, copy, share (WebPane.linkMenu).
         setOnLongClickListener { pane.longPress(this) }
-        // A download only right after a touch on the page (it has no gesture of its own).
-        setDownloadListener { u, _, _, _, _ -> if (WebLinks.isWeb(u)) pane.leave(Uri.parse(u), WebLinks.recentlyTouched(touchedAt, android.os.SystemClock.uptimeMillis()), true) }
+        // A download only right after a touch on the page (it has no gesture of its own); a PDF
+        // asks whether it goes into the notebook (WebInto.kt).
+        setDownloadListener { u, ua, disposition, mime, _ ->
+            if (!WebLinks.isWeb(u)) return@setDownloadListener
+            if (WebInto.isPdf(u, mime ?: "", disposition ?: "")) pane.onPdf(PdfAsk(u, ua ?: "", disposition ?: "", mime ?: ""))
+            else pane.leave(Uri.parse(u), WebLinks.recentlyTouched(touchedAt, android.os.SystemClock.uptimeMillis()), true)
+        }
         setOnTouchListener { v, e ->
             if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) pane.touchAt = e.x to e.y
             if (e.actionMasked == android.view.MotionEvent.ACTION_UP) touchedAt = android.os.SystemClock.uptimeMillis()
@@ -227,6 +232,8 @@ class WebPane(private val context: Context, url: String, private val outside: (U
         private set
     /** The last tab was closed: the pane goes (set by the activity). */
     var onEmpty: () -> Unit = {}
+    /** A tab's page offers a PDF: asked whether it goes into the notebook (set by the activity, WebInto.kt). */
+    var onPdf: (PdfAsk) -> Unit = {}
 
     // What the bar shows: the tab shown's.
     val title: String get() = current.title

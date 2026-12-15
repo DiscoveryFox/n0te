@@ -33,6 +33,7 @@ mod snap;
 mod tape;
 mod toolbar;
 pub mod sync;
+mod webnotes;
 mod webshare;
 mod webpage;
 

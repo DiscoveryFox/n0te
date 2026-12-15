@@ -44,7 +44,7 @@ use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
 use n0te_core::webshare::{self, Button, Key, Mods, Phase, WebInput};
 
-use super::{Command, Engine, Frame, Options, Outside, Shared, lock, wake};
+use super::{Answer, Command, Engine, Frame, Options, Outside, Shared, lock, wake};
 use crate::i18n::{tr, trf};
 
 /// Where a page window is: right of all monitors with room to spare, recomputed whenever it is
@@ -476,6 +476,7 @@ unsafe fn events(id: u64, web: &ICoreWebView2) -> windows::core::Result<()> {
                 refresh(id);
                 if let Some(wv) = wv {
                     screencast(&wv);
+                    notes_pdf_shown(id, &wv);
                 }
                 Ok(())
             })),
@@ -498,7 +499,11 @@ unsafe fn events(id: u64, web: &ICoreWebView2) -> windows::core::Result<()> {
                     a.SetCancel(true)?;
                     let op = a.DownloadOperation()?;
                     let uri = take(|p| op.Uri(p));
-                    if webshare::is_web(&uri) {
+                    // A PDF: into the notebook? (into.rs) Else for the browser.
+                    let (mime, file) = (take(|p| op.MimeType(p)), take(|p| a.ResultFilePath(p)));
+                    if webshare::is_web(&uri) && n0te_core::webnotes::is_pdf(&uri, &mime, &file) {
+                        outside(id, Outside::pdf(uri));
+                    } else if webshare::is_web(&uri) {
                         outside(id, Outside::download(uri));
                     }
                     Ok(())
@@ -740,6 +745,9 @@ fn command(id: u64, c: Command) {
             }
             // WebView2 is a desktop browser already.
             Command::Desktop(_) => {}
+            Command::Script(js, answer) => notes_script(&web, &js, answer),
+            Command::Shot(answer) => notes_shot(&web, answer),
+            Command::Cookies(url, answer) => notes_cookies(&web, &url, answer),
         }
     }
 }
@@ -757,6 +765,77 @@ fn find(id: u64, web: &ICoreWebView2, q: &str, step: i32) {
     }));
     // SAFETY: WebView2's call on its thread.
     let _ = unsafe { web.ExecuteScript(&HSTRING::from(super::find_script(q, step)), &done) };
+}
+
+// --- into the notes (into.rs): n0te's own scripts, fresh pictures, cookies, PDFs -----------------------
+
+/// Runs one of n0te's own scripts in the page; its answer (JSON, as WebView2 gives it).
+fn notes_script(web: &ICoreWebView2, js: &str, answer: Answer<String>) {
+    let done = ExecuteScriptCompletedHandler::create(Box::new(move |hr, result| {
+        let _ = answer.send(hr.map(|_| result).map_err(|e| e.to_string()));
+        Ok(())
+    }));
+    // SAFETY: WebView2's call on its thread (no answer comes when it fails: the asker gives up).
+    let _ = unsafe { web.ExecuteScript(&HSTRING::from(js), &done) };
+}
+
+/// A fresh picture of what shows (`Page.captureScreenshot` as PNG: no JPEG blur where pages
+/// are cut apart).
+fn notes_shot(web: &ICoreWebView2, answer: Answer<(Vec<u8>, u32, u32)>) {
+    let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, json| {
+        let picture = hr.map_err(|e| e.to_string()).and_then(|_| {
+            let v = serde_json::from_str::<serde_json::Value>(&json).map_err(|e| e.to_string())?;
+            let bytes = v["data"].as_str().and_then(super::base64_decode).ok_or_else(|| "no picture".to_string())?;
+            let img = ::image::load_from_memory_with_format(&bytes, ::image::ImageFormat::Png).map_err(|e| e.to_string())?.to_rgba8();
+            let (w, h) = img.dimensions();
+            Ok((img.into_raw(), w, h))
+        });
+        let _ = answer.send(picture);
+        Ok(())
+    }));
+    // SAFETY: WebView2's call on its thread.
+    let _ = unsafe { web.CallDevToolsProtocolMethod(w!("Page.captureScreenshot"), w!(r#"{"format":"png"}"#), &done) };
+}
+
+/// The page's cookies for `url` as a `Cookie` header (`Network.getCookies`).
+fn notes_cookies(web: &ICoreWebView2, url: &str, answer: Answer<String>) {
+    let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |hr, json| {
+        let header = hr.map_err(|e| e.to_string()).map(|_| {
+            let v = serde_json::from_str::<serde_json::Value>(&json).unwrap_or_default();
+            let list = v["cookies"].as_array().cloned().unwrap_or_default();
+            list.iter()
+                .filter_map(|c| Some((c["name"].as_str()?.to_string(), c["value"].as_str()?.to_string())))
+                .filter(|(n, v)| !n.is_empty() && !n.contains([';', '\r', '\n']) && !v.contains([';', '\r', '\n']))
+                .map(|(n, v)| format!("{n}={v}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        });
+        let _ = answer.send(header);
+        Ok(())
+    }));
+    let params = serde_json::json!({ "urls": [url] }).to_string();
+    // SAFETY: WebView2's call on its thread.
+    let _ = unsafe { web.CallDevToolsProtocolMethod(w!("Network.getCookies"), &HSTRING::from(params), &done) };
+}
+
+/// After a page loaded: WebView2 shows a PDF in its own viewer; is this one? Then the pane asks
+/// whether it goes into the notebook (it stays on show meanwhile).
+fn notes_pdf_shown(id: u64, web: &ICoreWebView2) {
+    let done = ExecuteScriptCompletedHandler::create(Box::new(move |hr, result| {
+        if hr.is_ok()
+            && result.trim().trim_matches('"').eq_ignore_ascii_case("application/pdf")
+            && let Some(v) = view(id)
+            && let Some(web) = web_of(&v)
+        {
+            let url = take(|p| unsafe { web.Source(p) });
+            if webshare::is_web(&url) {
+                outside(id, Outside::pdf(url));
+            }
+        }
+        Ok(())
+    }));
+    // SAFETY: WebView2's call on its thread.
+    let _ = unsafe { web.ExecuteScript(w!("document.contentType"), &done) };
 }
 
 /// CDP's modifier bits.

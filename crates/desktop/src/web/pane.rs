@@ -83,6 +83,8 @@ pub struct Pane {
     pub starred: bool,
     /// The page's title as last kept in the history.
     kept_title: String,
+    /// Into the notebook: the whole page as pages, PDFs (into.rs).
+    pub into: super::into::State,
 }
 
 /// How the pane's pages come (Einstellungen › Browser; pkg B).
@@ -174,7 +176,7 @@ impl Pane {
     /// Opens `url` in a new page (cookies and logins kept in `data_dir`, None: kept nowhere).
     pub fn open(url: &str, data_dir: Option<std::path::PathBuf>) -> Pane {
         let opts = Options { data_dir: data_dir.clone(), width: 800, height: 700, scale: 0.0 };
-        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, kept: String::new(), more: None, list: None, find: None, found_on: String::new(), prefs: Prefs::default(), starred: false, kept_title: String::new() }
+        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, kept: String::new(), more: None, list: None, find: None, found_on: String::new(), prefs: Prefs::default(), starred: false, kept_title: String::new(), into: Default::default() }
     }
 
     /// The pane with `prefs` (its page and every new tab follow them).
@@ -228,6 +230,7 @@ impl Pane {
         // A new page: its own pictures, its own questions.
         self.loaded_at = None;
         self.asks.clear();
+        self.into.pdf = None;
         self.tools = None;
         self.snip = false;
         self.more = None;
@@ -394,6 +397,8 @@ pub enum Msg {
     Settings,
     /// A browser's shortcut while the page has the keyboard.
     Shortcut(Shortcut),
+    /// Into the notebook: the whole page as pages, PDFs (into.rs).
+    Into(super::into::Msg),
 }
 
 /// The browser's shortcuts while the page has the keyboard (Ctrl+L, Ctrl+T …).
@@ -531,6 +536,11 @@ pub fn view<'a>(app: &'a App, p: &'a Pane) -> Element<'a, Message> {
         }
         (Err(why), _) => missing(p, why.clone()),
         (Ok(_), None) => Space::new().into(),
+    };
+    // Photographing the whole page, downloading a PDF: how far (into.rs).
+    let card = match super::into::chip(p) {
+        Some(chip) => stack![card, chip].into(),
+        None => card,
     };
     // Typing an address: the recent pages that fit, over the top of the page.
     let card = match suggestions(app, p) {
@@ -855,6 +865,10 @@ fn snip_hint<'a>() -> Element<'a, Message> {
 
 /// Over everything: "In die Notizen" while it is open.
 pub fn layer<'a>(p: &'a Pane) -> Element<'a, Message> {
+    // "Ganze Seite als Seiten", a PDF's question (into.rs).
+    if let Some(l) = super::into::layer(p) {
+        return l;
+    }
     // "Mit Gästen teilen?" before the first share to guests who may write.
     if p.asking {
         return stack![crate::ui::scrim_layer(wm(Msg::ShareOk(false))), crate::shared_page::confirm(wm(Msg::ShareOk(false)), wm(Msg::ShareOk(true)))].into();
@@ -890,6 +904,7 @@ pub fn layer<'a>(p: &'a Pane) -> Element<'a, Message> {
             item(Glyph::Crop, tr("Ausschnitt"), tr("Einen Rahmen um einen Teil der Webseite ziehen").into(), Msg::Snip(true), "snip"),
             item(Glyph::Link, tr("Link"), tr("Titel und Adresse als Text auf die Seite").into(), Msg::LinkToNotes, "link"),
             crate::webpages::pane_item(),
+            item(Glyph::Page, tr("Ganze Seite als Seiten"), tr("Die ganze Webseite als neue Seiten ins Notizbuch").into(), Msg::Into(super::into::Msg::Open), "whole"),
             ui::divider(),
             item(Glyph::Copy, tr("Link kopieren"), webshare::shown(&p.url()), Msg::CopyLink, "copy"),
         ],
@@ -1392,6 +1407,9 @@ impl App {
         if let Msg::Start = m {
             return self.start_browser();
         }
+        if let Msg::Into(m) = m {
+            return self.on_into(m);
+        }
         let start = self.browser_start();
         let (engine, home) = (self.settings.web_engine, self.settings.web_home.clone());
         let guests_type = self.settings.web_guests_type;
@@ -1410,6 +1428,7 @@ impl App {
         let mut confirmed = false;
         let mut task = Task::none();
         match m {
+            Msg::Start | Msg::Into(_) => {}
             Msg::Start => {}
             // (Einstellungen › Browser's own: App::on_browser.)
             Msg::More(_) | Msg::Star | Msg::List(_) | Msg::ListTyped(_) | Msg::Unstar(_) | Msg::Forget(_) | Msg::Find(_) | Msg::FindTyped(_) | Msg::FindNext(_) | Msg::Zoom(_) | Msg::Desktop | Msg::Settings | Msg::Shortcut(_) => {}
@@ -1447,6 +1466,11 @@ impl App {
                 // the owner's own click or key and while the page isn't shared (one every 2 s at
                 // most); else the owner is asked.
                 for o in view.map(|v| v.take_outside()).unwrap_or_default() {
+                    // A PDF: into the notebook? (asked, into.rs)
+                    if o.pdf {
+                        p.into.pdf_asked(o.url);
+                        continue;
+                    }
                     let theirs = p.sharing.is_none() && view.is_some_and(|v| v.owner_gesture(&o));
                     let now = Instant::now();
                     if !theirs {

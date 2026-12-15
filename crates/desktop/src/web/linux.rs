@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use n0te_core::webshare::{self, Button, Key, Mods, Phase, WebInput};
 
-use super::{Command, Cursor, Engine, Frame, MAX_BACKLOG, Options, Outside, Shared, lock, wake};
+use super::{Answer, Command, Cursor, Engine, Frame, MAX_BACKLOG, Options, Outside, Shared, lock, wake};
 
 type P = *mut c_void;
 type Callback = unsafe extern "C" fn();
@@ -684,6 +684,9 @@ fn command(id: u64, c: Command) {
             Command::Dark(on) => (a.g_object_set)((a.gtk_settings_get_default)(), c"gtk-application-prefer-dark-theme".as_ptr(), c_int::from(on), std::ptr::null::<c_char>()),
             // WebKitGTK is a desktop browser already.
             Command::Desktop(_) => {}
+            Command::Script(js, answer) => notes::script(&v, &js, answer),
+            Command::Shot(answer) => notes::shot(&v, answer),
+            Command::Cookies(url, answer) => notes::cookies(&v, &url, answer),
         }
     }
 }
@@ -1279,6 +1282,15 @@ unsafe extern "C" fn on_policy(wv: P, decision: P, kind: c_int, data: P) -> c_in
             // A response the view can't show: a download (the pane hands it to the browser only on
             // the owner's word: see `Outside`).
             2 => {
+                // A PDF: the pane asks whether it goes into the notebook (into.rs).
+                if notes::pdf_response(decision) {
+                    let uri = text((a.webkit_uri_request_get_uri)((a.webkit_response_policy_decision_get_request)(decision)));
+                    if webshare::is_web(&uri) {
+                        (a.webkit_policy_decision_ignore)(decision);
+                        outside(id, Outside::pdf(uri));
+                        return 1;
+                    }
+                }
                 if (a.webkit_response_policy_decision_is_mime_type_supported)(decision) != 0 {
                     return 0;
                 }
@@ -1338,6 +1350,241 @@ unsafe extern "C" fn on_authenticate(_wv: P, request: P, _data: P) -> c_int {
     // SAFETY: the request lives through the handler.
     unsafe { (api().webkit_authentication_request_cancel)(request) };
     1
+}
+
+// --- into the notes (into.rs): n0te's own scripts, fresh pictures, cookies, PDFs ---------------------
+
+/// The page's part of "Ganze Seite als Seiten" and "PDFs ins Notizbuch": functions found when
+/// first asked for (an older WebKitGTK without some of them answers with an error, or without
+/// cookies, instead of not loading at all).
+mod notes {
+    use super::*;
+
+    #[allow(clippy::type_complexity)]
+    struct Extra {
+        jsc_value_to_string: Option<unsafe extern "C" fn(P) -> *mut c_char>,
+        webkit_web_view_get_context: Option<unsafe extern "C" fn(P) -> P>,
+        webkit_web_context_get_website_data_manager: Option<unsafe extern "C" fn(P) -> P>,
+        webkit_website_data_manager_get_cookie_manager: Option<unsafe extern "C" fn(P) -> P>,
+        webkit_cookie_manager_get_cookies: Option<unsafe extern "C" fn(P, *const c_char, P, AsyncReady, P)>,
+        webkit_cookie_manager_get_cookies_finish: Option<unsafe extern "C" fn(P, P, *mut P) -> P>,
+        soup_cookie_get_name: Option<unsafe extern "C" fn(P) -> *const c_char>,
+        soup_cookie_get_value: Option<unsafe extern "C" fn(P) -> *const c_char>,
+        soup_cookie_free: Option<unsafe extern "C" fn(P)>,
+        g_list_free: Option<unsafe extern "C" fn(P)>,
+        webkit_response_policy_decision_get_response: Option<unsafe extern "C" fn(P) -> P>,
+        webkit_response_policy_decision_is_main_frame_main_resource: Option<unsafe extern "C" fn(P) -> c_int>,
+        webkit_uri_response_get_mime_type: Option<unsafe extern "C" fn(P) -> *const c_char>,
+        webkit_uri_response_get_suggested_filename: Option<unsafe extern "C" fn(P) -> *const c_char>,
+    }
+
+    // SAFETY: plain function pointers into loaded libraries (which stay loaded).
+    unsafe impl Send for Extra {}
+    unsafe impl Sync for Extra {}
+
+    static EXTRA: OnceLock<Extra> = OnceLock::new();
+
+    fn extra() -> &'static Extra {
+        EXTRA.get_or_init(|| {
+            let name = CString::new(LIBRARY).unwrap_or_default();
+            // SAFETY: the library is loaded already (NOLOAD: the same handle, no second copy).
+            let lib = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD) };
+            fn sym<T: Copy>(lib: P, name: &str) -> Option<T> {
+                if lib.is_null() {
+                    return None;
+                }
+                let c = CString::new(name).ok()?;
+                // SAFETY: dlsym on a live handle; the field's type is the function's.
+                let p = unsafe { libc::dlsym(lib, c.as_ptr()) };
+                // SAFETY: T is a function pointer type of pointer size.
+                (!p.is_null()).then(|| unsafe { std::mem::transmute_copy::<P, T>(&p) })
+            }
+            macro_rules! load {
+                ($($f:ident),* $(,)?) => { Extra { $($f: sym(lib, stringify!($f)),)* } };
+            }
+            load!(
+                jsc_value_to_string,
+                webkit_web_view_get_context,
+                webkit_web_context_get_website_data_manager,
+                webkit_website_data_manager_get_cookie_manager,
+                webkit_cookie_manager_get_cookies,
+                webkit_cookie_manager_get_cookies_finish,
+                soup_cookie_get_name,
+                soup_cookie_get_value,
+                soup_cookie_free,
+                g_list_free,
+                webkit_response_policy_decision_get_response,
+                webkit_response_policy_decision_is_main_frame_main_resource,
+                webkit_uri_response_get_mime_type,
+                webkit_uri_response_get_suggested_filename,
+            )
+        })
+    }
+
+    /// An answer on its way through GLib's callback (its data pointer).
+    fn boxed<T>(answer: Answer<T>) -> P {
+        Box::into_raw(Box::new(answer)) as P
+    }
+
+    /// The answer back from the data pointer (once).
+    unsafe fn unboxed<T>(data: P) -> Answer<T> {
+        // SAFETY: made by `boxed` with the same T, taken back once.
+        *unsafe { Box::from_raw(data as *mut Answer<T>) }
+    }
+
+    /// Runs `js` in n0te's own world of the page (apart from its scripts); its answer as text.
+    pub(super) fn script(v: &View, js: &str, answer: Answer<String>) {
+        if extra().jsc_value_to_string.is_none() {
+            let _ = answer.send(Err("WebKitGTK: jsc_value_to_string".into()));
+            return;
+        }
+        let c = CString::new(js).unwrap_or_default();
+        // SAFETY: GTK thread, a live view; the answer comes to `on_script` with its sender.
+        unsafe { (api().webkit_web_view_evaluate_javascript)(v.wv, c.as_ptr(), -1, c"n0te".as_ptr(), std::ptr::null(), std::ptr::null_mut(), on_script, boxed(answer)) };
+    }
+
+    unsafe extern "C" fn on_script(source: P, result: P, data: P) {
+        let a = api();
+        // SAFETY: the sender `script` boxed.
+        let answer: Answer<String> = unsafe { unboxed(data) };
+        let mut error: P = std::ptr::null_mut();
+        // SAFETY: the evaluation's own source and result; value and error are ours to free.
+        let value = unsafe { (a.webkit_web_view_evaluate_javascript_finish)(source, result, &mut error) };
+        if !error.is_null() {
+            // SAFETY: a GError we own.
+            unsafe { (a.g_error_free)(error) };
+        }
+        if value.is_null() {
+            let _ = answer.send(Err("script failed".into()));
+            return;
+        }
+        let text = match extra().jsc_value_to_string {
+            // SAFETY: a JSCValue we own; the string is ours to g_free.
+            Some(f) => unsafe {
+                let p = f(value);
+                let t = super::text(p);
+                if !p.is_null() {
+                    (a.g_free)(p as P);
+                }
+                t
+            },
+            None => String::new(),
+        };
+        // SAFETY: our reference.
+        unsafe { (a.g_object_unref)(value) };
+        let _ = answer.send(Ok(text));
+    }
+
+    /// A fresh picture of what shows (not the pane's last frame: one taken after what was asked before).
+    pub(super) fn shot(v: &View, answer: Answer<(Vec<u8>, u32, u32)>) {
+        // SAFETY: GTK thread, a live view; region VISIBLE (0), no selection (0).
+        unsafe { (api().webkit_web_view_get_snapshot)(v.wv, 0, 0, std::ptr::null_mut(), on_shot, boxed(answer)) };
+    }
+
+    unsafe extern "C" fn on_shot(source: P, result: P, data: P) {
+        let a = api();
+        // SAFETY: the sender `shot` boxed.
+        let answer: Answer<(Vec<u8>, u32, u32)> = unsafe { unboxed(data) };
+        let mut error: P = std::ptr::null_mut();
+        // SAFETY: the snapshot's own source and result; the surface is ours to destroy.
+        let surface = unsafe { (a.webkit_web_view_get_snapshot_finish)(source, result, &mut error) };
+        if !error.is_null() {
+            // SAFETY: a GError we own.
+            unsafe { (a.g_error_free)(error) };
+        }
+        if surface.is_null() {
+            let _ = answer.send(Err("no picture".into()));
+            return;
+        }
+        // SAFETY: an image surface; destroyed after reading.
+        let pixels = unsafe { read_surface(surface) };
+        unsafe { (a.cairo_surface_destroy)(surface) };
+        let _ = answer.send(pixels.ok_or_else(|| "no picture".to_string()));
+    }
+
+    /// The page's cookies for `url` ("name=value; …"); "" when this WebKitGTK can't say.
+    pub(super) fn cookies(v: &View, url: &str, answer: Answer<String>) {
+        let x = extra();
+        let (Some(context), Some(manager), Some(cookies), Some(get)) = (x.webkit_web_view_get_context, x.webkit_web_context_get_website_data_manager, x.webkit_website_data_manager_get_cookie_manager, x.webkit_cookie_manager_get_cookies) else {
+            let _ = answer.send(Ok(String::new()));
+            return;
+        };
+        let c = CString::new(url).unwrap_or_default();
+        // SAFETY: GTK thread; the view's context, its data manager and cookie manager are the
+        // view's (not ours to free); the answer comes to `on_cookies`.
+        unsafe {
+            let cm = cookies(manager(context(v.wv)));
+            if cm.is_null() {
+                let _ = answer.send(Ok(String::new()));
+                return;
+            }
+            get(cm, c.as_ptr(), std::ptr::null_mut(), on_cookies, boxed(answer));
+        }
+    }
+
+    #[repr(C)]
+    struct GList {
+        data: P,
+        next: *mut GList,
+        prev: *mut GList,
+    }
+
+    unsafe extern "C" fn on_cookies(source: P, result: P, data: P) {
+        // SAFETY: the sender `cookies` boxed.
+        let answer: Answer<String> = unsafe { unboxed(data) };
+        let x = extra();
+        let (Some(finish), Some(name), Some(value), Some(free), Some(list_free)) = (x.webkit_cookie_manager_get_cookies_finish, x.soup_cookie_get_name, x.soup_cookie_get_value, x.soup_cookie_free, x.g_list_free) else {
+            let _ = answer.send(Ok(String::new()));
+            return;
+        };
+        let mut error: P = std::ptr::null_mut();
+        let mut out: Vec<String> = Vec::new();
+        // SAFETY: the call's own source and result; the list and its cookies are ours to free.
+        unsafe {
+            let list = finish(source, result, &mut error) as *mut GList;
+            if !error.is_null() {
+                (api().g_error_free)(error);
+            }
+            let mut l = list;
+            while !l.is_null() {
+                let cookie = (*l).data;
+                if !cookie.is_null() {
+                    let (n, v) = (super::text(name(cookie)), super::text(value(cookie)));
+                    if !n.is_empty() && !n.contains([';', '\r', '\n']) && !v.contains([';', '\r', '\n']) {
+                        out.push(format!("{n}={v}"));
+                    }
+                    free(cookie);
+                }
+                l = (*l).next;
+            }
+            if !list.is_null() {
+                list_free(list as P);
+            }
+        }
+        let _ = answer.send(Ok(out.join("; ")));
+    }
+
+    /// Whether a response the page got is a PDF (core `webnotes::is_pdf`; the page itself, not
+    /// one of its frames, when WebKitGTK can tell).
+    pub(super) fn pdf_response(decision: P) -> bool {
+        let x = extra();
+        let (Some(response), Some(mime)) = (x.webkit_response_policy_decision_get_response, x.webkit_uri_response_get_mime_type) else { return false };
+        // SAFETY: the decision and its response live through the handler.
+        unsafe {
+            if let Some(main) = x.webkit_response_policy_decision_is_main_frame_main_resource
+                && main(decision) == 0
+            {
+                return false;
+            }
+            let r = response(decision);
+            if r.is_null() {
+                return false;
+            }
+            let name = x.webkit_uri_response_get_suggested_filename.map(|f| super::text(f(r))).unwrap_or_default();
+            let uri = super::text((api().webkit_uri_request_get_uri)((api().webkit_response_policy_decision_get_request)(decision)));
+            n0te_core::webnotes::is_pdf(&uri, &super::text(mime(r)), &name)
+        }
+    }
 }
 
 #[cfg(test)]
