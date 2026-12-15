@@ -212,7 +212,7 @@ object SyncHub : SyncListener {
 
     override fun onEvent(event: FfiSyncEvent) {
         val backlog = when (event) {
-            is FfiSyncEvent.WebInput -> webInputs
+            is FfiSyncEvent.WebInput, is FfiSyncEvent.WebMark -> webInputs
             is FfiSyncEvent.WebFrame -> webFrames
             is FfiSyncEvent.WebTiles -> webTiles
             else -> null
@@ -426,6 +426,12 @@ object SyncHub : SyncListener {
     fun webInput(notebook: String, input: uniffi.n0te_ffi.FfiWebInput) {
         val e = engine ?: return
         N0te.io.execute { runCatching { e.webInput(notebook, input) } }
+    }
+
+    /** As a guest with write rights: a mark on the owner's page (in order, with the input). */
+    fun webMark(notebook: String, mark: uniffi.n0te_ffi.FfiWebMark) {
+        val e = engine ?: return
+        N0te.io.execute { runCatching { e.webMark(notebook, mark) } }
     }
 
     fun liveStroke(notebook: String, sheet: String, stroke: Long, seq: Int, brush: FfiBrush, samples: ByteArray, done: Boolean) {

@@ -371,6 +371,28 @@ class SharedPage(context: Context, var notebook: String, var id: ULong) {
     var typist by mutableStateOf("")
     /** The owner says our tap put the page's focus into a field: the bar's field takes the keys (counts up each time). */
     var fieldAsks by mutableIntStateOf(0)
+    /** Marking the owner's page with the pen (write rights; WebMarks.kt), while on; how it marks. */
+    var marking by mutableStateOf<Marking?>(null)
+        private set
+    var markKind by mutableStateOf("marker")
+    var markColour by mutableIntStateOf(WebMarks.colours[0])
+    /** Only the pen marks ("Nur Stift"; the activity sets it): a finger scrolls the page then. */
+    var penOnly = true
+
+    fun mark(on: Boolean) {
+        marking = if (on && write) Marking(markKind, markColour) else null
+        view.invalidate()
+    }
+
+    fun markLook(kind: String = markKind, colour: Int = markColour) {
+        markKind = kind; markColour = colour
+        marking?.let { it.kind = kind; it.colour = colour }
+    }
+
+    /** Marks to the owner (write rights only). */
+    fun sendMarks(marks: List<uniffi.n0te_ffi.FfiWebMark>) {
+        if (write) marks.forEach { SyncHub.webMark(notebook, it) }
+    }
 
     /** The owner's state of the page (see [SyncHub.webState]). */
     fun state(typing: Boolean, field: String, typist: String) {
@@ -469,6 +491,11 @@ class SharedPage(context: Context, var notebook: String, var id: ULong) {
         private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
         private var shown: List<Float> = listOf(0f, 0f, 0f, 0f)
         private var down = false
+        /** Marking: the pen (a finger when it draws) marks; a finger otherwise scrolls (never clicks): from here. */
+        private var marks = false
+        private var scrollX = 0f
+        private var scrollY = 0f
+        private val markPaint = Paint(Paint.ANTI_ALIAS_FLAG)
 
         init {
             isFocusable = true
@@ -494,10 +521,57 @@ class SharedPage(context: Context, var notebook: String, var id: ULong) {
             val f = webFit(b.width.toFloat(), b.height.toFloat(), width - 2 * pad, height - 2 * pad)
             shown = listOf(f[0] + pad, f[1] + pad, f[2], f[3])
             canvas.drawBitmap(b, null, RectF(shown[0], shown[1], shown[0] + shown[2], shown[1] + shown[3]), paint)
+            // Marking: this guest's stroke at once (the owner's picture brings it a moment later).
+            marking?.let { m ->
+                val pts = m.newest(WebMarks.GUEST_TAIL_MS)
+                if (pts.isEmpty()) return@let
+                val kx = shown[2] / w; val ky = shown[3] / h
+                val onView = pts.mapIndexed { i, v -> if (i % 2 == 0) shown[0] + v * kx else shown[1] + v * ky }
+                canvas.save()
+                canvas.clipRect(shown[0], shown[1], shown[0] + shown[2], shown[1] + shown[3])
+                drawMark(canvas, onView, m.tailKind, m.tailColour, (kx + ky) / 2 * resources.displayMetrics.density, markPaint)
+                canvas.restore()
+                postInvalidateDelayed(WebMarks.GUEST_TAIL_MS)
+            }
+        }
+
+        /** While marking (see [marks]): true when the touch was the marking's. */
+        private fun markTouch(e: MotionEvent): Boolean {
+            val m = marking ?: return false
+            val stylus = e.getToolType(0).let { it == MotionEvent.TOOL_TYPE_STYLUS || it == MotionEvent.TOOL_TYPE_ERASER }
+            val page = { x: Float, y: Float -> webToPage(x, y, shown, w.toUInt(), h.toUInt()) }
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    if (!webInside(e.x, e.y, shown)) return true
+                    marks = WebMarks.route(stylus, penOnly) == WebMarks.Route.MARK
+                    if (marks) page(e.x, e.y).let { sendMarks(m.down(it[0], it[1])) } else { scrollX = e.x; scrollY = e.y }
+                    down = true
+                }
+                MotionEvent.ACTION_MOVE -> if (down) {
+                    if (marks) {
+                        for (i in 0 until e.historySize) page(e.getHistoricalX(i), e.getHistoricalY(i)).let { m.add(it[0], it[1]) }
+                        page(e.x, e.y).let { m.add(it[0], it[1]) }
+                        sendMarks(m.flush())
+                    } else {
+                        // A finger drag scrolls the owner's page (as a wheel: no click).
+                        val k = if (shown[2] > 0f) w / shown[2] else 1f
+                        val p = page(e.x, e.y)
+                        send(FfiWebInput.Wheel(p[0], p[1], (scrollX - e.x) * k, (scrollY - e.y) * k, 0u))
+                        scrollX = e.x; scrollY = e.y
+                    }
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (down && marks) page(e.x, e.y).let { sendMarks(m.up(it[0], it[1])) }
+                    down = false; marks = false
+                }
+            }
+            invalidate()
+            return true
         }
 
         override fun onTouchEvent(e: MotionEvent): Boolean {
             if (!write) return false
+            if (markTouch(e)) return true
             val phase = WebInputs.phase(e.actionMasked) ?: return true
             if (phase == "down") requestFocus()
             if (phase != "down" && !down) return true
@@ -625,8 +699,15 @@ fun SharedBar(s: SharedPage, modifier: Modifier, onClose: () -> Unit) {
                 Text(s.title.ifBlank { WebLinks.shown(s.url) }, color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(WebInputs.caption(s.owner, s.url) + (if (write) "" else " · nur ansehen") + (if (s.typist.isBlank()) "" else " · ${s.typist} tippt"), color = Ui.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
+            // With write rights: marking with the pen (the strip under the bar while on).
+            if (write) Box(Modifier.size(38.dp).clip(CircleShape).background(if (s.marking != null) Ui.Chalk else androidx.compose.ui.graphics.Color.Transparent)
+                .clickable(onClickLabel = if (s.marking != null) "Markieren beenden" else "Markieren") { s.mark(s.marking == null) }, contentAlignment = Alignment.Center) {
+                GlyphIcon(Glyph.MARKER, if (s.marking != null) Ui.Bar else Ui.Chalk, 20.dp)
+            }
             Round(Glyph.CLOSE, "Schließen", onClose)
         }
+        if (write && s.marking != null) MarkStrip(s.markKind, s.markColour, "Meine löschen", Modifier.padding(top = 6.dp), { s.markLook(kind = it) }, { s.markLook(colour = it) },
+            { s.sendMarks(listOf(uniffi.n0te_ffi.FfiWebMark.Clear)) }) { s.mark(false) }
         // Our tap put the owner's page into a field: the field takes the keys (the keyboard comes up).
         val focus = remember { androidx.compose.ui.focus.FocusRequester() }
         val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current

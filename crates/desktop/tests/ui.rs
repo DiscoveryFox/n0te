@@ -3908,6 +3908,72 @@ fn a_page_the_owner_shares_shows_beside_the_notebook_and_only_a_writer_uses_it()
     assert!(h.app.shared.viewer.is_none());
 }
 
+/// A guest with write rights marks the shared page with the pen: the strip, strokes to the
+/// owner in page px (the end last), its own marks cleared; a reader can't.
+#[test]
+fn a_writer_marks_the_shared_page_and_a_reader_cannot() {
+    use n0te_core::webmark::{MarkKind, WebMark};
+    use n0te_desktop::live::{Joined, LiveEvent};
+    use n0te_desktop::shared_page::Msg;
+    let mut h = opened("sharedmark");
+    let nb = open(&h).id.clone();
+    let joined = |write: bool| vec![Joined { notebook: nb.clone(), owner: "dev-owner".into(), owner_name: "Alex".into(), write, online: true }];
+    h.app.joined = joined(true);
+    h.message(Message::Live(LiveEvent::WebShare { device: "dev-owner".into(), notebook: nb.clone(), id: 7, on: true, url: "https://example.org/wiki".into(), title: "Beispiel".into(), w: 800, h: 600, by: "Alex".into() }));
+    let jpeg = n0te_desktop::shared_page::jpeg_of(&[180u8; 400 * 300 * 4], 400, 300).unwrap();
+    h.message(Message::Live(LiveEvent::WebFrame { notebook: nb.clone(), id: 7, seq: 1, w: 400, h: 300, jpeg }));
+    h.frame();
+    // "Markieren" in the bar: the strip under it.
+    let b = h.bounds_of(n0te_desktop::shared_page::mark_id()).expect("a writer can mark");
+    h.click(Point::new(b.x + b.width / 2.0, b.y + b.height / 2.0));
+    assert!(h.app.shared.viewer.as_ref().unwrap().marking.is_some(), "marking");
+    h.frame();
+    for what in ["mark-marker", "mark-laser", "mark-colour-2", "mark-clear", "mark-end"] {
+        assert!(h.bounds_of(iced::widget::Id::from(format!("n0te-shared-{what}"))).is_some(), "{what}");
+    }
+    h.message(Message::Shared(Msg::MarkKind(MarkKind::Laser)));
+    // A drag over the middle of the picture: a stroke in the owner's page px, nothing clicked.
+    let field = h.bounds_of(n0te_desktop::shared_page::field_id()).expect("the field");
+    let mid = Point::new(field.x + field.width / 2.0 + 40.0, (field.y + field.height + 900.0) / 2.0);
+    h.press_at(mid);
+    h.move_to(Point::new(mid.x + 40.0, mid.y));
+    h.move_to(Point::new(mid.x + 80.0, mid.y + 10.0));
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("shared-page-marking.png"));
+    }
+    h.release();
+    let v = h.app.shared.viewer.as_ref().unwrap();
+    assert_eq!(v.sent, 0, "no input went");
+    assert!(v.marks >= 3, "down, moves, up: {}", v.marks);
+    match &v.last_mark {
+        Some(WebMark::Draw { kind: MarkKind::Laser, done: true, points, .. }) => assert!(points.iter().all(|p| (300.0..600.0).contains(&p[0]) && (200.0..450.0).contains(&p[1])), "{points:?}"),
+        other => panic!("{other:?}"),
+    }
+    // A finger marks too.
+    h.finger_down(1, mid);
+    h.finger_move(1, Point::new(mid.x, mid.y + 30.0));
+    h.finger_up(1, Point::new(mid.x, mid.y + 30.0));
+    assert!(matches!(h.app.shared.viewer.as_ref().unwrap().last_mark, Some(WebMark::Draw { done: true, stroke: 2, .. })));
+    assert_eq!(h.app.shared.viewer.as_ref().unwrap().sent, 0);
+    // "Meine löschen", then ✕: input again.
+    h.message(Message::Shared(Msg::ClearMine));
+    assert_eq!(h.app.shared.viewer.as_ref().unwrap().last_mark, Some(WebMark::Clear));
+    h.message(Message::Shared(Msg::Mark(false)));
+    h.click(mid);
+    assert_eq!(h.app.shared.viewer.as_ref().unwrap().sent, 2, "a click again");
+
+    // Read only: no button, nothing goes.
+    h.app.joined = joined(false);
+    h.frame();
+    assert!(h.bounds_of(n0te_desktop::shared_page::mark_id()).is_none(), "a reader can't mark");
+    let marks = h.app.shared.viewer.as_ref().unwrap().marks;
+    h.message(Message::Shared(Msg::Mark(true)));
+    h.message(Message::Shared(Msg::Draw(n0te_core::webshare::Phase::Down, 10.0, 10.0)));
+    h.message(Message::Shared(Msg::ClearMine));
+    assert!(h.app.shared.viewer.as_ref().unwrap().marking.is_none());
+    assert_eq!(h.app.shared.viewer.as_ref().unwrap().marks, marks, "a reader sends no marks");
+}
+
 /// Following eases to the other view instead of jumping with each update; a newer place on the
 /// way changes where it goes; the hand wins at once (following ends, the view stays).
 #[test]

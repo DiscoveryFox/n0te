@@ -186,6 +186,9 @@ fn command(id: u64, c: Command) {
                 Command::Cookies(_, answer) => {
                     let _ = answer.send(Ok(String::new()));
                 }
+                Command::Run(js) => {
+                    run(&v.wk, &js);
+                }
             }
         }
         None
@@ -232,6 +235,15 @@ fn eval_found(id: u64, js: &str) {
     // SAFETY: evaluateJavaScript:completionHandler: on the main thread.
     unsafe {
         let _: () = msg_send![&*wk, evaluateJavaScript: &*NSString::from_str(js), completionHandler: &*done];
+    }
+}
+
+/// Runs n0te's own script in the page (its marks); its answer isn't used.
+fn run(wk: &AnyObject, js: &str) {
+    let done = block2::RcBlock::new(|_result: *mut AnyObject, _error: *mut AnyObject| {});
+    // SAFETY: evaluateJavaScript:completionHandler: on the main thread.
+    unsafe {
+        let _: () = msg_send![wk, evaluateJavaScript: &*NSString::from_str(js), completionHandler: &*done];
     }
 }
 

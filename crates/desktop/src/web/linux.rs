@@ -671,6 +671,11 @@ fn command(id: u64, c: Command) {
                 (a.gtk_window_resize)(v.win, w as c_int, h as c_int);
             }
             Command::Input(i) => queue(&v, i),
+            // In n0te's own world: the page's scripts can't reach n0te's (they see its marks).
+            Command::Run(js) => {
+                let js = CString::new(js).unwrap_or_default();
+                (a.webkit_web_view_evaluate_javascript)(v.wv, js.as_ptr(), -1, c"n0te".as_ptr(), std::ptr::null(), std::ptr::null_mut(), on_script, std::ptr::null_mut());
+            }
             // Only into focus: a page that lost it would drop the keys a guest types into it.
             Command::Focus(on) => {
                 if on {
@@ -816,6 +821,22 @@ fn trip(v: &View) {
     if v.done.get() < v.sent.get() && !v.trip.replace(true) {
         // SAFETY: GTK thread, a live view; the answer comes to `on_trip` with the number.
         unsafe { (api().webkit_web_view_evaluate_javascript)(v.wv, c"0".as_ptr(), -1, c"n0te".as_ptr(), std::ptr::null(), std::ptr::null_mut(), on_trip, v.id as usize as P) };
+    }
+}
+
+/// n0te's script ran (its answer isn't used: only freed).
+unsafe extern "C" fn on_script(source: P, result: P, _data: P) {
+    let a = api();
+    let mut error: P = std::ptr::null_mut();
+    // SAFETY: the evaluation's own source and result; what comes back is ours to release.
+    unsafe {
+        let value = (a.webkit_web_view_evaluate_javascript_finish)(source, result, &mut error);
+        if !value.is_null() {
+            (a.g_object_unref)(value);
+        }
+        if !error.is_null() {
+            (a.g_error_free)(error);
+        }
     }
 }
 

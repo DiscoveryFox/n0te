@@ -34,6 +34,7 @@ mod tape;
 mod toolbar;
 pub mod sync;
 mod webnotes;
+mod webmark;
 mod webshare;
 mod webpage;
 

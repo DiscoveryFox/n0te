@@ -206,6 +206,12 @@ pub enum Live {
     /// A guest watching the shared page takes changed parts ([`Live::WebTiles`]) too (added in
     /// 0.49; sent after its [`Live::WebWatch`]). Own devices passing pictures on don't.
     WebTake { notebook: String, id: u64, tiles: bool },
+    /// A guest's mark on the shared page (added in 0.50; older peers can't decode it and ignore
+    /// it): with the pen, to show something, not input. Only from guests with write rights, only
+    /// while that share is on, made safe with `n0te_core::webmark::for_guest` and within the
+    /// guest's input allowance; the owner passes it to the own device that shares as a
+    /// [`Live::Relay`]. The sharer puts it into the page, everyone sees it in the pictures.
+    WebMark { notebook: String, id: u64, mark: n0te_core::webmark::WebMark },
 }
 
 /// A guest of the owner as its own devices hear of it ([`Live::Guests`]).
@@ -483,6 +489,54 @@ mod tests {
         let back = read_msg_with(&mut wire.as_slice(), || n += 1).await.unwrap();
         assert_eq!(back, msg);
         assert!(n >= 4, "length + 200 KiB in 64 KiB pieces: {n}");
+    }
+
+    /// `Live` as 0.49 knew it (up to `WebTake`).
+    #[derive(Debug, Serialize, Deserialize, PartialEq)]
+    #[allow(dead_code)]
+    enum Live049 {
+        Presence { notebook: String, sheet: Option<String>, viewport: [f32; 4], zoom: f32, laser: Option<[f32; 2]> },
+        Stroke { notebook: String, sheet: String, stroke: u64, seq: u32, brush: LiveBrush, samples: Vec<u8>, done: bool },
+        Erase { notebook: String, sheet: String, ids: Vec<String>, dabs: Vec<[f32; 3]> },
+        Laser { notebook: String, sheet: String, who: String, samples: Vec<[f32; 3]>, down: bool, guest: bool },
+        Cancel { notebook: String, sheet: String, stroke: u64 },
+        Summon { notebook: String, sheet: String, viewport: [f32; 4], guest: Option<String> },
+        Cloud { data: Vec<u8> },
+        Guests { guests: Vec<RemoteGuest>, waiting: Vec<RemoteGuest> },
+        Relay { guest: String, live: Vec<u8> },
+        GuestAct { device: String, act: GuestAct },
+        Names { device: String, person: String },
+        LaserLook { notebook: String, who: String, colour: u32, size: f32, trail: u8 },
+        Lead { notebook: String, guest: Option<String>, on: bool },
+        WebShare { notebook: String, id: u64, on: bool, url: String, title: String, w: u32, h: u32, by: String },
+        WebWatch { notebook: String, id: u64, on: bool },
+        WebFrame { notebook: String, id: u64, seq: u32, w: u32, h: u32, jpeg: Vec<u8> },
+        WebInput { notebook: String, id: u64, input: n0te_core::webshare::WebInput },
+        Clip { png: Vec<u8> },
+        OpenBeside { notebook: String, sheet: String },
+        Attend { notebook: String, open: bool },
+        Beat,
+        Household { devices: Vec<String> },
+        WebState { notebook: String, id: u64, typing: bool, field: String, typist: String },
+        WebTiles { notebook: String, id: u64, seq: u32, base: u32, w: u32, h: u32, tiles: Vec<n0te_core::webshare::Tile> },
+        WebTake { notebook: String, id: u64, tiles: bool },
+    }
+
+    #[test]
+    fn a_guests_mark_is_new_to_0_49_and_the_rest_still_decodes() {
+        use n0te_core::webmark::{MarkKind, WebMark};
+        for mark in [WebMark::Draw { stroke: 3, kind: MarkKind::Laser, colour: 0xFFFF_3B30, points: vec![[10.5, 20.0], [11.0, 21.0]], done: true }, WebMark::Clear] {
+            let live = Live::WebMark { notebook: "nb".into(), id: 7, mark };
+            let bytes = encode(&live);
+            assert_eq!(decode::<Live>(&bytes).unwrap(), live);
+            assert!(decode::<Live049>(&bytes).is_err(), "a 0.49 peer can't decode it (and ignores it): {live:?}");
+        }
+        // A kind and a mark's variants travel as their index (new ones only at the end).
+        assert_eq!(encode(&MarkKind::Laser), [2]);
+        assert_eq!(encode(&WebMark::Clear), [1]);
+        // What 0.49 sends still reads the same.
+        let take = Live049::WebTake { notebook: "nb".into(), id: 3, tiles: true };
+        assert_eq!(decode::<Live>(&encode(&take)).unwrap(), Live::WebTake { notebook: "nb".into(), id: 3, tiles: true });
     }
 
     #[test]

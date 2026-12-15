@@ -40,6 +40,7 @@ pub mod turn;
 pub mod versions;
 pub mod webpage;
 pub mod webnotes;
+pub mod webmark;
 pub mod webshare;
 
 pub use error::{Error, Result};

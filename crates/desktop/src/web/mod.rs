@@ -181,6 +181,9 @@ pub(crate) enum Command {
     /// The pane got the keyboard (the page takes the focus, its caret shows) or lost it (the page
     /// keeps its focus: a guest may still type into it).
     Focus(bool),
+    /// n0te's own script in the page (its marks: core `webmark`, numbers only), in a world of its
+    /// own where the engine has one (Linux); its answer isn't used.
+    Run(String),
     Close,
     // pkg B
     /// The page's zoom (1.0: 100 %).
@@ -460,6 +463,23 @@ impl WebView {
     pub fn size(&self) -> (u32, u32) {
         let s = self.size.lock().unwrap_or_else(|p| p.into_inner());
         (s.0, s.1)
+    }
+
+    /// A mark onto the page (core `webmark`; by `who`: 0 the owner, else a guest's number),
+    /// points in page px of the view. Not input: the page's own scripts get nothing of it.
+    pub fn mark(&self, who: u32, mark: &n0te_core::webmark::WebMark) {
+        let (w, h) = self.size();
+        self.engine.send(Command::Run(n0te_core::webmark::script(who, mark, w as f32, h as f32)));
+    }
+
+    /// Takes every mark off the page.
+    pub fn clear_marks(&self) {
+        self.engine.send(Command::Run(n0te_core::webmark::clear_all_script()));
+    }
+
+    /// Takes stroke `stroke` of `who` off the page (one given up).
+    pub fn drop_mark(&self, who: u32, stroke: u32) {
+        self.engine.send(Command::Run(n0te_core::webmark::drop_script(who, stroke)));
     }
 
     /// The pane got the keyboard (true) or lost it.

@@ -727,6 +727,11 @@ fn command(id: u64, c: Command) {
             Command::Focus(true) => cdp(&web, "Emulation.setFocusEmulationEnabled", r#"{"enabled":true}"#),
             Command::Focus(false) => {}
             Command::Input(i) => input(id, &v, &web, i),
+            // (WebView2 has no world of its own for it here: the page's.)
+            Command::Run(js) => {
+                let done = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
+                let _ = web.ExecuteScript(&HSTRING::from(js), &done);
+            }
             Command::Resize(..) | Command::Close => {}
             Command::Zoom(z) => {
                 let z = z.clamp(0.25, 5.0);

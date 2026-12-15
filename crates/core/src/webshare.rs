@@ -413,6 +413,12 @@ impl Allowance {
         self.chars -= chars;
         true
     }
+
+    /// Whether one more that isn't text (a mark on the page, core `webmark`) may go now: it
+    /// counts as an input; takes its share if so.
+    pub fn take_one(&mut self, now_ms: u64) -> bool {
+        self.take(&WebInput::Wheel { x: 0.0, y: 0.0, dx: 0.0, dy: 0.0, mods: Mods::NONE }, now_ms)
+    }
 }
 
 /// A page shared in a notebook: its address and title, the view's size in page px.

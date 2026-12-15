@@ -981,7 +981,10 @@ impl App {
             let lines: f32 = e.content.text().lines().map(|l| (l.chars().count() as f32 / per_line).ceil().max(1.0)).sum::<f32>().max(1.0);
             Some(Rectangle::new(Point::new(at.x - 8.0, at.y - 36.0), Size::new(w + 16.0, 36.0 + lines * e.size * c.zoom * 1.4 + 24.0)))
         });
-        for hole in shown.chain(toast).chain(s.panes.iter().filter_map(crate::slides::floating)).chain(typing) {
+        // Marking the web page beside: the pen marks its card.
+        areas.extend(s.web.as_ref().and_then(|w| w.ink_area()));
+        let strip = s.web.as_ref().and_then(|w| w.strip_area());
+        for hole in shown.chain(toast).chain(s.panes.iter().filter_map(crate::slides::floating)).chain(typing).chain(strip) {
             areas = areas.into_iter().flat_map(|a| extras::subtract(a, hole)).collect();
         }
         areas
@@ -1480,6 +1483,10 @@ impl App {
             }
             self.tablet.pen_test = test;
             return Task::none();
+        }
+        // Marking the web page beside (web/pane.rs): its strokes are the page's.
+        if let Some(t) = self.web_pen(&e) {
+            return t;
         }
         // Presenting stretched: into the pane's own coordinates (slides.rs).
         let mut e = e;

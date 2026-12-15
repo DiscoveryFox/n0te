@@ -140,7 +140,8 @@ class WebTab(context: Context, url: String, private val pane: WebPane) {
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
-                url?.let { this@WebTab.url = it }
+                // Another address (also within the page): its marks go.
+                url?.let { if (it != this@WebTab.url) pane.addressChanged(this@WebTab); this@WebTab.url = it }
                 history(view)
             }
 
@@ -361,7 +362,9 @@ class WebPane(private val context: Context, url: String, private val outside: (U
         card.removeView(current.web)
         current.web.onPause()
         current = t
-        if (t.web.parent == null) card.addView(t.web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        // (Under the marks' overlay.)
+        if (t.web.parent == null) card.addView(t.web, 0, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        marking?.cancel()
         t.web.onResume()
         t.dirty = true
     }
@@ -392,6 +395,59 @@ class WebPane(private val context: Context, url: String, private val outside: (U
         if (open) outside(a.uri) else quietUntil = android.os.SystemClock.uptimeMillis() + 3000
     }
 
+    /** Marking the page with the pen ("Markieren", WebMarks.kt), while on; how it marks (kept while the pane is open). */
+    var marking by mutableStateOf<Marking?>(null)
+        private set
+    var markKind by mutableStateOf("marker")
+    var markColour by mutableIntStateOf(WebMarks.colours[0])
+    /** Over the page while marking: takes the pen, shows the stroke at once. */
+    val marksView = MarkOverlay(context, this)
+    /** Guests' numbers in the page's marks (0 is this tablet). */
+    private val markers = ArrayList<String>()
+
+    /** "Markieren" on or off. */
+    fun mark(on: Boolean) {
+        marking?.cancel()?.let { web.evaluateJavascript(uniffi.n0te_ffi.webMarkDropScript(0u, it.toUInt()), null) }
+        marking = if (on) Marking(markKind, markColour) else null
+        marksView.visibility = if (on) View.VISIBLE else View.GONE
+        marksView.invalidate()
+    }
+
+    fun markLook(kind: String = markKind, colour: Int = markColour) {
+        markKind = kind; markColour = colour
+        marking?.let { it.kind = kind; it.colour = colour }
+    }
+
+    /** Into the page: marks of this tablet (who 0) or a guest's. */
+    private fun put(who: Int, marks: List<uniffi.n0te_ffi.FfiWebMark>) {
+        val w = web
+        for (m in marks) w.evaluateJavascript(uniffi.n0te_ffi.webMarkScript(who.toUInt(), m, w.width.toFloat(), w.height.toFloat()), null)
+        marksView.invalidate()
+    }
+
+    // The pen on the overlay (view px = the page view's px).
+    internal fun markDown(x: Float, y: Float) { marking?.let { put(0, it.down(x, y)) } }
+    internal fun markAdd(x: Float, y: Float) { marking?.add(x, y) }
+    internal fun markFlush() { marking?.let { put(0, it.flush()) } }
+    internal fun markUp(x: Float, y: Float) { marking?.let { put(0, it.up(x, y)) } }
+    internal fun markCancel() { marking?.cancel()?.let { web.evaluateJavascript(uniffi.n0te_ffi.webMarkDropScript(0u, it.toUInt()), null); marksView.invalidate() } }
+
+    /** "Alle löschen": every mark off the page. */
+    fun clearMarks() = web.evaluateJavascript(uniffi.n0te_ffi.webMarksClearScript(), null)
+
+    /** A guest's mark (checked by the engine: write rights, this share) into the page, as theirs. */
+    fun guestMark(guest: String, mark: uniffi.n0te_ffi.FfiWebMark) {
+        val m = uniffi.n0te_ffi.webMarkForGuest(mark, web.width.toUInt(), web.height.toUInt()) ?: return
+        val i = markers.indexOf(guest).let { if (it >= 0) it else { if (markers.size < 255) markers.add(guest); markers.size - 1 } }
+        put(i + 1, listOf(m))
+    }
+
+    /** Tab [t] went to another address: its marks go (a stroke being drawn on it ends). */
+    internal fun addressChanged(t: WebTab) {
+        if (t === current) marking?.cancel()
+        t.web.evaluateJavascript(uniffi.n0te_ffi.webMarksClearScript(), null)
+    }
+
     /** The page as a card with round corners, inset from the pane's edges. */
     private val card = FrameLayout(context).apply {
         clipToOutline = true
@@ -402,6 +458,7 @@ class WebPane(private val context: Context, url: String, private val outside: (U
         }
         setBackgroundColor(android.graphics.Color.WHITE)
         addView(current.web, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        addView(marksView, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
     }
 
     /** What the split lays out: the design's background, the bar's room at the top ([topRoom]), the card. */

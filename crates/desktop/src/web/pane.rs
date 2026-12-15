@@ -25,6 +25,7 @@ use crate::i18n::{tr, trf};
 use crate::ui::{self, Glyph};
 use crate::shared_page::{SharedPane, Sharer};
 use crate::{theme, widgets};
+use n0te_core::webmark::{self, Drawing, MarkKind, WebMark};
 use n0te_core::webshare;
 
 /// A web page beside the notebook, with tabs: the one shown is `view` (also what is shared),
@@ -85,6 +86,16 @@ pub struct Pane {
     kept_title: String,
     /// Into the notebook: the whole page as pages, PDFs (into.rs).
     pub into: super::into::State,
+    /// Marking the page with the pen ("Markieren"), while it is on (core `webmark`).
+    pub marking: Option<Marking>,
+    /// How it marked last (kept while the pane is open).
+    pub mark_look: (MarkKind, u32),
+    /// Guests' numbers in the page's marks.
+    markers: webmark::Markers,
+    /// The address the page's marks are on (another one clears them).
+    marks_url: String,
+    /// Where the page card is (window): the pen marks there (n0te Tablet).
+    pub card: std::cell::Cell<Rectangle>,
 }
 
 /// How the pane's pages come (Einstellungen › Browser; pkg B).
@@ -104,6 +115,77 @@ pub enum List {
     Bookmarks,
     History(String),
 }
+
+/// Marking a page (the owner's pane, a guest's view of a shared page): what is drawn now, and
+/// the last stroke's points with when each came (shown over the page at once, until its
+/// picture has them).
+pub struct Marking {
+    pub drawing: Drawing,
+    pub tail: Tail,
+}
+
+impl Marking {
+    pub fn new(kind: MarkKind, colour: u32) -> Marking {
+        Marking { drawing: Drawing::new(kind, colour), tail: Tail::default() }
+    }
+
+    /// A point of the pen (page px): what goes out ([`Drawing::point`]), the tail following.
+    pub fn point(&mut self, phase: Phase, x: f32, y: f32) -> Vec<WebMark> {
+        let marks = self.drawing.point(phase, x, y);
+        if phase == Phase::Down {
+            // (A stroke still on ends first: the new one's pieces come last.)
+            let id = match marks.last() {
+                Some(WebMark::Draw { stroke, .. }) => Some(*stroke),
+                _ => None,
+            };
+            self.tail = Tail { id, kind: self.drawing.kind, colour: self.drawing.colour, ..Tail::default() };
+        }
+        let now = Instant::now();
+        for m in &marks {
+            if let WebMark::Draw { stroke, points, .. } = m
+                && Some(*stroke) == self.tail.id
+            {
+                self.tail.pts.extend_from_slice(points);
+                self.tail.at.extend(std::iter::repeat_n(now, points.len()));
+            }
+        }
+        marks
+    }
+
+    /// The stroke being drawn is given up: its number (to take it off the page).
+    pub fn cancel(&mut self) -> Option<u32> {
+        self.tail = Tail::default();
+        self.drawing.cancel()
+    }
+}
+
+/// The newest stroke's points as they came (page px), shown over the page until its picture
+/// has them.
+#[derive(Debug, Clone, Default)]
+pub struct Tail {
+    id: Option<u32>,
+    pub pts: Vec<[f32; 2]>,
+    at: Vec<Instant>,
+    pub kind: MarkKind,
+    pub colour: u32,
+}
+
+impl Tail {
+    /// Its points that came within `within` (and the one before, to join them), if any.
+    pub fn newest(&self, within: std::time::Duration) -> Option<(Vec<[f32; 2]>, MarkKind, u32)> {
+        let since = self.at.iter().position(|t| t.elapsed() < within)?;
+        Some((self.pts.get(since.saturating_sub(1)..)?.to_vec(), self.kind, self.colour))
+    }
+
+    /// Whether some of it still shows (a redraw is due once it is gone).
+    pub fn showing(&self, within: std::time::Duration) -> bool {
+        self.at.last().is_some_and(|t| t.elapsed() < within + std::time::Duration::from_millis(150))
+    }
+}
+
+/// How long the stroke being drawn shows over the page as n0te draws it (the page's picture
+/// has it by then).
+const TAIL: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// How long the badge says who typed after their last key.
 pub const TYPING: std::time::Duration = std::time::Duration::from_millis(2500);
@@ -176,7 +258,7 @@ impl Pane {
     /// Opens `url` in a new page (cookies and logins kept in `data_dir`, None: kept nowhere).
     pub fn open(url: &str, data_dir: Option<std::path::PathBuf>) -> Pane {
         let opts = Options { data_dir: data_dir.clone(), width: 800, height: 700, scale: 0.0 };
-        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, kept: String::new(), more: None, list: None, find: None, found_on: String::new(), prefs: Prefs::default(), starred: false, kept_title: String::new(), into: Default::default() }
+        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, kept: String::new(), more: None, list: None, find: None, found_on: String::new(), prefs: Prefs::default(), starred: false, kept_title: String::new(), into: Default::default(), marking: None, mark_look: (MarkKind::Marker, webmark::COLOURS[0]), markers: webmark::Markers::default(), marks_url: url.trim().to_string(), card: std::cell::Cell::new(Rectangle::default()) }
     }
 
     /// The pane with `prefs` (its page and every new tab follow them).
@@ -238,7 +320,58 @@ impl Pane {
         if let Some(sh) = self.sharing.as_mut() {
             sh.seen = 0;
         }
+        // (Its marks stay on its page; a stroke being drawn ends.)
+        if let Some(m) = self.marking.as_mut() {
+            m.cancel();
+        }
+        self.marks_url = self.url();
         old
+    }
+
+    /// The pen (or the mouse) marking at (`x`, `y`), page px: what it drew goes into the page.
+    pub fn draw(&mut self, phase: Phase, x: f32, y: f32) {
+        let (Some(m), Ok(view)) = (self.marking.as_mut(), self.view.as_ref()) else { return };
+        let (w, h) = view.size();
+        let (x, y) = (x.clamp(0.0, w as f32), y.clamp(0.0, h as f32));
+        let marks = m.point(phase, x, y);
+        for mk in &marks {
+            view.mark(0, mk);
+        }
+    }
+
+    /// The stroke being drawn is given up (the system took the pen): off the page.
+    pub fn draw_cancel(&mut self) {
+        if let (Some(m), Ok(view)) = (self.marking.as_mut(), self.view.as_ref())
+            && let Some(id) = m.cancel()
+        {
+            view.drop_mark(0, id);
+        }
+    }
+
+    /// What of the stroke being drawn shows over the page (its newest points: the page's
+    /// picture has the rest), page px.
+    fn tail(&self) -> Option<(Vec<[f32; 2]>, MarkKind, u32)> {
+        self.marking.as_ref()?.tail.newest(TAIL)
+    }
+
+    /// A guest's mark (from the sync service, checked there) into the page, as theirs.
+    fn guest_mark(&mut self, guest: &str, mark: WebMark) {
+        let Ok(view) = self.view.as_ref() else { return };
+        let (w, h) = view.size();
+        if let Some(m) = webmark::for_guest(mark, w, h) {
+            view.mark(self.markers.of(guest), &m);
+        }
+    }
+
+    /// Where the pen marks (the page card, window), while marking.
+    pub fn ink_area(&self) -> Option<Rectangle> {
+        self.marking.as_ref().map(|_| self.card.get()).filter(|r| r.width > 0.0 && r.height > 0.0)
+    }
+
+    /// The marking strip over the card (window), where the pen taps instead of marking.
+    pub fn strip_area(&self) -> Option<Rectangle> {
+        let c = self.ink_area()?;
+        Some(Rectangle { x: c.x + (c.width - PILL.width) / 2.0 - 8.0, y: c.y + c.height - PILL_ROOM - 8.0, width: PILL.width + 16.0, height: PILL.height + 16.0 })
     }
 
     /// A new tab with `url` right of the one shown, shown (false: too many already).
@@ -399,6 +532,15 @@ pub enum Msg {
     Shortcut(Shortcut),
     /// Into the notebook: the whole page as pages, PDFs (into.rs).
     Into(super::into::Msg),
+    /// "Markieren" on or off: the pen (the mouse) marks the page instead of using it.
+    Mark(bool),
+    /// How it marks: marker, pen or laser; the colour.
+    MarkKind(MarkKind),
+    MarkColour(u32),
+    /// "Alle löschen": every mark off the page.
+    ClearMarks,
+    /// The mouse (or the pen) marking at a point of the page (page px).
+    Draw(Phase, f32, f32),
 }
 
 /// The browser's shortcuts while the page has the keyboard (Ctrl+L, Ctrl+T …).
@@ -478,11 +620,14 @@ pub fn page_id() -> iced::widget::Id {
 /// shared, a tick ten times a second (a picture the pace held back still goes out).
 pub fn subscription(app: &App) -> iced::Subscription<Message> {
     let Screen::Notebook(s) = &app.screen else { return iced::Subscription::none() };
-    let Some(p) = &s.web else { return iced::Subscription::none() };
+    // A stroke shown over a page (the owner's, a guest's) goes once its picture has it: a redraw then.
+    let tail = s.web.as_ref().and_then(|p| p.marking.as_ref()).is_some_and(|m| m.tail.showing(TAIL)) || app.shared.viewer.as_ref().and_then(|v| v.marking.as_ref()).is_some_and(|m| m.tail.showing(crate::shared_page::TAIL));
+    let ticks = || iced::Subscription::run(share_ticks).map(|_| wm(Msg::Tick));
+    let Some(p) = &s.web else { return if tail { ticks() } else { iced::Subscription::none() } };
     let news = super::subscription().map(|_| wm(Msg::Changed));
-    match p.sharing {
-        Some(_) => iced::Subscription::batch([news, iced::Subscription::run(share_ticks).map(|_| wm(Msg::Tick))]),
-        None => news,
+    match p.sharing.is_some() || tail {
+        true => iced::Subscription::batch([news, ticks()]),
+        false => news,
     }
 }
 
@@ -530,7 +675,7 @@ pub fn view<'a>(app: &'a App, p: &'a Pane) -> Element<'a, Message> {
         (Ok(_), Some(s)) if no_pictures(p.loaded_at.map(|t| t.elapsed()), s.frame.is_some()) => missing(p, tr("Der Browser dieses Systems gibt kein Bild der Seite").into()),
         (Ok(v), Some(s)) => {
             // A field a guest tapped is theirs: the owner's keyboard stays away.
-            let page = Element::from(Page { view: v, frame: s.frame, cursor: s.cursor, editable: s.editable && v.owners_focus() });
+            let page = Element::from(Page { view: v, frame: s.frame, cursor: s.cursor, editable: s.editable && v.owners_focus(), marking: p.marking.is_some(), tail: p.tail(), card: &p.card });
             let page = container(page).id(page_id());
             if p.snip { stack![page, Element::from(Snip { from: None }), snip_hint()].into() } else { page.into() }
         }
@@ -540,6 +685,11 @@ pub fn view<'a>(app: &'a App, p: &'a Pane) -> Element<'a, Message> {
     // Photographing the whole page, downloading a PDF: how far (into.rs).
     let card = match super::into::chip(p) {
         Some(chip) => stack![card, chip].into(),
+        None => card,
+    };
+    // Marking: its strip floats over the page's bottom (the page keeps its size).
+    let card = match marking(p) {
+        Some(strip) => stack![card, strip].into(),
         None => card,
     };
     // Typing an address: the recent pages that fit, over the top of the page.
@@ -709,6 +859,42 @@ fn list_panel<'a>(app: &'a App, p: &'a Pane) -> Option<Element<'a, Message>> {
     Some(container(opaque(panel)).padding(Padding { top: 4.0, right: 12.0, bottom: 12.0, left: 12.0 }).width(Length::Fill).align_x(Alignment::End).into())
 }
 
+/// While marking: how (marker, pen, laser), the colour, "Alle löschen", end — a strip floating
+/// over the page's bottom (Android's), [`PILL`] wide, [`PILL_ROOM`] from the bottom.
+fn marking<'a>(p: &'a Pane) -> Option<Element<'a, Message>> {
+    let m = p.marking.as_ref()?;
+    let strip = strip_of(m.drawing.kind, m.drawing.colour, tr("Alle löschen"), |k| wm(Msg::MarkKind(k)), |c| wm(Msg::MarkColour(c)), wm(Msg::ClearMarks), wm(Msg::Mark(false)), &id, Length::Fixed(PILL.width));
+    Some(container(opaque(strip)).align_bottom(Length::Fill).center_x(Length::Fill).padding(Padding { bottom: PILL_ROOM - PILL.height, ..Padding::ZERO }).into())
+}
+
+/// The floating marking strip's size (px) and how far its top is above the card's bottom.
+const PILL: Size = Size::new(448.0, 44.0);
+const PILL_ROOM: f32 = 60.0;
+
+/// The marking strip (the owner's and a guest's): kinds, colours, clear, end; ids from `id_of`
+/// ("mark-marker", "mark-colour-0", "mark-clear", "mark-end" …), `width` wide.
+#[allow(clippy::too_many_arguments)]
+pub fn strip_of<'a, M: Clone + 'a>(kind: MarkKind, colour: u32, clear: &'a str, on_kind: impl Fn(MarkKind) -> M, on_colour: impl Fn(u32) -> M, on_clear: M, on_end: M, id_of: &dyn Fn(&str) -> iced::widget::Id, width: Length) -> Element<'a, M> {
+    let mut r = row![].spacing(2).align_y(Alignment::Center);
+    for (k, g, label) in [(MarkKind::Marker, Glyph::Marker, tr("Marker")), (MarkKind::Pen, Glyph::Pen, tr("Stift")), (MarkKind::Laser, Glyph::Laser, tr("Laser"))] {
+        r = r.push(widgets::tip(container(ui::tool(g, k == kind, true).on_press(on_kind(k))).id(id_of(&format!("mark-{}", k.name()))), label));
+    }
+    r = r.push(ui::bar_divider());
+    for (i, c) in webmark::COLOURS.iter().enumerate() {
+        r = r.push(container(ui::swatch(mark_colour(*c), *c == colour).on_press(on_colour(*c))).id(id_of(&format!("mark-colour-{i}"))));
+    }
+    r = r.push(ui::bar_divider());
+    r = r.push(widgets::tip(container(ui::tool(Glyph::Trash, false, true).on_press(on_clear)).id(id_of("mark-clear")), clear));
+    r = r.push(Space::new().width(Length::Fill));
+    r = r.push(widgets::tip(container(ui::tool(Glyph::Close, false, true).on_press(on_end)).id(id_of("mark-end")), tr("Markieren beenden")));
+    container(r).padding([3, 6]).width(width).style(ui::bar_style(24.0)).into()
+}
+
+/// A mark's colour (0xAARRGGBB) for iced.
+pub fn mark_colour(c: u32) -> Color {
+    Color::from_rgb8((c >> 16) as u8, (c >> 8) as u8, c as u8)
+}
+
 /// What the page asked to open outside n0te, while it waits for the owner's word: "Die Seite
 /// möchte … öffnen / herunterladen", Nein / Öffnen (one at a time).
 fn ask<'a>(p: &'a Pane) -> Element<'a, Message> {
@@ -801,6 +987,8 @@ fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>, badge: Op
             widgets::tip(container(shown).padding([0, 4]).width(Length::Fill).id(id("address")), tr("Adresse oder Suche eingeben"))
         }
     };
+    // Marking with the pen (on: the strip under the bar).
+    let mark = tool(Glyph::Marker, tr("Markieren"), "mark", ok.then_some(Msg::Mark(p.marking.is_none())), p.marking.is_some());
     // Into the notes: opens its menu below it.
     let notes = widgets::tip(container(widgets::anchored(ui::tool(Glyph::Camera, p.tools.is_some(), ok).on_press_maybe(ok.then_some(wm(Msg::Pressed))), |r| wm(Msg::Tools(Some(r))))).id(id("notes")), tr("In die Notizen"));
     // Shared: the small badge after the address (a click: guests may type, stop sharing).
@@ -815,6 +1003,7 @@ fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>, badge: Op
         address,
         badge,
         tool(Glyph::Plus, tr("Neuer Tab"), "new-tab", ok.then_some(Msg::NewTab), false),
+        mark,
         notes,
         // With guests to share it with: "Mit Gästen teilen" (Android's place, after the notes).
         share.map_or_else(|| Space::new().into(), |on| Element::from(container(crate::shared_page::share_button(on, wm(Msg::Share))).id(id("share")))),
@@ -966,12 +1155,19 @@ pub fn no_pictures(loaded_for: Option<std::time::Duration>, has_frame: bool) -> 
     !has_frame && loaded_for.is_some_and(|d| d >= FRAME_WAIT)
 }
 
-/// The page's picture, taking the pane's input into the page.
+/// The page's picture, taking the pane's input into the page — or, while marking, the mouse's
+/// drags as marks (a finger still scrolls, nothing is clicked), with the newest part of the
+/// stroke drawn over the picture at once.
 struct Page<'a> {
     view: &'a WebView,
     frame: Option<Frame>,
     cursor: Cursor,
     editable: bool,
+    marking: bool,
+    /// The stroke being drawn's newest points (page px), its kind and colour.
+    tail: Option<(Vec<[f32; 2]>, MarkKind, u32)>,
+    /// Where the card is (window), told when it is drawn.
+    card: &'a std::cell::Cell<Rectangle>,
 }
 
 #[derive(Default)]
@@ -1057,6 +1253,9 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
         let st = tree.state.downcast_mut::<PageState>();
         let b = layout.bounds();
         let send = |i: WebInput| self.view.input(i);
+        if self.marking && self.mark(st, event, b, cursor, shell) {
+            return;
+        }
         let held = mods(st.mods);
         match event {
             Event::Keyboard(keyboard::Event::ModifiersChanged(m)) => st.mods = *m,
@@ -1150,7 +1349,8 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
             Event::Touch(iced::touch::Event::FingerLifted { id, position }) => {
                 let Some((_, start, _, moving)) = st.finger.filter(|f| f.0 == *id) else { return };
                 st.finger = None;
-                if !moving {
+                // (Marking: a finger scrolls only, it never clicks.)
+                if !moving && !self.marking {
                     let (x, y) = Self::at(b, start);
                     send(WebInput::Pointer { phase: Phase::Down, x, y, button: Button::Left, mods: Mods::NONE });
                     send(WebInput::Pointer { phase: Phase::Up, x, y, button: Button::Left, mods: Mods::NONE });
@@ -1204,6 +1404,9 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
         if !cursor.is_over(layout.bounds()) {
             return mouse::Interaction::None;
         }
+        if self.marking {
+            return mouse::Interaction::Crosshair;
+        }
         match self.cursor {
             Cursor::Pointer => mouse::Interaction::Pointer,
             Cursor::Text => mouse::Interaction::Text,
@@ -1224,6 +1427,85 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
             let m = 6.0;
             let ring = Rectangle { x: b.x - m, y: b.y - m, width: b.width + 2.0 * m, height: b.height + 2.0 * m };
             renderer.fill_quad(renderer::Quad { bounds: ring, border: Border { color: theme::p().chrome, width: m, radius: (RADIUS + m).into() }, ..Default::default() }, Color::TRANSPARENT);
+        }
+        self.card.set(b);
+        // The stroke being drawn, at once (the page's picture follows).
+        if let Some((pts, kind, colour)) = &self.tail {
+            draw_tail(renderer, b, pts, *kind, *colour);
+        }
+    }
+}
+
+/// A stroke's newest points (page px) over the page card at `b`, as the page draws marks.
+pub fn draw_tail(renderer: &mut iced::Renderer, b: Rectangle, pts: &[[f32; 2]], kind: MarkKind, colour: u32) {
+    draw_tail_scaled(renderer, b, pts, 1.0, 1.0, kind, colour);
+}
+
+/// The same for a page shown `kx` × `ky` px per page px (a guest's picture).
+pub fn draw_tail_scaled(renderer: &mut iced::Renderer, b: Rectangle, pts: &[[f32; 2]], kx: f32, ky: f32, kind: MarkKind, colour: u32) {
+    use iced::advanced::graphics::geometry::Renderer as _;
+    use iced::widget::canvas;
+    let Some(first) = pts.first() else { return };
+    let path = canvas::Path::new(|p| {
+        p.move_to(Point::new(first[0] * kx, first[1] * ky));
+        // (A lone point: a dot.)
+        p.line_to(Point::new(first[0] * kx + 0.01, first[1] * ky));
+        for q in &pts[1..] {
+            p.line_to(Point::new(q[0] * kx, q[1] * ky));
+        }
+    });
+    let c = mark_colour(colour);
+    // (As wide as the page draws it, shown at its size here.)
+    let k = (kx + ky) / 2.0;
+    let line = |w: f32, a: f32| canvas::Stroke::default().with_color(Color { a, ..c }).with_width((w * k).max(1.0)).with_line_cap(canvas::LineCap::Round).with_line_join(canvas::LineJoin::Round);
+    let mut frame = canvas::Frame::new(renderer, b.size());
+    if kind == MarkKind::Laser {
+        frame.stroke(&path, line(kind.width() * 3.2, 0.25));
+    }
+    frame.stroke(&path, line(kind.width(), kind.opacity()));
+    let geometry = frame.into_geometry();
+    renderer.with_layer(b, |r| r.with_translation(iced::Vector::new(b.x, b.y), |r| r.draw_geometry(geometry)));
+}
+
+impl Page<'_> {
+    /// While marking: the mouse's press, drag and lift on the page are a mark (the wheel and a
+    /// finger still scroll); Esc ends marking. True when the event was the mark's.
+    fn mark(&self, st: &mut PageState, event: &Event, b: Rectangle, cursor: mouse::Cursor, shell: &mut Shell<'_, Message>) -> bool {
+        let at = |p: Point| Self::at(b, p);
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(btn)) => {
+                let Some(pos) = cursor.position_over(b) else { return false };
+                if *btn == mouse::Button::Left {
+                    st.pressed = Some(Button::Left);
+                    let (x, y) = at(pos);
+                    shell.publish(wm(Msg::Draw(Phase::Down, x, y)));
+                }
+                // (Other buttons: nothing, no menu.)
+                shell.capture_event();
+                true
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                if st.pressed.is_some() {
+                    let (x, y) = at(*position);
+                    shell.publish(wm(Msg::Draw(Phase::Move, x, y)));
+                    shell.capture_event();
+                }
+                // (Hovering: not into the page either.)
+                true
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) if st.pressed.is_some() => {
+                st.pressed = None;
+                let (x, y) = at(cursor.position().unwrap_or(b.position()));
+                shell.publish(wm(Msg::Draw(Phase::Up, x, y)));
+                shell.capture_event();
+                true
+            }
+            Event::Keyboard(keyboard::Event::KeyPressed { key: IKey::Named(Named::Escape), .. }) => {
+                shell.publish(wm(Msg::Mark(false)));
+                shell.capture_event();
+                true
+            }
+            _ => false,
         }
     }
 }
@@ -1370,6 +1652,51 @@ impl App {
         }
     }
 
+    /// A guest's mark for the page shared in notebook `nb` (from the sync service: guests with
+    /// write rights only): into the page while it is shared there, as that guest's.
+    pub(crate) fn guest_mark(&mut self, nb: &str, guest: &str, mark: WebMark) {
+        if self.guests.iter().any(|g| g.device == guest && g.notebook == nb && !g.write) {
+            return;
+        }
+        let Screen::Notebook(s) = &mut self.screen else { return };
+        let Some(p) = s.web.as_mut().filter(|p| p.sharing.as_ref().is_some_and(|sh| sh.sharer.notebook == nb)) else { return };
+        p.guest_mark(guest, mark);
+    }
+
+    /// The pen while the web page is being marked (n0te Tablet: Windows, the iPad): a stroke that
+    /// goes down on the page card is a mark (its moves and lift too). None: not the page's.
+    pub(crate) fn web_pen(&mut self, e: &crate::tablet::pen::PenEvent) -> Option<Task<Message>> {
+        use crate::tablet::pen::Phase as P;
+        let Screen::Notebook(s) = &mut self.screen else { return None };
+        let p = s.web.as_mut()?;
+        let m = p.marking.as_ref()?;
+        let card = p.card.get();
+        let at = |x: f32, y: f32| (x - card.x, y - card.y);
+        match e.phase {
+            P::Down => {
+                let s0 = e.last()?;
+                if !card.contains(Point::new(s0.x, s0.y)) {
+                    return None;
+                }
+                let (x, y) = at(s0.x, s0.y);
+                p.draw(Phase::Down, x, y);
+            }
+            P::Move | P::Up if m.drawing.drawing() => {
+                for s0 in &e.samples {
+                    let (x, y) = at(s0.x, s0.y);
+                    p.draw(Phase::Move, x, y);
+                }
+                if e.phase == P::Up {
+                    let (x, y) = e.last().map_or((0.0, 0.0), |s0| at(s0.x, s0.y));
+                    p.draw(Phase::Up, x, y);
+                }
+            }
+            P::Cancel if m.drawing.drawing() => p.draw_cancel(),
+            _ => return None,
+        }
+        Some(Task::none())
+    }
+
     pub(crate) fn guest_input(&mut self, nb: &str, guest: &str, input: WebInput) {
         if self.guests.iter().any(|g| g.device == guest && g.notebook == nb && !g.write) {
             return;
@@ -1460,6 +1787,17 @@ impl App {
                 }
             }
             Msg::Changed => {
+                // Another address (also within the page): its marks go.
+                if let Some(v) = view {
+                    let url = v.url();
+                    if url != p.marks_url {
+                        p.marks_url = url;
+                        v.clear_marks();
+                        if let Some(m) = p.marking.as_mut() {
+                            m.cancel();
+                        }
+                    }
+                }
                 // Clicks that asked for a new window: new tabs (after the rest is done).
                 let fresh = view.map(|v| v.take_new_tabs()).unwrap_or_default();
                 // Links and downloads the page asks to hand to the system: at once only after
@@ -1497,6 +1835,32 @@ impl App {
                 }
             }
             Msg::Tick => p.tick(),
+            Msg::Mark(on) => {
+                p.tools = None;
+                if on && view.is_some() {
+                    let (kind, colour) = p.mark_look;
+                    p.marking = Some(Marking::new(kind, colour));
+                    p.snip = false;
+                    p.editing = None;
+                } else if !on {
+                    p.draw_cancel();
+                    p.marking = None;
+                }
+            }
+            Msg::MarkKind(k) => {
+                p.mark_look.0 = k;
+                if let Some(m) = p.marking.as_mut() {
+                    m.drawing.kind = k;
+                }
+            }
+            Msg::MarkColour(c) => {
+                p.mark_look.1 = c;
+                if let Some(m) = p.marking.as_mut() {
+                    m.drawing.colour = c;
+                }
+            }
+            Msg::ClearMarks => view.into_iter().for_each(|v| v.clear_marks()),
+            Msg::Draw(phase, x, y) => p.draw(phase, x, y),
             // The owner's word on what the page asked to open.
             Msg::Outside(yes) => {
                 if let Some(o) = p.asks.pop_front()

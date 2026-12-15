@@ -520,3 +520,75 @@ fn after_a_whole_picture_a_guest_gets_only_the_changed_parts_and_an_older_one_wh
     wait_event(&owner_events, "whole pictures only", |e| matches!(e, Event::WebWhole { on: true, .. }));
     wait_event(&owner_events, "parts again once it left", |e| matches!(e, Event::WebWhole { on: false, .. }));
 }
+
+/// A stroke's points (page px), the way the apps send them.
+fn mark(stroke: u32, points: Vec<[f32; 2]>, done: bool) -> n0te_core::webmark::WebMark {
+    n0te_core::webmark::WebMark::Draw { stroke, kind: n0te_core::webmark::MarkKind::Marker, colour: n0te_core::webmark::COLOURS[0], points, done }
+}
+
+#[test]
+fn a_writers_marks_reach_the_owner_inside_the_page_and_a_readers_dont() {
+    use n0te_core::webmark::WebMark;
+    let (ro, rw, rr) = (root("mark-o"), root("mark-w"), root("mark-r"));
+    let owner = engine(&ro, "Laptop");
+    let nb = notebook(&ro, "Lernen");
+    let owner_events = owner.events().unwrap();
+    let writer = engine(&rw, "Mia");
+    let reader = pushy_guest(&rr, "Ben");
+    writer.join(&owner.create_invite(&nb, Role::ReadWrite, 0).unwrap()).unwrap();
+    reader.join(&owner.create_invite(&nb, Role::Read, 0).unwrap()).unwrap();
+    wait("both guests in", || owner.status().guests.len() == 2);
+    // Nothing shared: a mark can't go.
+    assert!(!writer.web_mark(&nb, mark(1, vec![[1.0, 1.0]], false)));
+    owner.web_share(&nb, Some(page()));
+    wait("the writer hears of the page", || writer.web_shared(&nb).is_some());
+    wait("the reader too", || reader.web_shared(&nb).is_some());
+
+    // The writer marks (a point beside the page: inside it), then lifts.
+    assert!(writer.web_mark(&nb, mark(1, vec![[10.0, 20.0], [5000.0, -3.0]], false)));
+    let e = wait_event(&owner_events, "the writer's mark", |e| matches!(e, Event::WebMark { .. }));
+    assert!(matches!(&e, Event::WebMark { notebook, guest, mark: WebMark::Draw { stroke: 1, points, done: false, .. } } if *notebook == nb && *guest == writer.node_id() && *points == vec![[10.0, 20.0], [1599.0, 0.0]]), "{e:?}");
+    writer.web_mark(&nb, mark(1, vec![], true));
+    wait_event(&owner_events, "the end of the stroke", |e| matches!(e, Event::WebMark { mark: WebMark::Draw { done: true, .. }, .. }));
+    writer.web_mark(&nb, WebMark::Clear);
+    wait_event(&owner_events, "the writer clears its marks", |e| matches!(e, Event::WebMark { mark: WebMark::Clear, .. }));
+    // Nothing to say: dropped.
+    writer.web_mark(&nb, mark(2, vec![], false));
+    none_of(&owner_events, "an empty piece", |e| matches!(e, Event::WebMark { .. }));
+
+    // The reader may not mark (its engine is told to send anyway).
+    assert!(reader.web_mark(&nb, mark(1, vec![[1.0, 1.0]], true)));
+    none_of(&owner_events, "the reader's mark", |e| matches!(e, Event::WebMark { .. }));
+
+    // A flood: no more than the allowance (marks count as input).
+    for i in 0..400 {
+        writer.web_mark(&nb, mark(10 + i, vec![[1.0, 1.0]], true));
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    let came = owner_events.try_iter().filter(|e| matches!(e, Event::WebMark { .. })).count();
+    assert!((100..=n0te_core::webshare::INPUTS_PER_S as usize * 3).contains(&came), "at most the allowance: {came}");
+
+    // Stopped: marks go nowhere.
+    owner.web_share(&nb, None);
+    wait("off at the writer", || writer.web_shared(&nb).is_none());
+    assert!(!writer.web_mark(&nb, mark(3, vec![[1.0, 1.0]], true)));
+}
+
+#[test]
+fn a_laptop_guests_mark_reaches_the_tablet_that_shares() {
+    let (rl, rt, rg) = (root("markrel-l"), root("markrel-t"), root("markrel-g"));
+    let laptop = engine(&rl, "Laptop");
+    let tablet = engine(&rt, "Tablet");
+    pair(&laptop, &tablet);
+    let nb = notebook(&rl, "Seminar");
+    wait("the tablet has the notebook", || Library::open(&rt).ok().is_some_and(|l| l.load_notebook(&nb).is_ok()));
+    let guest = engine(&rg, "Mia");
+    let tablet_events = tablet.events().unwrap();
+    guest.join(&laptop.create_invite(&nb, Role::ReadWrite, 0).unwrap()).unwrap();
+    wait("the tablet sees the laptop's guest", || tablet.status().guests.len() == 1);
+    tablet.web_share(&nb, Some(page()));
+    wait("the guest hears of the tablet's page", || guest.web_shared(&nb).is_some());
+    assert!(guest.web_mark(&nb, mark(4, vec![[100.0, 200.0]], true)));
+    let e = wait_event(&tablet_events, "the guest's mark at the tablet", |e| matches!(e, Event::WebMark { .. }));
+    assert!(matches!(&e, Event::WebMark { guest: g, mark: n0te_core::webmark::WebMark::Draw { stroke: 4, points, done: true, .. }, .. } if *g == guest.node_id() && *points == vec![[100.0, 200.0]]), "{e:?}");
+}

@@ -3147,6 +3147,7 @@ impl Inner {
                     Ok(Live::Cancel { notebook, sheet, stroke }) => (self.emit)(Event::LiveCancel { device: guest, notebook, sheet, stroke }),
                     Ok(Live::Erase { notebook, sheet, ids, dabs }) => (self.emit)(Event::LiveErase { device: guest, notebook, sheet, ids, dabs }),
                     Ok(Live::WebInput { notebook, id, input }) => self.on_relayed_web_input(s, guest, notebook, id, input),
+                    Ok(Live::WebMark { notebook, id, mark }) => self.on_relayed_web_mark(s, guest, notebook, id, mark),
                     _ => {}
                 }
             }
@@ -3240,6 +3241,7 @@ impl Inner {
             Live::Household { devices } if matches!(s.kind, Kind::Guest { .. }) => self.on_household(s, devices),
             Live::WebState { notebook, id, typing, field, typist } if s.kind.covers(&notebook) && !matches!(s.kind, Kind::Guest { .. }) => self.on_web_state(s, notebook, id, typing, field, typist),
             Live::WebTake { notebook, id, tiles } if s.kind.covers(&notebook) && matches!(s.kind, Kind::Guest { .. }) => self.on_web_take(s, notebook, id, tiles),
+            Live::WebMark { notebook, id, mark } if s.kind.covers(&notebook) => self.on_web_mark(s, notebook, id, mark),
             _ => {}
         }
     }

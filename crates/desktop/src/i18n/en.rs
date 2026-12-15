@@ -1628,6 +1628,9 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("1 Seite eingefügt", "1 page inserted"),
     ("{} Seiten eingefügt", "{} pages inserted"),
     ("{} Seiten eingefügt · die Seite war länger, der Rest fehlt", "{} pages inserted · the page was longer, the rest is left out"),
+    // pkg M
+    ("Markieren beenden", "Stop marking"),
+    ("Meine löschen", "Clear mine"),
     // lead: the browser from "+", the address bar (0.49.2)
     ("Adresse oder Suche", "Address or search"),
     ("Adresse oder Suche eingeben", "Type an address or a search"),
