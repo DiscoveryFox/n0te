@@ -77,11 +77,12 @@ pub enum Glyph {
     Picture,
     NewFolder,
     Cast,
+    WebPage,
 }
 
 impl Glyph {
     /// Every glyph, in the Android app's order.
-    pub const ALL: [Glyph; 72] = [
+    pub const ALL: [Glyph; 73] = [
         Glyph::Bucket,
         Glyph::Loupe,
         Glyph::ArrowLeft,
@@ -154,6 +155,7 @@ impl Glyph {
         Glyph::Picture,
         Glyph::NewFolder,
         Glyph::Cast,
+        Glyph::WebPage,
     ];
 
     /// The Android name (`ARROW_LEFT`).
@@ -348,6 +350,15 @@ impl Glyph {
                 Arc { x: -5.0, y: 11.0, w: 16.0, h: 16.0, start: 270.0, sweep: 90.0 },
                 Circle { cx: 3.6, cy: 18.4, r: 1.2, fill: true },
             ],
+            // A web page as a page of the notebook: a page with a globe at its corner.
+            Glyph::WebPage => vec![
+                l(&[11.5, 21.0, 4.0, 21.0, 4.0, 3.0, 17.0, 3.0, 17.0, 11.5]),
+                l(&[7.0, 8.0, 14.0, 8.0]),
+                l(&[7.0, 12.0, 11.0, 12.0]),
+                Circle { cx: 16.5, cy: 16.5, r: 5.0, fill: false },
+                Oval { x: 14.2, y: 11.5, w: 4.6, h: 10.0, dash: None },
+                l(&[11.5, 16.5, 21.5, 16.5]),
+            ],
             // A picture: a frame with hills and the sun.
             Glyph::Picture => vec![l(&[3.5, 5.5, 20.5, 5.5, 20.5, 18.5, 3.5, 18.5, 3.5, 5.5]), l(&[3.5, 16.5, 9.0, 11.0, 13.0, 15.0, 15.5, 12.5, 20.5, 17.0]), Circle { cx: 15.5, cy: 9.2, r: 1.6, fill: false }],
             // Swap the two panes: an arrow each way.
@@ -443,7 +454,7 @@ mod tests {
             let svg = g.svg();
             assert!(svg.starts_with("<svg") && svg.ends_with("</svg>") && !svg.contains("NaN"), "{g:?}");
         }
-        assert_eq!(names.len(), 72);
+        assert_eq!(names.len(), 73);
         assert_eq!(Glyph::ArrowLeft.name(), "ARROW_LEFT");
         assert_eq!(Glyph::Pdf.name(), "PDF");
     }

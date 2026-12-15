@@ -193,7 +193,11 @@ fn a_web_page_from_plus_runs_on_its_page_takes_mouse_and_keys_the_pen_writes_and
     if let Some(path) = std::env::var_os("N0TE_WEBPAGE_SHOT") {
         h.screenshot(path);
     }
-    // Its bar above it (the pen taps it, as a finger would: no ink there).
+    // Its bar above it, all of it in view (the page shown whole below it).
+    let bar = h.bounds_of(webpages::id("full")).expect("the bar");
+    let r = on_screen(&h, &p);
+    assert!(bar.y >= open(&h).camera.origin.y && bar.y + bar.height <= r.y + 1.0, "the bar above the page, in view: {bar:?} over {r:?}");
+    // (The pen taps it, as a finger would: no ink there.)
     for what in ["back", "forward", "reload", "full", "more"] {
         let b = h.bounds_of(webpages::id(what)).unwrap_or_else(|| panic!("{what} on the page's bar"));
         let mid = Point::new(b.x + b.width / 2.0, b.y + b.height / 2.0);
@@ -218,10 +222,10 @@ fn a_web_page_from_plus_runs_on_its_page_takes_mouse_and_keys_the_pen_writes_and
     h.finger_up(1, Point::new(a.x, a.y + 300.0));
     wait(&mut h, "a finger scrolling the page", |h| state(h, &p.sheet_id).title.ends_with("y=0"));
     assert_eq!(open(&h).camera, cam, "the notebook stayed");
-    // A finger on the desk beside it (clear of the "+" beside the row): the keyboard is the
-    // notebook's again.
+    // A finger on the desk above it (clear of its bar and of the "+" beside the row): the
+    // keyboard is the notebook's again.
     let r = on_screen(&h, &p);
-    h.tap(Point::new(r.x - 30.0, r.y + 5.0));
+    h.tap(Point::new(r.x + 20.0, r.y - 20.0));
     assert!(open(&h).pages.webs.focus().is_none());
     assert_eq!(open(&h).camera, cam, "the notebook stayed");
 
