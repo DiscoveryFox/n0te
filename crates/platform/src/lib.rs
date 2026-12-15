@@ -14,6 +14,7 @@
 //! Linux behaviour is exactly what n0te did before this crate existed.
 
 pub mod autostart;
+pub mod clipboard;
 pub mod diag;
 pub mod fs;
 pub mod ipc;

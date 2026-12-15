@@ -158,6 +158,8 @@ pub enum Msg {
     Snipped(std::sync::Arc<Result<Snipped, String>>, bool),
     /// "Als Bild speichern" in the toast after a cut-out.
     SavePicture,
+    /// The last cut-out onto an own device's clipboard (its id), through n0te-sync.
+    SendPicture(String),
 }
 
 /// A cut-out made ([`crate::snip`]): as PNG (system clipboard, file) and JPEG (n0te's paste),
@@ -972,6 +974,17 @@ impl App {
                 if let Some(png) = self.tablet.snipped.take() {
                     self.save_picture(&png);
                 }
+            }
+            Msg::SendPicture(device) => {
+                let Some(png) = self.tablet.snipped.clone() else { return Task::none() };
+                let name = self.devices.iter().find(|d| d.id == device).map(|d| d.name.clone()).unwrap_or_default();
+                // n0te-sync reads it from a file only this user can open (the runtime folder).
+                let path = n0te_platform::paths::runtime_dir().join("n0te-senden.png");
+                let sent = std::fs::write(&path, &png).map_err(|e| e.to_string()).and_then(|_| crate::live::request(&["clip", &device, &path.to_string_lossy()]));
+                self.say(match sent {
+                    Ok(_) => crate::i18n::trf("An {} gesendet · dort in der Zwischenablage", &[&name]),
+                    Err(e) => crate::i18n::trf("Senden ging nicht: {}", &[&e]),
+                });
             }
             Msg::Frame => self.tablet_frame(),
             Msg::Ruler(on) => self.set_ruler(on),

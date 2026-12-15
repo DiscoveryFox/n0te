@@ -686,10 +686,19 @@ fn updates(app: &App) -> Element<'_, Message> {
     if let Status::Ready(v) = &app.update {
         actions = actions.push(ui::btn(&trf("Version {} installieren", &[v]), Kind::Primary).on_press(Message::UpdateNow));
     }
+
     card(
         tr("Updates"),
         Some(tr("Neue Versionen laden sich von GitHub und installieren sich beim nächsten Start.")),
-        container(column![auto, actions, text(state).size(13).font(theme::meta_font()).color(if failed { p().accent } else { p().muted })].spacing(14)).padding([10, 16]),
+        container({
+            let mut c = column![auto, actions, text(state).size(13).font(theme::meta_font()).color(if failed { p().accent } else { p().muted })].spacing(14);
+            // What the update found brings (every version it skips too).
+            if matches!(app.update, Status::Ready(_) | Status::Available(..)) && !crate::updater::notes().is_empty() {
+                c = c.push(column![theme::caption(tr("Was ist neu")), crate::library::update_notes()].spacing(8));
+            }
+            c
+        })
+        .padding([10, 16]),
     )
 }
 

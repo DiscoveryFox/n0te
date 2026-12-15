@@ -55,6 +55,8 @@ pub enum FfiSyncEvent {
     ScreenshotRequest { device: String },
     /// A picture another device sent (JPEG).
     Screenshot { device: String, image: Vec<u8> },
+    /// An own device sent a picture (PNG) for the clipboard here ("Senden").
+    Clip { device: String, name: String, png: Vec<u8> },
     /// Another device is erasing: strokes it hid, area-eraser dabs as x, y, r triples.
     LiveErase { device: String, notebook: String, sheet: String, ids: Vec<String>, dabs: Vec<f32> },
     /// A laser pointer moving: samples as x, y, t (ms) triples since the last one, `down` false
@@ -228,6 +230,7 @@ fn event(e: Event) -> FfiSyncEvent {
         Event::LatexRequest { device, id, .. } => FfiSyncEvent::LatexRequest { device, id },
         Event::LatexResult { device, id, latex, engine, error } => FfiSyncEvent::LatexResult { device, id, latex, engine, error },
         Event::Screenshot { device, image } => FfiSyncEvent::Screenshot { device, image },
+        Event::Clip { device, name, png } => FfiSyncEvent::Clip { device, name, png },
         Event::LiveErase { device, notebook, sheet, ids, dabs } => FfiSyncEvent::LiveErase { device, notebook, sheet, ids, dabs: dabs.iter().flatten().copied().collect() },
         Event::LiveCancel { device, notebook, sheet, stroke } => FfiSyncEvent::LiveCancel { device, notebook, sheet, stroke },
         Event::Laser { device, notebook, sheet, who, samples, down, guest } => FfiSyncEvent::Laser { device, notebook, sheet, who, samples: samples.iter().flatten().copied().collect(), down, guest },
@@ -359,6 +362,10 @@ impl SyncEngine {
     /// Handwriting (PNG) to LaTeX, read on the laptop: the answer arrives as `LatexResult`.
     pub fn request_latex(&self, device: String, id: u64, png: Vec<u8>) -> R<()> {
         self.with(|e| Ok(e.request_latex(&device, id, &png)?))
+    }
+    /// Puts a picture (PNG) on an own device's clipboard ("Senden" on a selection).
+    pub fn send_clip(&self, device: String, png: Vec<u8>) -> R<()> {
+        self.with(|e| Ok(e.send_clip(&device, &png)?))
     }
     /// Answers a screenshot request from an own device (JPEG of this app's screen).
     pub fn send_screenshot(&self, device: String, image: Vec<u8>) -> R<()> {

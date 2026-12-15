@@ -101,6 +101,8 @@ pub enum LiveEvent {
     /// As a guest: the owner (`device`) leads this view in `notebook` (`on`), or let go.
     Lead { device: String, notebook: String, on: bool },
     Revoked { notebook: String },
+    /// A picture from an own device went onto this computer's clipboard ("Senden" there).
+    Clip { name: String, ok: bool },
     /// A picture or PDF arrived after the page that shows it.
     Blob { id: String },
     /// As a guest: the connection to the notebook's owner came up / went down.
@@ -190,6 +192,7 @@ fn parse(line: &str) -> Option<LiveEvent> {
         "summoned" => LiveEvent::Summoned { device: s("device"), notebook: s("notebook"), sheet: s("sheet"), viewport: f4("viewport").unwrap_or_default() },
         "lead" => LiveEvent::Lead { device: s("device"), notebook: s("notebook"), on: v["on"].as_bool().unwrap_or(false) },
         "revoked" => LiveEvent::Revoked { notebook: s("notebook") },
+        "clip" => LiveEvent::Clip { name: s("name"), ok: v["ok"].as_bool().unwrap_or(false) },
         "blob" => LiveEvent::Blob { id: s("id") },
         "host" => LiveEvent::Host { notebook: s("notebook"), on: v["on"].as_bool().unwrap_or(false) },
         "error" => LiveEvent::Error { message: s("message") },
@@ -573,6 +576,9 @@ mod tests {
         assert_eq!(parse(r#"{"t":"web_frame","notebook":"n","id":7,"jpeg":"not base64!"}"#), None);
         let i = parse(r#"{"t":"web_input","notebook":"n","guest":"g","input":{"Text":"hallo"}}"#).unwrap();
         assert_eq!(i, LiveEvent::WebInput { notebook: "n".into(), guest: "g".into(), input: n0te_core::webshare::WebInput::Text("hallo".into()) });
+        // A picture from the tablet on the clipboard here (or not).
+        assert_eq!(parse(r#"{"t":"clip","device":"d","name":"Tablet","ok":true}"#), Some(LiveEvent::Clip { name: "Tablet".into(), ok: true }));
+        assert_eq!(parse(r#"{"t":"clip","name":"Tablet"}"#), Some(LiveEvent::Clip { name: "Tablet".into(), ok: false }));
     }
 
     #[test]

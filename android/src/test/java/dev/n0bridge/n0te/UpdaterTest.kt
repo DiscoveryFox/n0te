@@ -97,4 +97,24 @@ class UpdaterTest {
         assertEquals(listOf("" to listOf("Just text")), Updater.noteSections("Just text\n"))
         assertTrue(Updater.noteSections("").isEmpty())
     }
+
+    @Test fun anUpdateOverSeveralVersionsShowsWhatChangedInEach() {
+        val json = """
+        [
+          {"tag_name": "v0.49.0", "draft": false, "prerelease": false, "body": "### Fixed\n\n- Pictures turn in one piece",
+           "assets": [{"name": "n0te-v0.49.0-release.apk", "browser_download_url": "https://x/49", "url": "https://api/49", "size": 9}]},
+          {"tag_name": "v0.48.1", "draft": false, "prerelease": false, "body": "### Added\n\n- Tabs", "assets": []},
+          {"tag_name": "v0.48.0", "draft": false, "prerelease": false, "body": "### Added\n\n- Installed already",
+           "assets": [{"name": "n0te-v0.48.0-release.apk", "browser_download_url": "https://x/48", "url": "https://api/48", "size": 8}]}
+        ]
+        """.trimIndent()
+        val r = Updater.pick(json, "0.48.0", pre = false)!!
+        assertEquals("0.49.0", r.version)
+        val s = Updater.noteSections(r.notes)
+        assertEquals(listOf("Version 0.49.0", "Behoben", "Version 0.48.1", "Neu"), s.map { it.first })
+        assertEquals(listOf("Tabs"), s[3].second)
+        assertFalse(r.notes.contains("Installed already"))
+        // One version: its notes as they are.
+        assertEquals("### Fixed\n\n- Pictures turn in one piece", Updater.pick(json, "0.48.1", pre = false)!!.notes)
+    }
 }

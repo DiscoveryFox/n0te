@@ -21,5 +21,9 @@ fn main() -> iced::Result {
         n0te_desktop::set_start_link(link);
     }
     let import = arg.and_then(|a| n0te_desktop::file_arg(&a)).filter(|p| p.extension().is_some_and(|x| x == "n0te"));
+    // A .n0te file double-clicked while n0te runs: that window takes it in (no second one).
+    if import.as_ref().is_some_and(|p| n0te_desktop::handover::hand_over_file(n0te_desktop::Mode::Tablet, p)) {
+        return Ok(());
+    }
     n0te_desktop::run_as(n0te_desktop::Mode::Tablet, import)
 }

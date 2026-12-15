@@ -2553,13 +2553,54 @@ class NotebookActivity : ComponentActivity() {
         @Composable
         fun DialogPill(label: String, primary: Boolean = false, onClick: () -> Unit) = Btn(label, if (primary) BtnKind.PRIMARY else BtnKind.SECONDARY, onClick = onClick)
 
-        fun sendSelectionToLaptop() {
-            val dir = File(cacheDir, "share").apply { mkdirs() }
-            val f = File(dir, "n0te-auswahl.png")
+        /** Own devices to choose from for "Senden" (the selection as a picture, see [sendSelection]). */
+        var sendChoice by mutableStateOf<Pair<ByteArray, List<uniffi.n0te_ffi.FfiDevice>>?>(null)
+
+        /**
+         * "Senden": the selection as a picture onto another device's clipboard, through n0te-sync
+         * (Windows and Linux alike): one own device online → straight there; several → choose;
+         * none → n0bridge's way to the laptop as before.
+         */
+        fun sendSelection() {
             view.selectionPng { png ->
                 png ?: return@selectionPng
-                // Written on the I/O thread too.
-                N0te.background({ f.writeBytes(png) }) { r -> if (r.isSuccess) offerToLaptop(f) else flash("Konnte das Bild nicht ablegen") }
+                val online = SyncHub.devices.filter { it.online }
+                when {
+                    online.size == 1 -> sendClip(png, online[0])
+                    online.size > 1 -> sendChoice = png to online
+                    else -> {
+                        val dir = File(cacheDir, "share").apply { mkdirs() }
+                        val f = File(dir, "n0te-auswahl.png")
+                        // Written on the I/O thread too.
+                        N0te.background({ f.writeBytes(png) }) { r -> if (r.isSuccess) offerToLaptop(f) else flash("Konnte das Bild nicht ablegen") }
+                    }
+                }
+            }
+        }
+
+        fun sendClip(png: ByteArray, d: uniffi.n0te_ffi.FfiDevice) {
+            sendChoice = null
+            val e = SyncHub.engine ?: return flash("Sync läuft nicht")
+            N0te.background({ e.sendClip(d.id, png) }) { r ->
+                r.onSuccess { view.clearSelection(); flash("An ${d.name} gesendet · dort in der Zwischenablage") }
+                    .onFailure { flash("Senden an ${d.name} ging nicht: ${it.message}") }
+            }
+        }
+
+        /** "An welches Gerät?" — the own devices online, for [sendSelection]. */
+        @Composable
+        fun SendChoiceDialog() {
+            val (png, devices) = sendChoice ?: return
+            Dialog(onDismissRequest = { sendChoice = null }) {
+                N0teType {
+                    Column(Modifier.width(380.dp).panel().padding(22.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Caption("Senden")
+                        Heading("An welches Gerät?", 22.sp)
+                        Text("Das Bild landet dort in der Zwischenablage.", color = Ui.Muted, fontSize = 13.sp)
+                        devices.forEach { d -> MenuRow(d.name, null, { sendClip(png, d) }) }
+                        Row(Modifier.fillMaxWidth()) { Spacer(Modifier.weight(1f)); Btn("Abbrechen", BtnKind.QUIET) { sendChoice = null } }
+                    }
+                }
             }
         }
 
@@ -5086,6 +5127,7 @@ class NotebookActivity : ComponentActivity() {
         @Composable
         fun SelectionBar(modifier: Modifier) {
             @Suppress("UNUSED_VARIABLE") val t = tick
+            SendChoiceDialog()
             Row(
                 // In a narrow pane it scrolls sideways (it was cut off at the pane's edge).
                 modifier.padding(horizontal = 10.dp).bar(24f).horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
@@ -5094,7 +5136,7 @@ class NotebookActivity : ComponentActivity() {
                 // A coordinate system: edit it, or away with it.
                 view.selectedPlot()?.let { (sheetId, plot) ->
                     LabeledBtn(Glyph.PLOT, "Bearbeiten") { startGraph(sheetId, plot, false) }
-                    LabeledBtn(Glyph.LAPTOP, "Laptop") { sendSelectionToLaptop() }
+                    LabeledBtn(Glyph.LAPTOP, "Senden") { sendSelection() }
                     LabeledBtn(Glyph.TRASH, "Löschen") { view.deleteSelection() }
                     Divider()
                     IconBtn(Glyph.CHECK) { view.clearSelection() }
@@ -5108,7 +5150,7 @@ class NotebookActivity : ComponentActivity() {
                 LabeledBtn(Glyph.TRASH, "Löschen") { view.deleteSelection() }
                 // The selection's area as a picture: Bilder/n0te, then the share sheet.
                 LabeledBtn(Glyph.PICTURE, "Als Bild") { view.pictureOfSelection { bmp -> if (bmp == null) flash("Hier ist nichts für ein Bild") else savePicture({ SavePicture.png(bmp) }, "image/png") } }
-                LabeledBtn(Glyph.LAPTOP, "Laptop") { sendSelectionToLaptop() }
+                LabeledBtn(Glyph.LAPTOP, "Senden") { sendSelection() }
                 LabeledBtn(Glyph.TEXT, "LaTeX") { recognizeSelection() }
                 // Handwriting → text: read line by line, edited in a dialog, a text box in its place.
                 selection?.takeIf { !it.multi }?.let { sel -> LabeledBtn(Glyph.HEADING, "In Text") { selectionToText(sel) } }

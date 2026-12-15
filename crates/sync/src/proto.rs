@@ -168,6 +168,9 @@ pub enum Live {
     /// rights, only while that share is on, made safe with `n0te_core::webshare::for_guest`; the
     /// owner passes it to the own device that shares as a [`Live::Relay`].
     WebInput { notebook: String, id: u64, input: n0te_core::webshare::WebInput },
+    /// A picture for this device's clipboard ("Senden" on a selection, added after 0.48; own
+    /// devices only, older ones can't decode it and ignore it): PNG.
+    Clip { png: Vec<u8> },
 }
 
 /// A guest of the owner as its own devices hear of it ([`Live::Guests`]).

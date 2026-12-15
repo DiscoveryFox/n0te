@@ -111,6 +111,83 @@ fn pick_named(releases: &Value, current: &str, asset: impl Fn(&str) -> String) -
     best
 }
 
+/// What changed in every release after `current` up to `upto`, newest first: (version, its
+/// notes, GitHub Markdown). An update that skips versions shows all of them. Drafts and
+/// pre-releases never; releases without notes are left out.
+pub fn notes_between(releases: &Value, current: &str, upto: &str) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for r in releases.as_array().into_iter().flatten() {
+        if r["draft"].as_bool().unwrap_or(false) || r["prerelease"].as_bool().unwrap_or(false) {
+            continue;
+        }
+        let Some(version) = version_parts(r["tag_name"].as_str().unwrap_or_default()).map(|v| v.iter().map(u64::to_string).collect::<Vec<_>>().join(".")) else { continue };
+        let body = r["body"].as_str().unwrap_or_default().trim();
+        if body.is_empty() || !newer(&version, current) || newer(&version, upto) || out.iter().any(|(v, _)| *v == version) {
+            continue;
+        }
+        out.push((version, body.to_string()));
+    }
+    out.sort_by(|a, b| if newer(&a.0, &b.0) { std::cmp::Ordering::Less } else if newer(&b.0, &a.0) { std::cmp::Ordering::Greater } else { std::cmp::Ordering::Equal });
+    out
+}
+
+/// Release notes (GitHub Markdown) as (heading, items) for the update dialog, as on Android:
+/// "### Added" starts a section (its heading in German), every "- " line is an item and its
+/// wrapped lines join it; `**` and backticks go.
+pub fn sections(md: &str) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    let mut blank = true;
+    for raw in md.lines() {
+        let l = raw.trim();
+        if l.is_empty() {
+            blank = true;
+            continue;
+        }
+        if let Some(h) = l.strip_prefix('#') {
+            let h = h.trim_start_matches('#').trim();
+            let name = match h.to_lowercase().as_str() {
+                "added" => "Neu",
+                "changed" => "Geändert",
+                "fixed" => "Behoben",
+                "removed" => "Entfernt",
+                _ => h,
+            };
+            out.push((name.to_string(), Vec::new()));
+        } else {
+            if out.is_empty() {
+                out.push((String::new(), Vec::new()));
+            }
+            let items = &mut out.last_mut().expect("a section").1;
+            if let Some(item) = l.strip_prefix("- ").or_else(|| l.strip_prefix("* ")) {
+                items.push(item.trim().to_string());
+            } else if blank || items.is_empty() {
+                items.push(l.to_string());
+            } else if let Some(last) = items.last_mut() {
+                last.push(' ');
+                last.push_str(l);
+            }
+        }
+        blank = false;
+    }
+    out.into_iter().filter(|(_, items)| !items.is_empty()).map(|(h, items)| (h, items.into_iter().map(|i| i.replace("**", "").replace('`', "")).collect())).collect()
+}
+
+/// The notes of the update the last look found (see [`notes_between`]); empty before that.
+static NOTES: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(Vec::new());
+
+/// Keeps what changed up to `version` (the update just found) for the dialogs.
+#[cfg_attr(not(any(windows, target_os = "ios", target_os = "linux")), allow(dead_code))]
+fn remember(releases: &Value, version: &str) {
+    if let Ok(mut n) = NOTES.lock() {
+        *n = notes_between(releases, VERSION, version);
+    }
+}
+
+/// What changed in the update found (newest version first); empty when none is known.
+pub fn notes() -> Vec<(String, String)> {
+    NOTES.lock().map(|n| n.clone()).unwrap_or_default()
+}
+
 /// The SHA-256 of `file` in a SHA256SUMS.txt text ("<hex>  <name>" lines).
 pub fn sum_for(sums: &str, file: &str) -> Option<String> {
     sums.lines().find_map(|l| {
@@ -183,7 +260,10 @@ mod ipad {
             }
             let json: serde_json::Value = serde_json::from_str(&resp.text().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
             Ok(match pick_ipad(&json, VERSION) {
-                Some(rel) => Status::Available(rel.version, rel.page),
+                Some(rel) => {
+                    super::remember(&json, &rel.version);
+                    Status::Available(rel.version, rel.page)
+                }
                 None => Status::UpToDate,
             })
         };
@@ -269,6 +349,7 @@ mod win {
         }
         let json: serde_json::Value = serde_json::from_str(&resp.text().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let Some(rel) = pick(&json, VERSION, arch()) else { return Ok(Status::UpToDate) };
+        super::remember(&json, &rel.version);
         if !installed() {
             return Ok(Status::Available(rel.version, rel.page));
         }
@@ -434,6 +515,7 @@ mod lin {
         }
         let json: serde_json::Value = serde_json::from_str(&resp.text().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         let Some(rel) = pick_named(&json, VERSION, |v| linux_asset(&kind, v)) else { return Ok(Status::UpToDate) };
+        super::remember(&json, &rel.version);
         if kind == LinuxInstall::Package {
             return Ok(Status::Available(rel.version, rel.page));
         }
@@ -603,4 +685,36 @@ mod tests {
         assert_eq!(sum_for(sums, "n0te-0.33.0-windows-arm64-setup.exe").as_deref(), Some("bb22"));
         assert_eq!(sum_for(sums, "nope"), None);
     }
+
+    #[test]
+    fn an_update_shows_what_changed_in_every_version_it_brings() {
+        let releases = serde_json::json!([
+            {"tag_name": "v0.50.0", "body": "### Added\n\n- Later", "draft": false, "prerelease": false},
+            {"tag_name": "v0.49.0", "body": "### Fixed\n\n- Pictures turn in\n  one piece", "draft": false, "prerelease": false},
+            {"tag_name": "v0.49.1-rc1", "body": "### Added\n\n- Test", "draft": false, "prerelease": true},
+            {"tag_name": "v0.48.1", "body": "### Added\n\n- **Tabs** in `Browser`", "draft": false, "prerelease": false},
+            {"tag_name": "v0.48.0", "body": "### Added\n\n- Installed already", "draft": false, "prerelease": false},
+            {"tag_name": "v0.48.5", "body": "", "draft": false, "prerelease": false},
+            {"tag_name": "v0.48.9", "body": "draft", "draft": true, "prerelease": false},
+        ]);
+        let n = notes_between(&releases, "0.48.0", "0.49.0");
+        assert_eq!(n.iter().map(|(v, _)| v.as_str()).collect::<Vec<_>>(), ["0.49.0", "0.48.1"]);
+        assert_eq!(sections(&n[0].1), vec![("Behoben".to_string(), vec!["Pictures turn in one piece".to_string()])]);
+        assert_eq!(sections(&n[1].1), vec![("Neu".to_string(), vec!["Tabs in Browser".to_string()])]);
+        assert!(notes_between(&releases, "0.50.0", "0.50.0").is_empty());
+    }
+
+    #[test]
+    fn release_notes_read_like_the_android_dialog() {
+        let md = "Wishes after 0.48: tabs.\n\n### Added\n\n- One\n- Two that\n  wraps\n\n### Removed\n\n### Something\n\n* Three";
+        assert_eq!(
+            sections(md),
+            vec![
+                (String::new(), vec!["Wishes after 0.48: tabs.".to_string()]),
+                ("Neu".to_string(), vec!["One".to_string(), "Two that wraps".to_string()]),
+                ("Something".to_string(), vec!["Three".to_string()]),
+            ]
+        );
+    }
+
 }

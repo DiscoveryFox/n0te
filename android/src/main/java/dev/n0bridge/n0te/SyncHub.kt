@@ -216,6 +216,8 @@ object SyncHub : SyncListener {
                 }
                 // The laptop asks for a picture of n0te's screen (own devices only; testing).
                 is FfiSyncEvent.ScreenshotRequest -> sendScreenshot(event.device)
+                // A picture from an own device ("Senden" there): onto the clipboard here.
+                is FfiSyncEvent.Clip -> clipIn(event.name, event.png)
                 is FfiSyncEvent.LatexResult -> latexWaiting.remove(event.id.toLong())?.invoke(event.latex, event.engine, event.error)
                 // A picture that came after its page (a cut-out pasted elsewhere): shown at once.
                 is FfiSyncEvent.BlobArrived -> Images.arrived(event.id)
@@ -258,6 +260,18 @@ object SyncHub : SyncListener {
         }
         N0te.main.postDelayed({ latexWaiting.remove(id)?.invoke("", "", "Keine Antwort vom Laptop") }, 90_000)
         return true
+    }
+
+    /** A picture an own device sent ("Senden"): onto Android's clipboard (a content URI of the PNG). */
+    private fun clipIn(name: String, png: ByteArray) {
+        val f = java.io.File(java.io.File(app.cacheDir, "share").apply { mkdirs() }, "n0te-empfangen.png")
+        N0te.background({ f.writeBytes(png); androidx.core.content.FileProvider.getUriForFile(app, "${app.packageName}.files", f) }) { r ->
+            r.onSuccess { uri ->
+                val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newUri(app.contentResolver, "n0te", uri))
+                android.widget.Toast.makeText(app, "Bild von $name in der Zwischenablage", android.widget.Toast.LENGTH_SHORT).show()
+            }.onFailure { Log.w(N0te.TAG, "clip: ${it.message}") }
+        }
     }
 
     /** A picture of n0te's window as shown (PixelCopy), ≤ 1600 px wide, JPEG, to [device]. */

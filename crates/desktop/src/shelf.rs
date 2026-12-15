@@ -157,6 +157,8 @@ pub struct Shelf {
     pub pictures: crate::library::Pictures,
     /// The update dialog was answered for this version ("Später").
     pub update_asked: Option<String>,
+    /// "Was ist neu": the notes of the update found, in a dialog.
+    pub update_notes: bool,
     /// A narrow window: the sidebar (folded away there) is out over the notebooks.
     pub side_open: bool,
     /// A folder just made ("Neuer Ordner"): its path and its name as typed in its heading,
@@ -217,6 +219,8 @@ pub enum Msg {
     Pictures(crate::library::Pictures),
     /// The update dialog's "Später" (for this version).
     UpdateLater(String),
+    /// "Was ist neu" (the notes of the update found) shown or closed.
+    UpdateNotes(bool),
     /// A narrow window: the sidebar out over the notebooks (☰) or away again.
     Side(bool),
     /// The name of the folder just made, typed in its heading; named (Enter, "Fertig"); left
@@ -1430,7 +1434,11 @@ impl App {
             Msg::NewDefault(on) => self.shelf.new_default = on,
             Msg::OpenPage(notebook, sheet) => return Task::done(Message::Open(notebook)).chain(Task::done(Message::Jump(sheet))),
             Msg::Pictures(p) => self.shelf.pictures = p,
-            Msg::UpdateLater(v) => self.shelf.update_asked = Some(v),
+            Msg::UpdateLater(v) => {
+                self.shelf.update_asked = Some(v);
+                self.shelf.update_notes = false;
+            }
+            Msg::UpdateNotes(on) => self.shelf.update_notes = on,
         }
         Task::none()
     }

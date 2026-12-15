@@ -5,6 +5,10 @@ edition.workspace = true
 version.workspace = true
 publish.workspace = true
 
+[dependencies]
+# Pictures for the system clipboard (clipboard.rs): Windows wants their pixels as a bitmap.
+png = "0.18"
+
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
@@ -16,6 +20,9 @@ windows-sys = { version = "0.61", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_Console",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
     "Win32_System_IO",
     "Win32_System_Pipes",
     "Win32_System_Registry",

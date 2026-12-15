@@ -159,8 +159,9 @@ class LibraryActivity : ComponentActivity() {
         if (uri != null) importFile(uri)
     }
 
-    /** A picked file: a `.n0te` notebook (from the laptop) is merged in, a PDF becomes a notebook. */
-    private fun importFile(uri: android.net.Uri) {
+    /** A picked file: a `.n0te` notebook (from the laptop) is merged in, a PDF becomes a notebook
+     *  (with [pdfToo]; else anything but a `.n0te` file is refused). */
+    private fun importFile(uri: android.net.Uri, pdfToo: Boolean = true) {
         // In the background: opening a file from a cloud provider can download it first.
         busy = "Öffne die Datei …"
         N0te.background({
@@ -172,7 +173,11 @@ class LibraryActivity : ComponentActivity() {
             } ?: ByteArray(0)
         }) { r ->
             busy = null
-            if (String(r.getOrDefault(ByteArray(0)), Charsets.ISO_8859_1).startsWith("N0TEBNDL")) importBundle(uri) else importPdf(uri)
+            when {
+                String(r.getOrDefault(ByteArray(0)), Charsets.ISO_8859_1).startsWith("N0TEBNDL") -> importBundle(uri)
+                pdfToo -> importPdf(uri)
+                else -> android.widget.Toast.makeText(this, "Das ist keine n0te-Datei", android.widget.Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -277,7 +282,7 @@ class LibraryActivity : ComponentActivity() {
         savedInstanceState?.getStringArray("export_for")?.takeIf { it.size == 2 }?.let { exportFor = it[0] to it[1] }
         // Only a fresh start: rebuilt (a new design, the system ended the app), the link was
         // dealt with already and the join dialog came back.
-        if (savedInstanceState == null) inviteFrom(intent)
+        if (savedInstanceState == null) { inviteFrom(intent); fileFrom(intent) }
         setContent { Screen() }
     }
 
@@ -285,6 +290,14 @@ class LibraryActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         inviteFrom(intent)
+        fileFrom(intent)
+    }
+
+    /** "Öffnen mit → n0te" on a `.n0te` file: the notebook is taken over (merged) and opened. */
+    private fun fileFrom(i: Intent?) {
+        if (i?.action != Intent.ACTION_VIEW) return
+        val uri = i.data ?: return
+        if (uri.scheme == "content" || uri.scheme == "file") importFile(uri, pdfToo = false)
     }
 
     /** A tapped n0te://invite/… link: the join dialog with it filled in. */

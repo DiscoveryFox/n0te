@@ -733,6 +733,17 @@ fn live_presence_strokes_and_open_requests() {
         Event::Screenshot { image, .. } => assert_eq!(image, jpeg, "the picture arrives whole"),
         _ => unreachable!(),
     }
+    // "Senden" on a selection: the picture goes to the laptop's clipboard, with who sent it.
+    let png: Vec<u8> = (0..500_000u32).map(|i| (i % 241) as u8).collect();
+    b.send_clip(&laptop, &png).unwrap();
+    match wait_event(&a_events, "clip", |e| matches!(e, Event::Clip { .. })) {
+        Event::Clip { png: got, device, .. } => {
+            assert_eq!(got, png, "the picture arrives whole");
+            assert_eq!(device, tablet);
+        }
+        _ => unreachable!(),
+    }
+    assert!(b.send_clip(&laptop, &vec![0u8; n0te_sync::MAX_CLIP + 1]).is_err(), "too big is refused before it goes");
 }
 
 #[test]

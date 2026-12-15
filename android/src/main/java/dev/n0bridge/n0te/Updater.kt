@@ -59,7 +59,8 @@ object Updater {
             }
             blank = false
         }
-        return out.filter { it.second.isNotEmpty() }.map { (h, list) -> h to list.map { it.replace("**", "").replace("`", "") } }
+        // "## Version 0.48.1" (an update over several versions, see pick) stays as their caption.
+        return out.filter { it.second.isNotEmpty() || it.first.startsWith("Version ") }.map { (h, list) -> h to list.map { it.replace("**", "").replace("`", "") } }
     }
 
     private fun heading(h: String) = when (h.lowercase()) {
@@ -178,7 +179,20 @@ object Updater {
                 sha256 = (apk["digest"] as? String)?.takeIf { it.startsWith("sha256:") }?.removePrefix("sha256:")?.lowercase(),
             )
         }
-        return best
+        val b = best ?: return null
+        // An update over several versions shows what changed in each ("## Version …", newest first).
+        val notes = list.mapNotNull { it as? Map<*, *> }
+            .filter { it["draft"] != true && (it["prerelease"] != true || pre) }
+            .mapNotNull { m ->
+                val tag = m["tag_name"] as? String ?: return@mapNotNull null
+                val v = versionIn(tag) ?: return@mapNotNull null
+                val version = v.joinToString(".") + (labelIn(tag).takeIf { it.isNotEmpty() }?.let { "-$it" } ?: "")
+                val body = (m["body"] as? String).orEmpty().trim()
+                if (body.isEmpty() || !newer(version, current) || newer(version, b.version)) null else version to body
+            }
+            .distinctBy { it.first }
+            .sortedWith { x, y -> if (newer(x.first, y.first)) -1 else if (newer(y.first, x.first)) 1 else 0 }
+        return if (notes.size <= 1) b else b.copy(notes = notes.joinToString("\n\n") { (v, body) -> "## Version $v\n\n$body" })
     }
 
     // --- looking, downloading -----------------------------------------------------------------

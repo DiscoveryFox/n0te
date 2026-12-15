@@ -299,6 +299,8 @@ struct LaserOut {
 
 /// Blobs waited for on behalf of peers at most (each a few bytes of bookkeeping).
 const MAX_OWED: usize = 4096;
+/// The largest picture [`Engine::send_clip`] sends (and takes): a big cut-out at full resolution.
+pub const MAX_CLIP: usize = 32 << 20;
 
 /// A guest at the door: let in (true) or turned away (false) through `tx`.
 struct Knock {
@@ -843,6 +845,17 @@ impl Engine {
     /// Asks an own device for a picture of its n0te screen (arrives as `Event::Screenshot`).
     pub fn request_screenshot(&self, device: &str) -> Result<()> {
         self.own_session(device)?.send(Msg::Shot);
+        Ok(())
+    }
+
+    /// Puts a picture (PNG) on an own device's clipboard ("Senden" on a selection): it arrives
+    /// there as [`Event::Clip`] (n0te-sync puts it on the system clipboard). Pictures over
+    /// [`MAX_CLIP`] bytes are refused.
+    pub fn send_clip(&self, device: &str, png: &[u8]) -> Result<()> {
+        if png.len() > MAX_CLIP {
+            return Err(Error::Net("Bild zu groß für die Zwischenablage".into()));
+        }
+        self.own_session(device)?.send(Msg::Live(proto::encode(&Live::Clip { png: png.to_vec() })));
         Ok(())
     }
 
@@ -2644,6 +2657,8 @@ impl Inner {
             Live::Cancel { notebook, sheet, stroke } if s.kind.covers(&notebook) => {
                 (self.emit)(Event::LiveCancel { device: s.id(), notebook, sheet, stroke });
             }
+            // A picture for the clipboard here, from an own device only.
+            Live::Clip { png } if s.kind == Kind::Own && png.len() <= MAX_CLIP => (self.emit)(Event::Clip { device: s.id(), name: s.name(), png }),
             // Erasing changes the notebook: only from those who may write it.
             Live::Erase { notebook, sheet, ids, dabs } if s.kind.covers(&notebook) && Self::may_receive(&s.kind) => {
                 (self.emit)(Event::LiveErase { device: s.id(), notebook, sheet, ids, dabs });

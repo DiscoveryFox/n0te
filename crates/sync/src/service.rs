@@ -42,6 +42,8 @@ fn event_json(e: &Event) -> Option<String> {
             "brush": { "width": brush.width, "thinning": brush.thinning, "color": brush.color, "kind": brush.kind }, "samples": samples, "done": done
         }),
         Event::Screenshot { device, image } => json!({ "t": "screenshot", "device": device, "bytes": image.len(), "path": shot_path(device) }),
+        // Sent from the event callback once the picture is on the clipboard (with "ok").
+        Event::Clip { .. } => return None,
         // The laptop has no screen to send (the app is the GUI, not this service).
         Event::ScreenshotRequest { device } => json!({ "t": "shot_request", "device": device }),
         Event::LatexRequest { device, id, png } => json!({ "t": "latex_request", "device": device, "id": id, "bytes": png.len() }),
@@ -261,6 +263,13 @@ pub fn service() -> Res<()> {
                     std::thread::sleep(Duration::from_millis(100));
                 }
             });
+        }
+        if let Event::Clip { device, name, png } = &e {
+            // A picture sent from an own device: onto this computer's clipboard (also while the
+            // n0te window isn't open); the windows hear whether it worked.
+            let ok = n0te_platform::clipboard::put_png(png);
+            log(&if ok { format!("Bild von {name} in der Zwischenablage") } else { format!("Bild von {name}: Zwischenablage ging nicht") });
+            broadcast(serde_json::json!({ "t": "clip", "device": device, "name": name, "ok": ok }).to_string());
         }
         if let Event::Screenshot { device, image } = &e {
             // For `n0te-sync screenshot`: next to the socket, only for this user.
@@ -634,6 +643,12 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
             let png = std::fs::read(arg(1, "PNG")?).map_err(|e| e.to_string())?;
             let (latex, engine) = recognize::recognize(&png)?;
             format!("{latex}\n({engine})")
+        }
+        // clip <device> <png>: the picture onto that own device's clipboard ("Senden")
+        "clip" => {
+            let png = std::fs::read(arg(2, "PNG")?).map_err(|e| e.to_string())?;
+            engine.send_clip(&arg(1, "Gerät")?, &png).map_err(e)?;
+            "Gesendet.".into()
         }
         // screenshot <device>: a picture of n0te on that own device (path printed when it's in).
         "screenshot" => {

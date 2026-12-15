@@ -111,7 +111,7 @@ fn sync_chip(app: &App) -> Option<Element<'_, Message>> {
 fn update_button(app: &App) -> Option<Element<'_, Message>> {
     match &app.update {
         crate::updater::Status::Ready(v) => Some(ui::btn(&trf("Update {} installieren", &[v]), Kind::Primary).on_press(Message::UpdateNow).into()),
-        crate::updater::Status::Available(v, page) => Some(ui::btn(&trf("n0te {} ist da", &[v]), Kind::Secondary).on_press(Message::OpenPath(PathBuf::from(page))).into()),
+        crate::updater::Status::Available(v, _) => Some(ui::btn(&trf("n0te {} ist da", &[v]), Kind::Secondary).on_press(sm(Msg::UpdateNotes(true))).into()),
         _ => None,
     }
 }
@@ -126,6 +126,10 @@ pub fn toast(app: &App) -> Option<Element<'_, Message>> {
     }
     if app.tablet.snipped.is_some() {
         r = r.push(ui::btn(tr("Als Bild speichern"), Kind::Quiet).padding([4, 8]).on_press(Message::Tablet(crate::tablet::Msg::SavePicture)));
+        // Onto another own device's clipboard (the tablet, the laptop), through n0te-sync.
+        for d in app.devices.iter().filter(|d| d.online).take(3) {
+            r = r.push(ui::btn(&trf("An {}", &[&d.name]), Kind::Quiet).padding([4, 8]).on_press(Message::Tablet(crate::tablet::Msg::SendPicture(d.id.clone()))));
+        }
     }
     if app.undo_delete.as_ref().is_some_and(|nb| matches!(&app.screen, crate::app::Screen::Notebook(s) if s.shows(nb))) {
         r = r.push(ui::btn(tr("Rückgängig"), Kind::Quiet).padding([4, 8]).on_press(Message::Outline(crate::sidebar::Msg::Undo)));
@@ -1024,9 +1028,14 @@ pub fn dialog(app: &App) -> Option<(Element<'_, Message>, Message)> {
         return Some((crash_dialog(report), Message::CrashDismiss));
     }
     if let crate::updater::Status::Ready(v) = &app.update
-        && app.shelf.update_asked.as_ref() != Some(v)
+        && (app.shelf.update_asked.as_ref() != Some(v) || app.shelf.update_notes)
     {
         return Some((update_dialog(v), sm(Msg::UpdateLater(v.clone()))));
+    }
+    if let crate::updater::Status::Available(v, page) = &app.update
+        && app.shelf.update_notes
+    {
+        return Some((available_dialog(v, page), sm(Msg::UpdateNotes(false))));
     }
     None
 }
@@ -1495,9 +1504,65 @@ fn update_dialog(version: &str) -> Element<'_, Message> {
             theme::caption(tr("Update bereit")).into(),
             theme::heading(&format!("n0te {version}"), 24.0).into(),
             text(trf("Installiert ist {}. Die neue Version ist heruntergeladen und kann gleich installiert werden; n0te startet danach neu.", &[&env!("CARGO_PKG_VERSION")])).size(14).color(theme::p().muted).into(),
+            update_notes(),
             container(actions).padding(Padding { top: 6.0, ..Padding::ZERO }).into(),
         ],
     )
+}
+
+/// A newer version is out but installs some other way (a portable copy, a .deb / .rpm, the
+/// iPad): what changed, and its release page.
+fn available_dialog<'a>(version: &'a str, page: &'a str) -> Element<'a, Message> {
+    let actions = row![
+        ui::btn(tr("Schließen"), Kind::Quiet).on_press(sm(Msg::UpdateNotes(false))),
+        Space::new().width(Length::Fill),
+        ui::btn(tr("Zur Release-Seite"), Kind::Primary).on_press(Message::OpenPath(PathBuf::from(page))),
+    ]
+    .align_y(Alignment::Center);
+    panel(
+        520.0,
+        26.0,
+        12.0,
+        vec![
+            theme::caption(tr("Neue Version")).into(),
+            theme::heading(&format!("n0te {version}"), 24.0).into(),
+            text(trf("Installiert ist {}.", &[&env!("CARGO_PKG_VERSION")])).size(14).color(theme::p().muted).into(),
+            update_notes(),
+            container(actions).padding(Padding { top: 6.0, ..Padding::ZERO }).into(),
+        ],
+    )
+}
+
+/// What changed in the update found (every version it brings, newest first), as on Android: a
+/// caption per section, a dot per item. It scrolls however long it is; the buttons stay in view.
+pub fn update_notes<'a>() -> Element<'a, Message> {
+    let notes = crate::updater::notes();
+    let several = notes.len() > 1;
+    let mut list = column![].spacing(8);
+    for (version, md) in &notes {
+        if several {
+            list = list.push(theme::heading(&trf("Version {}", &[version]), 17.0));
+        }
+        for (head, items) in crate::updater::sections(md) {
+            let head = match head.as_str() {
+                "Neu" => tr("Neu").to_string(),
+                "Geändert" => tr("Geändert").to_string(),
+                "Behoben" => tr("Behoben").to_string(),
+                "Entfernt" => tr("Entfernt").to_string(),
+                _ => head,
+            };
+            if !head.is_empty() {
+                list = list.push(container(theme::caption(&head)).padding(Padding { top: 6.0, ..Padding::ZERO }));
+            }
+            for item in items {
+                list = list.push(row![text("•").size(14).color(theme::p().accent), text(item).size(14).color(theme::p().text).width(Length::Fill)].spacing(8));
+            }
+        }
+    }
+    if notes.is_empty() {
+        return Space::new().height(0).into();
+    }
+    container(scrollable(container(list).padding(Padding { right: 12.0, ..Padding::ZERO })).style(theme::scroll_dark)).max_height(360.0).into()
 }
 
 /// Recent PDFs to import; dropping a file onto the window works too (the notebook's "PDF

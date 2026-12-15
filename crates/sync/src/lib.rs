@@ -38,7 +38,7 @@ mod recognize {
 mod engine;
 mod state;
 
-pub use engine::{DeviceInfo, Engine, EngineOptions, GuestInfo, InviteInfo, InviteOptions, JoinedInfo, NbSync, Status, WebShared};
+pub use engine::{DeviceInfo, Engine, EngineOptions, GuestInfo, InviteInfo, InviteOptions, JoinedInfo, MAX_CLIP, NbSync, Status, WebShared};
 pub use state::Banned;
 
 /// Android: lets iroh read the active network's DNS servers over JNI. Without it iroh falls
@@ -93,6 +93,8 @@ pub enum Event {
     ScreenshotRequest { device: String },
     /// The picture another device sent (JPEG).
     Screenshot { device: String, image: Vec<u8> },
+    /// An own device sent a picture (PNG) for this device's clipboard ([`Engine::send_clip`]).
+    Clip { device: String, name: String, png: Vec<u8> },
     /// Another device is erasing: strokes it hid, area-eraser dabs (x, y, radius).
     LiveErase { device: String, notebook: String, sheet: String, ids: Vec<String>, dabs: Vec<[f32; 3]> },
     /// A laser pointer moving (x, y, t ms samples since the last one; `down` false when it

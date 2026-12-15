@@ -2304,6 +2304,11 @@ impl App {
             Message::PickFiles => crate::ios::pick_files(),
             Message::Tour(step) => return self.tour(step),
             Message::WindowSize(size) => self.window = size,
+            Message::HandedOver(l) if crate::handover::file_in(&l).is_some() => {
+                // A .n0te file double-clicked while n0te runs: as if dropped on the window.
+                let p = crate::handover::file_in(&l).unwrap_or_default();
+                return Task::batch([self.handle(Message::FileDropped(p)), iced::window::latest().and_then(iced::window::gain_focus)]);
+            }
             Message::HandedOver(l) => {
                 // The join dialog is the library's: an invite link opened while a notebook is
                 // open goes there (what is open is saved and closed).
@@ -3234,6 +3239,9 @@ impl App {
                 self.say(if write { tr("Du darfst jetzt mitschreiben") } else { tr("Ab jetzt nur noch lesen") });
             }
             LiveEvent::Revoked { .. } => self.say(tr("Die Einladung zu diesem Notizbuch wurde widerrufen")),
+            // n0te-sync put it on the clipboard already (also while no window is open).
+            LiveEvent::Clip { name, ok: true } => self.say(trf("Bild von {} in der Zwischenablage", &[&name])),
+            LiveEvent::Clip { name, ok: false } => self.say(trf("Bild von {} kam an, aber die Zwischenablage ging nicht", &[&name])),
             // A picture that came after its page: pages look for missing pictures every time
             // they are drawn, and this message makes them draw.
             LiveEvent::Blob { .. } => {}

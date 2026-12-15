@@ -2,8 +2,10 @@
 //! of its kind (its join dialog opens, the window comes forward) and ends instead of opening a
 //! second window. n0te Laptop and n0te Tablet each listen on their own local endpoint
 //! (`n0te-laptop.sock` / `n0te-tablet.sock` in the runtime folder, or a pipe only this user can
-//! open on Windows), carrying one invite link per connection. Nothing else is taken: a line that
-//! isn't an invite link is dropped, and joining still takes a click.
+//! open on Windows), carrying one invite link per connection. A double-clicked `.n0te` file goes
+//! the same way ("file:" and its path): the running n0te takes it in as if it were dropped on
+//! the window. Nothing else is taken: a line that is neither an invite link nor an existing
+//! `.n0te` notebook file is dropped, and joining still takes a click.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::sync::Mutex;
@@ -29,6 +31,35 @@ pub fn hand_over(mode: Mode, arg: &str) -> bool {
     let Some(link) = crate::invite_in(arg) else { return false };
     let Ok(mut s) = Stream::connect(&endpoint(mode)) else { return false };
     s.write_all(format!("{link}\n").as_bytes()).and_then(|_| s.flush()).is_ok()
+}
+
+/// True if a running n0te took the `.n0te` file at `path` (then this start ends): one of
+/// `mode` first, else the other kind (a file opened with n0te Laptop while only n0te Tablet runs
+/// goes there; both share the library).
+pub fn hand_over_file(mode: Mode, path: &std::path::Path) -> bool {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let Some(line) = notebook_file(&format!("file:{}", path.display())) else { return false };
+    let other = if mode == Mode::Laptop { Mode::Tablet } else { Mode::Laptop };
+    [mode, other].into_iter().any(|m| {
+        let Ok(mut s) = Stream::connect(&endpoint(m)) else { return false };
+        s.write_all(format!("{line}\n").as_bytes()).and_then(|_| s.flush()).is_ok()
+    })
+}
+
+/// "file:<path>" of an existing `.n0te` notebook file (by its name and its first bytes), else None.
+fn notebook_file(line: &str) -> Option<String> {
+    let path = std::path::Path::new(line.trim_end_matches(['\r', '\n']).strip_prefix("file:")?);
+    if !path.is_absolute() || !path.extension().is_some_and(|x| x.eq_ignore_ascii_case("n0te")) {
+        return None;
+    }
+    let mut head = [0u8; 8];
+    std::fs::File::open(path).ok()?.read_exact(&mut head).ok()?;
+    (&head == b"N0TEBNDL").then(|| format!("file:{}", path.display()))
+}
+
+/// The `.n0te` file a handed-over line names (see [`hand_over_file`]).
+pub fn file_in(line: &str) -> Option<std::path::PathBuf> {
+    notebook_file(line).and_then(|l| l.strip_prefix("file:").map(std::path::PathBuf::from))
 }
 
 /// Where links go: the app's subscription once it runs, else they wait.
@@ -64,11 +95,12 @@ pub fn listen(mode: Mode) {
     });
 }
 
-/// The invite link a connection sent (its first line, cut at [`MAX_LINE`]).
+/// The invite link (or `.n0te` file, "file:<path>") a connection sent (its first line, cut at
+/// [`MAX_LINE`]).
 fn read_link(stream: impl Read) -> Option<String> {
     let mut line = String::new();
     BufReader::new(stream.take(MAX_LINE)).read_line(&mut line).ok()?;
-    crate::invite_in(&line)
+    notebook_file(&line).or_else(|| crate::invite_in(&line))
 }
 
 /// Links handed over by later starts.
@@ -102,6 +134,27 @@ mod tests {
         // A huge line is cut, not read whole.
         let long = format!("n0te://invite/{}", "A".repeat(100_000));
         assert!(read_link(long.as_bytes()).is_some_and(|l| l.len() <= MAX_LINE as usize));
+    }
+
+    #[test]
+    fn a_notebook_file_is_taken_only_when_it_is_one() {
+        let dir = std::env::temp_dir().join(format!("n0te-handover-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let good = dir.join("Mein Heft.n0te");
+        std::fs::write(&good, b"N0TEBNDL and more").unwrap();
+        let fake = dir.join("fake.n0te");
+        std::fs::write(&fake, b"not a notebook").unwrap();
+        let other = dir.join("a.pdf");
+        std::fs::write(&other, b"N0TEBNDL").unwrap();
+        let line = |p: &std::path::Path| format!("file:{}\n", p.display());
+        assert_eq!(read_link(line(&good).as_bytes()), Some(format!("file:{}", good.display())));
+        assert_eq!(file_in(&format!("file:{}", good.display())), Some(good.clone()));
+        assert_eq!(read_link(line(&fake).as_bytes()), None);
+        assert_eq!(read_link(line(&other).as_bytes()), None);
+        assert_eq!(read_link(line(&dir.join("gone.n0te")).as_bytes()), None);
+        assert_eq!(read_link(&b"file:relative.n0te\n"[..]), None);
+        assert_eq!(file_in("n0te://invite/AAAA"), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
