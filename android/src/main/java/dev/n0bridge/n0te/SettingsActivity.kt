@@ -161,6 +161,13 @@ class SettingsActivity : ComponentActivity() {
                                     }
                                 }
                             }
+                            Card("Sprung aus der Gliederung", "Weit herausgezoomt zoomt ein Tippen auf eine Seite in der Gliederung hinein, bis die Seite mindestens so groß ist (100 %: die ganze Seite füllt den Bildschirm). Das Beispiel zeigt es.") {
+                                JumpZoomSetting()
+                            }
+                            Card("Bilder einer Seite") {
+                                Toggle("snip_paper", "Ausschnitt mit Hintergrund", "Kästchen, Linien oder Punkte der Seite im Ausschnitt (aus: weiß, passt auf jede Seite)", Settings.snipPaper)
+                                Toggle("picture_paper", "„Als Bild“ mit Hintergrund", "Kästchen, Linien oder Punkte der Seite im Bild einer Auswahl", Settings.picturePaper)
+                            }
                             Card("Seiten") {
                                 Toggle("side_pages", "Seitenblätter links und rechts", "Neben jede Seite weitere Blätter legen", Settings.sidePages)
                                 Toggle("handles", "Plus-Knöpfe an der Seite", "Neue Seite links, rechts und unten", Settings.handles)
@@ -525,6 +532,66 @@ class SettingsActivity : ComponentActivity() {
             }
             N0Slider(v, { v = it; Settings.set(key, it); onChange() }, min..max)
             if (sub != null) Text(sub, color = Ui.Muted, fontSize = 12.sp)
+        }
+    }
+
+    /**
+     * How far a jump from the outline zooms in (Settings.jumpZoom): a slider from "Aus" to the
+     * whole page, and above it a small screen showing the page as the jump leaves it.
+     */
+    @Composable
+    private fun JumpZoomSetting() {
+        var v by remember { mutableStateOf(Settings.jumpZoom) }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
+            // The screen's own shape, 160 dp tall.
+            val conf = androidx.compose.ui.platform.LocalConfiguration.current
+            val aspect = (conf.screenWidthDp.toFloat() / conf.screenHeightDp.coerceAtLeast(1)).coerceIn(0.4f, 2.5f)
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                JumpZoomSample(v, Modifier.height(160.dp).width((160 * aspect).dp))
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                Text("Mindestens so groß", color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                Text(if (v <= 0f) "Aus: Zoom bleibt" else "%.0f %% der ganzen Seite".format(v * 100f), color = Ui.Chalk, fontSize = 13.sp, fontFamily = Voice.metaFont)
+            }
+            // The far left is "Aus" (a jump keeps the zoom).
+            N0Slider(v, { x -> v = if (x < 0.2f) 0f else x; Settings.set("jump_zoom", v) }, 0f..1f)
+        }
+    }
+
+    /**
+     * The jump's live sample: a screen (the tablet's shape) with pages far zoomed out (dashed, as
+     * before the jump) and the page jumped to at the top as big as [want] makes it (core jump_zoom).
+     */
+    @Composable
+    private fun JumpZoomSample(want: Float, modifier: Modifier) {
+        val accent = Ui.Red; val border = Ui.Border; val muted = Ui.Muted; val elevated = Ui.Elevated
+        androidx.compose.foundation.Canvas(modifier.clip(RoundedCornerShape(8.dp)).background(elevated)) {
+            val sw = size.width; val sh = size.height
+            val pad = 10.dp.toPx()
+            // Page points → sample pixels when the whole A4 page fits; far out a quarter of that.
+            val fit = minOf((sw - 2 * pad) / 595f, (sh - 2 * pad) / 842f)
+            val far = 0.25f * fit
+            // The page as the jump leaves it (core jump_zoom).
+            val k = uniffi.n0te_ffi.jumpZoom(want, sw - 2 * pad, sh - 2 * pad, 595f, 842f, far)
+            val pw = 595f * k; val ph = 842f * k
+            val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(6f, 5f))
+            // Far out before: small pages one below the other (dashed).
+            val fw = 595f * far; val fh = 842f * far
+            var y = pad
+            while (y < sh) {
+                drawRect(muted, androidx.compose.ui.geometry.Offset((sw - fw) / 2, y), androidx.compose.ui.geometry.Size(fw, fh), style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx(), pathEffect = dash))
+                y += fh + 6.dp.toPx()
+            }
+            // After: the page jumped to, at the top (its lines and a heading).
+            val x0 = (sw - pw) / 2
+            drawRect(Color.White, androidx.compose.ui.geometry.Offset(x0, pad), androidx.compose.ui.geometry.Size(pw, ph))
+            drawRect(accent, androidx.compose.ui.geometry.Offset(x0 + pw * 0.08f, pad + ph * 0.06f), androidx.compose.ui.geometry.Size(pw * 0.4f, maxOf(2f, ph * 0.025f)))
+            var ly = pad + ph * 0.14f
+            while (ly < minOf(sh, pad + ph * 0.95f)) {
+                drawLine(border, androidx.compose.ui.geometry.Offset(x0 + pw * 0.08f, ly), androidx.compose.ui.geometry.Offset(x0 + pw * 0.92f, ly), 1.dp.toPx())
+                ly += maxOf(4.dp.toPx(), ph * 0.06f)
+            }
+            drawRect(accent, androidx.compose.ui.geometry.Offset(x0, pad), androidx.compose.ui.geometry.Size(pw, ph), style = androidx.compose.ui.graphics.drawscope.Stroke(1.5f.dp.toPx()))
         }
     }
 

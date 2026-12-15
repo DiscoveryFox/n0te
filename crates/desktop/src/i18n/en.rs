@@ -1544,6 +1544,17 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Senden ging nicht: {}", "Couldn't send: {}"),
     ("An {}", "To {}"),
     ("Bild von {} kam an, aber die Zwischenablage ging nicht", "Picture from {} arrived, but the clipboard didn't take it"),
+    // pkg S
+    ("Sprung aus der Gliederung", "Jumping from the outline"),
+    ("Weit herausgezoomt zoomt ein Klick auf eine Seite in der Gliederung hinein, bis die Seite mindestens so groß ist (100 %: die ganze Seite füllt die Ansicht). Das Beispiel zeigt es.", "Zoomed far out, clicking a page in the outline zooms in until the page is at least this big (100 %: the whole page fills the view). The sample shows it."),
+    ("Mindestens so groß", "At least this big"),
+    ("Aus: Zoom bleibt", "Off: the zoom stays"),
+    ("{} % der ganzen Seite", "{} % of the whole page"),
+    ("Bilder einer Seite", "Pictures of a page"),
+    ("Ausschnitt mit Hintergrund", "Cut-out with the paper"),
+    ("Kästchen, Linien oder Punkte der Seite im Ausschnitt (aus: weiß, passt auf jede Seite)", "The page's squares, lines or dots in the cut-out (off: white, fits on any page)"),
+    ("„Als Bild“ mit Hintergrund", "“As picture” with the paper"),
+    ("Kästchen, Linien oder Punkte der Seite im Bild einer Auswahl", "The page's squares, lines or dots in the picture of a selection"),
 ];
 
 /// German texts that need other English words in some places: (context, German, English),

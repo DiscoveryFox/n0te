@@ -78,7 +78,18 @@ pub struct Settings {
     pub laser: n0te_core::laser::Pointer,
     /// The editor's bar as arranged ("Leiste anpassen"; n0te Laptop shows its part of it).
     pub toolbar: n0te_core::toolbar::Bar,
+    // pkg S
+    /// A jump to a page (the outline) zooms in until the page is at least this share of the
+    /// whole page fitting the view (0: the zoom stays; core `layout::jump_zoom`).
+    pub jump_zoom: f32,
+    /// The page's paper (squares, lines, dots) under a cut-out ("Ausschnitt") / under a
+    /// selection made a picture ("Als Bild").
+    pub snip_paper: bool,
+    pub picture_paper: bool,
 }
+
+/// How far a jump zooms in unless set otherwise ([`Settings::jump_zoom`]).
+pub const JUMP_ZOOM: f32 = 0.75;
 
 /// How many open times the settings keep.
 pub const OPENED_KEPT: usize = 40;
@@ -133,6 +144,9 @@ impl Default for Settings {
             name_asked: false,
             laser: n0te_core::laser::Pointer::default(),
             toolbar: n0te_core::toolbar::Bar::default(),
+            jump_zoom: JUMP_ZOOM,
+            snip_paper: false,
+            picture_paper: true,
         }
     }
 }
@@ -194,6 +208,9 @@ impl Settings {
                 "laser_colour" => s.laser = n0te_core::laser::Pointer::new(u32::from_str_radix(v, 16).ok().filter(|c| *c != 0).unwrap_or(s.laser.colour), s.laser.size, s.laser.trail),
                 "laser_size" => s.laser = n0te_core::laser::Pointer::new(s.laser.colour, v.parse().unwrap_or(s.laser.size), s.laser.trail),
                 "laser_trail" => s.laser.trail = n0te_core::laser::Trail::named(v),
+                "jump_zoom" => s.jump_zoom = v.parse().unwrap_or(s.jump_zoom).clamp(0.0, 1.0),
+                "snip_paper" => s.snip_paper = v == "1",
+                "picture_paper" => s.picture_paper = v != "0",
                 _ => {}
             }
         }
@@ -264,6 +281,7 @@ impl Settings {
             + &format!("formula_engine={}\n", if self.formula_tex { "tex" } else { "builtin" })
             + &format!("laser_colour={:08X}\nlaser_size={}\nlaser_trail={}\n", self.laser.colour, self.laser.size, self.laser.trail.name())
             + &format!("toolbar={}\n", self.toolbar.text())
+            + &format!("jump_zoom={}\nsnip_paper={}\npicture_paper={}\n", self.jump_zoom, u8::from(self.snip_paper), u8::from(self.picture_paper))
     }
 
     pub fn layout(&self) -> Options {

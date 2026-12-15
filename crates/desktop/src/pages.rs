@@ -115,10 +115,13 @@ impl SheetContent {
             && let Some(ch) = sheet.changes_since(v)
         {
             let mut out: HashSet<&str> = ch.gone.iter().map(String::as_str).collect();
+            // A picture, text box or graph deleted is only named as gone (a deletion doesn't say
+            // what it took): read them again then too, else a deleted picture stayed on the screen.
+            let other = ch.other || old.images.iter().map(|(i, _)| &i.id).chain(old.texts.iter().map(|t| &t.id)).chain(old.plots.iter().map(|p| &p.id)).any(|id| out.contains(id.as_str()));
             out.extend(ch.strokes.iter().map(|s| s.id.as_str()));
             let mut strokes: Vec<Rc<Stroke>> = old.strokes.iter().filter(|s| !out.contains(s.id.as_str())).cloned().collect();
             strokes.extend(ch.strokes.into_iter().map(Rc::new));
-            let (texts, body, images, plots) = if ch.other {
+            let (texts, body, images, plots) = if other {
                 (sheet.text_boxes(), sheet.page_text(), sheet.images().into_iter().filter_map(|i| image(&i).map(|p| (i, p))).collect(), sheet.plots())
             } else {
                 (old.texts.clone(), old.body.clone(), old.images.clone(), old.plots.clone())
@@ -1605,6 +1608,15 @@ pub struct Pages {
     frame: Cell<u64>,
     /// Unique per opened notebook, so the view never carries a camera over to another one.
     id: u64,
+    /// The page last shown by [`Pages::camera_for`] (its number) and the view it was shown in:
+    /// as long as the view stays so, that page is the current one (zoomed far out, the outline
+    /// marked the page in the middle of the view, not the one just jumped to).
+    pin: Cell<Option<(u32, [f32; 5])>>,
+}
+
+/// What of a camera a pinned page holds for ([`Pages::current_number`]).
+fn pin_of(c: &Camera) -> [f32; 5] {
+    [c.x, c.y, c.zoom, c.viewport.width, c.viewport.height]
 }
 
 static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -1634,6 +1646,7 @@ impl Pages {
             painter: RefCell::new(None),
             frame: Cell::new(0),
             id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            pin: Cell::new(None),
         }
     }
 
@@ -2067,20 +2080,24 @@ impl Pages {
         (0..self.pages.len()).filter(|&i| self.pages[i].placed.side == 0).collect()
     }
 
-    /// The main page under the vertical centre of the viewport (its number; a board open on its
-    /// own: its).
+    /// The current main page (its number; a board open on its own: its): the page just shown by
+    /// [`Pages::camera_for`] while the view stays there, else the core's rule
+    /// ([`nl::current_page`]): zoomed in the page in view, zoomed far out the one at the top.
     pub fn current_number(&self, camera: &Camera) -> u32 {
         if let Some(p) = self.board_page() {
             return p.placed.number;
         }
-        let cy = camera.y + camera.viewport.height / camera.zoom / 2.0;
-        let mut best = self.pages.iter().find(|p| p.placed.side == 0).map(|p| p.placed.number).unwrap_or(0);
-        for p in self.pages.iter().filter(|p| p.placed.side == 0) {
-            if p.placed.rect.y0 - 18.0 <= cy {
-                best = p.placed.number;
-            }
+        if let Some((n, at)) = self.pin.get()
+            && at == pin_of(camera)
+            && self.index_of_number(n).is_some()
+        {
+            return n;
         }
-        best
+        let mains: Vec<&Placed> = self.pages.iter().map(|p| &p.placed).filter(|p| p.side == 0).collect();
+        let rows: Vec<(f32, f32)> = mains.iter().map(|p| (p.rect.y0, p.rect.y1)).collect();
+        let top = camera.y;
+        let bottom = camera.y + camera.viewport.height / camera.zoom.max(1e-3);
+        nl::current_page(&rows, top, bottom).map_or(0, |i| mains[i].number)
     }
 
     /// The sheet in focus (Android's focusedSheet): a board open on its own, else the sheet of
@@ -2100,11 +2117,16 @@ impl Pages {
         self.pages.iter().position(|p| p.placed.side == 0 && p.placed.number == number)
     }
 
-    /// Camera that shows page `index` at the top, centred horizontally on it.
+    /// Camera that shows page `index` at the top, centred horizontally on it. While the view
+    /// stays there, that page is the current one (see [`Pages::current_number`]).
     pub fn camera_for(&self, index: usize, camera: &Camera) -> Camera {
-        let r = self.pages[index].placed.rect;
+        let p = &self.pages[index].placed;
+        let r = p.rect;
         let view_w = camera.viewport.width / camera.zoom;
-        self.clamp(Camera { x: r.x0 + r.width() / 2.0 - view_w / 2.0, y: r.y0 - 28.0 / camera.zoom, ..*camera })
+        let c = self.clamp(Camera { x: r.x0 + r.width() / 2.0 - view_w / 2.0, y: r.y0 - 28.0 / camera.zoom, ..*camera });
+        let main = if p.side == 0 { Some(p.number) } else { self.pages.iter().find(|m| m.placed.side == 0 && m.placed.node == p.main_node).map(|m| m.placed.number) };
+        self.pin.set(main.map(|n| (n, pin_of(&c))));
+        c
     }
 
     /// The first page filling ~80 % of the width (at most 100 %).

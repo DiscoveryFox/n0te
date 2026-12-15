@@ -1072,6 +1072,11 @@ impl App {
             }
             Msg::Hold(at) => {
                 self.page_panel = false;
+                // On a picture, graph or typed text (n0te Tablet): selected, with its bar (pkg S).
+                if self.hold_select(at) {
+                    self.chrome.menu = None;
+                    return Task::none();
+                }
                 self.chrome.menu = Some((Menu::Hold, Rectangle::new(Point::new(at.x - 4.0, at.y - 4.0), Size::new(8.0, 8.0))));
             }
             Msg::Run(m) => {

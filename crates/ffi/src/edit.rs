@@ -410,6 +410,42 @@ pub fn turned_corners(x: f32, y: f32, w: f32, h: f32, angle: f32, center: bool) 
     Turned::new(x, y, w, h, angle, if center { Pivot::Center } else { Pivot::TopLeft }).corners().iter().flat_map(|&(a, b)| [a, b]).collect()
 }
 
+/// Which main page is the current one (core `layout::current_page`): `tops`/`bottoms` of the
+/// main pages in order, the view's top and bottom (page points). Zoomed in the page in view,
+/// zoomed far out the one at the top. None without pages.
+#[uniffi::export]
+pub fn current_page(tops: Vec<f32>, bottoms: Vec<f32>, top: f32, bottom: f32) -> Option<u32> {
+    let rows: Vec<(f32, f32)> = tops.into_iter().zip(bottoms).collect();
+    n0te_core::layout::current_page(&rows, top, bottom).map(|i| i as u32)
+}
+
+/// The zoom (scale) for a jump from the outline (core `layout::jump_zoom`): the page at least
+/// `want` times as big as the whole page fitting the view, never zoomed out; `want` 0: `zoom`
+/// stays.
+#[uniffi::export]
+pub fn jump_zoom(want: f32, view_w: f32, view_h: f32, page_w: f32, page_h: f32, zoom: f32) -> f32 {
+    n0te_core::layout::jump_zoom(want, view_w, view_h, page_w, page_h, zoom)
+}
+
+/// A page's paper ruling in a region (core `paper::ruling`): lines (x0, y0, x1, y1 each), the
+/// Cornell margin's lines (red), dots (x, y each), in page points. For pictures of a page with
+/// its paper ("Ausschnitt", "Als Bild").
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiRuling {
+    pub lines: Vec<f32>,
+    pub margins: Vec<f32>,
+    pub dots: Vec<f32>,
+}
+
+/// The ruling of `background` paper (lines `spacing` apart) on a `w` × `h` page (`board`: endless
+/// paper) in the region (x0, y0)–(x1, y1), page points.
+#[uniffi::export]
+#[allow(clippy::too_many_arguments)]
+pub fn paper_ruling(background: crate::FfiBackground, spacing: f32, w: f32, h: f32, board: bool, x0: f32, y0: f32, x1: f32, y1: f32) -> FfiRuling {
+    let r = n0te_core::paper::ruling(background.into(), spacing, (!board).then_some((w, h)), n0te_core::ink::Rect::new(x0, y0, x1, y1));
+    FfiRuling { lines: r.lines.iter().flatten().copied().collect(), margins: r.margins.iter().flatten().copied().collect(), dots: r.dots.iter().flat_map(|&(x, y)| [x, y]).collect() }
+}
+
 fn pairs(b: &[u8]) -> Vec<(f32, f32)> {
     floats(b).chunks_exact(2).map(|c| (c[0], c[1])).collect()
 }

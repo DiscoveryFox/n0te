@@ -746,6 +746,316 @@ fn a_selection_with_a_picture_and_text_turns_with_its_knob_and_undo_turns_it_bac
     assert_eq!(angle(&h), (0.0, 0.0), "undo turns them back");
 }
 
+/// A red picture (16 × 8 px PNG) put on the first plain page at (x, y), w × h points: its id.
+fn red_picture(lib: &Library, nb: &str, at: (f32, f32), size: (f32, f32)) -> String {
+    let (sheet, ..) = first_plain(lib, nb);
+    let png = std::env::temp_dir().join(format!("n0te-red-{}-{}.png", std::process::id(), n0te_core::ids::new_id(9)));
+    harness::save_png(&png, &[215, 25, 33, 255].repeat(16 * 8), 16, 8);
+    let blob = lib.put_blob(&std::fs::read(&png).unwrap()).unwrap();
+    let _ = std::fs::remove_file(&png);
+    let s = lib.load_sheet(nb, &sheet).unwrap();
+    let id = s.add_image(&blob, at.0, at.1, size.0, size.1).unwrap();
+    lib.save_sheet(nb, &sheet, &s).unwrap();
+    id
+}
+
+/// How many pixels of the frame inside the window rectangle `r` are the red picture's.
+fn red_pixels(h: &mut Harness, r: Rectangle) -> usize {
+    let (rgba, _) = h.frame_rgba();
+    let w = (h.size.width * h.scale).round() as usize;
+    let mut n = 0;
+    for y in r.y.max(0.0) as usize..(r.y + r.height).min(h.size.height) as usize {
+        for x in r.x.max(0.0) as usize..(r.x + r.width).min(h.size.width) as usize {
+            let p = &rgba[(y * w + x) * 4..(y * w + x) * 4 + 4];
+            n += (p[0] > 180 && p[1] < 70 && p[2] < 80) as usize;
+        }
+    }
+    n
+}
+
+#[test]
+fn a_deleted_picture_goes_from_the_screen_at_once() {
+    let mut h = opened_after("delpic", |lib, nb| {
+        let (_, w, hh) = first_plain(lib, nb);
+        red_picture(lib, nb, (w * 0.3, hh * 0.78), (160.0, 80.0));
+    });
+    let (nb, sheet, a) = first_page(&h, 0.27, 0.75);
+    let (_, _, b) = first_page(&h, 0.6, 0.9);
+    let pic = h.app.lib.load_sheet(&nb, &sheet).unwrap().images()[0].clone();
+    let page = open(&h).pages.pages.iter().find(|p| p.placed.sheet_id == sheet).unwrap().placed.rect;
+    let (p0, p1) = (win(&h, page.x0 + pic.x, page.y0 + pic.y), win(&h, page.x0 + pic.x + pic.w, page.y0 + pic.y + pic.h));
+    let area = Rectangle::new(p0, Size::new(p1.x - p0.x, p1.y - p0.y));
+    h.frame();
+    let before = red_pixels(&mut h, area);
+    assert!(before as f32 > area.width * area.height * 0.5, "the picture shows: {before} red pixels in {area:?}");
+    // Selected with the rectangle and deleted: gone from the screen at once (it stayed until
+    // the notebook was opened again: the page kept the pictures it had read).
+    h.message(Message::Tablet(Msg::Tool(Tool::Rect)));
+    drag(&mut h, a, b, 4);
+    assert!(h.app.tablet.selection.as_ref().is_some_and(|s| s.ids.contains(&pic.id)), "the picture is selected");
+    h.message(Message::Tablet(Msg::DeleteSelection));
+    h.events(&[]);
+    h.frame();
+    assert_eq!(red_pixels(&mut h, area), 0, "the deleted picture is gone from the screen");
+    assert!(h.app.lib.load_sheet(&nb, &sheet).unwrap().images().is_empty());
+    // Undo brings it back on the screen too.
+    h.message(Message::Tablet(Msg::Undo));
+    h.events(&[]);
+    h.frame();
+    assert!(red_pixels(&mut h, area) > before / 2, "undo shows it again");
+}
+
+#[test]
+fn a_big_turned_picture_is_drawn_in_one_piece() {
+    // 2600 × 800 px: wider than the GPU's image atlas (2048), so it is split into fragments.
+    // Red, green, then past the split blue above yellow: every part has its place.
+    let (pw, ph) = (2600u32, 800u32);
+    let colour = |x: u32, y: u32| -> [u8; 4] {
+        match (x, y) {
+            (x, _) if x < 1300 => [215, 25, 33, 255],
+            (x, _) if x < 2048 => [30, 160, 60, 255],
+            (_, y) if y < 400 => [30, 60, 200, 255],
+            _ => [230, 200, 20, 255],
+        }
+    };
+    let (iw, ih) = (520.0f32, 160.0f32);
+    let angle = 0.5f32;
+    let mut h = opened_after("bigturn", |lib, nb| {
+        let (sheet, sw, sh) = first_plain(lib, nb);
+        let png = std::env::temp_dir().join(format!("n0te-big-{}-{}.png", std::process::id(), n0te_core::ids::new_id(9)));
+        let rgba: Vec<u8> = (0..ph).flat_map(|y| (0..pw).flat_map(move |x| colour(x, y))).collect();
+        harness::save_png(&png, &rgba, pw, ph);
+        let blob = lib.put_blob(&std::fs::read(&png).unwrap()).unwrap();
+        let _ = std::fs::remove_file(&png);
+        let s = lib.load_sheet(nb, &sheet).unwrap();
+        // Below the demo page's writing (ink on it would hide parts of it).
+        let (x, y) = (sw / 2.0 - iw / 2.0, sh * 0.56);
+        let id = s.add_image(&blob, x, y, iw, ih).unwrap();
+        s.spin(&[id], x + iw / 2.0, y + ih / 2.0, angle.cos(), angle.sin()).unwrap();
+        lib.save_sheet(nb, &sheet, &s).unwrap();
+    });
+    let (nb, sheet, _) = first_page(&h, 0.5, 0.5);
+    let pic = h.app.lib.load_sheet(&nb, &sheet).unwrap().images()[0].clone();
+    assert!((pic.angle - angle).abs() < 1e-4);
+    let page = open(&h).pages.pages.iter().find(|p| p.placed.sheet_id == sheet).unwrap().placed.rect;
+    let t = pic.turned();
+    h.frame();
+    let (rgba, _) = h.frame_rgba();
+    let stride = (h.size.width * h.scale).round() as usize;
+    // Points of the picture away from its edges and colour borders: each where it belongs.
+    let (mut checked, mut wrong) = (0, Vec::new());
+    for i in 0..40 {
+        for j in 0..12 {
+            let (u, v) = ((i as f32 + 0.5) / 40.0, (j as f32 + 0.5) / 12.0);
+            let (x, y) = ((u * pw as f32) as u32, (v * ph as f32) as u32);
+            let near = |a: u32, b: u32| a.abs_diff(b) < 60;
+            if near(x, 1300) || near(x, 2048) || (x >= 2048 && near(y, 400)) || near(x, 0) || near(x, pw) || near(y, 0) || near(y, ph) {
+                continue;
+            }
+            let (px, py) = t.to_page(u * iw, v * ih);
+            let at = win(&h, page.x0 + px, page.y0 + py);
+            if at.x < 0.0 || at.y < 0.0 || at.x >= h.size.width || at.y >= h.size.height {
+                continue;
+            }
+            let k = (at.y as usize * stride + at.x as usize) * 4;
+            let got = &rgba[k..k + 3];
+            let want = colour(x, y);
+            checked += 1;
+            if (0..3).any(|c| got[c].abs_diff(want[c]) > 50) {
+                wrong.push(((u, v), got.to_vec(), want));
+            }
+        }
+    }
+    h.screenshot(shots().join("tablet-13b-big-turned.png"));
+    assert!(checked > 200, "the picture is in view: {checked} points looked at");
+    assert!(wrong.is_empty(), "{} of {checked} points of the turned picture are off ({}): {:?}", wrong.len(), h.backend(), &wrong[..wrong.len().min(6)]);
+}
+
+#[test]
+fn one_turned_picture_selected_has_a_turned_frame_its_corner_and_knob_follow_it() {
+    use std::f32::consts::FRAC_PI_2;
+    let mut h = opened_after("turnframe", |lib, nb| {
+        let (sheet, w, hh) = first_plain(lib, nb);
+        let id = red_picture(lib, nb, (w * 0.35, hh * 0.8), (120.0, 40.0));
+        let s = lib.load_sheet(nb, &sheet).unwrap();
+        // A quarter turn clockwise: the side that was its top faces right.
+        s.spin(&[id], w * 0.35 + 60.0, hh * 0.8 + 20.0, FRAC_PI_2.cos(), FRAC_PI_2.sin()).unwrap();
+        lib.save_sheet(nb, &sheet, &s).unwrap();
+    });
+    let (nb, sheet, a) = first_page(&h, 0.3, 0.72);
+    let (_, _, b) = first_page(&h, 0.6, 0.92);
+    h.message(Message::Tablet(Msg::Tool(Tool::Rect)));
+    drag(&mut h, a, b, 4);
+    let sel = h.app.tablet.selection.clone().expect("selected");
+    assert_eq!(sel.ids.len(), 1, "just the picture: {:?}", sel.ids);
+    let f = sel.frame.expect("one turned picture: a turned frame");
+    assert!((f.angle - FRAC_PI_2).abs() < 1e-3 && (f.w - 120.0).abs() < 0.1 && (f.h - 40.0).abs() < 0.1, "its own box: {f:?}");
+    let zoom = open(&h).camera.zoom;
+    let page = open(&h).pages.pages.iter().find(|p| p.placed.sheet_id == sheet).unwrap().placed.rect;
+    let (cx, cy) = f.middle();
+    let (kx, ky) = sel.knob(zoom);
+    assert!(kx > cx + 20.0 + 20.0 / zoom && (ky - cy).abs() < 0.5, "the knob is beyond the side that was its top (right): {:?} vs middle {:?}", (kx, ky), (cx, cy));
+    h.screenshot(shots().join("tablet-13c-turned-frame.png"));
+    let pic = |h: &Harness| {
+        assert!(n0te_desktop::saver::flush());
+        h.app.lib.load_sheet(&nb, &sheet).unwrap().images()[0].turned()
+    };
+    let before = pic(&h);
+    // Its corner (the one that was bottom-right) dragged out: 1.5 times as big, along its sides;
+    // the opposite corner stays.
+    let g = f.grown(n0te_desktop::tablet::FRAME_PAD_PX / zoom);
+    let (gx, gy) = g.to_page(g.w, g.h);
+    let (tx, ty) = f.to_page(f.w * 1.5, f.h * 1.5);
+    h.press_at(win(&h, page.x0 + gx, page.y0 + gy));
+    for i in 1..=6 {
+        let t = i as f32 / 6.0;
+        h.move_to(win(&h, page.x0 + gx + (tx - gx) * t, page.y0 + gy + (ty - gy) * t));
+    }
+    h.release();
+    let after = pic(&h);
+    assert!((after.w - 180.0).abs() < 1.5 && (after.h - 60.0).abs() < 1.0 && (after.angle - FRAC_PI_2).abs() < 1e-3, "scaled along its sides: {after:?}");
+    let (c0, c1) = (before.corners()[0], after.corners()[0]);
+    assert!((c0.0 - c1.0).abs() < 1.0 && (c0.1 - c1.1).abs() < 1.0, "its top-left corner stays: {c0:?} → {c1:?}");
+    let sel = h.app.tablet.selection.clone().unwrap();
+    assert!(sel.frame.is_some_and(|f| (f.w - 180.0).abs() < 1.5), "the frame follows: {:?}", sel.frame);
+    // The knob dragged a quarter turn back (from the right to the top): upright again, and so
+    // is the frame.
+    let (kx, ky) = sel.knob(zoom);
+    let (cx, cy) = ((sel.bounds.x0 + sel.bounds.x1) / 2.0, (sel.bounds.y0 + sel.bounds.y1) / 2.0);
+    let r = (kx - cx).hypot(ky - cy);
+    h.press_at(win(&h, page.x0 + kx, page.y0 + ky));
+    for i in 1..=8 {
+        let t = -FRAC_PI_2 * (i as f32 / 8.0) * 1.02;
+        h.move_to(win(&h, page.x0 + cx + r * t.cos(), page.y0 + cy + r * t.sin()));
+    }
+    h.release();
+    assert!(pic(&h).angle.abs() < 1e-3, "upright again: {}", pic(&h).angle);
+    assert!(h.app.tablet.selection.as_ref().is_some_and(|s| s.frame.is_none()), "an upright picture has the upright frame");
+}
+
+#[test]
+fn a_held_finger_or_pen_on_a_picture_or_typed_text_selects_it_with_its_bar() {
+    let mut h = opened_after("holdsel", |lib, nb| {
+        let (sheet, w, hh) = first_plain(lib, nb);
+        red_picture(lib, nb, (w * 0.3, hh * 0.7), (120.0, 60.0));
+        let s = lib.load_sheet(nb, &sheet).unwrap();
+        s.add_text_box(w * 0.3, hh * 0.86, 160.0, 14.0, "Getippt").unwrap();
+        lib.save_sheet(nb, &sheet, &s).unwrap();
+    });
+    let (nb, sheet, _) = first_page(&h, 0.5, 0.5);
+    let s = h.app.lib.load_sheet(&nb, &sheet).unwrap();
+    let pic = s.images()[0].clone();
+    let text = s.text_boxes().into_iter().find(|t| t.text == "Getippt").unwrap();
+    let page = open(&h).pages.pages.iter().find(|p| p.placed.sheet_id == sheet).unwrap().placed.rect;
+    // A finger held on the picture (the right click): it is selected and its bar shows, no hold menu.
+    h.right_click(win(&h, page.x0 + pic.x + pic.w / 2.0, page.y0 + pic.y + pic.h / 2.0));
+    let sel = h.app.tablet.selection.clone().expect("the picture is selected");
+    assert_eq!(sel.ids, vec![pic.id.clone()]);
+    assert!(h.app.chrome.menu.is_none(), "no hold menu over it");
+    assert!(h.app.selection_bar().is_some(), "its bar shows right away");
+    h.screenshot(shots().join("tablet-13d-held-picture.png"));
+    h.message(Message::Tablet(Msg::ClearSelection));
+    // On empty paper the hold menu as before.
+    h.right_click(win(&h, page.x0 + page.width() * 0.8, page.y0 + page.height() * 0.6));
+    assert!(h.app.tablet.selection.is_none() && h.app.chrome.menu.is_some(), "empty paper: the hold menu");
+    h.app.chrome.menu = None;
+    // The pen held still on the typed text: no dot, the box is selected and the pen carries it.
+    let at = win(&h, page.x0 + text.x + 10.0, page.y0 + text.y + 6.0);
+    let zoom = open(&h).camera.zoom;
+    let before = strokes(&h, &nb, &sheet).len();
+    let sample = |x: f32, t: u32| Sample { x: at.x + x, y: at.y, pressure: 0.5, tilt: (0.0, 0.0), t_ms: t };
+    let ev = |phase, samples: Vec<Sample>| PenEvent { phase, samples, eraser: false, barrel: false, button2: false, real: true };
+    h.message(Message::Pen(ev(Phase::Down, vec![sample(0.0, 1000)])));
+    h.message(Message::Pen(ev(Phase::Move, vec![sample(0.5, 1010)])));
+    std::thread::sleep(std::time::Duration::from_millis(n0te_desktop::tablet::HOLD_SELECT_MS as u64 + 60));
+    h.message(Message::Tablet(Msg::Frame));
+    let sel = h.app.tablet.selection.clone().expect("the text box is selected");
+    assert_eq!(sel.ids, vec![text.id.clone()]);
+    h.message(Message::Pen(ev(Phase::Move, (1..=8).map(|i| sample(i as f32 * 10.0, 1600 + i * 10)).collect())));
+    h.message(Message::Pen(ev(Phase::Up, vec![sample(80.0, 1700)])));
+    let moved = { assert!(n0te_desktop::saver::flush()); h.app.lib.load_sheet(&nb, &sheet).unwrap().text_boxes().into_iter().find(|t| t.id == text.id).unwrap() };
+    assert!((moved.x - (text.x + 80.0 / zoom)).abs() < 1.5, "carried along: {} → {}", text.x, moved.x);
+    assert_eq!(strokes(&h, &nb, &sheet).len(), before, "no dot was written");
+    assert!(h.app.selection_bar().is_some(), "still selected, its bar there");
+}
+
+#[test]
+fn a_selected_text_box_gets_wider_or_narrower_by_its_grip() {
+    let mut h = opened_after("widen", |lib, nb| {
+        let (sheet, w, hh) = first_plain(lib, nb);
+        let s = lib.load_sheet(nb, &sheet).unwrap();
+        s.add_text_box(w * 0.3, hh * 0.8, 120.0, 14.0, "Ein Text, der umbricht, wenn das Feld schmal ist").unwrap();
+        lib.save_sheet(nb, &sheet, &s).unwrap();
+    });
+    let (nb, sheet, _) = first_page(&h, 0.5, 0.5);
+    let text = h.app.lib.load_sheet(&nb, &sheet).unwrap().text_boxes().into_iter().find(|t| t.text.starts_with("Ein Text")).unwrap();
+    let page = open(&h).pages.pages.iter().find(|p| p.placed.sheet_id == sheet).unwrap().placed.rect;
+    let zoom = open(&h).camera.zoom;
+    h.right_click(win(&h, page.x0 + text.x + 20.0, page.y0 + text.y + 5.0));
+    let sel = h.app.tablet.selection.clone().expect("the text box is selected");
+    assert!(sel.text, "one text box: it has a width grip");
+    let (gx, gy) = sel.width_grip(zoom).expect("its grip");
+    assert!(gx > text.x + 120.0 && gy > text.y, "on its right side: {:?}", (gx, gy));
+    h.screenshot(shots().join("tablet-13e-text-width-grip.png"));
+    // Dragged 60 px to the right: 60 px wider, its letters the same size, its corner where it was.
+    let a = win(&h, page.x0 + gx, page.y0 + gy);
+    drag(&mut h, a, Point::new(a.x + 60.0, a.y + 3.0), 6);
+    let now = { assert!(n0te_desktop::saver::flush()); h.app.lib.load_sheet(&nb, &sheet).unwrap().text_boxes().into_iter().find(|t| t.id == text.id).unwrap() };
+    assert!((now.w - (text.w + 60.0 / zoom + (gx - text.x - text.w))).abs() < 2.0, "wider: {} → {}", text.w, now.w);
+    assert_eq!((now.x, now.y, now.size), (text.x, text.y, text.size));
+    // Undo gives it its width back.
+    h.message(Message::Tablet(Msg::Undo));
+    let back = { assert!(n0te_desktop::saver::flush()); h.app.lib.load_sheet(&nb, &sheet).unwrap().text_boxes().into_iter().find(|t| t.id == text.id).unwrap() };
+    assert_eq!(back.w, text.w);
+    // Typed into (its editor, with the grips to move it and to set its width above it): the pen
+    // taps and drags there, it doesn't write over it (the pen of a Windows tablet did).
+    h.message(Message::Tablet(Msg::ClearSelection));
+    h.message(Message::EditText(sheet.clone(), text.id.clone()));
+    assert!(h.app.editing.is_some(), "typing into it");
+    let at = win(&h, page.x0 + text.x, page.y0 + text.y);
+    let areas = h.app.ink_areas();
+    let writes = |p: Point| areas.iter().any(|a| a.contains(p));
+    assert!(!writes(Point::new(at.x + 8.0, at.y - 16.0)), "its move grip");
+    assert!(!writes(Point::new(at.x + text.w * zoom - 8.0, at.y - 16.0)), "its width grip");
+    assert!(!writes(Point::new(at.x + 20.0, at.y + 8.0)), "its text");
+    assert!(writes(Point::new(at.x + 20.0, at.y - 200.0)), "well above it the pen writes");
+}
+
+#[test]
+fn a_jump_from_the_outline_far_out_marks_that_page_and_zooms_in_as_set() {
+    let mut h = opened("jumpmark");
+    let far = |h: &mut Harness| {
+        let c = open(h).camera;
+        h.message(Message::Camera(n0te_desktop::pages::Camera { zoom: 0.12, ..c }));
+    };
+    far(&mut h);
+    let (sheet, number, width, height) = {
+        let o = open(&h);
+        let p = &o.pages.pages[o.pages.mains()[3]].placed;
+        (p.sheet_id.clone(), p.number, p.rect.width(), p.rect.height())
+    };
+    // The zoom kept: the page jumped to is at the top and is the one marked, though several
+    // pages are in view and another one is in the middle.
+    h.app.settings.jump_zoom = 0.0;
+    h.message(Message::Jump(sheet.clone()));
+    let o = open(&h);
+    assert!((o.camera.zoom - 0.12).abs() < 1e-4, "the zoom stays: {}", o.camera.zoom);
+    assert_eq!(o.pages.current_number(&o.camera), number, "the page jumped to is the current one");
+    let mid = o.camera.y + o.camera.viewport.height / o.camera.zoom / 2.0;
+    assert!(o.pages.pages.iter().any(|p| p.placed.side == 0 && p.placed.number != number && p.placed.rect.y0 <= mid && p.placed.rect.y1 >= mid - 40.0), "another page is in the middle");
+    // Moved a little: still that page (the core's rule: the top one, mostly in view).
+    let nudged = n0te_desktop::pages::Camera { y: o.camera.y + 5.0, ..o.camera };
+    assert_eq!(o.pages.current_number(&nudged), number);
+    // Zooming in as set: the page at least three quarters of the whole page fitting the view.
+    far(&mut h);
+    h.app.settings.jump_zoom = 0.75;
+    h.message(Message::Jump(sheet));
+    let o = open(&h);
+    let fit = (o.camera.viewport.width / width).min(o.camera.viewport.height / height);
+    assert!(o.camera.zoom >= 0.75 * fit - 1e-3, "zoomed in: {} for a fit of {fit}", o.camera.zoom);
+    assert_eq!(o.pages.current_number(&o.camera), number);
+}
+
 #[test]
 fn pages_turn_with_what_is_on_them_and_undo_turns_them_back() {
     let mut h = opened("turnpage");

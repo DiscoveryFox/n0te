@@ -4474,7 +4474,7 @@ class NotebookActivity : ComponentActivity() {
                                         val long = awaitLongPressOrCancellation(down.id)
                                         if (long == null) {
                                             val up = currentEvent.changes.firstOrNull { it.id == down.id }
-                                            if (up != null && up.changedToUpIgnoreConsumed() && !up.isConsumed && (up.position - down.position).getDistance() < slop) view.scrollTo(r.sheetId)
+                                            if (up != null && up.changedToUpIgnoreConsumed() && !up.isConsumed && (up.position - down.position).getDistance() < slop) view.jumpTo(r.sheetId)
                                             return@awaitEachGesture
                                         }
                                         if (readOnly) return@awaitEachGesture
@@ -4545,7 +4545,7 @@ class NotebookActivity : ComponentActivity() {
                 if (list.isEmpty()) Text("Die gemerkten Seiten liegen in zugeklappten Gruppen.", color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(16.dp))
                 list.forEach { r ->
                     val n = model?.numberOf(r.node) ?: 0
-                    Row(Modifier.fillMaxWidth().clickable { view.scrollTo(r.sheetId) }.background(if (n == currentPage) Ui.Elevated else Color.Transparent)
+                    Row(Modifier.fillMaxWidth().clickable { view.jumpTo(r.sheetId) }.background(if (n == currentPage) Ui.Elevated else Color.Transparent)
                         .padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                         PageThumb(r, 30.dp, current = n == currentPage, box = true)
                         Text("%02d".format(n), color = if (n == currentPage) Ui.Red else Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(start = 12.dp, end = 8.dp))
@@ -4980,7 +4980,7 @@ class NotebookActivity : ComponentActivity() {
                                     if (picked != null && r is FfiOutlineRow.Sheet) { picking = if (node in picked) picked - node else picked + node; pickDelete = false; return@awaitEachGesture }
                                     when (r) {
                                         is FfiOutlineRow.Group -> model?.setCollapsed(r.node, !r.collapsed)
-                                        is FfiOutlineRow.Sheet -> view.scrollTo(r.sheetId)
+                                        is FfiOutlineRow.Sheet -> view.jumpTo(r.sheetId)
                                     }
                                 }
                                 return@awaitEachGesture

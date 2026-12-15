@@ -593,6 +593,9 @@ class NotebookView(context: Context) : View(context) {
     private var gripAx = 0f
     private var gripAy = 0f
     private var gripFrom = 0f
+    /** The corner taken (page points) of a turned frame ([selFrame]): scaling goes along it. */
+    private var gripCx = 0f
+    private var gripCy = 0f
     private var selTurnStep: Int? = null
 
     private var miniUntil = 0L
@@ -677,17 +680,39 @@ class NotebookView(context: Context) : View(context) {
         }
     }
 
-    /** The main sheet nearest the middle of the screen. */
+    /**
+     * The page last shown by [scrollTo] (its main node) and the view it was shown in: while the
+     * view stays so, that page is the current one.
+     */
+    private var jumpPin: Pair<String, FloatArray>? = null
+
+    /**
+     * The current main sheet: the one just jumped to while the view stays there, else the core's
+     * rule (`currentPage`): zoomed in the page in view, zoomed far out the one at the top (the
+     * outline marked the page in the middle of the screen, not the one just jumped to).
+     */
     fun currentSheet(): Placed? {
         val m = model ?: return null
-        val cy = toWorldY(height / 2f)
-        return m.placed.filter { it.side == 0 }.minByOrNull { p ->
-            when {
-                cy < p.rect.top -> p.rect.top - cy
-                cy > p.rect.bottom -> cy - p.rect.bottom
-                else -> 0f
-            }
+        val mains = m.placed.filter { it.side == 0 }
+        jumpPin?.let { (node, at) ->
+            if (at[0] == scale && at[1] == tx && at[2] == ty && at[3] == height.toFloat()) mains.firstOrNull { it.node == node }?.let { return it }
         }
+        val i = uniffi.n0te_ffi.currentPage(mains.map { it.rect.top }, mains.map { it.rect.bottom }, toWorldY(0f), toWorldY(height.toFloat()))
+        return i?.let { mains.getOrNull(it.toInt()) }
+    }
+
+    /**
+     * The outline's jump: [sheetId] at the top, zoomed in first when its page would show smaller
+     * than the setting asks ([Settings.jumpZoom] of the whole page fitting the screen; 0: the zoom stays).
+     */
+    fun jumpTo(sheetId: String) {
+        val p = model?.placed?.firstOrNull { it.sheetId == sheetId } ?: return
+        val want = uniffi.n0te_ffi.jumpZoom(Settings.jumpZoom, width.toFloat(), height.toFloat(), p.rect.width(), p.rect.height(), scale)
+        if (want != scale && !p.isBoard && board == null) {
+            anim?.cancel()
+            scale = want.coerceIn(minScale(), maxScale())
+        }
+        scrollTo(sheetId)
     }
 
     /** Shows [sheetId] at the top (and its row centred horizontally on side sheets). */
@@ -699,6 +724,7 @@ class NotebookView(context: Context) : View(context) {
         if (lock != Lock.NONE) lockCenterX = if (p.side != 0) p.rect.centerX() else 0f
         ty = 24f * density - p.rect.top * scale
         clampTransform()
+        jumpPin = Pair(p.mainNode, floatArrayOf(scale, tx, ty, height.toFloat()))
         changed()
     }
 
@@ -1281,8 +1307,8 @@ class NotebookView(context: Context) : View(context) {
         else if (!holdSelect(f)) listener?.onFingerHold(f.x, f.y, onSomething = false)
     }
 
-    /** What a held finger picks up: [strokes] (a word, or a straight line on its own) or [image] (a picture, a graph) on [p]. */
-    private class HoldPick(val p: Placed, val strokes: List<InkStroke>?, val image: uniffi.n0te_ffi.FfiImage?)
+    /** What a held finger picks up: [strokes] (a word, or a straight line on its own), [image] (a picture, a graph) or [text] (a typed text box) on [p]. */
+    private class HoldPick(val p: Placed, val strokes: List<InkStroke>?, val image: uniffi.n0te_ffi.FfiImage?, val text: uniffi.n0te_ffi.FfiTextBox? = null)
 
     /** What lies under screen (x, y) for a held finger; null on empty paper (or read only). */
     private fun holdPick(sx: Float, sy: Float): HoldPick? {
@@ -1305,15 +1331,22 @@ class NotebookView(context: Context) : View(context) {
             val ids = InkLines.word(boxes, s.id).toSet()
             return HoldPick(p, st.strokes.filter { it.id in ids }.ifEmpty { listOf(s) }, null)
         }
-        val im = st.images.lastOrNull { onImage(it, tx, ty) } ?: return null
-        return HoldPick(p, null, im)
+        val im = st.images.lastOrNull { onImage(it, tx, ty) }
+        if (im != null) return HoldPick(p, null, im)
+        // Typed text: held, the box is selected and the finger carries it (a tap still edits it).
+        val t = st.texts.lastOrNull { TextBoxes.contains(it, tx, ty, 4f) } ?: return null
+        return HoldPick(p, null, null, t)
     }
 
     private fun selectPick(h: HoldPick) {
         val im = h.image
+        val t = h.text
         if (h.strokes != null) selectStrokes(h.p.sheetId, h.strokes)
         else if (im != null) {
             selection = Selection(h.p.sheetId, setOf(im.id), turnedBox(im))
+            listener?.onSelectionChanged(selection)
+        } else if (t != null) {
+            selection = Selection(h.p.sheetId, setOf(t.id), TextBoxes.bounds(t))
             listener?.onSelectionChanged(selection)
         }
     }
@@ -1641,6 +1674,8 @@ class NotebookView(context: Context) : View(context) {
             val bmp = android.graphics.Bitmap.createBitmap(wPx, hPx, android.graphics.Bitmap.Config.ARGB_8888)
             val c = Canvas(bmp)
             c.drawColor(Color.WHITE)
+            // The page's paper under it, as the settings say ("Ausschnitt" and "Als Bild" each).
+            if (p.spec.pdfBlob == null && (if (toPicture == null) Settings.snipPaper else Settings.picturePaper)) drawPaper(c, p, r, s)
             for (pc in pieces) {
                 val pdf = pc.bmp ?: continue
                 // The tile starts at the whole pixel at or before the piece's corner.
@@ -1683,6 +1718,29 @@ class NotebookView(context: Context) : View(context) {
         if (pieces.isEmpty()) return compose(emptyList())
         var left = pieces.size
         for (pc in pieces) PdfTiles.snip(blob, p.spec.pdfPage, p.spec.width, base, s, pc.q, p.spec.turns) { b -> pc.bmp = b; if (--left == 0) compose(pieces) }
+    }
+
+    /** The paper ruling of [p] in [r] (page points) onto [c] at [s] px per point (core `paper::ruling`). */
+    private fun drawPaper(c: Canvas, p: Placed, r: RectF, s: Float) {
+        val ru = uniffi.n0te_ffi.paperRuling(p.spec.background, p.spec.spacing, p.rect.width(), p.rect.height(), p.isBoard, r.left, r.top, r.right, r.bottom)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        c.save()
+        c.scale(s, s)
+        c.translate(-r.left, -r.top)
+        fun lines(v: List<Float>, argb: Long, w: Float) {
+            if (v.isEmpty()) return
+            paint.color = argb.toInt(); paint.strokeWidth = max(w, 1f / s)
+            c.drawLines(v.toFloatArray(), paint)
+        }
+        lines(ru.lines, 0xFFD6DCE6, 0.5f)
+        lines(ru.margins, 0xFFEF999C, 0.8f)
+        if (ru.dots.isNotEmpty()) {
+            paint.style = Paint.Style.FILL; paint.color = 0xFFC2C9D4.toInt()
+            val rad = max(0.65f, 0.6f / s)
+            var i = 0
+            while (i + 1 < ru.dots.size) { c.drawCircle(ru.dots[i], ru.dots[i + 1], rad, paint); i += 2 }
+        }
+        c.restore()
     }
 
     /**
@@ -3132,7 +3190,17 @@ class NotebookView(context: Context) : View(context) {
                 return
             }
         }
-        if (st != null) {
+        // One text box's side grip: it gets wider or narrower, its text wraps anew (the letters
+        // keep their size), shown as it will be rather than stretched.
+        val widening = if (st != null && action == Action.GRIP_SEL && (selGrip == 5 || selGrip == 7) && sel.ids.size == 1) st.texts.firstOrNull { it.id in sel.ids } else null
+        if (widening != null) {
+            val nw = (widening.w * selKx).coerceAtLeast(20f)
+            val nx = if (selGrip == 7) widening.x + widening.w - nw else widening.x
+            c.save()
+            c.translate(p.rect.left, p.rect.top)
+            TextBoxes.draw(c, listOf(widening.copy(x = nx, w = nw)))
+            c.restore()
+        } else if (st != null) {
             // Exactly the selected strokes get a red outline; while moving they are drawn here,
             // unclipped, so they can be carried over to another page.
             c.save()
@@ -3144,10 +3212,11 @@ class NotebookView(context: Context) : View(context) {
         selPaint.strokeWidth = 1f / scale
         selPaint.alpha = 0x70
         selPaint.pathEffect = DashPathEffect(floatArrayOf(6f / scale, 6f / scale), 0f)
+        val frame = selFrame(sel)
         if (action == Action.GRIP_SEL) {
             // The box as it turns or stretches.
             val r = RectF(sel.bounds).apply { inset(-selPad(), -selPad()) }
-            val q = floatArrayOf(r.left, r.top, r.right, r.top, r.right, r.bottom, r.left, r.bottom)
+            val q = frame?.grown(selPad())?.corners() ?: floatArrayOf(r.left, r.top, r.right, r.top, r.right, r.bottom, r.left, r.bottom)
             selMatrix(sel).mapPoints(q)
             val path = Path().apply { moveTo(q[0], q[1]); lineTo(q[2], q[3]); lineTo(q[4], q[5]); lineTo(q[6], q[7]); close(); offset(p.rect.left, p.rect.top) }
             c.drawPath(path, selPaint)
@@ -3156,12 +3225,20 @@ class NotebookView(context: Context) : View(context) {
             return
         }
         val b = selectionRectWorld(sel)
-        c.drawRect(b, selPaint)
+        // One turned thing: its own box as it lies (the knob on the side that was its top).
+        val turned = frame?.grown(selPad())
+        if (turned != null) {
+            val q = turned.corners()
+            c.drawPath(Path().apply { moveTo(q[0], q[1]); lineTo(q[2], q[3]); lineTo(q[4], q[5]); lineTo(q[6], q[7]); close(); offset(p.rect.left + selDx, p.rect.top + selDy) }, selPaint)
+        } else c.drawRect(b, selPaint)
         selPaint.alpha = 0xFF
         if (selEnds == null && action != Action.MOVE_SEL) {
             // Corners scale evenly, sides stretch one way, the knob above turns.
             val gs = grips(sel, p)
-            gs[8]?.let { g -> c.drawLine(b.centerX(), b.top, g.x, g.y, selPaint) }
+            gs[8]?.let { g ->
+                val top = turned?.topMiddle()?.let { PointF(p.rect.left + it[0], p.rect.top + it[1]) } ?: PointF(b.centerX(), b.top)
+                c.drawLine(top.x, top.y, g.x, g.y, selPaint)
+            }
             for ((i, g) in gs.withIndex()) {
                 if (g == null) continue
                 if (i == 8) { c.drawCircle(g.x, g.y, HANDLE_PX * 1.05f / scale, endRing); c.drawCircle(g.x, g.y, HANDLE_PX * 0.55f / scale, handlePaint) }
@@ -3279,6 +3356,14 @@ class NotebookView(context: Context) : View(context) {
     private fun grips(sel: Selection, p: Placed): List<PointF?> {
         val b = RectF(sel.bounds).apply { inset(-selPad(), -selPad()); offset(p.rect.left, p.rect.top) }
         val turns = !readOnly
+        selFrame(sel)?.grown(selPad())?.let { f ->
+            // One turned thing: the corners of its own box scale it, the knob beyond the side
+            // that was its top turns it (no sides: it can't be sheared).
+            val q = f.corners()
+            val k = f.knob(30f * density / scale)
+            return List(4) { i -> PointF(p.rect.left + q[2 * i], p.rect.top + q[2 * i + 1]) } + listOf(null, null, null, null) +
+                listOf(if (turns) PointF(p.rect.left + k[0], p.rect.top + k[1]) else null)
+        }
         // Sides only where the box is big enough on screen to grab them apart from the corners.
         val wide = b.width() * scale > 70f * density; val tall = b.height() * scale > 70f * density
         return listOf(
@@ -3293,6 +3378,20 @@ class NotebookView(context: Context) : View(context) {
     private fun startGrip(sel: Selection, p: Placed, g: Int) {
         val b = sel.bounds
         selGrip = g; selKx = 1f; selKy = 1f; selAng = 0f; selTurnStep = 0
+        val f = selFrame(sel)
+        if (f != null) {
+            // A turned frame: its opposite corner stays; the knob turns about its middle.
+            val q = f.corners()
+            if (g in 0..3) {
+                val o = (g + 2) % 4
+                gripAx = q[2 * o]; gripAy = q[2 * o + 1]; gripCx = q[2 * g]; gripCy = q[2 * g + 1]
+            } else {
+                gripAx = f.cx; gripAy = f.cy
+                val k = f.grown(selPad()).knob(30f * density / scale)
+                gripFrom = kotlin.math.atan2(k[1] - gripAy, k[0] - gripAx)
+            }
+            return
+        }
         when (g) {
             0 -> { gripAx = b.right; gripAy = b.bottom }
             1 -> { gripAx = b.left; gripAy = b.bottom }
@@ -3316,8 +3415,9 @@ class NotebookView(context: Context) : View(context) {
         val w = b.width().coerceAtLeast(1f); val h = b.height().coerceAtLeast(1f)
         when (selGrip) {
             in 0..3 -> {
-                val cx = if (selGrip == 0 || selGrip == 3) b.left else b.right
-                val cy = if (selGrip < 2) b.top else b.bottom
+                val turned = selFrame(sel) != null
+                val cx = if (turned) gripCx else if (selGrip == 0 || selGrip == 3) b.left else b.right
+                val cy = if (turned) gripCy else if (selGrip < 2) b.top else b.bottom
                 val vx = cx - gripAx; val vy = cy - gripAy
                 val k = (((px - gripAx) * vx + (py - gripAy) * vy) / (vx * vx + vy * vy).coerceAtLeast(1f)).coerceIn(0.1f, 8f)
                 selKx = k; selKy = k
@@ -3386,6 +3486,26 @@ class NotebookView(context: Context) : View(context) {
 
     /** Room around a selection's box (page points): at least 12 dp on screen, so the grips sit outside even a small one. */
     private fun selPad() = max(6f, 12f * density / scale)
+
+    /**
+     * A selection that is one turned picture, graph or text box: that thing's own box as it lies
+     * (page points of its sheet), which the frame, its corners and its knob follow. Null otherwise.
+     */
+    private fun selFrame(sel: Selection): TurnedFrame? {
+        if (sel.multi || sel.ids.size != 1) return null
+        val st = model?.sheets?.get(sel.sheetId) ?: return null
+        val id = sel.ids.first()
+        st.images.firstOrNull { it.id == id }?.let { im ->
+            if (im.angle == 0f) return null
+            return TurnedFrame.of(uniffi.n0te_ffi.turnedCorners(im.x, im.y, im.w, im.h, im.angle, true), im.angle)
+        }
+        st.texts.firstOrNull { it.id == id }?.let { t ->
+            if (t.angle == 0f) return null
+            val r = TextBoxes.upright(t)
+            return TurnedFrame.of(uniffi.n0te_ffi.turnedCorners(r.left, r.top, r.width(), r.height(), t.angle, false), t.angle)
+        }
+        return null
+    }
 
     /**
      * A view over this one that draws the pen's hover cursor ([drawCursorLayer]): a hovering pen
@@ -5740,9 +5860,11 @@ class NotebookView(context: Context) : View(context) {
             }
         }
         val b = selectionRectWorld(sel)
-        // On what is selected: it moves (however small it is, the grips sit outside it).
+        // On what is selected: it moves (however small it is, the grips sit outside it). One
+        // turned thing: on it as it lies (its grips may lie in the box around it).
+        val frame = if (sel.multi) null else selFrame(sel)
         val inside = selUnion(sel).apply { offset(selDx, selDy) }
-        if (inside.contains(toWorldX(x), toWorldY(y))) return Action.MOVE_SEL
+        if (frame?.contains(toWorldX(x) - p.rect.left - selDx, toWorldY(y) - p.rect.top - selDy) ?: inside.contains(toWorldX(x), toWorldY(y))) return Action.MOVE_SEL
         if (!sel.multi && selEnds == null) {
             // One page: the grips around the box (and the turning one above it).
             val grips = grips(sel, p)
@@ -5755,6 +5877,7 @@ class NotebookView(context: Context) : View(context) {
         val sx = b.right * scale + tx; val sy = b.bottom * scale + ty
         if (sel.multi && hypot(x - sx, y - sy) < HANDLE_PX * 2.5f) return Action.SCALE_SEL
         val wx = toWorldX(x); val wy = toWorldY(y)
+        if (frame != null) return if (frame.grown(selPad()).contains(wx - p.rect.left - selDx, wy - p.rect.top - selDy)) Action.MOVE_SEL else Action.NONE
         return if (b.contains(wx, wy)) Action.MOVE_SEL else Action.NONE
     }
 

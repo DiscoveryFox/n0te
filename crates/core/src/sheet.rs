@@ -121,7 +121,9 @@ pub struct VersionMark(loro::Frontiers);
 pub struct Changes {
     /// Strokes added or changed, as they are now.
     pub strokes: Vec<Stroke>,
-    /// Ids of objects removed (or no stroke any more).
+    /// Ids of objects removed (or no stroke any more). A deletion doesn't say what it took: a
+    /// picture, text box, graph or tape deleted is named here only (not in `other`), so a view
+    /// keeping what it read checks these ids against its pictures and boxes too.
     pub gone: Vec<String>,
     /// Something besides strokes changed.
     pub other: bool,
@@ -2163,6 +2165,12 @@ mod tests {
         let copy = Sheet::load(2, &s.snapshot().unwrap()).unwrap();
         let ch = copy.changes_since(&m1).unwrap();
         assert!(ch.other && ch.strokes.is_empty());
+        // A picture deleted is named as gone (a view keeping what it read checks its pictures
+        // against it: a deleted picture stayed on the screen, item 15).
+        let pic = s.add_image("ab12", 10.0, 20.0, 100.0, 50.0).unwrap();
+        let m2 = s.version_mark();
+        s.remove(std::slice::from_ref(&pic)).unwrap();
+        assert_eq!(s.changes_since(&m2).unwrap().gone, vec![pic]);
         // A history the copy doesn't have: can't tell.
         let other = Sheet::create(3).unwrap();
         other.add_stroke(brush, &[p(1.0, 1.0), p(2.0, 2.0)]).unwrap();

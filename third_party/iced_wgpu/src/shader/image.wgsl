@@ -49,9 +49,11 @@ fn vs_main(input: VertexInput) -> VertexOutput {
         tile.xy + tile.zw                     // Bottom right
     );
 
-    // Rotate tile corners around center
-    let cos_r = cos(-input.rotation); // Clockwise
-    let sin_r = sin(-input.rotation);
+    // Rotate tile corners around the image's center, clockwise as the image turns (n0te: the
+    // same direction the texture coordinates below turn; a tile off the middle of a big image
+    // lands where it belongs)
+    let cos_r = cos(input.rotation);
+    let sin_r = sin(input.rotation);
     var rotated = array<vec2<f32>, 4>();
 
     for (var i = 0u; i < 4u; i++) {
@@ -78,12 +80,13 @@ fn vs_main(input: VertexInput) -> VertexOutput {
     out.position = vec4(vec2(globals.scale_factor), 1.0, 1.0) * vec4<f32>(v_pos, 0.0, 1.0);
     out.clip_bounds = globals.scale_factor * input.clip_bounds;
 
-    // Calculate rotated UV
-    let uv = input.atlas_pos + (v_pos - tile.xy) / tile.zw * input.atlas_scale;
-    let uv_center = input.atlas_pos + input.atlas_scale / 2.0;
-
-    let d = uv - uv_center;
-    out.uv = vec2<f32>(d.x * cos_r - d.y * sin_r, d.x * sin_r + d.y * cos_r) + uv_center;
+    // Calculate rotated UV (n0te): the point of the upright image that lands here is this one
+    // turned back about the image's center, then looked up in this tile. Turning about the
+    // tile's own center drew each tile of a big image (one split over atlas fragments)
+    // somewhere else, and turning in atlas units sheared stretched images.
+    let d = v_pos - input.center;
+    let upright = vec2<f32>(d.x * cos_r + d.y * sin_r, -d.x * sin_r + d.y * cos_r) + input.center;
+    out.uv = input.atlas_pos + (upright - tile.xy) / tile.zw * input.atlas_scale;
 
     // Snap position to the pixel grid
     if bool(input.snap) {

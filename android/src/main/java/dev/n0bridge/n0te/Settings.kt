@@ -108,6 +108,12 @@ object Settings {
     val showZoom get() = b("show_zoom", true)
     /** How big a page is shown when opening and for new pages: "width", "page" or a zoom in %. */
     val pageScale get() = p?.getString("page_scale", "width") ?: "width"
+    /** A jump from the outline zooms in until the page is this share of the whole page fitting the screen (0: the zoom stays; core `jump_zoom`). */
+    val jumpZoom get() = f("jump_zoom", JUMP_ZOOM_DEFAULT)
+    const val JUMP_ZOOM_DEFAULT = 0.75f
+    /** The page's paper (squares, lines, dots) under a cut-out ("Ausschnitt") / under a selection made a picture ("Als Bild"). */
+    val snipPaper get() = b("snip_paper", false)
+    val picturePaper get() = b("picture_paper", true)
     val hoverCursor get() = b("hover_cursor", true)
     // Toolbar: as the user arranged it ("Leiste anpassen", core toolbar.rs), the old switches
     // (tool_marker, …) carried over the first time. Compose state: the bar redraws when it changes.

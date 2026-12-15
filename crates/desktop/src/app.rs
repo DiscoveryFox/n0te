@@ -1321,10 +1321,17 @@ impl App {
                 }
             }
             Message::Jump(sheet) => {
+                let want = self.settings.jump_zoom;
                 if let Some(o) = self.pane_mut()
                     && let Some(i) = o.pages.page_of_sheet(&sheet)
                 {
-                    o.camera = o.pages.camera_for(i, &o.camera);
+                    // Zoomed far out: in until the page is as wide as the settings ask (pkg S).
+                    let mut c = o.camera;
+                    if o.pages.board.is_none() && !o.pages.pages[i].placed.is_board() {
+                        let r = o.pages.pages[i].placed.rect;
+                        c.zoom = n0te_core::layout::jump_zoom(want, c.viewport.width, c.viewport.height, r.width(), r.height(), c.zoom).clamp(pages::MIN_ZOOM, pages::MAX_ZOOM);
+                    }
+                    o.camera = o.pages.camera_for(i, &c);
                 }
             }
             Message::Zoom(z) => {
@@ -4133,6 +4140,8 @@ impl App {
             if tb.angle != 0.0 {
                 let (turned, (dx, dy)) = crate::turned_text::view(&tb, cam.zoom);
                 let area = mouse_area(turned).on_press(Message::EditText(sheet.clone(), tb.id.clone())).interaction(iced::mouse::Interaction::Text);
+                // A right click on it: selected (n0te Tablet) or the hold menu, as on the page.
+                let area = crate::widgets::pointer(area).on_right(|at| Message::Chrome(crate::editor::Msg::Hold(at))).hold_by_touch(false);
                 out.push(pin(area).x(x + dx).y(y + dy).into());
                 continue;
             }
@@ -4144,6 +4153,7 @@ impl App {
                 Message::EditText(sheet.clone(), tb.id.clone())
             };
             let area = mouse_area(body).on_press(on_press).interaction(iced::mouse::Interaction::Text);
+            let area = crate::widgets::pointer(area).on_right(|at| Message::Chrome(crate::editor::Msg::Hold(at))).hold_by_touch(false);
             out.push(pin(area).x(x).y(y).into());
         }
         if let Some(e) = editing
