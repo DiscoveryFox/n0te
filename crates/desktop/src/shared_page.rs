@@ -769,7 +769,7 @@ struct Encoder {
 #[derive(Default)]
 struct EncoderShared {
     /// The picture waiting, or None; `stop` once the sharer is gone.
-    slot: std::sync::Mutex<(Option<(bytes::Bytes, u32, u32, webshare::Shot)>, bool)>,
+    slot: std::sync::Mutex<(Option<Job>, bool)>,
     ready: std::sync::Condvar,
     /// A picture is being encoded right now.
     working: std::sync::atomic::AtomicBool,
@@ -779,6 +779,9 @@ struct EncoderShared {
     /// Someone watching takes whole pictures only (the sync engine says so).
     whole: std::sync::atomic::AtomicBool,
 }
+
+/// A picture for the encoder: RGBA, its size, how it goes.
+type Job = (bytes::Bytes, u32, u32, webshare::Shot);
 
 /// What the guests have, as the encoder last sent it: the picture (RGB, as sent), when it went
 /// whole, how many bytes that was and how many changed parts went since.
@@ -996,7 +999,7 @@ fn scaled_rgb(rgba: &[u8], w: u32, h: u32, shot: webshare::Shot) -> Option<(Vec<
     }
     let (fw, fh) = webshare::shot_size(w, h, shot);
     let rgb = if (fw, fh) == (w, h) {
-        rgba[..(w as usize) * (h as usize) * 4].chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]).collect()
+        rgba[..(w as usize) * (h as usize) * 4].as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect()
     } else {
         let view = ::image::ImageBuffer::<::image::Rgba<u8>, &[u8]>::from_raw(w, h, &rgba[..(w as usize) * (h as usize) * 4])?;
         let scaled = ::image::imageops::resize(&view, fw, fh, ::image::imageops::FilterType::Triangle);

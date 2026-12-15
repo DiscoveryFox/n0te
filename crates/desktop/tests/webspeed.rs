@@ -82,7 +82,7 @@ impl Scene {
             let mut x = 40;
             while x < W - 60 {
                 let gw = 6 + rnd(&mut seed) % 6;
-                if rnd(&mut seed) % 7 == 0 {
+                if rnd(&mut seed).is_multiple_of(7) {
                     x += 10;
                     continue;
                 }
