@@ -127,8 +127,12 @@ echo "== an invite link from outside"
 xcrun simctl openurl "$udid" "n0te://invite/AAECAwQF-_x9" || echo "openurl failed"
 sleep 4
 xcrun simctl io "$udid" screenshot "$out/shot-openurl.png" >/dev/null 2>&1 || true
-alive=1
-xcrun simctl spawn "$udid" launchctl list 2>/dev/null | grep -q "$bundle" || alive=0
+# Alive: the launcher still holds the app's console (it ends with the app), or launchd lists it.
+# launchd alone missed a running app behind iOS's "Open in n0te?" prompt (the Files picker is a
+# separate process in front of it).
+alive=0
+kill -0 "$launcher" >/dev/null 2>&1 && alive=1
+xcrun simctl spawn "$udid" launchctl list 2>/dev/null | grep -q "$bundle" && alive=1
 xcrun simctl terminate "$udid" "$bundle" >/dev/null 2>&1 || true
 kill "$launcher" >/dev/null 2>&1 || true
 cp "$data/tmp/n0te/n0te-sync.log" "$out/" 2>/dev/null || true
