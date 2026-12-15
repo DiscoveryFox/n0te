@@ -240,6 +240,8 @@ class LibraryActivity : ComponentActivity() {
 
     /** A PDF (lecture slides): "Wohin?" asks where it goes (a new notebook in a folder, the one shown preselected, or into a notebook). */
     private fun importPdf(uri: android.net.Uri) {
+        // Offered again in "PDF einfügen" (its read permission kept when the system allows).
+        RecentPdfs.note(this, uri)
         val folder = (place as? LibraryOrg.Place.Folder)?.path ?: ""
         val ask = Intent(this, ShareActivity::class.java).setAction(Intent.ACTION_VIEW).setDataAndType(uri, "application/pdf")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION).putExtra(ShareActivity.EXTRA_FOLDER, folder)
@@ -483,6 +485,8 @@ class LibraryActivity : ComponentActivity() {
     @Composable
     private fun Screen() = N0teType {
         var creating by remember { mutableStateOf(false) }
+        // "Importieren": the PDFs to offer (PdfPick.kt), or the system's picker.
+        var importAsk by remember { mutableStateOf(false) }
         val list = entries
         Box(Modifier.fillMaxSize()) {
         // Clear of the system bars (as Settings and Share are; Android 15 draws the app under them).
@@ -497,7 +501,8 @@ class LibraryActivity : ComponentActivity() {
                     SyncChip()
                     UpdateButton()
                     Btn("Einladung") { joining = clipboardInvite() }
-                    Btn("Importieren") { pickFile.launch(arrayOf("application/pdf", "application/octet-stream", "*/*")) }
+                    // Like pictures: the PDFs taken in lately (and the newest in Downloads) first, "Datei wählen …" beside them.
+                    Btn("Importieren") { importAsk = true }
                     Btn("+ Neues Notizbuch", BtnKind.PRIMARY) { creating = true }
                     IconBtn(Glyph.SETTINGS) { startActivity(Intent(this@LibraryActivity, SettingsActivity::class.java)) }
                 }
@@ -529,6 +534,8 @@ class LibraryActivity : ComponentActivity() {
         covering?.let { CoverDialog(it) }
         moving?.let { MoveDialog(it, list.orEmpty()) }
         tagging?.let { TagsDialog(it, list.orEmpty()) }
+        if (importAsk) PdfPickDialog(null, "", {}, onPick = { importAsk = false; pickFile.launch(arrayOf("application/pdf", "application/octet-stream", "*/*")) },
+            onTake = { uri -> importAsk = false; importFile(uri) }, onClose = { importAsk = false }, title = "Importieren")
         folderFor?.let { FolderDialog(it, list.orEmpty()) }
         tagFor?.let { TagDialog(it, list.orEmpty()) }
         news?.let { NewsDialog(it) }

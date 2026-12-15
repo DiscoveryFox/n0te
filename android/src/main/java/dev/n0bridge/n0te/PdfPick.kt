@@ -160,9 +160,10 @@ fun PdfPlaceChooser(place: String, pages: List<PdfPlaces.PageRef>, last: Boolean
 /**
  * "PDF einfügen" in a notebook: where the pages go, "Datei wählen …" (the system's picker), the
  * PDFs taken in lately and the newest in Downloads with their first pages; a tap takes one.
+ * Without [pages] (the library's "Importieren"): no place, the [title] given.
  */
 @Composable
-fun PdfPickDialog(pages: List<PdfPlaces.PageRef>, place: String, onPlace: (String) -> Unit, onPick: () -> Unit, onTake: (Uri) -> Unit, onClose: () -> Unit) {
+fun PdfPickDialog(pages: List<PdfPlaces.PageRef>?, place: String, onPlace: (String) -> Unit, onPick: () -> Unit, onTake: (Uri) -> Unit, onClose: () -> Unit, title: String = "PDF einfügen") {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     var list by remember { mutableStateOf<List<uniffi.n0te_ffi.FfiRecentFile>?>(null) }
     androidx.compose.runtime.LaunchedEffect(Unit) {
@@ -172,14 +173,14 @@ fun PdfPickDialog(pages: List<PdfPlaces.PageRef>, place: String, onPlace: (Strin
         N0teType {
             Column(Modifier.width(560.dp).panel().padding(22.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Heading("PDF einfügen", 22.sp, Modifier.weight(1f))
+                    Heading(title, 22.sp, Modifier.weight(1f))
                     Btn("Schließen", BtnKind.QUIET) { onClose() }
                 }
-                PdfPlaceChooser(place, pages, onPlace = onPlace)
+                if (pages != null) PdfPlaceChooser(place, pages, onPlace = onPlace)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Btn("Datei wählen …", BtnKind.PRIMARY) { onPick() }
                     Spacer(Modifier.width(12.dp))
-                    Text("PDF", color = Ui.Muted, fontSize = 12.sp)
+                    Text(if (pages != null) "PDF" else "PDF oder .n0te-Notizbuch", color = Ui.Muted, fontSize = 12.sp)
                 }
                 Caption("Zuletzt")
                 val l = list

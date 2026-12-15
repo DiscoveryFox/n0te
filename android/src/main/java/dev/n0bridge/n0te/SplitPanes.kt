@@ -130,11 +130,13 @@ class SplitLayout(context: Context) : ViewGroup(context) {
     var onCuts: ((List<uniffi.n0te_ffi.FfiPaneCut>) -> Unit)? = null
 
     private fun place(w: Int, h: Int): List<Area> {
-        if (cuts.isEmpty()) return SplitGeometry.rects(w, h, childCount, fraction, gap, maxed)
+        val order = keys?.invoke().orEmpty()
+        // (A web page beside as well: the usual split, the cuts wait.)
+        if (cuts.isEmpty() || order.size != childCount) { if (cuts.isNotEmpty()) onCuts?.invoke(emptyList()); return SplitGeometry.rects(w, h, childCount, fraction, gap, maxed) }
         if (maxed in 0 until childCount) { onCuts?.invoke(emptyList()); return List(childCount) { if (it == maxed) Area(0, 0, w, h) else Area.NONE } }
         val l = uniffi.n0te_ffi.panesLayout(cuts, w.toFloat(), h.toFloat(), gap.toFloat())
         onCuts?.invoke(l.cuts)
-        return keys?.invoke().orEmpty().map { k ->
+        return order.map { k ->
             l.panes.firstOrNull { it.key == k.toULong() }?.let { Area(it.x.toInt(), it.y.toInt(), (it.x + it.w).toInt(), (it.y + it.h).toInt()) } ?: Area.NONE
         }
     }
