@@ -63,6 +63,19 @@ Microsoft Corporation; the text is in `licenses/web` of the Windows packages and
 below). On Linux it loads the system's WebKitGTK (webkit2gtk-4.1, LGPL-2.1-or-later) at run time
 if it is installed; on the iPad it uses Apple's WebKit framework.
 
+## Reader view
+
+The browser's reader view ("Leseansicht", on every device) runs Mozilla's
+[Readability](https://github.com/mozilla/readability) 0.6.0 inside the web page: `Readability.js`
+and `Readability-readerable.js` from the npm package `@mozilla/readability` 0.6.0 (its
+integrity hash checked), unmodified, in `crates/core/assets/readability` and compiled into
+n0te. Apache License 2.0, Copyright (c) 2010 Arc90 Inc; the license note is next to the files
+(`LICENSE.md`, in `licenses/web` of the Windows packages), the full text at
+https://www.apache.org/licenses/LICENSE-2.0.
+
+"Nachschlagen" ships no dictionary: when tapped, the device asks Wikipedia and Wiktionary
+directly; what they answer (CC BY-SA) is shown and put into notes with its source.
+
 ## Android app libraries
 
 | Library | License |
@@ -70,7 +83,7 @@ if it is installed; on the iPad it uses Apple's WebKit framework.
 | AndroidX (core-ktx, activity-compose, graphics-core, input-motionprediction) and Jetpack Compose (ui, material3) | Apache License 2.0 |
 | Kotlin standard library, kotlinx.coroutines | Apache License 2.0 |
 | JNA 5.19.1 (`net.java.dev.jna:jna`) | Apache License 2.0 (dual-licensed with LGPL-2.1-or-later; used under Apache-2.0) |
-| Google code scanner (`com.google.android.gms:play-services-code-scanner`), ML Kit digital ink recognition (`com.google.mlkit:digital-ink-recognition`) and ML Kit text recognition (`com.google.android.gms:play-services-mlkit-text-recognition`) | [ML Kit Terms of Service](https://developers.google.com/ml-kit/terms), [Android SDK License](https://developer.android.com/studio/terms) (Google Play services) |
+| Google code scanner (`com.google.android.gms:play-services-code-scanner`), ML Kit digital ink recognition (`com.google.mlkit:digital-ink-recognition`), ML Kit text recognition (`com.google.android.gms:play-services-mlkit-text-recognition`) and ML Kit translation (`com.google.mlkit:translate`; its language packs are downloaded from Google when asked) | [ML Kit Terms of Service](https://developers.google.com/ml-kit/terms), [Android SDK License](https://developer.android.com/studio/terms) (Google Play services) |
 | JLaTeXMath for Android (`ru.noties:jlatexmath-android` 0.2.0) | GNU General Public License v2 (as its Maven POM states; upstream [JLaTeXMath](https://github.com/opencollab/jlatexmath) is GPL-2.0-or-later with a linking exception) |
 
 ## Rust crates

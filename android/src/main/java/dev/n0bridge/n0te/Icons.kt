@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** Line icons drawn on a 24-unit grid (thin, even strokes: the Nothing look). */
-enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE, SWAP, SET_SQUARE, PROTRACTOR, COMPASS, FORWARD, RELOAD, CAMERA, GLOBE, LINK, CROP, TAPE, SYNCED, UNSYNCED, FAVORITE, PICTURE, NEW_FOLDER, CAST, WEB_PAGE }
+enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE, SWAP, SET_SQUARE, PROTRACTOR, COMPASS, FORWARD, RELOAD, CAMERA, GLOBE, LINK, CROP, TAPE, SYNCED, UNSYNCED, FAVORITE, PICTURE, NEW_FOLDER, CAST, WEB_PAGE, BOOK, SPEAKER, TRANSLATE, PLAY, PAUSE }
 
 @Composable
 fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
@@ -148,6 +148,19 @@ fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
                 drawArc(tint, 270f, 90f, false, Offset(-5f * k, 11f * k), Size(16f * k, 16f * k), style = st)
                 drawCircle(tint, 1.2f * k, Offset(3.6f * k, 18.4f * k))
             }
+            // pkg2 R. The reader view: an open book.
+            Glyph.BOOK -> { line(12f, 6.5f, 9f, 5f, 3f, 5f, 3f, 18f, 9f, 18f, 12f, 19.5f); line(12f, 6.5f, 15f, 5f, 21f, 5f, 21f, 18f, 15f, 18f, 12f, 19.5f); line(12f, 6.5f, 12f, 19.5f) }
+            // Reading aloud: a speaker with two waves.
+            Glyph.SPEAKER -> {
+                line(3.5f, 9.5f, 7.5f, 9.5f, 12.5f, 5f, 12.5f, 19f, 7.5f, 14.5f, 3.5f, 14.5f, 3.5f, 9.5f)
+                drawArc(tint, -50f, 100f, false, Offset(12f * k, 8.5f * k), Size(7f * k, 7f * k), style = st)
+                drawArc(tint, -50f, 100f, false, Offset(9f * k, 5.5f * k), Size(13f * k, 13f * k), style = st)
+            }
+            // Translating: a "文" and an "A".
+            Glyph.TRANSLATE -> { line(6.5f, 2.5f, 6.5f, 4.5f); line(2.5f, 4.5f, 10.5f, 4.5f); line(4f, 7f, 10f, 14.5f); line(9f, 7f, 3f, 14.5f); line(12.5f, 21f, 16.75f, 10f, 21f, 21f); line(14f, 17.5f, 19.5f, 17.5f) }
+            // Reading aloud goes on / waits.
+            Glyph.PLAY -> line(8f, 5f, 19f, 12f, 8f, 19f, 8f, 5f)
+            Glyph.PAUSE -> { line(9f, 5.5f, 9f, 18.5f); line(15f, 5.5f, 15f, 18.5f) }
             // A picture: a frame with hills and the sun.
             Glyph.PICTURE -> { line(3.5f, 5.5f, 20.5f, 5.5f, 20.5f, 18.5f, 3.5f, 18.5f, 3.5f, 5.5f); line(3.5f, 16.5f, 9f, 11f, 13f, 15f, 15.5f, 12.5f, 20.5f, 17f); drawCircle(tint, 1.6f * k, Offset(15.5f * k, 9.2f * k), style = st) }
             // Insert space: lines of writing pushed apart, arrows up and down from the gap.

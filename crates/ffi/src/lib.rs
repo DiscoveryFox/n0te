@@ -27,6 +27,7 @@ mod import;
 mod instruments;
 mod laser;
 mod panes;
+mod reader;
 mod present;
 mod search;
 mod snap;
