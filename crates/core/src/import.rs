@@ -158,14 +158,14 @@ pub struct RecentFile {
 pub fn recent_files(used: &[(String, u64)], found: &[(String, u64)], exists: impl Fn(&str) -> bool, max: usize) -> Vec<RecentFile> {
     let mut out: Vec<RecentFile> = Vec::new();
     let mut used: Vec<&(String, u64)> = used.iter().collect();
-    used.sort_by(|a, b| b.1.cmp(&a.1));
+    used.sort_by_key(|u| std::cmp::Reverse(u.1));
     for (p, at) in used {
         if !out.iter().any(|r| r.path == *p) && exists(p) {
             out.push(RecentFile { path: p.clone(), at: *at, used: true });
         }
     }
     let mut found: Vec<&(String, u64)> = found.iter().collect();
-    found.sort_by(|a, b| b.1.cmp(&a.1));
+    found.sort_by_key(|f| std::cmp::Reverse(f.1));
     for (p, at) in found {
         if !out.iter().any(|r| r.path == *p) {
             out.push(RecentFile { path: p.clone(), at: *at, used: false });

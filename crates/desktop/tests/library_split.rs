@@ -41,7 +41,7 @@ fn pdf_of(app: &App, n: usize) -> Vec<u8> {
                 let font = doc.fonts_mut().helvetica();
                 for i in 0..n {
                     let mut page = doc.pages_mut().create_page_at_end(PdfPagePaperSize::a4()).unwrap();
-                    page.objects_mut().create_text_object(PdfPoints::new(72.0), PdfPoints::new(742.0), &format!("Folie {i}"), font, PdfPoints::new(24.0)).unwrap();
+                    page.objects_mut().create_text_object(PdfPoints::new(72.0), PdfPoints::new(742.0), format!("Folie {i}"), font, PdfPoints::new(24.0)).unwrap();
                 }
                 doc.save_to_bytes().unwrap()
             })

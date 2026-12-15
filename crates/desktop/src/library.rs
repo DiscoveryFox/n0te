@@ -1157,7 +1157,7 @@ pub(crate) fn folder_picker<'a>(app: &'a App, chosen: &str, query: &str, pick: i
     let rows = shelf::folder_rows(app.entries.iter().map(|e| e.folder.as_str()), s.empty.iter().map(String::as_str));
     // Used lately: the folders of the notebooks changed last (the one chosen first).
     let mut by_age: Vec<&Entry> = app.entries.iter().collect();
-    by_age.sort_by(|a, b| b.modified.cmp(&a.modified));
+    by_age.sort_by_key(|e| std::cmp::Reverse(e.modified));
     let used: Vec<&str> = std::iter::once(chosen).chain(by_age.iter().map(|e| e.folder.as_str())).collect();
     let choices = n0te_core::import::folder_choices(rows.iter().map(|r| r.path.as_str()), used, query, 4);
     let head = row![container(theme::caption(tr("Ordner"))).width(Length::Fill), text(if chosen.is_empty() { tr("Ohne Ordner").to_string() } else { chosen.replace('/', " › ") }).size(12).color(theme::p().muted)].align_y(Alignment::Center);
