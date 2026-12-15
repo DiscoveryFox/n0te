@@ -680,6 +680,7 @@ class NotebookActivity : ComponentActivity() {
         panes.firstOrNull { it !== from }?.let { closePane(it) }
         val w = WebPane(this, url) { u -> openOutside(u) }
         w.onEmpty = { closeWeb() }
+        w.onPdf = { a -> webInto.ask(a) }
         w.slot = 1
         w.background(Ui.Black.toArgb())
         // Off to the side until the slide moves it in (no flash of it in place first).
@@ -702,6 +703,9 @@ class NotebookActivity : ComponentActivity() {
     private fun dropWeb() {
         val w = web ?: return
         web = null
+        webInto.busy?.takeIf { it.taking }?.stop?.set(true)
+        webInto.pdf = null
+        webInto.dialog = null
         webSnip = false
         webTools = false
         webRect = Area.NONE
@@ -786,6 +790,8 @@ class NotebookActivity : ComponentActivity() {
 
     /** The web page's tools menu is open / a cut-out is being framed. */
     private var webTools by mutableStateOf(false)
+    /** Into the notebook from the web page: the whole page as pages, PDFs (WebInto.kt). */
+    private val webInto = WebIntoState()
     /** The shared web page's badge menu is open (guests may type, stop sharing). */
     private var webBadge by mutableStateOf(false)
     private var webSnip by mutableStateOf(false)
@@ -883,6 +889,88 @@ class NotebookActivity : ComponentActivity() {
         if (p.view.insertText(WebLinks.text(w.title, w.url))) p.flash("Link in den Notizen") else p.flash("Keine Seite im Blick")
     }
 
+    /** "Ganze Seite als Seiten": the dialog, the pages going after the page in view at first. */
+    private fun openWhole() {
+        val p = act
+        if (p.readOnly) { p.flash("Nur lesen: hier kommt nichts dazu"); return }
+        if (webInto.busy != null) { p.flash("Das läuft noch …"); return }
+        val m = p.model ?: return
+        webInto.dialog = webInto.last.copy(place = p.view.currentSheet()?.node?.let { PdfPlaces.after(it) } ?: "end")
+        N0te.background({ PdfPlaces.pages(m.nb.outline(true)) }) { r -> webInto.pages = r.getOrDefault(emptyList()) }
+    }
+
+    /** The whole page photographed (the page scrolls through once), cut and put into the notebook, then shown. */
+    private fun takeWhole(w: WebPane, c: WholeChoice) {
+        val p = act
+        val m = p.model ?: return
+        webInto.dialog = null
+        webInto.last = c
+        val busy = IntoBusy(true, "")
+        webInto.busy = busy
+        webInto.progress = 0f
+        val caption = WebLinks.text(w.title, w.url)
+        WebInto.captureWhole(w, window, c.format, { webInto.progress = it }, busy.stop) { r ->
+            r.onSuccess { pics ->
+                m.addWholePages(c.place, pics.plan, pics.blobs, c.paper, caption) { res ->
+                    webInto.busy = null
+                    res.onSuccess { ids -> p.flash(WebInto.insertedText(ids.size, pics.plan.cut)); ids.firstOrNull()?.let { p.view.showPage(it) } }
+                        .onFailure { p.flash("Nicht eingefügt: ${it.message}") }
+                }
+            }.onFailure { webInto.busy = null; p.flash("Nicht eingefügt: ${it.message}") }
+        }
+    }
+
+    /** "Ins Notizbuch einfügen": n0te downloads the PDF (the page's cookies), then asks where its pages go. */
+    private fun pdfInto(w: WebPane, a: PdfAsk) {
+        val p = act
+        webInto.pdf = null
+        if (p.readOnly) { p.flash("Nur lesen: hier kommt nichts dazu"); return }
+        val m = p.model ?: return
+        val busy = IntoBusy(false, uniffi.n0te_ffi.webPdfName(a.url, a.disposition))
+        webInto.busy = busy
+        webInto.progress = 0f
+        val referer = w.url
+        val dir = java.io.File(filesDir, "web-pdfs")
+        Thread({
+            val r = runCatching { WebInto.download(a.url, { android.webkit.CookieManager.getInstance().getCookie(it) }, a.userAgent, referer, dir, { f -> N0te.main.post { webInto.progress = f } }, busy.stop) }
+            N0te.main.post {
+                webInto.busy = null
+                r.onSuccess { f ->
+                    webInto.pdfPlace = p.view.currentSheet()?.node?.let { PdfPlaces.after(it) } ?: "end"
+                    webInto.pdfFile = f
+                    N0te.background({ PdfPlaces.pages(m.nb.outline(true)) }) { res -> webInto.pages = res.getOrDefault(emptyList()) }
+                }.onFailure { p.flash("PDF nicht geladen: ${it.message}") }
+            }
+        }, "n0te-web-pdf").start()
+    }
+
+    /** The dialogs of [webInto] and its chip (on the notebook's side: never over the page being photographed). */
+    @Composable
+    private fun WebIntoLayer(w: WebPane) {
+        val s = webInto
+        s.dialog?.let { c -> WholePageDialog(w.title, WebLinks.shown(w.url), c, s.pages, { s.dialog = it }, { takeWhole(w, c) }, { s.dialog = null }) }
+        s.pdf?.let { a ->
+            WebPdfAsk(uniffi.n0te_ffi.webPdfName(a.url, a.disposition), WebLinks.shown(a.url), onInto = { pdfInto(w, a) },
+                onDownload = { s.pdf = null; openOutside(android.net.Uri.parse(a.url)) },
+                onNo = { s.pdf = null; s.quietUntil = android.os.SystemClock.uptimeMillis() + 3000 })
+        }
+        s.pdfFile?.let { f ->
+            WebPdfPlaceDialog(f, s.pages, s.pdfPlace, { s.pdfPlace = it }, {
+                s.pdfFile = null
+                act.pdfPlace = s.pdfPlace
+                act.importPdfUri(android.net.Uri.fromFile(f))
+            }, { s.pdfFile = null })
+        }
+        val b = s.busy
+        val r = paneRects.firstOrNull()
+        if (b != null && r != null && !r.isEmpty) {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(r.left, r.top) }.size(with(density) { r.width().toDp() }, with(density) { r.height().toDp() })) {
+                WebIntoChip(WebInto.chipText(b, s.progress), { b.stop.set(true) }, Modifier.align(Alignment.BottomCenter).padding(bottom = 130.dp))
+            }
+        }
+    }
+
     private fun copyLink(w: WebPane) {
         val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         cm.setPrimaryClip(android.content.ClipData.newPlainText(w.title, w.url))
@@ -976,6 +1064,7 @@ class NotebookActivity : ComponentActivity() {
                                 Item(Glyph.CAMERA, "Bildschirmfoto", "Was du von der Seite siehst, als Bild auf die Seite im Blick") { webTools = false; captureToNotes(w) }
                                 Item(Glyph.CROP, "Ausschnitt", "Einen Rahmen um einen Teil der Webseite ziehen") { webTools = false; webSnip = true }
                                 Item(Glyph.LINK, "Link", "Titel und Adresse als Text auf die Seite") { webTools = false; linkToNotes(w) }
+                                Item(Glyph.PAGE, "Ganze Seite als Seiten", "Die ganze Webseite als neue Seiten ins Notizbuch") { webTools = false; openWhole() }
                                 MenuDividerLine()
                                 Item(Glyph.COPY, "Link kopieren", WebLinks.shown(w.url)) { webTools = false; copyLink(w) }
                             }
@@ -1267,6 +1356,8 @@ class NotebookActivity : ComponentActivity() {
                                 w.topRoom(room.toInt())
                             })
                             if (webSnip) SnipOverlay(w, roomTop, Modifier.fillMaxSize())
+                            // The whole page being photographed: it scrolls by itself, hands off (draws nothing).
+                            if (webInto.busy?.taking == true) Box(Modifier.fillMaxSize().pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } })
                         }
                     }
                 }
@@ -1294,6 +1385,8 @@ class NotebookActivity : ComponentActivity() {
             webShareAsk?.let { w -> WebShareConfirm(onClose = { webShareAsk = null }) { webShareAsk = null; Settings.set("web_share_ok", "1"); panes.firstOrNull()?.let { startWebShare(w, it.nbId) } } }
             // Shared: the page wants to open a link out or a download; the owner decides.
             web?.let { w -> w.asking?.let { a -> OutsideAsk(a) { w.answer(it) } } }
+            // Into the notebook: the whole page's dialog, a PDF's question and where it goes, how far it is (WebInto.kt).
+            web?.let { w -> WebIntoLayer(w) }
             val sr = slotRects
             if (cuts.isEmpty() && (isSplit || sideView != null) && sr.size == 2) SplitDivider(sr[0], sr[1])
             if (cuts.isNotEmpty() && maxed == null) gridCuts.forEach { c -> androidx.compose.runtime.key(c.index) { CutDivider(c) } }

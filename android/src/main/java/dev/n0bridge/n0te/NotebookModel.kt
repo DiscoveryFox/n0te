@@ -1069,6 +1069,11 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
         }) { r -> then(r) }
     }
 
+    /** The pages of a whole web page (WebInto.kt) at [place], one step of the undo timeline; [then] gets the new sheet ids. */
+    fun addWholePages(place: String, plan: uniffi.n0te_ffi.FfiWholePlan, blobs: List<String>, paper: FfiBackground, caption: String, then: (Result<List<String>>) -> Unit) {
+        pageEdit({ nb.addWholePages(place, plan, blobs, paper, caption) }) { r -> then(r) }
+    }
+
     /** Imports a PDF (one sheet per page) right after the main sheet [afterNode]. */
     fun importPdfAfter(bytes: ByteArray, afterNode: String?, then: (Result<Int>) -> Unit) {
         val svc = N0te.pdf ?: return then(Result.failure(IllegalStateException("PDF nicht verfügbar")))
