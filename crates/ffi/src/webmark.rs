@@ -15,7 +15,7 @@ pub enum FfiWebMark {
 /// The core's form (None: a kind it doesn't know).
 pub(crate) fn to_core(m: FfiWebMark) -> Option<WebMark> {
     Some(match m {
-        FfiWebMark::Draw { stroke, kind, colour, points, done } => WebMark::Draw { stroke, kind: MarkKind::named(&kind)?, colour, points: points.chunks_exact(2).map(|p| [p[0], p[1]]).collect(), done },
+        FfiWebMark::Draw { stroke, kind, colour, points, done } => WebMark::Draw { stroke, kind: MarkKind::named(&kind)?, colour, points: points.as_chunks::<2>().0.to_vec(), done },
         FfiWebMark::Clear => WebMark::Clear,
     })
 }
@@ -73,7 +73,7 @@ pub fn web_mark_look(kind: String) -> Vec<f32> {
 #[uniffi::export]
 pub fn web_mark_pieces(stroke: u32, kind: String, colour: u32, points: Vec<f32>, sent: u32, done: bool) -> Vec<FfiWebMark> {
     let k = MarkKind::named(&kind).unwrap_or_default();
-    let pts: Vec<[f32; 2]> = points.chunks_exact(2).map(|p| [p[0], p[1]]).collect();
+    let pts: Vec<[f32; 2]> = points.as_chunks::<2>().0.to_vec();
     webmark::pieces(stroke, k, colour, &pts, sent as usize, done).into_iter().map(from_core).collect()
 }
 
