@@ -212,14 +212,14 @@ pub const START: &str = "https://www.google.com/";
 /// How many addresses the bar remembers ([`remember`], [`suggest`]).
 pub const RECENT_MAX: usize = 50;
 
-/// A web search for `words`.
+/// A web search for `words` (Google; [`crate::browser::Engine::search`] for the one chosen).
 pub fn search(words: &str) -> String {
-    format!("https://www.google.com/search?q={}", query_text(words.trim()))
+    crate::browser::Engine::Google.search(words)
 }
 
 /// Form encoding for a search: letters, digits and `-_.~` as they are, a space as `+`, every
 /// other byte as `%XX`.
-fn query_text(s: &str) -> String {
+pub(crate) fn query_text(s: &str) -> String {
     use std::fmt::Write as _;
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
@@ -238,13 +238,26 @@ fn query_text(s: &str) -> String {
 /// https ("wikipedia.org", "de.wikipedia.org/wiki/Rust"), one on this network with http
 /// ("localhost:8080", "192.168.1.5/admin"); anything else a search (also every other kind
 /// of address, "file:", "javascript:" …: the bar only ever opens web pages). None for nothing.
+/// Searches with Google; [`address_in`] with the search engine chosen.
 pub fn address(typed: &str) -> Option<String> {
+    address_in(crate::browser::Engine::Google, typed)
+}
+
+/// [`address`] searching with `engine`.
+pub fn address_in(engine: crate::browser::Engine, typed: &str) -> Option<String> {
     let t = typed.trim();
     if t.is_empty() {
         return None;
     }
-    if t.contains(char::is_whitespace) {
-        return Some(search(t));
+    Some(page_of(t).unwrap_or_else(|| engine.search(t)))
+}
+
+/// The web page `typed` names (an address, a host, see [`address`]); None for anything to
+/// search for.
+pub fn page_of(typed: &str) -> Option<String> {
+    let t = typed.trim();
+    if t.is_empty() || t.contains(char::is_whitespace) {
+        return None;
     }
     if is_web(t) {
         return Some(t.to_string());
@@ -261,7 +274,7 @@ pub fn address(typed: &str) -> Option<String> {
     if port_ok && is_domain(host) {
         return Some(format!("https://{t}"));
     }
-    Some(search(t))
+    None
 }
 
 fn is_ipv4(h: &str) -> bool {
@@ -279,10 +292,10 @@ fn is_domain(h: &str) -> bool {
 }
 
 /// Web page `url` was opened: first among the recent addresses (once, at most [`RECENT_MAX`]).
-/// Only web pages; the search's own page and its result pages aren't kept.
+/// Only web pages; the search engines' own pages and their result pages aren't kept.
 pub fn remember(recent: &mut Vec<String>, url: &str) {
     let u = url.trim();
-    if !is_web(u) || u.contains(char::is_whitespace) || u == START || u.starts_with("https://www.google.com/search?") {
+    if !is_web(u) || u.contains(char::is_whitespace) || crate::browser::is_search_page(u) {
         return;
     }
     recent.retain(|r| r != u);
