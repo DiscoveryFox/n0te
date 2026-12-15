@@ -13,6 +13,12 @@
 //!
 //! The area eraser cuts holes into a fill the same way ([`cut`]): the fill on a fine grid, the
 //! eraser's path cleared from it, what remains traced again, one fill per piece.
+//!
+//! What the apps call is [`region_of`] over a page's strokes ([`walls_of`]): every stroke a
+//! wall as if drawn solid (a dashed outline is closed too), and when the area still runs out,
+//! the gaps a hand leaves are bridged — a stroke's end near its own start (a circle that didn't
+//! quite close), near another stroke (a triangle of three lines), or near its own middle — and
+//! a tap or a drop on a line counts for the closed area right beside it.
 
 use crate::ink::Rect;
 
@@ -132,7 +138,8 @@ fn wall_polys(walls: &[Vec<f32>], near: Option<Rect>) -> Vec<Vec<(f32, f32)>> {
 
 /// The area a tap at (x, y) fills: everything reachable from it inside `area` without crossing
 /// `walls` (filled outline polygons, x, y pairs) or gaps in them narrower than 2 × `gap`. None
-/// when it reaches the edge of `area` (not closed) or the tap is on ink.
+/// when it reaches the edge of `area` (not closed). A tap on ink (or in the band the gap closes)
+/// counts for the closed area right beside it, if there is one within [`BESIDE`].
 pub fn region(walls: &[Vec<f32>], x: f32, y: f32, area: Rect, gap: f32) -> Option<Vec<(f32, f32)>> {
     if area.is_empty() || !area.contains(x, y) || !(area.width() * area.height()).is_finite() || !gap.is_finite() {
         return None;
@@ -145,7 +152,7 @@ pub fn region(walls: &[Vec<f32>], x: f32, y: f32, area: Rect, gap: f32) -> Optio
     cg.paint(polys.iter().cloned(), &mut ink);
     let open: Vec<bool> = dist_to(&cg, &ink).iter().map(|&d| d > gap).collect();
     let (ti, tj) = cg.at(x, y)?;
-    let coarse = flood(&cg, &open, ti, tj)?;
+    let (coarse, (x, y)) = if open[tj * cg.w + ti] { (flood(&cg, &open, ti, tj)?, (x, y)) } else { beside(&cg, &open, ti, tj, gap + BESIDE)? };
     let mut reach = Rect::EMPTY;
     for j in 0..cg.h {
         for i in 0..cg.w {
@@ -184,6 +191,230 @@ pub fn region(walls: &[Vec<f32>], x: f32, y: f32, area: Rect, gap: f32) -> Optio
         None => return outline_of(&cg, &grown(&cg, &coarse, &vec![false; cg.len()], gap)),
     };
     outline_of(&fg, &grown(&fg, &filled, &ink, gap))
+}
+
+/// How far beside a tap on ink (beyond the gap band) a closed area still counts (page points).
+pub const BESIDE: f32 = 20.0;
+
+/// A tap on ink at cell (ti, tj): the closed area nearest to it within `reach` (page points),
+/// nearest first (a line between two areas: whichever side is closed), and a page point in it.
+fn beside(g: &Grid, open: &[bool], ti: usize, tj: usize, reach: f32) -> Option<(Vec<bool>, (f32, f32))> {
+    let r = (reach / g.cell).ceil() as isize;
+    let mut near: Vec<(isize, usize, usize)> = Vec::new();
+    for dj in -r..=r {
+        for di in -r..=r {
+            let (i, j) = (ti as isize + di, tj as isize + dj);
+            if i < 0 || j < 0 || i as usize >= g.w || j as usize >= g.h || di * di + dj * dj > r * r {
+                continue;
+            }
+            if open[j as usize * g.w + i as usize] {
+                near.push((di * di + dj * dj, i as usize, j as usize));
+            }
+        }
+    }
+    near.sort_unstable();
+    // Each area once: a leak from one cell is a leak from all of its cells.
+    let mut tried = vec![false; g.len()];
+    let mut tries = 0;
+    for (_, i, j) in near {
+        if tried[j * g.w + i] {
+            continue;
+        }
+        tries += 1;
+        if tries > 4 {
+            break;
+        }
+        match flood(g, open, i, j) {
+            Some(f) => return Some((f, g.mid(i, j))),
+            None => {
+                // Mark what that leaking area holds around here (all of it would be the page).
+                let mut stack = vec![(i, j)];
+                tried[j * g.w + i] = true;
+                while let Some((ci, cj)) = stack.pop() {
+                    for (ni, nj) in [(ci.wrapping_sub(1), cj), (ci + 1, cj), (ci, cj.wrapping_sub(1)), (ci, cj + 1)] {
+                        if ni >= g.w || nj >= g.h || (ni as isize - ti as isize).abs() > r || (nj as isize - tj as isize).abs() > r {
+                            continue;
+                        }
+                        let k = nj * g.w + ni;
+                        if open[k] && !tried[k] {
+                            tried[k] = true;
+                            stack.push((ni, nj));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// One stroke as the bucket sees it: its outline drawn solid (x, y pairs) and its middle line
+/// with half its width (to find the gaps at its ends).
+#[derive(Debug, Clone)]
+pub struct Wall {
+    pub outline: Vec<f32>,
+    pub line: Vec<(f32, f32)>,
+    pub half: f32,
+}
+
+/// The walls of a page's strokes: every stroke but fills (and those `skip` names: being erased),
+/// each as if drawn solid, so a dashed or dotted outline closes an area as well.
+pub fn walls_of(strokes: &[crate::sheet::Stroke], skip: &[String]) -> Vec<Wall> {
+    strokes
+        .iter()
+        .filter(|st| st.brush.base_kind() != crate::ink::KIND_FILL && !skip.contains(&st.id))
+        .map(|st| {
+            let solid = st.brush.with_dash(crate::ink::DASH_SOLID);
+            let line: Vec<(f32, f32)> = st.points.iter().map(|p| (p.x, p.y)).filter(|p| p.0.is_finite() && p.1.is_finite()).collect();
+            Wall { outline: crate::ink::outline(&st.points, &solid), line, half: (st.brush.width * 0.5).clamp(0.0, 40.0) }
+        })
+        .collect()
+}
+
+/// How far the end of a stroke may stop short of another stroke (or of its own middle), ink to
+/// ink, and still close an area there (page points; about 5 mm).
+pub const BRIDGE: f32 = 14.0;
+/// How far apart a stroke's own two ends may be and still close it (a circle drawn round that
+/// didn't quite meet), at most this share of its length.
+pub const BRIDGE_SELF: f32 = 36.0;
+pub const BRIDGE_SELF_SHARE: f32 = 0.25;
+
+/// The gaps a hand leaves at the ends of strokes, as thin walls (x, y pairs) across them: an
+/// end near its own start, near another stroke, near its own middle (farther along it than the
+/// gap is wide).
+pub fn bridges(walls: &[Wall]) -> Vec<Vec<f32>> {
+    let lines: Vec<(&Wall, Rect, f32)> = walls
+        .iter()
+        .filter(|w| w.line.len() >= 2)
+        .map(|w| {
+            let b = w.line.iter().fold(Rect::EMPTY, |b, p| b.include(p.0, p.1)).inflate(w.half);
+            let len: f32 = w.line.windows(2).map(|p| dist(p[0], p[1])).sum();
+            (w, b, len)
+        })
+        .filter(|(_, b, len)| len.is_finite() && (b.width() * b.height()).is_finite())
+        .collect();
+    let mut out = Vec::new();
+    let bar = |a: (f32, f32), b: (f32, f32), out: &mut Vec<Vec<f32>>| {
+        let d = dist(a, b);
+        if !(0.05..=BRIDGE_SELF * 2.0).contains(&d) {
+            return;
+        }
+        // A thin quad along a → b (half a point to each side).
+        let (nx, ny) = (-(b.1 - a.1) / d * 0.5, (b.0 - a.0) / d * 0.5);
+        out.push(vec![a.0 + nx, a.1 + ny, b.0 + nx, b.1 + ny, b.0 - nx, b.1 - ny, a.0 - nx, a.1 - ny]);
+    };
+    for (k, &(w, _, len)) in lines.iter().enumerate() {
+        let (first, last) = (w.line[0], w.line[w.line.len() - 1]);
+        // Its own ends close to each other: a shape that didn't quite meet.
+        let d = dist(first, last);
+        if d > 0.05 && d <= BRIDGE_SELF.min(len * BRIDGE_SELF_SHARE) {
+            bar(first, last, &mut out);
+        }
+        for (end, from_start) in [(first, true), (last, false)] {
+            // Near another stroke: to its nearest point.
+            for (o, &(other, ob, _)) in lines.iter().enumerate() {
+                if o == k || !ob.inflate(BRIDGE + w.half).contains(end.0, end.1) {
+                    continue;
+                }
+                if let Some((q, dq)) = nearest_on(&other.line, end, None)
+                    && dq - w.half - other.half <= BRIDGE
+                    && dq > w.half + other.half
+                {
+                    bar(end, q, &mut out);
+                }
+            }
+            // Near its own middle (a loop closing onto itself, as a 6 or a P): far enough along
+            // that it isn't the stroke's own end.
+            let skip = (BRIDGE * 3.0).max(w.half * 6.0);
+            if len > skip * 2.0
+                && let Some((q, dq)) = nearest_on(&w.line, end, Some((from_start, skip)))
+                && dq - 2.0 * w.half <= BRIDGE
+                && dq > 2.0 * w.half
+            {
+                bar(end, q, &mut out);
+            }
+        }
+    }
+    out
+}
+
+/// The point of `line` nearest to `p` and how far it is; `away`: only the part farther along
+/// the line than that from its start (true) or its end (false).
+fn nearest_on(line: &[(f32, f32)], p: (f32, f32), away: Option<(bool, f32)>) -> Option<((f32, f32), f32)> {
+    let n = line.len();
+    let mut best: Option<((f32, f32), f32)> = None;
+    let mut along = 0.0f32;
+    for s in 0..n.saturating_sub(1) {
+        // Walked from the end this stroke's end is at.
+        let (a, b) = match away {
+            Some((false, _)) => (line[n - 1 - s], line[n - 2 - s]),
+            _ => (line[s], line[s + 1]),
+        };
+        let seg = dist(a, b);
+        let from = along;
+        along += seg;
+        if let Some((_, skip)) = away
+            && along < skip
+        {
+            continue;
+        }
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let l2 = dx * dx + dy * dy;
+        let mut t = if l2 < 1e-9 { 0.0 } else { (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / l2).clamp(0.0, 1.0) };
+        if let Some((_, skip)) = away
+            && from < skip
+            && seg > 0.0
+        {
+            t = t.max((skip - from) / seg);
+        }
+        let q = (a.0 + dx * t, a.1 + dy * t);
+        let d = dist(p, q);
+        if best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((q, d));
+        }
+    }
+    best
+}
+
+/// The area a tap at (x, y) fills among a page's strokes ([`walls_of`]): as [`region`] over
+/// their outlines, and when that runs out to the edge, again with the gaps at their ends
+/// bridged ([`bridges`]): a hand-drawn shape counts as closed when it nearly is.
+pub fn region_of(walls: &[Wall], x: f32, y: f32, area: Rect, gap: f32) -> Option<Vec<(f32, f32)>> {
+    let mut polys: Vec<Vec<f32>> = walls.iter().map(|w| w.outline.clone()).filter(|o| o.len() >= 6).collect();
+    if let Some(p) = region(&polys, x, y, area, gap) {
+        return Some(p);
+    }
+    let more = bridges(walls);
+    if more.is_empty() {
+        return None;
+    }
+    polys.extend(more);
+    region(&polys, x, y, area, gap)
+}
+
+/// The pipette on a page's strokes: the colour (opaque 0xFFRRGGBB) of the ink at (x, y) — the
+/// stroke whose line passes nearest, within `reach` beyond its half width — else of a fill the
+/// point lies in. None on bare paper.
+pub fn color_at(strokes: &[crate::sheet::Stroke], x: f32, y: f32, reach: f32) -> Option<u32> {
+    let reach = if reach.is_finite() { reach.max(0.0) } else { 0.0 };
+    let ink = strokes
+        .iter()
+        .filter(|st| st.brush.base_kind() != crate::ink::KIND_FILL && st.bounds.inflate(st.brush.width + reach).contains(x, y))
+        .filter_map(|st| {
+            let line: Vec<(f32, f32)> = st.points.iter().map(|p| (p.x, p.y)).collect();
+            let d = if line.len() == 1 { dist(line[0], (x, y)) } else { nearest_on(&line, (x, y), None)?.1 };
+            let edge = d - st.brush.width * 0.5;
+            (edge <= reach).then_some((edge, st.brush.color))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, c)| c);
+    let fill = || {
+        strokes.iter().filter(|st| st.brush.base_kind() == crate::ink::KIND_FILL).rev().find_map(|st| {
+            let poly: Vec<(f32, f32)> = st.points.iter().map(|p| (p.x, p.y)).collect();
+            row_spans(&poly, y).iter().any(|&(a, b)| a <= x && x <= b).then_some(st.brush.color)
+        })
+    };
+    ink.or_else(fill).map(|c| c | 0xFF00_0000)
 }
 
 /// The reached cells grown back under what the gap took, up to the ink's edge, and into the
@@ -591,7 +822,13 @@ mod tests {
         let page = Rect::new(0.0, 0.0, 400.0, 400.0);
         assert!(region(&[], 200.0, 200.0, page, 3.0).is_none(), "open: runs out to the edge");
         let walls = vec![frame(100.0, 100.0, 300.0, 250.0, 1.0)];
-        assert!(region(&walls, 100.0, 175.0, page, 3.0).is_none(), "on the ink");
+        // On the box's line: the closed side beside it (the outside runs out).
+        let on_line = region(&walls, 100.0, 175.0, page, 3.0).expect("the box beside the line");
+        assert_ne!(winding(200.0, 175.0, &on_line), 0);
+        assert_eq!(winding(50.0, 175.0, &on_line), 0);
+        // On a line with open page on both sides: nothing.
+        let lone = vec![vec![50.0, 300.0, 350.0, 300.0, 350.0, 302.0, 50.0, 302.0]];
+        assert!(region(&lone, 200.0, 301.0, page, 3.0).is_none(), "on a lone line");
         // A gap of 4 points in the frame (a hand-drawn box that didn't quite close) is closed.
         let mut gappy = vec![];
         let seg = |x0: f32, y0: f32, x1: f32, y1: f32| vec![x0, y0, x1, y0, x1, y1, x0, y1];
@@ -680,5 +917,136 @@ mod tests {
         assert_ne!(winding(200.0, 140.0, &cut_ring[0]), 0);
         // All of it: nothing left.
         assert_eq!(cut(&square, &[(200.0, 200.0, 200.0)]).map(|v| v.len()), Some(0));
+    }
+
+    // --- hand-drawn outlines (strokes as the apps have them) ------------------------------------
+
+    fn stroke(pts: &[(f32, f32)], width: f32, dash: u8) -> crate::sheet::Stroke {
+        let points: Vec<InkPoint> = pts.iter().enumerate().map(|(i, &(x, y))| InkPoint { x, y, pressure: 0.5, t_ms: i as u32 * 8 }).collect();
+        let bounds = pts.iter().fold(Rect::EMPTY, |b, p| b.include(p.0, p.1));
+        crate::sheet::Stroke { id: format!("s{}", pts.len()), brush: Brush { width, thinning: 0.0, color: 0xFF111111, kind: 0 }.with_dash(dash), bounds, points }
+    }
+
+    /// Points along a polyline, about every 2 points.
+    fn along(corners: &[(f32, f32)]) -> Vec<(f32, f32)> {
+        let mut out = vec![corners[0]];
+        for w in corners.windows(2) {
+            let n = (dist(w[0], w[1]) / 2.0).ceil().max(1.0) as usize;
+            for i in 1..=n {
+                let t = i as f32 / n as f32;
+                out.push((w[0].0 + (w[1].0 - w[0].0) * t, w[0].1 + (w[1].1 - w[0].1) * t));
+            }
+        }
+        out
+    }
+
+    /// A circle about (cx, cy) from angle `a0` round by `turn` (radians), a little wobbly.
+    fn round(cx: f32, cy: f32, r: f32, a0: f32, turn: f32) -> Vec<(f32, f32)> {
+        let n = 160;
+        (0..=n)
+            .map(|k| {
+                let a = a0 + turn * k as f32 / n as f32;
+                let rr = r * (1.0 + 0.03 * (a * 3.0).sin());
+                (cx + rr * a.cos(), cy + rr * a.sin())
+            })
+            .collect()
+    }
+
+    fn fills(strokes: &[crate::sheet::Stroke], x: f32, y: f32) -> Option<Vec<(f32, f32)>> {
+        region_of(&walls_of(strokes, &[]), x, y, Rect::new(0.0, 0.0, 595.0, 842.0), 3.0)
+    }
+
+    #[test]
+    fn a_hand_drawn_circle_that_does_not_quite_meet_is_closed() {
+        let tau = std::f32::consts::TAU;
+        // A gap of about 20 points between its ends (radius 70: 2 % of the way round is 9 points).
+        for (gap_turn, closed) in [(0.045, true), (0.0, true), (-0.08, true), (0.3, false)] {
+            let c = stroke(&round(300.0, 400.0, 70.0, 0.3, tau * (1.0 - gap_turn)), 1.6, 0);
+            let f = fills(std::slice::from_ref(&c), 300.0, 400.0);
+            assert_eq!(f.is_some(), closed, "gap {gap_turn} of the way round");
+            if let Some(f) = f {
+                assert_ne!(winding(300.0, 400.0, &f), 0);
+                assert_eq!(winding(300.0, 300.0, &f), 0, "only the circle");
+            }
+        }
+    }
+
+    #[test]
+    fn three_lines_that_nearly_meet_close_a_triangle_and_a_wide_u_stays_open() {
+        let (a, b, c) = ((200.0, 200.0), (400.0, 220.0), (290.0, 380.0));
+        // Each line stops 6–9 points short of the next, one runs 5 points past it.
+        let short = |p: (f32, f32), q: (f32, f32), cut0: f32, cut1: f32| {
+            let d = dist(p, q);
+            let (ux, uy) = ((q.0 - p.0) / d, (q.1 - p.1) / d);
+            along(&[(p.0 + ux * cut0, p.1 + uy * cut0), (q.0 - ux * cut1, q.1 - uy * cut1)])
+        };
+        let tri = [stroke(&short(a, b, 0.0, 8.0), 1.4, 0), stroke(&short(b, c, 3.0, 9.0), 1.4, 0), stroke(&short(c, a, 2.0, -5.0), 1.4, 0)];
+        let f = fills(&tri, 300.0, 260.0).expect("closed");
+        assert_ne!(winding(300.0, 260.0, &f), 0);
+        assert_eq!(winding(300.0, 150.0, &f), 0);
+        // A U 60 points wide at its top: open, even though the bucket bridges.
+        let u = stroke(&along(&[(100.0, 500.0), (100.0, 600.0), (160.0, 600.0), (160.0, 500.0)]), 1.4, 0);
+        assert!(fills(&[u], 130.0, 560.0).is_none());
+    }
+
+    #[test]
+    fn dashed_dotted_and_overlapping_outlines_are_closed_and_so_are_shapes() {
+        let corners = [(150.0, 150.0), (420.0, 150.0), (420.0, 330.0), (150.0, 330.0), (150.0, 150.0)];
+        for dash in [crate::ink::DASH_DASHED, crate::ink::DASH_DOTTED, crate::ink::DASH_DASH_DOT] {
+            let s = stroke(&along(&corners), 3.2, dash);
+            // Drawn dashed its outline has gaps of several points; as a wall it is whole.
+            if dash == crate::ink::DASH_DASHED {
+                assert!(region(&[crate::ink::outline(&s.points, &s.brush)], 300.0, 240.0, Rect::new(0.0, 0.0, 595.0, 842.0), 3.0).is_none(), "the drawing leaks");
+            }
+            assert!(fills(&[s], 300.0, 240.0).is_some(), "dash {dash}");
+        }
+        // A circle drawn on past its start, with a fountain pen's thin ends.
+        let tau = std::f32::consts::TAU;
+        let mut o = stroke(&round(300.0, 600.0, 60.0, 1.0, tau * 1.15), 2.0, 0);
+        o.brush.thinning = 0.65;
+        let n = o.points.len();
+        for (i, p) in o.points.iter_mut().enumerate() {
+            p.pressure = (i.min(n - 1 - i) as f32 / 12.0).clamp(0.05, 0.6);
+        }
+        assert!(fills(&[o], 300.0, 600.0).is_some(), "overlapping ends");
+        // The shape tool's rectangle and ellipse from rough strokes.
+        let rough_box: Vec<InkPoint> = along(&[(100.0, 420.0), (260.0, 424.0), (258.0, 520.0), (102.0, 517.0), (101.0, 423.0)])
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y))| InkPoint { x: x + (i as f32 * 1.7).sin(), y: y + (i as f32 * 2.3).cos(), pressure: 0.5, t_ms: i as u32 * 8 })
+            .collect();
+        let shaped = crate::shapes::recognize(&rough_box, 2.0, false).expect("a rectangle");
+        let st = crate::sheet::Stroke { id: "box".into(), brush: Brush { width: 2.0, thinning: 0.0, color: 0xFF111111, kind: 0 }, bounds: Rect::EMPTY, points: shaped };
+        assert!(fills(&[st], 180.0, 470.0).is_some(), "the shape tool's rectangle");
+        let rough_round: Vec<InkPoint> = round(450.0, 470.0, 50.0, 0.0, tau * 1.02).iter().enumerate().map(|(i, &(x, y))| InkPoint { x, y, pressure: 0.5, t_ms: i as u32 * 8 }).collect();
+        if let Some(shaped) = crate::shapes::recognize(&rough_round, 2.0, false) {
+            let st = crate::sheet::Stroke { id: "round".into(), brush: Brush { width: 2.0, thinning: 0.0, color: 0xFF111111, kind: 0 }, bounds: Rect::EMPTY, points: shaped };
+            assert!(fills(&[st], 450.0, 470.0).is_some(), "the shape tool's ellipse");
+        }
+    }
+
+    #[test]
+    fn the_pipette_takes_the_ink_nearest_or_the_fill_under_it() {
+        let blue = stroke(&along(&[(100.0, 100.0), (300.0, 100.0)]), 2.0, 0);
+        let mut red = stroke(&along(&[(100.0, 110.0), (300.0, 110.0)]), 2.0, 0);
+        red.brush.color = 0xFFD71921;
+        let mut tint = stroke(&[(50.0, 50.0), (350.0, 50.0), (350.0, 200.0), (50.0, 200.0)], 0.8, 0);
+        tint.brush = Brush { width: 0.8, thinning: 0.0, color: 0x591E5BD8, kind: KIND_FILL };
+        let all = [tint, blue, red];
+        assert_eq!(color_at(&all, 200.0, 101.5, 4.0), Some(0xFF111111), "on the first line");
+        assert_eq!(color_at(&all, 200.0, 108.0, 4.0), Some(0xFFD71921), "nearer the second");
+        assert_eq!(color_at(&all, 200.0, 170.0, 4.0), Some(0xFF1E5BD8), "the fill, opaque");
+        assert_eq!(color_at(&all, 500.0, 500.0, 4.0), None, "bare paper");
+    }
+
+    #[test]
+    fn a_drop_on_writing_inside_a_box_fills_the_box() {
+        let boxed = stroke(&along(&[(100.0, 100.0), (400.0, 100.0), (400.0, 300.0), (100.0, 300.0), (100.0, 100.0)]), 1.4, 0);
+        // A thick marker line across the middle (not touching the box).
+        let mut mark = stroke(&along(&[(150.0, 200.0), (350.0, 200.0)]), 3.0, 0);
+        mark.brush = crate::ink::Brush { width: 15.0, thinning: 0.0, color: 0x66FFE600, kind: crate::ink::KIND_MARKER };
+        let f = fills(&[boxed, mark], 250.0, 201.0).expect("the box around the marker");
+        assert_ne!(winding(250.0, 150.0, &f), 0);
+        assert_eq!(winding(50.0, 50.0, &f), 0);
     }
 }

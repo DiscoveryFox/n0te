@@ -1433,6 +1433,21 @@ impl SheetHandle {
     pub fn recolor(&self, ids: Vec<String>, color: u32) -> R<()> {
         Ok(lock(&self.sheet).recolor(&ids, color)?)
     }
+    /// The paint bucket on this sheet (core fill::region_of): the area a tap at (x, y) fills
+    /// within `area` (x0, y0, x1, y1), its strokes the walls (drawn solid, the gaps a hand leaves
+    /// at their ends bridged; those in `skip` left out), gaps narrower than 2 × `gap` closed: the
+    /// samples of a fill stroke (packed), empty when the area isn't closed.
+    pub fn fill_region(&self, x: f32, y: f32, area: Vec<f32>, gap: f32, skip: Vec<String>) -> Vec<u8> {
+        if area.len() < 4 {
+            return Vec::new();
+        }
+        let r = n0te_core::ink::Rect::new(area[0], area[1], area[2], area[3]);
+        let walls = n0te_core::fill::walls_of(&lock(&self.sheet).strokes(), &skip);
+        match n0te_core::fill::region_of(&walls, x, y, r, gap) {
+            Some(poly) => pack_points(&poly.into_iter().map(|(x, y)| InkPoint { x, y, pressure: 0.5, t_ms: 0 }).collect::<Vec<_>>()),
+            None => Vec::new(),
+        }
+    }
     /// Another line for pen strokes (0 solid, 1 dashed, 2 dotted, 3 dash-dot), one step.
     pub fn set_dash(&self, ids: Vec<String>, dash: u8) -> R<()> {
         Ok(lock(&self.sheet).set_dash(&ids, dash)?)
