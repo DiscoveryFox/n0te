@@ -142,6 +142,11 @@ impl LaserReplay {
         }
         out
     }
+    /// Whether its trail stays ("hover", "hold": its strokes are kept after each lift); set
+    /// before each burst from its look (drawing sets it too).
+    pub fn stays(&self, on: bool) {
+        crate::lock(&self.inner).stays(on);
+    }
     /// The pointing device let go of its strokes that stay (a laser message on no sheet).
     pub fn release(&self, now: f32) {
         crate::lock(&self.inner).release(now);

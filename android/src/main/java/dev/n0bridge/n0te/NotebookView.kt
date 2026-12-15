@@ -2709,6 +2709,8 @@ class NotebookView(context: Context) : View(context) {
         // On no sheet: that pointer lets go of its strokes that stay.
         if (sheetId.isEmpty() && !down && samples.isEmpty()) { remoteLasers[who]?.replay?.release(since(SystemClock.uptimeMillis())); postInvalidateOnAnimation(); return }
         val rl = remoteLasers[who]?.takeIf { it.sheetId == sheetId } ?: RemoteLaser(sheetId, laserColour(who, guest).toInt()).also { remoteLasers[who] = it }
+        // A trail that stays keeps the stroke before (also when two come between two frames).
+        rl.replay.stays(Laser.stays(Laser.shown(who, rl.colour).trail))
         rl.replay.add(samples.toList(), down, since(SystemClock.uptimeMillis()))
         postInvalidateOnAnimation()
     }

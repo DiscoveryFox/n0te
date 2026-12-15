@@ -30,6 +30,7 @@ class LaserTest {
     @Test fun strokesThatStayGoWhenLetGo() {
         val r = uniffi.n0te_ffi.LaserReplay()
         fun stroke(y: Float, t0: Float) = (0 until 10).flatMap { listOf(it * 5f, y, t0 + it * 16f) }
+        r.stays(true)
         r.add(stroke(0f, 1000f), false, 100f)
         r.add(stroke(40f, 3000f), false, 2100f)
         val held = r.looks(60_000f, "hold", 1f, 1f)

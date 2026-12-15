@@ -80,7 +80,7 @@ impl Grid {
                     let (mut i0, mut i1) = (fa.ceil().max(0.0) as usize, (fb.floor().max(-1.0) + 1.0) as usize);
                     if i1 <= i0 {
                         i0 = (((a + b) / 2.0 - self.x0) / self.cell).max(0.0) as usize;
-                        i1 = i0 + 1;
+                        i1 = i0.saturating_add(1);
                     }
                     for i in i0.min(self.w)..i1.min(self.w) {
                         out[j * self.w + i] = true;

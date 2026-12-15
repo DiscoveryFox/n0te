@@ -310,8 +310,11 @@ pub fn ribbon(samples: &[(f32, f32, f32)], now: f32, lifted: Option<f32>, style:
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Marks {
     /// The strokes, oldest first, each with when it was let go (None: still there).
-    pub strokes: Vec<(Vec<(f32, f32, f32)>, Option<f32>)>,
+    pub strokes: Vec<(Samples, Option<f32>)>,
 }
+
+/// A pointer's samples: x, y (page points), t (ms).
+pub type Samples = Vec<(f32, f32, f32)>;
 
 /// At most this many strokes stay (the oldest go first).
 pub const MARKS_MAX: usize = 200;

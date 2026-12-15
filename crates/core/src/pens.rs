@@ -183,7 +183,7 @@ pub fn favourite_line(marker: bool, pen: PenType, width: f32, dash: u8) -> Favou
     // dash-dot), the pencil's grain (every fifth piece left out).
     let drawn = |k: usize| match if pen == PenType::Pencil { 0 } else { dash } {
         1 => k % 7 < 4,
-        2 => k % 3 == 0,
+        2 => k.is_multiple_of(3),
         3 => matches!(k % 9, 0..=3 | 6),
         _ => pen != PenType::Pencil || k % 5 != 4,
     };

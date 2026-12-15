@@ -1417,7 +1417,11 @@ impl App {
     pub(crate) fn release_laser(&mut self) -> bool {
         let Screen::Notebook(split) = &self.screen else { return false };
         let now = crate::pages::laser_now();
-        split.panes.iter().fold(false, |any, o| o.pages.own_laser.borrow_mut().release(now) || any)
+        let mut any = false;
+        for o in &split.panes {
+            any |= o.pages.own_laser.borrow_mut().release(now);
+        }
+        any
     }
 
     /// Whether this app's laser has strokes that stay (the laser button lets go of them).
