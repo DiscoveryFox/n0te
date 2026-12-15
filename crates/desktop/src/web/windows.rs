@@ -13,8 +13,10 @@
 //! - Input: `Input.dispatchMouseEvent` / `dispatchKeyEvent` / `insertText`: real (trusted) input
 //!   for the page; focus is emulated, the window never takes the keyboard from n0te.
 //! - Links: `NavigationStarting` keeps web pages, hands mail / phone / maps / store links the
-//!   person clicked to the system and drops the rest; a new window opens in the same view;
-//!   downloads go to the browser; no context menus, dev tools, script dialogs or permissions.
+//!   person clicked to the system and drops the rest; a new window a click asked for (Ctrl +
+//!   click, the middle button, target=_blank) is a new tab of the pane, a page's own opens in
+//!   the same view; downloads go to the browser; no context menus, dev tools, script dialogs or
+//!   permissions. (Chromium drops input to a page that hasn't painted yet.)
 //!
 //! Only type-checked on Linux (scripts/wincheck.sh): untested on a real Windows.
 
@@ -241,9 +243,9 @@ struct View {
     size: Cell<(u32, u32)>,
     scale: Cell<f32>,
     seq: Cell<u64>,
-    /// The mouse button held, and the last press (when, where, how many in a row).
+    /// The mouse button held, and the last press (when, where, how many in a row, which button).
     held: Cell<Option<Button>>,
-    clicks: Cell<(Instant, f32, f32, u32)>,
+    clicks: Cell<(Instant, f32, f32, u32, Button)>,
     /// When the screencast last gave a picture; a photo is on its way; the last photo's
     /// fingerprint (an unchanged one isn't a new picture) and when it was asked for; when the
     /// page was last touched (input, a new size, an address); what the log was told already.
@@ -314,7 +316,7 @@ fn create(id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u
         scale: Cell::new(scale),
         seq: Cell::new(0),
         held: Cell::new(None),
-        clicks: Cell::new((Instant::now() - Duration::from_secs(5), 0.0, 0.0, 0)),
+        clicks: Cell::new((Instant::now() - Duration::from_secs(5), 0.0, 0.0, 0, Button::None)),
         screencast_at: Cell::new(None),
         shooting: Cell::new(false),
         last_shot: Cell::new(0),
@@ -904,10 +906,11 @@ fn input(id: u64, v: &View, web: &ICoreWebView2, i: WebInput) {
             let m = modifiers(mods);
             let (kind, count, b) = match phase {
                 Phase::Down => {
-                    // Presses close in time and place count up (a double click selects a word).
-                    let (t, px, py, n) = v.clicks.get();
-                    let n = if t.elapsed() < Duration::from_millis(500) && (px - x).abs() < 5.0 && (py - y).abs() < 5.0 { n + 1 } else { 1 };
-                    v.clicks.set((Instant::now(), x, y, n));
+                    // Presses of one button close in time and place count up (a double click
+                    // selects a word; a Ctrl + click and then a middle click are two single ones).
+                    let (t, px, py, n, last) = v.clicks.get();
+                    let n = if last == button && t.elapsed() < Duration::from_millis(500) && (px - x).abs() < 5.0 && (py - y).abs() < 5.0 { n + 1 } else { 1 };
+                    v.clicks.set((Instant::now(), x, y, n, button));
                     v.held.set(Some(button));
                     ("mousePressed", n, button)
                 }
@@ -917,8 +920,9 @@ fn input(id: u64, v: &View, web: &ICoreWebView2, i: WebInput) {
                 }
                 Phase::Move => ("mouseMoved", 0, v.held.get().unwrap_or(Button::None)),
             };
-            let held = if phase == Phase::Up { Some(button) } else { v.held.get() };
-            let p = serde_json::json!({ "type": kind, "x": x, "y": y, "button": button_name(b), "buttons": buttons_mask(held), "clickCount": count, "modifiers": m });
+            // `buttons`: those held after the event, so none after a release (as Puppeteer and
+            // Playwright send it; with the released one in, Blink makes pointerup a pointermove).
+            let p = serde_json::json!({ "type": kind, "x": x, "y": y, "button": button_name(b), "buttons": buttons_mask(v.held.get()), "clickCount": count, "modifiers": m });
             cdp(web, "Input.dispatchMouseEvent", &p.to_string());
             if phase == Phase::Up {
                 editable(id, web);

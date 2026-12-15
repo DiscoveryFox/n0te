@@ -123,14 +123,16 @@ fn ctrl_click_and_the_middle_button_open_a_link_in_a_new_tab() {
     };
     let url = serve();
     let v = WebView::open(&url, &Options { data_dir: None, width: 640, height: 480, scale: 1.0 }).expect("the engine opens a page");
-    assert!(v.wait_until(WAIT, |s| s.title.starts_with("w=640;")), "{:?}", v.title());
+    // Clicked once the page shows, as a person would: Chromium (WebView2) drops input to a page
+    // that hasn't painted yet, and the title comes before that.
+    assert!(v.wait_until(WAIT, |s| s.title.starts_with("w=640;") && s.frame.as_ref().is_some_and(|f| !f.is_blank())), "{:?}", v.state());
     // (The link: 8 px in, under the first paragraph.)
     let ctrl = Mods { ctrl: true, ..Mods::NONE };
     click(&v, 100.0, 60.0, Button::Left, ctrl);
-    assert!(v.wait_until(WAIT, |s| s.new_tabs.iter().any(|u| u.ends_with("/two"))), "Ctrl + click: {:?}", v.state().new_tabs);
+    assert!(v.wait_until(WAIT, |s| s.new_tabs.iter().any(|u| u.ends_with("/two"))), "Ctrl + click: {:?} on {:?}", v.state().new_tabs, v.title());
     assert_eq!(v.take_new_tabs().len(), 1);
     click(&v, 100.0, 60.0, Button::Middle, Mods::NONE);
-    assert!(v.wait_until(WAIT, |s| s.new_tabs.iter().any(|u| u.ends_with("/two"))), "middle click: {:?}", v.state().new_tabs);
+    assert!(v.wait_until(WAIT, |s| s.new_tabs.iter().any(|u| u.ends_with("/two"))), "middle click: {:?} on {:?}", v.state().new_tabs, v.title());
     std::thread::sleep(Duration::from_millis(300));
     assert!(v.title().starts_with("w="), "the page stays: {}", v.title());
     // A plain click follows the link here.

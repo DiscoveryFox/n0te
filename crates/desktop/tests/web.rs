@@ -562,11 +562,12 @@ fn the_pane_has_tabs_new_ones_from_plus_and_from_links_and_sharing_follows_the_o
     assert_eq!(p.editing.as_deref(), Some(""), "ready for typing");
     h.message(Message::Web(Msg::Edit(false)));
     assert!(h.bounds_of(pane::id("tab-0")).is_some() && h.bounds_of(pane::id("tab-1")).is_some(), "the strip");
-    // A link that wants a new window opens a third tab.
-    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=;y=0"));
+    // A link that wants a new window opens a third tab (clicked once the new tab shows its page:
+    // Chromium drops input to a page that hasn't painted yet, and the title comes before that).
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=;y=0" && s.frame.as_ref().is_some_and(|f| !f.is_blank())), "{:?}", page_of(&h).state());
     page_of(&h).input(WebInput::Pointer { phase: Phase::Down, x: 100.0, y: 365.0, button: Button::Left, mods: Mods::NONE });
     page_of(&h).input(WebInput::Pointer { phase: Phase::Up, x: 100.0, y: 365.0, button: Button::Left, mods: Mods::NONE });
-    assert!(page_of(&h).wait_until(WAIT, |s| !s.new_tabs.is_empty()));
+    assert!(page_of(&h).wait_until(WAIT, |s| !s.new_tabs.is_empty()), "no new tab, the page: {:?}", page_of(&h).title());
     h.message(Message::Web(Msg::Changed));
     let p = split_of(&h).web.as_ref().unwrap();
     assert_eq!((p.tab_count(), p.at), (3, 2), "a new tab right of the one shown");
