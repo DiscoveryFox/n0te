@@ -107,23 +107,45 @@ impl canvas::Program<Message> for DashedBox {
     }
 }
 
-/// A favourite: a pen as its colour about its width (a marker as a bar), another tool as its
+/// A favourite pen's mark (core n0te_core::pens::favourite_line): the line it draws, small.
+struct FavouriteLine {
+    marker: bool,
+    pen: PenType,
+    color: u32,
+    width: f32,
+    dash: u8,
+}
+
+impl canvas::Program<Message> for FavouriteLine {
+    type State = ();
+
+    fn draw(&self, _state: &(), renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let look = pens::favourite_line(self.marker, self.pen, self.width, self.dash);
+        let color = Color { a: look.alpha, ..argb(self.color | 0xFF00_0000) };
+        let k = bounds.width / 24.0;
+        for seg in look.segments {
+            let line = canvas::Path::line(Point::new(seg.0 * k, seg.1 * k), Point::new(seg.2 * k, seg.3 * k));
+            let cap = if self.marker { canvas::LineCap::Butt } else { canvas::LineCap::Round };
+            frame.stroke(&line, canvas::Stroke::default().with_color(color).with_width((seg.4 * k).max(0.8)).with_line_cap(cap));
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+/// A favourite: a pen as a short line it draws — its colour, about its width, its kind (the
+/// fountain pen and the brush swell and taper, the ballpoint is even, the pencil grainy, the
+/// marker a flat see-through band) and its line (dashed, dotted, dash-dot) — another tool as its
 /// icon (the bucket in its colour), ringed when it is the tool in use.
-fn favourite<'a>(t: &Tablet, f: super::Favourite, on: bool, i: usize) -> Element<'a, Message> {
+fn favourite<'a>(_t: &Tablet, f: super::Favourite, on: bool, i: usize) -> Element<'a, Message> {
     use super::Favourite as F;
     let mark: Element<'a, Message> = match f {
-        F::Pen { marker, palette, color, width, .. } => {
-            let c = pens::PALETTES[palette % pens::PALETTES.len()][color % 6];
-            let fill = if marker { Color { a: 0.55, ..argb(c | 0xFF00_0000) } } else { argb(c | 0xFF00_0000) };
-            let d = (3.0 + t.widths[width % 4] * 2.2).clamp(5.0, 20.0);
-            let (w, h, r) = if marker { (18.0, d.min(10.0), 2.0) } else { (d, d, d / 2.0) };
-            container(Space::new().width(w).height(h)).style(move |_: &Theme| container::Style { background: Some(fill.into()), border: Border { radius: r.into(), ..Default::default() }, ..Default::default() }).into()
-        }
+        F::Pen { marker, pen, color, width, dash } => canvas(FavouriteLine { marker, pen, color, width, dash }).width(26).height(26).into(),
         F::Eraser { area, .. } => container(eraser_icon(area, p().text)).padding(Padding { right: if area { 4.0 } else { 0.0 }, ..Padding::ZERO }).into(),
         F::Select(tool) => select_icon(tool, p().text),
         F::Laser => ui::glyph(Glyph::Laser, p().text, 20.0),
-        F::Fill { palette, color, hatch } => {
-            let c = argb(pens::PALETTES[palette % pens::PALETTES.len()][color % 6] | 0xFF00_0000);
+        F::Fill { color, hatch } => {
+            let c = argb(color | 0xFF00_0000);
             ui::glyph(Glyph::Bucket, if hatch { Color { a: 0.75, ..c } } else { c }, 20.0)
         }
     };
@@ -184,33 +206,40 @@ pub fn tool_item<'a>(app: &'a App, id: &str) -> Vec<Element<'a, Message>> {
                 tr("Auswahl"),
             ));
         }
-        // The laser: chosen, a click opens its look (colour, size, trail), as does a right click.
+        // The laser: chosen, a click opens its look (colour, size, trail), as does a right click;
+        // while strokes it keeps show (trails that stay), a click lets go of them first.
         "laser" => {
             let laser_on = t.tool == Tool::Laser;
+            let held = laser_on && app.laser_held();
             out.push(tip(
-                anchored(container(ui::tool(Glyph::Laser, laser_on, true).on_press(hover())).id(tool_id("laser")), move |b| if laser_on { open(Menu::Laser, b) } else { msg(Msg::Tool(Tool::Laser)) }).on_hold(|b| open(Menu::Laser, b)).into(),
+                anchored(container(ui::tool(Glyph::Laser, laser_on, true).on_press(hover())).id(tool_id("laser")), move |b| if held { msg(Msg::LaserClear) } else if laser_on { open(Menu::Laser, b) } else { msg(Msg::Tool(Tool::Laser)) }).on_hold(|b| open(Menu::Laser, b)).into(),
                 tr("Laser · nochmal klicken: Farbe, Größe, Spur"),
             ))
         }
         "text" => out.push(tip(container(ui::tool(Glyph::Text, t.tool == Tool::Text, true).on_press(msg(Msg::Tool(Tool::Text)))).id(tool_id("text")).into(), tr("Text: tippen schreibt"))),
         // Colours (as many as the bar shows): a click picks, a right click opens the palettes
-        // (the menu says which colour), dragged out into a closed area a colour fills it.
+        // (the menu says which colour), dragged out into a closed area a colour fills it, a
+        // swipe sideways across them switches the palette (as on the tablet).
         "colors" => {
-            let pal = pens::PALETTES[t.palette % pens::PALETTES.len()];
+            let set = t.set();
+            let pal = set.colors();
             let mut colors = row![].spacing(0).align_y(Alignment::Center);
             for (i, c) in pal.iter().enumerate().take(usize::from(app.settings.toolbar.colors)) {
-                let on = i == t.color && matches!(t.tool, Tool::Pen | Tool::Marker) || (menu == Some(Menu::Color(i)));
+                let on = i == set.color && set.free.is_none() && matches!(t.tool, Tool::Pen | Tool::Marker) || (menu == Some(Menu::Color(i)));
                 let rgb = *c & 0x00FF_FFFF;
                 let swatch = anchored(ui::swatch(argb(*c | 0xFF00_0000), on).on_press(msg(Msg::Color(i))), |_| hover()).on_hold(move |b| open(Menu::Color(i), b));
                 let dragged = widgets::drag_source(swatch, move |at| Message::Chrome(crate::editor::Msg::ColorDrag(rgb, at)), move |at| Message::Chrome(crate::editor::Msg::ColorDrop(rgb, at)));
                 colors = colors.push(tip(container(dragged).id(tool_id(&format!("color-{i}"))).into(), tr("Farbe · in eine umrandete Fläche ziehen füllt sie")));
             }
-            out.push(colors.into());
+            let n = set.palettes.len();
+            let at = set.palette % n;
+            out.push(widgets::swipe(colors, move |d| msg(Msg::Palette(if d < 0 { (at + 1) % n } else { (at + n - 1) % n }))).into());
         }
         // Widths (as many as the bar shows): a click picks, a right click opens its slider.
         "widths" => {
-            for (i, w) in t.widths.iter().enumerate().take(usize::from(app.settings.toolbar.widths)) {
-                out.push(container(anchored(ui::width_dot(*w, i == t.width).on_press(msg(Msg::Width(i))), |_| hover()).on_hold(move |b| open(Menu::Width(i), b))).id(tool_id(&format!("width-{i}"))).into());
+            let set = t.set();
+            for (i, w) in set.widths.iter().enumerate().take(usize::from(app.settings.toolbar.widths)) {
+                out.push(container(anchored(ui::width_dot(*w, i == set.width && set.free_width.is_none()).on_press(msg(Msg::Width(i))), |_| hover()).on_hold(move |b| open(Menu::Width(i), b))).id(tool_id(&format!("width-{i}"))).into());
             }
         }
         // Favourites: a click picks one, a right click lets it go, "+" keeps the tool as it is now.
@@ -261,7 +290,7 @@ pub fn menu(app: &App, m: Menu) -> Option<Element<'_, Message>> {
         Menu::Line => line_menu(app),
         Menu::Arrows => arrow_menu(),
         Menu::Width(i) => width_menu(t, i),
-        Menu::Color(i) => palette_menu(t, i),
+        Menu::Color(i) => color_menu(app, i),
         _ => return None,
     })
 }
@@ -269,8 +298,8 @@ pub fn menu(app: &App, m: Menu) -> Option<Element<'_, Message>> {
 /// The pen menu: the four pens with a sample each, the line (not for pencils), the fountain
 /// pen's character (pressure, tempo, nib, tapering), Mitwandern.
 fn pen_menu(t: &Tablet) -> Element<'_, Message> {
-    let ink = argb(t.ink() | 0xFF00_0000);
-    let w = t.widths[t.width % 4];
+    let ink = argb(t.inks[0].ink() | 0xFF00_0000);
+    let w = t.inks[0].width_now();
     let mut pens_row = row![].spacing(6);
     for pt in PenType::ALL {
         let on = t.pen == pt && t.tool == Tool::Pen;
@@ -450,54 +479,212 @@ fn pen_mm(pt: f32) -> String {
 
 /// Width `i`: a sample and its slider.
 fn width_menu(t: &Tablet, i: usize) -> Element<'_, Message> {
-    let w = t.widths[i % 4];
+    let w = t.set().widths[i % 4];
+    // The marker's width as the marker draws it (wide, see-through), the pen's as the pen.
+    let (pen, ink, shown) = if t.marker_shown() { (PenType::Ballpoint, Color { a: 0.45, ..argb(t.ink()) }, w * pens::MARKER_WIDTH_MUL / PenType::Ballpoint.width_mul()) } else { (t.pen, argb(t.ink() | 0xFF00_0000), w) };
     ui::menu(
         400.0,
         vec![
             ui::section(&format!("{} {}", tr("Strichstärke"), i + 1)),
-            container(sample(t.pen, argb(t.ink() | 0xFF00_0000), w, 368.0, 44.0, &t.fountain)).padding([6, 16]).into(),
+            container(sample(pen, ink, shown, 368.0, 44.0, &t.fountain)).padding([6, 16]).into(),
             container(row![ui::slider(0.0..=1.0, pens::width_to_slider(w), move |v| msg(Msg::SetWidth(i, pens::slider_to_width(v)))), text(pen_mm(w)).size(12).font(theme::meta_font()).width(72)].spacing(10).align_y(Alignment::Center)).padding([0, 16]).into(),
         ],
     )
 }
 
-/// The palettes: "‹ Pastell ›" with the palette's colours (PaletteSwitcher).
-fn palette_menu(t: &Tablet, _slot: usize) -> Element<'_, Message> {
-    let n = pens::PALETTES.len();
-    let at = t.palette % n;
-    let arrow = |g: Glyph, to: usize| iced::widget::button(container(ui::glyph(g, p().text, 18.0)).center(34)).padding(0).width(34).height(34).on_press(msg(Msg::Palette(to))).style(ui::item_style(false));
-    let mut dots = row![].spacing(5);
-    for c in pens::PALETTES[at] {
-        let c = argb(c | 0xFF00_0000);
-        dots = dots.push(container(Space::new()).width(16).height(16).style(move |_: &Theme| container::Style { background: Some(c.into()), border: Border { radius: 8.0.into(), ..Default::default() }, ..Default::default() }));
+/// Colour slot `slot` of the palette shown (the pen's or the marker's), as on the tablet. Left
+/// the colour itself: saturation × brightness, the hue, old | new with its hex, "Übernehmen".
+/// Right the palette (its six slots: a click edits that one; a swipe or the arrows switch the
+/// palette; "Palette zurücksetzen"), presets and recent colours (a click applies). Below how a
+/// colour dragged into an area fills it. One column in a narrow window.
+fn color_menu(app: &App, slot: usize) -> Element<'_, Message> {
+    let t = &app.tablet;
+    let set = t.set();
+    let old = set.slot(slot);
+    let (h, sat, v) = t.color_edit.filter(|e| e.slot == slot && e.from == old && e.marker == t.marker_shown() && e.palette == set.palette).map_or_else(|| pens::to_hsv(old), |e| (e.h, e.s, e.v));
+    let cur = pens::from_hsv(h, sat, v);
+    let wide = app.window.width >= 620.0;
+    let pw = if wide { 260.0 } else { 308.0 };
+    let edit = move |h: f32, s: f32, v: f32| msg(Msg::ColorHsv(slot, h, s, v));
+    // The picker.
+    let pad = canvas(SvPad { h, s: sat, v, slot }).width(pw).height(150);
+    let hue = canvas(HueBar { h, s: sat, v, slot }).width(pw).height(22);
+    let (oh, os, ov) = pens::to_hsv(old);
+    let half = |c: u32, left: bool| container(Space::new()).width(28).height(32).style(move |_: &Theme| container::Style { background: Some(argb(c | 0xFF00_0000).into()), border: Border { radius: if left { iced::border::Radius::default().left(16.0) } else { iced::border::Radius::default().right(16.0) }, ..Default::default() }, ..Default::default() });
+    let compare = row![iced::widget::button(half(old, true)).padding(0).on_press(edit(oh, os, ov)).style(|_: &Theme, _| iced::widget::button::Style::default()), half(cur, false)];
+    let compare = container(compare).style(|_: &Theme| container::Style { border: Border { color: p().border, width: 1.0, radius: 16.0.into() }, ..Default::default() });
+    let hex = text(format!("#{:06X}", cur & 0x00FF_FFFF)).size(13).font(iced::Font::MONOSPACE).color(p().text);
+    let apply = ui::btn(tr("Übernehmen"), ui::Kind::Primary).on_press(msg(Msg::SetColor(slot, cur)));
+    // The pipette: the next touch on a page takes the ink there.
+    let pipette = widgets::tip(iced::widget::button(container(ui::glyph(Glyph::Pipette, p().text, 20.0)).center(36)).padding(0).width(36).height(36).on_press(msg(Msg::Pipette(slot))).style(ui::item_style(false)), tr("Farbe aufnehmen"));
+    let picker = column![pad, hue, row![compare, hex, Space::new().width(Length::Fill), pipette].spacing(10).align_y(Alignment::Center), container(container(apply).id(tool_id("color-apply"))).align_right(pw)].spacing(10).width(pw);
+    // The palette, presets, recent colours.
+    let n = set.palettes.len();
+    let at = set.palette % n;
+    let arrow = |g: &'static str, to: usize| iced::widget::button(container(text(g).size(20).color(p().text)).center(28)).padding(0).width(28).height(28).on_press(msg(Msg::Palette(to))).style(ui::item_style(false));
+    let head = row![theme::caption(tr("Palette")), Space::new().width(Length::Fill), arrow("‹", (at + n - 1) % n), text(tr(set.names()[at])).size(13).font(theme::SANS_MEDIUM).wrapping(text::Wrapping::None), arrow("›", (at + 1) % n)].spacing(4).align_y(Alignment::Center);
+    let mut slots = row![].spacing(6).align_y(Alignment::Center);
+    for (j, c) in set.colors().iter().enumerate() {
+        let on = j == slot;
+        let c = argb(*c | 0xFF00_0000);
+        let d = if on { 26.0 } else { 30.0 };
+        let dot = container(Space::new()).width(d).height(d).style(move |_: &Theme| container::Style { background: Some(c.into()), border: Border { color: theme::alpha(p().border, 0.5), width: 1.0, radius: (d / 2.0).into() }, ..Default::default() });
+        slots = slots.push(
+            iced::widget::button(container(dot).center(36)).padding(0).width(36).height(36).on_press(msg(Msg::EditSlot(j))).style(move |_: &Theme, status| iced::widget::button::Style {
+                background: if matches!(status, iced::widget::button::Status::Hovered) { Some(theme::alpha(p().text, 0.08).into()) } else { None },
+                border: Border { color: if on { p().text } else { Color::TRANSPARENT }, width: 2.0, radius: 18.0.into() },
+                ..Default::default()
+            }),
+        );
     }
+    let slots = widgets::swipe(slots, move |d| msg(Msg::Palette(if d < 0 { (at + 1) % n } else { (at + n - 1) % n })));
     let mut pages = row![].spacing(4);
     for k in 0..n {
         let c = if k == at { p().accent } else { p().border };
         pages = pages.push(container(Space::new()).width(5).height(5).style(move |_: &Theme| container::Style { background: Some(c.into()), border: Border { radius: 2.5.into(), ..Default::default() }, ..Default::default() }));
     }
-    let middle = column![text(tr(pens::PALETTE_NAMES[at])).size(13).font(theme::SANS_MEDIUM), dots, pages].spacing(5).align_x(Alignment::Center).width(Length::Fill);
-    let mut names = row![].spacing(5);
-    for (k, name) in pens::PALETTE_NAMES.iter().enumerate() {
-        names = names.push(ui::small_choice(tr(name), k == at).on_press(msg(Msg::Palette(k))));
+    let reset = iced::widget::button(text(tr("Palette zurücksetzen")).size(11).color(p().muted)).padding([4, 6]).on_press(msg(Msg::ResetPalette)).style(ui::item_style(false));
+    let small = |c: u32| {
+        let col = argb(c | 0xFF00_0000);
+        let on = c | 0xFF00_0000 == old;
+        iced::widget::button(Space::new().width(26).height(26)).padding(0).on_press(msg(Msg::SetColor(slot, c))).style(move |_: &Theme, _| iced::widget::button::Style {
+            background: Some(col.into()),
+            border: Border { color: if on { p().text } else { theme::alpha(p().border, 0.4) }, width: 2.0, radius: 13.0.into() },
+            ..Default::default()
+        })
+    };
+    let mut presets = row![].spacing(6);
+    for c in pens::PRESETS {
+        presets = presets.push(small(c));
     }
-    let check = |on: bool| if on { Some("✓") } else { None };
+    let mut right = column![head, slots, row![pages, Space::new().width(Length::Fill), reset].align_y(Alignment::Center), theme::caption(tr("Vorlagen")), presets.wrap().vertical_spacing(6)].spacing(6);
+    if !t.recent.is_empty() {
+        let mut recent = row![].spacing(6);
+        for c in t.recent.iter().take(8) {
+            recent = recent.push(small(*c));
+        }
+        right = right.push(container(theme::caption(tr("Zuletzt"))).padding(Padding { top: 4.0, ..Padding::ZERO })).push(recent);
+    }
+    let body: Element<'_, Message> = if wide { row![picker, right.width(Length::Fill)].spacing(20).into() } else { column![picker, right].spacing(12).into() };
+    // The head: the colour, its slot, whose inks.
+    let dot = container(Space::new()).width(18).height(18).style(move |_: &Theme| container::Style { background: Some(argb(cur).into()), border: Border { color: p().border, width: 1.0, radius: 9.0.into() }, ..Default::default() });
+    let whose = if t.marker_shown() { tr("Marker") } else { tr("Stift") };
+    let title = row![dot, text(trf("Farbe {}", &[&(slot + 1)])).size(15).font(theme::SANS_MEDIUM), text(format!("· {whose}")).size(13).color(p().muted)].spacing(10).align_y(Alignment::Center);
+    let check = |on: bool| on;
+    let fill = row![
+        ui::glyph(Glyph::Bucket, p().muted, 18.0),
+        theme::caption(tr("Füllen")),
+        ui::small_choice(tr("Fläche"), check(!t.fill_hatch)).on_press(msg(Msg::FillHatch(false))),
+        ui::small_choice(tr("Schraffur"), check(t.fill_hatch)).on_press(msg(Msg::FillHatch(true))),
+        Space::new().width(Length::Fill),
+        widgets::tip(iced::widget::button(container(ui::glyph(Glyph::Favorite, p().text, 18.0)).center(34)).padding(0).width(34).height(34).on_press(msg(Msg::AddFillFavourite)).style(ui::item_style(false)), tr("Füllen als Favorit merken")),
+    ]
+    .spacing(8)
+    .align_y(Alignment::Center);
     ui::menu(
-        340.0,
+        if wide { 600.0 } else { 340.0 },
         vec![
-            ui::section(tr("Palette")),
-            // Swiping across it pages through the palettes too (Android's PaletteSwitcher).
-            widgets::swipe(container(row![arrow(Glyph::Left, (at + n - 1) % n), middle, arrow(Glyph::Right, (at + 1) % n)].align_y(Alignment::Center)).padding([4, 10]), move |d| msg(Msg::Palette(if d < 0 { (at + 1) % n } else { (at + n - 1) % n }))).into(),
-            container(names.wrap().vertical_spacing(5)).padding([6, 16]).into(),
+            container(title).padding([8, 16]).into(),
+            container(body).padding([0, 16]).into(),
             ui::divider(),
-            // What a colour dragged into a closed area does (Android's colour menu).
-            ui::section(tr("Füllen · Farbe in eine Fläche ziehen")),
-            ui::item(Glyph::Bucket, tr("Fläche (durchscheinend)"), check(!t.fill_hatch), msg(Msg::FillHatch(false))),
-            ui::item(Glyph::Bucket, tr("Schraffur"), check(t.fill_hatch), msg(Msg::FillHatch(true))),
-            // Filling with this colour as one click (a favourite in the bar).
-            ui::item(Glyph::Favorite, tr("Füllen als Favorit merken"), None, msg(Msg::AddFillFavourite)),
+            container(fill).padding([0, 16]).into(),
+            container(text(tr("Eine Farbe aus der Leiste in eine umrandete Fläche ziehen füllt sie")).size(11).color(p().muted)).padding(Padding { top: 2.0, right: 16.0, bottom: 6.0, left: 16.0 }).into(),
         ],
     )
+}
+
+/// The colour menu's saturation (across) × brightness (down) for its hue: a click or a drag
+/// (mouse, finger or pen) sets them.
+struct SvPad {
+    h: f32,
+    s: f32,
+    v: f32,
+    slot: usize,
+}
+
+/// A press on a picker and where it is: (x, y) inside `bounds` while it is held.
+fn picker_drag(event: &iced::Event, bounds: Rectangle, cursor: mouse::Cursor, held: &mut bool) -> Option<Point> {
+    use iced::touch::Event as T;
+    let at = match event {
+        iced::Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+            let p = cursor.position_over(bounds)?;
+            *held = true;
+            p
+        }
+        iced::Event::Touch(T::FingerPressed { position, .. }) if bounds.contains(*position) => {
+            *held = true;
+            *position
+        }
+        iced::Event::Mouse(mouse::Event::CursorMoved { position }) | iced::Event::Touch(T::FingerMoved { position, .. }) if *held => *position,
+        iced::Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) | iced::Event::Touch(T::FingerLifted { .. } | T::FingerLost { .. }) => {
+            *held = false;
+            return None;
+        }
+        _ => return None,
+    };
+    Some(Point::new(((at.x - bounds.x) / bounds.width.max(1.0)).clamp(0.0, 1.0), ((at.y - bounds.y) / bounds.height.max(1.0)).clamp(0.0, 1.0)))
+}
+
+impl canvas::Program<Message> for SvPad {
+    type State = bool;
+
+    fn update(&self, held: &mut bool, event: &iced::Event, bounds: Rectangle, cursor: mouse::Cursor) -> Option<canvas::Action<Message>> {
+        let f = picker_drag(event, bounds, cursor, held)?;
+        Some(canvas::Action::publish(msg(Msg::ColorHsv(self.slot, self.h, f.x, 1.0 - f.y))).and_capture())
+    }
+
+    fn draw(&self, _: &bool, renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let (w, h) = (bounds.width, bounds.height);
+        // White → the pure hue across, transparent → black down (as Android's two gradients).
+        let across = canvas::gradient::Linear::new(Point::ORIGIN, Point::new(w, 0.0)).add_stop(0.0, Color::WHITE).add_stop(1.0, argb(pens::from_hsv(self.h, 1.0, 1.0)));
+        let down = canvas::gradient::Linear::new(Point::ORIGIN, Point::new(0.0, h)).add_stop(0.0, Color::TRANSPARENT).add_stop(1.0, Color::BLACK);
+        let card = canvas::Path::rounded_rectangle(Point::ORIGIN, bounds.size(), 12.0.into());
+        frame.fill(&card, across);
+        frame.fill(&card, down);
+        let o = Point::new(self.s * w, (1.0 - self.v) * h);
+        frame.fill(&canvas::Path::circle(o, 8.0), argb(pens::from_hsv(self.h, self.s, self.v)));
+        frame.stroke(&canvas::Path::circle(o, 11.0), canvas::Stroke::default().with_color(Color::WHITE).with_width(2.5));
+        vec![frame.into_geometry()]
+    }
+
+    fn mouse_interaction(&self, _: &bool, bounds: Rectangle, cursor: mouse::Cursor) -> mouse::Interaction {
+        if cursor.is_over(bounds) { mouse::Interaction::Crosshair } else { mouse::Interaction::default() }
+    }
+}
+
+/// The colour menu's hue: a rainbow bar, a click or a drag sets the hue.
+struct HueBar {
+    h: f32,
+    s: f32,
+    v: f32,
+    slot: usize,
+}
+
+impl canvas::Program<Message> for HueBar {
+    type State = bool;
+
+    fn update(&self, held: &mut bool, event: &iced::Event, bounds: Rectangle, cursor: mouse::Cursor) -> Option<canvas::Action<Message>> {
+        let f = picker_drag(event, bounds, cursor, held)?;
+        Some(canvas::Action::publish(msg(Msg::ColorHsv(self.slot, f.x * 360.0, self.s, self.v))).and_capture())
+    }
+
+    fn draw(&self, _: &bool, renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<canvas::Geometry> {
+        let mut frame = canvas::Frame::new(renderer, bounds.size());
+        let (w, h) = (bounds.width, bounds.height);
+        let mut rainbow = canvas::gradient::Linear::new(Point::ORIGIN, Point::new(w, 0.0));
+        for k in 0..=6 {
+            rainbow = rainbow.add_stop(k as f32 / 6.0, argb(pens::from_hsv(k as f32 * 60.0, 1.0, 1.0)));
+        }
+        frame.fill(&canvas::Path::rounded_rectangle(Point::ORIGIN, bounds.size(), (h / 2.0).into()), rainbow);
+        let x = (self.h / 360.0 * w).clamp(h / 2.0, w - h / 2.0);
+        frame.stroke(&canvas::Path::circle(Point::new(x, h / 2.0), h / 2.0 - 1.0), canvas::Stroke::default().with_color(Color::WHITE).with_width(2.5));
+        vec![frame.into_geometry()]
+    }
+
+    fn mouse_interaction(&self, _: &bool, bounds: Rectangle, cursor: mouse::Cursor) -> mouse::Interaction {
+        if cursor.is_over(bounds) { mouse::Interaction::Pointer } else { mouse::Interaction::default() }
+    }
 }
 
 // --- a pen's sample ---------------------------------------------------------------------------
@@ -682,10 +869,10 @@ impl<M> canvas::Program<M> for DashSample {
 pub fn selection_bar<'a>(t: &'a Tablet) -> Option<Element<'a, Message>> {
     t.selection.as_ref()?;
     let mut bar = row![].spacing(6).align_y(Alignment::Center);
-    for (i, c) in pens::PALETTES[t.palette % pens::PALETTES.len()].iter().enumerate() {
-        let c = argb(*c | 0xFF00_0000);
+    for raw in t.set().colors() {
+        let c = argb(raw | 0xFF00_0000);
         let dot = container(Space::new()).width(22).height(22).style(move |_: &Theme| container::Style { background: Some(c.into()), border: Border { radius: 11.0.into(), ..Default::default() }, ..Default::default() });
-        bar = bar.push(mouse_area(dot).on_press(msg(Msg::Color(i))).interaction(mouse::Interaction::Pointer));
+        bar = bar.push(mouse_area(dot).on_press(msg(Msg::Recolor(raw))).interaction(mouse::Interaction::Pointer));
     }
     bar = bar.push(ui::bar_divider());
     for (g, l, m) in selection_actions() {

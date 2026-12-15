@@ -54,6 +54,28 @@ pub fn laser_look(samples: Vec<f32>, now: f32, lifted: f32, trail: String, size:
     ffi(laser::ribbon(&triples(&samples), now, (lifted >= 0.0).then_some(lifted), style(&trail, size)), px)
 }
 
+/// A stroke of this device's pointer that stays ([`Trail::stays`]: "hover", "hold") after the
+/// pen lifted: whole, without its dot; `released` when it was let go (negative: not yet), then
+/// it fades. `gone`: forget it.
+#[uniffi::export]
+pub fn laser_kept_look(samples: Vec<f32>, now: f32, released: f32, trail: String, size: f32, px: f32) -> FfiLaserLook {
+    let mut m = laser::Marks::default();
+    m.keep(triples(&samples));
+    if released >= 0.0 {
+        m.release(released);
+    }
+    match m.looks(now, style(&trail, size)).pop() {
+        Some(l) => ffi(l, px),
+        None => FfiLaserLook { core: Vec::new(), glow: Vec::new(), dot: Vec::new(), gone: true },
+    }
+}
+
+/// Whether a trail ("hover", "hold") keeps what was pointed after the pen lifts, until let go.
+#[uniffi::export]
+pub fn laser_trail_stays(trail: String) -> bool {
+    Trail::named(&trail).stays()
+}
+
 /// The colour (0xAARRGGBB) of a pointer: red for the presenter, a steady colour per guest.
 #[uniffi::export]
 pub fn laser_colour(who: String, guest: bool) -> u32 {
@@ -108,6 +130,22 @@ impl LaserReplay {
     pub fn look(&self, now: f32, trail: String, size: f32, px: f32) -> FfiLaserLook {
         ffi(crate::lock(&self.inner).look(now, style(&trail, size)), px)
     }
+    /// Everything to draw at `now`: its strokes that stay (trails "hover", "hold") and the
+    /// current one, each a look; the last look's `gone` says whether all of it is gone.
+    pub fn looks(&self, now: f32, trail: String, size: f32, px: f32) -> Vec<FfiLaserLook> {
+        let mut r = crate::lock(&self.inner);
+        r.stays(Trail::named(&trail).stays());
+        let (looks, gone) = r.looks(now, style(&trail, size));
+        let mut out: Vec<FfiLaserLook> = looks.into_iter().map(|l| ffi(l, px)).collect();
+        if gone {
+            out.push(FfiLaserLook { core: Vec::new(), glow: Vec::new(), dot: Vec::new(), gone: true });
+        }
+        out
+    }
+    /// The pointing device let go of its strokes that stay (a laser message on no sheet).
+    pub fn release(&self, now: f32) {
+        crate::lock(&self.inner).release(now);
+    }
 }
 
 #[cfg(test)]
@@ -117,7 +155,10 @@ mod tests {
     #[test]
     fn the_laser_choices_and_a_sized_dot_only_look() {
         let c = laser_choices();
-        assert_eq!((c.colours.len(), c.sizes.len(), c.trails.len()), (6, 3, 4));
+        assert_eq!((c.colours.len(), c.sizes.len(), c.trails.len()), (6, 3, 6));
+        assert!(laser_trail_stays("hold".into()) && !laser_trail_stays("keep".into()));
+        let kept = laser_kept_look((0..10).flat_map(|i| [i as f32 * 5.0, 0.0, i as f32 * 16.0]).collect(), 60_000.0, -1.0, "hold".into(), 1.0, 1.0);
+        assert!(!kept.gone && kept.dot.is_empty() && !kept.core.is_empty());
         assert_eq!((c.colour, c.size, c.trail.as_str()), (laser::OWN, 1.0, "short"));
         assert_eq!(c.trails[0], "dot");
         let samples: Vec<f32> = (0..10).flat_map(|i| [i as f32 * 5.0, 0.0, i as f32 * 16.0]).collect();

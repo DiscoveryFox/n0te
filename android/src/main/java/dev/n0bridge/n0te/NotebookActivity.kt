@@ -133,17 +133,23 @@ class NotebookActivity : ComponentActivity() {
         /** A page being written on gets a new outline picture at most this often (and once the pen rests). */
         private const val THUMB_REST_MS = 1500L
         private const val STATE_CAMERAS = "pane_cameras"
-        private val PRESETS = listOf(
-            0xFF111111, 0xFF4A4A4F, 0xFF8A8A92, 0xFF1E5BD8, 0xFF2F7DF6, 0xFF0AA4B8, 0xFF138A47, 0xFF34B36B, 0xFF8CBF26,
-            0xFFD71921, 0xFFF0483E, 0xFFE0408A, 0xFFE08A00, 0xFFF5B400, 0xFFFFD60A, 0xFF7B3FD0, 0xFFA066F0, 0xFF8B5A2B,
-        ).map { it.toInt() }
+        private val PRESETS get() = Palettes.presets
     }
 
 
     // UI state mirrored from the view/model.
     // Pen, highlighter or eraser, colour and width as they were last time (the pen type, the
     // colours and widths themselves are kept in Tools already).
-    private var tool by mutableStateOf(rememberedTool())
+    private var toolState by mutableStateOf(rememberedTool())
+    /** Pen and marker each have their inks: picking one of them shows its palettes, colour and width in the bar. */
+    private var tool: NotebookView.Tool
+        get() = toolState
+        set(v) {
+            showInks(v)
+            // Away from the laser: what it kept fades.
+            if (toolState == NotebookView.Tool.LASER && v != NotebookView.Tool.LASER) panes.forEach { it.view.releaseLaser() }
+            toolState = v
+        }
 
     private var colorIdx by mutableIntStateOf(Tools.savedColor)
 
@@ -156,11 +162,29 @@ class NotebookActivity : ComponentActivity() {
     private var nbToolsSaved = ""
 
 
+    /**
+     * The bar's colours and widths become [t]'s (the pen's or the marker's; other tools keep the
+     * last ones): the colour and width in use now stay with the inks they belong to.
+     */
+    private fun showInks(t: NotebookView.Tool) {
+        val marker = when (t) { NotebookView.Tool.MARKER -> true; NotebookView.Tool.PEN -> false; else -> return }
+        showInks(marker)
+    }
+
+    private fun showInks(marker: Boolean) {
+        if (marker == Tools.markerShown) return
+        Tools.shown.let { it.color = colorIdx; it.width = widthIdx; it.free = freeInk; it.freeWidth = freeWidth }
+        Tools.markerShown = marker
+        Tools.shown.let { colorIdx = it.color.coerceIn(0, 5); widthIdx = it.width.coerceIn(0, 3); freeInk = it.free; freeWidth = it.freeWidth }
+    }
+
     /** This notebook's last pen, colour, width, pen type and palette (else the last ones anywhere). */
     private fun restoreNotebookTools(id: String) {
         val f = Settings.str("nb_tools_$id", "").split('|')
         if (f.size < 5) return
         tool = parseTool(f[0])
+        // Whose inks the colour and width are (before 0.49: the tool's, there was one set).
+        if (f.size > 5) showInks(f[5] == "1")
         f[4].toIntOrNull()?.let { Tools.choosePalette(it) }
         f[1].toIntOrNull()?.let { colorIdx = it.coerceIn(0, Tools.inks.size - 1) }
         f[2].toIntOrNull()?.let { widthIdx = it.coerceIn(0, Tools.widths.size - 1) }
@@ -556,7 +580,7 @@ class NotebookActivity : ComponentActivity() {
         Tools.saveSelection(tool.name, colorIdx, widthIdx)
         // And per notebook: pen, colour, width, pen type and palette as last used in this one.
         active?.nbId?.let { id ->
-            val v = "${tool.name}|$colorIdx|$widthIdx|${Tools.pen.name}|${Tools.palette}"
+            val v = "${tool.name}|$colorIdx|$widthIdx|${Tools.pen.name}|${Tools.palette}|${if (Tools.markerShown) 1 else 0}"
             if (v != nbToolsSaved) { nbToolsSaved = v; Settings.set("nb_tools_$id", v) }
         }
         panes.forEach { p ->
@@ -2606,8 +2630,9 @@ class NotebookActivity : ComponentActivity() {
                             pen, Slides.fit, Slides.hide, presentWake, Slides.Actions(
                                 turn = { turnSlide(it) },
                                 pick = { t -> tool = when (t) { 1 -> NotebookView.Tool.LASER; 2 -> NotebookView.Tool.ERASER; else -> NotebookView.Tool.PEN }; applyTools() },
-                                pickInk = { c -> colorIdx = c; freeInk = null; ink() },
-                                pickWidth = { w -> widthIdx = w; freeWidth = null; ink() },
+                                // The pen first (its inks show), then the slot picked.
+                                pickInk = { c -> if (!inking) tool = NotebookView.Tool.PEN; colorIdx = c; freeInk = null; ink() },
+                                pickWidth = { w -> if (!inking) tool = NotebookView.Tool.PEN; widthIdx = w; freeWidth = null; ink() },
                                 setFit = { f -> setSlideFit(f) },
                                 setHide = { h -> setSlideHide(h) },
                                 laserHold = { view.invalidate() },
@@ -3103,8 +3128,11 @@ class NotebookActivity : ComponentActivity() {
         @Composable
         fun WidthMenu(i: Int) {
             var w by remember { mutableStateOf(Tools.widths[i]) }
-            Section("Strichstärke ${i + 1}")
-            StrokePreview(Tools.pen, Tools.inks[colorIdx], w, Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().height(44.dp))
+            Section("Strichstärke ${i + 1}" + if (Tools.markerShown) " · Marker" else "")
+            val sampleAt = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().height(44.dp)
+            // The marker's width as the marker draws it (wide, see-through).
+            if (Tools.markerShown) PenSample(PenType.BALLPOINT, Tools.inks[colorIdx], w * 5f / PenType.BALLPOINT.widthMul, sampleAt, Ui.HIGHLIGHT_ALPHA)
+            else StrokePreview(Tools.pen, Tools.inks[colorIdx], w, sampleAt)
             Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                 // Logarithmic (core pens::width_to_slider): the thin widths get as much room as the thick ones.
                 val span = kotlin.math.ln(Tools.MAX_W / Tools.MIN_W)
@@ -3114,29 +3142,34 @@ class NotebookActivity : ComponentActivity() {
         }
 
         /**
-         * Colour slot [i]: a 2D picker (saturation × brightness) with a hue bar, the pipette, recent
-         * colours, presets and the palette switcher.
+         * Colour slot [i] of the palette shown (the pen's or the marker's). Left the colour itself:
+         * saturation × brightness, the hue, old → new with its hex, the pipette, "Übernehmen".
+         * Right the palette (its six slots: a tap edits that one; swipe or the arrows switch the
+         * palette; "Zurücksetzen"), presets and recent colours (a tap applies). Below how a colour
+         * dragged into an area fills it. One column on a narrow screen. n0te Tablet has the same.
          */
         @Composable
         fun ColorMenu(i: Int) {
             @Suppress("UNUSED_VARIABLE") val t = tick
             val old = Tools.inks[i]
-            val hsv = remember(i) { FloatArray(3).also { android.graphics.Color.colorToHSV(old, it) } }
-            var h by remember(i) { mutableStateOf(hsv[0]) }
-            var sat by remember(i) { mutableStateOf(hsv[1]) }
-            var v by remember(i) { mutableStateOf(hsv[2]) }
+            val key = Triple(i, Tools.palette, Tools.markerShown)
+            val hsv = remember(key, old) { FloatArray(3).also { android.graphics.Color.colorToHSV(old, it) } }
+            var h by remember(key, old) { mutableStateOf(hsv[0]) }
+            var sat by remember(key, old) { mutableStateOf(hsv[1]) }
+            var v by remember(key, old) { mutableStateOf(hsv[2]) }
             val cur = android.graphics.Color.HSVToColor(floatArrayOf(h, sat, v))
             val pure = Color(android.graphics.Color.HSVToColor(floatArrayOf(h, 1f, 1f)))
-            Column(Modifier.width(340.dp)) {
-                Section("Farbe ${i + 1}")
+            val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
+            @Composable
+            fun Picker(modifier: Modifier) = Column(modifier) {
                 // Saturation (x) and brightness (y) for the hue below.
                 androidx.compose.foundation.Canvas(
-                    Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().height(170.dp).clip(RoundedCornerShape(12.dp))
-                        .pointerInput(i) {
+                    Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(12.dp))
+                        .pointerInput(key) {
                             fun set(o: Offset) { sat = (o.x / size.width).coerceIn(0f, 1f); v = 1f - (o.y / size.height).coerceIn(0f, 1f) }
                             detectTapGestures { set(it) }
                         }
-                        .pointerInput(i) {
+                        .pointerInput(key) {
                             fun set(o: Offset) { sat = (o.x / size.width).coerceIn(0f, 1f); v = 1f - (o.y / size.height).coerceIn(0f, 1f) }
                             detectDragGestures(onDragStart = { set(it) }) { c, _ -> set(c.position) }
                         }
@@ -3149,53 +3182,94 @@ class NotebookActivity : ComponentActivity() {
                 }
                 // Hue.
                 androidx.compose.foundation.Canvas(
-                    Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth().height(26.dp).clip(RoundedCornerShape(13.dp))
-                        .pointerInput(i) { detectTapGestures { h = (it.x / size.width).coerceIn(0f, 1f) * 360f } }
-                        .pointerInput(i) { detectDragGestures(onDragStart = { h = (it.x / size.width).coerceIn(0f, 1f) * 360f }) { c, _ -> h = (c.position.x / size.width).coerceIn(0f, 1f) * 360f } }
+                    Modifier.padding(top = 10.dp).fillMaxWidth().height(22.dp).clip(RoundedCornerShape(11.dp))
+                        .pointerInput(key) { detectTapGestures { h = (it.x / size.width).coerceIn(0f, 1f) * 360f } }
+                        .pointerInput(key) { detectDragGestures(onDragStart = { h = (it.x / size.width).coerceIn(0f, 1f) * 360f }) { c, _ -> h = (c.position.x / size.width).coerceIn(0f, 1f) * 360f } }
                 ) {
                     drawRect(Brush.horizontalGradient((0..6).map { Color(android.graphics.Color.HSVToColor(floatArrayOf(it * 60f, 1f, 1f))) }))
                     val x = (h / 360f) * size.width
                     drawCircle(Color.White, size.height / 2 - 1.dp.toPx(), Offset(x.coerceIn(size.height / 2, size.width - size.height / 2), size.height / 2), style = androidx.compose.ui.graphics.drawscope.Stroke(2.5.dp.toPx()))
                 }
-                // Old → new, hex, apply.
-                Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(34.dp).clip(CircleShape).background(Color(old)).border(1.dp, Ui.Border, CircleShape))
-                    Text("→", color = Ui.Muted, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 6.dp))
-                    Box(Modifier.size(34.dp).clip(CircleShape).background(Color(cur)).border(1.dp, Ui.Border, CircleShape))
+                // Old | new, the pipette, apply.
+                Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.size(width = 56.dp, height = 32.dp).clip(RoundedCornerShape(16.dp)).border(1.dp, Ui.Border, RoundedCornerShape(16.dp))) {
+                        Box(Modifier.weight(1f).fillMaxHeight().background(Color(old)).clickable { val o = FloatArray(3); android.graphics.Color.colorToHSV(old, o); h = o[0]; sat = o[1]; v = o[2] })
+                        Box(Modifier.weight(1f).fillMaxHeight().background(Color(cur)))
+                    }
                     Text("#%06X".format(cur and 0xFFFFFF), color = Ui.Chalk, fontSize = 13.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(start = 10.dp).weight(1f))
-                    Pill("Übernehmen", primary = true) { pickColor(i, cur) }
+                    Box(Modifier.size(36.dp).clip(CircleShape).clickable {
+                        menu = null
+                        status = "Tippe auf die Farbe, die du aufnehmen willst"
+                        view.eyedropper = { c -> status = null; pickColor(i, c) }
+                    }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.PIPETTE, Ui.Chalk, 20.dp) }
                 }
-                Item(Glyph.PIPETTE, "Farbe aufnehmen", "Danach auf eine Stelle der Seite tippen") {
-                    menu = null
-                    status = "Tippe auf die Farbe, die du aufnehmen willst"
-                    view.eyedropper = { c -> status = null; pickColor(i, c) }
+                Box(Modifier.padding(top = 10.dp).fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { Pill("Übernehmen", primary = true) { pickColor(i, cur) } }
+            }
+            @Composable
+            fun Swatches(modifier: Modifier) = Column(modifier) {
+                // The palette: its name with arrows, its six colours (the one edited ringed).
+                Row(Modifier.fillMaxWidth().paletteSwipe(), verticalAlignment = Alignment.CenterVertically) {
+                    Caption("Palette", Modifier.weight(1f))
+                    Box(Modifier.size(28.dp).clip(CircleShape).clickable { switchPalette(-1) }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.LEFT, Ui.Chalk, 16.dp) }
+                    Text(Tools.names[Tools.palette], color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp))
+                    Box(Modifier.size(28.dp).clip(CircleShape).clickable { switchPalette(1) }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.RIGHT, Ui.Chalk, 16.dp) }
                 }
-                if (Tools.recent.isNotEmpty()) {
-                    Section("Zuletzt")
-                    Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Tools.recent.take(8).forEach { c -> Swatch(c, Tools.inks[i] == c, 28.dp) { pickColor(i, c) } }
+                Row(Modifier.padding(top = 6.dp).fillMaxWidth().paletteSwipe(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Tools.inks.forEachIndexed { j, c ->
+                        val on = j == i
+                        Box(Modifier.size(36.dp).clip(CircleShape).border(2.dp, if (on) Ui.Chalk else Color.Transparent, CircleShape)
+                            .clickable { colorIdx = j; freeInk = null; applyTools(); menu = "color:$j" }, contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(if (on) 26.dp else 30.dp).clip(CircleShape).background(Color(c)).border(1.dp, Ui.Border.copy(alpha = 0.5f), CircleShape))
+                        }
                     }
                 }
-                Section("Vorlagen")
-                androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    PRESETS.forEach { c -> Swatch(c, Tools.inks[i] == c, 28.dp) { pickColor(i, c) } }
+                Row(Modifier.padding(top = 4.dp).fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+                    Tools.names.indices.forEach { k -> Box(Modifier.padding(horizontal = 2.dp).size(5.dp).clip(CircleShape).background(if (k == Tools.palette) Ui.Red else Ui.Border)) }
+                }
+                Text("Palette zurücksetzen", color = Ui.Muted, fontSize = 11.sp,
+                    modifier = Modifier.align(Alignment.End).clip(RoundedCornerShape(8.dp)).clickable { Tools.resetPalette(); tick++; applyTools() }.padding(horizontal = 6.dp, vertical = 4.dp))
+                Caption("Vorlagen", Modifier.padding(top = 4.dp))
+                androidx.compose.foundation.layout.FlowRow(Modifier.padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PRESETS.forEach { c -> Swatch(c, Tools.inks[i] == c, 26.dp) { pickColor(i, c) } }
+                }
+                if (Tools.recent.isNotEmpty()) {
+                    Caption("Zuletzt", Modifier.padding(top = 10.dp))
+                    Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Tools.recent.take(8).forEach { c -> Swatch(c, Tools.inks[i] == c, 26.dp) { pickColor(i, c) } }
+                    }
+                }
+            }
+            Column(Modifier.width(if (wide) 560.dp else 340.dp)) {
+                Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(18.dp).clip(CircleShape).background(Color(cur)).border(1.dp, Ui.Border, CircleShape))
+                    Text("Farbe ${i + 1}", color = Ui.Chalk, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 10.dp))
+                    Text(if (Tools.markerShown) " · Marker" else " · Stift", color = Ui.Muted, fontSize = 13.sp)
+                }
+                if (wide) Row(Modifier.padding(horizontal = 16.dp)) {
+                    Picker(Modifier.width(260.dp))
+                    Swatches(Modifier.padding(start = 20.dp).weight(1f))
+                } else Column(Modifier.padding(horizontal = 16.dp)) {
+                    Picker(Modifier.fillMaxWidth())
+                    Swatches(Modifier.padding(top = 12.dp).fillMaxWidth())
                 }
                 if (Settings.toolFill) {
                     MenuDivider()
-                    Section("Füllen · Farbe in eine Fläche ziehen")
-                    listOf(false to "Fläche (durchscheinend)", true to "Schraffur").forEach { (h, label) ->
-                        MenuRow(label, null, { Settings.set("fill_hatch", h); tick++ },
-                            trailing = if (Settings.fillHatch == h) { { Text("✓", color = Ui.Red, fontSize = 15.sp) } } else null)
+                    // How a colour dragged into a closed area fills it; filling with this one as a favourite.
+                    Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        GlyphIcon(Glyph.BUCKET, Ui.Muted, 18.dp)
+                        Caption("Füllen", Modifier.padding(start = 4.dp, end = 6.dp))
+                        SmallChoice("Fläche", !Settings.fillHatch) { Settings.set("fill_hatch", false); tick++ }
+                        SmallChoice("Schraffur", Settings.fillHatch) { Settings.set("fill_hatch", true); tick++ }
+                        Spacer(Modifier.weight(1f))
+                        Box(Modifier.size(34.dp).clip(CircleShape).clickable {
+                            val f = Tools.Favourite("F", color = Tools.inks[i], mode = if (Settings.fillHatch) "hatch" else "tint")
+                            if (Tools.addFavourite(f)) { favDir = 1; favPage = (Tools.favourites.size - 1) / Tools.FAVOURITES_PAGE; tick++; menu = null; flash("Füllen als Favorit gemerkt · halten entfernt") }
+                        }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.FAVORITE, Ui.Chalk, 18.dp) }
                     }
-                    // Filling with this colour as one tap (a favourite in the bar).
-                    MenuRow("Füllen als Favorit merken", null, {
-                        val f = Tools.Favourite("F", color = Tools.inks[i], mode = if (Settings.fillHatch) "hatch" else "tint")
-                        if (Tools.addFavourite(f)) { favDir = 1; favPage = (Tools.favourites.size - 1) / Tools.FAVOURITES_PAGE; tick++; menu = null; flash("Als Favorit gemerkt · halten entfernt") }
-                    })
+                    Text("Eine Farbe aus der Leiste in eine umrandete Fläche ziehen füllt sie", color = Ui.Muted, fontSize = 11.sp, lineHeight = 14.sp,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp))
                 }
-                MenuDivider()
-                PaletteSwitcher()
             }
         }
 
@@ -3405,31 +3479,6 @@ class NotebookActivity : ComponentActivity() {
             menu = null
         }
 
-        /** "‹ Pastell ›" with the palette's colours; swipe or tap the arrows to switch palettes. */
-        @Composable
-        fun androidx.compose.foundation.layout.ColumnScope.PaletteSwitcher() {
-            @Suppress("UNUSED_VARIABLE") val t = tick
-            Section("Palette · wischen zum Wechseln")
-            Row(
-                Modifier.padding(horizontal = 10.dp, vertical = 4.dp).fillMaxWidth().paletteSwipe(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(Modifier.size(34.dp).clip(CircleShape).clickable { switchPalette(-1) }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.LEFT, Ui.Chalk, 18.dp) }
-                Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(Palettes.names[Tools.palette], color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                    Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Tools.inks.forEach { c -> Box(Modifier.size(16.dp).clip(CircleShape).background(Color(c))) }
-                    }
-                    Row(Modifier.padding(top = 5.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Palettes.names.indices.forEach { k -> Box(Modifier.size(5.dp).clip(CircleShape).background(if (k == Tools.palette) Ui.Red else Ui.Border)) }
-                    }
-                }
-                Box(Modifier.size(34.dp).clip(CircleShape).clickable { switchPalette(1) }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.RIGHT, Ui.Chalk, 18.dp) }
-            }
-            Text("Palette zurücksetzen", color = Ui.Muted, fontSize = 11.sp,
-                modifier = Modifier.align(Alignment.CenterHorizontally).clip(RoundedCornerShape(8.dp)).clickable { Tools.resetPalette(); tick++; applyTools() }.padding(horizontal = 10.dp, vertical = 6.dp))
-        }
-
         @Composable
         fun Swatch(c: Int, selected: Boolean, size: androidx.compose.ui.unit.Dp, onClick: () -> Unit) {
             Box(Modifier.size(size).clip(CircleShape).background(Color(c)).border(2.dp, if (selected) Ui.Chalk else Ui.Border.copy(alpha = 0.4f), CircleShape).clickable(onClick = onClick))
@@ -3561,21 +3610,25 @@ class NotebookActivity : ComponentActivity() {
             Tools.choosePalette(Tools.palette + d)
             applyTools()
             tick++
-            status = "Palette: ${Palettes.names[Tools.palette]}"
+            status = "Palette: ${Tools.names[Tools.palette]}"
             N0te.main.removeCallbacks(clearStatus)
             N0te.main.postDelayed(clearStatus, 1200)
         }
 
         val clearStatus = Runnable { status = null }
 
-        /** A horizontal swipe switches the colour palette (taps still reach the swatches). */
+        /**
+         * A horizontal swipe switches the colour palette (taps still reach the swatches, a drag
+         * down still fills). The swipe takes its moves (the bar doesn't scroll along, no swatch
+         * takes it as a tap or a hold), one palette per [step] of it.
+         */
         fun Modifier.paletteSwipe(): Modifier = this.pointerInput(Unit) {
             var acc = 0f
-            val step = 48.dp.toPx()
+            val step = 40.dp.toPx()
             detectHorizontalDragGestures(onDragStart = { acc = 0f }) { change, dx ->
+                change.consume()
                 acc += dx
                 if (kotlin.math.abs(acc) >= step) {
-                    change.consume()
                     switchPalette(if (acc < 0) 1 else -1)
                     acc = 0f
                 }
@@ -3939,8 +3992,9 @@ class NotebookActivity : ComponentActivity() {
                 "eraser" -> EraserBtn()
                 "select" -> SelectBtn()
                 // Laser: tap selects it (tap again or hold: its colour, size and trail).
+                // While strokes it keeps show (a trail that stays): a tap lets go of them first.
                 "laser" -> IconBtn(Glyph.LASER, selected = tool == NotebookView.Tool.LASER, key = "laser", onLongClick = { menu = "laser" }) {
-                    if (tool == NotebookView.Tool.LASER) menu = "laser" else { tool = NotebookView.Tool.LASER; applyTools() }
+                    if (tool == NotebookView.Tool.LASER) { if (!view.releaseLaser()) menu = "laser" } else { tool = NotebookView.Tool.LASER; applyTools() }
                 }
                 "text" -> IconBtn(Glyph.TEXT, selected = tool == NotebookView.Tool.TEXT) { tool = NotebookView.Tool.TEXT; applyTools(); flash("Text: tippen schreibt, ziehen verschiebt") }
                 "colors" -> Colors()
@@ -3967,15 +4021,20 @@ class NotebookActivity : ComponentActivity() {
          */
         @Composable
         fun Colors() {
+            // The swipe sits outside the sliding swatches: it lives on through a switch, so one
+            // long swipe pages on and on. The palette is Compose state: the swatches follow it.
+            Box(Modifier.paletteSwipe()) {
             androidx.compose.animation.AnimatedContent(
                 targetState = Tools.palette,
                 transitionSpec = { slideDir(paletteDir) },
                 label = "palette",
-            ) { _ ->
-            Row(Modifier.paletteSwipe().height(38.dp), verticalAlignment = Alignment.CenterVertically) {
-                Tools.inks.take(Settings.toolbar.colors.toInt()).forEachIndexed { i, c ->
+            ) { pal ->
+            Row(Modifier.height(38.dp), verticalAlignment = Alignment.CenterVertically) {
+                Tools.inksOf(pal).take(Settings.toolbar.colors.toInt()).forEachIndexed { i, c ->
                     Box(Modifier.anchor("color$i").size(30.dp).clip(CircleShape).colorDrag(c)
                         .toolTap(onLongClick = { colorIdx = i; freeInk = null; applyTools(); menu = "color:$i" }) {
+                            // Something selected: the colour goes to it, the pen keeps its own.
+                            if (view.selection != null) { view.recolorSelection(c); return@toolTap }
                             colorIdx = i; freeInk = null; if (tool == NotebookView.Tool.ERASER || tool == NotebookView.Tool.LASSO) tool = NotebookView.Tool.PEN; applyTools()
                         }, contentAlignment = Alignment.Center) {
                         val on = colorIdx == i && freeInk == null
@@ -3983,6 +4042,7 @@ class NotebookActivity : ComponentActivity() {
                             .border(2.dp, if (on) Ui.Chalk else Color.Transparent, CircleShape))
                     }
                 }
+            }
             }
             }
         }
@@ -4054,10 +4114,19 @@ class NotebookActivity : ComponentActivity() {
         /** A favourite's mark: a pen as its stroke (colour, about its width; a marker as a bar), another tool as its icon. */
         @Composable
         fun FavouriteMark(f: Tools.Favourite) {
-            val d = (3f + f.width * 2.2f).coerceIn(5f, 20f).dp
             when (f.tool) {
-                "M" -> Box(Modifier.size(width = 18.dp, height = d.coerceAtMost(10.dp)).clip(androidx.compose.foundation.shape.RoundedCornerShape(2.dp)).background(Color(f.color).copy(alpha = 0.55f)))
-                "P" -> Box(Modifier.size(d).clip(CircleShape).background(Color(f.color)))
+                // A pen as the short line it draws (core pens::favourite_line): its colour, about its
+                // width, its kind (fountain pen and brush swell, pencil grainy, marker a flat band), its line.
+                "M", "P" -> {
+                    val look = remember(f) { runCatching { uniffi.n0te_ffi.favouriteLine(f.marker, f.pen.name, f.width, f.dash.toUByte()) }.getOrNull() }
+                    androidx.compose.foundation.Canvas(Modifier.size(26.dp)) {
+                        val k = size.width / 24f
+                        val c = Color(f.color).copy(alpha = look?.alpha ?: 1f)
+                        val seg = look?.segments ?: listOf(4f, 12f, 20f, 12f, 3f)
+                        for (j in 0 until seg.size / 5) drawLine(c, Offset(seg[j * 5] * k, seg[j * 5 + 1] * k), Offset(seg[j * 5 + 2] * k, seg[j * 5 + 3] * k),
+                            strokeWidth = (seg[j * 5 + 4] * k).coerceAtLeast(1f), cap = if (f.marker) androidx.compose.ui.graphics.StrokeCap.Butt else androidx.compose.ui.graphics.StrokeCap.Round)
+                    }
+                }
                 "E" -> Box { GlyphIcon(Glyph.ERASER, Ui.Chalk, 20.dp); if (f.mode == "area") Box(Modifier.align(Alignment.BottomEnd).size(7.dp).border(1.5.dp, Ui.Red, CircleShape)) }
                 "S" -> GlyphIcon(when (f.mode) { "snip" -> Glyph.CUT; "rect" -> Glyph.PAGE; "space" -> Glyph.SPACE; else -> Glyph.LASSO }, Ui.Chalk, 20.dp)
                 "T" -> GlyphIcon(Glyph.TAPE, Color(f.color), 20.dp)

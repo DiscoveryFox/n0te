@@ -912,6 +912,8 @@ impl<'a, Message: Clone + 'a> From<Anchored<'a, Message>> for Element<'a, Messag
 /// Content that a sideways swipe (finger, pen or mouse drag) pages through, as Android's
 /// palette switcher: past [`SWIPE`] px more sideways than up or down it sends `on_swipe(-1)`
 /// (towards the left: the next) or `on_swipe(1)` once per drag, and the drag goes no further.
+/// A drag the content takes itself (it captures the move: a colour dragged out) stays its own;
+/// after a swipe the content hears the press end away from it (nothing clicks or stays pressed).
 pub struct Swipe<'a, Message> {
     content: Element<'a, Message>,
     on_swipe: Box<dyn Fn(i32) -> Message + 'a>,
@@ -971,17 +973,33 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for Swipe<'a, Message> 
         if let Some(p) = down {
             *st = SwipeState { from: Some(p), sent: false };
         }
-        if let (Some(from), Some(at)) = (st.from, moved) {
-            let (dx, dy) = (at.x - from.x, at.y - from.y);
-            if dx.abs() > SWIPE && dx.abs() > 1.5 * dy.abs() {
-                shell.publish((self.on_swipe)(if dx < 0.0 { -1 } else { 1 }));
-                *st = SwipeState { from: None, sent: true };
+        let Some(l) = layout.children().next() else { return };
+        // A move the content takes (a colour being dragged out of it): its drag, not a swipe.
+        if let (Some(_), Some(_), false) = (st.from, moved, st.sent) {
+            self.content.as_widget_mut().update(&mut tree.children[0], event, l, cursor, renderer, clipboard, shell, viewport);
+            let st = tree.state.downcast_mut::<SwipeState>();
+            if shell.is_event_captured() {
+                st.from = None;
+                return;
             }
+            if let (Some(from), Some(at)) = (st.from, moved) {
+                let (dx, dy) = (at.x - from.x, at.y - from.y);
+                if dx.abs() > SWIPE && dx.abs() > 1.5 * dy.abs() {
+                    shell.publish((self.on_swipe)(if dx < 0.0 { -1 } else { 1 }));
+                    *st = SwipeState { from: None, sent: true };
+                    shell.capture_event();
+                }
+            }
+            return;
         }
         if st.sent {
-            // The swipe's own drag: no button under it may take it as a click.
+            // The swipe's own drag: no button under it may take it as a click. When it ends the
+            // content hears so away from it (a finger lost), else a pressed button or a colour
+            // ready to be dragged out would wait on.
             if up {
                 st.sent = false;
+                let lost = for_content(event, true);
+                self.content.as_widget_mut().update(&mut tree.children[0], &lost, l, mouse::Cursor::Unavailable, renderer, clipboard, shell, viewport);
             }
             shell.capture_event();
             return;
@@ -989,9 +1007,7 @@ impl<'a, Message> Widget<Message, Theme, iced::Renderer> for Swipe<'a, Message> 
         if up {
             st.from = None;
         }
-        if let Some(l) = layout.children().next() {
-            self.content.as_widget_mut().update(&mut tree.children[0], event, l, cursor, renderer, clipboard, shell, viewport);
-        }
+        self.content.as_widget_mut().update(&mut tree.children[0], event, l, cursor, renderer, clipboard, shell, viewport);
     }
     fn mouse_interaction(&self, tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle, renderer: &iced::Renderer) -> mouse::Interaction {
         layout.children().next().map_or(mouse::Interaction::None, |l| self.content.as_widget().mouse_interaction(&tree.children[0], l, cursor, viewport, renderer))
@@ -1116,10 +1132,11 @@ mod popup_tests {
     }
 }
 
-/// Something that can be dragged out (a colour of the bar): a press on it and a move of more
-/// than a few px make a drag; while it lasts every move reports where the pointer is
-/// (`on_move`, window px), letting go reports where it was let go (`on_drop`). A click without
-/// moving stays the content's (it picks the colour).
+/// Something that can be dragged out (a colour of the bar, down onto the page): a press on it
+/// and a move of more than a few px, more up or down than sideways (sideways is a swipe through
+/// the palettes), make a drag; while it lasts every move reports where the pointer is
+/// (`on_move`, window px, the move captured), letting go reports where it was let go
+/// (`on_drop`). A click without moving stays the content's (it picks the colour).
 pub struct DragSource<'a, Message> {
     content: Element<'a, Message>,
     on_move: Box<dyn Fn(Point) -> Message + 'a>,
@@ -1177,11 +1194,14 @@ impl<'a, Message: Clone> Widget<Message, Theme, iced::Renderer> for DragSource<'
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
                 if let Some(d) = st.down {
-                    if !st.dragging && (position.x - d.x).hypot(position.y - d.y) > DRAG_SLOP {
+                    let (dx, dy) = ((position.x - d.x).abs(), (position.y - d.y).abs());
+                    if !st.dragging && dy > DRAG_SLOP && dy >= dx {
                         st.dragging = true;
                     }
                     if st.dragging {
                         shell.publish((self.on_move)(*position));
+                        shell.capture_event();
+                        return;
                     }
                 }
             }

@@ -451,15 +451,15 @@ fn pen_card<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
     let t = &app.tablet;
     // Picked: the pen draws with it and the card closes.
     let pick = move |m: T| crate::split::route(key, sm(Msg::Pick(Box::new(Message::Tablet(m)))));
-    let pal = n0te_core::pens::PALETTES[t.palette % n0te_core::pens::PALETTES.len()];
+    let set = t.set();
     let ink = matches!(t.tool, Tool::Pen | Tool::Marker);
     let mut colors = row![].spacing(2).align_y(Alignment::Center);
-    for (i, c) in pal.iter().enumerate() {
-        colors = colors.push(container(ui::swatch(crate::pages::argb(*c | 0xFF00_0000), ink && i == t.color).on_press(pick(T::Color(i)))).id(iced::widget::Id::from(format!("n0te-present-color-{i}"))));
+    for (i, c) in set.colors().iter().enumerate() {
+        colors = colors.push(container(ui::swatch(crate::pages::argb(*c | 0xFF00_0000), ink && i == set.color && set.free.is_none()).on_press(pick(T::Color(i)))).id(iced::widget::Id::from(format!("n0te-present-color-{i}"))));
     }
     let mut widths = row![].spacing(2).align_y(Alignment::Center);
-    for (i, w) in t.widths.iter().enumerate() {
-        widths = widths.push(container(ui::width_dot(*w, i == t.width).on_press(pick(T::Width(i)))).id(iced::widget::Id::from(format!("n0te-present-width-{i}"))));
+    for (i, w) in set.widths.iter().enumerate() {
+        widths = widths.push(container(ui::width_dot(*w, i == set.width && set.free_width.is_none()).on_press(pick(T::Width(i)))).id(iced::widget::Id::from(format!("n0te-present-width-{i}"))));
     }
     container(column![colors, widths].spacing(8).align_x(Alignment::Center)).padding([10, 12]).style(ui::bar_style(22.0)).into()
 }

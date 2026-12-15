@@ -368,6 +368,35 @@ fn a_selection_shows_its_actions_beside_it_and_they_act() {
     assert!(h.app.tablet.selection.is_none() && h.app.selection_bar().is_none());
 }
 
+/// Recolouring what is selected (its bar's colours or the bar's) changes only the selection:
+/// the pen keeps its colour and the tool stays.
+#[test]
+fn recolouring_a_selection_leaves_the_pens_colour_alone() {
+    let mut h = opened("recolour");
+    let (nb, sheet, a) = first_page(&h, 0.3, 0.6);
+    h.message(Message::Tablet(Msg::Color(0)));
+    drag(&mut h, a, Point::new(a.x + 60.0, a.y), 6);
+    lasso_around(&mut h, a, 60.0);
+    let sel = h.app.tablet.selection.clone().expect("selected");
+    let ink = h.app.tablet.ink();
+    // The selection's own swatches.
+    h.message(Message::Tablet(Msg::Recolor(0xFF1E5BD8)));
+    let colour_of = |h: &Harness| strokes(h, &nb, &sheet).into_iter().filter(|s| sel.ids.contains(&s.id)).map(|s| s.brush.color & 0x00FF_FFFF).collect::<Vec<_>>();
+    assert!(colour_of(&h).iter().all(|c| *c == 0x1E5BD8), "recoloured: {:?}", colour_of(&h));
+    assert_eq!((h.app.tablet.ink(), h.app.tablet.set().color), (ink, 0), "the pen keeps its colour");
+    // A colour of the bar while something is selected: the same.
+    h.message(Message::Tablet(Msg::Color(2)));
+    let red = h.app.tablet.slot_ink(2) & 0x00FF_FFFF;
+    assert!(colour_of(&h).iter().all(|c| *c == red), "recoloured again");
+    assert_eq!(h.app.tablet.set().color, 0, "the bar's colour stays");
+    assert_eq!(h.app.tablet.tool, Tool::Lasso, "and the tool");
+    assert!(h.app.tablet.selection.is_some());
+    // Nothing selected: a colour picks the pen's again.
+    h.message(Message::Tablet(Msg::ClearSelection));
+    h.message(Message::Tablet(Msg::Color(2)));
+    assert_eq!((h.app.tablet.set().color, h.app.tablet.tool), (2, Tool::Pen));
+}
+
 #[test]
 fn a_slanted_line_of_writing_is_put_level() {
     let mut h = opened("straighten");
@@ -570,6 +599,54 @@ fn the_laser_clicked_again_or_right_clicked_opens_its_look_and_points_in_it() {
     let own = o.pages.own_laser.borrow();
     assert!(own.sheet_id.is_some(), "it pointed");
     assert_eq!(own.look, look);
+}
+
+/// "Bis Taste": every stroke of the laser stays (no dot, unfaded) until a key, the pen's button
+/// or the laser button lets go of them; "Solange der Stift da ist": until the pen leaves.
+#[test]
+fn laser_strokes_stay_until_a_key_or_the_pen_leaves() {
+    use n0te_core::laser::Trail;
+    use n0te_desktop::tablet::toolbar::tool_id;
+    let mut h = opened("laserstays");
+    h.message(Message::Laser(n0te_desktop::laser_ui::Msg::Trail(Trail::Hold)));
+    h.message(Message::Tablet(Msg::Tool(Tool::Laser)));
+    let (_, _, at) = first_page(&h, 0.5, 0.4);
+    drag(&mut h, at, Point::new(at.x + 60.0, at.y + 20.0), 6);
+    drag(&mut h, Point::new(at.x, at.y + 60.0), Point::new(at.x + 60.0, at.y + 80.0), 6);
+    let held = |h: &Harness| open(h).pages.own_laser.borrow().marks.held();
+    assert_eq!(held(&h), 1, "the first stroke stays (the second is the current one)");
+    assert!(h.app.laser_held());
+    let now = n0te_desktop::pages::laser_now() + 30_000.0;
+    let looks = open(&h).pages.own_laser.borrow_mut().looks(now);
+    assert_eq!(looks.len(), 2, "both still drawn half a minute on");
+    assert!(looks.iter().all(|(_, l)| l.dot.is_none() && l.pieces.iter().all(|p| p.alpha == 1.0)));
+    // A key lets go of them: they fade, the others are told.
+    let [press, _] = h.key_event(iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape), None);
+    let iced::Event::Keyboard(press) = press else { unreachable!() };
+    h.message(Message::Key(press));
+    assert!(!h.app.laser_held());
+    assert_eq!(open(&h).pages.own_laser.borrow().release_out, 3);
+    assert!(open(&h).pages.own_laser.borrow_mut().looks(n0te_desktop::pages::laser_now() + 5000.0).iter().all(|(_, l)| l.pieces.is_empty()), "faded");
+    // The laser button with strokes held lets go of them too (instead of opening its menu).
+    drag(&mut h, at, Point::new(at.x + 60.0, at.y + 20.0), 6);
+    drag(&mut h, Point::new(at.x, at.y + 60.0), Point::new(at.x + 60.0, at.y + 80.0), 6);
+    assert!(h.app.laser_held());
+    h.frame();
+    let button = h.bounds_of(tool_id("laser")).unwrap();
+    h.click(button.center());
+    assert!(!h.app.laser_held() && h.app.chrome.menu.is_none());
+    // "Solange der Stift da ist": the pen out of reach lets go.
+    h.message(Message::Laser(n0te_desktop::laser_ui::Msg::Trail(Trail::Hover)));
+    let ev = |phase, x: f32, t: u32| Message::Pen(PenEvent { phase, samples: vec![Sample { x: at.x + x, y: at.y, pressure: 0.5, tilt: (0.0, 0.0), t_ms: t }], eraser: false, barrel: false, button2: false, real: true });
+    for k in 0..2u32 {
+        h.message(ev(Phase::Down, 0.0, 100 + k * 100));
+        h.message(ev(Phase::Move, 40.0, 120 + k * 100));
+        h.message(ev(Phase::Up, 60.0, 140 + k * 100));
+        h.message(ev(Phase::Hover, 70.0, 150 + k * 100));
+    }
+    assert!(h.app.laser_held(), "hovering: it stays");
+    h.message(Message::Pen(PenEvent { phase: Phase::Leave, samples: Vec::new(), eraser: false, barrel: false, button2: false, real: true }));
+    assert!(!h.app.laser_held(), "gone with the pen");
 }
 
 #[test]
@@ -1253,15 +1330,18 @@ fn favourite_pens_are_kept_picked_and_let_go() {
     h.message(Message::Tablet(Msg::AddFavourite));
     h.message(Message::Tablet(Msg::AddFavourite)); // the same again: still two
     assert_eq!(h.app.tablet.favourites.len(), 2);
+    // Each shows the line its pen draws (kind, colour, width, line).
+    h.frame();
+    h.screenshot(shots().join("tablet-favourites.png"));
     // Picking the first gives the pen back as it was kept.
     h.message(Message::Tablet(Msg::Tool(Tool::Eraser)));
     h.message(Message::Tablet(Msg::Favourite(0)));
-    assert_eq!((h.app.tablet.tool, h.app.tablet.color, h.app.tablet.width), (Tool::Pen, 3, 2));
+    assert_eq!((h.app.tablet.tool, h.app.tablet.set().color, h.app.tablet.set().width), (Tool::Pen, 3, 2));
     // Key 2: the marker.
     let [press, _] = h.key_event(iced::keyboard::Key::Character("2".into()), Some("2"));
     let iced::Event::Keyboard(press) = press else { unreachable!() };
     h.message(Message::Key(press));
-    assert_eq!((h.app.tablet.tool, h.app.tablet.color), (Tool::Marker, 1));
+    assert_eq!((h.app.tablet.tool, h.app.tablet.set().color), (Tool::Marker, 1));
     h.message(Message::Tablet(Msg::RemoveFavourite(0)));
     assert_eq!(h.app.tablet.favourites.len(), 1);
 }
@@ -1287,7 +1367,7 @@ fn favourites_keep_any_tool_and_page_by_a_swipe() {
         h.app.tablet.favourites[..3],
         [Favourite::Eraser { area: true, size: 24 }, Favourite::Select(Tool::Space), Favourite::Laser]
     );
-    assert!(matches!(h.app.tablet.favourites[3], Favourite::Fill { color: 4, hatch: true, .. }));
+    assert_eq!(h.app.tablet.favourites[3], Favourite::Fill { color: h.app.tablet.slot_ink(4), hatch: true });
     // Picking the eraser favourite from the pen: the area eraser, that big.
     h.message(Message::Tablet(Msg::EraserMode(EraserMode::Stroke)));
     h.message(Message::Tablet(Msg::Tool(Tool::Pen)));
@@ -1396,7 +1476,7 @@ fn the_paint_bucket_fills_a_closed_box_and_not_an_open_page() {
     let s = strokes(&h, &nb, &sheet);
     assert_eq!(s.len(), before + 1, "filled");
     let fill = s.iter().find(|st| st.brush.base_kind() == n0te_core::ink::KIND_FILL).expect("a fill");
-    let third = n0te_core::pens::PALETTES[h.app.tablet.palette % n0te_core::pens::PALETTES.len()][2] & 0x00FF_FFFF;
+    let third = h.app.tablet.slot_ink(2) & 0x00FF_FFFF;
     assert_eq!(fill.brush.color & 0x00FF_FFFF, third, "in the colour dragged, not the pen's");
     assert_eq!(h.app.tablet.tool, tool, "the tool stays");
     // Let go outside the box, on an open page: nothing, and it says why.
@@ -1407,7 +1487,7 @@ fn the_paint_bucket_fills_a_closed_box_and_not_an_open_page() {
     h.frame();
     let c4 = h.bounds_of(n0te_desktop::tablet::toolbar::tool_id("color-4")).unwrap().center();
     h.click(c4);
-    assert_eq!(h.app.tablet.color, 4);
+    assert_eq!(h.app.tablet.set().color, 4);
     assert_eq!(strokes(&h, &nb, &sheet).len(), before + 1);
     let _ = Msg::Tool(Tool::Pen);
 }
@@ -1573,6 +1653,114 @@ fn fingers_work_the_bar_like_the_mouse() {
     assert_eq!(open(&h).zoom_lock, !locked, "a tap toggles the lock");
 }
 
+/// A swipe sideways across the bar's colours switches the palette (as on the tablet); it neither
+/// picks a colour nor drags one out, and the colours click as before afterwards.
+#[test]
+fn a_swipe_across_the_colours_switches_the_palette() {
+    use n0te_desktop::tablet::toolbar::tool_id;
+    let mut h = opened("swipe");
+    h.message(Message::Tablet(Msg::Color(1)));
+    let before = h.app.tablet.set().palette;
+    let n = h.app.tablet.set().palettes.len();
+    let swipe = |h: &mut Harness, dx: f32| {
+        let from = h.bounds_of(tool_id("color-3")).expect("a colour").center();
+        h.press_at(from);
+        for i in 1..=8 {
+            h.move_to(Point::new(from.x + dx * i as f32 / 8.0, from.y + i as f32 * 0.5));
+        }
+        assert!(h.app.chrome.color_drag.is_none(), "not a colour dragged out");
+        h.release();
+        h.frame();
+    };
+    swipe(&mut h, -70.0);
+    assert_eq!(h.app.tablet.set().palette, (before + 1) % n, "to the left: the next palette");
+    assert_eq!(h.app.tablet.set().color, 1, "no colour picked by the swipe");
+    swipe(&mut h, 70.0);
+    assert_eq!(h.app.tablet.set().palette, before, "to the right: back");
+    // Nothing stays pressed or half dragged: the mouse moves on without a colour, a click picks.
+    h.move_to(Point::new(700.0, 600.0));
+    assert!(h.app.chrome.color_drag.is_none());
+    let c4 = h.bounds_of(tool_id("color-4")).unwrap().center();
+    h.click(c4);
+    assert_eq!(h.app.tablet.set().color, 4);
+}
+
+/// Pen and marker each have their own palettes, colour and width: the marker writes in
+/// highlighter colours at its own width, and picking the pen again brings its colour back.
+#[test]
+fn pen_and_marker_keep_their_own_colours_and_widths() {
+    use n0te_core::pens;
+    let mut h = opened("inks");
+    let (nb, sheet, a) = first_page(&h, 0.3, 0.7);
+    h.message(Message::Tablet(Msg::Tool(Tool::Pen)));
+    h.message(Message::Tablet(Msg::Color(2)));
+    h.message(Message::Tablet(Msg::Width(3)));
+    h.message(Message::Tablet(Msg::Tool(Tool::Marker)));
+    assert_eq!(h.app.tablet.set().colors(), pens::MARKER_PALETTES[0], "the marker's colours in the bar");
+    assert_eq!((h.app.tablet.set().color, h.app.tablet.set().width), (0, 1), "its own colour and width");
+    h.message(Message::Tablet(Msg::Color(4)));
+    let old: Vec<String> = strokes(&h, &nb, &sheet).into_iter().map(|s| s.id).collect();
+    drag(&mut h, a, Point::new(a.x + 120.0, a.y), 8);
+    let s = strokes(&h, &nb, &sheet).into_iter().find(|s| !old.contains(&s.id)).expect("a marker stroke");
+    assert_eq!(s.brush.color & 0x00FF_FFFF, pens::MARKER_PALETTES[0][4] & 0x00FF_FFFF);
+    assert_eq!(s.brush.width, pens::MARKER_WIDTHS[1] * pens::MARKER_WIDTH_MUL);
+    // Back to the pen: its colour and width as left; the eraser after it shows the pen's.
+    h.message(Message::Tablet(Msg::Tool(Tool::Pen)));
+    assert_eq!((h.app.tablet.set().color, h.app.tablet.set().width, h.app.tablet.ink()), (2, 3, pens::PALETTES[0][2]));
+    h.message(Message::Tablet(Msg::Tool(Tool::Eraser)));
+    assert!(!h.app.tablet.marker_shown());
+    // The marker's palettes switch on their own.
+    h.message(Message::Tablet(Msg::Tool(Tool::Marker)));
+    h.message(Message::Tablet(Msg::Palette(2)));
+    h.message(Message::Tablet(Msg::Tool(Tool::Pen)));
+    assert_eq!(h.app.tablet.set().palette, 0, "the pen's palette stays");
+    assert_eq!(h.app.tablet.inks[1].palette, 2);
+}
+
+/// The colour menu (a right click or a hold on a colour), as on the tablet: the picker sets a
+/// colour for that slot, other slots are edited from the menu, presets apply at once.
+#[test]
+fn the_colour_menu_sets_a_slot_of_the_palette_shown() {
+    use n0te_desktop::editor::{self, Menu};
+    use n0te_desktop::tablet::toolbar::tool_id;
+    let mut h = opened("colourmenu");
+    h.message(Message::Tablet(Msg::Tool(Tool::Pen)));
+    let b = h.bounds_of(tool_id("color-1")).expect("a colour");
+    h.message(Message::Chrome(editor::Msg::Open(Menu::Color(1), b)));
+    h.frame();
+    h.screenshot(shots().join("tablet-colour-menu.png"));
+    assert!(h.bounds_of(tool_id("color-apply")).is_some() && h.find(format!("#{:06X}", n0te_core::pens::PALETTES[0][1] & 0x00FF_FFFF)).is_some(), "the picker at the slot's colour");
+    // The picker moved, then applied: the slot has the colour, picked, the menu closes.
+    h.message(Message::Tablet(Msg::ColorHsv(1, 200.0, 0.6, 0.7)));
+    let want = n0te_core::pens::from_hsv(200.0, 0.6, 0.7);
+    h.frame();
+    assert!(h.find(format!("#{:06X}", want & 0x00FF_FFFF)).is_some(), "the new colour's hex");
+    let apply = h.bounds_of(tool_id("color-apply")).expect("Übernehmen");
+    h.click(apply.center());
+    assert_eq!((h.app.tablet.set().slot(1), h.app.tablet.set().color), (want, 1));
+    assert!(h.app.chrome.menu.is_none(), "closed");
+    assert_eq!(h.app.tablet.recent.first(), Some(&want));
+    // Another slot from the menu: it stays open on that one; a preset applies to it.
+    h.message(Message::Chrome(editor::Msg::Open(Menu::Color(1), b)));
+    h.message(Message::Tablet(Msg::EditSlot(3)));
+    assert!(matches!(h.app.chrome.menu, Some((Menu::Color(3), _))));
+    h.message(Message::Tablet(Msg::SetColor(3, n0te_core::pens::PRESETS[16])));
+    assert_eq!(h.app.tablet.set().slot(3), n0te_core::pens::PRESETS[16]);
+    // The marker's palette is its own; resetting puts the pen's colours back.
+    assert_eq!(h.app.tablet.inks[1].palettes[0], n0te_core::pens::MARKER_PALETTES[0]);
+    h.message(Message::Tablet(Msg::ResetPalette));
+    assert_eq!(h.app.tablet.set().colors(), n0te_core::pens::PALETTES[0]);
+    // The pipette: the next touch on a page takes the ink there into the slot.
+    let (_, _, a) = first_page(&h, 0.4, 0.75);
+    h.message(Message::Tablet(Msg::Color(2)));
+    drag(&mut h, a, Point::new(a.x + 80.0, a.y), 6);
+    h.message(Message::Tablet(Msg::Pipette(0)));
+    h.press_at(Point::new(a.x + 40.0, a.y));
+    h.release();
+    assert_eq!(h.app.tablet.set().slot(0), n0te_core::pens::PALETTES[0][2], "the stroke's colour");
+    assert!(h.app.tablet.pipette.is_none());
+}
+
 #[test]
 fn the_palette_menu_stays_open_while_paging_through_palettes() {
     use n0te_desktop::editor::{self, Menu};
@@ -1580,10 +1768,10 @@ fn the_palette_menu_stays_open_while_paging_through_palettes() {
     let b = Rectangle::new(Point::new(600.0, 20.0), Size::new(38.0, 38.0));
     h.message(Message::Chrome(editor::Msg::Open(Menu::Color(0), b)));
     assert!(h.app.chrome.menu.is_some());
-    let before = h.app.tablet.palette;
+    let before = h.app.tablet.set().palette;
     // An arrow, a name or a swipe pages on: the menu stays.
     h.message(Message::Tablet(Msg::Palette(before + 1)));
-    assert_eq!(h.app.tablet.palette, before + 1);
+    assert_eq!(h.app.tablet.set().palette, before + 1);
     assert!(h.app.chrome.menu.is_some(), "still open after picking a palette");
     // A finger on the card (not on a button) doesn't close it either.
     let (x, y) = (b.center_x(), b.y + b.height + 40.0);
@@ -1797,14 +1985,14 @@ fn presenting_the_pen_writes_at_the_edges_a_finger_there_turns_and_the_pen_shows
     h.events(&[]);
     let color = h.bounds_of(iced::widget::Id::from("n0te-present-color-2")).expect("a colour");
     h.click(color.center());
-    assert_eq!(h.app.tablet.color, 2);
+    assert_eq!(h.app.tablet.set().color, 2);
     assert!(open(&h).slides.as_ref().unwrap().menu.is_none(), "closed");
     h.events(&[]);
     h.click(pen.center());
     h.events(&[]);
     let width = h.bounds_of(iced::widget::Id::from("n0te-present-width-3")).expect("a width");
     h.click(width.center());
-    assert_eq!(h.app.tablet.width, 3);
+    assert_eq!(h.app.tablet.set().width, 3);
     assert_eq!(h.app.tablet.tool, Tool::Pen);
 }
 

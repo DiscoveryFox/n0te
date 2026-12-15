@@ -41,6 +41,7 @@ import uniffi.n0te_ffi.FfiScribbleTarget
 import uniffi.n0te_ffi.LaserReplay
 import uniffi.n0te_ffi.laserColour
 import uniffi.n0te_ffi.laserLook
+import uniffi.n0te_ffi.laserKeptLook
 import uniffi.n0te_ffi.scribbleJudge
 import uniffi.n0te_ffi.FfiLineStroke
 import uniffi.n0te_ffi.FfiSnapOptions
@@ -551,6 +552,10 @@ class NotebookView(context: Context) : View(context) {
     private var laserUpAt = 0L
     private var laserSeg = 0
     private val laserEnded = HashMap<Int, Long>()
+    /** The laser was last put down by the pen (else a finger: nothing hovers). */
+    private var laserByPen = false
+    /** "Solange der Stift da ist": the pen left (not just touched down): let go. */
+    private val hoverRelease = Runnable { if (!hovering && penId == -1 && action != Action.LASER && Laser.own.trail == "hover") releaseLaser() }
     private val laserFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val laserPath = Path()
     /** The pointer's samples not sent yet (sheet points of [laserOutPage], t), sent ≥ every 33 ms. */
@@ -663,8 +668,12 @@ class NotebookView(context: Context) : View(context) {
 
     /** The brush [t] writes with (the marker's, else the pen's), in the colour and width chosen. */
     private fun brushFor(t: Tool): FfiBrush {
-        val base = freeInk ?: Tools.inks[colorIdx]
-        val w = freeWidth ?: Tools.widths[widthIdx]
+        // The marker writes with its own inks, everything else with the pen's: the bar's when
+        // they show there, else as they were left (a side button lends the marker for a stroke).
+        val set = if (t == Tool.MARKER) Tools.markerSet else Tools.penSet
+        val inBar = set === Tools.shown
+        val base = if (inBar) freeInk ?: Tools.inks[colorIdx] else set.ink()
+        val w = if (inBar) freeWidth ?: Tools.widths[widthIdx] else set.widthNow()
         return if (t == Tool.MARKER) {
             FfiBrush(w * 5f, 0f, ((base and 0x00FFFFFF) or (Ui.HIGHLIGHT_ALPHA shl 24)).toUInt(), 2u)
         } else {
@@ -2627,13 +2636,18 @@ class NotebookView(context: Context) : View(context) {
         val active = if (action == Action.LASER) laserSeg else -1
         val segs = laser.map { it[3].toInt() }.distinct()
         val own = Laser.own
+        val stays = Laser.stays(own.trail)
+        var moving = remoteLasers.isNotEmpty()
         for (seg in segs) {
             val pts = laser.filter { it[3].toInt() == seg }
             val samples = ArrayList<Float>(pts.size * 3)
             for (q in pts) { samples += q[0]; samples += q[1]; samples += q[2] }
-            val lifted = if (seg == active) -1f else laserEnded[seg]?.let { since(it) } ?: -1f
-            val look = laserLook(samples, now, lifted, own.trail, own.size, px)
+            val ended = laserEnded[seg]
+            // Strokes that stay: whole, without the dot, until let go (then they fade).
+            val look = if (stays && seg != active) laserKeptLook(samples, now, ended?.let { since(it) } ?: -1f, own.trail, own.size, px)
+                else laserLook(samples, now, if (seg == active) -1f else since(ended ?: laserUpAt), own.trail, own.size, px)
             if (look.gone) { laser.removeAll { it[3].toInt() == seg }; laserEnded.remove(seg); continue }
+            if (seg == active || ended != null || !stays) moving = true
             drawLook(c, look, 0f, 0f, own)
         }
         val m = model
@@ -2641,12 +2655,12 @@ class NotebookView(context: Context) : View(context) {
         for ((who, rl) in remoteLasers) {
             val p = m?.placed?.firstOrNull { it.sheetId == rl.sheetId }
             val shown = Laser.shown(who, rl.colour)
-            val look = rl.replay.look(now, shown.trail, shown.size, px)
-            if (look.gone) { gone += who; continue }
-            if (p != null) drawLook(c, look, p.rect.left, p.rect.top, shown)
+            val looks = rl.replay.looks(now, shown.trail, shown.size, px)
+            if (looks.lastOrNull()?.gone == true) { gone += who; continue }
+            if (p != null) looks.forEach { drawLook(c, it, p.rect.left, p.rect.top, shown) }
         }
         gone.forEach { remoteLasers.remove(it) }
-        if (laser.isNotEmpty() || remoteLasers.isNotEmpty()) postInvalidateOnAnimation()
+        if (moving) postInvalidateOnAnimation()
     }
 
     /** One pointer's look (page points offset by [ox], [oy]) in its colour and size: the glow, the trail, the dot. */
@@ -2669,8 +2683,31 @@ class NotebookView(context: Context) : View(context) {
         laserOut.clear(); laserOutPage = null
     }
 
+    /**
+     * Lets go of this tablet's laser strokes that stay (trails "hover", "hold"): they fade, here
+     * and at the others (told a few times over: a laser message may be lost). Whether there were any.
+     */
+    fun releaseLaser(): Boolean {
+        if (!laserHeld()) return false
+        val active = if (action == Action.LASER) laserSeg else -1
+        val now = SystemClock.uptimeMillis()
+        laser.map { it[3].toInt() }.distinct().filter { it != active && it !in laserEnded }.forEach { laserEnded[it] = now }
+        for (k in 0 until 3) postDelayed({ live?.laser("", FloatArray(0), false) }, k * 150L)
+        postInvalidateOnAnimation()
+        return true
+    }
+
+    /** Whether strokes of this tablet's laser stay on screen (a trail that stays, not let go yet). */
+    fun laserHeld(): Boolean {
+        if (!Laser.stays(Laser.own.trail)) return false
+        val active = if (action == Action.LASER) laserSeg else -1
+        return laser.any { it[3].toInt().let { s -> s != active && s !in laserEnded } }
+    }
+
     /** Another device's (or a guest's) laser pointer on [sheetId]: samples x, y (sheet points), t on its clock. */
     fun remoteLaser(who: String, sheetId: String, samples: FloatArray, down: Boolean, guest: Boolean) {
+        // On no sheet: that pointer lets go of its strokes that stay.
+        if (sheetId.isEmpty() && !down && samples.isEmpty()) { remoteLasers[who]?.replay?.release(since(SystemClock.uptimeMillis())); postInvalidateOnAnimation(); return }
         val rl = remoteLasers[who]?.takeIf { it.sheetId == sheetId } ?: RemoteLaser(sheetId, laserColour(who, guest).toInt()).also { remoteLasers[who] = it }
         rl.replay.add(samples.toList(), down, since(SystemClock.uptimeMillis()))
         postInvalidateOnAnimation()
@@ -3461,6 +3498,8 @@ class NotebookView(context: Context) : View(context) {
                 hovering = false
                 hoverX = Float.NaN
                 cursorChanged()
+                // Out of reach (not touching down: that leaves hovering too): the laser lets go.
+                if (Laser.own.trail == "hover") { removeCallbacks(hoverRelease); postDelayed(hoverRelease, 300) }
             }
         }
         return true
@@ -3862,9 +3901,17 @@ class NotebookView(context: Context) : View(context) {
             (board ?: m.placed.firstOrNull { it.rect.contains(wx, wy) })?.let { fillAt(m, it, wx - it.rect.left, wy - it.rect.top) }
             return
         }
+        // The laser's strokes that stay: the pen's button (or its eraser end) lets go of them.
+        if (tool == Tool.LASER && erasing && laserHeld()) {
+            action = Action.TAP; target = null
+            releaseLaser()
+            return
+        }
         if (tool == Tool.LASER && !erasing) {
             // Laser pointer: anywhere, doesn't touch the selection or the pages.
             action = Action.LASER; target = null
+            laserByPen = stylus
+            removeCallbacks(hoverRelease)
             laserSeg++
             if (Laser.own.trail.let { it == "short" || it == "dot" }) { laser.clear(); laserEnded.clear() }
             val t0 = since(SystemClock.uptimeMillis())
@@ -4564,7 +4611,14 @@ class NotebookView(context: Context) : View(context) {
                 // hold time, letting go before the ring closed cancels (the page came at the close).
                 if (Settings.handleHoldMs <= 0 && h != null && commit && handleDrag > -40f * density) listener?.onAddPage(h.dir, h.mainNode)
             }
-            Action.LASER -> { laserUpAt = SystemClock.uptimeMillis(); laserEnded[laserSeg] = laserUpAt; laserLift(); postInvalidateOnAnimation() }
+            Action.LASER -> {
+                laserUpAt = SystemClock.uptimeMillis()
+                // A trail that stays keeps the stroke (until let go); else it fades from now.
+                if (!Laser.stays(Laser.own.trail)) laserEnded[laserSeg] = laserUpAt
+                laserLift()
+                if (Laser.own.trail == "hover") { if (laserByPen) postDelayed(hoverRelease, 600) else releaseLaser() }
+                postInvalidateOnAnimation()
+            }
             Action.COMPASS -> model?.let { compassUp(it, SystemClock.uptimeMillis()) }
             Action.TAPE -> if (m != null && p != null) finishTape(m, p, commit) else tapeDraft = null
             Action.TEXT -> if (m != null && p != null) {

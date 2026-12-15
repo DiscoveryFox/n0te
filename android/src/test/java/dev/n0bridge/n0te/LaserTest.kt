@@ -16,11 +16,31 @@ class LaserTest {
         assertEquals(0xFFFF3B30.toInt(), Laser.red)
         assertEquals(Laser.red, Laser.colours[0])
         assertEquals(listOf(0.7f, 1f, 1.6f), Laser.sizes)
-        assertEquals(listOf("dot", "short", "long", "keep"), Laser.trails)
-        assertEquals(listOf("Nur Punkt", "Kurz", "Lang", "Ganzer Weg"), Laser.trails.map { Laser.trailName(it) })
+        assertEquals(listOf("dot", "short", "long", "keep", "hover", "hold"), Laser.trails)
+        assertEquals(listOf("Nur Punkt", "Kurz", "Lang", "Ganzer Weg", "Solange der Stift da ist", "Bis Taste"), Laser.trails.map { Laser.trailName(it) })
+        // The two that keep what was pointed until let go, as the core says.
+        assertEquals(Laser.trails.map { uniffi.n0te_ffi.laserTrailStays(it) }, Laser.trails.map { Laser.stays(it) })
+        assertEquals(listOf("hover", "hold"), Laser.trails.filter { Laser.trailNote(it) != null })
         assertEquals(listOf("Klein", "Mittel", "Groß"), Laser.sizes.indices.map { Laser.sizeName(it) })
         // Nothing set (settings not loaded): red, standard size, short trail.
         assertEquals(Laser.Look(Laser.red, 1f, "short"), Laser.own)
+    }
+
+    /** "Bis Taste": another device's strokes stay, without a dot, until it lets go of them; then they fade. */
+    @Test fun strokesThatStayGoWhenLetGo() {
+        val r = uniffi.n0te_ffi.LaserReplay()
+        fun stroke(y: Float, t0: Float) = (0 until 10).flatMap { listOf(it * 5f, y, t0 + it * 16f) }
+        r.add(stroke(0f, 1000f), false, 100f)
+        r.add(stroke(40f, 3000f), false, 2100f)
+        val held = r.looks(60_000f, "hold", 1f, 1f)
+        assertEquals(2, held.size)
+        assertEquals(true, held.all { it.dot.isEmpty() && !it.gone })
+        r.release(60_000f)
+        val gone = r.looks(70_000f, "hold", 1f, 1f)
+        assertEquals(true, gone.last().gone)
+        // This tablet's own stroke that stays: whole, no dot, until let go.
+        val own = uniffi.n0te_ffi.laserKeptLook(stroke(0f, 0f), 60_000f, -1f, "hover", 1f, 1f)
+        assertEquals(true, own.dot.isEmpty() && own.core.isNotEmpty() && !own.gone)
     }
 
     @Test fun hostileValuesAreMadeSafe() {

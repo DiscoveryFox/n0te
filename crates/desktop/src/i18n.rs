@@ -270,6 +270,7 @@ mod tests {
         let mut texts: Vec<&str> = Vec::new();
         texts.extend(n0te_core::format::FORMATS.iter().map(|f| f.name));
         texts.extend(n0te_core::pens::PALETTE_NAMES);
+        texts.extend(n0te_core::pens::MARKER_PALETTE_NAMES);
         texts.extend(crate::plots::QUICK.iter().map(|q| q.2));
         texts.push(crate::plots::HELP);
         texts.extend(crate::plots::COMMANDS.iter().map(|c| c.3));

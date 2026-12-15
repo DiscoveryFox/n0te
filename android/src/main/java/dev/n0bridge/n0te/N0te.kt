@@ -135,12 +135,48 @@ enum class PenType(val label: String, val hint: String, val widthMul: Float, val
 /** The user's pen presets (palettes, widths, pen type, recent colours), remembered across launches. */
 object Tools {
     private const val PREFS = "tools"
-    private val palettes: List<IntArray> = Palettes.defaults.map { it.copyOf() }
-    var palette = 0
-        private set
+
+    /**
+     * One tool's inks (the pen's, the marker's: core pens::InkSet): its palettes (each colour can
+     * be changed), its four widths, and the colour and width slot it was left at while the other
+     * tool's show in the bar. [key] prefixes its settings ("" for the pen: as before 0.49).
+     */
+    class InkSet(val marker: Boolean, val names: List<String>, val defaults: List<IntArray>, defaultWidths: FloatArray) {
+        val key = if (marker) "m_" else ""
+        val palettes: List<IntArray> = defaults.map { it.copyOf() }
+        /** Compose state: the bar's colours follow a switch at once (a swipe across them). */
+        val paletteState = androidx.compose.runtime.mutableIntStateOf(0)
+        val widths: FloatArray = defaultWidths.copyOf()
+        var color = 0
+        var width = 1
+        var free: Int? = null
+        var freeWidth: Float? = null
+        /** The colour it writes with (its slot, or a favourite's own). */
+        fun ink(): Int = free ?: palettes[paletteState.intValue % palettes.size][color.coerceIn(0, 5)]
+        fun widthNow(): Float = freeWidth ?: widths[width.coerceIn(0, widths.size - 1)]
+    }
+
+    val penSet = InkSet(false, Palettes.names, Palettes.defaults, Ui.widths.toFloatArray())
+    val markerSet = InkSet(true, Palettes.markerNames, Palettes.markerDefaults, Palettes.markerWidths)
+    private val markerState = androidx.compose.runtime.mutableStateOf(false)
+    /** The bar shows the marker's inks (it is the tool, or was the last of pen and marker). */
+    var markerShown: Boolean
+        get() = markerState.value
+        set(v) { markerState.value = v; prefs?.edit()?.putBoolean("marker_shown", v)?.apply() }
+    /** The inks the bar shows. */
+    val shown: InkSet get() = if (markerShown) markerSet else penSet
+
+    private val palettes: List<IntArray> get() = shown.palettes
+    var palette: Int
+        get() = shown.paletteState.intValue
+        private set(v) { shown.paletteState.intValue = v }
     /** The colours of the current palette (6). */
     val inks: IntArray get() = palettes[palette]
-    val widths: FloatArray = Ui.widths.toFloatArray()
+    /** The colours of palette [i]. */
+    fun inksOf(i: Int): IntArray = palettes[((i % palettes.size) + palettes.size) % palettes.size]
+    /** The palettes' names (the pen's or the marker's). */
+    val names: List<String> get() = shown.names
+    val widths: FloatArray get() = shown.widths
     var pen: PenType = PenType.FOUNTAIN
         private set
     val recent = ArrayList<Int>()
@@ -148,10 +184,19 @@ object Tools {
 
     fun load(ctx: android.content.Context) {
         val p = ctx.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).also { prefs = it }
-        for ((pi, pal) in palettes.withIndex()) for (i in pal.indices) pal[i] = p.getInt("p${pi}ink$i", p.getInt(if (pi == 0) "ink$i" else "-", pal[i]))
-        for (i in widths.indices) widths[i] = p.getFloat("width$i", widths[i])
+        for (set in listOf(penSet, markerSet)) {
+            val k = set.key
+            for ((pi, pal) in set.palettes.withIndex()) for (i in pal.indices) pal[i] = p.getInt("${k}p${pi}ink$i", p.getInt(if (pi == 0 && !set.marker) "ink$i" else "-", pal[i]))
+            for (i in set.widths.indices) set.widths[i] = p.getFloat("${k}width$i", set.widths[i])
+            set.paletteState.intValue = p.getInt("${k}palette", 0).coerceIn(0, set.palettes.size - 1)
+        }
+        markerState.value = p.getBoolean("marker_shown", false)
+        // The slots in use: the one shown as it was saved (color_idx), the other one's as left.
+        penSet.color = p.getInt("pen_color", if (!markerShown) p.getInt("color_idx", 0) else 0).coerceIn(0, 5)
+        penSet.width = p.getInt("pen_width", if (!markerShown) p.getInt("width_idx", 1) else 1).coerceIn(0, 3)
+        markerSet.color = p.getInt("m_color", 0).coerceIn(0, 5)
+        markerSet.width = p.getInt("m_width", 1).coerceIn(0, 3)
         pen = runCatching { PenType.valueOf(p.getString("pen", pen.name)!!) }.getOrDefault(PenType.FOUNTAIN)
-        palette = p.getInt("palette", 0).coerceIn(0, palettes.size - 1)
         recent.clear()
         p.getString("recent", "")!!.split(',').mapNotNullTo(recent) { it.toLongOrNull()?.toInt() }
         dash = p.getInt("dash", 0).coerceIn(0, 3)
@@ -163,9 +208,9 @@ object Tools {
         palettes[palette][i] = c
         recent.remove(c); recent.add(0, c)
         while (recent.size > 10) recent.removeAt(recent.size - 1)
-        prefs?.edit()?.putInt("p${palette}ink$i", c)?.putString("recent", recent.joinToString(",") { (it.toLong() and 0xFFFFFFFFL).toString() })?.apply()
+        prefs?.edit()?.putInt("${shown.key}p${palette}ink$i", c)?.putString("recent", recent.joinToString(",") { (it.toLong() and 0xFFFFFFFFL).toString() })?.apply()
     }
-    fun setWidth(i: Int, w: Float) { widths[i] = w.coerceIn(MIN_W, MAX_W); prefs?.edit()?.putFloat("width$i", widths[i])?.apply() }
+    fun setWidth(i: Int, w: Float) { widths[i] = w.coerceIn(MIN_W, MAX_W); prefs?.edit()?.putFloat("${shown.key}width$i", widths[i])?.apply() }
     fun choosePen(t: PenType) { pen = t; prefs?.edit()?.putString("pen", t.name)?.apply() }
     /** The pen's line: 0 solid, 1 dashed, 2 dotted, 3 dash-dot (core ink DASH_*; pencils stay solid). */
     var dash = 0
@@ -188,17 +233,20 @@ object Tools {
 
     /** The tool, colour slot and width slot in use, kept for the next time a notebook opens. */
     val savedTool get() = prefs?.getString("tool", null)
-    val savedColor get() = (prefs?.getInt("color_idx", 0) ?: 0).coerceIn(0, inks.size - 1)
-    val savedWidth get() = (prefs?.getInt("width_idx", 1) ?: 1).coerceIn(0, widths.size - 1)
+    val savedColor get() = shown.color
+    val savedWidth get() = shown.width
     private var lastSaved = ""
+    /** The slots in use of the inks shown ([color], [width]); the other tool's as they were left. */
     fun saveSelection(tool: String, color: Int, width: Int) {
-        val key = "$tool/$color/$width"
+        shown.color = color; shown.width = width
+        val key = "$tool/$color/$width/$markerShown"
         if (key == lastSaved) return
         lastSaved = key
-        prefs?.edit()?.putString("tool", tool)?.putInt("color_idx", color)?.putInt("width_idx", width)?.apply()
+        prefs?.edit()?.putString("tool", tool)?.putInt("color_idx", color)?.putInt("width_idx", width)
+            ?.putInt("pen_color", penSet.color)?.putInt("pen_width", penSet.width)?.putInt("m_color", markerSet.color)?.putInt("m_width", markerSet.width)?.apply()
     }
-    fun choosePalette(i: Int) { palette = ((i % palettes.size) + palettes.size) % palettes.size; prefs?.edit()?.putInt("palette", palette)?.apply() }
-    fun resetPalette() { Palettes.defaults[palette].copyInto(palettes[palette]); prefs?.edit()?.apply { for (i in 0 until 6) remove("p${palette}ink$i") }?.apply() }
+    fun choosePalette(i: Int) { palette = ((i % palettes.size) + palettes.size) % palettes.size; prefs?.edit()?.putInt("${shown.key}palette", palette)?.apply() }
+    fun resetPalette() { shown.defaults[palette].copyInto(palettes[palette]); prefs?.edit()?.apply { for (i in 0 until 6) remove("${shown.key}p${palette}ink$i") }?.apply() }
 
     /**
      * A favourite: a tool as it was set, picked again with one tap. [tool]: "P" pen, "M" marker

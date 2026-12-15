@@ -1530,6 +1530,23 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("„Teilen“ packt alles in eine Datei und öffnet das Teilen-Menü (WhatsApp, Mail, AirDrop). Sie enthält Bilder deiner Notizen: schick sie nur, wem du sie zeigen willst.", "\"Share\" packs everything into one file and opens the share sheet (WhatsApp, Mail, AirDrop). It holds pictures of your notes: send it only to someone you want to show them to."),
     ("„Teilen“ packt alles in eine Zip-Datei in Downloads und öffnet den Ordner: dann z. B. in WhatsApp oder eine Mail ziehen. Sie enthält Bilder deiner Notizen: schick sie nur, wem du sie zeigen willst.", "\"Share\" packs everything into a zip file in Downloads and opens the folder: then drag it into WhatsApp or an e-mail, for example. It holds pictures of your notes: send it only to someone you want to show them to."),
     ("Für Fehler, die nur bei dir auftreten: einschalten, den Fehler auslösen, Protokoll teilen.", "For problems that only you have: switch it on, make the problem happen, share the record."),
+    // pkg T
+    ("Leuchtfarben", "Bright"),
+    ("Sanft", "Soft"),
+    ("Kräftig", "Strong"),
+    ("Farbe {}", "Colour {}"),
+    ("Vorlagen", "Presets"),
+    ("Palette zurücksetzen", "Reset palette"),
+    ("Eine Farbe aus der Leiste in eine umrandete Fläche ziehen füllt sie", "Drag a colour from the bar into an outlined area to fill it"),
+    ("Solange der Stift da ist", "While the pen is near"),
+    ("Bis Taste", "Until a key"),
+    ("Farbe aufnehmen", "Pick up a colour"),
+    ("Tippe auf die Farbe, die du aufnehmen willst", "Tap the colour you want to pick up"),
+    ("Hier ist keine Farbe", "There's no colour here"),
+    ("Zu breite Reihen seitlich schieben", "Slide rows that are too wide"),
+    ("Sonst rutschen Knöpfe, die nicht mehr passen, in eine weitere Reihe", "Otherwise buttons that don't fit move onto another row"),
+    ("Alles Gezeigte bleibt, solange der Stift am Bildschirm ist, und verblasst, wenn er geht.", "Everything pointed at stays while the pen is at the screen and fades when it leaves."),
+    ("Alles Gezeigte bleibt, bis du eine Taste, die Stifttaste oder den Laser-Knopf drückst.", "Everything pointed at stays until you press a key, the pen's button or the laser button."),
 ];
 
 /// German texts that need other English words in some places: (context, German, English),

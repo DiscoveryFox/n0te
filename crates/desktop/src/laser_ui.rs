@@ -56,6 +56,17 @@ pub fn trail_label(t: Trail) -> &'static str {
         Trail::Short => tr("Kurz"),
         Trail::Long => tr("Lang"),
         Trail::Keep => tr("Ganzer Weg"),
+        Trail::Hover => tr("Solange der Stift da ist"),
+        Trail::Hold => tr("Bis Taste"),
+    }
+}
+
+/// What a trail that stays does, said under the choices.
+pub fn trail_note(t: Trail) -> Option<&'static str> {
+    match t {
+        Trail::Hover => Some(tr("Alles Gezeigte bleibt, solange der Stift am Bildschirm ist, und verblasst, wenn er geht.")),
+        Trail::Hold => Some(tr("Alles Gezeigte bleibt, bis du eine Taste, die Stifttaste oder den Laser-Knopf drückst.")),
+        _ => None,
     }
 }
 
@@ -92,7 +103,11 @@ pub fn picker<'a>(look: Pointer) -> Element<'a, Message> {
     }
     let trails = iced::widget::row(Trail::ALL.map(|t| -> Element<'a, Message> { container(ui::small_choice(trail_label(t), look.trail == t).on_press(msg(Msg::Trail(t)))).id(id(&format!("trail-{}", t.name()))).into() })).spacing(6).wrap().vertical_spacing(6);
     let label = |t: &str| text(t.to_string()).size(12).color(p().muted);
-    column![canvas(Preview(look)).width(Length::Fill).height(56), label(tr("Farbe")), colours, label(tr("Größe")), sizes, label(tr("Spur")), trails].spacing(6).width(Length::Fill).into()
+    let mut c = column![canvas(Preview(look)).width(Length::Fill).height(56), label(tr("Farbe")), colours, label(tr("Größe")), sizes, label(tr("Spur")), trails].spacing(6).width(Length::Fill);
+    if let Some(n) = trail_note(look.trail) {
+        c = c.push(label(n));
+    }
+    c.into()
 }
 
 /// A colour to pick: a dot with a thin ring (white shows on a light menu too), bigger and
