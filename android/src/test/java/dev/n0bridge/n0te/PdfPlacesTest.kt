@@ -36,5 +36,8 @@ class PdfPlacesTest {
         assertEquals(listOf("Privat"), c.recent.map { it.path })
         assertEquals(listOf("Privat", "Uni", "Uni/WS26"), c.all.map { it.path })
         assertEquals(1u, c.all[2].depth)
+        // Slides: halfway through a fade both are half there.
+        val l = uniffi.n0te_ffi.presentLooks("fade", 0.5f, true, false)
+        assertEquals(0.5f, l[3], 1e-6f); assertEquals(0.5f, l[7], 1e-6f)
     }
 }

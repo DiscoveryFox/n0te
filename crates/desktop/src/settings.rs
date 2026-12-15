@@ -80,6 +80,11 @@ pub struct Settings {
     pub toolbar: n0te_core::toolbar::Bar,
     /// PDFs taken in lately: (path, unix ms), newest first (offered first when importing).
     pub pdf_used: Vec<(String, u64)>,
+    /// Presenting: how one slide gives way to the next (core `present::Transition` key) and
+    /// how long it takes (ms); `slides_vertical`: the slides go top to bottom (else left to right).
+    pub slides_transition: String,
+    pub slides_ms: u32,
+    pub slides_vertical: bool,
 }
 
 /// How many PDFs taken in the settings keep.
@@ -139,6 +144,9 @@ impl Default for Settings {
             laser: n0te_core::laser::Pointer::default(),
             toolbar: n0te_core::toolbar::Bar::default(),
             pdf_used: Vec::new(),
+            slides_transition: "none".into(),
+            slides_ms: 300,
+            slides_vertical: false,
         }
     }
 }
@@ -205,6 +213,9 @@ impl Settings {
                     s.pdf_used = v.split('\u{1e}').filter_map(|p| p.split_once(FOLDER_SEP)).filter_map(|(t, p)| Some((p.to_string(), t.parse().ok()?))).filter(|(p, _)| !p.is_empty()).collect();
                     s.pdf_used.truncate(PDF_USED_KEPT);
                 }
+                "slides_transition" => s.slides_transition = n0te_core::present::Transition::from_key(v).key().into(),
+                "slides_ms" => s.slides_ms = v.parse().unwrap_or(s.slides_ms).clamp(100, 2000),
+                "slides_vertical" => s.slides_vertical = v == "1",
                 _ => {}
             }
         }
@@ -276,6 +287,7 @@ impl Settings {
             + &format!("laser_colour={:08X}\nlaser_size={}\nlaser_trail={}\n", self.laser.colour, self.laser.size, self.laser.trail.name())
             + &format!("toolbar={}\n", self.toolbar.text())
             + &format!("pdf_used={}\n", self.pdf_used.iter().map(|(p, t)| format!("{t}{FOLDER_SEP}{}", p.replace(['\n', '\r', '\u{1e}'], ""))).collect::<Vec<_>>().join("\u{1e}"))
+            + &format!("slides_transition={}\nslides_ms={}\nslides_vertical={}\n", self.slides_transition, self.slides_ms, u8::from(self.slides_vertical))
     }
 
     pub fn layout(&self) -> Options {
@@ -373,11 +385,19 @@ mod tests {
     }
 
     #[test]
-    fn pdfs_taken_in_survive_a_save() {
-        assert!(Settings::default().pdf_used.is_empty());
-        let s = Settings { pdf_used: vec![(r"C:\Users\a;b\Blatt 1.pdf".into(), 30), ("/home/u/Downloads/x:y.pdf".into(), 20)], ..Settings::default() };
+    fn pdfs_taken_in_slides_and_panes_survive_a_save() {
+        let d = Settings::default();
+        assert!(d.pdf_used.is_empty() && d.slides_transition == "none" && !d.slides_vertical);
+        let s = Settings {
+            pdf_used: vec![(r"C:\Users\a;b\Blatt 1.pdf".into(), 30), ("/home/u/Downloads/x:y.pdf".into(), 20)],
+            slides_transition: "zoom".into(),
+            slides_ms: 450,
+            slides_vertical: true,
+            ..Settings::default()
+        };
         assert_eq!(Settings::parse(&s.text()), s);
-        assert!(Settings::parse("pdf_used=x\n").pdf_used.is_empty());
+        let bad = Settings::parse("slides_transition=wobble\nslides_ms=99999\npdf_used=x\n");
+        assert_eq!((bad.slides_transition.as_str(), bad.slides_ms, bad.pdf_used.len()), ("none", 2000, 0));
     }
 
     #[test]

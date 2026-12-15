@@ -293,3 +293,27 @@ fn the_export_shows_a_preview_of_its_pages() {
     let sel = n0te_desktop::library::export_selection(o, &Default::default(), ExportWhat::Current).unwrap();
     assert!(!sel.is_empty() && sel.len() < n);
 }
+
+// --- 5: presenting: the next slide comes in as the settings say ------------------------------------
+
+#[test]
+fn presenting_the_next_slide_slides_in_and_the_transition_is_kept() {
+    use n0te_desktop::slides::{self, Msg as S};
+    let (mut h, _demo, _) = two_open("transition");
+    h.message(Message::Slides(S::Transition(n0te_core::present::Transition::Slide)));
+    h.message(Message::Slides(S::Duration(200)));
+    h.message(Message::Slides(S::Vertical(true)));
+    assert_eq!((h.app.settings.slides_transition.as_str(), h.app.settings.slides_ms, h.app.settings.slides_vertical), ("slide", 200, true));
+    h.message(Message::Slides(S::Start(true)));
+    h.events(&[]);
+    h.message(Message::Slides(S::Next));
+    assert!(open_of(&h).slides.as_ref().unwrap().change.is_some_and(|(_, forward)| forward), "a change runs, forward");
+    assert!(slides::changing(&h.app), "the frame clock runs meanwhile");
+    h.frame();
+    std::thread::sleep(std::time::Duration::from_millis(260));
+    assert!(!slides::changing(&h.app), "done after its time");
+    // None: at once.
+    h.message(Message::Slides(S::Transition(n0te_core::present::Transition::None)));
+    h.message(Message::Slides(S::Prev));
+    assert!(!slides::changing(&h.app));
+}

@@ -3829,6 +3829,7 @@ class NotebookActivity : ComponentActivity() {
             }
             Box(Modifier.size((w * k).dp, (h * k).dp).clip(RoundedCornerShape(4.dp)).background(if (on) Ui.Red else Ui.Paper)
                 .border(1.dp, if (on) Ui.Red else Ui.Border, RoundedCornerShape(4.dp)).clickable { if (on) picked.remove(id) else picked.add(id) },
+            TransitionChips { tick++ }
                 contentAlignment = Alignment.Center) {
                 Text(label, color = if (on) Ui.OnAccent else Color(0xFF55555C), fontSize = 10.sp, fontFamily = Type.Mono, maxLines = 1)
             }
@@ -5497,7 +5498,32 @@ class NotebookActivity : ComponentActivity() {
         fun turnSlide(by: Int) {
             val s = slides ?: return
             val m = model ?: return
-            Slides.step(Slides.list(m.placed, Slides.sides), s.sheet, by)?.let { showSlide(it) }
+            Slides.step(Slides.list(m.placed, Slides.sides), s.sheet, by)?.let { showSlide(it); if (s.present) slideIn(by > 0) }
+        }
+
+        /** Presenting: the new slide comes in as the settings' "Übergang" says (core present::looks: moved, scaled, faded). */
+        private var slideAnim: android.animation.ValueAnimator? = null
+        fun slideIn(forward: Boolean) {
+            val tr = Slides.transition
+            slideAnim?.cancel()
+            if (tr == "none") return
+            val vertical = Slides.vertical
+            val v = view
+            slideAnim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = Slides.transitionMs
+                interpolator = android.view.animation.LinearInterpolator()
+                addUpdateListener { a ->
+                    val l = uniffi.n0te_ffi.presentLooks(tr, a.animatedFraction, forward, vertical)
+                    v.translationX = l[4] * v.width; v.translationY = l[5] * v.height
+                    v.scaleX = l[6]; v.scaleY = l[6]; v.alpha = l[7]
+                }
+                addListener(object : android.animation.AnimatorListenerAdapter() {
+                    override fun onAnimationEnd(animation: android.animation.Animator) {
+                        v.translationX = 0f; v.translationY = 0f; v.scaleX = 1f; v.scaleY = 1f; v.alpha = 1f
+                    }
+                })
+                start()
+            }
         }
 
         /** Shows slide [sheet] fitted (a board on its own, its content fitted); the view stays on it. */

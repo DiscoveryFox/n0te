@@ -156,6 +156,85 @@ pub fn stage(screen: Rect, slide: (f32, f32), fit: Fit, cluster: Cluster, hide: 
     if !row_fits || size(k_beside) > size(k_below) * 1.0001 { right } else { bottom }
 }
 
+/// How one slide gives way to the next while presenting (the settings' "Übergang").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Transition {
+    /// At once.
+    #[default]
+    None,
+    /// The new slide fades in over the old one.
+    Fade,
+    /// The slides move: the new one pushes the old one out (left to right, or top to bottom).
+    Slide,
+    /// The old one grows and fades, the new one comes from a little smaller.
+    Zoom,
+}
+
+impl Transition {
+    pub const ALL: [Transition; 4] = [Transition::None, Transition::Fade, Transition::Slide, Transition::Zoom];
+
+    /// The settings' word for it.
+    pub fn key(self) -> &'static str {
+        match self {
+            Transition::None => "none",
+            Transition::Fade => "fade",
+            Transition::Slide => "slide",
+            Transition::Zoom => "zoom",
+        }
+    }
+
+    /// From the settings' word (anything else, e.g. from a newer app: none).
+    pub fn from_key(s: &str) -> Transition {
+        Transition::ALL.into_iter().find(|t| t.key() == s).unwrap_or_default()
+    }
+}
+
+/// How a slide looks during a change: moved by `dx`, `dy` (shares of the screen), scaled by
+/// `scale` about its middle, `alpha` see-through (1: solid).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Look {
+    pub dx: f32,
+    pub dy: f32,
+    pub scale: f32,
+    pub alpha: f32,
+}
+
+impl Look {
+    /// As it is when no change runs.
+    pub const SHOWN: Look = Look { dx: 0.0, dy: 0.0, scale: 1.0, alpha: 1.0 };
+    pub const GONE: Look = Look { dx: 0.0, dy: 0.0, scale: 1.0, alpha: 0.0 };
+}
+
+/// Slow at the start and the end (smoothstep), `t` in 0…1.
+pub fn ease(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The old and the new slide at `t` of a change (0: it starts, 1: done). `forward`: to the
+/// next slide (it comes from the right, or from below with `vertical`); back: from the other
+/// side.
+pub fn looks(tr: Transition, t: f32, forward: bool, vertical: bool) -> (Look, Look) {
+    let e = ease(t);
+    if t >= 1.0 {
+        return (Look::GONE, Look::SHOWN);
+    }
+    let side = if forward { 1.0 } else { -1.0 };
+    match tr {
+        Transition::None => (Look::GONE, Look::SHOWN),
+        Transition::Fade => (Look { alpha: 1.0 - e, ..Look::SHOWN }, Look { alpha: e, ..Look::SHOWN }),
+        Transition::Slide => {
+            let (old, new) = (-side * e, side * (1.0 - e));
+            if vertical { (Look { dy: old, ..Look::SHOWN }, Look { dy: new, ..Look::SHOWN }) } else { (Look { dx: old, ..Look::SHOWN }, Look { dx: new, ..Look::SHOWN }) }
+        }
+        Transition::Zoom => {
+            // Forward: the old one comes towards you, the new one from behind; back: the other way.
+            let k = 0.14 * side;
+            (Look { scale: 1.0 + k * e, alpha: 1.0 - e, ..Look::SHOWN }, Look { scale: 1.0 - k * (1.0 - e), alpha: e, ..Look::SHOWN })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -303,5 +382,30 @@ mod tests {
         let st = stage(safe, (1600.0, 900.0), Fit::Stretch, CLUSTER, false);
         assert!(inside(st.slide, safe) && inside(st.controls, safe));
         assert!(close(st.slide.x0, 40.0));
+    }
+
+    #[test]
+    fn transitions_move_fade_and_zoom_the_two_slides() {
+        for tr in Transition::ALL {
+            assert_eq!(Transition::from_key(tr.key()), tr);
+            // Done: only the new one, as it is.
+            assert_eq!(looks(tr, 1.0, true, false), (Look::GONE, Look::SHOWN));
+        }
+        assert_eq!(Transition::from_key("wobble"), Transition::None);
+        assert_eq!(looks(Transition::None, 0.3, true, false), (Look::GONE, Look::SHOWN));
+        // Fading: halfway half and half.
+        let (o, n) = looks(Transition::Fade, 0.5, true, false);
+        assert!((o.alpha - 0.5).abs() < 1e-6 && (n.alpha - 0.5).abs() < 1e-6);
+        // Sliding forward: the new one comes from the right (from below upright), back from the left.
+        let (o, n) = looks(Transition::Slide, 0.0, true, false);
+        assert_eq!((o.dx, n.dx, n.dy), (0.0, 1.0, 0.0));
+        let (o, n) = looks(Transition::Slide, 0.5, true, false);
+        assert!((o.dx + 0.5).abs() < 1e-6 && (n.dx - 0.5).abs() < 1e-6, "both move together");
+        let (_, n) = looks(Transition::Slide, 0.0, false, true);
+        assert_eq!((n.dx, n.dy), (0.0, -1.0));
+        // Zooming forward: the old one grows, the new one starts smaller.
+        let (o, n) = looks(Transition::Zoom, 0.5, true, false);
+        assert!(o.scale > 1.0 && n.scale < 1.0 && o.alpha < 1.0 && n.alpha > 0.0);
+        assert!(ease(0.25) < 0.25 && ease(0.75) > 0.75 && ease(2.0) == 1.0);
     }
 }

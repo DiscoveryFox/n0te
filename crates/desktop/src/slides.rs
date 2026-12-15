@@ -53,11 +53,14 @@ pub struct Slides {
     /// swipe or a scroll past it turns to the next or previous slide.
     pull: (f32, f32),
     pull_at: Option<Instant>,
+    /// Presenting: a change of slide running (since when, forward) — the new slide comes in as
+    /// the settings' "Übergang" says.
+    pub change: Option<(Instant, bool)>,
 }
 
 impl Slides {
     fn new(present: bool, sheet: String, fit: Fit) -> Slides {
-        Slides { present, sheet, fit, menu: None, faded: false, woke: Instant::now(), stretch: Cell::new((1.0, 1.0)), controls: Cell::new(None), pull: (0.0, 0.0), pull_at: None }
+        Slides { present, sheet, fit, menu: None, faded: false, woke: Instant::now(), stretch: Cell::new((1.0, 1.0)), controls: Cell::new(None), pull: (0.0, 0.0), pull_at: None, change: None }
     }
 
     /// The controls were used: they show (again) and fade [`FADE`] later.
@@ -96,6 +99,10 @@ pub enum Msg {
     Fit(Fit),
     /// "Knöpfe ausblenden" on / off (kept in the settings).
     Hide(bool),
+    /// How a slide gives way to the next, how long (ms), top to bottom (kept in the settings).
+    Transition(present::Transition),
+    Duration(u32),
+    Vertical(bool),
     /// A menu of the presenting controls at its button (None: closed).
     Menu(Option<(Card, Rectangle)>),
     /// The pointer moved or a finger touched while presenting: faded controls come back.
@@ -370,6 +377,10 @@ pub fn presenting<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
         Some((w, h)) if fit == Fit::Stretch => pane = Stretched { content: pane, aspect: w / h, out: &sl.stretch }.into(),
         _ => sl.stretch.set((1.0, 1.0)),
     }
+    // A change of slide running: the new one comes in (moving, fading, growing).
+    if let Some(look) = change_look(app, sl) {
+        pane = Moving { content: pane, look }.into();
+    }
     let hide = app.settings.slides_hide;
     let taps = EdgeTaps { on_turn: Box::new(move |d| route(if d > 0 { Msg::Next } else { Msg::Prev })), wake: hide.then(|| route(Msg::Wake)), faded: sl.faded, mouse: !tablet };
     let stage = Stage {
@@ -392,6 +403,19 @@ pub fn presenting<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
         layers.push(widgets::popup(anchor, content).into());
     }
     Stack::with_children(layers).into()
+}
+
+/// How the new slide looks now, while a change runs (None: it shows as it is).
+fn change_look(app: &App, sl: &Slides) -> Option<present::Look> {
+    let (since, forward) = sl.change?;
+    let tr = present::Transition::from_key(&app.settings.slides_transition);
+    let t = since.elapsed().as_secs_f32() * 1000.0 / app.settings.slides_ms.max(1) as f32;
+    (tr != present::Transition::None && t < 1.0).then(|| present::looks(tr, t, forward, app.settings.slides_vertical).1)
+}
+
+/// Whether a change of slide is running in a pane (the frame clock runs meanwhile).
+pub fn changing(app: &App) -> bool {
+    matches!(&app.screen, Screen::Notebook(s) if s.panes.iter().any(|o| o.slides.as_ref().is_some_and(|sl| change_look(app, sl).is_some())))
 }
 
 /// The presenting controls as a row or a column (`upright`): ‹ n/N ›, the pen (picked again or
@@ -476,7 +500,45 @@ fn fit_card<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
     items.push(ui::divider());
     let hide = app.settings.slides_hide;
     items.push(ui::item(Glyph::Hand, tr("Knöpfe ausblenden"), Some(if hide { tr("AN") } else { tr("AUS") }), route(Msg::Hide(!hide))));
-    ui::menu(260.0, items)
+    items.push(ui::divider());
+    items.push(transition_choices(app, route));
+    ui::menu(300.0, items)
+}
+
+/// "Übergang" (none, fade, slide, zoom), how long, and the direction the slides go.
+fn transition_choices<'a>(app: &'a App, route: impl Fn(Msg) -> Message) -> Element<'a, Message> {
+    let now = present::Transition::from_key(&app.settings.slides_transition);
+    let mut kinds = row![].spacing(6);
+    for t in present::Transition::ALL {
+        kinds = kinds.push(container(ui::small_choice(transition_label(t), t == now).on_press(route(Msg::Transition(t)))).id(iced::widget::Id::from(format!("n0te-slides-transition-{}", t.key()))));
+    }
+    let mut col = column![theme::caption(tr("Übergang")), kinds.wrap().vertical_spacing(6)].spacing(6);
+    if now != present::Transition::None {
+        let ms = app.settings.slides_ms;
+        let mut speeds = row![].spacing(6);
+        for (v, label) in [(200, tr("Schnell")), (400, tr("Mittel")), (800, tr("Langsam"))] {
+            speeds = speeds.push(ui::small_choice(label, ms == v).on_press(route(Msg::Duration(v))));
+        }
+        col = col.push(speeds);
+    }
+    let vertical = app.settings.slides_vertical;
+    let dirs = row![
+        ui::small_choice(tr("Links → rechts"), !vertical).on_press(route(Msg::Vertical(false))),
+        ui::small_choice(tr("Oben → unten"), vertical).on_press(route(Msg::Vertical(true))),
+    ]
+    .spacing(6);
+    col = col.push(theme::caption(tr("Richtung"))).push(dirs);
+    container(col).padding([6, 16]).into()
+}
+
+/// A transition's name.
+pub fn transition_label(t: present::Transition) -> &'static str {
+    match t {
+        present::Transition::None => tr("Keiner"),
+        present::Transition::Fade => tr("Überblenden"),
+        present::Transition::Slide => tr("Schieben"),
+        present::Transition::Zoom => tr("Zoomen"),
+    }
 }
 
 /// The zoom menu's part for slide mode: on (editing, presenting) or off, side pages as slides,
@@ -500,6 +562,7 @@ pub fn menu_items<'a>(app: &'a App, o: &'a Open) -> Vec<Element<'a, Message>> {
     v.push(container(column![theme::caption(tr("Präsentieren: Folie anpassen")), fits.wrap().vertical_spacing(6)].spacing(6)).padding([6, 16]).into());
     let hide = app.settings.slides_hide;
     v.push(ui::item(Glyph::Hand, tr("Knöpfe ausblenden"), Some(if hide { tr("AN") } else { tr("AUS") }), sm(Msg::Hide(!hide))));
+    v.push(transition_choices(app, sm));
     v
 }
 
@@ -546,6 +609,18 @@ impl App {
             }
             Msg::Hide(on) => {
                 self.settings.slides_hide = on;
+                if self.persist_settings {
+                    self.settings.save();
+                }
+                Task::none()
+            }
+            Msg::Transition(_) | Msg::Duration(_) | Msg::Vertical(_) => {
+                match m {
+                    Msg::Transition(t) => self.settings.slides_transition = t.key().into(),
+                    Msg::Duration(ms) => self.settings.slides_ms = ms.clamp(100, 2000),
+                    Msg::Vertical(v) => self.settings.slides_vertical = v,
+                    _ => {}
+                }
                 if self.persist_settings {
                     self.settings.save();
                 }
@@ -620,6 +695,11 @@ impl App {
                     && to != at
                 {
                     self.show_slide(&s);
+                    // Presenting: the new slide comes in as the settings say.
+                    let animate = present::Transition::from_key(&self.settings.slides_transition) != present::Transition::None;
+                    if let Some(sl) = self.pane_mut().and_then(|o| o.slides.as_mut()).filter(|sl| sl.present && animate) {
+                        sl.change = Some((Instant::now(), to > at));
+                    }
                 }
                 Task::none()
             }
@@ -849,6 +929,65 @@ pub static SOFTWARE_STRETCH: AtomicBool = AtomicBool::new(false);
 /// undistorted when seen normally, the laser, hit tests, text boxes) works in its own
 /// coordinates; letters scale by the factor across only. The factors go to `out` for the pen,
 /// which comes in window coordinates ([`App::unstretch_pen`]).
+/// The new slide during a change: drawn moved (shares of the pane), scaled about its middle,
+/// and faded in from the presenting background (a veil over it).
+struct Moving<'a> {
+    content: Element<'a, Message>,
+    look: present::Look,
+}
+
+impl Moving<'_> {
+    fn transform(&self, b: Rectangle) -> Transformation {
+        let l = self.look;
+        let c = Point::new(b.x + b.width / 2.0, b.y + b.height / 2.0);
+        Transformation::translate(c.x + l.dx * b.width, c.y + l.dy * b.height) * Transformation::scale(l.scale) * Transformation::translate(-c.x, -c.y)
+    }
+}
+
+impl<'a> Widget<Message, Theme, iced::Renderer> for Moving<'a> {
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits)
+    }
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &iced::Renderer, operation: &mut dyn Operation) {
+        self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
+    }
+    fn update(&mut self, tree: &mut Tree, event: &Event, layout: Layout<'_>, cursor: mouse::Cursor, renderer: &iced::Renderer, clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, Message>, viewport: &Rectangle) {
+        self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
+    }
+    fn mouse_interaction(&self, tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle, renderer: &iced::Renderer) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+    }
+    fn draw(&self, tree: &Tree, renderer: &mut iced::Renderer, theme: &Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
+        use iced::advanced::Renderer as _;
+        let b = layout.bounds();
+        renderer.with_layer(b, |r| {
+            r.with_transformation(self.transform(b), |r| self.content.as_widget().draw(&tree.children[0], r, theme, style, layout, cursor, viewport));
+        });
+        let veil = 1.0 - self.look.alpha.clamp(0.0, 1.0);
+        if veil > 0.0 {
+            renderer.with_layer(b, |r| r.fill_quad(renderer::Quad { bounds: b, ..Default::default() }, theme::alpha(p().chrome, veil)));
+        }
+    }
+    fn overlay<'b>(&'b mut self, tree: &'b mut Tree, layout: Layout<'b>, renderer: &iced::Renderer, viewport: &Rectangle, translation: Vector) -> Option<overlay::Element<'b, Message, Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
+    }
+}
+
+impl<'a> From<Moving<'a>> for Element<'a, Message> {
+    fn from(w: Moving<'a>) -> Self {
+        Element::new(w)
+    }
+}
+
 struct Stretched<'a> {
     content: Element<'a, Message>,
     /// The slide's width / height.

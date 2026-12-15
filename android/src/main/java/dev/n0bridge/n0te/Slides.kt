@@ -60,6 +60,15 @@ object Slides {
     /** The fit chosen (kept in the settings; an unknown one fits whole, as core reads it). */
     val fit get() = Settings.str("slides_fit", "fit").takeIf { k -> fits.any { it.first == k } } ?: "fit"
 
+    /** How one slide gives way to the next while presenting: core present::Transition's keys and their names. */
+    val transitions = listOf("none" to "Keiner", "fade" to "Überblenden", "slide" to "Schieben", "zoom" to "Zoomen")
+    val transition get() = Settings.str("slides_transition", "none").takeIf { k -> transitions.any { it.first == k } } ?: "none"
+    /** How long a change takes (ms) and its choices. */
+    val speeds = listOf(200L to "Schnell", 400L to "Mittel", 800L to "Langsam")
+    val transitionMs get() = Settings.str("slides_ms", "400").toLongOrNull()?.coerceIn(100L, 2000L) ?: 400L
+    /** The slides go top to bottom (else left to right). */
+    val vertical get() = Settings.str("slides_vertical", "0") == "1"
+
     /** "Knöpfe ausblenden": the controls fade after [FADE_MS]. */
     val hide get() = Settings.slidesHide
     const val FADE_MS = 3000L
@@ -288,6 +297,30 @@ private fun Rule(upright: Boolean) {
 private fun Round(g: Glyph, selected: Boolean, enabled: Boolean, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
     Box(Modifier.size(38.dp).clip(RoundedCornerShape(19.dp)).then(if (selected) Modifier.background(Ui.Chalk) else Modifier).toolTap(enabled = enabled, onLongClick = onLongClick, onClick = onClick), contentAlignment = Alignment.Center) {
         GlyphIcon(g, if (selected) Ui.Black else if (enabled) Ui.Chalk else Ui.Muted.copy(alpha = 0.5f), 20.dp)
+    }
+}
+
+/** The zoom menu's "Übergang" (none, fade, slide, zoom), how long, and the direction the slides go. */
+@Composable
+fun TransitionChips(onChange: () -> Unit) {
+    Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Caption("Übergang")
+        ChipRow(Slides.transitions.map { it.first to it.second }, Slides.transition) { Settings.set("slides_transition", it); onChange() }
+        if (Slides.transition != "none") ChipRow(Slides.speeds.map { it.first.toString() to it.second }, Slides.transitionMs.toString()) { Settings.set("slides_ms", it); onChange() }
+        Caption("Richtung")
+        ChipRow(listOf("0" to "Links → rechts", "1" to "Oben → unten"), if (Slides.vertical) "1" else "0") { Settings.set("slides_vertical", it); onChange() }
+    }
+}
+
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun ChipRow(items: List<Pair<String, String>>, now: String, pick: (String) -> Unit) {
+    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        for ((key, name) in items) {
+            val on = key == now
+            Text(name, color = if (on) Ui.Black else Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.metaFont,
+                modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(if (on) Ui.Chalk else Ui.Elevated).clickable { pick(key) }.padding(horizontal = 10.dp, vertical = 8.dp))
+        }
     }
 }
 
