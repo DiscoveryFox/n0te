@@ -37,6 +37,8 @@ pub enum Section {
     Text,
     /// "Leiste anpassen" (bar_editor.rs).
     Toolbar,
+    /// The web pane: search engine, start page, links, dark pages, tabs, data (pkg B).
+    Browser,
     /// Desktop only (Android follows the system).
     Language,
     /// Windows only (the updater).
@@ -61,6 +63,7 @@ impl Section {
             Section::Paper => tr("Papier"),
             Section::Text => tr("Text & Formeln"),
             Section::Toolbar => tr("Werkzeugleiste"),
+            Section::Browser => "Browser",
             Section::Language => tr("Sprache"),
             Section::Updates => tr("Updates"),
             Section::Diagnose => tr("Diagnose"),
@@ -73,7 +76,7 @@ impl Section {
 /// The sections this program shows.
 pub fn sections() -> Vec<Section> {
     use Section::*;
-    let mut v = vec![Design, Devices, Cloud, Input, Pages, Paper, Text, Toolbar, Language];
+    let mut v = vec![Design, Devices, Cloud, Input, Pages, Paper, Text, Toolbar, Browser, Language];
     if crate::updater::supported() {
         v.push(Updates);
     }
@@ -87,6 +90,17 @@ pub fn sections() -> Vec<Section> {
 pub struct Page {
     pub section: Section,
     pub ai: bool,
+    /// Browser: the start page being typed ("Eigene Adresse" chosen; None: the one kept shows).
+    pub web_home: Option<String>,
+    /// Browser: what is asked before it goes ("Verlauf löschen?", "Cookies … löschen?").
+    pub web_clear: Option<WebClear>,
+}
+
+/// What Einstellungen › Browser clears (after asking).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebClear {
+    History,
+    Cookies,
 }
 
 /// The settings screen's own messages (the settings themselves use the app's messages).
@@ -112,6 +126,20 @@ pub enum Msg {
     /// The page's paper under a cut-out / under "Als Bild".
     SnipPaper(bool),
     PicturePaper(bool),
+    // pkg B: Einstellungen › Browser
+    WebEngine(n0te_core::browser::Engine),
+    /// The start page: the search's page (false) or one's own address (true).
+    WebHomeOwn(bool),
+    WebHomeTyped(String),
+    /// Enter in the start page's field: kept when it is an address.
+    WebHomeSave,
+    WebDesktop(bool),
+    WebDark(bool),
+    WebRestore(bool),
+    WebGuestsType(bool),
+    /// Asks before clearing (None: the question closes), then clears.
+    WebClear(Option<WebClear>),
+    WebCleared(WebClear),
 }
 
 /// The scrolling column of the open section.
@@ -128,6 +156,8 @@ fn save(app: &App) {
 fn close(app: &mut App) {
     app.show_settings = false;
     app.settings_page.ai = false;
+    app.settings_page.web_home = None;
+    app.settings_page.web_clear = None;
     app.size_text = None;
 }
 
@@ -188,6 +218,66 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             app.settings.picture_paper = on;
             save(app);
         }
+        m => return web_update(app, m),
+    }
+    Task::none()
+}
+
+/// Einstellungen › Browser's messages (pkg B).
+fn web_update(app: &mut App, m: Msg) -> Task<Message> {
+    let mut apply = false;
+    match m {
+        Msg::WebEngine(e) => app.settings.web_engine = e,
+        Msg::WebHomeOwn(own) => {
+            app.settings_page.web_home = own.then(|| app.settings.web_home.clone());
+            if !own {
+                app.settings.web_home.clear();
+            }
+        }
+        Msg::WebHomeTyped(t) => app.settings_page.web_home = Some(t),
+        Msg::WebHomeSave => {
+            let typed = app.settings_page.web_home.clone().unwrap_or_default();
+            match n0te_core::browser::home_page(&typed) {
+                Some(u) => {
+                    app.settings_page.web_home = Some(u.clone());
+                    app.settings.web_home = u;
+                    app.say(tr("Startseite gespeichert").to_string());
+                }
+                None => app.say(tr("Keine Webadresse").to_string()),
+            }
+        }
+        Msg::WebDesktop(on) => {
+            app.settings.web_desktop = on;
+            apply = true;
+        }
+        Msg::WebDark(on) => {
+            app.settings.web_dark = on;
+            apply = true;
+        }
+        Msg::WebRestore(on) => app.settings.web_restore = on,
+        Msg::WebGuestsType(on) => app.settings.web_guests_type = on,
+        Msg::WebClear(what) => {
+            app.settings_page.web_clear = what;
+            return Task::none();
+        }
+        Msg::WebCleared(what) => {
+            app.settings_page.web_clear = None;
+            match what {
+                WebClear::History => {
+                    app.settings.web_history.clear();
+                    app.say(tr("Verlauf gelöscht").to_string());
+                }
+                WebClear::Cookies => {
+                    crate::web::clear_data(app.persist_settings.then(crate::web::data_dir));
+                    app.say(tr("Cookies und Anmeldungen gelöscht").to_string());
+                }
+            }
+        }
+        _ => return Task::none(),
+    }
+    save(app);
+    if apply {
+        app.web_apply_prefs();
     }
     Task::none()
 }
@@ -201,6 +291,8 @@ pub fn escape(app: &mut App) -> Task<Message> {
         app.design_deleting = None;
     } else if app.settings_page.ai {
         app.settings_page.ai = false;
+    } else if app.settings_page.web_clear.is_some() {
+        app.settings_page.web_clear = None;
     } else {
         close(app);
     }
@@ -248,6 +340,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
             None => screen,
         },
         (None, None) if app.settings_page.ai => ui::modal(screen, ai_dialog(), msg(Msg::Ai(false))),
+        (None, None) if app.settings_page.web_clear.is_some() => ui::modal(screen, web_clear_dialog(app.settings_page.web_clear.unwrap_or(WebClear::History)), msg(Msg::WebClear(None))),
         _ => screen,
     }
 }
@@ -511,7 +604,6 @@ fn section(app: &App, sec: Section) -> Vec<Element<'_, Message>> {
                 None,
                 column![
                     toggle(tr("Inhaltsverzeichnis von PDFs übernehmen"), Some(tr("Beim Import werden Kapitel zu Gruppen, einseitige Kapitel zu Seitentiteln")), st.pdf_chapters, Message::PdfChapters(!st.pdf_chapters)),
-                    toggle(tr("Links in PDFs daneben öffnen"), Some(tr("Eine Seite des Notizbuchs oder eine Webseite, auf die ein Link zeigt, erscheint im Splitscreen daneben (aus: hier bzw. im Browser)")), st.links_beside, Message::LinksBeside(!st.links_beside)),
                     toggle(tr("Mehr als zwei Bereiche"), Some(tr("Im Splitscreen bis zu vier: ⧉ → „Bereich teilen“ teilt den aktiven nebeneinander oder untereinander")), st.many_panes, Message::ManyPanes(!st.many_panes)),
                 ],
             ),
@@ -544,6 +636,7 @@ fn section(app: &App, sec: Section) -> Vec<Element<'_, Message>> {
             }
             vec![card(tr("Text & Formeln"), None, col), crate::formula_ui::card(app)]
         }
+        Section::Browser => browser(app),
         Section::Toolbar => vec![card(
             tr("Leiste anpassen"),
             Some(tr("Welche Knöpfe die Leiste oben zeigt und in welcher Reihenfolge, eine oder zwei Leisten. Im Notizbuch: Rechtsklick auf eine freie Stelle der Leiste (oder einen Finger darauf halten)")),
@@ -563,6 +656,81 @@ fn section(app: &App, sec: Section) -> Vec<Element<'_, Message>> {
         Section::News => news(),
         Section::About => vec![about()],
     }
+}
+
+/// Einstellungen › Browser (pkg B), as on the tablet.
+fn browser(app: &App) -> Vec<Element<'_, Message>> {
+    use n0te_core::browser::Engine;
+    let st = &app.settings;
+    let engines = choices(Engine::ALL.iter().map(|e| (e.name(), st.web_engine == *e, msg(Msg::WebEngine(*e)))).collect());
+    let own = app.settings_page.web_home.is_some() || !st.web_home.is_empty();
+    let mut home = column![choices(vec![(tr("Die Suchseite"), !own, msg(Msg::WebHomeOwn(false))), (tr("Eigene Adresse"), own, msg(Msg::WebHomeOwn(true)))])];
+    if own {
+        let typed = app.settings_page.web_home.clone().unwrap_or_else(|| st.web_home.clone());
+        let field = text_input("https://…", &typed).id(iced::widget::Id::new("n0te-settings-web-home")).on_input(|t| msg(Msg::WebHomeTyped(t))).on_submit(msg(Msg::WebHomeSave)).size(14).padding([8, 12]).style(theme::field);
+        let keep = ui::btn(tr("Speichern"), Kind::Secondary).on_press(msg(Msg::WebHomeSave));
+        home = home.push(container(row![field, keep].spacing(8).align_y(Alignment::Center)).padding([4, 16]));
+    }
+    // Only where it changes anything: the iPad's engine (Linux' and Windows' are desktop browsers).
+    let desktop: Element<'_, Message> = if cfg!(target_os = "ios") {
+        toggle(tr("Desktop-Version anfordern"), Some(tr("Webseiten kommen wie auf einem Computer, nicht in der Handy-Ansicht")), st.web_desktop, msg(Msg::WebDesktop(!st.web_desktop)))
+    } else {
+        Space::new().into()
+    };
+    let dark_note = if cfg!(windows) {
+        tr("In dunklen Designs: Seiten, die es können, kommen dunkel, die anderen werden abgedunkelt")
+    } else {
+        tr("In dunklen Designs: Seiten, die eine dunkle Ansicht haben, zeigen sie")
+    };
+    let data = column![
+        button(row![text(tr("Verlauf löschen")).size(15).color(p().text).width(Length::Fill), text(trf("{} Seiten", &[&st.web_history.len()])).size(12).color(p().muted)].align_y(Alignment::Center))
+            .padding([11, 16])
+            .width(Length::Fill)
+            .on_press(msg(Msg::WebClear(Some(WebClear::History))))
+            .style(ui::item_style(false)),
+        button(column![text(tr("Cookies & Anmeldungen löschen")).size(15).color(p().text), text(tr("Webseiten melden dich ab und vergessen, was sie gespeichert haben")).size(12).color(p().muted)])
+            .padding([11, 16])
+            .width(Length::Fill)
+            .on_press(msg(Msg::WebClear(Some(WebClear::Cookies))))
+            .style(ui::item_style(false)),
+    ];
+    vec![
+        card(tr("Suchmaschine"), Some(tr("Womit die Adressleiste sucht, was keine Adresse ist")), engines),
+        card(tr("Startseite"), Some(tr("Was „+ → Browser“ und ein neuer Tab zeigen")), home),
+        card(
+            tr("Links aus Notizen und PDFs"),
+            Some(tr("Eine Webseite (oder Seite des Notizbuchs), auf die ein Link zeigt: im Splitscreen daneben oder im Browser des Systems (Seiten: die Ansicht springt hin)")),
+            choices(vec![(tr("Daneben in n0te"), st.links_beside, Message::LinksBeside(true)), (tr("Im Browser des Systems"), !st.links_beside, Message::LinksBeside(false))]),
+        ),
+        card(
+            tr("Webseiten"),
+            None,
+            column![
+                desktop,
+                toggle(tr("Webseiten dunkel"), Some(dark_note), st.web_dark, msg(Msg::WebDark(!st.web_dark))),
+                toggle(tr("Tabs wiederherstellen"), Some(tr("„+ → Browser“ öffnet die Tabs von zuletzt")), st.web_restore, msg(Msg::WebRestore(!st.web_restore))),
+                toggle(tr("Gäste dürfen tippen"), Some(tr("So beginnt das Teilen einer Seite: Gäste mit Schreibrecht tippen in Felder der Seite")), st.web_guests_type, msg(Msg::WebGuestsType(!st.web_guests_type))),
+            ],
+        ),
+        card(tr("Daten"), Some(tr("Lesezeichen und Zoom bleiben")), data),
+    ]
+}
+
+/// "Verlauf löschen?" / "Cookies & Anmeldungen löschen?" before it goes.
+fn web_clear_dialog<'a>(what: WebClear) -> Element<'a, Message> {
+    let (title, body) = match what {
+        WebClear::History => (tr("Verlauf löschen?"), tr("Die Liste der besuchten Seiten auf diesem Gerät geht. Lesezeichen bleiben.")),
+        WebClear::Cookies => (tr("Cookies & Anmeldungen löschen?"), tr("Webseiten melden dich ab und vergessen, was sie auf diesem Gerät gespeichert haben.")),
+    };
+    ui::dialog(
+        440.0,
+        column![
+            heading(title, 22.0),
+            text(body).size(14).line_height(LineHeight::Absolute(20.0.into())).color(p().muted),
+            foot(ui::btn(tr("Abbrechen"), Kind::Quiet).on_press(msg(Msg::WebClear(None))).into(), vec![container(ui::btn(tr("Löschen"), Kind::Danger).on_press(msg(Msg::WebCleared(what)))).id(iced::widget::Id::new("n0te-settings-web-clear-ok")).into()]),
+        ]
+        .spacing(12),
+    )
 }
 
 fn language_name(v: &str) -> &'static str {

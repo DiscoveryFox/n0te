@@ -4740,6 +4740,10 @@ impl App {
             _ => {}
         }
         if let Key::Named(Named::Escape) = key.as_ref() {
+            // The web pane's menu, list, address bar or find bar (pkg B).
+            if self.web_escape() {
+                return Task::none();
+            }
             if self.editing.is_some() {
                 self.finish_text();
                 return Task::none();

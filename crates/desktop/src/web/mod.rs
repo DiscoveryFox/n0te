@@ -154,6 +154,9 @@ pub struct State {
     pub new_tabs: Vec<String>,
     /// The engine stopped working (why).
     pub failed: Option<String>,
+    /// "Auf der Seite suchen": the match shown and how many there are (1-based; (0, 0): none),
+    /// as the engine last answered (None: no search yet).
+    pub find: Option<(u32, u32)>,
 }
 
 pub(crate) type Shared = Arc<Mutex<State>>;
@@ -178,6 +181,18 @@ pub(crate) enum Command {
     /// keeps its focus: a guest may still type into it).
     Focus(bool),
     Close,
+    // pkg B
+    /// The page's zoom (1.0: 100 %).
+    Zoom(f32),
+    /// "Auf der Seite suchen": `text` anew (0), the next match (1) or the one before (-1); ""
+    /// ends the search. The answer comes as [`State::find`].
+    Find(String, i32),
+    /// Pages dark (those that have a dark look; Windows darkens the others too).
+    Dark(bool),
+    /// The desktop version of pages (the iPad: Safari on a Mac; the other engines are desktop
+    /// browsers already).
+    #[cfg_attr(not(target_os = "ios"), allow(dead_code))]
+    Desktop(bool),
 }
 
 /// A platform's engine for one page: takes commands (from any thread), tells through the
@@ -232,6 +247,10 @@ pub struct WebView {
     /// The last press on the page was a guest's (its focus is theirs: a field it focused takes
     /// their typing, the owner's on-screen keyboard stays away).
     guest_pressed: AtomicBool,
+    /// The zoom set last (%) and the host it was set for (pkg B: each host keeps its own).
+    zoom: Mutex<(String, u32)>,
+    /// The desktop version was asked for (this tab).
+    desktop: AtomicBool,
 }
 
 /// A press, a release, a key or text: what makes a page's request the person's own.
@@ -299,7 +318,15 @@ impl WebView {
         }
         let shared: Shared = Arc::new(Mutex::new(State { url: url.trim().to_string(), title: url.trim().to_string(), loading: true, ..State::default() }));
         let engine = platform_open(url.trim(), opts, shared.clone())?;
-        Ok(WebView { shared, engine, size: Mutex::new((opts.width, opts.height, opts.scale)), gestures: Mutex::new((None, None)), guest_pressed: AtomicBool::new(false) })
+        Ok(WebView {
+            shared,
+            engine,
+            size: Mutex::new((opts.width, opts.height, opts.scale)),
+            gestures: Mutex::new((None, None)),
+            guest_pressed: AtomicBool::new(false),
+            zoom: Mutex::new((String::new(), 100)),
+            desktop: AtomicBool::new(false),
+        })
     }
 
     /// Everything the engine said last.
@@ -431,6 +458,49 @@ impl WebView {
         std::mem::take(&mut lock(&self.shared).new_tabs)
     }
 
+    // --- pkg B: zoom, find, dark pages, the desktop version ---------------------------------
+
+    /// Shows the page at `zoom` % (for host `host`: the pane sets each host's own once it is
+    /// there); the same again does nothing.
+    pub fn set_zoom(&self, host: &str, zoom: u32) {
+        let mut z = self.zoom.lock().unwrap_or_else(|p| p.into_inner());
+        let zoom = zoom.clamp(n0te_core::browser::ZOOMS[0], n0te_core::browser::ZOOMS[n0te_core::browser::ZOOMS.len() - 1]);
+        if z.1 != zoom {
+            self.engine.send(Command::Zoom(zoom as f32 / 100.0));
+        }
+        *z = (host.to_string(), zoom);
+    }
+
+    /// The zoom (%) and the host it was set for.
+    pub fn zoom(&self) -> (String, u32) {
+        self.zoom.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// "Auf der Seite suchen": `text` anew (`step` 0), the next match (1), the one before (-1);
+    /// "" ends it (the marking goes). The answer: [`State::find`].
+    pub fn find(&self, text: &str, step: i32) {
+        if text.is_empty() {
+            lock(&self.shared).find = None;
+        }
+        self.engine.send(Command::Find(text.chars().take(200).collect(), step.signum()));
+    }
+
+    /// Pages dark (in a dark design, with Einstellungen › Browser › Webseiten dunkel).
+    pub fn set_dark(&self, on: bool) {
+        self.engine.send(Command::Dark(on));
+    }
+
+    /// The desktop version of this page (reloads it when it changes).
+    pub fn set_desktop(&self, on: bool) {
+        if self.desktop.swap(on, Ordering::Relaxed) != on {
+            self.engine.send(Command::Desktop(on));
+        }
+    }
+
+    pub fn desktop(&self) -> bool {
+        self.desktop.load(Ordering::Relaxed)
+    }
+
     /// Waits (at most `timeout`) until `done` is true of the state (tests, and nothing else).
     pub fn wait_until(&self, timeout: Duration, done: impl Fn(&State) -> bool) -> bool {
         let end = Instant::now() + timeout;
@@ -470,6 +540,76 @@ fn platform_open(url: &str, opts: &Options, shared: Shared) -> Result<Box<dyn En
 #[cfg(not(any(target_os = "linux", windows, target_os = "ios")))]
 fn platform_open(_url: &str, _opts: &Options, _shared: Shared) -> Result<Box<dyn Engine>, String> {
     Err(crate::i18n::tr("Auf diesem System kann n0te keine Webseiten zeigen").to_string())
+}
+
+// --- pkg B: finding on the page, clearing the data -----------------------------------------------
+
+/// "Auf der Seite suchen" in the page (on Linux in n0te's own world, apart from the page's
+/// scripts): `(text, step)` → "n/m". Finds `text` in the page's visible text (any case; at most
+/// 1000 matches) and selects match n, scrolled into view: for a new search (`step` 0) the first
+/// one at or below the top of the view, else the one after (1) or before (-1) the match selected
+/// now. Its script keeps nothing between calls (WebKit's worlds of a name don't last from one
+/// call to the next): the match shown is noted on the page's root element (`data-n0te-find`),
+/// else the selection says where it is. "" ends it (the selection and the note go).
+pub(crate) const FIND_JS: &str = r#"(function(q,step){
+var w=window,d=document,sel=w.getSelection(),root=d.documentElement,A='data-n0te-find';
+if(!q){if(sel){sel.removeAllRanges();}if(root){root.removeAttribute(A);}return '0/0';}
+var r=[],lq=q.toLowerCase();
+var tw=d.createTreeWalker(d.body||d.documentElement,NodeFilter.SHOW_TEXT,{acceptNode:function(n){var p=n.parentElement;return !p||/^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(p.tagName)?NodeFilter.FILTER_REJECT:NodeFilter.FILTER_ACCEPT;}});
+var n;while((n=tw.nextNode())&&r.length<1000){var t=n.data.toLowerCase();if(t.length!==n.data.length){continue;}var at=0,k;
+while((k=t.indexOf(lq,at))>=0&&r.length<1000){try{var g=d.createRange();g.setStart(n,k);g.setEnd(n,k+q.length);if(g.getClientRects().length){r.push(g);}}catch(e){}at=k+Math.max(1,lq.length);}}
+if(!r.length){if(sel){sel.removeAllRanges();}if(root){root.removeAttribute(A);}return '0/0';}
+var cur=-1,j,note=root?root.getAttribute(A):null;
+if(step!==0&&note){var bar=note.indexOf('|'),ni=parseInt(note.slice(0,bar),10);if(bar>0&&note.slice(bar+1)===q&&ni>=0&&ni<r.length){cur=ni;}}
+if(step!==0&&cur<0&&sel&&sel.rangeCount){var s=sel.getRangeAt(0);for(j=0;j<r.length;j++){try{if(r[j].isPointInRange(s.startContainer,s.startOffset)&&r[j].isPointInRange(s.endContainer,s.endOffset)){cur=j;break;}}catch(e){}}}
+var i=0;
+if(cur>=0){i=(cur+step+r.length)%r.length;}else{for(j=0;j<r.length;j++){if(r[j].getBoundingClientRect().bottom>=0){i=j;break;}}}
+var m=r[i];if(sel){sel.removeAllRanges();sel.addRange(m);}if(root){root.setAttribute(A,i+'|'+q);}
+var b=m.getBoundingClientRect();if(b.top<0||b.bottom>w.innerHeight||b.left<0||b.right>w.innerWidth){var e=m.startContainer.parentElement;if(e&&e.scrollIntoView){e.scrollIntoView({block:'center',inline:'nearest'});}}
+return (i+1)+'/'+r.length;})"#;
+
+/// The call of [`FIND_JS`] for `text` and `step`.
+#[cfg_attr(not(any(target_os = "linux", windows, target_os = "ios")), allow(dead_code))]
+pub(crate) fn find_script(text: &str, step: i32) -> String {
+    let q = serde_json::to_string(text).unwrap_or_else(|_| "\"\"".into());
+    format!("{FIND_JS}({q},{})", step.signum())
+}
+
+/// The search's answer ("n/m") as the page's state; a wake for the app.
+#[cfg_attr(not(any(target_os = "linux", windows, target_os = "ios")), allow(dead_code))]
+pub(crate) fn found(shared: &Shared, answer: &str) {
+    let mut parts = answer.trim().trim_matches('"').split('/');
+    let (Some(Ok(n)), Some(Ok(m))) = (parts.next().map(str::parse::<u32>), parts.next().map(str::parse::<u32>)) else { return };
+    lock(shared).find = Some((n.min(m), m));
+    wake();
+}
+
+/// "Cookies & Anmeldungen löschen": what pages kept in `dir` (cookies, logins, storage, the
+/// cache) goes, through the engine while pages are open, else from the disk. None: nothing is
+/// kept anywhere (tests).
+pub fn clear_data(dir: Option<PathBuf>) {
+    let Some(dir) = dir else { return };
+    platform_clear(dir);
+}
+
+#[cfg(target_os = "linux")]
+fn platform_clear(dir: PathBuf) {
+    linux::clear(dir);
+}
+
+#[cfg(windows)]
+fn platform_clear(dir: PathBuf) {
+    windows::clear(dir);
+}
+
+#[cfg(target_os = "ios")]
+fn platform_clear(_dir: PathBuf) {
+    ios::clear();
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "ios")))]
+fn platform_clear(dir: PathBuf) {
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 // --- telling the app ----------------------------------------------------------------------------
@@ -592,6 +732,19 @@ mod tests {
         assert_eq!(&part[..4], &[1, 2, 3, 255]);
         assert!(f.crop(4, 0, 2, 2).is_none());
         assert!(f.jpeg(2, 80).is_some_and(|j| j.starts_with(&[0xff, 0xd8])));
+    }
+
+    #[test]
+    fn the_search_in_the_page_answers_n_of_m() {
+        let shared: Shared = Arc::new(Mutex::new(State::default()));
+        found(&shared, "\"2/7\"");
+        assert_eq!(lock(&shared).find, Some((2, 7)));
+        found(&shared, "0/0");
+        assert_eq!(lock(&shared).find, Some((0, 0)));
+        found(&shared, "nonsense");
+        assert_eq!(lock(&shared).find, Some((0, 0)), "unchanged");
+        let js = find_script("a\"b</script>", 5);
+        assert!(js.ends_with(r#"("a\"b</script>",1)"#), "{js}");
     }
 
     #[test]
