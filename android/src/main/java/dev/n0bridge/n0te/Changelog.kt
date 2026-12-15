@@ -11,6 +11,11 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("0.49.2", "15. Dez. 2026", "Browser über „+“", listOf(
+            "„+“ → Browser: eine Webseite neben dem Notizbuch, auf der Suchseite, die Adressleiste gleich zum Tippen bereit; ist schon eine Seite offen, ein neuer Tab",
+            "Adressleiste antippen und eintippen: eine Webadresse, einen Namen wie „wikipedia.org“ oder einfach Suchbegriffe (Google). Darunter die zuletzt besuchten Seiten, die passen",
+            "„+“ im Browser öffnet einen neuen, leeren Tab zum Tippen statt die Seite noch einmal; „Link kopieren“ steckt jetzt im Kamera-Menü",
+        )),
         Entry("0.49.1", "15. Dez. 2026", "Export mit Vorschau", listOf(
             "„Seiten wählen …“ beim Export zeigt jede Seite und jedes Seitenblatt als Bild (Nummer in der Ecke, gewählte umrandet) statt als Kästchen",
             "Darunter die Vorschau des PDFs: die gewählten Seiten in der Reihenfolge des PDFs als Bilder, wie viele und welche Formate – wächst mit jedem Antippen",

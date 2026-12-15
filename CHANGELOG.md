@@ -6,6 +6,26 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [0.49.2] - 2026-12-15
+
+A browser of its own: open it from "+", type addresses and searches, new tabs start empty.
+
+### Added
+
+- "+" → Browser (tablet, n0te Laptop and n0te Tablet): a web page beside the notebook at the
+  search's page, the address bar ready for typing; with a page already open, a new tab.
+- The address bar takes what you type: a web address, a host ("wikipedia.org",
+  "de.wikipedia.org/wiki/Rust", "localhost:8080") or anything else as a Google search. Only
+  web pages ever open there ("file:", "javascript:" … are searched for, not opened). Under the
+  bar the pages you visited lately that fit what you type; a tap goes there.
+
+### Changed
+
+- "+" in the browser opens a new tab at the search's page, ready for typing, instead of the page
+  once more.
+- A tap on the address opens it for typing; "Link kopieren" is in the camera menu ("In die
+  Notizen").
+
 ## [0.49.1] - 2026-12-15
 
 Picking pages to export shows them.

@@ -426,6 +426,7 @@ its changes (from [CHANGELOG.md](CHANGELOG.md)) and has these files:
 
 | Version | Date | Highlights |
 |---|---|---|
+| [0.49.2](https://github.com/DiscoveryFox/n0te/releases/tag/v0.49.2) | 2026-12-15 | Browser from "+", an address bar for addresses and searches with recent pages, new tabs ready for typing |
 | [0.49.1](https://github.com/DiscoveryFox/n0te/releases/tag/v0.49.1) | 2026-12-15 | Picking pages to export shows them as pictures, with a preview of the PDF |
 | [0.49.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.49.0) | 2026-12-15 | Guests counted only with the notebook open, "Geteilt mit mir" and invites for one person, a shared browser that keeps up (guests type, tabs), own pen and highlighter inks with a new colour menu, turned pictures in one piece, PDF import anywhere, export preview, up to four panes, "Senden" to any device's clipboard |
 | [0.48.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.48.0) | 2026-12-08 | A bar you arrange yourself, presenting as large as the screen allows (fit, width, height, fill, stretch), the laser your way, following in the guests menu, the Geodreieck at a typed angle, web pages beside the notebook on every device and shared live with guests |
