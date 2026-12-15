@@ -52,8 +52,9 @@ fn event_json(e: &Event) -> Option<String> {
         Event::LaserLook { device, notebook, who, colour, size, trail } => json!({ "t": "laser_look", "device": device, "notebook": notebook, "who": who, "colour": colour, "size": size, "trail": trail }),
         Event::OpenRequest { device, notebook } => json!({ "t": "open", "device": device, "notebook": notebook }),
         Event::FollowRequest { device, on } => json!({ "t": "follow", "device": device, "on": on }),
-        Event::GuestJoined { invite, notebook, name, device } => json!({ "t": "guest", "invite": invite, "notebook": notebook, "name": name, "device": device, "on": true }),
-        Event::GuestLeft { invite, notebook, device } => json!({ "t": "guest", "invite": invite, "notebook": notebook, "device": device, "on": false }),
+        Event::GuestJoined { invite, notebook, name, device, quiet } => json!({ "t": "guest", "invite": invite, "notebook": notebook, "name": name, "device": device, "on": true, "quiet": quiet }),
+        Event::GuestLeft { invite, notebook, device, quiet } => json!({ "t": "guest", "invite": invite, "notebook": notebook, "device": device, "on": false, "quiet": quiet }),
+        Event::GuestsChanged => json!({ "t": "guests" }),
         Event::RoleChanged { notebook, write } => json!({ "t": "role", "notebook": notebook, "write": write }),
         Event::AccessRevoked { notebook } => json!({ "t": "revoked", "notebook": notebook }),
         Event::HostOnline { notebook, online } => json!({ "t": "host", "notebook": notebook, "on": online }),
@@ -184,8 +185,8 @@ fn describe(e: &Event) -> Option<String> {
         Event::DeviceOnline { device } => format!("verbunden: {} ({})", device.name, short(&device.id)),
         Event::DeviceOffline { id } => format!("getrennt: {}", short(id)),
         Event::Paired { device } => format!("gekoppelt: {} ({})", device.name, short(&device.id)),
-        Event::GuestJoined { notebook, name, .. } => format!("Gast verbunden: {name} → {notebook}"),
-        Event::GuestLeft { notebook, .. } => format!("Gast getrennt: {notebook}"),
+        Event::GuestJoined { notebook, name, .. } => format!("Gast im Notizbuch: {name} → {notebook}"),
+        Event::GuestLeft { notebook, .. } => format!("Gast nicht mehr im Notizbuch: {notebook}"),
         Event::RoleChanged { notebook, write } => format!("Rechte geändert: {notebook} → {}", if *write { "lesen & schreiben" } else { "nur lesen" }),
         Event::GuestWaiting { name, notebook, device, on: true, .. } => format!("{name} wartet auf Einlass in {notebook} (n0te-sync admit {device})"),
         Event::GuestWaiting { name, on: false, .. } => format!("{name} wartet nicht mehr"),
@@ -318,18 +319,32 @@ fn serve(engine: &Engine, conn: Stream) -> std::io::Result<()> {
     writeln!(w, "{reply}")
 }
 
+/// How often a GUI session hears from the service when nothing happens (`{"t":"beat"}`): an app
+/// that hears nothing for much longer connects again.
+pub const SESSION_BEAT: Duration = Duration::from_secs(5);
+
 /// A GUI session: the app sends live commands (one JSON array per line, no replies) and gets
-/// every engine event as a JSON line, until either side closes.
+/// every engine event as a JSON line, until either side closes. `["open", nb…]` says which
+/// notebooks this app has open (all of them each time; forgotten when the session ends).
 fn session(engine: &Engine, conn: Stream, reader: BufReader<Stream>) -> std::io::Result<()> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let app = format!("app-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     let (tx, rx) = mpsc::channel::<String>();
     if let Some(subs) = SUBS.get() {
         subs.lock().expect("subs").push(tx.clone());
     }
     // A hello with this device's id, so the app can tell its own echo apart.
-    let _ = tx.send(serde_json::json!({ "t": "hello", "node": engine.node_id() }).to_string());
+    // ("beats": this service beats and takes `open-notebooks`, from 0.49 on.)
+    let _ = tx.send(serde_json::json!({ "t": "hello", "node": engine.node_id(), "beats": true }).to_string());
     let mut w = conn.try_clone()?;
     let writer = std::thread::spawn(move || {
-        for line in rx {
+        let beat = serde_json::json!({ "t": "beat" }).to_string();
+        loop {
+            let line = match rx.recv_timeout(SESSION_BEAT) {
+                Ok(line) => line,
+                Err(mpsc::RecvTimeoutError::Timeout) => beat.clone(),
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
             if writeln!(w, "{line}").is_err() {
                 break;
             }
@@ -338,10 +353,15 @@ fn session(engine: &Engine, conn: Stream, reader: BufReader<Stream>) -> std::io:
     for line in reader.lines() {
         let Ok(line) = line else { break };
         let args: Vec<String> = serde_json::from_str(&line).unwrap_or_default();
+        if args.first().map(String::as_str) == Some("open-notebooks") {
+            engine.set_open(&app, &args[1..]);
+            continue;
+        }
         if let Err(err) = dispatch(engine, &args) {
             let _ = tx.send(serde_json::json!({ "t": "error", "message": err }).to_string());
         }
     }
+    engine.set_open(&app, &[]);
     drop(tx);
     let _ = conn.shutdown();
     let _ = writer.join();
@@ -448,13 +468,14 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
                 approve: args.iter().any(|a| a == "--approve"),
                 single: args.iter().any(|a| a == "--single"),
                 pin: args.iter().position(|a| a == "--pin").and_then(|i| args.get(i + 1)).cloned(),
+                person: args.iter().any(|a| a == "--person"),
             };
             engine.create_invite_with(&nb, if rw { Role::ReadWrite } else { Role::Read }, expires, opts).map_err(e)?
         }
         "invites" => engine
             .list_invites()
             .iter()
-            .map(|i| format!("{}  {:<20} {:?}{}{}{}{}{}  {} verbunden", i.id, i.title, i.role, if i.revoked { " widerrufen" } else { "" }, if i.expires > 0 { format!(" bis {}", local_time(i.expires)) } else { String::new() }, if i.approve { " · bestätigen" } else { "" }, if i.single { " · ein Gerät" } else { "" }, if i.pin.is_some() { " · PIN" } else { "" }, i.online))
+            .map(|i| format!("{}  {:<20} {:?}{}{}{}{}{}  {} verbunden", i.id, i.title, i.role, if i.revoked { " widerrufen" } else { "" }, if i.expires > 0 { format!(" bis {}", local_time(i.expires)) } else { String::new() }, if i.approve { " · bestätigen" } else { "" }, if i.single { " · ein Gerät" } else if i.person { " · eine Person" } else { "" }, if i.pin.is_some() { " · PIN" } else { "" }, i.online))
             .collect::<Vec<_>>()
             .join("\n"),
         "revoke" => {
@@ -601,14 +622,14 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
                 .map(|i| {
                     serde_json::json!({
                         "id": i.id, "notebook": i.notebook, "title": i.title, "rw": i.role == Role::ReadWrite, "revoked": i.revoked,
-                        "expires": i.expires, "online": i.online, "link": i.link, "approve": i.approve, "single": i.single, "pin": i.pin,
+                        "expires": i.expires, "online": i.online, "link": i.link, "approve": i.approve, "single": i.single, "pin": i.pin, "person": i.person,
                         "members": i.members, "banned": i.banned.iter().map(|b| serde_json::json!({ "device": b.device, "name": b.name })).collect::<Vec<_>>()
                     })
                 })
                 .collect::<Vec<_>>(),
         )
         .unwrap_or_default(),
-        "joined-json" => serde_json::to_string(&engine.joined().iter().map(|j| serde_json::json!({ "invite": j.invite, "notebook": j.notebook, "title": j.title, "owner": j.owner_name, "owner_id": j.owner, "owner_name": j.owner_name, "write": j.role == Role::ReadWrite, "online": j.online, "revoked": j.revoked })).collect::<Vec<_>>()).unwrap_or_default(),
+        "joined-json" => serde_json::to_string(&engine.joined().iter().map(|j| serde_json::json!({ "invite": j.invite, "notebook": j.notebook, "title": j.title, "owner": j.owner_name, "owner_id": j.owner, "owner_name": j.owner_name, "write": j.role == Role::ReadWrite, "online": j.online, "revoked": j.revoked, "live": j.live })).collect::<Vec<_>>()).unwrap_or_default(),
         "node" => engine.node_id(),
         // Live (sessions): presence, stroke samples, open / follow requests.
         "presence" => {

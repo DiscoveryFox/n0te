@@ -48,6 +48,13 @@ pub struct InviteRecord {
     /// Devices the owner removed: they can't come back with this invite.
     #[serde(default)]
     pub banned: Vec<Banned>,
+    /// "Für eine Person" (added in 0.49): the first device that comes in binds it; after that
+    /// only that device and its own paired devices ([`InviteRecord::household`]) may.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub person: bool,
+    /// The bound person's own devices, as its first device told (see `Live::Household`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub household: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]

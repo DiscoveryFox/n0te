@@ -20,6 +20,14 @@ fn engine(root: &Path, name: &str) -> Engine {
     Engine::start(root, o).expect("engine")
 }
 
+/// A guest's engine whose app has `open` open (a guest is "in" a notebook only while it has it
+/// open; merely running n0te syncs in the background, unseen).
+fn guest(root: &Path, name: &str, open: &[&String]) -> Engine {
+    let e = engine(root, name);
+    e.set_open("app", &open.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    e
+}
+
 fn line(y: f32) -> Vec<InkPoint> {
     (0..6).map(|i| InkPoint { x: 10.0 + i as f32 * 4.0, y, pressure: 0.5, t_ms: i * 8 }).collect()
 }
@@ -140,6 +148,7 @@ fn guests_get_one_notebook_with_their_rights_and_can_be_revoked() {
     ro_opts.local_only = true;
     ro_opts.guest_ignores_role = true;
     let reader = Engine::start(&rr, ro_opts).unwrap();
+    reader.set_open("app", std::slice::from_ref(&nb1));
     let read_link = owner.create_invite(&nb1, Role::Read, 0).unwrap();
     // The web form (clickable in chats); joining reads it.
     assert!(read_link.starts_with("https://discoveryfox.github.io/n0te/j#"), "{read_link}");
@@ -152,7 +161,7 @@ fn guests_get_one_notebook_with_their_rights_and_can_be_revoked() {
     assert_eq!(strokes(&ro, &nb1, &s1), 1, "the owner ignores a read-only guest's edits");
 
     // A read-write guest's edits arrive; the owner's reach the guest.
-    let writer = engine(&rw, "Gast W");
+    let writer = guest(&rw, "Gast W", &[&nb1]);
     let rw_link = owner.create_invite(&nb1, Role::ReadWrite, 0).unwrap();
     writer.join(&rw_link).unwrap();
     wait("writer synced", || strokes(&rw, &nb1, &s1) >= 1);
@@ -182,7 +191,7 @@ fn owner_switches_a_guest_between_read_and_write_and_sees_its_live_view() {
     let (ro, rg) = (root("ro"), root("rg"));
     let owner = engine(&ro, "Laptop");
     let (nb, s1) = notebook_with_strokes(&ro, "Rollen", 1);
-    let guest = engine(&rg, "Mia");
+    let guest = guest(&rg, "Mia", &[&nb]);
     let owner_events = owner.events().unwrap();
     let guest_events = guest.events().unwrap();
     let link = owner.create_invite(&nb, Role::Read, 0).unwrap();
@@ -234,7 +243,7 @@ fn one_guest_can_be_removed_the_others_stay_and_it_can_be_let_back() {
     let (ro, ra, rb) = (root("rmo"), root("rma"), root("rmb"));
     let owner = engine(&ro, "Laptop");
     let (nb, s1) = notebook_with_strokes(&ro, "Entfernen", 1);
-    let (mia, ben) = (engine(&ra, "Mia"), engine(&rb, "Ben"));
+    let (mia, ben) = (guest(&ra, "Mia", &[&nb]), guest(&rb, "Ben", &[&nb]));
     let mia_events = mia.events().unwrap();
     let link = owner.create_invite(&nb, Role::Read, 0).unwrap();
     mia.join(&link).unwrap();
@@ -267,10 +276,10 @@ fn pin_approval_single_use_and_a_changed_expiry() {
     let (ro, ra, rb) = (root("gto"), root("gta"), root("gtb"));
     let owner = engine(&ro, "Laptop");
     let (nb, s1) = notebook_with_strokes(&ro, "Tür", 1);
-    let (mia, ben) = (engine(&ra, "Mia"), engine(&rb, "Ben"));
+    let (mia, ben) = (guest(&ra, "Mia", &[&nb]), guest(&rb, "Ben", &[&nb]));
     let owner_events = owner.events().unwrap();
     let mia_events = mia.events().unwrap();
-    let link = owner.create_invite_with(&nb, Role::Read, 0, InviteOptions { approve: true, single: true, pin: Some("4821".into()) }).unwrap();
+    let link = owner.create_invite_with(&nb, Role::Read, 0, InviteOptions { approve: true, single: true, pin: Some("4821".into()), ..Default::default() }).unwrap();
     let id = owner.list_invites()[0].id.clone();
 
     // PIN first.
@@ -320,7 +329,7 @@ fn pin_approval_single_use_and_a_changed_expiry() {
 
     // Turned away at the door.
     let rc = root("gtc");
-    let cleo = engine(&rc, "Cleo");
+    let cleo = guest(&rc, "Cleo", &[&nb]);
     let door = owner.create_invite_with(&nb, Role::Read, 0, InviteOptions { approve: true, ..Default::default() }).unwrap();
     std::thread::scope(|sc| {
         let joining = sc.spawn(|| cleo.join(&door));
@@ -339,7 +348,7 @@ fn a_new_invite_to_the_same_notebook_replaces_the_old_membership() {
     let (ro, rg) = (root("rpo"), root("rpg"));
     let owner = engine(&ro, "Laptop");
     let (nb, s1) = notebook_with_strokes(&ro, "Zweimal", 1);
-    let guest = engine(&rg, "Mia");
+    let guest = guest(&rg, "Mia", &[&nb]);
     let first = owner.create_invite(&nb, Role::Read, 0).unwrap();
     guest.join(&first).unwrap();
     wait("in with the first invite", || owner.status().guests.len() == 1);
@@ -362,7 +371,7 @@ fn the_owner_summons_guests_to_its_view_but_not_the_other_way() {
     let (ro, ra, rb) = (root("smo"), root("sma"), root("smb"));
     let owner = engine(&ro, "Laptop");
     let (nb, s1) = notebook_with_strokes(&ro, "Holen", 1);
-    let (mia, ben) = (engine(&ra, "Mia"), engine(&rb, "Ben"));
+    let (mia, ben) = (guest(&ra, "Mia", &[&nb]), guest(&rb, "Ben", &[&nb]));
     let owner_events = owner.events().unwrap();
     let (mia_events, ben_events) = (mia.events().unwrap(), ben.events().unwrap());
     let link = owner.create_invite(&nb, Role::Read, 0).unwrap();
@@ -413,7 +422,7 @@ fn a_guest_of_two_notebooks_of_one_owner_stays_in_both() {
     let (nb2, s2) = notebook_with_strokes(&ro, "Physik", 1);
     let owner_events = owner.events().unwrap();
     {
-        let guest = engine(&rg, "Mia");
+        let guest = guest(&rg, "Mia", &[&nb1, &nb2]);
         guest.join(&owner.create_invite(&nb1, Role::ReadWrite, 0).unwrap()).unwrap();
         guest.join(&owner.create_invite(&nb2, Role::ReadWrite, 0).unwrap()).unwrap();
         wait("the guest is in both", || owner.status().guests.len() == 2 && guest.joined().iter().all(|j| j.online));
@@ -433,7 +442,7 @@ fn a_guest_of_two_notebooks_of_one_owner_stays_in_both() {
         wait_event(&owner_events, "the guest's live stroke", |e| matches!(e, Event::LiveStroke { notebook, stroke: 9, .. } if *notebook == nb2));
     }
     // After a restart the guest comes back into both, side by side.
-    let guest = engine(&rg, "Mia");
+    let guest = guest(&rg, "Mia", &[&nb1, &nb2]);
     wait("back in both", || owner.status().guests.len() == 2 && guest.joined().iter().all(|j| j.online));
     std::thread::sleep(Duration::from_secs(3));
     assert_eq!(owner.status().guests.len(), 2, "still both");
@@ -445,7 +454,7 @@ fn joining_the_same_invite_again_keeps_one_steady_connection() {
     let owner = engine(&ro, "Tablet");
     let (nb, s1) = notebook_with_strokes(&ro, "Mathe", 1);
     let owner_events = owner.events().unwrap();
-    let guest = engine(&rg, "Mia");
+    let guest = guest(&rg, "Mia", &[&nb]);
     let link = owner.create_invite(&nb, Role::ReadWrite, 0).unwrap();
     guest.join(&link).unwrap();
     wait("in", || owner.status().guests.len() == 1);
@@ -491,7 +500,7 @@ fn what_a_guest_scribbles_out_goes_at_the_owner_and_the_other_way_round() {
     let owner = engine(&ro, "Laptop");
     let (nb, sheet) = notebook_with_strokes(&ro, "Gemeinsam", 4);
     let owner_events = owner.events().unwrap();
-    let guest = engine(&rg, "Mia");
+    let guest = guest(&rg, "Mia", &[&nb]);
     let guest_events = guest.events().unwrap();
     guest.join(&owner.create_invite(&nb, Role::ReadWrite, 0).unwrap()).unwrap();
     wait("the guest has the notebook", || strokes(&rg, &nb, &sheet) == 4);
@@ -529,7 +538,7 @@ fn the_laser_reaches_guests_through_the_owner_and_guests_point_back() {
     wait("online", || laptop.devices().iter().all(|d| d.online) && tablet.devices().iter().all(|d| d.online));
     let (nb, sheet) = notebook_with_strokes(&rl, "Vortrag", 1);
     wait("the tablet has the notebook", || strokes(&rt, &nb, &sheet) == 1);
-    let guest = engine(&rg, "Mia");
+    let guest = guest(&rg, "Mia", &[&nb]);
     let (guest_events, tablet_events, laptop_events) = (guest.events().unwrap(), tablet.events().unwrap(), laptop.events().unwrap());
     guest.join(&laptop.create_invite(&nb, Role::Read, 0).unwrap()).unwrap();
     wait("the guest is in", || guest.joined().iter().all(|j| j.online));
@@ -559,7 +568,7 @@ fn the_lasers_look_goes_with_it_to_the_laptop_and_its_guests_once_a_stroke() {
     wait("online", || laptop.devices().iter().all(|d| d.online) && tablet.devices().iter().all(|d| d.online));
     let (nb, sheet) = notebook_with_strokes(&rl, "Vortrag", 1);
     wait("the tablet has the notebook", || strokes(&rt, &nb, &sheet) == 1);
-    let guest = engine(&rg, "Mia");
+    let guest = guest(&rg, "Mia", &[&nb]);
     let (guest_events, tablet_events, laptop_events) = (guest.events().unwrap(), tablet.events().unwrap(), laptop.events().unwrap());
     guest.join(&laptop.create_invite(&nb, Role::Read, 0).unwrap()).unwrap();
     wait("the guest is in", || guest.joined().iter().all(|j| j.online));
@@ -607,7 +616,7 @@ fn a_picture_reaches_a_guest_of_the_laptop_also_when_the_laptop_gets_it_later() 
     tablet.shutdown();
     drop(tablet);
 
-    let guest = engine(&rg, "Mia");
+    let guest = guest(&rg, "Mia", &[&nb]);
     guest.join(&laptop.create_invite(&nb, Role::Read, 0).unwrap()).unwrap();
     wait("the guest has the notebook", || strokes(&rg, &nb, &sheet) == 1);
 
@@ -639,7 +648,7 @@ fn strokes_the_tablet_writes_reach_a_guest_of_the_laptop_while_it_writes() {
     pair(&laptop, &tablet);
     let (nb, sheet) = notebook_with_strokes(&rl, "Vorlesung", 1);
     wait("the tablet has the notebook", || strokes(&rt, &nb, &sheet) == 1);
-    let guest = engine(&rg, "Mia");
+    let guest = guest(&rg, "Mia", &[&nb]);
     guest.join(&laptop.create_invite(&nb, Role::Read, 0).unwrap()).unwrap();
     wait("the guest has the notebook", || strokes(&rg, &nb, &sheet) == 1);
     for i in 0..5 {
@@ -662,7 +671,7 @@ fn the_tablet_summons_guests_connected_to_the_laptop() {
     wait("online", || laptop.devices().iter().all(|d| d.online) && tablet.devices().iter().all(|d| d.online));
     let (nb, sheet) = notebook_with_strokes(&rl, "Seminar", 1);
     wait("the tablet has the notebook", || strokes(&rt, &nb, &sheet) == 1);
-    let guest = engine(&rg, "Mia");
+    let guest = guest(&rg, "Mia", &[&nb]);
     let events = guest.events().unwrap();
     guest.join(&laptop.create_invite(&nb, Role::Read, 0).unwrap()).unwrap();
     wait("the guest is in", || guest.joined().iter().all(|j| j.online));
@@ -842,7 +851,7 @@ fn the_laptops_guests_show_on_the_tablet_which_may_let_them_in_and_remove_them()
     let (nb, sheet) = notebook_with_strokes(&rl, "Seminar", 1);
     wait("the tablet has the notebook", || strokes(&rt, &nb, &sheet) == 1);
     let tablet_events = tablet.events().unwrap();
-    let mia = engine(&rg, "Mia");
+    let mia = guest(&rg, "Mia", &[&nb]);
     mia.join(&laptop.create_invite(&nb, Role::ReadWrite, 0).unwrap()).unwrap();
     let laptop_id = laptop.node_id();
     wait("the tablet lists Mia as the laptop's guest", || tablet.status().guests.iter().any(|g| g.device == mia.node_id() && g.name == "Mia" && g.notebook == nb && g.via.as_deref() == Some(laptop_id.as_str())));
@@ -863,7 +872,7 @@ fn the_laptops_guests_show_on_the_tablet_which_may_let_them_in_and_remove_them()
     wait_event(&tablet_events, "Mia's live stroke on the tablet", |e| matches!(e, Event::LiveStroke { device, stroke: 7, .. } if *device == mia_id));
 
     // Ben knocks at the laptop's door: the tablet lets him in.
-    let ben = engine(&rh, "Ben");
+    let ben = guest(&rh, "Ben", &[&nb]);
     let link = laptop.create_invite_with(&nb, Role::Read, 0, InviteOptions { approve: true, ..Default::default() }).unwrap();
     std::thread::scope(|sc| {
         let joining = sc.spawn(|| ben.join(&link));
@@ -907,7 +916,7 @@ fn guests_see_the_persons_name_own_devices_the_device_name_and_renames_apply_at_
     // A guest sees the person, in the link and while connected.
     let (nb, sheet) = notebook_with_strokes(&rl, "Mathe", 1);
     let link = laptop.create_invite(&nb, Role::Read, 0).unwrap();
-    let guest = engine(&rg, "Mia");
+    let guest = guest(&rg, "Mia", &[&nb]);
     guest.join(&link).unwrap();
     wait("the guest has the notebook", || strokes(&rg, &nb, &sheet) == 1);
     assert_eq!(guest.joined()[0].owner_name, "Felix");
@@ -946,7 +955,7 @@ fn the_owner_leads_guests_one_or_all_also_unshared_and_again_after_they_reconnec
     let (ro, ra, rb) = (root("ld-o"), root("ld-a"), root("ld-b"));
     let owner = engine(&ro, "Laptop");
     let (nb, s1) = notebook_with_strokes(&ro, "Führung", 1);
-    let (mia, ben) = (engine(&ra, "Mia"), engine(&rb, "Ben"));
+    let (mia, ben) = (guest(&ra, "Mia", &[&nb]), guest(&rb, "Ben", &[&nb]));
     let owner_events = owner.events().unwrap();
     let (mia_events, ben_events) = (mia.events().unwrap(), ben.events().unwrap());
     let link = owner.create_invite(&nb, Role::Read, 0).unwrap();
@@ -1009,7 +1018,7 @@ fn the_tablet_leads_a_guest_of_the_laptop_with_the_tablets_own_view() {
     wait("online", || laptop.devices().iter().all(|d| d.online) && tablet.devices().iter().all(|d| d.online));
     let (nb, sheet) = notebook_with_strokes(&rl, "Seminar", 1);
     wait("the tablet has the notebook", || strokes(&rt, &nb, &sheet) == 1);
-    let guest = engine(&rg, "Mia");
+    let guest = guest(&rg, "Mia", &[&nb]);
     let events = guest.events().unwrap();
     guest.join(&laptop.create_invite(&nb, Role::Read, 0).unwrap()).unwrap();
     wait("the tablet sees the laptop's guest", || tablet.status().guests.iter().any(|g| g.device == guest.node_id()));
@@ -1041,4 +1050,229 @@ fn the_tablet_leads_a_guest_of_the_laptop_with_the_tablets_own_view() {
     wait_event(&events, "led by the tablet", |e| matches!(e, Event::Led { on: true, .. }));
     tablet.shutdown();
     wait_event(&events, "free when the tablet went", |e| matches!(e, Event::Led { on: false, .. }));
+}
+
+/// An engine with a short stall limit (beats every fifth of it).
+fn quick_stall(root: &Path, name: &str, stall: Duration) -> Engine {
+    let mut o = EngineOptions::new(name);
+    o.local_only = true;
+    o.stall_after = Some(stall);
+    Engine::start(root, o).expect("engine")
+}
+
+#[test]
+fn a_guest_is_in_the_notebook_only_while_its_app_has_it_open() {
+    // Reported for 0.48: "X ist beigetreten" came when X merely started n0te at home (its engine
+    // syncs joined notebooks in the background). Now only opening the notebook counts.
+    let (ro, rg, rh) = (root("att-o"), root("att-g"), root("att-h"));
+    let owner = engine(&ro, "Laptop");
+    let (nb, s1) = notebook_with_strokes(&ro, "Seminar", 1);
+    let owner_events = owner.events().unwrap();
+    let link = owner.create_invite(&nb, Role::ReadWrite, 0).unwrap();
+    {
+        let mia = engine(&rg, "Mia");
+        let mia_events = mia.events().unwrap();
+        mia.join(&link).unwrap();
+        wait("mia syncs in the background", || strokes(&rg, &nb, &s1) == 1 && mia.joined()[0].online);
+        std::thread::sleep(Duration::from_millis(600));
+        assert!(owner.status().guests.is_empty(), "connected, but not in the notebook");
+        assert_eq!(owner.list_invites()[0].online, 0);
+        assert!(owner_events.try_iter().all(|e| !matches!(e, Event::GuestJoined { .. })), "nothing to announce");
+        // Her edits still arrive (background sync).
+        add_strokes(&rg, &nb, &s1, 1);
+        mia.notify_local_change(&nb);
+        wait("the owner has her stroke", || strokes(&ro, &nb, &s1) == 2);
+
+        // She opens it: she is in, announced.
+        mia.set_open("app", std::slice::from_ref(&nb));
+        let e = wait_event(&owner_events, "mia came in", |e| matches!(e, Event::GuestJoined { .. }));
+        assert!(matches!(&e, Event::GuestJoined { name, quiet: false, .. } if name == "Mia"), "{e:?}");
+        assert_eq!(owner.status().guests.len(), 1);
+        assert_eq!(owner.list_invites()[0].online, 1);
+        // The owner opens it too: her "Geteilt mit mir" shows it live.
+        assert!(!mia.joined()[0].live);
+        owner.set_open("window-1", std::slice::from_ref(&nb));
+        wait_event(&mia_events, "the joined list changed", |e| matches!(e, Event::GuestsChanged));
+        wait("live at mia", || mia.joined()[0].live);
+        // A second window with the same notebook, then the first closes: still open there.
+        owner.set_open("window-2", std::slice::from_ref(&nb));
+        owner.set_open("window-1", &[]);
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(mia.joined()[0].live);
+        owner.set_open("window-2", &[]);
+        wait("not live any more", || !mia.joined()[0].live);
+
+        // She closes it: gone from the list, while still syncing.
+        mia.set_open("app", &[]);
+        wait_event(&owner_events, "mia left", |e| matches!(e, Event::GuestLeft { quiet: false, .. }));
+        assert!(owner.status().guests.is_empty());
+        assert!(mia.joined()[0].online);
+    }
+    // n0te started again at home: back in the background, nothing announced.
+    let _ = owner_events.try_iter().count();
+    let mia = engine(&rg, "Mia");
+    wait("mia back in the background", || mia.joined()[0].online);
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(owner.status().guests.is_empty());
+    assert!(owner_events.try_iter().all(|e| !matches!(e, Event::GuestJoined { .. })), "a restart at home announces nothing");
+
+    // A guest of 0.48 never says: it is in while connected, as it always was.
+    let mut o = EngineOptions::new("Ben");
+    o.local_only = true;
+    o.like_048 = true;
+    let ben = Engine::start(&rh, o).unwrap();
+    ben.join(&link).unwrap();
+    let e = wait_event(&owner_events, "ben (0.48) is in", |e| matches!(e, Event::GuestJoined { .. }));
+    assert!(matches!(&e, Event::GuestJoined { name, .. } if name == "Ben"), "{e:?}");
+    assert_eq!(owner.status().guests.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), vec!["Ben"]);
+    drop(ben);
+    wait_event(&owner_events, "ben left", |e| matches!(e, Event::GuestLeft { .. }));
+}
+
+#[test]
+fn summons_never_come_before_the_page_they_point_at() {
+    // Reported for 0.48: "Holen" did nothing in the first seconds after a guest joined (the
+    // summons came before the notebook) — and a page just added didn't work either.
+    let (ro, rg) = (root("sw-o"), root("sw-g"));
+    let owner = engine(&ro, "Laptop");
+    let (nb, s1) = notebook_with_strokes(&ro, "Großes Heft", 40);
+    let mia = guest(&rg, "Mia", &[&nb]);
+    let events = mia.events().unwrap();
+    mia.join(&owner.create_invite(&nb, Role::Read, 0).unwrap()).unwrap();
+    // At once, as the owner sees her: by name.
+    assert_eq!(owner.summon(&nb, Some(&mia.node_id()), &s1, [10.0, 20.0, 310.0, 420.0]).unwrap(), 1);
+    let e = wait_event(&events, "summoned", |e| matches!(e, Event::Summoned { .. }));
+    assert!(matches!(&e, Event::Summoned { sheet, viewport, .. } if *sheet == s1 && viewport[0] == 10.0), "{e:?}");
+    let lib = Library::open(&rg).unwrap();
+    assert!(lib.load_notebook(&nb).unwrap().sheet_specs().contains_key(&s1), "the page was there when the summons came");
+
+    // A page added just now: the summons waits for it.
+    let olib = Library::open(&ro).unwrap();
+    let onb = olib.load_notebook(&nb).unwrap();
+    let (_, fresh) = onb.add_sheet(None, 1, &SheetSpec::a4(Background::Grid)).unwrap();
+    olib.save_notebook(&onb).unwrap();
+    owner.summon(&nb, None, &fresh, [0.0, 0.0, 200.0, 300.0]).unwrap();
+    owner.notify_local_change(&nb);
+    let e = wait_event(&events, "summoned to the new page", |e| matches!(e, Event::Summoned { .. }));
+    assert!(matches!(&e, Event::Summoned { sheet, .. } if *sheet == fresh), "{e:?}");
+    assert!(Library::open(&rg).unwrap().load_notebook(&nb).unwrap().sheet_specs().contains_key(&fresh), "the new page was there");
+
+    // Someone who hasn't opened the notebook isn't brought anywhere by "Alle zu mir holen".
+    mia.set_open("app", &[]);
+    wait("mia not in", || owner.status().guests.is_empty());
+    assert!(owner.summon(&nb, None, &s1, [0.0, 0.0, 1.0, 1.0]).is_err(), "nobody in the notebook");
+    // By name it waits until she opens it.
+    owner.summon(&nb, Some(&mia.node_id()), &s1, [5.0, 5.0, 105.0, 105.0]).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(events.try_iter().all(|e| !matches!(e, Event::Summoned { .. })), "not before she opens it");
+    mia.set_open("app", std::slice::from_ref(&nb));
+    wait_event(&events, "summoned once she opened it", |e| matches!(e, Event::Summoned { viewport, .. } if viewport[0] == 5.0));
+}
+
+#[test]
+fn a_stalled_link_to_the_owner_is_noticed_and_dialled_again() {
+    // Reported for 0.48: a guest's view froze (nothing new came), while its app still worked.
+    let (ro, rg, rh) = (root("st-o"), root("st-g"), root("st-h"));
+    let stall = Duration::from_secs(2);
+    let owner = quick_stall(&ro, "Laptop", stall);
+    let (nb, s1) = notebook_with_strokes(&ro, "Protokoll", 1);
+    let mia = quick_stall(&rg, "Mia", stall);
+    mia.set_open("app", std::slice::from_ref(&nb));
+    let events = mia.events().unwrap();
+    mia.join(&owner.create_invite(&nb, Role::ReadWrite, 0).unwrap()).unwrap();
+    wait("mia has it", || strokes(&rg, &nb, &s1) == 1 && mia.joined()[0].online);
+    // Beats went both ways for a while: the link counts as alive.
+    std::thread::sleep(Duration::from_millis(1500));
+    let _ = events.try_iter().count();
+
+    // The owner's side stops sending (the connection itself stays up).
+    owner.hold_writes(true);
+    add_strokes(&ro, &nb, &s1, 1);
+    owner.notify_local_change(&nb);
+    wait_event(&events, "the stall noticed", |e| matches!(e, Event::HostOnline { online: false, .. }));
+    wait_event(&events, "dialled again", |e| matches!(e, Event::HostOnline { online: true, .. }));
+    owner.hold_writes(false);
+    wait("the stroke arrives after all", || strokes(&rg, &nb, &s1) == 2);
+
+    // A guest that never beats (0.48) is never cut off for its silence.
+    let mut o = EngineOptions::new("Ben");
+    o.local_only = true;
+    o.like_048 = true;
+    let ben = Engine::start(&rh, o).unwrap();
+    let owner_events = owner.events().unwrap();
+    ben.join(&owner.create_invite(&nb, Role::Read, 0).unwrap()).unwrap();
+    wait_event(&owner_events, "ben in", |e| matches!(e, Event::GuestJoined { name, .. } if name == "Ben"));
+    std::thread::sleep(stall * 3);
+    assert!(owner_events.try_iter().all(|e| !matches!(e, Event::GuestLeft { .. })), "ben stays");
+    // (Android tells of network changes; nothing breaks.)
+    mia.network_change();
+    add_strokes(&ro, &nb, &s1, 1);
+    owner.notify_local_change(&nb);
+    wait("still syncing", || strokes(&rg, &nb, &s1) == 3);
+}
+
+#[test]
+fn an_invite_for_one_person_lets_in_that_persons_devices_and_nobody_else() {
+    let (ro, rl, rt, rs, ru) = (root("pp-o"), root("pp-l"), root("pp-t"), root("pp-s"), root("pp-u"));
+    let owner = engine(&ro, "Alex");
+    let (nb, s1) = notebook_with_strokes(&ro, "Nur für Mia", 1);
+    let link = owner.create_invite_with(&nb, Role::ReadWrite, 0, InviteOptions { person: true, ..Default::default() }).unwrap();
+    assert!(owner.list_invites()[0].person);
+    // Mia's laptop and tablet are paired; her laptop uses the link first.
+    let laptop = guest(&rl, "Laptop", &[&nb]);
+    let tablet = guest(&rt, "Tablet", &[&nb]);
+    pair(&laptop, &tablet);
+    laptop.join(&link).unwrap();
+    wait("the laptop is in", || owner.status().guests.len() == 1);
+    // Her tablet may come in with the same link; a stranger may not.
+    wait("the tablet is let in", || tablet.join(&link).is_ok());
+    wait("both of hers are in", || owner.status().guests.len() == 2);
+    let stranger = guest(&rs, "Sam", &[&nb]);
+    let err = stranger.join(&link).unwrap_err().to_string();
+    assert!(err.contains("nur für eine Person"), "{err}");
+    // A device she pairs later comes in too.
+    let phone = guest(&ru, "Handy", &[&nb]);
+    let code = laptop.pair_code().unwrap();
+    phone.accept_pair(&code).unwrap();
+    wait("the new device is let in", || phone.join(&link).is_ok());
+    wait("three of hers", || owner.status().guests.len() == 3);
+    wait("it syncs", || strokes(&ru, &nb, &s1) == 1);
+    assert_eq!(owner.list_invites()[0].members, 3);
+    // An invite for everyone with the link (the default) lets the stranger in.
+    stranger.join(&owner.create_invite(&nb, Role::Read, 0).unwrap()).unwrap();
+}
+
+#[test]
+fn an_own_devices_guests_show_quietly_when_it_comes_back_and_renames_show_too() {
+    let (rl, rt, rg) = (root("qr-l"), root("qr-t"), root("qr-g"));
+    let laptop = engine(&rl, "Laptop");
+    let tablet = engine(&rt, "Tablet");
+    pair(&laptop, &tablet);
+    wait("online", || laptop.devices().iter().all(|d| d.online) && tablet.devices().iter().all(|d| d.online));
+    let (nb, sheet) = notebook_with_strokes(&rl, "Seminar", 1);
+    wait("the tablet has the notebook", || strokes(&rt, &nb, &sheet) == 1);
+    let mia = guest(&rg, "Mia", &[&nb]);
+    {
+        let tablet_events = tablet.events().unwrap();
+        mia.join(&laptop.create_invite(&nb, Role::Read, 0).unwrap()).unwrap();
+        let e = wait_event(&tablet_events, "mia came, told on the tablet", |e| matches!(e, Event::GuestJoined { .. }));
+        assert!(matches!(&e, Event::GuestJoined { quiet: false, .. }), "{e:?}");
+        // She renames herself: the tablet's list shows it.
+        mia.set_names(None, Some("Mia K."));
+        wait_event(&tablet_events, "the list changed", |e| matches!(e, Event::GuestsChanged | Event::NamesChanged));
+        wait("renamed on the tablet", || tablet.status().guests.iter().any(|g| g.name == "Mia K."));
+    }
+    // The tablet restarts: the laptop's guest is listed at once, without "… ist dazugekommen".
+    drop(tablet);
+    let tablet = engine(&rt, "Tablet");
+    let tablet_events = tablet.events().unwrap();
+    wait("listed again", || tablet.status().guests.iter().any(|g| g.device == mia.node_id() && g.via.is_some()));
+    std::thread::sleep(Duration::from_millis(300));
+    let joins: Vec<Event> = tablet_events.try_iter().filter(|e| matches!(e, Event::GuestJoined { .. })).collect();
+    assert!(joins.iter().all(|e| matches!(e, Event::GuestJoined { quiet: true, .. })), "{joins:?}");
+    // The laptop goes: she goes from the tablet's list, quietly (she didn't leave).
+    drop(laptop);
+    let e = wait_event(&tablet_events, "gone with the laptop", |e| matches!(e, Event::GuestLeft { .. }));
+    assert!(matches!(&e, Event::GuestLeft { quiet: true, .. }), "{e:?}");
+    assert!(tablet.status().guests.is_empty());
 }
