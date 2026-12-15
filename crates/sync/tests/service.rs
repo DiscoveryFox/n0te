@@ -161,3 +161,65 @@ fn gui_session_gets_events_and_sends_live_commands() {
     });
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+/// The service on `laptop` with its socket in `rt` (waits until it answers).
+fn start_service(laptop: &Path, rt: &Path) -> (Kill, PathBuf) {
+    let svc = Kill(
+        Command::new(env!("CARGO_BIN_EXE_n0te-sync"))
+            .env("N0TE_LIBRARY", laptop)
+            .env("XDG_RUNTIME_DIR", rt)
+            .env("N0TE_SYNC_LOCAL_ONLY", "1")
+            .env("N0TE_DEVICE_NAME", "Laptop")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("service binary"),
+    );
+    let sock = rt.join("n0te-sync.sock");
+    let t0 = Instant::now();
+    while !sock.exists() || UnixStream::connect(&sock).is_err() {
+        assert!(t0.elapsed() < Duration::from_secs(20), "service socket");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    (svc, sock)
+}
+
+#[test]
+fn the_laptop_can_be_renamed_and_its_devices_see_it() {
+    let (rt, laptop, tablet_root) = (root("rt-name"), root("laptop-name"), root("tablet-name"));
+    let device = |sock: &Path| -> String {
+        let v: Value = serde_json::from_str(request(sock, &["name-json"])["out"].as_str().unwrap()).unwrap();
+        v["device"].as_str().unwrap().to_string()
+    };
+    let (svc, sock) = start_service(&laptop, &rt);
+    assert_eq!(device(&sock), "Laptop", "the default name");
+
+    // A paired tablet.
+    let code = request(&sock, &["pair-code"])["out"].as_str().unwrap().to_string();
+    let mut o = EngineOptions::new("Tablet");
+    o.local_only = true;
+    let tablet = Engine::start(&tablet_root, o).unwrap();
+    let laptop_dev = tablet.accept_pair(&code).expect("pairing");
+    assert_eq!(laptop_dev.name, "Laptop");
+
+    // Renamed: at once, and the tablet (connected) is told.
+    assert_eq!(request(&sock, &["set-device-name", "  Flinns\tThinkPad  "])["ok"], true);
+    assert_eq!(device(&sock), "FlinnsThinkPad", "one line, trimmed");
+    assert_eq!(request(&sock, &["set-device-name", "Mein", "ThinkPad"])["ok"], true);
+    assert_eq!(device(&sock), "Mein ThinkPad");
+    let t0 = Instant::now();
+    while !tablet.devices().iter().any(|d| d.name == "Mein ThinkPad") {
+        assert!(t0.elapsed() < Duration::from_secs(20), "the tablet learns the new name: {:?}", tablet.devices());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // Kept for the next start (over $N0TE_DEVICE_NAME).
+    drop(svc);
+    std::thread::sleep(Duration::from_millis(200));
+    let (_svc, sock) = start_service(&laptop, &rt);
+    assert_eq!(device(&sock), "Mein ThinkPad");
+    // Empty: the default again.
+    assert_eq!(request(&sock, &["set-device-name", ""])["ok"], true);
+    assert_eq!(device(&sock), "Laptop");
+    assert!(!laptop.join("device-name.txt").exists());
+}

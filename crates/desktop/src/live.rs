@@ -337,6 +337,12 @@ pub fn set_name(name: &str) -> Result<(), String> {
     request(&["set-name", name]).map(|_| ())
 }
 
+/// This device's name on the user's other devices (the service applies it at once and keeps it;
+/// empty: the default again).
+pub fn set_device_name(name: &str) -> Result<(), String> {
+    request(&["set-device-name", name]).map(|_| ())
+}
+
 /// The service's names: (device, person as set, a person's name a paired device uses).
 pub fn names() -> Option<(String, String, Option<String>)> {
     let v: Value = serde_json::from_str(&request(&["name-json"]).ok()?).ok()?;

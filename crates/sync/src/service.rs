@@ -106,11 +106,31 @@ fn write_private(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
+/// This device's name on the user's other devices: the one given in SETTINGS ("Name dieses
+/// Geräts", [`name_file`]), else the app's default ([`NAME`], `$N0TE_DEVICE_NAME`, "Laptop").
 fn device_name() -> String {
+    saved_name().unwrap_or_else(default_name)
+}
+
+fn default_name() -> String {
     if let Some(n) = NAME.get() {
         return n.clone();
     }
     std::env::var("N0TE_DEVICE_NAME").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| "Laptop".to_string())
+}
+
+/// Where a name the user gave this device is kept (beside the library's device key).
+fn name_file() -> PathBuf {
+    paths::library_root().join("device-name.txt")
+}
+
+fn saved_name() -> Option<String> {
+    std::fs::read_to_string(name_file()).ok().map(|s| clean_name(&s)).filter(|s| !s.is_empty())
+}
+
+/// A device name as it is kept and sent: one line, no control characters, at most 64 characters.
+fn clean_name(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect::<String>().trim().chars().take(64).collect()
 }
 
 pub type Res<T> = std::result::Result<T, String>;
@@ -508,6 +528,21 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
         // once, kept for the next start); empty: the device's name again
         "set-name" => {
             engine.set_names(None, Some(&args[1..].join(" ")));
+            "OK".into()
+        }
+        // set-device-name <name>: what this device is called on the user's other devices
+        // (applies at once, kept for the next start); empty: the default again ("Laptop")
+        "set-device-name" => {
+            let name = clean_name(&args[1..].join(" "));
+            if name.is_empty() {
+                match std::fs::remove_file(name_file()) {
+                    Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.to_string()),
+                    _ => {}
+                }
+            } else {
+                write_private(&name_file(), name.as_bytes()).map_err(|err| err.to_string())?;
+            }
+            engine.set_names(Some(&device_name()), None);
             "OK".into()
         }
         // name-json: the names, and a person's name a paired device has (a suggestion)

@@ -1648,6 +1648,12 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Senden ging nicht: {}", "Couldn't send: {}"),
     ("An {}", "To {}"),
     ("Bild von {} kam an, aber die Zwischenablage ging nicht", "Picture from {} arrived, but the clipboard didn't take it"),
+    // lead: renaming this device (0.51)
+    ("Name dieses Geräts", "This device's name"),
+    ("z. B. ThinkPad", "e.g. ThinkPad"),
+    ("z. B. Yoga", "e.g. Yoga"),
+    ("So heißt dieser Laptop auf deinen anderen Geräten (Tablet, iPad).", "What your other devices (tablet, iPad) call this laptop."),
+    ("So heißt dieses Gerät auf deinen anderen Geräten.", "What your other devices call this one."),
     // pkg S
     ("Sprung aus der Gliederung", "Jumping from the outline"),
     ("Weit herausgezoomt zoomt ein Klick auf eine Seite in der Gliederung hinein, bis die Seite mindestens so groß ist (100 %: die ganze Seite füllt die Ansicht). Das Beispiel zeigt es.", "Zoomed far out, clicking a page in the outline zooms in until the page is at least this big (100 %: the whole page fills the view). The sample shows it."),
