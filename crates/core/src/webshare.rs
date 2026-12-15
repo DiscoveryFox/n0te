@@ -203,6 +203,125 @@ pub fn share_text(title: &str, url: &str) -> String {
     if title.trim().is_empty() || title == url { url.to_string() } else { format!("{title}\n{url}") }
 }
 
+// --- the address bar -------------------------------------------------------------------------
+
+/// Where the browser opened from "+" and a new tab start: the search's page (the address bar
+/// is ready for typing there).
+pub const START: &str = "https://www.google.com/";
+
+/// How many addresses the bar remembers ([`remember`], [`suggest`]).
+pub const RECENT_MAX: usize = 50;
+
+/// A web search for `words`.
+pub fn search(words: &str) -> String {
+    format!("https://www.google.com/search?q={}", query_text(words.trim()))
+}
+
+/// Form encoding for a search: letters, digits and `-_.~` as they are, a space as `+`, every
+/// other byte as `%XX`.
+fn query_text(s: &str) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b' ' => out.push('+'),
+            _ => {
+                let _ = write!(out, "%{b:02X}");
+            }
+        }
+    }
+    out
+}
+
+/// What the address bar opens for what was typed: a web address as it is; a host name with
+/// https ("wikipedia.org", "de.wikipedia.org/wiki/Rust"), one on this network with http
+/// ("localhost:8080", "192.168.1.5/admin"); anything else a search (also every other kind
+/// of address, "file:", "javascript:" …: the bar only ever opens web pages). None for nothing.
+pub fn address(typed: &str) -> Option<String> {
+    let t = typed.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if t.contains(char::is_whitespace) {
+        return Some(search(t));
+    }
+    if is_web(t) {
+        return Some(t.to_string());
+    }
+    let host_port = t.split(['/', '?', '#']).next().unwrap_or("");
+    let (host, port) = match host_port.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (host_port, None),
+    };
+    let port_ok = port.is_none_or(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()));
+    if port_ok && (host.eq_ignore_ascii_case("localhost") || is_ipv4(host)) {
+        return Some(format!("http://{t}"));
+    }
+    if port_ok && is_domain(host) {
+        return Some(format!("https://{t}"));
+    }
+    Some(search(t))
+}
+
+fn is_ipv4(h: &str) -> bool {
+    let parts: Vec<&str> = h.split('.').collect();
+    parts.len() == 4 && parts.iter().all(|p| !p.is_empty() && p.len() <= 3 && p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|n| n <= 255))
+}
+
+/// A host name: two labels or more of letters, digits and inner dashes, the last of letters
+/// only (a top-level domain, two letters or more).
+fn is_domain(h: &str) -> bool {
+    let labels: Vec<&str> = h.split('.').collect();
+    labels.len() >= 2
+        && labels.iter().all(|l| !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-') && l.chars().all(|c| c.is_alphanumeric() || c == '-'))
+        && labels.last().is_some_and(|tld| tld.chars().count() >= 2 && tld.chars().all(char::is_alphabetic))
+}
+
+/// Web page `url` was opened: first among the recent addresses (once, at most [`RECENT_MAX`]).
+/// Only web pages; the search's own page and its result pages aren't kept.
+pub fn remember(recent: &mut Vec<String>, url: &str) {
+    let u = url.trim();
+    if !is_web(u) || u.contains(char::is_whitespace) || u == START || u.starts_with("https://www.google.com/search?") {
+        return;
+    }
+    recent.retain(|r| r != u);
+    recent.insert(0, u.to_string());
+    recent.truncate(RECENT_MAX);
+}
+
+/// An address as typed ones are compared to it: lower case, without "https://" and "www.".
+fn bare(url: &str) -> String {
+    let l = url.trim().to_lowercase();
+    let rest = l.split_once("://").map_or(l.as_str(), |(_, r)| r);
+    rest.strip_prefix("www.").unwrap_or(rest).to_string()
+}
+
+/// The recent addresses that fit what is typed, at most `max`: those starting with it
+/// ("wiki" → "wikipedia.org/…"), then those holding it, each part most recent first; for
+/// nothing typed the most recent ones.
+pub fn suggest(recent: &[String], typed: &str, max: usize) -> Vec<String> {
+    let t = bare(typed);
+    if t.is_empty() {
+        return recent.iter().take(max).cloned().collect();
+    }
+    let starting = recent.iter().filter(|u| bare(u).starts_with(&t));
+    let holding = recent.iter().filter(|u| {
+        let b = bare(u);
+        !b.starts_with(&t) && b.contains(&t)
+    });
+    starting.chain(holding).take(max).cloned().collect()
+}
+
+/// A recent address as the suggestions show it: host and path without "https://", "www." and
+/// a lone "/" at the end.
+pub fn shown_full(url: &str) -> String {
+    let t = url.trim();
+    let rest = t.split_once("://").map_or(t, |(_, r)| r);
+    let rest = rest.strip_prefix("www.").unwrap_or(rest);
+    rest.strip_suffix('/').unwrap_or(rest).to_string()
+}
+
 // --- sharing with guests -------------------------------------------------------------------
 //
 // The owner's pane is shared with a notebook's guests as a live picture (sync `Live::WebShare`
@@ -570,6 +689,54 @@ mod tests {
         assert_eq!(share_text("Titel", "https://x.de"), "Titel\nhttps://x.de");
         assert_eq!(share_text("https://x.de", "https://x.de"), "https://x.de");
         assert_eq!(share_text(" ", "https://x.de"), "https://x.de");
+    }
+
+    #[test]
+    fn the_address_bar_opens_addresses_and_searches_for_the_rest() {
+        assert_eq!(address("https://example.org/a?b=1").as_deref(), Some("https://example.org/a?b=1"));
+        assert_eq!(address("  wikipedia.org ").as_deref(), Some("https://wikipedia.org"));
+        assert_eq!(address("de.wikipedia.org/wiki/Rust").as_deref(), Some("https://de.wikipedia.org/wiki/Rust"));
+        assert_eq!(address("münchen.de").as_deref(), Some("https://münchen.de"));
+        assert_eq!(address("example.org:8443/x").as_deref(), Some("https://example.org:8443/x"));
+        assert_eq!(address("localhost:8080").as_deref(), Some("http://localhost:8080"));
+        assert_eq!(address("192.168.1.5/admin").as_deref(), Some("http://192.168.1.5/admin"));
+        assert_eq!(address("rust lernen").as_deref(), Some("https://www.google.com/search?q=rust+lernen"));
+        assert_eq!(address("c++ & ä?").as_deref(), Some("https://www.google.com/search?q=c%2B%2B+%26+%C3%A4%3F"));
+        assert_eq!(address("hallo").as_deref(), Some("https://www.google.com/search?q=hallo"));
+        // Never anything but a web page: other kinds of address are searched for.
+        for t in ["javascript:alert(1)", "file:///etc/passwd", "about:blank", "data:text/html,x", "3.5", "e.g.", "-a.de", "999.1.1.1", "x.d3"] {
+            let a = address(t).unwrap();
+            assert!(a.starts_with("https://www.google.com/search?q="), "{t} → {a}");
+        }
+        assert_eq!(address("https://a b.de").as_deref(), Some("https://www.google.com/search?q=https%3A%2F%2Fa+b.de"));
+        assert_eq!(address("   "), None);
+        assert!(is_web(START) && is_web(&search("x")));
+    }
+
+    #[test]
+    fn the_bar_remembers_pages_and_suggests_the_ones_that_fit() {
+        let mut recent = Vec::new();
+        for u in ["https://de.wikipedia.org/wiki/Rust", "https://www.youtube.com/", "https://moodle.uni.de/course/5", START, "https://www.google.com/search?q=x", "javascript:x", "https://a b"] {
+            remember(&mut recent, u);
+        }
+        assert_eq!(recent, ["https://moodle.uni.de/course/5", "https://www.youtube.com/", "https://de.wikipedia.org/wiki/Rust"]);
+        // Again: first, once.
+        remember(&mut recent, "https://de.wikipedia.org/wiki/Rust");
+        assert_eq!(recent[0], "https://de.wikipedia.org/wiki/Rust");
+        assert_eq!(recent.len(), 3);
+        assert_eq!(suggest(&recent, "YOU", 6), ["https://www.youtube.com/"]);
+        assert_eq!(suggest(&recent, "https://www.you", 6), ["https://www.youtube.com/"]);
+        // Starting with it before holding it.
+        assert_eq!(suggest(&recent, "de", 6), ["https://de.wikipedia.org/wiki/Rust", "https://moodle.uni.de/course/5"]);
+        assert_eq!(suggest(&recent, "", 2), ["https://de.wikipedia.org/wiki/Rust", "https://moodle.uni.de/course/5"]);
+        assert!(suggest(&recent, "zzz", 6).is_empty());
+        for i in 0..80 {
+            remember(&mut recent, &format!("https://x{i}.de"));
+        }
+        assert_eq!(recent.len(), RECENT_MAX);
+        assert_eq!(recent[0], "https://x79.de");
+        assert_eq!(shown_full("https://www.youtube.com/"), "youtube.com");
+        assert_eq!(shown_full("https://de.wikipedia.org/wiki/Rust"), "de.wikipedia.org/wiki/Rust");
     }
 
     #[test]

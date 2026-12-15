@@ -542,6 +542,9 @@ pub struct App {
     pub settings: Settings,
     /// Only the real app writes the settings file (tests don't touch ~/.config).
     pub persist_settings: bool,
+    /// Where the browser from "+" and a new tab start (core `webshare::START`; tests: a page of
+    /// their own, never the internet).
+    pub web_start: String,
     /// Command palette: query and selected row.
     pub palette: Option<(String, usize)>,
     pub show_help: bool,
@@ -777,6 +780,7 @@ impl App {
             editing: None,
             settings,
             persist_settings: false,
+            web_start: n0te_core::webshare::START.to_string(),
             palette: None,
             show_help: false,
             show_settings: false,

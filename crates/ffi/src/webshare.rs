@@ -173,6 +173,39 @@ pub fn web_text_pieces(text: String) -> Vec<String> {
     webshare::text_pieces(&text)
 }
 
+/// What the address bar opens for what was typed (an address, a host, else a search; only
+/// ever a web page); null for nothing typed (core `webshare::address`).
+#[uniffi::export]
+pub fn web_address(typed: String) -> Option<String> {
+    webshare::address(&typed)
+}
+
+/// Where the browser opened from "+" and a new tab start (the search's page).
+#[uniffi::export]
+pub fn web_start() -> String {
+    webshare::START.to_string()
+}
+
+/// The recent addresses with `url` first (once; web pages only; at most core `RECENT_MAX`).
+#[uniffi::export]
+pub fn web_remember(recent: Vec<String>, url: String) -> Vec<String> {
+    let mut r = recent;
+    webshare::remember(&mut r, &url);
+    r
+}
+
+/// The recent addresses that fit what is typed, at most `max` (core `webshare::suggest`).
+#[uniffi::export]
+pub fn web_suggest(recent: Vec<String>, typed: String, max: u32) -> Vec<String> {
+    webshare::suggest(&recent, &typed, max as usize)
+}
+
+/// A recent address as the suggestions show it ("de.wikipedia.org/wiki/Rust").
+#[uniffi::export]
+pub fn web_shown_full(url: String) -> String {
+    webshare::shown_full(&url)
+}
+
 /// Where a picture shows in a room, as large as fits, in the middle: [x, y, w, h].
 #[uniffi::export]
 pub fn web_fit(pic_w: f32, pic_h: f32, room_w: f32, room_h: f32) -> Vec<f32> {

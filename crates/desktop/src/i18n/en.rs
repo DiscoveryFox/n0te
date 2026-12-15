@@ -1530,6 +1530,9 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("„Teilen“ packt alles in eine Datei und öffnet das Teilen-Menü (WhatsApp, Mail, AirDrop). Sie enthält Bilder deiner Notizen: schick sie nur, wem du sie zeigen willst.", "\"Share\" packs everything into one file and opens the share sheet (WhatsApp, Mail, AirDrop). It holds pictures of your notes: send it only to someone you want to show them to."),
     ("„Teilen“ packt alles in eine Zip-Datei in Downloads und öffnet den Ordner: dann z. B. in WhatsApp oder eine Mail ziehen. Sie enthält Bilder deiner Notizen: schick sie nur, wem du sie zeigen willst.", "\"Share\" packs everything into a zip file in Downloads and opens the folder: then drag it into WhatsApp or an e-mail, for example. It holds pictures of your notes: send it only to someone you want to show them to."),
     ("Für Fehler, die nur bei dir auftreten: einschalten, den Fehler auslösen, Protokoll teilen.", "For problems that only you have: switch it on, make the problem happen, share the record."),
+    // lead: the browser from "+", the address bar (0.49.2)
+    ("Adresse oder Suche", "Address or search"),
+    ("Adresse oder Suche eingeben", "Type an address or a search"),
     // lead: update notes (0.49)
     ("Neu", "Added"),
     ("Geändert", "Changed"),

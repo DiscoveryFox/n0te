@@ -251,9 +251,15 @@ fn a_web_link_opens_beside_the_notebook_shows_the_page_and_takes_the_panes_input
     h.finger_up(1, Point::new(at.x, at.y + 300.0));
     assert!(page_of(&h).wait_until(WAIT, |s| s.title.ends_with("y=0")), "scrolled back up by finger: {:?}", page_of(&h).title());
 
-    // The bar: the address copies the link; swap; close.
+    // The bar: the address opens for typing (the address in it), Enter goes there; swap; close.
     click_on(&mut h, pane::id("address"));
-    assert_eq!(h.app.status.as_deref(), Some("Link kopiert"));
+    assert_eq!(split_of(&h).web.as_ref().and_then(|w| w.editing.clone()), Some(page_of(&h).url()));
+    h.events(&[]);
+    assert!(h.bounds_of(pane::id("address-input")).is_some(), "the field");
+    h.message(Message::Web(Msg::Typed(format!("{url}two"))));
+    h.message(Message::Web(Msg::Go));
+    assert!(split_of(&h).web.as_ref().is_some_and(|w| w.editing.is_none()), "closed again");
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "Zwei"), "went there: {:?}", page_of(&h).title());
     click_on(&mut h, pane::id("swap"));
     assert_eq!(split_of(&h).web.as_ref().map(|w| w.slot), Some(0));
     h.events(&[]);
@@ -536,16 +542,20 @@ fn the_pane_has_tabs_new_ones_from_plus_and_from_links_and_sharing_follows_the_o
     }
     let url = serve();
     let mut h = notebook("pane-tabs");
+    // (A new tab starts at the search's page: here this test's own page, never the internet.)
+    h.app.web_start = url.clone();
     h.message(Message::OpenLink(LinkHit::Uri(url.clone())));
     h.events(&[]);
     assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=;y=0" && s.frame.is_some()));
     // One tab: no strip.
     assert!(h.bounds_of(pane::id("tab-0")).is_none());
-    // "+": the page once more in a new tab, shown, the strip with both.
+    // "+": a new tab at the start page, shown, the address bar ready; the strip with both.
     click_on(&mut h, pane::id("new-tab"));
     h.events(&[]);
     let p = split_of(&h).web.as_ref().unwrap();
     assert_eq!((p.tab_count(), p.at), (2, 1));
+    assert_eq!(p.editing.as_deref(), Some(""), "ready for typing");
+    h.message(Message::Web(Msg::Edit(false)));
     assert!(h.bounds_of(pane::id("tab-0")).is_some() && h.bounds_of(pane::id("tab-1")).is_some(), "the strip");
     // A link that wants a new window opens a third tab.
     assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=;y=0"));
@@ -572,4 +582,45 @@ fn the_pane_has_tabs_new_ones_from_plus_and_from_links_and_sharing_follows_the_o
     h.message(Message::Web(Msg::CloseTab(1)));
     h.message(Message::Web(Msg::CloseTab(0)));
     assert!(split_of(&h).web.is_none(), "the last tab closed the pane");
+}
+
+#[test]
+fn the_browser_opens_from_plus_takes_addresses_and_suggests_pages_seen() {
+    if !engine_here() {
+        return;
+    }
+    let url = serve();
+    let mut h = notebook("pane-start");
+    // (The search's page in the app; here this test's own page, never the internet.)
+    h.app.web_start = url.clone();
+    // "+" → Browser: the start page beside the notebook, the address bar open and empty.
+    h.message(Message::Web(Msg::Start));
+    let p = split_of(&h).web.as_ref().expect("the pane beside");
+    assert_eq!((p.editing.as_deref(), p.tab_count()), (Some(""), 1));
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=;y=0"), "{:?}", page_of(&h).title());
+    h.events(&[]);
+    assert!(h.bounds_of(pane::id("address-input")).is_some(), "the field");
+    // Nothing typed: Enter keeps it open.
+    h.message(Message::Web(Msg::Go));
+    assert!(split_of(&h).web.as_ref().is_some_and(|w| w.editing.is_some()));
+    // An address typed: there, and kept among the recent pages once it loaded.
+    h.message(Message::Web(Msg::Typed(format!("{url}two"))));
+    h.message(Message::Web(Msg::Go));
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "Zwei" && !s.loading), "{:?}", page_of(&h).title());
+    h.message(Message::Web(Msg::Changed));
+    assert_eq!(h.app.settings.web_recent.first(), Some(&format!("{url}two")));
+    // Typing again: the page seen fits and shows under the bar; a click goes there.
+    click_on(&mut h, pane::id("address"));
+    h.message(Message::Web(Msg::Typed("127.0.0.1".into())));
+    h.events(&[]);
+    assert!(h.bounds_of(pane::id("suggest-0")).is_some(), "a suggestion");
+    h.message(Message::Web(Msg::Typed("nothing-like-it".into())));
+    h.events(&[]);
+    assert!(h.bounds_of(pane::id("suggest-0")).is_none(), "none fits");
+    h.message(Message::Web(Msg::GoTo(url.clone())));
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=;y=0"), "{:?}", page_of(&h).title());
+    // "+" again with the page open: a second tab, ready for typing.
+    h.message(Message::Web(Msg::Start));
+    let p = split_of(&h).web.as_ref().unwrap();
+    assert_eq!((p.tab_count(), p.at, p.editing.as_deref()), (2, 1, Some("")));
 }

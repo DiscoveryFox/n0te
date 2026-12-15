@@ -95,6 +95,9 @@ pub struct Settings {
     pub slides_vertical: bool,
     /// The split may have more than two panes (up to four, any of them split again).
     pub many_panes: bool,
+    /// The web pages opened lately, newest first (core `webshare::remember`): the address bar
+    /// suggests them.
+    pub web_recent: Vec<String>,
 }
 
 /// How far a jump zooms in unless set otherwise ([`Settings::jump_zoom`]).
@@ -164,6 +167,7 @@ impl Default for Settings {
             slides_ms: 300,
             slides_vertical: false,
             many_panes: false,
+            web_recent: Vec::new(),
         }
     }
 }
@@ -237,6 +241,8 @@ impl Settings {
                 "slides_ms" => s.slides_ms = v.parse().unwrap_or(s.slides_ms).clamp(100, 2000),
                 "slides_vertical" => s.slides_vertical = v == "1",
                 "many_panes" => s.many_panes = v == "1",
+                // Addresses have no spaces: one line, separated by them.
+                "web_recent" => s.web_recent = v.split(' ').filter(|u| n0te_core::webshare::is_web(u)).take(n0te_core::webshare::RECENT_MAX).map(str::to_string).collect(),
                 _ => {}
             }
         }
@@ -310,6 +316,7 @@ impl Settings {
             + &format!("jump_zoom={}\nsnip_paper={}\npicture_paper={}\n", self.jump_zoom, u8::from(self.snip_paper), u8::from(self.picture_paper))
             + &format!("pdf_used={}\n", self.pdf_used.iter().map(|(p, t)| format!("{t}{FOLDER_SEP}{}", p.replace(['\n', '\r', '\u{1e}'], ""))).collect::<Vec<_>>().join("\u{1e}"))
             + &format!("slides_transition={}\nslides_ms={}\nslides_vertical={}\nmany_panes={}\n", self.slides_transition, self.slides_ms, u8::from(self.slides_vertical), u8::from(self.many_panes))
+            + &format!("web_recent={}\n", self.web_recent.iter().filter(|u| !u.contains(char::is_whitespace)).map(String::as_str).collect::<Vec<_>>().join(" "))
     }
 
     pub fn layout(&self) -> Options {
@@ -419,6 +426,10 @@ mod tests {
             ..Settings::default()
         };
         assert_eq!(Settings::parse(&s.text()), s);
+        // The address bar's recent pages too (web pages only).
+        let s = Settings { web_recent: vec!["https://de.wikipedia.org/wiki/Rust".into(), "http://localhost:8080/".into()], ..Settings::default() };
+        assert_eq!(Settings::parse(&s.text()), s);
+        assert_eq!(Settings::parse("web_recent=https://a.de javascript:x  file:///x http://b.de\n").web_recent, ["https://a.de", "http://b.de"]);
         let bad = Settings::parse("slides_transition=wobble\nslides_ms=99999\npdf_used=x\n");
         assert_eq!((bad.slides_transition.as_str(), bad.slides_ms, bad.pdf_used.len()), ("none", 2000, 0));
     }

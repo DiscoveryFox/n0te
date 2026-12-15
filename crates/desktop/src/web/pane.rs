@@ -1,7 +1,9 @@
 //! The web pane's look and what its controls do, as the Android app's WebPane: beside the
 //! notebook in the split (in place of a second notebook), its bar at the top — back, forward,
-//! reload (stop while it loads), the address (lock + host; a click copies it), "Geteilt" while
-//! shared, + (a new tab; two or more show as a strip under the bar), "In die Notizen"
+//! reload (stop while it loads), the address (lock + host; a click opens it for typing an
+//! address or a search, the recent pages that fit under it), "Geteilt" while shared, + (a new
+//! tab at the search's page, ready for typing; two or more show as a strip under the bar),
+//! "In die Notizen"
 //! (a picture of the page, a cut-out of it, its link), the browser, swap, close — a thin line
 //! under it while the page loads, and the page below as a card (16 px corners, 8 px from the
 //! edges). The page is a picture ([`super::Frame`]); the pane's mouse, fingers, pen and keys go
@@ -62,6 +64,10 @@ pub struct Pane {
     pub badge: Option<Rectangle>,
     /// The guest whose press on the shared page came last (their field, their keyboard).
     pub pressed_by: Option<String>,
+    /// The address bar open for typing: what is typed so far (None: it shows the host).
+    pub editing: Option<String>,
+    /// The page last kept among the recent addresses (each kept once it has loaded).
+    kept: String,
 }
 
 /// How long the badge says who typed after their last key.
@@ -135,7 +141,7 @@ impl Pane {
     /// Opens `url` in a new page (cookies and logins kept in `data_dir`, None: kept nowhere).
     pub fn open(url: &str, data_dir: Option<std::path::PathBuf>) -> Pane {
         let opts = Options { data_dir: data_dir.clone(), width: 800, height: 700, scale: 0.0 };
-        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None }
+        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, kept: String::new() }
     }
 
     /// Sends what changed to the guests (address, title, a picture when one is due).
@@ -278,10 +284,22 @@ pub enum Msg {
     Badge(Option<Rectangle>),
     /// "Gäste dürfen tippen" on or off (while shared).
     GuestsType(bool),
-    /// A new tab (the page shown once more), show the tab at a strip place, close one.
+    /// A new tab (at the search's page, the address bar ready), show the tab at a strip
+    /// place, close one.
     NewTab,
     ShowTab(usize),
     CloseTab(usize),
+    /// "+" → Browser: the search's page beside the notebook (a new tab if a page is open), the
+    /// address bar ready for typing.
+    Start,
+    /// The address bar opened for typing (the address there, selected) or closed.
+    Edit(bool),
+    /// What is typed into the address bar.
+    Typed(String),
+    /// Enter in the address bar: the address, or a search for what was typed.
+    Go,
+    /// A recent page picked under the address bar.
+    GoTo(String),
 }
 
 fn wm(m: Msg) -> Message {
@@ -361,6 +379,11 @@ pub fn view<'a>(app: &'a App, p: &'a Pane) -> Element<'a, Message> {
         (Err(why), _) => missing(p, why.clone()),
         (Ok(_), None) => Space::new().into(),
     };
+    // Typing an address: the recent pages that fit, over the top of the page.
+    let card = match suggestions(app, p) {
+        Some(list) => stack![card, list].into(),
+        None => card,
+    };
     column![
         container(bar).padding(Padding { top: 8.0, right: 10.0, bottom: 0.0, left: 10.0 }),
         strip(p),
@@ -371,6 +394,28 @@ pub fn view<'a>(app: &'a App, p: &'a Pane) -> Element<'a, Message> {
     .width(Length::Fill)
     .height(Length::Fill)
     .into()
+}
+
+/// How many recent pages show under the address bar.
+const SUGGESTED: usize = 6;
+
+/// Under the address bar while it is open: the recent pages that fit what is typed (a click
+/// goes there).
+fn suggestions<'a>(app: &'a App, p: &'a Pane) -> Option<Element<'a, Message>> {
+    let typed = p.editing.as_deref()?;
+    let fits = webshare::suggest(&app.settings.web_recent, typed, SUGGESTED);
+    if fits.is_empty() {
+        return None;
+    }
+    let mut col = column![].spacing(2);
+    for (i, u) in fits.into_iter().enumerate() {
+        let shown = webshare::shown_full(&u);
+        let line = row![ui::glyph(Glyph::Globe, theme::p().muted, 14.0), text(shown).size(13).color(theme::p().text).wrapping(text::Wrapping::None)].spacing(10).align_y(Alignment::Center);
+        let b = button(container(line).clip(true)).padding([7, 12]).width(Length::Fill).on_press(wm(Msg::GoTo(u))).style(ui::item_style(false));
+        col = col.push(container(b).id(id(&format!("suggest-{i}"))));
+    }
+    let panel = container(col).padding(6).max_width(560).style(ui::menu_style);
+    Some(container(opaque(panel)).padding(Padding { top: 4.0, right: 12.0, bottom: 0.0, left: 12.0 }).width(Length::Fill).into())
 }
 
 /// The tabs under the bar (two or more): each its title and ✕; the one shown stands out.
@@ -439,26 +484,45 @@ fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>, badge: Op
     let back = tool(Glyph::Back, tr("Zurück"), "back", s.filter(|s| s.can_back).map(|_| Msg::Back), false);
     let forward = tool(Glyph::Forward, tr("Vor"), "forward", s.filter(|s| s.can_forward).map(|_| Msg::Forward), false);
     let reload = if s.is_some_and(|s| s.loading) { tool(Glyph::Close, tr("Laden abbrechen"), "reload", Some(Msg::Stop), false) } else { tool(Glyph::Reload, tr("Neu laden"), "reload", ok.then_some(Msg::Reload), false) };
-    // The address: a lock for https, the host; a click copies the whole address.
-    let url = p.url();
-    let secure = url.trim().to_ascii_lowercase().starts_with("https://");
-    let address = row![
-        ui::glyph(if secure { Glyph::Lock } else { Glyph::Globe }, theme::p().muted, 15.0),
-        text(webshare::shown(&url)).size(14).color(theme::p().text).wrapping(text::Wrapping::None),
-    ]
-    .spacing(7)
-    .align_y(Alignment::Center);
-    let address = button(container(address).padding([0, 12]).center_y(38).clip(true))
-        .padding(0)
-        .width(Length::Fill)
-        .on_press(wm(Msg::CopyLink))
-        .style(|_, status| button::Style {
-            background: Some(theme::alpha(theme::p().chrome, if matches!(status, button::Status::Hovered | button::Status::Pressed) { 0.85 } else { 0.7 }).into()),
-            text_color: theme::p().text,
-            border: Border { radius: 19.0.into(), ..Default::default() },
-            ..Default::default()
-        });
-    let address = widgets::tip(container(address).padding([0, 4]).width(Length::Fill).id(id("address")), tr("Link kopieren"));
+    // The address: a lock for https, the host; a click opens it for typing (an address or a
+    // search; Enter goes there, ✕ closes it).
+    let address: Element<'a, Message> = match &p.editing {
+        Some(typed) => {
+            let field = iced::widget::text_input(tr("Adresse oder Suche"), typed)
+                .id(id("address-input"))
+                .on_input(|t| wm(Msg::Typed(t)))
+                .on_submit(wm(Msg::Go))
+                .size(14)
+                .padding([9, 14])
+                .style(theme::field);
+            let cancel = widgets::tip(
+                button(container(ui::glyph(Glyph::Close, theme::p().muted, 14.0)).center(30)).padding(0).width(30).height(30).on_press(wm(Msg::Edit(false))).style(ui::item_style(false)),
+                tr("Abbrechen"),
+            );
+            container(row![field, cancel].spacing(4).align_y(Alignment::Center)).padding([0, 4]).width(Length::Fill).id(id("address")).into()
+        }
+        None => {
+            let url = p.url();
+            let secure = url.trim().to_ascii_lowercase().starts_with("https://");
+            let shown = row![
+                ui::glyph(if secure { Glyph::Lock } else { Glyph::Globe }, theme::p().muted, 15.0),
+                text(webshare::shown(&url)).size(14).color(theme::p().text).wrapping(text::Wrapping::None),
+            ]
+            .spacing(7)
+            .align_y(Alignment::Center);
+            let shown = button(container(shown).padding([0, 12]).center_y(38).clip(true))
+                .padding(0)
+                .width(Length::Fill)
+                .on_press(wm(Msg::Edit(true)))
+                .style(|_, status| button::Style {
+                    background: Some(theme::alpha(theme::p().chrome, if matches!(status, button::Status::Hovered | button::Status::Pressed) { 0.85 } else { 0.7 }).into()),
+                    text_color: theme::p().text,
+                    border: Border { radius: 19.0.into(), ..Default::default() },
+                    ..Default::default()
+                });
+            widgets::tip(container(shown).padding([0, 4]).width(Length::Fill).id(id("address")), tr("Adresse oder Suche eingeben"))
+        }
+    };
     // Into the notes: opens its menu below it.
     let notes = widgets::tip(container(widgets::anchored(ui::tool(Glyph::Camera, p.tools.is_some(), ok).on_press_maybe(ok.then_some(wm(Msg::Pressed))), |r| wm(Msg::Tools(Some(r))))).id(id("notes")), tr("In die Notizen"));
     // Shared: the small badge after the address (a click: guests may type, stop sharing).
@@ -968,6 +1032,10 @@ impl App {
         if let Msg::Changed = m {
             super::seen();
         }
+        if let Msg::Start = m {
+            return self.start_browser();
+        }
+        let start = self.web_start.clone();
         let read_only = self.read_only();
         // Sharing: guests who may write would use the page (asks first, once per device).
         let writers = matches!(m, Msg::Share) && matches!(&self.screen, Screen::Notebook(s) if s.web.as_ref().zip(s.panes.first()).is_some_and(|(p, o)| crate::shared_page::writers(&self.guests, &p.invites, &o.id)));
@@ -982,8 +1050,47 @@ impl App {
         let mut note: Option<String> = None;
         let mut confirmed = false;
         let mut task = Task::none();
+        // A page that loaded: among the recent addresses (once the pane is let go of).
+        let mut visited: Option<String> = None;
         match m {
+            Msg::Start => {}
+            Msg::Edit(true) => {
+                // The address to change (nothing at the search's own page), all of it selected.
+                let url = p.url();
+                p.editing = Some(if url == start { String::new() } else { url });
+                p.tools = None;
+                task = Task::batch([iced::widget::operation::focus(id("address-input")), iced::widget::operation::select_all(id("address-input"))]);
+            }
+            Msg::Edit(false) => p.editing = None,
+            Msg::Typed(t) => {
+                if let Some(e) = p.editing.as_mut() {
+                    *e = t;
+                }
+            }
+            Msg::Go | Msg::GoTo(_) => {
+                let typed = match m {
+                    Msg::GoTo(u) => Some(u),
+                    _ => p.editing.clone(),
+                };
+                // (Nothing typed: the bar stays open.)
+                if let Some(u) = typed.as_deref().and_then(webshare::address) {
+                    p.editing = None;
+                    if !view.is_some_and(|v| v.navigate(&u)) {
+                        p.asked = u;
+                    }
+                    p.tick();
+                }
+            }
             Msg::Changed => {
+                if let Some(v) = view
+                    && !v.state().loading
+                {
+                    let url = v.url();
+                    if url != p.kept && webshare::is_web(&url) {
+                        p.kept = url.clone();
+                        visited = Some(url);
+                    }
+                }
                 // Clicks that asked for a new window: new tabs (after the rest is done).
                 let fresh = view.map(|v| v.take_new_tabs()).unwrap_or_default();
                 // Links and downloads the page asks to hand to the system: at once only after
@@ -1062,17 +1169,21 @@ impl App {
             Msg::Tools(at) => p.tools = if p.tools.is_some() || view.is_none() { None } else { at },
             Msg::Badge(at) => p.badge = if p.badge.is_some() || p.sharing.is_none() { None } else { at },
             Msg::NewTab => {
-                let url = p.url();
-                if !p.new_tab(&url) {
+                if p.new_tab(&start) {
+                    p.editing = Some(String::new());
+                    task = iced::widget::operation::focus(id("address-input"));
+                } else {
                     say = Some(trf("Höchstens {} Tabs", &[&MAX_TABS]));
                 }
                 p.tick();
             }
             Msg::ShowTab(i) => {
+                p.editing = None;
                 p.show_tab(i);
                 p.tick();
             }
             Msg::CloseTab(i) => {
+                p.editing = None;
                 if !p.close_tab(i) {
                     s.web = None;
                     s.dragging = None;
@@ -1134,6 +1245,12 @@ impl App {
                 self.settings.save();
             }
         }
+        if let Some(u) = visited {
+            webshare::remember(&mut self.settings.web_recent, &u);
+            if self.persist_settings {
+                self.settings.save();
+            }
+        }
         if let Some(n) = note {
             say = Some(if self.put_text(&n) { tr("Link in den Notizen") } else { tr("Keine Seite im Blick") }.into());
         }
@@ -1148,6 +1265,24 @@ impl App {
             self.say(t);
         }
         task
+    }
+
+    /// "+" → Browser: the search's page beside the notebook, or a new tab in the pane open
+    /// there, the address bar ready for typing.
+    pub(crate) fn start_browser(&mut self) -> Task<Message> {
+        self.chrome.menu = None;
+        let start = self.web_start.clone();
+        let open = matches!(&self.screen, Screen::Notebook(s) if s.web.is_some());
+        let opened = if open { Task::none() } else { self.open_web(&start) };
+        let Screen::Notebook(s) = &mut self.screen else { return opened };
+        let Some(p) = &mut s.web else { return opened };
+        if open && !p.new_tab(&start) {
+            self.say(trf("Höchstens {} Tabs", &[&MAX_TABS]));
+            return opened;
+        }
+        p.editing = Some(String::new());
+        p.tick();
+        Task::batch([opened, iced::widget::operation::focus(id("address-input"))])
     }
 
     /// `note` as a text box on the page in the middle of the view; false if there is none.

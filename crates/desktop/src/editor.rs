@@ -566,6 +566,8 @@ fn add_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
     if tablet && !app.tablet.clip_is_empty() {
         things.push((Glyph::Paste, tr("Einfügen").to_string(), Some(Message::Tablet(tablet::Msg::Paste))));
     }
+    // A web page beside the notebook, at the search's page, the address bar ready for typing.
+    things.push((Glyph::Globe, "Browser".to_string(), Some(Message::Web(crate::web::pane::Msg::Start))));
     col = col.push(ui::tile_rows(things));
     col = col.push(ui::section(tr("Papier für neue Seiten")));
     let now = new_paper(app, o);
