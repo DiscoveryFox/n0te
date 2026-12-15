@@ -400,7 +400,7 @@ pub fn is_pdf(url: &str, mime: &str, file_name: &str) -> bool {
 }
 
 /// The address's path (no query, no fragment).
-fn url_path(url: &str) -> &str {
+pub(crate) fn url_path(url: &str) -> &str {
     let u = url.trim();
     let rest = u.split_once("://").map_or(u, |(_, r)| r);
     let rest = rest.split(['?', '#']).next().unwrap_or("");
@@ -422,7 +422,7 @@ pub fn pdf_name(url: &str, disposition: &str) -> String {
 }
 
 /// The file name a `Content-Disposition` header gives (RFC 6266: `filename*=UTF-8''…` first).
-fn disposition_name(h: &str) -> Option<String> {
+pub(crate) fn disposition_name(h: &str) -> Option<String> {
     let mut plain = None;
     for part in h.split(';').map(str::trim) {
         let Some((k, v)) = part.split_once('=') else { continue };
@@ -440,7 +440,7 @@ fn disposition_name(h: &str) -> Option<String> {
     plain
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
