@@ -123,6 +123,9 @@ pub struct Taken {
     pub caption: String,
     pub paper: Background,
     pub place: Place,
+    /// pkg2 Q: where the web page came from, and its text on each page (for the search).
+    pub source: Option<n0te_core::websource::Source>,
+    pub lines: Vec<Vec<(String, n0te_core::ink::Rect)>>,
 }
 
 impl std::fmt::Debug for Taken {
@@ -160,6 +163,9 @@ pub struct WholePage {
     pub height: u32,
     /// The page went on beyond what the format allows (the rest is left out).
     pub cut: bool,
+    /// pkg2 Q: the page's text where it stands (CSS px of the document) and picture px per CSS px.
+    pub lines: Vec<n0te_core::websource::WebLine>,
+    pub px_per_css: f32,
 }
 
 /// How long an engine may take to answer one question.
@@ -192,6 +198,8 @@ impl WebView {
 fn whole(engine: &dyn Engine, format: Format, progress: &AtomicU32, stop: &AtomicBool) -> Result<WholePage, String> {
     let script = |js: String| ask(engine, |a| Command::Script(js, a));
     let m = Measure::parse(&script(webnotes::MEASURE_JS.to_string())?).ok_or_else(|| tr("Die Seite lässt sich nicht aufnehmen").to_string())?;
+    // pkg2 Q: its text with where it stands, before anything moves (for the notebook's search).
+    let lines = script(n0te_core::websource::text_script(false)).map(|a| n0te_core::websource::parse_lines(&a)).unwrap_or_default();
     let mut walk = Walk::new(&m, f32::MAX);
     let mut out: Vec<u8> = Vec::new();
     let mut width = 0u32;
@@ -233,7 +241,7 @@ fn whole(engine: &dyn Engine, format: Format, progress: &AtomicU32, stop: &Atomi
         return Err(tr("Die Seite lässt sich nicht aufnehmen").to_string());
     }
     let height = (out.len() / (width as usize * 4)) as u32;
-    Ok(WholePage { rgba: out, width, height, cut: walk.cut(m.doc_h) })
+    Ok(WholePage { rgba: out, width, height, cut: walk.cut(m.doc_h), lines, px_per_css: width as f32 / m.view_w.max(1.0) })
 }
 
 /// A picture at most `max` px wide (made smaller when it is wider).
@@ -491,6 +499,7 @@ impl App {
                 let (Some(c), Ok(view)) = (p.into.dialog.take(), p.view.as_ref()) else { return Task::none() };
                 p.into.last = Some((c.format, c.paper));
                 let caption = webshare::share_text(&view.title(), &view.url());
+                let source = super::fromweb::source_now(&view.title(), &view.url());
                 let (progress, stop) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)));
                 let job = view.whole_page(c.format, progress.clone(), stop.clone());
                 p.into.busy = Some(Busy { what: Doing::Taking, progress, stop });
@@ -499,10 +508,11 @@ impl App {
                     crate::dialogs::off_thread(move || -> Result<Arc<Taken>, String> {
                         let page = job()?;
                         let (plan, jpegs) = cut_into_pages(&page, format)?;
+                        let lines = n0te_core::websource::lines_on_pages(&page.lines, &plan, page.px_per_css);
                         drop(page);
                         let lib = n0te_core::store::Library::open(&root).map_err(|e| e.to_string())?;
                         let blobs = jpegs.iter().map(|j| lib.put_blob(j).map_err(|e| trf("Speichern fehlgeschlagen: {}", &[&e]))).collect::<Result<Vec<_>, _>>()?;
-                        Ok(Arc::new(Taken { plan, blobs, caption, paper, place }))
+                        Ok(Arc::new(Taken { plan, blobs, caption, paper, place, source, lines }))
                     }),
                     |r| im(Msg::Taken(r)),
                 );
@@ -551,7 +561,7 @@ impl App {
         let lib = self.lib.clone();
         let mut made: Vec<(String, String)> = Vec::new();
         self.edit_notebook(|nb| {
-            made = webnotes::add_pages(&lib, nb, &id, parent.as_deref(), index, &t.plan, &t.blobs, t.paper, &t.caption)?;
+            made = webnotes::add_pages_from(&lib, nb, &id, parent.as_deref(), index, &t.plan, &t.blobs, t.paper, &t.caption, t.source.as_ref(), &t.lines)?;
             Ok(())
         });
         if made.is_empty() {
@@ -588,7 +598,7 @@ mod tests {
         let (small, w, h) = narrower(rgba, 2000, 100, 1600);
         assert_eq!((w, h), (1600, 80));
         assert_eq!(small.len(), 1600 * 80 * 4);
-        let page = WholePage { rgba: small, width: w, height: h, cut: true };
+        let page = WholePage { rgba: small, width: w, height: h, cut: true, lines: Vec::new(), px_per_css: 1.0 };
         let (plan, jpegs) = cut_into_pages(&page, Format::A4).unwrap();
         assert_eq!(plan.pages.len(), 1);
         assert!(plan.cut, "said so when the page was longer");

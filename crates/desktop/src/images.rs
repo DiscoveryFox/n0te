@@ -48,6 +48,8 @@ pub struct Prepared {
     pub jpeg: Vec<u8>,
     pub w: u32,
     pub h: u32,
+    /// Where it came from, when from the web (pkg2 Q: kept with the picture).
+    pub source: Option<n0te_core::websource::Source>,
 }
 
 /// Whether `p` ends like a picture n0te takes.
@@ -57,13 +59,19 @@ pub fn is_picture(p: &Path) -> bool {
 
 /// A picture's bytes (any format above) as n0te stores it.
 pub fn prepare(bytes: &[u8]) -> Result<Prepared, String> {
+    prepare_at_most(bytes, MAX_SIDE)
+}
+
+/// [`prepare`] at most `side` px on its long side (a link card's small picture: pkg2 Q).
+pub fn prepare_at_most(bytes: &[u8], side: u32) -> Result<Prepared, String> {
     use image::{DynamicImage, ImageDecoder};
     let mut decoder = decoder(bytes)?;
     // A photo taken sideways says so in its EXIF data.
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
     let mut img = DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
-    if img.width().max(img.height()) > MAX_SIDE {
-        img = img.resize(MAX_SIDE, MAX_SIDE, image::imageops::FilterType::Triangle);
+    let side = side.clamp(16, MAX_SIDE);
+    if img.width().max(img.height()) > side {
+        img = img.resize(side, side, image::imageops::FilterType::Triangle);
     }
     img.apply_orientation(orientation);
     // Transparent parts on white (JPEG has no alpha; the page is white).
@@ -76,7 +84,7 @@ pub fn prepare(bytes: &[u8]) -> Result<Prepared, String> {
     }
     let mut jpeg = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 92).encode_image(&rgb).map_err(|e| e.to_string())?;
-    Ok(Prepared { jpeg, w, h })
+    Ok(Prepared { jpeg, w, h, source: None })
 }
 
 /// A small picture of the file `p` for the dialog (at most `side` px): RGBA and its size; none
@@ -418,6 +426,10 @@ impl App {
                         Err(_) => {}
                     }
                 }
+                // pkg2 Q: no picture, but a web address copied: it goes in as a link card.
+                if ok.is_empty() && why.is_none() {
+                    return iced::clipboard::read().map(|t| Message::Web(crate::web::pane::Msg::Q(crate::web::fromweb::Msg::Pasted(t))));
+                }
                 if ok.is_empty() {
                     self.say(match why {
                         Some(e) => trf("Bild nicht lesbar: {}", &[&e]),
@@ -434,7 +446,7 @@ impl App {
 
     /// Pictures onto the page where they were asked for (the hold menu's spot), else the page
     /// in the middle of the view: each a blob of the library and an image there.
-    fn put_pictures(&mut self, list: Vec<Prepared>) {
+    pub(crate) fn put_pictures(&mut self, list: Vec<Prepared>) {
         let Some(o) = self.pane() else { return };
         let c = o.camera;
         let view = iced::Rectangle::new(c.origin, c.viewport);
@@ -469,7 +481,12 @@ impl App {
             };
             let off = 24.0 * (before + i) as f32;
             let (x, y, w, h) = n0te_core::pictures::place(page.rect.width(), page.rect.height(), page.is_board(), pic.w, pic.h, cx + off, cy + off, 0.6);
-            if self.edit_sheet(&page.sheet_id, |s| s.add_image(&blob, x, y, w, h).map(|_| ())) {
+            // From the web: with its source (pkg2 Q).
+            let added = match &pic.source {
+                Some(src) => self.edit_sheet(&page.sheet_id, |s| s.add_image_from(&blob, x, y, w, h, src).map(|_| ())),
+                None => self.edit_sheet(&page.sheet_id, |s| s.add_image(&blob, x, y, w, h).map(|_| ())),
+            };
+            if added {
                 put += 1;
             }
         }

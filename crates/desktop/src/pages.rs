@@ -105,6 +105,23 @@ pub struct SheetContent {
     /// A live web page's last picture with its file (webpages.rs: shown while the page doesn't
     /// run here).
     pub web: Option<(n0te_core::sheet::ImageObj, std::path::PathBuf)>,
+    /// pkg2 Q: link cards (with their picture's file) and the things with a source line.
+    pub cards: Vec<(n0te_core::sheet::Card, Option<std::path::PathBuf>)>,
+    pub sources: Vec<n0te_core::sheet::SourceLine>,
+}
+
+/// A sheet's link cards with their pictures' files, and its source lines (pkg2 Q).
+#[allow(clippy::type_complexity)]
+fn from_web(sheet: &n0te_core::sheet::Sheet, image: &impl Fn(&n0te_core::sheet::ImageObj) -> Option<std::path::PathBuf>) -> (Vec<(n0te_core::sheet::Card, Option<std::path::PathBuf>)>, Vec<n0te_core::sheet::SourceLine>) {
+    let cards = sheet
+        .cards()
+        .into_iter()
+        .map(|c| {
+            let file = c.info.has_picture().then(|| image(&n0te_core::sheet::ImageObj { id: c.id.clone(), blob: c.info.blob.clone(), x: 0.0, y: 0.0, w: 1.0, h: 1.0, angle: 0.0 })).flatten();
+            (c, file)
+        })
+        .collect();
+    (cards, sheet.source_lines())
 }
 
 impl SheetContent {
@@ -129,7 +146,8 @@ impl SheetContent {
             } else {
                 (old.texts.clone(), old.body.clone(), old.images.clone(), old.plots.clone(), old.web.clone())
             };
-            return SheetContent { strokes, version, texts, body, images, plots, web };
+            let (cards, sources) = if other { from_web(sheet, &image) } else { (old.cards.clone(), old.sources.clone()) };
+            return SheetContent { strokes, version, texts, body, images, plots, web, cards, sources };
         }
         Fetched::read(sheet, image).into_content()
     }
@@ -145,12 +163,17 @@ pub struct Fetched {
     images: Vec<(n0te_core::sheet::ImageObj, std::path::PathBuf)>,
     plots: Vec<Plot>,
     web: Option<(n0te_core::sheet::ImageObj, std::path::PathBuf)>,
+    cards: Vec<(n0te_core::sheet::Card, Option<std::path::PathBuf>)>,
+    sources: Vec<n0te_core::sheet::SourceLine>,
 }
 
 impl Fetched {
     /// All that `sheet` holds (`image`: an image's file).
     pub fn read(sheet: &n0te_core::sheet::Sheet, image: impl Fn(&n0te_core::sheet::ImageObj) -> Option<std::path::PathBuf>) -> Fetched {
+        let (cards, sources) = from_web(sheet, &image);
         Fetched {
+            cards,
+            sources,
             strokes: sheet.strokes(),
             version: Some(sheet.version_mark()),
             texts: sheet.text_boxes(),
@@ -162,7 +185,7 @@ impl Fetched {
     }
 
     fn into_content(self) -> SheetContent {
-        SheetContent { strokes: self.strokes.into_iter().map(Rc::new).collect(), version: self.version, texts: self.texts, body: self.body, images: self.images, plots: self.plots, web: self.web }
+        SheetContent { strokes: self.strokes.into_iter().map(Rc::new).collect(), version: self.version, texts: self.texts, body: self.body, images: self.images, plots: self.plots, web: self.web, cards: self.cards, sources: self.sources }
     }
 }
 
@@ -1962,6 +1985,24 @@ impl Pages {
             for t in &c.texts {
                 out.push((p.placed.sheet_id.clone(), p.placed.rect, t.clone()));
             }
+        }
+        out
+    }
+
+    /// pkg2 Q: on the pages in view, the link cards and the things with a source line: per page
+    /// (sheet id, the sheet's rect) its cards (with their picture's file) and its source lines
+    /// with the thing's box as it lies (pictures; text boxes: None, the line goes in their box).
+    #[allow(clippy::type_complexity)]
+    pub fn visible_from_web(&self, cam: &Camera) -> Vec<(String, Rect, Vec<(n0te_core::sheet::Card, Option<std::path::PathBuf>)>, Vec<(n0te_core::sheet::SourceLine, Option<Rect>)>)> {
+        let view = cam.view_rect();
+        let mut out = Vec::new();
+        for p in self.pages.iter().filter(|p| self.board.as_ref().map_or(p.rect().intersects(&view), |b| b.sheet_id == p.placed.sheet_id)) {
+            let c = p.content(&self.load);
+            if c.cards.is_empty() && c.sources.is_empty() {
+                continue;
+            }
+            let lines = c.sources.iter().map(|l| (l.clone(), if l.image { c.images.iter().find(|(i, _)| i.id == l.id).map(|(i, _)| i.turned().bounds()) } else { None })).collect();
+            out.push((p.placed.sheet_id.clone(), p.placed.rect, c.cards.clone(), lines));
         }
         out
     }

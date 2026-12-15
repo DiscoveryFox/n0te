@@ -66,6 +66,8 @@ pub const SOURCE_GAP: f32 = 3.0;
 const WEB_MAP: &str = "web";
 const SOURCE_KEY: &str = "source";
 const CARD_KEY: &str = "card";
+/// `false`: an object's source shows in the "Quellen" only, no line under it.
+const NO_LINE_KEY: &str = "srcline";
 
 impl Sheet {
     fn web_map(&self) -> LoroMap {
@@ -98,8 +100,10 @@ impl Sheet {
         Ok(id)
     }
 
-    /// A text box with `markdown` and a source (and a card): one step.
-    fn add_sourced_text(&self, x: f32, y: f32, w: f32, size: f32, markdown: &str, src: &Source, card: Option<&CardInfo>) -> Result<String> {
+    /// A text box with `markdown` and a source (and a card; `line`: the line under it shows):
+    /// one step.
+    #[allow(clippy::too_many_arguments)]
+    fn add_sourced_text(&self, x: f32, y: f32, w: f32, size: f32, markdown: &str, src: &Source, card: Option<&CardInfo>, line: bool) -> Result<String> {
         let id = ids::new_id(self.doc.peer_id());
         let m = self.objects.insert_container(&id, LoroMap::new())?;
         m.insert("kind", "text")?;
@@ -113,6 +117,9 @@ impl Sheet {
         if let Some(c) = card {
             m.insert(CARD_KEY, c.to_json())?;
         }
+        if !line {
+            m.insert(NO_LINE_KEY, false)?;
+        }
         self.doc.commit();
         Ok(id)
     }
@@ -124,13 +131,19 @@ impl Sheet {
         if md.is_empty() {
             return Err(Error::Invalid("no text to quote".into()));
         }
-        self.add_sourced_text(x, y, w, size, &md, src, None)
+        self.add_sourced_text(x, y, w, size, &md, src, None, true)
+    }
+
+    /// A link as plain text (links as cards switched off) with its source, which shows in the
+    /// "Quellen" but not as a line under it (the link says it already): one step.
+    pub fn add_link_text(&self, x: f32, y: f32, w: f32, size: f32, text: &str, src: &Source) -> Result<String> {
+        self.add_sourced_text(x, y, w, size, text, src, None, false)
     }
 
     /// A link card at (x, y), `w` wide at font size `size` ([`linkcard::WIDTH`], [`linkcard::SIZE`]
     /// as made): a text box with the plain link and the card beside it, its source the link.
     pub fn add_card(&self, x: f32, y: f32, w: f32, size: f32, card: &CardInfo, src: &Source) -> Result<String> {
-        self.add_sourced_text(x, y, w, size, &card.markdown(), src, Some(card))
+        self.add_sourced_text(x, y, w, size, &card.markdown(), src, Some(card), false)
     }
 
     /// Object `id`'s source (None: none, or no such object).
@@ -161,6 +174,7 @@ impl Sheet {
             if let ValueOrContainer::Container(Container::Map(m)) = v
                 && k != WEB_SNAPSHOT_ID
                 && map_str(&m, CARD_KEY).is_none()
+                && map_bool(&m, NO_LINE_KEY) != Some(false)
                 && let Some(kind) = map_str(&m, "kind").filter(|k| k == "image" || k == "text")
                 && let Some(s) = map_str(&m, SOURCE_KEY).and_then(|s| Source::from_json(&s))
             {
@@ -369,6 +383,9 @@ mod tests {
         let img = s.add_image_from("blob", 10.0, 20.0, 100.0, 50.0, &src("https://a.de/bild")).unwrap();
         let q = s.add_quote(10.0, 100.0, 200.0, 12.0, "Ein Satz.", &src("https://b.de/")).unwrap();
         let plain = s.add_text_box(0.0, 300.0, 100.0, 12.0, "selbst getippt").unwrap();
+        let link = s.add_link_text(0.0, 400.0, 100.0, 12.0, "Seite\nhttps://c.de/", &src("https://c.de/")).unwrap();
+        assert!(s.source_lines().iter().all(|l| l.id != link), "a plain link has no line under it");
+        assert!(s.undo().unwrap());
         assert!(s.add_quote(0.0, 0.0, 100.0, 12.0, "  ", &src("https://b.de/")).is_err());
         assert_eq!(s.source_of(&img).unwrap().url, "https://a.de/bild");
         assert_eq!(s.source_of(&plain), None);

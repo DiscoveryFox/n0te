@@ -117,6 +117,11 @@ pub struct Settings {
     pub web_bookmarks: Vec<n0te_core::browser::Bookmark>,
     /// The zoom of each host (%; only those not at 100).
     pub web_zoom: Vec<(String, u32)>,
+    // pkg2 Q
+    /// A small line under what came from the web (title, address, day); kept either way.
+    pub web_sources: bool,
+    /// A link into the notes becomes a card (site, title, description, picture).
+    pub web_cards: bool,
 }
 
 /// How far a jump zooms in unless set otherwise ([`Settings::jump_zoom`]).
@@ -136,6 +141,13 @@ pub static FORMULA_CENTER: std::sync::atomic::AtomicBool = std::sync::atomic::At
 
 pub fn formula_center() -> bool {
     FORMULA_CENTER.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The current `web_sources` (pkg2 Q: read while drawing and exporting; set from the settings).
+pub static WEB_SOURCES: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn web_sources() -> bool {
+    WEB_SOURCES.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 impl Default for Settings {
@@ -196,6 +208,8 @@ impl Default for Settings {
             web_history: Vec::new(),
             web_bookmarks: Vec::new(),
             web_zoom: Vec::new(),
+            web_sources: true,
+            web_cards: true,
         }
     }
 }
@@ -284,6 +298,9 @@ impl Settings {
                 "web_history" => s.web_history = n0te_core::browser::history_parse(line.split_once('=').map_or("", |(_, v)| v)),
                 "web_bookmarks" => s.web_bookmarks = n0te_core::browser::bookmarks_parse(line.split_once('=').map_or("", |(_, v)| v)),
                 "web_zoom" => s.web_zoom = n0te_core::browser::zooms_parse(v),
+                // pkg2 Q
+                "web_sources" => s.web_sources = v != "0",
+                "web_cards" => s.web_cards = v != "0",
                 _ => {}
             }
         }
@@ -361,6 +378,8 @@ impl Settings {
             + &format!("pdf_used={}\n", self.pdf_used.iter().map(|(p, t)| format!("{t}{FOLDER_SEP}{}", p.replace(['\n', '\r', '\u{1e}'], ""))).collect::<Vec<_>>().join("\u{1e}"))
             + &format!("slides_transition={}\nslides_ms={}\nslides_vertical={}\nmany_panes={}\n", self.slides_transition, self.slides_ms, u8::from(self.slides_vertical), u8::from(self.many_panes))
             + &self.browser_text()
+            // pkg2 Q
+            + &format!("web_sources={}\nweb_cards={}\n", u8::from(self.web_sources), u8::from(self.web_cards))
     }
 
     /// Einstellungen › Browser's lines of the settings file (pkg B).

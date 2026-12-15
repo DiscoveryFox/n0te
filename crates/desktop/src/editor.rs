@@ -508,6 +508,9 @@ pub fn layers<'a>(app: &'a App, s: &'a Split, base: Element<'a, Message>) -> Ele
     });
     let (under, over) = if let Some(list) = &app.history {
         modal(history_dialog(list), Message::ShowHistory(false))
+    } else if let Some(list) = &app.quellen {
+        // pkg2 Q
+        modal(crate::web::fromweb::quellen_dialog(list), Message::Quellen(crate::web::fromweb::Quellen::Close))
     } else if let Some(invites) = &app.share {
         modal(app.share_panel(invites), Message::ShowShare(false))
     } else if app.show_pdf_import {
@@ -858,6 +861,8 @@ fn share_dialog<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
     }
     col = col.push(line(tr("Gäste einladen"), tr("Ein Link, direkt von diesem Gerät, ohne Server"), ui::btn(tr("Gäste …"), Kind::Secondary).on_press(Message::ShowShare(true)).into()));
     col = col.push(line(tr("Verlauf"), tr("Frühere Stände dieses Notizbuchs, als Kopie wiederherstellen"), ui::btn(tr("Verlauf …"), Kind::Secondary).on_press(Message::ShowHistory(true)).into()));
+    // pkg2 Q
+    col = col.push(line(tr("Quellen"), tr("Woher Bilder, Zitate, Links und Seiten aus dem Web stammen"), container(ui::btn(tr("Quellen …"), Kind::Secondary).on_press(Message::Quellen(crate::web::fromweb::Quellen::Open))).id(iced::widget::Id::new("n0te-quellen")).into()));
     // A low window (snapped beside another): the heading stays, the rest scrolls.
     container(column![head, scrollable(col.padding(Padding { right: 10.0, ..Padding::ZERO })).style(theme::scroll_dark).height(Length::Shrink)].spacing(14)).padding(24).width(600).style(theme::panel).into()
 }

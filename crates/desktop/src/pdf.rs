@@ -262,10 +262,13 @@ impl Pdf {
             order,
             |sheet| {
                 let s = lib.load_sheet(&id, sheet)?;
+                // Link cards and, when shown, the lines under things from the web (pkg2 Q).
+                let parts = s.export_parts(specs.get(sheet).map(|s| s.width).unwrap_or(595.0), crate::settings::web_sources());
                 // Coordinate systems go in as ink under the handwriting (the same look as on screen).
-                let mut ink = s.plot_strokes();
+                let mut ink = parts.strokes;
+                ink.extend(s.plot_strokes());
                 ink.extend(s.strokes());
-                Ok((ink, s.text_boxes_with_body(specs.get(sheet).map(|s| s.width).unwrap_or(595.0)), s.images_with_web()))
+                Ok((ink, parts.texts, parts.images))
             },
             |blob| lib.blob(blob).ok(),
         )

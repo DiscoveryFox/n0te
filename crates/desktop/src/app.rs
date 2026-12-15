@@ -217,6 +217,8 @@ pub enum Message {
     JoinReady(String, bool),
     /// Version history of the open notebook: (unix time, label) per checkpoint.
     ShowHistory(bool),
+    /// pkg2 Q: the notebook's "Quellen" (where things from the web came from).
+    Quellen(crate::web::fromweb::Quellen),
     Restore(u64),
     Invite(bool, u64),
     /// The next invite: for one person (true) or for everyone with the link.
@@ -650,6 +652,8 @@ pub struct App {
     pub scan: Option<crate::webcam::Scanner>,
     /// History panel open: checkpoints (unix time, "date  size").
     pub history: Option<Vec<(u64, String)>>,
+    /// pkg2 Q: the "Quellen" dialog, with the notebook's sources.
+    pub quellen: Option<Vec<n0te_core::websource::Cited>>,
     /// Change stamps of the notebooks on screen (saves by other processes on this machine).
     stamps: HashMap<String, u64>,
     /// Without a service connection (tests): don't try to connect.
@@ -755,6 +759,7 @@ impl App {
     pub fn with_settings(root: impl AsRef<Path>, settings: Settings) -> Self {
         theme::set_theme(&settings.theme);
         crate::settings::FORMULA_CENTER.store(settings.formula_center, std::sync::atomic::Ordering::Relaxed);
+        crate::settings::WEB_SOURCES.store(settings.web_sources, std::sync::atomic::Ordering::Relaxed);
         crate::latex::use_installed_tex(settings.formula_tex);
         let root = root.as_ref().to_path_buf();
         let lib = Rc::new(Library::open_as(&root, crate::library_role()).expect("library folder"));
@@ -838,6 +843,7 @@ impl App {
             joining: None,
             scan: None,
             history: None,
+            quellen: None,
             stamps: HashMap::new(),
             offline: true,
             entries: Vec::new(),
@@ -2176,6 +2182,7 @@ impl App {
                 // The open invite as a QR code (scan with the tablet / phone).
                 self.share_qr = self.share.as_ref().and_then(|v| v.iter().find(|i| Some(i.id.as_str()) == self.invite_open.as_deref() && !i.revoked)).and_then(|i| iced::widget::qr_code::Data::new(i.link.as_bytes()).ok());
             }
+            Message::Quellen(m) => return self.on_quellen(m),
             Message::ShowHistory(on) => {
                 self.history = if on {
                     let nb = self.notebook_id().unwrap_or_default();
@@ -4400,6 +4407,10 @@ impl App {
         self.finish_text();
         let Some(nb) = self.notebook_id() else { return Task::none() };
         let Ok(sheet) = self.lib.load_sheet(&nb, sheet_id) else { return Task::none() };
+        // pkg2 Q: a link card opens its link instead.
+        if let Some(c) = sheet.card(box_id) {
+            return self.handle(Message::OpenLink(crate::pages::LinkHit::Uri(c.info.url)));
+        }
         let Some(tb) = sheet.text_boxes().into_iter().find(|t| t.id == box_id) else { return Task::none() };
         let mut content = text_editor::Content::with_text(&tb.text);
         content.perform(text_editor::Action::Move(text_editor::Motion::DocumentEnd));
@@ -4431,8 +4442,28 @@ impl App {
         let editing = self.editing.as_ref().filter(|e| e.pane == o.key);
         // While zooming: sizes of a few steps only (each new size shapes all the text anew).
         let z = if o.zoomed_at.is_some_and(|t| t.elapsed() < TEXT_SETTLE) { text_zoom(cam.zoom) } else { cam.zoom };
+        // pkg2 Q: link cards, and the lines under pictures and quotes from the web.
+        let from_web = o.pages.visible_from_web(&cam);
+        let sources_on = self.settings.web_sources;
+        let card_of = |sheet: &str, id: &str| from_web.iter().filter(|w| w.0 == sheet).flat_map(|w| w.2.iter()).find(|(c, _)| c.id == id);
+        let quote_line = |sheet: &str, id: &str| from_web.iter().filter(|w| w.0 == sheet).flat_map(|w| w.3.iter()).find(|(l, _)| !l.image && l.id == id).map(|(l, _)| l.source.clone());
+        for (sheet, page, lines) in from_web.iter().filter(|_| sources_on).map(|w| (&w.0, w.1, &w.3)) {
+            let _ = sheet;
+            for (l, b) in lines {
+                let Some(b) = b else { continue };
+                let x = (page.x0 + b.x0 - cam.x) * cam.zoom;
+                let y = (page.y0 + b.y1 + n0te_core::sheet::SOURCE_GAP - cam.y) * cam.zoom;
+                out.push(pin(crate::webcards::source_line(&l.source, b.width().max(160.0) * z, z)).x(x).y(y).into());
+            }
+        }
         for (sheet, page, tb) in o.pages.visible_texts(&cam) {
             if editing.is_some_and(|e| e.box_id == tb.id) {
+                continue;
+            }
+            if let Some((c, file)) = card_of(&sheet, &tb.id).filter(|(c, _)| c.angle == 0.0) {
+                let x = (page.x0 + c.x - cam.x) * cam.zoom;
+                let y = (page.y0 + c.y - cam.y) * cam.zoom;
+                out.push(pin(crate::webcards::card(c, file.as_deref(), z)).x(x).y(y).into());
                 continue;
             }
             let x = (page.x0 + tb.x - cam.x) * cam.zoom;
@@ -4447,6 +4478,11 @@ impl App {
                 continue;
             }
             let body = crate::markdown::view(&tb.text, tb.size * z, tb.w * z, open_uri);
+            // pkg2 Q: a quote from the web: its source under it.
+            let body = match quote_line(&sheet, &tb.id).filter(|_| sources_on) {
+                Some(src) => column![body, crate::webcards::source_line(&src, tb.w.max(160.0) * z, z)].spacing(n0te_core::sheet::SOURCE_GAP * z).into(),
+                None => body,
+            };
             let on_press = if tb.id == n0te_core::sheet::BODY_ID {
                 let docked = o.pages.pages.iter().any(|p| p.placed.sheet_id == sheet && p.placed.side != 0);
                 Message::OpenTextPage(sheet.clone(), docked)

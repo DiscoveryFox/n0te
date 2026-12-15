@@ -220,6 +220,13 @@ pub fn link_card_size() -> f32 {
     linkcard::SIZE
 }
 
+/// Where a card's parts go at width `w` and font size `size` (a picture of `pic_w` × `pic_h`
+/// px; 0: none) — core `linkcard::layout`.
+#[uniffi::export]
+pub fn link_card_layout(w: f32, size: f32, pic_w: u32, pic_h: u32) -> FfiCardLayout {
+    linkcard::layout(w, size, (pic_w > 0 && pic_h > 0).then_some((pic_w, pic_h))).into()
+}
+
 /// An address on page `base` as a whole web address (null: no web address).
 #[uniffi::export]
 pub fn web_resolve(base: String, href: String) -> Option<String> {
