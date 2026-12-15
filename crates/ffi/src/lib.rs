@@ -24,6 +24,7 @@ mod formula;
 mod import;
 mod instruments;
 mod laser;
+mod panes;
 mod present;
 mod search;
 mod snap;

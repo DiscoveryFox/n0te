@@ -20,6 +20,7 @@ pub mod laser;
 pub mod layout;
 pub mod notebook;
 pub mod outline_drop;
+pub mod panes;
 pub mod pens;
 pub mod pictures;
 pub mod plot;

@@ -176,6 +176,7 @@ class SettingsActivity : ComponentActivity() {
                                 Toggle("boards", "Boards (unendliche Fläche)", "Im Plus-Menü anbieten", Settings.boards)
                                 Toggle("groups", "Gruppen", "Seiten zu einklappbaren Gruppen zusammenfassen", Settings.groups)
                                 Toggle("pdf_chapters", "Inhaltsverzeichnis von PDFs übernehmen", "Beim Import werden Kapitel zu Gruppen, einseitige Kapitel zu Seitentiteln", Settings.pdfChapters)
+                                Toggle("many_panes", "Mehr als zwei Bereiche", "Im Splitscreen bis zu vier: ⧉ → „Bereich teilen“ teilt den aktiven nebeneinander oder untereinander", Settings.manyPanes)
                                 Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text("Links in PDFs öffnen", color = Ui.Chalk, fontSize = 15.sp)
                                     Text("Eine Seite des Notizbuchs oder eine Webseite daneben im Splitscreen von n0te; oder hier (Webseiten dann im Browser)", color = Ui.Muted, fontSize = 12.sp)

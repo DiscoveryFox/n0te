@@ -67,6 +67,24 @@ class SplitGeometryTest {
         assertEquals(1294 to 1186, SplitGeometry.menuAt(1280, 1590, 500, 400, 2560, 1600, 14))
     }
 
+    @Test fun morePanesAreCutAgainAndCloseIntoThePartBeside() {
+        // 1 | 2, then 2 split above/below with 3 (core panes through the FFI).
+        val two = uniffi.n0te_ffi.panesTwo(true, 0.5f, 1u, 2u)
+        val three = uniffi.n0te_ffi.panesSplit(two, 2u, 3u, false)
+        assertEquals(listOf(1uL, 2uL, 3uL), uniffi.n0te_ffi.panesKeys(three))
+        val l = uniffi.n0te_ffi.panesLayout(three, 1000f, 600f, 6f)
+        val at = { k: ULong -> l.panes.first { it.key == k } }
+        assertEquals(497f, at(1u).w, 0.01f); assertEquals(600f, at(1u).h, 0.01f)
+        assertEquals(503f, at(3u).x, 0.01f); assertEquals(303f, at(3u).y, 0.01f)
+        assertEquals(2, l.cuts.size)
+        assertEquals(3uL, uniffi.n0te_ffi.panesNextAfter(three, 2u))
+        // Closing one of three: two left in their cut; one of two: back to the usual split ("").
+        val back = uniffi.n0te_ffi.panesWithout(three, 2u)
+        assertEquals(listOf(1uL, 3uL), uniffi.n0te_ffi.panesKeys(back))
+        assertEquals("", uniffi.n0te_ffi.panesWithout(back, 1u))
+        assertEquals("", uniffi.n0te_ffi.panesSplit(two, 9u, 4u, true))
+    }
+
     @Test fun areasKnowWhatTheyContain() {
         val a = Area(10, 10, 20, 20)
         assertTrue(a.contains(10, 10)); assertTrue(!a.contains(20, 20)); assertTrue(!Area.NONE.contains(0, 0))

@@ -91,6 +91,8 @@ object Settings {
     val scribbleErase get() = b("scribble_erase", true)
     /** Importing a PDF: its table of contents becomes groups (a chapter of one page: the page's title). */
     val pdfChapters get() = b("pdf_chapters", true)
+    /** The split may have more than two panes (up to four, any of them split again). */
+    val manyPanes get() = b("many_panes", false)
     /** The depth for the core's import: chapters and their sections, or none. */
     val pdfChapterDepth get() = if (pdfChapters) 2u else 0u
     /** A line that is only a $$…$$ formula is centred. */

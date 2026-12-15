@@ -85,6 +85,8 @@ pub struct Settings {
     pub slides_transition: String,
     pub slides_ms: u32,
     pub slides_vertical: bool,
+    /// The split may have more than two panes (up to four, any of them split again).
+    pub many_panes: bool,
 }
 
 /// How many PDFs taken in the settings keep.
@@ -147,6 +149,7 @@ impl Default for Settings {
             slides_transition: "none".into(),
             slides_ms: 300,
             slides_vertical: false,
+            many_panes: false,
         }
     }
 }
@@ -216,6 +219,7 @@ impl Settings {
                 "slides_transition" => s.slides_transition = n0te_core::present::Transition::from_key(v).key().into(),
                 "slides_ms" => s.slides_ms = v.parse().unwrap_or(s.slides_ms).clamp(100, 2000),
                 "slides_vertical" => s.slides_vertical = v == "1",
+                "many_panes" => s.many_panes = v == "1",
                 _ => {}
             }
         }
@@ -287,7 +291,7 @@ impl Settings {
             + &format!("laser_colour={:08X}\nlaser_size={}\nlaser_trail={}\n", self.laser.colour, self.laser.size, self.laser.trail.name())
             + &format!("toolbar={}\n", self.toolbar.text())
             + &format!("pdf_used={}\n", self.pdf_used.iter().map(|(p, t)| format!("{t}{FOLDER_SEP}{}", p.replace(['\n', '\r', '\u{1e}'], ""))).collect::<Vec<_>>().join("\u{1e}"))
-            + &format!("slides_transition={}\nslides_ms={}\nslides_vertical={}\n", self.slides_transition, self.slides_ms, u8::from(self.slides_vertical))
+            + &format!("slides_transition={}\nslides_ms={}\nslides_vertical={}\nmany_panes={}\n", self.slides_transition, self.slides_ms, u8::from(self.slides_vertical), u8::from(self.many_panes))
     }
 
     pub fn layout(&self) -> Options {
@@ -387,12 +391,13 @@ mod tests {
     #[test]
     fn pdfs_taken_in_slides_and_panes_survive_a_save() {
         let d = Settings::default();
-        assert!(d.pdf_used.is_empty() && d.slides_transition == "none" && !d.slides_vertical);
+        assert!(d.pdf_used.is_empty() && d.slides_transition == "none" && !d.slides_vertical && !d.many_panes);
         let s = Settings {
             pdf_used: vec![(r"C:\Users\a;b\Blatt 1.pdf".into(), 30), ("/home/u/Downloads/x:y.pdf".into(), 20)],
             slides_transition: "zoom".into(),
             slides_ms: 450,
             slides_vertical: true,
+            many_panes: true,
             ..Settings::default()
         };
         assert_eq!(Settings::parse(&s.text()), s);

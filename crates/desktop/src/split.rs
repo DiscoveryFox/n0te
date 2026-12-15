@@ -75,6 +75,10 @@ pub fn rects(w: f32, h: f32, n: usize, fraction: f32, gap: f32, maxed: Option<us
     }
 }
 
+/// More than two panes ("Mehr als zwei Bereiche" in the settings): how the room is cut, again
+/// and again (core `panes`).
+pub use n0te_core::panes::{MAX_PANES, Tile};
+
 /// What letting go of the divider does.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Release {
@@ -128,6 +132,8 @@ pub struct Split {
     /// The divider's menu (a click on it), at that window point: the chips of the panes (in a
     /// split they no longer lie over the pages).
     pub divider_menu: Option<Point>,
+    /// More than two panes: how the room is cut (None: one or two panes as ever).
+    pub grid: Option<Tile>,
     /// The pane the message being handled is for: the active one, unless a pane's own message
     /// (from its view, or a task it started) is handled. `Deref` gives this pane, so the code
     /// written for one open notebook works on the right one.
@@ -157,7 +163,7 @@ pub struct Menu {
 impl Split {
     pub fn new(first: Open) -> Self {
         let k = first.key;
-        Split { panes: vec![first], active: k, main: k, fraction: 0.5, maxed: None, dragging: None, menu: None, drag: None, web: None, divider_menu: None, target: k }
+        Split { panes: vec![first], active: k, main: k, fraction: 0.5, maxed: None, dragging: None, menu: None, drag: None, web: None, divider_menu: None, grid: None, target: k }
     }
 
     fn at(&self) -> usize {
@@ -188,6 +194,14 @@ impl Split {
     /// The pane beside `key`.
     pub fn other(&self, key: PaneKey) -> Option<PaneKey> {
         self.panes.iter().find(|p| p.key != key).map(|p| p.key)
+    }
+
+    /// Where "beside `key`" is: the other pane, or with more than two the one after it.
+    pub fn beside(&self, key: PaneKey) -> Option<PaneKey> {
+        match &self.grid {
+            Some(g) => g.next_after(key),
+            None => self.other(key),
+        }
     }
 
     /// Two panes, both shown.
@@ -226,7 +240,7 @@ impl Split {
     /// other pane's pages, or with one pane shown on the right of its pages.
     pub fn drop_zone(&self, from: PaneKey) -> Option<iced::Rectangle> {
         let rect = |o: &Open| (o.camera.viewport.width > 0.0).then(|| iced::Rectangle::new(o.camera.origin, o.camera.viewport));
-        match self.other(from).and_then(|k| self.pane(k)).filter(|_| self.is_split()) {
+        match self.beside(from).and_then(|k| self.pane(k)).filter(|_| self.is_split()) {
             Some(other) => rect(other),
             None => rect(self.pane(from)?).map(|r| iced::Rectangle { x: r.x + r.width * 0.62, width: r.width * 0.38, ..r }),
         }
@@ -290,6 +304,10 @@ pub enum Msg {
     /// The divider dragged to a share of the room; let go there.
     Drag(f32),
     Release(f32),
+    /// More than two panes: the active pane split once more, side by side (true) or above
+    /// each other; a cut's divider dragged (its number, the share).
+    SplitPane(bool),
+    Cut(usize, f32),
     /// The divider's menu at a window point (a click on the divider), or closed.
     DividerMenu(Option<Point>),
     /// A control in the divider's menu, for pane `key`: it becomes the active one (the menus
@@ -338,6 +356,9 @@ pub fn view<'a>(app: &'a App, s: &'a Split) -> Element<'a, Message> {
 fn room<'a>(app: &'a App, s: &'a Split, size: Size) -> Element<'a, Message> {
     // A web page beside: it has its place (`slot`), the notebook the other.
     let web = s.web.as_ref();
+    if let (Some(g), None) = (&s.grid, web) {
+        return grid_room(app, s, g, size);
+    }
     let maxed = if web.is_some() { None } else { s.maxed.and_then(|k| s.index(k)) };
     let fraction = s.dragging.unwrap_or(s.fraction);
     let rects = rects(size.width, size.height, s.panes.len() + usize::from(web.is_some()), fraction, GAP, maxed);
@@ -382,6 +403,33 @@ fn room<'a>(app: &'a App, s: &'a Split, size: Size) -> Element<'a, Message> {
         _ => Space::new().into(),
     };
     stack![panes, divider, hint].width(Length::Fill).height(Length::Fill).into()
+}
+
+/// More than two panes: each where the cuts put it (one shown alone: that one over the room),
+/// a divider at every cut.
+fn grid_room<'a>(app: &'a App, s: &'a Split, g: &'a Tile, size: Size) -> Element<'a, Message> {
+    let (mut places, mut cuts) = (Vec::new(), Vec::new());
+    g.rects(n0te_core::panes::Room { x: 0.0, y: 0.0, w: size.width, h: size.height }, GAP, &mut places, &mut cuts);
+    let places: Vec<(PaneKey, Area)> = places.into_iter().map(|(k, r)| (k, Area { x: r.x, y: r.y, w: r.w, h: r.h })).collect();
+    let maxed = s.maxed.filter(|k| s.index(*k).is_some());
+    let mut layers: Vec<Element<'a, Message>> = Vec::new();
+    // Always the panes in their order (a pane keeps its widgets' state while the cuts change).
+    for (i, p) in s.panes.iter().enumerate() {
+        let r = match maxed {
+            Some(m) if m == p.key => Area { x: 0.0, y: 0.0, w: size.width, h: size.height },
+            Some(_) => Area::NONE,
+            None => places.iter().find(|(k, _)| *k == p.key).map(|(_, r)| *r).unwrap_or(Area::NONE),
+        };
+        layers.push(if r.is_empty() { Space::new().into() } else { pin(container(pane(app, s, p, i, r.w)).width(r.w).height(r.h)).x(r.x).y(r.y).into() });
+    }
+    if maxed.is_none() {
+        for c in cuts {
+            let (i, r) = (c.index, c.room);
+            let d = widgets::divider(c.across, c.at, move |f| sm(Msg::Cut(i, f)), move |f| sm(Msg::Cut(i, f))).on_tap(|at| sm(Msg::DividerMenu(Some(at))));
+            layers.push(pin(container(d).width(r.w).height(r.h)).x(r.x).y(r.y).into());
+        }
+    }
+    iced::widget::Stack::with_children(layers).width(Length::Fill).height(Length::Fill).into()
 }
 
 /// One pane in the room: its head (with two panes), its notebook, the accent frame when it is
@@ -439,6 +487,9 @@ fn head<'a>(s: &'a Split, p: &'a Open, index: usize, width: f32) -> Element<'a, 
     let bar = container(content).padding(Padding { top: 2.0, right: 4.0, bottom: 2.0, left: 4.0 }).style(ui::bar_style(18.0));
     container(bar).padding(Padding { top: 8.0, right: 8.0, bottom: 0.0, left: 8.0 }).center_x(Length::Fill).style(theme::chrome).into()
 }
+
+/// Width of the divider's menu.
+const DIVIDER_MENU_W: f32 = 400.0;
 
 /// Width of the ⧉ menu.
 const MENU_W: f32 = 440.0;
@@ -500,10 +551,10 @@ fn divider_sheet<'a>(app: &'a App, s: &'a Split) -> Element<'a, Message> {
             col = col.push(ui::divider());
         }
         col = col.push(container(head).padding([4, 6]));
-        let chips: Element<'a, Message> = crate::editor::chip_row(app, s, p).into();
+        let chips: Element<'a, Message> = crate::editor::chip_row(app, s, p).wrap().vertical_spacing(8).into();
         col = col.push(container(chips.map(move |m| sm(Msg::For(key, Box::new(m))))).padding(Padding { top: 0.0, right: 6.0, bottom: 6.0, left: 6.0 }));
     }
-    container(col).id(divider_menu_id()).padding(10).style(theme::menu).into()
+    container(col).id(divider_menu_id()).padding(10).width(Length::Fixed(DIVIDER_MENU_W)).style(theme::menu).into()
 }
 
 /// The ⧉ menu (SplitMenu): with two panes swap, one alone, close the other; a page of this
@@ -522,6 +573,13 @@ fn menu_sheet<'a>(app: &'a App, s: &'a Split, m: &'a Menu) -> Element<'a, Messag
         };
         col = col.push(ui::section(tr("Zwei nebeneinander")));
         col = col.push(container(row![tile(Glyph::Split, tr("Tauschen"), Msg::Swap, "swap"), alone, tile(Glyph::Close, tr("Anderen zu"), Msg::Close(o.key), "close-other")].spacing(8)).padding(Padding { top: 4.0, right: 14.0, bottom: 10.0, left: 14.0 }));
+        col = col.push(ui::divider());
+    }
+    // More than two panes (settings): this pane split once more.
+    if app.settings.many_panes && !searching && s.web.is_none() && s.panes.len() < MAX_PANES {
+        let tile = |g: Glyph, label: &str, msg: Msg, what: &str| container(ui::tile(g, label, Some(sm(msg)))).width(Length::Fill).id(menu_id(what));
+        col = col.push(ui::section(tr("Bereich teilen")));
+        col = col.push(container(row![tile(Glyph::Split, tr("Nebeneinander"), Msg::SplitPane(true), "split-across"), tile(Glyph::Split, tr("Untereinander"), Msg::SplitPane(false), "split-down")].spacing(8)).padding(Padding { top: 4.0, right: 14.0, bottom: 10.0, left: 14.0 }));
         col = col.push(ui::divider());
     }
     if !searching {
@@ -628,6 +686,13 @@ impl App {
                 return self.open_beside(&id, current);
             }
             Msg::Beside(id, sheet) => return self.open_beside(&id, sheet),
+            Msg::Swap if s.grid.is_some() => {
+                s.menu = None;
+                let key = s.key();
+                if let Some(g) = &mut s.grid {
+                    g.swap(key);
+                }
+            }
             Msg::Swap => {
                 s.menu = None;
                 if let Some(w) = &mut s.web {
@@ -651,6 +716,13 @@ impl App {
                 s.dragging = Some(f.clamp(0.0, 1.0));
                 s.divider_menu = None;
             }
+            Msg::Cut(i, f) => {
+                s.divider_menu = None;
+                if let Some(g) = &mut s.grid {
+                    g.set_at(i, f);
+                }
+            }
+            Msg::SplitPane(across) => return self.split_pane(across),
             Msg::DividerMenu(at) => {
                 s.divider_menu = at.filter(|_| s.divided());
                 s.menu = None;
@@ -691,7 +763,7 @@ impl App {
         // A second notebook takes the web page's place.
         s.web = None;
         let from = s.key();
-        if let Some(other) = s.other(from) {
+        if let Some(other) = s.beside(from) {
             s.maxed = None;
             let was_main = s.main == other;
             if s.pane(other).is_some_and(|p| p.id == id) {
@@ -737,6 +809,50 @@ impl App {
         Task::none()
     }
 
+    /// "Bereich teilen" (more than two panes, in the settings): the active pane split once more,
+    /// side by side (`across`) or above each other; the new part shows the same notebook at the
+    /// page in view (⧉ → another notebook goes there).
+    fn split_pane(&mut self, across: bool) -> Task<Message> {
+        let wide = self.window.width >= self.window.height;
+        let Screen::Notebook(s) = &mut self.screen else { return Task::none() };
+        s.menu = None;
+        if !self.settings.many_panes {
+            self.say(tr("Mehr als zwei Bereiche: in den Einstellungen unter „Seiten“ einschalten"));
+            return Task::none();
+        }
+        if s.web.is_some() || s.panes.len() >= MAX_PANES {
+            self.say(trf("Höchstens {} Bereiche", &[&MAX_PANES]));
+            return Task::none();
+        }
+        let from = s.key();
+        let (id, sheet) = (s.id.clone(), s.pages.index_of_number(s.pages.current_number(&s.camera)).map(|i| s.pages.pages[i].placed.sheet_id.clone()));
+        // Two as ever so far: their cut as it is on screen.
+        let tree = match (&s.grid, s.panes.as_slice()) {
+            (Some(g), _) => g.clone(),
+            (None, [a, b]) => Tile::two(wide, s.fraction, a.key, b.key),
+            (None, _) => Tile::Pane(from),
+        };
+        let key = self.new_key();
+        let mut p = match self.make_pane(key, &id) {
+            Ok(p) => p,
+            Err(e) => {
+                self.say(trf("Notizbuch nicht lesbar: {}", &[&e]));
+                return Task::none();
+            }
+        };
+        p.sidebar = false;
+        p.start = sheet;
+        let Screen::Notebook(s) = &mut self.screen else { return Task::none() };
+        let mut tree = tree;
+        tree.split(from, key, across);
+        let at = s.index(from).map(|i| i + 1).unwrap_or(s.panes.len());
+        s.panes.insert(at, p);
+        s.grid = Some(tree);
+        s.maxed = None;
+        self.watch(&id);
+        Task::none()
+    }
+
     /// A page dragged out of the outline of the pane messages are for: let go on the drop zone,
     /// it opens there.
     pub(crate) fn drag_page(&mut self, node: String, sheet: String, name: String, d: widgets::Drag) -> Task<Message> {
@@ -775,6 +891,10 @@ impl App {
         let Some(i) = s.index(key) else { return Ok(()) };
         p.sidebar = s.panes[i].sidebar;
         s.panes[i] = p;
+        // More than two: the new one where the old one was.
+        if let Some(g) = &mut s.grid {
+            g.rename(key, fresh);
+        }
         if s.main == key {
             s.main = fresh;
         }
@@ -802,7 +922,7 @@ impl App {
         if s.panes.len() < 2 || s.index(key).is_none() {
             return;
         }
-        let rest = s.other(key).unwrap_or(key);
+        let rest = s.beside(key).unwrap_or_else(|| s.other(key).unwrap_or(key));
         if s.active == key {
             self.activate(rest);
         }
@@ -812,6 +932,8 @@ impl App {
         s.maxed = None;
         s.menu = None;
         s.dragging = None;
+        // More than two: its part goes to the part beside it; one left: as ever.
+        s.grid = s.grid.take().and_then(|g| g.without(key)).filter(|g| g.keys().len() > 1);
         let was_main = s.main == key;
         if was_main {
             s.main = rest;

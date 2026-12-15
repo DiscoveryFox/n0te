@@ -120,11 +120,30 @@ class SplitLayout(context: Context) : ViewGroup(context) {
     var onLaidOut: ((List<Area>) -> Unit)? = null
     private var rects: List<Area> = emptyList()
 
+    /**
+     * More than two panes: how the room is cut (core panes as text, "" the usual split), the
+     * panes' keys in slot order, and the cuts as laid out (their dividers are drawn over them).
+     */
+    var cuts = ""
+        set(v) { if (field != v) { field = v; requestLayout() } }
+    var keys: (() -> List<Long>)? = null
+    var onCuts: ((List<uniffi.n0te_ffi.FfiPaneCut>) -> Unit)? = null
+
+    private fun place(w: Int, h: Int): List<Area> {
+        if (cuts.isEmpty()) return SplitGeometry.rects(w, h, childCount, fraction, gap, maxed)
+        if (maxed in 0 until childCount) { onCuts?.invoke(emptyList()); return List(childCount) { if (it == maxed) Area(0, 0, w, h) else Area.NONE } }
+        val l = uniffi.n0te_ffi.panesLayout(cuts, w.toFloat(), h.toFloat(), gap.toFloat())
+        onCuts?.invoke(l.cuts)
+        return keys?.invoke().orEmpty().map { k ->
+            l.panes.firstOrNull { it.key == k.toULong() }?.let { Area(it.x.toInt(), it.y.toInt(), (it.x + it.w).toInt(), (it.y + it.h).toInt()) } ?: Area.NONE
+        }
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val w = MeasureSpec.getSize(widthMeasureSpec)
         val h = MeasureSpec.getSize(heightMeasureSpec)
         setMeasuredDimension(w, h)
-        rects = SplitGeometry.rects(w, h, childCount, fraction, gap, maxed)
+        rects = place(w, h)
         for (i in 0 until childCount) {
             val c = getChildAt(i)
             val r = rects.getOrNull(slot(c, i)) ?: continue

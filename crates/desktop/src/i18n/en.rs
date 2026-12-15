@@ -1558,6 +1558,13 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("{} zeigt die Seite daneben", "{} shows the page beside"),
     ("{} zeigt hier eine Seite daneben", "{} shows a page beside here"),
     ("Auf {} daneben öffnen", "Open beside on {}"),
+    ("Mehr als zwei Bereiche", "More than two panes"),
+    ("Im Splitscreen bis zu vier: ⧉ → „Bereich teilen“ teilt den aktiven nebeneinander oder untereinander", "Up to four in split screen: ⧉ → “Split pane” splits the active one side by side or one above the other"),
+    ("Bereich teilen", "Split pane"),
+    ("Nebeneinander", "Side by side"),
+    ("Untereinander", "One above the other"),
+    ("Höchstens {} Bereiche", "At most {} panes"),
+    ("Mehr als zwei Bereiche: in den Einstellungen unter „Seiten“ einschalten", "More than two panes: switch it on in the settings under “Pages”"),
 ];
 
 /// German texts that need other English words in some places: (context, German, English),

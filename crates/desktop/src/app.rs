@@ -269,6 +269,8 @@ pub enum Message {
     HandedOver(String),
     /// Links in PDFs open beside (the split's other pane) or here.
     LinksBeside(bool),
+    /// "Mehr als zwei Bereiche" in the split (split.rs).
+    ManyPanes(bool),
     /// A link in a PDF page was clicked.
     OpenLink(crate::pages::LinkHit),
     /// Back to where the view was before following a link (Alt+←).
@@ -2566,6 +2568,12 @@ impl App {
             }
             Message::LinksBeside(on) => {
                 self.settings.links_beside = on;
+                if self.persist_settings {
+                    self.settings.save();
+                }
+            }
+            Message::ManyPanes(on) => {
+                self.settings.many_panes = on;
                 if self.persist_settings {
                     self.settings.save();
                 }

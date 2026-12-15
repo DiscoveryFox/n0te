@@ -340,3 +340,46 @@ fn a_page_opens_beside_when_an_own_device_asks_and_the_page_menu_offers_it() {
     h.message(Message::OpenBesideOn("tab".into(), "s1".into()));
     assert!(!h.app.page_panel, "the menu closes");
 }
+
+// --- 31: more than two panes ---------------------------------------------------------------------
+
+#[test]
+fn with_more_panes_on_any_pane_is_split_again_up_to_four() {
+    use n0te_desktop::split::{self, Msg as P};
+    let (mut h, demo, other) = two_open("grid");
+    // Off: the menu doesn't offer it, a split asked for anyway does nothing.
+    h.message(Message::Split(P::SplitPane(true)));
+    assert_eq!(split_of(&h).panes.len(), 1);
+    h.message(Message::ManyPanes(true));
+    h.message(Message::Split(P::Menu(Some(iced::Point::new(800.0, 60.0)))));
+    h.frame();
+    assert!(h.bounds_of(split::menu_id("split-across")).is_some(), "⧉ offers it");
+    h.message(Message::Split(P::SplitPane(true)));
+    h.message(Message::Split(P::SplitPane(false)));
+    h.events(&[]);
+    h.events(&[]);
+    let s = split_of(&h);
+    assert_eq!(s.panes.len(), 3);
+    assert!(s.grid.is_some());
+    // Split side by side, then the active (left) one above/below: two on the left, one on the right.
+    let (a, b, c) = (s.panes[0].camera, s.panes[1].camera, s.panes[2].camera);
+    assert!((a.origin.x - b.origin.x).abs() < 1.0 && b.origin.y > a.origin.y + 100.0 && c.origin.x > a.origin.x + 300.0, "{a:?} {b:?} {c:?}");
+    // "Anderes Notizbuch" goes beside the active pane: the next one.
+    let first = s.panes[0].key;
+    h.message(Message::Activate(first));
+    h.message(Message::Split(P::Beside(other.clone(), None)));
+    let s = split_of(&h);
+    assert_eq!(s.panes.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(), vec![demo.as_str(), other.as_str(), demo.as_str()]);
+    // A fourth, then no more.
+    h.message(Message::Split(P::SplitPane(false)));
+    h.message(Message::Split(P::SplitPane(true)));
+    assert_eq!(split_of(&h).panes.len(), 4);
+    // Closing: back to three, then to one (as ever).
+    for _ in 0..3 {
+        let k = split_of(&h).panes.last().unwrap().key;
+        h.message(Message::Split(P::Close(k)));
+    }
+    let s = split_of(&h);
+    assert_eq!(s.panes.len(), 1);
+    assert!(s.grid.is_none());
+}
