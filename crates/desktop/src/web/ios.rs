@@ -113,6 +113,11 @@ fn create(mtm: MainThreadMarker, id: u64, url: &str, opts: &Options, shared: Sha
     };
     let v = View { wk, _delegate: delegate, timer, shared, size: Cell::new((w, h)), seq: Cell::new(0), busy: Cell::new(false), last: Cell::new(0), still: Cell::new(0), ticks: Cell::new(0), zoom: Cell::new(1.0) };
     VIEWS.with(|m| m.borrow_mut().insert(id, v));
+    // The blocker's rules for the first page (pkg2 K; the page started loading above, its
+    // requests come after this).
+    if let Some(wk) = with(id, |v| v.wk.clone()) {
+        block::apply(id, &wk, url, false);
+    }
     Ok(())
 }
 
@@ -130,6 +135,7 @@ fn with<R>(id: u64, f: impl FnOnce(&View) -> R) -> Option<R> {
 fn command(id: u64, c: Command) {
     if let Command::Close = c {
         if let Some(v) = VIEWS.with(|m| m.borrow_mut().remove(&id)) {
+            block::forget(id);
             v.timer.invalidate();
             // SAFETY: UIKit's own calls on the main thread.
             unsafe {
@@ -544,6 +550,202 @@ fn new_tab(id: u64, url: String) {
     with(id, |v| super::new_tab(&v.shared, url));
 }
 
+// --- pkg2 K: the blocker -----------------------------------------------------------------------------
+
+/// The blocker changed (web/block.rs): every page applies it again (on the main thread).
+pub(super) fn block_changed() {
+    match MainThreadMarker::new() {
+        Some(_) => block::changed(),
+        None => dispatch2::DispatchQueue::main().exec_async(block::changed),
+    }
+}
+
+/// The blocker in WKWebView (web/block.rs): the lists as WebKit's content rule lists (compiled
+/// once by WebKit into its store, looked up by name the next time), added to each page's user
+/// content controller for its address (none where the blocker is off); the CSS that hides what
+/// isn't blocked goes into each document when it is there. No count: WebKit doesn't say what it
+/// blocked.
+mod block {
+    use super::*;
+    use crate::web::block::WebKitRules;
+    use std::sync::Arc;
+
+    enum List {
+        Compiling,
+        Ready(Retained<AnyObject>),
+        Failed,
+    }
+
+    #[derive(Default)]
+    struct Applied {
+        version: u64,
+        host: String,
+        lists: Vec<Retained<AnyObject>>,
+    }
+
+    thread_local! {
+        static LISTS: RefCell<HashMap<String, List>> = RefCell::new(HashMap::new());
+        static APPLIED: RefCell<HashMap<u64, Applied>> = RefCell::new(HashMap::new());
+    }
+
+    fn host(url: &str) -> String {
+        url.split_once("://").map_or("", |(_, r)| r).split(['/', '?', '#']).next().unwrap_or("").rsplit('@').next().unwrap_or("").to_lowercase()
+    }
+
+    fn controller(wk: &AnyObject) -> Option<Retained<AnyObject>> {
+        // SAFETY: WKWebView's configuration and its user content controller, main thread.
+        unsafe {
+            let config: Option<Retained<AnyObject>> = msg_send![wk, configuration];
+            config.and_then(|c| msg_send![&*c, userContentController])
+        }
+    }
+
+    /// The rule lists of page `id` for `url` (the same version and host again: nothing, unless
+    /// `force`).
+    pub(super) fn apply(id: u64, wk: &AnyObject, url: &str, force: bool) {
+        let active = crate::web::block::active();
+        let version = active.as_ref().map_or(0, |a| a.version);
+        let host = host(url);
+        let old = APPLIED.with(|m| m.borrow_mut().remove(&id)).unwrap_or_default();
+        if !force && old.version == version && old.host == host {
+            APPLIED.with(|m| m.borrow_mut().insert(id, old));
+            return;
+        }
+        let Some(ucc) = controller(wk) else { return };
+        let mut now = Applied { version, host, lists: Vec::new() };
+        // SAFETY: WKUserContentController's documented selectors on the main thread.
+        unsafe {
+            for l in &old.lists {
+                let _: () = msg_send![&*ucc, removeContentRuleList: &**l];
+            }
+            if let Some(a) = active.as_ref().filter(|_| webshare::is_web(url)) {
+                for r in a.rules_for(url) {
+                    let ready = LISTS.with(|m| m.borrow().get(&r.id).map(|l| match l {
+                        List::Ready(l) => Some(l.clone()),
+                        _ => None,
+                    }));
+                    match ready {
+                        Some(Some(l)) => {
+                            let _: () = msg_send![&*ucc, addContentRuleList: &*l];
+                            now.lists.push(l);
+                        }
+                        Some(None) => {}
+                        None => compile(r),
+                    }
+                }
+            }
+        }
+        APPLIED.with(|m| m.borrow_mut().insert(id, now));
+    }
+
+    pub(super) fn forget(id: u64) {
+        APPLIED.with(|m| m.borrow_mut().remove(&id));
+    }
+
+    /// The blocker changed (or a rule list is ready): every page anew, the CSS into it now.
+    pub(super) fn changed() {
+        let pages: Vec<(u64, Retained<AnyObject>)> = VIEWS.with(|m| m.borrow().iter().map(|(k, v)| (*k, v.wk.clone())).collect());
+        for (id, wk) in pages {
+            let url = address(&wk);
+            apply(id, &wk, &url, true);
+            cosmetic(&wk);
+        }
+    }
+
+    fn address(wk: &AnyObject) -> String {
+        // SAFETY: WKWebView's URL on the main thread.
+        let u: Option<Retained<NSURL>> = unsafe { msg_send![wk, URL] };
+        ns(u.and_then(|u| u.absoluteString()))
+    }
+
+    /// The CSS that hides what the blocker hides on the page shown, into its document.
+    pub(super) fn cosmetic(wk: &AnyObject) {
+        let Some(a) = crate::web::block::active() else { return };
+        let js = a.cosmetic_script(&address(wk));
+        if !js.is_empty() {
+            run(wk, &js);
+        }
+    }
+
+    /// A rule list from WebKit's store, else compiled into it; the pages get it when it's ready.
+    fn compile(r: Arc<WebKitRules>) {
+        LISTS.with(|m| m.borrow_mut().insert(r.id.clone(), List::Compiling));
+        let Some(class) = AnyClass::get(c"WKContentRuleListStore") else {
+            LISTS.with(|m| m.borrow_mut().insert(r.id.clone(), List::Failed));
+            return;
+        };
+        // SAFETY: WKContentRuleListStore's documented class method, main thread.
+        let store: Option<Retained<AnyObject>> = unsafe { msg_send![class, defaultStore] };
+        let Some(store) = store else { return };
+        let name = NSString::from_str(&r.id);
+        let looked = {
+            let r = r.clone();
+            let store = store.clone();
+            block2::RcBlock::new(move |list: *mut AnyObject, _error: *mut AnyObject| {
+                // SAFETY: the list WebKit hands over (retained here), or nil.
+                if let Some(l) = unsafe { Retained::retain(list) } {
+                    ready(&r.id, Some(l));
+                    return;
+                }
+                let r2 = r.clone();
+                let store2 = store.clone();
+                let done = block2::RcBlock::new(move |list: *mut AnyObject, _error: *mut AnyObject| {
+                    // SAFETY: as above.
+                    let list = unsafe { Retained::retain(list) };
+                    let compiled = list.is_some();
+                    ready(&r2.id, list);
+                    // New rules compiled: the older ones go from the store.
+                    if compiled {
+                        tidy(&store2);
+                    }
+                });
+                // SAFETY: compileContentRuleListForIdentifier:encodedContentRuleList:completionHandler:.
+                unsafe {
+                    let _: () = msg_send![&*store, compileContentRuleListForIdentifier: &*NSString::from_str(&r.id), encodedContentRuleList: &*NSString::from_str(&r.take_json()), completionHandler: &*done];
+                }
+            })
+        };
+        // SAFETY: lookUpContentRuleListForIdentifier:completionHandler: (answers on the main thread).
+        unsafe {
+            let _: () = msg_send![&*store, lookUpContentRuleListForIdentifier: &*name, completionHandler: &*looked];
+        }
+    }
+
+    /// WebKit's store keeps only the rules worth keeping (core's current ones, the built-in ones).
+    fn tidy(store: &Retained<AnyObject>) {
+        let Some(keep) = crate::web::block::active().and_then(|a| a.rules_to_keep()) else { return };
+        let target = store.clone();
+        let got = block2::RcBlock::new(move |ids: *mut AnyObject| {
+            // SAFETY: an NSArray of NSStrings WebKit hands over (or nil), alive during the call.
+            let Some(arr) = (unsafe { ids.as_ref() }) else { return };
+            let n: usize = unsafe { msg_send![arr, count] };
+            for i in 0..n {
+                let item: *mut AnyObject = unsafe { msg_send![arr, objectAtIndex: i] };
+                let Some(id) = (unsafe { item.as_ref() }).and_then(|o| o.downcast_ref::<NSString>()).map(|s| s.to_string()) else { continue };
+                if id.starts_with("n0te-") && !keep.contains(&id) {
+                    let done = block2::RcBlock::new(|_error: *mut AnyObject| {});
+                    // SAFETY: removeContentRuleListForIdentifier:completionHandler: on the store.
+                    unsafe {
+                        let _: () = msg_send![&*target, removeContentRuleListForIdentifier: &*NSString::from_str(&id), completionHandler: &*done];
+                    }
+                }
+            }
+        });
+        // SAFETY: getAvailableContentRuleListIdentifiers: on the store (answers on the main thread).
+        unsafe {
+            let _: () = msg_send![&*store, getAvailableContentRuleListIdentifiers: &*got];
+        }
+    }
+
+    fn ready(id: &str, list: Option<Retained<AnyObject>>) {
+        let ok = list.is_some();
+        LISTS.with(|m| m.borrow_mut().insert(id.to_string(), list.map_or(List::Failed, List::Ready)));
+        if ok {
+            changed();
+        }
+    }
+}
+
 // --- the delegate: which links stay -----------------------------------------------------------------
 
 define_class!(
@@ -560,7 +762,7 @@ define_class!(
         /// WKNavigationDelegate: web pages stay, mail / phone / maps / store links the person
         /// tapped go to the system, the rest is dropped.
         #[unsafe(method(webView:decidePolicyForNavigationAction:decisionHandler:))]
-        fn decide(&self, _wv: &AnyObject, action: &AnyObject, handler: &block2::DynBlock<dyn Fn(isize)>) {
+        fn decide(&self, wv: &AnyObject, action: &AnyObject, handler: &block2::DynBlock<dyn Fn(isize)>) {
             // SAFETY: the navigation action's documented properties.
             let (uri, tapped) = unsafe {
                 let req: Option<Retained<AnyObject>> = msg_send![action, request];
@@ -570,6 +772,15 @@ define_class!(
                 (ns(url.and_then(|u| u.absoluteString())), kind == 0)
             };
             if webshare::is_web(&uri) || webshare::page_internal(&uri) {
+                // The blocker's rules for the page's new address, before it loads (pkg2 K).
+                // SAFETY: the action's target frame (nil for a new window).
+                let main = unsafe {
+                    let frame: Option<Retained<AnyObject>> = msg_send![action, targetFrame];
+                    frame.is_none_or(|f| msg_send![&*f, isMainFrame])
+                };
+                if main && webshare::is_web(&uri) {
+                    block::apply(*self.ivars(), wv, &uri, false);
+                }
                 handler.call((1,));
                 return;
             }
@@ -577,6 +788,19 @@ define_class!(
             if webshare::goes_outside(&uri) && tapped {
                 outside(*self.ivars(), Outside::link(uri));
             }
+        }
+
+        /// WKNavigationDelegate: the page's document is there (and later complete): the CSS
+        /// that hides what the blocker hides goes in (pkg2 K).
+        #[unsafe(method(webView:didCommitNavigation:))]
+        fn committed(&self, wv: &AnyObject, _navigation: *mut AnyObject) {
+            block::cosmetic(wv);
+            with(*self.ivars(), |v| lock(&v.shared).loads += 1);
+        }
+
+        #[unsafe(method(webView:didFinishNavigation:))]
+        fn finished(&self, wv: &AnyObject, _navigation: *mut AnyObject) {
+            block::cosmetic(wv);
         }
 
         /// WKUIDelegate: no second window; a tapped link's opens as a new tab of the pane, a

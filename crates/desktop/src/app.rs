@@ -896,6 +896,10 @@ impl App {
         crate::i18n::set_from(&app.settings.language);
         app.persist_settings = true;
         app.offline = false;
+        // The browser's blocker knows its switches (its rules are made when a page opens).
+        app.web_block_sync();
+        // Marks of web pages are kept here ("Markierungen merken").
+        crate::web::set_marks_dir(Some(n0te_platform::paths::config_dir().join("webmarks")));
         if crate::mode() == crate::Mode::Tablet {
             app.tablet = crate::tablet::Tablet::load();
         }

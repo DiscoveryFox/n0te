@@ -271,7 +271,7 @@ var kind=+p.getAttribute('data-kind'),col=+p.getAttribute('data-col');if(kind===
 var nums=(p.getAttribute('d')||'').replace('l0.01 0','').match(/-?\d+(\.\d+)?/g)||[],pts=[];for(var i=0;i+1<nums.length;i+=2)pts.push([+nums[i],+nums[i+1]]);if(!pts.length)return '';
 if(kind===0&&snap){var r=snapTo(pts);if(r&&r.toString().length<=MAXQ){var a=keep?textAnchor(r,col):null;ps.forEach(function(x){x.remove();});paint(who,id,col,r);return a?JSON.stringify(a):'';}}
 return keep?JSON.stringify(inkAnchor(pts,kind,col)):'';},
-text:function(){var f=full(texts());return f[0].length>MAXTEXT?f[0].slice(0,MAXTEXT):f[0];},
+text:function(){var f=full(texts());return JSON.stringify(['n0te',f[0].length>MAXTEXT?f[0].slice(0,MAXTEXT):f[0]]);},
 restore:function(items){var ts=null,offs=null,placed=0,g=layer();items.forEach(function(it,i){var id=FIRST+i,k='0:'+id;all(g,'[data-k="'+k+'"]').forEach(function(x){var h=x.getAttribute('data-hl');if(h&&w.CSS&&CSS.highlights)CSS.highlights.delete(h);x.remove();});
 if(it.t==='text'){if(!ts){ts=texts();offs=full(ts)[1];}var a=at(ts,offs,it.o),b=at(ts,offs,it.o+it.n);if(!a||!b)return;var r=d.createRange();try{r.setStart(a[0],a[1]);r.setEnd(b[0],b[1]);}catch(e){return;}
 if(norm(r.toString())!==norm(it.q))return;paint(0,id,it.c,r);placed++;return;}
@@ -320,6 +320,14 @@ pub fn finish_script(who: u32, stroke: u32, snap: bool, keep: bool) -> String {
 /// [`PAGE_TEXT`] units).
 pub fn text_script() -> String {
     format!("{}.text()", keep_js())
+}
+
+/// The page's text from its answer to [`text_script`] (as the engine hands it over: the JSON
+/// itself, or JSON-quoted once more); None for anything else.
+pub fn page_text(answer: &str) -> Option<String> {
+    let a = answer.trim();
+    let tagged = |j: &str| serde_json::from_str::<(String, String)>(j).ok().filter(|(tag, _)| tag == "n0te").map(|(_, t)| t);
+    tagged(a).or_else(|| serde_json::from_str::<String>(a).ok().and_then(|inner| tagged(&inner))).map(|t| t.encode_utf16().take(PAGE_TEXT).collect::<Vec<u16>>()).map(|u| String::from_utf16_lossy(&u))
 }
 
 /// The script that puts `items` (from [`placements`]) back into the page as the owner's marks;
@@ -966,6 +974,12 @@ mod tests {
         assert!(js.ends_with(r#".restore([{"t":"text","o":0,"n":3,"q":"\"});alert(1)//</script>","c":0}])"#), "{}", &js[js.len() - 90..]);
         assert!(finish_script(3, 7, true, false).ends_with(".finish(3,7,1,0)"));
         assert!(text_script().ends_with(".text()"));
+        // The page's text, however the engine hands it over; nothing else is taken for it.
+        let raw = serde_json::to_string(&("n0te", "\"Hallo\" Welt")).unwrap();
+        assert_eq!(page_text(&raw).as_deref(), Some("\"Hallo\" Welt"));
+        assert_eq!(page_text(&serde_json::to_string(&raw).unwrap()).as_deref(), Some("\"Hallo\" Welt"), "quoted once more");
+        assert_eq!(page_text("\"Hallo\""), None);
+        assert_eq!(page_text("[\"evil\",\"x\"]"), None);
         for js in [finish_script(0, 1, true, true), text_script(), restore_script(&[])] {
             for limit in ["MAXTEXT", "MAXQ", "MAXKEPT", "DEPTH", "PRE", "FIRST"] {
                 assert!(!js.contains(limit), "{limit} put in");

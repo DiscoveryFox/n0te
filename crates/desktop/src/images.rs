@@ -92,6 +92,18 @@ pub fn thumbnail(p: &Path, side: u32) -> Option<(Vec<u8>, u32, u32)> {
     Some((t.into_raw(), w, h))
 }
 
+/// A stored picture's bytes as a small picture (at most `side` px wide or high): RGBA and its
+/// size; none for what can't be read or is too big (pkg2 K: the library's page cards).
+pub fn small(bytes: &[u8], side: u32) -> Option<(Vec<u8>, u32, u32)> {
+    if bytes.len() as u64 > MAX_BYTES {
+        return None;
+    }
+    let img = image::DynamicImage::from_decoder(decoder(bytes).ok()?).ok()?;
+    let t = img.thumbnail(side, side).to_rgba8();
+    let (w, h) = t.dimensions();
+    Some((t.into_raw(), w, h))
+}
+
 /// A picture file as n0te stores it.
 pub fn prepare_file(p: &Path) -> Result<Prepared, String> {
     let size = std::fs::metadata(p).map_err(|e| e.to_string())?.len();
