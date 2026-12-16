@@ -714,7 +714,7 @@ fn wm(m: Msg) -> Message {
     Message::Web(m)
 }
 
-/// A control of the bar ("back", "forward", "reload", "address", "notes", "browser", "swap",
+/// A control of the bar ("back", "forward", "reload", "address", "notes", "browser" and "swap" in ⋮,
 /// "close") or of the menu ("picture", "snip", "link", "copy").
 pub fn id(what: &str) -> iced::widget::Id {
     iced::widget::Id::from(format!("n0te-web-{what}"))
@@ -1135,7 +1135,7 @@ fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>, badge: Op
     };
     // Typing an address: the field grows over the whole bar, the controls slide away to both
     // sides (squeezed and cut off as it grows; back at once when it closes).
-    let trail_w = 8.0 * 40.0 + if share.is_some() { 40.0 } else { 0.0 } + if p.sharing.is_some() { 110.0 } else { 0.0 };
+    let trail_w = 6.0 * 40.0 + if share.is_some() { 40.0 } else { 0.0 } + if p.sharing.is_some() { 110.0 } else { 0.0 };
     let lead: Element<'a, Message> = row![back, forward, reload].spacing(2).align_y(Alignment::Center).into();
     let trail: Element<'a, Message> = row![
         badge,
@@ -1146,8 +1146,8 @@ fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>, badge: Op
         notes,
         // With guests to share it with: "Mit Gästen teilen" (Android's place, after the notes).
         share.map_or_else(|| Space::new().into(), |on| Element::from(container(crate::shared_page::share_button(on, wm(Msg::Share))).id(id("share")))),
-        tool(Glyph::Globe, tr("Im Browser öffnen"), "browser", Some(Msg::Browser), false),
-        // ⋮: bookmarks, history, find, zoom, the browser's settings (pkg B).
+        // ⋮: bookmarks, history, find, zoom, the browser's settings (pkg B); since 0.51 also "Im
+        // Browser öffnen" and "Seiten tauschen" (as on Android: the address needs the room).
         widgets::tip(container(widgets::anchored(button(container(more_dots()).center(38)).padding(0).width(38).height(38).on_press(wm(Msg::Pressed)).style(move |t, st| {
             let mut b = ui::item_style(false)(t, st);
             b.border.radius = 19.0.into();
@@ -1156,7 +1156,6 @@ fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>, badge: Op
             }
             b
         }), |r| wm(Msg::More(Some(r))))).id(id("more")), tr("Mehr")),
-        tool(Glyph::Swap, tr("Seiten tauschen"), "swap", Some(Msg::Swap), false),
         tool(Glyph::Close, tr("Schließen"), "close", Some(Msg::Close), false),
     ]
     .spacing(2)
@@ -1324,6 +1323,8 @@ fn more_menu<'a>(p: &'a Pane) -> Element<'a, Message> {
     // pkg2 R: Vorlesen, Seite übersetzen.
     items.extend(super::reading::more_items(p));
     items.push(ui::divider());
+    items.push(item(Glyph::Globe, tr("Im Browser öffnen"), Msg::Browser, "browser"));
+    items.push(item(Glyph::Swap, tr("Seiten tauschen"), Msg::Swap, "swap"));
     items.push(item(Glyph::Settings, tr("Browser-Einstellungen"), Msg::Settings, "more-settings"));
     ui::menu(300.0, items)
 }
@@ -2458,6 +2459,7 @@ impl App {
             }
             Msg::Browser => {
                 p.tools = None;
+                p.more = None;
                 out = Some(p.url()).filter(|u| webshare::is_web(u));
             }
             Msg::CopyLink => {
@@ -2466,6 +2468,7 @@ impl App {
                 task = iced::clipboard::write(p.url());
             }
             Msg::Swap => {
+                p.more = None;
                 p.slot = 1 - p.slot;
                 s.fraction = 1.0 - s.fraction;
             }

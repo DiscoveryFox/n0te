@@ -473,6 +473,16 @@ impl App {
                     return Task::none();
                 }
                 let w = 300.0;
+                // A text page: at the end of its text, with the source under it.
+                if let Some(sheet) = self.text_page(at) {
+                    if self.edit_sheet(&sheet, |s| s.quote_into_body(&t, &src)) {
+                        if let Some(p) = self.web_pane_mut() {
+                            p.q.chip = None;
+                        }
+                        self.say(tr("Zitat am Ende der Textseite"));
+                    }
+                    return Task::none();
+                }
                 let Some((sheet, x, y)) = self.spot(at, w) else {
                     self.say(tr("Keine Seite im Blick"));
                     return Task::none();
@@ -606,6 +616,24 @@ impl App {
         let menu = at.map(|(x, y)| Rectangle::new(Point::new(card.x + x, card.y + y), Size::new(1.0, 1.0)));
         let job = view.script_job(what_script(x, y, vw as f32), std::time::Duration::from_secs(15));
         Task::perform(crate::dialogs::off_thread(move || job().and_then(|a| parse_what(&a).ok_or_else(String::new))), move |r| qm(Msg::Answered(n, menu, r)))
+    }
+
+    /// The text page where something would go (under window point `at`, else in the middle of
+    /// the view): a quote goes to the end of its text there.
+    fn text_page(&self, at: Option<Point>) -> Option<String> {
+        let Screen::Notebook(s) = &self.screen else { return None };
+        let o = match at {
+            Some(pt) => s.panes.iter().find(|o| Rectangle::new(o.camera.origin, o.camera.viewport).contains(pt)).unwrap_or(&***s),
+            None => &***s,
+        };
+        let c = o.camera;
+        let view = Rectangle::new(c.origin, c.viewport);
+        let p = match at {
+            Some(pt) => c.to_page(view, pt),
+            None => Point::new(c.x + c.viewport.width / c.zoom / 2.0, c.y + c.viewport.height / c.zoom / 2.0),
+        };
+        let page = o.pages.sheet_at(p.x, p.y).or_else(|| o.pages.index_of_number(o.pages.current_number(&c)).map(|i| &o.pages.pages[i].placed))?;
+        (page.spec.background == n0te_core::notebook::Background::Text && !page.is_board()).then(|| page.sheet_id.clone())
     }
 
     /// Where something `w` points wide goes: on the page under window point `at` (a drop), else

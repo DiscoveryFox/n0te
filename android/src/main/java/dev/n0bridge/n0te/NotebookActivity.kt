@@ -1191,6 +1191,8 @@ class NotebookActivity : ComponentActivity() {
         if (p.readOnly) { p.flash("Nur lesen: hier kommt nichts dazu"); return }
         val w = web
         val src = w?.let { uniffi.n0te_ffi.webSourceNow(it.title, it.url) }
+        // A text page in view (not a drop): the quote at the end of its text.
+        if (src != null && at == null && p.view.insertQuoteOnTextPage(text, src)) { p.flash("Zitat am Ende der Textseite"); return }
         val ok = if (src != null) p.view.insertQuote(text, src, at?.x, at?.y) else p.view.insertText(text)
         p.flash(if (ok) "Zitat in den Notizen" else "Keine Seite im Blick")
     }
@@ -1443,16 +1445,9 @@ class NotebookActivity : ComponentActivity() {
                 androidx.compose.runtime.LaunchedEffect(w) { refreshWebInvites() }
                 val nb = panes.firstOrNull()?.nbId
                 if (nb != null && (w.sharer != null || webGuests(nb))) Btn(Glyph.CAST, if (w.sharer != null) "Teilen beenden" else "Mit Gästen teilen", selected = w.sharer != null) { toggleWebShare(w) }
-                Btn(Glyph.SHARE, "Teilen") { shareWeb(w) }
-                // In the browser: its own icon (Chrome, Firefox, …), else a globe.
-                val app = browserApp
-                Box(Modifier.size(38.dp).clip(CircleShape).clickable(onClickLabel = "Im Browser öffnen") { openOutside(android.net.Uri.parse(w.url), app?.first) }, contentAlignment = Alignment.Center) {
-                    if (app != null) androidx.compose.foundation.Image(app.second, contentDescription = null, modifier = Modifier.size(22.dp))
-                    else GlyphIcon(Glyph.GLOBE, Ui.Chalk, 20.dp)
-                }
-                // ⋮: bookmarks, history, find, zoom, the desktop version, the browser's settings.
+                // ⋮: bookmarks, history, find, zoom, the desktop version, the browser's settings — and
+                // (0.51, so the address has room) share, open in the system's browser, swap the panes.
                 WebMoreMenu(w)
-                Btn(Glyph.SWAP, "Seiten tauschen") { swapPanes() }
                 Btn(Glyph.CLOSE, "Schließen") { closeWeb() }
                 }
                 }
@@ -1630,6 +1625,14 @@ class NotebookActivity : ComponentActivity() {
                         if (w.reading.translating != null) Item(Glyph.TRANSLATE, "Original zeigen") { webMore = false; w.reading.original() }
                         else Item(Glyph.TRANSLATE, "Seite übersetzen") { webMore = false; w.reading.translatePage() }
                         MenuDividerLine()
+                        // Moved here from the bar in 0.51: the address needs the room.
+                        Item(Glyph.SHARE, "Teilen") { webMore = false; shareWeb(w) }
+                        val app = browserApp
+                        Row(Modifier.fillMaxWidth().clickable { webMore = false; openOutside(android.net.Uri.parse(w.url), app?.first) }.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                            if (app != null) androidx.compose.foundation.Image(app.second, contentDescription = null, modifier = Modifier.size(20.dp)) else GlyphIcon(Glyph.GLOBE, Ui.Chalk, 20.dp)
+                            Text("Im Browser öffnen", color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.padding(start = 14.dp))
+                        }
+                        Item(Glyph.SWAP, "Seiten tauschen") { webMore = false; swapPanes() }
                         Item(Glyph.SETTINGS, "Browser-Einstellungen") {
                             webMore = false
                             startActivity(Intent(this@NotebookActivity, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_SECTION, "browser"))

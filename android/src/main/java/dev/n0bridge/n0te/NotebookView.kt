@@ -1871,6 +1871,16 @@ class NotebookView(context: Context) : View(context) {
         return true
     }
 
+    /** On a text page in view: the quote at the end of its text, its source under it (core
+     *  `quote_into_body`); false when the page in view isn't a text page. */
+    fun insertQuoteOnTextPage(text: String, src: uniffi.n0te_ffi.FfiSource): Boolean {
+        val m = model ?: return false
+        val p = focusedSheet() ?: return false
+        if (p.spec.background != uniffi.n0te_ffi.FfiBackground.TEXT || p.isBoard) return false
+        m.addFromWeb(p.sheetId, { h -> h.quoteIntoBody(text, src); BODY_ID }) { invalidate() }
+        return true
+    }
+
     /** A link card with its source; false without a page for it. */
     fun insertCard(info: uniffi.n0te_ffi.FfiCardInfo, src: uniffi.n0te_ffi.FfiSource, sx: Float? = null, sy: Float? = null): Boolean {
         val m = model ?: return false

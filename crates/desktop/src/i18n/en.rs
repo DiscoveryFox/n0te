@@ -1975,6 +1975,8 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Senden ging nicht: {}", "Couldn't send: {}"),
     ("An {}", "To {}"),
     ("Bild von {} kam an, aber die Zwischenablage ging nicht", "Picture from {} arrived, but the clipboard didn't take it"),
+    // lead: a quote on a text page (0.51)
+    ("Zitat am Ende der Textseite", "Quote at the end of the text page"),
     // lead: renaming this device (0.51)
     ("Name dieses Geräts", "This device's name"),
     ("z. B. ThinkPad", "e.g. ThinkPad"),

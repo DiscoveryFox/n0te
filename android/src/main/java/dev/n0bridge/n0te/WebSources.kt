@@ -205,8 +205,11 @@ object WebSelect {
         override fun onPrepareActionMode(mode: android.view.ActionMode, menu: android.view.Menu): Boolean = inner.onPrepareActionMode(mode, menu).also { add(menu) }
         override fun onActionItemClicked(mode: android.view.ActionMode, item: android.view.MenuItem): Boolean {
             if (item.itemId != NOTES) return inner.onActionItemClicked(mode, item)
-            web.evaluateJavascript(SELECTION_JS) { json -> decode(json).takeIf { it.isNotBlank() }?.let { pane.onQuote(it) } }
-            mode.finish()
+            // The menu goes only once the text is read: finishing it clears the page's selection.
+            web.evaluateJavascript(SELECTION_JS) { json ->
+                mode.finish()
+                decode(json).takeIf { it.isNotBlank() }?.let { pane.onQuote(it) }
+            }
             return true
         }
         override fun onDestroyActionMode(mode: android.view.ActionMode) = inner.onDestroyActionMode(mode)

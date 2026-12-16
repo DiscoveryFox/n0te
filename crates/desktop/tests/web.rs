@@ -216,10 +216,12 @@ fn a_web_link_opens_beside_the_notebook_shows_the_page_and_takes_the_panes_input
     assert!(s.web.as_ref().is_some_and(|w| w.slot == 1 && w.view.is_ok()), "the page beside, on the right");
     assert_eq!(s.panes.len(), 1, "the notebook stays alone in its place");
     h.events(&[]);
-    // Android's bar: back, forward, reload, the address, into the notes, browser, swap, close.
-    for what in ["back", "forward", "reload", "address", "notes", "browser", "swap", "close"] {
+    // Android's bar: back, forward, reload, the address, into the notes, ⋮, close ("Im Browser
+    // öffnen" and "Seiten tauschen" are in ⋮ since 0.51: the address needs the room).
+    for what in ["back", "forward", "reload", "address", "notes", "more", "close"] {
         assert!(h.bounds_of(pane::id(what)).is_some(), "{what} in the bar");
     }
+    assert!(h.bounds_of(pane::id("swap")).is_none(), "swap is in ⋮ now");
     let card = h.bounds_of(pane::page_id()).expect("the page card");
     assert!(card.x > 800.0 && card.width > 500.0, "right of the notebook: {card:?}");
     // The page fills the card (its size follows it) and shows in the app's picture.
@@ -265,8 +267,11 @@ fn a_web_link_opens_beside_the_notebook_shows_the_page_and_takes_the_panes_input
     h.message(Message::Web(Msg::Go));
     assert!(split_of(&h).web.as_ref().is_some_and(|w| w.editing.is_none()), "closed again");
     assert!(page_of(&h).wait_until(WAIT, |s| s.title == "Zwei"), "went there: {:?}", page_of(&h).title());
+    click_on(&mut h, pane::id("more"));
+    h.events(&[]);
     click_on(&mut h, pane::id("swap"));
     assert_eq!(split_of(&h).web.as_ref().map(|w| w.slot), Some(0));
+    assert!(split_of(&h).web.as_ref().is_some_and(|w| w.more.is_none()), "⋮ closed");
     h.events(&[]);
     assert!(h.bounds_of(pane::page_id()).unwrap().x < 400.0, "now on the left");
     click_on(&mut h, pane::id("close"));

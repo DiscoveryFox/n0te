@@ -134,6 +134,28 @@ impl Sheet {
         self.add_sourced_text(x, y, w, size, &md, src, None, true)
     }
 
+    /// A quote from a web page at the end of a text page's body (a text page has no room for
+    /// a text box): its quote lines and, under them as a paragraph of its own, where it came from
+    /// ("— [Titel](Adresse) · 15.12.2026"; brackets and spaces in the address escaped so the link
+    /// stays whole);
+    /// Err when there is no text.
+    pub fn quote_into_body(&self, quote: &str, src: &Source) -> Result<()> {
+        let md = websource::quote_markdown(quote);
+        if md.is_empty() {
+            return Err(Error::Invalid("no text to quote".into()));
+        }
+        let title = if src.title.trim().is_empty() { crate::webshare::shown(&src.url) } else { src.title.trim().to_string() };
+        let title: String = title.chars().map(|c| match c { '[' => '(', ']' => ')', '$' => '＄', c if c.is_control() => ' ', c => c }).collect();
+        let url = src.url.replace('(', "%28").replace(')', "%29").replace(' ', "%20");
+        let day = src.date_text();
+        // Its own paragraph under the quote: links show as links there (not in quote lines).
+        let line = if day.is_empty() { format!("— [{title}]({url})") } else { format!("— [{title}]({url}) · {day}") };
+        let body = self.page_text();
+        let body = body.trim_end();
+        let sep = if body.is_empty() { "" } else { "\n\n" };
+        self.set_page_text(&format!("{body}{sep}{md}\n\n{line}\n"))
+    }
+
     /// A link as plain text (links as cards switched off) with its source, which shows in the
     /// "Quellen" but not as a line under it (the link says it already): one step.
     pub fn add_link_text(&self, x: f32, y: f32, w: f32, size: f32, text: &str, src: &Source) -> Result<String> {
@@ -372,6 +394,20 @@ impl Sheet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quote_goes_to_the_end_of_a_text_pages_body_with_its_source() {
+        let sheet = Sheet::create(1).unwrap();
+        sheet.set_page_text("# Notizen\n\nErster Absatz.\n\n").unwrap();
+        let src = Source { title: "Rust [Sprache]".into(), url: "https://de.wikipedia.org/wiki/Rust_(Programmiersprache)".into(), at: 0, day: "2026-12-16".into() };
+        sheet.quote_into_body("Rust ist eine\nSprache für $5", &src).unwrap();
+        let body = sheet.page_text();
+        assert!(body.starts_with("# Notizen\n\nErster Absatz.\n\n> "), "{body}");
+        assert!(body.contains("＄5"), "no formula from a dollar: {body}");
+        assert!(body.contains("\n\n— [Rust (Sprache)](https://de.wikipedia.org/wiki/Rust_%28Programmiersprache%29)"), "the source as its own paragraph: {body}");
+        assert!(body.ends_with('\n'));
+        assert!(sheet.quote_into_body("  \n ", &src).is_err(), "nothing to quote");
+    }
 
     fn src(url: &str) -> Source {
         Source::new("Seite", url, 1_765_800_000, "2026-12-15 10:00").unwrap()
