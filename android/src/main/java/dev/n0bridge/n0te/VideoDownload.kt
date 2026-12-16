@@ -61,6 +61,11 @@ class VideoJob(val id: Int, val title: String, val stop: AtomicBoolean) {
     var error by mutableStateOf<String?>(null)
     var bytes by mutableLongStateOf(0L)
     val running get() = file == null && error == null
+    /** Started from a video's panel: (notebook, video) the file goes to when done. */
+    var target: Pair<String, String>? = null
+    /** Being put into a notebook; put there: (notebook, video). */
+    var attaching by mutableStateOf(false)
+    var attached by mutableStateOf<Pair<String, String>?>(null)
 }
 
 /** "Video herunterladen": where the dialog is. */
@@ -76,6 +81,8 @@ class VideoDlDialog(val url: String, val title: String) {
     var step by mutableStateOf<DlStep>(DlStep.Notice)
     var retried = false
     val stop = AtomicBoolean(false)
+    /** From a video's panel: (notebook, video) the file goes to. */
+    var target: Pair<String, String>? = null
 }
 
 /** Texts of a download (pure: JVM tests). */
@@ -121,6 +128,8 @@ object VideoDl {
     var tick by mutableIntStateOf(0)
     private var next = 0
     private lateinit var app: Context
+    /** The notebook screen puts a finished download into a notebook (set while it is shown). */
+    var attacher: ((VideoJob) -> Unit)? = null
 
     private fun now() = System.currentTimeMillis()
 
@@ -141,6 +150,12 @@ object VideoDl {
         val d = VideoDlDialog(url, title)
         dialog = d
         if (Settings.videoNotice) afterNotice(d)
+    }
+
+    /** The same from a video's panel: the file goes to video [videoId] of notebook [nbId] when done. */
+    fun openFor(ctx: Context, url: String, title: String, nbId: String, videoId: String) {
+        open(ctx, url, title)
+        dialog?.target = nbId to videoId
     }
 
     fun understood() {
@@ -253,6 +268,7 @@ object VideoDl {
         dialog = null
         val choice = c.info.choices[c.picked.coerceIn(0, c.info.choices.size - 1)]
         val job = VideoJob(++next, c.info.title, AtomicBoolean(false))
+        job.target = d.target
         jobs.add(job)
         // The notification needs asking on Android 13+ (the download runs either way).
         if (Build.VERSION.SDK_INT >= 33 && activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -274,7 +290,12 @@ object VideoDl {
             }, job.stop)
             download(c, choice.quality, d.url, job, sink)
         }) { r ->
-            r.onSuccess { f -> job.file = f; job.fraction = 1f; job.bytes = f.length(); toast("Video geladen: ${c.info.title.take(50)}") }
+            r.onSuccess { f ->
+                job.file = f; job.fraction = 1f; job.bytes = f.length(); toast("Video geladen: ${c.info.title.take(50)}")
+                // In ⋮ › Downloads' list too; from a video's panel straight into that video.
+                Browser.downloaded(uniffi.n0te_ffi.FfiDownload(f.name, f.absolutePath, d.url, f.length(), System.currentTimeMillis()))
+                if (job.target != null) attacher?.invoke(job)
+            }
                 .onFailure { e ->
                     c.dir.deleteRecursively()
                     if (job.stop.get()) { jobs.remove(job); return@onFailure }
@@ -320,6 +341,27 @@ object VideoDl {
     fun stopAll() { jobs.filter { it.running }.forEach { it.stop.set(true) } }
 
     fun dismiss(id: Int) { jobs.removeAll { it.id == id && !it.running } }
+
+    /** Puts finished download [j] into notebook [pane]: the file stored in the library (its own thread: a video can be big), then attached to the video of its page there; the job's folder and its line in ⋮ › Downloads go. */
+    fun attach(j: VideoJob, pane: VideoPane, done: (String) -> Unit) {
+        val file = j.file ?: return
+        if (j.attaching || j.attached != null) return
+        if (pane.readOnly) { toast("Nur lesen: hier kommt nichts dazu"); return }
+        val dir = file.parentFile ?: return
+        j.attaching = true
+        N0te.aside("Video ins Notizbuch", { uniffi.n0te_ffi.ytdlpStore(N0te.library, dir.absolutePath, "de") ?: error("nicht gespeichert") }) { stored ->
+            val s = stored.getOrNull() ?: run { j.attaching = false; toast("Nicht ins Notizbuch: ${stored.exceptionOrNull()?.message}"); return@aside }
+            N0te.background({ (uniffi.n0te_ffi.ytdlpAttach(pane.model.nb, dir.absolutePath, s) ?: error("nicht angehängt")).also { pane.model.nb.save() } }) { r ->
+                j.attaching = false
+                val id = r.getOrNull() ?: run { toast("Nicht ins Notizbuch: ${r.exceptionOrNull()?.message}"); return@background }
+                j.attached = pane.nbId to id
+                Browser.forgetDownload(file.absolutePath)
+                dir.deleteRecursively()
+                toast("Das Video ist jetzt offline im Notizbuch")
+                done(id)
+            }
+        }
+    }
 }
 
 /**
@@ -489,9 +531,9 @@ private fun Choices(s: DlStep.Choose, onStart: () -> Unit) {
     }
 }
 
-/** The downloads' cards (bottom right of the notebook): how far, ✕; done: size; or why not. */
+/** The downloads' cards (bottom right of the notebook): how far, ✕; done: size, "In dieses Notizbuch" ([canAttach]: a notebook can take it; [onAction] "attach", "page", "player"), then "Als Video-Seite" / "Im Mini-Player"; or why not. */
 @Composable
-fun VideoDlCards(modifier: Modifier = Modifier) {
+fun VideoDlCards(modifier: Modifier = Modifier, canAttach: Boolean = false, onAction: (VideoJob, String) -> Unit = { _, _ -> }) {
     if (VideoDl.jobs.isEmpty()) return
     Column(modifier.width(340.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         VideoDl.jobs.forEach { j ->
@@ -505,7 +547,16 @@ fun VideoDlCards(modifier: Modifier = Modifier) {
                 }
                 when {
                     j.running -> { Box(Modifier.padding(end = 8.dp)) { Bar(j.fraction) }; Text(VideoDlText.progress(j.fraction, j.speed, j.eta, j.joining), color = Ui.Muted, fontSize = 12.sp) }
-                    j.file != null -> Text("Fertig · ${uniffi.n0te_ffi.ytdlpSizeText(j.bytes.toULong())} · offline gespeichert", color = Ui.Muted, fontSize = 12.sp)
+                    j.attached != null -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Im Notizbuch", color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        Btn("Als Video-Seite", BtnKind.QUIET) { onAction(j, "page") }
+                        Btn("Im Mini-Player") { onAction(j, "player") }
+                    }
+                    j.attaching -> Text("Kommt ins Notizbuch …", color = Ui.Muted, fontSize = 12.sp)
+                    j.file != null -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Fertig · ${uniffi.n0te_ffi.ytdlpSizeText(j.bytes.toULong())}", color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
+                        if (canAttach) Btn("In dieses Notizbuch") { onAction(j, "attach") }
+                    }
                     else -> Text(j.error ?: "", color = Ui.Muted, fontSize = 12.sp, lineHeight = 16.sp)
                 }
             }

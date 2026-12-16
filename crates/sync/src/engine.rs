@@ -3130,7 +3130,7 @@ impl Inner {
             }
             if map.get(&id).is_some_and(|f| f.len >= total) { map.remove(&id) } else { None }
         };
-        let Some(mut f) = done else { return };
+        let Some(f) = done else { return };
         s.wanted.lock().expect("wanted").remove(&id);
         let _ = f.file.sync_all();
         if f.hasher.finalize().to_hex().as_str() != id {
