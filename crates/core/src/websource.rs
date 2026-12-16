@@ -246,7 +246,8 @@ impl Cited {
 /// newest time and the newest title it had — with all its pages; newest first.
 pub fn merge(items: impl IntoIterator<Item = (Source, u32)>) -> Vec<Cited> {
     // Per page: the newest source, the newest title it had (and when), its pages.
-    let mut by: Vec<(String, Cited, Option<(u64, String)>)> = Vec::new();
+    type Group = (String, Cited, Option<(u64, String)>);
+    let mut by: Vec<Group> = Vec::new();
     for (s, page) in items {
         let key = same_page_key(&s.url);
         let titled = (!s.title.is_empty()).then(|| (s.at, s.title.clone()));
@@ -292,7 +293,7 @@ pub fn notebook_sources(lib: &Library, nb: &Notebook, notebook: &str) -> Vec<Cit
             let Ok(sheet) = lib.load_sheet(notebook, &id) else { continue };
             let page = sheet.page_source();
             // A live page from before sources: its address at least.
-            let live = spec.web.as_deref().filter(|_| page.as_ref().is_none_or(|p| Some(p.url.as_str()) != spec.web.as_deref())).and_then(|u| clean_url(u)).map(|url| Source { title: String::new(), url, at: 0, day: String::new() });
+            let live = spec.web.as_deref().filter(|_| page.as_ref().is_none_or(|p| Some(p.url.as_str()) != spec.web.as_deref())).and_then(clean_url).map(|url| Source { title: String::new(), url, at: 0, day: String::new() });
             items.extend(page.into_iter().chain(live).chain(sheet.sources().into_iter().map(|(_, s)| s)).map(|s| (s, number)));
         }
     }

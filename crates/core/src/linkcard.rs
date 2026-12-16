@@ -54,7 +54,7 @@ impl CardMeta {
 
     /// The card to store: these words with the picture (`blob`, its size in px) if one was had.
     pub fn info(&self, picture: Option<(String, u32, u32)>) -> CardInfo {
-        let (blob, pw, ph) = picture.map_or((String::new(), 0, 0), |(b, w, h)| (b, w, h));
+        let (blob, pw, ph) = picture.unwrap_or_default();
         CardInfo { url: self.url.clone(), title: self.title.clone(), description: self.description.clone(), site: if self.site.is_empty() { shown(&self.url) } else { self.site.clone() }, blob, pic_w: pw, pic_h: ph }
     }
 }
