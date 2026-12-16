@@ -269,6 +269,8 @@ fn a_web_link_opens_beside_the_notebook_shows_the_page_and_takes_the_panes_input
     assert!(page_of(&h).wait_until(WAIT, |s| s.title == "Zwei"), "went there: {:?}", page_of(&h).title());
     click_on(&mut h, pane::id("more"));
     h.events(&[]);
+    click_on(&mut h, pane::id("more-page"));
+    h.events(&[]);
     click_on(&mut h, pane::id("swap"));
     assert_eq!(split_of(&h).web.as_ref().map(|w| w.slot), Some(0));
     assert!(split_of(&h).web.as_ref().is_some_and(|w| w.more.is_none()), "⋮ closed");

@@ -74,6 +74,10 @@ pub struct Pane {
     // pkg B
     /// "⋮" is open, at this control (window).
     pub more: Option<Rectangle>,
+    /// ⋮ shows its smaller menu "Diese Seite" (0.51.1).
+    pub more_page: bool,
+    /// Whether the page shown has a video (asked when ⋮ or the camera menu opens; None: not yet).
+    pub page_video: Option<bool>,
     /// The bookmarks or the history over the page.
     pub list: Option<List>,
     /// "Auf der Seite suchen" is open: what is searched for.
@@ -293,7 +297,7 @@ impl Pane {
     /// Opens `url` in a new page (cookies and logins kept in `data_dir`, None: kept nowhere).
     pub fn open(url: &str, data_dir: Option<std::path::PathBuf>) -> Pane {
         let opts = Options { data_dir: data_dir.clone(), width: 800, height: 700, scale: 0.0, private: false };
-        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, edit_at: None, kept: String::new(), more: None, list: None, find: None, found_on: String::new(), prefs: Prefs::default(), starred: false, kept_title: String::new(), into: Default::default(), marking: None, mark_look: (MarkKind::Marker, webmark::COLOURS[0]), markers: webmark::Markers::default(), marks_url: url.trim().to_string(), card: std::cell::Cell::new(Rectangle::default()), nb: false, private: false, notebook: Default::default(), t: Default::default(), q: Default::default(), keep: Keep::default(), reading: Default::default() }
+        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, edit_at: None, kept: String::new(), more: None, list: None, find: None, found_on: String::new(), prefs: Prefs::default(), starred: false, kept_title: String::new(), into: Default::default(), marking: None, mark_look: (MarkKind::Marker, webmark::COLOURS[0]), markers: webmark::Markers::default(), marks_url: url.trim().to_string(), card: std::cell::Cell::new(Rectangle::default()), nb: false, private: false, notebook: Default::default(), t: Default::default(), q: Default::default(), keep: Keep::default(), reading: Default::default(), more_page: false, page_video: None }
     }
 
     /// The pane with `prefs` (its page and every new tab follow them).
@@ -634,6 +638,10 @@ pub enum Msg {
     // pkg2 K
     /// ⋮ › "Blocker auf dieser Seite": on (true) or off for the page's site (kept per host).
     BlockHere(bool),
+    /// ⋮: its smaller menu "Diese Seite ›" (true) or back (0.51.1).
+    MorePage(bool),
+    /// The answer whether the page shown has a video.
+    PageVideo(bool),
     /// The stroke being drawn is given up (a second finger came).
     DrawCancel,
     /// pkg2 R: reader view, reading aloud, looking up (reading.rs).
@@ -669,7 +677,7 @@ impl Msg {
     fn browser(&self) -> bool {
         matches!(
             self,
-            Msg::More(_) | Msg::Star | Msg::List(_) | Msg::ListTyped(_) | Msg::Unstar(_) | Msg::Forget(_) | Msg::Find(_) | Msg::FindTyped(_) | Msg::FindNext(_) | Msg::Zoom(_) | Msg::Desktop | Msg::Settings | Msg::Shortcut(_) | Msg::BlockHere(_)
+            Msg::More(_) | Msg::Star | Msg::List(_) | Msg::ListTyped(_) | Msg::Unstar(_) | Msg::Forget(_) | Msg::Find(_) | Msg::FindTyped(_) | Msg::FindNext(_) | Msg::Zoom(_) | Msg::Desktop | Msg::Settings | Msg::Shortcut(_) | Msg::BlockHere(_) | Msg::MorePage(_) | Msg::PageVideo(_)
         )
     }
 }
@@ -1247,86 +1255,133 @@ pub fn layer<'a>(p: &'a Pane) -> Element<'a, Message> {
         return stack![widgets::dismiss(wm(Msg::More(None))), widgets::popup(at, opaque(more_menu(p)))].into();
     }
     let Some(at) = p.tools else { return Space::new().into() };
-    let item = |g: Glyph, title: &str, sub: String, m: Msg, what: &str| -> Element<'a, Message> {
-        let words = column![text(title.to_string()).size(15), text(sub).size(12).color(theme::p().muted)].spacing(2);
-        container(button(row![ui::glyph(g, theme::p().text, 22.0), words].spacing(14).align_y(Alignment::Center)).padding([10, 16]).width(Length::Fill).on_press(wm(m)).style(ui::item_style(false))).id(id(what)).into()
-    };
-    let menu = ui::menu(
-        320.0,
-        vec![
-            ui::section(tr("In die Notizen")),
-            item(Glyph::Camera, tr("Bildschirmfoto"), tr("Was du von der Seite siehst, als Bild auf die Seite im Blick").into(), Msg::Picture, "picture"),
-            item(Glyph::Crop, tr("Ausschnitt"), tr("Einen Rahmen um einen Teil der Webseite ziehen").into(), Msg::Snip(true), "snip"),
-            item(Glyph::Link, tr("Link"), tr("Titel und Adresse als Text auf die Seite").into(), Msg::LinkToNotes, "link"),
-            crate::webpages::pane_item(),
-            // pkg2 V: the page's video into the mini player, or a video page.
-            crate::video::pane_item(false),
-            crate::video::pane_item(true),
-            item(Glyph::Page, tr("Ganze Seite als Seiten"), tr("Die ganze Webseite als neue Seiten ins Notizbuch").into(), Msg::Into(super::into::Msg::Open), "whole"),
-            ui::divider(),
-            item(Glyph::Copy, tr("Link kopieren"), webshare::shown(&p.url()), Msg::CopyLink, "copy"),
-        ],
-    );
+    // 0.51.1: short items without descriptions; the video ones only with a video on the page.
+    let item = |g: Glyph, title: &str, m: Msg, what: &str| -> Element<'a, Message> { container(ui::item(g, title, None, wm(m))).id(id(what)).into() };
+    let mut items = vec![
+        ui::section(tr("In die Notizen")),
+        item(Glyph::Camera, tr("Bildschirmfoto"), Msg::Picture, "picture"),
+        item(Glyph::Crop, tr("Ausschnitt"), Msg::Snip(true), "snip"),
+        item(Glyph::Link, tr("Link"), Msg::LinkToNotes, "link"),
+        item(Glyph::Page, tr("Ganze Seite als Seiten"), Msg::Into(super::into::Msg::Open), "whole"),
+        crate::webpages::pane_item(),
+    ];
+    if p.page_video == Some(true) {
+        items.push(ui::divider());
+        items.push(crate::video::pane_item(false));
+        items.push(crate::video::pane_item(true));
+    }
+    items.push(ui::divider());
+    items.push(item(Glyph::Copy, tr("Link kopieren"), Msg::CopyLink, "copy"));
+    let menu = compact(items);
     stack![widgets::dismiss(wm(Msg::Tools(None))), widgets::popup(at, opaque(menu))].into()
 }
 
-/// The "⋮" menu.
+/// Whether the page shown has a video (a <video>, or a YouTube/Vimeo player in it): the video items
+/// of ⋮ and the camera menu show only then (0.51.1).
+fn ask_video(p: &mut Pane) -> Task<Message> {
+    p.page_video = None;
+    let Ok(v) = p.view.as_ref() else { return Task::none() };
+    if n0te_core::video::youtube_id(&v.url()).is_some() {
+        p.page_video = Some(true);
+        return Task::none();
+    }
+    let job = v.script_job(
+        "(function(){return String(!!document.querySelector('video,iframe[src*=\"youtube\"],iframe[src*=\"youtu.be\"],iframe[src*=\"vimeo\"]'))})()".to_string(),
+        std::time::Duration::from_secs(3),
+    );
+    Task::perform(crate::dialogs::off_thread(move || job().map(|a| a.contains("true")).unwrap_or(false)), |yes| wm(Msg::PageVideo(yes)))
+}
+
+/// How high a small menu may get (px; it scrolls past this).
+const MENU_MAX_H: f32 = 520.0;
+
+/// A small menu (0.51.1): [`COMPACT_W`] wide, 40 px rows, scrolling past [`MENU_MAX_H`] — as
+/// Android's CompactMenu.
+pub(crate) fn compact<'a>(items: Vec<Element<'a, Message>>) -> Element<'a, Message> {
+    compact_with(COMPACT_W, items)
+}
+
+/// A small menu `width` wide (the mini player's ⋯ is narrower).
+pub(crate) fn compact_with<'a>(width: f32, items: Vec<Element<'a, Message>>) -> Element<'a, Message> {
+    let list = iced::widget::scrollable(iced::widget::Column::with_children(items)).height(Length::Shrink);
+    container(list).padding([6, 0]).width(width).max_height(MENU_MAX_H).style(ui::menu_style).into()
+}
+
+/// A small menu's width (Android's CompactMenu.WIDTH).
+pub(crate) const COMPACT_W: f32 = 264.0;
+
+/// The "⋮" menu (0.51.1, as Android): the most used things as icons on top (Lesezeichen,
+/// Verlauf, Suchen, Link), a few short rows, and what concerns only this page under "Diese Seite ›".
 fn more_menu<'a>(p: &'a Pane) -> Element<'a, Message> {
-    let item = |g: Glyph, title: &str, m: Msg, what: &str| -> Element<'a, Message> {
-        container(button(row![ui::glyph(g, theme::p().text, 20.0), text(title.to_string()).size(15)].spacing(14).align_y(Alignment::Center)).padding([10, 16]).width(Length::Fill).on_press(wm(m)).style(ui::item_style(false))).id(id(what)).into()
-    };
+    let row_of = |g: Glyph, title: &str, trailing: Option<&str>, m: Message, what: &str| -> Element<'a, Message> { container(ui::item(g, title, trailing, m)).id(id(what)).into() };
     let view = p.view.as_ref().ok();
+    if p.more_page {
+        let mut items: Vec<Element<'a, Message>> = vec![
+            container(button(row![text("‹").size(18), text(tr("Diese Seite")).size(14)].spacing(14).align_y(Alignment::Center)).padding([9, 16]).width(Length::Fill).on_press(wm(Msg::MorePage(false))).style(ui::item_style(false))).id(id("more-back")).into(),
+            ui::divider(),
+        ];
+        items.extend(super::tabbing::page_items(p));
+        if let (Some(v), Some(a)) = (view, super::block::active().filter(|a| a.prefs.ads || a.prefs.cookies)) {
+            let url = v.url();
+            if webshare::is_web(&url) {
+                let on = !n0te_core::blocker::off_here(&a.prefs.off, &url);
+                let note = match (on, v.state().blocked) {
+                    (false, _) => tr("aus").to_string(),
+                    (true, Some(n)) => n.to_string(),
+                    (true, None) => tr("an").to_string(),
+                };
+                let r = row![ui::glyph(if on { Glyph::Lock } else { Glyph::Unlock }, theme::alpha(theme::p().text, 0.85), 19.0), text(tr("Blocker")).size(14).width(Length::Fill), text(note).size(12).font(theme::meta_font()).color(theme::p().muted), ui::switch(on)].spacing(12).align_y(Alignment::Center);
+                items.push(container(button(r).padding([7, 16]).width(Length::Fill).on_press(wm(Msg::BlockHere(!on))).style(ui::item_style(false))).id(id("more-block")).into());
+            }
+        }
+        // Only where the engine isn't a desktop browser already (the iPad).
+        if cfg!(target_os = "ios")
+            && let Some(v) = view
+        {
+            let r = row![ui::glyph(Glyph::Laptop, theme::alpha(theme::p().text, 0.85), 19.0), text(tr("Desktop-Version")).size(14).width(Length::Fill), ui::switch(v.desktop())].spacing(12).align_y(Alignment::Center);
+            items.push(container(button(r).padding([7, 16]).width(Length::Fill).on_press(wm(Msg::Desktop)).style(ui::item_style(false))).id(id("more-desktop")).into());
+        }
+        items.push(row_of(Glyph::Globe, tr("Im Browser öffnen"), None, wm(Msg::Browser), "browser"));
+        items.push(row_of(Glyph::Swap, tr("Seiten tauschen"), None, wm(Msg::Swap), "swap"));
+        return compact(items);
+    }
+    let icon = |g: Glyph, label: &str, m: Message, what: &str| -> Element<'a, Message> {
+        let c = column![ui::glyph(g, theme::p().text, 20.0), text(label.to_string()).size(10).color(theme::p().muted).wrapping(text::Wrapping::None)].spacing(3).align_x(Alignment::Center);
+        container(button(container(c).center_x(Length::Fill)).padding([7, 2]).width(Length::Fill).on_press(m).style(ui::item_style(false))).width(Length::Fill).id(id(what)).into()
+    };
+    let icons = row![
+        icon(Glyph::Star, tr("Lesezeichen"), wm(Msg::List(Some(List::Bookmarks))), "more-bookmarks"),
+        icon(Glyph::List, tr("Verlauf"), wm(Msg::List(Some(List::History(String::new())))), "more-history"),
+        icon(Glyph::Search, tr("Suchen"), wm(Msg::Find(true)), "more-find"),
+        icon(Glyph::Copy, tr("Link"), wm(Msg::CopyLink), "more-copy"),
+    ]
+    .spacing(2)
+    .padding([2, 6]);
     let zoom = view.map_or(100, |v| v.zoom().1);
     let step = |label: &str, m: Msg, what: &str| -> Element<'a, Message> {
-        container(button(container(text(label.to_string()).size(18)).center(34)).padding(0).width(40).height(34).on_press(wm(m)).style(ui::item_style(false))).id(id(what)).into()
+        container(button(container(text(label.to_string()).size(18)).center(32)).padding(0).width(36).height(32).on_press(wm(m)).style(ui::item_style(false))).id(id(what)).into()
     };
     let zoom_row = row![
-        ui::glyph(Glyph::Loupe, theme::p().text, 20.0),
-        text(tr("Zoom")).size(15).width(Length::Fill),
+        ui::glyph(Glyph::Loupe, theme::alpha(theme::p().text, 0.85), 19.0),
+        text(tr("Zoom")).size(14).width(Length::Fill),
         step("−", Msg::Zoom(Some(false)), "zoom-out"),
-        container(button(text(format!("{zoom} %")).size(14).font(theme::meta_font())).padding([6, 8]).on_press(wm(Msg::Zoom(None))).style(ui::item_style(false))).id(id("zoom-reset")),
+        container(button(text(format!("{zoom} %")).size(13).font(theme::meta_font())).padding([6, 6]).on_press(wm(Msg::Zoom(None))).style(ui::item_style(false))).id(id("zoom-reset")),
         step("+", Msg::Zoom(Some(true)), "zoom-in"),
     ]
-    .spacing(8)
+    .spacing(6)
     .align_y(Alignment::Center);
-    let mut items = vec![
-        item(Glyph::Star, tr("Lesezeichen"), Msg::List(Some(List::Bookmarks)), "more-bookmarks"),
-        item(Glyph::List, tr("Verlauf"), Msg::List(Some(List::History(String::new()))), "more-history"),
-        item(Glyph::Search, tr("Auf der Seite suchen"), Msg::Find(true), "more-find"),
-        container(zoom_row).padding(Padding { top: 4.0, right: 12.0, bottom: 4.0, left: 16.0 }).into(),
-    ];
-    // Only where the engine isn't a desktop browser already (the iPad).
-    if cfg!(target_os = "ios")
-        && let Some(v) = view
-    {
-        items.push(container(ui::switch_row(tr("Desktop-Version"), Some(tr("Diese Seite wie auf einem Computer")), v.desktop(), wm(Msg::Desktop))).id(id("more-desktop")).into());
-    }
-    // pkg2 T: a private tab, Schnellzugriff, the tab into the notebook, downloads.
-    items.push(ui::divider());
+    let mut items: Vec<Element<'a, Message>> = vec![icons.into(), ui::divider(), container(zoom_row).padding(Padding { top: 2.0, right: 8.0, bottom: 2.0, left: 16.0 }).into()];
     items.extend(super::tabbing::more_items(p));
-    // pkg2 D: the page's video for offline use (ytdlp/; the iPad can't).
-    items.push(crate::ytdlp::more_item(p.url(), p.title()));
-    // pkg2 K: the blocker on this site, with what it blocked here (where the engine can tell).
-    if let (Some(v), Some(a)) = (view, super::block::active().filter(|a| a.prefs.ads || a.prefs.cookies)) {
-        let url = v.url();
-        if webshare::is_web(&url) {
-            let on = !n0te_core::blocker::off_here(&a.prefs.off, &url);
-            let note = match (on, v.state().blocked) {
-                (false, _) => tr("Aus: diese Seite zeigt alles").to_string(),
-                (true, Some(n)) => trf("{} blockiert", &[&n]),
-                (true, None) if a.prefs.ads => tr("Werbung und Tracker").to_string(),
-                (true, None) => tr("Cookie-Banner").to_string(),
-            };
-            items.push(container(ui::switch_row(tr("Blocker auf dieser Seite"), Some(note.as_str()), on, wm(Msg::BlockHere(!on)))).id(id("more-block")).into());
-        }
-    }
-    // pkg2 R: Vorlesen, Seite übersetzen.
+    // Reading aloud (translating isn't on this device: not shown).
     items.extend(super::reading::more_items(p));
+    // Only with a video on the page.
+    if p.page_video == Some(true) && crate::ytdlp::State::possible() {
+        items.push(crate::ytdlp::more_item(p.url(), p.title()));
+    }
     items.push(ui::divider());
-    items.push(item(Glyph::Globe, tr("Im Browser öffnen"), Msg::Browser, "browser"));
-    items.push(item(Glyph::Swap, tr("Seiten tauschen"), Msg::Swap, "swap"));
-    items.push(item(Glyph::Settings, tr("Browser-Einstellungen"), Msg::Settings, "more-settings"));
-    ui::menu(300.0, items)
+    items.push(row_of(Glyph::Page, tr("Diese Seite"), Some("›"), wm(Msg::MorePage(true)), "more-page"));
+    items.push(row_of(Glyph::Settings, tr("Einstellungen"), None, wm(Msg::Settings), "more-settings"));
+    compact(items)
 }
 
 // --- the page --------------------------------------------------------------------------------------
@@ -2242,7 +2297,7 @@ impl App {
                 p.t.swipe = sw;
             }
             // (Einstellungen › Browser's own: App::on_browser.)
-            Msg::More(_) | Msg::Star | Msg::List(_) | Msg::ListTyped(_) | Msg::Unstar(_) | Msg::Forget(_) | Msg::Find(_) | Msg::FindTyped(_) | Msg::FindNext(_) | Msg::Zoom(_) | Msg::Desktop | Msg::Settings | Msg::Shortcut(_) | Msg::BlockHere(_) => {}
+            Msg::More(_) | Msg::Star | Msg::List(_) | Msg::ListTyped(_) | Msg::Unstar(_) | Msg::Forget(_) | Msg::Find(_) | Msg::FindTyped(_) | Msg::FindNext(_) | Msg::Zoom(_) | Msg::Desktop | Msg::Settings | Msg::Shortcut(_) | Msg::BlockHere(_) | Msg::MorePage(_) | Msg::PageVideo(_) => {}
             Msg::Edit(true) => {
                 // The address to change (nothing at the search's own page), all of it selected.
                 let url = p.url();
@@ -2420,7 +2475,13 @@ impl App {
             Msg::Forward => view.into_iter().for_each(|v| v.forward()),
             Msg::Reload => view.into_iter().for_each(|v| v.reload()),
             Msg::Stop => view.into_iter().for_each(|v| v.stop()),
-            Msg::Tools(at) => p.tools = if p.tools.is_some() || view.is_none() { None } else { at },
+            Msg::Tools(at) => {
+                p.tools = if p.tools.is_some() || view.is_none() { None } else { at };
+                p.more = None;
+                if p.tools.is_some() {
+                    task = ask_video(p);
+                }
+            }
             Msg::Badge(at) => p.badge = if p.badge.is_some() || p.sharing.is_none() { None } else { at },
             Msg::NewTab => {
                 if p.new_tab(&start) {
@@ -2716,8 +2777,14 @@ impl App {
         match m {
             Msg::More(at) => {
                 p.more = if p.more.is_some() { None } else { at };
+                p.more_page = false;
                 p.tools = None;
+                if p.more.is_some() {
+                    return ask_video(p);
+                }
             }
+            Msg::MorePage(on) => p.more_page = on,
+            Msg::PageVideo(yes) => p.page_video = Some(yes),
             Msg::Star => {
                 p.more = None;
                 let (url, title) = (p.url(), p.title());

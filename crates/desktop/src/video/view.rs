@@ -86,7 +86,7 @@ fn player_card<'a>(app: &'a App, pl: &'a Player, w: f32, floating: bool) -> Elem
     });
     let playing = s.playing();
     let time = format!("{} / {}", v::fmt_time(t), v::fmt_time(dur));
-    let wide = w >= 360.0;
+    let wide = w >= 300.0;
     let mut bar: Vec<Element<'a, Message>> = Vec::new();
     if floating {
         bar.push(crate::widgets::tip(crate::widgets::grip("⠿", iced::mouse::Interaction::Grab, |d| vm(Msg::Drag(d)), vm(Msg::DragEnd)), tr("Ziehen: verschieben")));
@@ -97,23 +97,13 @@ fn player_card<'a>(app: &'a App, pl: &'a Player, w: f32, floating: bool) -> Elem
     if wide {
         bar.push(container(text(time).size(11).color(alpha(Color::WHITE, 0.8)).font(theme::meta_font()).wrapping(text::Wrapping::None)).padding([0, 4]).into());
     }
-    bar.push(ctl_text(player::speed_label(s.rate), 40.0, Msg::Speed(true)));
+    // 0.51.1: the few things used all the time; speed, the important mark, the transcript, the
+    // page and docking are under ⋯ (✕ and the size grip sit in the picture's corners).
     bar.push(Space::new().width(Length::Fill).into());
     let notes = !app.read_only();
     bar.push(crate::widgets::tip(ctl(Glyph::Clock, 30.0, notes.then_some(Msg::Chip)), tr("Zeitmarke einfügen (Alt+T)")));
     bar.push(crate::widgets::tip(ctl(Glyph::Camera, 30.0, notes.then_some(Msg::Still)), tr("Standbild einfügen (Alt+S)")));
-    bar.push(crate::widgets::tip(ctl(Glyph::Star, 30.0, notes.then_some(Msg::Mark)), tr("Wichtig (Alt+W)")));
-    bar.push(crate::widgets::tip(ctl(Glyph::List, 30.0, Some(Msg::Panel(if pl.panel.is_some() { None } else { Some(Tab::Transcript) }))), tr("Transkript, Kapitel, Werkzeuge")));
-    if !pl.video.url.is_empty() {
-        bar.push(crate::widgets::tip(ctl(Glyph::Globe, 30.0, Some(Msg::ToPage)), tr("Zur Videoseite")));
-    }
-    if !floating {
-        bar.push(crate::widgets::tip(ctl(Glyph::Maximize, 30.0, Some(Msg::Undock)), tr("Als Mini-Player")));
-    }
-    bar.push(crate::widgets::tip(ctl(Glyph::Close, 30.0, Some(Msg::Close)), tr("Schließen")));
-    if floating {
-        bar.push(crate::widgets::tip(crate::widgets::grip("⤡", iced::mouse::Interaction::ResizingDiagonallyDown, |d| vm(Msg::Resize(d)), vm(Msg::DragEnd)), tr("Ziehen: Größe")));
-    }
+    bar.push(crate::widgets::tip(container(ctl_text("⋯".into(), 32.0, Msg::More(!pl.more))).id(crate::web::pane::id("video-more")), tr("Mehr")));
     let controls = column![
         container(seek).padding([2, 8]).height(22).center_y(22),
         iced::widget::Row::with_children(bar).spacing(0).align_y(Alignment::Center).height(BAR_H - 24.0).padding([0, 4]),
@@ -122,6 +112,14 @@ fn player_card<'a>(app: &'a App, pl: &'a Player, w: f32, floating: bool) -> Elem
     let mut pic = iced::widget::Stack::new().push(picture(pl, w, h));
     if let Some(ab) = ab {
         pic = pic.push(pin(ab).x(8.0).y(8.0));
+    }
+    // ✕ (top right) and, floating, the size grip (bottom right): always in sight.
+    let round = |c: Element<'a, Message>| container(c).center(28).style(|_| container::Style { background: Some(Color { a: 0.55, ..Color::BLACK }.into()), border: Border { radius: 14.0.into(), ..Default::default() }, ..Default::default() });
+    let close = button(round(ui::glyph(Glyph::Close, Color::WHITE, 14.0))).padding(0).on_press(vm(Msg::Close)).style(|_, _| button::Style::default());
+    pic = pic.push(pin(crate::widgets::tip(container(close).id(crate::web::pane::id("video-close")), tr("Schließen"))).x(w - 34.0).y(6.0));
+    if floating {
+        let grip = crate::widgets::grip("⤡", iced::mouse::Interaction::ResizingDiagonallyDown, |d| vm(Msg::Resize(d)), vm(Msg::DragEnd));
+        pic = pic.push(pin(crate::widgets::tip(round(grip.into()), tr("Ziehen: Größe"))).x(w - 32.0).y(h - 32.0));
     }
     let card = column![pic, controls].width(w);
     container(card)
@@ -137,8 +135,39 @@ fn player_card<'a>(app: &'a App, pl: &'a Player, w: f32, floating: bool) -> Elem
 
 /// The panel's place (window px): on the right below the editor's bar.
 pub fn panel_rect(app: &App) -> Rectangle {
-    let w = 360.0f32.min(app.window.width * 0.45);
-    Rectangle::new(Point::new(app.window.width - w - 16.0, 64.0), Size::new(w, (app.window.height - 64.0 - 16.0).max(200.0)))
+    // 0.51.1: not the whole height any more — at most 60 % (and 460 px), the notes stay in sight.
+    let w = 340.0f32.min(app.window.width * 0.42);
+    let h = ((app.window.height - 64.0 - 16.0) * 0.6).clamp(200.0, 460.0);
+    Rectangle::new(Point::new(app.window.width - w - 16.0, 64.0), Size::new(w, h))
+}
+
+/// ⋯ on the player (0.51.1): a small menu above its bar's right end (`card`: the player, window px).
+fn more_menu<'a>(app: &'a App, pl: &'a Player, card: Rectangle) -> Element<'a, Message> {
+    let notes = !app.read_only();
+    let mut items: Vec<Element<'a, Message>> = vec![
+        ui::item(Glyph::Clock, tr("Tempo"), Some(&player::speed_label(pl.state.rate)), vm(Msg::Speed(true))),
+    ];
+    if notes {
+        items.push(ui::item(Glyph::Star, tr("Wichtig-Marke"), None, vm(Msg::Mark)));
+    }
+    items.push(ui::item(Glyph::List, tr("Transkript & Kapitel"), None, vm(Msg::Panel(Some(Tab::Transcript)))));
+    if !pl.video.url.is_empty() {
+        items.push(ui::item(Glyph::Globe, tr("Zur Videoseite"), None, vm(Msg::ToPage)));
+    }
+    if pl.dock.is_some() {
+        items.push(ui::item(Glyph::Maximize, tr("Lösen"), None, vm(Msg::Undock)));
+    }
+    items.push(ui::divider());
+    items.push(ui::item(Glyph::Close, tr("Schließen"), None, vm(Msg::Close)));
+    let rows = items.len() as f32;
+    let est = rows * 38.0 + 12.0;
+    let x = (card.x + card.width - crate::web::pane::COMPACT_W - 6.0).max(8.0);
+    let y = (card.y + card.height - super::BAR_H - est - 6.0).max(8.0);
+    let menu = crate::web::pane::compact_with(232.0, items);
+    iced::widget::Stack::new()
+        .push(crate::widgets::dismiss(vm(Msg::More(false))))
+        .push(pin(opaque(menu)).x(x).y(y))
+        .into()
 }
 
 /// Over the window: the floating player, the panel, "+ → Video".
@@ -158,6 +187,15 @@ pub fn layer(app: &App) -> Element<'_, Message> {
                 }
             }
             stack = stack.push(pin(opaque(player_card(app, pl, r.width, true))).x(at.x).y(at.y));
+            if pl.more {
+                let card = Rectangle::new(at, Size::new(r.width, r.width / pl.aspect() + super::BAR_H));
+                stack = stack.push(more_menu(app, pl, card));
+            }
+        } else if pl.more
+            && let Some((s, f)) = pl.dock.as_ref()
+            && let Some(r) = docked_rect(app, s, f)
+        {
+            stack = stack.push(more_menu(app, pl, Rectangle::new(r.position(), Size::new(r.width, r.width / pl.aspect() + super::BAR_H))));
         }
         if let Some(panel) = panel {
             let r = panel_rect(app);
@@ -208,11 +246,9 @@ fn ask_dialog(a: &super::Ask) -> Element<'_, Message> {
 
 /// "Im Mini-Player" / "Als Video-Seite" in the browser's "In die Notizen".
 pub fn pane_item<'a>(page: bool) -> Element<'a, Message> {
-    let (g, title, sub) = if page { (Glyph::Video, tr("Als Video-Seite"), tr("Das Video oben auf einer neuen Seite, darunter Notizen")) } else { (Glyph::Play, tr("Im Mini-Player"), tr("Das Video läuft klein weiter, während du schreibst")) };
-    let words = column![text(title).size(15), text(sub).size(12).color(p().muted)].spacing(2);
-    container(button(row![ui::glyph(g, p().text, 22.0), words].spacing(14).align_y(Alignment::Center)).padding([10, 16]).width(Length::Fill).on_press(vm(Msg::FromPane { page })).style(ui::item_style(false)))
-        .id(crate::web::pane::id(if page { "video-page" } else { "video-mini" }))
-        .into()
+    // 0.51.1: a short row, shown only with a video on the page.
+    let (g, title) = if page { (Glyph::Video, tr("Video als Seite")) } else { (Glyph::Play, tr("Video im Mini-Player")) };
+    container(ui::item(g, title, None, vm(Msg::FromPane { page }))).id(crate::web::pane::id(if page { "video-page" } else { "video-mini" })).into()
 }
 
 // --- the panel -------------------------------------------------------------------------------------
@@ -244,7 +280,8 @@ fn panel<'a>(app: &'a App, pl: &'a Player, tab: Tab) -> Element<'a, Message> {
     let head = row![
         column![
             text(pl.video.name()).size(15).color(p().text).wrapping(text::Wrapping::None),
-            text(if pl.video.position > 5.0 { trf("Weiter bei {}", &[&v::fmt_time(pl.video.position)]) } else { v::fmt_time(pl.now()) }).size(11).color(p().muted),
+            // (The time playing: "Weiter bei" belongs to the frames on the pages, not to the open player.)
+            text(v::fmt_time(pl.now())).size(11).color(p().muted),
         ]
         .width(Length::Fill)
         .clip(true),

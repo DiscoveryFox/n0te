@@ -293,7 +293,10 @@ fn the_more_menu_turns_the_blocker_off_for_the_site_and_settings_turn_it_off_eve
     settle(&mut h, "ad=");
     h.message(Message::Web(Msg::More(Some(iced::Rectangle::new(Point::new(1500.0, 60.0), Size::new(30.0, 30.0))))));
     h.events(&[]);
-    assert!(h.bounds_of(pane::id("more-block")).is_some(), "the switch in ⋮");
+    // (Since 0.51.1 under ⋮ › "Diese Seite".)
+    h.message(Message::Web(Msg::MorePage(true)));
+    h.events(&[]);
+    assert!(h.bounds_of(pane::id("more-block")).is_some(), "the switch in ⋮ › Diese Seite");
     h.message(Message::Web(Msg::BlockHere(false)));
     let host = n0te_core::blocker::site_of(&url);
     assert_eq!(h.app.settings.web_block_off, vec![host], "kept per host");

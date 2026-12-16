@@ -384,9 +384,11 @@ fn einstellungen_browser_sets_the_engine_the_start_page_and_clears_the_history()
     h.app.show_settings = true;
     h.message(Message::SettingsUi(S::Section(Section::Browser)));
     h.events(&[]);
-    for label in ["Suchmaschine", "Startseite", "Links aus Notizen und PDFs", "Webseiten dunkel", "Tabs wiederherstellen", "Verlauf löschen"] {
+    // (0.51.1: in groups; "Allgemein" first, "Verlauf löschen" under "Datenschutz".)
+    for label in ["Allgemein", "Datenschutz", "Suchmaschine", "Startseite", "Links aus Notizen und PDFs", "Webseiten dunkel", "Tabs wiederherstellen"] {
         assert!(shows(&mut h, label), "{label}");
     }
+    assert!(!shows(&mut h, "Verlauf löschen"), "one group at a time");
     let ddg = find_any(&mut h, "DuckDuckGo").expect("the engines as choices");
     h.click(middle(ddg));
     assert_eq!(h.app.settings.web_engine, Engine::DuckDuckGo);
@@ -402,7 +404,10 @@ fn einstellungen_browser_sets_the_engine_the_start_page_and_clears_the_history()
     let system = find_any(&mut h, "Im Browser des Systems").expect("the links' choice");
     h.click(middle(system));
     assert!(!h.app.settings.links_beside);
-    // Verlauf löschen: asked first.
+    // Verlauf löschen (under "Datenschutz"): asked first.
+    h.message(Message::SettingsUi(S::BrowserGroup(2)));
+    h.events(&[]);
+    assert!(shows(&mut h, "Verlauf löschen"));
     h.message(Message::SettingsUi(S::WebClear(Some(WebClear::History))));
     h.events(&[]);
     assert!(shows(&mut h, "Verlauf löschen?"));

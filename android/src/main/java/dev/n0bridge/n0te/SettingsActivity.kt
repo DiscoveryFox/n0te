@@ -489,15 +489,24 @@ class SettingsActivity : ComponentActivity() {
     /** The start page being typed ("Eigene Adresse" chosen; null: the one kept shows). */
     private var homeTyped by mutableStateOf<String?>(null)
 
+    /** Which group of Einstellungen › Browser shows (0.51.1). */
+    private var browserGroup by mutableStateOf("general")
+
     /** Suchmaschine, Startseite, Links, Webseiten (desktop version, dark, tabs, guests), Daten. */
     @Composable
     private fun BrowserSection() {
-        Card("Suchmaschine", "Womit die Adressleiste sucht, was keine Adresse ist") {
+        // 0.51.1: the browser's settings in groups (one at a time), not twenty cards in a row.
+        androidx.compose.foundation.layout.FlowRow(Modifier.padding(start = 4.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf("general" to "Allgemein", "notes" to "Notizen & Lesen", "privacy" to "Datenschutz", "videos" to "Videos", "devices" to "Geräte").forEach { (k, l) ->
+                SmallChoice(l, browserGroup == k) { browserGroup = k }
+            }
+        }
+        if (browserGroup == "general") Card("Suchmaschine", "Womit die Adressleiste sucht, was keine Adresse ist") {
             androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 uniffi.n0te_ffi.browserEngines().forEach { e -> Choice(e.name, Settings.webEngine == e.key, keepCase = true) { Settings.set("web_engine", e.key); tick++ } }
             }
         }
-        Card("Startseite", "Was „+ → Browser“ und ein neuer Tab zeigen") {
+        if (browserGroup == "general") Card("Startseite", "Was „+ → Browser“ und ein neuer Tab zeigen") {
             val own = homeTyped != null || Settings.webHome.isNotEmpty()
             androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Choice("Die Suchseite", !own) { homeTyped = null; Settings.set("web_home", ""); tick++ }
@@ -523,12 +532,12 @@ class SettingsActivity : ComponentActivity() {
             }
         }
         // (Its old place: Seiten & Ansicht › Links in PDFs öffnen; the key stays.)
-        Card("Links aus Notizen und PDFs", "Eine Webseite (oder Seite des Notizbuchs), auf die ein Link zeigt: im Splitscreen daneben oder im Browser des Systems (Seiten: die Ansicht springt hin)") {
+        if (browserGroup == "general") Card("Links aus Notizen und PDFs", "Eine Webseite (oder Seite des Notizbuchs), auf die ein Link zeigt: im Splitscreen daneben oder im Browser des Systems (Seiten: die Ansicht springt hin)") {
             androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("beside" to "Daneben in n0te", "here" to "Im Browser des Systems").forEach { (v, l) -> Choice(l, Settings.linksOpen == v) { Settings.set("links_open", v); tick++ } }
             }
         }
-        Card("Webseiten") {
+        if (browserGroup == "general") Card("Webseiten") {
             Toggle("web_desktop", "Desktop-Version anfordern", "Webseiten kommen wie auf einem Computer, nicht in der Handy-Ansicht", Settings.webDesktop)
             Toggle("web_dark", "Webseiten dunkel",
                 if (android.os.Build.VERSION.SDK_INT >= 33) "In dunklen Designs: Seiten, die es können, kommen dunkel, die anderen werden abgedunkelt"
@@ -537,11 +546,11 @@ class SettingsActivity : ComponentActivity() {
             Toggle("web_guests_type", "Gäste dürfen tippen", "So beginnt das Teilen einer Seite: Gäste mit Schreibrecht tippen in Felder der Seite", Settings.webGuestsType)
         }
         // pkg2 T: the lists with the own devices, Schnellzugriff, downloads, passwords.
-        Card("Mit deinen Geräten", "Direkt zwischen deinen gekoppelten Geräten über n0te-sync, ohne Server und nie mit Gästen") {
+        if (browserGroup == "devices") Card("Mit deinen Geräten", "Direkt zwischen deinen gekoppelten Geräten über n0te-sync, ohne Server und nie mit Gästen") {
             Toggle("web_sync_marks", "Lesezeichen abgleichen", "Auch Schnellzugriff und die Tabs der Notizbücher", Settings.webSyncMarks)
             Toggle("web_sync_history", "Verlauf abgleichen", "Seiten aus privaten Tabs nie", Settings.webSyncHistory)
         }
-        Card("Schnellzugriff", "Seiten als Kacheln im neuen Tab: überall, nur in einem Ordner oder nur in einem Notizbuch") {
+        if (browserGroup == "devices") Card("Schnellzugriff", "Seiten als Kacheln im neuen Tab: überall, nur in einem Ordner oder nur in einem Notizbuch") {
             @Suppress("UNUSED_VARIABLE") val t = tick + Browser.came
             val tiles = Browser.quickAll()
             if (tiles.isEmpty()) Text("Noch keine: ⋮ → „Zum Schnellzugriff …“ auf einer Seite", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
@@ -555,16 +564,16 @@ class SettingsActivity : ComponentActivity() {
                 }
             }
         }
-        Card("Downloads und Passwörter") {
+        if (browserGroup == "general") Card("Downloads und Passwörter") {
             Text("Dateien von Webseiten kommen in den Ordner Downloads; ⋮ → Downloads zeigt sie", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
             Text("Passwörter: dein Passwort-Manager (Bitwarden, Google …) füllt Anmeldefelder auf Webseiten aus, wie in anderen Apps. n0te speichert selbst keine.", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
         }
         // pkg2 Q
-        Card("In die Notizen", "Was aus dem Browser ins Notizbuch kommt") {
+        if (browserGroup == "notes") Card("In die Notizen", "Was aus dem Browser ins Notizbuch kommt") {
             Toggle("web_sources", "Quelle unter Eingefügtem zeigen", "Titel, Adresse und Datum klein unter Bildern und Zitaten aus dem Web (auch im PDF); gemerkt wird die Quelle immer", Settings.webSources)
             Toggle("web_cards", "Links als Karte einfügen", "Mit Titel, Beschreibung und Bild der Seite; dafür lädt n0te die Seite direkt von ihrem Server", Settings.webCards)
         }
-        Card("Daten", "Lesezeichen und Zoom bleiben") {
+        if (browserGroup == "privacy") Card("Daten", "Lesezeichen und Zoom bleiben") {
             Row(Modifier.fillMaxWidth().clickable { browserClear = "history" }.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Verlauf löschen", color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.weight(1f))
                 Text("${Browser.history("", 1000).size} Seiten", color = Ui.Muted, fontSize = 12.sp)
@@ -574,10 +583,8 @@ class SettingsActivity : ComponentActivity() {
                 Text("Webseiten melden dich ab und vergessen, was sie gespeichert haben", color = Ui.Muted, fontSize = 12.sp)
             }
         }
-        // pkg2 D: videos for offline use (VideoDownload.kt)
-        VideoSettings()
         // pkg2 K: the blocker, marking
-        Card("Werbung & Cookie-Banner", "Die Filterlisten lädt jedes Gerät selbst von ihren Autoren und erneuert sie wöchentlich, kein n0te-Server. Werbung in Videos (YouTube) bleibt oft.") {
+        if (browserGroup == "privacy") Card("Werbung & Cookie-Banner", "Die Filterlisten lädt jedes Gerät selbst von ihren Autoren und erneuert sie wöchentlich, kein n0te-Server. Werbung in Videos (YouTube) bleibt oft.") {
             Toggle("web_block_ads", "Werbung und Tracker blockieren", "EasyList, EasyList Germany und EasyPrivacy, von easylist.to", Settings.webBlockAds)
             Toggle("web_block_cookies", "Cookie-Banner ausblenden", "EasyList Cookie, von secure.fanboy.co.nz: Einwilligungsfenster verschwinden, die Seite scrollt wieder", Settings.webBlockCookies)
             val lists = remember(tick) { uniffi.n0te_ffi.blockerLists() }
@@ -589,7 +596,7 @@ class SettingsActivity : ComponentActivity() {
                 Text("Alle wieder blockieren", color = Ui.Red, fontSize = 12.sp)
             }
         }
-        Card("Markieren") {
+        if (browserGroup == "notes") Card("Markieren") {
             Toggle("web_mark_snap", "Marker rastet auf Text ein", "Über Text markiert der Marker sauber die Wörter, die er überstreicht", Settings.webMarkSnap)
             Toggle("web_mark_keep", "Markierungen merken", "Die Markierungen einer Seite kommen wieder, wenn du sie im selben Notizbuch wieder öffnest (auf diesem Gerät)", Settings.webMarkKeep)
             Row(Modifier.fillMaxWidth().clickable { browserClear = "marks" }.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -619,7 +626,7 @@ class SettingsActivity : ComponentActivity() {
         // pkg2 R: Leseansicht, Vorlesen, Nachschlagen, Übersetzen (WebReader.kt).
         val look = uniffi.n0te_ffi.webReaderLook(Settings.webReaderLook)
         val setLook = { change: String -> Settings.set("web_reader_look", uniffi.n0te_ffi.webReaderLookWith(look.key, change).key); tick++ }
-        Card("Leseansicht", "Das Buch in der Adressleiste zeigt Artikel ruhig und sauber, in n0tes Schrift und Farben") {
+        if (browserGroup == "notes") Card("Leseansicht", "Das Buch in der Adressleiste zeigt Artikel ruhig und sauber, in n0tes Schrift und Farben") {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Größe", color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.weight(1f))
                 Btn("A−", BtnKind.SECONDARY, enabled = look.size > 0u, keepCase = true) { setLook("smaller") }
@@ -632,15 +639,15 @@ class SettingsActivity : ComponentActivity() {
                 }
             }
         }
-        Card("Vorlesen", "Mit den Stimmen des Tablets (Android-Sprachausgabe), auf dem Gerät; die Stimme wählst du beim Vorlesen") {
+        if (browserGroup == "notes") Card("Vorlesen", "Mit den Stimmen des Tablets (Android-Sprachausgabe), auf dem Gerät; die Stimme wählst du beim Vorlesen") {
             androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 uniffi.n0te_ffi.webSaySpeeds().forEach { v -> Choice(uniffi.n0te_ffi.webSaySpeedLabel(v), kotlin.math.abs(v - Settings.webSaySpeed) < 0.01f, keepCase = true) { Settings.set("web_say_speed", v); tick++ } }
             }
         }
-        Card("Nachschlagen") {
+        if (browserGroup == "notes") Card("Nachschlagen") {
             Toggle("web_lookup", "Nachschlagen", "Fragt Wikipedia und Wiktionary direkt, nur wenn du „Nachschlagen“ tippst – kein n0te-Server", Settings.webLookup)
         }
-        Card("Übersetzen", "Auf dem Tablet (ML Kit): jedes Sprachpaket einmal von Google, danach ohne Internet – der Text verlässt das Tablet nicht") {
+        if (browserGroup == "notes") Card("Übersetzen", "Auf dem Tablet (ML Kit): jedes Sprachpaket einmal von Google, danach ohne Internet – der Text verlässt das Tablet nicht") {
             Text("Übersetzen in", color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 6.dp))
             androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 uniffi.n0te_ffi.webTranslateLangs().take(12).forEach { l -> Choice(l.name, Settings.webTranslateTo == l.code) { Settings.set("web_translate_to", l.code); tick++ } }
@@ -649,7 +656,7 @@ class SettingsActivity : ComponentActivity() {
             TranslatePacks(tick) { tick++ }
         }
         // pkg2 V: videos
-        Card("Videos", "Der Mini-Player beim Schreiben: Video-Seiten, Zeitmarken, Standbilder") {
+        if (browserGroup == "videos") Card("Videos", "Der Mini-Player beim Schreiben: Video-Seiten, Zeitmarken, Standbilder") {
             Toggle("video_ink_time", "Schrift läuft mit dem Video", "Was du schreibst, während ein Video läuft, merkt sich die Stelle im Video: antippen springt hin, „Mit Video abspielen“ zeigt es im Takt", Settings.videoInkTime)
             Toggle("video_pause_writing", "Beim Schreiben anhalten", "Das Video hält an, solange der Stift schreibt, und läuft kurz danach weiter", Settings.videoPauseWriting)
             Text("Danach ein Stück zurück", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = 16.dp, top = 6.dp))
@@ -657,6 +664,8 @@ class SettingsActivity : ComponentActivity() {
                 listOf(0f to "Nicht", 2f to "2 Sekunden", 5f to "5 Sekunden").forEach { (v, l) -> Choice(l, Settings.videoBack == v) { Settings.set("video_back", v); tick++ } }
             }
         }
+        // pkg2 D: videos for offline use (VideoDownload.kt), after the mini player's own settings.
+        if (browserGroup == "videos") VideoSettings()
         browserClear?.takeIf { it != "marks" }?.let { what ->
             val history = what == "history"
             androidx.compose.ui.window.Dialog(onDismissRequest = { browserClear = null }) {

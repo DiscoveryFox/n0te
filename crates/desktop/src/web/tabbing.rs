@@ -416,19 +416,26 @@ pub fn quick_dialog<'a>(p: &'a Pane) -> Option<Element<'a, Message>> {
 }
 
 /// ⋮'s items of pkg2 T: a private tab, Schnellzugriff, the tab into the notebook / back, downloads.
-pub fn more_items<'a>(p: &'a Pane) -> Vec<Element<'a, Message>> {
-    let item = |g: Glyph, title: String, m: Message, what: &str| -> Element<'a, Message> {
-        container(button(row![ui::glyph(g, theme::p().text, 20.0), text(title).size(15)].spacing(14).align_y(Alignment::Center)).padding([10, 16]).width(Length::Fill).on_press(m).style(ui::item_style(false))).id(id(what)).into()
-    };
-    let mut v = vec![item(Glyph::Private, tr("Neuer privater Tab").into(), tm(Msg::NewPrivate), "more-private")];
+pub fn more_items<'a>(_p: &'a Pane) -> Vec<Element<'a, Message>> {
+    // 0.51.1: short rows (ui::item); the tab's own things are under "Diese Seite ›" (page_items).
+    let item = |g: Glyph, title: &str, m: Message, what: &str| -> Element<'a, Message> { container(ui::item(g, title, None, m)).id(crate::web::pane::id(what)).into() };
+    vec![
+        item(Glyph::Down, tr("Downloads"), Message::Web(PaneMsg::Files(super::files::Msg::List(true))), "more-downloads"),
+        item(Glyph::Private, tr("Privater Tab"), tm(Msg::NewPrivate), "more-private"),
+    ]
+}
+
+/// "Diese Seite ›" in ⋮: Schnellzugriff and the tab into the notebook (or back to the general ones).
+pub fn page_items<'a>(p: &'a Pane) -> Vec<Element<'a, Message>> {
+    let item = |g: Glyph, title: &str, m: Message, what: &str| -> Element<'a, Message> { container(ui::item(g, title, None, m)).id(crate::web::pane::id(what)).into() };
+    let mut v = Vec::new();
     if !p.private && webshare::is_web(&p.url()) {
-        v.push(item(Glyph::Pin, tr("Zum Schnellzugriff …").into(), tm(Msg::QuickNew), "more-quick"));
+        v.push(item(Glyph::Pin, tr("Zum Schnellzugriff …"), tm(Msg::QuickNew), "more-quick"));
     }
     if !p.private && !p.notebook.id.is_empty() {
-        let (title, nb) = if p.nb { (tr("Tab zu den allgemeinen").to_string(), false) } else { (trf("Tab ins Notizbuch „{}“", &[&p.notebook.title.chars().take(24).collect::<String>()]), true) };
+        let (title, nb) = if p.nb { (tr("Tab zu den allgemeinen"), false) } else { (tr("Tab ins Notizbuch"), true) };
         v.push(item(Glyph::Page, title, tm(Msg::MoveTab(nb)), "more-move-tab"));
     }
-    v.push(item(Glyph::Down, tr("Downloads").into(), Message::Web(PaneMsg::Files(super::files::Msg::List(true))), "more-downloads"));
     v
 }
 

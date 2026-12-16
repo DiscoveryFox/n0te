@@ -990,6 +990,10 @@ class NotebookActivity : ComponentActivity() {
     // pkg B: ⋮, the bookmarks / the history over the page, the find bar
     private var webKeptTitle = ""
     private var webMore by mutableStateOf(false)
+    /** ⋮'s smaller menu shown in its place ("page": "Diese Seite ›"), null: the main one (0.51.1). */
+    private var webMorePage by mutableStateOf<String?>(null)
+    /** Whether the page shown has a video (asked when ⋮ or the camera menu opens; null: not yet). */
+    private var webPageVideo by mutableStateOf<Boolean?>(null)
     /** "bookmarks" or "history" over the page (null: none) and what is searched in the history. */
     private var webList by mutableStateOf<String?>(null)
     private var webListQuery by mutableStateOf("")
@@ -1422,40 +1426,33 @@ class NotebookActivity : ComponentActivity() {
                 Btn(Glyph.MARKER, if (w.marking != null) "Markieren beenden" else "Markieren", selected = w.marking != null) { webTools = false; w.mark(w.marking == null) }
                 // Into the notes: a picture of the page, a cut-out of it, its link.
                 Box {
-                    Btn(Glyph.CAMERA, "In die Notizen", selected = webTools) { webTools = !webTools }
-                    if (webTools) androidx.compose.ui.window.Popup(alignment = Alignment.TopEnd, offset = androidx.compose.ui.unit.IntOffset(0, with(androidx.compose.ui.platform.LocalDensity.current) { 50.dp.roundToPx() }),
+                    Btn(Glyph.CAMERA, "In die Notizen", selected = webTools) { webTools = !webTools; webMore = false; if (webTools) askPageVideo(w) }
+                    // 0.51.1: short items without descriptions; the video ones only with a video on the page.
+                    if (webTools) androidx.compose.ui.window.Popup(alignment = Alignment.TopEnd, offset = androidx.compose.ui.unit.IntOffset(0, with(androidx.compose.ui.platform.LocalDensity.current) { 46.dp.roundToPx() }),
                         onDismissRequest = { webTools = false }, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
-                        N0teType {
-                            Column(Modifier.width(320.dp).panel().padding(vertical = 8.dp)) {
-                                @Composable
-                                fun Item(g: Glyph, title: String, sub: String, onClick: () -> Unit) =
-                                    Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        GlyphIcon(g, Ui.Chalk, 22.dp)
-                                        Column(Modifier.padding(start = 14.dp)) {
-                                            Text(title, color = Ui.Chalk, fontSize = 15.sp)
-                                            Text(sub, color = Ui.Muted, fontSize = 12.sp, lineHeight = 15.sp)
-                                        }
-                                    }
-                                Text(Voice.cased("In die Notizen"), color = Ui.Muted, fontSize = 11.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-                                Item(Glyph.CAMERA, "Bildschirmfoto", "Was du von der Seite siehst, als Bild auf die Seite im Blick") { webTools = false; captureToNotes(w) }
-                                Item(Glyph.CROP, "Ausschnitt", "Einen Rahmen um einen Teil der Webseite ziehen") { webTools = false; webSnip = true }
-                                Item(Glyph.LINK, "Link", "Titel und Adresse als Text auf die Seite") { webTools = false; linkToNotes(w) }
-                                Item(Glyph.WEB_PAGE, "Als Live-Seite einfügen", "Die Webseite als Seite im Notizbuch, die mitläuft") {
-                                    webTools = false
-                                    val target = mainPane ?: panes.firstOrNull()
-                                    if (target != null && target.readOnly) {
-                                        target.flash("Nur lesen: hier kommt nichts dazu")
-                                    } else if (target != null) {
-                                        target.webAsk = WebPageAsk(w.url, uniffi.n0te_ffi.webDefaultFormat(), null)
-                                    }
+                        MenuPanel {
+                            Text(Voice.cased("In die Notizen"), color = Ui.Muted, fontSize = 11.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
+                            MenuRow(Glyph.CAMERA, "Bildschirmfoto") { webTools = false; captureToNotes(w) }
+                            MenuRow(Glyph.CROP, "Ausschnitt") { webTools = false; webSnip = true }
+                            MenuRow(Glyph.LINK, "Link") { webTools = false; linkToNotes(w) }
+                            MenuRow(Glyph.PAGE, "Ganze Seite als Seiten") { webTools = false; openWhole() }
+                            MenuRow(Glyph.WEB_PAGE, "Als Live-Seite") {
+                                webTools = false
+                                val target = mainPane ?: panes.firstOrNull()
+                                if (target != null && target.readOnly) {
+                                    target.flash("Nur lesen: hier kommt nichts dazu")
+                                } else if (target != null) {
+                                    target.webAsk = WebPageAsk(w.url, uniffi.n0te_ffi.webDefaultFormat(), null)
                                 }
-                                // pkg2 V: the page's video into the mini player, or a video page.
-                                Item(Glyph.PLAY, "Im Mini-Player", "Das Video läuft klein weiter, während du schreibst") { webTools = false; videoFromWeb(w, page = false) }
-                                Item(Glyph.VIDEO, "Als Video-Seite", "Das Video oben auf einer neuen Seite, darunter Notizen") { webTools = false; videoFromWeb(w, page = true) }
-                                Item(Glyph.PAGE, "Ganze Seite als Seiten", "Die ganze Webseite als neue Seiten ins Notizbuch") { webTools = false; openWhole() }
-                                MenuDividerLine()
-                                Item(Glyph.COPY, "Link kopieren", WebLinks.shown(w.url)) { webTools = false; copyLink(w) }
                             }
+                            // The page's video into the mini player, or a video page (pkg2 V).
+                            if (webPageVideo == true) {
+                                MenuLine()
+                                MenuRow(Glyph.PLAY, "Video im Mini-Player") { webTools = false; videoFromWeb(w, page = false) }
+                                MenuRow(Glyph.VIDEO, "Video als Seite") { webTools = false; videoFromWeb(w, page = true) }
+                            }
+                            MenuLine()
+                            MenuRow(Glyph.COPY, "Link kopieren") { webTools = false; copyLink(w) }
                         }
                     }
                 }
@@ -1556,105 +1553,92 @@ class NotebookActivity : ComponentActivity() {
         }
     }
 
-    /** "⋮" and its menu: Lesezeichen, Verlauf, Auf der Seite suchen, Zoom − 100 % +, Desktop-Version, Browser-Einstellungen. */
+    /** Whether the page has a video (a <video>, or a player of YouTube/Vimeo in it): video items show then. */
+    private fun askPageVideo(w: WebPane) {
+        webPageVideo = uniffi.n0te_ffi.videoYoutubeId(w.url) != null
+        if (webPageVideo == true) return
+        w.web.evaluateJavascript("(function(){return !!document.querySelector('video,iframe[src*=\"youtube\"],iframe[src*=\"youtu.be\"],iframe[src*=\"vimeo\"]')})()") { a -> webPageVideo = a == "true" }
+    }
+
+    /**
+     * ⋮ (0.51.1): small, at its button. On top the most used things as icons (Lesezeichen, Verlauf,
+     * Suchen, Teilen), then a few short rows; what concerns only this page sits under "Diese Seite ›".
+     */
     @Composable
     private fun WebMoreMenu(w: WebPane) {
         Box {
-            Box(Modifier.size(38.dp).clip(CircleShape).background(if (webMore) Ui.Chalk.copy(alpha = 0.14f) else Color.Transparent).clickable(onClickLabel = "Mehr") { webMore = !webMore; webTools = false },
-                contentAlignment = Alignment.Center) {
+            Box(Modifier.size(38.dp).clip(CircleShape).background(if (webMore) Ui.Chalk.copy(alpha = 0.14f) else Color.Transparent).clickable(onClickLabel = "Mehr") {
+                webMore = !webMore; webMorePage = null; webTools = false
+                if (webMore) askPageVideo(w)
+            }, contentAlignment = Alignment.Center) {
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp), horizontalAlignment = Alignment.CenterHorizontally) { repeat(3) { Box(Modifier.size(4.dp).clip(CircleShape).background(Ui.Chalk)) } }
             }
-            if (webMore) androidx.compose.ui.window.Popup(alignment = Alignment.TopEnd, offset = androidx.compose.ui.unit.IntOffset(0, with(androidx.compose.ui.platform.LocalDensity.current) { 50.dp.roundToPx() }),
-                onDismissRequest = { webMore = false }, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
-                N0teType {
-                    Column(Modifier.width(300.dp).panel().padding(vertical = 8.dp)) {
-                        @Composable
-                        fun Item(g: Glyph, title: String, onClick: () -> Unit) =
-                            Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                                GlyphIcon(g, Ui.Chalk, 20.dp)
-                                Text(title, color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.padding(start = 14.dp))
-                            }
-                        Item(Glyph.STAR, "Lesezeichen") { webMore = false; webEditing = null; webList = "bookmarks" }
-                        Item(Glyph.LIST, "Verlauf") { webMore = false; webEditing = null; webListQuery = ""; webList = "history" }
-                        Item(Glyph.SEARCH, "Auf der Seite suchen") { webMore = false; if (webFind == null) webFind = "" }
-                        // Zoom: − 100 % + (the text of pages from this host).
-                        Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 10.dp, top = 4.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                            GlyphIcon(Glyph.LOUPE, Ui.Chalk, 20.dp)
-                            Text("Zoom", color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.padding(start = 14.dp).weight(1f))
-                            Box(Modifier.size(40.dp, 34.dp).clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "Kleiner") { webZoom(w, false) }, contentAlignment = Alignment.Center) { Text("−", color = Ui.Chalk, fontSize = 18.sp) }
-                            Text("${w.current.zoom} %", color = Ui.Chalk, fontSize = 14.sp, fontFamily = Voice.metaFont, modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "100 %") { webZoom(w, null) }.padding(horizontal = 8.dp, vertical = 6.dp))
-                            Box(Modifier.size(40.dp, 34.dp).clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "Größer") { webZoom(w, true) }, contentAlignment = Alignment.Center) { Text("+", color = Ui.Chalk, fontSize = 18.sp) }
-                        }
-                        Row(Modifier.fillMaxWidth().clickable { w.current.askDesktop(!w.current.desktop) }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            GlyphIcon(Glyph.LAPTOP, Ui.Chalk, 20.dp)
-                            Column(Modifier.padding(start = 14.dp).weight(1f)) {
-                                Text("Desktop-Version", color = Ui.Chalk, fontSize = 15.sp)
-                                Text("Diese Seite wie auf einem Computer", color = Ui.Muted, fontSize = 12.sp)
-                            }
-                            Switch(w.current.desktop)
-                        }
-                        // pkg2 T: a private tab, Schnellzugriff, the tab into the notebook, closed tabs, downloads.
-                        MenuDividerLine()
-                        if (PrivateWeb.supported()) Item(Glyph.PRIVATE, "Neuer privater Tab") { webMore = false; newPrivate(w) }
-                        else Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            GlyphIcon(Glyph.PRIVATE, Ui.Muted.copy(alpha = 0.5f), 20.dp)
-                            Column(Modifier.padding(start = 14.dp)) {
-                                Text("Neuer privater Tab", color = Ui.Muted, fontSize = 15.sp)
-                                Text("Braucht ein neueres Android System WebView", color = Ui.Muted, fontSize = 12.sp)
-                            }
-                        }
-                        if (!w.current.private && WebLinks.isWeb(w.url)) Item(Glyph.PIN, "Zum Schnellzugriff …") {
-                            webMore = false
+            if (webMore) androidx.compose.ui.window.Popup(alignment = Alignment.TopEnd, offset = androidx.compose.ui.unit.IntOffset(0, with(androidx.compose.ui.platform.LocalDensity.current) { 46.dp.roundToPx() }),
+                onDismissRequest = { webMore = false; webMorePage = null }, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
+                MenuPanel {
+                    val done = { webMore = false; webMorePage = null }
+                    if (webMorePage == "page") {
+                        MenuBack("Diese Seite") { webMorePage = null }
+                        if (!w.current.private && WebLinks.isWeb(w.url)) MenuRow(Glyph.PIN, "Zum Schnellzugriff …") {
+                            done()
                             val name = w.title.trim().take(60).let { if (it.isBlank() || it == w.url) WebLinks.shown(w.url) else it }
                             webQuick = QuickEditState(null, w.url, name, "*")
                         }
-                        if (!w.current.private && w.notebook.isNotEmpty()) Item(Glyph.PAGE, if (w.current.nb) "Tab zu den allgemeinen" else "Tab ins Notizbuch „${webNb().second.take(24)}“") {
-                            webMore = false
+                        if (!w.current.private && w.notebook.isNotEmpty()) MenuRow(Glyph.PAGE, if (w.current.nb) "Tab zu den allgemeinen" else "Tab ins Notizbuch") {
+                            done()
                             val nb = !w.current.nb
                             w.moveTab(w.current, nb)
                             browserFollow(w)
                             act.flash(if (nb) "Der Tab gehört jetzt zu „${webNb().second}“" else "Der Tab ist jetzt ein allgemeiner")
                         }
-                        if (Browser.closed.isNotEmpty()) Item(Glyph.RELOAD, "Geschlossenen Tab wieder öffnen") { webMore = false; reopenTab(w) }
-                        Item(Glyph.DOWN, "Downloads") { webMore = false; webList = null; webDownloadsOpen = true }
-                        // pkg2 D: the page's video for offline use (VideoDownload.kt).
-                        Item(Glyph.DOWN, "Video herunterladen") { webMore = false; VideoDl.open(this@NotebookActivity, w.url, w.title) }
-                        // pkg2 K: the blocker on this site, with what it blocked here.
                         if ((Settings.webBlockAds || Settings.webBlockCookies) && WebLinks.isWeb(w.url)) {
                             val on = !uniffi.n0te_ffi.blockerOffHere(Settings.webBlockOff, w.url)
-                            Row(Modifier.fillMaxWidth().clickable {
+                            MenuRow(if (on) Glyph.LOCK else Glyph.UNLOCK, "Blocker", trailing = {
+                                if (on) MenuNote("${w.current.blocked}")
+                                Box(Modifier.padding(start = 8.dp)) { Switch(on) }
+                            }) {
                                 Settings.set("web_block_off", uniffi.n0te_ffi.blockerSetOff(Settings.webBlockOff, w.url, on))
                                 WebBlock.configure(this@NotebookActivity)
-                                webMore = false
+                                done()
                                 w.reload()
-                                android.widget.Toast.makeText(this@NotebookActivity, if (on) "Blocker auf dieser Seite aus" else "Blocker auf dieser Seite an", android.widget.Toast.LENGTH_SHORT).show()
-                            }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                GlyphIcon(if (on) Glyph.LOCK else Glyph.UNLOCK, Ui.Chalk, 20.dp)
-                                Column(Modifier.padding(start = 14.dp).weight(1f)) {
-                                    Text("Blocker auf dieser Seite", color = Ui.Chalk, fontSize = 15.sp)
-                                    Text(if (!on) "Aus: diese Seite zeigt alles" else "${w.current.blocked} blockiert", color = Ui.Muted, fontSize = 12.sp)
-                                }
-                                Switch(on)
+                                act.flash(if (on) "Blocker auf dieser Seite aus" else "Blocker auf dieser Seite an")
                             }
                         }
-                        // pkg2 R: Vorlesen, Seite übersetzen (WebReader.kt).
-                        if (w.reading.speaking != null) Item(Glyph.SPEAKER, "Vorlesen beenden") { webMore = false; w.reading.hush() }
-                        else Item(Glyph.SPEAKER, "Vorlesen") { webMore = false; w.reading.say(false) }
-                        if (w.reading.translating != null) Item(Glyph.TRANSLATE, "Original zeigen") { webMore = false; w.reading.original() }
-                        else Item(Glyph.TRANSLATE, "Seite übersetzen") { webMore = false; w.reading.translatePage() }
-                        MenuDividerLine()
-                        // Moved here from the bar in 0.51: the address needs the room.
-                        Item(Glyph.SHARE, "Teilen") { webMore = false; shareWeb(w) }
-                        val app = browserApp
-                        Row(Modifier.fillMaxWidth().clickable { webMore = false; openOutside(android.net.Uri.parse(w.url), app?.first) }.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                            if (app != null) androidx.compose.foundation.Image(app.second, contentDescription = null, modifier = Modifier.size(20.dp)) else GlyphIcon(Glyph.GLOBE, Ui.Chalk, 20.dp)
-                            Text("Im Browser öffnen", color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.padding(start = 14.dp))
-                        }
-                        Item(Glyph.SWAP, "Seiten tauschen") { webMore = false; swapPanes() }
-                        Item(Glyph.SETTINGS, "Browser-Einstellungen") {
-                            webMore = false
-                            startActivity(Intent(this@NotebookActivity, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_SECTION, "browser"))
-                        }
+                        MenuRow(Glyph.LAPTOP, "Desktop-Version", trailing = { Switch(w.current.desktop) }) { w.current.askDesktop(!w.current.desktop) }
+                        MenuRow(Glyph.GLOBE, "Im Browser öffnen") { done(); openOutside(android.net.Uri.parse(w.url), browserApp?.first) }
+                        MenuRow(Glyph.SWAP, "Seiten tauschen") { done(); swapPanes() }
+                        return@MenuPanel
+                    }
+                    MenuIcons(listOf(
+                        Triple(Glyph.STAR, "Lesezeichen") { done(); webEditing = null; webList = "bookmarks" },
+                        Triple(Glyph.LIST, "Verlauf") { done(); webEditing = null; webListQuery = ""; webList = "history" },
+                        Triple(Glyph.SEARCH, "Suchen") { done(); if (webFind == null) webFind = "" },
+                        Triple(Glyph.SHARE, "Teilen") { done(); shareWeb(w) },
+                    ))
+                    MenuLine()
+                    // Zoom: − 100 % + (the text of pages from this host).
+                    Row(Modifier.fillMaxWidth().height(CompactMenu.ROW).padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        GlyphIcon(Glyph.LOUPE, Ui.Chalk, 18.dp)
+                        Text("Zoom", color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.padding(start = 12.dp).weight(1f))
+                        Box(Modifier.size(36.dp, 32.dp).clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "Kleiner") { webZoom(w, false) }, contentAlignment = Alignment.Center) { Text("−", color = Ui.Chalk, fontSize = 18.sp) }
+                        Text("${w.current.zoom} %", color = Ui.Chalk, fontSize = 13.sp, fontFamily = Voice.metaFont, modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "100 %") { webZoom(w, null) }.padding(horizontal = 6.dp, vertical = 6.dp))
+                        Box(Modifier.size(36.dp, 32.dp).clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "Größer") { webZoom(w, true) }, contentAlignment = Alignment.Center) { Text("+", color = Ui.Chalk, fontSize = 18.sp) }
+                    }
+                    MenuRow(Glyph.DOWN, "Downloads") { done(); webList = null; webDownloadsOpen = true }
+                    if (PrivateWeb.supported()) MenuRow(Glyph.PRIVATE, "Privater Tab") { done(); newPrivate(w) }
+                    if (Browser.closed.isNotEmpty()) MenuRow(Glyph.RELOAD, "Tab wieder öffnen") { done(); reopenTab(w) }
+                    // Reading: aloud, translated (WebReader.kt).
+                    if (w.reading.speaking != null) MenuRow(Glyph.SPEAKER, "Vorlesen beenden") { done(); w.reading.hush() }
+                    else MenuRow(Glyph.SPEAKER, "Vorlesen") { done(); w.reading.say(false) }
+                    if (w.reading.translating != null) MenuRow(Glyph.TRANSLATE, "Original zeigen") { done(); w.reading.original() }
+                    else MenuRow(Glyph.TRANSLATE, "Übersetzen") { done(); w.reading.translatePage() }
+                    // Only with a video on the page.
+                    if (webPageVideo == true) MenuRow(Glyph.DOWN, "Video herunterladen") { done(); VideoDl.open(this@NotebookActivity, w.url, w.title) }
+                    MenuLine()
+                    MenuRow(Glyph.PAGE, "Diese Seite", trailing = { MenuMore() }) { webMorePage = "page" }
+                    MenuRow(Glyph.SETTINGS, "Einstellungen") {
+                        done()
+                        startActivity(Intent(this@NotebookActivity, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_SECTION, "browser"))
                     }
                 }
             }
@@ -1735,17 +1719,13 @@ class NotebookActivity : ComponentActivity() {
             val at = IntArray(2).also { w.web.getLocationInWindow(it) }
             val x = (at[0] - r.left + m.x).toInt()
             val y = (at[1] - r.top + m.y).toInt()
-            androidx.compose.ui.window.Popup(alignment = Alignment.TopStart, offset = androidx.compose.ui.unit.IntOffset(x, y), onDismissRequest = { w.linkMenu = null },
+            androidx.compose.ui.window.Popup(popupPositionProvider = AtPoint(x, y), onDismissRequest = { w.linkMenu = null },
                 properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
-                N0teType {
-                    Column(Modifier.width(280.dp).panel().padding(vertical = 8.dp)) {
+                // 0.51.1: the small menu's rows (CompactMenu).
+                MenuPanel {
                         Text(uniffi.n0te_ffi.webShownFull(m.url.ifEmpty { m.image?.takeIf { WebLinks.isWeb(it) } ?: "" }), color = Ui.Muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                         @Composable
-                        fun Item(g: Glyph, title: String, onClick: () -> Unit) =
-                            Row(Modifier.fillMaxWidth().clickable { w.linkMenu = null; onClick() }.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                                GlyphIcon(g, Ui.Chalk, 20.dp)
-                                Text(title, color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.padding(start = 14.dp))
-                            }
+                        fun Item(g: Glyph, title: String, onClick: () -> Unit) = MenuRow(g, title) { w.linkMenu = null; onClick() }
                         // pkg2 Q: a picture, a link into the notebook.
                         m.image?.let { src -> Item(Glyph.PICTURE, "Bild ins Notizbuch") { webPicture(src, m.x, m.y) } }
                         if (m.url.isNotEmpty()) Item(Glyph.LINK, if (Settings.webCards) "Als Karte ins Notizbuch" else "Link ins Notizbuch") { webLinkIn(m.url) }
@@ -1759,7 +1739,6 @@ class NotebookActivity : ComponentActivity() {
                             val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, m.url) }
                             runCatching { startActivity(Intent.createChooser(send, "Link teilen")) }.onFailure { act.flash("Teilen geht hier nicht") }
                         }
-                    }
                 }
             }
         }
@@ -2101,7 +2080,12 @@ class NotebookActivity : ComponentActivity() {
             player?.let { pl ->
                 if (pl.isOpen) {
                     if (panes.none { it.nbId == pl.nbId }) androidx.compose.runtime.SideEffect { pl.close() }
-                    else VideoLayer(pl, panes.firstOrNull { it.nbId == pl.nbId }?.readOnly ?: true)
+                    else {
+                        // (Hidden under the tab overview: its picture can't be drawn over it, 0.51.1.)
+                        val covered = webOverview
+                        androidx.compose.runtime.SideEffect { pl.covered = covered }
+                        if (!covered) VideoLayer(pl, panes.firstOrNull { it.nbId == pl.nbId }?.readOnly ?: true)
+                    }
                 }
                 if (pl.asking) VideoAskDialog(
                     onDone = { url, format -> pl.asking = false; act.videoPane()?.let { vp -> pl.addFromWeb(vp, url, "", null, true, format) } },

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -110,6 +111,14 @@ fun VideoLayer(pl: VideoPlayer, readOnly: Boolean) {
                 Text("Wiederholt ${uniffi.n0te_ffi.videoFmtTime(e[0])}–${uniffi.n0te_ffi.videoFmtTime(e[1])}", color = Color.White, fontSize = 11.sp,
                     modifier = Modifier.padding(8.dp).clip(RoundedCornerShape(8.dp)).background(Ui.Red.copy(alpha = 0.85f)).padding(horizontal = 8.dp, vertical = 2.dp))
             }
+            // ✕ (top right) and, floating, the size grip (bottom right): always in sight.
+            Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(28.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)).clickable(onClickLabel = "Schließen") { pl.close() }, contentAlignment = Alignment.Center) {
+                GlyphIcon(Glyph.CLOSE, Color.White, 14.dp)
+            }
+            if (floating) Box(Modifier.align(Alignment.BottomEnd).padding(4.dp).size(28.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.45f))
+                .pointerInput(Unit) { detectDragGestures(onDragEnd = { pl.letGo() }) { c, a -> c.consume(); pl.resizeBy(a.x) } }, contentAlignment = Alignment.Center) {
+                Text("⤡", color = Color.White.copy(alpha = 0.85f), fontSize = 15.sp)
+            }
             if (st?.ok != true) {
                 val old = android.os.SystemClock.uptimeMillis() - pl.openedAtMs > 8000
                 Text(if (old) "Kein Video zu sehen – „Zur Videoseite“ zeigt die Seite (vielleicht will sie eine Anmeldung oder Zustimmung)" else "Lädt …",
@@ -126,24 +135,34 @@ fun VideoLayer(pl: VideoPlayer, readOnly: Boolean) {
                 .pointerInput(Unit) { detectTapGestures { } }
         ) {
             SeekBar(pl, dur, t)
+            // 0.51.1: the few things used all the time; the rest under ⋯ (✕ and the size grip are in
+            // the picture's corners, so they never fall off a narrow player).
             Row(Modifier.fillMaxWidth().height(42.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Ctl(if (st?.playing == true) Glyph.PAUSE else Glyph.PLAY) { pl.toggle() }
                 CtlText("−10", 36) { pl.skip(-10.0) }
                 CtlText("+10", 36) { pl.skip(10.0) }
-                if (wDp >= 360.dp) Text("${uniffi.n0te_ffi.videoFmtTime(t)} / ${uniffi.n0te_ffi.videoFmtTime(dur)}", color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp, fontFamily = Type.Mono, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp))
-                CtlText(uniffi.n0te_ffi.videoSpeedLabel(st?.rate ?: 1.0), 42) { pl.speed(true) }
+                if (wDp >= 300.dp) Text("${uniffi.n0te_ffi.videoFmtTime(t)} / ${uniffi.n0te_ffi.videoFmtTime(dur)}", color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp, fontFamily = Type.Mono, maxLines = 1)
                 Spacer(Modifier.weight(1f))
                 Ctl(Glyph.CLOCK, 30, enabled = !readOnly) { pl.chip() }
                 Ctl(Glyph.CAMERA, 30, enabled = !readOnly) { pl.still() }
-                Ctl(Glyph.STAR, 30, enabled = !readOnly) { pl.mark() }
-                Ctl(Glyph.LIST, 30) { pl.panel = if (pl.panel == null) "transcript" else null; if (pl.panel == "transcript" && pl.cues == null && pl.cuesNote == null) pl.loadCues() }
-                if (v.url.isNotEmpty()) Ctl(Glyph.GLOBE, 30) { pl.toPage() }
-                if (!floating) Ctl(Glyph.MAXIMIZE, 30) { pl.undock() }
-                Ctl(Glyph.CLOSE, 30) { pl.close() }
-                if (floating) {
-                    // The size: dragged from the grip.
-                    Box(Modifier.size(26.dp).pointerInput(Unit) { detectDragGestures(onDragEnd = { pl.letGo() }) { c, a -> c.consume(); pl.resizeBy(a.x) } }, contentAlignment = Alignment.Center) {
-                        Text("⤡", color = Color.White.copy(alpha = 0.6f), fontSize = 16.sp)
+                Box {
+                    var more by remember { mutableStateOf(false) }
+                    CtlText("⋯", 32) { more = !more }
+                    if (more) androidx.compose.ui.window.Popup(alignment = Alignment.BottomEnd, offset = IntOffset(0, -with(d) { 46.dp.roundToPx() }),
+                        onDismissRequest = { more = false }, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
+                        MenuPanel(width = 232.dp) {
+                            MenuRow(Glyph.CLOCK, "Tempo", trailing = { MenuNote(uniffi.n0te_ffi.videoSpeedLabel(st?.rate ?: 1.0)) }) { pl.speed(true) }
+                            MenuRow(Glyph.STAR, "Wichtig-Marke", enabled = !readOnly) { more = false; pl.mark() }
+                            MenuRow(Glyph.LIST, "Transkript & Kapitel") {
+                                more = false
+                                pl.panel = "transcript"
+                                if (pl.cues == null && pl.cuesNote == null) pl.loadCues()
+                            }
+                            if (v.url.isNotEmpty()) MenuRow(Glyph.GLOBE, "Zur Videoseite") { more = false; pl.toPage() }
+                            if (!floating) MenuRow(Glyph.MAXIMIZE, "Lösen") { more = false; pl.undock() }
+                            MenuLine()
+                            MenuRow(Glyph.CLOSE, "Schließen") { more = false; pl.close() }
+                        }
                     }
                 }
             }
@@ -158,15 +177,16 @@ fun VideoLayer(pl: VideoPlayer, readOnly: Boolean) {
 private fun VideoPanel(pl: VideoPlayer, tab: String, readOnly: Boolean) {
     val v = pl.video ?: return
     androidx.compose.foundation.layout.BoxWithConstraints(Modifier.padding(top = pl.topDp().dp, end = 16.dp, bottom = 16.dp).fillMaxWidth()) {
-        val w = minOf(360.dp, maxWidth * 0.45f)
+        // 0.51.1: not the whole height any more — at most 60 % (and 460 dp), the notes stay in sight.
+        val w = minOf(340.dp, maxWidth * 0.42f)
         Column(
-            Modifier.align(Alignment.TopEnd).width(w).height(maxHeight).panel().padding(14.dp).pointerInput(Unit) { detectTapGestures { } },
+            Modifier.align(Alignment.TopEnd).width(w).heightIn(max = minOf(maxHeight * 0.6f, 460.dp)).panel().padding(12.dp).pointerInput(Unit) { detectTapGestures { } },
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(v.name, color = Ui.Chalk, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(if (v.position > 5) "Weiter bei ${uniffi.n0te_ffi.videoFmtTime(v.position)}" else uniffi.n0te_ffi.videoFmtTime(pl.now()), color = Ui.Muted, fontSize = 11.sp)
+                    Text(uniffi.n0te_ffi.videoFmtTime(pl.now()), color = Ui.Muted, fontSize = 11.sp)
                 }
                 Box(Modifier.size(36.dp).clip(CircleShape).clickable { pl.panel = null }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CLOSE, Ui.Chalk, 20.dp) }
             }
@@ -175,7 +195,8 @@ private fun VideoPanel(pl: VideoPlayer, tab: String, readOnly: Boolean) {
                     SmallChoice(l, tab == k) { pl.panel = k; if (k == "transcript" && pl.cues == null && pl.cuesNote == null) pl.loadCues() }
                 }
             }
-            Box(Modifier.weight(1f)) {
+            // (As tall as what it shows: a short note keeps the panel small.)
+            Box(Modifier.weight(1f, fill = false)) {
                 when (tab) {
                     "transcript" -> Transcript(pl, readOnly)
                     "chapters" -> Chapters(pl, readOnly)

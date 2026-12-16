@@ -139,6 +139,7 @@ fn the_notebooks_own_tabs_come_back_and_closed_tabs_reopen() {
     settle(&mut h, "Zwei");
     // ⋮ → "Tab ins Notizbuch": the tab is the notebook's, after the general one, kept with it.
     click_on(&mut h, pane::id("more"));
+    click_on(&mut h, pane::id("more-page"));
     click_on(&mut h, pane::id("more-move-tab"));
     let p = pane_of(&h);
     assert!(p.nb && (0..p.tab_count()).map(|i| tabbing::tab_nb(p, i)).eq([false, true]));
@@ -200,6 +201,7 @@ fn schnellzugriff_tiles_show_where_their_scope_applies() {
     settle(&mut h, "Zwei");
     // ⋮ → "Zum Schnellzugriff …", only in this notebook.
     click_on(&mut h, pane::id("more"));
+    click_on(&mut h, pane::id("more-page"));
     click_on(&mut h, pane::id("more-quick"));
     assert_eq!(pane_of(&h).t.quick.as_ref().map(|q| q.name.as_str()), Some("Zwei"));
     let nb = split_of(&h).panes[0].id.clone();

@@ -221,8 +221,7 @@ pub fn add_item() -> (Glyph, String, Option<Message>) {
 
 /// "Als Live-Seite einfügen" in the web pane's "In die Notizen".
 pub fn pane_item<'a>() -> Element<'a, Message> {
-    let words = column![text(tr("Als Live-Seite einfügen")).size(15), text(tr("Die Webseite als Seite im Notizbuch, die mitläuft")).size(12).color(theme::p().muted)].spacing(2);
-    container(button(row![ui::glyph(Glyph::WebPage, theme::p().text, 22.0), words].spacing(14).align_y(Alignment::Center)).padding([10, 16]).width(Length::Fill).on_press(wm(Msg::FromPane)).style(ui::item_style(false))).id(crate::web::pane::id("live-page")).into()
+    container(ui::item(Glyph::WebPage, tr("Als Live-Seite"), None, wm(Msg::FromPane))).id(crate::web::pane::id("live-page")).into()
 }
 
 // --- the bar on each web page --------------------------------------------------------------------

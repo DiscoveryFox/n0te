@@ -851,15 +851,9 @@ pub fn tools_view(app: &App) -> Element<'_, Message> {
 
 /// "Video herunterladen" in the web pane's ⋮ (disabled on the iPad, saying why).
 pub fn more_item<'a>(url: String, title: String) -> Element<'a, Message> {
-    let possible = State::possible() && ytdlp::url_ok(&url);
-    let mut words = column![text(tr("Video herunterladen")).size(15).color(if possible { theme::p().text } else { theme::p().muted })].spacing(2);
-    if !State::possible() {
-        words = words.push(text(tr("Auf dem iPad nicht möglich — Videos kommen über den Abgleich")).size(12).color(theme::p().muted));
-    }
-    let line = row![ui::glyph(Glyph::Down, if possible { theme::p().text } else { theme::p().muted }, 20.0), words].spacing(14).align_y(Alignment::Center);
-    let b = button(line).padding([10, 16]).width(Length::Fill).style(ui::item_style(false));
-    let b = if possible { b.on_press(vm(Msg::Open(url, title))) } else { b };
-    container(b).id(crate::web::pane::id("more-video")).into()
+    // 0.51.1: a short row, shown only with a video on the page (and never on the iPad: ⋮ asks
+    // State::possible first).
+    container(ui::item(Glyph::Down, tr("Video herunterladen"), None, vm(Msg::Open(url, title)))).id(crate::web::pane::id("more-video")).into()
 }
 
 /// Einstellungen › Browser's cards for videos: the tools, the quality the dialog starts with,

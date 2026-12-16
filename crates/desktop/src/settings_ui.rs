@@ -94,6 +94,8 @@ pub struct Page {
     pub web_home: Option<String>,
     /// Browser: what is asked before it goes ("Verlauf löschen?", "Cookies … löschen?").
     pub web_clear: Option<WebClear>,
+    /// Browser: the group shown (0.51.1: Allgemein, Notizen & Lesen, Datenschutz, Videos, Geräte).
+    pub browser_group: u8,
 }
 
 /// What Einstellungen › Browser clears (after asking).
@@ -150,6 +152,8 @@ pub enum Msg {
     WebUnpin(String),
     // pkg2 Q
     WebSources(bool),
+    /// Einstellungen › Browser: which group shows (0.51.1).
+    BrowserGroup(u8),
     WebCards(bool),
     // pkg2 K: the blocker, marking
     WebBlockAds(bool),
@@ -295,6 +299,7 @@ fn web_update(app: &mut App, m: Msg) -> Task<Message> {
             }
         }
         // pkg2 Q
+        Msg::BrowserGroup(g) => app.settings_page.browser_group = g.min(4),
         Msg::WebSources(on) => {
             app.settings.web_sources = on;
             crate::settings::WEB_SOURCES.store(on, std::sync::atomic::Ordering::Relaxed);
@@ -766,56 +771,82 @@ fn browser(app: &App) -> Vec<Element<'_, Message>> {
             .on_press(msg(Msg::WebClear(Some(WebClear::Cookies))))
             .style(ui::item_style(false)),
     ];
-    vec![
-        card(tr("Suchmaschine"), Some(tr("Womit die Adressleiste sucht, was keine Adresse ist")), engines),
-        card(tr("Startseite"), Some(tr("Was „+ → Browser“ und ein neuer Tab zeigen")), home),
-        card(
-            tr("Links aus Notizen und PDFs"),
-            Some(tr("Eine Webseite (oder Seite des Notizbuchs), auf die ein Link zeigt: im Splitscreen daneben oder im Browser des Systems (Seiten: die Ansicht springt hin)")),
-            choices(vec![(tr("Daneben in n0te"), st.links_beside, Message::LinksBeside(true)), (tr("Im Browser des Systems"), !st.links_beside, Message::LinksBeside(false))]),
-        ),
-        card(
-            tr("Webseiten"),
-            None,
-            column![
-                desktop,
-                toggle(tr("Webseiten dunkel"), Some(dark_note), st.web_dark, msg(Msg::WebDark(!st.web_dark))),
-                toggle(tr("Tabs wiederherstellen"), Some(tr("„+ → Browser“ öffnet die Tabs von zuletzt")), st.web_restore, msg(Msg::WebRestore(!st.web_restore))),
-                toggle(tr("Gäste dürfen tippen"), Some(tr("So beginnt das Teilen einer Seite: Gäste mit Schreibrecht tippen in Felder der Seite")), st.web_guests_type, msg(Msg::WebGuestsType(!st.web_guests_type))),
-            ],
-        ),
-        // pkg2 Q
-        card(
-            tr("In die Notizen"),
-            Some(tr("Was aus dem Browser ins Notizbuch kommt")),
-            column![
-                toggle(tr("Quelle unter Eingefügtem zeigen"), Some(tr("Titel, Adresse und Datum klein unter Bildern und Zitaten aus dem Web (auch im PDF); gemerkt wird die Quelle immer")), st.web_sources, msg(Msg::WebSources(!st.web_sources))),
-                toggle(tr("Links als Karte einfügen"), Some(tr("Mit Titel, Beschreibung und Bild der Seite; dafür lädt n0te die Seite direkt von ihrem Server")), st.web_cards, msg(Msg::WebCards(!st.web_cards))),
-            ],
-        ),
-        card(tr("Daten"), Some(tr("Lesezeichen und Zoom bleiben")), data),
-        // pkg2 K
-        blocker_card(app),
-        marks_card(app),
-        // pkg2 V
-        card(
-            tr("Videos"),
-            Some(tr("Der Mini-Player beim Schreiben: Video-Seiten, Zeitmarken, Standbilder")),
-            column![
-                toggle(tr("Schrift läuft mit dem Video"), Some(tr("Was du schreibst, während ein Video läuft, merkt sich die Stelle im Video: antippen springt hin, „Mit Video abspielen“ zeigt es im Takt")), st.video_ink_time, msg(Msg::VideoInkTime(!st.video_ink_time))),
-                toggle(tr("Beim Schreiben anhalten"), Some(tr("Das Video hält an, solange der Stift schreibt, und läuft kurz danach weiter")), st.video_pause_writing, msg(Msg::VideoPauseWriting(!st.video_pause_writing))),
-                container(text(tr("Danach ein Stück zurück")).size(13).color(p().muted)).padding(Padding { top: 6.0, left: 16.0, ..Padding::ZERO }),
-                choices(vec![(tr("Nicht"), st.video_back == 0, msg(Msg::VideoBack(0))), (tr("2 Sekunden"), st.video_back == 2, msg(Msg::VideoBack(2))), (tr("5 Sekunden"), st.video_back == 5, msg(Msg::VideoBack(5)))]),
-            ],
-        ),
-    ]
-    .into_iter()
-    .chain(pkg2t_cards(app))
-    // pkg2 D: videos for offline use (ytdlp/)
-    .chain(crate::ytdlp::settings_cards(app))
-    // pkg2 R: Leseansicht, Vorlesen, Nachschlagen, Übersetzen.
-    .chain(crate::web::reading::settings_cards(app))
-    .collect()
+    // 0.51.1: the browser's settings in groups (one at a time), not twenty cards in a row.
+    let g = app.settings_page.browser_group;
+    let groups = choices(
+        [tr("Allgemein"), tr("Notizen & Lesen"), tr("Datenschutz"), tr("Videos"), tr("Geräte")]
+            .into_iter()
+            .enumerate()
+            .map(|(i, l)| (l, g == i as u8, msg(Msg::BrowserGroup(i as u8))))
+            .collect(),
+    );
+    let mut t = pkg2t_cards(app);
+    let downloads = t.pop();
+    let mut out: Vec<Element<'_, Message>> = vec![container(groups).padding(Padding { bottom: 4.0, ..Padding::ZERO }).into()];
+    match g {
+        // Notizen & Lesen: what comes into the notes, marking, reading.
+        1 => {
+            out.push(
+                card(
+                    tr("In die Notizen"),
+                    Some(tr("Was aus dem Browser ins Notizbuch kommt")),
+                    column![
+                        toggle(tr("Quelle unter Eingefügtem zeigen"), Some(tr("Titel, Adresse und Datum klein unter Bildern und Zitaten aus dem Web (auch im PDF); gemerkt wird die Quelle immer")), st.web_sources, msg(Msg::WebSources(!st.web_sources))),
+                        toggle(tr("Links als Karte einfügen"), Some(tr("Mit Titel, Beschreibung und Bild der Seite; dafür lädt n0te die Seite direkt von ihrem Server")), st.web_cards, msg(Msg::WebCards(!st.web_cards))),
+                    ],
+                ),
+            );
+            out.push(marks_card(app));
+            out.extend(crate::web::reading::settings_cards(app));
+        }
+        // Datenschutz: the blocker, clearing.
+        2 => {
+            out.push(blocker_card(app));
+            out.push(card(tr("Daten"), Some(tr("Lesezeichen und Zoom bleiben")), data));
+        }
+        // Videos.
+        3 => {
+            out.push(
+                card(
+                    tr("Videos"),
+                    Some(tr("Der Mini-Player beim Schreiben: Video-Seiten, Zeitmarken, Standbilder")),
+                    column![
+                        toggle(tr("Schrift läuft mit dem Video"), Some(tr("Was du schreibst, während ein Video läuft, merkt sich die Stelle im Video: antippen springt hin, „Mit Video abspielen“ zeigt es im Takt")), st.video_ink_time, msg(Msg::VideoInkTime(!st.video_ink_time))),
+                        toggle(tr("Beim Schreiben anhalten"), Some(tr("Das Video hält an, solange der Stift schreibt, und läuft kurz danach weiter")), st.video_pause_writing, msg(Msg::VideoPauseWriting(!st.video_pause_writing))),
+                        container(text(tr("Danach ein Stück zurück")).size(13).color(p().muted)).padding(Padding { top: 6.0, left: 16.0, ..Padding::ZERO }),
+                        choices(vec![(tr("Nicht"), st.video_back == 0, msg(Msg::VideoBack(0))), (tr("2 Sekunden"), st.video_back == 2, msg(Msg::VideoBack(2))), (tr("5 Sekunden"), st.video_back == 5, msg(Msg::VideoBack(5)))]),
+                    ],
+                ),
+            );
+            // pkg2 D: videos for offline use (ytdlp/)
+            out.extend(crate::ytdlp::settings_cards(app));
+        }
+        // Geräte: the lists with the own devices, Schnellzugriff.
+        4 => out.extend(t),
+        _ => {
+            out.extend(vec![
+                card(tr("Suchmaschine"), Some(tr("Womit die Adressleiste sucht, was keine Adresse ist")), engines),
+                card(tr("Startseite"), Some(tr("Was „+ → Browser“ und ein neuer Tab zeigen")), home),
+                card(
+                    tr("Links aus Notizen und PDFs"),
+                    Some(tr("Eine Webseite (oder Seite des Notizbuchs), auf die ein Link zeigt: im Splitscreen daneben oder im Browser des Systems (Seiten: die Ansicht springt hin)")),
+                    choices(vec![(tr("Daneben in n0te"), st.links_beside, Message::LinksBeside(true)), (tr("Im Browser des Systems"), !st.links_beside, Message::LinksBeside(false))]),
+                ),
+                card(
+                    tr("Webseiten"),
+                    None,
+                    column![
+                        desktop,
+                        toggle(tr("Webseiten dunkel"), Some(dark_note), st.web_dark, msg(Msg::WebDark(!st.web_dark))),
+                        toggle(tr("Tabs wiederherstellen"), Some(tr("„+ → Browser“ öffnet die Tabs von zuletzt")), st.web_restore, msg(Msg::WebRestore(!st.web_restore))),
+                        toggle(tr("Gäste dürfen tippen"), Some(tr("So beginnt das Teilen einer Seite: Gäste mit Schreibrecht tippen in Felder der Seite")), st.web_guests_type, msg(Msg::WebGuestsType(!st.web_guests_type))),
+                    ],
+                ),
+            ]);
+            out.extend(downloads);
+        }
+    }
+    out
 }
 
 // pkg2 T: the lists with the own devices, Schnellzugriff, downloads, passwords.

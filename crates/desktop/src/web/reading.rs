@@ -284,18 +284,12 @@ pub fn address_buttons<'a>(p: &'a Pane) -> Option<(Element<'a, Message>, f32)> {
 
 /// ⋮'s items: "Vorlesen", "Seite übersetzen" (not on this device).
 pub fn more_items<'a>(p: &'a Pane) -> Vec<Element<'a, Message>> {
-    let ok = p.view.is_ok();
+    // 0.51.1: one short row; "Seite übersetzen" isn't on this device, so it isn't shown at all.
     let say = if p.reading.speaking.is_some() { (tr("Vorlesen beenden"), Msg::Hush) } else { (tr("Vorlesen"), Msg::Say(false)) };
-    let mut b = button(row![ui::glyph(Glyph::Speaker, theme::p().text, 20.0), text(say.0.to_string()).size(15)].spacing(14).align_y(Alignment::Center)).padding([10, 16]).width(Length::Fill).style(ui::item_style(false));
-    if ok {
-        b = b.on_press(wm(say.1));
+    if p.view.is_err() {
+        return Vec::new();
     }
-    let off = theme::alpha(theme::p().text, 0.4);
-    let tr_item = button(row![ui::glyph(Glyph::Translate, off, 20.0), column![text(tr("Seite übersetzen")).size(15).color(off), text(tr("Auf diesem Gerät nicht verfügbar")).size(12).color(theme::p().muted)].spacing(2)].spacing(14).align_y(Alignment::Center))
-        .padding([10, 16])
-        .width(Length::Fill)
-        .style(ui::item_style(false));
-    vec![container(b).id(id("more-say")).into(), container(tr_item).id(id("more-translate")).into()]
+    vec![container(ui::item(Glyph::Speaker, say.0, None, wm(say.1))).id(id("more-say")).into()]
 }
 
 /// Over the page: the reading strip, the selection's chip, the lookup's card (None: nothing).

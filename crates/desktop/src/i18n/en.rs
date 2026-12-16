@@ -1983,6 +1983,17 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Senden ging nicht: {}", "Couldn't send: {}"),
     ("An {}", "To {}"),
     ("Bild von {} kam an, aber die Zwischenablage ging nicht", "Picture from {} arrived, but the clipboard didn't take it"),
+    // lead: small menus (0.51.1)
+    ("Notizen & Lesen", "Notes & reading"),
+    ("Datenschutz", "Privacy"),
+    ("an", "on"),
+    ("Tab ins Notizbuch", "Tab into the notebook"),
+    ("Video im Mini-Player", "Video in the mini player"),
+    ("Video als Seite", "Video as a page"),
+    ("Als Live-Seite", "As a live page"),
+    ("Blocker", "Blocker"),
+    ("Wichtig-Marke", "Important mark"),
+    ("Transkript & Kapitel", "Transcript & chapters"),
     // lead: a quote on a text page (0.51)
     ("Zitat am Ende der Textseite", "Quote at the end of the text page"),
     // lead: renaming this device (0.51)

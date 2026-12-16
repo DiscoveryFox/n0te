@@ -125,6 +125,12 @@ class VideoPlayer(private val host: VideoHost, private val root: FrameLayout) {
     var guestsSteer by mutableStateOf(false); private set
     /** "+ → Video": the dialog for the active pane's notebook. */
     var asking by mutableStateOf(false)
+    /**
+     * Something opaque over the whole browser (the tab overview, 0.51.1): the picture is a view under
+     * the Compose layer, so it hides together with its controls (the sound goes on).
+     */
+    var covered = false
+        set(v) { if (field != v) { field = v; clip?.visibility = if (v) View.INVISIBLE else View.VISIBLE } }
 
     /** The notebook it belongs to. */
     var nbId = ""; private set
@@ -270,6 +276,7 @@ class VideoPlayer(private val host: VideoHost, private val root: FrameLayout) {
         // Over the notebook, under the screen's controls (Compose is the last child).
         root.addView(c, minOf(1, root.childCount), FrameLayout.LayoutParams(1, 1))
         clip = c
+        if (covered) c.visibility = View.INVISIBLE
         web = w
         w.loadUrl(page)
         place()

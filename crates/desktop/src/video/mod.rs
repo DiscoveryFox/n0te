@@ -83,6 +83,8 @@ pub enum Msg {
     /// Out of the page's frame (or back into it).
     Undock,
     Panel(Option<Tab>),
+    /// ⋯ on the player opened or closed (0.51.1).
+    More(bool),
     // the notes
     Chip,
     Still,
@@ -170,6 +172,8 @@ pub struct Player {
     pub pos: Point,
     pub width: f32,
     pub panel: Option<Tab>,
+    /// ⋯ on the player is open: speed, important mark, transcript, the page, docking (0.51.1).
+    pub more: bool,
     pub ab: AbLoop,
     pub pen: PenPause,
     pub replay: bool,
@@ -496,6 +500,7 @@ pub fn open(app: &mut App, video: &str, t: Option<f64>, dock: Option<(String, St
         pos,
         width,
         panel: None,
+        more: false,
         ab: AbLoop::default(),
         pen: PenPause::default(),
         replay: false,
@@ -681,6 +686,12 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         }),
         Msg::Close => {
             close(app);
+            Task::none()
+        }
+        Msg::More(on) => {
+            if let Some(p) = &mut app.video.player {
+                p.more = on;
+            }
             Task::none()
         }
         Msg::ToPage => {
