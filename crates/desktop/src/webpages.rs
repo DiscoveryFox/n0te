@@ -156,6 +156,9 @@ pub enum Msg {
     Tick,
     /// A picture of page (notebook, sheet) made: JPEG, or nothing.
     Snapped(String, String, Option<Vec<u8>>),
+    /// pkg2 Q: what web page `sheet` of notebook `nb` is (its source) and the text it shows
+    /// (`websource::TEXT_JS`'s answer, its view's CSS width), read with its picture.
+    Read(String, String, Option<(n0te_core::websource::Source, String, f32)>),
     /// "Webseite" in "+": the dialog, empty.
     New,
     /// "Als Live-Seite einfügen" in the web pane: the dialog with the pane's page.
@@ -375,6 +378,10 @@ impl App {
             }
             Msg::Snapped(nb, sheet, jpeg) => {
                 self.web_snapped(&nb, &sheet, jpeg);
+                Task::none()
+            }
+            Msg::Read(nb, sheet, info) => {
+                self.web_read(&nb, &sheet, info);
                 Task::none()
             }
             Msg::New => {
@@ -728,6 +735,8 @@ impl App {
                     l.busy = true;
                     l.snapped = Some(Instant::now());
                     tasks.push(snap_task(o.id.clone(), sheet.clone(), f, l.css));
+                    // pkg2 Q: its source and text with it (the "Quellen", the search).
+                    tasks.push(read_task(o.id.clone(), sheet.clone(), v, l.css.0 as f32));
                 }
             }
         }
@@ -784,6 +793,32 @@ impl App {
     }
 }
 
+impl App {
+    /// pkg2 Q: web page `sheet`'s source and the text it showed, kept with it (no step to undo;
+    /// nothing for guests who only read).
+    fn web_read(&mut self, nb: &str, sheet: &str, info: Option<(n0te_core::websource::Source, String, f32)>) {
+        let Some((src, json, css_w)) = info else { return };
+        if self.read_only_nb(nb) {
+            return;
+        }
+        let size = match &self.screen {
+            Screen::Notebook(s) => s.panes.iter().find(|o| o.id == nb).and_then(|o| o.pages.pages.iter().find(|p| p.placed.sheet_id == sheet)).map(|p| (p.placed.spec.width, p.placed.spec.height)),
+            Screen::Library => None,
+        };
+        let Some((w, h)) = size else { return };
+        let lines = n0te_core::websource::lines_in_view(&n0te_core::websource::parse_lines(&json), css_w, w, h);
+        let keep = |s: &n0te_core::sheet::Sheet| -> n0te_core::Result<bool> { Ok(s.set_page_source(&src)? | s.set_web_lines(&lines)?) };
+        if crate::mode() == crate::Mode::Tablet {
+            self.edit_kept(nb, sheet, |s| keep(s).map(|_| ()));
+            return;
+        }
+        let Ok(s) = self.lib.load_sheet(nb, sheet) else { return };
+        if keep(&s).unwrap_or(false) {
+            self.store_sheet(nb, sheet, &s);
+        }
+    }
+}
+
 /// The camera that shows page `r` whole with its bar above it (below the top of the view),
 /// in the middle of what is left.
 pub fn whole_page(c: crate::pages::Camera, r: n0te_core::ink::Rect) -> crate::pages::Camera {
@@ -792,6 +827,17 @@ pub fn whole_page(c: crate::pages::Camera, r: n0te_core::ink::Rect) -> crate::pa
     let zoom = ((c.viewport.width - 48.0).max(1.0) / r.width().max(1.0)).min(room_h / r.height().max(1.0)).clamp(crate::pages::MIN_ZOOM, crate::pages::MAX_ZOOM);
     let below = top + ((room_h - r.height() * zoom).max(0.0)) / 2.0;
     crate::pages::Camera { x: r.x0 + r.width() / 2.0 - c.viewport.width / zoom / 2.0, y: r.y0 - below / zoom, zoom, ..c }
+}
+
+/// pkg2 Q: reads what web page `sheet` shows (its title, address, the text in view) off the
+/// UI thread.
+fn read_task(nb: String, sheet: String, v: &WebView, css_w: f32) -> Task<Message> {
+    let (title, url) = (v.title(), v.url());
+    let job = v.script_job(n0te_core::websource::text_script(true));
+    Task::perform(
+        crate::dialogs::off_thread(move || crate::web::fromweb::source_now(&title, &url).map(|src| (src, job().unwrap_or_default(), css_w))),
+        move |r| wm(Msg::Read(nb.clone(), sheet.clone(), r)),
+    )
 }
 
 /// Makes the JPEG of a web page's picture off the UI thread.

@@ -39,6 +39,7 @@ mod webnotes;
 mod webmark;
 mod webshare;
 mod webpage;
+mod websource;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum N0teError {
@@ -831,6 +832,8 @@ pub enum FfiHitKind {
     Heading,
     Pdf,
     Plot,
+    /// What came from the web (a web page's text, a link card).
+    Web,
 }
 
 /// Something found in a notebook: on which sheet (node and sheet id), what kind, its text, where
@@ -1350,6 +1353,7 @@ impl NotebookHandle {
                 HitKind::Heading => FfiHitKind::Heading,
                 HitKind::Pdf => FfiHitKind::Pdf,
                 HitKind::Plot => FfiHitKind::Plot,
+                HitKind::Web => FfiHitKind::Web,
             };
             let mut hits: Vec<FfiSearchHit> = Vec::new();
             let width = if spec.width > 0.0 { spec.width } else { 595.0 };

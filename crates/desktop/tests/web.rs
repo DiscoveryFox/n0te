@@ -351,9 +351,10 @@ fn a_picture_a_cut_out_and_the_link_of_the_page_go_into_the_notes() {
     click_on(&mut h, pane::id("picture"));
     assert!(split_of(&h).web.as_ref().unwrap().tools.is_none());
     assert_eq!(count(&h), before + 1, "a picture of the page on the page in view: {:?}", h.app.status);
+    // (pkg2 Q: a link card by default, a text box with the plain link beside its card.)
     h.message(Message::Web(Msg::LinkToNotes));
-    assert_eq!(h.app.status.as_deref(), Some("Link in den Notizen"));
-    assert_eq!(count(&h), before + 2, "the link as a text box");
+    assert_eq!(h.app.status.as_deref(), Some("Link-Karte in den Notizen"));
+    assert_eq!(count(&h), before + 2, "the link as a card (a text box)");
     // A cut-out: a frame dragged over the page.
     h.message(Message::Web(Msg::Snip(true)));
     let card = h.bounds_of(pane::page_id()).unwrap();

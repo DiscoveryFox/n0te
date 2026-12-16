@@ -155,6 +155,21 @@ class SheetState(val id: String) {
     private var webSnapAt = -1
     private var webSnapIs: uniffi.n0te_ffi.FfiImage? = null
 
+    /** pkg2 Q: the link cards and the things with a source line (core; read again when the sheet changed). */
+    fun cards(): List<uniffi.n0te_ffi.FfiCard> { webRead(); return cardsIs }
+    fun sourceLines(): List<uniffi.n0te_ffi.FfiSourceLine> { webRead(); return linesIs }
+    private fun webRead() {
+        if (webAt == version) return
+        webAt = version
+        val h = handle
+        cardsIs = runCatching { h?.cards() }.getOrNull() ?: emptyList()
+        WebCards.note(cardsIs)
+        linesIs = runCatching { h?.sourceLines() }.getOrNull() ?: emptyList()
+    }
+    private var webAt = -1
+    private var cardsIs: List<uniffi.n0te_ffi.FfiCard> = emptyList()
+    private var linesIs: List<uniffi.n0te_ffi.FfiSourceLine> = emptyList()
+
     /** Something drawn changed: the ink's chunks with changed strokes are recorded anew when they show. */
     fun invalidateNode() {
         version++
@@ -986,6 +1001,54 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
     private fun withEdit(st: SheetState, f: (SheetHandle) -> Unit) {
         if (st.handle != null) dirty += st.id
         withHandle(st, f)
+    }
+
+    // --- pkg2 Q: from the web, with its source (WebSources.kt) ------------------------------------
+
+    /** A picture from the web with its source (one undo step); [then] gets its id. */
+    fun addImageFrom(sheetId: String, blob: String, x: Float, y: Float, w: Float, h: Float, src: uniffi.n0te_ffi.FfiSource, then: (String) -> Unit = {}) {
+        val st = state(sheetId)
+        withEdit(st) { hd ->
+            N0te.background({ hd.addImageFrom(blob, x, y, w, h, src).also { st.images = hd.images() } }) { r ->
+                r.getOrNull()?.let { id -> st.invalidateNode(); pushUndo(sheetId); markDirty(sheetId); onChanged(); then(id) }
+            }
+        }
+    }
+
+    /** A text box from the web (a quote, a card, a plain link: [add] makes it on the handle), one undo step; [then] gets its id. */
+    fun addFromWeb(sheetId: String, add: (SheetHandle) -> String, then: (String) -> Unit = {}) {
+        val st = state(sheetId)
+        withEdit(st) { hd ->
+            N0te.background({ add(hd).let { id -> id to hd.textBoxesWithBody(st.pageWidth) } }) { r ->
+                r.getOrNull()?.let { (id, texts) ->
+                    st.texts = texts
+                    st.invalidateNode(); pushUndo(sheetId); markDirty(sheetId); onChanged(); then(id)
+                }
+            }
+        }
+    }
+
+    /** "Ganze Seite als Seiten" with the web page's source and text (for the "Quellen" and the search). */
+    fun addWholePagesFrom(place: String, plan: uniffi.n0te_ffi.FfiWholePlan, blobs: List<String>, paper: FfiBackground, caption: String, src: uniffi.n0te_ffi.FfiSource?, textJson: String, pxPerCss: Float, then: (Result<List<String>>) -> Unit) {
+        pageEdit({ nb.addWholePagesFrom(place, plan, blobs, paper, caption, src, textJson, pxPerCss) }) { r -> then(r) }
+    }
+
+    /** "Quellen": the notebook's sources (saved first: what was just put in counts). */
+    fun sources(then: (List<uniffi.n0te_ffi.FfiCited>) -> Unit) {
+        flush()
+        N0te.background({ nb.sources() }) { r -> then(r.getOrDefault(emptyList())) }
+    }
+
+    /** "Als Seite einfügen": the sources as a text page at the end (one step of the undo timeline); [then] gets its sheet id. */
+    fun addSourcesPage(then: (Result<String>) -> Unit) {
+        flush()
+        pageEdit({ nb.addSourcesPage() }) { r -> then(r) }
+    }
+
+    /** A live web page's source and the text it shows (no undo step). */
+    fun setWebPage(sheetId: String, src: uniffi.n0te_ffi.FfiSource, textJson: String, viewW: Float, pageW: Float, pageH: Float) {
+        val st = state(sheetId)
+        withEdit(st) { hd -> N0te.background({ hd.setWebPage(src, textJson, viewW, pageW, pageH) }) { r -> if (r.getOrDefault(false)) markDirty(sheetId) } }
     }
 
     // --- live web pages (LivePages) -------------------------------------------------------------

@@ -107,6 +107,10 @@ pub struct Pane {
     pub notebook: super::tabbing::NbInfo,
     /// The pane's own state of pkg2 T: the overview, the Schnellzugriff dialog, a page's file question.
     pub t: super::tabbing::PaneT,
+    // pkg2 Q
+    /// From the page into the notebook: the right click's menu, the selection's chip, a drag
+    /// (fromweb.rs).
+    pub q: super::fromweb::State,
 }
 
 /// How the pane's pages come (Einstellungen › Browser; pkg B).
@@ -275,7 +279,7 @@ impl Pane {
     /// Opens `url` in a new page (cookies and logins kept in `data_dir`, None: kept nowhere).
     pub fn open(url: &str, data_dir: Option<std::path::PathBuf>) -> Pane {
         let opts = Options { data_dir: data_dir.clone(), width: 800, height: 700, scale: 0.0, private: false };
-        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, edit_at: None, kept: String::new(), more: None, list: None, find: None, found_on: String::new(), prefs: Prefs::default(), starred: false, kept_title: String::new(), into: Default::default(), marking: None, mark_look: (MarkKind::Marker, webmark::COLOURS[0]), markers: webmark::Markers::default(), marks_url: url.trim().to_string(), card: std::cell::Cell::new(Rectangle::default()), nb: false, private: false, notebook: Default::default(), t: Default::default() }
+        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, edit_at: None, kept: String::new(), more: None, list: None, find: None, found_on: String::new(), prefs: Prefs::default(), starred: false, kept_title: String::new(), into: Default::default(), marking: None, mark_look: (MarkKind::Marker, webmark::COLOURS[0]), markers: webmark::Markers::default(), marks_url: url.trim().to_string(), card: std::cell::Cell::new(Rectangle::default()), nb: false, private: false, notebook: Default::default(), t: Default::default(), q: Default::default() }
     }
 
     /// The pane with `prefs` (its page and every new tab follow them).
@@ -593,6 +597,9 @@ pub enum Msg {
     Files(super::files::Msg),
     /// A finger swiping in from an edge of the page (None: it let go there or went back).
     Swipe(Option<super::tabbing::Swipe>),
+    // pkg2 Q
+    /// From the page into the notebook: quotes, pictures, link cards, dragging out (fromweb.rs).
+    Q(super::fromweb::Msg),
 }
 
 /// The browser's shortcuts while the page has the keyboard (Ctrl+L, Ctrl+T …).
@@ -738,7 +745,7 @@ pub fn view<'a>(app: &'a App, p: &'a Pane) -> Element<'a, Message> {
         (Ok(_), Some(s)) if no_pictures(p.loaded_at.map(|t| t.elapsed()), s.frame.is_some()) => missing(p, tr("Der Browser dieses Systems gibt kein Bild der Seite").into()),
         (Ok(v), Some(s)) => {
             // A field a guest tapped is theirs: the owner's keyboard stays away.
-            let page = Element::from(Page { view: v, frame: s.frame, cursor: s.cursor, editable: s.editable && v.owners_focus(), marking: p.marking.is_some(), tail: p.tail(), card: &p.card, swipe: p.t.swipe });
+            let page = Element::from(Page { view: v, frame: s.frame, cursor: s.cursor, editable: s.editable && v.owners_focus(), marking: p.marking.is_some(), tail: p.tail(), card: &p.card, swipe: p.t.swipe , chip: p.q.chip.is_some() });
             let page = container(page).id(page_id());
             if p.snip { stack![page, Element::from(Snip { from: None }), snip_hint()].into() } else { page.into() }
         }
@@ -749,6 +756,11 @@ pub fn view<'a>(app: &'a App, p: &'a Pane) -> Element<'a, Message> {
     let card = if p.t.overview { super::tabbing::overview(app, p) } else { card };
     // Photographing the whole page, downloading a PDF: how far (into.rs).
     let card = match super::into::chip(p) {
+        Some(chip) => stack![card, chip].into(),
+        None => card,
+    };
+    // pkg2 Q: the chip at the end of selected text.
+    let card = match super::fromweb::over_page(p) {
         Some(chip) => stack![card, chip].into(),
         None => card,
     };
@@ -1134,8 +1146,8 @@ fn snip_hint<'a>() -> Element<'a, Message> {
 
 /// Over everything: "In die Notizen" while it is open.
 pub fn layer<'a>(p: &'a Pane) -> Element<'a, Message> {
-    // pkg2 T: the Schnellzugriff dialog; a page's file field asking.
-    if let Some(l) = super::tabbing::quick_dialog(p).or_else(|| super::files::ask_layer(p)) {
+    // pkg2 T: the Schnellzugriff dialog; a page's file field asking; pkg2 Q: the right click's menu, what is dragged out of the page.
+    if let Some(l) = super::tabbing::quick_dialog(p).or_else(|| super::files::ask_layer(p)).or_else(|| super::fromweb::layer(p)) {
         return l;
     }
     // "Ganze Seite als Seiten", a PDF's question (into.rs).
@@ -1257,6 +1269,8 @@ struct Page<'a> {
     card: &'a std::cell::Cell<Rectangle>,
     /// A finger swiping in from an edge (pkg2 T): the arrow that grows with it.
     swipe: Option<super::tabbing::Swipe>,
+    /// pkg2 Q: the selection's chip shows (a press or the wheel takes it away).
+    chip: bool,
 }
 
 #[derive(Default)]
@@ -1273,11 +1287,23 @@ struct PageState {
     zoom_wheel: f32,
     /// The finger went down at the left edge (Some(true): back) or the right (forward), pkg2 T.
     edge: Option<bool>,
+    // pkg2 Q
+    /// Where the left button went down on the page (page px).
+    press: Option<(f32, f32)>,
+    /// The mouse left the page with the button down: what was pressed is dragged out.
+    out: bool,
+    /// Text was selected when it went down (dragging it out quotes it).
+    press_sel: bool,
+    /// When the finger on the page went down (held long: the menu, pkg2 Q).
+    finger_at: Option<std::time::Instant>,
 }
 
 /// How near the card's side a finger starts a swipe back / forward, and how far it must come.
 const EDGE: f32 = 24.0;
 pub const SWIPE_GO: f32 = 90.0;
+
+/// A finger held this long without moving opens n0te's menu for what is there (pkg2 Q).
+const HOLD: std::time::Duration = std::time::Duration::from_millis(550);
 
 pub(crate) fn mods(m: keyboard::Modifiers) -> Mods {
     Mods { shift: m.shift(), ctrl: m.control(), alt: m.alt(), meta: m.logo() }
@@ -1388,6 +1414,18 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
                 let (x, y) = Self::at(b, pos);
                 st.pressed = Some(button);
                 send(WebInput::Pointer { phase: Phase::Down, x, y, button, mods: held });
+                // pkg2 Q: a press may start a drag out of the page; the chip goes; a right click
+                // opens n0te's own menu for what is there.
+                if button == Button::Left {
+                    st.press = Some((x, y));
+                    st.press_sel = self.chip;
+                    st.out = false;
+                    if self.chip {
+                        shell.publish(wm(Msg::Q(super::fromweb::Msg::Touched)));
+                    }
+                } else if button == Button::Right && !self.marking {
+                    shell.publish(wm(Msg::Q(super::fromweb::Msg::Context(x, y))));
+                }
                 shell.capture_event();
             }
             Event::Mouse(mouse::Event::ButtonReleased(btn)) => {
@@ -1397,10 +1435,33 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
                     let pos = cursor.position().unwrap_or(b.position());
                     let (x, y) = Self::at(b, pos);
                     send(WebInput::Pointer { phase: Phase::Up, x, y, button, mods: held });
+                    // pkg2 Q: dropped (out of the page), or is text selected now?
+                    if button == Button::Left && !self.marking {
+                        if st.out {
+                            shell.publish(wm(Msg::Q(super::fromweb::Msg::DragDrop(pos))));
+                        } else if b.contains(pos) {
+                            shell.publish(wm(Msg::Q(super::fromweb::Msg::Released)));
+                        }
+                        st.out = false;
+                        st.press = None;
+                    }
                     shell.capture_event();
                 }
             }
             Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                // pkg2 Q: out of the page with the left button down: what was pressed is dragged.
+                if st.pressed == Some(Button::Left)
+                    && !self.marking
+                    && !b.contains(*position)
+                    && let Some((px, py)) = st.press
+                {
+                    if st.out {
+                        shell.publish(wm(Msg::Q(super::fromweb::Msg::DragMove(*position))));
+                    } else {
+                        st.out = true;
+                        shell.publish(wm(Msg::Q(super::fromweb::Msg::DragOut(px, py, st.press_sel, *position))));
+                    }
+                }
                 if st.pressed.is_some() || b.contains(*position) {
                     let (x, y) = Self::at(b, *position);
                     send(WebInput::Pointer { phase: Phase::Move, x, y, button: st.pressed.unwrap_or(Button::None), mods: Mods::NONE });
@@ -1408,6 +1469,9 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
             }
             Event::Mouse(mouse::Event::WheelScrolled { delta }) => {
                 let Some(pos) = cursor.position_over(b) else { return };
+                if self.chip {
+                    shell.publish(wm(Msg::Q(super::fromweb::Msg::Touched)));
+                }
                 let (x, y) = Self::at(b, pos);
                 let (dx, dy) = match delta {
                     mouse::ScrollDelta::Lines { x, y } => (-x * LINE, -y * LINE),
@@ -1424,6 +1488,7 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
                 }
                 if st.finger.is_none() {
                     st.finger = Some((*id, *position, *position, false));
+                    st.finger_at = Some(std::time::Instant::now());
                     self.set_focus(st, true);
                     // From an edge (n0te Tablet): back or forward, not while marking (pkg2 T).
                     st.edge = if self.marking { None } else if position.x - b.x <= EDGE { Some(true) } else if b.x + b.width - position.x <= EDGE { Some(false) } else { None };
@@ -1463,7 +1528,12 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
                     return;
                 }
                 // (Marking: a finger scrolls only, it never clicks.)
-                if !moving && !self.marking {
+                // pkg2 Q: held without moving: n0te's menu for what is there (as a right click).
+                let held = st.finger_at.take().is_some_and(|t| t.elapsed() >= HOLD);
+                if !moving && !self.marking && held {
+                    let (x, y) = Self::at(b, start);
+                    shell.publish(wm(Msg::Q(super::fromweb::Msg::Context(x, y))));
+                } else if !moving && !self.marking {
                     let (x, y) = Self::at(b, start);
                     send(WebInput::Pointer { phase: Phase::Down, x, y, button: Button::Left, mods: Mods::NONE });
                     send(WebInput::Pointer { phase: Phase::Up, x, y, button: Button::Left, mods: Mods::NONE });
@@ -1905,6 +1975,10 @@ impl App {
         if let Msg::Into(m) = m {
             return self.on_into(m);
         }
+        // pkg2 Q
+        if let Msg::Q(m) = m {
+            return self.on_from_web(m);
+        }
         let start = self.browser_start();
         let (engine, home) = (self.settings.web_engine, self.settings.web_home.clone());
         let guests_type = self.settings.web_guests_type;
@@ -1919,12 +1993,12 @@ impl App {
         // What the app does once the pane is let go of.
         let mut say: Option<String> = None;
         let mut out: Option<String> = None;
-        let mut note: Option<String> = None;
+        let mut card: Option<String> = None;
         let mut confirmed = false;
         let mut task = Task::none();
         let mut downloads: Vec<String> = Vec::new();
         match m {
-            Msg::Start | Msg::Into(_) => {}
+            Msg::Start | Msg::Into(_) | Msg::Q(_) => {}
             Msg::Tabs(_) | Msg::Files(_) => {}
             Msg::Swipe(sw) => {
                 // Let go far enough from the edge: back / forward.
@@ -2154,10 +2228,12 @@ impl App {
                 p.snip = false;
                 let frame = view.and_then(|v| v.frame());
                 let part = if let Msg::Snipped(r) = m { Some(r) } else { None };
+                // Where it came from goes with it (pkg2 Q).
+                let src = view.and_then(|v| super::fromweb::source_now(&v.title(), &v.url()));
                 match frame {
                     _ if read_only => say = Some(tr("Nur lesen: hier kommt nichts dazu").into()),
                     None => say = Some(tr("Kein Bild von der Seite möglich").into()),
-                    Some(f) => task = Task::perform(crate::dialogs::off_thread(move || picture(&f, part)), |r| Message::Picture(crate::images::Msg::Ready(vec![r]))),
+                    Some(f) => task = Task::perform(crate::dialogs::off_thread(move || picture(&f, part, src)), |r| Message::Picture(crate::images::Msg::Ready(vec![r]))),
                 }
             }
             Msg::LinkToNotes => {
@@ -2165,7 +2241,8 @@ impl App {
                 if read_only {
                     say = Some(tr("Nur lesen: hier kommt nichts dazu").into());
                 } else {
-                    note = Some(webshare::share_text(&p.title(), &p.url()));
+                    // pkg2 Q: a card (or the plain link) with its source.
+                    card = Some(p.url());
                 }
             }
         }
@@ -2176,8 +2253,8 @@ impl App {
                 self.settings.save();
             }
         }
-        if let Some(n) = note {
-            say = Some(if self.put_text(&n) { tr("Link in den Notizen") } else { tr("Keine Seite im Blick") }.into());
+        if let Some(u) = card {
+            task = Task::batch([task, self.make_card(u, None)]);
         }
         if let Some(u) = out {
             // (Tests have no service and open nothing outside.)
@@ -2465,25 +2542,10 @@ impl App {
         }
         task
     }
-
-    /// `note` as a text box on the page in the middle of the view; false if there is none.
-    fn put_text(&mut self, note: &str) -> bool {
-        let Some(o) = self.pane() else { return false };
-        let c = o.camera;
-        let (cx, cy) = (c.x + c.viewport.width / c.zoom / 2.0, c.y + c.viewport.height / c.zoom / 2.0);
-        let Some(page) = o.pages.sheet_at(cx, cy).or_else(|| o.pages.index_of_number(o.pages.current_number(&c)).map(|i| &o.pages.pages[i].placed)).cloned() else { return false };
-        if page.spec.background == n0te_core::notebook::Background::Text && !page.is_board() {
-            return false;
-        }
-        let w = 280.0f32.min(page.rect.width().max(80.0));
-        let x = (cx - page.rect.x0 - w / 2.0).clamp(0.0, (page.rect.width() - w).max(0.0));
-        let y = (cy - page.rect.y0).clamp(0.0, page.rect.height().max(0.0));
-        self.edit_sheet(&page.sheet_id, |s| s.add_text_box(x, y, w, 14.0, note).map(|_| ()))
-    }
 }
 
 /// A picture of the page (or of `part`, page px in the card) as n0te stores pictures.
-fn picture(f: &Frame, part: Option<Rectangle>) -> Result<crate::images::Prepared, String> {
+fn picture(f: &Frame, part: Option<Rectangle>, source: Option<n0te_core::websource::Source>) -> Result<crate::images::Prepared, String> {
     let s = if f.info.scale > 0.0 { f.info.scale } else { 1.0 };
     let (rgba, w, h) = match part {
         Some(r) => f.crop((r.x * s).max(0.0) as u32, (r.y * s).max(0.0) as u32, (r.width * s) as u32, (r.height * s) as u32).ok_or_else(|| tr("Kein Bild von der Seite möglich").to_string())?,
@@ -2492,7 +2554,7 @@ fn picture(f: &Frame, part: Option<Rectangle>) -> Result<crate::images::Prepared
     let max = crate::images::MAX_SIDE;
     let jpeg = super::encode_jpeg(&rgba, w, h, max, 92).ok_or_else(|| tr("Kein Bild von der Seite möglich").to_string())?;
     let (w, h) = if w > max { (max, ((h as u64 * max as u64) / w as u64).max(1) as u32) } else { (w, h) };
-    Ok(crate::images::Prepared { jpeg, w, h })
+    Ok(crate::images::Prepared { jpeg, w, h, source })
 }
 
 #[cfg(test)]

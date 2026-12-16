@@ -2845,7 +2845,7 @@ impl Inner {
                     // A sheet that changed may carry new images.
                     DocKey::Sheet(sid) => {
                         if let Ok(sheet) = self.lib.load_sheet(&nb, sid) {
-                            self.want_blobs(s, sheet.images().into_iter().map(|i| i.blob));
+                            self.want_blobs(s, sheet.blobs().into_iter());
                         }
                     }
                 }

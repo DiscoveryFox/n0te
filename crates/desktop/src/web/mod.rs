@@ -28,6 +28,7 @@
 //! guest's input goes in with [`WebView::guest_input`] after core's `webshare::for_guest`: it never
 //! counts as the owner's gesture, so links and downloads it causes are asked about ([`Outside`]).
 
+pub mod fromweb;
 pub mod into;
 pub mod pane;
 // pkg2 T: tabs in groups, private tabs, the overview, Schnellzugriff, sync; downloads, uploads.

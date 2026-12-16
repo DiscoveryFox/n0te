@@ -1817,6 +1817,74 @@ class NotebookView(context: Context) : View(context) {
         return true
     }
 
+    // --- pkg2 Q: from the web, with its source (WebSources.kt) ------------------------------------
+
+    /** Where something [w] points wide goes: under screen point ([sx], [sy]) (a drop), else in the middle of the view; null on a text page or without a page. */
+    private fun webSpot(w: Float, sx: Float?, sy: Float?): Triple<Placed, Float, Float>? {
+        val m = model ?: return null
+        val drop = sx != null && sy != null
+        val wx = if (drop) toWorldX(sx!!) else toWorldX(width / 2f)
+        val wy = if (drop) toWorldY(sy!!) else toWorldY(height / 2f)
+        val p = (if (drop) board ?: m.placed.firstOrNull { it.rect.contains(wx, wy) } else null) ?: focusedSheet() ?: return null
+        if (p.spec.background == uniffi.n0te_ffi.FfiBackground.TEXT) return null
+        var x = wx - p.rect.left - if (drop) 0f else w / 2
+        var y = wy - p.rect.top
+        if (!p.isBoard) {
+            x = x.coerceIn(0f, (p.rect.width() - w).coerceAtLeast(0f))
+            y = y.coerceIn(0f, (p.rect.height() - 40f).coerceAtLeast(0f))
+        }
+        return Triple(p, x, y)
+    }
+
+    /** A quote from a web page as a text box with its source; false without a page for it. */
+    fun insertQuote(text: String, src: uniffi.n0te_ffi.FfiSource, sx: Float? = null, sy: Float? = null): Boolean {
+        val m = model ?: return false
+        val w = 300f
+        val (p, x, y) = webSpot(w, sx, sy) ?: return false
+        m.addFromWeb(p.sheetId, { h -> h.addQuote(x, y, w, 12f, text, src) }) { invalidate() }
+        return true
+    }
+
+    /** A link card with its source; false without a page for it. */
+    fun insertCard(info: uniffi.n0te_ffi.FfiCardInfo, src: uniffi.n0te_ffi.FfiSource, sx: Float? = null, sy: Float? = null): Boolean {
+        val m = model ?: return false
+        val w = uniffi.n0te_ffi.linkCardWidth()
+        val (p, x, y) = webSpot(w, sx, sy) ?: return false
+        m.addFromWeb(p.sheetId, { h -> h.addCard(x, y, w, uniffi.n0te_ffi.linkCardSize(), info, src) }) { invalidate() }
+        return true
+    }
+
+    /** A link as plain text (cards off) with its source (no line under it); false without a page. */
+    fun insertLinkText(text: String, src: uniffi.n0te_ffi.FfiSource, sx: Float? = null, sy: Float? = null): Boolean {
+        val m = model ?: return false
+        val w = 300f
+        val (p, x, y) = webSpot(w, sx, sy) ?: return false
+        m.addFromWeb(p.sheetId, { h -> h.addLinkText(x, y, w, 12f, text, src) }) { invalidate() }
+        return true
+    }
+
+    /** A picture from the web (stored blob, pixel size) with its source, at most 60 % of the page, selected (ready to move). */
+    fun insertWebImage(blob: String, pxW: Int, pxH: Int, src: uniffi.n0te_ffi.FfiSource, sx: Float? = null, sy: Float? = null): Boolean {
+        val m = model ?: return false
+        val drop = sx != null && sy != null
+        val p = (if (drop) { val wx = toWorldX(sx!!); val wy = toWorldY(sy!!); board ?: m.placed.firstOrNull { it.rect.contains(wx, wy) } } else null) ?: focusedSheet() ?: return false
+        if (p.spec.background == uniffi.n0te_ffi.FfiBackground.TEXT) return false
+        val w0 = pxW / 2f; val h0 = pxH / 2f
+        val k = minOf(1f, p.rect.width() * 0.6f / w0, if (p.isBoard) 1f else p.rect.height() * 0.6f / h0)
+        val w = w0 * k; val h = h0 * k
+        val cx = (if (drop) toWorldX(sx!!) else toWorldX(width / 2f)).coerceIn(p.rect.left, p.rect.right) - p.rect.left
+        val cy = (if (drop) toWorldY(sy!!) else toWorldY(height / 2f)).coerceIn(p.rect.top, p.rect.bottom) - p.rect.top
+        val x = if (p.isBoard) cx - w / 2 else (cx - w / 2).coerceIn(0f, (p.rect.width() - w).coerceAtLeast(0f))
+        val y = if (p.isBoard) cy - h / 2 else (cy - h / 2).coerceIn(0f, (p.rect.height() - h).coerceAtLeast(0f))
+        m.addImageFrom(p.sheetId, blob, x, y, w, h, src) { id ->
+            selection = Selection(p.sheetId, setOf(id), RectF(x, y, x + w, y + h))
+            selDx = 0f; selDy = 0f; selScale = 1f
+            listener?.onSelectionChanged(selection)
+            invalidate()
+        }
+        return true
+    }
+
     /** A picked picture (stored blob, pixel size): onto the page in view, about 2 px per point. */
     fun insertImage(blob: String, pxW: Int, pxH: Int) {
         val p = focusedSheet() ?: return
@@ -1857,7 +1925,9 @@ class NotebookView(context: Context) : View(context) {
             }
             c.scale(s, s)
             c.translate(-r.left, -r.top)
+            WebCards.draw(c, st.cards())
             for (im in st.images) drawBox(c, im)
+            SourceLines.draw(c, st)
             for (stroke in st.strokes) if (RectF.intersects(stroke.bounds, r)) drawStroke(c, stroke)
             TextBoxes.draw(c, st.texts)
             // "Als Bild": the picture goes to the caller, not to the clipboard.
@@ -1937,6 +2007,7 @@ class NotebookView(context: Context) : View(context) {
 
     /** A page's images (under the ink); ones being moved are drawn with the selection. */
     private fun drawImages(c: Canvas, p: Placed, st: SheetState) {
+        drawFromWeb(c, p, st)
         if (st.images.isEmpty()) return
         c.save()
         c.translate(p.rect.left, p.rect.top)
@@ -1951,6 +2022,17 @@ class NotebookView(context: Context) : View(context) {
             else c.drawRect(dst, shadowPaint) // still arriving (sync)
             if (im.angle != 0f) c.restore()
         }
+        c.restore()
+    }
+
+    /** pkg2 Q: a page's link cards and the lines under things from the web (under the ink, as pictures; WebSources.kt). */
+    private fun drawFromWeb(c: Canvas, p: Placed, st: SheetState) {
+        val cards = st.cards()
+        if (cards.isEmpty() && st.sourceLines().isEmpty()) return
+        c.save()
+        c.translate(p.rect.left, p.rect.top)
+        WebCards.draw(c, cards, st.floating)
+        SourceLines.draw(c, st, st.floating)
         c.restore()
     }
 
@@ -2417,7 +2499,11 @@ class NotebookView(context: Context) : View(context) {
                 c.translate(p.rect.left, p.rect.top)
                 // A picture not decoded yet: this one is drawn again once it is ([thumbMissed]).
                 st.webSnap()?.let { if (Images.get(it.blob) == null) thumbMissed = true; drawBox(c, it) }
+                // pkg2 Q: link cards and source lines too.
+                for (k in st.cards()) if (k.info.blob.isNotEmpty() && Images.get(k.info.blob) == null) thumbMissed = true
+                WebCards.draw(c, st.cards())
                 for (im in st.images) { if (im.plot == null && Images.get(im.blob) == null) thumbMissed = true; drawBox(c, im) }
+                SourceLines.draw(c, st)
                 drawStrokes(c, st, picture = true)
                 c.restore()
             }
@@ -3548,6 +3634,7 @@ class NotebookView(context: Context) : View(context) {
         for (t in st.texts) if (t.id in ids) TextBoxes.upright(t).let { r -> outline(uniffi.n0te_ffi.turnedCorners(r.left, r.top, r.width(), r.height(), t.angle, false)) }
         for (s in st.strokes) if (s.id in ids) c.drawPath(s.path, haloPaint)
         if (st.floating.isNotEmpty()) {
+            WebCards.draw(c, st.cards().filter { it.id in st.floating })
             TextBoxes.draw(c, st.texts.filter { it.id in st.floating })
             for (t in st.tapes) if (t.id in st.floating) Tapes.draw(c, t, tapeOpen(t.id))
             for (s in st.strokes) if (s.id in st.floating) drawStroke(c, s)
@@ -4783,6 +4870,8 @@ class NotebookView(context: Context) : View(context) {
         val p = board ?: m.placed.firstOrNull { it.rect.contains(wx, wy) } ?: return false
         // A web address in a text box (or a text page's text): opens like a link in a PDF.
         textAt(p, wx - p.rect.left, wy - p.rect.top)?.let { b -> TextBoxes.local(b, wx - p.rect.left, wy - p.rect.top).let { (lx, ly) -> TextBoxes.linkAt(b, lx, ly) } }?.let { return openUri(it) }
+        // pkg2 Q: the line under a picture or a quote from the web opens its page.
+        m.sheets[p.sheetId]?.let { st -> SourceLines.at(st, wx - p.rect.left, wy - p.rect.top) }?.let { return openUri(it) }
         val blob = p.spec.pdfBlob ?: return false
         val page = p.spec.pdfPage.toInt()
         // On the PDF page as printed (a turned page turned back, inserted space left out).
@@ -4819,6 +4908,9 @@ class NotebookView(context: Context) : View(context) {
     }
 
     /** A web (or mail) address followed from a PDF or a text box: beside in n0te, else its app. */
+    /** pkg2 Q: a link card tapped with the text tool opens its link (as a tap on a link does). */
+    fun openLink(uri: String) { openUri(uri) }
+
     private fun openUri(uri: String): Boolean {
         val lower = uri.lowercase()
         // Only web and mail links leave n0te.

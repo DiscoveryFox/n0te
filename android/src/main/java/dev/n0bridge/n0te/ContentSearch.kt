@@ -84,6 +84,7 @@ class ContentSearch {
             FfiHitKind.HEADING -> Glyph.HEADING
             FfiHitKind.PDF -> Glyph.PDF
             FfiHitKind.PLOT -> Glyph.PLOT
+            FfiHitKind.WEB -> Glyph.GLOBE
         }
     }
 }

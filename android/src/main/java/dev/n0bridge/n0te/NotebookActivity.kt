@@ -704,6 +704,8 @@ class NotebookActivity : ComponentActivity() {
             true
         }
         w.onDownload = { a -> downloadFile(a) }
+        // pkg2 Q: selected text into the notebook as a quote.
+        w.onQuote = { t -> webQuote(t) }
         w.slot = 1
         w.background(Ui.Black.toArgb())
         // Off to the side until the slide moves it in (no flash of it in place first).
@@ -1031,6 +1033,8 @@ class NotebookActivity : ComponentActivity() {
     private fun captureToNotes(w: WebPane, part: android.graphics.Rect? = null) {
         val p = act
         if (p.readOnly) { p.flash("Nur lesen: hier kommt nichts dazu"); return }
+        // pkg2 Q: where it came from goes with it.
+        val source = uniffi.n0te_ffi.webSourceNow(w.title, w.url)
         w.capture(window, part) { bmp ->
             if (bmp == null) { p.flash("Kein Bild von der Seite möglich"); return@capture }
             N0te.background({
@@ -1042,17 +1046,84 @@ class NotebookActivity : ComponentActivity() {
                 val img = r.getOrNull()
                 if (img == null) { p.flash("Das Bild ließ sich nicht speichern"); return@background }
                 tool = NotebookView.Tool.LASSO; applyTools()
-                p.view.insertImage(img.first, img.second, img.third)
+                if (source != null) p.view.insertWebImage(img.first, img.second, img.third, source) else p.view.insertImage(img.first, img.second, img.third)
                 p.flash(if (part == null) "Bildschirmfoto in den Notizen · verschieben, wohin es soll" else "Ausschnitt in den Notizen · verschieben, wohin es soll")
             }
         }
     }
 
-    /** The page's title and address as a text box on the notebook's page in view. */
-    private fun linkToNotes(w: WebPane) {
+    /** The page's link into the notes: a card (pkg2 Q), with cards off its title and address as text. */
+    private fun linkToNotes(w: WebPane) = webLinkIn(w.url)
+
+    // --- pkg2 Q: from the web into the notebook, with its source (WebSources.kt) ------------------
+
+    /**
+     * A link into the notes, at screen point [at] of the notebook (a drop) or on the page in view:
+     * a card — its words from the page when it is the page shown, else from its own server, its
+     * picture — or, with cards off, the plain link (its source kept).
+     */
+    private fun webLinkIn(url: String, at: android.graphics.PointF? = null, into: Pane? = null) {
+        val p = into ?: act
+        if (p.readOnly) { p.flash("Nur lesen: hier kommt nichts dazu"); return }
+        if (!WebLinks.isWeb(url)) return
+        val w = web
+        val shown = w?.takeIf { it.url.trimEnd('/') == url.trim().trimEnd('/') }
+        if (!Settings.webCards) {
+            val title = shown?.title ?: ""
+            val src = uniffi.n0te_ffi.webSourceNow(title, url) ?: return
+            p.flash(if (p.view.insertLinkText(WebLinks.text(title, url), src, at?.x, at?.y)) "Link in den Notizen" else "Keine Seite im Blick")
+            return
+        }
+        p.flash("Link-Karte wird gemacht …")
+        val referer = w?.url
+        fun go(dom: String?) {
+            WebFetch.offMain({ WebFetch.card(url, dom, referer) }) { r ->
+                val info = r.getOrNull() ?: return@offMain p.flash("Link nicht eingefügt")
+                val src = uniffi.n0te_ffi.webSourceNow(info.title, info.url) ?: return@offMain
+                p.flash(if (p.view.insertCard(info, src, at?.x, at?.y)) "Link-Karte in den Notizen" else "Keine Seite im Blick")
+            }
+        }
+        if (shown != null) shown.web.evaluateJavascript(uniffi.n0te_ffi.linkCardJs()) { json -> go(json) } else go(null)
+    }
+
+    /** Selected text from the page as a quote with its source (at a drop point or the page in view). */
+    private fun webQuote(text: String, at: android.graphics.PointF? = null, into: Pane? = null) {
+        val p = into ?: act
+        if (p.readOnly) { p.flash("Nur lesen: hier kommt nichts dazu"); return }
+        val w = web
+        val src = w?.let { uniffi.n0te_ffi.webSourceNow(it.title, it.url) }
+        val ok = if (src != null) p.view.insertQuote(text, src, at?.x, at?.y) else p.view.insertText(text)
+        p.flash(if (ok) "Zitat in den Notizen" else "Keine Seite im Blick")
+    }
+
+    /**
+     * "Bild ins Notizbuch": the picture at [src] in full size — downloaded with the page's cookies,
+     * read from a `data:` address, else drawn by the page itself ((x, y): where it was held, view px).
+     */
+    private fun webPicture(src: String, x: Float = -1f, y: Float = -1f, at: android.graphics.PointF? = null) {
         val p = act
         if (p.readOnly) { p.flash("Nur lesen: hier kommt nichts dazu"); return }
-        if (p.view.insertText(WebLinks.text(w.title, w.url))) p.flash("Link in den Notizen") else p.flash("Keine Seite im Blick")
+        val w = web ?: return
+        val source = uniffi.n0te_ffi.webSourceNow(w.title, w.url) ?: return
+        val ua = w.web.settings.userAgentString
+        val referer = w.url
+        fun put(img: Triple<String, Int, Int>) {
+            tool = NotebookView.Tool.LASSO; applyTools()
+            p.flash(if (p.view.insertWebImage(img.first, img.second, img.third, source, at?.x, at?.y)) "Bild in den Notizen · verschieben, wohin es soll" else "Keine Seite im Blick")
+        }
+        p.flash("Bild wird geladen …")
+        WebFetch.offMain({ WebFetch.picture(src, referer, ua)?.let { (jpeg, iw, ih) -> Triple(N0te.library.putBlob(jpeg), iw, ih) } }) { r ->
+            r.getOrNull()?.let { return@offMain put(it) }
+            // What n0te can't download or read (blob:, SVG, a server that says no): drawn by the page.
+            @Suppress("DEPRECATION") val k = w.web.scale.takeIf { it > 0f } ?: 1f
+            w.web.evaluateJavascript(WebFetch.drawScript(if (x < 0) -1f else x / k, if (y < 0) -1f else y / k, src)) { json ->
+                val bytes = WebFetch.dataBytes(WebSelect.decode(json))
+                if (bytes == null) { p.flash("Das Bild lässt sich nicht lesen"); return@evaluateJavascript }
+                WebFetch.offMain({ Images.prepare(bytes)?.let { (jpeg, iw, ih) -> Triple(N0te.library.putBlob(jpeg), iw, ih) } }) { r2 ->
+                    r2.getOrNull()?.let { put(it) } ?: p.flash("Das Bild lässt sich nicht lesen")
+                }
+            }
+        }
     }
 
     /** "Ganze Seite als Seiten": the dialog, the pages going after the page in view at first. */
@@ -1075,9 +1146,11 @@ class NotebookActivity : ComponentActivity() {
         webInto.busy = busy
         webInto.progress = 0f
         val caption = WebLinks.text(w.title, w.url)
+        // pkg2 Q: with where it came from and its text (the "Quellen", the search).
+        val source = uniffi.n0te_ffi.webSourceNow(w.title, w.url)
         WebInto.captureWhole(w, window, c.format, { webInto.progress = it }, busy.stop) { r ->
             r.onSuccess { pics ->
-                m.addWholePages(c.place, pics.plan, pics.blobs, c.paper, caption) { res ->
+                m.addWholePagesFrom(c.place, pics.plan, pics.blobs, c.paper, caption, source, pics.text, pics.pxPerCss) { res ->
                     webInto.busy = null
                     res.onSuccess { ids -> p.flash(WebInto.insertedText(ids.size, pics.plan.cut)); ids.firstOrNull()?.let { p.view.showPage(it) } }
                         .onFailure { p.flash("Nicht eingefügt: ${it.message}") }
@@ -1516,20 +1589,23 @@ class NotebookActivity : ComponentActivity() {
                 properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
                 N0teType {
                     Column(Modifier.width(280.dp).panel().padding(vertical = 8.dp)) {
-                        Text(uniffi.n0te_ffi.webShownFull(m.url), color = Ui.Muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                        Text(uniffi.n0te_ffi.webShownFull(m.url.ifEmpty { m.image?.takeIf { WebLinks.isWeb(it) } ?: "" }), color = Ui.Muted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                         @Composable
                         fun Item(g: Glyph, title: String, onClick: () -> Unit) =
                             Row(Modifier.fillMaxWidth().clickable { w.linkMenu = null; onClick() }.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
                                 GlyphIcon(g, Ui.Chalk, 20.dp)
                                 Text(title, color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.padding(start = 14.dp))
                             }
-                        Item(Glyph.PLUS, "In neuem Tab öffnen") { if (w.newTab(m.url) == null) act.flash("Höchstens ${WebPane.MAX_TABS} Tabs") }
-                        Item(Glyph.COPY, "Link kopieren") {
+                        // pkg2 Q: a picture, a link into the notebook.
+                        m.image?.let { src -> Item(Glyph.PICTURE, "Bild ins Notizbuch") { webPicture(src, m.x, m.y) } }
+                        if (m.url.isNotEmpty()) Item(Glyph.LINK, if (Settings.webCards) "Als Karte ins Notizbuch" else "Link ins Notizbuch") { webLinkIn(m.url) }
+                        if (m.url.isNotEmpty()) Item(Glyph.PLUS, "In neuem Tab öffnen") { if (w.newTab(m.url) == null) act.flash("Höchstens ${WebPane.MAX_TABS} Tabs") }
+                        if (m.url.isNotEmpty()) Item(Glyph.COPY, "Link kopieren") {
                             val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                             cm.setPrimaryClip(android.content.ClipData.newPlainText(m.url, m.url))
                             act.flash("Link kopiert")
                         }
-                        Item(Glyph.SHARE, "Link teilen") {
+                        if (m.url.isNotEmpty()) Item(Glyph.SHARE, "Link teilen") {
                             val send = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, m.url) }
                             runCatching { startActivity(Intent.createChooser(send, "Link teilen")) }.onFailure { act.flash("Teilen geht hier nicht") }
                         }
@@ -2587,6 +2663,8 @@ class NotebookActivity : ComponentActivity() {
             }
             when {
                 p.spec.background == FfiBackground.TEXT -> setDrawOnTextPages(false, focus = true)
+                // pkg2 Q: a link card isn't typed into: it opens its link.
+                boxId != null && WebCards.of(boxId) != null -> WebCards.of(boxId)?.let { view.openLink(it.info.url) }
                 boxId != null -> attachInline(p.sheetId, boxId, focus = true)
                 else -> {
                     val w = (p.rect.width() - x - 36f).coerceIn(90f, 340f)
@@ -2864,6 +2942,20 @@ class NotebookActivity : ComponentActivity() {
          * Whether the system clipboard holds a picture, from its description only: reading the clip
          * itself (on every menu shown) made Android tell "n0te hat aus der Zwischenablage eingefügt".
          */
+        /** pkg2 Q: whether the system clipboard holds text (from its description only, as [clipHasImage]). */
+        fun clipHasText(): Boolean = runCatching {
+            (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClipDescription?.hasMimeType(android.content.ClipDescription.MIMETYPE_TEXT_PLAIN) == true
+        }.getOrDefault(false)
+
+        /** pkg2 Q: a web address on the system clipboard as a link card on the page in view. */
+        fun pasteLink() {
+            val t = runCatching { (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.text?.toString() }.getOrNull()
+            when (val w = WebDrop.of(t)) {
+                is WebDrop.What.Card -> webLinkIn(w.url, null, this)
+                else -> flash("Kein Link in der Zwischenablage")
+            }
+        }
+
         fun clipHasImage(): Boolean = runCatching {
             val desc = (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClipDescription ?: return false
             (0 until desc.mimeTypeCount).any { desc.getMimeType(it).startsWith("image/") }
@@ -2969,7 +3061,8 @@ class NotebookActivity : ComponentActivity() {
         var dropHint by mutableStateOf(false)
 
         fun acceptsDrag(d: android.content.ClipDescription?): Boolean =
-            d != null && (0 until d.mimeTypeCount).any { val t = d.getMimeType(it); t.startsWith("image/") || t == "application/pdf" || t == "text/uri-list" || t == android.content.ClipDescription.MIMETYPE_TEXT_URILIST }
+            // pkg2 Q: links and text too (from the browser beside: cards and quotes).
+            d != null && (0 until d.mimeTypeCount).any { val t = d.getMimeType(it); t.startsWith("image/") || t == "application/pdf" || t == "text/uri-list" || t == android.content.ClipDescription.MIMETYPE_TEXT_URILIST || t.startsWith("text/") }
 
         val dragListener = android.view.View.OnDragListener { _, e ->
             when (e.action) {
@@ -2982,7 +3075,19 @@ class NotebookActivity : ComponentActivity() {
                     runCatching { requestDragAndDropPermissions(e) }
                     val clip = e.clipData
                     val uris = (0 until (clip?.itemCount ?: 0)).mapNotNull { clip?.getItemAt(it)?.uri }
-                    if (uris.isEmpty()) false else { insertPictures(uris, android.graphics.PointF(e.x, e.y)); true }
+                    // pkg2 Q: a web link becomes a card, text a quote (its source: the page beside).
+                    val files = uris.filter { !WebLinks.isWeb(it.toString()) }
+                    val at = android.graphics.PointF(e.x, e.y)
+                    if (files.isNotEmpty()) { insertPictures(files, at); true }
+                    else {
+                        val item = clip?.takeIf { it.itemCount > 0 }?.getItemAt(0)
+                        val text = uris.firstOrNull()?.toString() ?: item?.text?.toString() ?: item?.htmlText?.let { android.text.Html.fromHtml(it, android.text.Html.FROM_HTML_MODE_COMPACT).toString() }
+                        when (val w = WebDrop.of(text)) {
+                            is WebDrop.What.Card -> { webLinkIn(w.url, at, this); true }
+                            is WebDrop.What.Quote -> { webQuote(w.text, at, this); true }
+                            else -> false
+                        }
+                    }
                 }
                 else -> true
             }
@@ -3770,6 +3875,22 @@ class NotebookActivity : ComponentActivity() {
             toText?.let { ToTextDialog(it) }
             pagePicker?.let { PagePicker(it) }
             if (guestsOpen) GuestsDialog()
+            // pkg2 Q: the notebook's sources.
+            quellen?.let { list ->
+                QuellenDialog(list, onOpen = { u -> quellen = null; view.openLink(u) }, onCopy = {
+                    val m = model ?: return@QuellenDialog
+                    N0te.background({ m.nb.sourcesText() }) { r ->
+                        r.getOrNull()?.let { t ->
+                            (getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("Quellen", t))
+                            flash("Quellen kopiert")
+                        }
+                    }
+                }, onPage = {
+                    quellen = null
+                    if (readOnly) { flash("Nur lesen: hier kommt nichts dazu"); return@QuellenDialog }
+                    model?.addSourcesPage { r -> r.onSuccess { id -> view.showPage(id); flash("Quellen als Seite eingefügt") }.onFailure { flash("Nicht eingefügt: ${it.message}") } }
+                }, onClose = { quellen = null })
+            }
             sizeWarning?.let { (o, apply) -> SizeWarning(o, apply) }
             boardPages?.let { (node, sheet) ->
                 BoardPagesDialog({ w, h, done -> model?.boardPlan(sheet, w, h, done) }, { boardPages = null }) { w, h, bg, spacing -> boardPages = null; convertBoard(node, sheet, w, h, bg, spacing) }
@@ -3882,6 +4003,7 @@ class NotebookActivity : ComponentActivity() {
                 Section("Einfügen")
                 val clipImage = N0te.clip?.image != null
                 val sysImage = remember { clipHasImage() }
+                val sysText = remember { clipHasText() }
                 TileRows(buildList {
                     add(Triple(Glyph.PICTURE, "Bild") { menu = null; pickFor = this@Pane; pickImage.launch("image/*") })
                     add(Triple(Glyph.PDF, "PDF") { addPage("pdf") })
@@ -3894,6 +4016,8 @@ class NotebookActivity : ComponentActivity() {
                     else if (clipImage) add(Triple(Glyph.CUT, "Ausschnitt") { menu = null; view.paste() })
                     else if (N0te.clip != null) add(Triple(Glyph.PASTE, "Einfügen") { menu = null; view.paste() })
                     if (sysImage) add(Triple(Glyph.PASTE, "Zwischenabl.") { menu = null; pasteSystemImage() })
+                    // pkg2 Q: a web address copied: a link card.
+                    if (!sysImage && sysText && !readOnly) add(Triple(Glyph.LINK, "Link") { menu = null; pasteLink() })
                     // A web page beside the notebook, at the search's page, the address bar ready.
                     add(Triple(Glyph.GLOBE, "Browser") { startBrowser(this@Pane) })
                     // A live web page as a page of the notebook (LivePages).
@@ -4002,6 +4126,14 @@ class NotebookActivity : ComponentActivity() {
                                 Text("Ein Link, direkt von diesem Gerät, ohne Server", color = Ui.Muted, fontSize = 12.sp)
                             }
                             Btn("Gäste …") { menu = null; guestsOpen = true }
+                        }
+                        // pkg2 Q
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text("Quellen", color = Ui.Chalk, fontSize = 15.sp)
+                                Text("Woher Bilder, Zitate, Links und Seiten aus dem Web stammen", color = Ui.Muted, fontSize = 12.sp)
+                            }
+                            Btn("Quellen …") { menu = null; model?.sources { quellen = it } }
                         }
                     }
                 }
@@ -5744,7 +5876,7 @@ class NotebookActivity : ComponentActivity() {
                             }
                             Row(Modifier.fillMaxWidth().clickable { showHit(h) }.padding(start = 26.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically) {
-                                val g = when (h.kind) { uniffi.n0te_ffi.FfiHitKind.HEADING -> Glyph.HEADING; uniffi.n0te_ffi.FfiHitKind.PDF -> Glyph.PDF; uniffi.n0te_ffi.FfiHitKind.TEXT -> Glyph.TEXT; uniffi.n0te_ffi.FfiHitKind.PLOT -> Glyph.PLOT; else -> Glyph.PEN }
+                                val g = when (h.kind) { uniffi.n0te_ffi.FfiHitKind.HEADING -> Glyph.HEADING; uniffi.n0te_ffi.FfiHitKind.PDF -> Glyph.PDF; uniffi.n0te_ffi.FfiHitKind.TEXT -> Glyph.TEXT; uniffi.n0te_ffi.FfiHitKind.PLOT -> Glyph.PLOT; uniffi.n0te_ffi.FfiHitKind.WEB -> Glyph.GLOBE; else -> Glyph.PEN }
                                 GlyphIcon(g, Ui.Muted, 15.dp)
                                 Spacer(Modifier.width(8.dp))
                                 Text(highlighted(h.text, query), color = Ui.Chalk, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -6683,6 +6815,8 @@ class NotebookActivity : ComponentActivity() {
         /** Which page each guest looks at (from their presence). */
         var guestPages by mutableStateOf<Map<String, String>>(emptyMap())
         var guestsOpen by mutableStateOf(false)
+        /** pkg2 Q: the "Quellen" dialog with the notebook's sources. */
+        var quellen by mutableStateOf<List<uniffi.n0te_ffi.FfiCited>?>(null)
 
         fun applyReadOnly() {
             val id = nbId

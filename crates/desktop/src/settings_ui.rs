@@ -145,6 +145,9 @@ pub enum Msg {
     WebSyncHistory(bool),
     /// A Schnellzugriff tile out (its key).
     WebUnpin(String),
+    // pkg2 Q
+    WebSources(bool),
+    WebCards(bool),
 }
 
 /// The scrolling column of the open section.
@@ -277,6 +280,12 @@ fn web_update(app: &mut App, m: Msg) -> Task<Message> {
                 app.browse.dirty = true;
             }
         }
+        // pkg2 Q
+        Msg::WebSources(on) => {
+            app.settings.web_sources = on;
+            crate::settings::WEB_SOURCES.store(on, std::sync::atomic::Ordering::Relaxed);
+        }
+        Msg::WebCards(on) => app.settings.web_cards = on,
         Msg::WebClear(what) => {
             app.settings_page.web_clear = what;
             return Task::none();
@@ -736,6 +745,15 @@ fn browser(app: &App) -> Vec<Element<'_, Message>> {
                 toggle(tr("Webseiten dunkel"), Some(dark_note), st.web_dark, msg(Msg::WebDark(!st.web_dark))),
                 toggle(tr("Tabs wiederherstellen"), Some(tr("„+ → Browser“ öffnet die Tabs von zuletzt")), st.web_restore, msg(Msg::WebRestore(!st.web_restore))),
                 toggle(tr("Gäste dürfen tippen"), Some(tr("So beginnt das Teilen einer Seite: Gäste mit Schreibrecht tippen in Felder der Seite")), st.web_guests_type, msg(Msg::WebGuestsType(!st.web_guests_type))),
+            ],
+        ),
+        // pkg2 Q
+        card(
+            tr("In die Notizen"),
+            Some(tr("Was aus dem Browser ins Notizbuch kommt")),
+            column![
+                toggle(tr("Quelle unter Eingefügtem zeigen"), Some(tr("Titel, Adresse und Datum klein unter Bildern und Zitaten aus dem Web (auch im PDF); gemerkt wird die Quelle immer")), st.web_sources, msg(Msg::WebSources(!st.web_sources))),
+                toggle(tr("Links als Karte einfügen"), Some(tr("Mit Titel, Beschreibung und Bild der Seite; dafür lädt n0te die Seite direkt von ihrem Server")), st.web_cards, msg(Msg::WebCards(!st.web_cards))),
             ],
         ),
         card(tr("Daten"), Some(tr("Lesezeichen und Zoom bleiben")), data),

@@ -56,6 +56,7 @@ pub mod updater;
 pub mod web;
 pub mod webcam;
 pub mod webpages;
+pub mod webcards;
 pub mod widgets;
 
 pub use app::{App, Message};

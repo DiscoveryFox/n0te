@@ -129,6 +129,9 @@ class WebTab(context: Context, url: String, private val pane: WebPane, val priva
             super.onOverScrolled(scrollX, scrollY, clampedX, clampedY)
             if (clampedY && scrollY == 0) pane.overTop = true
         }
+        // pkg2 Q: selected text offers "Ins Notizbuch" (WebSelect).
+        override fun startActionMode(callback: android.view.ActionMode.Callback?, type: Int): android.view.ActionMode? =
+            super.startActionMode(callback?.let { WebSelect.wrap(it, this, pane) }, type)
     }.apply {
         // A private tab: a WebView profile of its own (cookies, storage, cache apart; gone when the last one closes).
         if (private) PrivateWeb.use(this)
@@ -417,6 +420,8 @@ class WebPane(private val context: Context, url: String, private val outside: (U
         }
     }
     private var askedDownload: DownloadAsk? = null
+    /** pkg2 Q: text selected on the page goes into the notebook as a quote (set by the activity). */
+    var onQuote: (String) -> Unit = {}
 
     // What the bar shows: the tab shown's.
     val title: String get() = current.title
@@ -504,8 +509,8 @@ class WebPane(private val context: Context, url: String, private val outside: (U
 
     fun findNext(forward: Boolean) = current.web.findNext(forward)
 
-    /** A long press on a link: [url] and where (px in the page view). */
-    data class LinkMenu(val url: String, val x: Float, val y: Float)
+    /** A long press on a link: [url] and where (px in the page view); pkg2 Q: on a picture, its address [image] ([url] "" without a link). */
+    data class LinkMenu(val url: String, val x: Float, val y: Float, val image: String? = null)
     var linkMenu by mutableStateOf<LinkMenu?>(null)
     /** Where the page was last pressed (px in the page view). */
     internal var touchAt = 0f to 0f
@@ -517,12 +522,15 @@ class WebPane(private val context: Context, url: String, private val outside: (U
         val (x, y) = touchAt
         return when (r.type) {
             WebView.HitTestResult.SRC_ANCHOR_TYPE -> r.extra?.takeIf { WebLinks.isWeb(it) }?.let { linkMenu = LinkMenu(it, x, y); true } ?: false
-            // A picture in a link: its address comes asynchronously.
+            // A picture in a link: its address comes asynchronously (pkg2 Q: the picture's too).
             WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
-                val h = Handler(Looper.getMainLooper()) { m -> m.data.getString("url")?.takeIf { WebLinks.isWeb(it) }?.let { linkMenu = LinkMenu(it, x, y) }; true }
+                val src = r.extra
+                val h = Handler(Looper.getMainLooper()) { m -> m.data.getString("url")?.takeIf { WebLinks.isWeb(it) }?.let { linkMenu = LinkMenu(it, x, y, src) }; true }
                 v.requestFocusNodeHref(h.obtainMessage())
                 true
             }
+            // pkg2 Q: a picture: "Bild ins Notizbuch".
+            WebView.HitTestResult.IMAGE_TYPE -> r.extra?.takeIf { it.isNotBlank() }?.let { linkMenu = LinkMenu("", x, y, it); true } ?: false
             else -> false
         }
     }

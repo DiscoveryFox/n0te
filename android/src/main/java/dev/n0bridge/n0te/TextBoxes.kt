@@ -32,7 +32,8 @@ object TextBoxes {
 
     fun draw(c: Canvas, boxes: List<FfiTextBox>, skip: String? = null, skipAll: Set<String> = emptySet()) {
         for (b in boxes) {
-            if (b.id == skip || b.id in skipAll) continue
+            // (A link card is drawn as a card: WebCards.)
+            if (b.id == skip || b.id in skipAll || WebCards.isCard(b.id)) continue
             val layout = layout(b)
             c.save()
             c.translate(b.x, b.y)
@@ -45,6 +46,8 @@ object TextBoxes {
 
     /** The upright box on its sheet (an empty box keeps one line's height, so it can be hit). */
     fun upright(b: FfiTextBox): android.graphics.RectF {
+        // A link card: as tall as its card (pkg2 Q).
+        WebCards.height(b)?.let { return android.graphics.RectF(b.x, b.y, b.x + b.w, b.y + it) }
         val h = layout(b).height.toFloat().coerceAtLeast(b.size * 1.5f)
         return android.graphics.RectF(b.x, b.y, b.x + b.w, b.y + h)
     }
@@ -160,6 +163,8 @@ object TextBoxes {
 
     /** The web address under (x, y) in box [b] (box coordinates), or null. */
     fun linkAt(b: FfiTextBox, x: Float, y: Float): String? {
+        // A link card: anywhere on it.
+        WebCards.of(b.id)?.let { return it.info.url }
         val l = layout(b)
         if (y < 0f || y > l.height || x < 0f) return null
         val line = l.getLineForVertical(y.toInt())

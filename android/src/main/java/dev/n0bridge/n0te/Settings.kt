@@ -107,6 +107,11 @@ object Settings {
     val webSyncHistory get() = b("web_sync_history", true)
     /** Downloads finished (core `webfiles` text). */
     val webDownloads get() = str("web_downloads", "")
+    // pkg2 Q
+    /** A small line under pictures and quotes from the web (title, address, day); kept either way. */
+    val webSources get() = b("web_sources", true)
+    /** A link into the notes becomes a card (site, title, description, picture). */
+    val webCards get() = b("web_cards", true)
     /**
      * What the pen's button 1 does while held (see [PenButtons]): "erase" (default), "mark" (the
      * marker), "select" (the lasso), "laser" or "none". Before it was only erase yes/no, and

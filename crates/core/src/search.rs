@@ -101,6 +101,8 @@ pub enum HitKind {
     Pdf,
     /// A function in a coordinate system.
     Plot,
+    /// What came from the web: a web page's text on a page made of it, a link card (pkg2 Q).
+    Web,
 }
 
 /// A piece of text on a page a search looks at ([`crate::sheet::Sheet::search_texts`]): what

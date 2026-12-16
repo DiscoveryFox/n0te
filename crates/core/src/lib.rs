@@ -20,6 +20,7 @@ pub mod instruments;
 pub mod inklines;
 pub mod laser;
 pub mod layout;
+pub mod linkcard;
 pub mod notebook;
 pub mod outline_drop;
 pub mod paper;
@@ -47,5 +48,6 @@ pub mod webpage;
 pub mod webnotes;
 pub mod webmark;
 pub mod webshare;
+pub mod websource;
 
 pub use error::{Error, Result};

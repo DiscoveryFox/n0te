@@ -84,6 +84,8 @@ object N0te {
         root = File(app.filesDir, "library")
         library = NoteLibrary.open(root.absolutePath)
         Log.i(TAG, "library at $root")
+        // pkg2 Q: the PDF export prints the lines under things from the web when they show.
+        uniffi.n0te_ffi.webSourcesShown(Settings.webSources)
         pdf = runCatching {
             PdfService.start(library, "${app.applicationInfo.nativeLibraryDir}/libpdfium.so", listOf("/system/fonts"), PdfTiles)
         }.onFailure { Log.e(TAG, "pdfium unavailable", it) }.getOrNull()

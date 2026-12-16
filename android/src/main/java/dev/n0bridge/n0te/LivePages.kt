@@ -377,6 +377,10 @@ class LivePages(private val context: Context, private val view: NotebookView) : 
         l.asked = false
         l.snappedAt = now
         val (pw, ph) = p.spec.width to p.spec.height
+        // pkg2 Q: its source and the text it shows (the "Quellen", the search).
+        uniffi.n0te_ffi.webSourceNow(l.web.title ?: "", l.web.url ?: l.url)?.let { src ->
+            l.web.evaluateJavascript(uniffi.n0te_ffi.webTextScript(true)) { text -> m.setWebPage(l.sheetId, src, text ?: "", l.cssW.toFloat(), pw, ph) }
+        }
         N0te.background({
             java.io.ByteArrayOutputStream().also { bmp.compress(Bitmap.CompressFormat.JPEG, q, it) }.toByteArray()
         }) { r ->

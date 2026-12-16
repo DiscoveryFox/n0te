@@ -244,17 +244,20 @@ impl NotebookHandle {
     #[allow(clippy::type_complexity)]
     fn content_for_export(&self, nb_id: &str, sheet_id: &str, width: f32) -> n0te_pdf::Result<(Vec<n0te_core::sheet::Stroke>, Vec<n0te_core::sheet::TextBox>, Vec<n0te_core::sheet::ImageObj>)> {
         // Plots go in as ink under the handwriting (the same look as on screen).
-        let ink = |s: &n0te_core::sheet::Sheet| {
-            let mut v = s.plot_strokes();
+        // Link cards and the lines under things from the web too (pkg2 Q: core `export_parts`).
+        let content = |s: &n0te_core::sheet::Sheet| {
+            let parts = s.export_parts(width, crate::websource::sources_shown());
+            let mut v = parts.strokes;
+            v.extend(s.plot_strokes());
             v.extend(s.strokes());
-            v
+            (v, parts.texts, parts.images)
         };
         if let Some(open) = self.open_sheet_handle(sheet_id) {
             let s = lock(&open.sheet);
-            return Ok((ink(&s), s.text_boxes_with_body(width), s.images_with_web()));
+            return Ok(content(&s));
         }
         let s = self.lib.inner.load_sheet(nb_id, sheet_id)?;
-        Ok((ink(&s), s.text_boxes_with_body(width), s.images_with_web()))
+        Ok(content(&s))
     }
 
     fn export_bytes(&self, pdf: &PdfService, sheet_ids: Option<Vec<String>>, sides_at_end: bool) -> R<(Vec<u8>, u32)> {

@@ -559,6 +559,11 @@ class SettingsActivity : ComponentActivity() {
             Text("Dateien von Webseiten kommen in den Ordner Downloads; ⋮ → Downloads zeigt sie", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
             Text("Passwörter: dein Passwort-Manager (Bitwarden, Google …) füllt Anmeldefelder auf Webseiten aus, wie in anderen Apps. n0te speichert selbst keine.", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
         }
+        // pkg2 Q
+        Card("In die Notizen", "Was aus dem Browser ins Notizbuch kommt") {
+            Toggle("web_sources", "Quelle unter Eingefügtem zeigen", "Titel, Adresse und Datum klein unter Bildern und Zitaten aus dem Web (auch im PDF); gemerkt wird die Quelle immer", Settings.webSources)
+            Toggle("web_cards", "Links als Karte einfügen", "Mit Titel, Beschreibung und Bild der Seite; dafür lädt n0te die Seite direkt von ihrem Server", Settings.webCards)
+        }
         Card("Daten", "Lesezeichen und Zoom bleiben") {
             Row(Modifier.fillMaxWidth().clickable { browserClear = "history" }.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Verlauf löschen", color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.weight(1f))
@@ -619,6 +624,8 @@ class SettingsActivity : ComponentActivity() {
                 if (key == "handwriting_search" && !value) Handwriting.check(fetch = true)
                 // pkg2 T: what goes to the own devices changed.
                 if (key == "web_sync_marks" || key == "web_sync_history") Browser.changed()
+                // pkg2 Q: the PDF export prints the lines too.
+                if (key == "web_sources") uniffi.n0te_ffi.webSourcesShown(!value)
             }.padding(horizontal = 16.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
