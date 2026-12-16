@@ -56,6 +56,12 @@ object WebMarks {
     /** How long the stroke shows over the page as n0te draws it (ms): the page has it by then (a guest's picture a moment later). */
     const val TAIL_MS = 250L
     const val GUEST_TAIL_MS = 900L
+
+    // pkg2 K
+    /** Where this tablet keeps the marks of web pages ("Markierungen merken"), per notebook. */
+    fun dir(ctx: Context): String = java.io.File(ctx.filesDir, "webmarks").path
+    /** A page is looked at for its kept marks this long after it loaded (ms): its text is there by then. */
+    const val RESTORE_MS = 600L
 }
 
 /**

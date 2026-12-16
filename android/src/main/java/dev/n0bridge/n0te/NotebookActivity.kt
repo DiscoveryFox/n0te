@@ -507,6 +507,8 @@ class NotebookActivity : ComponentActivity() {
         panes.forEach { it.livePages.paused = false }
         // Einstellungen › Browser may have changed meanwhile.
         web?.applyPrefs(webDarkNow(), Settings.webDesktop)
+        // pkg2 K: marking's switches too.
+        web?.let { it.markSnap = Settings.webMarkSnap; it.markKeep = Settings.webMarkKeep }
         seen?.let { SyncHub.webWatch(it.notebook, true) }
         SyncHub.listen(syncListener)
         SyncHub.refreshGuests()
@@ -686,6 +688,10 @@ class NotebookActivity : ComponentActivity() {
         panes.firstOrNull { it !== from }?.let { closePane(it) }
         val w = WebPane(this, url) { u -> openOutside(u) }
         w.applyPrefs(webDarkNow(), Settings.webDesktop)
+        // pkg2 K: its marks are kept with the notebook it was opened from.
+        w.notebookId = from.nbId
+        w.markSnap = Settings.webMarkSnap
+        w.markKeep = Settings.webMarkKeep
         w.onEmpty = { closeWeb() }
         w.onPdf = { a -> webInto.ask(a) }
         w.slot = 1
@@ -1275,6 +1281,24 @@ class NotebookActivity : ComponentActivity() {
                             }
                             Switch(w.current.desktop)
                         }
+                        // pkg2 K: the blocker on this site, with what it blocked here.
+                        if ((Settings.webBlockAds || Settings.webBlockCookies) && WebLinks.isWeb(w.url)) {
+                            val on = !uniffi.n0te_ffi.blockerOffHere(Settings.webBlockOff, w.url)
+                            Row(Modifier.fillMaxWidth().clickable {
+                                Settings.set("web_block_off", uniffi.n0te_ffi.blockerSetOff(Settings.webBlockOff, w.url, on))
+                                WebBlock.configure(this@NotebookActivity)
+                                webMore = false
+                                w.reload()
+                                android.widget.Toast.makeText(this@NotebookActivity, if (on) "Blocker auf dieser Seite aus" else "Blocker auf dieser Seite an", android.widget.Toast.LENGTH_SHORT).show()
+                            }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                GlyphIcon(if (on) Glyph.LOCK else Glyph.UNLOCK, Ui.Chalk, 20.dp)
+                                Column(Modifier.padding(start = 14.dp).weight(1f)) {
+                                    Text("Blocker auf dieser Seite", color = Ui.Chalk, fontSize = 15.sp)
+                                    Text(if (!on) "Aus: diese Seite zeigt alles" else "${w.current.blocked} blockiert", color = Ui.Muted, fontSize = 12.sp)
+                                }
+                                Switch(on)
+                            }
+                        }
                         MenuDividerLine()
                         Item(Glyph.SETTINGS, "Browser-Einstellungen") {
                             webMore = false
@@ -1609,7 +1633,7 @@ class NotebookActivity : ComponentActivity() {
                             // The whole page being photographed: it scrolls by itself, hands off (draws nothing).
                             if (webInto.busy?.taking == true) Box(Modifier.fillMaxSize().pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } })
                             // Marking: how, the colour, clear, end — floating over the page's bottom (it keeps its size).
-                            if (w.marking != null) MarkStrip(w.markKind, w.markColour, "Alle löschen", Modifier.align(Alignment.BottomCenter).padding(bottom = 20.dp).widthIn(max = 448.dp),
+                            if (w.marking != null) MarkStrip(w.markKind, w.markColour, "Markierungen dieser Seite löschen", Modifier.align(Alignment.BottomCenter).padding(bottom = 20.dp).widthIn(max = 448.dp),
                                 { w.markLook(kind = it) }, { w.markLook(colour = it) }, { w.clearMarks() }) { w.mark(false) }
                         }
                     }

@@ -11,8 +11,8 @@ import java.io.File
 
 /**
  * Pictures of pages without opening the notebook (the start page's "Zuletzt bearbeitet"):
- * white paper with its ruling, graphs, typed text, ink. PDF backgrounds are left out.
- * Kept as files, drawn anew when the page changed.
+ * white paper with its ruling, pictures (a live web page's last picture under them), graphs,
+ * typed text, ink. PDF backgrounds are left out. Kept as files, drawn anew when the page changed.
  */
 object PagePictures {
     private val ink = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -22,7 +22,8 @@ object PagePictures {
     fun of(dir: File, nb: NotebookHandle, sheetId: String, spec: FfiSheetSpec, changed: Long, w: Int): File? {
         if (spec.width <= 0f) return null
         dir.mkdirs()
-        val name = "${nb.id()}_${sheetId}_$changed.png"
+        // (".2": pictures drawn too since 0.51; older files, blank for picture pages, are drawn anew.)
+        val name = "${nb.id()}_${sheetId}_$changed.2.png"
         val f = File(dir, name)
         if (f.isFile) return f
         // An empty page isn't worth showing (remembered, so it isn't opened again and again). Looked
@@ -47,22 +48,42 @@ object PagePictures {
         val strokes: List<uniffi.n0te_ffi.FfiStroke>
         val texts: List<uniffi.n0te_ffi.FfiTextBox>
         val images: List<uniffi.n0te_ffi.FfiImage>
+        val web: uniffi.n0te_ffi.FfiImage?
         h.use {
             strokes = runCatching { it.allStrokes() }.getOrDefault(emptyList())
             texts = runCatching { it.textBoxesWithBody(spec.width) }.getOrDefault(emptyList())
             images = runCatching { it.images() }.getOrDefault(emptyList())
+            web = runCatching { it.webSnapshot() }.getOrNull()
         }
-        if (strokes.isEmpty() && texts.isEmpty() && images.isEmpty()) return null
+        if (strokes.isEmpty() && texts.isEmpty() && images.isEmpty() && web == null) return null
         val k = w / spec.width
         val bmp = Bitmap.createBitmap(w, (spec.height * k).toInt().coerceIn(1, w * 4), Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         c.drawColor(Color.WHITE)
         c.scale(k, k)
         ruling(c, spec)
+        // pkg2 K: the pictures (a live web page's first, under the rest), as on the page.
+        (listOfNotNull(web) + images.filter { it.plot == null }).forEach { im -> picture(c, im, k) }
         images.forEach { im -> im.plot?.let { p -> runCatching { uniffi.n0te_ffi.plotStrokes(p) }.getOrDefault(emptyList()).forEach { draw(c, InkStroke.of(it)) } } }
         runCatching { TextBoxes.draw(c, texts) }
         strokes.forEach { draw(c, InkStroke.of(it)) }
         return bmp
+    }
+
+    private val bitmapPaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+
+    /** Picture [im] on the page drawn into [c] (page points, [k] px each), turned as it lies; one that can't be read is left out. */
+    private fun picture(c: Canvas, im: uniffi.n0te_ffi.FfiImage, k: Float) {
+        if (im.blob.isEmpty() || im.w <= 0f || im.h <= 0f) return
+        val path = runCatching { N0te.library.blobPath(im.blob) }.getOrNull() ?: return
+        if (!java.io.File(path).isFile) return
+        val side = (maxOf(im.w, im.h) * k).toInt().coerceIn(16, 1024)
+        val bmp = runCatching { Images.decode(path, side) }.getOrNull() ?: return
+        c.save()
+        c.rotate(Math.toDegrees(im.angle.toDouble()).toFloat(), im.x + im.w / 2, im.y + im.h / 2)
+        c.drawBitmap(bmp, null, android.graphics.RectF(im.x, im.y, im.x + im.w, im.y + im.h), bitmapPaint)
+        c.restore()
+        bmp.recycle()
     }
 
     private fun draw(c: Canvas, s: InkStroke) {

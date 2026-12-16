@@ -546,7 +546,47 @@ class SettingsActivity : ComponentActivity() {
                 Text("Webseiten melden dich ab und vergessen, was sie gespeichert haben", color = Ui.Muted, fontSize = 12.sp)
             }
         }
-        browserClear?.let { what ->
+        // pkg2 K: the blocker, marking
+        Card("Werbung & Cookie-Banner", "Die Filterlisten lädt jedes Gerät selbst von ihren Autoren und erneuert sie wöchentlich, kein n0te-Server. Werbung in Videos (YouTube) bleibt oft.") {
+            Toggle("web_block_ads", "Werbung und Tracker blockieren", "EasyList, EasyList Germany und EasyPrivacy, von easylist.to", Settings.webBlockAds)
+            Toggle("web_block_cookies", "Cookie-Banner ausblenden", "EasyList Cookie, von secure.fanboy.co.nz: Einwilligungsfenster verschwinden, die Seite scrollt wieder", Settings.webBlockCookies)
+            val lists = remember(tick) { uniffi.n0te_ffi.blockerLists() }
+            Text(if (lists.isEmpty()) "Noch keine Liste geladen: bis dahin eine kleine eigene. Geladen wird, sobald eine Webseite offen ist." else "Geladen: ${lists.joinToString(", ")}",
+                color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
+            val off = Settings.webBlockOff.split(' ').filter { it.isNotBlank() }
+            if (off.isNotEmpty()) Row(Modifier.fillMaxWidth().clickable { Settings.set("web_block_off", ""); WebBlock.configure(this@SettingsActivity); tick++ }.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Aus auf ${off.size} Seiten", color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                Text("Alle wieder blockieren", color = Ui.Red, fontSize = 12.sp)
+            }
+        }
+        Card("Markieren") {
+            Toggle("web_mark_snap", "Marker rastet auf Text ein", "Über Text markiert der Marker sauber die Wörter, die er überstreicht", Settings.webMarkSnap)
+            Toggle("web_mark_keep", "Markierungen merken", "Die Markierungen einer Seite kommen wieder, wenn du sie im selben Notizbuch wieder öffnest (auf diesem Gerät)", Settings.webMarkKeep)
+            Row(Modifier.fillMaxWidth().clickable { browserClear = "marks" }.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Alle gemerkten Markierungen löschen", color = Ui.Chalk, fontSize = 15.sp)
+            }
+        }
+        browserClear?.takeIf { it == "marks" }?.let {
+            androidx.compose.ui.window.Dialog(onDismissRequest = { browserClear = null }) {
+                N0teType {
+                    Column(Modifier.width(440.dp).panel().padding(26.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Heading("Gemerkte Markierungen löschen?", 22.sp)
+                        Text("Die Markierungen aller Webseiten in allen Notizbüchern auf diesem Gerät gehen. Was gerade auf einer Seite markiert ist, bleibt bis zum Neuladen.", color = Ui.Muted, fontSize = 14.sp, lineHeight = 20.sp)
+                        Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Btn("Abbrechen", BtnKind.QUIET) { browserClear = null }
+                            Spacer(Modifier.weight(1f))
+                            Btn("Löschen", BtnKind.DANGER) {
+                                browserClear = null
+                                uniffi.n0te_ffi.webMarksForget(WebMarks.dir(this@SettingsActivity), null, null)
+                                android.widget.Toast.makeText(this@SettingsActivity, "Gemerkte Markierungen gelöscht", android.widget.Toast.LENGTH_SHORT).show()
+                                tick++
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        browserClear?.takeIf { it != "marks" }?.let { what ->
             val history = what == "history"
             androidx.compose.ui.window.Dialog(onDismissRequest = { browserClear = null }) {
                 N0teType {
@@ -594,6 +634,8 @@ class SettingsActivity : ComponentActivity() {
             Modifier.fillMaxWidth().clickable {
                 Settings.set(key, !value); tick++
                 if (key == "handwriting_search" && !value) Handwriting.check(fetch = true)
+                // pkg2 K: the blocker's switches reach the pages at once.
+                if (key.startsWith("web_block_")) WebBlock.configure(this@SettingsActivity)
             }.padding(horizontal = 16.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {

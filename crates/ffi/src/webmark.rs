@@ -77,6 +77,78 @@ pub fn web_mark_pieces(stroke: u32, kind: String, colour: u32, points: Vec<f32>,
     webmark::pieces(stroke, k, colour, &pts, sent as usize, done).into_iter().map(from_core).collect()
 }
 
+// --- pkg2 K: marks that snap to text and are kept -----------------------------------------------
+
+/// Kept marks are written one at a time.
+static KEEP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The number of a marker or pen stroke that ends with `mark` (its last piece); null for
+/// anything else. Then the page gets [`web_mark_finish_script`].
+#[uniffi::export]
+pub fn web_mark_ended(mark: FfiWebMark) -> Option<u32> {
+    match to_core(mark)? {
+        WebMark::Draw { stroke, kind, done: true, .. } if kind != MarkKind::Laser => Some(stroke),
+        _ => None,
+    }
+}
+
+/// The script for a stroke of `who` that ended: a marker over text snaps to its words
+/// (`snap`); with `keep` its answer is what to remember ([`web_marks_keep`]).
+#[uniffi::export]
+pub fn web_mark_finish_script(who: u32, stroke: u32, snap: bool, keep: bool) -> String {
+    webmark::finish_script(who, stroke, snap, keep)
+}
+
+/// Keeps the page's answer to [`web_mark_finish_script`] for page `url` of notebook `notebook`
+/// in `dir` at `now` (ms); false when there was nothing (fit) to keep.
+#[uniffi::export]
+pub fn web_marks_keep(dir: String, notebook: String, url: String, answer: String, now: i64) -> bool {
+    let Some(kept) = webmark::Kept::parse(&answer) else { return false };
+    let _one = crate::lock(&KEEP);
+    webmark::MarkStore::new(dir).add(&notebook, &url, kept, now).is_ok()
+}
+
+/// How many marks are kept for page `url` of notebook `notebook`.
+#[uniffi::export]
+pub fn web_marks_kept(dir: String, notebook: String, url: String) -> u32 {
+    webmark::MarkStore::new(dir).marks(&notebook, &url).len() as u32
+}
+
+/// Whether bringing the page's marks back needs its text first ([`web_marks_text_script`]).
+#[uniffi::export]
+pub fn web_marks_need_text(dir: String, notebook: String, url: String) -> bool {
+    webmark::needs_text(&webmark::MarkStore::new(dir).marks(&notebook, &url))
+}
+
+/// The script whose answer is the page's text (for [`web_marks_restore_script`]).
+#[uniffi::export]
+pub fn web_marks_text_script() -> String {
+    webmark::text_script()
+}
+
+/// The script that puts the marks kept for page `url` of notebook `notebook` back into it
+/// (`text`: the page's answer to [`web_marks_text_script`], null when not asked); "" for
+/// nothing to put back.
+#[uniffi::export]
+pub fn web_marks_restore_script(dir: String, notebook: String, url: String, text: Option<String>) -> String {
+    let kept = webmark::MarkStore::new(dir).marks(&notebook, &url);
+    let page = text.as_deref().and_then(webmark::page_text);
+    let items = webmark::placements(&kept, page.as_deref());
+    if items.is_empty() { String::new() } else { webmark::restore_script(&items) }
+}
+
+/// Forgets the marks kept for page `url` of notebook `notebook` ("Markierungen dieser Seite
+/// löschen"), or every one kept (both null: "Alle gemerkten Markierungen löschen").
+#[uniffi::export]
+pub fn web_marks_forget(dir: String, notebook: Option<String>, url: Option<String>) {
+    let _one = crate::lock(&KEEP);
+    let st = webmark::MarkStore::new(dir);
+    let _ = match (notebook, url) {
+        (Some(nb), Some(u)) => st.clear_page(&nb, &u),
+        _ => st.clear_all(),
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -99,5 +171,32 @@ mod tests {
         let p = web_mark_pieces(5, "pen".into(), 1, (0..140).map(|i| i as f32).collect(), 60, true);
         assert!(matches!(&p[..], [FfiWebMark::Draw { points, done: true, stroke: 5, .. }] if points.len() == 20 && points[0] == 120.0));
         assert!(web_marks_clear_script().ends_with(".clear(-1)") && web_mark_drop_script(0, 3).ends_with(".drop(0,3)"));
+    }
+
+    // pkg2 K
+    #[test]
+    fn kept_marks_go_through_the_ffi_and_come_back_as_a_script() {
+        let dir = std::env::temp_dir().join(format!("n0te-ffi-marks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let d = dir.to_string_lossy().to_string();
+        let end = FfiWebMark::Draw { stroke: 4, kind: "marker".into(), colour: 1, points: vec![], done: true };
+        assert_eq!(web_mark_ended(end), Some(4));
+        assert_eq!(web_mark_ended(FfiWebMark::Draw { stroke: 4, kind: "laser".into(), colour: 1, points: vec![], done: true }), None);
+        assert_eq!(web_mark_ended(FfiWebMark::Draw { stroke: 4, kind: "pen".into(), colour: 1, points: vec![], done: false }), None);
+        assert!(web_mark_finish_script(0, 4, true, true).ends_with(".finish(0,4,1,1)"));
+        // Android's evaluateJavascript hands the answer over JSON-quoted.
+        let answer = serde_json::to_string(r#"{"t":"text","c":1,"q":"Licht","p":"","s":"","o":4}"#).unwrap();
+        assert!(web_marks_keep(d.clone(), "nb".into(), "https://a.de/".into(), answer, 1));
+        assert!(!web_marks_keep(d.clone(), "nb".into(), "https://a.de/".into(), "\"\"".into(), 2), "nothing to keep");
+        assert_eq!(web_marks_kept(d.clone(), "nb".into(), "https://a.de/#x".into()), 1);
+        assert!(web_marks_need_text(d.clone(), "nb".into(), "https://a.de/".into()));
+        let text = serde_json::to_string(&serde_json::to_string(&("n0te", "Das Licht")).unwrap()).unwrap();
+        let js = web_marks_restore_script(d.clone(), "nb".into(), "https://a.de/".into(), Some(text));
+        assert!(js.ends_with(r#".restore([{"t":"text","o":4,"n":5,"q":"Licht","c":1}])"#), "{}", &js[js.len() - 60..]);
+        assert_eq!(web_marks_restore_script(d.clone(), "nb".into(), "https://a.de/".into(), None), "", "no text: nothing found");
+        web_marks_forget(d.clone(), Some("nb".into()), Some("https://a.de/".into()));
+        assert_eq!(web_marks_kept(d.clone(), "nb".into(), "https://a.de/".into()), 0);
+        web_marks_forget(d, None, None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
