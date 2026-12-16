@@ -1275,6 +1275,8 @@ class NotebookActivity : ComponentActivity() {
                             }
                             Switch(w.current.desktop)
                         }
+                        // pkg2 D: the page's video for offline use (VideoDownload.kt).
+                        Item(Glyph.DOWN, "Video herunterladen") { webMore = false; VideoDl.open(this@NotebookActivity, w.url, w.title) }
                         MenuDividerLine()
                         Item(Glyph.SETTINGS, "Browser-Einstellungen") {
                             webMore = false
@@ -1641,6 +1643,9 @@ class NotebookActivity : ComponentActivity() {
             web?.let { w -> w.asking?.let { a -> OutsideAsk(a) { w.answer(it) } } }
             // Into the notebook: the whole page's dialog, a PDF's question and where it goes, how far it is (WebInto.kt).
             web?.let { w -> WebIntoLayer(w) }
+            // pkg2 D: "Video herunterladen" and the downloads' cards (VideoDownload.kt).
+            VideoDlCards(Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 84.dp))
+            VideoDl.dialog?.let { d -> VideoDlDialogView(d) { VideoDl.start(this@NotebookActivity) } }
             val sr = slotRects
             if (cuts.isEmpty() && (isSplit || sideView != null) && sr.size == 2) SplitDivider(sr[0], sr[1])
             if (cuts.isNotEmpty() && maxed == null) gridCuts.forEach { c -> androidx.compose.runtime.key(c.index) { CutDivider(c) } }

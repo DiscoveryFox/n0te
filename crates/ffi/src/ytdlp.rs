@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use n0te_core::ytdlp::{self, Container, Merge, MuxPlan, Problem, Programs, Quality, Target, Tracker, VideoSync};
+use n0te_core::ytdlp::{self, Merge, MuxPlan, Problem, Programs, Quality, Target, Tracker, VideoSync};
 
 /// A quality offered for a video.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -112,10 +112,6 @@ pub fn ytdlp_download_args(json: Vec<u8>, quality: String, dir: String, subs: Ve
 #[uniffi::export]
 pub fn ytdlp_sniff(head: Vec<u8>) -> Option<String> {
     ytdlp::sniff(&head).map(|c| c.ext().to_string())
-}
-
-fn container(ext: &str) -> Option<Container> {
-    [Container::Mp4, Container::Webm, Container::M4a, Container::Mkv, Container::Ts, Container::Mp3].into_iter().find(|c| c.ext() == ext)
 }
 
 /// A file of the job's folder and its first bytes.

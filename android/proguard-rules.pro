@@ -10,3 +10,6 @@
 -keep class org.scilab.forge.jlatexmath.** { *; }
 -keep class ru.noties.jlatexmath.** { *; }
 -dontwarn org.scilab.forge.jlatexmath.**
+
+# Video downloads: yt-dlp's Python calls back into these by name (Chaquopy reflects on them).
+-keep class dev.n0bridge.n0te.YtSink { *; }

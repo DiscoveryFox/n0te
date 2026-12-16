@@ -63,6 +63,29 @@ Microsoft Corporation; the text is in `licenses/web` of the Windows packages and
 below). On Linux it loads the system's WebKitGTK (webkit2gtk-4.1, LGPL-2.1-or-later) at run time
 if it is installed; on the iPad it uses Apple's WebKit framework.
 
+## Video downloads
+
+"Video herunterladen" uses programs that are not part of n0te Laptop / n0te Tablet: on request
+they are downloaded straight from their makers' GitHub releases into n0te's tools folder and
+checked before use (core `ytdlp`, `crates/desktop/src/ytdlp/tools.rs`); they run as programs of
+their own and can be removed in Einstellungen › Browser.
+
+| Program | License | Where from |
+|---|---|---|
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) | The Unlicense (public domain) | its releases, checked against their `SHA2-256SUMS` (Android: the zipapp `yt-dlp`) |
+| [QuickJS-ng](https://github.com/quickjs-ng/quickjs) `qjs` 0.18.0 (desktop) | MIT | its releases, version and SHA-256 pinned |
+| [FFmpeg](https://ffmpeg.org) builds of [yt-dlp/FFmpeg-Builds](https://github.com/yt-dlp/FFmpeg-Builds) (only when the system has no FFmpeg) | GPL-3.0-or-later (a separate program, never linked) | their `latest` release, checked against its `checksums.sha256` |
+
+The Android app ships two things for it (`scripts/build-qjs-android.sh`, `android/build.gradle.kts`):
+
+- QuickJS-ng 0.18.0's `qjs` as `libqjs.so`, built from the pinned source tarball (MIT License,
+  Copyright (c) 2017-2026 Fabrice Bellard, (c) 2017-2024 Charlie Gordon, (c) 2023-2026 Ben
+  Noordhuis and the QuickJS-ng contributors).
+- Python 3.13 through [Chaquopy](https://chaquo.com/chaquopy/) 17.2 (its runtime: MIT License,
+  Copyright (c) Chaquo Ltd): CPython (Python Software Foundation License 2.0) with OpenSSL
+  (Apache-2.0), SQLite (public domain), libffi (MIT), bzip2 (bzip2 license, BSD-style), xz /
+  liblzma (0BSD / public domain) and zlib (zlib License). No Python packages are bundled.
+
 ## Android app libraries
 
 | Library | License |
@@ -71,6 +94,7 @@ if it is installed; on the iPad it uses Apple's WebKit framework.
 | Kotlin standard library, kotlinx.coroutines | Apache License 2.0 |
 | JNA 5.19.1 (`net.java.dev.jna:jna`) | Apache License 2.0 (dual-licensed with LGPL-2.1-or-later; used under Apache-2.0) |
 | Google code scanner (`com.google.android.gms:play-services-code-scanner`), ML Kit digital ink recognition (`com.google.mlkit:digital-ink-recognition`) and ML Kit text recognition (`com.google.android.gms:play-services-mlkit-text-recognition`) | [ML Kit Terms of Service](https://developers.google.com/ml-kit/terms), [Android SDK License](https://developer.android.com/studio/terms) (Google Play services) |
+| Chaquopy 17.2 runtime (`com.chaquo.python`, video downloads) | MIT License (Python and its libraries: see Video downloads) |
 | JLaTeXMath for Android (`ru.noties:jlatexmath-android` 0.2.0) | GNU General Public License v2 (as its Maven POM states; upstream [JLaTeXMath](https://github.com/opencollab/jlatexmath) is GPL-2.0-or-later with a linking exception) |
 
 ## Rust crates

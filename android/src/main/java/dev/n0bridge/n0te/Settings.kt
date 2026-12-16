@@ -95,6 +95,11 @@ object Settings {
     val webBookmarks get() = str("web_bookmarks", "")
     val webZoom get() = str("web_zoom", "")
     val webTabs get() = str("web_tabs", "")
+    // pkg2 D: videos for offline use (VideoDownload.kt)
+    /** The quality "Video herunterladen" starts with (core ytdlp: "360", "720", "1080", "best", "audio"). */
+    val videoQuality get() = str("video_quality", "720")
+    /** The notice before the first download was read. */
+    val videoNotice get() = b("video_notice", false)
     /**
      * What the pen's button 1 does while held (see [PenButtons]): "erase" (default), "mark" (the
      * marker), "select" (the lasso), "laser" or "none". Before it was only erase yes/no, and

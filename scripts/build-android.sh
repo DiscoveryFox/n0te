@@ -38,6 +38,8 @@ for abi in $abis; do
 	install -m 0644 "$here/third_party/pdfium/$pdf/lib/libpdfium.so" "$out/jniLibs/$abi/libpdfium.so"
 	[[ -z "$lib_for_bindings" ]] && lib_for_bindings="target/$triple/$dir/libn0te_ffi.so"
 done
+# QuickJS-ng's qjs (yt-dlp's JavaScript engine for video downloads), built from its pinned source.
+"$here/scripts/build-qjs-android.sh" "$out/jniLibs" $abis
 "$cargo" run -q -p uniffi-bindgen -- generate \
   --library "$lib_for_bindings" \
   --language kotlin --no-format --out-dir "$out/kotlin"
