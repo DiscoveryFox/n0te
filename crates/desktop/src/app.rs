@@ -380,6 +380,8 @@ pub enum Message {
     FieldFocused(bool),
     /// Pictures onto pages: the dialog, files, the clipboard (images.rs).
     Picture(crate::images::Msg),
+    /// pkg2 D: "Video herunterladen", its tools and settings (ytdlp/).
+    VideoDl(crate::ytdlp::Msg),
 }
 
 /// The text box being edited: its sheet stays open while typing. Only in the active pane (the
@@ -724,6 +726,8 @@ pub struct App {
     pub picture: crate::images::State,
     /// pkg2 T: tabs closed lately, the browser's lists to n0te-sync, downloads (web/tabbing.rs).
     pub browse: crate::web::tabbing::Browse,
+    /// pkg2 D: video downloads (ytdlp/).
+    pub videodl: crate::ytdlp::State,
 }
 
 /// The library folder, the one the sync service uses: `$N0TE_LIBRARY`, else
@@ -884,7 +888,10 @@ impl App {
             touched_at: None,
             picture: Default::default(),
             browse: Default::default(),
+            videodl: Default::default(),
         };
+        // pkg2 D: the video tools there, this device's choice for syncing videos.
+        app.videodl = crate::ytdlp::State::load(&app.root);
         // Folders made here that are still empty (the settings keep them).
         app.shelf.made = app.settings.lib_folders.iter().cloned().collect();
         app.shelf.empty = app.shelf.made.clone();
@@ -1764,6 +1771,7 @@ impl App {
                 }
             }
             Message::Picture(m) => return self.on_picture(m),
+            Message::VideoDl(m) => return crate::ytdlp::update(self, m),
             Message::Glide(now) => {
                 if let Screen::Notebook(s) = &mut self.screen {
                     for o in s.panes.iter_mut().filter(|o| o.pages.flash.as_ref().is_some_and(|f| f.done())) {
@@ -4943,7 +4951,9 @@ impl App {
         let diag = crate::cloud_ui::diag_layer(self).unwrap_or_else(|| Space::new().into());
         // "Wie heißt du?" once (me.rs).
         let me = crate::me::question(self).unwrap_or_else(|| Space::new().into());
-        let all = stack![base, scrim, overlay, toast, diag, me];
+        // pkg2 D: "Video herunterladen" and the downloads' cards (ytdlp/).
+        let videos = crate::ytdlp::layer(self).unwrap_or_else(|| Space::new().into());
+        let all = stack![base, scrim, overlay, videos, toast, diag, me];
         // The iPad: clear of the screen's rounded corners, the home indicator and the keyboard.
         if crate::ios::supported() { container(all).padding(crate::ios::insets()).into() } else { all.into() }
     }

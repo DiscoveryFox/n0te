@@ -1231,6 +1231,8 @@ fn more_menu<'a>(p: &'a Pane) -> Element<'a, Message> {
     // pkg2 T: a private tab, Schnellzugriff, the tab into the notebook, downloads.
     items.push(ui::divider());
     items.extend(super::tabbing::more_items(p));
+    // pkg2 D: the page's video for offline use (ytdlp/; the iPad can't).
+    items.push(crate::ytdlp::more_item(p.url(), p.title()));
     items.push(ui::divider());
     items.push(item(Glyph::Settings, tr("Browser-Einstellungen"), Msg::Settings, "more-settings"));
     ui::menu(300.0, items)

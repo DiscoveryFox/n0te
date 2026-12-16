@@ -760,6 +760,8 @@ fn browser(app: &App) -> Vec<Element<'_, Message>> {
     ]
     .into_iter()
     .chain(pkg2t_cards(app))
+    // pkg2 D: videos for offline use (ytdlp/)
+    .chain(crate::ytdlp::settings_cards(app))
     .collect()
 }
 

@@ -135,6 +135,11 @@ pub struct Settings {
     pub web_sources: bool,
     /// A link into the notes becomes a card (site, title, description, picture).
     pub web_cards: bool,
+    // pkg2 D: Einstellungen › Browser › Videos (ytdlp/)
+    /// The quality "Video herunterladen" starts with.
+    pub video_quality: n0te_core::ytdlp::Quality,
+    /// The notice before the first download was read (once per device).
+    pub video_notice: bool,
 }
 
 /// How far a jump zooms in unless set otherwise ([`Settings::jump_zoom`]).
@@ -229,6 +234,8 @@ impl Default for Settings {
             web_downloads: Vec::new(),
             web_sources: true,
             web_cards: true,
+            video_quality: n0te_core::ytdlp::Quality::P720,
+            video_notice: false,
         }
     }
 }
@@ -327,6 +334,9 @@ impl Settings {
                 // pkg2 Q
                 "web_sources" => s.web_sources = v != "0",
                 "web_cards" => s.web_cards = v != "0",
+                // pkg2 D
+                "video_quality" => s.video_quality = n0te_core::ytdlp::Quality::from_key(v),
+                "video_notice" => s.video_notice = v == "1",
                 _ => {}
             }
         }
@@ -406,6 +416,8 @@ impl Settings {
             + &self.browser_text()
             // pkg2 Q
             + &format!("web_sources={}\nweb_cards={}\n", u8::from(self.web_sources), u8::from(self.web_cards))
+            // pkg2 D
+            + &format!("video_quality={}\nvideo_notice={}\n", self.video_quality.key(), u8::from(self.video_notice))
             + &self.pkg2t_text()
     }
 
@@ -611,6 +623,16 @@ mod tests {
         let both = Settings::parse(&format!("web_recent=https://old.de\n{}", s.text()));
         assert_eq!(both.web_history, s.web_history);
         assert_eq!(Settings::parse("web_engine=altavista\nweb_home=javascript:x\n").web_start(), "https://www.google.com/");
+    }
+
+    #[test]
+    fn the_video_settings_survive_a_save() {
+        use n0te_core::ytdlp::Quality;
+        let d = Settings::default();
+        assert!(d.video_quality == Quality::P720 && !d.video_notice, "720p, the notice not read yet");
+        let s = Settings { video_quality: Quality::Audio, video_notice: true, ..Settings::default() };
+        assert_eq!(Settings::parse(&s.text()), s);
+        assert_eq!(Settings::parse("video_quality=8k\n").video_quality, Quality::P720);
     }
 
     #[test]

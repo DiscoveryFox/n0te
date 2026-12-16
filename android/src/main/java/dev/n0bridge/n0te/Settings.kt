@@ -112,6 +112,11 @@ object Settings {
     val webSources get() = b("web_sources", true)
     /** A link into the notes becomes a card (site, title, description, picture). */
     val webCards get() = b("web_cards", true)
+    // pkg2 D: videos for offline use (VideoDownload.kt)
+    /** The quality "Video herunterladen" starts with (core ytdlp: "360", "720", "1080", "best", "audio"). */
+    val videoQuality get() = str("video_quality", "720")
+    /** The notice before the first download was read. */
+    val videoNotice get() = b("video_notice", false)
     /**
      * What the pen's button 1 does while held (see [PenButtons]): "erase" (default), "mark" (the
      * marker), "select" (the lasso), "laser" or "none". Before it was only erase yes/no, and

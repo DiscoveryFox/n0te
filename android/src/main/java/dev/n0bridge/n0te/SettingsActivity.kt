@@ -574,6 +574,8 @@ class SettingsActivity : ComponentActivity() {
                 Text("Webseiten melden dich ab und vergessen, was sie gespeichert haben", color = Ui.Muted, fontSize = 12.sp)
             }
         }
+        // pkg2 D: videos for offline use (VideoDownload.kt)
+        VideoSettings()
         browserClear?.let { what ->
             val history = what == "history"
             androidx.compose.ui.window.Dialog(onDismissRequest = { browserClear = null }) {
@@ -595,6 +597,54 @@ class SettingsActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    // --- pkg2 D: Einstellungen › Browser › Videos --------------------------------------------------
+
+    /** The download tool (yt-dlp: version, space, Laden / Aktualisieren / Entfernen), the quality the dialog starts with, "Videos abgleichen und sichern". */
+    @Composable
+    private fun VideoSettings() {
+        androidx.compose.runtime.LaunchedEffect(Unit) { VideoDl.refresh(this@SettingsActivity) }
+        @Suppress("UNUSED_VARIABLE") val redraw = VideoDl.tick + tick
+        val st = VideoDl.status
+        Card("Videos herunterladen", "„Video herunterladen“ im ⋮ des Browsers: Videos offline, für Notizen zum Video. yt-dlp kommt direkt von seinen Machern auf GitHub, nicht von n0te.") {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val line = listOfNotNull(
+                    "yt-dlp " + (st?.version ?: "nicht geladen"),
+                    if (st?.qjs == true) "QuickJS-ng (in n0te)" else "QuickJS-ng fehlt",
+                    st?.bytes?.takeIf { it > 0 }?.let { "belegt " + uniffi.n0te_ffi.ytdlpSizeText(it.toULong()) },
+                ).joinToString(" · ")
+                Text(line, color = Ui.Chalk, fontSize = 14.sp)
+                Text("yt-dlp wird wöchentlich geprüft und wenn eine Seite sich geändert hat. Bild und Ton fügt Android selbst zusammen.", color = Ui.Muted, fontSize = 12.sp)
+                val t = VideoDl.tools
+                if (t != null) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (t.second > 0) "yt-dlp wird geladen … ${t.first * 100 / t.second} %" else "yt-dlp wird geladen …", color = Ui.Chalk, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                        Btn("Abbrechen", BtnKind.QUIET) { VideoDl.stopTools() }
+                    }
+                } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Btn(if (st?.ready == true) "Aktualisieren" else "Laden") { VideoDl.loadTools() }
+                    if ((st?.bytes ?: 0L) > 0L) Btn("Entfernen", BtnKind.QUIET) { VideoDl.removeTools() }
+                }
+            }
+        }
+        Card("Qualität beim Herunterladen", "Womit „Video herunterladen“ beginnt") {
+            androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                uniffi.n0te_ffi.ytdlpQualities().forEach { (k, l) -> Choice(l, Settings.videoQuality == k) { Settings.set("video_quality", k); tick++ } }
+            }
+        }
+        Card("Videos abgleichen und sichern", "Welche Videodateien zu deinen anderen Geräten und in die Cloud gehen (Notizen und Adressen gleichen sich immer ab; Gäste bekommen nie Videodateien)") {
+            val root = N0te.root.absolutePath
+            val p = uniffi.n0te_ffi.videoSyncGet(root)
+            androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                uniffi.n0te_ffi.videoSyncOptions().forEach { (k, l) -> Choice(l, p == k) { uniffi.n0te_ffi.videoSyncSet(root, k); tick++ } }
+            }
+            Text(when (p) {
+                "all" -> "Jede heruntergeladene oder eingefügte Videodatei geht zu deinen Geräten und in die Cloud"
+                "none" -> "Videodateien bleiben auf dem Gerät, auf dem sie sind"
+                else -> "Nur Videos, bei denen „Sichern und abgleichen“ an ist (im Menü des Videos)"
+            }, color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
         }
     }
 

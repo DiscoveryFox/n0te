@@ -58,6 +58,8 @@ pub mod webcam;
 pub mod webpages;
 pub mod webcards;
 pub mod widgets;
+// pkg2 D: downloading videos (yt-dlp)
+pub mod ytdlp;
 
 pub use app::{App, Message};
 

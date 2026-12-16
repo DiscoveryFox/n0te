@@ -15,5 +15,7 @@ sha1_smol = "1"
 serde_json = "1"
 # The browser pane's input and frames (webshare.rs) go over the sync protocol (postcard).
 serde = { version = "1", features = ["derive"] }
+# Downloaded video tools (ytdlp.rs) checked against their releases' SHA-256 lists.
+sha2 = "0.10"
 
 [dev-dependencies]

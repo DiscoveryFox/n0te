@@ -1500,6 +1500,8 @@ class NotebookActivity : ComponentActivity() {
                         }
                         if (Browser.closed.isNotEmpty()) Item(Glyph.RELOAD, "Geschlossenen Tab wieder öffnen") { webMore = false; reopenTab(w) }
                         Item(Glyph.DOWN, "Downloads") { webMore = false; webList = null; webDownloadsOpen = true }
+                        // pkg2 D: the page's video for offline use (VideoDownload.kt).
+                        Item(Glyph.DOWN, "Video herunterladen") { webMore = false; VideoDl.open(this@NotebookActivity, w.url, w.title) }
                         MenuDividerLine()
                         Item(Glyph.SETTINGS, "Browser-Einstellungen") {
                             webMore = false
@@ -1884,6 +1886,9 @@ class NotebookActivity : ComponentActivity() {
                 FileAskSheet(a, title, if (nb.isNotEmpty()) ({ webFileAsk = null; uploadPages(a) }) else null, { webFileAsk = null; uploadPicture(a) },
                     { runCatching { pickForPage.launch(a.params.createIntent()) }.onFailure { webFileAsk = null; a.answer(null) } }) { webFileAsk = null; a.answer(null) }
             }
+            // pkg2 D: "Video herunterladen" and the downloads' cards (VideoDownload.kt).
+            VideoDlCards(Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 84.dp))
+            VideoDl.dialog?.let { d -> VideoDlDialogView(d) { VideoDl.start(this@NotebookActivity) } }
             val sr = slotRects
             if (cuts.isEmpty() && (isSplit || sideView != null) && sr.size == 2) SplitDivider(sr[0], sr[1])
             if (cuts.isNotEmpty() && maxed == null) gridCuts.forEach { c -> androidx.compose.runtime.key(c.index) { CutDivider(c) } }

@@ -6,6 +6,10 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
+    // Video downloads (YtDlp.kt): Python in the app (Chaquopy, MIT) runs yt-dlp's zipapp, which
+    // is downloaded at runtime from yt-dlp's releases (nothing of yt-dlp is in the APK). The
+    // version here too: inside n0bridge (app-android) the root build doesn't declare it.
+    id("com.chaquo.python") version "17.2.0"
 }
 
 // The n0te repo root (this module is n0te/android), the same whether built from n0bridge or alone.
@@ -96,6 +100,19 @@ val rustCore by tasks.registering(Exec::class) {
     inputs.property("abis", project.findProperty("n0te.abis") as String? ?: "arm64-v8a")
 }
 tasks.named("preBuild") { dependsOn(rustCore) }
+
+// Python for yt-dlp (pkg2 D): the interpreter and its standard library only (no pip packages: the
+// zipapp comes at runtime), for the ABIs the app ships (android.defaultConfig.ndk.abiFilters).
+// n0te's own Python (src/main/python) isn't compiled at build time (no Python 3.13 needed on
+// the build machine; it is a few lines).
+chaquopy {
+    defaultConfig {
+        version = "3.13"
+        pyc {
+            src = false
+        }
+    }
+}
 
 dependencies {
     implementation(platform("androidx.compose:compose-bom:2024.10.01"))

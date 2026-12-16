@@ -40,6 +40,7 @@ mod webmark;
 mod webshare;
 mod webpage;
 mod websource;
+mod ytdlp;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum N0teError {
