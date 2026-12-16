@@ -44,6 +44,7 @@ mod webshare;
 mod webpage;
 mod websource;
 mod ytdlp;
+mod video;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum N0teError {
@@ -1227,7 +1228,7 @@ impl NotebookHandle {
     }
 
     /// The most recently opened live handle of `sheet_id`.
-    fn open_sheet_handle(&self, sheet_id: &str) -> Option<Arc<SheetHandle>> {
+    pub(crate) fn open_sheet_handle(&self, sheet_id: &str) -> Option<Arc<SheetHandle>> {
         lock(&self.open_sheets).iter().rev().filter(|(id, _)| id == sheet_id).find_map(|(_, w)| w.upgrade())
     }
 }

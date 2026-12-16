@@ -577,6 +577,8 @@ fn add_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
     things.push((Glyph::Globe, "Browser".to_string(), Some(Message::Web(crate::web::pane::Msg::Start))));
     // A live web page as a page of the notebook (webpages.rs).
     things.push(crate::webpages::add_item());
+    // pkg2 V: a video page (video/).
+    things.push((Glyph::Video, tr("Video").to_string(), Some(Message::Video(crate::video::Msg::Ask(true)))));
     col = col.push(ui::tile_rows(things));
     col = col.push(ui::section(tr("Papier für neue Seiten")));
     let now = new_paper(app, o);

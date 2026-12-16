@@ -285,17 +285,6 @@ impl WebView {
             rx.recv_timeout(Duration::from_secs(5)).ok().and_then(Result::ok).unwrap_or_default()
         }
     }
-
-    /// The job (for a thread of its own) that runs one of n0te's own scripts in the page: its
-    /// answer.
-    pub fn script_job(&self, js: String) -> impl FnOnce() -> Result<String, String> + Send + 'static {
-        let engine = self.engine.clone();
-        move || {
-            let (tx, rx) = std::sync::mpsc::channel();
-            engine.send(Command::Script(js, tx));
-            rx.recv_timeout(Duration::from_secs(15)).map_err(|_| tr("Die Seite antwortet nicht").to_string())?
-        }
-    }
 }
 
 // --- the menu, the chip ----------------------------------------------------------------------------
@@ -615,7 +604,7 @@ impl App {
         let card = p.card.get();
         let (x, y) = at.unwrap_or((-1.0, -1.0));
         let menu = at.map(|(x, y)| Rectangle::new(Point::new(card.x + x, card.y + y), Size::new(1.0, 1.0)));
-        let job = view.script_job(what_script(x, y, vw as f32));
+        let job = view.script_job(what_script(x, y, vw as f32), std::time::Duration::from_secs(15));
         Task::perform(crate::dialogs::off_thread(move || job().and_then(|a| parse_what(&a).ok_or_else(String::new))), move |r| qm(Msg::Answered(n, menu, r)))
     }
 
@@ -673,7 +662,7 @@ impl App {
         let referer = view.url();
         let cookies = webshare::is_web(&img.src).then(|| view.cookies_job(&img.src));
         let (x, y) = from.unwrap_or((-1.0, -1.0));
-        let draw = view.script_job(draw_script(x, y, view.size().0 as f32, &img.src, crate::images::MAX_SIDE));
+        let draw = view.script_job(draw_script(x, y, view.size().0 as f32, &img.src, crate::images::MAX_SIDE), std::time::Duration::from_secs(15));
         self.say(tr("Bild wird geladen …"));
         Task::perform(
             crate::dialogs::off_thread(move || -> Result<crate::images::Prepared, String> {
@@ -737,7 +726,7 @@ impl App {
                 return Task::none();
             }
             let shown = p.view.as_ref().ok().filter(|v| websource::same_page_key(&v.url()) == websource::same_page_key(&url));
-            dom = shown.map(|v| v.script_job(linkcard::CARD_JS.to_string()));
+            dom = shown.map(|v| v.script_job(linkcard::CARD_JS.to_string(), std::time::Duration::from_secs(15)));
             referer = p.view.as_ref().map(|v| v.url()).unwrap_or_default();
             if let Ok(v) = p.view.as_ref() {
                 cookies = Box::new(v.cookies_for());
@@ -781,7 +770,7 @@ impl App {
         }
         p.q.chip = None;
         p.q.drag = Some(Drag { from: (x, y), at, what: None, text });
-        let job = view.script_job(what_script(x, y, view.size().0 as f32));
+        let job = view.script_job(what_script(x, y, view.size().0 as f32), std::time::Duration::from_secs(15));
         Task::perform(crate::dialogs::off_thread(move || job().ok().and_then(|a| parse_what(&a))), |w| qm(Msg::DragWhat(w)))
     }
 }

@@ -648,6 +648,15 @@ class SettingsActivity : ComponentActivity() {
             Text("Sprachpakete auf dem Tablet", color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 6.dp))
             TranslatePacks(tick) { tick++ }
         }
+        // pkg2 V: videos
+        Card("Videos", "Der Mini-Player beim Schreiben: Video-Seiten, Zeitmarken, Standbilder") {
+            Toggle("video_ink_time", "Schrift läuft mit dem Video", "Was du schreibst, während ein Video läuft, merkt sich die Stelle im Video: antippen springt hin, „Mit Video abspielen“ zeigt es im Takt", Settings.videoInkTime)
+            Toggle("video_pause_writing", "Beim Schreiben anhalten", "Das Video hält an, solange der Stift schreibt, und läuft kurz danach weiter", Settings.videoPauseWriting)
+            Text("Danach ein Stück zurück", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = 16.dp, top = 6.dp))
+            androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0f to "Nicht", 2f to "2 Sekunden", 5f to "5 Sekunden").forEach { (v, l) -> Choice(l, Settings.videoBack == v) { Settings.set("video_back", v); tick++ } }
+            }
+        }
         browserClear?.takeIf { it != "marks" }?.let { what ->
             val history = what == "history"
             androidx.compose.ui.window.Dialog(onDismissRequest = { browserClear = null }) {

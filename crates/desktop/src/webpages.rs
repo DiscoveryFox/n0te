@@ -833,7 +833,7 @@ pub fn whole_page(c: crate::pages::Camera, r: n0te_core::ink::Rect) -> crate::pa
 /// UI thread.
 fn read_task(nb: String, sheet: String, v: &WebView, css_w: f32) -> Task<Message> {
     let (title, url) = (v.title(), v.url());
-    let job = v.script_job(n0te_core::websource::text_script(true));
+    let job = v.script_job(n0te_core::websource::text_script(true), std::time::Duration::from_secs(15));
     Task::perform(
         crate::dialogs::off_thread(move || crate::web::fromweb::source_now(&title, &url).map(|src| (src, job().unwrap_or_default(), css_w))),
         move |r| wm(Msg::Read(nb.clone(), sheet.clone(), r)),

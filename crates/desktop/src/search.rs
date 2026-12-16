@@ -37,6 +37,8 @@ pub struct Search {
     pub busy: bool,
     /// The notebook changed while the field had text: search again.
     pub stale: bool,
+    /// pkg2 V: what it found in the notebook's videos (transcripts, chapters, marks).
+    pub videos: Vec<n0te_core::video::VideoHit>,
 }
 
 impl Search {

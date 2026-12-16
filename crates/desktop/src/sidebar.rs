@@ -1673,7 +1673,11 @@ fn results(s: &Search, ids: Ids) -> Column<'_, Message> {
     };
     list = list.push(container(head).padding(Padding { top: 4.0, bottom: 6.0, left: 10.0, right: 10.0 }));
     let Some((query, pages)) = &s.found else { return list };
-    if pages.is_empty() {
+    // pkg2 V: places in the notebook's videos.
+    if !s.videos.is_empty() {
+        list = list.push(crate::video::search_results(&s.videos, query));
+    }
+    if pages.is_empty() && s.videos.is_empty() {
         let none = column![
             text(tr("Nichts gefunden")).size(13).color(theme::p().text),
             text(tr("Handschrift findet die Suche, sobald das Tablet sie gelesen hat.")).size(12).color(theme::p().muted),

@@ -255,6 +255,64 @@ class NotebookActivity : ComponentActivity() {
         }
     }
 
+    // --- pkg2 V: video notes (Video.kt, VideoUi.kt, VideoNotes.kt) ------------------------------
+
+    /** The screen's root (the player's web view goes into it, under the controls). */
+    private lateinit var rootFrame: FrameLayout
+    /** The video player (one per screen), made when first used. */
+    private var player by mutableStateOf<VideoPlayer?>(null)
+    /** "Videodatei einfügen": as a video page in this format (null: only into the player). */
+    private var videoFileFormat: String? = null
+
+    private val videoHost = object : VideoHost {
+        override val activity: android.app.Activity get() = this@NotebookActivity
+        override fun pane(nbId: String): VideoPane? = panes.firstOrNull { it.nbId == nbId }?.videoPane()
+        override fun activePane(): VideoPane? = active?.videoPane()
+        override fun openWeb(url: String) { this@NotebookActivity.openWeb(act, url) }
+        override fun flash(text: String) { act.flash(text) }
+        override fun top(): Float = toolbarBottom + 12f * resources.displayMetrics.density
+    }
+
+    private fun ensurePlayer(): VideoPlayer = player ?: VideoPlayer(videoHost, rootFrame).also { pl ->
+        pl.onPickFile = { videoFileFormat = null; pickVideo.launch(arrayOf("video/*", "audio/*")) }
+        player = pl
+    }
+
+    /** A video name and "Weiter bei" for the frames on the pages (read at most every 2 s per video). */
+    private val videoLabels = HashMap<String, Pair<Pair<String, Double>?, Long>>()
+
+    private val pickVideo = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
+        val p = act
+        val format = videoFileFormat
+        videoFileFormat = null
+        if (uri == null) return@registerForActivityResult
+        val vp = p.videoPane() ?: return@registerForActivityResult
+        ensurePlayer().addFile(vp, uri, format != null, format ?: uniffi.n0te_ffi.videoPageFormats().first())
+    }
+
+    /** The player's keys with a keyboard (as on the laptop): Alt+K pause, Alt+J/L ±5 s, Alt+,/. speed, Alt+T chip, Alt+S still, Alt+W Wichtig; the media key. */
+    private fun videoKey(event: android.view.KeyEvent): Boolean {
+        val pl = player?.takeIf { it.isOpen } ?: return false
+        if (act.textEdit != null || currentFocus is android.widget.EditText) return false
+        val k = event.keyCode
+        val media = k == android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE
+        if (!media && !(event.isAltPressed && !event.isCtrlPressed)) return false
+        val run: (() -> Unit) = when {
+            media -> ({ pl.toggle() })
+            k == android.view.KeyEvent.KEYCODE_K -> ({ pl.toggle() })
+            k == android.view.KeyEvent.KEYCODE_J -> ({ pl.skip(-5.0) })
+            k == android.view.KeyEvent.KEYCODE_L -> ({ pl.skip(5.0) })
+            k == android.view.KeyEvent.KEYCODE_COMMA -> ({ pl.speed(false) })
+            k == android.view.KeyEvent.KEYCODE_PERIOD -> ({ pl.speed(true) })
+            k == android.view.KeyEvent.KEYCODE_T -> ({ pl.chip() })
+            k == android.view.KeyEvent.KEYCODE_S -> ({ pl.still() })
+            k == android.view.KeyEvent.KEYCODE_W -> ({ pl.mark() })
+            else -> return false
+        }
+        if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0) run()
+        return true
+    }
+
     private val pickPdf = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         val p = pickFor?.takeIf { it in panes } ?: active ?: return@registerForActivityResult
         pickFor = null
@@ -415,7 +473,7 @@ class NotebookActivity : ComponentActivity() {
         }
         // The design's type for all of it (the sidebar, dialogs and the status line had the system font).
         val chrome = ComposeView(this).apply { setContent { N0teType { Chrome() } } }
-        setContentView(FrameLayout(this).apply {
+        setContentView(FrameLayout(this).also { rootFrame = it }.apply {
             addView(splitLayout, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             // The keyboard: keep the cursor above it.
             androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(this) { v, insets ->
@@ -431,6 +489,12 @@ class NotebookActivity : ComponentActivity() {
         // there, the notebooks' pages are read in the background.
         Handwriting.onChange(handwritingListener)
         if (Settings.handwritingSearch) Handwriting.check(fetch = true)
+        // pkg2 V: the frames' names on the pages.
+        VideoNotes.labelOf = { id ->
+            val now = android.os.SystemClock.uptimeMillis()
+            videoLabels[id]?.takeIf { now - it.second < 2000 }?.first ?: panes.firstNotNullOfOrNull { p -> runCatching { p.model?.nb?.video(id) }.getOrNull() }
+                ?.let { it.name to it.resumeAt }.also { videoLabels[id] = it to now }
+        }
         // Rebuilt (the system ended the app while away): the same panes again.
         val saved = SplitGeometry.readState(savedInstanceState?.getString(STATE_PANES))
         if (saved != null) {
@@ -478,6 +542,7 @@ class NotebookActivity : ComponentActivity() {
 
     /** A keyboard or a presenter in slide mode: Bild↓ / → / space on, Bild↑ / ← back, Esc leaves. */
     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (videoKey(event)) return true // pkg2 V
         val a = active
         val s = a?.slides
         if (a != null && s != null && a.textEdit == null) {
@@ -511,6 +576,7 @@ class NotebookActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         web?.resume()
+        player?.resume() // pkg2 V
         panes.forEach { it.livePages.paused = false }
         // Einstellungen › Browser may have changed meanwhile.
         web?.applyPrefs(webDarkNow(), Settings.webDesktop)
@@ -560,6 +626,7 @@ class NotebookActivity : ComponentActivity() {
         }
         SyncHub.unlisten(syncListener)
         web?.pause()
+        player?.pause() // pkg2 V
         // Away: no pictures of a shared page meanwhile (they come again with the newest).
         seen?.let { SyncHub.webWatch(it.notebook, false) }
         remoteSeen.clear()
@@ -578,6 +645,7 @@ class NotebookActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        player?.close() // pkg2 V
         dropWeb()
         dropSeen()
         panes.forEach { it.inkOverlay.release() }
@@ -1059,6 +1127,23 @@ class NotebookActivity : ComponentActivity() {
         }
     }
 
+    /** pkg2 V: the video of the browser's page (its own, or a player of another site in it) into the notebook and the player (paused in the tab, it goes on there). */
+    private fun videoFromWeb(w: WebPane, page: Boolean) {
+        val target = (mainPane ?: panes.firstOrNull())?.videoPane() ?: return
+        val tab = w.web
+        val url = w.url
+        val title = w.current.title
+        tab.evaluateJavascript(uniffi.n0te_ffi.videoScript(uniffi.n0te_ffi.FfiPlayerCmd.Pause)) { json ->
+            val st = uniffi.n0te_ffi.videoParseState(json ?: "")
+            when {
+                st?.ok == true -> ensurePlayer().addFromWeb(target, st.url.ifEmpty { url }, st.title.ifEmpty { title }, st.t, page)
+                st != null && st.embeds.isNotEmpty() -> ensurePlayer().addFromWeb(target, st.embeds[0], title, null, page)
+                uniffi.n0te_ffi.videoYoutubeId(url) != null -> ensurePlayer().addFromWeb(target, url, title, null, page)
+                else -> act.flash("Auf dieser Seite ist kein Video")
+            }
+        }
+    }
+
     /** pkg2 R: what a lookup or translation found as a text box on the notebook's page in view. */
     private fun readingNote(text: String) {
         val p = act
@@ -1344,6 +1429,9 @@ class NotebookActivity : ComponentActivity() {
                                         target.webAsk = WebPageAsk(w.url, uniffi.n0te_ffi.webDefaultFormat(), null)
                                     }
                                 }
+                                // pkg2 V: the page's video into the mini player, or a video page.
+                                Item(Glyph.PLAY, "Im Mini-Player", "Das Video läuft klein weiter, während du schreibst") { webTools = false; videoFromWeb(w, page = false) }
+                                Item(Glyph.VIDEO, "Als Video-Seite", "Das Video oben auf einer neuen Seite, darunter Notizen") { webTools = false; videoFromWeb(w, page = true) }
                                 Item(Glyph.PAGE, "Ganze Seite als Seiten", "Die ganze Webseite als neue Seiten ins Notizbuch") { webTools = false; openWhole() }
                                 MenuDividerLine()
                                 Item(Glyph.COPY, "Link kopieren", WebLinks.shown(w.url)) { webTools = false; copyLink(w) }
@@ -1806,6 +1894,8 @@ class NotebookActivity : ComponentActivity() {
         when (e) {
             // A shared web page (WebShare.kt): the owner's, shown beside; a guest's input for this tablet's.
             is uniffi.n0te_ffi.FfiSyncEvent.WebShare -> { showShares(); return }
+            // pkg2 V: someone steers a video of an open notebook ("Gemeinsam schauen").
+            is uniffi.n0te_ffi.FfiSyncEvent.Watch -> { if (panes.any { it.nbId == e.watch.notebook }) ensurePlayer().heard(e.guest, e.watch); return }
             is uniffi.n0te_ffi.FfiSyncEvent.WebFrame -> { seen?.takeIf { it.notebook == e.notebook && it.id == e.id }?.frame(e.seq.toLong(), e.jpeg); return }
             is uniffi.n0te_ffi.FfiSyncEvent.WebTiles -> { seen?.takeIf { it.notebook == e.notebook && it.id == e.id }?.tiles(e.seq.toLong(), e.base.toLong(), e.w.toInt(), e.h.toInt(), e.tiles); return }
             is uniffi.n0te_ffi.FfiSyncEvent.WebState -> { seen?.takeIf { it.notebook == e.notebook && it.id == e.id }?.state(e.typing, e.field, e.typist); return }
@@ -1986,6 +2076,18 @@ class NotebookActivity : ComponentActivity() {
                 }
             }
             if (barEditing) BarEditorDialog { barEditing = false; keepToolsInBar(); applyTools(); tick++ }
+            // pkg2 V: the video player over everything (its picture is the web view under this layer), "+ → Video".
+            player?.let { pl ->
+                if (pl.isOpen) {
+                    if (panes.none { it.nbId == pl.nbId }) androidx.compose.runtime.SideEffect { pl.close() }
+                    else VideoLayer(pl, panes.firstOrNull { it.nbId == pl.nbId }?.readOnly ?: true)
+                }
+                if (pl.asking) VideoAskDialog(
+                    onDone = { url, format -> pl.asking = false; act.videoPane()?.let { vp -> pl.addFromWeb(vp, url, "", null, true, format) } },
+                    onFile = { format -> pl.asking = false; videoFileFormat = format; pickVideo.launch(arrayOf("video/*", "audio/*")) },
+                    onCancel = { pl.asking = false },
+                )
+            }
             // The colour being dragged to fill: a drop of it under the finger.
             colorDrop?.let { d ->
                 Box(Modifier.offset { androidx.compose.ui.unit.IntOffset((d.at.x - 20.dp.toPx()).toInt(), (d.at.y - 20.dp.toPx()).toInt()) }.size(40.dp)
@@ -2171,6 +2273,9 @@ class NotebookActivity : ComponentActivity() {
         var closed = false
         val inlineReady get() = ::inline.isInitialized
 
+        /** pkg2 V: this pane as the video player sees it (null before its notebook is open). */
+        fun videoPane(): VideoPane? = model?.let { VideoPane(nbId, it, view, paneRects.getOrNull(panes.indexOf(this)) ?: Area.NONE, readOnly) }
+
         /** Builds the pane's views (once, before it is added). */
         fun build(): FrameLayout {
             view.listener = this
@@ -2182,6 +2287,26 @@ class NotebookActivity : ComponentActivity() {
                 onText = { t -> inlineOn?.let { (sid, bid) -> model?.setText(sid, bid, t) }; post { keepCursorVisible() } }
                 onBlock = { textBlock = it }
                 onInline = { textInline = it }
+            }
+            // pkg2 V: strokes remember the video's time; chips, stills and videos on the pages.
+            view.videoHooks = object : NotebookView.VideoHooks {
+                private fun at(): Area = paneRects.getOrNull(panes.indexOf(this@Pane)) ?: Area.NONE
+                override fun inkStarts(x: Float, y: Float): Pair<String, Double>? = player?.takeIf { it.isOpen }?.inkStarts(nbId, at().left + x, at().top + y)
+                override fun penUp() { player?.penUp() }
+                override fun inked(sheetId: String, bounds: android.graphics.RectF) { player?.inked(nbId, sheetId, bounds) }
+                private fun hit(p: Placed, lx: Float, ly: Float, scale: Float): VideoNotes.Hit? {
+                    val st = model?.sheets?.get(p.sheetId) ?: return null
+                    return VideoNotes.hit(p, st, lx, ly, scale, resources.displayMetrics.density)
+                }
+                override fun hits(p: Placed, lx: Float, ly: Float, scale: Float) = hit(p, lx, ly, scale) != null
+                override fun tap(p: Placed, lx: Float, ly: Float, scale: Float): Boolean {
+                    when (val h = hit(p, lx, ly, scale)) {
+                        is VideoNotes.Hit.Jump -> ensurePlayer().jump(nbId, h.video, h.t)
+                        is VideoNotes.Hit.Open -> ensurePlayer().open(nbId, h.video, null, h.sheet to h.frame)
+                        null -> return false
+                    }
+                    return true
+                }
             }
             view.live = object : NotebookView.LiveSink {
                 override fun samples(sheetId: String, stroke: Long, seq: Int, brush: uniffi.n0te_ffi.FfiBrush, samples: ByteArray, done: Boolean) =
@@ -2500,6 +2625,12 @@ class NotebookActivity : ComponentActivity() {
         /** The outline's search: what is typed, what was found (null: not searched yet). */
         var query by mutableStateOf("")
         var hits by mutableStateOf<List<uniffi.n0te_ffi.FfiSearchHit>?>(null)
+        /** pkg2 V: the export's "Videos": 0 still + link, 1 + attached file, 2 + playable in Acrobat; whether the notebook has any; the bytes to attach. */
+        var videoExport by mutableIntStateOf(0)
+        var hasVideos by mutableStateOf(false)
+        var attachBytes by mutableStateOf(0L)
+        /** pkg2 V: what the search found in the notebook's videos. */
+        var videoHits by mutableStateOf<List<uniffi.n0te_ffi.FfiVideoHit>>(emptyList())
         var searchSeq = 0
         /** Every page's headings, for the outline. */
         var heads by mutableStateOf<List<uniffi.n0te_ffi.FfiPageHeading>>(emptyList())
@@ -3470,7 +3601,9 @@ class NotebookActivity : ComponentActivity() {
             val safe = title.ifBlank { "n0te" }.replace(Regex("[^\\p{L}\\p{N} _-]"), "_")
             val f = File(dir, "$safe$suffix.pdf")
             status = "Exportiere …"
-            m.exportPdf(ids, f, Settings.exportSidesAtEnd) { r ->
+            // pkg2 V: a notebook with videos: as the dialog's "Videos" says.
+            val videos = if (hasVideos) uniffi.n0te_ffi.FfiVideoExport(true, videoExport >= 1, videoExport >= 2) else null
+            m.exportPdf(ids, f, Settings.exportSidesAtEnd, videos) { r ->
                 r.onSuccess { pages ->
                     status = null
                     val uri = FileProvider.getUriForFile(this@NotebookActivity, "$packageName.files", f)
@@ -4068,6 +4201,8 @@ class NotebookActivity : ComponentActivity() {
                     add(Triple(Glyph.GLOBE, "Browser") { startBrowser(this@Pane) })
                     // A live web page as a page of the notebook (LivePages).
                     if (!readOnly) add(Triple(Glyph.WEB_PAGE, "Webseite") { menu = null; webAsk = WebPageAsk("", uniffi.n0te_ffi.webDefaultFormat(), null) })
+                    // pkg2 V: a video page (an address or a file).
+                    if (!readOnly) add(Triple(Glyph.VIDEO, "Video") { menu = null; activate(this@Pane); ensurePlayer().asking = true })
                 })
                 Section("Papier für neue Seiten")
                 Row(Modifier.padding(horizontal = 14.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -4138,6 +4273,27 @@ class NotebookActivity : ComponentActivity() {
                             Text("Seitenblätter", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
                             SmallChoice("Direkt nach ihrer Seite", !sidesAtEnd) { sidesAtEnd = false; Settings.set("export_sides_at_end", false) }
                             SmallChoice("Am Ende", sidesAtEnd) { sidesAtEnd = true; Settings.set("export_sides_at_end", true) }
+                        }
+                        // pkg2 V: videos in the PDF (only in a notebook that has videos).
+                        androidx.compose.runtime.LaunchedEffect(Unit) {
+                            val nb = model?.nb ?: return@LaunchedEffect
+                            N0te.background({ nb.videos().isNotEmpty() to nb.videoAttachBytes(null).toLong() }) { r -> r.getOrNull()?.let { (has, bytes) -> hasVideos = has; attachBytes = bytes } }
+                        }
+                        if (hasVideos) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text("Videos", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                                SmallChoice("Standbild + Link", videoExport == 0) { videoExport = 0 }
+                                SmallChoice("+ Video als Anhang", videoExport == 1, enabled = attachBytes > 0) { videoExport = 1 }
+                                SmallChoice("+ In Acrobat abspielbar", videoExport == 2, enabled = attachBytes > 0) { videoExport = 2 }
+                            }
+                            val mb = attachBytes / 1_000_000
+                            Text(when {
+                                attachBytes <= 0L -> "Anhängen geht nur bei Videos, die als Datei im Notizbuch sind."
+                                videoExport >= 1 && mb >= 50 -> "Achtung: das PDF wird etwa $mb MB größer."
+                                videoExport == 2 -> "Abspielen im PDF kann nur Adobe Acrobat; andere Programme zeigen das Standbild und den Link, die Datei liegt als Anhang bei."
+                                videoExport == 1 -> "Die Videodateien liegen dem PDF bei (etwa $mb MB)."
+                                else -> "Videos kommen als Standbild ins PDF, Zeitmarken als Links zur Stelle im Video."
+                            }, color = Ui.Muted, fontSize = 12.sp, lineHeight = 16.sp)
                         }
                         // What the PDF will hold, before it is shared: its pages in their order, how many, formats.
                         if (scope == "pick") Text("Unter „Seiten wählen …“ die Seiten antippen; die Vorschau dort zeigt, was ins PDF kommt.", color = Ui.Muted, fontSize = 12.sp)
@@ -5885,9 +6041,15 @@ class NotebookActivity : ComponentActivity() {
         fun search(q: String) {
             query = q
             val seq = ++searchSeq
-            if (q.isBlank()) { hits = null; return }
+            if (q.isBlank()) { hits = null; videoHits = emptyList(); return }
             // A moment after the last key: search (in the background).
-            N0te.main.postDelayed({ if (seq == searchSeq) model?.search(q) { r -> if (seq == searchSeq) hits = r } }, 250)
+            N0te.main.postDelayed({
+                if (seq == searchSeq) {
+                    model?.search(q) { r -> if (seq == searchSeq) hits = r }
+                    // pkg2 V: the notebook's videos too (titles, chapters, marks, transcripts).
+                    model?.nb?.let { nb -> N0te.background({ nb.videoSearch(q) }) { r -> if (seq == searchSeq) videoHits = r.getOrNull().orEmpty() } }
+                }
+            }, 250)
         }
 
         /** What the search found, page by page; tapping one shows it on its page. */
@@ -5906,7 +6068,8 @@ class NotebookActivity : ComponentActivity() {
                 }
                 when {
                     found == null -> Text("Sucht …", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
-                    found.isEmpty() -> Text("Nichts gefunden", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
+                    found.isEmpty() && videoHits.isEmpty() -> Text("Nichts gefunden", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(16.dp))
+                    found.isEmpty() -> {}
                     else -> {
                         Text(if (found.size == 1) "1 Treffer" else "${found.size} Treffer", color = Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                         var lastNode: String? = null
@@ -5927,6 +6090,18 @@ class NotebookActivity : ComponentActivity() {
                                 Spacer(Modifier.width(8.dp))
                                 Text(highlighted(h.text, query), color = Ui.Chalk, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                             }
+                        }
+                    }
+                }
+                // pkg2 V: in the notebook's videos: a tap plays it there.
+                if (found != null && videoHits.isNotEmpty()) {
+                    Text("Videos", color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 2.dp))
+                    for (h in videoHits) {
+                        Row(Modifier.fillMaxWidth().clickable { ensurePlayer().jump(nbId, h.video, h.t) }.padding(start = 26.dp, end = 14.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            GlyphIcon(Glyph.VIDEO, Ui.Muted, 15.dp)
+                            Spacer(Modifier.width(8.dp))
+                            if (h.kind != uniffi.n0te_ffi.FfiVideoHitKind.TITLE) Text(uniffi.n0te_ffi.videoFmtTime(h.t), color = Ui.Red, fontSize = 12.sp, fontFamily = Type.Mono, modifier = Modifier.padding(end = 8.dp))
+                            Text(highlighted(h.text, query), color = Ui.Chalk, fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
@@ -6470,6 +6645,11 @@ class NotebookActivity : ComponentActivity() {
                         if (readOnly) flash("Nur lesen: hier wird nichts geändert")
                         else model?.straighten(sel.sheetId, sel.ids) { n -> view.clearSelection(); flash(when (n) { 0 -> "Schon gerade"; 1 -> "1 Zeile gerade gerückt"; else -> "$n Zeilen gerade gerückt" }) }
                     }
+                }
+                // pkg2 V: written while a video ran (or a chip, a still): to that place in the video.
+                selection?.takeIf { !it.multi }?.let { sel ->
+                    val at = androidx.compose.runtime.remember(sel) { runCatching { model?.sheets?.get(sel.sheetId)?.handle?.videoTimeOf(sel.ids.toList()) }.getOrNull() }
+                    if (at != null) LabeledBtn(Glyph.PLAY, "Zur Videostelle") { ensurePlayer().jump(nbId, at.video, at.t) }
                 }
                 // The line: a small menu with the four lines, the selection's ticked.
                 Box(Modifier.anchor("line")) { LabeledBtn(Glyph.PEN, "Linie") { menu = if (menu == "line") null else "line" } }

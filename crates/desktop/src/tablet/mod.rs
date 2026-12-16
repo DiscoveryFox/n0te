@@ -968,6 +968,8 @@ impl App {
         let toast = crate::library::toast_rect(self, self.window);
         // (Presenting: no outline, no chips; its controls where they float over the slide.)
         let shown = s.panes.iter().filter(|o| !crate::slides::presents(o)).flat_map(|o| crate::editor::floating(self, s, o).into_iter().chain(crate::webpages::bar_rects(o)));
+        // pkg2 V: the video player, its panel, chips and the videos' buttons.
+        let shown = shown.chain(crate::video::holes(self));
         // The text box being typed into, with its grips to move it and to set its width: the pen
         // taps and drags there like a finger instead of writing over it (pkg S, item 26).
         let typing = self.editing.as_ref().and_then(|e| {
@@ -1495,7 +1497,9 @@ impl App {
             Phase::Down => {
                 let Some(s) = e.last() else { return Task::none() };
                 self.tablet.down = Some((Point::new(s.x, s.y), s.t_ms, s.t_ms));
-                return self.pen_down(&e, s);
+                // pkg2 V: the stroke remembers the video's time; the video may pause.
+                let video = crate::video::pen_down(self, Point::new(s.x, s.y));
+                return Task::batch([video, self.pen_down(&e, s)]);
             }
             Phase::Move => {
                 for s in &e.samples {
@@ -1510,6 +1514,7 @@ impl App {
                 let tap = self.tablet.down.take().is_some_and(|(_, t0, far)| far == t0 && e.last().is_none_or(|s| s.t_ms.wrapping_sub(t0) < 400));
                 let pointing = self.tablet.laser.is_some();
                 let task = self.pen_up(tap);
+                crate::video::pen_up(self);
                 // "Solange der Stift da ist" with a mouse or a finger (nothing hovers): a lift lets go.
                 if pointing && !e.real && self.settings.laser.trail == n0te_core::laser::Trail::Hover {
                     self.release_laser();
@@ -2036,12 +2041,15 @@ impl App {
             self.tablet.drawing = Some(d);
             self.send_live(true);
             self.tablet.drawing = None;
+            // pkg2 V: with the video's time when it ran ("Schrift läuft mit dem Video").
+            let at = crate::video::ink_time(self, &nb);
             self.edit_tracked(&nb, &sheet, |s| {
                 if !replaces.is_empty() {
                     s.remove(&replaces)?;
                 }
-                s.add_stroke(brush, &points).map(|_| ())
+                s.add_stroke_at(brush, &points, at.as_ref().map(|(v, t)| (v.as_str(), *t))).map(|_| ())
             });
+            crate::video::inked(self, &nb, &sheet, &points);
             if through_loupe {
                 self.loupe_after_stroke(&sheet, &points);
             } else {

@@ -147,7 +147,7 @@ pub struct FfiRgba {
 /// The process's PDF worker: pdfium, the open documents and the tile queue.
 #[derive(uniffi::Object)]
 pub struct PdfService {
-    worker: PdfWorker,
+    pub(crate) worker: PdfWorker,
     lib: Arc<NoteLibrary>,
     /// Pages' lines with their boxes, for search (pdfium's text extraction isn't free).
     lines: std::sync::Mutex<std::collections::HashMap<(String, u32), Vec<(String, n0te_pdf::Rect)>>>,
@@ -242,7 +242,7 @@ impl NotebookHandle {
     /// Strokes and text boxes of a sheet for export: from an open handle (unsaved edits
     /// included), else stored.
     #[allow(clippy::type_complexity)]
-    fn content_for_export(&self, nb_id: &str, sheet_id: &str, width: f32) -> n0te_pdf::Result<(Vec<n0te_core::sheet::Stroke>, Vec<n0te_core::sheet::TextBox>, Vec<n0te_core::sheet::ImageObj>)> {
+    pub(crate) fn content_for_export(&self, nb_id: &str, sheet_id: &str, width: f32) -> n0te_pdf::Result<(Vec<n0te_core::sheet::Stroke>, Vec<n0te_core::sheet::TextBox>, Vec<n0te_core::sheet::ImageObj>)> {
         // Plots go in as ink under the handwriting (the same look as on screen).
         // Link cards and the lines under things from the web too (pkg2 Q: core `export_parts`).
         let content = |s: &n0te_core::sheet::Sheet| {
@@ -260,7 +260,7 @@ impl NotebookHandle {
         Ok(content(&s))
     }
 
-    fn export_bytes(&self, pdf: &PdfService, sheet_ids: Option<Vec<String>>, sides_at_end: bool) -> R<(Vec<u8>, u32)> {
+    pub(crate) fn export_bytes(&self, pdf: &PdfService, sheet_ids: Option<Vec<String>>, sides_at_end: bool) -> R<(Vec<u8>, u32)> {
         let order = if sides_at_end { n0te_pdf::notebook::ExportOrder::SidesAtEnd } else { n0te_pdf::notebook::ExportOrder::Inline };
         let pages = {
             // A copy of the index: reading every sheet takes a while, and the notebook stays

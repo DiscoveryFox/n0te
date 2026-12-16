@@ -160,6 +160,13 @@ pub struct Settings {
     pub web_say_voice: String,
     /// "Nachschlagen" asks Wikipedia and Wiktionary (on: only when tapped).
     pub web_lookup: bool,
+    // pkg2 V: videos (Einstellungen › Browser › Videos)
+    /// The video pauses while the pen writes and goes on a moment after.
+    pub video_pause_writing: bool,
+    /// … that many seconds before where it paused (0, 2, 5).
+    pub video_back: u8,
+    /// Strokes written while a video runs remember its time ("Schrift läuft mit dem Video").
+    pub video_ink_time: bool,
 }
 
 /// How far a jump zooms in unless set otherwise ([`Settings::jump_zoom`]).
@@ -265,6 +272,9 @@ impl Default for Settings {
             web_say_speed: 1.0,
             web_say_voice: String::new(),
             web_lookup: true,
+            video_pause_writing: false,
+            video_back: 2,
+            video_ink_time: true,
         }
     }
 }
@@ -377,6 +387,10 @@ impl Settings {
                 "web_say_speed" => s.web_say_speed = n0te_core::speech::speed(v.parse().unwrap_or(1.0)),
                 "web_say_voice" => s.web_say_voice = v.chars().filter(|c| !c.is_control()).take(100).collect(),
                 "web_lookup" => s.web_lookup = v != "0",
+                // pkg2 V
+                "video_pause_writing" => s.video_pause_writing = v == "1",
+                "video_back" => s.video_back = v.parse::<u8>().unwrap_or(2).min(10),
+                "video_ink_time" => s.video_ink_time = v != "0",
                 _ => {}
             }
         }
@@ -458,6 +472,8 @@ impl Settings {
             + &format!("web_sources={}\nweb_cards={}\n", u8::from(self.web_sources), u8::from(self.web_cards))
             // pkg2 D
             + &format!("video_quality={}\nvideo_notice={}\n", self.video_quality.key(), u8::from(self.video_notice))
+            // pkg2 V
+            + &format!("video_pause_writing={}\nvideo_back={}\nvideo_ink_time={}\n", u8::from(self.video_pause_writing), self.video_back, u8::from(self.video_ink_time))
             + &self.pkg2t_text()
     }
 

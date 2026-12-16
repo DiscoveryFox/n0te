@@ -71,8 +71,10 @@ const SHOT_IDLE: Duration = Duration::from_secs(1);
 const BUSY: Duration = Duration::from_secs(2);
 /// The page's timer (a photo when due).
 const TICK_MS: u32 = 100;
-/// The browser's switches: draw although the window is hidden from sight.
-const ARGS: &str = "--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling";
+/// The browser's switches: draw although the window is hidden from sight; (pkg2 V) videos may
+/// start without a click in the page (the video player starts and steers them by script; every
+/// view of the profile shares the switches).
+const ARGS: &str = "--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling --autoplay-policy=no-user-gesture-required";
 const WM_JOBS: u32 = WM_APP + 0x4e;
 
 enum Job {

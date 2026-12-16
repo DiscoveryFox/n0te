@@ -173,4 +173,8 @@ pub enum Event {
     /// The browser's lists changed through an own device (pkg2 T): `data` is everything this
     /// engine keeps now (core `websync::Snapshot` JSON); the app merges it into its own lists.
     Browser { data: Vec<u8> },
+    // pkg2 V
+    /// "Gemeinsam schauen": `device` (a guest when `guest`) steers a video of the notebook
+    /// (already made safe: `Watch::clamped`).
+    Watch { device: String, guest: bool, watch: n0te_core::video::player::Watch },
 }

@@ -117,6 +117,9 @@ pub enum FfiSyncEvent {
     /// The browser's lists changed through an own device (pkg2 T): everything the engine keeps
     /// now (core `websync::Snapshot` JSON); the app merges it into its own (`browser_take`).
     Browser { data: String },
+    // pkg2 V
+    /// "Gemeinsam schauen": `device` (a guest when `guest`) steers a video of the notebook.
+    Watch { device: String, guest: bool, watch: FfiWatch },
 }
 
 /// Whom this device leads in a notebook ([`SyncEngine::set_lead`]).
@@ -297,6 +300,7 @@ fn event(e: Event) -> FfiSyncEvent {
         Event::WebWhole { notebook, on } => FfiSyncEvent::WebWhole { notebook, on },
         Event::WebMark { notebook, guest, mark } => FfiSyncEvent::WebMark { notebook, guest, mark: crate::webmark::from_core(mark) },
         Event::Browser { data } => FfiSyncEvent::Browser { data: String::from_utf8_lossy(&data).into_owned() },
+        Event::Watch { device, guest, watch } => FfiSyncEvent::Watch { device, guest, watch: watch.into() },
     }
 }
 
@@ -494,6 +498,13 @@ impl SyncEngine {
     /// As a guest with write rights: input into the owner's page; false when it can't go.
     pub fn web_input(&self, notebook: String, input: crate::webshare::FfiWebInput) -> R<bool> {
         self.with(|e| Ok(crate::webshare::to_core(input).is_some_and(|i| e.web_input(&notebook, i))))
+    }
+    /// "Gemeinsam schauen" (pkg2 V): where this device's video is, for everyone in its notebook.
+    pub fn send_watch(&self, watch: FfiWatch) -> R<()> {
+        self.with(|e| {
+            e.send_watch(watch.into());
+            Ok(())
+        })
     }
     /// As a guest with write rights: a mark on the owner's page; false when it can't go.
     pub fn web_mark(&self, notebook: String, mark: crate::webmark::FfiWebMark) -> R<bool> {
@@ -737,5 +748,33 @@ mod tests {
         assert_eq!(laptop.status().unwrap().devices.len(), 1);
         laptop.shutdown();
         assert!(laptop.status().is_err());
+    }
+}
+
+// pkg2 V
+/// "Gemeinsam schauen": where a video of a notebook is (core `video::player::Watch`).
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiWatch {
+    pub notebook: String,
+    pub video: String,
+    pub url: String,
+    pub title: String,
+    pub on: bool,
+    pub playing: bool,
+    pub t: f64,
+    pub rate: f64,
+    pub guests_steer: bool,
+    pub seq: u64,
+}
+
+impl From<n0te_core::video::player::Watch> for FfiWatch {
+    fn from(w: n0te_core::video::player::Watch) -> Self {
+        FfiWatch { notebook: w.notebook, video: w.video, url: w.url, title: w.title, on: w.on, playing: w.playing, t: w.t, rate: w.rate, guests_steer: w.guests_steer, seq: w.seq }
+    }
+}
+
+impl From<FfiWatch> for n0te_core::video::player::Watch {
+    fn from(w: FfiWatch) -> Self {
+        n0te_core::video::player::Watch { notebook: w.notebook, video: w.video, url: w.url, title: w.title, on: w.on, playing: w.playing, t: w.t, rate: w.rate, guests_steer: w.guests_steer, seq: w.seq }
     }
 }

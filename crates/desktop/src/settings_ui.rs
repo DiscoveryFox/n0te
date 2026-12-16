@@ -158,6 +158,10 @@ pub enum Msg {
     WebBlockEverywhere,
     WebMarkSnap(bool),
     WebMarkKeep(bool),
+    // pkg2 V: videos
+    VideoPauseWriting(bool),
+    VideoBack(u8),
+    VideoInkTime(bool),
 }
 
 /// The scrolling column of the open section.
@@ -311,6 +315,10 @@ fn web_update(app: &mut App, m: Msg) -> Task<Message> {
         }
         Msg::WebMarkSnap(on) => app.settings.web_mark_snap = on,
         Msg::WebMarkKeep(on) => app.settings.web_mark_keep = on,
+        // pkg2 V
+        Msg::VideoPauseWriting(on) => app.settings.video_pause_writing = on,
+        Msg::VideoBack(s) => app.settings.video_back = s.min(10),
+        Msg::VideoInkTime(on) => app.settings.video_ink_time = on,
         Msg::WebClear(what) => {
             app.settings_page.web_clear = what;
             return Task::none();
@@ -789,6 +797,17 @@ fn browser(app: &App) -> Vec<Element<'_, Message>> {
         // pkg2 K
         blocker_card(app),
         marks_card(app),
+        // pkg2 V
+        card(
+            tr("Videos"),
+            Some(tr("Der Mini-Player beim Schreiben: Video-Seiten, Zeitmarken, Standbilder")),
+            column![
+                toggle(tr("Schrift läuft mit dem Video"), Some(tr("Was du schreibst, während ein Video läuft, merkt sich die Stelle im Video: antippen springt hin, „Mit Video abspielen“ zeigt es im Takt")), st.video_ink_time, msg(Msg::VideoInkTime(!st.video_ink_time))),
+                toggle(tr("Beim Schreiben anhalten"), Some(tr("Das Video hält an, solange der Stift schreibt, und läuft kurz danach weiter")), st.video_pause_writing, msg(Msg::VideoPauseWriting(!st.video_pause_writing))),
+                container(text(tr("Danach ein Stück zurück")).size(13).color(p().muted)).padding(Padding { top: 6.0, left: 16.0, ..Padding::ZERO }),
+                choices(vec![(tr("Nicht"), st.video_back == 0, msg(Msg::VideoBack(0))), (tr("2 Sekunden"), st.video_back == 2, msg(Msg::VideoBack(2))), (tr("5 Sekunden"), st.video_back == 5, msg(Msg::VideoBack(5)))]),
+            ],
+        ),
     ]
     .into_iter()
     .chain(pkg2t_cards(app))

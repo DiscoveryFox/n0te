@@ -521,6 +521,46 @@ impl Library {
         Ok(())
     }
 
+    /// Stores the file at `path` as a blob without reading it into memory at once (a video:
+    /// gigabytes), unless it is there already; its id. Copied beside the store first, then
+    /// moved in (a copy cut short never stands as the blob).
+    pub fn put_blob_file(&self, path: &std::path::Path) -> Result<String> {
+        use std::io::{Read, Write};
+        let dir = self.root.join("blobs");
+        fs::create_dir_all(&dir)?;
+        let tmp = dir.join(format!(".in-{}", crate::ids::new_id(std::process::id() as u64)));
+        let mut src = fs::File::open(path)?;
+        let mut dst = fs::File::create(&tmp)?;
+        let mut hasher = blake3::Hasher::new();
+        let mut buf = vec![0u8; 1 << 20];
+        let mut len = 0u64;
+        let copied = (|| -> std::io::Result<()> {
+            loop {
+                let n = src.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                hasher.update(&buf[..n]);
+                dst.write_all(&buf[..n])?;
+                len += n as u64;
+            }
+            dst.sync_all()
+        })();
+        drop(dst);
+        if let Err(e) = copied {
+            let _ = fs::remove_file(&tmp);
+            return Err(e.into());
+        }
+        let id = hasher.finalize().to_hex().to_string();
+        let to = dir.join(&id);
+        if fs::metadata(&to).map(|m| m.len() == len).unwrap_or(false) {
+            let _ = fs::remove_file(&tmp);
+        } else {
+            fs::rename(&tmp, &to)?;
+        }
+        Ok(id)
+    }
+
     /// Reads a blob and checks it against its id.
     pub fn blob(&self, id: &str) -> Result<Vec<u8>> {
         check_name(id)?;

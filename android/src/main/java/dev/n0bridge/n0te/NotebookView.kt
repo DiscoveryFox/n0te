@@ -245,6 +245,32 @@ class NotebookView(context: Context) : View(context) {
     private val remoteInkPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     var inkLayer: InkOverlay? = null
     var listener: Listener? = null
+
+    // --- pkg2 V: video notes (Video.kt, VideoNotes.kt) -----------------------------------------
+
+    /** What the video player wants of the page view. */
+    interface VideoHooks {
+        /** A stroke starts at screen point (x, y) (view px): the video and its time it remembers (null: none). */
+        fun inkStarts(x: Float, y: Float): Pair<String, Double>?
+        /** The pen lifted. */
+        fun penUp() {}
+        /** A stroke went onto [sheetId] with this box (page points): chips and stills go after it. */
+        fun inked(sheetId: String, bounds: RectF) {}
+        /** A tap (finger, or the pen) at page point (lx, ly) of [p] (scale: view px per page point): true if it hit a chip, a still's badge or a video's play button (and acted). */
+        fun tap(p: Placed, lx: Float, ly: Float, scale: Float): Boolean = false
+        /** Whether that point is on one of them (the pen taps there instead of writing). */
+        fun hits(p: Placed, lx: Float, ly: Float, scale: Float): Boolean = false
+    }
+    var videoHooks: VideoHooks? = null
+    /** The video and its time the stroke being written remembers. */
+    private var inkVideoAt: Pair<String, Double>? = null
+
+    /** pkg2 V: the page at view point (x, y) and the point on it (page points). */
+    private fun pageAtScreen(x: Float, y: Float): Triple<Placed, Float, Float>? {
+        val wx = toWorldX(x); val wy = toWorldY(y)
+        val p = board ?: model?.placed?.firstOrNull { it.rect.contains(wx, wy) } ?: return null
+        return Triple(p, wx - p.rect.left, wy - p.rect.top)
+    }
     /** This view's PDF zoom level and requests, and the page pictures' (see [PdfTiles.Slot]). */
     private val pdfSlot = PdfTiles.Slot()
     private val thumbSlot = PdfTiles.Slot()
@@ -2700,7 +2726,8 @@ class NotebookView(context: Context) : View(context) {
             drawPaper(c, p, v, clear = webLive)
             if (p.spec.pdfBlob != null) PdfTiles.draw(c, p, scale, v, tileRequests, pdfSlot)
             if (p.spec.webUrl != null && !webLive) drawWebSnapshot(c, p, m.sheets[p.sheetId])
-            m.sheets[p.sheetId]?.let { drawImages(c, p, it); drawInk(c, p, it, v) }
+            // (pkg2 V: chips known before the text is drawn; the stills' badges and the videos' buttons over the ink.)
+            m.sheets[p.sheetId]?.let { VideoNotes.refs(it); drawImages(c, p, it); drawInk(c, p, it, v); VideoNotes.overlays(c, p, it, scale, density) }
             if (alpha < 1f) c.restore()
             c.restore()
         }
@@ -3085,7 +3112,7 @@ class NotebookView(context: Context) : View(context) {
         m.ensureLoaded(b.sheetId)
         // Pictures and graphs under the ink, as in the column (a board shown alone had none: they
         // showed only while selected, and touches on the invisible graphs were taken).
-        m.sheets[b.sheetId]?.let { drawImages(c, b, it); drawInk(c, b, it, vis) }
+        m.sheets[b.sheetId]?.let { VideoNotes.refs(it); drawImages(c, b, it); drawInk(c, b, it, vis); VideoNotes.overlays(c, b, it, scale, density) }
         if (action == Action.INK && inkLayer?.active != true) {
             drawLive(c)
         }
@@ -3442,7 +3469,7 @@ class NotebookView(context: Context) : View(context) {
     private fun drawStrokes(c: Canvas, st: SheetState, vis: RectF? = null, picture: Boolean = false) {
         if (st.texts.isNotEmpty()) TextBoxes.draw(c, st.texts, skip = if (picture) null else editingText?.takeIf { it.first == st.id }?.second, skipAll = st.floating)
         for (s in st.strokes) {
-            if (s.id in st.hidden || s.id in st.floating) continue
+            if (s.id in st.hidden || s.id in st.floating || s.id in st.replayHidden) continue
             if (vis != null && !RectF.intersects(s.bounds, vis)) continue
             drawStroke(c, s)
         }
@@ -4184,6 +4211,10 @@ class NotebookView(context: Context) : View(context) {
         if (isStylus(ev.getToolType(idx)) && !navigateOnly && !readOnly) {
             rejectAllFingers()
             if (penId != -1) return
+            // pkg2 V: the pen on a timestamp chip, a still's badge or a video's play button taps it.
+            pageAtScreen(ev.getX(idx), ev.getY(idx))?.let { (p, lx, ly) ->
+                if (videoHooks?.hits(p, lx, ly, scale) == true) { penId = id; videoHooks?.tap(p, lx, ly, scale); return }
+            }
             // The pen on the frame's corner resizes it (and doesn't write).
             if (loupeOpen && grabLoupe(id, ev.getX(idx), ev.getY(idx), pen = true)) { penId = id; return }
             penId = id
@@ -4469,6 +4500,8 @@ class NotebookView(context: Context) : View(context) {
 
     /** A stroke begins at (lx, ly) on [target]. */
     private fun startInk(lx: Float, ly: Float, pressure: Float, now: Long, stylus: Boolean) {
+        // pkg2 V: the video's time now (the stroke remembers it); the video may pause.
+        inkVideoAt = target?.let { t -> videoHooks?.inkStarts(toScreenX(t.rect.left + lx), toScreenY(t.rect.top + ly)) }
         action = Action.INK
         count = 0
         snapped = false
@@ -4767,6 +4800,7 @@ class NotebookView(context: Context) : View(context) {
         }
         if (id == penId) {
             penId = -1
+            videoHooks?.penUp()
             penUpAt = SystemClock.uptimeMillis()
             giveBackTool()
             if (id == loupeGrabId) endLoupeGrab()
@@ -4830,6 +4864,8 @@ class NotebookView(context: Context) : View(context) {
         val tapePage = if (selection == null) board ?: m.placed.firstOrNull { it.rect.contains(wx, wy) } else null
         // Covering masking tape hides what is under it, a link too: a tap there opens the tape.
         if (tapePage != null && tool != Tool.TEXT && toggleTape(tapePage, wx - tapePage.rect.left, wy - tapePage.rect.top, coveringOnly = true)) { lastTapAt = 0L; return }
+        // pkg2 V: a timestamp chip, a still's badge, a video's play button: into the video.
+        if (tool != Tool.TEXT) (board ?: m.placed.firstOrNull { it.rect.contains(wx, wy) })?.let { p -> if (videoHooks?.tap(p, wx - p.rect.left, wy - p.rect.top, scale) == true) return }
         // A link in a PDF page: to another page of it, or a web address.
         if (tool != Tool.TEXT && linkTap(wx, wy)) return
         val now = SystemClock.uptimeMillis()
@@ -5838,7 +5874,8 @@ class NotebookView(context: Context) : View(context) {
         // A long stroke drawn in pieces: its whole outline once now (the preview until stored).
         if (liveTail) { liveOutline = floatsOf(strokeOutline(brush, bytesOf(samples, n * 4))); liveTail = false }
         liveChunks.clear(); liveChunkedTo = 0
-        m.addStroke(p.sheetId, brush, bytesOf(samples, n * 4), liveOutline, liveLayers)
+        m.addStroke(p.sheetId, brush, bytesOf(samples, n * 4), liveOutline, liveLayers, at = inkVideoAt)
+        videoHooks?.inked(p.sheetId, NotebookModel.boundsOf(liveOutline))
         if (mapLoupe) loupeAfterStroke(p, n) else if (Settings.writeFlow && board == null && tool == Tool.PEN) trackFlow(p, n)
         count = 0
         action = Action.NONE

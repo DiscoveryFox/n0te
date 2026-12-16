@@ -217,6 +217,13 @@ pub enum Live {
     /// `websync::Snapshot` JSON, at most `websync::SNAPSHOT_MAX` bytes. Only ever sent to and
     /// accepted from own devices (never guests): when one connects and whenever the lists change.
     Browser { data: Vec<u8> },
+    // pkg2 V
+    /// "Gemeinsam schauen" (added in 0.51; older peers can't decode it and ignore it): what the
+    /// one steering a video tells everyone in the notebook (play, pause, where, how fast; each
+    /// device plays its own copy and follows). From own devices, the owner, and guests with write
+    /// rights (apps follow a guest only while the owner lets guests steer); passed on like
+    /// [`Live::LaserLook`]. Never a video file.
+    Watch { watch: n0te_core::video::player::Watch },
 }
 
 /// A guest of the owner as its own devices hear of it ([`Live::Guests`]).

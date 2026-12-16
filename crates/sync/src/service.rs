@@ -81,6 +81,8 @@ fn event_json(e: &Event) -> Option<String> {
         Event::WebMark { notebook, guest, mark } => json!({ "t": "web_mark", "notebook": notebook, "guest": guest, "mark": mark }),
         // The browser's lists changed through an own device (pkg2 T): the app merges them in.
         Event::Browser { data } => json!({ "t": "browser", "data": String::from_utf8_lossy(data) }),
+        // pkg2 V: someone steers a video of the notebook ("Gemeinsam schauen").
+        Event::Watch { device, guest, watch } => json!({ "t": "watch", "device": device, "guest": guest, "watch": watch }),
     };
     Some(v.to_string())
 }
@@ -819,6 +821,12 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
         "web-mark" => {
             let mark: n0te_core::webmark::WebMark = serde_json::from_str(&arg(2, "Markierung")?).map_err(|err| format!("Markierung: {err}"))?;
             if engine.web_mark(&arg(1, "Notizbuch")?, mark) { "1".into() } else { "0".into() }
+        }
+        // pkg2 V: watch <json Watch>: "Gemeinsam schauen", where this device's video is
+        "watch" => {
+            let watch: n0te_core::video::player::Watch = serde_json::from_str(&arg(1, "Video")?).map_err(|err| format!("Video: {err}"))?;
+            engine.send_watch(watch);
+            String::new()
         }
         // web-json <notebook>: what is shared there, as known here (null: nothing)
         "web-json" => match engine.web_shared(&arg(1, "Notizbuch")?) {

@@ -582,7 +582,9 @@ impl Notebook {
         out
     }
 
-    /// The PDF blobs the notebook's sheets use as backgrounds.
+    /// The blobs the notebook's index refers to: the PDFs its sheets use as backgrounds, and
+    /// its videos' pictures and transcripts ([`Notebook::video_blobs`]; never a video's local
+    /// copy). What sync, backups and bundles take along besides the pages' pictures.
     pub fn pdf_blobs(&self) -> Vec<String> {
         let mut out = Vec::new();
         for row in self.outline(true) {
@@ -593,12 +595,23 @@ impl Notebook {
                 }
             }
         }
+        out.extend(self.video_blobs());
         out
     }
 
     /// Number of sheets (main and side) in the notebook.
     pub fn sheet_count(&self) -> usize {
         self.sheet_order().len()
+    }
+
+    /// The index document (videos keep a map of their own in it: [`crate::video`]).
+    pub(crate) fn doc(&self) -> &LoroDoc {
+        &self.doc
+    }
+
+    /// Commits an edit beside the pages (not taken back by the page undo).
+    pub(crate) fn commit_edit(&self) {
+        self.commit();
     }
 
     fn meta_str(&self, key: &str) -> String {

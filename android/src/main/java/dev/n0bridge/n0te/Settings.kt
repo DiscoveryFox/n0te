@@ -136,6 +136,13 @@ object Settings {
     val webLookup get() = b("web_lookup", true)
     /** The language pages and selections are translated into (ML Kit, on the tablet). */
     val webTranslateTo get() = str("web_translate_to", "de")
+    // pkg2 V: videos (Einstellungen › Browser › Videos)
+    /** Strokes written while a video runs remember its time ("Schrift läuft mit dem Video"). */
+    val videoInkTime get() = b("video_ink_time", true)
+    /** The video pauses while the pen writes, and goes on a moment after. */
+    val videoPauseWriting get() = b("video_pause_writing", false)
+    /** … that many seconds before where it paused (0, 2, 5). */
+    val videoBack get() = f("video_back", 2f)
     /**
      * What the pen's button 1 does while held (see [PenButtons]): "erase" (default), "mark" (the
      * marker), "select" (the lasso), "laser" or "none". Before it was only erase yes/no, and

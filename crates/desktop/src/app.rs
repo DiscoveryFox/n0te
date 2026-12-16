@@ -382,6 +382,9 @@ pub enum Message {
     Picture(crate::images::Msg),
     /// pkg2 D: "Video herunterladen", its tools and settings (ytdlp/).
     VideoDl(crate::ytdlp::Msg),
+    // pkg2 V
+    /// Video notes: the player, chips, stills, the panel (video/).
+    Video(crate::video::Msg),
 }
 
 /// The text box being edited: its sheet stays open while typing. Only in the active pane (the
@@ -728,6 +731,9 @@ pub struct App {
     pub browse: crate::web::tabbing::Browse,
     /// pkg2 D: video downloads (ytdlp/).
     pub videodl: crate::ytdlp::State,
+    // pkg2 V
+    /// Video notes: the player and what goes with it (video/).
+    pub video: crate::video::Videos,
 }
 
 /// The library folder, the one the sync service uses: `$N0TE_LIBRARY`, else
@@ -889,6 +895,7 @@ impl App {
             picture: Default::default(),
             browse: Default::default(),
             videodl: Default::default(),
+            video: Default::default(),
         };
         // pkg2 D: the video tools there, this device's choice for syncing videos.
         app.videodl = crate::ytdlp::State::load(&app.root);
@@ -962,6 +969,8 @@ impl App {
             crate::web::pane::subscription(self),
             // Web pages in the notebook: theirs, and a tick (webpages.rs).
             crate::webpages::subscription(self),
+            // pkg2 V: the video player's pictures and ticks.
+            crate::video::subscription(self),
             // Test mode: a picture of the window every second (kept only when it changed).
             if n0te_platform::diag::enabled() { Subscription::run(crate::cloud_ui::diag_ticks).map(|_| Message::DiagTick) } else { Subscription::none() },
             crate::handover::subscription().map(Message::HandedOver),
@@ -1776,6 +1785,7 @@ impl App {
             }
             Message::Picture(m) => return self.on_picture(m),
             Message::VideoDl(m) => return crate::ytdlp::update(self, m),
+            Message::Video(m) => return crate::video::update(self, m),
             Message::Glide(now) => {
                 if let Screen::Notebook(s) = &mut self.screen {
                     for o in s.panes.iter_mut().filter(|o| o.pages.flash.as_ref().is_some_and(|f| f.done())) {
@@ -2805,7 +2815,10 @@ impl App {
             }
             Message::Found(generation, query, found) => {
                 let list = self.ids().list();
+                // pkg2 V: the videos' transcripts, chapters and marks too.
+                let videos = crate::video::search(self, &query);
                 let Some(search) = self.search_mut() else { return Task::none() };
+                search.videos = videos;
                 if let Some(pages) = found
                     && generation == search.latest.load(std::sync::atomic::Ordering::Relaxed)
                 {
@@ -3506,6 +3519,8 @@ impl App {
             LiveEvent::Disconnected => self.sync = None,
             // A shared web page (shared_page.rs).
             e @ (LiveEvent::WebShare { .. } | LiveEvent::WebFrame { .. } | LiveEvent::WebInput { .. } | LiveEvent::WebState { .. } | LiveEvent::WebTiles { .. } | LiveEvent::WebWhole { .. } | LiveEvent::WebMark { .. }) => return crate::shared_page::on_live(self, e),
+            // pkg2 V: watching a video together.
+            LiveEvent::Watch { device, guest, watch } => return crate::video::heard(self, device, guest, watch),
         }
         Task::none()
     }
@@ -4489,6 +4504,10 @@ impl App {
                 out.push(pin(crate::webcards::card(c, file.as_deref(), z)).x(x).y(y).into());
                 continue;
             }
+            // pkg2 V: a timestamp chip is drawn as one (video/).
+            if o.pages.is_chip(&sheet, &tb.id) {
+                continue;
+            }
             let x = (page.x0 + tb.x - cam.x) * cam.zoom;
             let y = (page.y0 + tb.y - cam.y) * cam.zoom;
             // Turned: drawn turned on a canvas (typing shows it upright).
@@ -4632,6 +4651,8 @@ impl App {
             return Task::none();
         }
         let (id, title) = (o.id.clone(), o.nb.title());
+        // pkg2 V: a notebook with videos goes out with them as "Videos" says.
+        let videos = (!o.nb.videos().is_empty()).then_some(self.video.export);
         let order = if self.settings.export_sides_at_end { n0te_pdf::notebook::ExportOrder::SidesAtEnd } else { n0te_pdf::notebook::ExportOrder::Inline };
         // Typed text and n0te Tablet's pages still on their way to disk go into the PDF too.
         self.save_all();
@@ -4653,7 +4674,10 @@ impl App {
             let r = Library::open(&root)
                 .and_then(|lib| lib.load_notebook(&id).map(|nb| (lib, nb)))
                 .map_err(|e| e.to_string())
-                .and_then(|(lib, nb)| pdf.export(&lib, &nb, selected.as_deref(), order))
+                .and_then(|(lib, nb)| match videos {
+                    Some(v) => pdf.export_videos(&lib, &nb, selected.as_deref(), order, v),
+                    None => pdf.export(&lib, &nb, selected.as_deref(), order),
+                })
                 .and_then(|(bytes, pages)| n0te_core::store::write_atomic(&path, &bytes).map(|_| (path, pages)).map_err(|e| trf("Speichern fehlgeschlagen: {}", &[&e])));
             let _ = tx.send(r);
         });
@@ -4717,6 +4741,16 @@ impl App {
                 Key::Named(Named::Escape) => self.handle(Message::Plot(crate::plots::Msg::Escape)),
                 _ => Task::none(),
             };
+        }
+        // pkg2 V: "+ → Video" closes with Esc; the player's keys (Alt+K, J, L, ",", ".", T, S, W).
+        if self.video.ask.is_some() {
+            if let Key::Named(Named::Escape) = key.as_ref() {
+                self.video.ask = None;
+            }
+            return Task::none();
+        }
+        if let Some(t) = crate::video::shortcut(self, &key, m) {
+            return t;
         }
         // Live web pages: their dialog or menu closes, a page full screen goes back.
         if let Key::Named(Named::Escape) = key.as_ref()
@@ -4932,7 +4966,7 @@ impl App {
         } else if self.show_help {
             Some(self.help_view())
         } else if let (Screen::Notebook(o), Some(picked)) = (&self.screen, &self.export) {
-            Some(library::export_dialog(o, picked, self.export_mode, o.pages.current_number(&o.camera), self.settings.export_sides_at_end, shown_path(&self.export_dir)))
+            Some(library::export_dialog(o, picked, self.export_mode, o.pages.current_number(&o.camera), self.settings.export_sides_at_end, shown_path(&self.export_dir), crate::video::export_options(self, o)))
         } else if let (Screen::Notebook(_), Some(e)) = (&self.screen, &self.plot_edit) {
             // Esc in a field cancels too (the field would only let go of the focus). Its
             // messages go to the pane it was opened in.
@@ -4957,7 +4991,9 @@ impl App {
         let me = crate::me::question(self).unwrap_or_else(|| Space::new().into());
         // pkg2 D: "Video herunterladen" and the downloads' cards (ytdlp/).
         let videos = crate::ytdlp::layer(self).unwrap_or_else(|| Space::new().into());
-        let all = stack![base, scrim, overlay, videos, toast, diag, me];
+        // pkg2 V: the video player, its panel, "+ → Video".
+        let video = crate::video::layer(self);
+        let all = stack![base, video, scrim, overlay, videos, toast, diag, me];
         // The iPad: clear of the screen's rounded corners, the home indicator and the keyboard.
         if crate::ios::supported() { container(all).padding(crate::ios::insets()).into() } else { all.into() }
     }
@@ -5219,6 +5255,8 @@ impl App {
         let mut layers: Vec<Element<'a, Message>> = vec![page_view];
         layers.extend(self.text_layers(o));
         layers.extend(crate::webpages::layers(self, o));
+        // pkg2 V: chips, stills' badges, videos on the pages (and the player docked in one).
+        layers.extend(crate::video::page_layers(self, o));
         if tablet {
             layers.extend(crate::tablet::overlay::layers(self, o));
         }

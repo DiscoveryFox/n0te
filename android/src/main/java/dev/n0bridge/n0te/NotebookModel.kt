@@ -139,6 +139,8 @@ class SheetState(val id: String) {
     val hidden = HashSet<String>()
     /** Strokes being moved by the lasso: drawn separately, transformed. */
     var floating: Set<String> = emptySet()
+    /** pkg2 V: "Mit Video abspielen" — strokes written after the video's time now (not drawn yet). */
+    var replayHidden: Set<String> = emptySet()
     /** Images on the sheet (drawn under the ink). */
     var images: List<uniffi.n0te_ffi.FfiImage> = emptyList()
     /** Masking tape on the sheet, bottom to top (drawn over everything; see [Tapes]). */
@@ -405,14 +407,15 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
      * Stores a finished stroke. [preview] (its outline from the live layer) shows at once; the
      * core's stored stroke replaces it when the save returns.
      */
-    fun addStroke(sheetId: String, brush: FfiBrush, samples: ByteArray, preview: FloatArray, previewLayers: List<FloatArray> = emptyList()) {
+    fun addStroke(sheetId: String, brush: FfiBrush, samples: ByteArray, preview: FloatArray, previewLayers: List<FloatArray> = emptyList(), at: Pair<String, Double>? = null) {
         val st = state(sheetId)
         val tmpId = "tmp-${SystemClock.uptimeMillis()}-${st.strokes.size}"
         st.strokes += InkStroke(tmpId, preview, brush.color.toInt(), boundsOf(preview), brush.kind.toInt(), previewLayers, width = brush.width)
         st.invalidateNode()
         onChanged()
         withEdit(st) { h ->
-            N0te.background({ InkStroke.of(h.addStroke(brush, samples)) }) { r ->
+            // pkg2 V: written while a video ran: with its time (one step with the stroke).
+            N0te.background({ InkStroke.of(if (at != null) h.addStrokeAt(brush, samples, at.first, at.second) else h.addStroke(brush, samples)) }) { r ->
                 val i = st.strokes.indexOfFirst { it.id == tmpId }
                 r.getOrNull()?.let { real -> if (i >= 0) st.strokes[i] = real else st.strokes += real }
                     ?: run { if (i >= 0) st.strokes.removeAt(i) }
@@ -726,6 +729,27 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
                     onChanged()
                     then(id)
                 }
+            }
+        }
+    }
+
+    /**
+     * pkg2 V: an edit of a sheet through its handle in the background ([f] returns how many edits
+     * it made: as many undo steps); its texts and pictures are read again. [then] on the main
+     * thread with whether it worked.
+     */
+    fun editSheet(sheetId: String, f: (SheetHandle) -> Int, then: (Boolean) -> Unit = {}) {
+        val st = state(sheetId)
+        withEdit(st) { h ->
+            N0te.background({ val n = f(h); Triple(n, h.textBoxesWithBody(st.pageWidth), h.images()) }) { r ->
+                val (n, texts, images) = r.getOrNull() ?: run { then(false); return@background }
+                st.texts = texts
+                st.images = images
+                st.invalidateNode()
+                repeat(n) { pushUndo(sheetId) }
+                if (n > 0) markDirty(sheetId)
+                onChanged()
+                then(true)
             }
         }
     }
@@ -1254,10 +1278,11 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
     }
 
     /** Exports [sheetIds] (null: all) to [file]; [sidesAtEnd]: side pages after all main pages, else right after theirs. */
-    fun exportPdf(sheetIds: List<String>?, file: java.io.File, sidesAtEnd: Boolean, then: (Result<Int>) -> Unit) {
+    fun exportPdf(sheetIds: List<String>?, file: java.io.File, sidesAtEnd: Boolean, videos: uniffi.n0te_ffi.FfiVideoExport? = null, then: (Result<Int>) -> Unit) {
         val svc = N0te.pdf ?: return then(Result.failure(IllegalStateException("PDF nicht verfügbar")))
         flush()
-        N0te.background({ nb.exportPdfToFile(svc, sheetIds, sidesAtEnd, file.absolutePath).toInt() }, then)
+        // pkg2 V: with videos as the export dialog says (links, attached files, playable).
+        N0te.background({ (if (videos != null) nb.exportPdfToFileVideos(svc, sheetIds, sidesAtEnd, file.absolutePath, videos) else nb.exportPdfToFile(svc, sheetIds, sidesAtEnd, file.absolutePath)).toInt() }, then)
     }
 
     /** Where a node sits: its parent group (null = main column), index and the siblings (I/O thread). */

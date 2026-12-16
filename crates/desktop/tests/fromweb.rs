@@ -111,7 +111,7 @@ fn open_article(h: &mut Harness, url: &str) {
 
 /// Runs `js` in the page shown; its answer.
 fn run(h: &Harness, js: &str) -> String {
-    page_of(h).script_job(js.to_string())().unwrap_or_default()
+    page_of(h).script_job(js.to_string(), std::time::Duration::from_secs(15))().unwrap_or_default()
 }
 
 /// Every sheet of the notebook beside, as stored.
