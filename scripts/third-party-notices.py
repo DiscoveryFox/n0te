@@ -41,12 +41,15 @@ packages.
 
 | Font | Copyright |
 |---|---|
-{fonts}
+| Doto | Copyright 2024 The Doto Project Authors (https://github.com/oliverlalan/Doto) |
+| NotoSerif | Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic) |
+| SpaceGrotesk | Copyright 2020 The Space Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk) |
+| SpaceMono | Copyright 2016 The Space Mono Project Authors (https://github.com/googlefonts/spacemono) |
 
 ## pdfium
 
 PDF rendering, text and export on every platform: [PDFium](https://pdfium.googlesource.com/pdfium/)
-{pdfium_version}, prebuilt by [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries)
+(chromium/8165), prebuilt by [bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries)
 (`scripts/fetch-pdfium.sh`, SHA-256 pinned). PDFium is under the BSD 3-Clause License
 (Copyright 2014 The PDFium Authors) with parts under Apache License 2.0; it includes code from
 abseil (Apache-2.0), AGG 2.3, dragonbox (Apache-2.0 with LLVM exception / Boost), fast_float,
@@ -82,6 +85,31 @@ Microsoft Corporation; the text is in `licenses/web` of the Windows packages and
 below). On Linux it loads the system's WebKitGTK (webkit2gtk-4.1, LGPL-2.1-or-later) at run time
 if it is installed; on the iPad it uses Apple's WebKit framework.
 
+## Video downloads
+
+"Video herunterladen" uses programs that are not part of n0te Laptop / n0te Tablet: on request
+they are downloaded straight from their makers' GitHub releases into n0te's tools folder and
+checked before use (core `ytdlp`, `crates/desktop/src/ytdlp/tools.rs`); they run as programs of
+their own and can be removed in Einstellungen › Browser.
+
+| Program | License | Where from |
+|---|---|---|
+| [yt-dlp](https://github.com/yt-dlp/yt-dlp) | The Unlicense (public domain) | its releases, checked against their `SHA2-256SUMS` (Android: the zipapp `yt-dlp`) |
+| [QuickJS-ng](https://github.com/quickjs-ng/quickjs) `qjs` 0.18.0 (desktop) | MIT | its releases, version and SHA-256 pinned |
+| [FFmpeg](https://ffmpeg.org) builds of [yt-dlp/FFmpeg-Builds](https://github.com/yt-dlp/FFmpeg-Builds) (only when the system has no FFmpeg) | GPL-3.0-or-later (a separate program, never linked) | their `latest` release, checked against its `checksums.sha256` |
+
+The Android app ships two things for it (`scripts/build-qjs-android.sh`, `android/build.gradle.kts`):
+
+- QuickJS-ng 0.18.0's `qjs` as `libqjs.so`, built from the pinned source tarball (MIT License,
+  Copyright (c) 2017-2026 Fabrice Bellard, (c) 2017-2024 Charlie Gordon, (c) 2023-2026 Ben
+  Noordhuis and the QuickJS-ng contributors).
+- Python 3.13 through [Chaquopy](https://chaquo.com/chaquopy/) 17.2 (its runtime: MIT License,
+  Copyright (c) Chaquo Ltd): CPython (Python Software Foundation License 2.0) with OpenSSL
+  (Apache-2.0), SQLite (public domain), libffi (MIT), bzip2 (bzip2 license, BSD-style), xz /
+  liblzma (0BSD / public domain) and zlib (zlib License). No Python packages are bundled.
+
+## Blocker
+
 The browser's blocker (Einstellungen › Browser: ads, trackers, cookie banners) matches with
 [adblock-rust](https://github.com/brave/adblock-rust) (crate `adblock`, MPL-2.0, Copyright Brave
 Software; used unmodified, its source is on crates.io, listed below; it carries the Public
@@ -91,14 +119,28 @@ and EasyPrivacy from easylist.to, EasyList Cookie from secure.fanboy.co.nz; GPL-
 3.0) while the blocker is on. n0te's own small built-in list of hosts and consent boxes is
 n0te's.
 
+## Reader view
+
+The browser's reader view ("Leseansicht", on every device) runs Mozilla's
+[Readability](https://github.com/mozilla/readability) 0.6.0 inside the web page: `Readability.js`
+and `Readability-readerable.js` from the npm package `@mozilla/readability` 0.6.0 (its
+integrity hash checked), unmodified, in `crates/core/assets/readability` and compiled into
+n0te. Apache License 2.0, Copyright (c) 2010 Arc90 Inc; the license note is next to the files
+(`LICENSE.md`, in `licenses/web` of the Windows packages), the full text at
+https://www.apache.org/licenses/LICENSE-2.0.
+
+"Nachschlagen" ships no dictionary: when tapped, the device asks Wikipedia and Wiktionary
+directly; what they answer (CC BY-SA) is shown and put into notes with its source.
+
 ## Android app libraries
 
 | Library | License |
 |---|---|
-| AndroidX (core-ktx, activity-compose, graphics-core, input-motionprediction) and Jetpack Compose (ui, material3) | Apache License 2.0 |
+| AndroidX (core-ktx, activity-compose, graphics-core, input-motionprediction, webkit) and Jetpack Compose (ui, material3) | Apache License 2.0 |
 | Kotlin standard library, kotlinx.coroutines | Apache License 2.0 |
 | JNA 5.19.1 (`net.java.dev.jna:jna`) | Apache License 2.0 (dual-licensed with LGPL-2.1-or-later; used under Apache-2.0) |
-| Google code scanner (`com.google.android.gms:play-services-code-scanner`), ML Kit digital ink recognition (`com.google.mlkit:digital-ink-recognition`) and ML Kit text recognition (`com.google.android.gms:play-services-mlkit-text-recognition`) | [ML Kit Terms of Service](https://developers.google.com/ml-kit/terms), [Android SDK License](https://developer.android.com/studio/terms) (Google Play services) |
+| Google code scanner (`com.google.android.gms:play-services-code-scanner`), ML Kit digital ink recognition (`com.google.mlkit:digital-ink-recognition`), ML Kit text recognition (`com.google.android.gms:play-services-mlkit-text-recognition`) and ML Kit translation (`com.google.mlkit:translate`; its language packs are downloaded from Google when asked) | [ML Kit Terms of Service](https://developers.google.com/ml-kit/terms), [Android SDK License](https://developer.android.com/studio/terms) (Google Play services) |
+| Chaquopy 17.2 runtime (`com.chaquo.python`, video downloads) | MIT License (Python and its libraries: see Video downloads) |
 | JLaTeXMath for Android (`ru.noties:jlatexmath-android` 0.2.0) | GNU General Public License v2 (as its Maven POM states; upstream [JLaTeXMath](https://github.com/opencollab/jlatexmath) is GPL-2.0-or-later with a linking exception) |
 
 ## Rust crates
