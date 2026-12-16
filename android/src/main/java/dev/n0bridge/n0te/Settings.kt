@@ -95,6 +95,16 @@ object Settings {
     val webBookmarks get() = str("web_bookmarks", "")
     val webZoom get() = str("web_zoom", "")
     val webTabs get() = str("web_tabs", "")
+    // pkg2 R: the reader view, reading aloud, looking up, translating
+    /** How the reader page looks (core `reader::Look::key`: "4 serif normal auto"). */
+    val webReaderLook get() = str("web_reader_look", "")
+    /** How fast "Vorlesen" reads (1.0: the voice's own pace) and the voice picked ("": the language's own). */
+    val webSaySpeed get() = f("web_say_speed", 1f)
+    val webSayVoice get() = str("web_say_voice", "")
+    /** "Nachschlagen" asks Wikipedia and Wiktionary directly (only when tapped). */
+    val webLookup get() = b("web_lookup", true)
+    /** The language pages and selections are translated into (ML Kit, on the tablet). */
+    val webTranslateTo get() = str("web_translate_to", "de")
     /**
      * What the pen's button 1 does while held (see [PenButtons]): "erase" (default), "mark" (the
      * marker), "select" (the lasso), "laser" or "none". Before it was only erase yes/no, and

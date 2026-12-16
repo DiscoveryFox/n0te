@@ -106,6 +106,8 @@ class WebTab(context: Context, url: String, private val pane: WebPane) {
     /** The desktop version is asked for (this tab). */
     var desktop by mutableStateOf(false)
         private set
+    /** pkg2 R: what its page said after it loaded (an article, the reader page, its language; WebReader.kt). */
+    val read = TabReading()
 
     val web: WebView = object : WebView(context) {
         override fun onDraw(canvas: android.graphics.Canvas) {
@@ -120,6 +122,9 @@ class WebTab(context: Context, url: String, private val pane: WebPane) {
             super.onScrollChanged(l, t, oldl, oldt)
             dirty = true
         }
+        // pkg2 R: n0te's items in the page's text selection menu (WebSelectionMenu).
+        override fun startActionMode(callback: android.view.ActionMode.Callback?, type: Int): android.view.ActionMode? =
+            super.startActionMode(callback?.let { WebSelectionMenu.wrap(it) { id, mode -> pane.reading.selectionItem(this@WebTab, id, mode) } }, type)
     }.apply {
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
@@ -147,12 +152,14 @@ class WebTab(context: Context, url: String, private val pane: WebPane) {
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                 this@WebTab.loading = true
+                pane.reading.started(this@WebTab)
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
                 this@WebTab.loading = false
                 history(view)
                 view.title?.takeIf { it.isNotBlank() }?.let { this@WebTab.title = it }
+                pane.reading.loaded(this@WebTab)
             }
         }
         webChromeClient = object : WebChromeClient() {
@@ -226,6 +233,8 @@ class WebTab(context: Context, url: String, private val pane: WebPane) {
  * ([current]) is what the bar controls and what is shared with guests; the others run on behind.
  */
 class WebPane(private val context: Context, url: String, private val outside: (Uri) -> Unit) {
+    /** pkg2 R: reader view, reading aloud, looking up, translating (WebReader.kt). */
+    val reading = WebReading(context, this)
     /** The tabs in the strip's order. */
     val tabs = androidx.compose.runtime.mutableStateListOf<WebTab>()
     /** The tab shown. */
@@ -367,6 +376,7 @@ class WebPane(private val context: Context, url: String, private val outside: (U
         marking?.cancel()
         t.web.onResume()
         t.dirty = true
+        reading.tabChanged()
     }
 
     /** Closes tab [t] (its right neighbour shows, the left one at the end); the last one closes the pane. */
@@ -374,6 +384,7 @@ class WebPane(private val context: Context, url: String, private val outside: (U
         val i = tabs.indexOf(t)
         if (i < 0) return
         if (tabs.size == 1) { onEmpty(); return }
+        if (reading.speaking?.tab === t) reading.hush()
         if (t === current) show(tabs[if (i + 1 < tabs.size) i + 1 else i - 1])
         tabs.remove(t)
         t.destroy()
@@ -506,6 +517,7 @@ class WebPane(private val context: Context, url: String, private val outside: (U
     fun resume() = web.onResume()
 
     fun destroy() {
+        reading.destroy()
         sharer?.stop()
         sharer = null
         tabs.toList().forEach { it.destroy() }

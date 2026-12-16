@@ -115,6 +115,9 @@ dependencies {
     // Search in scanned PDF pages: ML Kit's text recognition (Latin), its model from Google Play
     // services (unbundled: the APK stays small), on the device (PdfOcr.kt).
     implementation("com.google.android.gms:play-services-mlkit-text-recognition:19.0.1")
+    // pkg2 R: "Übersetzen" in the browser: ML Kit's translator, on the device (a language pack,
+    // about 30 MB, is downloaded from Google once when asked; the text never leaves the tablet).
+    implementation("com.google.mlkit:translate:17.0.3")
     // LaTeX formulas in text ($…$): JLaTeXMath (renders on a Canvas, offline).
     implementation("ru.noties:jlatexmath-android:0.2.0")
     testImplementation("junit:junit:4.13.2")

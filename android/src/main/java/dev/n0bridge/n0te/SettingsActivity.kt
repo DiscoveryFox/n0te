@@ -546,6 +546,38 @@ class SettingsActivity : ComponentActivity() {
                 Text("Webseiten melden dich ab und vergessen, was sie gespeichert haben", color = Ui.Muted, fontSize = 12.sp)
             }
         }
+        // pkg2 R: Leseansicht, Vorlesen, Nachschlagen, Übersetzen (WebReader.kt).
+        val look = uniffi.n0te_ffi.webReaderLook(Settings.webReaderLook)
+        val setLook = { change: String -> Settings.set("web_reader_look", uniffi.n0te_ffi.webReaderLookWith(look.key, change).key); tick++ }
+        Card("Leseansicht", "Das Buch in der Adressleiste zeigt Artikel ruhig und sauber, in n0tes Schrift und Farben") {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Größe", color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                Btn("A−", BtnKind.SECONDARY, enabled = look.size > 0u, keepCase = true) { setLook("smaller") }
+                Text("${look.px} px", color = Ui.Chalk, fontSize = 13.sp, fontFamily = Voice.metaFont)
+                Btn("A+", BtnKind.SECONDARY, enabled = look.size + 1u < look.steps, keepCase = true) { setLook("bigger") }
+            }
+            listOf(ReaderLabels.fonts to look.font, ReaderLabels.widths to look.width, ReaderLabels.themes to look.theme).forEach { (items, now) ->
+                androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items.forEach { (k, l) -> Choice(l, now == k) { setLook(k) } }
+                }
+            }
+        }
+        Card("Vorlesen", "Mit den Stimmen des Tablets (Android-Sprachausgabe), auf dem Gerät; die Stimme wählst du beim Vorlesen") {
+            androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                uniffi.n0te_ffi.webSaySpeeds().forEach { v -> Choice(uniffi.n0te_ffi.webSaySpeedLabel(v), kotlin.math.abs(v - Settings.webSaySpeed) < 0.01f, keepCase = true) { Settings.set("web_say_speed", v); tick++ } }
+            }
+        }
+        Card("Nachschlagen") {
+            Toggle("web_lookup", "Nachschlagen", "Fragt Wikipedia und Wiktionary direkt, nur wenn du „Nachschlagen“ tippst – kein n0te-Server", Settings.webLookup)
+        }
+        Card("Übersetzen", "Auf dem Tablet (ML Kit): jedes Sprachpaket einmal von Google, danach ohne Internet – der Text verlässt das Tablet nicht") {
+            Text("Übersetzen in", color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 6.dp))
+            androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                uniffi.n0te_ffi.webTranslateLangs().take(12).forEach { l -> Choice(l.name, Settings.webTranslateTo == l.code) { Settings.set("web_translate_to", l.code); tick++ } }
+            }
+            Text("Sprachpakete auf dem Tablet", color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 6.dp))
+            TranslatePacks(tick) { tick++ }
+        }
         browserClear?.let { what ->
             val history = what == "history"
             androidx.compose.ui.window.Dialog(onDismissRequest = { browserClear = null }) {
