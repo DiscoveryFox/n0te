@@ -16,19 +16,30 @@ use crate::app::Message;
 use crate::theme;
 
 thread_local! {
-    /// Card pictures read once per file (blobs have no file ending to go by: from the bytes).
-    static PICTURES: std::cell::RefCell<std::collections::HashMap<PathBuf, image::Handle>> = std::cell::RefCell::new(std::collections::HashMap::new());
+    /// Card pictures read once per file and shape (blobs have no file ending to go by: from the
+    /// bytes), cut to the shape of their place (an image drawn to cover its place isn't cut off
+    /// at its edges everywhere, and its corners must follow the card's).
+    static PICTURES: std::cell::RefCell<std::collections::HashMap<(PathBuf, i32), image::Handle>> = std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
-fn picture(path: &Path) -> Option<image::Handle> {
+/// The picture at `path` cut to `aspect` (width / height) about its middle.
+fn picture(path: &Path, aspect: f32) -> Option<image::Handle> {
+    let key = (path.to_path_buf(), (aspect * 100.0).round() as i32);
     PICTURES.with(|m| {
         let mut m = m.borrow_mut();
-        if let Some(h) = m.get(path) {
+        if let Some(h) = m.get(&key) {
             return Some(h.clone());
         }
-        let h = image::Handle::from_bytes(std::fs::read(path).ok()?);
-        m.insert(path.to_path_buf(), h.clone());
-        Some(h)
+        let img = ::image::load_from_memory(&std::fs::read(path).ok()?).ok()?.to_rgba8();
+        let (w, h) = img.dimensions();
+        if w == 0 || h == 0 || !aspect.is_finite() || aspect <= 0.0 {
+            return None;
+        }
+        let (cw, ch) = if w as f32 / h as f32 > aspect { (((h as f32 * aspect).round() as u32).clamp(1, w), h) } else { (w, ((w as f32 / aspect).round() as u32).clamp(1, h)) };
+        let part = ::image::imageops::crop_imm(&img, (w - cw) / 2, (h - ch) / 2, cw, ch).to_image();
+        let handle = image::Handle::from_rgba(cw, ch, part.into_raw());
+        m.insert(key, handle.clone());
+        Some(handle)
     })
 }
 
@@ -59,8 +70,8 @@ pub fn card<'a>(c: &Card, file: Option<&Path>, z: f32) -> Element<'a, Message> {
         Some(p) => {
             let wide = p.y1 >= l.h - 0.5;
             let radius = if wide { iced::border::Radius { top_left: r, bottom_left: r, top_right: 0.0, bottom_right: 0.0 } } else { iced::border::Radius { top_left: r, top_right: r, bottom_left: 0.0, bottom_right: 0.0 } };
-            let pic: Element<'a, Message> = match file.and_then(picture) {
-                Some(h) => image(h).content_fit(iced::ContentFit::Cover).width(Length::Fixed(p.width() * z)).height(Length::Fixed(p.height() * z)).border_radius(radius).into(),
+            let pic: Element<'a, Message> = match file.and_then(|f| picture(f, p.width() / p.height().max(1.0))) {
+                Some(h) => image(h).content_fit(iced::ContentFit::Fill).width(Length::Fixed(p.width() * z)).height(Length::Fixed(p.height() * z)).border_radius(radius).into(),
                 // Not here yet (it syncs): a quiet tint in its place.
                 None => container(Space::new()).width(Length::Fixed(p.width() * z)).height(Length::Fixed(p.height() * z)).style(move |_| container::Style { background: Some(theme::PAPER_TINT.into()), border: Border { radius, ..Default::default() }, ..Default::default() }).into(),
             };
