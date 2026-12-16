@@ -1162,6 +1162,8 @@ fn more_menu<'a>(p: &'a Pane) -> Element<'a, Message> {
     {
         items.push(container(ui::switch_row(tr("Desktop-Version"), Some(tr("Diese Seite wie auf einem Computer")), v.desktop(), wm(Msg::Desktop))).id(id("more-desktop")).into());
     }
+    // pkg2 D: the page's video for offline use (ytdlp/; the iPad can't).
+    items.push(crate::ytdlp::more_item(p.url(), p.title()));
     items.push(ui::divider());
     items.push(item(Glyph::Settings, tr("Browser-Einstellungen"), Msg::Settings, "more-settings"));
     ui::menu(300.0, items)

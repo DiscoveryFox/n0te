@@ -117,6 +117,11 @@ pub struct Settings {
     pub web_bookmarks: Vec<n0te_core::browser::Bookmark>,
     /// The zoom of each host (%; only those not at 100).
     pub web_zoom: Vec<(String, u32)>,
+    // pkg2 D: Einstellungen › Browser › Videos (ytdlp/)
+    /// The quality "Video herunterladen" starts with.
+    pub video_quality: n0te_core::ytdlp::Quality,
+    /// The notice before the first download was read (once per device).
+    pub video_notice: bool,
 }
 
 /// How far a jump zooms in unless set otherwise ([`Settings::jump_zoom`]).
@@ -196,6 +201,8 @@ impl Default for Settings {
             web_history: Vec::new(),
             web_bookmarks: Vec::new(),
             web_zoom: Vec::new(),
+            video_quality: n0te_core::ytdlp::Quality::P720,
+            video_notice: false,
         }
     }
 }
@@ -284,6 +291,9 @@ impl Settings {
                 "web_history" => s.web_history = n0te_core::browser::history_parse(line.split_once('=').map_or("", |(_, v)| v)),
                 "web_bookmarks" => s.web_bookmarks = n0te_core::browser::bookmarks_parse(line.split_once('=').map_or("", |(_, v)| v)),
                 "web_zoom" => s.web_zoom = n0te_core::browser::zooms_parse(v),
+                // pkg2 D
+                "video_quality" => s.video_quality = n0te_core::ytdlp::Quality::from_key(v),
+                "video_notice" => s.video_notice = v == "1",
                 _ => {}
             }
         }
@@ -361,6 +371,8 @@ impl Settings {
             + &format!("pdf_used={}\n", self.pdf_used.iter().map(|(p, t)| format!("{t}{FOLDER_SEP}{}", p.replace(['\n', '\r', '\u{1e}'], ""))).collect::<Vec<_>>().join("\u{1e}"))
             + &format!("slides_transition={}\nslides_ms={}\nslides_vertical={}\nmany_panes={}\n", self.slides_transition, self.slides_ms, u8::from(self.slides_vertical), u8::from(self.many_panes))
             + &self.browser_text()
+            // pkg2 D
+            + &format!("video_quality={}\nvideo_notice={}\n", self.video_quality.key(), u8::from(self.video_notice))
     }
 
     /// Einstellungen › Browser's lines of the settings file (pkg B).
@@ -551,6 +563,16 @@ mod tests {
         let both = Settings::parse(&format!("web_recent=https://old.de\n{}", s.text()));
         assert_eq!(both.web_history, s.web_history);
         assert_eq!(Settings::parse("web_engine=altavista\nweb_home=javascript:x\n").web_start(), "https://www.google.com/");
+    }
+
+    #[test]
+    fn the_video_settings_survive_a_save() {
+        use n0te_core::ytdlp::Quality;
+        let d = Settings::default();
+        assert!(d.video_quality == Quality::P720 && !d.video_notice, "720p, the notice not read yet");
+        let s = Settings { video_quality: Quality::Audio, video_notice: true, ..Settings::default() };
+        assert_eq!(Settings::parse(&s.text()), s);
+        assert_eq!(Settings::parse("video_quality=8k\n").video_quality, Quality::P720);
     }
 
     #[test]

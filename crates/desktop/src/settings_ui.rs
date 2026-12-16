@@ -714,6 +714,10 @@ fn browser(app: &App) -> Vec<Element<'_, Message>> {
         ),
         card(tr("Daten"), Some(tr("Lesezeichen und Zoom bleiben")), data),
     ]
+    .into_iter()
+    // pkg2 D: videos for offline use (ytdlp/)
+    .chain(crate::ytdlp::settings_cards(app))
+    .collect()
 }
 
 /// "Verlauf löschen?" / "Cookies & Anmeldungen löschen?" before it goes.
