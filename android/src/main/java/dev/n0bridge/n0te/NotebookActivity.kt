@@ -264,6 +264,22 @@ class NotebookActivity : ComponentActivity() {
     /** "Videodatei einfügen": as a video page in this format (null: only into the player). */
     private var videoFileFormat: String? = null
 
+    /** pkg2 D: a download card's button: "attach" (In dieses Notizbuch), "page" (Als Video-Seite), "player" (Im Mini-Player). */
+    private fun downloadAction(j: VideoJob, what: String) {
+        if (what == "attach") { attachDownload(j); return }
+        val (nb, id) = j.attached ?: return
+        val pl = ensurePlayer()
+        if (what == "page") videoHost.pane(nb)?.let { vp -> pl.videoPage(vp, id, "a4") { pl.open(nb, id) } } else pl.open(nb, id)
+    }
+
+    /** pkg2 D: a finished download into its target notebook (a video's panel started it) or the active one. */
+    private fun attachDownload(j: VideoJob) {
+        val pane = j.target?.first?.let { t -> panes.firstOrNull { it.nbId == t } }?.videoPane() ?: active?.videoPane()
+        if (pane == null) { act.flash("Öffne zuerst das Notizbuch, in das das Video soll"); return }
+        // From a video's panel: the player shows that video again, now from the file.
+        VideoDl.attach(j, pane) { id -> if (j.target != null && player?.video?.id == id) ensurePlayer().open(pane.nbId, id) }
+    }
+
     private val videoHost = object : VideoHost {
         override val activity: android.app.Activity get() = this@NotebookActivity
         override fun pane(nbId: String): VideoPane? = panes.firstOrNull { it.nbId == nbId }?.videoPane()
@@ -577,6 +593,7 @@ class NotebookActivity : ComponentActivity() {
         super.onResume()
         web?.resume()
         player?.resume() // pkg2 V
+        VideoDl.attacher = { j -> attachDownload(j) } // pkg2 D
         panes.forEach { it.livePages.paused = false }
         // Einstellungen › Browser may have changed meanwhile.
         web?.applyPrefs(webDarkNow(), Settings.webDesktop)
@@ -620,6 +637,7 @@ class NotebookActivity : ComponentActivity() {
     }
 
     override fun onPause() {
+        VideoDl.attacher = null // pkg2 D
         if (isFinishing && laptopFollows) {
             SyncHub.laptop?.let { SyncHub.setFollow(it.id, false) }
             laptopFollows = false
@@ -2021,7 +2039,7 @@ class NotebookActivity : ComponentActivity() {
                     { runCatching { pickForPage.launch(a.params.createIntent()) }.onFailure { webFileAsk = null; a.answer(null) } }) { webFileAsk = null; a.answer(null) }
             }
             // pkg2 D: "Video herunterladen" and the downloads' cards (VideoDownload.kt).
-            VideoDlCards(Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 84.dp))
+            VideoDlCards(Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 84.dp), canAttach = active?.readOnly == false) { j, what -> downloadAction(j, what) }
             VideoDl.dialog?.let { d -> VideoDlDialogView(d) { VideoDl.start(this@NotebookActivity) } }
             val sr = slotRects
             if (cuts.isEmpty() && (isSplit || sideView != null) && sr.size == 2) SplitDivider(sr[0], sr[1])

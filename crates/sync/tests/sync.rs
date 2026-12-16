@@ -136,6 +136,50 @@ fn new_notebook_brings_its_pdf_blob() {
     wait("PDF arrives intact", || Library::open(&rb).unwrap().blob(&blob).map(|d| d == pdf).unwrap_or(false));
 }
 
+/// pkg2 D: a video's local copy goes to an own device only under its "Videos abgleichen und
+/// sichern"; a big one (here 40 MB) comes piece by piece through a file, never whole in memory.
+#[test]
+fn video_files_follow_the_setting_and_big_ones_stream() {
+    use n0te_core::ytdlp::{VideoSync, write_sync};
+    let (ra, rb) = (root("va"), root("vb"));
+    write_sync(&rb, VideoSync::None).unwrap();
+    let a = engine(&ra, "Laptop");
+    let b = engine(&rb, "Tablet");
+    pair(&a, &b);
+    let lib = Library::open(&ra).unwrap();
+    let file = ra.join("lecture.mp4");
+    let data: Vec<u8> = (0..40u32 << 20).map(|i| (i.wrapping_mul(2654435761) >> 24) as u8).collect();
+    std::fs::write(&file, &data).unwrap();
+    let blob = lib.put_blob_file(&file).unwrap();
+    drop(data);
+    let nb = lib.create_notebook("Vorlesung").unwrap();
+    let video = nb.add_video("https://www.youtube.com/watch?v=abcdefghijk", "Vorlesung 1", 60.0).unwrap();
+    nb.set_video_file(&video, Some(&n0te_core::video::VideoFile { blob: blob.clone(), name: "lecture.mp4".into(), bytes: 40 << 20, mime: "video/mp4".into() })).unwrap();
+    nb.set_video_keep(&video, true).unwrap();
+    lib.save_notebook(&nb).unwrap();
+    a.notify_local_change(&nb.id());
+    let has = |r: &Path| Library::open(r).unwrap().blob_path(&blob).map(|p| p.is_file()).unwrap_or(false);
+    wait("the notebook and its video arrive", || Library::open(&rb).ok().and_then(|l| l.load_notebook(&nb.id()).ok()).is_some_and(|n| n.video(&video).is_some()));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(!has(&rb), "\"Keine\": the file stays on the laptop");
+    // "Nur ausgewählte" on the tablet, the video kept: the file comes with the next change.
+    write_sync(&rb, VideoSync::Selected).unwrap();
+    nb.set_video_title(&video, "Vorlesung 1 (Analysis)").unwrap();
+    lib.save_notebook(&nb).unwrap();
+    a.notify_local_change(&nb.id());
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !has(&rb) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(has(&rb), "the kept video's file arrives");
+    let got = Library::open(&rb).unwrap().blob_path(&blob).unwrap();
+    assert_eq!(std::fs::metadata(&got).unwrap().len(), 40 << 20);
+    assert_eq!(blake3::hash(&std::fs::read(&got).unwrap()).to_hex().as_str(), blob, "intact");
+    // No piece files are left behind in the blob folder.
+    let left: Vec<_> = std::fs::read_dir(got.parent().unwrap()).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".in-")).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
 #[test]
 fn guests_get_one_notebook_with_their_rights_and_can_be_revoked() {
     let (ro, rr, rw) = (root("go"), root("gr"), root("gw"));

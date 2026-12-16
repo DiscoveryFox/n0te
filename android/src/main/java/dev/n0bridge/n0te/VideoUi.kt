@@ -333,6 +333,11 @@ private fun Tools(pl: VideoPlayer, readOnly: Boolean) {
         }
         if (v.file != null && !readOnly) ToolSwitch("Videodatei abgleichen und sichern", "Mit „Nur ausgewählte Videos“: diese Datei kommt auf deine anderen Geräte und in Sicherungen", v.keep) { pl.setKeep(!v.keep) }
         if (!readOnly) Btn("Videodatei einfügen …") { pl.onPickFile?.invoke() }
+        // pkg2 D: the video downloaded (yt-dlp) and attached to it when done.
+        if (v.file == null && v.url.isNotEmpty() && !readOnly) {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            Btn("Video herunterladen …") { VideoDl.openFor(ctx, v.url, v.title.ifEmpty { "Video" }, pl.nbId, v.id) }
+        }
     }
 }
 

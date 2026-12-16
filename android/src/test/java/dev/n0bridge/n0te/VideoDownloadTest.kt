@@ -106,6 +106,28 @@ class VideoDownloadTest {
         assertTrue(sink.cancelled())
     }
 
+    @Test fun aFinishedDownloadGoesIntoTheNotebooksVideo() {
+        val dir = File(System.getProperty("java.io.tmpdir"), "n0te-ytdlp-attach-${System.nanoTime()}")
+        try {
+            val job = File(dir, "job").apply { mkdirs() }
+            val mp4 = byteArrayOf(0, 0, 0, 0x18) + "ftypisom".toByteArray() + ByteArray(8)
+            File(job, "Vorlesung.mp4").writeBytes(mp4)
+            File(job, "video.de.vtt").writeText("WEBVTT\n\n00:00.000 --> 00:02.000\nHallo\n")
+            assertEquals("", ytdlpFinish(json, "720", "https://www.youtube.com/watch?v=abcdefghijk", job.path, "Vorlesung.mp4", mp4.size.toULong(), mp4, 10.0, listOf("Vorlesung.mp4", "video.de.vtt"), 1uL))
+            val lib = uniffi.n0te_ffi.NoteLibrary.open(File(dir, "lib").path)
+            val stored = uniffi.n0te_ffi.ytdlpStore(lib, job.path, "de")!!
+            assertEquals(listOf("Vorlesung.mp4", "video/mp4"), listOf(stored.name, stored.mime))
+            assertEquals("de", stored.transcriptLang)
+            val nb = lib.createNotebook("Analysis")
+            val id = uniffi.n0te_ffi.ytdlpAttach(nb, job.path, stored)!!
+            val v = nb.video(id)!!
+            assertEquals(stored.blob, v.file?.blob)
+            assertEquals("its chapters came along", 1, v.chapters.size)
+            assertTrue(v.transcript.isNotEmpty())
+            assertNull("no finished download there", uniffi.n0te_ffi.ytdlpStore(lib, dir.path, "de"))
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun videosGoWhereTheSettingSaysNeverToGuests() {
         val root = File(System.getProperty("java.io.tmpdir"), "n0te-vsync-${System.nanoTime()}")
         try {

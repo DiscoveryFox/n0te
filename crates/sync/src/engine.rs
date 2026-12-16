@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -235,6 +235,11 @@ struct Session {
     /// must not count what is merely on its way).
     heard: Mutex<HashMap<String, NbState>>,
     blobs_in: Mutex<HashMap<String, Vec<u8>>>,
+    /// Big blobs coming in (video files), written to a file as they come ([`STREAM_FROM`]).
+    files_in: Mutex<HashMap<String, FileIn>>,
+    /// Bytes of blob pieces handed to the writer and not written yet: a big blob is read from
+    /// its file only as fast as they go out.
+    queued: AtomicU64,
     wanted: Mutex<HashSet<String>>,
     ended: Notify,
     /// A guest of ours: whether it has the notebook open ([`Live::Attend`]).
@@ -250,6 +255,29 @@ struct Session {
     /// A summons for this guest waiting until it has the notebook (or has it open): sent right
     /// after the notebook's updates, so it never comes before the page it points at.
     owed_summon: Mutex<Option<OwedSummon>>,
+}
+
+/// Blobs bigger than this (video files) go piece by piece from and to their files, never whole in
+/// memory (older versions send and take them whole; they never ask for video files).
+const STREAM_FROM: u64 = 16 << 20;
+/// At most this much of a streamed blob waits for the writer.
+const STREAM_AHEAD: u64 = 8 << 20;
+/// The largest blob taken (a video file of hours).
+const STREAM_MAX: u64 = 16 << 30;
+
+/// A big blob coming in: its file in the library's blob folder (until it checks out), its hash
+/// so far, how much came. The file goes when this does unless it was taken.
+struct FileIn {
+    file: std::fs::File,
+    hasher: blake3::Hasher,
+    len: u64,
+    tmp: PathBuf,
+}
+
+impl Drop for FileIn {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.tmp);
+    }
 }
 
 /// A summons kept for a session ([`Session::owed_summon`]).
@@ -1797,6 +1825,8 @@ async fn run_session(inner: Arc<Inner>, peer: EndpointId, kind: Kind, est: Estab
         their: Mutex::new(HashMap::new()),
         heard: Mutex::new(HashMap::new()),
         blobs_in: Mutex::new(HashMap::new()),
+        files_in: Mutex::new(HashMap::new()),
+        queued: AtomicU64::new(0),
         wanted: Mutex::new(HashSet::new()),
         ended: Notify::new(),
         attend: Mutex::new(Attend::Unknown),
@@ -1876,13 +1906,17 @@ async fn run_session(inner: Arc<Inner>, peer: EndpointId, kind: Kind, est: Estab
     inner.web_session_started(&session);
     let frames = tokio::spawn(web::read_frames(inner.clone(), session.clone()));
     // Writer.
-    let (w_inner, w_conn) = (inner.clone(), conn.clone());
+    let (w_inner, w_conn, w_session) = (inner.clone(), conn.clone(), session.clone());
     let writer = tokio::spawn(async move {
         while let Some(m) = rx.recv().await {
             while w_inner.hold_writes.load(Ordering::SeqCst) {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
-            if proto::write_msg(&mut send, &m).await.is_err() {
+            let written = proto::write_msg(&mut send, &m).await;
+            if let Msg::BlobChunk { data, .. } = &m {
+                w_session.queued.fetch_sub(data.len() as u64, Ordering::Relaxed);
+            }
+            if written.is_err() {
                 // A session that can't send any more only seems alive (the peer would wait for
                 // our news forever): both ends start over.
                 w_conn.close(7u32.into(), b"write failed");
@@ -2866,6 +2900,11 @@ impl Inner {
         let Ok(notebook) = self.lib.load_notebook(nb) else { return };
         let mut ids = notebook.pdf_blobs();
         ids.extend(self.lib.image_blobs(nb));
+        // From own devices also the videos' local copies this device's setting syncs ("Videos
+        // abgleichen und sichern"); never from or to guests.
+        if s.kind == Kind::Own {
+            ids.extend(n0te_core::ytdlp::video_files_to_sync(&notebook, n0te_core::ytdlp::read_sync(self.lib.root())));
+        }
         self.want_blobs(s, ids.into_iter());
     }
 
@@ -2888,6 +2927,15 @@ impl Inner {
                 return;
             }
         }
+        // A big one (a video file): from its file, piece by piece.
+        if let Ok(path) = self.lib.blob_path(&id)
+            && let Ok(m) = std::fs::metadata(&path)
+            && m.is_file()
+            && m.len() > STREAM_FROM
+        {
+            Self::stream_blob(s.clone(), id, path, m.len());
+            return;
+        }
         match self.lib.blob(&id) {
             Ok(data) => Self::send_blob(s, &id, &data),
             // Not here yet: the page came before its picture, which is still on its way (the
@@ -2905,8 +2953,42 @@ impl Inner {
             return;
         }
         for (i, c) in data.chunks(CHUNK).enumerate() {
-            s.send(Msg::BlobChunk { id: id.to_string(), offset: (i * CHUNK) as u64, total, data: c.to_vec() });
+            Self::send_chunk(s, id, (i * CHUNK) as u64, total, c.to_vec());
         }
+    }
+
+    fn send_chunk(s: &Session, id: &str, offset: u64, total: u64, data: Vec<u8>) {
+        s.queued.fetch_add(data.len() as u64, Ordering::Relaxed);
+        s.send(Msg::BlobChunk { id: id.to_string(), offset, total, data });
+    }
+
+    /// Sends a big blob from its file on a thread of its own, a piece at a time, as fast as the
+    /// connection takes them (at most [`STREAM_AHEAD`] waiting): a video file never sits in
+    /// memory whole. The receiver checks it against its id.
+    fn stream_blob(s: Arc<Session>, id: String, path: PathBuf, total: u64) {
+        std::thread::spawn(move || {
+            use std::io::Read;
+            let Ok(mut f) = std::fs::File::open(&path) else {
+                s.send(Msg::NoBlob { id });
+                return;
+            };
+            let mut offset = 0u64;
+            let mut buf = vec![0u8; CHUNK];
+            while offset < total {
+                while s.queued.load(Ordering::Relaxed) > STREAM_AHEAD {
+                    if s.tx.is_closed() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                let want = ((total - offset) as usize).min(CHUNK);
+                if f.read_exact(&mut buf[..want]).is_err() || s.tx.is_closed() {
+                    return;
+                }
+                Self::send_chunk(&s, &id, offset, total, buf[..want].to_vec());
+                offset += want as u64;
+            }
+        });
     }
 
     /// Notes that `s` waits for blob `id` (not here) and asks the other connected devices that
@@ -2964,7 +3046,11 @@ impl Inner {
     }
 
     fn on_chunk(&self, s: &Arc<Session>, id: String, offset: u64, total: u64, data: Vec<u8>) {
-        if !s.wanted.lock().expect("wanted").contains(&id) || total > (2u64 << 30) {
+        if !s.wanted.lock().expect("wanted").contains(&id) {
+            return;
+        }
+        if total > STREAM_FROM {
+            self.on_file_chunk(s, id, offset, total, &data);
             return;
         }
         let done = {
@@ -2993,6 +3079,72 @@ impl Inner {
                 (self.emit)(Event::SyncError { message: format!("Datei {id} kam beschädigt an") });
                 self.owed_gone(&id);
             }
+        }
+    }
+
+    /// A piece of a big blob: into its file in the blob folder, hashed as it comes; once whole
+    /// and matching its id, it becomes the blob (a rename, no copy).
+    fn on_file_chunk(&self, s: &Arc<Session>, id: String, offset: u64, total: u64, data: &[u8]) {
+        use std::io::Write;
+        let fail = |why: Option<String>| {
+            s.files_in.lock().expect("files").remove(&id);
+            s.wanted.lock().expect("wanted").remove(&id);
+            if let Some(m) = why {
+                (self.emit)(Event::SyncError { message: m });
+            }
+            self.owed_gone(&id);
+        };
+        if total > STREAM_MAX {
+            fail(Some(format!("Datei {id} ist zu groß ({} GB)", total >> 30)));
+            return;
+        }
+        let Ok(target) = self.lib.blob_path(&id) else { return fail(None) };
+        let done = {
+            let mut map = s.files_in.lock().expect("files");
+            if offset == 0 && !map.contains_key(&id) {
+                let tmp = target.with_file_name(format!(".in-{id}-{}", n0te_core::ids::new_id(0)));
+                if let Some(dir) = tmp.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                match std::fs::File::create(&tmp) {
+                    Ok(file) => {
+                        map.insert(id.clone(), FileIn { file, hasher: blake3::Hasher::new(), len: 0, tmp });
+                    }
+                    Err(e) => {
+                        drop(map);
+                        return fail(Some(format!("Datei {id}: {e}")));
+                    }
+                }
+            }
+            let ok = match map.get_mut(&id) {
+                Some(f) if f.len == offset => {
+                    f.hasher.update(data);
+                    f.len += data.len() as u64;
+                    f.file.write_all(data).is_ok()
+                }
+                _ => false,
+            };
+            if !ok {
+                drop(map);
+                return fail(None);
+            }
+            if map.get(&id).is_some_and(|f| f.len >= total) { map.remove(&id) } else { None }
+        };
+        let Some(f) = done else { return };
+        s.wanted.lock().expect("wanted").remove(&id);
+        let _ = f.file.sync_all();
+        if f.hasher.finalize().to_hex().as_str() != id {
+            (self.emit)(Event::SyncError { message: format!("Datei {id} kam beschädigt an") });
+            self.owed_gone(&id);
+            return;
+        }
+        if std::fs::rename(&f.tmp, &target).is_ok() {
+            // Whoever waits for it here gets it from the file too.
+            let waiting = self.owed.lock().expect("owed").remove(&id).unwrap_or_default();
+            for w in waiting.iter().filter_map(std::sync::Weak::upgrade) {
+                Self::stream_blob(w, id.clone(), target.clone(), total);
+            }
+            (self.emit)(Event::BlobArrived { id });
         }
     }
 

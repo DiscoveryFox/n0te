@@ -311,6 +311,47 @@ pub fn ytdlp_error_line(output: String) -> Option<String> {
     ytdlp::error_line(&output)
 }
 
+// --- a download into a notebook ---
+
+/// A finished download stored in the library: the file's blob, name, size and type, and the
+/// transcript made from its subtitles ("" none).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiYtStored {
+    pub blob: String,
+    pub name: String,
+    pub bytes: u64,
+    pub mime: String,
+    pub transcript: String,
+    pub transcript_lang: String,
+}
+
+fn meta_in(dir: &str) -> Option<ytdlp::Downloaded> {
+    ytdlp::Downloaded::from_json(&std::fs::read_to_string(Path::new(dir).join(ytdlp::META_FILE)).ok()?)
+}
+
+/// Stores the finished download in job folder `dir` in the library (the file streamed into a
+/// blob, any size; the best subtitles for the app's language `lang` as a transcript). Slow for
+/// big files: call it off the main thread. Null: no finished download there.
+#[uniffi::export]
+pub fn ytdlp_store(lib: Arc<crate::NoteLibrary>, dir: String, lang: String) -> Option<FfiYtStored> {
+    let meta = meta_in(&dir)?;
+    let p = ytdlp::prepare(&lib.inner, Path::new(&dir), &meta, &lang).ok()?;
+    let (transcript, transcript_lang) = p.transcript.unwrap_or_default();
+    Some(FfiYtStored { blob: p.file.blob, name: p.file.name, bytes: p.file.bytes, mime: p.file.mime, transcript, transcript_lang })
+}
+
+/// Puts the stored download of `dir` into notebook `nb`: the video of its page (found or made),
+/// the file attached, its chapters, transcript and length where it has none. The video's id
+/// (save the notebook afterwards); null when it can't be.
+#[uniffi::export]
+pub fn ytdlp_attach(nb: Arc<crate::NotebookHandle>, dir: String, stored: FfiYtStored) -> Option<String> {
+    let meta = meta_in(&dir)?;
+    let file = n0te_core::video::VideoFile { blob: stored.blob, name: stored.name, bytes: stored.bytes, mime: stored.mime };
+    let transcript = Some((stored.transcript, stored.transcript_lang)).filter(|(b, _)| !b.is_empty());
+    let p = ytdlp::Prepared { file, transcript };
+    ytdlp::attach(&crate::lock(&nb.nb), &meta, &p).ok()
+}
+
 // --- which videos go where ---
 
 /// "Videos abgleichen und sichern": the choices (key, label).
