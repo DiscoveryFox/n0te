@@ -387,7 +387,7 @@ pub fn install_ffmpeg(dir: &Path, src: &Source, progress: Progress, stop: &Atomi
     let _ = std::fs::remove_file(&part);
     r?;
     // The build's date ("latest" is rebuilt daily).
-    set_state(dir, "ffmpeg", &format!("{}", crate::ytdlp::today()));
+    set_state(dir, "ffmpeg", &crate::ytdlp::today());
     Ok(())
 }
 

@@ -118,7 +118,7 @@ pub enum Msg {
     Start,
     /// A download's progress: how far, bytes/s, seconds still, joining picture and sound.
     Progress(u64, f32, Option<f64>, Option<u64>, bool),
-    Finished(u64, Result<job::Finished, (String, bool)>),
+    Finished(u64, Result<Box<job::Finished>, (String, bool)>),
     /// ✕ on a running download; a finished card closed; "Im Ordner zeigen".
     Stop(u64),
     Dismiss(u64),
@@ -415,7 +415,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
                 if res.is_err() {
                     forget(&r.dir);
                 }
-                let _ = tx.unbounded_send(vm(Msg::Finished(id, res.map_err(|f| (if f == job::Fail::Stopped { String::new() } else { fail_text(&f) }, retry_worthy(&f))))));
+                let _ = tx.unbounded_send(vm(Msg::Finished(id, res.map(Box::new).map_err(|f| (if f == job::Fail::Stopped { String::new() } else { fail_text(&f) }, retry_worthy(&f))))));
             });
             return Task::run(rx, |m| m);
         }
@@ -438,7 +438,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
                     Ok(f) => {
                         app.say(trf("Video geladen: {}", &[&crate::library::fit(&f.meta.title, 50)]));
                         app.videodl.jobs[i].fraction = 1.0;
-                        app.videodl.jobs[i].result = Some(Ok(f));
+                        app.videodl.jobs[i].result = Some(Ok(*f));
                     }
                 }
             }
@@ -535,7 +535,7 @@ fn tools_lines(st: &tools::Status) -> String {
 }
 
 fn busy_line<'a>(b: &Busy) -> Element<'a, Message> {
-    let pct = if b.all > 0 { (b.done * 100 / b.all) as u32 } else { 0 };
+    let pct = b.done.saturating_mul(100).checked_div(b.all).unwrap_or(0) as u32;
     let line = if b.all > 0 { trf("{} wird geladen … {} %", &[&b.what, &pct]) } else { trf("{} wird geladen …", &[&b.what]) };
     column![
         row![text(line).size(13).color(theme::p().text).width(Length::Fill), container(ui::btn(tr("Abbrechen"), Kind::Quiet).on_press(vm(Msg::StopTools))).id(id("tools-stop"))].align_y(Alignment::Center),
@@ -577,7 +577,7 @@ fn dialog<'a>(app: &'a App, d: &'a Dialog) -> Element<'a, Message> {
                 (true, false) => tr("yt-dlp wird auf eine neue Version geprüft …"),
                 _ => tr("Video wird gesucht …"),
             };
-            let mut col = column![text(line).size(15).color(theme::p().text), bar(((since.elapsed().as_secs_f32() / 30.0).min(0.9)).max(0.03))].spacing(10);
+            let mut col = column![text(line).size(15).color(theme::p().text), bar((since.elapsed().as_secs_f32() / 30.0).clamp(0.03, 0.9))].spacing(10);
             if since.elapsed().as_secs() >= 8 {
                 col = col.push(muted(tr("YouTube braucht etwas länger (bis zu einer Minute).")));
             }

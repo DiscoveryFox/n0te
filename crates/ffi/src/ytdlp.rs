@@ -173,6 +173,7 @@ pub fn ytdlp_mux_plan(json: Vec<u8>, quality: String, names: Vec<String>, heads:
 /// 0: not measured) and keeps what is known about it as JSON beside it (`n0te-video.json`).
 /// Returns "" when taken, else why not: "missing", "not_media", "too_short".
 #[uniffi::export]
+#[allow(clippy::too_many_arguments)]
 pub fn ytdlp_finish(json: Vec<u8>, quality: String, url: String, dir: String, file: String, size: u64, head: Vec<u8>, measured: f64, names: Vec<String>, at: u64) -> String {
     let Some((info, c)) = pick(&json, &quality) else { return "missing".into() };
     let container = match ytdlp::check(size, &head, info.duration, Some(measured).filter(|m| *m > 0.0)) {

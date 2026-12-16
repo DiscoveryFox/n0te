@@ -485,7 +485,7 @@ fn single_ok(f: &Format, merge: Merge) -> bool {
 
 /// The sound to go with a picture (or alone): the original language, not squeezed, AAC for
 /// MP4 pictures (Opus for WebM ones), about 128 kbit/s rather than surround.
-fn pick_audio<'a>(formats: &'a [Format], with: Option<VCodec>, merge: Merge) -> Option<&'a Format> {
+fn pick_audio(formats: &[Format], with: Option<VCodec>, merge: Merge) -> Option<&Format> {
     let pool: Vec<&Format> = formats.iter().filter(|f| f.video.is_none() && f.audio.is_some_and(|a| a != ACodec::Unknown && a != ACodec::Other)).collect();
     let pool: Vec<&Format> = match (merge, with) {
         (Merge::Separate, Some(v)) => pool.into_iter().filter(|f| muxable(v, f.audio.unwrap_or(ACodec::Other))).collect(),
@@ -678,7 +678,7 @@ pub fn sub_langs(info: &Info, app_lang: &str) -> Vec<String> {
             out.push(l.clone());
         }
         let app = base(app_lang);
-        if app != *o && info.auto_captions.iter().any(|l| *l == app) {
+        if app != *o && info.auto_captions.contains(&app) {
             out.push(app);
         }
     }

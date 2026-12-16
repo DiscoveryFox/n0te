@@ -314,6 +314,6 @@ pub fn waiting() -> Vec<Finished> {
                 .collect()
         })
         .unwrap_or_default();
-    out.sort_by(|a, b| b.meta.at.cmp(&a.meta.at));
+    out.sort_by_key(|f| std::cmp::Reverse(f.meta.at));
     out
 }
