@@ -189,6 +189,8 @@ pub struct Player {
     pub guests_steer: bool,
     /// Following someone (their changes are not sent on).
     pub following: Option<Instant>,
+    /// Watching together, this device steers (it acted last): only it tells the others.
+    pub leading: bool,
     /// What was last told the others (playing, rate) and when.
     pub told: Option<(bool, f64, Instant)>,
     /// The position kept in the notebook last (when, where).
@@ -231,8 +233,9 @@ pub struct Videos {
     pub ask: Option<Ask>,
     /// Watching together: messages sent.
     pub seq: u64,
-    /// The last message heard from whoever steers (and when, from a guest).
+    /// The last message heard from whoever steers (and when, from a guest) and its device.
     pub heard: Option<(Watch, Instant, bool)>,
+    pub heard_from: String,
     /// A video page just made for a video not playing yet: its frame (video, sheet, picture).
     pub pending_dock: Option<(String, String, String)>,
     /// The PDF export's "Videos".
@@ -504,6 +507,7 @@ pub fn open(app: &mut App, video: &str, t: Option<f64>, dock: Option<(String, St
         together: false,
         guests_steer: false,
         following: None,
+        leading: false,
         told: None,
         saved: (Instant::now(), at),
     });
@@ -643,22 +647,29 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::Toggle => {
             let Some(p) = &mut app.video.player else { return Task::none() };
             p.pen.forget();
+            p.leading = p.together;
             let cmd = if p.state.playing() { Cmd::Pause } else { Cmd::Play };
             p.command(cmd)
         }
         Msg::Skip(dt) => with(app, |p| {
             p.pen.forget();
+            p.leading = p.together;
             p.command(Cmd::Skip(dt))
         }),
         Msg::Seek(t) => with(app, |p| {
             p.pen.forget();
+            p.leading = p.together;
             p.command(Cmd::Seek(t))
         }),
         Msg::Speed(up) => with(app, |p| {
+            p.leading = p.together;
             let r = player::next_speed(p.state.rate, up);
             p.command(Cmd::Rate(r))
         }),
-        Msg::SpeedTo(r) => with(app, |p| p.command(Cmd::Rate(r))),
+        Msg::SpeedTo(r) => with(app, |p| {
+            p.leading = p.together;
+            p.command(Cmd::Rate(r))
+        }),
         Msg::Mute => with(app, |p| {
             let m = !p.state.muted;
             p.command(Cmd::Mute(m))
@@ -833,6 +844,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::Together(on) => {
             let Some(p) = &mut app.video.player else { return Task::none() };
             p.together = on;
+            p.leading = on;
             p.told = None;
             let p = app.video.player.take().expect("there");
             tell(app, &p, on);
@@ -977,7 +989,7 @@ fn answered(app: &mut App, s: Option<State>) -> Task<Message> {
     }
     // Watching together: changes go out at once, else every few seconds while it plays.
     if let Some(p) = app.video.player.take() {
-        let due = p.together && p.following.is_none_or(|f| f.elapsed() > Duration::from_secs(2)) && (changed || p.told.is_none_or(|(_, _, at)| at.elapsed() > Duration::from_secs(5)));
+        let due = p.together && p.leading && p.following.is_none_or(|f| f.elapsed() > Duration::from_secs(2)) && (changed || p.told.is_none_or(|(_, _, at)| at.elapsed() > Duration::from_secs(5)));
         if due {
             tell(app, &p, true);
         }
@@ -1672,7 +1684,7 @@ fn tell(app: &mut App, p: &Player, on: bool) {
 
 /// Someone steers a video of a notebook ("Gemeinsam schauen"): follow it when it is the open
 /// notebook's (a guest only while the owner lets guests steer).
-pub fn heard(app: &mut App, _device: String, guest: bool, w: Watch) -> Task<Message> {
+pub fn heard(app: &mut App, device: String, guest: bool, w: Watch) -> Task<Message> {
     if app.notebook_id().as_deref() != Some(w.notebook.as_str()) {
         return Task::none();
     }
@@ -1684,16 +1696,15 @@ pub fn heard(app: &mut App, _device: String, guest: bool, w: Watch) -> Task<Mess
         }
     }
     if let Some((last, _, _)) = &app.video.heard
+        && app.video.heard_from == device
         && last.seq >= w.seq
-        && last.notebook == w.notebook
-        && last.video == w.video
         && w.seq != 0
-        && last.seq - w.seq < 1000
     {
-        // Late or repeated.
+        // Late or repeated (from the same device).
         return Task::none();
     }
     app.video.heard = Some((w.clone(), Instant::now(), guest));
+    app.video.heard_from = device;
     if !w.on {
         if let Some(p) = &mut app.video.player {
             p.together = false;
@@ -1711,6 +1722,7 @@ pub fn heard(app: &mut App, _device: String, guest: bool, w: Watch) -> Task<Mess
     }
     let Some(p) = &mut app.video.player else { return Task::batch(tasks) };
     p.together = true;
+    p.leading = false;
     p.following = Some(Instant::now());
     p.guests_steer = w.guests_steer;
     p.start_at = None;

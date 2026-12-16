@@ -435,7 +435,8 @@ pub fn page_layers<'a>(app: &'a App, o: &'a crate::app::Open) -> Vec<Element<'a,
             }
             RefKind::Frame => {
                 let pl = app.video.player.as_ref().filter(|pl| pl.video.id == r.video && pl.dock.as_ref().is_some_and(|(s, f)| *s == sheet && *f == r.id));
-                if let Some(pl) = pl.filter(|_| w >= 160.0) {
+                // (Where the floating player doesn't show: the same rule as there.)
+                if let Some(pl) = pl.filter(|_| docked_rect(app, &sheet, &r.id).is_some()) {
                     out.push(pin(opaque(player_card(app, pl, w, false))).x(x).y(y).into());
                     continue;
                 }

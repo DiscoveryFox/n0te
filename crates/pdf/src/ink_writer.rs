@@ -1587,4 +1587,70 @@ mod tests {
         assert_eq!(s.matches(" m\n").count(), 3);
         assert!(s.contains("1 0 0 rg\n/A gs\n"));
     }
+
+    // pkg2 V
+    #[test]
+    fn video_links_and_files_go_in_as_annotations_and_attachments() {
+        let pdf = handmade();
+        let links = vec![vec![PageLink { rect: [10.0, 20.0, 110.0, 40.0], uri: "https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=754s".into() }, PageLink { rect: [0.0, 0.0, 1.0, 1.0], uri: "javascript:alert(1)".into() }], vec![PageLink { rect: [5.0, 5.0, 50.0, 30.0], uri: "https://x.test/a (b)".into() }]];
+        let files = vec![Attachment { name: "Vorlesung ä.mp4".into(), mime: "video/mp4".into(), data: vec![1, 2, 3, 4], play_at: Some((1, [10.0, 10.0, 210.0, 122.5])) }];
+        let out = add_links_and_files(pdf.clone(), &links, &files).unwrap();
+        assert!(out.starts_with(&pdf), "an incremental update");
+        let f = File::parse(&out).unwrap();
+        let root = match f.trailer.get("Root") {
+            Some(Obj::Ref(n, _)) => *n,
+            _ => panic!(),
+        };
+        let catalog = f.object(root).unwrap().1.into_dict().unwrap();
+        let pages = page_tree(&f, &catalog).unwrap();
+        let annots = |i: usize| match f.get(&pages[i].dict, "Annots").unwrap() {
+            Some(Obj::Array(a)) => a.into_iter().map(|o| f.resolve(&o).unwrap().into_dict().unwrap()).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        };
+        let first = annots(0);
+        assert_eq!(first.len(), 1, "javascript: left out");
+        assert!(first[0].get("Subtype").unwrap().is_name("Link"));
+        let a = match first[0].get("A") {
+            Some(Obj::Dict(d)) => d.clone(),
+            _ => panic!(),
+        };
+        assert!(matches!(a.get("URI"), Some(Obj::Str(s)) if s.as_ref() == b"(https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=754s)"));
+        // Page 2: its link (the address made safe) and the screen that plays the file.
+        let second = annots(1);
+        assert_eq!(second.len(), 2);
+        assert!(matches!(second[0].get("A"), Some(Obj::Dict(d)) if matches!(d.get("URI"), Some(Obj::Str(s)) if s.as_ref() == b"(https://x.test/a%20%28b%29)")));
+        assert!(second[1].get("Subtype").unwrap().is_name("Screen"));
+        // Page 2 (media 300 × 300, the inherited crop box from (10, 20), turned 90°): page
+        // (5, 5)–(50, 30) is user (10 + y, 20 + x).
+        let r = match second[0].get("Rect") {
+            Some(Obj::Array(a)) => a.iter().map(|v| v.as_f64().unwrap()).collect::<Vec<_>>(),
+            _ => panic!(),
+        };
+        assert_eq!(r, vec![15.0, 25.0, 40.0, 70.0]);
+        // The file among the attachments.
+        let names = match f.get(&catalog, "Names").unwrap() {
+            Some(Obj::Dict(d)) => d,
+            _ => panic!("no names"),
+        };
+        let ef = match names.get("EmbeddedFiles") {
+            Some(Obj::Dict(d)) => d.clone(),
+            _ => panic!(),
+        };
+        let list = match ef.get("Names") {
+            Some(Obj::Array(a)) => a.clone(),
+            _ => panic!(),
+        };
+        assert_eq!(list.len(), 2);
+        let spec = f.resolve(&list[1]).unwrap().into_dict().unwrap();
+        let stream = match spec.get("EF") {
+            Some(Obj::Dict(d)) => match d.get("F") {
+                Some(Obj::Ref(n, _)) => *n,
+                _ => panic!(),
+            },
+            _ => panic!(),
+        };
+        assert_eq!(f.stream(stream).unwrap().1, &[1, 2, 3, 4]);
+        // Nothing to add: the same bytes.
+        assert_eq!(add_links_and_files(pdf.clone(), &[vec![]], &[]).unwrap(), pdf);
+    }
 }
