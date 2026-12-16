@@ -1408,13 +1408,14 @@ mod tests {
         let c = choices(&info, Merge::Ffmpeg);
         assert_eq!(c.iter().map(|c| c.quality).collect::<Vec<_>>(), [Quality::P360, Quality::P720, Quality::Audio]);
         assert_eq!(c.iter().map(|c| c.label()).collect::<Vec<_>>(), ["360p", "720p", "Nur Ton"]);
+        assert_eq!(preferred(&c, Quality::P1080), Some(1), "the nearest below");
+        assert_eq!(preferred(&c, Quality::Audio), Some(2));
         // Only 720p and more: no 360p; the labels say the real heights.
         let mut big = parse_info(youtube().as_bytes()).unwrap();
         big.formats.retain(|f| f.height.is_none_or(|h| h >= 720));
         let c = choices(&big, Merge::Ffmpeg);
         assert_eq!(c.iter().map(|c| c.label()).collect::<Vec<_>>(), ["720p", "1080p", "Beste (2160p)", "Nur Ton"]);
-        assert_eq!(preferred(&c, Quality::P1080), Some(1), "the nearest below");
-        assert_eq!(preferred(&c, Quality::Audio), Some(2));
+        assert_eq!(preferred(&c, Quality::P360), Some(0), "nothing that small: the first");
     }
 
     #[test]

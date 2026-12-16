@@ -100,6 +100,7 @@ fn state(dir: &Path, key: &str) -> Option<String> {
     read_state(dir).into_iter().find(|(k, _)| k == key).map(|(_, v)| v).filter(|v| !v.is_empty())
 }
 
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 fn set_state(dir: &Path, key: &str, value: &str) {
     let mut s = read_state(dir);
     s.retain(|(k, _)| k != key);
