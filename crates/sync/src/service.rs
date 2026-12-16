@@ -79,6 +79,8 @@ fn event_json(e: &Event) -> Option<String> {
         Event::WebTiles { notebook, id, seq, base, w, h, tiles } => json!({ "t": "web_tiles", "notebook": notebook, "id": id, "seq": seq, "base": base, "w": w, "h": h, "tiles": tiles.iter().map(|t| json!([t.x, t.y, t.w, t.h, n0te_core::webshare::base64(&t.jpeg)])).collect::<Vec<_>>() }),
         Event::WebWhole { notebook, on } => json!({ "t": "web_whole", "notebook": notebook, "on": on }),
         Event::WebMark { notebook, guest, mark } => json!({ "t": "web_mark", "notebook": notebook, "guest": guest, "mark": mark }),
+        // The browser's lists changed through an own device (pkg2 T): the app merges them in.
+        Event::Browser { data } => json!({ "t": "browser", "data": String::from_utf8_lossy(data) }),
     };
     Some(v.to_string())
 }
@@ -681,6 +683,9 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
         .unwrap_or_default(),
         "joined-json" => serde_json::to_string(&engine.joined().iter().map(|j| serde_json::json!({ "invite": j.invite, "notebook": j.notebook, "title": j.title, "owner": j.owner_name, "owner_id": j.owner, "owner_name": j.owner_name, "write": j.role == Role::ReadWrite, "online": j.online, "revoked": j.revoked, "live": j.live })).collect::<Vec<_>>()).unwrap_or_default(),
         "node" => engine.node_id(),
+        // browser-put <json>: the app's browser lists (core websync); answers everything kept (pkg2 T).
+        "browser-put" => String::from_utf8(engine.browser_put(arg(1, "Listen")?.as_bytes()).map_err(e)?).unwrap_or_default(),
+        "browser-get" => String::from_utf8(engine.browser_get()).unwrap_or_default(),
         // Live (sessions): presence, stroke samples, open / follow requests.
         "presence" => {
             let f = |i: usize| args.get(i).and_then(|v| v.parse::<f32>().ok());

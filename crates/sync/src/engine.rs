@@ -21,6 +21,8 @@ use crate::{Error, Event, Result};
 
 /// Sharing a browser page with guests (engine/web.rs).
 mod web;
+// pkg2 T: the browser's lists between own devices.
+mod browser;
 pub use web::WebShared;
 
 pub struct EngineOptions {
@@ -387,6 +389,8 @@ struct Inner {
     /// Summons for a guest of ours by name whose session isn't up yet (it just came in): handed
     /// to its session when it starts.
     early_summons: Mutex<Vec<(EndpointId, OwedSummon)>>,
+    /// The browser's lists as this engine keeps them (pkg2 T, engine/browser.rs; read lazily).
+    browser: Mutex<Option<n0te_core::websync::Snapshot>>,
 }
 
 /// How long a guest sent away to come back with new rights may take to be back quietly.
@@ -564,6 +568,7 @@ impl Engine {
             quiet_return: Mutex::new(HashMap::new()),
             like_048: opts.like_048,
             early_summons: Mutex::new(Vec::new()),
+            browser: Mutex::new(None),
         });
         // Changes made before we started count as seen; the first announce covers them.
         for id in inner.lib.notebook_ids().unwrap_or_default() {
@@ -1832,6 +1837,8 @@ async fn run_session(inner: Arc<Inner>, peer: EndpointId, kind: Kind, est: Estab
             for nb in inner.open_set() {
                 session.send(Inner::attend_msg(&nb, true));
             }
+            // The browser's lists (pkg2 T).
+            inner.browser_session_started(&session);
         }
         Kind::Guest { notebook, .. } => {
             // In the notebook once it says it has it open (an older guest: at its first message;
@@ -3242,6 +3249,8 @@ impl Inner {
             Live::WebState { notebook, id, typing, field, typist } if s.kind.covers(&notebook) && !matches!(s.kind, Kind::Guest { .. }) => self.on_web_state(s, notebook, id, typing, field, typist),
             Live::WebTake { notebook, id, tiles } if s.kind.covers(&notebook) && matches!(s.kind, Kind::Guest { .. }) => self.on_web_take(s, notebook, id, tiles),
             Live::WebMark { notebook, id, mark } if s.kind.covers(&notebook) => self.on_web_mark(s, notebook, id, mark),
+            // The browser's lists, from own devices only (pkg2 T).
+            Live::Browser { data } if s.kind == Kind::Own => self.on_browser(s, &data),
             _ => {}
         }
     }

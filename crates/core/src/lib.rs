@@ -28,6 +28,11 @@ pub mod pens;
 pub mod pictures;
 pub mod plot;
 pub mod present;
+// pkg2 T: Schnellzugriff, notebook tabs, the browser's lists between own devices, downloads/uploads.
+pub mod quick;
+pub mod webfiles;
+pub mod websync;
+pub mod webtabs;
 pub mod scribble;
 pub mod search;
 pub mod shapes;

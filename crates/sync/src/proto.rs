@@ -212,6 +212,11 @@ pub enum Live {
     /// guest's input allowance; the owner passes it to the own device that shares as a
     /// [`Live::Relay`]. The sharer puts it into the page, everyone sees it in the pictures.
     WebMark { notebook: String, id: u64, mark: n0te_core::webmark::WebMark },
+    /// The browser's lists (added in 0.51, pkg2 T; older peers can't decode it and ignore it):
+    /// bookmarks, the history, Schnellzugriff and the notebooks' own tabs as core
+    /// `websync::Snapshot` JSON, at most `websync::SNAPSHOT_MAX` bytes. Only ever sent to and
+    /// accepted from own devices (never guests): when one connects and whenever the lists change.
+    Browser { data: Vec<u8> },
 }
 
 /// A guest of the owner as its own devices hear of it ([`Live::Guests`]).

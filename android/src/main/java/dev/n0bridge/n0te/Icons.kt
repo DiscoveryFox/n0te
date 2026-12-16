@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** Line icons drawn on a 24-unit grid (thin, even strokes: the Nothing look). */
-enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE, SWAP, SET_SQUARE, PROTRACTOR, COMPASS, FORWARD, RELOAD, CAMERA, GLOBE, LINK, CROP, TAPE, SYNCED, UNSYNCED, FAVORITE, PICTURE, NEW_FOLDER, CAST, WEB_PAGE }
+enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE, SWAP, SET_SQUARE, PROTRACTOR, COMPASS, FORWARD, RELOAD, CAMERA, GLOBE, LINK, CROP, TAPE, SYNCED, UNSYNCED, FAVORITE, PICTURE, NEW_FOLDER, CAST, WEB_PAGE, PRIVATE }
 
 @Composable
 fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
@@ -173,6 +173,12 @@ fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
                 drawCircle(tint, 5f * k, Offset(16.5f * k, 16.5f * k), style = st)
                 drawOval(tint, topLeft = Offset(14.2f * k, 11.5f * k), size = Size(4.6f * k, 10f * k), style = st)
                 line(11.5f, 16.5f, 21.5f, 16.5f)
+            }
+            // A private tab (pkg2 T): a hat over round glasses.
+            Glyph.PRIVATE -> {
+                line(2.5f, 11f, 21.5f, 11f); line(5.5f, 11f, 7.5f, 4.5f, 12f, 5.8f, 16.5f, 4.5f, 18.5f, 11f)
+                drawCircle(tint, 3f * k, Offset(7.5f * k, 16.5f * k), style = st); drawCircle(tint, 3f * k, Offset(16.5f * k, 16.5f * k), style = st)
+                line(10.5f, 16f, 13.5f, 16f)
             }
             Glyph.PDF -> { line(6f, 3f, 14f, 3f, 19f, 8f, 19f, 21f, 6f, 21f, 6f, 3f); line(14f, 3f, 14f, 8f, 19f, 8f); line(9f, 14f, 16f, 14f); line(9f, 17f, 14f, 17f) }
         }

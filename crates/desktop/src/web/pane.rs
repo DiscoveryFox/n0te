@@ -98,6 +98,15 @@ pub struct Pane {
     marks_url: String,
     /// Where the page card is (window): the pen marks there (n0te Tablet).
     pub card: std::cell::Cell<Rectangle>,
+    // pkg2 T: notebook tabs, private tabs, the overview, Schnellzugriff, files (tabbing.rs, files.rs)
+    /// The tab shown is one of the notebook's own (its workspace), not a general one.
+    pub nb: bool,
+    /// The tab shown is private (no history, nothing kept after it closes).
+    pub private: bool,
+    /// The notebook beside (its tabs, the Schnellzugriff that shows).
+    pub notebook: super::tabbing::NbInfo,
+    /// The pane's own state of pkg2 T: the overview, the Schnellzugriff dialog, a page's file question.
+    pub t: super::tabbing::PaneT,
 }
 
 /// How the pane's pages come (Einstellungen › Browser; pkg B).
@@ -195,14 +204,17 @@ pub const BAR_GROW: std::time::Duration = std::time::Duration::from_millis(180);
 /// How long the badge says who typed after their last key.
 pub const TYPING: std::time::Duration = std::time::Duration::from_millis(2500);
 
-/// A tab not shown: its page (running on behind) and the address it was opened at.
+/// A tab not shown: its page (running on behind) and the address it was opened at; whether it
+/// is one of the notebook's own and whether it is private (pkg2 T).
 pub struct Tab {
     pub view: Result<WebView, String>,
     pub asked: String,
+    pub nb: bool,
+    pub private: bool,
 }
 
 /// At most this many tabs in a pane.
-pub const MAX_TABS: usize = 8;
+pub const MAX_TABS: usize = n0te_core::browser::TABS_MAX;
 
 impl Tab {
     fn title(&self) -> String {
@@ -262,8 +274,8 @@ impl Drop for Pane {
 impl Pane {
     /// Opens `url` in a new page (cookies and logins kept in `data_dir`, None: kept nowhere).
     pub fn open(url: &str, data_dir: Option<std::path::PathBuf>) -> Pane {
-        let opts = Options { data_dir: data_dir.clone(), width: 800, height: 700, scale: 0.0 };
-        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, edit_at: None, kept: String::new(), more: None, list: None, find: None, found_on: String::new(), prefs: Prefs::default(), starred: false, kept_title: String::new(), into: Default::default(), marking: None, mark_look: (MarkKind::Marker, webmark::COLOURS[0]), markers: webmark::Markers::default(), marks_url: url.trim().to_string(), card: std::cell::Cell::new(Rectangle::default()) }
+        let opts = Options { data_dir: data_dir.clone(), width: 800, height: 700, scale: 0.0, private: false };
+        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, edit_at: None, kept: String::new(), more: None, list: None, find: None, found_on: String::new(), prefs: Prefs::default(), starred: false, kept_title: String::new(), into: Default::default(), marking: None, mark_look: (MarkKind::Marker, webmark::COLOURS[0]), markers: webmark::Markers::default(), marks_url: url.trim().to_string(), card: std::cell::Cell::new(Rectangle::default()), nb: false, private: false, notebook: Default::default(), t: Default::default() }
     }
 
     /// The pane with `prefs` (its page and every new tab follow them).
@@ -313,7 +325,12 @@ impl Pane {
 
     /// The tab shown, taken out (its place stays `at`).
     fn take_shown(&mut self, with: Tab) -> Tab {
-        let old = Tab { view: std::mem::replace(&mut self.view, with.view), asked: std::mem::replace(&mut self.asked, with.asked) };
+        let old = Tab {
+            view: std::mem::replace(&mut self.view, with.view),
+            asked: std::mem::replace(&mut self.asked, with.asked),
+            nb: std::mem::replace(&mut self.nb, with.nb),
+            private: std::mem::replace(&mut self.private, with.private),
+        };
         // A new page: its own pictures, its own questions.
         self.loaded_at = None;
         self.asks.clear();
@@ -379,13 +396,22 @@ impl Pane {
         Some(Rectangle { x: c.x + (c.width - PILL.width) / 2.0 - 8.0, y: c.y + c.height - PILL_ROOM - 8.0, width: PILL.width + 16.0, height: PILL.height + 16.0 })
     }
 
-    /// A new tab with `url` right of the one shown, shown (false: too many already).
+    /// A new tab with `url` right of the one shown (in its group, private if it is), shown
+    /// (false: too many already).
     pub fn new_tab(&mut self, url: &str) -> bool {
+        self.open_tab(url, self.nb, self.private)
+    }
+
+    /// A new tab with `url` in the notebook's tabs (`nb`) or the general ones, private or not:
+    /// right of the one shown when it is in that group, else at the group's end; shown (false:
+    /// too many already).
+    pub fn open_tab(&mut self, url: &str, nb: bool, private: bool) -> bool {
         if self.tab_count() >= MAX_TABS {
             return false;
         }
-        let opts = Options { data_dir: self.data_dir.clone(), width: 800, height: 700, scale: 0.0 };
-        let fresh = Tab { view: WebView::open(url, &opts), asked: url.trim().to_string() };
+        let place = super::tabbing::place_for(self, nb);
+        let opts = Options { data_dir: if private { None } else { self.data_dir.clone() }, width: 800, height: 700, scale: 0.0, private };
+        let fresh = Tab { view: WebView::open(url, &opts), asked: url.trim().to_string(), nb, private };
         if let Ok(v) = &fresh.view {
             v.set_dark(self.prefs.dark);
             if self.prefs.desktop {
@@ -399,7 +425,7 @@ impl Pane {
         }
         let old = self.take_shown(fresh);
         self.tabs.insert(self.at, old);
-        self.at += 1;
+        self.at = place;
         true
     }
 
@@ -561,6 +587,12 @@ pub enum Msg {
     ClearMarks,
     /// The mouse (or the pen) marking at a point of the page (page px).
     Draw(Phase, f32, f32),
+    // pkg2 T: tabs in groups, private tabs, the overview, Schnellzugriff, sync (tabbing.rs);
+    // downloads, "Aus n0te" uploads (files.rs); n0te Tablet's swipe from an edge.
+    Tabs(super::tabbing::Msg),
+    Files(super::files::Msg),
+    /// A finger swiping in from an edge of the page (None: it let go there or went back).
+    Swipe(Option<super::tabbing::Swipe>),
 }
 
 /// The browser's shortcuts while the page has the keyboard (Ctrl+L, Ctrl+T …).
@@ -579,6 +611,10 @@ pub enum Shortcut {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    // pkg2 T: Ctrl+Shift+T, Ctrl+Shift+A, Ctrl+Shift+N
+    ReopenTab,
+    Overview,
+    PrivateTab,
 }
 
 impl Msg {
@@ -605,6 +641,11 @@ pub fn shortcut(key: &IKey, m: keyboard::Modifiers) -> Option<Shortcut> {
         IKey::Named(Named::F5) => Shortcut::Reload,
         IKey::Named(Named::ArrowLeft) if m.alt() && !cmd => Shortcut::Back,
         IKey::Named(Named::ArrowRight) if m.alt() && !cmd => Shortcut::Forward,
+        IKey::Character(c) if cmd && !m.alt() && m.shift() && matches!(c.to_lowercase().as_str(), "t" | "a" | "n") => match c.to_lowercase().as_str() {
+            "t" => Shortcut::ReopenTab,
+            "a" => Shortcut::Overview,
+            _ => Shortcut::PrivateTab,
+        },
         IKey::Character(c) if cmd && !m.alt() => match c.to_lowercase().as_str() {
             "l" => Shortcut::Address,
             "t" => Shortcut::NewTab,
@@ -645,6 +686,8 @@ pub fn subscription(app: &App) -> iced::Subscription<Message> {
     let ticks = || iced::Subscription::run(share_ticks).map(|_| wm(Msg::Tick));
     let Some(p) = &s.web else { return if tail { ticks() } else { iced::Subscription::none() } };
     let news = super::subscription().map(|_| wm(Msg::Changed));
+    // Downloads running: their progress redraws (pkg2 T).
+    let tail = tail || app.browse.files.busy();
     match p.sharing.is_some() || tail {
         true => iced::Subscription::batch([news, ticks()]),
         false => news,
@@ -695,13 +738,15 @@ pub fn view<'a>(app: &'a App, p: &'a Pane) -> Element<'a, Message> {
         (Ok(_), Some(s)) if no_pictures(p.loaded_at.map(|t| t.elapsed()), s.frame.is_some()) => missing(p, tr("Der Browser dieses Systems gibt kein Bild der Seite").into()),
         (Ok(v), Some(s)) => {
             // A field a guest tapped is theirs: the owner's keyboard stays away.
-            let page = Element::from(Page { view: v, frame: s.frame, cursor: s.cursor, editable: s.editable && v.owners_focus(), marking: p.marking.is_some(), tail: p.tail(), card: &p.card });
+            let page = Element::from(Page { view: v, frame: s.frame, cursor: s.cursor, editable: s.editable && v.owners_focus(), marking: p.marking.is_some(), tail: p.tail(), card: &p.card, swipe: p.t.swipe });
             let page = container(page).id(page_id());
             if p.snip { stack![page, Element::from(Snip { from: None }), snip_hint()].into() } else { page.into() }
         }
         (Err(why), _) => missing(p, why.clone()),
         (Ok(_), None) => Space::new().into(),
     };
+    // The tab overview instead of the page (pkg2 T).
+    let card = if p.t.overview { super::tabbing::overview(app, p) } else { card };
     // Photographing the whole page, downloading a PDF: how far (into.rs).
     let card = match super::into::chip(p) {
         Some(chip) => stack![card, chip].into(),
@@ -722,9 +767,14 @@ pub fn view<'a>(app: &'a App, p: &'a Pane) -> Element<'a, Message> {
         Some(list) => stack![card, list].into(),
         None => card,
     };
+    // ⋮ › Downloads (pkg2 T).
+    let card = match super::files::list(app, p) {
+        Some(list) => stack![card, list].into(),
+        None => card,
+    };
     column![
         container(bar).padding(Padding { top: 8.0, right: 10.0, bottom: 0.0, left: 10.0 }),
-        strip(p),
+        super::tabbing::strip(p),
         find,
         container(line).padding([0, 22]),
         ask(p),
@@ -742,12 +792,27 @@ const SUGGESTED: usize = 6;
 /// goes there).
 fn suggestions<'a>(app: &'a App, p: &'a Pane) -> Option<Element<'a, Message>> {
     let typed = p.editing.as_deref()?;
-    // Bookmarks first, then the pages seen (titles too).
-    let fits = n0te_core::browser::suggestions(&app.settings.web_bookmarks, &app.settings.web_history, typed, SUGGESTED);
-    if fits.is_empty() {
+    // Bookmarks first, then the pages seen (titles too); Schnellzugriff before all (pkg2 T).
+    let pinned = super::tabbing::tiles_fitting(app, p, typed);
+    let mut fits = n0te_core::browser::suggestions(&app.settings.web_bookmarks, &app.settings.web_history, typed, SUGGESTED);
+    fits.retain(|f| !pinned.iter().any(|q| webshare::shown_full(&q.url) == webshare::shown_full(&f.url)));
+    fits.truncate(SUGGESTED.saturating_sub(pinned.len()));
+    let tiles = if typed.trim().is_empty() { super::tabbing::tiles(app, p) } else { None };
+    if fits.is_empty() && pinned.is_empty() && tiles.is_none() {
         return None;
     }
     let mut col = column![].spacing(2);
+    if let Some(t) = tiles {
+        col = col.push(container(t).padding([6, 8]));
+        if !fits.is_empty() {
+            col = col.push(ui::divider());
+        }
+    }
+    for (i, q) in pinned.into_iter().enumerate() {
+        let line = row![ui::glyph(Glyph::Pin, theme::p().accent, 14.0), text(q.title.clone()).size(13).color(theme::p().text).wrapping(text::Wrapping::None), text(webshare::shown_full(&q.url)).size(12).color(theme::p().muted).wrapping(text::Wrapping::None)].spacing(10).align_y(Alignment::Center);
+        let b = button(container(line).clip(true)).padding([7, 12]).width(Length::Fill).on_press(wm(Msg::GoTo(q.url.clone()))).style(ui::item_style(false));
+        col = col.push(container(b).id(id(&format!("suggest-quick-{i}"))));
+    }
     for (i, f) in fits.into_iter().enumerate() {
         let shown = webshare::shown_full(&f.url);
         let words: Element<'a, Message> = if f.title.is_empty() {
@@ -761,34 +826,6 @@ fn suggestions<'a>(app: &'a App, p: &'a Pane) -> Option<Element<'a, Message>> {
     }
     let panel = container(col).padding(6).max_width(560).style(ui::menu_style);
     Some(container(opaque(panel)).padding(Padding { top: 4.0, right: 12.0, bottom: 0.0, left: 12.0 }).width(Length::Fill).into())
-}
-
-/// The tabs under the bar (two or more): each its title and ✕; the one shown stands out.
-fn strip<'a>(p: &'a Pane) -> Element<'a, Message> {
-    if p.tab_count() < 2 {
-        return Space::new().into();
-    }
-    let mut tabs = row![].spacing(4).align_y(Alignment::Center);
-    for i in 0..p.tab_count() {
-        let on = i == p.at;
-        let title: String = p.tab_title(i).chars().take(24).collect();
-        let close = widgets::tip(
-            button(container(ui::glyph(Glyph::Close, theme::p().muted, 12.0)).center(20)).padding(0).width(20).height(20).on_press(wm(Msg::CloseTab(i))).style(ui::item_style(false)),
-            tr("Tab schließen"),
-        );
-        let pill = button(row![text(title).size(12).wrapping(text::Wrapping::None), close].spacing(4).align_y(Alignment::Center))
-            .padding(Padding { top: 3.0, right: 4.0, bottom: 3.0, left: 10.0 })
-            .on_press(wm(Msg::ShowTab(i)))
-            .style(move |_, status| button::Style {
-                background: Some(if on { theme::p().surface } else { theme::alpha(theme::p().chrome, if matches!(status, button::Status::Hovered) { 0.9 } else { 0.6 }) }.into()),
-                text_color: if on { theme::p().text } else { theme::p().muted },
-                border: Border { radius: 12.0.into(), ..Default::default() },
-                ..Default::default()
-            });
-        tabs = tabs.push(container(pill).id(id(&format!("tab-{i}"))).max_width(220));
-    }
-    let tabs = iced::widget::scrollable(tabs).direction(iced::widget::scrollable::Direction::Horizontal(iced::widget::scrollable::Scrollbar::new().width(2).scroller_width(2)));
-    container(tabs).padding(Padding { top: 5.0, right: 16.0, bottom: 0.0, left: 16.0 }).into()
 }
 
 // --- pkg B: ⋮, the find bar, the bookmarks and the history ---------------------------------------
@@ -974,8 +1011,9 @@ fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>, badge: Op
         None => {
             let url = p.url();
             let secure = url.trim().to_ascii_lowercase().starts_with("https://");
+            // A private tab: its hat and glasses instead of the lock (pkg2 T).
             let shown = row![
-                ui::glyph(if secure { Glyph::Lock } else { Glyph::Globe }, theme::p().muted, 15.0),
+                ui::glyph(if p.private { Glyph::Private } else if secure { Glyph::Lock } else { Glyph::Globe }, if p.private { theme::p().text } else { theme::p().muted }, 15.0),
                 text(webshare::shown(&url)).size(14).color(theme::p().text).wrapping(text::Wrapping::None),
             ]
             .spacing(7)
@@ -1018,10 +1056,12 @@ fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>, badge: Op
     };
     // Typing an address: the field grows over the whole bar, the controls slide away to both
     // sides (squeezed and cut off as it grows; back at once when it closes).
-    let trail_w = 7.0 * 40.0 + if share.is_some() { 40.0 } else { 0.0 } + if p.sharing.is_some() { 110.0 } else { 0.0 };
+    let trail_w = 8.0 * 40.0 + if share.is_some() { 40.0 } else { 0.0 } + if p.sharing.is_some() { 110.0 } else { 0.0 };
     let lead: Element<'a, Message> = row![back, forward, reload].spacing(2).align_y(Alignment::Center).into();
     let trail: Element<'a, Message> = row![
         badge,
+        // How many tabs: the overview (pkg2 T).
+        super::tabbing::count_button(p),
         tool(Glyph::Plus, tr("Neuer Tab"), "new-tab", ok.then_some(Msg::NewTab), false),
         mark,
         notes,
@@ -1052,7 +1092,17 @@ fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>, badge: Op
     } else {
         row![squeeze(lead, 3.0 * 40.0), address, squeeze(trail, trail_w)]
     };
-    container(row.spacing(2).align_y(Alignment::Center)).padding([5, 6]).width(Length::Fill).style(ui::bar_style(24.0)).into()
+    // A private tab: the bar tinted, so it is never taken for an ordinary one (pkg2 T).
+    let private = p.private;
+    container(row.spacing(2).align_y(Alignment::Center)).padding([5, 6]).width(Length::Fill).style(move |t| {
+        let mut st = ui::bar_style(24.0)(t);
+        if private {
+            // Violet over the design's own (light and dark designs keep their glyphs readable).
+            st.background = Some(Color::from_rgba8(0x7a, 0x52, 0xd0, 0.30).into());
+            st.border = Border { color: Color::from_rgba8(0x7a, 0x52, 0xd0, 0.8), width: 1.0, radius: 24.0.into() };
+        }
+        st
+    }).into()
 }
 
 /// No page: why, and the browser instead.
@@ -1084,6 +1134,10 @@ fn snip_hint<'a>() -> Element<'a, Message> {
 
 /// Over everything: "In die Notizen" while it is open.
 pub fn layer<'a>(p: &'a Pane) -> Element<'a, Message> {
+    // pkg2 T: the Schnellzugriff dialog; a page's file field asking.
+    if let Some(l) = super::tabbing::quick_dialog(p).or_else(|| super::files::ask_layer(p)) {
+        return l;
+    }
     // "Ganze Seite als Seiten", a PDF's question (into.rs).
     if let Some(l) = super::into::layer(p) {
         return l;
@@ -1162,6 +1216,9 @@ fn more_menu<'a>(p: &'a Pane) -> Element<'a, Message> {
     {
         items.push(container(ui::switch_row(tr("Desktop-Version"), Some(tr("Diese Seite wie auf einem Computer")), v.desktop(), wm(Msg::Desktop))).id(id("more-desktop")).into());
     }
+    // pkg2 T: a private tab, Schnellzugriff, the tab into the notebook, downloads.
+    items.push(ui::divider());
+    items.extend(super::tabbing::more_items(p));
     items.push(ui::divider());
     items.push(item(Glyph::Settings, tr("Browser-Einstellungen"), Msg::Settings, "more-settings"));
     ui::menu(300.0, items)
@@ -1198,6 +1255,8 @@ struct Page<'a> {
     tail: Option<(Vec<[f32; 2]>, MarkKind, u32)>,
     /// Where the card is (window), told when it is drawn.
     card: &'a std::cell::Cell<Rectangle>,
+    /// A finger swiping in from an edge (pkg2 T): the arrow that grows with it.
+    swipe: Option<super::tabbing::Swipe>,
 }
 
 #[derive(Default)]
@@ -1212,7 +1271,13 @@ struct PageState {
     mods: keyboard::Modifiers,
     /// Ctrl + wheel turned this far since the last zoom step (px).
     zoom_wheel: f32,
+    /// The finger went down at the left edge (Some(true): back) or the right (forward), pkg2 T.
+    edge: Option<bool>,
 }
+
+/// How near the card's side a finger starts a swipe back / forward, and how far it must come.
+const EDGE: f32 = 24.0;
+pub const SWIPE_GO: f32 = 90.0;
 
 pub(crate) fn mods(m: keyboard::Modifiers) -> Mods {
     Mods { shift: m.shift(), ctrl: m.control(), alt: m.alt(), meta: m.logo() }
@@ -1293,7 +1358,7 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
             // and the find bar take the keyboard themselves.
             Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, .. }) if st.focused && !shell.is_event_captured() && shortcut(key, *modifiers).is_some() => {
                 let Some(k) = shortcut(key, *modifiers) else { return };
-                if matches!(k, Shortcut::Address | Shortcut::NewTab | Shortcut::Find) {
+                if matches!(k, Shortcut::Address | Shortcut::NewTab | Shortcut::Find | Shortcut::PrivateTab | Shortcut::Overview) {
                     self.set_focus(st, false);
                 }
                 shell.publish(wm(Msg::Shortcut(k)));
@@ -1360,6 +1425,8 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
                 if st.finger.is_none() {
                     st.finger = Some((*id, *position, *position, false));
                     self.set_focus(st, true);
+                    // From an edge (n0te Tablet): back or forward, not while marking (pkg2 T).
+                    st.edge = if self.marking { None } else if position.x - b.x <= EDGE { Some(true) } else if b.x + b.width - position.x <= EDGE { Some(false) } else { None };
                 }
                 shell.capture_event();
             }
@@ -1368,6 +1435,17 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
                 let _ = f;
                 if !*moving && start.distance(*position) > SLOP {
                     *moving = true;
+                    // Up or down first: it scrolls after all.
+                    let (dx, dy) = (position.x - start.x, position.y - start.y);
+                    if st.edge.is_some_and(|back| dy.abs() > dx.abs() || (back && dx < 0.0) || (!back && dx > 0.0)) {
+                        st.edge = None;
+                    }
+                }
+                if let Some(back) = st.edge {
+                    let dx = (position.x - start.x).abs();
+                    shell.publish(wm(Msg::Swipe(Some(super::tabbing::Swipe { back, dx, y: position.y - b.y }))));
+                    shell.capture_event();
+                    return;
                 }
                 if *moving {
                     let (x, y) = Self::at(b, *position);
@@ -1379,6 +1457,11 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
             Event::Touch(iced::touch::Event::FingerLifted { id, position }) => {
                 let Some((_, start, _, moving)) = st.finger.filter(|f| f.0 == *id) else { return };
                 st.finger = None;
+                if st.edge.take().is_some() && moving {
+                    shell.publish(wm(Msg::Swipe(None)));
+                    shell.capture_event();
+                    return;
+                }
                 // (Marking: a finger scrolls only, it never clicks.)
                 if !moving && !self.marking {
                     let (x, y) = Self::at(b, start);
@@ -1391,6 +1474,11 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
             Event::Touch(iced::touch::Event::FingerLost { id, .. }) => {
                 if st.finger.is_some_and(|f| f.0 == *id) {
                     st.finger = None;
+                    if st.edge.take().is_some() {
+                        // (Lost: no step back or forward.)
+                        shell.publish(wm(Msg::Swipe(Some(super::tabbing::Swipe { back: true, dx: 0.0, y: 0.0 }))));
+                        shell.publish(wm(Msg::Swipe(None)));
+                    }
                 }
             }
             Event::Keyboard(keyboard::Event::KeyPressed { key, modifiers, text, .. }) if st.focused => {
@@ -1459,11 +1547,42 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
             renderer.fill_quad(renderer::Quad { bounds: ring, border: Border { color: theme::p().chrome, width: m, radius: (RADIUS + m).into() }, ..Default::default() }, Color::TRANSPARENT);
         }
         self.card.set(b);
+        // A swipe from an edge: an arrow in a circle that comes in with the finger (pkg2 T).
+        if let Some(sw) = self.swipe.filter(|sw| sw.dx > 4.0) {
+            draw_swipe(renderer, b, sw);
+        }
         // The stroke being drawn, at once (the page's picture follows).
         if let Some((pts, kind, colour)) = &self.tail {
             draw_tail(renderer, b, pts, *kind, *colour);
         }
     }
+}
+
+/// The swipe's arrow: a circle at the edge, coming in with the finger (at most [`SWIPE_GO`]),
+/// in the accent once letting go would go back / forward.
+fn draw_swipe(renderer: &mut iced::Renderer, b: Rectangle, sw: super::tabbing::Swipe) {
+    use iced::advanced::graphics::geometry::Renderer as _;
+    use iced::widget::canvas;
+    let k = (sw.dx / SWIPE_GO).min(1.0);
+    let r = 18.0 + 4.0 * k;
+    let x = if sw.back { r * 0.4 + k * 36.0 } else { b.width - r * 0.4 - k * 36.0 };
+    let y = sw.y.clamp(r + 8.0, (b.height - r - 8.0).max(r + 8.0));
+    let ready = sw.dx >= SWIPE_GO;
+    let mut frame = canvas::Frame::new(renderer, b.size());
+    let c = Point::new(x, y);
+    frame.fill(&canvas::Path::circle(c, r), if ready { theme::p().accent } else { Color { a: 0.92, ..theme::p().surface } });
+    let ink = if ready { theme::p().on_accent } else { theme::p().text };
+    let d = if sw.back { -1.0 } else { 1.0 };
+    let arrow = canvas::Path::new(|p| {
+        p.move_to(Point::new(x - 7.0 * d, y));
+        p.line_to(Point::new(x + 7.0 * d, y));
+        p.move_to(Point::new(x - 1.0 * d, y - 6.0));
+        p.line_to(Point::new(x - 7.0 * d, y));
+        p.line_to(Point::new(x - 1.0 * d, y + 6.0));
+    });
+    frame.stroke(&arrow, canvas::Stroke::default().with_color(Color { a: 0.4 + 0.6 * k, ..ink }).with_width(2.4).with_line_cap(canvas::LineCap::Round).with_line_join(canvas::LineJoin::Round));
+    let geometry = frame.into_geometry();
+    renderer.with_layer(b, |r| r.with_translation(iced::Vector::new(b.x, b.y), |r| r.draw_geometry(geometry)));
 }
 
 /// A stroke's newest points (page px) over the page card at `b`, as the page draws marks.
@@ -1637,6 +1756,7 @@ impl App {
     pub(crate) fn open_web(&mut self, url: &str) -> Task<Message> {
         let data = self.persist_settings.then(super::data_dir);
         let prefs = self.web_prefs();
+        let here = self.nb_info();
         let Screen::Notebook(s) = &mut self.screen else { return Task::none() };
         s.maxed = None;
         s.menu = None;
@@ -1647,7 +1767,10 @@ impl App {
                 Ok(v) => {
                     v.navigate(url);
                 }
-                Err(_) => *w = Pane::open(url, data).with_prefs(prefs),
+                Err(_) => {
+                    *w = Pane::open(url, data).with_prefs(prefs);
+                    w.notebook = here;
+                }
             }
             return Task::none();
         }
@@ -1662,9 +1785,11 @@ impl App {
             (Screen::Notebook(s), false) => crate::live::invites().into_iter().filter(|i| s.panes.first().is_some_and(|o| o.id == i.notebook)).collect(),
             _ => Vec::new(),
         };
+        let info = self.nb_info();
         let Screen::Notebook(s) = &mut self.screen else { return Task::none() };
         let mut p = Pane::open(url, data).with_prefs(prefs);
         p.invites = invites;
+        p.notebook = info;
         s.web = Some(p);
         Task::none()
     }
@@ -1752,9 +1877,22 @@ impl App {
     pub(crate) fn on_web(&mut self, m: Msg) -> Task<Message> {
         // Einstellungen › Browser's things (pkg B) apart; then the pane follows the page shown
         // (its history, zoom, search, ★, the tabs to bring back).
-        let task = if m.browser() { self.on_browser(m) } else { self.web_message(m) };
+        // Tabs closing are remembered first ("Zuletzt geschlossen", pkg2 T).
+        match &m {
+            Msg::CloseTab(i) => self.tab_closing(*i),
+            Msg::Close => self.pane_closing(),
+            _ => {}
+        }
+        let task = match m {
+            // pkg2 T
+            Msg::Tabs(m) => self.on_tabs(m),
+            Msg::Files(m) => self.on_files(m),
+            m if m.browser() => self.on_browser(m),
+            m => self.web_message(m),
+        };
         self.browser_follow();
-        task
+        // The browser's lists changed: to n0te-sync (the own devices), pkg2 T.
+        if self.browse.dirty { Task::batch([task, self.browser_push()]) } else { task }
     }
 
     fn web_message(&mut self, m: Msg) -> Task<Message> {
@@ -1784,9 +1922,19 @@ impl App {
         let mut note: Option<String> = None;
         let mut confirmed = false;
         let mut task = Task::none();
+        let mut downloads: Vec<String> = Vec::new();
         match m {
             Msg::Start | Msg::Into(_) => {}
-            Msg::Start => {}
+            Msg::Tabs(_) | Msg::Files(_) => {}
+            Msg::Swipe(sw) => {
+                // Let go far enough from the edge: back / forward.
+                if let (None, Some(was)) = (sw, p.t.swipe)
+                    && was.dx.abs() >= SWIPE_GO
+                {
+                    if was.back { view.into_iter().for_each(|v| v.back()) } else { view.into_iter().for_each(|v| v.forward()) }
+                }
+                p.t.swipe = sw;
+            }
             // (Einstellungen › Browser's own: App::on_browser.)
             Msg::More(_) | Msg::Star | Msg::List(_) | Msg::ListTyped(_) | Msg::Unstar(_) | Msg::Forget(_) | Msg::Find(_) | Msg::FindTyped(_) | Msg::FindNext(_) | Msg::Zoom(_) | Msg::Desktop | Msg::Settings | Msg::Shortcut(_) => {}
             Msg::Edit(true) => {
@@ -1831,6 +1979,15 @@ impl App {
                 }
                 // Clicks that asked for a new window: new tabs (after the rest is done).
                 let fresh = view.map(|v| v.take_new_tabs()).unwrap_or_default();
+                // A file field asks for a file (pkg2 T): n0te asks the person (not while shared:
+                // a guest may have pressed it).
+                if let Some((accept, multiple)) = view.and_then(|v| v.take_file_ask()) {
+                    if p.sharing.is_none() {
+                        p.t.file = Some(super::files::Ask { accept, multiple });
+                    } else if let Some(v) = view {
+                        v.files(None);
+                    }
+                }
                 // Links and downloads the page asks to hand to the system: at once only after
                 // the owner's own click or key and while the page isn't shared (one every 2 s at
                 // most); else the owner is asked.
@@ -1846,6 +2003,9 @@ impl App {
                         if p.asks.len() < MAX_ASKS && !p.asks.iter().any(|a| a.url == o.url) {
                             p.asks.push_back(o);
                         }
+                    } else if o.download {
+                        // A download: into the Downloads folder by n0te itself (pkg2 T).
+                        downloads.push(o.url);
                     } else if p.handed.is_none_or(|t| now.duration_since(t).as_secs_f32() >= 2.0) {
                         p.handed = Some(now);
                         out = Some(o.url);
@@ -1898,7 +2058,7 @@ impl App {
                     && yes
                     && (webshare::is_web(&o.url) || webshare::goes_outside(&o.url))
                 {
-                    out = Some(o.url);
+                    if o.download && webshare::is_web(&o.url) { downloads.push(o.url) } else { out = Some(o.url) }
                 }
             }
             Msg::Share | Msg::ShareOk(_) => {
@@ -1949,6 +2109,7 @@ impl App {
             }
             Msg::ShowTab(i) => {
                 p.editing = None;
+                p.t.overview = false;
                 p.show_tab(i);
                 p.tick();
             }
@@ -2028,6 +2189,9 @@ impl App {
         if let Some(t) = say {
             self.say(t);
         }
+        for u in downloads {
+            task = Task::batch([task, self.download(&u)]);
+        }
         task
     }
 
@@ -2037,17 +2201,12 @@ impl App {
         self.chrome.menu = None;
         let start = self.browser_start();
         let open = matches!(&self.screen, Screen::Notebook(s) if s.web.is_some());
-        // "Tabs wiederherstellen": the tabs of last time instead (the one shown then shows).
-        let (tabs, at) = self.settings.web_tabs.clone();
-        if !open && self.settings.web_restore && !tabs.is_empty() {
-            let opened = self.open_web(&tabs[0]);
+        // The notebook's own tabs and ("Tabs wiederherstellen") the general ones of last time
+        // instead (the one shown then shows; pkg2 T).
+        if !open && let Some(opened) = self.restore_tabs() {
             if let Screen::Notebook(s) = &mut self.screen
                 && let Some(p) = &mut s.web
             {
-                for u in &tabs[1..] {
-                    p.new_tab(u);
-                }
-                p.show_tab(at);
                 p.tick();
             }
             return opened;
@@ -2118,7 +2277,6 @@ impl App {
     fn browser_follow(&mut self) {
         use n0te_core::browser;
         let prefs = self.web_prefs();
-        let restore = self.settings.web_restore;
         let Screen::Notebook(s) = &mut self.screen else { return };
         let Some(p) = &mut s.web else { return };
         if p.prefs != prefs {
@@ -2128,7 +2286,12 @@ impl App {
         if let Ok(v) = p.view.as_ref() {
             let st = v.state();
             let url = st.url.clone();
-            if !st.loading && webshare::is_web(&url) {
+            // (A private tab's pages never go into the history, pkg2 T.)
+            if !st.loading && webshare::is_web(&url) && p.private {
+                p.kept = url.clone();
+                p.kept_title = st.title.clone();
+            }
+            if !st.loading && webshare::is_web(&url) && !p.private {
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
                 if url != p.kept {
                     p.kept = url.clone();
@@ -2154,16 +2317,12 @@ impl App {
             }
             p.starred = browser::is_bookmark(&self.settings.web_bookmarks, &url);
         }
-        // The tabs to bring back (kept only when they changed).
-        if restore {
-            let urls: Vec<String> = (0..p.tab_count()).map(|i| p.tab_url(i)).collect();
-            let kept = (urls.into_iter().filter(|u| webshare::is_web(u)).collect::<Vec<_>>(), p.at);
-            if kept.0.len() == p.tab_count() && kept != self.settings.web_tabs {
-                self.settings.web_tabs = kept;
-                changed = true;
-            }
-        }
-        if changed {
+        // The tabs to bring back: the notebook's own, the general ones (pkg2 T: groups, never
+        // private ones; kept only when they changed).
+        let tabs = self.follow_tabs();
+        if changed || tabs {
+            // The history or the notebook's tabs changed: to the own devices too.
+            self.browse.dirty = true;
             self.save_settings();
         }
     }
@@ -2192,6 +2351,9 @@ impl App {
                 Shortcut::ZoomIn => Msg::Zoom(Some(true)),
                 Shortcut::ZoomOut => Msg::Zoom(Some(false)),
                 Shortcut::ZoomReset => Msg::Zoom(None),
+                Shortcut::ReopenTab => Msg::Tabs(super::tabbing::Msg::Reopen(None)),
+                Shortcut::Overview => Msg::Tabs(super::tabbing::Msg::Overview(true)),
+                Shortcut::PrivateTab => Msg::Tabs(super::tabbing::Msg::NewPrivate),
             };
             return self.on_web(m);
         }

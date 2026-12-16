@@ -141,14 +141,14 @@ pub const HISTORY_MAX: usize = 300;
 pub const TITLE_MAX: usize = 200;
 
 /// An address as kept: a web page without spaces or control characters (None otherwise).
-fn keepable(url: &str) -> Option<&str> {
+pub(crate) fn keepable(url: &str) -> Option<&str> {
     let u = url.trim();
     (is_web(u) && !u.chars().any(|c| c.is_whitespace() || c.is_control())).then_some(u)
 }
 
 /// A title as kept: one line, no control characters, at most [`TITLE_MAX`] characters; nothing
 /// when it is only the address.
-fn clean_title(title: &str, url: &str) -> String {
+pub(crate) fn clean_title(title: &str, url: &str) -> String {
     let t: String = title.chars().map(|c| if c.is_control() { ' ' } else { c }).collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
     if t == url.trim() {
         return String::new();
@@ -250,7 +250,7 @@ pub struct Bookmark {
 pub const BOOKMARKS_MAX: usize = 500;
 
 /// Whether two addresses are the same page for ★ (a "/" at the end aside).
-fn same_page(a: &str, b: &str) -> bool {
+pub(crate) fn same_page(a: &str, b: &str) -> bool {
     let (a, b) = (a.trim(), b.trim());
     a == b || a.strip_suffix('/') == Some(b) || b.strip_suffix('/') == Some(a)
 }
@@ -306,7 +306,7 @@ pub struct Suggestion {
 }
 
 /// An address as typed ones are compared to it: lower case, without "https://" and "www.".
-fn bare(url: &str) -> String {
+pub(crate) fn bare(url: &str) -> String {
     let l = url.trim().to_lowercase();
     let rest = l.split_once("://").map_or(l.as_str(), |(_, r)| r);
     rest.strip_prefix("www.").unwrap_or(rest).to_string()
@@ -423,8 +423,9 @@ pub fn zooms_parse(text: &str) -> Vec<(String, u32)> {
 
 // --- tabs to bring back ------------------------------------------------------------------------
 
-/// How many tabs a pane has at most (the panes' own limit).
-pub const TABS_MAX: usize = 8;
+/// How many tabs a pane has at most (the panes' own limit; 8 until 0.50: general tabs and a
+/// notebook's own tabs share it now, and the tab overview keeps twelve easy to find).
+pub const TABS_MAX: usize = 12;
 
 /// The open tabs (their addresses in the strip's order, the one shown at place `at`) as one
 /// line: "at url url …".

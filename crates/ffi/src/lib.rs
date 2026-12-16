@@ -20,6 +20,8 @@ uniffi::setup_scaffolding!();
 
 mod android;
 mod browser;
+// pkg2 T: Schnellzugriff, notebook tabs, the lists between own devices, downloads, uploads.
+mod browsing;
 mod edit;
 mod follow;
 mod formula;

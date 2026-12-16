@@ -30,6 +30,9 @@
 
 pub mod into;
 pub mod pane;
+// pkg2 T: tabs in groups, private tabs, the overview, Schnellzugriff, sync; downloads, uploads.
+pub mod files;
+pub mod tabbing;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -158,6 +161,10 @@ pub struct State {
     /// "Auf der Seite suchen": the match shown and how many there are (1-based; (0, 0): none),
     /// as the engine last answered (None: no search yet).
     pub find: Option<(u32, u32)>,
+    /// A file field of the page asks for a file (pkg2 T): what it accepts (MIME types and
+    /// extensions, comma-separated) and whether several; the engine waits for
+    /// [`WebView::files`].
+    pub file_ask: Option<(String, bool)>,
 }
 
 pub(crate) type Shared = Arc<Mutex<State>>;
@@ -205,6 +212,9 @@ pub(crate) enum Command {
     /// The page's cookies for an address as a `Cookie` header ("": none, or none to be had).
     #[cfg_attr(target_os = "ios", allow(dead_code))]
     Cookies(String, Answer<String>),
+    /// pkg2 T: the answer to the page's file field ([`State::file_ask`]): these files, or none.
+    #[cfg_attr(target_os = "ios", allow(dead_code))]
+    Files(Option<Vec<PathBuf>>),
 }
 
 /// Where an engine answers one of n0te's own questions ([`Command::Script`] …).
@@ -225,11 +235,14 @@ pub struct Options {
     pub width: u32,
     pub height: u32,
     pub scale: f32,
+    /// A private tab (pkg2 T): nothing of it is kept once it closes (Linux: WebKit's ephemeral
+    /// data; Windows: WebView2's InPrivate; the iPad: a data store that isn't kept).
+    pub private: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { data_dir: None, width: 800, height: 600, scale: 1.0 }
+        Options { data_dir: None, width: 800, height: 600, scale: 1.0, private: false }
     }
 }
 
@@ -492,6 +505,17 @@ impl WebView {
         std::mem::take(&mut lock(&self.shared).outside)
     }
 
+    /// A file field of the page asked for a file since the last call (pkg2 T): what it accepts,
+    /// whether several.
+    pub fn take_file_ask(&self) -> Option<(String, bool)> {
+        lock(&self.shared).file_ask.take()
+    }
+
+    /// The answer to the page's file field: these files (absolute paths), or none.
+    pub fn files(&self, paths: Option<Vec<PathBuf>>) {
+        self.engine.send(Command::Files(paths));
+    }
+
     /// The web pages a click asked to open in a new window since the last call (for new tabs).
     pub fn take_new_tabs(&self) -> Vec<String> {
         std::mem::take(&mut lock(&self.shared).new_tabs)
@@ -629,6 +653,14 @@ pub(crate) fn found(shared: &Shared, answer: &str) {
 pub fn clear_data(dir: Option<PathBuf>) {
     let Some(dir) = dir else { return };
     platform_clear(dir);
+}
+
+/// The last private tab closed (pkg2 T): what private tabs kept meanwhile goes (Linux: WebKit's
+/// ephemeral data lasts as long as the app; Windows' InPrivate and the iPad's store that isn't
+/// kept go with their tabs by themselves).
+pub fn forget_private() {
+    #[cfg(target_os = "linux")]
+    linux::forget_private();
 }
 
 #[cfg(target_os = "linux")]

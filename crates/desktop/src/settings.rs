@@ -117,6 +117,19 @@ pub struct Settings {
     pub web_bookmarks: Vec<n0te_core::browser::Bookmark>,
     /// The zoom of each host (%; only those not at 100).
     pub web_zoom: Vec<(String, u32)>,
+    // pkg2 T: Schnellzugriff, the notebooks' own tabs, the lists between own devices, downloads
+    /// Schnellzugriff tiles with their scopes (core `quick`).
+    pub web_quick: Vec<n0te_core::quick::Quick>,
+    /// Each notebook's own tabs (core `webtabs`).
+    pub web_nb_tabs: Vec<n0te_core::webtabs::NbTabs>,
+    /// What the browser's lists need between devices: when bookmarks came, deletions (core `websync`).
+    pub web_ledger: n0te_core::websync::Ledger,
+    /// "Lesezeichen abgleichen" (bookmarks, Schnellzugriff, notebook tabs) and "Verlauf abgleichen"
+    /// with the own devices.
+    pub web_sync_marks: bool,
+    pub web_sync_history: bool,
+    /// The downloads finished, newest first (core `webfiles`).
+    pub web_downloads: Vec<n0te_core::webfiles::Download>,
 }
 
 /// How far a jump zooms in unless set otherwise ([`Settings::jump_zoom`]).
@@ -196,6 +209,12 @@ impl Default for Settings {
             web_history: Vec::new(),
             web_bookmarks: Vec::new(),
             web_zoom: Vec::new(),
+            web_quick: Vec::new(),
+            web_nb_tabs: Vec::new(),
+            web_ledger: Default::default(),
+            web_sync_marks: true,
+            web_sync_history: true,
+            web_downloads: Vec::new(),
         }
     }
 }
@@ -284,6 +303,13 @@ impl Settings {
                 "web_history" => s.web_history = n0te_core::browser::history_parse(line.split_once('=').map_or("", |(_, v)| v)),
                 "web_bookmarks" => s.web_bookmarks = n0te_core::browser::bookmarks_parse(line.split_once('=').map_or("", |(_, v)| v)),
                 "web_zoom" => s.web_zoom = n0te_core::browser::zooms_parse(v),
+                // pkg2 T (not trimmed: names may end in a space before a separator)
+                "web_quick" => s.web_quick = n0te_core::quick::quick_parse(line.split_once('=').map_or("", |(_, v)| v)),
+                "web_nb_tabs" => s.web_nb_tabs = n0te_core::webtabs::nb_tabs_parse(v),
+                "web_ledger" => s.web_ledger = n0te_core::websync::Ledger::parse(v),
+                "web_sync_marks" => s.web_sync_marks = v != "0",
+                "web_sync_history" => s.web_sync_history = v != "0",
+                "web_downloads" => s.web_downloads = n0te_core::webfiles::downloads_parse(line.split_once('=').map_or("", |(_, v)| v)),
                 _ => {}
             }
         }
@@ -361,6 +387,21 @@ impl Settings {
             + &format!("pdf_used={}\n", self.pdf_used.iter().map(|(p, t)| format!("{t}{FOLDER_SEP}{}", p.replace(['\n', '\r', '\u{1e}'], ""))).collect::<Vec<_>>().join("\u{1e}"))
             + &format!("slides_transition={}\nslides_ms={}\nslides_vertical={}\nmany_panes={}\n", self.slides_transition, self.slides_ms, u8::from(self.slides_vertical), u8::from(self.many_panes))
             + &self.browser_text()
+            + &self.pkg2t_text()
+    }
+
+    /// pkg2 T's lines of the settings file (Schnellzugriff, notebook tabs, sync, downloads).
+    fn pkg2t_text(&self) -> String {
+        let one_line = |t: String| t.replace(['\n', '\r'], " ");
+        format!(
+            "web_quick={}\nweb_nb_tabs={}\nweb_ledger={}\nweb_sync_marks={}\nweb_sync_history={}\nweb_downloads={}\n",
+            n0te_core::quick::quick_text(&self.web_quick),
+            n0te_core::webtabs::nb_tabs_text(&self.web_nb_tabs),
+            one_line(self.web_ledger.text()),
+            u8::from(self.web_sync_marks),
+            u8::from(self.web_sync_history),
+            one_line(n0te_core::webfiles::downloads_text(&self.web_downloads)),
+        )
     }
 
     /// Einstellungen › Browser's lines of the settings file (pkg B).

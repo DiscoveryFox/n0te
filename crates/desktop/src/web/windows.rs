@@ -13,8 +13,10 @@
 //! - Input: `Input.dispatchMouseEvent` / `dispatchKeyEvent` / `insertText`: real (trusted) input
 //!   for the page; focus is emulated, the window never takes the keyboard from n0te.
 //! - Links: `NavigationStarting` keeps web pages, hands mail / phone / maps / store links the
-//!   person clicked to the system and drops the rest; a new window opens in the same view;
-//!   downloads go to the browser; no context menus, dev tools, script dialogs or permissions.
+//!   person clicked to the system and drops the rest; a new window a click asked for (Ctrl +
+//!   click, the middle button, target=_blank) is a new tab of the pane, a page's own opens in
+//!   the same view; downloads go to the browser; no context menus, dev tools, script dialogs or
+//!   permissions. (Chromium drops input to a page that hasn't painted yet.)
 //!
 //! Only type-checked on Linux (scripts/wincheck.sh): untested on a real Windows.
 
@@ -74,7 +76,7 @@ const ARGS: &str = "--disable-features=CalculateNativeWinOcclusion --disable-bac
 const WM_JOBS: u32 = WM_APP + 0x4e;
 
 enum Job {
-    Open { id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u32, scale: f32, shared: Shared },
+    Open { id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u32, scale: f32, shared: Shared, private: bool },
     Do(u64, Command),
     /// What pages kept in a folder goes (cookies, logins, storage, the cache).
     Clear(PathBuf),
@@ -165,7 +167,7 @@ fn drain() {
         let job = JOBS.with(|j| j.borrow().as_ref().and_then(|rx| rx.try_recv().ok()));
         let Some(job) = job else { break };
         match job {
-            Job::Open { id, url, data_dir, width, height, scale, shared } => create(id, url, data_dir, width, height, scale, shared),
+            Job::Open { id, url, data_dir, width, height, scale, shared, private } => create(id, url, data_dir, width, height, scale, shared, private),
             Job::Do(id, c) => command(id, c),
             Job::Clear(dir) => clear_here(dir),
         }
@@ -214,7 +216,7 @@ pub(super) fn open(url: &str, opts: &Options, shared: Shared) -> Result<Box<dyn 
     }
     thread()?;
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    send(Job::Open { id, url: url.to_string(), data_dir: opts.data_dir.clone(), width: opts.width.max(16), height: opts.height.max(16), scale: opts.scale, shared });
+    send(Job::Open { id, url: url.to_string(), data_dir: opts.data_dir.clone(), width: opts.width.max(16), height: opts.height.max(16), scale: opts.scale, shared, private: opts.private });
     Ok(Box::new(Win { id }))
 }
 
@@ -241,9 +243,9 @@ struct View {
     size: Cell<(u32, u32)>,
     scale: Cell<f32>,
     seq: Cell<u64>,
-    /// The mouse button held, and the last press (when, where, how many in a row).
+    /// The mouse button held, and the last press (when, where, how many in a row, which button).
     held: Cell<Option<Button>>,
-    clicks: Cell<(Instant, f32, f32, u32)>,
+    clicks: Cell<(Instant, f32, f32, u32, Button)>,
     /// When the screencast last gave a picture; a photo is on its way; the last photo's
     /// fingerprint (an unchanged one isn't a new picture) and when it was asked for; when the
     /// page was last touched (input, a new size, an address); what the log was told already.
@@ -257,6 +259,8 @@ struct View {
     zoom: Cell<f32>,
     /// Where its cookies and logins are kept (its environment's user data folder).
     folder: PathBuf,
+    /// The page's file field that asked for a file (pkg2 T; its DevTools node, 0: none).
+    chooser: Cell<i64>,
 }
 
 fn view(id: u64) -> Option<Rc<View>> {
@@ -285,7 +289,8 @@ fn failed(id: u64, why: String) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn create(id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u32, scale: f32, shared: Shared) {
+#[allow(clippy::too_many_arguments)]
+fn create(id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u32, scale: f32, shared: Shared, private: bool) {
     let scale = if scale > 0.0 { scale } else { system_scale() };
     let (pw, ph) = px((width, height), scale);
     let (x, y) = parking();
@@ -314,7 +319,7 @@ fn create(id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u
         scale: Cell::new(scale),
         seq: Cell::new(0),
         held: Cell::new(None),
-        clicks: Cell::new((Instant::now() - Duration::from_secs(5), 0.0, 0.0, 0)),
+        clicks: Cell::new((Instant::now() - Duration::from_secs(5), 0.0, 0.0, 0, Button::None)),
         screencast_at: Cell::new(None),
         shooting: Cell::new(false),
         last_shot: Cell::new(0),
@@ -323,6 +328,7 @@ fn create(id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u
         told: Cell::new(0),
         zoom: Cell::new(1.0),
         folder: folder.clone(),
+        chooser: Cell::new(0),
     };
     VIEWS.with(|m| m.borrow_mut().insert(id, Rc::new(v)));
     let options = CoreWebView2EnvironmentOptions::default();
@@ -351,8 +357,16 @@ fn create(id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u
             }
             Ok(())
         }));
-        // SAFETY: the environment's own call, on its thread.
-        if let Err(e) = unsafe { env.CreateCoreWebView2Controller(host, &done) } {
+        // A private tab (pkg2 T): WebView2's InPrivate profile (nothing kept once it closes).
+        let made = match env.cast::<ICoreWebView2Environment10>() {
+            // SAFETY: the environment's own calls, on its thread.
+            Ok(env10) if private => unsafe { env10.CreateCoreWebView2ControllerOptions().and_then(|o| o.SetIsInPrivateModeEnabled(true).map(|_| o)).and_then(|o| env10.CreateCoreWebView2ControllerWithOptions(host, &o, &done)) },
+            // (A WebView2 too old for InPrivate: no private tab rather than one that keeps things.)
+            Err(e) if private => Err(e),
+            // SAFETY: the environment's own call, on its thread.
+            _ => unsafe { env.CreateCoreWebView2Controller(host, &done) },
+        };
+        if let Err(e) = made {
             failed(id, trf("WebView2: {}", &[&e.message()]));
         }
         Ok(())
@@ -395,6 +409,8 @@ fn ready(id: u64, c: ICoreWebView2Controller, url: &str) -> windows::core::Resul
         *v.web.borrow_mut() = Some(web.clone());
         *v.controller.borrow_mut() = Some(c);
         cdp(&web, "Page.enable", "{}");
+        // A page's file field asks n0te, never opens a window of its own (pkg2 T, "Aus n0te").
+        cdp(&web, "Page.setInterceptFileChooserDialog", r#"{"enabled":true}"#);
         cdp(&web, "Emulation.setFocusEmulationEnabled", r#"{"enabled":true}"#);
         screencast(&web);
         web.Navigate(&HSTRING::from(url))?;
@@ -532,6 +548,18 @@ unsafe fn events(id: u64, web: &ICoreWebView2) -> windows::core::Result<()> {
                 &mut token,
             )?;
         }
+        // pkg2 T: a file field asked for a file: what it accepts, then the pane asks the person.
+        let chooser = web.GetDevToolsProtocolEventReceiver(w!("Page.fileChooserOpened"))?;
+        chooser.add_DevToolsProtocolEventReceived(
+            &DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |wv, args| {
+                let (Some(wv), Some(args)) = (wv, args) else { return Ok(()) };
+                let v = serde_json::from_str::<serde_json::Value>(&take(|p| args.ParameterObjectAsJson(p))).unwrap_or_default();
+                let (Some(node), multiple) = (v["backendNodeId"].as_i64(), v["mode"].as_str() == Some("selectMultiple")) else { return Ok(()) };
+                file_asked(id, &wv, node, multiple);
+                Ok(())
+            })),
+            &mut token,
+        )?;
         let receiver = web.GetDevToolsProtocolEventReceiver(w!("Page.screencastFrame"))?;
         receiver.add_DevToolsProtocolEventReceived(
             &DevToolsProtocolEventReceivedEventHandler::create(Box::new(move |wv, args| {
@@ -757,8 +785,34 @@ fn command(id: u64, c: Command) {
             Command::Script(js, answer) => notes_script(&web, &js, answer),
             Command::Shot(answer) => notes_shot(&web, answer),
             Command::Cookies(url, answer) => notes_cookies(&web, &url, answer),
+            // pkg2 T: the answer to the file field (nothing: the page just gets none).
+            Command::Files(paths) => {
+                let node = v.chooser.replace(0);
+                let files: Vec<String> = paths.unwrap_or_default().iter().filter(|p| p.is_absolute() && p.is_file()).map(|p| p.to_string_lossy().into_owned()).collect();
+                if node != 0 && !files.is_empty() {
+                    cdp(&web, "DOM.setFileInputFiles", &serde_json::json!({ "files": files, "backendNodeId": node }).to_string());
+                }
+            }
         }
     }
+}
+
+/// A file field of page `id` asked (its DevTools node): what it accepts goes with the question.
+fn file_asked(id: u64, web: &ICoreWebView2, node: i64, multiple: bool) {
+    let Some(v) = view(id) else { return };
+    v.chooser.set(node);
+    let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, json| {
+        let d = serde_json::from_str::<serde_json::Value>(&json).unwrap_or_default();
+        let attrs: Vec<&str> = d["node"]["attributes"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+        let accept = attrs.chunks(2).find(|kv| kv.first().is_some_and(|k| k.eq_ignore_ascii_case("accept"))).and_then(|kv| kv.get(1)).map_or(String::new(), |a| a.chars().take(500).collect());
+        if let Some(v) = view(id) {
+            lock(&v.shared).file_ask = Some((accept, multiple));
+            wake();
+        }
+        Ok(())
+    }));
+    // SAFETY: WebView2's call on its thread.
+    let _ = unsafe { web.CallDevToolsProtocolMethod(w!("DOM.describeNode"), &HSTRING::from(format!(r#"{{"backendNodeId":{node}}}"#)), &done) };
 }
 
 /// "Auf der Seite suchen" (web/mod.rs' script); the answer goes into the page's state.
@@ -904,10 +958,11 @@ fn input(id: u64, v: &View, web: &ICoreWebView2, i: WebInput) {
             let m = modifiers(mods);
             let (kind, count, b) = match phase {
                 Phase::Down => {
-                    // Presses close in time and place count up (a double click selects a word).
-                    let (t, px, py, n) = v.clicks.get();
-                    let n = if t.elapsed() < Duration::from_millis(500) && (px - x).abs() < 5.0 && (py - y).abs() < 5.0 { n + 1 } else { 1 };
-                    v.clicks.set((Instant::now(), x, y, n));
+                    // Presses of one button close in time and place count up (a double click
+                    // selects a word; a Ctrl + click and then a middle click are two single ones).
+                    let (t, px, py, n, last) = v.clicks.get();
+                    let n = if last == button && t.elapsed() < Duration::from_millis(500) && (px - x).abs() < 5.0 && (py - y).abs() < 5.0 { n + 1 } else { 1 };
+                    v.clicks.set((Instant::now(), x, y, n, button));
                     v.held.set(Some(button));
                     ("mousePressed", n, button)
                 }
@@ -917,8 +972,9 @@ fn input(id: u64, v: &View, web: &ICoreWebView2, i: WebInput) {
                 }
                 Phase::Move => ("mouseMoved", 0, v.held.get().unwrap_or(Button::None)),
             };
-            let held = if phase == Phase::Up { Some(button) } else { v.held.get() };
-            let p = serde_json::json!({ "type": kind, "x": x, "y": y, "button": button_name(b), "buttons": buttons_mask(held), "clickCount": count, "modifiers": m });
+            // `buttons`: those held after the event, so none after a release (as Puppeteer and
+            // Playwright send it; with the released one in, Blink makes pointerup a pointermove).
+            let p = serde_json::json!({ "type": kind, "x": x, "y": y, "button": button_name(b), "buttons": buttons_mask(v.held.get()), "clickCount": count, "modifiers": m });
             cdp(web, "Input.dispatchMouseEvent", &p.to_string());
             if phase == Phase::Up {
                 editable(id, web);

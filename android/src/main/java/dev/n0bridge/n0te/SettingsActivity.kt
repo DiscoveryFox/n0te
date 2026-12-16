@@ -536,6 +536,29 @@ class SettingsActivity : ComponentActivity() {
             Toggle("web_restore", "Tabs wiederherstellen", "„+ → Browser“ öffnet die Tabs von zuletzt", Settings.webRestore)
             Toggle("web_guests_type", "Gäste dürfen tippen", "So beginnt das Teilen einer Seite: Gäste mit Schreibrecht tippen in Felder der Seite", Settings.webGuestsType)
         }
+        // pkg2 T: the lists with the own devices, Schnellzugriff, downloads, passwords.
+        Card("Mit deinen Geräten", "Direkt zwischen deinen gekoppelten Geräten über n0te-sync, ohne Server und nie mit Gästen") {
+            Toggle("web_sync_marks", "Lesezeichen abgleichen", "Auch Schnellzugriff und die Tabs der Notizbücher", Settings.webSyncMarks)
+            Toggle("web_sync_history", "Verlauf abgleichen", "Seiten aus privaten Tabs nie", Settings.webSyncHistory)
+        }
+        Card("Schnellzugriff", "Seiten als Kacheln im neuen Tab: überall, nur in einem Ordner oder nur in einem Notizbuch") {
+            @Suppress("UNUSED_VARIABLE") val t = tick + Browser.came
+            val tiles = Browser.quickAll()
+            if (tiles.isEmpty()) Text("Noch keine: ⋮ → „Zum Schnellzugriff …“ auf einer Seite", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+            tiles.forEach { q ->
+                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(q.title, color = Ui.Chalk, fontSize = 15.sp)
+                        Text("${WebLinks.shown(q.url)} · ${QuickFit.scopeLabel(q.scope, q.label)}", color = Ui.Muted, fontSize = 12.sp)
+                    }
+                    Box(Modifier.size(32.dp).clip(RoundedCornerShape(16.dp)).clickable { Browser.unpin(q.key); tick++ }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CLOSE, Ui.Muted, 12.dp) }
+                }
+            }
+        }
+        Card("Downloads und Passwörter") {
+            Text("Dateien von Webseiten kommen in den Ordner Downloads; ⋮ → Downloads zeigt sie", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+            Text("Passwörter: dein Passwort-Manager (Bitwarden, Google …) füllt Anmeldefelder auf Webseiten aus, wie in anderen Apps. n0te speichert selbst keine.", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+        }
         Card("Daten", "Lesezeichen und Zoom bleiben") {
             Row(Modifier.fillMaxWidth().clickable { browserClear = "history" }.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Verlauf löschen", color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.weight(1f))
@@ -594,6 +617,8 @@ class SettingsActivity : ComponentActivity() {
             Modifier.fillMaxWidth().clickable {
                 Settings.set(key, !value); tick++
                 if (key == "handwriting_search" && !value) Handwriting.check(fetch = true)
+                // pkg2 T: what goes to the own devices changed.
+                if (key == "web_sync_marks" || key == "web_sync_history") Browser.changed()
             }.padding(horizontal = 16.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {

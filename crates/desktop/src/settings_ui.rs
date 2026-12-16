@@ -140,6 +140,11 @@ pub enum Msg {
     /// Asks before clearing (None: the question closes), then clears.
     WebClear(Option<WebClear>),
     WebCleared(WebClear),
+    // pkg2 T: the lists with the own devices, Schnellzugriff
+    WebSyncMarks(bool),
+    WebSyncHistory(bool),
+    /// A Schnellzugriff tile out (its key).
+    WebUnpin(String),
 }
 
 /// The scrolling column of the open section.
@@ -256,6 +261,22 @@ fn web_update(app: &mut App, m: Msg) -> Task<Message> {
         }
         Msg::WebRestore(on) => app.settings.web_restore = on,
         Msg::WebGuestsType(on) => app.settings.web_guests_type = on,
+        // pkg2 T
+        Msg::WebSyncMarks(on) => {
+            app.settings.web_sync_marks = on;
+            app.browse.dirty = true;
+        }
+        Msg::WebSyncHistory(on) => {
+            app.settings.web_sync_history = on;
+            app.browse.dirty = true;
+        }
+        Msg::WebUnpin(key) => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+            if n0te_core::quick::unpin(&mut app.settings.web_quick, &key) {
+                app.settings.web_ledger.unpinned(&key, now);
+                app.browse.dirty = true;
+            }
+        }
         Msg::WebClear(what) => {
             app.settings_page.web_clear = what;
             return Task::none();
@@ -265,6 +286,10 @@ fn web_update(app: &mut App, m: Msg) -> Task<Message> {
             match what {
                 WebClear::History => {
                     app.settings.web_history.clear();
+                    // On the own devices too (pkg2 T).
+                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+                    app.settings.web_ledger.cleared_history(now);
+                    app.browse.dirty = true;
                     app.say(tr("Verlauf gelöscht").to_string());
                 }
                 WebClear::Cookies => {
@@ -279,7 +304,8 @@ fn web_update(app: &mut App, m: Msg) -> Task<Message> {
     if apply {
         app.web_apply_prefs();
     }
-    Task::none()
+    // The lists changed: to the own devices (pkg2 T).
+    if app.browse.dirty { app.browser_push() } else { Task::none() }
 }
 
 /// Esc: the design read for import goes, else the delete question, else the AI dialog, else the
@@ -713,6 +739,41 @@ fn browser(app: &App) -> Vec<Element<'_, Message>> {
             ],
         ),
         card(tr("Daten"), Some(tr("Lesezeichen und Zoom bleiben")), data),
+    ]
+    .into_iter()
+    .chain(pkg2t_cards(app))
+    .collect()
+}
+
+// pkg2 T: the lists with the own devices, Schnellzugriff, downloads, passwords.
+fn pkg2t_cards(app: &App) -> Vec<Element<'_, Message>> {
+    let st = &app.settings;
+    let sync = column![
+        toggle(tr("Lesezeichen abgleichen"), Some(tr("Auch Schnellzugriff und die Tabs der Notizbücher")), st.web_sync_marks, msg(Msg::WebSyncMarks(!st.web_sync_marks))),
+        toggle(tr("Verlauf abgleichen"), Some(tr("Seiten aus privaten Tabs nie")), st.web_sync_history, msg(Msg::WebSyncHistory(!st.web_sync_history))),
+    ];
+    let mut tiles = column![].spacing(2);
+    if st.web_quick.is_empty() {
+        tiles = tiles.push(container(text(tr("Noch keine: ⋮ → „Zum Schnellzugriff …“ auf einer Seite")).size(13).color(p().muted)).padding([8, 16]));
+    }
+    for q in &st.web_quick {
+        let scope = match &q.scope {
+            n0te_core::quick::Scope::Everywhere => tr("Überall").to_string(),
+            n0te_core::quick::Scope::Folder(f) => trf("Ordner „{}“", &[&f]),
+            n0te_core::quick::Scope::Notebook(_) => trf("Notizbuch „{}“", &[&if q.label.is_empty() { tr("Notizbuch").to_string() } else { q.label.clone() }]),
+        };
+        let words = column![text(q.title.clone()).size(15).color(p().text), text(format!("{} · {scope}", n0te_core::webshare::shown(&q.url))).size(12).color(p().muted)].spacing(2).width(Length::Fill);
+        let x = button(container(ui::glyph(ui::Glyph::Close, p().muted, 12.0)).center(28)).padding(0).width(28).height(28).on_press(msg(Msg::WebUnpin(q.key()))).style(ui::item_style(false));
+        tiles = tiles.push(container(row![words, x].spacing(8).align_y(Alignment::Center)).padding([6, 16]));
+    }
+    let dl = crate::app::shown_path(&crate::web::files::downloads_dir());
+    vec![
+        card(tr("Mit deinen Geräten"), Some(tr("Direkt zwischen deinen gekoppelten Geräten über n0te-sync, ohne Server und nie mit Gästen")), sync),
+        card(tr("Schnellzugriff"), Some(tr("Seiten als Kacheln im neuen Tab: überall, nur in einem Ordner oder nur in einem Notizbuch")), tiles),
+        card(tr("Downloads und Passwörter"), None, column![
+            container(text(trf("Dateien von Webseiten kommen nach {}; ⋮ → Downloads zeigt sie", &[&dl])).size(13).color(p().muted)).padding([6, 16]),
+            container(text(tr("Passwörter: n0te speichert keine. Kopiere sie aus deinem Passwort-Manager und füge sie mit Strg+V in das Feld ein (auf dem Android-Tablet füllt der Passwort-Manager Felder selbst aus).")).size(13).color(p().muted)).padding([6, 16]),
+        ].spacing(4)),
     ]
 }
 

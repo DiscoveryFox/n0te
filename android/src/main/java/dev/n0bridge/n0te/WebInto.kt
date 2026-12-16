@@ -337,7 +337,8 @@ fun WebPdfAsk(name: String, host: String, onInto: () -> Unit, onDownload: () -> 
                 Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Btn("Abbrechen", BtnKind.QUIET) { onNo() }
                     Spacer(Modifier.weight(1f))
-                    Btn("Herunterladen") { onDownload() }
+                    // pkg2 T: n0te saves it to Downloads itself (with the page's login).
+                    Btn("Speichern") { onDownload() }
                     Btn("Ins Notizbuch einfügen", BtnKind.PRIMARY) { onInto() }
                 }
             }

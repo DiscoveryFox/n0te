@@ -170,4 +170,7 @@ pub enum Event {
     /// rights, this share, within its allowance; made safe for the page's size): put it into the
     /// page (`n0te_core::webmark::script`, the guest's own number as `who`).
     WebMark { notebook: String, guest: String, mark: n0te_core::webmark::WebMark },
+    /// The browser's lists changed through an own device (pkg2 T): `data` is everything this
+    /// engine keeps now (core `websync::Snapshot` JSON); the app merges it into its own lists.
+    Browser { data: Vec<u8> },
 }

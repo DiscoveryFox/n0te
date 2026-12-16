@@ -137,6 +137,9 @@ pub enum LiveEvent {
     /// A guest's mark for the page this app shares in `notebook` (checked by the service: a
     /// guest with write rights, this share): into the page.
     WebMark { notebook: String, guest: String, mark: n0te_core::webmark::WebMark },
+    /// The browser's lists changed through an own device (pkg2 T): all n0te-sync keeps now
+    /// (core `websync::Snapshot` JSON), to merge into the settings.
+    Browser { data: String },
 }
 
 fn parse(line: &str) -> Option<LiveEvent> {
@@ -257,6 +260,7 @@ fn parse(line: &str) -> Option<LiveEvent> {
                 .collect::<Option<Vec<_>>>()?,
         },
         "web_whole" => LiveEvent::WebWhole { notebook: s("notebook"), on: v["on"].as_bool().unwrap_or(false) },
+        "browser" => LiveEvent::Browser { data: s("data") },
         "web_mark" => LiveEvent::WebMark { notebook: s("notebook"), guest: s("guest"), mark: serde_json::from_value(v["mark"].clone()).ok()? },
         "web_state" => LiveEvent::WebState { notebook: s("notebook"), id: v["id"].as_u64()?, typing: v["typing"].as_bool().unwrap_or(true), field: s("field"), typist: s("typist") },
         _ => return None,

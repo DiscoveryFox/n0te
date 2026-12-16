@@ -718,6 +718,8 @@ pub struct App {
     touched_at: Option<Instant>,
     /// "Bild einfügen" and where pictures go (images.rs).
     pub picture: crate::images::State,
+    /// pkg2 T: tabs closed lately, the browser's lists to n0te-sync, downloads (web/tabbing.rs).
+    pub browse: crate::web::tabbing::Browse,
 }
 
 /// The library folder, the one the sync service uses: `$N0TE_LIBRARY`, else
@@ -875,6 +877,7 @@ impl App {
             kb: Default::default(),
             touched_at: None,
             picture: Default::default(),
+            browse: Default::default(),
         };
         // Folders made here that are still empty (the settings keep them).
         app.shelf.made = app.settings.lib_folders.iter().cloned().collect();
@@ -1862,6 +1865,10 @@ impl App {
             }
             Message::Exported(r) => {
                 self.exporting = false;
+                // "Aus n0te: Seiten als PDF" for a web page's file field (pkg2 T).
+                if let Some(t) = self.exported_for_upload(&r) {
+                    return t;
+                }
                 match r {
                     Ok((path, pages)) => {
                         self.say(if pages == 1 { trf("1 Seite exportiert: {}", &[&path.display()]) } else { trf("{} Seiten exportiert: {}", &[&pages, &path.display()]) });
@@ -3159,7 +3166,11 @@ impl App {
                 {
                     sync.send(&["share-view".to_string(), "off".to_string()]);
                 }
+                // The browser's lists to n0te-sync (and what came meanwhile back), pkg2 T.
+                return self.browser_push();
             }
+            // The browser's lists changed through an own device (pkg2 T).
+            LiveEvent::Browser { data } => self.browser_came(&data),
             LiveEvent::Changed { notebook, index, sheets } => match &self.screen {
                 Screen::Notebook(s) if s.shows(&notebook) => self.refresh_open(&notebook, index, &sheets),
                 Screen::Notebook(_) => {}
@@ -4577,7 +4588,14 @@ impl App {
         // Typed text and n0te Tablet's pages still on their way to disk go into the PDF too.
         self.save_all();
         crate::saver::flush();
-        let path = free_path(&self.export_dir, &title, "pdf");
+        // (For a web page's file field: a folder of its own, named after the notebook; pkg2 T.)
+        let path = match self.upload_dir() {
+            Some(dir) => {
+                let _ = std::fs::create_dir_all(&dir);
+                dir.join(n0te_core::webfiles::upload_name(&title, "pdf"))
+            }
+            None => free_path(&self.export_dir, &title, "pdf"),
+        };
         let root = self.lib.root().to_path_buf();
         self.export = None;
         self.exporting = true;

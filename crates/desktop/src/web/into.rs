@@ -413,7 +413,8 @@ fn pdf_question<'a>(url: &'a str) -> Element<'a, Message> {
         row![
             container(ui::btn(tr("Abbrechen"), Kind::Quiet).on_press(im(Msg::PdfNo))).id(id("pdf-no")),
             Space::new().width(Length::Fill),
-            container(ui::btn(tr("Herunterladen"), Kind::Secondary).on_press(im(Msg::PdfDownload))).id(id("pdf-download")),
+            // pkg2 T: n0te saves it to Downloads itself (with the page's login).
+            container(ui::btn(tr("Speichern"), Kind::Secondary).on_press(im(Msg::PdfDownload))).id(id("pdf-download")),
             container(ui::btn(tr("Ins Notizbuch einfügen"), Kind::Primary).on_press(im(Msg::PdfInto))).id(id("pdf-into")),
         ]
         .spacing(8)
@@ -451,7 +452,7 @@ impl App {
             };
         }
         let read_only = self.read_only();
-        let (root, dir, offline) = (self.lib.root().to_path_buf(), self.export_dir.clone(), self.offline);
+        let (root, dir) = (self.lib.root().to_path_buf(), self.export_dir.clone());
         let Screen::Notebook(s) = &mut self.screen else { return Task::none() };
         // The notebook beside the page: where the pages go, its main pages for "after …".
         let here = s.panes.first().map(|o| (crate::pdf_pick::page_refs(&o.nb), o.pages.index_of_number(o.pages.current_number(&o.camera)).map(|i| o.pages.pages[i].placed.node.clone())));
@@ -515,12 +516,9 @@ impl App {
             }
             Msg::PdfNo => p.into.pdf = None,
             Msg::PdfDownload => {
+                // "Speichern": into the Downloads folder, listed in ⋮ › Downloads (pkg2 T).
                 if let Some(u) = p.into.pdf.take().filter(|u| webshare::is_web(u)) {
-                    // (Tests open nothing outside.)
-                    if !offline {
-                        let _ = n0te_platform::open_path(&u);
-                    }
-                    say = Some(trf("Öffne {}", &[&u]));
+                    task = Task::done(Message::Web(PaneMsg::Files(super::files::Msg::Start(u))));
                 }
             }
             Msg::PdfInto => {

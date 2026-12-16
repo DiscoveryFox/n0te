@@ -114,6 +114,9 @@ pub enum FfiSyncEvent {
     /// A guest's mark for the page this tablet shares (checked and made safe by the engine): into
     /// the page (`web_mark_script` with the guest's own number).
     WebMark { notebook: String, guest: String, mark: crate::webmark::FfiWebMark },
+    /// The browser's lists changed through an own device (pkg2 T): everything the engine keeps
+    /// now (core `websync::Snapshot` JSON); the app merges it into its own (`browser_take`).
+    Browser { data: String },
 }
 
 /// Whom this device leads in a notebook ([`SyncEngine::set_lead`]).
@@ -293,6 +296,7 @@ fn event(e: Event) -> FfiSyncEvent {
         Event::WebTiles { notebook, id, seq, base, w, h, tiles } => FfiSyncEvent::WebTiles { notebook, id, seq, base, w, h, tiles: tiles.into_iter().map(|t| crate::webshare::FfiWebTile { x: t.x, y: t.y, w: t.w, h: t.h, jpeg: t.jpeg }).collect() },
         Event::WebWhole { notebook, on } => FfiSyncEvent::WebWhole { notebook, on },
         Event::WebMark { notebook, guest, mark } => FfiSyncEvent::WebMark { notebook, guest, mark: crate::webmark::from_core(mark) },
+        Event::Browser { data } => FfiSyncEvent::Browser { data: String::from_utf8_lossy(&data).into_owned() },
     }
 }
 
@@ -474,6 +478,11 @@ impl SyncEngine {
             e.web_state(&notebook, typing, &field, &typist);
             Ok(())
         })
+    }
+    /// The app's browser lists (core `websync::Snapshot` JSON with its switches): kept by the
+    /// engine and sent to own devices (never guests); returns everything kept now (pkg2 T).
+    pub fn browser_put(&self, json: String) -> R<String> {
+        self.with(|e| Ok(String::from_utf8_lossy(&e.browser_put(json.as_bytes())?).into_owned()))
     }
     /// As a guest: this app shows the page shared in `notebook` (its pictures come), or not.
     pub fn web_watch(&self, notebook: String, on: bool) -> R<()> {

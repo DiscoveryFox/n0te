@@ -57,6 +57,10 @@ struct View {
     ticks: Cell<u64>,
     /// The page's zoom (`pageZoom`, 1.0: 100 %): input comes in view points, the page takes CSS px.
     zoom: Cell<f64>,
+    /// pkg2 T, "Aus n0te": a release just went in (ask whether it pressed a file field), and the
+    /// field that asked (its mark from core `webfiles::UPLOAD_JS`).
+    poll_file: Cell<bool>,
+    file_field: RefCell<String>,
 }
 
 /// Opens a page (the engine of a [`super::WebView`]).
@@ -95,6 +99,12 @@ fn create(mtm: MainThreadMarker, id: u64, url: &str, opts: &Options, shared: Sha
             let store: Retained<AnyObject> = msg_send![class(c"WKWebsiteDataStore")?, nonPersistentDataStore];
             let _: () = msg_send![&*config, setWebsiteDataStore: &*store];
         }
+        // pkg2 T: a press on a file field is noted for n0te ("Aus n0te"), before the page's scripts
+        // (WKUserScriptInjectionTimeAtDocumentStart = 0), in every frame.
+        let ucc: Retained<AnyObject> = msg_send![&*config, userContentController];
+        let alloc: Allocated<AnyObject> = msg_send![class(c"WKUserScript")?, alloc];
+        let upload: Retained<AnyObject> = msg_send![alloc, initWithSource: &*NSString::from_str(n0te_core::webfiles::UPLOAD_JS), injectionTime: 0isize, forMainFrameOnly: false];
+        let _: () = msg_send![&*ucc, addUserScript: &*upload];
         let frame = CGRect::new(CGPoint::new(0.0, 0.0), CGSize::new(w as f64, h as f64));
         let alloc: Allocated<AnyObject> = msg_send![class(c"WKWebView")?, alloc];
         let wk: Retained<AnyObject> = msg_send![alloc, initWithFrame: frame, configuration: &*config];
@@ -111,7 +121,7 @@ fn create(mtm: MainThreadMarker, id: u64, url: &str, opts: &Options, shared: Sha
         let timer = NSTimer::scheduledTimerWithTimeInterval_repeats_block(0.1, true, &block);
         (wk, delegate, timer)
     };
-    let v = View { wk, _delegate: delegate, timer, shared, size: Cell::new((w, h)), seq: Cell::new(0), busy: Cell::new(false), last: Cell::new(0), still: Cell::new(0), ticks: Cell::new(0), zoom: Cell::new(1.0) };
+    let v = View { wk, _delegate: delegate, timer, shared, size: Cell::new((w, h)), seq: Cell::new(0), busy: Cell::new(false), last: Cell::new(0), still: Cell::new(0), ticks: Cell::new(0), zoom: Cell::new(1.0), poll_file: Cell::new(false), file_field: RefCell::new(String::new()) };
     VIEWS.with(|m| m.borrow_mut().insert(id, v));
     Ok(())
 }
@@ -163,7 +173,13 @@ fn command(id: u64, c: Command) {
                 }
                 // (The page's focus follows the emulated presses.)
                 Command::Focus(true | false) | Command::Close => {}
-                Command::Input(i) => return Some(script(&i, v.zoom.get())),
+                Command::Input(i) => {
+                    // After a release: did it press a file field? (pkg2 T)
+                    if matches!(i, WebInput::Pointer { phase: Phase::Up, .. }) {
+                        v.poll_file.set(true);
+                    }
+                    return Some(script(&i, v.zoom.get()));
+                }
                 Command::Zoom(z) => {
                     let z = (z as f64).clamp(0.25, 5.0);
                     v.zoom.set(z);
@@ -182,9 +198,26 @@ fn command(id: u64, c: Command) {
                 }
                 Command::Script(js, answer) => notes::script(&v.wk, &js, answer),
                 Command::Shot(answer) => notes::shot(&v.wk, answer),
-                // (WKWebView's cookie store only hands out every site's cookies at once: none.)
-                Command::Cookies(_, answer) => {
-                    let _ = answer.send(Ok(String::new()));
+                // The page's cookies for a PDF or a download (pkg2 T: picked from all of the store's).
+                Command::Cookies(url, answer) => notes::cookies(&v.wk, &url, answer),
+                // n0te's file into the field that asked (its bytes as data, core `webfiles`).
+                Command::Files(paths) => {
+                    let field = std::mem::take(&mut *v.file_field.borrow_mut());
+                    if let Some(p) = paths.and_then(|p| p.into_iter().next()).filter(|_| !field.is_empty())
+                        && let Ok(bytes) = std::fs::read(&p)
+                        && bytes.len() as u64 <= n0te_core::webfiles::UPLOAD_MAX
+                    {
+                        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "n0te".into());
+                        let mime = match p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str() {
+                            "pdf" => "application/pdf",
+                            "png" => "image/png",
+                            "jpg" | "jpeg" => "image/jpeg",
+                            _ => "application/octet-stream",
+                        };
+                        for js in n0te_core::webfiles::deliver_script(&field, &name, mime, &bytes) {
+                            run(&v.wk, &js);
+                        }
+                    }
                 }
                 Command::Run(js) => {
                     run(&v.wk, &js);
@@ -197,6 +230,9 @@ fn command(id: u64, c: Command) {
         match js.strip_prefix(FIND_MARK) {
             Some(find) => eval_found(id, find),
             None => eval(id, &js),
+        }
+        if with(id, |v| v.poll_file.replace(false)) == Some(true) {
+            notes::file_poll(id);
         }
     }
 }
@@ -504,6 +540,74 @@ mod notes {
         // SAFETY: takeSnapshotWithConfiguration:completionHandler: (nil: what shows) on the main thread.
         unsafe {
             let _: () = msg_send![wk, takeSnapshotWithConfiguration: std::ptr::null::<AnyObject>(), completionHandler: &*done];
+        }
+    }
+
+    /// The cookies of the page's data store that go with a request for `url` (`Cookie` header;
+    /// WKHTTPCookieStore hands out all of them at once, core `webfiles` picks).
+    pub(super) fn cookies(wk: &AnyObject, url: &str, answer: Answer<String>) {
+        let url = url.to_string();
+        let answer = std::cell::RefCell::new(Some(answer));
+        let done = block2::RcBlock::new(move |list: *mut AnyObject| {
+            let Some(a) = answer.borrow_mut().take() else { return };
+            let mut pairs: Vec<(String, String)> = Vec::new();
+            if !list.is_null() {
+                // SAFETY: an NSArray of NSHTTPCookie, read with their documented properties.
+                unsafe {
+                    let n: usize = msg_send![&*list, count];
+                    for i in 0..n.min(2000) {
+                        let c: *mut AnyObject = msg_send![&*list, objectAtIndex: i];
+                        if c.is_null() {
+                            continue;
+                        }
+                        let s = |sel: &str| -> String {
+                            let r: Option<Retained<NSString>> = match sel {
+                                "name" => msg_send![&*c, name],
+                                "value" => msg_send![&*c, value],
+                                "domain" => msg_send![&*c, domain],
+                                _ => msg_send![&*c, path],
+                            };
+                            ns(r)
+                        };
+                        let secure: bool = msg_send![&*c, isSecure];
+                        if n0te_core::webfiles::cookie_applies(&url, &s("domain"), &s("path"), secure) {
+                            pairs.push((s("name"), s("value")));
+                        }
+                    }
+                }
+            }
+            let _ = a.send(Ok(n0te_core::webfiles::cookie_header(pairs.iter().map(|(n, v)| (n.as_str(), v.as_str())))));
+        });
+        // SAFETY: the view's data store's cookie store, asked on the main thread.
+        unsafe {
+            let config: Retained<AnyObject> = msg_send![wk, configuration];
+            let store: Retained<AnyObject> = msg_send![&*config, websiteDataStore];
+            let jar: Retained<AnyObject> = msg_send![&*store, httpCookieStore];
+            let _: () = msg_send![&*jar, getAllCookies: &*done];
+        }
+    }
+
+    /// Whether the press just made was on a file field (core `webfiles::FILE_ASK_JS`): then the
+    /// pane asks "Aus n0te" (pkg2 T).
+    pub(super) fn file_poll(id: u64) {
+        let Some(wk) = with(id, |v| v.wk.clone()) else { return };
+        let done = block2::RcBlock::new(move |result: *mut AnyObject, _error: *mut AnyObject| {
+            if result.is_null() {
+                return;
+            }
+            // SAFETY: the script answers a string.
+            let text: Option<Retained<NSString>> = unsafe { msg_send![&*result, description] };
+            if let Some(a) = n0te_core::webfiles::file_ask(&ns(text)) {
+                with(id, |v| {
+                    *v.file_field.borrow_mut() = a.field.clone();
+                    lock(&v.shared).file_ask = Some((a.accept.clone(), a.multiple));
+                });
+                wake();
+            }
+        });
+        // SAFETY: evaluateJavaScript:completionHandler: on the main thread.
+        unsafe {
+            let _: () = msg_send![&*wk, evaluateJavaScript: &*NSString::from_str(n0te_core::webfiles::FILE_ASK_JS), completionHandler: &*done];
         }
     }
 
