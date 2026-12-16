@@ -82,6 +82,15 @@ Microsoft Corporation; the text is in `licenses/web` of the Windows packages and
 below). On Linux it loads the system's WebKitGTK (webkit2gtk-4.1, LGPL-2.1-or-later) at run time
 if it is installed; on the iPad it uses Apple's WebKit framework.
 
+The browser's blocker (Einstellungen › Browser: ads, trackers, cookie banners) matches with
+[adblock-rust](https://github.com/brave/adblock-rust) (crate `adblock`, MPL-2.0, Copyright Brave
+Software; used unmodified, its source is on crates.io, listed below; it carries the Public
+Suffix List (MPL-2.0 data, unmodified) through the crate `psl`, MIT OR Apache-2.0). The filter
+lists are not shipped: each device downloads them from their authors (EasyList, EasyList Germany
+and EasyPrivacy from easylist.to, EasyList Cookie from secure.fanboy.co.nz; GPL-3.0 / CC BY-SA
+3.0) while the blocker is on. n0te's own small built-in list of hosts and consent boxes is
+n0te's.
+
 ## Android app libraries
 
 | Library | License |

@@ -29,6 +29,7 @@
 //! counts as the owner's gesture, so links and downloads it causes are asked about ([`Outside`]).
 
 pub mod fromweb;
+pub mod block;
 pub mod into;
 pub mod pane;
 // pkg2 T: tabs in groups, private tabs, the overview, Schnellzugriff, sync; downloads, uploads.
@@ -166,6 +167,12 @@ pub struct State {
     /// extensions, comma-separated) and whether several; the engine waits for
     /// [`WebView::files`].
     pub file_ask: Option<(String, bool)>,
+    // pkg2 K
+    /// Requests of this page the blocker blocked (None: the engine can't tell, as WebKit's
+    /// content blocker on Linux and the iPad).
+    pub blocked: Option<u32>,
+    /// Documents the page loaded so far (a reload counts): kept marks come back after each.
+    pub loads: u64,
 }
 
 pub(crate) type Shared = Arc<Mutex<State>>;
@@ -353,6 +360,8 @@ impl WebView {
             return Err(why);
         }
         let shared: Shared = Arc::new(Mutex::new(State { url: url.trim().to_string(), title: url.trim().to_string(), loading: true, ..State::default() }));
+        // The blocker's rules are made once a page opens (pkg2 K).
+        block::wanted();
         let engine = Arc::from(platform_open(url.trim(), opts, shared.clone())?);
         Ok(WebView {
             shared,
@@ -494,6 +503,46 @@ impl WebView {
     /// Takes stroke `stroke` of `who` off the page (one given up).
     pub fn drop_mark(&self, who: u32, stroke: u32) {
         self.engine.send(Command::Run(n0te_core::webmark::drop_script(who, stroke)));
+    }
+
+    // pkg2 K: marks that snap to text and are kept
+
+    /// Stroke `stroke` of `who` ended (its last piece went in): a marker over text snaps to the
+    /// words it crossed (`snap`); with `keep`, the job (for a thread of its own) that brings
+    /// back what to remember of it (core `webmark::Kept`). None: nothing to wait for.
+    pub fn finish_mark(&self, who: u32, stroke: u32, snap: bool, keep: bool) -> Option<impl FnOnce() -> Option<n0te_core::webmark::Kept> + Send + 'static> {
+        use n0te_core::webmark;
+        if !snap && !keep {
+            return None;
+        }
+        let js = webmark::finish_script(who, stroke, snap, keep);
+        if !keep {
+            self.engine.send(Command::Run(js));
+            return None;
+        }
+        let engine = self.engine.clone();
+        Some(move || ask_page(&*engine, js).and_then(|a| webmark::Kept::parse(&a)))
+    }
+
+    /// The job (for a thread of its own) that puts `kept` back into the page, asking for its
+    /// text first when a highlight is among them: how many marks it placed.
+    pub fn restore_marks(&self, kept: Vec<n0te_core::webmark::Kept>) -> impl FnOnce() -> usize + Send + 'static {
+        use n0te_core::webmark;
+        let engine = self.engine.clone();
+        move || {
+            let text = if webmark::needs_text(&kept) { ask_page(&*engine, webmark::text_script()).and_then(|a| webmark::page_text(&a)) } else { None };
+            let items = webmark::placements(&kept, text.as_deref());
+            if items.is_empty() {
+                return 0;
+            }
+            ask_page(&*engine, webmark::restore_script(&items)).and_then(|a| n0te_core::webnotes::answered_number(&a)).map_or(0, |n| n.max(0.0) as usize)
+        }
+    }
+
+    /// Tests: runs n0te's script `js` in the page and waits for its answer.
+    #[doc(hidden)]
+    pub fn eval(&self, js: &str) -> Option<String> {
+        ask_page(&*self.engine, js.to_string())
     }
 
     /// The pane got the keyboard (true) or lost it.
@@ -682,6 +731,91 @@ fn platform_clear(_dir: PathBuf) {
 #[cfg(not(any(target_os = "linux", windows, target_os = "ios")))]
 fn platform_clear(dir: PathBuf) {
     let _ = std::fs::remove_dir_all(dir);
+}
+
+// --- pkg2 K: the blocker, kept marks -------------------------------------------------------------------
+
+/// One of n0te's own scripts in a page, its answer (None: the page didn't answer in time).
+fn ask_page(engine: &dyn Engine, js: String) -> Option<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    engine.send(Command::Script(js, tx));
+    rx.recv_timeout(Duration::from_secs(10)).ok()?.ok()
+}
+
+/// Where this device keeps the marks of web pages ("Markierungen merken"; None: nowhere, as
+/// in tests that don't set one).
+static MARKS_DIR: Mutex<Option<PathBuf>> = Mutex::new(None);
+/// Marks are written one at a time (the owner's and guests' come from threads).
+static MARKS_WRITE: Mutex<()> = Mutex::new(());
+
+/// Sets where marks are kept (the app at its start; tests).
+pub fn set_marks_dir(dir: Option<PathBuf>) {
+    *MARKS_DIR.lock().unwrap_or_else(|p| p.into_inner()) = dir;
+}
+
+/// The marks kept on this device (None: nowhere).
+pub fn marks_store() -> Option<n0te_core::webmark::MarkStore> {
+    MARKS_DIR.lock().unwrap_or_else(|p| p.into_inner()).clone().map(n0te_core::webmark::MarkStore::new)
+}
+
+/// Runs `job` (a finished mark's anchor, [`WebView::finish_mark`]) on a thread of its own and
+/// keeps what it brings for page `url` of notebook `nb`.
+pub fn keep_mark(job: impl FnOnce() -> Option<n0te_core::webmark::Kept> + Send + 'static, nb: String, url: String) {
+    let _ = std::thread::Builder::new().name("n0te-mark".into()).spawn(move || {
+        let (Some(kept), Some(store)) = (job(), marks_store()) else { return };
+        let _one = MARKS_WRITE.lock().unwrap_or_else(|p| p.into_inner());
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+        let _ = store.add(&nb, &url, kept, now);
+    });
+}
+
+/// "Markierungen dieser Seite löschen" / "Alle gemerkten Markierungen löschen": what this device
+/// keeps of page `url` of notebook `nb` (None: of every page) goes.
+pub fn forget_marks(page: Option<(&str, &str)>) {
+    let Some(store) = marks_store() else { return };
+    let _one = MARKS_WRITE.lock().unwrap_or_else(|p| p.into_inner());
+    let _ = match page {
+        Some((nb, url)) => store.clear_page(nb, url),
+        None => store.clear_all(),
+    };
+}
+
+/// Puts the marks kept for page `url` of notebook `nb` back into `view` (a moment after it
+/// loaded; once more a little later for what wasn't there yet).
+pub fn restore_marks(view: &WebView, nb: &str, url: &str) {
+    let Some(store) = marks_store() else { return };
+    let kept = store.marks(nb, url);
+    if kept.is_empty() {
+        return;
+    }
+    let total = kept.len();
+    let (first, again) = (view.restore_marks(kept.clone()), view.restore_marks(kept));
+    let _ = std::thread::Builder::new().name("n0te-marks".into()).spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        if first() < total {
+            std::thread::sleep(Duration::from_millis(2500));
+            again();
+        }
+    });
+}
+
+/// The blocker changed ([`block::active`]): every open page applies it again.
+fn platform_block() {
+    #[cfg(target_os = "linux")]
+    linux::block_changed();
+    #[cfg(windows)]
+    windows::block_changed();
+    #[cfg(target_os = "ios")]
+    ios::block_changed();
+}
+
+/// Whether the engine has the blocker's rules ready (WebKitGTK compiles its content filters
+/// aside; elsewhere they are there at once). Tests wait for it.
+pub fn block_ready() -> bool {
+    #[cfg(target_os = "linux")]
+    return linux::block_filters_ready();
+    #[cfg(not(target_os = "linux"))]
+    true
 }
 
 // --- telling the app ----------------------------------------------------------------------------

@@ -363,6 +363,8 @@ enum Job {
     Clear(PathBuf),
     /// What private tabs had goes (WebKit's ephemeral data, pkg2 T).
     ClearPrivate,
+    /// The blocker changed: every page applies it again (pkg2 K).
+    Block,
 }
 
 impl Job {
@@ -484,9 +486,17 @@ unsafe extern "C" fn drain(_: P) -> c_int {
                     }
                 }
             }
+            Job::Block => block::changed(),
         }
     }
     0
+}
+
+/// The blocker changed (web/block.rs): the pages apply it again (only once pages run here).
+pub(super) fn block_changed() {
+    if matches!(THREAD.get(), Some(Ok(_))) {
+        send(Job::Block);
+    }
 }
 
 /// Every kind of a site's data WebKit keeps (WEBKIT_WEBSITE_DATA_ALL).
@@ -665,6 +675,10 @@ fn create(id: u64, url: &str, data_dir: Option<PathBuf>, width: u32, height: u32
         chooser: Cell::new(std::ptr::null_mut()),
     };
     VIEWS.with(|m| m.borrow_mut().insert(id, Rc::new(v)));
+    // The blocker's rules and CSS for the first page (pkg2 K).
+    if let Some(v) = view(id) {
+        block::apply(&v, url, false);
+    }
     let uri = CString::new(url).unwrap_or_default();
     // SAFETY: GTK thread, a live view.
     unsafe { (a.webkit_web_view_load_uri)(wv, uri.as_ptr()) };
@@ -675,6 +689,7 @@ fn command(id: u64, c: Command) {
     if let Command::Close = c {
         let Some(v) = VIEWS.with(|v| v.borrow_mut().remove(&id)) else { return };
         answer_chooser(&v, None);
+        block::forget(&v);
         // SAFETY: GTK thread; destroying the window destroys the view in it. Handlers that
         // still fire find no page with this number.
         unsafe {
@@ -1232,7 +1247,19 @@ unsafe extern "C" fn on_notify(_o: P, _spec: P, data: P) {
     refresh(id_of(data));
 }
 
-unsafe extern "C" fn on_load(_wv: P, _event: c_int, data: P) {
+unsafe extern "C" fn on_load(wv: P, event: c_int, data: P) {
+    // Started (0), redirected (1), committed (2): the blocker for the page's address, before
+    // the page asks for anything (pkg2 K).
+    if (0..=2).contains(&event)
+        && let Some(v) = view(id_of(data))
+    {
+        // SAFETY: GTK thread, a live view.
+        let uri = text(unsafe { (api().webkit_web_view_get_uri)(wv) });
+        block::apply(&v, &uri, false);
+        if event == 2 {
+            lock(&v.shared).loads += 1;
+        }
+    }
     refresh(id_of(data));
 }
 
@@ -1683,6 +1710,410 @@ mod notes {
             n0te_core::webnotes::is_pdf(&uri, &super::text(mime(r)), &name)
         }
     }
+}
+
+// --- pkg2 K: the blocker -----------------------------------------------------------------------------
+
+/// The blocker in WebKitGTK (web/block.rs): the lists as WebKit's content filters (compiled by
+/// WebKit once, kept in its store, added to each page's user content manager), the CSS that
+/// hides what isn't blocked as a user style sheet (above the page's own rules), and the script
+/// that undoes a cookie banner's scroll lock in n0te's own world. Each page gets what its address
+/// asks for when a load starts; nothing where the blocker is off. Its functions are found when
+/// first needed (a WebKitGTK without them shows pages unblocked). No count: WebKit doesn't say
+/// what its filters blocked.
+mod block {
+    use super::*;
+    use crate::web::block::{Active, WebKitRules};
+    use std::sync::Arc;
+
+    #[allow(clippy::type_complexity)]
+    struct Api {
+        webkit_web_view_get_user_content_manager: unsafe extern "C" fn(P) -> P,
+        webkit_user_content_manager_add_filter: unsafe extern "C" fn(P, P),
+        webkit_user_content_manager_remove_filter: unsafe extern "C" fn(P, P),
+        webkit_user_content_filter_store_new: unsafe extern "C" fn(*const c_char) -> P,
+        webkit_user_content_filter_store_save: unsafe extern "C" fn(P, *const c_char, P, P, AsyncReady, P),
+        webkit_user_content_filter_store_save_finish: unsafe extern "C" fn(P, P, *mut P) -> P,
+        webkit_user_content_filter_store_load: unsafe extern "C" fn(P, *const c_char, P, AsyncReady, P),
+        webkit_user_content_filter_store_load_finish: unsafe extern "C" fn(P, P, *mut P) -> P,
+        webkit_user_content_manager_add_style_sheet: unsafe extern "C" fn(P, P),
+        webkit_user_content_manager_remove_style_sheet: unsafe extern "C" fn(P, P),
+        webkit_user_style_sheet_new: unsafe extern "C" fn(*const c_char, c_int, c_int, *const *const c_char, *const *const c_char) -> P,
+        webkit_user_style_sheet_unref: unsafe extern "C" fn(P),
+        webkit_user_script_new_for_world: unsafe extern "C" fn(*const c_char, c_int, c_int, *const c_char, *const *const c_char, *const *const c_char) -> P,
+        webkit_user_content_manager_add_script: unsafe extern "C" fn(P, P),
+        webkit_user_content_manager_remove_script: unsafe extern "C" fn(P, P),
+        webkit_user_script_unref: unsafe extern "C" fn(P),
+        g_bytes_new: unsafe extern "C" fn(*const c_void, usize) -> P,
+        g_bytes_unref: unsafe extern "C" fn(P),
+    }
+
+    // SAFETY: plain function pointers into loaded libraries (which stay loaded).
+    unsafe impl Send for Api {}
+    unsafe impl Sync for Api {}
+
+    /// Tidying the store (older rules go once new ones are compiled); without them it only grows.
+    #[allow(clippy::type_complexity)]
+    struct Tidy {
+        webkit_user_content_filter_store_fetch_identifiers: unsafe extern "C" fn(P, P, AsyncReady, P),
+        webkit_user_content_filter_store_fetch_identifiers_finish: unsafe extern "C" fn(P, P) -> *mut *mut c_char,
+        webkit_user_content_filter_store_remove: unsafe extern "C" fn(P, *const c_char, P, AsyncReady, P),
+        webkit_user_content_filter_store_remove_finish: unsafe extern "C" fn(P, P, *mut P) -> c_int,
+        g_strfreev: unsafe extern "C" fn(*mut *mut c_char),
+    }
+
+    // SAFETY: as above.
+    unsafe impl Send for Tidy {}
+    unsafe impl Sync for Tidy {}
+
+    static API: OnceLock<Option<Api>> = OnceLock::new();
+    static TIDY: OnceLock<Option<Tidy>> = OnceLock::new();
+
+    fn tidy_api() -> Option<&'static Tidy> {
+        TIDY.get_or_init(|| {
+            let name = CString::new(LIBRARY).unwrap_or_default();
+            // SAFETY: the library is loaded already (NOLOAD).
+            let lib = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD) };
+            if lib.is_null() {
+                return None;
+            }
+            fn sym<T: Copy>(lib: P, name: &str) -> Option<T> {
+                let c = CString::new(name).ok()?;
+                // SAFETY: dlsym on a live handle; the field's type is the function's.
+                let p = unsafe { libc::dlsym(lib, c.as_ptr()) };
+                // SAFETY: T is a function pointer type of pointer size.
+                (!p.is_null()).then(|| unsafe { std::mem::transmute_copy::<P, T>(&p) })
+            }
+            Some(Tidy {
+                webkit_user_content_filter_store_fetch_identifiers: sym(lib, "webkit_user_content_filter_store_fetch_identifiers")?,
+                webkit_user_content_filter_store_fetch_identifiers_finish: sym(lib, "webkit_user_content_filter_store_fetch_identifiers_finish")?,
+                webkit_user_content_filter_store_remove: sym(lib, "webkit_user_content_filter_store_remove")?,
+                webkit_user_content_filter_store_remove_finish: sym(lib, "webkit_user_content_filter_store_remove_finish")?,
+                g_strfreev: sym(lib, "g_strfreev")?,
+            })
+        })
+        .as_ref()
+    }
+
+    /// The store keeps only the rules in use now (the week's lists): the others go.
+    fn tidy(store: P) {
+        let Some(t) = tidy_api() else { return };
+        // SAFETY: GTK thread; the store lives as long as the thread.
+        unsafe { (t.webkit_user_content_filter_store_fetch_identifiers)(store, std::ptr::null_mut(), on_identifiers, std::ptr::null_mut()) };
+    }
+
+    unsafe extern "C" fn on_identifiers(source: P, result: P, _data: P) {
+        let Some(t) = tidy_api() else { return };
+        let Some(keep) = crate::web::block::active().and_then(|a| a.rules_to_keep()) else { return };
+        // SAFETY: the store's own result: a NULL-terminated array of strings we free.
+        unsafe {
+            let ids = (t.webkit_user_content_filter_store_fetch_identifiers_finish)(source, result);
+            if ids.is_null() {
+                return;
+            }
+            let mut i = 0;
+            while !(*ids.add(i)).is_null() {
+                let id = super::text(*ids.add(i));
+                if id.starts_with("n0te-") && !keep.contains(&id) {
+                    (t.webkit_user_content_filter_store_remove)(source, *ids.add(i), std::ptr::null_mut(), on_removed, std::ptr::null_mut());
+                }
+                i += 1;
+            }
+            (t.g_strfreev)(ids);
+        }
+    }
+
+    unsafe extern "C" fn on_removed(source: P, result: P, _data: P) {
+        let Some(t) = tidy_api() else { return };
+        let mut error: P = std::ptr::null_mut();
+        // SAFETY: the store's own result.
+        unsafe {
+            (t.webkit_user_content_filter_store_remove_finish)(source, result, &mut error);
+            if !error.is_null() {
+                (super::api().g_error_free)(error);
+            }
+        }
+    }
+
+    fn api() -> Option<&'static Api> {
+        API.get_or_init(|| {
+            let name = CString::new(LIBRARY).unwrap_or_default();
+            // SAFETY: the library is loaded already (NOLOAD: the same handle, no second copy).
+            let lib = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD) };
+            if lib.is_null() {
+                return None;
+            }
+            fn sym<T: Copy>(lib: P, name: &str) -> Option<T> {
+                let c = CString::new(name).ok()?;
+                // SAFETY: dlsym on a live handle; the field's type is the function's.
+                let p = unsafe { libc::dlsym(lib, c.as_ptr()) };
+                // SAFETY: T is a function pointer type of pointer size.
+                (!p.is_null()).then(|| unsafe { std::mem::transmute_copy::<P, T>(&p) })
+            }
+            macro_rules! load {
+                ($($f:ident),* $(,)?) => { Some(Api { $($f: sym(lib, stringify!($f))?,)* }) };
+            }
+            load!(
+                webkit_web_view_get_user_content_manager,
+                webkit_user_content_manager_add_filter,
+                webkit_user_content_manager_remove_filter,
+                webkit_user_content_filter_store_new,
+                webkit_user_content_filter_store_save,
+                webkit_user_content_filter_store_save_finish,
+                webkit_user_content_filter_store_load,
+                webkit_user_content_filter_store_load_finish,
+                webkit_user_content_manager_add_style_sheet,
+                webkit_user_content_manager_remove_style_sheet,
+                webkit_user_style_sheet_new,
+                webkit_user_style_sheet_unref,
+                webkit_user_script_new_for_world,
+                webkit_user_content_manager_add_script,
+                webkit_user_content_manager_remove_script,
+                webkit_user_script_unref,
+                g_bytes_new,
+                g_bytes_unref,
+            )
+        })
+        .as_ref()
+    }
+
+    /// A content filter: being compiled, ready (WebKit's object, kept for the thread's life),
+    /// or WebKit refused it.
+    enum Filter {
+        Compiling,
+        Ready(usize),
+        Failed,
+    }
+
+    /// What a page has of the blocker: for which version and host, the filters, the style sheet
+    /// and the script added to its user content manager.
+    #[derive(Default)]
+    struct Applied {
+        version: u64,
+        host: String,
+        filters: Vec<usize>,
+        sheet: usize,
+        script: usize,
+    }
+
+    thread_local! {
+        static FILTERS: RefCell<HashMap<String, Filter>> = RefCell::new(HashMap::new());
+        static APPLIED: RefCell<HashMap<u64, Applied>> = RefCell::new(HashMap::new());
+        /// WebKit's filter store (its folder, the object).
+        static STORE: RefCell<Option<(PathBuf, usize)>> = const { RefCell::new(None) };
+    }
+
+    /// A page's host as the CSS depends on it (with "www.", which some rules name).
+    fn host(url: &str) -> String {
+        url.split_once("://").map_or("", |(_, r)| r).split(['/', '?', '#']).next().unwrap_or("").rsplit('@').next().unwrap_or("").to_lowercase()
+    }
+
+    /// The blocker for page `v` at `url`: what it had goes, what the address asks for comes (the
+    /// same version and host again: nothing, unless `force`).
+    pub(super) fn apply(v: &View, url: &str, force: bool) {
+        let Some(b) = api() else { return };
+        let active = crate::web::block::active();
+        let version = active.as_ref().map_or(0, |a| a.version);
+        let host = host(url);
+        let old = APPLIED.with(|m| m.borrow_mut().remove(&v.id)).unwrap_or_default();
+        if !force && old.version == version && old.host == host {
+            APPLIED.with(|m| m.borrow_mut().insert(v.id, old));
+            return;
+        }
+        let mut now = Applied { version, host, ..Applied::default() };
+        // SAFETY: GTK thread, a live view; what was added is removed with the same manager and
+        // released once (filters are the thread's, never released).
+        unsafe {
+            let ucm = (b.webkit_web_view_get_user_content_manager)(v.wv);
+            for f in &old.filters {
+                (b.webkit_user_content_manager_remove_filter)(ucm, *f as P);
+            }
+            if old.sheet != 0 {
+                (b.webkit_user_content_manager_remove_style_sheet)(ucm, old.sheet as P);
+                (b.webkit_user_style_sheet_unref)(old.sheet as P);
+            }
+            if old.script != 0 {
+                (b.webkit_user_content_manager_remove_script)(ucm, old.script as P);
+                (b.webkit_user_script_unref)(old.script as P);
+            }
+            if let Some(a) = active.as_ref().filter(|_| webshare::is_web(url)) {
+                for r in a.rules_for(url) {
+                    match FILTERS.with(|f| f.borrow().get(&r.id).map(|f| match f {
+                        Filter::Ready(p) => Some(*p),
+                        _ => None,
+                    })) {
+                        Some(Some(f)) => {
+                            (b.webkit_user_content_manager_add_filter)(ucm, f as P);
+                            now.filters.push(f);
+                        }
+                        Some(None) => {}
+                        None => compile(a, r),
+                    }
+                }
+                if let Some(c) = a.cosmetic(url) {
+                    if let Some(css) = CString::new(c.css).ok().filter(|c| !c.is_empty()) {
+                        // All frames, the user's level: above the page's own rules.
+                        let sheet = (b.webkit_user_style_sheet_new)(css.as_ptr(), 0, 0, std::ptr::null(), std::ptr::null());
+                        if !sheet.is_null() {
+                            (b.webkit_user_content_manager_add_style_sheet)(ucm, sheet);
+                            now.sheet = sheet as usize;
+                        }
+                    }
+                    if c.unlock {
+                        let js = CString::new(format!("({})();", n0te_core::blocker::UNLOCK_JS)).unwrap_or_default();
+                        // The top frame, at the document's end, in n0te's own world.
+                        let script = (b.webkit_user_script_new_for_world)(js.as_ptr(), 1, 1, c"n0te".as_ptr(), std::ptr::null(), std::ptr::null());
+                        if !script.is_null() {
+                            (b.webkit_user_content_manager_add_script)(ucm, script);
+                            now.script = script as usize;
+                        }
+                    }
+                }
+            }
+        }
+        APPLIED.with(|m| m.borrow_mut().insert(v.id, now));
+    }
+
+    /// Page `v` closes: what it had is let go of.
+    pub(super) fn forget(v: &View) {
+        let Some(old) = APPLIED.with(|m| m.borrow_mut().remove(&v.id)) else { return };
+        let Some(b) = api() else { return };
+        // SAFETY: GTK thread; our own references.
+        unsafe {
+            if old.sheet != 0 {
+                (b.webkit_user_style_sheet_unref)(old.sheet as P);
+            }
+            if old.script != 0 {
+                (b.webkit_user_script_unref)(old.script as P);
+            }
+        }
+    }
+
+    /// The blocker changed (or a filter is ready): every page anew.
+    pub(super) fn changed() {
+        let views: Vec<Rc<View>> = VIEWS.with(|m| m.borrow().values().cloned().collect());
+        for v in views {
+            // SAFETY: GTK thread, a live view.
+            let url = text(unsafe { (super::api().webkit_web_view_get_uri)(v.wv) });
+            let url = if url.is_empty() { lock(&v.shared).url.clone() } else { url };
+            apply(&v, &url, true);
+        }
+    }
+
+    /// WebKit's filter store in `dir` (made once).
+    fn store(dir: &std::path::Path) -> Option<P> {
+        let b = api()?;
+        if let Some(s) = STORE.with(|s| s.borrow().as_ref().filter(|(d, _)| d == dir).map(|(_, p)| *p)) {
+            return Some(s as P);
+        }
+        let _ = std::fs::create_dir_all(dir);
+        let path = CString::new(dir.to_string_lossy().as_bytes()).ok()?;
+        // SAFETY: GTK thread; the store lives as long as the thread.
+        let s = unsafe { (b.webkit_user_content_filter_store_new)(path.as_ptr()) };
+        if s.is_null() {
+            return None;
+        }
+        STORE.with(|st| *st.borrow_mut() = Some((dir.to_path_buf(), s as usize)));
+        Some(s)
+    }
+
+    /// What a compile is about (handed through WebKit's callbacks).
+    struct Job {
+        rules: Arc<WebKitRules>,
+        store: usize,
+    }
+
+    /// Filter `r` from WebKit's store, else compiled into it; the pages get it when it's ready.
+    fn compile(a: &Active, r: Arc<WebKitRules>) {
+        let Some(b) = api() else { return };
+        let Some(store) = store(&a.store) else { return };
+        FILTERS.with(|f| f.borrow_mut().insert(r.id.clone(), Filter::Compiling));
+        let id = CString::new(r.id.clone()).unwrap_or_default();
+        let job = Box::into_raw(Box::new(Job { rules: r, store: store as usize }));
+        // SAFETY: GTK thread; the job comes back to `on_loaded` once.
+        unsafe { (b.webkit_user_content_filter_store_load)(store, id.as_ptr(), std::ptr::null_mut(), on_loaded, job as P) };
+    }
+
+    unsafe extern "C" fn on_loaded(source: P, result: P, data: P) {
+        let Some(b) = api() else { return };
+        // SAFETY: our job, handed over once.
+        let job = unsafe { Box::from_raw(data as *mut Job) };
+        let mut error: P = std::ptr::null_mut();
+        // SAFETY: the store's own result.
+        let filter = unsafe { (b.webkit_user_content_filter_store_load_finish)(source, result, &mut error) };
+        if !error.is_null() {
+            // SAFETY: a GError we own.
+            unsafe { (super::api().g_error_free)(error) };
+        }
+        if !filter.is_null() {
+            ready(&job.rules.id, filter);
+            return;
+        }
+        // Not in the store yet: compiled now (WebKit does it aside).
+        let json = job.rules.take_json();
+        if json.is_empty() {
+            FILTERS.with(|f| f.borrow_mut().insert(job.rules.id.clone(), Filter::Failed));
+            return;
+        }
+        let json = json.as_bytes();
+        let id = CString::new(job.rules.id.clone()).unwrap_or_default();
+        let store = job.store as P;
+        // SAFETY: the bytes are copied into the GBytes; the job comes back to `on_saved` once.
+        unsafe {
+            let bytes = (b.g_bytes_new)(json.as_ptr() as *const c_void, json.len());
+            (b.webkit_user_content_filter_store_save)(store, id.as_ptr(), bytes, std::ptr::null_mut(), on_saved, Box::into_raw(job) as P);
+            (b.g_bytes_unref)(bytes);
+        }
+    }
+
+    unsafe extern "C" fn on_saved(source: P, result: P, data: P) {
+        let Some(b) = api() else { return };
+        // SAFETY: our job, handed over once.
+        let job = unsafe { Box::from_raw(data as *mut Job) };
+        let mut error: P = std::ptr::null_mut();
+        // SAFETY: the store's own result.
+        let filter = unsafe { (b.webkit_user_content_filter_store_save_finish)(source, result, &mut error) };
+        if !error.is_null() {
+            // SAFETY: a GError we own.
+            unsafe { (super::api().g_error_free)(error) };
+        }
+        if filter.is_null() {
+            FILTERS.with(|f| f.borrow_mut().insert(job.rules.id.clone(), Filter::Failed));
+            return;
+        }
+        ready(&job.rules.id, filter);
+        // New rules compiled: the older ones go from the store.
+        tidy(job.store as P);
+    }
+
+    fn ready(id: &str, filter: P) {
+        FILTERS.with(|f| f.borrow_mut().insert(id.to_string(), Filter::Ready(filter as usize)));
+        changed();
+    }
+
+    /// Whether WebKit's filters of the blocker now are all ready (tests wait for them).
+    pub(super) fn filters_ready() -> bool {
+        let Some(a) = crate::web::block::active() else { return true };
+        a.rules.iter().all(|r| FILTERS.with(|f| matches!(f.borrow().get(&r.id), Some(Filter::Ready(_) | Filter::Failed))))
+    }
+}
+
+/// Whether WebKit's filters of the blocker are compiled (asked on the GTK thread; tests wait
+/// for it).
+pub(super) fn block_filters_ready() -> bool {
+    if !matches!(THREAD.get(), Some(Ok(_))) {
+        return false;
+    }
+    let (tx, rx) = mpsc::channel::<bool>();
+    unsafe extern "C" fn ask(data: P) -> c_int {
+        // SAFETY: the sender handed over below, once.
+        let tx = unsafe { Box::from_raw(data as *mut mpsc::Sender<bool>) };
+        let _ = tx.send(block::filters_ready());
+        0
+    }
+    // SAFETY: g_timeout_add may be called from any thread; `ask` runs once on the GTK thread.
+    unsafe { (api().g_timeout_add)(0, ask, Box::into_raw(Box::new(tx)) as P) };
+    rx.recv_timeout(Duration::from_secs(5)).unwrap_or(false)
 }
 
 #[cfg(test)]

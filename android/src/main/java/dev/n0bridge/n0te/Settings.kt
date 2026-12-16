@@ -117,6 +117,15 @@ object Settings {
     val videoQuality get() = str("video_quality", "720")
     /** The notice before the first download was read. */
     val videoNotice get() = b("video_notice", false)
+    // pkg2 K: the blocker, marking
+    /** "Werbung und Tracker blockieren", "Cookie-Banner ausblenden" (core `blocker`; on: the lists come straight from their authors). */
+    val webBlockAds get() = b("web_block_ads", true)
+    val webBlockCookies get() = b("web_block_cookies", true)
+    /** The hosts with the blocker off ("Blocker auf dieser Seite"; core `blocker::off_text`). */
+    val webBlockOff get() = str("web_block_off", "")
+    /** "Marker rastet auf Text ein", "Markierungen merken" (per notebook, on this tablet). */
+    val webMarkSnap get() = b("web_mark_snap", true)
+    val webMarkKeep get() = b("web_mark_keep", true)
     /**
      * What the pen's button 1 does while held (see [PenButtons]): "erase" (default), "mark" (the
      * marker), "select" (the lasso), "laser" or "none". Before it was only erase yes/no, and

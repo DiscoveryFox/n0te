@@ -110,6 +110,14 @@ class WebTab(context: Context, url: String, private val pane: WebPane, val priva
     /** The desktop version is asked for (this tab). */
     var desktop by mutableStateOf(false)
         private set
+    // pkg2 K: the blocker
+    /** The page's address as the blocker sees it (read on WebView's threads). */
+    @Volatile private var page = url
+    /** Requests of the page the blocker blocked (since it started; counted on WebView's threads). */
+    private val blockedCount = java.util.concurrent.atomic.AtomicInteger()
+    val blocked: Int get() = blockedCount.get()
+    /** The CSS that hides what is hidden on [page] (made once per page). */
+    private var cosmeticFor = "" to ""
 
     val web: WebView = object : WebView(context) {
         override fun onDraw(canvas: android.graphics.Canvas) {
@@ -155,18 +163,31 @@ class WebTab(context: Context, url: String, private val pane: WebPane, val priva
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                 // Another address (also within the page): its marks go.
-                url?.let { if (it != this@WebTab.url) pane.addressChanged(this@WebTab); this@WebTab.url = it }
+                url?.let { if (it != this@WebTab.url) pane.addressChanged(this@WebTab); this@WebTab.url = it; page = it }
                 history(view)
             }
 
             override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
                 this@WebTab.loading = true
+                // pkg2 K: the blocker for the new page, its count anew, what it hides.
+                url?.let { page = it }
+                blockedCount.set(0)
+                hide(view)
             }
+
+            // pkg2 K: the page's requests asked about (any thread).
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? =
+                WebBlock.intercept(request, page) { blockedCount.incrementAndGet() }
+
+            override fun onPageCommitVisible(view: WebView, url: String?) = hide(view)
 
             override fun onPageFinished(view: WebView, url: String?) {
                 this@WebTab.loading = false
                 history(view)
                 view.title?.takeIf { it.isNotBlank() }?.let { this@WebTab.title = it }
+                hide(view)
+                // pkg2 K: the marks kept for the page come back.
+                pane.loaded(this@WebTab)
             }
         }
         webChromeClient = object : WebChromeClient() {
@@ -205,12 +226,21 @@ class WebTab(context: Context, url: String, private val pane: WebPane, val priva
             // Swipes from the edges (back / forward) and pull to refresh (pkg2 T).
             pane.gesture(v as WebView, e)
         }
+        // pkg2 K: the blocker's rules are made once a page opens.
+        WebBlock.wanted(context)
         if (url.isNotEmpty()) loadUrl(url)
     }
 
     private fun history(v: WebView) {
         canBack = v.canGoBack()
         canForward = v.canGoForward()
+    }
+
+    /** pkg2 K: the CSS that hides what the blocker hides on the page, into it (again changes nothing). */
+    private fun hide(v: WebView) {
+        val p = page
+        val js = if (cosmeticFor.first == p) cosmeticFor.second else WebBlock.cosmetic(p).also { cosmeticFor = p to it }
+        if (js.isNotEmpty()) v.evaluateJavascript(js, null)
     }
 
     /** Text at [z] % (WebView's page zoom for text; pinching zooms everything). */
@@ -614,6 +644,13 @@ class WebPane(private val context: Context, url: String, private val outside: (U
     val marksView = MarkOverlay(context, this)
     /** Guests' numbers in the page's marks (0 is this tablet). */
     private val markers = ArrayList<String>()
+    // pkg2 K: marks that snap to text and are kept
+    /** The notebook the pane belongs to (its marks are kept per notebook; "": not kept). */
+    var notebookId = ""
+    /** "Marker rastet auf Text ein", "Markierungen merken" (the activity sets them). */
+    var markSnap = true
+    var markKeep = true
+    private val marksDir = WebMarks.dir(context)
 
     /** "Markieren" on or off. */
     fun mark(on: Boolean) {
@@ -628,11 +665,38 @@ class WebPane(private val context: Context, url: String, private val outside: (U
         marking?.let { it.kind = kind; it.colour = colour }
     }
 
-    /** Into the page: marks of this tablet (who 0) or a guest's. */
+    /** Into the page: marks of this tablet (who 0) or a guest's; a stroke that ended snaps and is kept (pkg2 K). */
     private fun put(who: Int, marks: List<uniffi.n0te_ffi.FfiWebMark>) {
         val w = web
-        for (m in marks) w.evaluateJavascript(uniffi.n0te_ffi.webMarkScript(who.toUInt(), m, w.width.toFloat(), w.height.toFloat()), null)
+        for (m in marks) {
+            w.evaluateJavascript(uniffi.n0te_ffi.webMarkScript(who.toUInt(), m, w.width.toFloat(), w.height.toFloat()), null)
+            uniffi.n0te_ffi.webMarkEnded(m)?.let { finish(w, who, it.toInt()) }
+        }
         marksView.invalidate()
+    }
+
+    /** pkg2 K: stroke [stroke] of [who] ended on [w]: the marker snaps to the words it crossed, what to remember is kept. */
+    private fun finish(w: WebView, who: Int, stroke: Int) {
+        val keep = markKeep && notebookId.isNotEmpty()
+        if (!markSnap && !keep) return
+        val (nb, url, dir) = Triple(notebookId, current.url, marksDir)
+        w.evaluateJavascript(uniffi.n0te_ffi.webMarkFinishScript(who.toUInt(), stroke.toUInt(), markSnap, keep)) { answer ->
+            if (keep && answer != null) N0te.background({ uniffi.n0te_ffi.webMarksKeep(dir, nb, url, answer, System.currentTimeMillis()) }) {}
+        }
+    }
+
+    /** pkg2 K: tab [t]'s page loaded: the marks kept for it come back (a moment later, its text is there then). */
+    internal fun loaded(t: WebTab) {
+        if (!markKeep || notebookId.isEmpty() || !WebLinks.isWeb(t.url)) return
+        val (nb, url, dir) = Triple(notebookId, t.url, marksDir)
+        N0te.background({ if (uniffi.n0te_ffi.webMarksKept(dir, nb, url) > 0u) uniffi.n0te_ffi.webMarksNeedText(dir, nb, url) else null }) { r ->
+            val needsText = r.getOrNull() ?: return@background
+            t.web.postDelayed({
+                if (t.url != url) return@postDelayed
+                val put = { text: String? -> N0te.background({ uniffi.n0te_ffi.webMarksRestoreScript(dir, nb, url, text) }) { js -> js.getOrNull()?.takeIf { it.isNotEmpty() }?.let { t.web.evaluateJavascript(it, null) } } }
+                if (needsText) t.web.evaluateJavascript(uniffi.n0te_ffi.webMarksTextScript()) { put(it) } else put(null)
+            }, WebMarks.RESTORE_MS)
+        }
     }
 
     // The pen on the overlay (view px = the page view's px).
@@ -642,8 +706,14 @@ class WebPane(private val context: Context, url: String, private val outside: (U
     internal fun markUp(x: Float, y: Float) { marking?.let { put(0, it.up(x, y)) } }
     internal fun markCancel() { marking?.cancel()?.let { web.evaluateJavascript(uniffi.n0te_ffi.webMarkDropScript(0u, it.toUInt()), null); marksView.invalidate() } }
 
-    /** "Alle löschen": every mark off the page. */
-    fun clearMarks() = web.evaluateJavascript(uniffi.n0te_ffi.webMarksClearScript(), null)
+    /** "Markierungen dieser Seite löschen": every mark off the page, and what is kept of it (pkg2 K). */
+    fun clearMarks() {
+        web.evaluateJavascript(uniffi.n0te_ffi.webMarksClearScript(), null)
+        if (notebookId.isNotEmpty()) {
+            val (nb, url, dir) = Triple(notebookId, current.url, marksDir)
+            N0te.background({ uniffi.n0te_ffi.webMarksForget(dir, nb, url) }) {}
+        }
+    }
 
     /** A guest's mark (checked by the engine: write rights, this share) into the page, as theirs. */
     fun guestMark(guest: String, mark: uniffi.n0te_ffi.FfiWebMark) {

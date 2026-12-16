@@ -111,6 +111,16 @@ pub struct Pane {
     /// From the page into the notebook: the right click's menu, the selection's chip, a drag
     /// (fromweb.rs).
     pub q: super::fromweb::State,
+    // pkg2 K
+    /// Marks kept for the page shown: which of its loads got them back.
+    keep: Keep,
+}
+
+/// Which document of the page shown got its kept marks back last (the engine's count of loads;
+/// a reload counts too).
+#[derive(Debug, Default)]
+struct Keep {
+    loads: u64,
 }
 
 /// How the pane's pages come (Einstellungen › Browser; pkg B).
@@ -279,7 +289,7 @@ impl Pane {
     /// Opens `url` in a new page (cookies and logins kept in `data_dir`, None: kept nowhere).
     pub fn open(url: &str, data_dir: Option<std::path::PathBuf>) -> Pane {
         let opts = Options { data_dir: data_dir.clone(), width: 800, height: 700, scale: 0.0, private: false };
-        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, edit_at: None, kept: String::new(), more: None, list: None, find: None, found_on: String::new(), prefs: Prefs::default(), starred: false, kept_title: String::new(), into: Default::default(), marking: None, mark_look: (MarkKind::Marker, webmark::COLOURS[0]), markers: webmark::Markers::default(), marks_url: url.trim().to_string(), card: std::cell::Cell::new(Rectangle::default()), nb: false, private: false, notebook: Default::default(), t: Default::default(), q: Default::default() }
+        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, edit_at: None, kept: String::new(), more: None, list: None, find: None, found_on: String::new(), prefs: Prefs::default(), starred: false, kept_title: String::new(), into: Default::default(), marking: None, mark_look: (MarkKind::Marker, webmark::COLOURS[0]), markers: webmark::Markers::default(), marks_url: url.trim().to_string(), card: std::cell::Cell::new(Rectangle::default()), nb: false, private: false, notebook: Default::default(), t: Default::default(), q: Default::default(), keep: Keep::default() }
     }
 
     /// The pane with `prefs` (its page and every new tab follow them).
@@ -355,14 +365,16 @@ impl Pane {
     }
 
     /// The pen (or the mouse) marking at (`x`, `y`), page px: what it drew goes into the page.
-    pub fn draw(&mut self, phase: Phase, x: f32, y: f32) {
-        let (Some(m), Ok(view)) = (self.marking.as_mut(), self.view.as_ref()) else { return };
+    /// The number of a marker or pen stroke that ended now (to snap and keep, pkg2 K).
+    pub fn draw(&mut self, phase: Phase, x: f32, y: f32) -> Option<u32> {
+        let (Some(m), Ok(view)) = (self.marking.as_mut(), self.view.as_ref()) else { return None };
         let (w, h) = view.size();
         let (x, y) = (x.clamp(0.0, w as f32), y.clamp(0.0, h as f32));
         let marks = m.point(phase, x, y);
         for mk in &marks {
             view.mark(0, mk);
         }
+        ended(&marks)
     }
 
     /// The stroke being drawn is given up (the system took the pen): off the page.
@@ -380,13 +392,27 @@ impl Pane {
         self.marking.as_ref()?.tail.newest(TAIL)
     }
 
-    /// A guest's mark (from the sync service, checked there) into the page, as theirs.
-    fn guest_mark(&mut self, guest: &str, mark: WebMark) {
-        let Ok(view) = self.view.as_ref() else { return };
+    /// A guest's mark (from the sync service, checked there) into the page, as theirs. Their
+    /// number and the stroke's when a marker or pen stroke ended now (pkg2 K).
+    fn guest_mark(&mut self, guest: &str, mark: WebMark) -> Option<(u32, u32)> {
+        let Ok(view) = self.view.as_ref() else { return None };
         let (w, h) = view.size();
-        if let Some(m) = webmark::for_guest(mark, w, h) {
-            view.mark(self.markers.of(guest), &m);
+        let m = webmark::for_guest(mark, w, h)?;
+        let who = self.markers.of(guest);
+        view.mark(who, &m);
+        ended(std::slice::from_ref(&m)).map(|stroke| (who, stroke))
+    }
+
+    /// The page shown was looked at (pkg2 K): once it has loaded (anew, or another address),
+    /// the marks kept for it come back.
+    fn restore_kept(&mut self, nb: &str) {
+        let Ok(view) = self.view.as_ref() else { return };
+        let s = view.state();
+        if s.loading || !webshare::is_web(&s.url) || s.loads == self.keep.loads {
+            return;
         }
+        self.keep.loads = s.loads;
+        super::restore_marks(view, nb, &s.url);
     }
 
     /// Where the pen marks (the page card, window), while marking.
@@ -600,6 +626,11 @@ pub enum Msg {
     // pkg2 Q
     /// From the page into the notebook: quotes, pictures, link cards, dragging out (fromweb.rs).
     Q(super::fromweb::Msg),
+    // pkg2 K
+    /// ⋮ › "Blocker auf dieser Seite": on (true) or off for the page's site (kept per host).
+    BlockHere(bool),
+    /// The stroke being drawn is given up (a second finger came).
+    DrawCancel,
 }
 
 /// The browser's shortcuts while the page has the keyboard (Ctrl+L, Ctrl+T …).
@@ -629,7 +660,7 @@ impl Msg {
     fn browser(&self) -> bool {
         matches!(
             self,
-            Msg::More(_) | Msg::Star | Msg::List(_) | Msg::ListTyped(_) | Msg::Unstar(_) | Msg::Forget(_) | Msg::Find(_) | Msg::FindTyped(_) | Msg::FindNext(_) | Msg::Zoom(_) | Msg::Desktop | Msg::Settings | Msg::Shortcut(_)
+            Msg::More(_) | Msg::Star | Msg::List(_) | Msg::ListTyped(_) | Msg::Unstar(_) | Msg::Forget(_) | Msg::Find(_) | Msg::FindTyped(_) | Msg::FindNext(_) | Msg::Zoom(_) | Msg::Desktop | Msg::Settings | Msg::Shortcut(_) | Msg::BlockHere(_)
         )
     }
 }
@@ -745,7 +776,9 @@ pub fn view<'a>(app: &'a App, p: &'a Pane) -> Element<'a, Message> {
         (Ok(_), Some(s)) if no_pictures(p.loaded_at.map(|t| t.elapsed()), s.frame.is_some()) => missing(p, tr("Der Browser dieses Systems gibt kein Bild der Seite").into()),
         (Ok(v), Some(s)) => {
             // A field a guest tapped is theirs: the owner's keyboard stays away.
-            let page = Element::from(Page { view: v, frame: s.frame, cursor: s.cursor, editable: s.editable && v.owners_focus(), marking: p.marking.is_some(), tail: p.tail(), card: &p.card, swipe: p.t.swipe , chip: p.q.chip.is_some() });
+            // (pkg2 K) Where the pen can't be told from a finger (Linux), a touch marks.
+            let touch_marks = p.marking.is_some() && touch_marks(crate::tablet::pen::attached(), crate::mode() == crate::Mode::Tablet, app.tablet.finger_draws);
+            let page = Element::from(Page { view: v, frame: s.frame, cursor: s.cursor, editable: s.editable && v.owners_focus(), marking: p.marking.is_some(), tail: p.tail(), card: &p.card, swipe: p.t.swipe , chip: p.q.chip.is_some() , touch_marks });
             let page = container(page).id(page_id());
             if p.snip { stack![page, Element::from(Snip { from: None }), snip_hint()].into() } else { page.into() }
         }
@@ -932,8 +965,16 @@ fn list_panel<'a>(app: &'a App, p: &'a Pane) -> Option<Element<'a, Message>> {
 /// over the page's bottom (Android's), [`PILL`] wide, [`PILL_ROOM`] from the bottom.
 fn marking<'a>(p: &'a Pane) -> Option<Element<'a, Message>> {
     let m = p.marking.as_ref()?;
-    let strip = strip_of(m.drawing.kind, m.drawing.colour, tr("Alle löschen"), |k| wm(Msg::MarkKind(k)), |c| wm(Msg::MarkColour(c)), wm(Msg::ClearMarks), wm(Msg::Mark(false)), &id, Length::Fixed(PILL.width));
+    let strip = strip_of(m.drawing.kind, m.drawing.colour, tr("Markierungen dieser Seite löschen"), |k| wm(Msg::MarkKind(k)), |c| wm(Msg::MarkColour(c)), wm(Msg::ClearMarks), wm(Msg::Mark(false)), &id, Length::Fixed(PILL.width));
     Some(container(opaque(strip)).align_bottom(Length::Fill).center_x(Length::Fill).padding(Padding { bottom: PILL_ROOM - PILL.height, ..Padding::ZERO }).into())
+}
+
+/// A marker or pen stroke that ends among `marks` (its number): the page snaps and keeps it.
+fn ended(marks: &[WebMark]) -> Option<u32> {
+    marks.iter().find_map(|m| match m {
+        WebMark::Draw { stroke, kind, done: true, .. } if *kind != MarkKind::Laser => Some(*stroke),
+        _ => None,
+    })
 }
 
 /// The floating marking strip's size (px) and how far its top is above the card's bottom.
@@ -1233,6 +1274,20 @@ fn more_menu<'a>(p: &'a Pane) -> Element<'a, Message> {
     items.extend(super::tabbing::more_items(p));
     // pkg2 D: the page's video for offline use (ytdlp/; the iPad can't).
     items.push(crate::ytdlp::more_item(p.url(), p.title()));
+    // pkg2 K: the blocker on this site, with what it blocked here (where the engine can tell).
+    if let (Some(v), Some(a)) = (view, super::block::active().filter(|a| a.prefs.ads || a.prefs.cookies)) {
+        let url = v.url();
+        if webshare::is_web(&url) {
+            let on = !n0te_core::blocker::off_here(&a.prefs.off, &url);
+            let note = match (on, v.state().blocked) {
+                (false, _) => tr("Aus: diese Seite zeigt alles").to_string(),
+                (true, Some(n)) => trf("{} blockiert", &[&n]),
+                (true, None) if a.prefs.ads => tr("Werbung und Tracker").to_string(),
+                (true, None) => tr("Cookie-Banner").to_string(),
+            };
+            items.push(container(ui::switch_row(tr("Blocker auf dieser Seite"), Some(note.as_str()), on, wm(Msg::BlockHere(!on)))).id(id("more-block")).into());
+        }
+    }
     items.push(ui::divider());
     items.push(item(Glyph::Settings, tr("Browser-Einstellungen"), Msg::Settings, "more-settings"));
     ui::menu(300.0, items)
@@ -1273,6 +1328,8 @@ struct Page<'a> {
     swipe: Option<super::tabbing::Swipe>,
     /// pkg2 Q: the selection's chip shows (a press or the wheel takes it away).
     chip: bool,
+    /// While marking, one touch marks (two scroll): the pen comes as a finger (pkg2 K).
+    touch_marks: bool,
 }
 
 #[derive(Default)]
@@ -1298,6 +1355,94 @@ struct PageState {
     press_sel: bool,
     /// When the finger on the page went down (held long: the menu, pkg2 Q).
     finger_at: Option<std::time::Instant>,
+    /// Touches while a touch marks (pkg2 K).
+    touch: TouchMarking,
+}
+
+// --- pkg2 K: the pen that comes as a finger (Linux) ------------------------------------------------
+
+/// Whether a touch marks while marking: where n0te can't tell the pen from a finger (n0te Tablet
+/// without a pen backend: Linux, whose winit hands the pen over as a touch), or where the
+/// fingers write anyway ("Mit dem Finger schreiben"). Elsewhere the pen comes as the pen
+/// (Windows, the iPad: `web_pen`) and a finger scrolls.
+pub fn touch_marks(pen_backend: bool, tablet: bool, finger_draws: bool) -> bool {
+    finger_draws || (tablet && !pen_backend)
+}
+
+/// While a touch marks: the first one on the page draws; a second one gives the stroke up and
+/// the two scroll the page (by the middle between them) until both lift.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct TouchMarking {
+    drawing: Option<u64>,
+    /// The fingers down (id, where), while two scroll.
+    fingers: Vec<(u64, Point)>,
+}
+
+/// What a touch means while touches mark.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TouchIs {
+    /// A point of the stroke (window position).
+    Draw(Phase, Point),
+    /// The stroke is given up (a second finger came, the system took the touch).
+    Cancel,
+    /// Two fingers moved the page by (dx, dy) px, at this place (window).
+    Scroll(Point, f32, f32),
+    Nothing,
+}
+
+impl TouchMarking {
+    /// What `e` means (`inside`: whether it went down on the page).
+    pub fn event(&mut self, e: iced::touch::Event, inside: bool) -> TouchIs {
+        use iced::touch::Event as T;
+        let mid = |f: &[(u64, Point)]| Point::new((f[0].1.x + f[1].1.x) / 2.0, (f[0].1.y + f[1].1.y) / 2.0);
+        match e {
+            T::FingerPressed { id, position } => {
+                if self.drawing.is_none() && self.fingers.is_empty() {
+                    if !inside {
+                        return TouchIs::Nothing;
+                    }
+                    self.drawing = Some(id.0);
+                    self.fingers.push((id.0, position));
+                    return TouchIs::Draw(Phase::Down, position);
+                }
+                if self.fingers.len() < 2 {
+                    self.fingers.push((id.0, position));
+                }
+                // A second finger: the stroke goes, the two scroll.
+                if self.drawing.take().is_some() { TouchIs::Cancel } else { TouchIs::Nothing }
+            }
+            T::FingerMoved { id, position } => {
+                if self.drawing == Some(id.0) {
+                    return TouchIs::Draw(Phase::Move, position);
+                }
+                if self.fingers.len() == 2 && self.fingers.iter().any(|f| f.0 == id.0) {
+                    let before = mid(&self.fingers);
+                    for f in self.fingers.iter_mut().filter(|f| f.0 == id.0) {
+                        f.1 = position;
+                    }
+                    let after = mid(&self.fingers);
+                    return TouchIs::Scroll(after, before.x - after.x, before.y - after.y);
+                }
+                TouchIs::Nothing
+            }
+            T::FingerLifted { id, position } => {
+                self.fingers.retain(|f| f.0 != id.0);
+                if self.drawing == Some(id.0) {
+                    self.drawing = None;
+                    return TouchIs::Draw(Phase::Up, position);
+                }
+                TouchIs::Nothing
+            }
+            T::FingerLost { id, .. } => {
+                self.fingers.retain(|f| f.0 != id.0);
+                if self.drawing == Some(id.0) {
+                    self.drawing = None;
+                    return TouchIs::Cancel;
+                }
+                TouchIs::Nothing
+            }
+        }
+    }
 }
 
 /// How near the card's side a finger starts a swipe back / forward, and how far it must come.
@@ -1377,6 +1522,26 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
         let b = layout.bounds();
         let send = |i: WebInput| self.view.input(i);
         if self.marking && self.mark(st, event, b, cursor, shell) {
+            return;
+        }
+        // (pkg2 K) A touch that marks: the stroke, or two fingers scrolling.
+        if self.touch_marks
+            && let Event::Touch(t) = event
+        {
+            let inside = matches!(t, iced::touch::Event::FingerPressed { position, .. } if b.contains(*position));
+            match st.touch.event(*t, inside) {
+                TouchIs::Draw(phase, at) => {
+                    let (x, y) = Self::at(b, at);
+                    shell.publish(wm(Msg::Draw(phase, x, y)));
+                }
+                TouchIs::Cancel => shell.publish(wm(Msg::DrawCancel)),
+                TouchIs::Scroll(at, dx, dy) => {
+                    let (x, y) = Self::at(b, at);
+                    send(WebInput::Wheel { x, y, dx, dy, mods: Mods::NONE });
+                }
+                TouchIs::Nothing => return,
+            }
+            shell.capture_event();
             return;
         }
         let held = mods(st.mods);
@@ -1885,20 +2050,37 @@ impl App {
         if self.guests.iter().any(|g| g.device == guest && g.notebook == nb && !g.write) {
             return;
         }
+        let (snap, keep) = (self.settings.web_mark_snap, self.settings.web_mark_keep);
         let Screen::Notebook(s) = &mut self.screen else { return };
         let Some(p) = s.web.as_mut().filter(|p| p.sharing.as_ref().is_some_and(|sh| sh.sharer.notebook == nb)) else { return };
-        p.guest_mark(guest, mark);
+        // A guest's stroke that ended: it snaps and is kept as the owner's settings say (pkg2 K).
+        if let Some((who, stroke)) = p.guest_mark(guest, mark)
+            && let Ok(v) = p.view.as_ref()
+            && let Some(job) = v.finish_mark(who, stroke, snap, keep)
+        {
+            super::keep_mark(job, nb.to_string(), v.url());
+        }
     }
 
     /// The pen while the web page is being marked (n0te Tablet: Windows, the iPad): a stroke that
     /// goes down on the page card is a mark (its moves and lift too). None: not the page's.
     pub(crate) fn web_pen(&mut self, e: &crate::tablet::pen::PenEvent) -> Option<Task<Message>> {
         use crate::tablet::pen::Phase as P;
+        let (snap, keep) = (self.settings.web_mark_snap, self.settings.web_mark_keep);
         let Screen::Notebook(s) = &mut self.screen else { return None };
+        let nb = s.panes.first().map(|o| o.id.clone()).unwrap_or_default();
         let p = s.web.as_mut()?;
         let m = p.marking.as_ref()?;
         let card = p.card.get();
         let at = |x: f32, y: f32| (x - card.x, y - card.y);
+        // A stroke that ended snaps to text and is kept (pkg2 K).
+        let finish = |p: &Pane, ended: Option<u32>| {
+            if let (Some(stroke), Ok(v)) = (ended, p.view.as_ref())
+                && let Some(job) = v.finish_mark(0, stroke, snap, keep)
+            {
+                super::keep_mark(job, nb.clone(), v.url());
+            }
+        };
         match e.phase {
             P::Down => {
                 let s0 = e.last()?;
@@ -1906,7 +2088,8 @@ impl App {
                     return None;
                 }
                 let (x, y) = at(s0.x, s0.y);
-                p.draw(Phase::Down, x, y);
+                let ended = p.draw(Phase::Down, x, y);
+                finish(p, ended);
             }
             P::Move | P::Up if m.drawing.drawing() => {
                 for s0 in &e.samples {
@@ -1915,7 +2098,8 @@ impl App {
                 }
                 if e.phase == P::Up {
                     let (x, y) = e.last().map_or((0.0, 0.0), |s0| at(s0.x, s0.y));
-                    p.draw(Phase::Up, x, y);
+                    let ended = p.draw(Phase::Up, x, y);
+                    finish(p, ended);
                 }
             }
             P::Cancel if m.drawing.drawing() => p.draw_cancel(),
@@ -1984,6 +2168,8 @@ impl App {
         let start = self.browser_start();
         let (engine, home) = (self.settings.web_engine, self.settings.web_home.clone());
         let guests_type = self.settings.web_guests_type;
+        // pkg2 K: marks snap to text, are kept.
+        let (snap, keep) = (self.settings.web_mark_snap, self.settings.web_mark_keep);
         let read_only = self.read_only();
         // Sharing: guests who may write would use the page (asks first, once per device).
         let writers = matches!(m, Msg::Share) && matches!(&self.screen, Screen::Notebook(s) if s.web.as_ref().zip(s.panes.first()).is_some_and(|(p, o)| crate::shared_page::writers(&self.guests, &p.invites, &o.id)));
@@ -2012,7 +2198,7 @@ impl App {
                 p.t.swipe = sw;
             }
             // (Einstellungen › Browser's own: App::on_browser.)
-            Msg::More(_) | Msg::Star | Msg::List(_) | Msg::ListTyped(_) | Msg::Unstar(_) | Msg::Forget(_) | Msg::Find(_) | Msg::FindTyped(_) | Msg::FindNext(_) | Msg::Zoom(_) | Msg::Desktop | Msg::Settings | Msg::Shortcut(_) => {}
+            Msg::More(_) | Msg::Star | Msg::List(_) | Msg::ListTyped(_) | Msg::Unstar(_) | Msg::Forget(_) | Msg::Find(_) | Msg::FindTyped(_) | Msg::FindNext(_) | Msg::Zoom(_) | Msg::Desktop | Msg::Settings | Msg::Shortcut(_) | Msg::BlockHere(_) => {}
             Msg::Edit(true) => {
                 // The address to change (nothing at the search's own page), all of it selected.
                 let url = p.url();
@@ -2097,6 +2283,10 @@ impl App {
                 }
                 // A new picture for the guests.
                 p.tick();
+                // The marks kept for the page, once it has loaded (pkg2 K).
+                if keep {
+                    p.restore_kept(&nb);
+                }
                 for u in fresh {
                     p.new_tab(&u);
                 }
@@ -2126,8 +2316,23 @@ impl App {
                     m.drawing.colour = c;
                 }
             }
-            Msg::ClearMarks => view.into_iter().for_each(|v| v.clear_marks()),
-            Msg::Draw(phase, x, y) => p.draw(phase, x, y),
+            // "Markierungen dieser Seite löschen": on the page and what is kept of it (pkg2 K).
+            Msg::ClearMarks => {
+                if let Some(v) = view {
+                    v.clear_marks();
+                    super::forget_marks(Some((&nb, &v.url())));
+                }
+            }
+            Msg::DrawCancel => p.draw_cancel(),
+            Msg::Draw(phase, x, y) => {
+                // A stroke that ended: it snaps to text and is kept (pkg2 K).
+                if let Some(stroke) = p.draw(phase, x, y)
+                    && let Ok(v) = p.view.as_ref()
+                    && let Some(job) = v.finish_mark(0, stroke, snap, keep)
+                {
+                    super::keep_mark(job, nb.clone(), v.url());
+                }
+            }
             // The owner's word on what the page asked to open.
             Msg::Outside(yes) => {
                 if let Some(o) = p.asks.pop_front()
@@ -2316,6 +2521,14 @@ impl App {
         Prefs { dark: self.settings.web_dark && theme::p().dark, desktop: self.settings.web_desktop, engine: self.settings.web_engine }
     }
 
+    /// The blocker's switches (Einstellungen › Browser, the sites it is off on) to every page
+    /// of the app; the lists are kept in n0te's cache (nowhere in tests: nothing downloaded).
+    pub(crate) fn web_block_sync(&self) {
+        let st = &self.settings;
+        let prefs = n0te_core::blocker::Prefs { ads: st.web_block_ads, cookies: st.web_block_cookies, off: st.web_block_off.clone() };
+        super::block::set_prefs(prefs, self.persist_settings.then(n0te_platform::paths::cache_dir));
+    }
+
     /// The settings changed: the open pages follow.
     pub(crate) fn web_apply_prefs(&mut self) {
         let prefs = self.web_prefs();
@@ -2452,6 +2665,7 @@ impl App {
         let mut say: Option<String> = None;
         let mut task = Task::none();
         let mut save = false;
+        let mut block = false;
         match m {
             Msg::More(at) => {
                 p.more = if p.more.is_some() { None } else { at };
@@ -2534,7 +2748,20 @@ impl App {
                     v.set_desktop(!v.desktop());
                 }
             }
+            // pkg2 K: the site's blocker on or off, the page loaded again with it.
+            Msg::BlockHere(on) => {
+                if let Some(v) = view {
+                    n0te_core::blocker::set_off(&mut self.settings.web_block_off, &v.url(), !on);
+                    save = true;
+                    block = true;
+                    v.reload();
+                    say = Some(if on { tr("Blocker auf dieser Seite an") } else { tr("Blocker auf dieser Seite aus") }.into());
+                }
+            }
             _ => {}
+        }
+        if block {
+            self.web_block_sync();
         }
         if save {
             self.save_settings();
@@ -2574,5 +2801,43 @@ mod tests {
         assert!(no_pictures(Some(Duration::from_secs(60)), false));
         // A picture came: the page.
         assert!(!no_pictures(Some(Duration::from_secs(60)), true));
+    }
+
+    // pkg2 K
+    #[test]
+    fn where_the_pen_comes_as_a_finger_a_touch_marks() {
+        // Linux in n0te Tablet: no pen backend, the pen is a touch: it marks.
+        assert!(touch_marks(false, true, false));
+        // Windows / the iPad: the pen backend hands the pen over itself; a finger scrolls.
+        assert!(!touch_marks(true, true, false));
+        // n0te Laptop: the mouse marks, a finger scrolls; "Mit dem Finger schreiben": it marks.
+        assert!(!touch_marks(false, false, false));
+        assert!(touch_marks(true, true, true) && touch_marks(false, false, true));
+    }
+
+    #[test]
+    fn one_touch_draws_a_second_gives_it_up_and_two_scroll() {
+        use iced::touch::{Event as T, Finger};
+        let p = |x: f32, y: f32| Point::new(x, y);
+        let mut t = TouchMarking::default();
+        assert_eq!(t.event(T::FingerPressed { id: Finger(1), position: p(5.0, 5.0) }, false), TouchIs::Nothing, "beside the page");
+        assert_eq!(t.event(T::FingerLifted { id: Finger(1), position: p(5.0, 5.0) }, false), TouchIs::Nothing);
+        // A stroke: down, moves, up.
+        assert_eq!(t.event(T::FingerPressed { id: Finger(2), position: p(10.0, 10.0) }, true), TouchIs::Draw(Phase::Down, p(10.0, 10.0)));
+        assert_eq!(t.event(T::FingerMoved { id: Finger(2), position: p(20.0, 10.0) }, true), TouchIs::Draw(Phase::Move, p(20.0, 10.0)));
+        assert_eq!(t.event(T::FingerLifted { id: Finger(2), position: p(30.0, 10.0) }, true), TouchIs::Draw(Phase::Up, p(30.0, 10.0)));
+        // A second finger: the stroke goes, the two scroll by their middle.
+        t.event(T::FingerPressed { id: Finger(3), position: p(100.0, 100.0) }, true);
+        assert_eq!(t.event(T::FingerPressed { id: Finger(4), position: p(200.0, 100.0) }, true), TouchIs::Cancel);
+        assert_eq!(t.event(T::FingerMoved { id: Finger(3), position: p(100.0, 60.0) }, true), TouchIs::Scroll(p(150.0, 80.0), 0.0, 20.0));
+        assert_eq!(t.event(T::FingerMoved { id: Finger(4), position: p(200.0, 60.0) }, true), TouchIs::Scroll(p(150.0, 60.0), 0.0, 20.0));
+        // One lifts: the other doesn't start drawing; both up: the next touch draws again.
+        assert_eq!(t.event(T::FingerLifted { id: Finger(3), position: p(100.0, 60.0) }, true), TouchIs::Nothing);
+        assert_eq!(t.event(T::FingerMoved { id: Finger(4), position: p(210.0, 60.0) }, true), TouchIs::Nothing);
+        assert_eq!(t.event(T::FingerLifted { id: Finger(4), position: p(210.0, 60.0) }, true), TouchIs::Nothing);
+        assert_eq!(t.event(T::FingerPressed { id: Finger(5), position: p(1.0, 1.0) }, true), TouchIs::Draw(Phase::Down, p(1.0, 1.0)));
+        // The system takes the touch: given up.
+        assert_eq!(t.event(T::FingerLost { id: Finger(5), position: p(1.0, 1.0) }, true), TouchIs::Cancel);
+        assert_eq!(t, TouchMarking::default());
     }
 }

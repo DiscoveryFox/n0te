@@ -30,9 +30,9 @@ use std::time::{Duration, Instant};
 
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
-    CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, ContentLoadingEventHandler, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, DevToolsProtocolEventReceivedEventHandler,
+    AddScriptToExecuteOnDocumentCreatedCompletedHandler, CallDevToolsProtocolMethodCompletedHandler, ClearBrowsingDataCompletedHandler, ContentLoadingEventHandler, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler, DevToolsProtocolEventReceivedEventHandler,
     DocumentTitleChangedEventHandler, DownloadStartingEventHandler, ExecuteScriptCompletedHandler, HistoryChangedEventHandler, LaunchingExternalUriSchemeEventHandler, NavigationCompletedEventHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, SourceChangedEventHandler, take_pwstr,
+    NewWindowRequestedEventHandler, PermissionRequestedEventHandler, SourceChangedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{E_POINTER, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
@@ -80,6 +80,8 @@ enum Job {
     Do(u64, Command),
     /// What pages kept in a folder goes (cookies, logins, storage, the cache).
     Clear(PathBuf),
+    /// The blocker changed: every page applies it again (pkg2 K).
+    Block,
 }
 
 struct Thread {
@@ -170,7 +172,15 @@ fn drain() {
             Job::Open { id, url, data_dir, width, height, scale, shared, private } => create(id, url, data_dir, width, height, scale, shared, private),
             Job::Do(id, c) => command(id, c),
             Job::Clear(dir) => clear_here(dir),
+            Job::Block => block::changed(),
         }
+    }
+}
+
+/// The blocker changed (web/block.rs): the pages apply it again (only once pages run here).
+pub(super) fn block_changed() {
+    if matches!(THREAD.get(), Some(Ok(_))) {
+        send(Job::Block);
     }
 }
 
@@ -406,6 +416,9 @@ fn ready(id: u64, c: ICoreWebView2Controller, url: &str) -> windows::core::Resul
             let _ = s3.SetAreBrowserAcceleratorKeysEnabled(false);
         }
         events(id, &web)?;
+        // The blocker: every request asked about, the CSS for the first page (pkg2 K).
+        block::attach(id, &web);
+        block::apply(id, &web, url, false);
         *v.web.borrow_mut() = Some(web.clone());
         *v.controller.borrow_mut() = Some(c);
         cdp(&web, "Page.enable", "{}");
@@ -449,11 +462,15 @@ unsafe fn events(id: u64, web: &ICoreWebView2) -> windows::core::Result<()> {
     // SAFETY (whole function): WebView2's calls on its thread; handlers run there too.
     unsafe {
         web.add_NavigationStarting(
-            &NavigationStartingEventHandler::create(Box::new(move |_, args| {
+            &NavigationStartingEventHandler::create(Box::new(move |wv, args| {
                 let Some(args) = args else { return Ok(()) };
                 let uri = take(|p| args.Uri(p));
                 if webshare::is_web(&uri) || webshare::page_internal(&uri) {
                     progress(id, 0.1, true);
+                    // The blocker for the new page, before it asks for anything (pkg2 K).
+                    if let Some(wv) = wv {
+                        block::navigating(id, &wv, &uri);
+                    }
                     return Ok(());
                 }
                 args.SetCancel(true)?;
@@ -489,7 +506,17 @@ unsafe fn events(id: u64, web: &ICoreWebView2) -> windows::core::Result<()> {
         web.add_SourceChanged(&SourceChangedEventHandler::create(Box::new(move |_, _| { refresh(id); Ok(()) })), &mut token)?;
         web.add_DocumentTitleChanged(&DocumentTitleChangedEventHandler::create(Box::new(move |_, _| { refresh(id); Ok(()) })), &mut token)?;
         web.add_HistoryChanged(&HistoryChangedEventHandler::create(Box::new(move |_, _| { refresh(id); Ok(()) })), &mut token)?;
-        web.add_ContentLoading(&ContentLoadingEventHandler::create(Box::new(move |_, _| { progress(id, 0.5, true); Ok(()) })), &mut token)?;
+        web.add_ContentLoading(
+            &ContentLoadingEventHandler::create(Box::new(move |wv, _| {
+                progress(id, 0.5, true);
+                // (The CSS once more, should the document have come before it was registered.)
+                if let Some(wv) = wv {
+                    block::now(&wv);
+                }
+                Ok(())
+            })),
+            &mut token,
+        )?;
         web.add_NavigationCompleted(
             &NavigationCompletedEventHandler::create(Box::new(move |wv, _| {
                 progress(id, 1.0, false);
@@ -697,6 +724,7 @@ fn command(id: u64, c: Command) {
     let Some(v) = view(id) else { return };
     if let Command::Close = c {
         VIEWS.with(|m| m.borrow_mut().remove(&id));
+        block::forget(id);
         let controller = v.controller.borrow_mut().take();
         // SAFETY: WebView2's and the window's own calls on this thread.
         unsafe {
@@ -1022,6 +1050,188 @@ fn editable(id: u64, web: &ICoreWebView2) {
     }));
     // SAFETY: WebView2's call on its thread.
     let _ = unsafe { web.ExecuteScript(&HSTRING::from(JS), &done) };
+}
+
+// --- pkg2 K: the blocker -----------------------------------------------------------------------------
+
+/// The blocker in WebView2 (web/block.rs): every request of a page is asked about
+/// (`WebResourceRequested`); a blocked one gets an empty answer (403) and is counted for the page
+/// ([`super::State::blocked`]). The CSS that hides what isn't blocked comes with every new
+/// document of the page (`AddScriptToExecuteOnDocumentCreated`, replaced when the address
+/// changes host) and once more when its content loads. The page itself is never blocked.
+mod block {
+    use super::*;
+
+    /// What a page has of the blocker: the address it is going to (its main document's
+    /// requests aren't blocked), the version and host its document script was made for, the
+    /// script's id.
+    #[derive(Default)]
+    struct Applied {
+        going: String,
+        version: u64,
+        host: String,
+        script: Option<String>,
+    }
+
+    thread_local! {
+        static APPLIED: RefCell<HashMap<u64, Applied>> = RefCell::new(HashMap::new());
+    }
+
+    fn host(url: &str) -> String {
+        url.split_once("://").map_or("", |(_, r)| r).split(['/', '?', '#']).next().unwrap_or("").rsplit('@').next().unwrap_or("").to_lowercase()
+    }
+
+    /// The rules' name of a WebView2 request kind ("" for the page's own document: decided
+    /// by the caller).
+    pub(super) fn kind_of(ctx: COREWEBVIEW2_WEB_RESOURCE_CONTEXT) -> &'static str {
+        match ctx {
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT => "sub_frame",
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_STYLESHEET => "stylesheet",
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_IMAGE => "image",
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_MEDIA => "media",
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FONT => "font",
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_SCRIPT => "script",
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_XML_HTTP_REQUEST | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_FETCH | COREWEBVIEW2_WEB_RESOURCE_CONTEXT_EVENT_SOURCE => "xmlhttprequest",
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_WEBSOCKET => "websocket",
+            COREWEBVIEW2_WEB_RESOURCE_CONTEXT_PING => "ping",
+            _ => "other",
+        }
+    }
+
+    /// Every request of page `id` is asked about from now on.
+    pub(super) fn attach(id: u64, web: &ICoreWebView2) {
+        let mut token = 0i64;
+        // SAFETY: WebView2's calls on its thread; the handler runs there too.
+        unsafe {
+            if web.AddWebResourceRequestedFilter(w!("*"), COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL).is_err() {
+                return;
+            }
+            let _ = web.add_WebResourceRequested(
+                &WebResourceRequestedEventHandler::create(Box::new(move |wv, args| {
+                    let (Some(wv), Some(args)) = (wv, args) else { return Ok(()) };
+                    let Some(a) = crate::web::block::active() else { return Ok(()) };
+                    let Some(v) = view(id) else { return Ok(()) };
+                    let mut ctx = COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL;
+                    args.ResourceContext(&mut ctx)?;
+                    let uri = take(|p| args.Request()?.Uri(p));
+                    // The page itself (where it is going) is never blocked; other documents are frames.
+                    let going = APPLIED.with(|m| m.borrow().get(&id).map(|a| a.going.clone()).unwrap_or_default());
+                    let page = lock(&v.shared).url.clone();
+                    if ctx == COREWEBVIEW2_WEB_RESOURCE_CONTEXT_DOCUMENT && (uri == going || uri == page) {
+                        return Ok(());
+                    }
+                    let page = if going.is_empty() { page } else { going };
+                    if !a.blocks(&uri, &page, kind_of(ctx)) {
+                        return Ok(());
+                    }
+                    let env = wv.cast::<ICoreWebView2_2>()?.Environment()?;
+                    let empty = env.CreateWebResourceResponse(None::<&windows::Win32::System::Com::IStream>, 403, w!("Blocked"), w!(""))?;
+                    args.SetResponse(&empty)?;
+                    let mut s = lock(&v.shared);
+                    s.blocked = Some(s.blocked.unwrap_or(0).saturating_add(1));
+                    Ok(())
+                })),
+                &mut token,
+            );
+        }
+        lock_count(id, Some(0));
+    }
+
+    fn lock_count(id: u64, n: Option<u32>) {
+        if let Some(v) = view(id) {
+            lock(&v.shared).blocked = n;
+        }
+    }
+
+    /// Page `id` starts going to `url`: its count starts again, the CSS for the new address.
+    pub(super) fn navigating(id: u64, web: &ICoreWebView2, url: &str) {
+        APPLIED.with(|m| m.borrow_mut().entry(id).or_default().going = url.to_string());
+        lock_count(id, Some(0));
+        if let Some(v) = view(id) {
+            lock(&v.shared).loads += 1;
+        }
+        apply(id, web, url, false);
+    }
+
+    /// The document script of page `id` for `url` (the same version and host again: nothing,
+    /// unless `force`, which also puts the CSS into the document there now).
+    pub(super) fn apply(id: u64, web: &ICoreWebView2, url: &str, force: bool) {
+        let active = crate::web::block::active();
+        let version = active.as_ref().map_or(0, |a| a.version);
+        let host = host(url);
+        let old = APPLIED.with(|m| {
+            let mut m = m.borrow_mut();
+            let a = m.entry(id).or_default();
+            if !force && a.version == version && a.host == host {
+                return None;
+            }
+            a.version = version;
+            a.host = host;
+            Some(a.script.take())
+        });
+        let Some(old) = old else { return };
+        // SAFETY: WebView2's calls on its thread.
+        unsafe {
+            if let Some(old) = old {
+                let _ = web.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(old));
+            }
+            let js = active.map(|a| a.cosmetic_script(url)).unwrap_or_default();
+            if js.is_empty() {
+                return;
+            }
+            let done = AddScriptToExecuteOnDocumentCreatedCompletedHandler::create(Box::new(move |hr, script| {
+                if hr.is_ok() {
+                    APPLIED.with(|m| {
+                        let mut m = m.borrow_mut();
+                        // (Replaced meanwhile, or the page closed: the script goes again.)
+                        match m.get_mut(&id).filter(|a| a.version == version) {
+                            Some(a) if a.script.is_none() => a.script = Some(script),
+                            _ => {
+                                if let Some(web) = view(id).and_then(|v| web_of(&v)) {
+                                    let _ = web.RemoveScriptToExecuteOnDocumentCreated(&HSTRING::from(script));
+                                }
+                            }
+                        }
+                    });
+                }
+                Ok(())
+            }));
+            let _ = web.AddScriptToExecuteOnDocumentCreated(&HSTRING::from(js.as_str()), &done);
+            if force {
+                let ran = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
+                let _ = web.ExecuteScript(&HSTRING::from(js), &ran);
+            }
+        }
+    }
+
+    /// The CSS into the document showing now (its content started loading).
+    pub(super) fn now(web: &ICoreWebView2) {
+        let Some(a) = crate::web::block::active() else { return };
+        // SAFETY: WebView2's calls on its thread.
+        let url = take(|p| unsafe { web.Source(p) });
+        let js = a.cosmetic_script(&url);
+        if !js.is_empty() {
+            let ran = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
+            // SAFETY: as above.
+            let _ = unsafe { web.ExecuteScript(&HSTRING::from(js), &ran) };
+        }
+    }
+
+    /// The blocker changed: every page anew.
+    pub(super) fn changed() {
+        let views: Vec<(u64, Rc<View>)> = VIEWS.with(|m| m.borrow().iter().map(|(k, v)| (*k, v.clone())).collect());
+        for (id, v) in views {
+            if let Some(web) = web_of(&v) {
+                // SAFETY: WebView2's call on its thread.
+                let url = take(|p| unsafe { web.Source(p) });
+                apply(id, &web, &url, true);
+            }
+        }
+    }
+
+    pub(super) fn forget(id: u64) {
+        APPLIED.with(|m| m.borrow_mut().remove(&id));
+    }
 }
 
 #[cfg(test)]

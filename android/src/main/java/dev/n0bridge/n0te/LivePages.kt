@@ -114,6 +114,10 @@ class LivePages(private val context: Context, private val view: NotebookView) : 
         /** When the page was last touched (a download or a mail link counts as asked for then). */
         var touchedAt = 0L
 
+        /** pkg2 K: the page's address as the blocker sees it, the CSS that hides what it hides (made once per page). */
+        @Volatile private var page = url
+        private var cosmeticFor = "" to ""
+
         @SuppressLint("SetJavaScriptEnabled")
         val web: WebView = object : WebView(context) {
             override fun onDraw(canvas: Canvas) {
@@ -144,9 +148,12 @@ class LivePages(private val context: Context, private val view: NotebookView) : 
                     if (WebLinks.goesOutside(u) && request.hasGesture()) outside(request.url)
                     return true
                 }
-                override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) { loading = true }
-                override fun onPageCommitVisible(view: WebView, url: String?) { shown = true; this@LivePages.view.invalidate() }
+                override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) { loading = true; url?.let { page = it }; hide(view) }
+                // pkg2 K: the browser's blocker here too (requests asked about on WebView's threads; what it hides).
+                override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? = WebBlock.intercept(request, page) {}
+                override fun onPageCommitVisible(view: WebView, url: String?) { shown = true; this@LivePages.view.invalidate(); hide(view) }
                 override fun onPageFinished(view: WebView, url: String?) {
+                    hide(view)
                     loading = false
                     shown = true
                     history(view)
@@ -161,7 +168,14 @@ class LivePages(private val context: Context, private val view: NotebookView) : 
             setDownloadListener { u, _, _, _, _ ->
                 if (WebLinks.isWeb(u) && WebLinks.recentlyTouched(touchedAt, SystemClock.uptimeMillis())) outside(android.net.Uri.parse(u))
             }
+            WebBlock.wanted(context)
             loadUrl(this@Live.url)
+        }
+
+        private fun hide(v: WebView) {
+            val p = page
+            val js = if (cosmeticFor.first == p) cosmeticFor.second else WebBlock.cosmetic(p).also { cosmeticFor = p to it }
+            if (js.isNotEmpty()) v.evaluateJavascript(js, null)
         }
 
         private fun history(v: WebView) {

@@ -644,6 +644,35 @@ pub struct PagePic {
     pub background: Background,
     pub spacing: f32,
     pub ink: [mesh::Cache; 3],
+    /// Its pictures, small (a live web page's picture first, under the rest): pkg2 K.
+    pub images: Vec<PicImage>,
+}
+
+/// A picture on a page's small picture: the image, where it lies (page points), its turn
+/// (radians).
+#[derive(Debug, Clone)]
+pub struct PicImage {
+    pub handle: iced::advanced::image::Handle,
+    pub rect: Rectangle,
+    pub angle: f32,
+}
+
+/// How wide a picture on a page's small picture is kept at most (px).
+const PIC_IMAGE_PX: u32 = 480;
+
+/// A page's pictures (a live web page's first), each made small; ones that can't be read are
+/// left out.
+fn pictures_of(lib: &Library, sheet: &n0te_core::sheet::Sheet) -> Vec<PicImage> {
+    sheet
+        .images_with_web()
+        .into_iter()
+        .take(24)
+        .filter_map(|im| {
+            let bytes = lib.blob(&im.blob).ok()?;
+            let (rgba, w, h) = crate::images::small(&bytes, PIC_IMAGE_PX)?;
+            Some(PicImage { handle: iced::advanced::image::Handle::from_rgba(w, h, rgba), rect: Rectangle::new(Point::new(im.x, im.y), Size::new(im.w, im.h)), angle: im.angle })
+        })
+        .collect()
 }
 
 /// A page written on lately ("Zuletzt bearbeitet").
@@ -757,7 +786,9 @@ fn picture(lib: &Library, notebook: &str, sheet: &str, spec: &SheetSpec) -> Opti
     let s = lib.load_sheet(notebook, sheet).ok()?;
     let strokes = s.strokes();
     let plots: Vec<(n0te_core::ink::Brush, Vec<n0te_core::ink::InkPoint>)> = s.plots().iter().flat_map(n0te_core::plot::render_turned).collect();
-    if strokes.is_empty() && plots.is_empty() {
+    // Pictures too (a whole web page as pages, screenshots, a live web page's picture): pkg2 K.
+    let images = pictures_of(lib, &s);
+    if strokes.is_empty() && plots.is_empty() && images.is_empty() {
         return None;
     }
     // About half a pixel at the size the pictures show.
@@ -770,6 +801,7 @@ fn picture(lib: &Library, notebook: &str, sheet: &str, spec: &SheetSpec) -> Opti
         background: spec.background,
         spacing: spec.spacing,
         ink: [mesh::Cache::new(meshes.clone()), mesh::Cache::new(meshes.clone()), mesh::Cache::new(meshes)],
+        images,
     })
 }
 
@@ -853,6 +885,16 @@ impl<M> Widget<M, Theme, Renderer> for Picture<'_> {
                 _ => {}
             }
         });
+        // Its pictures, under the ink (pkg2 K).
+        if !pic.images.is_empty() {
+            use iced::advanced::image::{FilterMethod, Image, Renderer as _};
+            renderer.with_layer(clip, |r| {
+                for im in &pic.images {
+                    let at = Rectangle::new(Point::new(origin.x + im.rect.x * k, origin.y + im.rect.y * k), Size::new(im.rect.width * k, im.rect.height * k));
+                    r.draw_image(Image::new(im.handle.clone()).filter_method(FilterMethod::Linear).rotation(iced::Radians(im.angle)), at, clip);
+                }
+            });
+        }
         let ink = pic.ink[self.site as usize].clone();
         renderer.with_layer(clip, |r| {
             r.with_translation(Vector::new(origin.x, origin.y), |r| {

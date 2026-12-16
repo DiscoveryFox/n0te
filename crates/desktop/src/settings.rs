@@ -140,6 +140,17 @@ pub struct Settings {
     pub video_quality: n0te_core::ytdlp::Quality,
     /// The notice before the first download was read (once per device).
     pub video_notice: bool,
+    // pkg2 K: the blocker, marking
+    /// "Werbung und Tracker blockieren", "Cookie-Banner ausblenden" (core `blocker`; on by
+    /// default: what people want from a browser, the lists come straight from their authors).
+    pub web_block_ads: bool,
+    pub web_block_cookies: bool,
+    /// The hosts with the blocker off ("Blocker auf dieser Seite").
+    pub web_block_off: Vec<String>,
+    /// "Marker rastet auf Text ein": the marker over text highlights the words it crosses.
+    pub web_mark_snap: bool,
+    /// "Markierungen merken": a page's marks come back when it is opened again (this device).
+    pub web_mark_keep: bool,
 }
 
 /// How far a jump zooms in unless set otherwise ([`Settings::jump_zoom`]).
@@ -236,6 +247,11 @@ impl Default for Settings {
             web_cards: true,
             video_quality: n0te_core::ytdlp::Quality::P720,
             video_notice: false,
+            web_block_ads: true,
+            web_block_cookies: true,
+            web_block_off: Vec::new(),
+            web_mark_snap: true,
+            web_mark_keep: true,
         }
     }
 }
@@ -337,6 +353,12 @@ impl Settings {
                 // pkg2 D
                 "video_quality" => s.video_quality = n0te_core::ytdlp::Quality::from_key(v),
                 "video_notice" => s.video_notice = v == "1",
+                // pkg2 K
+                "web_block_ads" => s.web_block_ads = v != "0",
+                "web_block_cookies" => s.web_block_cookies = v != "0",
+                "web_block_off" => s.web_block_off = n0te_core::blocker::off_parse(v),
+                "web_mark_snap" => s.web_mark_snap = v != "0",
+                "web_mark_keep" => s.web_mark_keep = v != "0",
                 _ => {}
             }
         }
@@ -450,6 +472,13 @@ impl Settings {
             b::history_text(&self.web_history),
             b::bookmarks_text(&self.web_bookmarks),
             b::zooms_text(&self.web_zoom),
+        ) + &format!(
+            "web_block_ads={}\nweb_block_cookies={}\nweb_block_off={}\nweb_mark_snap={}\nweb_mark_keep={}\n",
+            u8::from(self.web_block_ads),
+            u8::from(self.web_block_cookies),
+            n0te_core::blocker::off_text(&self.web_block_off),
+            u8::from(self.web_mark_snap),
+            u8::from(self.web_mark_keep),
         )
     }
 
@@ -641,5 +670,21 @@ mod tests {
         assert_eq!(Settings::parse(&s.text()), s);
         assert!(Settings::default().momentum);
         assert_eq!(Settings::parse("new_w=1\n").new_w, n0te_core::format::MIN_PT, "clamped");
+    }
+
+    // pkg2 K
+    #[test]
+    fn the_blocker_and_marking_settings_survive_a_save() {
+        let d = Settings::default();
+        assert!(d.web_block_ads && d.web_block_cookies && d.web_block_off.is_empty() && d.web_mark_snap && d.web_mark_keep, "on by default");
+        let mut s = Settings { web_block_ads: false, web_block_cookies: false, web_mark_snap: false, web_mark_keep: false, ..Settings::default() };
+        n0te_core::blocker::set_off(&mut s.web_block_off, "https://www.moodle.uni.de/course", true);
+        n0te_core::blocker::set_off(&mut s.web_block_off, "https://news.de/", true);
+        let back = Settings::parse(&s.text());
+        assert_eq!(back, s);
+        assert_eq!(back.web_block_off, vec!["news.de".to_string(), "moodle.uni.de".to_string()]);
+        // An old file: everything on.
+        let old = Settings::parse("web_engine=google\n");
+        assert!(old.web_block_ads && old.web_block_cookies && old.web_mark_snap && old.web_mark_keep);
     }
 }

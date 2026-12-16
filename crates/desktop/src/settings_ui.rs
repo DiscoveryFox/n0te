@@ -101,6 +101,9 @@ pub struct Page {
 pub enum WebClear {
     History,
     Cookies,
+    // pkg2 K
+    /// "Alle gemerkten Markierungen löschen".
+    Marks,
 }
 
 /// The settings screen's own messages (the settings themselves use the app's messages).
@@ -148,6 +151,13 @@ pub enum Msg {
     // pkg2 Q
     WebSources(bool),
     WebCards(bool),
+    // pkg2 K: the blocker, marking
+    WebBlockAds(bool),
+    WebBlockCookies(bool),
+    /// "Alle wieder blockieren": no site keeps the blocker off.
+    WebBlockEverywhere,
+    WebMarkSnap(bool),
+    WebMarkKeep(bool),
 }
 
 /// The scrolling column of the open section.
@@ -286,6 +296,21 @@ fn web_update(app: &mut App, m: Msg) -> Task<Message> {
             crate::settings::WEB_SOURCES.store(on, std::sync::atomic::Ordering::Relaxed);
         }
         Msg::WebCards(on) => app.settings.web_cards = on,
+        // pkg2 K
+        Msg::WebBlockAds(on) => {
+            app.settings.web_block_ads = on;
+            app.web_block_sync();
+        }
+        Msg::WebBlockCookies(on) => {
+            app.settings.web_block_cookies = on;
+            app.web_block_sync();
+        }
+        Msg::WebBlockEverywhere => {
+            app.settings.web_block_off.clear();
+            app.web_block_sync();
+        }
+        Msg::WebMarkSnap(on) => app.settings.web_mark_snap = on,
+        Msg::WebMarkKeep(on) => app.settings.web_mark_keep = on,
         Msg::WebClear(what) => {
             app.settings_page.web_clear = what;
             return Task::none();
@@ -304,6 +329,10 @@ fn web_update(app: &mut App, m: Msg) -> Task<Message> {
                 WebClear::Cookies => {
                     crate::web::clear_data(app.persist_settings.then(crate::web::data_dir));
                     app.say(tr("Cookies und Anmeldungen gelöscht").to_string());
+                }
+                WebClear::Marks => {
+                    crate::web::forget_marks(None);
+                    app.say(tr("Gemerkte Markierungen gelöscht").to_string());
                 }
             }
         }
@@ -757,6 +786,9 @@ fn browser(app: &App) -> Vec<Element<'_, Message>> {
             ],
         ),
         card(tr("Daten"), Some(tr("Lesezeichen und Zoom bleiben")), data),
+        // pkg2 K
+        blocker_card(app),
+        marks_card(app),
     ]
     .into_iter()
     .chain(pkg2t_cards(app))
@@ -797,11 +829,46 @@ fn pkg2t_cards(app: &App) -> Vec<Element<'_, Message>> {
     ]
 }
 
+/// Einstellungen › Browser › Markieren (pkg2 K): the marker snaps to text, marks are kept.
+fn marks_card(app: &App) -> Element<'_, Message> {
+    let st = &app.settings;
+    let col = column![
+        toggle(tr("Marker rastet auf Text ein"), Some(tr("Über Text markiert der Marker sauber die Wörter, die er überstreicht")), st.web_mark_snap, msg(Msg::WebMarkSnap(!st.web_mark_snap))),
+        toggle(tr("Markierungen merken"), Some(tr("Die Markierungen einer Seite kommen wieder, wenn du sie im selben Notizbuch wieder öffnest (auf diesem Gerät)")), st.web_mark_keep, msg(Msg::WebMarkKeep(!st.web_mark_keep))),
+        button(text(tr("Alle gemerkten Markierungen löschen")).size(15).color(p().text)).padding([11, 16]).width(Length::Fill).on_press(msg(Msg::WebClear(Some(WebClear::Marks)))).style(ui::item_style(false)),
+    ];
+    card(tr("Markieren"), None, col)
+}
+
+/// Einstellungen › Browser › Werbung & Cookie-Banner (pkg2 K): the blocker's switches, the
+/// lists it has, the sites it is off on.
+fn blocker_card(app: &App) -> Element<'_, Message> {
+    let st = &app.settings;
+    let lists = crate::web::block::active().map(|a| a.blocker.lists.clone()).unwrap_or_default();
+    let have = if lists.is_empty() { tr("Noch keine Liste geladen: bis dahin eine kleine eigene. Geladen wird, sobald eine Webseite offen ist.").to_string() } else { trf("Geladen: {}", &[&lists.join(", ")]) };
+    let mut col = column![
+        toggle(tr("Werbung und Tracker blockieren"), Some(tr("EasyList, EasyList Germany und EasyPrivacy, von easylist.to")), st.web_block_ads, msg(Msg::WebBlockAds(!st.web_block_ads))),
+        toggle(tr("Cookie-Banner ausblenden"), Some(tr("EasyList Cookie, von secure.fanboy.co.nz: Einwilligungsfenster verschwinden, die Seite scrollt wieder")), st.web_block_cookies, msg(Msg::WebBlockCookies(!st.web_block_cookies))),
+        container(text(have).size(12).color(p().muted)).padding([2, 16]),
+    ];
+    if !st.web_block_off.is_empty() {
+        col = col.push(
+            button(row![text(trf("Aus auf {} Seiten", &[&st.web_block_off.len()])).size(15).color(p().text).width(Length::Fill), text(tr("Alle wieder blockieren")).size(12).color(p().accent)].align_y(Alignment::Center))
+                .padding([11, 16])
+                .width(Length::Fill)
+                .on_press(msg(Msg::WebBlockEverywhere))
+                .style(ui::item_style(false)),
+        );
+    }
+    card(tr("Werbung & Cookie-Banner"), Some(tr("Die Filterlisten lädt jedes Gerät selbst von ihren Autoren und erneuert sie wöchentlich, kein n0te-Server. Werbung in Videos (YouTube) bleibt oft.")), col)
+}
+
 /// "Verlauf löschen?" / "Cookies & Anmeldungen löschen?" before it goes.
 fn web_clear_dialog<'a>(what: WebClear) -> Element<'a, Message> {
     let (title, body) = match what {
         WebClear::History => (tr("Verlauf löschen?"), tr("Die Liste der besuchten Seiten auf diesem Gerät geht. Lesezeichen bleiben.")),
         WebClear::Cookies => (tr("Cookies & Anmeldungen löschen?"), tr("Webseiten melden dich ab und vergessen, was sie auf diesem Gerät gespeichert haben.")),
+        WebClear::Marks => (tr("Gemerkte Markierungen löschen?"), tr("Die Markierungen aller Webseiten in allen Notizbüchern auf diesem Gerät gehen. Was gerade auf einer Seite markiert ist, bleibt bis zum Neuladen.")),
     };
     ui::dialog(
         440.0,

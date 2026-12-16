@@ -37,6 +37,8 @@ mod toolbar;
 pub mod sync;
 mod webnotes;
 mod webmark;
+// pkg2 K
+mod blocker;
 mod webshare;
 mod webpage;
 mod websource;
