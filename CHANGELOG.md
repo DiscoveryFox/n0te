@@ -6,6 +6,96 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [0.51.0] - 2026-12-16
+
+The browser for studying and teaching: take things from the web into the notebook with their
+source, read articles calmly, have them read aloud, look words up, keep tabs per notebook, and
+take notes on videos — a video keeps playing beside your notes, and what you write remembers
+the moment.
+
+### Added
+
+- Video notes: a video keeps playing in a mini player beside your notes (from the browser, as a
+  video page via "+ → Video", or a video file of your own). Timestamps (▶ 12:34) and stills lead
+  back to the moment. What you write while watching remembers the video time ("Zur Videostelle",
+  "Mit Video abspielen"). Transcript, chapters, important marks, repeat a part (A–B), collect
+  slides, watch together ("Gemeinsam schauen": play, pause and position for everyone; guests
+  steer only when you let them). Search finds what was said. Keys on the laptop: Alt+K, Alt+J/L,
+  Alt+, / Alt+., Alt+T, Alt+S, Alt+W. PDF export: stills with links to the moment, the video
+  attached, or playable in Adobe Acrobat. Einstellungen › Browser › Videos (e.g. pause while
+  writing).
+- "Video herunterladen" in the browser's ⋮ (laptop, Windows, Android tablet): keep videos
+  offline, pick a quality (360p to best, sound only), subtitles and chapters included. The tools
+  (yt-dlp, QuickJS, FFmpeg where needed) come straight from their makers on GitHub when asked,
+  are checked and kept up to date; nothing goes through a n0te server. Einstellungen › Browser:
+  the tools, the starting quality and "Videos abgleichen und sichern" (all, none, only chosen
+  videos — for your devices and the cloud; the cloud takes video files up to 256 MB). A
+  finished download goes "In dieses Notizbuch" to its page's video (with chapters and
+  transcript), then as a video page or in the mini player; "Video herunterladen …" is also in
+  the video panel's tools. A notice before the first download says what may be downloaded.
+  (Not on the iPad: videos come there through syncing.)
+- From the browser into the notebook with its source: select text → "Ins Notizbuch" makes a
+  quote (on a text page at the end of its text, the source under it); hold or right-click a
+  picture → "Bild ins Notizbuch" in full size; links become cards with title, description and
+  picture (switch); drag pictures, links and text from the page onto a notebook page. A small source line (title, address, date) sits under what came from the web
+  (switch; the source is always kept, also in the PDF). "Quellen …" in Exportieren & teilen
+  lists a notebook's sources, to copy or insert as a page. The text of inserted web pages is
+  found by the notebook search.
+- Reader view (the book in the address bar, Ctrl+Alt+R): articles calm and clean in n0te's fonts
+  and colours; "Aa" for size, font, width and colours; "Ganze Seite als Seiten" makes clean
+  pages of it.
+- Read aloud ("Vorlesen" in ⋮ or the selection): the article, the page or the selection,
+  sentence by sentence highlighted, with speed and voice.
+- Look up ("Nachschlagen"): a card with Wiktionary and Wikipedia, asked directly from the device.
+  Translate on the Android tablet (ML Kit on the device, after a one-time language pack): a
+  selection, or the whole page with "Original" to go back.
+- Ad, tracker and cookie-banner blocker (Einstellungen › Browser): the filter lists come straight
+  from their authors (easylist.to, secure.fanboy.co.nz), refreshed weekly; switch it off per site
+  in ⋮ ("12 blockiert" where the engine can count).
+- Marking grows up (both switches in Einstellungen › Browser): the marker snaps to the words it
+  crosses, and marks come back when a page is opened again (kept per notebook on the device).
+- Schnellzugriff: pinned sites as tiles in a new tab and first in the suggestions — everywhere,
+  only in a folder (with its subfolders) or only in one notebook.
+- A notebook's own tabs: ⋮ → "Tab ins Notizbuch"; they come back with the notebook, also on the
+  other device, beside the general tabs.
+- Tab overview (the tab count, Ctrl+Shift+A) with pictures and "Zuletzt geschlossen"; reopen a
+  closed tab with Ctrl+Shift+T.
+- Private tabs (⋮, Ctrl+Shift+N): no history, nothing kept after closing.
+- Downloads: files from web pages go to the Downloads folder; ⋮ → Downloads lists them. A PDF
+  link also offers "Speichern".
+- "Aus n0te" in upload fields: when a web page (e.g. Moodle) asks for a file, hand it pages of a
+  notebook as a PDF (picked with the preview) or the page in view as a picture.
+- Bookmarks, history, Schnellzugriff and notebook tabs sync between your own devices (never to
+  guests); two switches in Einstellungen › Browser.
+- Tablet: swipe from the page's edge for back and forward; pull down at the top to reload.
+- Rename the laptop: Einstellungen › Geräte › "Name dieses Geräts" (the tablet and the iPad see
+  the new name at once).
+
+### Changed
+
+- The browser bar keeps room for the address: "Teilen", "Im Browser öffnen" and "Seiten
+  tauschen" are in ⋮ now.
+- n0te-sync sends big files (videos) piece by piece from disk instead of whole in memory.
+
+### Fixed
+
+- "Zuletzt bearbeitet" in the library shows pictures, whole web pages and live pages instead of
+  blank cards.
+- n0te Tablet on Linux: the pen marks web pages (it arrives as a finger there; two fingers
+  scroll).
+- Windows: Ctrl+click, the middle button and links that open a new window open exactly one tab.
+- iPad: PDFs and downloads from the browser keep the page's sign-in.
+
+### Known issues
+
+- Translating works on the Android tablet only (n0te Laptop/Tablet and the iPad show it greyed
+  out).
+- Linux: playing videos needs the system's GStreamer codecs (e.g. `gst-plugins-good`,
+  `gst-libav`); without them the player stays empty.
+- Passwords: n0te Laptop/Tablet and the iPad can't fill them in from a password manager (copy
+  and paste); the Android tablet's autofill works.
+- Windows: the mini player updates its picture only a few times a second.
+
 ## [0.50.1] - 2026-12-15
 
 Room for the address.

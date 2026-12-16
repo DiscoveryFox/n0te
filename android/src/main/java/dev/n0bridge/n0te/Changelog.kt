@@ -11,6 +11,20 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("0.51.0", "16. Dez. 2026", "Lernen und Lehren mit dem Browser", listOf(
+            "Video-Notizen: Ein Video läuft im Mini-Player neben den Notizen weiter (aus dem Browser, als Video-Seite über „+ → Video“ oder als eigene Videodatei). Zeitmarken (▶ 12:34) und Standbilder führen zurück an die Stelle; was du beim Schauen schreibst, merkt sich die Videozeit („Zur Videostelle“, „Mit Video abspielen“)",
+            "Im Videobereich: Transkript, Kapitel, Wichtig-Marken, Stelle wiederholen, Folien sammeln und Gemeinsam schauen; die Suche findet, was gesagt wurde; PDF-Export mit Links, als Anhang oder in Acrobat abspielbar",
+            "„Video herunterladen“ im ⋮ des Browsers: offline speichern, Qualität wählen, mit Untertiteln und Kapiteln – „In dieses Notizbuch“ legt es zum Video der Seite. Die Werkzeuge kommen direkt von ihren Machern auf GitHub. Einstellungen › Browser: „Videos abgleichen und sichern“ (alle, keine, nur ausgewählte)",
+            "Aus dem Browser ins Notizbuch mit Quelle: Text markieren → „Ins Notizbuch“ als Zitat (auf Textseiten ans Ende), Bilder in voller Größe, Links als Karten, Ziehen und Ablegen; „Quellen …“ in Exportieren & teilen; der Text eingefügter Webseiten ist durchsuchbar",
+            "Leseansicht (Buch in der Adressleiste): Artikel ruhig in n0tes Schrift und Farben, „Aa“ für Größe, Schrift, Breite und Farben",
+            "Vorlesen (Seite oder Auswahl, Satz für Satz markiert), Nachschlagen in Wikipedia und Wiktionary direkt vom Gerät, Übersetzen auf dem Tablet (nach einmaligem Sprachpaket)",
+            "Werbe-, Tracker- und Cookie-Banner-Blocker (Listen direkt von ihren Autoren), pro Seite abschaltbar; der Marker rastet auf Text ein und Markierungen kommen beim Wiederöffnen zurück",
+            "Schnellzugriff (überall, pro Ordner oder Notizbuch), Tabs eines Notizbuchs, Tab-Übersicht mit „Zuletzt geschlossen“, private Tabs, Downloads, „Aus n0te“ in Upload-Feldern (Seiten als PDF, z. B. für Moodle), Wischen vom Rand zurück/vor, Ziehen zum Neuladen",
+            "Lesezeichen, Verlauf und Schnellzugriff gleichen sich zwischen deinen Geräten ab (nie mit Gästen)",
+            "Den Laptop umbenennen: Einstellungen › Geräte › „Name dieses Geräts“",
+            "„Teilen“, „Im Browser öffnen“ und „Seiten tauschen“ sind jetzt im ⋮ – die Adresse hat wieder Platz",
+            "Behoben: „Zuletzt bearbeitet“ zeigt Bilder und Live-Seiten statt leerer Karten",
+        )),
         Entry("0.50.1", "15. Dez. 2026", "Platz für die Adresse", listOf(
             "Adresse antippen: das Feld wächst über die ganze Browser-Leiste, die Knöpfe gleiten zur Seite und kommen beim Schließen zurück – der Platzhalter und lange Adressen sind ganz zu lesen",
         )),
