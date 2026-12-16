@@ -147,7 +147,7 @@ object SyncHub : SyncListener {
             val r = runCatching { SyncEngine.start(N0te.root.path, Settings.displayName.also { startedName = it }, this) }
             N0te.main.post {
                 starting = false
-                r.onSuccess { engine = it; startError = null; attempts = 0; refreshDevices(); refreshGuests(); told = null; tellOpen(); N0te.io.execute { runCatching { it.setShareView(Settings.shareView) } }; PersonName.apply(); watchNetwork(it) }
+                r.onSuccess { engine = it; startError = null; attempts = 0; refreshDevices(); refreshGuests(); told = null; tellOpen(); N0te.io.execute { runCatching { it.setShareView(Settings.shareView) } }; PersonName.apply(); watchNetwork(it); Browser.pushNow() }
                     .onFailure { e ->
                         Log.w(N0te.TAG, "sync engine: ${e.message}")
                         startError = e.message ?: e.toString()
@@ -267,6 +267,8 @@ object SyncHub : SyncListener {
                 is FfiSyncEvent.WebShare -> webShares = if (event.on) webShares + (event.notebook to event) else webShares - event.notebook
                 // The cloud's state (accounts, a backup done, a sign-in finished): the settings ask again.
                 is FfiSyncEvent.CloudChanged -> CloudUi.refresh()
+                // The browser's lists from an own device (pkg2 T): merged into this tablet's.
+                is FfiSyncEvent.Browser -> Browser.take(event.data)
                 // Someone renamed (an own device, a guest, an owner): the lists show it at once.
                 is FfiSyncEvent.NamesChanged -> { refreshDevices(); refreshGuests() }
                 // "Auf dem Tablet daneben öffnen" from the laptop: that page beside what is open (else the notebook at that page).

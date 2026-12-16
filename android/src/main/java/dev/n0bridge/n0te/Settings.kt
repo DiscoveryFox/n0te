@@ -95,6 +95,18 @@ object Settings {
     val webBookmarks get() = str("web_bookmarks", "")
     val webZoom get() = str("web_zoom", "")
     val webTabs get() = str("web_tabs", "")
+    // pkg2 T: Schnellzugriff, the notebooks' own tabs, the lists between own devices, downloads (Browser.kt)
+    /** Schnellzugriff tiles with their scopes (core `quick` text). */
+    val webQuick get() = str("web_quick", "")
+    /** Each notebook's own tabs (core `webtabs` text). */
+    val webNbTabs get() = str("web_nb_tabs", "")
+    /** When bookmarks came, deletions, when the history was cleared (core `websync::Ledger` JSON). */
+    val webLedger get() = str("web_ledger", "")
+    /** "Lesezeichen abgleichen" (also Schnellzugriff and notebook tabs) / "Verlauf abgleichen" with own devices. */
+    val webSyncMarks get() = b("web_sync_marks", true)
+    val webSyncHistory get() = b("web_sync_history", true)
+    /** Downloads finished (core `webfiles` text). */
+    val webDownloads get() = str("web_downloads", "")
     /**
      * What the pen's button 1 does while held (see [PenButtons]): "erase" (default), "mark" (the
      * marker), "select" (the lasso), "laser" or "none". Before it was only erase yes/no, and

@@ -262,6 +262,13 @@ class NotebookActivity : ComponentActivity() {
         p.importPdfUri(uri)
     }
 
+    /** A page's file field: the file chosen in the system's picker goes to the page (pkg2 T). */
+    private val pickForPage = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { r ->
+        val a = webFileAsk ?: return@registerForActivityResult
+        webFileAsk = null
+        a.answer(android.webkit.WebChromeClient.FileChooserParams.parseResult(r.resultCode, r.data))
+    }
+
     /** The notebook as a `.n0te` file where the system's save dialog said (the pane that asked for it). */
     private val saveBundle = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.CreateDocument(NotebookFile.MIME)) { uri ->
         val p = pickFor?.takeIf { it in panes } ?: active ?: return@registerForActivityResult
@@ -688,6 +695,15 @@ class NotebookActivity : ComponentActivity() {
         w.applyPrefs(webDarkNow(), Settings.webDesktop)
         w.onEmpty = { closeWeb() }
         w.onPdf = { a -> webInto.ask(a) }
+        // pkg2 T: the notebook's own tabs, a page's file field ("Aus n0te"), downloads.
+        w.notebook = panes.firstOrNull()?.nbId ?: ""
+        w.onFileAsk = { a ->
+            webFileAsk?.answer(null)
+            // Shared: a guest may have pressed it; nothing goes out of n0te then.
+            if (w.sharer != null) a.answer(null) else webFileAsk = a
+            true
+        }
+        w.onDownload = { a -> downloadFile(a) }
         w.slot = 1
         w.background(Ui.Black.toArgb())
         // Off to the side until the slide moves it in (no flash of it in place first).
@@ -700,6 +716,10 @@ class NotebookActivity : ComponentActivity() {
     /** Closes the web page beside the notebook: it slides out, then goes ([dropWeb]). */
     private fun closeWeb() {
         val w = web ?: return
+        // Its tabs, newest first among "Zuletzt geschlossen" (never private ones), pkg2 T.
+        w.tabs.toList().forEach { Browser.closedTab(it.url, it.title, if (it.nb) w.notebook else "", it.private) }
+        webOverview = false; webDownloadsOpen = false
+        webFileAsk?.answer(null); webFileAsk = null
         webSnip = false
         webTools = false
         webEditing = null
@@ -819,16 +839,50 @@ class NotebookActivity : ComponentActivity() {
         if (w != null && !w.closing) {
             if (w.newTab(start) == null) return from.flash("Höchstens ${WebPane.MAX_TABS} Tabs")
         } else {
-            // "Tabs wiederherstellen": the tabs of last time, the one shown then shown.
+            // The notebook's own tabs and ("Tabs wiederherstellen") the general ones of last time,
+            // the one shown then shown (pkg2 T).
             val (tabs, at) = Browser.keptTabs()
-            if (Settings.webRestore && tabs.isNotEmpty() && w == null) {
-                openWeb(from, tabs[0])
-                web?.let { p -> tabs.drop(1).forEach { p.newTab(it) }; p.tabs.getOrNull(at)?.let { p.show(it) } }
+            val general = if (Settings.webRestore) tabs else emptyList()
+            val mine = Browser.nbTabs(panes.firstOrNull()?.nbId ?: "")
+            val all = general.map { it to false } + (mine?.urls ?: emptyList()).map { it to true }
+            if (all.isNotEmpty() && w == null) {
+                openWeb(from, all[0].first)
+                web?.let { p ->
+                    p.current.nb = all[0].second
+                    all.drop(1).take(WebPane.MAX_TABS - 1).forEach { (u, nb) -> p.newTab(u, nb, false) }
+                    val shown = when {
+                        mine != null && mine.shown >= 0 -> general.size + mine.shown
+                        general.isNotEmpty() -> at.coerceAtMost(general.size - 1)
+                        else -> general.size
+                    }
+                    p.tabs.getOrNull(shown)?.let { p.show(it) }
+                }
                 return
             }
             openWeb(from, start)
         }
         webEditing = androidx.compose.ui.text.input.TextFieldValue("")
+    }
+
+    /** A Schnellzugriff tile held: its dialog (pkg2 T). */
+    private fun editTile(key: String) {
+        val q = Browser.quickAll().firstOrNull { it.key == key } ?: return
+        webEditing = null
+        webQuick = QuickEditState(key, q.url, q.title, q.scope)
+    }
+
+    /** The Schnellzugriff dialog's "Speichern" / "Entfernen" (pkg2 T). */
+    private fun quickDone(q: QuickEditState, remove: Boolean) {
+        webQuick = null
+        val title = webNb().second
+        val label = when { q.scope.startsWith("n:") -> title; q.scope.startsWith("f:") -> q.scope.substringAfterLast('/'); else -> "" }
+        val k = q.key
+        when {
+            remove && k != null -> { Browser.unpin(k); act.flash("Aus dem Schnellzugriff genommen") }
+            k != null -> act.flash(if (Browser.editTile(k, q.name, q.scope, label)) "Schnellzugriff gespeichert" else "Dort ist die Seite schon im Schnellzugriff")
+            else -> act.flash(if (Browser.pin(q.url, q.name, q.scope, label)) "Im Schnellzugriff" else "Höchstens 60 im Schnellzugriff")
+        }
+        webMarks++
     }
 
     /** The address bar's Enter (or a page picked): the address, or a search for what was typed (the engine chosen). */
@@ -850,6 +904,67 @@ class NotebookActivity : ComponentActivity() {
     /** Counts changes to the bookmarks and the history (what shows them redraws). */
     private var webMarks by mutableIntStateOf(0)
 
+    // pkg2 T: the tab overview, Schnellzugriff, downloads, a page's file field
+    private var webOverview by mutableStateOf(false)
+    private var webQuick by mutableStateOf<QuickEditState?>(null)
+    private var webDownloadsOpen by mutableStateOf(false)
+    private var webFileAsk by mutableStateOf<FileAsk?>(null)
+
+    /** The notebook beside the browser: its id, title, library folder. */
+    private fun webNb(): Triple<String, String, String> {
+        val p = panes.firstOrNull() ?: return Triple("", "", "")
+        return Triple(p.nbId, p.title, runCatching { p.model?.nb?.folder() }.getOrNull() ?: "")
+    }
+
+    /** A new private tab (its own WebView profile), the address bar ready. */
+    private fun newPrivate(w: WebPane) {
+        webOverview = false
+        if (w.newTab(Browser.start(), false, true) != null) {
+            webEditing = androidx.compose.ui.text.input.TextFieldValue("")
+            act.flash("Privater Tab: kein Verlauf, nichts bleibt nach dem Schließen")
+        } else act.flash(if (PrivateWeb.supported()) "Höchstens ${WebPane.MAX_TABS} Tabs" else "Private Tabs brauchen ein neueres Android System WebView")
+    }
+
+    /** A tab closed lately again (its group: the notebook's when it was this notebook's). */
+    private fun reopenTab(w: WebPane, i: Int = 0) {
+        val c = Browser.reopen(i) ?: return act.flash("Kein geschlossener Tab")
+        webOverview = false
+        if (w.newTab(c.url, c.notebook.isNotEmpty() && c.notebook == w.notebook, false) == null) {
+            Browser.closedTab(c.url, c.title, c.notebook, false)
+            act.flash("Höchstens ${WebPane.MAX_TABS} Tabs")
+        }
+    }
+
+    /** A file the page leads to: into Downloads (DownloadManager, with the page's login). */
+    private fun downloadFile(a: DownloadAsk) {
+        val name = WebDownloads.start(this, a)
+        act.flash(if (name != null) "Lädt herunter: $name" else "Der Download ging nicht los")
+        if (name != null) WebDownloads.watch(this)
+    }
+
+    /** "Aus n0te: Seiten als PDF": the page picker of the notebook beside, its PDF to the page's field. */
+    private fun uploadPages(a: FileAsk) {
+        val p = panes.firstOrNull() ?: return a.answer(null)
+        p.uploading = { f -> answerFile(a, f) }
+        p.model?.allRows { p.pagePicker = it } ?: run { p.uploading = null; a.answer(null) }
+    }
+
+    /** "Aus n0te: Seite als Bild": the page in view as a PNG for the page's field. */
+    private fun uploadPicture(a: FileAsk) {
+        val p = panes.firstOrNull() ?: return a.answer(null)
+        p.pagePng { f -> answerFile(a, f) }
+    }
+
+    /** n0te's file to the page's field (as a content address; at most the upload limit), or nothing. */
+    private fun answerFile(a: FileAsk, f: java.io.File?) {
+        if (webFileAsk === a) webFileAsk = null
+        if (f == null || !f.exists()) return a.answer(null)
+        if (f.length() > uniffi.n0te_ffi.webUploadMax()) { act.flash("Zu groß für die Seite (höchstens ${uniffi.n0te_ffi.webUploadMax() / 1048576} MB)"); return a.answer(null) }
+        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", f)
+        a.answer(arrayOf(uri))
+        act.flash("An die Seite gegeben: ${f.name}")
+    }
+
     /** Web pages dark: the setting on and the design dark. */
     private fun webDarkNow() = Settings.webDark && Ui.theme.dark
 
@@ -860,12 +975,18 @@ class NotebookActivity : ComponentActivity() {
     private fun browserFollow(w: WebPane) {
         val url = w.url
         if (!WebLinks.isWeb(url)) return
-        if (url != webKept) { webKept = url; webKeptTitle = w.title; Browser.visited(url, w.title); webMarks++ }
+        // (A private tab's pages never go into the history, pkg2 T.)
+        if (w.current.private) { webKept = url; webKeptTitle = w.title }
+        else if (url != webKept) { webKept = url; webKeptTitle = w.title; Browser.visited(url, w.title); webMarks++ }
         else if (w.title != webKeptTitle) { webKeptTitle = w.title; Browser.retitle(url, w.title) }
         val z = Browser.zoomOf(url)
         if (z != w.current.zoom) w.current.zoomTo(z)
         webFind?.takeIf { it.isNotEmpty() && webFoundOn != url }?.let { webFoundOn = url; w.find(it) }
-        if (Settings.webRestore) Browser.keepTabs(w.tabs.map { it.url }.filter { WebLinks.isWeb(it) }, w.tabs.indexOf(w.current))
+        // The general tabs to bring back, the notebook's own (never private ones), pkg2 T.
+        val general = w.tabs.filter { !it.nb && !it.private }
+        if (Settings.webRestore && general.all { WebLinks.isWeb(it.url) }) Browser.keepTabs(general.map { it.url }, general.indexOf(w.current).coerceAtLeast(0))
+        val mine = w.tabs.filter { it.nb && !it.private }
+        if (mine.all { WebLinks.isWeb(it.url) }) Browser.keepNbTabs(w.notebook, mine.map { it.url }, mine.indexOf(w.current))
     }
 
     /** Zoom in, out (or 100 % for null), kept for the page's host. */
@@ -996,7 +1117,7 @@ class NotebookActivity : ComponentActivity() {
         s.dialog?.let { c -> WholePageDialog(w.title, WebLinks.shown(w.url), c, s.pages, { s.dialog = it }, { takeWhole(w, c) }, { s.dialog = null }) }
         s.pdf?.let { a ->
             WebPdfAsk(uniffi.n0te_ffi.webPdfName(a.url, a.disposition), WebLinks.shown(a.url), onInto = { pdfInto(w, a) },
-                onDownload = { s.pdf = null; openOutside(android.net.Uri.parse(a.url)) },
+                onDownload = { s.pdf = null; downloadFile(DownloadAsk(a.url, a.userAgent, a.disposition, a.mime, w.current.private)) },
                 onNo = { s.pdf = null; s.quietUntil = android.os.SystemClock.uptimeMillis() + 3000 })
         }
         s.pdfFile?.let { f ->
@@ -1038,7 +1159,9 @@ class NotebookActivity : ComponentActivity() {
         // A page that loaded: into the history (title too), its host's zoom, the search again, the tabs kept.
         androidx.compose.runtime.LaunchedEffect(w.url, w.loading, w.title, w.current) { if (!w.loading) browserFollow(w) }
         Column(modifier) {
-            Row(Modifier.fillMaxWidth().bar(24f).padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            // A private tab: the bar tinted, so it is never taken for an ordinary one (pkg2 T).
+            val privateLook = if (w.current.private) Modifier.clip(RoundedCornerShape(24.dp)).background(PrivateTint).border(1.dp, PrivateLine, RoundedCornerShape(24.dp)) else Modifier
+            Row(Modifier.fillMaxWidth().bar(24f).then(privateLook).padding(horizontal = 6.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 // Typing an address: the field grows over the whole bar, the controls slide away
                 // to both sides (and come back when it closes).
                 val editing = webEditing
@@ -1059,7 +1182,7 @@ class NotebookActivity : ComponentActivity() {
                         webTools = false
                         webEditing = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(0, t.length))
                     }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    GlyphIcon(if (w.url.startsWith("https://", ignoreCase = true)) Glyph.LOCK else Glyph.GLOBE, Ui.Muted, 15.dp)
+                    GlyphIcon(if (w.current.private) Glyph.PRIVATE else if (w.url.startsWith("https://", ignoreCase = true)) Glyph.LOCK else Glyph.GLOBE, if (w.current.private) Ui.Chalk else Ui.Muted, 15.dp)
                     Spacer(Modifier.width(7.dp))
                     Text(WebLinks.shown(w.url), color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = w.sharer == null))
                     // Shared with guests: a small badge (who types), no banner or frame.
@@ -1094,6 +1217,8 @@ class NotebookActivity : ComponentActivity() {
                 }
                 AnimatedVisibility(visible = editing == null, enter = webBarIn(), exit = webBarOut()) {
                 Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                // How many tabs: the overview (pkg2 T).
+                WebTabCount(w.tabs.size, webOverview) { webOverview = !webOverview; webMore = false; webTools = false; webEditing = null }
                 // A new tab at the search's page, the address bar ready (links that open a new
                 // window get one too).
                 Btn(Glyph.PLUS, "Neuer Tab", w.tabs.size < WebPane.MAX_TABS) {
@@ -1155,17 +1280,9 @@ class NotebookActivity : ComponentActivity() {
                 }
                 }
             }
-            // Two tabs or more: the strip under the bar (title, ✕; the one shown stands out).
-            if (w.tabs.size > 1) Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 5.dp).fillMaxWidth().horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                w.tabs.forEach { t ->
-                    val on = t === w.current
-                    Row(Modifier.widthIn(max = 220.dp).clip(RoundedCornerShape(12.dp)).background(if (on) Ui.Elevated else Ui.Bar.copy(alpha = 0.6f)).clickable(onClickLabel = "Tab zeigen") { webEditing = null; w.show(t) }
-                        .padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text(t.title.ifBlank { WebLinks.shown(t.url) }, color = if (on) Ui.Chalk else Ui.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                        Box(Modifier.size(24.dp).clip(CircleShape).clickable(onClickLabel = "Tab schließen") { webEditing = null; w.close(t) }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CLOSE, Ui.Muted, 12.dp) }
-                    }
-                }
-            }
+            // Two tabs or more: the strip under the bar (title, ✕; the one shown stands out), the
+            // notebook's own after its name (pkg2 T).
+            WebTabStrip(w, webNb().second, { t -> webEditing = null; webOverview = false; w.show(t) }) { t -> webEditing = null; w.close(t) }
             // "Auf der Seite suchen": the field, "n von m", ↑ ↓, ✕.
             webFind?.let { q -> WebFindBar(w, q) }
             // Loading: a thin line under the bar.
@@ -1182,8 +1299,11 @@ class NotebookActivity : ComponentActivity() {
     @Composable
     private fun androidx.compose.foundation.layout.RowScope.WebAddressField(w: WebPane, value: androidx.compose.ui.text.input.TextFieldValue) {
         val focus = remember { androidx.compose.ui.focus.FocusRequester() }
-        // Bookmarks first, then the pages seen (titles too).
-        val fits = remember(value.text, webMarks) { Browser.suggestions(value.text) }
+        // Bookmarks first, then the pages seen (titles too); Schnellzugriff before all (pkg2 T).
+        val (nbId, _, folder) = webNb()
+        val tiles = remember(value.text, webMarks, Browser.came) { if (value.text.isBlank()) Browser.quickShown(nbId, folder) else emptyList() }
+        val pinned = remember(value.text, webMarks, Browser.came) { Browser.quickFitting(value.text, nbId, folder) }
+        val fits = remember(value.text, webMarks, Browser.came) { Browser.suggestions(value.text).filter { f -> pinned.none { uniffi.n0te_ffi.webShownFull(it.url) == uniffi.n0te_ffi.webShownFull(f.url) } }.take(6 - pinned.size) }
         val shape = RoundedCornerShape(19.dp)
         // The list is as wide as the field (it would run off the screen's edge otherwise).
         var fieldW by remember { mutableIntStateOf(0) }
@@ -1204,11 +1324,19 @@ class NotebookActivity : ComponentActivity() {
                 }
             }
             // The recent pages that fit, under the field (it keeps the keyboard).
-            if (fits.isNotEmpty()) androidx.compose.ui.window.Popup(alignment = Alignment.TopStart,
+            if (fits.isNotEmpty() || tiles.isNotEmpty() || pinned.isNotEmpty()) androidx.compose.ui.window.Popup(alignment = Alignment.TopStart,
                 offset = androidx.compose.ui.unit.IntOffset(0, with(androidx.compose.ui.platform.LocalDensity.current) { 42.dp.roundToPx() }),
                 properties = androidx.compose.ui.window.PopupProperties(focusable = false)) {
                 N0teType {
                     Column(Modifier.width(with(androidx.compose.ui.platform.LocalDensity.current) { fieldW.toDp() }.coerceAtLeast(240.dp)).panel().padding(vertical = 6.dp)) {
+                        QuickTiles(tiles, { u -> webGo(w, u) }) { key -> editTile(key) }
+                        pinned.forEach { q ->
+                            Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Öffnen") { webGo(w, q.url) }.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                                GlyphIcon(Glyph.PIN, Ui.Red, 15.dp)
+                                Text(q.title, color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 10.dp).weight(1f, fill = false))
+                                Text(uniffi.n0te_ffi.webShownFull(q.url), color = Ui.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 10.dp))
+                            }
+                        }
                         fits.forEach { f ->
                             Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Öffnen") { webGo(w, f.url) }.padding(horizontal = 14.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                                 GlyphIcon(if (f.bookmark) Glyph.STAR else Glyph.GLOBE, if (f.bookmark) Ui.Red else Ui.Muted, 15.dp)
@@ -1275,6 +1403,30 @@ class NotebookActivity : ComponentActivity() {
                             }
                             Switch(w.current.desktop)
                         }
+                        // pkg2 T: a private tab, Schnellzugriff, the tab into the notebook, closed tabs, downloads.
+                        MenuDividerLine()
+                        if (PrivateWeb.supported()) Item(Glyph.PRIVATE, "Neuer privater Tab") { webMore = false; newPrivate(w) }
+                        else Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            GlyphIcon(Glyph.PRIVATE, Ui.Muted.copy(alpha = 0.5f), 20.dp)
+                            Column(Modifier.padding(start = 14.dp)) {
+                                Text("Neuer privater Tab", color = Ui.Muted, fontSize = 15.sp)
+                                Text("Braucht ein neueres Android System WebView", color = Ui.Muted, fontSize = 12.sp)
+                            }
+                        }
+                        if (!w.current.private && WebLinks.isWeb(w.url)) Item(Glyph.PIN, "Zum Schnellzugriff …") {
+                            webMore = false
+                            val name = w.title.trim().take(60).let { if (it.isBlank() || it == w.url) WebLinks.shown(w.url) else it }
+                            webQuick = QuickEditState(null, w.url, name, "*")
+                        }
+                        if (!w.current.private && w.notebook.isNotEmpty()) Item(Glyph.PAGE, if (w.current.nb) "Tab zu den allgemeinen" else "Tab ins Notizbuch „${webNb().second.take(24)}“") {
+                            webMore = false
+                            val nb = !w.current.nb
+                            w.moveTab(w.current, nb)
+                            browserFollow(w)
+                            act.flash(if (nb) "Der Tab gehört jetzt zu „${webNb().second}“" else "Der Tab ist jetzt ein allgemeiner")
+                        }
+                        if (Browser.closed.isNotEmpty()) Item(Glyph.RELOAD, "Geschlossenen Tab wieder öffnen") { webMore = false; reopenTab(w) }
+                        Item(Glyph.DOWN, "Downloads") { webMore = false; webList = null; webDownloadsOpen = true }
                         MenuDividerLine()
                         Item(Glyph.SETTINGS, "Browser-Einstellungen") {
                             webMore = false
@@ -1606,6 +1758,14 @@ class NotebookActivity : ComponentActivity() {
                             if (webSnip) SnipOverlay(w, roomTop, Modifier.fillMaxSize())
                             // The bookmarks or the history over the page; a long press on a link's menu.
                             WebOverlays(w, roomTop, r)
+                            // pkg2 T: the tab overview, ⋮ › Downloads, a swipe's arrow / the pull to refresh.
+                            val topDp = with(density) { roomTop.toDp() }
+                            if (webOverview) WebOverview(w, webNb().second, Modifier.padding(top = topDp, start = 8.dp, end = 8.dp, bottom = 8.dp).fillMaxSize(),
+                                onShow = { t -> webOverview = false; w.show(t) }, onClose = { t -> w.close(t) },
+                                onNew = { webOverview = false; if (w.newTab(Browser.start()) != null) webEditing = androidx.compose.ui.text.input.TextFieldValue("") },
+                                onPrivate = if (PrivateWeb.supported()) ({ newPrivate(w) }) else null, onReopen = { i -> reopenTab(w, i) }) { webOverview = false }
+                            if (webDownloadsOpen) DownloadsPanel(Modifier.align(Alignment.TopEnd).padding(top = topDp, end = 12.dp, start = 12.dp)) { webDownloadsOpen = false }
+                            SwipeArrow(w, Modifier.padding(top = topDp))
                             // The whole page being photographed: it scrolls by itself, hands off (draws nothing).
                             if (webInto.busy?.taking == true) Box(Modifier.fillMaxSize().pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent().changes.forEach { it.consume() } } })
                             // Marking: how, the colour, clear, end — floating over the page's bottom (it keeps its size).
@@ -1641,6 +1801,13 @@ class NotebookActivity : ComponentActivity() {
             web?.let { w -> w.asking?.let { a -> OutsideAsk(a) { w.answer(it) } } }
             // Into the notebook: the whole page's dialog, a PDF's question and where it goes, how far it is (WebInto.kt).
             web?.let { w -> WebIntoLayer(w) }
+            // pkg2 T: the Schnellzugriff dialog; a page's file field asking ("Aus n0te").
+            webQuick?.let { q -> val (nb, title, folder) = webNb(); QuickDialog(q, QuickFit.scopes(nb, title, folder), { quickDone(q, false) }, { quickDone(q, true) }) { webQuick = null } }
+            webFileAsk?.let { a ->
+                val (nb, title, _) = webNb()
+                FileAskSheet(a, title, if (nb.isNotEmpty()) ({ webFileAsk = null; uploadPages(a) }) else null, { webFileAsk = null; uploadPicture(a) },
+                    { runCatching { pickForPage.launch(a.params.createIntent()) }.onFailure { webFileAsk = null; a.answer(null) } }) { webFileAsk = null; a.answer(null) }
+            }
             val sr = slotRects
             if (cuts.isEmpty() && (isSplit || sideView != null) && sr.size == 2) SplitDivider(sr[0], sr[1])
             if (cuts.isNotEmpty() && maxed == null) gridCuts.forEach { c -> androidx.compose.runtime.key(c.index) { CutDivider(c) } }
@@ -2139,6 +2306,42 @@ class NotebookActivity : ComponentActivity() {
         val zoomLocked get() = lock != NotebookView.Lock.NONE
         /** All pages (also in folded groups) while the "share selected pages" dialog is open. */
         var pagePicker by mutableStateOf<List<FfiOutlineRow>?>(null)
+        /** The picker's PDF goes to a web page's file field ("Aus n0te", pkg2 T): where (null: shared as usual). */
+        var uploading: ((File?) -> Unit)? = null
+
+        /** The picker closed without pages: a waiting file field gets nothing. */
+        fun pickerClosed() {
+            pagePicker = null
+            uploading?.let { uploading = null; it(null) }
+        }
+
+        /** The page in view as a PNG (its PDF export drawn once, the same look) for a web page's file field. */
+        fun pagePng(done: (File?) -> Unit) {
+            val m = model ?: return done(null)
+            val cur = view.currentSheet() ?: return done(null)
+            val ids = listOf(cur.sheetId)
+            val dir = File(cacheDir, "share/upload").apply { mkdirs() }
+            val pdf = File(dir, "page.pdf")
+            m.exportPdf(ids, pdf, false) { r ->
+                if (r.isFailure) return@exportPdf done(null)
+                N0te.background({
+                    android.os.ParcelFileDescriptor.open(pdf, android.os.ParcelFileDescriptor.MODE_READ_ONLY).use { fd ->
+                        android.graphics.pdf.PdfRenderer(fd).use { pr ->
+                            pr.openPage(0).use { pg ->
+                                val w = 1600; val h = (w.toFloat() * pg.height / pg.width.coerceAtLeast(1)).toInt().coerceIn(1, 6000)
+                                val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+                                bmp.eraseColor(android.graphics.Color.WHITE)
+                                pg.render(bmp, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                val out = File(dir, uniffi.n0te_ffi.webUploadName(title, "png"))
+                                out.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                                bmp.recycle()
+                                out
+                            }
+                        }
+                    }
+                }) { res -> done(res.getOrNull()) }
+            }
+        }
         var textEdit by mutableStateOf<TextEdit?>(null)
         /** The text editor on the page (over a text box or a text page). */
         lateinit var inline: InlineTextEditor
@@ -3097,13 +3300,21 @@ class NotebookActivity : ComponentActivity() {
         fun exportPicked(rows: List<FfiOutlineRow.Sheet>, picked: Set<String>, toLaptop: Boolean) {
             pagePicker = null
             val ids = pickedInOrder(rows, picked)
-            if (ids.isEmpty()) return flash("Keine Seite ausgewählt")
+            if (ids.isEmpty()) { uploading?.let { uploading = null; it(null) }; return flash("Keine Seite ausgewählt") }
             exportIds(ids, if (ids.size == 1) "-1-Seite" else "-${ids.size}-Seiten", toLaptop)
         }
 
         fun exportIds(ids: List<String>?, suffix: String, toLaptop: Boolean) {
             val m = model ?: return
             menu = null
+            // For a web page's file field ("Aus n0te", pkg2 T): named after the notebook, handed to it.
+            uploading?.let { give ->
+                uploading = null
+                val f = File(File(cacheDir, "share/upload").apply { mkdirs() }, uniffi.n0te_ffi.webUploadName(title, "pdf"))
+                status = "Exportiere …"
+                m.exportPdf(ids, f, Settings.exportSidesAtEnd) { r -> status = null; give(if (r.isSuccess) f else null) }
+                return
+            }
             val dir = File(cacheDir, "share").apply { mkdirs() }
             val safe = title.ifBlank { "n0te" }.replace(Regex("[^\\p{L}\\p{N} _-]"), "_")
             val f = File(dir, "$safe$suffix.pdf")
@@ -4644,13 +4855,13 @@ class NotebookActivity : ComponentActivity() {
                 }
             }
             androidx.compose.runtime.DisposableEffect(Unit) { onDispose { dropPreviewPictures() } }
-            Dialog(onDismissRequest = { pagePicker = null }) {
+            Dialog(onDismissRequest = { pickerClosed() }) {
                 Column(Modifier.width(580.dp).panel().padding(vertical = 14.dp)) {
                     // The map shows where the pages lie (side pages left and right of theirs, boards);
                     // the list names them.
                     var asMap by remember { mutableStateOf(true) }
                     Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Caption("Seiten teilen", Modifier.weight(1f))
+                        Caption(if (uploading != null) "Seiten für die Webseite" else "Seiten teilen", Modifier.weight(1f))
                         SmallChoice("Karte", asMap) { asMap = true }
                         Spacer(Modifier.width(4.dp))
                         SmallChoice("Liste", !asMap) { asMap = false }
@@ -4733,10 +4944,13 @@ class NotebookActivity : ComponentActivity() {
                     // Only worth saying where the screen is dark.
                     if (Ui.theme.dark) Text("Die Seiten bleiben im PDF weiß.", color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 6.dp))
                     Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Btn("Abbrechen", BtnKind.QUIET) { pagePicker = null }
+                        Btn("Abbrechen", BtnKind.QUIET) { pickerClosed() }
                         Spacer(Modifier.weight(1f))
-                        Pill("An den Laptop") { exportPicked(sheets, pickedSet, toLaptop = true) }
-                        Pill("Teilen …", primary = true) { exportPicked(sheets, pickedSet, toLaptop = false) }
+                        if (uploading != null) Pill("An die Seite geben", primary = true) { exportPicked(sheets, pickedSet, toLaptop = false) }
+                        else {
+                            Pill("An den Laptop") { exportPicked(sheets, pickedSet, toLaptop = true) }
+                            Pill("Teilen …", primary = true) { exportPicked(sheets, pickedSet, toLaptop = false) }
+                        }
                     }
                 }
             }

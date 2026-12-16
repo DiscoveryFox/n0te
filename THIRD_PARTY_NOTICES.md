@@ -67,7 +67,7 @@ if it is installed; on the iPad it uses Apple's WebKit framework.
 
 | Library | License |
 |---|---|
-| AndroidX (core-ktx, activity-compose, graphics-core, input-motionprediction) and Jetpack Compose (ui, material3) | Apache License 2.0 |
+| AndroidX (core-ktx, activity-compose, graphics-core, input-motionprediction, webkit) and Jetpack Compose (ui, material3) | Apache License 2.0 |
 | Kotlin standard library, kotlinx.coroutines | Apache License 2.0 |
 | JNA 5.19.1 (`net.java.dev.jna:jna`) | Apache License 2.0 (dual-licensed with LGPL-2.1-or-later; used under Apache-2.0) |
 | Google code scanner (`com.google.android.gms:play-services-code-scanner`), ML Kit digital ink recognition (`com.google.mlkit:digital-ink-recognition`) and ML Kit text recognition (`com.google.android.gms:play-services-mlkit-text-recognition`) | [ML Kit Terms of Service](https://developers.google.com/ml-kit/terms), [Android SDK License](https://developer.android.com/studio/terms) (Google Play services) |

@@ -21,6 +21,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.asImageBitmap
 
 /** Which links stay in n0te's web pane and which go to the system (pure: tested on the JVM). */
 object WebLinks {
@@ -84,7 +85,10 @@ object WebLinks {
  * mail, phone and store links on it go to the system, downloads too; a link a click opens in a
  * new window becomes a new tab. No access to files or content, no bridge from the page into n0te.
  */
-class WebTab(context: Context, url: String, private val pane: WebPane) {
+class WebTab(context: Context, url: String, private val pane: WebPane, val private: Boolean = false) {
+    // pkg2 T: one of the notebook's own tabs (its workspace); its picture for the overview.
+    var nb by mutableStateOf(false)
+    var thumb by mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
     var title by mutableStateOf(url)
     var url by mutableStateOf(url)
     /** Loading: 0–100. */
@@ -120,7 +124,14 @@ class WebTab(context: Context, url: String, private val pane: WebPane) {
             super.onScrollChanged(l, t, oldl, oldt)
             dirty = true
         }
+        // The page wouldn't scroll further up (nothing in it took the pull): pull to refresh may start (pkg2 T).
+        override fun onOverScrolled(scrollX: Int, scrollY: Int, clampedX: Boolean, clampedY: Boolean) {
+            super.onOverScrolled(scrollX, scrollY, clampedX, clampedY)
+            if (clampedY && scrollY == 0) pane.overTop = true
+        }
     }.apply {
+        // A private tab: a WebView profile of its own (cookies, storage, cache apart; gone when the last one closes).
+        if (private) PrivateWeb.use(this)
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.allowFileAccess = false
@@ -161,10 +172,13 @@ class WebTab(context: Context, url: String, private val pane: WebPane) {
                 if (newProgress >= 100) this@WebTab.loading = false
             }
             override fun onReceivedTitle(view: WebView, t: String?) { if (!t.isNullOrBlank()) this@WebTab.title = t }
+            // A file field (Moodle's hand-in): "Aus n0te" or a file of one's own (pkg2 T; the activity asks).
+            override fun onShowFileChooser(view: WebView, callback: android.webkit.ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean =
+                pane.onFileAsk(FileAsk(callback, params, this@WebTab))
             override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message): Boolean {
                 // Only for a click (a page can't open tabs by itself), and not too many.
                 if (!isUserGesture) return false
-                val t = pane.newTab(null) ?: return false
+                val t = pane.newTab(null, this@WebTab.nb, this@WebTab.private) ?: return false
                 (resultMsg.obj as? WebView.WebViewTransport)?.webView = t.web
                 resultMsg.sendToTarget()
                 return true
@@ -178,13 +192,15 @@ class WebTab(context: Context, url: String, private val pane: WebPane) {
         setDownloadListener { u, ua, disposition, mime, _ ->
             if (!WebLinks.isWeb(u)) return@setDownloadListener
             if (WebInto.isPdf(u, mime ?: "", disposition ?: "")) pane.onPdf(PdfAsk(u, ua ?: "", disposition ?: "", mime ?: ""))
-            else pane.leave(Uri.parse(u), WebLinks.recentlyTouched(touchedAt, android.os.SystemClock.uptimeMillis()), true)
+            // Other files: into Downloads by n0te (pkg2 T), after a touch on the page or the owner's yes.
+            else pane.leaveDownload(DownloadAsk(u, ua ?: "", disposition ?: "", mime ?: "", this@WebTab.private), WebLinks.recentlyTouched(touchedAt, android.os.SystemClock.uptimeMillis()))
         }
         setOnTouchListener { v, e ->
             if (e.actionMasked == android.view.MotionEvent.ACTION_DOWN) pane.touchAt = e.x to e.y
             if (e.actionMasked == android.view.MotionEvent.ACTION_UP) touchedAt = android.os.SystemClock.uptimeMillis()
             pane.touched(v, e)
-            false
+            // Swipes from the edges (back / forward) and pull to refresh (pkg2 T).
+            pane.gesture(v as WebView, e)
         }
         if (url.isNotEmpty()) loadUrl(url)
     }
@@ -213,11 +229,91 @@ class WebTab(context: Context, url: String, private val pane: WebPane) {
         if (android.os.Build.VERSION.SDK_INT >= 33) web.settings.isAlgorithmicDarkeningAllowed = on
     }
 
+    /** A small picture of the page as it shows now (the tab overview), pkg2 T. */
+    fun snap() {
+        val w = web.width; val h = web.height
+        if (w < 8 || h < 8) return
+        runCatching {
+            val k = 0.3f
+            val b = Bitmap.createBitmap((w * k).toInt().coerceAtLeast(1), (h * k).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            val c = android.graphics.Canvas(b)
+            c.scale(k, k)
+            c.translate(-web.scrollX.toFloat(), -web.scrollY.toFloat())
+            web.draw(c)
+            thumb = b.asImageBitmap()
+        }
+    }
+
     fun destroy() {
         web.stopLoading()
         (web.parent as? ViewGroup)?.removeView(web)
         web.destroy()
     }
+}
+
+/** A page's file field asks (pkg2 T): where the answer goes, what it takes, which tab. */
+class FileAsk(val callback: android.webkit.ValueCallback<Array<Uri>>, val params: WebChromeClient.FileChooserParams, val tab: WebTab) {
+    /** What it accepts, comma-separated (MIME types and extensions). */
+    val accept: String get() = params.acceptTypes?.filter { it.isNotBlank() }?.joinToString(",") ?: ""
+    val multiple: Boolean get() = params.mode == WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
+    private var answered = false
+    /** The answer, once (nothing: the field stays empty). */
+    fun answer(uris: Array<Uri>?) { if (!answered) { answered = true; runCatching { callback.onReceiveValue(uris) } } }
+}
+
+/** A file (not a page) the page leads to (pkg2 T): n0te downloads it into Downloads. */
+data class DownloadAsk(val url: String, val userAgent: String, val disposition: String, val mime: String, val private: Boolean)
+
+/**
+ * Private tabs (pkg2 T): a WebView profile of their own (androidx.webkit's multi-profile, WebView
+ * 117+), so cookies, storage and the cache stay apart and go when the last private tab closes.
+ * Without it (an older WebView) there are no private tabs: "Neuer privater Tab" says so.
+ */
+object PrivateWeb {
+    const val NAME = "n0te-private"
+
+    fun supported(): Boolean = runCatching { androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE) }.getOrDefault(false)
+
+    fun use(web: WebView) {
+        if (!supported()) return
+        runCatching {
+            androidx.webkit.ProfileStore.getInstance().getOrCreateProfile(NAME)
+            androidx.webkit.WebViewCompat.setProfile(web, NAME)
+        }
+    }
+
+    /** The private profile's cookies for [url] (downloads from a private tab). */
+    fun cookies(url: String): String? = runCatching { androidx.webkit.ProfileStore.getInstance().getProfile(NAME)?.cookieManager?.getCookie(url) }.getOrNull()
+
+    /** The last private tab closed: everything of the profile goes (once no WebView uses it). */
+    fun forget() {
+        if (!supported()) return
+        for (delay in longArrayOf(300, 1500, 5000)) {
+            Handler(Looper.getMainLooper()).postDelayed({ runCatching { androidx.webkit.ProfileStore.getInstance().deleteProfile(NAME) } }, delay)
+        }
+    }
+}
+
+/** Edge swipes and pull to refresh, the numbers (pure: tested on the JVM). */
+object WebGestures {
+    /** How near the side a finger starts a swipe (dp), how far it must come (dp). */
+    const val EDGE_DP = 24f
+    const val GO_DP = 90f
+    /** How far pulling down must come to reload (dp). */
+    const val PULL_DP = 110f
+
+    /** Where a finger went down: from the left edge (back), the right (forward), or neither. */
+    fun edge(x: Float, width: Float, density: Float): Boolean? = when {
+        x <= EDGE_DP * density -> true
+        x >= width - EDGE_DP * density -> false
+        else -> null
+    }
+
+    /** A swipe from the edge counts once it moved more sideways (the right way) than up or down. */
+    fun sideways(back: Boolean, dx: Float, dy: Float, slop: Float): Boolean = kotlin.math.abs(dx) > slop && kotlin.math.abs(dx) > kotlin.math.abs(dy) && (if (back) dx > 0 else dx < 0)
+
+    /** Letting go: back / forward when it came far enough. */
+    fun goes(dx: Float, density: Float): Boolean = kotlin.math.abs(dx) >= GO_DP * density
 }
 
 /**
@@ -235,6 +331,92 @@ class WebPane(private val context: Context, url: String, private val outside: (U
     var onEmpty: () -> Unit = {}
     /** A tab's page offers a PDF: asked whether it goes into the notebook (set by the activity, WebInto.kt). */
     var onPdf: (PdfAsk) -> Unit = {}
+    // pkg2 T: the notebook beside (its own tabs), a page's file field, downloads, gestures
+    /** The notebook beside: its id (its tabs are kept with it). */
+    var notebook = ""
+    /** A page's file field asks: the activity offers "Aus n0te" (false: no answer here, the page gets nothing). */
+    var onFileAsk: (FileAsk) -> Boolean = { it.answer(null); true }
+    /** A file the page leads to, to download (set by the activity: DownloadManager). */
+    var onDownload: (DownloadAsk) -> Unit = {}
+    /** A swipe from an edge under way: back (true) or forward, how far (px), where (y px); null: none. */
+    data class Swipe(val back: Boolean, val dx: Float, val y: Float)
+    var swipe by mutableStateOf<Swipe?>(null)
+        private set
+    /** Pulling down at the page's top: how far (px; 0: not). */
+    var pull by androidx.compose.runtime.mutableFloatStateOf(0f)
+        private set
+    /** The page reported it can't scroll further up during this touch (WebTab.onOverScrolled). */
+    internal var overTop = false
+    private var gDown: Pair<Float, Float>? = null
+    private var gEdge: Boolean? = null
+    private var gTaking = false
+
+    /**
+     * A finger on the page: from the left / right edge sideways → back / forward (an arrow grows
+     * with it); at the page's top pulled down → reload. Not while marking (the pen marks there) and
+     * not for a guest's injected input. True: the gesture is n0te's (the page gets a cancel).
+     */
+    internal fun gesture(v: WebView, e: android.view.MotionEvent): Boolean {
+        if (injecting || marking != null || e.pointerCount > 1) {
+            if (gTaking) endGesture(v, e, cancel = true)
+            return false
+        }
+        val d = v.resources.displayMetrics.density
+        val slop = 12f * d
+        when (e.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                gDown = e.x to e.y
+                gEdge = WebGestures.edge(e.x, v.width.toFloat(), d)
+                gTaking = false
+                // (Only what the page itself didn't take counts: a map or a list in it pans first.)
+                overTop = false
+            }
+            android.view.MotionEvent.ACTION_MOVE -> {
+                val (x0, y0) = gDown ?: return false
+                val dx = e.x - x0; val dy = e.y - y0
+                val edge = gEdge
+                if (!gTaking) {
+                    val side = edge != null && WebGestures.sideways(edge, dx, dy, slop)
+                    val down = edge == null && overTop && dy > slop && dy > kotlin.math.abs(dx) * 1.5f
+                    if (side || down) {
+                        gTaking = true
+                        // The page lets go of this touch (it scrolled or pressed nothing yet).
+                        val c = android.view.MotionEvent.obtain(e).apply { action = android.view.MotionEvent.ACTION_CANCEL }
+                        v.onTouchEvent(c); c.recycle()
+                    } else if (kotlin.math.abs(dx) > slop * 2 || kotlin.math.abs(dy) > slop * 2) {
+                        gEdge = null
+                        if (dy < 0) overTop = false
+                    }
+                }
+                if (gTaking) {
+                    if (edge != null) swipe = Swipe(edge, kotlin.math.abs(dx), e.y) else pull = dy.coerceAtLeast(0f)
+                    return true
+                }
+            }
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> if (gTaking) { endGesture(v, e, cancel = e.actionMasked == android.view.MotionEvent.ACTION_CANCEL); return true }
+        }
+        return false
+    }
+
+    private fun endGesture(v: WebView, e: android.view.MotionEvent, cancel: Boolean) {
+        val d = v.resources.displayMetrics.density
+        val sw = swipe
+        val pulled = pull
+        swipe = null; pull = 0f; gTaking = false; gDown = null; gEdge = null
+        if (cancel) return
+        if (sw != null && WebGestures.goes(sw.dx, d)) { if (sw.back) back() else forward() }
+        else if (sw == null && pulled >= WebGestures.PULL_DP * d) reload()
+    }
+
+    /** A download: after a touch (or the owner's yes while shared) to [onDownload]; else dropped. */
+    internal fun leaveDownload(a: DownloadAsk, gesture: Boolean) {
+        when (WebLinks.leave(gesture, sharer != null)) {
+            WebLinks.Leave.OPEN -> onDownload(a)
+            WebLinks.Leave.ASK -> if (asking == null && android.os.SystemClock.uptimeMillis() >= quietUntil) { asking = Asked(Uri.parse(a.url), true); askedDownload = a }
+            WebLinks.Leave.DROP -> {}
+        }
+    }
+    private var askedDownload: DownloadAsk? = null
 
     // What the bar shows: the tab shown's.
     val title: String get() = current.title
@@ -345,20 +527,36 @@ class WebPane(private val context: Context, url: String, private val outside: (U
         }
     }
 
-    /** A new tab right of the one shown, shown: [url] loaded (null: the page fills it, a new window it opened); null when there are [MAX_TABS] already. */
-    fun newTab(url: String?): WebTab? {
+    /**
+     * A new tab, shown: [url] loaded (null: the page fills it, a new window it opened), one of the
+     * notebook's ([nb]) or a general one, private or not; right of the one shown when it is in
+     * that group, else at the group's end (general tabs first). Null when there are [MAX_TABS].
+     */
+    fun newTab(url: String?, nb: Boolean = current.nb, private: Boolean = current.private): WebTab? {
         if (tabs.size >= MAX_TABS) return null
-        val t = WebTab(context, url ?: "", this)
+        if (private && !PrivateWeb.supported()) return null
+        val t = WebTab(context, url ?: "", this, private)
+        t.nb = nb && !private
         t.setDark(dark)
         if (desktop) t.askDesktop(true)
-        tabs.add(tabs.indexOf(current) + 1, t)
+        tabs.add(TabGroups.place(tabs.map { it.nb }, tabs.indexOf(current), t.nb), t)
         show(t)
         return t
+    }
+
+    /** Tab [t] into the notebook's tabs ([nb]) or the general ones: first of the notebook's, last of the general ones. */
+    fun moveTab(t: WebTab, nb: Boolean) {
+        if (t.nb == nb || t.private || t !in tabs) return
+        tabs.remove(t)
+        t.nb = nb
+        tabs.add(tabs.count { !it.nb }, t)
     }
 
     /** Shows tab [t]. */
     fun show(t: WebTab) {
         if (t === current || t !in tabs) return
+        // Its picture for the tab overview, as it looked (pkg2 T).
+        current.snap()
         card.removeView(current.web)
         current.web.onPause()
         current = t
@@ -373,10 +571,13 @@ class WebPane(private val context: Context, url: String, private val outside: (U
     fun close(t: WebTab) {
         val i = tabs.indexOf(t)
         if (i < 0) return
+        // Remembered ("Zuletzt geschlossen"; never a private one), pkg2 T.
+        Browser.closedTab(t.url, t.title, if (t.nb) notebook else "", t.private)
         if (tabs.size == 1) { onEmpty(); return }
         if (t === current) show(tabs[if (i + 1 < tabs.size) i + 1 else i - 1])
         tabs.remove(t)
         t.destroy()
+        if (t.private && tabs.none { it.private }) PrivateWeb.forget()
     }
 
     /** A link out or a download: opened, asked about (one question at a time) or dropped. */
@@ -392,7 +593,8 @@ class WebPane(private val context: Context, url: String, private val outside: (U
     fun answer(open: Boolean) {
         val a = asking ?: return
         asking = null
-        if (open) outside(a.uri) else quietUntil = android.os.SystemClock.uptimeMillis() + 3000
+        val dl = askedDownload.also { askedDownload = null }
+        if (open) { if (a.download && dl != null) onDownload(dl) else outside(a.uri) } else quietUntil = android.os.SystemClock.uptimeMillis() + 3000
     }
 
     /** Marking the page with the pen ("Markieren", WebMarks.kt), while on; how it marks (kept while the pane is open). */
@@ -508,12 +710,25 @@ class WebPane(private val context: Context, url: String, private val outside: (U
     fun destroy() {
         sharer?.stop()
         sharer = null
+        val private = tabs.any { it.private }
         tabs.toList().forEach { it.destroy() }
         tabs.clear()
+        if (private) PrivateWeb.forget()
     }
 
     companion object {
         /** At most this many tabs. */
-        const val MAX_TABS = 8
+        /** At most this many tabs (core `browser::TABS_MAX`: general and the notebook's together). */
+        const val MAX_TABS = 12
+    }
+}
+
+/** Where a new tab goes among the groups (pure: tested on the JVM): general tabs first, then the notebook's. */
+object TabGroups {
+    /** The index for a new tab of group [nb] among tabs whose groups are [groups], the one shown at [shown]. */
+    fun place(groups: List<Boolean>, shown: Int, nb: Boolean): Int = when {
+        shown in groups.indices && groups[shown] == nb -> shown + 1
+        nb -> groups.size
+        else -> groups.count { !it }
     }
 }
