@@ -480,8 +480,9 @@ class InkChunks(private val name: String) {
         stamp++
         val strokes = st.strokes
         val n = strokes.size
-        val plain = st.hidden.isEmpty() && st.floating.isEmpty()
-        fun drawn(s: InkStroke) = plain || (s.id !in st.hidden && s.id !in st.floating)
+        // (pkg2 V: "Mit Video abspielen" leaves out what was written after the video's time.)
+        val plain = st.hidden.isEmpty() && st.floating.isEmpty() && st.replayHidden.isEmpty()
+        fun drawn(s: InkStroke) = plain || (s.id !in st.hidden && s.id !in st.floating && s.id !in st.replayHidden)
         val old = planned
         var appended = plain && plannedPlain && n >= old.size
         if (appended) for (i in old.indices) if (old[i] !== strokes[i]) { appended = false; break }

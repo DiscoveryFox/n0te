@@ -33,6 +33,9 @@ object TextBoxes {
     fun draw(c: Canvas, boxes: List<FfiTextBox>, skip: String? = null, skipAll: Set<String> = emptySet()) {
         for (b in boxes) {
             if (b.id == skip || b.id in skipAll) continue
+            // pkg2 V: a timestamp chip shows as one (VideoNotes), not as its link's text.
+            val chip = VideoNotes.chipOf(b.id)
+            if (chip != null) { VideoNotes.drawChip(c, b, chip.second); continue }
             val layout = layout(b)
             c.save()
             c.translate(b.x, b.y)
