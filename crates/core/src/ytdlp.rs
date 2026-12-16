@@ -1827,10 +1827,11 @@ mod tests {
         assert!(!v.keep, "kept (synced) only when chosen");
         // Under each setting: which files go; never one the setting keeps out.
         assert!(video_files_to_sync(&nb, VideoSync::Selected).is_empty());
-        assert_eq!(video_files_kept_out(&nb, VideoSync::Selected), [p.file.blob.clone()]);
-        assert_eq!(video_files_to_sync(&nb, VideoSync::All), [p.file.blob.clone()]);
+        let only = std::slice::from_ref(&p.file.blob);
+        assert_eq!(video_files_kept_out(&nb, VideoSync::Selected), only);
+        assert_eq!(video_files_to_sync(&nb, VideoSync::All), only);
         nb.set_video_keep(&id, true).unwrap();
-        assert_eq!(video_files_to_sync(&nb, VideoSync::Selected), [p.file.blob.clone()]);
+        assert_eq!(video_files_to_sync(&nb, VideoSync::Selected), only);
         assert!(video_files_to_sync(&nb, VideoSync::None).is_empty());
         // A notebook's own blobs (what guests may get) never include the file.
         assert!(!nb.pdf_blobs().contains(&p.file.blob));
