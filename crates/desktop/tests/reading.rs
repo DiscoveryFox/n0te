@@ -44,7 +44,7 @@ fn news() -> String {
 <article><h1>Die Katze im Haus</h1><p class="byline">Von Anna Autorin</p>
 {}<figure><img src="/img.png" width="400" height="300" alt="Eine Katze"><figcaption>Die Katze am Fenster.</figcaption></figure>{}
 <script>document.title = document.title;</script></article>
-<footer>© Tagblatt · Impressum · Datenschutz</footer></body></html>"#,
+<footer style="padding-bottom:1500px">© Tagblatt · Impressum · Datenschutz</footer></body></html>"#,
         para("Katzen", 3),
         para("Häuser", 3)
     )

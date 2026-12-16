@@ -1612,7 +1612,9 @@ mod tests {
         let subs = sub_langs(&info, "de");
         assert_eq!(subs, ["en-orig", "de"], "the original captions and German");
         let a = download_args(c, Merge::Ffmpeg, "/t/job", &[subs[0].clone(), "de;x".into(), "-live".into()], &p);
-        assert!(a.windows(2).any(|w| w == ["--load-info-json", "/t/job/info.json"]));
+        // (The system's separator: "\\" on Windows.)
+        let info = Path::new("/t/job").join(INFO_FILE).to_string_lossy().into_owned();
+        assert!(a.windows(2).any(|w| w[0] == "--load-info-json" && w[1] == info), "{a:?}");
         assert!(a.windows(2).any(|w| w == ["-f", "136+140"]));
         assert!(a.windows(2).any(|w| w == ["--merge-output-format", "mp4"]));
         assert!(a.windows(2).any(|w| w == ["--sub-langs", "en-orig"]), "unsafe languages dropped");
