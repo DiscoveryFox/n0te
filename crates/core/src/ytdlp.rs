@@ -230,7 +230,7 @@ pub enum Problem {
     Unreadable,
     /// More than [`INFO_MAX`].
     TooBig,
-    /// A playlist or a channel (not offered yet).
+    /// A playlist, a channel or a page with several videos: [`entries`] lists them.
     Playlist,
     /// Live right now, or not yet started.
     Live,
@@ -305,6 +305,13 @@ pub fn parse_info(json: &[u8]) -> Result<Info, Problem> {
         if video.is_none() && audio.is_none() {
             continue;
         }
+        // A manifest fetched as a plain file (Wikimedia's .mpd), and Ogg Theora (no browser engine
+        // n0te runs in plays it any more): not offered.
+        let protocol = text(f, "protocol", 40);
+        let streamed = ["m3u8", "dash", "ism", "f4m"].iter().any(|p| protocol.contains(p));
+        if (matches!(ext.as_str(), "mpd" | "f4m" | "ism" | "ismc" | "m3u8") && !streamed) || ext == "ogv" || (ext == "ogg" && video.is_some_and(|v| !matches!(v, VCodec::Vp8 | VCodec::Vp9))) {
+            continue;
+        }
         let note = text(f, "format_note", 120);
         let tbr = num(f, "tbr");
         let size = num(f, "filesize").or_else(|| num(f, "filesize_approx")).or_else(|| Some(tbr? * duration? * 1000.0 / 8.0)).map(|b| b as u64);
@@ -319,7 +326,7 @@ pub fn parse_info(json: &[u8]) -> Result<Info, Problem> {
             fps: num(f, "fps").map(|x| x as f32),
             tbr,
             size,
-            protocol: text(f, "protocol", 40),
+            protocol,
             note,
             language: Some(text(f, "language", 20)).filter(|l| !l.is_empty()),
             lang_pref: f.get("language_preference").and_then(Value::as_i64).unwrap_or(0).clamp(-1000, 1000),
@@ -707,6 +714,50 @@ pub fn url_ok(url: &str) -> bool {
     crate::webshare::is_web(u) && u.len() <= URL_MAX && !u.chars().any(|c| c.is_control() || c.is_whitespace())
 }
 
+/// One video of a playlist or of a page with several (yt-dlp's entries, `--flat-playlist`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry {
+    /// What yt-dlp is asked about next: the video's page, or its file.
+    pub url: String,
+    pub title: String,
+    /// Seconds.
+    pub duration: Option<f64>,
+}
+
+/// The most entries offered; yt-dlp lists only these (`--playlist-items`).
+pub const ENTRIES_MAX: usize = 50;
+const ENTRIES_ASKED: &str = "1:50";
+
+/// The videos of a playlist or of a page with several in yt-dlp's JSON (untrusted): their
+/// addresses (web pages or files, never the list's own page again), each once, at most
+/// [`ENTRIES_MAX`]. Empty: not a list.
+pub fn entries(json: &[u8]) -> Vec<Entry> {
+    if json.len() > INFO_MAX {
+        return Vec::new();
+    }
+    let Ok(v) = serde_json::from_slice::<Value>(json) else { return Vec::new() };
+    if !matches!(v.get("_type").and_then(Value::as_str), Some("playlist" | "multi_video")) {
+        return Vec::new();
+    }
+    let own: Vec<String> = ["webpage_url", "original_url", "url"].iter().map(|k| text(&v, k, URL_MAX)).filter(|u| !u.is_empty()).collect();
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for e in v.get("entries").and_then(Value::as_array).map(|a| a.as_slice()).unwrap_or_default().iter().take(ENTRIES_MAX * 4) {
+        if out.len() >= ENTRIES_MAX {
+            break;
+        }
+        // Its address; else (a file the page shows, resolved) its best format's; else its page.
+        let formats = e.get("formats").and_then(Value::as_array).map(|a| a.iter().rev().map(|f| text(f, "url", URL_MAX)).collect::<Vec<_>>()).unwrap_or_default();
+        let url = std::iter::once(text(e, "url", URL_MAX)).chain(formats).chain(std::iter::once(text(e, "webpage_url", URL_MAX))).find(|u| url_ok(u) && !own.contains(u));
+        let Some(url) = url else { continue };
+        if !seen.insert(url.clone()) {
+            continue;
+        }
+        out.push(Entry { url, title: text(e, "title", 300), duration: num(e, "duration") });
+    }
+    out
+}
+
 /// What every run gets: no config files, no plugins, nothing fetched beyond the video, the
 /// JavaScript engines, plain output.
 fn common(p: &Programs) -> Vec<String> {
@@ -732,7 +783,7 @@ pub fn info_args(url: &str, p: &Programs) -> Result<Vec<String>, Problem> {
         return Err(Problem::NotWeb);
     }
     let mut a = common(p);
-    a.extend(["--dump-single-json", "--flat-playlist", "--no-warnings", "--"].iter().map(|s| s.to_string()));
+    a.extend(["--dump-single-json", "--flat-playlist", "--playlist-items", ENTRIES_ASKED, "--no-warnings", "--"].iter().map(|s| s.to_string()));
     a.push(url.trim().to_string());
     Ok(a)
 }
@@ -1865,5 +1916,41 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
         assert_eq!(Quality::from_key("1080"), Quality::P1080);
         assert_eq!(Quality::from_key("8k"), Quality::P720);
+    }
+    #[test]
+    fn wikimedia_commons_gives_its_webm_not_the_manifest_or_theora() {
+        // yt-dlp's answer for a Commons video (shortened): a DASH manifest fetched as a file, an
+        // MPEG-4 Part 2 picture without sound, WebM with VP9 + Opus, the Ogg Theora original.
+        let json = br#"{"id":"4150049","title":"Apollo 11 Landing - first steps on the moon","duration":61.5,"formats":[
+            {"format_id":"0","ext":"mpd","height":240,"protocol":"https","tbr":-1},
+            {"format_id":"1","ext":"mov","vcodec":"mp4v","acodec":"none","height":240,"protocol":"https","tbr":936},
+            {"format_id":"2","ext":"webm","vcodec":"vp9","acodec":"opus","height":240,"protocol":"https","tbr":313},
+            {"format_id":"source","ext":"ogv","height":240,"protocol":"https","filesize":4568753}]}"#;
+        let info = parse_info(json).unwrap();
+        assert_eq!(info.formats.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["1", "2"]);
+        for merge in [Merge::Separate, Merge::Ffmpeg, Merge::None] {
+            let c = choices(&info, merge);
+            assert!(!c.is_empty() && c.iter().all(|c| c.video.as_deref() == Some("2")), "{merge:?}: {c:?}");
+        }
+    }
+
+    #[test]
+    fn a_page_with_several_videos_offers_its_entries() {
+        let json = br#"{"_type":"playlist","webpage_url":"https://schule.example/kurs","entries":[
+            {"_type":"url","url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ","title":"Eins","duration":61},
+            {"_type":"url","url":"https://www.youtube.com/watch?v=dQw4w9WgXcQ","title":"doppelt"},
+            {"id":"v2","title":"Zwei","webpage_url":"https://schule.example/kurs","formats":[{"url":"https://cdn.example/a.mp4"},{"url":"https://cdn.example/b.mp4"}]},
+            {"title":"nur die Seite","webpage_url":"https://schule.example/kurs"},
+            {"url":"file:///etc/passwd","title":"nein"},
+            {"url":"https://x.example/a\nb","title":"Zeilenumbruch"}]}"#;
+        let e = entries(json);
+        assert_eq!(e.iter().map(|e| (e.url.as_str(), e.title.as_str())).collect::<Vec<_>>(), vec![("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "Eins"), ("https://cdn.example/b.mp4", "Zwei")]);
+        assert_eq!(e[0].duration, Some(61.0));
+        assert!(entries(br#"{"_type":"video","url":"https://a.example/x"}"#).is_empty());
+        let many = format!(r#"{{"_type":"playlist","entries":[{}]}}"#, (0..120).map(|i| format!(r#"{{"url":"https://a.example/{i}"}}"#)).collect::<Vec<_>>().join(","));
+        assert_eq!(entries(many.as_bytes()).len(), ENTRIES_MAX);
+        let p = Programs { system_js: false, qjs: None, ffmpeg: None, cache: None };
+        let a = info_args("https://a.example/x", &p).unwrap();
+        assert!(a.windows(2).any(|w| w[0] == "--playlist-items" && w[1] == "1:50"), "{a:?}");
     }
 }

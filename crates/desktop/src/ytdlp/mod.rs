@@ -1,22 +1,25 @@
 //! "Video herunterladen" (both programs, as the Android app; core `ytdlp`): from the web pane's
-//! ⋮, a video page (or any address yt-dlp knows) is downloaded for offline use.
+//! ⋮ (or a video's panel), a video page (or any address yt-dlp knows) is downloaded for offline
+//! use — since 0.52.0 entirely in the background.
 //!
-//! - Once per device a neutral notice: only what one may keep ([`ytdlp::NOTICE`]).
-//! - The tools come on request, straight from GitHub (yt-dlp, QuickJS-ng, FFmpeg when the system
-//!   has none: about 45–115 MB), checked (tools.rs); yt-dlp is looked at weekly and after a
-//!   failure that asks for a newer one (then the failed step is tried once more).
-//! - The dialog: "Video wird gesucht …" (yt-dlp asks the site: YouTube up to a minute with
-//!   QuickJS), then the qualities with their sizes (360p, 720p, 1080p, Beste, Nur Ton; the
-//!   settings' quality chosen), subtitles and chapters said, "Herunterladen".
-//! - The download runs in the background (the dialog closes; the notebook stays usable): a
-//!   small card at the bottom right per download — how far, how fast, how long still, ✕ —
-//!   then "Fertig" with "Im Ordner zeigen". The file waits in `…/videos/incoming/<job>` with
-//!   `n0te-video.json` (what package V's videos take later).
+//! - A small menu at the button, at once (no waiting): the page's videos to tick when it has
+//!   several, the quality (the settings' one chosen), "Laden". Once per device a neutral notice
+//!   first: only what one may keep ([`ytdlp::NOTICE`]).
+//! - Then each video is a download of its own, in the background: the tools when they are
+//!   missing (yt-dlp, QuickJS-ng, FFmpeg when the system has none: about 45–115 MB, straight
+//!   from GitHub, checked: tools.rs), yt-dlp asking the site (YouTube up to a minute with
+//!   QuickJS; once more after updating yt-dlp when it says a newer one may help), the file,
+//!   picture and sound joined. An address with several videos (a playlist, a page with many)
+//!   waits for the person to tick which.
+//! - Where they are: a ring around a download arrow in the browser's bar (or the notebook's
+//!   when no web page shows) fills as they go; a click lists them — how far, ✕, then "Fertig"
+//!   with "In dieses Notizbuch", or why not with "Nochmal". The system's notifications say the
+//!   same (notify.rs). The file waits in `…/videos/incoming/<job>` with `n0te-video.json`.
 //! - Einstellungen › Browser: the tools (versions, space, Aktualisieren, Entfernen), the
-//!   quality the dialog starts with, "Videos abgleichen und sichern" (Alle | Keine | Nur
+//!   quality the menu starts with, "Videos abgleichen und sichern" (Alle | Keine | Nur
 //!   ausgewählte; core `VideoSync`).
-//! - The iPad can't (Apple doesn't let apps run such programs): the item is there, disabled,
-//!   "Auf dem iPad nicht möglich — Videos kommen über den Abgleich".
+//! - The iPad can't (Apple doesn't let apps run such programs): "Auf dem iPad nicht möglich —
+//!   Videos kommen über den Abgleich".
 
 pub mod job;
 pub mod tools;
@@ -24,13 +27,14 @@ pub mod tools;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use iced::widget::{Space, button, column, container, opaque, progress_bar, row, scrollable, stack, text};
-use iced::{Alignment, Element, Length, Padding, Task};
-use n0te_core::ytdlp::{self, Choice, Info, Merge, Phase, Quality, VideoSync};
+use iced::widget::{Space, button, canvas, column, container, opaque, progress_bar, row, stack, text};
+use iced::{Alignment, Element, Length, Padding, Point, Rectangle, Size, Task};
+use n0te_core::video::player::PageVideo;
+use n0te_core::ytdlp::{self, Info, Phase as Track, Quality, VideoSync};
 
-use crate::app::{App, Message};
+use crate::app::{App, Message, Screen};
 use crate::i18n::{tr, trf};
 use crate::theme;
 use crate::ui::{self, Glyph, Kind};
@@ -38,12 +42,17 @@ use crate::ui::{self, Glyph, Kind};
 /// What the app keeps for this (`App::videodl`).
 #[derive(Default)]
 pub struct State {
-    pub dialog: Option<Dialog>,
-    /// Downloads running or done (the cards at the bottom right).
+    /// The small "Video herunterladen" menu at its button (0.52.0: instead of a dialog).
+    pub start: Option<Start>,
+    /// Downloads: waiting for the tools, asking, several to pick from, loading, done, failed.
     pub jobs: Vec<Job>,
+    /// The downloads' list is open (below the ring at this place).
+    pub list: Option<Rectangle>,
+    /// A download ended (or waits for a pick) since the list was looked at: a dot on the ring.
+    pub unseen: bool,
     /// The tools being downloaded: what, how far, its stop.
     pub tools: Option<Busy>,
-    /// What tools are there (looked at when the dialog or the settings open).
+    /// What tools are there.
     pub status: tools::Status,
     /// This device's "Videos abgleichen und sichern" (the library's file).
     pub policy: VideoSync,
@@ -57,45 +66,69 @@ pub struct Busy {
     pub stop: Arc<AtomicBool>,
 }
 
-pub struct Dialog {
+/// The small menu "Video herunterladen" (at its button).
+#[derive(Debug, Clone)]
+pub struct Start {
+    pub at: Rectangle,
+    /// The page (or the video's address) and its title.
     pub url: String,
     pub title: String,
-    pub step: Step,
-    /// yt-dlp was updated after a failure already (only once).
-    retried: bool,
-    /// Started from a video's panel: the notebook and video the file goes to when done.
+    /// The page's videos (with several, the ticked ones are downloaded).
+    pub videos: Vec<PageVideo>,
+    pub picked: Vec<bool>,
+    pub quality: Quality,
+    /// From a video's panel: the notebook and video the file goes to when done.
     pub target: Option<(String, String)>,
 }
 
-pub enum Step {
-    /// The notice before the first download.
-    Notice,
-    /// The tools are missing: what they are, "Laden".
+impl Start {
+    /// What "Laden" downloads: (address, title) of each ticked video — with one or none, that
+    /// one (or the page).
+    pub fn chosen(&self) -> Vec<(String, String)> {
+        if self.videos.len() <= 1 {
+            let v = self.videos.first();
+            let url = v.map(|v| v.download_url.clone()).filter(|u| ytdlp::url_ok(u)).unwrap_or_else(|| self.url.clone());
+            let title = v.map(|v| v.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| self.title.clone());
+            return vec![(url, title)];
+        }
+        let mut out: Vec<(String, String)> = Vec::new();
+        for (i, v) in self.videos.iter().enumerate() {
+            if !self.picked.get(i).copied().unwrap_or(false) || !ytdlp::url_ok(&v.download_url) || out.iter().any(|(u, _)| *u == v.download_url) {
+                continue;
+            }
+            let title = if v.title.is_empty() { format!("{} · {}", self.title, crate::video::page_video_name(v, i)) } else { v.title.clone() };
+            out.push((v.download_url.clone(), title));
+        }
+        out
+    }
+}
+
+/// Where a download is (its result aside).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Phase {
+    /// Waiting for the tools (they download for it).
     Tools,
-    /// yt-dlp asks the site (or is updated first).
-    Asking { stop: Arc<AtomicBool>, since: Instant, updating: bool },
-    Choose(Box<Ready>),
-    Failed(String),
+    /// yt-dlp asks the site (`updating`: a newer yt-dlp first).
+    Asking { updating: bool },
+    /// The address has several videos: which ones (ticked).
+    Several { entries: Vec<ytdlp::Entry>, picked: Vec<bool> },
+    /// The file comes.
+    Loading,
+    /// Picture and sound are joined.
+    Joining,
 }
 
-/// The video found: what can be chosen.
-pub struct Ready {
-    pub info: Arc<Info>,
-    pub dir: PathBuf,
-    pub choices: Vec<Choice>,
-    pub picked: usize,
-    pub subs: Vec<String>,
-    pub merge: Merge,
-}
-
-/// A download (its card).
+/// A download.
 pub struct Job {
     pub id: u64,
     pub title: String,
+    /// What yt-dlp is given, and the quality wanted.
+    pub url: String,
+    pub quality: Quality,
+    pub phase: Phase,
     pub fraction: f32,
     pub speed: Option<f64>,
     pub eta: Option<u64>,
-    pub joining: bool,
     pub stop: Arc<AtomicBool>,
     pub result: Option<Result<job::Finished, String>>,
     /// Where the file goes by itself when done (a video's panel started it).
@@ -103,35 +136,119 @@ pub struct Job {
     /// Being put into a notebook; put there: (notebook, video).
     pub attaching: bool,
     pub attached: Option<(String, String)>,
+    /// yt-dlp was updated after a failure already (only once).
+    retried: bool,
+    /// What the system's notification said last (its kind) and when.
+    told: Option<(Instant, u8)>,
+}
+
+impl Job {
+    /// Still under way (not done, not failed, not waiting for a pick).
+    pub fn running(&self) -> bool {
+        self.result.is_none() && !matches!(self.phase, Phase::Several { .. })
+    }
+
+    /// Its kind for the notification (a new kind is said at once).
+    fn kind(&self) -> u8 {
+        match (&self.result, &self.phase) {
+            (Some(Ok(_)), _) => 5,
+            (Some(Err(_)), _) => 6,
+            (None, Phase::Tools) => 0,
+            (None, Phase::Asking { .. }) => 1,
+            (None, Phase::Several { .. }) => 2,
+            (None, Phase::Loading) => 3,
+            (None, Phase::Joining) => 4,
+        }
+    }
+
+    /// The line under its title: what it is doing (`tools`: the tools' download, if any).
+    pub fn line(&self, tools: Option<&Busy>) -> String {
+        match (&self.result, &self.phase) {
+            (Some(Ok(f)), _) => trf("Fertig · {}", &[&ytdlp::size_text(f.meta.bytes)]),
+            (Some(Err(e)), _) => e.clone(),
+            (None, Phase::Tools) => match tools {
+                Some(b) if b.all > 0 => trf("{} wird geladen … {} %", &[&b.what, &(b.done.saturating_mul(100) / b.all)]),
+                Some(b) => trf("{} wird geladen …", &[&b.what]),
+                None => tr("Werkzeuge werden geladen …").to_string(),
+            },
+            (None, Phase::Asking { updating: true }) => tr("yt-dlp wird aktualisiert …").to_string(),
+            (None, Phase::Asking { updating: false }) => tr("Video wird gesucht …").to_string(),
+            (None, Phase::Several { entries, .. }) => trf("{} Videos gefunden", &[&entries.len()]),
+            (None, Phase::Joining) => tr("Bild und Ton werden zusammengefügt …").to_string(),
+            (None, Phase::Loading) => {
+                let mut line = format!("{} %", (self.fraction * 100.0).floor() as u32);
+                if let Some(s) = self.speed.filter(|s| *s > 0.0) {
+                    line.push_str(&format!(" · {}", speed_text(s)));
+                }
+                if let Some(e) = self.eta {
+                    line.push_str(&format!(" · {}", trf("noch {}", &[&clock(e as f64)])));
+                }
+                line
+            }
+        }
+    }
+}
+
+/// The system's notification for `j` (notify.rs).
+pub fn note_of(j: &Job) -> crate::notify::Note {
+    let title = crate::library::fit(&j.title, 80);
+    let (summary, body, progress, last) = match (&j.result, &j.phase) {
+        (Some(Ok(f)), _) => (tr("Video geladen").to_string(), format!("{title} · {}", ytdlp::size_text(f.meta.bytes)), None, true),
+        (Some(Err(e)), _) => (tr("Video nicht geladen").to_string(), format!("{title}: {e}"), None, true),
+        (None, Phase::Several { entries, .. }) => (tr("Mehrere Videos gefunden").to_string(), trf("{}: {} Videos — in n0te auswählen", &[&title, &entries.len()]), None, true),
+        (None, Phase::Loading) => (trf("Video wird geladen · {} %", &[&((j.fraction * 100.0).floor() as u32)]), title, Some((j.fraction * 100.0).floor().clamp(0.0, 100.0) as u8), false),
+        (None, _) => (j.line(None), title, Some(0), false),
+    };
+    crate::notify::Note { key: j.id, summary, body, progress, last }
+}
+
+/// The ring's fill: the running downloads' share done (None: none runs).
+pub fn ring_fraction(st: &State) -> Option<f32> {
+    let running: Vec<&Job> = st.jobs.iter().filter(|j| j.running()).collect();
+    if running.is_empty() {
+        return None;
+    }
+    let sum: f32 = running.iter().map(|j| if matches!(j.phase, Phase::Loading | Phase::Joining) { j.fraction.clamp(0.0, 1.0) } else { 0.0 }).sum();
+    Some(sum / running.len() as f32)
 }
 
 #[derive(Debug, Clone)]
 pub enum Msg {
-    /// "Video herunterladen" for the page `url` titled `title`.
+    /// "Video herunterladen" for the page `url` titled `title` (from the browser: its videos).
     Open(String, String),
-    /// The same from a video's panel: the file goes to video `.3` of notebook `.2` when done.
-    OpenFor(String, String, String, String),
+    /// The same from a video's panel (its button's place): the file goes to video `.3` of
+    /// notebook `.2` when done.
+    OpenFor(String, String, String, String, Rectangle),
+    /// The small menu closed.
     Close,
     /// The notice read.
     Understood,
+    /// A video of the page ticked or not; the quality; "Laden".
+    PickVideo(usize),
+    PickQuality(Quality),
+    Start,
     /// Download the missing tools; how far; done; stop.
     LoadTools,
     ToolsProgress(String, u64, u64),
     ToolsDone(Result<(), String>),
     StopTools,
-    /// yt-dlp answered about the address (the job's folder; the video, or why not and whether
-    /// a newer yt-dlp may help).
-    Asked(PathBuf, Result<Arc<Info>, (String, bool)>),
-    Pick(usize),
-    /// "Herunterladen".
-    Start,
+    /// yt-dlp answered about download `.0`'s address (the job's folder; a video or several, or
+    /// why not and whether a newer yt-dlp may help).
+    Asked(u64, PathBuf, Result<job::Asked, (String, bool)>),
     /// A download's progress: how far, bytes/s, seconds still, joining picture and sound.
     Progress(u64, f32, Option<f64>, Option<u64>, bool),
     Finished(u64, Result<Box<job::Finished>, (String, bool)>),
-    /// ✕ on a running download; a finished card closed; "Im Ordner zeigen".
+    /// ✕ on a running download; a finished one closed; "Im Ordner zeigen"; "Nochmal".
     Stop(u64),
     Dismiss(u64),
     Show(u64),
+    Again(u64),
+    /// Several videos at an address: one ticked or not; "Laden".
+    PickEntry(u64, usize),
+    LoadEntries(u64),
+    /// The downloads' list at the ring (None closes it); a press on the ring (nothing yet).
+    List(Option<Rectangle>),
+    Pressed,
     /// "In dieses Notizbuch" (the notebook in view, or the job's own target): the file stored in
     /// the library (off the UI thread), then attached to the video of its page.
     Attach(u64),
@@ -222,7 +339,7 @@ impl State {
     }
 }
 
-/// The tools download in the background (one at a time); `then` after it.
+/// The tools download in the background (one at a time).
 fn start_tools(app: &mut App, only_ytdlp: bool, quiet: bool) -> Task<Message> {
     if app.videodl.tools.is_some() {
         return Task::none();
@@ -251,16 +368,102 @@ fn start_tools(app: &mut App, only_ytdlp: bool, quiet: bool) -> Task<Message> {
     Task::run(rx, |m| m)
 }
 
-/// yt-dlp asks about the dialog's address (after updating itself when `update`).
-fn start_asking(app: &mut App, update: bool) -> Task<Message> {
-    let Some(d) = app.videodl.dialog.as_mut() else { return Task::none() };
+/// Throws a job's folder away (a stopped or failed one).
+fn forget(dir: &std::path::Path) {
+    if dir.starts_with(job::incoming()) && dir != job::incoming() {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+fn find(app: &mut App, id: u64) -> Option<&mut Job> {
+    app.videodl.jobs.iter_mut().find(|j| j.id == id)
+}
+
+/// The system's notification of download `id`: at once when it changed kind, else at most every
+/// two seconds.
+fn tell(app: &mut App, id: u64) {
+    let Some(j) = find(app, id) else { return };
+    let kind = j.kind();
+    if j.told.is_some_and(|(at, k)| k == kind && at.elapsed() < Duration::from_secs(2)) {
+        return;
+    }
+    j.told = Some((Instant::now(), kind));
+    crate::notify::show(note_of(j));
+}
+
+/// Download `id` takes another turn: it ends here (stopped), its notification goes.
+fn drop_job(app: &mut App, id: u64) {
+    app.videodl.jobs.retain(|j| j.id != id);
+    app.browse.files.running.retain(|x| x.id != u64::MAX - id);
+    crate::notify::close(id);
+    if app.videodl.jobs.is_empty() {
+        app.videodl.list = None;
+    }
+}
+
+fn fail(app: &mut App, id: u64, why: String) {
+    if let Some(j) = find(app, id) {
+        j.result = Some(Err(why));
+    }
+    app.videodl.unseen = true;
+    tell(app, id);
+}
+
+/// Where the menu opens when no button says (a video's panel without its place): top right.
+fn corner(app: &App) -> Rectangle {
+    Rectangle::new(Point::new((app.window.width - 60.0).max(0.0), 10.0), Size::new(40.0, 40.0))
+}
+
+/// The small menu for `url`, at `at`, with the page's `videos`.
+fn open_menu(app: &mut App, url: String, title: String, videos: Vec<PageVideo>, at: Option<Rectangle>, target: Option<(String, String)>) {
+    let at = at.unwrap_or_else(|| corner(app));
+    // Several: the one playing ticked, else the first.
+    let playing = videos.iter().position(|v| v.playing).unwrap_or(0);
+    let picked = (0..videos.len()).map(|i| i == playing).collect();
+    app.videodl.list = None;
+    app.videodl.start = Some(Start { at, url, title, videos, picked, quality: app.settings.video_quality, target });
+}
+
+/// A new download of `url` (not started yet).
+fn add_job(app: &mut App, url: String, title: String, quality: Quality, target: Option<(String, String)>) -> u64 {
+    app.videodl.next += 1;
+    let id = app.videodl.next;
+    app.videodl.jobs.push(Job { id, title, url, quality, phase: Phase::Asking { updating: false }, fraction: 0.0, speed: None, eta: None, stop: Arc::new(AtomicBool::new(false)), result: None, target, attaching: false, attached: None, retried: false, told: None });
+    id
+}
+
+/// Download `id`'s next step from the start: the tools when they are missing, else asking.
+fn go(app: &mut App, id: u64) -> Task<Message> {
+    let fake = std::env::var_os("N0TE_YTDLP").is_some();
+    if !app.videodl.status.ready() {
+        app.videodl.status = tools::status();
+    }
+    if !(app.videodl.status.ready() || fake) {
+        if let Some(j) = find(app, id) {
+            j.phase = Phase::Tools;
+        }
+        tell(app, id);
+        return start_tools(app, false, true);
+    }
+    // Weekly: a newer yt-dlp first (one download looks; never replaced while it runs: Windows
+    // can't).
+    let due = !fake && ytdlp::update_due(app.videodl.status.checked, now_ms()) && auto_updates(app) && app.videodl.tools.is_none();
+    if due {
+        app.videodl.status.checked = now_ms();
+    }
+    ask(app, id, due)
+}
+
+/// yt-dlp asks about download `id`'s address (after updating itself when `update`).
+fn ask(app: &mut App, id: u64, update: bool) -> Task<Message> {
     let Some(run) = run_now() else {
-        d.step = Step::Tools;
+        fail(app, id, tr("yt-dlp fehlt").into());
         return Task::none();
     };
-    let stop = Arc::new(AtomicBool::new(false));
-    d.step = Step::Asking { stop: stop.clone(), since: Instant::now(), updating: update };
-    let url = d.url.clone();
+    let Some(j) = find(app, id) else { return Task::none() };
+    j.phase = Phase::Asking { updating: update };
+    let (url, stop) = (j.url.clone(), j.stop.clone());
+    tell(app, id);
     Task::perform(
         crate::dialogs::off_thread(move || {
             if update {
@@ -271,47 +474,83 @@ fn start_asking(app: &mut App, update: bool) -> Task<Message> {
                 Ok(d) => d,
                 Err(e) => return (PathBuf::new(), Err((e, false))),
             };
-            let r = job::ask(&run, &url, &dir, &stop).map(Arc::new).map_err(|f| (if f == job::Fail::Stopped { String::new() } else { fail_text(&f) }, retry_worthy(&f)));
+            let r = job::ask_any(&run, &url, &dir, &stop).map_err(|f| (if f == job::Fail::Stopped { String::new() } else { fail_text(&f) }, retry_worthy(&f)));
             (dir, r)
         }),
-        |(dir, r)| vm(Msg::Asked(dir, r)),
+        move |(dir, r)| vm(Msg::Asked(id, dir, r)),
     )
 }
 
-/// Throws a job's folder away (a stopped or failed one).
-fn forget(dir: &std::path::Path) {
-    if dir.starts_with(job::incoming()) && dir != job::incoming() {
-        let _ = std::fs::remove_dir_all(dir);
+/// The video found: the format of the quality wanted, downloaded on a thread of its own.
+fn load(app: &mut App, id: u64, dir: PathBuf, info: Info) -> Task<Message> {
+    let Some(run) = run_now() else {
+        forget(&dir);
+        fail(app, id, tr("yt-dlp fehlt").into());
+        return Task::none();
+    };
+    let choices = ytdlp::choices(&info, run.merge);
+    let Some(j) = find(app, id) else {
+        forget(&dir);
+        return Task::none();
+    };
+    let Some(choice) = ytdlp::preferred(&choices, j.quality).and_then(|i| choices.get(i)).or(choices.first()).cloned() else {
+        forget(&dir);
+        fail(app, id, tr("Kein passendes Format gefunden").into());
+        return Task::none();
+    };
+    let lang = if crate::i18n::lang() == crate::i18n::Lang::En { "en" } else { "de" };
+    let subs = ytdlp::sub_langs(&info, lang);
+    if !info.title.is_empty() {
+        j.title = info.title.clone();
     }
-}
-
-/// The next step after the notice: the tools, else asking.
-fn after_notice(app: &mut App) -> Task<Message> {
-    app.videodl.status = tools::status();
-    if app.videodl.status.ready() || std::env::var_os("N0TE_YTDLP").is_some() {
-        // Weekly: a newer yt-dlp first (a quick look when there is none; never replaced while
-        // it runs: Windows can't).
-        let due = ytdlp::update_due(app.videodl.status.checked, now_ms()) && auto_updates(app) && app.videodl.tools.is_none();
-        start_asking(app, due)
-    } else {
-        if let Some(d) = app.videodl.dialog.as_mut() {
-            d.step = Step::Tools;
+    j.phase = Phase::Loading;
+    j.fraction = 0.0;
+    let (url, stop, title) = (j.url.clone(), j.stop.clone(), j.title.clone());
+    tell(app, id);
+    // Also in the browser's ⋮ › Downloads while it runs (its ✕ stops it too).
+    let (got, total) = (Arc::new(std::sync::atomic::AtomicU64::new(0)), Arc::new(std::sync::atomic::AtomicU64::new(choice.size.unwrap_or(0))));
+    app.browse.files.running.push(crate::web::files::Running { id: u64::MAX - id, name: title, url: url.clone(), got: got.clone(), total: total.clone(), stop: stop.clone() });
+    let (tx, rx) = iced::futures::channel::mpsc::unbounded();
+    std::thread::spawn(move || {
+        let mut progress = |t: &ytdlp::Tracker| {
+            got.store(t.done(), Ordering::Relaxed);
+            total.store(t.total(), Ordering::Relaxed);
+            let _ = tx.unbounded_send(vm(Msg::Progress(id, t.fraction(), t.speed, t.eta, t.phase == Track::Joining)));
+        };
+        let res = job::download(&run, &url, &dir, &info, &choice, &subs, &mut progress, &stop);
+        if res.is_err() {
+            forget(&dir);
         }
-        Task::none()
-    }
+        let _ = tx.unbounded_send(vm(Msg::Finished(id, res.map(Box::new).map_err(|f| (if f == job::Fail::Stopped { String::new() } else { fail_text(&f) }, retry_worthy(&f))))));
+    });
+    Task::run(rx, |m| m)
 }
 
-/// Einstellungen › Browser and the dialog's messages.
+/// Einstellungen › Browser, the small menu and the downloads' messages.
 pub fn update(app: &mut App, m: Msg) -> Task<Message> {
     match m {
-        Msg::OpenFor(url, title, notebook, video) => {
-            let t = update(app, Msg::Open(url, title));
-            if let Some(d) = app.videodl.dialog.as_mut() {
-                d.target = Some((notebook, video));
-            }
-            return t;
-        }
         Msg::Open(url, title) => {
+            if !State::possible() {
+                app.say(tr("Auf dem iPad nicht möglich — Videos kommen über den Abgleich"));
+                return Task::none();
+            }
+            // From the browser: its ⋮ (or the camera's menu) closes; the menu opens where it
+            // was, with the page's videos.
+            let (mut at, mut videos) = (None, Vec::new());
+            if let Screen::Notebook(s) = &mut app.screen
+                && let Some(p) = s.web.as_mut()
+            {
+                at = p.more.take().or(p.tools.take());
+                p.more_page = false;
+                videos = p.page_videos.clone();
+            }
+            if !ytdlp::url_ok(&url) && videos.iter().all(|v| !ytdlp::url_ok(&v.download_url)) {
+                app.say(tr("Nur Webseiten (http, https)"));
+                return Task::none();
+            }
+            open_menu(app, url, title, videos, at, None);
+        }
+        Msg::OpenFor(url, title, notebook, video, at) => {
             if !State::possible() {
                 app.say(tr("Auf dem iPad nicht möglich — Videos kommen über den Abgleich"));
                 return Task::none();
@@ -320,30 +559,39 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
                 app.say(tr("Nur Webseiten (http, https)"));
                 return Task::none();
             }
-            // The ⋮ it came from closes.
-            if let crate::app::Screen::Notebook(s) = &mut app.screen
-                && let Some(p) = s.web.as_mut()
-            {
-                p.more = None;
-            }
-            app.videodl.dialog = Some(Dialog { url, title, step: Step::Notice, retried: false, target: None });
-            if app.settings.video_notice {
-                return after_notice(app);
-            }
+            open_menu(app, url, title, Vec::new(), Some(at), Some((notebook, video)));
         }
-        Msg::Close => {
-            if let Some(d) = app.videodl.dialog.take() {
-                match d.step {
-                    Step::Asking { stop, .. } => stop.store(true, Ordering::Relaxed),
-                    Step::Choose(r) => forget(&r.dir),
-                    _ => {}
-                }
-            }
-        }
+        Msg::Close => app.videodl.start = None,
         Msg::Understood => {
             app.settings.video_notice = true;
             app.settings.save();
-            return after_notice(app);
+        }
+        Msg::PickVideo(i) => {
+            if let Some(p) = app.videodl.start.as_mut().and_then(|s| s.picked.get_mut(i)) {
+                *p = !*p;
+            }
+        }
+        Msg::PickQuality(q) => {
+            if let Some(s) = app.videodl.start.as_mut() {
+                s.quality = q;
+            }
+        }
+        Msg::Start => {
+            if !app.settings.video_notice {
+                return Task::none();
+            }
+            let Some(s) = app.videodl.start.take() else { return Task::none() };
+            let chosen = s.chosen();
+            if chosen.is_empty() {
+                app.videodl.start = Some(s);
+                return Task::none();
+            }
+            let mut tasks = Vec::new();
+            for (url, title) in chosen {
+                let id = add_job(app, url, title, s.quality, s.target.clone());
+                tasks.push(go(app, id));
+            }
+            return Task::batch(tasks);
         }
         Msg::LoadTools => return start_tools(app, false, false),
         Msg::ToolsProgress(what, done, all) => {
@@ -359,97 +607,69 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::ToolsDone(r) => {
             app.videodl.tools = None;
             app.videodl.status = tools::status();
+            let waiting: Vec<u64> = app.videodl.jobs.iter().filter(|j| j.result.is_none() && j.phase == Phase::Tools).map(|j| j.id).collect();
             match r {
-                Ok(()) => {
-                    if app.videodl.dialog.as_ref().is_some_and(|d| matches!(d.step, Step::Tools)) {
-                        return start_asking(app, false);
+                Ok(()) if waiting.is_empty() => app.say(tr("Werkzeuge geladen")),
+                Ok(()) => return Task::batch(waiting.into_iter().map(|id| go(app, id)).collect::<Vec<_>>()),
+                Err(e) if e == tools::STOPPED => {
+                    for id in waiting {
+                        fail(app, id, tr("Abgebrochen").into());
                     }
-                    app.say(tr("Werkzeuge geladen"));
                 }
-                Err(e) if e == tools::STOPPED => {}
-                Err(e) => match app.videodl.dialog.as_mut() {
-                    Some(d) => d.step = Step::Failed(trf("Laden fehlgeschlagen: {}", &[&e])),
-                    None => app.say(trf("Laden fehlgeschlagen: {}", &[&e])),
-                },
+                Err(e) => {
+                    let why = trf("Laden fehlgeschlagen: {}", &[&e]);
+                    if waiting.is_empty() {
+                        app.say(why.clone());
+                    }
+                    for id in waiting {
+                        fail(app, id, why.clone());
+                    }
+                }
             }
         }
-        Msg::Asked(dir, r) => {
+        Msg::Asked(id, dir, r) => {
             let auto = auto_updates(app);
-            let Some(d) = app.videodl.dialog.as_mut() else {
+            let Some(j) = find(app, id) else {
                 forget(&dir);
                 return Task::none();
             };
             match r {
-                Ok(info) => {
-                    let merge = run_now().map_or(Merge::None, |r| r.merge);
-                    let choices = ytdlp::choices(&info, merge);
-                    if choices.is_empty() {
-                        forget(&dir);
-                        d.step = Step::Failed(tr("Kein passendes Format gefunden").into());
-                    } else {
-                        let picked = ytdlp::preferred(&choices, app.settings.video_quality).unwrap_or(0);
-                        let lang = if crate::i18n::lang() == crate::i18n::Lang::En { "en" } else { "de" };
-                        let subs = ytdlp::sub_langs(&info, lang);
-                        d.step = Step::Choose(Box::new(Ready { info, dir, choices, picked, subs, merge }));
+                Ok(job::Asked::Video(info)) => return load(app, id, dir, *info),
+                Ok(job::Asked::Several(entries)) => {
+                    forget(&dir);
+                    if entries.len() == 1 {
+                        // Only one after all: that one.
+                        j.url = entries[0].url.clone();
+                        if !entries[0].title.is_empty() {
+                            j.title = entries[0].title.clone();
+                        }
+                        return ask(app, id, false);
                     }
+                    let picked = (0..entries.len()).map(|i| i == 0).collect();
+                    j.phase = Phase::Several { entries, picked };
+                    app.videodl.unseen = true;
+                    tell(app, id);
                 }
                 Err((e, update)) => {
                     forget(&dir);
                     if e.is_empty() {
-                        app.videodl.dialog = None;
-                    } else if update && !d.retried && auto {
-                        d.retried = true;
-                        return start_asking(app, true);
+                        drop_job(app, id);
+                    } else if update && !j.retried && auto {
+                        j.retried = true;
+                        return ask(app, id, true);
                     } else {
-                        d.step = Step::Failed(e);
+                        fail(app, id, e);
                     }
                 }
             }
         }
-        Msg::Pick(i) => {
-            if let Some(Step::Choose(r)) = app.videodl.dialog.as_mut().map(|d| &mut d.step)
-                && i < r.choices.len()
-            {
-                r.picked = i;
-            }
-        }
-        Msg::Start => {
-            let Some(Dialog { url, title, step, retried, target }) = app.videodl.dialog.take() else { return Task::none() };
-            let r = match step {
-                Step::Choose(r) => r,
-                step => {
-                    app.videodl.dialog = Some(Dialog { url, title, step, retried, target });
-                    return Task::none();
-                }
-            };
-            let Some(mut run) = run_now() else { return Task::none() };
-            run.merge = r.merge;
-            let choice = r.choices[r.picked.min(r.choices.len() - 1)].clone();
-            app.videodl.next += 1;
-            let id = app.videodl.next;
-            let stop = Arc::new(AtomicBool::new(false));
-            app.videodl.jobs.push(Job { id, title: r.info.title.clone(), fraction: 0.0, speed: None, eta: None, joining: false, stop: stop.clone(), result: None, target, attaching: false, attached: None });
-            // Also in the browser's ⋮ › Downloads while it runs (its ✕ stops it too).
-            let (got, total) = (Arc::new(std::sync::atomic::AtomicU64::new(0)), Arc::new(std::sync::atomic::AtomicU64::new(choice.size.unwrap_or(0))));
-            app.browse.files.running.push(crate::web::files::Running { id: u64::MAX - id, name: r.info.title.clone(), url: url.clone(), got: got.clone(), total: total.clone(), stop: stop.clone() });
-            let (tx, rx) = iced::futures::channel::mpsc::unbounded();
-            std::thread::spawn(move || {
-                let mut progress = |t: &ytdlp::Tracker| {
-                    got.store(t.done(), Ordering::Relaxed);
-                    total.store(t.total(), Ordering::Relaxed);
-                    let _ = tx.unbounded_send(vm(Msg::Progress(id, t.fraction(), t.speed, t.eta, t.phase == Phase::Joining)));
-                };
-                let res = job::download(&run, &url, &r.dir, &r.info, &choice, &r.subs, &mut progress, &stop);
-                if res.is_err() {
-                    forget(&r.dir);
-                }
-                let _ = tx.unbounded_send(vm(Msg::Finished(id, res.map(Box::new).map_err(|f| (if f == job::Fail::Stopped { String::new() } else { fail_text(&f) }, retry_worthy(&f))))));
-            });
-            return Task::run(rx, |m| m);
-        }
         Msg::Progress(id, fraction, speed, eta, joining) => {
-            if let Some(j) = app.videodl.jobs.iter_mut().find(|j| j.id == id) {
-                (j.fraction, j.speed, j.eta, j.joining) = (fraction, speed, eta, joining);
+            if let Some(j) = find(app, id)
+                && j.result.is_none()
+            {
+                (j.fraction, j.speed, j.eta) = (fraction, speed, eta);
+                j.phase = if joining { Phase::Joining } else { Phase::Loading };
+                tell(app, id);
             }
         }
         Msg::Finished(id, r) => {
@@ -462,17 +682,17 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             let mut update = false;
             if let Some(i) = app.videodl.jobs.iter().position(|j| j.id == id) {
                 match r {
-                    Err((e, _)) if e.is_empty() => {
-                        app.videodl.jobs.remove(i);
-                    }
+                    Err((e, _)) if e.is_empty() => drop_job(app, id),
                     Err((e, worth)) => {
                         update = worth;
-                        app.videodl.jobs[i].result = Some(Err(e));
+                        fail(app, id, e);
                     }
                     Ok(f) => {
                         app.say(trf("Video geladen: {}", &[&crate::library::fit(&f.meta.title, 50)]));
                         app.videodl.jobs[i].fraction = 1.0;
                         app.videodl.jobs[i].result = Some(Ok(*f));
+                        app.videodl.unseen = true;
+                        tell(app, id);
                         // From a video's panel: into that video by itself.
                         if app.videodl.jobs[i].target.is_some() {
                             return start_attach(app, id);
@@ -486,11 +706,18 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             }
         }
         Msg::Stop(id) => {
-            if let Some(j) = app.videodl.jobs.iter().find(|j| j.id == id) {
-                j.stop.store(true, Ordering::Relaxed);
+            let Some(j) = find(app, id) else { return Task::none() };
+            j.stop.store(true, Ordering::Relaxed);
+            // Nothing runs for it yet (waiting for the tools) or any more: gone at once.
+            if matches!(j.phase, Phase::Tools | Phase::Several { .. }) || j.result.is_some() {
+                drop_job(app, id);
             }
         }
-        Msg::Dismiss(id) => app.videodl.jobs.retain(|j| j.id != id || j.result.is_none()),
+        Msg::Dismiss(id) => {
+            if app.videodl.jobs.iter().any(|j| j.id == id && !j.running()) {
+                drop_job(app, id);
+            }
+        }
         Msg::Show(id) => {
             if let Some(Some(Ok(f))) = app.videodl.jobs.iter().find(|j| j.id == id).map(|j| &j.result)
                 && !app.offline
@@ -498,16 +725,57 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
                 let _ = n0te_platform::open_path(&f.dir);
             }
         }
+        Msg::Again(id) => {
+            let Some(j) = find(app, id) else { return Task::none() };
+            if !matches!(j.result, Some(Err(_))) {
+                return Task::none();
+            }
+            (j.result, j.retried, j.fraction, j.speed, j.eta, j.told) = (None, false, 0.0, None, None, None);
+            j.stop = Arc::new(AtomicBool::new(false));
+            return go(app, id);
+        }
+        Msg::PickEntry(id, i) => {
+            if let Some(Phase::Several { picked, .. }) = find(app, id).map(|j| &mut j.phase)
+                && let Some(p) = picked.get_mut(i)
+            {
+                *p = !*p;
+            }
+        }
+        Msg::LoadEntries(id) => {
+            let Some(j) = app.videodl.jobs.iter().find(|j| j.id == id) else { return Task::none() };
+            let Phase::Several { entries, picked } = &j.phase else { return Task::none() };
+            let (quality, base) = (j.quality, j.title.clone());
+            let chosen: Vec<(String, String)> = entries.iter().zip(picked).enumerate().filter(|(_, (_, on))| **on).map(|(k, (e, _))| (e.url.clone(), if e.title.is_empty() { format!("{base} · {}", trf("Video {}", &[&(k + 1)])) } else { e.title.clone() })).collect();
+            if chosen.is_empty() {
+                return Task::none();
+            }
+            drop_job(app, id);
+            let mut tasks = Vec::new();
+            for (url, title) in chosen {
+                let id = add_job(app, url, title, quality, None);
+                tasks.push(go(app, id));
+            }
+            return Task::batch(tasks);
+        }
+        Msg::List(at) => {
+            app.videodl.list = at.filter(|_| !app.videodl.jobs.is_empty());
+            if app.videodl.list.is_some() {
+                app.videodl.unseen = false;
+            }
+        }
+        Msg::Pressed => {}
         Msg::Attach(id) => return start_attach(app, id),
         Msg::Stored(id, nb, r) => return stored(app, id, nb, r),
         Msg::AsPage(id) => {
             if let Some((_, video)) = app.videodl.jobs.iter().find(|j| j.id == id).and_then(|j| j.attached.clone()) {
+                app.videodl.list = None;
                 crate::video::video_page(app, &video, "a4");
                 return app.update(Message::Video(crate::video::Msg::Open { video, t: None, dock: None }));
             }
         }
         Msg::InPlayer(id) => {
             if let Some((_, video)) = app.videodl.jobs.iter().find(|j| j.id == id).and_then(|j| j.attached.clone()) {
+                app.videodl.list = None;
                 return app.update(Message::Video(crate::video::Msg::Open { video, t: None, dock: None }));
             }
         }
@@ -525,6 +793,9 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
                 Err(e) if e != tools::STOPPED && !quiet => app.say(trf("Aktualisieren fehlgeschlagen: {}", &[&e])),
                 _ => {}
             }
+            // Downloads that waited for the tools meanwhile: on (or the missing ones now).
+            let waiting: Vec<u64> = app.videodl.jobs.iter().filter(|j| j.result.is_none() && j.phase == Phase::Tools).map(|j| j.id).collect();
+            return Task::batch(waiting.into_iter().map(|id| go(app, id)).collect::<Vec<_>>());
         }
         Msg::RemoveTools => {
             if app.videodl.tools.is_none() {
@@ -547,6 +818,216 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         }
     }
     Task::none()
+}
+
+// --- how it looks -------------------------------------------------------------------------------
+
+fn id(what: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("n0te-video-{what}"))
+}
+
+/// Over everything: the small menu "Video herunterladen", or the downloads' list at the ring.
+pub fn layer(app: &App) -> Option<Element<'_, Message>> {
+    if let Some(s) = &app.videodl.start {
+        return Some(stack![crate::widgets::dismiss(vm(Msg::Close)), crate::widgets::popup(s.at, opaque(start_menu(app, s)))].into());
+    }
+    let at = app.videodl.list.filter(|_| !app.videodl.jobs.is_empty())?;
+    Some(stack![crate::widgets::dismiss(vm(Msg::List(None))), crate::widgets::popup(at, opaque(list_menu(app)))].into())
+}
+
+fn muted<'a>(s: impl Into<String>) -> Element<'a, Message> {
+    text(s.into()).size(13).color(theme::p().muted).into()
+}
+
+fn bar<'a>(fraction: f32) -> Element<'a, Message> {
+    progress_bar(0.0..=1.0, fraction).girth(4).style(|_| iced::widget::progress_bar::Style { background: ui::tonal().into(), bar: theme::p().accent.into(), border: iced::Border { radius: 2.0.into(), ..Default::default() } }).into()
+}
+
+/// A tick box: filled in the accent with ✓ when on.
+fn tick<'a>(on: bool) -> Element<'a, Message> {
+    let inner: Element<'a, Message> = if on { ui::glyph(Glyph::Check, theme::p().on_accent, 13.0) } else { Space::new().into() };
+    container(inner)
+        .center(18)
+        .style(move |_| container::Style {
+            background: on.then(|| theme::p().accent.into()),
+            border: iced::Border { radius: 5.0.into(), width: if on { 0.0 } else { 1.5 }, color: theme::p().muted },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// A row to tick: the box, a name, a line under it.
+fn tick_row<'a>(on: bool, name: String, meta: String, m: Msg, what: String) -> Element<'a, Message> {
+    let words = column![text(crate::library::fit(&name, 32)).size(13).wrapping(text::Wrapping::None), text(meta).size(11).color(theme::p().muted).wrapping(text::Wrapping::None)].spacing(1).width(Length::Fill);
+    let r = row![tick(on), words].spacing(12).align_y(Alignment::Center);
+    container(button(r).padding([6, 16]).width(Length::Fill).on_press(vm(m)).style(ui::item_style(false))).id(id(&what)).into()
+}
+
+/// The menu's title line.
+fn head<'a>(title: &str) -> Element<'a, Message> {
+    container(text(title.to_string()).size(14).font(theme::SANS_MEDIUM)).padding(Padding { top: 6.0, right: 16.0, bottom: 2.0, left: 16.0 }).into()
+}
+
+/// A primary button at the menu's right end.
+fn foot<'a>(label: String, m: Option<Msg>, what: &str) -> Element<'a, Message> {
+    container(row![Space::new().width(Length::Fill), container(ui::btn(&label, Kind::Primary).on_press_maybe(m.map(vm))).id(id(what))]).padding(Padding { top: 8.0, right: 12.0, bottom: 4.0, left: 16.0 }).into()
+}
+
+/// "Video herunterladen" (0.52.0): a small menu at its button — the notice once, the page's
+/// videos to tick when it has several, the quality, "Laden".
+fn start_menu<'a>(app: &'a App, s: &'a Start) -> Element<'a, Message> {
+    let mut items: Vec<Element<'a, Message>> = vec![head(tr("Video herunterladen"))];
+    if !app.settings.video_notice {
+        items.push(container(text(tr(ytdlp::NOTICE)).size(12).line_height(text::LineHeight::Relative(1.35)).color(theme::p().text)).padding([4, 16]).into());
+        items.push(foot(tr("Verstanden").into(), Some(Msg::Understood), "understood"));
+        return crate::web::pane::compact(items);
+    }
+    if s.videos.len() > 1 {
+        items.push(ui::section(&trf("{} Videos auf der Seite", &[&s.videos.len()])));
+        for (i, v) in s.videos.iter().enumerate() {
+            items.push(tick_row(s.picked.get(i).copied().unwrap_or(false), crate::video::page_video_name(v, i), crate::video::page_video_meta(v), Msg::PickVideo(i), format!("pick-{i}")));
+        }
+    } else {
+        let name = s.videos.first().map(|v| v.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| s.title.clone());
+        items.push(container(text(crate::library::fit(&name, 40)).size(12).color(theme::p().muted).wrapping(text::Wrapping::None)).padding([0, 16]).into());
+    }
+    items.push(ui::section(tr("Qualität")));
+    let chips: Vec<Element<'a, Message>> = Quality::ALL.iter().map(|q| container(ui::small_choice(tr(q.label()), s.quality == *q).on_press(vm(Msg::PickQuality(*q)))).id(id(&format!("quality-{}", q.key()))).into()).collect();
+    items.push(container(iced::widget::Row::with_children(chips).spacing(4).wrap()).padding([2, 16]).into());
+    let n = s.chosen().len();
+    let label = if s.videos.len() > 1 { trf("Laden ({})", &[&n]) } else { tr("Laden").to_string() };
+    items.push(foot(label, (n > 0).then_some(Msg::Start), "start"));
+    crate::web::pane::compact(items)
+}
+
+/// One download in the list: its title and ✕, how far (or what it does), then what can be done.
+fn job_view<'a>(app: &'a App, j: &'a Job) -> Element<'a, Message> {
+    let (g, tint) = match (&j.result, &j.phase) {
+        (Some(Ok(_)), _) => (Glyph::Check, theme::p().accent),
+        (Some(Err(_)), _) => (Glyph::Close, theme::p().muted),
+        (None, Phase::Several { .. }) => (Glyph::List, theme::p().text),
+        _ => (Glyph::Down, theme::p().text),
+    };
+    let (close_msg, what) = if j.running() { (Msg::Stop(j.id), format!("stop-{}", j.id)) } else { (Msg::Dismiss(j.id), format!("dismiss-{}", j.id)) };
+    let close = container(button(container(ui::glyph(Glyph::Close, theme::p().muted, 13.0)).center(26)).padding(0).width(26).height(26).on_press(vm(close_msg)).style(ui::item_style(false))).id(id(&what));
+    let title = text(crate::library::fit(&j.title, 34)).size(13).color(theme::p().text).width(Length::Fill).wrapping(text::Wrapping::None);
+    let mut col = column![row![ui::glyph(g, tint, 15.0), title, close].spacing(8).align_y(Alignment::Center)].spacing(4);
+    match (&j.result, &j.phase) {
+        (None, Phase::Loading) => col = col.push(bar(j.fraction)),
+        (None, Phase::Joining) => col = col.push(bar(1.0)),
+        (None, Phase::Tools) => {
+            if let Some(b) = app.videodl.tools.as_ref().filter(|b| b.all > 0) {
+                col = col.push(bar(b.done as f32 / b.all as f32));
+            }
+        }
+        _ => {}
+    }
+    col = col.push(text(j.line(app.videodl.tools.as_ref())).size(12).color(theme::p().muted));
+    let small = |label: &str, m: Msg, what: String, kind: Kind| -> Element<'a, Message> { container(ui::btn(label, kind).padding([4, 8]).on_press(vm(m))).id(id(&what)).into() };
+    let actions: Option<Element<'a, Message>> = match (&j.result, &j.phase) {
+        // Done: into the notebook in view; once there, as a video page or in the player.
+        (Some(Ok(_)), _) if j.attached.is_some() => Some(row![small(tr("Als Video-Seite"), Msg::AsPage(j.id), format!("page-{}", j.id), Kind::Quiet), small(tr("Im Mini-Player"), Msg::InPlayer(j.id), format!("player-{}", j.id), Kind::Secondary)].spacing(4).wrap().into()),
+        (Some(Ok(_)), _) if j.attaching => Some(muted(tr("Kommt ins Notizbuch …"))),
+        (Some(Ok(_)), _) => {
+            let mut r = row![small(tr("Im Ordner zeigen"), Msg::Show(j.id), format!("show-{}", j.id), Kind::Quiet)].spacing(4);
+            if attach_target(app, j).is_some() {
+                r = r.push(small(tr("In dieses Notizbuch"), Msg::Attach(j.id), format!("attach-{}", j.id), Kind::Secondary));
+            }
+            Some(r.wrap().into())
+        }
+        (Some(Err(_)), _) => Some(small(tr("Nochmal"), Msg::Again(j.id), format!("again-{}", j.id), Kind::Secondary)),
+        (None, Phase::Several { entries, picked }) => {
+            let mut c = column![].spacing(0);
+            for (k, e) in entries.iter().enumerate() {
+                let name = if e.title.is_empty() { trf("Video {}", &[&(k + 1)]) } else { e.title.clone() };
+                let meta = e.duration.map(clock).unwrap_or_default();
+                c = c.push(tick_row(picked.get(k).copied().unwrap_or(false), name, meta, Msg::PickEntry(j.id, k), format!("entry-{}-{k}", j.id)));
+            }
+            let n = picked.iter().filter(|p| **p).count();
+            Some(column![container(iced::widget::scrollable(c).height(Length::Shrink)).max_height(240), foot(trf("Laden ({})", &[&n]), (n > 0).then_some(Msg::LoadEntries(j.id)), &format!("entries-{}", j.id))].into())
+        }
+        _ => None,
+    };
+    if let Some(a) = actions {
+        col = col.push(a);
+    }
+    // (Several: the tick rows reach the menu's edges like its other rows.)
+    let pad = if matches!(j.phase, Phase::Several { .. }) && j.result.is_none() { Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 16.0 } } else { Padding { top: 6.0, right: 8.0, bottom: 8.0, left: 16.0 } };
+    container(col).padding(pad).width(Length::Fill).into()
+}
+
+/// The downloads' list (at the ring): newest first.
+fn list_menu(app: &App) -> Element<'_, Message> {
+    let mut items: Vec<Element<'_, Message>> = vec![head(tr("Downloads"))];
+    for (k, j) in app.videodl.jobs.iter().rev().enumerate() {
+        if k > 0 {
+            items.push(ui::divider());
+        }
+        items.push(job_view(app, j));
+    }
+    crate::web::pane::compact(items)
+}
+
+/// The ring: an arrow down, a circle that fills as the downloads go, a dot when one ended
+/// unseen (or waits for a pick).
+struct Ring {
+    fraction: Option<f32>,
+    dot: bool,
+}
+
+impl<M> canvas::Program<M> for Ring {
+    type State = ();
+
+    fn draw(&self, _state: &(), renderer: &iced::Renderer, _theme: &iced::Theme, bounds: Rectangle, _cursor: iced::mouse::Cursor) -> Vec<canvas::Geometry> {
+        use canvas::{Frame, Path, Stroke, path::Arc};
+        use std::f32::consts::{FRAC_PI_2, TAU};
+        let mut frame = Frame::new(renderer, bounds.size());
+        let c = Point::new(bounds.width / 2.0, bounds.height / 2.0);
+        let r = bounds.width.min(bounds.height) / 2.0 - 5.0;
+        let text_c = theme::p().text;
+        frame.stroke(&Path::circle(c, r), Stroke::default().with_color(theme::alpha(text_c, 0.18)).with_width(2.5));
+        if let Some(f) = self.fraction {
+            // At least a sliver: something runs.
+            let f = f.clamp(0.04, 1.0);
+            let arc = Path::new(|b| b.arc(Arc { center: c, radius: r, start_angle: iced::Radians(-FRAC_PI_2), end_angle: iced::Radians(-FRAC_PI_2 + TAU * f) }));
+            frame.stroke(&arc, Stroke::default().with_color(theme::p().accent).with_width(2.5).with_line_cap(canvas::LineCap::Round));
+        }
+        let a = r * 0.45;
+        let arrow = Path::new(|b| {
+            b.move_to(Point::new(c.x, c.y - a));
+            b.line_to(Point::new(c.x, c.y + a));
+            b.move_to(Point::new(c.x - a * 0.7, c.y + a * 0.3));
+            b.line_to(Point::new(c.x, c.y + a));
+            b.line_to(Point::new(c.x + a * 0.7, c.y + a * 0.3));
+        });
+        frame.stroke(&arrow, Stroke::default().with_color(text_c).with_width(1.8).with_line_cap(canvas::LineCap::Round).with_line_join(canvas::LineJoin::Round));
+        if self.dot {
+            frame.fill(&Path::circle(Point::new(bounds.width - 7.0, 7.0), 4.0), theme::p().accent);
+        }
+        vec![frame.into_geometry()]
+    }
+}
+
+/// The downloads' ring in a bar (the browser's, or the notebook's when no web page shows):
+/// while there are any. A click lists them.
+pub fn ring(app: &App) -> Option<Element<'_, Message>> {
+    if app.videodl.jobs.is_empty() {
+        return None;
+    }
+    let st = &app.videodl;
+    let open = st.list.is_some();
+    let drawn = canvas(Ring { fraction: ring_fraction(st), dot: st.unseen }).width(38).height(38);
+    let b = button(drawn).padding(0).width(38).height(38).on_press(vm(Msg::Pressed)).style(move |t, status| {
+        let mut s = ui::item_style(false)(t, status);
+        s.border.radius = 19.0.into();
+        if open {
+            s.background = Some(theme::alpha(theme::p().text, 0.14).into());
+        }
+        s
+    });
+    let running = st.jobs.iter().filter(|j| j.running()).count();
+    let label = if running > 0 { tr("Downloads laufen") } else { tr("Downloads") };
+    Some(crate::widgets::tip(container(crate::widgets::anchored(b, |r| vm(Msg::List(Some(r))))).id(id("ring")), label))
 }
 
 /// The notebook a finished download goes to: the job's target if it is open, else the one in
@@ -637,31 +1118,7 @@ fn stored(app: &mut App, id: u64, nb: Option<String>, r: Result<Box<ytdlp::Prepa
     Task::none()
 }
 
-// --- how it looks -------------------------------------------------------------------------------
-
-fn id(what: &str) -> iced::widget::Id {
-    iced::widget::Id::from(format!("n0te-video-{what}"))
-}
-
-/// Over everything: the dialog (with its scrim) and the downloads' cards.
-pub fn layer(app: &App) -> Option<Element<'_, Message>> {
-    let cards = cards(app);
-    let dialog = app.videodl.dialog.as_ref().map(|d| -> Element<'_, Message> { stack![ui::scrim_layer(vm(Msg::Close)), ui::centered(dialog(app, d))].into() });
-    match (cards, dialog) {
-        (None, None) => None,
-        (Some(c), None) => Some(c),
-        (None, Some(d)) => Some(d),
-        (Some(c), Some(d)) => Some(stack![c, d].into()),
-    }
-}
-
-fn muted<'a>(s: impl Into<String>) -> Element<'a, Message> {
-    text(s.into()).size(13).color(theme::p().muted).into()
-}
-
-fn bar<'a>(fraction: f32) -> Element<'a, Message> {
-    progress_bar(0.0..=1.0, fraction).girth(6).style(|_| iced::widget::progress_bar::Style { background: ui::tonal().into(), bar: theme::p().accent.into(), border: iced::Border { radius: 3.0.into(), ..Default::default() } }).into()
-}
+// --- Einstellungen › Browser ---------------------------------------------------------------------
 
 fn tools_lines(st: &tools::Status) -> String {
     let ffmpeg = match &st.ffmpeg {
@@ -682,141 +1139,6 @@ fn busy_line<'a>(b: &Busy) -> Element<'a, Message> {
     ]
     .spacing(6)
     .into()
-}
-
-fn dialog<'a>(app: &'a App, d: &'a Dialog) -> Element<'a, Message> {
-    let head = row![theme::heading(tr("Video herunterladen"), 22.0), Space::new().width(Length::Fill), container(ui::btn(tr("Schließen"), Kind::Quiet).on_press(vm(Msg::Close))).id(id("close"))].align_y(Alignment::Center);
-    let page: String = d.title.chars().take(70).collect();
-    let page = text(format!("{} · {}", page, n0te_core::webshare::shown(&d.url))).size(13).color(theme::p().muted).wrapping(text::Wrapping::None);
-    let foot = |left: Element<'a, Message>, right: Element<'a, Message>| -> Element<'a, Message> { row![left, Space::new().width(Length::Fill), right].align_y(Alignment::Center).into() };
-    let cancel = || -> Element<'a, Message> { ui::btn(tr("Abbrechen"), Kind::Quiet).on_press(vm(Msg::Close)).into() };
-    let body: Element<'a, Message> = match &d.step {
-        Step::Notice => column![
-            text(tr(ytdlp::NOTICE)).size(15).line_height(text::LineHeight::Relative(1.4)).color(theme::p().text),
-            foot(cancel(), container(ui::btn(tr("Verstanden"), Kind::Primary).on_press(vm(Msg::Understood))).id(id("understood")).into()),
-        ]
-        .spacing(16)
-        .into(),
-        Step::Tools => {
-            let st = &app.videodl.status;
-            let mut col = column![
-                text(tr("Zum Herunterladen braucht n0te drei freie Programme: yt-dlp, QuickJS-ng (für YouTube) und FFmpeg (fügt Bild und Ton zusammen).")).size(15).line_height(text::LineHeight::Relative(1.4)).color(theme::p().text),
-                muted(trf("Einmalig etwa {}, direkt von GitHub (nicht von n0te), geprüft. Sie bleiben getrennt von n0te und lassen sich in den Einstellungen entfernen.", &[&ytdlp::size_text(tools::first_size(st))])),
-            ]
-            .spacing(10);
-            col = col.push(match &app.videodl.tools {
-                Some(b) => busy_line(b),
-                None => foot(cancel(), container(ui::btn(tr("Laden"), Kind::Primary).on_press(vm(Msg::LoadTools))).id(id("load-tools")).into()),
-            });
-            col.into()
-        }
-        Step::Asking { since, updating, .. } => {
-            let line = match (*updating, d.retried) {
-                (true, true) => tr("yt-dlp wird aktualisiert, dann wird es noch einmal versucht …"),
-                (true, false) => tr("yt-dlp wird auf eine neue Version geprüft …"),
-                _ => tr("Video wird gesucht …"),
-            };
-            let mut col = column![text(line).size(15).color(theme::p().text), bar((since.elapsed().as_secs_f32() / 30.0).clamp(0.03, 0.9))].spacing(10);
-            if since.elapsed().as_secs() >= 8 {
-                col = col.push(muted(tr("YouTube braucht etwas länger (bis zu einer Minute).")));
-            }
-            col.push(foot(cancel(), Space::new().into())).into()
-        }
-        Step::Choose(r) => {
-            let info = &r.info;
-            let mut meta: Vec<String> = Vec::new();
-            if !info.uploader.is_empty() {
-                meta.push(info.uploader.clone());
-            }
-            if let Some(s) = info.duration {
-                meta.push(clock(s));
-            }
-            let mut list = column![].spacing(4);
-            for (i, c) in r.choices.iter().enumerate() {
-                let label = match (c.quality, c.height) {
-                    (Quality::Audio, _) => tr("Nur Ton").to_string(),
-                    (Quality::Best, Some(h)) => trf("Beste ({}p)", &[&h]),
-                    (Quality::Best, None) => tr("Beste").to_string(),
-                    _ => c.label(),
-                };
-                let size = c.size.map(ytdlp::size_text).unwrap_or_else(|| tr("Größe unbekannt").to_string());
-                let note = if c.everywhere || c.quality == Quality::Audio { String::new() } else { tr("nicht auf jedem Gerät abspielbar").to_string() };
-                let on = i == r.picked;
-                let dot = container(container(Space::new().width(10).height(10)).style(move |_| container::Style { background: on.then(|| theme::p().accent.into()), border: iced::Border { radius: 5.0.into(), ..Default::default() }, ..Default::default() }))
-                    .padding(3)
-                    .style(|_| container::Style { border: iced::Border { radius: 8.0.into(), width: 1.5, color: theme::p().muted }, ..Default::default() });
-                let words = column![text(label).size(15).color(theme::p().text), text(note).size(12).color(theme::p().muted)].spacing(1).width(Length::Fill);
-                let line = row![dot, words, text(size).size(14).font(theme::meta_font()).color(theme::p().muted)].spacing(12).align_y(Alignment::Center);
-                list = list.push(container(button(line).padding([8, 12]).width(Length::Fill).on_press(vm(Msg::Pick(i))).style(ui::item_style(false))).id(id(&format!("choice-{}", c.quality.key()))));
-            }
-            let mut extra: Vec<String> = Vec::new();
-            if !r.subs.is_empty() {
-                extra.push(trf("Untertitel: {}", &[&r.subs.join(", ")]));
-            }
-            if !info.chapters.is_empty() {
-                extra.push(trf("{} Kapitel", &[&info.chapters.len()]));
-            }
-            if r.merge == Merge::None {
-                extra.push(tr("Ohne FFmpeg nur Formate mit Bild und Ton in einer Datei").into());
-            }
-            column![
-                text(info.title.clone()).size(17).color(theme::p().text),
-                muted(meta.join(" · ")),
-                list,
-                muted(extra.join(" · ")),
-                foot(cancel(), container(ui::btn(tr("Herunterladen"), Kind::Primary).on_press(vm(Msg::Start))).id(id("start")).into()),
-            ]
-            .spacing(10)
-            .into()
-        }
-        Step::Failed(e) => column![text(e.clone()).size(15).color(theme::p().text), foot(Space::new().into(), ui::btn(tr("Schließen"), Kind::Secondary).on_press(vm(Msg::Close)).into())].spacing(16).into(),
-    };
-    ui::dialog(540.0, column![head, page, body].spacing(14))
-}
-
-/// The downloads' cards at the bottom right.
-fn cards(app: &App) -> Option<Element<'_, Message>> {
-    if app.videodl.jobs.is_empty() {
-        return None;
-    }
-    let mut col = column![].spacing(8);
-    for j in &app.videodl.jobs {
-        let close = |m: Msg, what: String| container(button(container(ui::glyph(Glyph::Close, theme::p().muted, 14.0)).center(28)).padding(0).width(28).height(28).on_press(vm(m)).style(ui::item_style(false))).id(id(&what));
-        let title = text(crate::library::fit(&j.title, 42)).size(14).color(theme::p().text).width(Length::Fill).wrapping(text::Wrapping::None);
-        let card: Element<'_, Message> = match &j.result {
-            None => {
-                let mut line = if j.joining { tr("Bild und Ton werden zusammengefügt …").to_string() } else { format!("{} %", (j.fraction * 100.0).floor() as u32) };
-                if !j.joining {
-                    if let Some(s) = j.speed.filter(|s| *s > 0.0) {
-                        line.push_str(&format!(" · {}", speed_text(s)));
-                    }
-                    if let Some(e) = j.eta {
-                        line.push_str(&format!(" · {}", trf("noch {}", &[&clock(e as f64)])));
-                    }
-                }
-                column![row![ui::glyph(Glyph::Down, theme::p().text, 16.0), title, close(Msg::Stop(j.id), format!("stop-{}", j.id))].spacing(8).align_y(Alignment::Center), bar(j.fraction), muted(line)].spacing(6).into()
-            }
-            Some(Ok(f)) => {
-                let small = |label: &str, m: Msg, what: String, kind: Kind| -> Element<'_, Message> { container(ui::btn(label, kind).padding([4, 8]).on_press(vm(m))).id(id(&what)).into() };
-                // Done: into the notebook in view; once there, as a video page or in the player.
-                let actions: Element<'_, Message> = if j.attached.is_some() {
-                    row![muted(tr("Im Notizbuch")), Space::new().width(Length::Fill), small(tr("Als Video-Seite"), Msg::AsPage(j.id), format!("page-{}", j.id), Kind::Quiet), small(tr("Im Mini-Player"), Msg::InPlayer(j.id), format!("player-{}", j.id), Kind::Secondary)].spacing(4).align_y(Alignment::Center).into()
-                } else if j.attaching {
-                    muted(tr("Kommt ins Notizbuch …"))
-                } else {
-                    let mut r = row![Space::new().width(Length::Fill), small(tr("Im Ordner zeigen"), Msg::Show(j.id), format!("show-{}", j.id), Kind::Quiet)].spacing(4).align_y(Alignment::Center);
-                    if attach_target(app, j).is_some() {
-                        r = r.push(small(tr("In dieses Notizbuch"), Msg::Attach(j.id), format!("attach-{}", j.id), Kind::Secondary));
-                    }
-                    column![muted(trf("Fertig · {}", &[&ytdlp::size_text(f.meta.bytes)])), r].spacing(2).into()
-                };
-                column![row![ui::glyph(Glyph::Check, theme::p().accent, 16.0), title, close(Msg::Dismiss(j.id), format!("dismiss-{}", j.id))].spacing(8).align_y(Alignment::Center), actions].spacing(4).into()
-            }
-            Some(Err(e)) => column![row![ui::glyph(Glyph::Close, theme::p().muted, 16.0), title, close(Msg::Dismiss(j.id), format!("dismiss-{}", j.id))].spacing(8).align_y(Alignment::Center), muted(e.clone())].spacing(4).into(),
-        };
-        col = col.push(container(card).padding(Padding { top: 10.0, right: 8.0, bottom: 12.0, left: 14.0 }).width(360).style(theme::panel));
-    }
-    Some(container(opaque(scrollable(col).height(Length::Shrink))).width(Length::Fill).height(Length::Fill).align_right(Length::Fill).align_bottom(Length::Fill).padding(Padding { top: 80.0, right: 16.0, bottom: 84.0, left: 16.0 }).into())
 }
 
 /// The tools' lines and buttons for the settings.
@@ -849,10 +1171,9 @@ pub fn tools_view(app: &App) -> Element<'_, Message> {
     container(col).padding([8, 16]).into()
 }
 
-/// "Video herunterladen" in the web pane's ⋮ (disabled on the iPad, saying why).
+/// "Video herunterladen" in the web pane's ⋮ (only with a video on the page; never on the iPad:
+/// ⋮ asks State::possible first). It opens the small menu where ⋮ was.
 pub fn more_item<'a>(url: String, title: String) -> Element<'a, Message> {
-    // 0.51.1: a short row, shown only with a video on the page (and never on the iPad: ⋮ asks
-    // State::possible first).
     container(ui::item(Glyph::Down, tr("Video herunterladen"), None, vm(Msg::Open(url, title)))).id(crate::web::pane::id("more-video")).into()
 }
 

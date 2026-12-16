@@ -746,6 +746,80 @@ impl VideoPenPause {
     }
 }
 
+// --- the videos of a page; sound (0.52.0) ---------------------------------------------------------
+
+/// A video on the browser's page.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiPageVideo {
+    /// "own" (a video of the page) or "embed" (another site's player in it).
+    pub kind: String,
+    /// "" not known (say "Video 2").
+    pub title: String,
+    /// Seconds (0: not known).
+    pub duration: f64,
+    pub width: u32,
+    pub height: u32,
+    pub playing: bool,
+    /// What the mini player opens.
+    pub player_url: String,
+    /// What yt-dlp is given.
+    pub download_url: String,
+    pub host: String,
+}
+
+/// The script that lists the videos of the browser's page (its answer: [`video_parse_page_videos`]).
+#[uniffi::export]
+pub fn video_page_videos_script() -> String {
+    player::PAGE_VIDEOS_JS.to_string()
+}
+
+/// The videos of the page `page` from the script's answer, top to bottom.
+#[uniffi::export]
+pub fn video_parse_page_videos(json: String, page: String) -> Vec<FfiPageVideo> {
+    player::parse_page_videos(&json, &page)
+        .into_iter()
+        .map(|v| FfiPageVideo {
+            kind: if v.kind == player::PageVideoKind::Own { "own" } else { "embed" }.into(),
+            title: v.title,
+            duration: v.duration,
+            width: v.w,
+            height: v.h,
+            playing: v.playing,
+            player_url: v.player_url,
+            download_url: v.download_url,
+            host: v.host,
+        })
+        .collect()
+}
+
+/// Sound in the mini player: a page that muted itself is unmuted, the person's choice stays.
+#[derive(uniffi::Object, Default)]
+pub struct VideoSound {
+    inner: Mutex<player::Sound>,
+}
+
+#[uniffi::export]
+impl VideoSound {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+    /// The person pressed the sound button.
+    pub fn user(&self, muted: bool) {
+        lock(&self.inner).user(muted);
+    }
+    pub fn user_muted(&self) -> bool {
+        lock(&self.inner).user_muted
+    }
+    /// The state heard (`ok`, `muted`) at `now_ms`: true when n0te is to unmute it now.
+    pub fn check(&self, ok: bool, muted: bool, now_ms: f64) -> bool {
+        lock(&self.inner).check(&player::State { ok, muted, ..player::State::default() }, now_ms)
+    }
+    pub fn reset(&self) {
+        lock(&self.inner).reset();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -769,6 +843,13 @@ mod tests {
         assert_eq!(w.feed(0.0, vec![0; 3]), None);
         assert_eq!(video_chip_box(5.0).len(), 3);
         assert_eq!(video_quote(vec![FfiCue { start: 1.0, end: 2.0, text: "a".into() }], vec![0]).map(|c| c.text), Some("a".into()));
+        let snd = VideoSound::new();
+        assert!(snd.check(true, true, 0.0));
+        snd.user(true);
+        assert!(snd.user_muted() && !snd.check(true, true, 5000.0));
+        let pv = video_parse_page_videos(r#"{"v":[{"k":"embed","url":"https://player.vimeo.com/video/1","w":300,"h":200,"y":1}]}"#.into(), "https://a.example/".into());
+        assert_eq!((pv.len(), pv[0].kind.as_str(), pv[0].host.as_str()), (1, "embed", "player.vimeo.com"));
+        assert!(video_page_videos_script().starts_with("(function(){"));
     }
 }
 

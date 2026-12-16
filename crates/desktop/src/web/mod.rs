@@ -256,11 +256,14 @@ pub struct Options {
     /// A private tab (pkg2 T): nothing of it is kept once it closes (Linux: WebKit's ephemeral
     /// data; Windows: WebView2's InPrivate; the iPad: a data store that isn't kept).
     pub private: bool,
+    /// The video player (0.52.0): its videos may start with sound (Linux: WebKit's autoplay
+    /// policy; Windows and the iPad allow it for every page already).
+    pub media: bool,
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { data_dir: None, width: 800, height: 600, scale: 1.0, private: false }
+        Options { data_dir: None, width: 800, height: 600, scale: 1.0, private: false, media: false }
     }
 }
 

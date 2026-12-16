@@ -80,7 +80,7 @@ fn engine_here() -> Option<std::sync::MutexGuard<'static, ()>> {
 const WAIT: Duration = Duration::from_secs(20);
 
 fn opts() -> Options {
-    Options { data_dir: None, width: 800, height: 600, scale: 1.0, private: false }
+    Options { data_dir: None, width: 800, height: 600, scale: 1.0, private: false, media: false }
 }
 
 /// A script's answer as text (WebView2 hands strings over JSON-quoted).

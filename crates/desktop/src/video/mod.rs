@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use iced::{Point, Rectangle, Subscription, Task, Vector};
 use n0te_core::ink::Rect;
 use n0te_core::video::captions::{self, Cue};
-use n0te_core::video::player::{self, AbLoop, Cmd, Info, PenPause, State, Watch};
+use n0te_core::video::player::{self, AbLoop, Cmd, Info, PageVideo, PenPause, Sound, State, Watch};
 use n0te_core::video::slides::SlideWatch;
 use n0te_core::video::{self as v, Chapter, Video, VideoFile};
 
@@ -30,7 +30,7 @@ use crate::dialogs::off_thread;
 use crate::i18n::{tr, trf};
 use crate::web::{Options, WebView};
 
-pub use view::{export_options, holes, layer, page_layers, pane_item, search_results};
+pub use view::{export_options, holes, layer, page_layers, page_video_meta, page_video_name, pane_item, search_results};
 
 fn vm(m: Msg) -> Message {
     Message::Video(m)
@@ -53,6 +53,8 @@ pub enum Msg {
     /// The browser's video into the player (`page`: as a video page too), and what its tab said.
     FromPane { page: bool },
     PaneVideo(Option<State>, String, String, bool),
+    /// One of the page's videos picked (None: the small menu closed).
+    PickVideo(Option<usize>),
     /// "+ → Video": the dialog (None closes it), what is typed, the format, done.
     Ask(bool),
     AskUrl(String),
@@ -199,6 +201,8 @@ pub struct Player {
     pub told: Option<(bool, f64, Instant)>,
     /// The position kept in the notebook last (when, where).
     pub saved: (Instant, f64),
+    /// Sound (0.52.0): a page that muted its video by itself is unmuted; the person's choice stays.
+    pub sound: Sound,
 }
 
 impl Player {
@@ -244,6 +248,20 @@ pub struct Videos {
     pub pending_dock: Option<(String, String, String)>,
     /// The PDF export's "Videos".
     pub export: ExportVideos,
+    /// "Video im Mini-Player" / "Video als Seite" on a page with several videos: which one
+    /// (0.52.0; a small menu where the browser's menu was).
+    pub pick: Option<Pick>,
+}
+
+/// The page's videos to pick one from.
+#[derive(Debug, Clone)]
+pub struct Pick {
+    pub at: Rectangle,
+    /// As a video page too.
+    pub page: bool,
+    pub videos: Vec<PageVideo>,
+    /// The page's title (for its own videos without a name of their own).
+    pub title: String,
 }
 
 /// "Videos" in the PDF export: links to the videos (picture + link, the default), their local
@@ -439,7 +457,7 @@ fn placeholder() -> Vec<u8> {
 fn open_view(url: &str, aspect: f32, data: Option<PathBuf>) -> Result<WebView, String> {
     // Web pages at a laptop's width (the video large in it); n0te's player page as the video.
     let (w, h) = if url.starts_with("http://127.0.0.1:") { (960, (960.0 / aspect.clamp(0.3, 4.0)) as u32) } else { (1280, 800) };
-    WebView::open(url, &Options { data_dir: data, width: w, height: h, scale: 0.0, private: false })
+    WebView::open(url, &Options { data_dir: data, width: w, height: h, scale: 0.0, private: false, media: true })
 }
 
 /// Opens `video` at `t` (None: where it was watched last) — floating, or in frame `dock`.
@@ -520,6 +538,7 @@ pub fn open(app: &mut App, video: &str, t: Option<f64>, dock: Option<(String, St
         leading: false,
         told: None,
         saved: (Instant::now(), at),
+        sound: Sound::default(),
     });
     if let Some(why) = failed {
         app.say(why);
@@ -581,6 +600,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             open(app, &video, Some(t), None)
         }
         Msg::FromPane { page } => from_pane(app, page),
+        Msg::PickVideo(i) => picked_video(app, i),
         Msg::PaneVideo(state, url, title, page) => from_pane_answer(app, state, url, title, page),
         Msg::Ask(on) => {
             app.video.ask = on.then(Ask::default);
@@ -682,6 +702,8 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         }),
         Msg::Mute => with(app, |p| {
             let m = !p.state.muted;
+            // The person's choice: n0te doesn't unmute it again.
+            p.sound.user(m);
             p.command(Cmd::Mute(m))
         }),
         Msg::Close => {
@@ -971,6 +993,11 @@ fn answered(app: &mut App, s: Option<State>) -> Task<Message> {
             p.info_asked = true;
             tasks.push(p.ask(Cmd::Info, |s| Msg::Info(player::parse_info(&s))));
         }
+        // Sound: YouTube plays muted when it starts on its own; n0te turns the sound on (not
+        // when the person turned it off).
+        if p.sound.check(&p.state, now_ms()) {
+            tasks.push(p.command(Cmd::Mute(false)));
+        }
         // Its picture once it shows something.
         if !p.poster_asked && p.video.poster.is_empty() && p.state.video_w > 0 && p.state.t > 0.3 {
             p.poster_asked = true;
@@ -1046,10 +1073,11 @@ fn got_info(app: &mut App, info: Option<Info>) -> Task<Message> {
 
 /// "Im Mini-Player" / "Als Video-Seite" in the browser: the video of the page shown there.
 fn from_pane(app: &mut App, page: bool) -> Task<Message> {
+    let mut at = None;
     if let Screen::Notebook(s) = &mut app.screen
         && let Some(w) = &mut s.web
     {
-        w.tools = None;
+        at = w.tools.take();
     }
     let Screen::Notebook(s) = &app.screen else { return Task::none() };
     let Some(w) = &s.web else { return Task::none() };
@@ -1059,10 +1087,37 @@ fn from_pane(app: &mut App, page: bool) -> Task<Message> {
     if !n0te_core::webshare::is_web(&url) {
         return say(app, tr("Auf dieser Seite ist kein Video"));
     }
+    // 0.52.0: several videos on the page: which one (a small menu where "In die Notizen" was).
+    if w.page_videos.len() > 1 {
+        let at = at.unwrap_or_else(|| Rectangle::new(Point::new((app.window.width - 60.0).max(0.0), 10.0), iced::Size::new(40.0, 40.0)));
+        app.video.pick = Some(Pick { at, page, videos: w.page_videos.clone(), title });
+        return Task::none();
+    }
     // The tab's own video pauses (the player takes over where it was).
     let job = view.script_job(player::script(&Cmd::Pause), Duration::from_secs(4));
     Task::perform(off_thread(job), move |r| vm(Msg::PaneVideo(r.ok().and_then(|s| player::parse_state(&s)), url.clone(), title.clone(), page)))
 }
+
+/// One of the page's videos picked: the browser's videos pause (the player takes over), it goes
+/// into the notebook and the player.
+fn picked_video(app: &mut App, i: Option<usize>) -> Task<Message> {
+    let Some(pick) = app.video.pick.take() else { return Task::none() };
+    let Some(v) = i.and_then(|i| pick.videos.get(i)).cloned() else { return Task::none() };
+    let mut tasks = Vec::new();
+    if let Screen::Notebook(s) = &app.screen
+        && let Some(Ok(view)) = s.web.as_ref().map(|w| &w.view)
+    {
+        let job = view.script_job(PAUSE_ALL.to_string(), Duration::from_secs(4));
+        tasks.push(Task::perform(off_thread(job), |_| vm(Msg::Changed)));
+    }
+    // Its own name; an own video without one: the page's (the player's page tells another's).
+    let title = if !v.title.is_empty() { v.title.clone() } else if v.kind == player::PageVideoKind::Own { pick.title.clone() } else { String::new() };
+    tasks.push(add_and_open(app, &v.player_url, &title, None, pick.page));
+    Task::batch(tasks)
+}
+
+/// Pauses every video of the browser's page.
+const PAUSE_ALL: &str = "(function(){[].forEach.call(document.querySelectorAll('video'),function(v){try{v.pause();}catch(e){}});return 'ok';})()";
 
 /// What the browser's tab said about its video: into the notebook and the player.
 pub fn from_pane_answer(app: &mut App, state: Option<State>, url: String, title: String, page: bool) -> Task<Message> {

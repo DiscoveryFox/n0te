@@ -300,6 +300,12 @@ pub fn bar<'a>(app: &'a App, s: &'a Split) -> Element<'a, Message> {
         row_of(&rows[0])
     };
     let bars = crate::bar_editor::held(bars, Message::Bar(crate::bar_editor::Msg::Open(true)));
+    // 0.52.0: video downloads' ring beside the bar while no web page shows (the browser's bar
+    // has it then).
+    let bars: Element<'a, Message> = match crate::ytdlp::ring(app).filter(|_| s.web.is_none()) {
+        Some(ring) => row![bars, container(ring).style(ui::bar_style(24.0)).padding(5)].spacing(8).align_y(Alignment::Center).into(),
+        None => bars,
+    };
     container(bars).padding(Padding { top: 8.0, right: 8.0, bottom: 0.0, left: 8.0 }).center_x(Length::Fill).style(theme::chrome).into()
 }
 

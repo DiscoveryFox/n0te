@@ -78,6 +78,8 @@ pub struct Pane {
     pub more_page: bool,
     /// Whether the page shown has a video (asked when ⋮ or the camera menu opens; None: not yet).
     pub page_video: Option<bool>,
+    /// Its videos, top to bottom (0.52.0: several are offered to pick from).
+    pub page_videos: Vec<n0te_core::video::player::PageVideo>,
     /// The bookmarks or the history over the page.
     pub list: Option<List>,
     /// "Auf der Seite suchen" is open: what is searched for.
@@ -296,8 +298,8 @@ impl Drop for Pane {
 impl Pane {
     /// Opens `url` in a new page (cookies and logins kept in `data_dir`, None: kept nowhere).
     pub fn open(url: &str, data_dir: Option<std::path::PathBuf>) -> Pane {
-        let opts = Options { data_dir: data_dir.clone(), width: 800, height: 700, scale: 0.0, private: false };
-        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, edit_at: None, kept: String::new(), more: None, list: None, find: None, found_on: String::new(), prefs: Prefs::default(), starred: false, kept_title: String::new(), into: Default::default(), marking: None, mark_look: (MarkKind::Marker, webmark::COLOURS[0]), markers: webmark::Markers::default(), marks_url: url.trim().to_string(), card: std::cell::Cell::new(Rectangle::default()), nb: false, private: false, notebook: Default::default(), t: Default::default(), q: Default::default(), keep: Keep::default(), reading: Default::default(), more_page: false, page_video: None }
+        let opts = Options { data_dir: data_dir.clone(), width: 800, height: 700, scale: 0.0, private: false, media: false };
+        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, edit_at: None, kept: String::new(), more: None, list: None, find: None, found_on: String::new(), prefs: Prefs::default(), starred: false, kept_title: String::new(), into: Default::default(), marking: None, mark_look: (MarkKind::Marker, webmark::COLOURS[0]), markers: webmark::Markers::default(), marks_url: url.trim().to_string(), card: std::cell::Cell::new(Rectangle::default()), nb: false, private: false, notebook: Default::default(), t: Default::default(), q: Default::default(), keep: Keep::default(), reading: Default::default(), more_page: false, page_video: None, page_videos: Vec::new() }
     }
 
     /// The pane with `prefs` (its page and every new tab follow them).
@@ -448,7 +450,7 @@ impl Pane {
             return false;
         }
         let place = super::tabbing::place_for(self, nb);
-        let opts = Options { data_dir: if private { None } else { self.data_dir.clone() }, width: 800, height: 700, scale: 0.0, private };
+        let opts = Options { data_dir: if private { None } else { self.data_dir.clone() }, width: 800, height: 700, scale: 0.0, private, media: false };
         let fresh = Tab { view: WebView::open(url, &opts), asked: url.trim().to_string(), nb, private };
         if let Ok(v) = &fresh.view {
             v.set_dark(self.prefs.dark);
@@ -640,8 +642,8 @@ pub enum Msg {
     BlockHere(bool),
     /// ⋮: its smaller menu "Diese Seite ›" (true) or back (0.51.1).
     MorePage(bool),
-    /// The answer whether the page shown has a video.
-    PageVideo(bool),
+    /// The page's videos (core's script answered).
+    PageVideos(Vec<n0te_core::video::player::PageVideo>),
     /// The stroke being drawn is given up (a second finger came).
     DrawCancel,
     /// pkg2 R: reader view, reading aloud, looking up (reading.rs).
@@ -677,7 +679,7 @@ impl Msg {
     fn browser(&self) -> bool {
         matches!(
             self,
-            Msg::More(_) | Msg::Star | Msg::List(_) | Msg::ListTyped(_) | Msg::Unstar(_) | Msg::Forget(_) | Msg::Find(_) | Msg::FindTyped(_) | Msg::FindNext(_) | Msg::Zoom(_) | Msg::Desktop | Msg::Settings | Msg::Shortcut(_) | Msg::BlockHere(_) | Msg::MorePage(_) | Msg::PageVideo(_)
+            Msg::More(_) | Msg::Star | Msg::List(_) | Msg::ListTyped(_) | Msg::Unstar(_) | Msg::Forget(_) | Msg::Find(_) | Msg::FindTyped(_) | Msg::FindNext(_) | Msg::Zoom(_) | Msg::Desktop | Msg::Settings | Msg::Shortcut(_) | Msg::BlockHere(_) | Msg::MorePage(_) | Msg::PageVideos(_)
         )
     }
 }
@@ -779,7 +781,8 @@ pub fn view<'a>(app: &'a App, p: &'a Pane) -> Element<'a, Message> {
     // Shared: a small badge in the address (who types, what guests can do).
     let typing = p.typist.as_ref().filter(|(_, t)| t.elapsed() < TYPING).map(|(who, _)| who.as_str());
     let badge = p.sharing.as_ref().map(|_| crate::shared_page::shared_badge(crate::shared_page::writers(&app.guests, &p.invites, &nb), typing));
-    let bar = bar(p, state.as_ref(), share, badge);
+    // 0.52.0: the downloads' ring (while there are any) before ⋮.
+    let bar = bar(p, state.as_ref(), share, badge, crate::ytdlp::ring(app));
     let loading = state.as_ref().is_some_and(|s| s.loading && s.progress > 0.0 && s.progress < 1.0);
     let progress = state.as_ref().map_or(0.0, |s| s.progress);
     // Loading: a thin line under the bar.
@@ -1059,7 +1062,7 @@ fn beside(app: &App) -> Option<String> {
 }
 
 /// The bar, as a browser's (WebBar).
-fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>, badge: Option<Element<'a, Message>>) -> Element<'a, Message> {
+fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>, badge: Option<Element<'a, Message>>, ring: Option<Element<'a, Message>>) -> Element<'a, Message> {
     let ok = s.is_some();
     let tool = |g: Glyph, label: &'static str, what: &str, on: Option<Msg>, selected: bool| -> Element<'a, Message> {
         let mut b = ui::tool(g, selected, on.is_some());
@@ -1143,7 +1146,7 @@ fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>, badge: Op
     };
     // Typing an address: the field grows over the whole bar, the controls slide away to both
     // sides (squeezed and cut off as it grows; back at once when it closes).
-    let trail_w = 6.0 * 40.0 + if share.is_some() { 40.0 } else { 0.0 } + if p.sharing.is_some() { 110.0 } else { 0.0 };
+    let trail_w = 6.0 * 40.0 + if share.is_some() { 40.0 } else { 0.0 } + if p.sharing.is_some() { 110.0 } else { 0.0 } + if ring.is_some() { 40.0 } else { 0.0 };
     let lead: Element<'a, Message> = row![back, forward, reload].spacing(2).align_y(Alignment::Center).into();
     let trail: Element<'a, Message> = row![
         badge,
@@ -1154,6 +1157,8 @@ fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>, badge: Op
         notes,
         // With guests to share it with: "Mit Gästen teilen" (Android's place, after the notes).
         share.map_or_else(|| Space::new().into(), |on| Element::from(container(crate::shared_page::share_button(on, wm(Msg::Share))).id(id("share")))),
+        // Video downloads: how far, a click lists them (0.52.0).
+        ring.unwrap_or_else(|| Space::new().into()),
         // ⋮: bookmarks, history, find, zoom, the browser's settings (pkg B); since 0.51 also "Im
         // Browser öffnen" and "Seiten tauschen" (as on Android: the address needs the room).
         widgets::tip(container(widgets::anchored(button(container(more_dots()).center(38)).padding(0).width(38).height(38).on_press(wm(Msg::Pressed)).style(move |t, st| {
@@ -1276,20 +1281,21 @@ pub fn layer<'a>(p: &'a Pane) -> Element<'a, Message> {
     stack![widgets::dismiss(wm(Msg::Tools(None))), widgets::popup(at, opaque(menu))].into()
 }
 
-/// Whether the page shown has a video (a <video>, or a YouTube/Vimeo player in it): the video items
-/// of ⋮ and the camera menu show only then (0.51.1).
+/// The videos of the page shown (core's script: its own `<video>`s that show, players of other
+/// sites in it): the video items of ⋮ and the camera menu show only with one (0.51.1); several
+/// are offered to pick from (0.52.0).
 fn ask_video(p: &mut Pane) -> Task<Message> {
     p.page_video = None;
+    p.page_videos.clear();
     let Ok(v) = p.view.as_ref() else { return Task::none() };
-    if n0te_core::video::youtube_id(&v.url()).is_some() {
+    let url = v.url();
+    if n0te_core::video::youtube_id(&url).is_some() {
+        p.page_videos = n0te_core::video::player::parse_page_videos("", &url);
         p.page_video = Some(true);
         return Task::none();
     }
-    let job = v.script_job(
-        "(function(){return String(!!document.querySelector('video,iframe[src*=\"youtube\"],iframe[src*=\"youtu.be\"],iframe[src*=\"vimeo\"]'))})()".to_string(),
-        std::time::Duration::from_secs(3),
-    );
-    Task::perform(crate::dialogs::off_thread(move || job().map(|a| a.contains("true")).unwrap_or(false)), |yes| wm(Msg::PageVideo(yes)))
+    let job = v.script_job(n0te_core::video::player::PAGE_VIDEOS_JS.to_string(), std::time::Duration::from_secs(3));
+    Task::perform(crate::dialogs::off_thread(move || job().map(|a| n0te_core::video::player::parse_page_videos(&a, &url)).unwrap_or_default()), |v| wm(Msg::PageVideos(v)))
 }
 
 /// How high a small menu may get (px; it scrolls past this).
@@ -2297,7 +2303,7 @@ impl App {
                 p.t.swipe = sw;
             }
             // (Einstellungen › Browser's own: App::on_browser.)
-            Msg::More(_) | Msg::Star | Msg::List(_) | Msg::ListTyped(_) | Msg::Unstar(_) | Msg::Forget(_) | Msg::Find(_) | Msg::FindTyped(_) | Msg::FindNext(_) | Msg::Zoom(_) | Msg::Desktop | Msg::Settings | Msg::Shortcut(_) | Msg::BlockHere(_) | Msg::MorePage(_) | Msg::PageVideo(_) => {}
+            Msg::More(_) | Msg::Star | Msg::List(_) | Msg::ListTyped(_) | Msg::Unstar(_) | Msg::Forget(_) | Msg::Find(_) | Msg::FindTyped(_) | Msg::FindNext(_) | Msg::Zoom(_) | Msg::Desktop | Msg::Settings | Msg::Shortcut(_) | Msg::BlockHere(_) | Msg::MorePage(_) | Msg::PageVideos(_) => {}
             Msg::Edit(true) => {
                 // The address to change (nothing at the search's own page), all of it selected.
                 let url = p.url();
@@ -2784,7 +2790,10 @@ impl App {
                 }
             }
             Msg::MorePage(on) => p.more_page = on,
-            Msg::PageVideo(yes) => p.page_video = Some(yes),
+            Msg::PageVideos(v) => {
+                p.page_video = Some(!v.is_empty());
+                p.page_videos = v;
+            }
             Msg::Star => {
                 p.more = None;
                 let (url, title) = (p.url(), p.title());

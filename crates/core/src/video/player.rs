@@ -35,10 +35,13 @@ pub fn speed_label(r: f64) -> String {
 // --- the script in the page ----------------------------------------------------------------------
 
 /// n0te's script for a page's video, as a function `(command, argument)` → JSON text. It picks
-/// the page's video (the one picked before while it is there, else the playing one, else the
-/// largest; also in frames of the same site) and marks it `data-n0te-video`. Commands:
+/// the page's video (the one picked before while it is there, else the one the address asks for
+/// with `#n0te-video=k` ([`PageVideo`]), else the playing one, else the largest; also in frames
+/// of the same site) and marks it `data-n0te-video`. Commands:
 /// `state` (and every command that changes something answers it): `{ok,t,d,p,r,e,m,x,y,w,h,vw,
-/// vh,ld,url,title,n,iw,ih,emb}`; `play`, `pause`, `seek` (s), `skip` (±s), `rate`, `mute`,
+/// vh,ld,url,title,n,iw,ih,emb}`; `play`, `pause`, `seek` (s), `skip` (±s), `rate`, `mute` (also
+/// through YouTube's own player, which keeps its own muted state — its API where the script runs
+/// in the page's world, its "unmute" button where not — and with the volume up),
 /// `show` (scrolls it into view); `grab` (max width: `{ok,w,h,t,data}` a JPEG data URL of the
 /// frame, or `{ok:false,why}` where the page's video may not be read); `thumb` (`{ok,t,g}`: the
 /// frame as [`super::slides`]' grey cells); `info` (title, duration, description, picture,
@@ -50,6 +53,7 @@ pub const PLAYER_JS: &str = r#"(function(cmd,arg){
 var d=document,w=window,A='data-n0te-video';
 function vids(){var out=[].slice.call(d.querySelectorAll('video'));var fs=d.querySelectorAll('iframe');for(var i=0;i<fs.length&&i<20;i++){try{var fd=fs[i].contentDocument;if(fd){var r=fs[i].getBoundingClientRect();[].forEach.call(fd.querySelectorAll('video'),function(v){v.__n0off=[r.left,r.top];out.push(v);});}}catch(e){}}return out;}
 function pick(){var vs=vids(),best=null,bs=-1,i,v;for(i=0;i<vs.length;i++){v=vs[i];if(v.getAttribute(A)==='1'&&v.isConnected){return v;}}
+var hm=/(?:^|[#&])n0te-video=(\d{1,3})(?:&|$)/.exec(location.hash||'');if(hm&&vs[+hm[1]]){v=vs[+hm[1]];v.setAttribute(A,'1');return v;}
 for(i=0;i<vs.length;i++){v=vs[i];var r=v.getBoundingClientRect(),s=r.width*r.height;if(!v.paused&&!v.ended){s+=1e9;}if(v.readyState>0){s+=1e6;}if(s>bs){bs=s;best=v;}}
 if(best){for(i=0;i<vs.length;i++){vs[i].removeAttribute(A);}best.setAttribute(A,'1');}return best;}
 function emb(){var out=[];[].forEach.call(d.querySelectorAll('iframe[src]'),function(f){var s=f.src||'';if(out.length<5&&/youtube(-nocookie)?\.com\/embed\/|player\.vimeo\.com\/video\/|\/embed|\/video|\/media|\/player/i.test(s)){out.push(s);}});return out;}
@@ -90,7 +94,7 @@ case 'pause':if(v){v.pause();}break;
 case 'seek':if(v&&isFinite(arg)){v.currentTime=Math.max(0,arg);}break;
 case 'skip':if(v&&isFinite(arg)){v.currentTime=Math.max(0,(v.currentTime||0)+arg);}break;
 case 'rate':if(v&&isFinite(arg)&&arg>=0.25&&arg<=4){v.playbackRate=arg;}break;
-case 'mute':if(v){v.muted=!!arg;}break;
+case 'mute':if(v){var mp=d.getElementById('movie_player');try{if(mp&&mp.mute&&mp.unMute){if(arg){mp.mute();}else{mp.unMute();if(mp.getVolume&&mp.setVolume&&mp.getVolume()<5){mp.setVolume(100);}}}}catch(e){}var ub=d.querySelector('.ytp-unmute');if(!arg&&ub&&ub.offsetParent){try{ub.click();}catch(e){}}v.muted=!!arg;if(!arg&&v.volume<0.05){v.volume=1;}}break;
 case 'show':if(v&&v.scrollIntoView){v.scrollIntoView({block:'center',inline:'center'});}break;
 case 'grab':return JSON.stringify(grab(v,arg));
 case 'thumb':return JSON.stringify(thumb(v));
@@ -669,6 +673,205 @@ pub fn drift_seek(local_t: f64, t: f64, playing: bool, rate: f64, since_ms: f64)
     ((local_t - want).abs() > DRIFT_S).then_some(want)
 }
 
+// --- the videos of a page (0.52.0) ------------------------------------------------------------
+
+/// n0te's script for the browser's page: the videos in it, for "Video herunterladen" and "Im
+/// Mini-Player" to offer when there are several. JSON `{url,title,v:[…]}`, each `{k:'own',i,src,
+/// poster,d,w,h,y,t,p}` (a `<video>` of the page or a frame of the same site: its number among
+/// them as the player's script counts, its file when it is one on the web — or the page about
+/// its file, MediaWiki's `resource`, where the page took its sources away) or `{k:'embed',url,w,
+/// h,y,t}` (a player of another site: YouTube, Vimeo …). Only what shows (at least 120 × 68
+/// CSS px) — ads and previews are small or hidden — but the largest video when none does.
+pub const PAGE_VIDEOS_JS: &str = r#"(function(){
+var d=document,w=window,out=[],seen={},sy=w.scrollY||0;
+function vids(){var o=[].slice.call(d.querySelectorAll('video'));var fs=d.querySelectorAll('iframe');for(var i=0;i<fs.length&&i<20;i++){try{var fd=fs[i].contentDocument;if(fd){[].forEach.call(fd.querySelectorAll('video'),function(v){o.push(v);});}}catch(e){}}return o;}
+function cap(v){var t=v.getAttribute('aria-label')||v.getAttribute('title')||'';if(!t&&v.closest){var f=v.closest('figure');var c=f&&f.querySelector('figcaption');if(c){t=c.textContent||'';}}return String(t).replace(/\s+/g,' ').trim().slice(0,200);}
+var vs=vids(),big=null,bs=0;
+for(var i=0;i<vs.length;i++){var v=vs[i],r=v.getBoundingClientRect(),a=r.width*r.height;
+var src=v.currentSrc||v.src||'';if(!src){var so=v.querySelector('source[src]');if(so){src=so.src;}}if(!src){src=v.getAttribute('resource')||'';}
+var o={k:'own',i:i,src:/^https?:/i.test(src)?src:'',poster:/^https?:/i.test(v.poster||'')?v.poster:'',d:isFinite(v.duration)?v.duration:0,w:Math.round(r.width),h:Math.round(r.height),y:Math.round(r.top+sy),t:cap(v),p:!v.paused&&!v.ended};
+if(a>bs){bs=a;big=o;}if(r.width>=120&&r.height>=68){out.push(o);}}
+if(!out.length&&big){out.push(big);}
+var re=/youtube(-nocookie)?\.com\/embed\/|player\.vimeo\.com\/video\/|dailymotion\.com\/embed\/|\/embed|\/video|\/media|\/player/i;
+[].forEach.call(d.querySelectorAll('iframe[src]'),function(f){var s=f.src||'';if(out.length>=40||!re.test(s)||seen[s]){return;}var r=f.getBoundingClientRect();if(r.width<120||r.height<68){return;}seen[s]=1;
+out.push({k:'embed',url:s,w:Math.round(r.width),h:Math.round(r.height),y:Math.round(r.top+sy),t:String(f.getAttribute('title')||'').trim().slice(0,200)});});
+[].forEach.call(d.querySelectorAll('lite-youtube[videoid]'),function(f){var id=f.getAttribute('videoid')||'';if(out.length>=40||!/^[\w-]{11}$/.test(id)){return;}var r=f.getBoundingClientRect();
+out.push({k:'embed',url:'https://www.youtube.com/watch?v='+id,w:Math.round(r.width),h:Math.round(r.height),y:Math.round(r.top+sy),t:String(f.getAttribute('playlabel')||f.getAttribute('title')||'').trim().slice(0,200)});});
+return JSON.stringify({url:location.href,title:d.title,v:out});})()"#;
+
+/// Where a video of a page is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageVideoKind {
+    /// A `<video>` of the page itself.
+    Own,
+    /// A player of another site in it (YouTube, Vimeo …).
+    Embed,
+}
+
+/// A video on the browser's page ([`PAGE_VIDEOS_JS`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageVideo {
+    pub kind: PageVideoKind,
+    /// What it is called where the page says so ("" not known: the apps say "Video 2").
+    pub title: String,
+    /// Seconds (0: not known).
+    pub duration: f64,
+    /// Its size on the page (CSS px).
+    pub w: u32,
+    pub h: u32,
+    /// It plays now (the one offered first).
+    pub playing: bool,
+    /// What the mini player opens: the page with `#n0te-video=k` (its own video k, the player's
+    /// script picks it), or the other site's video (YouTube's watch page).
+    pub player_url: String,
+    /// What yt-dlp is given: the file itself when the page names one, the other site's video,
+    /// else the page.
+    pub download_url: String,
+    /// The site it comes from ("youtube.com").
+    pub host: String,
+}
+
+impl PageVideo {
+    /// A picture of it from YouTube (its thumbnail), when it is one of YouTube's.
+    pub fn youtube_thumb(&self) -> Option<String> {
+        super::youtube_id(&self.player_url).map(|id| format!("https://i.ytimg.com/vi/{id}/mqdefault.jpg"))
+    }
+}
+
+/// The page `page` with the hint that its own video `k` is meant (the player's script picks it).
+pub fn hinted(page: &str, k: u32) -> String {
+    let base = page.trim().split('#').next().unwrap_or("");
+    format!("{base}#n0te-video={k}")
+}
+
+/// Which own video an address means (`#n0te-video=k`).
+pub fn hint_of(url: &str) -> Option<u32> {
+    let frag = url.trim().split_once('#')?.1;
+    frag.split('&').find_map(|kv| kv.strip_prefix("n0te-video=")).and_then(|k| k.parse().ok()).filter(|k| *k < 1000)
+}
+
+/// Where yt-dlp best gets a video file a page names: a Wikipedia file page (`/wiki/File:…`,
+/// `/wiki/Datei:…`) as Wikimedia Commons' (Wikipedia's own refuses yt-dlp's generic requests;
+/// Commons has its extractor, and videos are kept there); anything else as it is.
+pub fn media_page(url: &str) -> String {
+    let u = url.trim();
+    let Some(rest) = u.strip_prefix("https://").or_else(|| u.strip_prefix("http://")) else { return u.to_string() };
+    let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let path = path.split(['?', '#']).next().unwrap_or("");
+    if !host.to_ascii_lowercase().ends_with(".wikipedia.org") {
+        return u.to_string();
+    }
+    let Some(page) = path.strip_prefix("wiki/") else { return u.to_string() };
+    let Some((_, name)) = page.split_once(':') else { return u.to_string() };
+    let ext = name.rsplit('.').next().unwrap_or("").to_ascii_lowercase();
+    if name.is_empty() || name.contains('/') || !["ogv", "ogg", "webm", "mp4", "mpg", "mpeg", "mov", "oga", "opus", "mp3", "wav", "flac"].contains(&ext.as_str()) {
+        return u.to_string();
+    }
+    format!("https://commons.wikimedia.org/wiki/File:{name}")
+}
+
+fn host_of(url: &str) -> String {
+    let rest = url.split_once("://").map_or("", |(_, r)| r);
+    let h = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let h = h.rsplit_once('@').map_or(h, |(_, h)| h).split(':').next().unwrap_or("").to_ascii_lowercase();
+    h.strip_prefix("www.").map(str::to_string).unwrap_or(h)
+}
+
+/// The most videos of a page offered.
+pub const PAGE_VIDEOS_MAX: usize = 30;
+
+/// The answer of [`PAGE_VIDEOS_JS`] (untrusted): the page's videos top to bottom, the same one
+/// once. The page `page` is the address the browser shows (the script's own is taken only when
+/// it is the same site). A YouTube video page is one video: itself.
+pub fn parse_page_videos(s: &str, page: &str) -> Vec<PageVideo> {
+    let page = page.trim();
+    if !crate::webshare::is_web(page) {
+        return Vec::new();
+    }
+    let host = host_of(page);
+    if super::youtube_id(page).is_some() {
+        return vec![PageVideo { kind: PageVideoKind::Own, title: String::new(), duration: 0.0, w: 0, h: 0, playing: true, player_url: super::canonical(page), download_url: super::canonical(page), host }];
+    }
+    let Some(v) = answer(s) else { return Vec::new() };
+    let Some(list) = v.get("v").and_then(|x| x.as_array()) else { return Vec::new() };
+    let mut found: Vec<(f64, PageVideo)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for o in list.iter().take(60) {
+        let (w, h) = (num(o, "w").clamp(0.0, 1e5) as u32, num(o, "h").clamp(0.0, 1e5) as u32);
+        let y = num(o, "y").clamp(-1e7, 1e7);
+        let title = text(o, "t", super::MAX_TITLE);
+        let it = match o.get("k").and_then(|x| x.as_str()) {
+            Some("own") => {
+                let k = num(o, "i").clamp(0.0, 999.0) as u32;
+                let src = media_page(&web(o, "src"));
+                // The file itself (not when it is the page: a page that is only a video).
+                let download_url = if !src.is_empty() && src != page { src } else { page.split('#').next().unwrap_or(page).to_string() };
+                PageVideo { kind: PageVideoKind::Own, title, duration: num(o, "d").clamp(0.0, MAX_TIME), w, h, playing: o.get("p").and_then(|x| x.as_bool()).unwrap_or(false), player_url: hinted(page, k), download_url, host: host.clone() }
+            }
+            Some("embed") => {
+                let url = web(o, "url");
+                if url.is_empty() {
+                    continue;
+                }
+                let c = super::canonical(&url);
+                let c = if c.is_empty() { url } else { c };
+                PageVideo { kind: PageVideoKind::Embed, title, duration: 0.0, w, h, playing: false, player_url: c.clone(), download_url: c.clone(), host: host_of(&c) }
+            }
+            _ => continue,
+        };
+        if !seen.insert(it.player_url.clone()) {
+            continue;
+        }
+        found.push((y, it));
+        if found.len() >= PAGE_VIDEOS_MAX {
+            break;
+        }
+    }
+    found.sort_by(|a, b| a.0.total_cmp(&b.0));
+    found.into_iter().map(|(_, v)| v).collect()
+}
+
+// --- sound -------------------------------------------------------------------------------------
+
+/// Sound in the mini player: a page that muted its video by itself (YouTube plays muted when it
+/// starts on its own) is unmuted; what the person chose (n0te's sound button) stays. A few tries
+/// a little apart: the page may answer late.
+#[derive(Debug, Clone, Default)]
+pub struct Sound {
+    /// Muted by the person (n0te's button): left so.
+    pub user_muted: bool,
+    tries: u8,
+    last_ms: f64,
+}
+
+/// How many times n0te unmutes a page that mutes itself again.
+pub const SOUND_TRIES: u8 = 4;
+/// How long between two tries (ms).
+pub const SOUND_EVERY_MS: f64 = 1500.0;
+
+impl Sound {
+    /// The person pressed the sound button: muted or not from now on.
+    pub fn user(&mut self, muted: bool) {
+        self.user_muted = muted;
+    }
+
+    /// The player's state heard at `now_ms`: true when n0te is to unmute it now.
+    pub fn check(&mut self, s: &State, now_ms: f64) -> bool {
+        if !s.ok || !s.muted || self.user_muted || self.tries >= SOUND_TRIES || (self.tries > 0 && now_ms - self.last_ms < SOUND_EVERY_MS) {
+            return false;
+        }
+        self.tries += 1;
+        self.last_ms = now_ms;
+        true
+    }
+
+    /// Another video opened: everything from the start (the person's choice stays).
+    pub fn reset(&mut self) {
+        self.tries = 0;
+        self.last_ms = 0.0;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -828,5 +1031,61 @@ mod tests {
         assert_eq!(drift_seek(12.6, 10.0, true, 1.0, 3000.0), None);
         let w = Watch { notebook: "n".repeat(500), url: "javascript:x".into(), title: "a\u{0}b".into(), t: f64::NAN, rate: 99.0, ..Watch::default() }.clamped();
         assert_eq!((w.notebook.len(), w.url.as_str(), w.title.as_str(), w.t, w.rate), (64, "", "ab", 0.0, 4.0));
+    }
+    #[test]
+    fn a_page_with_several_videos_lists_them_top_to_bottom() {
+        let page = "https://schule.example/kurs/7?x=1#oben";
+        let js = r#"{"url":"https://schule.example/kurs/7","title":"Kurs","v":[
+            {"k":"own","i":2,"src":"blob:https://schule.example/abc","d":95.5,"w":640,"h":360,"y":900,"t":"Versuch 2","p":false},
+            {"k":"own","i":0,"src":"https://cdn.example/v1.mp4","d":30,"w":640,"h":360,"y":100,"t":"","p":true},
+            {"k":"embed","url":"https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ?rel=0","w":560,"h":315,"y":500,"t":"Erklärvideo"},
+            {"k":"embed","url":"https://www.youtube.com/embed/dQw4w9WgXcQ","w":560,"h":315,"y":700,"t":"dasselbe"},
+            {"k":"embed","url":"javascript:alert(1)","w":560,"h":315,"y":10},
+            {"k":"what","url":"https://x.example"}]}"#;
+        let v = parse_page_videos(js, page);
+        assert_eq!(v.len(), 3, "{v:?}");
+        assert_eq!((v[0].kind, v[0].download_url.as_str(), v[0].player_url.as_str(), v[0].playing), (PageVideoKind::Own, "https://cdn.example/v1.mp4", "https://schule.example/kurs/7?x=1#n0te-video=0", true));
+        assert_eq!((v[1].kind, v[1].player_url.as_str(), v[1].host.as_str(), v[1].title.as_str()), (PageVideoKind::Embed, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "youtube.com", "Erklärvideo"));
+        assert_eq!(v[1].youtube_thumb().as_deref(), Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/mqdefault.jpg"));
+        // A video the page streams (blob): yt-dlp gets the page; the player its number.
+        assert_eq!((v[2].download_url.as_str(), v[2].player_url.as_str(), v[2].duration), ("https://schule.example/kurs/7?x=1", "https://schule.example/kurs/7?x=1#n0te-video=2", 95.5));
+        assert_eq!(super::super::canonical(&v[2].player_url), "https://schule.example/kurs/7?x=1#n0te-video=2");
+        assert_eq!(super::super::link_at(&v[2].player_url, 75.0), "https://schule.example/kurs/7?x=1#n0te-video=2&t=75");
+        assert_eq!(super::super::time_in_url("https://schule.example/kurs/7?x=1#n0te-video=2&t=75"), Some(75.0));
+        assert_eq!(hint_of(&v[2].player_url), Some(2));
+        assert_eq!(hint_of("https://a.example/#n0te-video=x"), None);
+        // A YouTube page is its one video; nonsense and other schemes give none.
+        assert_eq!(parse_page_videos("garbage", "https://m.youtube.com/watch?v=dQw4w9WgXcQ&t=3").len(), 1);
+        assert!(parse_page_videos(js, "file:///etc/passwd").is_empty());
+        assert!(parse_page_videos("[1]", page).is_empty());
+        assert!(PAGE_VIDEOS_JS.starts_with("(function(){") && PAGE_VIDEOS_JS.ends_with("})()"));
+        // Wikipedia takes its sources away at run time: the file's page, at Commons.
+        let wp = r#"{"v":[{"k":"own","i":0,"src":"https://en.wikipedia.org/wiki/File:AP11_FINAL_APPROACH.ogv","w":250,"h":188,"y":5,"t":"Final approach"},
+            {"k":"own","i":1,"src":"https://de.wikipedia.org/wiki/Datei:Mondlandung.webm","w":250,"h":188,"y":9}]}"#;
+        let v = parse_page_videos(wp, "https://en.wikipedia.org/wiki/Apollo_11");
+        assert_eq!(v.iter().map(|v| v.download_url.as_str()).collect::<Vec<_>>(), ["https://commons.wikimedia.org/wiki/File:AP11_FINAL_APPROACH.ogv", "https://commons.wikimedia.org/wiki/File:Mondlandung.webm"]);
+        assert_eq!(media_page("https://en.wikipedia.org/wiki/Apollo_11"), "https://en.wikipedia.org/wiki/Apollo_11");
+        assert_eq!(media_page("https://evil.example/wiki/File:x.ogv"), "https://evil.example/wiki/File:x.ogv");
+        assert_eq!(media_page("https://en.wikipedia.org/wiki/File:Photo.jpg"), "https://en.wikipedia.org/wiki/File:Photo.jpg");
+    }
+
+    #[test]
+    fn sound_comes_back_when_the_page_muted_itself_but_not_when_the_person_did() {
+        let muted = State { ok: true, muted: true, ..State::default() };
+        let mut s = Sound::default();
+        assert!(s.check(&muted, 0.0));
+        assert!(!s.check(&muted, 500.0), "waits a little");
+        assert!(s.check(&muted, 2000.0));
+        assert!(s.check(&muted, 4000.0) && s.check(&muted, 6000.0));
+        assert!(!s.check(&muted, 9000.0), "gives up after {SOUND_TRIES}");
+        s.reset();
+        assert!(s.check(&muted, 10_000.0));
+        let mut s = Sound::default();
+        s.user(true);
+        assert!(!s.check(&muted, 0.0));
+        s.user(false);
+        assert!(!s.check(&State { ok: true, muted: false, ..State::default() }, 0.0));
+        assert!(!s.check(&State { ok: false, muted: true, ..State::default() }, 0.0));
+        assert!(script(&Cmd::Mute(false)).contains("unMute") && script(&Cmd::Mute(false)).ends_with("('mute',false)"));
     }
 }

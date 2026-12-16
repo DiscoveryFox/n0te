@@ -131,7 +131,7 @@ fn engine_here() -> Option<std::sync::MutexGuard<'static, ()>> {
 const WAIT: Duration = Duration::from_secs(20);
 
 fn open(url: &str) -> WebView {
-    let v = WebView::open(url, &Options { data_dir: None, width: 800, height: 700, scale: 1.0, private: false }).expect("the engine opens a page");
+    let v = WebView::open(url, &Options { data_dir: None, width: 800, height: 700, scale: 1.0, private: false, media: false }).expect("the engine opens a page");
     assert!(v.wait_until(WAIT, |s| !s.loading && s.finished >= 1), "{url}: {:?}", v.state().title);
     v
 }

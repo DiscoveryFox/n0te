@@ -89,6 +89,17 @@ private fun SeekBar(pl: VideoPlayer, dur: Double, t: Double) {
  * view's picture (which shows through: nothing is drawn there), floating or under its frame
  * on a video page; the panel on the right.
  */
+/** The speaker; struck through in red while muted. */
+@Composable
+private fun SoundGlyph(muted: Boolean, size: Int) {
+    Box(Modifier.size(size.dp), contentAlignment = Alignment.Center) {
+        GlyphIcon(Glyph.SPEAKER, if (muted) Color.White.copy(alpha = 0.6f) else Color.White, size.dp)
+        if (muted) androidx.compose.foundation.Canvas(Modifier.size(size.dp)) {
+            drawLine(Ui.Red, androidx.compose.ui.geometry.Offset(1f, 1f), androidx.compose.ui.geometry.Offset(this.size.width - 1f, this.size.height - 1f), strokeWidth = 2.dp.toPx(), cap = androidx.compose.ui.graphics.StrokeCap.Round)
+        }
+    }
+}
+
 @Composable
 fun VideoLayer(pl: VideoPlayer, readOnly: Boolean) {
     val v = pl.video ?: return
@@ -110,6 +121,12 @@ fun VideoLayer(pl: VideoPlayer, readOnly: Boolean) {
             if (!e[0].isNaN() && !e[1].isNaN()) {
                 Text("Wiederholt ${uniffi.n0te_ffi.videoFmtTime(e[0])}–${uniffi.n0te_ffi.videoFmtTime(e[1])}", color = Color.White, fontSize = 11.sp,
                     modifier = Modifier.padding(8.dp).clip(RoundedCornerShape(8.dp)).background(Ui.Red.copy(alpha = 0.85f)).padding(horizontal = 8.dp, vertical = 2.dp))
+            }
+            // 0.52.0: muted (the page did it, or the person): a clear mark top left, a tap brings the sound.
+            if (st?.ok == true && st.muted) Row(Modifier.align(Alignment.TopStart).padding(6.dp).clip(RoundedCornerShape(14.dp)).background(Color.Black.copy(alpha = 0.6f))
+                .clickable(onClickLabel = "Ton an") { pl.toggleSound() }.padding(horizontal = 10.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                SoundGlyph(true, 14)
+                Text("Ton an", color = Color.White, fontSize = 11.sp, modifier = Modifier.padding(start = 6.dp))
             }
             // ✕ (top right) and, floating, the size grip (bottom right): always in sight.
             Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(28.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f)).clickable(onClickLabel = "Schließen") { pl.close() }, contentAlignment = Alignment.Center) {
@@ -141,6 +158,7 @@ fun VideoLayer(pl: VideoPlayer, readOnly: Boolean) {
                 Ctl(if (st?.playing == true) Glyph.PAUSE else Glyph.PLAY) { pl.toggle() }
                 CtlText("−10", 36) { pl.skip(-10.0) }
                 CtlText("+10", 36) { pl.skip(10.0) }
+                Box(Modifier.size(30.dp).clip(CircleShape).clickable(onClickLabel = if (st?.muted == true) "Ton an" else "Ton aus") { pl.toggleSound() }, contentAlignment = Alignment.Center) { SoundGlyph(st?.muted == true, 18) }
                 if (wDp >= 300.dp) Text("${uniffi.n0te_ffi.videoFmtTime(t)} / ${uniffi.n0te_ffi.videoFmtTime(dur)}", color = Color.White.copy(alpha = 0.8f), fontSize = 11.sp, fontFamily = Type.Mono, maxLines = 1)
                 Spacer(Modifier.weight(1f))
                 Ctl(Glyph.CLOCK, 30, enabled = !readOnly) { pl.chip() }
@@ -356,8 +374,17 @@ private fun Tools(pl: VideoPlayer, readOnly: Boolean) {
         if (!readOnly) Btn("Videodatei einfügen …") { pl.onPickFile?.invoke() }
         // pkg2 D: the video downloaded (yt-dlp) and attached to it when done.
         if (v.file == null && v.url.isNotEmpty() && !readOnly) {
-            val ctx = androidx.compose.ui.platform.LocalContext.current
-            Btn("Video herunterladen …") { VideoDl.openFor(ctx, v.url, v.title.ifEmpty { "Video" }, pl.nbId, v.id) }
+            // 0.52.0: a small menu at the button (the quality, "Laden"); it runs in the background, the file comes to this video.
+            var dl by remember { mutableStateOf<DlSheet?>(null) }
+            Box {
+                Btn("Video herunterladen …") { dl = DlSheet(emptyList(), v.url.substringBefore('#'), v.title.ifEmpty { "Video" }, pl.nbId to v.id) }
+                dl?.let { sheet ->
+                    androidx.compose.ui.window.Popup(alignment = Alignment.TopStart, offset = IntOffset(0, with(LocalDensity.current) { 44.dp.roundToPx() }),
+                        onDismissRequest = { dl = null }, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
+                        MenuPanel { DownloadSheet(sheet, onBack = null) { dl = null } }
+                    }
+                }
+            }
         }
     }
 }

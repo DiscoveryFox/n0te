@@ -140,4 +140,35 @@ class VideoDownloadTest {
         assertFalse(videoGoes("all", true, "guest"))
         assertNotNull(uniffi.n0te_ffi.ytdlpNotice().takeIf { it.contains("YouTube") })
     }
+
+    @Test fun aPageWithSeveralVideosIsOfferedAndTheLinesSayWhereADownloadIs() {
+        val js = """{"v":[{"k":"embed","url":"https://www.youtube.com/embed/dQw4w9WgXcQ","w":560,"h":315,"y":400,"t":""},
+            {"k":"own","i":0,"src":"https://cdn.example/a.mp4","d":75,"w":640,"h":360,"y":10,"t":"Versuch","p":true}]}"""
+        val v = uniffi.n0te_ffi.videoParsePageVideos(js, "https://schule.example/kurs")
+        assertEquals(listOf("own", "embed"), v.map { it.kind })
+        assertEquals("https://cdn.example/a.mp4", v[0].downloadUrl)
+        assertEquals("https://schule.example/kurs#n0te-video=0", v[0].playerUrl)
+        assertEquals("https://www.youtube.com/watch?v=dQw4w9WgXcQ", v[1].playerUrl)
+        assertEquals("Versuch", VideoDlText.name(v[0], 0, "Kurs"))
+        assertEquals("Video 2", VideoDlText.name(v[1], 1, "Kurs"))
+        assertEquals("1:15 · schule.example", VideoDlText.about(v[0]))
+        val sheet = DlSheet(v, "https://schule.example/kurs", "Kurs")
+        assertEquals(listOf(0), sheet.picked.toList())
+        sheet.picked.add(1)
+        assertEquals(listOf("https://cdn.example/a.mp4", "https://www.youtube.com/watch?v=dQw4w9WgXcQ"), sheet.items().map { it.first })
+        assertEquals(listOf("https://y.t/w" to "Seite"), DlSheet(emptyList(), "https://y.t/w", "Seite").items())
+        val e = uniffi.n0te_ffi.ytdlpEntries("""{"_type":"playlist","entries":[{"url":"https://a.example/1","title":"Eins","duration":5},{"url":"https://a.example/2"}]}""".toByteArray())
+        assertEquals(listOf("Eins", ""), e.map { it.title })
+        assertEquals("yt-dlp wird geladen …", VideoDlText.line(DlPhase.TOOLS, 0f, 0.0, -1, 0, 0, null))
+        assertEquals("Video wird gesucht …", VideoDlText.line(DlPhase.SEARCH, 0f, 0.0, -1, 0, 0, null))
+        assertEquals("3 Videos gefunden: wähle aus", VideoDlText.line(DlPhase.SEVERAL, 0f, 0.0, -1, 3, 0, null))
+        assertEquals("Bild und Ton werden zusammengefügt …", VideoDlText.line(DlPhase.JOIN, 1f, 0.0, -1, 0, 0, null))
+        assertEquals("nein", VideoDlText.line(DlPhase.FAILED, 0f, 0.0, -1, 0, 0, "nein"))
+        assertTrue(VideoDlText.line(DlPhase.DONE, 1f, 0.0, -1, 0, 2_000_000, null).startsWith("Fertig · "))
+        assertEquals("Beste", VideoDlText.qualityLabel("best"))
+        val snd = uniffi.n0te_ffi.VideoSound()
+        assertTrue("the page muted itself", snd.check(true, true, 0.0))
+        snd.user(true)
+        assertFalse("the person muted it", snd.check(true, true, 9000.0))
+    }
 }

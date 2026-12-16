@@ -739,6 +739,10 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
             .push(Space::new().width(6))
             .push(ui::btn(if picking { tr("Fertig") } else { tr("Auswählen") }, Kind::Quiet).on_press(sm(Msg::Select(!picking))));
     }
+    // 0.52.0: video downloads still going (or done) after their notebook closed: the ring.
+    if let Some(ring) = crate::ytdlp::ring(app) {
+        controls = controls.push(Space::new().width(8)).push(ring);
+    }
     // (Flowing onto more rows where even that is too narrow.)
     let head: Element<'_, Message> = if narrow { column![bar, controls.wrap().vertical_spacing(8)].spacing(12).into() } else { bar.push(controls).into() };
     container(head).padding(Padding { top: 20.0, right: 24.0, bottom: 6.0, left: 32.0 }).width(Length::Fill).into()

@@ -164,6 +164,8 @@ class VideoPlayer(private val host: VideoHost, private val root: FrameLayout) {
     private var savedAt = 0L
     private var savedT = 0.0
     private val pen = uniffi.n0te_ffi.VideoPenPause()
+    /** 0.52.0: a page that muted its video by itself (YouTube) gets its sound back; the person's choice stays. */
+    private val sound = uniffi.n0te_ffi.VideoSound()
     private val loop = uniffi.n0te_ffi.VideoLoop()
     private var slides: uniffi.n0te_ffi.VideoSlideWatch? = null
     private var slideGroup: String? = null
@@ -216,6 +218,8 @@ class VideoPlayer(private val host: VideoHost, private val root: FrameLayout) {
         startAt = at
         openedAt = SystemClock.uptimeMillis()
         infoAsked = false; posterAsked = false; embedTried = false; info = null
+        // (Each video starts with sound, as on the laptop: muting one doesn't mute the next.)
+        sound.user(false); sound.reset()
         cues = null; cuesNote = null; picked = emptySet(); query = ""; note = null
         loop.clear(); ends = listOf(Double.NaN, Double.NaN)
         savedAt = SystemClock.uptimeMillis(); savedT = at
@@ -398,6 +402,7 @@ class VideoPlayer(private val host: VideoHost, private val root: FrameLayout) {
         val v = video ?: return
         val pane = host.pane(nbId)
         if (s.ok) {
+            if (sound.check(s.ok, s.muted, SystemClock.uptimeMillis().toDouble())) command(FfiPlayerCmd.Mute(false))
             if (s.duration > 0 && kotlin.math.abs(v.duration - s.duration) > 1.0 && pane != null) edit(pane) { it.setVideoDuration(v.id, s.duration) }
             startAt?.let { at ->
                 startAt = null
@@ -484,6 +489,8 @@ class VideoPlayer(private val host: VideoHost, private val root: FrameLayout) {
     fun skip(dt: Double) { pen.forget(); command(FfiPlayerCmd.Skip(dt)) }
     fun speed(up: Boolean) = command(FfiPlayerCmd.Rate(uniffi.n0te_ffi.videoNextSpeed(state?.rate ?: 1.0, up)))
     fun speedTo(r: Double) = command(FfiPlayerCmd.Rate(r))
+    /** The sound button: muted or not, as the person wants it (n0te leaves it so). */
+    fun toggleSound() { val m = state?.muted != true; sound.user(m); command(FfiPlayerCmd.Mute(m)) }
 
     /** "Zur Videoseite": the page at this time beside the notebook (the player pauses). */
     fun toPage() {

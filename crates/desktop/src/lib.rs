@@ -30,6 +30,8 @@ pub mod markdown;
 pub mod ocr;
 pub mod me;
 pub mod mdstyle;
+// 0.52.0: the system's notifications (video downloads).
+pub mod notify;
 pub mod pages;
 pub mod palette;
 pub mod pdf;
@@ -188,6 +190,8 @@ pub const MIN_WINDOW: (f32, f32) = (480.0, 400.0);
 /// Runs the app as `mode` (see [`Mode`]).
 pub fn run_as(mode: Mode, import: Option<std::path::PathBuf>) -> iced::Result {
     set_mode(mode);
+    // The real app shows the system's notifications (tests never do).
+    notify::enable();
     // The iPad: the sync service is part of the app, from the start.
     if ios::supported() {
         live::start_service();

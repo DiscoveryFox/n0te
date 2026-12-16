@@ -57,6 +57,21 @@ fn choice(c: &ytdlp::Choice) -> FfiYtChoice {
     FfiYtChoice { quality: c.quality.key().into(), label: c.label(), height: c.height, size: c.size.unwrap_or(0), container: c.container.ext().into(), everywhere: c.everywhere }
 }
 
+/// One video of a playlist or of a page with several.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct FfiYtEntry {
+    pub url: String,
+    pub title: String,
+    /// Seconds (0: not known).
+    pub duration: f64,
+}
+
+/// The videos yt-dlp lists for a playlist or a page with several (problem "playlist"): at most 50.
+#[uniffi::export]
+pub fn ytdlp_entries(json: Vec<u8>) -> Vec<FfiYtEntry> {
+    ytdlp::entries(&json).into_iter().map(|e| FfiYtEntry { url: e.url, title: e.title, duration: e.duration.unwrap_or(0.0) }).collect()
+}
+
 /// Reads yt-dlp's JSON about a video: what it offers on Android (picture and sound joined by
 /// MediaMuxer), starting with quality `want`; subtitles for the app's language `lang`.
 #[uniffi::export]

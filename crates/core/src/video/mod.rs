@@ -248,7 +248,8 @@ pub fn youtube_id(url: &str) -> Option<String> {
 const DROP_KEYS: &[&str] = &["t", "start", "time_continue", "si", "feature", "pp", "utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term"];
 
 /// The address a video is known by: YouTube's watch page of its id; else the address without
-/// its fragment and without start times or tracking in the query. Not a web address: "".
+/// its fragment and without start times or tracking in the query — but with `#n0te-video=k`
+/// when it names one of several videos of a page ([`player::hinted`]). Not a web address: "".
 pub fn canonical(url: &str) -> String {
     if let Some(id) = youtube_id(url) {
         return format!("https://www.youtube.com/watch?v={id}");
@@ -260,6 +261,9 @@ pub fn canonical(url: &str) -> String {
     if !keep.is_empty() {
         out.push('?');
         out.push_str(&keep.join("&"));
+    }
+    if let Some(k) = player::hint_of(url) {
+        out.push_str(&format!("#n0te-video={k}"));
     }
     out
 }
@@ -285,7 +289,8 @@ pub fn link_at(url: &str, t: f64) -> String {
         return c;
     }
     let vimeo = split_url(&c).is_some_and(|u| u.host == "vimeo.com" || u.host.ends_with(".vimeo.com"));
-    if vimeo { format!("{c}#t={s}s") } else { format!("{c}#t={s}") }
+    let sep = if c.contains('#') { '&' } else { '#' };
+    if vimeo { format!("{c}{sep}t={s}s") } else { format!("{c}{sep}t={s}") }
 }
 
 /// The start time an address asks for (`t=`, `start=`, `#t=`), if any.

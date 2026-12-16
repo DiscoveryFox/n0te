@@ -689,7 +689,7 @@ impl App {
                         }
                     }
                     None => {
-                        let view = WebView::open(&url, &Options { data_dir: data.clone(), width: css.0, height: css.1, scale: 0.0, private: false });
+                        let view = WebView::open(&url, &Options { data_dir: data.clone(), width: css.0, height: css.1, scale: 0.0, private: false, media: false });
                         let now = Instant::now();
                         live.insert(sheet.clone(), Live { view, url, css, seq: 0, changed: now, opened: now, snapped: None, asked: false, busy: false });
                     }

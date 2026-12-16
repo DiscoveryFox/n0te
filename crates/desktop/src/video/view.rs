@@ -28,6 +28,86 @@ fn ctl<'a>(g: Glyph, size: f32, m: Option<Msg>) -> Element<'a, Message> {
         .into()
 }
 
+/// The sound control on the dark player: the speaker, struck through (and dimmed) while muted.
+fn sound_ctl<'a>(muted: bool, size: f32) -> Element<'a, Message> {
+    let icon = ui::glyph(Glyph::Speaker, if muted { alpha(Color::WHITE, 0.55) } else { Color::WHITE }, size * 0.6);
+    let content: Element<'a, Message> = if muted {
+        let slash = iced::widget::canvas(Slash { color: p().accent }).width(size * 0.7).height(size * 0.7);
+        iced::widget::stack![container(icon).center(size * 0.7), slash].into()
+    } else {
+        icon
+    };
+    button(container(content).center(size))
+        .padding(0)
+        .width(size)
+        .height(size)
+        .on_press(vm(Msg::Mute))
+        .style(|_, status| button::Style {
+            background: matches!(status, button::Status::Hovered | button::Status::Pressed).then(|| Background::Color(alpha(Color::WHITE, 0.16))),
+            border: Border { radius: 99.0.into(), ..Default::default() },
+            ..Default::default()
+        })
+        .into()
+}
+
+/// A line across a control (sound off).
+struct Slash {
+    color: Color,
+}
+
+impl<M> iced::widget::canvas::Program<M> for Slash {
+    type State = ();
+
+    fn draw(&self, _state: &(), renderer: &iced::Renderer, _theme: &iced::Theme, bounds: Rectangle, _cursor: iced::mouse::Cursor) -> Vec<iced::widget::canvas::Geometry> {
+        use iced::widget::canvas::{Frame, Path, Stroke};
+        let mut frame = Frame::new(renderer, bounds.size());
+        let (w, h) = (bounds.width, bounds.height);
+        let line = Path::line(Point::new(w * 0.12, h * 0.88), Point::new(w * 0.88, h * 0.12));
+        frame.stroke(&line, Stroke::default().with_color(self.color).with_width(2.0));
+        vec![frame.into_geometry()]
+    }
+}
+
+/// What a video of the browser's page is called in a menu: its own name, else "Video 2".
+pub fn page_video_name(v: &player::PageVideo, i: usize) -> String {
+    if !v.title.is_empty() { v.title.clone() } else { trf("Video {}", &[&(i + 1)]) }
+}
+
+/// Its line under the name: how long, from where, whether it plays.
+pub fn page_video_meta(v: &player::PageVideo) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if v.duration > 0.0 {
+        parts.push(v::fmt_time(v.duration));
+    }
+    if !v.host.is_empty() {
+        parts.push(v.host.clone());
+    }
+    if v.playing {
+        parts.push(tr("läuft").to_string());
+    }
+    parts.join(" · ")
+}
+
+/// "Video im Mini-Player" / "Video als Seite" on a page with several videos: which one (0.52.0;
+/// a small menu where the browser's menu was).
+fn pick_menu(pk: &super::Pick) -> Element<'_, Message> {
+    let mut items: Vec<Element<'_, Message>> = vec![ui::section(&trf("{} Videos auf der Seite", &[&pk.videos.len()]))];
+    for (i, v) in pk.videos.iter().enumerate() {
+        let words = column![
+            text(crate::library::fit(&page_video_name(v, i), 34)).size(14).wrapping(text::Wrapping::None),
+            text(page_video_meta(v)).size(11).color(p().muted).wrapping(text::Wrapping::None),
+        ]
+        .spacing(1)
+        .width(Length::Fill);
+        let r = row![ui::glyph(if v.playing { Glyph::Play } else { Glyph::Video }, alpha(p().text, 0.85), 19.0), words].spacing(14).align_y(Alignment::Center);
+        items.push(container(button(r).padding([7, 16]).width(Length::Fill).on_press(vm(Msg::PickVideo(Some(i)))).style(ui::item_style(false))).id(crate::web::pane::id(&format!("pick-video-{i}"))).into());
+    }
+    iced::widget::Stack::new()
+        .push(crate::widgets::dismiss(vm(Msg::PickVideo(None))))
+        .push(crate::widgets::popup(pk.at, opaque(crate::web::pane::compact(items))))
+        .into()
+}
+
 /// A small text control on the dark player ("−10", "1,5×").
 fn ctl_text<'a>(label: String, w: f32, m: Msg) -> Element<'a, Message> {
     button(container(text(label).size(12).color(Color::WHITE).font(theme::meta_font())).center_y(30).center_x(w))
@@ -100,6 +180,8 @@ fn player_card<'a>(app: &'a App, pl: &'a Player, w: f32, floating: bool) -> Elem
     // 0.51.1: the few things used all the time; speed, the important mark, the transcript, the
     // page and docking are under ⋯ (✕ and the size grip sit in the picture's corners).
     bar.push(Space::new().width(Length::Fill).into());
+    // 0.52.0: the sound, struck through while it is off.
+    bar.push(crate::widgets::tip(container(sound_ctl(s.ok && s.muted, 30.0)).id(crate::web::pane::id("video-sound")), if s.muted { tr("Ton an") } else { tr("Ton aus") }));
     let notes = !app.read_only();
     bar.push(crate::widgets::tip(ctl(Glyph::Clock, 30.0, notes.then_some(Msg::Chip)), tr("Zeitmarke einfügen (Alt+T)")));
     bar.push(crate::widgets::tip(ctl(Glyph::Camera, 30.0, notes.then_some(Msg::Still)), tr("Standbild einfügen (Alt+S)")));
@@ -204,6 +286,9 @@ pub fn layer(app: &App) -> Element<'_, Message> {
     }
     if let Some(a) = &app.video.ask {
         stack = stack.push(ask_dialog(a));
+    }
+    if let Some(pk) = &app.video.pick {
+        stack = stack.push(pick_menu(pk));
     }
     stack.into()
 }
@@ -411,7 +496,10 @@ fn tools<'a>(app: &'a App, pl: &'a Player) -> Element<'a, Message> {
     }
     // pkg2 D: the video downloaded (yt-dlp) and attached to it when done.
     if pl.video.file.is_none() && !pl.video.url.is_empty() && !app.read_only() && crate::ytdlp::State::possible() {
-        col = col.push(ui::btn(tr("Video herunterladen …"), ui::Kind::Secondary).on_press(Message::VideoDl(crate::ytdlp::Msg::OpenFor(pl.video.url.clone(), pl.video.name(), pl.notebook.clone(), pl.video.id.clone()))));
+        // 0.52.0: the small menu opens at this button; the download runs in the background.
+        let (url, name, nb, id) = (pl.video.url.clone(), pl.video.name(), pl.notebook.clone(), pl.video.id.clone());
+        let b = ui::btn(tr("Video herunterladen …"), ui::Kind::Secondary).on_press(Message::VideoDl(crate::ytdlp::Msg::Pressed));
+        col = col.push(container(crate::widgets::anchored(b, move |r| Message::VideoDl(crate::ytdlp::Msg::OpenFor(url.clone(), name.clone(), nb.clone(), id.clone(), r)))).id(crate::web::pane::id("video-download")));
     }
     scrollable(col).height(Length::Fill).style(theme::scroll_dark).into()
 }

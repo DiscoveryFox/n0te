@@ -994,6 +994,12 @@ class NotebookActivity : ComponentActivity() {
     private var webMorePage by mutableStateOf<String?>(null)
     /** Whether the page shown has a video (asked when ⋮ or the camera menu opens; null: not yet). */
     private var webPageVideo by mutableStateOf<Boolean?>(null)
+    /** 0.52.0: the page's videos (its own and other sites' players), top to bottom. */
+    private var webPageVideos by mutableStateOf<List<uniffi.n0te_ffi.FfiPageVideo>>(emptyList())
+    /** ⋮ › "Video herunterladen": its small menu's state. */
+    private var webDl by mutableStateOf<DlSheet?>(null)
+    /** "In die Notizen" › a video with several on the page: which one (true: as a video page). */
+    private var webVideoPick by mutableStateOf<Boolean?>(null)
     /** "bookmarks" or "history" over the page (null: none) and what is searched in the history. */
     private var webList by mutableStateOf<String?>(null)
     private var webListQuery by mutableStateOf("")
@@ -1150,7 +1156,7 @@ class NotebookActivity : ComponentActivity() {
     }
 
     /** pkg2 V: the video of the browser's page (its own, or a player of another site in it) into the notebook and the player (paused in the tab, it goes on there). */
-    private fun videoFromWeb(w: WebPane, page: Boolean) {
+    private fun videoFromWeb(w: WebPane, page: Boolean, chosen: uniffi.n0te_ffi.FfiPageVideo? = null, name: String = "") {
         val target = (mainPane ?: panes.firstOrNull())?.videoPane() ?: return
         val tab = w.web
         val url = w.url
@@ -1158,6 +1164,8 @@ class NotebookActivity : ComponentActivity() {
         tab.evaluateJavascript(uniffi.n0te_ffi.videoScript(uniffi.n0te_ffi.FfiPlayerCmd.Pause)) { json ->
             val st = uniffi.n0te_ffi.videoParseState(json ?: "")
             when {
+                // One of several (0.52.0): that one; at its time when it is the one that played.
+                chosen != null -> ensurePlayer().addFromWeb(target, chosen.playerUrl, name.ifEmpty { title }, if (chosen.playing && st?.ok == true) st.t else null, page)
                 st?.ok == true -> ensurePlayer().addFromWeb(target, st.url.ifEmpty { url }, st.title.ifEmpty { title }, st.t, page)
                 st != null && st.embeds.isNotEmpty() -> ensurePlayer().addFromWeb(target, st.embeds[0], title, null, page)
                 uniffi.n0te_ffi.videoYoutubeId(url) != null -> ensurePlayer().addFromWeb(target, url, title, null, page)
@@ -1426,11 +1434,25 @@ class NotebookActivity : ComponentActivity() {
                 Btn(Glyph.MARKER, if (w.marking != null) "Markieren beenden" else "Markieren", selected = w.marking != null) { webTools = false; w.mark(w.marking == null) }
                 // Into the notes: a picture of the page, a cut-out of it, its link.
                 Box {
-                    Btn(Glyph.CAMERA, "In die Notizen", selected = webTools) { webTools = !webTools; webMore = false; if (webTools) askPageVideo(w) }
+                    Btn(Glyph.CAMERA, "In die Notizen", selected = webTools) { webTools = !webTools; webMore = false; webVideoPick = null; if (webTools) askPageVideo(w) }
                     // 0.51.1: short items without descriptions; the video ones only with a video on the page.
                     if (webTools) androidx.compose.ui.window.Popup(alignment = Alignment.TopEnd, offset = androidx.compose.ui.unit.IntOffset(0, with(androidx.compose.ui.platform.LocalDensity.current) { 46.dp.roundToPx() }),
                         onDismissRequest = { webTools = false }, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
                         MenuPanel {
+                            val pick = webVideoPick
+                            if (pick != null) {
+                                MenuBack(if (pick) "Welches Video als Seite?" else "Welches Video?") { webVideoPick = null }
+                                webPageVideos.forEachIndexed { i, v ->
+                                    Row(Modifier.fillMaxWidth().clickable { webTools = false; webVideoPick = null; videoFromWeb(w, page = pick, chosen = v, name = VideoDlText.name(v, i, "")) }.padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        GlyphIcon(if (v.playing) Glyph.PLAY else Glyph.VIDEO, if (v.playing) Ui.Red else Ui.Chalk, 16.dp)
+                                        Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                            Text(VideoDlText.name(v, i, ""), color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                                            Text(listOfNotNull(VideoDlText.about(v).ifEmpty { null }, "läuft".takeIf { v.playing }).joinToString(" · "), color = Ui.Muted, fontSize = 11.sp, maxLines = 1)
+                                        }
+                                    }
+                                }
+                                return@MenuPanel
+                            }
                             Text(Voice.cased("In die Notizen"), color = Ui.Muted, fontSize = 11.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp))
                             MenuRow(Glyph.CAMERA, "Bildschirmfoto") { webTools = false; captureToNotes(w) }
                             MenuRow(Glyph.CROP, "Ausschnitt") { webTools = false; webSnip = true }
@@ -1448,8 +1470,10 @@ class NotebookActivity : ComponentActivity() {
                             // The page's video into the mini player, or a video page (pkg2 V).
                             if (webPageVideo == true) {
                                 MenuLine()
-                                MenuRow(Glyph.PLAY, "Video im Mini-Player") { webTools = false; videoFromWeb(w, page = false) }
-                                MenuRow(Glyph.VIDEO, "Video als Seite") { webTools = false; videoFromWeb(w, page = true) }
+                                // Several on the page: which one (0.52.0).
+                                val several = webPageVideos.size > 1
+                                MenuRow(Glyph.PLAY, "Video im Mini-Player", trailing = { if (several) MenuMore() }) { if (several) webVideoPick = false else { webTools = false; videoFromWeb(w, page = false) } }
+                                MenuRow(Glyph.VIDEO, "Video als Seite", trailing = { if (several) MenuMore() }) { if (several) webVideoPick = true else { webTools = false; videoFromWeb(w, page = true) } }
                             }
                             MenuLine()
                             MenuRow(Glyph.COPY, "Link kopieren") { webTools = false; copyLink(w) }
@@ -1462,6 +1486,8 @@ class NotebookActivity : ComponentActivity() {
                 if (nb != null && (w.sharer != null || webGuests(nb))) Btn(Glyph.CAST, if (w.sharer != null) "Teilen beenden" else "Mit Gästen teilen", selected = w.sharer != null) { toggleWebShare(w) }
                 // ⋮: bookmarks, history, find, zoom, the desktop version, the browser's settings — and
                 // (0.51, so the address has room) share, open in the system's browser, swap the panes.
+                // 0.52.0: the video downloads, how far (its list on a tap).
+                DownloadRing(canAttach = active?.readOnly == false) { j, what -> downloadAction(j, what) }
                 WebMoreMenu(w)
                 Btn(Glyph.CLOSE, "Schließen") { closeWeb() }
                 }
@@ -1501,7 +1527,9 @@ class NotebookActivity : ComponentActivity() {
                 Spacer(Modifier.width(7.dp))
                 Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                     if (value.text.isEmpty()) Text("Mit ${Browser.engineName()} suchen oder Adresse eingeben", color = Ui.Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    BasicTextField(value, { webEditing = it }, singleLine = true, textStyle = TextStyle(color = Ui.Chalk, fontSize = 14.sp), cursorBrush = SolidColor(Ui.Red),
+                    // (Only while it is open: the keyboard sends the word it was composing once more after a
+                    // tap on a suggestion went there, and that mustn't open the field again.)
+                    BasicTextField(value, { if (webEditing != null) webEditing = it }, singleLine = true, textStyle = TextStyle(color = Ui.Chalk, fontSize = 14.sp), cursorBrush = SolidColor(Ui.Red),
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri, imeAction = androidx.compose.ui.text.input.ImeAction.Go),
                         keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { webGo(w, value.text) }),
                         modifier = Modifier.fillMaxWidth().focusRequester(focus))
@@ -1553,11 +1581,17 @@ class NotebookActivity : ComponentActivity() {
         }
     }
 
-    /** Whether the page has a video (a <video>, or a player of YouTube/Vimeo in it): video items show then. */
+    /** The page's videos (its own, players of other sites; core page videos, 0.52.0): video items show only with one, a choice with several. */
     private fun askPageVideo(w: WebPane) {
-        webPageVideo = uniffi.n0te_ffi.videoYoutubeId(w.url) != null
+        val url = w.url
+        webPageVideos = uniffi.n0te_ffi.videoParsePageVideos("", url)
+        webPageVideo = webPageVideos.isNotEmpty().takeIf { it }
         if (webPageVideo == true) return
-        w.web.evaluateJavascript("(function(){return !!document.querySelector('video,iframe[src*=\"youtube\"],iframe[src*=\"youtu.be\"],iframe[src*=\"vimeo\"]')})()") { a -> webPageVideo = a == "true" }
+        w.web.evaluateJavascript(uniffi.n0te_ffi.videoPageVideosScript()) { a ->
+            if (w.url != url) return@evaluateJavascript
+            webPageVideos = uniffi.n0te_ffi.videoParsePageVideos(a ?: "", url)
+            webPageVideo = webPageVideos.isNotEmpty()
+        }
     }
 
     /**
@@ -1609,6 +1643,11 @@ class NotebookActivity : ComponentActivity() {
                         MenuRow(Glyph.SWAP, "Seiten tauschen") { done(); swapPanes() }
                         return@MenuPanel
                     }
+                    // 0.52.0: the page's videos to tick, the quality, "Laden" — then all in the background (the ring).
+                    if (webMorePage == "download") {
+                        webDl?.let { d -> DownloadSheet(d, onBack = { webMorePage = null }) { done(); webDl = null } }
+                        return@MenuPanel
+                    }
                     MenuIcons(listOf(
                         Triple(Glyph.STAR, "Lesezeichen") { done(); webEditing = null; webList = "bookmarks" },
                         Triple(Glyph.LIST, "Verlauf") { done(); webEditing = null; webListQuery = ""; webList = "history" },
@@ -1633,7 +1672,10 @@ class NotebookActivity : ComponentActivity() {
                     if (w.reading.translating != null) MenuRow(Glyph.TRANSLATE, "Original zeigen") { done(); w.reading.original() }
                     else MenuRow(Glyph.TRANSLATE, "Übersetzen") { done(); w.reading.translatePage() }
                     // Only with a video on the page.
-                    if (webPageVideo == true) MenuRow(Glyph.DOWN, "Video herunterladen") { done(); VideoDl.open(this@NotebookActivity, w.url, w.title) }
+                    if (webPageVideo == true) MenuRow(Glyph.DOWN, "Video herunterladen", trailing = { if (webPageVideos.size > 1) MenuNote("${webPageVideos.size}"); MenuMore() }) {
+                        webDl = DlSheet(webPageVideos, w.url, w.title)
+                        webMorePage = "download"
+                    }
                     MenuLine()
                     MenuRow(Glyph.PAGE, "Diese Seite", trailing = { MenuMore() }) { webMorePage = "page" }
                     MenuRow(Glyph.SETTINGS, "Einstellungen") {
@@ -2017,9 +2059,6 @@ class NotebookActivity : ComponentActivity() {
                 FileAskSheet(a, title, if (nb.isNotEmpty()) ({ webFileAsk = null; uploadPages(a) }) else null, { webFileAsk = null; uploadPicture(a) },
                     { runCatching { pickForPage.launch(a.params.createIntent()) }.onFailure { webFileAsk = null; a.answer(null) } }) { webFileAsk = null; a.answer(null) }
             }
-            // pkg2 D: "Video herunterladen" and the downloads' cards (VideoDownload.kt).
-            VideoDlCards(Modifier.align(Alignment.BottomEnd).padding(end = 16.dp, bottom = 84.dp), canAttach = active?.readOnly == false) { j, what -> downloadAction(j, what) }
-            VideoDl.dialog?.let { d -> VideoDlDialogView(d) { VideoDl.start(this@NotebookActivity) } }
             val sr = slotRects
             if (cuts.isEmpty() && (isSplit || sideView != null) && sr.size == 2) SplitDivider(sr[0], sr[1])
             if (cuts.isNotEmpty() && maxed == null) gridCuts.forEach { c -> androidx.compose.runtime.key(c.index) { CutDivider(c) } }
@@ -5412,7 +5451,11 @@ class NotebookActivity : ComponentActivity() {
                 "title" -> Text(title, color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.width(132.dp).padding(horizontal = 6.dp))
                 // Held: the bar's editor (Leiste anpassen).
-                "settings" -> IconBtn(Glyph.SETTINGS, onLongClick = { barEditing = true }) { openSettings() }
+                "settings" -> {
+                    // 0.52.0: the video downloads' ring (in the browser's bar while that shows; once, in the first notebook's bar).
+                    if (web == null && panes.firstOrNull() === this@Pane) DownloadRing(canAttach = !readOnly) { j, what -> downloadAction(j, what) }
+                    IconBtn(Glyph.SETTINGS, onLongClick = { barEditing = true }) { openSettings() }
+                }
                 // ⧉: another notebook (or this one again) beside this one.
                 "split" -> IconBtn(Glyph.SPLIT, selected = menu == "split", key = "split") { menu = if (menu == "split") null else "split" }
                 // Pen: tap selects it (tap again or hold for the pen type).

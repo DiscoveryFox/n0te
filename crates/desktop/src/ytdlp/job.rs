@@ -163,9 +163,26 @@ fn failed(stderr: &str, code: Option<i32>) -> Fail {
     Fail::Tool { message: ytdlp::error_line(stderr).unwrap_or_else(|| format!("yt-dlp: {}", code.map_or("beendet".to_string(), |c| format!("Fehler {c}")))), update: ytdlp::worth_updating(stderr) }
 }
 
-/// Asks yt-dlp about `url` (at most 5 minutes: QuickJS solves YouTube's challenges slowly on
-/// slow machines); its JSON is kept as `info.json` in `dir`.
+/// What yt-dlp said about an address.
+#[derive(Debug, Clone)]
+pub enum Asked {
+    /// One video (its JSON kept as `info.json`).
+    Video(Box<Info>),
+    /// A playlist or a page with several videos: theirs (0.52.0: the person picks).
+    Several(Vec<ytdlp::Entry>),
+}
+
+/// Asks yt-dlp about `url` (one video only: a list is [`Problem::Playlist`]).
 pub fn ask(run: &Run, url: &str, dir: &Path, stop: &Arc<AtomicBool>) -> Result<Info, Fail> {
+    match ask_any(run, url, dir, stop)? {
+        Asked::Video(info) => Ok(*info),
+        Asked::Several(_) => Err(Fail::Problem(Problem::Playlist)),
+    }
+}
+
+/// Asks yt-dlp about `url` (at most 5 minutes: QuickJS solves YouTube's challenges slowly on
+/// slow machines); a video's JSON is kept as `info.json` in `dir`; a list's videos are said.
+pub fn ask_any(run: &Run, url: &str, dir: &Path, stop: &Arc<AtomicBool>) -> Result<Asked, Fail> {
     let args = ytdlp::info_args(url, &run.programs).map_err(Fail::Problem)?;
     let mut child = command(run, &args, dir).spawn().map_err(|e| Fail::Io(format!("yt-dlp: {e}")))?;
     let done = Arc::new(AtomicBool::new(false));
@@ -195,9 +212,16 @@ pub fn ask(run: &Run, url: &str, dir: &Path, stop: &Arc<AtomicBool>) -> Result<I
     if !status.success() {
         return Err(failed(&stderr, status.code()));
     }
-    let info = ytdlp::parse_info(&json).map_err(Fail::Problem)?;
+    let info = match ytdlp::parse_info(&json) {
+        Ok(info) => info,
+        Err(Problem::Playlist) => {
+            let entries = ytdlp::entries(&json);
+            return if entries.is_empty() { Err(Fail::Problem(Problem::Playlist)) } else { Ok(Asked::Several(entries)) };
+        }
+        Err(p) => return Err(Fail::Problem(p)),
+    };
     std::fs::write(dir.join(ytdlp::INFO_FILE), &json).map_err(|e| Fail::Io(e.to_string()))?;
-    Ok(info)
+    Ok(Asked::Video(Box::new(info)))
 }
 
 /// Reads lines of at most [`ytdlp::LINE_MAX`] (longer ones are cut there).

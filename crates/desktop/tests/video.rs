@@ -103,13 +103,23 @@ fn plays(ask: &impl Fn(String) -> Result<String, String>) -> bool {
 fn the_players_script_finds_steers_and_reads_a_pages_video() {
     let Some(_engine) = engine_here() else { return };
     let url = serve();
-    let view = WebView::open(&url, &Options { data_dir: None, width: 640, height: 480, scale: 1.0, private: false }).expect("the engine opens a page");
+    let view = WebView::open(&url, &Options { data_dir: None, width: 640, height: 480, scale: 1.0, private: false, media: false }).expect("the engine opens a page");
     assert!(view.wait_until(WAIT, |s| s.title == "Video" && !s.loading), "the page loads");
     let ask = view.scripter();
     let st = until(|| player::parse_state(&ask(player::script(&Cmd::State)).ok()?).filter(|s| s.ok)).expect("the video is found");
     assert_eq!(st.count, 1);
     assert!((st.rect[2] - 320.0).abs() < 1.0 && (st.rect[3] - 180.0).abs() < 1.0, "{:?}", st.rect);
     assert!(st.url.starts_with(&url));
+    // 0.52.0: the page's videos ("Video herunterladen", the mini player's pick): its one, the
+    // file named, the player's address saying which.
+    let vids = player::parse_page_videos(&ask(player::PAGE_VIDEOS_JS.to_string()).unwrap(), &url);
+    assert_eq!(vids.len(), 1, "{vids:?}");
+    assert!(vids[0].download_url.ends_with("/tiny.webm") && vids[0].player_url.ends_with("#n0te-video=0") && vids[0].w == 320, "{vids:?}");
+    // Muted by the page: the script turns the sound on (and off).
+    let on = player::parse_state(&ask(player::script(&Cmd::Mute(false))).unwrap()).unwrap();
+    assert!(!on.muted);
+    let off = player::parse_state(&ask(player::script(&Cmd::Mute(true))).unwrap()).unwrap();
+    assert!(off.muted);
     // What the page says about it: the caption track (an address of the page's own site).
     let info = player::parse_info(&ask(player::script(&Cmd::Info)).unwrap()).expect("info");
     assert_eq!(info.tracks.len(), 1, "{info:?}");
@@ -189,6 +199,24 @@ fn a_video_page_plays_in_its_frame_and_takes_chips_and_quotes() {
         h.app.video.player.as_ref().filter(|p| p.state.ok).map(|_| ())
     });
     assert!(found.is_some(), "the player's page has its video");
+    // Sound (0.52.0): the page's video is muted (as YouTube's is when it starts by itself): the
+    // player turns the sound on; muted by the person, it stays so.
+    let unmuted = until(|| {
+        h.message(vmsg(n0te_desktop::video::Msg::Tick));
+        h.app.video.player.as_ref().filter(|p| p.state.ok && !p.state.muted).map(|_| ())
+    });
+    assert!(unmuted.is_some(), "the sound came on");
+    h.message(vmsg(n0te_desktop::video::Msg::Mute));
+    let muted = until(|| {
+        h.message(vmsg(n0te_desktop::video::Msg::Tick));
+        h.app.video.player.as_ref().filter(|p| p.state.muted).map(|_| ())
+    });
+    assert!(muted.is_some(), "muted by the person");
+    for _ in 0..8 {
+        h.message(vmsg(n0te_desktop::video::Msg::Tick));
+        std::thread::sleep(Duration::from_millis(250));
+    }
+    assert!(h.app.video.player.as_ref().is_some_and(|p| p.state.muted && p.sound.user_muted), "n0te leaves it muted");
     // Drawn (docked or floating), with its chips: no panic, the controls there.
     h.events(&[]);
     h.frame();
@@ -238,6 +266,21 @@ fn a_video_page_plays_in_its_frame_and_takes_chips_and_quotes() {
     };
     assert_eq!(v.marks.len(), 1);
     assert_eq!(v.marks[0].note, "Prüfung");
+    h.events(&[]);
+    h.frame();
+    // 0.52.0: a page with several videos: "Video im Mini-Player" asks which (a small menu); the
+    // one picked goes into the notebook, its address saying which, and plays.
+    let videos = player::parse_page_videos(r#"{"v":[{"k":"own","i":0,"w":320,"h":180,"y":60},{"k":"own","i":1,"w":320,"h":180,"y":400,"t":"Zweites"}]}"#, &url);
+    assert_eq!(videos.len(), 2);
+    h.app.video.pick = Some(n0te_desktop::video::Pick { at: iced::Rectangle::new(iced::Point::new(900.0, 60.0), Size::new(38.0, 38.0)), page: false, videos, title: "Video".into() });
+    h.events(&[]);
+    let second = h.bounds_of(n0te_desktop::web::pane::id("pick-video-1")).expect("the second video in the menu");
+    assert!(h.bounds_of(n0te_desktop::web::pane::id("pick-video-0")).is_some());
+    h.click(second.center());
+    assert!(h.app.video.pick.is_none(), "the menu closed");
+    let pl = h.app.video.player.as_ref().expect("it plays");
+    assert_eq!((pl.video.url.as_str(), pl.video.title.as_str()), (format!("{url}#n0te-video=1").as_str(), "Zweites"));
+    h.message(vmsg(n0te_desktop::video::Msg::Close));
     h.events(&[]);
     h.frame();
 }

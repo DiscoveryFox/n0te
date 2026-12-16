@@ -147,6 +147,8 @@ object YtDlp {
     /** Takes the tools away (the zipapp, its cache). */
     fun remove(ctx: Context) { dir(ctx).deleteRecursively() }
 
+    /** (One at a time: downloads start in parallel since 0.52.0, Python starts once.) */
+    @Synchronized
     private fun python(ctx: Context): com.chaquo.python.Python {
         if (!com.chaquo.python.Python.isStarted()) com.chaquo.python.Python.start(com.chaquo.python.android.AndroidPlatform(ctx.applicationContext))
         return com.chaquo.python.Python.getInstance()

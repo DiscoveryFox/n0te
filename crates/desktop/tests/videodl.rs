@@ -1,8 +1,10 @@
-//! "Video herunterladen" (pkg2 D) with a FAKE yt-dlp (a small shell script that prints canned
-//! JSON and progress lines and writes a tiny file): nothing is downloaded, no network. The whole
-//! flow in the app (⋮ item, notice, asking, the choices, the download in the background, its
-//! card, what is kept beside the file), stopping, a failure that asks for a newer yt-dlp, the
-//! tools from a server on 127.0.0.1 (checksums checked, a wrong one refused).
+//! "Video herunterladen" (pkg2 D; 0.52.0 in the background) with a FAKE yt-dlp (a small shell
+//! script that prints canned JSON and progress lines and writes a tiny file): nothing is
+//! downloaded, no network. The whole flow in the app (the small menu: notice, quality, "Laden";
+//! asking and the download in the background; the ring and its list; what is kept beside the
+//! file), an address with several videos, stopping, a failure that asks for a newer yt-dlp, the
+//! tools from a server on 127.0.0.1 (checksums checked, a wrong one refused). The system's
+//! notifications stay off in tests.
 #![cfg(unix)]
 
 mod harness;
@@ -19,7 +21,7 @@ use iced::Size;
 use n0te_core::ytdlp::{self, Merge, Programs};
 use n0te_desktop::App;
 use n0te_desktop::app::Message;
-use n0te_desktop::ytdlp::{Msg, Step, job, tools};
+use n0te_desktop::ytdlp::{Msg, Phase, Start, job, tools};
 
 /// One library (and tools / incoming folders) for the whole test binary: the paths come from
 /// the environment, which is the process's.
@@ -63,6 +65,8 @@ if [ "$mode" = info ]; then
   case "$url" in
     *fail*) echo "ERROR: [youtube] vid1: Unable to extract nsig; please report this issue on https://github.com/yt-dlp/yt-dlp/issues?q= , filling out the appropriate issue template. Confirm you are on the latest version using yt-dlp -U" >&2; exit 1 ;;
     *private*) echo "ERROR: [youtube] vid1: Private video. Sign in if you've been granted access to this video" >&2; exit 1 ;;
+    *several*) echo '{"_type":"playlist","id":"p","title":"Kurs","webpage_url":"https://schule.example/several","entries":[{"_type":"url","url":"https://www.youtube.com/watch?v=vid1","title":"Teil 1","duration":2},{"_type":"url","url":"https://www.youtube.com/watch?v=vid2","title":"Teil 2"},{"_type":"url","url":"https://www.youtube.com/watch?v=vid3","title":""}]}'; exit 0 ;;
+    *onlyone*) echo '{"_type":"playlist","id":"p","entries":[{"_type":"url","url":"https://www.youtube.com/watch?v=vid1","title":"Der eine"}]}'; exit 0 ;;
   esac
   cat "$FAKE_DIR/info.json"; exit 0
 fi
@@ -82,58 +86,60 @@ exit 0
     path
 }
 
+/// The app's tests one at a time: they share the folder downloads wait in (one looks for
+/// leftovers there).
+static APP: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn id(what: &str) -> iced::widget::Id {
     iced::widget::Id::from(format!("n0te-video-{what}"))
 }
 
-fn step_name(app: &App) -> &'static str {
-    match app.videodl.dialog.as_ref().map(|d| &d.step) {
-        None => "none",
-        Some(Step::Notice) => "notice",
-        Some(Step::Tools) => "tools",
-        Some(Step::Asking { .. }) => "asking",
-        Some(Step::Choose(_)) => "choose",
-        Some(Step::Failed(_)) => "failed",
-    }
+/// The ring (in the notebook's bar) opened: its list.
+fn open_list(h: &mut Harness) {
+    h.events(&[]);
+    let ring = h.bounds_of(id("ring")).expect("the downloads' ring");
+    h.click(ring.center());
+    assert!(h.app.videodl.list.is_some(), "the list at the ring");
+    assert!(!h.app.videodl.unseen, "looked at");
+    h.events(&[]);
 }
 
 #[test]
 fn the_whole_download_with_a_fake_yt_dlp() {
+    let _one = APP.lock().unwrap_or_else(|p| p.into_inner());
     let root = env().clone();
     let lib = root.join("library");
     std::fs::create_dir_all(&lib).unwrap();
     let mut h = Harness::new(App::new(&lib), "tiny-skia", Size::new(1400.0, 900.0), 1.0).expect("tiny-skia renderer");
-    // Not a web page: refused, no dialog.
+    assert!(!n0te_desktop::notify::enabled(), "no system notifications from tests");
+    // Not a web page: refused, no menu.
     h.message(Message::VideoDl(Msg::Open("file:///etc/passwd".into(), "x".into())));
-    assert_eq!(step_name(&h.app), "none");
-    // The notice first (once per device).
+    assert!(h.app.videodl.start.is_none());
+    // A small menu at once (no dialog, no waiting): the notice first (once per device).
     h.message(Message::VideoDl(Msg::Open("https://www.youtube.com/watch?v=vid1".into(), "Vorlesung – YouTube".into())));
-    assert_eq!(step_name(&h.app), "notice");
+    assert!(h.app.videodl.start.is_some());
     h.events(&[]);
+    assert!(h.bounds_of(id("start")).is_none(), "the notice before anything else");
     let ok = h.bounds_of(id("understood")).expect("Verstanden");
     h.click(ok.center());
     assert!(h.app.settings.video_notice, "read once, kept");
-    // yt-dlp asked (the fake), its JSON kept in the job's folder; the choices offered.
-    assert_eq!(step_name(&h.app), "choose");
-    let Some(Step::Choose(r)) = h.app.videodl.dialog.as_ref().map(|d| &d.step) else { unreachable!() };
-    assert!(r.dir.join(ytdlp::INFO_FILE).is_file());
-    assert_eq!(r.info.title, "Vorlesung 3: Analysis");
-    let qualities: Vec<&str> = r.choices.iter().map(|c| c.quality.key()).collect();
-    assert!(qualities.starts_with(&["360"]) && qualities.ends_with(&["audio"]), "{qualities:?}");
-    assert_eq!(r.subs, ["de"]);
-    let args = std::fs::read_to_string(r.dir.join("last-args")).unwrap();
-    assert!(args.contains("--ignore-config") && args.contains("--dump-single-json") && args.trim_end().ends_with("-- https://www.youtube.com/watch?v=vid1"), "{args}");
+    // Then the quality (the setting's chosen) and "Laden".
     h.events(&[]);
-    let p360 = h.bounds_of(id("choice-360")).expect("360p");
+    let menu = h.app.videodl.start.as_ref().expect("the menu stays");
+    assert_eq!(menu.quality, h.app.settings.video_quality);
+    let p360 = h.bounds_of(id("quality-360")).expect("360p");
     h.click(p360.center());
-    let start = h.bounds_of(id("start")).expect("Herunterladen");
+    let start = h.bounds_of(id("start")).expect("Laden");
+    assert!(start.width <= 264.0, "inside the small menu");
     h.click(start.center());
-    // The download ran in the background; its card says it's done.
-    assert_eq!(step_name(&h.app), "none", "the dialog closed");
-    let job = h.app.videodl.jobs.first().expect("a card");
-    let Some(Ok(f)) = &job.result else { panic!("not done: {:?}", job.result.as_ref().map(|r| r.as_ref().err())) };
+    // Asked, chosen and downloaded in the background: the menu closed at once.
+    assert!(h.app.videodl.start.is_none(), "the menu closed");
+    let job = h.app.videodl.jobs.first().expect("a download");
+    let Some(Ok(f)) = &job.result else { panic!("not done: {:?} {:?}", job.phase, job.result.as_ref().map(|r| r.as_ref().err())) };
+    assert!(h.app.videodl.unseen, "the ring shows it ended");
     assert_eq!(f.file.file_name().unwrap().to_string_lossy(), "Vorlesung 3 Analysis.mp4", "named after its title, safely");
     assert!(f.file.is_file());
+    assert!(f.dir.join(ytdlp::INFO_FILE).is_file(), "yt-dlp's answer kept in the job's folder");
     let meta = ytdlp::Downloaded::from_json(&std::fs::read_to_string(f.dir.join(ytdlp::META_FILE)).unwrap()).unwrap();
     assert_eq!((meta.id.as_str(), meta.page.as_str(), meta.chapters.len(), meta.subtitles.len(), meta.quality), ("vid1", "https://www.youtube.com/watch?v=vid1", 1, 1, ytdlp::Quality::P360));
     assert!(f.dir.starts_with(job::incoming()));
@@ -141,10 +147,14 @@ fn the_whole_download_with_a_fake_yt_dlp() {
     assert!(args.contains("--load-info-json") && args.contains("-f 18") && args.contains("--sub-langs de"), "{args}");
     assert!(job::waiting().iter().any(|w| w.file == f.file), "the finished download waits for its notebook");
     assert!(h.app.settings.web_downloads.iter().any(|d| d.path == f.file.to_string_lossy()), "listed in ⋮ › Downloads");
+    let note = n0te_desktop::ytdlp::note_of(job);
+    assert!(note.last && note.summary == "Video geladen" && note.body.starts_with("Vorlesung 3"), "{note:?}");
     let (job_id, file, dir) = (job.id, f.file.clone(), f.dir.clone());
-    // No notebook open: nothing to put it into.
-    h.events(&[]);
+    // No notebook open: the ring in the library's bar; its list has nothing to put it into.
+    open_list(&mut h);
+    assert!(h.bounds_of(id(&format!("show-{job_id}"))).is_some(), "Im Ordner zeigen");
     assert!(h.bounds_of(id(&format!("attach-{job_id}"))).is_none());
+    h.message(Message::VideoDl(Msg::List(None)));
     // A notebook open, with the page's video already in it (from the browser): "In dieses
     // Notizbuch" gives that video the file, its chapters and transcript.
     let nb = {
@@ -156,7 +166,8 @@ fn the_whole_download_with_a_fake_yt_dlp() {
         nb.id()
     };
     h.message(Message::Open(nb.clone()));
-    h.events(&[]);
+    // The ring in the notebook's bar (no web page shows): its list.
+    open_list(&mut h);
     let attach = h.bounds_of(id(&format!("attach-{job_id}"))).expect("In dieses Notizbuch");
     h.click(attach.center());
     let j = h.app.videodl.jobs.iter().find(|j| j.id == job_id).unwrap();
@@ -174,21 +185,113 @@ fn the_whole_download_with_a_fake_yt_dlp() {
     assert!(!h.app.settings.web_downloads.iter().any(|d| d.path == file.to_string_lossy()));
     h.events(&[]);
     assert!(h.bounds_of(id(&format!("player-{job_id}"))).is_some() && h.bounds_of(id(&format!("page-{job_id}"))).is_some(), "Im Mini-Player, Als Video-Seite");
-    let close = h.bounds_of(id(&format!("dismiss-{job_id}"))).expect("the card's ✕");
+    let close = h.bounds_of(id(&format!("dismiss-{job_id}"))).expect("its ✕");
     h.click(close.center());
     assert!(h.app.videodl.jobs.is_empty());
+    assert!(h.app.videodl.list.is_none(), "nothing left: the list closed");
+    h.events(&[]);
+    assert!(h.bounds_of(id("ring")).is_none(), "no ring without downloads");
     // A failure that asks for a newer yt-dlp: tried once more after updating (here the update
     // can't reach GitHub-the-fake: the error is said).
     h.app.offline = true;
     h.message(Message::VideoDl(Msg::Open("https://www.youtube.com/watch?v=fail".into(), "x".into())));
-    match h.app.videodl.dialog.as_ref().map(|d| &d.step) {
-        Some(Step::Failed(e)) => assert!(e.contains("Unable to extract nsig") && !e.contains("please report"), "{e}"),
-        _ => panic!("expected the error, got {}", step_name(&h.app)),
+    h.message(Message::VideoDl(Msg::Start));
+    let j = h.app.videodl.jobs.first().expect("the download");
+    match &j.result {
+        Some(Err(e)) => assert!(e.contains("Unable to extract nsig") && !e.contains("please report"), "{e}"),
+        other => panic!("expected the error, got {:?} {:?}", j.phase, other.as_ref().map(|r| r.is_ok())),
     }
-    h.message(Message::VideoDl(Msg::Close));
+    // Its list says why, with "Nochmal" (which fails the same way here).
+    let fid = j.id;
+    open_list(&mut h);
+    let again = h.bounds_of(id(&format!("again-{fid}"))).expect("Nochmal");
+    h.click(again.center());
+    assert!(matches!(h.app.videodl.jobs.first().map(|j| &j.result), Some(Some(Err(_)))));
+    h.message(Message::VideoDl(Msg::Dismiss(fid)));
+    assert!(h.app.videodl.jobs.is_empty());
     // Nothing of the failed asks is left behind.
     let left: Vec<_> = std::fs::read_dir(job::incoming()).unwrap().flatten().filter(|e| !e.path().join(ytdlp::META_FILE).exists()).collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn several_videos_are_offered_and_each_one_picked_downloads_by_itself() {
+    let _one = APP.lock().unwrap_or_else(|p| p.into_inner());
+    let root = env().clone();
+    let lib = root.join("library-several");
+    std::fs::create_dir_all(&lib).unwrap();
+    let nb = {
+        let lib = n0te_core::store::Library::open(&lib).unwrap();
+        let nb = lib.create_notebook("Kurs").unwrap();
+        nb.add_sheet(None, 0, &n0te_core::notebook::SheetSpec::a4(n0te_core::notebook::Background::Lines)).unwrap();
+        lib.save_notebook(&nb).unwrap();
+        nb.id()
+    };
+    let mut h = Harness::new(App::new(&lib), "tiny-skia", Size::new(1400.0, 900.0), 1.0).expect("tiny-skia renderer");
+    h.app.settings.video_notice = true;
+    h.message(Message::Open(nb));
+    // An address with several videos (a playlist, a page with many): the download waits for a pick.
+    h.message(Message::VideoDl(Msg::Open("https://schule.example/several".into(), "Kurs".into())));
+    h.message(Message::VideoDl(Msg::Start));
+    let j = h.app.videodl.jobs.first().expect("a download");
+    let several = j.id;
+    let Phase::Several { entries, picked } = &j.phase else { panic!("{:?}", j.phase) };
+    assert_eq!(entries.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), ["Teil 1", "Teil 2", ""]);
+    assert_eq!(picked, &[true, false, false], "the first ticked");
+    assert!(!j.running() && h.app.videodl.unseen);
+    assert_eq!(n0te_desktop::ytdlp::note_of(j).summary, "Mehrere Videos gefunden");
+    assert_eq!(n0te_desktop::ytdlp::ring_fraction(&h.app.videodl), None, "nothing runs");
+    // Its list at the ring: the second ticked too, "Laden (2)": two downloads of their own.
+    open_list(&mut h);
+    let second = h.bounds_of(id(&format!("entry-{several}-1"))).expect("Teil 2");
+    h.click(second.center());
+    h.events(&[]);
+    let load = h.bounds_of(id(&format!("entries-{several}"))).expect("Laden (2)");
+    h.click(load.center());
+    let urls: Vec<&str> = h.app.videodl.jobs.iter().map(|j| j.url.as_str()).collect();
+    assert_eq!(urls, ["https://www.youtube.com/watch?v=vid1", "https://www.youtube.com/watch?v=vid2"], "the list's download is gone");
+    assert!(h.app.videodl.jobs.iter().all(|j| matches!(j.result, Some(Ok(_)))), "both done");
+    for j in h.app.videodl.jobs.iter().map(|j| j.id).collect::<Vec<_>>() {
+        h.message(Message::VideoDl(Msg::Dismiss(j)));
+    }
+    // A list of one: just that one.
+    h.message(Message::VideoDl(Msg::Open("https://schule.example/onlyone".into(), "Kurs".into())));
+    h.message(Message::VideoDl(Msg::Start));
+    let j = h.app.videodl.jobs.first().unwrap();
+    assert_eq!(j.url, "https://www.youtube.com/watch?v=vid1");
+    assert!(matches!(j.result, Some(Ok(_))));
+    let one = j.id;
+    h.message(Message::VideoDl(Msg::Dismiss(one)));
+    // The browser's page with several videos: the small menu ticks them (the playing one
+    // first); each ticked one is a download of its own.
+    let page = "https://schule.example/kurs";
+    let js = r#"{"v":[{"k":"embed","url":"https://www.youtube.com/embed/vid1aaaaaaa","w":560,"h":315,"y":10,"t":"Erklärvideo"},
+        {"k":"embed","url":"https://www.youtube.com/embed/vid2bbbbbbb","w":560,"h":315,"y":400,"t":""},
+        {"k":"own","i":0,"src":"blob:https://schule.example/x","d":61,"w":640,"h":360,"y":900,"p":true}]}"#;
+    let videos = n0te_core::video::player::parse_page_videos(js, page);
+    assert_eq!(videos.len(), 3);
+    h.app.videodl.start = Some(Start { at: iced::Rectangle::new(iced::Point::new(1000.0, 60.0), Size::new(38.0, 38.0)), url: page.into(), title: "Kurs".into(), videos, picked: vec![false, false, true], quality: ytdlp::Quality::P360, target: None });
+    h.events(&[]);
+    assert!(h.bounds_of(id("pick-2")).is_some() && h.bounds_of(id("quality-best")).is_some());
+    let first = h.bounds_of(id("pick-0")).expect("Erklärvideo");
+    h.click(first.center());
+    let chosen = h.app.videodl.start.as_ref().unwrap().chosen();
+    assert_eq!(chosen, vec![("https://www.youtube.com/watch?v=vid1aaaaaaa".to_string(), "Erklärvideo".to_string()), (page.to_string(), "Kurs · Video 3".to_string())]);
+    h.events(&[]);
+    let start = h.bounds_of(id("start")).expect("Laden (2)");
+    h.click(start.center());
+    assert!(h.app.videodl.start.is_none());
+    assert_eq!(h.app.videodl.jobs.len(), 2);
+    assert!(h.app.videodl.jobs.iter().all(|j| j.quality == ytdlp::Quality::P360 && matches!(j.result, Some(Ok(_)))));
+    for j in h.app.videodl.jobs.iter().map(|j| j.id).collect::<Vec<_>>() {
+        h.message(Message::VideoDl(Msg::Dismiss(j)));
+    }
+    // Stopped while it waits for a pick: gone, nothing left behind.
+    h.message(Message::VideoDl(Msg::Open("https://schule.example/several".into(), "Kurs".into())));
+    h.message(Message::VideoDl(Msg::Start));
+    let sid = h.app.videodl.jobs[0].id;
+    h.message(Message::VideoDl(Msg::Stop(sid)));
+    assert!(h.app.videodl.jobs.is_empty());
 }
 
 #[test]

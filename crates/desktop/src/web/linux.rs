@@ -76,6 +76,10 @@ struct Api {
     webkit_website_data_manager_new_ephemeral: unsafe extern "C" fn() -> P,
     webkit_web_context_new_with_website_data_manager: unsafe extern "C" fn(P) -> P,
     webkit_web_view_new_with_context: unsafe extern "C" fn(P) -> P,
+    // 0.52.0: the video player's view with its sound allowed (website policies).
+    webkit_web_view_get_type: unsafe extern "C" fn() -> usize,
+    webkit_website_policies_new_with_policies: unsafe extern "C" fn(*const c_char, ...) -> P,
+    g_object_new: unsafe extern "C" fn(usize, *const c_char, ...) -> P,
     webkit_web_view_get_settings: unsafe extern "C" fn(P) -> P,
     webkit_settings_set_hardware_acceleration_policy: unsafe extern "C" fn(P, c_int),
     webkit_settings_set_enable_developer_extras: unsafe extern "C" fn(P, c_int),
@@ -211,6 +215,9 @@ unsafe fn load_api() -> Result<Api, String> {
         webkit_website_data_manager_new_ephemeral,
         webkit_web_context_new_with_website_data_manager,
         webkit_web_view_new_with_context,
+        webkit_web_view_get_type,
+        webkit_website_policies_new_with_policies,
+        g_object_new,
         webkit_web_view_get_settings,
         webkit_settings_set_hardware_acceleration_policy,
         webkit_settings_set_enable_developer_extras,
@@ -357,7 +364,7 @@ const FRAME_GAP_MS: u64 = 33;
 // --- the thread ----------------------------------------------------------------------------------
 
 enum Job {
-    Open { id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u32, shared: Shared },
+    Open { id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u32, media: bool, shared: Shared },
     Do(u64, Command),
     /// What pages kept in a folder goes (cookies, logins, storage, the cache).
     Clear(PathBuf),
@@ -473,7 +480,7 @@ unsafe extern "C" fn drain(_: P) -> c_int {
     let jobs = std::mem::take(&mut *t.jobs.lock().unwrap_or_else(|p| p.into_inner()));
     for job in jobs {
         match job {
-            Job::Open { id, url, data_dir, width, height, shared } => create(id, &url, data_dir, width, height, shared),
+            Job::Open { id, url, data_dir, width, height, media, shared } => create(id, &url, data_dir, width, height, media, shared),
             Job::Do(id, c) => command(id, c),
             Job::Clear(dir) => clear_here(dir),
             Job::ClearPrivate => {
@@ -537,7 +544,7 @@ pub(super) fn forget_private() {
 pub(super) fn open(url: &str, opts: &Options, shared: Shared) -> Result<Box<dyn Engine>, String> {
     thread()?;
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    send(Job::Open { id, url: url.to_string(), data_dir: opts.data_dir.clone(), width: opts.width.max(16), height: opts.height.max(16), shared });
+    send(Job::Open { id, url: url.to_string(), data_dir: opts.data_dir.clone(), width: opts.width.max(16), height: opts.height.max(16), media: opts.media, shared });
     Ok(Box::new(Gtk { id }))
 }
 
@@ -627,12 +634,22 @@ macro_rules! cb {
     };
 }
 
-fn create(id: u64, url: &str, data_dir: Option<PathBuf>, width: u32, height: u32, shared: Shared) {
+fn create(id: u64, url: &str, data_dir: Option<PathBuf>, width: u32, height: u32, media: bool, shared: Shared) {
     let a = api();
     let ctx = context(data_dir);
     // SAFETY: GTK thread; the view is a child of the window, both destroyed in `close`.
     let (win, wv) = unsafe {
-        let wv = (a.webkit_web_view_new_with_context)(ctx);
+        let wv = if media {
+            // The video player (0.52.0): videos may start with their sound (WebKit's default lets
+            // them start only muted; YouTube then stays muted). WEBKIT_AUTOPLAY_ALLOW = 0; the
+            // policies can only be given when the view is made.
+            let policies = (a.webkit_website_policies_new_with_policies)(c"autoplay".as_ptr(), 0 as c_int, std::ptr::null::<c_char>());
+            let wv = (a.g_object_new)((a.webkit_web_view_get_type)(), c"web-context".as_ptr(), ctx, c"website-policies".as_ptr(), policies, std::ptr::null::<c_char>());
+            (a.g_object_unref)(policies);
+            wv
+        } else {
+            (a.webkit_web_view_new_with_context)(ctx)
+        };
         let settings = (a.webkit_web_view_get_settings)(wv);
         (a.webkit_settings_set_hardware_acceleration_policy)(settings, 2);
         (a.webkit_settings_set_enable_developer_extras)(settings, 0);
