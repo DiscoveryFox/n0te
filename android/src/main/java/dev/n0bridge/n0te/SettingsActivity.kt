@@ -536,6 +536,11 @@ class SettingsActivity : ComponentActivity() {
             Toggle("web_restore", "Tabs wiederherstellen", "„+ → Browser“ öffnet die Tabs von zuletzt", Settings.webRestore)
             Toggle("web_guests_type", "Gäste dürfen tippen", "So beginnt das Teilen einer Seite: Gäste mit Schreibrecht tippen in Felder der Seite", Settings.webGuestsType)
         }
+        // pkg2 Q
+        Card("In die Notizen", "Was aus dem Browser ins Notizbuch kommt") {
+            Toggle("web_sources", "Quelle unter Eingefügtem zeigen", "Titel, Adresse und Datum klein unter Bildern und Zitaten aus dem Web (auch im PDF); gemerkt wird die Quelle immer", Settings.webSources)
+            Toggle("web_cards", "Links als Karte einfügen", "Mit Titel, Beschreibung und Bild der Seite; dafür lädt n0te die Seite direkt von ihrem Server", Settings.webCards)
+        }
         Card("Daten", "Lesezeichen und Zoom bleiben") {
             Row(Modifier.fillMaxWidth().clickable { browserClear = "history" }.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text("Verlauf löschen", color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.weight(1f))
@@ -594,6 +599,8 @@ class SettingsActivity : ComponentActivity() {
             Modifier.fillMaxWidth().clickable {
                 Settings.set(key, !value); tick++
                 if (key == "handwriting_search" && !value) Handwriting.check(fetch = true)
+                // pkg2 Q: the PDF export prints the lines too.
+                if (key == "web_sources") uniffi.n0te_ffi.webSourcesShown(!value)
             }.padding(horizontal = 16.dp, vertical = 11.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {

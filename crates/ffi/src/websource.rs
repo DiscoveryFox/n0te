@@ -259,6 +259,10 @@ impl SheetHandle {
     pub fn add_quote(&self, x: f32, y: f32, w: f32, size: f32, quote: String, source: FfiSource) -> R<String> {
         Ok(lock(&self.sheet).add_quote(x, y, w, size, &quote, &checked(source)?)?)
     }
+    /// A link as plain text (cards off) with its source, no line under it (one step).
+    pub fn add_link_text(&self, x: f32, y: f32, w: f32, size: f32, text: String, source: FfiSource) -> R<String> {
+        Ok(lock(&self.sheet).add_link_text(x, y, w, size, &text, &checked(source)?)?)
+    }
     /// A link card (one step).
     pub fn add_card(&self, x: f32, y: f32, w: f32, size: f32, card: FfiCardInfo, source: FfiSource) -> R<String> {
         Ok(lock(&self.sheet).add_card(x, y, w, size, &card.into(), &checked(source)?)?)

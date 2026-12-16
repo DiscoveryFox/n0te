@@ -48,8 +48,8 @@ data class IntoBusy(val taking: Boolean, val name: String, val stop: AtomicBoole
 /** A PDF the page offers (onDownloadStart): its address, the WebView's user agent, the server's file name header, its type. */
 data class PdfAsk(val url: String, val userAgent: String, val disposition: String, val mime: String)
 
-/** The photographed page, cut and stored: its plan and the tiles' blobs in order. */
-class WholePictures(val plan: FfiWholePlan, val blobs: List<String>)
+/** The photographed page, cut and stored: its plan and the tiles' blobs in order; pkg2 Q: its text with where it stood (`webTextScript`'s answer) and picture px per CSS px. */
+class WholePictures(val plan: FfiWholePlan, val blobs: List<String>, val text: String = "", val pxPerCss: Float = 1f)
 
 /** What the activity keeps for this (Compose state). */
 class WebIntoState {
@@ -207,6 +207,9 @@ object WebInto {
         val strips = ArrayList<Bitmap>()
         var width = 0
         var first = true
+        // pkg2 Q: the page's text where it stands (read before anything moves) and the scale.
+        var text = ""
+        var perCss = 1f
         fun finish(walk: uniffi.n0te_ffi.WebWalk?, failure: String?) {
             web.evaluateJavascript(uniffi.n0te_ffi.webRestoreJs(walk?.scrollY() ?: 0f), null)
             if (failure != null || walk == null || strips.isEmpty()) {
@@ -215,8 +218,9 @@ object WebInto {
                 return
             }
             val cut = walk.cut()
-            N0te.background({ cutAndStore(strips, width, format, cut) }) { r -> strips.forEach { it.recycle() }; done(r) }
+            N0te.background({ cutAndStore(strips, width, format, cut).let { WholePictures(it.plan, it.blobs, text, perCss) } }) { r -> strips.forEach { it.recycle() }; done(r) }
         }
+        web.evaluateJavascript(uniffi.n0te_ffi.webTextScript(false)) { t -> text = t ?: ""
         web.evaluateJavascript(uniffi.n0te_ffi.webMeasureJs()) { json ->
             val walk = uniffi.n0te_ffi.webWalk(json ?: "") ?: return@evaluateJavascript finish(null, "Die Seite lässt sich nicht aufnehmen")
             fun step() {
@@ -232,6 +236,7 @@ object WebInto {
                                 width = pic.width
                                 // As many rows as the format allows (picture px per CSS px: height / visible height).
                                 val per = pic.height / walk.viewH().coerceAtLeast(1f)
+                                perCss = per
                                 walk.limit(uniffi.n0te_ffi.webWholeMaxHeight(format, pic.width.toUInt()).toFloat() / per.coerceAtLeast(0.01f))
                             } else if (pic.width != width) {
                                 pic.recycle()
@@ -254,6 +259,7 @@ object WebInto {
                 }
             }
             step()
+        }
         }
     }
 
