@@ -54,7 +54,7 @@ fn problem(p: &Problem) -> String {
 }
 
 fn choice(c: &ytdlp::Choice) -> FfiYtChoice {
-    FfiYtChoice { quality: c.quality.key().into(), label: c.quality.label().into(), height: c.height, size: c.size.unwrap_or(0), container: c.container.ext().into(), everywhere: c.everywhere }
+    FfiYtChoice { quality: c.quality.key().into(), label: c.label(), height: c.height, size: c.size.unwrap_or(0), container: c.container.ext().into(), everywhere: c.everywhere }
 }
 
 /// Reads yt-dlp's JSON about a video: what it offers on Android (picture and sound joined by
@@ -358,27 +358,28 @@ mod tests {
     fn offers_the_choices_and_plans_the_join() {
         let i = ytdlp_info(JSON.as_bytes().to_vec(), "1080".into(), "de".into());
         assert_eq!(i.problem, "");
-        assert_eq!(i.choices.iter().map(|c| c.quality.as_str()).collect::<Vec<_>>(), ["360", "audio"], "one picture: offered once, as the lowest");
+        assert_eq!(i.choices.iter().map(|c| c.quality.as_str()).collect::<Vec<_>>(), ["720", "audio"], "one picture: offered once");
+        assert_eq!(i.choices[0].label, "720p");
         assert_eq!((i.choices[0].size, i.preferred), (1000, 0));
         assert_eq!(i.subtitles, ["en-orig", "de"]);
         assert_eq!(ytdlp_info(b"{\"_type\":\"playlist\"}".to_vec(), "720".into(), "de".into()).problem, "playlist");
-        let args = ytdlp_download_args(JSON.as_bytes().to_vec(), "360".into(), "/d/j".into(), vec![], "/lib/libqjs.so".into(), "".into()).unwrap();
+        let args = ytdlp_download_args(JSON.as_bytes().to_vec(), "720".into(), "/d/j".into(), vec![], "/lib/libqjs.so".into(), "".into()).unwrap();
         assert!(args.windows(2).any(|w| w == ["-f", "136,140"]));
         assert!(args.windows(2).any(|w| w == ["--js-runtimes", "quickjs:/lib/libqjs.so"]));
         let mp4 = [&[0, 0, 0, 0x18][..], b"ftypisom", &[0; 8]].concat();
         let names = vec!["video.f136.mp4".to_string(), "video.f140.m4a".to_string(), "video.en-orig.vtt".to_string()];
         let heads = vec![FfiYtFile { name: "video.f136.mp4".into(), head: mp4.clone() }];
-        let m = ytdlp_mux_plan(JSON.as_bytes().to_vec(), "360".into(), names.clone(), heads);
+        let m = ytdlp_mux_plan(JSON.as_bytes().to_vec(), "720".into(), names.clone(), heads);
         assert_eq!((m.kind.as_str(), m.video.as_str(), m.audio.as_str(), m.to.as_str(), m.container.as_str()), ("join", "video.f136.mp4", "video.f140.m4a", "video.mp4", "mp4"));
         assert_eq!(m.subtitles, ["video.en-orig.vtt"]);
         let dir = std::env::temp_dir().join(format!("n0te-ffi-ytdlp-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let d = dir.to_string_lossy().to_string();
-        assert_eq!(ytdlp_finish(JSON.as_bytes().to_vec(), "360".into(), "https://y.t/w".into(), d.clone(), "video.mp4".into(), 1000, mp4.clone(), 9.9, names.clone(), 5), "");
+        assert_eq!(ytdlp_finish(JSON.as_bytes().to_vec(), "720".into(), "https://y.t/w".into(), d.clone(), "video.mp4".into(), 1000, mp4.clone(), 9.9, names.clone(), 5), "");
         let meta = n0te_core::ytdlp::Downloaded::from_json(&std::fs::read_to_string(dir.join(ytdlp::META_FILE)).unwrap()).unwrap();
         assert_eq!((meta.file.as_str(), meta.bytes, meta.subtitles.len()), ("video.mp4", 1000, 1));
-        assert_eq!(ytdlp_finish(JSON.as_bytes().to_vec(), "360".into(), "".into(), d.clone(), "video.mp4".into(), 1000, mp4, 2.0, names.clone(), 5), "too_short");
-        assert_eq!(ytdlp_finish(JSON.as_bytes().to_vec(), "360".into(), "".into(), d, "video.mp4".into(), 10, b"<html>".to_vec(), 0.0, names, 5), "not_media");
+        assert_eq!(ytdlp_finish(JSON.as_bytes().to_vec(), "720".into(), "".into(), d.clone(), "video.mp4".into(), 1000, mp4, 2.0, names.clone(), 5), "too_short");
+        assert_eq!(ytdlp_finish(JSON.as_bytes().to_vec(), "720".into(), "".into(), d, "video.mp4".into(), 10, b"<html>".to_vec(), 0.0, names, 5), "not_media");
         std::fs::remove_dir_all(&dir).unwrap();
         let p = YtProgress::new(1000);
         assert!(p.feed(r#"n0te-progress {"status":"downloading","downloaded_bytes":500,"total_bytes":900,"filename":"/d/j/video.f136.mp4","eta":3}"#.into()));

@@ -433,6 +433,17 @@ pub struct Choice {
 }
 
 impl Choice {
+    /// What the dialog calls it: the picture's real height ("720p", "1072p"), "Beste (2160p)",
+    /// "Nur Ton" (German; the apps translate "Beste" and "Nur Ton").
+    pub fn label(&self) -> String {
+        match (self.quality, self.height) {
+            (Quality::Audio, _) => Quality::Audio.label().into(),
+            (Quality::Best, Some(h)) => format!("Beste ({h}p)"),
+            (q, None) => q.label().into(),
+            (_, Some(h)) => format!("{h}p"),
+        }
+    }
+
     /// yt-dlp's `-f` for it: `V+A` (FFmpeg joins), `V,A` (two files, the app joins), or one id.
     pub fn spec(&self, merge: Merge) -> String {
         match (&self.video, &self.audio) {
@@ -516,7 +527,13 @@ fn pick_video(formats: &[Format], limit: Option<u32>, merge: Merge, audio_exists
             Merge::Ffmpeg => true,
         })
         .collect();
-    let height = pool.iter().filter(|f| limit.is_none_or(|l| f.height.unwrap_or(0) <= l)).filter_map(|f| f.height).max().or_else(|| pool.iter().filter_map(|f| f.height).min());
+    // A limit no picture fits (a 720p-only video and 360p): not offered; heights unknown: any.
+    let heights: Vec<u32> = pool.iter().filter_map(|f| f.height).collect();
+    let height = match limit {
+        _ if heights.is_empty() => None,
+        Some(l) => Some(heights.iter().copied().filter(|h| *h <= l).max()?),
+        None => heights.iter().copied().max(),
+    };
     pool.into_iter().filter(|f| height.is_none() || f.height == height).min_by(|a, b| {
         let key = |f: &Format| {
             let fps = f.fps.unwrap_or(30.0);
@@ -527,7 +544,8 @@ fn pick_video(formats: &[Format], limit: Option<u32>, merge: Merge, audio_exists
 }
 
 /// The choices for a video, in [`Quality::ALL`]'s order, without repeats: a quality that would
-/// download what a lower one does already (a 720p video: no 1080p) isn't offered.
+/// download what a lower one does already (a 720p video: no 1080p, no "Beste") or that no
+/// picture fits (a 720p video: no 360p) isn't offered.
 pub fn choices(info: &Info, merge: Merge) -> Vec<Choice> {
     let audio_exists = info.formats.iter().any(|f| f.video.is_none() && f.audio.is_some());
     let mut out: Vec<Choice> = Vec::new();
@@ -1389,6 +1407,12 @@ mod tests {
         info.formats.retain(|f| f.height.is_none_or(|h| h <= 720));
         let c = choices(&info, Merge::Ffmpeg);
         assert_eq!(c.iter().map(|c| c.quality).collect::<Vec<_>>(), [Quality::P360, Quality::P720, Quality::Audio]);
+        assert_eq!(c.iter().map(|c| c.label()).collect::<Vec<_>>(), ["360p", "720p", "Nur Ton"]);
+        // Only 720p and more: no 360p; the labels say the real heights.
+        let mut big = parse_info(youtube().as_bytes()).unwrap();
+        big.formats.retain(|f| f.height.is_none_or(|h| h >= 720));
+        let c = choices(&big, Merge::Ffmpeg);
+        assert_eq!(c.iter().map(|c| c.label()).collect::<Vec<_>>(), ["720p", "1080p", "Beste (2160p)", "Nur Ton"]);
         assert_eq!(preferred(&c, Quality::P1080), Some(1), "the nearest below");
         assert_eq!(preferred(&c, Quality::Audio), Some(2));
     }
