@@ -265,7 +265,7 @@ impl Snapshot {
                 None => gone.push(Gone { k: g.k, key, at: g.at }),
             }
         }
-        gone.sort_by(|a, b| b.at.cmp(&a.at));
+        gone.sort_by_key(|x| std::cmp::Reverse(x.at));
         gone.truncate(GONE_MAX);
         let buried = |k: GoneKind, key: &str, at: u64| gone.iter().any(|g| g.k == k && at <= g.at && (g.key == key || (k != GoneKind::Quick && same_page(&g.key, key))));
 
@@ -282,7 +282,7 @@ impl Snapshot {
                 None => marks.push(m),
             }
         }
-        marks.sort_by(|a, b| b.at.cmp(&a.at));
+        marks.sort_by_key(|x| std::cmp::Reverse(x.at));
         marks.truncate(BOOKMARKS_MAX);
         self.bookmarks = marks;
 
@@ -308,7 +308,7 @@ impl Snapshot {
                 None => seen.push(Seen { url: u.to_string(), title, at: v.at }),
             }
         }
-        seen.sort_by(|a, b| b.at.cmp(&a.at));
+        seen.sort_by_key(|x| std::cmp::Reverse(x.at));
         seen.truncate(HISTORY_MAX);
         self.history = seen;
 
@@ -345,7 +345,7 @@ impl Snapshot {
                 None => tabs.push(t),
             }
         }
-        tabs.sort_by(|a, b| b.at.cmp(&a.at));
+        tabs.sort_by_key(|x| std::cmp::Reverse(x.at));
         tabs.truncate(webtabs::NOTEBOOKS_MAX);
         self.tabs = tabs;
         self.gone = gone;

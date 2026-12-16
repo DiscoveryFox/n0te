@@ -1928,10 +1928,10 @@ impl App {
             Msg::Tabs(_) | Msg::Files(_) => {}
             Msg::Swipe(sw) => {
                 // Let go far enough from the edge: back / forward.
-                if let (None, Some(was)) = (sw, p.t.swipe) {
-                    if was.dx.abs() >= SWIPE_GO {
-                        if was.back { view.into_iter().for_each(|v| v.back()) } else { view.into_iter().for_each(|v| v.forward()) }
-                    }
+                if let (None, Some(was)) = (sw, p.t.swipe)
+                    && was.dx.abs() >= SWIPE_GO
+                {
+                    if was.back { view.into_iter().for_each(|v| v.back()) } else { view.into_iter().for_each(|v| v.forward()) }
                 }
                 p.t.swipe = sw;
             }

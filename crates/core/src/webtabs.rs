@@ -71,7 +71,7 @@ pub fn set_tabs(all: &mut Vec<NbTabs>, notebook: &str, urls: &[String], shown: O
 /// At most [`NOTEBOOKS_MAX`] notebooks, the newest kept.
 pub(crate) fn trim(all: &mut Vec<NbTabs>) {
     if all.len() > NOTEBOOKS_MAX {
-        all.sort_by(|a, b| b.at.cmp(&a.at));
+        all.sort_by_key(|x| std::cmp::Reverse(x.at));
         all.truncate(NOTEBOOKS_MAX);
     }
 }
