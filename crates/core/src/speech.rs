@@ -344,9 +344,9 @@ pub fn voices_for(all: &[Voice], lang: &str) -> Vec<Voice> {
 mod tests {
     use super::*;
 
-    fn cut<'a>(t: &'a str) -> Vec<&'a str> {
+    fn cut(t: &str) -> Vec<String> {
         let u: Vec<u16> = t.encode_utf16().collect();
-        sentences(t).into_iter().map(|(s, e)| String::from_utf16(&u[s..e]).unwrap()).map(|s| &*Box::leak(s.into_boxed_str())).collect()
+        sentences(t).into_iter().map(|(s, e)| String::from_utf16(&u[s..e]).unwrap()).collect()
     }
 
     #[test]
