@@ -451,6 +451,7 @@ pub const PLAYER_HTML: &str = "<!doctype html><html><head><meta charset=\"utf-8\
 
 /// The bytes asked for by a `Range` header of a file `len` bytes long: Ok(None) the whole file,
 /// Ok(Some((first, last))) a part (inclusive), Err(()) a range that can't be given (416).
+#[allow(clippy::result_unit_err)]
 pub fn byte_range(header: Option<&str>, len: u64) -> Result<Option<(u64, u64)>, ()> {
     let Some(h) = header.map(str::trim).filter(|h| !h.is_empty()) else { return Ok(None) };
     let Some(spec) = h.strip_prefix("bytes=") else { return Ok(None) };

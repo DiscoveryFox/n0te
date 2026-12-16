@@ -113,7 +113,7 @@ pub enum Msg {
     Thumb(Option<(f64, Vec<u8>)>),
     SlideGrabbed(Result<player::Grab, Option<f64>>, f64),
     SlidesAll,
-    SlidesFound(Result<Vec<(f64, Vec<u8>, u32, u32)>, String>),
+    SlidesFound(Result<Vec<Slide>, String>),
     StopScan,
     Together(bool),
     GuestsSteer(bool),
@@ -392,7 +392,12 @@ fn refresh(app: &mut App) {
 }
 
 /// The page in view: (sheet id, its size, the part in view (x, y, w, h), board).
-fn page_in_view(app: &App) -> Option<(String, f32, f32, (f32, f32, f32, f32), bool)> {
+pub type InView = (String, f32, f32, (f32, f32, f32, f32), bool);
+
+/// A slide found: its time, JPEG and size.
+pub type Slide = (f64, Vec<u8>, u32, u32);
+
+fn page_in_view(app: &App) -> Option<InView> {
     let o = app.pane()?;
     let c = o.camera;
     let page = o.pages.sheet_in_view(&c)?;
@@ -417,7 +422,7 @@ fn placeholder() -> Vec<u8> {
             let i = ((y * w + x) * 4) as usize;
             // A triangle in the middle.
             let (cx, cy) = (x as f32 - w as f32 / 2.0 + 18.0, y as f32 - h as f32 / 2.0);
-            let tri = cx >= 0.0 && cx <= 48.0 && cy.abs() <= (48.0 - cx) * 0.6;
+            let tri = (0.0..=48.0).contains(&cx) && cy.abs() <= (48.0 - cx) * 0.6;
             let v = if tri { 235 } else { 32 };
             rgba[i..i + 4].copy_from_slice(&[v, v, if tri { 240 } else { 38 }, 255]);
         }
@@ -1438,7 +1443,7 @@ fn slide_grabbed(app: &mut App, g: Result<player::Grab, Option<f64>>, t: f64) ->
 
 /// Slides (time, JPEG, size) as pages in the video's slide group (made after the page in view
 /// the first time), each the picture with its chip.
-fn add_slides(app: &mut App, slides: Vec<(f64, Vec<u8>, u32, u32)>) {
+fn add_slides(app: &mut App, slides: Vec<Slide>) {
     if !notes_here(app) {
         return;
     }
@@ -1514,7 +1519,7 @@ fn slides_all(app: &mut App) -> Task<Message> {
         p.slides = Some(Slides { watch: SlideWatch::new(), group: None, count: 0, asked: None });
     }
     let pause = p.command(Cmd::Pause);
-    let job = move || -> Result<Vec<(f64, Vec<u8>, u32, u32)>, String> {
+    let job = move || -> Result<Vec<Slide>, String> {
         if duration <= 0.0 {
             return Err(tr("Die Länge des Videos ist nicht bekannt").to_string());
         }
@@ -1553,7 +1558,7 @@ fn slides_all(app: &mut App) -> Task<Message> {
     Task::batch([pause, Task::perform(off_thread(job), |r| vm(Msg::SlidesFound(r)))])
 }
 
-fn slides_found(app: &mut App, r: Result<Vec<(f64, Vec<u8>, u32, u32)>, String>) -> Task<Message> {
+fn slides_found(app: &mut App, r: Result<Vec<Slide>, String>) -> Task<Message> {
     if let Some(p) = &mut app.video.player {
         p.scan = None;
     }

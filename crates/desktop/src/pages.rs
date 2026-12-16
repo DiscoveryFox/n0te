@@ -331,6 +331,10 @@ thread_local! {
     static REPLAY: RefCell<Option<(String, f64)>> = const { RefCell::new(None) };
 }
 
+/// What the cells were sorted for: the content's generation, the erasing on the page, how many
+/// strokes "Mit Video abspielen" leaves out.
+type CellSig = (u64, Option<(usize, usize, usize)>, usize);
+
 /// pkg2 V: strokes written after video `video`'s time `t` are left out of the pages (None: all
 /// show). Set by the player while "Mit Video abspielen" is on.
 pub fn set_replay(at: Option<(String, f64)>) {
@@ -460,7 +464,7 @@ fn chunk_clip(page: Option<Rectangle>, chunk: &Chunk) -> Rectangle {
 #[derive(Default)]
 struct Cells {
     /// What they were sorted from: the content's generation and how far an erasing on it got.
-    sig: Option<(u64, Option<(usize, usize, usize)>, usize)>,
+    sig: Option<CellSig>,
     map: HashMap<(i32, i32), Chunk>,
 }
 
