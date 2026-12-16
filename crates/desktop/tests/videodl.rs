@@ -140,8 +140,40 @@ fn the_whole_download_with_a_fake_yt_dlp() {
     let args = std::fs::read_to_string(f.dir.join("last-args")).unwrap();
     assert!(args.contains("--load-info-json") && args.contains("-f 18") && args.contains("--sub-langs de"), "{args}");
     assert!(job::waiting().iter().any(|w| w.file == f.file), "the finished download waits for its notebook");
-    let job_id = job.id;
+    assert!(h.app.settings.web_downloads.iter().any(|d| d.path == f.file.to_string_lossy()), "listed in ⋮ › Downloads");
+    let (job_id, file, dir) = (job.id, f.file.clone(), f.dir.clone());
+    // No notebook open: nothing to put it into.
     h.events(&[]);
+    assert!(h.bounds_of(id(&format!("attach-{job_id}"))).is_none());
+    // A notebook open, with the page's video already in it (from the browser): "In dieses
+    // Notizbuch" gives that video the file, its chapters and transcript.
+    let nb = {
+        let lib = n0te_core::store::Library::open(&lib).unwrap();
+        let nb = lib.create_notebook("Analysis").unwrap();
+        nb.add_sheet(None, 0, &n0te_core::notebook::SheetSpec::a4(n0te_core::notebook::Background::Lines)).unwrap();
+        nb.add_video("https://www.youtube.com/watch?v=vid1", "", 0.0).unwrap();
+        lib.save_notebook(&nb).unwrap();
+        nb.id()
+    };
+    h.message(Message::Open(nb.clone()));
+    h.events(&[]);
+    let attach = h.bounds_of(id(&format!("attach-{job_id}"))).expect("In dieses Notizbuch");
+    h.click(attach.center());
+    let j = h.app.videodl.jobs.iter().find(|j| j.id == job_id).unwrap();
+    let (anb, vid) = j.attached.clone().expect("attached");
+    assert_eq!(anb, nb);
+    let book = n0te_core::store::Library::open(&lib).unwrap().load_notebook(&nb).unwrap();
+    assert_eq!(book.videos().len(), 1, "the video it had, not a second one");
+    let v = book.video(&vid).unwrap();
+    let vf = v.file.clone().expect("the file");
+    assert_eq!((vf.name.as_str(), vf.mime.as_str()), ("Vorlesung 3 Analysis.mp4", "video/mp4"));
+    assert!(n0te_core::store::Library::open(&lib).unwrap().blob_path(&vf.blob).unwrap().is_file());
+    assert_eq!((v.chapters.len(), v.transcript_lang.as_str(), v.duration), (1, "de", 2.0));
+    assert!(!v.keep, "synced only when chosen");
+    assert!(!file.exists() && !dir.exists(), "the download's folder goes (the library has it)");
+    assert!(!h.app.settings.web_downloads.iter().any(|d| d.path == file.to_string_lossy()));
+    h.events(&[]);
+    assert!(h.bounds_of(id(&format!("player-{job_id}"))).is_some() && h.bounds_of(id(&format!("page-{job_id}"))).is_some(), "Im Mini-Player, Als Video-Seite");
     let close = h.bounds_of(id(&format!("dismiss-{job_id}"))).expect("the card's ✕");
     h.click(close.center());
     assert!(h.app.videodl.jobs.is_empty());

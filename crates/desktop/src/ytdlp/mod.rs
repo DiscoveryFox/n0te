@@ -63,6 +63,8 @@ pub struct Dialog {
     pub step: Step,
     /// yt-dlp was updated after a failure already (only once).
     retried: bool,
+    /// Started from a video's panel: the notebook and video the file goes to when done.
+    pub target: Option<(String, String)>,
 }
 
 pub enum Step {
@@ -96,12 +98,19 @@ pub struct Job {
     pub joining: bool,
     pub stop: Arc<AtomicBool>,
     pub result: Option<Result<job::Finished, String>>,
+    /// Where the file goes by itself when done (a video's panel started it).
+    pub target: Option<(String, String)>,
+    /// Being put into a notebook; put there: (notebook, video).
+    pub attaching: bool,
+    pub attached: Option<(String, String)>,
 }
 
 #[derive(Debug, Clone)]
 pub enum Msg {
     /// "Video herunterladen" for the page `url` titled `title`.
     Open(String, String),
+    /// The same from a video's panel: the file goes to video `.3` of notebook `.2` when done.
+    OpenFor(String, String, String, String),
     Close,
     /// The notice read.
     Understood,
@@ -123,6 +132,13 @@ pub enum Msg {
     Stop(u64),
     Dismiss(u64),
     Show(u64),
+    /// "In dieses Notizbuch" (the notebook in view, or the job's own target): the file stored in
+    /// the library (off the UI thread), then attached to the video of its page.
+    Attach(u64),
+    Stored(u64, Option<String>, Result<Box<ytdlp::Prepared>, String>),
+    /// The attached video "Als Video-Seite" or "Im Mini-Player".
+    AsPage(u64),
+    InPlayer(u64),
     // Einstellungen › Browser
     UpdateTools,
     /// yt-dlp looked at (its version now, or why not); quietly (not asked for: only errors that
@@ -288,6 +304,13 @@ fn after_notice(app: &mut App) -> Task<Message> {
 /// Einstellungen › Browser and the dialog's messages.
 pub fn update(app: &mut App, m: Msg) -> Task<Message> {
     match m {
+        Msg::OpenFor(url, title, notebook, video) => {
+            let t = update(app, Msg::Open(url, title));
+            if let Some(d) = app.videodl.dialog.as_mut() {
+                d.target = Some((notebook, video));
+            }
+            return t;
+        }
         Msg::Open(url, title) => {
             if !State::possible() {
                 app.say(tr("Auf dem iPad nicht möglich — Videos kommen über den Abgleich"));
@@ -303,7 +326,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             {
                 p.more = None;
             }
-            app.videodl.dialog = Some(Dialog { url, title, step: Step::Notice, retried: false });
+            app.videodl.dialog = Some(Dialog { url, title, step: Step::Notice, retried: false, target: None });
             if app.settings.video_notice {
                 return after_notice(app);
             }
@@ -391,11 +414,11 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             }
         }
         Msg::Start => {
-            let Some(Dialog { url, title, step, retried }) = app.videodl.dialog.take() else { return Task::none() };
+            let Some(Dialog { url, title, step, retried, target }) = app.videodl.dialog.take() else { return Task::none() };
             let r = match step {
                 Step::Choose(r) => r,
                 step => {
-                    app.videodl.dialog = Some(Dialog { url, title, step, retried });
+                    app.videodl.dialog = Some(Dialog { url, title, step, retried, target });
                     return Task::none();
                 }
             };
@@ -405,10 +428,15 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             app.videodl.next += 1;
             let id = app.videodl.next;
             let stop = Arc::new(AtomicBool::new(false));
-            app.videodl.jobs.push(Job { id, title: r.info.title.clone(), fraction: 0.0, speed: None, eta: None, joining: false, stop: stop.clone(), result: None });
+            app.videodl.jobs.push(Job { id, title: r.info.title.clone(), fraction: 0.0, speed: None, eta: None, joining: false, stop: stop.clone(), result: None, target, attaching: false, attached: None });
+            // Also in the browser's ⋮ › Downloads while it runs (its ✕ stops it too).
+            let (got, total) = (Arc::new(std::sync::atomic::AtomicU64::new(0)), Arc::new(std::sync::atomic::AtomicU64::new(choice.size.unwrap_or(0))));
+            app.browse.files.running.push(crate::web::files::Running { id: u64::MAX - id, name: r.info.title.clone(), url: url.clone(), got: got.clone(), total: total.clone(), stop: stop.clone() });
             let (tx, rx) = iced::futures::channel::mpsc::unbounded();
             std::thread::spawn(move || {
                 let mut progress = |t: &ytdlp::Tracker| {
+                    got.store(t.done(), Ordering::Relaxed);
+                    total.store(t.total(), Ordering::Relaxed);
                     let _ = tx.unbounded_send(vm(Msg::Progress(id, t.fraction(), t.speed, t.eta, t.phase == Phase::Joining)));
                 };
                 let res = job::download(&run, &url, &r.dir, &r.info, &choice, &r.subs, &mut progress, &stop);
@@ -425,6 +453,12 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             }
         }
         Msg::Finished(id, r) => {
+            app.browse.files.running.retain(|x| x.id != u64::MAX - id);
+            if let Ok(f) = &r {
+                // Into ⋮ › Downloads' list (open, show in the folder).
+                n0te_core::webfiles::downloaded(&mut app.settings.web_downloads, n0te_core::webfiles::Download { name: f.file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), path: f.file.to_string_lossy().into_owned(), url: f.meta.url.clone(), bytes: f.meta.bytes, at: f.meta.at });
+                app.settings.save();
+            }
             let mut update = false;
             if let Some(i) = app.videodl.jobs.iter().position(|j| j.id == id) {
                 match r {
@@ -439,6 +473,10 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
                         app.say(trf("Video geladen: {}", &[&crate::library::fit(&f.meta.title, 50)]));
                         app.videodl.jobs[i].fraction = 1.0;
                         app.videodl.jobs[i].result = Some(Ok(*f));
+                        // From a video's panel: into that video by itself.
+                        if app.videodl.jobs[i].target.is_some() {
+                            return start_attach(app, id);
+                        }
                     }
                 }
             }
@@ -458,6 +496,19 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
                 && !app.offline
             {
                 let _ = n0te_platform::open_path(&f.dir);
+            }
+        }
+        Msg::Attach(id) => return start_attach(app, id),
+        Msg::Stored(id, nb, r) => return stored(app, id, nb, r),
+        Msg::AsPage(id) => {
+            if let Some((_, video)) = app.videodl.jobs.iter().find(|j| j.id == id).and_then(|j| j.attached.clone()) {
+                crate::video::video_page(app, &video, "a4");
+                return app.update(Message::Video(crate::video::Msg::Open { video, t: None, dock: None }));
+            }
+        }
+        Msg::InPlayer(id) => {
+            if let Some((_, video)) = app.videodl.jobs.iter().find(|j| j.id == id).and_then(|j| j.attached.clone()) {
+                return app.update(Message::Video(crate::video::Msg::Open { video, t: None, dock: None }));
             }
         }
         Msg::UpdateTools => {
@@ -494,6 +545,94 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
                 Err(e) => app.say(trf("Nicht gespeichert: {}", &[&e])),
             }
         }
+    }
+    Task::none()
+}
+
+/// The notebook a finished download goes to: the job's target if it is open, else the one in
+/// view; None when there is none (the library) or it may not be changed here.
+fn attach_target(app: &App, j: &Job) -> Option<String> {
+    let open = |nb: &str| matches!(&app.screen, crate::app::Screen::Notebook(s) if s.panes.iter().any(|o| o.id == nb));
+    let nb = match &j.target {
+        Some((nb, _)) if open(nb) => nb.clone(),
+        _ => app.pane()?.id.clone(),
+    };
+    (!app.read_only_nb(&nb)).then_some(nb)
+}
+
+/// "In dieses Notizbuch": the file streamed into the library on a thread (a video can be big),
+/// then [`stored`].
+fn start_attach(app: &mut App, id: u64) -> Task<Message> {
+    let Some(j) = app.videodl.jobs.iter().find(|j| j.id == id) else { return Task::none() };
+    let Some(Ok(f)) = &j.result else { return Task::none() };
+    if j.attaching || j.attached.is_some() {
+        return Task::none();
+    }
+    let Some(nb) = attach_target(app, j) else {
+        app.say(tr("Öffne zuerst das Notizbuch, in das das Video soll"));
+        return Task::none();
+    };
+    let (root, dir, meta) = (app.lib.root().to_path_buf(), f.dir.clone(), f.meta.clone());
+    let lang = if crate::i18n::lang() == crate::i18n::Lang::En { "en" } else { "de" };
+    if let Some(j) = app.videodl.jobs.iter_mut().find(|j| j.id == id) {
+        j.attaching = true;
+    }
+    Task::perform(
+        crate::dialogs::off_thread(move || -> Result<Box<ytdlp::Prepared>, String> {
+            let lib = n0te_core::store::Library::open(root).map_err(|e| e.to_string())?;
+            ytdlp::prepare(&lib, &dir, &meta, lang).map(Box::new).map_err(|e| e.to_string())
+        }),
+        move |r| vm(Msg::Stored(id, Some(nb), r)),
+    )
+}
+
+/// The file is in the library: the video of its page in notebook `nb` gets it (with chapters,
+/// transcript, length where it has none), saved. The download's folder goes (the library has
+/// the file now).
+fn stored(app: &mut App, id: u64, nb: Option<String>, r: Result<Box<ytdlp::Prepared>, String>) -> Task<Message> {
+    let Some(i) = app.videodl.jobs.iter().position(|j| j.id == id) else { return Task::none() };
+    app.videodl.jobs[i].attaching = false;
+    let p = match r {
+        Ok(p) => p,
+        Err(e) => {
+            app.say(trf("Nicht ins Notizbuch: {}", &[&e]));
+            return Task::none();
+        }
+    };
+    let Some(Ok(f)) = &app.videodl.jobs[i].result else { return Task::none() };
+    let (meta, dir) = (f.meta.clone(), f.dir.clone());
+    let Some(nb_id) = nb else { return Task::none() };
+    let notebook = match &app.screen {
+        crate::app::Screen::Notebook(s) => s.panes.iter().find(|o| o.id == nb_id).map(|o| o.nb.clone()),
+        crate::app::Screen::Library => None,
+    };
+    let Some(notebook) = notebook else {
+        app.say(tr("Öffne zuerst das Notizbuch, in das das Video soll"));
+        return Task::none();
+    };
+    match ytdlp::attach(&notebook, &meta, &p) {
+        Ok(video) => {
+            if let Err(e) = app.lib.save_notebook(&notebook) {
+                app.say(trf("Speichern fehlgeschlagen: {}", &[&e]));
+                return Task::none();
+            }
+            app.changed(&nb_id, Some(&[]));
+            // The notebook has the file now: the download's folder (and its line in ⋮ ›
+            // Downloads) go.
+            if let Some(Ok(f)) = &app.videodl.jobs[i].result {
+                let path = f.file.to_string_lossy().into_owned();
+                app.settings.web_downloads.retain(|d| d.path != path);
+                app.settings.save();
+            }
+            forget(&dir);
+            app.videodl.jobs[i].attached = Some((nb_id, video.clone()));
+            app.say(tr("Das Video ist jetzt offline im Notizbuch"));
+            // The player showing that video (its panel started the download): now from the file.
+            if app.video.player.as_ref().is_some_and(|p| p.video.id == video) {
+                return app.update(Message::Video(crate::video::Msg::Open { video, t: None, dock: None }));
+            }
+        }
+        Err(e) => app.say(trf("Nicht ins Notizbuch: {}", &[&e])),
     }
     Task::none()
 }
@@ -657,15 +796,25 @@ fn cards(app: &App) -> Option<Element<'_, Message>> {
                 }
                 column![row![ui::glyph(Glyph::Down, theme::p().text, 16.0), title, close(Msg::Stop(j.id), format!("stop-{}", j.id))].spacing(8).align_y(Alignment::Center), bar(j.fraction), muted(line)].spacing(6).into()
             }
-            Some(Ok(f)) => column![
-                row![ui::glyph(Glyph::Check, theme::p().accent, 16.0), title, close(Msg::Dismiss(j.id), format!("dismiss-{}", j.id))].spacing(8).align_y(Alignment::Center),
-                row![muted(trf("Fertig · {}", &[&ytdlp::size_text(f.meta.bytes)])), Space::new().width(Length::Fill), container(ui::btn(tr("Im Ordner zeigen"), Kind::Quiet).padding([4, 8]).on_press(vm(Msg::Show(j.id)))).id(id(&format!("show-{}", j.id)))].align_y(Alignment::Center),
-            ]
-            .spacing(4)
-            .into(),
+            Some(Ok(f)) => {
+                let small = |label: &str, m: Msg, what: String, kind: Kind| -> Element<'_, Message> { container(ui::btn(label, kind).padding([4, 8]).on_press(vm(m))).id(id(&what)).into() };
+                // Done: into the notebook in view; once there, as a video page or in the player.
+                let actions: Element<'_, Message> = if j.attached.is_some() {
+                    row![muted(tr("Im Notizbuch")), Space::new().width(Length::Fill), small(tr("Als Video-Seite"), Msg::AsPage(j.id), format!("page-{}", j.id), Kind::Quiet), small(tr("Im Mini-Player"), Msg::InPlayer(j.id), format!("player-{}", j.id), Kind::Secondary)].spacing(4).align_y(Alignment::Center).into()
+                } else if j.attaching {
+                    muted(tr("Kommt ins Notizbuch …"))
+                } else {
+                    let mut r = row![Space::new().width(Length::Fill), small(tr("Im Ordner zeigen"), Msg::Show(j.id), format!("show-{}", j.id), Kind::Quiet)].spacing(4).align_y(Alignment::Center);
+                    if attach_target(app, j).is_some() {
+                        r = r.push(small(tr("In dieses Notizbuch"), Msg::Attach(j.id), format!("attach-{}", j.id), Kind::Secondary));
+                    }
+                    column![muted(trf("Fertig · {}", &[&ytdlp::size_text(f.meta.bytes)])), r].spacing(2).into()
+                };
+                column![row![ui::glyph(Glyph::Check, theme::p().accent, 16.0), title, close(Msg::Dismiss(j.id), format!("dismiss-{}", j.id))].spacing(8).align_y(Alignment::Center), actions].spacing(4).into()
+            }
             Some(Err(e)) => column![row![ui::glyph(Glyph::Close, theme::p().muted, 16.0), title, close(Msg::Dismiss(j.id), format!("dismiss-{}", j.id))].spacing(8).align_y(Alignment::Center), muted(e.clone())].spacing(4).into(),
         };
-        col = col.push(container(card).padding(Padding { top: 10.0, right: 8.0, bottom: 12.0, left: 14.0 }).width(340).style(theme::panel));
+        col = col.push(container(card).padding(Padding { top: 10.0, right: 8.0, bottom: 12.0, left: 14.0 }).width(360).style(theme::panel));
     }
     Some(container(opaque(scrollable(col).height(Length::Shrink))).width(Length::Fill).height(Length::Fill).align_right(Length::Fill).align_bottom(Length::Fill).padding(Padding { top: 80.0, right: 16.0, bottom: 84.0, left: 16.0 }).into())
 }
@@ -722,8 +871,9 @@ pub fn settings_cards(app: &App) -> Vec<Element<'_, Message>> {
     let sync_note = match p {
         VideoSync::All => tr("Jede heruntergeladene oder eingefügte Videodatei geht zu deinen Geräten und in die Cloud"),
         VideoSync::None => tr("Videodateien bleiben auf dem Gerät, auf dem sie sind"),
-        VideoSync::Selected => tr("Nur Videos, bei denen „Sichern und abgleichen“ an ist (im Menü des Videos)"),
+        VideoSync::Selected => tr("Nur Videos, bei denen „Videodatei abgleichen und sichern“ an ist (Video › Werkzeuge)"),
     };
+    let sync_note = format!("{sync_note}. {}", trf("In die Cloud höchstens {} pro Videodatei (größere nur direkt zu deinen Geräten)", &[&ytdlp::size_text(ytdlp::CLOUD_VIDEO_MAX)]));
     let sync = column![choices(VideoSync::ALL.iter().map(|v| (tr(v.label()), p == *v, vm(Msg::Sync(*v)))).collect()), container(muted(sync_note)).padding([0, 16])].spacing(2);
     let mut out = vec![card(tr("Videos herunterladen"), Some(tr("„Video herunterladen“ im ⋮ des Browsers: Videos offline, für Notizen zum Video. Die Programme dazu kommen direkt von ihren Machern auf GitHub, nicht von n0te.")), tools_view(app))];
     if State::possible() {

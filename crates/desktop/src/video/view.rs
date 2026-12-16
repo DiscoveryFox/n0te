@@ -372,6 +372,10 @@ fn tools<'a>(app: &'a App, pl: &'a Player) -> Element<'a, Message> {
     if !app.read_only() {
         col = col.push(ui::btn(tr("Videodatei einfügen …"), ui::Kind::Secondary).on_press(vm(Msg::PickFile(false))));
     }
+    // pkg2 D: the video downloaded (yt-dlp) and attached to it when done.
+    if pl.video.file.is_none() && !pl.video.url.is_empty() && !app.read_only() && crate::ytdlp::State::possible() {
+        col = col.push(ui::btn(tr("Video herunterladen …"), ui::Kind::Secondary).on_press(Message::VideoDl(crate::ytdlp::Msg::OpenFor(pl.video.url.clone(), pl.video.name(), pl.notebook.clone(), pl.video.id.clone()))));
+    }
     scrollable(col).height(Length::Fill).style(theme::scroll_dark).into()
 }
 
