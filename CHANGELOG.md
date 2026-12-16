@@ -6,6 +6,31 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [0.51.1] - 2026-12-16
+
+Smaller menus in the browser and the video player: they stay at their button and never cover the
+whole page.
+
+### Changed
+
+- ⋮ in the browser: the most used things as icons on top (bookmarks, history, find, share — on
+  n0te Laptop/Tablet: copy the link), then a few short rows (zoom, downloads, private tab, read
+  aloud, translate, settings). What concerns only this page — quick access, the tab into the
+  notebook, the blocker, the desktop version, open in the system's browser, swap the panes — is
+  under "Diese Seite ›". What can't work here isn't shown (translating on n0te Laptop/Tablet and
+  the iPad, the private tab on older Android WebViews), and "Video herunterladen" only shows with
+  a video on the page.
+- "In die Notizen" (the camera menu): short items without descriptions; the video items only
+  with a video on the page. The menu of a held link is as small.
+- The mini player: ✕ and the size grip sit in the picture's corners (on a narrow player ✕ fell
+  off the bar before); the bar keeps play, ±10, the time, the timestamp and the still, and ⋯
+  holds speed, the important mark, transcript & chapters, the video's page, undocking and close.
+- The video panel isn't as tall as the window any more: at most 60 % (on the tablet only as tall
+  as what it shows).
+- Einstellungen › Browser in groups, one at a time: Allgemein, Notizen & Lesen, Datenschutz,
+  Videos, Geräte.
+- Menus are small popups (264 px wide, short rows) that scroll past half the screen's height.
+
 ## [0.51.0] - 2026-12-16
 
 The browser for studying and teaching: take things from the web into the notebook with their

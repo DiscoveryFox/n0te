@@ -11,6 +11,13 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("0.51.1", "16. Dez. 2026", "Kleine Menüs", listOf(
+            "⋮ im Browser: oben Symbole für Lesezeichen, Verlauf, Suchen und Teilen, darunter wenige kurze Zeilen; was nur diese Seite betrifft (Schnellzugriff, Tab ins Notizbuch, Blocker, Desktop-Version, Im Browser öffnen, Seiten tauschen) steht unter „Diese Seite ›“. „Video herunterladen“ erscheint nur, wenn die Seite ein Video hat",
+            "Die Kamera („In die Notizen“) und das Menü eines gehaltenen Links sind kurze Listen; Video-Punkte nur bei einem Video",
+            "Mini-Player: ✕ zum Schließen und der Griff zum Vergrößern sitzen in den Ecken des Bildes; Tempo, Wichtig-Marke, Transkript & Kapitel, Zur Videoseite und Schließen stehen im ⋯",
+            "Der Videobereich ist höchstens 60 % hoch, auf dem Tablet nur so groß wie sein Inhalt",
+            "Einstellungen › Browser in Gruppen: Allgemein, Notizen & Lesen, Datenschutz, Videos, Geräte",
+        )),
         Entry("0.51.0", "16. Dez. 2026", "Lernen und Lehren mit dem Browser", listOf(
             "Video-Notizen: Ein Video läuft im Mini-Player neben den Notizen weiter (aus dem Browser, als Video-Seite über „+ → Video“ oder als eigene Videodatei). Zeitmarken (▶ 12:34) und Standbilder führen zurück an die Stelle; was du beim Schauen schreibst, merkt sich die Videozeit („Zur Videostelle“, „Mit Video abspielen“)",
             "Im Videobereich: Transkript, Kapitel, Wichtig-Marken, Stelle wiederholen, Folien sammeln und Gemeinsam schauen; die Suche findet, was gesagt wurde; PDF-Export mit Links, als Anhang oder in Acrobat abspielbar",

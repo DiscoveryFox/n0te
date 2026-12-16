@@ -4,7 +4,7 @@ members = ["crates/cloud", "crates/core", "crates/desktop", "crates/ffi", "crate
 
 [workspace.package]
 edition = "2024"
-version = "0.51.0"
+version = "0.51.1"
 publish = false
 
 [workspace.dependencies]
