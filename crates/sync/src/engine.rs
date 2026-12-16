@@ -948,6 +948,13 @@ impl Engine {
     /// This device's laser pointer on `sheet`: its samples (x, y in sheet points, t in ms)
     /// since the last call, `down` false once the pen lifts. To own devices and guests with the
     /// notebook; the owner passes it on to its guests and own devices (guests point too).
+    /// "Gemeinsam schauen" (pkg2 V): tells everyone in `watch.notebook` (own devices, the owner,
+    /// guests) where this device's video is; reliable, as a message.
+    pub fn send_watch(&self, watch: n0te_core::video::player::Watch) {
+        let nb = watch.notebook.clone();
+        self.inner.send_message_to(&nb, None, |_| true, Live::Watch { watch: watch.clamped() });
+    }
+
     pub fn send_laser(&self, notebook: &str, sheet: &str, samples: &[[f32; 3]], down: bool) {
         let who = self.inner.ep.id().to_string();
         // Its look first, each time it goes down (someone may have joined since) and when it
@@ -3242,7 +3249,42 @@ impl Inner {
             Live::WebState { notebook, id, typing, field, typist } if s.kind.covers(&notebook) && !matches!(s.kind, Kind::Guest { .. }) => self.on_web_state(s, notebook, id, typing, field, typist),
             Live::WebTake { notebook, id, tiles } if s.kind.covers(&notebook) && matches!(s.kind, Kind::Guest { .. }) => self.on_web_take(s, notebook, id, tiles),
             Live::WebMark { notebook, id, mark } if s.kind.covers(&notebook) => self.on_web_mark(s, notebook, id, mark),
+            // pkg2 V: watching a video together goes the laser look's way (guests only with write
+            // rights; a few a second at most from anyone).
+            Live::Watch { watch } if s.kind.covers(&watch.notebook) && Self::may_receive(&s.kind) && watch_allowed(&s.id()) => {
+                let watch = watch.clamped();
+                let guest = matches!(s.kind, Kind::Guest { .. });
+                let nb = watch.notebook.clone();
+                let on = Live::Watch { watch: watch.clone() };
+                match s.kind {
+                    Kind::Own => self.send_message_to(&nb, Some(s.peer), |k| matches!(k, Kind::Guest { .. }), on),
+                    Kind::Guest { .. } => self.send_message_to(&nb, Some(s.peer), |_| true, on),
+                    Kind::Host { .. } => {}
+                }
+                (self.emit)(Event::Watch { device: s.id(), guest, watch });
+            }
             _ => {}
         }
     }
+}
+
+/// pkg2 V: at most `WATCH_PER_S` "Gemeinsam schauen" messages a second from one session (the
+/// rest is dropped).
+fn watch_allowed(who: &str) -> bool {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::time::Instant;
+    static SEEN: Mutex<Option<HashMap<String, (Instant, u32)>>> = Mutex::new(None);
+    let mut g = SEEN.lock().unwrap_or_else(|p| p.into_inner());
+    let map = g.get_or_insert_with(HashMap::new);
+    if map.len() > 1024 {
+        map.clear();
+    }
+    let now = Instant::now();
+    let e = map.entry(who.to_string()).or_insert((now, 0));
+    if now.duration_since(e.0).as_secs_f32() >= 1.0 {
+        *e = (now, 0);
+    }
+    e.1 += 1;
+    e.1 <= n0te_core::video::player::WATCH_PER_S
 }

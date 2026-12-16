@@ -173,6 +173,21 @@ pub fn export_sheets_with_images(
     mut content: impl FnMut(&str) -> Result<(Vec<sheet::Stroke>, Vec<sheet::TextBox>, Vec<sheet::ImageObj>)>,
     blob: impl Fn(&str) -> Option<Vec<u8>>,
 ) -> Result<Vec<ExportSheet>> {
+    Ok(export_sheets_with_links(nb, selected, order, |id| content(id).map(|(s, t, i)| (s, t, i, Vec::new())), blob)?.0)
+}
+
+/// pkg2 V: [`export_sheets_with_images`] with each sheet's web links too (`content` also returns
+/// them: box in page points, address): the links of each exported page, in page order, where
+/// they are on it (a board's moved and scaled like its content) — for
+/// [`crate::ink_writer::add_links_and_files`].
+pub fn export_sheets_with_links(
+    nb: &Notebook,
+    selected: Option<&[String]>,
+    order: ExportOrder,
+    mut content: impl FnMut(&str) -> Result<(Vec<sheet::Stroke>, Vec<sheet::TextBox>, Vec<sheet::ImageObj>, Vec<([f32; 4], String)>)>,
+    blob: impl Fn(&str) -> Option<Vec<u8>>,
+) -> Result<(Vec<ExportSheet>, Vec<Vec<crate::ink_writer::PageLink>>)> {
+    let mut page_links: Vec<Vec<crate::ink_writer::PageLink>> = Vec::new();
     let mut specs: HashMap<String, SheetSpec> = HashMap::new();
     for row in nb.outline(true) {
         if let OutlineRow::Sheet { sheet_id, spec, left, right, .. } = row {
@@ -196,7 +211,8 @@ pub fn export_sheets_with_images(
     let mut out = Vec::with_capacity(ids.len());
     for id in ids {
         let spec = &specs[&id];
-        let (strokes, boxes, imgs) = content(&id)?;
+        let (strokes, boxes, imgs, links) = content(&id)?;
+        let mut links: Vec<crate::ink_writer::PageLink> = links.into_iter().map(|(rect, uri)| crate::ink_writer::PageLink { rect, uri }).collect();
         let mut images: Vec<crate::ink_writer::PdfImage> =
             imgs.into_iter().filter_map(|i| blob(&i.blob).map(|jpeg| crate::ink_writer::PdfImage { jpeg, x: i.x, y: i.y, w: i.w, h: i.h, angle: i.angle })).collect();
         let mut ink: Vec<(Vec<InkPoint>, Brush)> = strokes.into_iter().map(|s| (s.points, s.brush)).collect();
@@ -214,6 +230,10 @@ pub fn export_sheets_with_images(
             None if !spec.is_board() => SheetSource::Blank { width: spec.width, height: spec.height },
             None => match board_page(&mut ink, &mut texts, &mut images) {
                 Some(b) => {
+                    for l in &mut links {
+                        let [x0, y0, x1, y1] = l.rect;
+                        l.rect = [b.origin.0 + x0 * b.scale, b.origin.1 + y0 * b.scale, b.origin.0 + x1 * b.scale, b.origin.1 + y1 * b.scale];
+                    }
                     // Its dots, as on screen (a board always shows dots), moved and scaled with it.
                     let step = if spec.spacing < 4.0 { 24.0 } else { spec.spacing };
                     paper = Some(crate::ink_writer::Paper { background: Background::Dots, spacing: step * b.scale, origin: b.origin });
@@ -225,8 +245,42 @@ pub fn export_sheets_with_images(
         // Space inserted into a PDF page splits its PDF; other pages are simply as long as they are.
         let gaps = if spec.pdf.is_some() { spec.gaps.clone() } else { Vec::new() };
         out.push(ExportSheet { source, strokes: ink, paper, texts, images, gaps, turns: spec.turns });
+        page_links.push(links);
     }
-    Ok(out)
+    Ok((out, page_links))
+}
+
+/// pkg2 V: the videos an export attaches: with `attach`, the local copy of each video whose
+/// frame is on an exported page (`links` carries those frames as "n0te-frame:<video>" marks:
+/// they are taken out here), named after the video; with `playable` it plays in its first
+/// frame's place. Videos without a local copy here are left out.
+pub fn video_attachments(lib: &n0te_core::store::Library, nb: &Notebook, links: &mut [Vec<crate::ink_writer::PageLink>], attach: bool, playable: bool) -> Vec<crate::ink_writer::Attachment> {
+    let mut frames: Vec<(String, usize, [f32; 4])> = Vec::new();
+    for (page, list) in links.iter_mut().enumerate() {
+        list.retain(|l| match l.uri.strip_prefix("n0te-frame:") {
+            Some(v) => {
+                if !frames.iter().any(|f| f.0 == v) {
+                    frames.push((v.to_string(), page, l.rect));
+                }
+                false
+            }
+            None => true,
+        });
+    }
+    if !attach {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for (video, page, rect) in frames {
+        let Some(v) = nb.video(&video) else { continue };
+        let Some(f) = v.file.as_ref() else { continue };
+        let Ok(data) = lib.blob(&f.blob) else { continue };
+        let ext = f.name.rsplit_once('.').map(|(_, e)| e.to_string()).unwrap_or_else(|| "mp4".into());
+        let base: String = v.name().chars().map(|c| if "/\\:*?\"<>|".contains(c) || c.is_control() { '_' } else { c }).take(80).collect();
+        let mime = if f.mime.is_empty() { n0te_core::video::player::mime_of(&f.name).to_string() } else { f.mime.clone() };
+        out.push(crate::ink_writer::Attachment { name: format!("{base}.{ext}"), mime, data, play_at: playable.then_some((page, rect)) });
+    }
+    out
 }
 
 /// The strip under a web page's picture in an export that holds its address (points).

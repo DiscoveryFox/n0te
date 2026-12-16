@@ -78,11 +78,16 @@ pub enum Glyph {
     NewFolder,
     Cast,
     WebPage,
+    // pkg2 V: video notes.
+    Play,
+    Pause,
+    Video,
+    Clock,
 }
 
 impl Glyph {
     /// Every glyph, in the Android app's order.
-    pub const ALL: [Glyph; 73] = [
+    pub const ALL: [Glyph; 77] = [
         Glyph::Bucket,
         Glyph::Loupe,
         Glyph::ArrowLeft,
@@ -156,6 +161,10 @@ impl Glyph {
         Glyph::NewFolder,
         Glyph::Cast,
         Glyph::WebPage,
+        Glyph::Play,
+        Glyph::Pause,
+        Glyph::Video,
+        Glyph::Clock,
     ];
 
     /// The Android name (`ARROW_LEFT`).
@@ -359,6 +368,11 @@ impl Glyph {
                 Oval { x: 14.2, y: 11.5, w: 4.6, h: 10.0, dash: None },
                 l(&[11.5, 16.5, 21.5, 16.5]),
             ],
+            // pkg2 V: play (a triangle), pause (two bars), a video (a screen playing), a time.
+            Glyph::Play => vec![l(&[8.0, 5.0, 19.0, 12.0, 8.0, 19.0, 8.0, 5.0])],
+            Glyph::Pause => vec![l(&[9.0, 5.5, 9.0, 18.5]), l(&[15.0, 5.5, 15.0, 18.5])],
+            Glyph::Video => vec![l(&[3.0, 5.5, 21.0, 5.5, 21.0, 18.5, 3.0, 18.5, 3.0, 5.5]), l(&[10.0, 9.0, 15.5, 12.0, 10.0, 15.0, 10.0, 9.0])],
+            Glyph::Clock => vec![Circle { cx: 12.0, cy: 12.0, r: 8.5, fill: false }, l(&[12.0, 7.5, 12.0, 12.0, 15.0, 14.0])],
             // A picture: a frame with hills and the sun.
             Glyph::Picture => vec![l(&[3.5, 5.5, 20.5, 5.5, 20.5, 18.5, 3.5, 18.5, 3.5, 5.5]), l(&[3.5, 16.5, 9.0, 11.0, 13.0, 15.0, 15.5, 12.5, 20.5, 17.0]), Circle { cx: 15.5, cy: 9.2, r: 1.6, fill: false }],
             // Swap the two panes: an arrow each way.
@@ -454,7 +468,7 @@ mod tests {
             let svg = g.svg();
             assert!(svg.starts_with("<svg") && svg.ends_with("</svg>") && !svg.contains("NaN"), "{g:?}");
         }
-        assert_eq!(names.len(), 73);
+        assert_eq!(names.len(), Glyph::ALL.len());
         assert_eq!(Glyph::ArrowLeft.name(), "ARROW_LEFT");
         assert_eq!(Glyph::Pdf.name(), "PDF");
     }

@@ -167,6 +167,8 @@ impl Sheet {
         undo.add_exclude_origin_prefix(TURN_ORIGIN);
         // A web page's picture of itself, taken now and then: no edit of the user's either.
         undo.add_exclude_origin_prefix(WEB_ORIGIN);
+        // The video time strokes remember, and a video's picture renewed: not the user's edits.
+        undo.add_exclude_origin_prefix(VIDEO_ORIGIN);
         Ok(Sheet { doc, objects, undo: Mutex::new(undo), lease: None, seen: Mutex::new(None) })
     }
 
@@ -489,6 +491,13 @@ impl Sheet {
 
     /// Places an image (a stored blob) on the page; returns its object id.
     pub fn add_image(&self, blob: &str, x: f32, y: f32, w: f32, h: f32) -> Result<String> {
+        let (id, _) = self.insert_image(blob, x, y, w, h)?;
+        self.doc.commit();
+        Ok(id)
+    }
+
+    /// A new picture's map (not committed yet).
+    fn insert_image(&self, blob: &str, x: f32, y: f32, w: f32, h: f32) -> Result<(String, LoroMap)> {
         if !(w > 0.0 && h > 0.0 && w.is_finite() && h.is_finite()) {
             return Err(Error::Invalid("image size must be positive".into()));
         }
@@ -502,8 +511,7 @@ impl Sheet {
         for (k, v) in [("x", x), ("y", y), ("w", w), ("h", h)] {
             m.insert(k, v as f64)?;
         }
-        self.doc.commit();
-        Ok(id)
+        Ok((id, m))
     }
 
     /// The page's images, bottom to top (the newest last).
@@ -614,6 +622,157 @@ impl Sheet {
     /// [`Sheet::images`].
     pub fn images_with_web(&self) -> Vec<ImageObj> {
         self.web_snapshot().into_iter().chain(self.images()).collect()
+    }
+
+    // --- video notes (see crate::video) -------------------------------------------------------
+
+    /// A timestamp chip for video `video` at `t` (s) with its top left at (`x`, `y`): a text box
+    /// ([`crate::video::chip_box`], [`crate::video::chip_text`]: a link to `link` at that time,
+    /// what apps without video notes show) that also says `video` and `t`. Its id.
+    pub fn add_video_chip(&self, x: f32, y: f32, video: &str, t: f64, link: Option<&str>) -> Result<String> {
+        if video.is_empty() || !t.is_finite() || !x.is_finite() || !y.is_finite() {
+            return Err(Error::Invalid("video chip: video and time".into()));
+        }
+        let t = t.clamp(0.0, crate::video::MAX_TIME);
+        let (w, _) = crate::video::chip_box(t);
+        let id = ids::new_id(self.doc.peer_id());
+        let m = self.objects.insert_container(&id, LoroMap::new())?;
+        m.insert("kind", "text")?;
+        m.insert("x", x as f64)?;
+        m.insert("y", y as f64)?;
+        m.insert("w", w as f64)?;
+        m.insert("size", crate::video::CHIP_SIZE as f64)?;
+        m.insert("video", video)?;
+        m.insert("t", (t * 10.0).round() / 10.0)?;
+        let text = m.insert_container("text", LoroText::new())?;
+        text.insert(0, &crate::video::chip_text(t, link))?;
+        self.doc.commit();
+        Ok(id)
+    }
+
+    /// A picture of video `video` placed like [`Sheet::add_image`]: a still at `t` (s), or with
+    /// `frame` the video itself on the page (a video page's top; its picture stands in for it
+    /// in exports, outlines and older apps). Its id.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_video_picture(&self, blob: &str, x: f32, y: f32, w: f32, h: f32, video: &str, t: f64, frame: bool) -> Result<String> {
+        if video.is_empty() || !t.is_finite() {
+            return Err(Error::Invalid("video picture: video and time".into()));
+        }
+        let (id, m) = self.insert_image(blob, x, y, w, h)?;
+        m.insert("video", video)?;
+        m.insert("t", (t.clamp(0.0, crate::video::MAX_TIME) * 10.0).round() / 10.0)?;
+        if frame {
+            m.insert("frame", true)?;
+        }
+        // One step with the picture (undo takes both).
+        self.doc.commit();
+        Ok(id)
+    }
+
+    /// A video frame's picture renewed (`blob`: the poster, or where it was watched last). Not
+    /// the user's edit: undo leaves it alone.
+    pub fn set_video_picture(&self, id: &str, blob: &str) -> Result<()> {
+        let Some(m) = self.image_map(id) else { return Err(Error::NotFound(format!("image {id}"))) };
+        if blob.is_empty() || map_str(&m, "blob").as_deref() == Some(blob) {
+            return Ok(());
+        }
+        m.insert("blob", blob)?;
+        self.doc.set_next_commit_origin(VIDEO_ORIGIN);
+        self.doc.commit();
+        Ok(())
+    }
+
+    /// The page's objects that point into a video (chips, stills, frames), top to bottom.
+    pub fn video_refs(&self) -> Vec<crate::video::VideoRef> {
+        use crate::video::{RefKind, VideoRef};
+        let mut out: Vec<(f64, VideoRef)> = Vec::new();
+        self.objects.for_each(|k, v| {
+            if let ValueOrContainer::Container(Container::Map(m)) = v
+                && k != WEB_SNAPSHOT_ID
+                && let Some(video) = map_str(&m, "video").filter(|v| !v.is_empty())
+            {
+                let kind = match map_str(&m, "kind").as_deref() {
+                    Some("text") => RefKind::Chip,
+                    Some("image") if map_bool(&m, "frame") == Some(true) => RefKind::Frame,
+                    Some("image") => RefKind::Still,
+                    _ => return,
+                };
+                let t = map_f64(&m, "t").filter(|t| t.is_finite()).unwrap_or(0.0).clamp(0.0, crate::video::MAX_TIME);
+                out.push((map_f64(&m, "y").unwrap_or(0.0), VideoRef { id: k.to_string(), video, t, kind }));
+            }
+        });
+        out.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.id.cmp(&b.1.id)));
+        out.into_iter().map(|(_, r)| r).collect()
+    }
+
+    fn times_map(&self) -> LoroMap {
+        self.doc.get_map("vtime")
+    }
+
+    /// Strokes written while video `video` ran remember its time (s) then (stroke id, time): "Schrift
+    /// läuft mit dem Video". Kept beside the strokes (they don't change); not an edit of the
+    /// user's (undo leaves it alone).
+    pub fn set_stroke_times(&self, video: &str, times: &[(String, f64)]) -> Result<()> {
+        if video.is_empty() || times.is_empty() {
+            return Ok(());
+        }
+        let m = self.times_map();
+        for (id, t) in times {
+            if t.is_finite() && !id.is_empty() {
+                m.insert(id, format!("{video}{SEP_FIELD}{}", (t.clamp(0.0, crate::video::MAX_TIME) * 10.0).round() / 10.0))?;
+            }
+        }
+        self.doc.set_next_commit_origin(VIDEO_ORIGIN);
+        self.doc.commit();
+        Ok(())
+    }
+
+    /// Adds a finished stroke written at `at` (video id, its time in s) when a video ran: the
+    /// stroke as [`Sheet::add_stroke`] with its time beside it, one undo step. Its id.
+    pub fn add_stroke_at(&self, brush: Brush, points: &[InkPoint], at: Option<(&str, f64)>) -> Result<String> {
+        let Some((video, t)) = at.filter(|(v, t)| !v.is_empty() && t.is_finite()) else { return self.add_stroke(brush, points) };
+        if !points.iter().any(sample_ok) {
+            return Err(Error::Invalid("empty stroke".into()));
+        }
+        let id = ids::new_id(self.doc.peer_id());
+        self.objects.insert(&id, LoroValue::Binary(encode_stroke(&brush, points).into()))?;
+        self.times_map().insert(&id, format!("{video}{SEP_FIELD}{}", (t.clamp(0.0, crate::video::MAX_TIME) * 10.0).round() / 10.0))?;
+        // One step: undo takes the stroke with its time.
+        self.doc.commit();
+        Ok(id)
+    }
+
+    /// The video times of the page's strokes still on it: stroke id → (video id, time in s).
+    pub fn stroke_times(&self) -> std::collections::HashMap<String, (String, f64)> {
+        let mut out = std::collections::HashMap::new();
+        self.times_map().for_each(|k, v| {
+            if let ValueOrContainer::Value(LoroValue::String(s)) = v
+                && let Some((video, t)) = s.split_once(SEP_FIELD)
+                && let Ok(t) = t.parse::<f64>()
+                && t.is_finite()
+                && matches!(self.objects.get(k), Some(ValueOrContainer::Value(LoroValue::Binary(_))))
+            {
+                out.insert(k.to_string(), (video.to_string(), t.clamp(0.0, crate::video::MAX_TIME)));
+            }
+        });
+        out
+    }
+
+    /// The earliest video time among `ids` (strokes with one, or chips and stills): where "▶ zur
+    /// Videostelle" goes. (video id, time).
+    pub fn video_time_of(&self, ids: &[String]) -> Option<(String, f64)> {
+        let times = self.stroke_times();
+        let refs = self.video_refs();
+        let mut best: Option<(String, f64)> = None;
+        for id in ids {
+            let at = times.get(id).cloned().or_else(|| refs.iter().find(|r| &r.id == id && r.kind != crate::video::RefKind::Frame).map(|r| (r.video.clone(), r.t)));
+            if let Some((v, t)) = at
+                && best.as_ref().is_none_or(|b| t < b.1)
+            {
+                best = Some((v, t));
+            }
+        }
+        best
     }
 
     // --- masking tape ------------------------------------------------------------------------
@@ -1302,7 +1461,13 @@ impl Sheet {
     /// The headings the user marked, top to bottom, where their strokes are now (a heading
     /// whose strokes are all gone is left out).
     pub fn headings(&self) -> Vec<Heading> {
-        let boxes = self.boxes_by_id();
+        let mut boxes = self.boxes_by_id();
+        // A heading may also be typed: text boxes (a video's chapters put in as the outline).
+        // Apps that predate it leave such headings out.
+        for t in self.text_boxes() {
+            let h = t.height();
+            boxes.insert(t.id, Rect { x0: t.x, y0: t.y, x1: t.x + t.w, y1: t.y + h });
+        }
         let mut out = Vec::new();
         self.headings_map().for_each(|k, v| {
             if let ValueOrContainer::Value(LoroValue::String(s)) = v {
@@ -1468,6 +1633,19 @@ impl Sheet {
         }
         // Lines read and headings marked whose strokes came along (the rest of a line split
         // between two pages is read again where a recogniser is).
+        // The video time of the strokes that came along.
+        let (src_t, dst_t) = (self.times_map(), to.times_map());
+        let mut times = Vec::new();
+        src_t.for_each(|k, v| {
+            if want.contains(k)
+                && let ValueOrContainer::Value(v) = v
+            {
+                times.push((k.to_string(), v));
+            }
+        });
+        for (k, v) in times {
+            dst_t.insert(&k, v)?;
+        }
         for (src, dst) in [(self.index_map(), to.index_map()), (self.headings_map(), to.headings_map())] {
             let mut keep = Vec::new();
             src.for_each(|k, v| {
@@ -2046,6 +2224,9 @@ const INDEX_ORIGIN: &str = "index";
 const TURN_ORIGIN: &str = "turn";
 /// A web page's picture of itself ([`Sheet::set_web_snapshot`]): undo skips it too.
 const WEB_ORIGIN: &str = "web";
+/// The video time of strokes ([`Sheet::set_stroke_times`]) and a video's picture renewed
+/// ([`Sheet::set_video_picture`]): undo skips them too.
+const VIDEO_ORIGIN: &str = "video";
 /// The object id of a live web page's picture ([`Sheet::web_snapshot`]).
 pub const WEB_SNAPSHOT_ID: &str = "__web";
 /// Separators inside a stored index line / heading (control characters, never typed).

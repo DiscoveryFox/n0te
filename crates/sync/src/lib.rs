@@ -170,4 +170,8 @@ pub enum Event {
     /// rights, this share, within its allowance; made safe for the page's size): put it into the
     /// page (`n0te_core::webmark::script`, the guest's own number as `who`).
     WebMark { notebook: String, guest: String, mark: n0te_core::webmark::WebMark },
+    // pkg2 V
+    /// "Gemeinsam schauen": `device` (a guest when `guest`) steers a video of the notebook
+    /// (already made safe: `Watch::clamped`).
+    Watch { device: String, guest: bool, watch: n0te_core::video::player::Watch },
 }

@@ -38,6 +38,7 @@ pub mod tape;
 pub mod toolbar;
 pub mod turn;
 pub mod versions;
+pub mod video;
 pub mod webpage;
 pub mod webnotes;
 pub mod webmark;

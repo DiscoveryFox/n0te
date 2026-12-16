@@ -1273,6 +1273,160 @@ impl Out {
     }
 }
 
+// --- pkg2 V: links and attached files (videos) ------------------------------------------------
+
+/// A link on an exported page: its box in page coordinates (points, top-left of the displayed
+/// page, y down: x0, y0, x1, y1) and the web address it opens.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageLink {
+    pub rect: [f32; 4],
+    pub uri: String,
+}
+
+/// A file attached to the PDF (a video): its name, type and bytes; with `play_at` (page index,
+/// box in page coordinates) a screen annotation there plays it (PDF 1.5 renditions: Adobe
+/// Acrobat; other viewers show the page as it is).
+#[derive(Debug, Clone)]
+pub struct Attachment {
+    pub name: String,
+    pub mime: String,
+    pub data: Vec<u8>,
+    pub play_at: Option<(usize, [f32; 4])>,
+}
+
+/// A text string as PDF writes Unicode: UTF-16BE with its byte order mark, in hex.
+fn text_string<'a>(s: &str) -> Obj<'a> {
+    let mut out = b"<FEFF".to_vec();
+    for u in s.encode_utf16() {
+        out.extend_from_slice(format!("{u:04X}").as_bytes());
+    }
+    out.push(b'>');
+    Obj::Str(Cow::Owned(out))
+}
+
+/// An address as a PDF string: ASCII (other bytes and parentheses percent-encoded).
+fn uri_string<'a>(uri: &str) -> Obj<'a> {
+    let mut out = b"(".to_vec();
+    for b in uri.bytes() {
+        match b {
+            b'(' | b')' | b'\\' | 0..=0x20 | 0x7F..=0xFF => out.extend_from_slice(format!("%{b:02X}").as_bytes()),
+            _ => out.push(b),
+        }
+    }
+    out.push(b')');
+    Obj::Str(Cow::Owned(out))
+}
+
+fn user_rect<'a>(m: [f64; 6], r: [f32; 4]) -> Obj<'a> {
+    let map = |x: f64, y: f64| (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]);
+    let (a, b) = (map(r[0] as f64, r[1] as f64), map(r[2] as f64, r[3] as f64));
+    Obj::Array(vec![Obj::num(a.0.min(b.0)), Obj::num(a.1.min(b.1)), Obj::num(a.0.max(b.0)), Obj::num(a.1.max(b.1))])
+}
+
+fn dict<'a>(entries: Vec<(&str, Obj<'a>)>) -> Obj<'a> {
+    Obj::Dict(Dict(entries.into_iter().map(|(k, v)| (Cow::Owned(k.as_bytes().to_vec()), v)).collect()))
+}
+
+/// Adds web links (`links[i]`: those of page i; only http/https addresses) and attached files
+/// (the document's `/EmbeddedFiles`, a screen annotation where one is to play) as one
+/// incremental update. Nothing to add: the PDF as it was.
+pub fn add_links_and_files(mut pdf: Vec<u8>, links: &[Vec<PageLink>], files: &[Attachment]) -> Result<Vec<u8>> {
+    let web = |u: &str| {
+        let l = u.trim().to_ascii_lowercase();
+        (l.starts_with("https://") || l.starts_with("http://")) && u.len() <= 4096
+    };
+    if links.iter().all(|l| !l.iter().any(|l| web(&l.uri))) && files.is_empty() {
+        return Ok(pdf);
+    }
+    let update = {
+        let file = File::parse(&pdf)?;
+        let (root_num, root_gen) = match file.trailer.get("Root") {
+            Some(Obj::Ref(n, g)) => (*n, *g),
+            _ => return Err(bad("no catalog")),
+        };
+        let mut catalog = file.object(root_num)?.1.into_dict().ok_or_else(|| bad("catalog is not a dictionary"))?;
+        let pages = page_tree(&file, &catalog)?;
+        let mut next = file.size();
+        let mut alloc = || {
+            next += 1;
+            next - 1
+        };
+        let mut out = Out { buf: Vec::new(), base: pdf.len(), xref: Vec::new() };
+        if !matches!(pdf.last(), Some(b'\n' | b'\r')) {
+            out.buf.push(b'\n');
+        }
+        let matrix = |p: &PageNode<'_>| display_matrix(rect(&file, p.media_box.as_ref()), rect(&file, p.crop_box.as_ref()), p.rotate.as_ref().and_then(|r| file.resolve(r).ok()).and_then(|r| r.as_f64()).unwrap_or(0.0) as i64);
+        let mut annots: BTreeMap<usize, Vec<Obj>> = BTreeMap::new();
+        for (i, list) in links.iter().enumerate() {
+            let Some(p) = pages.get(i) else { break };
+            let m = matrix(p);
+            for l in list.iter().filter(|l| web(&l.uri) && l.rect.iter().all(|v| v.is_finite())) {
+                let n = alloc();
+                let a = dict(vec![("Type", Obj::name("Annot")), ("Subtype", Obj::name("Link")), ("Rect", user_rect(m, l.rect)), ("Border", Obj::Array(vec![Obj::num(0.0), Obj::num(0.0), Obj::num(0.0)])), ("F", Obj::num(4.0)), ("A", dict(vec![("Type", Obj::name("Action")), ("S", Obj::name("URI")), ("URI", uri_string(l.uri.trim()))]))]);
+                out.object(n, 0, &a);
+                annots.entry(i).or_default().push(Obj::Ref(n, 0));
+            }
+        }
+        let mut names: Vec<(String, u32)> = Vec::new();
+        for f in files {
+            let ef = alloc();
+            let subtype = f.mime.replace('/', "#2F").chars().filter(|c| c.is_ascii_alphanumeric() || "#-+.".contains(*c)).collect::<String>();
+            let ed = Dict(vec![
+                (Cow::Borrowed(b"Type".as_slice()), Obj::name("EmbeddedFile")),
+                (Cow::Borrowed(b"Subtype".as_slice()), Obj::name(if subtype.is_empty() { "application#2Foctet-stream" } else { &subtype })),
+                (Cow::Borrowed(b"Length".as_slice()), Obj::num(f.data.len() as f64)),
+                (Cow::Borrowed(b"Params".as_slice()), dict(vec![("Size", Obj::num(f.data.len() as f64))])),
+            ]);
+            out.stream_dict(ef, &ed, &f.data);
+            let fs = alloc();
+            let spec = dict(vec![("Type", Obj::name("Filespec")), ("F", text_string(&f.name)), ("UF", text_string(&f.name)), ("Desc", text_string("Video")), ("EF", dict(vec![("F", Obj::Ref(ef, 0)), ("UF", Obj::Ref(ef, 0))]))]);
+            out.object(fs, 0, &spec);
+            names.push((f.name.clone(), fs));
+            if let Some((page, r)) = f.play_at
+                && let Some(p) = pages.get(page)
+            {
+                let sa = alloc();
+                let clip = dict(vec![("Type", Obj::name("MediaClip")), ("S", Obj::name("MCD")), ("CT", uri_string(&f.mime)), ("D", Obj::Ref(fs, 0)), ("N", text_string(&f.name)), ("P", dict(vec![("TF", uri_string("TEMPACCESS"))]))]);
+                let rendition = dict(vec![("Type", Obj::name("Rendition")), ("S", Obj::name("MR")), ("N", text_string(&f.name)), ("C", clip), ("P", dict(vec![("BE", dict(vec![("C", Obj::Bool(true))]))]))]);
+                let action = dict(vec![("Type", Obj::name("Action")), ("S", Obj::name("Rendition")), ("OP", Obj::num(0.0)), ("AN", Obj::Ref(sa, 0)), ("R", rendition)]);
+                let a = dict(vec![("Type", Obj::name("Annot")), ("Subtype", Obj::name("Screen")), ("Rect", user_rect(matrix(p), r)), ("F", Obj::num(4.0)), ("T", text_string(&f.name)), ("A", action)]);
+                out.object(sa, 0, &a);
+                annots.entry(page).or_default().push(Obj::Ref(sa, 0));
+            }
+        }
+        for (i, add) in annots {
+            let p = &pages[i];
+            let mut d = p.dict.clone();
+            let mut list = match file.get(&d, "Annots")? {
+                Some(Obj::Array(a)) => a,
+                _ => Vec::new(),
+            };
+            list.extend(add);
+            d.set("Annots", Obj::Array(list));
+            out.object(p.num, p.generation, &Obj::Dict(d));
+        }
+        if !names.is_empty() {
+            names.sort_by(|a, b| a.0.encode_utf16().cmp(b.0.encode_utf16()));
+            let mut nd = match file.get(&catalog, "Names")? {
+                Some(Obj::Dict(d)) => d,
+                _ => Dict::default(),
+            };
+            let tree: Vec<Obj> = names.into_iter().flat_map(|(n, r)| [text_string(&n), Obj::Ref(r, 0)]).collect();
+            nd.set("EmbeddedFiles", dict(vec![("Names", Obj::Array(tree))]));
+            catalog.set("Names", Obj::Dict(nd));
+            out.object(root_num, root_gen, &Obj::Dict(catalog));
+        }
+        let mut trailer = file.trailer.clone();
+        trailer.remove("XRefStm");
+        trailer.set("Size", Obj::num(next as f64));
+        trailer.set("Prev", Obj::num(file.startxref as f64));
+        out.finish(&trailer);
+        out.buf
+    };
+    pdf.extend_from_slice(&update);
+    Ok(pdf)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
