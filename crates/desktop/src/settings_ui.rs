@@ -794,6 +794,8 @@ fn browser(app: &App) -> Vec<Element<'_, Message>> {
     .chain(pkg2t_cards(app))
     // pkg2 D: videos for offline use (ytdlp/)
     .chain(crate::ytdlp::settings_cards(app))
+    // pkg2 R: Leseansicht, Vorlesen, Nachschlagen, Übersetzen.
+    .chain(crate::web::reading::settings_cards(app))
     .collect()
 }
 

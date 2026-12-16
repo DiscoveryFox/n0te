@@ -35,6 +35,7 @@ pub mod pane;
 // pkg2 T: tabs in groups, private tabs, the overview, Schnellzugriff, sync; downloads, uploads.
 pub mod files;
 pub mod tabbing;
+pub mod reading;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -171,8 +172,10 @@ pub struct State {
     /// Requests of this page the blocker blocked (None: the engine can't tell, as WebKit's
     /// content blocker on Linux and the iPad).
     pub blocked: Option<u32>,
-    /// Documents the page loaded so far (a reload counts): kept marks come back after each.
+    /// Documents the page loaded so far (a reload counts): kept marks come back after each (pkg2 K).
     pub loads: u64,
+    /// Loads that finished so far (pkg2 R: the reader view asks the page after each).
+    pub finished: u64,
 }
 
 pub(crate) type Shared = Arc<Mutex<State>>;
@@ -223,6 +226,13 @@ pub(crate) enum Command {
     /// pkg2 T: the answer to the page's file field ([`State::file_ask`]): these files, or none.
     #[cfg_attr(target_os = "ios", allow(dead_code))]
     Files(Option<Vec<PathBuf>>),
+    // pkg2 R (reading.rs)
+    /// n0te's own page from text (the reader page: no scripts, core `reader::page`), its
+    /// relative addresses read against `base` (a web page's address).
+    Html(String, String),
+    /// One of n0te's own scripts that may speak (`speechSynthesis`): run as the person's own
+    /// gesture where the engine asks for one (WebView2), else as [`Command::Run`].
+    Speak(String),
 }
 
 /// Where an engine answers one of n0te's own questions ([`Command::Script`] …).
@@ -287,6 +297,8 @@ pub struct WebView {
     zoom: Mutex<(String, u32)>,
     /// The desktop version was asked for (this tab).
     desktop: AtomicBool,
+    /// pkg2 R: the reader view of this tab's page (reading.rs).
+    reading: Mutex<reading::Page>,
 }
 
 /// A press, a release, a key or text: what makes a page's request the person's own.
@@ -371,6 +383,7 @@ impl WebView {
             guest_pressed: AtomicBool::new(false),
             zoom: Mutex::new((String::new(), 100)),
             desktop: AtomicBool::new(false),
+            reading: Mutex::new(reading::Page::default()),
         })
     }
 

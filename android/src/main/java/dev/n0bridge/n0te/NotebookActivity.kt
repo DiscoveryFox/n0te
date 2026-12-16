@@ -694,6 +694,7 @@ class NotebookActivity : ComponentActivity() {
         web?.let { it.closing = false; it.load(url); return }
         panes.firstOrNull { it !== from }?.let { closePane(it) }
         val w = WebPane(this, url) { u -> openOutside(u) }
+        w.reading.flash = { act.flash(it) }
         w.applyPrefs(webDarkNow(), Settings.webDesktop)
         // pkg2 K: its marks are kept with the notebook it was opened from.
         w.notebookId = from.nbId
@@ -1058,6 +1059,13 @@ class NotebookActivity : ComponentActivity() {
         }
     }
 
+    /** pkg2 R: what a lookup or translation found as a text box on the notebook's page in view. */
+    private fun readingNote(text: String) {
+        val p = act
+        if (p.readOnly) { p.flash("Nur lesen: hier kommt nichts dazu"); return }
+        if (p.view.insertText(text)) p.flash("In den Notizen") else p.flash("Keine Seite im Blick")
+    }
+
     /** The page's link into the notes: a card (pkg2 Q), with cards off its title and address as text. */
     private fun linkToNotes(w: WebPane) = webLinkIn(w.url)
 
@@ -1291,6 +1299,8 @@ class NotebookActivity : ComponentActivity() {
                             }
                         }
                     }
+                    // pkg2 R: the book (and "Aa" on the reader page) before ★ (WebReader.kt).
+                    ReaderButtons(w)
                     // ★ at the address's end: red while the page is a bookmark.
                     WebStar(w)
                 }
@@ -1526,6 +1536,11 @@ class NotebookActivity : ComponentActivity() {
                                 Switch(on)
                             }
                         }
+                        // pkg2 R: Vorlesen, Seite übersetzen (WebReader.kt).
+                        if (w.reading.speaking != null) Item(Glyph.SPEAKER, "Vorlesen beenden") { webMore = false; w.reading.hush() }
+                        else Item(Glyph.SPEAKER, "Vorlesen") { webMore = false; w.reading.say(false) }
+                        if (w.reading.translating != null) Item(Glyph.TRANSLATE, "Original zeigen") { webMore = false; w.reading.original() }
+                        else Item(Glyph.TRANSLATE, "Seite übersetzen") { webMore = false; w.reading.translatePage() }
                         MenuDividerLine()
                         Item(Glyph.SETTINGS, "Browser-Einstellungen") {
                             webMore = false
@@ -1873,6 +1888,8 @@ class NotebookActivity : ComponentActivity() {
                             // Marking: how, the colour, clear, end — floating over the page's bottom (it keeps its size).
                             if (w.marking != null) MarkStrip(w.markKind, w.markColour, "Markierungen dieser Seite löschen", Modifier.align(Alignment.BottomCenter).padding(bottom = 20.dp).widthIn(max = 448.dp),
                                 { w.markLook(kind = it) }, { w.markLook(colour = it) }, { w.clearMarks() }) { w.mark(false) }
+                            // pkg2 R: reading aloud's strip, the lookup's card, a translation's chip (WebReader.kt).
+                            ReadingLayer(w, r, w.marking != null, insertNote = { n -> readingNote(n) }) { u -> if (w.newTab(u) == null) act.flash("Höchstens ${WebPane.MAX_TABS} Tabs") }
                         }
                     }
                 }

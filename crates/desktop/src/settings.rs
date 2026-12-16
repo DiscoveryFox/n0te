@@ -151,6 +151,15 @@ pub struct Settings {
     pub web_mark_snap: bool,
     /// "Markierungen merken": a page's marks come back when it is opened again (this device).
     pub web_mark_keep: bool,
+    // pkg2 R: the reader view, reading aloud, looking up
+    /// How the reader page looks (core `reader::Look::key`).
+    pub web_reader_look: String,
+    /// How fast "Vorlesen" reads (core `speech::SPEEDS`) and the voice picked ("": the
+    /// language's own).
+    pub web_say_speed: f32,
+    pub web_say_voice: String,
+    /// "Nachschlagen" asks Wikipedia and Wiktionary (on: only when tapped).
+    pub web_lookup: bool,
 }
 
 /// How far a jump zooms in unless set otherwise ([`Settings::jump_zoom`]).
@@ -252,6 +261,10 @@ impl Default for Settings {
             web_block_off: Vec::new(),
             web_mark_snap: true,
             web_mark_keep: true,
+            web_reader_look: n0te_core::reader::Look::default().key(),
+            web_say_speed: 1.0,
+            web_say_voice: String::new(),
+            web_lookup: true,
         }
     }
 }
@@ -359,6 +372,11 @@ impl Settings {
                 "web_block_off" => s.web_block_off = n0te_core::blocker::off_parse(v),
                 "web_mark_snap" => s.web_mark_snap = v != "0",
                 "web_mark_keep" => s.web_mark_keep = v != "0",
+                // pkg2 R
+                "web_reader_look" => s.web_reader_look = n0te_core::reader::Look::parse(v).key(),
+                "web_say_speed" => s.web_say_speed = n0te_core::speech::speed(v.parse().unwrap_or(1.0)),
+                "web_say_voice" => s.web_say_voice = v.chars().filter(|c| !c.is_control()).take(100).collect(),
+                "web_lookup" => s.web_lookup = v != "0",
                 _ => {}
             }
         }
@@ -479,6 +497,13 @@ impl Settings {
             n0te_core::blocker::off_text(&self.web_block_off),
             u8::from(self.web_mark_snap),
             u8::from(self.web_mark_keep),
+        ) + &format!(
+            // pkg2 R
+            "web_reader_look={}\nweb_say_speed={}\nweb_say_voice={}\nweb_lookup={}\n",
+            n0te_core::reader::Look::parse(&self.web_reader_look).key(),
+            n0te_core::speech::speed(self.web_say_speed),
+            self.web_say_voice.replace(['\n', '\r'], ""),
+            u8::from(self.web_lookup),
         )
     }
 
@@ -652,6 +677,17 @@ mod tests {
         let both = Settings::parse(&format!("web_recent=https://old.de\n{}", s.text()));
         assert_eq!(both.web_history, s.web_history);
         assert_eq!(Settings::parse("web_engine=altavista\nweb_home=javascript:x\n").web_start(), "https://www.google.com/");
+    }
+
+    // pkg2 R
+    #[test]
+    fn the_reading_settings_survive_a_save() {
+        let d = Settings::default();
+        assert!(d.web_lookup && d.web_say_speed == 1.0 && d.web_say_voice.is_empty() && d.web_reader_look == "4 serif normal auto");
+        let s = Settings { web_reader_look: "6 sans wide sepia".into(), web_say_speed: 1.5, web_say_voice: "Anna".into(), web_lookup: false, ..Settings::default() };
+        assert_eq!(Settings::parse(&s.text()), s);
+        let odd = Settings::parse("web_reader_look=99 comic\nweb_say_speed=7\nweb_say_voice=A\u{7}B\n");
+        assert_eq!((odd.web_reader_look.as_str(), odd.web_say_speed, odd.web_say_voice.as_str()), ("8 serif normal auto", 2.0, "AB"));
     }
 
     #[test]

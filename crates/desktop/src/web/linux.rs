@@ -738,7 +738,46 @@ fn command(id: u64, c: Command) {
             Command::Shot(answer) => notes::shot(&v, answer),
             Command::Cookies(url, answer) => notes::cookies(&v, &url, answer),
             Command::Files(paths) => answer_chooser(&v, paths),
+            // pkg2 R: the reader page; speaking needs no gesture here.
+            Command::Html(html, base) => reading::load_html(&v, &html, &base),
+            Command::Speak(js) => {
+                let js = CString::new(js).unwrap_or_default();
+                (a.webkit_web_view_evaluate_javascript)(v.wv, js.as_ptr(), -1, c"n0te".as_ptr(), std::ptr::null(), std::ptr::null_mut(), on_script, std::ptr::null_mut());
+            }
         }
+    }
+}
+
+/// pkg2 R: the reader page (web/reading.rs), with `webkit_web_view_load_html` found when first
+/// needed (every WebKitGTK 2.x has it; without it the reader page simply doesn't come).
+mod reading {
+    use super::*;
+
+    type LoadHtml = unsafe extern "C" fn(P, *const c_char, *const c_char);
+    static LOAD_HTML: OnceLock<Option<LoadHtml>> = OnceLock::new();
+
+    fn load_html_fn() -> Option<LoadHtml> {
+        *LOAD_HTML.get_or_init(|| {
+            let name = CString::new(LIBRARY).ok()?;
+            // SAFETY: the library is loaded already (NOLOAD: the same handle, no second copy).
+            let lib = unsafe { libc::dlopen(name.as_ptr(), libc::RTLD_NOW | libc::RTLD_NOLOAD) };
+            if lib.is_null() {
+                return None;
+            }
+            // SAFETY: dlsym on a live handle.
+            let p = unsafe { libc::dlsym(lib, c"webkit_web_view_load_html".as_ptr()) };
+            // SAFETY: the symbol is that function (pointer size).
+            (!p.is_null()).then(|| unsafe { std::mem::transmute::<P, LoadHtml>(p) })
+        })
+    }
+
+    /// Loads `html` as the page, its base `base` (a web address, else none).
+    pub(super) fn load_html(v: &View, html: &str, base: &str) {
+        let Some(f) = load_html_fn() else { return };
+        let html = CString::new(html.replace('\0', "")).unwrap_or_default();
+        let base = CString::new(if webshare::is_web(base) { base } else { "" }).unwrap_or_default();
+        // SAFETY: GTK thread, a live view; WebKit copies both strings.
+        unsafe { f(v.wv, html.as_ptr(), if base.as_bytes().is_empty() { std::ptr::null() } else { base.as_ptr() }) };
     }
 }
 
@@ -1299,6 +1338,7 @@ fn refresh(id: u64) {
         changed = true;
     }
     if (s.progress - progress).abs() > 0.01 || s.loading != loading || s.can_back != back || s.can_forward != forward {
+        s.finished += u64::from(s.loading && !loading);
         s.progress = progress;
         s.loading = loading;
         s.can_back = back;

@@ -228,6 +228,15 @@ fn command(id: u64, c: Command) {
                 Command::Run(js) => {
                     run(&v.wk, &js);
                 }
+                // pkg2 R: the reader page from text, its base the article's address; speaking
+                // (evaluateJavaScript counts as the person's gesture).
+                Command::Html(html, base) => {
+                    let url = NSURL::URLWithString(&NSString::from_str(&base)).filter(|_| n0te_core::webshare::is_web(&base));
+                    let _: *mut AnyObject = msg_send![&*v.wk, loadHTMLString: &*NSString::from_str(&html), baseURL: url.as_deref()];
+                }
+                Command::Speak(js) => {
+                    run(&v.wk, &js);
+                }
             }
         }
         None
@@ -496,6 +505,7 @@ fn refresh(id: u64, wk: &AnyObject) {
             }
             s.title = title;
             s.progress = progress;
+            s.finished += u64::from(s.loading && !loading);
             s.loading = loading;
             s.can_back = back;
             s.can_forward = forward;

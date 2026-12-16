@@ -690,6 +690,7 @@ fn progress(id: u64, p: f32, loading: bool) {
     let Some(v) = view(id) else { return };
     let mut s = lock(&v.shared);
     if s.loading != loading || (s.progress - p).abs() > 0.01 {
+        s.finished += u64::from(s.loading && !loading);
         s.loading = loading;
         s.progress = p;
         drop(s);
@@ -820,6 +821,16 @@ fn command(id: u64, c: Command) {
                 if node != 0 && !files.is_empty() {
                     cdp(&web, "DOM.setFileInputFiles", &serde_json::json!({ "files": files, "backendNodeId": node }).to_string());
                 }
+            }
+            // pkg2 R: the reader page from text (its <base> makes addresses whole; at most 2 MB,
+            // which core's reader page stays under).
+            Command::Html(html, _base) => {
+                let _ = web.NavigateToString(&HSTRING::from(html));
+            }
+            // Chromium speaks only after a gesture: the DevTools protocol's run as one.
+            Command::Speak(js) => {
+                let params = serde_json::json!({ "expression": js, "userGesture": true }).to_string();
+                cdp(&web, "Runtime.evaluate", &params);
             }
         }
     }

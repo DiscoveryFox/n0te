@@ -97,6 +97,19 @@ and EasyPrivacy from easylist.to, EasyList Cookie from secure.fanboy.co.nz; GPL-
 3.0) while the blocker is on. n0te's own small built-in list of hosts and consent boxes is
 n0te's.
 
+## Reader view
+
+The browser's reader view ("Leseansicht", on every device) runs Mozilla's
+[Readability](https://github.com/mozilla/readability) 0.6.0 inside the web page: `Readability.js`
+and `Readability-readerable.js` from the npm package `@mozilla/readability` 0.6.0 (its
+integrity hash checked), unmodified, in `crates/core/assets/readability` and compiled into
+n0te. Apache License 2.0, Copyright (c) 2010 Arc90 Inc; the license note is next to the files
+(`LICENSE.md`, in `licenses/web` of the Windows packages), the full text at
+https://www.apache.org/licenses/LICENSE-2.0.
+
+"Nachschlagen" ships no dictionary: when tapped, the device asks Wikipedia and Wiktionary
+directly; what they answer (CC BY-SA) is shown and put into notes with its source.
+
 ## Android app libraries
 
 | Library | License |
@@ -104,7 +117,7 @@ n0te's.
 | AndroidX (core-ktx, activity-compose, graphics-core, input-motionprediction, webkit) and Jetpack Compose (ui, material3) | Apache License 2.0 |
 | Kotlin standard library, kotlinx.coroutines | Apache License 2.0 |
 | JNA 5.19.1 (`net.java.dev.jna:jna`) | Apache License 2.0 (dual-licensed with LGPL-2.1-or-later; used under Apache-2.0) |
-| Google code scanner (`com.google.android.gms:play-services-code-scanner`), ML Kit digital ink recognition (`com.google.mlkit:digital-ink-recognition`) and ML Kit text recognition (`com.google.android.gms:play-services-mlkit-text-recognition`) | [ML Kit Terms of Service](https://developers.google.com/ml-kit/terms), [Android SDK License](https://developer.android.com/studio/terms) (Google Play services) |
+| Google code scanner (`com.google.android.gms:play-services-code-scanner`), ML Kit digital ink recognition (`com.google.mlkit:digital-ink-recognition`), ML Kit text recognition (`com.google.android.gms:play-services-mlkit-text-recognition`) and ML Kit translation (`com.google.mlkit:translate`; its language packs are downloaded from Google when asked) | [ML Kit Terms of Service](https://developers.google.com/ml-kit/terms), [Android SDK License](https://developer.android.com/studio/terms) (Google Play services) |
 | Chaquopy 17.2 runtime (`com.chaquo.python`, video downloads) | MIT License (Python and its libraries: see Video downloads) |
 | JLaTeXMath for Android (`ru.noties:jlatexmath-android` 0.2.0) | GNU General Public License v2 (as its Maven POM states; upstream [JLaTeXMath](https://github.com/opencollab/jlatexmath) is GPL-2.0-or-later with a linking exception) |
 

@@ -80,11 +80,17 @@ pub enum Glyph {
     WebPage,
     /// A private tab (pkg2 T): a hat and glasses.
     Private,
+    // pkg2 R: the reader view, reading aloud, translating
+    Book,
+    Speaker,
+    Translate,
+    Play,
+    Pause,
 }
 
 impl Glyph {
     /// Every glyph, in the Android app's order.
-    pub const ALL: [Glyph; 74] = [
+    pub const ALL: [Glyph; 79] = [
         Glyph::Bucket,
         Glyph::Loupe,
         Glyph::ArrowLeft,
@@ -159,6 +165,11 @@ impl Glyph {
         Glyph::Cast,
         Glyph::WebPage,
         Glyph::Private,
+        Glyph::Book,
+        Glyph::Speaker,
+        Glyph::Translate,
+        Glyph::Play,
+        Glyph::Pause,
     ];
 
     /// The Android name (`ARROW_LEFT`).
@@ -370,6 +381,26 @@ impl Glyph {
                 Circle { cx: 16.5, cy: 16.5, r: 3.0, fill: false },
                 l(&[10.5, 16.0, 13.5, 16.0]),
             ],
+            // pkg2 R. The reader view: an open book.
+            Glyph::Book => vec![l(&[12.0, 6.5, 9.0, 5.0, 3.0, 5.0, 3.0, 18.0, 9.0, 18.0, 12.0, 19.5]), l(&[12.0, 6.5, 15.0, 5.0, 21.0, 5.0, 21.0, 18.0, 15.0, 18.0, 12.0, 19.5]), l(&[12.0, 6.5, 12.0, 19.5])],
+            // Reading aloud: a speaker with two waves.
+            Glyph::Speaker => vec![
+                l(&[3.5, 9.5, 7.5, 9.5, 12.5, 5.0, 12.5, 19.0, 7.5, 14.5, 3.5, 14.5, 3.5, 9.5]),
+                Arc { x: 12.0, y: 8.5, w: 7.0, h: 7.0, start: -50.0, sweep: 100.0 },
+                Arc { x: 9.0, y: 5.5, w: 13.0, h: 13.0, start: -50.0, sweep: 100.0 },
+            ],
+            // Translating: a "文" and an "A".
+            Glyph::Translate => vec![
+                l(&[6.5, 2.5, 6.5, 4.5]),
+                l(&[2.5, 4.5, 10.5, 4.5]),
+                l(&[4.0, 7.0, 10.0, 14.5]),
+                l(&[9.0, 7.0, 3.0, 14.5]),
+                l(&[12.5, 21.0, 16.75, 10.0, 21.0, 21.0]),
+                l(&[14.0, 17.5, 19.5, 17.5]),
+            ],
+            // Reading aloud goes on / waits.
+            Glyph::Play => vec![l(&[8.0, 5.0, 19.0, 12.0, 8.0, 19.0, 8.0, 5.0])],
+            Glyph::Pause => vec![l(&[9.0, 5.5, 9.0, 18.5]), l(&[15.0, 5.5, 15.0, 18.5])],
             // A picture: a frame with hills and the sun.
             Glyph::Picture => vec![l(&[3.5, 5.5, 20.5, 5.5, 20.5, 18.5, 3.5, 18.5, 3.5, 5.5]), l(&[3.5, 16.5, 9.0, 11.0, 13.0, 15.0, 15.5, 12.5, 20.5, 17.0]), Circle { cx: 15.5, cy: 9.2, r: 1.6, fill: false }],
             // Swap the two panes: an arrow each way.
@@ -465,7 +496,7 @@ mod tests {
             let svg = g.svg();
             assert!(svg.starts_with("<svg") && svg.ends_with("</svg>") && !svg.contains("NaN"), "{g:?}");
         }
-        assert_eq!(names.len(), 74);
+        assert_eq!(names.len(), 79);
         assert_eq!(Glyph::ArrowLeft.name(), "ARROW_LEFT");
         assert_eq!(Glyph::Pdf.name(), "PDF");
     }
