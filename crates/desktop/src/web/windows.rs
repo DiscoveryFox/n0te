@@ -635,6 +635,7 @@ fn progress(id: u64, p: f32, loading: bool) {
     let Some(v) = view(id) else { return };
     let mut s = lock(&v.shared);
     if s.loading != loading || (s.progress - p).abs() > 0.01 {
+        s.loads += u64::from(s.loading && !loading);
         s.loading = loading;
         s.progress = p;
         drop(s);
@@ -757,6 +758,16 @@ fn command(id: u64, c: Command) {
             Command::Script(js, answer) => notes_script(&web, &js, answer),
             Command::Shot(answer) => notes_shot(&web, answer),
             Command::Cookies(url, answer) => notes_cookies(&web, &url, answer),
+            // pkg2 R: the reader page from text (its <base> makes addresses whole; at most 2 MB,
+            // which core's reader page stays under).
+            Command::Html(html, _base) => {
+                let _ = web.NavigateToString(&HSTRING::from(html));
+            }
+            // Chromium speaks only after a gesture: the DevTools protocol's run as one.
+            Command::Speak(js) => {
+                let params = serde_json::json!({ "expression": js, "userGesture": true }).to_string();
+                cdp(&web, "Runtime.evaluate", &params);
+            }
         }
     }
 }

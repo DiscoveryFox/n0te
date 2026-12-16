@@ -30,6 +30,7 @@
 
 pub mod into;
 pub mod pane;
+pub mod reading;
 
 #[cfg(target_os = "linux")]
 mod linux;
@@ -158,6 +159,8 @@ pub struct State {
     /// "Auf der Seite suchen": the match shown and how many there are (1-based; (0, 0): none),
     /// as the engine last answered (None: no search yet).
     pub find: Option<(u32, u32)>,
+    /// pkg2 R: how many loads finished so far (the reader view asks a page after each).
+    pub loads: u64,
 }
 
 pub(crate) type Shared = Arc<Mutex<State>>;
@@ -205,6 +208,13 @@ pub(crate) enum Command {
     /// The page's cookies for an address as a `Cookie` header ("": none, or none to be had).
     #[cfg_attr(target_os = "ios", allow(dead_code))]
     Cookies(String, Answer<String>),
+    // pkg2 R (reading.rs)
+    /// n0te's own page from text (the reader page: no scripts, core `reader::page`), its
+    /// relative addresses read against `base` (a web page's address).
+    Html(String, String),
+    /// One of n0te's own scripts that may speak (`speechSynthesis`): run as the person's own
+    /// gesture where the engine asks for one (WebView2), else as [`Command::Run`].
+    Speak(String),
 }
 
 /// Where an engine answers one of n0te's own questions ([`Command::Script`] …).
@@ -266,6 +276,8 @@ pub struct WebView {
     zoom: Mutex<(String, u32)>,
     /// The desktop version was asked for (this tab).
     desktop: AtomicBool,
+    /// pkg2 R: the reader view of this tab's page (reading.rs).
+    reading: Mutex<reading::Page>,
 }
 
 /// A press, a release, a key or text: what makes a page's request the person's own.
@@ -348,6 +360,7 @@ impl WebView {
             guest_pressed: AtomicBool::new(false),
             zoom: Mutex::new((String::new(), 100)),
             desktop: AtomicBool::new(false),
+            reading: Mutex::new(reading::Page::default()),
         })
     }
 

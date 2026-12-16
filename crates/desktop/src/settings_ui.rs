@@ -714,6 +714,10 @@ fn browser(app: &App) -> Vec<Element<'_, Message>> {
         ),
         card(tr("Daten"), Some(tr("Lesezeichen und Zoom bleiben")), data),
     ]
+    .into_iter()
+    // pkg2 R: Leseansicht, Vorlesen, Nachschlagen, Übersetzen.
+    .chain(crate::web::reading::settings_cards(app))
+    .collect()
 }
 
 /// "Verlauf löschen?" / "Cookies & Anmeldungen löschen?" before it goes.

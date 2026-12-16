@@ -992,10 +992,10 @@ fn css(p: &Paper, head_font: bool) -> String {
     let font = if head_font { "@font-face{font-family:'n0te-head';src:url(data:font/ttf;base64,HEADFONT) format('truetype');font-weight:400 700;font-display:swap}" } else { "" };
     format!(
         "{font}\
-html{{--bg:{bg};--ink:{ink};--muted:{muted};--link:{link};--rule:{rule};--code:rgba(127,127,127,.12);--measure:40em;background:var(--bg);color:var(--ink);font-size:var(--size,18px);-webkit-text-size-adjust:100%;text-size-adjust:100%}}\
-html[data-theme=light]{{--bg:#fbfbf8;--ink:#1d1d1f;--muted:#6c6c70;--link:#0b57d0;--rule:#dedcd6}}\
-html[data-theme=sepia]{{--bg:#f4ecd8;--ink:#433422;--muted:#7d6b54;--link:#8a4b14;--rule:#dccfb0}}\
-html[data-theme=dark]{{--bg:#1b1b1d;--ink:#e7e6e1;--muted:#9c9ba0;--link:#8ab4ff;--rule:#38383b;--code:rgba(255,255,255,.08)}}\
+html{{--bg:{bg};--ink:{ink};--muted:{muted};--link:{link};--rule:{rule};--code:rgba(127,127,127,.12);--measure:40em;color-scheme:{scheme};background:var(--bg);color:var(--ink);font-size:var(--size,18px);-webkit-text-size-adjust:100%;text-size-adjust:100%}}\
+html[data-theme=light]{{--bg:#fbfbf8;--ink:#1d1d1f;--muted:#6c6c70;--link:#0b57d0;--rule:#dedcd6;color-scheme:only light}}\
+html[data-theme=sepia]{{--bg:#f4ecd8;--ink:#433422;--muted:#7d6b54;--link:#8a4b14;--rule:#dccfb0;color-scheme:only light}}\
+html[data-theme=dark]{{--bg:#1b1b1d;--ink:#e7e6e1;--muted:#9c9ba0;--link:#8ab4ff;--rule:#38383b;--code:rgba(255,255,255,.08);color-scheme:dark}}\
 html[data-width=narrow]{{--measure:32em}}html[data-width=wide]{{--measure:52em}}\
 body{{margin:0;padding:44px 22px 96px;background:var(--bg);color:var(--ink)}}\
 main{{max-width:var(--measure);margin:0 auto}}\
@@ -1027,6 +1027,8 @@ html[data-font=sans] .n0te-body,html[data-font=sans] .n0te-meta,html[data-font=s
         muted = hex(muted),
         link = hex(link),
         rule = hex(rule),
+        // (Its own colours: no engine darkens or lightens them.)
+        scheme = if p.dark { "dark" } else { "only light" },
     )
 }
 

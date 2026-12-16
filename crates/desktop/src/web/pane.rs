@@ -98,6 +98,8 @@ pub struct Pane {
     marks_url: String,
     /// Where the page card is (window): the pen marks there (n0te Tablet).
     pub card: std::cell::Cell<Rectangle>,
+    /// pkg2 R: reader view, reading aloud, looking up (reading.rs).
+    pub reading: super::reading::State,
 }
 
 /// How the pane's pages come (Einstellungen › Browser; pkg B).
@@ -228,7 +230,8 @@ struct Shared<'a> {
 
 impl SharedPane for Shared<'_> {
     fn url(&self) -> String {
-        self.view.url()
+        // (The article's address while its reader page shows: pkg2 R.)
+        self.view.shown_url()
     }
     fn title(&self) -> String {
         self.view.title()
@@ -256,6 +259,7 @@ impl Drop for Pane {
         if let Some(mut s) = self.sharing.take() {
             s.sharer.stop();
         }
+        self.hush();
     }
 }
 
@@ -263,7 +267,7 @@ impl Pane {
     /// Opens `url` in a new page (cookies and logins kept in `data_dir`, None: kept nowhere).
     pub fn open(url: &str, data_dir: Option<std::path::PathBuf>) -> Pane {
         let opts = Options { data_dir: data_dir.clone(), width: 800, height: 700, scale: 0.0 };
-        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, edit_at: None, kept: String::new(), more: None, list: None, find: None, found_on: String::new(), prefs: Prefs::default(), starred: false, kept_title: String::new(), into: Default::default(), marking: None, mark_look: (MarkKind::Marker, webmark::COLOURS[0]), markers: webmark::Markers::default(), marks_url: url.trim().to_string(), card: std::cell::Cell::new(Rectangle::default()) }
+        Pane { view: WebView::open(url, &opts), asked: url.trim().to_string(), tabs: Vec::new(), at: 0, data_dir, slot: 1, tools: None, snip: false, handed: None, sharing: None, asking: false, invites: Vec::new(), asks: std::collections::VecDeque::new(), loaded_at: None, typist: None, badge: None, pressed_by: None, editing: None, edit_at: None, kept: String::new(), more: None, list: None, find: None, found_on: String::new(), prefs: Prefs::default(), starred: false, kept_title: String::new(), into: Default::default(), marking: None, mark_look: (MarkKind::Marker, webmark::COLOURS[0]), markers: webmark::Markers::default(), marks_url: url.trim().to_string(), card: std::cell::Cell::new(Rectangle::default()), reading: Default::default() }
     }
 
     /// The pane with `prefs` (its page and every new tab follow them).
@@ -449,7 +453,8 @@ impl Pane {
 
     /// The page's address now (what was asked for while there is no page).
     pub fn url(&self) -> String {
-        self.view.as_ref().map(|v| v.url()).unwrap_or_else(|_| self.asked.clone())
+        // (The article's address while its reader page shows: pkg2 R.)
+        self.view.as_ref().map(|v| v.shown_url()).unwrap_or_else(|_| self.asked.clone())
     }
 
     /// How far the address field has grown over the bar: 0 among the controls, 1 the whole bar
@@ -561,6 +566,8 @@ pub enum Msg {
     ClearMarks,
     /// The mouse (or the pen) marking at a point of the page (page px).
     Draw(Phase, f32, f32),
+    /// pkg2 R: reader view, reading aloud, looking up (reading.rs).
+    Read(super::reading::Msg),
 }
 
 /// The browser's shortcuts while the page has the keyboard (Ctrl+L, Ctrl+T …).
@@ -579,6 +586,8 @@ pub enum Shortcut {
     ZoomIn,
     ZoomOut,
     ZoomReset,
+    /// pkg2 R: Ctrl+Alt+R, the reader view.
+    Reader,
 }
 
 impl Msg {
@@ -605,6 +614,7 @@ pub fn shortcut(key: &IKey, m: keyboard::Modifiers) -> Option<Shortcut> {
         IKey::Named(Named::F5) => Shortcut::Reload,
         IKey::Named(Named::ArrowLeft) if m.alt() && !cmd => Shortcut::Back,
         IKey::Named(Named::ArrowRight) if m.alt() && !cmd => Shortcut::Forward,
+        IKey::Character(c) if m.control() && m.alt() && c.eq_ignore_ascii_case("r") => Shortcut::Reader,
         IKey::Character(c) if cmd && !m.alt() => match c.to_lowercase().as_str() {
             "l" => Shortcut::Address,
             "t" => Shortcut::NewTab,
@@ -645,6 +655,11 @@ pub fn subscription(app: &App) -> iced::Subscription<Message> {
     let ticks = || iced::Subscription::run(share_ticks).map(|_| wm(Msg::Tick));
     let Some(p) = &s.web else { return if tail { ticks() } else { iced::Subscription::none() } };
     let news = super::subscription().map(|_| wm(Msg::Changed));
+    // pkg2 R: reading aloud looks whether its sentence is done.
+    let news = match super::reading::subscription(p) {
+        Some(say) => iced::Subscription::batch([news, say]),
+        None => news,
+    };
     match p.sharing.is_some() || tail {
         true => iced::Subscription::batch([news, ticks()]),
         false => news,
@@ -720,6 +735,11 @@ pub fn view<'a>(app: &'a App, p: &'a Pane) -> Element<'a, Message> {
     // The bookmarks or the history (⋮), over the page.
     let card = match list_panel(app, p) {
         Some(list) => stack![card, list].into(),
+        None => card,
+    };
+    // pkg2 R: reading aloud's strip, the selection's chip, the lookup's card.
+    let card = match super::reading::overlay(p) {
+        Some(o) => stack![card, o].into(),
         None => card,
     };
     column![
@@ -980,7 +1000,8 @@ fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>, badge: Op
             ]
             .spacing(7)
             .align_y(Alignment::Center);
-            let shown = button(container(shown).padding(Padding { top: 0.0, right: 40.0, bottom: 0.0, left: 12.0 }).center_y(38).clip(true))
+            let extra = super::reading::address_buttons(p).map_or(0.0, |(_, w)| w);
+            let shown = button(container(shown).padding(Padding { top: 0.0, right: 40.0 + extra, bottom: 0.0, left: 12.0 }).center_y(38).clip(true))
                 .padding(0)
                 .width(Length::Fill)
                 .on_press(wm(Msg::Edit(true)))
@@ -1003,6 +1024,11 @@ fn bar<'a>(p: &'a Pane, s: Option<&super::State>, share: Option<bool>, badge: Op
                 .id(id("star")),
                 if p.starred { tr("Lesezeichen entfernen") } else { tr("Lesezeichen") },
             );
+            // pkg2 R: the book (and "Aa") before ★ when the page has an article.
+            let star: Element<'a, Message> = match super::reading::address_buttons(p) {
+                Some((b, _)) => row![b, star].spacing(2).align_y(Alignment::Center).into(),
+                None => star,
+            };
             let shown = stack![shown, container(star).padding(Padding { top: 0.0, right: 4.0, bottom: 0.0, left: 0.0 }).width(Length::Fill).height(38).align_x(Alignment::End).align_y(Alignment::Center)];
             widgets::tip(container(shown).padding([0, 4]).width(Length::Fill).id(id("address")), tr("Adresse oder Suche eingeben"))
         }
@@ -1106,6 +1132,10 @@ pub fn layer<'a>(p: &'a Pane) -> Element<'a, Message> {
         );
         return stack![widgets::dismiss(wm(Msg::Badge(None))), widgets::popup(at, opaque(menu))].into();
     }
+    // pkg2 R: "Aa", the voices.
+    if let Some(l) = super::reading::layer(p) {
+        return l;
+    }
     // ⋮: bookmarks, history, find, zoom, the desktop version, the browser's settings (pkg B).
     if let Some(at) = p.more {
         return stack![widgets::dismiss(wm(Msg::More(None))), widgets::popup(at, opaque(more_menu(p)))].into();
@@ -1162,6 +1192,8 @@ fn more_menu<'a>(p: &'a Pane) -> Element<'a, Message> {
     {
         items.push(container(ui::switch_row(tr("Desktop-Version"), Some(tr("Diese Seite wie auf einem Computer")), v.desktop(), wm(Msg::Desktop))).id(id("more-desktop")).into());
     }
+    // pkg2 R: Vorlesen, Seite übersetzen.
+    items.extend(super::reading::more_items(p));
     items.push(ui::divider());
     items.push(item(Glyph::Settings, tr("Browser-Einstellungen"), Msg::Settings, "more-settings"));
     ui::menu(300.0, items)
@@ -1322,6 +1354,8 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
                 self.set_focus(st, true);
                 let (x, y) = Self::at(b, pos);
                 st.pressed = Some(button);
+                // pkg2 R: the selection's chip goes (and is asked for again on release).
+                shell.publish(wm(Msg::Read(super::reading::Msg::Pressed)));
                 send(WebInput::Pointer { phase: Phase::Down, x, y, button, mods: held });
                 shell.capture_event();
             }
@@ -1332,6 +1366,9 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
                     let pos = cursor.position().unwrap_or(b.position());
                     let (x, y) = Self::at(b, pos);
                     send(WebInput::Pointer { phase: Phase::Up, x, y, button, mods: held });
+                    if button == Button::Left {
+                        shell.publish(wm(Msg::Read(super::reading::Msg::Released)));
+                    }
                     shell.capture_event();
                 }
             }
@@ -1752,9 +1789,14 @@ impl App {
     pub(crate) fn on_web(&mut self, m: Msg) -> Task<Message> {
         // Einstellungen › Browser's things (pkg B) apart; then the pane follows the page shown
         // (its history, zoom, search, ★, the tabs to bring back).
-        let task = if m.browser() { self.on_browser(m) } else { self.web_message(m) };
+        let task = match m {
+            Msg::Read(r) => self.on_reading(r),
+            m if m.browser() => self.on_browser(m),
+            m => self.web_message(m),
+        };
         self.browser_follow();
-        task
+        // pkg2 R: a loaded page is asked whether it has an article.
+        Task::batch([task, self.reading_follow()])
     }
 
     fn web_message(&mut self, m: Msg) -> Task<Message> {
@@ -1787,6 +1829,7 @@ impl App {
         match m {
             Msg::Start | Msg::Into(_) => {}
             Msg::Start => {}
+            Msg::Read(_) => {}
             // (Einstellungen › Browser's own: App::on_browser.)
             Msg::More(_) | Msg::Star | Msg::List(_) | Msg::ListTyped(_) | Msg::Unstar(_) | Msg::Forget(_) | Msg::Find(_) | Msg::FindTyped(_) | Msg::FindNext(_) | Msg::Zoom(_) | Msg::Desktop | Msg::Settings | Msg::Shortcut(_) => {}
             Msg::Edit(true) => {
@@ -2152,7 +2195,7 @@ impl App {
             if !host.is_empty() && v.zoom().0 != host {
                 v.set_zoom(&host, browser::zoom_of(&self.settings.web_zoom, &url));
             }
-            p.starred = browser::is_bookmark(&self.settings.web_bookmarks, &url);
+            p.starred = browser::is_bookmark(&self.settings.web_bookmarks, &v.shown_url());
         }
         // The tabs to bring back (kept only when they changed).
         if restore {
@@ -2192,6 +2235,7 @@ impl App {
                 Shortcut::ZoomIn => Msg::Zoom(Some(true)),
                 Shortcut::ZoomOut => Msg::Zoom(Some(false)),
                 Shortcut::ZoomReset => Msg::Zoom(None),
+                Shortcut::Reader => Msg::Read(super::reading::Msg::Toggle),
             };
             return self.on_web(m);
         }
@@ -2305,7 +2349,7 @@ impl App {
     }
 
     /// `note` as a text box on the page in the middle of the view; false if there is none.
-    fn put_text(&mut self, note: &str) -> bool {
+    pub(crate) fn put_text(&mut self, note: &str) -> bool {
         let Some(o) = self.pane() else { return false };
         let c = o.camera;
         let (cx, cy) = (c.x + c.viewport.width / c.zoom / 2.0, c.y + c.viewport.height / c.zoom / 2.0);
