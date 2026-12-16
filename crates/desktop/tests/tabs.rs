@@ -296,3 +296,16 @@ fn a_file_field_gets_the_notebooks_pages_as_a_pdf() {
     assert!(page_of(&h).wait_until(WAIT, |s| s.title.starts_with(&format!("got:{title}:%PDF-"))), "{:?}", page_of(&h).title());
     assert!(pane_of(&h).t.file.is_none());
 }
+
+#[test]
+fn the_tiles_the_notebook_tabs_the_sync_switches_and_downloads_survive_a_save() {
+    use n0te_desktop::settings::Settings;
+    let mut s = Settings { web_sync_history: false, ..Settings::default() };
+    assert!(s.web_sync_marks && Settings::default().web_sync_history, "both on by default");
+    n0te_core::quick::pin(&mut s.web_quick, "https://mathe.de/", "Mathe = Plattform", Scope::Folder("Schule/Mathe".into()), "Mathe", 5);
+    n0te_core::webtabs::set_tabs(&mut s.web_nb_tabs, "nb-1", &["https://buch.de/5".to_string()], Some(0), 6);
+    s.web_ledger.starred("https://a.de/", false, 7);
+    n0te_core::webfiles::downloaded(&mut s.web_downloads, n0te_core::webfiles::Download { name: "a=b.zip".into(), path: "/home/x/Downloads/a=b.zip".into(), url: "https://a.de/a.zip".into(), bytes: 3, at: 4 });
+    let back = Settings::parse(&s.text());
+    assert_eq!((back.web_quick.clone(), back.web_nb_tabs.clone(), back.web_ledger.clone(), back.web_sync_marks, back.web_sync_history, back.web_downloads.clone()), (s.web_quick, s.web_nb_tabs, s.web_ledger, true, false, s.web_downloads));
+}

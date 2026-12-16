@@ -6,8 +6,9 @@
 //!
 //! Uploads per engine: Linux answers WebKit's own file chooser request; Windows takes the file
 //! chooser over through DevTools (`Page.setInterceptFileChooserDialog`) and fills the field with
-//! `DOM.setFileInputFiles`; the iPad can't (its input is emulated: a file field never opens),
-//! so "Aus n0te" isn't offered there.
+//! `DOM.setFileInputFiles`; the iPad (input emulated: a file field never opens by itself) notes a
+//! press on a file field with n0te's own script and fills it with the file through `DataTransfer`
+//! (core `webfiles::UPLOAD_JS`; untested on a real iPad).
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

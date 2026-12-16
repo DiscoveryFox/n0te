@@ -566,6 +566,11 @@ impl App {
         }
         if restore {
             let general: Vec<usize> = (0..n).filter(|i| !tab_nb(p, *i) && !tab_private(p, *i)).collect();
+            // (No general tab left open: none come back either.)
+            if general.is_empty() && !self.settings.web_tabs.0.is_empty() {
+                self.settings.web_tabs = (Vec::new(), 0);
+                changed = true;
+            }
             if !general.is_empty() && general.iter().all(|i| kept(*i)) {
                 let urls: Vec<String> = general.iter().map(|i| url_of(*i)).collect();
                 let at = general.iter().position(|i| *i == p.at).unwrap_or(self.settings.web_tabs.1.min(urls.len() - 1));
