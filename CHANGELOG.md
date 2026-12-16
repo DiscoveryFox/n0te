@@ -83,7 +83,6 @@ the moment.
   blank cards.
 - n0te Tablet on Linux: the pen marks web pages (it arrives as a finger there; two fingers
   scroll).
-- Windows: Ctrl+click, the middle button and links that open a new window open exactly one tab.
 - iPad: PDFs and downloads from the browser keep the page's sign-in.
 
 ### Known issues
@@ -95,6 +94,9 @@ the moment.
 - Passwords: n0te Laptop/Tablet and the iPad can't fill them in from a password manager (copy
   and paste); the Android tablet's autofill works.
 - Windows: the mini player updates its picture only a few times a second.
+- Windows: new tabs from links (Ctrl+click, the middle button, links that open a new window)
+  are still not reliable, and Ctrl+Plus may not zoom right after searching on a page — ⋮ › Zoom
+  works.
 
 ## [0.50.1] - 2026-12-15
 
