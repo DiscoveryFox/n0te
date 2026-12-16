@@ -470,16 +470,8 @@ fn balanced(s: &str) -> bool {
         match c {
             '"' | '\'' => quote = Some(c),
             '[' | '(' => stack.push(c),
-            ']' => {
-                if stack.pop() != Some('[') {
-                    return false;
-                }
-            }
-            ')' => {
-                if stack.pop() != Some('(') {
-                    return false;
-                }
-            }
+            ']' if stack.pop() != Some('[') => return false,
+            ')' if stack.pop() != Some('(') => return false,
             _ => {}
         }
     }
@@ -826,7 +818,7 @@ mod tests {
     fn lists_are_downloaded_weekly_and_a_failing_server_rests() {
         let now = 1_765_800_000_000i64;
         assert!(due(None, now), "never downloaded");
-        let fresh = Meta { fetched: now - 3600_000, tried: now - 3600_000, ..Meta::default() };
+        let fresh = Meta { fetched: now - 3_600_000, tried: now - 3_600_000, ..Meta::default() };
         assert!(!due(Some(&fresh), now));
         let old = Meta { fetched: now - REFRESH_MS - 1, tried: now - REFRESH_MS - 1, ..Meta::default() };
         assert!(due(Some(&old), now));

@@ -179,9 +179,9 @@ fn a_marker_over_text_snaps_to_its_words_and_comes_back_after_a_reload() {
     assert_eq!(marks_shown(&v), (1, 1));
 
     // Reloaded: gone; brought back: both there.
+    let loads = v.state().loads;
     v.reload();
-    assert!(v.wait_until(WAIT, |s| s.loading));
-    assert!(v.wait_until(WAIT, |s| !s.loading));
+    assert!(v.wait_until(WAIT, |s| s.loads > loads && !s.loading), "loaded anew");
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(marks_shown(&v), (0, 0));
     let placed = v.restore_marks(vec![kept.clone(), ink.clone()])();
@@ -257,8 +257,9 @@ fn the_pane_keeps_a_pages_marks_brings_them_back_and_forgets_them() {
     until("the mark kept", || store.marks(&nb, &page).len() == 1);
     assert!(matches!(&store.marks(&nb, &page)[0], Kept::Text { q, .. } if q == "Licht"));
     // Loaded anew: the pane brings it back.
+    let loads = page_of(&h).state().loads;
     h.message(Message::Web(Msg::Reload));
-    assert!(page_of(&h).wait_until(WAIT, |s| s.loading));
+    assert!(page_of(&h).wait_until(WAIT, |s| s.loads > loads), "loaded anew");
     settle(&mut h, "text");
     until("the mark back", || marks_shown(page_of(&h)).0 == 1);
     // "Markierungen dieser Seite löschen": off the page and forgotten.
@@ -317,7 +318,7 @@ fn png(rgb: [u8; 3], w: u32, h: u32) -> Vec<u8> {
 
 /// How many pixels of the window are close to `rgb`.
 fn count(rgba: &[u8], rgb: [u8; 3]) -> usize {
-    rgba.chunks_exact(4).filter(|p| (0..3).all(|i| (p[i] as i32 - rgb[i] as i32).abs() < 40)).count()
+    rgba.as_chunks::<4>().0.iter().filter(|p| (0..3).all(|i| (p[i] as i32 - rgb[i] as i32).abs() < 40)).count()
 }
 
 #[test]

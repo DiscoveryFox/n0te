@@ -185,12 +185,12 @@ mod tests {
         assert_eq!(web_mark_ended(FfiWebMark::Draw { stroke: 4, kind: "pen".into(), colour: 1, points: vec![], done: false }), None);
         assert!(web_mark_finish_script(0, 4, true, true).ends_with(".finish(0,4,1,1)"));
         // Android's evaluateJavascript hands the answer over JSON-quoted.
-        let answer = serde_json::to_string(r#"{"t":"text","c":1,"q":"Licht","p":"","s":"","o":4}"#).unwrap();
+        let answer = r#""{\"t\":\"text\",\"c\":1,\"q\":\"Licht\",\"p\":\"\",\"s\":\"\",\"o\":4}""#.to_string();
         assert!(web_marks_keep(d.clone(), "nb".into(), "https://a.de/".into(), answer, 1));
         assert!(!web_marks_keep(d.clone(), "nb".into(), "https://a.de/".into(), "\"\"".into(), 2), "nothing to keep");
         assert_eq!(web_marks_kept(d.clone(), "nb".into(), "https://a.de/#x".into()), 1);
         assert!(web_marks_need_text(d.clone(), "nb".into(), "https://a.de/".into()));
-        let text = serde_json::to_string(&serde_json::to_string(&("n0te", "Das Licht")).unwrap()).unwrap();
+        let text = r#""[\"n0te\",\"Das Licht\"]""#.to_string();
         let js = web_marks_restore_script(d.clone(), "nb".into(), "https://a.de/".into(), Some(text));
         assert!(js.ends_with(r#".restore([{"t":"text","o":4,"n":5,"q":"Licht","c":1}])"#), "{}", &js[js.len() - 60..]);
         assert_eq!(web_marks_restore_script(d.clone(), "nb".into(), "https://a.de/".into(), None), "", "no text: nothing found");
