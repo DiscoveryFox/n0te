@@ -136,6 +136,13 @@ fn selected_text_goes_in_as_a_quote_with_its_source() {
     let url = serve();
     let (mut h, root) = notebook("quote");
     open_article(&mut h, &url);
+    // Nothing selected (a finger can't select here): held or right-clicked, the paragraph is offered.
+    h.message(Message::Web(Msg::Q(Q::Context(30.0, 20.0))));
+    h.events(&[]);
+    let what = split_of(&h).web.as_ref().unwrap().q.menu.clone().expect("the menu").1;
+    assert_eq!(what.paragraph.trim(), "Die Hypotenuse ist die längste Seite.");
+    assert!(h.bounds_of(pane::id("q-paragraph")).is_some(), "Absatz als Zitat in the menu");
+    h.message(Message::Web(Msg::Q(Q::CloseMenu)));
     // Select the paragraph; the mouse comes up: the chip "Ins Notizbuch" at its end.
     run(&h, "(function(){var s=getSelection();s.removeAllRanges();var r=document.createRange();r.selectNodeContents(document.getElementById('t'));s.addRange(r);return '1';})()");
     h.message(Message::Web(Msg::Q(Q::Released)));

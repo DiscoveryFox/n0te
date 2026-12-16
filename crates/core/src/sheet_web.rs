@@ -396,6 +396,7 @@ mod tests {
         // A picture and a text box as any other (what apps before sources see).
         assert_eq!(s.images().len(), 1);
         assert_eq!(s.text_boxes().iter().find(|t| t.id == q).unwrap().text, "> „Ein Satz.“");
+        assert_eq!(s.search("ein satz", 595.0).len(), 1, "a quote is found as text");
         // One step each: undo takes the quote with its source.
         assert!(s.undo().unwrap());
         assert!(s.undo().unwrap());

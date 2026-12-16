@@ -1662,6 +1662,7 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Text kopiert", "Text copied"),
     ("Zitat in den Notizen", "Quote in the notes"),
     ("Zitat ins Notizbuch", "Quote into the notebook"),
+    ("Absatz als Zitat ins Notizbuch", "Paragraph as a quote into the notebook"),
     ("Zu groß", "Too big"),
     // lead: the browser from "+", the address bar (0.49.2)
     ("Adresse oder Suche", "Address or search"),

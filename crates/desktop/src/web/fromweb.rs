@@ -74,11 +74,13 @@ pub struct What {
     pub image: Option<Img>,
     /// A link there (a web address).
     pub link: Option<String>,
+    /// The paragraph there (its text; for a quote without selecting, as by touch).
+    pub paragraph: String,
 }
 
 impl What {
     pub fn is_empty(&self) -> bool {
-        self.selection.trim().is_empty() && self.image.is_none() && self.link.is_none()
+        self.selection.trim().is_empty() && self.image.is_none() && self.link.is_none() && self.paragraph.trim().is_empty()
     }
 }
 
@@ -100,6 +102,7 @@ while(n&&n.nodeType===1){var g=n.tagName;
 if(!o.img&&g==='IMG'&&(n.currentSrc||n.src)){o.img=[(n.currentSrc||n.src).slice(0,8000000),n.naturalWidth,n.naturalHeight];}
 if(!o.img&&(g==='PICTURE')){var i=n.querySelector('img');if(i&&(i.currentSrc||i.src)){o.img=[(i.currentSrc||i.src).slice(0,8000000),i.naturalWidth,i.naturalHeight];}}
 if(!o.link&&(g==='A'||g==='AREA')&&n.href){o.link=String(n.href).slice(0,4096);}
+if(!o.para&&/^(P|LI|BLOCKQUOTE|H[1-6]|TD|TH|DD|DT|FIGCAPTION|PRE)$/.test(g)){o.para=(n.innerText||'').slice(0,20000);}
 n=n.parentElement;}}
 return JSON.stringify(o);})"#;
 
@@ -132,7 +135,8 @@ pub fn parse_what(json: &str) -> Option<What> {
         ok.then(|| Img { src, w: px(1), h: px(2) })
     });
     let link = v.get("link").and_then(|l| l.as_str()).and_then(websource::clean_url);
-    Some(What { selection, sel_end, image, link })
+    let paragraph: String = v.get("para").and_then(|t| t.as_str()).unwrap_or("").chars().take(websource::QUOTE_MAX * 2).collect();
+    Some(What { selection, sel_end, image, link, paragraph })
 }
 
 /// Draws the picture at (x, y) (page px of a view `vw` wide) into a canvas of the page and
@@ -311,6 +315,9 @@ pub fn items(w: &What, cards: bool) -> Vec<Item> {
     if !w.selection.trim().is_empty() {
         out.push(Item { glyph: Glyph::Text, title: tr("Zitat ins Notizbuch"), msg: Msg::Quote(w.selection.clone(), None), id: "q-quote" });
         out.push(Item { glyph: Glyph::Copy, title: tr("Text kopieren"), msg: Msg::CopyText(w.selection.clone()), id: "q-copy-text" });
+    } else if !w.paragraph.trim().is_empty() && w.image.is_none() {
+        // Nothing selected (a finger can't select here): the paragraph.
+        out.push(Item { glyph: Glyph::Text, title: tr("Absatz als Zitat ins Notizbuch"), msg: Msg::Quote(w.paragraph.clone(), None), id: "q-paragraph" });
     }
     if let Some(i) = &w.image {
         out.push(Item { glyph: Glyph::Picture, title: tr("Bild ins Notizbuch"), msg: Msg::Picture(i.clone(), None, None), id: "q-picture" });
@@ -530,6 +537,7 @@ impl App {
                     if !d.text {
                         w.selection.clear();
                     }
+                    w.paragraph.clear();
                     w
                 });
                 match w.filter(|w| !w.is_empty()) {

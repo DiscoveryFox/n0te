@@ -2641,7 +2641,7 @@ pub(crate) fn one_text_box(sheet: &Sheet, ids: &[String]) -> bool {
 /// around counted in for text boxes).
 pub(crate) fn object_at(sheet: &Sheet, x: f32, y: f32, tol: f32) -> Option<String> {
     let texts = sheet.text_boxes();
-    if let Some(t) = texts.iter().rev().find(|t| t.turned(t.height()).contains(x, y, tol)) {
+    if let Some(t) = texts.iter().rev().find(|t| t.turned(sheet.box_height(t)).contains(x, y, tol)) {
         return Some(t.id.clone());
     }
     let images = sheet.images();
@@ -2665,7 +2665,7 @@ fn selection_boxes(sheet: &Sheet, ids: &[String]) -> Vec<n0te_core::turn::Turned
     let want = |id: &str| ids.iter().any(|i| i == id);
     let mut out: Vec<Turned> = sheet.images().iter().filter(|i| want(&i.id)).map(|i| i.turned()).collect();
     out.extend(sheet.plots().iter().filter(|p| want(&p.id)).map(|p| p.turned()));
-    out.extend(sheet.text_boxes().iter().filter(|t| want(&t.id)).map(|t| t.turned(t.height())));
+    out.extend(sheet.text_boxes().iter().filter(|t| want(&t.id)).map(|t| t.turned(sheet.box_height(t))));
     out.extend(sheet.tapes().iter().filter(|t| want(&t.id)).map(|t| {
         let tp = t.tape;
         let len = tp.length();
@@ -2748,12 +2748,16 @@ impl App {
         }
         let pdf = self.pdf.clone();
         let Some(s) = self.tablet_sheet(nb, sheet) else { return Task::none() };
-        let mut strokes: Vec<(Vec<InkPoint>, Brush)> = s.plots().iter().flat_map(n0te_core::plot::render_turned).map(|(b, p)| (p, b)).collect();
+        // pkg2 Q: link cards as cards (their edge, picture, words), the lines under things from the web.
+        let parts = s.export_parts(placed.rect.width(), crate::settings::web_sources());
+        let cards: Vec<String> = s.cards().into_iter().map(|c| c.id).collect();
+        let mut strokes: Vec<(Vec<InkPoint>, Brush)> = parts.strokes.into_iter().map(|st| (st.points, st.brush)).collect();
+        strokes.extend(s.plots().iter().flat_map(n0te_core::plot::render_turned).map(|(b, p)| (p, b)));
         strokes.extend(s.strokes_in(Some(r)).into_iter().map(|st| (st.points, st.brush)));
-        let images: Vec<(n0te_core::turn::Turned, String)> = s.images().iter().filter(|i| i.turned().bounds().intersects(&r)).map(|i| (i.turned(), i.blob.clone())).collect();
+        let images: Vec<(n0te_core::turn::Turned, String)> = s.images().into_iter().chain(parts.images.into_iter().filter(|i| cards.contains(&i.id))).filter(|i| i.turned().bounds().intersects(&r)).map(|i| (i.turned(), i.blob.clone())).collect();
         let tapes: Vec<([f32; 8], u32)> = s.tapes().iter().map(|t| (t.tape.corners(), t.tape.color)).collect();
-        let texts: Vec<crate::snip::TextPiece> = s
-            .text_boxes_with_body(placed.rect.width())
+        let texts: Vec<crate::snip::TextPiece> = parts
+            .texts
             .into_iter()
             .filter(|t| t.turned(t.height()).bounds().intersects(&r))
             .map(|t| crate::snip::TextPiece { x: t.x, y: t.y, w: t.w, size: t.size, angle: t.angle, text: t.text })

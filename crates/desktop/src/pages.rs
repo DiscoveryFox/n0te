@@ -117,7 +117,7 @@ fn from_web(sheet: &n0te_core::sheet::Sheet, image: &impl Fn(&n0te_core::sheet::
         .cards()
         .into_iter()
         .map(|c| {
-            let file = c.info.has_picture().then(|| image(&n0te_core::sheet::ImageObj { id: c.id.clone(), blob: c.info.blob.clone(), x: 0.0, y: 0.0, w: 1.0, h: 1.0, angle: 0.0 })).flatten();
+            let file = if c.info.has_picture() { image(&n0te_core::sheet::ImageObj { id: c.id.clone(), blob: c.info.blob.clone(), x: 0.0, y: 0.0, w: 1.0, h: 1.0, angle: 0.0 }) } else { None };
             (c, file)
         })
         .collect();

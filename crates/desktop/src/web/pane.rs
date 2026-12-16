@@ -1237,7 +1237,12 @@ struct PageState {
     out: bool,
     /// Text was selected when it went down (dragging it out quotes it).
     press_sel: bool,
+    /// When the finger on the page went down (held long: the menu, pkg2 Q).
+    finger_at: Option<std::time::Instant>,
 }
+
+/// A finger held this long without moving opens n0te's menu for what is there (pkg2 Q).
+const HOLD: std::time::Duration = std::time::Duration::from_millis(550);
 
 pub(crate) fn mods(m: keyboard::Modifiers) -> Mods {
     Mods { shift: m.shift(), ctrl: m.control(), alt: m.alt(), meta: m.logo() }
@@ -1422,6 +1427,7 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
                 }
                 if st.finger.is_none() {
                     st.finger = Some((*id, *position, *position, false));
+                    st.finger_at = Some(std::time::Instant::now());
                     self.set_focus(st, true);
                 }
                 shell.capture_event();
@@ -1442,8 +1448,12 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
             Event::Touch(iced::touch::Event::FingerLifted { id, position }) => {
                 let Some((_, start, _, moving)) = st.finger.filter(|f| f.0 == *id) else { return };
                 st.finger = None;
-                // (Marking: a finger scrolls only, it never clicks.)
-                if !moving && !self.marking {
+                // pkg2 Q: held without moving: n0te's menu for what is there (as a right click).
+                let held = st.finger_at.take().is_some_and(|t| t.elapsed() >= HOLD);
+                if !moving && !self.marking && held {
+                    let (x, y) = Self::at(b, start);
+                    shell.publish(wm(Msg::Q(super::fromweb::Msg::Context(x, y))));
+                } else if !moving && !self.marking {
                     let (x, y) = Self::at(b, start);
                     send(WebInput::Pointer { phase: Phase::Down, x, y, button: Button::Left, mods: Mods::NONE });
                     send(WebInput::Pointer { phase: Phase::Up, x, y, button: Button::Left, mods: Mods::NONE });
