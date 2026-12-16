@@ -865,6 +865,12 @@ impl Tracker {
         self.files.iter().map(|f| f.1).sum()
     }
 
+    /// Bytes expected in all (the choice's size, else the files' own; 0: not known).
+    pub fn total(&self) -> u64 {
+        let known: u64 = self.files.iter().map(|f| f.2.unwrap_or(f.1)).sum();
+        self.expected.unwrap_or(0).max(known)
+    }
+
     /// How far in all, 0..=1 (not 1 before it's done).
     pub fn fraction(&self) -> f32 {
         if self.phase == Phase::Done {
@@ -1321,6 +1327,113 @@ pub fn write_sync(library: &Path, policy: VideoSync) -> std::io::Result<()> {
     crate::store::write_atomic(&library.join(SYNC_FILE), format!("{}\n", policy.key()).as_bytes()).map_err(|e| std::io::Error::other(e.to_string()))
 }
 
+impl From<VideoSync> for crate::video::SyncVideos {
+    fn from(p: VideoSync) -> Self {
+        match p {
+            VideoSync::All => crate::video::SyncVideos::All,
+            VideoSync::None => crate::video::SyncVideos::None,
+            VideoSync::Selected => crate::video::SyncVideos::Chosen,
+        }
+    }
+}
+
+/// The largest video file that goes into the cloud (and its backups): the cloud encrypts each
+/// file whole in memory. Bigger ones still go to own devices (n0te-sync streams them).
+pub const CLOUD_VIDEO_MAX: u64 = 256 << 20;
+
+/// The local video files of `nb` that go to the user's other devices and the cloud under
+/// `policy` (never to guests: they get only a notebook's pages, PDFs and pictures).
+pub fn video_files_to_sync(nb: &crate::notebook::Notebook, policy: VideoSync) -> Vec<String> {
+    crate::video::files_to_sync(&nb.video_files(), policy.into())
+}
+
+/// The local video files of `nb` this device doesn't fetch from others under `policy`.
+pub fn video_files_kept_out(nb: &crate::notebook::Notebook, policy: VideoSync) -> Vec<String> {
+    let synced = video_files_to_sync(nb, policy);
+    nb.video_files().into_iter().map(|(_, f, _)| f.blob).filter(|b| !synced.contains(b)).collect()
+}
+
+// --- a download into a notebook ---------------------------------------------------------------
+
+/// The MIME type of a container (the player's and the PDF attachment's).
+pub fn mime(c: Container) -> &'static str {
+    match c {
+        Container::Mp4 => "video/mp4",
+        Container::Webm => "video/webm",
+        Container::M4a => "audio/mp4",
+        Container::Mkv => "video/x-matroska",
+        Container::Ts => "video/mp2t",
+        Container::Mp3 => "audio/mpeg",
+        Container::Other => "",
+    }
+}
+
+/// A finished download stored in the library (its file as a blob, its subtitles as a
+/// transcript blob), ready to go into a notebook ([`attach`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Prepared {
+    pub file: crate::video::VideoFile,
+    /// The transcript's blob and language.
+    pub transcript: Option<(String, String)>,
+}
+
+/// Stores the download in `dir` (described by `meta`) in the library: the file streamed into a
+/// blob (any size), the best subtitles (people's in the app's language `lang`, else people's,
+/// else the automatic original ones) as a transcript blob.
+pub fn prepare(lib: &crate::store::Library, dir: &Path, meta: &Downloaded, lang: &str) -> crate::Result<Prepared> {
+    let name = Path::new(&meta.file).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    if name.is_empty() {
+        return Err(crate::Error::Invalid("no file".into()));
+    }
+    let path = dir.join(&name);
+    let bytes = std::fs::metadata(&path)?.len();
+    let blob = lib.put_blob_file(&path)?;
+    let file = crate::video::VideoFile { blob, name, bytes, mime: mime(meta.container).to_string() };
+    let base = |l: &str| l.split(['-', '_']).next().unwrap_or(l).to_ascii_lowercase();
+    let mut subs: Vec<&SubFile> = meta.subtitles.iter().collect();
+    subs.sort_by_key(|s| (s.auto, base(&s.lang) != base(lang), !s.lang.ends_with("-orig")));
+    let mut transcript = None;
+    for s in subs {
+        let Some(sub_name) = Path::new(&s.file).file_name() else { continue };
+        let Ok(text) = std::fs::read_to_string(dir.join(sub_name)) else { continue };
+        let cues = crate::video::captions::parse_any(&text);
+        if cues.is_empty() {
+            continue;
+        }
+        let lang = base(&s.lang);
+        let blob = lib.put_blob(crate::video::captions::encode(&lang, &cues).as_bytes())?;
+        transcript = Some((blob, lang));
+        break;
+    }
+    Ok(Prepared { file, transcript })
+}
+
+/// Puts a prepared download into notebook `nb`: the video of its page (found by its address,
+/// else made), or a video that is only the file; the file attached; its chapters, transcript and
+/// length where the video has none yet. The video's id (save the notebook afterwards).
+pub fn attach(nb: &crate::notebook::Notebook, meta: &Downloaded, p: &Prepared) -> crate::Result<String> {
+    let url = [meta.page.as_str(), meta.url.as_str()].into_iter().find(|u| crate::webshare::is_web(u) && !crate::video::canonical(u).is_empty());
+    let id = match url {
+        Some(u) => nb.add_video(u, &meta.title, meta.duration.unwrap_or(0.0))?,
+        None => nb.add_video_file(&p.file, &meta.title, meta.duration.unwrap_or(0.0))?,
+    };
+    nb.set_video_file(&id, Some(&p.file))?;
+    let v = nb.video(&id).ok_or_else(|| crate::Error::NotFound(format!("video {id}")))?;
+    if v.chapters.is_empty() && !meta.chapters.is_empty() {
+        let ch: Vec<crate::video::Chapter> = meta.chapters.iter().map(|c| crate::video::Chapter { t: c.start, title: c.title.clone() }).collect();
+        nb.set_video_chapters(&id, &ch)?;
+    }
+    if v.transcript.is_empty()
+        && let Some((blob, lang)) = &p.transcript
+    {
+        nb.set_video_transcript(&id, blob, lang)?;
+    }
+    if let Some(d) = meta.duration {
+        nb.set_video_duration(&id, d)?;
+    }
+    Ok(id)
+}
+
 /// The notice before the first download (once per device).
 pub const NOTICE: &str = "Lade nur Videos herunter, die du speichern darfst — z. B. eigene, frei lizenzierte, Mediatheken oder Kursaufzeichnungen. YouTube erlaubt Herunterladen in seinen Nutzungsbedingungen nicht.";
 
@@ -1532,6 +1645,7 @@ mod tests {
         assert!(t.feed(&line("video.f136.mp4", "downloading", 450, 900)));
         assert_eq!((t.phase, t.speed, t.eta), (Phase::Downloading, Some(1000000.5), Some(12)));
         assert!((t.fraction() - 0.45).abs() < 1e-6);
+        assert_eq!((t.done(), t.total()), (450, 1000));
         t.feed(&line("video.f136.mp4", "finished", 900, 900));
         t.feed(&line("video.f140.m4a", "downloading", 50, 100));
         assert!((t.fraction() - 0.95).abs() < 1e-6);
@@ -1661,6 +1775,71 @@ mod tests {
         let newer = d.to_json().replacen('{', r#"{"later_field": [1,2],"#, 1);
         assert_eq!(Downloaded::from_json(&newer), Some(d), "fields of a later n0te are ignored");
         assert!(Downloaded::from_json("{}").is_none());
+    }
+
+    #[test]
+    fn a_download_goes_into_the_notebook_with_its_chapters_and_transcript() {
+        use crate::notebook::Notebook;
+        use crate::store::Library;
+        let root = std::env::temp_dir().join(format!("n0te-ytdlp-attach-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let lib = Library::open(root.join("lib")).unwrap();
+        let dir = root.join("job");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Vorlesung.mp4"), b"\0\0\0\x18ftypisom-video-bytes").unwrap();
+        std::fs::write(dir.join("video.en-orig.vtt"), "WEBVTT\n\n00:00.000 --> 00:02.000\nauto\n").unwrap();
+        std::fs::write(dir.join("video.de.vtt"), "WEBVTT\n\n00:00.000 --> 00:02.000\nHallo Welt\n\n00:02.000 --> 00:04.000\nzwei\n").unwrap();
+        let meta = Downloaded {
+            url: "https://www.youtube.com/watch?v=abcdefghijk&t=5".into(),
+            page: "https://www.youtube.com/watch?v=abcdefghijk".into(),
+            id: "abcdefghijk".into(),
+            extractor: "Youtube".into(),
+            title: "Vorlesung".into(),
+            uploader: String::new(),
+            duration: Some(4.0),
+            chapters: vec![Chapter { start: 0.0, end: 2.0, title: "Anfang".into() }, Chapter { start: 2.0, end: 4.0, title: "Ende".into() }],
+            subtitles: vec![SubFile { lang: "en-orig".into(), file: "video.en-orig.vtt".into(), auto: true }, SubFile { lang: "de".into(), file: "../video.de.vtt".into(), auto: false }],
+            thumbnail: None,
+            file: "Vorlesung.mp4".into(),
+            bytes: 26,
+            container: Container::Mp4,
+            height: Some(720),
+            quality: Quality::P720,
+            everywhere: true,
+            at: 1,
+            tool: String::new(),
+        };
+        let p = prepare(&lib, &dir, &meta, "de").unwrap();
+        assert_eq!((p.file.name.as_str(), p.file.bytes, p.file.mime.as_str()), ("Vorlesung.mp4", std::fs::metadata(dir.join("Vorlesung.mp4")).unwrap().len(), "video/mp4"));
+        assert!(lib.blob_path(&p.file.blob).unwrap().is_file());
+        let (blob, lang) = p.transcript.clone().unwrap();
+        assert_eq!(lang, "de", "people's subtitles in the app's language first (a path in the name is cut to the file)");
+        let (_, cues) = crate::video::captions::decode(&String::from_utf8(lib.blob(&blob).unwrap()).unwrap());
+        assert_eq!(cues.len(), 2);
+        // The page's video already in the notebook (from the browser): the file goes to it.
+        let nb = Notebook::create(1, "Analysis").unwrap();
+        let had = nb.add_video("https://youtu.be/abcdefghijk", "", 0.0).unwrap();
+        let id = attach(&nb, &meta, &p).unwrap();
+        assert_eq!(id, had);
+        let v = nb.video(&id).unwrap();
+        assert_eq!(v.file.as_ref().map(|f| f.blob.clone()), Some(p.file.blob.clone()));
+        assert_eq!((v.chapters.len(), v.transcript.as_str(), v.duration, v.title.as_str()), (2, blob.as_str(), 4.0, "Vorlesung"));
+        assert!(!v.keep, "kept (synced) only when chosen");
+        // Under each setting: which files go; never one the setting keeps out.
+        assert!(video_files_to_sync(&nb, VideoSync::Selected).is_empty());
+        assert_eq!(video_files_kept_out(&nb, VideoSync::Selected), [p.file.blob.clone()]);
+        assert_eq!(video_files_to_sync(&nb, VideoSync::All), [p.file.blob.clone()]);
+        nb.set_video_keep(&id, true).unwrap();
+        assert_eq!(video_files_to_sync(&nb, VideoSync::Selected), [p.file.blob.clone()]);
+        assert!(video_files_to_sync(&nb, VideoSync::None).is_empty());
+        // A notebook's own blobs (what guests may get) never include the file.
+        assert!(!nb.pdf_blobs().contains(&p.file.blob));
+        // No web address: a video that is only the file.
+        let other = Notebook::create(2, "x").unwrap();
+        let lone = Downloaded { url: "file:///x".into(), page: String::new(), ..meta.clone() };
+        let id = attach(&other, &lone, &p).unwrap();
+        assert!(other.video(&id).unwrap().url.is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

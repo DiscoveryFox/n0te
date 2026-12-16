@@ -874,6 +874,10 @@ impl Repo {
                         sheets.insert(sid, d);
                     }
                 }
+                // "Videos abgleichen und sichern": the videos' local copies this device's setting
+                // keeps synced (up to CLOUD_VIDEO_MAX each: the cloud encrypts a file whole).
+                let videos = n0te_core::ytdlp::read_sync(lib.root());
+                all_stamps.push_str(videos.key());
                 let memo = self.state.lock().unwrap().notebooks.get(&id).cloned();
                 let (title, nb_blobs) = match memo.filter(|m| m.0 == all_stamps) {
                     Some((_, t, b)) => (t, b),
@@ -881,6 +885,14 @@ impl Repo {
                         let nb = lib.load_notebook(&id)?;
                         let mut b = nb.pdf_blobs();
                         b.extend(lib.image_blobs(&id));
+                        for v in n0te_core::ytdlp::video_files_to_sync(&nb, videos) {
+                            let size = lib.blob_path(&v).ok().and_then(|p| std::fs::metadata(p).ok()).map_or(0, |m| m.len());
+                            if size <= n0te_core::ytdlp::CLOUD_VIDEO_MAX {
+                                b.push(v);
+                            } else {
+                                n0te_platform::diag::log("cloud", format!("Videodatei {v} ({} MB) bleibt aus der Cloud: höchstens {} MB", size >> 20, n0te_core::ytdlp::CLOUD_VIDEO_MAX >> 20));
+                            }
+                        }
                         b.sort();
                         b.dedup();
                         let t = nb.title();
@@ -996,8 +1008,10 @@ impl Repo {
             }
         }
         if blobs {
+            // Videos' local copies this device's setting keeps out aren't fetched.
+            let kept_out = lib.load_notebook(id).map(|nb| n0te_core::ytdlp::video_files_kept_out(&nb, n0te_core::ytdlp::read_sync(lib.root()))).unwrap_or_default();
             for b in &nh.blobs {
-                if has_blob(lib, b) {
+                if has_blob(lib, b) || kept_out.contains(b) {
                     continue;
                 }
                 let Some(o) = head.blobs.get(b) else { continue };
