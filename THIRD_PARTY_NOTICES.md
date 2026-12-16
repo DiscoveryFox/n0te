@@ -63,6 +63,15 @@ Microsoft Corporation; the text is in `licenses/web` of the Windows packages and
 below). On Linux it loads the system's WebKitGTK (webkit2gtk-4.1, LGPL-2.1-or-later) at run time
 if it is installed; on the iPad it uses Apple's WebKit framework.
 
+The browser's blocker (Einstellungen › Browser: ads, trackers, cookie banners) matches with
+[adblock-rust](https://github.com/brave/adblock-rust) (crate `adblock`, MPL-2.0, Copyright Brave
+Software; used unmodified, its source is on crates.io, listed below; it carries the Public
+Suffix List (MPL-2.0 data, unmodified) through the crate `psl`, MIT OR Apache-2.0). The filter
+lists are not shipped: each device downloads them from their authors (EasyList, EasyList Germany
+and EasyPrivacy from easylist.to, EasyList Cookie from secure.fanboy.co.nz; GPL-3.0 / CC BY-SA
+3.0) while the blocker is on. n0te's own small built-in list of hosts and consent boxes is
+n0te's.
+
 ## Android app libraries
 
 | Library | License |
@@ -75,21 +84,21 @@ if it is installed; on the iPad it uses Apple's WebKit framework.
 
 ## Rust crates
 
-959 crates from [crates.io](https://crates.io) are compiled into n0te Laptop,
+964 crates from [crates.io](https://crates.io) are compiled into n0te Laptop,
 n0te Tablet, n0te-sync and the Android app's native library. Each crate's license file and
 copyright notice are in its source package on crates.io (and in `~/.cargo/registry` after a
 build). Licenses, by how many crates use them:
 
 | License (SPDX) | Crates |
 |---|---|
-| Apache-2.0 OR MIT | 536 |
+| Apache-2.0 OR MIT | 539 |
 | MIT | 231 |
 | Apache-2.0 OR MIT OR Zlib | 46 |
-| Apache-2.0 | 38 |
+| Apache-2.0 | 39 |
 | Unicode-3.0 | 27 |
 | BSD-3-Clause | 11 |
 | MIT OR Unlicense | 10 |
-| MPL-2.0 | 8 |
+| MPL-2.0 | 9 |
 | BSD-2-Clause | 7 |
 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | 5 |
 | Zlib | 4 |
@@ -123,6 +132,8 @@ build). Licenses, by how many crates use them:
 |---|---|---|---|
 | ab_glyph | 0.2.32 | Apache-2.0 | Alex Butler |
 | ab_glyph_rasterizer | 0.1.10 | Apache-2.0 | Alex Butler |
+| adblock | 0.13.7 | MPL-2.0 | Anton Lazarev, Andrius Aucinas |
+| addr | 0.15.6 | Apache-2.0 OR MIT | rushmorem |
 | adler2 | 2.0.1 | 0BSD OR Apache-2.0 OR MIT | Jonas Schievink, oyvindln |
 | aead | 0.5.2 | Apache-2.0 OR MIT | RustCrypto Developers |
 | aes | 0.8.4 | Apache-2.0 OR MIT | RustCrypto Developers |
@@ -328,6 +339,7 @@ build). Licenses, by how many crates use them:
 | fearless_simd | 1.3.0 | Apache-2.0 OR MIT | Raph Levien |
 | filetime | 0.2.30 | Apache-2.0 OR MIT | Alex Crichton |
 | fixedbitset | 0.5.9 | Apache-2.0 OR MIT | bluss |
+| flatbuffers | 25.12.19 | Apache-2.0 | Robert Winslow, FlatBuffers Maintainers |
 | flate2 | 1.1.11 | Apache-2.0 OR MIT | Alex Crichton, Josh Triplett |
 | float-cmp | 0.9.0 | MIT | Mike Dilger |
 | float-ord | 0.3.2 | Apache-2.0 OR MIT | Michael Howell |
@@ -693,6 +705,8 @@ build). Licenses, by how many crates use them:
 | profiling-procmacros | 1.0.18 | Apache-2.0 OR MIT | Philip Degarmo |
 | prost | 0.14.6 | Apache-2.0 | Dan Burkert, Lucio Franco, Casper Meijn, Tokio Contributors |
 | prost-derive | 0.14.6 | Apache-2.0 | Dan Burkert, Lucio Franco, Casper Meijn, Tokio Contributors |
+| psl | 2.1.279 | Apache-2.0 OR MIT | rushmorem |
+| psl-types | 2.0.11 | Apache-2.0 OR MIT | rushmorem |
 | psm | 0.1.32 | Apache-2.0 OR MIT | Simonas Kazlauskas |
 | ptr_meta | 0.1.4 | MIT | David Koloski |
 | ptr_meta_derive | 0.1.4 | MIT | David Koloski |
