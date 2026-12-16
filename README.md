@@ -427,6 +427,7 @@ its changes (from [CHANGELOG.md](CHANGELOG.md)) and has these files:
 | Version | Date | Highlights |
 |---|---|---|
 | [0.50.1](https://github.com/DiscoveryFox/n0te/releases/tag/v0.50.1) | 2026-12-15 | Typing an address, the field grows over the whole browser bar |
+| [0.52.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.52.0) | 2026-12-16 | Video downloads in the background (small menu, download ring, notifications), sound in the mini player, a choice of the videos on pages with several |
 | [0.51.1](https://github.com/DiscoveryFox/n0te/releases/tag/v0.51.1) | 2026-12-16 | Small menus in the browser and the video player: icons on top, short rows, "Diese Seite ›"; the mini player closes with ✕ in its corner; Einstellungen › Browser in groups |
 | [0.51.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.51.0) | 2026-12-16 | Video notes and downloads, sources and quotes, reader view, read aloud, look up, blocker, quick access, notebook tabs, uploads from n0te, rename the laptop |
 | [0.50.0](https://github.com/DiscoveryFox/n0te/releases/tag/v0.50.0) | 2026-12-15 | Browser from "+" with an address bar, bookmarks, history, find and zoom; live web pages in the notebook; the whole page or a PDF into the notebook; marking web pages with the pen (guests too); Einstellungen › Browser |

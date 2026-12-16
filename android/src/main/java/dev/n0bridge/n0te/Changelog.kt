@@ -11,6 +11,14 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("0.52.0", "16. Dez. 2026", "Downloads im Hintergrund, Ton im Mini-Player", listOf(
+            "„Video herunterladen“ öffnet ein kleines Menü an der Taste: bei mehreren Videos auf der Seite zum Ankreuzen, dazu die Qualität und „Laden“. Alles Weitere läuft im Hintergrund – yt-dlp holen, Video suchen, laden, Bild und Ton zusammenfügen",
+            "Ein Download-Ring oben in der Leiste zeigt, wie weit alles ist; antippen zeigt die Liste mit Fortschritt, Abbrechen, „In dieses Notizbuch“, „Als Video-Seite“, „Im Mini-Player“ und „Nochmal“",
+            "Benachrichtigungen beim Laden und wenn ein Video fertig ist, fehlschlägt oder mehrere gefunden wurden",
+            "Findet yt-dlp mehrere Videos (Seite mit mehreren, Playlist), kannst du sie ankreuzen; „Video im Mini-Player“ und „Video als Seite“ fragen bei mehreren, welches",
+            "Mini-Player mit Ton: YouTube startet dort nicht mehr stumm; neue Ton-Taste und „Ton an“ auf dem Bild, wenn es stumm ist",
+            "Behoben: Videos von Wikipedia-Seiten lassen sich einzeln herunterladen (als WebM von Wikimedia Commons); ein Tipp auf einen Vorschlag unter der Adresse öffnete das Feld manchmal wieder",
+        )),
         Entry("0.51.1", "16. Dez. 2026", "Kleine Menüs", listOf(
             "⋮ im Browser: oben Symbole für Lesezeichen, Verlauf, Suchen und Teilen, darunter wenige kurze Zeilen; was nur diese Seite betrifft (Schnellzugriff, Tab ins Notizbuch, Blocker, Desktop-Version, Im Browser öffnen, Seiten tauschen) steht unter „Diese Seite ›“. „Video herunterladen“ erscheint nur, wenn die Seite ein Video hat",
             "Die Kamera („In die Notizen“) und das Menü eines gehaltenen Links sind kurze Listen; Video-Punkte nur bei einem Video",

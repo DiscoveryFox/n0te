@@ -6,6 +6,39 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [0.52.0] - 2026-12-16
+
+Video downloads run in the background, the mini player has sound, and pages with several videos
+let you pick.
+
+### Added
+
+- "Video herunterladen" opens a small menu at its button instead of a window that waited for the
+  search: the page's videos to tick when it has several, the quality (the last one chosen comes
+  first), "Laden". Everything else runs in the background — fetching yt-dlp the first time,
+  finding the video, downloading, joining picture and sound — one download per video.
+- A download ring in the top bar while videos download (in the browser's bar, else the
+  notebook's): how far everything is, a dot when something finished; tap it for the list —
+  progress, speed and time left, ✕ to stop, "In dieses Notizbuch", "Als Video-Seite",
+  "Im Mini-Player", "Nochmal" after a failure, "Erledigte entfernen". It replaces the cards at the
+  bottom right.
+- Notifications: while videos download (the tablet's status bar shows the progress; the laptop's
+  desktop notification too) and when each one is done, failed or found several videos.
+- When yt-dlp finds several videos for an address (a page with more than one, a playlist), they
+  are offered to tick instead of "Das ist eine Playlist" (at most 50).
+- "Video im Mini-Player" and "Video als Seite" on a page with several videos ask which one.
+- A sound button in the mini player (and "Ton an" on the picture while it is muted).
+
+### Fixed
+
+- No sound in the mini player on YouTube: YouTube starts videos muted when they play on their
+  own; n0te now turns the sound on unless you muted it (the laptop's player may also start
+  videos with sound now).
+- Videos on Wikipedia pages download one by one (from Wikimedia Commons, as WebM — not the Ogg
+  Theora original, which no browser plays any more, nor a DASH manifest saved as a file).
+- On the tablet, tapping a suggestion under the address field could open the field again (the
+  keyboard sent the word it was still composing).
+
 ## [0.51.1] - 2026-12-16
 
 Smaller menus in the browser and the video player: they stay at their button and never cover the
