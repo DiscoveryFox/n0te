@@ -878,6 +878,10 @@ pub fn selection_bar<'a>(t: &'a Tablet) -> Option<Element<'a, Message>> {
     for (g, l, m) in selection_actions() {
         bar = bar.push(ui::labeled_btn(g, l, msg(m)));
     }
+    // pkg2 V: written while a video ran (or a chip, a still): the video there.
+    if let Some((video, at)) = selection_video(t) {
+        bar = bar.push(ui::labeled_btn(Glyph::Play, tr("Zur Videostelle"), Message::Video(crate::video::Msg::Jump(video, at))));
+    }
     // Handwriting → LaTeX (the formula reader, on this device or n0bridge's).
     bar = bar.push(ui::labeled_btn(Glyph::Text, tr("Formel"), Message::Formula(crate::formula_ui::Msg::Read)));
     // The line: its menu at the button (the four lines, the selection's ticked).
@@ -889,11 +893,19 @@ pub fn selection_bar<'a>(t: &'a Tablet) -> Option<Element<'a, Message>> {
     Some(container(bar).padding([8, 12]).style(ui::bar_style(24.0)).into())
 }
 
+/// pkg2 V: the video time the selection was written at (its earliest), if any.
+fn selection_video(t: &Tablet) -> Option<(String, f64)> {
+    let sel = t.selection.as_ref()?;
+    let (s, _) = t.sheets.get(&(sel.notebook.clone(), sel.sheet.clone()))?;
+    s.video_time_of(&sel.ids)
+}
+
 /// How big [`selection_bar`] is (logical px), for its place and to keep the pen off it.
 pub fn selection_bar_size(t: &Tablet) -> Option<Size> {
     t.selection.as_ref()?;
-    let actions: f32 = selection_actions().iter().map(|(_, l, _)| ui::labeled_btn_w(l)).sum::<f32>() + ui::labeled_btn_w(tr("Formel"));
-    let items = 6.0 + 1.0 + 5.0 + 1.0 + 1.0;
+    let video = selection_video(t).is_some();
+    let actions: f32 = selection_actions().iter().map(|(_, l, _)| ui::labeled_btn_w(l)).sum::<f32>() + ui::labeled_btn_w(tr("Formel")) + if video { ui::labeled_btn_w(tr("Zur Videostelle")) } else { 0.0 };
+    let items = 6.0 + 1.0 + 5.0 + 1.0 + 1.0 + f32::from(u8::from(video));
     let w = 24.0 + 6.0 * 22.0 + 2.0 * DIVIDER + actions + TOOL + (items - 1.0) * 6.0;
     Some(Size::new(w, 54.0))
 }

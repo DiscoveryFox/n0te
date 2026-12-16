@@ -105,6 +105,11 @@ pub struct SheetContent {
     /// A live web page's last picture with its file (webpages.rs: shown while the page doesn't
     /// run here).
     pub web: Option<(n0te_core::sheet::ImageObj, std::path::PathBuf)>,
+    // pkg2 V
+    /// Chips, stills and videos on the page (video/).
+    pub videos: Vec<n0te_core::video::VideoRef>,
+    /// The video time of its strokes ("Mit Video abspielen").
+    pub times: Rc<HashMap<String, (String, f64)>>,
 }
 
 impl SheetContent {
@@ -129,7 +134,9 @@ impl SheetContent {
             } else {
                 (old.texts.clone(), old.body.clone(), old.images.clone(), old.plots.clone(), old.web.clone())
             };
-            return SheetContent { strokes, version, texts, body, images, plots, web };
+            // pkg2 V (the stroke times change beside the strokes: "other").
+            let (videos, times) = if other { (sheet.video_refs(), Rc::new(sheet.stroke_times())) } else { (old.videos.clone(), old.times.clone()) };
+            return SheetContent { strokes, version, texts, body, images, plots, web, videos, times };
         }
         Fetched::read(sheet, image).into_content()
     }
@@ -145,6 +152,8 @@ pub struct Fetched {
     images: Vec<(n0te_core::sheet::ImageObj, std::path::PathBuf)>,
     plots: Vec<Plot>,
     web: Option<(n0te_core::sheet::ImageObj, std::path::PathBuf)>,
+    videos: Vec<n0te_core::video::VideoRef>,
+    times: HashMap<String, (String, f64)>,
 }
 
 impl Fetched {
@@ -158,11 +167,13 @@ impl Fetched {
             images: sheet.images().into_iter().filter_map(|i| image(&i).map(|p| (i, p))).collect(),
             plots: sheet.plots(),
             web: sheet.web_snapshot().and_then(|i| image(&i).map(|p| (i, p))),
+            videos: sheet.video_refs(),
+            times: sheet.stroke_times(),
         }
     }
 
     fn into_content(self) -> SheetContent {
-        SheetContent { strokes: self.strokes.into_iter().map(Rc::new).collect(), version: self.version, texts: self.texts, body: self.body, images: self.images, plots: self.plots, web: self.web }
+        SheetContent { strokes: self.strokes.into_iter().map(Rc::new).collect(), version: self.version, texts: self.texts, body: self.body, images: self.images, plots: self.plots, web: self.web, videos: self.videos, times: Rc::new(self.times) }
     }
 }
 
@@ -316,6 +327,22 @@ pub type Loader = Box<dyn Fn(&str, Option<&n0te_core::sheet::Sheet>, Option<&She
 thread_local! {
     /// Image handles per file (iced decodes and caches by handle).
     static IMAGES: RefCell<HashMap<std::path::PathBuf, iced::advanced::image::Handle>> = RefCell::new(HashMap::new());
+    /// pkg2 V: "Mit Video abspielen": the video and its time now (strokes written later wait).
+    static REPLAY: RefCell<Option<(String, f64)>> = const { RefCell::new(None) };
+}
+
+/// pkg2 V: strokes written after video `video`'s time `t` are left out of the pages (None: all
+/// show). Set by the player while "Mit Video abspielen" is on.
+pub fn set_replay(at: Option<(String, f64)>) {
+    REPLAY.with(|r| *r.borrow_mut() = at);
+}
+
+/// The strokes of `content` the replay leaves out now.
+fn replay_hidden(content: &SheetContent) -> std::collections::HashSet<&str> {
+    REPLAY.with(|r| match &*r.borrow() {
+        Some((video, t)) if !content.times.is_empty() => content.times.iter().filter(|(_, (v, st))| v == video && st > t).map(|(id, _)| id.as_str()).collect(),
+        _ => std::collections::HashSet::new(),
+    })
 }
 
 /// The image of the file at `path` (read once; None while the file isn't there).
@@ -433,7 +460,7 @@ fn chunk_clip(page: Option<Rectangle>, chunk: &Chunk) -> Rectangle {
 #[derive(Default)]
 struct Cells {
     /// What they were sorted from: the content's generation and how far an erasing on it got.
-    sig: Option<(u64, Option<(usize, usize, usize)>)>,
+    sig: Option<(u64, Option<(usize, usize, usize)>, usize)>,
     map: HashMap<(i32, i32), Chunk>,
 }
 
@@ -660,7 +687,9 @@ impl Page {
     /// Sorts the strokes into cells (again, once they or the erasing on them changed); a cell
     /// whose strokes look the same keeps its meshes.
     fn sort_cells(&self, content: &SheetContent, erasing: Option<&Erasing>) {
-        let sig = (self.generation.get(), erasing.map(|e| (e.hidden.len(), e.cut.len(), e.dabs.len())));
+        // pkg2 V: "Mit Video abspielen" leaves out what was written after the video's time.
+        let later = replay_hidden(content);
+        let sig = (self.generation.get(), erasing.map(|e| (e.hidden.len(), e.cut.len(), e.dabs.len())), later.len());
         let mut cells = self.cells.borrow_mut();
         if cells.sig == Some(sig) {
             return;
@@ -668,6 +697,9 @@ impl Page {
         cells.sig = Some(sig);
         let mut fresh: HashMap<(i32, i32), (Vec<usize>, std::collections::hash_map::DefaultHasher, Rect)> = HashMap::new();
         for (i, s) in content.strokes.iter().enumerate() {
+            if later.contains(s.id.as_str()) {
+                continue;
+            }
             let cut = match erasing {
                 Some(e) if e.hidden.contains(&s.id) => continue,
                 Some(e) if e.cut.contains(&s.id) => Some(e.dabs.iter().filter(|d| touches(&s.bounds, &[d.0, d.1, d.2], s.brush.width)).count()),
@@ -1945,6 +1977,36 @@ impl Pages {
         }
         // Done strokes whose stored version never came: drop after a while.
         live.retain(|_, l| l.done.is_none_or(|t| t.elapsed().as_secs_f32() < LIVE_DONE_SECS));
+    }
+
+    /// pkg2 V: the chips, stills and videos on the pages in view: (sheet id, the sheet's rect,
+    /// what it is, its box on the page).
+    pub fn visible_videos(&self, cam: &Camera) -> Vec<(String, Rect, n0te_core::video::VideoRef, Rect)> {
+        let view = cam.view_rect();
+        let mut out = Vec::new();
+        for p in self.pages.iter().filter(|p| self.board.as_ref().map_or(p.rect().intersects(&view), |b| b.sheet_id == p.placed.sheet_id)) {
+            let c = p.content(&self.load);
+            for r in &c.videos {
+                if let Some(b) = video_box(&c, r) {
+                    out.push((p.placed.sheet_id.clone(), p.placed.rect, r.clone(), b));
+                }
+            }
+        }
+        out
+    }
+
+    /// pkg2 V: where page object `id` (a video's frame) of `sheet` is: the sheet's rect and its
+    /// box on the page.
+    pub fn video_object(&self, sheet: &str, id: &str) -> Option<(Rect, Rect)> {
+        let p = self.pages.iter().find(|p| p.placed.sheet_id == sheet)?;
+        let c = p.content(&self.load);
+        let r = c.videos.iter().find(|r| r.id == id)?;
+        Some((p.placed.rect, video_box(&c, r)?))
+    }
+
+    /// pkg2 V: whether text box `id` on `sheet` is a timestamp chip (drawn as one by video/).
+    pub fn is_chip(&self, sheet: &str, id: &str) -> bool {
+        self.pages.iter().find(|p| p.placed.sheet_id == sheet).is_some_and(|p| p.content(&self.load).videos.iter().any(|r| r.id == id && r.kind == n0te_core::video::RefKind::Chip))
     }
 
     /// Text boxes on the pages in view: (sheet id, the sheet's rect, box).
@@ -4189,5 +4251,18 @@ mod tests {
         assert!(!upload_room(), "the same frame again gets nothing new");
         upload_frame(t + std::time::Duration::from_millis(16));
         assert!(upload_room(), "the next frame has a whole budget");
+    }
+}
+
+/// pkg2 V: a video object's box on its page (a chip's from its text box, a still's or frame's
+/// from its picture).
+fn video_box(c: &SheetContent, r: &n0te_core::video::VideoRef) -> Option<Rect> {
+    match r.kind {
+        n0te_core::video::RefKind::Chip => c.texts.iter().find(|t| t.id == r.id).map(|t| {
+            let (w, h) = n0te_core::video::chip_box(r.t);
+            let k = t.size / n0te_core::video::CHIP_SIZE;
+            Rect { x0: t.x, y0: t.y, x1: t.x + w * k, y1: t.y + h * k }
+        }),
+        _ => c.images.iter().find(|(i, _)| i.id == r.id).map(|(i, _)| Rect { x0: i.x, y0: i.y, x1: i.x + i.w, y1: i.y + i.h }),
     }
 }

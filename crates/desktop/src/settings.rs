@@ -117,6 +117,13 @@ pub struct Settings {
     pub web_bookmarks: Vec<n0te_core::browser::Bookmark>,
     /// The zoom of each host (%; only those not at 100).
     pub web_zoom: Vec<(String, u32)>,
+    // pkg2 V: videos (Einstellungen › Browser › Videos)
+    /// The video pauses while the pen writes and goes on a moment after.
+    pub video_pause_writing: bool,
+    /// … that many seconds before where it paused (0, 2, 5).
+    pub video_back: u8,
+    /// Strokes written while a video runs remember its time ("Schrift läuft mit dem Video").
+    pub video_ink_time: bool,
 }
 
 /// How far a jump zooms in unless set otherwise ([`Settings::jump_zoom`]).
@@ -196,6 +203,9 @@ impl Default for Settings {
             web_history: Vec::new(),
             web_bookmarks: Vec::new(),
             web_zoom: Vec::new(),
+            video_pause_writing: false,
+            video_back: 2,
+            video_ink_time: true,
         }
     }
 }
@@ -284,6 +294,10 @@ impl Settings {
                 "web_history" => s.web_history = n0te_core::browser::history_parse(line.split_once('=').map_or("", |(_, v)| v)),
                 "web_bookmarks" => s.web_bookmarks = n0te_core::browser::bookmarks_parse(line.split_once('=').map_or("", |(_, v)| v)),
                 "web_zoom" => s.web_zoom = n0te_core::browser::zooms_parse(v),
+                // pkg2 V
+                "video_pause_writing" => s.video_pause_writing = v == "1",
+                "video_back" => s.video_back = v.parse::<u8>().unwrap_or(2).min(10),
+                "video_ink_time" => s.video_ink_time = v != "0",
                 _ => {}
             }
         }
@@ -361,6 +375,8 @@ impl Settings {
             + &format!("pdf_used={}\n", self.pdf_used.iter().map(|(p, t)| format!("{t}{FOLDER_SEP}{}", p.replace(['\n', '\r', '\u{1e}'], ""))).collect::<Vec<_>>().join("\u{1e}"))
             + &format!("slides_transition={}\nslides_ms={}\nslides_vertical={}\nmany_panes={}\n", self.slides_transition, self.slides_ms, u8::from(self.slides_vertical), u8::from(self.many_panes))
             + &self.browser_text()
+            // pkg2 V
+            + &format!("video_pause_writing={}\nvideo_back={}\nvideo_ink_time={}\n", u8::from(self.video_pause_writing), self.video_back, u8::from(self.video_ink_time))
     }
 
     /// Einstellungen › Browser's lines of the settings file (pkg B).

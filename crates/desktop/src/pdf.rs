@@ -278,6 +278,40 @@ impl Pdf {
     }
 }
 
+impl Pdf {
+    /// pkg2 V: [`PdfService::export`] with the notebook's videos as `videos` says (core
+    /// `video::for_export`: chips as pills; links to the videos; their local copies attached,
+    /// playable in Adobe Acrobat).
+    pub fn export_videos(&self, lib: &Library, nb: &Notebook, selected: Option<&[String]>, order: n0te_pdf::notebook::ExportOrder, videos: crate::video::ExportVideos) -> Result<(Vec<u8>, usize), String> {
+        let id = nb.id();
+        let specs = nb.sheet_specs();
+        let (pages, mut links) = n0te_pdf::notebook::export_sheets_with_links(
+            nb,
+            selected,
+            order,
+            |sheet| {
+                let s = lib.load_sheet(&id, sheet)?;
+                let mut ink = s.plot_strokes();
+                ink.extend(s.strokes());
+                let mut texts = s.text_boxes_with_body(specs.get(sheet).map(|s| s.width).unwrap_or(595.0));
+                let mut links = n0te_core::video::for_export(&s, &mut texts, &mut ink, |v| nb.video(v), videos.links);
+                // Where each video's frames are (for "abspielbar"): marked, taken out below.
+                links.extend(s.video_refs().into_iter().filter(|r| r.kind == n0te_core::video::RefKind::Frame).filter_map(|r| s.images().into_iter().find(|i| i.id == r.id).map(|i| ([i.x, i.y, i.x + i.w, i.y + i.h], format!("n0te-frame:{}", r.video)))));
+                Ok((ink, texts, s.images_with_web(), links))
+            },
+            |blob| lib.blob(blob).ok(),
+        )
+        .map_err(|e| e.to_string())?;
+        if pages.is_empty() {
+            return Err(crate::i18n::tr("nichts zu exportieren").into());
+        }
+        let bytes = self.worker.export(priority::INTERACTIVE, &pages).map_err(|e| e.to_string())?;
+        let files = n0te_pdf::notebook::video_attachments(lib, nb, &mut links, videos.attach, videos.playable);
+        let bytes = n0te_pdf::ink_writer::add_links_and_files(bytes, &links, &files).map_err(|e| e.to_string())?;
+        Ok((bytes, pages.len()))
+    }
+}
+
 fn ready_stream() -> BoxStream<'static, ()> {
     match READY.get().and_then(|m| m.lock().ok().and_then(|mut r| r.take())) {
         Some(rx) => rx.boxed(),

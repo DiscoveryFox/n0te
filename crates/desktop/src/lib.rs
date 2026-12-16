@@ -52,6 +52,8 @@ pub mod turned_text;
 #[cfg(feature = "typst-math")]
 pub mod typst_math;
 pub mod ui;
+// pkg2 V: video notes
+pub mod video;
 pub mod updater;
 pub mod web;
 pub mod webcam;

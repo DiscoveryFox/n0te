@@ -91,6 +91,10 @@ fn create(mtm: MainThreadMarker, id: u64, url: &str, opts: &Options, shared: Sha
     // thread.
     let (wk, delegate, timer) = unsafe {
         let config: Retained<AnyObject> = msg_send![class(c"WKWebViewConfiguration")?, new];
+        // pkg2 V: videos play in the page (not full screen) and may start from n0te's player
+        // (input here is emulated by script: no tap would ever count as the person's).
+        let _: () = msg_send![&*config, setAllowsInlineMediaPlayback: true];
+        let _: () = msg_send![&*config, setMediaTypesRequiringUserActionForPlayback: 0usize];
         if opts.data_dir.is_none() {
             let store: Retained<AnyObject> = msg_send![class(c"WKWebsiteDataStore")?, nonPersistentDataStore];
             let _: () = msg_send![&*config, setWebsiteDataStore: &*store];

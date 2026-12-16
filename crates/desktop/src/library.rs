@@ -1675,7 +1675,7 @@ pub fn every_page(o: &crate::app::Open) -> Vec<n0te_core::layout::Placed> {
 /// Export as a dialog (the tablet's ExportDialog): the scope as tiles (whole notebook, this
 /// page, a selection), where the side pages go (`sides_at_end`), then one primary action.
 /// Selected pages take their side pages along.
-pub fn export_dialog<'a>(o: &'a Open, picked: &'a HashSet<String>, mode: ExportWhat, current: u32, sides_at_end: bool, dest: String) -> Element<'a, Message> {
+pub fn export_dialog<'a>(o: &'a Open, picked: &'a HashSet<String>, mode: ExportWhat, current: u32, sides_at_end: bool, dest: String, videos: Option<Element<'a, Message>>) -> Element<'a, Message> {
     let tile = |what: ExportWhat, title: &str, sub: String| {
         button(column![text(title.to_string()).font(theme::title_font()).size(15).color(theme::p().text), text(sub).size(12).line_height(iced::Pixels(15.0)).color(theme::p().muted)].spacing(3))
             .padding([12, 14])
@@ -1731,6 +1731,10 @@ pub fn export_dialog<'a>(o: &'a Open, picked: &'a HashSet<String>, mode: ExportW
         .align_y(Alignment::Center)
         .into(),
     );
+    // pkg2 V: how videos go in (only with videos).
+    if let Some(v) = videos {
+        parts.push(v);
+    }
     // What the PDF will hold, before it is saved: its pages in their order, how many, formats.
     parts.push(export_preview(o, picked, mode, sides_at_end));
     let ready = mode != ExportWhat::Picked || !picked.is_empty();

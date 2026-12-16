@@ -540,6 +540,45 @@ impl WebView {
         self.desktop.load(Ordering::Relaxed)
     }
 
+    // pkg2 V: the video player (video/) asks the page's video.
+
+    /// The job (for a thread of its own) that runs one of n0te's own scripts in the page and
+    /// brings its answer (JSON text), or why not (no answer within `timeout`).
+    pub fn script_job(&self, js: String, timeout: Duration) -> impl FnOnce() -> Result<String, String> + Send + 'static {
+        let engine = self.engine.clone();
+        move || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            engine.send(Command::Script(js, tx));
+            rx.recv_timeout(timeout).map_err(|_| crate::i18n::tr("Die Seite antwortet nicht").to_string())?
+        }
+    }
+
+    /// Something to ask the page with again and again from a thread of its own (a script → its
+    /// answer, or why not).
+    pub fn scripter(&self) -> impl Fn(String) -> Result<String, String> + Send + 'static {
+        let engine = self.engine.clone();
+        move |js| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            engine.send(Command::Script(js, tx));
+            rx.recv_timeout(Duration::from_secs(8)).map_err(|_| crate::i18n::tr("Die Seite antwortet nicht").to_string())?
+        }
+    }
+
+    /// Runs one of n0te's own scripts in the page without waiting for its answer.
+    pub fn run(&self, js: String) {
+        self.engine.send(Command::Run(js));
+    }
+
+    /// The job that takes a fresh picture of what shows (RGBA, width, height).
+    pub fn shot_job(&self) -> impl FnOnce() -> Result<(Vec<u8>, u32, u32), String> + Send + 'static {
+        let engine = self.engine.clone();
+        move || {
+            let (tx, rx) = std::sync::mpsc::channel();
+            engine.send(Command::Shot(tx));
+            rx.recv_timeout(Duration::from_secs(8)).map_err(|_| crate::i18n::tr("Die Seite antwortet nicht").to_string())?
+        }
+    }
+
     /// Waits (at most `timeout`) until `done` is true of the state (tests, and nothing else).
     pub fn wait_until(&self, timeout: Duration, done: impl Fn(&State) -> bool) -> bool {
         let end = Instant::now() + timeout;

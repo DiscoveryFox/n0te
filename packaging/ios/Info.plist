@@ -4,6 +4,12 @@
      (@VERSION@, @BUILD@) and the bundle id (@BUNDLE_ID@) and puts this into n0te.app. -->
 <plist version="1.0">
 <dict>
+	<!-- pkg2 V: the video player plays local files from 127.0.0.1 (n0te's own server, a secret path). -->
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>de</string>
 	<key>CFBundleLocalizations</key>

@@ -137,6 +137,9 @@ pub enum LiveEvent {
     /// A guest's mark for the page this app shares in `notebook` (checked by the service: a
     /// guest with write rights, this share): into the page.
     WebMark { notebook: String, guest: String, mark: n0te_core::webmark::WebMark },
+    // pkg2 V
+    /// "Gemeinsam schauen": `device` (a guest when `guest`) steers a video of the notebook.
+    Watch { device: String, guest: bool, watch: n0te_core::video::player::Watch },
 }
 
 fn parse(line: &str) -> Option<LiveEvent> {
@@ -258,6 +261,7 @@ fn parse(line: &str) -> Option<LiveEvent> {
         },
         "web_whole" => LiveEvent::WebWhole { notebook: s("notebook"), on: v["on"].as_bool().unwrap_or(false) },
         "web_mark" => LiveEvent::WebMark { notebook: s("notebook"), guest: s("guest"), mark: serde_json::from_value(v["mark"].clone()).ok()? },
+        "watch" => LiveEvent::Watch { device: s("device"), guest: v["guest"].as_bool().unwrap_or(true), watch: serde_json::from_value::<n0te_core::video::player::Watch>(v["watch"].clone()).ok()?.clamped() },
         "web_state" => LiveEvent::WebState { notebook: s("notebook"), id: v["id"].as_u64()?, typing: v["typing"].as_bool().unwrap_or(true), field: s("field"), typist: s("typist") },
         _ => return None,
     })
@@ -681,6 +685,11 @@ mod tests {
         assert_eq!(m, LiveEvent::WebMark { notebook: "n".into(), guest: "g".into(), mark: n0te_core::webmark::WebMark::Draw { stroke: 2, kind: n0te_core::webmark::MarkKind::Laser, colour: u32::MAX, points: vec![[1.0, 2.5]], done: true } });
         assert_eq!(parse(r#"{"t":"web_mark","notebook":"n","guest":"g","mark":"Clear"}"#), Some(LiveEvent::WebMark { notebook: "n".into(), guest: "g".into(), mark: n0te_core::webmark::WebMark::Clear }));
         assert_eq!(parse(r#"{"t":"web_mark","notebook":"n","guest":"g","mark":{"Spray":1}}"#), None);
+        // pkg2 V: watching together, made safe on the way in.
+        let w = parse(r#"{"t":"watch","device":"d","guest":false,"watch":{"notebook":"n","video":"v","url":"javascript:x","title":"T","on":true,"playing":true,"t":12.5,"rate":9,"guests_steer":false,"seq":3}}"#).unwrap();
+        let LiveEvent::Watch { device, guest, watch } = w else { panic!("{w:?}") };
+        assert_eq!((device.as_str(), guest, watch.url.as_str(), watch.rate, watch.t), ("d", false, "", 4.0, 12.5));
+        assert_eq!(parse(r#"{"t":"watch","device":"d","watch":{"notebook":1}}"#), None);
         // A picture from the tablet on the clipboard here (or not).
         assert_eq!(parse(r#"{"t":"clip","device":"d","name":"Tablet","ok":true}"#), Some(LiveEvent::Clip { name: "Tablet".into(), ok: true }));
         assert_eq!(parse(r#"{"t":"clip","name":"Tablet"}"#), Some(LiveEvent::Clip { name: "Tablet".into(), ok: false }));

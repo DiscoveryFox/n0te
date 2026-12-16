@@ -1123,6 +1123,9 @@ pub fn layer<'a>(p: &'a Pane) -> Element<'a, Message> {
             item(Glyph::Crop, tr("Ausschnitt"), tr("Einen Rahmen um einen Teil der Webseite ziehen").into(), Msg::Snip(true), "snip"),
             item(Glyph::Link, tr("Link"), tr("Titel und Adresse als Text auf die Seite").into(), Msg::LinkToNotes, "link"),
             crate::webpages::pane_item(),
+            // pkg2 V: the page's video into the mini player, or a video page.
+            crate::video::pane_item(false),
+            crate::video::pane_item(true),
             item(Glyph::Page, tr("Ganze Seite als Seiten"), tr("Die ganze Webseite als neue Seiten ins Notizbuch").into(), Msg::Into(super::into::Msg::Open), "whole"),
             ui::divider(),
             item(Glyph::Copy, tr("Link kopieren"), webshare::shown(&p.url()), Msg::CopyLink, "copy"),
