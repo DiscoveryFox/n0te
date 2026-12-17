@@ -182,7 +182,7 @@ data class MenuIcon(val g: Glyph, val label: String, val selected: Boolean = fal
 /** The most used things as icons with a short word under each, at a menu's top. */
 @Composable
 fun MenuIconRow(items: List<MenuIcon>) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(1.dp)) {
         items.forEach { m ->
             val tint = if (!m.enabled) Ui.Muted.copy(alpha = 0.5f) else if (m.danger) Ui.Red else Ui.Chalk
             Column(
@@ -191,8 +191,11 @@ fun MenuIconRow(items: List<MenuIcon>) {
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 GlyphIcon(m.g, tint, 20.dp)
-                androidx.compose.material3.Text(m.label, color = if (m.danger && m.enabled) Ui.Red else Ui.Muted, fontSize = 10.sp, maxLines = 2, lineHeight = 11.sp,
-                    textAlign = androidx.compose.ui.text.style.TextAlign.Center, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp, start = 2.dp, end = 2.dp))
+                // A single long word ("Umbenennen") stays whole: one line, a touch tighter; two words may wrap.
+                val oneWord = ' ' !in m.label
+                androidx.compose.material3.Text(m.label, color = if (m.danger && m.enabled) Ui.Red else Ui.Muted, fontSize = 10.sp, maxLines = if (oneWord) 1 else 2, lineHeight = 11.sp,
+                    letterSpacing = if (oneWord && m.label.length > 8) (-0.3).sp else androidx.compose.ui.unit.TextUnit.Unspecified, softWrap = !oneWord,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center, overflow = TextOverflow.Clip, modifier = Modifier.padding(top = 3.dp))
             }
         }
     }
