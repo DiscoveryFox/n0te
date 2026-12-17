@@ -22,6 +22,25 @@ object Follow {
         else -> null
     }
 
+    /**
+     * One guest's following in the guests menu (0.53.0), one of three: 0 "Aus", 1 "Ich folge"
+     * (this view follows the guest), 2 "Folgt mir" (the guest follows this view; first if both).
+     */
+    fun mode(following: Boolean, led: Boolean) = if (led) 2 else if (following) 1 else 0
+
+    /** The segments' names, in [mode]'s order. */
+    val MODES = listOf("Aus", "Ich folge", "Folgt mir")
+
+    /** An avatar's letter: the name's first letter or digit, upper case ("?" for none). */
+    fun initial(name: String) = name.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "?"
+
+    /**
+     * Whether an invite's validity chip ([choice] days, 0 = "Unbegrenzt") is the one picked:
+     * the engine says which ([days], 0.53.0; null: another date or an older engine), and an
+     * invite without an end is "Unbegrenzt" anyway.
+     */
+    fun expiryPicked(choice: Int, expires: ULong, days: UInt?) = if (choice == 0) expires == 0uL else expires != 0uL && days?.toInt() == choice
+
     /** What the owner is told after switching "Folgt mir" for [name] (null: everyone). */
     fun told(name: String?, on: Boolean) = when {
         name == null && on -> "Alle folgen dir"

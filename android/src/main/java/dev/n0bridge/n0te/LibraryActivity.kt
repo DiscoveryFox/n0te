@@ -51,6 +51,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
@@ -110,6 +111,13 @@ class LibraryActivity : ComponentActivity() {
     /** The folder (path) or tag whose menu is open in the sidebar; where a new folder goes ("" = top). */
     private var folderFor by mutableStateOf<String?>(null)
     private var tagFor by mutableStateOf<String?>(null)
+    /** Where the folder's or tag's menu hangs: the row or tile held (in the window). */
+    private var menuAt by mutableStateOf<androidx.compose.ui.geometry.Rect?>(null)
+    /** The folder or tag whose small rename dialog is open (from its menu). */
+    private var folderRenaming by mutableStateOf<String?>(null)
+    private var tagRenaming by mutableStateOf<String?>(null)
+    /** "Neues Notizbuch hier" from a folder's menu: the dialog for a new notebook in it. */
+    private var createIn by mutableStateOf<String?>(null)
     /** A folder just made ("Neuer Ordner"): its heading is a name field until it is named (or left as it is). */
     private var folderNaming by mutableStateOf<String?>(null)
     /** Folders made but still empty (kept on this tablet until a notebook goes in). */
@@ -570,8 +578,11 @@ class LibraryActivity : ComponentActivity() {
         tagging?.let { TagsDialog(it, list.orEmpty()) }
         if (importAsk) PdfPickDialog(null, "", {}, onPick = { importAsk = false; pickFile.launch(arrayOf("application/pdf", "application/octet-stream", "*/*")) },
             onTake = { uri -> importAsk = false; importFile(uri) }, onClose = { importAsk = false }, title = "Importieren")
-        folderFor?.let { FolderDialog(it, list.orEmpty()) }
-        tagFor?.let { TagDialog(it, list.orEmpty()) }
+        folderFor?.let { FolderMenu(it, list.orEmpty()) }
+        tagFor?.let { TagMenu(it, list.orEmpty()) }
+        folderRenaming?.let { FolderDialog(it, list.orEmpty()) }
+        tagRenaming?.let { TagDialog(it, list.orEmpty()) }
+        createIn?.let { f -> CreateDialog(onDismiss = { createIn = null }, folder = f) { t, ff, spec -> createIn = null; create(t, ff, spec) } }
         news?.let { NewsDialog(it) }
         crash?.takeIf { news == null }?.let { CrashDialog(it) { crash = null } }
         if (askName && news == null && crash == null) NameQuestion { askName = false }
@@ -661,10 +672,10 @@ class LibraryActivity : ComponentActivity() {
                 val over = dropOn == "folder:${n.path}"
                 Row(Modifier.fillMaxWidth().onGloballyPositioned { targets["folder:${n.path}"] = it.boundsInRoot() }
                     .clip(RoundedCornerShape(10.dp)).background(if (over) Ui.Red.copy(alpha = 0.3f) else if (on) Ui.Elevated else Color.Transparent)
-                    .combinedClickable(onLongClick = { folderFor = n.path }) { place = LibraryOrg.Place.Folder(n.path); query = "" }
+                    .combinedClickable(onLongClick = { menuAt = targets["folder:${n.path}"]; folderFor = n.path }) { place = LibraryOrg.Place.Folder(n.path); query = "" }
                     .padding(start = (4 + n.depth * 14).dp, end = 10.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(22.dp).clip(RoundedCornerShape(6.dp)).clickable(enabled = n.hasChildren) { setCollapsed(n.path, n.path !in collapsed) }, contentAlignment = Alignment.Center) {
-                        if (n.hasChildren) Text(if (n.path in collapsed) "▸" else "▾", color = Ui.Muted, fontSize = 12.sp)
+                        if (n.hasChildren) Box(Modifier.rotate(if (n.path in collapsed) 0f else 90f)) { GlyphIcon(Glyph.FORWARD, Ui.Muted, 13.dp) }
                     }
                     GlyphIcon(Glyph.FOLDER, if (on) Ui.Chalk else Ui.Muted, 18.dp)
                     Text(n.name, color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 10.dp))
@@ -679,7 +690,7 @@ class LibraryActivity : ComponentActivity() {
                     val over = dropOn == "tag:$t"
                     Row(Modifier.fillMaxWidth().onGloballyPositioned { targets["tag:$t"] = it.boundsInRoot() }
                         .clip(RoundedCornerShape(10.dp)).background(if (over) Ui.Red.copy(alpha = 0.3f) else if (on) Ui.Elevated else Color.Transparent)
-                        .combinedClickable(onLongClick = { tagFor = t }) { place = LibraryOrg.Place.Tag(t); query = "" }
+                        .combinedClickable(onLongClick = { menuAt = targets["tag:$t"]; tagFor = t }) { place = LibraryOrg.Place.Tag(t); query = "" }
                         .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(10.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Color(LibraryOrg.tagColor(t))))
                         Text(t, color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 12.dp))
@@ -1061,8 +1072,8 @@ class LibraryActivity : ComponentActivity() {
                         Text(t, color = Ui.Muted, fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(start = 5.dp).widthIn(max = 100.dp), overflow = TextOverflow.Ellipsis)
                     }
                 }
-                if (sel == null) Box(Modifier.padding(start = 10.dp).size(34.dp).clip(RoundedCornerShape(10.dp)).clickable { menuFor = e.id }, contentAlignment = Alignment.Center) {
-                    Text("⋯", color = Ui.Chalk, fontSize = 16.sp)
+                if (sel == null) Box(Modifier.padding(start = 10.dp).size(34.dp).clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "Menü") { menuFor = e.id }, contentAlignment = Alignment.Center) {
+                    GlyphIcon(Glyph.MORE, Ui.Chalk, 18.dp)
                 }
             }
             if (menuFor == e.id) CardMenu(e)
@@ -1080,7 +1091,7 @@ class LibraryActivity : ComponentActivity() {
                 if (query.isEmpty()) Text("Suchen", color = Ui.Muted, fontSize = 14.sp)
                 BasicTextField(query, { query = it }, singleLine = true, textStyle = TextStyle(color = Ui.Chalk, fontSize = 14.sp), cursorBrush = SolidColor(Ui.Red), modifier = Modifier.fillMaxWidth())
             }
-            if (query.isNotEmpty()) Text("✕", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { query = "" }.padding(horizontal = 4.dp))
+            if (query.isNotEmpty()) Box(Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = "Suche leeren") { query = "" }.padding(4.dp)) { GlyphIcon(Glyph.CLOSE, Ui.Muted, 14.dp) }
         }
     }
 
@@ -1089,7 +1100,8 @@ class LibraryActivity : ComponentActivity() {
     @Composable
     private fun FolderTile(path: String, all: List<Entry>) {
         val n = all.count { it.folder == path || it.folder.startsWith("$path/") }
-        Row(Modifier.height(FOLDER_TILE_H.dp).cardBox().combinedClickable(onLongClick = { folderFor = path }) { place = LibraryOrg.Place.Folder(path) }.padding(horizontal = 16.dp, vertical = 18.dp),
+        var at by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
+        Row(Modifier.height(FOLDER_TILE_H.dp).onGloballyPositioned { at = it.boundsInRoot() }.cardBox().combinedClickable(onLongClick = { menuAt = at; folderFor = path }) { place = LibraryOrg.Place.Folder(path) }.padding(horizontal = 16.dp, vertical = 18.dp),
             verticalAlignment = Alignment.CenterVertically) {
             GlyphIcon(Glyph.FOLDER, Ui.Chalk, 26.dp)
             Column(Modifier.padding(start = 12.dp)) {
@@ -1112,7 +1124,7 @@ class LibraryActivity : ComponentActivity() {
             BarBtn(Glyph.FOLDER, "Verschieben", any) { moving = chosen }
             BarBtn(Glyph.TAG, "Tags", any) { tagging = chosen }
             val allPinned = any && chosen.all { it.pinned }
-            BarBtn(Glyph.PIN, if (allPinned) "Nicht anheften" else "Anheften", any) { change(chosen.map { it.id }) { _, nb -> nb.setPinned(!allPinned) } }
+            BarBtn(Glyph.PIN, if (allPinned) "Lösen" else "Anheften", any) { change(chosen.map { it.id }) { _, nb -> nb.setPinned(!allPinned) } }
             BarBtn(Glyph.TRASH, if (sure) "Wirklich?" else "Löschen", any) {
                 if (!sure) sure = true else { sure = false; trashAll(chosen); picked = emptySet() }
             }
@@ -1130,42 +1142,121 @@ class LibraryActivity : ComponentActivity() {
         }
     }
 
-    /** A notebook's menu, light: one short line per action. */
+    /**
+     * A notebook's menu (0.53.0, the small menus' shape): renaming, pinning, sharing and deleting
+     * as icons on top; moving, tags, the cover; to the laptop when one is online; its file.
+     */
     @Composable
     private fun CardMenu(e: Entry) {
         val close = { menuFor = null; sureTrash = false }
+        var sub by remember { mutableStateOf(false) }
         val density = androidx.compose.ui.platform.LocalDensity.current
-        androidx.compose.ui.window.Popup(alignment = Alignment.TopEnd, offset = with(density) { androidx.compose.ui.unit.IntOffset(-8.dp.roundToPx(), 44.dp.roundToPx()) },
-            onDismissRequest = close, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
-            N0teType {
-                Column(Modifier.width(220.dp).panel().padding(vertical = 6.dp)) {
-                    // Where it is (synced to every device, not yet on some, the cloud behind).
-                    syncStates[e.id]?.let { LibraryOrg.syncLine(it.verdict, it.behind, it.cloud) }?.let { line ->
-                        Text(Voice.cased(line), color = Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont, letterSpacing = Voice.labelSpacing,
-                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-                        Box(Modifier.padding(vertical = 4.dp, horizontal = 14.dp).fillMaxWidth().height(1.dp).background(Ui.Border))
-                    }
-                    MenuRow(Glyph.PEN, "Umbenennen") { close(); renaming = e }
-                    MenuRow(Glyph.FOLDER, "Verschieben …") { close(); moving = listOf(e) }
-                    MenuRow(Glyph.TAG, "Tags …") { close(); tagging = listOf(e) }
-                    MenuRow(Glyph.PIN, if (e.pinned) "Nicht mehr anheften" else "Anheften") { close(); change(listOf(e.id)) { _, nb -> nb.setPinned(!e.pinned) } }
-                    MenuRow(Glyph.PAGE, "Cover …") { close(); covering = e }
-                    MenuRow(Glyph.LAPTOP, "An den Laptop") { close(); sendToLaptop(e) }
-                    MenuRow(Glyph.DOWN, "Als .n0te exportieren") { close(); exportFile(e) }
-                    MenuRow(Glyph.SHARE, "Als .n0te teilen") { close(); shareFile(e) }
-                    Box(Modifier.padding(vertical = 4.dp, horizontal = 14.dp).fillMaxWidth().height(1.dp).background(Ui.Border))
-                    MenuRow(Glyph.TRASH, if (sureTrash) "Wirklich löschen?" else "Löschen", danger = true) { if (sureTrash) { close(); trash(e) } else sureTrash = true }
+        val corner = remember(density) { with(density) { CardCorner(8.dp.roundToPx(), 44.dp.roundToPx()) } }
+        androidx.compose.ui.window.Popup(popupPositionProvider = corner, onDismissRequest = close, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
+            MenuPanel {
+                if (sub) {
+                    MenuBack(".n0te-Datei") { sub = false }
+                    MenuRow(Glyph.DOWN, "Exportieren …") { close(); exportFile(e) }
+                    MenuRow(Glyph.SHARE, "Teilen …") { close(); shareFile(e) }
+                    return@MenuPanel
                 }
+                // Where it is (synced to every device, not yet on some, the cloud behind).
+                syncStates[e.id]?.let { LibraryOrg.syncLine(it.verdict, it.behind, it.cloud) }?.let { MenuSection(it) }
+                MenuIconRow(listOf(
+                    MenuIcon(Glyph.PEN, "Umbenennen") { close(); renaming = e },
+                    MenuIcon(Glyph.PIN, if (e.pinned) "Lösen" else "Anheften", selected = e.pinned) { close(); change(listOf(e.id)) { _, nb -> nb.setPinned(!e.pinned) } },
+                    MenuIcon(Glyph.SHARE, "Teilen") { close(); shareFile(e) },
+                    MenuIcon(Glyph.TRASH, if (sureTrash) "Wirklich löschen?" else "Löschen", danger = true) { if (sureTrash) { close(); trash(e) } else sureTrash = true },
+                ))
+                MenuLine()
+                MenuRow(Glyph.FOLDER, "Verschieben …") { close(); moving = listOf(e) }
+                MenuRow(Glyph.TAG, "Tags …") { close(); tagging = listOf(e) }
+                MenuRow(Glyph.PICTURE, "Cover …") { close(); covering = e }
+                if (SyncHub.laptop?.online == true) MenuRow(Glyph.LAPTOP, "An den Laptop") { close(); sendToLaptop(e) }
+                MenuSub(Glyph.BOOK, ".n0te-Datei") { sub = true }
             }
         }
     }
 
+    /**
+     * A folder's menu (held in the sidebar or as a tile; 0.53.0 instead of a dialog): rename, a
+     * folder inside, dissolve (what is in it goes one level up), delete (what is in it goes to
+     * the trash); a new notebook in it.
+     */
     @Composable
-    private fun MenuRow(g: Glyph, label: String, danger: Boolean = false, onClick: () -> Unit) {
-        Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-            GlyphIcon(g, if (danger) Ui.Red else Ui.Chalk.copy(alpha = 0.85f), 18.dp)
-            Text(label, color = if (danger) Ui.Red else Ui.Chalk, fontSize = 14.sp, modifier = Modifier.padding(start = 14.dp))
+    private fun FolderMenu(path: String, list: List<Entry>) {
+        var sure by remember(path) { mutableStateOf<String?>(null) }
+        val close = { folderFor = null }
+        val inside = list.filter { LibraryOrg.renamed(it.folder, path, path) != null }
+        MenuAt(close) {
+            MenuIconRow(listOf(
+                MenuIcon(Glyph.PEN, "Umbenennen") { close(); folderRenaming = path },
+                MenuIcon(Glyph.NEW_FOLDER, "Neuer Ordner") { makeFolder(path) },
+                MenuIcon(Glyph.FOLDER, if (sure == "dissolve") "Wirklich auflösen?" else "Auflösen") {
+                    if (sure != "dissolve") sure = "dissolve" else { close(); dissolveFolder(path, inside) }
+                },
+                MenuIcon(Glyph.TRASH, if (sure == "delete") "Wirklich löschen?" else "Löschen", danger = true) {
+                    if (sure != "delete") sure = "delete" else { close(); deleteFolder(path, inside) }
+                },
+            ))
+            MenuLine()
+            MenuRow(Glyph.PLUS, "Neues Notizbuch hier") { close(); createIn = path }
         }
+    }
+
+    /** A tag's menu (held in the sidebar, 0.53.0): rename it everywhere, or take it off every notebook. */
+    @Composable
+    private fun TagMenu(tag: String, list: List<Entry>) {
+        var sure by remember(tag) { mutableStateOf(false) }
+        val close = { tagFor = null }
+        MenuAt(close) {
+            MenuIconRow(listOf(
+                MenuIcon(Glyph.PEN, "Umbenennen") { close(); tagRenaming = tag },
+                // Asks once more: one tap took it off every notebook.
+                MenuIcon(Glyph.TRASH, if (sure) "Wirklich löschen?" else "Löschen", danger = true) {
+                    if (!sure) sure = true
+                    else {
+                        close()
+                        val with = list.filter { e -> e.tags.any { it.equals(tag, ignoreCase = true) } }
+                        if ((place as? LibraryOrg.Place.Tag)?.name?.equals(tag, ignoreCase = true) == true) place = LibraryOrg.Place.All
+                        change(with.map { it.id }) { _, nb -> nb.setTags(nb.tags().filterNot { it.equals(tag, ignoreCase = true) }) }
+                    }
+                },
+            ))
+        }
+    }
+
+    /** A small menu under the folder or tag held ([menuAt]); a tap beside it closes it. */
+    @Composable
+    private fun MenuAt(close: () -> Unit, content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
+        val r = menuAt ?: androidx.compose.ui.geometry.Rect(0f, 0f, 0f, 0f)
+        androidx.compose.ui.window.Popup(popupPositionProvider = remember(r) { UnderRect(r) }, onDismissRequest = close, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
+            MenuPanel(content = content)
+        }
+    }
+
+    /** "Auflösen": what is in folder [path] ([inside]) and the empty folders in it go one level up. */
+    private fun dissolveFolder(path: String, inside: List<Entry>) {
+        LibraryOrg.dissolvedFolders(extraFolders.toList(), path).let { extraFolders.clear(); extraFolders.addAll(it) }
+        keepFolders()
+        leaveFolder(path)
+        change(inside.map { it.id }) { _, nb -> LibraryOrg.dissolved(nb.folder(), path)?.let { nb.setFolder(it) } }
+        android.widget.Toast.makeText(this, "Ordner „${LibraryOrg.name(path)}“ aufgelöst", android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    /** "Löschen": folder [path] and the folders in it go; the notebooks in them ([inside]) to the trash. */
+    private fun deleteFolder(path: String, inside: List<Entry>) {
+        extraFolders.removeAll { it == path || it.startsWith("$path/") }
+        keepFolders()
+        leaveFolder(path)
+        if (inside.isNotEmpty()) trashAll(inside)
+        android.widget.Toast.makeText(this, "Ordner „${LibraryOrg.name(path)}“ gelöscht", android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    /** Shown folder [path] (or one in it) goes away: its parent is shown, else the start. */
+    private fun leaveFolder(path: String) {
+        if ((place as? LibraryOrg.Place.Folder)?.path?.let { it == path || it.startsWith("$path/") } == true)
+            place = LibraryOrg.Place.Folder(LibraryOrg.parent(path)).takeIf { LibraryOrg.parent(path).isNotEmpty() } ?: LibraryOrg.Place.Home
     }
 
     /** A small dialog: heading, content, buttons at the bottom right. */
@@ -1286,7 +1377,7 @@ class LibraryActivity : ComponentActivity() {
                         }.padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(9.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Color(LibraryOrg.tagColor(t))))
                         Text(t, color = Ui.Chalk, fontSize = 13.sp, modifier = Modifier.padding(start = 8.dp))
-                        if (on) Text("  ✓", color = Ui.Chalk, fontSize = 12.sp)
+                        if (on) Box(Modifier.padding(start = 6.dp)) { GlyphIcon(Glyph.CHECK, Ui.Chalk, 14.dp) }
                     }
                 }
             }
@@ -1305,34 +1396,18 @@ class LibraryActivity : ComponentActivity() {
         }
     }
 
-    /** A folder's menu (held in the sidebar or as a tile): rename, a folder inside, dissolve. */
+    /** Renaming a folder (from its menu): what is in it goes along. */
     @Composable
     private fun FolderDialog(path: String, list: List<Entry>) {
         var name by remember(path) { mutableStateOf(LibraryOrg.name(path)) }
-        var sure by remember(path) { mutableStateOf(false) }
         val inside = list.filter { LibraryOrg.renamed(it.folder, path, path) != null }
-        SmallDialog("Ordner „${LibraryOrg.name(path)}“", { folderFor = null }) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { Field(name, "Name") { name = it.replace("/", " ") } }
+        SmallDialog("Ordner umbenennen", { folderRenaming = null }) {
+            Field(name, "Name") { name = it.replace("/", " ") }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Btn("Abbrechen", BtnKind.QUIET) { folderRenaming = null }
                 Spacer(Modifier.width(8.dp))
-                Btn("Umbenennen", enabled = name.isNotBlank() && name.trim() != LibraryOrg.name(path)) {
-                    folderFor = null
-                    renameFolder(path, name, inside)
-                }
+                Btn("Umbenennen", BtnKind.PRIMARY, enabled = name.isNotBlank() && name.trim() != LibraryOrg.name(path)) { folderRenaming = null; renameFolder(path, name, inside) }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Btn("Neuer Ordner darin") { folderFor = null; makeFolder(path) }
-                Btn(if (sure) "Wirklich auflösen?" else "Auflösen", BtnKind.DANGER) {
-                    if (!sure) { sure = true; return@Btn }
-                    folderFor = null
-                    // Empty folders inside go one level up too (the text says nothing is deleted).
-                    LibraryOrg.dissolvedFolders(extraFolders.toList(), path).let { extraFolders.clear(); extraFolders.addAll(it) }
-                    keepFolders()
-                    if ((place as? LibraryOrg.Place.Folder)?.path?.let { it == path || it.startsWith("$path/") } == true) place = LibraryOrg.Place.Folder(LibraryOrg.parent(path)).takeIf { LibraryOrg.parent(path).isNotEmpty() } ?: LibraryOrg.Place.Home
-                    change(inside.map { it.id }) { _, nb -> LibraryOrg.dissolved(nb.folder(), path)?.let { nb.setFolder(it) } }
-                }
-            }
-            if (sure) Text(if (inside.size == 1) "Das Notizbuch darin kommt eine Ebene höher. Gelöscht wird nichts." else "Die ${inside.size} Notizbücher darin kommen eine Ebene höher. Gelöscht wird nichts.", color = Ui.Muted, fontSize = 12.sp)
         }
     }
 
@@ -1346,7 +1421,7 @@ class LibraryActivity : ComponentActivity() {
         val path = uniffi.n0te_ffi.freeFolderPath(existing, parent, "Neuer Ordner")
         if (into.isEmpty()) { if (path !in extraFolders) { extraFolders += path; keepFolders() } }
         else change(into.map { it.id }) { _, nb -> nb.setFolder(path) }
-        menuFor = null; folderFor = null
+        menuFor = null; folderFor = null; folderRenaming = null
         place = LibraryOrg.Place.Folder(path); query = ""
         folderNaming = path
     }
@@ -1396,30 +1471,22 @@ class LibraryActivity : ComponentActivity() {
         }
     }
 
-    /** A tag's menu (held in the sidebar): rename it everywhere, or take it off every notebook. */
+    /** Renaming a tag (from its menu) on every notebook that has it. */
     @Composable
     private fun TagDialog(tag: String, list: List<Entry>) {
         var name by remember(tag) { mutableStateOf(tag) }
-        var sure by remember(tag) { mutableStateOf(false) }
         val with = list.filter { e -> e.tags.any { it.equals(tag, ignoreCase = true) } }
-        SmallDialog("Tag „$tag“", { tagFor = null }) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { Field(name, "Name") { name = it } }
+        SmallDialog("Tag umbenennen", { tagRenaming = null }) {
+            Field(name, "Name") { name = it }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                Btn("Abbrechen", BtnKind.QUIET) { tagRenaming = null }
                 Spacer(Modifier.width(8.dp))
-                Btn("Umbenennen", enabled = name.isNotBlank() && name.trim() != tag) {
+                Btn("Umbenennen", BtnKind.PRIMARY, enabled = name.isNotBlank() && name.trim() != tag) {
                     val to = name.trim()
-                    tagFor = null
+                    tagRenaming = null
                     if ((place as? LibraryOrg.Place.Tag)?.name?.equals(tag, ignoreCase = true) == true) place = LibraryOrg.Place.Tag(to)
                     change(with.map { it.id }) { _, nb -> nb.setTags(nb.tags().map { if (it.equals(tag, ignoreCase = true)) to else it }) }
                 }
-            }
-            // Asks once more, like dissolving a folder: one tap took it off every notebook.
-            val all = if (with.size == 1) "Vom Notizbuch entfernen" else "Von allen ${with.size} Notizbüchern entfernen"
-            Btn(if (sure) "Wirklich? $all" else all, BtnKind.DANGER) {
-                if (!sure) { sure = true; return@Btn }
-                tagFor = null
-                if ((place as? LibraryOrg.Place.Tag)?.name?.equals(tag, ignoreCase = true) == true) place = LibraryOrg.Place.All
-                change(with.map { it.id }) { _, nb -> nb.setTags(nb.tags().filterNot { it.equals(tag, ignoreCase = true) }) }
             }
         }
     }
@@ -1482,7 +1549,7 @@ class LibraryActivity : ComponentActivity() {
                             GlyphIcon(Glyph.PIN, Ui.Chalk, 16.dp)
                         }
                         Box(Modifier.align(Alignment.TopEnd).padding(6.dp).size(32.dp).clip(RoundedCornerShape(minOf(st.button, 16f).dp)).background(Ui.Bar).clickable { menuFor = menuKey },
-                            contentAlignment = Alignment.Center) { Text("⋯", color = Ui.Chalk, fontSize = 16.sp) }
+                            contentAlignment = Alignment.Center) { GlyphIcon(Glyph.MORE, Ui.Chalk, 18.dp) }
                     }
                 }
                 Spacer(Modifier.height(10.dp))
@@ -1800,4 +1867,25 @@ fun shareToN0bridge(ctx: android.content.Context, f: java.io.File, mime: String)
     val send = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     runCatching { ctx.startActivity(Intent(send).setPackage("dev.n0bridge.app")) }
         .onFailure { ctx.startActivity(Intent.createChooser(send, f.name)) }
+}
+
+/** A card's menu: its top right corner [dx] in from the card's and [dy] down, kept inside the window. */
+private class CardCorner(private val dx: Int, private val dy: Int) : androidx.compose.ui.window.PopupPositionProvider {
+    override fun calculatePosition(anchorBounds: androidx.compose.ui.unit.IntRect, windowSize: androidx.compose.ui.unit.IntSize,
+        layoutDirection: androidx.compose.ui.unit.LayoutDirection, popupContentSize: androidx.compose.ui.unit.IntSize): androidx.compose.ui.unit.IntOffset {
+        val x = (anchorBounds.right - dx - popupContentSize.width).coerceIn(0, maxOf(0, windowSize.width - popupContentSize.width))
+        val y = (anchorBounds.top + dy).coerceIn(0, maxOf(0, windowSize.height - popupContentSize.height))
+        return androidx.compose.ui.unit.IntOffset(x, y)
+    }
+}
+
+/** A menu under [r] (a row or tile held, in the window), above it when there is no room below. */
+private class UnderRect(private val r: androidx.compose.ui.geometry.Rect) : androidx.compose.ui.window.PopupPositionProvider {
+    override fun calculatePosition(anchorBounds: androidx.compose.ui.unit.IntRect, windowSize: androidx.compose.ui.unit.IntSize,
+        layoutDirection: androidx.compose.ui.unit.LayoutDirection, popupContentSize: androidx.compose.ui.unit.IntSize): androidx.compose.ui.unit.IntOffset {
+        val x = (anchorBounds.left + r.left.toInt()).coerceIn(0, maxOf(0, windowSize.width - popupContentSize.width))
+        val below = anchorBounds.top + r.bottom.toInt()
+        val y = if (below + popupContentSize.height <= windowSize.height) below else anchorBounds.top + r.top.toInt() - popupContentSize.height
+        return androidx.compose.ui.unit.IntOffset(x, y.coerceIn(0, maxOf(0, windowSize.height - popupContentSize.height)))
+    }
 }
