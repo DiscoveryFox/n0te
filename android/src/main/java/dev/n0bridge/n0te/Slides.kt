@@ -245,7 +245,8 @@ fun BoxScope.PresentControls(stage: uniffi.n0te_ffi.FfiStage?, counter: String, 
     }
 }
 
-private fun fitGlyph(fit: String) = when (fit) { "width" -> Glyph.RIGHT; "height" -> Glyph.DOWN; "fill" -> Glyph.CROP; "stretch" -> Glyph.MAXIMIZE; else -> Glyph.PAGE }
+/** A fit's icon (the presenting controls' button, the menus). */
+fun fitGlyph(fit: String) = when (fit) { "width" -> Glyph.RIGHT; "height" -> Glyph.DOWN; "fill" -> Glyph.CROP; "stretch" -> Glyph.MAXIMIZE; else -> Glyph.PAGE }
 
 /** The pen's colours (the palette in use) and widths, as in the bar; picked, the card closes. */
 @Composable
@@ -268,21 +269,21 @@ private fun PenCard(pen: Slides.Pen, pickInk: (Int) -> Unit, pickWidth: (Int) ->
     }
 }
 
-/** How the slide fills the screen, and "Knöpfe ausblenden". */
+/** How the slide fills the screen (the one chosen ticked), and "Knöpfe ausblenden" (a switch). */
 @Composable
 private fun FitCard(fit: String, hide: Boolean, setFit: (String) -> Unit, setHide: (Boolean) -> Unit) {
     Text(Voice.cased("Folie anpassen"), color = Ui.Muted, fontSize = 11.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 2.dp))
-    for ((key, name) in Slides.fits) MenuRow(fitGlyph(key), name, if (key == fit) "✓" else null) { setFit(key) }
+    for ((key, name) in Slides.fits) CardRow(fitGlyph(key), name, if (key == fit) ({ GlyphIcon(Glyph.CHECK, Ui.Red, 18.dp) }) else null) { setFit(key) }
     Box(Modifier.padding(vertical = 6.dp, horizontal = 16.dp).width(220.dp).height(1.dp).background(Ui.Border))
-    MenuRow(Glyph.HAND, "Knöpfe ausblenden", if (hide) "AN" else "AUS") { setHide(!hide) }
+    CardRow(Glyph.HAND, "Knöpfe ausblenden", { Switch(hide) }) { setHide(!hide) }
 }
 
 @Composable
-private fun MenuRow(g: Glyph, title: String, trailing: String?, onClick: () -> Unit) {
+private fun CardRow(g: Glyph, title: String, trailing: (@Composable () -> Unit)?, onClick: () -> Unit) {
     Row(Modifier.width(252.dp).clickable(onClick = onClick).padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
         GlyphIcon(g, Ui.Chalk.copy(alpha = 0.85f), 19.dp)
         Text(title, color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, modifier = Modifier.weight(1f).padding(start = 14.dp))
-        if (trailing != null) Text(trailing, color = Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(start = 10.dp))
+        trailing?.invoke()
     }
 }
 
@@ -297,42 +298,5 @@ private fun Rule(upright: Boolean) {
 private fun Round(g: Glyph, selected: Boolean, enabled: Boolean, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
     Box(Modifier.size(38.dp).clip(RoundedCornerShape(19.dp)).then(if (selected) Modifier.background(Ui.Chalk) else Modifier).toolTap(enabled = enabled, onLongClick = onLongClick, onClick = onClick), contentAlignment = Alignment.Center) {
         GlyphIcon(g, if (selected) Ui.Black else if (enabled) Ui.Chalk else Ui.Muted.copy(alpha = 0.5f), 20.dp)
-    }
-}
-
-/** The zoom menu's "Übergang" (none, fade, slide, zoom), how long, and the direction the slides go. */
-@Composable
-fun TransitionChips(onChange: () -> Unit) {
-    Column(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Caption("Übergang")
-        ChipRow(Slides.transitions.map { it.first to it.second }, Slides.transition) { Settings.set("slides_transition", it); onChange() }
-        if (Slides.transition != "none") ChipRow(Slides.speeds.map { it.first.toString() to it.second }, Slides.transitionMs.toString()) { Settings.set("slides_ms", it); onChange() }
-        Caption("Richtung")
-        ChipRow(listOf("0" to "Links → rechts", "1" to "Oben → unten"), if (Slides.vertical) "1" else "0") { Settings.set("slides_vertical", it); onChange() }
-    }
-}
-
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-@Composable
-private fun ChipRow(items: List<Pair<String, String>>, now: String, pick: (String) -> Unit) {
-    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        for ((key, name) in items) {
-            val on = key == now
-            Text(name, color = if (on) Ui.Black else Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.metaFont,
-                modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(if (on) Ui.Chalk else Ui.Elevated).clickable { pick(key) }.padding(horizontal = 10.dp, vertical = 8.dp))
-        }
-    }
-}
-
-/** The zoom menu's choice of how a presented slide fills the screen (chips, flowing onto a second row). */
-@Composable
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-fun FitChips(fit: String, pick: (String) -> Unit) {
-    androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        for ((key, name) in Slides.fits) {
-            val on = key == fit
-            Text(name, color = if (on) Ui.Black else Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.metaFont,
-                modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(if (on) Ui.Chalk else Ui.Elevated).clickable { pick(key) }.padding(horizontal = 10.dp, vertical = 8.dp))
-        }
     }
 }
