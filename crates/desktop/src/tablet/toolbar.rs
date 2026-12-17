@@ -270,7 +270,7 @@ pub fn menu(app: &App, m: Menu) -> Option<Element<'_, Message>> {
     Some(match m {
         Menu::Pen => pen_menu(t),
         Menu::Eraser => eraser_menu(t),
-        Menu::Select => select_menu(t),
+        Menu::Select => select_menu(app),
         Menu::Instrument => instrument_menu(t),
         Menu::Angle => ui::menu(300.0, angle_items(t)),
         Menu::Line => line_menu(app),
@@ -370,15 +370,18 @@ fn eraser_menu(t: &Tablet) -> Element<'_, Message> {
     ])
 }
 
-/// How the selection tool selects (0.53.0): the three ways, the current one ticked; putting space
-/// into a page below a line.
-fn select_menu(t: &Tablet) -> Element<'_, Message> {
+/// How the selection tool selects (0.53.0): the three ways, the one in use (or picked last)
+/// ticked; putting space into a page below a line.
+fn select_menu(app: &App) -> Element<'_, Message> {
+    let t = &app.tablet;
+    let way = if matches!(t.tool, Tool::Lasso | Tool::Rect | Tool::Snip | Tool::Space) { t.tool } else { app.chrome.select_last.unwrap_or(Tool::Lasso) };
+    let check = |g: Glyph, title: &str, tool: Tool| ui::check_item(g, title, way == tool, msg(Msg::Tool(tool)));
     ui::compact(vec![
-        ui::check_item(Glyph::Lasso, tr("Lasso"), t.tool == Tool::Lasso, msg(Msg::Tool(Tool::Lasso))),
-        ui::check_item(Glyph::RectSelect, tr("Rechteck"), t.tool == Tool::Rect, msg(Msg::Tool(Tool::Rect))),
-        ui::check_item(Glyph::Crop, tr("Ausschnitt"), t.tool == Tool::Snip, msg(Msg::Tool(Tool::Snip))),
+        check(Glyph::Lasso, tr("Lasso"), Tool::Lasso),
+        check(Glyph::RectSelect, tr("Rechteck"), Tool::Rect),
+        check(Glyph::Crop, tr("Ausschnitt"), Tool::Snip),
         ui::divider(),
-        ui::check_item(Glyph::Space, tr("Platz einfügen"), t.tool == Tool::Space, msg(Msg::Tool(Tool::Space))),
+        check(Glyph::Space, tr("Platz einfügen"), Tool::Space),
     ])
 }
 
