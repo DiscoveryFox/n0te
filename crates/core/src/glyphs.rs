@@ -89,11 +89,13 @@ pub enum Glyph {
     // pkg2 V: video notes.
     Video,
     Clock,
+    /// "More" (0.53.0): three dots in a row, a notebook's ⋯ menu.
+    More,
 }
 
 impl Glyph {
     /// Every glyph, in the Android app's order.
-    pub const ALL: [Glyph; 81] = [
+    pub const ALL: [Glyph; 82] = [
         Glyph::Bucket,
         Glyph::Loupe,
         Glyph::ArrowLeft,
@@ -175,6 +177,7 @@ impl Glyph {
         Glyph::Pause,
         Glyph::Video,
         Glyph::Clock,
+        Glyph::More,
     ];
 
     /// The Android name (`ARROW_LEFT`).
@@ -409,6 +412,7 @@ impl Glyph {
             // pkg2 V: play (a triangle), pause (two bars), a video (a screen playing), a time.
             Glyph::Video => vec![l(&[3.0, 5.5, 21.0, 5.5, 21.0, 18.5, 3.0, 18.5, 3.0, 5.5]), l(&[10.0, 9.0, 15.5, 12.0, 10.0, 15.0, 10.0, 9.0])],
             Glyph::Clock => vec![Circle { cx: 12.0, cy: 12.0, r: 8.5, fill: false }, l(&[12.0, 7.5, 12.0, 12.0, 15.0, 14.0])],
+            Glyph::More => vec![Circle { cx: 5.5, cy: 12.0, r: 1.7, fill: true }, Circle { cx: 12.0, cy: 12.0, r: 1.7, fill: true }, Circle { cx: 18.5, cy: 12.0, r: 1.7, fill: true }],
             // A picture: a frame with hills and the sun.
             Glyph::Picture => vec![l(&[3.5, 5.5, 20.5, 5.5, 20.5, 18.5, 3.5, 18.5, 3.5, 5.5]), l(&[3.5, 16.5, 9.0, 11.0, 13.0, 15.0, 15.5, 12.5, 20.5, 17.0]), Circle { cx: 15.5, cy: 9.2, r: 1.6, fill: false }],
             // Swap the two panes: an arrow each way.

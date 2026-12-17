@@ -676,7 +676,7 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
                 .map(|i| {
                     serde_json::json!({
                         "id": i.id, "notebook": i.notebook, "title": i.title, "rw": i.role == Role::ReadWrite, "revoked": i.revoked,
-                        "expires": i.expires, "online": i.online, "link": i.link, "approve": i.approve, "single": i.single, "pin": i.pin, "person": i.person,
+                        "expires": i.expires, "days": i.days, "online": i.online, "link": i.link, "approve": i.approve, "single": i.single, "pin": i.pin, "person": i.person,
                         "members": i.members, "banned": i.banned.iter().map(|b| serde_json::json!({ "device": b.device, "name": b.name })).collect::<Vec<_>>()
                     })
                 })

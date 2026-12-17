@@ -4285,7 +4285,7 @@ class NotebookActivity : ComponentActivity() {
             }
             when (val m = menu) {
                 "add" -> Dropdown("add") { AddMenu() }
-                "export" -> ExportDialog()
+                "export" -> Dropdown("export") { ShareMenu() }
                 "pen" -> Dropdown("pen", width = 380.dp) { PenMenu() }
                 "instrument" -> Dropdown("instrument") { InstrumentMenu() }
                 "angle" -> Dropdown("angle", width = 340.dp) { Column { AngleControls() } }
@@ -4507,129 +4507,65 @@ class NotebookActivity : ComponentActivity() {
         }
 
         /**
-         * Export and share as a dialog: the PDF's scope as tiles (whole notebook, this page, a
-         * selection), then where it goes; the notebook itself to the laptop; guests.
+         * Teilen & Exportieren (0.53.0: a small menu at the share button, no more dialog): the PDF
+         * of everything, of this page or of pages picked (with their preview) as icons, to the
+         * laptop when one is online; guests, presenting; the notebook's file and the PDF's
+         * options a step further in; the sources.
          */
         @Composable
-        fun ExportDialog() {
-            var scope by remember { mutableStateOf("all") }
-            fun go(toLaptop: Boolean) {
-                when (scope) {
-                    "all" -> exportPdf(all = true, toLaptop = toLaptop)
-                    "page" -> exportPdf(all = false, toLaptop = toLaptop)
-                    else -> { menu = null; model?.allRows { pagePicker = it } }
-                }
+        fun ShareMenu() {
+            var sub by remember { mutableStateOf<String?>(null) }
+            var sidesAtEnd by remember { mutableStateOf(Settings.exportSidesAtEnd) }
+            // pkg2 V: videos in the PDF (only in a notebook that has videos).
+            androidx.compose.runtime.LaunchedEffect(Unit) {
+                val nb = model?.nb ?: return@LaunchedEffect
+                N0te.background({ nb.videos().isNotEmpty() to nb.videoAttachBytes(null).toLong() }) { r -> r.getOrNull()?.let { (has, bytes) -> hasVideos = has; attachBytes = bytes } }
             }
-            androidx.compose.ui.window.Dialog(onDismissRequest = { menu = null }) {
-                N0teType {
-                    // (Scrolls in a low window: another app beside or below it.)
-                    Column(Modifier.width(600.dp).panel().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Heading("Exportieren & teilen", 22.sp)
-                            Spacer(Modifier.weight(1f))
-                            Btn("Schließen", BtnKind.QUIET) { menu = null }
-                        }
-                        Caption("Als PDF")
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            ScopeTile("Ganzes Notizbuch", "$pageCount Seiten mit Seitenblättern", scope == "all", Modifier.weight(1f)) { scope = "all" }
-                            ScopeTile("Diese Seite", if (currentPage > 0) "Seite $currentPage und ihre Seitenblätter" else "Mit Seitenblättern", scope == "page", Modifier.weight(1f)) { scope = "page" }
-                            ScopeTile("Auswahl …", "Bestimmte Seiten wählen", scope == "pick", Modifier.weight(1f)) { scope = "pick" }
-                        }
-                        // Where side pages go in the PDF (remembered).
-                        var sidesAtEnd by remember { mutableStateOf(Settings.exportSidesAtEnd) }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Seitenblätter", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                            SmallChoice("Direkt nach ihrer Seite", !sidesAtEnd) { sidesAtEnd = false; Settings.set("export_sides_at_end", false) }
-                            SmallChoice("Am Ende", sidesAtEnd) { sidesAtEnd = true; Settings.set("export_sides_at_end", true) }
-                        }
-                        // pkg2 V: videos in the PDF (only in a notebook that has videos).
-                        androidx.compose.runtime.LaunchedEffect(Unit) {
-                            val nb = model?.nb ?: return@LaunchedEffect
-                            N0te.background({ nb.videos().isNotEmpty() to nb.videoAttachBytes(null).toLong() }) { r -> r.getOrNull()?.let { (has, bytes) -> hasVideos = has; attachBytes = bytes } }
-                        }
-                        if (hasVideos) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Videos", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                                SmallChoice("Standbild + Link", videoExport == 0) { videoExport = 0 }
-                                SmallChoice("+ Video als Anhang", videoExport == 1, enabled = attachBytes > 0) { videoExport = 1 }
-                                SmallChoice("+ In Acrobat abspielbar", videoExport == 2, enabled = attachBytes > 0) { videoExport = 2 }
-                            }
-                            val mb = attachBytes / 1_000_000
-                            Text(when {
-                                attachBytes <= 0L -> "Anhängen geht nur bei Videos, die als Datei im Notizbuch sind."
-                                videoExport >= 1 && mb >= 50 -> "Achtung: das PDF wird etwa $mb MB größer."
-                                videoExport == 2 -> "Abspielen im PDF kann nur Adobe Acrobat; andere Programme zeigen das Standbild und den Link, die Datei liegt als Anhang bei."
-                                videoExport == 1 -> "Die Videodateien liegen dem PDF bei (etwa $mb MB)."
-                                else -> "Videos kommen als Standbild ins PDF, Zeitmarken als Links zur Stelle im Video."
-                            }, color = Ui.Muted, fontSize = 12.sp, lineHeight = 16.sp)
-                        }
-                        // What the PDF will hold, before it is shared: its pages in their order, how many, formats.
-                        if (scope == "pick") Text("Unter „Seiten wählen …“ die Seiten antippen; die Vorschau dort zeigt, was ins PDF kommt.", color = Ui.Muted, fontSize = 12.sp)
-                        else ExportPreview(scope == "all", sidesAtEnd)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-                            // Only worth saying where the screen is dark.
-                            Text(if (Ui.theme.dark) "Die Seiten bleiben weiß." else "", color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                            Btn("An den Laptop") { go(toLaptop = true) }
-                            Btn(if (scope == "pick") "Seiten wählen …" else "PDF teilen …", BtnKind.PRIMARY) { go(toLaptop = false) }
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Caption("Als Notizbuch")
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("An den Laptop schicken", color = Ui.Chalk, fontSize = 15.sp)
-                                Text("Als .n0te-Datei, zum Öffnen in n0te. Mit Sync nicht nötig.", color = Ui.Muted, fontSize = 12.sp)
-                            }
-                            Btn("Senden") { sendNotebookToLaptop() }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Als .n0te exportieren", color = Ui.Chalk, fontSize = 15.sp)
-                                Text("Eine Datei zum Sichern oder Weitergeben; n0te öffnet sie mit „Importieren“", color = Ui.Muted, fontSize = 12.sp)
-                            }
-                            Btn("Teilen …") { shareNotebookFile() }
-                            Spacer(Modifier.width(8.dp))
-                            Btn("Speichern …") { exportNotebookFile() }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Gäste einladen", color = Ui.Chalk, fontSize = 15.sp)
-                                Text("Ein Link, direkt von diesem Gerät, ohne Server", color = Ui.Muted, fontSize = 12.sp)
-                            }
-                            Btn("Gäste …") { menu = null; guestsOpen = true }
-                        }
-                        // pkg2 Q
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Quellen", color = Ui.Chalk, fontSize = 15.sp)
-                                Text("Woher Bilder, Zitate, Links und Seiten aus dem Web stammen", color = Ui.Muted, fontSize = 12.sp)
-                            }
-                            Btn("Quellen …") { menu = null; model?.sources { quellen = it } }
-                        }
+            val laptop = SyncHub.laptop?.takeIf { it.online } != null
+            @Composable fun Picked(title: String, on: Boolean, enabled: Boolean = true, note: String? = null, pick: () -> Unit) =
+                MenuRow(null, title, enabled, trailing = { Row(verticalAlignment = Alignment.CenterVertically) { if (note != null) MenuNote(note); if (on) Box(Modifier.padding(start = 8.dp)) { GlyphIcon(Glyph.CHECK, Ui.Red, 16.dp) } } }, onClick = pick)
+            when (sub) {
+                "file" -> {
+                    MenuBack(".n0te-Datei") { sub = null }
+                    MenuRow(Glyph.SHARE, "Teilen …") { shareNotebookFile() }
+                    MenuRow(Glyph.DOWN, "Speichern …") { exportNotebookFile() }
+                    if (laptop) MenuRow(Glyph.LAPTOP, "An den Laptop schicken") { sendNotebookToLaptop() }
+                }
+                "pdf" -> {
+                    MenuBack("PDF-Optionen") { sub = null }
+                    MenuSection("Seitenblätter")
+                    Picked("Direkt nach ihrer Seite", !sidesAtEnd) { sidesAtEnd = false; Settings.set("export_sides_at_end", false) }
+                    Picked("Am Ende", sidesAtEnd) { sidesAtEnd = true; Settings.set("export_sides_at_end", true) }
+                    if (hasVideos) {
+                        MenuSection("Videos")
+                        Picked("Standbild + Link", videoExport == 0) { videoExport = 0 }
+                        // How much bigger the PDF gets (a big video, a big PDF).
+                        val mb = if (attachBytes > 0) "${(attachBytes + 999_999) / 1_000_000} MB" else null
+                        Picked("+ Video als Anhang", videoExport == 1, enabled = attachBytes > 0, note = mb) { videoExport = 1 }
+                        Picked("+ In Acrobat abspielbar", videoExport == 2, enabled = attachBytes > 0) { videoExport = 2 }
                     }
                 }
-            }
-        }
-
-        /** The export's preview: how many pages, their formats, the pages in the PDF's order (side pages "3 L1"). */
-        @Composable
-        fun ExportPreview(all: Boolean, sidesAtEnd: Boolean) {
-            val m = model ?: return
-            // The pages in the PDF's order and every page's format and place (also in folded groups).
-            var shown by remember { mutableStateOf<Pair<List<String>, PageFacts>?>(null) }
-            androidx.compose.runtime.LaunchedEffect(all, sidesAtEnd) {
-                val sel = if (all) null else view.currentSheet()?.let { cur -> m.placed.filter { it.mainNode == cur.node }.map { it.sheetId } } ?: emptyList()
-                shown = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { m.nb.exportList(sel, sidesAtEnd) to pageFacts(m.nb.outline(true)) }.getOrNull() }
-            }
-            androidx.compose.runtime.DisposableEffect(Unit) { onDispose { dropPreviewPictures() } }
-            val (list, facts) = shown ?: return
-            PdfPreview(list, facts)
-        }
-
-        @Composable
-        fun ScopeTile(title: String, sub: String, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
-            Column(modifier.option(on).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, color = Ui.Chalk, fontSize = 15.sp, fontFamily = Voice.titleFont, fontWeight = FontWeight.Medium)
-                Text(sub, color = Ui.Muted, fontSize = 12.sp, lineHeight = 15.sp)
+                else -> {
+                    MenuIconRow(listOfNotNull(
+                        MenuIcon(Glyph.PDF, "Ganzes PDF") { exportPdf(all = true) },
+                        MenuIcon(Glyph.PAGE, "Diese Seite") { exportPdf(all = false) },
+                        MenuIcon(Glyph.GRID, "Auswählen") { menu = null; model?.allRows { pagePicker = it } },
+                        if (laptop) MenuIcon(Glyph.LAPTOP, "An Laptop") { exportPdf(all = true, toLaptop = true) } else null,
+                    ))
+                    MenuLine()
+                    // Not in someone else's notebook: only its owner invites.
+                    if (SyncHub.joinedRole(nbId) == null) {
+                        val here = SyncHub.guests.count { it.notebook == nbId }
+                        MenuRow(Glyph.SHARE, "Gäste einladen", trailing = { if (here > 0) MenuNote("$here da") }) { menu = null; guestsOpen = true }
+                    }
+                    MenuRow(Glyph.PLAY, "Präsentieren") { startSlides(true) }
+                    MenuLine()
+                    MenuSub(Glyph.BOOK, ".n0te-Datei") { sub = "file" }
+                    val note = listOfNotNull(if (sidesAtEnd) "Am Ende" else null, if (hasVideos && videoExport == 1) "Anhang" else if (hasVideos && videoExport == 2) "Acrobat" else null)
+                    MenuSub(Glyph.PDF, "PDF-Optionen", note.joinToString(" · ").ifEmpty { null }) { sub = "pdf" }
+                    // pkg2 Q
+                    MenuRow(Glyph.LINK, "Quellen") { menu = null; model?.sources { quellen = it } }
+                }
             }
         }
 
@@ -7428,77 +7364,110 @@ class NotebookActivity : ComponentActivity() {
             }
         }
 
+        /** A person in the guests menu: the initial in a coloured circle, the name, a note at its end, what follows. */
+        @Composable
+        fun PersonRow(name: String, note: String?, onClick: (() -> Unit)?, under: Boolean = false, trailing: @Composable (() -> Unit)? = null) {
+            Row(Modifier.fillMaxWidth().height(44.dp).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(start = 12.dp, end = 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(28.dp).clip(CircleShape).background(Color(LibraryOrg.tagColor(name))), contentAlignment = Alignment.Center) {
+                    Text(Follow.initial(name), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                // [under]: the note under the name (buttons at the end need the room).
+                if (under) Column(Modifier.padding(start = 10.dp).weight(1f)) {
+                    Text(name, color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (note != null) Text(note, color = Ui.Muted, fontSize = 11.sp, maxLines = 1)
+                } else {
+                    Text(name, color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 10.dp).weight(1f, fill = false))
+                    if (note != null) MenuNote(note)
+                    Spacer(Modifier.weight(1f))
+                }
+                trailing?.invoke()
+            }
+        }
+
+        /** A round icon button in a person's row (✓ in the accent: let in; ✕: not). */
+        @Composable
+        fun RoundBtn(g: Glyph, label: String, accent: Boolean, onClick: () -> Unit) {
+            Box(Modifier.padding(start = 6.dp).size(30.dp).clip(CircleShape).background(if (accent) Ui.Red else Ui.Elevated).clickable(onClickLabel = label, onClick = onClick),
+                contentAlignment = Alignment.Center) { GlyphIcon(g, if (accent) Ui.OnAccent else Ui.Chalk, 16.dp) }
+        }
+
         /**
-         * The guests chip's menu — everyday things only. Owner: who waits (let in), who is here
-         * (tap: look where they are; Holen: bring them to me), all to me, then the window for
-         * invites. Guest: jump to the owner, follow the owner, show the owner's frame.
+         * The guests chip's menu (0.53.0, small): who waits (✓ lets in, ✕ not), who is in (a tap:
+         * that guest's own menu — go there, bring here, following); everyone follows me, all to
+         * me, invites. As a guest: jump to the owner, follow, the owner's frame.
          */
         @Composable
         fun GuestsMenu() {
             // Its switches are settings (not state): read the counter they bump, so a tap redraws.
             @Suppress("UNUSED_VARIABLE") val ticked = tick
+            // The guest whose own small menu is open in place (its device), or null.
+            var guestSub by remember { mutableStateOf<String?>(null) }
             val id = nbId
             val host = SyncHub.joinedRole(id)
             if (host != null) {
                 val name = host.ownerName
-                Section("Gast bei $name · " + if (host.role == uniffi.n0te_ffi.FfiRole.READ_WRITE) "schreiben" else "nur lesen")
-                MenuRow("Zu $name springen", "Einmal dorthin, wo $name gerade schaut", {
+                MenuRow(Glyph.ARROW_RIGHT, "Zu $name springen") {
                     menu = null
                     val last = lastViews[host.owner]
                     if (last == null || !view.lookAt(last.first, last.second)) flash(if (host.online) "$name zeigt die Ansicht gerade nicht" else "$name ist gerade nicht verbunden")
-                })
+                }
                 val follows = following == host.owner
                 // Led by the owner: on, and only the owner ends it.
-                if (ledBy != null) MenuRow("$name folgen", "$name führt · nur $name kann es beenden", null) { dev.n0bridge.n0te.Switch(true) }
-                else MenuRow("$name folgen", "Deine Ansicht geht mit · selbst verschieben beendet es", {
+                if (ledBy != null) MenuSwitch(Glyph.HAND, "$name führt", on = true, enabled = false) {}
+                else MenuSwitch(Glyph.HAND, "$name folgen", follows) {
                     menu = null
                     if (follows) { following = null; view.followDevice = null }
                     else {
                         following = host.owner; view.followDevice = host.owner
                         lastViews[host.owner]?.let { view.lookAt(it.first, it.second) }
                     }
-                }) { dev.n0bridge.n0te.Switch(follows) }
-                MenuRow("Rahmen von $name zeigen", null, {
+                }
+                MenuSwitch(Glyph.PAGE, "Rahmen von $name zeigen", Settings.guestFrames) {
                     Settings.set("guest_frames", !Settings.guestFrames)
                     if (!Settings.guestFrames) view.hideOthers()
                     tick++
-                }) { dev.n0bridge.n0te.Switch(Settings.guestFrames) }
+                }
                 return
             }
             val knocking = SyncHub.waiting.filter { it.notebook == id }
             val here = SyncHub.guests.filter { it.notebook == id }
-            knocking.forEach { g ->
-                MenuRow(g.name, "möchte herein", null) {
-                    Btn("Nein", BtnKind.QUIET) { guestCall("Ablehnen fehlgeschlagen") { it.admit(g.device, false) } }
-                    Spacer(Modifier.width(4.dp))
-                    Btn("Herein", BtnKind.PRIMARY) { guestCall("Hereinlassen fehlgeschlagen") { it.admit(g.device, true) } }
-                }
-            }
-            if (here.isNotEmpty()) Section(if (here.size == 1) "1 Gast da" else "${here.size} Gäste da")
-            here.forEach { g ->
-                val page = guestPages[g.device]?.let { sid -> model?.placed?.firstOrNull { it.sheetId == sid }?.let { p -> "Seite ${p.number}" } }
-                MenuRow(g.name, listOfNotNull(if (g.write) "schreibt" else "liest", page).joinToString(" · "), {
-                    menu = null
-                    lastViews[g.device]?.let { view.lookAt(it.first, it.second) } ?: flash("${g.name} zeigt die Ansicht gerade nicht")
-                }) { Btn("Holen", BtnKind.QUIET) { summon(g.device) } }
-                // Follow the guest's view; the guest follows mine (on, and fixed, while everyone does).
-                val follows = following == g.device
-                val led = Follow.leads(leading.all, leading.guests, g.device)
-                Row(Modifier.padding(start = 18.dp, end = 12.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SmallChoice("Folgen", follows) {
-                        menu = null
-                        if (follows) { following = null; view.followDevice = null }
-                        else { following = g.device; view.followDevice = g.device; lastViews[g.device]?.let { view.followTo(it.first, it.second) } }
-                    }
-                    SmallChoice("Folgt mir", led, enabled = Follow.leadSwitchable(leading.all)) { lead(g.device, !led) }
-                }
-            }
             // Whom this device leads here: asked again when the menu opens and guests come and go.
             androidx.compose.runtime.LaunchedEffect(here.size) { refreshLeading() }
-            if (here.isNotEmpty()) MenuRow("Alle folgen mir", "Sehen immer, was du siehst · auch wer später kommt", { lead(null, !leading.all) }) { dev.n0bridge.n0te.Switch(leading.all) }
-            if (here.size > 1) MenuRow("Alle zu mir holen", "Alle sehen, was du gerade siehst", { summon(null) })
-            MenuDivider()
-            MenuRow("Einladen und verwalten …", null, { menu = null; guestsOpen = true })
+            here.firstOrNull { it.device == guestSub }?.let { g ->
+                // One guest's own menu, in place.
+                MenuBack(g.name) { guestSub = null }
+                MenuRow(Glyph.ARROW_RIGHT, "Zu ${g.name} springen") {
+                    menu = null
+                    lastViews[g.device]?.let { view.lookAt(it.first, it.second) } ?: flash("${g.name} zeigt die Ansicht gerade nicht")
+                }
+                MenuRow(Glyph.HAND, "Zu mir holen") { summon(g.device) }
+                MenuSection("Folgen")
+                val follows = following == g.device
+                val led = Follow.leads(leading.all, leading.guests, g.device)
+                MenuSeg(Follow.MODES, Follow.mode(follows, led)) { pick ->
+                    // While everyone follows, each one does (only "Alle folgen mir" ends it).
+                    if (pick != 2 && led && !Follow.leadSwitchable(leading.all)) return@MenuSeg flash("Alle folgen dir · erst „Alle folgen mir“ aus")
+                    if (pick == 1 && !follows) { following = g.device; view.followDevice = g.device; lastViews[g.device]?.let { view.followTo(it.first, it.second) } }
+                    if (pick != 1 && follows) { following = null; view.followDevice = null }
+                    if ((pick == 2) != led) lead(g.device, pick == 2)
+                }
+                return
+            }
+            knocking.forEach { g ->
+                PersonRow(g.name, "möchte herein", null, under = true) {
+                    RoundBtn(Glyph.CLOSE, "Nein", false) { guestCall("Ablehnen fehlgeschlagen") { it.admit(g.device, false) } }
+                    RoundBtn(Glyph.CHECK, "Herein", true) { guestCall("Hereinlassen fehlgeschlagen") { it.admit(g.device, true) } }
+                }
+            }
+            if (here.isNotEmpty()) MenuSection("Im Notizbuch · ${here.size}")
+            here.forEach { g ->
+                PersonRow(g.name, if (g.write) "schreibt" else "liest", { guestSub = g.device }) { Box(Modifier.padding(start = 6.dp)) { MenuMore() } }
+            }
+            if (knocking.isNotEmpty() || here.isNotEmpty()) MenuLine()
+            if (here.isNotEmpty()) MenuSwitch(null, "Alle folgen mir", leading.all) { lead(null, !leading.all) }
+            if (here.size > 1) MenuRow(Glyph.HAND, "Alle zu mir holen") { summon(null) }
+            MenuRow(Glyph.PLUS, "Einladen und verwalten …") { menu = null; guestsOpen = true }
         }
 
         /**
@@ -7588,7 +7557,7 @@ class NotebookActivity : ComponentActivity() {
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         listOf(1 to "1 Tag", 7 to "7 Tage", 30 to "30 Tage", 0 to "Unbegrenzt").forEach { (days, label) ->
-                                            Choice(label, days == 0 && inv.expires == 0uL) {
+                                            Choice(label, Follow.expiryPicked(days, inv.expires, inv.days)) {
                                                 act("Ablauf ändern fehlgeschlagen") { it.setExpiry(inv.id, if (days == 0) 0uL else (System.currentTimeMillis() / 1000 + days * 86_400L).toULong()) }
                                             }
                                         }

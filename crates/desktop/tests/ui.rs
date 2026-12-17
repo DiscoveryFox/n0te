@@ -1574,6 +1574,7 @@ fn guests_are_named_their_frames_can_be_hidden_and_the_share_panel_lists_them() 
         members: 2,
         banned: vec![("dev-ben".into(), "Ben".into())],
         person: false,
+        days: Some(0),
     }]);
     h.events(&[]);
     // "Entfernen" asks first: one click only arms it (nothing sent yet).
@@ -1660,13 +1661,51 @@ fn as_a_guest_jump_follow_and_get_summoned_and_the_panels_draw() {
         Guest { invite: "inv1".into(), notebook: nb.clone(), name: "Mia".into(), device: "dev-mia".into(), write: false },
         Guest { invite: "inv1".into(), notebook: nb.clone(), name: "Ben".into(), device: "dev-ben".into(), write: true },
     ];
-    let inv = |id: &str, rw: bool, pin: Option<&str>| Invite { id: id.into(), notebook: nb.clone(), rw, revoked: false, online: 1, link: format!("n0te://invite/{id}"), expires: 0, approve: pin.is_some(), single: false, pin: pin.map(Into::into), members: 1, banned: vec![], person: false };
+    let inv = |id: &str, rw: bool, pin: Option<&str>| Invite { id: id.into(), notebook: nb.clone(), rw, revoked: false, online: 1, link: format!("n0te://invite/{id}"), expires: 0, approve: pin.is_some(), single: false, pin: pin.map(Into::into), members: 1, banned: vec![], person: false, days: None };
     h.app.share = Some(vec![inv("inv1", false, None), inv("inv2", true, Some("4821"))]);
     h.app.invite_open = Some("inv2".into());
     h.events(&[]);
     if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
         h.screenshot(std::path::Path::new(&dir).join("share-owner-side.png"));
     }
+}
+
+/// The guests chip's menu (0.53.0, small): who waits with ✓ / ✕, who is in with a coloured
+/// initial; a click on a guest opens that guest's own menu in place, its following one of three.
+#[test]
+fn the_guests_menu_is_small_and_each_guest_has_a_menu_of_its_own() {
+    use n0te_desktop::editor::{self, Menu};
+    use n0te_desktop::live::Guest;
+    let mut h = opened("guests-menu");
+    let nb = open(&h).id.clone();
+    let guest = |name: &str, dev: &str, write: bool| Guest { invite: "inv1".into(), notebook: nb.clone(), name: name.into(), device: dev.into(), write };
+    h.app.waiting = vec![guest("Cleo Sommerfeld-Langname", "dev-cleo", false)];
+    h.app.guests = vec![guest("Mia", "dev-mia", false), guest("Ben", "dev-ben", true)];
+    h.app.chrome.menu = Some((Menu::Guests, iced::Rectangle::new(Point::new(1300.0, 850.0), Size::new(120.0, 28.0))));
+    h.events(&[]);
+    for label in ["möchte herein", "Im Notizbuch · 2", "schreibt", "liest", "Alle folgen mir", "Alle zu mir holen", "Einladen und verwalten …"] {
+        assert!(shows(&mut h, label), "{label}");
+    }
+    let mia = h.bounds_of(editor::id("guest-dev-mia")).expect("Mia's row");
+    assert!(mia.width <= n0te_desktop::ui::COMPACT_W + 0.5, "a small menu: {mia:?}");
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("guests-menu.png"));
+    }
+    // Mia's own menu, in place: go there, bring her here, following.
+    h.click(mia.center());
+    assert_eq!(h.app.chrome.guest_sub.as_deref(), Some("dev-mia"));
+    assert!(shows(&mut h, "Zu Mia springen") && h.bounds_of(editor::id("guest-summon")).is_some());
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("guests-menu-mia.png"));
+    }
+    click_on(&mut h, editor::id("guest-mode-1"));
+    assert_eq!(h.app.follow_host.as_deref(), Some("dev-mia"), "Ich folge");
+    click_on(&mut h, editor::id("guest-mode-0"));
+    assert!(h.app.follow_host.is_none(), "Aus");
+    // Opened again: at its first step.
+    h.message(Message::Chrome(editor::Msg::Open(Menu::Guests, iced::Rectangle::new(Point::new(1300.0, 850.0), Size::new(120.0, 28.0)))));
+    h.message(Message::Chrome(editor::Msg::Open(Menu::Guests, iced::Rectangle::new(Point::new(1300.0, 850.0), Size::new(120.0, 28.0)))));
+    assert!(h.app.chrome.guest_sub.is_none());
 }
 
 /// The guests menu's following: the owner follows a guest (moving by hand ends it, the chip
@@ -1685,12 +1724,16 @@ fn the_owner_follows_a_guest_and_a_led_guest_goes_back_after_moving_by_hand() {
     let presence = |dev: &str, r: [f32; 4]| Message::Live(LiveEvent::Presence { device: dev.into(), notebook: nb.clone(), sheet: Some(sheet.clone()), viewport: r, zoom: 1.0, laser: None });
     let guests_menu = |h: &mut Harness| h.app.chrome.menu = Some((Menu::Guests, iced::Rectangle::new(Point::new(1300.0, 850.0), Size::new(120.0, 28.0))));
 
-    // Owner: the menu offers following each guest, being followed, and everyone following.
+    // Owner: the menu offers everyone following; each guest's own menu following that guest
+    // and being followed (one of three).
     h.app.guests = vec![Guest { invite: "inv1".into(), notebook: nb.clone(), name: "Mia".into(), device: "dev-mia".into(), write: false }];
     guests_menu(&mut h);
-    for label in ["Folgen", "Folgt mir", "Alle folgen mir"] {
+    assert!(shows(&mut h, "Alle folgen mir"));
+    h.message(Message::Chrome(n0te_desktop::editor::Msg::GuestSub(Some("dev-mia".into()))));
+    for label in ["Aus", "Ich folge", "Folgt mir"] {
         assert!(shows(&mut h, label), "{label}");
     }
+    h.message(Message::Chrome(n0te_desktop::editor::Msg::GuestSub(None)));
     // Following Mia: there at once, along with her, the chip says so; moving by hand ends it.
     h.message(presence("dev-mia", [20.0, 30.0, 320.0, 230.0]));
     let before = cam(&h);
@@ -1736,7 +1779,7 @@ fn the_owner_follows_a_guest_and_a_led_guest_goes_back_after_moving_by_hand() {
     // The chip and the menu say who leads, without a way to end it.
     assert!(shows(&mut h, "● Alex führt"), "the chip");
     guests_menu(&mut h);
-    assert!(shows(&mut h, "Alex führt · nur Alex kann es beenden"));
+    assert!(shows(&mut h, "Alex führt"));
     h.message(Message::FollowHost(false));
     h.message(presence("dev-owner", [20.0, 700.0, 320.0, 800.0]));
     settle(&mut h);
@@ -2843,8 +2886,14 @@ fn a_right_click_opens_a_small_menu_at_the_pointer_and_its_rows_act() {
     click_on(&mut h, shelf::dots_id(&ideen));
     assert_eq!(h.app.shelf.menu.as_ref().map(|m| m.target.clone()), Some(Target::Notebooks(vec![ideen.clone()])));
     assert!(matches!(h.app.screen, Screen::Library));
-    let first = h.bounds_of(shelf::menu_id(Action::Rename)).unwrap();
-    assert!((first.x + first.width - (card.x + card.width - 8.0)).abs() < 2.0 && (first.y - 6.0 - (card.y + 44.0)).abs() < 2.0, "anchored: {first:?} {card:?}");
+    let m = h.bounds_of(shelf::menu_card_id()).unwrap();
+    assert!((m.x + m.width - (card.x + card.width - 8.0)).abs() < 2.0 && (m.y - (card.y + 44.0)).abs() < 2.0, "anchored: {m:?} {card:?}");
+    assert!((m.width - n0te_desktop::ui::COMPACT_W).abs() < 0.5, "the small menus' width: {m:?}");
+    // (0.53.0) renaming, pinning, exporting and deleting as icons; no more "Nicht mehr anheften".
+    assert!(h.bounds_of(shelf::menu_id(Action::Export)).is_some() && h.find("Nicht mehr anheften").is_none());
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("library-card-menu.png"));
+    }
     // Löschen (into the trash): the first click asks, the second does it.
     let trash = h.bounds_of(shelf::menu_id(Action::Trash)).unwrap();
     h.click(trash.center());
@@ -2865,12 +2914,17 @@ fn renaming_a_folder_a_new_subfolder_and_dissolving_carry_the_notebooks_along() 
     use n0te_desktop::shelf::{self, Action, Pick};
     let (mut h, root, ids) = organised("folders");
     h.message(Message::Shelf(shelf::Msg::Pick(Pick::Folder("Uni/WS26".into()))));
-    // A right click opens the folder's dialog (holding it does on the tablet), its name in the
-    // field, selected. Umbenennen: "Uni" becomes "Studium", everything inside goes along (the
-    // folder in view too).
+    // A right click opens the folder's menu (holding it does on the tablet, 0.53.0: no dialog
+    // at once); Umbenennen there its small dialog, the name in the field, selected. "Uni"
+    // becomes "Studium", everything inside goes along (the folder in view too).
     let uni = h.bounds_of(shelf::folder_id("Uni")).unwrap();
     h.right_click(uni.center());
-    assert!(h.bounds_of(shelf::menu_id(Action::Dissolve)).is_some() && h.bounds_of(shelf::menu_id(Action::Open)).is_none(), "the folder's dialog");
+    assert!(h.bounds_of(shelf::menu_id(Action::Dissolve)).is_some() && h.bounds_of(shelf::menu_id(Action::NewNotebook)).is_some(), "the folder's menu");
+    assert!(h.bounds_of(shelf::menu_id(Action::Open)).is_none() && h.app.shelf.dialog.is_none());
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("library-folder-menu.png"));
+    }
+    click_on(&mut h, shelf::menu_id(Action::Rename));
     assert_eq!(h.find(iced_test::selector::is_focused()), h.bounds_of(shelf::field_id()), "the name to type over");
     h.type_text("Studium");
     h.press(Named::Enter);
@@ -2895,10 +2949,8 @@ fn renaming_a_folder_a_new_subfolder_and_dissolving_carry_the_notebooks_along() 
     h.right_click(ws.center());
     let dissolve = h.bounds_of(shelf::menu_id(Action::Dissolve)).unwrap();
     h.click(dissolve.center());
-    // (A button: in the design's case.)
-    assert!(h.find(n0te_desktop::theme::cased("Wirklich auflösen?").as_str()).is_some());
+    assert!(h.find("Wirklich auflösen?").is_some());
     assert_eq!(filed(&root, &ids["Analysis"]).1, "Studium/WS26", "not yet");
-    // (The dialog grew by what it says will happen: the button is found again.)
     click_on(&mut h, shelf::menu_id(Action::Dissolve));
     assert_eq!(filed(&root, &ids["Analysis"]).1, "Studium");
     assert_eq!(filed(&root, &ids["Algebra"]).1, "Studium");
@@ -2923,7 +2975,11 @@ fn a_tag_is_renamed_or_taken_off_every_notebook_from_its_menu() {
     let mathe = h.bounds_of(shelf::tag_id("Mathe")).unwrap();
     h.click(mathe.center());
     h.right_click(mathe.center());
-    assert!(h.bounds_of(shelf::menu_id(Action::Remove)).is_some() && h.bounds_of(shelf::menu_id(Action::Move)).is_none(), "the tag's dialog");
+    assert!(h.bounds_of(shelf::menu_id(Action::Remove)).is_some() && h.bounds_of(shelf::menu_id(Action::Move)).is_none(), "the tag's menu");
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("library-tag-menu.png"));
+    }
+    click_on(&mut h, shelf::menu_id(Action::Rename));
     assert_eq!(h.find(iced_test::selector::is_focused()), h.bounds_of(shelf::field_id()), "its name to type over");
     h.type_text("Mathematik");
     h.press(Named::Enter);
@@ -2940,6 +2996,35 @@ fn a_tag_is_renamed_or_taken_off_every_notebook_from_its_menu() {
     assert_eq!(filed(&root, &ids["Algebra"]).2, vec!["Prüfung".to_string()]);
     assert_eq!(h.app.shelf.pick, Pick::Home, "nothing has the tag any more: back to the start");
     assert!(h.bounds_of(shelf::tag_id("Mathematik")).is_none());
+}
+
+/// A folder's menu (0.53.0): "Neues Notizbuch hier" opens the new notebook for it; "Löschen"
+/// asks, then the folder goes and the notebooks in it (subfolders too) to the trash.
+#[test]
+fn a_folder_menu_makes_a_notebook_in_it_and_deletes_it_into_the_trash() {
+    use n0te_desktop::shelf::{self, Action, Pick};
+    let (mut h, root, ids) = organised("folder-delete");
+    let uni = h.bounds_of(shelf::folder_id("Uni")).unwrap();
+    h.right_click(uni.center());
+    click_on(&mut h, shelf::menu_id(Action::NewNotebook));
+    assert!(h.app.creating.is_some() && h.app.shelf.new_in == "Uni", "the new notebook, in the folder: {:?}", h.app.shelf.new_in);
+    assert!(h.app.shelf.menu.is_none());
+    let m = key(&h, Named::Escape);
+    h.message(m);
+    assert!(h.app.creating.is_none());
+    h.message(Message::Shelf(shelf::Msg::Pick(Pick::Folder("Uni/WS26".into()))));
+    let ws = h.bounds_of(shelf::folder_id("Uni/WS26")).unwrap();
+    h.right_click(ws.center());
+    click_on(&mut h, shelf::menu_id(Action::Trash));
+    assert!(h.app.shelf.menu.is_some() && h.find("Wirklich löschen?").is_some(), "asks first");
+    assert!(!Library::open(&root).unwrap().is_trashed(&ids["Analysis"]), "not yet");
+    click_on(&mut h, shelf::menu_id(Action::Trash));
+    let lib = Library::open(&root).unwrap();
+    assert!(lib.is_trashed(&ids["Analysis"]) && lib.is_trashed(&ids["Algebra"]), "into the trash");
+    assert!(!lib.is_trashed(&ids["Physik"]) && !lib.is_trashed(&ids["Ideen"]), "the others stay");
+    assert!(h.bounds_of(shelf::folder_id("Uni/WS26")).is_none(), "the folder is gone");
+    assert_eq!(h.app.shelf.pick, Pick::Folder("Uni".into()), "its parent shown");
+    assert!(h.app.status.as_deref().is_some_and(|s| s.contains("Papierkorb")), "{:?}", h.app.status);
 }
 
 #[test]
@@ -3676,15 +3761,60 @@ fn the_bars_plus_adds_pages_and_its_menus_close_by_a_click_beside_or_esc() {
     assert_eq!((menu(&h), open(&h).pages.mains().len()), (None, mains));
     click_on(&mut h, editor::id("share"));
     assert_eq!(menu(&h), Some(Menu::Share));
-    assert!(h.find(n0te_desktop::i18n::tr("Ganzes Notizbuch")).is_some(), "the export & share dialog");
+    assert!(h.find(n0te_desktop::i18n::tr("Ganzes PDF")).is_some(), "the share menu");
     h.message(key(&h, Named::Escape));
     assert_eq!(menu(&h), None);
-    assert!(matches!(h.app.screen, Screen::Notebook(_)), "Esc closed the dialog only");
-    // "Gäste …" there opens the guests dialog; "Verlauf …" the history.
+    assert!(matches!(h.app.screen, Screen::Notebook(_)), "Esc closed the menu only");
+    // "Gäste einladen" there opens the guests dialog (the menu closes).
     click_on(&mut h, editor::id("share"));
-    let guests = h.find(n0te_desktop::theme::cased(n0te_desktop::i18n::tr("Gäste …")).as_str()).expect("Gäste …");
-    h.click(guests.center());
-    assert!(h.app.share.is_some());
+    click_on(&mut h, editor::id("share-guests"));
+    assert!(h.app.share.is_some() && menu(&h).is_none());
+}
+
+/// Teilen & Exportieren (0.53.0): a small menu at its button — the PDFs as icons, guests,
+/// presenting, the notebook's file and the PDF's options a step further in, the sources, the
+/// history; nothing wider than the small menus, no explanations.
+#[test]
+fn the_share_menu_is_small_and_its_steps_work() {
+    use n0te_desktop::editor::{self, Menu, ShareSub};
+    let mut h = opened("share-menu");
+    let menu = |h: &Harness| h.app.chrome.menu.map(|(m, _)| m);
+    click_on(&mut h, editor::id("share"));
+    assert_eq!(menu(&h), Some(Menu::Share));
+    for name in ["share-all", "share-page", "share-pick", "share-guests", "share-present", "share-file", "share-pdf", "share-history"] {
+        assert!(h.bounds_of(editor::id(name)).is_some(), "{name}");
+    }
+    let share = h.bounds_of(editor::id("share")).unwrap();
+    let pdf = h.bounds_of(editor::id("share-pdf")).unwrap();
+    assert!(pdf.width <= n0te_desktop::ui::COMPACT_W + 0.5, "a small menu: {pdf:?}");
+    assert!(pdf.y > share.y, "at its button");
+    for gone in ["Exportieren & teilen", "Ganzes Notizbuch", "Schließen", "Ein Link, direkt von diesem Gerät, ohne Server"] {
+        assert!(h.find(n0te_desktop::i18n::tr(gone)).is_none(), "{gone}");
+    }
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("share-menu.png"));
+    }
+    // PDF-Optionen: where side pages go, with a check; picked stays (and the menu open).
+    click_on(&mut h, editor::id("share-pdf"));
+    assert_eq!(h.app.chrome.share_sub, Some(ShareSub::Pdf));
+    let was = h.app.settings.export_sides_at_end;
+    click_on(&mut h, editor::id(if was { "share-sides-inline" } else { "share-sides-end" }));
+    assert_eq!(h.app.settings.export_sides_at_end, !was);
+    assert_eq!(menu(&h), Some(Menu::Share), "stays open");
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("share-menu-pdf.png"));
+    }
+    // Back, and the file's step: "Exportieren" there.
+    h.message(Message::Chrome(editor::Msg::ShareSub(None)));
+    click_on(&mut h, editor::id("share-file"));
+    assert!(h.bounds_of(editor::id("share-export")).is_some());
+    // Opened again: at its first step.
+    h.message(Message::Chrome(editor::Msg::Close));
+    click_on(&mut h, editor::id("share"));
+    assert_eq!(h.app.chrome.share_sub, None);
+    // "Auswählen": the page picker (it shows what goes into the PDF).
+    click_on(&mut h, editor::id("share-pick"));
+    assert!(h.app.export.is_some() && menu(&h).is_none());
 }
 
 #[test]
@@ -4102,7 +4232,7 @@ fn an_invite_for_one_person_is_chosen_when_sharing() {
     assert!(h.app.invite_person);
     h.events(&[]);
     assert!(h.find(hint).is_some());
-    h.app.share = Some(vec![Invite { id: "p1".into(), notebook: nb, rw: true, revoked: false, online: 0, link: "n0te://invite/p1".into(), expires: 0, approve: false, single: false, pin: None, members: 1, banned: vec![], person: true }]);
+    h.app.share = Some(vec![Invite { id: "p1".into(), notebook: nb, rw: true, revoked: false, online: 0, link: "n0te://invite/p1".into(), expires: 0, approve: false, single: false, pin: None, members: 1, banned: vec![], person: true, days: None }]);
     h.app.invite_open = Some("p1".into());
     h.events(&[]);
     assert!(h.find("ohne Ablauf · eine Person").is_some());

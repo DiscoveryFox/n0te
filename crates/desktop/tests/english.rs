@@ -141,8 +141,8 @@ fn the_demo_notebook_speaks_english() {
     let share = h.bounds_of(editor::id("share")).expect("share in the bar");
     h.message(Message::Chrome(editor::Msg::Open(Menu::Share, share)));
     h.frame();
-    assert_shows(&mut h, &["Export & share", "As PDF", "Whole notebook", "This page", "Invite guests", "Guests …", "Close"]);
-    assert_hidden(&mut h, &["Exportieren & teilen", "Ganzes Notizbuch"]);
+    assert_shows(&mut h, &["Whole PDF", "This page", "Select", "Invite guests", ".n0te file", "PDF options"]);
+    assert_hidden(&mut h, &["Ganzes PDF", "Diese Seite", "Gäste einladen", "PDF-Optionen"]);
     h.message(Message::Chrome(editor::Msg::Close));
     // The page in view: its paper and format.
     h.message(Message::ShowPage(true));

@@ -166,6 +166,8 @@ pub struct FfiInvite {
     pub banned: Vec<FfiBanned>,
     /// "Für eine Person": the first device and that person's own devices only.
     pub person: bool,
+    /// The validity picked last (0.53): 0 = never, 1, 7 or 30 days; None: another date.
+    pub days: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
@@ -589,6 +591,7 @@ impl SyncEngine {
                     members: i.members as u32,
                     banned: i.banned.into_iter().map(|b| FfiBanned { device: b.device, name: b.name }).collect(),
                     person: i.person,
+                    days: i.days,
                 })
                 .collect())
         })

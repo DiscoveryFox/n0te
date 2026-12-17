@@ -368,8 +368,15 @@ fn pin_approval_single_use_and_a_changed_expiry() {
     let err = ben.join(&short).unwrap_err().to_string();
     assert!(err.contains("abgelaufen"), "{err}");
     owner.set_expiry(&short_id, n0te_sync::proto::now_secs() + 3600).unwrap();
+    // (An hour is none of the apps' choices; 30 days picked there shows as picked, 0.53.)
+    let days = |o: &Engine| o.list_invites().iter().find(|i| i.id == short_id).and_then(|i| i.days);
+    assert_eq!(days(&owner), None);
     ben.join(&short).unwrap();
     wait("ben in with the extended link", || owner.status().guests.len() == 2);
+    owner.set_expiry(&short_id, n0te_sync::proto::now_secs() + 30 * 86_400).unwrap();
+    assert_eq!(days(&owner), Some(30));
+    owner.set_expiry(&short_id, 0).unwrap();
+    assert_eq!(days(&owner), Some(0));
 
     // Turned away at the door.
     let rc = root("gtc");

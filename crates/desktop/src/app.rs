@@ -5127,9 +5127,10 @@ impl App {
                 let mut more = column![
                     row![ui::choice(tr("Nur lesen"), !i.rw).on_press(Message::SetRole(i.id.clone(), false)), ui::choice(tr("Lesen & schreiben"), i.rw).on_press(Message::SetRole(i.id.clone(), true))].spacing(6),
                     row![
-                        ui::choice(tr("1 Tag"), false).on_press(Message::SetExpiry(i.id.clone(), 1)),
-                        ui::choice(tr("7 Tage"), false).on_press(Message::SetExpiry(i.id.clone(), 7)),
-                        ui::choice(tr("30 Tage"), false).on_press(Message::SetExpiry(i.id.clone(), 30)),
+                        // The one picked last lit (0.53: only "Unbegrenzt" ever was).
+                        ui::choice(tr("1 Tag"), i.days == Some(1)).on_press(Message::SetExpiry(i.id.clone(), 1)),
+                        ui::choice(tr("7 Tage"), i.days == Some(7)).on_press(Message::SetExpiry(i.id.clone(), 7)),
+                        ui::choice(tr("30 Tage"), i.days == Some(30)).on_press(Message::SetExpiry(i.id.clone(), 30)),
                         ui::choice(tr("Unbegrenzt"), i.expires == 0).on_press(Message::SetExpiry(i.id.clone(), 0)),
                     ]
                     .spacing(6),
