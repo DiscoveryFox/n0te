@@ -136,7 +136,9 @@ mod tests {
         assert_eq!(toolbar_parse(toolbar_text(d.clone())), d);
         let hidden = toolbar_with_shown(d.clone(), "marker".into(), false);
         assert!(!toolbar_shown(hidden.clone(), "marker".into()));
-        let moved = toolbar_moved(hidden, 15, 0);
+        // (Found by name: new items, "present" in 0.53.0, shift the places.)
+        let undo = hidden.items.iter().position(|it| it.id == "undo").expect("undo in the bar");
+        let moved = toolbar_moved(hidden, undo as u32, 0);
         assert_eq!(moved.items[0].id, "undo");
         assert_eq!(toolbar_migrated(vec!["tool_tape".into()]), toolbar_with_shown(d.clone(), "tape".into(), false));
         assert_eq!(toolbar_old_switches().len(), 7);
