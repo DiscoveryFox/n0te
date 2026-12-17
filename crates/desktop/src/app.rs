@@ -1379,6 +1379,13 @@ impl App {
                 // Slide mode: the view stays on the slide; pulled past it, it turns.
                 let (c, turn) = if o.slides.is_some() { crate::slides::keep(o, c) } else { (c, 0) };
                 o.camera = c;
+                // Just laid out (opened): the zoom Einstellungen › "Zoom beim Öffnen" asks for.
+                if before.viewport.width <= 0.0
+                    && o.slides.is_none()
+                    && let Some(z) = crate::editor::open_zoom(o, &self.settings.page_scale)
+                {
+                    o.camera = z;
+                }
                 if c.zoom != before.zoom {
                     o.zoomed_at = Some(Instant::now());
                 }
@@ -1387,7 +1394,8 @@ impl App {
                     && let Some(sheet) = o.start.take()
                     && let Some(i) = o.pages.page_of_sheet(&sheet)
                 {
-                    o.camera = o.pages.camera_for(i, &c);
+                    let at = o.camera;
+                    o.camera = o.pages.camera_for(i, &at);
                 }
                 // Moved by hand (not resized): following ends (it would snap back). Led by the
                 // owner, it doesn't: the view goes back to the owner's when the hand lets go.

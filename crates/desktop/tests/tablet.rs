@@ -36,6 +36,12 @@ fn open(h: &Harness) -> &n0te_desktop::app::Open {
     }
 }
 
+/// A click in the middle of the control with this id.
+fn click_on(h: &mut Harness, id: iced::widget::Id) {
+    let b = h.bounds_of(id.clone()).unwrap_or_else(|| panic!("{id:?} shown"));
+    h.click(b.center());
+}
+
 /// The first main page: (notebook, sheet id, window point at page point (fx, fy) of its size).
 fn first_page(h: &Harness, fx: f32, fy: f32) -> (String, String, Point) {
     let o = open(h);
@@ -1366,7 +1372,8 @@ fn a_tap_on_the_geodreieck_sets_its_angle() {
     assert!(x > r.cx && y < r.cy, "30° rises to the right");
     h.message(Message::Tablet(Msg::AngleText("30x".into())));
     assert_eq!(h.app.tablet.ruler.unwrap().1.shown_degrees(), 30, "no number: it stays");
-    h.message(Message::Tablet(Msg::Angle(45.0)));
+    // The usual angles: segments under the field.
+    click_on(&mut h, n0te_desktop::tablet::toolbar::tool_id("angle-45"));
     assert_eq!(h.app.tablet.ruler.unwrap().1.shown_degrees(), 45);
     assert_eq!(h.app.tablet.angle_text, "45");
     h.message(Message::Tablet(Msg::Angle(-1.0)));
@@ -1381,6 +1388,60 @@ fn a_tap_on_the_geodreieck_sets_its_angle() {
     // Its menu has the angle too.
     h.message(Message::Chrome(C::Open(Menu::Instrument, Rectangle::new(Point::new(400.0, 60.0), Size::new(38.0, 38.0)))));
     assert_eq!(h.app.tablet.angle_text, "359");
+}
+
+/// The instruments' menu (0.53.0): the four as icons on top, the one on the page chosen; the
+/// angle as one row (− field +) and the usual angles as segments (180° only for the
+/// protractor); the opacity in a smaller menu. How to use one is said once, the first time it
+/// comes onto the page, not in the menu.
+#[test]
+fn the_instrument_menu_has_icons_an_angle_row_and_the_opacity_inside() {
+    use n0te_desktop::editor::{self, Menu, Msg as C};
+    use n0te_desktop::tablet::toolbar::tool_id;
+    let mut h = opened("instrument-menu");
+    let menu = |h: &Harness| h.app.chrome.menu.map(|(m, _)| m);
+    assert_eq!(h.app.tablet.instrument_hints, 0);
+    let ruler = h.bounds_of(editor::id("ruler")).unwrap();
+    h.right_click(ruler.center());
+    assert_eq!(menu(&h), Some(Menu::Instrument));
+    assert!(h.find(n0te_desktop::i18n::tr("Ein Finger schiebt, zwei drehen und ziehen groß oder klein; der Stift folgt jeder Kante")).is_none(), "no help in the menu");
+    // Picked from the icons: laid down, the hint said once.
+    click_on(&mut h, tool_id("instrument-1"));
+    assert_eq!((h.app.tablet.instrument, menu(&h)), (1, None));
+    assert_eq!(h.app.tablet.instrument_hints, 0b10);
+    assert!(h.app.status.as_deref().is_some_and(|s| s.starts_with("Ein Finger schiebt")), "{:?}", h.app.status);
+    h.app.status = None;
+    h.message(Message::Tablet(Msg::Ruler(false)));
+    h.message(Message::Tablet(Msg::Ruler(true)));
+    assert_eq!(h.app.status, None, "only the first time");
+    // Open again: the Geodreieck chosen, its angle, the usual ones without 180°.
+    h.right_click(ruler.center());
+    for k in 0..4 {
+        let cell = h.bounds_of(tool_id(&format!("instrument-{k}"))).expect("four icons");
+        assert!(cell.width < 70.0, "four in a row: {cell:?}");
+    }
+    assert!(h.bounds_of(tool_id("angle-45")).is_some() && h.bounds_of(tool_id("angle-180")).is_none());
+    click_on(&mut h, tool_id("angle-45"));
+    assert_eq!(h.app.tablet.ruler.unwrap().1.shown_degrees(), 45);
+    assert_eq!(menu(&h), Some(Menu::Instrument), "an angle keeps the menu");
+    h.screenshot(shots().join("tablet-instrument-menu.png"));
+    // The opacity: a smaller menu in its place, "‹" back.
+    click_on(&mut h, tool_id("instrument-opacity"));
+    assert_eq!(h.app.chrome.sub, Some("opacity"));
+    assert!(h.bounds_of(tool_id("instrument-1")).is_none());
+    h.screenshot(shots().join("tablet-instrument-opacity.png"));
+    h.message(Message::Chrome(C::Sub(None)));
+    assert!(h.bounds_of(tool_id("instrument-1")).is_some());
+    h.message(Message::Chrome(C::Close));
+    // The protractor: 180° too; the compass: no angle, its own hint.
+    h.message(Message::Tablet(Msg::Instrument(2)));
+    h.message(Message::Chrome(C::Open(Menu::Instrument, ruler)));
+    assert!(h.bounds_of(tool_id("angle-180")).is_some());
+    h.message(Message::Chrome(C::Close));
+    h.message(Message::Tablet(Msg::Instrument(3)));
+    assert!(h.app.status.as_deref().is_some_and(|s| s.starts_with("Zirkel")));
+    h.message(Message::Chrome(C::Open(Menu::Instrument, ruler)));
+    assert!(h.bounds_of(tool_id("angle")).is_none(), "no angle for the compass");
 }
 
 #[test]

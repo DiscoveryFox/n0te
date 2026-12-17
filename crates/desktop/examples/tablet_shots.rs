@@ -165,6 +165,7 @@ fn main() {
         shoot(&mut h, Some(Menu::Add), editor::id("add"), "plusmenu");
         shoot(&mut h, Some(Menu::Share), editor::id("share"), "sharemenu");
         shoot(&mut h, Some(Menu::Zoom), editor::id("chip-zoom"), "m-zoom");
+        shoot(&mut h, Some(Menu::Present), editor::id("present"), "m-present");
         shoot(&mut h, Some(Menu::Live), editor::id("chip-live"), "m-live");
         shoot(&mut h, None, editor::id("chip-page"), "m-page");
         let split = h.bounds_of(n0te_desktop::split::button_id()).unwrap();

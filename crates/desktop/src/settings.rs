@@ -86,6 +86,9 @@ pub struct Settings {
     /// A jump to a page (the outline) zooms in until the page is at least this share of the
     /// whole page fitting the view (0: the zoom stays; core `layout::jump_zoom`).
     pub jump_zoom: f32,
+    /// The zoom a notebook opens at (0.53.0, Einstellungen › Seiten & Ansicht): "width" (the
+    /// page as wide as the view), "page" (whole) or a zoom in % ("100": as before 0.53).
+    pub page_scale: String,
     /// The page's paper (squares, lines, dots) under a cut-out ("Ausschnitt") / under a
     /// selection made a picture ("Als Bild").
     pub snip_paper: bool,
@@ -242,6 +245,7 @@ impl Default for Settings {
             laser: n0te_core::laser::Pointer::default(),
             toolbar: n0te_core::toolbar::Bar::default(),
             jump_zoom: JUMP_ZOOM,
+            page_scale: "100".into(),
             snip_paper: false,
             picture_paper: true,
             pdf_used: Vec::new(),
@@ -347,6 +351,7 @@ impl Settings {
                 "laser_size" => s.laser = n0te_core::laser::Pointer::new(s.laser.colour, v.parse().unwrap_or(s.laser.size), s.laser.trail),
                 "laser_trail" => s.laser.trail = n0te_core::laser::Trail::named(v),
                 "jump_zoom" => s.jump_zoom = v.parse().unwrap_or(s.jump_zoom).clamp(0.0, 1.0),
+                "page_scale" if matches!(v, "width" | "page") || v.parse::<u16>().is_ok_and(|p| (10..=800).contains(&p)) => s.page_scale = v.into(),
                 "snip_paper" => s.snip_paper = v == "1",
                 "picture_paper" => s.picture_paper = v != "0",
                 // "ms<US>path<RS>ms<US>path" (a path may hold ':' and ';').
@@ -473,6 +478,7 @@ impl Settings {
             + &format!("laser_colour={:08X}\nlaser_size={}\nlaser_trail={}\n", self.laser.colour, self.laser.size, self.laser.trail.name())
             + &format!("toolbar={}\n", self.toolbar.text())
             + &format!("jump_zoom={}\nsnip_paper={}\npicture_paper={}\n", self.jump_zoom, u8::from(self.snip_paper), u8::from(self.picture_paper))
+            + &format!("page_scale={}\n", self.page_scale)
             + &format!("pdf_used={}\n", self.pdf_used.iter().map(|(p, t)| format!("{t}{FOLDER_SEP}{}", p.replace(['\n', '\r', '\u{1e}'], ""))).collect::<Vec<_>>().join("\u{1e}"))
             + &format!("slides_transition={}\nslides_ms={}\nslides_vertical={}\nmany_panes={}\n", self.slides_transition, self.slides_ms, u8::from(self.slides_vertical), u8::from(self.many_panes))
             + &self.browser_text()

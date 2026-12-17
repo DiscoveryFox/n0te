@@ -17,7 +17,7 @@ use iced::advanced::layout::{self, Layout};
 use iced::advanced::renderer;
 use iced::advanced::widget::{Operation, Tree, Widget, tree};
 use iced::advanced::{Clipboard, Shell, mouse, overlay};
-use iced::widget::{Stack, column, container, row, stack, text};
+use iced::widget::{Space, Stack, column, container, row, stack, text};
 use iced::{Alignment, Element, Event, Length, Padding, Point, Rectangle, Size, Task, Theme, Transformation, Vector, touch};
 use n0te_core::ink::Rect;
 use n0te_core::present::{self, Cluster, Fit, Place};
@@ -488,47 +488,20 @@ fn pen_card<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
     container(column![colors, widths].spacing(8).align_x(Alignment::Center)).padding([10, 12]).style(ui::bar_style(22.0)).into()
 }
 
-/// How the slide fills the screen, and "Knöpfe ausblenden".
+/// How the slide fills the screen (the one chosen ticked), and "Knöpfe ausblenden" (a switch).
+/// (How one slide gives way to the next is in the Präsentieren menu.)
 fn fit_card<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
     let key = o.key;
     let route = move |m: Msg| crate::split::route(key, sm(m));
     let now = o.slides.as_ref().map_or(Fit::Whole, |s| s.fit);
     let mut items: Vec<Element<'a, Message>> = vec![ui::section(tr("Folie anpassen"))];
     for f in Fit::ALL {
-        items.push(ui::item(fit_glyph(f), fit_label(f), (f == now).then_some("✓"), route(Msg::Fit(f))));
+        items.push(ui::check_item(fit_glyph(f), fit_label(f), f == now, route(Msg::Fit(f))));
     }
     items.push(ui::divider());
     let hide = app.settings.slides_hide;
-    items.push(ui::item(Glyph::Hand, tr("Knöpfe ausblenden"), Some(if hide { tr("AN") } else { tr("AUS") }), route(Msg::Hide(!hide))));
-    items.push(ui::divider());
-    items.push(transition_choices(app, route));
-    ui::menu(300.0, items)
-}
-
-/// "Übergang" (none, fade, slide, zoom), how long, and the direction the slides go.
-fn transition_choices<'a>(app: &'a App, route: impl Fn(Msg) -> Message) -> Element<'a, Message> {
-    let now = present::Transition::from_key(&app.settings.slides_transition);
-    let mut kinds = row![].spacing(6);
-    for t in present::Transition::ALL {
-        kinds = kinds.push(container(ui::small_choice(transition_label(t), t == now).on_press(route(Msg::Transition(t)))).id(iced::widget::Id::from(format!("n0te-slides-transition-{}", t.key()))));
-    }
-    let mut col = column![theme::caption(tr("Übergang")), kinds.wrap().vertical_spacing(6)].spacing(6);
-    if now != present::Transition::None {
-        let ms = app.settings.slides_ms;
-        let mut speeds = row![].spacing(6);
-        for (v, label) in [(200, tr("Schnell")), (400, tr("Mittel")), (800, tr("Langsam"))] {
-            speeds = speeds.push(ui::small_choice(label, ms == v).on_press(route(Msg::Duration(v))));
-        }
-        col = col.push(speeds);
-    }
-    let vertical = app.settings.slides_vertical;
-    let dirs = row![
-        ui::small_choice(tr("Links → rechts"), !vertical).on_press(route(Msg::Vertical(false))),
-        ui::small_choice(tr("Oben → unten"), vertical).on_press(route(Msg::Vertical(true))),
-    ]
-    .spacing(6);
-    col = col.push(theme::caption(tr("Richtung"))).push(dirs);
-    container(col).padding([6, 16]).into()
+    items.push(ui::switch_item(Some(Glyph::Hand), tr("Knöpfe ausblenden"), hide, route(Msg::Hide(!hide))));
+    ui::compact(items)
 }
 
 /// A transition's name.
@@ -541,36 +514,75 @@ pub fn transition_label(t: present::Transition) -> &'static str {
     }
 }
 
-/// The zoom menu's part for slide mode: on (editing, presenting) or off, side pages as slides,
-/// how a presented slide fills the screen, the controls fading.
-pub fn menu_items<'a>(app: &'a App, o: &'a Open) -> Vec<Element<'a, Message>> {
-    let mut v = vec![ui::divider(), ui::section(tr("Folien"))];
-    if o.slides.is_some() {
-        v.push(ui::item(Glyph::Maximize, tr("Präsentieren"), None, sm(Msg::Start(true))));
-        v.push(ui::item(Glyph::Close, tr("Folienmodus beenden"), None, sm(Msg::Stop(false))));
-    } else {
-        v.push(ui::item(Glyph::Page, tr("Folienmodus"), None, sm(Msg::Start(false))));
-        v.push(ui::item(Glyph::Maximize, tr("Präsentieren"), None, sm(Msg::Start(true))));
+/// A row that is one of a few, without an icon (the transitions): its name, ticked when chosen.
+fn choice_row<'a>(title: &str, on: bool, m: Message, id: iced::widget::Id) -> Element<'a, Message> {
+    let mut r = row![Space::new().width(19), text(title.to_string()).size(14).wrapping(text::Wrapping::None).width(Length::Fill)].spacing(14).align_y(Alignment::Center);
+    if on {
+        r = r.push(ui::glyph(Glyph::Check, p().accent, 18.0));
     }
-    let sides = app.settings.slides_sides;
-    v.push(ui::item(Glyph::Right, tr("Seitenblätter als Folien"), Some(if sides { tr("AN") } else { tr("AUS") }), sm(Msg::Sides(!sides))));
-    let now = Fit::from_key(&app.settings.slides_fit);
-    let mut fits = row![].spacing(6);
-    for f in Fit::ALL {
-        fits = fits.push(ui::small_choice(fit_label(f), f == now).on_press(sm(Msg::Fit(f))));
-    }
-    v.push(container(column![theme::caption(tr("Präsentieren: Folie anpassen")), fits.wrap().vertical_spacing(6)].spacing(6)).padding([6, 16]).into());
-    let hide = app.settings.slides_hide;
-    v.push(ui::item(Glyph::Hand, tr("Knöpfe ausblenden"), Some(if hide { tr("AN") } else { tr("AUS") }), sm(Msg::Hide(!hide))));
-    v.push(transition_choices(app, sm));
-    v
+    container(iced::widget::button(r).padding([9, 16]).width(Length::Fill).on_press(m).style(ui::item_style(false))).id(id).into()
+}
+
+/// Präsentieren (0.53.0, its own button in the bar): presenting, slide mode on or off; then how a
+/// slide fills the screen and how one gives way to the next (each a smaller menu in its place:
+/// [`crate::editor::Chrome::sub`] "fit" / "transition"), side pages as slides, the controls fading.
+pub fn present_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
+    use crate::editor::Msg as C;
+    let st = &app.settings;
+    let sub = |name: Option<&'static str>| Message::Chrome(C::Sub(name));
+    let fit = Fit::from_key(&st.slides_fit);
+    let tr_now = present::Transition::from_key(&st.slides_transition);
+    let items: Vec<Element<'a, Message>> = match app.chrome.sub {
+        Some("fit") => {
+            let mut v = vec![ui::back_item(tr("Folie anpassen"), sub(None))];
+            v.extend(Fit::ALL.into_iter().map(|f| ui::check_item(fit_glyph(f), fit_label(f), f == fit, sm(Msg::Fit(f)))));
+            v
+        }
+        Some("transition") => {
+            let mut v = vec![ui::back_item(tr("Übergang"), sub(None))];
+            v.extend(present::Transition::ALL.into_iter().map(|t| choice_row(transition_label(t), t == tr_now, sm(Msg::Transition(t)), iced::widget::Id::from(format!("n0te-slides-transition-{}", t.key())))));
+            if tr_now != present::Transition::None {
+                let speeds = [(200, tr("Schnell")), (400, tr("Mittel")), (800, tr("Langsam"))];
+                let at = speeds.iter().position(|(ms, _)| *ms == st.slides_ms).unwrap_or(usize::MAX);
+                v.push(ui::section(tr("Tempo")));
+                v.push(ui::seg(&speeds.map(|(_, l)| l), at, move |i| sm(Msg::Duration(speeds[i].0)), None));
+            }
+            v.push(ui::section(tr("Richtung")));
+            v.push(ui::seg(&[tr("Waagrecht"), tr("Senkrecht")], usize::from(st.slides_vertical), |i| sm(Msg::Vertical(i == 1)), None));
+            v
+        }
+        _ => {
+            let mut v = vec![container(ui::item(Glyph::Play, tr("Präsentieren"), None, sm(Msg::Start(true)))).id(menu_id("present")).into()];
+            v.push(if o.slides.is_some() {
+                container(ui::item(Glyph::Close, tr("Folienmodus beenden"), None, sm(Msg::Stop(false)))).id(menu_id("stop")).into()
+            } else {
+                container(ui::item(Glyph::Page, tr("Folienmodus"), None, sm(Msg::Start(false)))).id(menu_id("slides")).into()
+            });
+            v.push(ui::divider());
+            v.push(container(ui::item_more(Glyph::Maximize, tr("Folie anpassen"), Some(fit_label(fit)), sub(Some("fit")))).id(menu_id("fit")).into());
+            v.push(container(ui::item_more(Glyph::Swap, tr("Übergang"), Some(transition_label(tr_now)), sub(Some("transition")))).id(menu_id("transition")).into());
+            v.push(container(ui::switch_item(Some(Glyph::Right), tr("Mit Seitenblättern"), st.slides_sides, sm(Msg::Sides(!st.slides_sides)))).id(menu_id("sides")).into());
+            v.push(container(ui::switch_item(Some(Glyph::Hand), tr("Knöpfe ausblenden"), st.slides_hide, sm(Msg::Hide(!st.slides_hide)))).id(menu_id("hide")).into());
+            v
+        }
+    };
+    ui::compact(items)
+}
+
+/// A row of the Präsentieren menu by name ("present", "slides", "stop", "fit", "transition",
+/// "sides", "hide"; tests find them by it).
+pub fn menu_id(name: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("n0te-present-menu-{name}"))
 }
 
 // --- what it does ------------------------------------------------------------------------------
 
 impl App {
     pub(crate) fn on_slides(&mut self, m: Msg) -> Task<Message> {
-        self.chrome.menu = None;
+        // A switch or a choice in the Präsentieren menu keeps it open (its submenus too).
+        if !matches!(m, Msg::Sides(_) | Msg::Fit(_) | Msg::Hide(_) | Msg::Transition(_) | Msg::Duration(_) | Msg::Vertical(_)) {
+            self.chrome.menu = None;
+        }
         let sides = self.settings.slides_sides;
         // Anything done with the controls keeps them in view a while longer.
         if let Some(sl) = self.pane_mut().and_then(|o| o.slides.as_mut()) {
