@@ -3746,6 +3746,9 @@ fn the_bars_plus_adds_pages_and_its_menus_close_by_a_click_beside_or_esc() {
     let before = open(&h).pages.mains().len();
     click_on(&mut h, editor::id("add"));
     assert_eq!(menu(&h), Some(Menu::Add));
+    // 0.53.0: the page icon on top adds below; "Neue Seite" opens the other pages in its place.
+    click_on(&mut h, editor::id("add-pages"));
+    assert_eq!(menu(&h), Some(Menu::AddPages));
     let below = h.find(n0te_desktop::i18n::tr("Darunter")).expect("Darunter");
     h.click(below.center());
     assert_eq!((open(&h).pages.mains().len(), menu(&h)), (before + 1, None), "added, the menu closed");
@@ -3753,12 +3756,13 @@ fn the_bars_plus_adds_pages_and_its_menus_close_by_a_click_beside_or_esc() {
     assert_eq!(o.pages.current_number(&o.camera), 2, "after the page in view, and shown");
     // Paper for new pages: the next one gets dots; a side page goes right of the page.
     click_on(&mut h, editor::id("add"));
+    click_on(&mut h, editor::id("add-pages"));
     let dots = h.find(n0te_desktop::i18n::trc("paper", "Punkte")).expect("Punkte");
     h.click(dots.center());
     assert_eq!(h.app.chrome.paper, Some(n0te_core::notebook::Background::Dots));
     let dotted = |h: &Harness| open(h).pages.pages.iter().filter(|p| p.placed.side > 0 && p.placed.spec.background == n0te_core::notebook::Background::Dots).count();
     let side = dotted(&h);
-    let right = h.find(n0te_desktop::i18n::tr("Rechts")).expect("Rechts");
+    let right = h.find(n0te_desktop::i18n::tr("Rechts daneben")).expect("Rechts daneben");
     h.click(right.center());
     assert_eq!(dotted(&h), side + 1, "a dotted side page");
     // A click beside a menu closes it and does nothing else; Esc too.

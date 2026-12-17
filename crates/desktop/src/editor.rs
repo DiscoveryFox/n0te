@@ -47,6 +47,10 @@ pub enum Menu {
     Color(usize),
     /// The laser pointer's look (laser_ui.rs).
     Laser,
+    /// 0.53.0: "+" › "Neue Seite" (in the menu's place): the other pages, the paper.
+    AddPages,
+    /// 0.53.0: the selection's "Mehr" (n0te Tablet; its line and arrowheads open in its place).
+    SelMore,
 }
 
 /// What "+" adds.
@@ -514,6 +518,7 @@ pub fn layers<'a>(app: &'a App, s: &'a Split, base: Element<'a, Message>) -> Ele
         let card = match m {
             Menu::Share => Some(share_menu(app, o)),
             Menu::Add => Some(add_menu(app, o)),
+            Menu::AddPages => Some(add_pages_menu(app, o)),
             Menu::Zoom => Some(zoom_menu(app, o)),
             Menu::Live => Some(live_menu(app)),
             Menu::Guests => Some(guests_menu(app, o)),
@@ -565,44 +570,64 @@ pub fn layers<'a>(app: &'a App, s: &'a Split, base: Element<'a, Message>) -> Ele
     stack![base, under, over, drop].into()
 }
 
-/// "+": a page below, left or right of the one in view, a text page, a board, a group; things to
-/// put on the page (a PDF, a graph, the notes beside the page, what was copied); the paper new
-/// pages get.
+/// "+" (0.53.0, a small menu as on Android): a page below, a picture, a PDF, a graph as icons;
+/// the other pages and the paper in "Neue Seite" ([`add_pages_menu`], in its place); then what goes
+/// onto the page (what was copied, a web page, a video, the browser) and the notes beside it.
 fn add_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
+    let run = |m: Message| cm(Msg::Run(Box::new(m)));
+    let at = app.chrome.menu.map(|(_, at)| at).unwrap_or_default();
     let tablet = crate::mode() == crate::Mode::Tablet;
-    let a = |w: Add| Some(cm(Msg::Add(w)));
-    let mut col = column![
-        ui::section(tr("Neue Seite")),
-        ui::tile_rows(vec![
-            (Glyph::Down, tr("Darunter").to_string(), a(Add::Below)),
-            (Glyph::Left, tr("Links").to_string(), a(Add::Left)),
-            (Glyph::Right, tr("Rechts").to_string(), a(Add::Right)),
-            (Glyph::Text, tr("Textseite").to_string(), a(Add::Text)),
-            (Glyph::Board, "Board".to_string(), a(Add::Board)),
-            (Glyph::Group, tr("Gruppe").to_string(), a(Add::Group)),
-        ]),
-        ui::section(trc("insert", "Einfügen")),
+    let read_only = app.read_only_nb(&o.id);
+    let mut icons = vec![
+        ui::icon_cell(Glyph::PageAdd, tr("Seite"), false, false, Some(cm(Msg::Add(Add::Below)))),
+        ui::icon_cell(Glyph::Picture, tr("Bild"), false, false, Some(run(Message::Picture(crate::images::Msg::Open(None))))),
+        ui::icon_cell(Glyph::Pdf, "PDF", false, false, Some(run(Message::ShowPdfImport(true)))),
     ];
-    let notes_on = o.text_page.as_ref().is_some_and(|t| t.docked);
-    let mut things = vec![(Glyph::Pdf, "PDF".to_string(), Some(Message::ShowPdfImport(true))), (Glyph::Picture, tr("Bild").to_string(), Some(Message::Picture(crate::images::Msg::Open(None)))), (Glyph::Plot, tr("Graph").to_string(), Some(Message::InsertPlot)), (Glyph::Text, if notes_on { tr("Notizen zu") } else { tr("Notizen") }.to_string(), Some(Message::ToggleNotes))];
-    if tablet && !app.tablet.clip_is_empty() {
-        things.push((Glyph::Paste, tr("Einfügen").to_string(), Some(Message::Tablet(tablet::Msg::Paste))));
+    if !read_only {
+        icons.push(ui::icon_cell(Glyph::Plot, tr("Graph"), false, false, Some(run(Message::InsertPlot))));
+    }
+    let mut items = vec![ui::icon_row(icons), ui::divider(), container(ui::item_more(Glyph::Page, tr("Neue Seite"), Some(tr("Darunter")), open(Menu::AddPages, at))).id(id("add-pages")).into()];
+    if tablet && !app.tablet.clip_is_empty() && !read_only {
+        items.push(ui::item(Glyph::Paste, tr("Einfügen"), None, run(Message::Tablet(tablet::Msg::Paste))));
+    }
+    if !read_only {
+        // A live web page as a page of the notebook (webpages.rs); pkg2 V: a video page.
+        let (g, label, m) = crate::webpages::add_item();
+        if let Some(m) = m {
+            items.push(ui::item(g, &label, None, run(m)));
+        }
+        items.push(ui::item(Glyph::Video, tr("Video"), None, run(Message::Video(crate::video::Msg::Ask(true)))));
     }
     // A web page beside the notebook, at the search's page, the address bar ready for typing.
-    things.push((Glyph::Globe, "Browser".to_string(), Some(Message::Web(crate::web::pane::Msg::Start))));
-    // A live web page as a page of the notebook (webpages.rs).
-    things.push(crate::webpages::add_item());
-    // pkg2 V: a video page (video/).
-    things.push((Glyph::Video, tr("Video").to_string(), Some(Message::Video(crate::video::Msg::Ask(true)))));
-    col = col.push(ui::tile_rows(things));
-    col = col.push(ui::section(tr("Papier für neue Seiten")));
+    items.push(ui::item(Glyph::Globe, "Browser", None, run(Message::Web(crate::web::pane::Msg::Start))));
+    // The notes beside the page (a text page docked at its side).
+    let notes_on = o.text_page.as_ref().is_some_and(|t| t.docked);
+    items.push(ui::switch_item(Some(Glyph::Text), tr("Notizen"), notes_on, Message::ToggleNotes));
+    ui::compact(items)
+}
+
+/// "+" › "Neue Seite": below, beside (left, right), a text page, a board, a group; the paper new
+/// pages get (five papers across the 264 px menu).
+fn add_pages_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
+    let at = app.chrome.menu.map(|(_, at)| at).unwrap_or_default();
+    let a = |w: Add| cm(Msg::Add(w));
     let now = new_paper(app, o);
-    let mut papers = row![].spacing(8);
+    let mut papers = row![];
     for (b, label) in papers_list() {
         papers = papers.push(paper_choice(b, label, now == b, cm(Msg::Paper(b))));
     }
-    col = col.push(container(papers).padding([4, 14]));
-    ui::menu(360.0, vec![col.into()])
+    ui::compact(vec![
+        ui::back_item(tr("Neue Seite"), open(Menu::Add, at)),
+        ui::item(Glyph::Down, tr("Darunter"), None, a(Add::Below)),
+        ui::item(Glyph::Left, tr("Links daneben"), None, a(Add::Left)),
+        ui::item(Glyph::Right, tr("Rechts daneben"), None, a(Add::Right)),
+        ui::item(Glyph::Text, tr("Textseite"), None, a(Add::Text)),
+        ui::item(Glyph::Board, "Board", None, a(Add::Board)),
+        ui::item(Glyph::Group, tr("Gruppe"), None, a(Add::Group)),
+        ui::divider(),
+        ui::section(tr("Papier für neue Seiten")),
+        container(papers).padding([4, 2]).center_x(Length::Fill).into(),
+    ])
 }
 
 pub(crate) fn papers_list() -> [(Background, &'static str); 5] {
@@ -724,7 +749,7 @@ fn hold_menu<'a>(app: &'a App, o: &'a Open, at: Point) -> Element<'a, Message> {
             r = r.push(ui::labeled_btn(Glyph::Loupe, tr("Lupe"), run(Message::Tablet(tablet::Msg::Loupe(true)))));
         }
         r = r.push(ui::bar_divider());
-        r = r.push(ui::labeled_btn(Glyph::Menu, tr("Seite"), cm(Msg::PageMenu(Rectangle::new(Point::new(at.x - 4.0, at.y - 4.0), Size::new(8.0, 8.0)), Some(page.node.clone())))));
+        r = r.push(ui::labeled_btn(Glyph::Page, tr("Seite"), cm(Msg::PageMenu(Rectangle::new(Point::new(at.x - 4.0, at.y - 4.0), Size::new(8.0, 8.0)), Some(page.node.clone())))));
     }
     container(r).padding([8, 8]).style(ui::menu_style).into()
 }

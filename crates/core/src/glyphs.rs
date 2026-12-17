@@ -89,13 +89,20 @@ pub enum Glyph {
     // pkg2 V: video notes.
     Video,
     Clock,
-    /// "More" (0.53.0): three dots in a row, a notebook's ⋯ menu.
+    // 0.53.0 menus: "Mehr" (three dots), a formula (Σ), handwriting into typed text, straightening,
+    // a line's look, the rectangle selection, a new page.
     More,
+    Formula,
+    ToText,
+    Straighten,
+    Line,
+    RectSelect,
+    PageAdd,
 }
 
 impl Glyph {
     /// Every glyph, in the Android app's order.
-    pub const ALL: [Glyph; 82] = [
+    pub const ALL: [Glyph; 88] = [
         Glyph::Bucket,
         Glyph::Loupe,
         Glyph::ArrowLeft,
@@ -178,6 +185,12 @@ impl Glyph {
         Glyph::Video,
         Glyph::Clock,
         Glyph::More,
+        Glyph::Formula,
+        Glyph::ToText,
+        Glyph::Straighten,
+        Glyph::Line,
+        Glyph::RectSelect,
+        Glyph::PageAdd,
     ];
 
     /// The Android name (`ARROW_LEFT`).
@@ -412,12 +425,29 @@ impl Glyph {
             // pkg2 V: play (a triangle), pause (two bars), a video (a screen playing), a time.
             Glyph::Video => vec![l(&[3.0, 5.5, 21.0, 5.5, 21.0, 18.5, 3.0, 18.5, 3.0, 5.5]), l(&[10.0, 9.0, 15.5, 12.0, 10.0, 15.0, 10.0, 9.0])],
             Glyph::Clock => vec![Circle { cx: 12.0, cy: 12.0, r: 8.5, fill: false }, l(&[12.0, 7.5, 12.0, 12.0, 15.0, 14.0])],
-            Glyph::More => vec![Circle { cx: 5.5, cy: 12.0, r: 1.7, fill: true }, Circle { cx: 12.0, cy: 12.0, r: 1.7, fill: true }, Circle { cx: 18.5, cy: 12.0, r: 1.7, fill: true }],
             // A picture: a frame with hills and the sun.
             Glyph::Picture => vec![l(&[3.5, 5.5, 20.5, 5.5, 20.5, 18.5, 3.5, 18.5, 3.5, 5.5]), l(&[3.5, 16.5, 9.0, 11.0, 13.0, 15.0, 15.5, 12.5, 20.5, 17.0]), Circle { cx: 15.5, cy: 9.2, r: 1.6, fill: false }],
             // Swap the two panes: an arrow each way.
             Glyph::Swap => vec![l(&[4.0, 8.0, 20.0, 8.0]), l(&[16.0, 4.0, 20.0, 8.0, 16.0, 12.0]), l(&[20.0, 16.0, 4.0, 16.0]), l(&[8.0, 12.0, 4.0, 16.0, 8.0, 20.0])],
             Glyph::Pdf => vec![l(&[6.0, 3.0, 14.0, 3.0, 19.0, 8.0, 19.0, 21.0, 6.0, 21.0, 6.0, 3.0]), l(&[14.0, 3.0, 14.0, 8.0, 19.0, 8.0]), l(&[9.0, 14.0, 16.0, 14.0]), l(&[9.0, 17.0, 14.0, 17.0])],
+            // 0.53.0: more (three dots), a formula (a Σ), handwriting over typed lines, a slanted
+            // line put level, a solid and a dashed line, a dashed box, a page with a plus.
+            Glyph::More => vec![Circle { cx: 5.5, cy: 12.0, r: 1.6, fill: true }, Circle { cx: 12.0, cy: 12.0, r: 1.6, fill: true }, Circle { cx: 18.5, cy: 12.0, r: 1.6, fill: true }],
+            Glyph::Formula => vec![l(&[17.5, 7.0, 17.5, 4.5, 6.5, 4.5, 12.5, 12.0, 6.5, 19.5, 17.5, 19.5, 17.5, 17.0])],
+            Glyph::ToText => vec![l(&[3.5, 8.5, 6.0, 4.5, 8.5, 8.5, 11.0, 4.5, 13.5, 8.5]), l(&[3.5, 14.0, 20.5, 14.0]), l(&[3.5, 19.0, 14.5, 19.0])],
+            Glyph::Straighten => vec![l(&[3.0, 11.0, 21.0, 5.0]), l(&[12.0, 10.0, 12.0, 16.0]), l(&[9.5, 13.5, 12.0, 16.0, 14.5, 13.5]), l(&[3.0, 19.5, 21.0, 19.5])],
+            Glyph::Line => vec![l(&[3.5, 8.0, 20.5, 8.0]), l(&[3.5, 16.0, 7.0, 16.0]), l(&[10.25, 16.0, 13.75, 16.0]), l(&[17.0, 16.0, 20.5, 16.0])],
+            Glyph::RectSelect => vec![
+                l(&[3.5, 8.5, 3.5, 5.5, 6.5, 5.5]),
+                l(&[17.5, 5.5, 20.5, 5.5, 20.5, 8.5]),
+                l(&[20.5, 15.5, 20.5, 18.5, 17.5, 18.5]),
+                l(&[6.5, 18.5, 3.5, 18.5, 3.5, 15.5]),
+                l(&[10.0, 5.5, 14.0, 5.5]),
+                l(&[10.0, 18.5, 14.0, 18.5]),
+                l(&[3.5, 11.0, 3.5, 13.0]),
+                l(&[20.5, 11.0, 20.5, 13.0]),
+            ],
+            Glyph::PageAdd => vec![l(&[6.0, 3.0, 18.0, 3.0, 18.0, 21.0, 6.0, 21.0, 6.0, 3.0]), l(&[12.0, 9.0, 12.0, 15.0]), l(&[9.0, 12.0, 15.0, 12.0])],
         }
     }
 
@@ -511,6 +541,8 @@ mod tests {
         assert_eq!(names.len(), Glyph::ALL.len());
         assert_eq!(Glyph::ArrowLeft.name(), "ARROW_LEFT");
         assert_eq!(Glyph::Pdf.name(), "PDF");
+        assert_eq!(Glyph::ToText.name(), "TO_TEXT");
+        assert_eq!(Glyph::RectSelect.name(), "RECT_SELECT");
     }
 
     #[test]

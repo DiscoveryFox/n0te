@@ -98,6 +98,10 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Graph", "Graph"),
     ("Notizen zu", "Close notes"),
     ("Papier für neue Seiten", "Paper for new pages"),
+    // 0.53.0: "+" › "Neue Seite", the selection's "Mehr".
+    ("Links daneben", "Left beside"),
+    ("Rechts daneben", "Right beside"),
+    ("Als Formel (LaTeX)", "As formula (LaTeX)"),
     ("AN", "ON"),
     ("AUS", "OFF"),
     ("Zoom", "Zoom"),
@@ -2160,6 +2164,8 @@ pub static EN_CONTEXT: &[(&str, &str, &str)] = &[
     ("bundle", "Übernehmen", "Import"),
     // Paper and covers: dots, not the points of a graph.
     ("paper", "Punkte", "Dots"),
+    // The eraser's way: an area, not a range.
+    ("eraser", "Bereich", "Area"),
     // "+" in the editor: things to put on a page (pasting strokes is "Einfügen" too).
     ("insert", "Einfügen", "Insert"),
     // "1 Ordner" is the same word in German, not in English.

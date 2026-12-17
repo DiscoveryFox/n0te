@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** Line icons drawn on a 24-unit grid (thin, even strokes: the Nothing look). */
-enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE, SWAP, SET_SQUARE, PROTRACTOR, COMPASS, FORWARD, RELOAD, CAMERA, GLOBE, LINK, CROP, TAPE, SYNCED, UNSYNCED, FAVORITE, PICTURE, NEW_FOLDER, CAST, WEB_PAGE, PRIVATE, BOOK, SPEAKER, TRANSLATE, PLAY, PAUSE, VIDEO, CLOCK, MORE }
+enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE, SWAP, SET_SQUARE, PROTRACTOR, COMPASS, FORWARD, RELOAD, CAMERA, GLOBE, LINK, CROP, TAPE, SYNCED, UNSYNCED, FAVORITE, PICTURE, NEW_FOLDER, CAST, WEB_PAGE, PRIVATE, BOOK, SPEAKER, TRANSLATE, PLAY, PAUSE, VIDEO, CLOCK, MORE, FORMULA, TO_TEXT, STRAIGHTEN, LINE, RECT_SELECT, PAGE_ADD }
 
 @Composable
 fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
@@ -197,7 +197,19 @@ fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
             // pkg2 V (core glyphs.rs draws the same): play, pause, a video, a time.
             Glyph.VIDEO -> { line(3f, 5.5f, 21f, 5.5f, 21f, 18.5f, 3f, 18.5f, 3f, 5.5f); line(10f, 9f, 15.5f, 12f, 10f, 15f, 10f, 9f) }
             Glyph.CLOCK -> { drawCircle(tint, 8.5f * k, Offset(12f * k, 12f * k), style = st); line(12f, 7.5f, 12f, 12f, 15f, 14f) }
-            Glyph.MORE -> { drawCircle(tint, 1.7f * k, Offset(5.5f * k, 12f * k)); drawCircle(tint, 1.7f * k, Offset(12f * k, 12f * k)); drawCircle(tint, 1.7f * k, Offset(18.5f * k, 12f * k)) }
+            // 0.53.0 (core glyphs.rs draws the same): more, a formula (Σ), handwriting → typed text,
+            // straighten, a line's look, the rectangle selection, a new page.
+            Glyph.MORE -> { for (x in listOf(5.5f, 12f, 18.5f)) drawCircle(tint, 1.6f * k, Offset(x * k, 12f * k)) }
+            Glyph.FORMULA -> line(17.5f, 7f, 17.5f, 4.5f, 6.5f, 4.5f, 12.5f, 12f, 6.5f, 19.5f, 17.5f, 19.5f, 17.5f, 17f)
+            Glyph.TO_TEXT -> { line(3.5f, 8.5f, 6f, 4.5f, 8.5f, 8.5f, 11f, 4.5f, 13.5f, 8.5f); line(3.5f, 14f, 20.5f, 14f); line(3.5f, 19f, 14.5f, 19f) }
+            Glyph.STRAIGHTEN -> { line(3f, 11f, 21f, 5f); line(12f, 10f, 12f, 16f); line(9.5f, 13.5f, 12f, 16f, 14.5f, 13.5f); line(3f, 19.5f, 21f, 19.5f) }
+            Glyph.LINE -> { line(3.5f, 8f, 20.5f, 8f); line(3.5f, 16f, 7f, 16f); line(10.25f, 16f, 13.75f, 16f); line(17f, 16f, 20.5f, 16f) }
+            Glyph.RECT_SELECT -> {
+                line(3.5f, 8.5f, 3.5f, 5.5f, 6.5f, 5.5f); line(17.5f, 5.5f, 20.5f, 5.5f, 20.5f, 8.5f)
+                line(20.5f, 15.5f, 20.5f, 18.5f, 17.5f, 18.5f); line(6.5f, 18.5f, 3.5f, 18.5f, 3.5f, 15.5f)
+                line(10f, 5.5f, 14f, 5.5f); line(10f, 18.5f, 14f, 18.5f); line(3.5f, 11f, 3.5f, 13f); line(20.5f, 11f, 20.5f, 13f)
+            }
+            Glyph.PAGE_ADD -> { line(6f, 3f, 18f, 3f, 18f, 21f, 6f, 21f, 6f, 3f); line(12f, 9f, 12f, 15f); line(9f, 12f, 15f, 12f) }
         }
     }
 }
