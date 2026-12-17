@@ -51,13 +51,14 @@ object Formats {
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun FormatPicker(w: Float, h: Float, modifier: Modifier = Modifier, onChange: (Float, Float) -> Unit) {
+fun FormatPicker(w: Float, h: Float, modifier: Modifier = Modifier, compact: Boolean = false, onChange: (Float, Float) -> Unit) {
     val id = Formats.idOf(w, h)
     val landscape = w > h
     val square = kotlin.math.abs(w - h) < 1f
     var custom by remember { mutableStateOf(id.isEmpty()) }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(if (compact) 8.dp else 10.dp)) {
+        // [compact] (the page's small menu, 0.53.0): Hoch/Quer is the menu's own switch there.
+        if (!compact) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             OrientationChoice(false, !landscape, enabled = !square) { val (a, b) = Formats.oriented(w, h, false); onChange(a, b) }
             OrientationChoice(true, landscape, enabled = !square) { val (a, b) = Formats.oriented(w, h, true); onChange(a, b) }
             Spacer(Modifier.width(6.dp))
@@ -74,24 +75,27 @@ fun FormatPicker(w: Float, h: Float, modifier: Modifier = Modifier, onChange: (F
             }
             SmallChoice("Eigene …", custom) { custom = true }
         }
-        if (custom) CustomSize(w, h, onChange)
+        if (custom) CustomSize(w, h, compact, onChange)
     }
 }
 
 /** Width and height in mm, applied with a button (typing "2" on the way to "210" must not resize the page). */
 @Composable
-private fun CustomSize(w: Float, h: Float, onChange: (Float, Float) -> Unit) {
+private fun CustomSize(w: Float, h: Float, compact: Boolean, onChange: (Float, Float) -> Unit) {
     var tw by remember(w) { mutableStateOf("%.0f".format(Formats.mm(w))) }
     var th by remember(h) { mutableStateOf("%.0f".format(Formats.mm(h))) }
     val nw = tw.replace(',', '.').toFloatOrNull()
     val nh = th.replace(',', '.').toFloatOrNull()
     val ok = nw != null && nh != null && nw in Formats.sideMm && nh in Formats.sideMm
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    val apply = { if (ok) { focus.clearFocus(); onChange(Formats.pt(nw!!), Formats.pt(nh!!)) } }
+    // In a small menu (264 dp) the fields share the row and the button goes under them.
     Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Field(tw, "mm", number = true, label = "Breite (mm)", modifier = Modifier.width(110.dp)) { tw = it }
-        Field(th, "mm", number = true, label = "Höhe (mm)", modifier = Modifier.width(110.dp)) { th = it }
-        Btn("Übernehmen", BtnKind.SECONDARY, enabled = ok) { if (ok) { focus.clearFocus(); onChange(Formats.pt(nw!!), Formats.pt(nh!!)) } }
+        Field(tw, "mm", number = true, label = "Breite (mm)", modifier = if (compact) Modifier.weight(1f) else Modifier.width(110.dp)) { tw = it }
+        Field(th, "mm", number = true, label = "Höhe (mm)", modifier = if (compact) Modifier.weight(1f) else Modifier.width(110.dp)) { th = it }
+        if (!compact) Btn("Übernehmen", BtnKind.SECONDARY, enabled = ok) { apply() }
     }
+    if (compact) Btn("Übernehmen", BtnKind.SECONDARY, enabled = ok) { apply() }
     if (!ok) Text("Jede Seite zwischen 25 mm und 5 m", color = Ui.Muted, fontSize = 12.sp)
 }
 

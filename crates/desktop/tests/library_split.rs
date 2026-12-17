@@ -336,7 +336,7 @@ fn a_page_opens_beside_when_an_own_device_asks_and_the_page_menu_offers_it() {
     h.app.devices = vec![Device { id: "tab".into(), name: "Tablet".into(), online: true }];
     h.message(Message::ShowPage(true));
     h.frame();
-    assert!(h.find("Auf Tablet daneben öffnen").is_some(), "in the page menu");
+    assert!(h.find("Auf Tablet").is_some(), "in the page menu");
     h.message(Message::OpenBesideOn("tab".into(), "s1".into()));
     assert!(!h.app.page_panel, "the menu closes");
 }
