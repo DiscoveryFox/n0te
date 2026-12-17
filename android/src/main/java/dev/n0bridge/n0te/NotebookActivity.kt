@@ -2864,7 +2864,6 @@ class NotebookActivity : ComponentActivity() {
         var textInline by mutableStateOf(emptySet<String>())
         /** The group whose menu is open (from its title in the page column). */
         var groupMenu by mutableStateOf<Header?>(null)
-        var confirmGroupDelete by mutableStateOf(false)
 
         // Outline (sidebar) editing: the row showing quick actions, drag state, inline rename.
         var held by mutableStateOf<String?>(null)
@@ -2882,6 +2881,8 @@ class NotebookActivity : ComponentActivity() {
         /** Picking: "Löschen" tapped once (a second tap deletes), the places to move to shown. */
         var pickDelete by mutableStateOf(false)
         var pickMove by mutableStateOf(false)
+        /** Picking: "Drehen" tapped (right or left shown under the bar). */
+        var pickTurn by mutableStateOf(false)
         /** Top and bottom of each outline row in the sidebar's scrolled content (px). */
         val rowBounds = HashMap<String, Pair<Float, Float>>()
 
@@ -3821,7 +3822,6 @@ class NotebookActivity : ComponentActivity() {
             if (readOnly) return
             anchors["group"] = pointAnchor(x, y)
             groupMenu = h
-            confirmGroupDelete = false
             menu = "group"
         }
 
@@ -5961,7 +5961,7 @@ class NotebookActivity : ComponentActivity() {
                 if (!readOnly) Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(1.dp).background(Ui.Border))
                 if (!readOnly && picking != null) PickBar()
                 else if (!readOnly) Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 10.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    FootBtn(Glyph.CHECK, "Auswählen") { picking = emptySet(); pickDelete = false; pickMove = false; held = null }
+                    FootBtn(Glyph.CHECK, "Auswählen") { picking = emptySet(); pickDelete = false; pickMove = false; pickTurn = false; held = null }
                     FootBtn(Glyph.PLUS, "Seite") { addPage("below") }
                     FootBtn(Glyph.GROUP, "Gruppe") { addPage("group") }
                     Spacer(Modifier.weight(1f))
@@ -6012,33 +6012,40 @@ class NotebookActivity : ComponentActivity() {
         }
 
         /**
-         * The outline picking pages: turn them, move them (to the start, the end or into a group),
-         * delete them; each one step of the undo timeline. "Alle" picks every page.
+         * The outline picking pages: turn them (right or left), move them (to the start, the end or
+         * into a group), delete them; each one step of the undo timeline. "Alle" picks every page.
+         * 0.53.0: one wording, a word with every glyph.
          */
         @Composable
         fun PickBar() {
             val picked = picking ?: return
             val pages = rows.filterIsInstance<FfiOutlineRow.Sheet>()
             val chosen = pages.filter { it.node in picked }.map { it.node }
-            fun done() { picking = null; pickDelete = false; pickMove = false }
+            fun done() { picking = null; pickDelete = false; pickMove = false; pickTurn = false }
             Text(if (chosen.isEmpty()) "Seiten antippen zum Auswählen" else if (chosen.size == 1) "1 Seite ausgewählt" else "${chosen.size} Seiten ausgewählt",
                 color = Ui.Muted, fontSize = 11.5.sp, modifier = Modifier.padding(start = 16.dp, top = 8.dp))
             @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
             androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(start = 12.dp, end = 10.dp, top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 FootBtn(Glyph.CHECK, if (chosen.size == pages.size) "Keine" else "Alle") { picking = if (chosen.size == pages.size) emptySet() else pages.map { it.node }.toSet(); pickDelete = false }
                 if (chosen.isNotEmpty()) {
-                    FootBtn(Glyph.RELOAD, "Drehen ↻") { turnPages(chosen, 1) }
-                    FootBtn(Glyph.UNDO, "↺") { turnPages(chosen, -1) }
-                    FootBtn(Glyph.DOWN, "Verschieben") { pickMove = !pickMove; pickDelete = false }
+                    FootBtn(Glyph.RELOAD, "Drehen") { pickTurn = !pickTurn; pickMove = false; pickDelete = false }
+                    FootBtn(Glyph.SWAP, "Verschieben") { pickMove = !pickMove; pickTurn = false; pickDelete = false }
                     FootBtn(Glyph.TRASH, if (pickDelete) "Wirklich löschen?" else "Löschen") {
                         when {
                             chosen.size >= pages.size -> flash("Die letzte Seite eines Notizbuchs bleibt: nicht alle löschen")
-                            !pickDelete -> pickDelete = true
+                            !pickDelete -> { pickDelete = true; pickMove = false; pickTurn = false }
                             else -> model?.deleteNodes(chosen) { n -> flash(if (n == 1) "1 Seite gelöscht · Rückgängig mit ↶" else "$n Seiten gelöscht · Rückgängig mit ↶"); done() }
                         }
                     }
                 }
                 FootBtn(Glyph.CLOSE, "Fertig") { done() }
+            }
+            if (pickTurn && chosen.isNotEmpty()) {
+                @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(start = 12.dp, end = 10.dp, top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FootBtn(Glyph.RELOAD, "Nach rechts drehen") { turnPages(chosen, 1) }
+                    FootBtn(Glyph.UNDO, "Nach links drehen") { turnPages(chosen, -1) }
+                }
             }
             if (pickMove && chosen.isNotEmpty()) Column(Modifier.padding(start = 12.dp, end = 10.dp, top = 6.dp)) {
                 val groups = rows.filterIsInstance<FfiOutlineRow.Group>()
@@ -6244,7 +6251,9 @@ class NotebookActivity : ComponentActivity() {
                                     Text(pageName(r).let { if (it == "Seite") "Seite $n" else it }, color = if (here) Ui.Chalk else Ui.Chalk.copy(alpha = 0.85f), fontSize = 12.5.sp,
                                         fontWeight = if (here) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp, start = 2.dp))
                                 }
-                                if (picMenu == r.node) PageMenu(r) { picMenu = null }
+                                if (picMenu == r.node) RowMenu({ picMenu = null }) {
+                                    PageMenuBody(outlineRef(r, n), outline = true, readOnly = readOnly, host = pageHost, rename = { nd, old -> renaming = nd to old }, close = { picMenu = null })
+                                }
                             }
                         }
                     }
@@ -6254,23 +6263,6 @@ class NotebookActivity : ComponentActivity() {
                 val i = rows.indexOfFirst { it is FfiOutlineRow.Sheet && model?.numberOf(it.node) == currentPage }
                 // The closing lines are items too: by row index alone it landed too early.
                 if (i > 0) grid.scrollToItem(OutlineDrop.gridIndex(rows, i))
-            }
-        }
-
-        /** A page's menu in the pictures (held): rename, mark, delete. */
-        @Composable
-        fun PageMenu(r: FfiOutlineRow.Sheet, close: () -> Unit) {
-            var sure by remember { mutableStateOf(false) }
-            androidx.compose.ui.window.Popup(alignment = Alignment.TopCenter, onDismissRequest = close, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
-                N0teType {
-                    Column(Modifier.width(200.dp).panel().padding(vertical = 6.dp)) {
-                        Item(Glyph.PEN, "Umbenennen") { close(); renaming = r.node to r.title }
-                        val marked = r.node in marks
-                        Item(Glyph.MARK, if (marked) "Nicht mehr merken" else "Merken") { close(); model?.setMarked(r.node, !marked) }
-                        Item(Glyph.SPLIT, "Daneben öffnen") { close(); openBeside(this@Pane, nbId, r.sheetId) }
-                        Item(Glyph.TRASH, if (sure) "Wirklich löschen?" else "Löschen") { if (sure) { close(); deleteWithUndo(r.node, "Seite") } else sure = true }
-                    }
-                }
             }
         }
 
@@ -6826,31 +6818,18 @@ class NotebookActivity : ComponentActivity() {
                         }
                     }
                 }
-                if (isHeld && inlineRename != node) QuickActions(r, title)
+                // Held and let go without moving it: its menu at the row, the same as the page chip's (PageMenus.kt).
+                if (held == node && dragNode == null && inlineRename != node) RowMenu({ held = null }) {
+                    when (r) {
+                        is FfiOutlineRow.Sheet -> PageMenuBody(outlineRef(r, n), outline = true, readOnly = readOnly, host = pageHost, rename = { nd, _ -> inlineRename = nd }, close = { held = null })
+                        is FfiOutlineRow.Group -> GroupMenuBody(MenuGroup(r.node, r.title, r.count.toInt(), r.collapsed), pageHost, rename = { nd, _ -> inlineRename = nd }, close = { held = null })
+                    }
+                }
             }
         }
 
-        /** Rename / delete / more for the held outline row. */
-        @Composable
-        fun QuickActions(r: FfiOutlineRow, title: String) {
-            val node = nodeOf(r)
-            val group = r as? FfiOutlineRow.Group
-            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-            androidx.compose.foundation.layout.FlowRow(Modifier.padding(start = (OUT_BASE - 6 + depthOf(r) * OUT_INDENT).dp, end = 10.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                QuickBtn(Glyph.PEN, "Umbenennen") { inlineRename = node }
-                if (r is FfiOutlineRow.Sheet) {
-                    val marked = node in marks
-                    QuickBtn(Glyph.MARK, if (marked) "Gemerkt" else "Merken") { held = null; model?.setMarked(node, !marked) }
-                    // Also: drag the page to the right (onto the other pane).
-                    QuickBtn(Glyph.SPLIT, "Daneben") { held = null; openBeside(this@Pane, nbId, r.sheetId) }
-                }
-                val sure = confirmDelete == node
-                QuickBtn(Glyph.TRASH, if (sure) (if (group != null) (if (group.count.toInt() == 1) "1 Seite löschen?" else "${group.count} Seiten löschen?") else "Sicher?") else "Löschen", danger = sure) {
-                    if (sure) { confirmDelete = null; held = null; deleteWithUndo(node, "Seite") } else confirmDelete = node
-                }
-                QuickBtn(Glyph.MENU, "Mehr") { held = null; renaming = node to title }
-            }
-        }
+        /** An outline row's page as its menu sees it. */
+        fun outlineRef(r: FfiOutlineRow.Sheet, n: Int) = MenuPage(r.node, r.sheetId, r.spec, n, "$n", 0, pageName(r))
 
         @Composable
         fun QuickBtn(g: Glyph, label: String, danger: Boolean = false, onClick: () -> Unit) {
@@ -6948,31 +6927,11 @@ class NotebookActivity : ComponentActivity() {
             }
         }
 
-        /** Menu of a group, opened from its title in the page column. */
+        /** Menu of a group, opened from its title in the page column (PageMenus.kt). */
         @Composable
         fun GroupMenu() {
             val h = groupMenu ?: return
-            Section("Gruppe · ${h.title.ifBlank { "Ohne Titel" }}")
-            Item(Glyph.PEN, "Umbenennen …", "Titel, Reihenfolge, in/aus Gruppen") { menu = null; renaming = h.node to h.title }
-            Item(if (h.collapsed) Glyph.DOWN else Glyph.UP_ARROW, if (h.collapsed) "Aufklappen" else "Einklappen", "${h.count} Seiten") {
-                menu = null; model?.setCollapsed(h.node, !h.collapsed)
-            }
-            MenuDivider()
-            Item(Glyph.PAGE, "Neue Seite in der Gruppe", "Am Ende der Gruppe") { menu = null; model?.addSheetIn(h.node, newSpec()) { view.showPage(it) } }
-            Item(Glyph.GROUP, "Neue Untergruppe", "Am Ende der Gruppe") { menu = null; model?.addGroupIn(h.node, "Neue Gruppe") { node -> renaming = node to "Neue Gruppe" } }
-            MenuDivider()
-            Row(
-                Modifier.fillMaxWidth().clickable {
-                    if (confirmGroupDelete) { menu = null; confirmGroupDelete = false; deleteWithUndo(h.node, "Gruppe") } else confirmGroupDelete = true
-                }.padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(if (confirmGroupDelete) Ui.Red else Ui.Elevated), contentAlignment = Alignment.Center) { GlyphIcon(Glyph.TRASH, if (confirmGroupDelete) Ui.OnAccent else Ui.Chalk, 20.dp) }
-                Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                    Text(if (confirmGroupDelete) "Wirklich löschen?" else "Gruppe löschen", color = if (confirmGroupDelete) Ui.Red else Ui.Chalk, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Text(if (confirmGroupDelete) "Nochmal tippen: Gruppe und ${h.count} Seiten weg" else "Mit allen Seiten darin", color = Ui.Muted, fontSize = 11.sp)
-                }
-            }
+            GroupMenuBody(MenuGroup(h.node, h.title, h.count, h.collapsed), pageHost, rename = { node, old -> renaming = node to old }, close = { menu = null })
         }
 
         /** "3 / 12": tap for the page menu (paper, rename, move). */
@@ -7040,108 +6999,46 @@ class NotebookActivity : ComponentActivity() {
                     .clickable { pageFor = null; menu = if (menu == "page") null else "page" }.padding(horizontal = 10.dp, vertical = 5.dp))
         }
 
-        /** The sheet in focus (main page, side sheet or board): its paper, and rename/move for pages. */
+        /** The sheet in focus (main page, side sheet or board) or the one held (hold menu › Seite): its menu (PageMenus.kt). */
         @Composable
         fun PageMenu() {
             val p = pageFor?.let { n -> model?.placed?.firstOrNull { it.node == n } } ?: view.focusedSheet() ?: return
-            Section(when {
-                p.isBoard -> "Board"
-                p.side < 0 -> "Seite ${p.label} · links"
-                p.side > 0 -> "Seite ${p.label} · rechts"
-                else -> "Seite ${p.number}"
-            })
-            if (readOnly) {
-                // A guest who may only read changes nothing here.
-                Note((if (p.isBoard) "" else Formats.describe(p.spec.width, p.spec.height) + " · ") + "Nur lesen: Papier und Format ändert, wer dich eingeladen hat.")
-                return
-            }
-            PaperEditor(p.node, p.spec)
-            if (p.side == 0) {
-                MenuDivider()
-                Item(Glyph.MENU, "Umbenennen, verschieben …", "Titel, Reihenfolge, Gruppe") {
-                    menu = null
-                    val t = rows.filterIsInstance<FfiOutlineRow.Sheet>().firstOrNull { it.node == p.node }?.title ?: ""
-                    renaming = p.node to t
-                }
-            }
-            // This page beside what the laptop shows (a split there); not in someone else's notebook.
-            SyncHub.laptop?.takeIf { it.online && SyncHub.joinedRole(nbId) == null }?.let { l ->
-                MenuDivider()
-                Item(Glyph.LAPTOP, "Auf ${l.name} daneben öffnen", "Diese Seite neben dem, was dort offen ist") {
-                    menu = null
-                    SyncHub.requestOpenBeside(l.id, nbId, p.sheetId)
-                    flash("${l.name} zeigt die Seite daneben")
-                }
-            }
-            if (!p.isBoard) {
-                // Really turned: what is on it turns too (Hoch/Quer above only changes the format).
-                MenuDivider()
-                Item(Glyph.RELOAD, "Seite drehen ↻", "Um 90° mit allem darauf, auch das PDF") { menu = null; turnPages(listOf(p.node), 1) }
-                Item(Glyph.UNDO, "Zurückdrehen ↺", "Um 90° gegen den Uhrzeigersinn") { menu = null; turnPages(listOf(p.node), -1) }
-            }
-            MenuDivider()
-            val placed = model?.placed.orEmpty()
-            val what = when { p.isBoard -> "Board"; p.side != 0 -> "Seitenblatt"; else -> "Seite" }
-            if (p.side == 0 && placed.count { it.side == 0 } <= 1) {
-                Note("Die letzte Seite eines Notizbuchs bleibt.")
-            } else {
-                var sure by remember(p.node) { mutableStateOf(false) }
-                val sides = if (p.side == 0) placed.count { it.mainNode == p.node && it.side != 0 } else 0
-                Item(Glyph.TRASH, if (sure) "Wirklich löschen?" else "$what löschen",
-                    if (sure) "Nochmal tippen" + (if (sides == 1) " · mit 1 Seitenblatt" else if (sides > 1) " · mit $sides Seitenblättern" else "")
-                    else "Danach kurz rückgängig zu machen") {
-                    if (!sure) sure = true else { menu = null; deleteWithUndo(p.node, what) }
-                }
-            }
-            // A board becomes ordinary pages (BoardPages.kt).
-            if (p.isBoard) {
-                MenuDivider()
-                Item(Glyph.GRID, "In Seiten umwandeln …", "Mehrere Seiten oder eine große") { menu = null; boardPages = p.node to p.sheetId }
-            }
+            val name = rows.firstNotNullOfOrNull { r -> (r as? FfiOutlineRow.Sheet)?.takeIf { it.node == p.node }?.let { pageName(it) } } ?: ""
+            PageMenuBody(MenuPage(p.node, p.sheetId, p.spec, p.number, p.label, p.side, name), outline = false, readOnly = readOnly, host = pageHost,
+                rename = { node, old -> renaming = node to old }, close = { menu = null; pageFor = null })
         }
 
-        /** Paper and format of one sheet, changed right away; "für alle" applies both to every plain page. */
-        @Composable
-        fun PaperEditor(node: String, spec: uniffi.n0te_ffi.FfiSheetSpec) {
-            when {
-                spec.pdfBlob != null -> { Note("PDF-Seite: Hintergrund und Format (${Formats.describe(spec.width, spec.height)}) kommen aus der PDF."); return }
-                spec.width <= 0f || spec.height <= 0f -> { Note("Ein Board ist unendlich groß, mit Punktraster."); return }
+        /** What the page and group menus do in this pane (PageMenus.kt). */
+        val pageHost = object : PageMenuHost {
+            override val outlineRows get() = rows
+            override val mainPages get() = model?.placed?.count { it.side == 0 } ?: 0
+            // This page beside what the laptop shows (a split there); not in someone else's notebook.
+            override val laptopName get() = SyncHub.laptop?.takeIf { it.online && SyncHub.joinedRole(nbId) == null }?.name
+            override fun isMarked(node: String) = node in marks
+            override fun mark(node: String, on: Boolean) { model?.setMarked(node, on) }
+            override fun beside(sheetId: String) = openBeside(this@Pane, nbId, sheetId)
+            override fun onLaptop(sheetId: String) {
+                val l = SyncHub.laptop ?: return
+                SyncHub.requestOpenBeside(l.id, nbId, sheetId)
+                flash("${l.name} zeigt die Seite daneben")
             }
-            val text = spec.background == FfiBackground.TEXT
-            var bg by remember(node) { mutableStateOf(spec.background) }
-            var spacing by remember(node) { mutableStateOf(spec.spacing.takeIf { it >= 4f } ?: Settings.spacingFor(spec.background)) }
-            var size by remember(node) { mutableStateOf(spec.width to spec.height) }
-            if (!text) {
-                Section("Papier")
-                Row(Modifier.padding(horizontal = 14.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PAPERS.forEach { (b, label) ->
-                        PaperChoice(b, label, bg == b) {
-                            if (b != bg) { bg = b; spacing = Settings.spacingFor(b); model?.setPaper(listOf(node), b, spacing) }
-                        }
-                    }
-                }
-                if (bg != FfiBackground.BLANK) {
-                    Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Abstand", color = Ui.Chalk, fontSize = 13.sp, modifier = Modifier.width(70.dp))
-                        N0Slider(spacing, { spacing = it }, 8f..40f, Modifier.weight(1f), onDone = { model?.setPaper(listOf(node), bg, spacing) })
-                        Text(mmText(spacing), color = Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.metaFont, modifier = Modifier.width(64.dp).padding(start = 10.dp))
-                    }
-                }
-            }
-            Section("Format")
-            FormatPicker(size.first, size.second, Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 6.dp)) { w, h ->
-                resize(listOf(node), w, h) { size = w to h }
-            }
-            Item(Glyph.PAGE, "Für alle Seiten übernehmen", if (text) "Dieses Format für jede Seite (keine PDF-Seiten)" else "Papier und Format für jede Seite (keine PDF-Seiten)") {
-                menu = null
-                model?.let { m ->
-                    m.allPlainSheetNodes { nodes ->
-                        // A text page passes on its format only: its "paper" would turn every page into text.
-                        if (!text) m.setPaper(nodes, bg, spacing)
-                        resize(nodes, size.first, size.second) { flash("${if (text) "Format" else "Papier und Format"} für ${nodes.size} Seiten übernommen") }
-                    }
+            override fun delete(node: String, what: String) = deleteWithUndo(node, what)
+            override fun turn(nodes: List<String>, quarters: Int) = turnPages(nodes, quarters)
+            override fun move(node: String, how: String) { model?.move(node, how) }
+            override fun setPaper(node: String, bg: FfiBackground, spacing: Float) { model?.setPaper(listOf(node), bg, spacing) }
+            override fun resize(node: String, w: Float, h: Float, done: () -> Unit) = this@Pane.resize(listOf(node), w, h, done)
+            override fun toAll(bg: FfiBackground?, spacing: Float, w: Float, h: Float) {
+                val m = model ?: return
+                m.allPlainSheetNodes { nodes ->
+                    // A text page passes on its format only: its "paper" would turn every page into text.
+                    if (bg != null) m.setPaper(nodes, bg, spacing)
+                    this@Pane.resize(nodes, w, h) { flash("${if (bg == null) "Format" else "Papier und Format"} für ${nodes.size} Seiten übernommen") }
                 }
             }
+            override fun toPages(node: String, sheetId: String) { boardPages = node to sheetId }
+            override fun fold(group: String, fold: Boolean) { model?.setCollapsed(group, fold) }
+            override fun newPageIn(group: String) { model?.addSheetIn(group, newSpec()) { view.showPage(it) } }
+            override fun newGroupIn(group: String) { model?.addGroupIn(group, "Neue Gruppe") { node -> renaming = node to "Neue Gruppe" } }
         }
 
         /** A line width as pens are sold: "0,35 mm", "1,2 mm". */
@@ -7695,42 +7592,27 @@ class NotebookActivity : ComponentActivity() {
             N0te.main.postDelayed(clearStatus, flashMs(text))
         }
 
+        /** Umbenennen: just the title (0.53.0: paper, format and moving are in the page's menu). */
         @Composable
         fun RenameDialog(node: String, old: String) {
             var text by remember(node) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(old, androidx.compose.ui.text.TextRange(0, old.length))) }
-            var sure by remember(node) { mutableStateOf(false) }
             val focus = remember { androidx.compose.ui.focus.FocusRequester() }
             androidx.compose.runtime.LaunchedEffect(node) { focus.requestFocus() }
+            val save = { if (text.text.trim() != old) model?.rename(node, text.text.trim()); renaming = null }
+            val group = rows.any { it is FfiOutlineRow.Group && it.node == node }
             Dialog(onDismissRequest = { renaming = null }) {
                 Column(Modifier.width(400.dp).panel().padding(vertical = 14.dp)) {
-                    Section("Titel")
+                    Section(if (group) "Gruppe umbenennen" else "Umbenennen")
                     Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Ui.Black).border(1.dp, Ui.Border, RoundedCornerShape(12.dp)).padding(12.dp)) {
                         if (text.text.isEmpty()) Text("Ohne Titel", color = Ui.Muted, fontSize = 15.sp)
                         BasicTextField(text, { text = it }, singleLine = true, textStyle = TextStyle(color = Ui.Chalk, fontSize = 15.sp), cursorBrush = SolidColor(Ui.Red),
                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
-                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { if (text.text.trim() != old) model?.rename(node, text.text.trim()); renaming = null }),
+                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { save() }),
                             modifier = Modifier.fillMaxWidth().focusRequester(focus))
                     }
-                    // The middle scrolls: with the keyboard up (it opens for the title) OK and Löschen
-                    // were below the screen's edge on a tablet held sideways.
-                    Column(Modifier.weight(1f, fill = false).verticalScroll(androidx.compose.foundation.rememberScrollState())) {
-                        rows.filterIsInstance<FfiOutlineRow.Sheet>().firstOrNull { it.node == node }?.let { sheet ->
-                            MenuDivider()
-                            PaperEditor(node, sheet.spec)
-                        }
-                        MenuDivider()
-                        Section("Verschieben")
-                        Item(Glyph.UP_ARROW, "Nach oben") { model?.move(node, "up"); renaming = null }
-                        Item(Glyph.DOWN_ARROW, "Nach unten") { model?.move(node, "down"); renaming = null }
-                        Item(Glyph.GROUP, "In die Gruppe darüber", "Ans Ende der Gruppe direkt über diesem Eintrag") { model?.move(node, "into"); renaming = null }
-                        Item(Glyph.LEFT, "Aus der Gruppe heraus", "Hinter die Gruppe") { model?.move(node, "out"); renaming = null }
-                    }
-                    MenuDivider()
-                    Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Pill(if (sure) "Wirklich löschen" else "Löschen", primary = sure) { if (sure) { deleteWithUndo(node, "Seite"); renaming = null } else sure = true }
-                        Spacer(Modifier.weight(1f))
+                    Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                         Btn("Abbrechen", BtnKind.QUIET) { renaming = null }
-                        Pill("OK", primary = !sure) { if (text.text.trim() != old) model?.rename(node, text.text.trim()); renaming = null }
+                        Pill("OK", primary = true) { save() }
                     }
                 }
             }
