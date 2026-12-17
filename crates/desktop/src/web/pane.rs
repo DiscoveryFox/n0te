@@ -1298,23 +1298,19 @@ fn ask_video(p: &mut Pane) -> Task<Message> {
     Task::perform(crate::dialogs::off_thread(move || job().map(|a| n0te_core::video::player::parse_page_videos(&a, &url)).unwrap_or_default()), |v| wm(Msg::PageVideos(v)))
 }
 
-/// How high a small menu may get (px; it scrolls past this).
-const MENU_MAX_H: f32 = 520.0;
-
-/// A small menu (0.51.1): [`COMPACT_W`] wide, 40 px rows, scrolling past [`MENU_MAX_H`] — as
-/// Android's CompactMenu.
+/// A small menu (0.51.1): [`COMPACT_W`] wide, 40 px rows, scrolling past [`ui::MENU_MAX_H`] —
+/// as Android's CompactMenu (the shared one in ui.rs since 0.53.0).
 pub(crate) fn compact<'a>(items: Vec<Element<'a, Message>>) -> Element<'a, Message> {
-    compact_with(COMPACT_W, items)
+    ui::compact(items)
 }
 
 /// A small menu `width` wide (the mini player's ⋯ is narrower).
 pub(crate) fn compact_with<'a>(width: f32, items: Vec<Element<'a, Message>>) -> Element<'a, Message> {
-    let list = iced::widget::scrollable(iced::widget::Column::with_children(items)).height(Length::Shrink);
-    container(list).padding([6, 0]).width(width).max_height(MENU_MAX_H).style(ui::menu_style).into()
+    ui::compact_with(width, items)
 }
 
 /// A small menu's width (Android's CompactMenu.WIDTH).
-pub(crate) const COMPACT_W: f32 = 264.0;
+pub(crate) const COMPACT_W: f32 = ui::COMPACT_W;
 
 /// The "⋮" menu (0.51.1, as Android): the most used things as icons on top (Lesezeichen,
 /// Verlauf, Suchen, Link), a few short rows, and what concerns only this page under "Diese Seite ›".

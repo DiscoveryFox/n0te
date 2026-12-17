@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use iced::alignment::Horizontal;
-use iced::widget::{Space, button, column, container, mouse_area, opaque, row, stack, svg, text};
+use iced::widget::{Space, button, column, container, mouse_area, opaque, row, scrollable, stack, svg, text};
 use iced::{Alignment, Background, Border, Color, Element, Length, Padding, Shadow, Theme, Vector};
 
 pub use n0te_core::glyphs::Glyph;
@@ -247,9 +247,119 @@ pub fn menu_style(_: &Theme) -> container::Style {
     }
 }
 
-/// A menu card of `width` px around `items`.
+/// A menu card of `width` px around `items`; past [`MENU_MAX_H`] it scrolls (0.53.0: no menu runs
+/// off the window any more).
 pub fn menu<'a, M: 'a>(width: f32, items: Vec<Element<'a, M>>) -> Element<'a, M> {
-    container(column(items)).padding([6, 0]).width(width).style(menu_style).into()
+    compact_with(width, items)
+}
+
+// --- small menus (0.51.1 browser, 0.53.0 every menu of the notebook and the library) ----------
+
+/// A small menu's width (Android's CompactMenu.WIDTH).
+pub const COMPACT_W: f32 = 264.0;
+/// How high a menu may get (px); it scrolls past this.
+pub const MENU_MAX_H: f32 = 520.0;
+
+/// A small menu: [`COMPACT_W`] wide, 40 px rows, scrolling past [`MENU_MAX_H`] (CompactMenu.kt).
+pub fn compact<'a, M: 'a>(items: Vec<Element<'a, M>>) -> Element<'a, M> {
+    compact_with(COMPACT_W, items)
+}
+
+/// A small menu `width` wide.
+pub fn compact_with<'a, M: 'a>(width: f32, items: Vec<Element<'a, M>>) -> Element<'a, M> {
+    let list = scrollable(iced::widget::Column::with_children(items)).height(Length::Shrink).style(theme::scroll_dark);
+    container(list).padding([6, 0]).width(width).max_height(MENU_MAX_H).style(menu_style).into()
+}
+
+/// A row that opens a smaller menu in its place: what is chosen there (`note`) and "›" at its end.
+pub fn item_more<'a, M: Clone + 'a>(g: Glyph, title: &str, note: Option<&str>, on: M) -> Element<'a, M> {
+    let mut r = row![glyph(g, alpha(p().text, 0.85), 19.0), text(title.to_string()).size(14).wrapping(text::Wrapping::None).width(Length::Fill)].spacing(14).align_y(Alignment::Center);
+    if let Some(n) = note {
+        r = r.push(text(n.to_string()).size(12).font(theme::meta_font()).color(p().muted).wrapping(text::Wrapping::None));
+    }
+    r = r.push(glyph(Glyph::Forward, p().muted, 14.0));
+    button(r).padding([9, 16]).width(Length::Fill).on_press(on).style(item_style(false)).into()
+}
+
+/// A row that switches something on or off: the whole row toggles, a real switch at its end.
+pub fn switch_item<'a, M: Clone + 'a>(g: Option<Glyph>, title: &str, on: bool, msg: M) -> Element<'a, M> {
+    let mut r = row![].spacing(14).align_y(Alignment::Center);
+    if let Some(g) = g {
+        r = r.push(glyph(g, alpha(p().text, 0.85), 19.0));
+    }
+    r = r.push(text(title.to_string()).size(14).wrapping(text::Wrapping::None).width(Length::Fill)).push(switch(on));
+    button(r).padding([6, 16]).width(Length::Fill).on_press(msg).style(item_style(false)).into()
+}
+
+/// One of a few mutually exclusive choices as a segmented control across the menu; `ids`
+/// names each segment for tests (or none).
+pub fn seg<'a, M: Clone + 'a>(options: &[&str], selected: usize, pick: impl Fn(usize) -> M, ids: Option<&dyn Fn(usize) -> iced::widget::Id>) -> Element<'a, M> {
+    let mut r = row![].spacing(2);
+    for (i, label) in options.iter().enumerate() {
+        let on = i == selected;
+        let t = text(theme::cased(label)).size(11).font(theme::label_font()).color(if on { p().chrome } else { p().text }).wrapping(text::Wrapping::None);
+        let b = button(container(t).center_x(Length::Fill)).padding([8, 4]).width(Length::Fill).on_press(pick(i)).style(move |_, status| button::Style {
+            background: if on { Some(p().text.into()) } else { over(None, status) },
+            border: border(Color::TRANSPARENT, 0.0, 15.0),
+            ..Default::default()
+        });
+        let cell: Element<'a, M> = match ids {
+            Some(f) => container(b).width(Length::Fill).id(f(i)).into(),
+            None => container(b).width(Length::Fill).into(),
+        };
+        r = r.push(cell);
+    }
+    container(container(r).padding(3).style(|_| container::Style { background: Some(p().chrome.into()), border: border(p().border, 1.0, 18.0), ..Default::default() }))
+        .padding([4, 12])
+        .into()
+}
+
+/// A cell of a menu's icon row: chosen ones get a tinted square, `danger` ones (delete) the accent.
+pub fn icon_cell<'a, M: Clone + 'a>(g: Glyph, label: &str, selected: bool, danger: bool, on: Option<M>) -> Element<'a, M> {
+    let enabled = on.is_some();
+    let fg = if !enabled { alpha(p().text, 0.4) } else if danger { p().accent } else { p().text };
+    let words = text(label.to_string()).size(10).color(if danger && enabled { p().accent } else { p().muted }).align_x(Horizontal::Center).width(Length::Fill);
+    let c = column![glyph(g, fg, 20.0), words].spacing(3).align_x(Alignment::Center);
+    let mut b = button(container(c).center_x(Length::Fill)).padding([7, 2]).width(Length::Fill).style(move |_, status| button::Style {
+        background: if selected { Some(p().surface_2.into()) } else { over(None, status) },
+        border: border(Color::TRANSPARENT, 0.0, 10.0),
+        ..Default::default()
+    });
+    if let Some(m) = on {
+        b = b.on_press(m);
+    }
+    b.into()
+}
+
+/// The most used things as icons with a short word under each, at a menu's top.
+pub fn icon_row<'a, M: 'a>(cells: Vec<Element<'a, M>>) -> Element<'a, M> {
+    container(iced::widget::Row::with_children(cells.into_iter().map(|c| container(c).width(Length::Fill).into())).spacing(2)).padding([2, 6]).into()
+}
+
+/// The heading of a smaller menu with "‹" back to the one it came from (and a line under it).
+pub fn back_item<'a, M: Clone + 'a>(title: &str, on: M) -> Element<'a, M> {
+    let r = row![glyph(Glyph::Back, p().text, 18.0), text(title.to_string()).size(14).font(theme::SANS_BOLD).wrapping(text::Wrapping::None).width(Length::Fill)].spacing(12).align_y(Alignment::Center);
+    column![button(r).padding([9, 16]).width(Length::Fill).on_press(on).style(item_style(false)), divider()].into()
+}
+
+/// A value with − and + (zoom); a click on the value sends `reset` (back to 100 %).
+pub fn stepper<'a, M: Clone + 'a>(g: Glyph, title: &str, value: String, minus: M, plus: M, reset: Option<M>) -> Element<'a, M> {
+    let round = |label: &str, m: M| -> Element<'a, M> {
+        button(container(text(label.to_string()).size(18).color(p().text)).center(34)).padding(0).width(34).height(34).on_press(m).style(|_, status| button::Style {
+            background: over(Some(p().surface_2), status),
+            border: border(Color::TRANSPARENT, 0.0, 17.0),
+            ..Default::default()
+        }).into()
+    };
+    let mut v = button(container(text(value).size(12).font(theme::meta_font()).color(p().text)).center_x(58)).padding([8, 0]).style(item_style(false));
+    if let Some(r) = reset {
+        v = v.on_press(r);
+    }
+    row![glyph(g, alpha(p().text, 0.85), 19.0), text(title.to_string()).size(14).width(Length::Fill), round("−", minus), v, round("+", plus)]
+        .spacing(8)
+        .align_y(Alignment::Center)
+        .padding(Padding { top: 2.0, right: 8.0, bottom: 2.0, left: 16.0 })
+        .into()
 }
 
 /// A group label in a menu.

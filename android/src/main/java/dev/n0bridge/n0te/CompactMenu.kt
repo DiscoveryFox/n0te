@@ -1,6 +1,7 @@
 package dev.n0bridge.n0te
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,10 +51,10 @@ fun MenuPanel(width: Dp = CompactMenu.WIDTH, content: @Composable ColumnScope.()
     }
 }
 
-/** One row: a glyph, a short title, maybe something at its end (a switch, "›", a count). */
+/** One row: a glyph, a short title, maybe something at its end (a switch, "›", a count); [danger]: in the accent (delete). */
 @Composable
-fun MenuRow(g: Glyph?, title: String, enabled: Boolean = true, trailing: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
-    val tint = if (enabled) Ui.Chalk else Ui.Muted.copy(alpha = 0.5f)
+fun MenuRow(g: Glyph?, title: String, enabled: Boolean = true, trailing: (@Composable () -> Unit)? = null, danger: Boolean = false, onClick: () -> Unit) {
+    val tint = if (!enabled) Ui.Muted.copy(alpha = 0.5f) else if (danger) Ui.Red else Ui.Chalk
     Row(
         Modifier.fillMaxWidth().height(CompactMenu.ROW).then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier).padding(horizontal = 14.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -121,5 +122,89 @@ class AtPoint(private val x: Int, private val y: Int) : androidx.compose.ui.wind
             px.coerceIn(0, maxOf(0, windowSize.width - popupContentSize.width)),
             py.coerceIn(0, maxOf(0, windowSize.height - popupContentSize.height)),
         )
+    }
+}
+
+// --- 0.53.0: every menu of the notebook and the library in this shape ---------------------------
+
+/** A group's name in a small menu, in the design's voice. */
+@Composable
+fun MenuSection(text: String) = Caption(text, Modifier.padding(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 2.dp))
+
+/** A row that opens a smaller menu in its place: "›" at its end, maybe what is chosen there ([note]). */
+@Composable
+fun MenuSub(g: Glyph?, title: String, note: String? = null, enabled: Boolean = true, onClick: () -> Unit) =
+    MenuRow(g, title, enabled, trailing = { Row(verticalAlignment = Alignment.CenterVertically) { if (note != null) MenuNote(note); Box(Modifier.padding(start = 6.dp)) { MenuMore() } } }, onClick = onClick)
+
+/** A row that switches something on or off: the whole row toggles, a real switch at its end (no "AN"/"AUS"). */
+@Composable
+fun MenuSwitch(g: Glyph?, title: String, on: Boolean, enabled: Boolean = true, onToggle: (Boolean) -> Unit) =
+    MenuRow(g, title, enabled, trailing = { Switch(on) }) { onToggle(!on) }
+
+/** One of a few (mutually exclusive) choices, as a segmented control across the menu. */
+@Composable
+fun MenuSeg(options: List<String>, selected: Int, onPick: (Int) -> Unit) {
+    val outer = RoundedCornerShape(18.dp)
+    Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth().clip(outer).background(Ui.Black)
+        .border(1.dp, Ui.Border, outer).padding(3.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        options.forEachIndexed { i, label ->
+            val on = i == selected
+            Box(Modifier.weight(1f).height(30.dp).clip(RoundedCornerShape(15.dp)).background(if (on) Ui.Chalk else androidx.compose.ui.graphics.Color.Transparent)
+                .clickable(onClickLabel = label) { onPick(i) }, contentAlignment = Alignment.Center) {
+                androidx.compose.material3.Text(Voice.cased(label), color = if (on) Ui.Black else Ui.Chalk, fontSize = 11.sp, fontFamily = Voice.labelFont,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 4.dp))
+            }
+        }
+    }
+}
+
+/** A value with − and + (zoom): a tap on the value does [onValue] (back to 100 %, say). */
+@Composable
+fun MenuStepper(g: Glyph?, title: String, value: String, onMinus: () -> Unit, onPlus: () -> Unit, onValue: (() -> Unit)? = null) {
+    Row(Modifier.fillMaxWidth().height(CompactMenu.ROW + 4.dp).padding(start = 14.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (g != null) GlyphIcon(g, Ui.Chalk, 18.dp) else Box(Modifier.size(18.dp))
+        androidx.compose.material3.Text(title, color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, modifier = Modifier.padding(start = 12.dp).weight(1f))
+        @Composable fun Round(label: String, click: () -> Unit) = Box(Modifier.size(34.dp).clip(androidx.compose.foundation.shape.CircleShape)
+            .background(Ui.Elevated).clickable(onClickLabel = label, onClick = click), contentAlignment = Alignment.Center) {
+            androidx.compose.material3.Text(label, color = Ui.Chalk, fontSize = 18.sp)
+        }
+        Round("−", onMinus)
+        androidx.compose.material3.Text(value, color = Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.metaFont, maxLines = 1,
+            modifier = Modifier.width(58.dp).then(if (onValue != null) Modifier.clickable(onClick = onValue) else Modifier).padding(vertical = 8.dp),
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        Round("+", onPlus)
+    }
+}
+
+/** An entry of [MenuIconRow]: chosen ones get a tinted square, [danger] ones (delete) the accent. */
+data class MenuIcon(val g: Glyph, val label: String, val selected: Boolean = false, val danger: Boolean = false, val enabled: Boolean = true, val onClick: () -> Unit)
+
+/** The most used things as icons with a short word under each, at a menu's top. */
+@Composable
+fun MenuIconRow(items: List<MenuIcon>) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        items.forEach { m ->
+            val tint = if (!m.enabled) Ui.Muted.copy(alpha = 0.5f) else if (m.danger) Ui.Red else Ui.Chalk
+            Column(
+                Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(if (m.selected) Ui.Elevated else androidx.compose.ui.graphics.Color.Transparent)
+                    .then(if (m.enabled) Modifier.clickable(onClickLabel = m.label, onClick = m.onClick) else Modifier).padding(vertical = 7.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+            ) {
+                GlyphIcon(m.g, tint, 20.dp)
+                androidx.compose.material3.Text(m.label, color = if (m.danger && m.enabled) Ui.Red else Ui.Muted, fontSize = 10.sp, maxLines = 2, lineHeight = 11.sp,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 3.dp, start = 2.dp, end = 2.dp))
+            }
+        }
+    }
+}
+
+/** A labelled slider row ([label] may be empty), the value at its end. */
+@Composable
+fun MenuSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>, shown: String, onDone: (() -> Unit)? = null, onChange: (Float) -> Unit) {
+    Row(Modifier.fillMaxWidth().height(CompactMenu.ROW).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (label.isNotEmpty()) androidx.compose.material3.Text(label, color = Ui.Chalk, fontSize = 13.sp, maxLines = 1, modifier = Modifier.width(66.dp))
+        N0Slider(value, onChange, range, Modifier.weight(1f), onDone = onDone ?: {})
+        androidx.compose.material3.Text(shown, color = Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.metaFont, maxLines = 1,
+            textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.width(60.dp))
     }
 }

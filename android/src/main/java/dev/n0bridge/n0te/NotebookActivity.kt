@@ -79,6 +79,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -765,6 +766,45 @@ class NotebookActivity : ComponentActivity() {
             Settings.set("split_hint_seen", "1")
             from.flash("Zwei nebeneinander: der Strich in der Mitte ändert die Breite, ★ ist für Laptop und Gäste")
         }
+    }
+
+    /**
+     * "Daneben öffnen" from its window: [nb] (at [sheet]) into place [slot] (0: left / top, 1:
+     * right / bottom). Alone it goes to that side (remembered for next time); with two open it
+     * replaces the pane there. -1 (more than two panes): beside [from] as ever.
+     */
+    private fun openBesideAt(from: Pane, nb: String, sheet: String?, slot: Int) {
+        if (slot !in 0..1 || cuts.isNotEmpty()) return openBeside(from, nb, sheet)
+        from.menu = null
+        if (panes.size >= 2) {
+            val there = panes.getOrNull(slot) ?: return openBeside(from, nb, sheet)
+            showAlone(null)
+            if (there.nbId == nb) { if (sheet != null) there.view.showPage(sheet) } else replacePane(there, nb, sheet)
+            return
+        }
+        Settings.set("beside_slot", "$slot")
+        openBeside(from, nb, sheet)
+        if (slot == 0 && panes.size == 2) swapPanes()
+    }
+
+    /** The window's "Webseite": [url] beside [from] on side [slot] (a second notebook gives way to it). */
+    private fun openWebAt(from: Pane, url: String, slot: Int) {
+        openWeb(from, url)
+        webToSide(slot)
+    }
+
+    /** The window's "Browser öffnen": the start page (or the tabs kept) beside [from] on side [slot]. */
+    private fun startBrowserAt(from: Pane, slot: Int) {
+        startBrowser(from)
+        webToSide(slot)
+    }
+
+    /** The web page beside onto side [slot] (0: left / top; -1: where it is). */
+    private fun webToSide(slot: Int) {
+        val w = web ?: return
+        if (slot !in 0..1) return
+        if (panes.size == 1) Settings.set("beside_slot", "$slot")
+        if (w.slot != slot) swapPanes()
     }
 
     /**
@@ -2284,17 +2324,15 @@ class NotebookActivity : ComponentActivity() {
         }
     }
 
-    /** Notebooks to open beside: the ones opened lately first (id, title). */
-    /** A notebook to open beside: its cover, where it is, how big, when it was last opened. */
-    private class Book(val id: String, val title: String, val cover: String, val folder: String, val pages: Int, val opened: Long)
-
-    /** All notebooks, the ones opened lately first. */
-    private fun recentNotebooks(then: (List<Book>) -> Unit) {
+    /** All notebooks for "Daneben öffnen" (BesidePicker.kt): cover, folder, pages, when last opened, pinned, tags. */
+    private fun besideBooks(then: (List<Beside.Book>) -> Unit) {
         N0te.background({
             val opened = LibraryOrg.opened(Settings.str("lib_opened", ""))
             N0te.library.notebookIds().mapNotNull { id ->
-                runCatching { N0te.library.loadNotebook(id).use { nb -> Book(id, nb.title(), nb.cover(), nb.folder(), nb.sheetCount().toInt(), opened[id] ?: 0L) } }.getOrNull()
-            }.sortedByDescending { it.opened }
+                runCatching {
+                    N0te.library.loadNotebook(id).use { nb -> Beside.Book(id, nb.title(), nb.cover(), nb.folder(), nb.sheetCount().toInt(), opened[id] ?: 0L, nb.pinned(), nb.tags()) }
+                }.getOrNull()
+            }
         }) { r -> then(r.getOrDefault(emptyList())) }
     }
 
@@ -2461,95 +2499,277 @@ class NotebookActivity : ComponentActivity() {
         }
 
         /**
-         * ⧉: what goes beside this one — this notebook again at a page picked from its pictures, or
-         * another notebook (its cover; the ones opened lately first, a search right away). With two
-         * open: swap, one alone, close the other first.
+         * ⧉ "Daneben öffnen": a window over the notebook (its rules in BesidePicker.kt). On top
+         * where the choice goes: Links/Rechts (Oben/Unten upright); with two open, which of them
+         * it replaces. Tabs: Notizbücher (the library's places on the left, their covers on the
+         * right, one search through all of them), Seiten von hier (this notebook again, at a
+         * page), Webseite (an address, the bookmarks and the pages seen lately). One tap opens.
+         * More than two panes (settings): "Bereich teilen" at its foot.
          */
         @Composable
-        fun SplitMenu() {
-            var books by remember { mutableStateOf<List<Book>?>(null) }
+        fun BesideDialog() {
+            var books by remember { mutableStateOf<List<Beside.Book>?>(null) }
+            androidx.compose.runtime.LaunchedEffect(Unit) { besideBooks { books = it } }
+            var tab by remember { mutableStateOf(Beside.Tab.of(Settings.str("beside_tab", "books"))) }
+            var place by remember { mutableStateOf<Beside.Place>(Beside.Place.Recent) }
             var find by remember { mutableStateOf("") }
-            var typing by remember { mutableStateOf(false) }
-            androidx.compose.runtime.LaunchedEffect(Unit) { recentNotebooks { books = it } }
-            val other = panes.firstOrNull { it !== this@Pane }
-            // Searching: only the search and what it finds (above the keyboard).
-            val searching = typing || find.isNotEmpty()
-            if (other != null && !searching) {
-                Section("Zwei nebeneinander")
-                Row(Modifier.padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Tile(Glyph.SPLIT, "Tauschen", Modifier.weight(1f)) { menu = null; swapPanes() }
-                    if (maxed == null) Tile(Glyph.MAXIMIZE, "Nur diesen", Modifier.weight(1f)) { menu = null; showAlone(this@Pane) }
-                    else Tile(Glyph.RESTORE, "Beide zeigen", Modifier.weight(1f)) { menu = null; showAlone(null) }
-                    Tile(Glyph.CLOSE, "Anderen zu", Modifier.weight(1f)) { menu = null; closePane(other) }
-                }
-                MenuDivider()
-            }
-            // More than two panes (settings): this pane split once more.
-            if (Settings.manyPanes && !searching && sideView == null && panes.size < 4) {
-                Section("Bereich teilen")
-                Row(Modifier.padding(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Tile(Glyph.SPLIT, "Nebeneinander", Modifier.weight(1f)) { splitPane(this@Pane, true) }
-                    Tile(Glyph.SPLIT, "Untereinander", Modifier.weight(1f)) { splitPane(this@Pane, false) }
-                }
-                MenuDivider()
-            }
-            // This notebook again: the page to show, from its pictures (the one in view marked).
-            val pages = rows.filterIsInstance<FfiOutlineRow.Sheet>()
-            val cur = view.currentSheet()?.sheetId
-            val strip = androidx.compose.foundation.lazy.rememberLazyListState()
-            if (!searching) Section(if (other != null) "Im anderen Bereich: eine Seite von hier" else "Eine Seite von hier daneben")
-            if (!searching) androidx.compose.foundation.lazy.LazyRow(state = strip, contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                items(pages.size, key = { pages[it].node }) { i ->
-                    val r = pages[i]
-                    val here = r.sheetId == cur
-                    Column(Modifier.width(70.dp).clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Daneben öffnen") { openBeside(this@Pane, nbId, r.sheetId) }.padding(bottom = 2.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally) {
-                        PageThumb(r, 70.dp, current = here, box = true)
-                        Text(if (here) "Diese Seite" else "Seite ${model?.numberOf(r.node) ?: i + 1}", color = if (here) Ui.Red else Ui.Muted, fontSize = 11.sp,
-                            fontWeight = if (here) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, modifier = Modifier.padding(top = 4.dp))
+            var pageFind by remember { mutableStateOf("") }
+            var address by remember { mutableStateOf("") }
+            // More than two panes: it goes beside this one as ever (no Links / Rechts).
+            val grid = cuts.isNotEmpty()
+            val two = panes.size >= 2 && !grid
+            var slot by remember { mutableIntStateOf(Beside.firstSlot(if (two) 2 else 1, panes.indexOf(this@Pane).coerceAtLeast(0), Settings.str("beside_slot", "1").toIntOrNull() ?: 1)) }
+            val across = splitLayout.width >= splitLayout.height
+            val shared = SyncHub.joined.map { it.notebook }.toSet()
+            val close = { menu = null }
+            val to = if (grid) -1 else slot
+            Dialog(onDismissRequest = close, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+                N0teType {
+                    // A tap beside the card closes it (the card keeps its own taps).
+                    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().imePadding().pointerInput(Unit) { detectTapGestures { close() } }.padding(16.dp),
+                        contentAlignment = Alignment.Center) {
+                        val roomy = maxWidth >= 620.dp
+                        Column(Modifier.widthIn(max = 780.dp).fillMaxWidth().heightIn(max = 664.dp).fillMaxHeight().pointerInput(Unit) { detectTapGestures { } }.panel()) {
+                            Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 10.dp, top = 12.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Heading("Daneben öffnen", 20.sp, Modifier.weight(1f), oneLine = true)
+                                if (!grid) {
+                                    if (two) Caption("Ersetzt", Modifier.padding(end = 8.dp))
+                                    SlotSwitch(Beside.slotNames(across), across, slot) { slot = it }
+                                }
+                                Box(Modifier.padding(start = 6.dp).size(40.dp).clip(CircleShape).clickable(onClickLabel = "Schließen") { close() }, contentAlignment = Alignment.Center) {
+                                    GlyphIcon(Glyph.CLOSE, Ui.Chalk, 20.dp)
+                                }
+                            }
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 24.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+                                Beside.Tab.entries.forEach { t -> BesideTab(t.label, tab == t) { tab = t; Settings.set("beside_tab", t.key) } }
+                            }
+                            Box(Modifier.fillMaxWidth().height(1.dp).background(Ui.Border))
+                            Box(Modifier.weight(1f).fillMaxWidth()) {
+                                when (tab) {
+                                    Beside.Tab.BOOKS -> BesideBooks(books, place, { place = it; find = "" }, find, { find = it }, shared, roomy, to)
+                                    Beside.Tab.PAGES -> BesidePages(pageFind, { pageFind = it }, to)
+                                    Beside.Tab.WEB -> BesideWeb(address, { address = it }, to)
+                                }
+                            }
+                            // More than two panes (settings): this pane split once more.
+                            if (Settings.manyPanes && sideView == null && panes.size < 4) {
+                                Box(Modifier.fillMaxWidth().height(1.dp).background(Ui.Border))
+                                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Caption("Bereich teilen", Modifier.weight(1f))
+                                    Btn("Nebeneinander", BtnKind.QUIET) { splitPane(this@Pane, true) }
+                                    Btn("Untereinander", BtnKind.QUIET) { splitPane(this@Pane, false) }
+                                }
+                            }
+                        }
                     }
                 }
             }
-            if (!searching) androidx.compose.runtime.LaunchedEffect(Unit) { pages.indexOfFirst { it.sheetId == cur }.takeIf { it > 0 }?.let { strip.scrollToItem(it - 1) } }
-            if (!searching) MenuDivider()
-            // Another notebook: search right away, the ones opened lately first.
-            Section("Anderes Notizbuch")
-            Row(Modifier.padding(horizontal = 14.dp, vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Ui.Black)
-                .border(1.dp, Ui.Border, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                GlyphIcon(Glyph.SEARCH, Ui.Muted, 16.dp)
-                Box(Modifier.weight(1f).padding(start = 8.dp)) {
-                    if (find.isEmpty()) Text("Titel oder Ordner", color = Ui.Muted, fontSize = 14.sp)
-                    BasicTextField(find, { find = it }, singleLine = true, textStyle = TextStyle(color = Ui.Chalk, fontSize = 14.sp), cursorBrush = SolidColor(Ui.Red),
-                        modifier = Modifier.fillMaxWidth().onFocusChanged { typing = it.isFocused })
+        }
+
+        /** Links | Rechts (Oben | Unten): where the choice goes, each with a little picture of the halves. */
+        @Composable
+        fun SlotSwitch(names: List<String>, across: Boolean, slot: Int, pick: (Int) -> Unit) {
+            val outer = RoundedCornerShape(18.dp)
+            Row(Modifier.clip(outer).background(Ui.Black).border(1.dp, Ui.Border, outer).padding(3.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                names.forEachIndexed { i, name ->
+                    val on = i == slot
+                    val fg = if (on) Ui.Black else Ui.Chalk
+                    Row(Modifier.height(30.dp).clip(RoundedCornerShape(15.dp)).background(if (on) Ui.Chalk else Color.Transparent).clickable(onClickLabel = name) { pick(i) }
+                        .padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                        HalfIcon(across, i, fg)
+                        Text(Voice.cased(name), color = fg, fontSize = 11.sp, fontFamily = Voice.labelFont, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.padding(start = 6.dp))
+                    }
                 }
-                if (find.isNotEmpty()) Text("✕", color = Ui.Muted, fontSize = 14.sp, modifier = Modifier.clickable { find = "" }.padding(start = 8.dp))
-            }
-            val list = books
-            if (list == null) {
-                Text("…", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
-                return
-            }
-            val others = list.filter { it.id != nbId && it.id != other?.nbId }
-            val shown = others.filter { LibraryOrg.matches(it.title, it.folder, emptyList(), find) }
-            Column(Modifier.padding(top = 4.dp).heightIn(max = 300.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())) {
-                shown.forEach { b -> androidx.compose.runtime.key(b.id) { BookRow(b) } }
-                if (shown.isEmpty()) Text(if (others.isEmpty()) "Noch keine anderen Notizbücher" else "Nichts gefunden", color = Ui.Muted, fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp))
             }
         }
 
-        /** A notebook in the split menu: cover, title, folder, size, when last opened. */
+        /** A frame with the [half] (0: left / top) filled. */
         @Composable
-        fun BookRow(b: Book) {
-            Row(Modifier.fillMaxWidth().clickable(onClickLabel = "Daneben öffnen") { openBeside(this@Pane, b.id, null) }.padding(horizontal = 14.dp, vertical = 6.dp),
+        fun HalfIcon(across: Boolean, half: Int, color: Color) {
+            Box(Modifier.size(16.dp, 12.dp).border(1.5.dp, color, RoundedCornerShape(2.dp)).padding(2.dp)) {
+                val fill = Modifier.background(color, RoundedCornerShape(1.dp))
+                if (across) Box((if (half == 0) Modifier.align(Alignment.CenterStart) else Modifier.align(Alignment.CenterEnd)).fillMaxHeight().width(5.dp).then(fill))
+                else Box((if (half == 0) Modifier.align(Alignment.TopCenter) else Modifier.align(Alignment.BottomCenter)).fillMaxWidth().height(3.5.dp).then(fill))
+            }
+        }
+
+        /** A tab of the "Daneben öffnen" window: its name, underlined in the accent when chosen. */
+        @Composable
+        fun BesideTab(label: String, on: Boolean, pick: () -> Unit) {
+            Column(Modifier.width(androidx.compose.foundation.layout.IntrinsicSize.Max).clickable(onClickLabel = label) { pick() }) {
+                Text(label, color = if (on) Ui.Chalk else Ui.Muted, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.padding(vertical = 11.dp))
+                Box(Modifier.fillMaxWidth().height(2.dp).background(if (on) Ui.Red else Color.Transparent))
+            }
+        }
+
+        /** A search field of the "Daneben öffnen" window ([go]: what Enter opens, null: nothing). */
+        @Composable
+        fun BesideField(value: String, hint: String, glyph: Glyph, go: (() -> Unit)?, change: (String) -> Unit) {
+            val shape = RoundedCornerShape(12.dp)
+            Row(Modifier.fillMaxWidth().height(42.dp).clip(shape).background(Ui.Black).border(1.dp, Ui.Border, shape).padding(start = 12.dp, end = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                CoverArt(b.cover, b.title, b.id, Modifier.size(width = 34.dp, height = 44.dp).border(1.dp, Ui.Border, RoundedCornerShape(minOf(Ui.theme.style.card - 8f, 10f).coerceAtLeast(0f).dp)))
+                GlyphIcon(glyph, Ui.Muted, 16.dp)
+                Box(Modifier.weight(1f).padding(start = 10.dp)) {
+                    if (value.isEmpty()) Text(hint, color = Ui.Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    BasicTextField(value, change, singleLine = true, textStyle = TextStyle(color = Ui.Chalk, fontSize = 14.sp), cursorBrush = SolidColor(Ui.Red),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Go),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onGo = { go?.invoke() }),
+                        modifier = Modifier.fillMaxWidth())
+                }
+                if (value.isNotEmpty()) Box(Modifier.size(30.dp).clip(CircleShape).clickable(onClickLabel = "Leeren") { change("") }, contentAlignment = Alignment.Center) {
+                    GlyphIcon(Glyph.CLOSE, Ui.Muted, 14.dp)
+                }
+            }
+        }
+
+        /**
+         * "Notizbücher": the library's places (a column; chips in a narrow window), the covers
+         * there, one search through all; under "Zuletzt" first this notebook again at its page.
+         */
+        @Composable
+        fun BesideBooks(books: List<Beside.Book>?, place: Beside.Place, pick: (Beside.Place) -> Unit, find: String, setFind: (String) -> Unit,
+                        shared: Set<String>, roomy: Boolean, to: Int) {
+            val all = books.orEmpty()
+            val places = remember(books, shared) { Beside.places(all, shared) }
+            val onScreen = panes.map { it.nbId }.toSet()
+            val shown = remember(books, place, find, onScreen) { Beside.shown(all, place, find, shared, onScreen) }
+            val recent = place == Beside.Place.Recent && find.isBlank()
+            val go: (() -> Unit)? = shown.firstOrNull()?.let { b -> { openBesideAt(this@Pane, b.id, null, to) } }
+            @Composable fun Covers(modifier: Modifier) {
+                if (books == null) { Text("…", color = Ui.Muted, fontSize = 13.sp, modifier = modifier.padding(4.dp)); return }
+                androidx.compose.foundation.lazy.grid.LazyVerticalGrid(androidx.compose.foundation.lazy.grid.GridCells.Adaptive(118.dp), modifier,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                    if (recent) item(key = "again") { AgainCard(to) }
+                    items(shown.size, key = { shown[it].id }) { i -> BookCard(shown[i], recent, to) }
+                    if (shown.isEmpty()) item(key = "none", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                        Text(when { all.none { it.id !in onScreen } -> "Noch keine anderen Notizbücher"; find.isNotBlank() -> "Nichts gefunden"; else -> "Hier ist nichts" },
+                            color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 10.dp))
+                    }
+                }
+            }
+            if (roomy) Row(Modifier.fillMaxSize()) {
+                Column(Modifier.width(210.dp).fillMaxHeight().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 10.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    places.forEach { e -> PlaceRow(e, e.place == place && find.isBlank()) { pick(e.place) } }
+                }
+                Box(Modifier.fillMaxHeight().width(1.dp).background(Ui.Border))
+                Column(Modifier.weight(1f).fillMaxHeight().padding(start = 20.dp, end = 20.dp, top = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    BesideField(find, "Alle Notizbücher durchsuchen", Glyph.SEARCH, go, setFind)
+                    Covers(Modifier.weight(1f).fillMaxWidth())
+                }
+            } else Column(Modifier.fillMaxSize().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                androidx.compose.foundation.lazy.LazyRow(contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(places) { e -> SmallChoice(e.name, e.place == place && find.isBlank(), keepCase = true) { pick(e.place) } }
+                }
+                Box(Modifier.padding(horizontal = 16.dp)) { BesideField(find, "Alle Notizbücher durchsuchen", Glyph.SEARCH, go, setFind) }
+                Covers(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp))
+            }
+        }
+
+        /** A place in the window's left column: its icon, name (folders indented), how many notebooks. */
+        @Composable
+        fun PlaceRow(e: Beside.Entry, on: Boolean, pick: () -> Unit) {
+            val g = when (e.place) {
+                Beside.Place.Recent -> Glyph.CLOCK
+                Beside.Place.Pinned -> Glyph.PIN
+                Beside.Place.All -> Glyph.GRID
+                is Beside.Place.Folder -> Glyph.FOLDER
+                Beside.Place.Shared -> Glyph.SHARE
+            }
+            Row(Modifier.fillMaxWidth().height(36.dp).clip(RoundedCornerShape(10.dp)).background(if (on) Ui.Elevated else Color.Transparent).clickable(onClickLabel = e.name) { pick() }
+                .padding(start = (10 + 14 * e.depth).dp, end = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                GlyphIcon(g, if (on) Ui.Chalk else Ui.Muted, 16.dp)
+                Text(e.name, color = Ui.Chalk, fontSize = 13.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 10.dp))
+                if (e.count >= 0) Text("${e.count}", color = Ui.Muted, fontSize = 11.sp, fontFamily = Voice.metaFont)
+            }
+        }
+
+        /** A notebook in the window: its cover, title, and when it was opened (under "Zuletzt") or how many pages it has. */
+        @Composable
+        fun BookCard(b: Beside.Book, recent: Boolean, to: Int) {
+            val shape = RoundedCornerShape(minOf(Ui.theme.style.card - 8f, 10f).coerceAtLeast(0f).dp)
+            Column(Modifier.clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "Daneben öffnen") { openBesideAt(this@Pane, b.id, null, to) }) {
+                CoverArt(b.cover, b.title, b.id, Modifier.fillMaxWidth().aspectRatio(0.75f).clip(shape).border(1.dp, Ui.Border, shape))
+                Text(b.title.ifBlank { "Ohne Titel" }, color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
+                val meta = if (recent && b.opened > 0) timeAgo(b.opened) else "${b.pages} ${if (b.pages == 1) "Seite" else "Seiten"}"
+                Text(Voice.cased(meta), color = Ui.Muted, fontSize = 10.5.sp, fontFamily = Voice.metaFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+
+        /** "Diese Seite nochmal": this notebook beside itself, at the page in view. */
+        @Composable
+        fun AgainCard(to: Int) {
+            val shape = RoundedCornerShape(10.dp)
+            Column(Modifier.clip(shape).clickable(onClickLabel = "Diese Seite nochmal daneben") { openBesideAt(this@Pane, nbId, view.currentSheet()?.sheetId, to) }) {
+                Column(Modifier.fillMaxWidth().aspectRatio(0.75f).clip(shape).background(Ui.Red.copy(alpha = 0.08f)).border(1.5.dp, Ui.Red, shape),
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+                    GlyphIcon(Glyph.COPY, Ui.Red, 28.dp)
+                    if (currentPage > 0) Text(Voice.cased("Seite $currentPage"), color = Ui.Red, fontSize = 11.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(top = 8.dp))
+                }
+                Text("Diese Seite nochmal", color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 8.dp))
+                Text(Voice.cased(title.ifBlank { "Dieses Notizbuch" }), color = Ui.Muted, fontSize = 10.5.sp, fontFamily = Voice.metaFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+
+        /** "Seiten von hier": this notebook again beside, at a page picked from its pictures (the one in view marked). */
+        @Composable
+        fun BesidePages(find: String, setFind: (String) -> Unit, to: Int) {
+            val pages = rows.filterIsInstance<FfiOutlineRow.Sheet>()
+            val cur = view.currentSheet()?.sheetId
+            val shown = pages.mapIndexed { i, r -> r to (model?.numberOf(r.node)?.takeIf { it > 0 } ?: (i + 1)) }.filter { (r, n) -> Beside.pageMatches(r.title, n, find) }
+            val state = androidx.compose.foundation.lazy.grid.rememberLazyGridState(initialFirstVisibleItemIndex = (shown.indexOfFirst { it.first.sheetId == cur } - 2).coerceAtLeast(0))
+            val go: (() -> Unit)? = shown.firstOrNull()?.let { (r, _) -> { openBesideAt(this@Pane, nbId, r.sheetId, to) } }
+            Column(Modifier.fillMaxSize().padding(start = 20.dp, end = 20.dp, top = 14.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                BesideField(find, "Seitentitel oder Nummer", Glyph.SEARCH, go, setFind)
+                androidx.compose.foundation.lazy.grid.LazyVerticalGrid(androidx.compose.foundation.lazy.grid.GridCells.Adaptive(112.dp), Modifier.weight(1f).fillMaxWidth(), state = state,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    items(shown.size, key = { shown[it].first.node }) { i ->
+                        val (r, n) = shown[i]
+                        val here = r.sheetId == cur
+                        Column(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Daneben öffnen") { openBesideAt(this@Pane, nbId, r.sheetId, to) }.padding(bottom = 2.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally) {
+                            PageThumb(r, 96.dp, current = here, box = true)
+                            Text(if (here) "Diese Seite" else r.title.takeIf { it.isNotBlank() }?.let { "$n · $it" } ?: "Seite $n", color = if (here) Ui.Red else Ui.Muted, fontSize = 11.sp,
+                                fontWeight = if (here) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 5.dp))
+                        }
+                    }
+                    if (shown.isEmpty()) item(key = "none", span = { androidx.compose.foundation.lazy.grid.GridItemSpan(maxLineSpan) }) {
+                        Text(if (pages.isEmpty()) "Noch keine Seiten" else "Nichts gefunden", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 10.dp))
+                    }
+                }
+            }
+        }
+
+        /** "Webseite": an address or search words, the browser's start page, the bookmarks and pages seen lately. */
+        @Composable
+        fun BesideWeb(address: String, setAddress: (String) -> Unit, to: Int) {
+            val go = { Browser.address(address)?.let { openWebAt(this@Pane, it, to) }; Unit }
+            val found = remember(address) { runCatching { Browser.suggestions(address, 8) }.getOrDefault(emptyList()) }
+            Column(Modifier.fillMaxSize().padding(start = 20.dp, end = 20.dp, top = 14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Box(Modifier.weight(1f)) { BesideField(address, "Adresse oder Suchbegriff", Glyph.GLOBE, go, setAddress) }
+                    Btn("Öffnen", BtnKind.PRIMARY, enabled = address.isNotBlank()) { go() }
+                }
+                WebRow(Glyph.WEB_PAGE, "Browser öffnen", "Startseite und deine Tabs") { startBrowserAt(this@Pane, to) }
+                Caption(if (address.isBlank()) "Lesezeichen und zuletzt besucht" else "Vorschläge", Modifier.padding(top = 6.dp))
+                LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+                    items(found) { f -> WebRow(if (f.bookmark) Glyph.FAVORITE else Glyph.CLOCK, f.title.ifBlank { f.url }, f.url.removePrefix("https://").removePrefix("http://").removePrefix("www.")) { openWebAt(this@Pane, f.url, to) } }
+                    if (found.isEmpty()) item { Text(if (address.isBlank()) "Noch keine Lesezeichen" else "Enter öffnet die Adresse oder sucht danach", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 8.dp)) }
+                }
+            }
+        }
+
+        /** A row of the Webseite tab: an icon, the page's name and its address. */
+        @Composable
+        fun WebRow(g: Glyph, name: String, where: String, open: () -> Unit) {
+            Row(Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(10.dp)).clickable(onClickLabel = "Daneben öffnen") { open() }.padding(horizontal = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                GlyphIcon(g, Ui.Muted, 18.dp)
                 Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                    Text(b.title.ifBlank { "Ohne Titel" }, color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val meta = listOfNotNull(LibraryOrg.clean(b.folder).takeIf { it.isNotBlank() }?.replace("/", " › "),
-                        "${b.pages} ${if (b.pages == 1) "Seite" else "Seiten"}", b.opened.takeIf { it > 0 }?.let { timeAgo(it) })
-                    Text(meta.joinToString(" · "), color = Ui.Muted, fontSize = 11.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(name, color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(where, color = Ui.Muted, fontSize = 11.sp, fontFamily = Voice.metaFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -4066,11 +4286,11 @@ class NotebookActivity : ComponentActivity() {
             when (val m = menu) {
                 "add" -> Dropdown("add") { AddMenu() }
                 "export" -> ExportDialog()
-                "pen" -> Dropdown("pen") { PenMenu() }
+                "pen" -> Dropdown("pen", width = 380.dp) { PenMenu() }
                 "instrument" -> Dropdown("instrument") { InstrumentMenu() }
                 "angle" -> Dropdown("angle", width = 340.dp) { Column { AngleControls() } }
-                "line" -> Dropdown("line") { LineMenu() }
-                "arrows" -> Dropdown("arrows") { ArrowMenu() }
+                "line" -> Dropdown("line", width = 280.dp) { LineMenu() }
+                "arrows" -> Dropdown("arrows", width = 264.dp) { ArrowMenu() }
                 "zoom" -> Dropdown("zoom") { ZoomMenu() }
                 "page" -> Dropdown("page") { PageMenu() }
                 "select" -> Dropdown("select") { SelectMenu() }
@@ -4085,7 +4305,7 @@ class NotebookActivity : ComponentActivity() {
                 }
                 "hold" -> Dropdown("hold", compact = true) { HoldMenu() }
                 "guests" -> Dropdown("guests") { GuestsMenu() }
-                "split" -> Dropdown("split", width = 440.dp) { SplitMenu() }
+                "split" -> BesideDialog()
                 null -> {}
                 else -> when {
                     m.startsWith("width:") -> m.removePrefix("width:").toIntOrNull()?.let { i -> Dropdown("width$i") { WidthMenu(i) } }
@@ -4143,13 +4363,17 @@ class NotebookActivity : ComponentActivity() {
                 properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
                 val st = Ui.theme.style
                 val shape = RoundedCornerShape(minOf(st.panel, 22f).dp)
+                // 0.53.0: one width for the small menus, never more than a little over half the
+                // screen high (then they scroll), as the browser's since 0.51.1 (CompactMenu.kt).
+                val maxH = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * CompactMenu.MAX_SHARE).dp
                 N0teType {
                     Column(
-                        Modifier.then(if (width != null) Modifier.width(width) else if (compact) Modifier else Modifier.widthIn(min = 220.dp, max = 400.dp))
+                        Modifier.then(if (width != null) Modifier.width(width) else if (compact) Modifier else Modifier.width(CompactMenu.WIDTH))
                             .then(if (st.lift) Modifier.shadow(12.dp, shape) else Modifier)
                             .clip(shape).background(Ui.Bar)
                             .then(if (Voice.line.alpha > 0f) Modifier.border(1.dp, if (st.fill == Fill.RULE) Ui.Chalk.copy(alpha = 0.4f) else Ui.Border, shape) else Modifier)
-                            .padding(vertical = if (compact) 6.dp else 6.dp)
+                            .heightIn(max = maxH).verticalScroll(androidx.compose.foundation.rememberScrollState())
+                            .padding(vertical = 6.dp)
                     ) { content() }
                 }
             }

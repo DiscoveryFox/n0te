@@ -3421,6 +3421,38 @@ fn the_same_notebook_twice_shares_one_document_and_one_undo() {
 }
 
 #[test]
+fn daneben_oeffnen_puts_the_choice_where_the_window_says() {
+    use n0te_desktop::split;
+    let (mut h, _root, demo, other) = two_notebooks("beside-window");
+    // ⧉: the window in the middle; alone it offers the right first. Links, then "Übungen" from "Alle".
+    click_on(&mut h, split::button_id());
+    assert_eq!(split_of(&h).menu.as_ref().map(|m| m.slot), Some(1));
+    click_on(&mut h, split::menu_id("slot-0"));
+    click_on(&mut h, split::menu_id("place-all"));
+    click_on(&mut h, split::menu_id(&format!("nb-{other}")));
+    h.events(&[]);
+    h.events(&[]);
+    let s = split_of(&h);
+    assert!(s.menu.is_none(), "it closes");
+    assert_eq!((s.panes[0].id.as_str(), s.panes[1].id.as_str()), (other.as_str(), demo.as_str()), "on the left");
+    assert_eq!(s.active, s.panes[1].key, "the notebook it came from stays active");
+    assert_eq!(h.app.settings.beside_slot, 0, "the side is remembered");
+    // Two open: it replaces the pane not in use. "Seiten von hier": this notebook there, at page 3.
+    click_on(&mut h, split::button_id());
+    assert_eq!(split_of(&h).menu.as_ref().map(|m| m.slot), Some(0));
+    click_on(&mut h, split::menu_id("tab-pages"));
+    let me = &split_of(&h).panes[1];
+    let third = me.pages.pages[me.pages.mains()[2]].placed.clone();
+    click_on(&mut h, split::menu_id(&format!("page-{}", third.sheet_id)));
+    h.events(&[]);
+    h.events(&[]);
+    let s = split_of(&h);
+    assert_eq!((s.panes[0].id.as_str(), s.panes[1].id.as_str()), (demo.as_str(), demo.as_str()), "Übungen gave way");
+    assert_eq!(s.panes[0].pages.current_number(&s.panes[0].camera), third.number);
+    assert_eq!(h.app.settings.beside_tab, "pages", "the tab is remembered");
+}
+
+#[test]
 fn a_click_makes_a_pane_active_and_the_star_moves_only_when_clicked() {
     use n0te_desktop::split;
     let (mut h, _root, demo, other) = two_notebooks("split-active");

@@ -41,6 +41,10 @@ pub struct Settings {
     pub outline_pictures: bool,
     /// The hint on how two notebooks side by side work was shown once.
     pub split_seen: bool,
+    /// "Daneben öffnen": the side used last when one notebook was open (0: left / top, 1: right
+    /// / bottom) and the tab shown last ("books", "pages", "web"), as the tablet keeps them.
+    pub beside_slot: usize,
+    pub beside_tab: String,
     /// "auto" (Windows: the system's language; Linux: German), "de" or "en".
     pub language: String,
     /// Windows: new versions download and install by themselves.
@@ -221,6 +225,8 @@ impl Default for Settings {
             lib_opened: Vec::new(),
             outline_pictures: false,
             split_seen: false,
+            beside_slot: 1,
+            beside_tab: "books".into(),
             language: "auto".into(),
             auto_update: true,
             update_repo: crate::updater::DEFAULT_REPO.into(),
@@ -328,6 +334,8 @@ impl Settings {
                 }
                 "outline_view" => s.outline_pictures = v == "pictures",
                 "split_seen" => s.split_seen = v == "1",
+                "beside_slot" => s.beside_slot = usize::from(v != "0"),
+                "beside_tab" => s.beside_tab = crate::beside::Tab::from_key(v).key().into(),
                 "language" => s.language = if matches!(v, "de" | "en") { v.to_string() } else { "auto".into() },
                 "auto_update" => s.auto_update = v != "0",
                 "update_repo" if v.contains('/') => s.update_repo = v.trim().trim_start_matches("https://github.com/").trim_end_matches('/').to_string(),
@@ -475,6 +483,7 @@ impl Settings {
             // pkg2 V
             + &format!("video_pause_writing={}\nvideo_back={}\nvideo_ink_time={}\n", u8::from(self.video_pause_writing), self.video_back, u8::from(self.video_ink_time))
             + &self.pkg2t_text()
+            + &format!("beside_slot={}\nbeside_tab={}\n", self.beside_slot.min(1), self.beside_tab)
     }
 
     /// pkg2 T's lines of the settings file (Schnellzugriff, notebook tabs, sync, downloads).
