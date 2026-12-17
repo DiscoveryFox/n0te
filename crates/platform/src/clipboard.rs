@@ -124,26 +124,103 @@ mod win {
 #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios")))]
 mod unix {
     use std::io::Write;
-    use std::process::{Command, Stdio};
+    use std::process::{Child, Command, Stdio};
+    use std::time::{Duration, Instant};
 
-    /// Through `wl-copy` (Wayland) or `xclip` (X11), whichever runs; they keep serving it.
+    /// What reaches the desktop session's clipboard.
+    const KEYS: [&str; 3] = ["WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY"];
+
+    /// Through `wl-copy` (Wayland) or `xclip` (X11), whichever gets through; they keep serving it.
     pub fn put(png: &[u8]) -> bool {
-        let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+        let env = session_env();
+        let wayland = env.iter().any(|(k, _)| k == "WAYLAND_DISPLAY");
         let tries: [(&str, &[&str]); 2] = if wayland {
             [("wl-copy", &["--type", "image/png"]), ("xclip", &["-selection", "clipboard", "-t", "image/png", "-i"])]
         } else {
             [("xclip", &["-selection", "clipboard", "-t", "image/png", "-i"]), ("wl-copy", &["--type", "image/png"])]
         };
         for (cmd, args) in tries {
-            let Ok(mut child) = Command::new(cmd).args(args).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn() else { continue };
+            let spawned = Command::new(cmd)
+                .args(args)
+                .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            let Ok(mut child) = spawned else { continue };
+            // Dropping stdin after the write ends the input.
             let wrote = child.stdin.take().is_some_and(|mut i| i.write_all(png).is_ok());
-            // They fork to serve the clipboard: the first process is done once it read the picture.
-            let _ = std::thread::spawn(move || child.wait());
-            if wrote {
+            if served(child) && wrote {
                 return true;
             }
         }
         false
+    }
+
+    /// Whether the clipboard tool got through. Both fork to serve the clipboard and the first
+    /// process then exits 0; without a display they exit with an error at once (after the
+    /// picture was already written into their pipe, so a good write alone proves nothing:
+    /// n0te-sync logged "in der Zwischenablage" while nothing arrived). Still running after a
+    /// moment counts as serving.
+    fn served(mut child: Child) -> bool {
+        let until = Instant::now() + Duration::from_secs(2);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => return status.success(),
+                Ok(None) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+                Ok(None) => {
+                    let _ = std::thread::spawn(move || child.wait());
+                    return true;
+                }
+                Err(_) => return false,
+            }
+        }
+    }
+
+    /// The display variables for the clipboard tools: our own, or, when we have none (n0te-sync
+    /// as a service started at boot, before the desktop session), the systemd user manager's,
+    /// which the session sets after login.
+    fn session_env() -> Vec<(String, String)> {
+        let own: Vec<(String, String)> =
+            KEYS.iter().filter_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()).map(|v| (k.to_string(), v))).collect();
+        if own.iter().any(|(k, _)| k != "XAUTHORITY") {
+            return own;
+        }
+        Command::new("systemctl")
+            .args(["--user", "show-environment"])
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| manager_env(&String::from_utf8_lossy(&o.stdout)))
+            .unwrap_or(own)
+    }
+
+    /// The [KEYS] among `systemctl --user show-environment` lines (KEY=value).
+    fn manager_env(text: &str) -> Vec<(String, String)> {
+        text.lines()
+            .filter_map(|l| l.split_once('='))
+            .filter(|(k, v)| KEYS.contains(k) && !v.is_empty())
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_display_comes_from_the_user_managers_environment() {
+            let text = "HOME=/home/u\nDISPLAY=:0\nWAYLAND_DISPLAY=wayland-1\nXDG_RUNTIME_DIR=/run/user/1000\nXAUTHORITY=\n";
+            assert_eq!(manager_env(text), vec![("DISPLAY".into(), ":0".into()), ("WAYLAND_DISPLAY".into(), "wayland-1".into())]);
+            assert!(manager_env("PATH=/usr/bin\n").is_empty());
+        }
+
+        #[test]
+        fn a_tool_that_fails_at_once_did_not_serve() {
+            assert!(!served(Command::new("false").spawn().unwrap()));
+            assert!(served(Command::new("true").spawn().unwrap()));
+        }
     }
 }
 
