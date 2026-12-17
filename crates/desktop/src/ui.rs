@@ -545,13 +545,13 @@ pub fn change_item<'a, M: 'a>(line: &str) -> Element<'a, M> {
 
 /// An icon with a small label under it (LabeledBtn: the selection's actions, the hold menu).
 pub fn labeled_btn<'a, M: Clone + 'a>(g: Glyph, label: &str, on: M) -> Element<'a, M> {
-    let content = column![glyph(g, p().text, 20.0), text(label.to_string()).size(9).color(p().muted).wrapping(text::Wrapping::None)].align_x(Alignment::Center);
+    let content = column![glyph(g, p().text, 20.0), text(label.to_string()).size(10).color(p().muted).wrapping(text::Wrapping::None)].align_x(Alignment::Center);
     button(content).padding([2, 6]).on_press(on).style(|_, status| button::Style { background: over(None, status), border: border(Color::TRANSPARENT, 0.0, 12.0), ..Default::default() }).into()
 }
 
 /// About how wide [`labeled_btn`] is with `label` (px).
 pub fn labeled_btn_w(label: &str) -> f32 {
-    (label.chars().count() as f32 * 5.1).max(20.0) + 12.0
+    (label.chars().count() as f32 * 5.6).max(20.0) + 12.0
 }
 
 /// A chip on the page that opens a menu (page, zoom, live, guests): 12 px facts on the bar's

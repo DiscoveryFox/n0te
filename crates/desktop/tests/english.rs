@@ -135,8 +135,13 @@ fn the_demo_notebook_speaks_english() {
     let plus = h.bounds_of(editor::id("add")).expect("+ in the bar");
     h.message(Message::Chrome(editor::Msg::Open(Menu::Add, plus)));
     h.frame();
-    assert_shows(&mut h, &["New page", "Below", "Text page", "Insert", "Graph", "Notes", "Paper for new pages"]);
-    assert_hidden(&mut h, &["Neue Seite", "Darunter", "Textseite"]);
+    assert_shows(&mut h, &["Page", "Picture", "Graph", "New page", "Below", "Notes"]);
+    assert_hidden(&mut h, &["Neue Seite", "Darunter", "Bild"]);
+    // "New page": the other pages and the paper, in its place.
+    h.message(Message::Chrome(editor::Msg::Open(Menu::AddPages, plus)));
+    h.frame();
+    assert_shows(&mut h, &["New page", "Below", "Right beside", "Text page", "Group", "Paper for new pages"]);
+    assert_hidden(&mut h, &["Textseite", "Rechts daneben"]);
     // Export & share.
     let share = h.bounds_of(editor::id("share")).expect("share in the bar");
     h.message(Message::Chrome(editor::Msg::Open(Menu::Share, share)));
