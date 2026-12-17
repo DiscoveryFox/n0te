@@ -107,6 +107,17 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Zoom", "Zoom"),
     ("Entsperren", "Unlock"),
     ("Zoom sperren", "Lock the zoom"),
+    // 0.53.0: the zoom, Präsentieren, the instruments and live menus (pkg Z).
+    ("Frei", "Free"),
+    ("Zoom fest", "Zoom locked"),
+    ("Mit Seitenblättern", "With side pages"),
+    ("Waagrecht", "Across"),
+    ("Senkrecht", "Down"),
+    ("Rahmen des Tablets", "The tablet's frame"),
+    ("Gerade nicht erreichbar", "Not reachable right now"),
+    ("Zirkel: Stift setzen setzt die Nadel, ziehen den Radius, dann rundherum zeichnen", "Compass: put the pen down for the needle, drag for the radius, then draw around"),
+    ("Zoom beim Öffnen", "Zoom when opening"),
+    ("Wie groß eine Seite erscheint, wenn du ein Notizbuch öffnest", "How large a page appears when you open a notebook"),
     // Slide mode (slides.rs).
     ("Folien", "Slides"),
     ("Folienmodus", "Slide mode"),

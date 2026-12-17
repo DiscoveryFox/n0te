@@ -28,6 +28,8 @@ pub enum Menu {
     /// Teilen & Exportieren (a small menu since 0.53.0).
     Share,
     Zoom,
+    /// Präsentieren (0.53.0: its own button): slide mode, presenting and how.
+    Present,
     Live,
     Guests,
     /// n0te Tablet: a right click (a finger held) on the page: what can go there.
@@ -82,6 +84,9 @@ pub struct Chrome {
     pub select_last: Option<crate::tablet::Tool>,
     /// A colour being dragged out of the bar to fill an area: which, and where the pointer is.
     pub color_drag: Option<(u32, Point)>,
+    /// The smaller menu shown in the open menu's place ("Folie anpassen", "Deckkraft" …);
+    /// None: its main list. Opening a menu starts at its main list.
+    pub sub: Option<&'static str>,
     /// The share menu's step shown (0.53.0; None: its first).
     pub share_sub: Option<ShareSub>,
     /// The guest whose own menu shows in the guests menu (its device).
@@ -119,6 +124,8 @@ pub enum Msg {
     ColorDrop(u32, Point),
     /// A menu's action: the menu closes, then the message runs.
     Run(Box<Message>),
+    /// The open menu shows its smaller menu `name` in its place (None: back to its main list).
+    Sub(Option<&'static str>),
     /// The share menu: a step further in (None: back).
     ShareSub(Option<ShareSub>),
     /// The guests menu: one guest's own menu (None: back).
@@ -199,8 +206,8 @@ fn board_here(o: &Open) -> Option<bool> {
     o.pages.board.as_ref().map(|_| true).or_else(|| o.pages.index_of_number(o.pages.current_number(&o.camera)).filter(|&i| o.pages.pages[i].placed.is_board()).map(|_| false))
 }
 
-/// undo, redo, the hand, the instrument, the magnifier (n0te Tablet), a board, +, share (None:
-/// not one of these).
+/// undo, redo, the hand, the instrument, the magnifier (n0te Tablet), a board, +, share,
+/// Präsentieren (None: not one of these).
 fn history_item<'a>(app: &'a App, o: &'a Open, id: &str) -> Option<Element<'a, Message>> {
     let t = &app.tablet;
     let menu = app.chrome.menu.map(|(m, _)| m);
@@ -228,6 +235,8 @@ fn history_item<'a>(app: &'a App, o: &'a Open, id: &str) -> Option<Element<'a, M
             Some(false) => widgets::tip(container(ui::tool(Glyph::Board, false, true).on_press(Message::Tablet(tablet::Msg::Board(true)))).id(self::id("board")), tr("Board für sich öffnen")),
             None => Space::new().width(TOOL).height(TOOL).into(),
         },
+        // 0.53.0: slide mode and presenting (before only in the zoom menu, gone with the zoom chip).
+        "present" => widgets::tip(container(anchored(ui::tool(Glyph::Play, menu == Some(Menu::Present) || o.slides.is_some(), true).on_press(hover()), |b| open(Menu::Present, b))).id(self::id("present")), tr("Präsentieren")),
         "add" => widgets::tip(container(anchored(ui::tool(Glyph::Plus, menu == Some(Menu::Add), true).on_press(hover()), |b| open(Menu::Add, b))).id(self::id("add")), tr("Neue Seite, einfügen")),
         "share" => widgets::tip(container(anchored(ui::tool(Glyph::Share, menu == Some(Menu::Share), true).on_press(hover()), |b| open(Menu::Share, b))).id(self::id("share")), tr("Exportieren & teilen")),
         _ => return None,
@@ -520,6 +529,7 @@ pub fn layers<'a>(app: &'a App, s: &'a Split, base: Element<'a, Message>) -> Ele
             Menu::Add => Some(add_menu(app, o)),
             Menu::AddPages => Some(add_pages_menu(app, o)),
             Menu::Zoom => Some(zoom_menu(app, o)),
+            Menu::Present => Some(crate::slides::present_menu(app, o)),
             Menu::Live => Some(live_menu(app)),
             Menu::Guests => Some(guests_menu(app, o)),
             Menu::Hold => Some(hold_menu(app, o, at.center())),
@@ -754,62 +764,53 @@ fn hold_menu<'a>(app: &'a App, o: &'a Open, at: Point) -> Element<'a, Message> {
     container(r).padding([8, 8]).style(ui::menu_style).into()
 }
 
-/// "AN" / "AUS" at the end of a switch item.
-fn on_off(on: bool) -> &'static str {
-    if on { tr("AN") } else { tr("AUS") }
-}
-
-/// The zoom: lock it, fit the page, a few zooms.
-fn zoom_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
-    let zoom = (o.camera.zoom * 100.0).round() as i32;
-    let locked = o.zoom_lock;
-    let mut presets = row![].spacing(6);
-    for z in [50, 75, 100, 150, 200, 300] {
-        presets = presets.push(ui::small_choice(&z.to_string(), zoom == z).on_press(cm(Msg::ZoomTo(z as f32 / 100.0))));
+/// The zoom (0.53.0): − / + through the presets (a click on the value: 100 %), the lock (not
+/// in a board), the page whole or as wide as the view. Slides have their own button now; the
+/// zoom a notebook opens at is in Einstellungen › Seiten & Ansicht.
+fn zoom_menu<'a>(_app: &'a App, o: &'a Open) -> Element<'a, Message> {
+    let zoom = o.camera.zoom * 100.0;
+    let to = |up: bool| Message::Zoom(n0te_core::layout::zoom_step(zoom, up) / 100.0);
+    let mut items: Vec<Element<'a, Message>> = vec![container(ui::stepper(Glyph::Loupe, tr("Zoom"), format!("{zoom:.0} %"), to(false), to(true), Some(Message::Zoom(1.0)))).id(id("zoom-stepper")).into()];
+    if o.pages.board.is_none() {
+        // (Android also keeps the view on the page: "Seite fest".)
+        let ids = |i: usize| id(if i == 1 { "zoom-locked" } else { "zoom-free" });
+        items.push(ui::seg(&[tr("Frei"), tr("Zoom fest")], usize::from(o.zoom_lock), |i| cm(Msg::ZoomLock(i == 1)), Some(&ids)));
+        items.push(ui::divider());
+        items.push(ui::item(Glyph::Page, tr("Ganze Seite"), None, cm(Msg::Fit(true))));
+        items.push(ui::item(Glyph::Right, tr("Seitenbreite"), None, cm(Msg::Fit(false))));
     }
-    ui::menu(
-        340.0,
-        vec![
-            ui::section(tr("Zoom")),
-            ui::item(if locked { Glyph::Unlock } else { Glyph::Lock }, if locked { tr("Entsperren") } else { tr("Zoom sperren") }, None, cm(Msg::ZoomLock(!locked))),
-            ui::divider(),
-            ui::item(Glyph::Page, tr("Ganze Seite"), None, cm(Msg::Fit(true))),
-            ui::item(Glyph::Right, tr("Seitenbreite"), None, cm(Msg::Fit(false))),
-            ui::divider(),
-            container(presets).padding([6, 14]).into(),
-        ]
-        .into_iter()
-        .chain(crate::slides::menu_items(app, o))
-        .collect(),
-    )
+    ui::compact(items)
 }
 
-/// Live with the tablet: start it, follow either way, its frame, end it.
+/// Live with the tablet (0.53.0): start it; live, who follows whom (one way at a time: "Ich
+/// folge" = this view shows the tablet's, "Folgt mir" = the tablet shows this one), its frame,
+/// end it. Not there: one muted line.
 fn live_menu(app: &App) -> Element<'_, Message> {
     let online = app.devices.iter().find(|d| d.online);
-    let mut items = Vec::new();
-    match (&app.live_session, online) {
+    let frame = ui::switch_item(Some(Glyph::Page), tr("Rahmen des Tablets"), app.settings.remote_frame, Message::RemoteFrame(!app.settings.remote_frame));
+    let items = match (&app.live_session, online) {
         (Some(l), _) => {
-            items.push(ui::section(&trf("Live mit {}", &[&l.name])));
-            items.push(ui::item(Glyph::Hand, tr("Ansicht folgt dem Tablet"), Some(on_off(l.follow_them)), Message::FollowThem(!l.follow_them)));
-            items.push(ui::item(Glyph::Page, tr("Rahmen zeigen"), Some(on_off(app.settings.remote_frame)), Message::RemoteFrame(!app.settings.remote_frame)));
-            items.push(ui::item(Glyph::Send, tr("Tablet folgt mir"), Some(on_off(l.they_follow)), Message::TheyFollow(!l.they_follow)));
-            items.push(ui::divider());
-            items.push(ui::item_danger(Glyph::Close, tr("Live beenden"), Message::StopLive));
+            let now = if l.follow_them { 1 } else if l.they_follow { 2 } else { 0 };
+            // "Aus" ends whichever runs; the other two end each other (app.rs).
+            let pick = |i: usize| match i {
+                1 => Message::FollowThem(true),
+                2 => Message::TheyFollow(true),
+                _ if l.they_follow => Message::TheyFollow(false),
+                _ => Message::FollowThem(false),
+            };
+            let ids = |i: usize| id(["live-off", "live-follow", "live-lead"][i.min(2)]);
+            vec![
+                ui::section(&trf("{} · verbunden", &[&l.name])),
+                ui::seg(&[tr("Aus"), tr("Ich folge"), tr("Folgt mir")], now, pick, Some(&ids)),
+                frame,
+                ui::divider(),
+                ui::item_danger(Glyph::Close, tr("Live beenden"), Message::StopLive),
+            ]
         }
-        (None, Some(d)) => {
-            items.push(ui::section(&trf("{} · verbunden", &[&d.name])));
-            items.push(ui::item(Glyph::Laptop, tr("Live starten"), None, Message::StartLive));
-            items.push(ui::item(Glyph::Page, tr("Rahmen zeigen"), Some(on_off(app.settings.remote_frame)), Message::RemoteFrame(!app.settings.remote_frame)));
-            items.push(ui::note(tr("Das Tablet öffnet dieses Notizbuch; Striche, Laser und Ausschnitt gehen live hin und her.")));
-        }
-        (None, None) => {
-            items.push(ui::section(tr("Tablet · nicht verbunden")));
-            items.push(ui::note(tr("Kein Gerät online: Tablet koppeln (Einstellungen) und n0te dort öffnen")));
-            items.push(ui::item(Glyph::Laptop, tr("Live starten"), None, Message::StartLive));
-        }
-    }
-    ui::menu(320.0, items)
+        (None, Some(d)) => vec![ui::section(&trf("{} · verbunden", &[&d.name])), ui::item(Glyph::Cast, tr("Live starten"), None, Message::StartLive), frame],
+        (None, None) => vec![ui::section(tr("Tablet · nicht verbunden")), ui::note(tr("Gerade nicht erreichbar"))],
+    };
+    ui::compact(items)
 }
 
 /// A person in the guests menu: the initial in a coloured circle, the name, a quiet note, what
@@ -1042,6 +1043,7 @@ impl App {
                 let same = self.chrome.menu.is_some_and(|(m, _)| m == menu);
                 self.chrome.menu = (!same).then_some((menu, at));
                 // (A menu opens at its first step.)
+                self.chrome.sub = None;
                 self.chrome.share_sub = None;
                 self.chrome.guest_sub = None;
                 if !same {
@@ -1055,7 +1057,11 @@ impl App {
                     }
                 }
             }
-            Msg::Close => self.chrome.menu = None,
+            Msg::Close => {
+                self.chrome.menu = None;
+                self.chrome.sub = None;
+            }
+            Msg::Sub(name) => self.chrome.sub = name,
             Msg::Hover => {}
             Msg::PageMenu(at, node) => {
                 let on = !self.page_panel || node.is_some();
@@ -1076,11 +1082,11 @@ impl App {
                 }
             }
             // Each pane its own (two notebooks side by side: one may stay put).
+            // (The zoom menu stays open: its segments show the lock.)
             Msg::ZoomLock(on) => {
                 if let Some(o) = self.pane_mut() {
                     o.zoom_lock = on;
                 }
-                self.chrome.menu = None;
                 self.say(if on { tr("Zoom gesperrt: Strg + Mausrad und zwei Finger verschieben nur noch") } else { tr("Zoom frei") });
             }
             Msg::ZoomTo(z) => {
@@ -1214,6 +1220,26 @@ pub(crate) fn default_spacing(b: Background) -> f32 {
         Background::Grid => 17.0,
         Background::Dots => 20.0,
         _ => 22.0,
+    }
+}
+
+/// The view a notebook opens with, as Einstellungen › "Zoom beim Öffnen" asks (0.53.0): the
+/// page as wide as the view ("width"), whole ("page") or at a zoom in % at the first page's top
+/// (never wider than most of the view). None: as laid out (100 %, a board, no pages).
+pub(crate) fn open_zoom(o: &Open, scale: &str) -> Option<Camera> {
+    if o.pages.board.is_some() || o.pages.pages.is_empty() || o.camera.viewport.width <= 0.0 {
+        return None;
+    }
+    match scale {
+        "width" => Some(fit(o, false)),
+        "page" => Some(fit(o, true)),
+        "100" => None,
+        p => {
+            let c = o.camera;
+            let w = o.pages.pages[0].placed.rect.width().max(1.0);
+            let zoom = (p.parse::<f32>().ok()? / 100.0).min(c.viewport.width * 0.8 / w).clamp(pages::MIN_ZOOM, pages::MAX_ZOOM);
+            Some(o.pages.camera_for(0, &Camera { zoom, ..c }))
+        }
     }
 }
 

@@ -153,7 +153,7 @@ class SettingsActivity : ComponentActivity() {
                             }
                         }
                         "pages" -> {
-                            Card("Zoom beim Öffnen", "Wie groß eine Seite erscheint, wenn du ein Notizbuch öffnest (auch im Zoom-Menü)") {
+                            Card("Zoom beim Öffnen", "Wie groß eine Seite erscheint, wenn du ein Notizbuch öffnest") {
                                 androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     val d = Settings.pageScale
                                     listOf("width" to "Seitenbreite", "page" to "Ganze Seite", "75" to "75 %", "100" to "100 %", "150" to "150 %").forEach { (v, label) ->

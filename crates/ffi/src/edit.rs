@@ -427,6 +427,13 @@ pub fn jump_zoom(want: f32, view_w: f32, view_h: f32, page_w: f32, page_h: f32, 
     n0te_core::layout::jump_zoom(want, view_w, view_h, page_w, page_h, zoom)
 }
 
+/// The zoom menu's − / + from `now` (%, core `layout::zoom_step`): the next preset that way
+/// (50 75 100 150 200 300); none that way: `now`.
+#[uniffi::export]
+pub fn zoom_step(now: f32, up: bool) -> f32 {
+    n0te_core::layout::zoom_step(now, up)
+}
+
 /// A page's paper ruling in a region (core `paper::ruling`): lines (x0, y0, x1, y1 each), the
 /// Cornell margin's lines (red), dots (x, y each), in page points. For pictures of a page with
 /// its paper ("Ausschnitt", "Als Bild").

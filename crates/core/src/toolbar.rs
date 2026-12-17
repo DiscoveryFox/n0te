@@ -18,7 +18,7 @@
 /// The kind of a bar item: a divider stands between neighbours of different groups.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Group {
-    /// Back, the outline, the title, settings, ⧉.
+    /// Back, the outline, the title, settings, ⧉, Präsentieren.
     Nav,
     /// Pen, marker, tape, eraser, selection, laser, text.
     Tools,
@@ -37,12 +37,14 @@ pub enum Group {
 /// Every item, in the default order (the bar as it was before it could be arranged).
 /// "board" is n0te Tablet's / n0te Laptop's own (Android opens boards with a chip), "tape" the
 /// Android app's own; each app leaves out what it doesn't have.
-pub const ITEMS: [(&str, Group); 23] = [
+pub const ITEMS: [(&str, Group); 24] = [
     ("back", Group::Nav),
     ("outline", Group::Nav),
     ("title", Group::Nav),
     ("settings", Group::Nav),
     ("split", Group::Nav),
+    // 0.53.0: slide mode and presenting (before, only in the zoom menu).
+    ("present", Group::Nav),
     ("pen", Group::Tools),
     ("marker", Group::Tools),
     ("tape", Group::Tools),
@@ -73,6 +75,9 @@ pub const BACK: &str = "back";
 /// button is hidden too).
 pub const SETTINGS: &str = "settings";
 pub const OUTLINE: &str = "outline";
+/// Buttons newer than the bar editor that a bar the user arranged gets switched off (in the
+/// editor's list to switch on), so an arranged bar stays as it was; an unchanged bar shows them.
+pub const QUIET: [&str; 1] = ["present"];
 /// At most this many colours (a palette's) and widths.
 pub const MAX_COLORS: u8 = 6;
 pub const MAX_WIDTHS: u8 = 4;
@@ -185,8 +190,17 @@ impl Bar {
             }
         }
         if let Some(items) = items {
+            // Arranged by the user: the stored items aren't the default's in the default's order.
+            let default: Vec<Item> = Bar::default().items.into_iter().filter(|d| items.iter().any(|it| it.id == d.id)).collect();
+            let arranged = items != default;
+            let missing: Vec<&str> = QUIET.iter().copied().filter(|q| !items.iter().any(|it| it.id == *q)).collect();
             b.items = items;
             b.normalize();
+            if arranged {
+                for q in missing {
+                    b.set_shown(q, false);
+                }
+            }
         }
         b
     }
@@ -329,12 +343,12 @@ mod tests {
         assert_eq!(one.len(), 1);
         assert_eq!(
             one[0],
-            vec!["back", "outline", "title", "settings", "split", "|", "pen", "marker", "tape", "eraser", "select", "laser", "text", "|", "colors", "|", "widths", "|", "favourites", "|", "undo", "redo", "|", "hand", "instrument", "loupe", "add", "share"]
+            vec!["back", "outline", "title", "settings", "split", "present", "|", "pen", "marker", "tape", "eraser", "select", "laser", "text", "|", "colors", "|", "widths", "|", "favourites", "|", "undo", "redo", "|", "hand", "instrument", "loupe", "add", "share"]
         );
         // Two: nav and history above, the pens below (as before).
         let two = b.rows(|id| id != "board", true, false);
         assert_eq!(two.len(), 2);
-        assert_eq!(two[0], vec!["back", "outline", "title", "settings", "split", "|", "undo", "redo", "|", "hand", "instrument", "loupe", "add", "share"]);
+        assert_eq!(two[0], vec!["back", "outline", "title", "settings", "split", "present", "|", "undo", "redo", "|", "hand", "instrument", "loupe", "add", "share"]);
         assert_eq!(two[1], vec!["pen", "marker", "tape", "eraser", "select", "laser", "text", "|", "colors", "|", "widths", "|", "favourites"]);
     }
 
@@ -386,6 +400,31 @@ mod tests {
         let d = Bar::parse("items=back,pen,back,pen/2");
         assert_eq!(d.items.iter().filter(|it| it.id == "pen").count(), 1);
         assert!(!d.items.iter().find(|it| it.id == "pen").unwrap().lower);
+    }
+
+    #[test]
+    fn present_comes_shown_into_an_unchanged_bar_and_off_into_an_arranged_one() {
+        // As 0.52 wrote the default bar (n0te Laptop / Tablet save it always): the new button shows.
+        let old: Vec<&str> = ITEMS.iter().map(|(id, _)| *id).filter(|id| *id != "present").collect();
+        let line = |ids: &[&str]| format!("items={};colors=6;widths=4;one=0", ids.iter().map(|id| if matches!(group(id), Some(g) if is_tool(g)) { format!("{id}/2") } else { id.to_string() }).collect::<Vec<_>>().join(","));
+        let b = Bar::parse(&line(&old));
+        assert_eq!(b, Bar::default(), "an unchanged bar is the default, Präsentieren after ⧉");
+        assert_eq!(b.rows(all, false, false)[0][..7], ["back", "outline", "title", "settings", "split", "present", "|"]);
+        // Arranged (the marker hidden, undo first): kept as it was, Präsentieren in the list but off.
+        let mut arranged: Vec<String> = old.iter().map(|s| s.to_string()).collect();
+        arranged.retain(|id| id != "undo");
+        arranged.insert(0, "undo".into());
+        let text = line(&arranged.iter().map(String::as_str).collect::<Vec<_>>()).replace(",marker/2", ",-marker/2");
+        let b = Bar::parse(&text);
+        let at = |id: &str| b.items.iter().position(|it| it.id == id).unwrap();
+        assert_eq!(at("present"), at("split") + 1, "listed beside ⧉");
+        assert!(!b.shown("present") && !b.shown("marker") && b.shown("pen"));
+        assert!(!b.rows(all, false, false)[0].contains(&"present"));
+        // Once saved with it, it stays as the user set it.
+        let mut on = b.clone();
+        on.set_shown("present", true);
+        assert!(Bar::parse(&on.text()).shown("present"));
+        assert!(!Bar::parse(&b.text()).shown("present"));
     }
 
     #[test]
@@ -455,7 +494,7 @@ mod tests {
     fn the_text_tools_take_the_first_pen_tools_place() {
         let b = Bar::default();
         let one = &b.rows(all, false, true)[0];
-        assert_eq!(one, &vec!["back", "outline", "title", "settings", "split", "|", "text_tools", "|", "undo", "redo", "|", "hand", "instrument", "loupe", "board", "add", "share"]);
+        assert_eq!(one, &vec!["back", "outline", "title", "settings", "split", "present", "|", "text_tools", "|", "undo", "redo", "|", "hand", "instrument", "loupe", "board", "add", "share"]);
         let two = b.rows(all, true, true);
         assert_eq!(two[1], vec!["text_tools"], "in the pens' bar");
         // Every pen tool hidden: still there (the box must be finished somehow).
@@ -469,7 +508,7 @@ mod tests {
         assert!(!h.rows(all, false, false)[0].contains(&"pen"));
         // n0te Laptop has no pens but types too: the text tools still come.
         let laptop = |id: &str| matches!(group(id), Some(Group::Nav | Group::History)) || matches!(id, "add" | "share");
-        assert_eq!(b.rows(laptop, false, false)[0], vec!["back", "outline", "title", "settings", "split", "|", "undo", "redo", "|", "add", "share"]);
+        assert_eq!(b.rows(laptop, false, false)[0], vec!["back", "outline", "title", "settings", "split", "present", "|", "undo", "redo", "|", "add", "share"]);
         assert!(b.rows(laptop, false, true)[0].contains(&TEXT_TOOLS));
         // Moved first: the text tools are first too.
         let mut m = Bar::default();

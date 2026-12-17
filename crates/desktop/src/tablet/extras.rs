@@ -191,6 +191,20 @@ impl App {
         self.tablet.ruler = Some((key, tools::Ruler { angle, ..tools::Ruler::new(tools::instrument_kind(self.tablet.instrument), cx, cy) }.scaled(scale)));
     }
 
+    /// How the instrument just laid down is used, said the first time each one comes onto the
+    /// page (0.53.0: the menu doesn't carry it any more).
+    pub(crate) fn instrument_hint(&mut self) {
+        let k = self.tablet.instrument.min(3);
+        if (self.tablet.ruler.is_none() && self.tablet.compass.is_none()) || self.tablet.instrument_hints & (1 << k) != 0 {
+            return;
+        }
+        self.tablet.instrument_hints |= 1 << k;
+        self.say(if k == 3 { tr("Zirkel: Stift setzen setzt die Nadel, ziehen den Radius, dann rundherum zeichnen") } else { tr("Ein Finger schiebt, zwei drehen und ziehen groß oder klein; der Stift folgt jeder Kante") });
+        if self.persist_settings {
+            self.tablet.save();
+        }
+    }
+
     /// "An Ansicht anpassen": the instrument sized and placed to lie whole in the middle of its
     /// pane's view (very large or far out of sight when zoomed in, it is usable again).
     pub(crate) fn fit_instrument(&mut self) {

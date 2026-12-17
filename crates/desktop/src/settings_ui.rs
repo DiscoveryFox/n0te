@@ -128,6 +128,8 @@ pub enum Msg {
     FormulaTex(bool),
     /// How far a jump to a page zooms in (share of the width; 0: not at all).
     JumpZoom(f32),
+    /// The zoom a notebook opens at ("width", "page" or a zoom in %).
+    PageScale(&'static str),
     /// The page's paper under a cut-out / under "Als Bild".
     SnipPaper(bool),
     PicturePaper(bool),
@@ -238,6 +240,10 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         }
         Msg::SnipPaper(on) => {
             app.settings.snip_paper = on;
+            save(app);
+        }
+        Msg::PageScale(v) => {
+            app.settings.page_scale = v.into();
             save(app);
         }
         Msg::PicturePaper(on) => {
@@ -691,6 +697,11 @@ fn section(app: &App, sec: Section) -> Vec<Element<'_, Message>> {
                     slider_row(tr("Zwischen Seiten (unten)"), st.row_gap.clamp(8.0, 120.0), 8.0..=120.0, mm(st.row_gap, 0), None, Message::SetRowGap),
                     slider_row(tr("Zu Seitenblättern (seitlich)"), st.side_gap.clamp(8.0, 120.0), 8.0..=120.0, mm(st.side_gap, 0), None, Message::SetSideGap),
                 ],
+            ),
+            card(
+                tr("Zoom beim Öffnen"),
+                Some(tr("Wie groß eine Seite erscheint, wenn du ein Notizbuch öffnest")),
+                choices([("width", tr("Seitenbreite")), ("page", tr("Ganze Seite")), ("75", "75 %"), ("100", "100 %"), ("150", "150 %")].into_iter().map(|(v, l)| (l, st.page_scale == v, msg(Msg::PageScale(v)))).collect()),
             ),
             card(tr("Sprung aus der Gliederung"), Some(tr("Weit herausgezoomt zoomt ein Klick auf eine Seite in der Gliederung hinein, bis die Seite mindestens so groß ist (100 %: die ganze Seite füllt die Ansicht). Das Beispiel zeigt es.")), jump_zoom(st.jump_zoom)),
             card(

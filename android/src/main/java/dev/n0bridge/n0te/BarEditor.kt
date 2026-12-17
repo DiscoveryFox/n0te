@@ -52,7 +52,7 @@ object BarItems {
     /** The items this app has: n0te Tablet's board button is a chip at the bottom here. */
     val has: List<String> by lazy { uniffi.n0te_ffi.toolbarIds().filter { it != "board" } }
     /** The outline's part (a guest who may only read sees these and a note). */
-    val nav = listOf("back", "outline", "title", "settings", "split")
+    val nav = listOf("back", "outline", "title", "settings", "split", "present")
 
     /** An item's name in the editor. */
     fun label(id: String): String = when (id) {
@@ -61,6 +61,7 @@ object BarItems {
         "title" -> "Titel"
         "settings" -> "Einstellungen"
         "split" -> "Daneben öffnen"
+        "present" -> "Präsentieren"
         "pen" -> "Stift"
         "marker" -> "Textmarker"
         "tape" -> "Abdeckband"
@@ -88,6 +89,7 @@ object BarItems {
         "outline" -> Glyph.MENU
         "settings" -> Glyph.SETTINGS
         "split" -> Glyph.SPLIT
+        "present" -> Glyph.PLAY
         "pen" -> Glyph.PEN
         "marker" -> Glyph.MARKER
         "tape" -> Glyph.TAPE

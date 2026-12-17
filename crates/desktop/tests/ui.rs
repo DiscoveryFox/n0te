@@ -150,7 +150,7 @@ fn page_down_pages_and_escape_returns_to_the_library() {
     assert!(matches!(h.app.screen, Screen::Library));
 }
 
-/// Slide mode: on from the zoom menu, the view fits one slide; the keys and "Weiter" go slide by
+/// Slide mode: on from the Präsentieren menu (its own button in the bar), the view fits one slide; the keys and "Weiter" go slide by
 /// slide; the view stays on the slide and a pull past it turns; side pages count only when
 /// switched on; presenting hides the bars, Esc goes back to editing, then out.
 #[test]
@@ -163,9 +163,10 @@ fn slide_mode_shows_one_slide_at_a_time() {
     };
     let mains: Vec<String> = open(&h).pages.pages.iter().filter(|p| p.placed.side == 0 && !p.placed.is_board()).map(|p| p.placed.sheet_id.clone()).collect();
     assert!(mains.len() >= 3);
-    // The zoom menu offers it.
-    h.message(Message::Chrome(n0te_desktop::editor::Msg::Open(n0te_desktop::editor::Menu::Zoom, iced::Rectangle::new(Point::new(1400.0, 800.0), Size::new(60.0, 28.0)))));
-    h.frame();
+    // The Präsentieren button's menu offers it.
+    let button = h.bounds_of(n0te_desktop::editor::id("present")).expect("Präsentieren in the bar");
+    h.click(button.center());
+    assert_eq!(h.app.chrome.menu.map(|(m, _)| m), Some(n0te_desktop::editor::Menu::Present));
     assert!(shows(&mut h, "Folienmodus"));
     h.message(Message::Slides(S::Start(false)));
     let fitted = |h: &Harness| {
@@ -401,6 +402,171 @@ fn pdf_import_insert_and_export() {
     assert!(std::fs::metadata(&picked).unwrap().len() < bytes.len() as u64);
 }
 
+
+/// Where the menu tests leave pictures of the menus (the test target's own temporary folder).
+fn menu_shots() -> std::path::PathBuf {
+    let d = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("menu-shots");
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// The zoom menu (0.53.0): − and + step through 50 75 100 150 200 300 and the menu stays; a
+/// click on the value is 100 %; the lock is a segmented choice; slides aren't in it any more.
+#[test]
+fn the_zoom_menu_steps_through_the_presets_and_keeps_open() {
+    use n0te_desktop::editor::{self, Menu};
+    let mut h = opened("zoom-steps");
+    h.message(Message::Zoom(1.0));
+    let chip = h.bounds_of(editor::id("chip-zoom")).expect("the zoom chip");
+    h.right_click(chip.center());
+    assert_eq!(h.app.chrome.menu.map(|(m, _)| m), Some(Menu::Zoom));
+    assert!(!shows(&mut h, "Folienmodus") && !shows(&mut h, "Standard beim Öffnen"), "slides have their button, the opening zoom is a setting");
+    let row = h.bounds_of(editor::id("zoom-stepper")).expect("the stepper");
+    // (Its row: … − [value] + and 8 px to the edge; the round buttons 34 px, the value 58.)
+    let y = row.center_y();
+    let plus = Point::new(row.x + row.width - 8.0 - 17.0, y);
+    let value = Point::new(plus.x - 17.0 - 8.0 - 29.0, y);
+    let minus = Point::new(value.x - 29.0 - 8.0 - 17.0, y);
+    let zoom = |h: &Harness| (open(h).camera.zoom * 100.0).round();
+    h.click(plus);
+    assert_eq!(zoom(&h), 150.0);
+    h.click(plus);
+    assert_eq!(zoom(&h), 200.0);
+    h.click(minus);
+    assert_eq!(zoom(&h), 150.0);
+    assert_eq!(h.app.chrome.menu.map(|(m, _)| m), Some(Menu::Zoom), "stepping keeps the menu open");
+    h.click(value);
+    assert_eq!(zoom(&h), 100.0, "the value: back to 100 %");
+    // Locked and free again in the same menu.
+    click_on(&mut h, editor::id("zoom-locked"));
+    assert!(open(&h).zoom_lock);
+    click_on(&mut h, editor::id("zoom-free"));
+    assert!(!open(&h).zoom_lock);
+    h.screenshot(menu_shots().join("zoom-menu.png"));
+}
+
+/// Präsentieren (0.53.0): its own button in the bar. Its menu starts slide mode or presenting;
+/// its switches and choices keep it open; "Folie anpassen" and "Übergang" are smaller menus in
+/// its place, with "‹" back; opened again it starts at its main list.
+#[test]
+fn the_present_button_starts_slides_and_sets_them_up() {
+    use n0te_desktop::editor::{self, Menu, Msg as C};
+    use n0te_desktop::i18n::tr;
+    use n0te_desktop::slides;
+    let mut h = opened("present-menu");
+    let menu = |h: &Harness| h.app.chrome.menu.map(|(m, _)| m);
+    click_on(&mut h, editor::id("present"));
+    assert_eq!(menu(&h), Some(Menu::Present));
+    for row in ["present", "slides", "fit", "transition", "sides", "hide"] {
+        let b = h.bounds_of(slides::menu_id(row)).unwrap_or_else(|| panic!("{row} in the menu"));
+        assert!(b.width <= 264.5, "{row}: 264 px wide, {b:?}");
+    }
+    // A switch: it changes, the menu stays.
+    let sides = h.app.settings.slides_sides;
+    click_on(&mut h, slides::menu_id("sides"));
+    assert_eq!((h.app.settings.slides_sides, menu(&h)), (!sides, Some(Menu::Present)));
+    // Folie anpassen: in the menu's place; a pick is ticked and the menu stays.
+    click_on(&mut h, slides::menu_id("fit"));
+    assert_eq!(h.app.chrome.sub, Some("fit"));
+    assert!(h.bounds_of(slides::menu_id("sides")).is_none(), "the main list gave way");
+    let height = h.find(tr("An Höhe")).expect("An Höhe");
+    h.click(height.center());
+    assert_eq!((h.app.settings.slides_fit.as_str(), menu(&h)), ("height", Some(Menu::Present)));
+    h.screenshot(menu_shots().join("present-fit.png"));
+    let back = h.find(tr("Folie anpassen")).expect("‹ Folie anpassen");
+    h.click(back.center());
+    assert_eq!(h.app.chrome.sub, None);
+    // Übergang: the kinds, then its tempo and direction.
+    click_on(&mut h, slides::menu_id("transition"));
+    click_on(&mut h, iced::widget::Id::from("n0te-slides-transition-fade"));
+    assert_eq!(h.app.settings.slides_transition, "fade");
+    assert!(shows(&mut h, "Tempo") && shows(&mut h, "Senkrecht"));
+    let down = h.find(n0te_desktop::theme::cased(tr("Senkrecht")).as_str()).expect("Senkrecht");
+    h.click(down.center());
+    assert!(h.app.settings.slides_vertical);
+    h.screenshot(menu_shots().join("present-transition.png"));
+    // Closed and opened again: the main list.
+    h.message(Message::Chrome(C::Close));
+    click_on(&mut h, editor::id("present"));
+    assert_eq!(h.app.chrome.sub, None);
+    h.screenshot(menu_shots().join("present-menu.png"));
+    // Folienmodus: on (the menu closes), and the menu offers to end it.
+    click_on(&mut h, slides::menu_id("slides"));
+    assert!(open(&h).slides.is_some() && menu(&h).is_none());
+    click_on(&mut h, editor::id("present"));
+    click_on(&mut h, slides::menu_id("stop"));
+    assert!(open(&h).slides.is_none());
+    // Presenting from it.
+    click_on(&mut h, editor::id("present"));
+    click_on(&mut h, slides::menu_id("present"));
+    assert!(open(&h).slides.as_ref().is_some_and(|s| s.present));
+    h.message(Message::Slides(slides::Msg::Stop(false)));
+    h.message(Message::Slides(slides::Msg::Fit(n0te_core::present::Fit::Whole)));
+}
+
+/// Live with the tablet (0.53.0): one segmented choice for who follows whom ("Ich folge" ends
+/// "Folgt mir" and the other way round), the frame a switch; no tablet: one quiet line.
+#[test]
+fn the_live_menu_picks_who_follows_whom() {
+    use n0te_desktop::editor::{self, Menu, Msg as C};
+    let mut h = opened("live-menu");
+    let at = h.bounds_of(editor::id("chip-live")).expect("the live chip");
+    h.message(Message::Chrome(C::Open(Menu::Live, at)));
+    assert!(shows(&mut h, "Tablet · nicht verbunden") && shows(&mut h, "Gerade nicht erreichbar"));
+    assert!(!shows(&mut h, "Live starten"), "what can't work isn't offered");
+    h.message(Message::Chrome(C::Close));
+    h.app.live_session = Some(n0te_desktop::app::LiveSession { device: "tab".into(), name: "Tablet".into(), follow_them: false, they_follow: false });
+    h.message(Message::Chrome(C::Open(Menu::Live, at)));
+    let l = |h: &Harness| h.app.live_session.as_ref().map(|l| (l.follow_them, l.they_follow)).unwrap();
+    click_on(&mut h, editor::id("live-follow"));
+    assert_eq!(l(&h), (true, false));
+    click_on(&mut h, editor::id("live-lead"));
+    assert_eq!(l(&h), (false, true), "one way at a time");
+    assert_eq!(h.app.chrome.menu.map(|(m, _)| m), Some(Menu::Live), "the menu stays, showing it");
+    h.screenshot(menu_shots().join("live-menu.png"));
+    click_on(&mut h, editor::id("live-off"));
+    assert_eq!(l(&h), (false, false));
+    let frame = h.app.settings.remote_frame;
+    let row = h.find(n0te_desktop::i18n::tr("Rahmen des Tablets")).expect("the frame switch");
+    h.click(row.center());
+    assert_eq!(h.app.settings.remote_frame, !frame);
+}
+
+/// Einstellungen › Seiten & Ansicht › "Zoom beim Öffnen": a notebook opens with the page as wide
+/// as the view, whole, or at a zoom; 100 % is as it always was.
+#[test]
+fn a_notebook_opens_at_the_zoom_the_settings_ask_for() {
+    let opened_with = |scale: &str| {
+        let root = temp_root(&format!("open-zoom-{scale}"));
+        let id = demo::save_into(&Library::open(&root).unwrap());
+        let mut h = Harness::new(App::new(&root), "tiny-skia", Size::new(1600.0, 900.0), 1.0).expect("tiny-skia renderer");
+        h.app.settings.page_scale = scale.into();
+        h.message(Message::Open(id));
+        h.events(&[]);
+        h.events(&[]);
+        let o = open(&h);
+        let first = o.pages.pages.iter().find(|p| p.placed.side == 0).unwrap().placed.rect;
+        (o.camera, first)
+    };
+    let (c, _) = opened_with("100");
+    assert_eq!(c.zoom, 1.0, "as before");
+    let (c, r) = opened_with("page");
+    let v = c.view_rect();
+    assert!(v.x0 <= r.x0 && v.x1 >= r.x1 && v.y0 <= r.y0 + 0.5 && v.y1 >= r.y1 - 0.5, "the whole page: {r:?} in {v:?}");
+    let (c, r) = opened_with("width");
+    assert!((c.viewport.width / c.zoom - (r.width() + 48.0)).abs() < 1.0, "as wide as the view");
+    let (c, _) = opened_with("75");
+    assert_eq!((c.zoom * 100.0).round(), 75.0);
+    // The setting is there.
+    let mut h = Harness::new(App::new(&temp_root("open-zoom-settings")), "tiny-skia", Size::new(1600.0, 900.0), 1.0).unwrap();
+    h.message(Message::ShowSettings(true));
+    h.message(Message::SettingsUi(n0te_desktop::settings_ui::Msg::Section(n0te_desktop::settings_ui::Section::Pages)));
+    h.events(&[]);
+    assert!(shows(&mut h, "Zoom beim Öffnen"));
+    h.message(Message::SettingsUi(n0te_desktop::settings_ui::Msg::PageScale("page")));
+    assert_eq!(h.app.settings.page_scale, "page");
+    assert_eq!(n0te_desktop::settings::Settings::parse(&h.app.settings.text()).page_scale, "page", "kept");
+}
 
 /// Whether `label` shows, in whatever case the design writes it (headings whisper in the dot
 /// designs, buttons shout in the mono ones).
@@ -3842,14 +4008,15 @@ fn the_chips_show_the_page_and_zoom_and_the_zoom_locks() {
     assert!(h.find(n0te_desktop::i18n::tr("Papier & Format")).is_some() || h.find(n0te_desktop::i18n::tr("In Seiten umwandeln …")).is_some());
     h.click(Point::new(800.0, 400.0));
     assert!(!h.app.page_panel, "closed by a click beside it");
-    // The zoom chip: a right click opens its menu; a click there locks the zoom: Ctrl + wheel
-    // doesn't zoom any more, the wheel still pans.
+    // The zoom chip: a right click opens its menu; "Zoom fest" there locks the zoom (the menu
+    // stays, showing it): Ctrl + wheel doesn't zoom any more, the wheel still pans.
     let chip = h.bounds_of(editor::id("chip-zoom")).expect("the zoom chip");
     h.right_click(chip.center());
     assert_eq!(h.app.chrome.menu.map(|(m, _)| m), Some(Menu::Zoom));
-    let lock = h.find(n0te_desktop::i18n::tr("Zoom sperren")).expect("Zoom sperren");
+    let lock = h.bounds_of(editor::id("zoom-locked")).expect("Zoom fest");
     h.click(lock.center());
-    assert!(open(&h).zoom_lock && h.app.chrome.menu.is_none());
+    assert!(open(&h).zoom_lock && h.app.chrome.menu.is_some());
+    h.message(Message::Chrome(editor::Msg::Close));
     let c0 = open(&h).camera;
     h.set_modifiers(iced::keyboard::Modifiers::CTRL);
     h.scroll(Point::new(900.0, 450.0), 0.0, 100.0);

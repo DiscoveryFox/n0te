@@ -549,6 +549,8 @@ pub struct Tablet {
     pub instrument: u8,
     /// How opaque an instrument's body is (core instruments::OPACITY by default).
     pub instrument_opacity: f32,
+    /// Which instruments' "how to use it" was said already (bit k: instrument k; 0.53.0).
+    pub instrument_hints: u8,
     /// How large each instrument is made (ruler, Geodreieck, protractor; 1 true size), kept.
     pub instrument_scales: [f32; 3],
     /// The pen on an instrument's grip, resizing it: the pane, the instrument as it was, where
@@ -668,6 +670,7 @@ impl Default for Tablet {
             instrument: 0,
             pulse: None,
             instrument_opacity: n0te_core::instruments::OPACITY,
+            instrument_hints: 0,
             instrument_scales: [1.0; 3],
             gripping: None,
             fill_hatch: false,
@@ -797,6 +800,7 @@ impl Tablet {
                 "write_flow" => t.write_flow = v == "1",
                 "dash" => t.dash = v.parse::<u8>().unwrap_or(0).min(3),
                 "instrument" => t.instrument = v.parse::<u8>().unwrap_or(0).min(3),
+                "instrument_hints" => t.instrument_hints = v.parse::<u8>().unwrap_or(0),
                 "instrument_opacity" => t.instrument_opacity = v.parse::<f32>().ok().filter(|o| o.is_finite()).map_or(n0te_core::instruments::OPACITY, |o| o.clamp(n0te_core::instruments::OPACITY_MIN, n0te_core::instruments::OPACITY_MAX)),
                 "instrument_scales" => {
                     for (i, s) in v.split(',').filter_map(|s| s.trim().parse::<f32>().ok()).take(3).enumerate() {
@@ -853,7 +857,7 @@ impl Tablet {
             u8::from(self.fill_hatch),
             self.barrel,
         );
-        let text = format!("{text}barrel2={}\neraser_end={}\n", self.barrel2, self.eraser_end);
+        let text = format!("{text}barrel2={}\neraser_end={}\ninstrument_hints={}\n", self.barrel2, self.eraser_end, self.instrument_hints);
         let text = format!(
             "{text}colors={}\nmarker_palette={}\nmarker_color={}\nmarker_width={}\nmarker_widths={}\nmarker_colors={}\nmarker_last={}\nrecent={}\n",
             pen.colors_text(),
@@ -1247,7 +1251,10 @@ impl App {
                 });
             }
             Msg::Frame => self.tablet_frame(),
-            Msg::Ruler(on) => self.set_ruler(on),
+            Msg::Ruler(on) => {
+                self.set_ruler(on);
+                self.instrument_hint();
+            }
             Msg::InstrumentOpacity(o) => self.tablet.instrument_opacity = o.clamp(n0te_core::instruments::OPACITY_MIN, n0te_core::instruments::OPACITY_MAX),
             Msg::InstrumentFit => self.fit_instrument(),
             Msg::Angle(deg) => {
@@ -1277,6 +1284,7 @@ impl App {
                     self.tablet.tool = Tool::Pen;
                 }
                 self.set_ruler(true);
+                self.instrument_hint();
             }
             Msg::SetWidth(i, w) => {
                 if i < 4 {

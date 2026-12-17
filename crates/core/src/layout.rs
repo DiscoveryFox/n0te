@@ -142,6 +142,16 @@ pub fn jump_zoom(want: f32, view_w: f32, view_h: f32, page_w: f32, page_h: f32, 
     zoom.max(want.min(1.0) * (view_w / page_w).min(view_h / page_h))
 }
 
+/// The zooms the zoom menu's − and + step through (%).
+pub const ZOOM_STEPS: [f32; 6] = [50.0, 75.0, 100.0, 150.0, 200.0, 300.0];
+
+/// The zoom menu's − (`up` false) or + from `now` (%): the next of [`ZOOM_STEPS`] below or above
+/// it (a zoom between two goes to the nearer one that way); past the last that way: `now`.
+pub fn zoom_step(now: f32, up: bool) -> f32 {
+    let next = if up { ZOOM_STEPS.iter().copied().find(|z| *z > now + 0.5) } else { ZOOM_STEPS.iter().rev().copied().find(|z| *z < now - 0.5) };
+    next.unwrap_or(now)
+}
+
 /// Which of the main pages (`pages`: top and bottom of each, in order) is the current one in a
 /// view showing `top`..`bottom` (page points): the first, from the top, of which at least half
 /// shows or that fills at least half the view. Zoomed in that is the page in the middle of the
@@ -214,6 +224,22 @@ mod tests {
         // Between pages, past the end: the nearest.
         assert_eq!(current_page(&pages, 9000.0, 9200.0), Some(9));
         assert_eq!(current_page(&[], 0.0, 100.0), None);
+    }
+
+    #[test]
+    fn the_zoom_steps_go_to_the_next_preset() {
+        assert_eq!(zoom_step(100.0, true), 150.0);
+        assert_eq!(zoom_step(100.0, false), 75.0);
+        // Between two: the next one that way, not the one after.
+        assert_eq!(zoom_step(110.0, true), 150.0);
+        assert_eq!(zoom_step(110.0, false), 100.0);
+        assert_eq!(zoom_step(100.4, false), 75.0, "a hair off a preset counts as on it");
+        // Past the ends: it stays (− far out doesn't zoom in, + far in doesn't zoom out).
+        assert_eq!(zoom_step(300.0, true), 300.0);
+        assert_eq!(zoom_step(420.0, true), 420.0);
+        assert_eq!(zoom_step(420.0, false), 300.0);
+        assert_eq!(zoom_step(30.0, false), 30.0);
+        assert_eq!(zoom_step(30.0, true), 50.0);
     }
 
     #[test]

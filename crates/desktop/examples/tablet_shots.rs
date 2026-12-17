@@ -165,6 +165,7 @@ fn main() {
         shoot(&mut h, Some(Menu::Add), editor::id("add"), "plusmenu");
         shoot(&mut h, Some(Menu::Share), editor::id("share"), "sharemenu");
         shoot(&mut h, Some(Menu::Zoom), editor::id("chip-zoom"), "m-zoom");
+        shoot(&mut h, Some(Menu::Present), editor::id("present"), "m-present");
         shoot(&mut h, Some(Menu::Live), editor::id("chip-live"), "m-live");
         shoot(&mut h, None, editor::id("chip-page"), "m-page");
         // 0.53.0 (page_menu.rs): the page menu's smaller menus, the outline's, a group's.

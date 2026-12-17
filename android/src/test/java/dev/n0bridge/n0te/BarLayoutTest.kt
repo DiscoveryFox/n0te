@@ -24,12 +24,22 @@ class BarLayoutTest {
     @Test fun theDefaultBarIsTheOldOne() {
         val d = toolbarDefault()
         val two = toolbarRows(d, BarItems.has, true, false)
-        assertEquals(listOf("back", "outline", "title", "settings", "split", "|", "undo", "redo", "|", "hand", "instrument", "loupe", "add", "share"), two[0])
+        assertEquals(listOf("back", "outline", "title", "settings", "split", "present", "|", "undo", "redo", "|", "hand", "instrument", "loupe", "add", "share"), two[0])
         assertEquals("pen", two[1].first())
         assertFalse("no board button on the tablet", toolbarRows(d, BarItems.has, false, false)[0].contains("board"))
         assertEquals(6, d.colors.toInt())
         assertEquals(4, d.widths.toInt())
         assertFalse(d.oneRow)
+    }
+
+    /** 0.53.0's Präsentieren: shown in a bar as it came, switched off in one the user arranged. */
+    @Test fun presentComesQuietlyIntoAnArrangedBar() {
+        val old = toolbarText(toolbarDefault()).replace("present,", "")
+        assertTrue(toolbarShown(toolbarParse(old), "present"))
+        val arranged = toolbarParse(old.replace("items=back,", "items=-title,back,").replaceFirst(",title,", ","))
+        assertFalse(toolbarShown(arranged, "present"))
+        assertTrue("listed after ⧉ in the editor", arranged.items.indexOfFirst { it.id == "present" } == arranged.items.indexOfFirst { it.id == "split" } + 1)
+        assertEquals("Präsentieren", BarItems.label("present"))
     }
 
     @Test fun theOldSwitchesCarryOver() {
@@ -46,7 +56,7 @@ class BarLayoutTest {
     @Test fun editsSurviveASave() {
         var b = toolbarWithShown(toolbarDefault(), "title", false)
         b = toolbarWithLower(b, "undo", true)
-        b = toolbarMoved(b, 5u, 0u)
+        b = toolbarMoved(b, 6u, 0u)
         b = b.copy(colors = 3u, widths = 2u, oneRow = true)
         assertEquals(b, toolbarParse(toolbarText(b)))
         // Rows too wide: as the app does it (unset: Android slides them), slide, or flow on.

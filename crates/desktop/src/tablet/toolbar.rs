@@ -271,8 +271,8 @@ pub fn menu(app: &App, m: Menu) -> Option<Element<'_, Message>> {
         Menu::Pen => pen_menu(t),
         Menu::Eraser => eraser_menu(t),
         Menu::Select => select_menu(app),
-        Menu::Instrument => instrument_menu(t),
-        Menu::Angle => ui::menu(300.0, angle_items(t)),
+        Menu::Instrument => instrument_menu(t, app.chrome.sub),
+        Menu::Angle => ui::compact(angle_items(t)),
         Menu::Line => line_menu(app),
         Menu::Arrows => arrow_menu(app),
         Menu::SelMore => sel_more_menu(app),
@@ -406,36 +406,37 @@ fn instrument_label(k: u8) -> &'static str {
     }
 }
 
-/// Which instrument the ruler button lays down.
-fn instrument_menu(t: &Tablet) -> Element<'_, Message> {
-    let mut items = vec![ui::section(tr("Instrument"))];
-    let laid = t.ruler.is_some() || t.compass.is_some();
-    for k in 0..4u8 {
-        items.push(ui::check_item(instrument_glyph(k), instrument_label(k), laid && t.instrument == k, msg(Msg::Instrument(k))));
-    }
-    items.push(ui::divider());
-    // How see-through the body is: more to see what is under it, less to see the instrument.
-    items.push(ui::section(tr("Deckkraft")));
+/// The instruments (0.53.0): the four as icons on top (the one on the page chosen), its angle
+/// (not the compass's), "An Ansicht anpassen", the opacity in a smaller menu (`sub` "opacity").
+/// How to use one is said the first time it comes onto the page (App::instrument_hint).
+fn instrument_menu<'a>(t: &'a Tablet, sub: Option<&'static str>) -> Element<'a, Message> {
     let (lo, hi) = (n0te_core::instruments::OPACITY_MIN, n0te_core::instruments::OPACITY_MAX);
-    items.push(container(row![ui::slider(lo..=hi, t.instrument_opacity, move |v| msg(Msg::InstrumentOpacity(v))), text(format!("{:.0} %", t.instrument_opacity * 100.0)).size(12).font(theme::meta_font()).width(52)].spacing(10).align_y(Alignment::Center)).padding([0, 16]).into());
-    if t.ruler.is_some() {
-        items.push(ui::divider());
-        items.extend(angle_items(t));
+    let opacity = format!("{:.0} %", t.instrument_opacity * 100.0);
+    if sub == Some("opacity") {
+        // How see-through the body is: more to see what is under it, less to see the instrument.
+        let slider = row![ui::slider(lo..=hi, t.instrument_opacity, move |v| msg(Msg::InstrumentOpacity(v))), text(opacity).size(12).font(theme::meta_font()).width(52)].spacing(10).align_y(Alignment::Center);
+        return ui::compact(vec![ui::back_item(tr("Deckkraft"), Message::Chrome(editor::Msg::Sub(None))), container(slider).padding([0, 16]).into()]);
     }
-    // Its size: whole in the view again (far zoomed in it is larger than the screen).
+    let laid = t.ruler.is_some() || t.compass.is_some();
+    let cells: Vec<Element<'a, Message>> = (0..4u8).map(|k| container(ui::icon_cell(instrument_glyph(k), instrument_label(k), laid && t.instrument == k, false, Some(msg(Msg::Instrument(k))))).id(tool_id(&format!("instrument-{k}"))).into()).collect();
+    let mut items = vec![ui::icon_row(cells)];
     if let Some((_, r)) = t.ruler {
         items.push(ui::divider());
+        items.extend(angle_items(t));
+        items.push(ui::divider());
+        // Its size: whole in the view again (far zoomed in it is larger than the screen).
         let size = format!("{:.0} %", r.size() * 100.0);
-        items.push(ui::item(Glyph::Ruler, tr("An Ansicht anpassen"), Some(size.as_str()), msg(Msg::InstrumentFit)));
+        items.push(ui::item(Glyph::Maximize, tr("An Ansicht anpassen"), Some(size.as_str()), msg(Msg::InstrumentFit)));
+    } else {
+        items.push(ui::divider());
     }
-    items.push(ui::divider());
-    let hint = if t.instrument == 3 { tr("Stift setzen: Nadel · ziehen: Radius · dann rundherum zeichnen") } else { tr("Ein Finger schiebt, zwei drehen und ziehen groß oder klein; der Stift folgt jeder Kante") };
-    items.push(container(text(hint).size(12).color(p().muted)).padding([6, 16]).into());
-    ui::menu(280.0, items)
+    items.push(container(ui::item_more(Glyph::Marker, tr("Deckkraft"), Some(opacity.as_str()), Message::Chrome(editor::Msg::Sub(Some("opacity"))))).id(tool_id("instrument-opacity")).into());
+    ui::compact(items)
 }
 
-/// The instrument's angle (its menu, a finger tap on it): −1° / the degrees, typed / +1°, and the
-/// usual angles at one tap. It turns about its point (the Geodreieck's 0) at once.
+/// The instrument's angle (its menu, a finger tap on it): − / the degrees, typed / +, and the
+/// usual angles at one tap (180° for the protractor), 264 px wide. It turns about its point (the
+/// Geodreieck's 0) at once.
 fn angle_items(t: &Tablet) -> Vec<Element<'_, Message>> {
     let Some((_, r)) = t.ruler else { return Vec::new() };
     let deg = r.shown_degrees();
@@ -443,23 +444,41 @@ fn angle_items(t: &Tablet) -> Vec<Element<'_, Message>> {
         .id(tool_id("angle"))
         .on_input(|s| msg(Msg::AngleText(s)))
         .on_submit(Message::Chrome(editor::Msg::Close))
-        .padding([9, 12])
-        .size(16)
+        .padding([7, 8])
+        .size(15)
         .font(theme::meta_font())
         .align_x(Alignment::End)
         .style(theme::field);
     let step = row![
-        ui::btn("−1°", ui::Kind::Secondary).on_press(msg(Msg::Angle(deg as f32 - 1.0))),
-        row![field, text("°").size(16).font(theme::meta_font()).color(p().text)].spacing(4).align_y(Alignment::Center).width(Length::Fill),
-        ui::btn("+1°", ui::Kind::Secondary).on_press(msg(Msg::Angle(deg as f32 + 1.0))),
+        ui::glyph(Glyph::Protractor, theme::alpha(p().text, 0.85), 19.0),
+        text(tr("Winkel")).size(14).wrapping(text::Wrapping::None).width(Length::Fill),
+        step_btn("−", msg(Msg::Angle(deg as f32 - 1.0))),
+        row![field, text("°").size(15).font(theme::meta_font()).color(p().text)].spacing(2).align_y(Alignment::Center).width(70),
+        step_btn("+", msg(Msg::Angle(deg as f32 + 1.0))),
     ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-    let mut usual = row![].spacing(6);
-    for a in [0, 30, 45, 60, 90, 180] {
-        usual = usual.push(ui::small_choice(&format!("{a}°"), deg == a).on_press(msg(Msg::Angle(a as f32))));
-    }
-    vec![ui::section(tr("Winkel")), container(step).padding([4, 16]).into(), container(usual).padding([4, 16]).into()]
+    .spacing(6)
+    .align_y(Alignment::Center)
+    .padding(Padding { top: 2.0, right: 8.0, bottom: 2.0, left: 16.0 });
+    let usual: Vec<i32> = if t.instrument == 2 { vec![0, 30, 45, 60, 90, 180] } else { vec![0, 30, 45, 60, 90] };
+    let labels: Vec<String> = usual.iter().map(|a| format!("{a}°")).collect();
+    let names: Vec<&str> = labels.iter().map(String::as_str).collect();
+    let at = usual.iter().position(|a| *a == deg).unwrap_or(usize::MAX);
+    let ids = |i: usize| tool_id(&format!("angle-{}", [0, 30, 45, 60, 90, 180][i.min(5)]));
+    vec![step.into(), ui::seg(&names, at, move |i| msg(Msg::Angle(usual[i] as f32)), Some(&ids))]
+}
+
+/// A round − or + of the angle row, as the zoom's (ui::stepper).
+fn step_btn<'a>(label: &str, m: Message) -> Element<'a, Message> {
+    iced::widget::button(container(text(label.to_string()).size(18).color(p().text)).center(34))
+        .padding(0)
+        .width(34)
+        .height(34)
+        .on_press(m)
+        .style(|_: &Theme, status| {
+            let lit = matches!(status, iced::widget::button::Status::Hovered | iced::widget::button::Status::Pressed);
+            iced::widget::button::Style { background: Some(if lit { theme::alpha(p().text, 0.12) } else { p().surface_2 }.into()), border: Border { radius: 17.0.into(), ..Default::default() }, ..Default::default() }
+        })
+        .into()
 }
 
 /// A line width as pens are sold: "0,35 mm", "1,2 mm".

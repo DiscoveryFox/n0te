@@ -3326,6 +3326,11 @@ class NotebookActivity : ComponentActivity() {
                     .clickable { menu = if (open) null else "live" }.padding(horizontal = 10.dp, vertical = 5.dp))
         }
 
+        /**
+         * The laptop (0.53.0): open this notebook there, who follows whom (one way at a time:
+         * "Ich folge" = this screen shows what the laptop shows, "Folgt mir" = the laptop shows
+         * this one), its frame. Not there: one muted line.
+         */
         @Composable
         fun LiveMenu() {
             // Its switches are settings (not state): read the counter they bump, so a tap redraws.
@@ -3333,48 +3338,45 @@ class NotebookActivity : ComponentActivity() {
             val laptop = SyncHub.laptop
             val id = nbId
             if (laptop == null || !laptop.online) {
-                Section("Laptop · nicht verbunden")
-                Text("Der Laptop ist gerade nicht erreichbar (aus, schläft oder ohne Netz). Sobald er da ist, wird hier wieder abgeglichen.",
-                    color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.width(320.dp).padding(horizontal = 18.dp, vertical = 8.dp))
+                MenuSection("Laptop · nicht verbunden")
+                Text("Gerade nicht erreichbar", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
                 return
             }
-            Section("${laptop.name} · verbunden")
-            Item(Glyph.LAPTOP, "Am Laptop öffnen", "Er zeigt dieses Notizbuch, deinen Ausschnitt, Laser und Striche live") {
+            MenuSection("${laptop.name} · verbunden")
+            MenuRow(Glyph.LAPTOP, "Am Laptop öffnen") {
                 SyncHub.requestOpen(laptop.id, id)
                 view.pushPresence()
                 menu = null
                 flash("Laptop öffnet das Notizbuch")
             }
-            Item(Glyph.HAND, "Laptop folgen", "Dieser Bildschirm zeigt, was der Laptop zeigt", trailing = if (following != null) "AN" else "AUS") {
-                if (following != null) {
-                    following = null
-                    view.followDevice = null
-                } else {
+            MenuSeg(listOf("Aus", "Ich folge", "Folgt mir"), if (following != null) 1 else if (laptopFollows) 2 else 0) { i ->
+                // One way at a time: the other one ends first.
+                if (i != 1 && following != null) { following = null; view.followDevice = null }
+                if (i != 2 && laptopFollows) {
+                    SyncHub.setFollow(laptop.id, false)
+                    laptopFollows = false
+                    view.pushPresence()
+                    if (i == 0) flash("Laptop folgt nicht mehr")
+                }
+                if (i == 1 && following == null) {
                     // The laptop opens this notebook too and sends where it is.
-                    if (laptopFollows) { laptopFollows = false; SyncHub.setFollow(laptop.id, false) }
                     SyncHub.requestOpen(laptop.id, id)
                     following = laptop.id
                     view.followDevice = laptop.id
                     flash("Folgt dem Laptop")
                 }
-                menu = null
+                if (i == 2 && !laptopFollows) {
+                    SyncHub.requestOpen(laptop.id, id)
+                    SyncHub.setFollow(laptop.id, true)
+                    laptopFollows = true
+                    view.pushPresence()
+                    flash("Der Laptop folgt dir")
+                }
             }
-            Item(Glyph.PAGE, "Rahmen des Laptops", "Sein Ausschnitt als roter Rahmen (der Laser bleibt)", trailing = if (Settings.remoteFrame) "AN" else "AUS") {
-                Settings.set("remote_frame", !Settings.remoteFrame)
+            MenuSwitch(Glyph.PAGE, "Rahmen des Laptops", Settings.remoteFrame) { on ->
+                Settings.set("remote_frame", on)
                 view.invalidate()
                 tick++
-            }
-            Item(Glyph.SEND, "Laptop folgt mir", "Der Laptop zeigt deinen Ausschnitt", trailing = if (laptopFollows) "AN" else "AUS") {
-                val on = !laptopFollows
-                if (on) {
-                    if (following != null) { following = null; view.followDevice = null }
-                    SyncHub.requestOpen(laptop.id, id)
-                }
-                SyncHub.setFollow(laptop.id, on)
-                laptopFollows = on
-                view.pushPresence()
-                menu = null
-                flash(if (on) "Der Laptop folgt dir" else "Laptop folgt nicht mehr")
             }
         }
 
@@ -4272,10 +4274,11 @@ class NotebookActivity : ComponentActivity() {
                 "export" -> Dropdown("export") { ShareMenu() }
                 "pen" -> Dropdown("pen", width = 380.dp) { PenMenu() }
                 "instrument" -> Dropdown("instrument") { InstrumentMenu() }
-                "angle" -> Dropdown("angle", width = 340.dp) { Column { AngleControls() } }
+                "angle" -> Dropdown("angle") { AngleControls() }
                 "selmore" -> Dropdown("selmore") { SelMoreMenu() }
                 "selsend" -> Dropdown("selsend") { MenuSection("Senden an"); SendTargets() }
                 "zoom" -> Dropdown("zoom") { ZoomMenu() }
+                "present" -> Dropdown("present") { PresentMenu() }
                 "page" -> Dropdown("page") { PageMenu() }
                 "select" -> Dropdown("select") { SelectMenu() }
                 "group" -> Dropdown("group") { GroupMenu() }
@@ -4825,78 +4828,73 @@ class NotebookActivity : ComponentActivity() {
         }
 
         /**
-         * The instruments, as the other menus: each with its icon, the one on the page ticked;
-         * what it does in a line below. Picking the one in use brings it back into view.
+         * The instruments (0.53.0): the four as icons on top (the one on the page chosen; the one
+         * in use again brings it back into view), its angle (not the compass's), "An Ansicht
+         * anpassen", the opacity in a smaller menu. How to use one flashes the first time it is
+         * picked (instrumentHint), not in the menu.
          */
         @Composable
         fun InstrumentMenu() {
-            Column(Modifier.width(280.dp)) {
-                Section("Instrument")
-                INSTRUMENTS.forEachIndexed { k, (g, label) ->
-                    Row(Modifier.fillMaxWidth().clickable { pickInstrument(k) }.padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                        GlyphIcon(g, Ui.Chalk.copy(alpha = 0.85f), 19.dp)
-                        Text(label, color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(start = 14.dp))
-                        if (instrument == k && rulerOn) GlyphIcon(Glyph.CHECK, Ui.Red, 18.dp)
-                    }
-                }
-                MenuDivider()
+            @Suppress("UNUSED_VARIABLE") val ticked = tick
+            var sub by remember { mutableStateOf<String?>(null) }
+            if (sub == "opacity") {
+                MenuBack("Deckkraft") { sub = null }
                 // How see-through the body is: more to see what is under it, less to see the instrument.
-                Section("Deckkraft")
                 var op by remember { mutableStateOf(Settings.instrumentOpacity) }
-                Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    N0Slider(op, { op = it; Settings.set("instrument_opacity", it); view.invalidate() }, 0.25f..0.95f, Modifier.weight(1f))
-                    Text("${(op * 100).toInt()} %", color = Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.metaFont, modifier = Modifier.width(52.dp).padding(start = 10.dp))
-                }
-                if (rulerOn && instrument != 3) { MenuDivider(); AngleControls() }
+                MenuSlider("", op, 0.25f..0.95f, "${(op * 100).toInt()} %") { op = it; Settings.set("instrument_opacity", it); view.invalidate() }
+            } else {
+                MenuIconRow(INSTRUMENTS.mapIndexed { k, (g, label) -> MenuIcon(g, label, selected = rulerOn && instrument == k) { pickInstrument(k) } })
+                val angled = rulerOn && instrument != 3
+                if (angled) { MenuLine(); AngleControls() }
+                MenuLine()
                 // Its size: whole in the view again (far zoomed in it is larger than the screen).
-                if (rulerOn && instrument != 3) {
-                    MenuDivider()
-                    Row(Modifier.fillMaxWidth().clickable { view.fitInstrument() }.padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                        GlyphIcon(Glyph.RULER, Ui.Chalk.copy(alpha = 0.85f), 19.dp)
-                        Text("An Ansicht anpassen", color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(start = 14.dp))
-                        Text("${(view.instrumentSize * 100).toInt()} %", color = Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont)
-                    }
-                }
-                MenuDivider()
-                Text(when (instrument) {
-                    3 -> "Stift aufsetzen: Nadel · ziehen: Radius · dann rundherum zeichnen. Nadel antippen: neu ansetzen, Punkt am Kreis ziehen: Radius ändern."
-                    else -> "Ein Finger schiebt, zwei drehen und ziehen groß oder klein; der Stift folgt jeder Kante."
-                }, color = Ui.Muted, fontSize = 12.sp, lineHeight = 16.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
+                if (angled) MenuRow(Glyph.MAXIMIZE, "An Ansicht anpassen", trailing = { MenuNote("${(view.instrumentSize * 100).toInt()} %") }) { view.fitInstrument(); tick++ }
+                MenuSub(Glyph.MARKER, "Deckkraft", note = "${(Settings.instrumentOpacity * 100).toInt()} %") { sub = "opacity" }
             }
         }
 
+        /** How instrument [k] is used, flashed the first time it comes onto the page (once per instrument). */
+        fun instrumentHint(k: Int) {
+            val key = "hint_instrument_$k"
+            if (Settings.has(key)) return
+            Settings.set(key, true)
+            flash(if (k == 3) "Zirkel: Stift aufsetzen setzt die Nadel, ziehen den Radius, dann rundherum zeichnen"
+                else "Ein Finger schiebt, zwei drehen und ziehen groß oder klein; der Stift folgt jeder Kante")
+        }
+
         /**
-         * The instrument's angle (a tap on it, or its menu): −1° / the degrees, typed / +1°, and
-         * the usual angles at one tap. It turns about its point (the Geodreieck's 0) at once.
+         * The instrument's angle (a tap on it, or its menu): − / the degrees, typed / +, and the
+         * usual angles at one tap (180° for the protractor). It turns about its point (the
+         * Geodreieck's 0) at once. One menu row and a segmented row, 264 dp wide.
          */
-        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
         @Composable
         fun AngleControls() {
             var deg by remember { mutableStateOf(view.instrumentDegrees) }
             var typed by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(deg.toString())) }
             fun set(d: Float) { view.setInstrumentDegrees(d); deg = view.instrumentDegrees; typed = androidx.compose.ui.text.input.TextFieldValue(deg.toString()) }
-            Section("Winkel")
-            Row(Modifier.padding(horizontal = 14.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Btn("−1°", keepCase = true) { set(deg - 1f) }
-                Row(Modifier.weight(1f).clip(RoundedCornerShape(12.dp)).background(Ui.Black).border(1.dp, Ui.Border, RoundedCornerShape(12.dp)).padding(horizontal = 12.dp, vertical = 9.dp),
+            @Composable fun Round(label: String, click: () -> Unit) = Box(Modifier.size(34.dp).clip(CircleShape).background(Ui.Elevated).clickable(onClickLabel = label, onClick = click), contentAlignment = Alignment.Center) {
+                Text(label, color = Ui.Chalk, fontSize = 18.sp)
+            }
+            Row(Modifier.fillMaxWidth().height(CompactMenu.ROW + 4.dp).padding(start = 14.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                GlyphIcon(Glyph.PROTRACTOR, Ui.Chalk, 18.dp)
+                Text("Winkel", color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, modifier = Modifier.padding(start = 6.dp).weight(1f))
+                Round("−") { set(deg - 1f) }
+                Row(Modifier.width(70.dp).clip(RoundedCornerShape(10.dp)).background(Ui.Black).border(1.dp, Ui.Border, RoundedCornerShape(10.dp)).padding(horizontal = 8.dp, vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     BasicTextField(typed, { t ->
                         typed = t.copy(text = t.text.take(7))
                         uniffi.n0te_ffi.instrumentParseDegrees(t.text)?.let { view.setInstrumentDegrees(it); deg = view.instrumentDegrees }
-                    }, singleLine = true, textStyle = TextStyle(color = Ui.Chalk, fontSize = 16.sp, fontFamily = Voice.metaFont, textAlign = androidx.compose.ui.text.style.TextAlign.End),
+                    }, singleLine = true, textStyle = TextStyle(color = Ui.Chalk, fontSize = 15.sp, fontFamily = Voice.metaFont, textAlign = androidx.compose.ui.text.style.TextAlign.End),
                         cursorBrush = SolidColor(Ui.Red),
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number, imeAction = androidx.compose.ui.text.input.ImeAction.Done),
                         keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { menu = null }),
                         modifier = Modifier.weight(1f))
-                    Text("°", color = Ui.Chalk, fontSize = 16.sp, fontFamily = Voice.metaFont)
+                    Text("°", color = Ui.Chalk, fontSize = 15.sp, fontFamily = Voice.metaFont)
                 }
-                Btn("+1°", keepCase = true) { set(deg + 1f) }
+                Round("+") { set(deg + 1f) }
             }
-            // The usual angles, wrapping onto a second line where the menu is narrow (none cut off).
-            androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                for (a in listOf(0, 30, 45, 60, 90, 180)) Choice("$a°", deg == a, keepCase = true) { set(a.toFloat()) }
-            }
+            val usual = if (instrument == 2) listOf(0, 30, 45, 60, 90, 180) else listOf(0, 30, 45, 60, 90)
+            MenuSeg(usual.map { "$it°" }, usual.indexOf(deg)) { set(usual[it].toFloat()) }
         }
 
         /**
@@ -4976,6 +4974,7 @@ class NotebookActivity : ComponentActivity() {
             applyTools()
             if (again) view.bringInstrument()
             menu = null
+            instrumentHint(k)
         }
 
         @Composable
@@ -5177,74 +5176,65 @@ class NotebookActivity : ComponentActivity() {
             })
         }
 
+        /**
+         * The zoom (0.53.0): − / + through the presets (a tap on the value: 100 %), how it is
+         * locked (not in a board, which has no lock), the page whole or as wide as the screen.
+         * Slides moved to their own button (PresentMenu); "Zoom beim Öffnen" is in Einstellungen.
+         */
         @Composable
         fun ZoomMenu() {
-            // Its switches are settings (not state): read the counter they bump, so a tap redraws.
-            @Suppress("UNUSED_VARIABLE") val ticked = tick
-            Section("Zoom")
-            if (!inBoard) {
-                LockItem(NotebookView.Lock.ZOOM, "Zoom sperren", "Zoom bleibt; nur hoch/runter; seitlich ziehen wechselt das Blatt")
-                LockItem(NotebookView.Lock.PAGE, "Auf der Seite bleiben", "Zoomen geht; seitlich nur innerhalb der Seite, ziehen wechselt das Blatt")
-                if (zoomLocked) Item(Glyph.UNLOCK, "Entsperren", "Frei verschieben und zoomen") { menu = null; applyLock(NotebookView.Lock.NONE) }
-                MenuDivider()
-                Item(Glyph.PAGE, "Ganze Seite", "Seite passt auf den Bildschirm") { menu = null; view.currentSheet()?.let { view.fitSheet(it, whole = true) } }
-                Item(Glyph.RIGHT, "Seitenbreite", "Seite füllt die Breite") { menu = null; view.currentSheet()?.let { view.fitSheet(it, whole = false) } }
-                MenuDivider()
-            }
-            // Slide mode (Slides.kt).
-            Section("Folien")
-            if (slides != null) {
-                Item(Glyph.MAXIMIZE, "Präsentieren", "Vollbild, nur die Folie") { startSlides(true) }
-                Item(Glyph.CLOSE, "Folienmodus beenden") { menu = null; stopSlides(false) }
-            } else {
-                Item(Glyph.PAGE, "Folienmodus", "Immer eine Folie, Weiter und Zurück") { startSlides(false) }
-                Item(Glyph.MAXIMIZE, "Präsentieren", "Vollbild, nur die Folie") { startSlides(true) }
-            }
-            Item(Glyph.RIGHT, "Seitenblätter als Folien", trailing = if (Slides.sides) "AN" else "AUS") {
-                Settings.set("slides_sides", !Slides.sides); tick++
-                slides?.let { s -> model?.let { m -> if (s.sheet !in Slides.list(m.placed, Slides.sides)) m.placed.firstOrNull { it.sheetId == s.sheet }?.let { p -> m.placed.firstOrNull { it.node == p.mainNode }?.let { showSlide(it.sheetId) } } } }
-            }
-            // Presenting: how the slide fills the screen, the controls fading.
-            Section("Präsentieren: Folie anpassen")
-            FitChips(Slides.fit) { setSlideFit(it) }
-            Item(Glyph.HAND, "Knöpfe ausblenden", trailing = if (Slides.hide) "AN" else "AUS") { setSlideHide(!Slides.hide) }
-            TransitionChips { tick++ }
-            MenuDivider()
-            if (!inBoard) {
-                Section("Standard beim Öffnen")
-                Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val d = Settings.pageScale
-                    listOf("width" to "Breite", "page" to "Ganz", "$zoom" to "jetzt $zoom %").forEach { (v, label) ->
-                        val on = d == v || (v == "$zoom" && d.toIntOrNull() != null && d == "$zoom")
-                        Text(label, color = if (on) Ui.Black else Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.metaFont,
-                            modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(if (on) Ui.Chalk else Ui.Elevated)
-                                .clickable { Settings.set("page_scale", v); tick++; flash("Standard: " + when (v) { "width" -> "Seitenbreite"; "page" -> "ganze Seite"; else -> "$v %" }) }
-                                .padding(horizontal = 10.dp, vertical = 8.dp))
-                    }
-                    if (d.toIntOrNull() != null && d != "$zoom") Text("($d %)", color = Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(start = 4.dp, top = 8.dp))
-                }
-                MenuDivider()
-            }
-            Row(Modifier.padding(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf(50, 75, 100, 150, 200, 300).forEach { z ->
-                    Text("$z", color = if (zoom == z) Ui.Black else Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.metaFont,
-                        modifier = Modifier.clip(RoundedCornerShape(10.dp)).background(if (zoom == z) Ui.Chalk else Ui.Elevated)
-                            .clickable { menu = null; view.zoomTo(z) }.padding(horizontal = 10.dp, vertical = 8.dp))
-                }
-            }
+            // − and + step from where the last one went (the zoom shown is still on its way there).
+            var target by remember { mutableIntStateOf(zoom) }
+            fun go(z: Int) { target = z; view.zoomTo(z) }
+            MenuStepper(Glyph.LOUPE, "Zoom", "$zoom %", { go(uniffi.n0te_ffi.zoomStep(target.toFloat(), false).toInt()) },
+                { go(uniffi.n0te_ffi.zoomStep(target.toFloat(), true).toInt()) }) { go(100) }
+            if (inBoard) return
+            MenuSeg(ZOOM_LOCKS.map { it.second }, ZOOM_LOCKS.indexOfFirst { it.first == lock }.coerceAtLeast(0)) { i -> applyLock(ZOOM_LOCKS[i].first) }
+            MenuLine()
+            MenuRow(Glyph.PAGE, "Ganze Seite") { menu = null; view.currentSheet()?.let { view.fitSheet(it, whole = true) } }
+            MenuRow(Glyph.RIGHT, "Seitenbreite") { menu = null; view.currentSheet()?.let { view.fitSheet(it, whole = false) } }
         }
 
+        /**
+         * Präsentieren (0.53.0, its own button): presenting, slide mode on or off, then how a
+         * slide fills the screen and how one gives way to the next (each a smaller menu in its
+         * place), side pages as slides, the controls fading.
+         */
         @Composable
-        fun LockItem(l: NotebookView.Lock, title: String, sub: String) {
-            Row(Modifier.fillMaxWidth().clickable { menu = null; applyLock(if (lock == l) NotebookView.Lock.NONE else l) }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(if (lock == l) Ui.Chalk else Ui.Elevated), contentAlignment = Alignment.Center) {
-                    GlyphIcon(Glyph.LOCK, if (lock == l) Ui.Black else Ui.Chalk, 20.dp)
+        fun PresentMenu() {
+            // Its switches are settings (not state): read the counter they bump, so a tap redraws.
+            @Suppress("UNUSED_VARIABLE") val ticked = tick
+            var sub by remember { mutableStateOf<String?>(null) }
+            val check: @Composable () -> Unit = { GlyphIcon(Glyph.CHECK, Ui.Red, 18.dp) }
+            fun named(list: List<Pair<String, String>>, key: String) = list.firstOrNull { it.first == key }?.second ?: list.first().second
+            when (sub) {
+                "fit" -> {
+                    MenuBack("Folie anpassen") { sub = null }
+                    for ((key, name) in Slides.fits) MenuRow(fitGlyph(key), name, trailing = if (key == Slides.fit) check else null) { setSlideFit(key) }
                 }
-                Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                    Text(title, color = Ui.Chalk, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Text(sub, color = Ui.Muted, fontSize = 11.sp)
+                "transition" -> {
+                    MenuBack("Übergang") { sub = null }
+                    for ((key, name) in Slides.transitions) MenuRow(null, name, trailing = if (key == Slides.transition) check else null) { Settings.set("slides_transition", key); tick++ }
+                    if (Slides.transition != "none") {
+                        MenuSection("Tempo")
+                        MenuSeg(Slides.speeds.map { it.second }, Slides.speeds.indexOfFirst { it.first == Slides.transitionMs }) { Settings.set("slides_ms", Slides.speeds[it].first.toString()); tick++ }
+                    }
+                    MenuSection("Richtung")
+                    MenuSeg(listOf("Waagrecht", "Senkrecht"), if (Slides.vertical) 1 else 0) { Settings.set("slides_vertical", if (it == 1) "1" else "0"); tick++ }
                 }
-                if (lock == l) GlyphIcon(Glyph.CHECK, Ui.Red, 18.dp)
+                else -> {
+                    MenuRow(Glyph.PLAY, "Präsentieren") { startSlides(true) }
+                    if (slides != null) MenuRow(Glyph.CLOSE, "Folienmodus beenden") { menu = null; stopSlides(false) }
+                    else MenuRow(Glyph.PAGE, "Folienmodus") { startSlides(false) }
+                    MenuLine()
+                    MenuSub(Glyph.MAXIMIZE, "Folie anpassen", note = named(Slides.fits, Slides.fit)) { sub = "fit" }
+                    MenuSub(Glyph.SWAP, "Übergang", note = named(Slides.transitions, Slides.transition)) { sub = "transition" }
+                    MenuSwitch(Glyph.RIGHT, "Mit Seitenblättern", Slides.sides) { on ->
+                        Settings.set("slides_sides", on); tick++
+                        slides?.let { s -> model?.let { m -> if (s.sheet !in Slides.list(m.placed, on)) m.placed.firstOrNull { it.sheetId == s.sheet }?.let { p -> m.placed.firstOrNull { it.node == p.mainNode }?.let { showSlide(it.sheetId) } } } }
+                    }
+                    MenuSwitch(Glyph.HAND, "Knöpfe ausblenden", Slides.hide) { setSlideHide(it) }
+                }
             }
         }
 
@@ -5585,6 +5575,8 @@ class NotebookActivity : ComponentActivity() {
                 }
                 // ⧉: another notebook (or this one again) beside this one.
                 "split" -> IconBtn(Glyph.SPLIT, selected = menu == "split", key = "split") { menu = if (menu == "split") null else "split" }
+                // 0.53.0: slide mode and presenting (before only in the zoom menu, gone with the zoom chip).
+                "present" -> IconBtn(Glyph.PLAY, selected = menu == "present" || slides != null, key = "present") { menu = if (menu == "present") null else "present" }
                 // Pen: tap selects it (tap again or hold for the pen type).
                 "pen" -> IconBtn(Glyph.PEN, selected = tool == NotebookView.Tool.PEN, key = "pen",
                     onLongClick = { menu = "pen" }) { if (tool == NotebookView.Tool.PEN) menu = "pen" else { tool = NotebookView.Tool.PEN; applyTools() } }
@@ -5614,7 +5606,7 @@ class NotebookActivity : ComponentActivity() {
                 // Pen-only (default) vs. finger drawing.
                 "hand" -> IconBtn(Glyph.HAND, selected = !penOnly) { penOnly = !penOnly; applyTools() }
                 // The instrument: tap lays it down / takes it away, hold picks which one.
-                "instrument" -> IconBtn(INSTRUMENTS.getOrNull(instrument)?.first ?: Glyph.RULER, selected = rulerOn, key = "instrument", onLongClick = { menu = "instrument" }) { rulerOn = !rulerOn; applyTools() }
+                "instrument" -> IconBtn(INSTRUMENTS.getOrNull(instrument)?.first ?: Glyph.RULER, selected = rulerOn, key = "instrument", onLongClick = { menu = "instrument" }) { rulerOn = !rulerOn; applyTools(); if (rulerOn) instrumentHint(instrument) }
                 // Always in its place (greyed in a board, where it doesn't write); a board is opened
                 // and left with its chip at the bottom, so nothing here comes and goes.
                 "loupe" -> IconBtn(Glyph.LOUPE, selected = loupe, enabled = !inBoard) { toggleLoupe() }
@@ -7580,6 +7572,9 @@ class NotebookActivity : ComponentActivity() {
         }
     }
 }
+
+/** The zoom menu's lock choices (MenuSeg), in their order. */
+private val ZOOM_LOCKS = listOf(NotebookView.Lock.NONE to "Frei", NotebookView.Lock.ZOOM to "Zoom fest", NotebookView.Lock.PAGE to "Seite fest")
 
 /** The instruments by their number (Settings.instrument): icon and name. */
 private val INSTRUMENTS = listOf(Glyph.RULER to "Lineal", Glyph.SET_SQUARE to "Geodreieck", Glyph.PROTRACTOR to "Winkelmesser", Glyph.COMPASS to "Zirkel")
