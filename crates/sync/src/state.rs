@@ -55,6 +55,33 @@ pub struct InviteRecord {
     /// The bound person's own devices, as its first device told (see `Live::Household`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub household: Vec<String>,
+    /// When `expires` was set last (unix seconds; 0: when the invite was made). Added in 0.53 so
+    /// the apps can show which validity ("1 Tag", "7 Tage", "30 Tage") was picked.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub expiry_set: u64,
+}
+
+fn is_zero(v: &u64) -> bool {
+    *v == 0
+}
+
+impl InviteRecord {
+    /// The validity picked last, in days: 0 = never expires, 1, 7 or 30 (the apps' choices);
+    /// None for any other date.
+    pub fn days(&self) -> Option<u32> {
+        validity_days(self.expires, if self.expiry_set > 0 { self.expiry_set } else { self.created })
+    }
+}
+
+/// Which of the apps' validities (0 = never, 1, 7 or 30 days) `expires` is when it was set at
+/// `since` (unix seconds): a few minutes either way still count (the app and the engine take
+/// the time one after the other). None: another date.
+pub fn validity_days(expires: u64, since: u64) -> Option<u32> {
+    if expires == 0 {
+        return Some(0);
+    }
+    let span = expires as i64 - since as i64;
+    [1u32, 7, 30].into_iter().find(|d| (span - i64::from(*d) * 86_400).abs() <= 600)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -151,4 +178,34 @@ pub fn load_or_create_key(root: &Path) -> Result<SecretKey> {
     n0te_core::store::write_atomic(&path, &key.to_bytes())?;
     let _ = n0te_platform::fs::make_private(&path);
     Ok(key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_validity_picked_shows_again_also_after_a_change() {
+        let day = 86_400;
+        assert_eq!(validity_days(0, 1000), Some(0), "never");
+        // Made with 7 days (the app took the time a moment before the engine).
+        assert_eq!(validity_days(1_000 + 7 * day, 1_002), Some(7));
+        assert_eq!(validity_days(1_000 + day, 1_000), Some(1));
+        assert_eq!(validity_days(1_000 + 30 * day, 1_000), Some(30));
+        // Any other date (the CLI's own, an hour): none of the choices.
+        assert_eq!(validity_days(1_000 + 3600, 1_000), None);
+        assert_eq!(validity_days(1_000 + 2 * day, 1_000), None);
+        // A record: counted from when its date was set last, else from when it was made; an
+        // old record (no `expiry_set`) still reads.
+        let json = r#"{"id":"a","notebook":"n","title":"T","role":"Read","expires":605000,"created":200,"revoked":false,"link":"l"}"#;
+        let mut r: InviteRecord = serde_json::from_str(json).unwrap();
+        assert_eq!((r.expiry_set, r.days()), (0, Some(7)));
+        r.expires = 5_000_000 + 30 * day;
+        r.expiry_set = 5_000_000;
+        assert_eq!(r.days(), Some(30));
+        let back: InviteRecord = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        assert_eq!(back.days(), Some(30), "kept");
+        r.expiry_set = 0;
+        assert!(!serde_json::to_string(&r).unwrap().contains("expiry_set"), "not written while unused");
+    }
 }

@@ -79,16 +79,31 @@ pub fn size_label(i: usize) -> &'static str {
     }
 }
 
-/// The laser menu: the look and who sees it so.
+/// The laser menu (264 px, 0.53.0, as on Android): the preview, then colour, size (segmented)
+/// and trail under the menus' section names; no notes.
 pub fn menu(app: &App) -> Element<'_, Message> {
-    ui::menu(
-        340.0,
-        vec![
-            ui::section(tr("Laserpointer")),
-            container(picker(app.settings.laser)).padding([4, 16]).into(),
-            ui::note(tr("Deine anderen Geräte und Gäste sehen ihn so (ältere Versionen: rot).")),
-        ],
-    )
+    let look = app.settings.laser;
+    let mut colours = row![].spacing(4).align_y(Alignment::Center);
+    for (i, c) in laser::COLOURS.into_iter().enumerate() {
+        colours = colours.push(container(swatch(c, look.colour == c)).id(id(&format!("colour-{i}"))));
+    }
+    let sizes: Vec<&str> = (0..laser::SIZES.len()).map(size_label).collect();
+    let picked = laser::SIZES.iter().position(|s| (look.size - s).abs() < 0.01).unwrap_or(usize::MAX);
+    let size_id = |i: usize| id(&format!("size-{i}"));
+    let mut trails = row![].spacing(6);
+    for t in Trail::ALL {
+        trails = trails.push(container(ui::small_choice(trail_label(t), look.trail == t).on_press(msg(Msg::Trail(t)))).id(id(&format!("trail-{}", t.name()))));
+    }
+    let trails = trails.wrap().vertical_spacing(6);
+    ui::compact(vec![
+        container(canvas(Preview(look)).width(Length::Fill).height(56)).padding([4, 16]).into(),
+        ui::section(tr("Farbe")),
+        container(colours).padding([0, 12]).into(),
+        ui::section(tr("Größe")),
+        ui::seg(&sizes, picked, |i| msg(Msg::Size(laser::SIZES[i.min(laser::SIZES.len() - 1)])), Some(&size_id)),
+        ui::section(tr("Spur")),
+        container(trails).padding(iced::Padding { top: 2.0, right: 16.0, bottom: 8.0, left: 16.0 }).into(),
+    ])
 }
 
 /// The preview and the three choices (menu and settings).

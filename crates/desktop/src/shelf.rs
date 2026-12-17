@@ -76,6 +76,8 @@ pub enum Action {
     Remove,
     /// The notebook as a `.n0te` file in the export folder.
     Export,
+    /// "Neues Notizbuch hier" (a folder's menu, 0.53.0): the new notebook dialog for that folder.
+    NewNotebook,
 }
 
 /// An open menu: what it is about and where it was opened (window position): at the pointer
@@ -592,7 +594,7 @@ pub fn sidebar(app: &App) -> Element<'_, Message> {
         // The arrow folds (a box of its own: a click on it doesn't open the folder).
         let arrow: Element<'_, Message> = if r.children {
             let open = !s.folded.contains(&r.path);
-            button(container(icon(if open { TRI_DOWN } else { TRI_RIGHT }, 10.0, muted)).center(22)).padding(0).width(22).height(22).on_press(sm(Msg::Fold(r.path.clone()))).style(quiet_style(6.0)).into()
+            button(container(if open { icon(CHEV_DOWN, 13.0, muted) } else { ui::glyph(Glyph::Forward, muted, 13.0) }).center(22)).padding(0).width(22).height(22).on_press(sm(Msg::Fold(r.path.clone()))).style(quiet_style(6.0)).into()
         } else {
             Space::new().width(22).height(22).into()
         };
@@ -814,7 +816,7 @@ pub fn select_bar(app: &App) -> Option<Element<'_, Message>> {
         container(text(theme::cased(&trf("{} ausgewählt", &[&ids.len()]))).font(theme::meta_font()).size(13).color(theme::p().text)).padding(Padding { right: 8.0, ..Padding::ZERO }),
         ui::bar_btn(Glyph::Folder, tr("Verschieben"), act(Action::Move)),
         ui::bar_btn(Glyph::Tag, "Tags", act(Action::Tags)),
-        ui::bar_btn(Glyph::Pin, if all_pinned { tr("Nicht anheften") } else { tr("Anheften") }, act(Action::Pin)),
+        ui::bar_btn(Glyph::Pin, if all_pinned { tr("Lösen") } else { tr("Anheften") }, act(Action::Pin)),
         ui::bar_btn(Glyph::Trash, if asked { tr("Wirklich?") } else { tr("Löschen") }, act(Action::Trash)),
         // The desktop's own: every notebook shown (or none).
         ui::bar_btn(Glyph::Check, if shown_all { tr("Keine") } else { tr("Alle") }, Some(sm(Msg::SelectAll))),
@@ -875,39 +877,85 @@ pub fn section_head<'a>(key: &str, title: &str, count: Option<usize>) -> Element
     container(r).padding(Padding { top: 12.0, ..Padding::ZERO }).id(section_id(key)).into()
 }
 
-/// What a menu row shows as its icon: a line glyph of the tablet's or one of the sidebar's.
+/// What a menu row shows as its icon: one of the sidebar's line glyphs.
 #[derive(Debug, Clone, Copy)]
 enum Icon {
-    Glyph(Glyph),
     Svg(&'static [u8]),
 }
 
-/// The rows of a menu: (action, glyph, label, danger).
-fn menu_rows(app: &App, target: &Target) -> Vec<(Action, Glyph, &'static str, bool)> {
+/// A library menu's card (0.53.0, the small menus' shape) and about how tall it is: a
+/// notebook's renaming, pinning, export and deleting as icons, moving, tags and the cover as
+/// rows; several notebooks' moving, tags, pinning and deleting; a folder's renaming, a folder
+/// inside, dissolving, deleting and a new notebook in it; a tag's renaming and deleting.
+fn library_menu<'a>(app: &'a App, target: &Target) -> (Element<'a, Message>, f32) {
     let asked = |a: Action| app.shelf.asked.as_ref().is_some_and(|(t, b)| t == target && *b == a);
-    match target {
-        Target::Folder(f) if f.is_empty() => vec![(Action::NewFolder, Glyph::Plus, tr("Neuer Ordner"), false)],
-        Target::Folder(_) => vec![(Action::Rename, Glyph::Pen, tr("Umbenennen"), false), (Action::NewFolder, Glyph::Plus, tr("Neuer Ordner darin"), false), (Action::Dissolve, Glyph::Folder, if asked(Action::Dissolve) { tr("Wirklich auflösen?") } else { tr("Auflösen") }, true)],
-        Target::Tag(_) => vec![(Action::Rename, Glyph::Pen, tr("Umbenennen"), false), (Action::Remove, Glyph::Tag, if asked(Action::Remove) { tr("Wirklich von allen entfernen?") } else { tr("Von allen entfernen") }, true)],
+    let act = |a: Action| sm(Msg::Act(target.clone(), a));
+    let cell = |a: Action, g: Glyph, label: &str, selected: bool, danger: bool| -> Element<'a, Message> { container(ui::icon_cell(g, label, selected, danger, Some(act(a)))).id(menu_id(a)).into() };
+    let row = |a: Action, g: Glyph, label: &str| -> Element<'a, Message> { container(ui::item(g, label, None, act(a))).id(menu_id(a)).into() };
+    let trash = |a: Action| cell(a, Glyph::Trash, if asked(a) { tr("Wirklich löschen?") } else { tr("Löschen") }, false, true);
+    // About how tall: the card's padding, an icon row (two lines under an icon at most), a
+    // line, the rows.
+    let (icons, rows): (Vec<Element<'a, Message>>, Vec<Element<'a, Message>>) = match target {
+        Target::Folder(f) if f.is_empty() => (vec![], vec![row(Action::NewFolder, Glyph::NewFolder, tr("Neuer Ordner"))]),
+        Target::Folder(_) => (
+            vec![
+                cell(Action::Rename, Glyph::Pen, tr("Umbenennen"), false, false),
+                cell(Action::NewFolder, Glyph::NewFolder, tr("Neuer Ordner"), false, false),
+                cell(Action::Dissolve, Glyph::Folder, if asked(Action::Dissolve) { tr("Wirklich auflösen?") } else { tr("Auflösen") }, false, false),
+                trash(Action::Trash),
+            ],
+            vec![row(Action::NewNotebook, Glyph::Plus, tr("Neues Notizbuch hier"))],
+        ),
+        Target::Tag(_) => (vec![cell(Action::Rename, Glyph::Pen, tr("Umbenennen"), false, false), trash(Action::Remove)], vec![]),
         Target::Notebooks(ids) => {
             let pinned = !ids.is_empty() && ids.iter().all(|id| app.entries.iter().any(|e| e.id == *id && e.pinned));
-            let pin = (Action::Pin, Glyph::Pin, if pinned { tr("Nicht mehr anheften") } else { tr("Anheften") }, false);
-            let trash = (Action::Trash, Glyph::Trash, if asked(Action::Trash) { tr("Wirklich löschen?") } else { tr("Löschen") }, true);
+            let pin = cell(Action::Pin, Glyph::Pin, if pinned { tr("Lösen") } else { tr("Anheften") }, pinned, false);
             if ids.len() == 1 {
-                vec![
-                    (Action::Rename, Glyph::Pen, tr("Umbenennen"), false),
-                    (Action::Move, Glyph::Folder, tr("Verschieben …"), false),
-                    (Action::Tags, Glyph::Tag, tr("Tags …"), false),
-                    pin,
-                    (Action::Cover, Glyph::Page, tr("Cover …"), false),
-                    (Action::Export, Glyph::Share, tr("Als .n0te exportieren"), false),
-                    trash,
-                ]
+                (
+                    vec![cell(Action::Rename, Glyph::Pen, tr("Umbenennen"), false, false), pin, cell(Action::Export, Glyph::Down, tr("Exportieren"), false, false), trash(Action::Trash)],
+                    vec![row(Action::Move, Glyph::Folder, tr("Verschieben …")), row(Action::Tags, Glyph::Tag, tr("Tags …")), row(Action::Cover, Glyph::Picture, tr("Cover …"))],
+                )
             } else {
-                vec![(Action::Move, Glyph::Folder, tr("Verschieben …"), false), (Action::Tags, Glyph::Tag, tr("Tags …"), false), pin, trash]
+                (vec![cell(Action::Move, Glyph::Folder, tr("Verschieben"), false, false), cell(Action::Tags, Glyph::Tag, "Tags", false, false), pin, trash(Action::Trash)], vec![])
             }
         }
+    };
+    let mut height = 12.0 + rows.len() as f32 * 40.0;
+    let mut items: Vec<Element<'a, Message>> = Vec::new();
+    if !icons.is_empty() {
+        items.push(ui::icon_row(icons));
+        height += 68.0;
+        if !rows.is_empty() {
+            items.push(ui::divider());
+            height += 13.0;
+        }
     }
+    items.extend(rows);
+    (container(ui::compact(items)).id(menu_card_id()).into(), height)
+}
+
+/// The library's menu card (tests find where it opened).
+pub fn menu_card_id() -> iced::widget::Id {
+    iced::widget::Id::new("n0te-library-menu")
+}
+
+/// A card over an invisible layer that closes it (`close`), `width` wide. At the pointer (a
+/// right click): left of it near the right edge, above it near the bottom. Anchored (⋯): `at`
+/// is its top right corner, as the tablet opens a card's menu, kept inside the window.
+fn floating_card<'a>(at: Point, anchored: bool, width: f32, card: impl Fn() -> (Element<'a, Message>, f32) + 'a, close: Message) -> Element<'a, Message> {
+    stack![
+        widgets::dismiss(close),
+        responsive(move |size| {
+            let (sheet, h) = card();
+            let (x, y) = if anchored {
+                ((at.x - width).min(size.width - width - 8.0).max(4.0), at.y.min(size.height - h - 8.0).max(4.0))
+            } else {
+                (at.x.min(size.width - width - 8.0).max(4.0), if at.y + h > size.height - 8.0 { (at.y - h).max(4.0) } else { at.y })
+            };
+            pin(sheet).x(x).y(y).into()
+        }),
+    ]
+    .into()
 }
 
 /// A row of a right-click menu: a glyph and a short label, nothing more (danger: in the
@@ -931,7 +979,6 @@ fn menu_card<'a>(rows: Vec<(iced::widget::Id, Icon, &'static str, bool, Message)
         }
         let tint = if danger { theme::p().accent } else { theme::alpha(theme::p().text, 0.85) };
         let glyph = match g {
-            Icon::Glyph(g) => ui::glyph(g, tint, 18.0),
             Icon::Svg(svg) => icon(svg, 18.0, tint),
         };
         let content = row![glyph, text(label).size(14).wrapping(text::Wrapping::None)].spacing(14).align_y(Alignment::Center);
@@ -980,12 +1027,7 @@ pub fn layers<'a>(app: &'a App, base: Element<'a, Message>) -> Element<'a, Messa
         None => Space::new().into(),
     };
     let menu: Element<'a, Message> = match &s.menu {
-        Some(m) => floating(
-            m.at,
-            m.anchored,
-            move || menu_rows(app, &m.target).into_iter().map(|(a, g, label, danger)| (menu_id(a), Icon::Glyph(g), label, danger, sm(Msg::Act(m.target.clone(), a)))).collect(),
-            sm(Msg::CloseMenu),
-        ),
+        Some(m) => floating_card(m.at, m.anchored, ui::COMPACT_W, move || library_menu(app, &m.target), sm(Msg::CloseMenu)),
         None => Space::new().into(),
     };
     let ghost: Element<'a, Message> = match &s.drag {
@@ -1081,49 +1123,17 @@ fn name_dialog<'a>(app: &'a App, what: &'a Naming, value: &'a str) -> Element<'a
     }
 }
 
-/// A folder's dialog (a right click on it, as holding it on the tablet): rename it, a folder
-/// inside, dissolve it (asks first).
-fn folder_dialog<'a>(app: &'a App, path: &'a str, value: &'a str) -> Element<'a, Message> {
-    let current = name(path);
+/// Renaming a folder (from its menu): what is in it goes along.
+fn folder_dialog<'a>(_app: &'a App, path: &'a str, value: &'a str) -> Element<'a, Message> {
     let typed = folder_name(value);
-    let ready = !typed.is_empty() && typed != current;
-    let inside = app.entries.iter().filter(|e| within(&e.folder, path)).count();
-    let asked = app.shelf.asked == Some((Target::Folder(path.to_string()), Action::Dissolve));
-    let rename = row![
-        container(field("Name", value, Msg::Confirm)).width(Length::Fill),
-        container(ui::btn(tr("Umbenennen"), Kind::Secondary).on_press_maybe(ready.then(|| sm(Msg::Confirm)))).id(menu_id(Action::Rename)),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-    let more = row![
-        container(ui::btn(tr("Neuer Ordner darin"), Kind::Secondary).on_press(sm(Msg::Act(Target::Folder(path.to_string()), Action::NewFolder)))).id(menu_id(Action::NewFolder)),
-        container(ui::btn(if asked { tr("Wirklich auflösen?") } else { tr("Auflösen") }, Kind::Danger).on_press(sm(Msg::Act(Target::Folder(path.to_string()), Action::Dissolve)))).id(menu_id(Action::Dissolve)),
-    ]
-    .spacing(8);
-    let mut body: Vec<Element<'a, Message>> = vec![rename.into(), more.into()];
-    if asked {
-        let what = if inside == 1 { tr("Das Notizbuch darin kommt eine Ebene höher. Gelöscht wird nichts.").to_string() } else { trf("Die {} Notizbücher darin kommen eine Ebene höher. Gelöscht wird nichts.", &[&inside]) };
-        body.push(text(what).size(12).color(theme::p().muted).into());
-    }
-    small_dialog(&trf("Ordner „{}“", &[&current]), 440.0, body)
+    let ready = !typed.is_empty() && typed != name(path);
+    small_dialog(tr("Ordner umbenennen"), 440.0, vec![field("Name", value, Msg::Confirm).into(), container(foot(tr("Umbenennen"), ready)).id(menu_id(Action::Rename)).into()])
 }
 
-/// A tag's dialog (a right click on it): rename it everywhere, or take it off every notebook
-/// (asks first).
-fn tag_dialog<'a>(app: &'a App, tag: &'a str, value: &'a str) -> Element<'a, Message> {
-    let n = app.entries.iter().filter(|e| has_tag(e, tag)).count();
+/// Renaming a tag (from its menu) on every notebook that has it.
+fn tag_dialog<'a>(_app: &'a App, tag: &'a str, value: &'a str) -> Element<'a, Message> {
     let ready = !value.trim().is_empty() && value.trim() != tag;
-    let asked = app.shelf.asked == Some((Target::Tag(tag.to_string()), Action::Remove));
-    let all = if n == 1 { tr("Vom Notizbuch entfernen").to_string() } else { trf("Von allen {} Notizbüchern entfernen", &[&n]) };
-    let label = if asked { trf("Wirklich? {}", &[&all]) } else { all };
-    let rename = row![
-        container(field("Name", value, Msg::Confirm)).width(Length::Fill),
-        container(ui::btn(tr("Umbenennen"), Kind::Secondary).on_press_maybe(ready.then(|| sm(Msg::Confirm)))).id(menu_id(Action::Rename)),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-    let remove = container(ui::btn(&label, Kind::Danger).on_press(sm(Msg::Act(Target::Tag(tag.to_string()), Action::Remove)))).id(menu_id(Action::Remove));
-    small_dialog(&trf("Tag „{}“", &[&tag]), 440.0, vec![rename.into(), remove.into()])
+    small_dialog(tr("Tag umbenennen"), 440.0, vec![field("Name", value, Msg::Confirm).into(), container(foot(tr("Umbenennen"), ready)).id(menu_id(Action::Rename)).into()])
 }
 
 /// Where notebooks go: a folder from the tree (or none), or a new one made right here.
@@ -1256,9 +1266,9 @@ pub const FOLD_UP: &[u8] = glyph!("M7 14.5l5-5 5 5");
 pub const FOLD_DOWN: &[u8] = glyph!("M7 9.5l5 5 5-5");
 /// A group (a stack of pages).
 pub const GROUP: &[u8] = glyph!("M5 8.5h14v11H5ZM7.5 5.5h9");
-/// A folder's arrow in the sidebar (open, folded): small solid triangles ("▾", "▸").
-const TRI_DOWN: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M1.5 3h7L5 7.5Z" fill="#000"/></svg>"##;
-const TRI_RIGHT: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M3 1.5v7L7.5 5Z" fill="#000"/></svg>"##;
+/// A folder's arrow in the sidebar when open: the "›" glyph (Glyph::Forward) turned down, as
+/// the tablet turns it.
+const CHEV_DOWN: &[u8] = glyph!("M19 9l-7 7-7-7");
 
 // --- what the library does -------------------------------------------------------------------
 
@@ -1298,19 +1308,6 @@ impl App {
             }
             // Not while a card is being dragged.
             Msg::Menu(..) | Msg::MenuAt(..) if self.shelf.drag.is_some() => {}
-            // A folder or a tag: its dialog (holding it on the tablet does the same).
-            Msg::Menu(Target::Folder(f), _) if !f.is_empty() => {
-                self.shelf.menu = None;
-                self.shelf.asked = None;
-                self.shelf.dialog = Some(Dialog::Folder { text: name(&f).to_string(), path: f });
-                return focus_all();
-            }
-            Msg::Menu(Target::Tag(t), _) => {
-                self.shelf.menu = None;
-                self.shelf.asked = None;
-                self.shelf.dialog = Some(Dialog::Tag { text: t.clone(), tag: t });
-                return focus_all();
-            }
             Msg::Menu(target, at) => {
                 self.shelf.menu = Some(Menu { target, at, anchored: false });
                 self.shelf.asked = None;
@@ -1477,7 +1474,7 @@ impl App {
 
     /// A menu row or a button of "Auswählen".
     fn act(&mut self, target: Target, action: Action) -> Task<Message> {
-        // Trash, dissolve, a tag off everywhere: the first click asks, the second acts.
+        // Trash (a notebook, a folder), dissolve, a tag off everywhere: the first click asks, the second acts.
         if matches!(action, Action::Trash | Action::Dissolve | Action::Remove) {
             let ask = (target.clone(), action);
             if self.shelf.asked.as_ref() != Some(&ask) {
@@ -1551,6 +1548,31 @@ impl App {
                 return focus_all();
             }
             (Target::Folder(f), Action::NewFolder) => return self.make_folder(&f, &[]),
+            // Löschen (0.53.0): the folder and the folders in it go, the notebooks in them to the trash.
+            (Target::Folder(f), Action::Trash) if !f.is_empty() => {
+                let ids: Vec<String> = self.entries.iter().filter(|e| within(&e.folder, &f)).map(|e| e.id.clone()).collect();
+                let mut gone = 0;
+                for id in &ids {
+                    match self.lib.trash_notebook(id) {
+                        Ok(()) => gone += 1,
+                        Err(e) => self.say(trf("Nicht in den Papierkorb gelegt: {}", &[&e])),
+                    }
+                }
+                self.shelf.empty.retain(|p| !within(p, &f));
+                self.shelf.made.retain(|p| !within(p, &f));
+                self.keep_made();
+                if matches!(&self.shelf.pick, Pick::Folder(p) if within(p, &f)) {
+                    self.shelf.pick = if parent(&f).is_empty() { Pick::Home } else { Pick::Folder(parent(&f).to_string()) };
+                }
+                self.refresh();
+                self.tidy();
+                self.say(if gone == 0 { trf("Ordner „{}“ gelöscht", &[&name(&f)]) } else { trf("Ordner „{}“ gelöscht · {} im Papierkorb", &[&name(&f), &gone]) });
+            }
+            (Target::Folder(f), Action::NewNotebook) => {
+                let task = self.handle(Message::StartCreate);
+                self.shelf.new_in = f;
+                return task;
+            }
             (Target::Folder(f), Action::Dissolve) if !f.is_empty() => {
                 let up = parent(&f).to_string();
                 self.move_folder(&f, &up);

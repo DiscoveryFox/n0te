@@ -201,6 +201,8 @@ object Settings {
     val toolLoupe get() = inBar("loupe")
     val loupeShare get() = f("loupe_share", 0.34f)
     val loupeHintSeen get() = b("loupe_hint_seen2", false)
+    /** The masking tape's whole explanation was flashed once (0.53.0: no paragraph in its menu). */
+    val tapeHintSeen get() = b("tape_hint_seen", false)
     /** The magnifier strip's top (share of the screen height; -1: at the bottom) and its height. */
     val loupePadTop get() = f("loupe_pad_top", -1f)
     val loupePadH get() = f("loupe_pad_h", 0.3f)

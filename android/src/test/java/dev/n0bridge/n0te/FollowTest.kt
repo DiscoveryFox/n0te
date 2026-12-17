@@ -55,4 +55,31 @@ class FollowTest {
         assertEquals("Alle folgen dir", Follow.told(null, on = true))
         assertEquals("Alle folgen dir nicht mehr", Follow.told(null, on = false))
     }
+
+    /** 0.53.0: one guest's following as one of three (the guest following me shows first). */
+    @Test
+    fun aGuestsFollowingIsOneOfThree() {
+        assertEquals(listOf("Aus", "Ich folge", "Folgt mir"), Follow.MODES)
+        assertEquals(0, Follow.mode(following = false, led = false))
+        assertEquals(1, Follow.mode(following = true, led = false))
+        assertEquals(2, Follow.mode(following = false, led = true))
+        assertEquals(2, Follow.mode(following = true, led = true))
+        assertEquals("M", Follow.initial("mia"))
+        assertEquals("Ö", Follow.initial(" öz"))
+        assertEquals("?", Follow.initial(""))
+    }
+
+    /** 0.53.0: the invite's validity picked shows as picked (before, only "Unbegrenzt" could). */
+    @Test
+    fun theValidityPickedShows() {
+        val week = 1_800_000_000uL
+        assertTrue(Follow.expiryPicked(7, week, 7u))
+        assertFalse(Follow.expiryPicked(1, week, 7u))
+        assertFalse(Follow.expiryPicked(30, week, 7u))
+        assertFalse(Follow.expiryPicked(0, week, 7u))
+        assertTrue(Follow.expiryPicked(0, 0uL, 0u))
+        assertTrue("without an end: Unbegrenzt, also from an older engine", Follow.expiryPicked(0, 0uL, null))
+        assertFalse("another date: none", Follow.expiryPicked(7, week, null))
+        assertFalse(Follow.expiryPicked(1, 0uL, 0u))
+    }
 }

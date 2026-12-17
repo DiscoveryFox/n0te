@@ -168,6 +168,37 @@ fn main() {
         shoot(&mut h, Some(Menu::Present), editor::id("present"), "m-present");
         shoot(&mut h, Some(Menu::Live), editor::id("chip-live"), "m-live");
         shoot(&mut h, None, editor::id("chip-page"), "m-page");
+        // 0.53.0 (page_menu.rs): the page menu's smaller menus, the outline's, a group's.
+        {
+            use n0te_desktop::page_menu::Sub;
+            use n0te_desktop::sidebar::Msg as O;
+            let snap = |h: &mut Harness, name: &str| {
+                h.events(&[]);
+                h.screenshot(out.join(format!("{name}.png")));
+                println!("{name}.png");
+            };
+            for (sub, name) in [(Sub::Paper, "m-page-paper"), (Sub::Turn, "m-page-turn"), (Sub::Move, "m-page-move")] {
+                let b = h.bounds_of(editor::id("chip-page")).unwrap();
+                h.message(Message::Chrome(editor::Msg::PageMenu(b, None)));
+                h.message(Message::Outline(O::Sub(Some(sub))));
+                snap(&mut h, name);
+                h.message(Message::ShowPage(false));
+            }
+            let Screen::Notebook(o) = &h.app.screen else { panic!("no notebook") };
+            let rows = o.rows.clone();
+            let page = rows.iter().find_map(|r| if let n0te_core::notebook::OutlineRow::Sheet { node, .. } = r { Some(node.clone()) } else { None });
+            let group = rows.iter().find_map(|r| if let n0te_core::notebook::OutlineRow::Group { node, .. } = r { Some(node.clone()) } else { None });
+            if let Some(n) = page {
+                h.message(Message::Outline(O::Menu(n, Point::new(260.0, 220.0))));
+                snap(&mut h, "m-page-outline");
+                h.message(Message::ShowPage(false));
+            }
+            if let Some(g) = group {
+                h.message(Message::Outline(O::Menu(g, Point::new(260.0, 220.0))));
+                snap(&mut h, "m-group");
+                h.message(Message::Outline(O::CloseMenu));
+            }
+        }
         let split = h.bounds_of(n0te_desktop::split::button_id()).unwrap();
         h.message(Message::Split(n0te_desktop::split::Msg::Anchor(split)));
         h.events(&[]);

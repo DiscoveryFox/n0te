@@ -11,7 +11,7 @@ use n0te_core::pens::{self, Nib, PenType};
 use super::{EraserMode, FountainSet, MAX_FAVOURITES, Msg, Tablet, Tool};
 use crate::app::{App, Message};
 use crate::editor::{self, Menu};
-use crate::i18n::{tr, trf};
+use crate::i18n::{tr, trc, trf};
 use crate::pages::argb;
 use crate::theme::{self, p};
 use crate::ui::{self, Glyph};
@@ -87,23 +87,9 @@ fn eraser_icon<'a>(area: bool, tint: Color) -> Element<'a, Message> {
 fn select_icon<'a>(tool: Tool, tint: Color) -> Element<'a, Message> {
     match tool {
         Tool::Space => ui::glyph(Glyph::Space, tint, 22.0),
-        Tool::Rect => canvas::Canvas::new(DashedBox(tint)).width(22).height(22).into(),
+        Tool::Rect => ui::glyph(Glyph::RectSelect, tint, 22.0),
         Tool::Snip => ui::glyph(Glyph::Crop, tint, 22.0),
         _ => ui::glyph(Glyph::Lasso, tint, 22.0),
-    }
-}
-
-/// The rectangle selection's icon: a dashed box (as on the tablet).
-struct DashedBox(Color);
-
-impl canvas::Program<Message> for DashedBox {
-    type State = ();
-
-    fn draw(&self, _state: &(), renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<canvas::Geometry> {
-        let mut frame = canvas::Frame::new(renderer, bounds.size());
-        let rect = canvas::Path::rectangle(Point::new(2.5, 4.0), Size::new(bounds.width - 5.0, bounds.height - 8.0));
-        frame.stroke(&rect, canvas::Stroke { line_dash: canvas::LineDash { segments: &[4.0, 2.5], offset: 0 }, ..canvas::Stroke::default().with_color(self.0).with_width(1.7) });
-        vec![frame.into_geometry()]
     }
 }
 
@@ -284,11 +270,12 @@ pub fn menu(app: &App, m: Menu) -> Option<Element<'_, Message>> {
     Some(match m {
         Menu::Pen => pen_menu(t),
         Menu::Eraser => eraser_menu(t),
-        Menu::Select => select_menu(t),
+        Menu::Select => select_menu(app),
         Menu::Instrument => instrument_menu(t, app.chrome.sub),
         Menu::Angle => ui::compact(angle_items(t)),
         Menu::Line => line_menu(app),
-        Menu::Arrows => arrow_menu(),
+        Menu::Arrows => arrow_menu(app),
+        Menu::SelMore => sel_more_menu(app),
         Menu::Width(i) => width_menu(t, i),
         Menu::Color(i) => color_menu(app, i),
         _ => return None,
@@ -360,38 +347,42 @@ fn pen_menu(t: &Tablet) -> Element<'_, Message> {
     ui::menu(380.0, vec![col.into()])
 }
 
-/// The eraser: whole strokes or only what it touches, and its size.
+/// A slider row of the small menus (Android's MenuSlider): a short label (or none), the slider,
+/// the value at its end.
+fn slider_item<'a>(label: &str, slider: Element<'a, Message>, shown: String) -> Element<'a, Message> {
+    let mut r = row![].spacing(8).align_y(Alignment::Center);
+    if !label.is_empty() {
+        r = r.push(text(label.to_string()).size(13).width(66).wrapping(text::Wrapping::None));
+    }
+    r = r.push(slider).push(text(shown).size(12).font(theme::meta_font()).width(60).align_x(iced::alignment::Horizontal::Right).wrapping(text::Wrapping::None));
+    container(r).padding([0, 16]).height(40).into()
+}
+
+/// The eraser (264 px, 0.53.0): whole strokes or an area (segmented), and its size.
 fn eraser_menu(t: &Tablet) -> Element<'_, Message> {
     let area = t.eraser_mode == EraserMode::Area;
     let size = t.eraser_size;
-    let ring = (size * 1.6).clamp(4.0, 44.0);
-    let dot = container(container(Space::new()).width(ring).height(ring).style(move |_: &Theme| container::Style { border: Border { color: p().text, width: 1.5, radius: (ring / 2.0).into() }, ..Default::default() })).center(44);
-    ui::menu(
-        400.0,
-        vec![
-            ui::section(tr("Radierer")),
-            ui::check_row(tr("Ganze Striche"), tr("Ein Strich verschwindet, sobald du ihn berührst"), !area, msg(Msg::EraserMode(EraserMode::Stroke))),
-            ui::check_row(tr("Nur Bereich"), tr("Nur was unter dem Radierer liegt, wie ein echter Radiergummi"), area, msg(Msg::EraserMode(EraserMode::Area))),
-            ui::divider(),
-            ui::section(tr("Größe")),
-            container(row![dot, ui::slider(3.0..=60.0, size, |v| msg(Msg::EraserSize(v))), text(format!("{} px", size.round())).size(12).font(theme::meta_font()).width(64)].spacing(8).align_y(Alignment::Center)).padding([0, 16]).into(),
-            ui::note(tr("Gilt auch für die Taste am Stift.")),
-        ],
-    )
+    let ways = [tr("Ganze Striche"), trc("eraser", "Bereich")];
+    let seg_id = |i: usize| tool_id(if i == 0 { "eraser-stroke" } else { "eraser-area" });
+    ui::compact(vec![
+        ui::seg(&ways, usize::from(area), |i| msg(Msg::EraserMode(if i == 1 { EraserMode::Area } else { EraserMode::Stroke })), Some(&seg_id)),
+        slider_item(tr("Größe"), ui::slider(3.0..=60.0, size, |v| msg(Msg::EraserSize(v))), format!("{} px", size.round())),
+    ])
 }
 
-/// The selection: the lasso, or putting space into a page.
-fn select_menu(t: &Tablet) -> Element<'_, Message> {
-    ui::menu(
-        400.0,
-        vec![
-            ui::section(tr("Auswahl")),
-            ui::item(Glyph::Lasso, tr("Lasso"), (t.tool == Tool::Lasso).then_some("✓"), msg(Msg::Tool(Tool::Lasso))),
-            ui::item(Glyph::Page, tr("Rechteck"), (t.tool == Tool::Rect).then_some("✓"), msg(Msg::Tool(Tool::Rect))),
-            ui::item(Glyph::Crop, tr("Ausschnitt"), (t.tool == Tool::Snip).then_some("✓"), msg(Msg::Tool(Tool::Snip))),
-            ui::item(Glyph::Space, tr("Platz einfügen"), (t.tool == Tool::Space).then_some("✓"), msg(Msg::Tool(Tool::Space))),
-        ],
-    )
+/// How the selection tool selects (0.53.0): the three ways, the one in use (or picked last)
+/// ticked; putting space into a page below a line.
+fn select_menu(app: &App) -> Element<'_, Message> {
+    let t = &app.tablet;
+    let way = if matches!(t.tool, Tool::Lasso | Tool::Rect | Tool::Snip | Tool::Space) { t.tool } else { app.chrome.select_last.unwrap_or(Tool::Lasso) };
+    let check = |g: Glyph, title: &str, tool: Tool| ui::check_item(g, title, way == tool, msg(Msg::Tool(tool)));
+    ui::compact(vec![
+        check(Glyph::Lasso, tr("Lasso"), Tool::Lasso),
+        check(Glyph::RectSelect, tr("Rechteck"), Tool::Rect),
+        check(Glyph::Crop, tr("Ausschnitt"), Tool::Snip),
+        ui::divider(),
+        check(Glyph::Space, tr("Platz einfügen"), Tool::Space),
+    ])
 }
 
 /// The bucket: a see-through tint, or hatching.
@@ -496,19 +487,16 @@ fn pen_mm(pt: f32) -> String {
     format!("{} mm", crate::i18n::number(mm, if mm < 1.0 { 2 } else { 1 }))
 }
 
-/// Width `i`: a sample and its slider.
+/// Width `i` (264 px, 0.53.0): its line as the pen (or the marker) draws it, and the slider.
 fn width_menu(t: &Tablet, i: usize) -> Element<'_, Message> {
     let w = t.set().widths[i % 4];
     // The marker's width as the marker draws it (wide, see-through), the pen's as the pen.
     let (pen, ink, shown) = if t.marker_shown() { (PenType::Ballpoint, Color { a: 0.45, ..argb(t.ink()) }, w * pens::MARKER_WIDTH_MUL / PenType::Ballpoint.width_mul()) } else { (t.pen, argb(t.ink() | 0xFF00_0000), w) };
-    ui::menu(
-        400.0,
-        vec![
-            ui::section(&format!("{} {}", tr("Strichstärke"), i + 1)),
-            container(sample(pen, ink, shown, 368.0, 44.0, &t.fountain)).padding([6, 16]).into(),
-            container(row![ui::slider(0.0..=1.0, pens::width_to_slider(w), move |v| msg(Msg::SetWidth(i, pens::slider_to_width(v)))), text(pen_mm(w)).size(12).font(theme::meta_font()).width(72)].spacing(10).align_y(Alignment::Center)).padding([0, 16]).into(),
-        ],
-    )
+    ui::compact(vec![
+        ui::section(&format!("{} {}", tr("Strichstärke"), i + 1)),
+        container(sample(pen, ink, shown, ui::COMPACT_W - 32.0, 44.0, &t.fountain)).padding([6, 16]).into(),
+        slider_item("", ui::slider(0.0..=1.0, pens::width_to_slider(w), move |v| msg(Msg::SetWidth(i, pens::slider_to_width(v)))), pen_mm(w)),
+    ])
 }
 
 /// Colour slot `slot` of the palette shown (the pen's or the marker's), as on the tablet. Left
@@ -758,17 +746,42 @@ impl canvas::Program<Message> for Sample {
 
 // --- the selection's bar ----------------------------------------------------------------------
 
-/// The selection's actions as icons with a small label (Android's SelectionBar).
-fn selection_actions() -> [(Glyph, &'static str, Msg); 5] {
+/// The selection's actions in its bar (Android's SelectionBar): the most used; the rest is in
+/// "Mehr" ([`sel_more_menu`]).
+fn selection_actions() -> [(Glyph, &'static str, Msg); 4] {
     [
         (Glyph::Copy, tr("Kopieren"), Msg::Copy),
         (Glyph::Cut, tr("Ausschneiden"), Msg::Cut),
         (Glyph::Trash, tr("Löschen"), Msg::DeleteSelection),
         // Its part of the page as a picture file (export folder).
         (Glyph::Picture, tr("Als Bild"), Msg::SelectionPicture),
-        // Slanted lines of handwriting onto the level.
-        (Glyph::Ruler, tr("Begradigen"), Msg::Straighten),
     ]
+}
+
+/// The selection's "Mehr" (0.53.0, as on Android): handwriting → LaTeX, straightening; the line
+/// (only for strokes that can take one) and the arrowheads in its place; the video it was written
+/// at. Only what applies to the selection shows.
+fn sel_more_menu(app: &App) -> Element<'_, Message> {
+    let t = &app.tablet;
+    let at = app.chrome.menu.map(|(_, at)| at).unwrap_or_default();
+    let run = |m: Message| Message::Chrome(editor::Msg::Run(Box::new(m)));
+    let (dashable, _, _) = selection_line(app);
+    // Handwriting → LaTeX (the formula reader, on this device or n0bridge's).
+    let mut items = vec![
+        ui::item(Glyph::Formula, tr("Als Formel (LaTeX)"), None, run(Message::Formula(crate::formula_ui::Msg::Read))),
+        // Slanted lines of handwriting onto the level.
+        ui::item(Glyph::Straighten, tr("Begradigen"), None, run(msg(Msg::Straighten))),
+        ui::divider(),
+    ];
+    if dashable > 0 {
+        items.push(container(ui::item_more(Glyph::Line, tr("Linie"), None, open(Menu::Line, at))).id(tool_id("line")).into());
+    }
+    items.push(container(ui::item_more(Glyph::ArrowRight, tr("Pfeil"), None, open(Menu::Arrows, at))).id(tool_id("arrows")).into());
+    // pkg2 V: written while a video ran (or a chip, a still): the video there.
+    if let Some((video, time)) = selection_video(t) {
+        items.push(ui::item(Glyph::Play, tr("Zur Videostelle"), None, run(Message::Video(crate::video::Msg::Jump(video, time)))));
+    }
+    ui::compact(items)
 }
 
 /// The lines' names, and as said after a change ("3 Striche gestrichelt").
@@ -804,14 +817,16 @@ pub fn selection_line(app: &App) -> (usize, usize, Option<u8>) {
 /// The arrowhead choices, as on the tablet: none, at the end, at the start, at both.
 pub const ARROW_NAMES: [&str; 4] = ["Keine", "Am Ende", "Am Anfang", "An beiden Enden"];
 
-fn arrow_menu<'a>() -> Element<'a, Message> {
-    let mut items = vec![ui::section(tr("Pfeilspitzen"))];
+/// "Mehr" › "Pfeil": the arrowheads, each with a picture of it.
+fn arrow_menu(app: &App) -> Element<'_, Message> {
+    let at = app.chrome.menu.map(|(_, at)| at).unwrap_or_default();
+    let mut items = vec![ui::back_item(tr("Pfeil"), open(Menu::SelMore, at))];
     for (mode, name) in ARROW_NAMES.iter().enumerate() {
-        let sample: Element<'_, Message> = canvas(ArrowSample(mode as u8)).width(56).height(16).into();
-        let r = row![sample, text(tr(name)).size(14).width(Length::Fill)].spacing(14).align_y(Alignment::Center);
-        items.push(iced::widget::button(r).padding([10, 16]).width(Length::Fill).on_press(msg(Msg::SetSelectionArrows(mode as u8))).style(ui::item_style(false)).into());
+        let sample: Element<'_, Message> = canvas(ArrowSample(mode as u8)).width(44).height(16).into();
+        let r = row![sample, text(tr(name)).size(14).width(Length::Fill).wrapping(text::Wrapping::None)].spacing(12).align_y(Alignment::Center);
+        items.push(iced::widget::button(r).padding([12, 16]).width(Length::Fill).on_press(msg(Msg::SetSelectionArrows(mode as u8))).style(ui::item_style(false)).into());
     }
-    ui::menu(260.0, items)
+    ui::compact(items)
 }
 
 /// A line with its heads, as the menu shows each choice.
@@ -838,27 +853,21 @@ impl<M> canvas::Program<M> for ArrowSample {
     }
 }
 
+/// "Mehr" › "Linie": the four lines drawn, the selection's ticked (when its strokes that can have
+/// one share it). It stays open; a word after a change says how many changed.
 fn line_menu(app: &App) -> Element<'_, Message> {
-    let (n, others, shared) = selection_line(app);
-    let mut items = vec![ui::section(tr("Linie"))];
-    if n == 0 {
-        items.push(container(text(tr("Bleistift und Marker zeichnen nur durchgezogen; Linien gibt es für Stift-Striche und Füllungen.")).size(12).color(p().muted)).padding([8, 16]).into());
-        return ui::menu(280.0, items);
-    }
+    let at = app.chrome.menu.map(|(_, at)| at).unwrap_or_default();
+    let (_, _, shared) = selection_line(app);
+    let mut items = vec![ui::back_item(tr("Linie"), open(Menu::SelMore, at))];
     for d in 0..4u8 {
-        let sample: Element<'_, Message> = canvas(DashSample(d)).width(56).height(14).into();
-        let mut r = row![sample, text(tr(LINE_NAMES[d as usize])).size(14).width(Length::Fill)].spacing(14).align_y(Alignment::Center);
+        let sample: Element<'_, Message> = canvas(DashSample(d)).width(44).height(14).into();
+        let mut r = row![sample, text(tr(LINE_NAMES[d as usize])).size(14).width(Length::Fill).wrapping(text::Wrapping::None)].spacing(12).align_y(Alignment::Center);
         if shared == Some(d) {
             r = r.push(ui::glyph(Glyph::Check, p().accent, 18.0));
         }
-        items.push(iced::widget::button(r).padding([10, 16]).width(Length::Fill).on_press(msg(Msg::SetSelectionDash(d))).style(ui::item_style(false)).into());
+        items.push(iced::widget::button(r).padding([11, 16]).width(Length::Fill).on_press(msg(Msg::SetSelectionDash(d))).style(ui::item_style(false)).into());
     }
-    if others > 0 {
-        items.push(ui::divider());
-        let note = if others == 1 { tr("1 Strich aus Bleistift oder Marker bleibt durchgezogen").to_string() } else { trf("{} Striche aus Bleistift oder Marker bleiben durchgezogen", &[&others]) };
-        items.push(container(text(note).size(12).color(p().muted)).padding([4, 16]).into());
-    }
-    ui::menu(280.0, items)
+    ui::compact(items)
 }
 
 /// A line as it looks: solid, dashed, dotted or dash-dot.
@@ -883,8 +892,8 @@ impl<M> canvas::Program<M> for DashSample {
 }
 
 /// What the selection can do, in a bar over the page above (or below) it: the palette's colours
-/// (recolour), copy, cut, delete, the line, done. `at`: its place in the pane (see
-/// [`App::selection_bar`](crate::app::App)).
+/// (recolour), copy, cut, delete, as a picture, "Mehr" (the rest, [`sel_more_menu`]), done. `at`:
+/// its place in the pane (see [`App::selection_bar`](crate::app::App)).
 pub fn selection_bar<'a>(t: &'a Tablet) -> Option<Element<'a, Message>> {
     t.selection.as_ref()?;
     let mut bar = row![].spacing(6).align_y(Alignment::Center);
@@ -897,16 +906,8 @@ pub fn selection_bar<'a>(t: &'a Tablet) -> Option<Element<'a, Message>> {
     for (g, l, m) in selection_actions() {
         bar = bar.push(ui::labeled_btn(g, l, msg(m)));
     }
-    // pkg2 V: written while a video ran (or a chip, a still): the video there.
-    if let Some((video, at)) = selection_video(t) {
-        bar = bar.push(ui::labeled_btn(Glyph::Play, tr("Zur Videostelle"), Message::Video(crate::video::Msg::Jump(video, at))));
-    }
-    // Handwriting → LaTeX (the formula reader, on this device or n0bridge's).
-    bar = bar.push(ui::labeled_btn(Glyph::Text, tr("Formel"), Message::Formula(crate::formula_ui::Msg::Read)));
-    // The line: its menu at the button (the four lines, the selection's ticked).
-    bar = bar.push(container(anchored(ui::labeled_btn(Glyph::Pen, tr("Linie"), hover()), |b| open(Menu::Line, b))).id(tool_id("line")));
-    // Arrowheads for the selected lines.
-    bar = bar.push(container(anchored(ui::labeled_btn(Glyph::ArrowRight, tr("Pfeil"), hover()), |b| open(Menu::Arrows, b))).id(tool_id("arrows")));
+    bar = bar.push(ui::bar_divider());
+    bar = bar.push(container(anchored(ui::labeled_btn(Glyph::More, tr("Mehr"), hover()), |b| open(Menu::SelMore, b))).id(tool_id("more")));
     bar = bar.push(ui::bar_divider());
     bar = bar.push(widgets::tip(ui::tool(Glyph::Check, false, true).on_press(msg(Msg::ClearSelection)), tr("Fertig (Esc)")));
     Some(container(bar).padding([8, 12]).style(ui::bar_style(24.0)).into())
@@ -922,9 +923,9 @@ fn selection_video(t: &Tablet) -> Option<(String, f64)> {
 /// How big [`selection_bar`] is (logical px), for its place and to keep the pen off it.
 pub fn selection_bar_size(t: &Tablet) -> Option<Size> {
     t.selection.as_ref()?;
-    let video = selection_video(t).is_some();
-    let actions: f32 = selection_actions().iter().map(|(_, l, _)| ui::labeled_btn_w(l)).sum::<f32>() + ui::labeled_btn_w(tr("Formel")) + if video { ui::labeled_btn_w(tr("Zur Videostelle")) } else { 0.0 };
-    let items = 6.0 + 1.0 + 5.0 + 1.0 + 1.0 + f32::from(u8::from(video));
-    let w = 24.0 + 6.0 * 22.0 + 2.0 * DIVIDER + actions + TOOL + (items - 1.0) * 6.0;
+    let actions: f32 = selection_actions().iter().map(|(_, l, _)| ui::labeled_btn_w(l)).sum::<f32>() + ui::labeled_btn_w(tr("Mehr"));
+    // The six colours, three dividers, the four actions and "Mehr", done.
+    let items = 6.0 + 3.0 + 5.0 + 1.0;
+    let w = 24.0 + 6.0 * 22.0 + 3.0 * DIVIDER + actions + TOOL + (items - 1.0) * 6.0;
     Some(Size::new(w, 54.0))
 }

@@ -381,7 +381,7 @@ fn dots<'a>(id: &str, target: Target, at: DotsAt) -> Element<'a, Message> {
         DotsAt::Card => (32.0, theme::s().button.min(16.0), true),
         DotsAt::Row => (34.0, 10.0, false),
     };
-    let mark = container(text("⋯").size(16).line_height(1.0).color(theme::p().text)).center(size).style(move |_| container::Style {
+    let mark = container(ui::glyph(Glyph::More, theme::p().text, 18.0)).center(size).style(move |_| container::Style {
         background: chip.then(|| theme::p().surface.into()),
         border: Border { radius: radius.into(), ..Default::default() },
         ..Default::default()

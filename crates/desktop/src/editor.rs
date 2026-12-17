@@ -8,7 +8,6 @@
 
 use iced::widget::{Space, canvas, column, container, row, scrollable, stack, text};
 use iced::{Alignment, Color, Element, Length, Padding, Point, Rectangle, Renderer, Size, Task, Theme, mouse};
-use n0te_core::format;
 use n0te_core::notebook::{Background, Side, SheetSpec};
 use n0te_core::toolbar;
 
@@ -26,7 +25,7 @@ use crate::{sidebar, tablet};
 pub enum Menu {
     /// "+": new pages, things to put in, paper for new pages.
     Add,
-    /// Export & share (a dialog).
+    /// Teilen & Exportieren (a small menu since 0.53.0).
     Share,
     Zoom,
     /// Präsentieren (0.53.0: its own button): slide mode, presenting and how.
@@ -50,6 +49,10 @@ pub enum Menu {
     Color(usize),
     /// The laser pointer's look (laser_ui.rs).
     Laser,
+    /// 0.53.0: "+" › "Neue Seite" (in the menu's place): the other pages, the paper.
+    AddPages,
+    /// 0.53.0: the selection's "Mehr" (n0te Tablet; its line and arrowheads open in its place).
+    SelMore,
 }
 
 /// What "+" adds.
@@ -73,6 +76,8 @@ pub struct Chrome {
     /// The sheet the page menu is about when it came from a page's hold menu (else the sheet
     /// in view).
     pub page_for: Option<String>,
+    /// The page menu was asked for in the outline (page_menu.rs: Merken instead of the device).
+    pub page_outline: bool,
     /// The paper "+" gives new pages (None: the page in view's).
     pub paper: Option<Background>,
     /// The selection tool's last way picked (lasso, rectangle, space …; None: the lasso).
@@ -82,6 +87,10 @@ pub struct Chrome {
     /// The smaller menu shown in the open menu's place ("Folie anpassen", "Deckkraft" …);
     /// None: its main list. Opening a menu starts at its main list.
     pub sub: Option<&'static str>,
+    /// The share menu's step shown (0.53.0; None: its first).
+    pub share_sub: Option<ShareSub>,
+    /// The guest whose own menu shows in the guests menu (its device).
+    pub guest_sub: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -117,6 +126,12 @@ pub enum Msg {
     Run(Box<Message>),
     /// The open menu shows its smaller menu `name` in its place (None: back to its main list).
     Sub(Option<&'static str>),
+    /// The share menu: a step further in (None: back).
+    ShareSub(Option<ShareSub>),
+    /// The guests menu: one guest's own menu (None: back).
+    GuestSub(Option<String>),
+    /// That guest's following: 0 neither, 1 I follow the guest, 2 the guest follows me.
+    GuestMode(String, usize),
 }
 
 fn cm(m: Msg) -> Message {
@@ -491,7 +506,7 @@ fn page_anchor(app: &App, o: &Open) -> Rectangle {
     // Clicked in another window size (or another pane): where the chip is now. (In a split
     // the chip is in the divider's menu, which may lie over the other pane.)
     let divided = matches!(&app.screen, Screen::Notebook(s) if s.divided());
-    app.chrome.page_at.filter(|r| divided || view.contains(r.center())).unwrap_or_else(|| Rectangle::new(Point::new(view.x + view.width - 80.0, view.y + view.height - 46.0), Size::new(62.0, 28.0)))
+    app.chrome.page_at.filter(|r| divided || app.chrome.page_outline || view.contains(r.center())).unwrap_or_else(|| Rectangle::new(Point::new(view.x + view.width - 80.0, view.y + view.height - 46.0), Size::new(62.0, 28.0)))
 }
 
 /// The menus and dialogs over the notebook (`base`): the open menu at its control, the page
@@ -510,8 +525,9 @@ pub fn layers<'a>(app: &'a App, s: &'a Split, base: Element<'a, Message>) -> Ele
     let menu = |card: Element<'a, Message>, at: Rectangle, close: Message| -> (Element<'a, Message>, Element<'a, Message>) { (dismiss(close).into(), popup(at, card).into()) };
     let card = app.chrome.menu.and_then(|(m, at)| {
         let card = match m {
-            Menu::Share => return None,
+            Menu::Share => Some(share_menu(app, o)),
             Menu::Add => Some(add_menu(app, o)),
+            Menu::AddPages => Some(add_pages_menu(app, o)),
             Menu::Zoom => Some(zoom_menu(app, o)),
             Menu::Present => Some(crate::slides::present_menu(app, o)),
             Menu::Live => Some(live_menu(app)),
@@ -539,8 +555,6 @@ pub fn layers<'a>(app: &'a App, s: &'a Split, base: Element<'a, Message>) -> Ele
         modal(crate::webpages::dialog(d), Message::WebPage(crate::webpages::Msg::Cancel))
     } else if let Some((card, at)) = crate::webpages::menu(app) {
         menu(card, at, Message::WebPage(crate::webpages::Msg::Menu(None)))
-    } else if let Some((Menu::Share, _)) = app.chrome.menu {
-        modal(share_dialog(app, o), cm(Msg::Close))
     } else if let Some((card, at)) = card {
         menu(card, at, cm(Msg::Close))
     } else if app.page_panel {
@@ -566,47 +580,67 @@ pub fn layers<'a>(app: &'a App, s: &'a Split, base: Element<'a, Message>) -> Ele
     stack![base, under, over, drop].into()
 }
 
-/// "+": a page below, left or right of the one in view, a text page, a board, a group; things to
-/// put on the page (a PDF, a graph, the notes beside the page, what was copied); the paper new
-/// pages get.
+/// "+" (0.53.0, a small menu as on Android): a page below, a picture, a PDF, a graph as icons;
+/// the other pages and the paper in "Neue Seite" ([`add_pages_menu`], in its place); then what goes
+/// onto the page (what was copied, a web page, a video, the browser) and the notes beside it.
 fn add_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
+    let run = |m: Message| cm(Msg::Run(Box::new(m)));
+    let at = app.chrome.menu.map(|(_, at)| at).unwrap_or_default();
     let tablet = crate::mode() == crate::Mode::Tablet;
-    let a = |w: Add| Some(cm(Msg::Add(w)));
-    let mut col = column![
-        ui::section(tr("Neue Seite")),
-        ui::tile_rows(vec![
-            (Glyph::Down, tr("Darunter").to_string(), a(Add::Below)),
-            (Glyph::Left, tr("Links").to_string(), a(Add::Left)),
-            (Glyph::Right, tr("Rechts").to_string(), a(Add::Right)),
-            (Glyph::Text, tr("Textseite").to_string(), a(Add::Text)),
-            (Glyph::Board, "Board".to_string(), a(Add::Board)),
-            (Glyph::Group, tr("Gruppe").to_string(), a(Add::Group)),
-        ]),
-        ui::section(trc("insert", "Einfügen")),
+    let read_only = app.read_only_nb(&o.id);
+    let mut icons = vec![
+        ui::icon_cell(Glyph::PageAdd, tr("Seite"), false, false, Some(cm(Msg::Add(Add::Below)))),
+        ui::icon_cell(Glyph::Picture, tr("Bild"), false, false, Some(run(Message::Picture(crate::images::Msg::Open(None))))),
+        ui::icon_cell(Glyph::Pdf, "PDF", false, false, Some(run(Message::ShowPdfImport(true)))),
     ];
-    let notes_on = o.text_page.as_ref().is_some_and(|t| t.docked);
-    let mut things = vec![(Glyph::Pdf, "PDF".to_string(), Some(Message::ShowPdfImport(true))), (Glyph::Picture, tr("Bild").to_string(), Some(Message::Picture(crate::images::Msg::Open(None)))), (Glyph::Plot, tr("Graph").to_string(), Some(Message::InsertPlot)), (Glyph::Text, if notes_on { tr("Notizen zu") } else { tr("Notizen") }.to_string(), Some(Message::ToggleNotes))];
-    if tablet && !app.tablet.clip_is_empty() {
-        things.push((Glyph::Paste, tr("Einfügen").to_string(), Some(Message::Tablet(tablet::Msg::Paste))));
+    if !read_only {
+        icons.push(ui::icon_cell(Glyph::Plot, tr("Graph"), false, false, Some(run(Message::InsertPlot))));
+    }
+    let mut items = vec![ui::icon_row(icons), ui::divider(), container(ui::item_more(Glyph::Page, tr("Neue Seite"), Some(tr("Darunter")), open(Menu::AddPages, at))).id(id("add-pages")).into()];
+    if tablet && !app.tablet.clip_is_empty() && !read_only {
+        items.push(ui::item(Glyph::Paste, tr("Einfügen"), None, run(Message::Tablet(tablet::Msg::Paste))));
+    }
+    if !read_only {
+        // A live web page as a page of the notebook (webpages.rs); pkg2 V: a video page.
+        let (g, label, m) = crate::webpages::add_item();
+        if let Some(m) = m {
+            items.push(ui::item(g, &label, None, run(m)));
+        }
+        items.push(ui::item(Glyph::Video, tr("Video"), None, run(Message::Video(crate::video::Msg::Ask(true)))));
     }
     // A web page beside the notebook, at the search's page, the address bar ready for typing.
-    things.push((Glyph::Globe, "Browser".to_string(), Some(Message::Web(crate::web::pane::Msg::Start))));
-    // A live web page as a page of the notebook (webpages.rs).
-    things.push(crate::webpages::add_item());
-    // pkg2 V: a video page (video/).
-    things.push((Glyph::Video, tr("Video").to_string(), Some(Message::Video(crate::video::Msg::Ask(true)))));
-    col = col.push(ui::tile_rows(things));
-    col = col.push(ui::section(tr("Papier für neue Seiten")));
+    items.push(ui::item(Glyph::Globe, "Browser", None, run(Message::Web(crate::web::pane::Msg::Start))));
+    // The notes beside the page (a text page docked at its side).
+    let notes_on = o.text_page.as_ref().is_some_and(|t| t.docked);
+    items.push(ui::switch_item(Some(Glyph::Text), tr("Notizen"), notes_on, Message::ToggleNotes));
+    ui::compact(items)
+}
+
+/// "+" › "Neue Seite": below, beside (left, right), a text page, a board, a group; the paper new
+/// pages get (five papers across the 264 px menu).
+fn add_pages_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
+    let at = app.chrome.menu.map(|(_, at)| at).unwrap_or_default();
+    let a = |w: Add| cm(Msg::Add(w));
     let now = new_paper(app, o);
-    let mut papers = row![].spacing(8);
+    let mut papers = row![];
     for (b, label) in papers_list() {
         papers = papers.push(paper_choice(b, label, now == b, cm(Msg::Paper(b))));
     }
-    col = col.push(container(papers).padding([4, 14]));
-    ui::menu(360.0, vec![col.into()])
+    ui::compact(vec![
+        ui::back_item(tr("Neue Seite"), open(Menu::Add, at)),
+        ui::item(Glyph::Down, tr("Darunter"), None, a(Add::Below)),
+        ui::item(Glyph::Left, tr("Links daneben"), None, a(Add::Left)),
+        ui::item(Glyph::Right, tr("Rechts daneben"), None, a(Add::Right)),
+        ui::item(Glyph::Text, tr("Textseite"), None, a(Add::Text)),
+        ui::item(Glyph::Board, "Board", None, a(Add::Board)),
+        ui::item(Glyph::Group, tr("Gruppe"), None, a(Add::Group)),
+        ui::divider(),
+        ui::section(tr("Papier für neue Seiten")),
+        container(papers).padding([4, 2]).center_x(Length::Fill).into(),
+    ])
 }
 
-fn papers_list() -> [(Background, &'static str); 5] {
+pub(crate) fn papers_list() -> [(Background, &'static str); 5] {
     [(Background::Blank, tr("Leer")), (Background::Lines, tr("Linien")), (Background::Grid, tr("Kästchen")), (Background::Dots, trc("paper", "Punkte")), (Background::Cornell, "Cornell")]
 }
 
@@ -619,6 +653,13 @@ fn new_paper(app: &App, o: &Open) -> Background {
     let plain = |p: &n0te_core::layout::Placed| p.spec.pdf.is_none() && !p.is_board() && !p.spec.is_web() && p.spec.background != Background::Text;
     let current = o.pages.index_of_number(o.pages.current_number(&o.camera)).map(|i| &o.pages.pages[i].placed).filter(|p| plain(p));
     current.or_else(|| o.pages.pages.iter().map(|p| &p.placed).find(|p| p.side == 0 && plain(p))).map(|p| p.spec.background).unwrap_or(app.new_paper)
+}
+
+/// A paper to pick `w` px wide (page_menu.rs: five fit a small menu).
+pub(crate) fn paper_pick<'a>(b: Background, label: &str, on: bool, m: Message, w: f32) -> Element<'a, Message> {
+    let sheet = canvas(Paper { b, on }).width(w).height(w * 58.0 / 44.0);
+    let words = text(label.to_string()).size(10).color(if on { p().text } else { p().muted }).wrapping(text::Wrapping::None);
+    iced::widget::button(column![sheet, words].spacing(3).align_x(Alignment::Center)).padding(3).on_press(m).style(ui::item_style(false)).into()
 }
 
 /// A paper to pick: a little sheet with its lines, its name under it.
@@ -718,7 +759,7 @@ fn hold_menu<'a>(app: &'a App, o: &'a Open, at: Point) -> Element<'a, Message> {
             r = r.push(ui::labeled_btn(Glyph::Loupe, tr("Lupe"), run(Message::Tablet(tablet::Msg::Loupe(true)))));
         }
         r = r.push(ui::bar_divider());
-        r = r.push(ui::labeled_btn(Glyph::Menu, tr("Seite"), cm(Msg::PageMenu(Rectangle::new(Point::new(at.x - 4.0, at.y - 4.0), Size::new(8.0, 8.0)), Some(page.node.clone())))));
+        r = r.push(ui::labeled_btn(Glyph::Page, tr("Seite"), cm(Msg::PageMenu(Rectangle::new(Point::new(at.x - 4.0, at.y - 4.0), Size::new(8.0, 8.0)), Some(page.node.clone())))));
     }
     container(r).padding([8, 8]).style(ui::menu_style).into()
 }
@@ -772,108 +813,193 @@ fn live_menu(app: &App) -> Element<'_, Message> {
     ui::compact(items)
 }
 
-/// A row of the guests menu: a name, a line under it, a button at its end.
-fn guest_row<'a>(title: String, sub: String, on: Option<Message>, end: Option<Element<'a, Message>>) -> Element<'a, Message> {
-    let words = column![text(title).size(14).font(theme::SANS_MEDIUM), text(sub).size(11).color(p().muted)].spacing(1).width(Length::Fill);
-    let mut r = row![words].spacing(6).align_y(Alignment::Center);
-    if let Some(e) = end {
+/// A person in the guests menu: the initial in a coloured circle, the name, a quiet note, what
+/// follows at its end; the whole row clickable when `on` is set.
+fn person_row<'a>(name: &str, note: Option<&str>, on: Option<Message>, end: Vec<Element<'a, Message>>) -> Element<'a, Message> {
+    let tint = crate::shelf::tag_colour(name);
+    let letter = name.chars().find(|c| c.is_alphanumeric()).map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
+    let avatar = container(text(letter).size(12).font(theme::SANS_BOLD).color(Color::WHITE)).center(28).style(move |_: &Theme| container::Style {
+        background: Some(tint.into()),
+        border: iced::Border { radius: 14.0.into(), ..Default::default() },
+        ..Default::default()
+    });
+    // With buttons at its end the note goes under the name; a long name is cut short: all
+    // stays inside the small menu.
+    let under = end.len() > 1;
+    let words: Element<'a, Message> = match note {
+        Some(n) if under => column![text(crate::library::fit(name, 16)).size(14).wrapping(text::Wrapping::None), text(n.to_string()).size(11).color(p().muted).wrapping(text::Wrapping::None)].into(),
+        Some(n) => row![text(crate::library::fit(name, 14)).size(14).wrapping(text::Wrapping::None), text(n.to_string()).size(12).color(p().muted).wrapping(text::Wrapping::None)].spacing(8).align_y(Alignment::Center).into(),
+        None => text(crate::library::fit(name, 18)).size(14).wrapping(text::Wrapping::None).into(),
+    };
+    let mut r = row![avatar, words].spacing(8).align_y(Alignment::Center);
+    r = r.push(Space::new().width(Length::Fill));
+    for e in end {
         r = r.push(e);
     }
-    iced::widget::button(r).padding(Padding { top: 8.0, right: 12.0, bottom: 8.0, left: 18.0 }).width(Length::Fill).on_press_maybe(on).style(ui::item_style(false)).into()
+    iced::widget::button(r).padding(Padding { top: 6.0, right: 10.0, bottom: 6.0, left: 12.0 }).width(Length::Fill).on_press_maybe(on).style(ui::item_style(false)).into()
 }
 
-/// The guests chip's menu, everyday things only. Owner: who waits (let in), who is here (look
-/// where they are, bring them here), everyone here; then the invites. Guest: jump to the owner,
-/// follow the owner, the owner's frame.
+/// A round icon button in a person's row (✓ in the accent: let in; ✕: not).
+fn round_btn<'a>(g: Glyph, accent: bool, on: Message) -> Element<'a, Message> {
+    let fg = if accent { p().on_accent } else { p().text };
+    iced::widget::button(container(ui::glyph(g, fg, 16.0)).center(30)).padding(0).width(30).height(30).on_press(on).style(move |_, _| iced::widget::button::Style {
+        background: Some(if accent { p().accent } else { p().surface_2 }.into()),
+        border: iced::Border { radius: 15.0.into(), ..Default::default() },
+        text_color: fg,
+        ..Default::default()
+    })
+    .into()
+}
+
+/// The guests chip's menu (0.53.0, small, Android's): who waits (✓ lets in, ✕ not), who is in
+/// (a click: that guest's own menu in place — go there, bring here, following); everyone
+/// follows me, all to me, invites. As a guest: jump to the owner, follow, the owner's frame.
 fn guests_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
     let nb = o.id.as_str();
     let mut items: Vec<Element<'a, Message>> = Vec::new();
     if let Some(j) = app.joined.iter().find(|j| j.notebook == nb) {
         let name = j.owner_name.clone();
-        items.push(ui::section(&trf("Gast bei {} · {}", &[&name, &if j.write { tr("schreiben") } else { tr("nur lesen") }])));
-        items.push(guest_row(trf("Zu {} springen", &[&name]), trf("Einmal dorthin, wo {} gerade schaut", &[&name]), Some(Message::JumpTo(j.owner.clone())), None));
+        items.push(ui::item(Glyph::ArrowRight, &trf("Zu {} springen", &[&name]), None, Message::JumpTo(j.owner.clone())));
         let follows = app.follow_host.is_some();
         // Led by the owner: on, and only the owner ends it.
         if app.led.contains_key(nb) {
-            items.push(guest_row(trf("{} folgen", &[&name]), trf("{} führt · nur {} kann es beenden", &[&name, &name]), None, Some(ui::switch(true))));
+            items.push(ui::switch_item(Some(Glyph::Hand), &trf("{} führt", &[&name]), true, cm(Msg::Hover)));
         } else {
-            items.push(guest_row(trf("{} folgen", &[&name]), tr("Deine Ansicht geht mit · selbst verschieben beendet es").into(), Some(Message::FollowHost(!follows)), Some(ui::switch(follows))));
+            items.push(ui::switch_item(Some(Glyph::Hand), &trf("{} folgen", &[&name]), follows, Message::FollowHost(!follows)));
         }
-        items.push(guest_row(trf("Rahmen von {} zeigen", &[&name]), String::new(), Some(Message::GuestFrames(!app.settings.guest_frames)), Some(ui::switch(app.settings.guest_frames))));
-        items.push(ui::divider());
-        items.push(guest_row(tr("Mehr …").into(), String::new(), Some(Message::ShowShare(true)), None));
-        return ui::menu(340.0, items);
-    }
-    for g in app.waiting.iter().filter(|g| g.notebook == nb) {
-        let end = row![ui::btn(tr("Nein"), Kind::Quiet).on_press(Message::Admit(g.device.clone(), false)), ui::btn(tr("Herein"), Kind::Primary).on_press(Message::Admit(g.device.clone(), true))].spacing(4);
-        items.push(guest_row(g.name.clone(), tr("möchte herein").into(), None, Some(end.into())));
+        items.push(ui::switch_item(Some(Glyph::Page), &trf("Rahmen von {} zeigen", &[&name]), app.settings.guest_frames, Message::GuestFrames(!app.settings.guest_frames)));
+        return ui::compact(items);
     }
     let here: Vec<&crate::live::Guest> = app.guests.iter().filter(|g| g.notebook == nb).collect();
-    if !here.is_empty() {
-        items.push(ui::section(&if here.len() == 1 { tr("1 Gast da").to_string() } else { trf("{} Gäste da", &[&here.len()]) }));
-    }
     let (all, one) = app.leading.get(nb).cloned().unwrap_or_default();
-    for g in &here {
-        let sub = if g.write { tr("schreibt") } else { tr("liest") };
-        items.push(guest_row(g.name.clone(), sub.into(), Some(Message::JumpTo(g.device.clone())), Some(ui::btn(tr("Holen"), Kind::Quiet).on_press(Message::Summon(Some(g.device.clone()))).into())));
-        // Follow the guest's view; the guest follows mine (always on while all do).
+    // One guest's own menu, in place.
+    if let Some(g) = here.iter().find(|g| app.chrome.guest_sub.as_deref() == Some(g.device.as_str())) {
+        items.push(ui::back_item(&g.name, cm(Msg::GuestSub(None))));
+        items.push(ui::item(Glyph::ArrowRight, &trf("Zu {} springen", &[&g.name]), None, cm(Msg::Run(Box::new(Message::JumpTo(g.device.clone()))))));
+        items.push(container(ui::item(Glyph::Hand, tr("Zu mir holen"), None, cm(Msg::Run(Box::new(Message::Summon(Some(g.device.clone()))))))).id(id("guest-summon")).into());
+        items.push(ui::section(tr("Folgen")));
         let following = app.follow_host.as_deref() == Some(g.device.as_str());
         let led = all || one.contains(&g.device);
-        let follow = ui::small_choice(tr("Folgen"), following).on_press(Message::FollowGuest(g.device.clone(), !following));
-        let lead = ui::small_choice(tr("Folgt mir"), led).on_press_maybe((!all).then(|| Message::Lead(Some(g.device.clone()), !led)));
-        items.push(container(row![follow, lead].spacing(6)).padding(Padding { top: 0.0, right: 12.0, bottom: 8.0, left: 18.0 }).into());
+        let now = if led { 2 } else if following { 1 } else { 0 };
+        let dev = g.device.clone();
+        items.push(ui::seg(&[tr("Aus"), tr("Ich folge"), tr("Folgt mir")], now, move |i| cm(Msg::GuestMode(dev.clone(), i)), Some(&|i: usize| id(&format!("guest-mode-{i}")))));
+        return ui::compact(items);
+    }
+    for g in app.waiting.iter().filter(|g| g.notebook == nb) {
+        let end = vec![round_btn(Glyph::Close, false, Message::Admit(g.device.clone(), false)), round_btn(Glyph::Check, true, Message::Admit(g.device.clone(), true))];
+        items.push(person_row(&g.name, Some(tr("möchte herein")), None, end));
     }
     if !here.is_empty() {
-        items.push(guest_row(tr("Alle folgen mir").into(), tr("Sehen immer, was du siehst · auch wer später kommt").into(), Some(Message::Lead(None, !all)), Some(ui::switch(all))));
+        items.push(ui::section(&trf("Im Notizbuch · {}", &[&here.len()])));
     }
-    if here.len() > 1 {
-        items.push(guest_row(tr("Alle zu mir holen").into(), tr("Alle sehen, was du gerade siehst").into(), Some(Message::Summon(None)), None));
+    for g in &here {
+        let note = if g.write { tr("schreibt") } else { tr("liest") };
+        let row = person_row(&g.name, Some(note), Some(cm(Msg::GuestSub(Some(g.device.clone())))), vec![ui::glyph(Glyph::Forward, p().muted, 14.0)]);
+        items.push(container(row).id(id(&format!("guest-{}", g.device))).into());
     }
     if !items.is_empty() {
         items.push(ui::divider());
     }
-    items.push(guest_row(tr("Einladen und verwalten …").into(), String::new(), Some(Message::ShowShare(true)), None));
-    ui::menu(340.0, items)
+    if !here.is_empty() {
+        items.push(container(ui::switch_item(None, tr("Alle folgen mir"), all, Message::Lead(None, !all))).id(id("guests-all-follow")).into());
+    }
+    if here.len() > 1 {
+        items.push(ui::item(Glyph::Hand, tr("Alle zu mir holen"), None, cm(Msg::Run(Box::new(Message::Summon(None))))));
+    }
+    items.push(container(ui::item(Glyph::Plus, tr("Einladen und verwalten …"), None, cm(Msg::Run(Box::new(Message::ShowShare(true)))))).id(id("guests-manage")).into());
+    ui::compact(items)
 }
 
-/// Export and share (Android's dialog): the PDF's scope as tiles, where side pages go, export;
-/// the notebook to the tablet, guests, the history.
-fn share_dialog<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
-    let current = o.pages.current_number(&o.camera);
-    let mode = app.export_mode;
-    let at_end = app.settings.export_sides_at_end;
-    let head = row![theme::heading(tr("Exportieren & teilen"), 22.0), Space::new().width(Length::Fill), ui::btn(tr("Schließen"), Kind::Quiet).on_press(cm(Msg::Close))].align_y(Alignment::Center);
-    let tiles = row![
-        ui::scope_tile(tr("Ganzes Notizbuch"), &trf("{} Seiten mit Seitenblättern", &[&o.pages.total_pages]), mode == ExportWhat::All, Message::ExportMode(ExportWhat::All)),
-        ui::scope_tile(tr("Diese Seite"), &trf("Seite {} und ihre Seitenblätter", &[&current]), mode == ExportWhat::Current, Message::ExportMode(ExportWhat::Current)),
-        ui::scope_tile(tr("Auswahl …"), tr("Bestimmte Seiten wählen"), mode == ExportWhat::Picked, Message::ExportMode(ExportWhat::Picked)),
-    ]
-    .spacing(10)
-    .height(80);
-    let sides = row![
-        text(tr("Seitenblätter")).size(13).color(p().muted).width(Length::Fill),
-        ui::small_choice(tr("Direkt nach ihrer Seite"), !at_end).on_press(Message::ExportSidesAtEnd(false)),
-        ui::small_choice(tr("Am Ende"), at_end).on_press(Message::ExportSidesAtEnd(true)),
-    ]
-    .spacing(8)
-    .align_y(Alignment::Center);
-    let go = if mode == ExportWhat::Picked { ui::btn(tr("Seiten wählen …"), Kind::Primary).on_press(cm(Msg::PickPages)) } else { ui::btn(tr("PDF exportieren"), Kind::Primary).on_press(cm(Msg::Export(mode))) };
-    let note = trf("Nach {}{}", &[&crate::app::shown_path(&app.export_dir), &if p().dark { tr(" · die Seiten bleiben weiß.") } else { "" }]);
-    let actions = row![text(note).size(12).color(p().muted).width(Length::Fill), go].spacing(10).align_y(Alignment::Center);
-    let line = |title: &str, sub: &str, b: Element<'a, Message>| -> Element<'a, Message> {
-        row![column![text(title.to_string()).size(15), text(sub.to_string()).size(12).color(p().muted)].spacing(2).width(Length::Fill), b].spacing(12).align_y(Alignment::Center).into()
-    };
-    let mut col = column![theme::caption(tr("Als PDF")), tiles, sides, actions, Space::new().height(4), theme::caption(tr("Als Notizbuch"))].spacing(14);
-    col = col.push(line(tr("Als .n0te-Datei"), tr("Das ganze Notizbuch zum Importieren in n0te, auf jedem Gerät"), ui::btn(tr("Exportieren"), Kind::Secondary).on_press(Message::ExportBundle(o.id.clone())).into()));
-    if crate::app::n0bridge_installed() {
-        col = col.push(line(tr("An das Tablet schicken"), tr("Als .n0te-Datei, zum Öffnen in n0te. Mit Sync nicht nötig."), ui::btn(tr("Senden"), Kind::Secondary).on_press(Message::SendToTablet).into()));
+/// Which step of the share menu shows (0.53.0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareSub {
+    /// The notebook as a `.n0te` file.
+    File,
+    /// Where side pages go, videos in the PDF.
+    Pdf,
+}
+
+/// A choice in a small menu: its name, a quiet note, a check at its end when it is the one
+/// picked (the icon's place left empty so the names line up); `None`: can't be picked now.
+fn picked<'a>(title: &str, on: bool, note: Option<&str>, msg: Option<Message>) -> Element<'a, Message> {
+    let fg = if msg.is_some() { p().text } else { theme::alpha(p().text, 0.4) };
+    let mut r = row![Space::new().width(19), text(title.to_string()).size(14).color(fg).wrapping(text::Wrapping::None).width(Length::Fill)].spacing(14).align_y(Alignment::Center);
+    if let Some(n) = note {
+        r = r.push(text(n.to_string()).size(12).font(theme::meta_font()).color(p().muted).wrapping(text::Wrapping::None));
     }
-    col = col.push(line(tr("Gäste einladen"), tr("Ein Link, direkt von diesem Gerät, ohne Server"), ui::btn(tr("Gäste …"), Kind::Secondary).on_press(Message::ShowShare(true)).into()));
-    col = col.push(line(tr("Verlauf"), tr("Frühere Stände dieses Notizbuchs, als Kopie wiederherstellen"), ui::btn(tr("Verlauf …"), Kind::Secondary).on_press(Message::ShowHistory(true)).into()));
-    // pkg2 Q
-    col = col.push(line(tr("Quellen"), tr("Woher Bilder, Zitate, Links und Seiten aus dem Web stammen"), container(ui::btn(tr("Quellen …"), Kind::Secondary).on_press(Message::Quellen(crate::web::fromweb::Quellen::Open))).id(iced::widget::Id::new("n0te-quellen")).into()));
-    // A low window (snapped beside another): the heading stays, the rest scrolls.
-    container(column![head, scrollable(col.padding(Padding { right: 10.0, ..Padding::ZERO })).style(theme::scroll_dark).height(Length::Shrink)].spacing(14)).padding(24).width(600).style(theme::panel).into()
+    if on {
+        r = r.push(ui::glyph(Glyph::Check, p().accent, 16.0));
+    }
+    iced::widget::button(r).padding([9, 16]).width(Length::Fill).on_press_maybe(msg).style(ui::item_style(false)).into()
+}
+
+/// Teilen & Exportieren (0.53.0: Android's small menu at the share button instead of a dialog):
+/// the PDF of everything, of the page in view or of pages picked (the picker shows them) as
+/// icons; guests, presenting; the notebook's file and the PDF's options a step further in; the
+/// sources and the history.
+fn share_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
+    let run = |m: Message| cm(Msg::Run(Box::new(m)));
+    let at_end = app.settings.export_sides_at_end;
+    let videos = o.nb.videos();
+    let e = app.video.export;
+    let mode = if e.playable { 2 } else if e.attach { 1 } else { 0 };
+    let named = |el: Element<'a, Message>, name: &str| -> Element<'a, Message> { container(el).id(id(name)).into() };
+    let mut items: Vec<Element<'a, Message>> = Vec::new();
+    match app.chrome.share_sub {
+        Some(ShareSub::File) => {
+            items.push(ui::back_item(tr(".n0te-Datei"), cm(Msg::ShareSub(None))));
+            items.push(named(ui::item(Glyph::Down, tr("Exportieren"), None, run(Message::ExportBundle(o.id.clone()))), "share-export"));
+            if crate::app::n0bridge_installed() {
+                items.push(ui::item(Glyph::Send, tr("An das Tablet schicken"), None, run(Message::SendToTablet)));
+            }
+        }
+        Some(ShareSub::Pdf) => {
+            items.push(ui::back_item(tr("PDF-Optionen"), cm(Msg::ShareSub(None))));
+            items.push(ui::section(tr("Seitenblätter")));
+            items.push(named(picked(tr("Direkt nach ihrer Seite"), !at_end, None, Some(Message::ExportSidesAtEnd(false))), "share-sides-inline"));
+            items.push(named(picked(tr("Am Ende"), at_end, None, Some(Message::ExportSidesAtEnd(true))), "share-sides-end"));
+            if !videos.is_empty() {
+                let bytes: u64 = videos.iter().filter_map(|v| v.file.as_ref()).map(|f| f.bytes).sum();
+                let set = |links: bool, attach: bool, playable: bool| Message::Video(crate::video::Msg::Export(crate::video::ExportVideos { links, attach, playable }));
+                items.push(ui::section(tr("Videos")));
+                // How much bigger the PDF gets with the files.
+                let mb = (bytes > 0).then(|| format!("{} MB", bytes.div_ceil(1 << 20)));
+                items.push(picked(tr("Standbild + Link"), mode == 0, None, Some(set(true, false, false))));
+                items.push(picked(tr("+ Video als Anhang"), mode == 1, mb.as_deref(), (bytes > 0).then(|| set(true, true, false))));
+                items.push(picked(tr("+ In Acrobat abspielbar"), mode == 2, None, (bytes > 0).then(|| set(true, true, true))));
+            }
+        }
+        None => {
+            items.push(ui::icon_row(vec![
+                named(ui::icon_cell(Glyph::Pdf, tr("Ganzes PDF"), false, false, Some(cm(Msg::Export(ExportWhat::All)))), "share-all"),
+                named(ui::icon_cell(Glyph::Page, tr("Diese Seite"), false, false, Some(cm(Msg::Export(ExportWhat::Current)))), "share-page"),
+                named(ui::icon_cell(Glyph::Grid, tr("Auswählen"), false, false, Some(cm(Msg::PickPages))), "share-pick"),
+            ]));
+            items.push(ui::divider());
+            // Not in someone else's notebook: only its owner invites.
+            if !app.joined.iter().any(|j| j.notebook == o.id) {
+                let here = app.guests.iter().filter(|g| g.notebook == o.id).count();
+                let note = (here > 0).then(|| trf("{} da", &[&here]));
+                items.push(named(ui::item(Glyph::Share, tr("Gäste einladen"), note.as_deref(), run(Message::ShowShare(true))), "share-guests"));
+            }
+            items.push(named(ui::item(Glyph::Play, tr("Präsentieren"), None, run(Message::Slides(crate::slides::Msg::Start(true)))), "share-present"));
+            items.push(ui::divider());
+            items.push(named(ui::item_more(Glyph::Book, tr(".n0te-Datei"), None, cm(Msg::ShareSub(Some(ShareSub::File)))), "share-file"));
+            let mut note = Vec::new();
+            if at_end {
+                note.push(tr("Am Ende"));
+            }
+            if !videos.is_empty() && mode > 0 {
+                note.push(if mode == 1 { tr("Anhang") } else { "Acrobat" });
+            }
+            let note = note.join(" · ");
+            items.push(named(ui::item_more(Glyph::Pdf, tr("PDF-Optionen"), (!note.is_empty()).then_some(note.as_str()), cm(Msg::ShareSub(Some(ShareSub::Pdf)))), "share-pdf"));
+            // pkg2 Q
+            items.push(container(ui::item(Glyph::Link, tr("Quellen"), None, run(Message::Quellen(crate::web::fromweb::Quellen::Open)))).id(iced::widget::Id::new("n0te-quellen")).into());
+            items.push(named(ui::item(Glyph::Clock, tr("Verlauf"), None, run(Message::ShowHistory(true))), "share-history"));
+        }
+    }
+    ui::compact(items)
 }
 
 /// The history: checkpoints of this notebook; restoring makes a copy.
@@ -902,129 +1028,10 @@ fn pdf_dialog(app: &App) -> Element<'_, Message> {
     crate::pdf_pick::dialog(app)
 }
 
-/// The page chip's menu: the page in view's paper and format (also for every page), renaming,
-/// deleting.
+/// The page chip's menu (and the hold menu's "Seite", a page right-clicked in the outline):
+/// page_menu.rs.
 fn page_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
-    let current = o.pages.current_number(&o.camera);
-    let mut items: Vec<Element<'a, Message>> = Vec::new();
-    // The sheet held (hold menu) or in focus: a side sheet is meant on its own, never its row.
-    let Some(target) = app.page_target() else {
-        return ui::menu(400.0, vec![ui::section(&trf("Seite {}", &[&current]))]);
-    };
-    let (node, spec, side) = (target.node.clone(), target.spec.clone(), target.side);
-    let heading = match side {
-        _ if spec.is_board() => "Board".to_string(),
-        s if s < 0 => trf("Seite {} · links", &[&target.label()]),
-        s if s > 0 => trf("Seite {} · rechts", &[&target.label()]),
-        _ => trf("Seite {}", &[&target.number]),
-    };
-    let sides = if side == 0 { o.pages.pages.iter().filter(|p| p.placed.main_node == node && p.placed.side != 0).count() } else { 0 };
-    items.push(ui::section(&heading));
-    // A board becomes ordinary pages (board_pages.rs): the menu's last item.
-    let to_pages = spec.is_board().then(|| o.pages.pages.iter().find(|p| p.placed.node == node).map(|p| Message::BoardPages(crate::board_pages::Msg::Open(node.clone(), p.placed.sheet_id.clone())))).flatten();
-    if app.read_only() {
-        items.push(ui::note(tr("Nur lesen: Papier und Format ändert, wer dich eingeladen hat.")));
-        return ui::menu(400.0, items);
-    }
-    if spec.pdf.is_some() {
-        items.push(ui::note(&trf("PDF-Seite: Hintergrund und Format ({}) kommen aus der PDF.", &[&sidebar::format_name(spec.width, spec.height)])));
-    } else if spec.is_board() {
-        items.push(ui::note(tr("Ein Board ist unendlich groß, mit Punktraster.")));
-    } else {
-        let text_page = spec.background == Background::Text;
-        if !text_page {
-            items.push(ui::section(tr("Papier")));
-            let mut papers = row![].spacing(8);
-            for (b, label) in papers_list() {
-                papers = papers.push(paper_choice(b, label, spec.background == b, Message::PagePaper(b)));
-            }
-            items.push(container(papers).padding([4, 14]).into());
-        }
-        items.push(ui::section("Format"));
-        items.push(container(format_picker(app, spec.width, spec.height)).padding(Padding { top: 2.0, right: 16.0, bottom: 6.0, left: 16.0 }).into());
-        items.push(ui::item(Glyph::Page, tr("Für alle Seiten übernehmen"), None, Message::PageToAll));
-    }
-    if side == 0 {
-        items.push(ui::divider());
-        let rename = Message::Outline(sidebar::Msg::Rename(node.clone()));
-        items.push(ui::item(Glyph::Menu, tr("Umbenennen …"), None, rename));
-    }
-    // This page beside what an own device shows (a split there); not in a notebook of someone else.
-    if !app.joined.iter().any(|j| j.notebook == o.id) {
-        for d in app.devices.iter().filter(|d| d.online) {
-            items.push(ui::item(Glyph::Split, &trf("Auf {} daneben öffnen", &[&d.name]), None, Message::OpenBesideOn(d.id.clone(), target.sheet_id.clone())));
-        }
-    }
-    // Turned for real: what is on it turns too, a PDF's page as well (Hoch/Quer only changes the format).
-    if !spec.is_board() {
-        items.push(ui::divider());
-        items.push(ui::item(Glyph::Reload, tr("Seite drehen ↻"), Some("Strg+R"), Message::TurnPages(vec![node.clone()], 1)));
-        items.push(ui::item(Glyph::Undo, tr("Zurückdrehen ↺"), None, Message::TurnPages(vec![node.clone()], -1)));
-    }
-    items.push(ui::divider());
-    if side == 0 && o.pages.mains().len() <= 1 {
-        items.push(ui::note(tr("Die letzte Seite eines Notizbuchs bleibt.")));
-    } else {
-        let sure = o.outline.asked.as_deref() == Some(node.as_str());
-        let label = match (sure, sides) {
-            (true, 0) => tr("Wirklich löschen?").to_string(),
-            (true, 1) => tr("Wirklich löschen? Mit 1 Seitenblatt").to_string(),
-            (true, n) => trf("Wirklich löschen? Mit {} Seitenblättern", &[&n]),
-            (false, _) if spec.is_board() => tr("Board löschen").to_string(),
-            (false, _) if side != 0 => tr("Seitenblatt löschen").to_string(),
-            (false, _) => tr("Seite löschen").to_string(),
-        };
-        items.push(ui::item_danger(Glyph::Trash, &label, Message::Outline(sidebar::Msg::Delete(node))));
-    }
-    if let Some(m) = to_pages {
-        items.push(ui::divider());
-        items.push(ui::item(Glyph::Grid, tr("In Seiten umwandeln …"), None, m));
-    }
-    ui::menu(400.0, items)
-}
-
-/// Upright or landscape, a format, or a size of its own in mm (compact, for the page menu).
-fn format_picker<'a>(app: &'a App, w: f32, h: f32) -> Element<'a, Message> {
-    let landscape = w > h;
-    let square = (w - h).abs() < 1.0;
-    let found = format::find(w, h).map(|(f, _)| f.id);
-    let upright = format::oriented(w, h, false);
-    let turned = format::oriented(w, h, true);
-    let turn = |label: &str, on: bool, m: Option<Message>| ui::small_choice(label, on).on_press_maybe(m);
-    let turns = row![
-        turn(tr("Hoch"), !landscape, (!square && landscape).then_some(Message::PageSize(upright.0, upright.1))),
-        turn(tr("Quer"), landscape, (!square && !landscape).then_some(Message::PageSize(turned.0, turned.1))),
-        text(format!("{:.0} × {:.0} mm", format::pt_to_mm(w), format::pt_to_mm(h))).font(theme::meta_font()).size(12).color(p().muted),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center);
-    let mut names = row![].spacing(6);
-    for f in format::FORMATS {
-        let (a, b) = format::oriented(f.width, f.height, f.id == "slide" || landscape);
-        names = names.push(ui::small_choice(tr(f.name), app.size_text.is_none() && found == Some(f.id)).on_press(Message::PageSize(a, b)));
-    }
-    let custom = app.size_text.is_some() || found.is_none();
-    names = names.push(ui::small_choice(tr("Eigene …"), custom).on_press(Message::CustomSize(app.size_text.is_none())));
-    let mut col = column![turns, names.wrap().vertical_spacing(6)].spacing(8);
-    if let Some((tw, th)) = &app.size_text {
-        let mm = |t: &str| t.trim().replace(',', ".").parse::<f32>().ok().filter(|v| (25.4..=n0te_core::format::MAX_MM).contains(v));
-        let apply = match (mm(tw), mm(th)) {
-            (Some(a), Some(b)) => Some(Message::PageSize(format::mm_to_pt(a), format::mm_to_pt(b))),
-            _ => None,
-        };
-        col = col.push(
-            row![
-                iced::widget::text_input(tr("Breite"), tw).on_input(Message::SizeWidth).padding(8).size(14).width(Length::Fixed(80.0)).style(theme::field),
-                text("×").size(14).color(p().muted),
-                iced::widget::text_input(tr("Höhe"), th).on_input(Message::SizeHeight).padding(8).size(14).width(Length::Fixed(80.0)).style(theme::field),
-                text("mm").size(13).color(p().muted),
-                ui::small_choice(tr("Übernehmen"), false).on_press_maybe(apply),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        );
-    }
-    col.into()
+    crate::page_menu::card(app, o)
 }
 
 // --- what the chrome does ---------------------------------------------------------------------
@@ -1035,7 +1042,10 @@ impl App {
             Msg::Open(menu, at) => {
                 let same = self.chrome.menu.is_some_and(|(m, _)| m == menu);
                 self.chrome.menu = (!same).then_some((menu, at));
+                // (A menu opens at its first step.)
                 self.chrome.sub = None;
+                self.chrome.share_sub = None;
+                self.chrome.guest_sub = None;
                 if !same {
                     self.page_panel = false;
                     if let Screen::Notebook(s) = &mut self.screen {
@@ -1107,6 +1117,18 @@ impl App {
             }
             Msg::Hold(at) => {
                 self.page_panel = false;
+                // On a group's title (0.53.0): the group's menu (page_menu.rs), as Android's tap.
+                let read_only = self.read_only();
+                let header = self.pane().filter(|_| !read_only).and_then(|o| o.pages.header_node_at(o.camera.to_page(Rectangle::new(o.camera.origin, o.camera.viewport), at), o.camera.zoom));
+                if let Some(node) = header {
+                    self.chrome.menu = None;
+                    if let Some(o) = self.pane_mut() {
+                        o.outline.sub = None;
+                        o.outline.asked = None;
+                        o.outline.menu = Some((node, at));
+                    }
+                    return Task::none();
+                }
                 // On a picture, graph or typed text (n0te Tablet): selected, with its bar (pkg S).
                 if self.hold_select(at) {
                     self.chrome.menu = None;
@@ -1122,8 +1144,35 @@ impl App {
                 self.chrome.menu = None;
                 return self.handle(Message::Export(what));
             }
+            Msg::ShareSub(sub) => self.chrome.share_sub = sub,
+            Msg::GuestSub(dev) => self.chrome.guest_sub = dev,
+            Msg::GuestMode(dev, pick) => return self.guest_mode(dev, pick),
         }
         Task::none()
+    }
+
+    /// One guest's following from the guests menu (one of three): neither, I follow the guest,
+    /// the guest follows me. While everyone follows me, each one does.
+    fn guest_mode(&mut self, dev: String, pick: usize) -> Task<Message> {
+        let nb = self.notebook_id().unwrap_or_default();
+        let (all, one) = self.leading.get(&nb).cloned().unwrap_or_default();
+        let led = all || one.contains(&dev);
+        if pick != 2 && led && all {
+            self.say(tr("Alle folgen dir · erst „Alle folgen mir“ aus"));
+            return Task::none();
+        }
+        let following = self.follow_host.as_deref() == Some(dev.as_str());
+        let mut tasks = Vec::new();
+        if pick == 1 && !following {
+            tasks.push(self.handle(Message::FollowGuest(dev.clone(), true)));
+        }
+        if pick != 1 && following {
+            tasks.push(self.handle(Message::FollowGuest(dev.clone(), false)));
+        }
+        if (pick == 2) != led {
+            tasks.push(self.handle(Message::Lead(Some(dev), pick == 2)));
+        }
+        Task::batch(tasks)
     }
 
     /// "+": a page below or beside the one in view (the paper picked there), a text page, a
@@ -1166,7 +1215,7 @@ impl App {
 }
 
 /// The spacing a paper gets (pt), as for a page whose paper changes (app.rs).
-fn default_spacing(b: Background) -> f32 {
+pub(crate) fn default_spacing(b: Background) -> f32 {
     match b {
         Background::Grid => 17.0,
         Background::Dots => 20.0,

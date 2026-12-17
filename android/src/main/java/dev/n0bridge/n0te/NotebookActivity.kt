@@ -2864,7 +2864,6 @@ class NotebookActivity : ComponentActivity() {
         var textInline by mutableStateOf(emptySet<String>())
         /** The group whose menu is open (from its title in the page column). */
         var groupMenu by mutableStateOf<Header?>(null)
-        var confirmGroupDelete by mutableStateOf(false)
 
         // Outline (sidebar) editing: the row showing quick actions, drag state, inline rename.
         var held by mutableStateOf<String?>(null)
@@ -2882,6 +2881,8 @@ class NotebookActivity : ComponentActivity() {
         /** Picking: "Löschen" tapped once (a second tap deletes), the places to move to shown. */
         var pickDelete by mutableStateOf(false)
         var pickMove by mutableStateOf(false)
+        /** Picking: "Drehen" tapped (right or left shown under the bar). */
+        var pickTurn by mutableStateOf(false)
         /** Top and bottom of each outline row in the sidebar's scrolled content (px). */
         val rowBounds = HashMap<String, Pair<Float, Float>>()
 
@@ -3806,7 +3807,7 @@ class NotebookActivity : ComponentActivity() {
                     if (!readOnly && Settings.toolLoupe && !loupe) LabeledBtn(Glyph.LOUPE, "Lupe") { menu = null; if (view.openLoupeAt(at.x, at.y)) loupe = true }
                     if (!readOnly) {
                         Divider()
-                        LabeledBtn(Glyph.MENU, "Seite") {
+                        LabeledBtn(Glyph.PAGE, "Seite") {
                             pageFor = p.node
                             anchors["page"] = anchors["hold"] ?: return@LabeledBtn
                             menu = "page"
@@ -3823,7 +3824,6 @@ class NotebookActivity : ComponentActivity() {
             if (readOnly) return
             anchors["group"] = pointAnchor(x, y)
             groupMenu = h
-            confirmGroupDelete = false
             menu = "group"
         }
 
@@ -4054,33 +4054,26 @@ class NotebookActivity : ComponentActivity() {
         @Composable
         fun DialogPill(label: String, primary: Boolean = false, onClick: () -> Unit) = Btn(label, if (primary) BtnKind.PRIMARY else BtnKind.SECONDARY, onClick = onClick)
 
-        /** Own devices to choose from for "Senden" (the selection as a picture, see [sendSelection]). */
-        var sendChoice by mutableStateOf<Pair<ByteArray, List<uniffi.n0te_ffi.FfiDevice>>?>(null)
-
         /**
-         * "Senden": the selection as a picture onto another device's clipboard, through n0te-sync
-         * (Windows and Linux alike): one own device online → straight there; several → choose;
-         * none → n0bridge's way to the laptop as before.
+         * "Senden an": the selection as a picture onto another device's clipboard, through n0te-sync
+         * (Windows and Linux alike), to the own device picked in the menu ([SendTargets]); [d] null
+         * (none online): n0bridge's way to the laptop as before.
          */
-        fun sendSelection() {
+        fun sendSelection(d: uniffi.n0te_ffi.FfiDevice?) {
+            menu = null
             view.selectionPng { png ->
                 png ?: return@selectionPng
-                val online = SyncHub.devices.filter { it.online }
-                when {
-                    online.size == 1 -> sendClip(png, online[0])
-                    online.size > 1 -> sendChoice = png to online
-                    else -> {
-                        val dir = File(cacheDir, "share").apply { mkdirs() }
-                        val f = File(dir, "n0te-auswahl.png")
-                        // Written on the I/O thread too.
-                        N0te.background({ f.writeBytes(png) }) { r -> if (r.isSuccess) offerToLaptop(f) else flash("Konnte das Bild nicht ablegen") }
-                    }
+                if (d != null) sendClip(png, d)
+                else {
+                    val dir = File(cacheDir, "share").apply { mkdirs() }
+                    val f = File(dir, "n0te-auswahl.png")
+                    // Written on the I/O thread too.
+                    N0te.background({ f.writeBytes(png) }) { r -> if (r.isSuccess) offerToLaptop(f) else flash("Konnte das Bild nicht ablegen") }
                 }
             }
         }
 
         fun sendClip(png: ByteArray, d: uniffi.n0te_ffi.FfiDevice) {
-            sendChoice = null
             val e = SyncHub.engine ?: return flash("Sync läuft nicht")
             N0te.background({ e.sendClip(d.id, png) }) { r ->
                 r.onSuccess { view.clearSelection(); flash("An ${d.name} gesendet · dort in der Zwischenablage") }
@@ -4088,21 +4081,12 @@ class NotebookActivity : ComponentActivity() {
             }
         }
 
-        /** "An welches Gerät?" — the own devices online, for [sendSelection]. */
+        /** Where "Senden an" sends: the own devices online (the picture lands in their clipboard), else the laptop through n0bridge. */
         @Composable
-        fun SendChoiceDialog() {
-            val (png, devices) = sendChoice ?: return
-            Dialog(onDismissRequest = { sendChoice = null }) {
-                N0teType {
-                    Column(Modifier.width(380.dp).panel().padding(22.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Caption("Senden")
-                        Heading("An welches Gerät?", 22.sp)
-                        Text("Das Bild landet dort in der Zwischenablage.", color = Ui.Muted, fontSize = 13.sp)
-                        devices.forEach { d -> MenuRow(d.name, null, { sendClip(png, d) }) }
-                        Row(Modifier.fillMaxWidth()) { Spacer(Modifier.weight(1f)); Btn("Abbrechen", BtnKind.QUIET) { sendChoice = null } }
-                    }
-                }
-            }
+        fun SendTargets() {
+            val online = SyncHub.devices.filter { it.online }
+            if (online.isEmpty()) MenuRow(Glyph.LAPTOP, "Laptop (über n0bridge)") { sendSelection(null) }
+            else online.forEach { d -> MenuRow(Glyph.LAPTOP, d.name) { sendSelection(d) } }
         }
 
         private fun offerToLaptop(f: File) {
@@ -4287,12 +4271,12 @@ class NotebookActivity : ComponentActivity() {
             }
             when (val m = menu) {
                 "add" -> Dropdown("add") { AddMenu() }
-                "export" -> ExportDialog()
+                "export" -> Dropdown("export") { ShareMenu() }
                 "pen" -> Dropdown("pen", width = 380.dp) { PenMenu() }
                 "instrument" -> Dropdown("instrument") { InstrumentMenu() }
                 "angle" -> Dropdown("angle") { AngleControls() }
-                "line" -> Dropdown("line", width = 280.dp) { LineMenu() }
-                "arrows" -> Dropdown("arrows", width = 264.dp) { ArrowMenu() }
+                "selmore" -> Dropdown("selmore") { SelMoreMenu() }
+                "selsend" -> Dropdown("selsend") { MenuSection("Senden an"); SendTargets() }
                 "zoom" -> Dropdown("zoom") { ZoomMenu() }
                 "present" -> Dropdown("present") { PresentMenu() }
                 "page" -> Dropdown("page") { PageMenu() }
@@ -4301,11 +4285,7 @@ class NotebookActivity : ComponentActivity() {
                 "live" -> Dropdown("live") { LiveMenu() }
                 "eraser" -> Dropdown("eraser") { EraserMenu() }
                 "tape" -> Dropdown("tape") { TapeMenu() }
-                "laser" -> Dropdown("laser") {
-                    Section("Laserpointer")
-                    LaserLookPicker(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) { view.invalidate() }
-                    Note("Deine anderen Geräte und Gäste sehen ihn so (ältere Versionen: rot).")
-                }
+                "laser" -> Dropdown("laser") { LaserLookPicker(Modifier.padding(vertical = 4.dp), compact = true) { view.invalidate() } }
                 "hold" -> Dropdown("hold", compact = true) { HoldMenu() }
                 "guests" -> Dropdown("guests") { GuestsMenu() }
                 "split" -> BesideDialog()
@@ -4432,54 +4412,61 @@ class NotebookActivity : ComponentActivity() {
             }
         }
 
+        /**
+         * "+" (0.53.0): the most used as icons (a page below, a picture, a PDF, a graph); the other
+         * pages and the paper for new pages in a smaller menu in its place ("Neue Seite"); then what
+         * can go onto the page — only what can work now (something to paste, a link copied).
+         */
         @Composable
         fun AddMenu() {
-            Column(Modifier.width(360.dp)) {
-                Section("Neue Seite")
-                Row(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Tile(Glyph.DOWN, "Darunter", Modifier.weight(1f)) { addPage("below") }
-                    if (Settings.sidePages) {
-                        Tile(Glyph.LEFT, "Links", Modifier.weight(1f)) { addPage("left") }
-                        Tile(Glyph.RIGHT, "Rechts", Modifier.weight(1f)) { addPage("right") }
-                    }
+            var sub by remember { mutableStateOf(false) }
+            if (sub) {
+                MenuBack("Neue Seite") { sub = false }
+                MenuRow(Glyph.DOWN, "Darunter") { addPage("below") }
+                if (Settings.sidePages) {
+                    MenuRow(Glyph.LEFT, "Links daneben") { addPage("left") }
+                    MenuRow(Glyph.RIGHT, "Rechts daneben") { addPage("right") }
                 }
-                // Other kinds of page, then things to put on a page.
-                val kinds = buildList<Triple<Glyph, String, () -> Unit>> {
-                    add(Triple(Glyph.TEXT, "Textseite") { addPage("text") })
-                    if (Settings.boards) add(Triple(Glyph.BOARD, "Board") { addPage("board") })
-                    if (Settings.groups) add(Triple(Glyph.GROUP, "Gruppe") { addPage("group") })
-                }
-                TileRows(kinds)
-                Section("Einfügen")
-                val clipImage = N0te.clip?.image != null
-                val sysImage = remember { clipHasImage() }
-                val sysText = remember { clipHasText() }
-                TileRows(buildList {
-                    add(Triple(Glyph.PICTURE, "Bild") { menu = null; pickFor = this@Pane; pickImage.launch("image/*") })
-                    add(Triple(Glyph.PDF, "PDF") { addPage("pdf") })
-                    if (!readOnly) add(Triple(Glyph.PLOT, "Graph") {
-                        menu = null
-                        view.startPlotBox { id, p -> startGraph(id, p, true) }
-                        flash("Koordinatensystem: ein Rechteck aufziehen (antippen: übliche Größe)")
-                    })
-                    if (N0te.snipping) add(Triple(Glyph.CUT, "Ausschnitt") { menu = null; afterSnip = { view.paste() }; flash("Der Ausschnitt wird noch aufgenommen · er kommt gleich") })
-                    else if (clipImage) add(Triple(Glyph.CUT, "Ausschnitt") { menu = null; view.paste() })
-                    else if (N0te.clip != null) add(Triple(Glyph.PASTE, "Einfügen") { menu = null; view.paste() })
-                    if (sysImage) add(Triple(Glyph.PASTE, "Zwischenabl.") { menu = null; pasteSystemImage() })
-                    // pkg2 Q: a web address copied: a link card.
-                    if (!sysImage && sysText && !readOnly) add(Triple(Glyph.LINK, "Link") { menu = null; pasteLink() })
-                    // A web page beside the notebook, at the search's page, the address bar ready.
-                    add(Triple(Glyph.GLOBE, "Browser") { startBrowser(this@Pane) })
-                    // A live web page as a page of the notebook (LivePages).
-                    if (!readOnly) add(Triple(Glyph.WEB_PAGE, "Webseite") { menu = null; webAsk = WebPageAsk("", uniffi.n0te_ffi.webDefaultFormat(), null) })
-                    // pkg2 V: a video page (an address or a file).
-                    if (!readOnly) add(Triple(Glyph.VIDEO, "Video") { menu = null; activate(this@Pane); ensurePlayer().asking = true })
-                })
-                Section("Papier für neue Seiten")
-                Row(Modifier.padding(horizontal = 14.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MenuRow(Glyph.TEXT, "Textseite") { addPage("text") }
+                if (Settings.boards) MenuRow(Glyph.BOARD, "Board") { addPage("board") }
+                if (Settings.groups) MenuRow(Glyph.GROUP, "Gruppe") { addPage("group") }
+                MenuLine()
+                MenuSection("Papier für neue Seiten")
+                // Five 52 dp papers in the 264 dp menu.
+                Row(Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                     PAPERS.forEach { (b, label) -> PaperChoice(b, label, newPaper == b) { newPaper = b } }
                 }
+                return
             }
+            MenuIconRow(buildList {
+                add(MenuIcon(Glyph.PAGE_ADD, "Seite") { addPage("below") })
+                add(MenuIcon(Glyph.PICTURE, "Bild") { menu = null; pickFor = this@Pane; pickImage.launch("image/*") })
+                add(MenuIcon(Glyph.PDF, "PDF") { addPage("pdf") })
+                if (!readOnly) add(MenuIcon(Glyph.PLOT, "Graph") {
+                    menu = null
+                    view.startPlotBox { id, p -> startGraph(id, p, true) }
+                    flash("Koordinatensystem: ein Rechteck aufziehen (antippen: übliche Größe)")
+                })
+            })
+            MenuLine()
+            MenuSub(Glyph.PAGE, "Neue Seite", note = "Darunter") { sub = true }
+            val clipImage = N0te.clip?.image != null
+            val sysImage = remember { clipHasImage() }
+            val sysText = remember { clipHasText() }
+            // A cut-out (being taken, or on n0te's clipboard).
+            if (N0te.snipping) MenuRow(Glyph.CROP, "Ausschnitt") { menu = null; afterSnip = { view.paste() }; flash("Der Ausschnitt wird noch aufgenommen · er kommt gleich") }
+            else if (clipImage) MenuRow(Glyph.CROP, "Ausschnitt") { menu = null; view.paste() }
+            // What was copied in n0te, else a picture copied elsewhere.
+            if (N0te.clip != null && !clipImage) MenuRow(Glyph.PASTE, "Einfügen") { menu = null; view.paste() }
+            else if (sysImage) MenuRow(Glyph.PASTE, "Einfügen") { menu = null; pasteSystemImage() }
+            // pkg2 Q: a web address copied: a link card.
+            if (!sysImage && sysText && !readOnly) MenuRow(Glyph.LINK, "Link") { menu = null; pasteLink() }
+            // A live web page as a page of the notebook (LivePages).
+            if (!readOnly) MenuRow(Glyph.WEB_PAGE, "Webseite") { menu = null; webAsk = WebPageAsk("", uniffi.n0te_ffi.webDefaultFormat(), null) }
+            // pkg2 V: a video page (an address or a file).
+            if (!readOnly) MenuRow(Glyph.VIDEO, "Video") { menu = null; activate(this@Pane); ensurePlayer().asking = true }
+            // A web page beside the notebook, at the search's page, the address bar ready.
+            MenuRow(Glyph.GLOBE, "Browser") { startBrowser(this@Pane) }
         }
 
         @Composable
@@ -4510,129 +4497,65 @@ class NotebookActivity : ComponentActivity() {
         }
 
         /**
-         * Export and share as a dialog: the PDF's scope as tiles (whole notebook, this page, a
-         * selection), then where it goes; the notebook itself to the laptop; guests.
+         * Teilen & Exportieren (0.53.0: a small menu at the share button, no more dialog): the PDF
+         * of everything, of this page or of pages picked (with their preview) as icons, to the
+         * laptop when one is online; guests, presenting; the notebook's file and the PDF's
+         * options a step further in; the sources.
          */
         @Composable
-        fun ExportDialog() {
-            var scope by remember { mutableStateOf("all") }
-            fun go(toLaptop: Boolean) {
-                when (scope) {
-                    "all" -> exportPdf(all = true, toLaptop = toLaptop)
-                    "page" -> exportPdf(all = false, toLaptop = toLaptop)
-                    else -> { menu = null; model?.allRows { pagePicker = it } }
-                }
+        fun ShareMenu() {
+            var sub by remember { mutableStateOf<String?>(null) }
+            var sidesAtEnd by remember { mutableStateOf(Settings.exportSidesAtEnd) }
+            // pkg2 V: videos in the PDF (only in a notebook that has videos).
+            androidx.compose.runtime.LaunchedEffect(Unit) {
+                val nb = model?.nb ?: return@LaunchedEffect
+                N0te.background({ nb.videos().isNotEmpty() to nb.videoAttachBytes(null).toLong() }) { r -> r.getOrNull()?.let { (has, bytes) -> hasVideos = has; attachBytes = bytes } }
             }
-            androidx.compose.ui.window.Dialog(onDismissRequest = { menu = null }) {
-                N0teType {
-                    // (Scrolls in a low window: another app beside or below it.)
-                    Column(Modifier.width(600.dp).panel().verticalScroll(androidx.compose.foundation.rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Heading("Exportieren & teilen", 22.sp)
-                            Spacer(Modifier.weight(1f))
-                            Btn("Schließen", BtnKind.QUIET) { menu = null }
-                        }
-                        Caption("Als PDF")
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            ScopeTile("Ganzes Notizbuch", "$pageCount Seiten mit Seitenblättern", scope == "all", Modifier.weight(1f)) { scope = "all" }
-                            ScopeTile("Diese Seite", if (currentPage > 0) "Seite $currentPage und ihre Seitenblätter" else "Mit Seitenblättern", scope == "page", Modifier.weight(1f)) { scope = "page" }
-                            ScopeTile("Auswahl …", "Bestimmte Seiten wählen", scope == "pick", Modifier.weight(1f)) { scope = "pick" }
-                        }
-                        // Where side pages go in the PDF (remembered).
-                        var sidesAtEnd by remember { mutableStateOf(Settings.exportSidesAtEnd) }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Seitenblätter", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                            SmallChoice("Direkt nach ihrer Seite", !sidesAtEnd) { sidesAtEnd = false; Settings.set("export_sides_at_end", false) }
-                            SmallChoice("Am Ende", sidesAtEnd) { sidesAtEnd = true; Settings.set("export_sides_at_end", true) }
-                        }
-                        // pkg2 V: videos in the PDF (only in a notebook that has videos).
-                        androidx.compose.runtime.LaunchedEffect(Unit) {
-                            val nb = model?.nb ?: return@LaunchedEffect
-                            N0te.background({ nb.videos().isNotEmpty() to nb.videoAttachBytes(null).toLong() }) { r -> r.getOrNull()?.let { (has, bytes) -> hasVideos = has; attachBytes = bytes } }
-                        }
-                        if (hasVideos) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("Videos", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                                SmallChoice("Standbild + Link", videoExport == 0) { videoExport = 0 }
-                                SmallChoice("+ Video als Anhang", videoExport == 1, enabled = attachBytes > 0) { videoExport = 1 }
-                                SmallChoice("+ In Acrobat abspielbar", videoExport == 2, enabled = attachBytes > 0) { videoExport = 2 }
-                            }
-                            val mb = attachBytes / 1_000_000
-                            Text(when {
-                                attachBytes <= 0L -> "Anhängen geht nur bei Videos, die als Datei im Notizbuch sind."
-                                videoExport >= 1 && mb >= 50 -> "Achtung: das PDF wird etwa $mb MB größer."
-                                videoExport == 2 -> "Abspielen im PDF kann nur Adobe Acrobat; andere Programme zeigen das Standbild und den Link, die Datei liegt als Anhang bei."
-                                videoExport == 1 -> "Die Videodateien liegen dem PDF bei (etwa $mb MB)."
-                                else -> "Videos kommen als Standbild ins PDF, Zeitmarken als Links zur Stelle im Video."
-                            }, color = Ui.Muted, fontSize = 12.sp, lineHeight = 16.sp)
-                        }
-                        // What the PDF will hold, before it is shared: its pages in their order, how many, formats.
-                        if (scope == "pick") Text("Unter „Seiten wählen …“ die Seiten antippen; die Vorschau dort zeigt, was ins PDF kommt.", color = Ui.Muted, fontSize = 12.sp)
-                        else ExportPreview(scope == "all", sidesAtEnd)
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-                            // Only worth saying where the screen is dark.
-                            Text(if (Ui.theme.dark) "Die Seiten bleiben weiß." else "", color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.weight(1f))
-                            Btn("An den Laptop") { go(toLaptop = true) }
-                            Btn(if (scope == "pick") "Seiten wählen …" else "PDF teilen …", BtnKind.PRIMARY) { go(toLaptop = false) }
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Caption("Als Notizbuch")
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("An den Laptop schicken", color = Ui.Chalk, fontSize = 15.sp)
-                                Text("Als .n0te-Datei, zum Öffnen in n0te. Mit Sync nicht nötig.", color = Ui.Muted, fontSize = 12.sp)
-                            }
-                            Btn("Senden") { sendNotebookToLaptop() }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Als .n0te exportieren", color = Ui.Chalk, fontSize = 15.sp)
-                                Text("Eine Datei zum Sichern oder Weitergeben; n0te öffnet sie mit „Importieren“", color = Ui.Muted, fontSize = 12.sp)
-                            }
-                            Btn("Teilen …") { shareNotebookFile() }
-                            Spacer(Modifier.width(8.dp))
-                            Btn("Speichern …") { exportNotebookFile() }
-                        }
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Gäste einladen", color = Ui.Chalk, fontSize = 15.sp)
-                                Text("Ein Link, direkt von diesem Gerät, ohne Server", color = Ui.Muted, fontSize = 12.sp)
-                            }
-                            Btn("Gäste …") { menu = null; guestsOpen = true }
-                        }
-                        // pkg2 Q
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Quellen", color = Ui.Chalk, fontSize = 15.sp)
-                                Text("Woher Bilder, Zitate, Links und Seiten aus dem Web stammen", color = Ui.Muted, fontSize = 12.sp)
-                            }
-                            Btn("Quellen …") { menu = null; model?.sources { quellen = it } }
-                        }
+            val laptop = SyncHub.laptop?.takeIf { it.online } != null
+            @Composable fun Picked(title: String, on: Boolean, enabled: Boolean = true, note: String? = null, pick: () -> Unit) =
+                MenuRow(null, title, enabled, trailing = { Row(verticalAlignment = Alignment.CenterVertically) { if (note != null) MenuNote(note); if (on) Box(Modifier.padding(start = 8.dp)) { GlyphIcon(Glyph.CHECK, Ui.Red, 16.dp) } } }, onClick = pick)
+            when (sub) {
+                "file" -> {
+                    MenuBack(".n0te-Datei") { sub = null }
+                    MenuRow(Glyph.SHARE, "Teilen …") { shareNotebookFile() }
+                    MenuRow(Glyph.DOWN, "Speichern …") { exportNotebookFile() }
+                    if (laptop) MenuRow(Glyph.LAPTOP, "An den Laptop schicken") { sendNotebookToLaptop() }
+                }
+                "pdf" -> {
+                    MenuBack("PDF-Optionen") { sub = null }
+                    MenuSection("Seitenblätter")
+                    Picked("Direkt nach ihrer Seite", !sidesAtEnd) { sidesAtEnd = false; Settings.set("export_sides_at_end", false) }
+                    Picked("Am Ende", sidesAtEnd) { sidesAtEnd = true; Settings.set("export_sides_at_end", true) }
+                    if (hasVideos) {
+                        MenuSection("Videos")
+                        Picked("Standbild + Link", videoExport == 0) { videoExport = 0 }
+                        // How much bigger the PDF gets (a big video, a big PDF).
+                        val mb = if (attachBytes > 0) "${(attachBytes + 999_999) / 1_000_000} MB" else null
+                        Picked("+ Video als Anhang", videoExport == 1, enabled = attachBytes > 0, note = mb) { videoExport = 1 }
+                        Picked("+ In Acrobat abspielbar", videoExport == 2, enabled = attachBytes > 0) { videoExport = 2 }
                     }
                 }
-            }
-        }
-
-        /** The export's preview: how many pages, their formats, the pages in the PDF's order (side pages "3 L1"). */
-        @Composable
-        fun ExportPreview(all: Boolean, sidesAtEnd: Boolean) {
-            val m = model ?: return
-            // The pages in the PDF's order and every page's format and place (also in folded groups).
-            var shown by remember { mutableStateOf<Pair<List<String>, PageFacts>?>(null) }
-            androidx.compose.runtime.LaunchedEffect(all, sidesAtEnd) {
-                val sel = if (all) null else view.currentSheet()?.let { cur -> m.placed.filter { it.mainNode == cur.node }.map { it.sheetId } } ?: emptyList()
-                shown = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { m.nb.exportList(sel, sidesAtEnd) to pageFacts(m.nb.outline(true)) }.getOrNull() }
-            }
-            androidx.compose.runtime.DisposableEffect(Unit) { onDispose { dropPreviewPictures() } }
-            val (list, facts) = shown ?: return
-            PdfPreview(list, facts)
-        }
-
-        @Composable
-        fun ScopeTile(title: String, sub: String, on: Boolean, modifier: Modifier, onClick: () -> Unit) {
-            Column(modifier.option(on).clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(title, color = Ui.Chalk, fontSize = 15.sp, fontFamily = Voice.titleFont, fontWeight = FontWeight.Medium)
-                Text(sub, color = Ui.Muted, fontSize = 12.sp, lineHeight = 15.sp)
+                else -> {
+                    MenuIconRow(listOfNotNull(
+                        MenuIcon(Glyph.PDF, "Ganzes PDF") { exportPdf(all = true) },
+                        MenuIcon(Glyph.PAGE, "Diese Seite") { exportPdf(all = false) },
+                        MenuIcon(Glyph.GRID, "Auswählen") { menu = null; model?.allRows { pagePicker = it } },
+                        if (laptop) MenuIcon(Glyph.LAPTOP, "An Laptop") { exportPdf(all = true, toLaptop = true) } else null,
+                    ))
+                    MenuLine()
+                    // Not in someone else's notebook: only its owner invites.
+                    if (SyncHub.joinedRole(nbId) == null) {
+                        val here = SyncHub.guests.count { it.notebook == nbId }
+                        MenuRow(Glyph.SHARE, "Gäste einladen", trailing = { if (here > 0) MenuNote("$here da") }) { menu = null; guestsOpen = true }
+                    }
+                    MenuRow(Glyph.PLAY, "Präsentieren") { startSlides(true) }
+                    MenuLine()
+                    MenuSub(Glyph.BOOK, ".n0te-Datei") { sub = "file" }
+                    val note = listOfNotNull(if (sidesAtEnd) "Am Ende" else null, if (hasVideos && videoExport == 1) "Anhang" else if (hasVideos && videoExport == 2) "Acrobat" else null)
+                    MenuSub(Glyph.PDF, "PDF-Optionen", note.joinToString(" · ").ifEmpty { null }) { sub = "pdf" }
+                    // pkg2 Q
+                    MenuRow(Glyph.LINK, "Quellen") { menu = null; model?.sources { quellen = it } }
+                }
             }
         }
 
@@ -4721,19 +4644,19 @@ class NotebookActivity : ComponentActivity() {
         @Composable
         fun StrokePreview(t: PenType, color: Int, width: Float, modifier: Modifier) = PenSample(t, color, width, modifier, t.inkAlpha())
 
+        /** Width [i] (264 dp, 0.53.0): its line as the pen (or the marker) draws it, and the slider. */
         @Composable
         fun WidthMenu(i: Int) {
             var w by remember { mutableStateOf(Tools.widths[i]) }
-            Section("Strichstärke ${i + 1}" + if (Tools.markerShown) " · Marker" else "")
-            val sampleAt = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().height(44.dp)
+            MenuSection("Strichstärke ${i + 1}" + if (Tools.markerShown) " · Marker" else "")
+            val sampleAt = Modifier.padding(horizontal = 14.dp, vertical = 6.dp).fillMaxWidth().height(44.dp)
             // The marker's width as the marker draws it (wide, see-through).
             if (Tools.markerShown) PenSample(PenType.BALLPOINT, Tools.inks[colorIdx], w * 5f / PenType.BALLPOINT.widthMul, sampleAt, Ui.HIGHLIGHT_ALPHA)
             else StrokePreview(Tools.pen, Tools.inks[colorIdx], w, sampleAt)
-            Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                // Logarithmic (core pens::width_to_slider): the thin widths get as much room as the thick ones.
-                val span = kotlin.math.ln(Tools.MAX_W / Tools.MIN_W)
-                N0Slider(kotlin.math.ln(w / Tools.MIN_W) / span, { t -> val v = (Tools.MIN_W * kotlin.math.exp(t * span)).coerceIn(Tools.MIN_W, Tools.MAX_W); w = v; Tools.setWidth(i, v); widthIdx = i; applyTools(); tick++ }, 0f..1f, Modifier.weight(1f))
-                Text(penMm(w), color = Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.metaFont, modifier = Modifier.width(72.dp).padding(start = 10.dp))
+            // Logarithmic (core pens::width_to_slider): the thin widths get as much room as the thick ones.
+            val span = kotlin.math.ln(Tools.MAX_W / Tools.MIN_W)
+            MenuSlider("", kotlin.math.ln(w / Tools.MIN_W) / span, 0f..1f, penMm(w)) { t ->
+                val v = (Tools.MIN_W * kotlin.math.exp(t * span)).coerceIn(Tools.MIN_W, Tools.MAX_W); w = v; Tools.setWidth(i, v); widthIdx = i; applyTools(); tick++
             }
         }
 
@@ -4975,69 +4898,52 @@ class NotebookActivity : ComponentActivity() {
         }
 
         /**
-         * The selection's line: the four lines drawn, the selection's ticked; only pen strokes and
-         * fills change (a pencil or a marker draws solid), and it says how many did.
+         * The selection's line (in "Mehr", 0.53.0): the four lines drawn, the selection's ticked;
+         * only pen strokes and fills change (a pencil or a marker draws solid), and it says how many
+         * did. The menu stays open and ticks the line picked at once.
          */
         @Composable
-        fun LineMenu() {
+        fun LineChoices() {
             val info = remember(selection) { view.selectionLine() }
-            // The menu stays open and ticks the line picked at once (closed, the pick only showed
-            // when it was opened again; the strokes change in the background).
             var picked by remember(selection) { mutableStateOf<Int?>(null) }
-            Column(Modifier.width(280.dp)) {
-                Section("Linie")
-                if (info.dashable == 0) {
-                    Text("Bleistift und Marker zeichnen nur durchgezogen; Linien gibt es für Stift-Striche und Füllungen.", color = Ui.Muted, fontSize = 12.sp, lineHeight = 16.sp,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-                    return@Column
-                }
-                LineStyle.NAMES.forEachIndexed { d, label ->
-                    Row(Modifier.fillMaxWidth().clickable {
-                        val n = view.setSelectionDash(d)
-                        picked = d
-                        flash(when {
-                            n == 0 -> "Schon ${LineStyle.DONE[d]}"
-                            info.others > 0 -> "${if (n == 1) "1 Strich" else "$n Striche"} ${LineStyle.DONE[d]} · Bleistift und Marker bleiben durchgezogen"
-                            else -> "${if (n == 1) "1 Strich" else "$n Striche"} ${LineStyle.DONE[d]}"
-                        })
-                    }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        DashSample(d, Modifier.width(56.dp).height(14.dp))
-                        Text(label, color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(start = 14.dp))
-                        if ((picked ?: info.dash) == d) GlyphIcon(Glyph.CHECK, Ui.Red, 18.dp)
-                    }
-                }
-                if (info.others > 0) {
-                    MenuDivider()
-                    Text(if (info.others == 1) "1 Strich aus Bleistift oder Marker bleibt durchgezogen" else "${info.others} Striche aus Bleistift oder Marker bleiben durchgezogen",
-                        color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            LineStyle.NAMES.forEachIndexed { d, label ->
+                Row(Modifier.fillMaxWidth().height(CompactMenu.ROW).clickable {
+                    val n = view.setSelectionDash(d)
+                    picked = d
+                    flash(when {
+                        n == 0 -> "Schon ${LineStyle.DONE[d]}"
+                        info.others > 0 -> "${if (n == 1) "1 Strich" else "$n Striche"} ${LineStyle.DONE[d]} · Bleistift und Marker bleiben durchgezogen"
+                        else -> "${if (n == 1) "1 Strich" else "$n Striche"} ${LineStyle.DONE[d]}"
+                    })
+                }.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    DashSample(d, Modifier.width(44.dp).height(14.dp))
+                    Text(label, color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, modifier = Modifier.weight(1f).padding(start = 12.dp))
+                    if ((picked ?: info.dash) == d) GlyphIcon(Glyph.CHECK, Ui.Red, 18.dp)
                 }
             }
         }
 
-        /** Arrowheads for the selected lines: each choice with a picture of it. */
+        /** Arrowheads for the selected lines (in "Mehr"): each choice with a picture of it. */
         @Composable
-        fun ArrowMenu() {
-            Column(Modifier.width(260.dp)) {
-                Section("Pfeilspitzen")
-                listOf("Keine" to 0, "Am Ende" to 1, "Am Anfang" to 2, "An beiden Enden" to 3).forEach { (label, mode) ->
-                    Row(Modifier.fillMaxWidth().clickable {
-                        val n = view.setSelectionArrows(mode)
-                        menu = null
-                        flash(if (n == 0) "Keine Linie ausgewählt" else if (mode == 0) "Pfeilspitzen entfernt" else if (n == 1) "1 Pfeil" else "$n Pfeile")
-                    }.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        val c = Ui.Chalk
-                        androidx.compose.foundation.Canvas(Modifier.width(56.dp).height(16.dp)) {
-                            val y = size.height / 2; val w = 2.dp.toPx(); val h = 5.dp.toPx()
-                            drawLine(c, androidx.compose.ui.geometry.Offset(h, y), androidx.compose.ui.geometry.Offset(size.width - h, y), w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
-                            fun head(x: Float, dir: Float) {
-                                drawLine(c, androidx.compose.ui.geometry.Offset(x, y), androidx.compose.ui.geometry.Offset(x - dir * h * 1.4f, y - h), w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
-                                drawLine(c, androidx.compose.ui.geometry.Offset(x, y), androidx.compose.ui.geometry.Offset(x - dir * h * 1.4f, y + h), w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
-                            }
-                            if (mode == 1 || mode == 3) head(size.width - h, 1f)
-                            if (mode == 2 || mode == 3) head(h, -1f)
+        fun ArrowChoices() {
+            listOf("Keine" to 0, "Am Ende" to 1, "Am Anfang" to 2, "An beiden Enden" to 3).forEach { (label, mode) ->
+                Row(Modifier.fillMaxWidth().height(CompactMenu.ROW).clickable {
+                    val n = view.setSelectionArrows(mode)
+                    menu = null
+                    flash(if (n == 0) "Keine Linie ausgewählt" else if (mode == 0) "Pfeilspitzen entfernt" else if (n == 1) "1 Pfeil" else "$n Pfeile")
+                }.padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val c = Ui.Chalk
+                    androidx.compose.foundation.Canvas(Modifier.width(44.dp).height(16.dp)) {
+                        val y = size.height / 2; val w = 2.dp.toPx(); val h = 5.dp.toPx()
+                        drawLine(c, androidx.compose.ui.geometry.Offset(h, y), androidx.compose.ui.geometry.Offset(size.width - h, y), w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                        fun head(x: Float, dir: Float) {
+                            drawLine(c, androidx.compose.ui.geometry.Offset(x, y), androidx.compose.ui.geometry.Offset(x - dir * h * 1.4f, y - h), w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
+                            drawLine(c, androidx.compose.ui.geometry.Offset(x, y), androidx.compose.ui.geometry.Offset(x - dir * h * 1.4f, y + h), w, cap = androidx.compose.ui.graphics.StrokeCap.Round)
                         }
-                        Text(label, color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.padding(start = 14.dp))
+                        if (mode == 1 || mode == 3) head(size.width - h, 1f)
+                        if (mode == 2 || mode == 3) head(h, -1f)
                     }
+                    Text(label, color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, modifier = Modifier.padding(start = 12.dp))
                 }
             }
         }
@@ -5169,11 +5075,8 @@ class NotebookActivity : ComponentActivity() {
                 androidx.compose.animation.AnimatedContent(targetState = mode, transitionSpec = { slideDir(selectDir) }, label = "select") { m ->
                     val tint = if (selected) Ui.Black else Ui.Chalk
                     when (m) {
-                        "rect" -> androidx.compose.foundation.Canvas(Modifier.size(20.dp)) {
-                            drawRect(tint, topLeft = androidx.compose.ui.geometry.Offset(2.dp.toPx(), 3.dp.toPx()), size = androidx.compose.ui.geometry.Size(16.dp.toPx(), 14.dp.toPx()),
-                                style = androidx.compose.ui.graphics.drawscope.Stroke(1.7.dp.toPx(), pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(4.dp.toPx(), 2.5.dp.toPx()))))
-                        }
-                        "snip" -> GlyphIcon(Glyph.CUT, tint)
+                        "rect" -> GlyphIcon(Glyph.RECT_SELECT, tint)
+                        "snip" -> GlyphIcon(Glyph.CROP, tint)
                         "space" -> GlyphIcon(Glyph.SPACE, tint)
                         else -> GlyphIcon(Glyph.LASSO, tint)
                     }
@@ -5181,20 +5084,20 @@ class NotebookActivity : ComponentActivity() {
             }
         }
 
+        /** How the selection tool selects (0.53.0): the three ways ticked; "Platz einfügen" below a line. */
         @Composable
         fun SelectMenu() {
-            Section("Auswahl")
-            listOf(
-                Triple("free", "Lasso", "Frei um Striche und Bilder ziehen"),
-                Triple("rect", "Rechteck", "Ein Rechteck aufziehen"),
-                Triple("snip", "Ausschnitt", "Bereich aufziehen: wird in voller Auflösung kopiert (auch PDF), dann überall einfügen"),
-                Triple("space", "Platz einfügen", "Nach unten ziehen: alles darunter rückt nach, die Seite wird länger (auch ein PDF teilt sich). Zur Seite: alles rechts davon rückt nach, die Seite wird breiter. Zurück nimmt Platz weg"),
-            ).forEach { (m, t, sub) ->
-                Item(when (m) { "snip" -> Glyph.CUT; "rect" -> Glyph.PAGE; "space" -> Glyph.SPACE; else -> Glyph.LASSO }, t, sub, trailing = if (Settings.selectMode == m) "✓" else null) {
-                    selectDir = if (SELECT_MODES.indexOf(m) >= SELECT_MODES.indexOf(selectMode)) 1 else -1
-                    selectMode = m; Settings.set("select_mode", m); tool = NotebookView.Tool.LASSO; applyTools(); menu = null; tick++
-                }
+            fun pick(m: String) {
+                selectDir = if (SELECT_MODES.indexOf(m) >= SELECT_MODES.indexOf(selectMode)) 1 else -1
+                selectMode = m; Settings.set("select_mode", m); tool = NotebookView.Tool.LASSO; applyTools(); menu = null; tick++
             }
+            val ticked: @Composable () -> Unit = { GlyphIcon(Glyph.CHECK, Ui.Red, 18.dp) }
+            @Composable fun Way(m: String, g: Glyph, title: String) = MenuRow(g, title, trailing = ticked.takeIf { Settings.selectMode == m }) { pick(m) }
+            Way("free", Glyph.LASSO, "Lasso")
+            Way("rect", Glyph.RECT_SELECT, "Rechteck")
+            Way("snip", Glyph.CROP, "Ausschnitt")
+            MenuLine()
+            Way("space", Glyph.SPACE, "Platz einfügen")
         }
 
         fun switchPalette(d: Int) {
@@ -5680,7 +5583,12 @@ class NotebookActivity : ComponentActivity() {
                 "marker" -> IconBtn(Glyph.MARKER, selected = tool == NotebookView.Tool.MARKER) { tool = NotebookView.Tool.MARKER; applyTools() }
                 // Masking tape: tap selects it (tap again or hold: open or cover all, take this page's off).
                 "tape" -> IconBtn(Glyph.TAPE, selected = tool == NotebookView.Tool.TAPE, key = "tape", onLongClick = { menu = "tape" }) {
-                    if (tool == NotebookView.Tool.TAPE) menu = "tape" else { tool = NotebookView.Tool.TAPE; applyTools(); flash("Abdeckband: ziehen legt ein Band, antippen deckt auf") }
+                    if (tool == NotebookView.Tool.TAPE) menu = "tape" else {
+                        tool = NotebookView.Tool.TAPE; applyTools()
+                        // 0.53.0: the whole explanation once (it was a paragraph in the tape's menu).
+                        if (Settings.tapeHintSeen) flash("Abdeckband: ziehen legt ein Band, antippen deckt auf")
+                        else { Settings.set("tape_hint_seen", true); flash("Abdeckband: ziehen legt ein Band in Farbe und Breite des Stifts, antippen deckt auf und wieder ab (auch mit dem Finger). Aufgedeckt bleibt nur bis zum Schließen.") }
+                    }
                 }
                 "eraser" -> EraserBtn()
                 "select" -> SelectBtn()
@@ -5953,7 +5861,7 @@ class NotebookActivity : ComponentActivity() {
                 if (!readOnly) Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(1.dp).background(Ui.Border))
                 if (!readOnly && picking != null) PickBar()
                 else if (!readOnly) Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 10.dp, top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    FootBtn(Glyph.CHECK, "Auswählen") { picking = emptySet(); pickDelete = false; pickMove = false; held = null }
+                    FootBtn(Glyph.CHECK, "Auswählen") { picking = emptySet(); pickDelete = false; pickMove = false; pickTurn = false; held = null }
                     FootBtn(Glyph.PLUS, "Seite") { addPage("below") }
                     FootBtn(Glyph.GROUP, "Gruppe") { addPage("group") }
                     Spacer(Modifier.weight(1f))
@@ -6004,33 +5912,40 @@ class NotebookActivity : ComponentActivity() {
         }
 
         /**
-         * The outline picking pages: turn them, move them (to the start, the end or into a group),
-         * delete them; each one step of the undo timeline. "Alle" picks every page.
+         * The outline picking pages: turn them (right or left), move them (to the start, the end or
+         * into a group), delete them; each one step of the undo timeline. "Alle" picks every page.
+         * 0.53.0: one wording, a word with every glyph.
          */
         @Composable
         fun PickBar() {
             val picked = picking ?: return
             val pages = rows.filterIsInstance<FfiOutlineRow.Sheet>()
             val chosen = pages.filter { it.node in picked }.map { it.node }
-            fun done() { picking = null; pickDelete = false; pickMove = false }
+            fun done() { picking = null; pickDelete = false; pickMove = false; pickTurn = false }
             Text(if (chosen.isEmpty()) "Seiten antippen zum Auswählen" else if (chosen.size == 1) "1 Seite ausgewählt" else "${chosen.size} Seiten ausgewählt",
                 color = Ui.Muted, fontSize = 11.5.sp, modifier = Modifier.padding(start = 16.dp, top = 8.dp))
             @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
             androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(start = 12.dp, end = 10.dp, top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 FootBtn(Glyph.CHECK, if (chosen.size == pages.size) "Keine" else "Alle") { picking = if (chosen.size == pages.size) emptySet() else pages.map { it.node }.toSet(); pickDelete = false }
                 if (chosen.isNotEmpty()) {
-                    FootBtn(Glyph.RELOAD, "Drehen ↻") { turnPages(chosen, 1) }
-                    FootBtn(Glyph.UNDO, "↺") { turnPages(chosen, -1) }
-                    FootBtn(Glyph.DOWN, "Verschieben") { pickMove = !pickMove; pickDelete = false }
+                    FootBtn(Glyph.RELOAD, "Drehen") { pickTurn = !pickTurn; pickMove = false; pickDelete = false }
+                    FootBtn(Glyph.SWAP, "Verschieben") { pickMove = !pickMove; pickTurn = false; pickDelete = false }
                     FootBtn(Glyph.TRASH, if (pickDelete) "Wirklich löschen?" else "Löschen") {
                         when {
                             chosen.size >= pages.size -> flash("Die letzte Seite eines Notizbuchs bleibt: nicht alle löschen")
-                            !pickDelete -> pickDelete = true
+                            !pickDelete -> { pickDelete = true; pickMove = false; pickTurn = false }
                             else -> model?.deleteNodes(chosen) { n -> flash(if (n == 1) "1 Seite gelöscht · Rückgängig mit ↶" else "$n Seiten gelöscht · Rückgängig mit ↶"); done() }
                         }
                     }
                 }
                 FootBtn(Glyph.CLOSE, "Fertig") { done() }
+            }
+            if (pickTurn && chosen.isNotEmpty()) {
+                @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+                androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(start = 12.dp, end = 10.dp, top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FootBtn(Glyph.RELOAD, "Nach rechts drehen") { turnPages(chosen, 1) }
+                    FootBtn(Glyph.UNDO, "Nach links drehen") { turnPages(chosen, -1) }
+                }
             }
             if (pickMove && chosen.isNotEmpty()) Column(Modifier.padding(start = 12.dp, end = 10.dp, top = 6.dp)) {
                 val groups = rows.filterIsInstance<FfiOutlineRow.Group>()
@@ -6236,7 +6151,9 @@ class NotebookActivity : ComponentActivity() {
                                     Text(pageName(r).let { if (it == "Seite") "Seite $n" else it }, color = if (here) Ui.Chalk else Ui.Chalk.copy(alpha = 0.85f), fontSize = 12.5.sp,
                                         fontWeight = if (here) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 6.dp, start = 2.dp))
                                 }
-                                if (picMenu == r.node) PageMenu(r) { picMenu = null }
+                                if (picMenu == r.node) RowMenu({ picMenu = null }) {
+                                    PageMenuBody(outlineRef(r, n), outline = true, readOnly = readOnly, host = pageHost, rename = { nd, old -> renaming = nd to old }, close = { picMenu = null })
+                                }
                             }
                         }
                     }
@@ -6246,23 +6163,6 @@ class NotebookActivity : ComponentActivity() {
                 val i = rows.indexOfFirst { it is FfiOutlineRow.Sheet && model?.numberOf(it.node) == currentPage }
                 // The closing lines are items too: by row index alone it landed too early.
                 if (i > 0) grid.scrollToItem(OutlineDrop.gridIndex(rows, i))
-            }
-        }
-
-        /** A page's menu in the pictures (held): rename, mark, delete. */
-        @Composable
-        fun PageMenu(r: FfiOutlineRow.Sheet, close: () -> Unit) {
-            var sure by remember { mutableStateOf(false) }
-            androidx.compose.ui.window.Popup(alignment = Alignment.TopCenter, onDismissRequest = close, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
-                N0teType {
-                    Column(Modifier.width(200.dp).panel().padding(vertical = 6.dp)) {
-                        Item(Glyph.PEN, "Umbenennen") { close(); renaming = r.node to r.title }
-                        val marked = r.node in marks
-                        Item(Glyph.MARK, if (marked) "Nicht mehr merken" else "Merken") { close(); model?.setMarked(r.node, !marked) }
-                        Item(Glyph.SPLIT, "Daneben öffnen") { close(); openBeside(this@Pane, nbId, r.sheetId) }
-                        Item(Glyph.TRASH, if (sure) "Wirklich löschen?" else "Löschen") { if (sure) { close(); deleteWithUndo(r.node, "Seite") } else sure = true }
-                    }
-                }
             }
         }
 
@@ -6818,31 +6718,18 @@ class NotebookActivity : ComponentActivity() {
                         }
                     }
                 }
-                if (isHeld && inlineRename != node) QuickActions(r, title)
+                // Held and let go without moving it: its menu at the row, the same as the page chip's (PageMenus.kt).
+                if (held == node && dragNode == null && inlineRename != node) RowMenu({ held = null }) {
+                    when (r) {
+                        is FfiOutlineRow.Sheet -> PageMenuBody(outlineRef(r, n), outline = true, readOnly = readOnly, host = pageHost, rename = { nd, _ -> inlineRename = nd }, close = { held = null })
+                        is FfiOutlineRow.Group -> GroupMenuBody(MenuGroup(r.node, r.title, r.count.toInt(), r.collapsed), pageHost, rename = { nd, _ -> inlineRename = nd }, close = { held = null })
+                    }
+                }
             }
         }
 
-        /** Rename / delete / more for the held outline row. */
-        @Composable
-        fun QuickActions(r: FfiOutlineRow, title: String) {
-            val node = nodeOf(r)
-            val group = r as? FfiOutlineRow.Group
-            @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-            androidx.compose.foundation.layout.FlowRow(Modifier.padding(start = (OUT_BASE - 6 + depthOf(r) * OUT_INDENT).dp, end = 10.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                QuickBtn(Glyph.PEN, "Umbenennen") { inlineRename = node }
-                if (r is FfiOutlineRow.Sheet) {
-                    val marked = node in marks
-                    QuickBtn(Glyph.MARK, if (marked) "Gemerkt" else "Merken") { held = null; model?.setMarked(node, !marked) }
-                    // Also: drag the page to the right (onto the other pane).
-                    QuickBtn(Glyph.SPLIT, "Daneben") { held = null; openBeside(this@Pane, nbId, r.sheetId) }
-                }
-                val sure = confirmDelete == node
-                QuickBtn(Glyph.TRASH, if (sure) (if (group != null) (if (group.count.toInt() == 1) "1 Seite löschen?" else "${group.count} Seiten löschen?") else "Sicher?") else "Löschen", danger = sure) {
-                    if (sure) { confirmDelete = null; held = null; deleteWithUndo(node, "Seite") } else confirmDelete = node
-                }
-                QuickBtn(Glyph.MENU, "Mehr") { held = null; renaming = node to title }
-            }
-        }
+        /** An outline row's page as its menu sees it. */
+        fun outlineRef(r: FfiOutlineRow.Sheet, n: Int) = MenuPage(r.node, r.sheetId, r.spec, n, "$n", 0, pageName(r))
 
         @Composable
         fun QuickBtn(g: Glyph, label: String, danger: Boolean = false, onClick: () -> Unit) {
@@ -6876,7 +6763,6 @@ class NotebookActivity : ComponentActivity() {
         @Composable
         fun SelectionBar(modifier: Modifier) {
             @Suppress("UNUSED_VARIABLE") val t = tick
-            SendChoiceDialog()
             Row(
                 // In a narrow pane it scrolls sideways (it was cut off at the pane's edge).
                 modifier.padding(horizontal = 10.dp).bar(24f).horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp),
@@ -6885,7 +6771,7 @@ class NotebookActivity : ComponentActivity() {
                 // A coordinate system: edit it, or away with it.
                 view.selectedPlot()?.let { (sheetId, plot) ->
                     LabeledBtn(Glyph.PLOT, "Bearbeiten") { startGraph(sheetId, plot, false) }
-                    LabeledBtn(Glyph.LAPTOP, "Senden") { sendSelection() }
+                    Box(Modifier.anchor("selsend")) { LabeledBtn(Glyph.SEND, "Senden") { menu = if (menu == "selsend") null else "selsend" } }
                     LabeledBtn(Glyph.TRASH, "Löschen") { view.deleteSelection() }
                     Divider()
                     IconBtn(Glyph.CHECK) { view.clearSelection() }
@@ -6899,72 +6785,74 @@ class NotebookActivity : ComponentActivity() {
                 LabeledBtn(Glyph.TRASH, "Löschen") { view.deleteSelection() }
                 // The selection's area as a picture: Bilder/n0te, then the share sheet.
                 LabeledBtn(Glyph.PICTURE, "Als Bild") { view.pictureOfSelection { bmp -> if (bmp == null) flash("Hier ist nichts für ein Bild") else savePicture({ SavePicture.png(bmp) }, "image/png") } }
-                LabeledBtn(Glyph.LAPTOP, "Senden") { sendSelection() }
-                LabeledBtn(Glyph.TEXT, "LaTeX") { recognizeSelection() }
-                // Handwriting → text: read line by line, edited in a dialog, a text box in its place.
-                selection?.takeIf { !it.multi }?.let { sel -> LabeledBtn(Glyph.HEADING, "In Text") { selectionToText(sel) } }
-                // Slanted lines of handwriting onto the level.
-                selection?.takeIf { !it.multi }?.let { sel ->
-                    LabeledBtn(Glyph.RULER, "Begradigen") {
-                        if (readOnly) flash("Nur lesen: hier wird nichts geändert")
-                        else model?.straighten(sel.sheetId, sel.ids) { n -> view.clearSelection(); flash(when (n) { 0 -> "Schon gerade"; 1 -> "1 Zeile gerade gerückt"; else -> "$n Zeilen gerade gerückt" }) }
-                    }
-                }
-                // pkg2 V: written while a video ran (or a chip, a still): to that place in the video.
-                selection?.takeIf { !it.multi }?.let { sel ->
-                    val at = androidx.compose.runtime.remember(sel) { runCatching { model?.sheets?.get(sel.sheetId)?.handle?.videoTimeOf(sel.ids.toList()) }.getOrNull() }
-                    if (at != null) LabeledBtn(Glyph.PLAY, "Zur Videostelle") { ensurePlayer().jump(nbId, at.video, at.t) }
-                }
-                // The line: a small menu with the four lines, the selection's ticked.
-                Box(Modifier.anchor("line")) { LabeledBtn(Glyph.PEN, "Linie") { menu = if (menu == "line") null else "line" } }
-                // Arrowheads for the selected lines: none, at the end, at the start, at both.
-                Box(Modifier.anchor("arrows")) { LabeledBtn(Glyph.ARROW_RIGHT, "Pfeil") { menu = if (menu == "arrows") null else "arrows" } }
-                // Handwriting next to a graph (f(x) = x², y = 2x + 1) goes into it as a new row.
-                val intoGraph = selection?.let { s -> !s.multi && nearestPlot(s.sheetId, android.graphics.RectF(s.bounds)) != null } == true
-                LabeledBtn(Glyph.PLOT, if (intoGraph) "In den Graphen" else "Graph") { graphFromSelection() }
-                selection?.takeIf { !it.multi }?.let { sel ->
-                    LabeledBtn(Glyph.HEADING, "Überschrift") {
-                        headingText = androidx.compose.ui.text.input.TextFieldValue("")
-                        headingOld = null
-                        headingFor = sel.sheetId to sel.ids
-                        // Already a heading: its words; else the recogniser's reading. Selected: typing replaces it.
-                        fun offer(t: String) { if (headingText.text.isEmpty()) headingText = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(0, t.length)) }
-                        model?.headingOf(sel.sheetId, sel.ids) { old ->
-                            if (old != null) { headingOld = old.id; offer(old.text) }
-                            else model?.readText(sel.sheetId, sel.ids) { t -> offer(t) }
-                        }
-                    }
-                }
+                Divider()
+                // 0.53.0: the rest (send, into text, LaTeX, heading, straighten, line, arrowheads,
+                // graph, video) in a small menu at the button: the bar fits without scrolling.
+                Box(Modifier.anchor("selmore")) { LabeledBtn(Glyph.MORE, "Mehr") { menu = if (menu == "selmore") null else "selmore" } }
                 Divider()
                 IconBtn(Glyph.CHECK) { view.clearSelection() }
             }
         }
 
-        /** Menu of a group, opened from its title in the page column. */
+        /**
+         * The selection's "Mehr" (0.53.0): only what applies to this selection ([SelectionMenu]);
+         * "Senden an", the line and the arrowheads open smaller menus in its place.
+         */
+        @Composable
+        fun SelMoreMenu() {
+            var sub by remember { mutableStateOf("") }
+            val sel = selection ?: return
+            when (sub) {
+                "send" -> { MenuBack("Senden an") { sub = "" }; SendTargets() }
+                "line" -> { MenuBack("Linie") { sub = "" }; LineChoices() }
+                "arrows" -> { MenuBack("Pfeil") { sub = "" }; ArrowChoices() }
+                else -> {
+                    val dashable = remember(sel) { view.selectionLine().dashable > 0 }
+                    val near = remember(sel) { !sel.multi && nearestPlot(sel.sheetId, android.graphics.RectF(sel.bounds)) != null }
+                    // pkg2 V: written while a video ran (or a chip, a still): to that place in the video.
+                    val at = remember(sel) { if (sel.multi) null else runCatching { model?.sheets?.get(sel.sheetId)?.handle?.videoTimeOf(sel.ids.toList()) }.getOrNull() }
+                    for (key in SelectionMenu.more(single = !sel.multi, dashable = dashable, nearGraph = near, video = at != null)) {
+                        val title = SelectionMenu.title(key)
+                        val g = SelectionMenu.glyph(key)
+                        when (key) {
+                            "-" -> MenuLine()
+                            "send", "line", "arrows" -> MenuSub(g, title) { sub = key }
+                            // Handwriting → text: read line by line, edited in a dialog, a text box in its place.
+                            "text" -> MenuRow(g, title) { menu = null; selectionToText(sel) }
+                            "latex" -> MenuRow(g, title) { menu = null; recognizeSelection() }
+                            "heading" -> MenuRow(g, title) { menu = null; headingFromSelection(sel) }
+                            // Slanted lines of handwriting onto the level.
+                            "straighten" -> MenuRow(g, title) {
+                                menu = null
+                                if (readOnly) flash("Nur lesen: hier wird nichts geändert")
+                                else model?.straighten(sel.sheetId, sel.ids) { n -> view.clearSelection(); flash(when (n) { 0 -> "Schon gerade"; 1 -> "1 Zeile gerade gerückt"; else -> "$n Zeilen gerade gerückt" }) }
+                            }
+                            // Handwriting next to a graph (f(x) = x², y = 2x + 1) goes into it as a new row.
+                            "into_graph", "graph" -> MenuRow(g, title) { menu = null; graphFromSelection() }
+                            "video" -> MenuRow(g, title) { menu = null; at?.let { ensurePlayer().jump(nbId, it.video, it.t) } }
+                        }
+                    }
+                }
+            }
+        }
+
+        /** "Als Überschrift": already a heading → its words; else the recogniser's reading (selected: typing replaces it). */
+        fun headingFromSelection(sel: NotebookView.Selection) {
+            headingText = androidx.compose.ui.text.input.TextFieldValue("")
+            headingOld = null
+            headingFor = sel.sheetId to sel.ids
+            fun offer(t: String) { if (headingText.text.isEmpty()) headingText = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(0, t.length)) }
+            model?.headingOf(sel.sheetId, sel.ids) { old ->
+                if (old != null) { headingOld = old.id; offer(old.text) }
+                else model?.readText(sel.sheetId, sel.ids) { t -> offer(t) }
+            }
+        }
+
+        /** Menu of a group, opened from its title in the page column (PageMenus.kt). */
         @Composable
         fun GroupMenu() {
             val h = groupMenu ?: return
-            Section("Gruppe · ${h.title.ifBlank { "Ohne Titel" }}")
-            Item(Glyph.PEN, "Umbenennen …", "Titel, Reihenfolge, in/aus Gruppen") { menu = null; renaming = h.node to h.title }
-            Item(if (h.collapsed) Glyph.DOWN else Glyph.UP_ARROW, if (h.collapsed) "Aufklappen" else "Einklappen", "${h.count} Seiten") {
-                menu = null; model?.setCollapsed(h.node, !h.collapsed)
-            }
-            MenuDivider()
-            Item(Glyph.PAGE, "Neue Seite in der Gruppe", "Am Ende der Gruppe") { menu = null; model?.addSheetIn(h.node, newSpec()) { view.showPage(it) } }
-            Item(Glyph.GROUP, "Neue Untergruppe", "Am Ende der Gruppe") { menu = null; model?.addGroupIn(h.node, "Neue Gruppe") { node -> renaming = node to "Neue Gruppe" } }
-            MenuDivider()
-            Row(
-                Modifier.fillMaxWidth().clickable {
-                    if (confirmGroupDelete) { menu = null; confirmGroupDelete = false; deleteWithUndo(h.node, "Gruppe") } else confirmGroupDelete = true
-                }.padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Box(Modifier.size(34.dp).clip(RoundedCornerShape(10.dp)).background(if (confirmGroupDelete) Ui.Red else Ui.Elevated), contentAlignment = Alignment.Center) { GlyphIcon(Glyph.TRASH, if (confirmGroupDelete) Ui.OnAccent else Ui.Chalk, 20.dp) }
-                Column(Modifier.weight(1f).padding(start = 12.dp)) {
-                    Text(if (confirmGroupDelete) "Wirklich löschen?" else "Gruppe löschen", color = if (confirmGroupDelete) Ui.Red else Ui.Chalk, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                    Text(if (confirmGroupDelete) "Nochmal tippen: Gruppe und ${h.count} Seiten weg" else "Mit allen Seiten darin", color = Ui.Muted, fontSize = 11.sp)
-                }
-            }
+            GroupMenuBody(MenuGroup(h.node, h.title, h.count, h.collapsed), pageHost, rename = { node, old -> renaming = node to old }, close = { menu = null })
         }
 
         /** "3 / 12": tap for the page menu (paper, rename, move). */
@@ -6973,55 +6861,38 @@ class NotebookActivity : ComponentActivity() {
         fun LabeledBtn(g: Glyph, label: String, onClick: () -> Unit) {
             Column(Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClick = onClick).padding(horizontal = 6.dp, vertical = 2.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 GlyphIcon(g, Ui.Chalk, 20.dp)
-                Text(label, color = Ui.Muted, fontSize = 9.sp)
+                Text(label, color = Ui.Muted, fontSize = 10.sp, maxLines = 1)
             }
         }
 
-        /** Eraser: whole strokes or only what it touches; its own size, or automatic. */
+        /** Eraser (264 dp, 0.53.0): whole strokes or an area; its size, or automatic (then the slider rests). */
         @Composable
         fun EraserMenu() {
             var area by this@NotebookActivity::eraserArea
             var auto by remember { mutableStateOf(Settings.eraserAuto) }
             var size by remember { mutableStateOf(Settings.eraserSize) }
-            Section("Radierer")
-            @Composable fun Choice(on: Boolean, title: String, sub: String, click: () -> Unit) {
-                Row(Modifier.fillMaxWidth().clickable(onClick = click).padding(horizontal = 16.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(title, color = Ui.Chalk, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        Text(sub, color = Ui.Muted, fontSize = 11.sp)
-                    }
-                    if (on) GlyphIcon(Glyph.CHECK, Ui.Red, 18.dp)
-                }
+            MenuSeg(listOf("Ganze Striche", "Bereich"), if (area) 1 else 0) { i -> area = i == 1; Settings.set("eraser_mode", if (area) "area" else "stroke") }
+            // MenuSlider's row, the slider resting while the size is automatic.
+            Row(Modifier.fillMaxWidth().height(CompactMenu.ROW).padding(horizontal = 14.dp).alpha(if (auto) 0.4f else 1f), verticalAlignment = Alignment.CenterVertically) {
+                Text("Größe", color = Ui.Chalk, fontSize = 13.sp, maxLines = 1, modifier = Modifier.width(66.dp))
+                N0Slider(size, { size = it; Settings.set("eraser_size", it) }, 2f..60f, Modifier.weight(1f), enabled = !auto)
+                Text("%.1f mm".format(size * 0.3528f), color = Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.metaFont, maxLines = 1,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.width(60.dp))
             }
-            Choice(!area, "Ganze Striche", "Ein Strich verschwindet, sobald du ihn berührst") { area = false; Settings.set("eraser_mode", "stroke") }
-            Choice(area, "Nur Bereich", "Nur was unter dem Radierer liegt, wie ein echter Radiergummi") { area = true; Settings.set("eraser_mode", "area") }
-            MenuDivider()
-            Choice(auto, "Automatische Größe", "So breit wie der Stift, wächst mit Tempo und Fläche") { auto = !auto; Settings.set("eraser_auto", auto) }
-            Row(Modifier.padding(horizontal = 16.dp).alpha(if (auto) 0.4f else 1f), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(44.dp), contentAlignment = Alignment.Center) {
-                    Box(Modifier.size((size * 1.6f).coerceIn(4f, 44f).dp).clip(CircleShape).border(1.5.dp, Ui.Chalk, CircleShape))
-                }
-                N0Slider(size, { size = it; Settings.set("eraser_size", it) }, 2f..60f, Modifier.weight(1f).padding(start = 8.dp), enabled = !auto)
-                Text("%.1f mm".format(size * 0.3528f), color = Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.metaFont, modifier = Modifier.width(64.dp).padding(start = 8.dp))
-            }
-            Note("Gilt auch für die Taste am Stift.")
+            MenuSwitch(null, "Automatische Größe", auto) { auto = it; Settings.set("eraser_auto", it) }
         }
 
-        /** The masking tape's menu: open or cover every band, take the bands of the page in view off. */
+        /** The masking tape's menu: open or cover every band, take the bands of the page in view off (only when it has some). */
         @Composable
         fun TapeMenu() {
-            Section("Abdeckband")
-            Item(Glyph.UNLOCK, "Alle aufdecken") { menu = null; view.setAllTapes(true) }
-            Item(Glyph.TAPE, "Alle abdecken") { menu = null; view.setAllTapes(false) }
-            MenuDivider()
+            MenuRow(Glyph.UNLOCK, "Alle aufdecken") { menu = null; view.setAllTapes(true) }
+            MenuRow(Glyph.TAPE, "Alle abdecken") { menu = null; view.setAllTapes(false) }
             val p = view.focusedSheet()
             val here = p?.let { model?.sheets?.get(it.sheetId)?.tapes }.orEmpty()
-            Item(Glyph.TRASH, "Bänder dieser Seite entfernen", trailing = here.size.takeIf { it > 0 }?.toString()) {
+            if (p != null && here.isNotEmpty()) MenuRow(Glyph.TRASH, "Bänder hier entfernen", danger = true, trailing = { MenuNote("${here.size}") }) {
                 menu = null
-                if (p == null || here.isEmpty()) flash("Auf dieser Seite liegt kein Band")
-                else { model?.removeTapes(p.sheetId, here.map { it.id }); flash(if (here.size == 1) "Band entfernt" else "${here.size} Bänder entfernt") }
+                model?.removeTapes(p.sheetId, here.map { it.id }); flash(if (here.size == 1) "Band entfernt" else "${here.size} Bänder entfernt")
             }
-            Note("Ziehen legt ein Band in Farbe und Breite des Stifts, antippen deckt auf und wieder ab (auch mit dem Finger). Aufgedeckt bleibt nur bis zum Schließen.")
         }
 
         @Composable
@@ -7032,108 +6903,46 @@ class NotebookActivity : ComponentActivity() {
                     .clickable { pageFor = null; menu = if (menu == "page") null else "page" }.padding(horizontal = 10.dp, vertical = 5.dp))
         }
 
-        /** The sheet in focus (main page, side sheet or board): its paper, and rename/move for pages. */
+        /** The sheet in focus (main page, side sheet or board) or the one held (hold menu › Seite): its menu (PageMenus.kt). */
         @Composable
         fun PageMenu() {
             val p = pageFor?.let { n -> model?.placed?.firstOrNull { it.node == n } } ?: view.focusedSheet() ?: return
-            Section(when {
-                p.isBoard -> "Board"
-                p.side < 0 -> "Seite ${p.label} · links"
-                p.side > 0 -> "Seite ${p.label} · rechts"
-                else -> "Seite ${p.number}"
-            })
-            if (readOnly) {
-                // A guest who may only read changes nothing here.
-                Note((if (p.isBoard) "" else Formats.describe(p.spec.width, p.spec.height) + " · ") + "Nur lesen: Papier und Format ändert, wer dich eingeladen hat.")
-                return
-            }
-            PaperEditor(p.node, p.spec)
-            if (p.side == 0) {
-                MenuDivider()
-                Item(Glyph.MENU, "Umbenennen, verschieben …", "Titel, Reihenfolge, Gruppe") {
-                    menu = null
-                    val t = rows.filterIsInstance<FfiOutlineRow.Sheet>().firstOrNull { it.node == p.node }?.title ?: ""
-                    renaming = p.node to t
-                }
-            }
-            // This page beside what the laptop shows (a split there); not in someone else's notebook.
-            SyncHub.laptop?.takeIf { it.online && SyncHub.joinedRole(nbId) == null }?.let { l ->
-                MenuDivider()
-                Item(Glyph.LAPTOP, "Auf ${l.name} daneben öffnen", "Diese Seite neben dem, was dort offen ist") {
-                    menu = null
-                    SyncHub.requestOpenBeside(l.id, nbId, p.sheetId)
-                    flash("${l.name} zeigt die Seite daneben")
-                }
-            }
-            if (!p.isBoard) {
-                // Really turned: what is on it turns too (Hoch/Quer above only changes the format).
-                MenuDivider()
-                Item(Glyph.RELOAD, "Seite drehen ↻", "Um 90° mit allem darauf, auch das PDF") { menu = null; turnPages(listOf(p.node), 1) }
-                Item(Glyph.UNDO, "Zurückdrehen ↺", "Um 90° gegen den Uhrzeigersinn") { menu = null; turnPages(listOf(p.node), -1) }
-            }
-            MenuDivider()
-            val placed = model?.placed.orEmpty()
-            val what = when { p.isBoard -> "Board"; p.side != 0 -> "Seitenblatt"; else -> "Seite" }
-            if (p.side == 0 && placed.count { it.side == 0 } <= 1) {
-                Note("Die letzte Seite eines Notizbuchs bleibt.")
-            } else {
-                var sure by remember(p.node) { mutableStateOf(false) }
-                val sides = if (p.side == 0) placed.count { it.mainNode == p.node && it.side != 0 } else 0
-                Item(Glyph.TRASH, if (sure) "Wirklich löschen?" else "$what löschen",
-                    if (sure) "Nochmal tippen" + (if (sides == 1) " · mit 1 Seitenblatt" else if (sides > 1) " · mit $sides Seitenblättern" else "")
-                    else "Danach kurz rückgängig zu machen") {
-                    if (!sure) sure = true else { menu = null; deleteWithUndo(p.node, what) }
-                }
-            }
-            // A board becomes ordinary pages (BoardPages.kt).
-            if (p.isBoard) {
-                MenuDivider()
-                Item(Glyph.GRID, "In Seiten umwandeln …", "Mehrere Seiten oder eine große") { menu = null; boardPages = p.node to p.sheetId }
-            }
+            val name = rows.firstNotNullOfOrNull { r -> (r as? FfiOutlineRow.Sheet)?.takeIf { it.node == p.node }?.let { pageName(it) } } ?: ""
+            PageMenuBody(MenuPage(p.node, p.sheetId, p.spec, p.number, p.label, p.side, name), outline = false, readOnly = readOnly, host = pageHost,
+                rename = { node, old -> renaming = node to old }, close = { menu = null; pageFor = null })
         }
 
-        /** Paper and format of one sheet, changed right away; "für alle" applies both to every plain page. */
-        @Composable
-        fun PaperEditor(node: String, spec: uniffi.n0te_ffi.FfiSheetSpec) {
-            when {
-                spec.pdfBlob != null -> { Note("PDF-Seite: Hintergrund und Format (${Formats.describe(spec.width, spec.height)}) kommen aus der PDF."); return }
-                spec.width <= 0f || spec.height <= 0f -> { Note("Ein Board ist unendlich groß, mit Punktraster."); return }
+        /** What the page and group menus do in this pane (PageMenus.kt). */
+        val pageHost = object : PageMenuHost {
+            override val outlineRows get() = rows
+            override val mainPages get() = model?.placed?.count { it.side == 0 } ?: 0
+            // This page beside what the laptop shows (a split there); not in someone else's notebook.
+            override val laptopName get() = SyncHub.laptop?.takeIf { it.online && SyncHub.joinedRole(nbId) == null }?.name
+            override fun isMarked(node: String) = node in marks
+            override fun mark(node: String, on: Boolean) { model?.setMarked(node, on) }
+            override fun beside(sheetId: String) = openBeside(this@Pane, nbId, sheetId)
+            override fun onLaptop(sheetId: String) {
+                val l = SyncHub.laptop ?: return
+                SyncHub.requestOpenBeside(l.id, nbId, sheetId)
+                flash("${l.name} zeigt die Seite daneben")
             }
-            val text = spec.background == FfiBackground.TEXT
-            var bg by remember(node) { mutableStateOf(spec.background) }
-            var spacing by remember(node) { mutableStateOf(spec.spacing.takeIf { it >= 4f } ?: Settings.spacingFor(spec.background)) }
-            var size by remember(node) { mutableStateOf(spec.width to spec.height) }
-            if (!text) {
-                Section("Papier")
-                Row(Modifier.padding(horizontal = 14.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    PAPERS.forEach { (b, label) ->
-                        PaperChoice(b, label, bg == b) {
-                            if (b != bg) { bg = b; spacing = Settings.spacingFor(b); model?.setPaper(listOf(node), b, spacing) }
-                        }
-                    }
-                }
-                if (bg != FfiBackground.BLANK) {
-                    Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Abstand", color = Ui.Chalk, fontSize = 13.sp, modifier = Modifier.width(70.dp))
-                        N0Slider(spacing, { spacing = it }, 8f..40f, Modifier.weight(1f), onDone = { model?.setPaper(listOf(node), bg, spacing) })
-                        Text(mmText(spacing), color = Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.metaFont, modifier = Modifier.width(64.dp).padding(start = 10.dp))
-                    }
-                }
-            }
-            Section("Format")
-            FormatPicker(size.first, size.second, Modifier.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 6.dp)) { w, h ->
-                resize(listOf(node), w, h) { size = w to h }
-            }
-            Item(Glyph.PAGE, "Für alle Seiten übernehmen", if (text) "Dieses Format für jede Seite (keine PDF-Seiten)" else "Papier und Format für jede Seite (keine PDF-Seiten)") {
-                menu = null
-                model?.let { m ->
-                    m.allPlainSheetNodes { nodes ->
-                        // A text page passes on its format only: its "paper" would turn every page into text.
-                        if (!text) m.setPaper(nodes, bg, spacing)
-                        resize(nodes, size.first, size.second) { flash("${if (text) "Format" else "Papier und Format"} für ${nodes.size} Seiten übernommen") }
-                    }
+            override fun delete(node: String, what: String) = deleteWithUndo(node, what)
+            override fun turn(nodes: List<String>, quarters: Int) = turnPages(nodes, quarters)
+            override fun move(node: String, how: String) { model?.move(node, how) }
+            override fun setPaper(node: String, bg: FfiBackground, spacing: Float) { model?.setPaper(listOf(node), bg, spacing) }
+            override fun resize(node: String, w: Float, h: Float, done: () -> Unit) = this@Pane.resize(listOf(node), w, h, done)
+            override fun toAll(bg: FfiBackground?, spacing: Float, w: Float, h: Float) {
+                val m = model ?: return
+                m.allPlainSheetNodes { nodes ->
+                    // A text page passes on its format only: its "paper" would turn every page into text.
+                    if (bg != null) m.setPaper(nodes, bg, spacing)
+                    this@Pane.resize(nodes, w, h) { flash("${if (bg == null) "Format" else "Papier und Format"} für ${nodes.size} Seiten übernommen") }
                 }
             }
+            override fun toPages(node: String, sheetId: String) { boardPages = node to sheetId }
+            override fun fold(group: String, fold: Boolean) { model?.setCollapsed(group, fold) }
+            override fun newPageIn(group: String) { model?.addSheetIn(group, newSpec()) { view.showPage(it) } }
+            override fun newGroupIn(group: String) { model?.addGroupIn(group, "Neue Gruppe") { node -> renaming = node to "Neue Gruppe" } }
         }
 
         /** A line width as pens are sold: "0,35 mm", "1,2 mm". */
@@ -7420,77 +7229,110 @@ class NotebookActivity : ComponentActivity() {
             }
         }
 
+        /** A person in the guests menu: the initial in a coloured circle, the name, a note at its end, what follows. */
+        @Composable
+        fun PersonRow(name: String, note: String?, onClick: (() -> Unit)?, under: Boolean = false, trailing: @Composable (() -> Unit)? = null) {
+            Row(Modifier.fillMaxWidth().height(44.dp).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(start = 12.dp, end = 10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(28.dp).clip(CircleShape).background(Color(LibraryOrg.tagColor(name))), contentAlignment = Alignment.Center) {
+                    Text(Follow.initial(name), color = Color.White, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                // [under]: the note under the name (buttons at the end need the room).
+                if (under) Column(Modifier.padding(start = 10.dp).weight(1f)) {
+                    Text(name, color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (note != null) Text(note, color = Ui.Muted, fontSize = 11.sp, maxLines = 1)
+                } else {
+                    Text(name, color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 10.dp).weight(1f, fill = false))
+                    if (note != null) MenuNote(note)
+                    Spacer(Modifier.weight(1f))
+                }
+                trailing?.invoke()
+            }
+        }
+
+        /** A round icon button in a person's row (✓ in the accent: let in; ✕: not). */
+        @Composable
+        fun RoundBtn(g: Glyph, label: String, accent: Boolean, onClick: () -> Unit) {
+            Box(Modifier.padding(start = 6.dp).size(30.dp).clip(CircleShape).background(if (accent) Ui.Red else Ui.Elevated).clickable(onClickLabel = label, onClick = onClick),
+                contentAlignment = Alignment.Center) { GlyphIcon(g, if (accent) Ui.OnAccent else Ui.Chalk, 16.dp) }
+        }
+
         /**
-         * The guests chip's menu — everyday things only. Owner: who waits (let in), who is here
-         * (tap: look where they are; Holen: bring them to me), all to me, then the window for
-         * invites. Guest: jump to the owner, follow the owner, show the owner's frame.
+         * The guests chip's menu (0.53.0, small): who waits (✓ lets in, ✕ not), who is in (a tap:
+         * that guest's own menu — go there, bring here, following); everyone follows me, all to
+         * me, invites. As a guest: jump to the owner, follow, the owner's frame.
          */
         @Composable
         fun GuestsMenu() {
             // Its switches are settings (not state): read the counter they bump, so a tap redraws.
             @Suppress("UNUSED_VARIABLE") val ticked = tick
+            // The guest whose own small menu is open in place (its device), or null.
+            var guestSub by remember { mutableStateOf<String?>(null) }
             val id = nbId
             val host = SyncHub.joinedRole(id)
             if (host != null) {
                 val name = host.ownerName
-                Section("Gast bei $name · " + if (host.role == uniffi.n0te_ffi.FfiRole.READ_WRITE) "schreiben" else "nur lesen")
-                MenuRow("Zu $name springen", "Einmal dorthin, wo $name gerade schaut", {
+                MenuRow(Glyph.ARROW_RIGHT, "Zu $name springen") {
                     menu = null
                     val last = lastViews[host.owner]
                     if (last == null || !view.lookAt(last.first, last.second)) flash(if (host.online) "$name zeigt die Ansicht gerade nicht" else "$name ist gerade nicht verbunden")
-                })
+                }
                 val follows = following == host.owner
                 // Led by the owner: on, and only the owner ends it.
-                if (ledBy != null) MenuRow("$name folgen", "$name führt · nur $name kann es beenden", null) { dev.n0bridge.n0te.Switch(true) }
-                else MenuRow("$name folgen", "Deine Ansicht geht mit · selbst verschieben beendet es", {
+                if (ledBy != null) MenuSwitch(Glyph.HAND, "$name führt", on = true, enabled = false) {}
+                else MenuSwitch(Glyph.HAND, "$name folgen", follows) {
                     menu = null
                     if (follows) { following = null; view.followDevice = null }
                     else {
                         following = host.owner; view.followDevice = host.owner
                         lastViews[host.owner]?.let { view.lookAt(it.first, it.second) }
                     }
-                }) { dev.n0bridge.n0te.Switch(follows) }
-                MenuRow("Rahmen von $name zeigen", null, {
+                }
+                MenuSwitch(Glyph.PAGE, "Rahmen von $name zeigen", Settings.guestFrames) {
                     Settings.set("guest_frames", !Settings.guestFrames)
                     if (!Settings.guestFrames) view.hideOthers()
                     tick++
-                }) { dev.n0bridge.n0te.Switch(Settings.guestFrames) }
+                }
                 return
             }
             val knocking = SyncHub.waiting.filter { it.notebook == id }
             val here = SyncHub.guests.filter { it.notebook == id }
-            knocking.forEach { g ->
-                MenuRow(g.name, "möchte herein", null) {
-                    Btn("Nein", BtnKind.QUIET) { guestCall("Ablehnen fehlgeschlagen") { it.admit(g.device, false) } }
-                    Spacer(Modifier.width(4.dp))
-                    Btn("Herein", BtnKind.PRIMARY) { guestCall("Hereinlassen fehlgeschlagen") { it.admit(g.device, true) } }
-                }
-            }
-            if (here.isNotEmpty()) Section(if (here.size == 1) "1 Gast da" else "${here.size} Gäste da")
-            here.forEach { g ->
-                val page = guestPages[g.device]?.let { sid -> model?.placed?.firstOrNull { it.sheetId == sid }?.let { p -> "Seite ${p.number}" } }
-                MenuRow(g.name, listOfNotNull(if (g.write) "schreibt" else "liest", page).joinToString(" · "), {
-                    menu = null
-                    lastViews[g.device]?.let { view.lookAt(it.first, it.second) } ?: flash("${g.name} zeigt die Ansicht gerade nicht")
-                }) { Btn("Holen", BtnKind.QUIET) { summon(g.device) } }
-                // Follow the guest's view; the guest follows mine (on, and fixed, while everyone does).
-                val follows = following == g.device
-                val led = Follow.leads(leading.all, leading.guests, g.device)
-                Row(Modifier.padding(start = 18.dp, end = 12.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SmallChoice("Folgen", follows) {
-                        menu = null
-                        if (follows) { following = null; view.followDevice = null }
-                        else { following = g.device; view.followDevice = g.device; lastViews[g.device]?.let { view.followTo(it.first, it.second) } }
-                    }
-                    SmallChoice("Folgt mir", led, enabled = Follow.leadSwitchable(leading.all)) { lead(g.device, !led) }
-                }
-            }
             // Whom this device leads here: asked again when the menu opens and guests come and go.
             androidx.compose.runtime.LaunchedEffect(here.size) { refreshLeading() }
-            if (here.isNotEmpty()) MenuRow("Alle folgen mir", "Sehen immer, was du siehst · auch wer später kommt", { lead(null, !leading.all) }) { dev.n0bridge.n0te.Switch(leading.all) }
-            if (here.size > 1) MenuRow("Alle zu mir holen", "Alle sehen, was du gerade siehst", { summon(null) })
-            MenuDivider()
-            MenuRow("Einladen und verwalten …", null, { menu = null; guestsOpen = true })
+            here.firstOrNull { it.device == guestSub }?.let { g ->
+                // One guest's own menu, in place.
+                MenuBack(g.name) { guestSub = null }
+                MenuRow(Glyph.ARROW_RIGHT, "Zu ${g.name} springen") {
+                    menu = null
+                    lastViews[g.device]?.let { view.lookAt(it.first, it.second) } ?: flash("${g.name} zeigt die Ansicht gerade nicht")
+                }
+                MenuRow(Glyph.HAND, "Zu mir holen") { summon(g.device) }
+                MenuSection("Folgen")
+                val follows = following == g.device
+                val led = Follow.leads(leading.all, leading.guests, g.device)
+                MenuSeg(Follow.MODES, Follow.mode(follows, led)) { pick ->
+                    // While everyone follows, each one does (only "Alle folgen mir" ends it).
+                    if (pick != 2 && led && !Follow.leadSwitchable(leading.all)) return@MenuSeg flash("Alle folgen dir · erst „Alle folgen mir“ aus")
+                    if (pick == 1 && !follows) { following = g.device; view.followDevice = g.device; lastViews[g.device]?.let { view.followTo(it.first, it.second) } }
+                    if (pick != 1 && follows) { following = null; view.followDevice = null }
+                    if ((pick == 2) != led) lead(g.device, pick == 2)
+                }
+                return
+            }
+            knocking.forEach { g ->
+                PersonRow(g.name, "möchte herein", null, under = true) {
+                    RoundBtn(Glyph.CLOSE, "Nein", false) { guestCall("Ablehnen fehlgeschlagen") { it.admit(g.device, false) } }
+                    RoundBtn(Glyph.CHECK, "Herein", true) { guestCall("Hereinlassen fehlgeschlagen") { it.admit(g.device, true) } }
+                }
+            }
+            if (here.isNotEmpty()) MenuSection("Im Notizbuch · ${here.size}")
+            here.forEach { g ->
+                PersonRow(g.name, if (g.write) "schreibt" else "liest", { guestSub = g.device }) { Box(Modifier.padding(start = 6.dp)) { MenuMore() } }
+            }
+            if (knocking.isNotEmpty() || here.isNotEmpty()) MenuLine()
+            if (here.isNotEmpty()) MenuSwitch(null, "Alle folgen mir", leading.all) { lead(null, !leading.all) }
+            if (here.size > 1) MenuRow(Glyph.HAND, "Alle zu mir holen") { summon(null) }
+            MenuRow(Glyph.PLUS, "Einladen und verwalten …") { menu = null; guestsOpen = true }
         }
 
         /**
@@ -7580,7 +7422,7 @@ class NotebookActivity : ComponentActivity() {
                                     }
                                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                         listOf(1 to "1 Tag", 7 to "7 Tage", 30 to "30 Tage", 0 to "Unbegrenzt").forEach { (days, label) ->
-                                            Choice(label, days == 0 && inv.expires == 0uL) {
+                                            Choice(label, Follow.expiryPicked(days, inv.expires, inv.days)) {
                                                 act("Ablauf ändern fehlgeschlagen") { it.setExpiry(inv.id, if (days == 0) 0uL else (System.currentTimeMillis() / 1000 + days * 86_400L).toULong()) }
                                             }
                                         }
@@ -7687,42 +7529,27 @@ class NotebookActivity : ComponentActivity() {
             N0te.main.postDelayed(clearStatus, flashMs(text))
         }
 
+        /** Umbenennen: just the title (0.53.0: paper, format and moving are in the page's menu). */
         @Composable
         fun RenameDialog(node: String, old: String) {
             var text by remember(node) { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(old, androidx.compose.ui.text.TextRange(0, old.length))) }
-            var sure by remember(node) { mutableStateOf(false) }
             val focus = remember { androidx.compose.ui.focus.FocusRequester() }
             androidx.compose.runtime.LaunchedEffect(node) { focus.requestFocus() }
+            val save = { if (text.text.trim() != old) model?.rename(node, text.text.trim()); renaming = null }
+            val group = rows.any { it is FfiOutlineRow.Group && it.node == node }
             Dialog(onDismissRequest = { renaming = null }) {
                 Column(Modifier.width(400.dp).panel().padding(vertical = 14.dp)) {
-                    Section("Titel")
+                    Section(if (group) "Gruppe umbenennen" else "Umbenennen")
                     Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Ui.Black).border(1.dp, Ui.Border, RoundedCornerShape(12.dp)).padding(12.dp)) {
                         if (text.text.isEmpty()) Text("Ohne Titel", color = Ui.Muted, fontSize = 15.sp)
                         BasicTextField(text, { text = it }, singleLine = true, textStyle = TextStyle(color = Ui.Chalk, fontSize = 15.sp), cursorBrush = SolidColor(Ui.Red),
                             keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Done),
-                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { if (text.text.trim() != old) model?.rename(node, text.text.trim()); renaming = null }),
+                            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { save() }),
                             modifier = Modifier.fillMaxWidth().focusRequester(focus))
                     }
-                    // The middle scrolls: with the keyboard up (it opens for the title) OK and Löschen
-                    // were below the screen's edge on a tablet held sideways.
-                    Column(Modifier.weight(1f, fill = false).verticalScroll(androidx.compose.foundation.rememberScrollState())) {
-                        rows.filterIsInstance<FfiOutlineRow.Sheet>().firstOrNull { it.node == node }?.let { sheet ->
-                            MenuDivider()
-                            PaperEditor(node, sheet.spec)
-                        }
-                        MenuDivider()
-                        Section("Verschieben")
-                        Item(Glyph.UP_ARROW, "Nach oben") { model?.move(node, "up"); renaming = null }
-                        Item(Glyph.DOWN_ARROW, "Nach unten") { model?.move(node, "down"); renaming = null }
-                        Item(Glyph.GROUP, "In die Gruppe darüber", "Ans Ende der Gruppe direkt über diesem Eintrag") { model?.move(node, "into"); renaming = null }
-                        Item(Glyph.LEFT, "Aus der Gruppe heraus", "Hinter die Gruppe") { model?.move(node, "out"); renaming = null }
-                    }
-                    MenuDivider()
-                    Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Pill(if (sure) "Wirklich löschen" else "Löschen", primary = sure) { if (sure) { deleteWithUndo(node, "Seite"); renaming = null } else sure = true }
-                        Spacer(Modifier.weight(1f))
+                    Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                         Btn("Abbrechen", BtnKind.QUIET) { renaming = null }
-                        Pill("OK", primary = !sure) { if (text.text.trim() != old) model?.rename(node, text.text.trim()); renaming = null }
+                        Pill("OK", primary = true) { save() }
                     }
                 }
             }

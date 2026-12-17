@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -117,17 +118,20 @@ object Laser {
 /**
  * The laser's look to choose: a preview, the colours, the sizes, the trails. In the laser menu
  * (hold the laser, or tap it again), the settings and the presenting cluster; [onChange] after
- * every choice (already kept).
+ * every choice (already kept). [compact]: as a small menu (0.53.0: 264 dp, the labels as the
+ * menus' section names, the sizes segmented, no notes).
  */
 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
-fun LaserLookPicker(modifier: Modifier = Modifier, onChange: () -> Unit = {}) {
+fun LaserLookPicker(modifier: Modifier = Modifier, compact: Boolean = false, onChange: () -> Unit = {}) {
     var look by remember { mutableStateOf(Laser.own) }
     fun pick(l: Laser.Look) { Laser.set(l); look = l; onChange() }
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        LaserPreview(look, Modifier.fillMaxWidth().height(56.dp))
-        Text("Farbe", color = Ui.Muted, fontSize = 12.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+    @Composable fun Label(text: String) = if (compact) MenuSection(text) else Text(text, color = Ui.Muted, fontSize = 12.sp)
+    val inset = if (compact) Modifier.padding(horizontal = 14.dp) else Modifier
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(if (compact) 2.dp else 6.dp)) {
+        LaserPreview(look, inset.fillMaxWidth().height(56.dp))
+        Label("Farbe")
+        Row(if (compact) Modifier.padding(horizontal = 10.dp) else Modifier, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             Laser.colours.forEach { c ->
                 val on = look.colour == c
                 Box(Modifier.size(32.dp).clip(CircleShape).clickable { pick(look.copy(colour = c)) }, contentAlignment = Alignment.Center) {
@@ -136,15 +140,16 @@ fun LaserLookPicker(modifier: Modifier = Modifier, onChange: () -> Unit = {}) {
                 }
             }
         }
-        Text("Größe", color = Ui.Muted, fontSize = 12.sp)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Label("Größe")
+        if (compact) MenuSeg(Laser.sizes.indices.map { Laser.sizeName(it) }, Laser.sizes.indexOfFirst { kotlin.math.abs(look.size - it) < 0.01f }) { i -> pick(look.copy(size = Laser.sizes[i])) }
+        else Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Laser.sizes.forEachIndexed { i, s -> SmallChoice(Laser.sizeName(i), kotlin.math.abs(look.size - s) < 0.01f) { pick(look.copy(size = s)) } }
         }
-        Text("Spur", color = Ui.Muted, fontSize = 12.sp)
-        androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Label("Spur")
+        androidx.compose.foundation.layout.FlowRow(inset, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Laser.trails.forEach { t -> SmallChoice(Laser.trailName(t), look.trail == t) { pick(look.copy(trail = t)) } }
         }
-        Laser.trailNote(look.trail)?.let { Text(it, color = Ui.Muted, fontSize = 12.sp, lineHeight = 16.sp) }
+        if (!compact) Laser.trailNote(look.trail)?.let { Text(it, color = Ui.Muted, fontSize = 12.sp, lineHeight = 16.sp) }
     }
 }
 

@@ -33,6 +33,7 @@ pub mod me;
 pub mod mdstyle;
 // 0.52.0: the system's notifications (video downloads).
 pub mod notify;
+pub mod page_menu;
 pub mod pages;
 pub mod palette;
 pub mod pdf;

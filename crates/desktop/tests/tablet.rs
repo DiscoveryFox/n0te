@@ -374,6 +374,53 @@ fn a_selection_shows_its_actions_beside_it_and_they_act() {
     assert!(h.app.tablet.selection.is_none() && h.app.selection_bar().is_none());
 }
 
+/// 0.53.0: the bar keeps the colours, copy, cut, delete and the picture; the rest is in "Mehr",
+/// only what applies (no line for a marker, no video without one), and an action closes it.
+#[test]
+fn the_selections_more_menu_holds_the_rest() {
+    use n0te_desktop::editor::{self, Menu};
+    use n0te_desktop::i18n::tr;
+    use n0te_desktop::tablet::toolbar::tool_id;
+    let mut h = opened("selmore");
+    let (_, _, a) = first_page(&h, 0.3, 0.6);
+    drag(&mut h, a, Point::new(a.x + 60.0, a.y), 6);
+    lasso_around(&mut h, a, 60.0);
+    let (_, bar) = h.app.selection_bar().expect("the selection's bar");
+    for gone in ["Formel", "Linie", "Pfeil", "Begradigen"] {
+        assert!(h.find(tr(gone)).is_none_or(|r| !bar.contains(r.center())), "{gone} is in Mehr now");
+    }
+    let more = h.bounds_of(tool_id("more")).expect("Mehr in the bar");
+    assert!(bar.contains(more.center()));
+    h.click(more.center());
+    assert_eq!(h.app.chrome.menu.map(|(m, _)| m), Some(Menu::SelMore));
+    for there in ["Als Formel (LaTeX)", "Begradigen", "Linie", "Pfeil"] {
+        assert!(h.find(tr(there)).is_some(), "{there} in Mehr");
+    }
+    assert!(h.find(tr("Zur Videostelle")).is_none(), "not written at a video");
+    // "Pfeil" opens the arrowheads in its place, "‹" goes back.
+    let arrows = h.bounds_of(tool_id("arrows")).unwrap();
+    h.click(arrows.center());
+    assert_eq!(h.app.chrome.menu.map(|(m, _)| m), Some(Menu::Arrows));
+    assert!(h.find(tr("An beiden Enden")).is_some());
+    let back = h.find(tr("Pfeil")).expect("the back row");
+    h.click(back.center());
+    assert_eq!(h.app.chrome.menu.map(|(m, _)| m), Some(Menu::SelMore));
+    // An action closes the menu.
+    let straighten = h.find(tr("Begradigen")).unwrap();
+    h.click(straighten.center());
+    assert_eq!(h.app.chrome.menu, None);
+    // A marker's stroke can't take a line: no "Linie".
+    h.message(Message::Chrome(editor::Msg::Close));
+    h.message(Message::Tablet(Msg::ClearSelection));
+    h.message(Message::Tablet(Msg::Tool(Tool::Marker)));
+    let b = Point::new(a.x, a.y + 80.0);
+    drag(&mut h, b, Point::new(b.x + 60.0, b.y), 6);
+    lasso_around(&mut h, b, 60.0);
+    let more = h.bounds_of(tool_id("more")).expect("Mehr");
+    h.click(more.center());
+    assert!(h.find(tr("Pfeil")).is_some() && h.find(tr("Linie")).is_none(), "no line for the marker");
+}
+
 /// Recolouring what is selected (its bar's colours or the bar's) changes only the selection:
 /// the pen keeps its colour and the tool stays.
 #[test]
@@ -475,14 +522,19 @@ fn selected_lines_get_arrowheads_and_lose_them_again() {
 
 #[test]
 fn picking_a_line_keeps_the_menu_open_and_ticks_it_at_once() {
-    use n0te_desktop::editor::{self, Menu};
+    use n0te_desktop::editor::Menu;
     use n0te_desktop::tablet::toolbar::{selection_line, tool_id};
     let mut h = opened("linemenu");
     let (nb, sheet, a) = first_page(&h, 0.3, 0.6);
     drag(&mut h, a, Point::new(a.x + 60.0, a.y), 6);
     lasso_around(&mut h, a, 60.0);
-    let b = h.bounds_of(tool_id("line")).expect("Linie in the selection's bar");
-    h.message(Message::Chrome(editor::Msg::Open(Menu::Line, b)));
+    // 0.53.0: "Mehr" in the selection's bar, "Linie" in it opens the lines in its place.
+    let more = h.bounds_of(tool_id("more")).expect("Mehr in the selection's bar");
+    h.click(more.center());
+    assert_eq!(h.app.chrome.menu.map(|(m, _)| m), Some(Menu::SelMore));
+    let b = h.bounds_of(tool_id("line")).expect("Linie in Mehr");
+    h.click(b.center());
+    assert_eq!(h.app.chrome.menu.map(|(m, _)| m), Some(Menu::Line), "in the menu's place");
     assert_eq!(selection_line(&h.app), (1, 0, Some(0)), "a solid pen stroke");
     let picked = h.app.tablet.selection.as_ref().expect("a selection").ids.clone();
     let dotted = h.find(n0te_desktop::i18n::tr("Gepunktet")).expect("Gepunktet in the menu");
@@ -546,7 +598,7 @@ fn the_pen_tools_open_their_menus_on_a_second_click_or_a_right_click() {
     assert_eq!((h.app.tablet.tool, menu(&h)), (Tool::Eraser, None));
     h.click(eraser.center());
     assert_eq!(menu(&h), Some(Menu::Eraser));
-    let area = h.find(n0te_desktop::i18n::tr("Nur Bereich")).expect("the area eraser");
+    let area = h.bounds_of(tool_id("eraser-area")).expect("the area eraser");
     h.click(area.center());
     assert_eq!((h.app.tablet.eraser_mode, menu(&h)), (n0te_desktop::tablet::EraserMode::Area, None));
     // A right click on a width opens its slider; on the ruler, the instruments.

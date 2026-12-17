@@ -135,19 +135,24 @@ fn the_demo_notebook_speaks_english() {
     let plus = h.bounds_of(editor::id("add")).expect("+ in the bar");
     h.message(Message::Chrome(editor::Msg::Open(Menu::Add, plus)));
     h.frame();
-    assert_shows(&mut h, &["New page", "Below", "Text page", "Insert", "Graph", "Notes", "Paper for new pages"]);
-    assert_hidden(&mut h, &["Neue Seite", "Darunter", "Textseite"]);
+    assert_shows(&mut h, &["Page", "Picture", "Graph", "New page", "Below", "Notes"]);
+    assert_hidden(&mut h, &["Neue Seite", "Darunter", "Bild"]);
+    // "New page": the other pages and the paper, in its place.
+    h.message(Message::Chrome(editor::Msg::Open(Menu::AddPages, plus)));
+    h.frame();
+    assert_shows(&mut h, &["New page", "Below", "Right beside", "Text page", "Group", "Paper for new pages"]);
+    assert_hidden(&mut h, &["Textseite", "Rechts daneben"]);
     // Export & share.
     let share = h.bounds_of(editor::id("share")).expect("share in the bar");
     h.message(Message::Chrome(editor::Msg::Open(Menu::Share, share)));
     h.frame();
-    assert_shows(&mut h, &["Export & share", "As PDF", "Whole notebook", "This page", "Invite guests", "Guests …", "Close"]);
-    assert_hidden(&mut h, &["Exportieren & teilen", "Ganzes Notizbuch"]);
+    assert_shows(&mut h, &["Whole PDF", "This page", "Select", "Invite guests", ".n0te file", "PDF options"]);
+    assert_hidden(&mut h, &["Ganzes PDF", "Diese Seite", "Gäste einladen", "PDF-Optionen"]);
     h.message(Message::Chrome(editor::Msg::Close));
     // The page in view: its paper and format.
     h.message(Message::ShowPage(true));
     h.frame();
-    assert!(shows(&mut h, "Apply to all pages") || shows(&mut h, "A board is endless, with a dot grid.") || shows(&mut h, "Paper"), "the page menu in English");
+    assert!(shows(&mut h, "Paper & format") || shows(&mut h, "Turn into pages …"), "the page menu in English");
     h.message(Message::ShowPage(false));
     // Export.
     h.message(Message::ShowExport(true));

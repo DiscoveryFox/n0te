@@ -18,7 +18,7 @@ use n0te_core::sheet::Heading;
 use crate::app::{App, Message, Open, Screen};
 use crate::library::fit;
 use crate::search::{self, Search};
-use crate::shelf::{self, MenuRow};
+use crate::shelf;
 use crate::i18n::{tr, trf};
 use crate::{pages, pdf, split, theme, widgets};
 
@@ -139,6 +139,12 @@ pub struct Outline {
     /// A row dragged in the list (not the pictures or the marked pages): the gap it would land
     /// in, picked by the pointer (see [`n0te_core::outline_drop`]).
     pub gap: Option<GapDrag>,
+    /// The smaller menu the page's or the group's menu shows in its place (page_menu.rs).
+    pub sub: Option<crate::page_menu::Sub>,
+    /// The paper's line distance while its slider is dragged (applied when let go).
+    pub spacing: Option<f32>,
+    /// Picking: "Drehen" clicked (right or left shown under the bar).
+    pub pick_turn: bool,
 }
 
 /// The picked pages of `o`'s outline in outline order (gone ones left out).
@@ -342,6 +348,18 @@ pub enum Msg {
     CloseMove,
     /// The first click asks, the second deletes (undoable).
     Delete(String),
+    /// The page's or the group's menu: a smaller menu in its place (None: back).
+    Sub(Option<crate::page_menu::Sub>),
+    /// "Verschieben" in the menu: one step that way.
+    Step(String, crate::page_menu::Move),
+    /// The paper's line distance dragged in the page's menu / let go.
+    Spacing(f32),
+    SpacingDone,
+    /// A group's menu: a page / a group at its end.
+    NewPageIn(String),
+    NewGroupIn(String),
+    /// Picking: "Drehen" shows right and left (or hides them).
+    PickTurn(bool),
     Undo,
     /// Fold or unfold one group (from its menu).
     Fold(String, bool),
@@ -473,7 +491,8 @@ fn foot_btn<'a>(g: crate::ui::Glyph, label: &str, m: Msg, danger: bool, id: iced
 }
 
 /// The outline picking pages (Strg+click, Shift+click or "Auswählen"): how many, all or none,
-/// turn them (↻, ↺), move them, delete them, done. Each is one step of the undo timeline.
+/// turn them (right or left under the bar), move them, delete them, done. Each is one step of
+/// the undo timeline. 0.53.0: one wording, a word with every glyph.
 fn pick_bar(o: &Open, ids: Ids) -> Element<'_, Message> {
     use crate::ui::Glyph;
     let n = o.outline.picked.len();
@@ -484,20 +503,29 @@ fn pick_bar(o: &Open, ids: Ids) -> Element<'_, Message> {
         n => trf("{} Seiten ausgewählt", &[&n]),
     };
     let mut r = row![foot_btn(Glyph::Check, if n == pages { tr("Keine") } else { tr("Alle") }, Msg::PickAll, false, ids.named("pick-all"))].spacing(6);
+    let turning = n > 0 && o.outline.pick_turn;
     if n > 0 {
         let sure = o.outline.asked.as_deref() == Some(ASKED_PICKED);
-        r = r.push(foot_btn(Glyph::Reload, tr("Drehen ↻"), Msg::TurnPicked(1), false, ids.named("pick-turn")));
-        r = r.push(foot_btn(Glyph::Undo, "↺", Msg::TurnPicked(-1), false, ids.named("pick-turn-back")));
-        r = r.push(foot_btn(Glyph::Group, tr("Verschieben …"), Msg::MovePicked, false, ids.named("pick-move")));
+        r = r.push(foot_btn(Glyph::Reload, tr("Drehen"), Msg::PickTurn(!turning), false, ids.named("pick-turn")));
+        r = r.push(foot_btn(Glyph::Swap, tr("Verschieben"), Msg::MovePicked, false, ids.named("pick-move")));
         r = r.push(foot_btn(Glyph::Trash, if sure { tr("Wirklich löschen?") } else { tr("Löschen") }, Msg::DeletePicked, true, ids.named("pick-delete")));
     }
     r = r.push(foot_btn(Glyph::Close, tr("Fertig"), Msg::Picking(false), false, ids.named("pick-done")));
-    column![
+    let mut col = column![
         container(container(Space::new()).height(1).width(Length::Fill).style(theme::hairline)).padding([0, 12]),
         container(text(said).size(11.5).color(theme::p().muted)).padding(Padding { top: 8.0, right: 10.0, bottom: 0.0, left: 16.0 }),
         container(r.wrap().vertical_spacing(6)).padding(Padding { top: 6.0, right: 10.0, bottom: 0.0, left: 12.0 }),
-    ]
-    .into()
+    ];
+    // "Drehen": which way, in words.
+    if turning {
+        let ways = row![
+            foot_btn(Glyph::Reload, tr("Nach rechts drehen"), Msg::TurnPicked(1), false, ids.named("pick-turn-right")),
+            foot_btn(Glyph::Undo, tr("Nach links drehen"), Msg::TurnPicked(-1), false, ids.named("pick-turn-left")),
+        ]
+        .spacing(6);
+        col = col.push(container(ways.wrap().vertical_spacing(6)).padding(Padding { top: 6.0, right: 10.0, bottom: 0.0, left: 12.0 }));
+    }
+    col.into()
 }
 
 /// A page or a group more; every group folded or open (FootBtn: icon and word, framed).
@@ -556,7 +584,7 @@ pub fn page_name(title: &str, spec: &SheetSpec, first_heading: Option<&str>, fir
 }
 
 /// A page's name as the outline shows it (title, heading, a text page's first line, kind).
-fn name_of(o: &Open, headings: &HashMap<String, Vec<Heading>>, title: &str, sheet_id: &str, spec: &SheetSpec) -> String {
+pub(crate) fn name_of(o: &Open, headings: &HashMap<String, Vec<Heading>>, title: &str, sheet_id: &str, spec: &SheetSpec) -> String {
     let heads: &[Heading] = headings.get(sheet_id).map(Vec::as_slice).unwrap_or(&[]);
     let first = heads.iter().find(|h| !h.text.trim().is_empty()).map(|h| h.text.as_str());
     let line = if title.trim().is_empty() && first.is_none() && spec.background == Background::Text { o.pages.first_line(sheet_id) } else { None };
@@ -639,7 +667,7 @@ fn drop_into(t: &iced::Theme, s: button::Status) -> button::Style {
 }
 
 /// The node and depth of every row of a whole outline (`Notebook::outline(true)`).
-fn tree_rows(rows: &[OutlineRow]) -> Vec<(&str, u32, bool)> {
+pub(crate) fn tree_rows(rows: &[OutlineRow]) -> Vec<(&str, u32, bool)> {
     rows.iter()
         .map(|r| match r {
             OutlineRow::Group { node, depth, .. } => (node.as_str(), *depth, true),
@@ -649,13 +677,13 @@ fn tree_rows(rows: &[OutlineRow]) -> Vec<(&str, u32, bool)> {
 }
 
 /// The group row `i` lies in (None: the main column).
-fn parent_at<'r>(t: &[(&'r str, u32, bool)], i: usize) -> Option<&'r str> {
+pub(crate) fn parent_at<'r>(t: &[(&'r str, u32, bool)], i: usize) -> Option<&'r str> {
     let d = t[i].1;
     (0..i).rev().find(|&k| t[k].1 < d && t[k].2).map(|k| t[k].0)
 }
 
 /// The rows directly in `parent` (None: the main column), in order.
-fn children<'r>(t: &[(&'r str, u32, bool)], parent: Option<&str>) -> Vec<&'r str> {
+pub(crate) fn children<'r>(t: &[(&'r str, u32, bool)], parent: Option<&str>) -> Vec<&'r str> {
     match parent {
         None => t.iter().filter(|r| r.1 == 0).map(|r| r.0).collect(),
         Some(p) => {
@@ -952,9 +980,12 @@ pub fn layers<'a>(app: &'a App, base: Element<'a, Message>) -> Element<'a, Messa
         None => dialog,
     };
     let menu: Element<'a, Message> = match s.panes.iter().find_map(|o| o.outline.menu.as_ref().map(|m| (o, m))) {
+        // A group's menu at the pointer (a page's is the page panel, page_menu.rs).
         Some((o, (node, at))) => {
             let key = o.key;
-            shelf::float_menu(*at, move || menu_rows(o, node), om(Msg::CloseMenu)).map(move |m| split::route(key, m))
+            let anchor = Rectangle::new(Point::new(at.x - 4.0, at.y - 4.0), iced::Size::new(8.0, 8.0));
+            let card = iced::widget::opaque(crate::page_menu::group_card(o, node));
+            Element::from(stack![widgets::dismiss(om(Msg::CloseMenu)), widgets::popup(anchor, card)]).map(move |m| split::route(key, m))
         }
         None => Space::new().into(),
     };
@@ -999,38 +1030,6 @@ fn move_dialog<'a>(o: &'a Open, node: &str) -> Element<'a, Message> {
     let foot = row![Space::new().width(Length::Fill), button(theme::btn(tr("Fertig"))).padding(theme::pad()).on_press(om(Msg::CloseMove)).style(theme::accent_button)];
     let title = if node.is_empty() { tr("Seiten verschieben") } else if group { tr("Gruppe verschieben") } else { tr("Seite verschieben") };
     shelf::dialog_layer(shelf::frame(title, tr("Tippe auf eine Gruppe: dorthin, ans Ende. In der Liste kannst du auch ziehen.").to_string(), body.into(), foot.into(), 440.0), om(Msg::CloseMove))
-}
-
-/// A page's menu: rename, mark, open beside, delete; a group's: rename, fold, delete.
-fn menu_rows(o: &Open, node: &str) -> Vec<MenuRow> {
-    let asked = o.outline.asked.as_deref() == Some(node);
-    let delete = MenuRow { id: menu_id("delete"), glyph: shelf::TRASH, label: if asked { tr("Wirklich löschen?") } else { tr("Löschen") }, danger: true, on: om(Msg::Delete(node.to_string())) };
-    let rename = MenuRow { id: menu_id("rename"), glyph: shelf::PEN, label: tr("Umbenennen"), danger: false, on: om(Msg::Rename(node.to_string())) };
-    let moving = MenuRow { id: menu_id("move"), glyph: shelf::GROUP, label: tr("Verschieben …"), danger: false, on: om(Msg::Move(node.to_string())) };
-    match o.rows.iter().find_map(|r| if let OutlineRow::Group { node: n, collapsed, .. } = r { (n == node).then_some(*collapsed) } else { None }) {
-        Some(collapsed) => vec![
-            rename,
-            moving,
-            MenuRow {
-                id: menu_id("fold"),
-                glyph: if collapsed { shelf::FOLD_DOWN } else { shelf::FOLD_UP },
-                label: if collapsed { tr("Aufklappen") } else { tr("Zuklappen") },
-                danger: false,
-                on: om(Msg::Fold(node.to_string(), !collapsed)),
-            },
-            delete,
-        ],
-        None => {
-            let marked = o.marked.iter().any(|m| m == node);
-            vec![
-                rename,
-                MenuRow { id: menu_id("mark"), glyph: shelf::RIBBON, label: if marked { tr("Nicht mehr merken") } else { tr("Merken") }, danger: false, on: om(Msg::Mark(node.to_string(), !marked)) },
-                MenuRow { id: menu_id("beside"), glyph: split::SPLIT, label: tr("Daneben öffnen"), danger: false, on: om(Msg::Beside(node.to_string())) },
-                moving,
-                delete,
-            ]
-        }
-    }
 }
 
 /// Brings the page in view into view in the active pane's outline too (opening, switching list
@@ -1152,18 +1151,76 @@ impl App {
             }
             Msg::Menu(node, at) => {
                 let read_only = self.read_only();
+                let group = self.pane().is_some_and(|o| o.rows.iter().any(|r| matches!(r, OutlineRow::Group { node: n, .. } if *n == node)));
                 if let Some(s) = self.outline_mut().filter(|_| !read_only) {
-                    s.menu = Some((node, at));
                     s.asked = None;
+                    s.sub = None;
+                    s.menu = group.then(|| (node.clone(), at));
+                }
+                // A page's menu is the page panel (page_menu.rs), there and about that page.
+                if !group && !read_only {
+                    let anchor = Rectangle::new(Point::new(at.x - 4.0, at.y - 4.0), iced::Size::new(8.0, 8.0));
+                    let task = self.handle(Message::Chrome(crate::editor::Msg::PageMenu(anchor, Some(node))));
+                    self.chrome.page_outline = true;
+                    return task;
                 }
             }
             Msg::CloseMenu => {
                 if let Some(s) = self.outline_mut() {
                     s.menu = None;
                     s.asked = None;
+                    s.sub = None;
+                }
+            }
+            Msg::Sub(sub) => {
+                if let Some(s) = self.outline_mut() {
+                    s.sub = sub;
+                    s.asked = None;
+                    s.spacing = None;
+                }
+            }
+            Msg::Step(node, m) => {
+                let Some(o) = self.pane() else { return Task::none() };
+                if let Some((parent, index)) = crate::page_menu::place(&o.nb.outline(true), &node, m) {
+                    self.edit_notebook(|nb| nb.move_node(&node, parent.as_deref(), index));
+                }
+            }
+            Msg::Spacing(v) => {
+                if let Some(s) = self.outline_mut() {
+                    s.spacing = Some(v);
+                }
+            }
+            Msg::SpacingDone => {
+                let v = self.outline_mut().and_then(|s| s.spacing.take());
+                if let (Some(v), Some((node, spec))) = (v, self.page_in_view()) {
+                    self.edit_notebook(|nb| nb.set_paper(&node, spec.background, v));
+                }
+            }
+            Msg::NewPageIn(group) => return self.add_page_in(group),
+            Msg::NewGroupIn(group) => {
+                let mut made = None;
+                self.edit_notebook(|nb| {
+                    made = Some(nb.add_group(Some(group.as_str()), usize::MAX, tr("Neue Gruppe"))?);
+                    Ok(())
+                });
+                if let Some(s) = self.outline_mut() {
+                    s.menu = None;
+                    if let Some(node) = made {
+                        s.renaming = Some((node, tr("Neue Gruppe").into()));
+                        return iced::widget::operation::focus(rename_id()).chain(iced::widget::operation::select_all(rename_id()));
+                    }
+                }
+            }
+            Msg::PickTurn(on) => {
+                if let Some(s) = self.outline_mut() {
+                    s.pick_turn = on;
+                    s.asked = None;
                 }
             }
             Msg::Rename(node) => {
+                if self.page_panel {
+                    let _ = self.handle(Message::ShowPage(false));
+                }
                 let Some(o) = self.pane_mut() else { return Task::none() };
                 o.outline.menu = None;
                 let title = o
@@ -1296,8 +1353,12 @@ impl App {
                 }
             }
             Msg::Move(node) => {
+                if self.page_panel {
+                    let _ = self.handle(Message::ShowPage(false));
+                }
                 if let Some(s) = self.outline_mut() {
                     s.menu = None;
+                    s.sub = None;
                     s.moving = Some(node);
                 }
             }
@@ -1347,6 +1408,9 @@ impl App {
                 }
             }
             Msg::Beside(node) => {
+                if self.page_panel {
+                    let _ = self.handle(Message::ShowPage(false));
+                }
                 let Some(o) = self.pane_mut() else { return Task::none() };
                 o.outline.menu = None;
                 let sheet = o.pages.pages.iter().find(|p| p.placed.node == node).map(|p| p.placed.sheet_id.clone());
@@ -1442,6 +1506,7 @@ impl App {
                 if let Some(s) = self.outline_mut() {
                     s.picking = on;
                     s.asked = None;
+                    s.pick_turn = false;
                     if !on {
                         s.picked.clear();
                     }
@@ -1643,11 +1708,31 @@ impl App {
         let Some(o) = self.pane() else { return Task::none() };
         let current = o.pages.current_number(&o.camera);
         let at = o.pages.index_of_number(current).map(|i| &o.pages.pages[i].placed);
-        let spec = match at.map(|p| &p.spec) {
+        let spec = self.new_page_spec();
+        let (parent, index) = pdf::position_after(&o.nb, at.map(|p| p.node.as_str()));
+        self.add_sheet_into(parent, index, spec)
+    }
+
+    /// The paper and size a new page gets: the page in view's (a plain page), else new pages'.
+    fn new_page_spec(&self) -> SheetSpec {
+        let at = self.pane().and_then(|o| o.pages.index_of_number(o.pages.current_number(&o.camera)).map(|i| &o.pages.pages[i].placed));
+        match at.map(|p| &p.spec) {
             Some(s) if s.pdf.is_none() && !s.is_board() && s.background != Background::Text => SheetSpec { gaps: Vec::new(), web: None, ..s.clone() },
             _ => SheetSpec { width: self.settings.new_w, height: self.settings.new_h, background: self.new_paper, spacing: self.new_spacing, pdf: None, gaps: Vec::new(), turns: 0, web: None },
-        };
-        let (parent, index) = pdf::position_after(&o.nb, at.map(|p| p.node.as_str()));
+        }
+    }
+
+    /// A group's menu: "Neue Seite" at the group's end.
+    fn add_page_in(&mut self, group: String) -> Task<Message> {
+        if let Some(s) = self.outline_mut() {
+            s.menu = None;
+        }
+        let spec = self.new_page_spec();
+        self.add_sheet_into(Some(group), usize::MAX, spec)
+    }
+
+    /// A page of `spec` in `parent` at `index`, shown.
+    fn add_sheet_into(&mut self, parent: Option<String>, index: usize, spec: SheetSpec) -> Task<Message> {
         let mut made = None;
         self.edit_notebook(|nb| {
             made = Some(nb.add_sheet(parent.as_deref(), index, &spec)?.1);
