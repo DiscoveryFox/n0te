@@ -456,6 +456,9 @@ pub struct Invite {
     pub banned: Vec<(String, String)>,
     /// "Für eine Person": the first device and that person's own devices only.
     pub person: bool,
+    /// The validity picked last: 0 = never, 1, 7 or 30 days; None: another date (or an older
+    /// n0te-sync that doesn't say).
+    pub days: Option<u32>,
 }
 
 pub fn invites() -> Vec<Invite> {
@@ -481,6 +484,7 @@ pub fn invites() -> Vec<Invite> {
                         .map(|b| b.iter().map(|x| (x["device"].as_str().unwrap_or_default().to_string(), x["name"].as_str().unwrap_or_default().to_string())).collect())
                         .unwrap_or_default(),
                     person: i["person"].as_bool().unwrap_or(false),
+                    days: i["days"].as_u64().map(|d| d as u32),
                 })
                 .collect()
         })

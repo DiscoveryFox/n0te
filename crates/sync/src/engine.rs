@@ -99,6 +99,9 @@ pub struct InviteInfo {
     pub banned: Vec<Banned>,
     /// "Für eine Person": the first device and its own paired devices only.
     pub person: bool,
+    /// The validity picked last: 0 = never, 1, 7 or 30 days; None: another date
+    /// ([`crate::state::validity_days`]).
+    pub days: Option<u32>,
 }
 
 /// How a new invite lets guests in.
@@ -1198,6 +1201,7 @@ impl Engine {
             banned: Vec::new(),
             person: opts.person,
             household: Vec::new(),
+            expiry_set: 0,
         });
         st.save_invites()?;
         Ok(link)
@@ -1228,6 +1232,7 @@ impl Engine {
                 members: r.members.len(),
                 banned: r.banned.clone(),
                 person: r.person,
+                days: r.days(),
             })
             .collect()
     }
@@ -1265,7 +1270,10 @@ impl Engine {
     /// Changes until when an invite works (unix seconds, 0 = never) — also for links already
     /// sent: the owner checks, not the date in the link.
     pub fn set_expiry(&self, invite: &str, expires: u64) -> Result<()> {
-        self.edit_invite(invite, |r| r.expires = expires)
+        self.edit_invite(invite, |r| {
+            r.expires = expires;
+            r.expiry_set = now_secs();
+        })
     }
 
     /// Approval and single use of an invite (for devices that aren't in yet).

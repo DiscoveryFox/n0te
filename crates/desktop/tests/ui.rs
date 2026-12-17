@@ -1574,6 +1574,7 @@ fn guests_are_named_their_frames_can_be_hidden_and_the_share_panel_lists_them() 
         members: 2,
         banned: vec![("dev-ben".into(), "Ben".into())],
         person: false,
+        days: Some(0),
     }]);
     h.events(&[]);
     // "Entfernen" asks first: one click only arms it (nothing sent yet).
@@ -1660,7 +1661,7 @@ fn as_a_guest_jump_follow_and_get_summoned_and_the_panels_draw() {
         Guest { invite: "inv1".into(), notebook: nb.clone(), name: "Mia".into(), device: "dev-mia".into(), write: false },
         Guest { invite: "inv1".into(), notebook: nb.clone(), name: "Ben".into(), device: "dev-ben".into(), write: true },
     ];
-    let inv = |id: &str, rw: bool, pin: Option<&str>| Invite { id: id.into(), notebook: nb.clone(), rw, revoked: false, online: 1, link: format!("n0te://invite/{id}"), expires: 0, approve: pin.is_some(), single: false, pin: pin.map(Into::into), members: 1, banned: vec![], person: false };
+    let inv = |id: &str, rw: bool, pin: Option<&str>| Invite { id: id.into(), notebook: nb.clone(), rw, revoked: false, online: 1, link: format!("n0te://invite/{id}"), expires: 0, approve: pin.is_some(), single: false, pin: pin.map(Into::into), members: 1, banned: vec![], person: false, days: None };
     h.app.share = Some(vec![inv("inv1", false, None), inv("inv2", true, Some("4821"))]);
     h.app.invite_open = Some("inv2".into());
     h.events(&[]);
@@ -4102,7 +4103,7 @@ fn an_invite_for_one_person_is_chosen_when_sharing() {
     assert!(h.app.invite_person);
     h.events(&[]);
     assert!(h.find(hint).is_some());
-    h.app.share = Some(vec![Invite { id: "p1".into(), notebook: nb, rw: true, revoked: false, online: 0, link: "n0te://invite/p1".into(), expires: 0, approve: false, single: false, pin: None, members: 1, banned: vec![], person: true }]);
+    h.app.share = Some(vec![Invite { id: "p1".into(), notebook: nb, rw: true, revoked: false, online: 0, link: "n0te://invite/p1".into(), expires: 0, approve: false, single: false, pin: None, members: 1, banned: vec![], person: true, days: None }]);
     h.app.invite_open = Some("p1".into());
     h.events(&[]);
     assert!(h.find("ohne Ablauf · eine Person").is_some());

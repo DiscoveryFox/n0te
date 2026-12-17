@@ -248,6 +248,7 @@ fn main() {
         members,
         banned: vec![],
         person: false,
+        days: Some(7),
     };
     h.app.share = Some(vec![invite("inv-rw", true, None, 1, 1), invite("inv-ro", false, Some("4821"), 1, 2)]);
     h.app.invite_open = Some("inv-ro".into());
