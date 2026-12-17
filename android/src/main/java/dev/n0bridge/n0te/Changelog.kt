@@ -11,6 +11,16 @@ object Changelog {
     data class Entry(val version: String, val date: String, val title: String, val items: List<String>)
 
     val all = listOf(
+        Entry("0.53.0", "17. Dez. 2026", "Daneben öffnen und ruhige Menüs", listOf(
+            "⧉ „Daneben öffnen“ ist ein Fenster in der Mitte: oben Links/Rechts (bei zwei offenen: welches ersetzt wird), Reiter Notizbücher (Zuletzt, Angeheftet, Alle, deine Ordner, Geteilt mit mir, mit Covern und einer Suche durch alles), Seiten von hier und Webseite. Ein Tipp öffnet",
+            "Alle Menüs sind klein und am Knopf: eine Breite, kurze Zeilen ohne Erklärtexte, Seltenes in kleineren Menüs an Ort und Stelle, Schalter statt AN/AUS, höchstens gut halb so hoch wie der Bildschirm",
+            "Präsentieren hat einen eigenen Knopf in der Leiste (Folienmodus, Folie anpassen, Übergang, Mit Seitenblättern, Knöpfe ausblenden); das Zoom-Menü hat − / + und Frei / Zoom fest / Seite fest",
+            "Teilen & Exportieren ist ein kleines Menü: Ganzes PDF, Diese Seite, Auswählen, An Laptop oben, dann Gäste, Präsentieren, .n0te-Datei, PDF-Optionen, Quellen",
+            "Ein Seiten-Menü überall (Seitenzahl, Gliederung, „Seite“): Umbenennen, Merken, Daneben, Am Laptop, Löschen, dazu Papier & Format, Drehen und Verschieben; neues Gruppen-Menü",
+            "Auswahlleiste: Kopieren, Ausschneiden, Löschen, Als Bild und „Mehr“ mit eigenen Symbolen; „+“ mit „Neue Seite ›“; Radierer, Abdeckband, Laser, Auswahl, Strichstärke, Instrumente und Live schlank",
+            "Gäste: Wartende mit ✓/✕, eine Zeile pro Gast mit eigenem Menü (hinspringen, holen, folgen); Ordner und Tags öffnen beim Halten ein Menü",
+            "Behoben: Einladungen zeigen wieder, welche Gültigkeit (1, 7 oder 30 Tage) gewählt ist",
+        )),
         Entry("0.52.0", "16. Dez. 2026", "Downloads im Hintergrund, Ton im Mini-Player", listOf(
             "„Video herunterladen“ öffnet ein kleines Menü an der Taste: bei mehreren Videos auf der Seite zum Ankreuzen, dazu die Qualität und „Laden“. Alles Weitere läuft im Hintergrund – yt-dlp holen, Video suchen, laden, Bild und Ton zusammenfügen",
             "Ein Download-Ring oben in der Leiste zeigt, wie weit alles ist; antippen zeigt die Liste mit Fortschritt, Abbrechen, „In dieses Notizbuch“, „Als Video-Seite“, „Im Mini-Player“ und „Nochmal“",

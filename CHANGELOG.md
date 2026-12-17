@@ -6,6 +6,58 @@ that GitHub release, so it lists only what changed in that version (what n0te ca
 [README](README.md)). The Android app shows its changes in German too (Einstellungen →
 Neuigkeiten).
 
+## [0.53.0] - 2026-12-17
+
+A new "Daneben öffnen" window for the split screen, and every menu of the notebook and the
+library made small and calm: at their button, one width, short rows, no explanations.
+
+### Added
+
+- "Daneben öffnen" (⧉) is a window in the middle of the screen: on top where it goes (Links /
+  Rechts, upright Oben / Unten; with two notebooks open, which one it replaces), tabs
+  Notizbücher (Zuletzt, Angeheftet, Alle, your folders, Geteilt mit mir, with covers and one
+  search through the whole library; "Diese Seite nochmal" first), Seiten von hier (page
+  pictures, search by title or number) and Webseite (address, browser, bookmarks and history).
+  One tap opens; the side used last is remembered.
+- Präsentieren has its own button in the bar (after ⧉): Präsentieren, Folienmodus, Folie
+  anpassen ›, Übergang ›, Mit Seitenblättern, Knöpfe ausblenden. Before, presenting was only
+  reachable from the zoom menu — and not at all when the zoom number was hidden.
+- n0te Laptop / Tablet: Einstellungen › Seiten & Ansicht › Zoom beim Öffnen.
+- Holding a folder or a tag in the library opens a menu (Umbenennen, Neuer Ordner, Auflösen,
+  Löschen, Neues Notizbuch hier) instead of jumping into a dialog.
+
+### Changed
+
+- Every menu is at most a little over half the screen high and scrolls; none runs off the
+  window any more (split screen, small windows).
+- Teilen & Exportieren is a small menu at its button instead of a large window: Ganzes PDF,
+  Diese Seite, Auswählen (and An Laptop) on top, then Gäste einladen, Präsentieren,
+  .n0te-Datei ›, PDF-Optionen ›, Quellen.
+- Page menu: the page number, the outline (hold / right click) and "Seite" open the same menu —
+  Umbenennen, Merken, Daneben, Am Laptop, Löschen on top, and Papier & Format, Drehen (right /
+  left) and Verschieben as smaller menus in its place. Umbenennen asks only for the title.
+- New group menu (Neue Seite, Untergruppe, Zuklappen, Verschieben); picking several pages says
+  "Drehen", "Verschieben", "Löschen" in words.
+- Zoom menu: Zoom − 100 % +, Frei / Zoom fest / Seite fest, Ganze Seite, Seitenbreite.
+- Instruments as a row of icons with one compact angle row, Deckkraft in a smaller menu; their
+  hints show once, the first time.
+- Live menu: Aus / Ich folge / Folgt mir as one choice, the laptop's frame as a switch.
+- Gäste: people waiting with ✓ / ✕, one line per guest, and each guest has a menu of their own
+  (jump there, bring here, follow).
+- Selection bar after the lasso: Kopieren, Ausschneiden, Löschen, Als Bild and "Mehr" (Senden
+  an, In Text, Als Formel, Als Überschrift, Begradigen, Linie, Pfeil, Graph — only what fits),
+  each with its own icon; the bar no longer scrolls sideways.
+- "+" is a small menu: Seite, Bild, PDF, Graph on top, "Neue Seite ›" with the paper for new
+  pages, then Ausschnitt, Einfügen, Link, Webseite, Video, Browser.
+- Radierer, Abdeckband, Laser, Auswahl and Strichstärke as slim menus without explanations;
+  switches instead of "AN" / "AUS"; icons instead of typed ⋯ ✕ ▸ ↻ characters.
+- The library's notebook menu: Umbenennen, Anheften / Lösen, Teilen, Löschen on top, then
+  Verschieben, Tags, Cover, An den Laptop, .n0te-Datei ›.
+
+### Fixed
+
+- Invites show again which validity was picked (1, 7 or 30 days).
+
 ## [0.52.0] - 2026-12-16
 
 Video downloads run in the background, the mini player has sound, and pages with several videos
