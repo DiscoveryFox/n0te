@@ -147,7 +147,7 @@ fn the_demo_notebook_speaks_english() {
     // The page in view: its paper and format.
     h.message(Message::ShowPage(true));
     h.frame();
-    assert!(shows(&mut h, "Apply to all pages") || shows(&mut h, "A board is endless, with a dot grid.") || shows(&mut h, "Paper"), "the page menu in English");
+    assert!(shows(&mut h, "Paper & format") || shows(&mut h, "Turn into pages …"), "the page menu in English");
     h.message(Message::ShowPage(false));
     // Export.
     h.message(Message::ShowExport(true));

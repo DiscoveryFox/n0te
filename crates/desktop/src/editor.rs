@@ -8,7 +8,6 @@
 
 use iced::widget::{Space, canvas, column, container, row, scrollable, stack, text};
 use iced::{Alignment, Color, Element, Length, Padding, Point, Rectangle, Renderer, Size, Task, Theme, mouse};
-use n0te_core::format;
 use n0te_core::notebook::{Background, Side, SheetSpec};
 use n0te_core::toolbar;
 
@@ -71,6 +70,8 @@ pub struct Chrome {
     /// The sheet the page menu is about when it came from a page's hold menu (else the sheet
     /// in view).
     pub page_for: Option<String>,
+    /// The page menu was asked for in the outline (page_menu.rs: Merken instead of the device).
+    pub page_outline: bool,
     /// The paper "+" gives new pages (None: the page in view's).
     pub paper: Option<Background>,
     /// The selection tool's last way picked (lasso, rectangle, space …; None: the lasso).
@@ -482,7 +483,7 @@ fn page_anchor(app: &App, o: &Open) -> Rectangle {
     // Clicked in another window size (or another pane): where the chip is now. (In a split
     // the chip is in the divider's menu, which may lie over the other pane.)
     let divided = matches!(&app.screen, Screen::Notebook(s) if s.divided());
-    app.chrome.page_at.filter(|r| divided || view.contains(r.center())).unwrap_or_else(|| Rectangle::new(Point::new(view.x + view.width - 80.0, view.y + view.height - 46.0), Size::new(62.0, 28.0)))
+    app.chrome.page_at.filter(|r| divided || app.chrome.page_outline || view.contains(r.center())).unwrap_or_else(|| Rectangle::new(Point::new(view.x + view.width - 80.0, view.y + view.height - 46.0), Size::new(62.0, 28.0)))
 }
 
 /// The menus and dialogs over the notebook (`base`): the open menu at its control, the page
@@ -596,7 +597,7 @@ fn add_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
     ui::menu(360.0, vec![col.into()])
 }
 
-fn papers_list() -> [(Background, &'static str); 5] {
+pub(crate) fn papers_list() -> [(Background, &'static str); 5] {
     [(Background::Blank, tr("Leer")), (Background::Lines, tr("Linien")), (Background::Grid, tr("Kästchen")), (Background::Dots, trc("paper", "Punkte")), (Background::Cornell, "Cornell")]
 }
 
@@ -609,6 +610,13 @@ fn new_paper(app: &App, o: &Open) -> Background {
     let plain = |p: &n0te_core::layout::Placed| p.spec.pdf.is_none() && !p.is_board() && !p.spec.is_web() && p.spec.background != Background::Text;
     let current = o.pages.index_of_number(o.pages.current_number(&o.camera)).map(|i| &o.pages.pages[i].placed).filter(|p| plain(p));
     current.or_else(|| o.pages.pages.iter().map(|p| &p.placed).find(|p| p.side == 0 && plain(p))).map(|p| p.spec.background).unwrap_or(app.new_paper)
+}
+
+/// A paper to pick `w` px wide (page_menu.rs: five fit a small menu).
+pub(crate) fn paper_pick<'a>(b: Background, label: &str, on: bool, m: Message, w: f32) -> Element<'a, Message> {
+    let sheet = canvas(Paper { b, on }).width(w).height(w * 58.0 / 44.0);
+    let words = text(label.to_string()).size(10).color(if on { p().text } else { p().muted }).wrapping(text::Wrapping::None);
+    iced::widget::button(column![sheet, words].spacing(3).align_x(Alignment::Center)).padding(3).on_press(m).style(ui::item_style(false)).into()
 }
 
 /// A paper to pick: a little sheet with its lines, its name under it.
@@ -901,129 +909,10 @@ fn pdf_dialog(app: &App) -> Element<'_, Message> {
     crate::pdf_pick::dialog(app)
 }
 
-/// The page chip's menu: the page in view's paper and format (also for every page), renaming,
-/// deleting.
+/// The page chip's menu (and the hold menu's "Seite", a page right-clicked in the outline):
+/// page_menu.rs.
 fn page_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
-    let current = o.pages.current_number(&o.camera);
-    let mut items: Vec<Element<'a, Message>> = Vec::new();
-    // The sheet held (hold menu) or in focus: a side sheet is meant on its own, never its row.
-    let Some(target) = app.page_target() else {
-        return ui::menu(400.0, vec![ui::section(&trf("Seite {}", &[&current]))]);
-    };
-    let (node, spec, side) = (target.node.clone(), target.spec.clone(), target.side);
-    let heading = match side {
-        _ if spec.is_board() => "Board".to_string(),
-        s if s < 0 => trf("Seite {} · links", &[&target.label()]),
-        s if s > 0 => trf("Seite {} · rechts", &[&target.label()]),
-        _ => trf("Seite {}", &[&target.number]),
-    };
-    let sides = if side == 0 { o.pages.pages.iter().filter(|p| p.placed.main_node == node && p.placed.side != 0).count() } else { 0 };
-    items.push(ui::section(&heading));
-    // A board becomes ordinary pages (board_pages.rs): the menu's last item.
-    let to_pages = spec.is_board().then(|| o.pages.pages.iter().find(|p| p.placed.node == node).map(|p| Message::BoardPages(crate::board_pages::Msg::Open(node.clone(), p.placed.sheet_id.clone())))).flatten();
-    if app.read_only() {
-        items.push(ui::note(tr("Nur lesen: Papier und Format ändert, wer dich eingeladen hat.")));
-        return ui::menu(400.0, items);
-    }
-    if spec.pdf.is_some() {
-        items.push(ui::note(&trf("PDF-Seite: Hintergrund und Format ({}) kommen aus der PDF.", &[&sidebar::format_name(spec.width, spec.height)])));
-    } else if spec.is_board() {
-        items.push(ui::note(tr("Ein Board ist unendlich groß, mit Punktraster.")));
-    } else {
-        let text_page = spec.background == Background::Text;
-        if !text_page {
-            items.push(ui::section(tr("Papier")));
-            let mut papers = row![].spacing(8);
-            for (b, label) in papers_list() {
-                papers = papers.push(paper_choice(b, label, spec.background == b, Message::PagePaper(b)));
-            }
-            items.push(container(papers).padding([4, 14]).into());
-        }
-        items.push(ui::section("Format"));
-        items.push(container(format_picker(app, spec.width, spec.height)).padding(Padding { top: 2.0, right: 16.0, bottom: 6.0, left: 16.0 }).into());
-        items.push(ui::item(Glyph::Page, tr("Für alle Seiten übernehmen"), None, Message::PageToAll));
-    }
-    if side == 0 {
-        items.push(ui::divider());
-        let rename = Message::Outline(sidebar::Msg::Rename(node.clone()));
-        items.push(ui::item(Glyph::Menu, tr("Umbenennen …"), None, rename));
-    }
-    // This page beside what an own device shows (a split there); not in a notebook of someone else.
-    if !app.joined.iter().any(|j| j.notebook == o.id) {
-        for d in app.devices.iter().filter(|d| d.online) {
-            items.push(ui::item(Glyph::Split, &trf("Auf {} daneben öffnen", &[&d.name]), None, Message::OpenBesideOn(d.id.clone(), target.sheet_id.clone())));
-        }
-    }
-    // Turned for real: what is on it turns too, a PDF's page as well (Hoch/Quer only changes the format).
-    if !spec.is_board() {
-        items.push(ui::divider());
-        items.push(ui::item(Glyph::Reload, tr("Seite drehen ↻"), Some("Strg+R"), Message::TurnPages(vec![node.clone()], 1)));
-        items.push(ui::item(Glyph::Undo, tr("Zurückdrehen ↺"), None, Message::TurnPages(vec![node.clone()], -1)));
-    }
-    items.push(ui::divider());
-    if side == 0 && o.pages.mains().len() <= 1 {
-        items.push(ui::note(tr("Die letzte Seite eines Notizbuchs bleibt.")));
-    } else {
-        let sure = o.outline.asked.as_deref() == Some(node.as_str());
-        let label = match (sure, sides) {
-            (true, 0) => tr("Wirklich löschen?").to_string(),
-            (true, 1) => tr("Wirklich löschen? Mit 1 Seitenblatt").to_string(),
-            (true, n) => trf("Wirklich löschen? Mit {} Seitenblättern", &[&n]),
-            (false, _) if spec.is_board() => tr("Board löschen").to_string(),
-            (false, _) if side != 0 => tr("Seitenblatt löschen").to_string(),
-            (false, _) => tr("Seite löschen").to_string(),
-        };
-        items.push(ui::item_danger(Glyph::Trash, &label, Message::Outline(sidebar::Msg::Delete(node))));
-    }
-    if let Some(m) = to_pages {
-        items.push(ui::divider());
-        items.push(ui::item(Glyph::Grid, tr("In Seiten umwandeln …"), None, m));
-    }
-    ui::menu(400.0, items)
-}
-
-/// Upright or landscape, a format, or a size of its own in mm (compact, for the page menu).
-fn format_picker<'a>(app: &'a App, w: f32, h: f32) -> Element<'a, Message> {
-    let landscape = w > h;
-    let square = (w - h).abs() < 1.0;
-    let found = format::find(w, h).map(|(f, _)| f.id);
-    let upright = format::oriented(w, h, false);
-    let turned = format::oriented(w, h, true);
-    let turn = |label: &str, on: bool, m: Option<Message>| ui::small_choice(label, on).on_press_maybe(m);
-    let turns = row![
-        turn(tr("Hoch"), !landscape, (!square && landscape).then_some(Message::PageSize(upright.0, upright.1))),
-        turn(tr("Quer"), landscape, (!square && !landscape).then_some(Message::PageSize(turned.0, turned.1))),
-        text(format!("{:.0} × {:.0} mm", format::pt_to_mm(w), format::pt_to_mm(h))).font(theme::meta_font()).size(12).color(p().muted),
-    ]
-    .spacing(6)
-    .align_y(Alignment::Center);
-    let mut names = row![].spacing(6);
-    for f in format::FORMATS {
-        let (a, b) = format::oriented(f.width, f.height, f.id == "slide" || landscape);
-        names = names.push(ui::small_choice(tr(f.name), app.size_text.is_none() && found == Some(f.id)).on_press(Message::PageSize(a, b)));
-    }
-    let custom = app.size_text.is_some() || found.is_none();
-    names = names.push(ui::small_choice(tr("Eigene …"), custom).on_press(Message::CustomSize(app.size_text.is_none())));
-    let mut col = column![turns, names.wrap().vertical_spacing(6)].spacing(8);
-    if let Some((tw, th)) = &app.size_text {
-        let mm = |t: &str| t.trim().replace(',', ".").parse::<f32>().ok().filter(|v| (25.4..=n0te_core::format::MAX_MM).contains(v));
-        let apply = match (mm(tw), mm(th)) {
-            (Some(a), Some(b)) => Some(Message::PageSize(format::mm_to_pt(a), format::mm_to_pt(b))),
-            _ => None,
-        };
-        col = col.push(
-            row![
-                iced::widget::text_input(tr("Breite"), tw).on_input(Message::SizeWidth).padding(8).size(14).width(Length::Fixed(80.0)).style(theme::field),
-                text("×").size(14).color(p().muted),
-                iced::widget::text_input(tr("Höhe"), th).on_input(Message::SizeHeight).padding(8).size(14).width(Length::Fixed(80.0)).style(theme::field),
-                text("mm").size(13).color(p().muted),
-                ui::small_choice(tr("Übernehmen"), false).on_press_maybe(apply),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        );
-    }
-    col.into()
+    crate::page_menu::card(app, o)
 }
 
 // --- what the chrome does ---------------------------------------------------------------------
@@ -1101,6 +990,18 @@ impl App {
             }
             Msg::Hold(at) => {
                 self.page_panel = false;
+                // On a group's title (0.53.0): the group's menu (page_menu.rs), as Android's tap.
+                let read_only = self.read_only();
+                let header = self.pane().filter(|_| !read_only).and_then(|o| o.pages.header_node_at(o.camera.to_page(Rectangle::new(o.camera.origin, o.camera.viewport), at), o.camera.zoom));
+                if let Some(node) = header {
+                    self.chrome.menu = None;
+                    if let Some(o) = self.pane_mut() {
+                        o.outline.sub = None;
+                        o.outline.asked = None;
+                        o.outline.menu = Some((node, at));
+                    }
+                    return Task::none();
+                }
                 // On a picture, graph or typed text (n0te Tablet): selected, with its bar (pkg S).
                 if self.hold_select(at) {
                     self.chrome.menu = None;
@@ -1160,7 +1061,7 @@ impl App {
 }
 
 /// The spacing a paper gets (pt), as for a page whose paper changes (app.rs).
-fn default_spacing(b: Background) -> f32 {
+pub(crate) fn default_spacing(b: Background) -> f32 {
     match b {
         Background::Grid => 17.0,
         Background::Dots => 20.0,

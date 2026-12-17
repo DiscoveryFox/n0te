@@ -3234,14 +3234,19 @@ fn outline_pages_are_marked_filtered_renamed_and_deleted_from_their_menu() {
     assert!(h.find("Gliederung").is_some() || h.find("GLIEDERUNG").is_some());
     let pages = sheet_nodes(&h);
     let (first, second) = (pages[0].clone(), pages[1].clone());
-    // Merken from the page's right-click menu: a ribbon, the filter.
+    // Merken from the page's right-click menu (0.53.0: the page's menu, at the row): a ribbon,
+    // the filter.
     let row = h.bounds_of(sidebar::page_id(&first.0)).expect("its row");
     h.right_click(row.center());
-    assert!(open(&h).outline.menu.is_some());
-    assert!(h.find("Merken").is_some() && h.find("Löschen").is_some());
+    assert!(h.app.page_panel && h.app.chrome.page_outline && open(&h).outline.menu.is_none(), "the page's menu, from the outline");
+    assert_eq!(h.app.page_in_view().map(|p| p.0), Some(first.0.clone()), "about that page");
+    assert!(h.find("Merken").is_some() && h.find("Löschen").is_some() && h.find("Verschieben").is_some() && h.find("Papier & Format").is_some());
+    assert!(h.bounds_of(sidebar::menu_id("device")).is_none(), "the outline's: Merken instead");
     click_on(&mut h, sidebar::menu_id("mark"));
     assert_eq!(open(&h).marked, vec![first.0.clone()]);
+    assert!(h.app.page_panel && h.find("Gemerkt").is_some(), "stays open, says so");
     assert_eq!(Library::open(&root).unwrap().load_notebook(&nb).unwrap().marked(), vec![first.0.clone()], "saved");
+    h.message(Message::ShowPage(false));
     h.message(Message::Outline(Msg::OnlyMarked(true)));
     assert!(h.bounds_of(sidebar::page_id(&first.0)).is_some() && h.bounds_of(sidebar::page_id(&second.0)).is_none(), "only the marked page");
     h.message(Message::Outline(Msg::Mark(first.0.clone(), false)));
@@ -3267,11 +3272,14 @@ fn outline_pages_are_marked_filtered_renamed_and_deleted_from_their_menu() {
     assert!(h.app.undo_delete.is_some() && h.app.status.as_deref() == Some("Seite gelöscht"));
     h.message(Message::Outline(Msg::Undo));
     assert_eq!(sheet_nodes(&h).len(), count);
-    // A group's menu: rename, fold, delete (no marking).
+    // A group's menu: rename, a page or a group in it, delete, fold, move (no marking).
     let group = open(&h).rows.iter().find_map(|r| if let OutlineRow::Group { node, .. } = r { Some(node.clone()) } else { None }).unwrap();
     let row = h.bounds_of(sidebar::page_id(&group)).unwrap();
     h.right_click(row.center());
+    assert!(!h.app.page_panel && open(&h).outline.menu.is_some());
     assert!(h.bounds_of(sidebar::menu_id("fold")).is_some() && h.bounds_of(sidebar::menu_id("mark")).is_none());
+    assert!(h.find("Zuklappen").is_some() || h.find("Aufklappen").is_some());
+    assert!(h.bounds_of(sidebar::menu_id("new-page")).is_some() && h.bounds_of(sidebar::menu_id("new-group")).is_some());
     let m = key(&h, Named::Escape);
     h.message(m);
     assert!(open(&h).outline.menu.is_none(), "Esc closes it");
@@ -3697,7 +3705,7 @@ fn the_chips_show_the_page_and_zoom_and_the_zoom_locks() {
     // The page chip: the page's paper and format, at it.
     click_on(&mut h, editor::id("chip-page"));
     assert!(h.app.page_panel);
-    assert!(h.find(n0te_desktop::i18n::tr("Für alle Seiten übernehmen")).is_some() || h.find(n0te_desktop::i18n::tr("Ein Board ist unendlich groß, mit Punktraster.")).is_some());
+    assert!(h.find(n0te_desktop::i18n::tr("Papier & Format")).is_some() || h.find(n0te_desktop::i18n::tr("In Seiten umwandeln …")).is_some());
     h.click(Point::new(800.0, 400.0));
     assert!(!h.app.page_panel, "closed by a click beside it");
     // The zoom chip: a right click opens its menu; a click there locks the zoom: Ctrl + wheel
@@ -3776,10 +3784,13 @@ fn pages_move_into_groups_by_dragging_and_from_their_menu() {
     let order: Vec<String> = sheet_nodes(&h).into_iter().map(|s| s.0).collect();
     assert_eq!(order, vec![b.clone(), c.clone(), a.clone()]);
     assert!(Library::open(&root).unwrap().load_notebook(&nb.id()).unwrap().outline(true).len() == 4, "saved");
-    // "Verschieben …" from b's menu: into the group too; then out again.
+    // "Verschieben › In eine Gruppe …" from b's menu: into the group too; then out again.
     let row = h.bounds_of(sidebar::page_id(&b)).unwrap();
     h.right_click(row.center());
     click_on(&mut h, sidebar::menu_id("move"));
+    assert!(h.find("Nach oben").is_none() && h.find("In die Gruppe darüber").is_none(), "b is first and has a page above it");
+    click_on(&mut h, sidebar::menu_id("move-to"));
+    assert!(!h.app.page_panel, "the dialog instead of the menu");
     assert_eq!(open(&h).outline.moving.as_deref(), Some(b.as_str()));
     assert!(h.find("Kapitel").is_some());
     h.message(Message::Outline(Msg::MoveTo(b.clone(), Some(g.clone()))));
@@ -4133,4 +4144,170 @@ fn a_lost_owner_is_said_and_its_return_and_quiet_guests_are_not() {
     assert!(h.app.status.is_none(), "quiet");
     h.message(Message::Live(LiveEvent::Guest { name: "Mia".into(), notebook: nb.clone(), device: "dev-mia".into(), on: true, quiet: false }));
     assert_eq!(h.app.status.as_deref(), Some("Mia ist dazugekommen"));
+}
+
+// --- 0.53.0: the page's and the group's menus (page_menu.rs), the pick bar ----------------------
+
+/// A notebook a, b, Kapitel{ c }, opened: the harness and the nodes.
+fn arranged(tag: &str) -> (Harness, [String; 4]) {
+    use n0te_core::notebook::{Background, SheetSpec};
+    let root = temp_root(tag);
+    let lib = Library::open(&root).unwrap();
+    let nb = lib.create_notebook("Ordnen").unwrap();
+    let spec = SheetSpec::a4(Background::Grid);
+    let (a, _) = nb.add_sheet(None, 0, &spec).unwrap();
+    let (b, _) = nb.add_sheet(None, 1, &spec).unwrap();
+    let g = nb.add_group(None, 2, "Kapitel").unwrap();
+    let (c, _) = nb.add_sheet(Some(&g), 0, &spec).unwrap();
+    lib.save_notebook(&nb).unwrap();
+    let mut h = Harness::new(App::new(&root), "tiny-skia", Size::new(1600.0, 900.0), 1.0).unwrap();
+    h.message(Message::Open(nb.id()));
+    h.events(&[]);
+    h.events(&[]);
+    (h, [a, b, g, c])
+}
+
+/// The whole outline's nodes in order (folded groups' too).
+fn order(h: &Harness) -> Vec<String> {
+    open(h).nb.outline(true).into_iter().map(|r| match r {
+        OutlineRow::Group { node, .. } | OutlineRow::Sheet { node, .. } => node,
+    }).collect()
+}
+
+fn spec_of_node(h: &Harness, node: &str) -> n0te_core::notebook::SheetSpec {
+    open(h).pages.pages.iter().find(|p| p.placed.node == node).expect("laid out").placed.spec.clone()
+}
+
+#[test]
+fn the_page_menu_has_its_icons_and_three_smaller_menus_in_its_place() {
+    use n0te_core::notebook::Background;
+    use n0te_desktop::page_menu::Sub;
+    use n0te_desktop::sidebar::{self, Msg};
+    use n0te_desktop::editor;
+    let (mut h, [a, b, g, c]) = arranged("pagemenu");
+    // The chip: the page in view, its heading says what it is.
+    click_on(&mut h, editor::id("chip-page"));
+    assert!(h.app.page_panel && !h.app.chrome.page_outline);
+    assert!(shows(&mut h, "Seite 1 · A4 hoch · Kästchen"), "the heading");
+    for id in ["rename", "beside", "delete", "paper", "turn", "move"] {
+        assert!(h.bounds_of(sidebar::menu_id(id)).is_some(), "{id}");
+    }
+    assert!(h.bounds_of(sidebar::menu_id("mark")).is_none(), "Merken is the outline's");
+    h.message(Message::ShowPage(false));
+    // From the outline: about that page, Merken instead of another device.
+    h.message(Message::Outline(Msg::Menu(a.clone(), Point::new(200.0, 200.0))));
+    assert!(h.app.page_panel && h.app.chrome.page_outline);
+    assert!(shows(&mut h, "Seite 1") && h.bounds_of(sidebar::menu_id("mark")).is_some());
+    // Papier & Format in its place: a paper, its distance, landscape, back.
+    click_on(&mut h, sidebar::menu_id("paper"));
+    assert_eq!(open(&h).outline.sub, Some(Sub::Paper));
+    assert!(h.find("Für alle Seiten").is_some() && h.bounds_of(sidebar::menu_id("rename")).is_none(), "in its place");
+    h.message(Message::PagePaper(Background::Lines));
+    assert_eq!(spec_of_node(&h, &a).background, Background::Lines);
+    h.message(Message::Outline(Msg::Spacing(30.0)));
+    assert_eq!(spec_of_node(&h, &a).spacing, 22.0, "only when let go");
+    h.message(Message::Outline(Msg::SpacingDone));
+    assert_eq!(spec_of_node(&h, &a).spacing, 30.0);
+    click_on(&mut h, sidebar::menu_id("landscape"));
+    let s = spec_of_node(&h, &a);
+    assert!(s.width > s.height, "sideways");
+    assert!(h.app.page_panel, "stays open");
+    h.message(Message::Outline(Msg::Sub(None)));
+    assert!(h.bounds_of(sidebar::menu_id("rename")).is_some(), "back");
+    // Drehen: with what is on it.
+    click_on(&mut h, sidebar::menu_id("turn"));
+    assert!(h.find("Nach rechts drehen").is_some() && h.find("Nach links drehen").is_some());
+    click_on(&mut h, sidebar::menu_id("turn-right"));
+    let t = spec_of_node(&h, &a);
+    assert!(t.width < t.height, "turned upright again");
+    h.message(Message::Outline(Msg::Sub(None)));
+    // Verschieben: only the ways there are; a step down, into the group above.
+    click_on(&mut h, sidebar::menu_id("move"));
+    assert!(h.bounds_of(sidebar::menu_id("up")).is_none() && h.bounds_of(sidebar::menu_id("out")).is_none());
+    click_on(&mut h, sidebar::menu_id("down"));
+    assert_eq!(order(&h), vec![b.clone(), a.clone(), g.clone(), c.clone()]);
+    h.message(Message::Outline(Msg::Step(a.clone(), n0te_desktop::page_menu::Move::Down)));
+    assert_eq!(order(&h), vec![b.clone(), g.clone(), c.clone(), a.clone()], "after the group");
+    h.frame();
+    click_on(&mut h, sidebar::menu_id("into"));
+    assert_eq!(order(&h), vec![b.clone(), g.clone(), c.clone(), a.clone()]);
+    let depth = open(&h).nb.outline(true).into_iter().find_map(|r| if let OutlineRow::Sheet { node, depth, .. } = r { (node == a).then_some(depth) } else { None });
+    assert_eq!(depth, Some(1), "in the group, at its end");
+    h.frame();
+    click_on(&mut h, sidebar::menu_id("out"));
+    assert_eq!(order(&h), vec![b.clone(), g.clone(), c.clone(), a.clone()]);
+    let depth = open(&h).nb.outline(true).into_iter().find_map(|r| if let OutlineRow::Sheet { node, depth, .. } = r { (node == a).then_some(depth) } else { None });
+    assert_eq!(depth, Some(0), "out again, right after the group");
+    // Esc closes the menu (and goes back to the first level next time).
+    let m = key(&h, Named::Escape);
+    h.message(m);
+    assert!(!h.app.page_panel);
+    h.message(Message::Outline(Msg::Menu(a.clone(), Point::new(200.0, 200.0))));
+    assert_eq!(open(&h).outline.sub, None);
+}
+
+#[test]
+fn the_group_menu_adds_folds_and_moves_also_from_the_title_on_the_page() {
+    use n0te_desktop::page_menu::Move;
+    use n0te_desktop::sidebar::{self, Msg};
+    use n0te_desktop::editor;
+    let (mut h, [_a, _b, g, c]) = arranged("groupmenu");
+    let kids = |h: &Harness| open(h).nb.outline(true).into_iter().filter(|r| matches!(r, OutlineRow::Sheet { depth: 1, .. })).count();
+    // The title of the group on the page, right-clicked (a finger held on the tablet): its menu.
+    let at = {
+        let o = open(&h);
+        let head = o.pages.headers.iter().find(|x| x.node == g).expect("the group's title on the page");
+        o.camera.to_screen(iced::Rectangle::new(o.camera.origin, o.camera.viewport), head.rect.x0 + head.rect.width() / 2.0, head.rect.y0 + head.rect.height() / 2.0)
+    };
+    h.message(Message::Chrome(editor::Msg::Hold(at)));
+    assert_eq!(open(&h).outline.menu.as_ref().map(|m| m.0.clone()), Some(g.clone()), "the group's menu, not the hold bar");
+    assert!(h.app.chrome.menu.is_none());
+    assert!(shows(&mut h, "Gruppe · Kapitel") && h.find("Zuklappen").is_some());
+    // Neue Seite: at the group's end.
+    click_on(&mut h, sidebar::menu_id("new-page"));
+    assert_eq!(kids(&h), 2);
+    assert!(open(&h).outline.menu.is_none(), "closed");
+    // Untergruppe: named right away.
+    h.message(Message::Outline(Msg::Menu(g.clone(), Point::new(200.0, 300.0))));
+    click_on(&mut h, sidebar::menu_id("new-group"));
+    assert!(open(&h).outline.renaming.as_ref().is_some_and(|(_, v)| v == "Neue Gruppe"));
+    h.message(Message::Outline(Msg::CloseRename));
+    // Verschieben in its place: up (the group goes before b).
+    h.message(Message::Outline(Msg::Menu(g.clone(), Point::new(200.0, 300.0))));
+    click_on(&mut h, sidebar::menu_id("move"));
+    assert!(h.bounds_of(sidebar::menu_id("up")).is_some() && h.bounds_of(sidebar::menu_id("fold")).is_none());
+    click_on(&mut h, sidebar::menu_id("up"));
+    assert_eq!(order(&h).iter().position(|n| *n == g), Some(1));
+    // Zuklappen.
+    h.message(Message::Outline(Msg::CloseMenu));
+    h.message(Message::Outline(Msg::Menu(g.clone(), Point::new(200.0, 300.0))));
+    click_on(&mut h, sidebar::menu_id("fold"));
+    assert!(open(&h).rows.iter().any(|r| matches!(r, OutlineRow::Group { node, collapsed: true, .. } if *node == g)));
+    // A page out of its group, right after it.
+    h.message(Message::Outline(Msg::Step(c.clone(), Move::Out)));
+    let o = order(&h);
+    assert!(o.iter().position(|n| *n == c) > o.iter().position(|n| *n == g));
+}
+
+#[test]
+fn picked_pages_turn_right_or_left_in_words() {
+    use n0te_desktop::sidebar::Msg;
+    let (mut h, [a, b, _g, _c]) = arranged("pickturn");
+    let sheets: Vec<(String, String)> = open(&h).rows.iter().filter_map(|r| if let OutlineRow::Sheet { node, sheet_id, .. } = r { Some((node.clone(), sheet_id.clone())) } else { None }).collect();
+    h.message(Message::Outline(Msg::Picking(true)));
+    for (node, sheet) in sheets.iter().filter(|(n, _)| *n == a || *n == b) {
+        h.message(Message::Outline(Msg::Click(node.clone(), sheet.clone())));
+    }
+    h.frame();
+    assert!(h.find("Drehen").is_some() && h.find("Verschieben").is_some() && h.find("↺").is_none() && h.find("Drehen ↻").is_none());
+    assert!(h.find("Nach rechts drehen").is_none(), "asked first which way");
+    click_on(&mut h, iced::widget::Id::new("pick-turn"));
+    click_on(&mut h, iced::widget::Id::new("pick-turn-right"));
+    let (sa, sb) = (spec_of_node(&h, &a), spec_of_node(&h, &b));
+    assert!(sa.width > sa.height && sb.width > sb.height, "both turned");
+    click_on(&mut h, iced::widget::Id::new("pick-turn-left"));
+    let sa = spec_of_node(&h, &a);
+    assert!(sa.width < sa.height, "and back");
+    h.message(Message::Outline(Msg::Picking(false)));
+    assert!(!open(&h).outline.pick_turn);
 }

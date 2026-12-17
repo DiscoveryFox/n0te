@@ -1610,6 +1610,13 @@ impl App {
             Message::ShowPage(on) => {
                 self.page_panel = on;
                 self.size_text = None;
+                // (The outline sets it again right after, page_menu.rs.)
+                self.chrome.page_outline = false;
+                if let Some(o) = self.pane_mut() {
+                    o.outline.sub = None;
+                    o.outline.spacing = None;
+                    o.outline.asked = None;
+                }
                 if !on {
                     self.chrome.page_for = None;
                 }
