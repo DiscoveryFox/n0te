@@ -215,6 +215,34 @@ fn slide_mode_shows_one_slide_at_a_time() {
     assert!(matches!(h.app.screen, Screen::Notebook(_)), "Esc left slide mode, not the notebook");
 }
 
+/// 1.0: presenting started from the normal view ends where it began ("Verkleinern" and Esc):
+/// the same place, zoom and zoom lock, not slide mode. Started from slide mode, it goes back
+/// to slide mode as before.
+#[test]
+fn leaving_presenting_goes_back_to_where_it_started() {
+    use n0te_desktop::slides::Msg as S;
+    let mut h = opened("present-back");
+    let c = open(&h).camera;
+    let moved = n0te_desktop::pages::Camera { zoom: c.zoom * 1.7, x: c.x + 37.0, y: c.y + 410.0, ..c };
+    h.message(Message::Camera(moved));
+    let before = open(&h).camera;
+    let zl = !open(&h).zoom_lock;
+    h.message(Message::Chrome(n0te_desktop::editor::Msg::ZoomLock(zl)));
+    h.message(Message::Slides(S::Start(true)));
+    assert!(open(&h).slides.as_ref().is_some_and(|s| s.present));
+    assert_ne!(open(&h).camera, before, "presenting fits the slide");
+    // "Verkleinern" (the round button) is Stop(true).
+    h.message(Message::Slides(S::Stop(true)));
+    assert!(open(&h).slides.is_none(), "not into slide mode");
+    assert_eq!(open(&h).camera, before, "the same place and zoom");
+    assert_eq!(open(&h).zoom_lock, zl, "the zoom lock as before");
+    // From slide mode it goes back to slide mode, as before.
+    h.message(Message::Slides(S::Start(false)));
+    h.message(Message::Slides(S::Start(true)));
+    h.message(Message::Slides(S::Stop(true)));
+    assert!(open(&h).slides.as_ref().is_some_and(|s| !s.present), "back to slide mode");
+}
+
 /// Presenting: the slide on the screen, the part of the screen it may show in (the pane, as
 /// drawn: stretched with Strecken) and the controls' rectangle, all in window coordinates.
 fn present_rects(h: &mut Harness) -> (iced::Rectangle, iced::Rectangle, iced::Rectangle) {

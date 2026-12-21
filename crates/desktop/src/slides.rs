@@ -56,11 +56,14 @@ pub struct Slides {
     /// Presenting: a change of slide running (since when, forward) — the new slide comes in as
     /// the settings' "Übergang" says.
     pub change: Option<(Instant, bool)>,
+    /// Presenting started from the normal view (not from slide mode): where the view was and
+    /// its zoom lock. Leaving presenting goes back there instead of into slide mode (1.0).
+    pub before: Option<(crate::pages::Camera, bool)>,
 }
 
 impl Slides {
     fn new(present: bool, sheet: String, fit: Fit) -> Slides {
-        Slides { present, sheet, fit, menu: None, faded: false, woke: Instant::now(), stretch: Cell::new((1.0, 1.0)), controls: Cell::new(None), pull: (0.0, 0.0), pull_at: None, change: None }
+        Slides { present, sheet, fit, menu: None, faded: false, woke: Instant::now(), stretch: Cell::new((1.0, 1.0)), controls: Cell::new(None), pull: (0.0, 0.0), pull_at: None, change: None, before: None }
     }
 
     /// The controls were used: they show (again) and fade [`FADE`] later.
@@ -663,7 +666,13 @@ impl App {
                 let slides = list(o, sides);
                 let was = o.slides.clone();
                 let Some(sheet) = was.as_ref().map(|s| s.sheet.clone()).or_else(|| slide_in_view(o, &slides)) else { return Task::none() };
-                o.slides = Some(Slides::new(present, sheet.clone(), fit));
+                let mut next = Slides::new(present, sheet.clone(), fit);
+                next.before = match &was {
+                    None if present => Some((o.camera, o.zoom_lock)),
+                    None => None,
+                    Some(w) => w.before,
+                };
+                o.slides = Some(next);
                 self.page_panel = false;
                 self.show_slide(&sheet);
                 if present && !was.is_some_and(|w| w.present) {
@@ -682,13 +691,20 @@ impl App {
                         own.lift(crate::pages::laser_now());
                     }
                 }
-                if keep {
+                if keep && sl.before.is_none() {
                     o.slides = Some(Slides::new(false, sl.sheet.clone(), sl.fit));
                     self.show_slide(&sl.sheet);
-                } else if o.pages.board.is_some()
-                    && let Some(c) = o.pages.exit_board(o.camera)
-                {
-                    o.camera = c;
+                } else {
+                    if o.pages.board.is_some()
+                        && let Some(c) = o.pages.exit_board(o.camera)
+                    {
+                        o.camera = c;
+                    }
+                    // Presenting came from the normal view: back to the same place and zoom lock.
+                    if let Some((camera, lock)) = sl.before {
+                        o.camera = camera;
+                        o.zoom_lock = lock;
+                    }
                 }
                 if sl.present { window_mode(iced::window::Mode::Windowed) } else { Task::none() }
             }
