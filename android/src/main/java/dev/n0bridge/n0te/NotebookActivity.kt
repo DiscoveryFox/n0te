@@ -3757,11 +3757,25 @@ class NotebookActivity : ComponentActivity() {
         }
 
         override fun onFingerHold(x: Float, y: Float, onSomething: Boolean) {
-            if (readOnly || textEdit != null) return
+            if (textEdit != null) return
             holdAt = android.graphics.PointF(x, y)
             holdOn = onSomething
+            // 1.0: only what works here (a guest who only reads: the browser and the laser).
+            if (!holdMenuNow().anything) return
+            holdMore = false
+            holdLit = -1
             anchors["hold"] = pointAnchor(x, y)
             menu = "hold"
+        }
+
+        /** 1.0 (pkg M): the ring follows the held finger; let go on a tile and it runs, in the middle the ring stays. */
+        override fun onHoldDrag(x: Float, y: Float, up: Boolean) {
+            if (menu != "hold" || holdMore || uniffi.n0te_ffi.holdStyle(Settings.holdMenu) != "ring") return
+            val ring = holdMenuNow().ring
+            val dead = HoldLook.RING_INNER * resources.displayMetrics.density
+            val w = uniffi.n0te_ffi.holdRingWedge(x - holdAt.x, y - holdAt.y, ring.size.toUInt(), dead)
+            holdLit = w
+            if (up && w >= 0) { holdLit = -1; ring.getOrNull(w)?.let { if (it.isEmpty()) holdMore = true else holdTile(it) } }
         }
 
         /**
@@ -3775,45 +3789,144 @@ class NotebookActivity : ComponentActivity() {
             return androidx.compose.ui.geometry.Rect(cx - 4f, cy - 4f, cx + 4f, cy + 4f)
         }
 
-        /** A finger held on the page: a light bar of what can go here (paste, picture, text, graph …). */
-        @Composable
-        fun HoldMenu() {
+        /** The hold menu (1.0): "Mehr" shown in its place, the ring's wedge the held finger points at. */
+        var holdMore by mutableStateOf(false)
+        var holdLit by mutableIntStateOf(-1)
+
+        /** What is about to be pasted at the held spot (null: nothing). */
+        fun holdPaste(): HoldPaste? {
             val clip = N0te.clip
-            val sys = remember { clipHasImage() }
+            val note = if (N0te.pasteWaiting()) "gerade kopiert" else "kopiert"
+            return when {
+                N0te.snipping -> HoldPaste("Ausschnitt", "wird noch aufgenommen", null)
+                clip?.image != null -> HoldPaste("Ausschnitt", note, null, runCatching {
+                    android.graphics.BitmapFactory.decodeFile(N0te.library.blobPath(clip.image.blob), android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 })?.asImageBitmap()
+                }.getOrNull())
+                clip != null -> HoldPaste("Zeichnung", note, clip)
+                clipHasImage() -> HoldPaste("Bild", "aus der Zwischenablage", null)
+                else -> null
+            }
+        }
+
+        /** What the hold menu offers at the held spot (core `hold` over the FFI). */
+        fun holdMenuNow(): uniffi.n0te_ffi.FfiHoldMenu {
             val at = holdAt
-            Row(Modifier.padding(horizontal = 8.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                when {
-                    // The cut-out isn't on the clipboard yet: pasted here as soon as it is
-                    // (pasting right away used to paste what was copied before, or nothing).
-                    N0te.snipping -> LabeledBtn(Glyph.PASTE, "Einfügen") {
-                        menu = null
-                        afterSnip = { view.pasteAt(at.x, at.y) }
-                        flash("Der Ausschnitt wird noch aufgenommen · er kommt gleich hierhin")
-                    }
-                    clip != null -> LabeledBtn(Glyph.PASTE, "Einfügen") { menu = null; view.pasteAt(at.x, at.y) }
-                    sys -> LabeledBtn(Glyph.PASTE, "Einfügen") { menu = null; systemClipImage()?.let { insertPictures(listOf(it), at) } ?: flash("Kein Bild in der Zwischenablage") }
+            val p = view.pageAt(at.x, at.y)?.first
+            val spot = uniffi.n0te_ffi.FfiHoldSpot(
+                readOnly = readOnly, board = p?.isBoard == true || view.board != null, textPage = p?.spec?.background == FfiBackground.TEXT,
+                paste = N0te.snipping || N0te.clip != null || clipHasImage(), link = clipHasText() && !clipHasImage(),
+                loupeOpen = loupe, loupe = Settings.toolLoupe, space = Settings.toolLasso, offPage = p == null,
+            )
+            return uniffi.n0te_ffi.holdMenu(Settings.holdTiles, spot)
+        }
+
+        /** A tile of the hold menu at the held spot. */
+        fun holdTile(key: String) {
+            val at = holdAt
+            menu = null
+            holdMore = false
+            val pp = view.pageAt(at.x, at.y)
+            when (key) {
+                "select" -> if (holdOn) view.selectAt(at.x, at.y) else {
+                    selectMode = if (Settings.selectMode == "rect") "rect" else "free"; Settings.set("select_mode", selectMode); tool = NotebookView.Tool.LASSO; applyTools(); tick++
+                    flash("Auswählen: mit dem Stift umkreisen")
                 }
-                if (holdOn) LabeledBtn(Glyph.LASSO, "Auswählen") { menu = null; view.selectAt(at.x, at.y) }
-                LabeledBtn(Glyph.PICTURE, "Bild") { menu = null; pickAt = at; pickFor = this@Pane; pickImage.launch("image/*") }
-                view.pageAt(at.x, at.y)?.let { (p, pt) ->
-                    LabeledBtn(Glyph.TEXT, "Text") { menu = null; onTextTap(p, null, pt.x, pt.y) }
-                    val text = p.spec.background == uniffi.n0te_ffi.FfiBackground.TEXT
-                    if (!readOnly && !text) LabeledBtn(Glyph.PLOT, "Graph") { menu = null; view.insertPlot(at.x, at.y) { id, plot -> startGraph(id, plot, true) } }
-                    if (!readOnly && Settings.toolLasso && !p.isBoard && !text) LabeledBtn(Glyph.SPACE, "Platz") {
-                        menu = null
-                        selectDir = 1; selectMode = "space"; Settings.set("select_mode", "space"); tool = NotebookView.Tool.LASSO; applyTools(); tick++
-                        flash("Platz einfügen: Stift auf die Stelle, nach unten oder zur Seite ziehen")
-                    }
-                    if (!readOnly && Settings.toolLoupe && !loupe) LabeledBtn(Glyph.LOUPE, "Lupe") { menu = null; if (view.openLoupeAt(at.x, at.y)) loupe = true }
-                    if (!readOnly) {
-                        Divider()
-                        LabeledBtn(Glyph.PAGE, "Seite") {
-                            pageFor = p.node
-                            anchors["page"] = anchors["hold"] ?: return@LabeledBtn
-                            menu = "page"
-                        }
+                "text" -> pp?.let { (p, pt) -> onTextTap(p, null, pt.x, pt.y) }
+                "picture" -> { pickAt = at; pickFor = this@Pane; pickImage.launch("image/*") }
+                "graph" -> view.insertPlot(at.x, at.y) { id, plot -> startGraph(id, plot, true) }
+                "space" -> {
+                    selectDir = 1; selectMode = "space"; Settings.set("select_mode", "space"); tool = NotebookView.Tool.LASSO; applyTools(); tick++
+                    flash("Platz einfügen: Stift auf die Stelle, nach unten oder zur Seite ziehen")
+                }
+                "loupe" -> if (view.openLoupeAt(at.x, at.y)) loupe = true
+                "web" -> webAsk = WebPageAsk("", uniffi.n0te_ffi.webDefaultFormat(), null)
+                "video" -> { activate(this@Pane); ensurePlayer().asking = true }
+                "pdf" -> addPage("pdf")
+                "browser" -> startBrowser(this@Pane)
+                "link" -> pasteLink()
+                "snip" -> {
+                    selectMode = "snip"; Settings.set("select_mode", "snip"); tool = NotebookView.Tool.LASSO; applyTools(); tick++
+                    flash("Ausschnitt: ein Rechteck aufziehen")
+                }
+                "ruler" -> pickInstrument(instrument)
+                "laser" -> { tool = NotebookView.Tool.LASER; applyTools(); tick++ }
+            }
+        }
+
+        /** "Einfügen" at the held spot; a cut-out still being taken comes there as soon as it is ready. */
+        fun holdPasteNow() {
+            val at = holdAt
+            menu = null
+            holdMore = false
+            when {
+                N0te.snipping -> {
+                    afterSnip = { view.pasteAt(at.x, at.y) }
+                    flash("Der Ausschnitt wird noch aufgenommen · er kommt gleich hierhin")
+                }
+                N0te.clip != null -> view.pasteAt(at.x, at.y)
+                else -> systemClipImage()?.let { insertPictures(listOf(it), at) } ?: flash("Kein Bild in der Zwischenablage")
+            }
+        }
+
+        /** The hold menu's page row: the page's menu, a new page after it, mark it, turn it a quarter. */
+        fun holdPage(act: String) {
+            val at = holdAt
+            val p = view.pageAt(at.x, at.y)?.first ?: return
+            when (act) {
+                "menu" -> {
+                    holdMore = false
+                    pageFor = p.node
+                    anchors["page"] = anchors["hold"] ?: return
+                    menu = "page"
+                }
+                "new" -> { menu = null; model?.addSheetAfter(p.node, newSpec()) { view.showPage(it) } }
+                "mark" -> { model?.setMarked(p.node, p.node !in marks); flash(if (p.node in marks) "Nicht mehr gemerkt" else "Seite gemerkt"); menu = null }
+                "turn" -> { menu = null; turnPages(listOf(p.node), 1) }
+            }
+        }
+
+        val holdActs = object : HoldActions {
+            override fun tile(key: String) = holdTile(key)
+            override fun paste() = holdPasteNow()
+            override fun page(act: String) = holdPage(act)
+            override fun more() { holdMore = true }
+        }
+
+        /** The page held on: its name in the hold menu ("Seite 2", "Seite 2 · links", "Board"). */
+        fun holdPageName(): String? {
+            val p = view.pageAt(holdAt.x, holdAt.y)?.first ?: return null
+            return when {
+                p.isBoard -> "Board"
+                p.side < 0 -> "Seite ${p.label} · links"
+                p.side > 0 -> "Seite ${p.label} · rechts"
+                else -> "Seite ${p.number}"
+            }
+        }
+
+        /**
+         * A finger held on the page (1.0, pkg M): the card, the bar or the ring (Einstellungen ›
+         * Finger halten), with only what works here; "Mehr" in its place.
+         */
+        @Composable
+        fun HoldLayer() {
+            @Suppress("UNUSED_VARIABLE") val t = tick
+            val m = remember(holdAt, tick, readOnly) { holdMenuNow() }
+            val paste = remember(holdAt) { holdPaste() }
+            val page = remember(holdAt) { holdPageName() }
+            val marked = view.pageAt(holdAt.x, holdAt.y)?.first?.node?.let { it in marks } == true
+            val style = uniffi.n0te_ffi.holdStyle(Settings.holdMenu)
+            val settings = { menu = null; startActivity(Intent(this@NotebookActivity, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_SECTION, "input")) }
+            when {
+                holdMore -> Dropdown("hold") { HoldMore(m, holdShown(style, m), page, holdActs, settings) }
+                style == "ring" -> {
+                    val a = anchors["hold"] ?: return
+                    androidx.compose.ui.window.Popup(popupPositionProvider = CenteredAt(a.center), onDismissRequest = { menu = null },
+                        properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
+                        N0teType { HoldRing(m, paste, page, marked, holdLit, holdActs) { i -> m.ring.getOrNull(i)?.let { if (it.isEmpty()) holdMore = true else holdTile(it) } } }
                     }
                 }
+                style == "bar" -> Dropdown("hold", bare = true) { HoldBar(m, paste, page, marked, holdActs) }
+                else -> Dropdown("hold", bare = true) { HoldCard(m, paste, page, marked, holdActs) }
             }
         }
 
@@ -4272,7 +4385,7 @@ class NotebookActivity : ComponentActivity() {
             when (val m = menu) {
                 "add" -> Dropdown("add") { AddMenu() }
                 "export" -> Dropdown("export") { ShareMenu() }
-                "pen" -> Dropdown("pen", width = 380.dp) { PenMenu() }
+                "pen" -> Dropdown("pen") { PenMenu() }
                 "instrument" -> Dropdown("instrument") { InstrumentMenu() }
                 "angle" -> Dropdown("angle") { AngleControls() }
                 "selmore" -> Dropdown("selmore") { SelMoreMenu() }
@@ -4286,21 +4399,20 @@ class NotebookActivity : ComponentActivity() {
                 "eraser" -> Dropdown("eraser") { EraserMenu() }
                 "tape" -> Dropdown("tape") { TapeMenu() }
                 "laser" -> Dropdown("laser") { LaserLookPicker(Modifier.padding(vertical = 4.dp), compact = true) { view.invalidate() } }
-                "hold" -> Dropdown("hold", compact = true) { HoldMenu() }
+                "hold" -> HoldLayer()
                 "guests" -> Dropdown("guests") { GuestsMenu() }
                 "split" -> BesideDialog()
                 null -> {}
                 else -> when {
                     m.startsWith("width:") -> m.removePrefix("width:").toIntOrNull()?.let { i -> Dropdown("width$i") { WidthMenu(i) } }
-                    // The colour menu sets its own width (two columns on a wide screen): not the menus' 400 dp cap.
-                    m.startsWith("color:") -> m.removePrefix("color:").toIntOrNull()?.let { i -> Dropdown("color$i", compact = true) { ColorMenu(i) } }
+                    // 1.0: the colour menu is a small menu like all the others (264 dp).
+                    m.startsWith("color:") -> m.removePrefix("color:").toIntOrNull()?.let { i -> Dropdown("color$i") { ColorMenu(i) } }
                 }
             }
             renaming?.let { (node, old) -> RenameDialog(node, old) }
             headingFor?.let { (sheetId, ids) -> HeadingDialog(sheetId, ids) }
             toText?.let { ToTextDialog(it) }
             pagePicker?.let { PagePicker(it) }
-            if (guestsOpen) GuestsDialog()
             // pkg2 Q: the notebook's sources.
             quellen?.let { list ->
                 QuellenDialog(list, onOpen = { u -> quellen = null; view.openLink(u) }, onCopy = {
@@ -4325,7 +4437,7 @@ class NotebookActivity : ComponentActivity() {
 
         /** A card below [anchorKey]'s control; a tap outside closes it. */
         @Composable
-        fun Dropdown(anchorKey: String, compact: Boolean = false, width: androidx.compose.ui.unit.Dp? = null, content: @Composable () -> Unit) {
+        fun Dropdown(anchorKey: String, compact: Boolean = false, width: androidx.compose.ui.unit.Dp? = null, bare: Boolean = false, content: @Composable () -> Unit) {
             val a = anchors[anchorKey] ?: return
             val density = androidx.compose.ui.platform.LocalDensity.current
             val gap = with(density) { 10.dp.roundToPx() }
@@ -4349,6 +4461,8 @@ class NotebookActivity : ComponentActivity() {
                 // 0.53.0: one width for the small menus, never more than a little over half the
                 // screen high (then they scroll), as the browser's since 0.51.1 (CompactMenu.kt).
                 val maxH = (androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp * CompactMenu.MAX_SHARE).dp
+                // 1.0: the hold menu's card and bar are their own panels.
+                if (bare) { N0teType { content() }; return@Popup }
                 N0teType {
                     Column(
                         Modifier.then(if (width != null) Modifier.width(width) else if (compact) Modifier else Modifier.width(CompactMenu.WIDTH))
@@ -4515,6 +4629,9 @@ class NotebookActivity : ComponentActivity() {
             @Composable fun Picked(title: String, on: Boolean, enabled: Boolean = true, note: String? = null, pick: () -> Unit) =
                 MenuRow(null, title, enabled, trailing = { Row(verticalAlignment = Alignment.CenterVertically) { if (note != null) MenuNote(note); if (on) Box(Modifier.padding(start = 8.dp)) { GlyphIcon(Glyph.CHECK, Ui.Red, 16.dp) } } }, onClick = pick)
             when (sub) {
+                // 1.0 (pkg M): Gäste einladen in the menu's place; the links made so far.
+                "invite" -> InviteMenuBody(guestHost, back = { sub = null }, links = rememberLinks(nbId, 0).size, toLinks = { sub = "links" })
+                "links" -> LinksBody(guestHost) { sub = "invite" }
                 "file" -> {
                     MenuBack(".n0te-Datei") { sub = null }
                     MenuRow(Glyph.SHARE, "Teilen …") { shareNotebookFile() }
@@ -4546,7 +4663,7 @@ class NotebookActivity : ComponentActivity() {
                     // Not in someone else's notebook: only its owner invites.
                     if (SyncHub.joinedRole(nbId) == null) {
                         val here = SyncHub.guests.count { it.notebook == nbId }
-                        MenuRow(Glyph.SHARE, "Gäste einladen", trailing = { if (here > 0) MenuNote("$here da") }) { menu = null; guestsOpen = true }
+                        MenuSub(Glyph.SHARE, "Gäste einladen", if (here > 0) "$here da" else null) { sub = "invite" }
                     }
                     MenuRow(Glyph.PLAY, "Präsentieren") { startSlides(true) }
                     MenuLine()
@@ -4559,86 +4676,70 @@ class NotebookActivity : ComponentActivity() {
             }
         }
 
+        /**
+         * The pen (1.0, pkg M: as wide as every other menu): the four pens as an icon row, each with
+         * its line; the four lines (not for pencils); "Füller einstellen" a step in (pressure,
+         * tempo, nib, pointed ends, with its sample).
+         */
         @Composable
         fun PenMenu() {
             // Tools.pen / Tools.dash aren't state: picking a line bumps tick, which redraws this
             // (without it the line picked showed only when the menu was opened again).
             @Suppress("UNUSED_VARIABLE") val ticked = tick
-            Column(Modifier.width(380.dp)) {
-            Section("Stift")
-            Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            var sub by remember { mutableStateOf(false) }
+            if (sub) return FountainOptions { sub = false }
+            Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 PenType.entries.forEach { t ->
                     val on = Tools.pen == t && tool == NotebookView.Tool.PEN
                     val st = Ui.theme.style
+                    val shape = RoundedCornerShape(minOf(st.button, 12f).dp)
                     Column(
-                        Modifier.weight(1f).clip(RoundedCornerShape(minOf(st.button, 12f).dp))
+                        Modifier.weight(1f).clip(shape)
                             .background(if (on) (if (st.fill == Fill.TONAL) Voice.tonal else Ui.Elevated) else Color.Transparent)
-                            .then(if (on) Modifier.border(1.5.dp, Ui.Red, RoundedCornerShape(minOf(st.button, 12f).dp)) else Modifier)
-                            .clickable { Tools.choosePen(t); tool = NotebookView.Tool.PEN; applyTools(); tick++; if (t != PenType.FOUNTAIN) menu = null }
-                            .padding(vertical = 8.dp),
+                            .then(if (on) Modifier.border(1.5.dp, Ui.Red, shape) else Modifier)
+                            .clickable(onClickLabel = t.label) { Tools.choosePen(t); tool = NotebookView.Tool.PEN; applyTools(); tick++; if (t != PenType.FOUNTAIN) menu = null }
+                            .padding(vertical = 7.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        StrokePreview(t, Tools.inks[colorIdx], Tools.widths[widthIdx], Modifier.size(width = 70.dp, height = 26.dp))
-                        Text(if (t == PenType.BALLPOINT) "Kugelschr." else t.label, color = Ui.Chalk, fontSize = 12.sp, maxLines = 1, modifier = Modifier.padding(top = 4.dp))
+                        StrokePreview(t, Tools.inks[colorIdx], Tools.widths[widthIdx], Modifier.size(width = 50.dp, height = 22.dp).clip(RoundedCornerShape(6.dp)))
+                        Text(if (t == PenType.BALLPOINT) "Kugelschr." else t.label, color = Ui.Chalk, fontSize = 10.sp, maxLines = 1, modifier = Modifier.padding(top = 4.dp))
                     }
                 }
             }
             if (Tools.pen.kind == 0.toUByte()) {
-                MenuDivider()
-                Section("Linie")
-                Row(Modifier.padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                // The line itself in each segment, as in the selection's Linie menu.
+                val outer = RoundedCornerShape(18.dp)
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp).fillMaxWidth().clip(outer).background(Ui.Black).border(1.dp, Ui.Border, outer).padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                     for (d in 0..3) {
                         val on = Tools.dash == d
-                        val st = Ui.theme.style
-                        val shape = RoundedCornerShape(minOf(st.button, 12f).dp)
-                        // The line itself, as in the selection's Linie menu.
-                        Box(Modifier.weight(1f).height(40.dp).clip(shape)
-                            .background(if (on) (if (st.fill == Fill.TONAL) Voice.tonal else Ui.Elevated) else Color.Transparent)
-                            .then(if (on) Modifier.border(1.5.dp, Ui.Red, shape) else Modifier.border(1.dp, Ui.Border, shape))
+                        Box(Modifier.weight(1f).height(30.dp).clip(RoundedCornerShape(15.dp)).background(if (on) Ui.Chalk else Color.Transparent)
                             .clickable(onClickLabel = LineStyle.NAMES[d]) { Tools.chooseDash(d); tool = NotebookView.Tool.PEN; applyTools(); tick++ },
                             contentAlignment = Alignment.Center) {
-                            DashSample(d, Modifier.width(52.dp).height(14.dp))
+                            DashSample(d, Modifier.width(40.dp).height(12.dp), if (on) Ui.Black else Ui.Chalk)
                         }
                     }
                 }
             }
-            if (Tools.pen == PenType.FOUNTAIN) FountainOptions()
-            Spacer(Modifier.height(4.dp))
-            }
+            MenuLine()
+            MenuSub(Glyph.PEN, "Füller einstellen") { sub = true }
         }
 
-        /** The fountain pen's options, right in the pen menu, with a live sample (compact). */
+        /** "Füller einstellen": its sample, pressure, tempo, the nib, pointed ends (the pen menu's smaller menu). */
         @Composable
-        fun FountainOptions() {
+        fun FountainOptions(back: () -> Unit) {
             var ver by remember { mutableIntStateOf(0) }
             var sens by remember { mutableStateOf(Tools.fountainSensitivity) }
             var speed by remember { mutableStateOf(Tools.fountainSpeed) }
             var nib by remember { mutableStateOf(Tools.fountainNib) }
             var taper by remember { mutableStateOf(Tools.fountainTaper) }
-            MenuDivider()
-            Section("Füller")
-            PenSample(PenType.FOUNTAIN, Tools.inks[colorIdx], Tools.widths[widthIdx], Modifier.padding(horizontal = 16.dp, vertical = 2.dp).fillMaxWidth().height(48.dp), version = ver)
-            @Composable fun Opt(label: String, v: Float, range: ClosedFloatingPointRange<Float>, set: (Float) -> Unit) {
-                Row(Modifier.padding(horizontal = 16.dp).height(40.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(label, color = Ui.Chalk, fontSize = 13.sp, modifier = Modifier.width(60.dp))
-                    N0Slider(v, set, range, Modifier.weight(1f))
-                }
-            }
-            Opt("Druck", sens, 0.2f..0.95f) { sens = it; Tools.setFountain(sensitivity = it); ver++ }
-            Opt("Tempo", speed, 0f..1f) { speed = it; Tools.setFountain(speed = it); ver++ }
-            Row(Modifier.padding(start = 16.dp, end = 12.dp, top = 4.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Feder", color = Ui.Chalk, fontSize = 13.sp, modifier = Modifier.width(60.dp))
-                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                    listOf("round" to "Rund", "oblique" to "Schräg", "flat" to "Breit").forEach { (v, l) ->
-                        SmallChoice(l, nib == v) { nib = v; Tools.setFountain(nib = v); ver++ }
-                    }
-                }
-            }
-            Row(Modifier.fillMaxWidth().clickable { taper = !taper; Tools.setFountain(taper = taper); ver++ }.padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text("Spitz beginnen und enden", color = Ui.Chalk, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                dev.n0bridge.n0te.Switch(taper)
-            }
+            MenuBack("Füller", back)
+            PenSample(PenType.FOUNTAIN, Tools.inks[colorIdx], Tools.widths[widthIdx], Modifier.padding(horizontal = 14.dp, vertical = 6.dp).fillMaxWidth().height(48.dp).clip(RoundedCornerShape(10.dp)), version = ver)
+            MenuSlider("Druck", sens, 0.2f..0.95f, "${(sens * 100).toInt()} %") { sens = it; Tools.setFountain(sensitivity = it); ver++ }
+            MenuSlider("Tempo", speed, 0f..1f, "${(speed * 100).toInt()} %") { speed = it; Tools.setFountain(speed = it); ver++ }
+            val nibs = listOf("round" to "Rund", "oblique" to "Schräg", "flat" to "Breit")
+            MenuSeg(nibs.map { it.second }, nibs.indexOfFirst { it.first == nib }.coerceAtLeast(0)) { k -> nib = nibs[k].first; Tools.setFountain(nib = nib); ver++ }
+            MenuSwitch(null, "Spitze Enden", taper) { taper = it; Tools.setFountain(taper = it); ver++ }
         }
 
         @Composable
@@ -4661,135 +4762,142 @@ class NotebookActivity : ComponentActivity() {
         }
 
         /**
-         * Colour slot [i] of the palette shown (the pen's or the marker's). Left the colour itself:
-         * saturation × brightness, the hue, old → new with its hex, the pipette, "Übernehmen".
-         * Right the palette (its six slots: a tap edits that one; swipe or the arrows switch the
-         * palette; "Zurücksetzen"), presets and recent colours (a tap applies). Below how a colour
-         * dragged into an area fills it. One column on a narrow screen. n0te Tablet has the same.
+         * Colour slot [i] of the palette shown (1.0, pkg M: tap and done, 264 dp). On top the palette:
+         * its name between ‹ ›, its six slots (a tap edits that one; a swipe switches palettes), ⋯
+         * its own menu (reset it, keep the colour as a favourite pen, the palettes by name; pen and
+         * marker each have theirs). Then the presets and the colours used last (a tap applies and
+         * closes); "Eigene Farbe" a step in (field, hue, hex, pipette: it applies at once, old and
+         * new side by side with "Zurück"); "Füllen" (area or hatching, as a favourite). n0te
+         * Laptop/Tablet has the same (tablet/toolbar.rs).
          */
         @Composable
         fun ColorMenu(i: Int) {
             @Suppress("UNUSED_VARIABLE") val t = tick
-            val old = Tools.inks[i]
-            val key = Triple(i, Tools.palette, Tools.markerShown)
-            val hsv = remember(key, old) { FloatArray(3).also { android.graphics.Color.colorToHSV(old, it) } }
-            var h by remember(key, old) { mutableStateOf(hsv[0]) }
-            var sat by remember(key, old) { mutableStateOf(hsv[1]) }
-            var v by remember(key, old) { mutableStateOf(hsv[2]) }
-            val cur = android.graphics.Color.HSVToColor(floatArrayOf(h, sat, v))
-            val pure = Color(android.graphics.Color.HSVToColor(floatArrayOf(h, 1f, 1f)))
-            val wide = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp >= 600
-            @Composable
-            fun Picker(modifier: Modifier) = Column(modifier) {
-                // Saturation (x) and brightness (y) for the hue below.
-                androidx.compose.foundation.Canvas(
-                    Modifier.fillMaxWidth().height(150.dp).clip(RoundedCornerShape(12.dp))
-                        .pointerInput(key) {
-                            fun set(o: Offset) { sat = (o.x / size.width).coerceIn(0f, 1f); v = 1f - (o.y / size.height).coerceIn(0f, 1f) }
-                            detectTapGestures { set(it) }
+            var sub by remember(i) { mutableStateOf<String?>(null) }
+            // The colour when "Eigene Farbe" was opened ("Zurück" goes back to it).
+            var from by remember(i) { mutableStateOf<Int?>(null) }
+            val now = Tools.inks[i]
+            val whose = if (Tools.markerShown) "Marker" else "Stift"
+            when (sub) {
+                "own" -> {
+                    val old = from ?: now
+                    val key = Triple(i, Tools.palette, Tools.markerShown)
+                    val hsv = remember(key, old) { FloatArray(3).also { android.graphics.Color.colorToHSV(now, it) } }
+                    var h by remember(key, old) { mutableStateOf(hsv[0]) }
+                    var sat by remember(key, old) { mutableStateOf(hsv[1]) }
+                    var v by remember(key, old) { mutableStateOf(hsv[2]) }
+                    val cur = android.graphics.Color.HSVToColor(floatArrayOf(h, sat, v))
+                    val pure = Color(android.graphics.Color.HSVToColor(floatArrayOf(h, 1f, 1f)))
+                    // Applies at once (the bar and the pen), kept when the finger lifts.
+                    fun live() { Tools.inks[i] = android.graphics.Color.HSVToColor(floatArrayOf(h, sat, v)); colorIdx = i; applyTools() }
+                    fun keep() { Tools.setInk(i, android.graphics.Color.HSVToColor(floatArrayOf(h, sat, v))); tick++ }
+                    MenuBack("Eigene Farbe") { sub = null }
+                    androidx.compose.foundation.Canvas(
+                        Modifier.padding(horizontal = 14.dp, vertical = 6.dp).fillMaxWidth().height(132.dp).clip(RoundedCornerShape(12.dp))
+                            .pointerInput(key) {
+                                fun set(o: Offset) { sat = (o.x / size.width).coerceIn(0f, 1f); v = 1f - (o.y / size.height).coerceIn(0f, 1f); live() }
+                                detectTapGestures { set(it); keep() }
+                            }
+                            .pointerInput(key) {
+                                fun set(o: Offset) { sat = (o.x / size.width).coerceIn(0f, 1f); v = 1f - (o.y / size.height).coerceIn(0f, 1f); live() }
+                                detectDragGestures(onDragStart = { set(it) }, onDragEnd = { keep() }, onDragCancel = { keep() }) { c, _ -> set(c.position) }
+                            }
+                    ) {
+                        drawRect(Brush.horizontalGradient(listOf(Color.White, pure)))
+                        drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black)))
+                        val o = Offset(sat * size.width, (1f - v) * size.height)
+                        drawCircle(Color.White, 9.dp.toPx(), o, style = androidx.compose.ui.graphics.drawscope.Stroke(2.5.dp.toPx()))
+                    }
+                    androidx.compose.foundation.Canvas(
+                        Modifier.padding(horizontal = 14.dp, vertical = 4.dp).fillMaxWidth().height(20.dp).clip(RoundedCornerShape(10.dp))
+                            .pointerInput(key) { detectTapGestures { h = (it.x / size.width).coerceIn(0f, 1f) * 360f; live(); keep() } }
+                            .pointerInput(key) { detectDragGestures(onDragStart = { h = (it.x / size.width).coerceIn(0f, 1f) * 360f; live() }, onDragEnd = { keep() }, onDragCancel = { keep() }) { c, _ -> h = (c.position.x / size.width).coerceIn(0f, 1f) * 360f; live() } }
+                    ) {
+                        drawRect(Brush.horizontalGradient((0..6).map { Color(android.graphics.Color.HSVToColor(floatArrayOf(it * 60f, 1f, 1f))) }))
+                        val x = (h / 360f) * size.width
+                        drawCircle(Color(android.graphics.Color.HSVToColor(floatArrayOf(h, 1f, 1f))), size.height / 2 - 2.dp.toPx(), Offset(x.coerceIn(size.height / 2, size.width - size.height / 2), size.height / 2))
+                        drawCircle(Color.White, size.height / 2 - 1.dp.toPx(), Offset(x.coerceIn(size.height / 2, size.width - size.height / 2), size.height / 2), style = androidx.compose.ui.graphics.drawscope.Stroke(2.5.dp.toPx()))
+                    }
+                    // Old | new, the hex, back to the old one, the pipette.
+                    Row(Modifier.fillMaxWidth().height(CompactMenu.ROW + 4.dp).padding(start = 14.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.size(width = 48.dp, height = 26.dp).clip(RoundedCornerShape(13.dp)).border(1.dp, Ui.Border, RoundedCornerShape(13.dp))) {
+                            Box(Modifier.weight(1f).fillMaxHeight().background(Color(old)))
+                            Box(Modifier.weight(1f).fillMaxHeight().background(Color(cur)))
                         }
-                        .pointerInput(key) {
-                            fun set(o: Offset) { sat = (o.x / size.width).coerceIn(0f, 1f); v = 1f - (o.y / size.height).coerceIn(0f, 1f) }
-                            detectDragGestures(onDragStart = { set(it) }) { c, _ -> set(c.position) }
-                        }
-                ) {
-                    drawRect(Brush.horizontalGradient(listOf(Color.White, pure)))
-                    drawRect(Brush.verticalGradient(listOf(Color.Transparent, Color.Black)))
-                    val o = Offset(sat * size.width, (1f - v) * size.height)
-                    drawCircle(Color.White, 11.dp.toPx(), o, style = androidx.compose.ui.graphics.drawscope.Stroke(2.5.dp.toPx()))
-                    drawCircle(Color(cur), 8.dp.toPx(), o)
-                }
-                // Hue.
-                androidx.compose.foundation.Canvas(
-                    Modifier.padding(top = 10.dp).fillMaxWidth().height(22.dp).clip(RoundedCornerShape(11.dp))
-                        .pointerInput(key) { detectTapGestures { h = (it.x / size.width).coerceIn(0f, 1f) * 360f } }
-                        .pointerInput(key) { detectDragGestures(onDragStart = { h = (it.x / size.width).coerceIn(0f, 1f) * 360f }) { c, _ -> h = (c.position.x / size.width).coerceIn(0f, 1f) * 360f } }
-                ) {
-                    drawRect(Brush.horizontalGradient((0..6).map { Color(android.graphics.Color.HSVToColor(floatArrayOf(it * 60f, 1f, 1f))) }))
-                    val x = (h / 360f) * size.width
-                    drawCircle(Color.White, size.height / 2 - 1.dp.toPx(), Offset(x.coerceIn(size.height / 2, size.width - size.height / 2), size.height / 2), style = androidx.compose.ui.graphics.drawscope.Stroke(2.5.dp.toPx()))
-                }
-                // Old | new, the pipette, apply.
-                Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Row(Modifier.size(width = 56.dp, height = 32.dp).clip(RoundedCornerShape(16.dp)).border(1.dp, Ui.Border, RoundedCornerShape(16.dp))) {
-                        Box(Modifier.weight(1f).fillMaxHeight().background(Color(old)).clickable { val o = FloatArray(3); android.graphics.Color.colorToHSV(old, o); h = o[0]; sat = o[1]; v = o[2] })
-                        Box(Modifier.weight(1f).fillMaxHeight().background(Color(cur)))
+                        Text("#%06X".format(cur and 0xFFFFFF), color = Ui.Chalk, fontSize = 14.sp, fontFamily = Type.Mono, modifier = Modifier.padding(start = 10.dp).weight(1f))
+                        if (cur != old) Text(Voice.cased("Zurück"), color = Ui.Chalk, fontSize = Voice.labelSize, fontFamily = Voice.labelFont, fontWeight = Voice.labelWeight,
+                            modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable { Tools.setInk(i, old); applyTools(); tick++; sub = null; from = null }.padding(horizontal = 8.dp, vertical = 8.dp))
+                        Box(Modifier.size(38.dp).clip(CircleShape).clickable(onClickLabel = "Farbe aufnehmen") {
+                            menu = null
+                            status = "Tippe auf die Farbe, die du aufnehmen willst"
+                            view.eyedropper = { c -> status = null; pickColor(i, c) }
+                        }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.PIPETTE, Ui.Chalk, 20.dp) }
                     }
-                    Text("#%06X".format(cur and 0xFFFFFF), color = Ui.Chalk, fontSize = 13.sp, fontFamily = FontFamily.Monospace, modifier = Modifier.padding(start = 10.dp).weight(1f))
-                    Box(Modifier.size(36.dp).clip(CircleShape).clickable {
-                        menu = null
-                        status = "Tippe auf die Farbe, die du aufnehmen willst"
-                        view.eyedropper = { c -> status = null; pickColor(i, c) }
-                    }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.PIPETTE, Ui.Chalk, 20.dp) }
+                    return
                 }
-                Box(Modifier.padding(top = 10.dp).fillMaxWidth(), contentAlignment = Alignment.CenterEnd) { Pill("Übernehmen", primary = true) { pickColor(i, cur) } }
-            }
-            @Composable
-            fun Swatches(modifier: Modifier) = Column(modifier) {
-                // The palette: its name with arrows, its six colours (the one edited ringed).
-                Row(Modifier.fillMaxWidth().paletteSwipe(), verticalAlignment = Alignment.CenterVertically) {
-                    Caption("Palette", Modifier.weight(1f))
-                    Box(Modifier.size(28.dp).clip(CircleShape).clickable { switchPalette(-1) }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.LEFT, Ui.Chalk, 16.dp) }
-                    Text(Tools.names[Tools.palette], color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, modifier = Modifier.padding(horizontal = 4.dp))
-                    Box(Modifier.size(28.dp).clip(CircleShape).clickable { switchPalette(1) }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.RIGHT, Ui.Chalk, 16.dp) }
-                }
-                Row(Modifier.padding(top = 6.dp).fillMaxWidth().paletteSwipe(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Tools.inks.forEachIndexed { j, c ->
-                        val on = j == i
-                        Box(Modifier.size(36.dp).clip(CircleShape).border(2.dp, if (on) Ui.Chalk else Color.Transparent, CircleShape)
-                            .clickable { colorIdx = j; freeInk = null; applyTools(); menu = "color:$j" }, contentAlignment = Alignment.Center) {
-                            Box(Modifier.size(if (on) 26.dp else 30.dp).clip(CircleShape).background(Color(c)).border(1.dp, Ui.Border.copy(alpha = 0.5f), CircleShape))
-                        }
+                "fill" -> {
+                    MenuBack("Füllen") { sub = null }
+                    MenuPick("Fläche", !Settings.fillHatch) { Settings.set("fill_hatch", false); tick++ }
+                    MenuPick("Schraffur", Settings.fillHatch) { Settings.set("fill_hatch", true); tick++ }
+                    MenuLine()
+                    MenuRow(Glyph.FAVORITE, "Als Favorit merken") {
+                        val f = Tools.Favourite("F", color = Tools.inks[i], mode = if (Settings.fillHatch) "hatch" else "tint")
+                        if (Tools.addFavourite(f)) { favDir = 1; favPage = (Tools.favourites.size - 1) / Tools.FAVOURITES_PAGE; tick++; menu = null; flash("Füllen als Favorit gemerkt · halten entfernt") }
+                        else flash("Schon gemerkt oder kein Platz mehr")
                     }
+                    MenuNoteLine("Eine Farbe aus der Leiste in eine umrandete Fläche ziehen füllt sie.")
+                    return
                 }
-                Row(Modifier.padding(top = 4.dp).fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
-                    Tools.names.indices.forEach { k -> Box(Modifier.padding(horizontal = 2.dp).size(5.dp).clip(CircleShape).background(if (k == Tools.palette) Ui.Red else Ui.Border)) }
-                }
-                Text("Palette zurücksetzen", color = Ui.Muted, fontSize = 11.sp,
-                    modifier = Modifier.align(Alignment.End).clip(RoundedCornerShape(8.dp)).clickable { Tools.resetPalette(); tick++; applyTools() }.padding(horizontal = 6.dp, vertical = 4.dp))
-                Caption("Vorlagen", Modifier.padding(top = 4.dp))
-                androidx.compose.foundation.layout.FlowRow(Modifier.padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    PRESETS.forEach { c -> Swatch(c, Tools.inks[i] == c, 26.dp) { pickColor(i, c) } }
-                }
-                if (Tools.recent.isNotEmpty()) {
-                    Caption("Zuletzt", Modifier.padding(top = 10.dp))
-                    Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Tools.recent.take(8).forEach { c -> Swatch(c, Tools.inks[i] == c, 26.dp) { pickColor(i, c) } }
+                "palette" -> {
+                    MenuBack("Palette · $whose") { sub = null }
+                    MenuRow(Glyph.RELOAD, "Palette zurücksetzen") { Tools.resetPalette(); tick++; applyTools(); sub = null; flash("Palette „${Tools.names[Tools.palette]}“ wie neu") }
+                    MenuRow(Glyph.FAVORITE, "Als Favoriten-Stift merken") {
+                        val f = Tools.Favourite(Tools.markerShown, Tools.pen, Tools.inks[i], Tools.widths[widthIdx], Tools.dash)
+                        if (Tools.addFavourite(f)) { favDir = 1; favPage = (Tools.favourites.size - 1) / Tools.FAVOURITES_PAGE; tick++; menu = null; flash("Als Favorit gemerkt · halten entfernt") }
+                        else flash("Schon gemerkt oder kein Platz mehr")
                     }
-                }
-            }
-            Column(Modifier.width(if (wide) 560.dp else 340.dp)) {
-                Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.size(18.dp).clip(CircleShape).background(Color(cur)).border(1.dp, Ui.Border, CircleShape))
-                    Text("Farbe ${i + 1}", color = Ui.Chalk, fontSize = 15.sp, fontWeight = FontWeight.Medium, modifier = Modifier.padding(start = 10.dp))
-                    Text(if (Tools.markerShown) " · Marker" else " · Stift", color = Ui.Muted, fontSize = 13.sp)
-                }
-                if (wide) Row(Modifier.padding(horizontal = 16.dp)) {
-                    Picker(Modifier.width(260.dp))
-                    Swatches(Modifier.padding(start = 20.dp).weight(1f))
-                } else Column(Modifier.padding(horizontal = 16.dp)) {
-                    Picker(Modifier.fillMaxWidth())
-                    Swatches(Modifier.padding(top = 12.dp).fillMaxWidth())
-                }
-                if (Settings.toolFill) {
-                    MenuDivider()
-                    // How a colour dragged into a closed area fills it; filling with this one as a favourite.
-                    Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        GlyphIcon(Glyph.BUCKET, Ui.Muted, 18.dp)
-                        Caption("Füllen", Modifier.padding(start = 4.dp, end = 6.dp))
-                        SmallChoice("Fläche", !Settings.fillHatch) { Settings.set("fill_hatch", false); tick++ }
-                        SmallChoice("Schraffur", Settings.fillHatch) { Settings.set("fill_hatch", true); tick++ }
-                        Spacer(Modifier.weight(1f))
-                        Box(Modifier.size(34.dp).clip(CircleShape).clickable {
-                            val f = Tools.Favourite("F", color = Tools.inks[i], mode = if (Settings.fillHatch) "hatch" else "tint")
-                            if (Tools.addFavourite(f)) { favDir = 1; favPage = (Tools.favourites.size - 1) / Tools.FAVOURITES_PAGE; tick++; menu = null; flash("Füllen als Favorit gemerkt · halten entfernt") }
-                        }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.FAVORITE, Ui.Chalk, 18.dp) }
-                    }
-                    Text("Eine Farbe aus der Leiste in eine umrandete Fläche ziehen füllt sie", color = Ui.Muted, fontSize = 11.sp, lineHeight = 14.sp,
-                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 6.dp))
+                    MenuLine()
+                    MenuSection(if (Tools.markerShown) "Paletten des Markers" else "Paletten des Stifts")
+                    Tools.names.forEachIndexed { k, name -> MenuPick(name, k == Tools.palette) { switchPalette(k - Tools.palette) } }
+                    return
                 }
             }
+            // The palette: its name between ‹ ›, its menu, its six slots (the one edited ringed).
+            Row(Modifier.fillMaxWidth().height(CompactMenu.ROW).padding(horizontal = 6.dp).paletteSwipe(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(34.dp).clip(CircleShape).clickable(onClickLabel = "Palette davor") { switchPalette(-1) }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.BACK, Ui.Chalk, 16.dp) }
+                Text(Tools.names[Tools.palette], color = Ui.Chalk, fontSize = 14.sp, fontWeight = FontWeight.Bold, maxLines = 1, textAlign = androidx.compose.ui.text.style.TextAlign.Center, modifier = Modifier.weight(1f))
+                Box(Modifier.size(34.dp).clip(CircleShape).clickable(onClickLabel = "Palette danach") { switchPalette(1) }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.FORWARD, Ui.Chalk, 16.dp) }
+                Box(Modifier.size(34.dp).clip(CircleShape).clickable(onClickLabel = "Palette") { sub = "palette" }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.MORE, Ui.Chalk, 18.dp) }
+            }
+            Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth().paletteSwipe(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Tools.inks.forEachIndexed { j, c ->
+                    val on = j == i
+                    Box(Modifier.size(36.dp).clip(CircleShape).border(2.dp, if (on) Ui.Chalk else Color.Transparent, CircleShape)
+                        .clickable(onClickLabel = "Farbe ${j + 1}") { colorIdx = j; freeInk = null; applyTools(); menu = "color:$j" }, contentAlignment = Alignment.Center) {
+                        Box(Modifier.size(if (on) 26.dp else 30.dp).clip(CircleShape).background(Color(c)).border(1.dp, Ui.Border.copy(alpha = 0.5f), CircleShape))
+                    }
+                }
+            }
+            MenuLine()
+            // The presets, six to a row under the six slots; a tap: this slot gets it (and done).
+            PRESETS.chunked(6).forEach { row ->
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 3.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    row.forEach { c -> Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { Swatch(c, now == c, 28.dp) { pickColor(i, c) } } }
+                    repeat(6 - row.size) { Box(Modifier.size(36.dp)) }
+                }
+            }
+            // The colours used last that the palette doesn't hold.
+            val recent = Tools.recent.filter { c -> Tools.inks.none { it == c } }.take(6)
+            if (recent.isNotEmpty()) {
+                MenuSection("Zuletzt benutzt")
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 3.dp).fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    recent.forEach { c -> Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) { Swatch(c, false, 28.dp) { pickColor(i, c) } } }
+                    repeat(6 - recent.size) { Box(Modifier.size(36.dp)) }
+                }
+            }
+            MenuLine()
+            MenuSub(Glyph.DROP, "Eigene Farbe", "#%06X".format(now and 0xFFFFFF)) { from = now; sub = "own" }
+            if (Settings.toolFill) MenuSub(Glyph.BUCKET, "Füllen", if (Settings.fillHatch) "Schraffur" else "Fläche") { sub = "fill" }
         }
 
         /**
@@ -4950,8 +5058,7 @@ class NotebookActivity : ComponentActivity() {
 
         /** A line as it looks: solid, dashed, dotted or dash-dot. */
         @Composable
-        fun DashSample(dash: Int, modifier: Modifier) {
-            val c = Ui.Chalk
+        fun DashSample(dash: Int, modifier: Modifier, c: Color = Ui.Chalk) {
             androidx.compose.foundation.Canvas(modifier) {
                 val k = 2.dp.toPx()
                 val effect = when (dash) {
@@ -7130,7 +7237,6 @@ class NotebookActivity : ComponentActivity() {
         var readOnly by mutableStateOf(false)
         /** Which page each guest looks at (from their presence). */
         var guestPages by mutableStateOf<Map<String, String>>(emptyMap())
-        var guestsOpen by mutableStateOf(false)
         /** pkg2 Q: the "Quellen" dialog with the notebook's sources. */
         var quellen by mutableStateOf<List<uniffi.n0te_ffi.FfiCited>?>(null)
 
@@ -7274,21 +7380,41 @@ class NotebookActivity : ComponentActivity() {
                 contentAlignment = Alignment.Center) { GlyphIcon(g, if (accent) Ui.OnAccent else Ui.Chalk, 16.dp) }
         }
 
+        /** What the guests menus (GuestMenus.kt) need from this pane. */
+        val guestHost = object : GuestHost {
+            override val notebookId get() = nbId
+            override val notebookTitle get() = title
+            override fun flash(text: String) = this@Pane.flash(text)
+            override fun shareText(text: String) {
+                startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Einladung teilen"))
+            }
+            override fun copyText(text: String) {
+                (getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("n0te", text))
+            }
+            override fun closeMenu() { menu = null }
+        }
+
         /**
-         * The guests chip's menu (0.53.0, small): who waits (✓ lets in, ✕ not), who is in (a tap:
-         * that guest's own menu — go there, bring here, following); everyone follows me, all to
-         * me, invites. As a guest: jump to the owner, follow, the owner's frame.
+         * The guests chip's menu (1.0, pkg M: everything about guests in one menu). Owner: who
+         * waits (✓ lets in, ✕ not) on top; "Im Notizbuch" (a person: jump there, bring here,
+         * following, remove); "Links" (each: share again, revoke, rights, validity, safety, let
+         * removed devices in again); everyone follows me, all to me, "Ansicht" (the two frame
+         * switches), "Einladen". As a guest: jump to the owner, follow, the owner's frame.
          */
         @Composable
         fun GuestsMenu() {
             // Its switches are settings (not state): read the counter they bump, so a tap redraws.
             @Suppress("UNUSED_VARIABLE") val ticked = tick
-            // The guest whose own small menu is open in place (its device), or null.
-            var guestSub by remember { mutableStateOf<String?>(null) }
+            // The person, link or smaller menu shown in place: "p:<device>", "l:<invite>", "view", "invite".
+            var sub by remember { mutableStateOf<String?>(null) }
+            var linksTick by remember { mutableIntStateOf(0) }
+            var sure by remember { mutableStateOf<String?>(null) }
             val id = nbId
             val host = SyncHub.joinedRole(id)
             if (host != null) {
                 val name = host.ownerName
+                // (What the old window said: whose guest, what one may do.)
+                MenuSection("Gast bei $name · " + if (host.role == uniffi.n0te_ffi.FfiRole.READ_WRITE) "darf mitschreiben" else "nur lesen")
                 MenuRow(Glyph.ARROW_RIGHT, "Zu $name springen") {
                     menu = null
                     val last = lastViews[host.owner]
@@ -7314,27 +7440,46 @@ class NotebookActivity : ComponentActivity() {
             }
             val knocking = SyncHub.waiting.filter { it.notebook == id }
             val here = SyncHub.guests.filter { it.notebook == id }
+            val links = rememberLinks(id, linksTick)
             // Whom this device leads here: asked again when the menu opens and guests come and go.
             androidx.compose.runtime.LaunchedEffect(here.size) { refreshLeading() }
-            here.firstOrNull { it.device == guestSub }?.let { g ->
-                // One guest's own menu, in place.
-                MenuBack(g.name) { guestSub = null }
-                MenuRow(Glyph.ARROW_RIGHT, "Zu ${g.name} springen") {
-                    menu = null
-                    lastViews[g.device]?.let { view.lookAt(it.first, it.second) } ?: flash("${g.name} zeigt die Ansicht gerade nicht")
+            when {
+                sub == "invite" -> return InviteMenuBody(guestHost, back = { sub = null; linksTick++ })
+                sub == "view" -> {
+                    MenuBack("Ansicht") { sub = null }
+                    MenuSwitch(null, "Zeigen, wo Gäste hinschauen", Settings.guestFrames) { Settings.set("guest_frames", it); if (!it) view.hideOthers(); tick++ }
+                    MenuSwitch(null, "Gäste sehen, wo ich hinschaue", Settings.shareView) { SyncHub.setShareView(it); tick++ }
+                    return
                 }
-                MenuRow(Glyph.HAND, "Zu mir holen") { summon(g.device) }
-                MenuSection("Folgen")
-                val follows = following == g.device
-                val led = Follow.leads(leading.all, leading.guests, g.device)
-                MenuSeg(Follow.MODES, Follow.mode(follows, led)) { pick ->
-                    // While everyone follows, each one does (only "Alle folgen mir" ends it).
-                    if (pick != 2 && led && !Follow.leadSwitchable(leading.all)) return@MenuSeg flash("Alle folgen dir · erst „Alle folgen mir“ aus")
-                    if (pick == 1 && !follows) { following = g.device; view.followDevice = g.device; lastViews[g.device]?.let { view.followTo(it.first, it.second) } }
-                    if (pick != 1 && follows) { following = null; view.followDevice = null }
-                    if ((pick == 2) != led) lead(g.device, pick == 2)
+                sub?.startsWith("l:") == true -> links.firstOrNull { "l:${it.id}" == sub }?.let { inv ->
+                    return LinkMenuBody(inv, guestHost, title, back = { sub = null }) { linksTick++ }
                 }
-                return
+                sub?.startsWith("p:") == true -> here.firstOrNull { "p:${it.device}" == sub }?.let { g ->
+                    // One guest's own menu, in place.
+                    MenuBack(g.name) { sub = null }
+                    MenuRow(Glyph.ARROW_RIGHT, "Zu ${g.name} springen") {
+                        menu = null
+                        lastViews[g.device]?.let { view.lookAt(it.first, it.second) } ?: flash("${g.name} zeigt die Ansicht gerade nicht")
+                    }
+                    MenuRow(Glyph.HAND, "Zu mir holen") { summon(g.device) }
+                    val follows = following == g.device
+                    val led = Follow.leads(leading.all, leading.guests, g.device)
+                    MenuSeg(listOf("Frei", "Ich folge", "Folgt mir"), Follow.mode(follows, led)) { pick ->
+                        // While everyone follows, each one does (only "Alle folgen mir" ends it).
+                        if (pick != 2 && led && !Follow.leadSwitchable(leading.all)) return@MenuSeg flash("Alle folgen dir · erst „Alle folgen mir“ aus")
+                        if (pick == 1 && !follows) { following = g.device; view.followDevice = g.device; lastViews[g.device]?.let { view.followTo(it.first, it.second) } }
+                        if (pick != 1 && follows) { following = null; view.followDevice = null }
+                        if ((pick == 2) != led) lead(g.device, pick == 2)
+                    }
+                    MenuLine()
+                    // Removing asks once: the device can't come back with the link (the link's menu lets it in again).
+                    val asking = sure == g.device
+                    MenuRow(Glyph.TRASH, if (asking) "Wirklich entfernen?" else "Entfernen", danger = true) {
+                        if (!asking) sure = g.device
+                        else { sure = null; sub = null; guestCall("Entfernen fehlgeschlagen") { it.removeGuest(g.device) }; flash("${g.name} ist entfernt") }
+                    }
+                    return
+                }
             }
             knocking.forEach { g ->
                 PersonRow(g.name, "möchte herein", null, under = true) {
@@ -7344,158 +7489,18 @@ class NotebookActivity : ComponentActivity() {
             }
             if (here.isNotEmpty()) MenuSection("Im Notizbuch · ${here.size}")
             here.forEach { g ->
-                PersonRow(g.name, if (g.write) "schreibt" else "liest", { guestSub = g.device }) { Box(Modifier.padding(start = 6.dp)) { MenuMore() } }
+                PersonRow(g.name, if (g.write) "schreibt" else "liest", { sub = "p:${g.device}" }) { Box(Modifier.padding(start = 6.dp)) { MenuMore() } }
             }
-            if (knocking.isNotEmpty() || here.isNotEmpty()) MenuLine()
-            if (here.isNotEmpty()) MenuSwitch(null, "Alle folgen mir", leading.all) { lead(null, !leading.all) }
+            if (links.isNotEmpty()) {
+                if (knocking.isNotEmpty() || here.isNotEmpty()) MenuLine()
+                MenuSection("Links · ${links.size}")
+                links.forEach { inv -> LinkRow(inv) { sub = "l:${inv.id}" } }
+            }
+            if (knocking.isNotEmpty() || here.isNotEmpty() || links.isNotEmpty()) MenuLine()
+            if (here.isNotEmpty()) MenuSwitch(Glyph.HAND, "Alle folgen mir", leading.all) { lead(null, !leading.all) }
             if (here.size > 1) MenuRow(Glyph.HAND, "Alle zu mir holen") { summon(null) }
-            MenuRow(Glyph.PLUS, "Einladen und verwalten …") { menu = null; guestsOpen = true }
-        }
-
-        /**
-         * The guests window: who is in (remove one), invites as short lines — each opens to its
-         * settings (rights, validity, approval, one device, PIN, removed devices, revoke) — and the
-         * two view switches. Everyday actions are in the chip's menu.
-         */
-        @Composable
-        fun GuestsDialog() {
-            // Its switches are settings (not state): read the counter they bump, so a tap redraws.
-            @Suppress("UNUSED_VARIABLE") val ticked = tick
-            val id = nbId
-            val engine = SyncHub.engine
-            var invites by remember { mutableStateOf<List<uniffi.n0te_ffi.FfiInvite>>(emptyList()) }
-            var removing by remember { mutableStateOf<String?>(null) }
-            var expanded by remember { mutableStateOf<String?>(null) }
-            var inviting by remember { mutableStateOf(false) }
-            var forPerson by remember { mutableStateOf(false) }
-            var tickLocal by remember { mutableIntStateOf(0) }
-            androidx.compose.runtime.LaunchedEffect(tickLocal, SyncHub.guests, SyncHub.waiting) {
-                val e = engine ?: return@LaunchedEffect
-                invites = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { e.listInvites() }.getOrDefault(emptyList()) }.filter { it.notebook == id && !it.revoked }
-            }
-            fun act(fail: String, call: (uniffi.n0te_ffi.SyncEngine) -> Unit) = guestCall(fail, { tickLocal++ }, call)
-            val host = SyncHub.joinedRole(id)
-            androidx.compose.ui.window.Dialog(onDismissRequest = { guestsOpen = false }) {
-                N0teType {
-                    Column(Modifier.width(560.dp).panel().padding(24.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Heading("Gäste", 22.sp)
-                            Spacer(Modifier.weight(1f))
-                            Btn("Fertig", BtnKind.QUIET) { guestsOpen = false }
-                        }
-                        if (host != null) {
-                            Text("Du bist Gast bei ${host.ownerName} · " + if (host.role == uniffi.n0te_ffi.FfiRole.READ_WRITE) "du darfst mitschreiben" else "nur lesen", color = Ui.Chalk, fontSize = 15.sp)
-                            Text("Springen, folgen und den Rahmen findest du unten rechts im Chip.", color = Ui.Muted, fontSize = 13.sp)
-                            return@Column
-                        }
-                        // Who is in, compact; removing asks once more.
-                        val knocking = SyncHub.waiting.filter { it.notebook == id }
-                        knocking.forEach { g ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("${g.name} möchte herein", color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                                Btn("Nein", BtnKind.QUIET) { act("Ablehnen fehlgeschlagen") { it.admit(g.device, false) } }
-                                Spacer(Modifier.width(6.dp))
-                                Btn("Herein", BtnKind.PRIMARY) { act("Hereinlassen fehlgeschlagen") { it.admit(g.device, true) } }
-                            }
-                        }
-                        val here = SyncHub.guests.filter { it.notebook == id }
-                        if (here.isEmpty() && knocking.isEmpty()) Text("Gerade ist niemand da.", color = Ui.Muted, fontSize = 13.sp)
-                        here.forEach { g ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(Modifier.size(8.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Ui.Red))
-                                Text(g.name, color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.padding(start = 10.dp))
-                                Text(if (g.write) "  schreibt" else "  liest", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                                val sure = removing == g.device
-                                Btn(if (sure) "Wirklich entfernen?" else "Entfernen", if (sure) BtnKind.PRIMARY else BtnKind.QUIET) {
-                                    if (!sure) removing = g.device
-                                    else { removing = null; act("Entfernen fehlgeschlagen") { it.removeGuest(g.device) }; flash("${g.name} ist entfernt") }
-                                }
-                            }
-                        }
-                        Box(Modifier.fillMaxWidth().height(1.dp).background(Ui.Border))
-                        // Invites: one line each; tap opens the settings.
-                        invites.forEach { inv ->
-                            val rw = inv.role == uniffi.n0te_ffi.FfiRole.READ_WRITE
-                            val open = expanded == inv.id
-                            val until = when {
-                                inv.expires == 0uL -> "ohne Ablauf"
-                                inv.expires.toLong() < System.currentTimeMillis() / 1000 -> "abgelaufen"
-                                else -> "bis " + java.text.SimpleDateFormat("d. MMM", java.util.Locale.GERMAN).format(java.util.Date(inv.expires.toLong() * 1000))
-                            }
-                            val extras = listOfNotNull(if (inv.approve) "bestätigen" else null, if (inv.single) "ein Gerät" else null, if (inv.person) "eine Person" else null, inv.pin?.let { "PIN $it" })
-                            Column(Modifier.fillMaxWidth().group()) {
-                                Row(Modifier.fillMaxWidth().clickable { expanded = if (open) null else inv.id }.padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Column(Modifier.weight(1f)) {
-                                        Text("Link · " + if (rw) "lesen & schreiben" else "nur lesen", color = Ui.Chalk, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                                        Text((listOf(until) + extras).joinToString(" · "), color = Ui.Muted, fontSize = 12.sp)
-                                    }
-                                    Btn("Teilen", BtnKind.QUIET) { startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, inv.link), "Einladung teilen")) }
-                                    GlyphIcon(if (open) Glyph.UP_ARROW else Glyph.DOWN, Ui.Muted, 18.dp)
-                                }
-                                if (open) Column(Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Choice("Nur lesen", !rw) { if (rw) setRole(inv.id, false) { tickLocal++ } }
-                                        Choice("Lesen & schreiben", rw) { if (!rw) setRole(inv.id, true) { tickLocal++ } }
-                                    }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        listOf(1 to "1 Tag", 7 to "7 Tage", 30 to "30 Tage", 0 to "Unbegrenzt").forEach { (days, label) ->
-                                            Choice(label, Follow.expiryPicked(days, inv.expires, inv.days)) {
-                                                act("Ablauf ändern fehlgeschlagen") { it.setExpiry(inv.id, if (days == 0) 0uL else (System.currentTimeMillis() / 1000 + days * 86_400L).toULong()) }
-                                            }
-                                        }
-                                    }
-                                    @Composable fun Option(title: String, on: Boolean, flip: () -> Unit) {
-                                        Row(Modifier.fillMaxWidth().clickable(onClick = flip).padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                            Text(title, color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                                            dev.n0bridge.n0te.Switch(on)
-                                        }
-                                    }
-                                    Option("Neue Gäste erst bestätigen", inv.approve) { act("Ändern fehlgeschlagen") { it.setInviteOptions(inv.id, !inv.approve, inv.single) } }
-                                    // ("Für eine Person" binds already: one device of it would be less.)
-                                    if (!inv.person) Option("Nur für ein Gerät", inv.single) { act("Ändern fehlgeschlagen") { it.setInviteOptions(inv.id, inv.approve, !inv.single) } }
-                                    Option(inv.pin?.let { "PIN $it · getrennt vom Link sagen" } ?: "PIN verlangen", inv.pin != null) {
-                                        act("PIN ändern fehlgeschlagen") { it.setPin(inv.id, if (inv.pin != null) null else (java.security.SecureRandom().nextInt(9000) + 1000).toString()) }
-                                    }
-                                    inv.banned.forEach { b ->
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text("Entfernt: ${b.name}", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                                            Btn("Wieder zulassen", BtnKind.QUIET) { act("Zulassen fehlgeschlagen") { it.allowAgain(inv.id, b.device) } }
-                                        }
-                                    }
-                                    Row {
-                                        Spacer(Modifier.weight(1f))
-                                        Btn("Link widerrufen", BtnKind.QUIET) { act("Widerrufen fehlgeschlagen") { it.revoke(inv.id) } }
-                                    }
-                                }
-                            }
-                        }
-                        // New link: for whom, then what guests may do.
-                        if (!inviting) Btn("+ Einladen") { inviting = true }
-                        else {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("Neuer Link", color = Ui.Muted, fontSize = 13.sp)
-                                Choice("Für alle mit Link", !forPerson) { forPerson = false }
-                                Choice("Für eine Person", forPerson) { forPerson = true }
-                            }
-                            if (forPerson) Text("Nur wer den Link als Erstes öffnet, mit den eigenen Geräten (Laptop, Tablet) — sonst niemand.", color = Ui.Muted, fontSize = 12.sp)
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text("Gäste dürfen", color = Ui.Muted, fontSize = 13.sp)
-                                Btn("Nur lesen") { inviting = false; invite(rw = false, person = forPerson) { tickLocal++ } }
-                                Btn("Lesen & schreiben") { inviting = false; invite(rw = true, person = forPerson) { tickLocal++ } }
-                            }
-                        }
-                        Box(Modifier.fillMaxWidth().height(1.dp).background(Ui.Border))
-                        @Composable fun ViewSwitch(title: String, on: Boolean, flip: () -> Unit) {
-                            Row(Modifier.fillMaxWidth().clickable(onClick = flip).padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(title, color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                                dev.n0bridge.n0te.Switch(on)
-                            }
-                        }
-                        ViewSwitch("Zeigen, wo Gäste hinschauen", Settings.guestFrames) { Settings.set("guest_frames", !Settings.guestFrames); if (!Settings.guestFrames) view.hideOthers(); tick++ }
-                        ViewSwitch("Gäste sehen, wo ich hinschaue", Settings.shareView) { SyncHub.setShareView(!Settings.shareView); tick++ }
-                    }
-                }
-            }
+            MenuSub(Glyph.EYE, "Ansicht") { sub = "view" }
+            MenuSub(Glyph.PLUS, "Einladen") { sub = "invite" }
         }
 
         fun setRole(invite: String, write: Boolean, then: () -> Unit) {
