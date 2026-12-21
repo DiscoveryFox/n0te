@@ -61,44 +61,54 @@ pub fn arch() -> &'static str {
     if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" }
 }
 
-fn version_parts(s: &str) -> Option<Vec<u64>> {
-    let s = s.trim().trim_start_matches(|c: char| !c.is_ascii_digit());
-    let core = s.split(['-', '+']).next()?;
-    let parts: Vec<u64> = core.split('.').map(|p| p.parse().ok()).collect::<Option<_>>()?;
-    (!parts.is_empty()).then_some(parts)
+/// "Vorabversionen anbieten" (Einstellungen › Über n0te): pre-releases are offered too.
+static PRE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_prerelease(on: bool) {
+    PRE.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// Whether version `a` is newer than `b` ("0.33.0" > "0.32.1"; "v0.32.1" works too).
+pub fn prerelease() -> bool {
+    PRE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether version `a` is newer than `b` ("0.33.0" > "0.32.1"; "v0.32.1" works too; a release
+/// is newer than its pre-releases: 1.0.0 > 1.0.0-beta.1 > 1.0.0-alpha.2 > 0.53.0, core `release`).
 pub fn newer(a: &str, b: &str) -> bool {
-    let (Some(x), Some(y)) = (version_parts(a), version_parts(b)) else { return false };
-    for i in 0..x.len().max(y.len()) {
-        let (p, q) = (x.get(i).copied().unwrap_or(0), y.get(i).copied().unwrap_or(0));
-        if p != q {
-            return p > q;
-        }
+    n0te_core::release::newer(a, b)
+}
+
+/// A release of the list that may be offered: not a draft, and a pre-release only with `pre`.
+/// Its version (with its label: "1.0.0-alpha.1").
+fn offered(r: &Value, pre: bool) -> Option<String> {
+    if r["draft"].as_bool().unwrap_or(false) {
+        return None;
     }
-    false
+    let version = n0te_core::release::version_of(r["tag_name"].as_str().unwrap_or_default())?;
+    let is_pre = r["prerelease"].as_bool().unwrap_or(false) || n0te_core::release::is_pre(&version);
+    (pre || !is_pre).then_some(version)
 }
 
 /// The newest release newer than `current` with an installer for `arch`, from the GitHub API's
-/// list of releases. Drafts and pre-releases never.
+/// list of releases. Drafts never, pre-releases only with "Vorabversionen anbieten".
 pub fn pick(releases: &Value, current: &str, arch: &str) -> Option<Release> {
-    pick_named(releases, current, |version| format!("n0te-{version}-windows-{arch}-setup.exe"))
+    pick_pre(releases, current, arch, prerelease())
+}
+
+/// [`pick`] with pre-releases or without.
+pub fn pick_pre(releases: &Value, current: &str, arch: &str, pre: bool) -> Option<Release> {
+    pick_named(releases, current, pre, |version| format!("n0te-{version}-windows-{arch}-setup.exe"))
 }
 
 /// The newest release newer than `current` with an iPad app (`n0te-<version>-ipad.ipa`).
 pub fn pick_ipad(releases: &Value, current: &str) -> Option<Release> {
-    pick_named(releases, current, |version| format!("n0te-{version}-ipad.ipa"))
+    pick_named(releases, current, prerelease(), |version| format!("n0te-{version}-ipad.ipa"))
 }
 
-fn pick_named(releases: &Value, current: &str, asset: impl Fn(&str) -> String) -> Option<Release> {
+fn pick_named(releases: &Value, current: &str, pre: bool, asset: impl Fn(&str) -> String) -> Option<Release> {
     let mut best: Option<Release> = None;
     for r in releases.as_array()? {
-        if r["draft"].as_bool().unwrap_or(false) || r["prerelease"].as_bool().unwrap_or(false) {
-            continue;
-        }
-        let tag = r["tag_name"].as_str().unwrap_or_default();
-        let Some(version) = version_parts(tag).map(|v| v.iter().map(u64::to_string).collect::<Vec<_>>().join(".")) else { continue };
+        let Some(version) = offered(r, pre) else { continue };
         if !newer(&version, current) || best.as_ref().is_some_and(|b| !newer(&version, &b.version)) {
             continue;
         }
@@ -113,14 +123,16 @@ fn pick_named(releases: &Value, current: &str, asset: impl Fn(&str) -> String) -
 
 /// What changed in every release after `current` up to `upto`, newest first: (version, its
 /// notes, GitHub Markdown). An update that skips versions shows all of them. Drafts and
-/// pre-releases never; releases without notes are left out.
+/// pre-releases only with "Vorabversionen anbieten"; releases without notes are left out.
 pub fn notes_between(releases: &Value, current: &str, upto: &str) -> Vec<(String, String)> {
+    notes_between_pre(releases, current, upto, prerelease())
+}
+
+/// [`notes_between`] with pre-releases or without.
+pub fn notes_between_pre(releases: &Value, current: &str, upto: &str, pre: bool) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for r in releases.as_array().into_iter().flatten() {
-        if r["draft"].as_bool().unwrap_or(false) || r["prerelease"].as_bool().unwrap_or(false) {
-            continue;
-        }
-        let Some(version) = version_parts(r["tag_name"].as_str().unwrap_or_default()).map(|v| v.iter().map(u64::to_string).collect::<Vec<_>>().join(".")) else { continue };
+        let Some(version) = offered(r, pre) else { continue };
         let body = r["body"].as_str().unwrap_or_default().trim();
         if body.is_empty() || !newer(&version, current) || newer(&version, upto) || out.iter().any(|(v, _)| *v == version) {
             continue;
@@ -450,7 +462,7 @@ pub fn linux_asset(kind: &LinuxInstall, version: &str) -> String {
 
 #[cfg(target_os = "linux")]
 mod lin {
-    use super::{LinuxInstall, Release, Status, VERSION, linux_asset, linux_install, newer, pick_named, sum_for};
+    use super::{LinuxInstall, Release, Status, VERSION, linux_asset, linux_install, newer, pick_named, prerelease, sum_for};
     use sha2::{Digest, Sha256};
     use std::io::Read;
     use std::os::unix::fs::PermissionsExt;
@@ -514,7 +526,7 @@ mod lin {
             return Err(format!("GitHub: {}", resp.status()));
         }
         let json: serde_json::Value = serde_json::from_str(&resp.text().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        let Some(rel) = pick_named(&json, VERSION, |v| linux_asset(&kind, v)) else { return Ok(Status::UpToDate) };
+        let Some(rel) = pick_named(&json, VERSION, prerelease(), |v| linux_asset(&kind, v)) else { return Ok(Status::UpToDate) };
         super::remember(&json, &rel.version);
         if kind == LinuxInstall::Package {
             return Ok(Status::Available(rel.version, rel.page));
@@ -635,9 +647,9 @@ mod tests {
                 { "name": "n0te-0.49.0-linux-x86_64.AppImage", "browser_download_url": "app", "digest": "sha256:AA" }
             ] }
         ]);
-        let r = pick_named(&json, "0.48.0", |v| linux_asset(&LinuxInstall::AppImage(PathBuf::new()), v)).expect("0.49.0");
+        let r = pick_named(&json, "0.48.0", false, |v| linux_asset(&LinuxInstall::AppImage(PathBuf::new()), v)).expect("0.49.0");
         assert_eq!((r.url.as_str(), r.sha256.as_deref()), ("app", Some("aa")));
-        assert_eq!(pick_named(&json, "0.48.0", |v| linux_asset(&LinuxInstall::Package, v)).unwrap().url, "tar");
+        assert_eq!(pick_named(&json, "0.48.0", false, |v| linux_asset(&LinuxInstall::Package, v)).unwrap().url, "tar");
     }
 
     #[test]
@@ -648,6 +660,30 @@ mod tests {
         assert!(!newer("0.32.0", "0.32.0"));
         assert!(!newer("0.32.0", "0.32.1"));
         assert!(!newer("x", "0.1"));
+        // 1.0's alphas and betas, as on Android (UpdaterTest).
+        for (a, b) in [("1.0.0-alpha.1", "0.53.0"), ("1.0.0-alpha.2", "1.0.0-alpha.1"), ("1.0.0-beta.1", "1.0.0-alpha.2"), ("1.0.0", "1.0.0-beta.1"), ("v1.0.0-alpha.1", "0.53.0")] {
+            assert!(newer(a, b) && !newer(b, a), "{a} > {b}");
+        }
+    }
+
+    #[test]
+    fn pre_releases_only_when_offered_and_with_their_label() {
+        let json = serde_json::json!([
+            { "tag_name": "v1.0.0-alpha.2", "draft": false, "prerelease": true, "html_url": "a2", "body": "- Two", "assets": [{ "name": "n0te-1.0.0-alpha.2-windows-x64-setup.exe", "browser_download_url": "u2" }] },
+            { "tag_name": "v1.0.0-alpha.1", "draft": false, "prerelease": true, "html_url": "a1", "body": "- One", "assets": [{ "name": "n0te-1.0.0-alpha.1-windows-x64-setup.exe", "browser_download_url": "u1" }] },
+            { "tag_name": "v0.53.0", "draft": false, "prerelease": false, "html_url": "s", "body": "- Old", "assets": [{ "name": "n0te-0.53.0-windows-x64-setup.exe", "browser_download_url": "u0" }] }
+        ]);
+        assert!(pick_pre(&json, "0.53.0", "x64", false).is_none(), "an alpha only with the switch on");
+        let r = pick_pre(&json, "0.53.0", "x64", true).expect("the newest alpha");
+        assert_eq!((r.version.as_str(), r.asset.as_str(), r.url.as_str()), ("1.0.0-alpha.2", "n0te-1.0.0-alpha.2-windows-x64-setup.exe", "u2"));
+        assert_eq!(pick_pre(&json, "1.0.0-alpha.1", "x64", true).unwrap().version, "1.0.0-alpha.2", "alpha.1 gets alpha.2");
+        assert!(pick_pre(&json, "1.0.0-alpha.2", "x64", true).is_none());
+        // On an alpha with the switch off: only a release, and 1.0.0 is one.
+        let with_final = serde_json::json!([{ "tag_name": "v1.0.0", "draft": false, "prerelease": false, "html_url": "f", "assets": [{ "name": "n0te-1.0.0-windows-x64-setup.exe", "browser_download_url": "uf" }] }]);
+        assert_eq!(pick_pre(&with_final, "1.0.0-alpha.2", "x64", false).unwrap().version, "1.0.0");
+        let n = notes_between_pre(&json, "0.53.0", "1.0.0-alpha.2", true);
+        assert_eq!(n.iter().map(|(v, _)| v.as_str()).collect::<Vec<_>>(), ["1.0.0-alpha.2", "1.0.0-alpha.1"]);
+        assert!(notes_between_pre(&json, "0.53.0", "1.0.0-alpha.2", false).is_empty());
     }
 
     #[test]
@@ -673,10 +709,11 @@ mod tests {
             ] },
             { "tag_name": "v0.32.0", "draft": false, "prerelease": false, "html_url": "p32", "assets": [{ "name": "n0te-0.32.0-windows-x64-setup.exe", "browser_download_url": "old" }] }
         ]);
-        let r = pick(&json, "0.32.0", "x64").expect("0.33.0");
+        let r = pick_pre(&json, "0.32.0", "x64", false).expect("0.33.0");
         assert_eq!((r.version.as_str(), r.url.as_str(), r.sha256.as_deref(), r.page.as_str()), ("0.33.0", "x64", Some("ef01"), "p33"));
-        assert_eq!(pick(&json, "0.32.0", "arm64").unwrap().url, "arm");
-        assert!(pick(&json, "0.33.0", "x64").is_none(), "nothing newer (pre-releases never)");
+        assert_eq!(pick_pre(&json, "0.32.0", "arm64", false).unwrap().url, "arm");
+        assert!(pick_pre(&json, "0.33.0", "x64", false).is_none(), "nothing newer (no pre-releases unless asked)");
+        assert_eq!(pick_pre(&json, "0.33.0", "x64", true).unwrap().url, "u34", "with \"Vorabversionen anbieten\"");
     }
 
     #[test]
@@ -697,11 +734,11 @@ mod tests {
             {"tag_name": "v0.48.5", "body": "", "draft": false, "prerelease": false},
             {"tag_name": "v0.48.9", "body": "draft", "draft": true, "prerelease": false},
         ]);
-        let n = notes_between(&releases, "0.48.0", "0.49.0");
+        let n = notes_between_pre(&releases, "0.48.0", "0.49.0", false);
         assert_eq!(n.iter().map(|(v, _)| v.as_str()).collect::<Vec<_>>(), ["0.49.0", "0.48.1"]);
         assert_eq!(sections(&n[0].1), vec![("Behoben".to_string(), vec!["Pictures turn in one piece".to_string()])]);
         assert_eq!(sections(&n[1].1), vec![("Neu".to_string(), vec!["Tabs in Browser".to_string()])]);
-        assert!(notes_between(&releases, "0.50.0", "0.50.0").is_empty());
+        assert!(notes_between_pre(&releases, "0.50.0", "0.50.0", false).is_empty());
     }
 
     #[test]
