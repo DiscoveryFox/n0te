@@ -26,6 +26,9 @@ pub struct Style {
     pub lift: bool,
 }
 
+/// 1.0: everything a design says beyond its colours (core `look`).
+pub use n0te_core::look::{self as looks, Look};
+
 /// A design for the chrome (and the paper's tint on screen; exports stay white): colours,
 /// style and decorations. The built-in ones are the core's (`crates/core/designs`, the same as
 /// the tablet's); imported ones are read from [`designs_dir`].
@@ -56,6 +59,10 @@ pub struct Palette {
     pub builtin: bool,
     /// The design as a file.
     pub json: String,
+    /// Shapes, faces, words, icons, backdrop, motion, sounds, bar, pen picture, choices.
+    pub look: Look,
+    /// The same with n0te's words and readable faces ("Lesbarkeit zuerst").
+    pub plain: Look,
 }
 
 impl Palette {
@@ -95,12 +102,39 @@ fn leak(d: &Design) -> &'static Palette {
         on_accent: rgb(c.on_accent),
         paper: rgb(c.paper),
         dark: d.dark,
-        style: Style { button: d.radius[0], card: d.radius[1], panel: d.radius[2], label: d.label, heading: d.heading, fill: d.fill, lift: d.shadows },
+        style: {
+            // Square corners: the radii go; every other corner keeps the design's radii (hand-drawn and cut ones are drawn with them).
+            let k = if d.look.shape.corner == looks::Corner::Square { 0.0 } else { 1.0 };
+            Style { button: d.radius[0] * k, card: d.radius[1] * k, panel: d.radius[2] * k, label: d.label, heading: d.heading, fill: d.fill, lift: d.shadows || d.look.shape.shadow != looks::Shadow::None }
+        },
         decor: d.decor.clone(),
         preview: d.preview.clone(),
         builtin: d.builtin,
         json: n0te_core::design::to_json(d),
+        look: d.look.clone(),
+        plain: d.look.plain(),
     }))
+}
+
+/// "Lesbarkeit zuerst" (Einstellungen › Design): n0te's words and readable faces in every design.
+static PLAIN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn set_plain(on: bool) {
+    PLAIN.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn plain() -> bool {
+    PLAIN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The current design's look (its plain form with "Lesbarkeit zuerst").
+pub fn look() -> &'static Look {
+    if plain() { &p().plain } else { &p().look }
+}
+
+/// What the current design calls `key` (a key of core `look::WORDS`) in the app's language.
+pub fn word(key: &str) -> String {
+    look().word(key, crate::i18n::lang() == crate::i18n::Lang::En).to_string()
 }
 
 static BUILTIN: std::sync::LazyLock<Vec<&'static Palette>> = std::sync::LazyLock::new(|| n0te_core::design::builtins().iter().map(leak).collect());
@@ -179,7 +213,7 @@ pub const PATTERN_DOT: Color = color!(0xB4B7C0);
 /// Static instances only: cosmic-text 0.15 (iced 0.14) registers a variable font at its
 /// default-instance weight and refuses other weights of that family (it then falls back to a
 /// system font), so every weight we use must exist as its own face.
-pub const FONT_DATA: [&[u8]; 8] = [
+pub const FONT_DATA: [&[u8]; 16] = [
     include_bytes!("../fonts/SpaceGrotesk-Regular.ttf"),
     include_bytes!("../fonts/SpaceGrotesk-Medium.ttf"),
     include_bytes!("../fonts/SpaceGrotesk-Bold.ttf"),
@@ -188,6 +222,15 @@ pub const FONT_DATA: [&[u8]; 8] = [
     include_bytes!("../fonts/Doto.ttf"),
     include_bytes!("../fonts/NotoSerif-Regular.ttf"),
     include_bytes!("../fonts/NotoSerif-Medium.ttf"),
+    // 1.0's design faces (core look::Font).
+    include_bytes!("../fonts/PatrickHand-Regular.ttf"),
+    include_bytes!("../fonts/PlayfairDisplay-Regular.ttf"),
+    include_bytes!("../fonts/PlayfairDisplay-Italic.ttf"),
+    include_bytes!("../fonts/UnifrakturCook-Bold.ttf"),
+    include_bytes!("../fonts/Silkscreen-Regular.ttf"),
+    include_bytes!("../fonts/Silkscreen-Bold.ttf"),
+    include_bytes!("../fonts/CormorantGaramond-SemiBold.ttf"),
+    include_bytes!("../fonts/VT323-Regular.ttf"),
 ];
 
 /// Body text.
@@ -202,6 +245,62 @@ pub const DOT: Font = Font { weight: font::Weight::Black, ..Font::with_name("Dot
 /// Serif (Sepia's labels, Sepia's and Wald's headings).
 pub const SERIF: Font = Font::with_name("Noto Serif");
 pub const SERIF_MEDIUM: Font = Font { weight: font::Weight::Medium, ..SERIF };
+/// 1.0's design faces: handwriting, a newspaper's serif (and its italic), blackletter, pixels,
+/// an old fine serif, an old terminal. Variable Playfair: its default instance (Regular) only.
+pub const HAND: Font = Font::with_name("Patrick Hand");
+pub const DISPLAY: Font = Font::with_name("Playfair Display");
+pub const DISPLAY_ITALIC: Font = Font { style: font::Style::Italic, ..DISPLAY };
+pub const FRAKTUR: Font = Font { weight: font::Weight::Bold, ..Font::with_name("UnifrakturCook") };
+pub const PIXEL: Font = Font::with_name("Silkscreen");
+pub const PIXEL_BOLD: Font = Font { weight: font::Weight::Bold, ..PIXEL };
+pub const ELEGANT: Font = Font { weight: font::Weight::Semibold, ..Font::with_name("Cormorant Garamond") };
+pub const TERMINAL: Font = Font::with_name("VT323");
+
+/// A design face (core `look::Font`), bold where it has a bold or medium cut.
+pub fn face(f: looks::Font, strong: bool) -> Font {
+    use looks::Font as F;
+    match (f, strong) {
+        (F::Grotesk, false) => SANS,
+        (F::Grotesk, true) => SANS_MEDIUM,
+        (F::Mono, false) => MONO,
+        (F::Mono, true) => MONO_BOLD,
+        (F::Dot, _) => DOT,
+        (F::Serif, false) => SERIF,
+        (F::Serif, true) => SERIF_MEDIUM,
+        (F::Hand, _) => HAND,
+        (F::Display, _) => DISPLAY,
+        (F::Fraktur, _) => FRAKTUR,
+        (F::Pixel, false) => PIXEL,
+        (F::Pixel, true) => PIXEL_BOLD,
+        (F::Elegant, _) => ELEGANT,
+        (F::Terminal, _) => TERMINAL,
+    }
+}
+
+/// How large a face reads next to Space Grotesk at the same size (labels and headings are
+/// scaled by it so that every design's text has about the same presence).
+fn optical(f: looks::Font) -> f32 {
+    use looks::Font as F;
+    match f {
+        F::Grotesk | F::Display => 1.0,
+        F::Mono => 0.86,
+        F::Dot => 1.3,
+        F::Serif => 1.04,
+        F::Hand => 1.15,
+        F::Fraktur => 1.12,
+        F::Pixel => 0.8,
+        F::Elegant => 1.2,
+        F::Terminal => 1.3,
+    }
+}
+
+fn in_case(text: &str, c: looks::Case) -> String {
+    match c {
+        looks::Case::Keep => text.to_string(),
+        looks::Case::Upper => text.to_uppercase(),
+        looks::Case::Lower => text.to_lowercase(),
+    }
+}
 
 /// Label sizes (logical px).
 pub const LABEL: f32 = 11.0;
@@ -212,24 +311,24 @@ pub const BODY: f32 = 16.0;
 
 /// A label in the design's case: mono designs shout ("PDF IMPORTIEREN"), the others don't.
 pub fn cased(label: &str) -> String {
-    if s().label == Label::MonoCaps { label.to_uppercase() } else { label.to_string() }
+    in_case(label, look().fonts.label_case)
+}
+
+/// Mono caps labels: small and wide (they shout).
+fn shouting() -> bool {
+    let f = look().fonts;
+    f.label == looks::Font::Mono && f.label_case == looks::Case::Upper
 }
 
 pub fn label_font() -> Font {
-    match s().label {
-        Label::MonoCaps => MONO_BOLD,
-        Label::Sans => SANS_MEDIUM,
-        Label::Serif => SERIF_MEDIUM,
-    }
+    face(look().fonts.label, true)
 }
 
 pub fn label_size() -> f32 {
-    // The tablet's sizes (Voice.labelSize in Styled.kt).
-    match s().label {
-        Label::MonoCaps => 12.0,
-        Label::Sans => 14.0,
-        Label::Serif => 14.5,
-    }
+    // The tablet's sizes (Voice.labelSize in Styled.kt): mono caps 12, Space Grotesk 14, serif 14.5.
+    let f = look().fonts;
+    let base = if shouting() { 12.0 } else if f.label == looks::Font::Serif { 14.5 } else { 14.0 * optical(f.label).min(1.15) };
+    base * f.scale
 }
 
 /// A button label: write it in sentence case ("PDF importieren"), the design picks the case.
@@ -244,42 +343,43 @@ pub fn btn_small<'a>(label: &str) -> text::Text<'a> {
 
 /// Button padding: mono labels are small and wide, the others want more air.
 pub fn pad() -> iced::Padding {
-    if s().label == Label::MonoCaps { [10.0, 16.0].into() } else { [10.0, 18.0].into() }
+    if shouting() { [10.0, 16.0].into() } else { [10.0, 18.0].into() }
 }
 
 /// Small facts (page counts, ages, paths).
 pub fn meta_font() -> Font {
-    match s().label {
-        Label::MonoCaps => MONO,
-        Label::Sans => SANS,
-        Label::Serif => SERIF,
-    }
+    face(look().fonts.label, false)
 }
 
 /// Titles of things (notebook cards, options).
 pub fn title_font() -> Font {
-    if s().heading == Heading::Serif { SERIF_MEDIUM } else { SANS_MEDIUM }
+    let f = look().fonts;
+    if f.heading == looks::Font::Serif { SERIF_MEDIUM } else { face(f.body, true) }
 }
 
 /// A small label above a group ("NOTIZBÜCHER" / "Notizbücher").
 pub fn caption<'a>(label: &str) -> text::Text<'a> {
-    let t = match s().label {
-        Label::MonoCaps => text(label.to_uppercase()).font(MONO).size(11.0),
-        Label::Sans => text(label.to_string()).font(SANS_MEDIUM).size(13.0),
-        Label::Serif => text(label.to_string()).font(SERIF).size(14.0),
+    let f = look().fonts;
+    let t = if shouting() {
+        text(label.to_uppercase()).font(MONO).size(11.0 * f.scale)
+    } else if f.label == looks::Font::Serif {
+        text(in_case(label, f.label_case)).font(SERIF).size(14.0 * f.scale)
+    } else {
+        text(in_case(label, f.label_case)).font(face(f.label, true)).size(13.0 * optical(f.label).min(1.15) * f.scale)
     };
     t.color(p().muted)
 }
 
 /// A heading in the design's display face (screen titles, dialog titles).
 pub fn heading<'a>(label: &str, size: f32) -> text::Text<'a> {
-    let t = match s().heading {
-        Heading::Dot => text(label.to_lowercase()).font(DOT).size(size * 1.3),
-        Heading::Mono => text(label.to_uppercase()).font(MONO_BOLD).size(size * 0.8),
-        Heading::Sans => text(label.to_string()).font(SANS_BOLD).size(size),
-        Heading::Serif => text(label.to_string()).font(SERIF_MEDIUM).size(size * 1.05),
+    let f = look().fonts;
+    let (font, k) = match f.heading {
+        looks::Font::Mono => (MONO_BOLD, 0.8),
+        looks::Font::Grotesk => (SANS_BOLD, 1.0),
+        looks::Font::Serif => (SERIF_MEDIUM, 1.05),
+        other => (face(other, true), optical(other)),
     };
-    t.color(p().text)
+    text(in_case(label, f.heading_case)).font(font).size(size * k * f.scale).color(p().text)
 }
 
 /// The secondary surface of tonal designs: a tint of the accent on dark, a grey on light.
@@ -288,6 +388,9 @@ fn tonal() -> Color {
 }
 
 fn lift(strength: f32) -> Shadow {
+    if let looks::Shadow::Hard { dx, dy, color } = look().shape.shadow {
+        return Shadow { color: rgb(color), offset: Vector::new(dx, dy), blur_radius: 0.0 };
+    }
     if s().lift {
         Shadow { color: Color { a: ((if p().dark { 0.30 } else { 0.08 }) * strength).min(0.8), ..Color::BLACK }, offset: Vector::new(0.0, 2.0 * strength), blur_radius: 10.0 * strength }
     } else {

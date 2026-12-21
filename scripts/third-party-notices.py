@@ -41,7 +41,13 @@ packages.
 
 | Font | Copyright |
 |---|---|
+| CormorantGaramond | Copyright 2015 the Cormorant Project Authors (https://github.com/CatharsisFonts/Cormorant); the SemiBold face is an instance of the variable font |
 | Doto | Copyright 2024 The Doto Project Authors (https://github.com/oliverlalan/Doto) |
+| PatrickHand | Copyright (c) 2010-2012 Patrick Wagesreiter (mail@patrickwagesreiter.at) |
+| PlayfairDisplay | Copyright 2017 The Playfair Display Project Authors (https://github.com/clauseggers/Playfair-Display), with Reserved Font Name "Playfair Display" |
+| Silkscreen | Copyright 2001 The Silkscreen Project Authors (https://github.com/googlefonts/silkscreen) |
+| UnifrakturCook | Copyright (c) 2010, j. 'mach' wust, with Reserved Font Name UnifrakturCook |
+| VT323 | Copyright 2011, The VT323 Project Authors (peter.hull@oikoi.com) |
 | NotoSerif | Copyright 2022 The Noto Project Authors (https://github.com/notofonts/latin-greek-cyrillic) |
 | SpaceGrotesk | Copyright 2020 The Space Grotesk Project Authors (https://github.com/floriankarsten/space-grotesk) |
 | SpaceMono | Copyright 2016 The Space Mono Project Authors (https://github.com/googlefonts/spacemono) |

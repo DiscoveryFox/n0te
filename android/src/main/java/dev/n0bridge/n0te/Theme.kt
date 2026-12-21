@@ -32,6 +32,25 @@ data class Style(
     val lift: Boolean,
 )
 
+/**
+ * 1.0: everything a design says beyond its colours (core look::Look, via FfiLook). Every value is
+ * an id the core knows ("round", "hand", "pencil_case", …); unknown ones are drawn n0te's usual way.
+ */
+data class Look(
+    val corner: String = "round", val border: Float = 1f, val line: String = "solid",
+    val shadow: String = "none", val shadowDx: Float = 0f, val shadowDy: Float = 0f, val shadowColor: Long = 0xFF000000,
+    val fontBody: String = "grotesk", val fontHeading: String = "dot", val fontLabel: String = "mono",
+    val headingCase: String = "lower", val labelCase: String = "upper", val fontScale: Float = 1f,
+    val wordsDe: Map<String, String> = emptyMap(), val wordsEn: Map<String, String> = emptyMap(),
+    val iconStroke: Float = 2f, val iconStyle: String = "line",
+    val backdrop: String = "", val backdropColors: List<Long> = emptyList(), val backdropStep: Float = 24f,
+    val motion: String = "normal", val sounds: String = "none",
+    val barForm: String = "pill", val barLabels: String = "icons", val pen: String = "dots", val choices: String = "fields",
+) {
+    /** What the design calls [key] (a key of core look::WORDS); null: n0te's own word. */
+    fun word(key: String, english: Boolean): String? = if (english) wordsEn[key] ?: wordsDe[key] else wordsDe[key]
+}
+
 /** Something drawn behind the library (snow, fairy lights, stars, …); colours 0xAARRGGBB. */
 data class Decor(val kind: String, val colors: List<Long>, val amount: Float, val animated: Boolean)
 
@@ -58,6 +77,10 @@ data class Theme(
     val json: String = "",
     /** How it shows itself on its card (null: a miniature from its colours). */
     val preview: Preview? = null,
+    /** 1.0: shapes, faces, words, icons, backdrop, motion, sounds, bar, pen picture, choices. */
+    val look: Look = Look(),
+    /** The same look for "Lesbarkeit zuerst": n0te's words and readable faces. */
+    val plainLook: Look = look,
 )
 
 /**
@@ -103,19 +126,32 @@ object Themes {
 
     private fun argb(c: UInt): Long = 0xFF000000L or c.toLong()
 
+    private fun sq(d: FfiDesign) = if (d.look.corner == "square") 0f else 1f
+
+    fun lookOf(l: uniffi.n0te_ffi.FfiLook) = Look(
+        corner = l.corner, border = l.border, line = l.line, shadow = l.shadow, shadowDx = l.shadowDx, shadowDy = l.shadowDy, shadowColor = argb(l.shadowColor),
+        fontBody = l.fontBody, fontHeading = l.fontHeading, fontLabel = l.fontLabel, headingCase = l.headingCase, labelCase = l.labelCase, fontScale = l.fontScale,
+        wordsDe = l.wordsDe, wordsEn = l.wordsEn, iconStroke = l.iconStroke, iconStyle = l.iconStyle,
+        backdrop = l.backdrop, backdropColors = l.backdropColors.map(::argb), backdropStep = l.backdropStep,
+        motion = l.motion, sounds = l.sounds, barForm = l.barForm, barLabels = l.barLabels, pen = l.pen, choices = l.choices,
+    )
+
     fun fromCore(d: FfiDesign) = Theme(
         id = d.id, name = d.name,
         bg = argb(d.background), surface = argb(d.surface), elevated = argb(d.surface2), border = argb(d.border),
         fg = argb(d.text), muted = argb(d.muted), accent = argb(d.accent), paper = argb(d.paper), dark = d.dark,
-        style = Style(d.desc, d.radiusButton, d.radiusCard, d.radiusPanel,
+        // Square corners: the radii go (hand-drawn and cut corners are drawn with the radii, as on the laptop).
+        style = Style(d.desc, d.radiusButton * sq(d), d.radiusCard * sq(d), d.radiusPanel * sq(d),
             when (d.label) { "mono_caps" -> LabelVoice.MONO_CAPS; "serif" -> LabelVoice.SERIF; else -> LabelVoice.SANS },
             when (d.heading) { "dot" -> HeadingFace.DOT; "mono" -> HeadingFace.MONO; "serif" -> HeadingFace.SERIF; else -> HeadingFace.SANS },
             when (d.fill) { "outline" -> Fill.OUTLINE; "rule" -> Fill.RULE; else -> Fill.TONAL },
-            d.shadows),
+            d.shadows || d.look.shadow != "none"),
         onAccent = argb(d.onAccent),
         decor = d.decor.map { x -> Decor(x.kind, x.colors.map(::argb), x.amount, x.animated) },
         builtin = d.builtin, author = d.author, json = d.json,
         preview = d.preview?.let { p -> Preview(p.background?.let(::argb), p.accent?.let(::argb), p.mark, p.pattern) },
+        look = lookOf(d.look),
+        plainLook = lookOf(d.plainLook),
     )
 
     /** The system bars in the design's background (they stayed black, and dark icons vanished on light designs). */

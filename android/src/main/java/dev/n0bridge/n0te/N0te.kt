@@ -323,6 +323,12 @@ object Tools {
 object Ui {
     /** The current theme (settings); activities re-create when it changes. */
     var theme: Theme = Themes.fallback
+    /** "Lesbarkeit zuerst" (Einstellungen › Design): n0te's words and readable faces in every design. */
+    var plainFirst = false
+    /** The current design's look (its plain form with "Lesbarkeit zuerst"). */
+    val look: Look get() = if (plainFirst) theme.plainLook else theme.look
+    /** What the current design calls [key] (a key of core look::WORDS), else [plain] (n0te's word). */
+    fun word(key: String, plain: String): String = look.word(key, false) ?: plain // the tablet app speaks German
     /** Background. */
     val Black: Color get() = Color(theme.bg)
     val Surface: Color get() = Color(theme.surface)

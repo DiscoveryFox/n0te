@@ -52,22 +52,45 @@ object Type {
     @OptIn(ExperimentalTextApi::class)
     val Dot = FontFamily(Font(R.font.doto, FontWeight.Black, variationSettings = FontVariation.Settings(FontVariation.weight(900))))
     val Serif = FontFamily.Serif
+    // 1.0's design faces (core look::Font), all SIL OFL.
+    val Hand = FontFamily(Font(R.font.patrick_hand))
+    val Display = FontFamily(Font(R.font.playfair_display, FontWeight.Normal), Font(R.font.playfair_display_italic, FontWeight.Normal, FontStyle.Italic))
+    val Fraktur = FontFamily(Font(R.font.unifraktur_cook, FontWeight.Bold))
+    val Pixel = FontFamily(Font(R.font.silkscreen, FontWeight.Normal), Font(R.font.silkscreen_bold, FontWeight.Bold))
+    val Elegant = FontFamily(Font(R.font.cormorant_garamond, FontWeight.SemiBold))
+    val Terminal = FontFamily(Font(R.font.vt323))
+
+    /** A design face by its core id ("grotesk", "hand", …); unknown ones: Space Grotesk. */
+    fun of(id: String): FontFamily = when (id) {
+        "mono" -> Mono; "dot" -> Dot; "serif" -> Serif; "hand" -> Hand; "display" -> Display; "fraktur" -> Fraktur
+        "pixel" -> Pixel; "elegant" -> Elegant; "terminal" -> Terminal; else -> Sans
+    }
+
+    /** How large a face reads next to Space Grotesk at the same size (as theme.rs `optical` on the laptop). */
+    fun optical(id: String): Float = when (id) {
+        "mono" -> 0.86f; "dot" -> 1.3f; "serif" -> 1.04f; "hand" -> 1.15f; "fraktur" -> 1.12f; "pixel" -> 0.8f; "elegant" -> 1.2f; "terminal" -> 1.3f; else -> 1f
+    }
+
+    /** [text] in a look's case ("keep", "upper", "lower"). */
+    fun cased(text: String, case: String) = when (case) { "upper" -> text.uppercase(); "lower" -> text.lowercase(); else -> text }
 }
 
 /** The design's voice, read by every styled control. */
 object Voice {
     private val s get() = Ui.theme.style
-    val mono get() = s.label == LabelVoice.MONO_CAPS
-    /** Labels are written in sentence case; the mono designs shout. */
-    fun cased(text: String) = if (mono) text.uppercase() else text
-    val labelFont get() = when (s.label) { LabelVoice.MONO_CAPS -> Type.Mono; LabelVoice.SANS -> Type.Sans; LabelVoice.SERIF -> Type.Serif }
-    val labelWeight get() = if (s.label == LabelVoice.MONO_CAPS) FontWeight.Bold else FontWeight.Medium
-    val labelSize get() = when (s.label) { LabelVoice.MONO_CAPS -> 12.sp; LabelVoice.SANS -> 14.sp; LabelVoice.SERIF -> 14.5.sp }
+    private val l get() = Ui.look
+    /** Mono caps labels (small and wide: they shout). */
+    val mono get() = l.fontLabel == "mono" && l.labelCase == "upper"
+    /** Labels are written in sentence case; the design picks their case (the mono designs shout). */
+    fun cased(text: String) = Type.cased(text, l.labelCase)
+    val labelFont get() = Type.of(l.fontLabel)
+    val labelWeight get() = if (mono) FontWeight.Bold else FontWeight.Medium
+    val labelSize get() = (if (mono) 12f else if (l.fontLabel == "serif") 14.5f else 14f * minOf(Type.optical(l.fontLabel), 1.15f)).times(l.fontScale).sp
     val labelSpacing get() = if (mono) 1.sp else 0.sp
     /** Small facts (counts, ages). */
-    val metaFont get() = when (s.label) { LabelVoice.MONO_CAPS -> Type.Mono; LabelVoice.SANS -> Type.Sans; LabelVoice.SERIF -> Type.Serif }
+    val metaFont get() = Type.of(l.fontLabel)
     /** Names of things (cards, options, settings rows). */
-    val titleFont get() = if (s.heading == HeadingFace.SERIF) Type.Serif else Type.Sans
+    val titleFont get() = if (l.fontHeading == "serif") Type.Serif else Type.of(l.fontBody)
     /** The secondary surface of tonal designs: a tint of the accent on dark, a grey on light. */
     val tonal get() = if (Ui.theme.dark) Ui.Red.copy(alpha = 0.16f) else Ui.Elevated
     val tonalStrong get() = if (Ui.theme.dark) Ui.Red.copy(alpha = 0.26f) else Ui.Border
@@ -146,10 +169,11 @@ fun ChangeItem(text: String) {
 
 @Composable
 fun Caption(text: String, modifier: Modifier = Modifier) {
-    when (Ui.theme.style.label) {
-        LabelVoice.MONO_CAPS -> Text(text.uppercase(), modifier, color = Ui.Muted, fontSize = 11.sp, fontFamily = Type.Mono, letterSpacing = 1.5.sp)
-        LabelVoice.SANS -> Text(text, modifier, color = Ui.Muted, fontSize = 13.sp, fontFamily = Type.Sans, fontWeight = FontWeight.Medium)
-        LabelVoice.SERIF -> Text(text, modifier, color = Ui.Muted, fontSize = 14.sp, fontFamily = Type.Serif, fontStyle = FontStyle.Italic)
+    val l = Ui.look
+    when {
+        Voice.mono -> Text(text.uppercase(), modifier, color = Ui.Muted, fontSize = (11f * l.fontScale).sp, fontFamily = Type.Mono, letterSpacing = 1.5.sp)
+        l.fontLabel == "serif" -> Text(Type.cased(text, l.labelCase), modifier, color = Ui.Muted, fontSize = (14f * l.fontScale).sp, fontFamily = Type.Serif, fontStyle = FontStyle.Italic)
+        else -> Text(Type.cased(text, l.labelCase), modifier, color = Ui.Muted, fontSize = (13f * minOf(Type.optical(l.fontLabel), 1.15f) * l.fontScale).sp, fontFamily = Type.of(l.fontLabel), fontWeight = FontWeight.Medium)
     }
 }
 
@@ -159,11 +183,15 @@ fun Heading(text: String, size: TextUnit = 28.sp, modifier: Modifier = Modifier,
     // One line: a long one ends in "…" (it never squeezes what stands beside it).
     val lines = if (oneLine) 1 else Int.MAX_VALUE
     val cut = if (oneLine) androidx.compose.ui.text.style.TextOverflow.Ellipsis else androidx.compose.ui.text.style.TextOverflow.Clip
-    when (Ui.theme.style.heading) {
-        HeadingFace.DOT -> Text(text.lowercase(), modifier, color = Ui.Chalk, fontSize = size * 1.3f, fontFamily = Type.Dot, maxLines = lines, overflow = cut)
-        HeadingFace.MONO -> Text(text.uppercase(), modifier, color = Ui.Chalk, fontSize = size * 0.8f, fontFamily = Type.Mono, fontWeight = FontWeight.Bold, letterSpacing = 2.sp, maxLines = lines, overflow = cut)
-        HeadingFace.SANS -> Text(text, modifier, color = Ui.Chalk, fontSize = size, fontFamily = Type.Sans, fontWeight = FontWeight.Bold, maxLines = lines, overflow = cut)
-        HeadingFace.SERIF -> Text(text, modifier, color = Ui.Chalk, fontSize = size * 1.05f, fontFamily = Type.Serif, fontWeight = FontWeight.Medium, maxLines = lines, overflow = cut)
+    val l = Ui.look
+    val t = Type.cased(text, l.headingCase)
+    val k = l.fontScale
+    when (l.fontHeading) {
+        "dot" -> Text(t, modifier, color = Ui.Chalk, fontSize = size * 1.3f * k, fontFamily = Type.Dot, maxLines = lines, overflow = cut)
+        "mono" -> Text(t, modifier, color = Ui.Chalk, fontSize = size * 0.8f * k, fontFamily = Type.Mono, fontWeight = FontWeight.Bold, letterSpacing = 2.sp, maxLines = lines, overflow = cut)
+        "grotesk" -> Text(t, modifier, color = Ui.Chalk, fontSize = size * k, fontFamily = Type.Sans, fontWeight = FontWeight.Bold, maxLines = lines, overflow = cut)
+        "serif" -> Text(t, modifier, color = Ui.Chalk, fontSize = size * 1.05f * k, fontFamily = Type.Serif, fontWeight = FontWeight.Medium, maxLines = lines, overflow = cut)
+        else -> Text(t, modifier, color = Ui.Chalk, fontSize = size * Type.optical(l.fontHeading) * k, fontFamily = Type.of(l.fontHeading), fontWeight = FontWeight.Bold, maxLines = lines, overflow = cut)
     }
 }
 
