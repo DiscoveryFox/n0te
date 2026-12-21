@@ -98,11 +98,20 @@ pub enum Glyph {
     Line,
     RectSelect,
     PageAdd,
+    // 1.0 Einstellungen (pkg E): the areas' icons, a counter's minus, a field's chevron.
+    Cloud,
+    Palette,
+    Toolbar,
+    Wand,
+    Eye,
+    Info,
+    Minus,
+    ChevronDown,
 }
 
 impl Glyph {
     /// Every glyph, in the Android app's order.
-    pub const ALL: [Glyph; 88] = [
+    pub const ALL: [Glyph; 96] = [
         Glyph::Bucket,
         Glyph::Loupe,
         Glyph::ArrowLeft,
@@ -191,6 +200,14 @@ impl Glyph {
         Glyph::Line,
         Glyph::RectSelect,
         Glyph::PageAdd,
+        Glyph::Cloud,
+        Glyph::Palette,
+        Glyph::Toolbar,
+        Glyph::Wand,
+        Glyph::Eye,
+        Glyph::Info,
+        Glyph::Minus,
+        Glyph::ChevronDown,
     ];
 
     /// The Android name (`ARROW_LEFT`).
@@ -448,6 +465,22 @@ impl Glyph {
                 l(&[20.5, 11.0, 20.5, 13.0]),
             ],
             Glyph::PageAdd => vec![l(&[6.0, 3.0, 18.0, 3.0, 18.0, 21.0, 6.0, 21.0, 6.0, 3.0]), l(&[12.0, 9.0, 12.0, 15.0]), l(&[9.0, 12.0, 15.0, 12.0])],
+            // 1.0 Einstellungen: a cloud, a painter's palette, a bar with buttons, a magic wand,
+            // an eye, an "i", a minus, a chevron down (a field that opens a list).
+            Glyph::Cloud => vec![Path("M7 18.5H17.5A4 4 0 0 0 17.9 10.5A6 6 0 0 0 6.3 9.6A4.5 4.5 0 0 0 7 18.5Z")],
+            Glyph::Palette => vec![
+                Path("M12 3.5A8.5 8.5 0 1 0 12 20.5C13.5 20.5 14 19.5 14 18.5C14 17.5 13.2 16.9 13.2 15.9C13.2 14.8 14.1 14 15.2 14H17.5C19.7 14 21 12.4 21 10.2C21 6.6 17 3.5 12 3.5Z"),
+                Circle { cx: 7.8, cy: 10.5, r: 1.2, fill: true },
+                Circle { cx: 11.0, cy: 7.3, r: 1.2, fill: true },
+                Circle { cx: 15.3, cy: 8.0, r: 1.2, fill: true },
+                Circle { cx: 7.6, cy: 14.8, r: 1.2, fill: true },
+            ],
+            Glyph::Toolbar => vec![l(&[3.0, 8.5, 21.0, 8.5, 21.0, 15.5, 3.0, 15.5, 3.0, 8.5]), Circle { cx: 8.0, cy: 12.0, r: 1.1, fill: true }, Circle { cx: 12.0, cy: 12.0, r: 1.1, fill: true }, Circle { cx: 16.0, cy: 12.0, r: 1.1, fill: true }],
+            Glyph::Wand => vec![l(&[5.0, 19.0, 15.0, 9.0]), l(&[13.0, 7.0, 17.0, 11.0]), l(&[17.0, 3.0, 17.0, 7.0]), l(&[15.0, 5.0, 19.0, 5.0]), l(&[20.0, 11.0, 20.0, 14.0]), l(&[18.5, 12.5, 21.5, 12.5])],
+            Glyph::Eye => vec![Path("M2.5 12C5 7.5 8.5 5.5 12 5.5C15.5 5.5 19 7.5 21.5 12C19 16.5 15.5 18.5 12 18.5C8.5 18.5 5 16.5 2.5 12Z"), Circle { cx: 12.0, cy: 12.0, r: 3.0, fill: false }],
+            Glyph::Info => vec![Circle { cx: 12.0, cy: 12.0, r: 8.5, fill: false }, l(&[12.0, 11.0, 12.0, 16.5]), Circle { cx: 12.0, cy: 7.8, r: 1.1, fill: true }],
+            Glyph::Minus => vec![l(&[5.0, 12.0, 19.0, 12.0])],
+            Glyph::ChevronDown => vec![l(&[6.0, 9.0, 12.0, 15.0, 18.0, 9.0])],
         }
     }
 

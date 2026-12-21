@@ -28,6 +28,11 @@ pub mod notebook;
 pub mod outline_drop;
 pub mod paper;
 pub mod panes;
+// 1.0 Einstellungen (pkg E): the pen display, versions of releases, the settings' index and log.
+pub mod pen_picture;
+pub mod release;
+pub mod settings_index;
+pub mod settings_log;
 pub mod pens;
 pub mod pictures;
 pub mod plot;

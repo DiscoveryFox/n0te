@@ -32,6 +32,8 @@ mod panes;
 mod reader;
 mod present;
 mod search;
+// 1.0 Einstellungen (pkg E): index, search, log, releases, pen display.
+mod settings;
 mod snap;
 mod tape;
 mod toolbar;
