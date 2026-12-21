@@ -155,7 +155,7 @@ fun DeviceWhy(activity: SettingsActivity, id: String) {
     var asking by remember(id) { mutableStateOf(false) }
     val name = if (here) Settings.displayName else d?.name ?: return
     WhyBody(name, if (here) "Dieses Gerät. So heißt es auf deinen anderen Geräten." else "${deviceState(d?.online == true, d?.lastSeen ?: 0uL)}. Es gleicht deine Notizbücher direkt mit diesem ab, ohne Server.") {
-        if (here) Btn("Umbenennen") { activity.device = null; activity.goTo("display_name") }
+        if (here) Btn(Ui.word("rename", "Umbenennen")) { activity.device = null; activity.goTo("display_name") }
         else if (!asking) Btn("Entfernen", BtnKind.DANGER) { asking = true }
         else Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("„$name“ entfernen? Es gleicht dann nichts mehr mit diesem Tablet ab. Koppeln kannst du es jederzeit wieder.", color = Ui.Chalk.copy(alpha = 0.78f), fontSize = 14.sp, lineHeight = 20.sp)

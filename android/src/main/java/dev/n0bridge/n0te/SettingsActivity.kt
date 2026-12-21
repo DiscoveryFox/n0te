@@ -180,7 +180,7 @@ class SettingsActivity : ComponentActivity() {
         Column(modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 14.dp, top = 24.dp, bottom = 20.dp)) {
             Row(Modifier.height(36.dp).clip(RoundedCornerShape(10.dp)).clickable { finish() }.padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 GlyphIcon(Glyph.BACK, Ui.Chalk, 21.dp)
-                Text("Einstellungen", color = Ui.Chalk, fontSize = 17.sp, fontWeight = FontWeight.Bold, fontFamily = Voice.titleFont)
+                Text(Ui.word("settings", "Einstellungen"), color = Ui.Chalk, fontSize = 17.sp, fontWeight = FontWeight.Bold, fontFamily = Voice.titleFont)
             }
             SearchField(Modifier.padding(top = 18.dp, bottom = 10.dp))
             if (narrow && query.isNotBlank()) {
@@ -222,7 +222,7 @@ class SettingsActivity : ComponentActivity() {
         ) {
             GlyphIcon(Glyph.SEARCH, Ui.Muted, 17.dp)
             Box(Modifier.weight(1f)) {
-                if (query.isEmpty()) Text("Suchen", color = Ui.Muted, fontSize = 14.5.sp)
+                if (query.isEmpty()) Text(Ui.word("search", "Suchen"), color = Ui.Muted, fontSize = 14.5.sp)
                 androidx.compose.foundation.text.BasicTextField(query, { query = it }, singleLine = true,
                     textStyle = androidx.compose.ui.text.TextStyle(color = Ui.Chalk, fontSize = 14.5.sp, fontFamily = Type.Sans),
                     cursorBrush = androidx.compose.ui.graphics.SolidColor(Ui.Red), modifier = Modifier.fillMaxWidth())
@@ -435,9 +435,9 @@ class SettingsActivity : ComponentActivity() {
                 else RowButton("Suchen", enabled = Updater.state !is Updater.State.Checking && Updater.state !is Updater.State.Downloading) { Updater.check(this, manual = true) }
             }
             "web_block_off" -> RowButton("Alle blockieren") { Settings.set("web_block_off", ""); WebBlock.configure(this); tick++ }
-            "web_marks_clear" -> RowButton("Löschen", BtnKind.DANGER) { askClear("marks") }
-            "web_history_clear" -> RowButton("Löschen", BtnKind.DANGER) { askClear("history") }
-            "web_cookies_clear" -> RowButton("Löschen", BtnKind.DANGER) { askClear("cookies") }
+            "web_marks_clear" -> RowButton(Ui.word("delete", "Löschen"), BtnKind.DANGER) { askClear("marks") }
+            "web_history_clear" -> RowButton(Ui.word("delete", "Löschen"), BtnKind.DANGER) { askClear("history") }
+            "web_cookies_clear" -> RowButton(Ui.word("delete", "Löschen"), BtnKind.DANGER) { askClear("cookies") }
         }
     }
 
@@ -637,7 +637,7 @@ class SettingsActivity : ComponentActivity() {
             }
         }
         // Friends come with 1.0's friends (W3): none yet.
-        val friends = Lamp(Glyph.SHARE, "Freunde online", "Noch keine", 0, "devices")
+        val friends = Lamp(Glyph.SHARE, "${Ui.word("friends", "Freunde")} online", "Noch keine", 0, "devices")
         val version = Updater.current(this)
         val update = when (val st = Updater.state) {
             is Updater.State.UpToDate -> Lamp(Glyph.DOWN, "n0te $version", "Aktuell", 1, "about")
