@@ -1183,7 +1183,10 @@ impl Engine {
         let invite = Invite { v: 1, id: id.clone(), notebook: notebook.into(), title: title.clone(), role, expires, owner: inner.ep.addr(), owner_name: inner.person_name() };
         // The web form: clickable in every chat, opens n0te (docs/j.html on GitHub Pages; the
         // invite stays behind the #). Both forms are read everywhere since 0.40.
-        let link = SignedInvite::sign(&invite, &inner.key).to_web_link();
+        // 1.0: what the join dialog shows before joining (a PIN to ask for) rides along.
+        let pin = opts.pin.as_deref().is_some_and(|p| !p.trim().is_empty());
+        let more = proto::InviteMore { pin, approve: opts.approve, person: opts.person };
+        let link = SignedInvite::sign_with(&invite, &more, &inner.key).to_web_link();
         let mut st = inner.state.lock().expect("state");
         st.invites.push(InviteRecord {
             id,

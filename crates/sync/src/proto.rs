@@ -372,6 +372,24 @@ impl SignedInvite {
         decode(&bytes)
     }
 
+    /// [`SignedInvite::sign`] with what the link says beyond 0.53's invite (1.0: a PIN asked,
+    /// approval, for one person), signed with it. It follows the invite's bytes: older n0te
+    /// reads the invite and ignores it (postcard leaves what follows), the signature covers both.
+    pub fn sign_with(invite: &Invite, more: &InviteMore, key: &SecretKey) -> Self {
+        let mut bytes = encode(invite);
+        bytes.extend(encode(more));
+        let sig = key.sign(&bytes).to_bytes().to_vec();
+        SignedInvite { invite: bytes, sig }
+    }
+
+    /// What the link says beyond the invite (an older link: nothing, all off).
+    pub fn more(&self) -> InviteMore {
+        match postcard::take_from_bytes::<Invite>(&self.invite) {
+            Ok((_, rest)) if !rest.is_empty() => postcard::from_bytes(rest).unwrap_or_default(),
+            _ => InviteMore::default(),
+        }
+    }
+
     /// The invite, if the signature matches its own owner key (used by guests to reject a
     /// tampered link, and by the owner — who additionally checks the owner is itself).
     pub fn verify(&self) -> Result<Invite> {
@@ -381,6 +399,50 @@ impl SignedInvite {
         key.verify(&self.invite, &Signature::from_bytes(&sig)).map_err(|_| Error::Invalid("Einladung ist nicht echt".into()))?;
         Ok(invite)
     }
+}
+
+/// What a link says beyond 0.53's [`Invite`] (1.0), at the time it was made: the join dialog
+/// asks for the PIN before joining. New fields go at its end (an older one reads as far as it knows).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub struct InviteMore {
+    /// The owner asks new guests for a PIN.
+    pub pin: bool,
+    /// New guests wait until the owner lets them in.
+    pub approve: bool,
+    /// "Für eine Person": the first one who opens it, with that person's own devices.
+    pub person: bool,
+}
+
+/// What an invite link says before anyone joins (the join dialog shows it, both apps): the
+/// notebook's title, who shares it, what guests may do, until when, whether a PIN is asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InviteFacts {
+    pub title: String,
+    pub owner_name: String,
+    pub write: bool,
+    /// Unix seconds; 0 = no end (as the link was made: the owner may change it since).
+    pub expires: u64,
+    pub pin: bool,
+    pub approve: bool,
+    pub person: bool,
+}
+
+/// [`InviteFacts`] of a link (either form, also inside a sentence it was sent in); an error for
+/// what isn't one or was changed (its signature).
+pub fn invite_facts(text: &str) -> Result<InviteFacts> {
+    let link = invite_in(text).ok_or_else(|| Error::Invalid("kein n0te-Einladungslink".into()))?;
+    let signed = SignedInvite::parse_link(link)?;
+    let invite = signed.verify()?;
+    let more = signed.more();
+    Ok(InviteFacts { title: invite.title, owner_name: invite.owner_name, write: invite.role == Role::ReadWrite, expires: invite.expires, pin: more.pin, approve: more.approve, person: more.person })
+}
+
+/// The invite link in a text (a sentence sent with it, a pasted message): its first word that
+/// is one, in either form.
+pub fn invite_in(text: &str) -> Option<&str> {
+    text.split(|c: char| c.is_whitespace() || c == '"' || c == '<' || c == '>' || c == '“' || c == '”' || c == '„')
+        .map(|w| w.trim_end_matches(['.', ',', ')', ';']))
+        .find(|w| w.starts_with(INVITE_PREFIX) || web_body(w).is_some_and(|b| !b.is_empty()))
 }
 
 pub fn now_secs() -> u64 {
@@ -412,6 +474,38 @@ mod tests {
         forged.role = Role::ReadWrite;
         let tampered = SignedInvite { invite: encode(&forged), sig: back.sig.clone() };
         assert!(tampered.verify().is_err());
+    }
+
+    /// 1.0: a link says whether a PIN is asked (and more); older n0te reads it as before, and an
+    /// older link reads as "nothing asked".
+    #[test]
+    fn a_link_tells_its_facts_and_older_n0te_still_reads_it() {
+        let key = SecretKey::generate();
+        let inv = Invite { v: 1, id: "abc".into(), notebook: "nb".into(), title: "Handschrift".into(), role: Role::Read, expires: 1_766_620_800, owner: EndpointAddr::new(key.public()), owner_name: "Max".into() };
+        let more = InviteMore { pin: true, approve: false, person: true };
+        let signed = SignedInvite::sign_with(&inv, &more, &key);
+        let link = signed.to_web_link();
+        // What 0.53 does with it: parse, verify, decode the invite (what follows is left).
+        let back = SignedInvite::parse_link(&link).unwrap();
+        assert_eq!(back.verify().unwrap(), inv);
+        assert_eq!(decode::<Invite>(&back.invite).unwrap(), inv);
+        assert_eq!(back.more(), more);
+        let facts = invite_facts(&format!("Einladung zu „Handschrift“ in n0te: {link}")).unwrap();
+        assert_eq!(facts, InviteFacts { title: "Handschrift".into(), owner_name: "Max".into(), write: false, expires: 1_766_620_800, pin: true, approve: false, person: true });
+        // An older link: nothing beyond the invite.
+        let old = SignedInvite::sign(&inv, &key);
+        assert_eq!(old.more(), InviteMore::default());
+        let f = invite_facts(&old.to_link()).unwrap();
+        assert!(!f.pin && !f.person && f.title == "Handschrift");
+        // Changed after signing (the extra part too): not believed.
+        let mut forged = signed.clone();
+        let n = forged.invite.len();
+        forged.invite[n - 3] = 0;
+        assert!(forged.verify().is_err());
+        assert!(invite_facts("hallo").is_err());
+        assert!(invite_facts("https://discoveryfox.github.io/n0te/j#AAAA").is_err());
+        assert_eq!(invite_in("schau: n0te://invite/XYZ."), Some("n0te://invite/XYZ"));
+        assert_eq!(invite_in("nichts hier"), None);
     }
 
     #[test]

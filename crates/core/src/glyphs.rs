@@ -98,11 +98,18 @@ pub enum Glyph {
     Line,
     RectSelect,
     PageAdd,
+    // 1.0 menus (pkg M): a person (whom an invite is for), a shield (its safety), a QR code, an
+    // eye (what is shown), a drop (an own colour).
+    Person,
+    Shield,
+    Qr,
+    Eye,
+    Drop,
 }
 
 impl Glyph {
     /// Every glyph, in the Android app's order.
-    pub const ALL: [Glyph; 88] = [
+    pub const ALL: [Glyph; 93] = [
         Glyph::Bucket,
         Glyph::Loupe,
         Glyph::ArrowLeft,
@@ -191,6 +198,11 @@ impl Glyph {
         Glyph::Line,
         Glyph::RectSelect,
         Glyph::PageAdd,
+        Glyph::Person,
+        Glyph::Shield,
+        Glyph::Qr,
+        Glyph::Eye,
+        Glyph::Drop,
     ];
 
     /// The Android name (`ARROW_LEFT`).
@@ -448,6 +460,21 @@ impl Glyph {
                 l(&[20.5, 11.0, 20.5, 13.0]),
             ],
             Glyph::PageAdd => vec![l(&[6.0, 3.0, 18.0, 3.0, 18.0, 21.0, 6.0, 21.0, 6.0, 3.0]), l(&[12.0, 9.0, 12.0, 15.0]), l(&[9.0, 12.0, 15.0, 12.0])],
+            // 1.0 (pkg M): a head over shoulders; a shield; a QR code's three corners and dots; an
+            // eye; a drop of colour.
+            Glyph::Person => vec![Circle { cx: 12.0, cy: 8.0, r: 3.8, fill: false }, Path("M4.5 20.5C4.5 16 8 13.8 12 13.8C16 13.8 19.5 16 19.5 20.5")],
+            Glyph::Shield => vec![Path("M12 3L19.5 6V11.5C19.5 16 16.3 19.6 12 21C7.7 19.6 4.5 16 4.5 11.5V6Z")],
+            Glyph::Qr => vec![
+                l(&[4.0, 4.0, 10.0, 4.0, 10.0, 10.0, 4.0, 10.0, 4.0, 4.0]),
+                l(&[14.0, 4.0, 20.0, 4.0, 20.0, 10.0, 14.0, 10.0, 14.0, 4.0]),
+                l(&[4.0, 14.0, 10.0, 14.0, 10.0, 20.0, 4.0, 20.0, 4.0, 14.0]),
+                l(&[14.0, 14.0, 16.0, 14.0]),
+                l(&[19.0, 14.0, 20.0, 14.0, 20.0, 16.0]),
+                l(&[14.0, 17.5, 14.0, 20.0, 16.5, 20.0]),
+                l(&[17.5, 17.5, 20.0, 20.0]),
+            ],
+            Glyph::Eye => vec![Path("M2.5 12C5 7.5 8.3 5.5 12 5.5C15.7 5.5 19 7.5 21.5 12C19 16.5 15.7 18.5 12 18.5C8.3 18.5 5 16.5 2.5 12Z"), Circle { cx: 12.0, cy: 12.0, r: 3.0, fill: false }],
+            Glyph::Drop => vec![Path("M12 3.5C12 3.5 5.5 10.5 5.5 14.5C5.5 18.1 8.4 20.5 12 20.5C15.6 20.5 18.5 18.1 18.5 14.5C18.5 10.5 12 3.5 12 3.5Z")],
         }
     }
 
