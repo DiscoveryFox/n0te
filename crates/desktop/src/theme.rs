@@ -302,6 +302,12 @@ fn in_case(text: &str, c: looks::Case) -> String {
     }
 }
 
+/// `size` for text in face `f`, as large as Space Grotesk reads at `size` and as the design
+/// scales its text (1.0 Einstellungen' rows).
+pub fn sized(f: looks::Font, size: f32) -> f32 {
+    size * optical(f).min(1.15) * look().fonts.scale
+}
+
 /// Label sizes (logical px).
 pub const LABEL: f32 = 11.0;
 pub const SMALL: f32 = 12.0;

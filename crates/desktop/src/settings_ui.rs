@@ -1,101 +1,84 @@
-//! SETTINGS as a screen of its own, like the Android app's (SettingsActivity.kt): a head with
-//! the back arrow and the heading, the sections on the left (NavItem: the open one on the
-//! surface with a red dot), the open section's groups on the right (Card: a caption, a line
-//! under it, the group with switches, sliders and choices). The design section is
-//! DesignPicker.kt: every design as a card, three to a row, the decorations, making your own
-//! with an AI, and its dialogs. n0te Laptop and n0te Tablet keep their own settings in the
-//! section where they fit (the touchpad under "Eingabe", the language in a section of its own).
+//! Einstellungen (1.0, r5/Einst5a–d, r6/Geraete6, r7/Stift7): one screen, three columns as on
+//! the tablet (SettingsActivity.kt). Left "wohin": back, the search, the start page and the
+//! eleven areas under their headings. Middle "was": the area's title in the design's heading
+//! face, "Zurücksetzen", its cards and rows. Right "warum": the row picked says what it does and
+//! offers its choices big; in Stift the pen display and a page to write on (n0te Tablet). A
+//! narrow window shows one column at a time and opens the "warum" under the row.
+//!
+//! Every setting comes from core `settings_index` (names, cards, help, choices, search with
+//! synonyms) and lives where settings_map.rs says. Every change is kept in core
+//! `settings_log` ("Zuletzt geändert", each undone on its own; "Oft gebraucht"). The pieces of
+//! their own (the design picker, the bar editor, the cloud, the browser's reading and video
+//! cards …) keep their screens and sit in their area.
 //!
 //! [`view`] takes the screen instead of the library or the notebook while `App::show_settings`
-//! is on, so leaving goes back to whatever was on screen; [`update`] runs [`Msg`], [`escape`]
-//! closes the topmost dialog, then the settings.
+//! is on; [`update`] runs [`Msg`], [`escape`] closes the topmost dialog, then a topic, then the
+//! settings.
 
 use iced::widget::text::{LineHeight, Wrapping};
-use iced::widget::{Column, Row, Space, Stack, button, column, container, row, scrollable, slider, stack, text, text_input};
-use iced::{Alignment, Border, Color, Element, Length, Padding, Task, Theme};
+use iced::widget::{Row, Space, Stack, button, column, container, opaque, row, scrollable, stack, text, text_input};
+use iced::{Alignment, Border, Color, Element, Length, Padding, Rectangle, Task, Theme};
 use n0te_core::format;
 use n0te_core::notebook::Background;
+use n0te_core::settings_index::{self as idx, Area, Entry, Kind};
+use n0te_core::settings_log::{self as slog, Log};
 
 use crate::app::{App, DesignRead, Message};
-use crate::i18n::{tr, trc, trf};
+use crate::i18n::{tr, trf};
+use crate::rows;
+use crate::settings_map as map;
 use crate::theme::{self, Fill, Heading, Label, Palette, alpha, p, s};
-use crate::ui::{self, Glyph, Kind};
+use crate::ui::{self, Glyph, Kind as BtnKind};
 
-/// The sections, in the order of the list on the left.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum Section {
-    #[default]
-    Design,
-    /// Pairing and sync with the other device ("Tablet" in n0te Laptop, "Laptop" in n0te Tablet).
-    Devices,
-    /// Sync and backups in the user's cloud (Google Drive, OneDrive, iCloud Drive / a folder).
-    Cloud,
-    /// The touchpad; n0te Tablet: the pen and fingers too.
-    Input,
-    Pages,
-    Paper,
-    Text,
-    /// "Leiste anpassen" (bar_editor.rs).
-    Toolbar,
-    /// The web pane: search engine, start page, links, dark pages, tabs, data (pkg B).
-    Browser,
-    /// Desktop only (Android follows the system).
-    Language,
-    /// Windows only (the updater).
-    Updates,
-    Diagnose,
-    News,
-    About,
+/// The areas (core `settings_index::Area`): "section" is their old name here.
+pub use n0te_core::settings_index::Area as Section;
+
+/// An area's name in the app's language.
+pub fn label(a: Area) -> &'static str {
+    a.name(map::en())
 }
 
-impl Section {
-    /// The section's name in the list (and its first group's caption).
-    pub fn label(self) -> &'static str {
-        let tablet = crate::mode() == crate::Mode::Tablet;
-        match self {
-            Section::Design => tr("Design"),
-            Section::Devices if tablet => tr("Laptop"),
-            Section::Devices => tr("Tablet"),
-            Section::Cloud => tr("Cloud & Backup"),
-            Section::Input if tablet => tr("Stift & Eingabe"),
-            Section::Input => tr("Eingabe"),
-            Section::Pages => tr("Seiten & Ansicht"),
-            Section::Paper => tr("Papier"),
-            Section::Text => tr("Text & Formeln"),
-            Section::Toolbar => tr("Werkzeugleiste"),
-            Section::Browser => "Browser",
-            Section::Language => tr("Sprache"),
-            Section::Updates => tr("Updates"),
-            Section::Diagnose => tr("Diagnose"),
-            Section::News => tr("Neuigkeiten"),
-            Section::About => tr("Über n0te"),
-        }
-    }
+/// The start page and the areas this program has, in the order of the list on the left.
+pub fn sections() -> Vec<Area> {
+    let p = map::platform();
+    Area::ALL.into_iter().filter(|a| *a == Area::Start || idx::ENTRIES.iter().any(|e| e.area == *a && e.exists_on(p))).collect()
 }
 
-/// The sections this program shows.
-pub fn sections() -> Vec<Section> {
-    use Section::*;
-    let mut v = vec![Design, Devices, Cloud, Input, Pages, Paper, Text, Toolbar, Browser, Language];
-    if crate::updater::supported() {
-        v.push(Updates);
-    }
-    v.extend([Diagnose, News, About]);
-    v
-}
-
-/// What the settings screen keeps: the open section (it stays when the settings close and open
-/// again, as on Android) and whether "Mit KI gestalten" is open.
-#[derive(Debug, Default)]
+/// What the settings screen keeps (the open area stays when the settings close and open again).
+#[derive(Debug)]
 pub struct Page {
-    pub section: Section,
+    pub section: Area,
+    /// A topic of its own open in the area (a Weiter row's key: "pencil", "news" …).
+    pub topic: Option<&'static str>,
+    /// The row picked: the right side says what it does.
+    pub picked: Option<&'static str>,
+    /// The search, as typed ("": the areas).
+    pub query: String,
+    /// A field's list open at the field (its key, its bounds in the window).
+    pub list: Option<(&'static str, Rectangle)>,
+    /// A text being typed on the right (a name, the start page).
+    pub typed: Option<(&'static str, String)>,
+    /// "Zurücksetzen?" asked.
+    pub reset: bool,
+    /// Geräte: "Gerät dazu" open, a device tapped (its id), "Entfernen?" asked.
+    pub pairing: bool,
+    pub device: Option<String>,
+    pub removing: Option<String>,
+    /// The pen pane shows all readings instead of the page.
+    pub readings: bool,
     pub ai: bool,
     /// Browser: the start page being typed ("Eigene Adresse" chosen; None: the one kept shows).
     pub web_home: Option<String>,
     /// Browser: what is asked before it goes ("Verlauf löschen?", "Cookies … löschen?").
     pub web_clear: Option<WebClear>,
-    /// Browser: the group shown (0.51.1: Allgemein, Notizen & Lesen, Datenschutz, Videos, Geräte).
+    /// 0.51.1's browser groups (kept for old links; the areas have cards now).
     pub browser_group: u8,
+}
+
+impl Default for Page {
+    fn default() -> Self {
+        Page { section: Area::Start, topic: None, picked: None, query: String::new(), list: None, typed: None, reset: false, pairing: false, device: None, removing: None, readings: false, ai: false, web_home: None, web_clear: None, browser_group: 0 }
+    }
 }
 
 /// What Einstellungen › Browser clears (after asking).
@@ -108,11 +91,39 @@ pub enum WebClear {
     Marks,
 }
 
-/// The settings screen's own messages (the settings themselves use the app's messages).
+/// The settings screen's own messages (many settings use the app's messages, see settings_map.rs).
 #[derive(Debug, Clone)]
 pub enum Msg {
-    /// Open a section (the list scrolls back to the top).
+    /// Open an area (the list scrolls back to the top, a topic and the search close).
     Section(Section),
+    /// Open a topic of the area (a Weiter row), or go back from it.
+    Topic(Option<&'static str>),
+    /// Pick a row (again: put it back).
+    Pick(Option<&'static str>),
+    /// Go to a setting: its area, its topic, the row picked (a search hit, a question).
+    Goto(&'static str),
+    /// Set a setting to a value (as settings_map.rs keeps it); kept in "Zuletzt geändert".
+    Set(&'static str, String),
+    /// A field's list opens at the field / closes.
+    List(Option<(&'static str, Rectangle)>),
+    /// The search, typed.
+    Query(String),
+    /// A text typed on the right, kept with Enter or "Speichern".
+    Type(String),
+    TypeSave,
+    /// "Zuletzt geändert": undo change `i`.
+    Undo(usize),
+    /// "Zurücksetzen": ask (true), leave it (false); then reset.
+    Reset(bool),
+    ResetNow,
+    /// Geräte: "Gerät dazu", a device tapped, "Entfernen?" asked and confirmed.
+    Pairing(bool),
+    Device(Option<String>),
+    Remove(Option<String>),
+    Removed(String),
+    RemoveDone(Result<String, String>),
+    /// The pen pane: all readings / the page.
+    Readings(bool),
     /// "Mit KI gestalten" open / closed.
     Ai(bool),
     /// "Antwort einfügen" in that dialog: it closes and the clipboard is read.
@@ -154,7 +165,7 @@ pub enum Msg {
     WebUnpin(String),
     // pkg2 Q
     WebSources(bool),
-    /// Einstellungen › Browser: which group shows (0.51.1).
+    /// 0.51.1's browser groups (kept: the Browser area opens).
     BrowserGroup(u8),
     WebCards(bool),
     // pkg2 K: the blocker, marking
@@ -170,9 +181,14 @@ pub enum Msg {
     VideoInkTime(bool),
 }
 
-/// The scrolling column of the open section.
+/// The scrolling column of the open area.
 pub fn content_id() -> iced::widget::Id {
     iced::widget::Id::new("n0te-settings")
+}
+
+/// The search field.
+pub fn search_id() -> iced::widget::Id {
+    iced::widget::Id::new("n0te-settings-search")
 }
 
 fn save(app: &App) {
@@ -183,26 +199,216 @@ fn save(app: &App) {
 
 fn close(app: &mut App) {
     app.show_settings = false;
-    app.settings_page.ai = false;
-    app.settings_page.web_home = None;
-    app.settings_page.web_clear = None;
+    let pg = &mut app.settings_page;
+    pg.ai = false;
+    pg.web_home = None;
+    pg.web_clear = None;
+    pg.list = None;
+    pg.typed = None;
+    pg.reset = false;
+    pg.removing = None;
+    pg.query.clear();
     app.size_text = None;
+    app.tablet.pen_test = None;
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+/// The time zone (minutes east of UTC), from the local time the platform gives.
+fn utc_offset_min() -> i32 {
+    let now = now_ms() / 1000;
+    let local = n0te_platform::local_time(now);
+    // "YYYY-MM-DD HH:MM" (a fallback says " UTC").
+    let parse = || -> Option<i64> {
+        let (d, t) = local.split_once(' ')?;
+        let mut dp = d.split('-').map(|x| x.parse::<i64>().ok());
+        let (y, m, dd) = (dp.next()??, dp.next()??, dp.next()??);
+        let (h, mi) = t.split_once(':')?;
+        let (h, mi): (i64, i64) = (h.parse().ok()?, mi.get(..2)?.parse().ok()?);
+        // Days from civil (H. Hinnant).
+        let yy = if m <= 2 { y - 1 } else { y };
+        let era = yy.div_euclid(400);
+        let yoe = yy - era * 400;
+        let mp = (m + 9) % 12;
+        let doy = (153 * mp + 2) / 5 + dd - 1;
+        let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        let days = era * 146_097 + doe - 719_468;
+        Some(days * 1440 + h * 60 + mi)
+    };
+    if local.ends_with("UTC") {
+        return 0;
+    }
+    parse().map_or(0, |l| (l - (now as i64) / 60) as i32)
+}
+
+/// The log of changes as kept.
+fn log(app: &App) -> Log {
+    Log::parse(&app.settings.settings_log)
+}
+
+fn keep_log(app: &mut App, l: &Log) {
+    app.settings.settings_log = l.text();
+    save(app);
+}
+
+/// Sets `key` and keeps the change in the log.
+fn set(app: &mut App, key: &'static str, raw: &str, record: bool) -> Task<Message> {
+    let old = map::get(app, key);
+    let task = map::apply(app, key, raw);
+    let new = map::get(app, key);
+    if record
+        && let (Some(e), Some(old), Some(new)) = (idx::entry(key), old, new)
+        && old != new
+    {
+        let mut l = log(app);
+        l.record(key, &old, &new, &map::shown(e, &old), &map::shown(e, &new), now_ms());
+        keep_log(app, &l);
+    }
+    task
+}
+
+/// Where the area's pen pane is (n0te Tablet's Stift; its pad takes the pen).
+fn pen_pane_shows(app: &App) -> bool {
+    app.settings_page.section == Area::Pen && app.settings_page.topic.is_none() && app.settings_page.query.is_empty() && crate::mode() == crate::Mode::Tablet
+}
+
+/// The settings were opened: the pen's pane takes the pen (in Stift), the start page and the
+/// cloud ask the cloud how it is.
+pub fn opened(app: &mut App) -> Task<Message> {
+    app.tablet.pen_test = pen_pane_shows(app).then(crate::tablet::pentest::PenTest::default);
+    if matches!(app.settings_page.section, Area::Start | Area::Cloud) { crate::cloud_ui::refresh() } else { Task::none() }
 }
 
 pub fn update(app: &mut App, m: Msg) -> Task<Message> {
+    let top = || iced::widget::operation::snap_to(content_id(), iced::widget::operation::RelativeOffset::START);
     match m {
         Msg::Section(sec) => {
-            app.settings_page.section = sec;
+            let pg = &mut app.settings_page;
+            pg.section = sec;
+            pg.topic = None;
+            pg.picked = None;
+            pg.list = None;
+            pg.typed = None;
+            pg.query.clear();
+            pg.pairing = false;
+            pg.device = None;
+            pg.readings = false;
             app.size_text = None;
-            // The pen test belongs to its section (its pad's place goes with the scrolling).
-            app.tablet.pen_test = None;
-            let top = iced::widget::operation::snap_to(content_id(), iced::widget::operation::RelativeOffset::START);
+            app.tablet.pen_test = pen_pane_shows(app).then(crate::tablet::pentest::PenTest::default);
             return match sec {
-                Section::Cloud => Task::batch([top, crate::cloud_ui::refresh()]),
-                Section::Diagnose => Task::batch([top, Task::done(Message::Cloud(crate::cloud_ui::Msg::DiagRefresh))]),
-                _ => top,
+                Area::Cloud | Area::Start => Task::batch([top(), crate::cloud_ui::refresh()]),
+                Area::About => Task::batch([top(), Task::done(Message::Cloud(crate::cloud_ui::Msg::DiagRefresh))]),
+                _ => top(),
             };
         }
+        Msg::Topic(t) => {
+            let pg = &mut app.settings_page;
+            pg.topic = t;
+            pg.picked = None;
+            pg.list = None;
+            pg.typed = None;
+            app.size_text = None;
+            app.tablet.pen_test = pen_pane_shows(app).then(crate::tablet::pentest::PenTest::default);
+            return top();
+        }
+        Msg::Pick(k) => {
+            // A field pressed: its list just opened (and picked its row); the row's own press
+            // comes after and changes nothing.
+            if k.is_some() && app.settings_page.list.map(|l| l.0) == k {
+                return Task::none();
+            }
+            let picked = if app.settings_page.picked == k { None } else { k };
+            // A text row: its text to type on the right.
+            let typed = picked.filter(|k| idx::entry(k).is_some_and(|e| e.kind == Kind::Text)).map(|k| (k, map::get(app, k).unwrap_or_default()));
+            let pg = &mut app.settings_page;
+            pg.picked = picked;
+            pg.typed = typed;
+            pg.list = None;
+            pg.device = None;
+            pg.pairing = false;
+        }
+        Msg::Goto(k) => return go_to(app, k),
+        Msg::Set(key, raw) => {
+            app.settings_page.list = None;
+            return set(app, key, &raw, true);
+        }
+        Msg::List(l) => {
+            if let Some((k, _)) = l {
+                app.settings_page.picked = Some(k);
+            }
+            app.settings_page.list = l;
+        }
+        Msg::Query(q) => {
+            let pg = &mut app.settings_page;
+            pg.query = q;
+            pg.picked = None;
+            pg.list = None;
+            app.tablet.pen_test = pen_pane_shows(app).then(crate::tablet::pentest::PenTest::default);
+        }
+        Msg::Type(t) => {
+            if let Some((_, typed)) = &mut app.settings_page.typed {
+                *typed = t;
+            }
+        }
+        Msg::TypeSave => {
+            if let Some((key, typed)) = app.settings_page.typed.clone() {
+                return set(app, key, &typed, true);
+            }
+        }
+        Msg::Undo(i) => {
+            let mut l = log(app);
+            if let Some(c) = l.undo(i) {
+                keep_log(app, &l);
+                if let Some(e) = idx::entry(&c.key) {
+                    return set(app, e.key, &c.old, false);
+                }
+            }
+        }
+        Msg::Reset(ask) => app.settings_page.reset = ask,
+        Msg::ResetNow => {
+            app.settings_page.reset = false;
+            let mut tasks = Vec::new();
+            for e in map::resettable(app, app.settings_page.section) {
+                if let Some(d) = map::default_of(e.key) {
+                    tasks.push(set(app, e.key, &d, true));
+                }
+            }
+            app.say(tr("Auf die Vorgaben zurückgesetzt. Jede Änderung lässt sich auf der Startseite einzeln rückgängig machen.").to_string());
+            return Task::batch(tasks);
+        }
+        Msg::Pairing(on) => {
+            let pg = &mut app.settings_page;
+            pg.pairing = on;
+            pg.picked = None;
+            pg.device = None;
+            if on && app.pair_code.is_none() && app.sync.is_some() {
+                return Task::done(Message::PairStart);
+            }
+        }
+        Msg::Device(d) => {
+            let pg = &mut app.settings_page;
+            pg.device = d;
+            pg.picked = None;
+            pg.pairing = false;
+            pg.typed = if pg.device.as_deref() == Some("") { Some(("display_name", app.me.device_now.clone())) } else { None };
+        }
+        Msg::Remove(d) => app.settings_page.removing = d,
+        Msg::Removed(id) => {
+            app.settings_page.removing = None;
+            app.settings_page.device = None;
+            let name = app.devices.iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or_default();
+            return Task::perform(crate::dialogs::off_thread(move || crate::live::request(&["remove-device", &id]).map(|_| name)), |r| msg(Msg::RemoveDone(r)));
+        }
+        Msg::RemoveDone(r) => {
+            match r {
+                Ok(name) => app.say(trf("{} entfernt", &[&name])),
+                Err(e) => app.say(trf("Entfernen ging nicht: {}", &[&e])),
+            }
+            app.devices = crate::live::devices();
+        }
+        Msg::Readings(on) => app.settings_page.readings = on,
         Msg::Ai(on) => app.settings_page.ai = on,
         Msg::AiPaste => {
             app.settings_page.ai = false;
@@ -298,14 +504,19 @@ fn web_update(app: &mut App, m: Msg) -> Task<Message> {
             app.browse.dirty = true;
         }
         Msg::WebUnpin(key) => {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
             if n0te_core::quick::unpin(&mut app.settings.web_quick, &key) {
-                app.settings.web_ledger.unpinned(&key, now);
+                app.settings.web_ledger.unpinned(&key, now_ms());
                 app.browse.dirty = true;
             }
         }
         // pkg2 Q
-        Msg::BrowserGroup(g) => app.settings_page.browser_group = g.min(4),
+        Msg::BrowserGroup(g) => {
+            app.settings_page.browser_group = g.min(4);
+            if app.settings_page.section != Area::Browser {
+                return update(app, Msg::Section(Area::Browser));
+            }
+            return Task::none();
+        }
         Msg::WebSources(on) => {
             app.settings.web_sources = on;
             crate::settings::WEB_SOURCES.store(on, std::sync::atomic::Ordering::Relaxed);
@@ -340,8 +551,7 @@ fn web_update(app: &mut App, m: Msg) -> Task<Message> {
                 WebClear::History => {
                     app.settings.web_history.clear();
                     // On the own devices too (pkg2 T).
-                    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-                    app.settings.web_ledger.cleared_history(now);
+                    app.settings.web_ledger.cleared_history(now_ms());
                     app.browse.dirty = true;
                     app.say(tr("Verlauf gelöscht").to_string());
                 }
@@ -365,17 +575,28 @@ fn web_update(app: &mut App, m: Msg) -> Task<Message> {
     if app.browse.dirty { app.browser_push() } else { Task::none() }
 }
 
-/// Esc: the design read for import goes, else the delete question, else the AI dialog, else the
-/// settings close.
+/// Esc: the design read for import goes, else a question, else a dialog, else a list, else the
+/// search, else a topic, else the settings close.
 pub fn escape(app: &mut App) -> Task<Message> {
+    let pg = &mut app.settings_page;
     if app.design_read.is_some() {
         app.design_read = None;
     } else if app.design_deleting.is_some() {
         app.design_deleting = None;
-    } else if app.settings_page.ai {
-        app.settings_page.ai = false;
-    } else if app.settings_page.web_clear.is_some() {
-        app.settings_page.web_clear = None;
+    } else if pg.ai {
+        pg.ai = false;
+    } else if pg.web_clear.is_some() {
+        pg.web_clear = None;
+    } else if pg.reset {
+        pg.reset = false;
+    } else if pg.removing.is_some() {
+        pg.removing = None;
+    } else if pg.list.is_some() {
+        pg.list = None;
+    } else if !pg.query.is_empty() {
+        pg.query.clear();
+    } else if pg.topic.is_some() {
+        return update(app, Msg::Topic(None));
     } else {
         close(app);
     }
@@ -388,33 +609,61 @@ fn msg(m: Msg) -> Message {
 
 // --- the screen ----------------------------------------------------------------------------------
 
-/// The settings screen, with its dialog (a design read for import, the delete question, "Mit KI
-/// gestalten") and what the app last said.
+/// Narrower than this one column shows at a time (a window snapped to half the screen).
+pub const NARROW_SETTINGS: f32 = 720.0;
+/// Narrower than this the "warum" opens under its row (no third column).
+pub const WIDE_SETTINGS: f32 = 1060.0;
+/// The columns (r5/Einst5a).
+const NAV_W: f32 = 256.0;
+const WHY_W: f32 = 376.0;
+
+fn narrow(app: &App) -> bool {
+    app.window.width < NARROW_SETTINGS
+}
+
+/// Whether the right column shows (a wide window, an area that has one).
+fn three_columns(app: &App) -> bool {
+    let pg = &app.settings_page;
+    app.window.width >= WIDE_SETTINGS && pg.query.is_empty() && pg.section != Area::Start
+}
+
+/// Where the "warum" of a picked row goes: under the row (narrow windows, and in Stift where
+/// the right column is the pen's).
+fn why_inline(app: &App) -> bool {
+    !three_columns(app) || pen_pane_shows(app)
+}
+
+/// The settings screen, with its dialogs and what the app last said.
 pub fn view(app: &App) -> Element<'_, Message> {
-    let open = app.settings_page.section;
-    let back = button(container(ui::glyph(Glyph::Back, p().text, 22.0)).center(44)).width(44).height(44).padding(0).on_press(msg(Msg::Close)).style(|t, st| {
-        let mut b = ui::item_style(false)(t, st);
-        b.border.radius = 22.0.into();
-        b
-    });
-    let head = row![back, container(heading(tr("Einstellungen"), 26.0)).padding(Padding { left: 10.0, ..Padding::ZERO })].align_y(Alignment::Center).padding([14, 20]);
-    let nav = Column::with_children(sections().into_iter().map(|sec| nav_item(sec.label(), sec == open, msg(Msg::Section(sec))))).spacing(4).padding(Padding { top: 6.0, right: 8.0, bottom: 16.0, left: 16.0 });
-    let nav = scrollable(nav).direction(thin()).width(250).height(Length::Fill).style(scroll_style);
-    // A narrow window (snapped to half the screen): the sections flow above, the content gets
-    // the whole width.
-    let narrow = app.window.width < NARROW_SETTINGS;
-    let body = Column::with_children(section(app, open)).spacing(22).padding(Padding { top: 6.0, right: if narrow { 16.0 } else { 32.0 }, bottom: 32.0, left: if narrow { 16.0 } else { 20.0 } }).width(Length::Fill);
-    // (Where it is scrolled to: the pen test's pad is where the pen writes, in the window.)
-    let content = scrollable(body).id(content_id()).direction(thin()).width(Length::Fill).height(Length::Fill).style(scroll_style).on_scroll(|v| Message::Tablet(crate::tablet::Msg::PenTestScroll(v.absolute_offset().y, v.bounds())));
-    let main: Element<'_, Message> = if narrow {
-        let chips = row(sections().into_iter().map(|sec| ui::small_choice(sec.label(), sec == open).on_press(msg(Msg::Section(sec))).into())).spacing(6).wrap().vertical_spacing(6);
-        column![container(chips).padding(Padding { top: 0.0, right: 16.0, bottom: 10.0, left: 16.0 }), content].height(Length::Fill).into()
+    let pg = &app.settings_page;
+    let mut middle = scrollable(container(middle(app)).padding(Padding { top: 20.0, right: 22.0, bottom: 32.0, left: if narrow(app) { 18.0 } else { 8.0 } }).width(Length::Fill))
+        .id(content_id())
+        .direction(thin())
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(scroll_style);
+    // The pen's page scrolls with the column when it is in it (narrow windows).
+    if pen_pane_shows(app) && why_inline(app) {
+        middle = middle.on_scroll(|v| Message::Tablet(crate::tablet::Msg::PenTestScroll(v.absolute_offset().y, v.bounds())));
+    }
+    let main: Element<'_, Message> = if narrow(app) {
+        middle.into()
     } else {
-        row![nav, content].height(Length::Fill).into()
+        let mut r = row![container(nav(app)).width(NAV_W).height(Length::Fill), middle].height(Length::Fill);
+        if three_columns(app) {
+            r = r.push(container(why_column(app)).width(WHY_W).height(Length::Fill).padding(Padding { top: 20.0, right: 20.0, bottom: 20.0, left: 0.0 }));
+        }
+        r.into()
     };
-    let mut screen: Element<'_, Message> = container(column![head, main]).width(Length::Fill).height(Length::Fill).style(theme::chrome).into();
+    let mut screen: Element<'_, Message> = container(main).width(Length::Fill).height(Length::Fill).style(theme::chrome).into();
     if let Some(said) = &app.status {
         screen = stack![screen, container(toast(said)).width(Length::Fill).height(Length::Fill).align_x(Alignment::Center).align_y(Alignment::End).padding(24)].into();
+    }
+    // A field's list, at the field.
+    if let Some((key, at)) = pg.list
+        && let Some(e) = idx::entry(key)
+    {
+        screen = stack![screen, crate::widgets::dismiss(msg(Msg::List(None))), crate::widgets::popup(at, opaque(choice_list(app, e)))].into();
     }
     match (&app.design_read, &app.design_deleting) {
         (Some(read), _) => ui::modal(screen, read_dialog(read), Message::DesignDiscard),
@@ -422,22 +671,24 @@ pub fn view(app: &App) -> Element<'_, Message> {
             Some(t) => ui::modal(screen, confirm_delete(t), Message::DesignDelete(None)),
             None => screen,
         },
-        (None, None) if app.settings_page.ai => ui::modal(screen, ai_dialog(), msg(Msg::Ai(false))),
-        (None, None) if app.settings_page.web_clear.is_some() => ui::modal(screen, web_clear_dialog(app.settings_page.web_clear.unwrap_or(WebClear::History)), msg(Msg::WebClear(None))),
+        (None, None) if pg.ai => ui::modal(screen, ai_dialog(), msg(Msg::Ai(false))),
+        (None, None) if pg.web_clear.is_some() => ui::modal(screen, web_clear_dialog(pg.web_clear.unwrap_or(WebClear::History)), msg(Msg::WebClear(None))),
+        (None, None) if pg.reset => ui::modal(screen, reset_dialog(pg.section), msg(Msg::Reset(false))),
+        (None, None) if pg.removing.is_some() => {
+            let id = pg.removing.clone().unwrap_or_default();
+            let name = app.devices.iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or_default();
+            ui::modal(screen, remove_dialog(id, name), msg(Msg::Remove(None)))
+        }
         _ => screen,
     }
 }
-
-/// Narrower than this the sections go above the content (see [`view`]).
-pub const NARROW_SETTINGS: f32 = 720.0;
 
 /// A thin scroll bar, as on Android.
 fn thin() -> scrollable::Direction {
     scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(4).scroller_width(4).margin(2))
 }
 
-/// The scroll bar shows only while the pointer is over the column (the Android app has none to
-/// see; the desktop shows where to drag).
+/// The scroll bar shows only while the pointer is over the column.
 fn scroll_style(t: &Theme, status: scrollable::Status) -> scrollable::Style {
     let mut st = theme::scroll_dark(t, status);
     if matches!(status, scrollable::Status::Active { .. }) {
@@ -446,8 +697,7 @@ fn scroll_style(t: &Theme, status: scrollable::Status) -> scrollable::Style {
     st
 }
 
-/// The line height of labels as Android sets them (the fonts' own: Space Mono's lines are
-/// taller than iced's default).
+/// The line height of labels as Android sets them.
 fn label_lh() -> LineHeight {
     LineHeight::Relative(match s().label {
         Label::MonoCaps => 1.48,
@@ -461,8 +711,7 @@ pub(crate) fn caption<'a>(t: &str) -> text::Text<'a> {
     theme::caption(t).line_height(label_lh())
 }
 
-/// A heading in the design's display face with the face's own line height (Doto's two-line
-/// headings sit as close as on Android).
+/// A heading in the design's display face with the face's own line height.
 fn heading<'a>(t: &str, size: f32) -> text::Text<'a> {
     theme::heading(t, size).line_height(LineHeight::Relative(match s().heading {
         Heading::Dot => 1.17,
@@ -478,85 +727,1124 @@ fn toast(said: &str) -> Element<'_, Message> {
     container(row![text(said).size(13).color(p().text), close].spacing(10).align_y(Alignment::Center)).padding([10, 16]).max_width(640).style(ui::menu_style).into()
 }
 
-/// A section in the list (NavItem): the open one on the surface (framed in the outlined
-/// designs, the text colour in the ruled ones) with the red dot; in caps in the mono designs.
-fn nav_item<'a>(label: &str, on: bool, m: Message) -> Element<'a, Message> {
-    let fill = s().fill;
-    let mono = s().label == Label::MonoCaps;
-    let fg = if on {
-        if fill == Fill::Rule { p().chrome } else { p().text }
-    } else {
-        p().muted
-    };
-    let font = match (mono, s().heading == Heading::Serif, on) {
-        (true, _, true) => theme::MONO_BOLD,
-        (true, _, false) => theme::MONO,
-        (false, true, true) => theme::SERIF_MEDIUM,
-        (false, true, false) => theme::SERIF,
-        (false, false, true) => theme::SANS_BOLD,
-        (false, false, false) => theme::SANS,
-    };
-    let words = text(theme::cased(label)).size(if mono { 12 } else { 15 }).font(font).color(fg).line_height(label_lh()).wrapping(Wrapping::None);
-    let lead: Element<'a, Message> = if on && fill != Fill::Rule { row![dot(6.0, p().accent), Space::new().width(10)].align_y(Alignment::Center).into() } else { Space::new().width(16).into() };
-    button(row![lead, words].align_y(Alignment::Center)).padding([12, 14]).width(Length::Fill).on_press(m).style(move |t, st| {
-        let mut b = ui::item_style(false)(t, st);
-        let r = s().button.min(12.0);
-        b.border = Border { radius: r.into(), ..Border::default() };
-        if on {
-            let bg = match s().fill {
-                Fill::Tonal => ui::tonal(),
-                Fill::Rule => p().text,
-                Fill::Outline => p().surface,
-            };
-            b.background = Some(bg.into());
-            if s().fill == Fill::Outline {
-                b.border = Border { color: p().border, width: 1.0, radius: r.into() };
-            }
-        }
-        b
-    })
-    .into()
-}
-
 fn dot<'a>(d: f32, c: Color) -> Element<'a, Message> {
     container(Space::new()).width(d).height(d).style(move |_| container::Style { background: Some(c.into()), border: Border { radius: (d / 2.0).into(), ..Border::default() }, ..Default::default() }).into()
 }
 
-// --- the building blocks (SettingsActivity's Card, Toggle, SliderRow) -------------------------------
-
-/// A titled group: the caption, a line under it, the group (as wide as 820 px at most).
-pub(crate) fn card<'a>(title: &str, sub: Option<&str>, body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    let body = container(body).padding([8, 0]).width(Length::Fill).style(theme::group);
-    titled(title, sub, body.into())
+fn mix(base: Color, top: Color) -> Color {
+    let a = top.a;
+    Color { r: base.r * (1.0 - a) + top.r * a, g: base.g * (1.0 - a) + top.g * a, b: base.b * (1.0 - a) + top.b * a, a: base.a.max(a) }
 }
 
-/// A titled group without its box (the designs are boxes themselves).
-fn titled<'a>(title: &str, sub: Option<&str>, body: Element<'a, Message>) -> Element<'a, Message> {
-    let mut col = column![container(caption(title)).padding(Padding { left: 4.0, bottom: 4.0, ..Padding::ZERO })];
-    if let Some(sub) = sub {
-        col = col.push(container(text(sub.to_string()).size(12).color(p().muted)).padding(Padding { left: 4.0, bottom: 8.0, ..Padding::ZERO }));
+/// An area's icon (core `Area::icon`).
+pub fn area_glyph(a: Area) -> Glyph {
+    match a {
+        Area::Start => Glyph::Home,
+        Area::Devices => Glyph::Laptop,
+        Area::Cloud => Glyph::Cloud,
+        Area::Design => Glyph::Palette,
+        Area::Bar => Glyph::Toolbar,
+        Area::Pen => Glyph::Pen,
+        Area::Finger => Glyph::Hand,
+        Area::Recognize => Glyph::Wand,
+        Area::Pages => Glyph::Page,
+        Area::View => Glyph::Eye,
+        Area::Browser => Glyph::Globe,
+        Area::About => Glyph::Info,
     }
-    container(col.push(body)).max_width(820).width(Length::Fill).into()
 }
 
-/// A setting that is on or off: its name, a line under it, the switch; the whole row toggles.
-pub(crate) fn toggle<'a>(title: &str, sub: Option<&str>, value: bool, m: Message) -> Element<'a, Message> {
-    let mut words = column![text(title.to_string()).size(15).color(p().text)];
-    if let Some(sub) = sub {
-        words = words.push(text(sub.to_string()).size(12).color(p().muted));
+// --- left: where -------------------------------------------------------------------------------
+
+/// The search field (42 high, round, a magnifier at its start).
+fn search_field(app: &App) -> Element<'_, Message> {
+    let field = text_input(tr("Suchen"), &app.settings_page.query)
+        .id(search_id())
+        .on_input(|q| msg(Msg::Query(q)))
+        .size(14.5)
+        .padding([0, 0])
+        .font(rows::body_font())
+        .style(|_, _| text_input::Style { background: Color::TRANSPARENT.into(), border: Border::default(), icon: p().muted, placeholder: p().muted, value: p().text, selection: alpha(p().accent, 0.3) });
+    let mut inside = row![ui::glyph(Glyph::Search, p().muted, 17.0), field].spacing(10).align_y(Alignment::Center);
+    if !app.settings_page.query.is_empty() {
+        inside = inside.push(button(ui::glyph(Glyph::Close, p().muted, 14.0)).padding(4).on_press(msg(Msg::Query(String::new()))).style(ui::item_style(false)));
     }
-    button(row![words.width(Length::Fill), ui::switch(value)].spacing(12).align_y(Alignment::Center)).padding([11, 16]).width(Length::Fill).on_press(m).style(ui::item_style(false)).into()
+    container(inside)
+        .padding([0, 15])
+        .height(42)
+        .center_y(42)
+        .width(Length::Fill)
+        .style(|_| container::Style { background: Some((if s().fill == Fill::Rule { p().chrome } else { p().surface }).into()), border: Border { color: rows::line(), width: 1.0, radius: (21.0_f32).min(s().button.max(4.0)).into() }, ..Default::default() })
+        .into()
 }
 
-/// How far a jump to a page zooms in: the live sample (a screen with the page as the jump leaves
-/// it), and the slider from "Aus" to the page's full width.
-fn jump_zoom<'a>(want: f32) -> Element<'a, Message> {
-    let shown = if want <= 0.0 { tr("Aus: Zoom bleibt").to_string() } else { trf("{} % der ganzen Seite", &[&format!("{:.0}", want * 100.0)]) };
+/// The list on the left: back, "Einstellungen", the search, the start page, the areas under
+/// their headings.
+fn nav(app: &App) -> Element<'_, Message> {
+    let pg = &app.settings_page;
+    let en = map::en();
+    let back = button(row![ui::glyph(Glyph::Back, p().text, 21.0), rows::strong(tr("Einstellungen"), 17.0).color(p().text)].spacing(12).align_y(Alignment::Center))
+        .padding([6, 4])
+        .on_press(msg(Msg::Close))
+        .style(ui::item_style(false));
+    let mut col = column![back, container(search_field(app)).padding(Padding { top: 18.0, bottom: 10.0, ..Padding::ZERO })];
+    let mut group = None;
+    for a in sections() {
+        if a.group() != group {
+            group = a.group();
+            let name = group.map(|g| g.name(en)).unwrap_or("");
+            col = col.push(container(rows::words(name, 12.5).color(p().muted)).padding(Padding { top: 13.0, right: 14.0, bottom: 5.0, left: 14.0 }));
+        } else if a == Area::About {
+            col = col.push(Space::new().height(12));
+        }
+        let on = a == pg.section && pg.query.is_empty();
+        col = col.push(nav_item(a, on));
+    }
+    scrollable(container(col).padding(Padding { top: 24.0, right: 14.0, bottom: 20.0, left: 20.0 })).direction(thin()).height(Length::Fill).style(scroll_style).into()
+}
+
+/// An area in the list: its icon (the accent when open) and name, the open one on a surface.
+fn nav_item<'a>(a: Area, on: bool) -> Element<'a, Message> {
+    let size = theme::sized(theme::look().fonts.body, 15.0);
+    let name = text(label(a)).size(size).font(if on { theme::title_font() } else { rows::body_font() }).color(if on { p().text } else { alpha(p().text, 0.8) }).wrapping(Wrapping::None);
+    let inside = row![ui::glyph(area_glyph(a), if on { p().accent } else { alpha(p().text, 0.8) }, 20.0), name].spacing(13).align_y(Alignment::Center);
+    button(container(inside).height(Length::Fill).center_y(Length::Fill))
+        .padding([0, 14])
+        .height(45)
+        .width(Length::Fill)
+        .on_press(msg(Msg::Section(a)))
+        .style(move |t, st| {
+            let mut b = ui::item_style(false)(t, st);
+            b.border = Border { radius: s().card.min(15.0).into(), ..Border::default() };
+            if on {
+                b.background = Some((if s().fill == Fill::Tonal { ui::tonal() } else { p().surface_2 }).into());
+            }
+            b
+        })
+        .into()
+}
+
+// --- middle: what ------------------------------------------------------------------------------
+
+/// The open area's title row: its name in the heading face, "Zurücksetzen" or another action.
+fn title_row<'a>(title: &str, back: Option<Message>, right: Option<Element<'a, Message>>) -> Element<'a, Message> {
+    let mut r = row![].spacing(10).align_y(Alignment::Center);
+    if let Some(b) = back {
+        r = r.push(button(ui::glyph(Glyph::Back, p().text, 22.0)).padding(4).on_press(b).style(ui::item_style(false)));
+    }
+    r = r.push(container(heading(title, 36.0)).width(Length::Fill));
+    if let Some(x) = right {
+        r = r.push(x);
+    }
+    container(r).height(52).center_y(52).into()
+}
+
+/// "Zurücksetzen": quiet, with its arrow.
+fn reset_button<'a>() -> Element<'a, Message> {
+    button(row![ui::glyph(Glyph::Reload, p().muted, 17.0), text(tr("Zurücksetzen")).size(14).font(rows::body_font()).color(p().muted)].spacing(8).align_y(Alignment::Center))
+        .padding([6, 4])
+        .on_press(msg(Msg::Reset(true)))
+        .style(ui::item_style(false))
+        .into()
+}
+
+/// The middle column: the start page, the search's hits, an area or a topic of it.
+fn middle(app: &App) -> Element<'_, Message> {
+    let pg = &app.settings_page;
+    let mut col = column![].spacing(18).width(Length::Fill);
+    if narrow(app) {
+        // One column: back to the start (the areas' list) from an area.
+        if pg.section == Area::Start && pg.query.is_empty() {
+            col = col.push(row![button(ui::glyph(Glyph::Back, p().text, 21.0)).padding(4).on_press(msg(Msg::Close)).style(ui::item_style(false)), rows::strong(tr("Einstellungen"), 17.0)].spacing(10).align_y(Alignment::Center));
+        }
+        col = col.push(search_field(app));
+    }
+    if !pg.query.is_empty() {
+        return col.extend(search_page(app)).into();
+    }
+    if pg.section == Area::Start {
+        // One column: the areas first (where to go), then how things are.
+        if narrow(app) {
+            let rows: Vec<Element<'_, Message>> = sections().into_iter().filter(|a| *a != Area::Start).map(|a| rows::item(Some(ui::glyph(area_glyph(a), p().muted, 20.0)), label(a), None, None, rows::next("", Some(msg(Msg::Section(a)))), false, Some(msg(Msg::Section(a))))).collect();
+            col = col.push(rows::card(tr("Bereiche"), rows));
+        }
+        col = col.extend(start_page(app));
+        return col.into();
+    }
+    let area = pg.section;
+    let en = map::en();
+    let back = match (pg.topic, narrow(app)) {
+        (Some(_), _) => Some(msg(Msg::Topic(None))),
+        (None, true) => Some(msg(Msg::Section(Area::Start))),
+        (None, false) => None,
+    };
+    let title = pg.topic.and_then(idx::entry).map_or(label(area), |e| e.name(en));
+    let right: Option<Element<'_, Message>> = if area == Area::Devices && pg.topic.is_none() {
+        Some(button(row![ui::glyph(Glyph::Plus, p().on_accent, 16.0), theme::btn(tr("Gerät dazu")).wrapping(Wrapping::None)].spacing(8).align_y(Alignment::Center)).padding(theme::pad()).on_press(msg(Msg::Pairing(true))).style(ui::btn_style(BtnKind::Primary)).into())
+    } else if pg.topic.is_none() && !map::resettable(app, area).is_empty() {
+        Some(reset_button())
+    } else {
+        None
+    };
+    col = col.push(title_row(title, back, right));
+    if area == Area::About && pg.topic.is_none() {
+        col = col.push(about_head(app));
+    }
+    for (card, entries) in idx::cards(area, pg.topic.unwrap_or(""), map::platform(), |e| map::has(app, e)) {
+        col = col.extend(card_of(app, if en { card.1 } else { card.0 }, &entries));
+    }
+    col.into()
+}
+
+/// A card of the area: its rows (and pieces of their own, which may be cards themselves).
+fn card_of<'a>(app: &'a App, title: &str, entries: &[&'static Entry]) -> Vec<Element<'a, Message>> {
+    let mut out: Vec<Element<'a, Message>> = Vec::new();
+    let mut rows_now: Vec<Element<'a, Message>> = Vec::new();
+    let mut title = title.to_string();
+    let flush = |rows_now: &mut Vec<Element<'a, Message>>, title: &mut String, out: &mut Vec<Element<'a, Message>>| {
+        if !rows_now.is_empty() {
+            out.push(rows::card(title, std::mem::take(rows_now)));
+            title.clear();
+        }
+    };
+    for e in entries {
+        match block(app, e) {
+            Some(Piece::Cards(cards)) => {
+                flush(&mut rows_now, &mut title, &mut out);
+                if !title.is_empty() && !cards.is_empty() {
+                    out.push(rows::card_title(&title));
+                    title.clear();
+                }
+                out.extend(cards);
+            }
+            Some(Piece::Row(r)) => rows_now.push(r),
+            Some(Piece::Nothing) => {}
+            None => {
+                let r = row_of(app, e, None, None);
+                // The jump's sample under its slider.
+                rows_now.push(if e.key == "jump_zoom" { rows::with_preview(r, jump_sample(app.settings.jump_zoom)) } else { r });
+                if app.settings_page.picked == Some(e.key) && why_inline(app) {
+                    rows_now.push(container(why_of(app, e, true)).padding(Padding { top: 4.0, right: rows::PAD, bottom: 18.0, left: rows::PAD }).width(Length::Fill).into());
+                }
+            }
+        }
+    }
+    flush(&mut rows_now, &mut title, &mut out);
+    out
+}
+
+/// What a piece of its own is: cards of its own, a row-like piece in the card, nothing here.
+enum Piece<'a> {
+    Cards(Vec<Element<'a, Message>>),
+    Row(Element<'a, Message>),
+    Nothing,
+}
+
+/// The value of a setting here ("" when it has none).
+fn value(app: &App, key: &str) -> String {
+    map::get(app, key).unwrap_or_default()
+}
+
+/// Which input of the pen is held right now (the row lights up with it): "pen_button",
+/// "pen_button2", "pen_eraser_end".
+fn live_input(app: &App) -> Option<&'static str> {
+    use crate::tablet::pen::Phase;
+    let t = app.tablet.pen_test.as_ref()?;
+    let e = t.last.as_ref()?;
+    if matches!(e.phase, Phase::Up | Phase::Leave | Phase::Cancel) || !e.real {
+        return None;
+    }
+    match crate::tablet::pentest::input(e) {
+        crate::tablet::pentest::Input::Button1 => Some("pen_button"),
+        crate::tablet::pentest::Input::Button2 => Some("pen_button2"),
+        crate::tablet::pentest::Input::EraserEnd => Some("pen_eraser_end"),
+        crate::tablet::pentest::Input::Tip => None,
+    }
+}
+
+/// A setting's row: its name (a second line: `sub`, the search's path), its control on the line.
+fn row_of<'a>(app: &'a App, e: &'static Entry, sub: Option<String>, mark: Option<(usize, usize)>) -> Element<'a, Message> {
+    row_lead(app, e, sub, mark, None)
+}
+
+/// [`row_of`] with an icon before the name ("Oft gebraucht": the area's).
+fn row_lead<'a>(app: &'a App, e: &'static Entry, sub: Option<String>, mark: Option<(usize, usize)>, icon: Option<Glyph>) -> Element<'a, Message> {
+    let en = map::en();
+    let key = e.key;
+    let raw = value(app, key);
+    let live = live_input(app) == Some(key);
+    let picked = app.settings_page.picked == Some(key) || live;
+    let pick = Some(msg(Msg::Pick(Some(key))));
+    let lead: Option<Element<'a, Message>> = match key {
+        "pen_button" => Some(rows::badge("1", picked)),
+        "pen_button2" => Some(rows::badge("2", picked)),
+        "pen_eraser_end" => Some(rows::badge("3", picked)),
+        "pen_id" => Some(rows::lead_icon(Glyph::Pen)),
+        _ => icon.map(rows::lead_icon),
+    };
+    let (control, select): (Element<'a, Message>, Option<Message>) = match e.kind {
+        Kind::Switch => {
+            let on = raw == "1";
+            (rows::switch(on, Some(msg(Msg::Set(key, if on { "0" } else { "1" }.into())))), pick)
+        }
+        Kind::Segments => (rows::segments(e.choices.iter().map(|c| ((if en { c.2 } else { c.1 }).to_string(), raw == c.0, Some(msg(Msg::Set(key, c.0.to_string()))))).collect()), pick),
+        Kind::Select => {
+            let shown = map::shown(e, &raw);
+            // Only the anchor reacts (it opens the list and picks the row).
+            let field = rows::field(&shown, None);
+            (crate::widgets::anchored(field, move |r| msg(Msg::List(Some((key, r))))).into(), pick)
+        }
+        Kind::Counter => {
+            let v: f32 = raw.parse().unwrap_or(e.range.0);
+            let (lo, hi, st) = e.range;
+            let down = (v > lo + 1e-3).then(|| msg(Msg::Set(key, format!("{}", (v - st).max(lo)))));
+            let up = (v < hi - 1e-3).then(|| msg(Msg::Set(key, format!("{}", (v + st).min(hi)))));
+            (rows::counter(&map::shown(e, &raw), down, up), pick)
+        }
+        Kind::Slider => {
+            let (lo, hi, st) = map::slider_range(e);
+            let v = map::slider_value(e, &raw).clamp(lo, hi);
+            (rows::slider_control(v, lo..=hi, st, move |x| msg(Msg::Set(key, format!("{x}")))), pick)
+        }
+        Kind::Next => {
+            let open = Some(msg(Msg::Topic(Some(key))));
+            let c = if key == "laser" { rows::next_dot(theme_rgb(app.settings.laser.colour & 0xFF_FFFF), &map::next_value(app, key), open.clone()) } else { rows::next(&map::next_value(app, key), open.clone()) };
+            (c, open)
+        }
+        Kind::Button => match map::action(app, key) {
+            Some((label, m, danger)) => (if danger { rows::action_danger(&label, m) } else { rows::action(&label, m) }, pick),
+            None => (Space::new().into(), pick),
+        },
+        Kind::Text => (rows::next(&map::shown(e, &raw), pick.clone()), pick),
+        Kind::Block => (Space::new().into(), None),
+    };
+    // A Knopf may say something about itself under its name, a Regler its value.
+    let sub = sub.or_else(|| match e.kind {
+        Kind::Button => map::action_note(app, key),
+        Kind::Slider => Some(if key == "jump_zoom" && raw.parse::<f32>().unwrap_or(0.0) <= 0.0 { tr("Aus: Zoom bleibt").to_string() } else { map::shown(e, &raw) }),
+        _ => None,
+    });
+    let name = if key == "spacing" { spacing_name(app.settings.paper).to_string() } else { e.name(en).to_string() };
+    rows::item(lead, &name, sub.as_deref(), mark, control, picked, select)
+}
+
+/// "Kästchengröße", "Linienabstand" or "Punktabstand", as the paper is.
+fn spacing_name(b: Background) -> &'static str {
+    match b {
+        Background::Grid => tr("Kästchengröße"),
+        Background::Dots => tr("Punktabstand"),
+        _ => tr("Linienabstand"),
+    }
+}
+
+/// A field's list: its choices, the one set ticked (264 wide, 40 high rows, as the menus).
+fn choice_list<'a>(app: &'a App, e: &'static Entry) -> Element<'a, Message> {
+    let raw = value(app, e.key);
+    let en = map::en();
+    let items: Vec<Element<'a, Message>> = e.choices.iter().map(|c| ui::menu_row(if en { c.2 } else { c.1 }, raw == c.0, msg(Msg::Set(e.key, c.0.to_string())))).collect();
+    ui::menu(264.0, items)
+}
+
+/// The pieces of their own (core Kind::Block), as they show here; None: not a piece.
+fn block<'a>(app: &'a App, e: &'static Entry) -> Option<Piece<'a>> {
+    if e.kind != Kind::Block {
+        return None;
+    }
+    Some(match e.key {
+        "devices" => {
+            let mut v = vec![devices_grid(app)];
+            // No right side (a narrow window): the pairing and a device tapped open here.
+            if !three_columns(app) {
+                let pg = &app.settings_page;
+                if pg.pairing {
+                    v.push(container(pairing(app)).padding([16, 18]).width(Length::Fill).style(rows::card_style).into());
+                } else if pg.device.is_some() {
+                    v.push(container(device_panel(app)).padding([16, 18]).width(Length::Fill).style(rows::card_style).into());
+                }
+            }
+            Piece::Cards(v)
+        }
+        "together" => Piece::Cards(vec![together_card()]),
+        "cloud" => Piece::Cards(crate::cloud_ui::view(app)),
+        "theme" => Piece::Cards(vec![designs(app)]),
+        "design_own" => Piece::Cards(vec![own_design()]),
+        "toolbar" => Piece::Cards(vec![rows::card("", vec![rows::boxed(crate::bar_editor::editor(app, false))])]),
+        "laser_look" => Piece::Row(rows::boxed(crate::laser_ui::picker(app.settings.laser))),
+        // The pen's pane in the column when there is no right side for it.
+        "pen_test" if !three_columns(app) && crate::mode() == crate::Mode::Tablet => Piece::Cards(vec![crate::tablet::pentest::pane(app, (app.window.width - 60.0).clamp(300.0, 520.0), 760.0, app.settings_page.readings)]),
+        "hold_settings" => Piece::Row(rows::boxed(hold_stub())),
+        "formula_ui" => Piece::Cards(vec![crate::formula_ui::card(app)]),
+        "format_picker" => Piece::Row(rows::boxed(format_picker(app))),
+        "web_reading_block" => Piece::Cards(crate::web::reading::settings_cards(app)),
+        "video_downloads" => Piece::Cards(crate::ytdlp::settings_cards(app)),
+        "web_quick_list" => Piece::Row(rows::boxed(quick_list(app))),
+        "web_downloads" => Piece::Row(rows::boxed(downloads_note())),
+        "news_list" => Piece::Cards(news()),
+        "licenses_list" => Piece::Row(rows::boxed(licenses())),
+        "test_mode_block" => Piece::Cards(vec![crate::cloud_ui::diag_view(app)]),
+        "crashes_block" => Piece::Row(rows::boxed(crashes(app))),
+        "files_block" => Piece::Row(rows::boxed(files(app))),
+        // The pieces the search finds in the cloud's screen, the pair button in the title row.
+        _ => Piece::Nothing,
+    })
+}
+
+/// Finger halten's own settings: package M's piece goes here.
+fn hold_stub<'a>() -> Element<'a, Message> {
+    // pkg M: crate::…::hold_settings(app) replaces this stub when package M is merged.
     column![
-        container(iced::widget::canvas(JumpSample(want)).width(Length::Fill).height(132)).padding([6, 16]),
-        slider_row(tr("Mindestens so groß"), want, 0.0..=1.0, shown, None, |v| msg(Msg::JumpZoom(v))),
+        rows::words(tr("Karte, Leiste oder Ring, die Kacheln und ihre Reihenfolge"), 15.0).color(p().text),
+        rows::words(tr("Kommt mit dem neuen Halten-Menü."), 13.0).color(p().muted),
     ]
+    .spacing(4)
     .into()
+}
+
+// --- right: why ----------------------------------------------------------------------------------
+
+/// The right column: the pen's pane in Stift (n0te Tablet), the pairing or a device in Geräte,
+/// the row picked, else what the area is about.
+fn why_column(app: &App) -> Element<'_, Message> {
+    let pg = &app.settings_page;
+    if pen_pane_shows(app) {
+        let h = (app.window.height - 40.0).max(420.0);
+        return crate::tablet::pentest::pane(app, WHY_W, h, pg.readings);
+    }
+    let body: Element<'_, Message> = if pg.section == Area::Devices && pg.pairing {
+        pairing(app)
+    } else if pg.section == Area::Devices && pg.device.is_some() {
+        device_panel(app)
+    } else if let Some(e) = pg.picked.and_then(idx::entry) {
+        why_of(app, e, false)
+    } else {
+        area_about(pg.section)
+    };
+    container(scrollable(container(body).padding(Padding { top: 18.0, right: 24.0, bottom: 22.0, left: 24.0 })).direction(thin()).style(scroll_style).height(Length::Fill))
+        .width(Length::Fill)
+        .height(Length::Fill)
+        .style(why_style)
+        .into()
+}
+
+fn why_style(t: &Theme) -> container::Style {
+    let mut st = rows::card_style(t);
+    st.border.radius = s().card.min(24.0).into();
+    st
+}
+
+/// What an area is about, while no row is picked.
+fn area_about<'a>(a: Area) -> Element<'a, Message> {
+    column![
+        ui::glyph(area_glyph(a), p().accent, 34.0),
+        rows::strong(label(a), 19.0).color(p().text),
+        rows::words(a.about(map::en()), 14.5).line_height(LineHeight::Absolute(21.0.into())).color(alpha(p().text, 0.8)),
+        rows::words(tr("Tippe auf eine Zeile: hier steht, was sie tut, und du kannst sie gleich ändern."), 13.0).color(p().muted),
+    ]
+    .spacing(12)
+    .into()
+}
+
+/// The areas whose settings may one day be the same on all devices ("Gilt für").
+fn syncs(a: Area) -> bool {
+    matches!(a, Area::Design | Area::Bar | Area::Pen | Area::Finger | Area::Pages | Area::View | Area::Browser)
+}
+
+/// "Gilt für: Dieses Gerät | Alle Geräte", not yet switchable.
+fn applies_to<'a>() -> Element<'a, Message> {
+    let this = if crate::mode() == crate::Mode::Laptop { tr("Dieser Laptop") } else { tr("Dieses Tablet") };
+    column![
+        row![rows::words(tr("Gilt für"), 14.0).color(alpha(p().text, 0.8)).width(Length::Fill), rows::segments_w(vec![(this.to_string(), true, None), (tr("Alle Geräte").to_string(), false, None)], 222.0)].align_y(Alignment::Center),
+        rows::words(tr("Überall gleich: kommt mit der Abstimmung der Geräte."), 12.0).color(p().muted),
+    ]
+    .spacing(6)
+    .into()
+}
+
+/// A row picked: its name, what it does, its choices big (`inline`: under its row).
+fn why_of<'a>(app: &'a App, e: &'static Entry, inline: bool) -> Element<'a, Message> {
+    let en = map::en();
+    let key = e.key;
+    let raw = value(app, key);
+    let mut col = column![].spacing(12);
+    if !inline {
+        let mut head = row![].spacing(11).align_y(Alignment::Center);
+        match key {
+            "pen_button" => head = head.push(rows::badge("1", true)),
+            "pen_button2" => head = head.push(rows::badge("2", true)),
+            "pen_eraser_end" => head = head.push(rows::badge("3", true)),
+            _ => {}
+        }
+        head = head.push(rows::strong(if key == "spacing" { spacing_name(app.settings.paper).to_string() } else { e.name(en).to_string() }, 19.0).color(p().text));
+        col = col.push(head);
+    }
+    col = col.push(rows::words(e.help(en), 14.5).line_height(LineHeight::Absolute(21.0.into())).color(alpha(p().text, 0.8)));
+    if key == "handwriting_search" {
+        col = col.push(rows::words(tr("Gefunden wird es in der Gliederung (Suchen) und auf dem Laptop."), 13.0).color(p().muted));
+    }
+    // Its choices, big.
+    let choices: Option<Element<'a, Message>> = match e.kind {
+        Kind::Select => {
+            // The pen's actions: "Laser" on a tile, as the board.
+            let name = |c: &(&str, &'static str, &'static str)| if c.0 == "laser" && rows::choice_glyph(key, "none").is_some() { "Laser" } else if en { c.2 } else { c.1 };
+            let longest = e.choices.iter().map(|c| name(c).chars().count()).max().unwrap_or(0);
+            let tiles: Vec<Element<'a, Message>> = e.choices.iter().map(|c| rows::tile(rows::choice_glyph(key, c.0), name(c), raw == c.0, Some(msg(Msg::Set(key, c.0.to_string()))))).collect();
+            let per = if longest <= 9 { e.choices.len().clamp(1, 5) } else if longest <= 13 { 3 } else { 2 };
+            let mut grid = column![].spacing(7);
+            let mut it = tiles.into_iter().peekable();
+            while it.peek().is_some() {
+                let mut r = row![].spacing(7);
+                for _ in 0..per {
+                    r = r.push(it.next().unwrap_or_else(|| Space::new().width(Length::Fill).into()));
+                }
+                grid = grid.push(r);
+            }
+            Some(grid.into())
+        }
+        Kind::Segments => Some(rows::segments_w(e.choices.iter().map(|c| ((if en { c.2 } else { c.1 }).to_string(), raw == c.0, Some(msg(Msg::Set(key, c.0.to_string()))))).collect(), Length::Fill)),
+        Kind::Switch => Some(rows::segments_w(vec![(tr("An").to_string(), raw == "1", Some(msg(Msg::Set(key, "1".into())))), (tr("Aus").to_string(), raw != "1", Some(msg(Msg::Set(key, "0".into()))))], Length::Fill)),
+        Kind::Text => {
+            let typed = app.settings_page.typed.as_ref().filter(|(k, _)| *k == key).map_or(raw.clone(), |(_, t)| t.clone());
+            let hint = match key {
+                "person_name" => tr("z. B. Alex"),
+                "display_name" => tr("z. B. Tablet"),
+                "web_home" => "https://…",
+                "pen_id" => tr("Mein Stift"),
+                _ => "",
+            };
+            let field = text_input(hint, &typed).on_input(|t| msg(Msg::Type(t))).on_submit(msg(Msg::TypeSave)).padding([10, 12]).size(14).style(theme::field);
+            Some(column![field, ui::btn(tr("Speichern"), BtnKind::Secondary).on_press_maybe((typed != raw).then_some(msg(Msg::TypeSave)))].spacing(8).into())
+        }
+        _ => None,
+    };
+    if let Some(c) = choices {
+        if !inline && matches!(key, "pen_button" | "pen_button2" | "pen_eraser_end") {
+            col = col.push(container(rows::strong(tr("Was soll sie tun?"), 13.5).color(alpha(p().text, 0.78))).padding(Padding { top: 6.0, ..Padding::ZERO }));
+        }
+        col = col.push(c);
+    }
+    if key == "person_name" {
+        col = col.push(rows::words(crate::me::privacy(), 12.0).color(p().muted));
+    }
+    if !inline && syncs(e.area) {
+        col = col.push(Space::new().height(18)).push(applies_to());
+    }
+    col.into()
+}
+
+// --- the start page -----------------------------------------------------------------------------
+
+/// A lamp of the start page: an icon, the state's dot, what it is and how it is.
+fn lamp<'a>(g: Glyph, what: String, how: String, state: Lamp, open: Option<Message>) -> Element<'a, Message> {
+    let c = match state {
+        Lamp::Good => Color::from_rgb8(0x62, 0xD3, 0x94),
+        Lamp::Off => alpha(p().text, 0.3),
+        Lamp::Look => p().accent,
+    };
+    let body = column![
+        row![ui::glyph(g, p().text, 22.0), Space::new().width(Length::Fill), dot(9.0, c)].align_y(Alignment::Center),
+        Space::new().height(Length::Fill),
+        column![rows::words(what, 13.0).color(p().muted).wrapping(Wrapping::None), rows::strong(how, 15.5).color(p().text).wrapping(Wrapping::None)].spacing(1),
+    ];
+    button(container(body).padding([16, 17]).height(118).width(Length::Fill))
+        .padding(0)
+        .width(Length::Fill)
+        .on_press_maybe(open)
+        .style(|t, st| {
+            let mut b = ui::item_style(false)(t, st);
+            let c = rows::card_style(t);
+            b.background = c.background.map(|bg| match (bg, st) {
+                (iced::Background::Color(col), button::Status::Hovered) => iced::Background::Color(mix(col, alpha(p().text, 0.04))),
+                (bg, _) => bg,
+            });
+            b.border = c.border;
+            b
+        })
+        .into()
+}
+
+#[derive(Clone, Copy)]
+enum Lamp {
+    Good,
+    Off,
+    Look,
+}
+
+/// The start page (r5/Einst5b): is everything all right; the designs; what is used often; what
+/// was changed lately, each with its undo.
+fn start_page(app: &App) -> Vec<Element<'_, Message>> {
+    let en = map::en();
+    // The four lamps.
+    let other = if crate::mode() == crate::Mode::Laptop { tr("Tablet") } else { tr("Laptop") };
+    let (dev, dev_state) = match (app.sync.is_some(), app.devices.iter().any(|d| d.online), app.devices.is_empty()) {
+        (false, _, _) => (tr("Sync läuft nicht"), Lamp::Look),
+        (true, true, _) => (tr("Verbunden"), Lamp::Good),
+        (true, false, true) => (tr("Noch keins gekoppelt"), Lamp::Off),
+        (true, false, false) => (tr("Nicht erreichbar"), Lamp::Off),
+    };
+    let last_backup = app.cloud.status.as_ref().and_then(|s| s["accounts"].as_array().map(|a| a.iter().filter_map(|a| a["last_backup"].as_u64()).max().unwrap_or(0)));
+    let (backup, backup_state) = match last_backup {
+        None => (tr("Keine Cloud").to_string(), Lamp::Off),
+        Some(0) => (tr("Noch keins").to_string(), Lamp::Look),
+        Some(t) => (slog::when(t * 1000, now_ms(), utc_offset_min(), en).replacen("am ", "", 1).replacen("on ", "", 1), Lamp::Good),
+    };
+    let (update, update_state) = match &app.update {
+        crate::updater::Status::Ready(v) | crate::updater::Status::Available(v, _) => (trf("{} ist da", &[v]), Lamp::Look),
+        crate::updater::Status::Checking => (tr("Sucht …").to_string(), Lamp::Off),
+        crate::updater::Status::Failed(_) => (tr("Nicht geprüft").to_string(), Lamp::Off),
+        _ => (tr("Aktuell").to_string(), Lamp::Good),
+    };
+    let l1 = lamp(Glyph::Laptop, other.to_string(), dev.to_string(), dev_state, Some(msg(Msg::Section(Area::Devices))));
+    let l2 = lamp(Glyph::Cloud, tr("Letztes Backup").to_string(), first_upper(&backup), backup_state, Some(msg(Msg::Section(Area::Cloud))));
+    let l3 = lamp(Glyph::Share, tr("Freunde online").to_string(), tr("Noch keine").to_string(), Lamp::Off, None);
+    let l4 = lamp(Glyph::DownArrow, format!("n0te {}", crate::updater::VERSION), update, update_state, Some(msg(Msg::Section(Area::About))));
+    // Four in a row; two by two in a narrow window.
+    let lamps: Element<'_, Message> = if narrow(app) { column![row![l1, l2].spacing(12), row![l3, l4].spacing(12)].spacing(12).into() } else { row![l1, l2, l3, l4].spacing(14).into() };
+    let mut head = row![container(heading(if matches!(dev_state, Lamp::Look) || matches!(backup_state, Lamp::Look) { tr("fast alles gut") } else { tr("alles gut") }, 36.0)).width(Length::Fill)].align_y(Alignment::Center);
+    if !app.settings.person_name.is_empty() {
+        head = head.push(rows::words(&app.settings.person_name, 14.0).color(p().muted));
+    }
+    let mut out = vec![container(head).height(52).center_y(52).into(), lamps, design_strip(app)];
+    // Oft gebraucht, Zuletzt geändert.
+    let l = log(app);
+    let often: Vec<Element<'_, Message>> = l
+        .often(|k| idx::entry(k).is_some_and(|e| map::has(app, e) && !matches!(e.kind, Kind::Block | Kind::Next | Kind::Button) && map::get(app, k).is_some()), idx::OFTEN, 4)
+        .iter()
+        .filter_map(|k| idx::entry(k))
+        .map(|e| row_lead(app, e, None, None, Some(area_glyph(e.area))))
+        .collect();
+    let now = now_ms();
+    let off = utc_offset_min();
+    let mut changed: Vec<Element<'_, Message>> = Vec::new();
+    for (i, c) in l.changes.iter().take(6).enumerate() {
+        let Some(e) = idx::entry(&c.key) else { continue };
+        let sub = format!("{} › {}, {}", c.was, c.now, slog::when(c.at, now, off, en));
+        let undo = button(ui::glyph(Glyph::Undo, p().accent, 18.0)).padding(6).on_press(msg(Msg::Undo(i))).style(ui::item_style(false));
+        let name = if c.key == "spacing" { spacing_name(app.settings.paper).to_string() } else { e.name(en).to_string() };
+        changed.push(rows::item(None, &name, Some(&sub), None, undo.into(), false, None));
+    }
+    if changed.is_empty() {
+        changed.push(rows::item(None, tr("Noch nichts geändert"), None, None, Space::new().into(), false, None));
+    }
+    let often_col = column![rows::card(tr("Oft gebraucht"), often)].width(Length::Fill);
+    let changed_col = column![
+        rows::card(tr("Zuletzt geändert"), changed),
+        container(rows::words(tr("Etwas verstellt? Der Pfeil macht genau diese eine Änderung rückgängig."), 13.0).color(p().muted)).padding(Padding { left: 4.0, ..Padding::ZERO }),
+    ]
+    .spacing(9)
+    .width(Length::Fill);
+    if app.window.width < WIDE_SETTINGS {
+        out.push(often_col.into());
+        out.push(changed_col.into());
+    } else {
+        out.push(row![often_col, changed_col].spacing(18).into());
+    }
+    out
+}
+
+fn first_upper(s: &str) -> String {
+    let mut c = s.chars();
+    c.next().map(|f| f.to_uppercase().chain(c).collect()).unwrap_or_default()
+}
+
+/// The start page's designs: the one in use and three more, "Alle N ›".
+fn design_strip(app: &App) -> Element<'_, Message> {
+    let _ = app;
+    let all = theme::all();
+    let mut four: Vec<&'static Palette> = vec![p()];
+    four.extend(all.iter().copied().filter(|t| t.id != p().id).take(3));
+    let tiles: Vec<Element<'_, Message>> = four
+        .into_iter()
+        .map(|t| {
+            let on = t.id == p().id;
+            let id: &'static str = t.id.as_str();
+            let pic = container(miniature(t, 96.0)).style(move |_| container::Style { border: Border { color: if on { p().accent } else { Color::TRANSPARENT }, width: 2.0, radius: s().card.min(16.0).into() }, ..Default::default() }).padding(if on { 0 } else { 0 });
+            let name = if on { rows::strong(t.title(), 13.5) } else { rows::words(t.title(), 13.5) };
+            button(column![pic, name.color(if on { p().text } else { alpha(p().text, 0.8) }).wrapping(Wrapping::None)].spacing(8))
+                .padding(0)
+                .width(Length::Fill)
+                .on_press_maybe((!on).then_some(Message::SetTheme(id)))
+                .style(|_, _| button::Style::default())
+                .into()
+        })
+        .collect();
+    let all_link = button(row![text(trf("Alle {}", &[&all.len()])).size(13.5).color(p().muted), ui::glyph(Glyph::Forward, p().muted, 15.0)].spacing(6).align_y(Alignment::Center)).padding([2, 4]).on_press(msg(Msg::Section(Area::Design))).style(ui::item_style(false));
+    let head = row![rows::strong(tr("Design"), 15.0).color(p().text).width(Length::Fill), all_link].align_y(Alignment::Center);
+    container(column![head, Row::with_children(tiles).spacing(14)].spacing(14)).padding([16, 18]).width(Length::Fill).style(rows::card_style).into()
+}
+
+// --- the search -----------------------------------------------------------------------------------
+
+/// The search's page (r5/Einst5b): "5 treffer", each hit a live row with where it is, the
+/// questions, the words it knows.
+fn search_page(app: &App) -> Vec<Element<'_, Message>> {
+    let en = map::en();
+    let q = app.settings_page.query.clone();
+    let found = idx::search(&q, map::platform(), en, |e| map::shown_here(app, e));
+    let n = found.settings.len() + found.help.len();
+    let mut out: Vec<Element<'_, Message>> = vec![container(heading(&trf("{} Treffer", &[&n]), 36.0)).height(52).center_y(52).into()];
+    if !found.settings.is_empty() {
+        let hits: Vec<Element<'_, Message>> = found
+            .settings
+            .iter()
+            .map(|h| {
+                let e = h.entry;
+                let path = e.path(en);
+                match e.kind {
+                    // A piece of its own, or a topic: go there.
+                    Kind::Block | Kind::Next => {
+                        let go = goto(e.key);
+                        rows::item(None, e.name(en), Some(&path), h.mark, rows::next("", Some(go.clone())), false, Some(go))
+                    }
+                    _ => row_of(app, e, Some(path), h.mark),
+                }
+            })
+            .collect();
+        out.push(rows::card(tr("Einstellungen"), hits));
+    }
+    if !found.help.is_empty() {
+        let help: Vec<Element<'_, Message>> = found.help.iter().map(|h| rows::item(None, h.question(en), Some(h.answer(en)), None, rows::next("", Some(goto(h.goes))), false, Some(goto(h.goes)))).collect();
+        out.push(rows::card(tr("Hilfe"), help));
+    }
+    if n == 0 {
+        out.push(rows::words(tr("Nichts gefunden. Versuch ein anderes Wort."), 14.0).color(p().muted).into());
+    }
+    out.push(rows::words(tr("Die Suche kennt auch andere Wörter: „löschen“, „Gummi“ oder „wegmachen“ finden dasselbe. Ändern kannst du gleich hier."), 13.5).color(p().muted).into());
+    out
+}
+
+/// Where tapping a hit or a question goes: the entry's area (and topic), the row picked.
+fn goto(key: &'static str) -> Message {
+    msg(Msg::Goto(key))
+}
+
+/// Goes to `key`: its area, its topic (a Weiter row opens its own), the row picked.
+pub fn go_to(app: &mut App, key: &'static str) -> Task<Message> {
+    let Some(e) = idx::entry(key) else { return Task::none() };
+    let task = update(app, Msg::Section(e.area));
+    let topic = if e.kind == Kind::Next { Some(e.key) } else if !e.parent.is_empty() { idx::entry(e.parent).map(|p| p.key) } else { None };
+    let t2 = if topic.is_some() { update(app, Msg::Topic(topic)) } else { Task::none() };
+    if !matches!(e.kind, Kind::Block | Kind::Next) {
+        app.settings_page.picked = Some(e.key);
+        app.settings_page.typed = (e.kind == Kind::Text).then(|| (e.key, map::get(app, e.key).unwrap_or_default()));
+    }
+    if e.key == "pair" {
+        app.settings_page.pairing = true;
+    }
+    Task::batch([task, t2])
+}
+
+// --- Geräte & Freunde -------------------------------------------------------------------------------
+
+/// The devices as tiles: this one first, then the paired ones with their state.
+fn devices_grid(app: &App) -> Element<'_, Message> {
+    let this = if crate::mode() == crate::Mode::Laptop { tr("Laptop") } else { tr("Tablet") };
+    let name = if app.me.device_now.is_empty() { this.to_string() } else { app.me.device_now.clone() };
+    let mut tiles: Vec<Element<'_, Message>> = vec![device_tile(name, tr("Dieses Gerät").to_string(), Some(true), true, app.settings_page.device.as_deref() == Some(""), msg(Msg::Device(Some(String::new()))))];
+    for d in &app.devices {
+        let state = if d.online { tr("Verbunden").to_string() } else { tr("Nicht erreichbar").to_string() };
+        let on = app.settings_page.device.as_deref() == Some(d.id.as_str());
+        tiles.push(device_tile(d.name.clone(), state, Some(d.online), false, on, msg(Msg::Device(Some(d.id.clone())))));
+    }
+    if app.sync.is_none() {
+        return rows::card("", vec![rows::boxed(text(crate::live::service_hint()).size(13).color(p().accent))]);
+    }
+    let per = if app.window.width < NARROW_SETTINGS { 2 } else { 4 };
+    let mut grid = column![].spacing(12);
+    let mut it = tiles.into_iter().peekable();
+    while it.peek().is_some() {
+        let mut r = row![].spacing(12);
+        for _ in 0..per {
+            r = r.push(it.next().unwrap_or_else(|| Space::new().width(Length::Fill).into()));
+        }
+        grid = grid.push(r);
+    }
+    let mut col = column![grid].spacing(10);
+    if app.devices.is_empty() {
+        col = col.push(rows::words(if crate::mode() == crate::Mode::Laptop { tr("Noch kein Tablet gekoppelt: „Gerät dazu“, dann auf dem Tablet den QR-Code scannen.") } else { tr("Noch kein Gerät gekoppelt: „Gerät dazu“ zeigt einen Code für dein anderes Gerät.") }, 13.0).color(p().muted));
+    }
+    col.into()
+}
+
+/// A device: a little screen drawn in dots, its name, its state (the dot: online).
+fn device_tile<'a>(name: String, state: String, online: Option<bool>, here: bool, on: bool, m: Message) -> Element<'a, Message> {
+    let c = match online {
+        Some(true) => Color::from_rgb8(0x62, 0xD3, 0x94),
+        _ => alpha(p().text, 0.3),
+    };
+    let kind = device_kind(&name, here);
+    let screen = container(iced::widget::canvas(DeviceArt { kind, here, on: online == Some(true) }).width(Length::Fill).height(84)).style(|_| container::Style {
+        background: Some(mix(p().surface, alpha(p().chrome, 0.6)).into()),
+        border: Border { radius: 12.0.into(), ..Border::default() },
+        ..Default::default()
+    });
+    let body = column![
+        screen,
+        row![rows::strong(name, 16.0).color(p().text).wrapping(Wrapping::None).width(Length::Fill), dot(9.0, c)].align_y(Alignment::Center),
+        rows::words(state, 13.0).color(p().muted).wrapping(Wrapping::None),
+    ]
+    .spacing(8);
+    button(container(body).padding(12))
+        .padding(0)
+        .width(Length::Fill)
+        .on_press(m)
+        .style(move |t, st| {
+            let c = rows::card_style(t);
+            let base = match c.background {
+                Some(iced::Background::Color(col)) => col,
+                _ => p().surface,
+            };
+            button::Style {
+                background: Some((if matches!(st, button::Status::Hovered) { mix(base, alpha(p().text, 0.04)) } else { base }).into()),
+                text_color: p().text,
+                border: Border { color: if on { p().text } else { c.border.color }, width: if on { 1.5 } else { c.border.width }, radius: s().card.min(20.0).into() },
+                ..Default::default()
+            }
+        })
+        .into()
+}
+
+/// What a device is, for its picture: 0 a tablet, 1 a laptop, 2 a desktop PC, 3 an iPad.
+fn device_kind(name: &str, here: bool) -> u8 {
+    let n = name.to_lowercase();
+    if here {
+        return if crate::ios::supported() { 3 } else if crate::mode() == crate::Mode::Laptop { 1 } else { 0 };
+    }
+    if n.contains("ipad") {
+        3
+    } else if n.contains("pc") || n.contains("windows") || n.contains("desktop") {
+        2
+    } else if n.contains("laptop") || n.contains("thinkpad") || n.contains("book") {
+        1
+    } else {
+        0
+    }
+}
+
+/// A device drawn in dots, as the n0te logo and the titles: its outline lit (dim while it is
+/// away), this device with the accent in its middle.
+struct DeviceArt {
+    kind: u8,
+    here: bool,
+    on: bool,
+}
+
+impl<M> iced::widget::canvas::Program<M> for DeviceArt {
+    type State = ();
+    fn draw(&self, _: &(), r: &iced::Renderer, _: &Theme, b: iced::Rectangle, _: iced::mouse::Cursor) -> Vec<iced::widget::canvas::Geometry> {
+        use iced::widget::canvas::{Frame, Path};
+        let mut f = Frame::new(r, b.size());
+        let step = 6.0;
+        let (cols, rows_) = ((b.width / step) as i32, (b.height / step) as i32);
+        let (cx, cy) = (cols / 2, rows_ / 2);
+        // The outline (grid cells around the middle).
+        let rect = |x0: i32, y0: i32, x1: i32, y1: i32, c: &mut Vec<(i32, i32)>| {
+            for x in x0..=x1 {
+                c.push((x, y0));
+                c.push((x, y1));
+            }
+            for y in y0..=y1 {
+                c.push((x0, y));
+                c.push((x1, y));
+            }
+        };
+        let mut lit: Vec<(i32, i32)> = Vec::new();
+        match self.kind {
+            1 => {
+                rect(cx - 7, cy - 6, cx + 7, cy + 3, &mut lit);
+                for x in cx - 9..=cx + 9 {
+                    lit.push((x, cy + 5));
+                }
+            }
+            2 => {
+                rect(cx - 8, cy - 6, cx + 8, cy + 3, &mut lit);
+                for y in cy + 4..=cy + 5 {
+                    lit.push((cx, y));
+                }
+                for x in cx - 3..=cx + 3 {
+                    lit.push((x, cy + 6));
+                }
+            }
+            3 => rect(cx - 5, cy - 7, cx + 5, cy + 7, &mut lit),
+            _ => rect(cx - 8, cy - 6, cx + 8, cy + 6, &mut lit),
+        }
+        let off = Path::new(|p| {
+            for x in 0..cols {
+                for y in 0..rows_ {
+                    p.circle(iced::Point::new(step * (x as f32 + 0.5), step * (y as f32 + 0.5)), 1.1);
+                }
+            }
+        });
+        f.fill(&off, alpha(p().text, 0.07));
+        let on = Path::new(|p| {
+            for (x, y) in &lit {
+                p.circle(iced::Point::new(step * (*x as f32 + 0.5), step * (*y as f32 + 0.5)), 1.6);
+            }
+        });
+        f.fill(&on, alpha(p().text, if self.on { 0.9 } else { 0.35 }));
+        if self.here {
+            let mid = Path::new(|p| {
+                for x in -1..=1 {
+                    for y in -1..=1 {
+                        p.circle(iced::Point::new(step * ((cx + x) as f32 + 0.5), step * ((cy + y) as f32 + 0.5)), 1.7);
+                    }
+                }
+            });
+            f.fill(&mid, p().accent);
+        }
+        vec![f.into_geometry()]
+    }
+}
+
+/// "Was überall gleich ist": comes with devices agreeing on settings (package W2).
+fn together_card<'a>() -> Element<'a, Message> {
+    // W2 (Geräte): this card becomes "Überall gleich / Je Gerät" per topic.
+    let topics = [(Glyph::Palette, tr("Design"), true), (Glyph::Toolbar, tr("Leisten"), false), (Glyph::Pen, tr("Stift und Gesten"), false), (Glyph::Page, tr("Seiten, Papier und Ansicht"), true), (Glyph::Globe, "Browser", true)];
+    let rows_: Vec<Element<'a, Message>> = topics
+        .into_iter()
+        .map(|(g, name, same)| rows::item(Some(rows::lead_icon(g)), name, None, None, rows::segments_w(vec![(tr("Überall gleich").to_string(), same, None), (tr("Je Gerät").to_string(), !same, None)], 230.0), false, None))
+        .collect();
+    // (Its name above it comes from the index's card.)
+    column![rows::card("", rows_), container(rows::words(tr("Kommt mit der Abstimmung der Geräte: bis dahin hat jedes Gerät seine eigenen Einstellungen."), 13.0).color(p().muted)).padding(Padding { left: 4.0, ..Padding::ZERO })].spacing(8).into()
+}
+
+/// A device tapped: its name and state; this one can be renamed, the others removed.
+fn device_panel(app: &App) -> Element<'_, Message> {
+    let id = app.settings_page.device.clone().unwrap_or_default();
+    if id.is_empty() {
+        let e = idx::entry("display_name").expect("display_name");
+        return column![rows::strong(tr("Dieses Gerät"), 19.0), why_of(app, e, true)].spacing(12).into();
+    }
+    let Some(d) = app.devices.iter().find(|d| d.id == id) else { return area_about(Area::Devices) };
+    column![
+        rows::strong(d.name.clone(), 19.0).color(p().text),
+        rows::words(if d.online { tr("Verbunden: ihr gleicht euch direkt ab.") } else { tr("Gerade nicht erreichbar. Was sich ändert, kommt, sobald ihr euch wieder seht.") }, 14.5).color(alpha(p().text, 0.8)),
+        rows::words(tr("Den Namen gibt sich jedes Gerät selbst (dort unter „Name dieses Geräts“)."), 13.0).color(p().muted),
+        Space::new().height(8),
+        ui::btn(tr("Entfernen"), BtnKind::Danger).on_press(msg(Msg::Remove(Some(id.clone())))),
+        rows::words(tr("Danach gleicht es sich nicht mehr mit diesem ab, bis ihr neu koppelt. Seine Notizbücher bleiben dort."), 12.0).color(p().muted),
+    ]
+    .spacing(10)
+    .into()
+}
+
+/// "Gerät dazu": a code to show as a QR code, or one from the other device pasted here.
+fn pairing(app: &App) -> Element<'_, Message> {
+    let mut col = column![rows::strong(tr("Gerät dazu"), 19.0).color(p().text)].spacing(10);
+    if app.sync.is_none() {
+        col = col.push(text(crate::live::service_hint()).size(13).color(p().accent));
+        return col.into();
+    }
+    let laptop = crate::mode() == crate::Mode::Laptop;
+    match (&app.pair_code, &app.pair_qr) {
+        (Some(code), qr_data) => {
+            if let Some(data) = qr_data {
+                col = col.push(container(qr(data, 4.0)).center_x(Length::Fill));
+            }
+            col = col.push(rows::words(if laptop { tr("Am Tablet: n0te → Einstellungen → Geräte & Freunde → Gerät dazu → QR scannen. Der Code gilt 15 Minuten und nur einmal.") } else { tr("Auf dem anderen Gerät scannen oder den Code dort einfügen. Er gilt 15 Minuten und nur einmal.") }, 13.0).color(p().muted));
+            col = col.push(text_input("", code).size(13).font(theme::MONO).padding([10, 12]).style(theme::field));
+            let mut actions = row![ui::btn(tr("Kopieren"), BtnKind::Secondary).on_press(Message::CopyText(code.clone()))].spacing(8);
+            // With n0bridge on both devices the code can go straight to the tablet's clipboard.
+            if crate::app::n0bridge_installed() {
+                actions = actions.push(ui::btn(tr("An Tablet schicken"), BtnKind::Quiet).on_press(Message::PairToTablet));
+            }
+            col = col.push(actions);
+        }
+        (None, _) => col = col.push(ui::btn(tr("Code zeigen"), BtnKind::Primary).on_press(Message::PairStart)),
+    }
+    if crate::webcam::supported() {
+        col = col.push(ui::btn(tr("Mit der Kamera scannen"), BtnKind::Secondary).on_press(Message::Scan(crate::webcam::Msg::Open(crate::webcam::Purpose::Pair))));
+    }
+    // The other way round: a code (or n0te-pair: link) another device shows, typed or pasted.
+    col = col.push(Space::new().height(6)).push(caption(tr("Code vom anderen Gerät")));
+    col = col.push(
+        row![
+            text_input(tr("n0te-pair:…"), &app.pair_enter).on_input(Message::PairEnter).on_submit(Message::PairAccept).padding([10, 12]).size(14).font(theme::MONO).style(theme::field),
+            ui::btn(tr("Koppeln"), BtnKind::Secondary).on_press_maybe((!app.pair_enter.trim().is_empty()).then_some(Message::PairAccept)),
+        ]
+        .spacing(8)
+        .align_y(Alignment::Center),
+    );
+    col = col.push(Space::new().height(6)).push(ui::btn(tr("Neu versuchen"), BtnKind::Quiet).on_press(Message::PairStart));
+    col.into()
+}
+
+/// A QR code that scanners read in every design: black cells on white with a white quiet zone.
+fn qr(data: &iced::widget::qr_code::Data, cell: f32) -> Element<'_, Message> {
+    let code = iced::widget::qr_code(data).cell_size(cell).style(|_| iced::widget::qr_code::Style { cell: Color::BLACK, background: Color::WHITE });
+    container(code).padding(4.0 * cell).style(|_| container::Style { background: Some(Color::WHITE.into()), ..Default::default() }).into()
+}
+
+// --- Über n0te ----------------------------------------------------------------------------------------
+
+/// The wordmark and the version, and what the updater found.
+fn about_head(app: &App) -> Element<'_, Message> {
+    use crate::updater::{Status, VERSION};
+    let version = if crate::app_name() == "n0te" { trf("Version {}", &[&VERSION]) } else { format!("{} · {}", crate::app_name(), trf("Version {}", &[&VERSION])) };
+    let state = match &app.update {
+        Status::Idle => String::new(),
+        Status::Checking => tr("Sucht nach Updates …").to_string(),
+        Status::UpToDate => tr("Aktuell").to_string(),
+        Status::Ready(v) => trf("n0te {} ist bereit: installiert sich beim nächsten Start", &[v]),
+        Status::Available(v, _) if cfg!(target_os = "linux") => trf("n0te {} ist da: das neue Paket von der Release-Seite installieren", &[v]),
+        Status::Available(v, _) => trf("n0te {} ist da (tragbare Version: bitte neu herunterladen)", &[v]),
+        Status::Failed(e) => trf("Update-Suche ging nicht: {}", &[e]),
+    };
+    let mark = row![text("n0te").font(theme::DOT).size(28).color(p().text), container(dot(6.0, p().accent)).padding(Padding { top: 4.0, ..Padding::ZERO })].spacing(3).align_y(Alignment::Start);
+    let mut col = column![row![mark, column![text(version).size(13).font(theme::meta_font()).color(p().muted), text(state).size(12.5).color(if matches!(app.update, Status::Failed(_)) { p().accent } else { p().muted })].spacing(2)].spacing(16).align_y(Alignment::Center)].spacing(12);
+    if let Status::Ready(v) = &app.update {
+        col = col.push(ui::btn(&trf("Version {} installieren", &[v]), BtnKind::Primary).on_press(Message::UpdateNow));
+    }
+    if matches!(app.update, Status::Ready(_) | Status::Available(..)) && !crate::updater::notes().is_empty() {
+        col = col.push(column![theme::caption(tr("Was ist neu")), crate::library::update_notes()].spacing(8));
+    }
+    container(col).padding([16, 18]).width(Length::Fill).style(rows::card_style).into()
+}
+
+/// The fonts and parts n0te uses, and their licences.
+fn licenses<'a>() -> Element<'a, Message> {
+    let fonts = ["Space Grotesk", "Space Mono", "Doto", "Noto Serif", "Patrick Hand", "Playfair Display", "UnifrakturCook", "Silkscreen", "Cormorant Garamond", "VT323"];
+    column![
+        rows::words(tr("Schriften (SIL Open Font License):"), 14.0).color(p().text),
+        rows::words(fonts.join(", "), 13.0).color(p().muted),
+        rows::words(tr("Alle weiteren Bausteine und ihre Lizenzen stehen in THIRD_PARTY_NOTICES.md bei n0te."), 13.0).color(p().muted),
+    ]
+    .spacing(6)
+    .into()
+}
+
+/// The last crash's report (copy, report) and the folder with the reports.
+fn crashes(app: &App) -> Element<'_, Message> {
+    let mut crash = column![].spacing(10);
+    match &app.crash {
+        Some(report) => {
+            crash = crash.push(text(tr("n0te ist beim letzten Mal abgestürzt")).size(15).color(p().text));
+            crash = crash.push(text(trf("Fehler: {}", &[&crate::crash::summary(report)])).size(12).font(theme::meta_font()).color(p().muted));
+            crash = crash.push(row![ui::btn(tr("Auf GitHub melden"), BtnKind::Primary).on_press(Message::CrashReport), ui::btn(tr("Bericht kopieren"), BtnKind::Secondary).on_press(Message::CrashCopy)].spacing(8));
+        }
+        None => crash = crash.push(text(tr("Kein neuer Absturz seit dem letzten Start.")).size(13).color(p().muted)),
+    }
+    crash.push(ui::btn(tr("Ordner öffnen"), BtnKind::Quiet).on_press(Message::OpenPath(crate::crash::dir()))).into()
+}
+
+/// Where n0te keeps notebooks, settings and designs.
+fn files(app: &App) -> Element<'_, Message> {
+    fn place<'a>(label: &str, path: std::path::PathBuf) -> Element<'a, Message> {
+        let shown = crate::app::shown_path(&path);
+        column![
+            caption(label),
+            row![text(shown).size(12).font(theme::MONO).color(p().text).width(Length::Fill), ui::btn(tr("Öffnen"), BtnKind::Quiet).on_press(Message::OpenPath(path))].spacing(8).align_y(Alignment::Center),
+        ]
+        .spacing(2)
+        .into()
+    }
+    let settings_dir = crate::settings::path().parent().map(std::path::Path::to_path_buf).unwrap_or_default();
+    column![
+        place(tr("Bibliothek"), app.root.clone()),
+        place(tr("Einstellungen"), settings_dir),
+        place(tr("Designs"), app.designs_dir.clone()),
+        text(format!("{} {} · {} {} · {}", crate::app_name(), crate::updater::VERSION, std::env::consts::OS, std::env::consts::ARCH, trf("Gespeichert in {}", &[&crate::settings::path().display()]))).size(12).font(theme::MONO).color(p().muted),
+    ]
+    .spacing(10)
+    .into()
+}
+
+// --- Browser pieces ------------------------------------------------------------------------------------
+
+/// Schnellzugriff's tiles with where they show, each to take out.
+fn quick_list(app: &App) -> Element<'_, Message> {
+    let st = &app.settings;
+    let mut tiles = column![].spacing(2);
+    if st.web_quick.is_empty() {
+        tiles = tiles.push(text(tr("Noch keine: ⋮ → „Zum Schnellzugriff …“ auf einer Seite")).size(13).color(p().muted));
+    }
+    for q in &st.web_quick {
+        let scope = match &q.scope {
+            n0te_core::quick::Scope::Everywhere => tr("Überall").to_string(),
+            n0te_core::quick::Scope::Folder(f) => trf("Ordner „{}“", &[&f]),
+            n0te_core::quick::Scope::Notebook(_) => trf("Notizbuch „{}“", &[&if q.label.is_empty() { tr("Notizbuch").to_string() } else { q.label.clone() }]),
+        };
+        let words = column![text(q.title.clone()).size(15).color(p().text), text(format!("{} · {scope}", n0te_core::webshare::shown(&q.url))).size(12).color(p().muted)].spacing(2).width(Length::Fill);
+        let x = button(container(ui::glyph(ui::Glyph::Close, p().muted, 12.0)).center(28)).padding(0).width(28).height(28).on_press(msg(Msg::WebUnpin(q.key()))).style(ui::item_style(false));
+        tiles = tiles.push(container(row![words, x].spacing(8).align_y(Alignment::Center)).padding([6, 0]));
+    }
+    tiles.into()
+}
+
+/// Where downloads go, and passwords.
+fn downloads_note<'a>() -> Element<'a, Message> {
+    let dl = crate::app::shown_path(&crate::web::files::downloads_dir());
+    column![
+        text(trf("Dateien von Webseiten kommen nach {}; ⋮ → Downloads zeigt sie", &[&dl])).size(13).color(p().muted),
+        text(tr("Passwörter: n0te speichert keine. Kopiere sie aus deinem Passwort-Manager und füge sie mit Strg+V in das Feld ein (auf dem Android-Tablet füllt der Passwort-Manager Felder selbst aus).")).size(13).color(p().muted),
+    ]
+    .spacing(6)
+    .into()
+}
+
+// --- dialogs ------------------------------------------------------------------------------------------
+
+/// "Stift zurücksetzen?"
+fn reset_dialog<'a>(a: Area) -> Element<'a, Message> {
+    ui::dialog(
+        440.0,
+        column![
+            heading(&trf("{} zurücksetzen?", &[&label(a)]), 22.0),
+            text(tr("Alle Einstellungen dieses Bereichs bekommen ihre Vorgaben zurück. Jede Änderung lässt sich danach auf der Startseite einzeln rückgängig machen.")).size(14).line_height(LineHeight::Absolute(20.0.into())).color(p().muted),
+            foot(ui::btn(tr("Abbrechen"), BtnKind::Quiet).on_press(msg(Msg::Reset(false))).into(), vec![ui::btn(tr("Zurücksetzen"), BtnKind::Danger).on_press(msg(Msg::ResetNow)).into()]),
+        ]
+        .spacing(12),
+    )
+}
+
+/// "Tablet entfernen?"
+fn remove_dialog<'a>(id: String, name: String) -> Element<'a, Message> {
+    ui::dialog(
+        440.0,
+        column![
+            heading(&trf("„{}“ entfernen?", &[&name]), 22.0),
+            text(tr("Es gleicht sich nicht mehr mit diesem Gerät ab, bis ihr neu koppelt. Seine Notizbücher bleiben, wo sie sind.")).size(14).line_height(LineHeight::Absolute(20.0.into())).color(p().muted),
+            foot(ui::btn(tr("Abbrechen"), BtnKind::Quiet).on_press(msg(Msg::Remove(None))).into(), vec![ui::btn(tr("Entfernen"), BtnKind::Danger).on_press(msg(Msg::Removed(id))).into()]),
+        ]
+        .spacing(12),
+    )
+}
+
+// --- the old building blocks, for the pieces with screens of their own (cloud, reading, videos,
+// formulas, bar) -------------------------------------------------------------------------------------
+
+/// A titled group: its name, a line under it, the group in a card's box.
+pub(crate) fn card<'a>(title: &str, sub: Option<&str>, body: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    let body = container(body).padding([8, 0]).width(Length::Fill).style(rows::card_style);
+    let mut col = column![rows::card_title(title)].spacing(6);
+    if let Some(sub) = sub {
+        col = col.push(container(rows::words(sub, 12.5).color(p().muted)).padding(Padding { left: 4.0, bottom: 2.0, ..Padding::ZERO }));
+    }
+    col.push(body).width(Length::Fill).into()
+}
+
+/// A setting that is on or off: its name (a line under it), the switch on the line.
+pub(crate) fn toggle<'a>(title: &str, sub: Option<&str>, value: bool, m: Message) -> Element<'a, Message> {
+    let mut words = column![rows::words(title, 15.5).color(p().text)].spacing(2);
+    if let Some(sub) = sub {
+        words = words.push(rows::words(sub, 12.5).color(p().muted));
+    }
+    button(row![words.width(Length::Fill), rows::switch(value, Some(m.clone()))].spacing(12).align_y(Alignment::Center)).padding([11.0, rows::PAD]).width(Length::Fill).on_press(m).style(ui::item_style(false)).into()
+}
+
+/// One of a few choices in a row that wraps (Choice in a FlowRow).
+pub(crate) fn choices<'a>(items: Vec<(&str, bool, Message)>) -> Element<'a, Message> {
+    let buttons: Vec<Element<'a, Message>> = items.into_iter().map(|(l, on, m)| ui::choice(l, on).on_press(m).into()).collect();
+    container(Row::with_children(buttons).spacing(8).wrap().vertical_spacing(8)).padding([8.0, rows::PAD]).into()
+}
+
+/// A plain line in a group.
+pub(crate) fn note<'a>(t: impl Into<String>) -> Element<'a, Message> {
+    text(t.into()).size(12).color(p().muted).into()
+}
+
+/// How far a jump to a page zooms in: the live sample under the slider's row.
+pub fn jump_sample<'a>(want: f32) -> Element<'a, Message> {
+    iced::widget::canvas(JumpSample(want)).width(Length::Fill).height(132).into()
 }
 
 /// The jump's live sample: a view with pages far zoomed out (dashed, as before the jump) and the
@@ -600,332 +1888,6 @@ impl<M> iced::widget::canvas::Program<M> for JumpSample {
     }
 }
 
-/// A number on a slider: its name and value above, a line under it.
-fn slider_row<'a>(title: &str, value: f32, range: std::ops::RangeInclusive<f32>, shown: String, sub: Option<&str>, on: impl Fn(f32) -> Message + 'a) -> Element<'a, Message> {
-    let mut col = column![
-        row![text(title.to_string()).size(15).color(p().text).width(Length::Fill), text(shown).size(13).font(theme::meta_font()).color(p().text)].align_y(Alignment::Center),
-        container(slider(range, value, on).step(0.5_f32).style(theme::slider_style)).height(40).align_y(Alignment::Center),
-    ];
-    if let Some(sub) = sub {
-        col = col.push(text(sub.to_string()).size(12).color(p().muted));
-    }
-    container(col).padding([6, 16]).into()
-}
-
-/// One of a few choices in a row that wraps (Choice in a FlowRow).
-pub(crate) fn choices<'a>(items: Vec<(&str, bool, Message)>) -> Element<'a, Message> {
-    let buttons: Vec<Element<'a, Message>> = items.into_iter().map(|(l, on, m)| ui::choice(l, on).on_press(m).into()).collect();
-    container(Row::with_children(buttons).spacing(8).wrap().vertical_spacing(8)).padding([8, 16]).into()
-}
-
-/// A plain line in a group.
-pub(crate) fn note<'a>(t: impl Into<String>) -> Element<'a, Message> {
-    text(t.into()).size(12).color(p().muted).into()
-}
-
-/// Page points as millimetres ("6 mm", "6,0 mm").
-fn mm(pt: f32, places: usize) -> String {
-    format!("{} mm", crate::i18n::number(pt * 0.3528, places))
-}
-
-// --- the sections ------------------------------------------------------------------------------
-
-fn section(app: &App, sec: Section) -> Vec<Element<'_, Message>> {
-    let st = &app.settings;
-    match sec {
-        Section::Design => vec![titled(tr("Design"), Some(tr("Farben, Formen und Schrift. Exportierte PDFs bleiben weiß.")), designs(app))],
-        Section::Devices => vec![card(sec.label(), Some(tr("Sync direkt zwischen Tablet und Laptop, ohne Server und ohne n0bridge.")), devices(app)), card(tr("Namen"), None, crate::me::settings_card(app))],
-        Section::Cloud => crate::cloud_ui::view(app),
-        Section::Input => {
-            let mut v = Vec::new();
-            if crate::mode() == crate::Mode::Tablet {
-                use crate::tablet::Msg as T;
-                let t = &app.tablet;
-                v.push(card(
-                    tr("Eingabe"),
-                    None,
-                    column![
-                        toggle(tr("Mit dem Finger schreiben"), Some(tr("Für Geräte ohne Stift: ein Finger schreibt wie der Stift, zwei verschieben und zoomen")), t.finger_draws, Message::Tablet(T::FingerDraws(!t.finger_draws))),
-                        toggle(
-                            tr("Mitwandern beim Schreiben"),
-                            Some(tr("Hineingezoomt: den Stift im markierten Streifen rechts absetzen schiebt die Seite weiter; am Seitenrand eine Zeile tiefer (auf Linien und Kästchen)")),
-                            t.write_flow,
-                            Message::Tablet(T::WriteFlow(!t.write_flow)),
-                        ),
-                        // The pen's buttons and its eraser end: what each does while used (as on
-                        // the tablet; Windows reports button 2 where the pen has a second one).
-                        container(
-                            column![
-                                text(tr("Stifttasten")).size(15).font(theme::title_font()),
-                                text(tr("Was die Tasten am Stift und das Radierer-Ende machen, solange sie benutzt werden")).size(12).color(p().muted),
-                                text(tr("Stifttaste 1")).size(13).color(p().text),
-                                choices(crate::tablet::BARREL.iter().map(|(k, l)| (tr(l), t.barrel == *k, Message::Tablet(T::Barrel(k)))).collect()),
-                                text(tr("Stifttaste 2")).size(13).color(p().text),
-                                choices(crate::tablet::BARREL.iter().map(|(k, l)| (tr(l), t.barrel2 == *k, Message::Tablet(T::Barrel2(k)))).collect()),
-                                text(tr("Radierer-Ende")).size(13).color(p().text),
-                                choices(crate::tablet::BARREL.iter().map(|(k, l)| (tr(l), t.eraser_end == *k, Message::Tablet(T::EraserEnd(k)))).collect()),
-                            ]
-                            .spacing(6)
-                        )
-                        .padding([10, 16]),
-                        toggle(tr("Stift testen"), Some(tr("Eine Fläche zum Schreiben: zeigt Druck, Neigung, Tasten und Radierer-Ende, wie sie ankommen")), t.pen_test.is_some(), Message::Tablet(T::PenTest(t.pen_test.is_none()))),
-                        container(crate::tablet::pentest::view(t)).padding([4, 16]),
-                    ],
-                ));
-            }
-            v.push(card(
-                "Touchpad",
-                Some(tr("Zwei Finger verschieben, auseinander und zusammen zoomt.")),
-                toggle(tr("Schwung"), Some(tr("Die Seiten gleiten nach dem Wischen weiter, mit Finger, Maus oder Touchpad; ein Tipp hält sie an")), st.momentum, Message::Momentum(!st.momentum)),
-            ));
-            v.push(card(tr("Laserpointer"), Some(tr("Deine anderen Geräte und Gäste sehen ihn so (ältere Versionen: rot).")), container(crate::laser_ui::picker(st.laser)).padding([8, 16])));
-            v
-        }
-        Section::Pages => vec![
-            card(
-                tr("Seiten"),
-                None,
-                column![
-                    toggle(tr("Inhaltsverzeichnis von PDFs übernehmen"), Some(tr("Beim Import werden Kapitel zu Gruppen, einseitige Kapitel zu Seitentiteln")), st.pdf_chapters, Message::PdfChapters(!st.pdf_chapters)),
-                    toggle(tr("Mehr als zwei Bereiche"), Some(tr("Im Splitscreen bis zu vier: ⧉ → „Bereich teilen“ teilt den aktiven nebeneinander oder untereinander")), st.many_panes, Message::ManyPanes(!st.many_panes)),
-                ],
-            ),
-            card(
-                tr("Abstände"),
-                None,
-                column![
-                    slider_row(tr("Zwischen Seiten (unten)"), st.row_gap.clamp(8.0, 120.0), 8.0..=120.0, mm(st.row_gap, 0), None, Message::SetRowGap),
-                    slider_row(tr("Zu Seitenblättern (seitlich)"), st.side_gap.clamp(8.0, 120.0), 8.0..=120.0, mm(st.side_gap, 0), None, Message::SetSideGap),
-                ],
-            ),
-            card(
-                tr("Zoom beim Öffnen"),
-                Some(tr("Wie groß eine Seite erscheint, wenn du ein Notizbuch öffnest")),
-                choices([("width", tr("Seitenbreite")), ("page", tr("Ganze Seite")), ("75", "75 %"), ("100", "100 %"), ("150", "150 %")].into_iter().map(|(v, l)| (l, st.page_scale == v, msg(Msg::PageScale(v)))).collect()),
-            ),
-            card(tr("Sprung aus der Gliederung"), Some(tr("Weit herausgezoomt zoomt ein Klick auf eine Seite in der Gliederung hinein, bis die Seite mindestens so groß ist (100 %: die ganze Seite füllt die Ansicht). Das Beispiel zeigt es.")), jump_zoom(st.jump_zoom)),
-            card(
-                tr("Bilder einer Seite"),
-                None,
-                column![
-                    toggle(tr("Ausschnitt mit Hintergrund"), Some(tr("Kästchen, Linien oder Punkte der Seite im Ausschnitt (aus: weiß, passt auf jede Seite)")), st.snip_paper, msg(Msg::SnipPaper(!st.snip_paper))),
-                    toggle(tr("„Als Bild“ mit Hintergrund"), Some(tr("Kästchen, Linien oder Punkte der Seite im Bild einer Auswahl")), st.picture_paper, msg(Msg::PicturePaper(!st.picture_paper))),
-                ],
-            ),
-        ],
-        Section::Paper => paper(app),
-        Section::Text => {
-            let mut col = column![toggle(tr("Formeln zentrieren"), Some(tr("Eine Zeile nur mit $$…$$ und Formelblöcke stehen in der Mitte")), st.formula_center, Message::FormulaCenter(!st.formula_center))].spacing(2);
-            // Built in (nothing to install) or the installed TeX; the iPad has only the first.
-            if crate::latex::BUILTIN && !crate::ios::supported() {
-                col = col.push(container(caption(tr("Formeln setzen"))).padding([6, 16]));
-                col = col.push(choices(vec![(tr("Eingebaut"), !st.formula_tex, msg(Msg::FormulaTex(false))), (tr("Installiertes LaTeX"), st.formula_tex, msg(Msg::FormulaTex(true)))]));
-                col = col.push(container(note(tr("Eingebaut: funktioniert ohne Installation. Installiertes LaTeX (TeX Live, MiKTeX) muss auf diesem Computer installiert sein."))).padding([2, 16]));
-            }
-            vec![card(tr("Text & Formeln"), None, col), crate::formula_ui::card(app)]
-        }
-        Section::Browser => browser(app),
-        Section::Toolbar => vec![card(
-            tr("Leiste anpassen"),
-            Some(tr("Welche Knöpfe die Leiste oben zeigt und in welcher Reihenfolge, eine oder zwei Leisten. Im Notizbuch: Rechtsklick auf eine freie Stelle der Leiste (oder einen Finger darauf halten)")),
-            crate::bar_editor::editor(app, false),
-        )],
-        Section::Language => vec![card(
-            tr("Sprache"),
-            Some(tr("Automatisch: unter Windows die Sprache des Systems.")),
-            choices(["auto", "de", "en"].into_iter().map(|v| (language_name(v), st.language == v, Message::Language(v.into()))).collect()),
-        )],
-        Section::Updates => vec![updates(app)],
-        Section::Diagnose => {
-            let mut v = vec![crate::cloud_ui::diag_view(app)];
-            v.extend(diagnose(app));
-            v
-        }
-        Section::News => news(),
-        Section::About => vec![about()],
-    }
-}
-
-/// Einstellungen › Browser (pkg B), as on the tablet.
-fn browser(app: &App) -> Vec<Element<'_, Message>> {
-    use n0te_core::browser::Engine;
-    let st = &app.settings;
-    let engines = choices(Engine::ALL.iter().map(|e| (e.name(), st.web_engine == *e, msg(Msg::WebEngine(*e)))).collect());
-    let own = app.settings_page.web_home.is_some() || !st.web_home.is_empty();
-    let mut home = column![choices(vec![(tr("Die Suchseite"), !own, msg(Msg::WebHomeOwn(false))), (tr("Eigene Adresse"), own, msg(Msg::WebHomeOwn(true)))])];
-    if own {
-        let typed = app.settings_page.web_home.clone().unwrap_or_else(|| st.web_home.clone());
-        let field = text_input("https://…", &typed).id(iced::widget::Id::new("n0te-settings-web-home")).on_input(|t| msg(Msg::WebHomeTyped(t))).on_submit(msg(Msg::WebHomeSave)).size(14).padding([8, 12]).style(theme::field);
-        let keep = ui::btn(tr("Speichern"), Kind::Secondary).on_press(msg(Msg::WebHomeSave));
-        home = home.push(container(row![field, keep].spacing(8).align_y(Alignment::Center)).padding([4, 16]));
-    }
-    // Only where it changes anything: the iPad's engine (Linux' and Windows' are desktop browsers).
-    let desktop: Element<'_, Message> = if cfg!(target_os = "ios") {
-        toggle(tr("Desktop-Version anfordern"), Some(tr("Webseiten kommen wie auf einem Computer, nicht in der Handy-Ansicht")), st.web_desktop, msg(Msg::WebDesktop(!st.web_desktop)))
-    } else {
-        Space::new().into()
-    };
-    let dark_note = if cfg!(windows) {
-        tr("In dunklen Designs: Seiten, die es können, kommen dunkel, die anderen werden abgedunkelt")
-    } else {
-        tr("In dunklen Designs: Seiten, die eine dunkle Ansicht haben, zeigen sie")
-    };
-    let data = column![
-        button(row![text(tr("Verlauf löschen")).size(15).color(p().text).width(Length::Fill), text(trf("{} Seiten", &[&st.web_history.len()])).size(12).color(p().muted)].align_y(Alignment::Center))
-            .padding([11, 16])
-            .width(Length::Fill)
-            .on_press(msg(Msg::WebClear(Some(WebClear::History))))
-            .style(ui::item_style(false)),
-        button(column![text(tr("Cookies & Anmeldungen löschen")).size(15).color(p().text), text(tr("Webseiten melden dich ab und vergessen, was sie gespeichert haben")).size(12).color(p().muted)])
-            .padding([11, 16])
-            .width(Length::Fill)
-            .on_press(msg(Msg::WebClear(Some(WebClear::Cookies))))
-            .style(ui::item_style(false)),
-    ];
-    // 0.51.1: the browser's settings in groups (one at a time), not twenty cards in a row.
-    let g = app.settings_page.browser_group;
-    let groups = choices(
-        [tr("Allgemein"), tr("Notizen & Lesen"), tr("Datenschutz"), tr("Videos"), tr("Geräte")]
-            .into_iter()
-            .enumerate()
-            .map(|(i, l)| (l, g == i as u8, msg(Msg::BrowserGroup(i as u8))))
-            .collect(),
-    );
-    let mut t = pkg2t_cards(app);
-    let downloads = t.pop();
-    let mut out: Vec<Element<'_, Message>> = vec![container(groups).padding(Padding { bottom: 4.0, ..Padding::ZERO }).into()];
-    match g {
-        // Notizen & Lesen: what comes into the notes, marking, reading.
-        1 => {
-            out.push(
-                card(
-                    tr("In die Notizen"),
-                    Some(tr("Was aus dem Browser ins Notizbuch kommt")),
-                    column![
-                        toggle(tr("Quelle unter Eingefügtem zeigen"), Some(tr("Titel, Adresse und Datum klein unter Bildern und Zitaten aus dem Web (auch im PDF); gemerkt wird die Quelle immer")), st.web_sources, msg(Msg::WebSources(!st.web_sources))),
-                        toggle(tr("Links als Karte einfügen"), Some(tr("Mit Titel, Beschreibung und Bild der Seite; dafür lädt n0te die Seite direkt von ihrem Server")), st.web_cards, msg(Msg::WebCards(!st.web_cards))),
-                    ],
-                ),
-            );
-            out.push(marks_card(app));
-            out.extend(crate::web::reading::settings_cards(app));
-        }
-        // Datenschutz: the blocker, clearing.
-        2 => {
-            out.push(blocker_card(app));
-            out.push(card(tr("Daten"), Some(tr("Lesezeichen und Zoom bleiben")), data));
-        }
-        // Videos.
-        3 => {
-            out.push(
-                card(
-                    tr("Videos"),
-                    Some(tr("Der Mini-Player beim Schreiben: Video-Seiten, Zeitmarken, Standbilder")),
-                    column![
-                        toggle(tr("Schrift läuft mit dem Video"), Some(tr("Was du schreibst, während ein Video läuft, merkt sich die Stelle im Video: antippen springt hin, „Mit Video abspielen“ zeigt es im Takt")), st.video_ink_time, msg(Msg::VideoInkTime(!st.video_ink_time))),
-                        toggle(tr("Beim Schreiben anhalten"), Some(tr("Das Video hält an, solange der Stift schreibt, und läuft kurz danach weiter")), st.video_pause_writing, msg(Msg::VideoPauseWriting(!st.video_pause_writing))),
-                        container(text(tr("Danach ein Stück zurück")).size(13).color(p().muted)).padding(Padding { top: 6.0, left: 16.0, ..Padding::ZERO }),
-                        choices(vec![(tr("Nicht"), st.video_back == 0, msg(Msg::VideoBack(0))), (tr("2 Sekunden"), st.video_back == 2, msg(Msg::VideoBack(2))), (tr("5 Sekunden"), st.video_back == 5, msg(Msg::VideoBack(5)))]),
-                    ],
-                ),
-            );
-            // pkg2 D: videos for offline use (ytdlp/)
-            out.extend(crate::ytdlp::settings_cards(app));
-        }
-        // Geräte: the lists with the own devices, Schnellzugriff.
-        4 => out.extend(t),
-        _ => {
-            out.extend(vec![
-                card(tr("Suchmaschine"), Some(tr("Womit die Adressleiste sucht, was keine Adresse ist")), engines),
-                card(tr("Startseite"), Some(tr("Was „+ → Browser“ und ein neuer Tab zeigen")), home),
-                card(
-                    tr("Links aus Notizen und PDFs"),
-                    Some(tr("Eine Webseite (oder Seite des Notizbuchs), auf die ein Link zeigt: im Splitscreen daneben oder im Browser des Systems (Seiten: die Ansicht springt hin)")),
-                    choices(vec![(tr("Daneben in n0te"), st.links_beside, Message::LinksBeside(true)), (tr("Im Browser des Systems"), !st.links_beside, Message::LinksBeside(false))]),
-                ),
-                card(
-                    tr("Webseiten"),
-                    None,
-                    column![
-                        desktop,
-                        toggle(tr("Webseiten dunkel"), Some(dark_note), st.web_dark, msg(Msg::WebDark(!st.web_dark))),
-                        toggle(tr("Tabs wiederherstellen"), Some(tr("„+ → Browser“ öffnet die Tabs von zuletzt")), st.web_restore, msg(Msg::WebRestore(!st.web_restore))),
-                        toggle(tr("Gäste dürfen tippen"), Some(tr("So beginnt das Teilen einer Seite: Gäste mit Schreibrecht tippen in Felder der Seite")), st.web_guests_type, msg(Msg::WebGuestsType(!st.web_guests_type))),
-                    ],
-                ),
-            ]);
-            out.extend(downloads);
-        }
-    }
-    out
-}
-
-// pkg2 T: the lists with the own devices, Schnellzugriff, downloads, passwords.
-fn pkg2t_cards(app: &App) -> Vec<Element<'_, Message>> {
-    let st = &app.settings;
-    let sync = column![
-        toggle(tr("Lesezeichen abgleichen"), Some(tr("Auch Schnellzugriff und die Tabs der Notizbücher")), st.web_sync_marks, msg(Msg::WebSyncMarks(!st.web_sync_marks))),
-        toggle(tr("Verlauf abgleichen"), Some(tr("Seiten aus privaten Tabs nie")), st.web_sync_history, msg(Msg::WebSyncHistory(!st.web_sync_history))),
-    ];
-    let mut tiles = column![].spacing(2);
-    if st.web_quick.is_empty() {
-        tiles = tiles.push(container(text(tr("Noch keine: ⋮ → „Zum Schnellzugriff …“ auf einer Seite")).size(13).color(p().muted)).padding([8, 16]));
-    }
-    for q in &st.web_quick {
-        let scope = match &q.scope {
-            n0te_core::quick::Scope::Everywhere => tr("Überall").to_string(),
-            n0te_core::quick::Scope::Folder(f) => trf("Ordner „{}“", &[&f]),
-            n0te_core::quick::Scope::Notebook(_) => trf("Notizbuch „{}“", &[&if q.label.is_empty() { tr("Notizbuch").to_string() } else { q.label.clone() }]),
-        };
-        let words = column![text(q.title.clone()).size(15).color(p().text), text(format!("{} · {scope}", n0te_core::webshare::shown(&q.url))).size(12).color(p().muted)].spacing(2).width(Length::Fill);
-        let x = button(container(ui::glyph(ui::Glyph::Close, p().muted, 12.0)).center(28)).padding(0).width(28).height(28).on_press(msg(Msg::WebUnpin(q.key()))).style(ui::item_style(false));
-        tiles = tiles.push(container(row![words, x].spacing(8).align_y(Alignment::Center)).padding([6, 16]));
-    }
-    let dl = crate::app::shown_path(&crate::web::files::downloads_dir());
-    vec![
-        card(tr("Mit deinen Geräten"), Some(tr("Direkt zwischen deinen gekoppelten Geräten über n0te-sync, ohne Server und nie mit Gästen")), sync),
-        card(tr("Schnellzugriff"), Some(tr("Seiten als Kacheln im neuen Tab: überall, nur in einem Ordner oder nur in einem Notizbuch")), tiles),
-        card(tr("Downloads und Passwörter"), None, column![
-            container(text(trf("Dateien von Webseiten kommen nach {}; ⋮ → Downloads zeigt sie", &[&dl])).size(13).color(p().muted)).padding([6, 16]),
-            container(text(tr("Passwörter: n0te speichert keine. Kopiere sie aus deinem Passwort-Manager und füge sie mit Strg+V in das Feld ein (auf dem Android-Tablet füllt der Passwort-Manager Felder selbst aus).")).size(13).color(p().muted)).padding([6, 16]),
-        ].spacing(4)),
-    ]
-}
-
-/// Einstellungen › Browser › Markieren (pkg2 K): the marker snaps to text, marks are kept.
-fn marks_card(app: &App) -> Element<'_, Message> {
-    let st = &app.settings;
-    let col = column![
-        toggle(tr("Marker rastet auf Text ein"), Some(tr("Über Text markiert der Marker sauber die Wörter, die er überstreicht")), st.web_mark_snap, msg(Msg::WebMarkSnap(!st.web_mark_snap))),
-        toggle(tr("Markierungen merken"), Some(tr("Die Markierungen einer Seite kommen wieder, wenn du sie im selben Notizbuch wieder öffnest (auf diesem Gerät)")), st.web_mark_keep, msg(Msg::WebMarkKeep(!st.web_mark_keep))),
-        button(text(tr("Alle gemerkten Markierungen löschen")).size(15).color(p().text)).padding([11, 16]).width(Length::Fill).on_press(msg(Msg::WebClear(Some(WebClear::Marks)))).style(ui::item_style(false)),
-    ];
-    card(tr("Markieren"), None, col)
-}
-
-/// Einstellungen › Browser › Werbung & Cookie-Banner (pkg2 K): the blocker's switches, the
-/// lists it has, the sites it is off on.
-fn blocker_card(app: &App) -> Element<'_, Message> {
-    let st = &app.settings;
-    let lists = crate::web::block::active().map(|a| a.blocker.lists.clone()).unwrap_or_default();
-    let have = if lists.is_empty() { tr("Noch keine Liste geladen: bis dahin eine kleine eigene. Geladen wird, sobald eine Webseite offen ist.").to_string() } else { trf("Geladen: {}", &[&lists.join(", ")]) };
-    let mut col = column![
-        toggle(tr("Werbung und Tracker blockieren"), Some(tr("EasyList, EasyList Germany und EasyPrivacy, von easylist.to")), st.web_block_ads, msg(Msg::WebBlockAds(!st.web_block_ads))),
-        toggle(tr("Cookie-Banner ausblenden"), Some(tr("EasyList Cookie, von secure.fanboy.co.nz: Einwilligungsfenster verschwinden, die Seite scrollt wieder")), st.web_block_cookies, msg(Msg::WebBlockCookies(!st.web_block_cookies))),
-        container(text(have).size(12).color(p().muted)).padding([2, 16]),
-    ];
-    if !st.web_block_off.is_empty() {
-        col = col.push(
-            button(row![text(trf("Aus auf {} Seiten", &[&st.web_block_off.len()])).size(15).color(p().text).width(Length::Fill), text(tr("Alle wieder blockieren")).size(12).color(p().accent)].align_y(Alignment::Center))
-                .padding([11, 16])
-                .width(Length::Fill)
-                .on_press(msg(Msg::WebBlockEverywhere))
-                .style(ui::item_style(false)),
-        );
-    }
-    card(tr("Werbung & Cookie-Banner"), Some(tr("Die Filterlisten lädt jedes Gerät selbst von ihren Autoren und erneuert sie wöchentlich, kein n0te-Server. Werbung in Videos (YouTube) bleibt oft.")), col)
-}
-
 /// "Verlauf löschen?" / "Cookies & Anmeldungen löschen?" before it goes.
 fn web_clear_dialog<'a>(what: WebClear) -> Element<'a, Message> {
     let (title, body) = match what {
@@ -938,116 +1900,10 @@ fn web_clear_dialog<'a>(what: WebClear) -> Element<'a, Message> {
         column![
             heading(title, 22.0),
             text(body).size(14).line_height(LineHeight::Absolute(20.0.into())).color(p().muted),
-            foot(ui::btn(tr("Abbrechen"), Kind::Quiet).on_press(msg(Msg::WebClear(None))).into(), vec![container(ui::btn(tr("Löschen"), Kind::Danger).on_press(msg(Msg::WebCleared(what)))).id(iced::widget::Id::new("n0te-settings-web-clear-ok")).into()]),
+            foot(ui::btn(tr("Abbrechen"), BtnKind::Quiet).on_press(msg(Msg::WebClear(None))).into(), vec![container(ui::btn(tr("Löschen"), BtnKind::Danger).on_press(msg(Msg::WebCleared(what)))).id(iced::widget::Id::new("n0te-settings-web-clear-ok")).into()]),
         ]
         .spacing(12),
     )
-}
-
-fn language_name(v: &str) -> &'static str {
-    match v {
-        "de" => tr("Deutsch"),
-        "en" => tr("English"),
-        _ => tr("Automatisch"),
-    }
-}
-
-/// SETTINGS › Laptop / Tablet (SyncCard): the paired devices, pairing (a code to show as a QR
-/// code, or one from the other device typed, pasted or read with the camera).
-fn devices(app: &App) -> Element<'_, Message> {
-    let mut col = column![].spacing(8);
-    if app.sync.is_none() {
-        col = col.push(text(crate::live::service_hint()).size(13).color(p().accent));
-        return container(col).padding([4, 16]).into();
-    }
-    let laptop = crate::mode() == crate::Mode::Laptop;
-    if app.devices.is_empty() {
-        col = col.push(text(if laptop { tr("Noch kein Tablet gekoppelt. Hier „Tablet koppeln“, dann auf dem Tablet: n0te → Einstellungen → Laptop → QR scannen.") } else { tr("Noch kein Gerät gekoppelt.") }).size(13).color(p().muted));
-    }
-    for d in &app.devices {
-        col = col.push(
-            row![
-                text(if d.online { "●" } else { "○" }).size(14).color(if d.online { p().accent } else { p().muted }).width(22),
-                text(d.name.clone()).size(14).color(p().text),
-                Space::new().width(6),
-                text(if d.online { tr("verbunden") } else { tr("nicht erreichbar") }).size(12).color(p().muted),
-            ]
-            .align_y(Alignment::Center),
-        );
-    }
-    let pair_label = if laptop { tr("Tablet koppeln") } else { tr("Gerät koppeln (Code zeigen)") };
-    let mut buttons = row![].spacing(8).align_y(Alignment::Center);
-    if app.pair_code.is_none() {
-        buttons = buttons.push(ui::btn(pair_label, Kind::Primary).on_press(Message::PairStart));
-    }
-    if crate::webcam::supported() {
-        buttons = buttons.push(ui::btn(tr("Mit der Kamera scannen"), Kind::Secondary).on_press(Message::Scan(crate::webcam::Msg::Open(crate::webcam::Purpose::Pair))));
-    }
-    col = col.push(buttons);
-    if let Some(code) = &app.pair_code {
-        // The QR code: the tablet scans it (n0te → Einstellungen → Laptop → QR scannen).
-        if let Some(data) = &app.pair_qr {
-            col = col.push(
-                row![
-                    qr(data, 4.0),
-                    column![
-                        text(tr("Am Tablet scannen")).font(theme::title_font()).size(15).color(p().text),
-                        text(tr("n0te → Einstellungen → Laptop → QR scannen. Dafür braucht es kein n0bridge. Der Code gilt 15 Minuten und nur einmal.")).size(12).color(p().muted),
-                    ]
-                    .spacing(4)
-                    .width(Length::Fill),
-                ]
-                .spacing(16)
-                .align_y(Alignment::Center),
-            );
-        }
-        col = col.push(text_input("", code).size(13).font(theme::MONO).padding([12, 14]).style(theme::field));
-        let mut actions = row![ui::btn(tr("Kopieren"), Kind::Secondary).on_press(Message::CopyText(code.clone()))].spacing(8);
-        // With n0bridge on both devices the code can go straight to the tablet's clipboard.
-        if crate::app::n0bridge_installed() {
-            actions = actions.push(ui::btn(tr("An Tablet schicken (n0bridge)"), Kind::Quiet).on_press(Message::PairToTablet));
-        }
-        col = col.push(actions);
-    }
-    // The other way round: a code (or n0te-pair: link) another device shows, typed or pasted
-    // here — n0te Tablet on Windows pairs with a laptop like this.
-    col = col.push(
-        row![
-            text_input(tr("oder Code hier einfügen (n0te-pair:…)"), &app.pair_enter).on_input(Message::PairEnter).on_submit(Message::PairAccept).padding([12, 14]).size(15).font(theme::MONO).style(theme::field),
-            ui::btn(tr("Koppeln"), Kind::Secondary).on_press_maybe((!app.pair_enter.trim().is_empty()).then_some(Message::PairAccept)),
-        ]
-        .spacing(8)
-        .align_y(Alignment::Center),
-    );
-    container(col).padding([4, 16]).into()
-}
-
-/// A QR code that scanners read in every design: black cells on white with a white quiet zone.
-fn qr(data: &iced::widget::qr_code::Data, cell: f32) -> Element<'_, Message> {
-    let code = iced::widget::qr_code(data).cell_size(cell).style(|_| iced::widget::qr_code::Style { cell: Color::BLACK, background: Color::WHITE });
-    container(code).padding(4.0 * cell).style(|_| container::Style { background: Some(Color::WHITE.into()), ..Default::default() }).into()
-}
-
-/// SETTINGS › Papier: paper and spacing, and the format, for new notebooks.
-fn paper(app: &App) -> Vec<Element<'_, Message>> {
-    let st = &app.settings;
-    let kinds = [(Background::Blank, tr("Leer")), (Background::Lines, tr("Linien")), (Background::Grid, tr("Kästchen")), (Background::Dots, trc("paper", "Punkte")), (Background::Cornell, "Cornell")];
-    let mut col = column![choices(kinds.into_iter().map(|(b, l)| (l, st.paper == b, msg(Msg::Paper(b)))).collect())];
-    // Only the spacing of the paper chosen above.
-    let what = match st.paper {
-        Background::Grid => Some(tr("Kästchengröße")),
-        Background::Dots => Some(tr("Punktabstand")),
-        Background::Lines | Background::Cornell => Some(tr("Linienabstand")),
-        _ => None,
-    };
-    if let Some(what) = what {
-        let spacing = st.spacing_for(st.paper);
-        col = col.push(slider_row(what, spacing, 8.0..=40.0, mm(spacing, 1), None, |v| msg(Msg::Spacing(v))));
-    }
-    vec![
-        card(tr("Papier"), Some(tr("Für neue Notizbücher; ein Notizbuch behält sein Papier für neue Seiten")), col),
-        card(tr("Format"), Some(tr("Für neue Notizbücher; jede Seite lässt sich später drehen oder ändern: auf die Seitenzahl klicken")), container(format_picker(app)).padding([8, 16])),
-    ]
 }
 
 /// A page size for new notebooks (FormatPicker): upright or landscape with a little page drawn
@@ -1086,7 +1942,7 @@ fn format_picker(app: &App) -> Element<'_, Message> {
         fn field<'a>(label: &str, value: &str, on: fn(String) -> Message) -> Element<'a, Message> {
             column![caption(label), text_input("mm", value).on_input(on).padding([12, 14]).size(15).style(theme::field)].spacing(6).width(110).into()
         }
-        col = col.push(row![field(tr("Breite (mm)"), tw, Message::SizeWidth), field(tr("Höhe (mm)"), th, Message::SizeHeight), ui::btn(tr("Übernehmen"), Kind::Secondary).on_press_maybe(apply)].spacing(8).align_y(Alignment::End));
+        col = col.push(row![field(tr("Breite (mm)"), tw, Message::SizeWidth), field(tr("Höhe (mm)"), th, Message::SizeHeight), ui::btn(tr("Übernehmen"), BtnKind::Secondary).on_press_maybe(apply)].spacing(8).align_y(Alignment::End));
         if !ok {
             col = col.push(note(tr("Jede Seite zwischen 25 mm und 5 m")));
         }
@@ -1115,99 +1971,6 @@ fn orientation<'a>(landscape: bool, on: bool, m: Option<Message>) -> Element<'a,
             b
         })
         .into()
-}
-
-fn mix(base: Color, top: Color) -> Color {
-    let a = top.a;
-    Color { r: base.r * (1.0 - a) + top.r * a, g: base.g * (1.0 - a) + top.g * a, b: base.b * (1.0 - a) + top.b * a, a: base.a.max(a) }
-}
-
-/// SETTINGS › Updates (Windows, Linux): on by themselves or not, a look now, the ready version to
-/// install, what the last look found.
-fn updates(app: &App) -> Element<'_, Message> {
-    use crate::updater::{Status, VERSION};
-    let state = match &app.update {
-        Status::Idle => trf("Version {}", &[&VERSION]),
-        Status::Checking => tr("Sucht nach Updates …").to_string(),
-        Status::UpToDate => trf("Version {}: aktuell", &[&VERSION]),
-        Status::Ready(v) => trf("n0te {} ist bereit: installiert sich beim nächsten Start", &[v]),
-        Status::Available(v, _) if cfg!(target_os = "linux") => trf("n0te {} ist da: das neue Paket von der Release-Seite installieren", &[v]),
-        Status::Available(v, _) => trf("n0te {} ist da (tragbare Version: bitte neu herunterladen)", &[v]),
-        Status::Failed(e) => trf("Update-Suche ging nicht: {}", &[e]),
-    };
-    let failed = matches!(app.update, Status::Failed(_));
-    let auto = button(row![text(tr("Automatisch aktualisieren")).size(15).color(p().text).width(Length::Fill), ui::switch(app.settings.auto_update)].align_y(Alignment::Center))
-        .padding(0)
-        .width(Length::Fill)
-        .on_press(Message::AutoUpdate(!app.settings.auto_update))
-        .style(ui::item_style(false));
-    let mut actions = row![ui::btn(tr("Jetzt nach Updates suchen"), Kind::Secondary).on_press_maybe((app.update != Status::Checking).then_some(Message::CheckUpdate))].spacing(12).align_y(Alignment::Center);
-    if let Status::Ready(v) = &app.update {
-        actions = actions.push(ui::btn(&trf("Version {} installieren", &[v]), Kind::Primary).on_press(Message::UpdateNow));
-    }
-
-    card(
-        tr("Updates"),
-        Some(tr("Neue Versionen laden sich von GitHub und installieren sich beim nächsten Start.")),
-        container({
-            let mut c = column![auto, actions, text(state).size(13).font(theme::meta_font()).color(if failed { p().accent } else { p().muted })].spacing(14);
-            // What the update found brings (every version it skips too).
-            if matches!(app.update, Status::Ready(_) | Status::Available(..)) && !crate::updater::notes().is_empty() {
-                c = c.push(column![theme::caption(tr("Was ist neu")), crate::library::update_notes()].spacing(8));
-            }
-            c
-        })
-        .padding([10, 16]),
-    )
-}
-
-/// SETTINGS › Diagnose: the last crash's report (copy, report), and where n0te keeps its files.
-fn diagnose(app: &App) -> Vec<Element<'_, Message>> {
-    let mut crash = column![].spacing(10);
-    match &app.crash {
-        Some(report) => {
-            crash = crash.push(text(tr("n0te ist beim letzten Mal abgestürzt")).size(15).color(p().text));
-            crash = crash.push(text(trf("Fehler: {}", &[&crate::crash::summary(report)])).size(12).font(theme::meta_font()).color(p().muted));
-            crash = crash.push(row![ui::btn(tr("Auf GitHub melden"), Kind::Primary).on_press(Message::CrashReport), ui::btn(tr("Bericht kopieren"), Kind::Secondary).on_press(Message::CrashCopy)].spacing(8));
-        }
-        None => crash = crash.push(text(tr("Kein neuer Absturz seit dem letzten Start.")).size(13).color(p().muted)),
-    }
-    crash = crash.push(ui::btn(tr("Ordner öffnen"), Kind::Quiet).on_press(Message::OpenPath(crate::crash::dir())));
-    fn place<'a>(label: &str, path: std::path::PathBuf) -> Element<'a, Message> {
-        let shown = crate::app::shown_path(&path);
-        column![
-            caption(label),
-            row![text(shown).size(12).font(theme::MONO).color(p().text).width(Length::Fill), ui::btn(tr("Öffnen"), Kind::Quiet).on_press(Message::OpenPath(path))].spacing(8).align_y(Alignment::Center),
-        ]
-        .spacing(2)
-        .into()
-    }
-    let settings_dir = crate::settings::path().parent().map(std::path::Path::to_path_buf).unwrap_or_default();
-    let files = column![
-        place(tr("Bibliothek"), app.root.clone()),
-        place(tr("Einstellungen"), settings_dir),
-        place(tr("Designs"), app.designs_dir.clone()),
-        text(format!("{} {} · {} {} · {}", crate::app_name(), crate::updater::VERSION, std::env::consts::OS, std::env::consts::ARCH, trf("Gespeichert in {}", &[&crate::settings::path().display()]))).size(12).font(theme::MONO).color(p().muted),
-    ]
-    .spacing(10);
-    vec![
-        card(tr("Absturzberichte"), Some(tr("Stürzt n0te ab, schreibt es einen Bericht ohne Notizen. Er hilft beim Beheben.")), container(crash).padding([10, 16])),
-        card(tr("Dateien"), Some(tr("Wo n0te Notizbücher, Einstellungen und Designs ablegt.")), container(files).padding([10, 16])),
-    ]
-}
-
-/// SETTINGS › Über n0te: the wordmark and version, the fonts.
-fn about<'a>() -> Element<'a, Message> {
-    let version = if crate::app_name() == "n0te" { trf("Version {}", &[&crate::updater::VERSION]) } else { format!("{} · {}", crate::app_name(), trf("Version {}", &[&crate::updater::VERSION])) };
-    let mark = row![text("n0te").font(theme::DOT).size(28).color(p().text), container(dot(6.0, p().accent)).padding(Padding { top: 4.0, ..Padding::ZERO })].spacing(3).align_y(Alignment::Start);
-    card(
-        tr("Über n0te"),
-        None,
-        column![
-            row![mark, text(version).size(13).font(theme::meta_font()).color(p().muted)].spacing(16).align_y(Alignment::Center).padding([10, 16]),
-            container(note(tr("Schriften: Space Grotesk, Space Mono, Doto, Noto Serif (SIL Open Font License)."))).padding([4, 16]),
-        ],
-    )
 }
 
 // --- Neuigkeiten ---------------------------------------------------------------------------------
@@ -1347,28 +2110,28 @@ fn news<'a>() -> Vec<Element<'a, Message>> {
 
 // --- Design (DesignPicker.kt) ---------------------------------------------------------------------
 
-/// SETTINGS › Design: the classics, the special ones, your own (copy, delete), the decorations,
-/// and making your own design with an AI.
+/// Einstellungen › Design: the classics, the special ones, your own (copy, delete). The
+/// decorations are rows of their own, making your own design a piece of its own ([`own_design`]).
 fn designs(app: &App) -> Element<'_, Message> {
+    let _ = app;
     let classics = theme::classics().min(theme::builtins().len());
     let mut col = column![group(tr("Klassisch"), theme::builtins()[..classics].iter().map(|t| style_card(*t, false, true, false)).collect()), group(tr("Besonders"), theme::builtins()[classics..].iter().map(|t| style_card(*t, false, true, false)).collect())].spacing(20);
     let imported = theme::imported();
     if !imported.is_empty() {
         col = col.push(group(tr("Eigene"), imported.into_iter().map(|t| style_card(t, false, true, true)).collect()));
     }
-    let mut decor = column![toggle(tr("Dekorationen"), Some(tr("Schnee, Lichter, Sterne … mancher Designs hinter der Bibliothek")), app.settings.decor, Message::DecorShow(!app.settings.decor))];
-    if app.settings.decor {
-        decor = decor.push(toggle(tr("Dekorationen bewegen sich"), Some(tr("Aus: sie stehen still (spart etwas Akku)")), app.settings.decor_motion, Message::DecorMotion(!app.settings.decor_motion)));
-    }
-    col = col.push(container(decor).padding([8, 0]).max_width(820).width(Length::Fill).style(theme::group));
+    col.into()
+}
+
+/// "Eigenes Design": an AI writes it, from the clipboard or a file dragged in.
+fn own_design<'a>() -> Element<'a, Message> {
     let own = column![
         text(tr("Eigenes Design")).font(theme::title_font()).size(17).color(p().text),
         text(tr("Beschreib einer KI (ChatGPT, Claude, Gemini …), wie n0te aussehen soll. Sie schreibt eine kleine Design-Datei, die du hier einfügst oder ins Fenster ziehst. Funktioniert auch auf dem Tablet.")).size(13).line_height(LineHeight::Absolute(18.0.into())).color(p().muted),
-        row![ui::btn(tr("Mit KI gestalten"), Kind::Primary).on_press(msg(Msg::Ai(true))), ui::btn(tr("Aus Zwischenablage"), Kind::Secondary).on_press(Message::DesignPaste)].spacing(8),
+        row![ui::btn(tr("Mit KI gestalten"), BtnKind::Primary).on_press(msg(Msg::Ai(true))), ui::btn(tr("Aus Zwischenablage"), BtnKind::Secondary).on_press(Message::DesignPaste)].spacing(8),
     ]
     .spacing(10);
-    col = col.push(container(own).padding(18).max_width(820).width(Length::Fill).style(theme::group));
-    col.into()
+    container(own).padding(18).width(Length::Fill).style(rows::card_style).into()
 }
 
 /// A caption, then its designs three to a row.
@@ -1594,7 +2357,7 @@ fn foot<'a>(left: Element<'a, Message>, right: Vec<Element<'a, Message>>) -> Ele
 /// "Mit KI gestalten": copy the instructions, ask an AI, paste its answer.
 fn ai_dialog<'a>() -> Element<'a, Message> {
     let steps = column![
-        step(1, tr("Kopiere die Anleitung für die KI. Sie erklärt das Format und enthält ein Beispiel."), Some(ui::btn(tr("Anleitung kopieren"), Kind::Secondary).on_press(Message::DesignPrompt).into())),
+        step(1, tr("Kopiere die Anleitung für die KI. Sie erklärt das Format und enthält ein Beispiel."), Some(ui::btn(tr("Anleitung kopieren"), BtnKind::Secondary).on_press(Message::DesignPrompt).into())),
         step(2, tr("Füge sie in einen KI-Chat ein und schreib in die Zeile „Mein Wunsch“, wie n0te aussehen soll: „gemütlich wie eine Bibliothek bei Nacht“, „meine Schulfarben Blau und Gold“ …"), None),
         step(3, tr("Kopiere die Antwort der KI und füge sie hier ein (oder zieh ihre Datei ins Fenster). Passt etwas noch nicht, zeigt n0te, was die KI ändern soll."), None),
     ]
@@ -1605,7 +2368,7 @@ fn ai_dialog<'a>() -> Element<'a, Message> {
             caption(tr("Eigenes Design")),
             heading(tr("Mit KI gestalten"), 24.0),
             scrollable(steps).height(Length::Shrink),
-            foot(ui::btn(tr("Schließen"), Kind::Quiet).on_press(msg(Msg::Ai(false))).into(), vec![ui::btn(tr("Antwort einfügen"), Kind::Primary).on_press(msg(Msg::AiPaste)).into()]),
+            foot(ui::btn(tr("Schließen"), BtnKind::Quiet).on_press(msg(Msg::Ai(false))).into(), vec![ui::btn(tr("Antwort einfügen"), BtnKind::Primary).on_press(msg(Msg::AiPaste)).into()]),
         ]
         .spacing(14),
     )
@@ -1627,8 +2390,8 @@ fn read_dialog(read: &DesignRead) -> Element<'_, Message> {
                 caption(tr("Neues Design")),
                 scrollable(list).height(Length::Shrink),
                 foot(
-                    ui::btn(tr("Abbrechen"), Kind::Quiet).on_press(Message::DesignDiscard).into(),
-                    vec![ui::btn(tr("Nur speichern"), Kind::Secondary).on_press(Message::DesignSave(false)).into(), ui::btn(tr("Übernehmen"), Kind::Primary).on_press(Message::DesignSave(true)).into()],
+                    ui::btn(tr("Abbrechen"), BtnKind::Quiet).on_press(Message::DesignDiscard).into(),
+                    vec![ui::btn(tr("Nur speichern"), BtnKind::Secondary).on_press(Message::DesignSave(false)).into(), ui::btn(tr("Übernehmen"), BtnKind::Primary).on_press(Message::DesignSave(true)).into()],
                 ),
             ]
             .spacing(12)
@@ -1643,7 +2406,7 @@ fn read_dialog(read: &DesignRead) -> Element<'_, Message> {
                 caption(tr("Import")),
                 heading(tr("Das Design passt noch nicht"), 24.0),
                 scrollable(list).height(Length::Shrink),
-                foot(ui::btn(tr("Schließen"), Kind::Quiet).on_press(Message::DesignDiscard).into(), vec![ui::btn(tr("Fehler kopieren"), Kind::Primary).on_press(Message::CopyText(report)).into()]),
+                foot(ui::btn(tr("Schließen"), BtnKind::Quiet).on_press(Message::DesignDiscard).into(), vec![ui::btn(tr("Fehler kopieren"), BtnKind::Primary).on_press(Message::CopyText(report)).into()]),
             ]
             .spacing(12)
         }
@@ -1658,7 +2421,7 @@ fn confirm_delete<'a>(t: &'static Palette) -> Element<'a, Message> {
         column![
             heading(&trf("„{}“ löschen?", &[&t.title()]), 22.0),
             text(tr("Das Design verschwindet von diesem Gerät. Die Datei, aus der es kam, bleibt.")).size(14).line_height(LineHeight::Absolute(20.0.into())).color(p().muted),
-            foot(ui::btn(tr("Abbrechen"), Kind::Quiet).on_press(Message::DesignDelete(None)).into(), vec![ui::btn(tr("Löschen"), Kind::Danger).on_press(Message::DesignDeleteConfirmed(t.id.clone())).into()]),
+            foot(ui::btn(tr("Abbrechen"), BtnKind::Quiet).on_press(Message::DesignDelete(None)).into(), vec![ui::btn(tr("Löschen"), BtnKind::Danger).on_press(Message::DesignDeleteConfirmed(t.id.clone())).into()]),
         ]
         .spacing(12),
     )
@@ -1673,7 +2436,7 @@ mod tests {
         let de = changes_de(CHANGELOG_DE);
         assert!(de.len() > 10, "the Android app's entries: {}", de.len());
         let first = &de[0];
-        assert!(first.version.split('.').count() == 3 && !first.date.is_empty() && !first.title.is_empty() && !first.items.is_empty(), "{first:?}");
+        assert!(first.version.split('.').count() >= 3 && !first.date.is_empty() && !first.title.is_empty() && !first.items.is_empty(), "{first:?}");
         assert!(de.iter().all(|c| !c.items.is_empty()), "every version lists its changes");
         let en = changes_en(CHANGELOG_EN);
         assert!(en.len() > 5, "CHANGELOG.md's versions: {}", en.len());
@@ -1703,11 +2466,17 @@ mod tests {
     }
 
     #[test]
-    fn the_sections_follow_the_program() {
+    fn the_areas_follow_the_program() {
         let all = sections();
-        assert_eq!(all.first(), Some(&Section::Design));
-        assert_eq!(all.last(), Some(&Section::About));
-        assert_eq!(all.contains(&Section::Updates), crate::updater::supported(), "updates only where the updater runs");
-        assert_eq!(Section::default(), Section::Design);
+        assert_eq!(all.first(), Some(&Area::Start));
+        assert_eq!(all.last(), Some(&Area::About));
+        assert!(all.contains(&Area::Browser) && all.contains(&Area::Pen), "the laptop has the laser pointer under Stift");
+        assert_eq!(Page::default().section, Area::Start);
+    }
+
+    #[test]
+    fn the_time_zone_is_whole_minutes_within_a_day() {
+        let off = utc_offset_min();
+        assert!((-14 * 60..=14 * 60).contains(&off), "{off}");
     }
 }

@@ -43,6 +43,9 @@ pub mod saver;
 pub mod search;
 pub mod settings;
 pub mod settings_ui;
+// 1.0 Einstellungen (pkg E): the seven kinds of rows; where each setting lives here.
+pub mod rows;
+pub mod settings_map;
 pub mod shared_page;
 pub mod shelf;
 pub mod slides;

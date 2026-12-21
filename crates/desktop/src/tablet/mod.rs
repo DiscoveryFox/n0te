@@ -1323,7 +1323,7 @@ impl App {
             }
             Msg::PenTestClear => {
                 if let Some(t) = &mut self.tablet.pen_test {
-                    t.trail.clear();
+                    t.clear();
                 }
             }
             Msg::Fountain(f) => {

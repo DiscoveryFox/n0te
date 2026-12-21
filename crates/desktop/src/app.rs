@@ -770,6 +770,9 @@ impl App {
 
     pub fn with_settings(root: impl AsRef<Path>, settings: Settings) -> Self {
         theme::set_theme(&settings.theme);
+        // 1.0 (pkg E): "Lesbarkeit zuerst", "Vorabversionen anbieten".
+        theme::set_plain(settings.plain_first);
+        crate::updater::set_prerelease(settings.update_pre);
         crate::settings::FORMULA_CENTER.store(settings.formula_center, std::sync::atomic::Ordering::Relaxed);
         crate::settings::WEB_SOURCES.store(settings.web_sources, std::sync::atomic::Ordering::Relaxed);
         crate::latex::use_installed_tex(settings.formula_tex);
@@ -2588,7 +2591,12 @@ impl App {
                 return self.run(it.cmd);
             }
             Message::ShowHelp(on) => self.show_help = on,
-            Message::ShowSettings(on) => self.show_settings = on,
+            Message::ShowSettings(on) => {
+                self.show_settings = on;
+                if on {
+                    return crate::settings_ui::opened(self);
+                }
+            }
             Message::SettingsUi(m) => return crate::settings_ui::update(self, m),
             Message::Laser(m) => crate::laser_ui::update(self, m),
             Message::Bar(m) => return crate::bar_editor::update(self, m),
@@ -3834,7 +3842,7 @@ impl App {
     }
 
     /// Draws the notebooks on screen anew (new theme: paper caches), keeping the cameras.
-    fn reopen(&mut self) {
+    pub(crate) fn reopen(&mut self) {
         let fresh: Vec<(PaneKey, Pages)> = match &self.screen {
             Screen::Notebook(s) => s.panes.iter().map(|o| (o.key, self.new_pages(&o.id, nl::layout(&o.rows, &o.nb.outline(true), self.settings.layout())))).collect(),
             Screen::Library => return,

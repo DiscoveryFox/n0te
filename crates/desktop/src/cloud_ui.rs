@@ -338,7 +338,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::DiagBannerClose => st.diag_banner = None,
         Msg::DiagOpen => {
             st.diag_banner = None;
-            return Task::batch([Task::done(Message::ShowSettings(true)), Task::done(Message::SettingsUi(crate::settings_ui::Msg::Section(crate::settings_ui::Section::Diagnose)))]);
+            return Task::batch([Task::done(Message::ShowSettings(true)), Task::done(Message::SettingsUi(crate::settings_ui::Msg::Goto("test_mode")))]);
         }
         Msg::DiagShare => {
             st.diag_banner = None;

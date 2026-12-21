@@ -142,10 +142,10 @@ fn every_design_draws_the_library_and_the_settings() {
     h.message(Message::SetTheme("nothing"));
 }
 
-/// The settings are a screen of their own, as on the tablet: the sections on the left, the open
-/// one on the right; the settings change what they say; back goes where they were opened from.
+/// The settings are a screen of their own, as on the tablet: the areas on the left, the open
+/// one in the middle; the settings change what they say; back goes where they were opened from.
 #[test]
-fn the_settings_are_a_screen_of_sections_and_back_goes_where_they_came_from() {
+fn the_settings_are_a_screen_of_areas_and_back_goes_where_they_came_from() {
     use n0te_core::notebook::Background;
     let _turn = THEME.lock().unwrap_or_else(|e| e.into_inner());
     let (mut h, _root, _nb) = blank_notebook("screen");
@@ -155,46 +155,51 @@ fn the_settings_are_a_screen_of_sections_and_back_goes_where_they_came_from() {
     h.frame();
     assert!(shows(&mut h, "Einstellungen"), "the heading");
     for s in n0te_desktop::settings_ui::sections() {
-        assert!(shows(&mut h, s.label()), "the list has {s:?}");
+        assert!(shows(&mut h, n0te_desktop::settings_ui::label(s)), "the list has {s:?}");
     }
-    assert!(shows(&mut h, "Klassisch") && shows(&mut h, "Besonders") && shows(&mut h, "Mit KI gestalten"), "Design opens first");
-    // A section from the list.
-    click(&mut h, "Papier");
-    assert_eq!(h.app.settings_page.section, Section::Paper);
-    assert!(shows(&mut h, "Für neue Notizbücher; ein Notizbuch behält sein Papier für neue Seiten") && !shows(&mut h, "Klassisch"));
-    click(&mut h, "Punkte");
+    assert!(shows(&mut h, "Oft gebraucht") && shows(&mut h, "Zuletzt geändert"), "the start page opens first");
+    // Design: the designs and making your own.
+    click(&mut h, "Design");
+    assert!(shows(&mut h, "Klassisch") && shows(&mut h, "Besonders") && shows(&mut h, "Mit KI gestalten") && shows(&mut h, "Lesbarkeit zuerst"));
+    // An area from the list.
+    click(&mut h, "Seiten & Papier");
+    assert_eq!(h.app.settings_page.section, Section::Pages);
+    assert!(shows(&mut h, "Neue Notizbücher") && !shows(&mut h, "Klassisch"));
+    h.message(Message::SettingsUi(Msg::Set("paper", "dots".into())));
+    h.frame();
     assert_eq!((h.app.settings.paper, h.app.new_paper), (Background::Dots, Background::Dots), "new notebooks start with dots");
     assert!(shows(&mut h, "Punktabstand"), "the spacing of the paper chosen");
+    h.message(Message::SettingsUi(Msg::Topic(Some("format"))));
+    h.frame();
     click(&mut h, "Quer");
     assert!(h.app.settings.new_w > h.app.settings.new_h, "new notebooks in landscape");
     click(&mut h, "Eigene …");
     assert!(h.app.size_text.is_some() && shows(&mut h, "Breite (mm)"), "a size of its own");
-    // The other sections: a switch, a slider's value, the language.
-    click(&mut h, "Text & Formeln");
-    assert!(h.app.size_text.is_none(), "the fields closed with the section");
+    // Another area: the fields close; a switch from its row's choices.
+    click(&mut h, "Erkennen");
+    assert!(h.app.size_text.is_none(), "the fields closed with the area");
     let centred = h.app.settings.formula_center;
     click(&mut h, "Formeln zentrieren");
-    assert_eq!(h.app.settings.formula_center, !centred, "the row switched it");
-    click(&mut h, "Seiten & Ansicht");
-    assert!(shows(&mut h, "Zwischen Seiten (unten)") && shows(&mut h, "Inhaltsverzeichnis von PDFs übernehmen"));
-    click(&mut h, "Sprache");
-    assert!(shows(&mut h, "Automatisch") && shows(&mut h, "English"));
-    click(&mut h, "Tablet");
-    assert!(shows(&mut h, "Sync direkt zwischen Tablet und Laptop, ohne Server und ohne n0bridge."));
-    click(&mut h, "Neuigkeiten");
-    let newest = &n0te_desktop::settings_ui::changes()[0];
-    assert!(shows(&mut h, &newest.title), "the newest version's title: {}", newest.title);
+    assert_eq!(h.app.settings_page.picked, Some("formula_center"), "the row picked: the right side says what it does");
+    click(&mut h, if centred { "Aus" } else { "An" });
+    assert_eq!(h.app.settings.formula_center, !centred, "switched from its choices");
     click(&mut h, "Über n0te");
+    assert!(shows(&mut h, "Sprache") && shows(&mut h, "Automatisch"));
     // On Windows the program's name comes first ("n0te Laptop · Version …").
     let version = format!("Version {}", n0te_desktop::updater::VERSION);
     let name = n0te_desktop::app_name();
     let line = if name == "n0te" { version } else { format!("{name} · {version}") };
     assert!(shows(&mut h, &line), "{line}");
-    // Esc: back to the notebook, which stayed open; the section is remembered.
+    click(&mut h, "Neuigkeiten");
+    let newest = &n0te_desktop::settings_ui::changes()[0];
+    assert!(shows(&mut h, &newest.title), "the newest version's title: {}", newest.title);
+    // Esc: out of the topic, then back to the notebook, which stayed open; the area is remembered.
+    escape(&mut h);
+    assert!(h.app.show_settings && h.app.settings_page.topic.is_none(), "Esc left the topic first");
     escape(&mut h);
     assert!(!h.app.show_settings && matches!(h.app.screen, Screen::Notebook(_)), "back in the notebook");
     h.message(Message::ShowSettings(true));
-    assert_eq!(h.app.settings_page.section, Section::About, "the section stays, as on the tablet");
+    assert_eq!(h.app.settings_page.section, Section::About, "the area stays, as on the tablet");
     // From the library, the back arrow leads back there.
     h.message(Message::SettingsUi(Msg::Close));
     h.message(Message::Back);

@@ -174,6 +174,15 @@ pub struct Settings {
     pub video_back: u8,
     /// Strokes written while a video runs remember its time ("Schrift läuft mit dem Video").
     pub video_ink_time: bool,
+    // 1.0 Einstellungen (pkg E)
+    /// "Lesbarkeit zuerst": n0te's words and readable faces in every design.
+    pub plain_first: bool,
+    /// "Vorabversionen anbieten": the updater offers GitHub pre-releases too.
+    pub update_pre: bool,
+    /// The pen's name ("Dieser Stift"; "": "Mein Stift").
+    pub pen_name: String,
+    /// What was changed in the settings lately, and how often (core `settings_log`, JSON).
+    pub settings_log: String,
 }
 
 /// How far a jump zooms in unless set otherwise ([`Settings::jump_zoom`]).
@@ -285,6 +294,10 @@ impl Default for Settings {
             video_pause_writing: false,
             video_back: 2,
             video_ink_time: true,
+            plain_first: false,
+            update_pre: false,
+            pen_name: String::new(),
+            settings_log: String::new(),
         }
     }
 }
@@ -342,6 +355,10 @@ impl Settings {
                 "beside_tab" => s.beside_tab = crate::beside::Tab::from_key(v).key().into(),
                 "language" => s.language = if matches!(v, "de" | "en") { v.to_string() } else { "auto".into() },
                 "auto_update" => s.auto_update = v != "0",
+                "plain_first" => s.plain_first = v == "1",
+                "update_pre" => s.update_pre = v == "1",
+                "pen_name" => s.pen_name = v.to_string(),
+                "settings_log" => s.settings_log = v.to_string(),
                 "update_repo" if v.contains('/') => s.update_repo = v.trim().trim_start_matches("https://github.com/").trim_end_matches('/').to_string(),
                 "export_sides" => s.export_sides_at_end = v == "end",
                 "decor" => s.decor = v != "0",
@@ -490,6 +507,8 @@ impl Settings {
             + &format!("video_pause_writing={}\nvideo_back={}\nvideo_ink_time={}\n", u8::from(self.video_pause_writing), self.video_back, u8::from(self.video_ink_time))
             + &self.pkg2t_text()
             + &format!("beside_slot={}\nbeside_tab={}\n", self.beside_slot.min(1), self.beside_tab)
+            // 1.0 Einstellungen (pkg E): the log is JSON on one line.
+            + &format!("plain_first={}\nupdate_pre={}\npen_name={}\nsettings_log={}\n", u8::from(self.plain_first), u8::from(self.update_pre), self.pen_name.replace(['\n', '\r'], " ").trim(), self.settings_log.replace(['\n', '\r'], ""))
     }
 
     /// pkg2 T's lines of the settings file (Schnellzugriff, notebook tabs, sync, downloads).

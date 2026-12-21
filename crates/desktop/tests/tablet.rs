@@ -1929,17 +1929,22 @@ fn the_settings_of_n0te_tablet_have_the_pen_and_the_laptop() {
     use n0te_desktop::settings_ui::{self, Msg as S, Section};
     let mut h = opened("settings");
     h.message(Message::ShowSettings(true));
-    h.message(Message::SettingsUi(S::Section(Section::Input)));
+    h.message(Message::SettingsUi(S::Section(Section::Pen)));
     h.frame();
-    assert_eq!(Section::Input.label(), "Stift & Eingabe");
-    assert_eq!(Section::Devices.label(), "Laptop", "n0te Tablet pairs with a laptop");
+    assert_eq!(settings_ui::label(Section::Pen), "Stift");
+    assert_eq!(settings_ui::label(Section::Devices), "Geräte & Freunde");
     assert!(settings_ui::sections().contains(&Section::Devices));
-    // Writing with a finger, from its row in the settings.
+    // Writing with a finger: its row, picked, offers An / Aus under it (the right side is the pen's).
     let row = h.find("Mit dem Finger schreiben").expect("the finger switch");
     let before = h.app.tablet.finger_draws;
     h.click(row.center());
-    assert_eq!(h.app.tablet.finger_draws, !before, "the row switched it");
-    assert!(h.find("Mitwandern beim Schreiben").is_some());
+    assert_eq!(h.app.settings_page.picked, Some("finger_draws"));
+    h.frame();
+    let choice = h.find(if before { "Aus" } else { "An" }).expect("its choices under the row");
+    h.click(choice.center());
+    assert_eq!(h.app.tablet.finger_draws, !before, "switched");
+    assert!(h.find("Seite wandert beim Schreiben mit").is_some());
+    assert!(h.find("Stifttaste 1").is_some() && h.find("Radierer-Ende").is_some() && h.find("Dieser Stift").is_some());
     h.message(Message::SettingsUi(S::Close));
     assert!(!h.app.show_settings && matches!(h.app.screen, Screen::Notebook(_)), "back in the notebook");
 }
@@ -2288,32 +2293,60 @@ fn button_2_and_the_eraser_end_do_what_they_are_set_to() {
 }
 
 #[test]
-fn the_pen_test_in_the_settings_shows_what_the_pen_reports() {
+fn the_pen_pane_in_the_settings_shows_what_the_pen_does() {
+    use n0te_desktop::settings_ui::{Msg as S, Section};
     let mut h = opened("pen-test");
     h.message(Message::ShowSettings(true));
-    h.message(Message::SettingsUi(n0te_desktop::settings_ui::Msg::Section(n0te_desktop::settings_ui::Section::Input)));
-    h.message(Message::Tablet(Msg::PenTest(true)));
+    h.message(Message::SettingsUi(S::Section(Section::Pen)));
     h.frame();
     h.events(&[]);
-    let pad = h.bounds_of(n0te_desktop::tablet::pentest::pad_id()).expect("the pad shows");
-    let test = h.app.tablet.pen_test.as_ref().expect("on");
+    let pad = h.bounds_of(n0te_desktop::tablet::pentest::pad_id()).expect("the page shows on the right");
+    let test = h.app.tablet.pen_test.as_ref().expect("the pane takes the pen");
     assert!(test.bounds.is_some(), "it said where it is");
-    assert_eq!(h.app.ink_areas(), vec![test.bounds.unwrap()], "the pen writes on the pad only");
-    // A stroke with button 1 held: drawn on the pad (not on a page), the button shown.
+    assert_eq!(h.app.ink_areas(), vec![test.bounds.unwrap()], "the pen writes on its page only");
+    assert_eq!(test.doing(&h.app.tablet).0, n0te_core::pen_picture::Doing::Waiting, "halte ihn hierher");
+    // Button 1 marks (set here): a stroke with it held is marked on the page, its row lights up.
+    h.message(Message::SettingsUi(S::Set("pen_button", "mark".into())));
+    assert_eq!(h.app.tablet.barrel, "mark");
     let c = pad.center();
     let s = |x: f32, p: f32| Sample { x: c.x + x, y: c.y, pressure: p, tilt: (20.0, -10.0), t_ms: 0 };
     let ev = |phase, samples| Message::Pen(PenEvent { phase, samples, eraser: false, barrel: true, button2: false, real: true });
     h.message(ev(Phase::Down, vec![s(0.0, 0.3)]));
     h.message(ev(Phase::Move, vec![s(10.0, 0.5), s(20.0, 0.8)]));
-    h.message(ev(Phase::Up, vec![s(20.0, 0.0)]));
     let test = h.app.tablet.pen_test.as_ref().unwrap();
     assert_eq!(test.trail.len(), 2);
-    assert!(test.last.as_ref().is_some_and(|e| e.barrel));
+    assert!(test.trail.iter().all(|g| g.mark), "marked");
+    assert_eq!(test.doing(&h.app.tablet).0, n0te_core::pen_picture::Doing::Input(1, "mark"));
     h.frame();
-    assert!(h.find("Stifttaste 1: radiert damit").is_some(), "what n0te does with it");
-    // Off again: no pad, no ink area.
-    h.message(Message::Tablet(Msg::PenTest(false)));
+    h.message(ev(Phase::Up, vec![s(20.0, 0.0)]));
+    // All readings: what n0te does with it.
+    h.message(Message::SettingsUi(S::Readings(true)));
+    h.frame();
+    assert!(h.find("Stifttaste 1: markiert damit").is_some(), "what n0te makes of it");
+    assert!(h.find("Werkzeug").is_some() && h.find("Messungen").is_some());
+    h.message(Message::SettingsUi(S::Readings(false)));
+    h.message(Message::Tablet(Msg::PenTestClear));
+    assert!(h.app.tablet.pen_test.as_ref().unwrap().trail.is_empty(), "Leeren");
+    // Another area: the pane lets the pen go.
+    h.message(Message::SettingsUi(S::Section(Section::View)));
     assert!(h.app.ink_areas().is_empty());
+    if let Ok(dir) = std::env::var("N0TE_SETTINGS_SHOTS") {
+        h.message(Message::SettingsUi(S::Section(Section::Pen)));
+        h.frame();
+        h.events(&[]);
+        let pad = h.bounds_of(n0te_desktop::tablet::pentest::pad_id()).expect("the page");
+        let c = pad.center();
+        let s = |x: f32, y: f32, p: f32| Sample { x: c.x - 100.0 + x, y: c.y - 60.0 + y, pressure: p, tilt: (0.0, 0.0), t_ms: 0 };
+        let ev = |phase, samples, barrel| Message::Pen(PenEvent { phase, samples, eraser: false, barrel, button2: false, real: true });
+        h.message(ev(Phase::Down, vec![s(0.0, 0.0, 0.3)], false));
+        h.message(ev(Phase::Move, (0..60).map(|i| s(i as f32 * 3.0, 20.0 * (i as f32 / 4.0).sin(), 0.2 + 0.6 * (i as f32 / 60.0))).collect(), false));
+        h.message(ev(Phase::Up, vec![s(180.0, 0.0, 0.0)], false));
+        h.message(ev(Phase::Down, vec![s(20.0, 80.0, 0.5)], true));
+        h.message(ev(Phase::Move, vec![s(30.0, 80.0, 0.5)], true));
+        h.screenshot(std::path::Path::new(&dir).join("pen-tablet.png"));
+        h.message(Message::SettingsUi(S::Readings(true)));
+        h.screenshot(std::path::Path::new(&dir).join("pen-readings.png"));
+    }
 }
 
 /// Presenting: the slide's sheet, its rectangle (page points) and where it lies on the screen.
@@ -2559,7 +2592,7 @@ fn the_bar_editor_opens_from_the_bar_and_reorders() {
 fn the_settings_have_the_bar_editor() {
     let mut h = opened("bar-settings");
     h.message(Message::ShowSettings(true));
-    h.message(Message::SettingsUi(n0te_desktop::settings_ui::Msg::Section(n0te_desktop::settings_ui::Section::Toolbar)));
+    h.message(Message::SettingsUi(n0te_desktop::settings_ui::Msg::Section(n0te_desktop::settings_ui::Section::Bar)));
     h.frame();
     // (Buttons and choices shout in the mono designs.)
     for label in ["Immer eine Leiste", "Zurücksetzen", "Lineal & Instrumente", "Favoriten-Stifte", "Unten"] {

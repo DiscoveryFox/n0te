@@ -173,31 +173,39 @@ fn the_settings_speak_english() {
     h.message(Message::ShowSettings(true));
     h.message(Message::SettingsUi(Msg::Section(Section::Design)));
     h.frame();
-    // The list of sections, and the designs.
-    assert_shows(&mut h, &["Settings", "Theme", "Tablet", "Input", "Pages & view", "Paper", "Text & formulas", "Language", "Diagnostics", "What's new", "About n0te"]);
-    assert_shows(&mut h, &["Colors, shapes and type. Exported PDFs stay white.", "Classic", "Special", "Light", "Ocean", "Forest", "Soft and calm: surfaces, not lines"]);
+    // The list of areas, and the designs.
+    assert_shows(&mut h, &["Settings", "Search", "Devices & friends", "Look", "Theme", "Bar", "Pen", "Fingers & gestures", "Recognition", "Pages & paper", "View", "About n0te"]);
+    assert_shows(&mut h, &["Classic", "Special", "Light", "Ocean", "Forest", "Soft and calm: surfaces, not lines", "Readability first"]);
     assert_hidden(&mut h, &["Einstellungen", "Klassisch", "Hell", "Ozean", "Sprache", "Neuigkeiten"]);
     let footer = format!("{} {} · {} {} · Saved in {}", n0te_desktop::app_name(), n0te_desktop::updater::VERSION, std::env::consts::OS, std::env::consts::ARCH, n0te_desktop::settings::path().display());
     let newest = format!("Version {} · {} · latest", n0te_desktop::settings_ui::changes()[0].version, n0te_desktop::settings_ui::changes()[0].date);
-    let sections: [(Section, Vec<&str>, Vec<&str>); 8] = [
-        (Section::Pages, vec!["Pages", "Spacing", "Between pages (below)", "To side pages (beside)", "Take over the table of contents of PDFs"], vec!["Abstände", "Seiten"]),
-        (Section::Paper, vec!["Blank", "Lines", "Grid", "Dots", "Page size", "Portrait", "Landscape", "Custom …"], vec!["Kästchen", "Hoch"]),
-        (Section::Text, vec!["Center formulas", "A line with only $$…$$ and formula blocks sit in the middle"], vec!["Formeln zentrieren"]),
-        (Section::Language, vec!["Automatic", "Deutsch", "English", "Automatic: on Windows, the system's language."], vec!["Automatisch"]),
-        (Section::Devices, vec!["Sync straight between tablet and laptop, without a server and without n0bridge."], vec![]),
-        (Section::Input, vec!["Touchpad", "Momentum", "The pages glide on after a swipe with a finger, the mouse or the touchpad; a tap stops them"], vec!["Schwung"]),
-        (Section::Diagnose, vec!["Crash reports", "No new crash since the last start.", "Files", "Library", footer.as_str()], vec!["Dateien", "Bibliothek"]),
-        (Section::News, vec![newest.as_str()], vec!["neueste"]),
+    let areas: [(Section, Option<&str>, Vec<&str>, Vec<&str>); 7] = [
+        (Section::Start, None, vec!["Used often", "Last changed", "Nothing changed yet", "Last backup", "Friends online"], vec!["Oft gebraucht", "Zuletzt geändert"]),
+        (Section::Pages, None, vec!["New notebooks", "Paper", "Grid", "Spacing", "Between pages (below)", "To side pages (beside)", "Take over the table of contents of PDFs"], vec!["Abstände", "Kästchen"]),
+        (Section::Pages, Some("format"), vec!["Page size", "Portrait", "Landscape", "Custom …"], vec!["Hoch"]),
+        (Section::Recognize, None, vec!["Centre formulas", "Typeset formulas with", "Built in"], vec!["Formeln zentrieren"]),
+        (Section::Finger, None, vec!["Momentum"], vec!["Schwung"]),
+        (Section::About, None, vec!["Language", "Automatic", "What's new", "Crash reports", "Files"], vec!["Automatisch", "Dateien"]),
+        (Section::About, Some("files"), vec!["Library", footer.as_str()], vec!["Bibliothek"]),
     ];
-    for (section, english, german) in sections {
+    for (section, topic, english, german) in areas {
         h.message(Message::SettingsUi(Msg::Section(section)));
+        if topic.is_some() {
+            h.message(Message::SettingsUi(Msg::Topic(topic)));
+        }
         h.frame();
         assert_shows(&mut h, &english);
         assert_hidden(&mut h, &german);
     }
     h.message(Message::SettingsUi(Msg::Section(Section::About)));
+    h.message(Message::SettingsUi(Msg::Topic(Some("news"))));
     h.frame();
-    assert_shows(&mut h, &["About n0te", "Fonts: Space Grotesk, Space Mono, Doto, Noto Serif (SIL Open Font License)."]);
+    assert_shows(&mut h, &[newest.as_str()]);
+    // The search speaks English too.
+    h.message(Message::SettingsUi(Msg::Query("dark".into())));
+    h.frame();
+    assert_shows(&mut h, &["Browser & Videos › Web pages"]);
+    h.message(Message::SettingsUi(Msg::Query(String::new())));
     h.message(Message::SettingsUi(Msg::Section(Section::Design)));
     h.message(Message::ShowSettings(false));
     h.frame();
