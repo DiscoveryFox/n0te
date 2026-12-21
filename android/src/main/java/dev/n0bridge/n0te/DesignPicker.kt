@@ -54,7 +54,7 @@ import uniffi.n0te_ffi.FfiDesignRead
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun DesignPicker(apply: (Theme) -> Unit) {
+fun DesignPicker(decor: Boolean = true, apply: (Theme) -> Unit) {
     val ctx = LocalContext.current
     var version by remember { mutableIntStateOf(0) }
     var read by remember { mutableStateOf<Pair<String, FfiDesignRead>?>(null) }
@@ -79,7 +79,8 @@ fun DesignPicker(apply: (Theme) -> Unit) {
         DesignGroup("Besonders", Themes.builtins.drop(Themes.classics), apply, onShare = { DesignFiles.share(ctx, it) })
         if (Themes.imported.isNotEmpty()) DesignGroup("Eigene", Themes.imported, apply, onShare = { DesignFiles.share(ctx, it) }, onDelete = { deleting = it })
 
-        Column(Modifier.widthIn(max = 820.dp).fillMaxWidth().group().padding(vertical = 8.dp)) {
+        // 1.0: Einstellungen › Design has these as rows of its own (decor = false).
+        if (decor) Column(Modifier.widthIn(max = 820.dp).fillMaxWidth().group().padding(vertical = 8.dp)) {
             SwitchRow("Dekorationen", "Schnee, Lichter, Sterne … mancher Designs hinter der Bibliothek", decorShow) {
                 decorShow = !decorShow; Settings.set("decor_show", decorShow)
             }

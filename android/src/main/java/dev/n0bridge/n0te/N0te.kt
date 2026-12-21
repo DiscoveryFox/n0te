@@ -77,6 +77,7 @@ object N0te {
         Images.init(app)
         Themes.load(app)
         Ui.theme = Themes.byId(Settings.theme)
+        Ui.plainFirst = Settings.plainFirst
         Tools.load(app)
         Pencil.refresh()
         SyncHub.start(app)
