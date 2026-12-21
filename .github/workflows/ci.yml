@@ -207,6 +207,52 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
+  android-tests:
+    # The JVM tests of the Android app (android/src/test) against a laptop build of the same Rust
+    # library and Kotlin bindings made from it (as scripts/test.sh android does): the APK job
+    # only proves the Kotlin compiles.
+    name: Android JVM tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.9.0"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-jvm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: pdfium (pinned, hash-checked)
+        run: scripts/fetch-pdfium.sh linux-x64
+      - name: The Rust library for the JVM and its Kotlin bindings
+        run: |
+          cargo build --locked --profile ci -p n0te-ffi
+          mkdir -p android/build/rust/kotlin
+          cargo run --locked -q -p uniffi-bindgen -- generate --library target/ci/libn0te_ffi.so --language kotlin --no-format --out-dir android/build/rust/kotlin
+      - name: Throwaway debug key
+        # The build's release signing config reads ~/.android/debug.keystore when there is no release key.
+        run: |
+          mkdir -p ~/.android
+          keytool -genkeypair -keystore ~/.android/debug.keystore -storepass android -alias androiddebugkey -keypass android \
+            -dname "CN=Android Debug,O=Android,C=US" -keyalg RSA -keysize 2048 -validity 10000 -noprompt
+      - name: Tests
+        working-directory: android
+        env:
+          N0TE_PDFIUM_LIB: ${{ github.workspace }}/third_party/pdfium/linux-x64/lib/libpdfium.so
+        run: gradle testReleaseUnitTest -x rustCore -Pn0te.ffiDir=target/ci --no-daemon
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: n0te-android-test-report
+          path: android/build/reports/tests
+          retention-days: 7
+
   android:
     name: Android APK
     runs-on: ubuntu-latest
