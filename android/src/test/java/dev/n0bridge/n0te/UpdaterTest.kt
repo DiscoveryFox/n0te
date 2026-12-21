@@ -117,4 +117,27 @@ class UpdaterTest {
         // One version: its notes as they are.
         assertEquals("### Fixed\n\n- Pictures turn in one piece", Updater.pick(json, "0.48.1", pre = false)!!.notes)
     }
+
+    @Test fun theAlphasOfOnePointZeroOrderAsSemver() {
+        // 1.0.0-alpha.1 is a pre-release on GitHub: offered only with "Vorabversionen anbieten".
+        val order = listOf("0.53.0", "1.0.0-alpha.1", "1.0.0-alpha.2", "1.0.0-beta.1", "1.0.0")
+        for ((i, a) in order.withIndex()) for ((j, b) in order.withIndex()) assertEquals("$a vs $b", i > j, Updater.newer(a, b))
+        val json = """
+        [
+          {"tag_name": "v1.0.0-alpha.1", "name": "n0te 1.0.0-alpha.1", "draft": false, "prerelease": true,
+           "assets": [{"name": "n0te-1.0.0-alpha.1-android.apk", "browser_download_url": "https://x/a1", "url": "https://api/a1", "size": 9}]},
+          {"tag_name": "v0.53.0", "name": "n0te 0.53.0", "draft": false, "prerelease": false,
+           "assets": [{"name": "n0te-0.53.0-android.apk", "browser_download_url": "https://x/53", "url": "https://api/53", "size": 8}]}
+        ]
+        """.trimIndent()
+        assertNull("switched off: no alpha", Updater.pick(json, "0.53.0", pre = false))
+        assertEquals("1.0.0-alpha.1", Updater.pick(json, "0.53.0", pre = true)!!.version)
+        // On the alpha, the finished 1.0.0 comes with the switch off too.
+        val final = """[{"tag_name": "v1.0.0", "name": "n0te 1.0.0", "draft": false, "prerelease": false,
+            "assets": [{"name": "n0te-1.0.0-android.apk", "browser_download_url": "https://x/1", "url": "https://api/1", "size": 7}]}]"""
+        assertEquals("1.0.0", Updater.pick(final, "1.0.0-alpha.1", pre = false)!!.version)
+        // The core says the same (the laptop's updater uses it).
+        assertTrue(uniffi.n0te_ffi.releaseNewer("1.0.0-alpha.1", "0.53.0"))
+        assertFalse(uniffi.n0te_ffi.releaseNewer("1.0.0-beta.1", "1.0.0"))
+    }
 }
