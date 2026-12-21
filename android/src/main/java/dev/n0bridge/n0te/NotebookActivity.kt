@@ -6967,12 +6967,19 @@ class NotebookActivity : ComponentActivity() {
             panes.forEach { p -> p.view.slideHide = h; if (p.slides?.present == true) p.view.fitSlide() }
         }
 
+        /**
+         * Presenting started from the normal view (not from slide mode): where the view was and its lock.
+         * "Verkleinern" goes back there instead of into slide mode (1.0: it used to stay in slide mode).
+         */
+        private var beforePresent: Pair<String?, NotebookView.Lock>? = null
+
         /** Slide mode on, at the page in view; [present]: immersive, without bars. */
         fun startSlides(present: Boolean) {
             val m = model ?: return
             val list = Slides.list(m.placed, Slides.sides)
             val sheet = slides?.sheet ?: view.focusedSheet()?.sheetId?.takeIf { it in list } ?: view.currentSheet()?.sheetId?.takeIf { it in list } ?: list.firstOrNull() ?: return
             val was = slides
+            if (was == null) beforePresent = if (present) view.cameraState() to lock else null
             slides = Slides.State(present, sheet)
             menu = null
             if (lock != NotebookView.Lock.NONE) applyLock(NotebookView.Lock.NONE)
@@ -6992,10 +6999,17 @@ class NotebookActivity : ComponentActivity() {
             val s = slides ?: return
             if (s.present) presentPane(this, false)
             view.presenting = false
-            if (keep) { slides = s.copy(present = false); showSlide(s.sheet); return }
+            val back = beforePresent
+            beforePresent = null
+            if (keep && back == null) { slides = s.copy(present = false); showSlide(s.sheet); return }
             slides = null
             view.slide = null
             if (view.board != null) view.exitBoard()
+            // Presenting came from the normal view: back to the same place, zoom and lock.
+            if (back != null) view.post {
+                if (back.first?.let { view.restoreCamera(it) } != true) view.currentSheet()?.let { view.showPage(it.sheetId) }
+                if (back.second != lock) applyLock(back.second)
+            }
         }
 
         fun turnSlide(by: Int) {
@@ -7012,17 +7026,20 @@ class NotebookActivity : ComponentActivity() {
             if (tr == "none") return
             val vertical = Slides.vertical
             val v = view
+            // Strecken draws the view stretched by its own scale: the change runs on top of it and leaves it as it was.
+            val bx = v.scaleX; val by = v.scaleY
             slideAnim = android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
                 duration = Slides.transitionMs
                 interpolator = android.view.animation.LinearInterpolator()
                 addUpdateListener { a ->
                     val l = uniffi.n0te_ffi.presentLooks(tr, a.animatedFraction, forward, vertical)
                     v.translationX = l[4] * v.width; v.translationY = l[5] * v.height
-                    v.scaleX = l[6]; v.scaleY = l[6]; v.alpha = l[7]
+                    v.scaleX = bx * l[6]; v.scaleY = by * l[6]; v.alpha = l[7]
                 }
                 addListener(object : android.animation.AnimatorListenerAdapter() {
                     override fun onAnimationEnd(animation: android.animation.Animator) {
-                        v.translationX = 0f; v.translationY = 0f; v.scaleX = 1f; v.scaleY = 1f; v.alpha = 1f
+                        v.translationX = 0f; v.translationY = 0f; v.scaleX = bx; v.scaleY = by; v.alpha = 1f
+                        v.updateStage() // the fit may have changed meanwhile (turned, another slide shape)
                     }
                 })
                 start()
