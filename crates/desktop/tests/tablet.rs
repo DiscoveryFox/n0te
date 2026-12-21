@@ -2322,7 +2322,7 @@ fn the_pen_pane_in_the_settings_shows_what_the_pen_does() {
     // All readings: what n0te does with it.
     h.message(Message::SettingsUi(S::Readings(true)));
     h.frame();
-    assert!(h.find("Stifttaste 1: markiert damit").is_some(), "what n0te makes of it");
+    assert!(h.find("n0te macht daraus").is_some() && h.find("Stift, abgehoben").is_some() && h.find("Stifttaste 1").is_some(), "what the pen reports, what n0te makes of it");
     assert!(h.find("Werkzeug").is_some() && h.find("Messungen").is_some());
     h.message(Message::SettingsUi(S::Readings(false)));
     h.message(Message::Tablet(Msg::PenTestClear));

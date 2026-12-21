@@ -2255,6 +2255,7 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Nicht gemeldet", "Not reported"),
     ("Messungen", "Samples"),
     ("n0te macht daraus", "n0te makes of it"),
+    ("Schreiben", "Writing"),
 ];
 
 /// German texts that need other English words in some places: (context, German, English),
