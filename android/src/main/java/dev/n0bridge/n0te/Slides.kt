@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -165,7 +164,8 @@ fun SlideBar(counter: String, canBack: Boolean, canOn: Boolean, modifier: Modifi
         SlideBtn(Glyph.ARROW_LEFT, "Zurück", canBack) { turn(-1) }
         Text(counter, color = Ui.Chalk, fontSize = 13.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(horizontal = 10.dp))
         SlideBtn(Glyph.ARROW_RIGHT, "Weiter", canOn) { turn(1) }
-        Box(Modifier.padding(horizontal = 6.dp).width(1.dp).fillMaxHeight())
+        // (A height of its own: filling the height made the whole bar as tall as the screen.)
+        Box(Modifier.padding(horizontal = 6.dp).size(1.dp, 20.dp).background(Ui.Border))
         SlideBtn(Glyph.MAXIMIZE, "Präsentieren", true, present)
         SlideBtn(Glyph.CLOSE, "Beenden", true, stop)
     }
