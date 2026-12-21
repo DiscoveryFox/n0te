@@ -13,6 +13,47 @@ use iced::{Border, Color, Element, Event, Length, Point, Rectangle, Size, Theme,
 
 use crate::theme;
 
+// --- pictures that change all the time ----------------------------------------------------------
+
+/// Puts picture `handle` on the graphics card before it is drawn. iced uploads pictures over
+/// 2 MB in the background and draws nothing until they are there: a web page, whose every change
+/// is a new picture, blinked white at each key and scroll.
+pub fn ready(renderer: &iced::Renderer, handle: &iced::widget::image::Handle) {
+    // (Failing, it is drawn as any other picture: when the background upload is done.)
+    let _ = iced::advanced::image::Renderer::load_image(renderer, handle);
+}
+
+/// A picture replaced by a new one again and again (a shared page, a video, the webcam): drawn
+/// [`ready`], without a gap between two of them.
+pub struct Live {
+    handle: iced::widget::image::Handle,
+    image: iced::widget::image::Image,
+}
+
+/// `handle` as `look` sets it up (its size and fit), drawn as [`Live`].
+pub fn live(handle: &iced::widget::image::Handle, look: impl FnOnce(iced::widget::image::Image) -> iced::widget::image::Image) -> Live {
+    Live { handle: handle.clone(), image: look(iced::widget::image(handle.clone())) }
+}
+
+impl<Message> Widget<Message, Theme, iced::Renderer> for Live {
+    fn size(&self) -> Size<Length> {
+        Widget::<Message, Theme, iced::Renderer>::size(&self.image)
+    }
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        Widget::<Message, Theme, iced::Renderer>::layout(&mut self.image, tree, renderer, limits)
+    }
+    fn draw(&self, tree: &Tree, renderer: &mut iced::Renderer, theme: &Theme, style: &renderer::Style, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle) {
+        ready(renderer, &self.handle);
+        Widget::<Message, Theme, iced::Renderer>::draw(&self.image, tree, renderer, theme, style, layout, cursor, viewport);
+    }
+}
+
+impl<'a, Message: 'a> From<Live> for Element<'a, Message> {
+    fn from(live: Live) -> Element<'a, Message> {
+        Element::new(live)
+    }
+}
+
 // --- fingers ---------------------------------------------------------------------------------
 //
 // iced brings fingers as touch events only (the iPad; touch screens on Windows too), while the

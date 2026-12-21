@@ -515,7 +515,7 @@ pub fn view(s: &Scanner) -> Element<'_, Msg> {
     let light = Color::from_rgb(0.85, 0.85, 0.85);
     let picture: Element<'_, Msg> = match (&s.failed, &s.preview) {
         (Some(why), _) => text(why.clone()).size(13).color(light).center().into(),
-        (None, Some(h)) => iced::widget::image(h.clone()).width(Length::Fill).height(Length::Fill).content_fit(ContentFit::Contain).into(),
+        (None, Some(h)) => crate::widgets::live(h, |i| i.width(Length::Fill).height(Length::Fill).content_fit(ContentFit::Contain)).into(),
         (None, None) => text(if s.cameras.is_empty() { tr("Suche Kameras …") } else { tr("Kamera startet …") }).size(13).color(light).into(),
     };
     col = col.push(

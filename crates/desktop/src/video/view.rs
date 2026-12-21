@@ -2,7 +2,7 @@
 //! player in its frame on a video page, the panel (transcript, chapters, marks, tools), the
 //! chips and the stills' badges on the pages, "+ → Video".
 
-use iced::widget::{Space, button, column, container, image, mouse_area, opaque, pin, row, scrollable, slider, text, text_input};
+use iced::widget::{Space, button, column, container, mouse_area, opaque, pin, row, scrollable, slider, text, text_input};
 use iced::{Alignment, Background, Border, Color, ContentFit, Element, Length, Padding, Point, Rectangle, Shadow, Size, Vector};
 use n0te_core::video::{self as v, RefKind, player};
 
@@ -137,7 +137,7 @@ fn picture<'a>(pl: &'a Player, w: f32, h: f32) -> Element<'a, Message> {
             let s = (w / (cw * k)).min(h / (ch * k));
             let (fw, fh) = (f.info.width as f32 * s, f.info.height as f32 * s);
             let (ox, oy) = ((w - cw * k * s) / 2.0, (h - ch * k * s) / 2.0);
-            let img = image(f.handle.clone()).width(Length::Fixed(fw)).height(Length::Fixed(fh)).content_fit(ContentFit::Fill);
+            let img = crate::widgets::live(&f.handle, |i| i.width(Length::Fixed(fw)).height(Length::Fixed(fh)).content_fit(ContentFit::Fill));
             container(pin(img).x(ox - x * k * s).y(oy - y * k * s)).width(w).height(h).clip(true).into()
         }
         _ => {

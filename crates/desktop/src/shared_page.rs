@@ -470,7 +470,7 @@ fn pane<'a>(app: &'a App, v: &'a Viewer) -> Element<'a, Msg> {
         );
     }
     let picture: Element<'a, Msg> = match &v.picture {
-        Some((h, _, _)) => image(h.clone()).content_fit(iced::ContentFit::Contain).width(Length::Fill).height(Length::Fill).into(),
+        Some((h, _, _)) => crate::widgets::live(h, |i| i.content_fit(iced::ContentFit::Contain).width(Length::Fill).height(Length::Fill)).into(),
         None => container(text(tr("Warte auf das Bild …")).size(14).color(theme::p().muted)).center(Length::Fill).into(),
     };
     let size = v.picture.as_ref().map_or((0.0, 0.0), |(_, w, h)| (*w as f32, *h as f32));

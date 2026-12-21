@@ -1873,6 +1873,7 @@ impl Widget<Message, Theme, iced::Renderer> for Page<'_> {
         if let Some(f) = &self.frame {
             // At its own size from the top left (while the card is being resized, no stretching).
             let (w, h) = f.info.page_size();
+            crate::widgets::ready(renderer, &f.handle);
             let image = iced::advanced::image::Image { handle: f.handle.clone(), filter_method: iced::advanced::image::FilterMethod::Linear, rotation: iced::Radians(0.0), border_radius: RADIUS.into(), opacity: 1.0, snap: true };
             iced::advanced::image::Renderer::draw_image(renderer, image, Rectangle::new(b.position(), Size::new(w, h)), b);
             // Round corners on every renderer: the pane's background over what lies outside
