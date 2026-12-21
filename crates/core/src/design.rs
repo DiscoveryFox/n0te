@@ -216,6 +216,10 @@ pub struct Design {
     pub decor: Vec<Decor>,
     /// How it shows itself on its card (None: the apps draw a miniature from its colours).
     pub preview: Option<Preview>,
+    /// Everything beyond the colours (1.0: shapes, faces, words, icons, background, motion,
+    /// sounds, the bar, the pen's picture, choices); see [`crate::look`]. A file without
+    /// `"look"` gets [`crate::look::Look::legacy`] of its own fields.
+    pub look: crate::look::Look,
     /// Ships with n0te (can't be deleted or replaced).
     pub builtin: bool,
 }
@@ -532,7 +536,7 @@ fn is_slug(id: &str) -> bool {
 
 const TOP_KEYS: &[&str] = &[
     "n0te_style", "id", "name", "name_en", "description", "description_en", "desc", "desc_en", "author", "dark", "colors", "colours", "corners",
-    "radius", "labels", "headings", "fill", "shadows", "decorations", "decoration", "preview", "$schema",
+    "radius", "labels", "headings", "fill", "shadows", "decorations", "decoration", "preview", "look", "$schema",
 ];
 const COLOR_KEYS: &[&str] = &[
     "background", "bg", "surface", "surface_2", "surface2", "elevated", "border", "text", "foreground", "fg", "muted", "accent", "on_accent", "onaccent", "paper",
@@ -715,6 +719,18 @@ pub fn parse(text: &str) -> Result<Parsed, Vec<Problem>> {
     if luminance(paper) < 0.7 {
         r.err("colors.paper", "muss hell bleiben: Tinte ist dunkel (Helligkeit mindestens wie #DCDCDC)", "must stay light: ink is dark (at least as bright as #DCDCDC)");
     }
+    // 1.0's "look" on top of what the version-1 fields say.
+    let legacy = crate::look::Look::legacy(label, heading, fill, shadows);
+    let look = match get(&obj, &["look"]) {
+        None => legacy,
+        Some(v) => {
+            let read = crate::look::read(v, legacy);
+            for (f, de, en, error) in read.problems {
+                if error { r.err(&f, de, en) } else { r.warn(&f, de, en) }
+            }
+            read.look
+        }
+    };
     if !r.errors.is_empty() {
         return Err(r.errors);
     }
@@ -741,6 +757,7 @@ pub fn parse(text: &str) -> Result<Parsed, Vec<Problem>> {
             shadows,
             decor,
             preview,
+            look,
             builtin: false,
         },
         warnings: r.warnings,
@@ -967,6 +984,10 @@ pub fn to_json(d: &Design) -> String {
             parts.push(format!("\"pattern\": \"{}\"", pt.id()));
         }
         s += &format!(",\n  \"preview\": {{ {} }}", parts.join(", "));
+    }
+    let legacy = crate::look::Look::legacy(d.label, d.heading, d.fill, d.shadows);
+    if let Some(look) = crate::look::write(&d.look, &legacy, hex) {
+        s += &format!(",\n  \"look\": {look}");
     }
     s += "\n}\n";
     s

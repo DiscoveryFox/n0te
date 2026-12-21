@@ -22,6 +22,7 @@ pub mod inklines;
 pub mod laser;
 pub mod layout;
 pub mod linkcard;
+pub mod look;
 pub mod lookup;
 pub mod notebook;
 pub mod outline_drop;

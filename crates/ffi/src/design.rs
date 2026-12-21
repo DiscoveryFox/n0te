@@ -33,6 +33,105 @@ pub struct FfiPreview {
     pub pattern: String,
 }
 
+/// 1.0's look of a design beyond its colours (core `look::Look`). Every word below is an id the
+/// core knows; skip ones you don't know and draw n0te's usual way.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct FfiLook {
+    /// "round", "square", "cut", "hand".
+    pub corner: String,
+    /// Outline width in dp (0 … 4).
+    pub border: f32,
+    /// "solid", "double", "dashed", "hand".
+    pub line: String,
+    /// "none", "soft", "hard" (hard: moved by shadow_dx/dy dp, in shadow_color).
+    pub shadow: String,
+    pub shadow_dx: f32,
+    pub shadow_dy: f32,
+    pub shadow_color: u32,
+    /// Faces: "grotesk", "mono", "dot", "serif", "hand", "display", "fraktur", "pixel", "elegant", "terminal".
+    pub font_body: String,
+    pub font_heading: String,
+    pub font_label: String,
+    /// "keep", "upper", "lower".
+    pub heading_case: String,
+    pub label_case: String,
+    /// All text larger or smaller (0.85 … 1.35).
+    pub font_scale: f32,
+    /// What the design calls things (keys of core `look::WORDS`), German and English.
+    pub words_de: std::collections::HashMap<String, String>,
+    pub words_en: std::collections::HashMap<String, String>,
+    /// Icon stroke in dp at 24 (1 … 3.5); "line", "pixel", "hand".
+    pub icon_stroke: f32,
+    pub icon_style: String,
+    /// Behind the library, settings and menu screens: "" (the plain background), "plain",
+    /// "lines", "grid", "dots", "gradient", "wood", "paper", "blots", "scanlines".
+    pub backdrop: String,
+    /// The backdrop's colours (empty: from the design's colours) and its step in dp.
+    pub backdrop_colors: Vec<u32>,
+    pub backdrop_step: f32,
+    /// "still", "calm", "normal", "playful" (the system's "reduce motion" always wins).
+    pub motion: String,
+    /// "none", "soft", "click", "retro", "paper" (only if the person turned sounds on).
+    pub sounds: String,
+    /// The tool bar: "pill", "box", "pencil_case", "paper", "blots"; labels "icons", "words", "both".
+    pub bar_form: String,
+    pub bar_labels: String,
+    /// The pen's picture in Einstellungen › Stift: "dots", "plain", "pencil", "pixel", "brush".
+    pub pen: String,
+    /// Choices in the settings: "fields" (a field with ⌄) or "text" (the value with ›).
+    pub choices: String,
+}
+
+impl From<&n0te_core::look::Look> for FfiLook {
+    fn from(l: &n0te_core::look::Look) -> Self {
+        use n0te_core::look::*;
+        let (shadow, dx, dy, sc) = match l.shape.shadow {
+            Shadow::None => ("none", 0.0, 0.0, 0),
+            Shadow::Soft => ("soft", 0.0, 0.0, 0),
+            Shadow::Hard { dx, dy, color } => ("hard", dx, dy, color),
+        };
+        let case = |c: Case| match c {
+            Case::Keep => "keep",
+            Case::Upper => "upper",
+            Case::Lower => "lower",
+        };
+        FfiLook {
+            corner: match l.shape.corner { Corner::Round => "round", Corner::Square => "square", Corner::Cut => "cut", Corner::Hand => "hand" }.into(),
+            border: l.shape.border,
+            line: match l.shape.line { Line::Solid => "solid", Line::Double => "double", Line::Dashed => "dashed", Line::Hand => "hand" }.into(),
+            shadow: shadow.into(),
+            shadow_dx: dx,
+            shadow_dy: dy,
+            shadow_color: sc,
+            font_body: l.fonts.body.id().into(),
+            font_heading: l.fonts.heading.id().into(),
+            font_label: l.fonts.label.id().into(),
+            heading_case: case(l.fonts.heading_case).into(),
+            label_case: case(l.fonts.label_case).into(),
+            font_scale: l.fonts.scale,
+            words_de: l.words.de.clone().into_iter().collect(),
+            words_en: l.words.en.clone().into_iter().collect(),
+            icon_stroke: l.icons.stroke,
+            icon_style: match l.icons.style { IconStyle::Line => "line", IconStyle::Pixel => "pixel", IconStyle::Hand => "hand" }.into(),
+            backdrop: l.backdrop.as_ref().map(|b| b.kind.id().to_string()).unwrap_or_default(),
+            backdrop_colors: l.backdrop.as_ref().map(|b| b.colors.clone()).unwrap_or_default(),
+            backdrop_step: l.backdrop.as_ref().map(|b| b.step).unwrap_or(24.0),
+            motion: match l.motion { Motion::Still => "still", Motion::Calm => "calm", Motion::Normal => "normal", Motion::Playful => "playful" }.into(),
+            sounds: match l.sounds { Sounds::None => "none", Sounds::Soft => "soft", Sounds::Click => "click", Sounds::Retro => "retro", Sounds::Paper => "paper" }.into(),
+            bar_form: match l.bar.form { BarForm::Pill => "pill", BarForm::Box => "box", BarForm::PencilCase => "pencil_case", BarForm::Paper => "paper", BarForm::Blots => "blots" }.into(),
+            bar_labels: match l.bar.labels { BarLabels::Icons => "icons", BarLabels::Words => "words", BarLabels::Both => "both" }.into(),
+            pen: match l.pen { PenPicture::Dots => "dots", PenPicture::Plain => "plain", PenPicture::Pencil => "pencil", PenPicture::Pixel => "pixel", PenPicture::Brush => "brush" }.into(),
+            choices: match l.choices { Choices::Fields => "fields", Choices::Text => "text" }.into(),
+        }
+    }
+}
+
+/// The words a design may rename: (key, German, English) as n0te says them.
+#[uniffi::export]
+pub fn design_word_keys() -> Vec<Vec<String>> {
+    n0te_core::look::WORDS.iter().map(|(k, de, en)| vec![k.to_string(), de.to_string(), en.to_string()]).collect()
+}
+
 /// A design. Colours are 0xRRGGBB.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct FfiDesign {
@@ -66,6 +165,10 @@ pub struct FfiDesign {
     pub decor: Vec<FfiDecor>,
     /// How it shows itself on its card (null: draw a miniature from its colours).
     pub preview: Option<FfiPreview>,
+    /// 1.0: shapes, faces, words, icons, backdrop, motion, sounds, bar, pen picture, choices.
+    pub look: FfiLook,
+    /// The same look for "Lesbarkeit zuerst": n0te's words and readable faces, shapes kept.
+    pub plain_look: FfiLook,
     /// Ships with n0te: can't be deleted.
     pub builtin: bool,
     /// The design as a file, to share it.
@@ -101,6 +204,8 @@ impl From<&Design> for FfiDesign {
             shadows: d.shadows,
             decor: d.decor.iter().map(|x| FfiDecor { kind: x.kind.id().into(), colors: x.colors.clone(), amount: x.amount, animated: x.kind.animated() }).collect(),
             preview: d.preview.as_ref().map(|p| FfiPreview { background: p.background, accent: p.accent, mark: p.mark.clone(), pattern: p.pattern.map(|x| x.id().to_string()).unwrap_or_default() }),
+            look: FfiLook::from(&d.look),
+            plain_look: FfiLook::from(&d.look.plain()),
             builtin: d.builtin,
             json: design::to_json(d),
         }
