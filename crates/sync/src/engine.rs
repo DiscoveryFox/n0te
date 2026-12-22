@@ -25,6 +25,9 @@ mod web;
 mod browser;
 // pkg G: own devices working together (their news, shared settings, knocking, renaming …).
 mod together;
+// pkg F3: friends (a thread and a runtime of their own; see there).
+mod friends;
+pub use friends::{FriendsOptions, friends_alone};
 pub use web::WebShared;
 
 pub struct EngineOptions {
@@ -48,11 +51,13 @@ pub struct EngineOptions {
     /// such a guest is in while connected.
     #[doc(hidden)]
     pub like_048: bool,
+    /// pkg F3: friends (phones and tablets set `asleep`; the rest is for tests).
+    pub friends: FriendsOptions,
 }
 
 impl EngineOptions {
     pub fn new(device_name: impl Into<String>) -> Self {
-        EngineOptions { device_name: device_name.into(), local_only: false, listener: None, guest_ignores_role: false, cloud_backends: None, stall_after: None, like_048: false }
+        EngineOptions { device_name: device_name.into(), local_only: false, listener: None, guest_ignores_role: false, cloud_backends: None, stall_after: None, like_048: false, friends: FriendsOptions::default() }
     }
 }
 
@@ -426,6 +431,8 @@ struct Inner {
     browser: Mutex<Option<n0te_core::websync::Snapshot>>,
     /// pkg G: own devices working together (engine/together.rs).
     together: Mutex<together::Together>,
+    /// pkg F3 (engine/friends.rs). The sync only ever drops notes there.
+    friends: friends::Part,
 }
 
 /// How long a guest sent away to come back with new rights may take to be back quietly.
@@ -563,6 +570,7 @@ impl Engine {
                 })
             }
         };
+        let friends = friends::Part::new(&root, opts.friends, opts.local_only);
         let inner = Arc::new(Inner {
             root,
             lib,
@@ -605,6 +613,7 @@ impl Engine {
             early_summons: Mutex::new(Vec::new()),
             browser: Mutex::new(None),
             together: Mutex::new(together::Together::default()),
+            friends,
         });
         // Changes made before we started count as seen; the first announce covers them.
         for id in inner.lib.notebook_ids().unwrap_or_default() {
@@ -633,6 +642,7 @@ impl Engine {
             }
             Err(e) => (inner.emit)(Event::SyncError { message: format!("Cloud: {e}") }),
         }
+        inner.friends.begin(&inner);
         let devices: Vec<EndpointId> = inner.state.lock().expect("state").devices.iter().filter_map(|d| parse_id(&d.id).ok()).collect();
         for id in devices {
             spawn_dial(&rt, &inner, id, None);
@@ -723,6 +733,7 @@ impl Engine {
             st.save_devices()?;
         }
         self.inner.together_forget(id);
+        self.inner.friends.unpaired(id);
         if self.inner.synced.lock().expect("synced").remove(id).is_some() {
             self.inner.synced_dirty.store(true, Ordering::SeqCst);
         }
@@ -862,6 +873,7 @@ impl Engine {
         let ep = self.inner.ep.clone();
         self.rt().spawn(async move { ep.network_change().await });
         self.inner.kick.notify_waiters();
+        self.inner.friends.network();
     }
 
     /// Test hook: nothing is written to any peer while `on` (the connections stay up: a stalled
@@ -1457,6 +1469,7 @@ impl Engine {
     /// Android: whether the network is metered (mobile data); the cloud then waits unless the
     /// user allowed it.
     pub fn set_metered(&self, metered: bool) {
+        self.inner.friends.metered(metered);
         if let Some(c) = self.inner.cloud.get() {
             c.set_metered(metered);
         }
@@ -1492,6 +1505,7 @@ impl Engine {
         for s in inner.sessions.lock().expect("sessions").drain().map(|(_, s)| s) {
             s.conn.close(0u32.into(), b"shutdown");
         }
+        inner.friends.stop();
         if let Some(rt) = self.rt.take() {
             let ep = inner.ep.clone();
             rt.block_on(async move {
@@ -1729,6 +1743,10 @@ async fn accept_loop(inner: Arc<Inner>) {
 }
 
 async fn accept_one(inner: Arc<Inner>, conn: Connection) -> Result<()> {
+    if conn.alpn() == friends::ALPN {
+        inner.friends.incoming(conn);
+        return Ok(());
+    }
     let (mut send, mut recv) = tokio::time::timeout(Duration::from_secs(15), conn.accept_bi()).await.map_err(|_| Error::Net("kein Stream".into()))?.map_err(|e| Error::Net(e.to_string()))?;
     let hello = tokio::time::timeout(Duration::from_secs(15), proto::read_msg(&mut recv)).await.map_err(|_| Error::Net("kein Hello".into()))??;
     let Msg::Hello { proto: p, name, addr, auth } = hello else { return Err(Error::Protocol("Hello erwartet".into())) };
@@ -1895,6 +1913,7 @@ async fn run_session(inner: Arc<Inner>, peer: EndpointId, kind: Kind, est: Estab
             inner.browser_session_started(&session);
             // pkg G: our news, the shared settings, a name given to it while it was off.
             inner.together_session_started(&session);
+            inner.friends.own_up(peer);
         }
         Kind::Guest { notebook, .. } => {
             // In the notebook once it says it has it open (an older guest: at its first message;
@@ -2107,7 +2126,10 @@ impl Inner {
                     (self.emit)(Event::RemoteChanged { notebook: c.notebook, index: c.index, sheets: c.sheets });
                 }
             }
-            n0te_cloud::CloudEvent::Status => (self.emit)(Event::CloudChanged),
+            n0te_cloud::CloudEvent::Status => {
+                self.friends.cloud();
+                (self.emit)(Event::CloudChanged)
+            }
             n0te_cloud::CloudEvent::Share(data) => {
                 let msg = proto::encode(&Live::Cloud { data });
                 for s in self.sessions.lock().expect("sessions").values().filter(|s| s.kind == Kind::Own) {
@@ -2363,6 +2385,7 @@ impl Inner {
                 Kind::Own => {
                     // pkg G: what it had, to say what waits for it.
                     self.together_session_ended(s);
+                    self.friends.own_down(s.peer);
                     (self.emit)(Event::DeviceOffline { id: s.id() });
                     // Its guests aren't ours to show any more (they didn't leave: quietly).
                     let gone = self.remote.lock().expect("remote").remove(&s.peer);
@@ -2607,6 +2630,7 @@ impl Inner {
         for s in self.sessions.lock().expect("sessions").values().filter(|s| matches!(s.kind, Kind::Host { .. })) {
             s.send(Msg::Live(household.clone()));
         }
+        self.friends.paired(&info.id);
         info
     }
 
@@ -3437,6 +3461,8 @@ impl Inner {
             Live::Browser { data } if s.kind == Kind::Own => self.on_browser(s, &data),
             // pkg G: own devices working together, from own devices only.
             live @ (Live::Now { .. } | Live::Settings { .. } | Live::Knock | Live::Rename { .. } | Live::OpenAt { .. } | Live::Copied { .. } | Live::Together { .. }) if s.kind == Kind::Own => self.on_together(s, live),
+            // pkg F3: the person's friends, between own devices only.
+            Live::Friends { data } if s.kind == Kind::Own => self.on_friends(s, data),
             // pkg2 V: watching a video together goes the laser look's way (guests only with write
             // rights; a few a second at most from anyone).
             Live::Watch { watch } if s.kind.covers(&watch.notebook) && Self::may_receive(&s.kind) && watch_allowed(&s.id()) => {

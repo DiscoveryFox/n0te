@@ -1,0 +1,593 @@
+//! pkg F3: friends in the engine, end to end: real engines on localhost, relays and a Drive that
+//! live in this test (never the network). First of all what must not happen: anything at all while
+//! nobody uses friends, and anything to the notebooks when friends are in trouble.
+
+// (The relays, the Drive and their manners are friends-net's.)
+#[allow(dead_code)]
+#[path = "../../friends-net/tests/common/mod.rs"]
+mod common;
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use common::{Account, Town, quick, until};
+use n0te_core::friends::{File, FileState, Message, News, Overview, Part, Stage};
+use n0te_core::notebook::{Background, SheetSpec};
+use n0te_core::store::Library;
+use n0te_sync::{Engine, EngineOptions, Event, FriendsOptions};
+
+type Told = Arc<Mutex<Vec<Event>>>;
+
+/// One device of somebody.
+struct Dev {
+    e: Engine,
+    told: Told,
+    root: PathBuf,
+}
+
+impl std::ops::Deref for Dev {
+    type Target = Engine;
+    fn deref(&self) -> &Engine {
+        &self.e
+    }
+}
+
+fn root(town: &Town, name: &str) -> PathBuf {
+    let _ = town;
+    std::env::temp_dir().join(format!("n0te-sync-friends-{name}-{}-{}", std::process::id(), n0te_core::ids::new_id(21)))
+}
+
+fn options(town: &Town) -> FriendsOptions {
+    let world = town.world.clone();
+    FriendsOptions {
+        relays: Some(town.relays.iter().map(|r| r.relay()).collect()),
+        pace: Some(quick()),
+        clock: Some(Arc::new(move || (common::real_now() as i64 + world.load(std::sync::atomic::Ordering::SeqCst)) as u64)),
+        shared: Some(vec![town.cloud.address()]),
+        ..FriendsOptions::default()
+    }
+}
+
+fn dev_with(root: &Path, name: &str, set: impl FnOnce(&mut EngineOptions)) -> Dev {
+    let mut o = EngineOptions::new(name);
+    o.local_only = true;
+    let told = Told::default();
+    let t = told.clone();
+    o.listener = Some(Arc::new(move |e| t.lock().unwrap().push(e)));
+    set(&mut o);
+    Dev { e: Engine::start(root, o).expect("engine"), told, root: root.to_path_buf() }
+}
+
+fn dev(town: &Town, name: &str) -> Dev {
+    dev_with(&root(town, name), name, |o| o.friends = options(town))
+}
+
+impl Dev {
+    fn news(&self, f: impl Fn(&News) -> bool) -> usize {
+        self.told.lock().unwrap().iter().filter(|e| matches!(e, Event::Friends { news } if f(news))).count()
+    }
+    fn o(&self) -> Overview {
+        self.friends()
+    }
+    fn person(&self) -> String {
+        self.o().me.person
+    }
+    fn chat(&self, with: &Dev) -> String {
+        let p = with.person();
+        self.o().friends.into_iter().find(|f| f.person == p).expect("a friend").chat
+    }
+    fn say(&self, to: &Dev, text: &str) -> String {
+        self.friends_send(&self.chat(to), vec![Part::Text { text: text.into() }], "").unwrap()
+    }
+    fn messages(&self, with: &Dev) -> Vec<Message> {
+        self.friends_messages(&self.chat(with), "", 50).unwrap()
+    }
+    fn texts(&self, with: &Dev) -> Vec<String> {
+        self.messages(with).iter().map(|m| m.line(false)).collect()
+    }
+    fn stage(&self, with: &Dev, m: &str) -> Stage {
+        self.friends_message(&self.chat(with), m).unwrap().unwrap().sent.unwrap().stage
+    }
+    fn clean(self) {
+        let r = self.root.clone();
+        drop(self);
+        let _ = std::fs::remove_dir_all(r);
+    }
+}
+
+/// Two become friends as people do: a code, a request, four words, twice yes.
+fn befriend(a: &Dev, b: &Dev) {
+    for (d, n) in [(a, "Mia"), (b, "Jonas")] {
+        if !d.o().ready {
+            d.friends_start(n, 0xff00_8080).unwrap();
+        }
+    }
+    let code = a.friends_code().unwrap();
+    let c = b.friends_read_code(&format!("Mein Code: {code} Bis gleich")).unwrap();
+    assert!(!c.friend && !c.name.is_empty());
+    let (pa, pb) = (b.friends_add(&code).unwrap(), b.person());
+    until("both see the words", || [(a, &pb), (b, &pa)].iter().all(|(d, p)| d.o().requests.iter().any(|r| r.person == **p && r.words.len() == 4)));
+    let words = |d: &Dev, p: &str| d.o().requests.into_iter().find(|r| r.person == p).unwrap().words;
+    assert_eq!(words(a, &pb), words(b, &pa));
+    a.friends_confirm(&pb).unwrap();
+    b.friends_confirm(&pa).unwrap();
+    until("both are friends", || a.o().friends.iter().any(|f| f.person == pb) && b.o().friends.iter().any(|f| f.person == pa));
+}
+
+/// They learn where the other is (elsewhere iroh's lookup does this).
+fn meet(a: &Dev, b: &Dev) {
+    a.friends_where(b.addr());
+    b.friends_where(a.addr());
+    let there = |x: &Dev, y: &Dev| {
+        let p = y.person();
+        x.friends_nudge(&p).unwrap()
+    };
+    until("they are connected", || there(a, b) && there(b, a));
+}
+
+fn pair(a: &Dev, b: &Dev) {
+    let code = a.pair_code().unwrap();
+    b.accept_pair(&code).unwrap();
+    until("both online", || a.devices().iter().any(|d| d.online) && b.devices().iter().any(|d| d.online));
+}
+
+fn at(title: &str, page: u32) -> Vec<u8> {
+    use n0te_core::together::{Now, Place};
+    Now { kind: "tablet".into(), place: Some(Place { notebook: "nb".into(), title: title.into(), sheet: "s".into(), page, viewport: [0.0; 4], zoom: 1.0, at: 1 }), ..Now::default() }.json()
+}
+
+fn notebook(root: &Path, title: &str) -> (String, String) {
+    let lib = Library::open(root).unwrap();
+    let nb = lib.create_notebook(title).unwrap();
+    let (_, sheet) = nb.add_sheet(None, 0, &SheetSpec::a4(Background::Grid)).unwrap();
+    lib.save_notebook(&nb).unwrap();
+    (nb.id(), sheet)
+}
+
+/// Whether somebody who knocks as a friend is answered at all.
+fn answers(town: &Town, d: &Dev) -> bool {
+    let addr = d.addr();
+    town.rt.block_on(async move {
+        let ep = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal).relay_mode(iroh::RelayMode::Disabled).bind_addr("127.0.0.1:0").unwrap().bind().await.unwrap();
+        let r = tokio::time::timeout(Duration::from_secs(5), ep.connect(addr, b"n0te/friends/1")).await;
+        let yes = matches!(r, Ok(Ok(_)));
+        ep.close().await;
+        yes
+    })
+}
+
+#[test]
+fn nothing_happens_while_nobody_uses_friends() {
+    let town = Town::new("silent", 3);
+    let (a, b) = (dev(&town, "Laptop"), dev(&town, "Tablet"));
+    // Everything the app does all day.
+    pair(&a, &b);
+    a.set_now(&at("Analysis", 3)).unwrap();
+    a.network_change();
+    a.set_metered(true);
+    a.friends_awake(true);
+    a.friends_network(true, false);
+    assert!(a.friends_notes("nb", "s").is_empty());
+    assert_eq!(a.o(), Overview::default());
+    assert_eq!((a.friends_wants_waking(), a.friends_round(Duration::from_secs(1)).again), (0, 0));
+    assert!(a.friends_code().is_err() && a.friends_set("relays", true).is_err() && a.friends_send("00", vec![], "").is_err());
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(a.friends_idle() && b.friends_idle());
+    assert!(!a.root.join("sync/friends").exists() && !b.root.join("sync/friends").exists());
+    assert!(!answers(&town, &a));
+
+    // A profile alone changes nothing about that, on the other own device neither (it has it now).
+    a.friends_start("Mia", 1).unwrap();
+    until("the tablet is on the profile", || b.o().ready && b.person() == a.person());
+    assert_eq!(a.o().me.devices.len(), 2);
+    a.friends_awake(false);
+    a.friends_awake(true);
+    std::thread::sleep(Duration::from_millis(700));
+    until("they are idle", || a.friends_idle() && b.friends_idle());
+    assert!(!answers(&town, &a) && !answers(&town, &b));
+    assert_eq!((a.friends_wants_waking(), town.connections()), (0, 0));
+
+    // A code somebody could use: now relays are asked and strangers may knock. Until it is over.
+    a.friends_code().unwrap();
+    until("the relays are asked", || town.connections() > 0);
+    until("somebody may knock", || answers(&town, &a));
+    assert!(a.friends_wants_waking() > 0);
+    town.pass(10 * 86_400_000);
+    a.friends_set("read_marks", false).unwrap();
+    until("the code is over", || !answers(&town, &a) && a.friends_wants_waking() == 0);
+    until("the lines are closed", || town.relays.iter().all(|r| r.open() == 0));
+    a.clean();
+    b.clean();
+}
+
+#[test]
+fn two_friends_from_the_first_code_to_a_shared_notebook() {
+    let town = Town::new("two", 3);
+    let (a, b) = (dev(&town, "Mias Laptop"), dev(&town, "Jonas Tablet"));
+    befriend(&a, &b);
+    until("both apps were told", || a.news(|n| matches!(n, News::Friend { name, .. } if name == "Jonas")) == 1 && b.news(|n| matches!(n, News::Friend { .. })) == 1);
+    assert_eq!((b.news(|n| matches!(n, News::Words { .. })), a.news(|n| matches!(n, News::Request { .. }))), (1, 1));
+
+    // Over the relays, as they don't know where the other is.
+    let m = a.say(&b, "Kommst du weiter?");
+    until("it arrives", || b.texts(&a) == ["Kommst du weiter?"]);
+    assert_eq!(b.news(|n| matches!(n, News::Message { text, name, .. } if text == "Kommst du weiter?" && name == "Mia")), 1);
+    until("Mia knows", || a.stage(&b, &m) == Stage::Arrived);
+    assert_eq!((b.o().unread, b.o().chats[0].unread), (1, 1));
+    b.friends_read(&b.chat(&a)).unwrap();
+    until("Mia knows it was read", || a.stage(&b, &m) == Stage::Read);
+    assert_eq!(b.o().unread, 0);
+
+    // Connected: straight there, and the relays hear nothing of it.
+    meet(&a, &b);
+    std::thread::sleep(Duration::from_millis(300));
+    let before = town.lying();
+    let m = b.say(&a, "Ja, Aufgabe 3 ist fertig");
+    until("it arrives", || a.texts(&b).len() == 2);
+    until("Jonas knows", || b.stage(&a, &m) == Stage::Arrived);
+    assert_eq!(town.lying(), before);
+
+    // Being there: shown to friends who may see it, and only as much as they may.
+    let (pa, pb) = (a.person(), b.person());
+    let seen = |d: &Dev, p: &str| d.o().friends.into_iter().find(|f| f.person == p).unwrap();
+    assert!(!seen(&b, &pa).online && seen(&b, &pa).line.is_empty(), "connected, but Mia hasn't n0te open");
+    a.set_now(&at("Analysis", 4)).unwrap();
+    until("Jonas sees Mia", || seen(&b, &pa).online);
+    assert_eq!((seen(&b, &pa).open.as_str(), seen(&b, &pa).place.as_str()), ("Analysis", ""));
+    // (Which of this machine's addresses they met on is up to the machine.)
+    assert!(["wifi", "direct"].contains(&seen(&b, &pa).line.as_str()));
+    a.friends_rule(&pb, "see_where", true).unwrap();
+    until("and where", || seen(&b, &pa).place == "Seite 4");
+    a.friends_typing(&a.chat(&b), "Seite 4").unwrap();
+    until("Jonas sees her write", || b.o().chats[0].typing == ["Mia"]);
+    a.friends_set("online", false).unwrap();
+    until("not any more", || !seen(&b, &pa).online && seen(&b, &pa).line.is_empty());
+    assert!(seen(&b, &pa).seen > 0);
+    until("they still find each other", || a.friends_nudge(&pb).unwrap());
+    until("the nudge came", || b.news(|n| matches!(n, News::Nudge { name, .. } if name == "Mia")) > 0);
+
+    // A file: offered, fetched when tapped, straight from device to device.
+    let path = a.root.join("Skript.pdf");
+    let bytes: Vec<u8> = (0..700_000u32).map(|i| (i.wrapping_mul(i) >> 7) as u8).collect();
+    std::fs::write(&path, &bytes).unwrap();
+    let f = File { name: "Skript.pdf".into(), what: "pdf".into(), pages: 12, path: path.to_string_lossy().into_owned(), ..File::default() };
+    a.friends_send(&a.chat(&b), vec![Part::File { file: f }], "").unwrap();
+    let file = |d: &Dev, w: &Dev| d.messages(w).iter().rev().find_map(|m| m.parts.iter().find_map(|p| if let Part::File { file } = p { Some((m.id.clone(), file.clone())) } else { None }));
+    until("the offer comes", || file(&b, &a).is_some());
+    let (id, f) = file(&b, &a).unwrap();
+    assert_eq!((f.state, f.size, f.pages, f.path.as_str()), (FileState::Offered, 700_000, 12, ""));
+    b.friends_fetch(&b.chat(&a), &id, &f.hash).unwrap();
+    until("the file comes", || file(&b, &a).unwrap().1.state == FileState::Here);
+    assert_eq!(std::fs::read(file(&b, &a).unwrap().1.path).unwrap(), bytes);
+    assert!(b.news(|n| matches!(n, News::File { state: FileState::Here, .. })) == 1);
+    assert_eq!(file(&a, &b).unwrap().1.state, FileState::Here, "the sender has it anyway");
+
+    // A shared notebook goes with an invitation of their own; the friend's rule is the limit.
+    let (nb, _) = notebook(&a.root, "Analysis");
+    a.friends_share(&a.chat(&b), &nb, true, "Schreib mit!").unwrap();
+    let share = |d: &Dev, w: &Dev| d.messages(w).iter().rev().find_map(|m| m.parts.iter().find_map(|p| if let Part::Share { link, notebook, taken, write, .. } = p { Some((link.clone(), notebook.clone(), *taken, *write)) } else { None }));
+    until("the invitation comes", || share(&b, &a).is_some());
+    let (link, id, taken, write) = share(&b, &a).unwrap();
+    assert_eq!((id.as_str(), taken, write), (nb.as_str(), false, true));
+    b.join(&link).unwrap();
+    until("he has it", || Library::open(&b.root).unwrap().load_notebook(&nb).is_ok() && share(&b, &a).unwrap().2);
+    let shares = |d: &Dev, p: &str| seen(d, p).shares;
+    until("Mia sees that he took it", || shares(&a, &pb).iter().any(|s| s.taken && s.write && s.notebook == nb));
+    a.friends_rule(&pb, "write", false).unwrap();
+    until("only reading now", || b.joined().iter().any(|j| j.role == n0te_sync::Role::Read) && !shares(&a, &pb)[0].write);
+
+    // A note on a page: on both sides, in no notebook, gone when it is done or taken back.
+    let place = Part::Place { notebook: nb.clone(), sheet: "s4".into(), at: vec![10.0, 20.0], title: "Analysis".into(), label: "Seite 4".into(), picture: vec![1, 2, 3], here: false };
+    let n = a.friends_stick(&a.chat(&b), vec![place, Part::Text { text: "Vorzeichen!".into() }]).unwrap();
+    until("the note is there", || b.friends_notes(&nb, "s4").len() == 1);
+    assert_eq!(b.news(|x| matches!(x, News::Message { notebook, sheet, .. } if *notebook == nb && sheet == "s4")), 1);
+    b.friends_done(&b.chat(&a), &n, true).unwrap();
+    until("done", || a.friends_notes(&nb, "s4").iter().all(|m| m.done));
+
+    // No friends any more: what was shared is taken back, and she is out of reach.
+    a.friends_block(&pb, true).unwrap();
+    until("his access is gone", || b.joined().iter().all(|j| j.revoked));
+    until("nothing reaches her", || !b.friends_nudge(&pa).unwrap());
+    b.say(&a, "Hallo?");
+    std::thread::sleep(Duration::from_millis(800));
+    assert!(!a.texts(&b).contains(&"Hallo?".to_string()));
+    a.clean();
+    b.clean();
+}
+
+#[test]
+fn own_devices_have_the_same_friends_and_guests_get_nothing_of_them() {
+    let town = Town::new("own", 3);
+    let (laptop, tablet, jonas, guest) = (dev(&town, "Laptop"), dev(&town, "Tablet"), dev(&town, "Jonas"), dev(&town, "Gast"));
+    // A guest in a notebook, before and after.
+    let (nb, _) = notebook(&laptop.root, "Analysis");
+    let link = laptop.create_invite(&nb, n0te_sync::Role::ReadWrite, 0).unwrap();
+    guest.join(&link).unwrap();
+    befriend(&laptop, &jonas);
+    laptop.say(&jonas, "Vom Laptop");
+    until("it arrives", || jonas.texts(&laptop).len() == 1);
+
+    // The tablet is paired later and has everything at once, without being asked.
+    pair(&laptop, &tablet);
+    until("the tablet has the friends", || tablet.o().friends.len() == 1);
+    assert_eq!((tablet.person(), tablet.texts(&jonas)), (laptop.person(), vec!["Vom Laptop".to_string()]));
+    until("they know each other's devices", || laptop.o().me.devices.iter().filter(|d| d.online).count() == 2);
+    // From either of them, to both of them.
+    tablet.say(&jonas, "Vom Tablet");
+    until("it arrives", || jonas.texts(&tablet).len() == 2 && laptop.texts(&jonas).len() == 2);
+    jonas.say(&laptop, "An beide");
+    until("both have it", || laptop.texts(&jonas).len() == 3 && tablet.texts(&jonas).len() == 3);
+    tablet.friends_read(&tablet.chat(&jonas)).unwrap();
+    until("read there, read here", || laptop.o().unread == 0);
+
+    // A file that lies on the tablet; the request goes to whichever hears of it first.
+    let path = tablet.root.join("Bild.png");
+    std::fs::write(&path, vec![7u8; 50_000]).unwrap();
+    let f = File { name: "Bild.png".into(), what: "picture".into(), path: path.to_string_lossy().into_owned(), ..File::default() };
+    tablet.friends_send(&tablet.chat(&jonas), vec![Part::File { file: f }], "").unwrap();
+    let file = |d: &Dev, w: &Dev| d.messages(w).iter().find_map(|m| m.parts.iter().find_map(|p| if let Part::File { file } = p { Some((m.id.clone(), file.clone())) } else { None }));
+    until("the offer comes", || file(&jonas, &laptop).is_some());
+    meet(&laptop, &jonas);
+    let (id, f) = file(&jonas, &laptop).unwrap();
+    jonas.friends_fetch(&jonas.chat(&laptop), &id, &f.hash).unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    tablet.friends_where(jonas.addr());
+    jonas.friends_where(tablet.addr());
+    until("the picture comes from the tablet", || file(&jonas, &laptop).unwrap().1.state == FileState::Here);
+
+    // The guest has heard nothing, and knows nothing.
+    assert!(!guest.root.join("sync/friends").exists() && guest.o() == Overview::default());
+    assert_eq!(guest.news(|_| true), 0);
+
+    // The tablet is lost: it is off the profile and stays off, although it still knows the laptop.
+    laptop.remove_device(&tablet.node_id()).unwrap();
+    until("one device left", || laptop.o().me.devices.len() == 1);
+    until("Jonas knows", || jonas.o().friends[0].devices.len() == 1);
+    jonas.say(&laptop, "Nur für dich");
+    until("the laptop has it", || laptop.texts(&jonas).contains(&"Nur für dich".to_string()));
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!tablet.texts(&jonas).contains(&"Nur für dich".to_string()));
+    for d in [laptop, tablet, jonas, guest] {
+        d.clean();
+    }
+}
+
+#[test]
+fn two_devices_with_friends_each_are_a_question_for_the_user() {
+    let town = Town::new("twin", 3);
+    let (laptop, tablet, jonas, emma) = (dev(&town, "Laptop"), dev(&town, "Tablet"), dev(&town, "Jonas"), dev(&town, "Emma"));
+    befriend(&laptop, &jonas);
+    befriend(&tablet, &emma);
+    pair(&laptop, &tablet);
+    until("both ask", || laptop.o().twin.is_some() && tablet.o().twin.is_some());
+    let t = tablet.o().twin.unwrap();
+    assert_eq!((t.device.as_str(), t.device_name.as_str(), t.friends), (laptop.node_id().as_str(), "Laptop", 1));
+    assert_ne!(laptop.person(), tablet.person());
+    tablet.friends_use_other(&t.device).unwrap();
+    until("one person now", || tablet.person() == laptop.person() && tablet.o().friends.len() == 1);
+    until("no question left", || laptop.o().twin.is_none() && tablet.o().twin.is_none());
+    // The old one is put aside, not lost.
+    assert!(std::fs::read_dir(tablet.root.join("sync")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("friends-old-")));
+    // Nothing to lose on one side: no question.
+    let phone = dev(&town, "Handy");
+    phone.friends_start("Mia", 1).unwrap();
+    pair(&laptop, &phone);
+    until("it takes the friends", || phone.person() == laptop.person());
+    for d in [laptop, tablet, jonas, emma, phone] {
+        d.clean();
+    }
+}
+
+/// How long the sync of a new notebook from one to the other takes.
+fn sync_time(a: &Dev, b: &Dev, title: &str) -> Duration {
+    let t = Instant::now();
+    let (nb, _) = notebook(&a.root, title);
+    a.notify_local_change(&nb);
+    until("the notebook is there", || Library::open(&b.root).unwrap().load_notebook(&nb).is_ok());
+    t.elapsed()
+}
+
+#[test]
+fn trouble_with_friends_never_reaches_the_notebooks() {
+    let town = Town::new("trouble", 2);
+    let t = Instant::now();
+    let mut a = dev(&town, "Laptop");
+    let start = t.elapsed();
+    let (b, jonas) = (dev(&town, "Tablet"), dev(&town, "Jonas"));
+    pair(&a, &b);
+    befriend(&a, &jonas);
+    until("the tablet has them", || b.o().friends.len() == 1);
+    meet(&a, &jonas);
+    let normal = sync_time(&a, &b, "Vorher");
+
+    // Friends hang on both: notebooks sync as ever, pages open at once, the app's calls return.
+    let chat = jonas.chat(&a);
+    a.friends_hang(Duration::from_secs(12));
+    b.friends_hang(Duration::from_secs(12));
+    std::thread::sleep(Duration::from_millis(100));
+    let t = Instant::now();
+    jonas.friends_send(&chat, vec![Part::Text { text: "Kommt später".into() }], "").unwrap();
+    assert!(sync_time(&a, &b, "Währenddessen") < normal + Duration::from_secs(3));
+    let page = Instant::now();
+    for _ in 0..20 {
+        a.friends_notes("nb", "s");
+    }
+    a.set_now(&at("Analysis", 1)).unwrap();
+    a.network_change();
+    a.set_metered(false);
+    assert!(page.elapsed() < Duration::from_secs(2), "{:?}", page.elapsed());
+    assert!(t.elapsed() < Duration::from_secs(12), "the friends must still hang here");
+    until("friends come back by themselves", || a.texts(&jonas).contains(&"Kommt später".to_string()));
+
+    // Its files are broken: everything else starts and goes on, and it says what is wrong.
+    let root = a.root.clone();
+    a.e.shutdown();
+    drop(a);
+    let person = root.join("sync/friends/person");
+    for f in std::fs::read_dir(&person).unwrap().flatten().filter(|f| f.path().is_file()) {
+        std::fs::write(f.path(), b"broken").unwrap();
+    }
+    let t = Instant::now();
+    let a = dev_with(&root, "Laptop", |o| o.friends = options(&town));
+    assert!(t.elapsed() < start + Duration::from_secs(2), "{:?}, else {start:?}", t.elapsed());
+    until("they find each other", || a.devices().iter().any(|d| d.online));
+    sync_time(&a, &b, "Danach");
+    until("it says so", || a.o().trouble == "key");
+    let o = a.o();
+    assert!(o.ready && o.friends.is_empty());
+    assert!(a.friends_code().is_err() && a.friends_notes("nb", "s").is_empty());
+    // Starting anew brings the friends back from the tablet.
+    a.friends_forget().unwrap();
+    until("they are back", || a.o().friends.len() == 1 && a.o().trouble.is_empty());
+    for d in [a, b, jonas] {
+        d.clean();
+    }
+}
+
+#[test]
+fn an_older_n0te_on_the_other_side_is_left_alone() {
+    let town = Town::new("older", 2);
+    let (a, old) = (dev(&town, "Laptop"), dev_with(&root(&town, "alt"), "Alt", |o| o.like_048 = true));
+    pair(&a, &old);
+    a.friends_start("Mia", 1).unwrap();
+    a.friends_code().unwrap();
+    sync_time(&a, &old, "Analysis");
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!old.root.join("sync/friends").exists());
+    assert_eq!((a.o().me.devices.len(), old.devices().iter().filter(|d| d.online).count()), (1, 1));
+    a.clean();
+    old.clean();
+}
+
+#[test]
+fn asleep_nothing_is_open_and_a_look_brings_what_came() {
+    let town = Town::new("asleep", 3);
+    let mut o = options(&town);
+    o.asleep = true;
+    let (a, b) = (dev(&town, "Laptop"), dev_with(&root(&town, "handy"), "Handy", |x| x.friends = o.clone()));
+    b.friends_awake(true);
+    befriend(&a, &b);
+    meet(&a, &b);
+    b.friends_awake(false);
+    until("he is gone", || !a.friends_nudge(&b.person()).unwrap());
+    until("and the lines with him", || !b.friends_nudge(&a.person()).unwrap());
+    let m = a.say(&b, "Bist du da?");
+    until("it lies ready", || a.stage(&b, &m) == Stage::Ready);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(b.texts(&a), Vec::<String>::new());
+    assert!(b.friends_wants_waking() >= 600);
+    let r = b.friends_round(Duration::from_secs(20));
+    assert!(r.finished && r.again > 0);
+    until("it came with the look", || b.texts(&a) == ["Bist du da?"]);
+    assert_eq!(b.news(|n| matches!(n, News::Message { .. })), 1);
+
+    // n0te isn't running at all: the same without the engine.
+    let (chat, r) = (a.chat(&b), b.root.clone());
+    drop(b);
+    a.friends_send(&chat, vec![Part::Text { text: "Und jetzt?".into() }], "").unwrap();
+    until("it lies ready", || a.friends_messages(&chat, "", 1).unwrap()[0].sent.as_ref().unwrap().stage == Stage::Ready);
+    let got = n0te_sync::friends_alone(&r, &o, Duration::from_secs(20));
+    assert!(got.news.iter().any(|n| matches!(n, News::Message { text, name, .. } if text == "Und jetzt?" && name == "Mia")), "{got:?}");
+    assert!(got.finished && got.again > 0);
+    let b = dev_with(&r, "Handy", |x| x.friends = o.clone());
+    until("it is there", || b.o().friends.len() == 1);
+    assert_eq!(b.texts(&a), ["Bist du da?", "Und jetzt?"]);
+    // While n0te is open it isn't done twice.
+    assert!(n0te_sync::friends_alone(&r, &o, Duration::from_secs(5)).news.is_empty());
+    // Who has nobody costs nothing.
+    assert_eq!(n0te_sync::friends_alone(&root(&town, "nobody"), &o, Duration::from_secs(5)), Default::default());
+    a.clean();
+    b.clean();
+}
+
+#[test]
+fn drive_takes_a_file_when_they_are_never_there_at_the_same_time() {
+    let town = Town::new("drive", 3);
+    let (a, b) = (dev_with(&root(&town, "a"), "Laptop", |o| o.friends = FriendsOptions { store: Some(Arc::new(Account(town.cloud.clone(), "Mia".into()))), ..options(&town) }), dev(&town, "Tablet"));
+    befriend(&a, &b);
+    until("the Drive is there", || a.o().ways.drive_linked && !b.o().ways.drive_linked);
+    let path = a.root.join("Seiten.n0te");
+    std::fs::write(&path, vec![3u8; 300_000]).unwrap();
+    a.friends_send(&a.chat(&b), vec![Part::File { file: File { name: "Seiten.n0te".into(), what: "sheets".into(), path: path.to_string_lossy().into_owned(), ..File::default() } }], "").unwrap();
+    let file = || b.messages(&a).iter().find_map(|m| m.parts.iter().find_map(|p| if let Part::File { file } = p { Some((m.id.clone(), file.clone())) } else { None }));
+    until("the offer comes", || file().is_some());
+    let (id, f) = file().unwrap();
+    assert_eq!(town.cloud.names().len(), 0, "nothing lies there before somebody wants it");
+    b.friends_fetch(&b.chat(&a), &id, &f.hash).unwrap();
+    until("the file comes", || file().unwrap().1.state == FileState::Here);
+    assert_eq!(std::fs::read(file().unwrap().1.path).unwrap(), vec![3u8; 300_000]);
+    until("and is cleared away", || town.cloud.names().is_empty());
+    a.clean();
+    b.clean();
+}
+
+/// A signed-in cloud that is memory.
+fn with_cloud(town: &Town, root: &Path, name: &str, mem: &Arc<n0te_cloud::backend::Mem>) -> Dev {
+    std::fs::create_dir_all(root.join("cloud")).unwrap();
+    if !root.join("cloud/cloud.json").exists() {
+        let settings = serde_json::json!({
+            "accounts": [{ "id": "google-1", "kind": "google", "label": "x", "token": { "access": "x", "refresh": "y", "expires": 4_000_000_000u64 } }],
+            "pull_every_s": 15, "push_after_s": 0, "last_version": env!("CARGO_PKG_VERSION"),
+        });
+        std::fs::write(root.join("cloud/cloud.json"), settings.to_string()).unwrap();
+    }
+    let m = mem.clone();
+    dev_with(root, name, |o| {
+        o.friends = FriendsOptions { settle: Some(Duration::from_millis(200)), ..options(town) };
+        o.cloud_backends = Some(Arc::new(move |_, _| Ok(m.clone() as Arc<dyn n0te_cloud::backend::Backend>)));
+    })
+}
+
+#[test]
+fn the_profile_is_saved_in_a_protected_cloud_and_comes_back_from_it() {
+    let town = Town::new("vault", 3);
+    let mem = Arc::new(n0te_cloud::backend::Mem::new());
+    let friends = || mem.paths().into_iter().filter(|p| p.starts_with("friends/")).count();
+    let cmd = |d: &Dev, args: &[&str]| d.cloud_command(&args.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
+    let state = |d: &Dev| cmd(d, &["status"])["accounts"][0].clone();
+    let (a, b) = (with_cloud(&town, &root(&town, "a"), "Laptop", &mem), dev(&town, "Jonas"));
+    until("the cloud is there", || state(&a)["state"] == "ok");
+    befriend(&a, &b);
+    a.say(&b, "Heb das auf");
+    until("it arrives", || b.texts(&a).len() == 1);
+
+    // Whoever gets into the account could read a vault without a code: nothing goes there.
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!((friends(), a.o().vault.state.as_str()), (0, "open"));
+    cmd(&a, &["protect", "google-1", "prepare"]);
+    cmd(&a, &["protect", "google-1", "on"]);
+    until("it is protected", || state(&a)["protected"] == true && state(&a)["protecting"] == "");
+    until("the profile is saved", || friends() == 2 && a.o().vault.state == "saved");
+    let words = |n: &str| mem.paths().iter().filter(|p| p.starts_with("friends/")).any(|p| String::from_utf8_lossy(&n0te_cloud::backend::Backend::get(&*mem, p).unwrap().unwrap()).contains(n));
+    assert!(!words("Heb das") && !words("Mia"));
+
+    // All devices are gone: a new one signs in with the code and brings the person back.
+    let code = cmd(&a, &["recovery-code", "google-1"])["code"].as_str().unwrap().to_string();
+    let person = a.person();
+    a.clean();
+    let c = with_cloud(&town, &root(&town, "c"), "Neu", &mem);
+    until("it asks for the code", || state(&c)["state"] == "locked");
+    assert_eq!(c.friends_vault_find().unwrap().state, "none");
+    cmd(&c, &["unlock", "google-1", &code]);
+    until("the vault is open", || state(&c)["state"] == "ok" && state(&c)["protected"] == true);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!c.o().ready, "nothing is looked for by itself");
+    let v = c.friends_vault_find().unwrap();
+    assert_eq!((v.state.as_str(), v.name.as_str(), v.friends), ("found", "Mia", 1));
+    c.friends_vault_restore().unwrap();
+    until("they are back", || c.person() == person && c.o().friends.len() == 1);
+    assert_eq!((c.o().me.devices.len(), c.texts(&b)), (1, vec!["Heb das auf".to_string()]));
+    c.say(&b, "Neues Tablet");
+    until("Jonas believes it", || b.texts(&c).len() == 2 && b.o().friends[0].devices == ["Neu"]);
+    b.say(&c, "Endlich");
+    until("and answers", || c.texts(&b).len() == 3);
+
+    // The code is given up: the profile goes from the cloud first.
+    until("saved again", || c.o().vault.state == "saved");
+    cmd(&c, &["protect", "google-1", "off"]);
+    assert_eq!(friends(), 0);
+    until("it says so", || c.o().vault.state == "open");
+    b.clean();
+    c.clean();
+}

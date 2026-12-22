@@ -249,6 +249,12 @@ pub enum Live {
     /// writing surface ("Tablet als Stift"), [`I_AM_YOUR_PEN`] = the sender is the receiver's
     /// writing surface (the receiver shows the page big).
     Together { notebook: String, mode: u8, on: bool },
+    // pkg F3 (1.0): friends.
+    /// The person's friends, between the devices of one person: the profile for a device that
+    /// has none, and sealed parcels (`engine::friends`, postcard). Only ever sent to and
+    /// accepted from own devices; older peers can't decode it and ignore it. Nothing is sent
+    /// while nobody uses friends.
+    Friends { data: Vec<u8> },
 }
 
 /// [`Live::Together`] modes (core `together`).

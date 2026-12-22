@@ -1,0 +1,792 @@
+//! Friends as the screens show them: what the engine hands out (as JSON over the service, as
+//! records through the bindings) and the words for every state, the same on every platform.
+//!
+//! The engine keeps the friends (n0te-sync `Engine::friends_…`); nothing here knows how. Ids are
+//! hex texts. Times are unix milliseconds by this device's clock, except [`Message::at`], which is
+//! the sender's.
+
+use serde::{Deserialize, Serialize};
+
+/// Bytes as base64 in JSON.
+mod b64 {
+    use crate::webshare::{base64, unbase64};
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn serialize<S: Serializer>(b: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&base64(b))
+    }
+    pub fn deserialize<'d, D: Deserializer<'d>>(d: D) -> Result<Vec<u8>, D::Error> {
+        unbase64(&String::deserialize(d)?).ok_or_else(|| serde::de::Error::custom("not base64"))
+    }
+}
+
+/// Everything about friends except the messages themselves.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Overview {
+    /// There is a friends profile on this device. False: nobody ever used friends here; only the
+    /// way in is to be shown.
+    pub ready: bool,
+    /// Why friends don't work here right now ("" = they do): see [`trouble`].
+    pub trouble: String,
+    /// Another own device took this one off the profile.
+    pub removed_here: bool,
+    pub me: Me,
+    pub friends: Vec<Friend>,
+    /// People who are becoming friends.
+    pub requests: Vec<Request>,
+    /// Conversations, the latest first.
+    pub chats: Vec<ChatRow>,
+    pub groups: Vec<Group>,
+    pub settings: Settings,
+    pub ways: Ways,
+    /// Unread messages in all conversations that aren't muted.
+    pub unread: u32,
+    /// Own messages that haven't reached everybody yet.
+    pub waiting: u32,
+    pub vault: Vault,
+    /// An own device has another friends profile: the user has to choose one.
+    pub twin: Option<Twin>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Me {
+    pub person: String,
+    pub name: String,
+    /// The round picture's colour (0xAARRGGBB).
+    pub colour: u32,
+    pub devices: Vec<MyDevice>,
+}
+
+/// One of the person's own devices on the friends profile.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MyDevice {
+    pub id: String,
+    pub name: String,
+    /// The device id sync knows it by.
+    pub node: String,
+    pub this: bool,
+    pub online: bool,
+    pub added: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Friend {
+    pub person: String,
+    pub name: String,
+    pub colour: u32,
+    /// The conversation with them.
+    pub chat: String,
+    pub blocked: bool,
+    /// They are there now and show it.
+    pub online: bool,
+    /// The notebook open there and the place in it, if they show that ("" otherwise).
+    pub open: String,
+    pub place: String,
+    /// How this device is connected to one of theirs: "wifi" (same network), "direct", "relay"
+    /// (through iroh's relay), "" (not at all: things go over the mailboxes).
+    pub line: String,
+    /// The last sign of life seen here (0: none yet).
+    pub seen: u64,
+    pub devices: Vec<String>,
+    pub rules: Rules,
+    /// Their n0te is newer: some of it can't be shown until this one is updated.
+    pub newer: bool,
+    /// A card came that wasn't signed by a device known here: comparing the words again settles
+    /// it.
+    pub odd: bool,
+    /// Notebooks shared with them from this device.
+    pub shares: Vec<Share>,
+}
+
+/// What a friend may do and see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rules {
+    pub see_online: bool,
+    pub see_open: bool,
+    pub see_where: bool,
+    /// Send things (files, pens, notebooks) without being asked first.
+    pub send: bool,
+    /// Write in the notebooks shared with them.
+    pub write: bool,
+    /// Bring me to where they are.
+    pub fetch: bool,
+    /// No sound for their messages.
+    pub quiet: bool,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Rules { see_online: true, see_open: true, see_where: false, send: true, write: true, fetch: false, quiet: false }
+    }
+}
+
+/// A notebook shared with one friend from this device.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Share {
+    pub invite: String,
+    pub notebook: String,
+    pub title: String,
+    pub write: bool,
+    /// They took it.
+    pub taken: bool,
+    /// They have it open now.
+    pub open: bool,
+}
+
+/// Someone who is becoming a friend. Before both confirmed, only the name is to be shown.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Request {
+    pub person: String,
+    pub name: String,
+    /// This side scanned their code (else they asked).
+    pub asked: bool,
+    /// The four words both see; empty until the other side answered.
+    pub words: Vec<String>,
+    pub confirmed: bool,
+    pub confirmed_there: bool,
+    /// A friend already has this name: say that this may be someone else.
+    pub same_name: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChatRow {
+    pub chat: String,
+    pub title: String,
+    /// The friend, "" for a group.
+    pub person: String,
+    pub group: bool,
+    pub unread: u32,
+    /// No sound.
+    pub quiet: bool,
+    pub last: Option<Message>,
+    /// Who is writing there right now.
+    pub typing: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Group {
+    pub chat: String,
+    pub name: String,
+    pub founder: String,
+    pub members: Vec<Member>,
+    /// Not a member any more: only to be read.
+    pub out: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Member {
+    pub person: String,
+    pub name: String,
+    pub colour: u32,
+    pub friend: bool,
+    pub me: bool,
+    pub online: bool,
+}
+
+/// The person's choices. They count on all own devices, except `instant`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub on: bool,
+    pub online: bool,
+    pub read_marks: bool,
+    pub relays: bool,
+    pub drive: bool,
+    /// Carry sealed parcels for friends.
+    pub carry: bool,
+    /// Give own parcels to mutual friends.
+    pub carriers: bool,
+    /// Own relays; empty: n0te's choice.
+    pub relay_list: Vec<String>,
+    /// "Sofort" (Android, this device only): a connection stays open in the background.
+    pub instant: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { on: true, online: true, read_marks: true, relays: true, drive: true, carry: true, carriers: true, relay_list: vec![], instant: false }
+    }
+}
+
+/// How things get to friends right now.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Ways {
+    pub relays: Vec<RelayRow>,
+    /// A Google Drive is linked to n0te's cloud.
+    pub drive_linked: bool,
+    /// Things of ours lying in it now.
+    pub drive_things: u32,
+    pub drive_bytes: u64,
+    /// The account is full or doesn't allow links: not tried before then (0: all is well).
+    pub drive_rests: u64,
+    /// This device's clock is off by so many seconds (else 0): things may come late.
+    pub clock_off: i64,
+    /// What this device carries for friends.
+    pub carrying: u32,
+    pub carrying_bytes: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RelayRow {
+    pub name: String,
+    pub own: bool,
+    /// "unknown" (not used so far), "good", "line" (on the line now), "rests" (left alone until
+    /// `until`), "reads" (refuses or forgets what it is given).
+    pub state: String,
+    pub until: u64,
+    pub last_ok: u64,
+    pub trouble: String,
+}
+
+/// The friends profile in the cloud's vault.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Vault {
+    /// "none" (no cloud), "open" (the vault has no recovery code: the profile isn't put there),
+    /// "saved", "due" (soon), "found" (one lies there and this device has none: it can be brought
+    /// back; only known after asking for it).
+    pub state: String,
+    pub at: u64,
+    /// For "found": whose it is.
+    pub name: String,
+    pub friends: u32,
+}
+
+/// Another profile on an own device.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Twin {
+    /// The device's node id and name.
+    pub device: String,
+    pub device_name: String,
+    pub name: String,
+    pub friends: u32,
+}
+
+/// A message or a note as shown.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Message {
+    pub id: String,
+    pub chat: String,
+    pub person: String,
+    pub name: String,
+    pub mine: bool,
+    /// The sender's clock; it may be wrong. The order of the list is right anyway.
+    pub at: u64,
+    /// For asking for the ones before it.
+    pub cursor: String,
+    pub parts: Vec<Part>,
+    /// The message it answers.
+    pub reply: String,
+    pub edited: bool,
+    pub deleted: bool,
+    /// A note on a page (its first part says where).
+    pub note: bool,
+    pub done: bool,
+    /// Where an own message is, for all together (the one furthest behind) and for each.
+    pub sent: Option<Sent>,
+    pub each: Vec<SentTo>,
+}
+
+/// What a message holds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Part {
+    Text { text: String },
+    /// Handwriting: strokes in points from the top left of a box `w` × `h`.
+    Ink { strokes: Vec<InkStroke>, w: f32, h: f32 },
+    /// A place in a notebook: `at` is empty or x, y on the sheet. `here`: this device has the page
+    /// (else show the picture).
+    Place { notebook: String, sheet: String, at: Vec<f32>, title: String, label: String, #[serde(with = "b64")] picture: Vec<u8>, here: bool },
+    File { file: File },
+    /// A pen, a bar, a design, as core's own JSON.
+    Pen { json: String },
+    Bar { json: String },
+    Design { json: String },
+    /// A shared notebook. `taken`: this device is in it already.
+    Share { link: String, title: String, write: bool, notebook: String, taken: bool },
+    /// From a newer n0te.
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InkStroke {
+    pub width: f32,
+    pub thinning: f32,
+    /// 0xAARRGGBB.
+    pub colour: u32,
+    pub kind: u8,
+    /// Packed LE f32: x, y, pressure, t_ms.
+    #[serde(with = "b64")]
+    pub samples: Vec<u8>,
+}
+
+/// A file in a message: it comes when it is tapped.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct File {
+    pub hash: String,
+    pub name: String,
+    pub size: u64,
+    /// "file", "pdf", "sheets" (pages as a n0te bundle), "notebook", "picture".
+    pub what: String,
+    pub pages: u32,
+    pub state: FileState,
+    /// Bytes so far while it is coming.
+    pub done: u64,
+    /// Where it lies here ("" until it is here).
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileState {
+    /// Tap to fetch it.
+    #[default]
+    Offered,
+    /// Asked for; it comes when the other side can send it.
+    Asked,
+    Coming,
+    Here,
+    /// The other side doesn't have it any more.
+    Gone,
+    /// It didn't work; tapping tries again.
+    Failed,
+}
+
+/// The honest states of an own message.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// It didn't arrive in 30 days; it goes on when both are there at the same time.
+    Late,
+    /// Still on this device, and there is no way right now ([`Sent::why`]).
+    #[default]
+    Here,
+    /// Still on this device, being given to a relay, a device or Drive.
+    Going,
+    /// It lies ready with someone ([`Sent::by`]); the friend's device hasn't fetched it.
+    Ready,
+    Arrived,
+    Read,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Sent {
+    pub stage: Stage,
+    /// For [`Stage::Ready`]: "relay", "drive", "own" (another device of mine), "friend" (someone
+    /// both know).
+    pub by: String,
+    /// For [`Stage::Here`]: "off" (friends are switched off), "offline", "relays" (none of them
+    /// answers), "direct" (relays and Drive are off: only when both are there).
+    pub why: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SentTo {
+    pub person: String,
+    pub name: String,
+    pub sent: Sent,
+}
+
+/// What a code says before anybody is asked.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Code {
+    pub person: String,
+    pub name: String,
+    /// Unix ms.
+    pub expires: u64,
+    /// Already a friend, or already on the way to being one.
+    pub friend: bool,
+    pub pending: bool,
+}
+
+/// What looking for messages in the background brought.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Round {
+    /// What to notify about ([`News::Message`], [`News::Request`] …).
+    pub news: Vec<News>,
+    /// Own messages still waiting here.
+    pub waiting: u32,
+    /// Everything was asked and sent (else the time was up).
+    pub finished: bool,
+    /// Look again after so many seconds; 0: there is nobody to look for.
+    pub again: u64,
+}
+
+/// News for the screens while they are open, and for notifications.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "what", rename_all = "snake_case")]
+pub enum News {
+    /// Something in the [`Overview`] changed: ask for it again.
+    Changed,
+    /// Something in this conversation changed: its messages again.
+    Chat { chat: String },
+    /// A message came. `ask`: it brings things and this friend may only send them after being
+    /// asked.
+    Message { chat: String, id: String, person: String, name: String, title: String, text: String, quiet: bool, ask: bool, notebook: String, sheet: String },
+    /// Someone scanned a code of ours.
+    Request { person: String, name: String, same_name: bool },
+    /// The words are there to compare.
+    Words { person: String, name: String },
+    /// Both confirmed.
+    Friend { person: String, name: String },
+    Typing { chat: String, person: String, name: String, label: String },
+    Nudge { person: String, name: String },
+    /// How far a file is ([`File::state`]).
+    File { hash: String, state: FileState, done: u64, total: u64, path: String },
+    /// This device was taken off the profile on another own device.
+    RemovedHere,
+    /// Something on the disk was damaged and set aside; the rest goes on.
+    Damaged,
+}
+
+/// How many characters a notification shows.
+const SHORT: usize = 140;
+
+impl Message {
+    /// One line of it, for lists and notifications.
+    pub fn line(&self, english: bool) -> String {
+        line(&self.parts, self.deleted, english)
+    }
+}
+
+/// The first words of a message, or what it brings.
+pub fn line(parts: &[Part], deleted: bool, english: bool) -> String {
+    let w = |de: &str, en: &str| if english { en.to_string() } else { de.to_string() };
+    if deleted {
+        return w("Gelöscht", "Deleted");
+    }
+    for p in parts {
+        if let Part::Text { text } = p {
+            let t = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            if !t.is_empty() {
+                return match t.char_indices().nth(SHORT) {
+                    Some((i, _)) => format!("{}…", t[..i].trim_end()),
+                    None => t,
+                };
+            }
+        }
+    }
+    let rank = |p: &Part| match p {
+        Part::Ink { .. } => 1,
+        Part::Place { .. } => 2,
+        Part::Unknown => 3,
+        _ => 0,
+    };
+    let Some(p) = parts.iter().min_by_key(|p| rank(p)) else { return String::new() };
+    let named = |de: &str, en: &str, name: &str| if name.is_empty() { w(de, en) } else { format!("{}: {name}", w(de, en)) };
+    match p {
+        Part::Text { .. } => String::new(),
+        Part::Ink { .. } => w("Handschrift", "Handwriting"),
+        Part::Place { title, label, .. } => match (title.is_empty(), label.is_empty()) {
+            (false, false) => format!("{title}, {label}"),
+            (false, true) => title.clone(),
+            _ => label.clone(),
+        },
+        Part::File { file } => match file.what.as_str() {
+            "picture" => named("Bild", "Picture", &file.name),
+            "notebook" => named("Notizbuch", "Notebook", &file.name),
+            "sheets" => named("Seiten", "Pages", &file.name),
+            "pdf" => named("PDF", "PDF", &file.name),
+            _ => named("Datei", "File", &file.name),
+        },
+        Part::Pen { .. } => w("Ein Stift", "A pen"),
+        Part::Bar { .. } => w("Eine Leiste", "A toolbar"),
+        Part::Design { .. } => w("Ein Design", "A design"),
+        Part::Share { title, .. } => named("Notizbuch geteilt", "Notebook shared", title),
+        Part::Unknown => w("Dafür braucht n0te ein Update", "n0te needs an update for this"),
+    }
+}
+
+/// A short name for a state and one sentence that says what it means.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Words {
+    pub title: String,
+    pub text: String,
+}
+
+fn words(english: bool, de: (&str, &str), en: (&str, &str)) -> Words {
+    let (title, text) = if english { en } else { de };
+    Words { title: title.into(), text: text.into() }
+}
+
+/// The words for where an own message is. `name`: the friend's, or "alle" for a group.
+pub fn sent(s: &Sent, name: &str, english: bool) -> Words {
+    let mut w = match s.stage {
+        Stage::Here => match s.why.as_str() {
+            "off" => words(english, ("Wartet hier", "Freunde sind ausgeschaltet."), ("Waiting here", "Friends are switched off.")),
+            "offline" => words(english, ("Wartet hier", "Kein Netz. Geht los, sobald dieses Gerät wieder online ist."), ("Waiting here", "No network. It goes out as soon as this device is online again.")),
+            "relays" => words(
+                english,
+                ("Wartet hier", "Gerade ist keines der Relays erreichbar. n0te versucht es weiter."),
+                ("Waiting here", "None of the relays can be reached right now. n0te keeps trying."),
+            ),
+            "direct" => words(
+                english,
+                ("Wartet hier", "Relays und Drive sind aus. Geht hin, wenn {} zur gleichen Zeit online ist."),
+                ("Waiting here", "Relays and Drive are off. It goes out when {} is online at the same time."),
+            ),
+            _ => words(english, ("Wartet hier", "Noch auf diesem Gerät."), ("Waiting here", "Still on this device.")),
+        },
+        Stage::Going => words(english, ("Unterwegs", "n0te gibt es gerade weiter."), ("On its way", "n0te is passing it on right now.")),
+        Stage::Ready => match s.by.as_str() {
+            "drive" => words(english, ("Liegt bereit", "Verschlüsselt in deinem Google Drive, bis {} es abholt."), ("Ready", "Encrypted in your Google Drive until {} fetches it.")),
+            "own" => words(english, ("Liegt bereit", "Auf einem anderen Gerät von dir, das es weitergibt."), ("Ready", "On another device of yours, which passes it on.")),
+            "friend" => words(
+                english,
+                ("Liegt bereit", "Verschlüsselt bei einem gemeinsamen Freund, der es {} gibt, wenn sie sich treffen."),
+                ("Ready", "Encrypted with a mutual friend who hands it to {} when they meet."),
+            ),
+            _ => words(english, ("Liegt bereit", "Verschlüsselt bei mindestens einem Relay, bis {} online ist."), ("Ready", "Encrypted at one relay at least until {} is online.")),
+        },
+        Stage::Arrived => words(english, ("Angekommen", "Auf einem Gerät von {}."), ("Arrived", "On a device of {}'s.")),
+        Stage::Read => words(english, ("Gelesen", "{} hat es gesehen."), ("Read", "{} has seen it.")),
+        Stage::Late => words(
+            english,
+            ("Nicht angekommen", "Seit 30 Tagen nicht abgeholt. Geht hin, sobald ihr beide gleichzeitig online seid."),
+            ("Not delivered", "Not fetched for 30 days. It goes out as soon as you are both online at the same time."),
+        ),
+    };
+    w.text = w.text.replace("{}", name);
+    w
+}
+
+/// The words for where a file is. `name`: whoever sent it.
+pub fn file(state: FileState, name: &str, english: bool) -> Words {
+    let mut w = match state {
+        FileState::Offered => words(english, ("Tippen zum Holen", "Die Datei liegt noch bei {}."), ("Tap to fetch", "The file is still with {}.")),
+        FileState::Asked => words(
+            english,
+            ("Angefragt", "Kommt, sobald ein Gerät von {} mit der Datei online ist."),
+            ("Asked for", "It comes as soon as a device of {}'s that has the file is online."),
+        ),
+        FileState::Coming => words(english, ("Kommt gerade", ""), ("Coming", "")),
+        FileState::Here => words(english, ("Hier", ""), ("Here", "")),
+        FileState::Gone => words(english, ("Nicht mehr da", "Bitte {}, die Datei noch einmal zu schicken."), ("Not there any more", "Ask {} to send the file again.")),
+        FileState::Failed => words(english, ("Hat nicht geklappt", "Tippen, um es noch einmal zu versuchen."), ("That didn't work", "Tap to try again.")),
+    };
+    w.text = w.text.replace("{}", name);
+    w
+}
+
+/// The switches of the friends page, in their order: the id [`Settings`] has them under, for
+/// [`switch`] and for the engine's `friends_set`.
+pub const SWITCHES: [&str; 8] = ["on", "online", "read_marks", "relays", "drive", "carriers", "carry", "instant"];
+
+/// What a switch is called and what it really does.
+pub fn switch(id: &str, english: bool) -> Option<Words> {
+    Some(match id {
+        "on" => words(
+            english,
+            ("Freunde", "Aus: Es geht nichts hinaus und es kommt nichts herein. Was Freunde inzwischen schicken, bleibt eine Weile bei den Relays liegen und kommt, wenn du es wieder einschaltest."),
+            ("Friends", "Off: nothing goes out and nothing comes in. What friends send in the meantime lies at the relays for a while and comes when you switch this on again."),
+        ),
+        "online" => words(
+            english,
+            ("Zeigen, dass ich da bin", "Freunde sehen, ob du online bist, und, je nach Freund, welches Heft offen ist. Aus: n0te zeigt es ihnen nicht. Verbinden sich eure Geräte, könnten sie es technisch trotzdem merken."),
+            ("Show that I'm here", "Friends see whether you are online and, depending on the friend, which notebook is open. Off: n0te doesn't show them. When your devices connect they could still notice."),
+        ),
+        "read_marks" => words(
+            english,
+            ("Lesebestätigung", "Freunde sehen „Gelesen“, und du siehst es bei ihnen. Aus: beides nicht. „Angekommen“ bleibt."),
+            ("Read marks", "Friends see “Read”, and you see it of them. Off: neither. “Arrived” stays."),
+        ),
+        "relays" => words(
+            english,
+            (
+                "Über Relays",
+                "Fremde, kostenlose Server bewahren Nachrichten auf, bis ein Freund online ist. Sie können nichts davon lesen und keine Namen sehen. Sie sehen deine Internetadresse, wie viel kommt und wann, und können dich daran über Wochen wiedererkennen. Aus: Nachrichten kommen nur an, wenn ihr zur gleichen Zeit online seid, oder über Drive oder Freunde.",
+            ),
+            (
+                "Through relays",
+                "Free servers run by others keep messages until a friend is online. They can't read any of it and see no names. They see your internet address, how much comes and when, and can recognise you by that over weeks. Off: messages only arrive when you are online at the same time, or through Drive or friends.",
+            ),
+        ),
+        "drive" => words(
+            english,
+            (
+                "Über Google Drive",
+                "Große Nachrichten und Dateien liegen verschlüsselt in deinem Drive, bis der Freund sie abholt, dann räumt n0te sie weg. Google sieht, dass etwas dort liegt, wie groß es ist und von welcher Internetadresse es geholt wird. Braucht ein verbundenes Google-Konto; dein Freund braucht keins.",
+            ),
+            (
+                "Through Google Drive",
+                "Large messages and files lie encrypted in your Drive until the friend fetches them; then n0te clears them away. Google sees that something lies there, how big it is and which internet address fetches it. Needs a linked Google account; your friend needs none.",
+            ),
+        ),
+        "carriers" => words(
+            english,
+            ("Freunde dürfen für mich tragen", "Ist ein Freund nicht erreichbar, nimmt ein gemeinsamer Freund die verschlüsselte Nachricht mit. Er kann sie nicht lesen, weiß aber, dass du diesem Freund schreibst."),
+            ("Friends may carry for me", "If a friend can't be reached, a mutual friend takes the encrypted message along. They can't read it, but know that you write to that friend."),
+        ),
+        "carry" => words(
+            english,
+            ("Für Freunde tragen", "Dieses Gerät bewahrt verschlüsselte Nachrichten zwischen Freunden auf, die sich kennen: höchstens 2 MB je Freund, höchstens eine Woche. Du siehst nicht, was darin steht."),
+            ("Carry for friends", "This device keeps encrypted messages between friends who know each other: 2 MB per friend at most, a week at most. You don't see what they say."),
+        ),
+        "instant" => words(
+            english,
+            (
+                "Sofort",
+                "n0te hält im Hintergrund eine Verbindung offen, damit Nachrichten gleich kommen. Dafür zeigt Android dauerhaft eine kleine Benachrichtigung, und es kostet Akku. Aus: n0te schaut etwa alle 15 Minuten nach, im Ruhezustand seltener.",
+            ),
+            (
+                "Instantly",
+                "n0te keeps a connection open in the background so that messages come at once. Android shows a small permanent notification for that, and it costs battery. Off: n0te looks about every 15 minutes, less often while the device sleeps.",
+            ),
+        ),
+        _ => return None,
+    })
+}
+
+/// What one friend's switch does ([`Rules`]).
+pub fn rule(id: &str, english: bool) -> Option<Words> {
+    Some(match id {
+        "see_online" => words(english, ("Sieht, ob ich da bin", ""), ("Sees whether I'm here", "")),
+        "see_open" => words(english, ("Sieht, welches Heft offen ist", "Nur den Namen des Hefts."), ("Sees which notebook is open", "Only the notebook's name.")),
+        "see_where" => words(english, ("Sieht, auf welcher Seite ich bin", ""), ("Sees which page I'm on", "")),
+        "send" => words(english, ("Darf mir Sachen schicken", "Aus: n0te fragt dich erst. Text und Handschrift kommen immer."), ("May send me things", "Off: n0te asks you first. Text and handwriting always come.")),
+        "write" => words(
+            english,
+            ("Darf in geteilten Heften schreiben", "Gilt für alles, was du von diesem Gerät aus teilst, auch schon Geteiltes."),
+            ("May write in shared notebooks", "Counts for everything you share from this device, also what is shared already."),
+        ),
+        "fetch" => words(english, ("Darf mich zu sich holen", ""), ("May bring me to where they are", "")),
+        "quiet" => words(english, ("Stumm", "Keine Benachrichtigungen; gezählt wird trotzdem."), ("Muted", "No notifications; unread messages still count.")),
+        _ => return None,
+    })
+}
+
+/// Why friends don't work here ([`Overview::trouble`]).
+pub fn trouble(id: &str, english: bool) -> Words {
+    match id {
+        "busy" => words(english, ("Freunde sind woanders offen", "Ein anderes n0te auf diesem Gerät benutzt sie gerade."), ("Friends are open elsewhere", "Another n0te on this device is using them.")),
+        "key" => words(
+            english,
+            (
+                "Der Schlüssel ist beschädigt",
+                "Der Freunde-Schlüssel dieses Geräts lässt sich nicht mehr lesen. Verbinde dich mit einem anderen eigenen Gerät und fang hier neu an: Dann kommen Freunde und Unterhaltungen von dort zurück.",
+            ),
+            ("The key is damaged", "This device's friends key can't be read any more. Connect to another device of yours and start anew here: friends and conversations then come back from there."),
+        ),
+        "disk" => words(english, ("Speicher voll oder gesperrt", "n0te kann hier gerade nichts ablegen."), ("Storage full or locked", "n0te can't write here right now.")),
+        "stopped" => words(
+            english,
+            ("Freunde sind stehen geblieben", "Ein Fehler hat den Freunde-Teil angehalten. Deine Hefte sind davon nicht betroffen. Ein Neustart von n0te hilft."),
+            ("Friends stopped", "An error stopped the friends part. Your notebooks aren't affected. Restarting n0te helps."),
+        ),
+        _ => words(english, ("Freunde gehen gerade nicht", ""), ("Friends don't work right now", "")),
+    }
+}
+
+/// The words for the profile's place in the cloud ([`Vault::state`]).
+pub fn vault(id: &str, english: bool) -> Words {
+    match id {
+        "open" => words(
+            english,
+            (
+                "Nicht in der Cloud gesichert",
+                "Dein Freunde-Profil kommt nur in die Cloud, wenn sie mit einem Wiederherstellungscode geschützt ist. Ohne ihn könnte jeder mit Zugang zum Konto sich als du ausgeben.",
+            ),
+            ("Not saved in the cloud", "Your friends profile only goes into the cloud when that is protected by a recovery code. Without one, anybody with access to the account could pose as you."),
+        ),
+        "saved" => words(english, ("In der Cloud gesichert", "Freunde und Unterhaltungen, mit deinem Wiederherstellungscode verschlüsselt."), ("Saved in the cloud", "Friends and conversations, encrypted with your recovery code.")),
+        "due" => words(english, ("Wird gesichert", ""), ("Being saved", "")),
+        "found" => words(
+            english,
+            (
+                "In der Cloud liegt ein Freunde-Profil",
+                "Hol es nur zurück, wenn du keines der Geräte von damals mehr hast: Sie zählen dann nicht mehr als deine. Hast du noch eins, verbinde dich lieber damit.",
+            ),
+            ("There is a friends profile in the cloud", "Bring it back only if you don't have any of the devices from then: they won't count as yours any more. If you still have one, connect to it instead."),
+        ),
+        _ => words(
+            english,
+            ("Nur auf deinen Geräten", "Verlierst du alle, sind Freunde und Unterhaltungen weg. Mit einer geschützten Cloud kannst du sie zurückholen."),
+            ("Only on your devices", "If you lose all of them, friends and conversations are gone. With a protected cloud you can bring them back."),
+        ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_switch_and_state_has_words_in_both_languages() {
+        for en in [false, true] {
+            for s in SWITCHES {
+                let w = switch(s, en).unwrap_or_else(|| panic!("no words for {s}"));
+                assert!(!w.title.is_empty() && !w.text.is_empty(), "{s}");
+            }
+            for r in serde_json::to_value(Rules::default()).unwrap().as_object().unwrap().keys() {
+                assert!(!rule(r, en).unwrap_or_else(|| panic!("no words for {r}")).title.is_empty());
+            }
+            for stage in [Stage::Here, Stage::Going, Stage::Ready, Stage::Arrived, Stage::Read, Stage::Late] {
+                for (by, why) in [("", ""), ("relay", "off"), ("drive", "offline"), ("own", "relays"), ("friend", "direct")] {
+                    let w = sent(&Sent { stage, by: by.into(), why: why.into() }, "Lena", en);
+                    assert!(!w.title.is_empty() && !w.text.contains("{}"), "{stage:?} {by} {why}");
+                }
+            }
+            for f in [FileState::Offered, FileState::Asked, FileState::Coming, FileState::Here, FileState::Gone, FileState::Failed] {
+                assert!(!file(f, "Lena", en).title.is_empty());
+            }
+            for t in ["busy", "key", "disk", "stopped", "none", "open", "saved", "due", "found", "?"] {
+                assert!(!trouble(t, en).title.is_empty() && !vault(t, en).title.is_empty());
+            }
+        }
+        // The switches are fields of the settings.
+        let s = serde_json::to_value(Settings::default()).unwrap();
+        assert!(SWITCHES.iter().all(|k| s[k].is_boolean()));
+    }
+
+    #[test]
+    fn a_line_says_what_a_message_brings() {
+        let t = |s: &str| Part::Text { text: s.into() };
+        let ink = Part::Ink { strokes: vec![], w: 1.0, h: 1.0 };
+        let place = Part::Place { notebook: "n".into(), sheet: "s".into(), at: vec![], title: "Analysis".into(), label: "Seite 4".into(), picture: vec![], here: true };
+        assert_eq!(line(&[place.clone(), t("Kommst du\n hier  weiter?")], false, false), "Kommst du hier weiter?");
+        assert_eq!(line(&[place.clone(), ink], false, false), "Handschrift");
+        assert_eq!(line(&[place], false, true), "Analysis, Seite 4");
+        assert_eq!(line(&[Part::File { file: File { name: "Skript.pdf".into(), what: "pdf".into(), ..File::default() } }], false, false), "PDF: Skript.pdf");
+        assert_eq!(line(&[t("weg")], true, false), "Gelöscht");
+        let long = line(&[t(&"ä".repeat(500))], false, false);
+        assert_eq!(long.chars().count(), SHORT + 1);
+        assert_eq!(line(&[], false, false), "");
+    }
+
+    #[test]
+    fn json_goes_there_and_back() {
+        let m = Message {
+            id: "1".into(),
+            parts: vec![
+                Part::Text { text: "x".into() },
+                Part::Ink { strokes: vec![InkStroke { width: 2.0, thinning: 0.5, colour: 0xff112233, kind: 1, samples: vec![0, 1, 255] }], w: 10.0, h: 20.0 },
+                Part::Place { notebook: "n".into(), sheet: "s".into(), at: vec![1.0, 2.5], title: "T".into(), label: "L".into(), picture: vec![9; 10], here: false },
+                Part::Unknown,
+            ],
+            sent: Some(Sent { stage: Stage::Ready, by: "relay".into(), why: String::new() }),
+            ..Message::default()
+        };
+        let s = serde_json::to_string(&m).unwrap();
+        assert_eq!(serde_json::from_str::<Message>(&s).unwrap(), m);
+        // An overview from an older or newer n0te still reads.
+        let o: Overview = serde_json::from_str(r#"{"ready":true,"later":[1],"settings":{"on":false}}"#).unwrap();
+        assert!(o.ready && !o.settings.on && o.settings.relays);
+    }
+}

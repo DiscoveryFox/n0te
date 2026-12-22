@@ -21,6 +21,9 @@ use crate::repo::{self, Changed, Rekey, Repo, RestoreMode};
 use crate::settings::{Account, Offer, PendingKey, Retention, Settings};
 use crate::{Error, Result, now_secs};
 
+// pkg F3: the vault's and Drive's part for friends.
+pub mod side;
+
 /// What the cloud tells the engine.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CloudEvent {
@@ -1334,6 +1337,8 @@ impl Cloud {
                         }
                         let repo = self.repo(id).ok_or_else(|| Error::Invalid("Konto nicht bereit".into()))?;
                         let key = Key::from_b64(&acc.key)?;
+                        // pkg F3: what may only lie in a protected vault goes first.
+                        side::clear(&**repo.backend())?;
                         repo::set_protection(&**repo.backend(), &key, false)?;
                         self.update(id, |x| {
                             x.recovery.clear();
@@ -1430,7 +1435,7 @@ impl Cloud {
                 // A re-key running stops (it is no longer wanted once the account is gone).
                 self.update(a(1), |x| x.rekey = None);
                 let backend = self.backend(&acc)?;
-                for dir in ["objects", "devices", "backups", repo::REKEY_DIR] {
+                for dir in ["objects", "devices", "backups", side::DIR, repo::REKEY_DIR] {
                     for e in backend.list(dir)? {
                         backend.delete(&format!("{dir}/{}", e.name))?;
                     }

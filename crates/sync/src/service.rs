@@ -89,6 +89,7 @@ fn event_json(e: &Event) -> Option<String> {
         Event::Knock { device, name } => json!({ "t": "knock", "device": device, "name": name }),
         Event::Renamed { device, by, name } => json!({ "t": "renamed", "device": device, "by": by, "name": name }),
         Event::OpenAt { device, notebook, sheet, viewport, zoom } => json!({ "t": "open_at", "device": device, "notebook": notebook, "sheet": sheet, "viewport": viewport, "zoom": zoom }),
+        Event::Friends { news } => json!({ "t": "friends", "news": news }),
         // Sent from the event callback once it is on the clipboard (with "clip").
         Event::Copied { .. } => return None,
         Event::Together { device, notebook, mode, on } => json!({ "t": "together", "device": device, "notebook": notebook, "mode": mode, "on": on }),
@@ -689,6 +690,7 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
         }
         // The cloud (JSON in and out; see n0te_cloud::Cloud::command): `cloud status`,
         // `cloud connect google`, `cloud backup-now google-1` …
+        "friends" => serde_json::to_string(&engine.friends_command(&args[1..]).map_err(e)?).unwrap_or_default(),
         "cloud" => serde_json::to_string(&engine.cloud_command(&args[1..]).map_err(e)?).unwrap_or_default(),
         // Test mode: on/off for every process of n0te here, or the record as a zip (JSON).
         "diag" => match args.get(1).map(String::as_str).unwrap_or("status") {

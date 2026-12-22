@@ -181,6 +181,8 @@ pub struct Status {
     pub drive: DriveStatus,
     /// This device's clock seems to be wrong by so many seconds (else 0).
     pub clock_off: i64,
+    /// A mistake in the driver ended it: start it again.
+    pub stopped: bool,
 }
 
 pub(crate) enum Msg {
@@ -224,7 +226,15 @@ impl Net {
         let (tx, rx) = channel();
         let status = Arc::new(Mutex::new(Status::default()));
         let driver = Driver::new(friends, config, rt, host, tx.clone(), status.clone());
-        let thread = std::thread::Builder::new().name("n0te-friends".into()).spawn(move || driver.run(&rx))?;
+        let (host, after) = (driver.host.clone(), status.clone());
+        let run = move || {
+            // A mistake in here ends here: whoever uses this hears of it and nothing else stops.
+            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| driver.run(&rx))).is_err() {
+                after.lock().unwrap_or_else(|e| e.into_inner()).stopped = true;
+                host.status();
+            }
+        };
+        let thread = std::thread::Builder::new().name("n0te-friends".into()).spawn(run)?;
         Ok(Net(Arc::new(Inner { tx, status, thread: Mutex::new(Some(thread)) })))
     }
 
@@ -292,7 +302,7 @@ impl Net {
     }
 
     pub fn status(&self) -> Status {
-        self.0.status.lock().unwrap().clone()
+        self.0.status.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Stops and waits until everything is written down.
@@ -452,6 +462,8 @@ impl Driver {
         let _ = std::fs::remove_dir_all(&tmp);
         let pool = Pool::new(rt, c.tls, c.pace.clone(), c.clock.clone(), tx.clone());
         pool.offset.store(state.offset, Relaxed);
+        // (A look right after the last one, by a driver before this: also a new one.)
+        let stamp = state.asks.latest();
         Driver {
             friends,
             host,
@@ -471,7 +483,7 @@ impl Driver {
             out: HashMap::new(),
             asking: BTreeSet::new(),
             round: None,
-            stamp: 0,
+            stamp,
             fresh: false,
             broken: BTreeSet::new(),
             line: BTreeMap::new(),
@@ -809,7 +821,8 @@ impl Driver {
         // Letters before the line: a relay that hangs up on everybody who wants to stay on the
         // line would take them down with it, every time.
         if self.network.online {
-            self.send(&mut f, now);
+            // (Codes that nobody used are cleared away there when they are over.)
+            self.send(&mut f, !boxes.is_empty(), now);
         }
         self.look(&f, &boxes, now);
         let mut more = f.events();
@@ -992,15 +1005,21 @@ impl Driver {
     }
 
     /// What has to go out.
-    fn send(&mut self, f: &mut Friends, now: Millis) {
+    fn send(&mut self, f: &mut Friends, codes: bool, now: Millis) {
         let lost = |t: &Millis| now.abs_diff(*t) > LOST;
         self.out.retain(|_, (_, t)| !lost(t));
-        if f.friends().is_empty() && f.groups().is_empty() && f.pending().is_empty() && self.roads.is_empty() {
+        let nobody = f.friends().is_empty() && f.groups().is_empty() && f.pending().is_empty();
+        if nobody && self.roads.is_empty() && !codes {
             return;
         }
-        let mut relays: BTreeSet<Relay> = self.usual.iter().cloned().collect();
-        relays.extend(f.hints().iter().chain(&f.settings().relay_list).filter_map(|h| Relay::read(h, self.local)));
-        let go = self.pump(f, &relays, now);
+        // (Own devices tell each other over their own roads even without friends; nobody else is
+        // asked for anything then.)
+        let mut relays: BTreeSet<Relay> = BTreeSet::new();
+        if !nobody {
+            relays.extend(self.usual.iter().cloned());
+            relays.extend(f.hints().iter().chain(&f.settings().relay_list).filter_map(|h| Relay::read(h, self.local)));
+        }
+        let go = self.pump(f, &relays, !nobody, now);
         let full = go.len() >= 256;
         for d in go {
             let key = (d.item, d.way.clone());
@@ -1037,7 +1056,7 @@ impl Driver {
     }
 
     /// Asks [`Friends`] what to send over the ways there are.
-    fn pump(&self, f: &mut Friends, relays: &BTreeSet<Relay>, now: Millis) -> Vec<Dispatch> {
+    fn pump(&self, f: &mut Friends, relays: &BTreeSet<Relay>, drive: bool, now: Millis) -> Vec<Dispatch> {
         let orders = Orders { usual: &self.usual, local: self.local, open: relays.iter().filter(|r| self.pool.health(r).takes(now)).collect(), cache: RefCell::default() };
         let mut ways: Vec<Box<dyn Way + '_>> = vec![];
         for r in &self.roads {
@@ -1046,7 +1065,7 @@ impl Driver {
         for relay in &orders.open {
             ways.push(Box::new(RelayWay { relay, all: &orders }));
         }
-        if self.drive.store.is_some() && now >= self.drive_rests.min(now + 6 * HOUR) {
+        if drive && self.drive.store.is_some() && now >= self.drive_rests.min(now + 6 * HOUR) {
             ways.push(Box::new(DriveWay));
         }
         let ways: Vec<&dyn Way> = ways.iter().map(|w| &**w as &dyn Way).collect();
@@ -1189,7 +1208,7 @@ impl Driver {
         let (things, bytes) = lying(&self.state.lying);
         let rests = Some(self.drive_rests).filter(|t| *t > now && *t - now <= 6 * HOUR);
         let off = self.week_off;
-        let new = Status { relays, drive: DriveStatus { things, bytes, rests }, clock_off: -off };
+        let new = Status { relays, drive: DriveStatus { things, bytes, rests }, clock_off: -off, stopped: false };
         let mut old = self.status.lock().unwrap();
         if *old != new {
             *old = new;
