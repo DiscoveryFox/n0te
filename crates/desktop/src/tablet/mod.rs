@@ -2191,6 +2191,8 @@ impl App {
             if l.snip {
                 let r = l.polygon.chunks_exact(2).fold(n0te_core::ink::Rect::EMPTY, |r, p| r.include(p[0], p[1]));
                 if let Some(to) = self.friends.cutting.take() {
+                    // (The hint how to cut has done its work.)
+                    self.status = None;
                     return crate::friends::give::cut_out(self, &l.notebook, &l.sheet, r, to);
                 }
                 return self.start_snip(&l.notebook, &l.sheet, r, false);

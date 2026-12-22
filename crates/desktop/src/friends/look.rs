@@ -111,7 +111,7 @@ pub fn muted() -> Color {
 
 /// About how many letters of `size` fit into `w` px in the design's body face.
 pub fn letters(w: f32, size: f32) -> usize {
-    let wide = if theme::look().fonts.body == n0te_core::look::Font::Mono { 0.62 } else { 0.54 };
+    let wide = if theme::look().fonts.body == n0te_core::look::Font::Mono { 0.69 } else { 0.54 };
     (w / (sz(size) * wide)).max(12.0) as usize
 }
 
