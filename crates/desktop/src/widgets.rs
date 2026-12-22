@@ -1394,3 +1394,42 @@ mod finger_tests {
         assert!(matches!(&*for_content(&up(1, 5.0), false), Event::Touch(T::FingerLifted { .. })));
     }
 }
+
+/// While something is dragged (a library card, 1.0): an invisible layer over the window that
+/// reports every move of the pointer (mouse or finger) and its letting go, also when the widget
+/// the drag began on is gone (a folder opened under it). It takes nothing from what lies under
+/// it: the drop targets still see the pointer come and go.
+pub struct Follow<'a, Message> {
+    on_move: Box<dyn Fn(Point) -> Message + 'a>,
+    on_end: Message,
+}
+
+pub fn follow<'a, Message>(on_move: impl Fn(Point) -> Message + 'a, on_end: Message) -> Follow<'a, Message> {
+    Follow { on_move: Box::new(on_move), on_end }
+}
+
+impl<'a, Message: Clone> Widget<Message, Theme, iced::Renderer> for Follow<'a, Message> {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+    fn layout(&mut self, _tree: &mut Tree, _renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        layout::Node::new(limits.max())
+    }
+    fn update(&mut self, _tree: &mut Tree, event: &Event, _layout: Layout<'_>, _cursor: mouse::Cursor, _renderer: &iced::Renderer, _clipboard: &mut dyn Clipboard, shell: &mut Shell<'_, Message>, _viewport: &Rectangle) {
+        let finger = as_mouse(event);
+        match finger.as_ref().unwrap_or(event) {
+            Event::Mouse(mouse::Event::CursorMoved { position }) => shell.publish((self.on_move)(*position)),
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => shell.publish(self.on_end.clone()),
+            _ => {}
+        }
+    }
+    // (No interaction of its own: one would lift the pointer off the targets under it, see
+    // iced's Stack; the card held shows the grabbing hand.)
+    fn draw(&self, _tree: &Tree, _renderer: &mut iced::Renderer, _theme: &Theme, _style: &renderer::Style, _layout: Layout<'_>, _cursor: mouse::Cursor, _viewport: &Rectangle) {}
+}
+
+impl<'a, Message: Clone + 'a> From<Follow<'a, Message>> for Element<'a, Message> {
+    fn from(w: Follow<'a, Message>) -> Self {
+        Element::new(w)
+    }
+}

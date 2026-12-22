@@ -1,12 +1,13 @@
 //! Headless screenshots of the screens outside the editor in every design (never opens a
 //! window): library (the start, all notebooks as a list, a folder with subfolders, a tag, the
-//! right-click menus, the move, tags and cover dialogs, "Auswählen", a card dragged onto a
+//! right-click menus, the move, tags and cover menus, "Auswählen", a card dragged onto a
 //! folder and onto "Angeheftet"), the outline (list with page pictures, pictures, the marked
 //! pages, a page's menu), settings, export, the page panel, a turned page, the outline with
 //! headings, search results and a found spot lighting up, a page with coordinate systems
 //! (constructions: a triangle with its circumcircle, a function with a tangent and a slider) and
 //! the panel for them, also with commands suggested while one is typed (on the GPU renderer if
-//! there is one: the software one draws no ink), two notebooks side by side.
+//! there is one: the software one draws no ink), two notebooks side by side; the new notebook
+//! on its desk and opened.
 //!
 //!   cargo run --profile fast -p n0te-desktop --example styles -- <out-dir> [theme ids…]
 
@@ -84,6 +85,10 @@ fn main() {
         h.message(Message::NewTitle("Analysis II".into()));
         h.events(&[]);
         h.screenshot(out.join(format!("{}-1b-create.png", t.id)));
+        // 1.0: the new notebook opened (the inside cover, the first page to drag on).
+        h.message(Message::Shelf(shelf::Msg::NewOpen(true)));
+        h.events(&[]);
+        h.screenshot(out.join(format!("{}-1b2-create-open.png", t.id)));
         h.message(Message::CancelCreate);
         h.message(Message::ShowSettings(true));
         h.events(&[]);
@@ -219,19 +224,17 @@ fn library_screens(h: &mut Harness, out: &std::path::Path, theme: &str, ids: &st
     shot(h, "f-folder-menu");
     h.message(Message::Shelf(shelf::Msg::CloseMenu));
     h.move_to(Point::new(5.0, 890.0));
+    // 1.0: Verschieben, Tags and Cover as smaller menus in the card's menu.
     h.message(Message::Shelf(shelf::Msg::Act(Target::Notebooks(vec![ba.clone()]), Action::Move)));
-    h.message(Message::Shelf(shelf::Msg::To("Uni/WS26".into())));
-    h.message(Message::Shelf(shelf::Msg::NewFolder));
-    h.message(Message::Shelf(shelf::Msg::Text("Klausuren".into())));
     shot(h, "g-move");
-    h.message(Message::Shelf(shelf::Msg::CloseDialog));
+    h.message(Message::Shelf(shelf::Msg::CloseMenu));
     h.message(Message::Shelf(shelf::Msg::Act(Target::Notebooks(vec![la.clone()]), Action::Tags)));
-    h.message(Message::Shelf(shelf::Msg::Text("Klau".into())));
+    h.message(Message::Shelf(shelf::Msg::TagQuery("Klau".into())));
     shot(h, "h-tags");
-    h.message(Message::Shelf(shelf::Msg::CloseDialog));
+    h.message(Message::Shelf(shelf::Msg::CloseMenu));
     h.message(Message::Shelf(shelf::Msg::Act(Target::Notebooks(vec![la.clone()]), Action::Cover)));
     shot(h, "i-cover");
-    h.message(Message::Shelf(shelf::Msg::CloseDialog));
+    h.message(Message::Shelf(shelf::Msg::CloseMenu));
     h.message(Message::Shelf(shelf::Msg::Select(true)));
     h.message(Message::Shelf(shelf::Msg::Tick(la.clone())));
     h.message(Message::Shelf(shelf::Msg::Tick(ba.clone())));

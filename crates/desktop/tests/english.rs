@@ -70,11 +70,21 @@ fn the_library_and_its_dialogs_speak_english() {
     // (The settings are the gear, as on the tablet.)
     assert_shows(&mut h, &["+ New notebook", "Invite", "Home", "All notebooks", "Library"]);
     assert_hidden(&mut h, &["Einstellungen", "+ Neues Notizbuch", "Bibliothek"]);
-    // A new notebook: its paper (dots, not points) and format.
+    // A new notebook (1.0): on its desk, the papers (dots, not points), the formats; opened.
     h.message(Message::StartCreate);
     h.frame();
-    assert_shows(&mut h, &["New notebook", "Create", "Cancel", "Paper", "Blank", "Lines", "Grid", "Dots", "Portrait", "Landscape", "Square", "Custom …"]);
-    assert_hidden(&mut h, &["Anlegen", "Punkte", "Points"]);
+    assert_shows(&mut h, &["Create", "Cover", "Paper", "Format", "Folder", "Extras", "Grid 4", "Grid 5", "Lines 7", "Lines 8.5", "Dots", "Cornell", "Blank", "Exact"]);
+    assert_hidden(&mut h, &["Anlegen", "Punkte", "Points", "Kästchen 5", "Papier"]);
+    h.message(Message::Shelf(n0te_desktop::shelf::Msg::NewTab(n0te_desktop::new_notebook::Tab::Format)));
+    h.frame();
+    assert_shows(&mut h, &["Portrait", "Landscape", "Square", "Slide 16:9"]);
+    h.message(Message::Shelf(n0te_desktop::shelf::Msg::NewTab(n0te_desktop::new_notebook::Tab::Cover)));
+    h.frame();
+    assert_shows(&mut h, &["Blue", "Cream", "Plain", "Initial", "Stripes", "Picture"]);
+    h.message(Message::Shelf(n0te_desktop::shelf::Msg::NewOpen(true)));
+    h.frame();
+    assert_shows(&mut h, &["New notebook", "Create", "Cancel", "Title", "Folder", "Keep for new notebooks", "Lines", "Grid"]);
+    assert_hidden(&mut h, &["Anlegen", "Abbrechen", "Titel"]);
     h.message(Message::CancelCreate);
     // Joining with an invite.
     h.message(Message::StartJoin);

@@ -91,9 +91,79 @@ pub fn ruling(bg: Background, spacing: f32, page: Option<(f32, f32)>, region: Re
     out
 }
 
+/// How far apart a paper's lines, squares or dots may be (page points: about 2.8 to 14 mm).
+pub const MIN_SPACING: f32 = 8.0;
+pub const MAX_SPACING: f32 = 40.0;
+
+/// A paper offered at a glance for a new notebook (1.0, "Kästchen 5"): its id, name, ruling and
+/// spacing in mm (None: the spacing kept for that ruling).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Preset {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub background: Background,
+    pub mm: Option<f32>,
+}
+
+/// The papers of the new notebook's strip, in its order; anything else is "Genau".
+pub const PRESETS: [Preset; 7] = [
+    Preset { id: "grid4", name: "Kästchen 4", background: Background::Grid, mm: Some(4.0) },
+    Preset { id: "grid5", name: "Kästchen 5", background: Background::Grid, mm: Some(5.0) },
+    Preset { id: "lines7", name: "Linien 7", background: Background::Lines, mm: Some(7.0) },
+    Preset { id: "lines85", name: "Linien 8,5", background: Background::Lines, mm: Some(8.5) },
+    Preset { id: "dots", name: "Punkte", background: Background::Dots, mm: None },
+    Preset { id: "cornell", name: "Cornell", background: Background::Cornell, mm: None },
+    Preset { id: "blank", name: "Leer", background: Background::Blank, mm: None },
+];
+
+/// The preset a paper (`spacing` in points) is, if any: squares and lines by their size (within
+/// a few hundredths of a millimetre), dots, Cornell and blank paper at any spacing.
+pub fn preset_of(background: Background, spacing: f32) -> Option<&'static Preset> {
+    let mm = crate::format::pt_to_mm(spacing);
+    PRESETS.iter().find(|p| p.background == background && p.mm.is_none_or(|want| (want - mm).abs() < 0.06))
+}
+
+/// A spacing stretched by a drag: `from` px became `to` px (the new notebook's "5 mm · ziehen"),
+/// within [`MIN_SPACING`] … [`MAX_SPACING`].
+pub fn stretched(spacing: f32, from: f32, to: f32) -> f32 {
+    if from <= 0.0 || !to.is_finite() {
+        return spacing.clamp(MIN_SPACING, MAX_SPACING);
+    }
+    (spacing * to.max(0.0) / from).clamp(MIN_SPACING, MAX_SPACING)
+}
+
+/// "5 mm", "6,5 mm": a spacing as people read it (one decimal only where it has one).
+pub fn spacing_label(spacing: f32) -> String {
+    let mm = (crate::format::pt_to_mm(spacing) * 10.0).round() / 10.0;
+    if (mm - mm.round()).abs() < 0.05 { format!("{:.0} mm", mm) } else { format!("{:.1} mm", mm).replace('.', ",") }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_new_notebooks_papers_are_found_by_their_ruling_and_size() {
+        let pt = crate::format::mm_to_pt;
+        assert_eq!(preset_of(Background::Grid, pt(5.0)).map(|p| p.id), Some("grid5"));
+        assert_eq!(preset_of(Background::Grid, pt(4.0)).map(|p| p.id), Some("grid4"));
+        // The old "5 mm" button set 5 / 0.3528 pt: still Kästchen 5.
+        assert_eq!(preset_of(Background::Grid, 5.0 / 0.3528).map(|p| p.id), Some("grid5"));
+        assert_eq!(preset_of(Background::Lines, pt(8.5)).map(|p| p.id), Some("lines85"));
+        assert_eq!(preset_of(Background::Grid, 17.0), None, "6 mm squares: Genau");
+        assert_eq!(preset_of(Background::Dots, 33.0).map(|p| p.id), Some("dots"), "dots at any spacing");
+        assert_eq!(preset_of(Background::Blank, 0.0).map(|p| p.id), Some("blank"));
+        assert_eq!(preset_of(Background::Text, 22.0), None);
+        assert!(PRESETS.iter().all(|p| p.mm.is_none_or(|mm| (MIN_SPACING..=MAX_SPACING).contains(&pt(mm)))));
+        // Dragged: twice as long, twice the spacing, within the limits.
+        assert_eq!(stretched(14.0, 100.0, 200.0), 28.0);
+        assert_eq!(stretched(14.0, 100.0, 1000.0), MAX_SPACING);
+        assert_eq!(stretched(14.0, 100.0, 1.0), MIN_SPACING);
+        assert_eq!(stretched(14.0, 0.0, 50.0), 14.0);
+        assert_eq!(spacing_label(pt(5.0)), "5 mm");
+        assert_eq!(spacing_label(pt(8.5)), "8,5 mm");
+        assert_eq!(spacing_label(17.0), "6 mm");
+    }
 
     #[test]
     fn a_region_of_squared_paper_gets_its_lines_where_the_page_has_them() {

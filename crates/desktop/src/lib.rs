@@ -35,6 +35,7 @@ pub mod ocr;
 pub mod me;
 pub mod mdstyle;
 // 0.52.0: the system's notifications (video downloads).
+pub mod new_notebook;
 pub mod notify;
 pub mod page_menu;
 pub mod pages;

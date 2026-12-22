@@ -145,7 +145,50 @@ object LibraryOrg {
         return parts.joinToString(" · ").ifEmpty { null }
     }
 
-    private fun plain(s: String) = s.lowercase().replace("ä", "ae").replace("ö", "oe").replace("ü", "ue").replace("ß", "ss")
+    /** Lower case, umlauts spelled out ("Übung" finds "uebung"): how the searches compare. */
+    fun plain(s: String) = s.lowercase().replace("ä", "ae").replace("ö", "oe").replace("ü", "ue").replace("ß", "ss")
+
+    // --- 1.0: moving with "Rückgängig", what a drag would do --------------------------------------
+
+    /** A notebook's folder, tags and pin before a change (to take it back). */
+    data class Was(val id: String, val folder: String, val tags: List<String>, val pinned: Boolean)
+
+    /** A toast: what was done, and what "Rückgängig" brings back (null: nothing to take back); [at] tells two alike apart. */
+    data class Toast(val text: String, val before: List<Was>? = null, val at: Long = System.nanoTime())
+
+    /** What a few notebooks are called in a sentence: „Analysis“, or "3 Notizbücher". */
+    fun about(titles: List<String>): String = if (titles.size == 1) "„${titles[0]}“" else "${titles.size} Notizbücher"
+
+    /** "„Analysis“ liegt in WS26" after a move to [to] ("": no folder; the board's words). */
+    fun movedWords(what: String, many: Boolean, to: String): String = when {
+        to.isEmpty() -> "$what ${if (many) "liegen" else "liegt"} in keinem Ordner"
+        else -> "$what ${if (many) "liegen" else "liegt"} in ${name(to)}"
+    }
+
+    /** The folder a drop target puts notebooks into ("folder:", "tile:", "crumb:", "top"), else null. */
+    fun folderOf(key: String): String? = when {
+        key == "top" -> ""
+        key.startsWith("folder:") -> key.removePrefix("folder:")
+        key.startsWith("tile:") -> key.removePrefix("tile:")
+        key.startsWith("crumb:") -> key.removePrefix("crumb:")
+        else -> null
+    }
+
+    /** "Loslassen: „Analysis“ kommt in „Übungen“": what letting go over drop target [key] does. */
+    fun dropWords(what: String, many: Boolean, key: String): String {
+        val verb = { one: String, more: String -> if (many) more else one }
+        val f = folderOf(key)
+        return "Loslassen: $what " + when {
+            key == "pin" -> verb("wird", "werden") + " angeheftet"
+            key.startsWith("tag:") -> verb("bekommt", "bekommen") + " den Tag „${key.removePrefix("tag:")}“"
+            key.startsWith("newfolder:") -> verb("kommt", "kommen") + " in einen neuen Ordner"
+            f == null || f.isEmpty() -> verb("kommt", "kommen") + " in keinen Ordner"
+            else -> verb("kommt", "kommen") + " in „${name(f)}“"
+        }
+    }
+
+    /** How long a dragged notebook rests over a closed folder or a folder's tile before it opens (ms). */
+    const val SPRING_MS = 700L
 
     /** Whether a notebook matches what was typed into the search (title, folder, tags; case and umlauts don't matter). */
     fun matches(title: String, folder: String, tags: List<String>, query: String): Boolean {

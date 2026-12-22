@@ -89,6 +89,7 @@ fn main() {
         h.message(Message::Shelf(Msg::Act(one.clone(), a)));
         shot(&mut h, name);
         h.message(Message::Shelf(Msg::CloseDialog));
+        h.message(Message::Shelf(Msg::CloseMenu));
     }
     h.message(Message::Shelf(Msg::Menu(Target::Folder("Uni".into()), iced::Point::ORIGIN)));
     shot(&mut h, "folder-dialog");

@@ -28,6 +28,8 @@ pub struct Settings {
     /// Paper for new notebooks and its spacing (pt) by kind, as the tablet keeps them ("Als
     /// Standard für neue Notizbücher merken").
     pub paper: Background,
+    /// 1.0: the cover for new notebooks (core `cover`, as stored; "page": the first page).
+    pub new_cover: String,
     pub grid_size: f32,
     pub dot_spacing: f32,
     pub line_spacing: f32,
@@ -224,6 +226,7 @@ impl Default for Settings {
             momentum: true,
             new_w: 595.0,
             new_h: 842.0,
+            new_cover: "page".into(),
             paper: Background::Grid,
             grid_size: 17.0,
             dot_spacing: 20.0,
@@ -333,6 +336,7 @@ impl Settings {
                 "new_w" => s.new_w = v.parse().unwrap_or(s.new_w).clamp(n0te_core::format::MIN_PT, n0te_core::format::MAX_PT),
                 "new_h" => s.new_h = v.parse().unwrap_or(s.new_h).clamp(n0te_core::format::MIN_PT, n0te_core::format::MAX_PT),
                 "paper" => s.paper = paper_named(v).unwrap_or(s.paper),
+                "new_cover" if !v.is_empty() => s.new_cover = v.to_string(),
                 "grid_size" => s.grid_size = v.parse().unwrap_or(s.grid_size).clamp(4.0, 60.0),
                 "dot_spacing" => s.dot_spacing = v.parse().unwrap_or(s.dot_spacing).clamp(4.0, 60.0),
                 "line_spacing" => s.line_spacing = v.parse().unwrap_or(s.line_spacing).clamp(4.0, 60.0),
@@ -505,6 +509,7 @@ impl Settings {
             // 1.0 pkg M ("" tiles: the standard ones, not written)
             + &format!("hold_menu={}\nhold_pen={}\n", self.hold_menu, u8::from(self.hold_pen))
             + &if self.hold_tiles.is_empty() { String::new() } else { format!("hold_tiles={}\n", self.hold_tiles) }
+            + &format!("new_cover={}\n", self.new_cover.replace(['\n', '\r'], ""))
     }
 
     /// pkg2 T's lines of the settings file (Schnellzugriff, notebook tabs, sync, downloads).

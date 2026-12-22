@@ -25,43 +25,56 @@ private val covers = object : android.util.LruCache<String, androidx.compose.ui.
  * the title's initial in dots, stripes, or a colour.
  */
 @Composable
-fun CoverArt(cover: String, title: String, id: String, modifier: Modifier) {
+fun CoverArt(cover: String, title: String, id: String, modifier: Modifier, radius: androidx.compose.ui.unit.Dp? = null) {
     val file = coverThumb(id)
     val stamp = file.lastModified()
     val key = "$id@$stamp"
-    val page = cover.isBlank() || cover == "page"
+    // 1.0: a kind on a colour (core cover); the kinds before it lay on near-black with the accent.
+    val parsed = CoverKinds.parse(cover)
+    val page = parsed.kind == "page"
+    val col = CoverKinds.colour(parsed.colour)
+    val legacy = parsed.colour == "black"
+    val ground = if (legacy || col == null) Color(0xFF111113) else CoverKinds.argb(col.rgb)
+    val ink = if (legacy || col == null) Ui.Red else CoverKinds.argb(col.ink)
+    val plainGround = col?.let { CoverKinds.argb(it.rgb) } ?: Color(0xFF161618)
+    val plainInk = col?.let { CoverKinds.argb(it.ink) } ?: Color.White
     val thumb by androidx.compose.runtime.produceState(if (page) covers.get(key) else null, id, stamp, cover) {
         value = if (page) covers.get(key) ?: kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching { android.graphics.BitmapFactory.decodeFile(file.path)?.asImageBitmap() }.getOrNull()
         }?.also { covers.put(key, it) } else null
     }
-    androidx.compose.foundation.Canvas(modifier.clip(RoundedCornerShape(maxOf(0f, minOf(Ui.theme.style.card - 8f, 10f)).dp))) {
+    // (A small picture of it, in a menu, gets corners to its size: [radius].)
+    androidx.compose.foundation.Canvas(modifier.clip(RoundedCornerShape(radius ?: maxOf(0f, minOf(Ui.theme.style.card - 8f, 10f)).dp))) {
         val initial = title.trim().firstOrNull { it.isLetterOrDigit() }?.toString() ?: "N"
         fun dotsInitial(color: Color, cellFrac: Float = 0.085f) {
             val cell = size.minDimension * cellFrac
             with(DotFont) { drawDots(initial, androidx.compose.ui.geometry.Offset((size.width - cell * 5) / 2, (size.height - cell * 7) / 2), cell, color) }
         }
-        when (cover) {
+        when (parsed.kind) {
             "dots" -> {
-                drawRect(Color(0xFF111113))
+                drawRect(ground)
                 val step = 14.dp.toPx()
                 var y = step / 2
-                while (y < size.height) { var x = step / 2; while (x < size.width) { drawCircle(Color(0xFF3A3A40), 1.6.dp.toPx(), androidx.compose.ui.geometry.Offset(x, y)); x += step }; y += step }
-                drawCircle(Ui.Red, 5.dp.toPx(), androidx.compose.ui.geometry.Offset(size.width - step * 1.5f, step * 1.5f))
+                while (y < size.height) { var x = step / 2; while (x < size.width) { drawCircle(if (legacy) Color(0xFF3A3A40) else ink.copy(alpha = 0.3f), 1.6.dp.toPx(), androidx.compose.ui.geometry.Offset(x, y)); x += step }; y += step }
+                drawCircle(ink, 5.dp.toPx(), androidx.compose.ui.geometry.Offset(size.width - step * 1.5f, step * 1.5f))
             }
-            "initial" -> { drawRect(Color(0xFF111113)); dotsInitial(Color(0xFFF2F2F4)); drawCircle(Ui.Red, 4.dp.toPx(), androidx.compose.ui.geometry.Offset(size.width * 0.78f, size.height * 0.2f)) }
+            "initial" -> {
+                drawRect(ground)
+                dotsInitial(if (legacy) Color(0xFFF2F2F4) else ink)
+                drawCircle(if (legacy) Ui.Red else ink.copy(alpha = 0.7f), 4.dp.toPx(), androidx.compose.ui.geometry.Offset(size.width * 0.78f, size.height * 0.2f))
+            }
             "stripes" -> {
-                drawRect(Color(0xFF111113))
+                drawRect(ground)
                 val w = 10.dp.toPx()
                 var x = -size.height
                 while (x < size.width) {
-                    drawLine(Ui.Red, androidx.compose.ui.geometry.Offset(x, size.height), androidx.compose.ui.geometry.Offset(x + size.height, 0f), w * 0.5f)
+                    drawLine(if (legacy) ink else ink.copy(alpha = 0.35f), androidx.compose.ui.geometry.Offset(x, size.height), androidx.compose.ui.geometry.Offset(x + size.height, 0f), w * 0.5f)
                     x += w * 2.2f
                 }
             }
-            "black", "red", "blue", "green", "orange", "purple" -> {
-                drawRect(Color(LibraryActivity.COVER_COLORS.getValue(cover)))
-                dotsInitial(Color(0xE6FFFFFF), 0.07f)
+            "plain" -> {
+                drawRect(plainGround)
+                dotsInitial(plainInk.copy(alpha = 0.9f), 0.07f)
             }
             else -> {
                 // First page (or plain paper until there is one).
