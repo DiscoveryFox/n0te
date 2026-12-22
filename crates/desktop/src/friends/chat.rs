@@ -542,7 +542,7 @@ pub fn field_id() -> iced::widget::Id {
 // --- the view -----------------------------------------------------------------------------------
 
 /// The conversation `chat`, `width` wide.
-pub fn view<'a>(app: &'a App, chat: &'a str, width: f32) -> Element<'a, Message> {
+pub fn view<'a>(app: &'a App, chat: &'a str, width: f32, back: bool) -> Element<'a, Message> {
     let f = &app.friends;
     let t = f.threads.get(chat);
     let list: &[Note] = t.map_or(&[], |t| &t.list);
@@ -572,11 +572,11 @@ pub fn view<'a>(app: &'a App, chat: &'a str, width: f32) -> Element<'a, Message>
         col = col.push(container(small(trf("{} schreibt gerade …", &[&who]))).padding([6, 4]));
     }
     let body = scrollable(container(col).padding(Padding { top: 8.0, right: 16.0, bottom: 10.0, left: 16.0 })).anchor_bottom().width(Length::Fill).height(Length::Fill).style(theme::scroll_dark).id(id("messages"));
-    column![head(app, chat), container(Space::new()).height(1).width(Length::Fill).style(theme::hairline), doubt(f, chat), body, foot(app, chat, width)].width(Length::Fill).height(Length::Fill).into()
+    column![head(app, chat, back), container(Space::new()).height(1).width(Length::Fill).style(theme::hairline), doubt(f, chat), body, foot(app, chat, width)].width(Length::Fill).height(Length::Fill).into()
 }
 
 /// Who it is, what they are doing, "Folgen" and "···".
-fn head<'a>(app: &'a App, chat: &'a str) -> Element<'a, Message> {
+fn head<'a>(app: &'a App, chat: &'a str, back: bool) -> Element<'a, Message> {
     let f = &app.friends;
     let now = super::now_ms();
     let title = f.title(chat);
@@ -584,7 +584,11 @@ fn head<'a>(app: &'a App, chat: &'a str) -> Element<'a, Message> {
         let who = if f.group(chat).is_some() { format!("{n} ") } else { String::new() };
         who + &if page.is_empty() { tr("schreibt gerade …").to_string() } else { trf("schreibt gerade auf {}", &[&page]) }
     });
-    let mut r = row![container(round(Glyph::Back, Some(fm(F::Show(View::List))), false)).id(id("to-list"))].spacing(8).align_y(Alignment::Center);
+    let mut r = row![].spacing(8).align_y(Alignment::Center);
+    // (Beside the list there is nothing to go back to.)
+    if back {
+        r = r.push(container(round(Glyph::Back, Some(fm(F::Show(View::List))), false)).id(id("to-list")));
+    }
     let mut follow = None;
     let (pic, line, about) = if let Some(x) = f.friend_of(chat) {
         follow = super::follow(app, x);
@@ -624,7 +628,7 @@ pub fn more<'a>(open: impl Fn(Rectangle) -> Message + 'a) -> Element<'a, Message
 fn doubt<'a>(f: &'a Friends, chat: &str) -> Element<'a, Message> {
     let Some(x) = f.friend_of(chat) else { return Space::new().into() };
     let Some(w) = doubt_of(x).and_then(|d| words::doubt(d, &x.name, "", en())) else { return Space::new().into() };
-    container(look::notice(&w, vec![btn(tr("Wörter vergleichen"), Kind::Primary, Some(F::Show(View::Add)))], true)).padding([10, 14]).into()
+    container(look::notice(&w, vec![btn(tr("Wörter vergleichen"), Kind::Primary, Some(F::Show(View::Again(x.person.clone()))))], true)).padding([10, 14]).into()
 }
 
 pub fn doubt_of(f: &words::Friend) -> Option<&'static str> {
@@ -974,8 +978,8 @@ fn editor(content: &Content, c: String) -> Element<'_, Message> {
         .size(15)
         .font(theme::SANS)
         .padding([9, 8])
-        .min_height(38.0)
-        .max_height(130.0)
+        .min_height(20.0)
+        .max_height(112.0)
         .height(Length::Shrink)
         .style(|_, _| text_editor::Style { background: Color::TRANSPARENT.into(), border: Border::default(), placeholder: p().muted, value: p().text, selection: alpha(p().accent, 0.35) })
         .into()

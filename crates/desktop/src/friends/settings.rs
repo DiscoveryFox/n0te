@@ -2,11 +2,11 @@
 //! what each really does at the right, who one is to friends, the ways things go, the backup,
 //! how safe it is. Without a profile only the one row that leads to the friends' page.
 
-use iced::widget::{Space, column, container, row, text, text_input};
+use iced::widget::{Space, column, container, row, text_input};
 use iced::{Alignment, Element, Length, Task};
 use n0te_core::friends::{self as words, Overview, SWITCHES};
 
-use super::look::{self, Mark, btn, small, strong};
+use super::look::{self, Mark, btn};
 use super::{Msg as F, Sub, Sure, call, fm, id, page};
 use crate::app::{App, Message};
 use crate::friends_api as api;
@@ -24,6 +24,15 @@ pub enum Msg {
     Open(Option<Sub>),
     Relays(Option<String>),
     RelaysSave,
+}
+
+/// (The settings' own lettering, which a design may set in another face.)
+fn small<'a>(t: impl Into<String>) -> iced::widget::Text<'a> {
+    rows::words(t.into(), 12.5).color(p().muted)
+}
+
+fn strong<'a>(t: impl Into<String>, size: f32) -> iced::widget::Text<'a> {
+    rows::strong(t.into(), size).color(p().text)
 }
 
 fn sm(m: Msg) -> Message {
@@ -175,7 +184,7 @@ fn beside(app: &App) -> bool {
 pub fn why<'a>(app: &'a App) -> Option<Element<'a, Message>> {
     let k = app.friends.why.filter(|_| app.friends.ready() && app.friends.sub.is_none())?;
     let w = words::switch(k, en())?;
-    Some(column![ui::glyph(Glyph::People, p().accent, 34.0), strong(w.title, 19.0), text(w.text).size(14.5).line_height(iced::widget::text::LineHeight::Absolute(21.0.into())).color(p().text)].spacing(12).into())
+    Some(column![ui::glyph(Glyph::People, p().accent, 34.0), strong(w.title, 19.0), rows::words(w.text, 14.5).line_height(iced::widget::text::LineHeight::Absolute(21.0.into())).color(p().text)].spacing(12).into())
 }
 
 /// Where things can go right now, a line each.
@@ -229,12 +238,12 @@ fn me<'a>(app: &'a App, o: &'a Overview) -> Vec<Element<'a, Message>> {
     v.push(small(tr("Entferne ein verlorenes Gerät jetzt gleich, an jedem deiner anderen Geräte. Es kann weiter mitlesen, bis deine Freunde davon wissen.")).size(13.5).into());
     // After something was taken off: who still believes that device, and what that means.
     if !unheard(o).is_empty() {
-        let mut c = column![strong(tr("Wer weiß von der Entfernung?"), 15.0), text(tr("Bis ein Freund davon weiß, kann das Gerät bei ihm weiter mitlesen und als du schreiben.")).size(13.5).color(look::warn())].spacing(6);
+        let mut c = column![strong(tr("Wer weiß von der Entfernung?"), 15.0), rows::words(tr("Bis ein Freund davon weiß, kann das Gerät bei ihm weiter mitlesen und als du schreiben."), 13.5).color(look::warn())].spacing(6);
         let mut all: Vec<&words::Friend> = o.friends.iter().filter(|x| !x.blocked).collect();
         all.sort_by_key(|x| x.heard);
         for x in all {
             let Some(w) = words::doubt(if x.heard { "heard" } else { "unheard" }, &x.name, "", en()) else { continue };
-            c = c.push(row![look::face(&x.name, x.colour, 28.0, Mark::None), text(x.name.as_str()).size(14).color(p().text).width(Length::Fill), text(w.title).size(13).color(if x.heard { p().muted } else { look::warn() })].spacing(10).align_y(Alignment::Center));
+            c = c.push(row![look::face(&x.name, x.colour, 28.0, Mark::None), rows::words(x.name.clone(), 14.0).color(p().text).width(Length::Fill), rows::words(w.title, 13.0).color(if x.heard { p().muted } else { look::warn() })].spacing(10).align_y(Alignment::Center));
         }
         v.push(container(c).padding(16).width(Length::Fill).style(look::alert_style).id(id("unheard")).into());
     }
@@ -274,6 +283,6 @@ fn safe<'a>() -> Vec<Element<'a, Message>> {
         (tr("Alte Nachrichten"), tr("Fällt ein Gerät in fremde Hände, lassen sich damit auch früher abgefangene Nachrichten öffnen.")),
     ];
     let mut v = vec![back(tr("Wie sicher ist das?"))];
-    v.extend(parts.map(|(t, l)| look::card(column![strong(t, 15.0), text(l).size(14).color(p().text)].spacing(6))));
+    v.extend(parts.map(|(t, l)| look::card(column![strong(t, 15.0), rows::words(l, 14.0).color(p().text)].spacing(6))));
     v
 }

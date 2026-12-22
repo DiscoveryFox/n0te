@@ -22,23 +22,23 @@ const LIST: f32 = 340.0;
 
 /// The library's page.
 pub fn library<'a>(app: &'a App) -> Element<'a, Message> {
-    let mut page = column![];
-    // A narrow window: the sidebar comes out with ☰.
-    if crate::shelf::side_folded(app) {
-        let menu = round(Glyph::Menu, Some(Message::Shelf(crate::shelf::Msg::Side(!app.shelf.side_open))), false);
-        page = page.push(container(menu).padding(Padding { top: 10.0, left: 12.0, ..Padding::ZERO }));
-    }
-    page.push(responsive(move |size| {
+    responsive(move |size| {
         if !app.friends.ready() {
-            return scroll(intro(app), 560.0);
+            let page = column![].push(unfold(app)).push(intro(app)).spacing(10);
+            return scroll(page.into(), 560.0);
         }
         if size.width < TWO {
             return single(app, size.width);
         }
-        let right = if app.friends.view == View::List { empty_side(app) } else { detail(app, size.width - LIST - 1.0) };
+        let right = if app.friends.view == View::List { empty_side(app) } else { detail(app, size.width - LIST - 1.0, false) };
         row![container(list(app, true)).width(LIST), container(Space::new()).width(1).height(Length::Fill).style(theme::hairline), container(right).width(Length::Fill).height(Length::Fill)].into()
-    }))
+    })
     .into()
+}
+
+/// A narrow window: ☰ brings the sidebar out.
+fn unfold<'a>(app: &'a App) -> Option<Element<'a, Message>> {
+    (matches!(app.screen, crate::app::Screen::Library) && crate::shelf::side_folded(app)).then(|| round(Glyph::Menu, Some(Message::Shelf(crate::shelf::Msg::Side(!app.shelf.side_open))), false).into())
 }
 
 /// Beside the notebook.
@@ -48,12 +48,12 @@ pub fn pane<'a>(app: &'a App) -> Element<'a, Message> {
 }
 
 fn single<'a>(app: &'a App, w: f32) -> Element<'a, Message> {
-    if app.friends.view == View::List { list(app, false) } else { detail(app, w) }
+    if app.friends.view == View::List { list(app, false) } else { detail(app, w, true) }
 }
 
 /// Scrolls `content`, at most `max` wide, in the middle.
 fn scroll<'a>(content: Element<'a, Message>, max: f32) -> Element<'a, Message> {
-    scrollable(container(container(content).max_width(max).width(Length::Fill)).center_x(Length::Fill).padding(Padding { top: 18.0, right: 18.0, bottom: 28.0, left: 18.0 })).width(Length::Fill).height(Length::Fill).style(theme::scroll_dark).into()
+    scrollable(container(container(content).max_width(max).width(Length::Fill)).center_x(Length::Fill).padding(Padding { top: 18.0, right: 18.0, bottom: 28.0, left: 18.0 })).direction(scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(5).scroller_width(5))).width(Length::Fill).height(Length::Fill).style(theme::scroll_dark).into()
 }
 
 /// Nothing chosen: what one could do.
@@ -66,13 +66,14 @@ fn empty_side<'a>(app: &'a App) -> Element<'a, Message> {
     container(c).center(Length::Fill).into()
 }
 
-fn detail<'a>(app: &'a App, w: f32) -> Element<'a, Message> {
+fn detail<'a>(app: &'a App, w: f32, back: bool) -> Element<'a, Message> {
     let f = &app.friends;
     let gone = || scroll(column![look::top(tr("Freunde"), true, vec![]), small(tr("Das gibt es nicht mehr."))].spacing(16).into(), 560.0);
     match &f.view {
         View::List => empty_side(app),
-        View::Chat(c) => chat::view(app, c, w),
-        View::Add => scroll(add(app), 560.0),
+        View::Chat(c) => chat::view(app, c, w, back),
+        View::Add => scroll(add(app, None), 560.0),
+        View::Again(p) => scroll(add(app, f.friend(p)), 560.0),
         View::Words(p) => scroll(four_words(app, p), 560.0),
         View::Person(p) => f.friend(p).map_or_else(gone, |x| scroll(person(app, x), 600.0)),
         View::Rules(p) => f.friend(p).map_or_else(gone, |x| scroll(rules(x), 600.0)),
@@ -232,7 +233,8 @@ fn list<'a>(app: &'a App, side: bool) -> Element<'a, Message> {
     if super::beside_shows(app) {
         right.push(container(round(Glyph::Close, Some(fm(F::Beside(false))), false)).id(id("close")).into());
     }
-    let mut col = column![container(look::top(&theme::word("friends"), false, right)).padding(Padding { left: 6.0, right: 4.0, bottom: 4.0, top: 0.0 })].spacing(10);
+    let head = row![].push(unfold(app)).push(look::top(&theme::word("friends"), false, right)).spacing(6).align_y(Alignment::Center);
+    let mut col = column![container(head).padding(Padding { left: 6.0, right: 4.0, bottom: 4.0, top: 0.0 })].spacing(10);
     if let Some(t) = trouble(app, o) {
         col = col.push(t);
     }
@@ -252,7 +254,9 @@ fn list<'a>(app: &'a App, side: bool) -> Element<'a, Message> {
     for g in o.groups.iter().filter(|g| !g.invited.is_empty()) {
         col = col.push(card(invitation(g)));
     }
-    let rows = chats(app, o);
+    // (About so many letters of a line fit.)
+    let wide = if side { LIST } else if beside_w(app) { super::PANE } else { app.window.width };
+    let rows = chats(app, o, ((wide - 140.0) / 6.9).max(12.0) as usize);
     if rows.is_empty() && o.requests.is_empty() && !side {
         col = col.push(container(column![small(tr("Noch niemand hier")).size(14), btn(tr("Freund hinzufügen"), Kind::Primary, Some(F::Show(View::Add)))].spacing(12).align_x(Alignment::Center)).center_x(Length::Fill).padding([36, 0]));
     }
@@ -300,8 +304,13 @@ pub fn invitation<'a>(g: &'a Group) -> Element<'a, Message> {
     .into()
 }
 
+/// The list stands in the narrow pane beside the notebook.
+fn beside_w(app: &App) -> bool {
+    super::beside_shows(app) && !super::covers(app)
+}
+
 /// Everybody: the conversations, the latest first, then friends nothing was written with.
-fn chats<'a>(app: &'a App, o: &'a Overview) -> Vec<Element<'a, Message>> {
+fn chats<'a>(app: &'a App, o: &'a Overview, letters: usize) -> Vec<Element<'a, Message>> {
     let f = &app.friends;
     let now = super::now_ms();
     let mut out = Vec::new();
@@ -336,7 +345,7 @@ fn chats<'a>(app: &'a App, o: &'a Overview) -> Vec<Element<'a, Message>> {
         } else {
             (group.map(|g| trf("{} Personen", &[&g.members.len()])).unwrap_or_default(), p().muted)
         };
-        out.push(chat_row(&r.chat, face, name, line, r.last.as_ref().map_or(0, |m| m.at), r.unread, r.quiet || friend.is_some_and(|x| x.rules.quiet), open(&r.chat), now));
+        out.push(chat_row(&r.chat, face, name, (look::cut(&line.0, letters), line.1), r.last.as_ref().map_or(0, |m| m.at), r.unread, r.quiet || friend.is_some_and(|x| x.rules.quiet), open(&r.chat), now));
     }
     for x in o.friends.iter().filter(|x| !o.chats.iter().any(|r| r.chat == x.chat)) {
         let line = chat::doubt_of(x).and_then(|d| words::doubt(d, &x.name, "", en())).map_or_else(|| (look::state(x, now), p().muted), |w| (w.title, look::warn()));
@@ -364,9 +373,13 @@ fn chat_row<'a>(chat: &str, face: Element<'a, Message>, name: &str, line: (Strin
 
 // --- adding a friend -----------------------------------------------------------------------------------
 
-fn add<'a>(app: &'a App) -> Element<'a, Message> {
+fn add<'a>(app: &'a App, again: Option<&'a Friend>) -> Element<'a, Message> {
     let f = &app.friends;
-    let mut col = column![look::top(tr("Freund hinzufügen"), true, vec![])].spacing(16);
+    let title = if again.is_some() { tr("Wörter vergleichen") } else { tr("Freund hinzufügen") };
+    let mut col = column![look::top(title, true, vec![])].spacing(16);
+    if let Some(x) = again {
+        col = col.push(look::words(trf("Dafür tauscht ihr noch einmal einen Code: Einer zeigt ihn, der andere scannt ihn. {} bleibt dein Freund, euer Gespräch auch.", &[&x.name])));
+    }
     if let Some(c) = &f.read {
         let title = if c.friend { trf("{} ist schon dein Freund.", &[&c.name]) } else if c.pending { tr("Die Anfrage läuft schon.").to_string() } else { trf("{} hinzufügen?", &[&c.name]) };
         let mut q = column![row![look::face(&c.name, 0xFF6B7280, 52.0, Mark::None), strong(title, 17.0).width(Length::Fill)].spacing(14).align_y(Alignment::Center)].spacing(14);
@@ -426,7 +439,7 @@ fn person<'a>(app: &'a App, x: &'a Friend) -> Element<'a, Message> {
     let mut col = column![look::top(&trf("Über {}", &[&x.name]), true, vec![])].spacing(18);
     col = col.push(column![look::face(&x.name, x.colour, 84.0, Mark::Online(x.online)), strong(x.name.clone(), 22.0), small(look::state(x, super::now_ms())).size(14)].spacing(8).align_x(Alignment::Center).width(Length::Fill));
     if let Some(w) = chat::doubt_of(x).and_then(|d| words::doubt(d, &x.name, "", en())) {
-        col = col.push(notice(&w, vec![btn(tr("Wörter vergleichen"), Kind::Primary, Some(F::Show(View::Add)))], true));
+        col = col.push(notice(&w, vec![btn(tr("Wörter vergleichen"), Kind::Primary, Some(F::Show(View::Again(x.person.clone()))))], true));
     }
     if x.newer {
         col = col.push(small(trf("{} hat ein neueres n0te. Manches siehst du erst nach einem Update.", &[&x.name])));
@@ -470,7 +483,7 @@ fn person<'a>(app: &'a App, x: &'a Friend) -> Element<'a, Message> {
     let mut l: Vec<Element<'a, Message>> = vec![
         rows::item(None, &trf("Was {} darf", &[&x.name]), None, None, rows::next("", Some(fm(F::Show(View::Rules(x.person.clone()))))), false, Some(fm(F::Show(View::Rules(x.person.clone()))))),
         rows::item(None, tr("Verbindung"), None, None, small(line).into(), false, None),
-        rows::item(None, tr("Wörter noch einmal vergleichen"), None, None, rows::next("", Some(fm(F::Show(View::Add)))), false, Some(fm(F::Show(View::Add)))),
+        rows::item(None, tr("Wörter noch einmal vergleichen"), None, None, rows::next("", Some(fm(F::Show(View::Again(x.person.clone()))))), false, Some(fm(F::Show(View::Again(x.person.clone()))))),
     ];
     l.push(if x.blocked { rows::item(None, tr("Blockiert"), None, None, rows::action(tr("Aufheben"), Some(fm(F::Unblock(x.person.clone())))), false, None) } else { rows::item(None, tr("Blockieren"), None, None, rows::next("", sure(Sure::Block(x.person.clone()))), false, sure(Sure::Block(x.person.clone()))) });
     l.push(rows::item(None, tr("Freund entfernen"), None, None, rows::next("", sure(Sure::Remove(x.person.clone()))), false, sure(Sure::Remove(x.person.clone()))));
@@ -566,7 +579,7 @@ fn group<'a>(app: &'a App, g: &'a Group) -> Element<'a, Message> {
             list = list.push(container(small(trf("{} möchte gehen und liest vielleicht noch mit.", &[&m.name])).color(look::warn())).padding(Padding { left: 64.0, bottom: 6.0, ..Padding::ZERO }));
         }
         if m.in_doubt && let Some(w) = words::doubt("group", &m.name, founder, en()) {
-            list = list.push(notice(&w, if leads { vec![btn(tr("Wörter vergleichen"), Kind::Primary, Some(F::Show(View::Add)))] } else { vec![] }, true));
+            list = list.push(notice(&w, if leads { vec![btn(tr("Wörter vergleichen"), Kind::Primary, Some(F::Show(if m.friend { View::Again(m.person.clone()) } else { View::Add })))] } else { vec![] }, true));
         }
     }
     col = col.push(column![rows::card_title(&trf("{} Personen", &[&g.members.len()])), container(list).padding(6).width(Length::Fill).style(look::card_style)].spacing(8));

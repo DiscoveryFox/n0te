@@ -1025,6 +1025,8 @@ impl App {
         for hole in shown.chain(toast).chain(chips).chain(crate::bar::hole(self)).chain(s.panes.iter().filter_map(crate::slides::floating)).chain(typing).chain(strip) {
             areas = areas.into_iter().flat_map(|a| extras::subtract(a, hole)).collect();
         }
+        // (Beside the pages, nothing floats over it.)
+        areas.extend(letter);
         areas
     }
 

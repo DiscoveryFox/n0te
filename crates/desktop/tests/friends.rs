@@ -335,6 +335,10 @@ fn doubts_say_what_to_do() {
     tap(&mut h, "chat-c-lea");
     assert_shows(&mut h, &["Wörter vergleichen"]);
     shot(&mut h, "doubt");
+    click(&mut h, "Wörter vergleichen");
+    assert_eq!(h.app.friends.view, View::Again("lea".into()));
+    assert_shows(&mut h, &["Für eine Person, 7 Tage gültig."]);
+    shot(&mut h, "again");
     assert!(h.app.friends.targets().iter().all(|t| t.0 != "c-lea"), "nothing is offered to go there");
     // This device was taken off by another own one.
     with(|w| (w.o.ready, w.o.removed_here) = (false, true));
@@ -523,7 +527,7 @@ fn pictures_of_every_screen() {
             h.message(fm(F::Settings(n0te_desktop::friends::settings::Msg::Open(s))));
             settle(&mut h);
             // (To the friends' card, below the devices.)
-            h.scroll(iced::Point::new(620.0, 500.0), 0.0, -4000.0);
+            h.scroll(iced::Point::new(620.0, 500.0), 0.0, -680.0);
             shot(&mut h, &format!("{d}-{n}"));
         }
         h.message(fm(F::Settings(n0te_desktop::friends::settings::Msg::Open(None))));

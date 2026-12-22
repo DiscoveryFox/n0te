@@ -61,6 +61,8 @@ pub enum View {
     Rules(String),
     /// The own code, reading another's.
     Add,
+    /// Comparing the words once more with this friend: codes again.
+    Again(String),
     /// The four words with this person.
     Words(String),
     NewGroup,
@@ -420,7 +422,7 @@ fn arrive(app: &mut App, v: &View) -> Task<Message> {
             let c = c.clone();
             Task::batch([load(app, &c), mark_read(app, &c)])
         }
-        View::Add => {
+        View::Add | View::Again(_) => {
             app.friends.read = None;
             app.friends.enter.clear();
             if app.friends.code.is_some() { Task::none() } else { call(app, api::code, Msg::Code) }
@@ -529,7 +531,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             let first = f.o.as_ref().is_none_or(|x| !x.ready) && o.ready;
             // Where something is shown that is gone: the list.
             let gone = |v: &View| match v {
-                View::Person(p) | View::Rules(p) => !o.friends.iter().any(|f| &f.person == p),
+                View::Person(p) | View::Rules(p) | View::Again(p) => !o.friends.iter().any(|f| &f.person == p),
                 View::Words(p) => !o.requests.iter().any(|r| &r.person == p) && !o.friends.iter().any(|f| &f.person == p),
                 View::Group(c) | View::Study(c) | View::Invite(c) => !o.groups.iter().any(|g| &g.chat == c),
                 View::Chat(c) => !o.friends.iter().any(|f| &f.chat == c) && !o.groups.iter().any(|g| &g.chat == c) && !o.chats.iter().any(|r| &r.chat == c),
