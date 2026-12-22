@@ -137,7 +137,7 @@ pub fn cards<'a>(app: &'a App) -> Vec<Element<'a, Message>> {
     let n = o.friends.len();
     let mut l = vec![container(go(&friends, None, &if n == 0 { tr("Noch keine").to_string() } else { n.to_string() }, fm(F::Page))).id(id("settings-row")).into()];
     let missing = unheard(o);
-    let me_line = if missing.is_empty() { o.me.name.clone() } else { trf("{} wissen es noch nicht", &[&missing.len()]) };
+    let me_line = if missing.is_empty() { o.me.name.clone() } else if missing.len() == 1 { trf("{} weiß es noch nicht", &[&missing[0]]) } else { trf("{} wissen es noch nicht", &[&missing.len()]) };
     l.push(go(tr("Du bei Freunden"), None, &me_line, sm(Msg::Open(Some(Sub::Me)))));
     v.push(rows::card(&friends, l));
     let mut l: Vec<Element<'a, Message>> = Vec::new();
@@ -190,7 +190,7 @@ fn ways<'a>(o: &'a Overview) -> Vec<Element<'a, Message>> {
     } else if w.drive_rests > now {
         trf("Drive ist voll oder erlaubt keine Links. Nächster Versuch: {}.", &[&look::clock(w.drive_rests)])
     } else {
-        trf("{} Dinge, {}", &[&w.drive_things, &look::bytes(w.drive_bytes)])
+        trf("{} Päckchen, {}", &[&w.drive_things, &look::bytes(w.drive_bytes)])
     };
     let to_cloud = (!w.drive_linked).then_some(Message::SettingsUi(crate::settings_ui::Msg::Section(crate::settings_ui::Section::Cloud)));
     l.push(match to_cloud {
