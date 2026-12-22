@@ -277,13 +277,12 @@ fun StudyPage(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, chat: Stri
     val g = o.groups.firstOrNull { it.chat == chat } ?: return FriendsColumn("Lerngruppe", { nav.back() }) {}
     val (here, away) = FriendsLogic.study(g)
     FriendsColumn(g.name, { nav.back() }, right = { RoundBtn(Glyph.SEND, "Gespräch") { nav.go(FriendsPage.Talk(chat)) } }) {
-        // Timer and tasks as soon as the engine has them for this group.
-        val room = Friends.study(chat)
+        val room = remember(g.study) { FriendsLogic.room(g) }
         if (room != null) StudyTimer(room) { Friends.studyDo(chat, it) }
         if (here.isEmpty()) Plain("Gerade ist niemand da. Stups jemanden an, oder schreib in die Gruppe.", muted = true)
         here.forEach { m -> StudyTile(host, o.friends.firstOrNull { it.person == m.person }, m) }
         if (away.isNotEmpty()) Plain("Nicht da: ${away.joinToString(", ")}", size = 13.5f, muted = true)
-        val asleep = g.members.filter { m -> !m.me && !m.online && m.friend }
+        val asleep = g.members.filter { m -> !m.me && !m.online && m.friend && !m.waiting }
         if (asleep.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             asleep.forEach { m -> Btn("${m.name.take(20)} anstupsen", BtnKind.SECONDARY, keepCase = true) { Friends.call({ it.friendsNudge(m.person) }) { ok -> Friends.toast(if (ok) "${m.name} angestupst" else "${m.name} ist gerade nicht verbunden.") } } }
         }

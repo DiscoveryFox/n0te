@@ -109,7 +109,7 @@ fun TalkPage(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, chat: Strin
         when {
             f?.blocked == true -> ClosedLine("Du hast ${f.name} blockiert.") { Btn("Aufheben") { Friends.call({ it.friendsBlock(f.person, false) }) { Friends.refresh() } } }
             g?.out == true -> ClosedLine("Du bist nicht mehr in dieser Gruppe.") {}
-            f == null && g == null -> ClosedLine("Nur noch zum Nachlesen.") {}
+            f == null && g == null -> ClosedLine("${FriendsLogic.READ_ONLY}.") {}
             else -> Composer(host, talk, title)
         }
     }
@@ -124,6 +124,8 @@ private fun ClosedLine(text: String, action: @Composable () -> Unit) = Row(Modif
 private fun TalkHead(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, chat: String, title: String, f: FriendInfo?, g: FriendsGroup?, two: Boolean) {
     val now = rememberNow()
     var menu by remember { mutableStateOf(false) }
+    var delete by remember { mutableStateOf(false) }
+    val former = f == null && g == null && o.chats.any { it.chat == chat && FriendsLogic.former(it) }
     val about = { if (f != null) nav.go(FriendsPage.About(f.person)) else if (g != null) nav.go(FriendsPage.Group(chat)) }
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(start = if (two) 14.dp else 4.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         if (!two) RoundBtn(Glyph.BACK, "Zurück") { nav.back() }
@@ -132,13 +134,13 @@ private fun TalkHead(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, cha
             Column(Modifier.padding(start = 12.dp)) {
                 Text(title, color = Ui.Chalk, fontSize = 16.5.sp, fontWeight = FontWeight.Medium, fontFamily = Voice.titleFont, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 val typing = FriendsLogic.typing(Friends.typists[chat].orEmpty(), g != null)
-                val line = typing ?: f?.let { FriendsLogic.presence(it, now) } ?: g?.let { FriendsLogic.people(it) }.orEmpty()
+                val line = typing ?: f?.let { FriendsLogic.presence(it, now) } ?: g?.let { FriendsLogic.people(it) } ?: if (former) "Kein Freund mehr" else ""
                 if (line.isNotEmpty()) Text(line, color = if (typing != null) Ui.Red else Ui.Muted, fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         val b = host.beside
         if (f != null && b != null && b.canFollow(f)) RoundBtn(Glyph.EYE, "Folgen", on = b.follows(f)) { b.follow(f) }
-        if (f != null || g != null) Box {
+        if (f != null || g != null || former) Box {
             RoundBtn(Glyph.MORE, "Mehr") { menu = true }
             if (menu) UnderMenu({ menu = false }) {
                 if (f != null) {
@@ -148,10 +150,14 @@ private fun TalkHead(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, cha
                     if (!g.out) MenuRow(Glyph.BOOK, "Lerngruppe") { menu = false; nav.go(FriendsPage.Study(chat)) }
                     MenuRow(Glyph.PEOPLE, "Gruppe") { menu = false; about() }
                     MenuSwitch(Glyph.BELL_OFF, "Stumm", o.chats.firstOrNull { it.chat == chat }?.quiet == true) { on -> Friends.call({ it.friendsChatQuiet(chat, on) }) { Friends.refresh() } }
-                }
+                } else MenuRow(Glyph.TRASH, "Gespräch löschen", danger = true) { menu = false; delete = true }
             }
         }
         LocalFriendsClose.current?.let { RoundBtn(Glyph.CLOSE, "Schließen", onClick = it) }
+    }
+    if (delete) AskDialog("Gespräch löschen?", "Es geht von allen deinen Geräten.", { delete = false }) {
+        Btn("Behalten", BtnKind.QUIET) { delete = false }
+        Btn(Ui.word("delete", "Löschen"), BtnKind.PRIMARY) { delete = false; Friends.call({ it.friendsChatDelete(chat) }) { Friends.refresh(); nav.open(FriendsPage.Home) } }
     }
 }
 

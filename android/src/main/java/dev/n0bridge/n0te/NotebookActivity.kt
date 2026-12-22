@@ -3091,6 +3091,8 @@ class NotebookActivity : ComponentActivity() {
         var uploading: ((File?) -> Unit)? = null
         /** [uploading] is for a conversation with friends, not for a web page. */
         var forFriends = false
+        /** How many pages the last file for a conversation holds. */
+        var sheetsPicked = 0
 
         /** The picker closed without pages: a waiting file field gets nothing. */
         fun pickerClosed() {
@@ -4272,8 +4274,19 @@ class NotebookActivity : ComponentActivity() {
             // For a web page's file field ("Aus n0te", pkg2 T): named after the notebook, handed to it.
             uploading?.let { give ->
                 uploading = null
-                val f = File(File(cacheDir, "share/upload").apply { mkdirs() }, uniffi.n0te_ffi.webUploadName(title, "pdf"))
                 status = "Exportiere …"
+                // For friends: the pages themselves, to write on, as a notebook of their own.
+                if (forFriends && ids != null) {
+                    val name = title.ifBlank { "n0te" } + " (" + FriendsLogic.count(ids.size, "Seite", "Seiten") + ")"
+                    val f = File(File(cacheDir, "share/upload").apply { mkdirs() }, uniffi.n0te_ffi.webUploadName(name, "n0te"))
+                    m.flush()
+                    N0te.background({ N0te.library.exportPages(nbId, ids, name, f.path) }) { r ->
+                        status = null
+                        r.onSuccess { sheetsPicked = ids.size; give(f) }.onFailure { flash("Packen ging nicht: ${it.message}"); give(null) }
+                    }
+                    return
+                }
+                val f = File(File(cacheDir, "share/upload").apply { mkdirs() }, uniffi.n0te_ffi.webUploadName(title, "pdf"))
                 val done = { r: Result<Int> -> status = null; give(if (r.isSuccess) f else null) }
                 if (listed && ids != null) m.exportListed(ids, f, null, done) else m.exportPdf(ids, f, Settings.exportSidesAtEnd, then = done)
                 return
@@ -7862,7 +7875,7 @@ class NotebookActivity : ComponentActivity() {
                 }
             }
             override fun pages(done: (uniffi.n0te_ffi.FriendFile) -> Unit) {
-                uploading = { f -> if (f != null) done(side.host.given(f, "pdf", 0)) }
+                uploading = { f -> if (f != null) done(side.host.given(f, "sheets", sheetsPicked)) }
                 forFriends = true
                 openPicker()
             }

@@ -34,13 +34,14 @@ import androidx.compose.ui.unit.sp
 /** What a group shares while it studies together: one timer and the tasks for today. */
 data class StudyRoom(val timer: Timer, val tasks: List<Task>) {
     /** [until]: when it ends (unix ms) while it runs; [left]: seconds left while it rests; [total]: seconds it started with. */
-    data class Timer(val running: Boolean, val until: Long, val left: Int, val total: Int)
+    data class Timer(val running: Boolean, val until: Long, val left: Int, val total: Int, val by: String = "")
     /** [person] "": nobody has taken it. */
-    data class Task(val id: String, val text: String, val person: String, val name: String, val done: Boolean)
+    data class Task(val id: String, val text: String, val person: String, val name: String, val done: Boolean, val doneBy: String = "")
 
     companion object {
         val MINUTES = listOf(5, 15, 25, 45, 60)
         const val USUAL = 25
+        const val MOST = 50
 
         fun seconds(t: Timer, now: Long): Int = if (t.running) ((t.until - now + 999) / 1000).coerceIn(0, 86_400).toInt() else t.left.coerceAtLeast(0)
         /** It ran down (and nobody set it anew). */
@@ -106,6 +107,7 @@ fun StudyTasks(r: StudyRoom, me: String, act: (StudyDo) -> Unit) {
                         Text(StudyRoom.chip(t), color = if (t.done) Ui.Muted else Ui.Chalk, fontSize = 14.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     }
                     if (menu) UnderMenu({ menu = false }) {
+                        if (t.done && t.doneBy.isNotEmpty()) MenuSection("Erledigt: ${t.doneBy}")
                         if (!t.done && t.person != me) MenuRow(Glyph.HAND, "Ich mache das") { menu = false; act(StudyDo.Put(t.id, t.text, me, false)) }
                         if (t.done) MenuRow(Glyph.UNDO, "Wieder offen") { menu = false; act(StudyDo.Put(t.id, t.text, t.person, false)) }
                         else MenuRow(Glyph.CHECK, "Erledigt") { menu = false; act(StudyDo.Put(t.id, t.text, t.person.ifEmpty { me }, true)) }
@@ -113,7 +115,7 @@ fun StudyTasks(r: StudyRoom, me: String, act: (StudyDo) -> Unit) {
                     }
                 }
             }
-            if (!adding) Btn("+ Aufgabe") { adding = true }
+            if (!adding && r.tasks.size < StudyRoom.MOST) Btn("+ Aufgabe") { adding = true }
         }
         if (adding) Row(verticalAlignment = Alignment.CenterVertically) {
             LinesField(text, "Was ist zu tun?", Modifier.weight(1f)) { text = it.take(200) }

@@ -1,13 +1,21 @@
 package dev.n0bridge.n0te
 
 import android.content.Intent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -17,7 +25,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import uniffi.n0te_ffi.FriendsOverview
@@ -82,7 +94,10 @@ fun MePage(nav: FriendsNav, o: FriendsOverview) {
     var colour by remember(o.me.colour) { mutableStateOf(o.me.colour.toInt()) }
     var remove by remember { mutableStateOf<uniffi.n0te_ffi.FriendsDevice?>(null) }
     var removed by remember { mutableStateOf(false) }
+    /** Taken off next, once the person said which of the devices that came with it they have. */
+    var brought by remember { mutableStateOf<uniffi.n0te_ffi.FriendsDevice?>(null) }
     FriendsColumn("Du bei Freunden", { nav.back() }) {
+        TroubleCards(o)
         Column(Modifier.fillMaxWidth().settingsBox().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Face(name, colour, 56.dp)
@@ -95,7 +110,7 @@ fun MePage(nav: FriendsNav, o: FriendsOverview) {
         }
         SettingCard("Deine Geräte", rows = o.me.devices.map { d ->
             @Composable {
-                SettingRow(d.name, sub = if (d.`this`) "Dieses Gerät" else if (d.online) "Online" else null, lead = { GlyphIcon(Glyph.TABLET, if (d.`this` || d.online) Online else Ui.Muted, 20.dp) }) {
+                SettingRow(d.name, sub = listOfNotNull(if (d.`this`) "Dieses Gerät" else if (d.online) "Online" else null, if (d.heard) null else "Kennt deine Geräteliste noch nicht").joinToString(" · ").ifEmpty { null }, lead = { GlyphIcon(Glyph.TABLET, if (d.`this` || d.online) Online else Ui.Muted, 20.dp) }) {
                     if (!d.`this`) Btn("Entfernen", BtnKind.DANGER) { remove = d }
                 }
             }
@@ -108,10 +123,49 @@ fun MePage(nav: FriendsNav, o: FriendsOverview) {
             })
         }
     }
+    fun off(d: uniffi.n0te_ffi.FriendsDevice, keep: List<String>) = Friends.call({ it.friendsRemoveDevice(d.id, keep) }) { removed = true; Friends.refresh() }
     remove?.let { d ->
         AskDialog("Gerät entfernen?", "Entferne ein verlorenes Gerät jetzt gleich, an jedem deiner anderen Geräte. Es kann weiter mitlesen, bis deine Freunde davon wissen.", { remove = null }) {
             Btn("Abbrechen", BtnKind.QUIET) { remove = null }
-            Btn("Entfernen", BtnKind.PRIMARY) { remove = null; Friends.call({ it.friendsRemoveDevice(d.id) }) { removed = true; Friends.refresh() } }
+            Btn("Entfernen", BtnKind.PRIMARY) { remove = null; if (FriendsLogic.brought(o, d).isEmpty()) off(d, emptyList()) else brought = d }
+        }
+    }
+    brought?.let { d ->
+        val w = remember(d.name) { Friends.words.doubt("brought", d.name) }
+        DevicesDialog(w.first, w.second, FriendsLogic.brought(o, d), "Entfernen", { brought = null }) { keep -> brought = null; off(d, keep) }
+    }
+}
+
+/** Asks which of [devices] the person has: nothing is ticked beforehand, this device always counts. */
+@Composable
+fun DevicesDialog(title: String, text: String, devices: List<uniffi.n0te_ffi.FriendsDevice>, yes: String, close: () -> Unit, done: (List<String>) -> Unit) {
+    var ticked by remember { mutableStateOf(emptySet<String>()) }
+    val now = rememberNow()
+    androidx.compose.ui.window.Dialog(onDismissRequest = close) {
+        N0teType {
+            Column(Modifier.widthIn(max = 440.dp).fillMaxWidth().panel().padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Heading(title, 21.sp)
+                Plain(text, size = 14.5f, muted = true)
+                Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())) {
+                    devices.forEach { d ->
+                        val on = d.`this` || d.id in ticked
+                        Row(Modifier.fillMaxWidth().clip(Rows.shape(12f)).toggleable(on, enabled = !d.`this`, role = Role.Checkbox) { ticked = if (it) ticked + d.id else ticked - d.id }.padding(horizontal = 6.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(24.dp).clip(Rows.shape(6f)).background(if (on) Ui.Red else Color.Transparent).border(1.5.dp, if (on) Ui.Red else Ui.Muted, Rows.shape(6f)), contentAlignment = Alignment.Center) {
+                                if (on) GlyphIcon(Glyph.CHECK, Ui.OnAccent, 16.dp)
+                            }
+                            Column(Modifier.weight(1f).padding(start = 14.dp)) {
+                                Text(d.name, color = Ui.Chalk, fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                val line = FriendsLogic.deviceLine(d, now)
+                                if (line.isNotEmpty()) Text(line, color = Ui.Muted, fontSize = 13.sp)
+                            }
+                        }
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                    Btn("Abbrechen", BtnKind.QUIET, onClick = close)
+                    Btn(yes, BtnKind.PRIMARY) { done(FriendsLogic.mine(devices, ticked)) }
+                }
+            }
         }
     }
 }

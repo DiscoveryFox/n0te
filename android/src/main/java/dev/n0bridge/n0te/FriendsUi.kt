@@ -348,6 +348,7 @@ private fun StartPage(nav: FriendsNav, o: FriendsOverview) {
 @Composable
 fun TroubleCards(o: FriendsOverview) {
     var sure by remember { mutableStateOf(false) }
+    var which by remember { mutableStateOf(false) }
     if (o.trouble.isNotEmpty()) {
         val w = remember(o.trouble) { uniffi.n0te_ffi.friendsTroubleWords(o.trouble) }
         NoticeCard(w.title, w.text, warn = true, buttons = if (o.trouble != "key") null else ({
@@ -359,10 +360,15 @@ fun TroubleCards(o: FriendsOverview) {
     if (o.removedHere) {
         val w = remember { Friends.words.doubt("removed_here", "") }
         NoticeCard(w.first, w.second, warn = true) {
-            Btn("Das war ich nicht", BtnKind.SECONDARY) { Friends.call({ it.friendsNotMe() }) { Friends.toast("Deine Freunde vergleichen die vier Wörter noch einmal mit dir."); Friends.refresh() } }
+            Btn("Das war ich nicht", BtnKind.SECONDARY) { which = true }
             Btn("Ja, das war ich", BtnKind.PRIMARY) { Friends.call({ it.friendsForget() }) { Friends.refresh() } }
         }
+    } else if (o.unclear.isNotEmpty()) {
+        val w = remember { Friends.words.doubt("own", "") }
+        NoticeCard(w.first, w.second, warn = true) { Btn("Geräte auswählen", BtnKind.PRIMARY) { which = true } }
     }
+    if (which) DevicesDialog("Welche davon gehören dir?", "Was du nicht auswählst, wird für immer entfernt. Freunde, die von beidem gehört haben, vergleichen danach die vier Wörter noch einmal mit dir.",
+        o.unclear, "Diese sind meine", { which = false }) { mine -> which = false; Friends.call({ it.friendsSettleDevices(mine) }) { Friends.refresh() } }
 }
 
 /** Title, requests, invitations and every conversation. [chosen]: the page open beside it (wide). */
@@ -426,7 +432,7 @@ private fun HomePage(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, cho
 @Composable
 private fun TalkRow(r: FriendsLogic.Row, on: Boolean, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clip(Rows.shape(14f)).background(if (on) Ui.Elevated else Color.Transparent).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-        Face(r.title, r.colour, 46.dp, online = r.online, count = if (r.online == null) maxOf(1, r.members) else 0, ground = if (on) Ui.Elevated else Ui.Black)
+        Face(r.title, r.colour, 46.dp, online = if (r.former) null else r.online, count = if (r.online == null) maxOf(1, r.members) else 0, ground = if (on) Ui.Elevated else Ui.Black)
         Column(Modifier.weight(1f).padding(start = 13.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(r.title, color = Ui.Chalk, fontSize = 15.5.sp, fontWeight = FontWeight.Medium, fontFamily = Voice.titleFont, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))

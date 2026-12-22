@@ -221,9 +221,16 @@ object Friends {
         Settings.set("friends_refused", refused.toList().takeLast(300).joinToString(" "))
     }
 
-    /** The group's timer and tasks. Null: the engine has none (they aren't shown then). */
-    @Suppress("UNUSED_PARAMETER") fun study(chat: String): StudyRoom? = null
-    @Suppress("UNUSED_PARAMETER") fun studyDo(chat: String, d: StudyDo) {}
+    /** What was done with a group's timer or tasks. */
+    fun studyDo(chat: String, d: StudyDo) = call({
+        when (d) {
+            is StudyDo.Start -> it.friendsStudyTimer(chat, "start", d.seconds.toUInt())
+            is StudyDo.Pause -> it.friendsStudyTimer(chat, "pause", 0u)
+            is StudyDo.Reset -> it.friendsStudyTimer(chat, "reset", 0u)
+            is StudyDo.Put -> { it.friendsStudyTask(chat, d.id, d.text, d.person, d.done); Unit }
+            is StudyDo.Delete -> it.friendsStudyTaskDelete(chat, d.id)
+        }
+    }) { refresh() }
 
     /** Notes on pages changed by something done here. */
     fun pagesChanged() { pageTick++ }

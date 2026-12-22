@@ -287,4 +287,37 @@ class FriendsLogicTest {
         val a = StudyRoom.Task("1", "Aufgabe 2", "pLea", "Lea", false)
         assertEquals("Aufgabe 2 · Lea", StudyRoom.chip(a)); assertEquals("Aufgabe 2 · frei", StudyRoom.chip(a.copy(person = "", name = ""))); assertEquals("Aufgabe 2", StudyRoom.chip(a.copy(done = true)))
     }
+
+    @Test fun a_former_friends_conversation_stays_to_be_read() {
+        val c = testChat("cMax", "Max", false, msg("1", now, mine = true, stage = FriendStage.HERE, chat = "cMax"), 0, former = "pMax")
+        val r = FriendsLogic.rows(testOverview(chats = listOf(c)), emptyMap(), now, words, tz).single()
+        // Never "unterwegs": nothing goes there any more.
+        assertTrue(r.former); assertEquals("Max", r.title); assertEquals("Du: Hallo", r.line)
+        assertEquals(FriendsLogic.READ_ONLY, FriendsLogic.rows(testOverview(chats = listOf(c.copy(last = null))), emptyMap(), now, words, tz).single().line)
+        // Friends again: an ordinary row.
+        assertFalse(FriendsLogic.rows(testOverview(friends = listOf(friend("Max")), chats = listOf(c.copy(former = "", person = "pMax"))), emptyMap(), now, words, tz).single().former)
+    }
+
+    @Test fun which_devices_are_mine() {
+        val here = testDevice("a", here = true); val old = testDevice("b", brings = listOf("a", "b", "c", "weg")); val c = testDevice("c", added = now - 48 * H)
+        val o = testOverview(devices = listOf(here, old, c))
+        // This device is never in question, nor the lost one itself, nor one that is gone already.
+        assertEquals(listOf(c), FriendsLogic.brought(o, old)); assertTrue(FriendsLogic.brought(o, c).isEmpty())
+        // Nothing ticked: only this device.
+        assertEquals(listOf("a"), FriendsLogic.mine(listOf(here, old, c), emptySet()))
+        assertEquals(listOf("a", "c"), FriendsLogic.mine(listOf(here, old, c), setOf("c", "x")))
+        assertEquals(emptyList<String>(), FriendsLogic.mine(listOf(c), emptySet()))
+        assertEquals("Dieses Gerät", FriendsLogic.deviceLine(here, now, tz)); assertEquals("Hinzugefügt am 20.12.", FriendsLogic.deviceLine(c, now, tz)); assertEquals("", FriendsLogic.deviceLine(old, now, tz))
+        assertEquals("Zweifel own", FriendsLogic.notice(FriendsNews.DevicesUnclear, emptySet(), words)!!.title)
+    }
+
+    @Test fun invited_members_and_the_groups_study() {
+        val m = testMember("pMax", "Max", waiting = true)
+        assertEquals("eingeladen", FriendsLogic.memberLine(m, "pLea"))
+        val g = testGroup("g", "Mathe", listOf(testMember("me", "Ich", me = true), testMember("pLea", "Lea", online = true), m))
+        assertEquals(listOf("Lea") to emptyList<String>(), FriendsLogic.study(g).let { (a, b) -> a.map { it.name } to b })
+        assertNull(FriendsLogic.room(g))
+        val s = FriendsStudy(FriendsTimer(true, (now + 1000).toULong(), 0u, 1500u, "Lea"), listOf(FriendsTask("1", "Lesen", "", "", true, "Lea")))
+        assertEquals(StudyRoom(StudyRoom.Timer(true, now + 1000, 0, 1500, "Lea"), listOf(StudyRoom.Task("1", "Lesen", "", "", true, "Lea"))), FriendsLogic.room(g.copy(study = s)))
+    }
 }

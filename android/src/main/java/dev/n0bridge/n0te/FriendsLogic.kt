@@ -10,6 +10,7 @@ import uniffi.n0te_ffi.FriendPart
 import uniffi.n0te_ffi.FriendRequest
 import uniffi.n0te_ffi.FriendStage
 import uniffi.n0te_ffi.FriendsChat
+import uniffi.n0te_ffi.FriendsDevice
 import uniffi.n0te_ffi.FriendsGroup
 import uniffi.n0te_ffi.FriendsMember
 import uniffi.n0te_ffi.FriendsNews
@@ -142,6 +143,8 @@ object FriendsLogic {
         val chat: String, val title: String, val line: String, val time: String, val unread: Int, val quiet: Boolean, val colour: Int,
         /** Null: a group. */
         val online: Boolean?, val members: Int, val warn: Boolean, val typing: Boolean,
+        /** Someone who is no friend any more: only to be read. */
+        val former: Boolean = false,
     )
 
     const val GROUP_COLOUR = 0xFF6B7280.toInt()
@@ -154,6 +157,21 @@ object FriendsLogic {
         /** Title and text of a doubt. */
         fun doubt(id: String, name: String, founder: String = ""): Pair<String, String>
     }
+
+    const val READ_ONLY = "Nur noch zum Nachlesen"
+
+    /** A conversation kept after its friend was removed. */
+    fun former(c: FriendsChat) = c.former.isNotEmpty()
+
+    /** Under an own device's name when the person is asked whether it is theirs. */
+    fun deviceLine(d: FriendsDevice, now: Long, tz: TimeZone = TimeZone.getDefault()): String =
+        if (d.`this`) "Dieses Gerät" else if (d.added == 0uL) "" else "Hinzugefügt am ${date(d.added.toLong(), now, tz)}"
+
+    /** Own devices that came by way of [d]: the person says which of them they have before it goes. */
+    fun brought(o: FriendsOverview, d: FriendsDevice): List<FriendsDevice> = o.me.devices.filter { it.id in d.brings && it.id != d.id && !it.`this` }
+
+    /** The ids to hand over: the ticked ones still in question, and this device. */
+    fun mine(asked: List<FriendsDevice>, ticked: Set<String>): List<String> = asked.filter { it.`this` || it.id in ticked }.map { it.id }
 
     fun rows(o: FriendsOverview, typists: Map<String, List<Typist>>, now: Long, w: Words, tz: TimeZone = TimeZone.getDefault()): List<Row> {
         val friends = o.friends.associateBy { it.chat }
@@ -168,7 +186,9 @@ object FriendsLogic {
             val who = typists[chat].orEmpty()
             val last = c?.last
             val doubt = f?.let { doubt(it) }
+            val former = f == null && g == null && c != null && former(c)
             val text = when {
+                former -> if (last == null || last.deleted) READ_ONLY else if (last.mine) "Du: ${w.line(last)}" else w.line(last)
                 doubt != null -> w.doubt(doubt, title).first
                 who.isNotEmpty() -> typing(who, group).orEmpty()
                 last == null && f != null -> if (f.online && f.open.isNotEmpty()) "In „${f.open}“" else presence(f, now, tz)
@@ -180,7 +200,7 @@ object FriendsLogic {
                 else -> w.line(last)
             }
             return Row(chat, title, text, rowTime(last?.at?.toLong() ?: 0L, now, tz), c?.unread?.toInt() ?: 0, c?.quiet ?: (f?.rules?.quiet == true),
-                f?.colour?.toInt() ?: GROUP_COLOUR, if (group) null else f?.online == true, g?.members?.size ?: 0, doubt != null, who.isNotEmpty())
+                f?.colour?.toInt() ?: GROUP_COLOUR, if (group) null else f?.online == true, g?.members?.size ?: 0, doubt != null, who.isNotEmpty(), former)
         }
         val have = o.chats.mapTo(HashSet()) { it.chat }
         val rest = (o.friends.map { it.chat } + o.groups.map { it.chat }).filter { it !in have }.mapNotNull { row(it, null) }
@@ -468,14 +488,20 @@ object FriendsLogic {
     fun memberLine(m: FriendsMember, founder: String): String = listOfNotNull(
         if (m.me) "du" else null,
         if (m.person == founder) "leitet" else null,
-        if (m.leaving) "möchte gehen" else if (m.online && !m.me) "online" else null,
+        if (m.waiting) "eingeladen" else if (m.leaving) "möchte gehen" else if (m.online && !m.me) "online" else null,
     ).joinToString(" · ")
 
     fun founderName(g: FriendsGroup) = g.members.firstOrNull { it.person == g.founder }?.name.orEmpty()
     fun leads(g: FriendsGroup) = g.members.any { it.me && it.person == g.founder }
 
     /** A study room: who is there (not me), and the names of those who aren't. */
-    fun study(g: FriendsGroup): Pair<List<FriendsMember>, List<String>> = g.members.filter { !it.me }.partition { it.online }.let { (a, b) -> a to b.map { it.name } }
+    fun study(g: FriendsGroup): Pair<List<FriendsMember>, List<String>> = g.members.filter { !it.me && !it.waiting }.partition { it.online }.let { (a, b) -> a to b.map { it.name } }
+
+    /** The group's timer and tasks as they are drawn; null: none (then they aren't shown). */
+    fun room(g: FriendsGroup): StudyRoom? = g.study?.let { s ->
+        StudyRoom(StudyRoom.Timer(s.timer.running, s.timer.until.toLong(), s.timer.left.toInt(), s.timer.total.toInt(), s.timer.by),
+            s.tasks.map { StudyRoom.Task(it.id, it.text, it.person, it.name, it.done, it.doneBy) })
+    }
 
     // --- ways ---------------------------------------------------------------------------------
 
@@ -524,6 +550,7 @@ object FriendsLogic {
         is FriendsNews.InDoubt -> w.doubt(if (n.group.isEmpty()) "in_doubt" else "group", n.name, n.group).let { Notice("d:${n.person}", it.first, it.second) }
         is FriendsNews.DoubtsUs -> w.doubt("doubts_us", n.name).let { Notice("d:${n.person}", it.first, it.second) }
         is FriendsNews.RemovedHere -> w.doubt("removed_here", "").let { Notice("removed", it.first, it.second) }
+        is FriendsNews.DevicesUnclear -> w.doubt("own", "").let { Notice("own", it.first, it.second) }
         is FriendsNews.Damaged -> Notice("damaged", "Freunde: etwas war beschädigt", "n0te hat es beiseite gelegt, der Rest geht weiter.")
         else -> null
     }
