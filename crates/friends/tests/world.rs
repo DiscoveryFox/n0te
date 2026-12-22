@@ -322,7 +322,7 @@ fn a_removed_device_gets_nothing_and_says_nothing() {
     w.run(1);
     w.devs[b].online = true;
     let gone = w.devs[lost].f.my_device();
-    w.devs[b].f.remove_device(&gone, w.now).unwrap();
+    w.devs[b].f.remove_device(&gone, &[], w.now).unwrap();
     w.run(5);
     assert_eq!(w.state(a, &chat, &m), State::Arrived);
     assert_eq!(w.devs[a].f.friend(&w.id(b)).unwrap().devices.len(), 1);
