@@ -457,7 +457,10 @@ impl App {
     }
 
     fn sync_kinds(&self) -> Kinds {
-        Kinds { marks: self.settings.web_sync_marks, history: self.settings.web_sync_history }
+        // pkg G: "Was überall gleich ist" › Browser each device's own: no lists go or come
+        // (nor before n0te-sync said which it is).
+        let same = crate::together::topic_same(self, n0te_core::together::Topic::Browser) && (self.together.known || !self.persist_settings);
+        Kinds { marks: same && self.settings.web_sync_marks, history: same && self.settings.web_sync_history }
     }
 
     /// What n0te-sync (another own device) keeps of the lists, merged into ours; saved when it

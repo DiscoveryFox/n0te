@@ -1464,6 +1464,19 @@ impl Bars {
         bars.and_then(Bars::parse).unwrap_or_else(|| Bars::from_legacy(&old.map(toolbar::Bar::parse).unwrap_or_default()))
     }
 
+    /// The bars as the person's other devices get them: not which one is in use (each device's own).
+    pub fn shared(&self) -> String {
+        Bars { active: String::new(), ..self.clone() }.json()
+    }
+
+    /// The bars chosen on another device ([`Bars::shared`]) taken over here: the bar in use stays
+    /// while there still is one of its id. None: not readable, these stay.
+    pub fn taken(&self, from: &str) -> Option<Bars> {
+        let mut b = Bars::parse(from)?;
+        b.active = b.bar(&self.active().id).unwrap_or(&b.bars[0]).id.clone();
+        Some(b)
+    }
+
     /// The bar chosen by hand.
     pub fn active_index(&self) -> usize {
         self.bars.iter().position(|b| b.id == self.active).unwrap_or(0)

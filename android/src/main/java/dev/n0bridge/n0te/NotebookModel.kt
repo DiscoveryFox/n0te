@@ -719,6 +719,15 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
         withHandle(st) { h -> N0te.background({ h.strokeData(ids.toList()) }) { r -> r.getOrNull()?.let(then) } }
     }
 
+    /**
+     * pkg G: the words of a copy from a page (what was read or typed there: [ids] the strokes
+     * copied, or [region] of a cut-out in sheet points), "" when there are none.
+     */
+    fun copiedText(sheetId: String, ids: Collection<String>, region: android.graphics.RectF?, then: (String) -> Unit) {
+        val st = state(sheetId)
+        withHandle(st) { h -> N0te.background({ h.copiedText(ids.toList(), region?.let { listOf(it.left, it.top, it.right, it.bottom) }, st.pageWidth) }) { r -> then(r.getOrDefault("")) } }
+    }
+
     /** Adds clipboard strokes to a sheet (moved by dx, dy; one undo step); [then] gets their ids. */
     /** Places a stored blob as an image (one undo step); [then] gets its id. */
     fun addImage(sheetId: String, blob: String, x: Float, y: Float, w: Float, h: Float, then: (String) -> Unit = {}) {

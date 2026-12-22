@@ -173,6 +173,8 @@ pub enum Message {
     /// Sync service events; live session (M4); pairing; sharing with guests.
     Live(LiveEvent),
     StartLive,
+    /// pkg G: own devices working together (together.rs).
+    Together(crate::together::Msg),
     StopLive,
     FollowThem(bool),
     TheyFollow(bool),
@@ -596,6 +598,8 @@ pub struct App {
     /// Per notebook how far it got to the other devices and the cloud (the library's marks).
     pub sync_marks: HashMap<String, live::SyncMark>,
     pub live_session: Option<LiveSession>,
+    /// pkg G: own devices working together (together.rs).
+    pub together: crate::together::Together,
     /// Where the view was before following links in PDFs (Alt+← goes back), newest last.
     pub link_back: Vec<(PaneKey, Camera)>,
     /// Guests in our notebooks right now, and notebooks we joined as a guest.
@@ -840,6 +844,7 @@ impl App {
             devices_at: None,
             sync_marks: HashMap::new(),
             live_session: None,
+            together: Default::default(),
             link_back: Vec::new(),
             guests: Vec::new(),
             joined: Vec::new(),
@@ -1002,6 +1007,8 @@ impl App {
             crate::webcam::subscription(self.scan.as_ref()).map(Message::Scan),
             iced::event::listen_with(|e, _, _| match e {
                 iced::Event::Window(iced::window::Event::FileDropped(p)) => Some(Message::FileDropped(p)),
+                // pkg G: sitting down here (Weitermachen).
+                iced::Event::Window(iced::window::Event::Focused) => Some(Message::Together(crate::together::Msg::Front)),
                 iced::Event::Window(iced::window::Event::Resized(size) | iced::window::Event::Opened { size, .. }) => Some(Message::WindowSize(size)),
                 // A click (or a finger) catches a gliding page; after a finger or the pen the
                 // touch keyboard follows the focus.
@@ -1424,6 +1431,10 @@ impl App {
                 // Moved by hand (not resized): following ends (it would snap back). Led by the
                 // owner, it doesn't: the view goes back to the owner's when the hand lets go.
                 // The hand wins over a view easing to someone else's (no tug of war).
+                // pkg G: moved by hand, this view leads the one following it back for a moment.
+                if before.viewport == c.viewport && speaks {
+                    crate::together::moved_by_hand(self);
+                }
                 if before.viewport == c.viewport && self.follow_anim.is_some_and(|a| a.0 == key) {
                     self.follow_anim = None;
                 }
@@ -1750,6 +1761,7 @@ impl App {
                 return gestures;
             }
             Message::CloseRequested(_) => {
+                crate::together::closing(self);
                 self.save_all();
                 return iced::exit();
             }
@@ -2102,7 +2114,9 @@ impl App {
                     }
                 }
                 // Every page of the notebooks on screen read for the search (indexer.rs).
-                return Task::batch([poll, self.index_tick()]);
+                // pkg G: this app's news, the others', the shared settings.
+                let together = crate::together::tick(self);
+                return Task::batch([poll, self.index_tick(), together]);
             }
             Message::Polled(p) => {
                 self.devices = p.devices;
@@ -2131,6 +2145,7 @@ impl App {
                     None => self.say(tr("Kein Gerät online: Tablet koppeln (Einstellungen) und n0te dort öffnen")),
                 }
             }
+            Message::Together(m) => return crate::together::update(self, m),
             Message::StartLive => {
                 let Some(d) = self.devices.iter().find(|d| d.online).cloned() else {
                     self.say(tr("Kein Gerät online: Tablet koppeln (Einstellungen) und n0te dort öffnen"));
@@ -2147,6 +2162,8 @@ impl App {
                 self.say(trf("Live mit {}: es öffnet das Notizbuch", &[&d.name]));
             }
             Message::StopLive => {
+                // pkg G: two views together end with it.
+                let _ = crate::together::update(self, crate::together::Msg::Unpair);
                 if let (Some(l), Some(s)) = (&self.live_session, &self.sync)
                     && l.they_follow
                 {
@@ -3347,7 +3364,10 @@ impl App {
                     }
                 }
                 // Following the tablet: the main pane (★) shows what it shows, easing there.
-                if let (true, Some(sheet)) = (following, &sheet)
+                // pkg G: two views following each other: not the echo of this view's own move.
+                let to = if following { crate::together::follows(self, &device, sheet.as_deref(), viewport) } else { None };
+                let Screen::Notebook(s) = &self.screen else { return Task::none() };
+                if let (Some(viewport), Some(sheet)) = (to, &sheet)
                     && s.pane(main).is_some_and(|o| o.id == notebook)
                 {
                     let sheet = sheet.clone();
@@ -3355,6 +3375,8 @@ impl App {
                 }
             }
             LiveEvent::Stroke { device, notebook, sheet, stroke, brush, samples, done } => {
+                // pkg G: the tablet is this one's pen: the big page goes along.
+                crate::together::wrote(self, &device, &notebook, &sheet, &samples);
                 if let Screen::Notebook(s) = &self.screen {
                     for o in s.panes.iter().filter(|o| o.id == notebook) {
                         o.pages.live_samples(&device, stroke, &sheet, brush, &samples, done);
@@ -3588,6 +3610,8 @@ impl App {
             e @ (LiveEvent::WebShare { .. } | LiveEvent::WebFrame { .. } | LiveEvent::WebInput { .. } | LiveEvent::WebState { .. } | LiveEvent::WebTiles { .. } | LiveEvent::WebWhole { .. } | LiveEvent::WebMark { .. }) => return crate::shared_page::on_live(self, e),
             // pkg2 V: watching a video together.
             LiveEvent::Watch { device, guest, watch } => return crate::video::heard(self, device, guest, watch),
+            // pkg G: own devices working together.
+            e @ (LiveEvent::Now { .. } | LiveEvent::Settings | LiveEvent::Knock { .. } | LiveEvent::Renamed { .. } | LiveEvent::OpenAt { .. } | LiveEvent::Copied { .. } | LiveEvent::Together { .. }) => return crate::together::on_live(self, e),
         }
         Task::none()
     }
@@ -3699,7 +3723,7 @@ impl App {
     /// Following someone in pane `key`: there, easing ([`n0te_core::follow`]); a new place on
     /// the way just changes where it goes. Not while the hand moves this view (led: it goes back
     /// when the hand lets go).
-    fn follow_to(&mut self, key: PaneKey, sheet: &str, r: [f32; 4]) {
+    pub(crate) fn follow_to(&mut self, key: PaneKey, sheet: &str, r: [f32; 4]) {
         if self.led_moved.is_some() {
             return;
         }
@@ -3771,7 +3795,7 @@ impl App {
         }
     }
 
-    fn look_at(&mut self, sheet: &str, r: [f32; 4]) -> bool {
+    pub(crate) fn look_at(&mut self, sheet: &str, r: [f32; 4]) -> bool {
         let Some(o) = self.pane_mut() else { return false };
         let Some(page) = o.pages.pages.iter().find(|p| p.placed.sheet_id == sheet).map(|p| p.placed.rect) else { return false };
         if r[2] - r[0] <= 1.0 {
@@ -5093,7 +5117,9 @@ impl App {
         let videos = crate::ytdlp::layer(self).unwrap_or_else(|| Space::new().into());
         // pkg2 V: the video player, its panel, "+ → Video".
         let video = crate::video::layer(self);
-        let all = stack![base, video, scrim, overlay, videos, toast, diag, me];
+        // pkg G: Weitermachen, "Gilt auf 4 Geräten", two views together.
+        let together = crate::together::layer(self).unwrap_or_else(|| Space::new().into());
+        let all = stack![base, video, scrim, overlay, videos, together, toast, diag, me];
         // The iPad: clear of the screen's rounded corners, the home indicator and the keyboard.
         if crate::ios::supported() { container(all).padding(crate::ios::insets()).into() } else { all.into() }
     }
@@ -5265,7 +5291,7 @@ impl App {
 }
 
 /// Where a pane looks: the sheet nearest the middle and the view in its points.
-fn view_of(o: &Open) -> Option<(String, [f32; 4])> {
+pub(crate) fn view_of(o: &Open) -> Option<(String, [f32; 4])> {
     let c = o.camera;
     let (cx, cy) = (c.x + c.viewport.width / c.zoom / 2.0, c.y + c.viewport.height / c.zoom / 2.0);
     let p = o.pages.sheet_at(cx, cy).or_else(|| o.pages.pages.iter().map(|p| &p.placed).min_by(|a, b| (a.rect.y0 - cy).abs().total_cmp(&(b.rect.y0 - cy).abs())))?;

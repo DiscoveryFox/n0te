@@ -59,6 +59,8 @@ pub mod speech;
 pub mod store;
 pub mod tape;
 pub mod toolbar;
+// pkg G: own devices working together (settings everywhere, where a device is, Weitermachen).
+pub mod together;
 pub mod turn;
 pub mod versions;
 pub mod video;

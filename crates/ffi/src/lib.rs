@@ -43,6 +43,8 @@ mod snap;
 mod tape;
 mod toolbar;
 pub mod sync;
+// pkg G: own devices working together (helpers for the device page, Weitermachen).
+mod together;
 mod webnotes;
 mod webmark;
 // pkg2 K

@@ -203,6 +203,18 @@ pub fn bars_load(json: Option<String>, old: Option<String>) -> String {
     Bars::load(json.as_deref(), old.as_deref()).json()
 }
 
+/// The bars as the person's other devices get them (which one is in use stays here).
+#[uniffi::export]
+pub fn bars_shared(json: String) -> String {
+    read(&json).shared()
+}
+
+/// The bars chosen on another device, the one in use here kept; None: not readable.
+#[uniffi::export]
+pub fn bars_taken(json: String, from: String) -> Option<String> {
+    read(&json).taken(&from).map(|b| b.json())
+}
+
 /// The bars to draw.
 #[uniffi::export]
 pub fn bars_view(json: String, en: bool) -> FfiBars {

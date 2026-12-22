@@ -89,6 +89,14 @@ pub struct State {
     last: Option<(&'static str, Instant)>,
 }
 
+impl State {
+    /// The bars came from another device ("Leisten" the same everywhere): an open editor goes on
+    /// with those; what hung from the ones before closes, and undo starts anew.
+    pub fn reloaded(&mut self) {
+        *self = State { open: self.open, tab: self.tab, query: std::mem::take(&mut self.query), rules: self.rules, ..State::default() };
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum Msg {
     Open(bool),
@@ -405,6 +413,8 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             });
         }
         Msg::GestureOpen(k) => app.bar_edit.gesture = if app.bar_edit.gesture == k { None } else { k },
+        // "Leisten" under Geräte & Freunde, by another name.
+        Msg::Set(bars::SCOPE_KEY, v) => return app.handle(crate::together::topic_msg("bars", v == "all")),
         Msg::Set(key, v) => {
             let st = &mut app.settings;
             match key {
@@ -412,7 +422,6 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
                 "gesture_three" => st.gesture_three = bars::gesture(key, Some(&v)).into(),
                 "gesture_pen" => st.gesture_pen = bars::gesture(key, Some(&v)).into(),
                 bars::LEFT_KEY => st.left_handed = v == "1",
-                bars::SCOPE_KEY => st.bars_scope = if v == "device" { v } else { "all".into() },
                 _ => {}
             }
             app.bar_edit.gesture = None;
@@ -946,7 +955,7 @@ fn more_menu(app: &App) -> Element<'_, Message> {
         container(ui::item_more(Glyph::Toolbar, tr("Regeln und Gesten"), None, msg(Msg::Rules(true)))).id(id("rules")).into(),
         ui::item(Glyph::Share, tr("Leiste teilen"), None, msg(Msg::Share)),
         ui::item(Glyph::Folder, tr("Leiste laden"), None, msg(Msg::Load)),
-        ui::switch_item(None, tr("Auf allen Geräten gleich"), app.settings.bars_scope != "device", msg(Msg::Set(bars::SCOPE_KEY, if app.settings.bars_scope == "device" { "all" } else { "device" }.into()))),
+        ui::switch_item(None, tr("Auf allen Geräten gleich"), app.settings.bars_scope == "all", msg(Msg::Set(bars::SCOPE_KEY, if app.settings.bars_scope == "all" { "device" } else { "all" }.into()))),
         ui::divider(),
         ui::item(Glyph::Undo, tr("Zurücksetzen"), None, msg(Msg::Reset)),
     ];

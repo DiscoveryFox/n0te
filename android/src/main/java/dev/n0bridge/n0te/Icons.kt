@@ -16,7 +16,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** Line icons drawn on a 24-unit grid (thin, even strokes: the Nothing look). */
-enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE, SWAP, SET_SQUARE, PROTRACTOR, COMPASS, FORWARD, RELOAD, CAMERA, GLOBE, LINK, CROP, TAPE, SYNCED, UNSYNCED, FAVORITE, PICTURE, NEW_FOLDER, CAST, WEB_PAGE, PRIVATE, BOOK, SPEAKER, TRANSLATE, PLAY, PAUSE, VIDEO, CLOCK, MORE, FORMULA, TO_TEXT, STRAIGHTEN, LINE, RECT_SELECT, PAGE_ADD, PERSON, SHIELD, QR, EYE, DROP,
+enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, TABLET, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE, SWAP, SET_SQUARE, PROTRACTOR, COMPASS, FORWARD, RELOAD, CAMERA, GLOBE, LINK, CROP, TAPE, SYNCED, UNSYNCED, FAVORITE, PICTURE, NEW_FOLDER, CAST, WEB_PAGE, PRIVATE, BOOK, SPEAKER, TRANSLATE, PLAY, PAUSE, VIDEO, CLOCK, MORE, FORMULA, TO_TEXT, STRAIGHTEN, LINE, RECT_SELECT, PAGE_ADD, PERSON, SHIELD, QR, EYE, DROP,
     // 1.0 Einstellungen (core glyphs.rs draws the same): the areas, the counter's minus, a field's ⌄.
     CLOUD, PALETTE, TOOLBAR, WAND, INFO, MINUS, CHEVRON_DOWN,
     // 1.0 Leisten (pkg L): the bar's grip, a timer, friends, a gap, a divider.
@@ -70,6 +70,7 @@ fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
             Glyph.GROUP -> { line(3f, 7f, 9f, 7f, 11f, 9f, 21f, 9f, 21f, 19f, 3f, 19f, 3f, 7f); line(3f, 12f, 21f, 12f) }
             Glyph.SHARE -> { line(12f, 3f, 12f, 15f); line(8f, 7f, 12f, 3f, 16f, 7f); line(6f, 11f, 4f, 11f, 4f, 21f, 20f, 21f, 20f, 11f, 18f, 11f) }
             Glyph.LAPTOP -> { line(5f, 6f, 19f, 6f, 19f, 15f, 5f, 15f, 5f, 6f); line(2f, 18f, 22f, 18f) }
+            Glyph.TABLET -> { line(6f, 3f, 18f, 3f, 18f, 21f, 6f, 21f, 6f, 3f); drawCircle(tint, 1.1f * k, Offset(12f * k, 17.6f * k)) }
             Glyph.PAGE -> { line(6f, 3f, 18f, 3f, 18f, 21f, 6f, 21f, 6f, 3f); line(9f, 8f, 15f, 8f); line(9f, 12f, 15f, 12f); line(9f, 16f, 13f, 16f) }
             Glyph.SETTINGS -> {
                 // Gear: ring with six teeth.

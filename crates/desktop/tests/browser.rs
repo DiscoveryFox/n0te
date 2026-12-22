@@ -73,7 +73,9 @@ fn engine_here() -> Option<std::sync::MutexGuard<'static, ()>> {
     Some(ENGINE.lock().unwrap_or_else(|p| p.into_inner()))
 }
 
-const WAIT: Duration = Duration::from_secs(20);
+/// Longer than in the other files: this is the first one that starts an engine, and WebView2's very
+/// first start on a fresh machine (GitHub's runners) took over 20 s once. Only a failure waits it out.
+const WAIT: Duration = Duration::from_secs(60);
 
 fn click(v: &WebView, x: f32, y: f32, button: Button, mods: Mods) {
     v.input(WebInput::Pointer { phase: Phase::Down, x, y, button, mods });
@@ -148,7 +150,7 @@ fn clearing_the_data_signs_pages_out() {
     let url = serve();
     let dir = std::env::temp_dir().join(format!("n0te-browser-data-{}-{}", std::process::id(), n0te_core::ids::new_id(9)));
     let v = WebView::open(&format!("{url}set"), &Options { data_dir: Some(dir.clone()), width: 400, height: 300, scale: 1.0, private: false, media: false }).expect("a page");
-    assert!(v.wait_until(WAIT, |s| s.title == "set" && !s.loading), "{:?}", v.title());
+    assert!(v.wait_until(WAIT, |s| s.title == "set" && !s.loading), "{:?}, loading: {}", v.title(), v.state().loading);
     assert!(v.navigate(&format!("{url}cookie")));
     assert!(v.wait_until(WAIT, |s| s.title == "c=n0te=1"), "the cookie: {:?}", v.title());
     web::clear_data(Some(dir.clone()));

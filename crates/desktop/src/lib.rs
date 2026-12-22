@@ -60,6 +60,8 @@ pub mod snip;
 pub mod sidebar;
 pub mod split;
 pub mod tablet;
+// pkg G: own devices working together (device page, Weitermachen, copy, two views).
+pub mod together;
 pub mod theme;
 pub mod tour;
 pub mod turned_text;

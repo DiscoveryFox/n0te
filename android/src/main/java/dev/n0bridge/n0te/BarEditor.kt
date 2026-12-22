@@ -39,6 +39,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -133,6 +134,9 @@ class BarEdit(bar: String?) {
         if (picked != null && def.buttons.none { it.id == picked }) picked = null
     }
 
+    /** The bars came from another device: what hung from the ones before closes, undo starts anew. */
+    fun reloaded() { undo.clear(); undoable = false; last = null; picked = null; sub = ""; pop = null; drag = null }
+
     fun show(id: String) { picked = null; sub = ""; pop = null; Settings.setBars(uniffi.n0te_ffi.barsSetActive(json, id)) }
     fun pick(id: String?) { picked = if (picked == id) null else id; sub = ""; pop = null }
     fun bar(set: FfiBarSet, what: String = "") = set(uniffi.n0te_ffi.barsSetBar(json, bar, set), what)
@@ -204,6 +208,8 @@ fun BarEditorDialog(bar: String?, onClose: () -> Unit) {
 @Composable
 fun BarEditor(bar: String?, sheet: Boolean = false, onClose: () -> Unit) {
     val st = remember { BarEdit(bar) }
+    val from = remember { Settings.barsFrom.intValue }
+    LaunchedEffect(Settings.barsFrom.intValue) { if (Settings.barsFrom.intValue != from) st.reloaded() }
     androidx.activity.compose.BackHandler {
         when {
             st.pop != null -> st.pop = null
@@ -346,8 +352,8 @@ private fun MoreMenu(st: BarEdit, load: () -> Unit, share: () -> Unit) {
     MenuSub(Glyph.TOOLBAR, "Regeln und Gesten") { st.pop = null; st.picked = null; st.rules = true }
     MenuRow(Glyph.SHARE, "Leiste teilen") { st.pop = null; share() }
     MenuRow(Glyph.FOLDER, "Leiste laden") { st.pop = null; load() }
-    var all by remember { mutableStateOf(Settings.barsScope != "device") }
-    MenuSwitch(null, "Auf allen Geräten gleich", all) { all = it; Settings.set("bars_scope", if (it) "all" else "device") }
+    var all by remember { mutableStateOf(Settings.barsScope == "all") }
+    MenuSwitch(null, "Auf allen Geräten gleich", all) { all = it; Together.setTopic("bars", it) }
     MenuLine()
     MenuRow(Glyph.UNDO, "Zurücksetzen") { st.pop = null; st.picked = null; st.set(uniffi.n0te_ffi.barsReset(st.json, st.bar)) }
     if (Settings.bars.bars.size > 1) MenuRow(Glyph.TRASH, "Leiste löschen", danger = true) { st.pop = null; st.picked = null; st.set(uniffi.n0te_ffi.barsRemoveBar(st.json, st.bar)) }

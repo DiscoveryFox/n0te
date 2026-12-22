@@ -169,10 +169,13 @@ object Browser {
         runCatching { handler.removeCallbacks(push); handler.postDelayed(push, 1500) }
     }
 
+    /** Which lists go to and come from the own devices: none while "Browser" is "Je Gerät" (pkg G). */
+    private fun kinds(): Pair<Boolean, Boolean> = (Together.known && Together.topicSame("browser")).let { same -> (same && Settings.webSyncMarks) to (same && Settings.webSyncHistory) }
+
     /** To n0te-sync now (it keeps them, hands them to the own devices and answers with all it keeps). */
     fun pushNow() {
         val e = SyncHub.engine ?: return
-        val (marks, history) = Settings.webSyncMarks to Settings.webSyncHistory
+        val (marks, history) = kinds()
         if (!marks && !history) return
         val json = uniffi.n0te_ffi.browserSnapshot(lists(), marks, history, System.currentTimeMillis())
         N0te.io.execute {
@@ -183,7 +186,7 @@ object Browser {
 
     /** What n0te-sync keeps (another device's news) merged into the lists here. */
     fun take(data: String) {
-        val (marks, history) = Settings.webSyncMarks to Settings.webSyncHistory
+        val (marks, history) = kinds()
         if (!marks && !history) return
         val l = uniffi.n0te_ffi.browserTake(lists(), data, marks, history, System.currentTimeMillis()) ?: return
         Settings.set("web_bookmarks", l.bookmarks)

@@ -269,7 +269,7 @@ impl Default for Settings {
             name_asked: false,
             laser: n0te_core::laser::Pointer::default(),
             bars: n0te_core::bars::Bars::default(),
-            bars_scope: "all".into(),
+            bars_scope: "device".into(),
             gesture_two: "undo".into(),
             gesture_three: "redo".into(),
             gesture_pen: "last".into(),
@@ -357,7 +357,7 @@ impl Settings {
                 // The bars (1.0); the old line alone (0.53 and before) is migrated below.
                 "toolbar" => old_bar = Some(v.to_string()),
                 n0te_core::bars::KEY => bars = Some(v.to_string()),
-                n0te_core::bars::SCOPE_KEY => s.bars_scope = if v == "device" { "device".into() } else { "all".into() },
+                n0te_core::bars::SCOPE_KEY => s.bars_scope = if v == "all" { "all".into() } else { "device".into() },
                 "gesture_two" | "gesture_three" | "gesture_pen" => {
                     let to = n0te_core::bars::gesture(k.trim(), Some(v)).to_string();
                     match k.trim() {

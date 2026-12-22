@@ -19,9 +19,8 @@ object SettingsModel {
     fun entry(key: String): FfiSettingsEntry? = byKey[key]
     val areas by lazy { uniffi.n0te_ffi.settingsAreas(false) }
 
-    /** Areas whose settings can one day be the same on every device ("Gilt für"). */
-    private val SYNCS = setOf("design", "bar", "pen", "finger", "recognize", "pages", "view", "browser")
-    fun syncs(e: FfiSettingsEntry) = e.area in SYNCS && e.kind in VALUE_KINDS
+    /** Whether a setting can be the same on every device ("Gilt für"; core `together::topic_of`). */
+    fun syncs(e: FfiSettingsEntry) = e.kind in VALUE_KINDS && uniffi.n0te_ffi.togetherTopicOf(e.key) != null
 
     /** The kinds of rows that hold a value (they can be reset and logged). */
     val VALUE_KINDS = setOf("switch", "segments", "select", "counter", "slider")
@@ -151,6 +150,7 @@ object SettingsModel {
             "display_name" -> { Settings.set("display_name", raw.trim()); PersonName.apply() }
             "update_repo", "update_token" -> Settings.set(key, raw.trim())
             "pen_id" -> PenNow.rename(raw)
+            "bars_scope" -> Together.setTopic("bars", raw == "all")
             // An undone design change (Zuletzt geändert): the design again, drawn anew.
             "theme" -> { Settings.set("theme", raw); Ui.theme = Themes.byId(raw); return true }
             else -> Settings.set(key, raw)
@@ -165,6 +165,7 @@ object SettingsModel {
         when (key) {
             "plain_first" -> Ui.plainFirst = Settings.plainFirst
             "share_view" -> SyncHub.setShareView(Settings.shareView)
+            "bars_scope" -> Together.setTopic("bars", false)
             "web_block_ads", "web_block_cookies" -> WebBlock.configure(ctx)
             "web_sources" -> uniffi.n0te_ffi.webSourcesShown(Settings.webSources)
             "web_sync_marks", "web_sync_history" -> Browser.changed()
@@ -233,6 +234,8 @@ object SettingsModel {
 
     fun record(key: String, old: String, new: String, was: String, now: String) {
         Settings.set(LOG, uniffi.n0te_ffi.settingsLogRecord(Settings.str(LOG, ""), key, old, new, was, now, System.currentTimeMillis().toULong()))
+        // pkg G: "Gilt auf 4 Geräten · Rückgängig" when it is the same everywhere.
+        Together.changed(key, old)
     }
 
     fun changes() = uniffi.n0te_ffi.settingsLogChanges(Settings.str(LOG, ""))

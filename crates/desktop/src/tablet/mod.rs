@@ -633,9 +633,9 @@ pub struct Tablet {
     /// Where and when the pen went down (window point, ms): a short touch without moving is a tap.
     down: Option<(Point, u32, u32)>,
     /// Copied strokes, relative to their top-left corner.
-    clip: Vec<(Brush, Vec<InkPoint>)>,
+    pub clip: Vec<(Brush, Vec<InkPoint>)>,
     /// A cut-out to paste instead (its blob, size in page points).
-    clip_image: Option<(String, f32, f32)>,
+    pub clip_image: Option<(String, f32, f32)>,
     /// The last cut-out as PNG while the toast offers "Als Bild speichern".
     pub snipped: Option<Vec<u8>>,
     /// 1.0 (pkg M): a cut-out is being made (for n0te's clipboard), and "Einfügen" was asked
@@ -1013,7 +1013,9 @@ impl App {
         // Marking the web page beside: the pen marks its card.
         areas.extend(s.web.as_ref().and_then(|w| w.ink_area()));
         let strip = s.web.as_ref().and_then(|w| w.strip_area());
-        for hole in shown.chain(toast).chain(crate::bar::hole(self)).chain(s.panes.iter().filter_map(crate::slides::floating)).chain(typing).chain(strip) {
+        // pkg G: Weitermachen's and the pair's chips.
+        let chips = crate::together::rects(self, self.window);
+        for hole in shown.chain(toast).chain(chips).chain(crate::bar::hole(self)).chain(s.panes.iter().filter_map(crate::slides::floating)).chain(typing).chain(strip) {
             areas = areas.into_iter().flat_map(|a| extras::subtract(a, hole)).collect();
         }
         areas
@@ -1281,6 +1283,8 @@ impl App {
                     .collect();
                 // Only strokes are copied: only they are cut (pictures and text stay).
                 let copied: Vec<String> = sel.ids.iter().filter(|id| sheet.stroke(id).ok().flatten().is_some()).cloned().collect();
+                // pkg G: its words, where the tablet read them.
+                let words = n0te_core::together::copied_text(&sheet.search_texts(0.0), &copied.iter().cloned().collect(), None);
                 self.tablet.clip = clip;
                 self.tablet.clip_image = None;
                 if matches!(m, Msg::Cut) {
@@ -1288,6 +1292,9 @@ impl App {
                     self.edit_tracked(&sel.notebook, &sel.sheet, |s| s.remove(&copied));
                 }
                 self.say(crate::i18n::trf("{} Striche kopiert", &[&self.tablet.clip.len()]));
+                // pkg G: on the other devices too (n0te's paste there, any program's).
+                let clip = self.tablet.clip.clone();
+                return crate::together::copied_ink(self, &clip, words);
             }
             Msg::Paste => self.paste_strokes(),
             Msg::SelectionPicture => {
@@ -2342,6 +2349,7 @@ impl App {
     /// Changes a sheet through its kept-open copy and stores it (undo is the caller's): whether
     /// it changed.
     pub(crate) fn edit_kept(&mut self, nb: &str, sheet: &str, f: impl FnOnce(&Sheet) -> n0te_core::Result<()>) -> bool {
+        self.together.input = crate::together::now_ms();
         if self.read_only_nb(nb) {
             self.say(crate::i18n::tr("Nur lesen: ändern kann, wer dich eingeladen hat"));
             return false;
@@ -2820,7 +2828,8 @@ impl App {
             ids = s.add_strokes(&items)?;
             Ok(())
         });
-        if !ids.is_empty() {
+        // (n0te Laptop has no tool to move a selection with.)
+        if !ids.is_empty() && crate::mode() == crate::Mode::Tablet {
             if !matches!(self.tablet.tool, Tool::Lasso | Tool::Rect) {
                 self.tablet.tool = Tool::Lasso;
             }
@@ -2865,6 +2874,8 @@ impl App {
         let Some(s) = self.tablet_sheet(nb, sheet) else { return Task::none() };
         // pkg2 Q: link cards as cards (their edge, picture, words), the lines under things from the web.
         let parts = s.export_parts(placed.rect.width(), crate::settings::web_sources());
+        // pkg G: the words in it, for the other devices.
+        let words = if to_file { String::new() } else { n0te_core::together::copied_text(&s.search_texts(placed.rect.width()), &Default::default(), Some([r.x0, r.y0, r.x1, r.y1])) };
         let cards: Vec<String> = s.cards().into_iter().map(|c| c.id).collect();
         let mut strokes: Vec<(Vec<InkPoint>, Brush)> = parts.strokes.into_iter().map(|st| (st.points, st.brush)).collect();
         strokes.extend(s.plots().iter().flat_map(n0te_core::plot::render_turned).map(|(b, p)| (p, b)));
@@ -2888,6 +2899,7 @@ impl App {
         let job = crate::snip::Job { region: r, scale: crate::snip::scale_for(r.width(), r.height()), strokes, images, tapes, texts, pdf, paper };
         self.say(crate::i18n::tr(if to_file { "Bild wird erstellt …" } else { "Ausschnitt wird aufgenommen …" }));
         self.tablet.snipping = !to_file;
+        self.together.snip_text = words;
         let (tx, rx) = iced::futures::channel::oneshot::channel();
         std::thread::spawn(move || {
             let made = crate::snip::render(job).and_then(|p| {
@@ -2931,11 +2943,13 @@ impl App {
         let system = self.persist_settings && crate::clip_image::put(&s.png, s.px.0, s.px.1, &s.rgba);
         self.say(crate::i18n::tr(if system { "Ausschnitt in der Zwischenablage · Einfügen setzt ihn auf die Seite" } else { "Ausschnitt kopiert · Einfügen setzt ihn auf die Seite" }));
         self.tablet.snipped = Some(s.png.clone());
+        // pkg G: the cut-out on the other devices too.
+        let share = crate::together::copied_picture(self, &s.png, s.size.0, s.size.1);
         // "Einfügen" was asked for while it was being made (the hold menu): now it is there.
         if std::mem::take(&mut self.tablet.paste_after_snip) {
-            return self.on_tablet(Msg::Paste);
+            return Task::batch([self.on_tablet(Msg::Paste), share]);
         }
-        Task::none()
+        share
     }
 
     /// A picture (PNG) into the export folder; the toast says where, "Öffnen" shows it.

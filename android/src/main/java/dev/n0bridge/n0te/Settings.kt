@@ -16,6 +16,15 @@ object Settings {
         barsNow.value = runCatching { readBars() }.getOrDefault("")
     }
 
+    /** Tells [then] whenever a setting changes, from wherever (pkg G: the shared ones go to the other devices). */
+    fun onChange(then: () -> Unit) {
+        val l = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> then() }
+        // (Android keeps only a weak reference to it.)
+        listener = l
+        p?.registerOnSharedPreferenceChangeListener(l)
+    }
+    private var listener: SharedPreferences.OnSharedPreferenceChangeListener? = null
+
     private fun b(key: String, def: Boolean) = p?.getBoolean(key, def) ?: def
     private fun f(key: String, def: Float) = p?.getFloat(key, def) ?: def
     fun str(key: String, def: String) = p?.getString(key, def) ?: def
@@ -210,14 +219,17 @@ object Settings {
         set("toolbar", uniffi.n0te_ffi.barsLegacy(json))
         barsNow.value = json
     }
+    /** Counts the bars taken from another device: an editor open here starts its undo anew. */
+    val barsFrom = androidx.compose.runtime.mutableIntStateOf(0)
     private fun readBars(): String = uniffi.n0te_ffi.barsLoad(if (has("bars")) str("bars", "") else null, oldBar())
     /** The bar from before 1.0 as its line; null: never arranged. */
     private fun oldBar(): String? = when {
         has("toolbar") -> str("toolbar", "")
         else -> uniffi.n0te_ffi.toolbarOldSwitches().filter { !b(it, true) }.takeIf { it.isNotEmpty() }?.let { uniffi.n0te_ffi.toolbarText(uniffi.n0te_ffi.toolbarMigrated(it)) }
     }
-    /** "all": the same bars on every device, "device": only here (package W2 reads it). */
-    val barsScope get() = str("bars_scope", "all")
+    /** "all": the same bars on every device, "device": only here (the topic "Leisten" of [Together], set by its setTopic). */
+    val barsScope get() = str("bars_scope", "device")
+    fun setBarsScope(all: Boolean) { if (all) set("bars_scope", "all") else remove("bars_scope") }
     /** Two or three fingers tapped, the pen tapped twice: what it does (core bars::GESTURE_ACTIONS). */
     fun gesture(key: String): String = uniffi.n0te_ffi.barsGesture(key, if (has(key)) str(key, "") else null)
     /** The bar runs from right to left, left and right swap. */

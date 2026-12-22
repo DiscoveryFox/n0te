@@ -306,11 +306,10 @@ fun RowSlider(value: Float, range: ClosedFloatingPointRange<Float>, enabled: Boo
 
 /**
  * What a picked row does, and its choices big: its name, the sentence, then [choices] (tiles,
- * a big switch, a big counter …) and, for what can sync, "Gilt für" — shown, not yet working
- * (the devices agreeing on settings comes later: "kommt").
+ * a big switch, a big counter …) and, for what can sync ([key]), "Gilt für".
  */
 @Composable
-fun WhyBody(name: String, help: String, lead: (@Composable () -> Unit)? = null, syncs: Boolean = false, choices: (@Composable () -> Unit)? = null) {
+fun WhyBody(name: String, help: String, lead: (@Composable () -> Unit)? = null, key: String? = null, choices: (@Composable () -> Unit)? = null) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
             lead?.invoke()
@@ -318,19 +317,30 @@ fun WhyBody(name: String, help: String, lead: (@Composable () -> Unit)? = null, 
         }
         if (help.isNotEmpty()) Text(help, color = Ui.Chalk.copy(alpha = 0.78f), fontSize = 14.5.sp, lineHeight = 21.sp)
         choices?.let { Spacer(Modifier.height(4.dp)); it() }
-        if (syncs) AppliesTo()
+        if (key != null) AppliesTo(key)
     }
 }
 
-/** "Gilt für  Dieses Tablet | Alle Geräte": drawn, switched off until the devices agree on settings. */
+/**
+ * "Gilt für  Dieses Tablet | Alle Geräte" (pkg G): setting [key] on every device of the person, or
+ * this tablet's own; it starts as its topic on the device page says.
+ */
 @Composable
-fun AppliesTo() {
-    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+fun AppliesTo(key: String) {
+    val all = Together.keySame(key)
+    val others = SyncHub.devices.size
+    val topic = uniffi.n0te_ffi.togetherTopicOf(key)?.let { id -> uniffi.n0te_ffi.togetherTopics(false).firstOrNull { it.id == id }?.name } ?: ""
+    Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Gilt für", color = Ui.Chalk.copy(alpha = 0.78f), fontSize = 14.sp, modifier = Modifier.weight(1f))
-            RowSegments(listOf("Dieses Tablet", "Alle Geräte"), 0, width = 222.dp, enabled = false) {}
+            RowSegments(listOf("Dieses Tablet", "Alle Geräte"), if (all) 1 else 0, width = 222.dp) { i -> Together.setKey(key, i == 1) }
         }
-        Text("Kommt: dann gilt eine Einstellung auf Wunsch auf allen deinen Geräten.", color = Ui.Muted, fontSize = 12.sp, lineHeight = 16.sp)
+        Text(
+            when {
+                others == 0 -> "Mit einem zweiten Gerät gilt es dort gleich mit."
+                all -> "Ändert sich auf allen ${others + 1} Geräten mit."
+                else -> "Nur hier. Wie „$topic“ überall gilt: Geräte & Freunde."
+            }, color = Ui.Muted, fontSize = 12.sp, lineHeight = 16.sp)
     }
 }
 

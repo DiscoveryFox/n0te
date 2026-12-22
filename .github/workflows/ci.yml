@@ -112,7 +112,7 @@ jobs:
           N0TE_PDFIUM_LIB: ${{ github.workspace }}\third_party\pdfium\win-x64\bin\pdfium.dll
           # The UI tests check German texts; the runner's Windows is English.
           N0TE_LANG: de
-        run: cargo test --locked --no-fail-fast --profile ci --target ${{ matrix.target }} -p n0te-core -p n0te-pdf -p n0te-platform -p n0te-desktop -p n0te-sync -p n0te-friends
+        run: cargo test --locked --no-fail-fast --profile ci --target ${{ matrix.target }} -p n0te-core -p n0te-pdf -p n0te-platform -p n0te-desktop -p n0te-sync -p n0te-cloud -p n0te-friends
       - name: Collect the exes
         if: matrix.arch == 'x64'
         run: |

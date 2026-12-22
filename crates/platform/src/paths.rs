@@ -257,6 +257,33 @@ fn local() -> PathBuf {
     crate::win::known_folder(&windows_sys::Win32::UI::Shell::FOLDERID_LocalAppData).or_else(|| var("LOCALAPPDATA")).unwrap_or_else(roaming)
 }
 
+/// The size of the drive `p` is on and what this user may still write there, in bytes (None:
+/// the folder isn't there).
+pub fn disk_space(p: &Path) -> Option<(u64, u64)> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+        let wide: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+        let (mut free, mut total) = (0u64, 0u64);
+        // SAFETY: a zero-terminated path and two numbers of ours to fill; the third isn't asked for.
+        let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, &mut total, std::ptr::null_mut()) };
+        (ok != 0).then_some((total, free))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let c = std::ffi::CString::new(p.as_os_str().as_bytes()).ok()?;
+        // SAFETY: statvfs fills the struct we pass; the path is a valid C string.
+        let mut s: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(c.as_ptr(), &mut s) } != 0 {
+            return None;
+        }
+        #[allow(clippy::unnecessary_cast)] // (the fields' types differ between systems)
+        Some((s.f_blocks as u64 * s.f_frsize as u64, s.f_bavail as u64 * s.f_frsize as u64))
+    }
+}
+
 #[cfg(all(test, unix, not(target_os = "ios")))]
 mod tests {
     use super::*;
