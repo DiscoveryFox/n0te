@@ -26,8 +26,11 @@ pub fn real_now() -> Millis {
 
 /// Waits until something is so.
 #[track_caller]
-pub fn until(what: &str, mut f: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(30);
+pub fn until(what: &str, f: impl FnMut() -> bool) {
+    until_in(30, what, f);
+}
+pub fn until_in(seconds: u64, what: &str, mut f: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(seconds);
     while !f() {
         assert!(Instant::now() < end, "waited too long: {what}");
         std::thread::sleep(Duration::from_millis(10));
