@@ -755,6 +755,15 @@ fn live_menu(app: &App) -> Element<'_, Message> {
     let online = app.devices.iter().find(|d| d.online);
     let frame = ui::switch_item(Some(Glyph::Page), tr("Rahmen des Tablets"), app.settings.remote_frame, Message::RemoteFrame(!app.settings.remote_frame));
     let items = match (&app.live_session, online) {
+        // pkg G: two views together (following each other, the tablet as the laptop's pen).
+        (Some(l), _) if app.together.pair.is_some() => {
+            let mut v = vec![ui::section(&trf("{} · verbunden", &[&l.name]))];
+            if let Some(d) = app.devices.iter().find(|d| d.id == l.device) {
+                v.extend(crate::together::menu_rows(app, d));
+            }
+            v.push(frame);
+            v
+        }
         (Some(l), _) => {
             let now = if l.follow_them { 1 } else if l.they_follow { 2 } else { 0 };
             // "Aus" ends whichever runs; the other two end each other (app.rs).
@@ -765,15 +774,19 @@ fn live_menu(app: &App) -> Element<'_, Message> {
                 _ => Message::FollowThem(false),
             };
             let ids = |i: usize| id(["live-off", "live-follow", "live-lead"][i.min(2)]);
-            vec![
-                ui::section(&trf("{} · verbunden", &[&l.name])),
-                ui::seg(&[tr("Aus"), tr("Ich folge"), tr("Folgt mir")], now, pick, Some(&ids)),
-                frame,
-                ui::divider(),
-                ui::item_danger(Glyph::Close, tr("Live beenden"), Message::StopLive),
-            ]
+            let mut v = vec![ui::section(&trf("{} · verbunden", &[&l.name])), ui::seg(&[tr("Aus"), tr("Ich folge"), tr("Folgt mir")], now, pick, Some(&ids))];
+            if let Some(d) = app.devices.iter().find(|d| d.id == l.device && d.online) {
+                v.extend(crate::together::menu_rows(app, d));
+            }
+            v.extend([frame, ui::divider(), ui::item_danger(Glyph::Close, tr("Live beenden"), Message::StopLive)]);
+            v
         }
-        (None, Some(d)) => vec![ui::section(&trf("{} · verbunden", &[&d.name])), ui::item(Glyph::Cast, tr("Live starten"), None, Message::StartLive), frame],
+        (None, Some(d)) => {
+            let mut v = vec![ui::section(&trf("{} · verbunden", &[&d.name])), ui::item(Glyph::Cast, tr("Live starten"), None, Message::StartLive)];
+            v.extend(crate::together::menu_rows(app, d));
+            v.push(frame);
+            v
+        }
         (None, None) => vec![ui::section(tr("Tablet · nicht verbunden")), ui::note(tr("Gerade nicht erreichbar"))],
     };
     ui::compact(items)

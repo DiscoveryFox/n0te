@@ -217,7 +217,7 @@ fn now_ms() -> u64 {
 }
 
 /// The time zone (minutes east of UTC), from the local time the platform gives.
-fn utc_offset_min() -> i32 {
+pub(crate) fn utc_offset_min() -> i32 {
     let now = now_ms() / 1000;
     let local = n0te_platform::local_time(now);
     // "YYYY-MM-DD HH:MM" (a fallback says " UTC").
@@ -265,6 +265,8 @@ fn set(app: &mut App, key: &'static str, raw: &str, record: bool) -> Task<Messag
         let mut l = log(app);
         l.record(key, &old, &new, &map::shown(e, &old), &map::shown(e, &new), now_ms());
         keep_log(app, &l);
+        // pkg G: "Gilt auf 4 Geräten · Rückgängig" when it is the same everywhere.
+        crate::together::changed(app, key, &old);
     }
     task
 }
@@ -1068,7 +1070,7 @@ fn block<'a>(app: &'a App, e: &'static Entry) -> Option<Piece<'a>> {
             }
             Piece::Cards(v)
         }
-        "together" => Piece::Cards(vec![together_card()]),
+        "together" => Piece::Cards(together_card(app)),
         "cloud" => Piece::Cards(crate::cloud_ui::view(app)),
         "theme" => Piece::Cards(vec![designs(app)]),
         "design_own" => Piece::Cards(vec![own_design()]),
@@ -1143,12 +1145,26 @@ fn syncs(a: Area) -> bool {
     matches!(a, Area::Design | Area::Bar | Area::Pen | Area::Finger | Area::Pages | Area::View | Area::Browser)
 }
 
-/// "Gilt für: Dieses Gerät | Alle Geräte", not yet switchable.
-fn applies_to<'a>() -> Element<'a, Message> {
+/// "Gilt für: Dieses Tablet | Alle Geräte" (pkg G): this setting on every device of the person,
+/// or this device's own; it starts as its topic on the device page says.
+fn applies_to<'a>(app: &App, key: &'static str) -> Element<'a, Message> {
     let this = if crate::mode() == crate::Mode::Laptop { tr("Dieser Laptop") } else { tr("Dieses Tablet") };
+    let all = crate::together::key_same(app, key);
+    let topic = n0te_core::together::topic_of(key).map(|t| t.name(map::en())).unwrap_or_default();
+    let note = if app.devices.is_empty() {
+        tr("Mit einem zweiten Gerät gilt es dort gleich mit.").to_string()
+    } else if all {
+        trf("Ändert sich auf allen {} Geräten mit.", &[&(app.devices.len() + 1)])
+    } else {
+        trf("Nur hier. Wie „{}“ überall gilt: Geräte & Freunde.", &[&topic])
+    };
     column![
-        row![rows::words(tr("Gilt für"), 14.0).color(alpha(p().text, 0.8)).width(Length::Fill), rows::segments_w(vec![(this.to_string(), true, None), (tr("Alle Geräte").to_string(), false, None)], 222.0)].align_y(Alignment::Center),
-        rows::words(tr("Überall gleich: kommt mit der Abstimmung der Geräte."), 12.0).color(p().muted),
+        row![
+            rows::words(tr("Gilt für"), 14.0).color(alpha(p().text, 0.8)).width(Length::Fill),
+            rows::segments_w(vec![(this.to_string(), !all, Some(crate::together::key_msg(key, false))), (tr("Alle Geräte").to_string(), all, Some(crate::together::key_msg(key, true)))], 222.0)
+        ]
+        .align_y(Alignment::Center),
+        rows::words(note, 12.0).color(p().muted),
     ]
     .spacing(6)
     .into()
@@ -1219,8 +1235,8 @@ fn why_of<'a>(app: &'a App, e: &'static Entry, inline: bool) -> Element<'a, Mess
     if key == "person_name" {
         col = col.push(rows::words(crate::me::privacy(), 12.0).color(p().muted));
     }
-    if !inline && syncs(e.area) {
-        col = col.push(Space::new().height(18)).push(applies_to());
+    if !inline && syncs(e.area) && n0te_core::together::topic_of(e.key).is_some() && map::default_of(e.key).is_some() {
+        col = col.push(Space::new().height(18)).push(applies_to(app, e.key));
     }
     col.into()
 }
@@ -1429,15 +1445,17 @@ pub fn go_to(app: &mut App, key: &'static str) -> Task<Message> {
 
 // --- Geräte & Freunde -------------------------------------------------------------------------------
 
-/// The devices as tiles: this one first, then the paired ones with their state.
+/// The devices as tiles: this one first (its battery), then the paired ones: where they are
+/// ("Analysis, Seite 4", "Bibliothek") or since when they are off, and what waits for them.
 fn devices_grid(app: &App) -> Element<'_, Message> {
     let this = if crate::mode() == crate::Mode::Laptop { tr("Laptop") } else { tr("Tablet") };
     let name = if app.me.device_now.is_empty() { this.to_string() } else { app.me.device_now.clone() };
-    let mut tiles: Vec<Element<'_, Message>> = vec![device_tile(name, tr("Dieses Gerät").to_string(), Some(true), true, app.settings_page.device.as_deref() == Some(""), msg(Msg::Device(Some(String::new()))))];
+    let here_kind = crate::together::kind_here(app.together.battery.is_some());
+    let mut tiles: Vec<Element<'_, Message>> = vec![device_tile(name, here_kind, tr("Dieses Gerät").to_string(), crate::together::this_line(app), Some(true), true, app.settings_page.device.as_deref() == Some(""), msg(Msg::Device(Some(String::new()))))];
     for d in &app.devices {
-        let state = if d.online { tr("Verbunden").to_string() } else { tr("Nicht erreichbar").to_string() };
+        let (kind, l1, l2) = crate::together::tile_lines(app, d);
         let on = app.settings_page.device.as_deref() == Some(d.id.as_str());
-        tiles.push(device_tile(d.name.clone(), state, Some(d.online), false, on, msg(Msg::Device(Some(d.id.clone())))));
+        tiles.push(device_tile(d.name.clone(), kind, l1, l2, Some(d.online), false, on, msg(Msg::Device(Some(d.id.clone())))));
     }
     if app.sync.is_none() {
         return rows::card("", vec![rows::boxed(text(crate::live::service_hint()).size(13).color(p().accent))]);
@@ -1459,25 +1477,21 @@ fn devices_grid(app: &App) -> Element<'_, Message> {
     col.into()
 }
 
-/// A device: a little screen drawn in dots, its name, its state (the dot: online).
-fn device_tile<'a>(name: String, state: String, online: Option<bool>, here: bool, on: bool, m: Message) -> Element<'a, Message> {
+/// A device: a little screen drawn in dots, its name, its two lines (the dot: online).
+#[allow(clippy::too_many_arguments)]
+fn device_tile<'a>(name: String, kind: &'static str, line1: String, line2: String, online: Option<bool>, here: bool, on: bool, m: Message) -> Element<'a, Message> {
     let c = match online {
         Some(true) => Color::from_rgb8(0x62, 0xD3, 0x94),
         _ => alpha(p().text, 0.3),
     };
-    let kind = device_kind(&name, here);
-    let screen = container(iced::widget::canvas(DeviceArt { kind, here, on: online == Some(true) }).width(Length::Fill).height(84)).style(|_| container::Style {
-        background: Some(mix(p().surface, alpha(p().chrome, 0.6)).into()),
-        border: Border { radius: 12.0.into(), ..Border::default() },
-        ..Default::default()
-    });
+    let screen = iced::widget::canvas(DeviceArt { kind, here, on: online == Some(true) }).width(Length::Fill).height(ART_STEP * 13.0);
     let body = column![
         screen,
         row![rows::strong(name, 16.0).color(p().text).wrapping(Wrapping::None).width(Length::Fill), dot(9.0, c)].align_y(Alignment::Center),
-        rows::words(state, 13.0).color(p().muted).wrapping(Wrapping::None),
+        column![rows::words(line1, 13.0).color(alpha(p().text, 0.75)).wrapping(Wrapping::None), rows::words(line2, 13.0).color(p().muted).wrapping(Wrapping::None)].spacing(2),
     ]
-    .spacing(8);
-    button(container(body).padding(12))
+    .spacing(7);
+    button(container(body).padding(Padding { top: 13.0, right: 17.0, bottom: 17.0, left: 17.0 }))
         .padding(0)
         .width(Length::Fill)
         .on_press(m)
@@ -1497,27 +1511,13 @@ fn device_tile<'a>(name: String, state: String, online: Option<bool>, here: bool
         .into()
 }
 
-/// What a device is, for its picture: 0 a tablet, 1 a laptop, 2 a desktop PC, 3 an iPad.
-fn device_kind(name: &str, here: bool) -> u8 {
-    let n = name.to_lowercase();
-    if here {
-        return if crate::ios::supported() { 3 } else if crate::mode() == crate::Mode::Laptop { 1 } else { 0 };
-    }
-    if n.contains("ipad") {
-        3
-    } else if n.contains("pc") || n.contains("windows") || n.contains("desktop") {
-        2
-    } else if n.contains("laptop") || n.contains("thinkpad") || n.contains("book") {
-        1
-    } else {
-        0
-    }
-}
+/// Between a device picture's dots (Geraete6), closer in a narrow tile.
+const ART_STEP: f32 = 8.0;
 
-/// A device drawn in dots, as the n0te logo and the titles: its outline lit (dim while it is
-/// away), this device with the accent in its middle.
+/// A device drawn in dots, as the n0te logo and the titles (core `together::device_art`): its
+/// outline lit (dim while it is away), this device with the accent in its middle.
 struct DeviceArt {
-    kind: u8,
+    kind: &'static str,
     here: bool,
     on: bool,
 }
@@ -1527,98 +1527,99 @@ impl<M> iced::widget::canvas::Program<M> for DeviceArt {
     fn draw(&self, _: &(), r: &iced::Renderer, _: &Theme, b: iced::Rectangle, _: iced::mouse::Cursor) -> Vec<iced::widget::canvas::Geometry> {
         use iced::widget::canvas::{Frame, Path};
         let mut f = Frame::new(r, b.size());
-        let step = 6.0;
-        let (cols, rows_) = ((b.width / step) as i32, (b.height / step) as i32);
-        let (cx, cy) = (cols / 2, rows_ / 2);
-        // The outline (grid cells around the middle).
-        let rect = |x0: i32, y0: i32, x1: i32, y1: i32, c: &mut Vec<(i32, i32)>| {
-            for x in x0..=x1 {
-                c.push((x, y0));
-                c.push((x, y1));
-            }
-            for y in y0..=y1 {
-                c.push((x0, y));
-                c.push((x1, y));
-            }
-        };
-        let mut lit: Vec<(i32, i32)> = Vec::new();
-        match self.kind {
-            1 => {
-                rect(cx - 7, cy - 6, cx + 7, cy + 3, &mut lit);
-                for x in cx - 9..=cx + 9 {
-                    lit.push((x, cy + 5));
-                }
-            }
-            2 => {
-                rect(cx - 8, cy - 6, cx + 8, cy + 3, &mut lit);
-                for y in cy + 4..=cy + 5 {
-                    lit.push((cx, y));
-                }
-                for x in cx - 3..=cx + 3 {
-                    lit.push((x, cy + 6));
-                }
-            }
-            3 => rect(cx - 5, cy - 7, cx + 5, cy + 7, &mut lit),
-            _ => rect(cx - 8, cy - 6, cx + 8, cy + 6, &mut lit),
-        }
-        let off = Path::new(|p| {
-            for x in 0..cols {
-                for y in 0..rows_ {
-                    p.circle(iced::Point::new(step * (x as f32 + 0.5), step * (y as f32 + 0.5)), 1.1);
-                }
-            }
-        });
-        f.fill(&off, alpha(p().text, 0.07));
-        let on = Path::new(|p| {
-            for (x, y) in &lit {
-                p.circle(iced::Point::new(step * (*x as f32 + 0.5), step * (*y as f32 + 0.5)), 1.6);
-            }
-        });
-        f.fill(&on, alpha(p().text, if self.on { 0.9 } else { 0.35 }));
-        if self.here {
-            let mid = Path::new(|p| {
-                for x in -1..=1 {
-                    for y in -1..=1 {
-                        p.circle(iced::Point::new(step * ((cx + x) as f32 + 0.5), step * ((cy + y) as f32 + 0.5)), 1.7);
+        let step = ART_STEP.min(b.width / 21.0);
+        let (x0, y0) = ((b.width - 20.0 * step) / 2.0, (b.height - 12.0 * step) / 2.0);
+        let art = n0te_core::together::device_art(self.kind);
+        let dots = |cell: &dyn Fn(u8) -> bool, r: f32| {
+            Path::new(|p| {
+                for (y, line) in art.iter().enumerate() {
+                    for (x, _) in line.bytes().enumerate().filter(|(_, c)| cell(*c)) {
+                        p.circle(iced::Point::new(x0 + step * x as f32, y0 + step * y as f32), r * step);
                     }
                 }
-            });
-            f.fill(&mid, p().accent);
+            })
+        };
+        let here = self.here;
+        f.fill(&dots(&|c| c == b'.' || c == b'o' && !here, 0.3), alpha(p().text, 0.07));
+        f.fill(&dots(&|c| c == b'#', 0.33), alpha(p().text, if self.on { 0.95 } else { 0.3 }));
+        if here {
+            f.fill(&dots(&|c| c == b'o', 0.33), p().accent);
         }
         vec![f.into_geometry()]
     }
 }
 
-/// "Was überall gleich ist": comes with devices agreeing on settings (package W2).
-fn together_card<'a>() -> Element<'a, Message> {
-    // W2 (Geräte): this card becomes "Überall gleich / Je Gerät" per topic.
-    let topics = [(Glyph::Palette, tr("Design"), true), (Glyph::Toolbar, tr("Leisten"), false), (Glyph::Pen, tr("Stift und Gesten"), false), (Glyph::Page, tr("Seiten, Papier und Ansicht"), true), (Glyph::Globe, "Browser", true)];
-    let rows_: Vec<Element<'a, Message>> = topics
+/// "Was überall gleich ist" (pkg G, Geraete6): per topic "Überall gleich | Je Gerät", then
+/// "Zusammenarbeit" (Weitermachen, Kopiertes überall), and what a change of something shared shows.
+fn together_card(app: &App) -> Vec<Element<'_, Message>> {
+    use n0te_core::together::{self as tg, Topic};
+    let en = map::en();
+    let glyph = |t: Topic| match t {
+        Topic::Design => Glyph::Palette,
+        Topic::Bars => Glyph::Toolbar,
+        Topic::Pen => Glyph::Pen,
+        Topic::Pages => Glyph::Page,
+        Topic::Browser => Glyph::Globe,
+        Topic::Together => Glyph::Swap,
+    };
+    let topics: Vec<Element<'_, Message>> = Topic::SHOWN
         .into_iter()
-        .map(|(g, name, same)| rows::item(Some(rows::lead_icon(g)), name, None, None, rows::segments_w(vec![(tr("Überall gleich").to_string(), same, None), (tr("Je Gerät").to_string(), !same, None)], 230.0), false, None))
+        .map(|t| {
+            let same = crate::together::topic_same(app, t);
+            let id = t.id();
+            let note = t.note(en);
+            let seg = rows::segments_w(vec![(tr("Überall gleich").to_string(), same, Some(crate::together::topic_msg(id, true))), (tr("Je Gerät").to_string(), !same, Some(crate::together::topic_msg(id, false)))], 230.0);
+            rows::item(Some(rows::lead_icon(glyph(t))), t.name(en), (!note.is_empty()).then_some(note), None, seg, false, None)
+        })
         .collect();
-    // (Its name above it comes from the index's card.)
-    column![rows::card("", rows_), container(rows::words(tr("Kommt mit der Abstimmung der Geräte: bis dahin hat jedes Gerät seine eigenen Einstellungen."), 13.0).color(p().muted)).padding(Padding { left: 4.0, ..Padding::ZERO })].spacing(8).into()
+    let st = &app.together.state;
+    let switches = vec![
+        rows::item(Some(rows::lead_icon(Glyph::Swap)), tr("Anbieten, hier weiterzumachen"), None, None, rows::switch(st.continue_offer, Some(crate::together::switch_msg(tg::CONTINUE, !st.continue_offer))), false, None),
+        rows::item(Some(rows::lead_icon(Glyph::Copy)), tr("Kopiertes auf allen Geräten einfügen"), None, None, rows::switch(st.clip_everywhere, Some(crate::together::switch_msg(tg::CLIP_EVERYWHERE, !st.clip_everywhere))), false, None),
+    ];
+    let note = row![ui::glyph(Glyph::Info, p().muted, 15.0), rows::words(trf("Änderst du etwas, das überall gleich ist, siehst du kurz „Gilt auf {} Geräten“ mit Rückgängig.", &[&(app.devices.len() + 1).max(2)]), 13.0).color(p().muted)].spacing(10).align_y(Alignment::Center);
+    // (The first card's name above it comes from the index's card.)
+    vec![rows::card("", topics), rows::card(tr("Zusammenarbeit"), switches), container(note).padding(Padding { left: 6.0, top: 2.0, ..Padding::ZERO }).into()]
 }
 
-/// A device tapped: its name and state; this one can be renamed, the others removed.
+/// A device tapped: its name and state; this one can be renamed here; another one renamed,
+/// knocked at, given what is open here ("Dort öffnen"), its place opened here, removed.
 fn device_panel(app: &App) -> Element<'_, Message> {
     let id = app.settings_page.device.clone().unwrap_or_default();
     if id.is_empty() {
         let e = idx::entry("display_name").expect("display_name");
-        return column![rows::strong(tr("Dieses Gerät"), 19.0), why_of(app, e, true)].spacing(12).into();
+        return column![rows::strong(tr("Dieses Gerät"), 19.0), rows::words(crate::together::this_line(app), 14.0).color(p().muted), why_of(app, e, true)].spacing(12).into();
     }
     let Some(d) = app.devices.iter().find(|d| d.id == id) else { return area_about(Area::Devices) };
-    column![
-        rows::strong(d.name.clone(), 19.0).color(p().text),
-        rows::words(if d.online { tr("Verbunden: ihr gleicht euch direkt ab.") } else { tr("Gerade nicht erreichbar. Was sich ändert, kommt, sobald ihr euch wieder seht.") }, 14.5).color(alpha(p().text, 0.8)),
-        rows::words(tr("Den Namen gibt sich jedes Gerät selbst (dort unter „Name dieses Geräts“)."), 13.0).color(p().muted),
-        Space::new().height(8),
-        ui::btn(tr("Entfernen"), BtnKind::Danger).on_press(msg(Msg::Remove(Some(id.clone())))),
-        rows::words(tr("Danach gleicht es sich nicht mehr mit diesem ab, bis ihr neu koppelt. Seine Notizbücher bleiben dort."), 12.0).color(p().muted),
-    ]
-    .spacing(10)
-    .into()
+    let (_, l1, l2) = crate::together::tile_lines(app, d);
+    let mut col = column![rows::strong(d.name.clone(), 19.0).color(p().text), rows::words(format!("{l1} · {l2}"), 14.5).color(alpha(p().text, 0.8))].spacing(10);
+    match &app.together.renaming {
+        Some((rid, typed)) if *rid == id => {
+            col = col.push(text_input(tr("Name"), typed).on_input(crate::together::rename_text_msg).on_submit(crate::together::rename_save_msg()).padding([10, 12]).size(15).style(theme::field));
+            col = col.push(row![ui::btn(tr("Speichern"), BtnKind::Primary).on_press_maybe((!typed.trim().is_empty()).then(crate::together::rename_save_msg)), ui::btn(tr("Abbrechen"), BtnKind::Quiet).on_press(crate::together::rename_msg(None))].spacing(8));
+            col = col.push(rows::words(tr("Es heißt dann auf allen deinen Geräten so, auch dort selbst. Ist es gerade aus, bekommt es den Namen beim nächsten Verbinden."), 12.0).color(p().muted));
+        }
+        _ => {
+            col = col.push(Space::new().height(4));
+            col = col.push(row![ui::btn(&theme::word("rename"), BtnKind::Secondary).on_press(crate::together::rename_msg(Some(id.clone()))), ui::btn(tr("Anklopfen"), BtnKind::Secondary).on_press_maybe(d.online.then(|| crate::together::knock_msg(&id)))].spacing(8));
+            // What is open here, there; and the other way round.
+            let here = app.together.mine.as_ref().map(|p| p.title.clone());
+            let there = app.together.nows.get(&id).and_then(|n| n.place.clone()).filter(|_| d.online);
+            if let Some(t) = here {
+                col = col.push(ui::btn(&trf("„{}“ dort öffnen", &[&crate::library::fit(&t, 22)]), BtnKind::Secondary).on_press_maybe(d.online.then(|| crate::together::open_there_msg(&id))));
+            }
+            if let Some(p) = there {
+                col = col.push(ui::btn(&trf("Hier weitermachen: {}", &[&crate::library::fit(&n0te_core::together::place_line(Some(&p), map::en()), 26)]), BtnKind::Secondary).on_press(Message::Together(crate::together::Msg::OpenHere(p))));
+            }
+            if !d.online {
+                col = col.push(rows::words(tr("Anklopfen und Öffnen gehen, sobald es wieder da ist."), 12.0).color(p().muted));
+            }
+            col = col.push(Space::new().height(8));
+            col = col.push(ui::btn(tr("Entfernen"), BtnKind::Danger).on_press(msg(Msg::Remove(Some(id.clone())))));
+            col = col.push(rows::words(tr("Danach gleicht es sich nicht mehr mit diesem ab, bis ihr neu koppelt. Seine Notizbücher bleiben dort."), 12.0).color(p().muted));
+        }
+    }
+    col.into()
 }
 
 /// "Gerät dazu": a code to show as a QR code, or one from the other device pasted here.
