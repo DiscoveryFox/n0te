@@ -68,9 +68,44 @@ pub fn oriented(width: f32, height: f32, landscape: bool) -> (f32, f32) {
     if landscape { (long, short) } else { (short, long) }
 }
 
+/// A page dragged to `width` × `height` pt (the new notebook's corner, 1.0): the format it is
+/// near, either way round (each side within `share` of the format's), else that size in whole
+/// millimetres within [`MIN_PT`] … [`MAX_PT`].
+pub fn snap(width: f32, height: f32, share: f32) -> (f32, f32) {
+    let (w, h) = (width.clamp(MIN_PT, MAX_PT), height.clamp(MIN_PT, MAX_PT));
+    let near = |a: f32, b: f32| (a - b).abs() <= b * share;
+    let mut best: Option<((f32, f32), f32)> = None;
+    for f in FORMATS {
+        for (fw, fh) in [(f.width, f.height), (f.height, f.width)] {
+            if near(w, fw) && near(h, fh) {
+                let d = ((w - fw) / fw).abs() + ((h - fh) / fh).abs();
+                if best.is_none_or(|(_, b)| d < b) {
+                    best = Some(((fw, fh), d));
+                }
+            }
+        }
+    }
+    // Whole millimetres, still inside the limits (25.4 mm rounds up to 26).
+    let mm = |v: f32| mm_to_pt(pt_to_mm(v).round().clamp(pt_to_mm(MIN_PT).ceil(), MAX_MM));
+    best.map(|(s, _)| s).unwrap_or_else(|| (mm(w), mm(h)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dragged_page_snaps_to_the_format_it_is_near() {
+        assert_eq!(snap(600.0, 830.0, 0.04), (595.0, 842.0), "A4");
+        assert_eq!(snap(830.0, 600.0, 0.04), (842.0, 595.0), "A4 quer");
+        assert_eq!(snap(950.0, 545.0, 0.04), (960.0, 540.0), "16:9");
+        // Far from any: its own size in whole millimetres.
+        let (w, h) = snap(mm_to_pt(250.3), mm_to_pt(180.6), 0.04);
+        assert_eq!((pt_to_mm(w).round(), pt_to_mm(h).round()), (250.0, 181.0));
+        assert!((pt_to_mm(w) - 250.0).abs() < 0.01);
+        // Never past the limits.
+        assert_eq!(snap(10.0, 99_999.0, 0.0), (mm_to_pt(26.0), mm_to_pt(5080.0)));
+    }
 
     #[test]
     fn formats_are_found_either_way_round_and_described() {

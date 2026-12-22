@@ -40,6 +40,7 @@ mod webnotes;
 mod webmark;
 // pkg2 K
 mod blocker;
+mod covers;
 mod webshare;
 mod webpage;
 mod websource;

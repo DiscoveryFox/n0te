@@ -13,6 +13,7 @@ pub mod error;
 pub mod fill;
 pub mod follow;
 pub mod format;
+pub mod cover;
 pub mod glyphs;
 pub mod ids;
 pub mod import;
