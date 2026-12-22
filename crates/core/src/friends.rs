@@ -91,6 +91,9 @@ pub struct Friend {
     /// The last sign of life seen here (0: none yet).
     pub seen: u64,
     pub devices: Vec<String>,
+    /// Their devices as n0te's connections know them (the ids of guests and owners), in the
+    /// order of `devices`.
+    pub nodes: Vec<String>,
     pub rules: Rules,
     /// Their n0te is newer: some of it can't be shown until this one is updated.
     pub newer: bool,

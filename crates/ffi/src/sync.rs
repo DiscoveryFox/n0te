@@ -807,7 +807,7 @@ mod tests {
         let mut o = EngineOptions::new(name);
         o.local_only = true;
         o.listener = Some(Arc::new(move |e| l.on_event(event(e))));
-        Arc::new(SyncEngine { engine: Mutex::new(Some(Engine::start(root, o).unwrap())) })
+        Arc::new(SyncEngine { engine: Mutex::new(Some(Arc::new(Engine::start(root, o).unwrap()))) })
     }
 
     fn wait(what: &str, mut f: impl FnMut() -> bool) {

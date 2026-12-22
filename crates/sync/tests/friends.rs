@@ -210,6 +210,7 @@ fn two_friends_from_the_first_code_to_a_shared_notebook() {
     let town = Town::new("two", 3);
     let (a, b) = (dev(&town, "Mias Laptop"), dev(&town, "Jonas Tablet"));
     befriend(&a, &b);
+    assert_eq!(a.o().friends[0].nodes, [b.node_id()]);
     until("both apps were told", || a.news(|n| matches!(n, News::Friend { name, .. } if name == "Jonas")) == 1 && b.news(|n| matches!(n, News::Friend { .. })) == 1);
     assert_eq!((b.news(|n| matches!(n, News::Words { .. })), a.news(|n| matches!(n, News::Request { .. }))), (1, 1));
 

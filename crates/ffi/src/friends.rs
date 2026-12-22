@@ -87,6 +87,9 @@ pub struct FriendInfo {
     pub line: String,
     pub seen: u64,
     pub devices: Vec<String>,
+    /// Their devices as n0te's connections know them (the ids of guests and owners), in the
+    /// order of `devices`.
+    pub nodes: Vec<String>,
     pub rules: FriendRules,
     pub newer: bool,
     pub odd: bool,
