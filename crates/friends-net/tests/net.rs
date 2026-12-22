@@ -14,10 +14,16 @@ fn message(e: &Event) -> bool {
 
 /// Two friends with drivers running.
 fn pair(name: &str, relays: usize, a: Mode, b: Mode) -> Town {
+    pair_after(name, relays, a, b, |_| {})
+}
+
+/// `first` happens before either of them connects anywhere.
+fn pair_after(name: &str, relays: usize, a: Mode, b: Mode, first: impl FnOnce(&Town)) -> Town {
     let mut t = Town::new(name, relays);
     t.person("Alex");
     t.person("Lea");
     t.befriend(0, 1);
+    first(&t);
     t.start(0, a);
     t.start(1, b);
     t
@@ -143,13 +149,17 @@ fn a_relay_sees_only_a_part_and_connections_are_few() {
 /// The three first choices of this week's mailbox of Lea's are bad. Alex writes; it arrives after
 /// at most `most` hours, and the receipt after at most seven more.
 fn first_choices_are(what: &str, how: How, most: u64) {
-    let t = pair(&format!("bad-{}", what.replace(' ', "-")), 8, Mode::Awake, Mode::Awake);
+    // (Bad from the start: whoever is on a relay's line already stays there when it takes nobody
+    // new, and finds what lies elsewhere with the hourly look.)
+    let t = pair_after(&format!("bad-{}", what.replace(' ', "-")), 8, Mode::Awake, Mode::Awake, |t| {
+        let b = &t.people[1];
+        let now = b.now();
+        let box_ = b.f().mailboxes(now).into_iter().find(|m| m.week == 0).unwrap();
+        for i in t.order(&box_.address).into_iter().take(3) {
+            t.relays[i].how(how.clone());
+        }
+    });
     let (a, b) = (&t.people[0], &t.people[1]);
-    let now = b.now();
-    let box_ = b.f().mailboxes(now).into_iter().find(|m| m.week == 0).unwrap();
-    for i in t.order(&box_.address).into_iter().take(3) {
-        t.relays[i].how(how.clone());
-    }
     let m = a.say(b, what);
     // Waits a little, then lets hours pass.
     let hours = |most: u64, there: &dyn Fn() -> bool| {
