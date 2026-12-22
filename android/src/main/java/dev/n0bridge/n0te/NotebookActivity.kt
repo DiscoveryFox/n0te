@@ -4428,7 +4428,6 @@ class NotebookActivity : ComponentActivity() {
                     picture = { id, px, key -> sheetImage(id, false, px, key) },
                     onShare = { order, toLaptop -> exportPicked(order, toLaptop) }, onClose = { pickerClosed() })
             }
-            if (guestsOpen) GuestsDialog()
             // pkg2 Q: the notebook's sources.
             quellen?.let { list ->
                 QuellenDialog(list, onOpen = { u -> quellen = null; view.openLink(u) }, onCopy = {
