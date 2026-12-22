@@ -256,7 +256,7 @@ fn list<'a>(app: &'a App, side: bool) -> Element<'a, Message> {
     }
     // (About so many letters of a line fit.)
     let wide = if side { LIST } else if beside_w(app) { super::PANE } else { app.window.width };
-    let rows = chats(app, o, ((wide - 140.0) / 6.9).max(12.0) as usize);
+    let rows = chats(app, o, ((wide - 140.0) / 6.4).max(12.0) as usize);
     if rows.is_empty() && o.requests.is_empty() && !side {
         col = col.push(container(column![small(tr("Noch niemand hier")).size(14), btn(tr("Freund hinzufügen"), Kind::Primary, Some(F::Show(View::Add)))].spacing(12).align_x(Alignment::Center)).center_x(Length::Fill).padding([36, 0]));
     }

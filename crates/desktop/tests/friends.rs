@@ -554,3 +554,45 @@ fn pictures_in_a_narrow_window() {
     h.message(fm(F::Give(give::Msg::Share)));
     shot(&mut h, "narrow-share");
 }
+
+/// The small menus and cards, in two designs.
+#[test]
+fn pictures_of_the_menus() {
+    use n0te_desktop::friends::{Menu, Sure, page};
+    let _t = turn();
+    let (mut h, id) = start("menus", WIDE);
+    people(&id);
+    let m = with(|w| {
+        let i = w.say("c-lea", "", now(), say("Liegt das schon bei dir?"));
+        w.note("c-lea", &i).sent = Some(Sent { stage: Stage::Late, ..Sent::default() });
+        i
+    });
+    reload(&mut h);
+    let at = iced::Rectangle::new(iced::Point::new(900.0, 330.0), Size::new(40.0, 30.0));
+    for d in ["nothing", "sepia"] {
+        h.message(Message::SetTheme(d));
+        open_nb(&mut h, &id);
+        h.message(fm(F::Beside(true)));
+        h.message(fm(F::Show(View::Chat("c-lea".into()))));
+        for (n, menu) in [("attach", Menu::Attach("c-lea".into())), ("chat", Menu::Chat("c-lea".into())), ("group", Menu::Chat("g-ana".into())), ("note", Menu::Note("c-lea".into(), m.clone())), ("sent", Menu::Sent("c-lea".into(), m.clone()))] {
+            h.message(fm(F::Menu(menu, at)));
+            shot(&mut h, &format!("menu-{d}-{n}"));
+        }
+        assert_shows(&mut h, &["Beim nächsten Treffen", "Dafür müssen sich eure Geräte direkt verbinden können."]);
+        h.message(fm(F::CloseMenu));
+        h.message(fm(F::Give(give::Msg::Page(None))));
+        shot(&mut h, &format!("menu-{d}-give"));
+        h.message(fm(F::Give(give::Msg::Close)));
+        h.message(Message::Back);
+        h.message(fm(F::Sure(Some(Sure::Remove("lea".into())))));
+        shot(&mut h, &format!("menu-{d}-remove"));
+        h.message(fm(F::Sure(None)));
+        h.app.friends.own_doubt = Some(page::OwnDoubt { devices: vec![("a".into(), "Laptop".into(), true), ("b".into(), "Tablet".into(), false), ("c".into(), "Altes Tablet".into(), false)], mine: ["b".to_string()].into() });
+        open_page(&mut h);
+        h.message(fm(F::Show(View::List)));
+        shot(&mut h, &format!("menu-{d}-own-doubt"));
+        assert_shows(&mut h, &["Deine Geräte sind sich nicht einig", "Diese sind meine"]);
+        h.app.friends.own_doubt = None;
+    }
+    h.message(Message::SetTheme("nothing"));
+}
