@@ -5,14 +5,13 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use n0te_friends::Millis;
 use rand::Rng;
 use rustls::ClientConfig;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::time::{Instant, sleep, timeout};
+use tokio::time::{Instant, timeout};
 
 use crate::address::Relay;
 use crate::driver::Msg;
@@ -45,6 +44,8 @@ pub(crate) enum Note {
     Sent { relay: Relay, item: [u8; 16], kept: Option<Kept> },
     Asked { relay: Relay, groups: Vec<Group>, answer: Option<Asked> },
     Heard(Vec<Found>),
+    /// Out of reach or cut off. It has forgotten its line; the driver gives it one again.
+    Lost(Relay),
     /// Something about its state changed; `line`: it is on the line since just now.
     Changed { line: bool },
 }
@@ -220,14 +221,17 @@ impl One {
         }
     }
 
-    fn failed(&self, t: &Trouble, queue: &mut VecDeque<Work>) {
+    fn failed(&self, t: &Trouble, queue: &mut VecDeque<Work>, line: &mut Vec<[u8; 32]>) {
         n0te_platform::diag::log("freunde", format!("Relay {}: {}", self.relay, t.text()));
         let now = (self.clock)();
-        self.change(false, |h| {
+        {
+            let mut h = self.health.lock().unwrap();
             (h.connected, h.line) = (false, false);
             h.failed(t, &self.pace, now);
-        });
+        }
         queue.drain(..).for_each(|w| self.fail(w));
+        line.clear();
+        self.tell(Note::Lost(self.relay.clone()));
     }
 
     async fn run(mut self) {
@@ -246,22 +250,17 @@ impl One {
             }
             let now = (self.clock)();
             let rests = self.health.lock().unwrap().rests(now);
-            if let Some(r) = rests {
+            if rests.is_some() {
+                // The driver looks for another one, and comes back when the rest is over: it has
+                // the letters, which go before the line.
                 queue.drain(..).for_each(|w| self.fail(w));
-                // The driver looks for another one and takes this one off the line.
-                tokio::select! {
-                    w = self.rx.recv() => match w {
-                        None => return,
-                        Some(w) => take(w, &mut queue, &mut line),
-                    },
-                    () = sleep(Duration::from_millis(r)), if !line.is_empty() => {}
-                }
+                line.clear();
                 continue;
             }
             let (ws, date) = match connect(&self.relay, &self.tls, self.own.load(Relaxed), &self.pace).await {
                 Ok(x) => x,
                 Err(t) => {
-                    self.failed(&t, &mut queue);
+                    self.failed(&t, &mut queue, &mut line);
                     continue;
                 }
             };
@@ -279,7 +278,7 @@ impl One {
             match r {
                 Ok(true) => self.change(false, |h| (h.connected, h.line) = (false, false)),
                 Ok(false) => return,
-                Err(t) => self.failed(&t, &mut queue),
+                Err(t) => self.failed(&t, &mut queue, &mut line),
             }
         }
     }
