@@ -445,9 +445,10 @@ private fun Placed(b: FfiButton, d: FfiBarDef, k: Float, picked: Boolean, lit: B
             val ink = if (sk.pencils) b.pen?.let { Color(it.color.toInt() or 0xFF000000.toInt()) } ?: if (b.kind == "pen" || b.kind == "marker") Color(Tools.inks[0]) else null else null
             val index = d.buttons.indexOfFirst { it.id == b.id }.coerceAtLeast(0)
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.size(side.dp).clip(shape).background(when { solid -> sk.face(true); picked -> sk.tint(false, true).copy(alpha = 0.2f); fach -> if (sk.pencils) Ui.Surface.copy(alpha = 0.14f) else Ui.Elevated; else -> Color.Transparent })
+                Box(Modifier.size(side.dp).clip(shape).background(when { solid -> sk.face(true); picked -> sk.bare.copy(alpha = 0.2f); fach -> if (sk.pencils) Ui.Surface.copy(alpha = 0.14f) else Ui.Elevated; else -> Color.Transparent })
                     .border(2.dp, if (lit) Ui.Red else Color.Transparent, shape), contentAlignment = Alignment.Center) {
-                    sk.Art(b.id, index, ink, picked, side.dp, side.dp, 0f) { BarIcon(b, tint, ((if (fach) 28 else 24) * Bars.scale(b.size) * k).dp) }
+                    if (own && sk.form == "blots") BarIcon(b, tint, ((if (fach) 28 else 24) * Bars.scale(b.size) * k).dp)
+                    else sk.Art(b.id, index, ink, picked, side.dp, side.dp, 0f) { BarIcon(b, tint, ((if (fach) 28 else 24) * Bars.scale(b.size) * k).dp) }
                 }
                 if (b.label || sk.names) Text(b.name, color = sk.muted, fontSize = maxOf(11 * k, 8f).sp, lineHeight = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
@@ -983,7 +984,7 @@ private fun BarPreview(d: FfiBarDef) {
                         "space" -> Spacer(Modifier.width(10.dp))
                         "colors" -> Tools.inks.take(d.colors.toInt()).forEach { c -> Box(Modifier.size(10.dp).clip(CircleShape).background(Color(c))) }
                         "widths" -> Tools.widths.take(d.widths.toInt()).forEach { w -> Box(Modifier.size((2.5f + w * 1.2f).coerceAtMost(9f).dp).clip(CircleShape).background(Ui.Muted)) }
-                        else -> BarIcon(b, barSkin().tint(false, true), 16.dp)
+                        else -> BarIcon(b, barSkin().bare, 16.dp)
                     }
                 }
             }

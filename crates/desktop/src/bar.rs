@@ -296,7 +296,7 @@ fn lying<'a>(app: &'a App, s: &'a Split, pick: Picked, place: Place) -> Element<
     let hidden = (def.hide_writing && app.bar.away) || app.bar_edit.open;
     let content: Element<'a, Message> = if folded(app, def) {
         let sk = bar_skin();
-        let b = iced::widget::button(container(ui::glyph(Glyph::Toolbar, p().text, 22.0)).center(48)).padding(0).width(48).height(48).on_press(bm(Msg::Unfold)).style(ui::item_style(false));
+        let b = iced::widget::button(container(ui::glyph(Glyph::Toolbar, sk.bare(), 22.0)).center(48)).padding(0).width(48).height(48).on_press(bm(Msg::Unfold)).style(ui::item_style(false));
         container(sk.framed(container(b), false, true)).id(editor::id("fold")).into()
     } else {
         strip(app, s, pick, place, if place == Place::Float { SMALL } else { 1.0 })
@@ -548,6 +548,8 @@ fn face<'a>(app: &'a App, s: &'a Split, o: &'a Open, b: &'a Button, lk: &Look<'a
     let fach = b.kind == "fach";
     // A pen of its own keeps its colour in sight: ringed, not filled.
     let ring = b.pen.is_some();
+    // (A pen of its own keeps off the paint: its colour has to show.)
+    let unpainted = ring && sk.form == n0te_core::look::BarForm::Blots;
     let tint = sk.tint(picked && !ring, enabled);
     let px = d * 22.0 / 38.0;
     // A newspaper says it in words, a pencil case stands its pens up, blots of paint lie behind.
@@ -559,14 +561,14 @@ fn face<'a>(app: &'a App, s: &'a Split, o: &'a Open, b: &'a Button, lk: &Look<'a
         Some(t) => text(t).size(14.0 * lk.k).font(theme::label_font()).color(tint).wrapping(text::Wrapping::None).into(),
         None => icon(app, b, tint, px),
     };
-    let art = sk.art(mark, &b.id, index, ink, picked, w, d, lk.out());
+    let art: Element<'a, Message> = if unpainted { container(mark).center_x(w).center_y(d).into() } else { sk.art(mark, &b.id, index, ink, picked, w, d, lk.out()) };
     let disc = iced::widget::button(art).padding(0).width(w).height(d).on_press_maybe(enabled.then(hover)).style(move |_, status| {
         use iced::widget::button::Status;
         let hovered = matches!(status, Status::Hovered | Status::Pressed);
         let c = if ring && picked { sk.face(false, true, d) } else { sk.face(picked, hovered, d) };
         iced::widget::button::Style {
-            background: if ring && picked { Some(theme::alpha(sk.tint(false, true), 0.18).into()) } else if fach && !picked && !sk.pencils() { Some(p().surface_2.into()) } else if fach && !picked { Some(theme::alpha(p().surface, 0.14).into()) } else { c.background },
-            border: Border { color: if ring && picked { sk.tint(false, true) } else { Color::TRANSPARENT }, width: if ring && picked { 1.0 } else { 0.0 }, radius: if fach { (d * 0.33).into() } else { c.border.radius } },
+            background: if ring && picked { Some(theme::alpha(sk.bare(), 0.18).into()) } else if fach && !picked && !sk.pencils() { Some(p().surface_2.into()) } else if fach && !picked { Some(theme::alpha(p().surface, 0.14).into()) } else { c.background },
+            border: Border { color: if ring && picked { sk.bare() } else { Color::TRANSPARENT }, width: if ring && picked { 1.0 } else { 0.0 }, radius: if fach { (d * 0.33).into() } else { c.border.radius } },
             text_color: c.text_color.unwrap_or(p().text),
             ..Default::default()
         }

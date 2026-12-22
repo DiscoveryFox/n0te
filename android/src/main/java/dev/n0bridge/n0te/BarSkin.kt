@@ -85,8 +85,9 @@ class BarSkin(
                 }
             }
         }
-        // (Blots lie on the page themselves.)
-        "blots" -> m
+        // (Blots lie on the page themselves; lying over it, on a wash that keeps the colours and
+        // widths readable.)
+        "blots" -> if (floating) m.clip(RoundedCornerShape(radius.dp)).background(Ui.Surface.copy(alpha = 0.92f)) else m
         else -> m.bar(radius)
     }
 
@@ -125,6 +126,9 @@ class BarSkin(
         form == "paper" -> RoundedCornerShape(0.dp)
         else -> CircleShape
     }
+
+    /** An icon that lies on the bar itself, not on a button's face or paint. */
+    val bare: Color get() = if (form == "blots") Ui.Chalk else tint(false, true)
 
     /** Words beside the buttons (a label under one). */
     val muted: Color get() = if (pencils) Ui.Surface.copy(alpha = 0.85f) else Ui.Muted

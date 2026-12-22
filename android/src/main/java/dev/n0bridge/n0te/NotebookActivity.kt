@@ -5690,7 +5690,7 @@ class NotebookActivity : ComponentActivity() {
                 }, enter = androidx.compose.animation.fadeIn(Move.spec(180)), exit = androidx.compose.animation.fadeOut(Move.spec(120))) {
                     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(dens.density * k, dens.fontScale)) {
                         if (folded) Box(barSkin().frame(Modifier, true).size(48.dp).toolTap(onLongClick = { barEditing = true }) { barFold = if (d.folded) false else null }, contentAlignment = Alignment.Center) {
-                            GlyphIcon(Glyph.TOOLBAR, Ui.Chalk, 22.dp)
+                            GlyphIcon(Glyph.TOOLBAR, barSkin().bare, 22.dp)
                         } else Box(Modifier.animateContentSize(Move.spec(300)), contentAlignment = Alignment.Center) { BarRows(d, json, place, room, compact, typing && pick.textTools, over) }
                     }
                 }
@@ -5827,14 +5827,15 @@ class NotebookActivity : ComponentActivity() {
                 Box(
                     // (Its kind too: a menu opened another way hangs from it.)
                     Modifier.then(if (lk.fach == null) Modifier.anchor(key).anchor(if (b.kind == "share") "export" else b.kind) else Modifier).size(width = wide, height = s).clip(shape)
-                        .background(when { ring && on -> sk.tint(false, true).copy(alpha = 0.18f); fach && !on -> if (sk.pencils) Ui.Surface.copy(alpha = 0.14f) else Ui.Elevated; else -> sk.face(on) })
-                        .then(if (ring && on) Modifier.border(1.dp, sk.tint(false, true), shape) else Modifier)
+                        .background(when { ring && on -> sk.bare.copy(alpha = 0.18f); fach && !on -> if (sk.pencils) Ui.Surface.copy(alpha = 0.14f) else Ui.Elevated; else -> sk.face(on) })
+                        .then(if (ring && on) Modifier.border(1.dp, sk.bare, shape) else Modifier)
                         .then(when (b.kind) { "eraser" -> Modifier.eraserSwipe(); "select" -> Modifier.selectSwipe(); else -> Modifier })
                         .barPull(b, lk, key)
                         .toolTap(enabled = enabled, onLongClick = { barTouch(b, "hold", key) }) { barTouch(b, "tap", key) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    sk.Art(b.id, index, ink, on, wide, s, turn) {
+                    // (A pen of its own keeps off the paint: its colour has to show.)
+                    val mark: @Composable () -> Unit = {
                         when {
                             word != null -> Text(word, color = tint, fontSize = 14.sp * Bars.scale(b.size), fontFamily = Voice.labelFont, maxLines = 1, softWrap = false)
                             b.kind == "eraser" -> EraserIcon(tint, icon)
@@ -5843,6 +5844,7 @@ class NotebookActivity : ComponentActivity() {
                             else -> BarIcon(b, tint, icon)
                         }
                     }
+                    if (ring && sk.form == "blots") mark() else sk.Art(b.id, index, ink, on, wide, s, turn, mark)
                 }
                 if (b.label || sk.names) Text(b.name, color = sk.muted, fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1, softWrap = false)
             }

@@ -63,8 +63,9 @@ impl BarSkin {
                 BarForm::PencilCase => (Some(leather()), mix(leather(), Color::BLACK, 0.3), 1.0, 16.0, Shadow { color: alpha(Color::BLACK, 0.35), offset: Vector::new(0.0, 4.0), blur_radius: 12.0 }),
                 // (The rules are drawn over it: `framed`.)
                 BarForm::Paper => (Some(p().chrome), Color::TRANSPARENT, 0.0, 0.0, soft),
-                // (Blots lie on the page themselves.)
-                BarForm::Blots => (None, Color::TRANSPARENT, 0.0, 0.0, Shadow::default()),
+                // (Blots lie on the page themselves; lying over it, on a wash that keeps the
+                // colours and widths readable.)
+                BarForm::Blots => (floating.then(|| alpha(p().surface, 0.92)), Color::TRANSPARENT, 0.0, radius, Shadow::default()),
             };
             container::Style {
                 background: background.map(Background::Color),
@@ -174,6 +175,11 @@ impl BarSkin {
             return content;
         }
         container(content).padding(TRAY).style(|_: &Theme| container::Style { background: Some(p().surface.into()), border: Border { radius: 9.0.into(), ..Default::default() }, text_color: Some(p().text), ..Default::default() }).into()
+    }
+
+    /// An icon that lies on the bar itself, not on a button's face or paint.
+    pub fn bare(&self) -> Color {
+        if self.form == BarForm::Blots { p().text } else { self.tint(false, true) }
     }
 
     /// Words beside the buttons (a label under one).

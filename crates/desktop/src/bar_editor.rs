@@ -731,7 +731,7 @@ fn the_bar<'a>(app: &'a App, g: &Geo, to: Option<&Land>) -> Element<'a, Message>
     if let Some((What::Bar, at)) = &st.drag {
         let mut mini = Row::new().spacing(12).align_y(Alignment::Center);
         for b in d.buttons.iter().filter(|b| has(&b.kind) && !matches!(b.kind.as_str(), "divider" | "space" | "title" | "colors" | "widths" | "favourites")).take(7) {
-            mini = mini.push(bar::icon(app, b, p().text, 22.0));
+            mini = mini.push(bar::icon(app, b, sk.bare(), 22.0));
         }
         let mini = container(sk.framed(container(mini).padding([18, 24]), false, true)).id(id("moving"));
         // (Held by its grip, whole in the window.)
@@ -795,11 +795,12 @@ fn placed<'a>(app: &'a App, b: &'a Button, k: f32, picked: bool, lit: bool, r: R
             let icon = big_icon(app, b, tint, if fach { 28.0 } else { 24.0 } * b.size.scale() * k);
             let ink = sk.pencils().then(|| bar::pencil_ink(app, b)).flatten();
             let index = d.buttons.iter().position(|x| x.id == b.id).unwrap_or(0);
-            let art = sk.art(icon, &b.id, index, ink, picked, side, side, iced::Vector::new(0.0, 1.0));
+            let unpainted = b.pen.is_some() && sk.form == n0te_core::look::BarForm::Blots;
+            let art: Element<'a, Message> = if unpainted { icon } else { sk.art(icon, &b.id, index, ink, picked, side, side, iced::Vector::new(0.0, 1.0)) };
             let disc = container(art).center(side).style(move |_: &Theme| {
                 let face = sk.face(solid, false, side);
                 container::Style {
-                    background: if solid && pill { Some(p().text.into()) } else if solid { face.background } else if picked { Some(alpha(sk.tint(false, true), 0.2).into()) } else if fach && sk.pencils() { Some(alpha(p().surface, 0.14).into()) } else if fach { Some(p().surface_2.into()) } else { None },
+                    background: if solid && pill { Some(p().text.into()) } else if solid { face.background } else if picked { Some(alpha(sk.bare(), 0.2).into()) } else if fach && sk.pencils() { Some(alpha(p().surface, 0.14).into()) } else if fach { Some(p().surface_2.into()) } else { None },
                     border: Border { color: if lit { p().accent } else { Color::TRANSPARENT }, width: if lit { 2.0 } else { 0.0 }, radius: if fach { (side * 0.33).into() } else if pill { (side / 2.0).into() } else { face.border.radius } },
                     ..Default::default()
                 }
@@ -1452,8 +1453,8 @@ fn preview<'a>(app: &'a App, d: &'a BarDef) -> Element<'a, Message> {
                 "divider" => sk.divider(false),
                 "space" => Space::new().width(10).into(),
                 "colors" => Row::with_children(app.tablet.set().colors().iter().take(usize::from(d.colors)).map(|c| dot(10.0, crate::pages::argb(*c | 0xFF00_0000), false))).spacing(3).into(),
-                "widths" => Row::with_children(app.tablet.set().widths.iter().take(usize::from(d.widths)).map(|w| dot((2.5 + w * 1.2).min(9.0), p().muted, false))).spacing(3).align_y(Alignment::Center).into(),
-                _ => big_icon(app, b, p().text, 16.0),
+                "widths" => Row::with_children(app.tablet.set().widths.iter().take(usize::from(d.widths)).map(|w| dot((2.5 + w * 1.2).min(9.0), sk.muted(), false))).spacing(3).align_y(Alignment::Center).into(),
+                _ => big_icon(app, b, sk.bare(), 16.0),
             });
         }
         sk.framed(container(line).padding([6, 12]), false, false)
