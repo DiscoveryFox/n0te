@@ -28,6 +28,7 @@ static TURN: Mutex<()> = Mutex::new(());
 fn asked() -> &'static Arc<Mutex<Vec<Vec<String>>>> {
     static ASKED: OnceLock<Arc<Mutex<Vec<Vec<String>>>>> = OnceLock::new();
     ASKED.get_or_init(|| {
+        harness::keep_apart();
         let dir = std::env::temp_dir().join(format!("n0te-together-run-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         // SAFETY: once, before any harness of this binary starts a thread that reads it.
@@ -35,8 +36,6 @@ fn asked() -> &'static Arc<Mutex<Vec<Vec<String>>>> {
         unsafe {
             std::env::set_var("XDG_RUNTIME_DIR", &dir);
             std::env::set_var("N0TE_LIBRARY", &dir);
-            // Whatever gets saved, never the person's settings.
-            std::env::set_var("XDG_CONFIG_HOME", dir.join("config"));
         }
         let listener = Listener::bind(&Endpoint::service()).unwrap();
         let log: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
