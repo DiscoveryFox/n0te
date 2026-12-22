@@ -95,6 +95,14 @@ impl Compositor {
 
         log::info!("Selected: {:#?}", adapter.get_info());
 
+        // n0te: with no usable graphics card (a virtual machine, a broken driver) Windows offers
+        // its software adapter, WARP, which crashes now and then while it compiles shaders on
+        // its own threads (an access violation in d3d10warp.dll). The software renderer
+        // (tiny-skia) draws there instead.
+        if is_warp(&adapter) {
+            return Err(Error::NoAdapterFound("only Windows' software adapter (WARP)".into()));
+        }
+
         let (format, alpha_mode) = compatible_surface
             .as_ref()
             .and_then(|surface| {
@@ -203,6 +211,11 @@ impl Compositor {
 
         Err(Error::RequestDeviceFailed(errors))
     }
+}
+
+/// n0te: Windows' own software adapter.
+pub(crate) fn is_warp(adapter: &wgpu::Adapter) -> bool {
+    cfg!(windows) && adapter.get_info().device_type == wgpu::DeviceType::Cpu
 }
 
 /// Creates a [`Compositor`] with the given [`Settings`] and window.
