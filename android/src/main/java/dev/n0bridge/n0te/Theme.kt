@@ -130,6 +130,8 @@ object Themes {
         val d = dir ?: return
         imported = runCatching { uniffi.n0te_ffi.designImported(d.absolutePath).map(::fromCore) }
             .onFailure { Log.e(N0te.TAG, "imported designs unreadable", it) }.getOrDefault(emptyList())
+        // pkg G: own designs go to the other devices.
+        Together.settingsSoon()
     }
 
     /** Where imported designs live. */

@@ -83,8 +83,28 @@ fn event_json(e: &Event) -> Option<String> {
         Event::Browser { data } => json!({ "t": "browser", "data": String::from_utf8_lossy(data) }),
         // pkg2 V: someone steers a video of the notebook ("Gemeinsam schauen").
         Event::Watch { device, guest, watch } => json!({ "t": "watch", "device": device, "guest": guest, "watch": watch }),
+        // pkg G: own devices working together.
+        Event::Now { device, data } => json!({ "t": "now", "device": device, "now": serde_json::from_slice::<serde_json::Value>(data).unwrap_or_default() }),
+        Event::Settings => json!({ "t": "settings" }),
+        Event::Knock { device, name } => json!({ "t": "knock", "device": device, "name": name }),
+        Event::Renamed { device, by, name } => json!({ "t": "renamed", "device": device, "by": by, "name": name }),
+        Event::OpenAt { device, notebook, sheet, viewport, zoom } => json!({ "t": "open_at", "device": device, "notebook": notebook, "sheet": sheet, "viewport": viewport, "zoom": zoom }),
+        // Sent from the event callback once it is on the clipboard (with "clip").
+        Event::Copied { .. } => return None,
+        Event::Together { device, notebook, mode, on } => json!({ "t": "together", "device": device, "notebook": notebook, "mode": mode, "on": on }),
     };
     Some(v.to_string())
+}
+
+/// pkg G: something copied on an own device, for the windows (core `together::Copied::wire`),
+/// `clip` whether it went onto the system clipboard.
+fn copied_json(device: &str, name: &str, c: &n0te_core::together::Copied, clip: bool) -> serde_json::Value {
+    let mut v = c.wire();
+    v["t"] = "copied".into();
+    v["device"] = device.into();
+    v["name"] = name.into();
+    v["clip"] = clip.into();
+    v
 }
 
 /// Where a device's screenshot lands (the service's scratch folder, next to the socket).
@@ -301,6 +321,27 @@ pub fn service() -> Res<()> {
             let ok = n0te_platform::clipboard::put_png(png);
             log(&if ok { format!("Bild von {name} in der Zwischenablage") } else { format!("Bild von {name}: Zwischenablage ging nicht") });
             broadcast(serde_json::json!({ "t": "clip", "device": device, "name": name, "ok": ok }).to_string());
+        }
+        // pkg G: something copied on an own device: onto this computer's clipboard when
+        // "Kopiertes auf allen Geräten einfügen" is on (a thread of its own: the tools take a
+        // moment), then to the windows (n0te's own paste takes the ink).
+        if let Event::Copied { device, name, copied } = &e {
+            let (device, name, copied) = (device.clone(), name.clone(), copied.clone());
+            std::thread::spawn(move || {
+                let everywhere = ENGINE.get().is_none_or(|e| e.clip_everywhere());
+                let ok = everywhere && n0te_platform::clipboard::put(&copied.png, &copied.text);
+                if everywhere {
+                    log(&if ok { format!("Kopiertes von {name} in der Zwischenablage") } else { format!("Kopiertes von {name}: Zwischenablage ging nicht") });
+                }
+                broadcast(copied_json(&device, &name, &copied, ok).to_string());
+            });
+        }
+        // pkg G: another own device renamed this one: kept for the next start.
+        if let Event::Renamed { name, by, .. } = &e {
+            let name = clean_name(name);
+            if !name.is_empty() && write_private(&name_file(), name.as_bytes()).is_ok() {
+                log(&format!("{by} hat dieses Gerät umbenannt: {name}"));
+            }
         }
         if let Event::Screenshot { device, image } = &e {
             // For `n0te-sync screenshot`: next to the socket, only for this user.
@@ -838,6 +879,55 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
             Some(w) => serde_json::json!({ "id": w.id, "url": w.page.url, "title": w.page.title, "w": w.page.w, "h": w.page.h, "by": w.by, "mine": w.mine, "watchers": w.watchers, "frames_sent": w.frames_sent }).to_string(),
             None => "null".into(),
         },
+        // pkg G: own devices working together.
+        // now <json>: what this device is doing (core together::Now)
+        "now" => {
+            engine.set_now(arg(1, "Stand")?.as_bytes()).map_err(e)?;
+            String::new()
+        }
+        // nows-json: the other devices' last news, by device id
+        "nows-json" => {
+            let m: serde_json::Map<String, serde_json::Value> = engine.nows().into_iter().map(|(id, n)| (id, serde_json::from_slice(&n).unwrap_or_default())).collect();
+            serde_json::Value::Object(m).to_string()
+        }
+        // pending-json: per own device how many changed pages it hasn't got yet
+        "pending-json" => serde_json::Value::Object(engine.waiting().into_iter().map(|(id, n)| (id, serde_json::json!(n))).collect()).to_string(),
+        // settings-put <app> <json Mine> → json Apply
+        "settings-put" => String::from_utf8(engine.settings_put(&arg(1, "App")?, arg(2, "Einstellungen")?.as_bytes()).map_err(e)?).unwrap_or_default(),
+        "settings-json" => String::from_utf8(engine.settings_state()).unwrap_or_default(),
+        // settings-topic <app> <topic> 1|0: the same everywhere or each device's own
+        "settings-topic" => String::from_utf8(engine.settings_topic(&arg(1, "App")?, &arg(2, "Thema")?, arg(3, "1|0")? == "1").map_err(e)?).unwrap_or_default(),
+        // settings-key <app> <key> 1|0: "Gilt für" all devices or this one
+        "settings-key" => String::from_utf8(engine.settings_key(&arg(1, "App")?, &arg(2, "Einstellung")?, arg(3, "1|0")? == "1")).unwrap_or_default(),
+        // settings-switch <key> 1|0: "Zusammenarbeit"
+        "settings-switch" => String::from_utf8(engine.settings_switch(&arg(1, "Schalter")?, arg(2, "1|0")? == "1")).unwrap_or_default(),
+        "knock" => {
+            engine.knock(&arg(1, "Gerät")?).map_err(e)?;
+            "Angeklopft.".into()
+        }
+        // rename-device <device> <name …>
+        "rename-device" => {
+            engine.rename_device(&arg(1, "Gerät")?, &args[2..].join(" ")).map_err(e)?;
+            "Umbenannt.".into()
+        }
+        // open-at <device> <notebook> <sheet> x0 y0 x1 y1 zoom
+        "open-at" => {
+            let f = |i: usize| args.get(i).and_then(|v| v.parse::<f32>().ok()).unwrap_or(0.0);
+            engine.open_at(&arg(1, "Gerät")?, &arg(2, "Notizbuch")?, &args.get(3).cloned().unwrap_or_default(), [f(4), f(5), f(6), f(7)], f(8)).map_err(e)?;
+            String::new()
+        }
+        // copied <json {png, text, ink, w, h}>: to every own device (their clipboards, n0te's paste)
+        "copied" => {
+            let v: serde_json::Value = serde_json::from_str(&arg(1, "Kopiertes")?).map_err(|err| format!("Kopiertes: {err}"))?;
+            let c = n0te_core::together::Copied::from_wire(&v).ok_or("Kopiertes unlesbar")?;
+            engine.send_copied(&c).map_err(e)?.to_string()
+        }
+        // together <device> <notebook> <mode 0|1|2> 1|0
+        "together" => {
+            let mode = arg(3, "Art")?.parse::<u8>().map_err(|_| "Art: 0, 1 oder 2".to_string())?;
+            engine.set_together(&arg(1, "Gerät")?, &arg(2, "Notizbuch")?, mode, arg(4, "1|0")? == "1").map_err(e)?;
+            String::new()
+        }
         other => return Err(format!("unbekannter Befehl {other} (n0te-sync help)")),
     })
 }

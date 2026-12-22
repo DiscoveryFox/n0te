@@ -327,6 +327,8 @@ pub enum Msg {
     Insert(Vec<PathBuf>),
     /// The system clipboard's picture onto the page (Ctrl+V).
     Paste,
+    /// pkg G: the picture on the clipboard is ink from another device: set in as ink.
+    Ink,
     /// Made ready in the background: the pictures (or why not).
     Ready(Vec<Result<Prepared, String>>),
     /// The small pictures of the recent ones, made in the background (path, RGBA, size).
@@ -425,7 +427,20 @@ impl App {
             }
             Msg::Paste => {
                 self.picture.busy = true;
-                return Task::perform(crate::dialogs::off_thread(|| vec![clipboard().ok_or_else(String::new).and_then(|b| prepare(&b))]), |r| pm(Msg::Ready(r)));
+                // pkg G: ink copied on another device lies on the clipboard as its picture: in
+                // n0te it goes in as ink.
+                let came = self.together.came.clone();
+                return Task::perform(
+                    crate::dialogs::off_thread(move || match (clipboard(), came) {
+                        (Some(b), Some(c)) if crate::together::is_ink(&c, &b) => None,
+                        (b, _) => Some(vec![b.ok_or_else(String::new).and_then(|b| prepare(&b))]),
+                    }),
+                    |r| pm(r.map_or(Msg::Ink, Msg::Ready)),
+                );
+            }
+            Msg::Ink => {
+                self.picture.busy = false;
+                return self.handle(Message::Tablet(crate::tablet::Msg::Paste));
             }
             Msg::Ready(list) => {
                 self.picture.busy = false;

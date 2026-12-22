@@ -154,6 +154,8 @@ class LibraryActivity : ComponentActivity() {
     private var syncStates by mutableStateOf<Map<String, uniffi.n0te_ffi.FfiNbSync>>(emptyMap())
     private var syncAsking = false
     /** Asks the engine again every 3 s while the library is in front (and on sync events, see [syncListener]). */
+    override fun onUserInteraction() { super.onUserInteraction(); Together.touched() }
+
     private val pollSync = object : Runnable {
         override fun run() { refreshSync(); N0te.main.postDelayed(this, 3_000) }
     }
@@ -342,6 +344,7 @@ class LibraryActivity : ComponentActivity() {
         if (Ui.theme.id != themeId) { recreate(); return }
         SyncHub.listen(syncListener)
         SyncHub.refreshGuests()
+        Together.inLibrary()
         reload()
         N0te.main.removeCallbacks(pollSync)
         N0te.main.post(pollSync)
@@ -599,6 +602,8 @@ class LibraryActivity : ComponentActivity() {
                 }
             }
         }
+        // pkg G: Weitermachen, "Gilt auf 4 Geräten".
+        if (toast == null && dragging == null) TogetherLayer(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (picked != null) 92.dp else 22.dp), emptyList())
         // What was just done (a move, a drop), with "Rückgängig".
         toast?.let { t -> LibraryToast(t.text, t.before?.let { { undo(t) } }, { toast = null }, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (picked != null) 92.dp else 22.dp)) }
         // What is being dragged: its cover lifted under the finger, what letting go would do.

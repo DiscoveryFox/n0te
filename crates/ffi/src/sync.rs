@@ -120,6 +120,25 @@ pub enum FfiSyncEvent {
     // pkg2 V
     /// "Gemeinsam schauen": `device` (a guest when `guest`) steers a video of the notebook.
     Watch { device: String, guest: bool, watch: FfiWatch },
+    // pkg G: own devices working together.
+    /// An own device told what it is doing (core `together::Now` JSON): where it is, its battery.
+    Now { device: String, data: String },
+    /// The shared settings changed through an own device: hand over this app's again
+    /// (`settings_put`) and apply what comes back.
+    Settings,
+    /// An own device knocks ("Anklopfen"): show a short notice.
+    Knock { device: String, name: String },
+    /// Own device `by` gave this tablet the name `name`: keep it (the engine uses it already).
+    Renamed { device: String, by: String, name: String },
+    /// An own device asks to open `notebook` at page `sheet` showing `viewport` (x0, y0, x1, y1
+    /// in sheet points; all 0: wherever it opens) at `zoom`.
+    OpenAt { device: String, notebook: String, sheet: String, viewport: Vec<f32>, zoom: f32 },
+    /// Something copied on an own device: a picture (PNG, may be empty), text (may be empty), the
+    /// ink for n0te's paste (points from the box's top left), the box `w` × `h` in points.
+    Copied { device: String, name: String, png: Vec<u8>, text: String, ink: Vec<crate::FfiStrokeData>, w: f32, h: f32 },
+    /// An own device works together with this one in `notebook` (`on`) or no more: `mode` 0
+    /// following each other, 1 this tablet becomes its writing surface, 2 it is this one's.
+    Together { device: String, notebook: String, mode: u8, on: bool },
 }
 
 /// Whom this device leads in a notebook ([`SyncEngine::set_lead`]).
@@ -303,6 +322,21 @@ fn event(e: Event) -> FfiSyncEvent {
         Event::WebMark { notebook, guest, mark } => FfiSyncEvent::WebMark { notebook, guest, mark: crate::webmark::from_core(mark) },
         Event::Browser { data } => FfiSyncEvent::Browser { data: String::from_utf8_lossy(&data).into_owned() },
         Event::Watch { device, guest, watch } => FfiSyncEvent::Watch { device, guest, watch: watch.into() },
+        Event::Now { device, data } => FfiSyncEvent::Now { device, data: String::from_utf8_lossy(&data).into_owned() },
+        Event::Settings => FfiSyncEvent::Settings,
+        Event::Knock { device, name } => FfiSyncEvent::Knock { device, name },
+        Event::Renamed { device, by, name } => FfiSyncEvent::Renamed { device, by, name },
+        Event::OpenAt { device, notebook, sheet, viewport, zoom } => FfiSyncEvent::OpenAt { device, notebook, sheet, viewport: viewport.to_vec(), zoom },
+        Event::Copied { device, name, copied } => FfiSyncEvent::Copied {
+            device,
+            name,
+            png: copied.png,
+            text: copied.text,
+            ink: copied.ink.into_iter().map(|s| crate::FfiStrokeData { brush: FfiBrush { width: s.width, thinning: s.thinning, color: s.color, kind: s.kind }, samples: s.samples }).collect(),
+            w: copied.w,
+            h: copied.h,
+        },
+        Event::Together { device, notebook, mode, on } => FfiSyncEvent::Together { device, notebook, mode, on },
     }
 }
 
@@ -333,6 +367,64 @@ impl SyncEngine {
 
     pub fn node_id(&self) -> R<String> {
         self.with(|e| Ok(e.node_id()))
+    }
+
+    // --- pkg G: own devices working together ---------------------------------------------------
+
+    /// What this tablet is doing now (core `together::Now` JSON), to the own devices.
+    pub fn set_now(&self, json: String) -> R<()> {
+        self.with(|e| Ok(e.set_now(json.as_bytes())?))
+    }
+    /// The other own devices' last news (also of those that are off).
+    pub fn nows(&self) -> R<Vec<crate::together::FfiNow>> {
+        self.with(|e| Ok(e.nows().into_iter().map(|(device, data)| crate::together::FfiNow { device, data: String::from_utf8_lossy(&data).into_owned() }).collect()))
+    }
+    /// Per own device: how many changed pages it hasn't got yet.
+    pub fn waiting(&self) -> R<Vec<crate::together::FfiWaiting>> {
+        self.with(|e| Ok(e.waiting().into_iter().map(|(device, count)| crate::together::FfiWaiting { device, count }).collect()))
+    }
+    /// This app's settings (core `together::Mine` JSON) → what to apply (core `together::Apply` JSON).
+    pub fn settings_put(&self, json: String) -> R<String> {
+        self.with(|e| Ok(String::from_utf8_lossy(&e.settings_put("android", json.as_bytes())?).into_owned()))
+    }
+    /// What is the same everywhere now (core `together::Apply` JSON without values).
+    pub fn settings_state(&self) -> R<String> {
+        self.with(|e| Ok(String::from_utf8_lossy(&e.settings_state()).into_owned()))
+    }
+    /// "Überall gleich" / "Je Gerät" for a topic ("design", "bars", "pen", "pages", "browser").
+    pub fn settings_topic(&self, topic: String, same: bool) -> R<String> {
+        self.with(|e| Ok(String::from_utf8_lossy(&e.settings_topic("android", &topic, same)?).into_owned()))
+    }
+    /// "Gilt für" of one setting: all devices (`all`) or this tablet's own.
+    pub fn settings_key(&self, key: String, all: bool) -> R<String> {
+        self.with(|e| Ok(String::from_utf8_lossy(&e.settings_key("android", &key, all)).into_owned()))
+    }
+    /// A switch of "Zusammenarbeit" ("continue_offer", "clip_everywhere").
+    pub fn settings_switch(&self, key: String, on: bool) -> R<String> {
+        self.with(|e| Ok(String::from_utf8_lossy(&e.settings_switch(&key, on)).into_owned()))
+    }
+    /// "Anklopfen" at own device `device`.
+    pub fn knock(&self, device: String) -> R<()> {
+        self.with(|e| Ok(e.knock(&device)?))
+    }
+    /// Gives own device `device` a new name (there too, now or when it connects).
+    pub fn rename_device(&self, device: String, name: String) -> R<()> {
+        self.with(|e| Ok(e.rename_device(&device, &name)?))
+    }
+    /// "Dort öffnen": `device` opens `notebook` at `sheet` showing `viewport` (sheet points).
+    pub fn open_at(&self, device: String, notebook: String, sheet: String, viewport: Vec<f32>, zoom: f32) -> R<()> {
+        let v = [0, 1, 2, 3].map(|i| viewport.get(i).copied().unwrap_or(0.0));
+        self.with(|e| Ok(e.open_at(&device, &notebook, &sheet, v, zoom)?))
+    }
+    /// Something copied here, to every own device connected; how many got it.
+    pub fn send_copied(&self, png: Vec<u8>, text: String, ink: Vec<crate::FfiStrokeData>, w: f32, h: f32) -> R<u32> {
+        let ink = ink.into_iter().map(|s| n0te_core::together::ClipStroke { width: s.brush.width, thinning: s.brush.thinning, color: s.brush.color, kind: s.brush.kind, samples: s.samples }).collect();
+        let c = n0te_core::together::Copied { png, text, ink, w, h };
+        self.with(|e| Ok(e.send_copied(&c)? as u32))
+    }
+    /// Two views of `notebook` working together with `device` (`on`) or no more (`mode` 0, 1, 2).
+    pub fn set_together(&self, device: String, notebook: String, mode: u8, on: bool) -> R<()> {
+        self.with(|e| Ok(e.set_together(&device, &notebook, mode, on)?))
     }
     /// One-time code (15 min) for pairing another own device.
     pub fn pair_code(&self) -> R<String> {

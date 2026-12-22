@@ -4,18 +4,30 @@
 
 /// Puts the PNG picture `png` on the system clipboard; false where that didn't work.
 pub fn put_png(png: &[u8]) -> bool {
+    put(png, "")
+}
+
+/// Puts what was copied on another own device on the system clipboard (pkg G, "Kopieren hier,
+/// einfügen dort"): the picture `png` (may be empty) and the text `text` (may be empty; e.g.
+/// recognised handwriting). Windows offers both at once (a picture where pictures go, the text in
+/// a text field); Linux's tools carry one kind: the picture, else the text. False where that
+/// didn't work.
+pub fn put(png: &[u8], text: &str) -> bool {
     #[cfg(windows)]
     {
-        let Some((w, h, rgba)) = rgba_of(png) else { return false };
-        win::put(png, &dib(w, h, &rgba))
+        let bitmap = if png.is_empty() { None } else { rgba_of(png).map(|(w, h, rgba)| dib(w, h, &rgba)) };
+        if bitmap.is_none() && text.is_empty() {
+            return false;
+        }
+        win::put(if bitmap.is_some() { png } else { &[] }, bitmap.as_deref().unwrap_or(&[]), text)
     }
     #[cfg(all(unix, not(target_os = "macos"), not(target_os = "ios")))]
     {
-        unix::put(png)
+        if !png.is_empty() { unix::put(png, "image/png") } else if !text.is_empty() { unix::put(text.as_bytes(), "text/plain;charset=utf-8") } else { false }
     }
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
-        let _ = png;
+        let _ = (png, text);
         false
     }
 }
@@ -88,7 +100,8 @@ mod win {
         }
     }
 
-    pub fn put(png: &[u8], dib: &[u8]) -> bool {
+    /// The bitmap (`dib`, empty: none), the PNG (empty: none) and the text (empty: none).
+    pub fn put(png: &[u8], dib: &[u8], text: &str) -> bool {
         let name: Vec<u16> = "PNG".encode_utf16().chain(std::iter::once(0)).collect();
         // SAFETY: plain clipboard calls; the global blocks belong to the clipboard once set.
         unsafe {
@@ -106,14 +119,24 @@ mod win {
             }
             EmptyClipboard();
             let mut ok = false;
-            if let Some(h) = global(dib) {
+            if !dib.is_empty()
+                && let Some(h) = global(dib)
+            {
                 ok |= !SetClipboardData(windows_sys::Win32::System::Ole::CF_DIB as u32, h).is_null();
             }
             let png_format = RegisterClipboardFormatW(name.as_ptr());
             if png_format != 0
+                && !png.is_empty()
                 && let Some(h) = global(png)
             {
                 ok |= !SetClipboardData(png_format, h).is_null();
+            }
+            if !text.is_empty() {
+                // UTF-16 with its closing zero.
+                let wide: Vec<u8> = text.encode_utf16().chain(std::iter::once(0)).flat_map(u16::to_le_bytes).collect();
+                if let Some(h) = global(&wide) {
+                    ok |= !SetClipboardData(windows_sys::Win32::System::Ole::CF_UNICODETEXT as u32, h).is_null();
+                }
             }
             CloseClipboard();
             ok
@@ -130,15 +153,17 @@ mod unix {
     /// What reaches the desktop session's clipboard.
     const KEYS: [&str; 3] = ["WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY"];
 
-    /// Through `wl-copy` (Wayland) or `xclip` (X11), whichever gets through; they keep serving it.
-    pub fn put(png: &[u8]) -> bool {
+    /// `data` of MIME type `mime` through `wl-copy` (Wayland) or `xclip` (X11), whichever gets
+    /// through; they keep serving it.
+    pub fn put(data: &[u8], mime: &str) -> bool {
         let env = session_env();
         let wayland = env.iter().any(|(k, _)| k == "WAYLAND_DISPLAY");
-        let tries: [(&str, &[&str]); 2] = if wayland {
-            [("wl-copy", &["--type", "image/png"]), ("xclip", &["-selection", "clipboard", "-t", "image/png", "-i"])]
-        } else {
-            [("xclip", &["-selection", "clipboard", "-t", "image/png", "-i"]), ("wl-copy", &["--type", "image/png"])]
-        };
+        // xclip names plain text by its X11 target.
+        let target = if mime.starts_with("text/") { "UTF8_STRING" } else { mime };
+        let wl = ["--type", mime];
+        let x = ["-selection", "clipboard", "-t", target, "-i"];
+        let tries: [(&str, &[&str]); 2] = if wayland { [("wl-copy", &wl), ("xclip", &x)] } else { [("xclip", &x), ("wl-copy", &wl)] };
+        let png = data;
         for (cmd, args) in tries {
             let spawned = Command::new(cmd)
                 .args(args)

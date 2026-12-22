@@ -23,6 +23,8 @@ use crate::{Error, Event, Result};
 mod web;
 // pkg2 T: the browser's lists between own devices.
 mod browser;
+// pkg G: own devices working together (their news, shared settings, knocking, renaming …).
+mod together;
 pub use web::WebShared;
 
 pub struct EngineOptions {
@@ -422,6 +424,8 @@ struct Inner {
     early_summons: Mutex<Vec<(EndpointId, OwedSummon)>>,
     /// The browser's lists as this engine keeps them (pkg2 T, engine/browser.rs; read lazily).
     browser: Mutex<Option<n0te_core::websync::Snapshot>>,
+    /// pkg G: own devices working together (engine/together.rs).
+    together: Mutex<together::Together>,
 }
 
 /// How long a guest sent away to come back with new rights may take to be back quietly.
@@ -600,6 +604,7 @@ impl Engine {
             like_048: opts.like_048,
             early_summons: Mutex::new(Vec::new()),
             browser: Mutex::new(None),
+            together: Mutex::new(together::Together::default()),
         });
         // Changes made before we started count as seen; the first announce covers them.
         for id in inner.lib.notebook_ids().unwrap_or_default() {
@@ -717,6 +722,7 @@ impl Engine {
             st.devices.retain(|d| d.id != id);
             st.save_devices()?;
         }
+        self.inner.together_forget(id);
         if self.inner.synced.lock().expect("synced").remove(id).is_some() {
             self.inner.synced_dirty.store(true, Ordering::SeqCst);
         }
@@ -1887,6 +1893,8 @@ async fn run_session(inner: Arc<Inner>, peer: EndpointId, kind: Kind, est: Estab
             }
             // The browser's lists (pkg2 T).
             inner.browser_session_started(&session);
+            // pkg G: our news, the shared settings, a name given to it while it was off.
+            inner.together_session_started(&session);
         }
         Kind::Guest { notebook, .. } => {
             // In the notebook once it says it has it open (an older guest: at its first message;
@@ -2138,8 +2146,10 @@ impl Inner {
             Kind::Own => {
                 let id = s.id();
                 let mut st = self.state.lock().expect("state");
+                // pkg G: a name given here stays until the device carries it.
+                let given = !device.is_empty() && !self.rename_done(&id, &device);
                 if let Some(d) = st.devices.iter_mut().find(|d| d.id == id) {
-                    if !device.is_empty() && d.name != device {
+                    if !device.is_empty() && !given && d.name != device {
                         d.name = device.clone();
                         changed = true;
                     }
@@ -2152,7 +2162,7 @@ impl Inner {
                     }
                 }
                 drop(st);
-                if !device.is_empty() {
+                if !device.is_empty() && !given {
                     *s.name.lock().expect("name") = device;
                 }
             }
@@ -2351,6 +2361,8 @@ impl Inner {
             self.web_session_ended(s);
             match &s.kind {
                 Kind::Own => {
+                    // pkg G: what it had, to say what waits for it.
+                    self.together_session_ended(s);
                     (self.emit)(Event::DeviceOffline { id: s.id() });
                     // Its guests aren't ours to show any more (they didn't leave: quietly).
                     let gone = self.remote.lock().expect("remote").remove(&s.peer);
@@ -2571,8 +2583,10 @@ impl Inner {
     fn touch_device(&self, id: &EndpointId, name: &str, addr: &EndpointAddr) {
         let s = id.to_string();
         let mut st = self.state.lock().expect("state");
+        // pkg G: a name given here (the device was off) stays until it takes it on.
+        let given = self.name_given(&s);
         if let Some(d) = st.devices.iter_mut().find(|d| d.id == s) {
-            d.name = name.to_string();
+            d.name = given.unwrap_or_else(|| name.to_string());
             if !addr.is_empty() {
                 d.addr = addr.clone();
             }
@@ -3421,6 +3435,8 @@ impl Inner {
             Live::WebMark { notebook, id, mark } if s.kind.covers(&notebook) => self.on_web_mark(s, notebook, id, mark),
             // The browser's lists, from own devices only (pkg2 T).
             Live::Browser { data } if s.kind == Kind::Own => self.on_browser(s, &data),
+            // pkg G: own devices working together, from own devices only.
+            live @ (Live::Now { .. } | Live::Settings { .. } | Live::Knock | Live::Rename { .. } | Live::OpenAt { .. } | Live::Copied { .. } | Live::Together { .. }) if s.kind == Kind::Own => self.on_together(s, live),
             // pkg2 V: watching a video together goes the laser look's way (guests only with write
             // rights; a few a second at most from anyone).
             Live::Watch { watch } if s.kind.covers(&watch.notebook) && Self::may_receive(&s.kind) && watch_allowed(&s.id()) => {

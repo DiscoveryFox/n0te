@@ -19,6 +19,9 @@ pub mod diag;
 pub mod fs;
 pub mod ipc;
 pub mod paths;
+/// pkg G: this device's battery for the device page of the person's other devices.
+pub mod battery;
+pub use battery::battery;
 #[cfg(windows)]
 mod win;
 
