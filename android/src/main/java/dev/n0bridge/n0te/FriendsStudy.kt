@@ -98,6 +98,15 @@ fun StudyTasks(r: StudyRoom, me: String, act: (StudyDo) -> Unit) {
     var text by remember { mutableStateOf("") }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         CardTitle("Aufgaben für heute", Modifier.padding(start = 4.dp))
+        // Above the tasks: the keyboard leaves it in view.
+        if (adding) Row(verticalAlignment = Alignment.CenterVertically) {
+            val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+            LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+            LinesField(text, "Was ist zu tun?", Modifier.weight(1f).focusRequester(focus)) { text = it.take(200) }
+            Spacer(Modifier.width(6.dp))
+            RoundBtn(Glyph.CLOSE, "Abbrechen") { adding = false; text = "" }
+            RoundBtn(Glyph.CHECK, "Hinzufügen", accent = true, enabled = text.isNotBlank()) { act(StudyDo.Put("", text.trim(), "", false)); text = ""; adding = false }
+        }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             r.tasks.forEach { t ->
                 var menu by remember(t.id) { mutableStateOf(false) }
@@ -117,14 +126,6 @@ fun StudyTasks(r: StudyRoom, me: String, act: (StudyDo) -> Unit) {
                 }
             }
             if (!adding && r.tasks.size < StudyRoom.MOST) Btn("+ Aufgabe") { adding = true }
-        }
-        if (adding) Row(verticalAlignment = Alignment.CenterVertically) {
-            val focus = remember { androidx.compose.ui.focus.FocusRequester() }
-            LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
-            LinesField(text, "Was ist zu tun?", Modifier.weight(1f).focusRequester(focus)) { text = it.take(200) }
-            Spacer(Modifier.width(6.dp))
-            RoundBtn(Glyph.CLOSE, "Abbrechen") { adding = false; text = "" }
-            RoundBtn(Glyph.CHECK, "Hinzufügen", accent = true, enabled = text.isNotBlank()) { act(StudyDo.Put("", text.trim(), "", false)); text = ""; adding = false }
         }
     }
 }

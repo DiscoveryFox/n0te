@@ -314,6 +314,7 @@ class FriendsLogicTest {
     @Test fun invited_members_and_the_groups_study() {
         val m = testMember("pMax", "Max", waiting = true)
         assertEquals("eingeladen", FriendsLogic.memberLine(m, "pLea"))
+        assertEquals(FriendsLogic.GROUP_COLOUR, FriendsLogic.faceColour(0)); assertEquals(0xFF3A86FF.toInt(), FriendsLogic.faceColour(0xFF3A86FF.toInt()))
         val g = testGroup("g", "Mathe", listOf(testMember("me", "Ich", me = true), testMember("pLea", "Lea", online = true), m))
         assertEquals(listOf("Lea") to emptyList<String>(), FriendsLogic.study(g).let { (a, b) -> a.map { it.name } to b })
         assertNull(FriendsLogic.room(g))

@@ -492,6 +492,8 @@ object FriendsLogic {
     ).joinToString(" · ")
 
     fun founderName(g: FriendsGroup) = g.members.firstOrNull { it.person == g.founder }?.name.orEmpty()
+    /** Someone in a group whose colour nobody told us yet has none (0): grey, not black. */
+    fun faceColour(c: Int) = if (c == 0) GROUP_COLOUR else c
     fun leads(g: FriendsGroup) = g.members.any { it.me && it.person == g.founder }
 
     /** A study room: who is there (not me), and the names of those who aren't. */
