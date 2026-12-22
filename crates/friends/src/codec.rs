@@ -453,7 +453,7 @@ impl<'de> de::EnumAccess<'de> for Variant<'_, 'de> {
     type Variant = Self;
     fn variant_seed<T: DeserializeSeed<'de>>(self, seed: T) -> Res<(T::Value, Self)> {
         let i = u32::try_from(self.r.number()?).map_err(|_| Bad)?;
-        Ok((seed.deserialize(de::value::U32Deserializer::<Bad>::from(i.into_deserializer()))?, self))
+        Ok((seed.deserialize(IntoDeserializer::<Bad>::into_deserializer(i))?, self))
     }
 }
 impl<'de> de::VariantAccess<'de> for Variant<'_, 'de> {

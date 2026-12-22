@@ -229,7 +229,7 @@ impl Store {
     pub(crate) fn make_newer(&self, name: &str) {
         let mut b = fs::read(self.path(name)).unwrap();
         (b[4], b[5]) = (FORMAT + 3, FORMAT + 1);
-        let c = sum(&b[4..6].to_vec(), &b[HEAD..]);
+        let c = sum(&b[4..6], &b[HEAD..]);
         b[6..HEAD].copy_from_slice(&c);
         fs::write(self.path(name), &b).unwrap();
     }

@@ -307,6 +307,11 @@ fn p06_replays_cost_the_real_sender_nothing() {
     for _ in 0..4100 {
         replay(&mut w, b, std::slice::from_ref(&one));
     }
+    // A relay's: whoever fetched it knows that it needn't come again.
+    let now = w.now;
+    assert_eq!(w.devs[b].f.receive(&one, None, now).unwrap(), Received::Done);
+    w.restart(b);
+    assert_eq!(w.devs[b].f.receive(&one, None, now).unwrap(), Received::Done);
     w.say(a, &chat, "zwei");
     w.run(2);
     assert_eq!(w.texts(b, &chat), ["eins", "zwei"]);
@@ -354,7 +359,7 @@ fn p07_old_leave_and_out_letters_do_not_count_again() {
         w.restart(d);
         replay(&mut w, d, &all);
         assert_eq!(w.devs[d].f.groups()[0].members.len(), 3, "{d}");
-        assert_eq!(w.devs[d].f.groups()[0].out, false, "{d}");
+        assert!(!w.devs[d].f.groups()[0].out, "{d}");
     }
 }
 
@@ -535,6 +540,92 @@ fn p11_a_clock_put_right_drops_nothing() {
     w.link(a, b);
     w.run(2);
     assert_eq!(w.state(a, &chat, &m), State::Arrived);
+}
+
+/// A12: an app that is opened every third day. Its days count in full, if relays say what time it
+/// is; without them each pause counts as a day.
+#[test]
+fn days_in_which_n0te_did_not_run_count_too() {
+    for told in [true, false] {
+        let mut w = World::new("pauses");
+        let (a, b) = (w.person("Alex"), w.person("Lea"));
+        w.befriend(a, b);
+        let chat = w.chat(a, b);
+        let m = w.say(a, &chat, "später");
+        let mut seen = vec![];
+        for _ in 0..13 {
+            if told {
+                w.devs[a].f.set_clock_off(0);
+            }
+            w.step(); // (the leap is noticed)
+            if told {
+                w.devs[a].f.set_clock_off(0);
+            }
+            w.step();
+            seen.push(w.state(a, &chat, &m));
+            w.now += 3 * DAY;
+        }
+        assert!(seen[..10].iter().all(|s| *s == State::Waiting), "{seen:?}");
+        assert_eq!(seen[12], if told { State::Later } else { State::Waiting });
+    }
+}
+
+/// A12: closed for the summer with a message that still waits. It isn't given up at the moment
+/// when n0te is opened, but tried again.
+#[test]
+fn after_a_long_pause_it_is_tried_again_first() {
+    let mut w = World::new("summer");
+    let (a, b) = (w.person("Alex"), w.person("Lea"));
+    w.befriend(a, b);
+    let chat = w.chat(a, b);
+    w.devs[a].f.set_clock_off(0);
+    let m = w.say(a, &chat, "schöne Ferien");
+    w.run(2);
+    w.now += 60 * DAY;
+    w.relay();
+    for _ in 0..3 {
+        w.devs[a].f.set_clock_off(0);
+        w.run(1);
+    }
+    w.run(5);
+    assert_eq!((w.texts(b, &chat), w.state(a, &chat, &m)), (vec!["schöne Ferien".to_string()], State::Arrived));
+}
+
+/// A4: relays keep what they get for 37 days, and not longer. What never expires is there all the
+/// time, also from an app that is opened every third day only.
+#[test]
+fn what_never_expires_is_put_there_again_in_time() {
+    let mut w = World::new("again");
+    let (a, b) = (w.person("Alex"), w.person("Lea"));
+    w.befriend(a, b);
+    let lost = w.device(b, "Handy");
+    w.link(a, b);
+    w.run(3);
+    w.links.clear();
+    (w.devs[a].online, w.devs[lost].online) = (false, false);
+    w.relay();
+    let gone = w.devs[lost].f.my_device();
+    w.devs[b].f.remove_device(&gone, w.now).unwrap();
+    let (mut last, mut n) = (w.now, 0);
+    for day in 0..80 {
+        for _ in 0..2 {
+            w.devs[b].f.set_clock_off(0);
+            w.step();
+        }
+        if w.relays[0].kept.len() > n {
+            // (And where the friend looks now.)
+            let (now, at) = (w.now, w.relays[0].kept.last().unwrap().1);
+            assert!(w.devs[a].f.mailboxes(now).iter().any(|m| m.address == at));
+            (last, n) = (w.now, w.relays[0].kept.len());
+        }
+        assert!(w.now - last <= 18 * DAY, "day {}: nothing for {} days", 3 * day, (w.now - last) / DAY);
+        w.now += 3 * DAY;
+    }
+    assert!(n < 80, "not all the time either: {n}");
+    w.relays[0].kept.drain(..n - 1); // only the last one is still there
+    w.devs[a].online = true;
+    w.run(4);
+    assert!(!has(&w, a, b, gone));
 }
 
 /// A4: a friend who is away for more than 30 days still hears that a device was removed.

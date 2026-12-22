@@ -268,7 +268,8 @@ fn a_lossy_connection_and_restarts_lose_nothing() {
             w.restart(b);
         }
     }
-    w.run(120);
+    // (Each try gets through and is confirmed one time in four; from the twelfth on it is hourly.)
+    w.run(1200);
     assert_eq!(w.texts(b, &chat), (0..20).map(|i| i.to_string()).collect::<Vec<_>>());
     assert_eq!(w.devs[a].f.waiting(), 0);
 }

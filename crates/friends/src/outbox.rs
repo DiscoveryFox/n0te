@@ -200,10 +200,13 @@ pub(crate) struct Item {
     /// Records go as they are when it leaves (a deleted text doesn't go out any more).
     pub msgs: Option<(ChatId, Vec<MsgId>)>,
     pub created: Millis,
-    /// When it was put in, in hours n0te ran ([`Item::life`] too), not by the clock on the wall.
+    /// When it was put in, by the time that really passed ([`Item::life`] too), not by the clock
+    /// on the wall.
     pub born: Millis,
     /// How long it is tried; [`Item::KEEPS`]: until it is confirmed.
     pub life: Millis,
+    /// When it was over, by the same time: it is tried a little longer then, see `over`.
+    pub last: Millis,
     /// When an old one last went where it lies ready.
     pub rested: Millis,
     /// A newer item with the same name takes its place.
@@ -242,6 +245,7 @@ impl Item {
             created: now,
             born: 0,
             life: EXPIRY_DAYS * DAY,
+            last: 0,
             rested: 0,
             replace: None,
             direct: false,

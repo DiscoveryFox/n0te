@@ -155,6 +155,8 @@ pub(crate) struct Pending {
     pub theirs: bool,
     /// See [`crate::outbox::Item::born`].
     pub born: Millis,
+    /// Like the outbox's (`over`).
+    pub last: Millis,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

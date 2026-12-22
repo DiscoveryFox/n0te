@@ -533,7 +533,9 @@ fn small_things_of_the_first_round() {
 
     a.set_hints(vec!["wss://mein.example".into()], now).unwrap();
     talk(&mut a, &mut b, &mut now, 2);
+    a.set_settings(Settings { read_marks: false, ..a.settings().clone() }, now).unwrap();
     let mut second = r.device(&mut a, 3, now);
+    assert_eq!(second.settings(), a.settings());
     assert_eq!(second.my_card().hints, ["wss://mein.example"]);
     second.set_name("Alex", 1, now).unwrap();
     meet(&mut second, &mut b, &mut now);

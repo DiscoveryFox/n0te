@@ -592,8 +592,8 @@ impl Storm {
         for c in [self.own, self.g] {
             let of = |f: &Friends| f.chat(&c).unwrap().messages(None, usize::MAX).into_iter().filter(|m| m.person != self.max).map(|m| (m.id, m.parts, m.deleted)).collect::<Vec<_>>();
             let first = of(&self.f[0]);
-            for i in 1..HONEST {
-                assert!(of(&self.f[i]) == first, "{i}: {} and {}", first.len(), of(&self.f[i]).len());
+            for (i, f) in self.f.iter().enumerate() {
+                assert!(of(f) == first, "{i}: {} and {}", first.len(), of(f).len());
             }
         }
         self.f.push(max);

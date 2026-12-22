@@ -327,12 +327,65 @@ struct Identity {
     retire: Vec<[u8; 32]>,
 }
 
-/// How long n0te ran, see [`Item::born`].
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+/// How much time really passed, as far as anyone can tell; see [`Item::born`]. A clock on the wall
+/// may be wrong, and put right later, so a step of more than a day counts as one day at first.
+/// Once others say that the clock is right, and they had said so before the step too, the rest
+/// counts as well.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 struct Age {
     age: Millis,
     /// The clock on the wall at that moment.
     at: Millis,
+    /// The clock and the age when others last said that the clock is right.
+    sure: Option<(Millis, Millis)>,
+}
+
+impl Age {
+    fn step(&mut self, now: Millis, clock: &mut Clock) {
+        let gone = if self.at == 0 { 0 } else { now.saturating_sub(self.at) };
+        if gone > DAY || self.at.saturating_sub(now) > HOUR {
+            // It may have been changed: who said that it is right has to say it again.
+            *clock = Clock { off: clock.off, ..Clock::default() };
+        }
+        self.age += gone.min(DAY);
+        self.at = now;
+        if !clock.right() {
+            return;
+        }
+        if let Some((at, age)) = self.sure {
+            self.age = self.age.max(age + now.saturating_sub(at));
+        }
+        self.sure = Some((now, self.age));
+    }
+}
+
+/// Whether what began at `born` is over for good. n0te may not have run for weeks: so it gets a
+/// last chance, and goes when half a day passed after that (`last`: the age when it began).
+fn over(age: Millis, born: Millis, life: Millis, last: &mut Millis) -> bool {
+    if age.saturating_sub(born) <= life {
+        return false;
+    }
+    if *last == 0 {
+        *last = age;
+    }
+    age - *last >= DAY / 2
+}
+
+/// Who says that this device's clock is right, since it last made a leap.
+#[derive(Default)]
+struct Clock {
+    /// See [`Friends::set_clock_off`].
+    off: i64,
+    relays: bool,
+    /// By the time in a letter that came straight from them.
+    people: BTreeSet<PersonId>,
+}
+
+impl Clock {
+    /// Relays (two of them, see there) or two people. One alone may be wrong, or lie.
+    fn right(&self) -> bool {
+        self.off.unsigned_abs() < HOUR && (self.relays || self.people.len() >= 2)
+    }
 }
 
 pub struct Friends {
@@ -354,7 +407,7 @@ pub struct Friends {
     /// Files asked for.
     wanted: BTreeSet<(PersonId, [u8; 32])>,
     age: Age,
-    age_kept: Millis,
+    age_kept: Age,
     /// Looked after the start whether everybody knows the own card.
     looked: bool,
     /// Conversations in which someone brought something new and there is more.
@@ -374,8 +427,7 @@ pub struct Friends {
     boxes: Option<(u64, Boxes)>,
     /// Relays were switched off then: the card that says so may still go there.
     bye: Option<Millis>,
-    /// See [`Friends::set_clock_off`].
-    clock_off: i64,
+    clock: Clock,
     quotas: BTreeMap<Payer, Quota>,
     events: VecDeque<Event>,
 }
@@ -528,7 +580,7 @@ impl Friends {
             numbers,
             wanted,
             age,
-            age_kept: age.age,
+            age_kept: age,
             looked: false,
             going: BTreeSet::new(),
             chats,
@@ -544,7 +596,7 @@ impl Friends {
             pieces: Pieces::default(),
             boxes: None,
             bye: None,
-            clock_off: 0,
+            clock: Clock::default(),
             quotas: BTreeMap::new(),
             events,
         };
@@ -620,7 +672,7 @@ impl Friends {
         if item.to.is_empty() {
             return Ok(());
         }
-        item.born = self.age.age;
+        (item.born, item.last) = (self.age.age, 0);
         if let Some(r) = item.replace.clone() {
             self.drop_items(|i| i.rel == item.rel && i.replace.as_ref() == Some(&r));
         }
@@ -661,14 +713,11 @@ impl Friends {
         self.enqueue(i)
     }
 
-    /// Days that passed while n0te looked; a clock that jumps counts as one at most.
     fn tick(&mut self, now: Millis) {
-        if self.age.at != 0 {
-            self.age.age += now.saturating_sub(self.age.at).min(DAY);
-        }
-        self.age.at = now;
-        if self.age.age - self.age_kept > HOUR || self.age_kept == 0 {
-            self.age_kept = self.age.age.max(1);
+        self.age.step(now, &mut self.clock);
+        let kept = &self.age_kept;
+        if self.age.age - kept.age > HOUR || kept.at == 0 || self.age.sure.is_some() != kept.sure.is_some() {
+            self.age_kept = self.age;
             let _ = self.store.put("age.bin", &self.age);
         }
     }
@@ -1146,6 +1195,7 @@ impl Friends {
                 mine: false,
                 theirs: false,
                 born: self.age.age,
+                last: 0,
             },
         );
         self.save_pending(&person)?;
@@ -1185,7 +1235,7 @@ impl Friends {
             self.post(Rel::Root(*person), to, CONFIRM, vec![], Some("confirm"), now)?;
         }
         let p = self.pending.get_mut(person).expect("just there");
-        (p.mine, p.born) = (true, self.age.age);
+        (p.mine, p.born, p.last) = (true, self.age.age, 0);
         self.save_pending(person)?;
         self.complete(person, now)
     }
@@ -1306,7 +1356,7 @@ impl Friends {
         let name = r.cards.card().name.clone();
         let data = enc(&Reveal { code: r.code, nonce: own.nonce });
         self.post(Rel::Code(person), vec![Who::Device(device)], REVEAL, data, Some("reveal"), now)?;
-        self.pending.insert(person, Pending { cards: r.cards, device, code: body, code_bytes: own.bytes, asked: None, root: Some(agreed.root), words: Some(agreed.words), mine: false, theirs: false, born: self.age.age });
+        self.pending.insert(person, Pending { cards: r.cards, device, code: body, code_bytes: own.bytes, asked: None, root: Some(agreed.root), words: Some(agreed.words), mine: false, theirs: false, born: self.age.age, last: 0 });
         self.save_pending(&person)?;
         let twin = self.friends.iter().find(|(p, f)| **p != person && same_name(&f.card().name, &name)).map(|(p, _)| *p);
         let known = self.friends.get(&person).map(Friend::card);
@@ -1556,7 +1606,7 @@ impl Friends {
                 members: g.state.members.iter().map(|m| (m.person, self.card_of(&m.person, Some(&g.state.id)).map(|c| c.name.clone()).unwrap_or_default())).collect(),
                 leaving: g.leaving.iter().copied().filter(|p| g.member(p).is_some()).collect(),
                 out: g.out,
-                invited: Some(g.by).filter(|_| g.open),
+                invited: g.open.then_some(g.by),
             })
             .collect()
     }
@@ -2748,7 +2798,7 @@ impl Friends {
     /// All mailboxes and whose they are, for the weeks in which something may still lie there
     /// (and two ahead, for clocks that are off).
     fn boxes(&mut self, now: Millis) -> &Boxes {
-        let week = parcel::week(now.saturating_add_signed(self.clock_off));
+        let week = parcel::week(now.saturating_add_signed(self.clock.off));
         if self.boxes.as_ref().is_none_or(|b| b.0 != week) {
             let me = self.me();
             let mut m = HashMap::new();
@@ -2804,6 +2854,7 @@ impl Friends {
         if self.removed_here || !self.settings.on {
             return Err(Error::NotAllowed);
         }
+        self.tick(now);
         self.take_wire(bytes, from, false, now)
     }
 
@@ -2937,6 +2988,13 @@ impl Friends {
             Rel::Group(g) if l.kind == LEAVE => Rel::GroupAt(g, dec::<Leave>(&l.data)?.epoch),
             _ => rel,
         };
+        if direct && l.at.abs_diff(now) < HOUR {
+            match payer {
+                Some(Payer::Person(p, _)) if matches!(rel, Rel::Friend(_) | Rel::Group(_)) => drop(self.clock.people.insert(p)),
+                None if rel == Rel::Own => drop(self.clock.people.insert(me)),
+                _ => {}
+            }
+        }
         // Once more (the receipt got lost, or a relay repeats itself): costs nobody anything.
         if !transient && self.seen.contains_key(&key) {
             self.confirm_to(back, who, l.item);
@@ -3312,7 +3370,7 @@ impl Friends {
                 (who.and_then(|w| if let Who::Person(p) = w { Some(*p) } else { None }), g.0, hints.into_iter().collect())
             }
         };
-        Target { person, endpoints: devices.iter().map(|d| d.endpoint).collect(), address: parcel::address(secret, &to, parcel::week(now.saturating_add_signed(self.clock_off))), hints }
+        Target { person, endpoints: devices.iter().map(|d| d.endpoint).collect(), address: parcel::address(secret, &to, parcel::week(now.saturating_add_signed(self.clock.off))), hints }
     }
 
     /// What an item says, as it is now.
@@ -3392,15 +3450,26 @@ impl Friends {
     /// Expired things go. Messages stay in the conversation and are compared at the next meeting.
     fn tidy(&mut self) {
         let age = self.age.age;
-        let over = |i: &Item| age.saturating_sub(i.born) > i.life || matches!(i.rel, Rel::GroupAt(g, n) if self.groups.get(&g).is_none_or(|g| g.secret_at(n).is_none()));
-        let old: Vec<(ItemId, Option<ChatId>)> = self.out.values().filter(|i| over(i)).map(|i| (i.id, i.msgs.as_ref().map(|m| m.0))).collect();
+        let (mut old, mut last) = (Vec::new(), Vec::new());
+        for i in self.out.values_mut() {
+            let was = i.last;
+            let unread = matches!(i.rel, Rel::GroupAt(g, n) if self.groups.get(&g).is_none_or(|g| g.secret_at(n).is_none()));
+            if unread || over(age, i.born, i.life, &mut i.last) {
+                old.push((i.id, i.msgs.as_ref().map(|m| m.0)));
+            } else if i.last != was {
+                last.push(i.clone());
+            }
+        }
+        for i in last {
+            let _ = self.save_item(&i);
+        }
         for (id, chat) in old {
             self.drop_item(&id);
             if let Some(chat) = chat {
                 self.say_once(Event::ChatChanged { chat });
             }
         }
-        for p in self.pending.iter().filter(|(_, p)| age.saturating_sub(p.born) > if p.mine { CONFIRMED_LIFE } else { CODE_LIFE }).map(|(k, _)| *k).collect::<Vec<_>>() {
+        for p in self.pending.iter_mut().filter_map(|(k, p)| over(age, p.born, if p.mine { CONFIRMED_LIFE } else { CODE_LIFE }, &mut p.last).then_some(*k)).collect::<Vec<_>>() {
             let _ = self.decline(&p);
         }
         for c in self.codes.iter().filter(|(_, c)| c.used.is_none() && age.saturating_sub(c.born) > CODE_LIFE).map(|(k, _)| *k).collect::<Vec<_>>() {
@@ -3653,8 +3722,11 @@ impl Friends {
 
     /// How far the world's clock is ahead of this device's (milliseconds, negative: behind), as
     /// relays say: it decides which week's mailboxes are used. Not kept over a restart.
+    ///
+    /// Say it whenever at least two relays agree on it, also when it is 0 and nothing changed:
+    /// only then the time counts in full that passed while n0te didn't run (else a day at most).
     pub fn set_clock_off(&mut self, off: i64) {
-        self.clock_off = off;
+        (self.clock.off, self.clock.relays) = (off, true);
     }
 
     /// All relays friends named as theirs. (A stranger whose code was scanned can name any address
@@ -3688,6 +3760,72 @@ mod review;
 mod tests {
     use super::lab::*;
     use super::*;
+
+    #[test]
+    fn time_counts_in_full_once_others_agree_before_and_after() {
+        let right = || Clock { relays: true, ..Clock::default() };
+        // Opened every third day.
+        let (mut a, mut alone) = (Age::default(), Age::default());
+        for i in 0..=10 {
+            let now = T + 3 * i * DAY;
+            a.step(now, &mut right()); // the leap: nobody has said anything since
+            a.step(now, &mut right());
+            alone.step(now, &mut Clock::default());
+        }
+        assert_eq!((a.age, alone.age), (30 * DAY, 10 * DAY));
+        // A clock that stood in 1970 and was put right: that it is right now says nothing about before.
+        let mut a = Age::default();
+        a.step(DAY, &mut Clock::default());
+        for now in [T, T, T + HOUR] {
+            a.step(now, &mut right());
+        }
+        assert_eq!(a.age, DAY + HOUR);
+        // A year ahead for a day, and back.
+        for (now, right) in [(T + 365 * DAY, Clock::default()), (T + 366 * DAY, Clock::default()), (T + 3 * DAY, Clock::default()), (T + 3 * DAY, right())] {
+            a.step(now, &mut { right });
+        }
+        assert_eq!(a.age, DAY + 3 * DAY);
+        // One friend alone may lie, and relays that say it is wrong are believed.
+        let people = |n: u8| Clock { people: (0..n).map(|i| PersonId([i; 32])).collect(), ..Clock::default() };
+        assert_eq!([1, 2].map(|n| people(n).right()), [false, true]);
+        assert!(!Clock { off: 2 * HOUR as i64, relays: true, ..people(2) }.right());
+    }
+
+    #[test]
+    fn nothing_goes_without_a_last_chance() {
+        let mut last = 0;
+        let mut at = |days: u64| over(days * DAY + 1, 0, 30 * DAY, &mut last);
+        assert_eq!([at(29), at(30), at(60)], [false, false, true]);
+        let mut last = 0; // n0te didn't run for a long time
+        assert!(!over(90 * DAY, 0, 30 * DAY, &mut last) && !over(90 * DAY + HOUR, 0, 30 * DAY, &mut last));
+        assert!(over(91 * DAY, 0, 30 * DAY, &mut last));
+    }
+
+    #[test]
+    fn who_writes_directly_says_what_time_it_is() {
+        let r = Root::new("time");
+        let mut now = T;
+        let (mut a, mut l, mut m) = (r.person(1, "Alex"), r.person(2, "Lea"), r.person(3, "Max"));
+        befriend(&mut a, &mut l, &mut now);
+        befriend(&mut a, &mut m, &mut now);
+        meet(&mut a, &mut l, &mut now);
+        meet(&mut a, &mut m, &mut now);
+        assert!(a.clock.right());
+        now += 5 * DAY;
+        let _ = a.pump(now, &[]);
+        assert!(!a.clock.right());
+        let (cl, cm) = (l.chat_with(&a.me()), m.chat_with(&a.me()));
+        say(&mut l, &cl, "x", now);
+        one_way(&mut l, &mut a, now);
+        assert!(!a.clock.right(), "one alone isn't enough");
+        // Max' clock stands wrong.
+        say(&mut m, &cm, "x", now + 3 * HOUR);
+        one_way(&mut m, &mut a, now + 3 * HOUR);
+        let from = m.id.endpoint;
+        let d = m.pump(now + 5 * DAY, &[&Open(vec![a.id.endpoint])]);
+        d.iter().flat_map(|d| &d.wires).for_each(|w| drop(a.receive(w, Some(&from), now + 3 * HOUR)));
+        assert_eq!(a.clock.people.len(), 2);
+    }
 
     #[test]
     fn a_letter_of_a_later_kind_waits_for_the_update() {
