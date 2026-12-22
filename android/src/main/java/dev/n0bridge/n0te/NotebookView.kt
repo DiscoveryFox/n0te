@@ -2546,6 +2546,16 @@ class NotebookView(context: Context) : View(context) {
         return renderPage(m, p, w)
     }
 
+    /** Set: the next cut-out goes there (a cutting for a friend) instead of to the clipboard. */
+    var cutFor: ((Placed, RectF, android.graphics.Bitmap?) -> Unit)? = null
+
+    /** Page [p] as a picture for a friend, boards too. */
+    fun pagePicture(p: Placed, w: Int): android.graphics.Bitmap? {
+        val m = model ?: return null
+        m.ensureLoaded(p.sheetId, p.rect.width())
+        return runCatching { renderPage(m, p, w) }.getOrNull()
+    }
+
     /**
      * A page of the outline as a small picture, [w] pixels wide (its strokes are loaded if they
      * aren't yet: the picture fills in once they are). Null for a page that isn't laid out (in a
@@ -6239,7 +6249,11 @@ class NotebookView(context: Context) : View(context) {
             val st = m.sheets[p.sheetId] ?: return
             val r = RectF(area).apply { offset(-p.rect.left, -p.rect.top) }
             r.intersect(0f, 0f, p.rect.width(), p.rect.height())
-            if (r.width() > 4f && r.height() > 4f) snip(m, p, st, r)
+            if (r.width() > 4f && r.height() > 4f) {
+                // For a friend: to who asked for it, not to the clipboard.
+                val to = cutFor
+                if (to == null) snip(m, p, st, r) else { cutFor = null; snip(m, p, st, r) { bmp -> to(p, r, bmp) } }
+            }
             return
         }
         val parts = ArrayList<Selection>()

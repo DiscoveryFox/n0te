@@ -656,8 +656,8 @@ class SettingsActivity : ComponentActivity() {
                 Lamp(Glyph.CLOUD, "Letztes Backup", "$day, $clock", if (System.currentTimeMillis() / 1000 - last < 3 * 86_400) 1 else 2, "cloud")
             }
         }
-        // Friends come with 1.0's friends (W3): none yet.
-        val friends = Lamp(Glyph.SHARE, "${Ui.word("friends", "Freunde")} online", "Noch keine", 0, "devices")
+        val (who, lit) = FriendsLogic.lamp(Friends.over)
+        val friends = Lamp(Glyph.PEOPLE, "${Ui.word("friends", "Freunde")} online", who, if (lit) 1 else 0, "friends")
         val version = Updater.current(this)
         val update = when (val st = Updater.state) {
             is Updater.State.UpToDate -> Lamp(Glyph.DOWN, "n0te $version", "Aktuell", 1, "about")
@@ -690,7 +690,7 @@ class SettingsActivity : ComponentActivity() {
 
     @Composable
     private fun LampCard(l: Lamp, modifier: Modifier) {
-        Column(modifier.height(118.dp).settingsBox().clickable { go(l.goes) }.padding(horizontal = 17.dp, vertical = 16.dp)) {
+        Column(modifier.height(118.dp).settingsBox().clickable { if (l.goes == "friends") startActivity(android.content.Intent(this, FriendsActivity::class.java)) else go(l.goes) }.padding(horizontal = 17.dp, vertical = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 GlyphIcon(l.glyph, Ui.Chalk, 22.dp)
                 Spacer(Modifier.weight(1f))
@@ -806,6 +806,7 @@ class SettingsActivity : ComponentActivity() {
         when (e.key) {
             "devices" -> DevicesBlock(this, tick) { tick++ }
             "together" -> TogetherCard()
+            "friends" -> FriendsBlock(this)
             "cloud" -> {
                 LaunchedEffect(Unit) { CloudUi.error = null; CloudUi.refresh() }
                 Column(verticalArrangement = Arrangement.spacedBy(18.dp)) { CloudSection(this@SettingsActivity) }

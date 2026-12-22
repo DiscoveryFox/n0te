@@ -460,6 +460,18 @@ class NotebookActivity : ComponentActivity() {
     }
     private var toolbarBottom by androidx.compose.runtime.mutableFloatStateOf(0f)
     private lateinit var splitLayout: SplitLayout
+
+    /** Friends beside the notebook (FriendsSide.kt). */
+    private lateinit var side: FriendsSide
+
+    /** A jump from a conversation: in the pane that shows [nb], else [nb] comes into the main one; then the spot lights up. */
+    private fun friendSpot(nb: String, sheet: String, at: List<Float>) {
+        if (at.size >= 2) FriendsSpot.next = FriendsSpot(nb, sheet, at[0], at[1])
+        val p = panes.firstOrNull { it.nbId == nb }
+        if (p == null) { mainPane?.let { replacePane(it, nb, sheet.ifEmpty { null }) }; showAlone(null); return }
+        if (maxed != null && maxed !== p) showAlone(null)
+        p.friendJump(sheet)
+    }
     /** The pane that asked for a picture or a PDF (the answer goes there). */
     private var pickFor: Pane? = null
     private val act: Pane get() = active ?: panes.first()
@@ -521,6 +533,7 @@ class NotebookActivity : ComponentActivity() {
         }
         // The design's type for all of it (the sidebar, dialogs and the status line had the system font).
         val chrome = ComposeView(this).apply { setContent { N0teType { Chrome() } } }
+        side = FriendsSide(this, now = { active?.friendly }, jump = { nb, sheet, at -> friendSpot(nb, sheet, at) })
         setContentView(FrameLayout(this).also { rootFrame = it }.apply {
             addView(splitLayout, ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             // The keyboard: keep the cursor above it.
@@ -610,6 +623,7 @@ class NotebookActivity : ComponentActivity() {
     override fun onBackPressed() {
         if (panes.isEmpty()) return super.onBackPressed()
         val a = act
+        if (a.graph == null && a.slides == null && side.back()) return
         a.graph?.let { g -> if (g.keys.active != null) { g.keys.active = null; return } }
         // A graph being edited: back finishes it (kept). It used to close the notebook and the edits were gone.
         if (a.graph != null) { a.finishGraph(true); return }
@@ -2337,6 +2351,18 @@ class NotebookActivity : ComponentActivity() {
                     onCancel = { pl.asking = false },
                 )
             }
+            // Friends beside the notebook: it makes room where there is some, else they lie over it.
+            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+                val screen = maxWidth.value
+                val shows = side.shown && panes.none { it.slides != null || it.graph != null }
+                val room = if (shows && screen >= FriendsSide.WIDE) with(density) { FriendsSide.WIDTH.dp.roundToPx() } else 0
+                androidx.compose.runtime.SideEffect {
+                    val lp = splitLayout.layoutParams as? FrameLayout.LayoutParams
+                    if (lp != null && lp.rightMargin != room) { lp.rightMargin = room; splitLayout.layoutParams = lp }
+                }
+                if (shows) FriendsPanel(side, screen, Modifier.align(Alignment.CenterEnd))
+            }
+            side.draft?.let { d -> androidx.compose.runtime.key(d) { FriendsSendCard(d) { side.draft = null } } }
             // The colour being dragged to fill: a drop of it under the finger.
             colorDrop?.let { d ->
                 Box(Modifier.offset { androidx.compose.ui.unit.IntOffset((d.at.x - 20.dp.toPx()).toInt(), (d.at.y - 20.dp.toPx()).toInt()) }.size(40.dp)
@@ -3230,7 +3256,9 @@ class NotebookActivity : ComponentActivity() {
                 startCamera = null
                 view.post {
                     val at = startSheet?.also { startSheet = null }?.takeIf { sid -> m.placed.any { it.sheetId == sid } }
-                    if (at != null) { view.showPage(at, animate = false); startView?.let { v -> startView = null; view.post { goTo(at, v) } } }
+                    val spot = FriendsSpot.next?.takeIf { it.notebook == nbId }
+                    if (spot != null) friendJump(spot.sheet)
+                    else if (at != null) { view.showPage(at, animate = false); startView?.let { v -> startView = null; view.post { goTo(at, v) } } }
                     else if (last.isEmpty() || !view.restoreCamera(last)) {
                         if (Settings.pageScale != "width") m.placed.firstOrNull { it.side == 0 }?.let { view.showPage(it.sheetId, animate = false) }
                     }
@@ -3254,6 +3282,7 @@ class NotebookActivity : ComponentActivity() {
         }
 
         override fun onViewState() {
+            viewTick++
             val cur = view.currentSheet()
             onTextPage = cur?.spec?.background == FfiBackground.TEXT && view.board == null
             if (::inline.isInitialized) {
@@ -4174,7 +4203,10 @@ class NotebookActivity : ComponentActivity() {
             val style = uniffi.n0te_ffi.holdStyle(Settings.holdMenu)
             val settings = { menu = null; startActivity(Intent(this@NotebookActivity, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_SECTION, "hold_tiles")) }
             when {
-                holdMore -> Dropdown("hold") { HoldMore(m, holdShown(style, m), page, holdActs, settings) }
+                holdMore -> Dropdown("hold") {
+                    val pp = view.pageAt(holdAt.x, holdAt.y)
+                    HoldMore(m, holdShown(style, m), page, holdActs, settings, if (Friends.any && pp != null) ({ menu = null; holdMore = false; friendNote(pp.first, pp.second.x, pp.second.y) }) else null)
+                }
                 style == "ring" -> {
                     val a = anchors["hold"] ?: return
                     androidx.compose.ui.window.Popup(popupPositionProvider = CenteredAt(a.center), onDismissRequest = { menu = null },
@@ -4572,6 +4604,8 @@ class NotebookActivity : ComponentActivity() {
                 }
                 // Live web pages: each one's bar; the dialog that makes one or changes it.
                 @Suppress("UNUSED_VARIABLE") val viewMoved = zoom + currentPage
+                // Friends' notes on the pages, under everything else.
+                if (slides == null && graph == null) ZettelLayer(zettel, view.board?.let { b -> model?.placed?.filter { it.sheetId == b.sheetId } } ?: model?.placed?.filter { !it.isBoard }.orEmpty()) { viewTick }
                 if (slides == null && graph == null) WebPageBars(livePages, view.webPlaces(), view.board?.takeIf { it.spec.webUrl != null }?.sheetId, readOnly, webActions)
                 webAsk?.let { a -> WebPageDialog(a, onDone = { url, format -> webAsk = null; webPageDone(a, url, format) }, onCancel = { webAsk = null }) }
                 LatexDialog()
@@ -4919,6 +4953,7 @@ class NotebookActivity : ComponentActivity() {
                 // 1.0 (pkg M): Gäste einladen in the menu's place; the links made so far.
                 "invite" -> InviteMenuBody(guestHost, back = { sub = null }, links = rememberLinks(nbId, 0).size, toLinks = { sub = "links" })
                 "links" -> LinksBody(guestHost) { sub = "invite" }
+                "friends" -> FriendsShareBody(nbId, title, back = { sub = null }, close = { menu = null }) { sub = "invite" }
                 "file" -> {
                     MenuBack(".n0te-Datei") { sub = null }
                     MenuRow(Glyph.SHARE, "Teilen …") { shareNotebookFile() }
@@ -4950,8 +4985,10 @@ class NotebookActivity : ComponentActivity() {
                     // Not in someone else's notebook: only its owner invites.
                     if (SyncHub.joinedRole(nbId) == null) {
                         val here = SyncHub.guests.count { it.notebook == nbId }
+                        if (Friends.any) MenuSub(Glyph.PEOPLE, "Mit Freunden teilen") { sub = "friends" }
                         MenuSub(Glyph.SHARE, "Gäste einladen", if (here > 0) "$here da" else null) { sub = "invite" }
                     }
+                    if (Friends.any) MenuRow(Glyph.SEND, Ui.word("friends", "Freunde"), trailing = if (Friends.unread > 0) ({ UnreadCount(Friends.unread) }) else null) { menu = null; side.toggle() }
                     MenuRow(Glyph.PLAY, "Präsentieren") { startSlides(true) }
                     MenuLine()
                     MenuSub(Glyph.BOOK, ".n0te-Datei") { sub = "file" }
@@ -5962,8 +5999,7 @@ class NotebookActivity : ComponentActivity() {
                     BarTimer.runs -> toggle("timer")
                     else -> startTimer(b.arg.toIntOrNull() ?: 25)
                 }
-                // Package W3 puts the friends here.
-                "friends" -> flash("Freunde kommen bald")
+                "friends" -> side.toggle()
                 "design" -> startActivity(Intent(this@NotebookActivity, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_SECTION, "design").also { settingsOpen = true })
                 "fach" -> menu = if (menu == "fach:${b.id}") null else "fach:${b.id}"
                 "flow" -> runSteps(b.steps, key)
@@ -7267,6 +7303,7 @@ class NotebookActivity : ComponentActivity() {
                     for (key in SelectionMenu.more(single = !sel.multi, dashable = dashable, nearGraph = near, video = at != null)) {
                         val title = SelectionMenu.title(key)
                         val g = SelectionMenu.glyph(key)
+                        if (key == "latex" && Friends.any && !sel.multi) MenuRow(Glyph.PEOPLE, "An Freunde schicken") { menu = null; friendSelection(sel) }
                         when (key) {
                             "-" -> MenuLine()
                             "send", "line", "arrows" -> MenuSub(g, title) { sub = key }
@@ -7363,6 +7400,7 @@ class NotebookActivity : ComponentActivity() {
             val name = rows.firstNotNullOfOrNull { r -> (r as? FfiOutlineRow.Sheet)?.takeIf { it.node == p.node }?.let { pageName(it) } } ?: ""
             PageMenuBody(MenuPage(p.node, p.sheetId, p.spec, p.number, p.label, p.side, name), outline = false, readOnly = readOnly, host = pageHost,
                 rename = { node, old -> renaming = node to old }, close = { menu = null; pageFor = null })
+            if (Friends.any) { MenuLine(); MenuRow(Glyph.PEOPLE, "An Freunde schicken") { menu = null; pageFor = null; friendPage(p) } }
         }
 
         /** What the page and group menus do in this pane (PageMenus.kt). */
@@ -7724,6 +7762,75 @@ class NotebookActivity : ComponentActivity() {
         fun RoundBtn(g: Glyph, label: String, accent: Boolean, onClick: () -> Unit) {
             Box(Modifier.padding(start = 6.dp).size(30.dp).clip(CircleShape).background(if (accent) Ui.Red else Ui.Elevated).clickable(onClickLabel = label, onClick = onClick),
                 contentAlignment = Alignment.Center) { GlyphIcon(g, if (accent) Ui.OnAccent else Ui.Chalk, 16.dp) }
+        }
+
+        /** Counts up with every move of the view (the notes' layer follows it). */
+        var viewTick by mutableIntStateOf(0)
+
+        fun labelOf(p: Placed) = if (p.isBoard) "Board" else "Seite ${p.label}"
+        val zettel = ZettelPane(nbId, view, { labelOf(it) }) { chat, m -> side.open(chat); Friends.talk(chat).let { it.editing = null; it.reply = m } }
+
+        /** Page [p] goes to a friend: whom and with which words is asked. */
+        fun friendPage(p: Placed) = placeOf(nbId, title, p.sheetId, labelOf(p), emptyList(), view.pagePicture(p, 640)) { side.draft = FriendsDraft(it, FriendsDraft.Kind.PAGE) }
+
+        /** What is selected goes to a friend as a cutting (the notebook keeps it). */
+        fun friendSelection(sel: NotebookView.Selection) {
+            val p = model?.placed?.firstOrNull { it.sheetId == sel.sheetId } ?: return
+            val at = listOf(sel.bounds.left, sel.bounds.top)
+            view.pictureOfSelection { bmp -> placeOf(nbId, title, p.sheetId, labelOf(p), at, bmp) { view.clearSelection(); side.draft = FriendsDraft(it, FriendsDraft.Kind.CUTTING) } }
+        }
+
+        /** A note for a friend at [x], [y] of page [p]. */
+        fun friendNote(p: Placed, x: Float, y: Float, chat: String = "") {
+            side.draft = FriendsDraft(uniffi.n0te_ffi.FriendPart.Place(notebook = nbId, sheet = p.sheetId, at = listOf(x, y), title = title, label = labelOf(p), picture = ByteArray(0), here = true), FriendsDraft.Kind.NOTE, chat)
+        }
+
+        /** To page [sheet], and the spot asked for lights up (a jump from a conversation). */
+        fun friendJump(sheet: String) {
+            val s = FriendsSpot.next?.takeIf { it.notebook == nbId }
+            FriendsSpot.next = null
+            val id = s?.sheet ?: sheet
+            if (id.isEmpty()) return
+            if (model?.placed?.none { it.sheetId == id } != false) return flash("Die Stelle gibt es nicht mehr")
+            view.showPage(id, animate = false)
+            if (s != null) view.post { view.showSpot(id, android.graphics.RectF(s.x, s.y, s.x + 150f, s.y + 70f)) }
+        }
+
+        /** What the conversation beside this notebook can take from it (FriendsSide.kt). */
+        val friendly = object : FriendsBeside {
+            override val id get() = nbId
+            override val title get() = this@Pane.title
+            override val label get() = view.currentSheet()?.let { labelOf(it) } ?: ""
+            override fun page(done: (uniffi.n0te_ffi.FriendPart.Place?) -> Unit) {
+                val p = view.focusedSheet() ?: return done(null)
+                placeOf(nbId, title, p.sheetId, labelOf(p), emptyList(), view.pagePicture(p, 640), done)
+            }
+            override fun cutting(done: (uniffi.n0te_ffi.FriendPart.Place) -> Unit) {
+                val was = Triple(tool, selectMode, Settings.selectMode)
+                selectMode = "snip"; Settings.set("select_mode", "snip"); tool = NotebookView.Tool.LASSO; applyTools(); tick++
+                flash("Ausschnitt: ein Rechteck aufziehen")
+                // On a phone the panel is all there is to see: away until the cutting is there.
+                val hidden = resources.configuration.screenWidthDp < 560
+                if (hidden) side.close()
+                view.cutFor = { p, r, bmp ->
+                    tool = was.first; selectMode = was.second; Settings.set("select_mode", was.third); applyTools(); tick++
+                    status = null
+                    placeOf(nbId, title, p.sheetId, labelOf(p), listOf(r.left, r.top), bmp) { if (hidden && !side.shown) side.toggle(); done(it) }
+                }
+            }
+            override fun pages(done: (uniffi.n0te_ffi.FriendFile) -> Unit) {
+                uploading = { f -> if (f != null) done(side.host.given(f, "pdf", 0)) }
+                openPicker()
+            }
+            override fun note(chat: String) { view.focusedSheet()?.let { p -> friendNote(p, (p.rect.width() - FriendsLogic.NOTE_W - 14f).coerceAtLeast(0f), 60f, chat) } }
+            override fun canFollow(f: uniffi.n0te_ffi.FriendInfo) = f.online && friendDevice(f, nbId) != null
+            override fun follows(f: uniffi.n0te_ffi.FriendInfo) = following != null && following == friendDevice(f, nbId)
+            override fun follow(f: uniffi.n0te_ffi.FriendInfo) {
+                val d = friendDevice(f, nbId) ?: return
+                if (following == d) { following = null; view.followDevice = null; return }
+                following = d; view.followDevice = d
+                lastViews[d]?.let { view.followTo(it.first, it.second) } ?: flash("${f.name} zeigt die Ansicht gerade nicht")
+            }
         }
 
         /** What the guests menus (GuestMenus.kt) need from this pane. */

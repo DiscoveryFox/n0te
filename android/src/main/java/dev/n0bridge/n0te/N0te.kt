@@ -91,6 +91,7 @@ object N0te {
             PdfService.start(library, "${app.applicationInfo.nativeLibraryDir}/libpdfium.so", listOf("/system/fonts"), PdfTiles)
         }.onFailure { Log.e(TAG, "pdfium unavailable", it) }.getOrNull()
         Updater.start(app)
+        Friends.init(app)
     }
 
     /** Runs [work] on the I/O thread and [done] with its result on the main thread. */
