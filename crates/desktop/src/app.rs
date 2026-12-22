@@ -505,6 +505,12 @@ pub struct Open {
     /// The zoom stays as it is (the zoom chip): the wheel with Ctrl and two fingers only move
     /// the pages. Each pane its own, like the tablet's.
     pub zoom_lock: bool,
+    /// Folded away by a side panel there was no room beside (editor.rs `make_room`): it comes
+    /// back with the room.
+    pub folded: bool,
+    /// The zoom before a side panel made the page smaller, and the one it made: as it was again
+    /// when the panel goes, unless someone zoomed meanwhile.
+    pub squeezed: Option<(f32, f32)>,
 }
 
 /// How long the zoom rests before the text boxes are laid out at its exact size again.
@@ -1100,7 +1106,7 @@ impl App {
             Screen::Notebook(s) => {
                 let i = s.index(key).unwrap_or(0);
                 let old = &mut s.panes[i];
-                pane.sidebar = old.sidebar;
+                pane.sidebar = old.sidebar || old.folded;
                 let same = old.id == id;
                 if same {
                     pane.search = std::mem::take(&mut old.search);
@@ -1165,6 +1171,8 @@ impl App {
             slides: None,
             zoomed_at: None,
             zoom_lock: false,
+            folded: false,
+            squeezed: None,
         })
     }
 
@@ -1470,6 +1478,11 @@ impl App {
                 } else if speaks && before.viewport == c.viewport && self.follow_host.take().is_some() {
                     self.say(tr("Folgen beendet"));
                 }
+                // A side panel came or went, or the room beside it changed: the page moves over.
+                if before.viewport.width != c.viewport.width {
+                    let zoom = if before.viewport.width > 0.0 { before.zoom } else { 0.0 };
+                    crate::editor::make_room(self, key, zoom, false);
+                }
                 self.follow_notes();
                 if speaks {
                     self.send_presence(&id);
@@ -1515,15 +1528,17 @@ impl App {
             Message::Zoom(z) => {
                 if let Some(o) = self.pane_mut() {
                     let c = o.camera;
-                    let (cx, cy) = (c.x + c.viewport.width / c.zoom / 2.0, c.y + c.viewport.height / c.zoom / 2.0);
+                    let (cx, cy) = (c.x + o.pages.middle(&c) / c.zoom, c.y + c.viewport.height / c.zoom / 2.0);
                     let zoom = z.clamp(pages::MIN_ZOOM, pages::MAX_ZOOM);
-                    o.camera = o.pages.clamp(Camera { x: cx - c.viewport.width / zoom / 2.0, y: cy - c.viewport.height / zoom / 2.0, zoom, ..c });
+                    o.camera = o.pages.clamp(Camera { x: cx - o.pages.middle(&c) / zoom, y: cy - c.viewport.height / zoom / 2.0, zoom, ..c });
                 }
             }
             Message::ToggleSidebar => {
                 let Some(o) = self.pane_mut() else { return Task::none() };
                 o.sidebar = !o.sidebar;
-                self.sidebar = o.sidebar;
+                let (key, zoom, shown) = (o.key, o.camera.zoom, o.sidebar);
+                self.sidebar = shown;
+                crate::editor::make_room(self, key, zoom, true);
                 if self.sidebar {
                     return sidebar::reveal_current(self);
                 }
@@ -3310,7 +3325,7 @@ impl App {
         let page = o.pages.pages[i].placed.rect;
         let c = o.camera;
         let (cx, cy) = (page.x0 + (r[0] + r[2]) / 2.0, page.y0 + (r[1] + r[3]) / 2.0);
-        o.camera = o.pages.clamp(Camera { x: cx - c.viewport.width / c.zoom / 2.0, y: cy - c.viewport.height / c.zoom / 2.0, ..c });
+        o.camera = o.pages.clamp(Camera { x: cx - o.pages.middle(&c) / c.zoom, y: cy - c.viewport.height / c.zoom / 2.0, ..c });
         o.pages.flash = Some(pages::Flash { sheet_id: sheet.to_string(), rect: n0te_core::ink::Rect::new(r[0], r[1], r[2], r[3]), at: Instant::now() });
     }
 
@@ -3865,9 +3880,10 @@ impl App {
             return false;
         }
         let c = o.camera;
-        let zoom = (c.viewport.width / (r[2] - r[0])).clamp(pages::MIN_ZOOM, pages::MAX_ZOOM);
+        // (Beside the outline while a side panel is there: Pages::left.)
+        let zoom = ((c.viewport.width - o.pages.left.get()) / (r[2] - r[0])).clamp(pages::MIN_ZOOM, pages::MAX_ZOOM);
         let (cx, cy) = (page.x0 + (r[0] + r[2]) / 2.0, page.y0 + (r[1] + r[3]) / 2.0);
-        o.camera = o.pages.clamp(Camera { x: cx - c.viewport.width / zoom / 2.0, y: cy - c.viewport.height / zoom / 2.0, zoom, ..c });
+        o.camera = o.pages.clamp(Camera { x: cx - o.pages.middle(&c) / zoom, y: cy - c.viewport.height / zoom / 2.0, zoom, ..c });
         true
     }
 
