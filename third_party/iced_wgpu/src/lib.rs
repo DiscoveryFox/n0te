@@ -935,6 +935,11 @@ impl renderer::Headless for Renderer {
             .await
             .ok()?;
 
+        // n0te: as the window does (see `window::compositor`): never WARP.
+        if window::compositor::is_warp(&adapter) {
+            return None;
+        }
+
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("iced_wgpu [headless]"),
