@@ -65,7 +65,7 @@ object SettingsModel {
         "web_sources" to { Settings.webSources }, "web_cards" to { Settings.webCards }, "web_mark_snap" to { Settings.webMarkSnap },
         "web_mark_keep" to { Settings.webMarkKeep }, "video_ink_time" to { Settings.videoInkTime }, "video_pause_writing" to { Settings.videoPauseWriting },
         "web_sync_marks" to { Settings.webSyncMarks }, "web_sync_history" to { Settings.webSyncHistory }, "web_lookup" to { Settings.webLookup },
-        "update_pre" to { Updater.prerelease },
+        "update_pre" to { Updater.prerelease }, "left_handed" to { Settings.leftHanded },
     )
 
     /** The pref key a setting is kept under (the paper's spacing has one per kind of paper). */
@@ -92,6 +92,8 @@ object SettingsModel {
             "spacing" -> num(Settings.spacingFor(Settings.defaultPaper))
             "handle_hold_ms" -> Settings.handleHoldMs.toInt().toString()
             "video_back" -> Settings.videoBack.toInt().toString()
+            "bars_scope" -> Settings.barsScope
+            "gesture_two", "gesture_three", "gesture_pen" -> Settings.gesture(key)
             "pen_button" -> Settings.penButton
             "pen_button2" -> Settings.penButton2
             "pen_eraser_end" -> Settings.penEraserEnd
@@ -127,6 +129,7 @@ object SettingsModel {
             when (key) {
                 "update_pre" -> Settings.set("update_pre", if (on) "1" else "0")
                 "share_view" -> SyncHub.setShareView(on)
+                "left_handed" -> Settings.setLeftHanded(on)
                 else -> Settings.set(key, on)
             }
             when (key) {
@@ -147,6 +150,7 @@ object SettingsModel {
             "display_name" -> { Settings.set("display_name", raw.trim()); PersonName.apply() }
             "update_repo", "update_token" -> Settings.set(key, raw.trim())
             "pen_id" -> PenNow.rename(raw)
+            "bars_scope" -> Together.setTopic("bars", raw == "all")
             // An undone design change (Zuletzt geändert): the design again, drawn anew.
             "theme" -> { Settings.set("theme", raw); Ui.theme = Themes.byId(raw); return true }
             else -> Settings.set(key, raw)
@@ -161,6 +165,7 @@ object SettingsModel {
         when (key) {
             "plain_first" -> Ui.plainFirst = Settings.plainFirst
             "share_view" -> SyncHub.setShareView(Settings.shareView)
+            "bars_scope" -> Together.setTopic("bars", false)
             "web_block_ads", "web_block_cookies" -> WebBlock.configure(ctx)
             "web_sources" -> uniffi.n0te_ffi.webSourcesShown(Settings.webSources)
             "web_sync_marks", "web_sync_history" -> Browser.changed()

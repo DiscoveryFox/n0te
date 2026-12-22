@@ -1015,7 +1015,7 @@ impl App {
         let strip = s.web.as_ref().and_then(|w| w.strip_area());
         // pkg G: Weitermachen's and the pair's chips.
         let chips = crate::together::rects(self, self.window);
-        for hole in shown.chain(toast).chain(chips).chain(s.panes.iter().filter_map(crate::slides::floating)).chain(typing).chain(strip) {
+        for hole in shown.chain(toast).chain(chips).chain(crate::bar::hole(self)).chain(s.panes.iter().filter_map(crate::slides::floating)).chain(typing).chain(strip) {
             areas = areas.into_iter().flat_map(|a| extras::subtract(a, hole)).collect();
         }
         areas
@@ -1026,6 +1026,11 @@ impl App {
     /// back too: the palette is one tap away in the bar).
     pub(crate) fn pencil_tap(&mut self, action: crate::ios::PencilAction) -> Task<Message> {
         use crate::ios::PencilAction;
+        // "Mit dem Stift doppelt tippen" set to something of its own (else the system's setting).
+        if self.settings.gesture_pen != "last" {
+            let what = self.settings.gesture_pen.clone();
+            return self.gesture_action(&what);
+        }
         let t = &self.tablet;
         let to = match action {
             PencilAction::Eraser if t.tool != Tool::Eraser => Tool::Eraser,
@@ -1567,6 +1572,9 @@ impl App {
         match e.phase {
             Phase::Down => {
                 let Some(s) = e.last() else { return Task::none() };
+                self.bar_pen(true, Point::new(s.x, s.y));
+                self.pen_tapped_twice(true, u64::from(s.t_ms), Point::new(s.x, s.y));
+                self.note_first_tap(self.tablet.undo.len(), u64::from(s.t_ms));
                 self.tablet.down = Some((Point::new(s.x, s.y), s.t_ms, s.t_ms));
                 // pkg2 V: the stroke remembers the video's time; the video may pause.
                 let video = crate::video::pen_down(self, Point::new(s.x, s.y));
@@ -1575,6 +1583,9 @@ impl App {
             Phase::Move => {
                 for s in &e.samples {
                     self.pen_move(*s);
+                }
+                if let Some(s) = e.last() {
+                    self.bar_pen(true, Point::new(s.x, s.y));
                 }
                 self.send_live(false);
             }
@@ -1585,6 +1596,18 @@ impl App {
                 let tap = self.tablet.down.take().is_some_and(|(_, t0, far)| far == t0 && e.last().is_none_or(|s| s.t_ms.wrapping_sub(t0) < 400));
                 let pointing = self.tablet.laser.is_some();
                 let task = self.pen_up(tap);
+                if let Some(s) = e.last() {
+                    self.bar_pen(false, Point::new(s.x, s.y));
+                    // Tapped twice on one spot: its two dots go, the gesture runs.
+                    if self.pen_tapped_twice(false, u64::from(s.t_ms), Point::new(s.x, s.y)) {
+                        while self.tablet.undo.len() > self.undo_before_taps() {
+                            self.tablet_undo(true);
+                        }
+                        self.tablet.selection = None;
+                        let what = self.settings.gesture_pen.clone();
+                        return Task::batch([task, self.gesture_action(&what)]);
+                    }
+                }
                 crate::video::pen_up(self);
                 // "Solange der Stift da ist" with a mouse or a finger (nothing hovers): a lift lets go.
                 if pointing && !e.real && self.settings.laser.trail == n0te_core::laser::Trail::Hover {
@@ -2711,6 +2734,11 @@ fn chrono_stamp() -> String {
     let m = if mp < 10 { mp + 3 } else { mp - 9 };
     let y = yoe + era * 400 + i64::from(m <= 2);
     format!("{y:04}-{m:02}-{d:02} {:02}-{:02}-{:02}", rest / 3600, rest % 3600 / 60, rest % 60)
+}
+
+/// Today as "2026-12-22" (UTC, as [`chrono_stamp`]).
+pub(crate) fn today() -> String {
+    chrono_stamp().chars().take(10).collect()
 }
 
 /// Where the selection's turning knob is (sheet points): above the middle of its frame.

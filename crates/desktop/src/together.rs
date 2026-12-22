@@ -345,9 +345,9 @@ fn poll(page: bool) -> Polled {
 }
 
 /// The settings file's own keys handed over beside the index's rows (the same as the tablet's):
-/// the bar, the bar editor's bars and its "Gilt für", core `together::more_keys`.
+/// the bar editor's bars and its "Gilt für", core `together::more_keys`.
 fn file_keys() -> impl Iterator<Item = &'static str> {
-    [tg::BAR_KEY, tg::BARS_KEY, tg::BARS_SCOPE].into_iter().chain(tg::more_keys())
+    [tg::BARS_KEY, tg::BARS_SCOPE].into_iter().chain(tg::more_keys())
 }
 
 /// The settings of the shared topics as this app has them (core `together::Mine`).
@@ -369,6 +369,7 @@ pub fn mine(app: &mut App) -> Mine {
             values.insert(k.into(), v.to_string());
         }
     }
+    values.insert(tg::BARS_KEY.into(), app.settings.bars.shared());
     values.insert("new_size".into(), format!("{}x{}", app.settings.new_w, app.settings.new_h));
     // A tile order never changed has no line: the standard one.
     values.entry("hold_tiles".into()).or_default();
@@ -407,10 +408,18 @@ fn apply(app: &mut App, a: &Apply) -> Task<Message> {
             if let Some((w, h)) = v.split_once('x') {
                 lines += &format!("new_w={w}\nnew_h={h}\n");
             }
+        } else if k == tg::BARS_KEY {
+            // (The bar in use stays; an open editor goes on with the new ones.)
+            if let Some(b) = app.settings.bars.taken(v) {
+                lines += &format!("{k}={}\n", b.json());
+                app.bar_edit.reloaded();
+                app.bar.fold = None;
+            }
         } else if file_keys().any(|f| f == k) {
             lines += &format!("{k}={v}\n");
         }
     }
+    let bars = lines.contains(&format!("{}=", tg::BARS_KEY));
     if !lines.is_empty() {
         app.settings = crate::settings::Settings::parse(&(app.settings.text() + &lines));
         if app.persist_settings {
@@ -420,6 +429,10 @@ fn apply(app: &mut App, a: &Apply) -> Task<Message> {
             let ads = app.settings.web_block_ads;
             tasks.push(app.handle(Message::SettingsUi(crate::settings_ui::Msg::WebBlockAds(ads))));
         }
+    }
+    // A tool that is in no bar any more isn't the one in use either.
+    if bars && !app.bar_edit.open {
+        tasks.push(crate::bar::settle_tool(app));
     }
     for (k, v) in &a.values {
         if let Some(e) = n0te_core::settings_index::entry(k)
@@ -544,6 +557,13 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         }
         Msg::Dismiss => app.together.offer.dismiss(),
         Msg::Topic(id, same) => {
+            // The bar editor's own switch is this topic.
+            if id == Topic::Bars.id() {
+                app.settings.bars_scope = if same { "all" } else { "device" }.into();
+                if app.persist_settings {
+                    app.settings.save();
+                }
+            }
             if Topic::SHOWN.into_iter().any(|t| t.id() == id && topic_same(app, t) == same) {
                 return Task::none();
             }
