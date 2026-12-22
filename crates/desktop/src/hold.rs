@@ -800,7 +800,7 @@ pub fn try_layer(app: &App) -> Option<Element<'_, Message>> {
     let shown = hold::shown(&tiles, &s);
     let page = Some(trf("Seite {}", &[&2]));
     let el: Element<'_, Message> = if app.hold.more {
-        more_menu(hold::more(&tiles, &s), page, false)
+        more_menu(hold::more(&tiles, &s), page, false, None)
     } else {
         match style {
             Style::Card => card(app, &shown, false, page, false, !hold::more(&tiles, &s).is_empty()),

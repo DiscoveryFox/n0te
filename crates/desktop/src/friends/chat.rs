@@ -923,7 +923,11 @@ fn foot<'a>(app: &'a App, chat: &'a str, width: f32) -> Element<'a, Message> {
     }
     let ink_open = d.is_some_and(|d| d.ink.is_some());
     let edits = d.is_some_and(|d| d.edit.is_some());
-    let mut r = row![container(editor(d.map_or_else(blank, |d| &d.text), chat.to_string())).width(Length::Fill)].align_y(Alignment::End);
+    let written: &'a Content = match d {
+        Some(d) => &d.text,
+        None => blank(),
+    };
+    let mut r = row![container(editor(written, chat.to_string())).width(Length::Fill)].align_y(Alignment::End);
     if !edits {
         let pen = button(container(ui::glyph(Glyph::Pen, if ink_open { p().chrome } else { p().text }, 19.0)).center(38)).padding(0).width(38).height(38).on_press(cm(Msg::Ink(chat.into(), !ink_open))).style(move |_, st| button::Style {
             background: if ink_open { Some(p().text.into()) } else { matches!(st, button::Status::Hovered | button::Status::Pressed).then(|| alpha(p().text, 0.08).into()) },

@@ -12,7 +12,7 @@ use n0te_core::ink::Rect;
 use n0te_core::layout::Placed;
 use n0te_core::store::Library;
 
-use super::look::{self, Mark, small, strong};
+use super::look::{self, Mark, small};
 use super::{Msg as F, call, chat, fm, id};
 use crate::app::{App, Message, Screen};
 use crate::friends_api as api;
