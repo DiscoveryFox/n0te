@@ -48,6 +48,7 @@ pub mod search;
 pub mod settings;
 pub mod settings_ui;
 pub mod shared_page;
+pub mod share_map;
 pub mod shelf;
 pub mod slides;
 pub mod snip;

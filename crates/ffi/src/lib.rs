@@ -33,6 +33,8 @@ mod menus;
 mod panes;
 mod reader;
 mod present;
+// 1.0: "Seiten teilen" as a map.
+mod page_map;
 mod search;
 mod snap;
 mod tape;

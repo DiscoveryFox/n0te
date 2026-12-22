@@ -1014,9 +1014,8 @@ impl App {
             }
             Msg::PickPages => {
                 self.chrome.menu = None;
-                let task = self.handle(Message::ShowExport(true));
-                self.export_mode = ExportWhat::Picked;
-                return task;
+                // 1.0: the notebook as a map to pick from (share_map.rs).
+                return self.on_share_map(crate::share_map::Msg::Open);
             }
             Msg::ColorDrag(c, at) => {
                 self.chrome.menu = None;

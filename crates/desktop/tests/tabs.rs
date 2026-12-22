@@ -290,10 +290,11 @@ fn a_file_field_gets_the_notebooks_pages_as_a_pdf() {
     h.events(&[]);
     assert!(pane_of(&h).t.file.as_ref().is_some_and(|a| a.accept.contains("pdf")), "{:?}", pane_of(&h).t.file);
     assert!(h.bounds_of(pane::id("upload-pdf")).is_some());
-    // "Aus n0te: Seiten als PDF": the export dialog, the whole notebook, into the field.
+    // "Aus n0te: Seiten als PDF": the page picker (the map, 1.0), all pages, into the field.
     click_on(&mut h, pane::id("upload-pdf"));
-    assert!(h.app.export.is_some(), "the page picker");
-    h.message(Message::Export(n0te_desktop::app::ExportWhat::All));
+    assert!(h.app.share_map.as_ref().is_some_and(|p| p.upload), "the page picker");
+    h.message(Message::ShareMap(n0te_desktop::share_map::Msg::Preset(n0te_desktop::share_map::Preset::All)));
+    h.message(Message::ShareMap(n0te_desktop::share_map::Msg::Share));
     let title = n0te_core::webfiles::upload_name(&split_of(&h).panes[0].nb.title(), "pdf");
     assert!(page_of(&h).wait_until(WAIT, |s| s.title.starts_with(&format!("got:{title}:%PDF-"))), "{:?}", page_of(&h).title());
     assert!(pane_of(&h).t.file.is_none());

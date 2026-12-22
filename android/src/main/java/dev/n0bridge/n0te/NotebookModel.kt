@@ -1277,6 +1277,13 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
         N0te.background({ nb.outline(true) }) { r -> r.getOrNull()?.let(then) }
     }
 
+    /** "Seiten teilen" (1.0): exports [sheetIds] exactly in that order to [file], with [videos] as the dialog says. */
+    fun exportListed(sheetIds: List<String>, file: java.io.File, videos: uniffi.n0te_ffi.FfiVideoExport?, then: (Result<Int>) -> Unit) {
+        val svc = N0te.pdf ?: return then(Result.failure(IllegalStateException("PDF nicht verfügbar")))
+        flush()
+        N0te.background({ nb.exportListedToFile(svc, sheetIds, file.absolutePath, videos).toInt() }, then)
+    }
+
     /** Exports [sheetIds] (null: all) to [file]; [sidesAtEnd]: side pages after all main pages, else right after theirs. */
     fun exportPdf(sheetIds: List<String>?, file: java.io.File, sidesAtEnd: Boolean, videos: uniffi.n0te_ffi.FfiVideoExport? = null, then: (Result<Int>) -> Unit) {
         val svc = N0te.pdf ?: return then(Result.failure(IllegalStateException("PDF nicht verfügbar")))

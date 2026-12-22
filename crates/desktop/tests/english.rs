@@ -170,6 +170,12 @@ fn the_demo_notebook_speaks_english() {
     assert_shows(&mut h, &["Export PDF", "As PDF", "Whole notebook", "This page", "Selection", "Right after their page", "Export", "Cancel"]);
     assert_hidden(&mut h, &["Ganzes Notizbuch", "Exportieren"]);
     h.message(Message::ShowExport(false));
+    // "Seiten teilen" as a map (1.0).
+    h.message(Message::ShareMap(n0te_desktop::share_map::Msg::Open));
+    h.frame();
+    assert_shows(&mut h, &["Share pages", "Everything", "Main pages only", "The PDF", "By their page", "At the end", "Side pages"]);
+    assert_hidden(&mut h, &["Seiten teilen", "Nur Hauptseiten", "So wird das PDF", "Bei ihrer Seite"]);
+    h.message(Message::ShareMap(n0te_desktop::share_map::Msg::Close));
     // Back to the library, which now knows it was opened.
     h.message(Message::Back);
     h.frame();

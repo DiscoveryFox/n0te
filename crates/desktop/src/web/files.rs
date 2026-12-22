@@ -332,9 +332,9 @@ impl App {
                 return Task::perform(crate::dialogs::off_thread(move || crate::dialogs::pick_files(tr("Datei für die Webseite"), &[], multiple)), |v| fm(Msg::Upload(Some(v).filter(|v| !v.is_empty()))));
             }
             Msg::UploadPdf => {
-                // The export dialog (the page picker with its preview), its PDF for the page.
+                // The page picker ("Seiten teilen" as a map, share_map.rs), its PDF for the page.
                 self.browse.files.upload = true;
-                return Task::batch([self.handle(Message::ShowExport(true)), self.handle(Message::ExportMode(crate::app::ExportWhat::Picked))]);
+                return self.on_share_map(crate::share_map::Msg::Open);
             }
             Msg::UploadPng => {
                 let r = match self.page_png() {

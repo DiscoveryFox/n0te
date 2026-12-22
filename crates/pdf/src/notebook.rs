@@ -197,6 +197,7 @@ pub fn export_sheets_with_links(
             }
         }
     }
+    let order_by = order;
     let order = nb.sheet_order_by(order);
     let ids: Vec<String> = match selected {
         None => order,
@@ -205,7 +206,13 @@ pub fn export_sheets_with_links(
                 return Err(Error::Invalid(format!("no sheet {missing} in this notebook")));
             }
             let want: HashSet<&str> = sel.iter().map(String::as_str).collect();
-            order.into_iter().filter(|id| want.contains(id.as_str())).collect()
+            if order_by == ExportOrder::AsListed {
+                // As listed (dragged by hand in "Seiten teilen"), each once.
+                let mut seen: HashSet<&str> = HashSet::new();
+                sel.iter().filter(|id| seen.insert(id.as_str())).cloned().collect()
+            } else {
+                order.into_iter().filter(|id| want.contains(id.as_str())).collect()
+            }
         }
     };
     let mut out = Vec::with_capacity(ids.len());
@@ -457,5 +464,11 @@ mod tests {
         let some: Vec<String> = nb.sheet_order().into_iter().filter(|id| *id != board).collect();
         let picked = export_sheets_with_images(&nb, Some(&some), ExportOrder::SidesAtEnd, ink, |_| None).unwrap();
         assert_eq!(which(&picked), ["p0", "p2", "s300", "s301", "s302", "s310"]);
+        // Dragged into an order of its own ("Seiten teilen"): exactly that, each page once.
+        let mut hand = some.clone();
+        hand.reverse();
+        hand.push(hand[0].clone());
+        let listed = export_sheets_with_images(&nb, Some(&hand), ExportOrder::AsListed, ink, |_| None).unwrap();
+        assert_eq!(which(&listed), ["p2", "s310", "s302", "s301", "p0", "s300"]);
     }
 }

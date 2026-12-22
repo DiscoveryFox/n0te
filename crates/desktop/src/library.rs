@@ -1437,47 +1437,6 @@ pub fn pdf_panel<'a>(pdfs: &'a [(PathBuf, SystemTime)], title: &'a str) -> Eleme
     container(list).padding(18).width(Length::Fill).max_width(900).style(theme::panel).into()
 }
 
-/// A page on the export's map: its picture in its shape with its number in the corner, framed in
-/// the accent when picked. A board, or a page in a folded group (not laid out, no picture): its
-/// shape and number, filled in the accent when picked.
-fn map_tile<'a>(o: &'a Open, node: &str, spec: &n0te_core::notebook::SheetSpec, label: String, on: bool, small: bool) -> Element<'a, Message> {
-    let k = if small { 0.8 } else { 1.0 };
-    let laid = if spec.is_board() { None } else { o.pages.pages.iter().position(|p| p.placed.node == node) };
-    if let Some(i) = laid {
-        let w = (if spec.width > spec.height { 74.0 } else { 52.0 }) * k;
-        let corner = container(text(label).font(theme::MONO).size(9).color(if on { theme::p().on_accent } else { Color::from_rgb8(0x55, 0x55, 0x5C) }))
-            .padding([1, 3])
-            .style(move |_: &Theme| container::Style {
-                background: Some((if on { theme::p().accent } else { Color { a: 0.85, ..Color::WHITE } }).into()),
-                border: Border { radius: 3.0.into(), ..Default::default() },
-                ..Default::default()
-            });
-        let face = stack![crate::pages::thumb(&o.pages, i, w, on), container(corner).align_bottom(Length::Fill).align_left(Length::Fill).padding(2)];
-        return button(face)
-            .padding(0)
-            .on_press(Message::TogglePick(node.to_string()))
-            .style(|_: &Theme, status| button::Style {
-                // Hovered: a veil over the picture, so the tile answers the pointer.
-                background: matches!(status, button::Status::Hovered).then(|| theme::alpha(theme::p().accent, 0.12).into()),
-                ..Default::default()
-            })
-            .into();
-    }
-    let (w, h) = if spec.is_board() { (84.0, 58.0) } else if spec.width > spec.height { (74.0, 52.0) } else { (52.0, 74.0) };
-    let words = text(label).font(theme::MONO).size(10).color(if on { theme::p().on_accent } else { Color::from_rgb8(0x55, 0x55, 0x5C) });
-    button(container(words).center(Length::Fill))
-        .padding(0)
-        .width(w * k)
-        .height(h * k)
-        .on_press(Message::TogglePick(node.to_string()))
-        .style(move |_: &Theme, status| button::Style {
-            background: Some((if on { theme::p().accent } else if matches!(status, button::Status::Hovered) { theme::alpha(theme::p().paper, 0.85) } else { theme::p().paper }).into()),
-            border: Border { color: if on { theme::p().accent } else { theme::p().border }, width: 1.0, radius: 4.0.into() },
-            ..Default::default()
-        })
-        .into()
-}
-
 /// Every page of the notebook as laid out with all groups open (numbers as in the outline):
 /// for picking pages to export, which may lie in folded groups.
 pub fn every_page(o: &crate::app::Open) -> Vec<n0te_core::layout::Placed> {
@@ -1502,38 +1461,12 @@ pub fn export_dialog<'a>(o: &'a Open, picked: &'a HashSet<String>, mode: ExportW
         row![
             tile(ExportWhat::All, tr("Ganzes Notizbuch"), trf("{} Seiten mit Seitenblättern", &[&o.pages.total_pages])),
             tile(ExportWhat::Current, tr("Diese Seite"), trf("Seite {} und ihre Seitenblätter", &[&current])),
-            tile(ExportWhat::Picked, tr("Auswahl"), if picked.is_empty() { tr("Seiten unten antippen").to_string() } else if picked.len() == 1 { trf("{} Seite gewählt", &[&picked.len()]) } else { trf("{} Seiten gewählt", &[&picked.len()]) }),
+            // 1.0: picked on the map of the notebook (share_map.rs).
+            tile(ExportWhat::Picked, tr("Auswahl"), tr("Auf der Karte wählen").to_string()),
         ]
         .spacing(10)
         .into(),
     ];
-    if mode == ExportWhat::Picked {
-        // The notebook as it lies (Android's page map): each page with its side pages left and
-        // right, boards wide, groups as a line — also the pages in folded groups; a click picks.
-        let mut map = column![].spacing(6).align_x(Alignment::Center);
-        let mut number = 0;
-        for r in o.nb.outline(true) {
-            match r {
-                n0te_core::notebook::OutlineRow::Group { title, depth, .. } => {
-                    map = map.push(container(text(title).size(12).color(theme::p().muted).wrapping(text::Wrapping::None)).padding(Padding { top: 8.0, left: 4.0 + depth as f32 * 14.0, ..Padding::ZERO }).width(Length::Fill));
-                }
-                n0te_core::notebook::OutlineRow::Sheet { node, spec, left, right, .. } => {
-                    number += 1;
-                    let mut line = row![].spacing(6).align_y(Alignment::Center);
-                    for (i, side) in left.iter().enumerate().rev() {
-                        line = line.push(map_tile(o, &side.node, &side.spec, format!("L{}", i + 1), picked.contains(&side.node), true));
-                    }
-                    line = line.push(map_tile(o, &node, &spec, format!("{number:02}"), picked.contains(&node), false));
-                    for (i, side) in right.iter().enumerate() {
-                        line = line.push(map_tile(o, &side.node, &side.spec, format!("R{}", i + 1), picked.contains(&side.node), true));
-                    }
-                    map = map.push(line);
-                }
-            }
-        }
-        parts.push(theme::caption(tr("Seiten, wie sie liegen (L/R: Seitenblätter, einzeln wählbar)")).into());
-        parts.push(scrollable(container(map).padding([4, 8]).center_x(Length::Fill)).style(theme::scroll_dark).height(Length::Fixed(260.0)).into());
-    }
     parts.push(
         row![
             text(tr("Seitenblätter")).size(13).color(theme::p().muted).width(Length::Fill),

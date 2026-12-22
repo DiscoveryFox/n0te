@@ -139,6 +139,16 @@ pub fn export_list(nb: &Notebook, selected: Option<&[String]>, order: ExportOrde
     let all = nb.sheet_order_by(order);
     match selected {
         None => all,
+        // As listed (each once, only the notebook's own).
+        Some(sel) if order == ExportOrder::AsListed => {
+            let mut out: Vec<String> = Vec::with_capacity(sel.len());
+            for id in sel {
+                if all.contains(id) && !out.contains(id) {
+                    out.push(id.clone());
+                }
+            }
+            out
+        }
         Some(sel) => all.into_iter().filter(|id| sel.contains(id)).collect(),
     }
 }
@@ -250,7 +260,10 @@ mod tests {
         let (_, right) = nb.add_side_sheet(&a, Side::Right, 0, &SheetSpec::a4(Background::Blank)).unwrap();
         assert_eq!(export_list(&nb, None, ExportOrder::Inline), vec![sa.clone(), right.clone(), sb.clone()]);
         assert_eq!(export_list(&nb, None, ExportOrder::SidesAtEnd), vec![sa.clone(), sb.clone(), right.clone()]);
-        assert_eq!(export_list(&nb, Some(&[right.clone(), sa.clone()]), ExportOrder::Inline), vec![sa, right], "the picked ones in the PDF's order");
+        assert_eq!(export_list(&nb, Some(&[right.clone(), sa.clone()]), ExportOrder::Inline), vec![sa.clone(), right.clone()], "the picked ones in the PDF's order");
+        // As listed (dragged by hand): that order, each once, nothing foreign; none listed: as inline.
+        assert_eq!(export_list(&nb, Some(&[right.clone(), sb.clone(), right.clone(), "x".into(), sa.clone()]), ExportOrder::AsListed), vec![right.clone(), sb.clone(), sa.clone()]);
+        assert_eq!(export_list(&nb, None, ExportOrder::AsListed), vec![sa, right, sb]);
     }
 
     #[test]
