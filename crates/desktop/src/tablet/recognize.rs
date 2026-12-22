@@ -317,8 +317,12 @@ mod tests {
         let again = prepare(&sheet).expect("one line left");
         assert_eq!(again.fresh.len(), 1);
         assert!(again.drop.is_empty());
-        // Without a recognizer (Linux) nothing is read, nothing breaks.
+        // What is read is the line left (Windows reads even these zigzags as something);
+        // without a recognizer (Linux) nothing is read, nothing breaks.
+        let left = again.fresh[0].0.clone();
         let (put, drop) = read(again);
-        assert!(put.is_empty() && drop.is_empty());
+        assert!(drop.is_empty());
+        assert!(put.len() <= usize::from(available()), "{}", put.len());
+        assert!(put.iter().all(|l| l.key == left && !l.text.is_empty() && !l.strokes.is_empty()), "only the line not read yet");
     }
 }
