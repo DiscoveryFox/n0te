@@ -36,6 +36,8 @@ mod present;
 // 1.0: "Seiten teilen" as a map.
 mod page_map;
 mod search;
+// 1.0 Einstellungen (pkg E): index, search, log, releases, pen display.
+mod settings;
 mod snap;
 mod tape;
 mod toolbar;

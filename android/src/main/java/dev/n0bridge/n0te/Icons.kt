@@ -16,7 +16,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** Line icons drawn on a 24-unit grid (thin, even strokes: the Nothing look). */
-enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE, SWAP, SET_SQUARE, PROTRACTOR, COMPASS, FORWARD, RELOAD, CAMERA, GLOBE, LINK, CROP, TAPE, SYNCED, UNSYNCED, FAVORITE, PICTURE, NEW_FOLDER, CAST, WEB_PAGE, PRIVATE, BOOK, SPEAKER, TRANSLATE, PLAY, PAUSE, VIDEO, CLOCK, MORE, FORMULA, TO_TEXT, STRAIGHTEN, LINE, RECT_SELECT, PAGE_ADD, PERSON, SHIELD, QR, EYE, DROP }
+enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE, SWAP, SET_SQUARE, PROTRACTOR, COMPASS, FORWARD, RELOAD, CAMERA, GLOBE, LINK, CROP, TAPE, SYNCED, UNSYNCED, FAVORITE, PICTURE, NEW_FOLDER, CAST, WEB_PAGE, PRIVATE, BOOK, SPEAKER, TRANSLATE, PLAY, PAUSE, VIDEO, CLOCK, MORE, FORMULA, TO_TEXT, STRAIGHTEN, LINE, RECT_SELECT, PAGE_ADD, PERSON, SHIELD, QR, EYE, DROP,
+    // 1.0 Einstellungen (core glyphs.rs draws the same): the areas, the counter's minus, a field's ⌄.
+    CLOUD, PALETTE, TOOLBAR, WAND, INFO, MINUS, CHEVRON_DOWN }
 
 @Composable
 fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
@@ -235,6 +237,17 @@ fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
                 moveTo(12f * k, 3.5f * k); cubicTo(12f * k, 3.5f * k, 5.5f * k, 10.5f * k, 5.5f * k, 14.5f * k); cubicTo(5.5f * k, 18.1f * k, 8.4f * k, 20.5f * k, 12f * k, 20.5f * k)
                 cubicTo(15.6f * k, 20.5f * k, 18.5f * k, 18.1f * k, 18.5f * k, 14.5f * k); cubicTo(18.5f * k, 10.5f * k, 12f * k, 3.5f * k, 12f * k, 3.5f * k); close()
             }, tint, style = st)
+            // 1.0 Einstellungen: the areas' icons, minus, the field's chevron.
+            Glyph.CLOUD -> svgPath("M7 18.5H17.5A4 4 0 0 0 17.9 10.5A6 6 0 0 0 6.3 9.6A4.5 4.5 0 0 0 7 18.5Z", k, tint, st)
+            Glyph.PALETTE -> {
+                svgPath("M12 3.5A8.5 8.5 0 1 0 12 20.5C13.5 20.5 14 19.5 14 18.5C14 17.5 13.2 16.9 13.2 15.9C13.2 14.8 14.1 14 15.2 14H17.5C19.7 14 21 12.4 21 10.2C21 6.6 17 3.5 12 3.5Z", k, tint, st)
+                for ((x, y) in listOf(7.8f to 10.5f, 11f to 7.3f, 15.3f to 8f, 7.6f to 14.8f)) drawCircle(tint, 1.2f * k, Offset(x * k, y * k))
+            }
+            Glyph.TOOLBAR -> { line(3f, 8.5f, 21f, 8.5f, 21f, 15.5f, 3f, 15.5f, 3f, 8.5f); for (x in listOf(8f, 12f, 16f)) drawCircle(tint, 1.1f * k, Offset(x * k, 12f * k)) }
+            Glyph.WAND -> { line(5f, 19f, 15f, 9f); line(13f, 7f, 17f, 11f); line(17f, 3f, 17f, 7f); line(15f, 5f, 19f, 5f); line(20f, 11f, 20f, 14f); line(18.5f, 12.5f, 21.5f, 12.5f) }
+            Glyph.INFO -> { drawCircle(tint, 8.5f * k, Offset(12f * k, 12f * k), style = st); line(12f, 11f, 12f, 16.5f); drawCircle(tint, 1.1f * k, Offset(12f * k, 7.8f * k)) }
+            Glyph.MINUS -> line(5f, 12f, 19f, 12f)
+            Glyph.CHEVRON_DOWN -> line(6f, 9f, 12f, 15f, 18f, 9f)
         }
     }
 }
@@ -244,5 +257,12 @@ private fun DrawScope.arcBack(k: Float, tint: Color, st: Stroke, flip: Boolean) 
         if (!flip) { moveTo(5f * k, 10f * k); cubicTo(11f * k, 10f * k, 19f * k, 10f * k, 19f * k, 15f * k); cubicTo(19f * k, 18f * k, 16f * k, 19f * k, 13f * k, 19f * k) }
         else { moveTo(19f * k, 10f * k); cubicTo(13f * k, 10f * k, 5f * k, 10f * k, 5f * k, 15f * k); cubicTo(5f * k, 18f * k, 8f * k, 19f * k, 11f * k, 19f * k) }
     }
+    drawPath(path, tint, style = st)
+}
+
+/** An SVG path (24-unit glyph space, as core glyphs.rs gives it) stroked like the other glyphs. */
+private fun DrawScope.svgPath(d: String, k: Float, tint: Color, st: Stroke) {
+    val path = androidx.compose.ui.graphics.vector.PathParser().parsePathString(d).toPath()
+    path.transform(androidx.compose.ui.graphics.Matrix().apply { scale(k, k) })
     drawPath(path, tint, style = st)
 }

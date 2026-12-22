@@ -109,28 +109,28 @@ private fun whenText(t: Long): String = if (t == 0L) "noch nie" else java.text.S
 
 @Composable
 private fun CloudCard(title: String, sub: String? = null, content: @Composable () -> Unit) {
-    Column(Modifier.widthIn(max = 820.dp).fillMaxWidth()) {
-        Caption(title, Modifier.padding(start = 4.dp, bottom = 4.dp))
-        if (sub != null) Text(sub, color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
-        Column(Modifier.fillMaxWidth().group().padding(vertical = 8.dp)) { content() }
+    // 1.0: a settings card (SettingRows.kt): its caption, the box; the sentence under the caption.
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        CardTitle(title, Modifier.padding(start = 4.dp))
+        if (sub != null) Text(sub, color = Ui.Muted, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(start = 4.dp))
+        Column(Modifier.fillMaxWidth().settingsBox().padding(vertical = 4.dp)) { content() }
     }
 }
 
+/** A switch row; what it does shows on the right when its name is tapped (under it when narrow). */
 @Composable
 private fun Toggle(title: String, sub: String?, value: Boolean, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().clickable { Diag.log("ui", "Schalter „$title“ → ${!value}"); onClick() }.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            Text(title, color = Ui.Chalk, fontSize = 15.sp)
-            if (sub != null) Text(sub, color = Ui.Muted, fontSize = 12.sp)
-        }
-        Switch(value)
-    }
+    val toggle = { Diag.log("ui", "Schalter „$title“ → ${!value}"); onClick() }
+    val picked = SettingsPick.key == "adhoc:$title"
+    SettingRow(title, picked, onPick = if (sub == null) toggle else ({ SettingsPick.pick(title, sub) })) { RowSwitch(value) { toggle() } }
+    if (picked && SettingsPick.inline && sub != null) Column(Modifier.fillMaxWidth().background(Rows.picked).padding(start = Rows.SIDE, end = Rows.SIDE, bottom = 16.dp)) { WhyBody(title, sub) }
 }
 
+/** A choice of a few as a selection row (1.0: the field at the right line). */
 @Composable
-private fun Choices(items: List<Triple<String, Boolean, () -> Unit>>) {
-    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items.forEach { (label, on, click) -> Btn(label, if (on) BtnKind.SELECTED else BtnKind.SECONDARY, onClick = click) }
+private fun ChoiceRow(title: String, items: List<Triple<String, Boolean, () -> Unit>>) {
+    SettingRow(title) {
+        RowSelect(items.map { it.first to it.first }, items.firstOrNull { it.second }?.first ?: "") { label -> items.firstOrNull { it.first == label }?.third?.invoke() }
     }
 }
 
@@ -251,11 +251,9 @@ private fun Account(activity: Activity, a: JSONObject) {
         Toggle("Backups", "Stände zum Zurückholen: nach einem verlorenen Gerät oder einem Update, das etwas kaputt gemacht hat", backup) { set("backup", !backup) }
         if (backup) {
             val every = a.optLong("every_h", 24)
-            Caption("Wie oft", Modifier.padding(start = 16.dp, top = 6.dp))
-            Choices(listOf(1L to "Stündlich", 6L to "Alle 6 Stunden", 24L to "Täglich", 168L to "Wöchentlich").map { (h, l) -> Triple(l, every == h) { CloudUi.run(listOf("set", id, "every_h", "$h")) } })
+            ChoiceRow("Wie oft", listOf(1L to "Stündlich", 6L to "Alle 6 Stunden", 24L to "Täglich", 168L to "Wöchentlich").map { (h, l) -> Triple(l, every == h) { CloudUi.run(listOf("set", id, "every_h", "$h")) } })
             val keep = a.optString("retention", "standard")
-            Caption("Wie lange aufheben", Modifier.padding(start = 16.dp, top = 6.dp))
-            Choices(listOf("short" to "Kurz (4 Wochen)", "standard" to "Normal (1 Jahr)", "long" to "Lang (3 Jahre)", "all" to "Alle behalten").map { (k, l) -> Triple(l, keep == k) { CloudUi.run(listOf("set", id, "retention", k)) } })
+            ChoiceRow("Wie lange aufheben", listOf("short" to "Kurz (4 Wochen)", "standard" to "Normal (1 Jahr)", "long" to "Lang (3 Jahre)", "all" to "Alle behalten").map { (k, l) -> Triple(l, keep == k) { CloudUi.run(listOf("set", id, "retention", k)) } })
             val onUpdate = a.optBoolean("backup_on_update", true)
             Toggle("Backup vor jedem Update", "Nach einem Update sichert n0te den alten Stand, bevor es etwas ändert", onUpdate) { set("backup_on_update", !onUpdate) }
         }
@@ -401,8 +399,7 @@ private fun General(s: JSONObject) {
         Toggle("Nur im WLAN", if (s.optBoolean("metered")) "Gerade mobile Daten: es wartet (von Hand geht es trotzdem)" else "Über mobile Daten wartet die Cloud, bis WLAN da ist", wifi) { set("wifi_only", !wifi) }
         Toggle("Pausieren", "Nichts hoch- oder herunterladen, bis du es wieder einschaltest", paused) { set("paused", !paused) }
         val every = g.optLong("pull_every_s", 120)
-        Caption("Nach Änderungen anderer Geräte sehen", Modifier.padding(start = 16.dp, top = 6.dp))
-        Choices(listOf(60L to "Jede Minute", 120L to "Alle 2 Minuten", 600L to "Alle 10 Minuten", 3600L to "Stündlich").map { (v, l) -> Triple(l, every == v) { CloudUi.run(listOf("set-global", "pull_every_s", "$v")) } })
+        ChoiceRow("Nach Änderungen anderer Geräte sehen", listOf(60L to "Jede Minute", 120L to "Alle 2 Minuten", 600L to "Alle 10 Minuten", 3600L to "Stündlich").map { (v, l) -> Triple(l, every == v) { CloudUi.run(listOf("set-global", "pull_every_s", "$v")) } })
     }
 }
 
@@ -416,9 +413,8 @@ fun TestModeCard(activity: Activity, tick: Int, onChange: () -> Unit) {
             Diag.setEnabled(!Diag.on); onChange()
         }
         // How long it stays on (a reminder every five minutes while it is).
-        Caption("Wie lange", Modifier.padding(start = 16.dp, top = 6.dp))
         val minutes = Diag.minutes
-        Choices(listOf(15 to "15 Minuten", 30 to "30 Minuten", 60 to "1 Stunde", 120 to "2 Stunden", 0 to "Bis ich ihn ausschalte").map { (m, l) -> Triple(l, minutes == m) { Diag.minutes = m; onChange() } })
+        ChoiceRow("Wie lange", listOf(15 to "15 Minuten", 30 to "30 Minuten", 60 to "1 Stunde", 120 to "2 Stunden", 0 to "Bis ich ihn ausschalte").map { (m, l) -> Triple(l, minutes == m) { Diag.minutes = m; onChange() } })
         Diag.times()?.let { (start, end) ->
             val clock = java.text.SimpleDateFormat("HH:mm", java.util.Locale.GERMANY)
             Note(if (end > 0) "Läuft seit ${clock.format(java.util.Date(start))}, geht um ${clock.format(java.util.Date(end))} von selbst aus" else "Läuft seit ${clock.format(java.util.Date(start))}, ohne Zeitlimit")

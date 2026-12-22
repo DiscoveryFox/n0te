@@ -2,12 +2,14 @@ package dev.n0bridge.n0te
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -26,47 +29,78 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import uniffi.n0te_ffi.FfiBackground
+import uniffi.n0te_ffi.FfiSettingsEntry
 
-/** SETTINGS: switch n0te's features on or off and tune input, view and paper. */
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+/**
+ * SETTINGS (1.0, r5/Einst5a–d): left where to (the search, the start page, eleven areas), in the
+ * middle what (cards of the seven kinds of rows, built from the core's index), right why (what a
+ * tapped row does, its choices big; in Stift the pen's display and a page to write on). Narrow
+ * (a phone, split screen): one column at a time, the why under the tapped row.
+ */
 class SettingsActivity : ComponentActivity() {
 
     private var tick by mutableIntStateOf(0)
-    private val sectionState = mutableStateOf(lastSection)
-    private var section: String
-        get() = sectionState.value
-        set(v) { sectionState.value = v; lastSection = v }
-    private val themeId = Ui.theme.id
-    private var pencilVersion by mutableIntStateOf(0)
+    private var area by mutableStateOf(lastArea)
+    /** A topic of the area ("pencil", "news" …; "": the area itself). */
+    private var topic by mutableStateOf(lastTopic)
+    private var query by mutableStateOf("")
+    /** Narrow: an area's page shows (else the list of areas). */
+    private var opened by mutableStateOf(lastOpened)
+    /** A question before something happens (reset an area, clear the history …). */
+    private var asking by mutableStateOf<Ask?>(null)
+    /** Einstellungen › Geräte: pairing open, the device tapped. */
+    var pairing by mutableStateOf(false)
+    var device by mutableStateOf<String?>(null)
+    /** Layout: the why shows under the row (no right column for it). */
+    private var inline = false
+    private var wide = false
+
+    /** A question with its answer button. */
+    class Ask(val title: String, val text: String, val yes: String, val danger: Boolean, val run: () -> Unit)
 
     companion object {
-        /** The open section survives a design switch (the activity is re-created). */
-        private var lastSection = "design"
-        /** Open at this section ("news": the changelog). */
+        /** The open area survives a design switch (the activity is re-created). */
+        private var lastArea = "start"
+        private var lastTopic = ""
+        private var lastOpened = false
+        /** Open at this area (0.53's section ids work too: "news", "diag", "input" …). */
         const val EXTRA_SECTION = "section"
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Themes.applyWindow(this)
-        // Only when opened (not again when rebuilt for a new design); a section that exists.
-        if (savedInstanceState == null) intent.getStringExtra(EXTRA_SECTION)?.takeIf { s -> sections.any { it.first == s } }?.let { section = it }
+        if (savedInstanceState == null) intent.getStringExtra(EXTRA_SECTION)?.let { s ->
+            val a = uniffi.n0te_ffi.settingsAreaOf(s)
+            if (a.isNotEmpty()) go(a, when (s) { "news" -> "news"; "diag" -> "test_mode"; else -> "" })
+            // A setting's own key ("hold_tiles"): its area and topic.
+            else goTo(s)
+        }
+        PenNow.reset()
+        formulaState = if (FormulaReader.loading) 1 else if (FormulaReader.installed()) 101 else 0
+        SettingsPick.clear()
         Handwriting.onChange(handwritingListener)
         if (Settings.handwritingSearch) Handwriting.check(fetch = false)
+        CloudUi.refresh()
         setContent { Screen() }
     }
 
@@ -78,249 +112,443 @@ class SettingsActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    private val sections = listOf(
-        "design" to "Design", "laptop" to "Laptop", "cloud" to "Cloud & Backup", "input" to "Stift & Eingabe", "pages" to "Seiten & Ansicht",
-        "paper" to "Papier", "text" to "Text & Formeln", "toolbar" to "Werkzeugleiste", "browser" to "Browser", "updates" to "Updates", "diag" to "Diagnose", "news" to "Neuigkeiten", "about" to "Über n0te",
-    )
+    /** Opens [a] (and its topic [t]), [pick] picked. */
+    fun go(a: String, t: String = "", pick: String? = null) {
+        area = a; topic = t; opened = true; query = ""
+        lastArea = a; lastTopic = t; lastOpened = true
+        SettingsPick.key = pick; SettingsPick.adhoc = null
+        if (a != "devices") { pairing = false; device = null }
+    }
+
+    /** Where [key] is: its area, its topic, picked. */
+    fun goTo(key: String) {
+        val e = SettingsModel.entry(key) ?: return
+        val inTopic = e.parent.isNotEmpty()
+        // A topic opens itself; a piece of a topic opens its topic.
+        if (e.kind == "next") go(e.area, key)
+        else go(e.area, if (inTopic) e.parent else "", if (inTopic && e.kind == "block") null else key)
+        if (key == "pair") pairing = true
+    }
+
+    /** Sets [key] (logged); a new look draws the screen anew. */
+    fun set(key: String, raw: String) {
+        if (SettingsModel.change(this, key, raw)) recreate()
+        tick++
+    }
+
+    private fun applyTheme(t: Theme) {
+        val old = Ui.theme
+        if (old.id == t.id) return
+        Settings.set("theme", t.id)
+        Ui.theme = t
+        SettingsModel.record("theme", old.id, t.id, old.name, t.name)
+        recreate()
+    }
 
     @Composable
     private fun Screen() = N0teType {
         @Suppress("UNUSED_VARIABLE") val t = tick
-        Column(Modifier.fillMaxSize().background(Ui.Black).statusBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(44.dp).clip(CircleShape).clickable { finish() }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.BACK, Ui.Chalk) }
-                Heading("Einstellungen", 26.sp, Modifier.padding(start = 10.dp))
-            }
-            Row(Modifier.fillMaxSize()) {
-                // Sections, like a sidebar.
-                Column(Modifier.width(250.dp).fillMaxHeight().padding(start = 16.dp, end = 8.dp, top = 6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    sections.forEach { (id, label) -> NavItem(label, section == id) { section = id } }
+        BoxWithConstraints(Modifier.fillMaxSize().background(Ui.Black).statusBarsPadding().navigationBarsPadding()) {
+            val narrow = maxWidth < 720.dp
+            wide = maxWidth >= 1080.dp
+            val penSide = wide && area == "pen" && topic.isEmpty() && query.isBlank()
+            inline = !wide || penSide
+            SettingsPick.inline = inline
+            BackHandler(enabled = topic.isNotEmpty() || (narrow && opened) || query.isNotEmpty()) {
+                when {
+                    query.isNotEmpty() -> query = ""
+                    topic.isNotEmpty() -> { topic = ""; lastTopic = "" }
+                    else -> { opened = false; lastOpened = false }
                 }
-                Column(
-                    Modifier.weight(1f).fillMaxHeight().verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 32.dp, top = 6.dp, bottom = 32.dp),
-                    verticalArrangement = Arrangement.spacedBy(22.dp)
-                ) {
-                    when (section) {
-                        // The designs are tiles themselves: no box around them.
-                        "design" -> Card("Design", "Farben, Formen und Schrift. Exportierte PDFs bleiben weiß.", boxed = false) {
-                            DesignPicker { t -> Settings.set("theme", t.id); Ui.theme = t; recreate() }
-                        }
-                        "laptop" -> Card("Laptop", "Sync direkt zwischen Tablet und Laptop, ohne Server und ohne n0bridge.") { SyncCard() }
-                        "cloud" -> {
-                            androidx.compose.runtime.LaunchedEffect(Unit) { CloudUi.error = null; CloudUi.refresh() }
-                            CloudSection(this@SettingsActivity)
-                        }
-                        "input" -> {
-                            Card("Eingabe") {
-                                Toggle("pen_only", "Nur Stift (beim Öffnen)", "Finger verschieben und zoomen, zeichnen nie", Settings.penOnlyDefault)
-                                // The pen's buttons and its eraser end: what each does while held (there was
-                                // one choice for every button, and the eraser end always erased).
-                                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("Stifttasten", color = Ui.Chalk, fontSize = 15.sp)
-                                    Text("Was die Tasten am Stift und sein Radierer-Ende machen, solange sie gedrückt sind. Welche Taste welche ist, zeigt der Stift-Test unter Diagnose.", color = Ui.Muted, fontSize = 12.sp)
-                                    PenButtons.INPUTS.forEach { (input, key) ->
-                                        val now = PenButtons.action(input)
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Column(Modifier.width(130.dp)) {
-                                                Text(PenButtons.name(input), color = Ui.Chalk, fontSize = 13.sp)
-                                                // Button 2 follows button 1 until it is chosen itself.
-                                                if (input == PenButtons.Input.BUTTON2 && !Settings.has(key)) Text("wie Taste 1", color = Ui.Muted, fontSize = 11.sp)
-                                            }
-                                            androidx.compose.foundation.layout.FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                PenButtons.CHOICES.forEach { (v, l) -> Choice(l, now == v) { Settings.set(key, v); tick++ } }
-                                            }
-                                        }
-                                    }
-                                }
-                                Toggle("double_tap", "Doppeltippen passt die Seite ein", "Zweimal: Seitenbreite", Settings.doubleTapFit)
-                                Toggle("shapes", "Formen erkennen", "Am Strichende still halten: Linie, Kreis, Rechteck …", Settings.shapes)
-                                Toggle("arrows", "Pfeile erkennen", "Spitze an ein Linienende zeichnen und still halten: wird eine saubere Pfeilspitze", Settings.arrows)
-                                Toggle("handwriting_search", "Handschrift durchsuchbar", handwritingNote(), Settings.handwritingSearch)
-                                Toggle("scribble_erase", "Wegkritzeln löscht", "Schnelles Zickzack über Striche löscht sie (nicht mit dem Textmarker)", Settings.scribbleErase)
-                                Toggle("write_flow", "Mitwandern beim Schreiben", "Hineingezoomt: den Stift im markierten Streifen rechts absetzen schiebt die Seite weiter; am Seitenrand eine Zeile tiefer (auf Linien und Kästchen)", Settings.writeFlow)
-                                SliderRow("palm_mm", "Handballen ab", Settings.palmMm, 15f, 50f, { "%.0f mm".format(it) }, "Größere Berührungen werden ignoriert")
-                            }
-                            Card("Bleistift") {
-                                PenSample(PenType.PENCIL, 0xFF111111.toInt(), Tools.widths[1], Modifier.padding(horizontal = 16.dp, vertical = 6.dp).fillMaxWidth().height(84.dp),
-                                    alpha = PenType.PENCIL.inkAlpha(), version = pencilVersion)
-                                SliderRow("pencil_grain", "Körnung", Settings.pencilGrain, 0f, 1f, PERCENT, "Links glatt, rechts rau: viel Papier sichtbar") { Pencil.refresh(); pencilVersion++ }
-                                SliderRow("pencil_softness", "Weiche Kante", Settings.pencilSoftness, 0f, 1f, PERCENT, "Links gleichmäßig, rechts weicher Rand mit dunklem Kern bei Druck") { Pencil.refresh(); pencilVersion++ }
-                                SliderRow("pencil_opacity", "Deckkraft", Settings.pencilOpacity, 0.3f, 1f, PERCENT, "Gilt für neue Striche") { pencilVersion++ }
-                            }
-                            // The laser's look (also in its menu: hold the laser in the bar).
-                            Card("Laserpointer", "Deine anderen Geräte und Gäste sehen ihn so (ältere Versionen: rot).") {
-                                LaserLookPicker(Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-                            }
-                        }
-                        "pages" -> {
-                            Card("Zoom beim Öffnen", "Wie groß eine Seite erscheint, wenn du ein Notizbuch öffnest") {
-                                androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    val d = Settings.pageScale
-                                    listOf("width" to "Seitenbreite", "page" to "Ganze Seite", "75" to "75 %", "100" to "100 %", "150" to "150 %").forEach { (v, label) ->
-                                        Choice(label, d == v) { Settings.set("page_scale", v); tick++ }
-                                    }
-                                }
-                            }
-                            Card("Sprung aus der Gliederung", "Weit herausgezoomt zoomt ein Tippen auf eine Seite in der Gliederung hinein, bis die Seite mindestens so groß ist (100 %: die ganze Seite füllt den Bildschirm). Das Beispiel zeigt es.") {
-                                JumpZoomSetting()
-                            }
-                            // 1.0 (pkg M): the hold menu; package E moves it to Finger & Gesten.
-                            Card("Finger halten", "Ausprobieren geht direkt auf der Vorschau", boxed = false) { HoldSettings() }
-                            Card("Bilder einer Seite") {
-                                Toggle("snip_paper", "Ausschnitt mit Hintergrund", "Kästchen, Linien oder Punkte der Seite im Ausschnitt (aus: weiß, passt auf jede Seite)", Settings.snipPaper)
-                                Toggle("picture_paper", "„Als Bild“ mit Hintergrund", "Kästchen, Linien oder Punkte der Seite im Bild einer Auswahl", Settings.picturePaper)
-                            }
-                            Card("Seiten") {
-                                Toggle("side_pages", "Seitenblätter links und rechts", "Neben jede Seite weitere Blätter legen", Settings.sidePages)
-                                Toggle("handles", "Plus-Knöpfe an der Seite", "Neue Seite links, rechts und unten", Settings.handles)
-                                if (Settings.handles) Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text("Plus-Knopf bestätigen", color = Ui.Chalk, fontSize = 15.sp)
-                                    Text("Halten, bis sich der Ring um das Plus schließt: verhindert versehentliche Seiten. Sofort: Antippen genügt.", color = Ui.Muted, fontSize = 12.sp)
-                                    androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                        listOf(0f to "Sofort", 300f to "0,3 s", 500f to "0,5 s", 800f to "0,8 s", 1200f to "1,2 s").forEach { (v, l) ->
-                                            Choice(l, kotlin.math.abs(Settings.handleHoldMs - v) < 1f, keepCase = true) { Settings.set("handle_hold_ms", v); tick++ }
-                                        }
-                                    }
-                                }
-                                Toggle("boards", "Boards (unendliche Fläche)", "Im Plus-Menü anbieten", Settings.boards)
-                                Toggle("groups", "Gruppen", "Seiten zu einklappbaren Gruppen zusammenfassen", Settings.groups)
-                                Toggle("pdf_chapters", "Inhaltsverzeichnis von PDFs übernehmen", "Beim Import werden Kapitel zu Gruppen, einseitige Kapitel zu Seitentiteln", Settings.pdfChapters)
-                                Toggle("many_panes", "Mehr als zwei Bereiche", "Im Splitscreen bis zu vier: ⧉ → „Bereich teilen“ teilt den aktiven nebeneinander oder untereinander", Settings.manyPanes)
-                            }
-                            Card("Ansicht") {
-                                Toggle("main_column", "Hauptspalte hervorheben", "Ein sanftes Band hinter den Hauptseiten, wenn es Seitenblätter gibt", Settings.mainColumn)
-                                Toggle("lock_momentum", "Schwung bei Seitensperre", "Gesperrt und hineingezoomt: Wischen gleitet innerhalb der Seite weiter", Settings.lockMomentum)
-                                Toggle("show_zoom", "Zoomstufe anzeigen", "Unten rechts, antippen zum Sperren", Settings.showZoom)
-                                Toggle("page_numbers", "Seitenzahlen", "Neben jeder Seite", Settings.pageNumbers)
-                                Toggle("minimap", "Minikarte im Board", "Beim Verschieben und Zoomen", Settings.minimap)
-                                Toggle("hover_cursor", "Stift-Vorschau", "Kreis unter dem schwebenden Stift", Settings.hoverCursor)
-                            }
-                            Card("Abstände") {
-                                SliderRow("page_gap_v", "Zwischen Seiten (unten)", Settings.pageGapV, 8f, 120f, MM, null)
-                                SliderRow("page_gap_h", "Zu Seitenblättern (seitlich)", Settings.pageGapH, 8f, 120f, MM, null)
-                            }
-                        }
-                        "paper" -> {
-                            Card("Papier", "Für neue Notizbücher; ein Notizbuch behält sein Papier für neue Seiten") {
-                                androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(FfiBackground.BLANK to "Leer", FfiBackground.LINES to "Linien", FfiBackground.GRID to "Kästchen", FfiBackground.DOTS to "Punkte", FfiBackground.CORNELL to "Cornell")
-                                        .forEach { (b, label) -> Choice(label, Settings.defaultPaper == b) { Settings.set("paper", b.name); tick++ } }
-                                }
-                                // Only the spacing of the paper chosen above.
-                                when (Settings.defaultPaper) {
-                                    FfiBackground.GRID -> SliderRow("grid_size", "Kästchengröße", Settings.gridSize, 8f, 40f, MM1, null)
-                                    FfiBackground.DOTS -> SliderRow("dot_spacing", "Punktabstand", Settings.dotSpacing, 8f, 40f, MM1, null)
-                                    FfiBackground.LINES, FfiBackground.CORNELL -> SliderRow("line_spacing", "Linienabstand", Settings.lineSpacing, 12f, 40f, MM1, null)
-                                    else -> {}
-                                }
-                            }
-                            Card("Format", "Für neue Notizbücher; jede Seite lässt sich später drehen oder ändern: unten rechts auf die Seitenzahl tippen") {
-                                val (w, h) = Settings.newSize
-                                FormatPicker(w, h, Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { nw, nh -> Settings.setNewSize(nw, nh); tick++ }
-                            }
-                        }
-                        "text" -> {
-                            Card("Text & Formeln") {
-                                Toggle("formula_center", "Formeln zentrieren", "Eine Zeile nur mit \$\$…\$\$ steht in der Mitte", Settings.formulaCenter)
-                            }
-                            FormulaCard()
-                        }
-                        "browser" -> BrowserSection()
-                        "toolbar" -> Card("Werkzeugleiste", "Leiste anpassen: welche Knöpfe sie zeigt und in welcher Reihenfolge, eine oder zwei Leisten. Im Notizbuch: eine freie Stelle der Leiste (oder ⚙) halten") {
-                            BarEditor(listMax = 560.dp)
-                            Toggle("tool_fill", "Füllen", "Eine Farbe aus der Leiste in eine umrandete Fläche ziehen füllt sie (Fläche oder Schraffur: im Farbmenü)", Settings.toolFill)
-                        }
-                        "diag" -> {
-                            TestModeCard(this@SettingsActivity, tick) { tick++ }
-                            // Write, hover, press the button: what the pen reports, drawn.
-                            Card("Stift-Test", "Schreiben, schweben, die Tasten drücken: die Linie wird so dick, wie fest du drückst. Die Zeile „n0te“ sagt, was n0te damit macht.") {
-                                var penTest by remember { mutableStateOf<PenTestView?>(null) }
-                                androidx.compose.ui.viewinterop.AndroidView(
-                                    factory = { PenTestView(it).also { v -> penTest = v } },
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp).fillMaxWidth().height(340.dp).clip(RoundedCornerShape(minOf(Ui.theme.style.card, 12f).dp))
-                                )
-                                Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
-                                    Btn("Leeren", BtnKind.QUIET) { penTest?.clear() }
-                                }
-                            }
-                            Card("Messungen", "Für Fehlersuche: wie schnell dieses Tablet schreibt und rechnet.") {
-                                Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Btn("Schreib-Verzögerung testen") { startActivity(android.content.Intent(this@SettingsActivity, InkSpikeActivity::class.java)) }
-                                    Btn("Rechentempo messen", BtnKind.QUIET) { startActivity(android.content.Intent(this@SettingsActivity, MainActivity::class.java)) }
-                                }
-                                Text("${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE}", color = Ui.Muted, fontSize = 12.sp, fontFamily = Type.Mono,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-                            }
-                        }
-                        "updates" -> UpdateSettings()
-                        "news" -> Changelog.all.forEachIndexed { i, e ->
-                            Card("Version ${e.version} · ${e.date}" + if (i == 0) " · neueste" else "") {
-                                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Heading(e.title, 19.sp)
-                                    e.items.forEach { ChangeItem(it) }
-                                }
-                            }
-                        }
-                        "about" -> Card("Über n0te") {
-                            val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
-                            Row(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Wordmark(cell = 3.dp)
-                                Text("Version $version", color = Ui.Muted, fontSize = 13.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(start = 16.dp))
-                            }
-                            Text("Schriften: Space Grotesk, Space Mono, Doto (SIL Open Font License).", color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-                        }
+            }
+            if (narrow) {
+                if (opened && query.isBlank()) Middle(Modifier.fillMaxSize(), back = true) else Nav(Modifier.fillMaxSize(), narrow = true)
+            } else Row(Modifier.fillMaxSize()) {
+                Nav(Modifier.width(256.dp).fillMaxHeight(), narrow = false)
+                Middle(Modifier.weight(1f).fillMaxHeight(), back = false)
+                val side = wide && query.isBlank() && area != "start"
+                if (side) Box(Modifier.width(396.dp).fillMaxHeight().padding(top = 20.dp, end = 20.dp, bottom = 20.dp)) {
+                    if (penSide) PenPane(Modifier.fillMaxSize()) else WhySide()
+                }
+            }
+        }
+        asking?.let { a -> AskDialog(a) }
+    }
+
+    // --- left: where to --------------------------------------------------------------------
+
+    @Composable
+    private fun Nav(modifier: Modifier, narrow: Boolean) {
+        Column(modifier.verticalScroll(rememberScrollState()).padding(start = 20.dp, end = 14.dp, top = 24.dp, bottom = 20.dp)) {
+            Row(Modifier.height(36.dp).clip(RoundedCornerShape(10.dp)).clickable { finish() }.padding(end = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                GlyphIcon(Glyph.BACK, Ui.Chalk, 21.dp)
+                Text(Ui.word("settings", "Einstellungen"), color = Ui.Chalk, fontSize = 17.sp, fontWeight = FontWeight.Bold, fontFamily = Voice.titleFont)
+            }
+            SearchField(Modifier.padding(top = 18.dp, bottom = 10.dp))
+            if (narrow && query.isNotBlank()) {
+                Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) { Found() }
+                return@Column
+            }
+            var group: String? = null
+            SettingsModel.areas.forEach { a ->
+                if (a.group != group) {
+                    group = a.group
+                    if (a.group.isNotEmpty()) Text(a.group, color = Ui.Muted, fontSize = 12.5.sp, modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 13.dp, bottom = 5.dp))
+                    else if (a.id != "start") Spacer(Modifier.height(8.dp))
+                }
+                NavItem(a.icon, a.name, !narrow && area == a.id && query.isBlank()) { go(a.id) }
+            }
+        }
+    }
+
+    @Composable
+    private fun NavItem(icon: String, name: String, on: Boolean, onClick: () -> Unit) {
+        Row(
+            Modifier.fillMaxWidth().height(45.dp).clip(Rows.shape(15f)).background(if (on) Ui.Elevated else Color.Transparent).clickable(onClick = onClick).padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp),
+        ) {
+            GlyphIcon(glyph(icon), if (on) Ui.Red else Ui.Chalk.copy(alpha = 0.8f), 20.dp)
+            Text(Voice.cased(name).takeIf { Voice.mono } ?: name, color = if (on) Ui.Chalk else Ui.Chalk.copy(alpha = 0.8f), fontSize = 15.sp, fontFamily = Voice.titleFont,
+                fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+
+    private fun glyph(icon: String): Glyph = runCatching { Glyph.valueOf(icon.uppercase()) }.getOrDefault(Glyph.SETTINGS)
+
+    @Composable
+    private fun SearchField(modifier: Modifier) {
+        val shape = Rows.shape(21f)
+        Row(
+            modifier.fillMaxWidth().height(42.dp).clip(shape).background(Ui.Surface).border(1.dp, Ui.Border, shape).padding(start = 15.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            GlyphIcon(Glyph.SEARCH, Ui.Muted, 17.dp)
+            Box(Modifier.weight(1f)) {
+                if (query.isEmpty()) Text(Ui.word("search", "Suchen"), color = Ui.Muted, fontSize = 14.5.sp)
+                androidx.compose.foundation.text.BasicTextField(query, { query = it }, singleLine = true,
+                    textStyle = androidx.compose.ui.text.TextStyle(color = Ui.Chalk, fontSize = 14.5.sp, fontFamily = Type.Sans),
+                    cursorBrush = androidx.compose.ui.graphics.SolidColor(Ui.Red), modifier = Modifier.fillMaxWidth())
+            }
+            if (query.isNotEmpty()) Box(Modifier.size(30.dp).clip(CircleShape).clickable { query = "" }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CLOSE, Ui.Muted, 14.dp) }
+        }
+    }
+
+    // --- the middle: what ------------------------------------------------------------------
+
+    @Composable
+    private fun Middle(modifier: Modifier, back: Boolean) {
+        val searching = query.isNotBlank()
+        val found = if (searching) search() else null
+        val e = if (topic.isNotEmpty()) SettingsModel.entry(topic) else null
+        val title = when {
+            found != null -> "${found.hits.size + found.help.size} treffer"
+            area == "start" -> if (attention()) "fast alles gut" else "alles gut"
+            e != null -> e.name
+            else -> SettingsModel.areas.firstOrNull { it.id == area }?.name ?: ""
+        }
+        val canReset = if (!searching && area != "start") resettable() else emptyList()
+        Column(modifier) {
+            Row(Modifier.fillMaxWidth().padding(start = if (back) 14.dp else 8.dp, end = 22.dp, top = 20.dp).height(44.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (back || topic.isNotEmpty()) Box(Modifier.size(40.dp).clip(CircleShape).clickable {
+                    if (topic.isNotEmpty()) { topic = ""; lastTopic = "" } else { opened = false; lastOpened = false }
+                }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.BACK, Ui.Chalk, 21.dp) }
+                Heading(title, 28.sp, Modifier.weight(1f).padding(start = 4.dp), oneLine = true)
+                when {
+                    area == "start" && !searching -> Row(Modifier.clip(RoundedCornerShape(10.dp)).clickable { goTo("person_name") }.padding(6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(Settings.personName.ifEmpty { "Name geben" }, color = Ui.Muted, fontSize = 14.sp)
+                    }
+                    canReset.isNotEmpty() && topic.isEmpty() -> Row(Modifier.clip(RoundedCornerShape(10.dp)).clickable { askReset(canReset) }.padding(6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlyphIcon(Glyph.UNDO, Ui.Muted, 17.dp)
+                        Text("Zurücksetzen", color = Ui.Muted, fontSize = 14.sp)
+                    }
+                }
+            }
+            Column(
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(start = if (back) 16.dp else 8.dp, end = 22.dp, top = 16.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp),
+            ) {
+                when {
+                    found != null -> Found(found)
+                    area == "start" -> StartPage()
+                    else -> AreaPage(area, topic)
+                }
+            }
+        }
+    }
+
+    // --- an area's page ---------------------------------------------------------------------
+
+    @Composable
+    private fun AreaPage(area: String, topic: String) {
+        if (area == "about" && topic.isEmpty()) AboutHead()
+        if (topic == "pencil") {
+            // The pencil as it writes now, above its three sliders.
+            Column(Modifier.fillMaxWidth().settingsBox().padding(horizontal = Rows.SIDE, vertical = 10.dp)) {
+                PenSample(PenType.PENCIL, 0xFF111111.toInt(), Tools.widths[1], Modifier.fillMaxWidth().height(84.dp), alpha = PenType.PENCIL.inkAlpha(), version = tick)
+            }
+        }
+        SettingsModel.cards(SettingsModel.entries, area, topic, SettingsModel::shows).forEach { (title, list) ->
+            if (list.all { it.kind == "block" }) list.forEach { Block(it) }
+            else SettingCard(title, rows = list.map { e -> @Composable { EntryRow(e) } })
+        }
+    }
+
+    /** A row of the index, live: its control does what it says; tapping the row picks it. */
+    @Composable
+    fun EntryRow(e: FfiSettingsEntry, title: AnnotatedString? = null, sub: String? = null, lead: (@Composable () -> Unit)? = null, found: Boolean = false) {
+        @Suppress("UNUSED_VARIABLE") val t = tick
+        val key = e.key
+        val raw = SettingsModel.raw(key) ?: ""
+        val picked = SettingsPick.key == key
+        val button = when (key) { "pen_button" -> 1; "pen_button2" -> 2; "pen_eraser_end" -> 3; else -> 0 }
+        val lit = button > 0 && PenNow.using(button)
+        val badge: @Composable () -> Unit = { RowBadge(button, lit || picked) }
+        val penIcon: @Composable () -> Unit = { GlyphIcon(Glyph.PEN, Ui.Muted, 20.dp) }
+        val lead2: (@Composable () -> Unit)? = lead ?: if (button > 0) badge else if (key == "pen_id") penIcon else null
+        val pick: () -> Unit = { if (found) goTo(key) else { SettingsPick.key = if (picked && inline) null else key; SettingsPick.adhoc = null } }
+        val value = SettingsModel.shown(e, raw)
+        when (e.kind) {
+            "switch" -> SettingRow(e.name, picked, lit, lead = lead2, title = title, sub = sub, onPick = pick) { RowSwitch(raw == "1") { set(key, if (it) "1" else "0") } }
+            "segments" -> {
+                val c = SettingsModel.choices(e)
+                SettingRow(e.name, picked, lit, lead = lead2, title = title, sub = sub, onPick = pick) { RowSegments(c.map { it.second }, c.indexOfFirst { it.first == raw }) { i -> set(key, c[i].first) } }
+            }
+            "select" -> SettingRow(e.name, picked, lit, lead = lead2, title = title, sub = sub, onPick = pick) {
+                RowSelect(SettingsModel.choices(e), raw) { set(key, it) }
+            }
+            "counter" -> SettingRow(e.name, picked, lit, lead = lead2, title = title, sub = sub, onPick = pick) {
+                val minus = SettingsModel.step(raw, -1, e.min, e.max, e.step)
+                val plus = SettingsModel.step(raw, 1, e.min, e.max, e.step)
+                RowCounter(value, onMinus = minus?.let { { set(key, it) } }, onPlus = plus?.let { { set(key, it) } })
+            }
+            "slider" -> {
+                val range = sliderRange(e)
+                var v by remember(key, raw) { mutableStateOf(raw.toFloatOrNull() ?: range.start) }
+                // The value before the slider moved: the log keeps old › new once the finger lets go.
+                var before by remember(key) { mutableStateOf<String?>(null) }
+                val name = sliderName(e)
+                val shown = SettingsModel.shownValue(key, e.kind, e.unit, SettingsModel.num(v), emptyList())
+                val head = title ?: buildAnnotatedString { append(name); withStyle(SpanStyle(color = Ui.Muted, fontSize = 13.5.sp)) { append("   $shown") } }
+                SettingRow(name, picked, lit, lead = lead2, title = head, sub = sub, onPick = pick) {
+                    RowSlider(v, range, onDone = {
+                        SettingsModel.changeFrom(this@SettingsActivity, key, before ?: raw, SettingsModel.num(v)); before = null; tick++
+                    }) { x ->
+                        if (before == null) before = raw
+                        v = if (key == "jump_zoom" && x < 0.2f) 0f else x
+                        // The pencil's look shows at once in its sample.
+                        if (key.startsWith("pencil_")) { SettingsModel.apply(this@SettingsActivity, key, SettingsModel.num(v)); tick++ }
+                    }
+                }
+                if (key == "jump_zoom" && !found) Box(Modifier.fillMaxWidth().padding(horizontal = Rows.SIDE, vertical = 4.dp), contentAlignment = Alignment.Center) {
+                    val conf = androidx.compose.ui.platform.LocalConfiguration.current
+                    val aspect = (conf.screenWidthDp.toFloat() / conf.screenHeightDp.coerceAtLeast(1)).coerceIn(0.4f, 2.5f)
+                    JumpZoomSample(v, Modifier.height(140.dp).width((140 * aspect).dp))
+                }
+            }
+            "next" -> {
+                val (shownNext, dot) = nextValue(key)
+                SettingRow(e.name, picked, lit, lead = lead2, title = title, sub = sub, onPick = { if (found) goTo(key) else go(e.area, key) }) { RowNext(shownNext, dot) }
+            }
+            "text" -> SettingRow(e.name, picked, lit, lead = lead2, title = title, sub = sub, onPick = pick) { RowNext(textValue(key)) }
+            "button" -> SettingRow(e.name, picked, lit, lead = lead2, title = title, sub = sub ?: buttonSub(key), onPick = pick) { ButtonFor(key) }
+            else -> SettingRow(e.name, picked, lit, lead = lead2, title = title, sub = sub, onPick = { if (found) goTo(key) else pick() }) { if (found) RowNext("") }
+        }
+        if (picked && inline && !found) Column(Modifier.fillMaxWidth().background(Rows.picked).padding(start = Rows.SIDE, end = Rows.SIDE, bottom = 18.dp, top = 4.dp)) { WhyFor(e) }
+    }
+
+    private fun sliderRange(e: FfiSettingsEntry): ClosedFloatingPointRange<Float> = when (e.key) {
+        "spacing" -> 8f..40f
+        "page_gap_v", "page_gap_h" -> 8f..120f
+        else -> e.min..maxOf(e.max, e.min + 0.01f)
+    }
+
+    /** The paper's spacing says what it is for the paper chosen. */
+    private fun sliderName(e: FfiSettingsEntry) = if (e.key == "spacing") when (Settings.defaultPaper) {
+        FfiBackground.GRID -> "Kästchengröße"; FfiBackground.DOTS -> "Punktabstand"; else -> "Linienabstand"
+    } else e.name
+
+    /** What a topic row shows of its topic ("Rau, weich", the laser's colour …). */
+    private fun nextValue(key: String): Pair<String, Color?> = when (key) {
+        "pencil" -> "${if (Settings.pencilGrain >= 0.5f) "Rau" else "Glatt"}, ${if (Settings.pencilSoftness >= 0.5f) "weich" else "gleichmäßig"}" to null
+        "laser" -> Laser.own.let { l ->
+            when (l.trail) { "dot" -> "Nur Punkt"; "short" -> "Kurze Spur"; "long" -> "Lange Spur"; "keep" -> "Ganzer Weg"; "hover" -> "Bleibt beim Stift"; "hold" -> "Bleibt bis Taste"; else -> Laser.trailName(l.trail) } to Color(l.colour)
+        }
+        "format" -> Settings.newSize.let { (w, h) -> Formats.describe(w, h) } to null
+        "hold_tiles" -> "" to null
+        "web_quick" -> Browser.quickAll().size.let { if (it == 0) "Keine" else "$it" } to null
+        "news" -> "Version ${Changelog.all.firstOrNull()?.version ?: ""}" to null
+        "licenses" -> "${licenses().size}" to null
+        "test_mode" -> (if (Diag.on) "An" else "Aus") to null
+        else -> "" to null
+    }
+
+    private fun textValue(key: String): String = when (key) {
+        "person_name" -> Settings.personName.ifEmpty { "Noch keiner" }
+        "display_name" -> Settings.displayName
+        "pen_id" -> PenNow.name()
+        "web_home" -> Settings.webHome.ifEmpty { "Die Suchseite" }.let { WebLinks.shown(it).takeIf { _ -> Settings.webHome.isNotEmpty() } ?: it }
+        "update_repo" -> Updater.repo
+        "update_token" -> if (Settings.str("update_token", "").isBlank()) "Keins" else "••••••"
+        else -> SettingsModel.raw(key) ?: ""
+    }
+
+    /** The line under a button's name (what it is about now). */
+    private fun buttonSub(key: String): String? = when (key) {
+        "update_check" -> when (val st = Updater.state) {
+            is Updater.State.Idle -> "Installiert: ${Updater.current(this)}"
+            is Updater.State.Checking -> "Sucht …"
+            is Updater.State.UpToDate -> "Aktuell: ${st.version}"
+            is Updater.State.Downloading -> "Lädt ${st.release.version} …" + if (st.total > 0) " ${st.done * 100 / st.total} %" else ""
+            is Updater.State.Ready -> "${st.release.version} ist bereit"
+            is Updater.State.Installing -> "Wird installiert …"
+            is Updater.State.Failed -> st.message
+        }
+        "web_block_off" -> "Aus auf ${Settings.webBlockOff.split(' ').count { it.isNotBlank() }} Seiten"
+        "formula_reader" -> formulaLine
+        else -> null
+    }
+
+    private var formulaState by mutableIntStateOf(0)
+    private var formulaError by mutableStateOf<String?>(null)
+    private val formulaLine: String? get() = when {
+        FormulaReader.loading || formulaState in 1..100 -> null
+        FormulaReader.installed() -> "Bereit · Pix2Text-MFR 1.5"
+        formulaError != null -> "Ging nicht: $formulaError"
+        else -> "Nicht geladen"
+    }
+
+    @Composable
+    private fun ButtonFor(key: String) {
+        when (key) {
+            "formula_reader" -> {
+                LaunchedEffect(formulaState in 1..100) { while (FormulaReader.loading) { formulaState = FormulaReader.progress().coerceIn(1, 100); kotlinx.coroutines.delay(500) } }
+                when {
+                    FormulaReader.loading || formulaState in 1..100 -> RowButton("Lädt … ${formulaState.coerceIn(0, 100)} %", BtnKind.QUIET) { FormulaReader.cancel() }
+                    FormulaReader.installed() -> RowButton("Entfernen", BtnKind.QUIET) { FormulaReader.remove(); formulaState = 0; tick++ }
+                    else -> RowButton("Laden (${FormulaReader.sizeMb} MB)", BtnKind.PRIMARY) {
+                        formulaError = null; formulaState = 1
+                        FormulaReader.install { err -> if (err == null) formulaState = 101 else { formulaError = err.message; formulaState = 0 }; tick++ }
+                    }
+                }
+            }
+            "update_check" -> {
+                val ready = Updater.state as? Updater.State.Ready
+                if (ready != null) RowButton("Installieren", BtnKind.PRIMARY) { Updater.install(this) }
+                else RowButton("Suchen", enabled = Updater.state !is Updater.State.Checking && Updater.state !is Updater.State.Downloading) { Updater.check(this, manual = true) }
+            }
+            "web_block_off" -> RowButton("Alle blockieren") { Settings.set("web_block_off", ""); WebBlock.configure(this); tick++ }
+            "web_marks_clear" -> RowButton(Ui.word("delete", "Löschen"), BtnKind.DANGER) { askClear("marks") }
+            "web_history_clear" -> RowButton(Ui.word("delete", "Löschen"), BtnKind.DANGER) { askClear("history") }
+            "web_cookies_clear" -> RowButton(Ui.word("delete", "Löschen"), BtnKind.DANGER) { askClear("cookies") }
+        }
+    }
+
+    private fun askClear(what: String) {
+        asking = when (what) {
+            "marks" -> Ask("Gemerkte Markierungen löschen?", "Die Markierungen aller Webseiten in allen Notizbüchern auf diesem Gerät gehen. Was gerade auf einer Seite markiert ist, bleibt bis zum Neuladen.", "Löschen", true) {
+                uniffi.n0te_ffi.webMarksForget(WebMarks.dir(this), null, null); toast("Gemerkte Markierungen gelöscht")
+            }
+            "history" -> Ask("Verlauf löschen?", "Die Liste der besuchten Seiten auf diesem Gerät geht. Lesezeichen bleiben.", "Löschen", true) { Browser.clearHistory(); toast("Verlauf gelöscht") }
+            else -> Ask("Cookies & Anmeldungen löschen?", "Webseiten melden dich ab und vergessen, was sie auf diesem Gerät gespeichert haben.", "Löschen", true) { Browser.clearData(this); toast("Cookies und Anmeldungen gelöscht") }
+        }
+    }
+
+    fun toast(text: String) = android.widget.Toast.makeText(this, text, android.widget.Toast.LENGTH_SHORT).show()
+
+    // --- right: why -------------------------------------------------------------------------
+
+    @Composable
+    private fun WhySide() {
+        val shape = Rows.shape(24f)
+        Column(Modifier.fillMaxSize().clip(shape).background(Ui.Surface).border(1.dp, Ui.Border, shape).verticalScroll(rememberScrollState()).padding(horizontal = 24.dp, vertical = 22.dp)) {
+            val e = SettingsPick.key?.let { SettingsModel.entry(it) }
+            val adhoc = SettingsPick.adhoc
+            when {
+                area == "devices" && device != null -> DeviceWhy(this@SettingsActivity, device!!)
+                e != null -> WhyFor(e)
+                adhoc != null -> WhyBody(adhoc.first, adhoc.second)
+                else -> {
+                    val a = SettingsModel.areas.firstOrNull { it.id == area }
+                    if (a != null) {
+                        GlyphIcon(glyph(a.icon), Ui.Red, 40.dp)
+                        Text(a.name, color = Ui.Chalk, fontSize = 19.sp, fontWeight = FontWeight.Bold, fontFamily = Voice.titleFont, modifier = Modifier.padding(top = 16.dp))
+                        Text(a.about, color = Ui.Chalk.copy(alpha = 0.78f), fontSize = 14.5.sp, lineHeight = 21.sp, modifier = Modifier.padding(top = 9.dp))
+                        Text("Tippe auf eine Zeile: hier steht, was sie tut, und du kannst sie gleich ändern.", color = Ui.Muted, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(top = 18.dp))
                     }
                 }
             }
         }
     }
 
-    /**
-     * New versions from a GitHub repo's releases: which repo (a token for a private one), when
-     * to look, a look now; a downloaded update is installed from here or the start screen.
-     */
+    /** What [e] does and its choices big. */
     @Composable
-    private fun UpdateSettings() {
-        var repo by remember { mutableStateOf(Settings.str("update_repo", Updater.DEFAULT_REPO)) }
-        var token by remember { mutableStateOf(Settings.str("update_token", "")) }
-        var mode by remember { mutableStateOf(Updater.mode) }
-        var pre by remember { mutableStateOf(Updater.prerelease) }
-        Card("Updates von GitHub", "n0te sucht neue Versionen in den Releases eines GitHub-Repos, lädt sie herunter und installiert sie, wenn du tippst.") {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Field(repo, "besitzer/repo", mono = true, label = "GitHub-Repo") { repo = it; Settings.set("update_repo", it.trim()) }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Caption("Zugangs-Token (nur für private Repos)")
-                    SecretField(token, "github_pat_…") { token = it; Settings.set("update_token", it.trim()) }
-                    Text("Bleibt nur auf diesem Tablet. Lesen der Releases reicht (Contents: read).", color = Ui.Muted, fontSize = 12.sp)
+    fun WhyFor(e: FfiSettingsEntry) {
+        @Suppress("UNUSED_VARIABLE") val t = tick
+        val key = e.key
+        val raw = SettingsModel.raw(key) ?: ""
+        val button = when (key) { "pen_button" -> 1; "pen_button2" -> 2; "pen_eraser_end" -> 3; else -> 0 }
+        val help = e.help + extraHelp(key)
+        val badge: @Composable () -> Unit = { RowBadge(button, true) }
+        WhyBody(if (key == "spacing") sliderName(e) else e.name, help, lead = if (button > 0) badge else null, syncs = SettingsModel.syncs(e)) {
+            when (e.kind) {
+                "switch" -> ChoiceTiles(listOf(Triple("1", "An", null), Triple("0", "Aus", null)), raw) { set(key, it) }
+                "select", "segments" -> {
+                    val icons = if (button > 0) mapOf("erase" to Glyph.ERASER, "mark" to Glyph.MARKER, "select" to Glyph.LASSO, "laser" to Glyph.LASER, "none" to Glyph.CLOSE) else emptyMap()
+                    val words = if (button > 0) mapOf("laser" to "Laser") else emptyMap()
+                    if (button > 0) Text("Was soll sie tun?", color = Ui.Chalk.copy(alpha = 0.78f), fontSize = 13.5.sp, fontWeight = FontWeight.Bold)
+                    ChoiceTiles(SettingsModel.choices(e).map { (v, l) -> Triple(v, words[v] ?: l, icons[v]) }, raw) { set(key, it) }
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Caption("Nachsehen")
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("open" to "Beim Öffnen", "periodic" to "Beim Öffnen und alle 6 Stunden", "manual" to "Nur von Hand").forEach { (v, l) ->
-                            Choice(l, mode == v) { mode = v; Settings.set("update_mode", v) }
-                        }
-                    }
+                "counter" -> {
+                    val minus = SettingsModel.step(raw, -1, e.min, e.max, e.step)
+                    val plus = SettingsModel.step(raw, 1, e.min, e.max, e.step)
+                    RowCounter(SettingsModel.shown(e, raw), onMinus = minus?.let { { set(key, it) } }, onPlus = plus?.let { { set(key, it) } })
                 }
-                Row(Modifier.fillMaxWidth().clickable { pre = !pre; Settings.set("update_pre", if (pre) "1" else "0") }, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Auch Vorabversionen (Pre-Releases)", color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                    Switch(pre)
-                }
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Btn("Jetzt nach Updates suchen", enabled = Updater.state !is Updater.State.Checking && Updater.state !is Updater.State.Downloading) { Updater.check(this@SettingsActivity, manual = true) }
-                    (Updater.state as? Updater.State.Ready)?.let { r -> Btn("Version ${r.release.version} installieren", BtnKind.PRIMARY) { Updater.install(this@SettingsActivity) } }
-                }
-                val status = when (val st = Updater.state) {
-                    is Updater.State.Idle -> "Installiert: ${Updater.current(this@SettingsActivity)}"
-                    is Updater.State.Checking -> "Sucht …"
-                    is Updater.State.UpToDate -> "Aktuell: ${st.version} ist die neueste Version"
-                    is Updater.State.Downloading -> "Lädt ${st.release.version} …" + if (st.total > 0) " ${st.done * 100 / st.total} %" else ""
-                    is Updater.State.Ready -> "${st.release.version} ist heruntergeladen und bereit"
-                    is Updater.State.Installing -> "Wird installiert …"
-                    is Updater.State.Failed -> st.message
-                }
-                Text(status, color = if (Updater.state is Updater.State.Failed) Ui.Red else Ui.Muted, fontSize = 13.sp, fontFamily = Voice.metaFont)
-                Text("Die APK im Release muss mit demselben Schlüssel signiert sein wie diese App, sonst lehnt Android das Update ab.", color = Ui.Muted, fontSize = 12.sp)
+                "text" -> TextEditor(key)
+                "button" -> ButtonFor(key)
+                "next" -> Btn("Öffnen") { go(e.area, key) }
+                else -> {}
             }
+        }
+    }
+
+    /** What the app knows right now beyond the index's sentence. */
+    private fun extraHelp(key: String): String = when (key) {
+        "handwriting_search" -> "\n\n" + when (Handwriting.state) {
+            Handwriting.State.READY -> "Die Erkennung ist geladen und läuft offline."
+            Handwriting.State.LOADING -> "Die Erkennung lädt gerade (etwa 20 MB, einmalig) …"
+            Handwriting.State.FAILED -> "Laden fehlgeschlagen: ${Handwriting.error ?: "unbekannt"}. Zum erneuten Versuch aus- und einschalten."
+            else -> "Beim Einschalten lädt sie einmal über WLAN."
+        }
+        "update_check" -> "\n\nDie APK im Release muss mit demselben Schlüssel signiert sein wie diese App, sonst lehnt Android das Update ab."
+        "pen_id" -> PenNow.deviceName.takeIf { it.isNotEmpty() }?.let { "\n\nErkannt als „$it“." } ?: "\n\nHalte deinen Stift über den Bildschirm, dann erkennt n0te ihn."
+        else -> ""
+    }
+
+    /** Typing a short text (names, the start page, the repo, the token). */
+    @Composable
+    private fun TextEditor(key: String) {
+        var text by remember(key) { mutableStateOf(when (key) { "pen_id" -> PenNow.device?.let { PenNow.names()[it] } ?: ""; else -> SettingsModel.raw(key) ?: "" }) }
+        val hint = when (key) {
+            "person_name" -> "z. B. Alex"; "display_name" -> "z. B. Tablet"; "pen_id" -> "Mein Stift"; "web_home" -> "https://…"
+            "update_repo" -> "besitzer/repo"; "update_token" -> "github_pat_…"; else -> ""
+        }
+        val save = {
+            when (key) {
+                "web_home" -> {
+                    if (text.isBlank()) { set(key, ""); toast("Startseite: die Suchseite") }
+                    else uniffi.n0te_ffi.browserHomePage(text)?.let { u -> text = u; set(key, u); toast("Startseite gespeichert") } ?: toast("Keine Webadresse")
+                }
+                else -> { set(key, text); toast("Gespeichert") }
+            }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (key == "pen_id" && PenNow.device == null) return@Column
+            if (key == "update_token") SecretField(text, hint) { text = it } else Field(text, hint, mono = key == "update_repo") { text = it }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Btn("Speichern", BtnKind.PRIMARY) { save() }
+                if (key == "web_home" && Settings.webHome.isNotEmpty()) Btn("Die Suchseite", BtnKind.QUIET) { text = ""; set(key, ""); toast("Startseite: die Suchseite") }
+            }
+            if (key == "person_name") Text(PersonName.PRIVACY, color = Ui.Muted, fontSize = 12.sp, lineHeight = 16.sp)
         }
     }
 
@@ -329,7 +557,7 @@ class SettingsActivity : ComponentActivity() {
     private fun SecretField(value: String, hint: String, onChange: (String) -> Unit) {
         var show by remember { mutableStateOf(false) }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(Ui.Black).border(1.dp, Ui.Border, RoundedCornerShape(10.dp)).padding(horizontal = 14.dp, vertical = 12.dp)) {
+            Box(Modifier.weight(1f).clip(Rows.field).background(Ui.Black).border(1.dp, Ui.Border, Rows.field).padding(horizontal = 14.dp, vertical = 12.dp)) {
                 if (value.isEmpty()) Text(hint, color = Ui.Muted, fontSize = 15.sp, fontFamily = Type.Mono)
                 androidx.compose.foundation.text.BasicTextField(value, onChange, singleLine = true,
                     textStyle = androidx.compose.ui.text.TextStyle(color = Ui.Chalk, fontSize = 15.sp, fontFamily = Type.Mono),
@@ -342,484 +570,417 @@ class SettingsActivity : ComponentActivity() {
         }
     }
 
-    @Composable
-    private fun NavItem(label: String, on: Boolean, onClick: () -> Unit) {
-        val st = Ui.theme.style
-        val shape = RoundedCornerShape(minOf(st.button, 12f).dp)
-        val bg = when {
-            !on -> Color.Transparent
-            st.fill == Fill.TONAL -> Voice.tonal
-            st.fill == Fill.RULE -> Ui.Chalk
-            else -> Ui.Surface
-        }
-        Row(
-            Modifier.fillMaxWidth().clip(shape).background(bg)
-                .then(if (on && st.fill == Fill.OUTLINE) Modifier.border(1.dp, Ui.Border, shape) else Modifier)
-                .clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (on && st.fill != Fill.RULE) Box(Modifier.size(6.dp).clip(CircleShape).background(Ui.Red))
-            Text(Voice.cased(label), color = if (on) (if (st.fill == Fill.RULE) Ui.Black else Ui.Chalk) else Ui.Muted,
-                fontSize = if (Voice.mono) 12.sp else 15.sp, fontFamily = if (Voice.mono) Type.Mono else Voice.titleFont,
-                fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, letterSpacing = Voice.labelSpacing,
-                modifier = Modifier.padding(start = if (on && st.fill != Fill.RULE) 10.dp else 16.dp))
+    // --- Zurücksetzen -----------------------------------------------------------------------
+
+    /** The settings of this area (and its topics) that hold a value of their own. */
+    private fun resettable(): List<FfiSettingsEntry> =
+        SettingsModel.entries.filter { it.area == area && it.kind in SettingsModel.VALUE_KINDS && SettingsModel.changed(it.key) }
+
+    private fun askReset(list: List<FfiSettingsEntry>) {
+        val name = SettingsModel.areas.firstOrNull { it.id == area }?.name ?: ""
+        asking = Ask("„$name“ zurücksetzen?", "${list.size} ${if (list.size == 1) "Einstellung bekommt ihre Vorgabe" else "Einstellungen bekommen ihre Vorgaben"} zurück. Jede Änderung kannst du auf der Startseite einzeln rückgängig machen.", "Zurücksetzen", true) {
+            var again = false
+            list.forEach { e ->
+                val old = SettingsModel.raw(e.key) ?: return@forEach
+                SettingsModel.reset(this, e.key)
+                val now = SettingsModel.raw(e.key) ?: return@forEach
+                if (old != now) SettingsModel.record(e.key, old, now, SettingsModel.shown(e, old), SettingsModel.shown(e, now))
+                if (e.key == "plain_first") again = true
+            }
+            if (again) recreate()
         }
     }
 
-    private var pairText by mutableStateOf("")
-    private var pairStatus by mutableStateOf<String?>(null)
-
-    /** Paired devices and pairing with the laptop (code from the clipboard or typed). */
     @Composable
-    private fun SyncCard() {
+    private fun AskDialog(a: Ask) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = { asking = null }) {
+            N0teType {
+                Column(Modifier.width(440.dp).panel().padding(26.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Heading(a.title, 22.sp)
+                    Text(a.text, color = Ui.Muted, fontSize = 14.sp, lineHeight = 20.sp)
+                    Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Btn("Abbrechen", BtnKind.QUIET) { asking = null }
+                        Spacer(Modifier.weight(1f))
+                        Btn(a.yes, if (a.danger) BtnKind.DANGER else BtnKind.PRIMARY) { asking = null; a.run(); tick++ }
+                    }
+                }
+            }
+        }
+    }
+
+    // --- the start page ---------------------------------------------------------------------
+
+    /** Something wants a look (the heading says so). */
+    private fun attention(): Boolean = SyncHub.startError != null || lamps().any { it.state == 2 }
+
+    /** A lamp: icon, what, how it is, 0 off / 1 fine / 2 look here; where tapping goes. */
+    private class Lamp(val glyph: Glyph, val label: String, val value: String, val state: Int, val goes: String)
+
+    private fun lamps(): List<Lamp> {
+        val devs = SyncHub.devices
+        val d = devs.firstOrNull { it.online } ?: devs.firstOrNull()
+        val devices = when {
+            SyncHub.engine == null -> Lamp(Glyph.LAPTOP, "Sync", if (SyncHub.startError != null) "Startet nicht" else "Startet …", if (SyncHub.startError != null) 2 else 0, "devices")
+            d == null -> Lamp(Glyph.LAPTOP, "Laptop", "Noch keins", 0, "devices")
+            else -> Lamp(Glyph.LAPTOP, d.name, if (d.online) "Verbunden" else "Nicht da", if (d.online) 1 else 0, "devices")
+        }
+        val accounts = CloudUi.status?.optJSONArray("accounts")
+        var last = 0L
+        var anyBackup = false
+        if (accounts != null) for (i in 0 until accounts.length()) accounts.optJSONObject(i)?.let { a -> if (a.optBoolean("backup")) { anyBackup = true; last = maxOf(last, a.optLong("last_backup")) } }
+        val backup = when {
+            accounts == null || accounts.length() == 0 -> Lamp(Glyph.CLOUD, "Letztes Backup", "Keine Cloud", 0, "cloud")
+            !anyBackup -> Lamp(Glyph.CLOUD, "Letztes Backup", "Aus", 0, "cloud")
+            last == 0L -> Lamp(Glyph.CLOUD, "Letztes Backup", "Noch keins", 2, "cloud")
+            else -> {
+                val day = SettingsModel.whenText((last * 1000).toULong()).replaceFirstChar { it.uppercase() }
+                val clock = java.text.SimpleDateFormat("HH:mm", java.util.Locale.GERMANY).format(java.util.Date(last * 1000))
+                Lamp(Glyph.CLOUD, "Letztes Backup", "$day, $clock", if (System.currentTimeMillis() / 1000 - last < 3 * 86_400) 1 else 2, "cloud")
+            }
+        }
+        // Friends come with 1.0's friends (W3): none yet.
+        val friends = Lamp(Glyph.SHARE, "${Ui.word("friends", "Freunde")} online", "Noch keine", 0, "devices")
+        val version = Updater.current(this)
+        val update = when (val st = Updater.state) {
+            is Updater.State.UpToDate -> Lamp(Glyph.DOWN, "n0te $version", "Aktuell", 1, "about")
+            is Updater.State.Ready -> Lamp(Glyph.DOWN, "n0te $version", "${st.release.version} bereit", 2, "about")
+            is Updater.State.Downloading -> Lamp(Glyph.DOWN, "n0te $version", "Lädt ${st.release.version}", 1, "about")
+            is Updater.State.Checking -> Lamp(Glyph.DOWN, "n0te $version", "Sucht …", 0, "about")
+            else -> Lamp(Glyph.DOWN, "n0te $version", "Nicht geprüft", 0, "about")
+        }
+        return listOf(devices, backup, friends, update)
+    }
+
+    @Composable
+    private fun StartPage() {
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val two = maxWidth < 560.dp
+            val stacked = maxWidth < 760.dp
+            Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+                lamps().chunked(if (two) 2 else 4).forEach { line ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) { line.forEach { l -> LampCard(l, Modifier.weight(1f)) } }
+                }
+                DesignStrip(two)
+                if (stacked) { Often(); Recent() }
+                else Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                    Box(Modifier.weight(1f)) { Often() }
+                    Box(Modifier.weight(1f)) { Recent() }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun LampCard(l: Lamp, modifier: Modifier) {
+        Column(modifier.height(118.dp).settingsBox().clickable { go(l.goes) }.padding(horizontal = 17.dp, vertical = 16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                GlyphIcon(l.glyph, Ui.Chalk, 22.dp)
+                Spacer(Modifier.weight(1f))
+                // Green: fine (the one colour that means "in order" everywhere); the accent: look here.
+                if (l.state > 0) Box(Modifier.size(9.dp).clip(CircleShape).background(if (l.state == 1) Color(0xFF3DDC84) else Ui.Red))
+            }
+            Spacer(Modifier.weight(1f))
+            Text(l.label, color = Ui.Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(l.value, color = Ui.Chalk, fontSize = 15.5.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+
+    @Composable
+    private fun DesignStrip(two: Boolean) {
+        val now = Ui.theme
+        val four = (listOf(now) + Themes.all.filter { it.id != now.id }).take(4)
+        Column(Modifier.fillMaxWidth().settingsBox().padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CardTitle("Design", Modifier.weight(1f))
+                Row(Modifier.clip(RoundedCornerShape(8.dp)).clickable { go("design") }.padding(4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Alle ${Themes.all.size}", color = Ui.Muted, fontSize = 14.sp)
+                    GlyphIcon(Glyph.FORWARD, Ui.Muted, 15.dp)
+                }
+            }
+            four.chunked(if (two) 2 else 4).forEach { line ->
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    line.forEach { t -> DesignTile(t, t.id == now.id, Modifier.weight(1f)) }
+                    repeat((if (two) 2 else 4) - line.size) { Spacer(Modifier.weight(1f)) }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun DesignTile(t: Theme, on: Boolean, modifier: Modifier) {
+        Column(modifier.clickable(enabled = !on) { applyTheme(t) }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val shape = RoundedCornerShape(minOf(t.style.card, 16f).dp)
+            Column(
+                Modifier.fillMaxWidth().height(96.dp).clip(shape).background(Color(t.bg)).border(if (on) 2.dp else 1.dp, if (on) Ui.Red else Ui.Border, shape).padding(12.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Aa", color = Color(t.fg), fontSize = 21.sp, fontFamily = Type.of(t.look.fontHeading), fontWeight = FontWeight.Bold)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val r = RoundedCornerShape(minOf(t.style.button, 7f).dp)
+                    Box(Modifier.width(34.dp).height(14.dp).clip(r).background(Color(t.accent)))
+                    Box(Modifier.weight(1f).height(14.dp).clip(r).background(Color(t.surface)))
+                }
+            }
+            Text(t.name, color = if (on) Ui.Chalk else Ui.Chalk.copy(alpha = 0.8f), fontSize = 13.5.sp, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+    }
+
+    @Composable
+    private fun Often() {
+        val list = SettingsModel.often(4)
+        SettingCard("Oft gebraucht", rows = list.map { e ->
+            @Composable { EntryRow(e, lead = { GlyphIcon(glyph(SettingsModel.areas.firstOrNull { it.id == e.area }?.icon ?: ""), Ui.Muted, 18.dp) }) }
+        })
+    }
+
+    @Composable
+    private fun Recent() {
+        val changes = SettingsModel.changes().take(6)
+        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            SettingCard("Zuletzt geändert", rows = if (changes.isEmpty()) listOf(@Composable { SettingRow("Noch nichts geändert") }) else changes.mapIndexed { i, c ->
+                @Composable {
+                    val name = if (c.key == "theme") "Design" else SettingsModel.entry(c.key)?.name ?: c.key
+                    SettingRow(name, sub = "${c.was} › ${c.now}, ${SettingsModel.whenText(c.at)}", onPick = { goTo(c.key) }) {
+                        Box(Modifier.size(36.dp).clip(CircleShape).clickable { if (SettingsModel.undo(this@SettingsActivity, i)) recreate(); tick++ }, contentAlignment = Alignment.Center) {
+                            GlyphIcon(Glyph.UNDO, Ui.Red, 20.dp)
+                        }
+                    }
+                }
+            })
+            Text("Etwas verstellt? Der Pfeil macht genau diese eine Änderung rückgängig.", color = Ui.Muted, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(horizontal = 4.dp))
+        }
+    }
+
+    // --- search -----------------------------------------------------------------------------
+
+    private fun search(): uniffi.n0te_ffi.FfiSettingsFound {
+        val hidden = SettingsModel.entries.filter { !SettingsModel.shows(it) }.map { it.key }
+        return uniffi.n0te_ffi.settingsSearch(query, SettingsModel.PLATFORM, false, hidden)
+    }
+
+    @Composable
+    private fun Found(found: uniffi.n0te_ffi.FfiSettingsFound = search()) {
+        if (found.hits.isNotEmpty()) SettingCard("Einstellungen", rows = found.hits.mapNotNull { h ->
+            val e = SettingsModel.entry(h.key) ?: return@mapNotNull null
+            @Composable {
+                val title = buildAnnotatedString {
+                    val n = e.name
+                    if (h.markStart in 0 until h.markEnd && h.markEnd <= n.length) {
+                        append(n.substring(0, h.markStart))
+                        withStyle(SpanStyle(color = Ui.Red)) { append(n.substring(h.markStart, h.markEnd)) }
+                        append(n.substring(h.markEnd))
+                    } else append(n)
+                }
+                EntryRow(e, title = title, sub = e.path, found = true)
+            }
+        })
+        if (found.help.isNotEmpty()) SettingCard("Hilfe", rows = found.help.map { q ->
+            @Composable { SettingRow(q.question, sub = q.answer, onPick = { goTo(q.goes) }) { GlyphIcon(Glyph.FORWARD, Ui.Muted, 16.dp) } }
+        })
+        if (found.hits.isEmpty() && found.help.isEmpty()) Text("Nichts gefunden. Versuch ein anderes Wort.", color = Ui.Muted, fontSize = 14.sp, modifier = Modifier.padding(horizontal = 4.dp))
+        Text("Die Suche kennt auch andere Wörter: „löschen“, „Gummi“ oder „wegmachen“ finden dasselbe. Ändern kannst du gleich hier.", color = Ui.Muted, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(horizontal = 4.dp))
+    }
+
+    // --- pieces of their own (blocks) ---------------------------------------------------------
+
+    @Composable
+    private fun Block(e: FfiSettingsEntry) {
+        when (e.key) {
+            "devices" -> DevicesBlock(this, tick) { tick++ }
+            "together" -> TogetherCard()
+            "cloud" -> {
+                LaunchedEffect(Unit) { CloudUi.error = null; CloudUi.refresh() }
+                Column(verticalArrangement = Arrangement.spacedBy(18.dp)) { CloudSection(this@SettingsActivity) }
+            }
+            "theme" -> DesignPicker(decor = false) { t -> applyTheme(t) }
+            "toolbar" -> Column(Modifier.fillMaxWidth().settingsBox().padding(vertical = 8.dp)) { BarEditor(listMax = 560.dp) }
+            "laser_look" -> Column(Modifier.fillMaxWidth().settingsBox().padding(18.dp)) { LaserLookPicker { tick++ } }
+            "pen_test" -> if (inline && !wide) PenPane(Modifier.fillMaxWidth(), fill = false)
+            "hold_settings" -> HoldPiece()
+            "format_picker" -> Column(Modifier.fillMaxWidth().settingsBox().padding(18.dp)) {
+                val (w, h) = Settings.newSize
+                FormatPicker(w, h) { nw, nh -> Settings.setNewSize(nw, nh); tick++ }
+            }
+            "web_reading_block" -> ReadingBlock()
+            "video_downloads" -> VideoBlock()
+            "web_quick_list" -> QuickList()
+            "news_list" -> News()
+            "licenses_list" -> Licenses()
+            "test_mode_block" -> TestModeCard(this, tick) { tick++ }
+            "measure_block" -> Measure()
+            // Pieces drawn elsewhere: pairing in the device list, the own design in the picker,
+            // the cloud's parts in its section.
+            else -> {}
+        }
+    }
+
+    /** Einstellungen › Finger & Gesten › Kacheln und Vorschau: package M's piece (Karte, Leiste
+     * oder Ring, the tiles and their order, the pen, tried on its preview). */
+    @Composable
+    private fun HoldPiece() {
+        HoldSettings()
+    }
+
+    /** "Was überall gleich ist" (Geraete6). The devices agreeing on settings comes later (W2): shown, not working yet. */
+    @Composable
+    private fun TogetherCard() {
+        // pkg W2 (Geräte): the real choices replace this card.
+        val topics = listOf(Triple("Design", Glyph.PALETTE, 0), Triple("Leisten", Glyph.TOOLBAR, 1), Triple("Stift und Gesten", Glyph.PEN, 1), Triple("Seiten, Papier und Ansicht", Glyph.PAGE, 0), Triple("Browser", Glyph.GLOBE, 0))
+        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            SettingCard("Was überall gleich ist", rows = topics.map { (name, g, i) ->
+                @Composable { SettingRow(name, enabled = false, lead = { GlyphIcon(g, Ui.Muted, 20.dp) }) { RowSegments(listOf("Überall gleich", "Je Gerät"), i, width = 222.dp, enabled = false) {} } }
+            })
+            Text("Kommt: dann entscheidest du pro Thema, ob es auf allen deinen Geräten gleich ist. Bis dahin gilt jede Einstellung auf dem Gerät, auf dem du sie änderst.", color = Ui.Muted, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(horizontal = 4.dp))
+        }
+    }
+
+    /** Explains a row that isn't in the index (the browser's reading, the cloud's own rows). */
+    private fun why(title: String, help: String) { SettingsPick.key = "adhoc:$title"; SettingsPick.adhoc = title to help }
+
+    @Composable
+    private fun ReadingBlock() {
         @Suppress("UNUSED_VARIABLE") val t = tick
-        val engine = SyncHub.engine
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (engine == null) {
-                val err = SyncHub.startError
-                Text(if (err == null) "Sync startet …" else "Sync startet nicht: $err", color = if (err == null) Ui.Muted else Ui.Red, fontSize = 13.sp)
-                if (err != null) Btn("Neu versuchen") { SyncHub.retryStart() }
-                return@Column
-            }
-            // Network state, refreshed while the settings are open (what to check first when
-            // the laptop doesn't show up).
-            var net by androidx.compose.runtime.remember { mutableStateOf<String?>(null) }
-            androidx.compose.runtime.LaunchedEffect(engine) {
-                while (true) {
-                    val s = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { engine.status() }.getOrNull() }
-                    net = s?.let {
-                        (if (it.relay != null) "Relay verbunden" else "kein Relay — nur im selben WLAN") +
-                            " · ${it.directAddrs} direkte Adr. · " + (if (it.systemDns) "System-DNS" else "Ersatz-DNS") + " · Gerät ${it.nodeId.take(8)}"
-                    }
-                    kotlinx.coroutines.delay(3000)
-                }
-            }
-            net?.let { Text(it, color = Ui.Muted, fontSize = 12.sp, fontFamily = Type.Mono) }
-            // Your name (guests, owners, invite links) and this device's (your other devices); both at once.
-            var person by remember { mutableStateOf(Settings.personName) }
-            Text("Dein Name", color = Ui.Chalk, fontSize = 14.sp)
-            Field(person, "z. B. Alex") { person = it; Settings.set("person_name", it.trim()); Settings.set("name_asked", true); PersonName.apply() }
-            Text(PersonName.PRIVACY, color = Ui.Muted, fontSize = 12.sp)
-            var name by remember { mutableStateOf(Settings.displayName) }
-            Text("Name dieses Geräts", color = Ui.Chalk, fontSize = 14.sp)
-            Field(name, "z. B. Tablet") { name = it; Settings.set("display_name", it.trim()); PersonName.apply() }
-            Text("So heißt dieses Tablet auf deinen anderen Geräten (Laptop, iPad).", color = Ui.Muted, fontSize = 12.sp)
-            if (SyncHub.devices.isEmpty()) Text("Noch kein Laptop gekoppelt. Am Laptop: n0te → Einstellungen → Geräte → Tablet koppeln, dann hier QR scannen (oder den Code einfügen).", color = Ui.Muted, fontSize = 13.sp)
-            SyncHub.devices.forEach { d ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(if (d.online) "●" else "○", color = if (d.online) Ui.Red else Ui.Muted, fontSize = 14.sp, modifier = Modifier.width(22.dp))
-                    Text(d.name, color = Ui.Chalk, fontSize = 14.sp)
-                    Text(if (d.online) "  verbunden" else "  nicht erreichbar", color = Ui.Muted, fontSize = 12.sp)
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                // The laptop shows the code as a QR code (n0te → Einstellungen → TABLET KOPPELN).
-                Btn("QR scannen", BtnKind.PRIMARY) {
-                    scanQr { code ->
-                        if (!code.startsWith("n0te-pair:")) { pairStatus = "Das ist kein Koppel-Code von n0te"; return@scanQr }
-                        pairStatus = "Kopple …"
-                        N0te.aside("n0te-pair", { engine.acceptPair(code) }) { r ->
-                            pairStatus = r.fold({ "Gekoppelt mit ${it.name}" }, { "Koppeln fehlgeschlagen: ${it.message}" })
-                            SyncHub.refreshDevices()
-                            tick++
-                        }
-                    }
-                }
-                Btn("Code einfügen") {
-                    val clip = (getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager).primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-                    val code = if (clip.trim().startsWith("n0te-pair:")) clip.trim() else pairText.trim()
-                    if (!code.startsWith("n0te-pair:")) { pairStatus = "Kein Koppel-Code in der Zwischenablage — unten einfügen"; return@Btn }
-                    pairStatus = "Kopple …"
-                    N0te.aside("n0te-pair", { engine.acceptPair(code) }) { r ->
-                        pairStatus = r.fold({ "Gekoppelt mit ${it.name}" }, { "Koppeln fehlgeschlagen: ${it.message}" })
-                        SyncHub.refreshDevices()
-                        tick++
-                    }
-                }
-            }
-            Field(pairText, "oder Code hier einfügen (n0te-pair:…)", mono = true) { pairText = it }
-            pairStatus?.let { Text(it, color = Ui.Chalk, fontSize = 12.sp) }
-        }
-    }
-
-    /** Scans a QR code with Google's code scanner (no camera permission; Play services). */
-    private fun scanQr(done: (String) -> Unit) {
-        runCatching {
-            com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(this).startScan()
-                .addOnSuccessListener { b -> b.rawValue?.trim()?.let(done) }
-                .addOnFailureListener { e -> pairStatus = "QR-Scanner: ${e.message} — Code stattdessen unten einfügen" }
-        }.onFailure { pairStatus = "QR-Scanner nicht verfügbar — Code unten einfügen" }
-    }
-
-    /** The formula reader: load it once (about 120 MB), see how far, remove it. */
-    @Composable
-    private fun FormulaCard() {
-        var state by remember { mutableStateOf(if (FormulaReader.loading) -1 else if (FormulaReader.installed()) 101 else 0) }
-        var error by remember { mutableStateOf<String?>(null) }
-        // While loading: the percent, looked at twice a second.
-        androidx.compose.runtime.LaunchedEffect(state < 0 || state in 1..100) {
-            while (FormulaReader.loading) { state = FormulaReader.progress().coerceAtLeast(1); kotlinx.coroutines.delay(500) }
-        }
-        Card("Formel-Leser (Handschrift → LaTeX)", "Liest handgeschriebene Formeln auf dem Tablet selbst: ohne Laptop, ohne Internet, ohne Konto. Einmal laden, danach offline.") {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                when {
-                    FormulaReader.loading || state in 1..100 -> {
-                        Text("Lädt … ${state.coerceIn(0, 100)} %", color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                        Btn("Abbrechen", BtnKind.QUIET) { FormulaReader.cancel() }
-                    }
-                    state == 101 -> {
-                        Text("Bereit · Pix2Text-MFR 1.5", color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                        Btn("Entfernen", BtnKind.QUIET) { FormulaReader.remove(); state = 0 }
-                    }
-                    else -> {
-                        Text(error?.let { "Ging nicht: $it" } ?: "Nicht geladen", color = Ui.Muted, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                        Btn("Laden (${FormulaReader.sizeMb} MB)", BtnKind.PRIMARY) {
-                            error = null
-                            state = 1
-                            FormulaReader.install { e -> if (e == null) state = 101 else { error = e.message; state = 0 } }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // --- pkg B: Einstellungen › Browser ------------------------------------------------------------
-
-    /** What is asked before it goes: "history" or "cookies". */
-    private var browserClear by mutableStateOf<String?>(null)
-    /** The start page being typed ("Eigene Adresse" chosen; null: the one kept shows). */
-    private var homeTyped by mutableStateOf<String?>(null)
-
-    /** Which group of Einstellungen › Browser shows (0.51.1). */
-    private var browserGroup by mutableStateOf("general")
-
-    /** Suchmaschine, Startseite, Links, Webseiten (desktop version, dark, tabs, guests), Daten. */
-    @Composable
-    private fun BrowserSection() {
-        // 0.51.1: the browser's settings in groups (one at a time), not twenty cards in a row.
-        androidx.compose.foundation.layout.FlowRow(Modifier.padding(start = 4.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("general" to "Allgemein", "notes" to "Notizen & Lesen", "privacy" to "Datenschutz", "videos" to "Videos", "devices" to "Geräte").forEach { (k, l) ->
-                SmallChoice(l, browserGroup == k) { browserGroup = k }
-            }
-        }
-        if (browserGroup == "general") Card("Suchmaschine", "Womit die Adressleiste sucht, was keine Adresse ist") {
-            androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                uniffi.n0te_ffi.browserEngines().forEach { e -> Choice(e.name, Settings.webEngine == e.key, keepCase = true) { Settings.set("web_engine", e.key); tick++ } }
-            }
-        }
-        if (browserGroup == "general") Card("Startseite", "Was „+ → Browser“ und ein neuer Tab zeigen") {
-            val own = homeTyped != null || Settings.webHome.isNotEmpty()
-            androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Choice("Die Suchseite", !own) { homeTyped = null; Settings.set("web_home", ""); tick++ }
-                Choice("Eigene Adresse", own) { homeTyped = Settings.webHome; tick++ }
-            }
-            if (own) Row(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val typed = homeTyped ?: Settings.webHome
-                val save = {
-                    val u = uniffi.n0te_ffi.browserHomePage(typed)
-                    if (u == null) android.widget.Toast.makeText(this@SettingsActivity, "Keine Webadresse", android.widget.Toast.LENGTH_SHORT).show()
-                    else { Settings.set("web_home", u); homeTyped = u; android.widget.Toast.makeText(this@SettingsActivity, "Startseite gespeichert", android.widget.Toast.LENGTH_SHORT).show() }
-                }
-                Box(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(Ui.Black).border(1.dp, Ui.Border, RoundedCornerShape(10.dp)).padding(horizontal = 14.dp, vertical = 12.dp)) {
-                    if (typed.isEmpty()) Text("https://…", color = Ui.Muted, fontSize = 15.sp)
-                    androidx.compose.foundation.text.BasicTextField(typed, { homeTyped = it }, singleLine = true,
-                        textStyle = androidx.compose.ui.text.TextStyle(color = Ui.Chalk, fontSize = 15.sp),
-                        cursorBrush = androidx.compose.ui.graphics.SolidColor(Ui.Red),
-                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri, imeAction = androidx.compose.ui.text.input.ImeAction.Done),
-                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onDone = { save() }),
-                        modifier = Modifier.fillMaxWidth())
-                }
-                Btn("Speichern", BtnKind.SECONDARY) { save() }
-            }
-        }
-        // (Its old place: Seiten & Ansicht › Links in PDFs öffnen; the key stays.)
-        if (browserGroup == "general") Card("Links aus Notizen und PDFs", "Eine Webseite (oder Seite des Notizbuchs), auf die ein Link zeigt: im Splitscreen daneben oder im Browser des Systems (Seiten: die Ansicht springt hin)") {
-            androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("beside" to "Daneben in n0te", "here" to "Im Browser des Systems").forEach { (v, l) -> Choice(l, Settings.linksOpen == v) { Settings.set("links_open", v); tick++ } }
-            }
-        }
-        if (browserGroup == "general") Card("Webseiten") {
-            Toggle("web_desktop", "Desktop-Version anfordern", "Webseiten kommen wie auf einem Computer, nicht in der Handy-Ansicht", Settings.webDesktop)
-            Toggle("web_dark", "Webseiten dunkel",
-                if (android.os.Build.VERSION.SDK_INT >= 33) "In dunklen Designs: Seiten, die es können, kommen dunkel, die anderen werden abgedunkelt"
-                else "In dunklen Designs: Seiten, die eine dunkle Ansicht haben, zeigen sie (Abdunkeln: ab Android 13)", Settings.webDark)
-            Toggle("web_restore", "Tabs wiederherstellen", "„+ → Browser“ öffnet die Tabs von zuletzt", Settings.webRestore)
-            Toggle("web_guests_type", "Gäste dürfen tippen", "So beginnt das Teilen einer Seite: Gäste mit Schreibrecht tippen in Felder der Seite", Settings.webGuestsType)
-        }
-        // pkg2 T: the lists with the own devices, Schnellzugriff, downloads, passwords.
-        if (browserGroup == "devices") Card("Mit deinen Geräten", "Direkt zwischen deinen gekoppelten Geräten über n0te-sync, ohne Server und nie mit Gästen") {
-            Toggle("web_sync_marks", "Lesezeichen abgleichen", "Auch Schnellzugriff und die Tabs der Notizbücher", Settings.webSyncMarks)
-            Toggle("web_sync_history", "Verlauf abgleichen", "Seiten aus privaten Tabs nie", Settings.webSyncHistory)
-        }
-        if (browserGroup == "devices") Card("Schnellzugriff", "Seiten als Kacheln im neuen Tab: überall, nur in einem Ordner oder nur in einem Notizbuch") {
-            @Suppress("UNUSED_VARIABLE") val t = tick + Browser.came
-            val tiles = Browser.quickAll()
-            if (tiles.isEmpty()) Text("Noch keine: ⋮ → „Zum Schnellzugriff …“ auf einer Seite", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
-            tiles.forEach { q ->
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(q.title, color = Ui.Chalk, fontSize = 15.sp)
-                        Text("${WebLinks.shown(q.url)} · ${QuickFit.scopeLabel(q.scope, q.label)}", color = Ui.Muted, fontSize = 12.sp)
-                    }
-                    Box(Modifier.size(32.dp).clip(RoundedCornerShape(16.dp)).clickable { Browser.unpin(q.key); tick++ }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CLOSE, Ui.Muted, 12.dp) }
-                }
-            }
-        }
-        if (browserGroup == "general") Card("Downloads und Passwörter") {
-            Text("Dateien von Webseiten kommen in den Ordner Downloads; ⋮ → Downloads zeigt sie", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-            Text("Passwörter: dein Passwort-Manager (Bitwarden, Google …) füllt Anmeldefelder auf Webseiten aus, wie in anderen Apps. n0te speichert selbst keine.", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
-        }
-        // pkg2 Q
-        if (browserGroup == "notes") Card("In die Notizen", "Was aus dem Browser ins Notizbuch kommt") {
-            Toggle("web_sources", "Quelle unter Eingefügtem zeigen", "Titel, Adresse und Datum klein unter Bildern und Zitaten aus dem Web (auch im PDF); gemerkt wird die Quelle immer", Settings.webSources)
-            Toggle("web_cards", "Links als Karte einfügen", "Mit Titel, Beschreibung und Bild der Seite; dafür lädt n0te die Seite direkt von ihrem Server", Settings.webCards)
-        }
-        if (browserGroup == "privacy") Card("Daten", "Lesezeichen und Zoom bleiben") {
-            Row(Modifier.fillMaxWidth().clickable { browserClear = "history" }.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Verlauf löschen", color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                Text("${Browser.history("", 1000).size} Seiten", color = Ui.Muted, fontSize = 12.sp)
-            }
-            Column(Modifier.fillMaxWidth().clickable { browserClear = "cookies" }.padding(horizontal = 16.dp, vertical = 11.dp)) {
-                Text("Cookies & Anmeldungen löschen", color = Ui.Chalk, fontSize = 15.sp)
-                Text("Webseiten melden dich ab und vergessen, was sie gespeichert haben", color = Ui.Muted, fontSize = 12.sp)
-            }
-        }
-        // pkg2 K: the blocker, marking
-        if (browserGroup == "privacy") Card("Werbung & Cookie-Banner", "Die Filterlisten lädt jedes Gerät selbst von ihren Autoren und erneuert sie wöchentlich, kein n0te-Server. Werbung in Videos (YouTube) bleibt oft.") {
-            Toggle("web_block_ads", "Werbung und Tracker blockieren", "EasyList, EasyList Germany und EasyPrivacy, von easylist.to", Settings.webBlockAds)
-            Toggle("web_block_cookies", "Cookie-Banner ausblenden", "EasyList Cookie, von secure.fanboy.co.nz: Einwilligungsfenster verschwinden, die Seite scrollt wieder", Settings.webBlockCookies)
-            val lists = remember(tick) { uniffi.n0te_ffi.blockerLists() }
-            Text(if (lists.isEmpty()) "Noch keine Liste geladen: bis dahin eine kleine eigene. Geladen wird, sobald eine Webseite offen ist." else "Geladen: ${lists.joinToString(", ")}",
-                color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp))
-            val off = Settings.webBlockOff.split(' ').filter { it.isNotBlank() }
-            if (off.isNotEmpty()) Row(Modifier.fillMaxWidth().clickable { Settings.set("web_block_off", ""); WebBlock.configure(this@SettingsActivity); tick++ }.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Aus auf ${off.size} Seiten", color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                Text("Alle wieder blockieren", color = Ui.Red, fontSize = 12.sp)
-            }
-        }
-        if (browserGroup == "notes") Card("Markieren") {
-            Toggle("web_mark_snap", "Marker rastet auf Text ein", "Über Text markiert der Marker sauber die Wörter, die er überstreicht", Settings.webMarkSnap)
-            Toggle("web_mark_keep", "Markierungen merken", "Die Markierungen einer Seite kommen wieder, wenn du sie im selben Notizbuch wieder öffnest (auf diesem Gerät)", Settings.webMarkKeep)
-            Row(Modifier.fillMaxWidth().clickable { browserClear = "marks" }.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Alle gemerkten Markierungen löschen", color = Ui.Chalk, fontSize = 15.sp)
-            }
-        }
-        browserClear?.takeIf { it == "marks" }?.let {
-            androidx.compose.ui.window.Dialog(onDismissRequest = { browserClear = null }) {
-                N0teType {
-                    Column(Modifier.width(440.dp).panel().padding(26.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Heading("Gemerkte Markierungen löschen?", 22.sp)
-                        Text("Die Markierungen aller Webseiten in allen Notizbüchern auf diesem Gerät gehen. Was gerade auf einer Seite markiert ist, bleibt bis zum Neuladen.", color = Ui.Muted, fontSize = 14.sp, lineHeight = 20.sp)
-                        Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Btn("Abbrechen", BtnKind.QUIET) { browserClear = null }
-                            Spacer(Modifier.weight(1f))
-                            Btn("Löschen", BtnKind.DANGER) {
-                                browserClear = null
-                                uniffi.n0te_ffi.webMarksForget(WebMarks.dir(this@SettingsActivity), null, null)
-                                android.widget.Toast.makeText(this@SettingsActivity, "Gemerkte Markierungen gelöscht", android.widget.Toast.LENGTH_SHORT).show()
-                                tick++
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        // pkg2 R: Leseansicht, Vorlesen, Nachschlagen, Übersetzen (WebReader.kt).
         val look = uniffi.n0te_ffi.webReaderLook(Settings.webReaderLook)
         val setLook = { change: String -> Settings.set("web_reader_look", uniffi.n0te_ffi.webReaderLookWith(look.key, change).key); tick++ }
-        if (browserGroup == "notes") Card("Leseansicht", "Das Buch in der Adressleiste zeigt Artikel ruhig und sauber, in n0tes Schrift und Farben") {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Größe", color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                Btn("A−", BtnKind.SECONDARY, enabled = look.size > 0u, keepCase = true) { setLook("smaller") }
-                Text("${look.px} px", color = Ui.Chalk, fontSize = 13.sp, fontFamily = Voice.metaFont)
-                Btn("A+", BtnKind.SECONDARY, enabled = look.size + 1u < look.steps, keepCase = true) { setLook("bigger") }
-            }
-            listOf(ReaderLabels.fonts to look.font, ReaderLabels.widths to look.width, ReaderLabels.themes to look.theme).forEach { (items, now) ->
-                androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items.forEach { (k, l) -> Choice(l, now == k) { setLook(k) } }
+        val lookHelp = "Das Buch in der Adressleiste zeigt Artikel ruhig und sauber, in n0tes Schrift und Farben."
+        SettingCard("Leseansicht", rows = listOf(
+            @Composable { AdhocRow("Schriftgröße", lookHelp) { RowCounter("${look.px} px", onMinus = if (look.size > 0u) ({ setLook("smaller") }) else null, onPlus = if (look.size + 1u < look.steps) ({ setLook("bigger") }) else null) } },
+            @Composable { AdhocRow("Schrift", lookHelp) { RowSelect(ReaderLabels.fonts, look.font) { setLook(it) } } },
+            @Composable { AdhocRow("Breite", lookHelp) { RowSelect(ReaderLabels.widths, look.width) { setLook(it) } } },
+            @Composable { AdhocRow("Farben", lookHelp) { RowSelect(ReaderLabels.themes, look.theme) { setLook(it) } } },
+        ))
+        val speeds = uniffi.n0te_ffi.webSaySpeeds()
+        val speed = speeds.minByOrNull { kotlin.math.abs(it - Settings.webSaySpeed) } ?: 1f
+        SettingCard("Vorlesen und Nachschlagen", rows = listOf(
+            @Composable {
+                AdhocRow("Vorlese-Tempo", "Mit den Stimmen des Tablets (Android-Sprachausgabe), auf dem Gerät; die Stimme wählst du beim Vorlesen.") {
+                    RowSelect(speeds.map { SettingsModel.num(it) to uniffi.n0te_ffi.webSaySpeedLabel(it) }, SettingsModel.num(speed)) { v -> v.toFloatOrNull()?.let { Settings.set("web_say_speed", it) }; tick++ }
                 }
-            }
-        }
-        if (browserGroup == "notes") Card("Vorlesen", "Mit den Stimmen des Tablets (Android-Sprachausgabe), auf dem Gerät; die Stimme wählst du beim Vorlesen") {
-            androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                uniffi.n0te_ffi.webSaySpeeds().forEach { v -> Choice(uniffi.n0te_ffi.webSaySpeedLabel(v), kotlin.math.abs(v - Settings.webSaySpeed) < 0.01f, keepCase = true) { Settings.set("web_say_speed", v); tick++ } }
-            }
-        }
-        if (browserGroup == "notes") Card("Nachschlagen") {
-            Toggle("web_lookup", "Nachschlagen", "Fragt Wikipedia und Wiktionary direkt, nur wenn du „Nachschlagen“ tippst – kein n0te-Server", Settings.webLookup)
-        }
-        if (browserGroup == "notes") Card("Übersetzen", "Auf dem Tablet (ML Kit): jedes Sprachpaket einmal von Google, danach ohne Internet – der Text verlässt das Tablet nicht") {
-            Text("Übersetzen in", color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 6.dp))
-            androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                uniffi.n0te_ffi.webTranslateLangs().take(12).forEach { l -> Choice(l.name, Settings.webTranslateTo == l.code) { Settings.set("web_translate_to", l.code); tick++ } }
-            }
-            Text("Sprachpakete auf dem Tablet", color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 16.dp, top = 6.dp))
-            TranslatePacks(tick) { tick++ }
-        }
-        // pkg2 V: videos
-        if (browserGroup == "videos") Card("Videos", "Der Mini-Player beim Schreiben: Video-Seiten, Zeitmarken, Standbilder") {
-            Toggle("video_ink_time", "Schrift läuft mit dem Video", "Was du schreibst, während ein Video läuft, merkt sich die Stelle im Video: antippen springt hin, „Mit Video abspielen“ zeigt es im Takt", Settings.videoInkTime)
-            Toggle("video_pause_writing", "Beim Schreiben anhalten", "Das Video hält an, solange der Stift schreibt, und läuft kurz danach weiter", Settings.videoPauseWriting)
-            Text("Danach ein Stück zurück", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(start = 16.dp, top = 6.dp))
-            androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(0f to "Nicht", 2f to "2 Sekunden", 5f to "5 Sekunden").forEach { (v, l) -> Choice(l, Settings.videoBack == v) { Settings.set("video_back", v); tick++ } }
-            }
-        }
-        // pkg2 D: videos for offline use (VideoDownload.kt), after the mini player's own settings.
-        if (browserGroup == "videos") VideoSettings()
-        browserClear?.takeIf { it != "marks" }?.let { what ->
-            val history = what == "history"
-            androidx.compose.ui.window.Dialog(onDismissRequest = { browserClear = null }) {
-                N0teType {
-                    Column(Modifier.width(440.dp).panel().padding(26.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Heading(if (history) "Verlauf löschen?" else "Cookies & Anmeldungen löschen?", 22.sp)
-                        Text(if (history) "Die Liste der besuchten Seiten auf diesem Gerät geht. Lesezeichen bleiben." else "Webseiten melden dich ab und vergessen, was sie auf diesem Gerät gespeichert haben.",
-                            color = Ui.Muted, fontSize = 14.sp, lineHeight = 20.sp)
-                        Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Btn("Abbrechen", BtnKind.QUIET) { browserClear = null }
-                            Spacer(Modifier.weight(1f))
-                            Btn("Löschen", BtnKind.DANGER) {
-                                browserClear = null
-                                if (history) Browser.clearHistory() else Browser.clearData(this@SettingsActivity)
-                                android.widget.Toast.makeText(this@SettingsActivity, if (history) "Verlauf gelöscht" else "Cookies und Anmeldungen gelöscht", android.widget.Toast.LENGTH_SHORT).show()
-                                tick++
-                            }
-                        }
-                    }
+            },
+            @Composable {
+                AdhocRow("Nachschlagen", "Fragt Wikipedia und Wiktionary direkt, nur wenn du „Nachschlagen“ tippst – kein n0te-Server.") {
+                    RowSwitch(Settings.webLookup) { Settings.set("web_lookup", it); tick++ }
                 }
-            }
-        }
+            },
+        ))
+        val translateHelp = "Auf dem Tablet (ML Kit): jedes Sprachpaket einmal von Google, danach ohne Internet – der Text verlässt das Tablet nicht."
+        SettingCard("Übersetzen", rows = listOf(
+            @Composable {
+                AdhocRow("Übersetzen in", translateHelp) {
+                    RowSelect(uniffi.n0te_ffi.webTranslateLangs().take(12).map { it.code to it.name }, Settings.webTranslateTo) { Settings.set("web_translate_to", it); tick++ }
+                }
+            },
+            @Composable { Column(Modifier.padding(vertical = 8.dp)) { Text("Sprachpakete auf dem Tablet", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = Rows.SIDE)); TranslatePacks(tick) { tick++ } } },
+        ))
     }
 
-    // --- pkg2 D: Einstellungen › Browser › Videos --------------------------------------------------
-
-    /** The download tool (yt-dlp: version, space, Laden / Aktualisieren / Entfernen), the quality the dialog starts with, "Videos abgleichen und sichern". */
+    /** A row outside the index: its why is [help]. */
     @Composable
-    private fun VideoSettings() {
-        androidx.compose.runtime.LaunchedEffect(Unit) { VideoDl.refresh(this@SettingsActivity) }
+    private fun AdhocRow(name: String, help: String, sub: String? = null, control: @Composable () -> Unit) {
+        val key = "adhoc:$name"
+        val picked = SettingsPick.key == key
+        SettingRow(name, picked, sub = sub, onPick = { if (picked && inline) SettingsPick.clear() else why(name, help) }, control = control)
+        if (picked && inline) Column(Modifier.fillMaxWidth().background(Rows.picked).padding(start = Rows.SIDE, end = Rows.SIDE, bottom = 18.dp)) { WhyBody(name, help) }
+    }
+
+    @Composable
+    private fun VideoBlock() {
+        LaunchedEffect(Unit) { VideoDl.refresh(this@SettingsActivity) }
         @Suppress("UNUSED_VARIABLE") val redraw = VideoDl.tick + tick
         val st = VideoDl.status
-        Card("Videos herunterladen", "„Video herunterladen“ im ⋮ des Browsers: Videos offline, für Notizen zum Video. yt-dlp kommt direkt von seinen Machern auf GitHub, nicht von n0te.") {
-            Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val line = listOfNotNull(
-                    "yt-dlp " + (st?.version ?: "nicht geladen"),
-                    if (st?.qjs == true) "QuickJS-ng (in n0te)" else "QuickJS-ng fehlt",
-                    st?.bytes?.takeIf { it > 0 }?.let { "belegt " + uniffi.n0te_ffi.ytdlpSizeText(it.toULong()) },
-                ).joinToString(" · ")
-                Text(line, color = Ui.Chalk, fontSize = 14.sp)
-                Text("yt-dlp wird wöchentlich geprüft und wenn eine Seite sich geändert hat. Bild und Ton fügt Android selbst zusammen.", color = Ui.Muted, fontSize = 12.sp)
-                val t = VideoDl.tools
-                if (t != null) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (t.second > 0) "yt-dlp wird geladen … ${t.first * 100 / t.second} %" else "yt-dlp wird geladen …", color = Ui.Chalk, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        Btn("Abbrechen", BtnKind.QUIET) { VideoDl.stopTools() }
-                    }
-                } else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Btn(if (st?.ready == true) "Aktualisieren" else "Laden") { VideoDl.loadTools() }
-                    if ((st?.bytes ?: 0L) > 0L) Btn("Entfernen", BtnKind.QUIET) { VideoDl.removeTools() }
+        val tools = VideoDl.tools
+        val line = listOfNotNull(
+            "yt-dlp " + (st?.version ?: "nicht geladen"),
+            if (st?.qjs == true) "QuickJS-ng (in n0te)" else "QuickJS-ng fehlt",
+            st?.bytes?.takeIf { it > 0 }?.let { "belegt " + uniffi.n0te_ffi.ytdlpSizeText(it.toULong()) },
+        ).joinToString(" · ")
+        val toolHelp = "„Video herunterladen“ im ⋮ des Browsers: Videos offline, für Notizen zum Video. yt-dlp kommt direkt von seinen Machern auf GitHub, nicht von n0te; es wird wöchentlich geprüft und wenn eine Seite sich geändert hat. Bild und Ton fügt Android selbst zusammen."
+        val root = N0te.root.absolutePath
+        val sync = uniffi.n0te_ffi.videoSyncGet(root)
+        val rows = mutableListOf<@Composable () -> Unit>(
+            @Composable {
+                AdhocRow("yt-dlp", toolHelp, sub = if (tools != null) (if (tools.second > 0) "Wird geladen … ${tools.first * 100 / tools.second} %" else "Wird geladen …") else line) {
+                    if (tools != null) RowButton("Abbrechen", BtnKind.QUIET) { VideoDl.stopTools() }
+                    else RowButton(if (st?.ready == true) "Aktualisieren" else "Laden") { VideoDl.loadTools() }
+                }
+            },
+        )
+        if ((st?.bytes ?: 0L) > 0L && tools == null) rows += @Composable { AdhocRow("yt-dlp entfernen", toolHelp) { RowButton("Entfernen", BtnKind.QUIET) { VideoDl.removeTools() } } }
+        rows += @Composable {
+            AdhocRow("Qualität beim Herunterladen", "Womit „Video herunterladen“ beginnt.") {
+                RowSelect(uniffi.n0te_ffi.ytdlpQualities().map { it[0] to it[1] }, Settings.videoQuality) { Settings.set("video_quality", it); tick++ }
+            }
+        }
+        rows += @Composable {
+            AdhocRow("Videos abgleichen und sichern", "Welche Videodateien zu deinen anderen Geräten und in die Cloud gehen. Notizen und Adressen gleichen sich immer ab; Gäste bekommen nie Videodateien.") {
+                RowSelect(uniffi.n0te_ffi.videoSyncOptions().map { it[0] to it[1] }, sync) { uniffi.n0te_ffi.videoSyncSet(root, it); tick++ }
+            }
+        }
+        SettingCard("Herunterladen", rows = rows)
+    }
+
+    @Composable
+    private fun QuickList() {
+        @Suppress("UNUSED_VARIABLE") val t = tick + Browser.came
+        val tiles = Browser.quickAll()
+        SettingCard("", rows = if (tiles.isEmpty()) listOf(@Composable { SettingRow("Noch keine", sub = "⋮ → „Zum Schnellzugriff …“ auf einer Seite") }) else tiles.map { q ->
+            @Composable {
+                SettingRow(q.title, sub = "${WebLinks.shown(q.url)} · ${QuickFit.scopeLabel(q.scope, q.label)}") {
+                    Box(Modifier.size(36.dp).clip(CircleShape).clickable { Browser.unpin(q.key); tick++ }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CLOSE, Ui.Muted, 13.dp) }
+                }
+            }
+        })
+    }
+
+    @Composable
+    private fun News() {
+        Changelog.all.forEachIndexed { i, e ->
+            Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                CardTitle("Version ${e.version} · ${e.date}" + if (i == 0) " · neueste" else "", Modifier.padding(start = 4.dp))
+                Column(Modifier.fillMaxWidth().settingsBox().padding(horizontal = Rows.SIDE, vertical = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Heading(e.title, 19.sp)
+                    e.items.forEach { ChangeItem(it) }
                 }
             }
         }
-        Card("Qualität beim Herunterladen", "Womit „Video herunterladen“ beginnt") {
-            androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                uniffi.n0te_ffi.ytdlpQualities().forEach { (k, l) -> Choice(l, Settings.videoQuality == k) { Settings.set("video_quality", k); tick++ } }
-            }
-        }
-        Card("Videos abgleichen und sichern", "Welche Videodateien zu deinen anderen Geräten und in die Cloud gehen (Notizen und Adressen gleichen sich immer ab; Gäste bekommen nie Videodateien)") {
-            val root = N0te.root.absolutePath
-            val p = uniffi.n0te_ffi.videoSyncGet(root)
-            androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                uniffi.n0te_ffi.videoSyncOptions().forEach { (k, l) -> Choice(l, p == k) { uniffi.n0te_ffi.videoSyncSet(root, k); tick++ } }
-            }
-            Text(when (p) {
-                "all" -> "Jede heruntergeladene oder eingefügte Videodatei geht zu deinen Geräten und in die Cloud"
-                "none" -> "Videodateien bleiben auf dem Gerät, auf dem sie sind"
-                else -> "Nur Videos, bei denen „Sichern und abgleichen“ an ist (im Menü des Videos)"
-            }, color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
-        }
     }
 
-    /** A titled group of settings. */
+    private fun licenses(): List<String> = runCatching { assets.list("licenses")?.sorted().orEmpty() }.getOrDefault(emptyList())
+
     @Composable
-    private fun Card(title: String, sub: String? = null, boxed: Boolean = true, content: @Composable () -> Unit) {
-        Column(Modifier.widthIn(max = 820.dp).fillMaxWidth()) {
-            Caption(title, Modifier.padding(start = 4.dp, bottom = 4.dp))
-            if (sub != null) Text(sub, color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
-            if (boxed) Column(Modifier.fillMaxWidth().group().padding(vertical = 8.dp)) { content() } else content()
-        }
-    }
-
-    /** What the handwriting search's recogniser is doing (its model is loaded once, over Wi-Fi). */
-    private fun handwritingNote(): String = when (Handwriting.state) {
-        Handwriting.State.READY -> "Die Erkennung läuft auf dem Tablet, offline. Gefunden wird es in der Gliederung (Suchen) und auf dem Laptop"
-        Handwriting.State.LOADING -> "Die Erkennung lädt (etwa 20 MB, einmalig, über WLAN) …"
-        Handwriting.State.FAILED -> "Laden fehlgeschlagen: ${Handwriting.error ?: "unbekannt"} · zum erneuten Versuch aus- und einschalten"
-        else -> "Lädt einmal die Erkennung (etwa 20 MB, über WLAN), dann offline auf dem Tablet"
+    private fun Licenses() {
+        val files = licenses()
+        SettingCard("Schriften (SIL Open Font License)", rows = files.map { f ->
+            @Composable {
+                val name = f.removeSuffix(".txt").removeSuffix("-OFL").replace(Regex("([a-z])([A-Z])"), "$1 $2")
+                AdhocRow(name, runCatching { assets.open("licenses/$f").bufferedReader().use { it.readText() } }.getOrDefault("")) { RowNext("") }
+            }
+        })
     }
 
     @Composable
-    private fun Toggle(key: String, title: String, sub: String?, value: Boolean) {
-        Row(
-            Modifier.fillMaxWidth().clickable {
-                Settings.set(key, !value); tick++
-                if (key == "handwriting_search" && !value) Handwriting.check(fetch = true)
-                // pkg2 T: what goes to the own devices changed.
-                if (key == "web_sync_marks" || key == "web_sync_history") Browser.changed()
-                // pkg2 Q: the PDF export prints the lines too.
-                if (key == "web_sources") uniffi.n0te_ffi.webSourcesShown(!value)
-                // pkg2 K: the blocker's switches reach the pages at once.
-                if (key.startsWith("web_block_")) WebBlock.configure(this@SettingsActivity)
-            }.padding(horizontal = 16.dp, vertical = 11.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(title, color = Ui.Chalk, fontSize = 15.sp)
-                if (sub != null) Text(sub, color = Ui.Muted, fontSize = 12.sp)
-            }
-            Switch(value)
-        }
+    private fun Measure() {
+        SettingCard("", rows = listOf(
+            @Composable { AdhocRow("Schreib-Verzögerung", "Wie schnell die Schrift dem Stift folgt, gemessen auf diesem Tablet.") { RowButton("Testen") { startActivity(android.content.Intent(this, InkSpikeActivity::class.java)) } } },
+            @Composable { AdhocRow("Rechentempo", "Wie schnell dieses Tablet die Seiten rechnet.") { RowButton("Messen", BtnKind.QUIET) { startActivity(android.content.Intent(this, MainActivity::class.java)) } } },
+            @Composable { SettingRow("Dieses Tablet", sub = "${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL} · Android ${android.os.Build.VERSION.RELEASE}") },
+        ))
     }
 
+    /** Über n0te's head: the wordmark and the version. */
     @Composable
-    private fun SliderRow(key: String, title: String, value: Float, min: Float, max: Float, show: (Float) -> String, sub: String?, onChange: () -> Unit = {}) {
-        var v by remember(key) { mutableStateOf(value) }
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(title, color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                Text(show(v), color = Ui.Chalk, fontSize = 13.sp, fontFamily = Voice.metaFont)
-            }
-            N0Slider(v, { v = it; Settings.set(key, it); onChange() }, min..max)
-            if (sub != null) Text(sub, color = Ui.Muted, fontSize = 12.sp)
+    private fun AboutHead() {
+        val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
+        Row(Modifier.fillMaxWidth().settingsBox().padding(horizontal = Rows.SIDE, vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+            Wordmark(cell = 3.dp)
+            Text("Version $version", color = Ui.Muted, fontSize = 13.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(start = 16.dp))
         }
     }
 
     /**
-     * How far a jump from the outline zooms in (Settings.jumpZoom): a slider from "Aus" to the
-     * whole page, and above it a small screen showing the page as the jump leaves it.
-     */
-    @Composable
-    private fun JumpZoomSetting() {
-        var v by remember { mutableStateOf(Settings.jumpZoom) }
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)) {
-            // The screen's own shape, 160 dp tall.
-            val conf = androidx.compose.ui.platform.LocalConfiguration.current
-            val aspect = (conf.screenWidthDp.toFloat() / conf.screenHeightDp.coerceAtLeast(1)).coerceIn(0.4f, 2.5f)
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                JumpZoomSample(v, Modifier.height(160.dp).width((160 * aspect).dp))
-            }
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-                Text("Mindestens so groß", color = Ui.Chalk, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                Text(if (v <= 0f) "Aus: Zoom bleibt" else "%.0f %% der ganzen Seite".format(v * 100f), color = Ui.Chalk, fontSize = 13.sp, fontFamily = Voice.metaFont)
-            }
-            // The far left is "Aus" (a jump keeps the zoom).
-            N0Slider(v, { x -> v = if (x < 0.2f) 0f else x; Settings.set("jump_zoom", v) }, 0f..1f)
-        }
-    }
-
-    /**
-     * The jump's live sample: a screen (the tablet's shape) with pages far zoomed out (dashed, as
-     * before the jump) and the page jumped to at the top as big as [want] makes it (core jump_zoom).
+     * How far a jump from the outline zooms in: a screen (the tablet's shape) with pages far
+     * zoomed out (dashed, as before the jump) and the page jumped to at the top as big as [want]
+     * makes it (core jump_zoom).
      */
     @Composable
     private fun JumpZoomSample(want: Float, modifier: Modifier) {
@@ -827,21 +988,17 @@ class SettingsActivity : ComponentActivity() {
         androidx.compose.foundation.Canvas(modifier.clip(RoundedCornerShape(8.dp)).background(elevated)) {
             val sw = size.width; val sh = size.height
             val pad = 10.dp.toPx()
-            // Page points → sample pixels when the whole A4 page fits; far out a quarter of that.
             val fit = minOf((sw - 2 * pad) / 595f, (sh - 2 * pad) / 842f)
             val far = 0.25f * fit
-            // The page as the jump leaves it (core jump_zoom).
             val k = uniffi.n0te_ffi.jumpZoom(want, sw - 2 * pad, sh - 2 * pad, 595f, 842f, far)
             val pw = 595f * k; val ph = 842f * k
             val dash = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(6f, 5f))
-            // Far out before: small pages one below the other (dashed).
             val fw = 595f * far; val fh = 842f * far
             var y = pad
             while (y < sh) {
                 drawRect(muted, androidx.compose.ui.geometry.Offset((sw - fw) / 2, y), androidx.compose.ui.geometry.Size(fw, fh), style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx(), pathEffect = dash))
                 y += fh + 6.dp.toPx()
             }
-            // After: the page jumped to, at the top (its lines and a heading).
             val x0 = (sw - pw) / 2
             drawRect(Color.White, androidx.compose.ui.geometry.Offset(x0, pad), androidx.compose.ui.geometry.Size(pw, ph))
             drawRect(accent, androidx.compose.ui.geometry.Offset(x0 + pw * 0.08f, pad + ph * 0.06f), androidx.compose.ui.geometry.Size(pw * 0.4f, maxOf(2f, ph * 0.025f)))
@@ -853,10 +1010,18 @@ class SettingsActivity : ComponentActivity() {
             drawRect(accent, androidx.compose.ui.geometry.Offset(x0, pad), androidx.compose.ui.geometry.Size(pw, ph), style = androidx.compose.ui.graphics.drawscope.Stroke(1.5f.dp.toPx()))
         }
     }
-
-    /** Values as people read them: a share in percent, page points in millimetres. */
-    private val PERCENT: (Float) -> String = { "%.0f %%".format(it * 100f) }
-    private val MM: (Float) -> String = { "%.0f mm".format(it * 0.3528f) }
-    private val MM1: (Float) -> String = { "%.1f mm".format(it * 0.3528f) }
 }
 
+/** Which row is picked (index rows by key; rows of their own carry their sentence), shared with CloudSettings. */
+object SettingsPick {
+    var key by mutableStateOf<String?>(null)
+    var adhoc by mutableStateOf<Pair<String, String>?>(null)
+    /** The why shows under the row (no right column for it). */
+    var inline = false
+    fun clear() { key = null; adhoc = null }
+    /** A row of its own picked: [title] and what it does. */
+    fun pick(title: String, help: String) {
+        val k = "adhoc:$title"
+        if (key == k && inline) clear() else { key = k; adhoc = title to help }
+    }
+}

@@ -384,13 +384,17 @@ fn einstellungen_browser_sets_the_engine_the_start_page_and_clears_the_history()
     h.app.show_settings = true;
     h.message(Message::SettingsUi(S::Section(Section::Browser)));
     h.events(&[]);
-    // (0.51.1: in groups; "Allgemein" first, "Verlauf löschen" under "Datenschutz".)
-    for label in ["Allgemein", "Datenschutz", "Suchmaschine", "Startseite", "Links aus Notizen und PDFs", "Webseiten dunkel", "Tabs wiederherstellen"] {
+    // (1.0: one area, nine cards; "Verlauf löschen" under "Daten".)
+    for label in ["Suche und Startseite", "Suchmaschine", "Startseite", "Links aus Notizen und PDFs", "Webseiten dunkel", "Tabs wiederherstellen", "Werbung & Cookie-Banner", "Daten", "Verlauf löschen"] {
         assert!(shows(&mut h, label), "{label}");
     }
-    assert!(!shows(&mut h, "Verlauf löschen"), "one group at a time");
-    let ddg = find_any(&mut h, "DuckDuckGo").expect("the engines as choices");
-    h.click(middle(ddg));
+    // The engine: its field opens the list.
+    let field = find_any(&mut h, "Google").expect("the engine's field");
+    h.click(middle(field));
+    h.events(&[]);
+    let (_, at) = h.app.settings_page.list.expect("the list at the field");
+    // Its second row, DuckDuckGo (40 high rows under the field).
+    h.click(Point::new(at.center_x(), at.y + at.height + 10.0 + 6.0 + 60.0));
     assert_eq!(h.app.settings.web_engine, Engine::DuckDuckGo);
     assert_eq!(h.app.settings.web_start(), "https://duckduckgo.com/");
     // An own start page: typed as a host, kept as an address.
@@ -400,14 +404,20 @@ fn einstellungen_browser_sets_the_engine_the_start_page_and_clears_the_history()
     assert_eq!(h.app.settings.web_start(), "https://moodle.uni.de");
     h.message(Message::SettingsUi(S::WebHomeOwn(false)));
     assert_eq!(h.app.settings.web_start(), "https://duckduckgo.com/");
+    // The start page typed on the right side.
+    h.message(Message::SettingsUi(S::Pick(Some("web_home"))));
+    h.message(Message::SettingsUi(S::Type("wiki.example.org".into())));
+    h.message(Message::SettingsUi(S::TypeSave));
+    assert_eq!(h.app.settings.web_start(), "https://wiki.example.org");
+    h.message(Message::SettingsUi(S::Set("web_home", String::new())));
+    assert_eq!(h.app.settings.web_start(), "https://duckduckgo.com/");
     // Links: beside in n0te or the system's browser (the old setting).
-    let system = find_any(&mut h, "Im Browser des Systems").expect("the links' choice");
+    h.events(&[]);
+    let system = find_any(&mut h, "System").expect("the links' choice");
     h.click(middle(system));
     assert!(!h.app.settings.links_beside);
-    // Verlauf löschen (under "Datenschutz"): asked first.
-    h.message(Message::SettingsUi(S::BrowserGroup(2)));
+    // Verlauf löschen: asked first.
     h.events(&[]);
-    assert!(shows(&mut h, "Verlauf löschen"));
     h.message(Message::SettingsUi(S::WebClear(Some(WebClear::History))));
     h.events(&[]);
     assert!(shows(&mut h, "Verlauf löschen?"));

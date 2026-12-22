@@ -224,9 +224,9 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::Settings => {
             app.chrome.menu = None;
             app.hold.more = false;
-            // (Package E moves the piece to "Finger & Gesten"; until then it is under Eingabe.)
+            // Einstellungen › Finger & Gesten › Kacheln und Vorschau.
             let open = app.handle(Message::ShowSettings(true));
-            let at = app.handle(Message::SettingsUi(crate::settings_ui::Msg::Section(crate::settings_ui::Section::Input)));
+            let at = app.handle(Message::SettingsUi(crate::settings_ui::Msg::Goto("hold_tiles")));
             return Task::batch([open, at]);
         }
         Msg::Pen(on) => {

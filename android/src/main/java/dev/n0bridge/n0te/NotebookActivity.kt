@@ -3922,7 +3922,7 @@ class NotebookActivity : ComponentActivity() {
             val page = remember(holdAt) { holdPageName() }
             val marked = view.pageAt(holdAt.x, holdAt.y)?.first?.node?.let { it in marks } == true
             val style = uniffi.n0te_ffi.holdStyle(Settings.holdMenu)
-            val settings = { menu = null; startActivity(Intent(this@NotebookActivity, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_SECTION, "input")) }
+            val settings = { menu = null; startActivity(Intent(this@NotebookActivity, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_SECTION, "hold_tiles")) }
             when {
                 holdMore -> Dropdown("hold") { HoldMore(m, holdShown(style, m), page, holdActs, settings) }
                 style == "ring" -> {

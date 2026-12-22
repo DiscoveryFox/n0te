@@ -81,6 +81,7 @@ fn main() {
         h.app.pair_code = Some(code.into());
         h.app.pair_qr = iced::widget::qr_code::Data::new(code.as_bytes()).ok();
         h.message(Message::SettingsUi(Msg::Section(Section::Devices)));
+        h.message(Message::SettingsUi(Msg::Pairing(true)));
         shot(&mut h, "settings-pairing");
         h.app.pair_code = None;
         h.app.pair_qr = None;

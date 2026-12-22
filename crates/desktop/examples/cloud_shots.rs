@@ -148,11 +148,11 @@ fn main() {
     println!("restored as a copy: {} notebooks", Library::open(&root).unwrap().notebook_ids().unwrap().len());
 
     // The test mode: on, a few things done, the record shared as a zip.
-    h.message(Message::SettingsUi(Msg::Section(Section::Diagnose)));
+    h.message(Message::SettingsUi(Msg::Goto("test_mode")));
     h.message(Message::Cloud(Cloud::DiagToggle(true)));
     assert!(n0te_platform::diag::enabled());
     h.message(Message::SettingsUi(Msg::Section(Section::Cloud)));
-    h.message(Message::SettingsUi(Msg::Section(Section::Diagnose)));
+    h.message(Message::SettingsUi(Msg::Goto("test_mode")));
     h.message(Message::Cloud(Cloud::DiagRefresh));
     shot(&mut h, &out, "diag-test-mode.png");
     let zip = n0te_platform::diag::export(&out, &[]).unwrap();

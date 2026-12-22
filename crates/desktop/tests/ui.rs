@@ -591,7 +591,7 @@ fn a_notebook_opens_at_the_zoom_the_settings_ask_for() {
     // The setting is there.
     let mut h = Harness::new(App::new(&temp_root("open-zoom-settings")), "tiny-skia", Size::new(1600.0, 900.0), 1.0).unwrap();
     h.message(Message::ShowSettings(true));
-    h.message(Message::SettingsUi(n0te_desktop::settings_ui::Msg::Section(n0te_desktop::settings_ui::Section::Pages)));
+    h.message(Message::SettingsUi(n0te_desktop::settings_ui::Msg::Section(n0te_desktop::settings_ui::Section::View)));
     h.events(&[]);
     assert!(shows(&mut h, "Zoom beim Öffnen"));
     h.message(Message::SettingsUi(n0te_desktop::settings_ui::Msg::PageScale("page")));
@@ -1629,9 +1629,10 @@ fn others_lasers_show_in_their_look_and_the_own_look_is_set_in_the_settings() {
         assert_eq!(lasers["mia"].style, n0te_core::laser::Style::DOT.sized(0.7));
     }
 
-    // Our own look: picked in the settings (Eingabe), this app's pointer has it at once.
+    // Our own look: picked in the settings (Stift › Laserpointer), this app's pointer has it at once.
     h.message(Message::ShowSettings(true));
-    h.message(Message::SettingsUi(n0te_desktop::settings_ui::Msg::Section(n0te_desktop::settings_ui::Section::Input)));
+    h.message(Message::SettingsUi(n0te_desktop::settings_ui::Msg::Section(n0te_desktop::settings_ui::Section::Pen)));
+    h.message(Message::SettingsUi(n0te_desktop::settings_ui::Msg::Topic(Some("laser"))));
     h.events(&[]);
     let blue = h.bounds_of(laser_ui::id("colour-2")).expect("the laser's colours in the settings");
     h.click(blue.center());

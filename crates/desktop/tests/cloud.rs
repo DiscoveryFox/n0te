@@ -142,8 +142,8 @@ fn the_cloud_screens_show_every_state_and_ask_before_restoring() {
     }
     i18n::set(Lang::De);
 
-    // The test mode in Diagnose.
-    h.message(Message::SettingsUi(Msg::Section(Section::Diagnose)));
+    // The test mode (Über n0te › Testmodus).
+    h.message(Message::SettingsUi(Msg::Goto("test_mode")));
     h.frame();
     assert!(shows(&mut h, "Testmodus"));
     assert!(shows(&mut h, "Protokoll teilen"));
@@ -165,9 +165,10 @@ fn the_cloud_screens_show_every_state_and_ask_before_restoring() {
     h.frame();
     assert!(!shows(&mut h, "Testmodus ist abgelaufen und jetzt aus."));
 
-    // The person's name: in SETTINGS › Tablet/Laptop with where it goes, and the question once.
+    // The person's name: in Einstellungen › Geräte & Freunde with where it goes, and the question once.
     h.message(Message::ShowSettings(true));
     h.message(Message::SettingsUi(Msg::Section(Section::Devices)));
+    h.message(Message::SettingsUi(Msg::Pick(Some("person_name"))));
     h.frame();
     assert!(shows(&mut h, "Dein Name"));
     assert!(shows(&mut h, n0te_desktop::me::privacy()), "honest about where the name goes");
@@ -186,12 +187,15 @@ fn the_cloud_screens_show_every_state_and_ask_before_restoring() {
     assert!(!shows(&mut h, "Wie heißt du?"), "asked once");
     assert!(n0te_desktop::me::is_default("Tablet") && n0te_desktop::me::is_default(" laptop ") && !n0te_desktop::me::is_default("Mia"));
 
-    // Formulas: built in unless the installed LaTeX is chosen (SETTINGS › Text & Formeln).
+    // Formulas: built in unless the installed LaTeX is chosen (Einstellungen › Erkennen).
     assert!(n0te_desktop::latex::BUILTIN, "the desktop programs set formulas themselves");
     h.message(Message::ShowSettings(true));
-    h.message(Message::SettingsUi(Msg::Section(Section::Text)));
+    h.message(Message::SettingsUi(Msg::Section(Section::Recognize)));
     h.frame();
-    assert!(shows(&mut h, "Formeln setzen") && shows(&mut h, "Eingebaut") && shows(&mut h, "Installiertes LaTeX"));
+    assert!(shows(&mut h, "Formeln setzen mit") && shows(&mut h, "Eingebaut"));
+    h.message(Message::SettingsUi(Msg::Pick(Some("formula_tex"))));
+    h.frame();
+    assert!(shows(&mut h, "Installiertes LaTeX"), "its choices on the right");
     assert!(!h.app.settings.formula_tex);
     h.message(Message::SettingsUi(Msg::FormulaTex(true)));
     assert!(h.app.settings.formula_tex && h.app.settings.text().contains("formula_engine=tex"));

@@ -160,6 +160,10 @@ object Settings {
     val penEraserEnd: String get() = str("pen_eraser_end", "erase")
     /** Whether [key] was ever set (else its default applies). */
     fun has(key: String) = p?.contains(key) == true
+    /** Back to its default (Einstellungen › Zurücksetzen). */
+    fun remove(key: String) { p?.edit()?.remove(key)?.apply() }
+    /** 1.0 "Lesbarkeit zuerst" (Einstellungen › Design): n0te's words and readable faces in every design. */
+    val plainFirst get() = b("plain_first", false)
     val scribbleErase get() = b("scribble_erase", true)
     /** Importing a PDF: its table of contents becomes groups (a chapter of one page: the page's title). */
     val pdfChapters get() = b("pdf_chapters", true)
