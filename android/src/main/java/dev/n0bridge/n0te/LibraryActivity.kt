@@ -331,7 +331,7 @@ class LibraryActivity : ComponentActivity() {
         LibraryOrg.inviteIn(i.dataString)?.let { joining = it }
         FriendsLink.find(i.dataString)?.let {
             if (!Friends.shipped) return Friends.toast("Freunde sind in dieser Version noch nicht dabei")
-            FriendsLink.given = it; startActivity(Intent(this, FriendsActivity::class.java).putExtra(FriendsActivity.EXTRA_PAGE, "add"))
+            FriendsLink.given = it; startActivity(Intent(this, FriendsActivity::class.java).putExtra(FriendsActivity.EXTRA_PAGE, "add").addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT))
         }
     }
 

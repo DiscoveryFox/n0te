@@ -154,7 +154,7 @@ fun DevicesDialog(title: String, text: String, devices: List<uniffi.n0te_ffi.Fri
                                 if (on) GlyphIcon(Glyph.CHECK, Ui.OnAccent, 16.dp)
                             }
                             Column(Modifier.weight(1f).padding(start = 14.dp)) {
-                                Text(d.name, color = Ui.Chalk, fontSize = 15.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(d.name, color = Ui.Chalk, fontSize = 15.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                                 val line = FriendsLogic.deviceLine(d, now)
                                 if (line.isNotEmpty()) Text(line, color = Ui.Muted, fontSize = 13.sp)
                             }

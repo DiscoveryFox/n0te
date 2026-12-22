@@ -32,6 +32,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.withResumed
 import uniffi.n0te_ffi.FriendCode
 import uniffi.n0te_ffi.FriendsOverview
 
@@ -70,7 +71,13 @@ fun AddPage(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, again: Strin
     var pasting by remember { mutableStateOf(false) }
     var typed by remember { mutableStateOf("") }
     fun look(text: String) { if (text.isBlank()) return; wrong = ""; Friends.call({ it.friendsReadCode(text) }, failed = { wrong = it }) { read = text to it; pasting = false } }
-    LaunchedEffect(FriendsLink.given) { FriendsLink.given?.let { FriendsLink.given = null; look(it) } }
+    // Only by the screen in front: one further down would take the link away from it.
+    val owner = androidx.compose.ui.platform.LocalContext.current as? androidx.lifecycle.LifecycleOwner
+    LaunchedEffect(FriendsLink.given) {
+        if (FriendsLink.given == null) return@LaunchedEffect
+        val take = { FriendsLink.given?.let { FriendsLink.given = null; look(it) }; Unit }
+        if (owner == null) take() else owner.lifecycle.withResumed(take)
+    }
     LaunchedEffect(Unit) { Friends.call({ it.friendsCode() }, failed = { wrong = it }) { code = it } }
     FriendsColumn(if (again != null) "Wörter vergleichen" else "Freund hinzufügen", { nav.back() }) {
         if (again != null) Plain("Dafür tauscht ihr noch einmal einen Code: Einer zeigt ihn, der andere scannt ihn. $again bleibt dein Freund, euer Gespräch auch.")

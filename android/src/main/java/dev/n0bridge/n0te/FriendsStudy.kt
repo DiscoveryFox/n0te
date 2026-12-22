@@ -26,6 +26,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -118,7 +119,9 @@ fun StudyTasks(r: StudyRoom, me: String, act: (StudyDo) -> Unit) {
             if (!adding && r.tasks.size < StudyRoom.MOST) Btn("+ Aufgabe") { adding = true }
         }
         if (adding) Row(verticalAlignment = Alignment.CenterVertically) {
-            LinesField(text, "Was ist zu tun?", Modifier.weight(1f)) { text = it.take(200) }
+            val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+            LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+            LinesField(text, "Was ist zu tun?", Modifier.weight(1f).focusRequester(focus)) { text = it.take(200) }
             Spacer(Modifier.width(6.dp))
             RoundBtn(Glyph.CLOSE, "Abbrechen") { adding = false; text = "" }
             RoundBtn(Glyph.CHECK, "Hinzufügen", accent = true, enabled = text.isNotBlank()) { act(StudyDo.Put("", text.trim(), "", false)); text = ""; adding = false }
