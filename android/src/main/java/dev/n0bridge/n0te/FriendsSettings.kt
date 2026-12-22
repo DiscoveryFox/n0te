@@ -6,6 +6,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -89,7 +91,7 @@ fun FriendsBlock(a: SettingsActivity) {
 // --- "Du bei Freunden" -------------------------------------------------------------------------------
 
 @Composable
-fun MePage(nav: FriendsNav, o: FriendsOverview) {
+fun MePage(nav: FriendsNav, o: FriendsOverview, two: Boolean) {
     var name by remember(o.me.name) { mutableStateOf(o.me.name) }
     var colour by remember(o.me.colour) { mutableStateOf(o.me.colour.toInt()) }
     var remove by remember { mutableStateOf<uniffi.n0te_ffi.FriendsDevice?>(null) }
@@ -97,7 +99,8 @@ fun MePage(nav: FriendsNav, o: FriendsOverview) {
     /** Taken off next, once the person said which of the devices that came with it they have. */
     var brought by remember { mutableStateOf<uniffi.n0te_ffi.FriendsDevice?>(null) }
     FriendsColumn("Du bei Freunden", { nav.back() }) {
-        TroubleCards(o)
+        // With the list beside it the card stands there already.
+        if (!two) TroubleCards(o)
         Column(Modifier.fillMaxWidth().settingsBox().padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Face(name, colour, 56.dp)
@@ -137,6 +140,7 @@ fun MePage(nav: FriendsNav, o: FriendsOverview) {
 }
 
 /** Asks which of [devices] the person has: nothing is ticked beforehand, this device always counts. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DevicesDialog(title: String, text: String, devices: List<uniffi.n0te_ffi.FriendsDevice>, yes: String, close: () -> Unit, done: (List<String>) -> Unit) {
     var ticked by remember { mutableStateOf(emptySet<String>()) }
@@ -161,7 +165,7 @@ fun DevicesDialog(title: String, text: String, devices: List<uniffi.n0te_ffi.Fri
                         }
                     }
                 }
-                Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                FlowRow(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Btn("Abbrechen", BtnKind.QUIET, onClick = close)
                     Btn(yes, BtnKind.PRIMARY) { done(FriendsLogic.mine(devices, ticked)) }
                 }

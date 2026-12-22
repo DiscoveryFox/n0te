@@ -288,7 +288,7 @@ private fun Page(nav: FriendsNav, host: FriendsHost, o: FriendsOverview, two: Bo
             FriendsPage.NewGroup -> NewGroupPage(nav, o)
             is FriendsPage.Group -> GroupPage(nav, host, o, p.chat)
             is FriendsPage.Study -> StudyPage(nav, host, o, p.chat)
-            FriendsPage.Me -> MePage(nav, o)
+            FriendsPage.Me -> MePage(nav, o, two)
             FriendsPage.Ways -> WaysPage(nav, o)
             FriendsPage.Safe -> SafePage(nav)
         }
