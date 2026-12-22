@@ -470,6 +470,10 @@ fn while_shared_a_guests_mail_link_and_download_ask_the_owner_first() {
         return;
     };
     let url = serve();
+    // Where this run's downloads go (the app's choice without a window): emptied, since a
+    // process id used before (Windows reuses them soon) would leave its file.zip there.
+    let downloads = std::env::temp_dir().join(format!("n0te-test-downloads-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&downloads);
     let mut h = notebook("pane-ask");
     h.message(Message::OpenLink(LinkHit::Uri(url.clone())));
     h.events(&[]);
@@ -528,6 +532,7 @@ fn while_shared_a_guests_mail_link_and_download_ask_the_owner_first() {
     assert!(page_of(&h).wait_until(WAIT, |s| s.outside.iter().any(|o| o.download)));
     h.message(Message::Web(Msg::Changed));
     assert_eq!(asks(&h), vec![(format!("{url}file.zip"), true)]);
+    let _ = std::fs::remove_dir_all(&downloads);
 }
 
 /// Past the owner's gesture window.
@@ -542,8 +547,16 @@ fn a_flood_of_injected_input_stays_bounded_and_the_page_still_answers() {
     let v = WebView::open(&url, &Options { data_dir: None, width: 640, height: 480, scale: 1.0, private: false, media: false }).expect("the engine opens a page");
     // (Clicked once the page shows: Chromium drops input to a page that hasn't painted yet.)
     assert!(v.wait_until(WAIT, |s| s.title == "v=;y=0" && s.frame.as_ref().is_some_and(|f| !f.is_blank())), "{:?}", v.state());
-    click(&v, 150.0, 120.0);
-    std::thread::sleep(Duration::from_millis(300));
+    // Clicked into the field, again if the page didn't take the click (a painted page can still
+    // drop one on a loaded machine): the flood comes once the field has the page's focus.
+    let started = std::time::Instant::now();
+    loop {
+        click(&v, 150.0, 120.0);
+        if v.wait_until(Duration::from_secs(2), |s| s.editable) {
+            break;
+        }
+        assert!(started.elapsed() < WAIT, "the field takes the focus: {:?}", v.state());
+    }
     // Far more than the engine takes at once, as fast as it goes (a guest's flood).
     for n in 0..30_000 {
         v.guest_input(WebInput::Pointer { phase: Phase::Move, x: (n % 600) as f32, y: 300.0, button: Button::None, mods: Mods::NONE });
