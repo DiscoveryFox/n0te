@@ -69,6 +69,8 @@ class SettingsActivity : ComponentActivity() {
     private var asking by mutableStateOf<Ask?>(null)
     /** Einstellungen › Geräte: pairing open, the device tapped. */
     var pairing by mutableStateOf(false)
+    /** The Werkstatt is open (Workshop.kt), in place of the settings. */
+    var workshop by mutableStateOf(false)
     var device by mutableStateOf<String?>(null)
     /** Too narrow for the areas beside the page. */
     var slim = false
@@ -104,7 +106,11 @@ class SettingsActivity : ComponentActivity() {
         Handwriting.onChange(handwritingListener)
         if (Settings.handwritingSearch) Handwriting.check(fetch = false)
         CloudUi.refresh()
-        setContent { Screen() }
+        Looks.follow(null, this)
+        setContent {
+            if (workshop) Workshop(onClose = { saved -> workshop = false; if (saved != null) applyTheme(saved) else { Looks.follow(null, this); recreate() } })
+            else Screen()
+        }
     }
 
     private val handwritingListener: () -> Unit = { tick++ }
@@ -144,6 +150,7 @@ class SettingsActivity : ComponentActivity() {
         if (old.id == t.id) return
         Settings.set("theme", t.id)
         Ui.theme = t
+        Looks.follow(null, this)
         SettingsModel.record("theme", old.id, t.id, old.name, t.name)
         recreate()
     }
@@ -151,7 +158,8 @@ class SettingsActivity : ComponentActivity() {
     @Composable
     private fun Screen() = N0teType {
         @Suppress("UNUSED_VARIABLE") val t = tick
-        BoxWithConstraints(Modifier.fillMaxSize().background(Ui.Black).statusBarsPadding().navigationBarsPadding()) {
+        Backdrop()
+        BoxWithConstraints(Modifier.fillMaxSize().ground().statusBarsPadding().navigationBarsPadding()) {
             val narrow = maxWidth < 720.dp
             slim = narrow
             wide = maxWidth >= 1080.dp
@@ -231,7 +239,7 @@ class SettingsActivity : ComponentActivity() {
             Box(Modifier.weight(1f)) {
                 if (query.isEmpty()) Text(Ui.word("search", "Suchen"), color = Ui.Muted, fontSize = 14.5.sp)
                 androidx.compose.foundation.text.BasicTextField(query, { query = it }, singleLine = true,
-                    textStyle = androidx.compose.ui.text.TextStyle(color = Ui.Chalk, fontSize = 14.5.sp, fontFamily = Type.Sans),
+                    textStyle = androidx.compose.ui.text.TextStyle(color = Ui.Chalk, fontSize = 14.5.sp, fontFamily = Type.of(Ui.look.fontBody)),
                     cursorBrush = androidx.compose.ui.graphics.SolidColor(Ui.Red), modifier = Modifier.fillMaxWidth())
             }
             if (query.isNotEmpty()) Box(Modifier.size(30.dp).clip(CircleShape).clickable { query = "" }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CLOSE, Ui.Muted, 14.dp) }
@@ -385,6 +393,7 @@ class SettingsActivity : ComponentActivity() {
         }
         "format" -> Settings.newSize.let { (w, h) -> Formats.describe(w, h) } to null
         "hold_tiles" -> "" to null
+        "folder_design_list" -> Settings.folderRules.lines().count { '\t' in it }.let { if (it == 0) "Noch keine" else "$it" } to null
         "web_quick" -> Browser.quickAll().size.let { if (it == 0) "Keine" else "$it" } to null
         "news" -> "Version ${Changelog.all.firstOrNull()?.version ?: ""}" to null
         "licenses" -> "${licenses().size}" to null
@@ -452,6 +461,7 @@ class SettingsActivity : ComponentActivity() {
                 if (ready != null) RowButton("Installieren", BtnKind.PRIMARY) { Updater.install(this) }
                 else RowButton("Suchen", enabled = Updater.state !is Updater.State.Checking && Updater.state !is Updater.State.Downloading) { Updater.check(this, manual = true) }
             }
+            "workshop" -> RowButton("Öffnen") { workshop = true }
             "web_block_off" -> RowButton("Alle blockieren") { Settings.set("web_block_off", ""); WebBlock.configure(this); tick++ }
             "web_marks_clear" -> RowButton(Ui.word("delete", "Löschen"), BtnKind.DANGER) { askClear("marks") }
             "web_history_clear" -> RowButton(Ui.word("delete", "Löschen"), BtnKind.DANGER) { askClear("history") }
@@ -812,6 +822,7 @@ class SettingsActivity : ComponentActivity() {
                 Column(verticalArrangement = Arrangement.spacedBy(18.dp)) { CloudSection(this@SettingsActivity) }
             }
             "theme" -> DesignPicker(decor = false) { t -> applyTheme(t) }
+            "folder_design_block" -> FolderDesigns()
             "toolbar" -> { BarsList { barEdit = it ?: "" }; barEdit?.let { b -> BarEditorDialog(b.ifEmpty { null }) { barEdit = null; tick++ } } }
             "bar_rules" -> Column(verticalArrangement = Arrangement.spacedBy(18.dp)) { RulesCards { Settings.setBars(it) } }
             "laser_look" -> Column(Modifier.fillMaxWidth().settingsBox().padding(18.dp)) { LaserLookPicker { tick++ } }

@@ -203,10 +203,10 @@ fn page_items<'a>(app: &'a App, o: &'a Open, t: &'a Placed) -> Vec<Element<'a, M
     let sure = o.outline.asked.as_deref() == Some(node.as_str());
     let mut cells = Vec::new();
     if offer.rename {
-        cells.push(cell("rename", Glyph::Pen, tr("Umbenennen"), false, false, Some(om(Om::Rename(node.clone())))));
+        cells.push(cell("rename", Glyph::Pen, &theme::word("rename"), false, false, Some(om(Om::Rename(node.clone())))));
     }
     if outline {
-        cells.push(cell("mark", Glyph::Mark, if marked { tr("Gemerkt") } else { tr("Merken") }, marked, false, Some(om(Om::Mark(node.clone(), !marked)))));
+        cells.push(cell("mark", Glyph::Mark, &if marked { tr("Gemerkt").to_string() } else { theme::word("bookmark") }, marked, false, Some(om(Om::Mark(node.clone(), !marked)))));
     }
     if offer.beside {
         cells.push(cell("beside", Glyph::Split, tr("Daneben"), false, false, Some(om(Om::Beside(node.clone())))));
@@ -214,15 +214,15 @@ fn page_items<'a>(app: &'a App, o: &'a Open, t: &'a Placed) -> Vec<Element<'a, M
     if let Some(d) = device {
         cells.push(cell("device", Glyph::Cast, &trf("Auf {}", &[&d.name]), false, false, Some(Message::OpenBesideOn(d.id.clone(), t.sheet_id.clone()))));
     }
-    cells.push(cell("delete", Glyph::Trash, if sure { tr("Wirklich löschen?") } else { tr("Löschen") }, sure, true, offer.delete.then(|| om(Om::Delete(node.clone())))));
+    cells.push(cell("delete", Glyph::Trash, &if sure { tr("Wirklich löschen?").to_string() } else { theme::word("delete") }, sure, true, offer.delete.then(|| om(Om::Delete(node.clone())))));
     items.push(ui::icon_row(cells));
     items.push(ui::divider());
     let order = if outline { [Sub::Move, Sub::Turn, Sub::Paper] } else { [Sub::Paper, Sub::Turn, Sub::Move] };
     for s in order {
         match s {
             Sub::Paper if offer.paper => items.push(named("paper", ui::item_more(Glyph::Page, tr("Papier & Format"), None, om(Om::Sub(Some(s)))))),
-            Sub::Turn if offer.turn => items.push(named("turn", ui::item_more(Glyph::Reload, tr("Drehen"), None, om(Om::Sub(Some(s)))))),
-            Sub::Move if offer.moves => items.push(named("move", ui::item_more(Glyph::Swap, tr("Verschieben"), None, om(Om::Sub(Some(s)))))),
+            Sub::Turn if offer.turn => items.push(named("turn", ui::item_more(Glyph::Reload, &theme::word("rotate"), None, om(Om::Sub(Some(s)))))),
+            Sub::Move if offer.moves => items.push(named("move", ui::item_more(Glyph::Swap, &theme::word("move"), None, om(Om::Sub(Some(s)))))),
             _ => {}
         }
     }
@@ -320,7 +320,7 @@ fn formats<'a>(app: &'a App, w: f32, h: f32) -> Element<'a, Message> {
 /// Drehen: with everything on it (Hoch/Quer only changes the format).
 fn turn_sub<'a>(t: &'a Placed) -> Vec<Element<'a, Message>> {
     vec![
-        ui::back_item(tr("Drehen"), om(Om::Sub(None))),
+        ui::back_item(&theme::word("rotate"), om(Om::Sub(None))),
         named("turn-right", ui::item(Glyph::Reload, tr("Nach rechts drehen"), Some("Strg+R"), Message::TurnPages(vec![t.node.clone()], 1))),
         named("turn-left", ui::item(Glyph::Undo, tr("Nach links drehen"), None, Message::TurnPages(vec![t.node.clone()], -1))),
     ]
@@ -329,7 +329,7 @@ fn turn_sub<'a>(t: &'a Placed) -> Vec<Element<'a, Message>> {
 /// Verschieben: up, down, into the group above, out of its group (only the ways there are); the
 /// desktop's dialog with every group as well.
 fn move_sub<'a>(o: &'a Open, node: &str) -> Vec<Element<'a, Message>> {
-    let mut items = vec![ui::back_item(tr("Verschieben"), om(Om::Sub(None)))];
+    let mut items = vec![ui::back_item(&theme::word("move"), om(Om::Sub(None)))];
     for m in moves(&o.rows, node) {
         let (g, label, id) = match m {
             Move::Up => (Glyph::UpArrow, tr("Nach oben"), "up"),
@@ -360,17 +360,17 @@ pub fn group_card<'a>(o: &'a Open, node: &str) -> Element<'a, Message> {
     ui::compact(vec![
         ui::section(&trf("Gruppe · {}", &[&title])),
         ui::icon_row(vec![
-            cell("rename", Glyph::Pen, tr("Umbenennen"), false, false, Some(om(Om::Rename(n.clone())))),
-            cell("new-page", Glyph::Page, tr("Neue Seite"), false, false, Some(om(Om::NewPageIn(n.clone())))),
+            cell("rename", Glyph::Pen, &theme::word("rename"), false, false, Some(om(Om::Rename(n.clone())))),
+            cell("new-page", Glyph::Page, &theme::word("new_page"), false, false, Some(om(Om::NewPageIn(n.clone())))),
             cell("new-group", Glyph::Group, tr("Untergruppe"), false, false, Some(om(Om::NewGroupIn(n.clone())))),
-            cell("delete", Glyph::Trash, if sure { tr("Wirklich löschen?") } else { tr("Löschen") }, sure, true, Some(om(Om::Delete(n.clone())))),
+            cell("delete", Glyph::Trash, &if sure { tr("Wirklich löschen?").to_string() } else { theme::word("delete") }, sure, true, Some(om(Om::Delete(n.clone())))),
         ]),
         ui::divider(),
         named(
             "fold",
             ui::item(if collapsed { Glyph::DownArrow } else { Glyph::UpArrow }, if collapsed { tr("Aufklappen") } else { tr("Zuklappen") }, Some(&count.to_string()), om(Om::Fold(n.clone(), !collapsed))),
         ),
-        named("move", ui::item_more(Glyph::Swap, tr("Verschieben"), None, om(Om::Sub(Some(Sub::Move))))),
+        named("move", ui::item_more(Glyph::Swap, &theme::word("move"), None, om(Om::Sub(Some(Sub::Move))))),
     ])
 }
 

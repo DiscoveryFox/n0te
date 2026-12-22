@@ -4,6 +4,8 @@ import android.app.Application
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import uniffi.n0te_ffi.NoteLibrary
 import uniffi.n0te_ffi.PdfService
@@ -324,13 +326,15 @@ object Tools {
 /** Nothing look: black chrome, white paper, one red accent. All colours live here. */
 object Ui {
     /** The current theme (settings); activities re-create when it changes. */
-    var theme: Theme = Themes.fallback
+    var theme: Theme by androidx.compose.runtime.mutableStateOf(Themes.fallback)
     /** "Lesbarkeit zuerst" (Einstellungen › Design): n0te's words and readable faces in every design. */
     var plainFirst = false
     /** The current design's look (its plain form with "Lesbarkeit zuerst"). */
     val look: Look get() = if (plainFirst) theme.plainLook else theme.look
     /** What the current design calls [key] (a key of core look::WORDS), else [plain] (n0te's word). */
     fun word(key: String, plain: String): String = look.word(key, false) ?: plain // the tablet app speaks German
+    /** The library's title as the design says it ("Meine Hefte", "LEVEL 26", "Guten Morgen"). */
+    fun libraryTitle(notebooks: Int): String = look.title(notebooks, java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY))
     /** Background. */
     val Black: Color get() = Color(theme.bg)
     val Surface: Color get() = Color(theme.surface)

@@ -22,7 +22,7 @@
 
 ## n0te
 
-This copy is iced_wgpu 0.14.0 from crates.io with two changes. In `src/triangle.rs`: a cached
+This copy is iced_wgpu 0.14.0 from crates.io with three changes. In `src/triangle.rs`: a cached
 mesh whose version is unchanged but whose transformation changed gets only its uniforms written
 again (`Layer::write_uniforms`), instead of all its vertices and indices too. n0te's page view
 draws every cell of ink as a cached mesh under the camera's transformation, so each frame of a
@@ -30,5 +30,8 @@ pan or zoom uploaded all visible ink again. In `src/shader/image.wgsl`: a turned
 about its own center in screen space. Upstream turns the texture coordinates of each atlas
 fragment about that fragment's middle, so a picture larger than the atlas (2048 px, split into
 fragments) came apart into pieces at different places when turned, and a stretched picture was
-sheared. Used through `[patch.crates-io]` in the workspace's Cargo.toml; drop it once iced does
+sheared. In `src/window/compositor.rs` and `src/lib.rs` (headless): on Windows the software
+adapter WARP is not taken (the app then draws with tiny-skia, as it does when there is no
+adapter at all). WARP compiles shaders on its own threads and crashed there now and then (an
+access violation in d3d10warp.dll, `PixelJitProgram::ClassifyVars`). Used through `[patch.crates-io]` in the workspace's Cargo.toml; drop it once iced does
 the same.

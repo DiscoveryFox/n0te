@@ -193,8 +193,8 @@ fun HoldCard(m: FfiHoldMenu, paste: HoldPaste?, page: String?, marked: Boolean, 
                 }
                 Spacer(Modifier.weight(1f))
                 HoldSmall(Glyph.PAGE_ADD, "Neue", Modifier.width(52.dp)) { act.page("new") }
-                HoldSmall(Glyph.MARK, if (marked) "Gemerkt" else "Merken", Modifier.width(52.dp)) { act.page("mark") }
-                HoldSmall(Glyph.RELOAD, "Drehen", Modifier.width(52.dp)) { act.page("turn") }
+                HoldSmall(Glyph.MARK, if (marked) "Gemerkt" else Ui.word("bookmark", "Merken"), Modifier.width(52.dp)) { act.page("mark") }
+                HoldSmall(Glyph.RELOAD, Ui.word("rotate", "Drehen"), Modifier.width(52.dp)) { act.page("turn") }
                 HoldSmall(Glyph.MORE, "Mehr", Modifier.width(44.dp)) { act.more() }
             }
         } else if (m.more.isNotEmpty()) {
@@ -228,9 +228,9 @@ fun HoldBar(m: FfiHoldMenu, paste: HoldPaste?, page: String?, marked: Boolean, a
                     if (label.isNotEmpty()) Text(label, color = Ui.Chalk, fontSize = 13.sp, fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal, maxLines = 1, modifier = Modifier.padding(start = if (g != null) 6.dp else 0.dp))
                 }
             Item(null, page, bold = true) { act.page("menu") }
-            Item(Glyph.PAGE_ADD, "Neue Seite") { act.page("new") }
-            Item(Glyph.MARK, if (marked) "Gemerkt" else "Merken") { act.page("mark") }
-            Item(Glyph.RELOAD, "Drehen") { act.page("turn") }
+            Item(Glyph.PAGE_ADD, Ui.word("new_page", "Neue Seite")) { act.page("new") }
+            Item(Glyph.MARK, if (marked) "Gemerkt" else Ui.word("bookmark", "Merken")) { act.page("mark") }
+            Item(Glyph.RELOAD, Ui.word("rotate", "Drehen")) { act.page("turn") }
             Item(Glyph.MORE, "") { act.more() }
         } else if (m.more.isNotEmpty() || m.tiles.size > BAR_TILES) Row(bar.padding(horizontal = 6.dp)) {
             Box(Modifier.clip(RoundedCornerShape(12.dp)).clickable(onClickLabel = "Mehr") { act.more() }.padding(10.dp)) { GlyphIcon(Glyph.MORE, Ui.Chalk, 16.dp) }
@@ -302,7 +302,7 @@ fun HoldRing(m: FfiHoldMenu, paste: HoldPaste?, page: String?, marked: Boolean, 
                 verticalAlignment = Alignment.CenterVertically) {
                 Text(page, color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.Bold, maxLines = 1,
                     modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { act.page("menu") }.padding(horizontal = 10.dp, vertical = 10.dp))
-                listOf(Triple(Glyph.PAGE_ADD, "new", "Neue Seite"), Triple(Glyph.MARK, "mark", if (marked) "Gemerkt" else "Merken"), Triple(Glyph.RELOAD, "turn", "Drehen")).forEach { (g, a, l) ->
+                listOf(Triple(Glyph.PAGE_ADD, "new", Ui.word("new_page", "Neue Seite")), Triple(Glyph.MARK, "mark", if (marked) "Gemerkt" else Ui.word("bookmark", "Merken")), Triple(Glyph.RELOAD, "turn", Ui.word("rotate", "Drehen"))).forEach { (g, a, l) ->
                     Box(Modifier.size(38.dp).clip(CircleShape).clickable(onClickLabel = l) { act.page(a) }, contentAlignment = Alignment.Center) { GlyphIcon(g, Ui.Chalk, 17.dp) }
                 }
                 Box(Modifier.size(38.dp).clip(CircleShape).clickable(onClickLabel = "Mehr") { act.more() }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.MORE, Ui.Chalk, 17.dp) }

@@ -657,7 +657,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         }
         r.into()
     };
-    let mut screen: Element<'_, Message> = container(main).width(Length::Fill).height(Length::Fill).style(theme::chrome).into();
+    let mut screen: Element<'_, Message> = crate::looks::grounded(container(main).width(Length::Fill).height(Length::Fill).style(theme::ground));
     if let Some(said) = &app.status {
         screen = stack![screen, container(toast(said)).width(Length::Fill).height(Length::Fill).align_x(Alignment::Center).align_y(Alignment::End).padding(24)].into();
     }
@@ -789,7 +789,7 @@ fn search_field(app: &App) -> Element<'_, Message> {
 fn nav(app: &App) -> Element<'_, Message> {
     let pg = &app.settings_page;
     let en = map::en();
-    let back = button(row![ui::glyph(Glyph::Back, p().text, 21.0), rows::strong(tr("Einstellungen"), 17.0).color(p().text)].spacing(12).align_y(Alignment::Center))
+    let back = button(row![ui::glyph(Glyph::Back, p().text, 21.0), rows::strong(&theme::word("settings"), 17.0).color(p().text)].spacing(12).align_y(Alignment::Center))
         .padding([6, 4])
         .on_press(msg(Msg::Close))
         .style(ui::item_style(false));
@@ -861,7 +861,7 @@ fn middle(app: &App) -> Element<'_, Message> {
     if narrow(app) {
         // One column: back to the start (the areas' list) from an area.
         if pg.section == Area::Start && pg.query.is_empty() {
-            col = col.push(row![button(ui::glyph(Glyph::Back, p().text, 21.0)).padding(4).on_press(msg(Msg::Close)).style(ui::item_style(false)), rows::strong(tr("Einstellungen"), 17.0)].spacing(10).align_y(Alignment::Center));
+            col = col.push(row![button(ui::glyph(Glyph::Back, p().text, 21.0)).padding(4).on_press(msg(Msg::Close)).style(ui::item_style(false)), rows::strong(&theme::word("settings"), 17.0)].spacing(10).align_y(Alignment::Center));
         }
         col = col.push(search_field(app));
     }
@@ -1028,6 +1028,8 @@ fn row_lead<'a>(app: &'a App, e: &'static Entry, sub: Option<String>, mark: Opti
         Kind::Text => (rows::next(&map::shown(e, &raw), pick.clone()), pick),
         Kind::Block => (Space::new().into(), None),
     };
+    // The night's design: any design, the person's own too.
+    let control = if key == "night_design" { design_list(&app.settings.night_design, all_designs(), None, |d| msg(Msg::Set("night_design", d))) } else { control };
     // A Knopf may say something about itself under its name, a Regler its value.
     let sub = sub.or_else(|| match e.kind {
         Kind::Button => map::action_note(app, key),
@@ -1078,6 +1080,7 @@ fn block<'a>(app: &'a App, e: &'static Entry) -> Option<Piece<'a>> {
         "cloud" => Piece::Cards(crate::cloud_ui::view(app)),
         "theme" => Piece::Cards(vec![designs(app)]),
         "design_own" => Piece::Cards(vec![own_design()]),
+        "folder_design_block" => Piece::Row(folder_designs(app)),
         "toolbar" => Piece::Cards(crate::bar_editor::settings_cards(app)),
         "bar_rules" => Piece::Cards(crate::bar_editor::rules_cards(app, false)),
         "laser_look" => Piece::Row(rows::boxed(crate::laser_ui::picker(app.settings.laser))),
@@ -1611,10 +1614,10 @@ fn device_panel(app: &App) -> Element<'_, Message> {
             let here = app.together.mine.as_ref().map(|p| p.title.clone());
             let there = app.together.nows.get(&id).and_then(|n| n.place.clone()).filter(|_| d.online);
             if let Some(t) = here {
-                col = col.push(ui::btn(&trf("„{}“ dort öffnen", &[&crate::library::fit(&t, 22)]), BtnKind::Secondary).on_press_maybe(d.online.then(|| crate::together::open_there_msg(&id))));
+                col = col.push(wide_btn(&trf("„{}“ dort öffnen", &[&crate::library::fit(&t, 22)]), BtnKind::Secondary).on_press_maybe(d.online.then(|| crate::together::open_there_msg(&id))));
             }
             if let Some(p) = there {
-                col = col.push(ui::btn(&trf("Hier weitermachen: {}", &[&crate::library::fit(&n0te_core::together::place_line(Some(&p), map::en()), 26)]), BtnKind::Secondary).on_press(Message::Together(crate::together::Msg::OpenHere(p))));
+                col = col.push(wide_btn(&trf("Hier weitermachen: {}", &[&crate::library::fit(&n0te_core::together::place_line(Some(&p), map::en()), 26)]), BtnKind::Secondary).on_press(Message::Together(crate::together::Msg::OpenHere(p))));
             }
             if !d.online {
                 col = col.push(rows::words(tr("Anklopfen und Öffnen gehen, sobald es wieder da ist."), 12.0).color(p().muted));
@@ -2114,13 +2117,71 @@ fn news<'a>() -> Vec<Element<'a, Message>> {
 /// decorations are rows of their own, making your own design a piece of its own ([`own_design`]).
 fn designs(app: &App) -> Element<'_, Message> {
     let _ = app;
-    let classics = theme::classics().min(theme::builtins().len());
-    let mut col = column![group(tr("Klassisch"), theme::builtins()[..classics].iter().map(|t| style_card(*t, false, true, false)).collect()), group(tr("Besonders"), theme::builtins()[classics..].iter().map(|t| style_card(*t, false, true, false)).collect())].spacing(20);
+    let all = theme::builtins();
+    let classics = theme::classics().min(all.len());
+    let worlds = (classics + n0te_core::design::WORLDS).min(all.len());
+    let cards = |list: &[&'static Palette]| list.iter().map(|t| style_card(t, false, true, false)).collect::<Vec<_>>();
+    let mut col = column![group(tr("Klassisch"), cards(&all[..classics])), group(tr("Welten"), cards(&all[classics..worlds])), group(tr("Besonders"), cards(&all[worlds..]))].spacing(20);
     let imported = theme::imported();
     if !imported.is_empty() {
         col = col.push(group(tr("Eigene"), imported.into_iter().map(|t| style_card(t, false, true, true)).collect()));
     }
+    // A design with a picture behind it: the person's own, kept on this device.
+    if theme::look().backdrop.as_ref().is_some_and(|b| b.kind == n0te_core::look::BackdropKind::Picture) {
+        let has = crate::looks::picture_path(&theme::p().id).is_file();
+        let mut r = row![ui::btn(tr("Eigenes Bild wählen"), BtnKind::Secondary).on_press(Message::BackdropPick)].spacing(8);
+        if has {
+            r = r.push(ui::btn(tr("Bild entfernen"), BtnKind::Quiet).on_press(Message::BackdropRemove));
+        }
+        col = col.push(r);
+    }
     col.into()
+}
+
+/// Every design's id and name, for the folders' and the night's choice.
+fn all_designs() -> Vec<DesignName> {
+    theme::all().into_iter().map(|t| DesignName { id: t.id.clone(), name: t.title().to_string() }).collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DesignName {
+    id: String,
+    name: String,
+}
+
+impl std::fmt::Display for DesignName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.name)
+    }
+}
+
+fn design_list<'a>(now: &str, mut list: Vec<DesignName>, none: Option<&str>, pick: impl Fn(String) -> Message + 'a) -> Element<'a, Message> {
+    if let Some(none) = none {
+        list.insert(0, DesignName { id: String::new(), name: none.to_string() });
+    }
+    let selected = list.iter().find(|d| d.id == now).cloned();
+    iced::widget::pick_list(list, selected, move |d: DesignName| pick(d.id))
+        .padding([8, 12])
+        .text_size(13)
+        .width(190)
+        .into()
+}
+
+/// "Ordner und ihre Designs": every folder, its design (or the one above's).
+fn folder_designs(app: &App) -> Element<'_, Message> {
+    let rules = n0te_core::design_pick::parse_folders(&app.settings.folder_rules);
+    let folders = crate::shelf::folder_rows(app.entries.iter().map(|e| e.folder.as_str()), app.shelf.empty.iter().map(String::as_str));
+    if folders.is_empty() {
+        return rows::boxed(text(tr("Noch keine Ordner. Lege in der Bibliothek einen an.")).size(13).color(p().muted));
+    }
+    let mut col = column![].spacing(8);
+    for f in folders {
+        let now = rules.iter().find(|(r, _)| *r == f.path).map_or("", |(_, d)| d.as_str()).to_string();
+        let path = f.path.clone();
+        let list = design_list(&now, all_designs(), Some(tr("Wie überall")), move |d| Message::FolderDesign(path.clone(), d));
+        col = col.push(row![Space::new().width(f.depth as f32 * 18.0), ui::glyph(Glyph::Folder, p().muted, 18.0), text(f.name).size(14).color(p().text).width(Length::Fill), list].spacing(10).align_y(Alignment::Center));
+    }
+    rows::boxed(col)
 }
 
 /// "Eigenes Design": an AI writes it, from the clipboard or a file dragged in.
@@ -2425,6 +2486,11 @@ fn confirm_delete<'a>(t: &'static Palette) -> Element<'a, Message> {
         ]
         .spacing(12),
     )
+}
+
+/// A side panel's button with a long label: it wraps (a design's wide face would cut it off).
+fn wide_btn<'a, M: Clone + 'a>(label: &str, kind: BtnKind) -> iced::widget::button::Button<'a, M> {
+    iced::widget::button(theme::btn(label).wrapping(iced::widget::text::Wrapping::Word)).padding(theme::pad()).style(ui::btn_style(kind))
 }
 
 #[cfg(test)]

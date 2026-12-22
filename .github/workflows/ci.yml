@@ -106,6 +106,16 @@ jobs:
           else
             cargo build --locked --profile ci --target ${{ matrix.target }} -p n0te-desktop -p n0te-sync --bins
           fi
+      # A test program that dies (also while ending, where no handler of its own sees it)
+      # leaves a minidump, kept below when the job fails.
+      - name: Keep crash dumps
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: |
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
+          New-Item -Path $key -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpFolder -Value "$env:GITHUB_WORKSPACE\dumps" -PropertyType ExpandString -Force | Out-Null
+          New-ItemProperty -Path $key -Name DumpType -Value 1 -PropertyType DWord -Force | Out-Null
       - name: Tests
         if: matrix.arch == 'x64'
         env:
@@ -113,6 +123,22 @@ jobs:
           # The UI tests check German texts; the runner's Windows is English.
           N0TE_LANG: de
         run: cargo test --locked --no-fail-fast --profile ci --target ${{ matrix.target }} -p n0te-core -p n0te-pdf -p n0te-platform -p n0te-desktop -p n0te-sync -p n0te-cloud -p n0te-friends -p n0te-friends-net
+      # With each dump its program and symbols, to name the places in it.
+      - name: Gather crashed programs
+        if: failure() && matrix.arch == 'x64'
+        shell: pwsh
+        run: |
+          foreach ($d in Get-ChildItem dumps -Filter *.dmp -ErrorAction SilentlyContinue) {
+            $exe = $d.Name -replace '\.exe\.\d+\.dmp$', ''
+            Get-ChildItem target -Recurse -Include "$exe.exe", "$($exe.Replace('-', '_')).pdb", "$exe.pdb" | Copy-Item -Destination dumps
+          }
+      - uses: actions/upload-artifact@v4
+        if: failure() && matrix.arch == 'x64'
+        with:
+          name: n0te-windows-crash-dumps
+          path: dumps
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Collect the exes
         if: matrix.arch == 'x64'
         run: |

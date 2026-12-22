@@ -76,8 +76,12 @@ fun DesignPicker(decor: Boolean = true, apply: (Theme) -> Unit) {
     Column(verticalArrangement = Arrangement.spacedBy(20.dp)) {
         // Every design can be shared (its file to another app, the laptop, a friend).
         DesignGroup("Klassisch", Themes.builtins.take(Themes.classics), apply, onShare = { DesignFiles.share(ctx, it) })
-        DesignGroup("Besonders", Themes.builtins.drop(Themes.classics), apply, onShare = { DesignFiles.share(ctx, it) })
+        DesignGroup("Welten", Themes.builtins.drop(Themes.classics).take(Themes.worlds), apply, onShare = { DesignFiles.share(ctx, it) })
+        DesignGroup("Besonders", Themes.builtins.drop(Themes.classics + Themes.worlds), apply, onShare = { DesignFiles.share(ctx, it) })
         if (Themes.imported.isNotEmpty()) DesignGroup("Eigene", Themes.imported, apply, onShare = { DesignFiles.share(ctx, it) }, onDelete = { deleting = it })
+
+        // A design with a picture behind it: the person's own, kept on this device.
+        if (Ui.look.backdrop == "picture") OwnPicture()
 
         // 1.0: Einstellungen › Design has these as rows of its own (decor = false).
         if (decor) Column(Modifier.widthIn(max = 820.dp).fillMaxWidth().group().padding(vertical = 8.dp)) {
@@ -266,7 +270,7 @@ private fun SwitchRow(title: String, sub: String, value: Boolean, onClick: () ->
 
 /** Three steps: copy the instructions, ask an AI, paste its answer. */
 @Composable
-private fun AiDialog(onClose: () -> Unit, onPaste: () -> Unit) {
+internal fun AiDialog(onClose: () -> Unit, onPaste: () -> Unit) {
     val ctx = LocalContext.current
     Dialog(onDismissRequest = onClose) {
         N0teType {
@@ -408,4 +412,77 @@ object DesignFiles {
 
     /** Shares a design as its file text (imports on another tablet or the laptop). */
     fun share(ctx: Context, t: Theme) = sendText(ctx, t.json, "n0te-Design: ${t.name}")
+}
+
+/** "Eigenes Bild wählen" for a design with a picture behind it (Glas). */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OwnPicture() {
+    val ctx = LocalContext.current
+    val id = Ui.theme.id
+    @Suppress("UNUSED_VARIABLE") val v = BackdropPicture.version.intValue
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        val to = BackdropPicture.file(id)
+        N0te.background({
+            to.parentFile?.mkdirs()
+            val tmp = java.io.File(to.path + ".part")
+            ctx.contentResolver.openInputStream(uri)!!.use { input -> tmp.outputStream().use { input.copyTo(it) } }
+            val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(tmp.path, o)
+            check(o.outWidth > 0) { "kein Bild" }
+            check(tmp.renameTo(to))
+        }) { r ->
+            BackdropPicture.version.intValue++
+            r.onFailure { Toast.makeText(ctx, "Das Bild ließ sich nicht lesen", Toast.LENGTH_SHORT).show() }
+        }
+    }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Btn("Eigenes Bild wählen") { pick.launch("image/*") }
+        if (BackdropPicture.file(id).isFile) Btn("Bild entfernen", BtnKind.QUIET) { BackdropPicture.file(id).delete(); BackdropPicture.version.intValue++ }
+    }
+}
+
+/** "Ordner und ihre Designs": every folder, its design (or the one above's). */
+@Composable
+fun FolderDesigns() {
+    val ctx = LocalContext.current
+    var folders by remember { mutableStateOf<List<String>?>(null) }
+    var rules by remember { mutableStateOf(Settings.folderRules) }
+    var open by remember { mutableStateOf<String?>(null) }
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        N0te.background({
+            val used = N0te.library.notebookIds().mapNotNull { id -> runCatching { N0te.library.loadNotebook(id).use { it.folder() } }.getOrNull() }
+            LibraryOrg.allFolders(used, Settings.str("lib_folders", "").split('\u001f').filter { it.isNotEmpty() })
+        }) { r -> folders = r.getOrDefault(emptyList()) }
+    }
+    val list = folders ?: return
+    Column(Modifier.widthIn(max = 820.dp).fillMaxWidth().group().padding(vertical = 8.dp)) {
+        if (list.isEmpty()) Text("Noch keine Ordner. Lege in der Bibliothek einen an.", color = Ui.Muted, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 18.dp, vertical = 8.dp))
+        for (path in list) {
+            val own = uniffi.n0te_ffi.designFolderOwn(rules, path)
+            val depth = path.count { it == '/' }
+            androidx.compose.foundation.layout.Row(
+                Modifier.fillMaxWidth().clickable { open = path }.padding(start = (18 + 18 * depth).dp, end = 18.dp, top = 10.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                GlyphIcon(Glyph.FOLDER, Ui.Muted, 18.dp)
+                Text(LibraryOrg.name(path), color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, modifier = Modifier.padding(start = 12.dp).weight(1f))
+                Text(own?.let { Themes.byId(it).name } ?: "Wie überall", color = Ui.Muted, fontSize = 13.sp)
+                GlyphIcon(Glyph.CHEVRON_DOWN, Ui.Muted, 14.dp)
+                if (open == path) androidx.compose.ui.window.Popup(onDismissRequest = { open = null }, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
+                    MenuPanel {
+                        for ((id, name) in listOf("" to "Wie überall") + Themes.all.map { it.id to it.name }) {
+                            MenuRow(if (id == (own ?: "")) Glyph.CHECK else null, name) {
+                                open = null
+                                rules = uniffi.n0te_ffi.designFoldersSet(rules, path, id.ifEmpty { null })
+                                Settings.set("folder_rules", rules)
+                                Looks.follow(null, ctx)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

@@ -206,6 +206,20 @@ pub const WORDS: &[(&str, &str, &str)] = &[
     ("friends", "Freunde", "Friends"),
 ];
 
+/// "Guten Morgen" … "Gute Nacht" for an hour of the day (0 … 23).
+pub fn greeting(hour: u32, english: bool) -> &'static str {
+    match (hour % 24, english) {
+        (5..=10, false) => "Guten Morgen",
+        (11..=16, false) => "Guten Tag",
+        (17..=21, false) => "Guten Abend",
+        (_, false) => "Gute Nacht",
+        (5..=10, true) => "Good morning",
+        (11..=16, true) => "Good afternoon",
+        (17..=21, true) => "Good evening",
+        (_, true) => "Good night",
+    }
+}
+
 /// The longest word a design may give.
 pub const MAX_WORD: usize = 24;
 
@@ -263,10 +277,13 @@ pub enum BackdropKind {
     Blots,
     /// The lines of an old screen.
     Scanlines,
+    /// A picture of the person's own, kept on this device beside the design (shared designs
+    /// show the colours' gradient instead).
+    Picture,
 }
 
 impl BackdropKind {
-    pub const ALL: [BackdropKind; 9] = [Self::Plain, Self::Lines, Self::Grid, Self::Dots, Self::Gradient, Self::Wood, Self::Paper, Self::Blots, Self::Scanlines];
+    pub const ALL: [BackdropKind; 10] = [Self::Plain, Self::Lines, Self::Grid, Self::Dots, Self::Gradient, Self::Wood, Self::Paper, Self::Blots, Self::Scanlines, Self::Picture];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -279,10 +296,11 @@ impl BackdropKind {
             Self::Paper => "paper",
             Self::Blots => "blots",
             Self::Scanlines => "scanlines",
+            Self::Picture => "picture",
         }
     }
 
-    fn from_id(id: &str) -> Option<BackdropKind> {
+    pub fn from_id(id: &str) -> Option<BackdropKind> {
         Some(match norm(id).as_str() {
             "plain" | "none" | "solid" => Self::Plain,
             "lines" | "ruled" | "lined" => Self::Lines,
@@ -293,6 +311,7 @@ impl BackdropKind {
             "paper" | "fibres" | "fibers" => Self::Paper,
             "blots" | "watercolour" | "watercolor" | "blobs" => Self::Blots,
             "scanlines" | "crt" => Self::Scanlines,
+            "picture" | "photo" | "image" | "own_picture" => Self::Picture,
             _ => return None,
         })
     }
@@ -309,6 +328,56 @@ pub enum Motion {
     Normal,
     /// Springy, a little overdone.
     Playful,
+}
+
+impl Motion {
+    pub const ALL: [Motion; 4] = [Motion::Still, Motion::Calm, Motion::Normal, Motion::Playful];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Motion::Still => "still",
+            Motion::Calm => "calm",
+            Motion::Normal => "normal",
+            Motion::Playful => "playful",
+        }
+    }
+
+    /// How long the chrome's movements take compared with n0te's usual ones (0: none at all).
+    pub fn duration(self) -> f32 {
+        match self {
+            Motion::Still => 0.0,
+            Motion::Calm => 0.75,
+            Motion::Normal => 1.0,
+            Motion::Playful => 1.3,
+        }
+    }
+
+    /// Things slide and grow (calm only fades, still does nothing).
+    pub fn slides(self) -> bool {
+        matches!(self, Motion::Normal | Motion::Playful)
+    }
+
+    /// How far a movement swings past its end before it settles (0: not at all).
+    pub fn overshoot(self) -> f32 {
+        if self == Motion::Playful { 0.08 } else { 0.0 }
+    }
+
+    /// Where a movement `t` (0 … 1) of the way through stands, eased as this motion likes it
+    /// (Playful swings a little past 1 and comes back).
+    pub fn ease(self, t: f32) -> f32 {
+        let t = t.clamp(0.0, 1.0);
+        match self {
+            Motion::Still => 1.0,
+            Motion::Calm => t * t * (3.0 - 2.0 * t),
+            Motion::Normal => 1.0 - (1.0 - t).powi(3),
+            Motion::Playful => {
+                // A cubic "back" ease: about 8 % past the end at three quarters of the way.
+                let s = 1.70158_f32 * 0.9;
+                let u = t - 1.0;
+                1.0 + u * u * ((s + 1.0) * u + s)
+            }
+        }
+    }
 }
 
 /// Little sounds for taps, toggles and "saved" (off unless the person turns them on).
@@ -386,7 +455,14 @@ pub struct Look {
     pub bar: Bar,
     pub pen: PenPicture,
     pub choices: Choices,
+    /// The library greets by the time of day ("Guten Morgen") instead of its title.
+    pub greeting: bool,
+    /// How see-through cards, menus and panels are over the backdrop (0 solid … [`MAX_GLASS`]).
+    pub glass: f32,
 }
+
+/// The most see-through surfaces may get (text on them must stay readable).
+pub const MAX_GLASS: f32 = 0.6;
 
 impl Look {
     /// What a design without `"look"` draws: n0te before 1.0, with the face and label voice of
@@ -421,6 +497,8 @@ impl Look {
             bar: Bar { form: BarForm::Pill, labels: BarLabels::Icons },
             pen: PenPicture::Dots,
             choices: Choices::Fields,
+            greeting: false,
+            glass: 0.0,
         }
     }
 
@@ -439,6 +517,9 @@ impl Look {
             words: Words::default(),
             icons: Icons { style: IconStyle::Line, stroke: self.icons.stroke.clamp(1.6, 2.6) },
             bar: Bar { labels: if self.bar.labels == BarLabels::Words { BarLabels::Both } else { self.bar.labels }, ..self.bar },
+            // The library's own title, and surfaces that let nothing show through.
+            greeting: false,
+            glass: 0.0,
             ..self.clone()
         }
     }
@@ -456,6 +537,15 @@ impl Look {
         }
     }
 
+    /// The library's title: the greeting of the time of day when the design greets, else its
+    /// word for "library" ("{n}" in it: the number of notebooks, "LEVEL 26").
+    pub fn title(&self, english: bool, notebooks: usize, hour: u32) -> String {
+        if self.greeting {
+            return greeting(hour, english).to_string();
+        }
+        self.word("library", english).replace("{n}", &notebooks.to_string())
+    }
+
     /// The faces this look uses (the apps load these, and only these, fonts).
     pub fn fonts_used(&self) -> Vec<Font> {
         let mut v = vec![Font::Grotesk, self.fonts.body, self.fonts.heading, self.fonts.label];
@@ -465,9 +555,46 @@ impl Look {
     }
 }
 
+/// Ids as the file writes them, and back (the Werkstatt's controls go through these).
+macro_rules! ids {
+    ($t:ty, $parse:ident, $($v:path => $id:literal),+ $(,)?) => {
+        impl $t {
+            pub fn id(self) -> &'static str {
+                match self { $($v => $id),+ }
+            }
+            /// The value for `id` (the file's spellings and their aliases).
+            pub fn parse(id: &str) -> Option<Self> {
+                $parse(id)
+            }
+        }
+    };
+}
+ids!(Corner, corner, Corner::Round => "round", Corner::Square => "square", Corner::Cut => "cut", Corner::Hand => "hand");
+ids!(Line, line, Line::Solid => "solid", Line::Double => "double", Line::Dashed => "dashed", Line::Hand => "hand");
+ids!(Case, case, Case::Keep => "keep", Case::Upper => "upper", Case::Lower => "lower");
+ids!(Sounds, sounds, Sounds::None => "none", Sounds::Soft => "soft", Sounds::Click => "click", Sounds::Retro => "retro", Sounds::Paper => "paper");
+ids!(BarForm, form, BarForm::Pill => "pill", BarForm::Box => "box", BarForm::PencilCase => "pencil_case", BarForm::Paper => "paper", BarForm::Blots => "blots");
+ids!(BarLabels, labels, BarLabels::Icons => "icons", BarLabels::Words => "words", BarLabels::Both => "both");
+ids!(PenPicture, pen, PenPicture::Dots => "dots", PenPicture::Plain => "plain", PenPicture::Pencil => "pencil", PenPicture::Pixel => "pixel", PenPicture::Brush => "brush");
+ids!(Choices, choices, Choices::Fields => "fields", Choices::Text => "text");
+ids!(IconStyle, icon_style, IconStyle::Line => "line", IconStyle::Pixel => "pixel", IconStyle::Hand => "hand");
+
+impl Font {
+    /// The face for `id` (the file's spellings and their aliases).
+    pub fn parse(id: &str) -> Option<Font> {
+        Font::from_id(id)
+    }
+}
+
+impl Motion {
+    pub fn parse(id: &str) -> Option<Motion> {
+        motion(id)
+    }
+}
+
 // --- reading and writing ----------------------------------------------------------------------
 
-pub(crate) const KEYS: &[&str] = &["shape", "fonts", "words", "words_en", "icons", "backdrop", "motion", "sounds", "bar", "pen", "choices"];
+pub(crate) const KEYS: &[&str] = &["shape", "fonts", "words", "words_en", "icons", "backdrop", "motion", "sounds", "bar", "pen", "choices", "greeting", "glass"];
 
 /// What reading found: the look and the problems, as (field, German, English, is_error).
 pub(crate) struct Read {
@@ -760,7 +887,7 @@ pub(crate) fn read(v: &Value, base: Look) -> Read {
         Some(Value::Object(b)) => {
             r.at = "backdrop.";
             r.unknown(b, &["kind", "colors", "colours", "step", "size"], "backdrop");
-            let kinds = "plain, lines, grid, dots, gradient, wood, paper, blots, scanlines";
+            let kinds = "plain, lines, grid, dots, gradient, wood, paper, blots, scanlines, picture";
             if let Some(kind) = r.word(b, "kind", BackdropKind::from_id, kinds) {
                 let mut colors = Vec::new();
                 if let Some(Value::Array(cs)) = b.get("colors").or_else(|| b.get("colours")) {
@@ -803,6 +930,14 @@ pub(crate) fn read(v: &Value, base: Look) -> Read {
     }
     if let Some(c) = r.word(o, "choices", choices, "fields, text") {
         look.choices = c;
+    }
+    match o.get("greeting") {
+        None => {}
+        Some(Value::Bool(b)) => look.greeting = *b,
+        Some(_) => r.warn("greeting", "muss true oder false sein, ignoriert", "must be true or false, ignored"),
+    }
+    if let Some(g) = r.number(o, "glass", 0.0, MAX_GLASS) {
+        look.glass = g;
     }
     if look.bar.labels == BarLabels::Words && look.bar.form == BarForm::Pill {
         // A pill full of words is far too wide; words want the newspaper's line.
@@ -879,12 +1014,7 @@ pub(crate) fn write(look: &Look, base: &Look, hex: impl Fn(u32) -> String) -> Op
         parts.push(format!("\"backdrop\": {{ \"kind\": \"{}\", \"colors\": [{}], \"step\": {} }}", b.kind.id(), colors.join(", "), b.step));
     }
     if look.motion != base.motion {
-        parts.push(format!("\"motion\": \"{}\"", match look.motion {
-            Motion::Still => "still",
-            Motion::Calm => "calm",
-            Motion::Normal => "normal",
-            Motion::Playful => "playful",
-        }));
+        parts.push(format!("\"motion\": \"{}\"", look.motion.id()));
     }
     if look.sounds != base.sounds {
         parts.push(format!("\"sounds\": \"{}\"", match look.sounds {
@@ -922,6 +1052,12 @@ pub(crate) fn write(look: &Look, base: &Look, hex: impl Fn(u32) -> String) -> Op
     if look.choices != base.choices {
         parts.push(format!("\"choices\": \"{}\"", if look.choices == Choices::Text { "text" } else { "fields" }));
     }
+    if look.greeting {
+        parts.push("\"greeting\": true".to_string());
+    }
+    if look.glass > 0.0 {
+        parts.push(format!("\"glass\": {}", look.glass));
+    }
     Some(format!("{{\n    {}\n  }}", parts.join(",\n    ")))
 }
 
@@ -938,7 +1074,9 @@ mod tests {
 
     #[test]
     fn a_design_without_look_draws_as_before_and_writes_no_look() {
-        for d in builtins() {
+        use crate::design::{CLASSICS, WORLDS};
+        let worlds = &builtins()[CLASSICS..CLASSICS + WORLDS];
+        for d in builtins().iter().filter(|d| !worlds.iter().any(|w| w.id == d.id)) {
             assert_eq!(d.look, Look::legacy(d.label, d.heading, d.fill, d.shadows), "{}", d.id);
             assert!(!to_json(d).contains("\"look\""), "{}: a version-1 design stays version 1", d.id);
         }
@@ -958,7 +1096,7 @@ mod tests {
             "backdrop": { "kind": "lines", "colors": ["#d8e0ea"], "step": 26 },
             "motion": "playful", "sounds": "paper",
             "bar": { "form": "pencil_case", "labels": "icons" },
-            "pen": "pencil", "choices": "text"
+            "pen": "pencil", "choices": "text", "greeting": true, "glass": 0.3
         }"##);
         assert!(p.warnings.is_empty(), "{:?}", p.warnings);
         let l = &p.design.look;
@@ -968,6 +1106,7 @@ mod tests {
         assert_eq!((l.word("rename", false), l.word("rename", true), l.word("delete", true), l.word("pin", false)), ("Umtaufen", "Rechristen", "Wegwerfen", "Anheften"));
         assert_eq!(l.backdrop.as_ref().map(|b| (b.kind, b.step)), Some((BackdropKind::Lines, 26.0)));
         assert_eq!((l.bar.form, l.pen, l.choices, l.motion, l.sounds), (BarForm::PencilCase, PenPicture::Pencil, Choices::Text, Motion::Playful, Sounds::Paper));
+        assert_eq!((l.greeting, l.glass), (true, 0.3));
         let again = parse(&to_json(&p.design)).expect("written look reads");
         assert_eq!(again.design.look, p.design.look);
         assert!(again.warnings.is_empty(), "{:?}", again.warnings);
@@ -1005,6 +1144,62 @@ mod tests {
         assert_eq!((plain.icons.style, plain.icons.stroke), (IconStyle::Line, 2.6));
         assert_eq!(plain.bar.labels, BarLabels::Both, "words keep their icons for those who need them");
         assert_eq!((plain.shape.corner, plain.shape.border), (Corner::Square, 4.0), "the shapes stay the design's");
+    }
+
+    #[test]
+    fn the_worlds_look_as_drawn() {
+        let find = |id: &str| builtins().iter().find(|d| d.id == id).unwrap_or_else(|| panic!("{id}"));
+        let words = |id: &str, keys: &[&str]| keys.iter().map(|k| find(id).look.word(k, false).to_string()).collect::<Vec<_>>();
+        let menu = ["rename", "pin", "delete", "new_notebook", "saved"];
+        assert_eq!(words("skizzenbuch", &menu), ["Umtaufen", "Festpinnen", "Wegwerfen", "Neues Heft!", "Klebt!"]);
+        assert_eq!(words("morgenzeitung", &menu), ["Neuer Titel", "Auf Seite eins", "Ins Altpapier", "Neue Ausgabe", "Extrablatt: gemerkt"]);
+        assert_eq!(words("arcade", &menu), ["NAME", "PIN", "KO", "NEUES SPIEL", "+100 GEMERKT"]);
+        assert_eq!(words("aquarell", &menu), ["Umbenennen", "Anheften", "Auswaschen", "Neues Heft", "Gemerkt"]);
+        assert_eq!(words("terminal", &menu), ["REN", "PIN", "DEL", "[N] NEU", "OK."]);
+        assert_eq!(words("morgenzeitung", &["new_page", "bookmark", "rotate"]), ["Suche neue Seite", "Merke mir dies", "Drehe gern"]);
+        assert_eq!(find("skizzenbuch").look.title(false, 3, 9), "Meine Hefte");
+        assert_eq!(find("arcade").look.title(false, 26, 9), "LEVEL 26");
+        assert_eq!(find("terminal").look.title(false, 26, 9), "C:\\NOTIZEN>_");
+        assert_eq!(find("glas").look.title(false, 26, 8), "Guten Morgen");
+        assert_eq!(find("glas").look.title(true, 26, 20), "Good evening");
+        assert_eq!(find("glas").look.plain().title(false, 26, 8), "Bibliothek", "Lesbarkeit zuerst: the library's own title");
+        // Faces, shapes, choices as drawn.
+        let l = &find("morgenzeitung").look;
+        assert_eq!((l.fonts.heading, l.fonts.body, l.shape.line, l.choices), (Font::Fraktur, Font::Display, Line::Double, Choices::Text));
+        let l = &find("arcade").look;
+        assert_eq!((l.fonts.label, l.shape.border, l.shape.shadow), (Font::Pixel, 4.0, Shadow::Hard { dx: 6.0, dy: 6.0, color: 0 }));
+        assert!(l.fonts.body.reads_long(), "running text never in pixels");
+        assert_eq!((find("terminal").look.fonts.heading, find("terminal").look.choices), (Font::Terminal, Choices::Text));
+        assert_eq!(find("skizzenbuch").look.shape.corner, Corner::Hand);
+        assert_eq!(find("werkbank").look.bar.form, BarForm::PencilCase);
+        assert!(find("glas").look.greeting && find("glas").look.glass > 0.0);
+        assert_eq!(find("aquarell").look.backdrop.as_ref().map(|b| b.kind), Some(BackdropKind::Blots));
+        // Every world is legible on its own and in "Lesbarkeit zuerst".
+        for d in &builtins()[crate::design::CLASSICS..crate::design::CLASSICS + crate::design::WORLDS] {
+            let (errors, warnings) = crate::design::legibility(&d.colors);
+            assert!(errors.is_empty() && warnings.is_empty(), "{}: {errors:?} {warnings:?}", d.id);
+            let plain = d.look.plain();
+            assert!([plain.fonts.body, plain.fonts.heading, plain.fonts.label].iter().all(|f| matches!(f, Font::Grotesk | Font::Mono | Font::Serif)), "{}", d.id);
+        }
+        assert_eq!(greeting(23, false), "Gute Nacht");
+        assert_eq!(greeting(13, false), "Guten Tag");
+    }
+
+    #[test]
+    fn motion_eases_as_its_name_says() {
+        for m in Motion::ALL {
+            assert_eq!(Motion::parse(m.id()), Some(m));
+            assert!((m.ease(1.0) - 1.0).abs() < 1e-5, "{m:?} ends at the end");
+        }
+        assert_eq!(Motion::Still.duration(), 0.0);
+        assert_eq!(Motion::Still.ease(0.0), 1.0, "still: there at once");
+        let peak = (0..=100).map(|i| Motion::Playful.ease(i as f32 / 100.0)).fold(0.0_f32, f32::max);
+        assert!(peak > 1.03 && peak < 1.15, "playful swings a little past: {peak}");
+        assert!((0..=100).all(|i| Motion::Normal.ease(i as f32 / 100.0) <= 1.0 + 1e-6), "normal never overshoots");
+        assert!(!Motion::Calm.slides() && Motion::Playful.slides());
+        for c in [Corner::Round, Corner::Square, Corner::Cut, Corner::Hand] {
+            assert_eq!(Corner::parse(c.id()), Some(c));
+        }
     }
 
     #[test]
