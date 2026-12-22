@@ -142,6 +142,8 @@ pub enum Message {
     IndexRead(Vec<crate::indexer::Read>),
     ShowExport(bool),
     ExportMode(ExportWhat),
+    /// 1.0: "Seiten teilen" as a map (share_map.rs).
+    ShareMap(crate::share_map::Msg),
     /// PDF export: side pages at the end (else right after their page); remembered.
     ExportSidesAtEnd(bool),
     Export(ExportWhat),
@@ -151,7 +153,6 @@ pub enum Message {
     /// the export folder; then where it went.
     ExportBundle(String),
     ExportedBundle(Result<PathBuf, String>),
-    TogglePick(String),
     OpenPath(PathBuf),
     /// Text boxes: new at (sheet, x, y), edit (sheet, box), typing, move/resize drags, size,
     /// delete, done; a click on the canvas ends editing; the tick saves after a pause.
@@ -544,6 +545,8 @@ pub struct App {
     pub export: Option<HashSet<String>>,
     /// The scope chosen in the export dialog.
     pub export_mode: ExportWhat,
+    /// 1.0: "Seiten teilen" as a map, open (share_map.rs).
+    pub share_map: Option<Box<crate::share_map::Picker>>,
     pub last_export: Option<PathBuf>,
     /// A PDF export is being written (in the background).
     pub exporting: bool,
@@ -796,6 +799,7 @@ impl App {
             indexer: Default::default(),
             export: None,
             export_mode: ExportWhat::All,
+            share_map: None,
             last_export: None,
             exporting: false,
             export_dir: downloads(),
@@ -1113,7 +1117,7 @@ impl App {
     }
 
     /// The pages of notebook `id` laid out, read from the library as they come into view.
-    fn new_pages(&self, id: &str, layout: nl::Layout) -> Pages {
+    pub(crate) fn new_pages(&self, id: &str, layout: nl::Layout) -> Pages {
         let lib = self.lib.clone();
         let nid = id.to_string();
         let pages = Pages::new(
@@ -1281,6 +1285,7 @@ impl App {
         self.history = None;
         self.show_pdf_import = false;
         self.export = None;
+        self.share_map = None;
         self.picture.open = false;
         if let Screen::Notebook(s) = &mut self.screen {
             s.menu = None;
@@ -1878,18 +1883,14 @@ impl App {
                 self.export = on.then(HashSet::new);
                 self.export_mode = ExportWhat::All;
             }
+            // "Auswahl": the pages to pick on the map (share_map.rs).
+            Message::ExportMode(ExportWhat::Picked) => return self.on_share_map(crate::share_map::Msg::Open),
             Message::ExportMode(m) => self.export_mode = m,
+            Message::ShareMap(m) => return self.on_share_map(m),
             Message::ExportSidesAtEnd(on) => {
                 self.settings.export_sides_at_end = on;
                 if self.persist_settings {
                     self.settings.save();
-                }
-            }
-            Message::TogglePick(node) => {
-                if let Some(p) = &mut self.export
-                    && !p.remove(&node)
-                {
-                    p.insert(node);
                 }
             }
             Message::Export(what) => return self.export_pdf(what),
@@ -4298,7 +4299,7 @@ impl App {
                     let p = Point::new(x - c.origin.x, y - c.origin.y);
                     p.x >= 0.0 && p.y >= 0.0 && p.x <= c.viewport.width && p.y <= c.viewport.height && !crate::editor::floating(self, s, o).iter().any(|r| r.contains(Point::new(x, y)))
                 });
-                let panel = self.page_panel || self.share.is_some() || self.history.is_some() || self.export.is_some() || self.show_settings || self.plot_edit.is_some();
+                let panel = self.page_panel || self.share.is_some() || self.history.is_some() || self.export.is_some() || self.share_map.is_some() || self.show_settings || self.plot_edit.is_some();
                 self.pinch = under.filter(|_| !panel).map(|o| (o.key, o.camera.zoom, Point::new(x - o.camera.origin.x, y - o.camera.origin.y)));
                 if let Some((key, ..)) = self.pinch {
                     self.activate(key);
@@ -4661,6 +4662,26 @@ impl App {
         let Screen::Notebook(o) = &self.screen else { return Task::none() };
         // (The same list the dialog's preview shows.)
         let selected: Option<Vec<String>> = library::export_selection(o, &self.export.clone().unwrap_or_default(), what);
+        let order = if self.settings.export_sides_at_end { n0te_pdf::notebook::ExportOrder::SidesAtEnd } else { n0te_pdf::notebook::ExportOrder::Inline };
+        self.write_pdf(pdf, selected, order)
+    }
+
+    /// 1.0 "Seiten teilen": the pages `ids` as a PDF in exactly that order (share_map.rs).
+    pub(crate) fn export_listed(&mut self, ids: Vec<String>) -> Task<Message> {
+        let Some(pdf) = self.pdf.clone() else {
+            self.say(trf("PDF geht nicht: {} fehlt", &[&pdf::PDFIUM]));
+            return Task::none();
+        };
+        if self.exporting {
+            self.say(tr("Der Export läuft noch …"));
+            return Task::none();
+        }
+        self.write_pdf(pdf, Some(ids), n0te_pdf::notebook::ExportOrder::AsListed)
+    }
+
+    /// Writes the PDF of `selected` (None: all) in `order` (see [`App::export_pdf`]).
+    fn write_pdf(&mut self, pdf: Arc<Pdf>, selected: Option<Vec<String>>, order: n0te_pdf::notebook::ExportOrder) -> Task<Message> {
+        let Screen::Notebook(o) = &self.screen else { return Task::none() };
         if selected.as_ref().is_some_and(|s| s.is_empty()) {
             self.say(tr("Keine Seite gewählt"));
             return Task::none();
@@ -4668,7 +4689,6 @@ impl App {
         let (id, title) = (o.id.clone(), o.nb.title());
         // pkg2 V: a notebook with videos goes out with them as "Videos" says.
         let videos = (!o.nb.videos().is_empty()).then_some(self.video.export);
-        let order = if self.settings.export_sides_at_end { n0te_pdf::notebook::ExportOrder::SidesAtEnd } else { n0te_pdf::notebook::ExportOrder::Inline };
         // Typed text and n0te Tablet's pages still on their way to disk go into the PDF too.
         self.save_all();
         crate::saver::flush();
@@ -4741,6 +4761,10 @@ impl App {
                 Key::Named(Named::Enter) => self.handle(Message::ConfirmSize(true)),
                 _ => Task::none(),
             };
+        }
+        // "Seiten teilen": Esc closes it, the rest waits.
+        if self.share_map.is_some() {
+            return if let Key::Named(Named::Escape) = key.as_ref() { self.handle(Message::ShareMap(crate::share_map::Msg::Close)) } else { Task::none() };
         }
         // "Wohin?" and "In Seiten umwandeln" take the keys while they ask.
         if self.incoming.is_some() || self.board_pages.is_some() {
@@ -4980,6 +5004,8 @@ impl App {
             Some(palette::view(q, &self.palette_items(), *sel))
         } else if self.show_help {
             Some(self.help_view())
+        } else if let (Screen::Notebook(_), Some(pk)) = (&self.screen, &self.share_map) {
+            Some(crate::share_map::view(self, pk))
         } else if let (Screen::Notebook(o), Some(picked)) = (&self.screen, &self.export) {
             Some(library::export_dialog(o, picked, self.export_mode, o.pages.current_number(&o.camera), self.settings.export_sides_at_end, shown_path(&self.export_dir), crate::video::export_options(self, o)))
         } else if let (Screen::Notebook(_), Some(e)) = (&self.screen, &self.plot_edit) {
@@ -5029,6 +5055,8 @@ impl App {
             Some(Message::ClosePalette)
         } else if self.show_help {
             Some(Message::ShowHelp(false))
+        } else if matches!(self.screen, Screen::Notebook(_)) && self.share_map.is_some() {
+            Some(Message::ShareMap(crate::share_map::Msg::Close))
         } else if matches!(self.screen, Screen::Notebook(_)) && self.export.is_some() {
             Some(Message::ShowExport(false))
         } else {

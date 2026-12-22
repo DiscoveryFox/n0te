@@ -421,10 +421,13 @@ fn pdf_import_insert_and_export() {
     let all = h.app.last_export.clone().expect("exported");
     let bytes = std::fs::read(&all).unwrap();
     assert!(bytes.starts_with(b"%PDF"));
-    h.message(Message::ShowExport(true));
-    let first = open(&h).pages.pages[0].placed.node.clone();
-    h.message(Message::TogglePick(first));
-    h.message(Message::Export(n0te_desktop::app::ExportWhat::Picked));
+    // "Seiten teilen" (the map): only the first page.
+    use n0te_desktop::share_map::{Msg as Map, Preset};
+    h.message(Message::ShareMap(Map::Open));
+    h.message(Message::ShareMap(Map::Preset(Preset::None)));
+    let first = open(&h).pages.pages[0].placed.sheet_id.clone();
+    h.message(Message::ShareMap(Map::Tap(first)));
+    h.message(Message::ShareMap(Map::Share));
     let picked = h.app.last_export.clone().unwrap();
     assert_ne!(picked, all, "a free name, not overwritten");
     assert!(std::fs::metadata(&picked).unwrap().len() < bytes.len() as u64);
@@ -934,9 +937,11 @@ fn a_single_side_page_can_be_exported_on_its_own() {
     let root = h.app.root.clone();
     h.app.export_dir = root.join("out");
     let side = open(&h).pages.pages.iter().find(|p| p.placed.side != 0).expect("the demo has side pages").placed.clone();
-    h.message(Message::ShowExport(true));
-    h.message(Message::TogglePick(side.node.clone()));
-    h.message(Message::Export(n0te_desktop::app::ExportWhat::Picked));
+    use n0te_desktop::share_map::{Msg as Map, Preset};
+    h.message(Message::ShareMap(Map::Open));
+    h.message(Message::ShareMap(Map::Preset(Preset::None)));
+    h.message(Message::ShareMap(Map::Tap(side.sheet_id.clone())));
+    h.message(Message::ShareMap(Map::Share));
     let path = h.app.last_export.clone().expect("exported");
     assert!(std::fs::read(&path).unwrap().starts_with(b"%PDF"));
     // The exporter counts what it wrote: just the side page, without its page.
@@ -956,10 +961,13 @@ fn a_page_in_a_folded_group_can_be_picked_for_export() {
     let shown: std::collections::HashSet<String> = open(&h).pages.pages.iter().map(|p| p.placed.node.clone()).collect();
     let all = n0te_desktop::library::every_page(open(&h));
     let hidden = all.iter().find(|p| !shown.contains(&p.node)).expect("a page in the folded group").clone();
-    // It is offered and exported (the export dialog listed only the pages laid out).
-    h.message(Message::ShowExport(true));
-    h.message(Message::TogglePick(hidden.node.clone()));
-    h.message(Message::Export(n0te_desktop::app::ExportWhat::Picked));
+    // It is on the map and exported (the export dialog listed only the pages laid out).
+    use n0te_desktop::share_map::{Msg as Map, Preset};
+    h.message(Message::ShareMap(Map::Open));
+    assert!(h.app.share_map.as_ref().unwrap().map.tile(&hidden.sheet_id).is_some(), "on the map");
+    h.message(Message::ShareMap(Map::Preset(Preset::None)));
+    h.message(Message::ShareMap(Map::Tap(hidden.sheet_id.clone())));
+    h.message(Message::ShareMap(Map::Share));
     let status = h.app.status.clone().unwrap_or_default();
     assert!(status.starts_with("1 Seite exportiert"), "{status}");
 }
@@ -4018,9 +4026,9 @@ fn the_share_menu_is_small_and_its_steps_work() {
     h.message(Message::Chrome(editor::Msg::Close));
     click_on(&mut h, editor::id("share"));
     assert_eq!(h.app.chrome.share_sub, None);
-    // "Auswählen": the page picker (it shows what goes into the PDF).
+    // "Auswählen": the page picker, the notebook as a map (it shows what goes into the PDF).
     click_on(&mut h, editor::id("share-pick"));
-    assert!(h.app.export.is_some() && menu(&h).is_none());
+    assert!(h.app.share_map.is_some() && menu(&h).is_none());
 }
 
 #[test]
