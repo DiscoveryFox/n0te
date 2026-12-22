@@ -20,6 +20,8 @@ class N0teApp : Application() {
         CrashLog.install(this)
         // Test mode's record (before anything else, so it sees the start).
         Diag.init(this)
+        // Before the start: a look while n0te is closed has something to tell at once.
+        FriendsWake.show = { ctx, news -> FriendsNotify.show(ctx, news) }
         N0te.init(this)
     }
 }
@@ -93,6 +95,7 @@ object N0te {
             PdfService.start(library, "${app.applicationInfo.nativeLibraryDir}/libpdfium.so", listOf("/system/fonts"), PdfTiles)
         }.onFailure { Log.e(TAG, "pdfium unavailable", it) }.getOrNull()
         Updater.start(app)
+        Friends.init(app)
     }
 
     /** Runs [work] on the I/O thread and [done] with its result on the main thread. */

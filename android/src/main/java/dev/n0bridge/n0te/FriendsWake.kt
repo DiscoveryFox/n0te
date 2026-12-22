@@ -87,6 +87,7 @@ object FriendsWake {
     }
 
     private fun awake(on: Boolean) {
+        if (!Friends.shipped) return
         val e = SyncHub.engine ?: return
         own.execute { runCatching { e.friendsAwake(on) } }
     }
@@ -103,7 +104,7 @@ object FriendsWake {
         val e = SyncHub.engine ?: return
         own.execute {
             val p = runCatching {
-                val wants = e.friendsWantsWaking().toLong()
+                val wants = if (Friends.shipped) e.friendsWantsWaking().toLong() else 0L
                 plan(wants, wants > 0 && e.friends().settings.instant)
             }.getOrElse { return@execute }
             N0te.main.post { follow(p, e) }
@@ -178,6 +179,8 @@ class FriendsLookService : JobService() {
             val again = runCatching {
                 val e = SyncHub.engine
                 when {
+                    // A release without friends: the last look.
+                    !Friends.shipped -> 0uL
                     // (Its news come as events.)
                     e != null -> e.friendsRound(FriendsWake.LOOK).again
                     // The app is just starting: it looks itself.
@@ -218,6 +221,8 @@ class FriendsLine : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
+        // (Started again by the system after an update to a release without friends.)
+        if (!Friends.shipped) { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(); return START_NOT_STICKY }
         running = true
         SyncHub.begin()
         return START_STICKY
@@ -271,6 +276,7 @@ class FriendsLine : Service() {
 class FriendsBoot : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_BOOT_COMPLETED && intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        if (!Friends.shipped) return FriendsLine.boot(ctx, false)
         runCatching { ctx.startForegroundService(Intent(ctx, FriendsLine::class.java)) }.onFailure { Log.w(N0te.TAG, "friends' line: ${it.message}") }
     }
 }

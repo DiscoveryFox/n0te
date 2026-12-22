@@ -112,7 +112,10 @@ pub struct FfiQr {
 /// `text` as a QR code (error correction M, as iced's widget); None when it doesn't fit one.
 #[uniffi::export]
 pub fn qr_code(text: String) -> Option<FfiQr> {
-    let code = qrcode::QrCode::with_error_correction_level(text.as_bytes(), qrcode::EcLevel::M).ok()?;
+    // A long text (a friend's code) with less spare data: larger squares read better off a screen
+    // than spare ones, and nothing on a screen is torn or stained.
+    let level = if text.len() > 300 { qrcode::EcLevel::L } else { qrcode::EcLevel::M };
+    let code = qrcode::QrCode::with_error_correction_level(text.as_bytes(), level).ok()?;
     let size = code.width() as u32;
     let dark = code.to_colors().into_iter().map(|c| c == qrcode::Color::Dark).collect();
     Some(FfiQr { size, dark })
@@ -124,6 +127,15 @@ mod tests {
 
     fn plain() -> FfiHoldSpot {
         FfiHoldSpot { read_only: false, board: false, text_page: false, paste: false, link: false, loupe_open: false, loupe: true, space: true, off_page: false }
+    }
+
+    #[test]
+    fn long_codes_get_larger_squares() {
+        // As long as a friend's code.
+        let link = format!("n0te://friend/{}", "aZ9_".repeat(183));
+        assert_eq!(link.len(), 746);
+        assert_eq!(qr_code(link).unwrap().size, 93);
+        assert_eq!(qr_code("n0te://pair/abc".into()).unwrap().size, 25);
     }
 
     #[test]

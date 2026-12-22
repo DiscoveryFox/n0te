@@ -325,10 +325,14 @@ class LibraryActivity : ComponentActivity() {
         if (uri.scheme == "content" || uri.scheme == "file") importFile(uri, pdfToo = false)
     }
 
-    /** A tapped n0te://invite/… link: the join dialog with it filled in. */
+    /** A tapped n0te://invite/… link: the join dialog with it filled in; n0te://friend/…: "Freund hinzufügen" with it read. */
     private fun inviteFrom(i: Intent?) {
         if (i?.action != Intent.ACTION_VIEW) return
         LibraryOrg.inviteIn(i.dataString)?.let { joining = it }
+        FriendsLink.find(i.dataString)?.let {
+            if (!Friends.shipped) return Friends.toast("Freunde sind in dieser Version noch nicht dabei")
+            FriendsLink.given = it; startActivity(Intent(this, FriendsActivity::class.java).putExtra(FriendsActivity.EXTRA_PAGE, "add"))
+        }
     }
 
     /** "Einladung": an invite link in the clipboard is filled in already. */
@@ -577,6 +581,8 @@ class LibraryActivity : ComponentActivity() {
                     // Like pictures: the PDFs taken in lately (and the newest in Downloads) first, "Datei wählen …" beside them.
                     Btn("Importieren") { importAsk = true }
                     Btn("+ " + Ui.word("new_notebook", "Neues Notizbuch"), BtnKind.PRIMARY) { creating = true }
+                    // (With notebooks the sidebar has it.)
+                    if (list?.isEmpty() == true && Friends.shipped) IconBtn(Glyph.PEOPLE) { openFriends() }
                     IconBtn(Glyph.SETTINGS) { startActivity(Intent(this@LibraryActivity, SettingsActivity::class.java)) }
                 }
             }
@@ -687,6 +693,8 @@ class LibraryActivity : ComponentActivity() {
             if (pins > 0) SideRow(Glyph.PIN, "Angeheftet", pins, place == LibraryOrg.Place.Pinned && query.isBlank(), key = "pin") { place = LibraryOrg.Place.Pinned; query = "" }
             // What others shared with us (joined as a guest), when there is any.
             if (SyncHub.joined.isNotEmpty()) SideRow(Glyph.SHARE, "Geteilt mit mir", SyncHub.joined.count { !it.revoked }, place == LibraryOrg.Place.Shared && query.isBlank()) { place = LibraryOrg.Place.Shared; query = "" }
+            // The one way in to friends that is always there.
+            if (Friends.shipped) SideRow(Glyph.PEOPLE, Ui.word("friends", "Freunde"), null, false, trailing = { UnreadCount(Friends.unread) }) { openFriends() }
             Row(Modifier.fillMaxWidth().padding(start = 10.dp, top = 16.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Caption("Ordner", Modifier.weight(1f))
                 Box(Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).clickable { makeFolder((place as? LibraryOrg.Place.Folder)?.path ?: "") }, contentAlignment = Alignment.Center) {
@@ -743,8 +751,10 @@ class LibraryActivity : ComponentActivity() {
         else -> this
     }
 
+    private fun openFriends() = startActivity(Intent(this, FriendsActivity::class.java))
+
     @Composable
-    private fun SideRow(g: Glyph, label: String, count: Int?, on: Boolean, key: String? = null, onClick: () -> Unit) {
+    private fun SideRow(g: Glyph, label: String, count: Int?, on: Boolean, key: String? = null, trailing: (@Composable () -> Unit)? = null, onClick: () -> Unit) {
         val over = key != null && dropOn == key
         if (key != null) androidx.compose.runtime.DisposableEffect(key) { onDispose { targets.remove(key) } }
         Row(Modifier.fillMaxWidth().then(if (key != null) Modifier.onGloballyPositioned { targets[key] = it.boundsInRoot() } else Modifier)
@@ -753,6 +763,7 @@ class LibraryActivity : ComponentActivity() {
             GlyphIcon(g, if (on) Ui.Chalk else Ui.Muted, 18.dp)
             Text(label, color = Ui.Chalk, fontSize = 14.sp, fontWeight = if (on) FontWeight.Medium else FontWeight.Normal, modifier = Modifier.weight(1f).padding(start = 12.dp))
             count?.let { Text("$it", color = Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont) }
+            trailing?.invoke()
         }
     }
 

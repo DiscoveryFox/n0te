@@ -262,6 +262,14 @@ class UnderEnd(private val gap: Int) : PopupPositionProvider {
     }
 }
 
+/** Below its button from its left edge on; above it when there is no room below. */
+class UnderStart(private val gap: Int) : PopupPositionProvider {
+    override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
+        val y = UnderEnd(gap).calculatePosition(anchorBounds, windowSize, layoutDirection, popupContentSize).y
+        return IntOffset(anchorBounds.left.coerceIn(0, maxOf(0, windowSize.width - popupContentSize.width)), y)
+    }
+}
+
 /** Zähler: − the number +, as wide as a field. */
 @Composable
 fun RowCounter(value: String, enabled: Boolean = true, onMinus: (() -> Unit)?, onPlus: (() -> Unit)?) {
