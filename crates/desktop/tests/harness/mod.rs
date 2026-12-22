@@ -97,6 +97,18 @@ impl Drop for Harness {
     }
 }
 
+/// No test touches the n0te of the person at this computer: folders, settings and the way to
+/// n0te-sync are the tests' own (once a test here overwrote real settings). Call it before
+/// anything else in a test without this harness.
+pub fn keep_apart() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let dir = std::env::temp_dir().join(format!("n0te-tests-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        n0te_platform::paths::keep_apart(&dir);
+    });
+}
+
 pub fn load_fonts() {
     let mut fs = iced_test::renderer::graphics::text::font_system().write().expect("font system");
     for f in theme::FONT_DATA {
@@ -107,6 +119,7 @@ pub fn load_fonts() {
 impl Harness {
     /// `backend`: "tiny-skia" or "wgpu". Returns None if that backend is unavailable.
     pub fn new(app: App, backend: &str, size: Size, scale: f32) -> Option<Self> {
+        keep_apart();
         load_fonts();
         let renderer = executor::block_on(<Renderer as core::renderer::Headless>::new(theme::SANS, core::Pixels(16.0), Some(backend)))?;
         let mut h = Harness {
@@ -133,6 +146,7 @@ impl Harness {
     pub fn new_gpu(app: App, size: Size, scale: f32, msaa: bool) -> Option<Self> {
         use iced_test::renderer::graphics::{Antialiasing, Shell};
         use iced_test::renderer::wgpu as iw;
+        keep_apart();
         load_fonts();
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY), flags: wgpu::InstanceFlags::empty(), ..wgpu::InstanceDescriptor::default() });
         let adapter = executor::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, force_fallback_adapter: false, compatible_surface: None })).ok()?;

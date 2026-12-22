@@ -164,6 +164,8 @@ pub fn all() -> Vec<&'static Palette> {
 
 /// Where imported designs live: `<config>/designs`.
 pub fn designs_dir() -> std::path::PathBuf {
+    #[cfg(test)]
+    crate::settings::keep_apart();
     n0te_platform::paths::config_dir().join("designs")
 }
 

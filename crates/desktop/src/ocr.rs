@@ -22,7 +22,12 @@ pub fn available() -> bool {
 /// How wide a page is drawn for reading (px): sharp enough for slide text, within what the
 /// system's OCR takes on its longer side.
 pub fn width_for(page_w: f32, page_h: f32) -> u32 {
-    let max = max_side() as f32;
+    width_within(max_side(), page_w, page_h)
+}
+
+/// [`width_for`] for a reader that takes pictures up to `max` px on their longer side.
+fn width_within(max: u32, page_w: f32, page_h: f32) -> u32 {
+    let max = max as f32;
     let w = 2000.0f32.min(max);
     let h_at = w * page_h / page_w.max(1.0);
     (if h_at > max { max * page_w / page_h.max(1.0) } else { w }).max(64.0) as u32
@@ -108,11 +113,19 @@ mod tests {
 
     #[test]
     fn pages_are_drawn_within_what_ocr_takes_and_boxes_come_back_in_points() {
-        let w = width_for(595.0, 842.0);
-        assert!(w >= 1000 && (w as f32 * 842.0 / 595.0) <= 2600.5, "{w}");
-        // A very tall page stays within the longer side.
-        let tall = width_for(595.0, 8000.0);
-        assert!((tall as f32 * 8000.0 / 595.0) <= 2601.0, "{tall}");
+        // The system says how much it takes: 2600 px on some, 10000 on others (Windows 11).
+        for max in [2600, 10_000] {
+            let w = width_within(max, 595.0, 842.0);
+            assert!(w >= 1000 && (w as f32 * 842.0 / 595.0) <= max as f32 + 0.5, "{w} of {max}");
+            // Very tall and very wide pages stay within the longer side.
+            let tall = width_within(max, 595.0, 80_000.0);
+            assert!((tall as f32 * 80_000.0 / 595.0) <= max as f32 + 1.0 || tall == 64, "{tall} of {max}");
+            let tall = width_within(max, 595.0, 16_000.0);
+            assert!((tall as f32 * 16_000.0 / 595.0) <= max as f32 + 1.0, "{tall} of {max}");
+            assert!(width_within(max, 8000.0, 595.0) <= max);
+        }
+        // This system's own limit.
+        assert_eq!(width_for(595.0, 842.0), width_within(max_side(), 595.0, 842.0));
         let lines = to_page(vec![("Satz 1 ".into(), [100.0, 200.0, 300.0, 220.0]), ("  ".into(), [0.0; 4])], 1190, 595.0);
         assert_eq!(lines.len(), 1);
         assert_eq!((lines[0].0.as_str(), lines[0].1.x0, lines[0].1.y1), ("Satz 1", 50.0, 110.0));

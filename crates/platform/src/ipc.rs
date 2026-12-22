@@ -48,7 +48,7 @@ impl Endpoint {
             let user = crate::win::current_user().map(|u| u.text.clone()).unwrap_or_else(|_| std::env::var("USERNAME").unwrap_or_default());
             let mut name = format!(r"\\.\pipe\{base}-{user}");
             // Another library (tests, a second library): its own service, so its own pipe.
-            if std::env::var_os("N0TE_LIBRARY").is_some() {
+            if std::env::var_os("N0TE_LIBRARY").is_some() || crate::paths::apart().is_some() {
                 name.push_str(&format!("-{:016x}", fnv1a(crate::paths::library_root().as_os_str().as_encoded_bytes())));
             }
             Endpoint { name }
