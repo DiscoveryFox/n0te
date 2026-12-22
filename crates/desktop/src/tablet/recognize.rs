@@ -191,17 +191,71 @@ pub fn render_line(strokes: &[&[InkPoint]]) -> Option<(u32, u32, Vec<u8>)> {
 
 #[cfg(windows)]
 mod win {
+    use std::sync::{OnceLock, mpsc};
+
     use n0te_core::ink::InkPoint;
     use windows_collections::IIterable;
     use windows_numerics::Matrix3x2;
     use windows::Foundation::Point;
     use windows::UI::Input::Inking::{InkPoint as WinPoint, InkRecognitionTarget, InkRecognizerContainer, InkStrokeBuilder, InkStrokeContainer};
 
-    pub fn available() -> bool {
-        InkRecognizerContainer::new().and_then(|c| c.GetRecognizers()).map(|r| r.Size().unwrap_or(0) > 0).unwrap_or(false)
+    /// One reading asked for: the strokes, and where its words go.
+    struct Job {
+        strokes: Vec<Vec<InkPoint>>,
+        answer: mpsc::Sender<Vec<String>>,
     }
 
-    pub fn recognize(strokes: &[&[InkPoint]]) -> windows::core::Result<Vec<String>> {
+    /// Between two readings. Windows' recognizer isn't done when it has answered: a reading that
+    /// follows at once crashes the program now and then (an access violation in its
+    /// InkObjCore.dll, after some dozens of lines; 1200 readings in a row went through with this).
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
+
+    /// Windows' recognizer is only ever used by one thread of its own (the indexers and "write to
+    /// text" ask it), which lives as long as the program and keeps one reader, one reading after
+    /// the other with [`PAUSE`] between them.
+    fn reader() -> Option<&'static mpsc::Sender<Job>> {
+        static READER: OnceLock<Option<mpsc::Sender<Job>>> = OnceLock::new();
+        READER
+            .get_or_init(|| {
+                let (tx, rx) = mpsc::channel::<Job>();
+                std::thread::Builder::new()
+                    .name("n0te-ink".into())
+                    .spawn(move || {
+                        let Ok(rec) = InkRecognizerContainer::new() else { return };
+                        if rec.GetRecognizers().and_then(|r| r.Size()).unwrap_or(0) == 0 {
+                            return;
+                        }
+                        for job in rx {
+                            let strokes: Vec<&[InkPoint]> = job.strokes.iter().map(Vec::as_slice).collect();
+                            let _ = job.answer.send(read(&rec, &strokes).unwrap_or_default());
+                            if !strokes.is_empty() {
+                                std::thread::sleep(PAUSE);
+                            }
+                        }
+                    })
+                    .ok()?;
+                Some(tx)
+            })
+            .as_ref()
+    }
+
+    pub fn available() -> bool {
+        static AVAILABLE: OnceLock<bool> = OnceLock::new();
+        // (Asked for on the reader's own thread too: an empty reading answers once it has a reader.)
+        *AVAILABLE.get_or_init(|| recognize(&[]).is_some())
+    }
+
+    /// None: no recognizer on this system.
+    pub fn recognize(strokes: &[&[InkPoint]]) -> Option<Vec<String>> {
+        let (answer, got) = mpsc::channel();
+        reader()?.send(Job { strokes: strokes.iter().map(|s| s.to_vec()).collect(), answer }).ok()?;
+        got.recv().ok()
+    }
+
+    fn read(rec: &InkRecognizerContainer, strokes: &[&[InkPoint]]) -> windows::core::Result<Vec<String>> {
+        if strokes.is_empty() {
+            return Ok(Vec::new());
+        }
         let builder = InkStrokeBuilder::new()?;
         let container = InkStrokeContainer::new()?;
         let identity = Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: 1.0, M31: 0.0, M32: 0.0 };
@@ -215,7 +269,6 @@ mod win {
             let stroke = builder.CreateStrokeFromInkPoints(&it, identity)?;
             container.AddStroke(&stroke)?;
         }
-        let rec = InkRecognizerContainer::new()?;
         // In the app's language (German unless English is set) where Windows has that reader.
         let want: &[&str] = if crate::i18n::lang() == crate::i18n::Lang::En { &["English", "Englisch"] } else { &["Deutsch", "German"] };
         if let Ok(all) = rec.GetRecognizers()
@@ -300,6 +353,19 @@ mod tests {
             enc.set_depth(png::BitDepth::Eight);
             enc.write_header().unwrap().write_image_data(&rgba).unwrap();
         }
+    }
+
+    /// The indexer (one thread per reading) and "write to text" read line after line, also at the
+    /// same time: Windows' recognizer crashed the program then (an access violation in
+    /// InkObjCore.dll), within some dozens of readings.
+    #[test]
+    fn many_threads_read_handwriting_without_bringing_the_program_down() {
+        let line: Vec<InkPoint> = (0..40).map(|k| InkPoint { x: 10.0 + k as f32 * 2.0, y: 100.0 + (k % 4) as f32 * 4.0, pressure: 0.5, t_ms: k * 10 }).collect();
+        std::thread::scope(|scope| {
+            for _ in 0..12 {
+                scope.spawn(|| (0..20).for_each(|_| drop(read_line(&[&line]))));
+            }
+        });
     }
 
     #[test]
