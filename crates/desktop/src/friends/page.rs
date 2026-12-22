@@ -72,8 +72,8 @@ fn detail<'a>(app: &'a App, w: f32, back: bool) -> Element<'a, Message> {
     match &f.view {
         View::List => empty_side(app),
         View::Chat(c) => chat::view(app, c, w, back),
-        View::Add => scroll(add(app, None), 560.0),
-        View::Again(p) => scroll(add(app, f.friend(p)), 560.0),
+        View::Add => scroll(add(app, None, w), 560.0),
+        View::Again(p) => scroll(add(app, f.friend(p), w), 560.0),
         View::Words(p) => scroll(four_words(app, p), 560.0),
         View::Person(p) => f.friend(p).map_or_else(gone, |x| scroll(person(app, x), 600.0)),
         View::Rules(p) => f.friend(p).map_or_else(gone, |x| scroll(rules(x), 600.0)),
@@ -373,7 +373,19 @@ fn chat_row<'a>(chat: &str, face: Element<'a, Message>, name: &str, line: (Strin
 
 // --- adding a friend -----------------------------------------------------------------------------------
 
-fn add<'a>(app: &'a App, again: Option<&'a Friend>) -> Element<'a, Message> {
+/// Whole pixels a square of the QR code of `len` bytes may have in `room` px, its white edge
+/// (4 squares a side) included.
+fn qr_cell(len: usize, room: f32) -> f32 {
+    // Bytes that fit into a code of version 1, 2, 3 … (squares a side: 17 + 4 · version), at the
+    // error correction mod.rs picks: medium for short codes, low for long ones.
+    const MEDIUM: [usize; 13] = [14, 26, 42, 62, 84, 106, 122, 152, 180, 213, 251, 287, 331];
+    const LOW: [usize; 24] = [17, 32, 53, 78, 106, 134, 154, 192, 230, 271, 321, 367, 425, 458, 520, 586, 644, 718, 792, 858, 929, 1003, 1091, 1171];
+    let fits: &[usize] = if len > 300 { &LOW } else { &MEDIUM };
+    let version = fits.iter().position(|n| len <= *n).unwrap_or(fits.len()) + 1;
+    (room / (17 + 4 * version + 8) as f32).floor().clamp(2.0, 6.0)
+}
+
+fn add<'a>(app: &'a App, again: Option<&'a Friend>, w: f32) -> Element<'a, Message> {
     let f = &app.friends;
     let title = if again.is_some() { tr("Wörter vergleichen") } else { tr("Freund hinzufügen") };
     let mut col = column![look::top(title, true, vec![])].spacing(16);
@@ -392,7 +404,8 @@ fn add<'a>(app: &'a App, again: Option<&'a Friend>) -> Element<'a, Message> {
     }
     let name = f.o.as_ref().map(|o| o.me.name.clone()).unwrap_or_default();
     let qr: Element<'a, Message> = match &f.qr {
-        Some(q) => crate::settings_ui::qr(q, 5.0),
+        // (Beside the page's and the card's padding; no larger than reads well on a big window.)
+        Some(q) => crate::settings_ui::qr(q, qr_cell(f.code.as_ref().map_or(0, String::len), (w.min(560.0) - 72.0).min(430.0))),
         None => container(small(tr("Einen Moment …"))).center_x(Length::Fill).padding([80, 0]).into(),
     };
     col = col.push(card(column![container(qr).center_x(Length::Fill), strong(trf("Dein Code · {}", &[&name]), 14.5), small(tr("Für eine Person, 7 Tage gültig.")), btn(tr("Link kopieren"), Kind::Secondary, f.code.is_some().then_some(F::CopyCode))].spacing(8).align_x(Alignment::Center)));
@@ -671,7 +684,7 @@ pub fn sure<'a>(app: &'a App, s: &Sure) -> Element<'a, Message> {
     let of = |c: &str, p: &str| f.group(c).and_then(|g| g.members.iter().find(|m| m.person == p)).map(|m| m.name.clone()).unwrap_or_default();
     let (title, text_, yes): (String, String, String) = match s {
         Sure::Block(p) => (trf("{} blockieren?", &[&name(p)]), trf("Es kommt nichts mehr an und geht nichts mehr hin, geteilte Notizbücher werden zurückgenommen. {} erfährt es nicht.", &[&name(p)]), tr("Blockieren").into()),
-        Sure::Remove(p) => (trf("{} entfernen?", &[&name(p)]), tr("Geteilte Notizbücher werden zurückgenommen. Gespräch auch löschen?").into(), tr("Mit Gespräch löschen").into()),
+        Sure::Remove(p) => (trf("{} entfernen?", &[&name(p)]), tr("Euer Gespräch kann hier bleiben oder gleich mit gelöscht werden.").into(), tr("Nur entfernen").into()),
         Sure::Leave(c) => (trf("„{}“ verlassen?", &[&f.title(c)]), tr("Bis es alle wissen, kann noch etwas an dich gehen. Lesen kannst du das Gespräch weiter.").into(), tr("Verlassen").into()),
         Sure::DeleteChat(_) => (tr("Gespräch löschen?").into(), tr("Es verschwindet auf allen deinen Geräten.").into(), theme::word("delete")),
         Sure::RemoveMember(c, p) => (trf("{} aus der Gruppe nehmen?", &[&of(c, p)]), tr("Was schon angekommen ist, bleibt dort.").into(), tr("Aus der Gruppe nehmen").into()),
@@ -684,9 +697,11 @@ pub fn sure<'a>(app: &'a App, s: &Sure) -> Element<'a, Message> {
     };
     let mut b = vec![btn(tr("Abbrechen"), Kind::Quiet, Some(F::Sure(None)))];
     if matches!(s, Sure::Remove(_)) {
-        b.push(btn(tr("Gespräch behalten"), Kind::Secondary, Some(F::Yes(false))));
+        b.push(container(btn(tr("Mit Gespräch"), Kind::Secondary, Some(F::Yes(true)))).id(id("with-chat")).into());
     }
-    b.push(container(btn(&yes, Kind::Primary, Some(F::Yes(true)))).id(id("yes")).into());
+    // (Removing a friend keeps the conversation unless one asks for it to go.)
+    let all = !matches!(s, Sure::Remove(_));
+    b.push(container(btn(&yes, Kind::Primary, Some(F::Yes(all)))).id(id("yes")).into());
     let col = column![theme::heading(&title, 22.0), text(text_).size(look::sz(14.0)).color(alpha(p().text, 0.9)), look::buttons_row(b)].spacing(16);
     ui::dialog(440.0_f32.min(app.window.width - 24.0), col)
 }

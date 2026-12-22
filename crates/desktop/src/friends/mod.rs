@@ -677,13 +677,16 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::SeenRemoved => return call(app, api::forget, |()| Msg::Done),
 
         Msg::Code(c) => {
-            app.friends.qr = qr_code::Data::new(c.as_bytes()).ok();
+            // (A friend's code is long: less error correction makes its squares larger.)
+            let level = if c.len() > 300 { qr_code::ErrorCorrection::Low } else { qr_code::ErrorCorrection::Medium };
+            app.friends.qr = qr_code::Data::with_error_correction(c.as_bytes(), level).ok();
             app.friends.code = Some(c);
         }
         Msg::CopyCode => {
             if let Some(c) = app.friends.code.clone() {
                 app.say(tr("Link kopiert. Für eine Person, 7 Tage gültig."));
-                return iced::clipboard::write(c);
+                // (Many messengers don't let one tap an n0te link: a sentence says what to do.)
+                return iced::clipboard::write(format!("{}\n\n{c}", tr("Werde mein Freund in n0te: Link antippen, oder alles kopieren und in n0te unter Freunde, Freund hinzufügen auf Einfügen tippen.")));
             }
         }
         Msg::Enter(t) => app.friends.enter = t,

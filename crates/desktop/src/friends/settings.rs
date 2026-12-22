@@ -153,9 +153,11 @@ pub fn cards<'a>(app: &'a App) -> Vec<Element<'a, Message>> {
     for k in SWITCHES.into_iter().filter(|k| *k != "instant") {
         let Some(w) = words::switch(k, en()) else { continue };
         let on = get(&o.settings, k);
+        // (The row above is already "Freunde".)
+        let title = if k == "on" { tr("Freunde eingeschaltet") } else { w.title.as_str() };
         // (Off as a whole: the rest waits, but can still be read about.)
         let live = k == "on" || o.settings.on;
-        l.push(container(rows::item(None, &w.title, None, None, rows::switch(on, live.then(|| sm(Msg::Switch(k, !on)))), f.why == Some(k), Some(sm(Msg::Why(k))))).id(id(&format!("switch-{k}"))).into());
+        l.push(container(rows::item(None, title, None, None, rows::switch(on, live.then(|| sm(Msg::Switch(k, !on)))), f.why == Some(k), Some(sm(Msg::Why(k))))).id(id(&format!("switch-{k}"))).into());
         if f.why == Some(k) && !beside(app) {
             l.push(container(small(w.text).size(13.5)).padding([4, 18]).into());
         }

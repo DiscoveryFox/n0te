@@ -661,3 +661,37 @@ fn picked_pages_go_along() {
     h.message(Message::ShareMap(S::Close));
     assert_eq!(h.app.friends.pages_for, None);
 }
+
+/// A real code has about 750 characters: its QR fits the card and a camera reads it off the screen.
+#[test]
+fn a_real_friends_code_can_be_scanned_off_the_screen() {
+    let _t = turn();
+    let code = format!("n0te://friend/{}", "aB3_xY-9Qz".repeat(74));
+    for (name, size) in [("wide", WIDE), ("narrow", Size::new(560.0, 820.0))] {
+        let (mut h, id) = start(&format!("qr-{name}"), size);
+        people(&id);
+        with(|w| w.code = code.clone());
+        reload(&mut h);
+        open_page(&mut h);
+        h.message(fm(F::Show(View::Add)));
+        shot(&mut h, &format!("qr-{name}"));
+        let pic = image::open(shots().join(format!("qr-{name}.png"))).unwrap().to_luma8();
+        let read = n0te_desktop::webcam::decode(pic.as_raw(), pic.width() as usize, pic.height() as usize);
+        assert_eq!(read.as_deref(), Some(code.as_str()), "{name}");
+    }
+    with(|w| w.code.clear());
+}
+
+#[test]
+fn removing_a_friend_keeps_the_conversation_unless_asked() {
+    use n0te_desktop::friends::Sure;
+    let _t = turn();
+    let (mut h, id) = start("remove", WIDE);
+    people(&id);
+    reload(&mut h);
+    open_page(&mut h);
+    h.message(fm(F::Sure(Some(Sure::Remove("lea".into())))));
+    assert_shows(&mut h, &["Lea entfernen?", "Euer Gespräch kann hier bleiben oder gleich mit gelöscht werden.", "Mit Gespräch", "Nur entfernen"]);
+    tap(&mut h, "yes");
+    assert_eq!(heard("remove"), ["remove", "lea", ""], "the conversation stays");
+}

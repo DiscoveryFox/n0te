@@ -33,6 +33,8 @@ pub struct World {
     pub asked: Vec<Vec<String>>,
     /// Calls that are refused: (command, the sentence).
     pub refuse: HashMap<String, String>,
+    /// The own code ("": [`LINK`]).
+    pub code: String,
     n: u32,
 }
 
@@ -146,7 +148,7 @@ impl World {
                 self.o.me = Me { person: "me".into(), name: name.to_string(), colour: colour.parse().unwrap(), devices: vec![MyDevice { id: "d1".into(), name: "Laptop".into(), this: true, online: true, ..MyDevice::default() }] };
                 j!(serde_json::json!({}))
             }
-            ["code"] => j!(serde_json::json!({ "code": LINK })),
+            ["code"] => j!(serde_json::json!({ "code": if self.code.is_empty() { LINK } else { &self.code } })),
             ["read-code", c] if c.starts_with("n0te://friend/") => j!(Code { person: "nora".into(), name: "Nora".into(), ..Code::default() }),
             ["read-code", _] => Err("Das ist kein Code von n0te.".into()),
             ["add", _] => {
