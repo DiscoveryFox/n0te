@@ -19,6 +19,7 @@ use n0te_core::notebook::{self as nbm, Background, OutlineRow, SheetSpec, Side};
 uniffi::setup_scaffolding!();
 
 mod android;
+mod bars;
 mod browser;
 // pkg2 T: Schnellzugriff, notebook tabs, the lists between own devices, downloads, uploads.
 mod browsing;
