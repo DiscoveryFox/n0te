@@ -58,6 +58,10 @@ pub struct How {
     pub corrupt: bool,
     /// Never stops sending when it is asked something.
     pub floods: bool,
+    /// Talks without end once someone is on the line.
+    pub chatters: bool,
+    /// Hangs up as soon as someone is on the line.
+    pub drops: bool,
     /// Says things that aren't Nostr.
     pub babbles: bool,
     /// Gives everything twice.
@@ -287,6 +291,13 @@ impl FakeRelay {
                     }
                 }
                 ws.send(text(json!(["EOSE", sub]))).await.ok()?;
+                if how.drops && sub.starts_with('l') {
+                    return None;
+                }
+                while how.chatters && sub.starts_with('l') {
+                    ws.send(text(json!(["NOTICE", "Hallo?"]))).await.ok()?;
+                    ws.send(text(json!(["EVENT", "x", {}]))).await.ok()?;
+                }
             }
             "CLOSE" => self.see().lines.retain(|l| !(l.0 == n && v[1] == l.1)),
             x => panic!("{x}"),

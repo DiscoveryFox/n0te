@@ -21,8 +21,12 @@ use crate::{Clock, Pace};
 /// Events per page, and how many addresses go into one question.
 const PAGE: usize = 100;
 const ADDRESSES: usize = 100;
-/// What the line may bring in an hour before it is cut.
+/// What a relay may say in an hour without being asked before it is cut off, and what each
+/// message counts on top of its length.
 const LINE_BYTES: usize = 16 << 20;
+const EACH: usize = 1000;
+/// So many remarks of a relay go into the log.
+const NOTICES: u32 = 5;
 /// How long a relay is asked to keep an event: a week longer than n0te tries to deliver it.
 const KEEP: u64 = 37 * 86_400;
 /// Things nobody could read, before the relay is given up.
@@ -96,6 +100,7 @@ pub(crate) struct Session<'a> {
     pub heard: Vec<Found>,
     pinged: bool,
     nonsense: u32,
+    notices: u32,
     sent: u32,
 }
 
@@ -123,6 +128,7 @@ impl<'a> Session<'a> {
             heard: vec![],
             pinged: false,
             nonsense: 0,
+            notices: 0,
             sent: 0,
         }
     }
@@ -149,7 +155,24 @@ impl<'a> Session<'a> {
         self.sort(&m)
     }
 
+    /// Sorts what came. What nobody asked for is counted.
     fn sort(&mut self, m: &Message) -> Result<Said, Trouble> {
+        let said = self.read(m)?;
+        if matches!(said, Said::Other) {
+            self.unasked(m)?;
+        }
+        Ok(said)
+    }
+
+    fn unasked(&mut self, m: &Message) -> Result<(), Trouble> {
+        if self.line_since.elapsed() > Duration::from_secs(3600) {
+            (self.line_since, self.line_bytes) = (Instant::now(), 0);
+        }
+        self.line_bytes += m.as_payload().len() + EACH;
+        if self.line_bytes > LINE_BYTES { Err(Trouble::Slow) } else { Ok(()) }
+    }
+
+    fn read(&mut self, m: &Message) -> Result<Said, Trouble> {
         self.pinged = false;
         let Some(text) = m.as_text() else { return Ok(Said::Other) };
         let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
@@ -167,7 +190,10 @@ impl<'a> Session<'a> {
                 Said::Other
             }
             "NOTICE" => {
-                n0te_platform::diag::log("freunde", format!("{} sagt: {}", self.relay, n0te_friends::clean(&part(1), 200)));
+                self.notices += 1;
+                if self.notices <= NOTICES {
+                    n0te_platform::diag::log("freunde", format!("{} sagt: {}", self.relay, n0te_friends::clean(&part(1), 200)));
+                }
                 Said::Other
             }
             _ => {
@@ -179,14 +205,7 @@ impl<'a> Session<'a> {
             }
         };
         match said {
-            Said::Event { sub, found, size, .. } if self.line.as_ref() == Some(&sub) => {
-                if self.line_since.elapsed() > Duration::from_secs(3600) {
-                    (self.line_since, self.line_bytes) = (Instant::now(), 0);
-                }
-                self.line_bytes += size;
-                if self.line_bytes > LINE_BYTES {
-                    return Err(Trouble::Slow);
-                }
+            Said::Event { sub, found, .. } if self.line.as_ref() == Some(&sub) => {
                 self.heard.extend(found);
                 Ok(Said::Other)
             }
@@ -406,7 +425,9 @@ impl<'a> Session<'a> {
                 Ok(Some(m)) => {
                     let m = m.map_err(down)?;
                     // (A relay that wants a sign-in for the line says so by closing it.)
-                    self.sort(&m)?;
+                    if !matches!(self.sort(&m)?, Said::Other) {
+                        self.unasked(&m)?;
+                    }
                     if self.line_up && (!was_up || !self.heard.is_empty()) {
                         return Ok(());
                     }

@@ -12,7 +12,7 @@ use rand::Rng;
 use rustls::ClientConfig;
 use tokio::runtime::Handle;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::time::{sleep, timeout};
+use tokio::time::{Instant, sleep, timeout};
 
 use crate::address::Relay;
 use crate::driver::Msg;
@@ -26,6 +26,9 @@ const LINE_BACK: u64 = 3600;
 /// So often a relay may say yes and keep nothing before it isn't used for sending for a day.
 const FORGIVEN: u32 = 3;
 const DAY: Millis = 86_400_000;
+/// So many times `Pace::quiet` a line has to hold before the relay counts as good again: one that
+/// always hangs up right away would be called again every few seconds.
+const HELD: u32 = 3;
 
 #[derive(Debug)]
 pub(crate) enum Work {
@@ -284,6 +287,7 @@ impl One {
     /// Works until there is nothing left to do (true) or nobody left to do it for (false).
     async fn serve(&mut self, s: &mut Session<'_>, queue: &mut VecDeque<Work>, line: &mut Vec<[u8; 32]>) -> Result<bool, Trouble> {
         let mut on: Vec<[u8; 32]> = vec![];
+        let since = Instant::now();
         loop {
             while let Ok(w) = self.rx.try_recv() {
                 take(w, queue, line);
@@ -320,9 +324,15 @@ impl One {
                     Some(w) => take(w, queue, line),
                 },
                 r = s.listen() => {
-                    r?;
                     let now = (self.clock)();
-                    self.health.lock().unwrap().went_well(now);
+                    let mut h = self.health.lock().unwrap();
+                    if since.elapsed() > self.pace.quiet * HELD {
+                        h.went_well(now);
+                    } else if r.is_ok() {
+                        h.last_ok = now;
+                    }
+                    drop(h);
+                    r?;
                 }
             }
         }

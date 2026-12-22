@@ -176,6 +176,7 @@ fn relays_fail_and_the_message_takes_another_way_at_once() {
     first_choices_are("429", How { status: Some(429), ..How::default() }, 0);
     first_choices_are("html", How { status: Some(200), ..How::default() }, 0);
     first_choices_are("floods", How { floods: true, ..How::default() }, 0);
+    first_choices_are("chatters", How { chatters: true, ..How::default() }, 0);
 }
 
 /// Lea can't notice these: she finds it a little later, when she looks into the other relays.
@@ -393,6 +394,36 @@ fn a_quiet_line_is_held_and_a_lost_one_replaced() {
     until("2", || b.texts(a) == ["1", "2"]);
     b.say(a, "3");
     until("3", || a.texts(b).len() == 3);
+}
+
+#[test]
+fn relays_that_talk_too_much_or_hang_up_are_left_alone() {
+    // One relay, so that there is no better one to go to.
+    let t = pair("chatters", 1, Mode::Awake, Mode::Asleep);
+    until("on the line", || t.relays[0].open() > 0);
+    t.relays[0].how(How { chatters: true, ..How::default() });
+    t.people[0].net().network(n0te_friends_net::Network { online: true, metered: false });
+    until("cut off", || t.people[0].net().status().relays.iter().any(|r| matches!(r.state, RelayState::Rests(_)) && r.trouble == "überlastet"));
+
+    let t = pair("drops", 1, Mode::Awake, Mode::Asleep);
+    until("on the line", || t.relays[0].open() > 0);
+    t.relays[0].how(How { drops: true, ..How::default() });
+    t.people[0].net().network(n0te_friends_net::Network { online: true, metered: false });
+    let before = t.connections();
+    std::thread::sleep(Duration::from_secs(6));
+    // Every 0.35 s it would be 17; the rests grow to 2 s.
+    let n = t.connections() - before;
+    assert!((2..=9).contains(&n), "{n} connections");
+    // What is there to be sent goes out all the same, if not at the first try.
+    t.people[0].say(&t.people[1], "trotzdem");
+    let mut next = Instant::now() + Duration::from_secs(1);
+    until("sent", || {
+        if Instant::now() > next {
+            next = Instant::now() + Duration::from_secs(1);
+            t.pass(5 * 60_000);
+        }
+        t.lying() >= 1
+    });
 }
 
 // --- Drive -----------------------------------------------------------------------------------
