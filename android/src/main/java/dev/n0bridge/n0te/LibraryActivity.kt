@@ -93,6 +93,12 @@ class LibraryActivity : ComponentActivity() {
     private var dragAt by mutableStateOf(androidx.compose.ui.geometry.Offset.Zero)
     private var dropOn by mutableStateOf<String?>(null)
     private val targets = HashMap<String, androidx.compose.ui.geometry.Rect>()
+    /** The finger (or pen, mouse) that drags: once a drag starts the whole screen follows it (1.0), so it goes on when its card is gone (a folder opened under it). */
+    private var dragPointer: androidx.compose.ui.input.pointer.PointerId? = null
+    /** What was just done, with "Rückgängig" when it can be taken back (a move, a drop). */
+    private var toast by mutableStateOf<LibraryOrg.Toast?>(null)
+    /** The "Auswählen" bar's Verschieben or Tags menu ("move", "tags") and the button it opened above. */
+    private var barMenu by mutableStateOf<Pair<String, androidx.compose.ui.geometry.Rect>?>(null)
     private var query by mutableStateOf("")
     /** The search in the content (ContentSearch.kt): what it found so far, whether it still runs. */
     private val contentSearch = ContentSearch()
@@ -105,9 +111,6 @@ class LibraryActivity : ComponentActivity() {
     private var menuFor by mutableStateOf<String?>(null)
     private var sureTrash by mutableStateOf(false)
     private var renaming by mutableStateOf<Entry?>(null)
-    private var covering by mutableStateOf<Entry?>(null)
-    private var moving by mutableStateOf<List<Entry>?>(null)
-    private var tagging by mutableStateOf<List<Entry>?>(null)
     /** The folder (path) or tag whose menu is open in the sidebar; where a new folder goes ("" = top). */
     private var folderFor by mutableStateOf<String?>(null)
     private var tagFor by mutableStateOf<String?>(null)
@@ -499,11 +502,15 @@ class LibraryActivity : ComponentActivity() {
         startActivity(Intent(this, NotebookActivity::class.java).putExtra(NotebookActivity.EXTRA_ID, id).apply { sheet?.let { putExtra(NotebookActivity.EXTRA_SHEET, it) } })
     }
 
-    private fun create(title: String, folder: String, spec: FfiSheetSpec) {
+    private fun create(n: NewNotebook) {
         N0te.background({
-            val nb = N0te.library.createNotebook(title.ifBlank { "Neues Notizbuch" })
-            if (folder.isNotBlank()) nb.setFolder(folder)
-            nb.addSheet(null, 0u, spec)
+            val nb = N0te.library.createNotebook(n.title.ifBlank { "Neues Notizbuch" })
+            if (n.folder.isNotBlank()) nb.setFolder(n.folder)
+            // 1.0: its cover, pinned at once, its tags (NewNotebook.kt).
+            nb.setCover(n.cover)
+            if (n.pinned) nb.setPinned(true)
+            if (n.tags.isNotEmpty()) nb.setTags(n.tags)
+            nb.addSheet(null, 0u, n.spec)
             nb.save()
             nb.id()
         }) { r ->
@@ -519,7 +526,33 @@ class LibraryActivity : ComponentActivity() {
         // "Importieren": the PDFs to offer (PdfPick.kt), or the system's picker.
         var importAsk by remember { mutableStateOf(false) }
         val list = entries
-        Box(Modifier.fillMaxSize()) {
+        // A tile or a closed folder held under a dragged notebook opens after a moment (1.0).
+        androidx.compose.runtime.LaunchedEffect(dropOn) {
+            val k = dropOn ?: return@LaunchedEffect
+            val f = when {
+                k.startsWith("tile:") -> k.removePrefix("tile:")
+                k.startsWith("folder:") && k.removePrefix("folder:") in collapsed -> k.removePrefix("folder:")
+                else -> return@LaunchedEffect
+            }
+            kotlinx.coroutines.delay(LibraryOrg.SPRING_MS)
+            if (dropOn != k || dragging == null) return@LaunchedEffect
+            if (k.startsWith("folder:")) setCollapsed(f, false)
+            else { targets.keys.removeAll { it.startsWith("tile:") || it.startsWith("crumb:") || it.startsWith("newfolder:") }; dropOn = null; place = LibraryOrg.Place.Folder(f); query = "" }
+        }
+        // A toast goes by itself: longer when it can be taken back.
+        androidx.compose.runtime.LaunchedEffect(toast) { val t = toast ?: return@LaunchedEffect; kotlinx.coroutines.delay(if (t.before != null) 6_000 else 3_500); if (toast == t) toast = null }
+        Box(Modifier.fillMaxSize().pointerInput(Unit) {
+            // A drag, once begun on a card: followed here before anything under the finger sees it.
+            awaitPointerEventScope {
+                while (true) {
+                    val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                    val g = dragging ?: continue
+                    val ch = ev.changes.firstOrNull { it.id == dragPointer } ?: continue
+                    if (ch.pressed) { dragAt = ch.position; dropOn = targets.entries.firstOrNull { it.value.contains(ch.position) }?.key; ch.consume() }
+                    else { val on = dropOn; ch.consume(); dragging = null; dropOn = null; dragPointer = null; on?.let { dropTo(it, g) } }
+                }
+            }
+        }) {
         // Clear of the system bars (as Settings and Share are; Android 15 draws the app under them).
         Column(Modifier.fillMaxSize().background(Ui.Black).statusBarsPadding().navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(start = 28.dp, end = 20.dp, top = 16.dp, bottom = 14.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -560,29 +593,26 @@ class LibraryActivity : ComponentActivity() {
                 }
             }
         }
-        // What is being dragged, under the finger.
+        // What was just done (a move, a drop), with "Rückgängig".
+        toast?.let { t -> LibraryToast(t.text, t.before?.let { { undo(t) } }, { toast = null }, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (picked != null) 92.dp else 22.dp)) }
+        // What is being dragged: its cover lifted under the finger, what letting go would do.
         dragging?.let { g ->
             val d = androidx.compose.ui.platform.LocalDensity.current
-            Row(Modifier.offset { androidx.compose.ui.unit.IntOffset((dragAt.x - with(d) { 24.dp.toPx() }).toInt(), (dragAt.y - with(d) { 28.dp.toPx() }).toInt()) }
-                .bar(14f).padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                GlyphIcon(Glyph.PAGE, Ui.Chalk, 18.dp)
-                Text(if (g.size == 1) g[0].title else "${g.size} Notizbücher", color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 10.dp).widthIn(max = 220.dp))
-            }
+            // Beside the finger, down to the right: the target under it stays in sight (board r4).
+            LiftedCovers(g, Modifier.offset { androidx.compose.ui.unit.IntOffset((dragAt.x + with(d) { 18.dp.toPx() }).toInt(), (dragAt.y - with(d) { 6.dp.toPx() }).toInt()) })
+            dropOn?.let { k -> DropHint(LibraryOrg.dropWords(LibraryOrg.about(g.map { it.title }), g.size > 1, k), Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (picked != null) 92.dp else 22.dp)) }
         }
         }
-        if (creating) CreateDialog(onDismiss = { creating = false }, folder = (place as? LibraryOrg.Place.Folder)?.path ?: "") { t, f, spec -> creating = false; create(t, f, spec) }
+        if (creating) NewDialog((place as? LibraryOrg.Place.Folder)?.path ?: "", list.orEmpty()) { creating = false }
         renaming?.let { RenameDialog(it) }
-        covering?.let { CoverDialog(it) }
-        moving?.let { MoveDialog(it, list.orEmpty()) }
-        tagging?.let { TagsDialog(it, list.orEmpty()) }
+        barMenu?.let { (what, r) -> BarMenu(what, r, list.orEmpty()) }
         if (importAsk) PdfPickDialog(null, "", {}, onPick = { importAsk = false; pickFile.launch(arrayOf("application/pdf", "application/octet-stream", "*/*")) },
             onTake = { uri -> importAsk = false; importFile(uri) }, onClose = { importAsk = false }, title = "Importieren")
         folderFor?.let { FolderMenu(it, list.orEmpty()) }
         tagFor?.let { TagMenu(it, list.orEmpty()) }
         folderRenaming?.let { FolderDialog(it, list.orEmpty()) }
         tagRenaming?.let { TagDialog(it, list.orEmpty()) }
-        createIn?.let { f -> CreateDialog(onDismiss = { createIn = null }, folder = f) { t, ff, spec -> createIn = null; create(t, ff, spec) } }
+        createIn?.let { f -> NewDialog(f, list.orEmpty()) { createIn = null } }
         news?.let { NewsDialog(it) }
         crash?.takeIf { news == null }?.let { CrashDialog(it) { crash = null } }
         if (askName && news == null && crash == null) NameQuestion { askName = false }
@@ -648,17 +678,18 @@ class LibraryActivity : ComponentActivity() {
     @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
     @Composable
     private fun Sidebar(list: List<Entry>) {
-        if (dragging == null) targets.clear()
-        Column(Modifier.width(240.dp).fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 14.dp, end = 6.dp, top = 18.dp, bottom = 24.dp),
+        // (Each target leaves the map when it goes; one scrolled out of sight is clipped to nothing.)
+        val pins = list.count { it.pinned }
+        // The rows only shown while dragging sit at the sidebar's foot (1.0): the folder list
+        // doesn't slip down under the finger when a drag starts.
+        Column(Modifier.width(240.dp).fillMaxSize()) {
+        Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 14.dp, end = 6.dp, top = 18.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(1.dp)) {
             SideRow(Glyph.HOME, "Start", null, place == LibraryOrg.Place.Home && query.isBlank()) { place = LibraryOrg.Place.Home; query = "" }
             SideRow(Glyph.PAGE, "Alle Notizbücher", list.size, place == LibraryOrg.Place.All && query.isBlank()) { place = LibraryOrg.Place.All; query = "" }
-            val pins = list.count { it.pinned }
-            // While dragging: "pinned" and "in no folder" take what is dropped there.
-            if (pins > 0 || dragging != null) SideRow(Glyph.PIN, "Angeheftet", pins, place == LibraryOrg.Place.Pinned && query.isBlank(), key = "pin") { place = LibraryOrg.Place.Pinned; query = "" }
+            if (pins > 0) SideRow(Glyph.PIN, "Angeheftet", pins, place == LibraryOrg.Place.Pinned && query.isBlank(), key = "pin") { place = LibraryOrg.Place.Pinned; query = "" }
             // What others shared with us (joined as a guest), when there is any.
             if (SyncHub.joined.isNotEmpty()) SideRow(Glyph.SHARE, "Geteilt mit mir", SyncHub.joined.count { !it.revoked }, place == LibraryOrg.Place.Shared && query.isBlank()) { place = LibraryOrg.Place.Shared; query = "" }
-            if (dragging != null && dragging.orEmpty().any { it.folder.isNotEmpty() }) SideRow(Glyph.UP_ARROW, "Ohne Ordner", null, false, key = "top") {}
             Row(Modifier.fillMaxWidth().padding(start = 10.dp, top = 16.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Caption("Ordner", Modifier.weight(1f))
                 Box(Modifier.size(30.dp).clip(RoundedCornerShape(8.dp)).clickable { makeFolder((place as? LibraryOrg.Place.Folder)?.path ?: "") }, contentAlignment = Alignment.Center) {
@@ -670,8 +701,9 @@ class LibraryActivity : ComponentActivity() {
             tree.forEach { n ->
                 val on = place == LibraryOrg.Place.Folder(n.path) && query.isBlank()
                 val over = dropOn == "folder:${n.path}"
+                androidx.compose.runtime.DisposableEffect(n.path) { onDispose { targets.remove("folder:${n.path}") } }
                 Row(Modifier.fillMaxWidth().onGloballyPositioned { targets["folder:${n.path}"] = it.boundsInRoot() }
-                    .clip(RoundedCornerShape(10.dp)).background(if (over) Ui.Red.copy(alpha = 0.3f) else if (on) Ui.Elevated else Color.Transparent)
+                    .clip(RoundedCornerShape(10.dp)).background(if (over) Ui.Red.copy(alpha = 0.3f) else if (on) Ui.Elevated else Color.Transparent).lit(over)
                     .combinedClickable(onLongClick = { menuAt = targets["folder:${n.path}"]; folderFor = n.path }) { place = LibraryOrg.Place.Folder(n.path); query = "" }
                     .padding(start = (4 + n.depth * 14).dp, end = 10.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(22.dp).clip(RoundedCornerShape(6.dp)).clickable(enabled = n.hasChildren) { setCollapsed(n.path, n.path !in collapsed) }, contentAlignment = Alignment.Center) {
@@ -688,8 +720,9 @@ class LibraryActivity : ComponentActivity() {
                 tags.forEach { (t, c) ->
                     val on = (place as? LibraryOrg.Place.Tag)?.name?.equals(t, ignoreCase = true) == true && query.isBlank()
                     val over = dropOn == "tag:$t"
+                    androidx.compose.runtime.DisposableEffect(t) { onDispose { targets.remove("tag:$t") } }
                     Row(Modifier.fillMaxWidth().onGloballyPositioned { targets["tag:$t"] = it.boundsInRoot() }
-                        .clip(RoundedCornerShape(10.dp)).background(if (over) Ui.Red.copy(alpha = 0.3f) else if (on) Ui.Elevated else Color.Transparent)
+                        .clip(RoundedCornerShape(10.dp)).background(if (over) Ui.Red.copy(alpha = 0.3f) else if (on) Ui.Elevated else Color.Transparent).lit(over)
                         .combinedClickable(onLongClick = { menuAt = targets["tag:$t"]; tagFor = t }) { place = LibraryOrg.Place.Tag(t); query = "" }
                         .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(10.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Color(LibraryOrg.tagColor(t))))
@@ -699,13 +732,26 @@ class LibraryActivity : ComponentActivity() {
                 }
             }
         }
+        if (dragging != null) Column(Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 14.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            if (pins == 0) SideRow(Glyph.PIN, "Angeheftet", 0, false, key = "pin") {}
+            if (dragging.orEmpty().any { it.folder.isNotEmpty() }) SideRow(Glyph.UP_ARROW, "Ohne Ordner", null, false, key = "top") {}
+        }
+        }
+    }
+
+    /** While a notebook is dragged every target shows (1.0): outlined, in the accent under the finger. */
+    private fun Modifier.lit(over: Boolean): Modifier = when {
+        over -> this.border(1.5.dp, Ui.Red, RoundedCornerShape(10.dp))
+        dragging != null -> this.border(1.dp, Ui.Muted.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+        else -> this
     }
 
     @Composable
     private fun SideRow(g: Glyph, label: String, count: Int?, on: Boolean, key: String? = null, onClick: () -> Unit) {
         val over = key != null && dropOn == key
+        if (key != null) androidx.compose.runtime.DisposableEffect(key) { onDispose { targets.remove(key) } }
         Row(Modifier.fillMaxWidth().then(if (key != null) Modifier.onGloballyPositioned { targets[key] = it.boundsInRoot() } else Modifier)
-            .clip(RoundedCornerShape(10.dp)).background(if (over) Ui.Red.copy(alpha = 0.3f) else if (on) Ui.Elevated else Color.Transparent).clickable(onClick = onClick)
+            .clip(RoundedCornerShape(10.dp)).background(if (over) Ui.Red.copy(alpha = 0.3f) else if (on) Ui.Elevated else Color.Transparent).then(if (key != null) Modifier.lit(over) else Modifier).clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             GlyphIcon(g, if (on) Ui.Chalk else Ui.Muted, 18.dp)
             Text(label, color = Ui.Chalk, fontSize = 14.sp, fontWeight = if (on) FontWeight.Medium else FontWeight.Normal, modifier = Modifier.weight(1f).padding(start = 12.dp))
@@ -742,15 +788,8 @@ class LibraryActivity : ComponentActivity() {
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().padding(start = 32.dp, end = 24.dp, top = 20.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    // Where we are: Alle › Uni › WS26 (each part leads there).
-                    if (!searching && p is LibraryOrg.Place.Folder) Row(verticalAlignment = Alignment.CenterVertically) {
-                        val parts = p.path.split('/')
-                        Text("Start", color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { place = LibraryOrg.Place.Home }.padding(horizontal = 2.dp, vertical = 2.dp))
-                        parts.dropLast(1).forEachIndexed { i, part ->
-                            Text(" › ", color = Ui.Muted, fontSize = 12.sp)
-                            Text(part, color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { place = LibraryOrg.Place.Folder(parts.take(i + 1).joinToString("/")) }.padding(horizontal = 2.dp, vertical = 2.dp))
-                        }
-                    }
+                    // Where we are: Start › Uni › WS26, the folder shown at its end (1.0).
+                    if (!searching && p is LibraryOrg.Place.Folder) PathRow(p.path)
                     val title = when {
                         searching -> "Suche"
                         p == LibraryOrg.Place.Home -> "Bibliothek"
@@ -824,6 +863,44 @@ class LibraryActivity : ComponentActivity() {
                         }
                     }
                   }
+                }
+            }
+        }
+    }
+
+    /**
+     * The way to the folder shown: small links, the folder itself at the end; while a notebook is
+     * dragged, big targets ("Start": no folder; board r4/Ziehen4).
+     */
+    @Composable
+    private fun PathRow(path: String) {
+        val parts = path.split('/')
+        val steps = listOf("Start" to "") + parts.mapIndexed { i, part -> part to parts.take(i + 1).joinToString("/") }
+        fun go(to: String) { place = if (to.isEmpty()) LibraryOrg.Place.Home else LibraryOrg.Place.Folder(to); query = "" }
+        if (dragging == null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                steps.forEachIndexed { i, (label, to) ->
+                    if (i > 0) Text(" › ", color = Ui.Muted, fontSize = 12.sp)
+                    if (i == steps.lastIndex) Text(label, color = Ui.Chalk, fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1, modifier = Modifier.padding(2.dp))
+                    else Text(label, color = Ui.Muted, fontSize = 12.sp, maxLines = 1, modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable { go(to) }.padding(2.dp))
+                }
+            }
+            return
+        }
+        val shape = RoundedCornerShape(minOf(Ui.theme.style.button, 12f).dp)
+        Row(Modifier.padding(top = 2.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            steps.forEachIndexed { i, (label, to) ->
+                if (i > 0) GlyphIcon(Glyph.FORWARD, Ui.Muted, 13.dp)
+                val key = "crumb:$to"
+                val over = dropOn == key
+                val here = i == steps.lastIndex
+                androidx.compose.runtime.DisposableEffect(key) { onDispose { targets.remove(key) } }
+                Row(Modifier.onGloballyPositioned { targets[key] = it.boundsInRoot() }.clip(shape)
+                    .background(if (over) Ui.Red.copy(alpha = 0.3f) else if (here) Ui.Elevated else Color.Transparent)
+                    .border(if (over) 1.5.dp else 1.dp, if (over) Ui.Red else Ui.Muted.copy(alpha = 0.55f), shape).padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    if (to.isEmpty()) Box(Modifier.padding(end = 8.dp)) { GlyphIcon(Glyph.PAGE, if (over) Ui.Chalk else Ui.Muted, 16.dp) }
+                    Text(label, color = Ui.Chalk, fontSize = 14.sp, fontWeight = if (here) FontWeight.Bold else FontWeight.Medium, maxLines = 1)
                 }
             }
         }
@@ -970,8 +1047,9 @@ class LibraryActivity : ComponentActivity() {
         val shape = RoundedCornerShape(minOf(Ui.theme.style.card, 18f).dp)
         val key = "newfolder:$parent"
         val over = dropOn == key
-        Row(Modifier.height(FOLDER_TILE_H.dp).onGloballyPositioned { if (dragging != null) targets[key] = it.boundsInRoot() }.clip(shape)
-            .background(if (over) Ui.Red.copy(alpha = 0.3f) else Color.Transparent).border(1.dp, if (over) Ui.Red else Ui.Border, shape)
+        androidx.compose.runtime.DisposableEffect(key) { onDispose { targets.remove(key) } }
+        Row(Modifier.height(FOLDER_TILE_H.dp).onGloballyPositioned { targets[key] = it.boundsInRoot() }.clip(shape)
+            .background(if (over) Ui.Red.copy(alpha = 0.3f) else Color.Transparent).border(if (over) 1.5.dp else 1.dp, if (over) Ui.Red else if (dragging != null) Ui.Muted.copy(alpha = 0.55f) else Ui.Border, shape)
             .clickable { makeFolder(parent) }.padding(horizontal = 16.dp, vertical = 18.dp), verticalAlignment = Alignment.CenterVertically) {
             GlyphIcon(Glyph.NEW_FOLDER, Ui.Muted, 22.dp)
             Text(if (parent.isEmpty()) "Neuer Ordner" else "Neuer Unterordner", color = Ui.Muted, fontSize = 14.sp, modifier = Modifier.padding(start = 12.dp))
@@ -1007,40 +1085,71 @@ class LibraryActivity : ComponentActivity() {
                 val start = origin + long.position
                 val sel = picked
                 val group = if (sel != null && e.id in sel) entries.orEmpty().filter { it.id in sel } else listOf(e)
-                var moved = false
-                try {
-                    drag(long.id) { ch ->
-                        ch.consume()
-                        val at = origin + ch.position
-                        if (!moved && (at - start).getDistance() > viewConfiguration.touchSlop * 2) { moved = true; dragging = group; menuFor = null }
-                        if (moved) { dragAt = at; dropOn = targets.entries.firstOrNull { it.value.contains(at) }?.key }
+                // Moved past the slop: the drag is the screen's from here on (Screen's pointerInput),
+                // so it goes on when this card goes (a folder opened under it, sorted anew).
+                while (true) {
+                    val ch = awaitPointerEvent().changes.firstOrNull { it.id == long.id } ?: break
+                    if (!ch.pressed) break
+                    ch.consume()
+                    val at = origin + ch.position
+                    if ((at - start).getDistance() > viewConfiguration.touchSlop * 2) {
+                        dragPointer = long.id; dragAt = at; dropOn = targets.entries.firstOrNull { it.value.contains(at) }?.key
+                        // The hint takes the toast's place at the bottom (a new thing is done now).
+                        dragging = group; menuFor = null; toast = null
+                        return@awaitEachGesture
                     }
-                    if (moved) dropOn?.let { dropTo(it, group) }
-                    else if (picked == null) menuFor = menuKey else toggle()
-                } finally {
-                    // Also when the card goes away mid-drag (sorted anew, removed by sync): no ghost chip left.
-                    if (moved) { dragging = null; dropOn = null }
                 }
+                if (picked == null) menuFor = menuKey else toggle()
             }
         }
     }
 
-    /** Dropped onto a sidebar entry: into a folder (or none), a tag on, pinned. */
+    /** Dropped onto a target: into a folder (or none; a row, a tile, the way), a tag on, pinned; with "Rückgängig". */
     private fun dropTo(key: String, group: List<Entry>) {
+        val folder = LibraryOrg.folderOf(key)
         when {
-            key == "top" -> change(group.filter { it.folder.isNotEmpty() }.map { it.id }) { _, nb -> nb.setFolder("") }
-            key == "pin" -> change(group.filter { !it.pinned }.map { it.id }) { _, nb -> nb.setPinned(true) }
-            key.startsWith("newfolder:") -> makeFolder(key.removePrefix("newfolder:"), group)
-            key.startsWith("folder:") -> {
-                val path = key.removePrefix("folder:")
-                change(group.filter { it.folder != path }.map { it.id }) { _, nb -> nb.setFolder(path) }
+            folder != null -> moveTo(group, folder)
+            key == "pin" -> group.filter { !it.pinned }.takeIf { it.isNotEmpty() }?.let { es ->
+                val before = es.map { LibraryOrg.Was(it.id, it.folder, it.tags, it.pinned) }
+                change(es.map { it.id }) { _, nb -> nb.setPinned(true) }
+                toast = LibraryOrg.Toast("${LibraryOrg.about(es.map { it.title })} angeheftet", before)
             }
+            key.startsWith("newfolder:") -> makeFolder(key.removePrefix("newfolder:"), group)
             key.startsWith("tag:") -> {
                 val t = key.removePrefix("tag:")
-                change(group.filter { e -> e.tags.none { it.equals(t, ignoreCase = true) } }.map { it.id }) { _, nb -> nb.setTags(nb.tags() + t) }
+                group.filter { e -> e.tags.none { it.equals(t, ignoreCase = true) } }.takeIf { it.isNotEmpty() }?.let { es ->
+                    val before = es.map { LibraryOrg.Was(it.id, it.folder, it.tags, it.pinned) }
+                    change(es.map { it.id }) { _, nb -> nb.setTags(nb.tags() + t) }
+                    toast = LibraryOrg.Toast("${LibraryOrg.about(es.map { it.title })}: Tag „$t“", before)
+                }
             }
         }
         picked?.let { picked = emptySet() }
+    }
+
+    /** Notebooks into folder [to] ("" = none) at once, said with "Rückgängig" ("„Analysis“ liegt in WS26"). */
+    private fun moveTo(es: List<Entry>, to: String) {
+        val moving = es.filter { it.folder != to }
+        if (moving.isEmpty()) return
+        val before = moving.map { LibraryOrg.Was(it.id, it.folder, it.tags, it.pinned) }
+        change(moving.map { it.id }) { _, nb -> nb.setFolder(to) }
+        toast = LibraryOrg.Toast(LibraryOrg.movedWords(LibraryOrg.about(moving.map { it.title }), moving.size > 1, to), before)
+    }
+
+    /** "Rückgängig": the notebooks get back their folder, tags and pin from before. */
+    private fun undo(t: LibraryOrg.Toast) {
+        val before = t.before ?: return
+        toast = null
+        change(before.map { it.id }) { id, nb -> before.firstOrNull { it.id == id }?.let { w -> nb.setFolder(w.folder); nb.setTags(w.tags); nb.setPinned(w.pinned) } }
+    }
+
+    /** A tag on all of [es] ([on]), or off; null: off when all carry it, else on for the ones without. */
+    private fun flipTag(es: List<Entry>, tag: String, on: Boolean? = null) {
+        val has = { e: Entry -> e.tags.any { it.equals(tag, ignoreCase = true) } }
+        val add = on ?: !es.all(has)
+        change(es.filter { has(it) != add }.map { it.id }) { _, nb ->
+            nb.setTags(if (add) nb.tags() + tag else nb.tags().filterNot { it.equals(tag, ignoreCase = true) })
+        }
     }
 
     /** A notebook as a row of the list: small cover, title, where and how big, tags, menu. */
@@ -1101,7 +1210,14 @@ class LibraryActivity : ComponentActivity() {
     private fun FolderTile(path: String, all: List<Entry>) {
         val n = all.count { it.folder == path || it.folder.startsWith("$path/") }
         var at by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
-        Row(Modifier.height(FOLDER_TILE_H.dp).onGloballyPositioned { at = it.boundsInRoot() }.cardBox().combinedClickable(onLongClick = { menuAt = at; folderFor = path }) { place = LibraryOrg.Place.Folder(path) }.padding(horizontal = 16.dp, vertical = 18.dp),
+        // 1.0: a dragged notebook goes in here too; held over it a moment, it opens.
+        val key = "tile:$path"
+        val over = dropOn == key
+        val shape = RoundedCornerShape(Ui.theme.style.card.dp)
+        androidx.compose.runtime.DisposableEffect(key) { onDispose { targets.remove(key) } }
+        Row(Modifier.height(FOLDER_TILE_H.dp).onGloballyPositioned { at = it.boundsInRoot(); targets[key] = it.boundsInRoot() }.cardBox()
+            .then(if (over) Modifier.background(Ui.Red.copy(alpha = 0.22f)).border(2.dp, Ui.Red, shape) else if (dragging != null) Modifier.border(1.dp, Ui.Muted.copy(alpha = 0.55f), shape) else Modifier)
+            .combinedClickable(onLongClick = { menuAt = at; folderFor = path }) { place = LibraryOrg.Place.Folder(path) }.padding(horizontal = 16.dp, vertical = 18.dp),
             verticalAlignment = Alignment.CenterVertically) {
             GlyphIcon(Glyph.FOLDER, Ui.Chalk, 26.dp)
             Column(Modifier.padding(start = 12.dp)) {
@@ -1121,8 +1237,11 @@ class LibraryActivity : ComponentActivity() {
             // The ones still there (one removed by sync meanwhile isn't counted).
             Text(Voice.cased("${chosen.size} ausgewählt"), color = Ui.Chalk, fontSize = 13.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(end = 8.dp))
             val any = chosen.isNotEmpty()
-            BarBtn(Glyph.FOLDER, "Verschieben", any) { moving = chosen }
-            BarBtn(Glyph.TAG, "Tags", any) { tagging = chosen }
+            // 1.0: their small menus above the button (no windows).
+            var moveAt by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+            var tagsAt by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+            BarBtn(Glyph.FOLDER, Ui.word("move", "Verschieben"), any, Modifier.onGloballyPositioned { moveAt = it.boundsInRoot() }) { barMenu = "move" to moveAt }
+            BarBtn(Glyph.TAG, "Tags", any, Modifier.onGloballyPositioned { tagsAt = it.boundsInRoot() }) { barMenu = "tags" to tagsAt }
             val allPinned = any && chosen.all { it.pinned }
             BarBtn(Glyph.PIN, if (allPinned) "Lösen" else "Anheften", any) { change(chosen.map { it.id }) { _, nb -> nb.setPinned(!allPinned) } }
             BarBtn(Glyph.TRASH, if (sure) "Wirklich?" else "Löschen", any) {
@@ -1134,8 +1253,8 @@ class LibraryActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun BarBtn(g: Glyph, label: String, enabled: Boolean, onClick: () -> Unit) {
-        Column(Modifier.clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 8.dp, vertical = 2.dp),
+    private fun BarBtn(g: Glyph, label: String, enabled: Boolean, modifier: Modifier = Modifier, onClick: () -> Unit) {
+        Column(modifier.clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled, onClick = onClick).padding(horizontal = 8.dp, vertical = 2.dp),
             horizontalAlignment = Alignment.CenterHorizontally) {
             GlyphIcon(g, if (enabled) Ui.Chalk else Ui.Muted.copy(alpha = 0.5f), 20.dp)
             Text(label, color = Ui.Muted, fontSize = 10.sp)
@@ -1149,16 +1268,34 @@ class LibraryActivity : ComponentActivity() {
     @Composable
     private fun CardMenu(e: Entry) {
         val close = { menuFor = null; sureTrash = false }
-        var sub by remember { mutableStateOf(false) }
+        // A smaller menu in its place (1.0: Verschieben, Tags and Cover are no windows any more; ".n0te-Datei").
+        var sub by remember { mutableStateOf<String?>(null) }
         val density = androidx.compose.ui.platform.LocalDensity.current
         val corner = remember(density) { with(density) { CardCorner(8.dp.roundToPx(), 44.dp.roundToPx()) } }
         androidx.compose.ui.window.Popup(popupPositionProvider = corner, onDismissRequest = close, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
             MenuPanel {
-                if (sub) {
-                    MenuBack(".n0te-Datei") { sub = false }
-                    MenuRow(Glyph.DOWN, "Exportieren …") { close(); exportFile(e) }
-                    MenuRow(Glyph.SHARE, "Teilen …") { close(); shareFile(e) }
-                    return@MenuPanel
+                val all = entries.orEmpty()
+                when (sub) {
+                    "file" -> {
+                        MenuBack(".n0te-Datei") { sub = null }
+                        MenuRow(Glyph.DOWN, "Exportieren …") { close(); exportFile(e) }
+                        MenuRow(Glyph.SHARE, "Teilen …") { close(); shareFile(e) }
+                        return@MenuPanel
+                    }
+                    "move" -> {
+                        MoveMenu(LibraryOrg.tree(all.map { it.folder }.filter { it.isNotEmpty() }, extraFolders), listOf(e), { sub = null },
+                            onPick = { close(); moveTo(listOf(e), it) }, onNew = { close(); makeFolder((place as? LibraryOrg.Place.Folder)?.path ?: "", listOf(e)) })
+                        return@MenuPanel
+                    }
+                    "tags" -> {
+                        TagsMenu(tagsOf(all).map { it.first }, listOf(all.firstOrNull { it.id == e.id } ?: e), { sub = null },
+                            onFlip = { flipTag(listOf(e), it) }, onNew = { flipTag(listOf(e), it, on = true) })
+                        return@MenuPanel
+                    }
+                    "cover" -> {
+                        CoverMenu(all.firstOrNull { it.id == e.id } ?: e, { sub = null }) { c -> change(listOf(e.id)) { _, nb -> nb.setCover(c) } }
+                        return@MenuPanel
+                    }
                 }
                 // Where it is (synced to every device, not yet on some, the cloud behind).
                 syncStates[e.id]?.let { LibraryOrg.syncLine(it.verdict, it.behind, it.cloud) }?.let { MenuSection(it) }
@@ -1169,11 +1306,28 @@ class LibraryActivity : ComponentActivity() {
                     MenuIcon(Glyph.TRASH, if (sureTrash) "Wirklich löschen?" else "Löschen", danger = true) { if (sureTrash) { close(); trash(e) } else sureTrash = true },
                 ))
                 MenuLine()
-                MenuRow(Glyph.FOLDER, "Verschieben …") { close(); moving = listOf(e) }
-                MenuRow(Glyph.TAG, "Tags …") { close(); tagging = listOf(e) }
-                MenuRow(Glyph.PICTURE, "Cover …") { close(); covering = e }
+                MenuSub(Glyph.FOLDER, Ui.word("move", "Verschieben")) { sub = "move" }
+                MenuSub(Glyph.TAG, "Tags", note = e.tags.size.takeIf { it > 0 }?.toString()) { sub = "tags" }
+                MenuSub(Glyph.PICTURE, "Cover", note = CoverKinds.name(e.cover)) { sub = "cover" }
                 if (SyncHub.laptop?.online == true) MenuRow(Glyph.LAPTOP, "An den Laptop") { close(); sendToLaptop(e) }
-                MenuSub(Glyph.BOOK, ".n0te-Datei") { sub = true }
+                MenuSub(Glyph.BOOK, ".n0te-Datei") { sub = "file" }
+            }
+        }
+    }
+
+    /** The "Auswählen" bar's Verschieben or Tags ([what]) for all picked, above its button [r]. */
+    @Composable
+    private fun BarMenu(what: String, r: androidx.compose.ui.geometry.Rect, list: List<Entry>) {
+        val chosen = list.filter { picked?.contains(it.id) == true }
+        val close = { barMenu = null }
+        if (chosen.isEmpty()) { androidx.compose.runtime.SideEffect { barMenu = null }; return }
+        val density = androidx.compose.ui.platform.LocalDensity.current
+        val pos = remember(r, density) { AboveRect(r, with(density) { 8.dp.roundToPx() }) }
+        androidx.compose.ui.window.Popup(popupPositionProvider = pos, onDismissRequest = close, properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
+            MenuPanel {
+                if (what == "move") MoveMenu(LibraryOrg.tree(list.map { it.folder }.filter { it.isNotEmpty() }, extraFolders), chosen, close,
+                    onPick = { close(); moveTo(chosen, it); picked = null }, onNew = { close(); makeFolder((place as? LibraryOrg.Place.Folder)?.path ?: "", chosen) })
+                else TagsMenu(tagsOf(list).map { it.first }, chosen, close, onFlip = { flipTag(chosen, it) }, onNew = { flipTag(chosen, it, on = true) })
             }
         }
     }
@@ -1286,116 +1440,6 @@ class LibraryActivity : ComponentActivity() {
         }
     }
 
-    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-    @Composable
-    private fun CoverDialog(e: Entry) {
-        SmallDialog("Cover", { covering = null }, 480.dp) {
-            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val now = e.cover.ifBlank { "page" }
-                COVERS.forEach { (id, label) ->
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clip(RoundedCornerShape(10.dp)).clickable {
-                        covering = null
-                        change(listOf(e.id)) { _, nb -> nb.setCover(id) }
-                    }.padding(2.dp)) {
-                        CoverArt(id, e.title, e.id, Modifier.size(width = 64.dp, height = 82.dp).border(2.dp, if (now == id) Ui.Red else Color.Transparent, RoundedCornerShape(maxOf(0f, minOf(Ui.theme.style.card - 8f, 10f)).dp)))
-                        Text(label, color = if (now == id) Ui.Chalk else Ui.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
-                    }
-                }
-            }
-        }
-    }
-
-    /** Where notebooks go: a folder from the tree (or none), or a new one made right here. */
-    @Composable
-    private fun MoveDialog(es: List<Entry>, list: List<Entry>) {
-        val common = es.map { it.folder }.distinct().singleOrNull() ?: ""
-        var target by remember { mutableStateOf(common) }
-        var newName by remember { mutableStateOf("") }
-        val folders = LibraryOrg.tree(list.map { it.folder }.filter { it.isNotEmpty() }, extraFolders)
-        SmallDialog(if (es.size == 1) "„${es[0].title}“ verschieben" else "${es.size} Notizbücher verschieben", { moving = null }, 460.dp) {
-            Column(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
-                FolderPick("Ohne Ordner", 0, target == "") { target = "" }
-                folders.forEach { n -> FolderPick(n.name, n.depth + 1, target == n.path) { target = n.path } }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { Field(newName, if (target.isEmpty()) "Neuer Ordner" else "Neuer Ordner in „${LibraryOrg.name(target)}“") { newName = it } }
-                Spacer(Modifier.width(8.dp))
-                Btn("Anlegen", enabled = newName.isNotBlank()) {
-                    val path = LibraryOrg.clean(if (target.isEmpty()) newName else "$target/$newName")
-                    if (path !in extraFolders) { extraFolders += path; keepFolders() }
-                    target = path; newName = ""
-                }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Btn("Abbrechen", BtnKind.QUIET) { moving = null }
-                Spacer(Modifier.width(8.dp))
-                Btn("Hierher", BtnKind.PRIMARY) {
-                    moving = null
-                    val to = target
-                    if (extraFolders.remove(to)) keepFolders()
-                    change(es.filter { it.folder != to }.map { it.id }) { _, nb -> nb.setFolder(to) }
-                    picked?.let { picked = emptySet() }
-                }
-            }
-        }
-    }
-
-    @Composable
-    private fun FolderPick(name: String, depth: Int, on: Boolean, onClick: () -> Unit) {
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(if (on) Ui.Elevated else Color.Transparent).clickable(onClick = onClick)
-            .padding(start = (10 + depth * 16).dp, end = 10.dp, top = 9.dp, bottom = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-            GlyphIcon(if (depth == 0) Glyph.PAGE else Glyph.FOLDER, if (on) Ui.Chalk else Ui.Muted, 18.dp)
-            Text(name, color = Ui.Chalk, fontSize = 14.sp, fontWeight = if (on) FontWeight.Medium else FontWeight.Normal, modifier = Modifier.weight(1f).padding(start = 12.dp))
-            if (on) GlyphIcon(Glyph.CHECK, Ui.Red, 16.dp)
-        }
-    }
-
-    /** Tags for notebooks: the library's tags to switch on and off (for all of them), a new one to add. */
-    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
-    @Composable
-    private fun TagsDialog(es: List<Entry>, list: List<Entry>) {
-        // What the dialog shows changes at once; the notebooks follow in the background.
-        var have by remember { mutableStateOf(es.associate { it.id to it.tags }) }
-        var newTag by remember { mutableStateOf("") }
-        val known = (tagsOf(list).map { it.first } + have.values.flatten()).distinctBy { it.lowercase() }.sortedBy { it.lowercase() }
-        fun apply(op: (List<String>) -> List<String>) {
-            val next = have.mapValues { (_, t) -> op(t) }
-            val changed = next.filter { (id, t) -> t != have[id] }.keys
-            have = next
-            // Applied to each notebook as it is now: tags given on the laptop meanwhile stay.
-            change(changed) { _, nb -> nb.setTags(op(nb.tags())) }
-        }
-        SmallDialog(if (es.size == 1) "Tags für „${es[0].title}“" else "Tags für ${es.size} Notizbücher", { tagging = null; picked?.let { picked = emptySet() } }, 480.dp) {
-            if (known.isEmpty()) Text("Noch keine Tags. Einfach unten einen eintippen.", color = Ui.Muted, fontSize = 13.sp)
-            // Many tags scroll: the new-tag field and "Fertig" stay on screen.
-            androidx.compose.foundation.layout.FlowRow(Modifier.heightIn(max = 300.dp).verticalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                known.forEach { t ->
-                    val on = have.values.all { tags -> tags.any { it.equals(t, ignoreCase = true) } }
-                    Row(Modifier.clip(RoundedCornerShape(16.dp)).background(if (on) Ui.Elevated else Color.Transparent).border(1.dp, if (on) Color(LibraryOrg.tagColor(t)) else Ui.Border, RoundedCornerShape(16.dp))
-                        .clickable {
-                            apply { tags -> if (on) tags.filterNot { it.equals(t, ignoreCase = true) } else if (tags.any { it.equals(t, ignoreCase = true) }) tags else tags + t }
-                        }.padding(horizontal = 12.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(9.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Color(LibraryOrg.tagColor(t))))
-                        Text(t, color = Ui.Chalk, fontSize = 13.sp, modifier = Modifier.padding(start = 8.dp))
-                        if (on) Box(Modifier.padding(start = 6.dp)) { GlyphIcon(Glyph.CHECK, Ui.Chalk, 14.dp) }
-                    }
-                }
-            }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { Field(newTag, "Neuer Tag, z. B. Prüfung") { newTag = it } }
-                Spacer(Modifier.width(8.dp))
-                Btn("Dazu", enabled = newTag.isNotBlank()) {
-                    val t = newTag.trim()
-                    newTag = ""
-                    apply { tags -> if (tags.any { it.equals(t, ignoreCase = true) }) tags else tags + t }
-                }
-            }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                Btn("Fertig", BtnKind.PRIMARY) { tagging = null; picked?.let { picked = emptySet() } }
-            }
-        }
-    }
-
     /** Renaming a folder (from its menu): what is in it goes along. */
     @Composable
     private fun FolderDialog(path: String, list: List<Entry>) {
@@ -1420,7 +1464,7 @@ class LibraryActivity : ComponentActivity() {
         val existing = LibraryOrg.allFolders(entries.orEmpty().map { it.folder }, extraFolders)
         val path = uniffi.n0te_ffi.freeFolderPath(existing, parent, "Neuer Ordner")
         if (into.isEmpty()) { if (path !in extraFolders) { extraFolders += path; keepFolders() } }
-        else change(into.map { it.id }) { _, nb -> nb.setFolder(path) }
+        else { moveTo(into, path); picked?.let { picked = emptySet() } }
         menuFor = null; folderFor = null; folderRenaming = null
         place = LibraryOrg.Place.Folder(path); query = ""
         folderNaming = path
@@ -1663,12 +1707,6 @@ class LibraryActivity : ComponentActivity() {
     }
 
 
-    companion object {
-        val COVERS = listOf("page" to "Erste Seite", "initial" to "Initiale", "dots" to "Punkte", "stripes" to "Streifen",
-            "black" to "Schwarz", "red" to "Rot", "blue" to "Blau", "green" to "Grün", "orange" to "Orange", "purple" to "Lila")
-        val COVER_COLORS = mapOf("black" to 0xFF161618, "red" to 0xFFD71921, "blue" to 0xFF1E5BD8, "green" to 0xFF138A47, "orange" to 0xFFE08A00, "purple" to 0xFF7B3FD0)
-    }
-
     @Composable
     private fun EmptyState(onCreate: () -> Unit) {
         Column(Modifier.widthIn(max = 620.dp).group().padding(28.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1681,183 +1719,11 @@ class LibraryActivity : ComponentActivity() {
         }
     }
 
-    @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+    /** "Neues Notizbuch" (1.0: on its desk, then opened; NewNotebook.kt) for [folder]. */
     @Composable
-    private fun CreateDialog(onDismiss: () -> Unit, folder: String = "", onCreate: (String, String, FfiSheetSpec) -> Unit) {
-        var title by remember { mutableStateOf("") }
-        var folder by remember { mutableStateOf(folder) }
-        var bg by remember { mutableStateOf(Settings.defaultPaper.takeIf { it != FfiBackground.TEXT } ?: FfiBackground.GRID) }
-        var spacing by remember { mutableStateOf(Settings.spacingFor(bg)) }
-        var size by remember { mutableStateOf(Settings.newSize) }
-        var asDefault by remember { mutableStateOf(false) }
-        Dialog(onDismissRequest = onDismiss, properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
-            N0teType {
-                Column(Modifier.widthIn(max = 760.dp).padding(horizontal = 16.dp).panel().padding(26.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Heading("Neues Notizbuch", 22.sp)
-                    // The middle scrolls: with the keyboard up (or a small window) "Anlegen" stays in reach.
-                    Row(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(22.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Field(title, "z. B. Analysis I", label = "Titel") { title = it }
-                            FolderChooser(folder) { folder = it }
-                            Caption("Papier")
-                            androidx.compose.foundation.layout.FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(FfiBackground.BLANK to "Leer", FfiBackground.LINES to "Linien", FfiBackground.GRID to "Kästchen", FfiBackground.DOTS to "Punkte", FfiBackground.CORNELL to "Cornell").forEach { (b, label) ->
-                                    Choice(label, bg == b) { if (b != bg) { bg = b; spacing = Settings.spacingFor(b) } }
-                                }
-                            }
-                            if (bg != FfiBackground.BLANK) {
-                                val what = when (bg) { FfiBackground.GRID -> "Kästchengröße"; FfiBackground.DOTS -> "Punktabstand"; else -> "Linienabstand" }
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Caption(what, Modifier.weight(1f))
-                                    // 1 pt = 0.3528 mm: what you'd measure on paper.
-                                    Text("%.1f mm".format(spacing * 0.3528f), color = Ui.Chalk, fontSize = 13.sp, fontFamily = Voice.metaFont)
-                                }
-                                N0Slider(spacing, { spacing = it }, 8f..40f)
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    listOf(4f to "4 mm", 5f to "5 mm", 7f to "7 mm", 8.5f to "8,5 mm").forEach { (mm, label) ->
-                                        val pt = mm / 0.3528f
-                                        Choice(label, kotlin.math.abs(spacing - pt) < 0.6f, keepCase = true) { spacing = pt }
-                                    }
-                                }
-                            }
-                            Caption("Format")
-                            FormatPicker(size.first, size.second) { w, h -> size = w to h }
-                        }
-                        // The page as it will look (the pattern to scale).
-                        Column(Modifier.width(220.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Caption("Vorschau")
-                            PaperPreview(bg, spacing, size.first, size.second, Modifier.width(if (size.first > size.second) 220.dp else 190.dp))
-                            Text("Neue Seiten übernehmen Papier und Format. Jede Seite lässt sich später drehen.", color = Ui.Muted, fontSize = 12.sp, lineHeight = 15.sp)
-                        }
-                    }
-                    Row(Modifier.fillMaxWidth().clickable { asDefault = !asDefault }.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Text("Als Standard für neue Notizbücher merken", color = Ui.Chalk, fontSize = 14.sp, modifier = Modifier.weight(1f))
-                        Switch(asDefault)
-                    }
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        Btn("Abbrechen", BtnKind.QUIET, onClick = onDismiss)
-                        Spacer(Modifier.width(8.dp))
-                        Btn("Anlegen", BtnKind.PRIMARY) {
-                            if (asDefault) {
-                                Settings.set("paper", bg.name)
-                                when (bg) { FfiBackground.GRID -> Settings.set("grid_size", spacing); FfiBackground.DOTS -> Settings.set("dot_spacing", spacing); FfiBackground.BLANK -> {}; else -> Settings.set("line_spacing", spacing) }
-                                Settings.setNewSize(size.first, size.second)
-                            }
-                            onCreate(title.trim(), folder.trim(), FfiSheetSpec(size.first, size.second, bg, spacing, null, 0u))
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    /**
-     * Where a new notebook goes, as pictures: no folder, every folder (nested ones say where they
-     * are), and a new one made right here (inside the one chosen).
-     */
-    @Composable
-    private fun FolderChooser(folder: String, onPick: (String) -> Unit) {
-        var adding by remember { mutableStateOf(false) }
-        var name by remember { mutableStateOf("") }
-        val folders = LibraryOrg.tree(entries.orEmpty().map { it.folder }.filter { it.isNotEmpty() }, extraFolders).map { it.path }
-        val row = androidx.compose.foundation.lazy.rememberLazyListState()
-        // The one chosen is in view (also one made just now, at the end).
-        androidx.compose.runtime.LaunchedEffect(folder) { val i = folders.indexOf(folder); if (i >= 0) row.animateScrollToItem(i + 1) }
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Caption("Ordner", Modifier.weight(1f))
-                Text(if (folder.isEmpty()) "Ohne Ordner" else folder.split('/').joinToString(" › "), color = Ui.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            androidx.compose.foundation.lazy.LazyRow(state = row, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                // Keys of their own kind: a folder named "+" crashed the dialog (the same key twice).
-                item(key = "none") { FolderTile("Ohne Ordner", null, folder.isEmpty(), kind = 1) { onPick("") } }
-                items(folders.size, key = { "f:" + folders[it] }) { i ->
-                    val p = folders[i]
-                    FolderTile(LibraryOrg.name(p), LibraryOrg.parent(p).takeIf { it.isNotEmpty() }?.let { "in ${LibraryOrg.name(it)}" }, folder == p) { onPick(p) }
-                }
-                item(key = "new") { FolderTile("Neuer Ordner", null, adding, kind = 2) { adding = !adding } }
-            }
-            if (adding) Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { Field(name, if (folder.isEmpty()) "Name des Ordners" else "Neuer Ordner in „${LibraryOrg.name(folder)}“") { name = it } }
-                Spacer(Modifier.width(8.dp))
-                Btn("Anlegen", enabled = name.isNotBlank()) {
-                    val path = LibraryOrg.clean(if (folder.isEmpty()) name else "$folder/$name")
-                    if (path.isNotEmpty() && path !in extraFolders) { extraFolders += path; keepFolders() }
-                    onPick(path); name = ""; adding = false
-                }
-            }
-        }
-    }
-
-    /** A folder as a picture to tap; [kind] 1: no folder (a loose page), 2: make a new one. */
-    @Composable
-    private fun FolderTile(name: String, sub: String?, on: Boolean, kind: Int = 0, onClick: () -> Unit) {
-        val shape = RoundedCornerShape(14.dp)
-        Column(Modifier.width(104.dp).clip(shape).background(if (on) Ui.Elevated else Color.Transparent)
-            // Red is the folder chosen; "new folder" open is only lit.
-            .border(if (on) 2.dp else 1.dp, if (on) (if (kind == 2) Ui.Chalk.copy(alpha = 0.7f) else Ui.Red) else Ui.Border, shape).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 10.dp),
-            horizontalAlignment = Alignment.CenterHorizontally) {
-            val ink = if (on) (if (kind == 2) Ui.Chalk else Ui.Red) else Ui.Muted
-            androidx.compose.foundation.Canvas(Modifier.size(58.dp, 44.dp)) {
-                val w = size.width; val h = size.height
-                val r = androidx.compose.ui.geometry.CornerRadius(5.dp.toPx())
-                when (kind) {
-                    // A loose page.
-                    1 -> {
-                        val pw = h * 0.78f
-                        drawRoundRect(ink, androidx.compose.ui.geometry.Offset((w - pw) / 2, 0f), androidx.compose.ui.geometry.Size(pw, h), r, style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx()))
-                        for (k in 1..3) drawLine(ink.copy(alpha = 0.6f), androidx.compose.ui.geometry.Offset((w - pw) / 2 + 7.dp.toPx(), h * k / 4.5f), androidx.compose.ui.geometry.Offset((w + pw) / 2 - 7.dp.toPx(), h * k / 4.5f), 1.5.dp.toPx())
-                    }
-                    // A dashed folder with a plus: make one.
-                    2 -> {
-                        drawRoundRect(ink, androidx.compose.ui.geometry.Offset(0f, h * 0.12f), androidx.compose.ui.geometry.Size(w, h * 0.88f), r,
-                            style = androidx.compose.ui.graphics.drawscope.Stroke(2.dp.toPx(), pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()))))
-                        val c = androidx.compose.ui.geometry.Offset(w / 2, h * 0.56f)
-                        drawLine(ink, c.copy(x = c.x - 9.dp.toPx()), c.copy(x = c.x + 9.dp.toPx()), 2.5.dp.toPx())
-                        drawLine(ink, c.copy(y = c.y - 9.dp.toPx()), c.copy(y = c.y + 9.dp.toPx()), 2.5.dp.toPx())
-                    }
-                    // A folder: the back with its tab, the front over it.
-                    else -> {
-                        val back = androidx.compose.ui.graphics.Path().apply {
-                            moveTo(0f, r.x); quadraticTo(0f, 0f, r.x, 0f)
-                            lineTo(w * 0.38f, 0f); lineTo(w * 0.48f, h * 0.14f)
-                            lineTo(w - r.x, h * 0.14f); quadraticTo(w, h * 0.14f, w, h * 0.14f + r.x)
-                            lineTo(w, h); lineTo(0f, h); close()
-                        }
-                        drawPath(back, ink.copy(alpha = 0.5f))
-                        drawRoundRect(ink, androidx.compose.ui.geometry.Offset(0f, h * 0.3f), androidx.compose.ui.geometry.Size(w, h * 0.7f), r)
-                    }
-                }
-            }
-            Text(name, color = Ui.Chalk, fontSize = 13.sp, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 7.dp))
-            Text(sub ?: " ", color = Ui.Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-
-    /** A page of [bg] paper at [spacing], drawn to scale for a [w]×[h] pt page. */
-    @Composable
-    private fun PaperPreview(bg: FfiBackground, spacing: Float, w: Float, h: Float, modifier: Modifier) {
-        androidx.compose.foundation.Canvas(modifier.aspectRatio(w / h).clip(RoundedCornerShape(3.dp)).background(Color.White).border(1.dp, Ui.Border, RoundedCornerShape(3.dp))) {
-            val k = size.width / w
-            val st = spacing * k
-            val line = Color(0xFFCBD2DD)
-            val o = androidx.compose.ui.geometry.Offset.Zero
-            when (bg) {
-                FfiBackground.LINES -> { var y = st * 2; while (y < size.height) { drawLine(line, o.copy(y = y), androidx.compose.ui.geometry.Offset(size.width, y), 1f); y += st } }
-                FfiBackground.GRID -> {
-                    var x = st; while (x < size.width) { drawLine(line, o.copy(x = x), androidx.compose.ui.geometry.Offset(x, size.height), 1f); x += st }
-                    var y = st; while (y < size.height) { drawLine(line, o.copy(y = y), androidx.compose.ui.geometry.Offset(size.width, y), 1f); y += st }
-                }
-                FfiBackground.DOTS -> { var x = st; while (x < size.width) { var y = st; while (y < size.height) { drawCircle(Color(0xFFAEB4BF), 1.3f, androidx.compose.ui.geometry.Offset(x, y)); y += st }; x += st } }
-                FfiBackground.CORNELL -> {
-                    var y = st * 3; while (y < size.height * 0.78f) { drawLine(line, androidx.compose.ui.geometry.Offset(size.width * 0.28f, y), androidx.compose.ui.geometry.Offset(size.width, y), 1f); y += st }
-                    val red = Color(0x99D71921)
-                    drawLine(red, androidx.compose.ui.geometry.Offset(size.width * 0.28f, st * 2), androidx.compose.ui.geometry.Offset(size.width * 0.28f, size.height * 0.78f), 1.5f)
-                    drawLine(red, androidx.compose.ui.geometry.Offset(0f, size.height * 0.78f), androidx.compose.ui.geometry.Offset(size.width, size.height * 0.78f), 1.5f)
-                }
-                else -> {}
-            }
-        }
+    private fun NewDialog(folder: String, list: List<Entry>, close: () -> Unit) {
+        NewNotebookDialog(folder, LibraryOrg.tree(list.map { it.folder }.filter { it.isNotEmpty() }, extraFolders), tagsOf(list).map { it.first },
+            onMakeFolder = { path -> if (path !in extraFolders) { extraFolders += path; keepFolders() } }, onDismiss = close) { n -> close(); create(n) }
     }
 }
 
