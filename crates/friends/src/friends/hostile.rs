@@ -350,10 +350,10 @@ impl Storm {
                 Word::Device(k.entry([7; 32], "Neu", 5))
             }
             2 | 3 => Word::Off { off: off.into_iter().filter(|d| d.0 != sign_public(&key)).collect(), stay, against: vec![] },
-            4 => Word::Face { name: "Lea".into(), colour: 0, counter: n.min(1 << 48), hints: vec![] },
+            4 => Word::Face { name: "Lea".into(), colour: 0, counter: n.min(1 << 48), hints: vec![], seen: vec![] },
             5 => Word::Key { key: self.hash(), seen: vec![] },
-            6 => Word::Face { name: "x".into(), colour: 0, counter: me.card().counter + 1, hints: vec!["wss://boese.example".into(); 3] },
-            _ => Word::Face { name: "Lea\u{202E}".into(), colour: 0, counter: me.card().counter + 1, hints: vec![] },
+            6 => Word::Face { name: "x".into(), colour: 0, counter: me.card().counter + 1, hints: vec!["wss://boese.example".into(); 3], seen: vec![] },
+            _ => Word::Face { name: "Lea\u{202E}".into(), colour: 0, counter: me.card().counter + 1, hints: vec![], seen: vec![] },
         };
         me.forge(&key, word);
         if let Some(k) = new.filter(|_| self.chance(50)) {

@@ -25,7 +25,9 @@
 //!    The person is asked about devices that would go like this ([`Me::brought`]); without an
 //!    answer they go.
 //! 4. **A removal ends every vault key** but those it names and those that were made knowing of
-//!    it: whoever holds a device can have read the vault. The next vault gets a new key.
+//!    it: whoever holds a device can have read the vault. The next vault gets a new key. Who came by
+//!    a key that ended needs to be named, as in rule 3; and only who can be traced back themselves
+//!    can say of a key that it was made knowing of a removal. Who came by a vault key is always asked about, too.
 //! 5. **Every removal counts**, also one by a device that is off itself. So two devices that take
 //!    each other off are both off, and only who stays by both belongs to the person.
 //! 6. **Conflict.** Removals whose signers take each other off (also in a ring) leave it open who
@@ -37,9 +39,10 @@
 //!    [`OBJECT_DAYS`] days after that was heard of here, and so can those that came by it. Later
 //!    removals from there, and those of anybody else who is off, are refused (and that is said once). Where the person
 //!    decided themselves, by hand on this device or by comparing words, there is no objection.
+//!    A removal that its own signer said was not the person, before it was heard of here, doesn't
+//!    count either, if that signer is on the list.
 //! 8. **Limits never stop the removal of who fills them.** What is too many are new devices, and
-//!    those are refused. One removal is dropped only if another one, by someone it leaves standing,
-//!    takes off all that it does.
+//!    those are refused. A removal is dropped only if the same device says all of it again, with more.
 //!    Taking a device off takes everything it made off too, so that always makes room. Names that
 //!    nobody ever put on the list mean nothing.
 //!
@@ -73,6 +76,8 @@ const MAX_STAY: usize = 32;
 /// Beyond these nothing new is put on the list, and of removals only what matters is kept.
 const FULL: usize = 100;
 const MANY: usize = 24;
+/// So often it is tried whether removals are needless.
+const LOOKS: usize = 16;
 /// What a device remembers of those that are off, for their old messages.
 const MAX_PAST: usize = 256;
 
@@ -180,7 +185,9 @@ pub(crate) enum Word {
     /// `against`: removals that were not the person (they decided so; who hears it knows that the
     /// own devices don't agree, no more).
     Off { off: Vec<DeviceId>, stay: Vec<DeviceId>, against: Vec<StepId> },
-    Face { name: String, colour: u32, counter: u64, hints: Vec<String> },
+    /// `seen`: the removals its maker knew of. A removal begins name and colour anew: whoever knows
+    /// of more of them counts more, whatever the counter says.
+    Face { name: String, colour: u32, counter: u64, hints: Vec<String>, seen: Vec<StepId> },
 }
 
 /// A signed step.
@@ -224,7 +231,7 @@ impl Step {
             }
             Word::Key { seen, .. } => self.root.is_empty() && seen.len() <= MAX_OFF,
             Word::Off { off, stay, against } => self.root.is_empty() && off.len() <= MAX_OFF && stay.len() <= MAX_STAY && against.len() <= MANY && !off.contains(&DeviceId(self.by)),
-            Word::Face { name, counter, hints, .. } => self.root.is_empty() && name.chars().count() <= MAX_NAME && *counter <= MAX_COUNTER && hints.len() <= MAX_HINTS && hints.iter().all(|h| h.len() <= MAX_HINT),
+            Word::Face { name, counter, hints, seen, .. } => self.root.is_empty() && seen.len() <= MAX_OFF && name.chars().count() <= MAX_NAME && *counter <= MAX_COUNTER && hints.len() <= MAX_HINTS && hints.iter().all(|h| h.len() <= MAX_HINT),
         };
         if !ok {
             return Err(Error::Unreadable);
@@ -253,6 +260,13 @@ impl Step {
     fn against(&self) -> &[StepId] {
         if let Word::Off { against, .. } = self.word() { against } else { &[] }
     }
+    fn is_key(&self) -> bool {
+        matches!(self.word(), Word::Key { .. })
+    }
+    /// Whom it names as gone.
+    fn offs(&self) -> &[DeviceId] {
+        if let Word::Off { off, .. } = self.word() { off } else { &[] }
+    }
     fn is_off(&self) -> bool {
         matches!(self.word(), Word::Off { .. })
     }
@@ -266,8 +280,10 @@ struct Net {
     /// Who can be traced back to the first device, and how many steps that takes.
     known: BTreeMap<DeviceId, usize>,
     brought: BTreeMap<DeviceId, Ids>,
-    /// The vault keys, with the removals that each one's maker knew of.
-    keys: BTreeMap<DeviceId, BTreeSet<StepId>>,
+    /// Who put whom on it as a device.
+    devices: BTreeSet<(DeviceId, DeviceId)>,
+    /// Who put which vault key on it, and the removals they knew of each time.
+    keys: BTreeMap<(DeviceId, DeviceId), Vec<BTreeSet<StepId>>>,
 }
 
 impl Net {
@@ -277,9 +293,11 @@ impl Net {
         for s in steps {
             if let Some(d) = s.adds().filter(|d| *d != root && *d != s.by()) {
                 n.brought.entry(s.by()).or_default().insert(d);
-            }
-            if let Word::Key { key, seen } = s.word() {
-                n.keys.entry(DeviceId(*key)).or_default().extend(seen);
+                if let Word::Key { seen, .. } = s.word() {
+                    n.keys.entry((s.by(), d)).or_default().push(seen.iter().copied().collect());
+                } else {
+                    n.devices.insert((s.by(), d));
+                }
             }
         }
         n.known.insert(root, 0);
@@ -297,33 +315,52 @@ impl Net {
     }
 
     /// Who can be traced back to the first device by a chain that holds against all these removals
-    /// (rule 3), and through whom.
-    fn trace(&self, against: &[Removal]) -> BTreeMap<DeviceId, DeviceId> {
-        let Some(root) = self.known.iter().find(|k| *k.1 == 0).map(|k| *k.0) else { return BTreeMap::new() };
+    /// (rule 3), and through whom; and which vault keys end (rule 4).
+    fn trace(&self, against: &[Removal]) -> (BTreeMap<DeviceId, DeviceId>, Ids) {
+        let Some(root) = self.known.iter().find(|k| *k.1 == 0).map(|k| *k.0) else { return Default::default() };
+        let named = |d: &DeviceId| (0..against.len()).filter(|i| against[*i].takes(d)).collect::<BTreeSet<usize>>();
+        // A vault key ends by every removal that its maker didn't know of and that doesn't let it stay.
+        let ends = |seen: &BTreeSet<StepId>, d: &DeviceId| (0..against.len()).filter(|i| against[*i].ends.is_some_and(|id| !seen.contains(&id) && !against[*i].stay.contains(d))).collect::<BTreeSet<usize>>();
         let mut all = BTreeMap::from([(root, root)]);
+        // Which removals take each of them off.
+        let mut hit = BTreeMap::from([(root, named(&root))]);
         let mut next = VecDeque::from([root]);
         while let Some(x) = next.pop_front() {
-            let of: Vec<&Removal> = against.iter().filter(|r| r.takes(&x)).collect();
-            for d in self.brought.get(&x).into_iter().flatten() {
-                if !all.contains_key(d) && of.iter().all(|r| r.names(d)) {
-                    all.insert(*d, x);
+            let of = hit[&x].clone();
+            for d in self.brought.get(&x).into_iter().flatten().filter(|d| **d != root) {
+                let mut new = named(d);
+                let device = self.devices.contains(&(x, *d));
+                if device && !of.iter().all(|i| against[*i].names(d)) {
+                    continue;
+                }
+                if !device {
+                    // (A key goes with who made it, unless it is named.)
+                    new.extend(of.iter().filter(|i| !against[**i].names(d)));
+                    let least = self.keys.get(&(x, *d)).into_iter().flatten().map(|seen| ends(seen, d)).reduce(|a, b| &a & &b);
+                    new.extend(least.into_iter().flatten());
+                }
+                // (Several may have brought it: what one of them knew of is enough.)
+                let both = hit.get(d).map_or(new.clone(), |old| old & &new);
+                if hit.get(d) != Some(&both) {
+                    all.entry(*d).or_insert(x);
+                    hit.insert(*d, both);
                     next.push_back(*d);
                 }
             }
         }
-        all
+        (all, hit.into_iter().filter(|h| !h.1.is_empty()).map(|h| h.0).collect())
     }
     /// Everybody who is off if these removals count.
     fn gone(&self, against: &[Removal]) -> Ids {
-        let on = self.trace(against);
-        self.known.keys().filter(|d| !on.contains_key(d) || against.iter().any(|r| r.takes(d))).copied().collect()
+        let (on, ended) = self.trace(against);
+        self.known.keys().filter(|d| !on.contains_key(d) || ended.contains(d)).copied().collect()
     }
-    /// `keys`: with the vault keys that it ends (rule 4).
+    /// `keys`: it ends vault keys too (rule 4).
     fn removal(&self, s: &Step, keys: bool) -> Option<Removal> {
         let Word::Off { off, stay, .. } = s.word() else { return None };
         let stay: Ids = stay.iter().filter(|d| !off.contains(d)).copied().chain([s.by()]).collect();
-        let ended = self.keys.iter().filter(|(k, seen)| keys && !seen.contains(&s.id()) && !stay.contains(k)).map(|(k, _)| *k);
-        Some(Removal { off: off.iter().copied().chain(ended).collect(), stay })
+        // (Names that nobody put on the list mean nothing.)
+        Some(Removal { off: off.iter().filter(|d| self.known.contains_key(d)).copied().collect(), stay, ends: keys.then(|| s.id()) })
     }
     /// Whom one removal alone takes off.
     fn removed(&self, s: &Step) -> Ids {
@@ -335,6 +372,8 @@ impl Net {
 struct Removal {
     off: Ids,
     stay: Ids,
+    /// It ends vault keys, but for those made knowing of this step.
+    ends: Option<StepId>,
 }
 
 impl Removal {
@@ -374,18 +413,16 @@ struct View {
 fn look(person: PersonId, steps: &[Step], out: &[Barred]) -> Result<View> {
     let net = Net::new(steps);
     let all: Vec<&Step> = steps.iter().filter(|s| s.is_off() && net.known.contains_key(&s.by())).collect();
-    let words: Vec<Removal> = all.iter().filter_map(|s| net.removal(s, false)).collect();
-    let sets: Vec<Ids> = words.iter().map(|r| net.gone(std::slice::from_ref(r))).collect();
-    // One that says all another one says makes that one needless, if it is by someone whom that one
-    // leaves standing. (Else an accomplice could say the same but keep somebody.)
-    let less = |u: usize, s: usize| words[u].stay.contains(&all[s].by()) && words[u].off.is_subset(&words[s].off) && sets[u].is_subset(&sets[s]) && all[u].against().iter().all(|a| all[s].against().contains(a));
-    let within = |u: usize, s: usize| u != s && less(u, s) && (!less(s, u) || all[s].id() < all[u].id());
-    let left: Vec<&Step> = (0..all.len()).filter(|u| !(0..all.len()).any(|s| within(*u, s))).map(|u| all[u]).collect();
+    // What a device says again, with more, makes its earlier word needless. (Only its own: and only
+    // the words count for this, not what follows from them, which changes with what else is known.)
+    let less = |u: &Step, s: &Step| u.by == s.by && u.offs().iter().all(|d| s.offs().contains(d)) && u.against().iter().all(|a| s.against().contains(a));
+    let within = |u: &Step, s: &Step| u.id() != s.id() && less(u, s) && (!less(s, u) || s.id() < u.id());
+    let left: Vec<&Step> = all.iter().filter(|u| !all.iter().any(|s| within(u, s))).copied().collect();
     let mut count: Vec<Removal> = left.iter().filter_map(|s| net.removal(s, true)).collect();
     let off: BTreeMap<StepId, (DeviceId, Ids)> = left.iter().zip(&count).map(|(s, r)| (s.id(), (s.by(), net.gone(std::slice::from_ref(r))))).collect();
     let named: Ids = count.iter().flat_map(|r| &r.off).copied().collect();
-    count.extend(out.iter().map(|b| Removal { off: b.off.clone(), stay: b.stay.clone() }));
-    let (from, gone) = (net.trace(&count), net.gone(&count));
+    count.extend(out.iter().map(|b| Removal { off: b.off.clone(), stay: b.stay.clone(), ends: None }));
+    let (from, gone) = (net.trace(&count).0, net.gone(&count));
     // Conflicts: take away every removal whose signer nobody left takes off; what remains is a ring.
     // (Who is taken off by somebody who is on the list has no say: that settled it.)
     let mut ring: BTreeMap<DeviceId, Ids> = BTreeMap::new();
@@ -405,25 +442,26 @@ fn look(person: PersonId, steps: &[Step], out: &[Barred]) -> Result<View> {
     clash.extend(off.iter().filter(|(id, _)| denied.contains(*id)).flat_map(|(_, (by, o))| o.iter().chain([by])).copied());
 
     let mut devices: BTreeMap<DeviceId, (StepId, &Entry)> = BTreeMap::new();
-    let mut faces: Vec<(bool, u64, &Step)> = vec![];
+    let mut faces: Vec<(bool, (usize, u64, StepId), &Step)> = vec![];
     for s in steps.iter().filter(|s| net.known.contains_key(&s.by())) {
         match s.word() {
             Word::Device(e) if !gone.contains(&e.device.id) => {
                 let new = (s.id(), e);
                 devices.entry(e.device.id).and_modify(|d| if new.0 < d.0 { *d = new }).or_insert(new);
             }
-            Word::Face { counter, .. } => faces.push((!gone.contains(&s.by()), *counter, s)),
+            Word::Face { .. } => faces.push((!gone.contains(&s.by()), face_rank(s, &off, &gone), s)),
             _ => {}
         }
     }
     let mut list: Vec<Device> = devices.into_values().map(|(_, e)| Device { name: clean_name(&e.device.name, MAX_NAME), ..e.device.clone() }).collect();
     list.sort_by_key(|d| (net.known[&d.id], d.added, d.id));
     list.truncate(MAX_DEVICES);
-    let mut recovery: Vec<DeviceId> = net.keys.keys().filter(|k| net.known.contains_key(k) && !gone.contains(k)).copied().collect();
+    let on = |k: &&DeviceId| net.known.contains_key(k) && !gone.contains(k) && list.iter().all(|d| d.id != **k);
+    let mut recovery: Vec<DeviceId> = net.keys.keys().map(|k| &k.1).filter(on).copied().collect::<Ids>().into_iter().collect();
     recovery.sort_by_key(|k| (net.known[k], *k));
     recovery.truncate(MAX_KEYS);
-    let face = faces.into_iter().max_by_key(|(on, n, s)| (*on, *n, s.id())).ok_or(Error::Unreadable)?.2;
-    let Word::Face { name, colour, counter, hints } = face.word() else { unreachable!("a face") };
+    let face = faces.into_iter().max_by_key(|(on, n, _)| (*on, *n)).ok_or(Error::Unreadable)?.2;
+    let Word::Face { name, colour, counter, hints, .. } = face.word() else { unreachable!("a face") };
     let card = Card {
         person,
         name: clean_name(name, MAX_NAME),
@@ -437,12 +475,19 @@ fn look(person: PersonId, steps: &[Step], out: &[Barred]) -> Result<View> {
     Ok(View { card, off, gone, from, odd: !clash.is_empty(), clash, face: face.id() })
 }
 
+/// Which of two names counts: one by who knows of more removals (by devices that are on the list),
+/// then the later one.
+fn face_rank(s: &Step, off: &BTreeMap<StepId, (DeviceId, Ids)>, gone: &Ids) -> (usize, u64, StepId) {
+    let Word::Face { counter, seen, .. } = s.word() else { return (0, 0, s.id()) };
+    (off.iter().filter(|(o, (by, _))| !gone.contains(by) && seen.contains(o)).count(), *counter, s.id())
+}
+
 /// Of a set of steps, what is needed for the same to follow from it, and for others to check it.
 /// `all`: also vault keys, and what others say of name and colour.
 fn needed(v: &View, steps: &[Step], all: bool, me: Option<DeviceId>) -> Vec<Step> {
     let net = Net::new(steps);
     let on = |d: &DeviceId| v.card.device(d).is_some();
-    let count = |s: &Step| if let Word::Face { counter, .. } = s.word() { Some((*counter, s.id())) } else { None };
+    let count = |s: &Step| matches!(s.word(), Word::Face { .. }).then(|| face_rank(s, &v.off, &v.gone));
     let last = |s: &Step| !steps.iter().any(|o| o.by == s.by && count(o) > count(s));
     let keep = |s: &&Step| match s.word() {
         Word::Off { .. } => v.off.contains_key(&s.id()),
@@ -471,17 +516,26 @@ fn needed(v: &View, steps: &[Step], all: bool, me: Option<DeviceId>) -> Vec<Step
         let short = |s: &Step| net.known.get(&s.by()).filter(|n| **n < net.known[&d]).map(|n| (*n, s.id()));
         let adds: Vec<&Step> = steps.iter().filter(|s| s.root.is_empty() && s.adds() == Some(d) && net.known.contains_key(&s.by()) && s.by() != d).collect();
         let first = match v.from.get(&d) {
-            Some(b) => adds.iter().filter(|s| s.by() == *b).min_by_key(|s| s.id()),
+            Some(b) => adds.iter().filter(|s| s.by() == *b && !s.is_key()).min_by_key(|s| s.id()),
             None => adds.iter().filter(|s| short(s).is_some()).min_by_key(|s| short(s)),
         };
-        let others = adds.iter().filter(|s| all && !v.gone.contains(&d) && !v.gone.contains(&s.by()) && !adds.iter().any(|o| o.by == s.by && o.id() < s.id())).take(MAX_DEVICES + MAX_KEYS);
-        let add: Vec<&Step> = first.into_iter().chain(others).copied().collect();
+        // (Every word about a vault key: they know of different removals.)
+        let keys = adds.iter().filter(|s| s.is_key() && v.from.get(&d) == Some(&s.by()));
+        let once = |s: &Step| s.is_key() || !adds.iter().any(|o| o.by == s.by && !o.is_key() && o.id() < s.id());
+        let others = adds.iter().filter(|s| all && !v.gone.contains(&d) && !v.gone.contains(&s.by()) && once(s)).take(MAX_DEVICES + MAX_KEYS);
+        let add: Vec<&Step> = first.into_iter().chain(keys).chain(others).copied().collect();
         next.extend(add.iter().map(|s| s.by()));
         kept.extend(add);
     }
     let kept: BTreeSet<StepId> = kept.iter().map(|s| s.id()).collect();
     let mut seen = BTreeSet::new();
     steps.iter().filter(|s| kept.contains(&s.id()) && seen.insert(s.id())).cloned().collect()
+}
+
+/// What can be read again: one first device, everybody in it traced back to that, nothing twice.
+fn whole(steps: &[Step], net: &Net) -> bool {
+    let mut ids = BTreeSet::new();
+    steps.len() <= MAX_STEPS && steps.iter().filter(|s| !s.root.is_empty()).count() == 1 && steps.iter().all(|s| ids.insert(s.id()) && net.known.contains_key(&s.by()))
 }
 
 /// A person's steps.
@@ -503,7 +557,7 @@ impl Cards {
         let person = cards.person;
         let steps = cards.steps.into_iter().map(|s| s.open(&person)).collect::<Result<Vec<Step>>>()?;
         let net = Net::new(&steps);
-        if steps.iter().filter(|s| !s.root.is_empty()).count() != 1 || steps.iter().any(|s| !net.known.contains_key(&s.by())) {
+        if !whole(&steps, &net) {
             return Err(Error::Forged);
         }
         Cards { person, steps, now: None }.looked(&[])
@@ -567,6 +621,9 @@ pub(crate) struct Trust {
     since: BTreeMap<DeviceId, Millis>,
     /// Removals that don't count here: too late, or not the person.
     refused: BTreeSet<StepId>,
+    /// Those of them that came too late, by somebody who was off: they count if that one belongs to
+    /// the person after all.
+    late: BTreeSet<StepId>,
     /// Whose steps were refused: said once each.
     told: Ids,
     /// Of the own list: this device. How it came onto it stays known, also when it is off.
@@ -587,7 +644,7 @@ pub(crate) enum Heard {
 impl Trust {
     /// Someone's cards that count as they are: after comparing words, or for the first time.
     pub(crate) fn new(cards: Cards) -> Trust {
-        let mut t = Trust { cards, out: vec![], since: BTreeMap::new(), refused: BTreeSet::new(), told: Ids::new(), me: None };
+        let mut t = Trust { cards, out: vec![], since: BTreeMap::new(), refused: BTreeSet::new(), late: BTreeSet::new(), told: Ids::new(), me: None };
         let _ = t.sum(0);
         // What the person said was not them never counts from here on.
         let not_them = t.cards.steps.iter().filter(|s| t.view().off.contains_key(&s.id()) && !t.view().gone.contains(&s.by()));
@@ -616,11 +673,18 @@ impl Trust {
         if v.off.len() > MANY {
             self.thin(&v)?;
         }
+        if !whole(&self.cards.steps, &Net::new(&self.cards.steps)) {
+            return Err(Error::Forged); // or it could never be opened again
+        }
         let v = look(self.cards.person, &self.cards.steps, &self.out)?;
         self.since.retain(|d, _| v.card.device(d).is_none());
         let was = self.cards.now.as_ref().map(|v| &v.card.devices[..]).unwrap_or_default();
+        // (Also who isn't known any more, because they were there only through somebody who is off.)
+        for d in was.iter().map(|d| d.id).filter(|d| v.card.device(d).is_none()) {
+            self.since.entry(d).or_insert(now);
+        }
         for d in &v.gone {
-            self.since.entry(*d).or_insert(if was.iter().any(|x| x.id == *d) { now } else { 0 });
+            self.since.entry(*d).or_insert(0);
         }
         while self.since.len() > MAX_PAST {
             let Some(old) = self.since.iter().min_by_key(|(d, t)| (!v.gone.contains(d), **t)).map(|(d, _)| *d) else { break };
@@ -638,16 +702,29 @@ impl Trust {
         let theirs = |id: &StepId| v.off.get(id).is_some_and(|(by, o)| v.off.values().any(|(x, s)| !v.gone.contains(x) && s.contains(by) && o.is_subset(s)));
         self.cards.steps.retain(|s| !theirs(&s.id()));
         let mut order: Vec<&StepId> = v.off.keys().collect();
-        order.sort_by_key(|id| !v.gone.contains(&v.off[*id].0)); // of those that are off first
-        for id in order {
-            if self.cards.steps.iter().filter(|s| s.is_off()).count() <= MANY {
-                break;
+        // Of those that are off first, and of them those by who made the most.
+        let made = |by: &DeviceId| v.off.values().filter(|o| o.0 == *by).count();
+        let net = Net::new(&self.cards.steps);
+        order.sort_by_key(|id| {
+            let by = &v.off[*id].0;
+            (!v.gone.contains(by), std::cmp::Reverse((made(by), net.known.get(by).copied())), **id)
+        });
+        // Many at once, then fewer. Not for ever: somebody may have made so many to keep us busy.
+        let (mut some, mut looks) = (order.len(), 0);
+        while some > 0 && looks < LOOKS {
+            for ids in order.chunks(some) {
+                let ids: Vec<&&StepId> = ids.iter().filter(|id| self.cards.has(id)).collect();
+                if ids.is_empty() || looks >= LOOKS || self.cards.steps.iter().filter(|s| s.is_off()).count() <= MANY {
+                    continue;
+                }
+                looks += 1;
+                let less: Vec<Step> = self.cards.steps.iter().filter(|s| !ids.iter().any(|i| ***i == s.id())).cloned().collect();
+                let l = look(self.cards.person, &less, &self.out)?;
+                if (&l.gone, l.odd, &l.card.recovery) == (&v.gone, v.odd, &v.card.recovery) {
+                    self.cards.steps = less;
+                }
             }
-            let less: Vec<Step> = self.cards.steps.iter().filter(|s| s.id() != *id).cloned().collect();
-            let l = look(self.cards.person, &less, &self.out)?;
-            if (&l.gone, l.odd, &l.card.recovery) == (&v.gone, v.odd, &v.card.recovery) {
-                self.cards.steps = less;
-            }
+            some /= 2;
         }
         Ok(())
     }
@@ -729,7 +806,8 @@ impl Trust {
         if newer.person != self.cards.person || newer.root() != self.cards.root() {
             return Err(Error::Forged);
         }
-        let new: Vec<&Step> = newer.steps.iter().filter(|s| !self.cards.has(&s.id()) && !self.refused.contains(&s.id())).collect();
+        // (The first step is the same one, or it is not this person's list.)
+        let new: Vec<&Step> = newer.steps.iter().filter(|s| s.root.is_empty() && !self.cards.has(&s.id()) && (!self.refused.contains(&s.id()) || self.late.contains(&s.id()))).collect();
         let before = self.cards.clone();
         let mut refused = false;
         // Who is on the list and who is off before the new removals, but with everybody new.
@@ -754,14 +832,29 @@ impl Trust {
             }
         }
         for s in new.iter().filter(|s| s.is_off()) {
+            if self.late.contains(&s.id()) {
+                if was.gone.contains(&s.by()) && !all {
+                    continue;
+                }
+                self.late.remove(&s.id());
+                self.refused.remove(&s.id());
+            }
+            // Taken back already by who made it, who is on the list.
+            if !all && !was.gone.contains(&s.by()) && before.steps.iter().any(|o| o.by == s.by && o.against().contains(&s.id())) {
+                if self.refused.len() < MAX_PAST {
+                    self.refused.insert(s.id());
+                }
+                continue;
+            }
             if was.gone.contains(&s.by()) && !all {
                 let known = |d: &DeviceId| was.gone.contains(d) || was.card.gone.contains(d);
-                if net.removed(s).iter().all(known) && net.removal(s, false).is_some_and(|r| r.off.iter().all(known)) {
-                    continue; // it says nothing new
-                }
                 if !in_time.contains(&s.by()) {
+                    if net.removed(s).iter().all(known) && s.offs().iter().all(known) && net.removal(s, true).is_some_and(|r| net.gone(&[r]).iter().all(known)) {
+                        continue; // it says nothing new
+                    }
                     if self.refused.len() < MAX_PAST {
                         self.refused.insert(s.id());
+                        self.late.insert(s.id());
                     }
                     refused |= self.told.len() < MANY && self.told.insert(s.by());
                     continue;
@@ -783,8 +876,8 @@ impl Trust {
             who.truncate(2 * MAX_DEVICES);
             return Ok(Heard::Doubt(who));
         }
-        let mut same = before.steps.len() == self.cards.steps.len() && before.steps.iter().all(|s| self.cards.has(&s.id()));
-        same &= old.card == v.card && old.odd == v.odd;
+        // (What changes nothing for anybody is only remembered.)
+        let same = old.card == v.card && old.odd == v.odd && old.clash == v.clash && before.mark() == self.cards.mark();
         Ok(match (same, refused) {
             (false, _) => Heard::Changed,
             (_, true) => Heard::Refused,
@@ -824,6 +917,8 @@ impl Trust {
         // What one of us let count counts.
         t.refused.extend(&o.refused);
         t.refused.retain(|r| !self.cards.has(r) && !o.cards.has(r));
+        t.late.extend(&o.late);
+        t.late.retain(|r| t.refused.contains(r) && (o.late.contains(r) || !o.refused.contains(r)) && (self.late.contains(r) || !self.refused.contains(r)));
         t.distrust(&o.out);
         for (d, at) in &o.since {
             let x = t.since.entry(*d).or_insert(*at);
@@ -875,7 +970,7 @@ impl Me {
     pub(crate) fn create(name: &str, colour: u32, device: Entry, keys: &DeviceKeys, rng: &mut dyn Random) -> Me {
         let secret = Secret::new(rng);
         let person = PersonId(sign_public(&secret));
-        let face = Word::Face { name: clean_name(name, MAX_NAME), colour, counter: 1, hints: vec![] };
+        let face = Word::Face { name: clean_name(name, MAX_NAME), colour, counter: 1, hints: vec![], seen: vec![] };
         let steps = vec![Step::make(&person, Word::Device(device), &keys.sign, Some(&secret)), Step::make(&person, face, &keys.sign, None)];
         let cards = Cards { person, steps, now: None }.looked(&[]).expect("complete");
         Me { secret, list: Trust::new(cards) }
@@ -930,7 +1025,7 @@ impl Me {
             return Err(Error::TooMany);
         }
         let name = clean_name(&c.name, MAX_NAME);
-        self.sign(by, vec![Word::Face { name, colour: c.colour, counter: c.counter + 1, hints: c.hints }])
+        self.sign(by, vec![Word::Face { name, colour: c.colour, counter: c.counter + 1, hints: c.hints, seen: self.seen() }])
     }
 
     pub(crate) fn add(&mut self, by: &Secret, device: Entry) -> Result<()> {
@@ -949,8 +1044,11 @@ impl Me {
         if self.card().recovery.len() >= MAX_KEYS {
             return Err(Error::TooMany);
         }
-        let seen = self.list.view().off.keys().copied().take(MAX_OFF).collect();
-        self.sign(by, vec![Word::Key { key, seen }])
+        self.sign(by, vec![Word::Key { key, seen: self.seen() }])
+    }
+    /// The removals known here.
+    fn seen(&self) -> Vec<StepId> {
+        self.list.view().off.keys().copied().take(MAX_OFF).collect()
     }
 
     /// Devices that go with `d` unless the person says that they have them: those that came onto
@@ -964,8 +1062,9 @@ impl Me {
         let mut sure = Ids::new();
         let mut next = vec![*me, root];
         while let Some(x) = next.pop() {
+            // (Whoever has the device can have read the vault: its key makes nobody sure.)
             if !off.contains(&x) && sure.insert(x) {
-                next.extend(net.brought.get(&x).into_iter().flatten());
+                next.extend(net.devices.iter().filter(|e| e.0 == x).map(|e| e.1));
                 let kept = self.cards().steps.iter().filter(|s| s.by() == x && v.off.contains_key(&s.id()));
                 next.extend(kept.filter_map(|s| net.removal(s, false)).flat_map(|r| r.stay));
             }
@@ -989,7 +1088,9 @@ impl Me {
         let net = Net::new(&self.cards().steps);
         // Everybody else who is known, the ones that matter most in front (those who brought who
         // stays): if there are more than fit, the rest goes with whoever brought them.
-        let mut off: Vec<DeviceId> = net.known.keys().filter(|d| !stay.contains(d) && !net.keys.contains_key(d)).copied().collect();
+        // (Vault keys end anyway. One that somebody calls a device too is named.)
+        let devices: Ids = net.devices.iter().map(|e| e.1).chain([self.cards().root()]).collect();
+        let mut off: Vec<DeviceId> = net.known.keys().filter(|d| !stay.contains(d) && devices.contains(d)).copied().collect();
         let (mut above, mut next) = (Ids::new(), stay.iter().copied().collect::<Vec<_>>());
         while let Some(d) = next.pop() {
             next.extend(net.brought.iter().filter(|(b, c)| c.contains(&d) && !above.contains(*b)).map(|x| *x.0).collect::<Vec<_>>());
@@ -997,21 +1098,19 @@ impl Me {
         }
         off.sort_by_key(|d| (first != Some(*d), !above.contains(d), net.known[d], *d));
         off.truncate(MAX_OFF);
-        let mut words = vec![Word::Off { off, stay: stay.iter().filter(|d| **d != me).copied().collect(), against }];
-        // Name and colour, if whoever said them last is off now: as one of those that stay said
-        // them, else as they are.
+        let off = Step::make(&self.cards().person, Word::Off { off, stay: stay.iter().filter(|d| **d != me).copied().collect(), against }, by, None);
+        // Name and colour begin anew with it: as whoever said them last said them, or if that one is
+        // off now, as one of those that stay did, else as they are.
         let v = self.list.view();
-        let face = |id: DeviceId| self.cards().steps.iter().filter(move |s| s.by() == id).filter_map(|s| if let Word::Face { counter, .. } = s.word() { Some((*counter, s.id(), s.word().clone())) } else { None });
-        let last = self.cards().steps.iter().find(|s| s.id() == v.face).expect("there is one");
-        if !stay.contains(&last.by()) {
-            let ours = stay.iter().flat_map(|d| face(*d)).max_by_key(|f| (f.0, f.1));
-            let n = ours.as_ref().map_or(0, |f| f.0);
-            let mut word = ours.map_or(last.word().clone(), |f| f.2);
-            if let Word::Face { counter, .. } = &mut word {
-                *counter = n + 1;
-            }
-            words.push(word);
+        let faces = || self.cards().steps.iter().filter(|s| matches!(s.word(), Word::Face { .. }));
+        let last = faces().find(|s| s.id() == v.face).filter(|s| stay.contains(&s.by()));
+        let last = last.or_else(|| faces().filter(|s| stay.contains(&s.by())).max_by_key(|s| face_rank(s, &v.off, &v.gone))).or_else(|| faces().find(|s| s.id() == v.face)).expect("there is one");
+        let mut face = last.word().clone();
+        if let Word::Face { counter, seen, .. } = &mut face {
+            *counter = 1;
+            *seen = self.seen().into_iter().take(MAX_OFF - 1).chain([off.id()]).collect();
         }
+        let words = vec![off.word().clone(), face];
         self.sign(by, words)
     }
 
@@ -1027,7 +1126,7 @@ impl Me {
     /// that this one may not know.
     pub(crate) fn settle(&mut self, by: &Secret, mine: &[DeviceId], said: &[Cards]) -> Result<()> {
         let mut m = self.clone();
-        for s in said.iter().filter(|c| c.root() == self.cards().root()).flat_map(|c| &c.steps).filter(|s| !s.is_off()) {
+        for s in said.iter().filter(|c| c.root() == self.cards().root()).flat_map(|c| &c.steps).filter(|s| !s.is_off() && s.root.is_empty()) {
             if !m.cards().has(&s.id()) {
                 m.list.cards.steps.push(s.clone());
             }
@@ -1039,7 +1138,7 @@ impl Me {
         }
         let net = Net::new(&m.cards().steps);
         // Every removal that takes one of them off, or that breaks the shortest chain to one.
-        let (from, mut chain) = (net.trace(&[]), BTreeSet::new());
+        let (from, mut chain) = (net.trace(&[]).0, BTreeSet::new());
         for d in &stay {
             let mut d = *d;
             while let Some(x) = from.get(&d).filter(|x| **x != d) {
@@ -1054,6 +1153,7 @@ impl Me {
         let wrong: Vec<StepId> = wrong.into_iter().map(Step::id).collect();
         m.list.cards.steps.retain(|s| !wrong.contains(&s.id()));
         m.list.refused.extend(&wrong);
+        m.list.late.retain(|r| !wrong.contains(r));
         m.list.out.clear();
         m.list.since.clear();
         // (Not `sum`: whoever isn't one of these has to be known until they are off.)
@@ -1087,6 +1187,29 @@ impl Me {
             Err(_) => self.list.cards = before,
         }
     }
+    /// K brings K2, K2 says that K knew of the removals, K brings a device.
+    pub(crate) fn come_back(&mut self, k: &Secret, told: &Cards, e: &Entry, rng: &mut dyn Random) {
+        let p = self.cards().person;
+        let mut steps = self.cards().steps.clone();
+        steps.retain(|s| !s.is_off());
+        steps.extend(told.steps.iter().filter(|s| !self.cards().has(&s.id())).cloned());
+        let r: Vec<StepId> = steps.iter().filter(|s| s.is_off()).map(Step::id).collect();
+        let k2 = Secret::new(rng);
+        steps.push(Step::make(&p, Word::Key { key: sign_public(&k2), seen: r.clone() }, k, None));
+        steps.push(Step::make(&p, Word::Key { key: sign_public(k), seen: r }, &k2, None));
+        if !steps.iter().any(|s| s.adds() == Some(e.device.id)) {
+            steps.push(Step::make(&p, Word::Device(e.clone()), k, None));
+        }
+        self.list = Trust::new(Cards::meet(dec(&enc(&Cards { person: p, steps, now: None })).unwrap()).unwrap());
+    }
+    /// the first device with a second entry in place of the first.
+    pub(crate) fn second_root(&mut self, by: &Secret, e: &Entry) {
+        let p = self.cards().person;
+        let mut steps = self.cards().steps.clone();
+        steps.retain(|s| s.root.is_empty());
+        steps.push(Step::make(&p, Word::Device(e.clone()), by, Some(&self.secret)));
+        self.list = Trust::new(Cards { person: p, steps, now: None }.looked(&[]).unwrap());
+    }
     pub(crate) fn known(&self) -> Vec<DeviceId> {
         Net::new(&self.cards().steps).known.into_keys().collect()
     }
@@ -1094,6 +1217,7 @@ impl Me {
 
 #[cfg(test)]
 mod tests {
+    mod third;
     use super::*;
     use crate::testing::SeededRandom;
 
@@ -1390,7 +1514,7 @@ mod tests {
         assert_eq!(friend.clone().learn(&other.cards(), T).unwrap_err().to_string(), Error::Forged.to_string());
         // Another first device with the same person key: not the one that is known.
         let mut twin = other.me.clone();
-        let steps = vec![Step::make(&good.person, Word::Device(other.keys.entry([3; 32], "x", 1)), &other.keys.sign, Some(&tablet.me.secret)), Step::make(&good.person, Word::Face { name: "x".into(), colour: 0, counter: 9, hints: vec![] }, &other.keys.sign, None)];
+        let steps = vec![Step::make(&good.person, Word::Device(other.keys.entry([3; 32], "x", 1)), &other.keys.sign, Some(&tablet.me.secret)), Step::make(&good.person, Word::Face { name: "x".into(), colour: 0, counter: 9, hints: vec![], seen: vec![] }, &other.keys.sign, None)];
         twin.list.cards = Cards::meet(Cards { person: good.person, steps, now: None }).unwrap();
         assert!(friend.clone().learn(twin.cards(), T).is_err());
         // The phone's list has the same devices as the real one: that is no objection.
@@ -1427,7 +1551,7 @@ mod tests {
         let mut tablet = Dev::first(&mut rng);
         let mut phone = tablet.add(2, &mut rng);
         let mut friend = trust(&tablet);
-        phone.me.forge(&phone.keys.sign, Word::Face { name: "x".into(), colour: 0, counter: MAX_COUNTER, hints: vec![] });
+        phone.me.forge(&phone.keys.sign, Word::Face { name: "x".into(), colour: 0, counter: MAX_COUNTER, hints: vec![], seen: vec![] });
         friend.learn(&phone.cards(), T).unwrap();
         assert!(phone.me.face(&phone.keys.sign, |_| ()).is_err(), "nothing beyond the end");
         // The finder fills the list and all the room there is.
@@ -1487,14 +1611,22 @@ mod tests {
                 0..=2 => {
                     let k = DeviceKeys::new(rng);
                     self.keys.push(k.sign.clone());
-                    Word::Device(k.entry([9; 32], "Fund", rng.below(9)))
+                    let old: Vec<Entry> = m.cards().steps.iter().filter_map(|s| if let Word::Device(e) = s.word() { Some(e.clone()) } else { None }).collect();
+                    if below(rng, 4) == 0 {
+                        Word::Device(old[below(rng, old.len())].clone()) // somebody else's entry, copied
+                    } else {
+                        Word::Device(k.entry([9; 32], "Fund", rng.below(9)))
+                    }
                 }
                 3 => {
-                    let k = Secret::new(rng);
+                    let mut k = Secret::new(rng);
+                    if below(rng, 2) == 0 {
+                        k = self.keys[below(rng, self.keys.len())].clone();
+                    }
                     self.keys.push(k.clone());
                     Word::Key { key: sign_public(&k), seen: removals }
                 }
-                4 => Word::Face { name: "Böse".into(), colour: 0, counter: rng.below(MAX_COUNTER), hints: vec!["wss://boese.example".into()] },
+                4 => Word::Face { name: "Böse".into(), colour: 0, counter: rng.below(MAX_COUNTER), hints: vec!["wss://boese.example".into()], seen: removals },
                 _ => Word::Off { off: some(rng).into_iter().filter(|d| d.0 != sign_public(&by)).collect(), stay: some(rng), against: if below(rng, 3) == 0 { removals } else { vec![] } },
             };
             // (Known in this version of the list, else nobody reads it.)
@@ -1576,8 +1708,12 @@ mod tests {
                 _ => {
                     let o = &mut own[rng.below(3) as usize];
                     let k = Secret::new(&mut rng);
-                    if o.me.add_key(&o.keys.sign, sign_public(&k)).is_ok() && told {
-                        vaults.push(sign_public(&k));
+                    if o.me.add_key(&o.keys.sign, sign_public(&k)).is_ok() {
+                        if told {
+                            vaults.push(sign_public(&k));
+                        } else {
+                            f.keys.push(k); // it has read that vault
+                        }
                     }
                 }
             }
