@@ -97,6 +97,20 @@ impl Drop for Harness {
     }
 }
 
+/// No test talks to the n0te-sync of the person at this PC. Windows' pipe is the user's, not a
+/// folder's (`XDG_RUNTIME_DIR` moves nothing there): a library of the tests' own names another.
+fn own_service() {
+    #[cfg(windows)]
+    {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| {
+            let lib = std::env::temp_dir().join(format!("n0te-noservice-{}", std::process::id()));
+            // SAFETY: Windows' environment is safe to change while other threads read it.
+            unsafe { std::env::set_var("N0TE_LIBRARY", lib) };
+        });
+    }
+}
+
 pub fn load_fonts() {
     let mut fs = iced_test::renderer::graphics::text::font_system().write().expect("font system");
     for f in theme::FONT_DATA {
@@ -107,6 +121,7 @@ pub fn load_fonts() {
 impl Harness {
     /// `backend`: "tiny-skia" or "wgpu". Returns None if that backend is unavailable.
     pub fn new(app: App, backend: &str, size: Size, scale: f32) -> Option<Self> {
+        own_service();
         load_fonts();
         let renderer = executor::block_on(<Renderer as core::renderer::Headless>::new(theme::SANS, core::Pixels(16.0), Some(backend)))?;
         let mut h = Harness {
@@ -133,6 +148,7 @@ impl Harness {
     pub fn new_gpu(app: App, size: Size, scale: f32, msaa: bool) -> Option<Self> {
         use iced_test::renderer::graphics::{Antialiasing, Shell};
         use iced_test::renderer::wgpu as iw;
+        own_service();
         load_fonts();
         let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor { backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY), flags: wgpu::InstanceFlags::empty(), ..wgpu::InstanceDescriptor::default() });
         let adapter = executor::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions { power_preference: wgpu::PowerPreference::HighPerformance, force_fallback_adapter: false, compatible_surface: None })).ok()?;
