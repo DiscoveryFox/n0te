@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, AtomicU16, AtomicU64, AtomicUsize, Ordering::SeqCst};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::{SinkExt, StreamExt};
@@ -286,8 +286,13 @@ impl FakeRelay {
                 }
                 if how.floods {
                     let e = json!({"id": "0".repeat(64), "kind": 1059, "created_at": 5, "tags": [["p", v[2]["#p"][0]]], "content": "A".repeat(40_000)});
+                    // (A flood, with a breath in between: it shares the machine with the good
+                    // relays, who have only a second here to answer.)
                     loop {
-                        ws.send(text(json!(["EVENT", sub, e]))).await.ok()?;
+                        for _ in 0..20 {
+                            ws.send(text(json!(["EVENT", sub, e]))).await.ok()?;
+                        }
+                        tokio::time::sleep(Duration::from_millis(1)).await;
                     }
                 }
                 ws.send(text(json!(["EOSE", sub]))).await.ok()?;
@@ -295,8 +300,11 @@ impl FakeRelay {
                     return None;
                 }
                 while how.chatters && sub.starts_with('l') {
-                    ws.send(text(json!(["NOTICE", "Hallo?"]))).await.ok()?;
-                    ws.send(text(json!(["EVENT", "x", {}]))).await.ok()?;
+                    for _ in 0..100 {
+                        ws.send(text(json!(["NOTICE", "Hallo?"]))).await.ok()?;
+                        ws.send(text(json!(["EVENT", "x", {}]))).await.ok()?;
+                    }
+                    tokio::time::sleep(Duration::from_millis(1)).await;
                 }
             }
             "CLOSE" => self.see().lines.retain(|l| !(l.0 == n && v[1] == l.1)),
@@ -519,9 +527,34 @@ fn keep_apart() {
     n0te_platform::paths::keep_apart(&std::env::temp_dir().join(format!("n0te-friends-tests-{}", std::process::id())));
 }
 
+/// The good relays have a second to answer here, in life they have twenty. So that they manage
+/// on a small machine too, not more tests run at once than it can take: one for two cores.
+/// (A seat belongs to the test's thread: some tests have two towns.)
+struct Seat;
+static TAKEN: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+impl Seat {
+    fn take() -> Seat {
+        let seats = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1));
+        let mut taken = TAKEN.0.lock().unwrap();
+        while *taken >= seats {
+            taken = TAKEN.1.wait(taken).unwrap();
+        }
+        *taken += 1;
+        Seat
+    }
+}
+impl Drop for Seat {
+    fn drop(&mut self) {
+        *TAKEN.0.lock().unwrap() -= 1;
+        TAKEN.1.notify_one();
+    }
+}
+thread_local!(static SEAT: Seat = Seat::take());
+
 impl Town {
     pub fn new(name: &str, relays: usize) -> Town {
         keep_apart();
+        SEAT.with(|_| ());
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
         let root = std::env::temp_dir().join(format!("n0te-net-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

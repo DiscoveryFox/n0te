@@ -626,6 +626,12 @@ impl Driver {
                 self.wires(found, now);
             }
             Note::Heard(found) => self.wires(found, now),
+            // It begins with the letters again, and then the line, if it is still wanted.
+            Note::Lost(relay) => {
+                if let Some(l) = self.line.get_mut(&relay) {
+                    l.clear();
+                }
+            }
             Note::Changed { line } => {
                 // Back after a while: what came in between lies at other relays too.
                 if line && self.round.is_none() && now / 1000 > self.state.last_round + 600 {
@@ -797,10 +803,15 @@ impl Driver {
         self.own_part(&mut events, now);
         // (Empty while there is nobody, or everything is switched off.)
         let boxes = if self.network.online && f.settings().relays { f.mailboxes(now) } else { vec![] };
-        self.look(&f, &boxes, now);
+        if self.renew {
+            self.pool.renew();
+        }
+        // Letters before the line: a relay that hangs up on everybody who wants to stay on the
+        // line would take them down with it, every time.
         if self.network.online {
             self.send(&mut f, now);
         }
+        self.look(&f, &boxes, now);
         let mut more = f.events();
         self.own_part(&mut more, now);
         events.append(&mut more);
@@ -958,9 +969,6 @@ impl Driver {
         }
 
         let want = if awake { plan::line(&boxes, &self.line, &up, &|r| health.get(r).is_some_and(Health::steady)) } else { BTreeMap::new() };
-        if self.renew {
-            self.pool.renew();
-        }
         for r in self.line.keys().filter(|r| !want.contains_key(*r)).cloned().collect::<Vec<_>>() {
             self.give(f, &r, Work::Line(vec![]));
         }

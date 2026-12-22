@@ -257,7 +257,9 @@ class NotebookActivity : ComponentActivity() {
     private var laptopFollows by mutableStateOf(false)
 
 
-    private val themeId = Ui.theme.id
+    private var themeId = Ui.theme.id
+    /** The notebook's folder, for its own design. */
+    private var designFolder: String? = null
 
     /** Something is on the ink clipboard (shows "Einfügen"). */
     private var canPaste by mutableStateOf(N0te.clip != null)
@@ -489,6 +491,10 @@ class NotebookActivity : ComponentActivity() {
         val createdAt = android.os.SystemClock.uptimeMillis()
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        // A folder's own design (and the night's) from the first frame.
+        designFolder = if (Settings.folderDesigns) intent.getStringExtra(EXTRA_ID)?.let { runCatching { N0te.library.loadNotebook(it).use { nb -> nb.folder() } }.getOrNull() } else null
+        Looks.follow(designFolder, this)
+        themeId = Ui.theme.id
         Themes.applyWindow(this)
         WindowInsetsControllerCompat(window, window.decorView).apply {
             hide(WindowInsetsCompat.Type.navigationBars())
@@ -647,6 +653,7 @@ class NotebookActivity : ComponentActivity() {
         BarTimer.say = { act.flash(it) }
         // The laptop's "Auf dem Tablet daneben öffnen": that page beside the active pane.
         SyncHub.openBesideHere = { nb, sheet -> openBeside(act, nb, sheet); act.flash("Der Laptop zeigt hier eine Seite daneben"); true }
+        Looks.follow(designFolder, this)
         if (Ui.theme.id != themeId) { recreate(); return }
         canPaste = N0te.clip != null
         if (settingsOpen) {
@@ -1854,8 +1861,8 @@ class NotebookActivity : ComponentActivity() {
                     MenuIcons(listOf(
                         Triple(Glyph.STAR, "Lesezeichen") { done(); webEditing = null; webList = "bookmarks" },
                         Triple(Glyph.LIST, "Verlauf") { done(); webEditing = null; webListQuery = ""; webList = "history" },
-                        Triple(Glyph.SEARCH, "Suchen") { done(); if (webFind == null) webFind = "" },
-                        Triple(Glyph.SHARE, "Teilen") { done(); shareWeb(w) },
+                        Triple(Glyph.SEARCH, Ui.word("search", "Suchen")) { done(); if (webFind == null) webFind = "" },
+                        Triple(Glyph.SHARE, Ui.word("share", "Teilen")) { done(); shareWeb(w) },
                     ))
                     MenuLine()
                     // Zoom: − 100 % + (the text of pages from this host).
@@ -1881,7 +1888,7 @@ class NotebookActivity : ComponentActivity() {
                     }
                     MenuLine()
                     MenuRow(Glyph.PAGE, "Diese Seite", trailing = { MenuMore() }) { webMorePage = "page" }
-                    MenuRow(Glyph.SETTINGS, "Einstellungen") {
+                    MenuRow(Glyph.SETTINGS, Ui.word("settings", "Einstellungen")) {
                         done()
                         startActivity(Intent(this@NotebookActivity, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_SECTION, "browser"))
                     }
@@ -1990,10 +1997,10 @@ class NotebookActivity : ComponentActivity() {
     }
 
     /** The web bar's controls coming back / sliding away while the address field grows over the bar. */
-    private fun webBarIn() = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180, delayMillis = 60)) +
-        androidx.compose.animation.expandHorizontally(androidx.compose.animation.core.tween(240))
-    private fun webBarOut() = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120)) +
-        androidx.compose.animation.shrinkHorizontally(androidx.compose.animation.core.tween(240))
+    private fun webBarIn() = androidx.compose.animation.fadeIn(Move.spec(180, delay = 60)) +
+        androidx.compose.animation.expandHorizontally(Move.spec(240))
+    private fun webBarOut() = androidx.compose.animation.fadeOut(Move.spec(120)) +
+        androidx.compose.animation.shrinkHorizontally(Move.spec(240))
 
     /** A thin line between menu parts. */
     @Composable
@@ -2190,8 +2197,8 @@ class NotebookActivity : ComponentActivity() {
                 androidx.compose.runtime.key(w) {
                     val slide = remember { androidx.compose.animation.core.Animatable(0f) }
                     androidx.compose.runtime.LaunchedEffect(w.closing) {
-                        if (w.closing) { slide.animateTo(0f, androidx.compose.animation.core.tween(240, easing = androidx.compose.animation.core.FastOutLinearInEasing)); dropWeb() }
-                        else slide.animateTo(1f, androidx.compose.animation.core.tween(360, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+                        if (w.closing) { slide.animateTo(0f, Move.spec(240, easing = androidx.compose.animation.core.FastOutLinearInEasing)); dropWeb() }
+                        else slide.animateTo(1f, Move.spec(360))
                     }
                     val r = webRect
                     if (!r.isEmpty) {
@@ -4139,7 +4146,7 @@ class NotebookActivity : ComponentActivity() {
                     menu = "page"
                 }
                 "new" -> { menu = null; model?.addSheetAfter(p.node, newSpec()) { view.showPage(it) } }
-                "mark" -> { model?.setMarked(p.node, p.node !in marks); flash(if (p.node in marks) "Nicht mehr gemerkt" else "Seite gemerkt"); menu = null }
+                "mark" -> { model?.setMarked(p.node, p.node !in marks); if (p.node !in marks) Sounds.play("saved"); flash(if (p.node in marks) "Nicht mehr gemerkt" else Ui.look.wordsDe["saved"] ?: "Seite gemerkt"); menu = null }
                 "turn" -> { menu = null; turnPages(listOf(p.node), 1) }
             }
         }
@@ -4415,7 +4422,7 @@ class NotebookActivity : ComponentActivity() {
                     Text("Gelesen von: ${f.engine}", color = Ui.Muted, fontSize = 11.sp)
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                         DialogPill("Schließen") { latexFound = null }
-                        DialogPill("Kopieren") {
+                        DialogPill(Ui.word("copy", "Kopieren")) {
                             (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager).setPrimaryClip(android.content.ClipData.newPlainText("LaTeX", latexText.trim()))
                             flash("LaTeX kopiert")
                         }
@@ -4630,7 +4637,7 @@ class NotebookActivity : ComponentActivity() {
                         Modifier.align(Alignment.BottomCenter).padding(bottom = 132.dp).bar(16f).padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(label, color = Ui.Chalk, fontSize = 14.sp, fontFamily = Type.Sans)
+                        Text(label, color = Ui.Chalk, fontSize = 14.sp, fontFamily = Type.of(Ui.look.fontBody))
                         Spacer(Modifier.width(14.dp))
                         Btn("Rückgängig", BtnKind.PRIMARY) {
                             undoLabel = null
@@ -4642,7 +4649,7 @@ class NotebookActivity : ComponentActivity() {
                     Modifier.align(Alignment.BottomCenter).padding(bottom = 132.dp).bar(16f).padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Ausschnitt in der Zwischenablage", color = Ui.Chalk, fontSize = 14.sp, fontFamily = Type.Sans)
+                    Text("Ausschnitt in der Zwischenablage", color = Ui.Chalk, fontSize = 14.sp, fontFamily = Type.of(Ui.look.fontBody))
                     Spacer(Modifier.width(14.dp))
                     Btn("Als Bild speichern", BtnKind.PRIMARY) {
                         snipBar = false
@@ -4832,7 +4839,7 @@ class NotebookActivity : ComponentActivity() {
         fun AddMenu() {
             var sub by remember { mutableStateOf(false) }
             if (sub) {
-                MenuBack("Neue Seite") { sub = false }
+                MenuBack(Ui.word("new_page", "Neue Seite")) { sub = false }
                 MenuRow(Glyph.DOWN, "Darunter") { addPage("below") }
                 if (Settings.sidePages) {
                     MenuRow(Glyph.LEFT, "Links daneben") { addPage("left") }
@@ -4860,7 +4867,7 @@ class NotebookActivity : ComponentActivity() {
                 })
             })
             MenuLine()
-            MenuSub(Glyph.PAGE, "Neue Seite", note = "Darunter") { sub = true }
+            MenuSub(Glyph.PAGE, Ui.word("new_page", "Neue Seite"), note = "Darunter") { sub = true }
             val clipImage = N0te.clip?.image != null
             val sysImage = remember { clipHasImage() }
             val sysText = remember { clipHasText() }
@@ -5388,9 +5395,9 @@ class NotebookActivity : ComponentActivity() {
         }
 
         fun slideDir(dir: Int): androidx.compose.animation.ContentTransform {
-            val spec = androidx.compose.animation.core.tween<androidx.compose.ui.unit.IntOffset>(220)
-            return (androidx.compose.animation.slideInHorizontally(spec) { w -> w * dir } + androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220))) togetherWith
-                (androidx.compose.animation.slideOutHorizontally(spec) { w -> -w * dir } + androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(160)))
+            val spec = Move.spec<androidx.compose.ui.unit.IntOffset>(220)
+            return (androidx.compose.animation.slideInHorizontally(spec) { w -> w * dir } + androidx.compose.animation.fadeIn(Move.spec(220))) togetherWith
+                (androidx.compose.animation.slideOutHorizontally(spec) { w -> -w * dir } + androidx.compose.animation.fadeOut(Move.spec(160)))
         }
 
         /**
@@ -5690,11 +5697,11 @@ class NotebookActivity : ComponentActivity() {
                         toolbarBottom = if (place == "top" && !over) b.bottom else 0f
                         barRoom = if (over) Triple(0f, 0f, 0f) else Triple(if (place == "left") b.right else 0f, if (place == "right") root.width - b.left else 0f, if (place == "bottom") root.height - b.top else 0f)
                     }
-                }, enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180)), exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120))) {
+                }, enter = androidx.compose.animation.fadeIn(Move.spec(180)), exit = androidx.compose.animation.fadeOut(Move.spec(120))) {
                     androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(dens.density * k, dens.fontScale)) {
                         if (folded) Box(barSkin().frame(Modifier, true).size(48.dp).toolTap(onLongClick = { barEditing = true }) { barFold = if (d.folded) false else null }, contentAlignment = Alignment.Center) {
-                            GlyphIcon(Glyph.TOOLBAR, Ui.Chalk, 22.dp)
-                        } else Box(Modifier.animateContentSize(androidx.compose.animation.core.tween(300)), contentAlignment = Alignment.Center) { BarRows(d, json, place, room, compact, typing && pick.textTools, over) }
+                            GlyphIcon(Glyph.TOOLBAR, barSkin().bare, 22.dp)
+                        } else Box(Modifier.animateContentSize(Move.spec(300)), contentAlignment = Alignment.Center) { BarRows(d, json, place, room, compact, typing && pick.textTools, over) }
                     }
                 }
             }
@@ -5760,7 +5767,7 @@ class NotebookActivity : ComponentActivity() {
             // (The buttons take their own presses: only an empty spot is held here.)
             val hold = Modifier.pointerInput(Unit) { detectTapGestures(onLongPress = { barEditing = true }) }
             val long = if (max == null) Modifier else if (lk.upright) Modifier.heightIn(max = max) else Modifier.widthIn(max = max)
-            val m = sk.frame(long, lk.over)
+            val m = sk.frame(long, lk.over, lk.upright)
             when {
                 lk.upright -> Column((if (slides || flows) m.verticalScroll(androidx.compose.foundation.rememberScrollState()) else m).then(hold).padding(horizontal = sk.padAcross, vertical = sk.padAlong),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(sk.gap)) { content() }
@@ -5788,17 +5795,19 @@ class NotebookActivity : ComponentActivity() {
         fun BarItem(id: String, lk: BarLook) {
             @Suppress("UNUSED_VARIABLE") val t = tick
             // While a text box is typed in: its formatting where the pens are.
-            if (id == "text_tools") return TextTools()
+            if (id == "text_tools") return barSkin().Tray { BarLine(lk.upright, barSkin().gap) { TextTools() } }
             val b = lk.def.buttons.firstOrNull { it.id == id } ?: return
             when (b.kind) {
                 "divider" -> barSkin().Divider(lk.upright)
                 "space" -> Spacer(Modifier.size(barSkin().tool * 0.7f))
                 // Always as wide: a long or short title never moves the tools.
-                "title" -> Text(title, color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.width(132.dp).padding(horizontal = 6.dp))
-                "colors" -> Colors(lk.def, lk.upright)
-                "widths" -> Widths(lk.def)
-                "favourites" -> Favourites(lk.upright)
+                "title" -> barSkin().Tray {
+                    Text(title, color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.width(132.dp).padding(horizontal = 6.dp))
+                }
+                "colors" -> barSkin().Tray { Colors(lk.def, lk.upright) }
+                "widths" -> barSkin().Tray { Widths(lk.def) }
+                "favourites" -> barSkin().Tray { Favourites(lk.upright) }
                 "settings" -> { Downloads(); BarButton(b, lk) }
                 else -> BarButton(b, lk)
             }
@@ -5814,32 +5823,50 @@ class NotebookActivity : ComponentActivity() {
             // A pen of its own keeps its colour in sight: ringed, not filled.
             val ring = b.pen != null
             val fach = b.kind == "fach"
-            val shape = if (fach) RoundedCornerShape(s * 0.33f) else CircleShape
+            val shape = sk.faceShape(s, fach)
             val key = lk.fach ?: "bar:${b.id}"
             val tint = sk.tint(on && !ring, enabled)
             val icon = s * 22f / 38f
+            val base = if (b.kind == "eraser" || b.kind == "select") s * 44f / 38f else s
+            // A newspaper says it in words, a pencil case stands its pens up, blots lie behind.
+            val word = sk.word(b.kind, b.name, lk.upright).takeIf { b.pen == null }
+            val wide = if (word != null) maxOf(base, (word.length * 7.6f + 16f).dp * Bars.scale(b.size)) else base
+            val ink = if (sk.pencils) pencilInk(b) else null
+            val index = lk.def.buttons.indexOfFirst { it.id == b.id }.coerceAtLeast(0)
+            val turn = when (lk.place) { "bottom" -> 180f; "left" -> -90f; "right" -> 90f; else -> 0f }
             // (A Fach is filled: it keeps clear of its neighbours, open or not.)
             val air = if (fach) (if (lk.upright) Modifier.padding(vertical = 4.dp) else Modifier.padding(horizontal = 4.dp)) else Modifier
             Column(air, horizontalAlignment = Alignment.CenterHorizontally) {
                 Box(
                     // (Its kind too: a menu opened another way hangs from it.)
-                    Modifier.then(if (lk.fach == null) Modifier.anchor(key).anchor(if (b.kind == "share") "export" else b.kind) else Modifier).size(width = if (b.kind == "eraser" || b.kind == "select") s * 44f / 38f else s, height = s).clip(shape)
-                        .background(when { ring && on -> Ui.Chalk.copy(alpha = 0.18f); fach && !on -> Ui.Elevated; else -> sk.face(on) })
-                        .then(if (ring && on) Modifier.border(1.dp, Ui.Chalk, shape) else Modifier)
+                    Modifier.then(if (lk.fach == null) Modifier.anchor(key).anchor(if (b.kind == "share") "export" else b.kind) else Modifier).size(width = wide, height = s).clip(shape)
+                        .background(when { ring && on -> sk.bare.copy(alpha = 0.18f); fach && !on -> if (sk.pencils) Ui.Surface.copy(alpha = 0.14f) else Ui.Elevated; else -> sk.face(on) })
+                        .then(if (ring && on) Modifier.border(1.dp, sk.bare, shape) else Modifier)
                         .then(when (b.kind) { "eraser" -> Modifier.eraserSwipe(); "select" -> Modifier.selectSwipe(); else -> Modifier })
                         .barPull(b, lk, key)
                         .toolTap(enabled = enabled, onLongClick = { barTouch(b, "hold", key) }) { barTouch(b, "tap", key) },
                     contentAlignment = Alignment.Center,
                 ) {
-                    when (b.kind) {
-                        "eraser" -> EraserIcon(tint, icon)
-                        "select" -> SelectIcon(tint, icon)
-                        "instrument" -> GlyphIcon(INSTRUMENTS.getOrNull(instrument)?.first ?: Glyph.RULER, tint, icon)
-                        else -> BarIcon(b, tint, icon)
+                    // (A pen of its own keeps off the paint: its colour has to show.)
+                    val mark: @Composable () -> Unit = {
+                        when {
+                            word != null -> Text(word, color = tint, fontSize = 14.sp * Bars.scale(b.size), fontFamily = Voice.labelFont, maxLines = 1, softWrap = false)
+                            b.kind == "eraser" -> EraserIcon(tint, icon)
+                            b.kind == "select" -> SelectIcon(tint, icon)
+                            b.kind == "instrument" -> GlyphIcon(INSTRUMENTS.getOrNull(instrument)?.first ?: Glyph.RULER, tint, icon)
+                            else -> BarIcon(b, tint, icon)
+                        }
                     }
+                    if (ring && sk.form == "blots") mark() else sk.Art(b.id, index, ink, on, wide, s, turn, mark)
                 }
-                if (b.label) Text(b.name, color = Ui.Muted, fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1, softWrap = false)
+                if (b.label || sk.names) Text(b.name, color = sk.muted, fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1, softWrap = false)
             }
+        }
+
+        /** The ink of the pencil that stands for [b] in a pencil case (null: not a pen). */
+        fun pencilInk(b: uniffi.n0te_ffi.FfiButton): Color? {
+            val ink = b.pen?.color?.toInt() ?: if (b.kind == "pen" || b.kind == "marker") freeInk ?: Tools.inks[colorIdx] else return null
+            return Color(ink or 0xFF000000.toInt())
         }
 
         /** Whether button [b] is the tool in use (a pen of its own: with its pen). */
@@ -6394,9 +6421,9 @@ class NotebookActivity : ComponentActivity() {
             androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth().padding(start = 12.dp, end = 10.dp, top = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 FootBtn(Glyph.CHECK, if (chosen.size == pages.size) "Keine" else "Alle") { picking = if (chosen.size == pages.size) emptySet() else pages.map { it.node }.toSet(); pickDelete = false }
                 if (chosen.isNotEmpty()) {
-                    FootBtn(Glyph.RELOAD, "Drehen") { pickTurn = !pickTurn; pickMove = false; pickDelete = false }
-                    FootBtn(Glyph.SWAP, "Verschieben") { pickMove = !pickMove; pickTurn = false; pickDelete = false }
-                    FootBtn(Glyph.TRASH, if (pickDelete) "Wirklich löschen?" else "Löschen") {
+                    FootBtn(Glyph.RELOAD, Ui.word("rotate", "Drehen")) { pickTurn = !pickTurn; pickMove = false; pickDelete = false }
+                    FootBtn(Glyph.SWAP, Ui.word("move", "Verschieben")) { pickMove = !pickMove; pickTurn = false; pickDelete = false }
+                    FootBtn(Glyph.TRASH, if (pickDelete) "Wirklich löschen?" else Ui.word("delete", "Löschen")) {
                         when {
                             chosen.size >= pages.size -> flash("Die letzte Seite eines Notizbuchs bleibt: nicht alle löschen")
                             !pickDelete -> { pickDelete = true; pickMove = false; pickTurn = false }
@@ -6404,7 +6431,7 @@ class NotebookActivity : ComponentActivity() {
                         }
                     }
                 }
-                FootBtn(Glyph.CLOSE, "Fertig") { done() }
+                FootBtn(Glyph.CLOSE, Ui.word("done", "Fertig")) { done() }
             }
             if (pickTurn && chosen.isNotEmpty()) {
                 @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
@@ -7238,7 +7265,7 @@ class NotebookActivity : ComponentActivity() {
                 view.selectedPlot()?.let { (sheetId, plot) ->
                     LabeledBtn(Glyph.PLOT, "Bearbeiten") { startGraph(sheetId, plot, false) }
                     Box(Modifier.anchor("selsend")) { LabeledBtn(Glyph.SEND, "Senden") { menu = if (menu == "selsend") null else "selsend" } }
-                    LabeledBtn(Glyph.TRASH, "Löschen") { view.deleteSelection() }
+                    LabeledBtn(Glyph.TRASH, Ui.word("delete", "Löschen")) { view.deleteSelection() }
                     Divider()
                     IconBtn(Glyph.CHECK) { view.clearSelection() }
                     return@Row
@@ -7246,9 +7273,9 @@ class NotebookActivity : ComponentActivity() {
                 Tools.inks.forEach { c -> Box(Modifier.size(22.dp).clip(CircleShape).background(Color(c)).clickable { view.recolorSelection(c) }) }
                 Divider()
                 // Copied: the bar closes; pasting is a finger held on the spot (hold menu).
-                LabeledBtn(Glyph.COPY, "Kopieren") { copySelected(cut = false) { canPaste = true; view.clearSelection(); flash("Kopiert · zum Einfügen den Finger auf die Stelle halten") } }
+                LabeledBtn(Glyph.COPY, Ui.word("copy", "Kopieren")) { copySelected(cut = false) { canPaste = true; view.clearSelection(); flash("Kopiert · zum Einfügen den Finger auf die Stelle halten") } }
                 LabeledBtn(Glyph.CUT, "Ausschneiden") { copySelected(cut = true) { canPaste = true; flash("Ausgeschnitten · zum Einfügen den Finger auf die Stelle halten") } }
-                LabeledBtn(Glyph.TRASH, "Löschen") { view.deleteSelection() }
+                LabeledBtn(Glyph.TRASH, Ui.word("delete", "Löschen")) { view.deleteSelection() }
                 // The selection's area as a picture: Bilder/n0te, then the share sheet.
                 LabeledBtn(Glyph.PICTURE, "Als Bild") { view.pictureOfSelection { bmp -> if (bmp == null) flash("Hier ist nichts für ein Bild") else savePicture({ SavePicture.png(bmp) }, "image/png") } }
                 Divider()
@@ -7385,7 +7412,7 @@ class NotebookActivity : ComponentActivity() {
             // This page beside what the laptop shows (a split there); not in someone else's notebook.
             override val laptopName get() = SyncHub.laptop?.takeIf { it.online && SyncHub.joinedRole(nbId) == null }?.name
             override fun isMarked(node: String) = node in marks
-            override fun mark(node: String, on: Boolean) { model?.setMarked(node, on) }
+            override fun mark(node: String, on: Boolean) { if (on) Sounds.play("saved"); model?.setMarked(node, on) }
             override fun beside(sheetId: String) = openBeside(this@Pane, nbId, sheetId)
             override fun onLaptop(sheetId: String) {
                 val l = SyncHub.laptop ?: return
@@ -7920,7 +7947,7 @@ class NotebookActivity : ComponentActivity() {
             val group = rows.any { it is FfiOutlineRow.Group && it.node == node }
             Dialog(onDismissRequest = { renaming = null }) {
                 Column(Modifier.width(400.dp).panel().padding(vertical = 14.dp)) {
-                    Section(if (group) "Gruppe umbenennen" else "Umbenennen")
+                    Section(if (group) "Gruppe umbenennen" else Ui.word("rename", "Umbenennen"))
                     Box(Modifier.padding(horizontal = 16.dp, vertical = 4.dp).fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(Ui.Black).border(1.dp, Ui.Border, RoundedCornerShape(12.dp)).padding(12.dp)) {
                         if (text.text.isEmpty()) Text("Ohne Titel", color = Ui.Muted, fontSize = 15.sp)
                         BasicTextField(text, { text = it }, singleLine = true, textStyle = TextStyle(color = Ui.Chalk, fontSize = 15.sp), cursorBrush = SolidColor(Ui.Red),

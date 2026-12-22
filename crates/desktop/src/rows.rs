@@ -62,11 +62,12 @@ fn card_radius() -> f32 {
 
 /// A card's box.
 pub fn card_style(_: &Theme) -> container::Style {
-    let w = theme::look().shape.border.clamp(1.0, 2.0);
+    let w = theme::look().shape.border.clamp(1.0, 4.0);
+    let r = theme::corners(card_radius(), 7);
     match s().fill {
-        Fill::Tonal => container::Style { background: Some(p().surface.into()), border: Border { radius: card_radius().into(), ..Border::default() }, ..Default::default() },
-        Fill::Outline => container::Style { background: Some(p().surface.into()), border: Border { color: p().border, width: w, radius: card_radius().into() }, ..Default::default() },
-        Fill::Rule => container::Style { border: Border { color: alpha(p().text, 0.22), width: w, radius: card_radius().into() }, ..Default::default() },
+        Fill::Tonal => container::Style { background: Some(theme::glassy(p().surface).into()), border: Border { radius: r, ..Border::default() }, ..Default::default() },
+        Fill::Outline => container::Style { background: Some(theme::glassy(p().surface).into()), border: Border { color: p().border, width: w, radius: r }, ..Default::default() },
+        Fill::Rule => container::Style { border: Border { color: alpha(p().text, 0.22), width: w, radius: r }, ..Default::default() },
     }
 }
 
@@ -87,8 +88,14 @@ pub fn card<'a, M: 'a>(title: &str, rows: Vec<Element<'a, M>>) -> Element<'a, M>
         }
         list = list.push(r);
     }
-    let body = container(list).width(Length::Fill).clip(true).style(card_style);
-    if title.is_empty() { body.into() } else { column![card_title(title), body].spacing(9).into() }
+    // Shapes iced can't draw: looks::frame draws the box (the card's name is its seed).
+    let body: Element<'a, M> = if crate::looks::framed() {
+        let pad = theme::look().shape.border.max(1.0) * if theme::look().shape.line == looks::Line::Double { 3.0 } else { 1.0 };
+        crate::looks::frame(crate::looks::Role::Group, title, container(list).width(Length::Fill).padding(pad).style(theme::bare))
+    } else {
+        container(list).width(Length::Fill).clip(true).style(card_style).into()
+    };
+    if title.is_empty() { body } else { column![card_title(title), body].spacing(9).into() }
 }
 
 /// A piece of its own in a card's box (a list, a picker), with the rows' padding.

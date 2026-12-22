@@ -245,7 +245,13 @@ fn button_w(app: &App, lk: &Look<'_>, b: &Button) -> f32 {
         "fach" => d + 2.0 * FACH_AIR,
         kind => tablet::toolbar::group_w(&app.tablet, lk.def, kind).map_or(d, |w| w * lk.k),
     };
-    if b.label && !matches!(b.kind.as_str(), "divider" | "space" | "title" | "colors" | "widths" | "favourites") { w.max(b.name(en()).chars().count() as f32 * 5.4 + 6.0) } else { w }
+    let sk = bar_skin();
+    let w = match sk.word(&b.kind, &b.name(en()), lk.upright()) {
+        Some(word) if b.pen.is_none() => w.max(crate::bar_skin::BarSkin::word_width(&word)),
+        _ => w,
+    };
+    let w = if sk.pencils() && matches!(b.kind.as_str(), "title" | "colors" | "widths" | "favourites") { w + 2.0 * crate::bar_skin::TRAY } else { w };
+    if (b.label || sk.names()) && !matches!(b.kind.as_str(), "divider" | "space" | "title" | "colors" | "widths" | "favourites") { w.max(b.name(en()).chars().count() as f32 * 5.4 + 6.0) } else { w }
 }
 
 fn row_w(app: &App, lk: &Look<'_>, row: &[Slot<'_>]) -> f32 {
@@ -306,8 +312,8 @@ fn lying<'a>(app: &'a App, s: &'a Split, pick: Picked, place: Place) -> Element<
     let hidden = (def.hide_writing && app.bar.away) || app.bar_edit.open;
     let content: Element<'a, Message> = if folded(app, def) {
         let sk = bar_skin();
-        let b = iced::widget::button(container(ui::glyph(Glyph::Toolbar, p().text, 22.0)).center(48)).padding(0).width(48).height(48).on_press(bm(Msg::Unfold)).style(ui::item_style(false));
-        container(b).style(sk.frame(false, true)).id(editor::id("fold")).into()
+        let b = iced::widget::button(container(ui::glyph(Glyph::Toolbar, sk.bare(), 22.0)).center(48)).padding(0).width(48).height(48).on_press(bm(Msg::Unfold)).style(ui::item_style(false));
+        container(sk.framed(container(b), false, true)).id(editor::id("fold")).into()
     } else {
         strip(app, s, pick, place, if place == Place::Float { SMALL } else { 1.0 })
     };
@@ -371,7 +377,8 @@ fn strip<'a>(app: &'a App, s: &'a Split, pick: Picked, place: Place, k: f32) -> 
             .iter()
             .flat_map(|slot| match slot {
                 Slot::Button(b) => item(app, s, o, b, &lk),
-                Slot::TextTools if read_only => vec![editor::read_only_note(app, o)],
+                Slot::TextTools if read_only => vec![sk.tray(editor::read_only_note(app, o))],
+                Slot::TextTools if sk.pencils() => vec![sk.tray(Row::with_children(editor::text_tools()).spacing(sk.gap).align_y(Alignment::Center).into())],
                 Slot::TextTools => editor::text_tools(),
             })
             .collect();
@@ -380,16 +387,16 @@ fn strip<'a>(app: &'a App, s: &'a Split, pick: Picked, place: Place, k: f32) -> 
         }
         let scroll = || scrollable::Scrollbar::new().width(3).scroller_width(3).margin(1);
         if upright {
-            let col = container(Column::with_children(items).spacing(sk.gap).align_x(Alignment::Center)).padding([sk.pad.0, sk.pad.1]).style(sk.frame(true, floating));
+            let col = sk.framed(container(Column::with_children(items).spacing(sk.gap).align_x(Alignment::Center)).padding([sk.pad.0, sk.pad.1]), true, floating);
             return scrollable(col).direction(scrollable::Direction::Vertical(scroll())).style(theme::scroll_dark).into();
         }
         let line = Row::with_children(items).spacing(sk.gap).align_y(Alignment::Center);
         if slides {
             // (A thin scroll bar along its foot for the mouse; fingers and touchpads slide it.
             // Mirrored it begins at the right: "Zurück" is in sight first.)
-            scrollable(container(line).padding([sk.pad.1, sk.pad.0]).style(sk.frame(false, floating))).direction(scrollable::Direction::Horizontal(scroll())).anchor_x(if mirrored { scrollable::Anchor::End } else { scrollable::Anchor::Start }).style(theme::scroll_dark).into()
+            scrollable(sk.framed(container(line).padding([sk.pad.1, sk.pad.0]), false, floating)).direction(scrollable::Direction::Horizontal(scroll())).anchor_x(if mirrored { scrollable::Anchor::End } else { scrollable::Anchor::Start }).style(theme::scroll_dark).into()
         } else {
-            container(line.wrap().vertical_spacing(4)).padding([sk.pad.1, sk.pad.0]).style(sk.frame(false, floating)).into()
+            sk.framed(container(line.wrap().vertical_spacing(4)).padding([sk.pad.1, sk.pad.0]), false, floating)
         }
     };
     let bars: Element<'a, Message> = match (&rows[..], upright) {
@@ -415,8 +422,15 @@ fn item<'a>(app: &'a App, s: &'a Split, o: &'a Open, b: &'a Button, lk: &Look<'a
     match b.kind.as_str() {
         "divider" => return vec![sk.divider(lk.upright())],
         "space" => return vec![if lk.upright() { Space::new().height(d * 0.7) } else { Space::new().width(d * 0.7) }.into()],
-        "title" => return vec![editor::title_text(o, lk.title_px)],
-        "colors" | "widths" | "favourites" => return tablet::toolbar::group_item(app, lk.def, &b.kind, lk.k, lk.upright()),
+        "title" => return vec![sk.tray(editor::title_text(o, lk.title_px))],
+        "colors" | "widths" | "favourites" => {
+            let items = tablet::toolbar::group_item(app, lk.def, &b.kind, lk.k, lk.upright());
+            if !sk.pencils() || items.is_empty() {
+                return items;
+            }
+            let along: Element<'a, Message> = if lk.upright() { Column::with_children(items).spacing(sk.gap).align_x(Alignment::Center).into() } else { Row::with_children(items).spacing(sk.gap).align_y(Alignment::Center).into() };
+            return vec![sk.tray(along)];
+        }
         _ => {}
     }
     let f = face(app, s, o, b, lk, d);
@@ -516,11 +530,22 @@ pub fn icon<'a>(app: &App, b: &Button, tint: Color, size: f32) -> Element<'a, Me
         }
         "instrument" => ui::glyph(tablet::toolbar::instrument_glyph(app.tablet.instrument), tint, size),
         "timer" => match &app.bar.timer {
-            Some(t) => text(bars::timer_text(t.left())).size(size * 0.55).font(theme::SANS_BOLD).color(if tint == p().chrome { tint } else { p().accent }).wrapping(text::Wrapping::None).into(),
+            Some(t) => text(bars::timer_text(t.left())).size(size * 0.55).font(theme::SANS_BOLD).color(if tint == p().chrome || bar_skin().form != n0te_core::look::BarForm::Pill { tint } else { p().accent }).wrapping(text::Wrapping::None).into(),
             None => ui::glyph(Glyph::Timer, tint, size),
         },
         _ => ui::glyph(b.kind().map_or(Glyph::Toolbar, |k| k.glyph), tint, size),
     }
+}
+
+/// The ink of the pencil that stands for `b` in a pencil case (None: not a pen).
+pub(crate) fn pencil_ink(app: &App, b: &Button) -> Option<Color> {
+    let ink = match (&b.pen, b.kind.as_str()) {
+        (Some(pen), _) => pen.color,
+        (None, "pen") => app.tablet.inks[0].ink(),
+        (None, "marker") => app.tablet.inks[1].ink(),
+        _ => return None,
+    };
+    Some(crate::pages::argb(ink | 0xFF00_0000))
 }
 
 /// The name tests find a button by: the bar's buttons as ever, new ones by their id in the bar.
@@ -542,21 +567,33 @@ fn face<'a>(app: &'a App, s: &'a Split, o: &'a Open, b: &'a Button, lk: &Look<'a
     let fach = b.kind == "fach";
     // A pen of its own keeps its colour in sight: ringed, not filled.
     let ring = b.pen.is_some();
+    // (A pen of its own keeps off the paint: its colour has to show.)
+    let unpainted = ring && sk.form == n0te_core::look::BarForm::Blots;
     let tint = sk.tint(picked && !ring, enabled);
     let px = d * 22.0 / 38.0;
-    let disc = iced::widget::button(container(icon(app, b, tint, px)).center(Length::Fill)).padding(0).width(w).height(d).on_press_maybe(enabled.then(hover)).style(move |_, status| {
+    // A newspaper says it in words, a pencil case stands its pens up, blots of paint lie behind.
+    let word = sk.word(&b.kind, &b.name(en()), lk.upright()).filter(|_| b.pen.is_none());
+    let w = word.as_deref().map_or(w, |t| w.max(crate::bar_skin::BarSkin::word_width(t)));
+    let ink = sk.pencils().then(|| pencil_ink(app, b)).flatten();
+    let index = lk.def.buttons.iter().position(|x| x.id == b.id).unwrap_or(0);
+    let mark: Element<'a, Message> = match word {
+        Some(t) => text(t).size(14.0 * lk.k).font(theme::label_font()).color(tint).wrapping(text::Wrapping::None).into(),
+        None => icon(app, b, tint, px),
+    };
+    let art: Element<'a, Message> = if unpainted { container(mark).center_x(w).center_y(d).into() } else { sk.art(mark, &b.id, index, ink, picked, w, d, lk.out()) };
+    let disc = iced::widget::button(art).padding(0).width(w).height(d).on_press_maybe(enabled.then(hover)).style(move |_, status| {
         use iced::widget::button::Status;
         let hovered = matches!(status, Status::Hovered | Status::Pressed);
         let c = if ring && picked { sk.face(false, true, d) } else { sk.face(picked, hovered, d) };
         iced::widget::button::Style {
-            background: if ring && picked { Some(theme::alpha(p().text, 0.18).into()) } else if fach && !picked { Some(p().surface_2.into()) } else { c.background },
-            border: Border { color: if ring && picked { p().text } else { Color::TRANSPARENT }, width: if ring && picked { 1.0 } else { 0.0 }, radius: if fach { (d * 0.33).into() } else { c.border.radius } },
+            background: if ring && picked { Some(sk.shade(0.18).into()) } else if fach && !picked && !sk.pencils() { Some(p().surface_2.into()) } else if fach && !picked { Some(sk.shade(0.14).into()) } else { c.background },
+            border: Border { color: if ring && picked { sk.bare() } else { Color::TRANSPARENT }, width: if ring && picked { 1.0 } else { 0.0 }, radius: if fach { (d * 0.33).into() } else { c.border.radius } },
             text_color: c.text_color.unwrap_or(p().text),
             ..Default::default()
         }
     });
-    let content: Element<'a, Message> = if b.label {
-        column![disc, text(b.name(en())).size(10).color(p().muted).wrapping(text::Wrapping::None)].spacing(1).align_x(Alignment::Center).into()
+    let content: Element<'a, Message> = if b.label || sk.names() {
+        column![disc, text(b.name(en())).size(10).color(sk.muted()).wrapping(text::Wrapping::None)].spacing(1).align_x(Alignment::Center).into()
     } else {
         disc.into()
     };

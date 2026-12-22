@@ -17,6 +17,9 @@ use iced_test::runtime::{self, UserInterface, user_interface};
 
 use n0te_desktop::{App, Message, theme};
 
+#[cfg(windows)]
+mod crash;
+
 #[derive(Default)]
 pub struct MemClipboard {
     pub standard: Option<String>,
@@ -103,6 +106,8 @@ impl Drop for Harness {
 pub fn keep_apart() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        #[cfg(windows)]
+        crash::watch();
         let dir = std::env::temp_dir().join(format!("n0te-tests-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         n0te_platform::paths::keep_apart(&dir);
@@ -121,7 +126,7 @@ impl Harness {
     pub fn new(app: App, backend: &str, size: Size, scale: f32) -> Option<Self> {
         keep_apart();
         load_fonts();
-        let renderer = executor::block_on(<Renderer as core::renderer::Headless>::new(theme::SANS, core::Pixels(16.0), Some(backend)))?;
+        let renderer = executor::block_on(<Renderer as core::renderer::Headless>::new(theme::BODY_FACE, core::Pixels(16.0), Some(backend)))?;
         let mut h = Harness {
             app,
             renderer,

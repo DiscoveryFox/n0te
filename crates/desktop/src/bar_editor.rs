@@ -694,10 +694,16 @@ fn the_bar<'a>(app: &'a App, g: &Geo, to: Option<&Land>) -> Element<'a, Message>
     if shift.is_some() {
         for f in g.frames.iter().map(|f| rect(*f)) {
             let r = f.width.min(f.height) / 2.0;
-            let frame = container(Space::new()).width(f.width).height(f.height).style(move |t: &Theme| {
-                let s = sk.frame(up, true)(t);
-                container::Style { border: Border { radius: theme::s().panel.min(r).into(), color: p().border, width: 1.0 }, ..s }
-            });
+            let room = container(Space::new()).width(f.width).height(f.height);
+            let frame: Element<'a, Message> = if sk.form == n0te_core::look::BarForm::Pill {
+                room.style(move |t: &Theme| {
+                    let s = sk.frame(up, true)(t);
+                    container::Style { border: Border { radius: theme::s().panel.min(r).into(), color: p().border, width: 1.0 }, ..s }
+                })
+                .into()
+            } else {
+                sk.framed(room, up, true)
+            };
             frames.push(pin(iced::widget::opaque(frame)).x(f.x).y(f.y).into());
         }
         if let Some(r) = g.gap.map(rect) {
@@ -747,9 +753,9 @@ fn the_bar<'a>(app: &'a App, g: &Geo, to: Option<&Land>) -> Element<'a, Message>
     if let Some((What::Bar, at)) = &st.drag {
         let mut mini = Row::new().spacing(12).align_y(Alignment::Center);
         for b in d.buttons.iter().filter(|b| has(&b.kind) && !matches!(b.kind.as_str(), "divider" | "space" | "title" | "colors" | "widths" | "favourites")).take(7) {
-            mini = mini.push(bar::icon(app, b, p().text, 22.0));
+            mini = mini.push(bar::icon(app, b, sk.bare(), 22.0));
         }
-        let mini = container(mini).padding([18, 24]).style(sk.frame(false, true)).id(id("moving"));
+        let mini = container(sk.framed(container(mini).padding([18, 24]), false, true)).id(id("moving"));
         // (Held by its grip, whole in the window.)
         layers.push(pin(mini).x((at.x - 24.0).clamp(8.0, (room(app).width - 290.0).max(8.0))).y((at.y - 30.0).clamp(8.0, (room(app).height - 68.0).max(8.0))).into());
     }
@@ -786,32 +792,43 @@ fn dot<'a>(d: f32, c: Color, ring: bool) -> Element<'a, Message> {
 
 /// A button at its place in the big bar.
 fn placed<'a>(app: &'a App, b: &'a Button, k: f32, picked: bool, lit: bool, r: Rectangle, up: bool) -> Element<'a, Message> {
+    let sk = bar_skin();
+    let pill = sk.form == n0te_core::look::BarForm::Pill;
     let d = def(app);
     let t = &app.tablet;
     let side = 52.0 * b.size.scale() * k;
     let line = |items: Vec<Element<'a, Message>>, gap: f32| -> Element<'a, Message> { if up { Column::with_children(items).spacing(gap).align_x(Alignment::Center).into() } else { Row::with_children(items).spacing(gap).align_y(Alignment::Center).into() } };
     let content: Element<'a, Message> = match b.kind.as_str() {
-        "divider" => container(Space::new()).width(if up { 30.0 * k } else { 1.0 }).height(if up { 1.0 } else { 30.0 * k }).style(move |_: &Theme| container::Style { background: Some(if picked { p().accent } else { p().border }.into()), ..Default::default() }).into(),
-        "space" => ui::glyph(Glyph::Gap, if picked { p().accent } else { alpha(p().muted, 0.6) }, 18.0 * k),
+        "divider" => container(Space::new()).width(if up { 30.0 * k } else { 1.0 }).height(if up { 1.0 } else { 30.0 * k }).style(move |_: &Theme| container::Style { background: Some(if picked { p().accent } else if pill { p().border } else { alpha(sk.muted(), 0.5) }.into()), ..Default::default() }).into(),
+        "space" => ui::glyph(Glyph::Gap, if picked { p().accent } else { alpha(sk.muted(), 0.6) }, 18.0 * k),
         "title" => {
             let title = match &app.screen {
                 Screen::Notebook(s) => s.active_pane().nb.title(),
                 _ => tr("Titel").to_string(),
             };
-            text(crate::library::fit(&title, 12)).size(14.0 * k.max(0.8)).font(theme::SANS_BOLD).color(if picked { p().accent } else { p().text }).wrapping(text::Wrapping::None).into()
+            sk.tray(text(crate::library::fit(&title, 12)).size(14.0 * k.max(0.8)).font(theme::SANS_BOLD).color(if picked { p().accent } else { p().text }).wrapping(text::Wrapping::None).into())
         }
-        "colors" => line(t.set().colors().iter().take(usize::from(d.colors)).enumerate().map(|(i, c)| container(dot(if i == t.set().color { 28.0 } else { 24.0 } * k, crate::pages::argb(*c | 0xFF00_0000), i == t.set().color)).center(36.0 * k).into()).collect(), 2.0 * k),
-        "widths" => line(t.set().widths.iter().take(usize::from(d.widths)).map(|w| container(dot((4.0 + w * 2.2).min(24.0) * k, p().muted, false)).center(30.0 * k).into()).collect(), 2.0 * k),
+        "colors" => sk.tray(line(t.set().colors().iter().take(usize::from(d.colors)).enumerate().map(|(i, c)| container(dot(if i == t.set().color { 28.0 } else { 24.0 } * k, crate::pages::argb(*c | 0xFF00_0000), i == t.set().color)).center(36.0 * k).into()).collect(), 2.0 * k)),
+        "widths" => sk.tray(line(t.set().widths.iter().take(usize::from(d.widths)).map(|w| container(dot((4.0 + w * 2.2).min(24.0) * k, p().muted, false)).center(30.0 * k).into()).collect(), 2.0 * k)),
         _ => {
             let fach = b.kind == "fach";
-            let icon = big_icon(app, b, if picked && b.pen.is_none() { p().chrome } else { p().text }, if fach { 28.0 } else { 24.0 } * b.size.scale() * k);
-            let disc = container(icon).center(side).style(move |_: &Theme| container::Style {
-                background: if picked && b.pen.is_none() { Some(p().text.into()) } else if picked { Some(alpha(p().text, 0.2).into()) } else if fach { Some(p().surface_2.into()) } else { None },
-                border: Border { color: if lit { p().accent } else { Color::TRANSPARENT }, width: if lit { 2.0 } else { 0.0 }, radius: if fach { side * 0.33 } else { side / 2.0 }.into() },
-                ..Default::default()
+            let solid = picked && b.pen.is_none();
+            let tint = if pill { if solid { p().chrome } else { p().text } } else { sk.tint(solid, true) };
+            let icon = big_icon(app, b, tint, if fach { 28.0 } else { 24.0 } * b.size.scale() * k);
+            let ink = sk.pencils().then(|| bar::pencil_ink(app, b)).flatten();
+            let index = d.buttons.iter().position(|x| x.id == b.id).unwrap_or(0);
+            let unpainted = b.pen.is_some() && sk.form == n0te_core::look::BarForm::Blots;
+            let art: Element<'a, Message> = if unpainted { icon } else { sk.art(icon, &b.id, index, ink, picked, side, side, iced::Vector::new(0.0, 1.0)) };
+            let disc = container(art).center(side).style(move |_: &Theme| {
+                let face = sk.face(solid, false, side);
+                container::Style {
+                    background: if solid && pill { Some(p().text.into()) } else if solid { face.background } else if picked { Some(sk.shade(0.2).into()) } else if fach && sk.pencils() { Some(sk.shade(0.14).into()) } else if fach { Some(p().surface_2.into()) } else { None },
+                    border: Border { color: if lit { p().accent } else { Color::TRANSPARENT }, width: if lit { 2.0 } else { 0.0 }, radius: if fach { (side * 0.33).into() } else if pill { (side / 2.0).into() } else { face.border.radius } },
+                    ..Default::default()
+                }
             });
             if b.label {
-                column![disc, text(crate::library::fit(&b.name(en()), 16)).size((11.0 * k).max(8.0)).color(p().muted).wrapping(text::Wrapping::None)].spacing(1).align_x(Alignment::Center).into()
+                column![disc, text(crate::library::fit(&b.name(en()), 16)).size((11.0 * k).max(8.0)).color(sk.muted()).wrapping(text::Wrapping::None)].spacing(1).align_x(Alignment::Center).into()
             } else {
                 disc.into()
             }
@@ -1481,11 +1498,11 @@ fn preview<'a>(app: &'a App, d: &'a BarDef) -> Element<'a, Message> {
                 "divider" => sk.divider(false),
                 "space" => Space::new().width(10).into(),
                 "colors" => Row::with_children(app.tablet.set().colors().iter().take(usize::from(d.colors)).map(|c| dot(10.0, crate::pages::argb(*c | 0xFF00_0000), false))).spacing(3).into(),
-                "widths" => Row::with_children(app.tablet.set().widths.iter().take(usize::from(d.widths)).map(|w| dot((2.5 + w * 1.2).min(9.0), p().muted, false))).spacing(3).align_y(Alignment::Center).into(),
-                _ => big_icon(app, b, p().text, 16.0),
+                "widths" => Row::with_children(app.tablet.set().widths.iter().take(usize::from(d.widths)).map(|w| dot((2.5 + w * 1.2).min(9.0), sk.muted(), false))).spacing(3).align_y(Alignment::Center).into(),
+                _ => big_icon(app, b, sk.bare(), 16.0),
             });
         }
-        container(line).padding([6, 12]).style(sk.frame(false, false)).into()
+        sk.framed(container(line).padding([6, 12]), false, false)
     };
     let rows = d.rows(|b| has(&b.kind), d.rows == Rows::Two, false);
     scrollable(Column::with_children(rows.iter().map(row_of)).spacing(4)).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::hidden())).into()

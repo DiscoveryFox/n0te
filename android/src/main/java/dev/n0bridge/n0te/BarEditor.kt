@@ -404,7 +404,7 @@ private fun BigBar(st: BarEdit, geo: FfiBarGeo, v: FfiBarView, to: FfiLand?, roo
     val upright = geo.place == "left" || geo.place == "right"
     val moving = st.drag?.id == BarEdit.BAR
     if (!moving) {
-        geo.frames.forEach { f -> Box(Modifier.at(f).then(sk.frame(Modifier, true)).pointerInput(Unit) { detectTapGestures { st.pick(null) } }) }
+        geo.frames.forEach { f -> Box(Modifier.at(f).then(sk.frame(Modifier, true, upright)).pointerInput(Unit) { detectTapGestures { st.pick(null) } }) }
         geo.gap?.let { g ->
             val side = minOf(g.w, g.h) * 0.86f
             Dashed(Modifier.offset((g.x + (g.w - side) / 2).dp, (g.y + (g.h - side) / 2).dp).size(side.dp), Ui.Red, (side / 2).dp)
@@ -455,24 +455,30 @@ private fun Placed(b: FfiButton, d: FfiBarDef, k: Float, picked: Boolean, lit: B
     when (b.kind) {
         "divider" -> Box((if (upright) Modifier.size((30 * k).dp, 1.dp) else Modifier.size(1.dp, (30 * k).dp)).background(if (picked) Ui.Red else Ui.Border))
         "space" -> GlyphIcon(Glyph.GAP, if (picked) Ui.Red else Ui.Muted.copy(alpha = 0.6f), (18 * k).dp)
-        "title" -> Text("Titel", color = if (picked) Ui.Red else Ui.Chalk, fontSize = (14 * maxOf(k, 0.8f)).sp, fontWeight = FontWeight.Bold, maxLines = 1)
-        "colors" -> Dots { Tools.inks.take(d.colors.toInt()).forEachIndexed { i, c ->
+        "title" -> barSkin().Tray { Text("Titel", color = if (picked) Ui.Red else Ui.Chalk, fontSize = (14 * maxOf(k, 0.8f)).sp, fontWeight = FontWeight.Bold, maxLines = 1) }
+        "colors" -> barSkin().Tray { Dots { Tools.inks.take(d.colors.toInt()).forEachIndexed { i, c ->
             Box(Modifier.size((38 * k).dp), contentAlignment = Alignment.Center) { Box(Modifier.size(((if (i == 0) 28 else 24) * k).dp).clip(CircleShape).background(Color(c)).border(2.dp, if (i == 0) Ui.Chalk else Color.Transparent, CircleShape)) }
-        } }
-        "widths" -> Dots { Tools.widths.take(d.widths.toInt()).forEach { w ->
+        } } }
+        "widths" -> barSkin().Tray { Dots { Tools.widths.take(d.widths.toInt()).forEach { w ->
             Box(Modifier.size((32 * k).dp), contentAlignment = Alignment.Center) { Box(Modifier.size(((4 + w * 2.2f).coerceAtMost(24f) * k).dp).clip(CircleShape).background(Ui.Muted)) }
-        } }
+        } } }
         else -> {
             val side = 52f * Bars.scale(b.size) * k
             val fach = b.kind == "fach"
-            val shape = if (fach) RoundedCornerShape((side * 0.33f).dp) else CircleShape
+            val sk = barSkin()
+            val shape = sk.faceShape(side.dp, fach)
             val own = b.pen != null
+            val solid = picked && !own
+            val tint = sk.tint(solid, true)
+            val ink = if (sk.pencils) b.pen?.let { Color(it.color.toInt() or 0xFF000000.toInt()) } ?: if (b.kind == "pen" || b.kind == "marker") Color(Tools.inks[0]) else null else null
+            val index = d.buttons.indexOfFirst { it.id == b.id }.coerceAtLeast(0)
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Box(Modifier.size(side.dp).clip(shape).background(when { picked && !own -> Ui.Chalk; picked -> Ui.Chalk.copy(alpha = 0.2f); fach -> Ui.Elevated; else -> Color.Transparent })
+                Box(Modifier.size(side.dp).clip(shape).background(when { solid -> sk.face(true); picked -> sk.bare.copy(alpha = 0.2f); fach -> if (sk.pencils) Ui.Surface.copy(alpha = 0.14f) else Ui.Elevated; else -> Color.Transparent })
                     .border(2.dp, if (lit) Ui.Red else Color.Transparent, shape), contentAlignment = Alignment.Center) {
-                    BarIcon(b, if (picked && !own) Ui.Black else Ui.Chalk, ((if (fach) 28 else 24) * Bars.scale(b.size) * k).dp)
+                    if (own && sk.form == "blots") BarIcon(b, tint, ((if (fach) 28 else 24) * Bars.scale(b.size) * k).dp)
+                    else sk.Art(b.id, index, ink, picked, side.dp, side.dp, 0f) { BarIcon(b, tint, ((if (fach) 28 else 24) * Bars.scale(b.size) * k).dp) }
                 }
-                if (b.label) Text(b.name, color = Ui.Muted, fontSize = maxOf(11 * k, 8f).sp, lineHeight = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (b.label || sk.names) Text(b.name, color = sk.muted, fontSize = maxOf(11 * k, 8f).sp, lineHeight = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
@@ -1016,11 +1022,11 @@ private fun BarPreview(d: FfiBarDef) {
                 r.forEach { id ->
                     val b = d.buttons.firstOrNull { it.id == id } ?: return@forEach
                     when (b.kind) {
-                        "divider" -> Box(Modifier.size(1.dp, 14.dp).background(Ui.Border))
+                        "divider" -> Box(Modifier.size(1.dp, 14.dp).background(barSkin().muted))
                         "space" -> Spacer(Modifier.width(10.dp))
                         "colors" -> Tools.inks.take(d.colors.toInt()).forEach { c -> Box(Modifier.size(10.dp).clip(CircleShape).background(Color(c))) }
                         "widths" -> Tools.widths.take(d.widths.toInt()).forEach { w -> Box(Modifier.size((2.5f + w * 1.2f).coerceAtMost(9f).dp).clip(CircleShape).background(Ui.Muted)) }
-                        else -> BarIcon(b, Ui.Chalk, 16.dp)
+                        else -> BarIcon(b, barSkin().bare, 16.dp)
                     }
                 }
             }
