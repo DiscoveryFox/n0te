@@ -119,7 +119,8 @@ fun Modifier.lookBox(fill: Color, line: Color, radius: Float, seed: UInt = 0u, e
         if (fill.alpha > 0.5f) m = m.drawBehind {
             translate(l.shadowDx.dp.toPx(), l.shadowDy.dp.toPx()) { drawOutline(shape.createOutline(size, layoutDirection, this), Color(l.shadowColor)) }
         }
-    } else if (elevation.value > 0f) {
+    } else if (elevation.value > 0f && l.glass == 0f) {
+        // (Behind something see-through its shadow would show as a grey rim inside.)
         m = m.shadow(elevation, shape)
     }
     m = m.clip(shape)

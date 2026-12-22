@@ -29,6 +29,8 @@ use crate::{DAY, Error, HOUR, MINUTE, Millis, Result, hex};
 const MAX_FRIENDS: usize = 200;
 /// Groups one is in. Invitations and groups one has left don't count.
 const MAX_GROUPS: usize = 50;
+/// So many devices that are off are told so at once.
+const MAX_TOLD: usize = 24;
 /// Open invitations from one friend, and altogether.
 const INVITATIONS: usize = 5;
 const MAX_INVITATIONS: usize = 30;
@@ -418,6 +420,8 @@ pub struct Friends {
     renewed: BTreeMap<ChatId, (Millis, bool)>,
     /// Parcels that lie somewhere for us ([`Event::Lies`]) and aren't here yet: who said so.
     offered: BTreeMap<[u8; 16], (PersonId, Millis)>,
+    /// Devices that are off and were told why: what they had said, and when that was.
+    told_off: BTreeMap<DeviceId, ([u8; 32], Millis)>,
     /// Invitations that were taken back before they were accepted, and as of which list.
     withdrawn: Vec<(ChatId, u64)>,
     settings: Settings,
@@ -600,6 +604,7 @@ impl Friends {
             removed_here,
             renewed: BTreeMap::new(),
             offered: BTreeMap::new(),
+            told_off: BTreeMap::new(),
             settings,
             friends,
             removed,
@@ -1059,6 +1064,11 @@ impl Friends {
         for d in who {
             let own = self.own_cards();
             let mut i = Item::new(self.new_id(), Rel::Own, vec![Who::Device(d.id)], OWN, enc(&own), now);
+            let mut there: Vec<(Millis, ItemId)> = self.out.values().filter(|i| i.replace.as_ref().is_some_and(|r| r.starts_with("off "))).map(|i| (i.created, i.id)).collect();
+            there.sort();
+            for (_, old) in there.iter().take(there.len().saturating_sub(MAX_TOLD - 1)) {
+                self.drop_item(old);
+            }
             i.replace = Some(format!("off {}", d.id));
             i.devices = vec![d];
             self.enqueue(i)?;
@@ -3176,7 +3186,11 @@ impl Friends {
             if self.my_card().device(&d).is_none() && !self.id.split.contains_key(&d) && !(!about.is_empty() && self.id.me.list.may_ask(&d)) {
                 about.clear();
             }
-            let was = (self.id.shown.insert(d, c.mark()), self.id.split.remove(&d));
+            // (Only of those on the list: whoever is off could name any number of devices.)
+            let was = (self.id.shown.get(&d).copied(), self.id.split.remove(&d));
+            if self.my_card().device(&d).is_some() {
+                self.id.shown.insert(d, c.mark());
+            }
             if !about.is_empty() {
                 self.id.split.insert(d, (about.into_iter().collect(), c.clone()));
             }
@@ -3209,7 +3223,13 @@ impl Friends {
         // another one may be unknown here but for what it says itself.)
         if let Some(d) = from.filter(|d| self.my_card().device(d).is_none() && c.mark() != self.id.me.cards().mark())
             && let Some(d) = self.id.me.cards().entry(&d).or_else(|| c.entry(&d))
+            && self.told_off.get(&d.id).is_none_or(|(mark, at)| *mark != c.mark() || now.abs_diff(*at) > HOUR)
         {
+            self.told_off.insert(d.id, (c.mark(), now));
+            while self.told_off.len() > MAX_TOLD {
+                let old = *self.told_off.iter().min_by_key(|x| x.1.1).expect("some").0;
+                self.told_off.remove(&old);
+            }
             self.tell_off(vec![d], now)?;
         }
         if m.changed {
@@ -3972,6 +3992,8 @@ mod lab;
 mod review;
 #[cfg(test)]
 mod second;
+#[cfg(test)]
+mod third;
 
 #[cfg(test)]
 mod tests {

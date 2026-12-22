@@ -385,6 +385,16 @@ fn image_handle(path: &std::path::Path) -> Option<iced::advanced::image::Handle>
     })
 }
 
+/// What stands where a picture will be (not read yet, or its file hasn't come from the other
+/// device): one quiet pixel, which every renderer has at once.
+fn waiting_picture() -> iced::advanced::image::Handle {
+    thread_local!(static ONE: iced::advanced::image::Handle = {
+        let c = theme::alpha(theme::PAPER_MUTED, 0.16).into_rgba8();
+        iced::advanced::image::Handle::from_rgba(1, 1, c.to_vec())
+    });
+    ONE.with(Clone::clone)
+}
+
 /// A background tile: (view, level of detail, column, row, the paper's extent it was cut to).
 type TileKey = (Slot, u32, i32, i32, u64);
 
@@ -2243,6 +2253,7 @@ impl Pages {
             }
         }
         for (img, path) in &content.images {
+            let bounds = Rectangle::new(Point::new(at.x + img.x * cam.zoom, at.y + img.y * cam.zoom), Size::new(img.w * cam.zoom, img.h * cam.zoom));
             // From the bytes: blobs have no file extension, which the decoder would go by (a file
             // not there yet is looked for again next time; one read is never looked at again).
             let Some(handle) = IMAGES.with(|m| {
@@ -2254,9 +2265,15 @@ impl Pages {
                 m.insert(path.clone(), h.clone());
                 Some(h)
             }) else {
+                r.draw_image(Image::new(waiting_picture()).rotation(iced::Radians(img.angle)), bounds, clip);
                 continue;
             };
-            let bounds = Rectangle::new(Point::new(at.x + img.x * cam.zoom, at.y + img.y * cam.zoom), Size::new(img.w * cam.zoom, img.h * cam.zoom));
+            // The GPU renderer reads a picture beside the frames, and again each time it was out of
+            // sight for a frame (deleted and brought back, scrolled away): its place shows meanwhile.
+            if r.measure_image(&handle).is_none() {
+                r.draw_image(Image::new(waiting_picture()).rotation(iced::Radians(img.angle)), bounds, clip);
+                continue;
+            }
             r.draw_image(Image::new(handle).filter_method(FilterMethod::Linear).rotation(iced::Radians(img.angle)), bounds, clip);
         }
     }

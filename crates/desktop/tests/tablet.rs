@@ -909,6 +909,34 @@ fn red_pixels(h: &mut Harness, r: Rectangle) -> usize {
     n
 }
 
+/// The colour at window point `at`.
+fn pixel(h: &mut Harness, at: Point) -> [u8; 3] {
+    let (rgba, _) = h.frame_rgba();
+    let i = ((at.y * h.scale) as usize * (h.size.width * h.scale).round() as usize + (at.x * h.scale) as usize) * 4;
+    [rgba[i], rgba[i + 1], rgba[i + 2]]
+}
+
+/// A picture whose file hasn't come from the other device yet has its place on the page.
+#[test]
+fn a_picture_not_there_yet_shows_its_place() {
+    let shown = |there: bool| {
+        let mut h = opened_after(if there { "picwait" } else { "picwait-none" }, |lib, nb| {
+            if there {
+                let (sheet, w, hh) = first_plain(lib, nb);
+                let s = lib.load_sheet(nb, &sheet).unwrap();
+                s.add_image(&"ab".repeat(32), w * 0.3, hh * 0.78, 160.0, 80.0).unwrap();
+                lib.save_sheet(nb, &sheet, &s).unwrap();
+            }
+        });
+        let (_, sheet, _) = first_page(&h, 0.27, 0.75);
+        let page = open(&h).pages.pages.iter().find(|p| p.placed.sheet_id == sheet).unwrap().placed.rect;
+        let at = win(&h, page.x0 + page.width() * 0.3 + 83.0, page.y0 + page.height() * 0.78 + 43.0);
+        h.frame();
+        pixel(&mut h, at)
+    };
+    assert_ne!(shown(true), shown(false), "its place shows");
+}
+
 #[test]
 fn a_deleted_picture_goes_from_the_screen_at_once() {
     let mut h = opened_after("delpic", |lib, nb| {
@@ -942,19 +970,23 @@ fn a_deleted_picture_goes_from_the_screen_at_once() {
     h.events(&[]);
     h.frame();
     assert_eq!(red_pixels(&mut h, area), 0, "the deleted picture is gone from the screen");
+    let paper = pixel(&mut h, area.center());
     assert!(n0te_desktop::saver::flush());
     assert!(h.app.lib.load_sheet(&nb, &sheet).unwrap().images().is_empty());
-    // Undo brings it back on the screen too (a few frames: with the GPU renderer, as on the
-    // Windows runner, a picture dropped from the atlas is uploaded again a frame later).
+    // Undo brings it back on the screen too.
     h.message(Message::Tablet(Msg::Undo));
     h.events(&[]);
     let mut back = 0;
-    for _ in 0..6 {
+    // The GPU renderer reads it again beside the frames: its place shows from the first one.
+    h.frame();
+    assert_ne!(pixel(&mut h, area.center()), paper, "never an empty frame where the picture comes back");
+    for _ in 0..200 {
         h.frame();
         back = red_pixels(&mut h, area);
         if back > before / 2 {
             break;
         }
+        std::thread::sleep(std::time::Duration::from_millis(25));
         h.events(&[]);
     }
     assert!(back > before / 2, "undo shows it again: {back} of {before} red pixels");
@@ -2341,6 +2373,10 @@ fn the_hold_menu_is_a_card_a_bar_or_a_ring() {
     h.right_click(a);
     h.frame();
     h.screenshot(shots().join("hold-ring.png"));
+    // What was said before ("Seite gemerkt") waits: it would lie over the ring's page row.
+    h.app.status = Some("Seite gemerkt".into());
+    h.frame();
+    assert!(n0te_desktop::library::toast(&h.app).is_none(), "no toast over the hold menu");
     let ring = h.bounds_of(id("ring")).expect("the ring");
     assert!((ring.center_x() - a.x).abs() < 2.0 && (ring.center_y() - a.y).abs() < 2.0, "centred on the finger: {ring:?} {a:?}");
     h.message(Message::Hold(H::Ring(Point::new(a.x, a.y + 110.0), false)));

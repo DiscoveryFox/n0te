@@ -84,7 +84,7 @@ fn q02_a_counter_at_the_end_is_followed_all_the_same() {
     talk(&mut lost, &mut b, &mut now, 3);
     // The finder, before Lea notices: one signed card, and it removes nobody.
     let key = lost.id.keys.sign.clone();
-    lost.id.me.forge(&key, crate::person::Word::Face { name: "Lea!".into(), colour: 0, counter: 1 << 48, hints: vec![] });
+    lost.id.me.forge(&key, crate::person::Word::Face { name: "Lea!".into(), colour: 0, counter: 1 << 48, hints: vec![], seen: vec![] });
     assert!(lost.id.me.face(&key, |_| ()).is_err());
     lost.tell_card(now).unwrap();
     talk(&mut a, &mut lost, &mut now, 3);

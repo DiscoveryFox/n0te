@@ -65,6 +65,26 @@ pub fn forget(url: &str) {
 }
 
 fn answer(stream: TcpStream) {
+    let end = stream.try_clone();
+    reply(stream);
+    if let Ok(end) = end {
+        close(end);
+    }
+}
+
+/// Says that the answer is complete, then waits a moment for the player to close its side. A
+/// socket closed at once can reset the connection, and the player loses the end of the answer.
+fn close(mut stream: TcpStream) {
+    if stream.shutdown(std::net::Shutdown::Write).is_err() {
+        return;
+    }
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut rest = [0u8; 1024];
+    while std::time::Instant::now() < until && matches!(stream.read(&mut rest), Ok(n) if n > 0) {}
+}
+
+fn reply(stream: TcpStream) {
     let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(10)));
     let mut reader = BufReader::new(match stream.try_clone() {
         Ok(s) => s,
@@ -151,7 +171,9 @@ mod tests {
         let r = range.map(|r| format!("Range: {r}\r\n")).unwrap_or_default();
         write!(s, "GET /{path} HTTP/1.1\r\nHost: {host}\r\n{r}\r\n").unwrap();
         let mut all = Vec::new();
-        s.read_to_end(&mut all).unwrap();
+        if let Err(e) = s.read_to_end(&mut all) {
+            panic!("{path} {range:?}: {e} after {} bytes: {}", all.len(), String::from_utf8_lossy(&all[..all.len().min(80)]));
+        }
         let split = all.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
         (String::from_utf8_lossy(&all[..split]).to_string(), all[split + 4..].to_vec())
     }

@@ -1069,7 +1069,8 @@ fun barLoader(set: (String) -> Unit): () -> Unit {
 /** A dashed outline (a gap, a dock, a tile whose button is in the bar). */
 @Composable
 private fun Dashed(modifier: Modifier, color: Color, radius: Dp, fill: Color? = null) = Canvas(modifier) {
-    val r = CornerRadius(minOf(radius.toPx(), size.minDimension / 2))
+    // (As square as the design's cards.)
+    val r = CornerRadius(minOf(radius.toPx(), Ui.theme.style.card.dp.toPx(), size.minDimension / 2))
     if (fill != null) drawRoundRect(fill, cornerRadius = r, style = DrawFill)
     val w = 1.5.dp.toPx()
     drawRoundRect(color, Offset(w / 2, w / 2), Size(size.width - w, size.height - w), r, Stroke(w, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 5.dp.toPx()))))

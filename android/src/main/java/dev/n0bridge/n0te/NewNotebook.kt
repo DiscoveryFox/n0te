@@ -355,7 +355,9 @@ private fun PaperStrip(s: NewNotebookState) {
 /** "Genau" (paper): the five rulings and the size in tenths of a millimetre. */
 @Composable
 private fun ExactPaper(s: NewNotebookState) {
-    if (!s.exact && uniffi.n0te_ffi.paperPresetOf(s.bg, s.spacing).isNotEmpty()) return
+    // Only when asked for: a size of one's own (the usual 6 mm squares) lights "Genau" and stands
+    // on the tab; the same papers a second time under the pictures read as doubled.
+    if (!s.exact) return
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         listOf(FfiBackground.BLANK to "Leer", FfiBackground.LINES to "Linien", FfiBackground.GRID to "Kästchen", FfiBackground.DOTS to "Punkte", FfiBackground.CORNELL to "Cornell").forEach { (b, label) ->
             SmallChoice(label, s.bg == b) { if (b != s.bg) { s.bg = b; s.spacing = Settings.spacingFor(b) } }
