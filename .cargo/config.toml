@@ -1,0 +1,5 @@
+# Whatever cargo starts (tests, examples, `cargo run`) is a n0te of its own under target/home: it
+# never touches the notebooks, settings or the n0te-sync of the person at this computer. To run
+# the program you built with your real notes, start it directly.
+[env]
+N0TE_HOME = { value = "target/home", relative = true }

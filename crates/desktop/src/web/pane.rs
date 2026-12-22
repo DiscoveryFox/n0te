@@ -806,48 +806,44 @@ pub fn view<'a>(app: &'a App, p: &'a Pane) -> Element<'a, Message> {
             let touch_marks = p.marking.is_some() && touch_marks(crate::tablet::pen::attached(), crate::mode() == crate::Mode::Tablet, app.tablet.finger_draws);
             let page = Element::from(Page { view: v, frame: s.frame, cursor: s.cursor, editable: s.editable && v.owners_focus(), marking: p.marking.is_some(), tail: p.tail(), card: &p.card, swipe: p.t.swipe , chip: p.q.chip.is_some() , touch_marks });
             let page = container(page).id(page_id());
-            if p.snip { stack![page, Element::from(Snip { from: None }), snip_hint()].into() } else { page.into() }
+            // Always a stack with the page first (see below).
+            let mut layers = stack![page];
+            if p.snip {
+                layers = layers.push(Element::from(Snip { from: None })).push(snip_hint());
+            }
+            layers.into()
         }
         (Err(why), _) => missing(p, why.clone()),
         (Ok(_), None) => Space::new().into(),
     };
     // The tab overview instead of the page (pkg2 T).
     let card = if p.t.overview { super::tabbing::overview(app, p) } else { card };
-    // Photographing the whole page, downloading a PDF: how far (into.rs).
-    let card = match super::into::chip(p) {
-        Some(chip) => stack![card, chip].into(),
-        None => card,
-    };
-    // pkg2 Q: the chip at the end of selected text.
-    let card = match super::fromweb::over_page(p) {
-        Some(chip) => stack![card, chip].into(),
-        None => card,
-    };
-    // Marking: its strip floats over the page's bottom (the page keeps its size).
-    let card = match marking(p) {
-        Some(strip) => stack![card, strip].into(),
-        None => card,
-    };
-    // Typing an address: the recent pages that fit, over the top of the page.
-    let card = match suggestions(app, p) {
-        Some(list) => stack![card, list].into(),
-        None => card,
-    };
-    // The bookmarks or the history (⋮), over the page.
-    let card = match list_panel(app, p) {
-        Some(list) => stack![card, list].into(),
-        None => card,
-    };
-    // ⋮ › Downloads (pkg2 T).
-    let card = match super::files::list(app, p) {
-        Some(list) => stack![card, list].into(),
-        None => card,
-    };
-    // pkg2 R: reading aloud's strip, the selection's chip, the lookup's card.
-    let card = match super::reading::overlay(p) {
-        Some(o) => stack![card, o].into(),
-        None => card,
-    };
+    // What floats over the page. One stack with the page first, whatever floats: the page's widget
+    // keeps its place in the tree and with it that it has the keyboard. (A wrapper that came with
+    // an overlay, e.g. the chip at selected text, took the keyboard from the page.)
+    let mut layers = stack![card];
+    for over in [
+        // Photographing the whole page, downloading a PDF: how far (into.rs).
+        super::into::chip(p),
+        // pkg2 Q: the chip at the end of selected text.
+        super::fromweb::over_page(p),
+        // Marking: its strip floats over the page's bottom (the page keeps its size).
+        marking(p),
+        // Typing an address: the recent pages that fit, over the top of the page.
+        suggestions(app, p),
+        // The bookmarks or the history (⋮), over the page.
+        list_panel(app, p),
+        // ⋮ › Downloads (pkg2 T).
+        super::files::list(app, p),
+        // pkg2 R: reading aloud's strip, the selection's chip, the lookup's card.
+        super::reading::overlay(p),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        layers = layers.push(over);
+    }
+    let card: Element<'a, Message> = layers.into();
     column![
         container(bar).padding(Padding { top: 8.0, right: 10.0, bottom: 0.0, left: 10.0 }),
         super::tabbing::strip(p),

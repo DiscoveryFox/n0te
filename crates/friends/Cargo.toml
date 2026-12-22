@@ -1,0 +1,26 @@
+[package]
+name = "n0te-friends"
+description = "n0te's friends without a server: persons, sealed parcels, conversations, groups and the outbox (pure logic, no network)"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+n0te-core.workspace = true
+loro.workspace = true
+thiserror.workspace = true
+blake3.workspace = true
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+rand = "0.9"
+data-encoding = "2"
+# Sealing: the cloud vault's cipher; "stream" is the STREAM construction for files.
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc", "stream"] }
+# The curve crates iroh already brings (the same versions).
+curve25519-dalek = { version = "5", default-features = false, features = ["alloc", "zeroize", "precomputed-tables"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["alloc", "zeroize", "fast"] }
+zeroize = "1"
+
+# Private files where there are no Unix file modes.
+[target.'cfg(not(unix))'.dependencies]
+n0te-platform.workspace = true
