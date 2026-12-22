@@ -167,6 +167,9 @@ impl Engine {
     /// Looks for a friends profile in the cloud's vault, because the user asked (the first page
     /// of friends on a device that has none). Waits for the network.
     pub fn friends_vault_find(&self) -> Result<Vault> {
+        if !n0te_core::friends::enabled() {
+            return Ok(Vault { state: "none".into(), ..Vault::default() });
+        }
         let side = match cloud(&self.inner) {
             Place::Protected(s) => s,
             Place::Open(_) => return Ok(Vault { state: "open".into(), ..Vault::default() }),

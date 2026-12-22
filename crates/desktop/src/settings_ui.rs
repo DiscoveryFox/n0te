@@ -1153,7 +1153,7 @@ fn applies_to<'a>(app: &App, key: &'static str) -> Element<'a, Message> {
     } else if all {
         trf("Ändert sich auf allen {} Geräten mit.", &[&(app.devices.len() + 1)])
     } else {
-        trf("Nur hier. Wie „{}“ überall gilt: Geräte & Freunde.", &[&topic])
+        crate::friends::area_named(trf("Nur hier. Wie „{}“ überall gilt: Geräte & Freunde.", &[&topic]))
     };
     column![
         row![
@@ -1306,7 +1306,9 @@ fn start_page(app: &App) -> Vec<Element<'_, Message>> {
     let l3 = lamp(Glyph::People, tr("Freunde online").to_string(), there, good.map_or(Lamp::Off, |g| if g { Lamp::Good } else { Lamp::Look }), app.friends.ready().then_some(Message::Friends(crate::friends::Msg::Page)));
     let l4 = lamp(Glyph::DownArrow, format!("n0te {}", crate::updater::VERSION), update, update_state, Some(msg(Msg::Section(Area::About))));
     // Four in a row; two by two in a narrow window.
-    let lamps: Element<'_, Message> = if narrow(app) { column![row![l1, l2].spacing(12), row![l3, l4].spacing(12)].spacing(12).into() } else { row![l1, l2, l3, l4].spacing(14).into() };
+    let lamps: Element<'_, Message> = if !n0te_core::friends::enabled() {
+        if narrow(app) { column![row![l1, l2].spacing(12), l4].spacing(12).into() } else { row![l1, l2, l4].spacing(14).into() }
+    } else if narrow(app) { column![row![l1, l2].spacing(12), row![l3, l4].spacing(12)].spacing(12).into() } else { row![l1, l2, l3, l4].spacing(14).into() };
     let mut head = row![container(heading(if matches!(dev_state, Lamp::Look) || matches!(backup_state, Lamp::Look) { tr("fast alles gut") } else { tr("alles gut") }, 36.0)).width(Length::Fill)].align_y(Alignment::Center);
     if !app.settings.person_name.is_empty() {
         head = head.push(rows::words(&app.settings.person_name, 14.0).color(p().muted));
@@ -1633,7 +1635,7 @@ fn pairing(app: &App) -> Element<'_, Message> {
             if let Some(data) = qr_data {
                 col = col.push(container(qr(data, 4.0)).center_x(Length::Fill));
             }
-            col = col.push(rows::words(if laptop { tr("Am Tablet: n0te → Einstellungen → Geräte & Freunde → Gerät dazu → QR scannen. Der Code gilt 15 Minuten und nur einmal.") } else { tr("Auf dem anderen Gerät scannen oder den Code dort einfügen. Er gilt 15 Minuten und nur einmal.") }, 13.0).color(p().muted));
+            col = col.push(rows::words(if laptop { crate::friends::area_named(tr("Am Tablet: n0te → Einstellungen → Geräte & Freunde → Gerät dazu → QR scannen. Der Code gilt 15 Minuten und nur einmal.").to_string()) } else { tr("Auf dem anderen Gerät scannen oder den Code dort einfügen. Er gilt 15 Minuten und nur einmal.").to_string() }, 13.0).color(p().muted));
             col = col.push(text_input("", code).size(13).font(theme::MONO).padding([10, 12]).style(theme::field));
             let mut actions = row![ui::btn(tr("Kopieren"), BtnKind::Secondary).on_press(Message::CopyText(code.clone()))].spacing(8);
             // With n0bridge on both devices the code can go straight to the tablet's clipboard.
