@@ -147,7 +147,7 @@ fun Btn(text: String, kind: BtnKind = BtnKind.SECONDARY, modifier: Modifier = Mo
         contentAlignment = Alignment.Center,
     ) {
         Text(if (keepCase) text else Voice.cased(text), color = if (enabled) fg else fg.copy(alpha = 0.45f), fontSize = Voice.labelSize, fontFamily = Voice.labelFont,
-            fontWeight = Voice.labelWeight, letterSpacing = Voice.labelSpacing, maxLines = 1)
+            fontWeight = Voice.labelWeight, letterSpacing = Voice.labelSpacing, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
 }
 

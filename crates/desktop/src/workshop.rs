@@ -18,7 +18,7 @@ use crate::theme::{self, alpha, p};
 use crate::ui::{self, Glyph, Kind as BtnKind};
 
 /// The left column (r4/Werkstatt4: 216), the right one (326).
-pub const LEFT_W: f32 = 216.0;
+pub const LEFT_W: f32 = 236.0;
 pub const RIGHT_W: f32 = 326.0;
 
 fn en() -> bool {
@@ -360,8 +360,8 @@ fn middle<'a>(app: &'a App, st: &'a State) -> Element<'a, Message> {
     let rows = crate::rows::card(
         "",
         vec![
-            container(row![text(tr("Seitenzahlen")).size(15).width(Length::Fill), ui::switch(true)].align_y(Alignment::Center)).padding([12, 16]).into(),
-            container(row![text(tr("Papier")).size(15).width(Length::Fill), choice].align_y(Alignment::Center)).padding([10, 16]).into(),
+            container(row![text(tr("Seitenzahlen")).size(15).color(p().text).width(Length::Fill), ui::switch(true)].align_y(Alignment::Center)).padding([12, 16]).into(),
+            container(row![text(tr("Papier")).size(15).color(p().text).width(Length::Fill), choice].align_y(Alignment::Center)).padding([10, 16]).into(),
         ],
     );
     let side = column![tap(menu, Part::Menus, "corners", f), tap(container(rows).width(240), Part::Menus, "choices", f)].spacing(16);

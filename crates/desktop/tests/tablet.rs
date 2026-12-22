@@ -922,8 +922,16 @@ fn a_deleted_picture_goes_from_the_screen_at_once() {
     let page = open(&h).pages.pages.iter().find(|p| p.placed.sheet_id == sheet).unwrap().placed.rect;
     let (p0, p1) = (win(&h, page.x0 + pic.x, page.y0 + pic.y), win(&h, page.x0 + pic.x + pic.w, page.y0 + pic.y + pic.h));
     let area = Rectangle::new(p0, Size::new(p1.x - p0.x, p1.y - p0.y));
-    h.frame();
-    let before = red_pixels(&mut h, area);
+    // (It is decoded beside the frames: on a busy machine it comes a little later.)
+    let mut before = 0;
+    for _ in 0..200 {
+        h.frame();
+        before = red_pixels(&mut h, area);
+        if before as f32 > area.width * area.height * 0.5 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
     assert!(before as f32 > area.width * area.height * 0.5, "the picture shows: {before} red pixels in {area:?}");
     // Selected with the rectangle and deleted: gone from the screen at once (it stayed until
     // the notebook was opened again: the page kept the pictures it had read).
@@ -2750,6 +2758,54 @@ fn always_one_bar_gives_one_row_where_two_were() {
     h.events(&[]);
     h.click(end);
     assert_eq!(h.app.chrome.menu.map(|(m, _)| m), Some(editor::Menu::Share), "share slid into reach");
+    // For left-handed people it is mirrored and begins at the right, with "Zurück" in sight.
+    let mut h = opened("bar-one-row-left");
+    h.app.settings.left_handed = true;
+    h.message(Message::Bar(B::Pick(Some("back".into()))));
+    h.message(Message::Bar(B::Rows(Rows::One)));
+    h.size = Size::new(1000.0, 800.0);
+    h.events(&[]);
+    h.events(&[]);
+    let back = h.bounds_of(editor::id("back")).unwrap();
+    assert!(back.x > 900.0, "at the right end: {back:?}");
+}
+
+/// The iPad's keyboard is up while the drawer is searched, and its corners take a little: the
+/// drawer goes up with its tiles, and what is dragged lands where the finger is.
+#[test]
+fn the_bar_editor_keeps_clear_of_the_keyboard() {
+    use n0te_desktop::bar_editor::Msg as B;
+    let mut h = opened("bar-keyboard");
+    h.message(Message::WindowSize(h.size));
+    let size = h.size;
+    h.message(Message::Bar(B::Open(true)));
+    h.app.edges = iced::Padding { top: 24.0, right: 0.0, bottom: 410.0, left: 0.0 };
+    h.message(Message::Bar(B::Query("timer".into())));
+    h.events(&[]);
+    h.screenshot(shots().join("bar-editor-keyboard.png"));
+    let low = size.height - 410.0;
+    let (drawer, tile) = (h.bounds_of(ed("drawer")).unwrap(), h.bounds_of(ed("tile-timer")).unwrap());
+    assert!(drawer.y + drawer.height <= low && tile.y + 60.0 < drawer.y + drawer.height, "{drawer:?} {tile:?}");
+    assert!(!bar_now(&h).holds("timer"));
+    // (No room for both: the bar gives way to the drawer, and is back as soon as a tile is dragged.)
+    let covered = h.bounds_of(ed("button-redo")).is_none();
+    let from = tile.center();
+    h.press_at(from);
+    h.move_to(Point::new(from.x + 6.0, from.y - 12.0));
+    h.events(&[]);
+    h.screenshot(shots().join("bar-editor-keyboard-drag.png"));
+    let redo = h.bounds_of(ed("button-redo")).unwrap_or_else(|| panic!("the bar while a tile is dragged (covered: {covered})"));
+    h.move_to(Point::new(redo.x + 2.0, redo.center_y()));
+    h.release();
+    let ids: Vec<&str> = bar_now(&h).buttons.iter().map(|b| b.kind.as_str()).collect();
+    let at = ids.iter().position(|k| *k == "timer").expect("in the bar");
+    assert_eq!(ids[at + 1], "redo", "where the finger let go: {ids:?}");
+    // The cross empties the search again.
+    h.events(&[]);
+    click_on(&mut h, ed("clear"));
+    assert!(h.app.bar_edit.query.is_empty());
+    h.events(&[]);
+    assert!(h.bounds_of(ed("clear")).is_none());
 }
 
 #[test]

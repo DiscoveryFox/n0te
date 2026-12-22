@@ -169,7 +169,7 @@ pub fn shelf_undo(app: &App) -> bool {
 fn toast_lift(app: &App) -> f32 {
     // Presenting: above the controls under the slide (slides.rs).
     let presenting = matches!(&app.screen, crate::app::Screen::Notebook(s) if s.panes.iter().any(crate::slides::presents));
-    if matches!(app.screen, crate::app::Screen::Library) && app.shelf.selected.is_some() || presenting { 92.0 } else { 22.0 }
+    if matches!(app.screen, crate::app::Screen::Library) && app.shelf.selected.is_some() || presenting { 92.0 } else { 22.0 + crate::bar::foot(app) }
 }
 
 /// Where the toast is (window px, a little generous): the pen taps it instead of writing there.

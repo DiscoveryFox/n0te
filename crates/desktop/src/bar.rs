@@ -168,6 +168,17 @@ fn floats(app: &App, def: &BarDef) -> bool {
     def.place == Place::Float || def.folded || folded(app, def)
 }
 
+/// How much room a bar at the bottom edge takes there: chips and toasts lie above it.
+pub fn foot(app: &App) -> f32 {
+    let Screen::Notebook(s) = &app.screen else { return 0.0 };
+    let def = shown(app);
+    if app.show_settings || s.panes.iter().any(crate::slides::presents) || floats(app, def) || place(app, def) != Place::Bottom {
+        return 0.0;
+    }
+    let r = app.bar.rect.get();
+    if r.width > 0.0 { (app.window.height - app.keep_out().bottom - r.y).max(0.0) } else { 0.0 }
+}
+
 /// Where a bar lies over the pages (window px): the pen taps there.
 pub fn hole(app: &App) -> Option<Rectangle> {
     let Screen::Notebook(s) = &app.screen else { return None };
@@ -214,6 +225,10 @@ impl Look<'_> {
     }
 }
 
+/// The room beside a Fach in the bar, more than between other buttons (core `bar_layout` has the
+/// same in the editor).
+const FACH_AIR: f32 = 4.0;
+
 /// A button's size (px).
 fn size_of(b: &Button, k: f32) -> f32 {
     bar_skin().tool * b.size.scale() * k
@@ -227,6 +242,7 @@ fn button_w(app: &App, lk: &Look<'_>, b: &Button) -> f32 {
         "space" => d * 0.7,
         "title" => lk.title_px + 12.0,
         "eraser" | "select" => d * 44.0 / 38.0,
+        "fach" => d + 2.0 * FACH_AIR,
         kind => tablet::toolbar::group_w(&app.tablet, lk.def, kind).map_or(d, |w| w * lk.k),
     };
     let sk = bar_skin();
@@ -376,8 +392,9 @@ fn strip<'a>(app: &'a App, s: &'a Split, pick: Picked, place: Place, k: f32) -> 
         }
         let line = Row::with_children(items).spacing(sk.gap).align_y(Alignment::Center);
         if slides {
-            // (A thin scroll bar along its foot for the mouse; fingers and touchpads slide it.)
-            scrollable(sk.framed(container(line).padding([sk.pad.1, sk.pad.0]), false, floating)).direction(scrollable::Direction::Horizontal(scroll())).style(theme::scroll_dark).into()
+            // (A thin scroll bar along its foot for the mouse; fingers and touchpads slide it.
+            // Mirrored it begins at the right: "Zurück" is in sight first.)
+            scrollable(sk.framed(container(line).padding([sk.pad.1, sk.pad.0]), false, floating)).direction(scrollable::Direction::Horizontal(scroll())).anchor_x(if mirrored { scrollable::Anchor::End } else { scrollable::Anchor::Start }).style(theme::scroll_dark).into()
         } else {
             sk.framed(container(line.wrap().vertical_spacing(4)).padding([sk.pad.1, sk.pad.0]), false, floating)
         }
@@ -416,7 +433,9 @@ fn item<'a>(app: &'a App, s: &'a Split, o: &'a Open, b: &'a Button, lk: &Look<'a
         }
         _ => {}
     }
-    vec![face(app, s, o, b, lk, d)]
+    let f = face(app, s, o, b, lk, d);
+    // (A Fach is filled: it keeps clear of its neighbours, open or not.)
+    vec![if b.kind == "fach" { container(f).padding(if lk.upright() { [FACH_AIR, 0.0] } else { [0.0, FACH_AIR] }).into() } else { f }]
 }
 
 /// How a button looks now: its icon, whether it is picked, whether it can be used; None: its

@@ -699,6 +699,8 @@ pub struct App {
     /// The window's size (logical px), as last reported: narrow windows (an iPad upright) lay
     /// some bars out in two rows.
     pub window: iced::Size,
+    /// What the edges of the window take away elsewhere than on the iPad (none; the tests' keyboard).
+    pub edges: Padding,
     /// What the library list read of each notebook, with the notebook's change stamp and the
     /// time of its folder then: read again only once one of them changed (a sync change on the
     /// library screen read every notebook of the library again).
@@ -906,6 +908,7 @@ impl App {
             offline: true,
             entries: Vec::new(),
             window: iced::Size::new(1440.0, 900.0),
+            edges: Padding::ZERO,
             entry_cache: HashMap::new(),
             bundles: Vec::new(),
             screen: Screen::Library,
@@ -5201,7 +5204,13 @@ impl App {
         let friends = crate::friends::layer(self).unwrap_or_else(|| Space::new().into());
         let all = stack![base, friends, video, scrim, overlay, videos, together, toast, diag, me];
         // The iPad: clear of the screen's rounded corners, the home indicator and the keyboard.
-        if crate::ios::supported() { container(all).padding(crate::ios::insets()).into() } else { all.into() }
+        let out = self.keep_out();
+        if crate::ios::supported() || out != Padding::ZERO { container(all).padding(out).into() } else { all.into() }
+    }
+
+    /// What of the window the iPad's rounded corners, its home indicator and its keyboard take.
+    pub(crate) fn keep_out(&self) -> Padding {
+        if crate::ios::supported() { crate::ios::insets() } else { self.edges }
     }
 
     /// What a click beside the open overlay sends (its panel takes the pointer itself); None

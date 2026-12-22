@@ -640,10 +640,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let pg = &app.settings_page;
     let mut middle = scrollable(container(middle(app)).padding(Padding { top: 20.0, right: 22.0, bottom: 32.0, left: if narrow(app) { 18.0 } else { 8.0 } }).width(Length::Fill))
         .id(content_id())
-        .direction(thin())
+        .direction(theme::thin())
         .width(Length::Fill)
         .height(Length::Fill)
-        .style(scroll_style);
+        .style(theme::scroll_thin);
     // The pen's page scrolls with the column when it is in it (narrow windows).
     if pen_pane_shows(app) && why_inline(app) {
         middle = middle.on_scroll(|v| Message::Tablet(crate::tablet::Msg::PenTestScroll(v.absolute_offset().y, v.bounds())));
@@ -687,20 +687,6 @@ pub fn view(app: &App) -> Element<'_, Message> {
         }
         _ => screen,
     }
-}
-
-/// A thin scroll bar, as on Android.
-fn thin() -> scrollable::Direction {
-    scrollable::Direction::Vertical(scrollable::Scrollbar::new().width(4).scroller_width(4).margin(2))
-}
-
-/// The scroll bar shows only while the pointer is over the column.
-fn scroll_style(t: &Theme, status: scrollable::Status) -> scrollable::Style {
-    let mut st = theme::scroll_dark(t, status);
-    if matches!(status, scrollable::Status::Active { .. }) {
-        st.vertical_rail.scroller.background = Color::TRANSPARENT.into();
-    }
-    st
 }
 
 /// The line height of labels as Android sets them.
@@ -806,7 +792,7 @@ fn nav(app: &App) -> Element<'_, Message> {
         let on = a == pg.section && pg.query.is_empty();
         col = col.push(nav_item(a, on));
     }
-    scrollable(container(col).padding(Padding { top: 24.0, right: 14.0, bottom: 20.0, left: 20.0 })).direction(thin()).height(Length::Fill).style(scroll_style).into()
+    scrollable(container(col).padding(Padding { top: 24.0, right: 14.0, bottom: 20.0, left: 20.0 })).direction(theme::thin()).height(Length::Fill).style(theme::scroll_thin).into()
 }
 
 /// An area in the list: its icon (the accent when open) and name, the open one on a surface.
@@ -1126,7 +1112,7 @@ fn why_column(app: &App) -> Element<'_, Message> {
     } else {
         area_about(pg.section)
     };
-    container(scrollable(container(body).padding(Padding { top: 18.0, right: 24.0, bottom: 22.0, left: 24.0 })).direction(thin()).style(scroll_style).height(Length::Fill))
+    container(scrollable(container(body).padding(Padding { top: 18.0, right: 24.0, bottom: 22.0, left: 24.0 })).direction(theme::thin()).style(theme::scroll_thin).height(Length::Fill))
         .width(Length::Fill)
         .height(Length::Fill)
         .style(why_style)
@@ -1618,7 +1604,7 @@ fn device_panel(app: &App) -> Element<'_, Message> {
             let here = app.together.mine.as_ref().map(|p| p.title.clone());
             let there = app.together.nows.get(&id).and_then(|n| n.place.clone()).filter(|_| d.online);
             if let Some(t) = here {
-                col = col.push(wide_btn(&trf("„{}“ dort öffnen", &[&crate::library::fit(&t, 22)]), BtnKind::Secondary).on_press_maybe(d.online.then(|| crate::together::open_there_msg(&id))));
+                col = col.push(wide_btn(&trf("Dort öffnen: {}", &[&crate::library::fit(&t, 22)]), BtnKind::Secondary).on_press_maybe(d.online.then(|| crate::together::open_there_msg(&id))));
             }
             if let Some(p) = there {
                 col = col.push(wide_btn(&trf("Hier weitermachen: {}", &[&crate::library::fit(&n0te_core::together::place_line(Some(&p), map::en()), 26)]), BtnKind::Secondary).on_press(Message::Together(crate::together::Msg::OpenHere(p))));

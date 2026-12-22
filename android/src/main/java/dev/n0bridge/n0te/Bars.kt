@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -36,6 +37,9 @@ import uniffi.n0te_ffi.FfiPen
  * bar itself is drawn in NotebookActivity (Toolbar), built in BarEditor.kt, painted by BarSkin.kt.
  */
 object Bars {
+    /** Whether ink [c] is about as light as the bar it lies on (black on a dark one, white on a light one): it gets an edge. */
+    fun lost(c: Int): Boolean = kotlin.math.abs(Color(c or 0xFF000000.toInt()).luminance() - Ui.Surface.luminance()) < 0.03f
+
     val INSTRUMENTS = listOf("ruler", "set_square", "protractor", "compass")
 
     /** The kinds of buttons this app has. */
@@ -170,7 +174,7 @@ fun PenMark(p: FfiPen, size: Dp) {
         val c = Color(p.color.toInt() or 0xFF000000.toInt()).copy(alpha = look?.alpha ?: 1f)
         val seg = look?.segments ?: listOf(4f, 12f, 20f, 12f, 3f)
         // An ink that would vanish on the bar (black on a dark one, white on a light one) gets an edge.
-        if (kotlin.math.abs(c.copy(alpha = 1f).luminance() - Ui.Surface.luminance()) < 0.03f) for (j in 0 until seg.size / 5)
+        if (Bars.lost(c.toArgb())) for (j in 0 until seg.size / 5)
             drawLine(Ui.Chalk.copy(alpha = 0.7f), Offset(seg[j * 5] * k, seg[j * 5 + 1] * k), Offset(seg[j * 5 + 2] * k, seg[j * 5 + 3] * k), strokeWidth = seg[j * 5 + 4] * k + 2.2.dp.toPx(), cap = StrokeCap.Round)
         for (j in 0 until seg.size / 5) drawLine(c, Offset(seg[j * 5] * k, seg[j * 5 + 1] * k), Offset(seg[j * 5 + 2] * k, seg[j * 5 + 3] * k),
             strokeWidth = (seg[j * 5 + 4] * k).coerceAtLeast(1f), cap = if (p.kind == "MARKER") StrokeCap.Butt else StrokeCap.Round)

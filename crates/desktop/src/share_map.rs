@@ -355,7 +355,7 @@ fn mix(base: Color, top: Color) -> Color {
 /// A round icon button without a frame (close, − / +).
 fn plain_round(_: &Theme, status: button::Status) -> button::Style {
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-    button::Style { background: hovered.then(|| alpha(p().text, 0.08).into()), text_color: p().text, border: Border { radius: corner(17.0).into(), ..Border::default() }, ..Default::default() }
+    button::Style { background: hovered.then(|| theme::tint(0.08).into()), text_color: p().text, border: Border { radius: corner(17.0).into(), ..Border::default() }, ..Default::default() }
 }
 
 /// The map (or the list) with its floating controls: map/list at the bottom left, the zoom at

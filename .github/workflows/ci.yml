@@ -136,6 +136,52 @@ jobs:
           # The UI tests check German texts; the runner's Windows is English.
           N0TE_LANG: de
         run: cargo test --locked --no-fail-fast --profile ci --target ${{ matrix.target }} -p n0te-core -p n0te-pdf -p n0te-platform -p n0te-desktop -p n0te-sync -p n0te-cloud -p n0te-friends -p n0te-friends-net
+      # TEMPORARY (remove before the release): the lib and the tablet tests end with 0xc0000409
+      # now and then, only here. Run the built programs again and again (about 25 minutes, or
+      # until the third dump) and count how they end.
+      - name: TEMPORARY hunt the exit crash
+        if: always() && matrix.arch == 'x64'
+        shell: pwsh
+        env:
+          N0TE_PDFIUM_LIB: ${{ github.workspace }}\third_party\pdfium\win-x64\bin\pdfium.dll
+          N0TE_LANG: de
+        run: |
+          $dumps = "$env:GITHUB_WORKSPACE\dumps"
+          function Find-Exe($filter) {
+            $e = Get-ChildItem target -Recurse -Filter $filter -ErrorAction SilentlyContinue | Sort-Object LastWriteTime | Select-Object -Last 1
+            if (-not $e) { throw "no $filter" }
+            $e
+          }
+          $lib = Find-Exe 'n0te_desktop-*.exe'
+          $tablet = Find-Exe 'tablet-*.exe'
+          "lib $($lib.Name), tablet $($tablet.Name)"
+          $ways = @(
+            @{ name = 'lib all'; exe = $lib.FullName; args = @() },
+            @{ name = 'lib ink only'; exe = $lib.FullName; args = @('tablet::recognize::tests::many_threads') },
+            @{ name = 'lib without ink'; exe = $lib.FullName; args = @('--skip', 'many_threads_read', '--skip', 'lines_to_read') },
+            @{ name = 'tablet'; exe = $tablet.FullName; args = @() }
+          )
+          $before = @(Get-ChildItem $dumps -Filter *.dmp -ErrorAction SilentlyContinue).Count
+          $counts = @{}
+          $until = (Get-Date).AddMinutes(25)
+          Set-Location crates/desktop
+          for ($i = 0; (Get-Date) -lt $until; $i++) {
+            $w = $ways[$i % $ways.Count]
+            $al = $w.args
+            & $w.exe @al *> "$env:RUNNER_TEMP\hunt.log"
+            $code = '0x{0:x}' -f $LASTEXITCODE
+            $key = "$($w.name): $code"
+            $counts[$key] = 1 + $counts[$key]
+            if ($LASTEXITCODE -ne 0) {
+              "run $i, $key"
+              Get-Content "$env:RUNNER_TEMP\hunt.log" | Select-String 'panicked|FAILED|test result' | Select-Object -First 12 | ForEach-Object { $_.Line }
+            }
+            if (@(Get-ChildItem $dumps -Filter *.dmp -ErrorAction SilentlyContinue).Count - $before -ge 3) { "three dumps, enough"; break }
+          }
+          "--- how they ended"
+          $counts.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)  x$($_.Value)" }
+          if ($counts.Keys | Where-Object { $_ -notmatch ': 0x0$' }) { exit 1 }
+          exit 0
       # With each dump its program and symbols, to name the places in it.
       - name: Gather crashed programs
         if: failure() && matrix.arch == 'x64'

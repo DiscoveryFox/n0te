@@ -461,6 +461,15 @@ pub(crate) fn pen_in_use(app: &App) -> Pen {
 
 /// A grabbed thing taps, starts, moves, is let go.
 fn grab(app: &mut App, what: What, g: Grab) -> Task<Message> {
+    // (The pointer is in the window, everything here in its [`room`].)
+    let o = room(app).position();
+    let inside = |at: Point| Point::new(at.x - o.x, at.y - o.y);
+    let g = match g {
+        Grab::Tap(r) => Grab::Tap(r),
+        Grab::Start(at) => Grab::Start(inside(at)),
+        Grab::Move(at) => Grab::Move(inside(at)),
+        Grab::End(at) => Grab::End(inside(at)),
+    };
     match g {
         Grab::Tap(_) => match what {
             What::Button(id) => return update(app, Msg::Pick(Some(id))),
@@ -501,9 +510,16 @@ fn grab(app: &mut App, what: What, g: Grab) -> Task<Message> {
     Task::none()
 }
 
+/// The window without what the iPad's rounded corners and its keyboard take: the editor lays out
+/// in there (the drawer goes up while its search is typed in).
+fn room(app: &App) -> Rectangle {
+    let out = app.keep_out();
+    Rectangle::new(Point::new(out.left, out.top), Size::new((app.window.width - out.left - out.right).max(1.0), (app.window.height - out.top - out.bottom).max(1.0)))
+}
+
 /// The editor's window.
 fn window(app: &App) -> View {
-    View { w: app.window.width, h: app.window.height, left_handed: app.settings.left_handed, english: en(), platform: map::platform() }
+    View { w: room(app).width, h: room(app).height, left_handed: app.settings.left_handed, english: en(), platform: map::platform() }
 }
 
 fn rect(a: Area) -> Rectangle {
@@ -525,7 +541,7 @@ pub fn land(app: &App, what: &What, at: Point) -> Land {
 
 fn drop_it(app: &mut App, what: What, at: Point) {
     let Some(d) = dragged(&what) else {
-        let (pl, share) = bars::dock_at(app.window.width, app.window.height, at.x, at.y, bl::EDGE);
+        let (pl, share) = bars::dock_at(room(app).width, room(app).height, at.x, at.y, bl::EDGE);
         let pl = if app.settings.left_handed { pl.mirrored() } else { pl };
         app.edit_bar("place", |d| {
             d.place = pl;
@@ -565,7 +581,7 @@ pub fn scrim(app: &App) -> Element<'_, Message> {
     let dark = container(Space::new()).width(Length::Fill).height(Length::Fill).style(|_: &Theme| container::Style { background: Some(alpha(Color::BLACK, 0.78).into()), ..Default::default() });
     let dark: Element<'_, Message> = iced::widget::opaque(mouse_area(dark).on_press(msg(Msg::Pick(None))));
     let page = app.show_settings || !matches!(app.screen, Screen::Notebook(_));
-    let (w, h) = (app.window.width, app.window.height);
+    let (w, h) = (room(app).width, room(app).height);
     if page {
         let sheet = (w * 0.48).min(620.0);
         let back = container(Space::new()).width(Length::Fill).height(Length::Fill).style(theme::chrome);
@@ -590,6 +606,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
         _ => None,
     };
     let g = geo(app, skip, gap);
+    // The drawer's search is typed in on the iPad's keyboard, and the bar and a row of tiles don't
+    // both fit over it: the drawer takes the room.
+    let typing = app.keep_out().bottom > 120.0 && drag.is_none() && st.picked.is_none() && st.pop.is_none() && !st.rules;
+    let search = typing.then(|| g.searching(&window(app))).flatten();
     let mut layers: Vec<Element<'_, Message>> = Vec::new();
     // The drawer (the button's settings lie over it; the rules take its place).
     layers.push(if st.rules && !bar_moves {
@@ -597,11 +617,11 @@ pub fn view(app: &App) -> Element<'_, Message> {
     } else if bar_moves {
         docks(app, &g)
     } else {
-        drawer(app, &g)
+        drawer(app, search.unwrap_or(g.drawer))
     });
     // (While the bar moves there is only it, and where it can go.)
     layers.push(if bar_moves { Space::new().into() } else { head(app) });
-    layers.push(the_bar(app, &g, to.as_ref()));
+    layers.push(if search.is_some() { Space::new().into() } else { the_bar(app, &g, to.as_ref()) });
     // The hint beside what is dragged.
     layers.push(hint(app, &g, to.as_ref()).unwrap_or_else(|| Space::new().into()));
     layers.push(match pop_rect(app, &geo(app, None, None)).filter(|_| !bar_moves && skip.is_none()) {
@@ -610,6 +630,8 @@ pub fn view(app: &App) -> Element<'_, Message> {
     });
     layers.push(match st.pop {
         Some((what, at)) => {
+            let o = room(app).position();
+            let at = Rectangle { x: at.x - o.x, y: at.y - o.y, ..at };
             let card = match what {
                 Pop::More => more_menu(app),
                 Pop::NewBar => ui::compact(bars::STARTS.iter().map(|s| ui::item(if s.0 == "copy" { Glyph::Copy } else { Glyph::Toolbar }, if en() { s.2 } else { s.1 }, None, msg(Msg::Add(s.0)))).collect()),
@@ -639,7 +661,7 @@ fn head(app: &App) -> Element<'_, Message> {
         let on = b.id == app.settings.bars.active().id;
         let words = text(crate::library::fit(&b.name, 16)).size(14.5).font(if on { theme::SANS_BOLD } else { theme::SANS_MEDIUM }).color(if on { p().chrome } else { p().text }).wrapping(text::Wrapping::None);
         tabs = tabs.push(container(button(container(words).center_y(36)).padding([0, 16]).height(36).on_press(msg(Msg::Bar(b.id.clone()))).style(move |_, status| button::Style {
-            background: if on { Some(p().text.into()) } else if matches!(status, button::Status::Hovered) { Some(alpha(p().text, 0.08).into()) } else { None },
+            background: if on { Some(p().text.into()) } else if matches!(status, button::Status::Hovered) { Some(theme::tint(0.08).into()) } else { None },
             border: Border { radius: theme::s().button.min(18.0).into(), ..Default::default() },
             ..Default::default()
         })).id(id(&format!("bar-{}", b.id))));
@@ -648,7 +670,7 @@ fn head(app: &App) -> Element<'_, Message> {
         let plus = button(container(ui::glyph(Glyph::Plus, p().text, 18.0)).center(36)).padding(0).on_press(Message::Chrome(crate::editor::Msg::Hover)).style(ui::item_style(false));
         tabs = tabs.push(container(crate::widgets::anchored(plus, |at| msg(Msg::Pop(Some((Pop::NewBar, at)))))).id(id("new")));
     }
-    let tabs = container(scrollable(tabs).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::hidden()))).padding(5).max_width((app.window.width - 330.0).max(140.0)).style(|_: &Theme| container::Style { background: Some(p().surface.into()), border: Border { color: p().border, width: 1.0, radius: theme::s().button.max(12.0).min(23.0).into() }, ..Default::default() });
+    let tabs = container(scrollable(tabs).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::hidden()))).padding(5).max_width((room(app).width - 330.0).max(140.0)).style(|_: &Theme| container::Style { background: Some(p().surface.into()), border: Border { color: p().border, width: 1.0, radius: theme::s().button.max(12.0).min(23.0).into() }, ..Default::default() });
     let done = container(button(container(text(theme::cased(tr("Fertig"))).size(14.5).font(theme::label_font())).center_y(46)).height(46).padding([0, 24]).on_press(msg(Msg::Open(false))).style(theme::accent_button)).id(id("done"));
     let line = row![container(row![undo, more].spacing(10)).width(Length::Fill), tabs, container(done).align_right(Length::Fill)].align_y(Alignment::Center);
     container(line).padding(Padding { top: 22.0, right: 24.0, bottom: 0.0, left: 24.0 }).width(Length::Fill).into()
@@ -735,7 +757,7 @@ fn the_bar<'a>(app: &'a App, g: &Geo, to: Option<&Land>) -> Element<'a, Message>
         }
         let mini = container(sk.framed(container(mini).padding([18, 24]), false, true)).id(id("moving"));
         // (Held by its grip, whole in the window.)
-        layers.push(pin(mini).x((at.x - 24.0).clamp(8.0, (app.window.width - 290.0).max(8.0))).y((at.y - 30.0).clamp(8.0, (app.window.height - 68.0).max(8.0))).into());
+        layers.push(pin(mini).x((at.x - 24.0).clamp(8.0, (room(app).width - 290.0).max(8.0))).y((at.y - 30.0).clamp(8.0, (room(app).height - 68.0).max(8.0))).into());
     }
     if let Some((What::Tile(t), at)) = &st.drag {
         let b = t.button(map::platform(), en());
@@ -831,15 +853,15 @@ fn hint<'a>(app: &'a App, g: &Geo, to: Option<&Land>) -> Option<Element<'a, Mess
         (What::Button(_), Land::Out) => trf("Loslassen nimmt „{}“ heraus.", &[&name]),
         _ => trf("Zieh „{}“ in die Leiste.", &[&name]),
     };
-    let w = (words.chars().count() as f32 * 6.6 + 40.0).min(app.window.width - 48.0);
-    let (x, y) = bl::hint_at(g.place, &g.frames, app.window.width, app.window.height, at.x, at.y, w);
+    let w = (words.chars().count() as f32 * 6.6 + 40.0).min(room(app).width - 48.0);
+    let (x, y) = bl::hint_at(g.place, &g.frames, room(app).width, room(app).height, at.x, at.y, w);
     let pill = container(text(words).size(13).color(p().text)).padding([12, 18]).max_width(w + 8.0).style(|_: &Theme| container::Style { background: Some(p().surface.into()), border: Border { color: p().border, width: 1.0, radius: theme::s().panel.min(21.0).into() }, ..Default::default() });
     Some(pin(pill).x(x).y(y).into())
 }
 
 /// The bar taken by a grip: where it can dock, and that the middle lets it float.
 fn docks<'a>(app: &'a App, _g: &Geo) -> Element<'a, Message> {
-    let (w, h) = (app.window.width, app.window.height);
+    let (w, h) = (room(app).width, room(app).height);
     let at = app.bar_edit.drag.as_ref().map(|d| d.1).unwrap_or_default();
     let to = bars::dock_at(w, h, at.x, at.y, bl::EDGE).0;
     let (lw, lh) = (w * 0.62, h * 0.62);
@@ -862,9 +884,10 @@ fn docks<'a>(app: &'a App, _g: &Geo) -> Element<'a, Message> {
 }
 
 /// The drawer: "knöpfe", the tabs, the search, the tiles, Fach and Ablauf.
-fn drawer<'a>(app: &'a App, g: &Geo) -> Element<'a, Message> {
+fn drawer<'a>(app: &'a App, area: Area) -> Element<'a, Message> {
     let st = &app.bar_edit;
-    let r = rect(g.drawer);
+    let r = rect(area);
+    let (pad, gap) = if r.height < 220.0 { (12.0, 8.0) } else { (20.0, 14.0) };
     let wide = r.width > 900.0;
     let tab = |label: &str, on: bool, t: Option<Tab>| -> Element<'a, Message> {
         button(container(text(label.to_string()).size(13.5).font(if on { theme::SANS_BOLD } else { theme::SANS }).color(if on { p().text } else { p().muted }).wrapping(text::Wrapping::None)).center_y(38)).height(38).padding([0, 14]).on_press(msg(Msg::Tab(t))).style(move |_, status| button::Style { background: if on || matches!(status, button::Status::Hovered) { Some(p().surface_2.into()) } else { None }, border: Border { radius: theme::s().button.min(19.0).into(), ..Default::default() }, ..Default::default() }).into()
@@ -876,12 +899,24 @@ fn drawer<'a>(app: &'a App, g: &Geo) -> Element<'a, Message> {
             tabs = tabs.push(tab(t.name(en()), st.tab == Some(t), Some(t)));
         }
     }
-    let search = text_input(tr("Suchen"), &st.query).on_input(|q| msg(Msg::Query(q))).padding(Padding { top: 11.0, bottom: 11.0, left: 42.0, right: 14.0 }).size(14).width(if wide { 250.0 } else { 170.0 }).style(|t: &Theme, s| { let f = theme::field(t, s); text_input::Style { border: Border { radius: theme::s().button.min(21.0).into(), ..f.border }, ..f } });
-    let mut top = row![].spacing(14).align_y(Alignment::Center);
-    if r.width > 700.0 {
-        top = top.push(theme::heading(tr("knöpfe"), 28.0));
+    // (As narrow as a phone, or beside a bar at the side: the tabs get a line of their own.)
+    let narrow = r.width < 520.0 && r.height >= 240.0;
+    let search = text_input(tr("Suchen"), &st.query).on_input(|q| msg(Msg::Query(q))).padding(Padding { top: 11.0, bottom: 11.0, left: 42.0, right: if st.query.is_empty() { 14.0 } else { 40.0 } }).size(14).width(if narrow { Length::Fill } else { (if wide { 250.0 } else { 170.0 }).into() }).style(|t: &Theme, s| { let f = theme::field(t, s); text_input::Style { border: Border { radius: theme::s().button.min(21.0).into(), ..f.border }, ..f } });
+    let mut search = iced::widget::stack![search, container(ui::glyph(Glyph::Search, p().muted, 16.0)).padding(Padding { left: 16.0, ..Padding::ZERO }).center_y(Length::Fill)];
+    if !st.query.is_empty() {
+        let clear = button(ui::glyph(Glyph::Close, p().muted, 14.0)).padding(9).on_press(msg(Msg::Query(String::new()))).style(theme::ghost);
+        search = search.push(container(container(clear).id(id("clear"))).padding(Padding { right: 5.0, ..Padding::ZERO }).align_right(Length::Fill).center_y(Length::Fill));
     }
-    let top = top.push(scrollable(tabs).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::hidden())).width(Length::Fill)).push(iced::widget::stack![search, container(ui::glyph(Glyph::Search, p().muted, 16.0)).padding(Padding { left: 16.0, ..Padding::ZERO }).center_y(Length::Fill)]);
+    let tabs = scrollable(tabs).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::hidden())).width(Length::Fill);
+    let top: Element<'a, Message> = if narrow {
+        column![search, tabs].spacing(10).into()
+    } else {
+        let mut top = row![].spacing(14).align_y(Alignment::Center);
+        if r.width > 800.0 {
+            top = top.push(theme::heading(tr("knöpfe"), 28.0));
+        }
+        top.push(tabs).push(search).into()
+    };
     let tiles = bars::tiles(st.tab, &st.query, map::platform());
     // Fach and Ablauf stand beside the tiles; in a narrow drawer among them.
     let q = st.query.trim().to_lowercase();
@@ -890,7 +925,7 @@ fn drawer<'a>(app: &'a App, g: &Geo) -> Element<'a, Message> {
     let cols = (((r.width - 48.0 - side) / 118.0) as usize).clamp(2, 12);
     let all: Vec<Tile> = if wide { tiles } else { specials.iter().cloned().chain(tiles).collect() };
     let lines = all.len().div_ceil(cols);
-    let scrolls = lines as f32 * 100.0 > r.height - 86.0;
+    let scrolls = lines as f32 * 100.0 > r.height - if narrow { 134.0 } else { 86.0 };
     let mut grid = Column::new().spacing(10);
     for chunk in all.chunks(cols) {
         let mut line = Row::new().spacing(10);
@@ -905,7 +940,7 @@ fn drawer<'a>(app: &'a App, g: &Geo) -> Element<'a, Message> {
     if all.is_empty() {
         grid = grid.push(ui::note(tr("Kein Knopf heißt so")));
     }
-    let list = scrollable(container(grid).padding(Padding { right: if scrolls { 12.0 } else { 0.0 }, ..Padding::ZERO })).style(theme::scroll_dark).width(Length::Fill).height(Length::Fill);
+    let list = scrollable(container(grid).padding(Padding { right: if scrolls { 12.0 } else { 0.0 }, ..Padding::ZERO })).direction(theme::thin()).style(theme::scroll_thin).width(Length::Fill).height(Length::Fill);
     let mut body = row![list].spacing(16);
     if wide {
         let mut right = Column::new().spacing(10).width(side);
@@ -914,7 +949,7 @@ fn drawer<'a>(app: &'a App, g: &Geo) -> Element<'a, Message> {
         }
         body = body.push(right);
     }
-    let card = container(column![top, body].spacing(14)).padding([20, 24]).width(r.width).height(r.height).style(|t: &Theme| { let s = ui::menu_style(t); container::Style { border: Border { radius: theme::s().panel.min(32.0).into(), ..s.border }, ..s } });
+    let card = container(column![top, body].spacing(gap)).padding([pad, 24.0]).width(r.width).height(r.height).style(|t: &Theme| { let s = ui::menu_style(t); container::Style { border: Border { radius: theme::s().panel.min(32.0).into(), ..s.border }, ..s } });
     pin(container(iced::widget::opaque(card)).id(id("drawer"))).x(r.x).y(r.y).into()
 }
 
@@ -941,11 +976,15 @@ fn tile<'a>(app: &'a App, t: Tile, scrolls: bool) -> Element<'a, Message> {
     Grabbed { content: content.into(), on: Box::new(move |g| msg(Msg::Grab(what.clone(), g))), scrolls }.into()
 }
 
+/// How much text colour the small round faces take on (Fach, Ablauf, a step's number). Never the
+/// border colour: some designs draw their lines as dark as their text.
+const PUCK: f32 = 0.12;
+
 /// Fach and Ablauf: what each is.
 fn special<'a>(app: &'a App, t: Tile) -> Element<'a, Message> {
     let b = t.button(map::platform(), en());
     let about = if t.kind == "fach" { tr("Mehrere Knöpfe hinter einem") } else { tr("Mehrere Schritte mit einem Tipp") };
-    let icon = container(bar::icon(app, &b, p().text, 28.0)).center(52).style(|_: &Theme| container::Style { background: Some(p().border.into()), border: Border { radius: 17.0.into(), ..Default::default() }, ..Default::default() });
+    let icon = container(bar::icon(app, &b, p().text, 28.0)).center(52).style(|_: &Theme| container::Style { background: Some(theme::tint(PUCK).into()), border: Border { radius: 17.0.into(), ..Default::default() }, ..Default::default() });
     let words = column![text(t.name(en()).to_string()).size(14.5).font(theme::SANS_BOLD).color(p().text), text(about).size(12).color(p().muted)].spacing(2);
     let face = container(row![icon, words].spacing(14).align_y(Alignment::Center)).padding([0, 16]).width(Length::Fill).center_y(Length::Fill).style(|_: &Theme| container::Style { background: Some(p().surface_2.into()), border: Border { radius: theme::s().card.min(20.0).into(), ..Default::default() }, ..Default::default() });
     let kind = t.kind;
@@ -968,17 +1007,16 @@ fn more_menu(app: &App) -> Element<'_, Message> {
         ui::seg(&[tr("Schieben"), tr("Umbrechen")], usize::from(!slides), |i| msg(Msg::Fit(if i == 0 { Fit::Scroll } else { Fit::Wrap })), Some(&|i| id(&format!("fit-{i}")))),
         ui::switch_item(None, tr("Eingeklappt"), d.folded, msg(Msg::Folded(!d.folded))),
         ui::switch_item(None, tr("Beim Schreiben weg"), d.hide_writing, msg(Msg::HideWriting(!d.hide_writing))),
-        ui::divider(),
+        ui::switch_item(None, tr("Überall gleich"), app.settings.bars_scope == "all", msg(Msg::Set(bars::SCOPE_KEY, if app.settings.bars_scope == "all" { "device" } else { "all" }.into()))),
         container(ui::item_more(Glyph::Toolbar, tr("Regeln und Gesten"), None, msg(Msg::Rules(true)))).id(id("rules")).into(),
-        ui::item(Glyph::Share, tr("Leiste teilen"), None, msg(Msg::Share)),
-        ui::item(Glyph::Folder, tr("Leiste laden"), None, msg(Msg::Load)),
-        ui::switch_item(None, tr("Auf allen Geräten gleich"), app.settings.bars_scope == "all", msg(Msg::Set(bars::SCOPE_KEY, if app.settings.bars_scope == "all" { "device" } else { "all" }.into()))),
         ui::divider(),
-        ui::item(Glyph::Undo, tr("Zurücksetzen"), None, msg(Msg::Reset)),
     ];
+    let act = |g: Glyph, label: &str, danger: bool, name: &str, m: Msg| container(ui::icon_cell(g, label, false, danger, Some(msg(m)))).id(id(name)).into();
+    let mut acts = vec![act(Glyph::Share, tr("Teilen"), false, "share", Msg::Share), act(Glyph::Folder, tr("Öffnen"), false, "load", Msg::Load), act(Glyph::Undo, tr("Zurücksetzen"), false, "reset", Msg::Reset)];
     if app.settings.bars.bars.len() > 1 {
-        v.push(ui::item_danger(Glyph::Trash, tr("Leiste löschen"), msg(Msg::RemoveBar)));
+        acts.push(act(Glyph::Trash, tr("Löschen"), true, "remove-bar", Msg::RemoveBar));
     }
+    v.push(ui::icon_row(acts));
     ui::compact(v)
 }
 
@@ -987,7 +1025,7 @@ fn more_menu(app: &App) -> Element<'_, Message> {
 /// A row "Tippen … Auswählen ›".
 fn line<'a>(label: &str, value: String, on: Msg) -> Element<'a, Message> {
     let r = row![text(label.to_string()).size(14).color(p().muted).width(Length::Fill), text(value).size(14).font(theme::SANS_BOLD).color(p().text).wrapping(text::Wrapping::None), ui::glyph(Glyph::Forward, p().muted, 14.0)].spacing(10).align_y(Alignment::Center);
-    button(container(r).center_y(38)).padding([0, 4]).width(Length::Fill).on_press(msg(on)).style(ui::item_style(false)).into()
+    button(container(r).center_y(38)).padding([0, 8]).width(Length::Fill).on_press(msg(on)).style(ui::item_style(false)).into()
 }
 
 fn rule_line<'a>() -> Element<'a, Message> {
@@ -1024,10 +1062,21 @@ fn popover(app: &App, r: Rectangle) -> Element<'_, Message> {
     let under = g.place != Place::Bottom;
     // The foot stays in sight while the rest scrolls (in a low window).
     let round = theme::s().panel.min(26.0) - 1.0;
-    let bottom = if foot.is_some() { FOOT } else { 18.0 };
-    let list = scrollable(container(body).padding(Padding { top: 18.0, right: 20.0, bottom, left: 20.0 })).style(theme::scroll_dark);
+    let bottom = if foot.is_some() { FOOT + 14.0 } else { 18.0 };
+    let list = scrollable(container(body).padding(Padding { top: 18.0, right: 20.0, bottom, left: 20.0 })).direction(theme::thin()).style(theme::scroll_thin);
     let foot: Element<'_, Message> = match foot {
-        Some(f) => container(iced::widget::opaque(container(f).padding([0, 20]).width(Length::Fill).center_y(FOOT).style(move |t: &Theme| container::Style { border: Border { radius: iced::border::bottom(round), ..Default::default() }, shadow: Shadow::default(), ..ui::menu_style(t) }))).align_bottom(Length::Fill).into(),
+        // (What scrolls under it fades out: a row is never cut hard.)
+        Some(f) => {
+            let fade = container(Space::new()).width(Length::Fill).height(28).style(|t: &Theme| {
+                let c = match ui::menu_style(t).background {
+                    Some(iced::Background::Color(c)) => c,
+                    _ => p().surface,
+                };
+                container::Style { background: Some(iced::gradient::Linear::new(0.0).add_stop(0.0, c).add_stop(1.0, Color { a: 0.0, ..c }).into()), ..Default::default() }
+            });
+            let foot = iced::widget::opaque(container(f).padding([0, 20]).width(Length::Fill).center_y(FOOT).style(move |t: &Theme| container::Style { border: Border { radius: iced::border::bottom(round), ..Default::default() }, shadow: Shadow::default(), ..ui::menu_style(t) }));
+            container(column![fade, foot]).align_bottom(Length::Fill).into()
+        }
         None => Space::new().into(),
     };
     let card = container(iced::widget::stack![list, foot]).padding(1).width(r.width).max_height(r.height).style(|t: &Theme| { let s = ui::menu_style(t); container::Style { border: Border { radius: theme::s().panel.min(26.0).into(), color: p().border, width: 1.0 }, shadow: Shadow { color: alpha(Color::BLACK, 0.5), offset: Vector::new(0.0, 16.0), blur_radius: 40.0 }, ..s } });
@@ -1134,7 +1183,7 @@ fn pop_main<'a>(app: &'a App, b: &'a Button) -> Element<'a, Message> {
             for i in &b.inner {
                 let words = text(crate::library::fit(&i.name(en()), 11)).size(10.5).color(p().text).wrapping(text::Wrapping::None);
                 let face = container(column![container(big_icon(app, i, p().text, 24.0)).center_y(30), words].spacing(4).align_x(Alignment::Center)).center_x(76).center_y(74).style(|_: &Theme| container::Style { background: Some(p().surface_2.into()), border: Border { radius: 16.0.into(), ..Default::default() }, ..Default::default() });
-                let out = button(container(ui::glyph(Glyph::Close, p().text, 11.0)).center(22)).padding(0).on_press(msg(Msg::InnerOut(i.id.clone()))).style(|_, _| button::Style { background: Some(p().border.into()), border: Border { radius: 11.0.into(), ..Default::default() }, ..Default::default() });
+                let out = button(container(ui::glyph(Glyph::Close, p().text, 11.0)).center(22)).padding(0).on_press(msg(Msg::InnerOut(i.id.clone()))).style(|_, _| button::Style { background: Some(theme::tint(PUCK).into()), border: Border { radius: 11.0.into(), ..Default::default() }, ..Default::default() });
                 cells = cells.push(iced::widget::stack![face, container(out).align_right(Length::Fill).padding(2)].width(76).height(74));
             }
             let full = b.inner.len() >= bars::MAX_INNER;
@@ -1143,7 +1192,7 @@ fn pop_main<'a>(app: &'a App, b: &'a Button) -> Element<'a, Message> {
         "flow" => {
             let mut list = Column::new().spacing(8);
             for (i, s) in b.steps.iter().enumerate() {
-                let n = container(text((i + 1).to_string()).size(12).font(theme::SANS_BOLD).color(p().text)).center(24).style(|_: &Theme| container::Style { background: Some(p().border.into()), border: Border { radius: 12.0.into(), ..Default::default() }, ..Default::default() });
+                let n = container(text((i + 1).to_string()).size(12).font(theme::SANS_BOLD).color(p().text)).center(24).style(|_: &Theme| container::Style { background: Some(theme::tint(PUCK).into()), border: Border { radius: 12.0.into(), ..Default::default() }, ..Default::default() });
                 let r = row![n, text(s.name(&app.settings.bars, en())).size(13.5).color(p().text).width(Length::Fill).wrapping(text::Wrapping::None), ui::glyph(s.glyph(), p().muted, 17.0)].spacing(12).align_y(Alignment::Center);
                 list = list.push(container(button(container(r).center_y(42)).padding([0, 12]).width(Length::Fill).on_press(msg(Msg::Sub(Sub::Step(i)))).style(|_, status| button::Style { background: Some(if matches!(status, button::Status::Hovered) { p().border } else { p().surface_2 }.into()), border: Border { radius: 14.0.into(), ..Default::default() }, ..Default::default() })).id(id(&format!("step-{i}"))));
             }
@@ -1417,9 +1466,9 @@ fn rules_panel(app: &App) -> Element<'_, Message> {
         Place::Left | Place::Right => 100.0,
         _ => g.frames.last().map_or(100.0, |f| f.bottom() + 24.0),
     };
-    let h = if g.place == Place::Bottom { g.frames[0].y - 24.0 - top } else { app.window.height - top - 24.0 };
+    let h = if g.place == Place::Bottom { g.frames[0].y - 24.0 - top } else { room(app).height - top - 24.0 };
     let head = row![theme::heading(tr("Regeln und Gesten"), 22.0), Space::new().width(Length::Fill), ui::btn(tr("Knöpfe"), Kind::Quiet).on_press(msg(Msg::Rules(false)))].align_y(Alignment::Center);
-    let body = scrollable(container(Column::with_children(rules_cards(app, true)).spacing(18)).padding(Padding { right: 10.0, ..Padding::ZERO })).style(theme::scroll_dark);
+    let body = scrollable(container(Column::with_children(rules_cards(app, true)).spacing(18)).padding(Padding { right: 10.0, ..Padding::ZERO })).direction(theme::thin()).style(theme::scroll_thin);
     let card = container(column![head, body].spacing(14)).padding([20, 22]).width(w).max_height(h.max(200.0)).style(theme::panel);
     pin(iced::widget::opaque(card)).x(r.x + (r.width - w) / 2.0).y(top).into()
 }
