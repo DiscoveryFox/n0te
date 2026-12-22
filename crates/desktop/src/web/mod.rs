@@ -312,14 +312,14 @@ fn is_gesture(i: &WebInput) -> bool {
 /// How long after the owner's click or key the page's request still counts as theirs.
 pub const GESTURE_WINDOW: Duration = Duration::from_secs(3);
 
-/// At most this many inputs of a page wait for its engine (Linux): beyond that the oldest go, so
+/// At most this many inputs of a page wait for its engine: beyond that the oldest go, so
 /// a flood of input can neither freeze the pane nor grow without end.
 pub const MAX_BACKLOG: usize = 256;
 
 static BACKLOG_PEAK: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// An engine's input backlog was `n` long just now.
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+#[cfg_attr(not(any(target_os = "linux", windows)), allow(dead_code))]
 pub(crate) fn note_backlog(n: usize) {
     BACKLOG_PEAK.fetch_max(n, Ordering::Relaxed);
 }

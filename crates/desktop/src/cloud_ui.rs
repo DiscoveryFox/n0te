@@ -1128,7 +1128,8 @@ mod tests {
         };
         let read = |p: &Path| (p == Path::new("/u/anna/AppData/Dropbox/info.json")).then(|| r#"{"personal": {"path": "/d/Dropbox (Privat)", "host": 1}}"#.to_string());
         let found = cloud_folders_in(&env, Some(&home), &[PathBuf::from("/F"), PathBuf::from("/G")], &|p| dirs.iter().any(|d| d == p), &read);
-        let names: Vec<(&str, &str)> = found.iter().map(|(n, p)| (n.as_str(), p.to_str().unwrap())).collect();
+        // Compared as paths, not as text: Windows joins with `\`.
+        let names: Vec<(&str, &Path)> = found.iter().map(|(n, p)| (n.as_str(), p.as_path())).collect();
         assert_eq!(
             names,
             [
@@ -1139,7 +1140,8 @@ mod tests {
                 ("Nextcloud", "/u/anna/Nextcloud"),
                 ("Dropbox", "/d/Dropbox (Privat)"),
                 ("Dropbox", "/u/anna/Dropbox"),
-            ],
+            ]
+            .map(|(n, p)| (n, Path::new(p))),
             "each once, only folders that are there"
         );
         assert!(cloud_folders_in(&|_| None, None, &[], &|_| true, &|_| None).is_empty());
