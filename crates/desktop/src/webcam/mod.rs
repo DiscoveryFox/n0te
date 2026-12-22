@@ -47,6 +47,7 @@ pub fn supported() -> bool {
 pub enum Purpose {
     Pair,
     Join,
+    Friend,
 }
 
 /// Which way a camera looks (tablets say; webcams don't).
@@ -108,6 +109,8 @@ pub enum Outcome {
     Pair(String),
     /// Put this link into the join dialog.
     Invite(String),
+    /// A friend's code: who it is, then ask them.
+    Friend(String),
 }
 
 /// What a scanned text is for n0te.
@@ -115,6 +118,7 @@ pub enum Outcome {
 pub enum Code {
     Pair(String),
     Invite(String),
+    Friend(String),
     Other,
 }
 
@@ -125,6 +129,8 @@ pub fn classify(text: &str) -> Code {
     } else if let Some(link) = crate::invite_in(t) {
         // Also the web form (a QR code of the clickable link).
         Code::Invite(link)
+    } else if let Some(code) = crate::friends::code_in(t) {
+        Code::Friend(code)
     } else {
         Code::Other
     }
@@ -175,6 +181,7 @@ impl Scanner {
             Event::Found(t) => match classify(&t) {
                 Code::Pair(c) => return Outcome::Pair(c),
                 Code::Invite(l) => return Outcome::Invite(l),
+                Code::Friend(c) => return Outcome::Friend(c),
                 Code::Other => self.other_at = Some(Instant::now()),
             },
             Event::Failed(why) => {
@@ -494,6 +501,7 @@ pub fn view(s: &Scanner) -> Element<'_, Msg> {
     let intro = match s.purpose {
         Purpose::Pair => tr("Halte den Koppel-Code des anderen Geräts vor die Kamera."),
         Purpose::Join => tr("Halte den QR-Code der Einladung vor die Kamera."),
+        Purpose::Friend => tr("Halte den Code deines Freundes vor die Kamera."),
     };
     let mut col = column![
         row![

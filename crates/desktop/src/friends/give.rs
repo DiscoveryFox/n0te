@@ -50,7 +50,7 @@ pub enum Msg {
     Close,
     Open(Box<Part>, bool, Option<String>),
     /// This page, the selection: to friends.
-    Page,
+    Page(Option<String>),
     Selection,
     /// A new note (for this conversation), at a spot of a sheet or where the view is.
     NoteHere(Option<String>, Option<(String, [f32; 2])>),
@@ -133,9 +133,9 @@ fn place(app: &mut App, nb: &str, sheet: &str, r: Option<Rect>, at: Option<[f32;
 }
 
 /// The page in view, as a place.
-pub fn this_page(app: &mut App, then: impl Fn(Part) -> F + Send + 'static) -> Task<Message> {
+pub fn this_page(app: &mut App, sheet: Option<String>, then: impl Fn(Part) -> F + Send + 'static) -> Task<Message> {
     let Some(h) = page_here(app) else { return Task::none() };
-    place(app, &h.notebook, &h.sheet, None, None, then)
+    place(app, &h.notebook, &sheet.unwrap_or(h.sheet), None, None, then)
 }
 
 /// "Ausschnitt" for the conversation `to` (None: choose whom to): what is selected, else the next
@@ -146,6 +146,10 @@ pub fn cutting(app: &mut App, to: Option<String>) -> Task<Message> {
         return cut_out(app, &nb, &sheet, r, to);
     }
     let t = app.handle(Message::Tablet(crate::tablet::Msg::Tool(crate::tablet::Tool::Snip)));
+    // (Over the page the conversation makes room; it is back with the cut-out.)
+    if super::covers(app) {
+        app.friends.beside = false;
+    }
     app.friends.cutting = Some(to);
     app.say(tr("Zieh einen Rahmen um die Stelle"));
     t
@@ -155,7 +159,10 @@ pub fn cutting(app: &mut App, to: Option<String>) -> Task<Message> {
 pub fn cut_out(app: &mut App, nb: &str, sheet: &str, r: Rect, to: Option<String>) -> Task<Message> {
     let at = Some([r.x0.max(0.0), r.y0.max(0.0)]);
     match to {
-        Some(c) => place(app, nb, sheet, Some(r), at, move |part| F::Chat(chat::Msg::Attach(c.clone(), Box::new(part)))),
+        Some(c) => {
+            app.friends.beside = true;
+            place(app, nb, sheet, Some(r), at, move |part| F::Chat(chat::Msg::Attach(c.clone(), Box::new(part))))
+        }
         None => place(app, nb, sheet, Some(r), at, |part| F::Give(Msg::Open(Box::new(part), true, None))),
     }
 }
@@ -264,9 +271,9 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             let picture = picture_of(&part);
             app.friends.give = Some(Give { part: *part, picture, cutting, to: to.into_iter().collect(), text: String::new(), note: false, sending: false });
         }
-        Msg::Page => {
+        Msg::Page(sheet) => {
             app.chrome.menu = None;
-            return this_page(app, |part| F::Give(Msg::Open(Box::new(part), false, None)));
+            return this_page(app, sheet, |part| F::Give(Msg::Open(Box::new(part), false, None)));
         }
         Msg::Selection => {
             app.chrome.menu = None;

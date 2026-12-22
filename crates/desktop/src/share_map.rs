@@ -194,6 +194,7 @@ impl App {
             Msg::Close => {
                 let upload = pk.upload;
                 self.share_map = None;
+                self.friends.pages_for = None;
                 // A web page's file field waiting for pages gets nothing.
                 if upload && std::mem::take(&mut self.browse.files.upload) {
                     return self.on_files(crate::web::files::Msg::Upload(None));
@@ -257,6 +258,10 @@ impl App {
                 let ids = pk.order.clone();
                 // (A web page's file field keeps waiting for this PDF: `upload` stays.)
                 self.share_map = None;
+                // "Seiten …" in a conversation (friends/give.rs).
+                if let Some(chat) = self.friends.pages_for.take() {
+                    return crate::friends::give::pages_picked(self, chat, ids);
+                }
                 return self.export_listed(ids);
             }
         }

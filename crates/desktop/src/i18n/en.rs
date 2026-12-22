@@ -1432,7 +1432,6 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Timer läuft: {} Minuten", "Timer running: {} minutes"),
     ("Timer: {} Minuten sind um", "Timer: {} minutes are up"),
     ("Seite gemerkt: oben in der Gliederung", "Page bookmarked: at the top of the outline"),
-    ("Freunde kommen bald", "Friends are coming soon"),
     ("Leiste gespeichert: {}", "Bar saved: {}"),
     ("Leiste laden", "Load a bar"),
     ("Leiste „{}“ geladen", "Bar “{}” loaded"),

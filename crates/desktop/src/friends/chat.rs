@@ -131,6 +131,12 @@ pub fn draw_pictures(t: &mut Thread) {
     }
 }
 
+/// The handwriting of notes, drawn.
+pub fn ink_of(l: &[Note]) -> Vec<((String, usize), Handle)> {
+    let one = |m: &Note, i: usize, part: &Part| if let Part::Ink { strokes: s, w, h } = part { picture(&strokes(s), w + 6.0, h + 6.0).map(|h| ((m.id.clone(), i), h)) } else { None };
+    l.iter().flat_map(|m| m.parts.iter().enumerate().filter_map(move |(i, part)| one(m, i, part))).collect()
+}
+
 #[derive(Debug, Clone)]
 pub enum Msg {
     Edit(String, Action),
@@ -319,7 +325,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         }
         Msg::Page(c) => {
             app.friends.menu = None;
-            return give::this_page(app, move |part| F::Chat(Msg::Attach(c.clone(), Box::new(part))));
+            return give::this_page(app, None, move |part| F::Chat(Msg::Attach(c.clone(), Box::new(part))));
         }
         Msg::Pages(c) => {
             app.friends.menu = None;

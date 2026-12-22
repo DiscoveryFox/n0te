@@ -624,7 +624,7 @@ fn narrow(app: &App) -> bool {
 }
 
 /// Whether the right column shows (a wide window, an area that has one).
-fn three_columns(app: &App) -> bool {
+pub(crate) fn three_columns(app: &App) -> bool {
     let pg = &app.settings_page;
     app.window.width >= WIDE_SETTINGS && pg.query.is_empty() && pg.section != Area::Start
 }
@@ -1075,6 +1075,7 @@ fn block<'a>(app: &'a App, e: &'static Entry) -> Option<Piece<'a>> {
             Piece::Cards(v)
         }
         "together" => Piece::Cards(together_card(app)),
+        "friends" => Piece::Cards(crate::friends::settings::cards(app)),
         "cloud" => Piece::Cards(crate::cloud_ui::view(app)),
         "theme" => Piece::Cards(vec![designs(app)]),
         "design_own" => Piece::Cards(vec![own_design()]),
@@ -1117,6 +1118,8 @@ fn why_column(app: &App) -> Element<'_, Message> {
         device_panel(app)
     } else if let Some(e) = pg.picked.and_then(idx::entry) {
         why_of(app, e, false)
+    } else if let Some(w) = (pg.section == Area::Devices).then(|| crate::friends::settings::why(app)).flatten() {
+        w
     } else {
         area_about(pg.section)
     };
@@ -1310,7 +1313,8 @@ fn start_page(app: &App) -> Vec<Element<'_, Message>> {
     };
     let l1 = lamp(Glyph::Laptop, other.to_string(), dev.to_string(), dev_state, Some(msg(Msg::Section(Area::Devices))));
     let l2 = lamp(Glyph::Cloud, tr("Letztes Backup").to_string(), first_upper(&backup), backup_state, Some(msg(Msg::Section(Area::Cloud))));
-    let l3 = lamp(Glyph::Share, tr("Freunde online").to_string(), tr("Noch keine").to_string(), Lamp::Off, None);
+    let (there, good) = crate::friends::settings::light(app);
+    let l3 = lamp(Glyph::People, tr("Freunde online").to_string(), there, good.map_or(Lamp::Off, |g| if g { Lamp::Good } else { Lamp::Look }), app.friends.ready().then_some(Message::Friends(crate::friends::Msg::Page)));
     let l4 = lamp(Glyph::DownArrow, format!("n0te {}", crate::updater::VERSION), update, update_state, Some(msg(Msg::Section(Area::About))));
     // Four in a row; two by two in a narrow window.
     let lamps: Element<'_, Message> = if narrow(app) { column![row![l1, l2].spacing(12), row![l3, l4].spacing(12)].spacing(12).into() } else { row![l1, l2, l3, l4].spacing(14).into() };
@@ -1669,7 +1673,7 @@ fn pairing(app: &App) -> Element<'_, Message> {
 }
 
 /// A QR code that scanners read in every design: black cells on white with a white quiet zone.
-fn qr(data: &iced::widget::qr_code::Data, cell: f32) -> Element<'_, Message> {
+pub(crate) fn qr(data: &iced::widget::qr_code::Data, cell: f32) -> Element<'_, Message> {
     let code = iced::widget::qr_code(data).cell_size(cell).style(|_| iced::widget::qr_code::Style { cell: Color::BLACK, background: Color::WHITE });
     container(code).padding(4.0 * cell).style(|_| container::Style { background: Some(Color::WHITE.into()), ..Default::default() }).into()
 }

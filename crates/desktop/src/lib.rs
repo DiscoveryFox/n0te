@@ -63,6 +63,8 @@ pub mod split;
 pub mod tablet;
 // pkg G: own devices working together (device page, Weitermachen, copy, two views).
 pub mod together;
+// pkg F2: friends (their page, the chat, notes on pages, sharing).
+pub mod friends;
 pub mod theme;
 pub mod tour;
 pub mod turned_text;
@@ -104,7 +106,7 @@ static START_LINK: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// on it in the browser: the installers register n0te:// for the apps). The join dialog opens
 /// with it; joining still takes a click.
 pub fn set_start_link(link: &str) {
-    if let Some(l) = invite_in(link) {
+    if let Some(l) = invite_in(link).or_else(|| friends::code_in(link)) {
         let _ = START_LINK.set(l);
     }
 }

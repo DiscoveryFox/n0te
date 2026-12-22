@@ -7,6 +7,7 @@
 //! - [`chat`]: a conversation with its composer (text, handwriting, things), in the library and
 //!   beside the notebook;
 //! - [`give`]: sharing a notebook by ticking friends, sending a page or a cutting;
+//! - [`study`]: a group learning together (timer, tasks, who is where);
 //! - [`notes`]: notes stuck on pages, a layer of their own (never in the notebook or a PDF);
 //! - [`settings`]: the card in Einstellungen › Geräte & Freunde.
 //!
@@ -19,6 +20,7 @@ pub mod look;
 pub mod notes;
 pub mod page;
 pub mod settings;
+pub mod study;
 
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
@@ -96,6 +98,9 @@ pub enum Menu {
     Attach(String),
     /// A shared notebook on a friend's page.
     Share(String, String),
+    /// The study room: how long, a task.
+    Minutes(String),
+    Task(String, String),
 }
 
 /// Asked before it is done.
@@ -108,7 +113,6 @@ pub enum Sure {
     RemoveMember(String, String),
     Device(String),
     Anew,
-    Forget,
 }
 
 /// The settings' page inside the card.
@@ -147,6 +151,8 @@ pub struct Friends {
     pub qr: Option<qr_code::Data>,
     pub enter: String,
     pub read: Option<Code>,
+    /// A code that was opened or scanned: read as soon as there is a profile.
+    pub waiting_code: Option<String>,
     /// "So lassen" for another own device's friends, until n0te starts again.
     pub twin_later: bool,
 
@@ -174,6 +180,7 @@ pub struct Friends {
     pub notes: HashMap<(String, String), Vec<Note>>,
     notes_due: bool,
     notes_loading: bool,
+    pub note_pics: HashMap<(String, usize), Handle>,
     pub note_open: Option<String>,
     /// A place to jump to once its notebook is laid out.
     jump: Option<(String, String, Vec<f32>, Instant)>,
@@ -182,7 +189,13 @@ pub struct Friends {
     pub sub: Option<Sub>,
     pub why: Option<&'static str>,
     pub relays_text: Option<String>,
-    pub vault_said: Option<String>,
+
+    /// The study rooms' timers and tasks, by group; what was tapped there.
+    pub studies: HashMap<String, study::Study>,
+    pub study_said: Vec<(String, study::Do)>,
+    pub new_task: Option<String>,
+    /// The own devices disagree: asked which are still in the person's hands.
+    pub own_doubt: Option<page::OwnDoubt>,
 }
 
 impl Friends {
@@ -306,6 +319,9 @@ pub enum Msg {
     Give(give::Msg),
     Note(notes::Msg),
     Settings(settings::Msg),
+    Study(study::Msg),
+    OwnTick(String),
+    OwnSettle,
 }
 
 /// Runs a call away from the window; an error is said.
@@ -438,6 +454,31 @@ pub fn open_page(app: &mut App) -> Task<Message> {
     Task::batch([back, app.handle(Message::Shelf(crate::shelf::Msg::Pick(Pick::Friends)))])
 }
 
+/// A friend's code in a text (the link itself, also in a sentence).
+pub fn code_in(text: &str) -> Option<String> {
+    const LINK: &str = "n0te://friend/";
+    let at = text.to_ascii_lowercase().find(LINK)? + LINK.len();
+    let code: String = text[at..].chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_')).collect();
+    (!code.is_empty()).then(|| format!("{LINK}{code}"))
+}
+
+/// A code that was opened or scanned: whose it is shows on the friends' page; asking them still
+/// takes a tap.
+pub fn take_code(app: &mut App, code: String) -> Task<Message> {
+    app.friends.waiting_code = code_in(&code);
+    Task::batch([open_page(app), read_waiting(app)])
+}
+
+fn read_waiting(app: &mut App) -> Task<Message> {
+    if !app.friends.ready() {
+        return Task::none();
+    }
+    let Some(c) = app.friends.waiting_code.take() else { return Task::none() };
+    let to = show(app, View::Add);
+    app.friends.enter = c;
+    Task::batch([to, update(app, Msg::ReadCode)])
+}
+
 /// The bar's button and the step "Freunde": the chat beside, or away again.
 pub fn toggle(app: &mut App) -> Task<Message> {
     if !app.friends.any() {
@@ -506,7 +547,8 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             }
             f.back.retain(|v| !gone(v));
             f.o = Some(*o);
-            let mut then = Vec::new();
+            let mut then = vec![read_waiting(app)];
+            let f = &mut app.friends;
             if first {
                 f.notes_due = true;
             }
@@ -554,6 +596,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::Notes(l) => {
             app.friends.notes_loading = false;
             for (k, v) in l {
+                app.friends.note_pics.extend(chat::ink_of(&v));
                 app.friends.notes.insert(k, v);
             }
         }
@@ -736,6 +779,16 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::Give(m) => return give::update(app, m),
         Msg::Note(m) => return notes::update(app, m),
         Msg::Settings(m) => return settings::update(app, m),
+        Msg::Study(m) => return study::update(app, m),
+        Msg::OwnTick(d) => {
+            if let Some(o) = &mut app.friends.own_doubt
+                && !o.mine.remove(&d)
+            {
+                o.mine.insert(d);
+            }
+        }
+        // (The engine's call comes with F1's rules for own devices: pkg-F2-words.md, 15.6.)
+        Msg::OwnSettle => {}
     }
     Task::none()
 }
@@ -750,7 +803,7 @@ fn yes(app: &mut App, with: bool) -> Task<Message> {
         Sure::DeleteChat(c) => call(app, move || api::group_delete(&c), |()| Msg::Done),
         Sure::RemoveMember(c, p) => call(app, move || api::group_remove(&c, &p), |()| Msg::Done),
         Sure::Device(d) => call(app, move || api::remove_device(&d), |()| Msg::Say(tr("Entfernt. Deine Freunde erfahren es, sobald sie erreichbar sind.").into())),
-        Sure::Anew | Sure::Forget => {
+        Sure::Anew => {
             let f = &mut app.friends;
             (f.sub, f.view, f.beside) = (None, View::List, false);
             f.back.clear();
@@ -765,7 +818,7 @@ fn yes(app: &mut App, with: bool) -> Task<Message> {
 }
 
 /// Esc: a menu, a question, a dialog, a sheet to write on closes. True: it did something.
-pub fn escape(app: &mut App) -> bool {
+pub(crate) fn escape(app: &mut App) -> bool {
     let chat = open_chat(app).map(str::to_string);
     let f = &mut app.friends;
     if f.menu.take().is_some() || f.sure.take().is_some() || f.give.take().is_some() || f.share.take().is_some() || f.note_open.take().is_some() {

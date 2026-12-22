@@ -852,10 +852,7 @@ impl App {
                 }
                 None => bm(Msg::Timer(Some(b.minutes()))),
             },
-            "friends" => {
-                self.say(tr("Freunde kommen bald"));
-                return Task::none();
-            }
+            "friends" => return crate::friends::toggle(self),
             "design" => {
                 let settings = self.handle(Message::ShowSettings(true));
                 return Task::batch([settings, self.handle(Message::SettingsUi(crate::settings_ui::Msg::Section(crate::settings_ui::Section::Design)))]);

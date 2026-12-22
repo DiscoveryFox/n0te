@@ -831,8 +831,12 @@ fn sel_more_menu(app: &App) -> Element<'_, Message> {
         ui::item(Glyph::Formula, tr("Als Formel (LaTeX)"), None, run(Message::Formula(crate::formula_ui::Msg::Read))),
         // Slanted lines of handwriting onto the level.
         ui::item(Glyph::Straighten, tr("Begradigen"), None, run(msg(Msg::Straighten))),
-        ui::divider(),
     ];
+    // A picture of it with the way back here (friends/give.rs).
+    if app.friends.any() {
+        items.push(container(ui::item(Glyph::People, tr("An Freunde schicken"), None, run(Message::Friends(crate::friends::Msg::Give(crate::friends::give::Msg::Selection))))).id(tool_id("friends")).into());
+    }
+    items.push(ui::divider());
     if dashable > 0 {
         items.push(container(ui::item_more(Glyph::Line, tr("Linie"), None, open(Menu::Line, at))).id(tool_id("line")).into());
     }

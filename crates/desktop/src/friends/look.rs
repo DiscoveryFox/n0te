@@ -214,7 +214,7 @@ pub fn card<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message
 }
 
 /// A line around the card in the warning colour: something here needs a decision.
-fn alert_style(_: &iced::Theme) -> container::Style {
+pub fn alert_style(_: &iced::Theme) -> container::Style {
     let mut st = card_style(&iced::Theme::Dark);
     st.border.color = warn();
     st.border.width = 1.5;

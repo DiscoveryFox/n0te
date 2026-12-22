@@ -226,6 +226,10 @@ fn page_items<'a>(app: &'a App, o: &'a Open, t: &'a Placed) -> Vec<Element<'a, M
             _ => {}
         }
     }
+    // The page as a message to friends (friends/give.rs).
+    if app.friends.any() {
+        items.push(named("friends", ui::item(Glyph::People, tr("An Freunde schicken"), None, Message::Friends(crate::friends::Msg::Give(crate::friends::give::Msg::Page(Some(t.sheet_id.clone())))))));
+    }
     // A board becomes ordinary pages (board_pages.rs).
     if offer.to_pages {
         items.push(ui::item(Glyph::Grid, tr("In Seiten umwandeln …"), None, Message::BoardPages(crate::board_pages::Msg::Open(node, t.sheet_id.clone()))));

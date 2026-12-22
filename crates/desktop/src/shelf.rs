@@ -36,6 +36,8 @@ pub enum Pick {
     /// Notebooks others shared with us (joined as a guest): who has them, whether they are
     /// there now, join / open.
     Shared,
+    /// Freunde (friends/): the conversations and what belongs to them.
+    Friends,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -469,7 +471,7 @@ pub fn shown<'a>(entries: &'a [Entry], pick: &Pick, query: &str, sort: Sort) -> 
             Pick::Folder(f) => e.folder == *f,
             Pick::Tag(t) => has_tag(e, t),
             // (Shown as a list of their own: `library::shared_list`.)
-            Pick::Shared => false,
+            Pick::Shared | Pick::Friends => false,
         })
         .collect();
     out.sort_by(|a, b| {
@@ -687,6 +689,9 @@ pub fn sidebar(app: &App) -> Element<'_, Message> {
         let n = app.shared_with_me.iter().filter(|j| !j.revoked).count();
         list = list.push(container(side_row(Glyph::Share, tr("Geteilt mit mir"), Some(n), picked(&Pick::Shared), false, Msg::Pick(Pick::Shared))).id(side_id("shared")));
     }
+    // Friends: the one way in, always there (friends/).
+    let new = app.friends.unread() as usize;
+    list = list.push(container(side_row(Glyph::People, &theme::word("friends"), (new > 0).then_some(new), picked(&Pick::Friends), false, Msg::Pick(Pick::Friends))).id(side_id("friends")));
     let mut foot = column![].spacing(1);
     if dragging.is_some() && pinned == 0 {
         let b = side_row(Glyph::Pin, tr("Angeheftet"), Some(0), false, over(Drop::Pin), Msg::Pick(Pick::Pinned)).style(target_style(false, true, over(Drop::Pin)));
@@ -789,6 +794,7 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
             Pick::Folder(f) => name(f).to_string(),
             Pick::Tag(t) => t.clone(),
             Pick::Shared => tr("Geteilt mit mir").to_string(),
+            Pick::Friends => theme::word("friends"),
         }
     };
     let mut heading = row![].align_y(Alignment::Center);
@@ -927,7 +933,12 @@ pub const NARROW_SIDEBAR: f32 = 760.0;
 
 /// Whether the sidebar is folded away (a narrow window, see [`NARROW_SIDEBAR`]).
 pub fn side_folded(app: &App) -> bool {
-    app.window.width < NARROW_SIDEBAR && !app.entries.is_empty()
+    app.window.width < NARROW_SIDEBAR && has_side(app)
+}
+
+/// Whether there is a sidebar at all: not in an empty library, unless there are friends.
+pub fn has_side(app: &App) -> bool {
+    !app.entries.is_empty() || app.shelf.pick == Pick::Friends || app.friends.ready()
 }
 
 /// The name field of a folder just made (its heading).

@@ -788,6 +788,10 @@ fn share_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
             items.push(ui::divider());
             // Not in someone else's notebook: only its owner invites.
             if !app.joined.iter().any(|j| j.notebook == o.id) {
+                // Friends: a tap each (friends/give.rs).
+                if app.friends.any() {
+                    items.push(named(ui::item(Glyph::People, tr("Mit Freunden teilen"), None, Message::Friends(crate::friends::Msg::Give(crate::friends::give::Msg::Share))), "share-friends"));
+                }
                 let here = app.guests.iter().filter(|g| g.notebook == o.id).count();
                 let note = (here > 0).then(|| trf("{} da", &[&here]));
                 items.push(named(ui::item_more(Glyph::Share, tr("Gäste einladen"), note.as_deref(), Message::Guests(crate::guests::Msg::Sub(Some(crate::guests::Sub::Invite)))), "share-guests"));
