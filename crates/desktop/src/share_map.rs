@@ -337,6 +337,11 @@ fn chip<'a>(label: &str, on: bool) -> button::Button<'a, Message> {
     })
 }
 
+/// A corner of at most `r`: the design's button radius decides (square designs stay square).
+fn corner(r: f32) -> f32 {
+    s().button.min(r)
+}
+
 fn mix(base: Color, top: Color) -> Color {
     let a = top.a;
     Color { r: base.r * (1.0 - a) + top.r * a, g: base.g * (1.0 - a) + top.g * a, b: base.b * (1.0 - a) + top.b * a, a: base.a.max(a) }
@@ -345,7 +350,7 @@ fn mix(base: Color, top: Color) -> Color {
 /// A round icon button without a frame (close, − / +).
 fn plain_round(_: &Theme, status: button::Status) -> button::Style {
     let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-    button::Style { background: hovered.then(|| alpha(p().text, 0.08).into()), text_color: p().text, border: Border { radius: 17.0.into(), ..Border::default() }, ..Default::default() }
+    button::Style { background: hovered.then(|| alpha(p().text, 0.08).into()), text_color: p().text, border: Border { radius: corner(17.0).into(), ..Border::default() }, ..Default::default() }
 }
 
 /// The map (or the list) with its floating controls: map/list at the bottom left, the zoom at
@@ -355,7 +360,7 @@ fn map_pane<'a>(pk: &'a Picker, size: Size) -> Element<'a, Message> {
     let switch = {
         let cell = |g: Glyph, on: bool, m: Msg, name: &str| -> Element<'a, Message> {
             let b = button(container(ui::glyph(g, if on { p().chrome } else { p().text }, 15.0)).center(26)).padding(0).width(26).height(26).on_press(sm(m)).style(move |t, st| {
-                if on { button::Style { background: Some(p().text.into()), border: Border { radius: 13.0.into(), ..Border::default() }, ..Default::default() } } else { plain_round(t, st) }
+                if on { button::Style { background: Some(p().text.into()), border: Border { radius: corner(13.0).into(), ..Border::default() }, ..Default::default() } } else { plain_round(t, st) }
             });
             container(b).id(id(name)).into()
         };
@@ -414,11 +419,11 @@ fn list_view<'a>(pk: &'a Picker) -> Element<'a, Message> {
             Share::None => (Color::TRANSPARENT, p().muted),
         };
         let mark: Element<'a, Message> = if on == Share::All { ui::glyph(Glyph::Check, p().on_accent, 14.0) } else { Space::new().into() };
-        container(mark).center(20).style(move |_| container::Style { background: Some(bg.into()), border: Border { color: line, width: 1.5, radius: 6.0.into() }, ..Default::default() }).into()
+        container(mark).center(20).style(move |_| container::Style { background: Some(bg.into()), border: Border { color: line, width: 1.5, radius: corner(6.0).into() }, ..Default::default() }).into()
     };
     let place = |id: &str| -> Element<'a, Message> {
         match numbers.get(id) {
-            Some(n) => text(n.to_string()).size(13).font(theme::SANS_BOLD).color(p().accent).into(),
+            Some(n) => text(n.to_string()).size(13).font(theme::title_font()).color(p().accent).into(),
             None => Space::new().into(),
         }
     };
@@ -523,7 +528,7 @@ fn order_panel<'a>(app: &'a App, pk: &'a Picker, narrow: bool) -> Element<'a, Me
         }
         let handle = mouse_area(container(ui::glyph(Glyph::Menu, p().muted, 15.0)).center(30)).on_press(sm(Msg::Grab(k))).interaction(mouse::Interaction::Grab);
         let line = row![
-            text((k + 1).to_string()).size(13).font(theme::SANS_BOLD).color(p().accent).width(22).align_x(iced::alignment::Horizontal::Right),
+            text((k + 1).to_string()).size(13).font(theme::title_font()).color(p().accent).width(22).align_x(iced::alignment::Horizontal::Right),
             container(picture).center_y(ROW_H - 6.0),
             container(words).width(Length::Fill),
             handle,
@@ -948,8 +953,8 @@ impl canvas::Program<Message> for Over<'_> {
             if let Some(n) = self.numbers.get(t.sheet_id.as_str()) {
                 let s = n.to_string();
                 let w = Self::badge_w(&s);
-                f.fill(&Path::rounded_rectangle(Point::new(r.x - 9.0, r.y - 9.0), Size::new(w, 22.0), 11.0.into()), accent);
-                text_at(&mut f, s, Point::new(r.x - 9.0 + w / 2.0, r.y + 2.0), 12.0, p().on_accent, theme::SANS_BOLD, true);
+                f.fill(&Path::rounded_rectangle(Point::new(r.x - 9.0, r.y - 9.0), Size::new(w, 22.0), corner(11.0).into()), accent);
+                text_at(&mut f, s, Point::new(r.x - 9.0 + w / 2.0, r.y + 2.0), 12.0, p().on_accent, theme::title_font(), true);
             }
         }
         // The groups' names on their frames: in the accent when all of the group is picked.
@@ -961,12 +966,12 @@ impl canvas::Program<Message> for Over<'_> {
             let ids = self.map.group_ids(&gr.node);
             let share = page_map::share(&ids, &self.picked);
             let (bg, fg) = if share == Share::All { (accent, p().on_accent) } else { (p().surface_2, p().text) };
-            let pill = Path::rounded_rectangle(lr.position(), lr.size(), 10.0.into());
+            let pill = Path::rounded_rectangle(lr.position(), lr.size(), corner(10.0).into());
             f.fill(&pill, bg);
             if share == Share::Some {
                 f.stroke(&pill, Stroke::default().with_color(accent).with_width(1.5));
             }
-            text_at(&mut f, group_title(gr), Point::new(lr.x + 10.0, lr.y + 10.0), 12.0, fg, theme::SANS_BOLD, false);
+            text_at(&mut f, group_title(gr), Point::new(lr.x + 10.0, lr.y + 10.0), 12.0, fg, theme::title_font(), false);
         }
         // A frame being drawn.
         let drawing = match g.press {
@@ -975,7 +980,7 @@ impl canvas::Program<Message> for Over<'_> {
         };
         if let Some((a, b)) = drawing {
             let r = Rectangle::new(Point::new(a.x.min(b.x), a.y.min(b.y)), Size::new((a.x - b.x).abs(), (a.y - b.y).abs()));
-            let path = Path::rounded_rectangle(r.position(), r.size(), 10.0.into());
+            let path = Path::rounded_rectangle(r.position(), r.size(), corner(10.0).into());
             f.fill(&path, alpha(accent, 0.08));
             f.stroke(&path, Stroke { line_dash: canvas::LineDash { segments: &[6.0, 5.0], offset: 0 }, ..Stroke::default().with_color(accent).with_width(2.0) });
         }
@@ -988,7 +993,7 @@ impl canvas::Program<Message> for Over<'_> {
                 let x = (v.sx(c.x0) + v.sx(c.x1)) / 2.0;
                 let ids = self.map.column_ids(i);
                 let color = if page_map::share(&ids, &self.picked) == Share::All { accent } else if c.side == 0 { p().text } else { p().muted };
-                text_at(f, column_title(c), Point::new(x, GUTTER_TOP / 2.0), 12.0, color, theme::SANS_BOLD, true);
+                text_at(f, column_title(c), Point::new(x, GUTTER_TOP / 2.0), 12.0, color, theme::title_font(), true);
             }
         });
         f.with_clip(Rectangle::new(Point::new(0.0, GUTTER_TOP), Size::new(GUTTER_LEFT, (bounds.height - GUTTER_TOP).max(0.0))), |f| {
@@ -1001,13 +1006,13 @@ impl canvas::Program<Message> for Over<'_> {
                 let s = r.number.to_string();
                 let w = Self::badge_w(&s).max(38.0);
                 let at = Point::new((GUTTER_LEFT - w) / 2.0, mid - 14.0);
-                let pill = Path::rounded_rectangle(at, Size::new(w, 28.0), 14.0.into());
+                let pill = Path::rounded_rectangle(at, Size::new(w, 28.0), corner(14.0).into());
                 let (bg, fg) = if share == Share::All { (accent, p().on_accent) } else { (p().surface_2, p().text) };
                 f.fill(&pill, bg);
                 if share == Share::Some {
                     f.stroke(&pill, Stroke::default().with_color(accent).with_width(1.5));
                 }
-                text_at(f, s, Point::new(at.x + w / 2.0, mid), 13.0, fg, theme::SANS_BOLD, true);
+                text_at(f, s, Point::new(at.x + w / 2.0, mid), 13.0, fg, theme::title_font(), true);
             }
         });
         vec![f.into_geometry()]

@@ -30,6 +30,12 @@ fn opened(tag: &str, size: Size) -> Harness {
     h
 }
 
+/// One test at a time: the design is the app's, and one test here changes it.
+fn serial() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn pk(h: &Harness) -> &share_map::Picker {
     h.app.share_map.as_deref().expect("the picker is open")
 }
@@ -64,6 +70,7 @@ fn to_screen(r: Rectangle, (x, y, z): (f32, f32, f32), mx: f32, my: f32) -> Poin
 
 #[test]
 fn the_map_opens_from_everywhere_with_the_page_in_view_picked() {
+    let _one = serial();
     use n0te_desktop::editor;
     let mut h = opened("open", Size::new(1600.0, 900.0));
     // The share menu's "Auswählen".
@@ -108,6 +115,7 @@ fn the_map_opens_from_everywhere_with_the_page_in_view_picked() {
 
 #[test]
 fn rows_columns_groups_frames_pages_and_presets_pick() {
+    let _one = serial();
     let mut h = opened("pick", Size::new(1600.0, 900.0));
     h.message(Message::ShareMap(Msg::Open));
     h.message(Message::ShareMap(Msg::Preset(Preset::None)));
@@ -167,6 +175,7 @@ fn rows_columns_groups_frames_pages_and_presets_pick() {
 
 #[test]
 fn the_map_moves_and_zooms_and_shows_a_list() {
+    let _one = serial();
     let mut h = opened("move", Size::new(1600.0, 900.0));
     h.message(Message::ShareMap(Msg::Open));
     let (r, (x0, y0, z0)) = view(&mut h);
@@ -226,6 +235,7 @@ fn the_map_moves_and_zooms_and_shows_a_list() {
 
 #[test]
 fn the_pdf_comes_in_the_order_dragged_by_hand() {
+    let _one = serial();
     let root = temp_root("order");
     let lib = Library::open(&root).unwrap();
     let nb = lib.create_notebook("Reihenfolge").unwrap();
@@ -271,6 +281,7 @@ fn the_pdf_comes_in_the_order_dragged_by_hand() {
 
 #[test]
 fn a_web_pages_file_field_gets_the_pages_and_narrow_windows_get_a_sheet() {
+    let _one = serial();
     let mut h = opened("upload", Size::new(700.0, 900.0));
     h.app.browse.files.upload = true;
     h.message(Message::ShareMap(Msg::Open));
@@ -286,4 +297,23 @@ fn a_web_pages_file_field_gets_the_pages_and_narrow_windows_get_a_sheet() {
     // Closed without pages: the field gets nothing and n0te stops waiting for it.
     h.message(Message::ShareMap(Msg::Close));
     assert!(!h.app.browse.files.upload);
+}
+
+#[test]
+fn the_map_follows_the_design() {
+    let _one = serial();
+    let mut h = opened("designs", Size::new(1280.0, 800.0));
+    h.message(Message::ShareMap(Msg::Open));
+    h.message(Message::ShareMap(Msg::Preset(Preset::Main)));
+    for d in ["light", "terminal", "sepia"] {
+        h.message(Message::SetTheme(d));
+        h.frame();
+        // Everything still there, nothing past the window.
+        for name in ["all", "close", "map", "share", "sides-end", "zoom-in"] {
+            let b = h.bounds_of(share_map::id(name)).unwrap_or_else(|| panic!("{name} in {d}"));
+            assert!(b.x >= 0.0 && b.x + b.width <= 1280.0 && b.y + b.height <= 800.0, "{name} in {d}: {b:?}");
+        }
+        shot(&mut h, &format!("design-{d}"));
+    }
+    h.message(Message::SetTheme("nothing"));
 }
