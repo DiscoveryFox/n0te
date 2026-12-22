@@ -334,6 +334,8 @@ struct Identity {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 struct Age {
     age: Millis,
+    /// How long n0te had a chance to do something: a pause of more than a day hardly counts.
+    ran: Millis,
     /// The clock on the wall at that moment.
     at: Millis,
     /// The clock and the age when others last said that the clock is right.
@@ -348,6 +350,8 @@ impl Age {
             *clock = Clock { off: clock.off, ..Clock::default() };
         }
         self.age += gone.min(DAY);
+        // (After a longer pause it only just began to run. Who opens it now and then gets there too.)
+        self.ran += if gone > DAY { DAY / 4 } else { gone };
         self.at = now;
         if !clock.right() {
             return;
@@ -360,15 +364,15 @@ impl Age {
 }
 
 /// Whether what began at `born` is over for good. n0te may not have run for weeks: so it gets a
-/// last chance, and goes when half a day passed after that (`last`: the age when it began).
-fn over(age: Millis, born: Millis, life: Millis, last: &mut Millis) -> bool {
-    if age.saturating_sub(born) <= life {
+/// last chance, and goes once n0te ran for half a day more (`last`: when that began).
+fn over(now: &Age, born: Millis, life: Millis, last: &mut Millis) -> bool {
+    if now.age.saturating_sub(born) <= life {
         return false;
     }
     if *last == 0 {
-        *last = age;
+        *last = now.ran.max(1);
     }
-    age - *last >= DAY / 2
+    now.ran - *last >= DAY / 2
 }
 
 /// Who says that this device's clock is right, since it last made a leap.
@@ -3449,12 +3453,12 @@ impl Friends {
 
     /// Expired things go. Messages stay in the conversation and are compared at the next meeting.
     fn tidy(&mut self) {
-        let age = self.age.age;
+        let age = self.age;
         let (mut old, mut last) = (Vec::new(), Vec::new());
         for i in self.out.values_mut() {
             let was = i.last;
             let unread = matches!(i.rel, Rel::GroupAt(g, n) if self.groups.get(&g).is_none_or(|g| g.secret_at(n).is_none()));
-            if unread || over(age, i.born, i.life, &mut i.last) {
+            if unread || over(&age, i.born, i.life, &mut i.last) {
                 old.push((i.id, i.msgs.as_ref().map(|m| m.0)));
             } else if i.last != was {
                 last.push(i.clone());
@@ -3469,10 +3473,10 @@ impl Friends {
                 self.say_once(Event::ChatChanged { chat });
             }
         }
-        for p in self.pending.iter_mut().filter_map(|(k, p)| over(age, p.born, if p.mine { CONFIRMED_LIFE } else { CODE_LIFE }, &mut p.last).then_some(*k)).collect::<Vec<_>>() {
+        for p in self.pending.iter_mut().filter_map(|(k, p)| over(&age, p.born, if p.mine { CONFIRMED_LIFE } else { CODE_LIFE }, &mut p.last).then_some(*k)).collect::<Vec<_>>() {
             let _ = self.decline(&p);
         }
-        for c in self.codes.iter().filter(|(_, c)| c.used.is_none() && age.saturating_sub(c.born) > CODE_LIFE).map(|(k, _)| *k).collect::<Vec<_>>() {
+        for c in self.codes.iter().filter(|(_, c)| c.used.is_none() && age.age.saturating_sub(c.born) > CODE_LIFE).map(|(k, _)| *k).collect::<Vec<_>>() {
             self.drop_code(&c);
         }
         let done = |id: &ChatId| !self.out.values().any(|i| matches!(i.rel, Rel::Group(g) | Rel::GroupAt(g, _) if g == *id));
@@ -3793,12 +3797,32 @@ mod tests {
 
     #[test]
     fn nothing_goes_without_a_last_chance() {
+        let at = |age: u64, ran: u64, last: &mut Millis| over(&Age { age: age * DAY + 1, ran: ran * DAY, ..Age::default() }, 0, 30 * DAY, last);
         let mut last = 0;
-        let mut at = |days: u64| over(days * DAY + 1, 0, 30 * DAY, &mut last);
-        assert_eq!([at(29), at(30), at(60)], [false, false, true]);
-        let mut last = 0; // n0te didn't run for a long time
-        assert!(!over(90 * DAY, 0, 30 * DAY, &mut last) && !over(90 * DAY + HOUR, 0, 30 * DAY, &mut last));
-        assert!(over(91 * DAY, 0, 30 * DAY, &mut last));
+        assert_eq!([at(29, 29, &mut last), at(30, 30, &mut last), at(31, 31, &mut last)], [false, false, true]);
+        // n0te didn't run for a long time, which is counted a moment after it was opened.
+        let mut last = 0;
+        assert_eq!([at(31, 31, &mut last), at(90, 31, &mut last), at(91, 32, &mut last)], [false, false, true]);
+    }
+
+    #[test]
+    fn a_pause_is_no_chance_to_do_something() {
+        let (mut a, mut last) = (Age::default(), 0);
+        let mut to = |now: Millis| {
+            a.step(now, &mut Clock::default());
+            over(&a, 0, 2 * DAY, &mut last)
+        };
+        // Over before the pause already: opened again it stays for that day, and goes then.
+        assert_eq!([T, T + DAY, T + 2 * DAY, T + 3 * DAY].map(&mut to), [false; 4]);
+        let later = T + 60 * DAY;
+        assert_eq!([later, later + HOUR, later + 7 * HOUR].map(&mut to), [false, false, true]);
+        // Opened every third day only: it goes too.
+        let (mut a, mut last) = (Age::default(), 0);
+        let gone = (0..20u64).find(|n| {
+            a.step(T + n * 3 * DAY, &mut Clock::default());
+            over(&a, 0, 2 * DAY, &mut last)
+        });
+        assert_eq!(gone, Some(5));
     }
 
     #[test]

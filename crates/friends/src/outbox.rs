@@ -205,7 +205,7 @@ pub(crate) struct Item {
     pub born: Millis,
     /// How long it is tried; [`Item::KEEPS`]: until it is confirmed.
     pub life: Millis,
-    /// When it was over, by the same time: it is tried a little longer then, see `over`.
+    /// When it was over, by the time n0te ran: it is tried a little longer then, see `over`.
     pub last: Millis,
     /// When an old one last went where it lies ready.
     pub rested: Millis,

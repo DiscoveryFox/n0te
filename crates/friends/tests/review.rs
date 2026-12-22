@@ -570,8 +570,8 @@ fn days_in_which_n0te_did_not_run_count_too() {
     }
 }
 
-/// A12: closed for the summer with a message that still waits. It isn't given up at the moment
-/// when n0te is opened, but tried again.
+/// A12: closed for the summer with a message that waited for a month already. It isn't given up at
+/// the moment when n0te is opened, but tried again.
 #[test]
 fn after_a_long_pause_it_is_tried_again_first() {
     let mut w = World::new("summer");
@@ -580,7 +580,8 @@ fn after_a_long_pause_it_is_tried_again_first() {
     let chat = w.chat(a, b);
     w.devs[a].f.set_clock_off(0);
     let m = w.say(a, &chat, "schöne Ferien");
-    w.run(2);
+    w.days(30);
+    assert_eq!(w.state(a, &chat, &m), State::Waiting);
     w.now += 60 * DAY;
     w.relay();
     for _ in 0..3 {
