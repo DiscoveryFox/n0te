@@ -746,6 +746,9 @@ fn command(id: u64, c: Command) {
     }
     if let Command::Resize(w, h, scale) = c {
         v.size.set((w, h));
+        // The screencast doesn't always send the page again at its new size (seen on a build
+        // runner: the old picture stayed): until it does, the page is photographed.
+        v.screencast_at.set(None);
         if scale > 0.0 {
             v.scale.set(scale);
         }
