@@ -595,7 +595,7 @@ fn add_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
     if !read_only {
         icons.push(ui::icon_cell(Glyph::Plot, tr("Graph"), false, false, Some(run(Message::InsertPlot))));
     }
-    let mut items = vec![ui::icon_row(icons), ui::divider(), container(ui::item_more(Glyph::Page, tr("Neue Seite"), Some(tr("Darunter")), open(Menu::AddPages, at))).id(id("add-pages")).into()];
+    let mut items = vec![ui::icon_row(icons), ui::divider(), container(ui::item_more(Glyph::Page, &theme::word("new_page"), Some(tr("Darunter")), open(Menu::AddPages, at))).id(id("add-pages")).into()];
     if tablet && !app.tablet.clip_is_empty() && !read_only {
         items.push(ui::item(Glyph::Paste, tr("Einfügen"), None, run(Message::Tablet(tablet::Msg::Paste))));
     }
@@ -626,7 +626,7 @@ fn add_pages_menu<'a>(app: &'a App, o: &'a Open) -> Element<'a, Message> {
         papers = papers.push(paper_choice(b, label, now == b, cm(Msg::Paper(b))));
     }
     ui::compact(vec![
-        ui::back_item(tr("Neue Seite"), open(Menu::Add, at)),
+        ui::back_item(&theme::word("new_page"), open(Menu::Add, at)),
         ui::item(Glyph::Down, tr("Darunter"), None, a(Add::Below)),
         ui::item(Glyph::Left, tr("Links daneben"), None, a(Add::Left)),
         ui::item(Glyph::Right, tr("Rechts daneben"), None, a(Add::Right)),

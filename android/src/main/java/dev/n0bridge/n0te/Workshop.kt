@@ -329,7 +329,8 @@ private fun Control(st: WorkshopState, d: FfiDesign, c: FfiControl) {
         "segments" -> {
             caption()
             val opts = uniffi.n0te_ffi.workshopOptions(c.key, false)
-            val per = if (c.key == "heading_font") 2 else opts.size.coerceIn(2, 3)
+            // Long names ("Federmäppchen") take two to a row.
+            val per = if (c.key == "heading_font" || opts.any { it.name.length > 10 }) 2 else opts.size.coerceIn(2, 3)
             opts.chunked(per).forEach { chunk ->
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     chunk.forEach { o ->

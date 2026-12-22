@@ -184,6 +184,13 @@ pub struct Settings {
     // 1.0 Einstellungen (pkg E)
     /// "Lesbarkeit zuerst": n0te's words and readable faces in every design.
     pub plain_first: bool,
+    /// 1.0 designs (pkg W): "Töne", a design per folder ("folder\tid" lines), day and night.
+    pub sounds_on: bool,
+    pub folder_designs: bool,
+    pub folder_rules: String,
+    pub day_night: bool,
+    pub night_design: String,
+    pub night_when: String,
     /// "Vorabversionen anbieten": the updater offers GitHub pre-releases too.
     pub update_pre: bool,
     /// The pen's name ("Dieser Stift"; "": "Mein Stift").
@@ -306,6 +313,12 @@ impl Default for Settings {
             hold_tiles: String::new(),
             hold_pen: false,
             plain_first: false,
+            sounds_on: false,
+            folder_designs: false,
+            folder_rules: String::new(),
+            day_night: false,
+            night_design: "night".into(),
+            night_when: "sun".into(),
             update_pre: false,
             pen_name: String::new(),
             settings_log: String::new(),
@@ -368,6 +381,13 @@ impl Settings {
                 "language" => s.language = if matches!(v, "de" | "en") { v.to_string() } else { "auto".into() },
                 "auto_update" => s.auto_update = v != "0",
                 "plain_first" => s.plain_first = v == "1",
+                "sounds_on" => s.sounds_on = v == "1",
+                "folder_designs" => s.folder_designs = v == "1",
+                // The rules are kept on one line: "\n" between folders.
+                "folder_rules" => s.folder_rules = v.replace("\\n", "\n"),
+                "day_night" => s.day_night = v == "1",
+                "night_design" => s.night_design = v.to_string(),
+                "night_when" => s.night_when = v.to_string(),
                 "update_pre" => s.update_pre = v == "1",
                 "pen_name" => s.pen_name = v.to_string(),
                 "settings_log" => s.settings_log = v.to_string(),
@@ -529,6 +549,16 @@ impl Settings {
             + &format!("new_cover={}\n", self.new_cover.replace(['\n', '\r'], ""))
             // 1.0 Einstellungen (pkg E): the log is JSON on one line.
             + &format!("plain_first={}\nupdate_pre={}\npen_name={}\nsettings_log={}\n", u8::from(self.plain_first), u8::from(self.update_pre), self.pen_name.replace(['\n', '\r'], " ").trim(), self.settings_log.replace(['\n', '\r'], ""))
+            // 1.0 designs (pkg W).
+            + &format!(
+                "sounds_on={}\nfolder_designs={}\nfolder_rules={}\nday_night={}\nnight_design={}\nnight_when={}\n",
+                u8::from(self.sounds_on),
+                u8::from(self.folder_designs),
+                self.folder_rules.replace('\r', "").replace('\n', "\\n"),
+                u8::from(self.day_night),
+                self.night_design.replace(['\n', '\r'], ""),
+                self.night_when.replace(['\n', '\r'], "")
+            )
     }
 
     /// pkg2 T's lines of the settings file (Schnellzugriff, notebook tabs, sync, downloads).

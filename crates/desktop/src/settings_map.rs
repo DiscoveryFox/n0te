@@ -78,6 +78,11 @@ fn value(st: &Settings, t: &crate::tablet::Tablet, key: &str) -> Option<String> 
         "share_view" => b(st.share_view),
         "remote_frame" => b(st.remote_frame),
         "plain_first" => b(st.plain_first),
+        "sounds_on" => b(st.sounds_on),
+        "folder_designs" => b(st.folder_designs),
+        "day_night" => b(st.day_night),
+        "night_design" => st.night_design.clone(),
+        "night_when" => st.night_when.clone(),
         "decor_show" => b(st.decor),
         "decor_motion" => b(st.decor_motion),
         "pen_id" => st.pen_name.clone(),
@@ -211,6 +216,23 @@ pub fn apply(app: &mut App, key: &str, raw: &str) -> Task<Message> {
         }
         "decor_show" => Message::DecorShow(on),
         "decor_motion" => Message::DecorMotion(on),
+        "sounds_on" => {
+            app.settings.sounds_on = on;
+            crate::looks::set_sounds(on);
+            crate::looks::sound(n0te_core::sounds::Cue::Toggle);
+            save(app);
+            return Task::none();
+        }
+        "folder_designs" | "day_night" | "night_design" | "night_when" => {
+            match key {
+                "folder_designs" => app.settings.folder_designs = on,
+                "day_night" => app.settings.day_night = on,
+                "night_design" => app.settings.night_design = raw.to_string(),
+                _ => app.settings.night_when = raw.to_string(),
+            }
+            save(app);
+            return Task::done(Message::DesignPick);
+        }
         "pen_id" => {
             app.settings.pen_name = raw.trim().chars().filter(|c| !c.is_control()).take(40).collect();
             save(app);
@@ -301,6 +323,7 @@ pub fn action(app: &App, key: &str) -> Option<(String, Option<Message>, bool)> {
         "web_marks_clear" => (tr("Löschen").into(), Some(Message::SettingsUi(Msg::WebClear(Some(WebClear::Marks)))), true),
         "web_history_clear" => (tr("Löschen").into(), Some(Message::SettingsUi(Msg::WebClear(Some(WebClear::History)))), true),
         "web_cookies_clear" => (tr("Löschen").into(), Some(Message::SettingsUi(Msg::WebClear(Some(WebClear::Cookies)))), true),
+        "workshop" => (tr("Öffnen").into(), Some(Message::Workshop(crate::workshop::Msg::Open)), false),
         "update_check" => {
             let busy = app.update == crate::updater::Status::Checking;
             (if busy { tr("Sucht …") } else { tr("Jetzt suchen") }.into(), (!busy).then_some(Message::CheckUpdate), false)
@@ -335,6 +358,10 @@ pub fn next_value(app: &App, key: &str) -> String {
         }
         "news" => crate::settings_ui::changes().first().map(|c| c.version.clone()).unwrap_or_default(),
         "hold_tiles" => String::new(),
+        "folder_design_list" => {
+            let n = n0te_core::design_pick::parse_folders(&app.settings.folder_rules).len();
+            if n == 0 { tr("Noch keine").into() } else { n.to_string() }
+        }
         _ => String::new(),
     }
 }

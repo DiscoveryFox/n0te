@@ -18,9 +18,23 @@ use crate::theme::{self, Fill, Label, alpha, p, s};
 
 static HANDLES: LazyLock<HashMap<Glyph, svg::Handle>> = LazyLock::new(|| Glyph::ALL.iter().map(|g| (*g, svg::Handle::from_memory(g.svg().into_bytes()))).collect());
 
+/// The glyphs in the other strokes and styles designs ask for (1.0), made when first needed.
+static STYLED: LazyLock<std::sync::Mutex<HashMap<(Glyph, u32, u8), svg::Handle>>> = LazyLock::new(Default::default);
+
+/// A glyph as the current design draws its icons (look.icons: stroke, line / pixel / hand).
+fn handle(g: Glyph) -> svg::Handle {
+    let icons = theme::look().icons;
+    if icons.style == n0te_core::look::IconStyle::Line && (icons.stroke - 2.0).abs() < 0.01 {
+        return HANDLES[&g].clone();
+    }
+    let key = (g, (icons.stroke * 100.0).round() as u32, icons.style as u8);
+    let mut m = STYLED.lock().unwrap_or_else(|e| e.into_inner());
+    m.entry(key).or_insert_with(|| svg::Handle::from_memory(g.svg_styled(icons.stroke, icons.style).into_bytes())).clone()
+}
+
 /// A line icon in `color`, `size` px square (Android's GlyphIcon; 22 is its default).
 pub fn glyph<'a, M: 'a>(g: Glyph, color: Color, size: f32) -> Element<'a, M> {
-    svg(HANDLES[&g].clone()).width(size).height(size).style(move |_, _| svg::Style { color: Some(color) }).into()
+    svg(handle(g)).width(size).height(size).style(move |_, _| svg::Style { color: Some(color) }).into()
 }
 
 fn border(c: Color, width: f32, radius: f32) -> Border {
@@ -112,11 +126,14 @@ pub fn btn_style(kind: Kind) -> impl Fn(&Theme, button::Status) -> button::Style
         } else {
             over(bg, status)
         };
+        // Secondary buttons' lines as thick as the design's (n0te's: 1), at least a hairline.
+        let w = if line.a > 0.0 { if kind == Kind::Secondary { theme::line_w().max(1.0) } else { 1.0 } } else { 0.0 };
+        let hard = matches!(theme::look().shape.shadow, n0te_core::look::Shadow::Hard { .. }) && kind == Kind::Primary;
         button::Style {
             background,
             text_color: if disabled { alpha(fg, 0.45 * fg.a) } else { fg },
-            border: border(line, if line.a > 0.0 { 1.0 } else { 0.0 }, s().button),
-            shadow: if s().lift && kind == Kind::Primary { Shadow { color: alpha(Color::BLACK, 0.25), offset: Vector::new(0.0, 1.5), blur_radius: 6.0 } } else { Shadow::default() },
+            border: Border { color: line, width: w, radius: theme::corners(s().button, 1) },
+            shadow: if hard { theme::float_shadow(Shadow::default()) } else if s().lift && kind == Kind::Primary { Shadow { color: alpha(Color::BLACK, 0.25), offset: Vector::new(0.0, 1.5), blur_radius: 6.0 } } else { Shadow::default() },
             ..Default::default()
         }
     }
@@ -137,7 +154,7 @@ pub fn small_choice<'a, M: Clone + 'a>(label: &str, on: bool) -> button::Button<
     let t = text(theme::cased(label)).size(12).font(if on { theme::label_font() } else { theme::meta_font() }).wrapping(text::Wrapping::None);
     button(t).padding([7, 10]).style(move |_, status| {
         let bg = if on { p().text } else if s().fill == Fill::Tonal { tonal() } else { p().surface_2 };
-        button::Style { background: over(Some(bg), status), text_color: if on { p().chrome } else { p().text }, border: border(Color::TRANSPARENT, 0.0, s().button.min(10.0)), ..Default::default() }
+        button::Style { background: over(Some(bg), status), text_color: if on { p().chrome } else { p().text }, border: Border { radius: theme::corners(s().button.min(10.0), 6), ..Border::default() }, ..Default::default() }
     })
 }
 
@@ -237,12 +254,12 @@ pub fn page_chip<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>) -> butto
 /// A menu's card (Dropdown): the bar's surface, rounded up to 22 px, 6 px above and below.
 pub fn menu_style(_: &Theme) -> container::Style {
     let l = if s().fill == Fill::Rule { alpha(p().text, 0.4) } else { p().border };
-    let show = line().a > 0.0;
+    let show = line().a > 0.0 && theme::line_w() > 0.0;
     container::Style {
-        background: Some(p().surface.into()),
+        background: Some(theme::glassy(p().surface).into()),
         text_color: Some(p().text),
-        border: border(if show { l } else { Color::TRANSPARENT }, if show { 1.0 } else { 0.0 }, s().panel.min(22.0)),
-        shadow: if s().lift { Shadow { color: alpha(Color::BLACK, if p().dark { 0.45 } else { 0.18 }), offset: Vector::new(0.0, 4.0), blur_radius: 16.0 } } else { Shadow::default() },
+        border: Border { color: if show { l } else { Color::TRANSPARENT }, width: if show { theme::line_w() } else { 0.0 }, radius: theme::corners(s().panel.min(22.0), 2) },
+        shadow: theme::float_shadow(Shadow { color: alpha(Color::BLACK, if p().dark { 0.45 } else { 0.18 }), offset: Vector::new(0.0, 4.0), blur_radius: 16.0 }),
         ..Default::default()
     }
 }
@@ -268,6 +285,12 @@ pub fn compact<'a, M: 'a>(items: Vec<Element<'a, M>>) -> Element<'a, M> {
 /// A small menu `width` wide.
 pub fn compact_with<'a, M: 'a>(width: f32, items: Vec<Element<'a, M>>) -> Element<'a, M> {
     let list = scrollable(iced::widget::Column::with_children(items)).height(Length::Shrink).style(theme::scroll_dark);
+    if crate::looks::framed() {
+        // A double frame takes a few px more at the top and the bottom.
+        let pad = 6.0 + theme::line_w().max(1.0) * 2.0;
+        let card = container(list).padding([pad, 0.0]).width(width).max_height(MENU_MAX_H).style(theme::bare);
+        return crate::looks::frame(crate::looks::Role::Menu, "menu", card);
+    }
     container(list).padding([6, 0]).width(width).max_height(MENU_MAX_H).style(menu_style).into()
 }
 
@@ -472,6 +495,9 @@ pub fn status_chip<'a, M: Clone + 'a>(online: bool, label: &str) -> button::Butt
 
 /// A dialog's card: the design's panel, `width` px wide, padded 26 px (Android's dialogs).
 pub fn dialog<'a, M: 'a>(width: f32, content: impl Into<Element<'a, M>>) -> Element<'a, M> {
+    if crate::looks::framed() {
+        return crate::looks::frame(crate::looks::Role::Panel, "dialog", container(content).padding(26).width(width).style(theme::bare));
+    }
     container(content).padding(26).width(width).style(theme::panel).into()
 }
 
@@ -514,7 +540,7 @@ pub fn labeled<'a, M: 'a>(label: &str, field: impl Into<Element<'a, M>>) -> Elem
 pub fn small_choice_content<'a, M: Clone + 'a>(content: impl Into<Element<'a, M>>, on: bool) -> button::Button<'a, M> {
     button(content).padding([7, 10]).style(move |_, status| {
         let bg = if on { p().text } else if s().fill == Fill::Tonal { tonal() } else { p().surface_2 };
-        button::Style { background: over(Some(bg), status), text_color: if on { p().chrome } else { p().text }, border: border(Color::TRANSPARENT, 0.0, s().button.min(10.0)), ..Default::default() }
+        button::Style { background: over(Some(bg), status), text_color: if on { p().chrome } else { p().text }, border: Border { radius: theme::corners(s().button.min(10.0), 6), ..Border::default() }, ..Default::default() }
     })
 }
 
