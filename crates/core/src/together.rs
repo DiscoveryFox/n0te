@@ -425,7 +425,15 @@ pub struct Mine {
     /// Its own designs (id → file); None: this app doesn't share designs.
     #[serde(default)]
     pub designs: Option<BTreeMap<String, String>>,
+    /// Its first hand-over since it started: what differs changed while it wasn't running. Many
+    /// values at once ([`LOST`]) or a missing design aren't the person's doing then: the settings
+    /// file was lost or written anew, and what the devices share comes back.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub start: bool,
 }
+
+/// So many values that differ when an app starts mean its settings file is another one.
+const LOST: usize = 4;
 
 /// What an app has to do after [`Book::put`]: values chosen elsewhere, designs to write or delete
 /// (an empty file), and the topics' choices as they stand.
@@ -487,6 +495,7 @@ impl Book {
         let mut apply = Apply::default();
         let mut scope = None;
         let base = self.base.entry(app.to_string()).or_default();
+        let lost = mine.start && mine.values.iter().filter(|(k, v)| base.get(*k).is_some_and(|w| w != *v)).count() >= LOST;
         for (k, v) in &mine.values {
             if (topic_of(k).is_none() || k == SPACING) && k != BARS_SCOPE {
                 continue;
@@ -499,7 +508,7 @@ impl Book {
             let what = format!("v:{k}");
             let moved = was.is_some_and(|w| w != *v);
             // What the app made of a value handed to it is no choice of the person's.
-            let here = moved && !answers(&mut self.offers, app, what.clone());
+            let here = moved && !answers(&mut self.offers, app, what.clone()) && !lost;
             if k == BARS_SCOPE {
                 if here {
                     scope = Some(v == "all");
@@ -575,10 +584,11 @@ impl Book {
                 }
             }
             // Deleted here: one at a time, as people do. Several gone at once means the folder
-            // was lost, not that they were deleted: they come back.
+            // was lost, not that they were deleted: they come back (as one gone while the app
+            // wasn't running does).
             let gone: Vec<String> = base.keys().filter(|id| !designs.contains_key(*id)).cloned().collect();
             let known: Vec<&String> = gone.iter().filter(|id| self.shared.designs.get(*id).is_some_and(|d| !d.v.is_empty())).collect();
-            if same && let [id] = known[..] {
+            if same && !mine.start && let [id] = known[..] {
                 let v = stamp(self.shared.designs.get(id), String::new(), now, me);
                 self.shared.designs.insert(id.clone(), v);
                 changed = true;
@@ -1248,7 +1258,7 @@ mod tests {
     const B: &str = "laptop-id";
 
     fn mine(pairs: &[(&str, &str)]) -> Mine {
-        Mine { values: pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), designs: None }
+        Mine { values: pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), designs: None, start: false }
     }
 
     #[test]
@@ -1353,7 +1363,7 @@ mod tests {
     #[test]
     fn own_designs_come_and_go_with_the_design_topic() {
         let (mut tablet, mut laptop) = (Book::default(), Book::default());
-        let with = |pairs: &[(&str, &str)]| Mine { values: BTreeMap::new(), designs: Some(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()) };
+        let with = |pairs: &[(&str, &str)]| Mine { designs: Some(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()), ..Mine::default() };
         tablet.put("android", &with(&[("kreide", "{\"name\":\"Kreide\"}")]), 1000, A);
         laptop.put("laptop", &with(&[]), 1000, B);
         laptop.shared.merge(&tablet.shared);
@@ -1401,7 +1411,7 @@ mod tests {
         assert_eq!(old.shared.chosen("paper"), Some("grid"));
 
         // A design it can't read isn't "deleted" by it.
-        let with = |pairs: &[(&str, &str)]| Mine { values: BTreeMap::new(), designs: Some(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()) };
+        let with = |pairs: &[(&str, &str)]| Mine { designs: Some(pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()), ..Mine::default() };
         let (mut tablet, mut old) = (Book::default(), Book::default());
         tablet.put("android", &with(&[("neu", "{}")]), 1000, A);
         old.shared.merge(&tablet.shared);
@@ -1451,6 +1461,38 @@ mod tests {
         assert!(a.merge(&b));
         b.values.insert("paper".into(), v("dots", 5));
         assert!(a.chosen_in(&b));
+    }
+
+    /// The settings file gone or written anew with defaults (a reinstall, a mishap): the other
+    /// devices keep theirs, and this one gets the shared settings back.
+    #[test]
+    fn a_lost_settings_file_never_goes_to_the_other_devices() {
+        let old = [("paper", "dots"), ("page_numbers", "1"), ("theme", "ocean"), ("grid_size", "20"), ("page_scale", "page")];
+        let new = [("paper", "grid"), ("page_numbers", "0"), ("theme", "nothing"), ("grid_size", "17"), ("page_scale", "width")];
+        let mut b = Book::default();
+        b.put("laptop", &mine(&new), 1000, A);
+        b.put("laptop", &mine(&old), 2000, A);
+        let shared = b.shared.clone();
+        // Started with the defaults again: nothing chosen, the shared ones come back.
+        let a = b.put("laptop", &Mine { start: true, ..mine(&new) }, 9000, A);
+        assert!(!a.changed && b.shared == shared);
+        assert_eq!(a.values, old.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect());
+        assert!(b.put("laptop", &mine(&old), 9100, A).values.is_empty(), "taken");
+        // One setting changed just before it closed is still a choice at the next start.
+        let mut one = old;
+        one[0].1 = "blank";
+        assert!(b.put("laptop", &Mine { start: true, ..mine(&one) }, 9900, A).changed);
+        assert_eq!(b.shared.chosen("paper"), Some("blank"));
+        // While it runs, many at once are the person's ("Zurücksetzen").
+        assert!(b.put("laptop", &mine(&new), 10_000, A).changed);
+        assert_eq!(b.shared.chosen("theme"), Some("nothing"));
+        // A design missing at the start isn't deleted elsewhere.
+        let with = |start, d: &[&str]| Mine { designs: Some(d.iter().map(|k| (k.to_string(), "{}".to_string())).collect()), start, ..Mine::default() };
+        b.put("laptop", &with(false, &[]), 1, A);
+        b.put("laptop", &with(false, &["meins"]), 2, A);
+        assert_eq!(b.put("laptop", &with(true, &[]), 3, A).designs.get("meins").map(String::as_str), Some("{}"));
+        b.put("laptop", &with(false, &["meins"]), 4, A);
+        assert!(b.put("laptop", &with(false, &[]), 5, A).changed, "deleted while it runs: everywhere");
     }
 
     #[test]

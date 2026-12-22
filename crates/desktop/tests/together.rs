@@ -35,6 +35,8 @@ fn asked() -> &'static Arc<Mutex<Vec<Vec<String>>>> {
         unsafe {
             std::env::set_var("XDG_RUNTIME_DIR", &dir);
             std::env::set_var("N0TE_LIBRARY", &dir);
+            // Whatever gets saved, never the person's settings.
+            std::env::set_var("XDG_CONFIG_HOME", dir.join("config"));
         }
         let listener = Listener::bind(&Endpoint::service()).unwrap();
         let log: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();

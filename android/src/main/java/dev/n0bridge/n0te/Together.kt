@@ -291,6 +291,8 @@ object Together {
     /** As handed over last: the values and the own designs. */
     private var put: kotlin.Pair<Map<String, String>, Map<String, String>?>? = null
     private var putting = false
+    /** The engine took the settings once since the app started (core `Mine.start`). */
+    @Volatile private var greeted = false
     private var again = false
     private val putSoon = Runnable { handOver() }
 
@@ -313,13 +315,14 @@ object Together {
         putting = true
         N0te.background({
             val what = values to uniffi.n0te_ffi.togetherDesigns(Themes.folder)
-            if (!force && what == put) null else { put = what; uniffi.n0te_ffi.togetherApply(e.settingsPut(uniffi.n0te_ffi.togetherMine(what.first, what.second))) }
+            if (!force && what == put) null else { put = what; uniffi.n0te_ffi.togetherApply(e.settingsPut(uniffi.n0te_ffi.togetherMine(what.first, what.second, !greeted))) }
         }) { r ->
             putting = false
             if (!known) { r.getOrNull()?.let { state = it.copy(values = emptyMap(), designs = emptyMap()) }; known = true; Browser.pushNow() }
             r.onFailure { put = null; Log.w(N0te.TAG, "settings put: ${it.message}") }
             val a = r.getOrNull()
             if (a != null) {
+                greeted = true
                 state = a.copy(values = emptyMap(), designs = emptyMap())
                 if (a.values.isNotEmpty() || a.designs.isNotEmpty()) { apply(a, values); again = false; return@background handOver(force = true) }
             }
@@ -355,7 +358,7 @@ object Together {
         state = state.copy(topics = state.topics + (id to same))
         if (SyncHub.devices.isNotEmpty()) say(Note(if (same) applies() else "Ab jetzt hat jedes Gerät seine eigenen", null))
         // Made the same here: this tablet's values lead (handed over first).
-        ask { e, v -> e.settingsPut(uniffi.n0te_ffi.togetherMine(v, uniffi.n0te_ffi.togetherDesigns(Themes.folder))); e.settingsTopic(id, same) }
+        ask { e, v -> e.settingsPut(uniffi.n0te_ffi.togetherMine(v, uniffi.n0te_ffi.togetherDesigns(Themes.folder), !greeted)); e.settingsTopic(id, same) }
         // The browser's lists go with the topic.
         if (id == "browser") Browser.changed()
     }
@@ -364,7 +367,7 @@ object Together {
     fun setKey(key: String, all: Boolean) {
         if (keySame(key) == all) return
         state = state.copy(keys = state.keys + (key to all))
-        ask { e, v -> e.settingsPut(uniffi.n0te_ffi.togetherMine(v, uniffi.n0te_ffi.togetherDesigns(Themes.folder))); e.settingsKey(key, all) }
+        ask { e, v -> e.settingsPut(uniffi.n0te_ffi.togetherMine(v, uniffi.n0te_ffi.togetherDesigns(Themes.folder), !greeted)); e.settingsKey(key, all) }
     }
 
     fun setContinue(on: Boolean) {

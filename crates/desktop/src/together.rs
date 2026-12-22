@@ -54,6 +54,8 @@ pub struct Together {
     pub state: Apply,
     /// n0te-sync said so (or doesn't know topics yet): until then the browser's lists wait.
     pub known: bool,
+    /// n0te-sync took this app's settings once since it started (core `Mine::start`).
+    greeted: bool,
     /// Where this app is (its main pane) and when it last moved there (unix ms).
     pub mine: Option<Place>,
     pub moved: u64,
@@ -191,8 +193,12 @@ fn send(app: &App, args: &[&str]) {
     }
 }
 
-/// A request to n0te-sync off the window's thread.
-fn ask(args: Vec<String>, then: impl Fn(Result<String, String>) -> Msg + Send + 'static) -> Task<Message> {
+/// A request to n0te-sync off the window's thread (none without a session with it: a window
+/// that isn't the person's n0te, as a test's, never reaches their devices).
+fn ask(app: &App, args: Vec<String>, then: impl Fn(Result<String, String>) -> Msg + Send + 'static) -> Task<Message> {
+    if app.sync.is_none() {
+        return Task::none();
+    }
     Task::perform(
         crate::dialogs::off_thread(move || {
             let a: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -280,12 +286,15 @@ pub fn tick(app: &mut App) -> Task<Message> {
     }
     // The settings, when they changed here (or a while passed).
     if !app.together.putting {
-        let mine = serde_json::to_vec(&mine(app)).unwrap_or_default();
+        let mut now = mine(app);
+        let mine = serde_json::to_vec(&now).unwrap_or_default();
         let due = app.together.put.as_ref().is_none_or(|(last, at)| *last != mine || at.elapsed().as_secs() >= 120);
         if due {
             app.together.putting = true;
-            app.together.put = Some((mine.clone(), Instant::now()));
-            tasks.push(ask(vec!["settings-put".into(), app_id().into(), String::from_utf8_lossy(&mine).into_owned()], Msg::Put));
+            app.together.put = Some((mine, Instant::now()));
+            now.start = !app.together.greeted;
+            let mine = now.json();
+            tasks.push(ask(app, vec!["settings-put".into(), app_id().into(), String::from_utf8_lossy(&mine).into_owned()], Msg::Put));
         }
     }
     Task::batch(tasks)
@@ -363,7 +372,7 @@ pub fn mine(app: &mut App) -> Mine {
     values.insert("new_size".into(), format!("{}x{}", app.settings.new_w, app.settings.new_h));
     // A tile order never changed has no line: the standard one.
     values.entry("hold_tiles".into()).or_default();
-    Mine { values, designs: own_designs(app) }
+    Mine { values, designs: own_designs(app), start: false }
 }
 
 /// The person's own designs here (id → file; read again only when a file changed). None: they
@@ -503,6 +512,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             }
             match r.ok().and_then(|s| serde_json::from_str::<Apply>(&s).ok()) {
                 Some(mut a) => {
+                    app.together.greeted = true;
                     // Changed here meanwhile: the person's newer choice stays (it goes over next).
                     if let Some(handed) = app.together.put.as_ref().and_then(|(m, _)| serde_json::from_slice::<Mine>(m).ok()) {
                         let have = mine(app).values;
@@ -547,14 +557,14 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             }
             // Made the same here: this app's values lead (handed over first).
             app.together.put = None;
-            return ask(vec!["settings-topic".into(), app_id().into(), id.into(), if same { "1" } else { "0" }.into()], Msg::State);
+            return ask(app, vec!["settings-topic".into(), app_id().into(), id.into(), if same { "1" } else { "0" }.into()], Msg::State);
         }
         Msg::Key(key, all) => {
             if key_same(app, key) == all {
                 return Task::none();
             }
             app.together.state.keys.insert(key.to_string(), all);
-            return ask(vec!["settings-key".into(), app_id().into(), key.into(), if all { "1" } else { "0" }.into()], Msg::State);
+            return ask(app, vec!["settings-key".into(), app_id().into(), key.into(), if all { "1" } else { "0" }.into()], Msg::State);
         }
         Msg::Switch(key, on) => {
             match key {
@@ -564,7 +574,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             if !on && key == tg::CONTINUE {
                 app.together.offer.moved();
             }
-            return ask(vec!["settings-switch".into(), key.into(), if on { "1" } else { "0" }.into()], Msg::State);
+            return ask(app, vec!["settings-switch".into(), key.into(), if on { "1" } else { "0" }.into()], Msg::State);
         }
         Msg::Undo => {
             if let Some((_, Some((key, old)), _)) = app.together.note.take()
@@ -577,7 +587,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         Msg::Knock(id) => {
             let name = app.devices.iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or_default();
             app.say(trf("Bei {} angeklopft", &[&name]));
-            return ask(vec!["knock".into(), id], Msg::Done);
+            return ask(app, vec!["knock".into(), id], Msg::Done);
         }
         Msg::Rename(id) => {
             app.together.renaming = id.map(|id| {
@@ -599,7 +609,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             if let Some(d) = app.devices.iter_mut().find(|d| d.id == id) {
                 d.name = name.clone();
             }
-            return ask(vec!["rename-device".into(), id, name], Msg::Done);
+            return ask(app, vec!["rename-device".into(), id, name], Msg::Done);
         }
         Msg::OpenThere(id) => {
             let name = app.devices.iter().find(|d| d.id == id).map(|d| d.name.clone()).unwrap_or_default();
@@ -609,7 +619,7 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
             };
             app.say(trf("{} öffnet „{}“", &[&name, &p.title]));
             let v = p.viewport;
-            return ask(vec!["open-at".into(), id, p.notebook, p.sheet, v[0].to_string(), v[1].to_string(), v[2].to_string(), v[3].to_string(), p.zoom.to_string()], Msg::Done);
+            return ask(app, vec!["open-at".into(), id, p.notebook, p.sheet, v[0].to_string(), v[1].to_string(), v[2].to_string(), v[3].to_string(), p.zoom.to_string()], Msg::Done);
         }
         Msg::OpenHere(p) => return open_place(app, &p),
         Msg::Pair(device, role) => return start_pair(app, device, role),
@@ -714,7 +724,7 @@ pub fn on_live(app: &mut App, e: crate::live::LiveEvent) -> Task<Message> {
             let role = Role::asked(mode);
             if !app.entries.iter().any(|e| e.id == notebook) && app.lib.load_notebook(&notebook).is_err() {
                 app.say(tr("Dieses Notizbuch ist noch nicht hier angekommen"));
-                return ask(vec!["together".into(), device, notebook, "0".into(), "0".into()], Msg::Done);
+                return ask(app, vec!["together".into(), device, notebook, "0".into(), "0".into()], Msg::Done);
             }
             app.show_settings = false;
             let opening = if app.pane_showing(&notebook).is_none() { open_place(app, &Place { notebook: notebook.clone(), ..Place::default() }) } else { Task::none() };

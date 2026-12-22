@@ -61,7 +61,7 @@ fn pair(a: &Engine, b: &Engine) {
 }
 
 fn mine(pairs: &[(&str, &str)]) -> Vec<u8> {
-    serde_json::to_vec(&Mine { values: pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), designs: None }).unwrap()
+    serde_json::to_vec(&Mine { values: pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(), ..Mine::default() }).unwrap()
 }
 
 fn apply(bytes: Vec<u8>) -> Apply {

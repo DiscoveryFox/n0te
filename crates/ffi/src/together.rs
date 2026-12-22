@@ -113,10 +113,10 @@ pub fn together_now(kind: String, here: Option<FfiPlace>, last: Option<FfiPlace>
 }
 
 /// This app's settings as `settings_put` takes them. `designs`: its own designs (id → file);
-/// None: they can't be read just now.
+/// None: they can't be read just now. `start`: the first since the app started.
 #[uniffi::export]
-pub fn together_mine(values: HashMap<String, String>, designs: Option<HashMap<String, String>>) -> String {
-    let m = Mine { values: values.into_iter().collect(), designs: designs.map(|d| d.into_iter().collect()) };
+pub fn together_mine(values: HashMap<String, String>, designs: Option<HashMap<String, String>>, start: bool) -> String {
+    let m = Mine { values: values.into_iter().collect(), designs: designs.map(|d| d.into_iter().collect()), start };
     String::from_utf8_lossy(&m.json()).into_owned()
 }
 
