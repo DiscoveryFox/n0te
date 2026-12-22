@@ -976,7 +976,7 @@ pub fn layer(app: &App) -> Option<Element<'_, Message>> {
     if items.is_empty() || app.show_settings && app.together.note.is_none() {
         return None;
     }
-    let lift = if app.status.is_some() { 76.0 } else { 22.0 };
+    let lift = crate::bar::foot(app) + if app.status.is_some() { 76.0 } else { 22.0 };
     Some(container(column(items).spacing(10).align_x(Alignment::Center)).align_bottom(Length::Fill).center_x(Length::Fill).padding(Padding { bottom: lift, ..Padding::ZERO }).into())
 }
 
@@ -1023,7 +1023,7 @@ pub fn rects(app: &App, window: iced::Size) -> Vec<iced::Rectangle> {
     if n == 0 || app.show_settings {
         return Vec::new();
     }
-    let lift = if app.status.is_some() { 76.0 } else { 22.0 };
+    let lift = crate::bar::foot(app) + if app.status.is_some() { 76.0 } else { 22.0 };
     let h = n as f32 * 52.0;
     let w = 420.0f32.min(window.width);
     vec![iced::Rectangle::new(iced::Point::new((window.width - w) / 2.0, window.height - lift - h), iced::Size::new(w, h))]

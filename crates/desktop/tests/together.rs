@@ -386,6 +386,26 @@ fn the_tablet_as_the_laptops_pen_and_apart_again() {
     let (_, v) = view(&h);
     assert!(v[2] - v[0] < 700.0, "big: {v:?}");
     shot(&mut h, "tablet-als-stift");
+    // A bar at the bottom covers neither the chip nor a toast.
+    let was_at: Vec<_> = h.app.settings.bars.bars.iter().map(|b| b.place).collect();
+    h.app.settings.bars.bars.iter_mut().for_each(|b| b.place = n0te_core::bars::Place::Bottom);
+    h.app.status = Some("Gemerkt".into());
+    for _ in 0..3 {
+        h.events(&[]);
+    }
+    let bar = h.app.bar.rect.get();
+    assert!(bar.y > 700.0, "at the bottom: {bar:?}");
+    for label in ["Tablet ist dein Stift", "Gemerkt"] {
+        let chip = h.find(label).expect(label);
+        assert!(chip.y + chip.height < bar.y, "{label}: {chip:?} above {bar:?}");
+    }
+    shot(&mut h, "tablet-als-stift-leiste-unten");
+    h.app.status = None;
+    h.app.settings.bars.bars.iter_mut().zip(was_at).for_each(|(b, at)| b.place = at);
+    for _ in 0..3 {
+        h.events(&[]);
+    }
+    settle(&mut h);
     // The pen turns the page: this one goes along; what it writes out of sight comes into view.
     let small = [100.0, 100.0, 300.0, 240.0];
     live(&mut h, LiveEvent::Presence { device: "tab".into(), notebook: id.clone(), sheet: Some(sheets[1].clone()), viewport: small, zoom: 3.0, laser: None });

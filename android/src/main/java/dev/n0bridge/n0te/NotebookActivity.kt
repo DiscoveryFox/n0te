@@ -2248,10 +2248,12 @@ class NotebookActivity : ComponentActivity() {
             }
             // pkg G: Weitermachen, two views together, "Gilt auf 4 Geräten".
             androidx.compose.runtime.LaunchedEffect(Together.pair) { pairChanged(Together.pair) }
-            TogetherLayer(Modifier.align(Alignment.BottomCenter).padding(bottom = if (panes.any { it.selection != null }) 98.dp else 18.dp), panes.map { it.nbId })
+            // (Above a bar at the bottom.)
+            val barFoot = with(androidx.compose.ui.platform.LocalDensity.current) { barRoom.third.coerceAtLeast(0f).toDp() }
+            TogetherLayer(Modifier.align(Alignment.BottomCenter).padding(bottom = barFoot + if (panes.any { it.selection != null }) 98.dp else 18.dp), panes.map { it.nbId })
             // As a guest, a shared page that isn't beside the notebook: offered.
             if (seen == null) panes.firstNotNullOfOrNull { p -> SyncHub.webShares[p.nbId]?.takeIf { SyncHub.joinedRole(p.nbId) != null } }?.let { e ->
-                SharedOffer(e.by, Modifier.align(Alignment.BottomCenter).padding(bottom = 64.dp)) { showShares(open = true) }
+                SharedOffer(e.by, Modifier.align(Alignment.BottomCenter).padding(bottom = barFoot + 64.dp)) { showShares(open = true) }
             }
             webShareAsk?.let { w -> WebShareConfirm(onClose = { webShareAsk = null }) { webShareAsk = null; Settings.set("web_share_ok", "1"); panes.firstOrNull()?.let { startWebShare(w, it.nbId) } } }
             // Shared: the page wants to open a link out or a download; the owner decides.

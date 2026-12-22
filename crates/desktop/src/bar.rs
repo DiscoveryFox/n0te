@@ -168,6 +168,17 @@ fn floats(app: &App, def: &BarDef) -> bool {
     def.place == Place::Float || def.folded || folded(app, def)
 }
 
+/// How much room a bar at the bottom edge takes there: chips and toasts lie above it.
+pub fn foot(app: &App) -> f32 {
+    let Screen::Notebook(s) = &app.screen else { return 0.0 };
+    let def = shown(app);
+    if app.show_settings || s.panes.iter().any(crate::slides::presents) || floats(app, def) || place(app, def) != Place::Bottom {
+        return 0.0;
+    }
+    let r = app.bar.rect.get();
+    if r.width > 0.0 { (app.window.height - app.keep_out().bottom - r.y).max(0.0) } else { 0.0 }
+}
+
 /// Where a bar lies over the pages (window px): the pen taps there.
 pub fn hole(app: &App) -> Option<Rectangle> {
     let Screen::Notebook(s) = &app.screen else { return None };
