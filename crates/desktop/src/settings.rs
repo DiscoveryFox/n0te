@@ -83,7 +83,15 @@ pub struct Settings {
     /// The laser pointer's look (colour, size, trail), here and at the others.
     pub laser: n0te_core::laser::Pointer,
     /// The editor's bar as arranged ("Leiste anpassen"; n0te Laptop shows its part of it).
-    pub toolbar: n0te_core::toolbar::Bar,
+    pub bars: n0te_core::bars::Bars,
+    /// "Leisten gelten": on every device ("all") or only here ("device").
+    pub bars_scope: String,
+    /// What two and three fingers tapped and the pen tapped twice do (core bars::GESTURES).
+    pub gesture_two: String,
+    pub gesture_three: String,
+    pub gesture_pen: String,
+    /// "Für Linkshänder spiegeln".
+    pub left_handed: bool,
     // pkg S
     /// A jump to a page (the outline) zooms in until the page is at least this share of the
     /// whole page fitting the view (0: the zoom stays; core `layout::jump_zoom`).
@@ -260,7 +268,12 @@ impl Default for Settings {
             person_name: String::new(),
             name_asked: false,
             laser: n0te_core::laser::Pointer::default(),
-            toolbar: n0te_core::toolbar::Bar::default(),
+            bars: n0te_core::bars::Bars::default(),
+            bars_scope: "device".into(),
+            gesture_two: "undo".into(),
+            gesture_three: "redo".into(),
+            gesture_pen: "last".into(),
+            left_handed: false,
             jump_zoom: JUMP_ZOOM,
             page_scale: "100".into(),
             snip_paper: false,
@@ -332,6 +345,7 @@ impl Settings {
         let mut s = Settings::default();
         // 0.49.2's addresses without titles: the history unless there is one.
         let mut recent: Vec<String> = Vec::new();
+        let (mut bars, mut old_bar): (Option<String>, Option<String>) = (None, None);
         for line in text.lines() {
             let Some((k, v)) = line.split_once('=') else { continue };
             let v = v.trim();
@@ -340,7 +354,19 @@ impl Settings {
                 "formula_engine" => s.formula_tex = v == "tex",
                 "person_name" => s.person_name = v.to_string(),
                 "name_asked" => s.name_asked = v == "1",
-                "toolbar" => s.toolbar = n0te_core::toolbar::Bar::parse(v),
+                // The bars (1.0); the old line alone (0.53 and before) is migrated below.
+                "toolbar" => old_bar = Some(v.to_string()),
+                n0te_core::bars::KEY => bars = Some(v.to_string()),
+                n0te_core::bars::SCOPE_KEY => s.bars_scope = if v == "all" { "all".into() } else { "device".into() },
+                "gesture_two" | "gesture_three" | "gesture_pen" => {
+                    let to = n0te_core::bars::gesture(k.trim(), Some(v)).to_string();
+                    match k.trim() {
+                        "gesture_two" => s.gesture_two = to,
+                        "gesture_three" => s.gesture_three = to,
+                        _ => s.gesture_pen = to,
+                    }
+                }
+                n0te_core::bars::LEFT_KEY => s.left_handed = v == "1",
                 "row_gap" => s.row_gap = v.parse().unwrap_or(s.row_gap).clamp(4.0, 200.0),
                 "side_gap" => s.side_gap = v.parse().unwrap_or(s.side_gap).clamp(4.0, 200.0),
                 "remote_frame" => s.remote_frame = v != "0",
@@ -451,6 +477,7 @@ impl Settings {
         if s.web_history.is_empty() {
             s.web_history = n0te_core::browser::history_from_recent(&recent);
         }
+        s.bars = n0te_core::bars::Bars::load(bars.as_deref(), old_bar.as_deref());
         s
     }
 
@@ -517,7 +544,9 @@ impl Settings {
             + &format!("person_name={}\nname_asked={}\n", self.person_name.replace(['\n', '\r'], " ").trim(), u8::from(self.name_asked))
             + &format!("formula_engine={}\n", if self.formula_tex { "tex" } else { "builtin" })
             + &format!("laser_colour={:08X}\nlaser_size={}\nlaser_trail={}\n", self.laser.colour, self.laser.size, self.laser.trail.name())
-            + &format!("toolbar={}\n", self.toolbar.text())
+            // (The old line too: an older n0te keeps the bar in use.)
+            + &format!("toolbar={}\nbars={}\nbars_scope={}\n", self.bars.active().legacy().text(), self.bars.json(), self.bars_scope)
+            + &format!("gesture_two={}\ngesture_three={}\ngesture_pen={}\nleft_handed={}\n", self.gesture_two, self.gesture_three, self.gesture_pen, u8::from(self.left_handed))
             + &format!("jump_zoom={}\nsnip_paper={}\npicture_paper={}\n", self.jump_zoom, u8::from(self.snip_paper), u8::from(self.picture_paper))
             + &format!("page_scale={}\n", self.page_scale)
             + &format!("pdf_used={}\n", self.pdf_used.iter().map(|(p, t)| format!("{t}{FOLDER_SEP}{}", p.replace(['\n', '\r', '\u{1e}'], ""))).collect::<Vec<_>>().join("\u{1e}"))
@@ -726,14 +755,25 @@ mod tests {
     }
 
     #[test]
-    fn the_arranged_bar_survives_a_save_and_old_files_get_the_default() {
+    fn the_bars_survive_a_save_and_old_files_keep_their_bar() {
+        use n0te_core::bars::Bars;
         let mut s = Settings::default();
-        s.toolbar.set_shown("title", false);
-        s.toolbar.move_item(5, 0);
-        s.toolbar.one_row = true;
-        s.toolbar.colors = 4;
+        s.bars.add_bar("draw", None, false);
+        s.bars.bars[0].remove("title");
+        s.bars.bars[0].colors = 4;
+        s.gesture_two = "none".into();
+        s.left_handed = true;
         assert_eq!(Settings::parse(&s.text()), s);
-        assert_eq!(Settings::parse("theme=sepia\n").toolbar, n0te_core::toolbar::Bar::default());
+        assert_eq!(Settings::parse("theme=sepia\n").bars, Bars::default());
+        // 0.53's line: the bar as it was arranged; what is written keeps the line for it.
+        let mut old = n0te_core::toolbar::Bar::default();
+        old.set_shown("laser", false);
+        old.one_row = true;
+        let new = Settings::parse(&format!("toolbar={}\n", old.text()));
+        assert!(!new.bars.active().holds("laser") && new.bars.active().holds("pen"));
+        assert_eq!(new.bars.active().rows, n0te_core::bars::Rows::One);
+        let line = new.text().lines().find_map(|l| l.strip_prefix("toolbar=").map(str::to_string)).unwrap();
+        assert!(!n0te_core::toolbar::Bar::parse(&line).shown("laser"));
     }
 
     #[test]

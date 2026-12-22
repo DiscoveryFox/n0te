@@ -253,6 +253,8 @@ pub enum Message {
     SettingsUi(crate::settings_ui::Msg),
     /// "Leiste anpassen" (bar_editor.rs).
     Bar(crate::bar_editor::Msg),
+    /// The bar's buttons, timer and gestures (bar.rs).
+    BarUse(crate::bar::Msg),
     /// SETTINGS › Cloud & Backup and the test mode.
     Cloud(crate::cloud_ui::Msg),
     /// Test mode: time for a picture of the window.
@@ -573,6 +575,8 @@ pub struct App {
     pub settings_page: crate::settings_ui::Page,
     /// "Leiste anpassen" over the notebook, an item being dragged in it (bar_editor.rs).
     pub bar_edit: crate::bar_editor::State,
+    /// The bar in use: its timer, a folded or yielding bar, an open Fach (bar.rs).
+    pub bar: crate::bar::State,
     /// A design file read for import, waiting for "apply" / "save" (or its errors).
     pub design_read: Option<DesignRead>,
     /// An imported design about to be deleted (asks first).
@@ -827,6 +831,7 @@ impl App {
             show_settings: false,
             settings_page: Default::default(),
             bar_edit: Default::default(),
+            bar: Default::default(),
             design_read: None,
             design_deleting: None,
             designs_dir: std::env::temp_dir().join(format!("n0te-designs-{}", std::process::id())),
@@ -986,6 +991,7 @@ impl App {
             Subscription::run(ticks).map(|_| Message::Tick),
             // Text boxes after a zoom: laid out exactly once it rests.
             if matches!(&self.screen, Screen::Notebook(s) if s.panes.iter().any(|o| o.zoomed_at.is_some())) { Subscription::run(settle_ticks).map(|_| Message::TextSettle) } else { Subscription::none() },
+            if crate::bar::waits(self) { Subscription::run(settle_ticks).map(|_| Message::BarUse(crate::bar::Msg::Tick)) } else { Subscription::none() },
             live::subscription().map(Message::Live),
             // A web page beside: its new pictures, title, address (web/).
             crate::web::pane::subscription(self),
@@ -2000,6 +2006,7 @@ impl App {
             Message::DoneText => self.finish_text(),
             Message::Tick => {
                 self.slides_tick();
+                self.timer_tick();
                 // Finished strokes from elsewhere whose stored stroke never came (scribbled away,
                 // or a message lost): gone after a few seconds, also when nobody draws on.
                 if let Screen::Notebook(s) = &self.screen {
@@ -2653,6 +2660,7 @@ impl App {
             Message::Guests(m) => return crate::guests::update(self, m),
             Message::Hold(m) => return crate::hold::update(self, m),
             Message::Bar(m) => return crate::bar_editor::update(self, m),
+            Message::BarUse(m) => return self.on_bar(m),
             Message::Shared(m) => return crate::shared_page::update(self, m),
             Message::Cloud(m) => return crate::cloud_ui::update(self, m),
             Message::Me(m) => return crate::me::update(self, m),
@@ -4867,11 +4875,14 @@ impl App {
         {
             return Task::none();
         }
+        // The bar editor has the keyboard to itself (Esc goes back a step).
+        if self.bar_edit.open {
+            return crate::bar_editor::key(self, &key, m);
+        }
         // A menu of the editor's bar or chips, a dialog over the notebook: Esc closes it.
         if let Key::Named(Named::Escape) = key.as_ref()
-            && (self.chrome.menu.is_some() || self.page_panel || self.history.is_some() || self.share.is_some() || self.show_pdf_import || self.bar_edit.open)
+            && (self.chrome.menu.is_some() || self.page_panel || self.history.is_some() || self.share.is_some() || self.show_pdf_import)
         {
-            self.bar_edit.open = false;
             self.chrome.menu = None;
             self.page_panel = false;
             self.size_text = None;
@@ -5092,6 +5103,8 @@ impl App {
             // A dialog: nothing behind it takes the pointer, a click beside its panel closes it.
             (Some(o), Some(close)) => (crate::ui::scrim_layer(close), o),
             (Some(o), None) => (container(Space::new()).width(Length::Fill).height(Length::Fill).style(theme::scrim).into(), o),
+            // The bar editor (bar_editor.rs) over the notebook or the settings.
+            (None, _) if self.bar_edit.open => (crate::bar_editor::scrim(self), crate::bar_editor::view(self)),
             (None, _) => (Space::new().into(), Space::new().into()),
         };
         // What n0te said last, at the bottom (Android's toast; there is no status bar).
@@ -5184,11 +5197,11 @@ impl App {
     fn notebook_view<'a>(&'a self, s: &'a Split) -> Element<'a, Message> {
         // Presenting (slides.rs): that pane alone, without bars.
         if let Some(o) = s.panes.iter().find(|o| o.slides.as_ref().is_some_and(|sl| sl.present)) {
-            return crate::editor::layers(self, s, crate::slides::presenting(self, o));
+            return crate::editor::layers(self, s, crate::bar::over_slide(self, s, o, crate::slides::presenting(self, o)));
         }
-        let body = column![crate::editor::bar(self, s), split::view(self, s)];
+        let body = crate::bar::around(self, s, split::view(self, s));
         // A page the owner shares, beside it (shared_page.rs).
-        crate::editor::layers(self, s, crate::shared_page::beside(self, body.into()))
+        crate::editor::layers(self, s, crate::shared_page::beside(self, body))
     }
 
     /// One pane: the pages (or its text page) with the text boxes, the chips at the bottom right

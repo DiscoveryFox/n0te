@@ -404,6 +404,7 @@ class SettingsActivity : ComponentActivity() {
 
     /** The line under a button's name (what it is about now). */
     private fun buttonSub(key: String): String? = when (key) {
+        "bar_share" -> Settings.bars.let { b -> b.bars.firstOrNull { it.id == b.active }?.name }
         "update_check" -> when (val st = Updater.state) {
             is Updater.State.Idle -> "Installiert: ${Updater.current(this)}"
             is Updater.State.Checking -> "Sucht …"
@@ -427,9 +428,14 @@ class SettingsActivity : ComponentActivity() {
         else -> "Nicht geladen"
     }
 
+    /** The bar whose editor is open ("": the one in use). */
+    private var barEdit by mutableStateOf<String?>(null)
+
     @Composable
     private fun ButtonFor(key: String) {
         when (key) {
+            "bar_share" -> RowButton("Teilen") { shareBar(this, Settings.bars.active) }
+            "bar_load" -> { val load = barLoader { Settings.setBars(it); tick++ }; RowButton("Laden") { load() } }
             "formula_reader" -> {
                 LaunchedEffect(formulaState in 1..100) { while (FormulaReader.loading) { formulaState = FormulaReader.progress().coerceIn(1, 100); kotlinx.coroutines.delay(500) } }
                 when {
@@ -805,7 +811,8 @@ class SettingsActivity : ComponentActivity() {
                 Column(verticalArrangement = Arrangement.spacedBy(18.dp)) { CloudSection(this@SettingsActivity) }
             }
             "theme" -> DesignPicker(decor = false) { t -> applyTheme(t) }
-            "toolbar" -> Column(Modifier.fillMaxWidth().settingsBox().padding(vertical = 8.dp)) { BarEditor(listMax = 560.dp) }
+            "toolbar" -> { BarsList { barEdit = it ?: "" }; barEdit?.let { b -> BarEditorDialog(b.ifEmpty { null }) { barEdit = null; tick++ } } }
+            "bar_rules" -> Column(verticalArrangement = Arrangement.spacedBy(18.dp)) { RulesCards { Settings.setBars(it) } }
             "laser_look" -> Column(Modifier.fillMaxWidth().settingsBox().padding(18.dp)) { LaserLookPicker { tick++ } }
             "pen_test" -> if (inline && !wide) PenPane(Modifier.fillMaxWidth(), fill = false)
             "hold_settings" -> HoldPiece()

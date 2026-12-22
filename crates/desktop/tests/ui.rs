@@ -4461,10 +4461,12 @@ fn n0te_laptop_arranges_its_part_of_the_bar() {
     use n0te_desktop::editor;
     let mut h = opened("laptop-bar");
     assert!(h.bounds_of(n0te_desktop::split::button_id()).is_some());
-    // ⧉ hidden, share first: as arranged; the pens are none of the laptop's.
-    h.message(Message::Bar(B::Shown("split", false)));
-    let share = h.app.settings.toolbar.items.iter().position(|it| it.id == "share").unwrap();
-    h.app.settings.toolbar.move_item(share, 0);
+    // ⧉ taken out, share first: as arranged; the pens are none of the laptop's.
+    let d = &mut h.app.settings.bars.bars[0];
+    d.remove("split");
+    let share = d.buttons.iter().position(|b| b.id == "share").unwrap();
+    let share = d.buttons.remove(share);
+    d.buttons.insert(0, share);
     h.events(&[]);
     assert!(h.bounds_of(n0te_desktop::split::button_id()).is_none(), "a hidden button is gone");
     let (share, back) = (h.bounds_of(editor::id("share")).unwrap(), h.bounds_of(editor::id("back")).unwrap());
@@ -4473,10 +4475,11 @@ fn n0te_laptop_arranges_its_part_of_the_bar() {
     // The editor lists only what the laptop has.
     h.message(Message::Bar(B::Open(true)));
     h.frame();
-    assert!(h.find("Rückgängig").is_some() && h.find("Teilen").is_some());
-    assert!(h.find("Radierer").is_none() && h.find("Schreiblupe").is_none(), "no pens on the laptop");
+    let tile = |h: &mut Harness, k: &str| h.bounds_of(n0te_desktop::bar_editor::id(&format!("tile-{k}"))).is_some();
+    assert!(tile(&mut h, "undo") && tile(&mut h, "share"));
+    assert!(!tile(&mut h, "eraser") && !tile(&mut h, "loupe") && !tile(&mut h, "pen"), "no pens on the laptop");
     h.message(Message::Bar(B::Open(false)));
-    assert!(!n0te_desktop::bar_editor::has("pen") && n0te_desktop::bar_editor::has("board"), "the laptop's part");
+    assert!(!n0te_desktop::bar::has("pen") && n0te_desktop::bar::has("board"), "the laptop's part");
 }
 
 #[test]
