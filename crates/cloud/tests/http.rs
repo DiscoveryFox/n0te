@@ -4,14 +4,14 @@
 //! the real services have: pages of results, upload sessions, redirects for downloads, 401
 //! for an old token, 429 with Retry-After.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use n0te_cloud::backend::Backend;
-use n0te_cloud::backend::gdrive::GDrive;
+use n0te_cloud::backend::gdrive::{GDrive, read_shared};
 use n0te_cloud::backend::http::TokenSource;
 use n0te_cloud::backend::onedrive::OneDrive;
 use n0te_cloud::oauth::{self, Kind, Provider};
@@ -152,6 +152,12 @@ struct Drive {
     throttle: AtomicU32,
     port: AtomicU32,
     requests: AtomicU32,
+    /// Files anyone may read who knows the id.
+    shared: Mutex<BTreeSet<String>>,
+    /// The account's school doesn't allow links.
+    no_links: AtomicU32,
+    /// Shared files are answered with a web page (a warning, a limit).
+    page: AtomicU32,
 }
 
 impl Drive {
@@ -160,7 +166,7 @@ impl Drive {
     }
 
     fn new_file(&self, name: &str, parent: &str, folder: bool, data: Vec<u8>) -> String {
-        let id = format!("f{}", self.next.fetch_add(1, Ordering::Relaxed));
+        let id = format!("file{:06}", self.next.fetch_add(1, Ordering::Relaxed));
         let t = self.tick();
         self.files.lock().unwrap().insert(id.clone(), DFile { name: name.into(), parent: parent.into(), folder, data, modified: t, created: t, version: 1 });
         id
@@ -191,6 +197,17 @@ impl Drive {
                 None => self.new_file(&name, &parent, false, r.body.clone()),
             };
             return json(200, serde_json::json!({ "id": id }));
+        }
+        if r.path == "/download" || r.path == "/uc" {
+            assert!(!r.headers.contains_key("authorization") && !r.headers.contains_key("cookie"), "without an account");
+            let id = &r.query["id"];
+            if self.page.load(Ordering::Relaxed) > 0 && r.path == "/download" {
+                return Resp { status: 200, headers: vec![("Content-Type".into(), "text/html; charset=utf-8".into())], body: b"<html>Virus scan warning</html>".to_vec() };
+            }
+            return match self.files.lock().unwrap().get(id).filter(|_| self.shared.lock().unwrap().contains(id)) {
+                Some(f) => Resp { status: 200, headers: vec![("content-type".into(), "application/octet-stream".into())], body: f.data.clone() },
+                None => empty(404),
+            };
         }
         if r.headers.get("authorization").map(String::as_str) != Some("Bearer good") {
             return json(401, serde_json::json!({"error": {"message": "Invalid Credentials"}}));
@@ -231,6 +248,16 @@ impl Drive {
                 let parent = if parent == "root" { "root" } else { parent };
                 let id = self.new_file(m["name"].as_str().unwrap(), parent, m["mimeType"] == "application/vnd.google-apps.folder", vec![]);
                 json(200, serde_json::json!({ "id": id }))
+            }
+            ("POST", _) if p.starts_with("/drive/v3/files/") && p.ends_with("/permissions") => {
+                let id = p.trim_start_matches("/drive/v3/files/").trim_end_matches("/permissions").to_string();
+                let m: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+                assert!(m["type"] == "anyone" && m["role"] == "reader");
+                if self.no_links.load(Ordering::Relaxed) > 0 {
+                    return json(403, serde_json::json!({"error": {"message": "The user does not have sufficient permissions", "errors": [{"reason": "publishOutNotPermitted"}]}}));
+                }
+                self.shared.lock().unwrap().insert(id);
+                json(200, serde_json::json!({ "id": "anyoneWithLink" }))
             }
             ("POST", "/upload/drive/v3/files") if r.query.get("uploadType").map(String::as_str) == Some("multipart") => {
                 let ct = r.headers.get("content-type").unwrap();
@@ -364,6 +391,41 @@ fn google_drive_backend_does_what_n0te_needs() {
     assert_eq!(g3.get("devices/x.head").unwrap(), None);
     g3.put("devices/x.head", b"again").unwrap();
     assert_eq!(g2.get("devices/x.head").unwrap().unwrap(), b"again");
+}
+
+#[test]
+fn a_file_shared_by_link_is_read_without_an_account() {
+    let (drive, base) = fake_drive();
+    let g = GDrive::with_base(&base, Arc::new(Tokens { fresh: AtomicU32::new(1) }), "n0te");
+    let from = [format!("{base}/download"), format!("{base}/uc")];
+    let from: Vec<&str> = from.iter().map(String::as_str).collect();
+    let read = |id: &str, max: u64| {
+        let mut b = Vec::new();
+        read_shared(&from, id, max, &mut b).map(|n| n.map(|n| (n as usize == b.len()).then_some(b).unwrap()))
+    };
+    let data: Vec<u8> = (0..6 * 1024 * 1024).map(|i| (i % 253) as u8).collect();
+    let id = g.publish("friends/ab12", &data).unwrap();
+    assert_eq!(read(&id, data.len() as u64).unwrap().unwrap(), data);
+    // Never more than was announced.
+    assert!(read(&id, data.len() as u64 - 1).is_err());
+    // A web page instead of the file is no file: the other address is tried, and else it failed.
+    drive.page.store(1, Ordering::Relaxed);
+    assert_eq!(read(&id, u64::MAX).unwrap().unwrap(), data);
+    assert!(read_shared(&from[..1], &id, u64::MAX, &mut Vec::new()).is_err());
+    drive.page.store(0, Ordering::Relaxed);
+    // Other files of the account aren't readable that way; ids that aren't any go nowhere.
+    g.put("friends/own", b"x").unwrap();
+    let own = drive.files.lock().unwrap().iter().find(|(_, f)| f.name == "own").unwrap().0.clone();
+    assert_eq!(read(&own, 10).unwrap(), None);
+    for bad in ["", "short", "../../../etc/passwd", "file000001&x=y", "file000001/x"] {
+        assert!(read(bad, 10).is_err(), "{bad}");
+    }
+    g.delete("friends/ab12").unwrap();
+    assert_eq!(read(&id, u64::MAX).unwrap(), None, "gone");
+    // An account that doesn't allow links: nothing stays lying there.
+    drive.no_links.store(1, Ordering::Relaxed);
+    assert!(g.publish("friends/cd34", b"y").is_err());
+    assert!(!drive.files.lock().unwrap().values().any(|f| f.name == "cd34"));
 }
 
 // --- fake OneDrive (Graph) -----------------------------------------------------------------
