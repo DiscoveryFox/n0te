@@ -103,8 +103,20 @@ pub fn sz(size: f32) -> f32 {
     theme::sized(theme::look().fonts.body, size)
 }
 
+/// Quieter text: over a design's backdrop (wood, glass) a little stronger than its grey, which
+/// is made for its plain surfaces.
+pub fn muted() -> Color {
+    if theme::look().backdrop.is_some() { alpha(p().text, 0.78) } else { p().muted }
+}
+
+/// About how many letters of `size` fit into `w` px in the design's body face.
+pub fn letters(w: f32, size: f32) -> usize {
+    let wide = if theme::look().fonts.body == n0te_core::look::Font::Mono { 0.62 } else { 0.54 };
+    (w / (sz(size) * wide)).max(12.0) as usize
+}
+
 pub fn small<'a>(t: impl Into<String>) -> text::Text<'a> {
-    text(t.into()).size(sz(12.5)).color(p().muted)
+    text(t.into()).size(sz(12.5)).color(muted())
 }
 
 pub fn words<'a>(t: impl Into<String>) -> text::Text<'a> {

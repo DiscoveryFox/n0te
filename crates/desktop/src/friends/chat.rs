@@ -657,7 +657,7 @@ fn message<'a>(app: &'a App, t: Option<&'a Thread>, chat: &'a str, m: &'a Note, 
     // Things from someone who has to ask first.
     let asks = !m.mine && !f.revealed.contains(&m.id) && f.friend(&m.person).is_some_and(|x| !x.rules.send) && m.parts.iter().any(|p| !matches!(p, Part::Text { .. } | Part::Ink { .. } | Part::Place { .. }));
     let inner: Element<'a, Message> = if m.deleted {
-        container(text(tr("Gelöscht")).size(look::sz(14.0)).color(p().muted)).padding([8, 13]).into()
+        container(text(tr("Gelöscht")).size(look::sz(14.0)).color(look::muted())).padding([8, 13]).into()
     } else if asks && f.declined.contains(&m.id) {
         container(small(tr("Nicht angesehen"))).padding([8, 13]).into()
     } else if asks {
@@ -668,7 +668,7 @@ fn message<'a>(app: &'a App, t: Option<&'a Thread>, chat: &'a str, m: &'a Note, 
     };
     let (mine, deleted) = (m.mine, m.deleted);
     let (fg, bg) = if deleted {
-        (p().muted, Color::TRANSPARENT)
+        (look::muted(), Color::TRANSPARENT)
     } else if m.note {
         (NOTE_INK, if m.done { alpha(NOTE, 0.5) } else { NOTE })
     } else if mine {
@@ -701,7 +701,7 @@ fn message<'a>(app: &'a App, t: Option<&'a Thread>, chat: &'a str, m: &'a Note, 
         let mut r = row![small(words.join(" · ")).size(look::sz(11.5))].spacing(5).align_y(Alignment::Center);
         if let Some(s) = state {
             let (c, i) = (chat.to_string(), m.id.clone());
-            let tint = if matches!(s.stage, words::Stage::Here | words::Stage::Late) { look::warn() } else { p().muted };
+            let tint = if matches!(s.stage, words::Stage::Here | words::Stage::Late) { look::warn() } else { look::muted() };
             let word = crate::widgets::anchored(text(super::stage(s)).size(look::sz(11.5)).font(theme::title_font()).color(tint), move |at| fm(F::Menu(Menu::Sent(c.clone(), i.clone()), at)));
             r = r.push(small("·").size(look::sz(11.5))).push(word);
         }
@@ -916,7 +916,7 @@ fn foot<'a>(app: &'a App, chat: &'a str, width: f32) -> Element<'a, Message> {
     // What goes along.
     if let Some(d) = d.filter(|d| !d.parts.is_empty()) {
         let chips = d.parts.iter().enumerate().map(|(i, part)| {
-            let out = button(ui::glyph(Glyph::Close, p().muted, 13.0)).padding(5).on_press(cm(Msg::Drop(chat.into(), i))).style(theme::ghost);
+            let out = button(ui::glyph(Glyph::Close, look::muted(), 13.0)).padding(5).on_press(cm(Msg::Drop(chat.into(), i))).style(theme::ghost);
             let r = row![text(cut(&words::line(std::slice::from_ref(part), false, en()), 28)).size(look::sz(13.0)).color(p().text).wrapping(Wrapping::None), out].spacing(4).align_y(Alignment::Center);
             container(r).padding(Padding { top: 3.0, right: 5.0, bottom: 3.0, left: 11.0 }).style(|_| container::Style { background: Some(p().surface_2.into()), border: Border { radius: 14.0.into(), ..Default::default() }, ..Default::default() }).into()
         });
@@ -976,12 +976,12 @@ fn editor(content: &Content, c: String) -> Element<'_, Message> {
             Binding::from_key_press(k)
         })
         .size(look::sz(15.0))
-        .font(theme::SANS)
+        .font(crate::rows::body_font())
         .padding([9, 8])
         .min_height(20.0)
         .max_height(112.0)
         .height(Length::Shrink)
-        .style(|_, _| text_editor::Style { background: Color::TRANSPARENT.into(), border: Border::default(), placeholder: p().muted, value: p().text, selection: alpha(p().accent, 0.35) })
+        .style(|_, _| text_editor::Style { background: Color::TRANSPARENT.into(), border: Border::default(), placeholder: look::muted(), value: p().text, selection: alpha(p().accent, 0.35) })
         .into()
 }
 

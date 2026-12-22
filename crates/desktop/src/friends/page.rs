@@ -59,7 +59,7 @@ fn scroll<'a>(content: Element<'a, Message>, max: f32) -> Element<'a, Message> {
 /// Nothing chosen: what one could do.
 fn empty_side<'a>(app: &'a App) -> Element<'a, Message> {
     let alone = app.friends.o.as_ref().is_none_or(|o| o.friends.is_empty() && o.requests.is_empty());
-    let mut c = column![ui::glyph(Glyph::People, p().muted, 40.0), text(if alone { tr("Noch niemand hier") } else { tr("Such dir ein Gespräch aus") }).size(look::sz(15.0)).color(p().muted)].spacing(14).align_x(Alignment::Center);
+    let mut c = column![ui::glyph(Glyph::People, look::muted(), 40.0), text(if alone { tr("Noch niemand hier") } else { tr("Such dir ein Gespräch aus") }).size(look::sz(15.0)).color(look::muted())].spacing(14).align_x(Alignment::Center);
     if alone {
         c = c.push(btn(tr("Freund hinzufügen"), Kind::Primary, Some(F::Show(View::Add))));
     }
@@ -213,7 +213,7 @@ pub fn own_doubt<'a>(app: &'a App) -> Option<Element<'a, Message>> {
     .spacing(6);
     for (i, name, this) in &d.devices {
         let on = *this || d.mine.contains(i);
-        c = c.push(person_row(ui::glyph(Glyph::Laptop, p().text, 22.0), name, this.then(|| (tr("Dieses Gerät").to_string(), p().muted)), look::tick(on), (!this).then(|| fm(F::OwnTick(i.clone()))), false));
+        c = c.push(person_row(ui::glyph(Glyph::Laptop, p().text, 22.0), name, this.then(|| (tr("Dieses Gerät").to_string(), look::muted())), look::tick(on), (!this).then(|| fm(F::OwnTick(i.clone()))), false));
     }
     c = c.push(small(tr("Danach vergleichst du mit jedem Freund die vier Wörter noch einmal.")));
     c = c.push(look::buttons_row(vec![btn(tr("Diese sind meine"), Kind::Primary, Some(F::OwnSettle))]));
@@ -256,7 +256,7 @@ fn list<'a>(app: &'a App, side: bool) -> Element<'a, Message> {
     }
     // (About so many letters of a line fit.)
     let wide = if side { LIST } else if beside_w(app) { super::PANE } else { app.window.width };
-    let rows = chats(app, o, ((wide - 140.0) / 6.4).max(12.0) as usize);
+    let rows = chats(app, o, look::letters(wide - 138.0, 13.0));
     if rows.is_empty() && o.requests.is_empty() && !side {
         col = col.push(container(column![small(tr("Noch niemand hier")).size(look::sz(14.0)), btn(tr("Freund hinzufügen"), Kind::Primary, Some(F::Show(View::Add)))].spacing(12).align_x(Alignment::Center)).center_x(Length::Fill).padding([36, 0]));
     }
@@ -335,24 +335,24 @@ fn chats<'a>(app: &'a App, o: &'a Overview, letters: usize) -> Vec<Element<'a, M
         } else if let Some(m) = &r.last {
             let t = m.line(en());
             match &m.sent {
-                Some(s) if m.mine && super::waits(s.stage) => (format!("{} · {t}", super::stage(s)), p().muted),
-                _ if m.mine => (trf("Du: {}", &[&t]), p().muted),
-                _ if group.is_some() => (format!("{}: {t}", m.name), p().muted),
-                _ => (t, if r.unread > 0 { p().text } else { p().muted }),
+                Some(s) if m.mine && super::waits(s.stage) => (format!("{} · {t}", super::stage(s)), look::muted()),
+                _ if m.mine => (trf("Du: {}", &[&t]), look::muted()),
+                _ if group.is_some() => (format!("{}: {t}", m.name), look::muted()),
+                _ => (t, if r.unread > 0 { p().text } else { look::muted() }),
             }
         } else if let Some(x) = friend {
-            (look::state(x, now), p().muted)
+            (look::state(x, now), look::muted())
         } else {
-            (group.map(|g| trf("{} Personen", &[&g.members.len()])).unwrap_or_default(), p().muted)
+            (group.map(|g| trf("{} Personen", &[&g.members.len()])).unwrap_or_default(), look::muted())
         };
         out.push(chat_row(&r.chat, face, name, (look::cut(&line.0, letters), line.1), r.last.as_ref().map_or(0, |m| m.at), r.unread, r.quiet || friend.is_some_and(|x| x.rules.quiet), open(&r.chat), now));
     }
     for x in o.friends.iter().filter(|x| !o.chats.iter().any(|r| r.chat == x.chat)) {
-        let line = chat::doubt_of(x).and_then(|d| words::doubt(d, &x.name, "", en())).map_or_else(|| (look::state(x, now), p().muted), |w| (w.title, look::warn()));
+        let line = chat::doubt_of(x).and_then(|d| words::doubt(d, &x.name, "", en())).map_or_else(|| (look::state(x, now), look::muted()), |w| (w.title, look::warn()));
         out.push(chat_row(&x.chat, look::face(&x.name, x.colour, 44.0, Mark::Online(x.online)), &x.name, line, 0, 0, x.rules.quiet, open(&x.chat), now));
     }
     for g in o.groups.iter().filter(|g| g.invited.is_empty() && !o.chats.iter().any(|r| r.chat == g.chat)) {
-        out.push(chat_row(&g.chat, look::face(&g.name, 0xFF6B7280, 44.0, Mark::Count(g.members.len())), &g.name, (trf("{} Personen", &[&g.members.len()]), p().muted), 0, 0, false, open(&g.chat), now));
+        out.push(chat_row(&g.chat, look::face(&g.name, 0xFF6B7280, 44.0, Mark::Count(g.members.len())), &g.name, (trf("{} Personen", &[&g.members.len()]), look::muted()), 0, 0, false, open(&g.chat), now));
     }
     out
 }
@@ -361,7 +361,7 @@ fn chats<'a>(app: &'a App, o: &'a Overview, letters: usize) -> Vec<Element<'a, M
 fn chat_row<'a>(chat: &str, face: Element<'a, Message>, name: &str, line: (String, Color), at: u64, unread: u32, quiet: bool, open: bool, now: u64) -> Element<'a, Message> {
     let mut top = row![].spacing(5).align_y(Alignment::Center);
     if quiet {
-        top = top.push(ui::glyph(Glyph::BellOff, p().muted, 13.0));
+        top = top.push(ui::glyph(Glyph::BellOff, look::muted(), 13.0));
     }
     top = top.push(small(look::when(at, now)).size(look::sz(12.0)).wrapping(Wrapping::None));
     let mut end = column![top].spacing(5).align_x(Alignment::End);
@@ -466,10 +466,10 @@ fn person<'a>(app: &'a App, x: &'a Friend) -> Element<'a, Message> {
             let line = if s.open { format!("{line} · {}", tr("gerade offen")) } else { line.to_string() };
             let (person, invite) = (x.person.clone(), s.invite.clone());
             let more = chat::more(move |at| fm(F::Menu(Menu::Share(person.clone(), invite.clone()), at)));
-            list = list.push(person_row(ui::glyph(Glyph::Book, p().text, 22.0), &s.title, Some((line, p().muted)), more, app.entries.iter().any(|e| e.id == s.notebook).then(|| Message::Open(s.notebook.clone())), false));
+            list = list.push(person_row(ui::glyph(Glyph::Book, p().text, 22.0), &s.title, Some((line, look::muted())), more, app.entries.iter().any(|e| e.id == s.notebook).then(|| Message::Open(s.notebook.clone())), false));
         }
         for g in groups {
-            list = list.push(person_row(ui::glyph(Glyph::People, p().text, 22.0), &g.name, Some((trf("{} Personen", &[&g.members.len()]), p().muted)), Space::new().into(), Some(fm(F::Show(View::Group(g.chat.clone())))), false));
+            list = list.push(person_row(ui::glyph(Glyph::People, p().text, 22.0), &g.name, Some((trf("{} Personen", &[&g.members.len()]), look::muted())), Space::new().into(), Some(fm(F::Show(View::Group(g.chat.clone())))), false));
         }
         col = col.push(column![rows::card_title(&trf("Gemeinsam · {}", &[&n])), look::boxed("list", 6, list, false)].spacing(8));
     }
@@ -614,9 +614,9 @@ fn member<'a>(app: &'a App, g: &'a Group, m: &'a Member, leads: bool) -> Element
     if tags.is_empty() && m.online {
         tags.push(tr("Online"));
     }
-    let out: Element<'a, Message> = if leads && !m.me { button(ui::glyph(Glyph::Close, p().muted, 16.0)).padding(8).on_press(fm(F::Sure(Some(Sure::RemoveMember(g.chat.clone(), m.person.clone()))))).style(theme::ghost).into() } else { Space::new().into() };
+    let out: Element<'a, Message> = if leads && !m.me { button(ui::glyph(Glyph::Close, look::muted(), 16.0)).padding(8).on_press(fm(F::Sure(Some(Sure::RemoveMember(g.chat.clone(), m.person.clone()))))).style(theme::ghost).into() } else { Space::new().into() };
     let open = app.friends.friend(&m.person).map(|x| fm(F::Show(View::Person(x.person.clone()))));
-    person_row(look::face(&m.name, m.colour, 40.0, if m.me { Mark::None } else { Mark::Online(m.online) }), &m.name, Some((tags.join(" · "), p().muted)), out, open, false)
+    person_row(look::face(&m.name, m.colour, 40.0, if m.me { Mark::None } else { Mark::Online(m.online) }), &m.name, Some((tags.join(" · "), look::muted())), out, open, false)
 }
 
 // --- menus and questions ---------------------------------------------------------------------------------

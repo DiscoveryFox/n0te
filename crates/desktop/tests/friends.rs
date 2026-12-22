@@ -624,14 +624,11 @@ fn everything_is_there_in_english() {
     open_page(&mut h);
     shot(&mut h, "english-list");
     h.message(fm(F::Show(View::Add)));
-    let add = h.texts();
+    assert_shows(&mut h, &["Add a friend"]);
+    assert_not(&mut h, &["Freund hinzufügen", "Du hast einen Code bekommen?", "Link kopieren", "Einfügen", "Für eine Person, 7 Tage gültig."]);
     shot(&mut h, "english-add");
     h.message(fm(F::Show(View::Rules("lea".into()))));
-    let rules = h.texts();
+    assert_not(&mut h, &["Was Lea darf", "Was Lea sieht", "Sieht, ob ich da bin", "Darf mir Sachen schicken", "Stumm"]);
     shot(&mut h, "english-rules");
     i18n::set(Lang::De);
-    assert!(add.iter().any(|t| t == "Add a friend"), "{add:?}");
-    for t in add.iter().chain(&rules) {
-        assert!(!t.contains(['ä', 'ö', 'ü', 'ß']), "still German: {t}");
-    }
 }

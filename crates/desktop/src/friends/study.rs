@@ -190,7 +190,7 @@ fn tasks<'a>(app: &'a App, chat: &str, s: &'a Study) -> Element<'a, Message> {
         if t.done {
             r = r.push(ui::glyph(Glyph::Check, look::green(), 15.0));
         }
-        r = r.push(text(format!("{}{who}", look::cut(&t.text, 44))).size(look::sz(13.5)).color(if t.done { p().muted } else { p().text }));
+        r = r.push(text(format!("{}{who}", look::cut(&t.text, 44))).size(look::sz(13.5)).color(if t.done { look::muted() } else { p().text }));
         let (c, i) = (chat.to_string(), t.id.clone());
         let chip = container(r).padding([8, 13]).style(|_: &Theme| container::Style { background: Some(p().surface_2.into()), border: Border { radius: theme::s().button.min(17.0).into(), ..Default::default() }, ..Default::default() });
         chips.push(crate::widgets::anchored(chip, move |at| sm(Msg::TaskMenu(c.clone(), i.clone(), at))).into());
