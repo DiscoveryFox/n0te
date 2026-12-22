@@ -826,7 +826,7 @@ class LibraryActivity : ComponentActivity() {
                     ViewBtn(Glyph.GRID, !asList) { asList = false; Settings.set("lib_view", "grid") }
                     ViewBtn(Glyph.LIST, asList) { asList = true; Settings.set("lib_view", "list") }
                     Spacer(Modifier.width(6.dp))
-                    Btn(if (picked != null) Ui.word("done", "Fertig") else "Auswählen", BtnKind.QUIET) { picked = if (picked != null) null else emptySet(); menuFor = null }
+                    Btn(if (picked != null) Ui.word("done", "Fertig") else Ui.word("select", "Auswählen"), BtnKind.QUIET) { picked = if (picked != null) null else emptySet(); menuFor = null }
                 }
             }
             when {
