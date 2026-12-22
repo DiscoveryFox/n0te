@@ -313,9 +313,17 @@ impl Default for Settings {
     }
 }
 
+/// The unit tests of this crate never touch the person's own n0te (its folders, its n0te-sync).
+#[cfg(test)]
+pub(crate) fn keep_apart() {
+    n0te_platform::paths::keep_apart(&std::env::temp_dir().join(format!("n0te-unit-tests-{}", std::process::id())));
+}
+
 /// The settings file: `$XDG_CONFIG_HOME/n0te/laptop.conf`; Windows
 /// `%APPDATA%\n0te\config\laptop.conf`.
 pub fn path() -> PathBuf {
+    #[cfg(test)]
+    keep_apart();
     n0te_platform::paths::config_dir().join("laptop.conf")
 }
 
