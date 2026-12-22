@@ -38,6 +38,9 @@ pub struct World {
     /// Which devices can reach each other directly.
     pub links: BTreeSet<(usize, usize)>,
     pub relays: Vec<Relay>,
+    /// Whether there is a Drive where the senders put big things, and what lies in it.
+    pub drive: bool,
+    pub files: Vec<Vec<u8>>,
     /// Percent of direct sends that vanish.
     pub drop: u64,
     pub rng: SeededRandom,
@@ -86,12 +89,34 @@ impl Way for RelayWay {
     }
 }
 
+struct DriveWay;
+impl Way for DriveWay {
+    fn id(&self) -> String {
+        "drive".into()
+    }
+    fn kind(&self) -> WayKind {
+        WayKind::Drive
+    }
+    fn limit(&self) -> usize {
+        n0te_friends::parcel::MAX_PARCEL
+    }
+    fn least(&self) -> usize {
+        50_000
+    }
+    fn delay(&self) -> Millis {
+        20_000
+    }
+    fn reaches(&self, _: &Target) -> bool {
+        true
+    }
+}
+
 impl World {
     pub fn new(name: &str) -> World {
         let root = std::env::temp_dir().join(format!("n0te-friends-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
-        World { now: START, devs: vec![], links: BTreeSet::new(), relays: vec![], drop: 0, rng: SeededRandom::new(77), root, count: 0, seen: vec![] }
+        World { now: START, devs: vec![], links: BTreeSet::new(), relays: vec![], drive: false, files: vec![], drop: 0, rng: SeededRandom::new(77), root, count: 0, seen: vec![] }
     }
 
     pub fn dir(&mut self) -> (PathBuf, Endpoint, Box<SeededRandom>) {
@@ -158,9 +183,19 @@ impl World {
             let relays: Vec<RelayWay> = (0..self.relays.len()).filter(|r| self.relays[*r].up).map(RelayWay).collect();
             let mut ways: Vec<&dyn Way> = vec![&direct];
             ways.extend(relays.iter().map(|r| r as &dyn Way));
+            if self.drive {
+                ways.push(&DriveWay);
+            }
             let t = self.time(d);
             for x in self.devs[d].f.pump(t, &ways) {
                 self.seen.extend(x.wires.iter().cloned());
+                if x.way == "drive" {
+                    let w = x.wires.into_iter().next().unwrap();
+                    let (hash, size) = (n0te_friends::parcel::parcel_hash(&w), w.len() as u32);
+                    self.files.push(w);
+                    self.devs[d].f.placed(x.ticket, &format!("{}", self.files.len() - 1), hash, size, t).unwrap();
+                    continue;
+                }
                 let how = if x.way == "direct" {
                     let to: Vec<usize> = (0..self.devs.len()).filter(|o| self.linked(d, *o) && x.to.endpoints.contains(&self.devs[*o].endpoint)).collect();
                     let o = to[self.rng.below(to.len() as u64) as usize];
@@ -184,6 +219,14 @@ impl World {
                     Outcome::Stored
                 };
                 self.devs[d].f.sent(x.ticket, how, t).unwrap();
+            }
+            for e in self.devs[d].f.events() {
+                if let Event::Lies { place, hash, size, .. } = &e {
+                    let w = self.files[place.parse::<usize>().unwrap()].clone();
+                    assert!(n0te_friends::parcel::parcel_hash(&w) == *hash && w.len() == *size as usize);
+                    self.devs[d].f.receive(&w, None, t).unwrap();
+                }
+                self.devs[d].events.push(e);
             }
             let e = self.devs[d].f.events();
             self.devs[d].events.extend(e);

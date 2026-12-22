@@ -19,8 +19,9 @@
 //!
 //! * **Outsiders and relays** see random blocks of a few sizes, when they come and go, the internet
 //!   address that brings or fetches them, and mailbox addresses that change weekly. Not who
-//!   writes, not to whom, not what. But one relay sees which mailboxes a connection asks for, so
-//!   it can tell that these belong to one person. They can drop, delay, repeat and reorder; the
+//!   writes, not to whom, not what. But a relay sees which mailboxes a connection asks for, so it
+//!   can tell that these belong to one person (n0te-friends-net spreads them over the relays: each
+//!   sees a part). They can drop, delay, repeat and reorder; the
 //!   outbox repeats until the receipt comes, and repeated things change nothing.
 //! * **Carriers** (mutual friends) can't open what they carry, and the parcel names no sender. But
 //!   they know which friend handed it to them and to which friend they give it, and with one hop
@@ -58,7 +59,7 @@ pub use codec::clean;
 pub use contact::Code;
 pub use content::{FileKind, FileOffer, Part, Place, Stroke};
 pub use crypto::{OsRandom, Random};
-pub use friends::{ChatRow, Event, Friends, GroupInfo, Mailbox, NewDevice, PendingInfo, Rules, Settings, Signal};
+pub use friends::{ChatRow, Event, Friends, GroupInfo, Mailbox, NewDevice, PendingInfo, Received, Rules, Settings, Signal};
 pub use outbox::{Dispatch, Outcome, State, Target, Way, WayKind};
 pub use person::{Card, Device, DeviceId, Endpoint, PersonId};
 

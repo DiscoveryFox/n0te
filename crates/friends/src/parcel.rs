@@ -185,7 +185,7 @@ pub(crate) fn outer(bytes: &[u8]) -> Result<Outer> {
 }
 
 /// The name a parcel's pieces share, and what a holder calls it.
-pub(crate) fn parcel_hash(bytes: &[u8]) -> [u8; 16] {
+pub fn parcel_hash(bytes: &[u8]) -> [u8; 16] {
     hash("n0te friends parcel id v1", &[bytes])[..16].try_into().expect("16 bytes")
 }
 
@@ -237,8 +237,9 @@ const MAX_SETS: usize = 64;
 const MAX_SET_BYTES: usize = 16 << 20;
 
 impl Pieces {
-    /// Adds a piece; the whole parcel once the last one is there.
-    pub(crate) fn add(&mut self, bytes: &[u8], secret: &Secret, now: Millis) -> Result<Option<Vec<u8>>> {
+    /// Adds a piece; the name its parcel's pieces share, and the whole parcel once the last one is
+    /// there.
+    pub(crate) fn add(&mut self, bytes: &[u8], secret: &Secret, now: Millis) -> Result<([u8; 16], Option<Vec<u8>>)> {
         let nonce: [u8; NONCE] = bytes.get(34..34 + NONCE).ok_or(Error::Unreadable)?.try_into().expect("24 bytes");
         let plain = unlock(&piece_key(secret), &nonce, &bytes[..34], &bytes[34 + NONCE..])?;
         let mut p = &plain[..];
@@ -263,10 +264,10 @@ impl Pieces {
         }
         set.parts[i] = Some(data.to_vec());
         if set.parts.iter().any(Option::is_none) {
-            return Ok(None);
+            return Ok((id, None));
         }
         let whole: Vec<u8> = self.sets.remove(&id).expect("there").parts.into_iter().flatten().flatten().collect();
-        if parcel_hash(&whole) == id { Ok(Some(whole)) } else { Err(Error::Forged) }
+        if parcel_hash(&whole) == id { Ok((id, Some(whole))) } else { Err(Error::Forged) }
     }
 }
 
@@ -350,9 +351,9 @@ mod tests {
         *lie.last_mut().unwrap() ^= 1;
         assert!(bag.add(&lie, &w.secret, 0).is_err());
         for x in pieces[1..].iter().rev().chain(&pieces[1..]) {
-            assert!(bag.add(x, &w.secret, 0).unwrap().is_none());
+            assert!(bag.add(x, &w.secret, 0).unwrap().1.is_none());
         }
-        assert_eq!(bag.add(&pieces[0], &w.secret, 0).unwrap().unwrap(), p);
+        assert_eq!(bag.add(&pieces[0], &w.secret, 0).unwrap().1.unwrap(), p);
         assert!(bag.sets.is_empty());
         for n in 0..200 {
             let _ = bag.add(&pieces[0][..n], &w.secret, 0);
