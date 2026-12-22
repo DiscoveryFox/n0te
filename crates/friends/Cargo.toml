@@ -11,7 +11,6 @@ loro.workspace = true
 thiserror.workspace = true
 blake3.workspace = true
 serde = { version = "1", features = ["derive"] }
-postcard = { version = "1", default-features = false, features = ["alloc"] }
 rand = "0.9"
 data-encoding = "2"
 # Sealing: the cloud vault's cipher; "stream" is the STREAM construction for files.

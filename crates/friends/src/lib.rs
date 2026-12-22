@@ -10,7 +10,7 @@
 //! * [`parcel`]: what travels. Sealed to devices, signed inside, no sender outside.
 //! * [`chat`], [`content`]: conversations and what a message holds. [`files`]: files on demand.
 //! * [`group`]: groups up to eight.
-//! * [`outbox`]: on its way, by which way, and the four honest states.
+//! * [`outbox`]: on its way, by which way, and the five honest states.
 //! * [`friends`]: [`Friends`], which puts it together.
 //!
 //! The cryptography is listed, with reasons, in [`crypto`].
@@ -19,23 +19,49 @@
 //!
 //! * **Outsiders and relays** see random blocks of a few sizes, when they come and go, the internet
 //!   address that brings or fetches them, and mailbox addresses that change weekly. Not who
-//!   writes, not to whom, not what. But a relay sees which mailboxes a connection asks for, so it
-//!   can tell that these belong to one person (n0te-friends-net spreads them over the relays: each
-//!   sees a part). They can drop, delay, repeat and reorder; the
-//!   outbox repeats until the receipt comes, and repeated things change nothing.
+//!   writes, not to whom, not what. But a relay sees which mailboxes a connection asks for, and
+//!   those of the weeks before too: so it can tell that they belong to one person, and follow that
+//!   person from week to week (n0te-friends-net spreads them over the relays: each sees a part).
+//!   They can drop, delay, repeat and reorder. The outbox goes on until the receipt comes, and
+//!   what is repeated changes nothing: lists, group lists, goodbyes and marks carry numbers, and
+//!   an old one never counts again, also after a restart.
 //! * **Carriers** (mutual friends) can't open what they carry, and the parcel names no sender. But
 //!   they know which friend handed it to them and to which friend they give it, and with one hop
-//!   that friend *is* the sender. Offering a parcel also tells whether the two know each other.
+//!   that friend *is* the sender. They also see that week's address of that friendship. Offering a
+//!   parcel tells whether the two know each other.
 //! * **A friend** can keep or show around what they were sent, claim not to have got it, and fill
-//!   their quota. They can't write in another person's name, change or delete others' messages,
-//!   learn of other friends, or reach anyone once blocked. They can give two members of a group
-//!   different texts under the same number.
+//!   their own room (32 MiB in a group, 128 MiB alone) and hour. They see the names and iroh ids of
+//!   all one's devices, which are on the card. They can't write in another person's name, change or
+//!   delete others' messages, or use up what others may send. Once blocked they are neither heard
+//!   nor read, in common groups neither; but in those the other members still pass on to them what
+//!   is written there, and they see that one is still in it. In a group everybody learns who else
+//!   is in it. They can give two members different texts under the same number: then each of the
+//!   two keeps the one that came first. And they can say goodbye to some only: who does stays on
+//!   the list, marked, until the founder's next one ([`GroupInfo::leaving`]).
+//! * **The founder of a group** says who is in it, and which devices they have. For members who
+//!   are friends of each other their own word counts, for the others the founder's.
 //! * **A lost device** holds the person key and the friendships' secrets until it is removed. After
-//!   that friends seal nothing to it and accept nothing from it, and it can't sign itself back.
-//!   Whoever holds it can still compute mailbox addresses of friendships that existed then, and
-//!   if they remove the *other* devices first, friends who hear that first believe it.
+//!   that friends seal nothing to it and accept nothing from it, and nothing puts it back: not its
+//!   own signature, not an own device that hadn't heard, not a list or a vault from before. But
+//!   each friend has to hear of it first. Until then it reads and writes as its owner.
+//!
+//!   If whoever holds it removes the *other* devices first, friends who hear only that believe it.
+//!   As soon as they hear both sides, they believe neither: "in doubt nobody"
+//!   ([`Event::InDoubt`]). A device that was taken off can object like that for
+//!   [`person::OBJECT_DAYS`] days, no longer: else every device ever sold could do it. Comparing
+//!   the four words again settles it for good. The price: within those two weeks a thief can keep
+//!   friends from hearing the owner until they compare words.
+//! * **The vault** is as good as a device. Who can open it can come back as its owner, until a
+//!   device is taken off the list (that ends all vaults from before) and friends hear of it.
 //! * There is no forward secrecy per message: who gets a device's keys *and* recorded parcels can
 //!   open those sealed to that device.
+//!
+//! # Formats
+//!
+//! Every struct is written with its length ([`codec`]), so letters and files may get new fields at
+//! the end: a later n0te gives missing ones their default, today's skips what it doesn't know. A
+//! file says which version is needed to read it; one from a too new n0te is left alone and said
+//! ([`Error::Newer`]).
 
 pub mod chat;
 mod codec;
@@ -99,6 +125,9 @@ pub enum Error {
     Blocked,
     #[error("unbekannt")]
     Unknown,
+    /// Another message has that number already.
+    #[error("die Nummer gibt es schon")]
+    Twice,
     #[error("die Datei hat sich geändert")]
     Changed,
     #[error("der Freunde-Schlüssel dieses Geräts ist beschädigt")]

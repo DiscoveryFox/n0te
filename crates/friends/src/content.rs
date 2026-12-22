@@ -4,7 +4,7 @@
 use n0te_core::ink::{self, Brush, InkPoint};
 use serde::{Deserialize, Serialize};
 
-use crate::codec::{clean, dec, enc};
+use crate::codec::{clean, clean_name, dec, enc};
 use crate::{Error, Result};
 
 pub const MAX_TEXT: usize = 20_000;
@@ -12,6 +12,8 @@ pub const MAX_TEXT: usize = 20_000;
 pub const MAX_MESSAGE: usize = 180 << 10;
 const MAX_PARTS: usize = 32;
 const MAX_PICTURE: usize = 64 << 10;
+/// In pixels: a tiny file can claim to be a picture that fills all memory.
+const MAX_SIDE: u32 = 4096;
 
 /// A stroke as pages have it; `points` in core's ink encoding.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -136,6 +138,41 @@ pub enum Part {
     Unknown { kind: u16, data: Vec<u8> },
 }
 
+/// The size a PNG or JPEG claims to have; anything else isn't a picture here.
+fn picture_size(b: &[u8]) -> Option<(u32, u32)> {
+    let be = |b: &[u8]| b.iter().fold(0u32, |n, x| n << 8 | u32::from(*x));
+    if b.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Some((be(b.get(16..20)?), be(b.get(20..24)?)));
+    }
+    if !b.starts_with(&[0xFF, 0xD8]) {
+        return None;
+    }
+    let mut at = 2;
+    loop {
+        let (mark, len) = (*b.get(at + 1)?, be(b.get(at + 2..at + 4)?) as usize);
+        if b[at] != 0xFF || len < 2 {
+            return None;
+        }
+        // The frame's head, not the tables between.
+        if matches!(mark, 0xC0..=0xCF) && !matches!(mark, 0xC4 | 0xC8 | 0xCC) {
+            return Some((be(b.get(at + 7..at + 9)?), be(b.get(at + 5..at + 7)?)));
+        }
+        at += 2 + len;
+    }
+}
+
+/// An invite link, not something else that opens when it is tapped.
+fn is_link(s: &str) -> bool {
+    (s.starts_with("n0te://") || s.starts_with("https://")) && s.len() <= 8 << 10 && s.bytes().all(|b| b.is_ascii_graphic())
+}
+
+#[derive(Serialize, Deserialize)]
+struct Shared {
+    link: String,
+    title: String,
+    write: bool,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Tagged {
     kind: u16,
@@ -151,7 +188,7 @@ fn pack(part: &Part) -> Tagged {
         Part::Pen(j) => (5, enc(j)),
         Part::Bar(j) => (6, enc(j)),
         Part::Design(j) => (7, enc(j)),
-        Part::Share { link, title, write } => (8, enc(&(link, title, write))),
+        Part::Share { link, title, write } => (8, enc(&Shared { link: link.clone(), title: title.clone(), write: *write })),
         Part::Unknown { kind, data } => (*kind, data.clone()),
     };
     Tagged { kind, data }
@@ -165,9 +202,12 @@ fn unpack(t: Tagged) -> Part {
             2 => Part::Ink(dec(d)?),
             3 => {
                 let mut p: Place = dec(d)?;
-                p.title = clean(&p.title, 200);
-                p.label = clean(&p.label, 100);
-                p.at = p.at.filter(|a| a.iter().all(|v| v.is_finite()));
+                p.title = clean_name(&p.title, 200);
+                p.label = clean_name(&p.label, 100);
+                p.at = p.at.filter(|a| a.iter().all(|v| v.is_finite() && v.abs() < 1e7));
+                if !picture_size(&p.picture).is_some_and(|(w, h)| (1..=MAX_SIDE).contains(&w) && (1..=MAX_SIDE).contains(&h)) {
+                    p.picture.clear();
+                }
                 Part::Place(p)
             }
             4 => {
@@ -179,8 +219,8 @@ fn unpack(t: Tagged) -> Part {
             6 => Part::Bar(dec(d)?),
             7 => Part::Design(dec(d)?),
             8 => {
-                let (link, title, write): (String, String, bool) = dec(d)?;
-                Part::Share { link, title: clean(&title, 200), write }
+                let s: Shared = dec(d)?;
+                Part::Share { link: s.link, title: clean_name(&s.title, 200), write: s.write }
             }
             _ => return Err(Error::Newer),
         };
@@ -195,7 +235,9 @@ fn check(p: &Part) -> Result<()> {
         Part::Text(t) => t.chars().count() <= MAX_TEXT,
         Part::Ink(s) => s.iter().all(Stroke::check),
         Part::Place(p) => p.picture.len() <= MAX_PICTURE && p.notebook.len() <= 64 && p.sheet.len() <= 64,
-        Part::Share { link, .. } => link.len() <= 8 << 10,
+        Part::Share { link, .. } => is_link(link),
+        // (Core reads and checks these; here only that nothing unseen is in them.)
+        Part::Pen(j) | Part::Bar(j) | Part::Design(j) => !j.chars().any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t')),
         _ => true,
     };
     if ok { Ok(()) } else { Err(Error::TooBig) }
@@ -231,7 +273,7 @@ mod tests {
         let parts = vec![
             Part::Text("Kommst du bei Aufgabe 3 weiter?".into()),
             Part::Ink(vec![Stroke::new(&Brush::default(), &wave(20))]),
-            Part::Place(Place { notebook: "nb".into(), sheet: "s4".into(), at: Some([10.0, 20.0]), title: "Analysis".into(), label: "Seite 4".into(), picture: vec![1, 2] }),
+            Part::Place(Place { notebook: "nb".into(), sheet: "s4".into(), at: Some([10.0, 20.0]), title: "Analysis".into(), label: "Seite 4".into(), picture: png(300, 200) }),
             Part::Pen("{}".into()),
             Part::Share { link: "n0te://invite/x".into(), title: "Analysis".into(), write: true },
             Part::Unknown { kind: 900, data: vec![1, 2, 3] },
@@ -239,6 +281,38 @@ mod tests {
         assert_eq!(unpack_all(&pack_all(&parts).unwrap()), parts);
         assert!(matches!(pack_all(&[]), Err(Error::Empty)));
         assert!(pack_all(&[Part::Text("x".repeat(MAX_TEXT + 1))]).is_err());
+    }
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let mut b = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        b.extend(w.to_be_bytes());
+        b.extend(h.to_be_bytes());
+        b.extend([8, 6, 0, 0, 0, 1, 2, 3, 4]);
+        b
+    }
+
+    #[test]
+    fn what_someone_sends_is_cleaned_once_for_everyone() {
+        let back = |p: &Part| unpack(pack(p));
+        let place = |picture: Vec<u8>| Part::Place(Place { title: "a\u{202E}b\n c".into(), at: Some([f32::MAX, 1.0]), picture, ..Place::default() });
+        let jpeg = |w: u16, h: u16| {
+            let mut b = vec![0xFF, 0xD8, 0xFF, 0xE0, 0, 4, 1, 2, 0xFF, 0xC4, 0, 3, 9, 0xFF, 0xC2, 0, 11, 8];
+            b.extend(h.to_be_bytes());
+            b.extend(w.to_be_bytes());
+            b.extend([1, 0, 0x11, 0]);
+            b
+        };
+        for (picture, ok) in [(png(4096, 1), true), (png(60_000, 60_000), false), (png(0, 5), false), (jpeg(640, 480), true), (jpeg(640, 65_000), false), (vec![0xFF, 0xD8], false), (b"GIF89a".to_vec(), false)] {
+            let Part::Place(p) = back(&place(picture.clone())) else { panic!() };
+            assert_eq!((p.title.as_str(), p.at, p.picture == picture), ("ab c", None, ok));
+        }
+        for n in 0..30 {
+            picture_size(&jpeg(640, 480)[..n.min(22)]);
+        }
+        let share = |link: &str| matches!(back(&Part::Share { link: link.into(), title: "x".into(), write: false }), Part::Share { .. });
+        assert!(share("n0te://invite/x") && share("https://example.org/#abc"));
+        assert!(!share("file:///etc/passwd") && !share("https://a b") && !share("javascript:1") && !share("n0te://a\u{202E}"));
+        assert!(matches!(back(&Part::Pen("{\u{0}}".into())), Part::Unknown { kind: 5, .. }));
     }
 
     #[test]
