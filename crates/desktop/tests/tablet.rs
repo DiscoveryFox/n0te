@@ -2750,6 +2750,16 @@ fn always_one_bar_gives_one_row_where_two_were() {
     h.events(&[]);
     h.click(end);
     assert_eq!(h.app.chrome.menu.map(|(m, _)| m), Some(editor::Menu::Share), "share slid into reach");
+    // For left-handed people it is mirrored and begins at the right, with "Zurück" in sight.
+    let mut h = opened("bar-one-row-left");
+    h.app.settings.left_handed = true;
+    h.message(Message::Bar(B::Pick(Some("back".into()))));
+    h.message(Message::Bar(B::Rows(Rows::One)));
+    h.size = Size::new(1000.0, 800.0);
+    h.events(&[]);
+    h.events(&[]);
+    let back = h.bounds_of(editor::id("back")).unwrap();
+    assert!(back.x > 900.0, "at the right end: {back:?}");
 }
 
 /// The iPad's keyboard is up while the drawer is searched, and its corners take a little: the
@@ -2782,6 +2792,12 @@ fn the_bar_editor_keeps_clear_of_the_keyboard() {
     let ids: Vec<&str> = bar_now(&h).buttons.iter().map(|b| b.kind.as_str()).collect();
     let at = ids.iter().position(|k| *k == "timer").expect("in the bar");
     assert_eq!(ids[at + 1], "redo", "where the finger let go: {ids:?}");
+    // The cross empties the search again.
+    h.events(&[]);
+    click_on(&mut h, ed("clear"));
+    assert!(h.app.bar_edit.query.is_empty());
+    h.events(&[]);
+    assert!(h.bounds_of(ed("clear")).is_none());
 }
 
 #[test]

@@ -1597,7 +1597,7 @@ fn device_panel(app: &App) -> Element<'_, Message> {
             let here = app.together.mine.as_ref().map(|p| p.title.clone());
             let there = app.together.nows.get(&id).and_then(|n| n.place.clone()).filter(|_| d.online);
             if let Some(t) = here {
-                col = col.push(ui::btn(&trf("„{}“ dort öffnen", &[&crate::library::fit(&t, 22)]), BtnKind::Secondary).on_press_maybe(d.online.then(|| crate::together::open_there_msg(&id))));
+                col = col.push(ui::btn(&trf("Dort öffnen: {}", &[&crate::library::fit(&t, 22)]), BtnKind::Secondary).on_press_maybe(d.online.then(|| crate::together::open_there_msg(&id))));
             }
             if let Some(p) = there {
                 col = col.push(ui::btn(&trf("Hier weitermachen: {}", &[&crate::library::fit(&n0te_core::together::place_line(Some(&p), map::en()), 26)]), BtnKind::Secondary).on_press(Message::Together(crate::together::Msg::OpenHere(p))));

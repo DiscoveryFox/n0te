@@ -374,8 +374,9 @@ fn strip<'a>(app: &'a App, s: &'a Split, pick: Picked, place: Place, k: f32) -> 
         }
         let line = Row::with_children(items).spacing(sk.gap).align_y(Alignment::Center);
         if slides {
-            // (A thin scroll bar along its foot for the mouse; fingers and touchpads slide it.)
-            scrollable(container(line).padding([sk.pad.1, sk.pad.0]).style(sk.frame(false, floating))).direction(scrollable::Direction::Horizontal(scroll())).style(theme::scroll_dark).into()
+            // (A thin scroll bar along its foot for the mouse; fingers and touchpads slide it.
+            // Mirrored it begins at the right: "Zurück" is in sight first.)
+            scrollable(container(line).padding([sk.pad.1, sk.pad.0]).style(sk.frame(false, floating))).direction(scrollable::Direction::Horizontal(scroll())).anchor_x(if mirrored { scrollable::Anchor::End } else { scrollable::Anchor::Start }).style(theme::scroll_dark).into()
         } else {
             container(line.wrap().vertical_spacing(4)).padding([sk.pad.1, sk.pad.0]).style(sk.frame(false, floating)).into()
         }

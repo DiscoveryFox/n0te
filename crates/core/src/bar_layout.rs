@@ -116,7 +116,7 @@ fn len(d: &BarDef, b: &Button, up: bool, english: bool) -> f32 {
 
 /// The layout of `d` in the window; `skip`: a button being dragged (not in its place); `gap`: the
 /// one open for it (row, place as the bar counts).
-pub fn layout(d: &BarDef, v: &View, skip: Option<&str>, gap: Option<(usize, usize)>) -> Geo {
+pub fn layout<'a>(d: &'a BarDef, v: &View, skip: Option<&str>, gap: Option<(usize, usize)>) -> Geo {
     let (w, h) = (v.w.max(320.0), v.h.max(320.0));
     let place = if v.left_handed { d.place.mirrored() } else { d.place };
     let up = place.upright();
@@ -148,21 +148,33 @@ pub fn layout(d: &BarDef, v: &View, skip: Option<&str>, gap: Option<(usize, usiz
         // A phone, a narrow window beside another: rather more lines than buttons too small to
         // hit. (Room for the gap is kept, so nothing flows over while something is dragged.)
         let most = avail / LEAST - 2.0 * GRIP - SPOT;
-        let mut more: Vec<(usize, Vec<&Button>)> = Vec::new();
-        for (i, r) in &lines {
-            let mut at = 0.0;
-            more.push((*i, Vec::new()));
+        let broken = |r: &[&'a Button], most: f32| -> Vec<Vec<&'a Button>> {
+            let (mut out, mut at): (Vec<Vec<&Button>>, f32) = (vec![Vec::new()], 0.0);
             for b in r {
                 let l = len(d, b, up, v.english) + GAP;
                 if at > 0.0 && at + l > most && b.kind != "divider" {
-                    more.push((*i, Vec::new()));
+                    out.push(Vec::new());
                     at = 0.0;
                 }
                 at += l;
-                if let Some(line) = more.last_mut() {
-                    line.1.push(b);
+                if let Some(line) = out.last_mut() {
+                    line.push(b);
                 }
             }
+            out
+        };
+        let mut more: Vec<(usize, Vec<&Button>)> = Vec::new();
+        for (i, r) in &lines {
+            // (About equally long: no single button is left over for a line of its own.)
+            let (mut best, mut m) = (broken(r, most), most - 8.0);
+            while m > most * 0.4 {
+                let b = broken(r, m);
+                if b.len() > best.len() {
+                    break;
+                }
+                (best, m) = (b, m - 8.0);
+            }
+            more.extend(best.into_iter().map(|l| (*i, l)));
         }
         if depth_of(more.len(), LEAST) + if up { 280.0 } else { HEAD + 150.0 } <= if up { w } else { h } {
             (k, lines) = (LEAST, more);
@@ -465,12 +477,14 @@ mod tests {
                 let d = BarDef { rows, ..BarDef::writing() };
                 let g = layout(&d, &v, None, None);
                 assert!(g.k >= LEAST && g.rows.len() > n && g.lines.len() == g.rows.len() && g.lines.last().unwrap().0 == n - 1, "{} lines at {}", g.rows.len(), g.k);
+                // No line is a leftover of one or two buttons.
+                assert!(g.rows.iter().all(|r| r.len() > 2), "{:?}", g.rows.iter().map(Vec::len).collect::<Vec<_>>());
                 assert!(g.frames.iter().all(|f| f.x >= 0.0 && f.right() <= 400.0) && g.frames.last().unwrap().bottom() < g.drawer.y, "{:?} {:?}", g.frames, g.drawer);
                 let all: Vec<String> = (0..n).flat_map(|i| g.ids(i)).collect();
                 let kept: Vec<String> = d.buttons.iter().filter(|b| g.button(&b.id).is_some()).map(|b| b.id.clone()).collect();
                 assert_eq!({ let mut a = all.clone(); a.sort(); a }, { let mut k = kept.clone(); k.sort(); k });
                 // Between two buttons of the second line, as it stands while something is dragged
-                // (a button taken out of the first line lets the others move up).
+                // (a button taken out lets the others of its line move).
                 for what in [Dragged::New(bars::fresh("timer", None, on::ANDROID, false)), Dragged::Button("undo".into())] {
                     let mut d = d.clone();
                     let skip = if let Dragged::Button(id) = &what { Some(id.as_str()) } else { None };

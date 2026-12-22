@@ -882,12 +882,24 @@ fn drawer<'a>(app: &'a App, area: Area) -> Element<'a, Message> {
             tabs = tabs.push(tab(t.name(en()), st.tab == Some(t), Some(t)));
         }
     }
-    let search = text_input(tr("Suchen"), &st.query).on_input(|q| msg(Msg::Query(q))).padding(Padding { top: 11.0, bottom: 11.0, left: 42.0, right: 14.0 }).size(14).width(if wide { 250.0 } else { 170.0 }).style(|t: &Theme, s| { let f = theme::field(t, s); text_input::Style { border: Border { radius: theme::s().button.min(21.0).into(), ..f.border }, ..f } });
-    let mut top = row![].spacing(14).align_y(Alignment::Center);
-    if r.width > 800.0 {
-        top = top.push(theme::heading(tr("knöpfe"), 28.0));
+    // (As narrow as a phone, or beside a bar at the side: the tabs get a line of their own.)
+    let narrow = r.width < 520.0 && r.height >= 240.0;
+    let search = text_input(tr("Suchen"), &st.query).on_input(|q| msg(Msg::Query(q))).padding(Padding { top: 11.0, bottom: 11.0, left: 42.0, right: if st.query.is_empty() { 14.0 } else { 40.0 } }).size(14).width(if narrow { Length::Fill } else { (if wide { 250.0 } else { 170.0 }).into() }).style(|t: &Theme, s| { let f = theme::field(t, s); text_input::Style { border: Border { radius: theme::s().button.min(21.0).into(), ..f.border }, ..f } });
+    let mut search = iced::widget::stack![search, container(ui::glyph(Glyph::Search, p().muted, 16.0)).padding(Padding { left: 16.0, ..Padding::ZERO }).center_y(Length::Fill)];
+    if !st.query.is_empty() {
+        let clear = button(ui::glyph(Glyph::Close, p().muted, 14.0)).padding(9).on_press(msg(Msg::Query(String::new()))).style(theme::ghost);
+        search = search.push(container(container(clear).id(id("clear"))).padding(Padding { right: 5.0, ..Padding::ZERO }).align_right(Length::Fill).center_y(Length::Fill));
     }
-    let top = top.push(scrollable(tabs).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::hidden())).width(Length::Fill)).push(iced::widget::stack![search, container(ui::glyph(Glyph::Search, p().muted, 16.0)).padding(Padding { left: 16.0, ..Padding::ZERO }).center_y(Length::Fill)]);
+    let tabs = scrollable(tabs).direction(scrollable::Direction::Horizontal(scrollable::Scrollbar::hidden())).width(Length::Fill);
+    let top: Element<'a, Message> = if narrow {
+        column![search, tabs].spacing(10).into()
+    } else {
+        let mut top = row![].spacing(14).align_y(Alignment::Center);
+        if r.width > 800.0 {
+            top = top.push(theme::heading(tr("knöpfe"), 28.0));
+        }
+        top.push(tabs).push(search).into()
+    };
     let tiles = bars::tiles(st.tab, &st.query, map::platform());
     // Fach and Ablauf stand beside the tiles; in a narrow drawer among them.
     let q = st.query.trim().to_lowercase();
@@ -896,7 +908,7 @@ fn drawer<'a>(app: &'a App, area: Area) -> Element<'a, Message> {
     let cols = (((r.width - 48.0 - side) / 118.0) as usize).clamp(2, 12);
     let all: Vec<Tile> = if wide { tiles } else { specials.iter().cloned().chain(tiles).collect() };
     let lines = all.len().div_ceil(cols);
-    let scrolls = lines as f32 * 100.0 > r.height - 86.0;
+    let scrolls = lines as f32 * 100.0 > r.height - if narrow { 134.0 } else { 86.0 };
     let mut grid = Column::new().spacing(10);
     for chunk in all.chunks(cols) {
         let mut line = Row::new().spacing(10);
@@ -974,7 +986,7 @@ fn more_menu(app: &App) -> Element<'_, Message> {
         ui::seg(&[tr("Schieben"), tr("Umbrechen")], usize::from(!slides), |i| msg(Msg::Fit(if i == 0 { Fit::Scroll } else { Fit::Wrap })), Some(&|i| id(&format!("fit-{i}")))),
         ui::switch_item(None, tr("Eingeklappt"), d.folded, msg(Msg::Folded(!d.folded))),
         ui::switch_item(None, tr("Beim Schreiben weg"), d.hide_writing, msg(Msg::HideWriting(!d.hide_writing))),
-        ui::switch_item(None, tr("Auf allen Geräten gleich"), app.settings.bars_scope == "all", msg(Msg::Set(bars::SCOPE_KEY, if app.settings.bars_scope == "all" { "device" } else { "all" }.into()))),
+        ui::switch_item(None, tr("Überall gleich"), app.settings.bars_scope == "all", msg(Msg::Set(bars::SCOPE_KEY, if app.settings.bars_scope == "all" { "device" } else { "all" }.into()))),
         container(ui::item_more(Glyph::Toolbar, tr("Regeln und Gesten"), None, msg(Msg::Rules(true)))).id(id("rules")).into(),
         ui::divider(),
     ];

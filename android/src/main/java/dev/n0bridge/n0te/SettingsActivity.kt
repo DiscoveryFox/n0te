@@ -213,7 +213,7 @@ class SettingsActivity : ComponentActivity() {
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp),
         ) {
             GlyphIcon(glyph(icon), if (on) Ui.Red else Ui.Chalk.copy(alpha = 0.8f), 20.dp)
-            Text(Voice.cased(name).takeIf { Voice.mono } ?: name, color = if (on) Ui.Chalk else Ui.Chalk.copy(alpha = 0.8f), fontSize = 15.sp, fontFamily = Voice.titleFont,
+            Text(name, color = if (on) Ui.Chalk else Ui.Chalk.copy(alpha = 0.8f), fontSize = 15.sp, fontFamily = Voice.titleFont,
                 fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }

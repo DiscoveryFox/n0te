@@ -376,7 +376,7 @@ private fun MoreMenu(st: BarEdit, load: () -> Unit, share: () -> Unit) {
     MenuSwitch(null, "Eingeklappt", d.folded) { st.bar(barSet(folded = it)) }
     MenuSwitch(null, "Beim Schreiben weg", d.hideWriting) { st.bar(barSet(hide = it)) }
     var all by remember { mutableStateOf(Settings.barsScope == "all") }
-    MenuSwitch(null, "Auf allen Geräten gleich", all) { all = it; Together.setTopic("bars", it) }
+    MenuSwitch(null, "Überall gleich", all) { all = it; Together.setTopic("bars", it) }
     MenuSub(Glyph.TOOLBAR, "Regeln und Gesten") { st.pop = null; st.picked = null; st.rules = true }
     MenuLine()
     MenuIconRow(listOfNotNull(
@@ -533,9 +533,8 @@ private fun Drawer(st: BarEdit, r: FfiArea, v: FfiBarView, root: Array<LayoutCoo
     }
     val low = r.h < 220
     Column(Modifier.at(r).pointerInput(Unit) { detectTapGestures { } }.panel().padding(horizontal = 24.dp, vertical = if (low) 12.dp else 20.dp), verticalArrangement = Arrangement.spacedBy(if (low) 8.dp else 14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-            if (r.w > 800) Heading("knöpfe", 28.sp)
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+        val tabs: @Composable (Modifier) -> Unit = { m ->
+            Row(m.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 for ((key, name) in listOf<Pair<String?, String>>(null to "Alle", "pens" to "Stifte", "tools" to "Werkzeuge", "insert" to "Einfügen", "actions" to "Aktionen")) {
                     val on = st.tab == key
                     Box(Modifier.height(38.dp).clip(Rows.shape(19f)).background(if (on) Ui.Elevated else Color.Transparent).clickable { st.tab = key }.padding(horizontal = 14.dp), contentAlignment = Alignment.Center) {
@@ -543,7 +542,21 @@ private fun Drawer(st: BarEdit, r: FfiArea, v: FfiBarView, root: Array<LayoutCoo
                     }
                 }
             }
-            Field(st.query, "Suchen", modifier = Modifier.width(if (wide) 250.dp else 170.dp)) { st.query = it }
+        }
+        val search: @Composable (Modifier) -> Unit = { m ->
+            Box(m, contentAlignment = Alignment.CenterEnd) {
+                Field(st.query, "Suchen") { st.query = it }
+                if (st.query.isNotEmpty()) Box(Modifier.size(42.dp).background(Ui.Black, Rows.shape(12f)).clip(CircleShape).clickable(onClickLabel = "Suche leeren") { st.query = "" }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.CLOSE, Ui.Muted, 16.dp) }
+            }
+        }
+        // (As narrow as a phone, or beside a bar at the side: the tabs get a line of their own.)
+        if (r.w < 520 && r.h >= 240) {
+            search(Modifier.fillMaxWidth())
+            tabs(Modifier.fillMaxWidth())
+        } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+            if (r.w > 800) Heading("knöpfe", 28.sp)
+            tabs(Modifier.weight(1f))
+            search(Modifier.width(if (wide) 250.dp else 170.dp))
         }
         Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
             BoxWithConstraints(Modifier.weight(1f)) {

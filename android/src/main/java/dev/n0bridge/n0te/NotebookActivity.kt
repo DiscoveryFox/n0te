@@ -5764,7 +5764,8 @@ class NotebookActivity : ComponentActivity() {
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(sk.gap)) { content() }
                 flows -> androidx.compose.foundation.layout.FlowRow(m.then(hold).padding(horizontal = sk.padAlong, vertical = sk.padAcross),
                     horizontalArrangement = Arrangement.spacedBy(sk.gap, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(4.dp)) { content() }
-                else -> Row((if (slides) m.horizontalScroll(androidx.compose.foundation.rememberScrollState()) else m).then(hold).padding(horizontal = sk.padAlong, vertical = sk.padAcross),
+                // (Mirrored it begins at the right: "Zurück" is in sight first.)
+                else -> Row((if (slides) m.horizontalScroll(androidx.compose.runtime.key(Settings.leftHanded) { androidx.compose.foundation.rememberScrollState(if (Settings.leftHanded) Int.MAX_VALUE else 0) }) else m).then(hold).padding(horizontal = sk.padAlong, vertical = sk.padAcross),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(sk.gap)) { content() }
             }
         }
