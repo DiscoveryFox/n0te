@@ -230,11 +230,22 @@ pub(crate) struct Pieces {
 
 struct Set {
     since: Millis,
+    /// Which mailbox's secret opened it.
+    from: [u8; 32],
     parts: Vec<Option<Vec<u8>>>,
 }
 
+impl Set {
+    fn bytes(&self) -> usize {
+        self.parts.iter().flatten().map(Vec::len).sum()
+    }
+}
+
+/// Altogether, and for one friend or group: nobody pushes out what others have sent half of.
 const MAX_SETS: usize = 64;
 const MAX_SET_BYTES: usize = 16 << 20;
+const SETS_EACH: usize = 16;
+const SET_BYTES_EACH: usize = 4 << 20;
 
 impl Pieces {
     /// Adds a piece; the name its parcel's pieces share, and the whole parcel once the last one is
@@ -251,15 +262,31 @@ impl Pieces {
             return Err(Error::Unreadable);
         }
         self.sets.retain(|_, s| now.abs_diff(s.since) < 2 * DAY);
-        let held: usize = self.sets.values().flat_map(|s| s.parts.iter().flatten()).map(Vec::len).sum();
-        if !self.sets.contains_key(&id) && (self.sets.len() >= MAX_SETS || held + data.len() > MAX_SET_BYTES) {
+        let from = secret.derive("n0te friends pieces from v1", &[]).0;
+        loop {
+            let sum = |own: bool| {
+                let of = self.sets.iter().filter(|(k, s)| **k != id && (!own || s.from == from));
+                of.fold((1, data.len() + self.sets.get(&id).map_or(0, Set::bytes)), |(n, b), (_, s)| (n + 1, b + s.bytes()))
+            };
+            let (each, all) = (sum(true), sum(false));
+            let whose = if each.0 > SETS_EACH || each.1 > SET_BYTES_EACH {
+                Some(from)
+            } else if all.0 > MAX_SETS || all.1 > MAX_SET_BYTES {
+                // Whoever takes the most of what there is too little of.
+                let mut most: HashMap<[u8; 32], usize> = HashMap::new();
+                let cost = |s: &Set| if all.0 > MAX_SETS { 1 } else { s.bytes() };
+                self.sets.iter().filter(|(k, _)| **k != id).for_each(|(_, s)| *most.entry(s.from).or_default() += cost(s));
+                most.into_iter().max_by_key(|(_, b)| *b).map(|(f, _)| f)
+            } else {
+                None
+            };
             // Full: the oldest one goes (its sender tries again).
-            if let Some(old) = self.sets.iter().min_by_key(|(_, s)| s.since).map(|(k, _)| *k) {
-                self.sets.remove(&old);
-            }
+            let old = self.sets.iter().filter(|(k, s)| **k != id && Some(s.from) == whose).min_by_key(|(_, s)| s.since).map(|(k, _)| *k);
+            let Some(old) = old else { break };
+            self.sets.remove(&old);
         }
-        let set = self.sets.entry(id).or_insert_with(|| Set { since: now, parts: vec![None; n] });
-        if set.parts.len() != n {
+        let set = self.sets.entry(id).or_insert_with(|| Set { since: now, from, parts: vec![None; n] });
+        if set.from != from || set.parts.len() != n {
             return Err(Error::Unreadable);
         }
         set.parts[i] = Some(data.to_vec());
@@ -358,5 +385,40 @@ mod tests {
         for n in 0..200 {
             let _ = bag.add(&pieces[0][..n], &w.secret, 0);
         }
+    }
+
+    #[test]
+    fn half_parcels_have_a_limit_for_each_friend_and_altogether() {
+        let mut rng = SeededRandom::new(1);
+        let addr = [1u8; 32];
+        let mut bag = Pieces::default();
+        let mk = |rng: &mut SeededRandom, secret: &Secret, id: u8, i: u8, len: usize| {
+            let mut head = vec![VERSION, PIECE];
+            head.extend_from_slice(&addr);
+            let nonce: [u8; NONCE] = random(rng);
+            let mut plain = vec![id; 16];
+            plain.extend_from_slice(&[i, 64]);
+            plain.extend_from_slice(&(len as u32).to_le_bytes());
+            plain.resize(PIECE_INNER + len, 7);
+            let body = lock(&piece_key(secret), &nonce, &head, &plain);
+            head.extend_from_slice(&nonce);
+            head.extend_from_slice(&body);
+            head
+        };
+        let lea = Secret([99; 32]);
+        bag.add(&mk(&mut rng, &lea, 200, 0, 500), &lea, 0).unwrap();
+        let each = (MAX_PARCEL + 64 * 1024) / 64;
+        // First tiny ones, then they grow: seven friends, 16 at once each.
+        for i in 0..40 {
+            for f in 0..7 {
+                let secret = Secret([f; 32]);
+                for id in 0..16 {
+                    let _ = bag.add(&mk(&mut rng, &secret, f * 16 + id, i, if i == 0 { 1 } else { each }), &secret, 1);
+                    let held: usize = bag.sets.values().map(Set::bytes).sum();
+                    assert!(held <= MAX_SET_BYTES && bag.sets.len() <= MAX_SETS);
+                }
+            }
+        }
+        assert!(bag.sets.values().any(|s| s.bytes() == 500), "Lea's stays, although it is the oldest");
     }
 }

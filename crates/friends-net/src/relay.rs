@@ -65,6 +65,8 @@ pub(crate) struct Health {
     pub clock_wrong: bool,
     /// Its clock minus ours, in seconds.
     pub offset: Option<i64>,
+    /// When it said so, by our clock.
+    pub told: Millis,
 }
 
 impl Health {
@@ -269,7 +271,9 @@ impl One {
             let offset = date.map(|d| d as i64 - ours as i64);
             self.change(false, |h| {
                 h.connected = true;
-                h.offset = offset.or(h.offset);
+                if offset.is_some() {
+                    (h.offset, h.told) = (offset, ours * 1000);
+                }
             });
             let (relay, pace, clock, world) = (self.relay.clone(), self.pace.clone(), self.clock.clone(), self.offset.clone());
             let mut s = Session::new(ws, &relay, &pace, &clock, offset, &world);

@@ -1130,12 +1130,13 @@ impl Driver {
         let s = f.settings().clone();
         let own = self.own(&s.relay_list);
         let list = if own.is_empty() { self.usual.clone() } else { own.clone() };
-        let mut offsets: Vec<i64> = vec![];
+        let (mut offsets, mut fresh): (Vec<i64>, Vec<i64>) = Default::default();
         let relays = list
             .iter()
             .map(|r| {
                 let h = self.pool.health(r);
                 offsets.extend(h.offset);
+                fresh.extend(h.offset.filter(|_| now.abs_diff(h.told) < HOUR));
                 let state = match h.back_at(now) {
                     Some(t) => RelayState::Rests(t),
                     None if h.line => RelayState::Line,
@@ -1169,6 +1170,10 @@ impl Driver {
                 f.set_clock_off(off * 1000);
                 // The mailboxes in use may be others.
                 self.by(now);
+            } else if fresh.iter().filter(|x| x.abs_diff(o) < CLOCK_OFF as u64).count() >= need {
+                // The core counts the time n0te didn't run only if the clock is known to be right
+                // now. (What was said before the clock made a leap is older than an hour then.)
+                f.set_clock_off(off * 1000);
             }
         } else if offsets.iter().any(|o| o.abs() > CLOCK_OFF) {
             // One relay says this clock is wrong: another one is asked what time it is.
