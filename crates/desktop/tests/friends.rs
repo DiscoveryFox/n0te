@@ -342,7 +342,7 @@ fn doubts_say_what_to_do() {
     assert!(h.app.friends.targets().iter().all(|t| t.0 != "c-lea"), "nothing is offered to go there");
     // This device was taken off by another own one.
     with(|w| {
-        (w.o.ready, w.o.removed_here) = (false, true);
+        w.o.removed_here = true;
         w.o.unclear = w.o.me.devices.clone();
     });
     reload(&mut h);
