@@ -918,7 +918,7 @@ impl App {
         let old = self.leave_pane(key);
         let Screen::Notebook(s) = &mut self.screen else { return Ok(()) };
         let Some(i) = s.index(key) else { return Ok(()) };
-        p.sidebar = s.panes[i].sidebar;
+        p.sidebar = s.panes[i].sidebar || s.panes[i].folded;
         s.panes[i] = p;
         // More than two: the new one where the old one was.
         if let Some(g) = &mut s.grid {

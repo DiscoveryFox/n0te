@@ -698,7 +698,9 @@ pub fn sidebar(app: &App) -> Element<'_, Message> {
     }
     // Friends: the one way in, always there (friends/).
     let new = app.friends.unread() as usize;
-    list = list.push(container(side_row(Glyph::People, &theme::word("friends"), (new > 0).then_some(new), picked(&Pick::Friends), false, Msg::Pick(Pick::Friends))).id(side_id("friends")));
+    if n0te_core::friends::enabled() {
+        list = list.push(container(side_row(Glyph::People, &theme::word("friends"), (new > 0).then_some(new), picked(&Pick::Friends), false, Msg::Pick(Pick::Friends))).id(side_id("friends")));
+    }
     let mut foot = column![].spacing(1);
     if dragging.is_some() && pinned == 0 {
         let b = side_row(Glyph::Pin, tr("Angeheftet"), Some(0), false, over(Drop::Pin), Msg::Pick(Pick::Pinned)).style(target_style(false, true, over(Drop::Pin)));
