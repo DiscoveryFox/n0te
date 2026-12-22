@@ -522,6 +522,10 @@ impl Cards {
     fn has(&self, id: &StepId) -> bool {
         self.steps.iter().any(|s| s.id() == *id)
     }
+    /// There never was another device or a vault key.
+    pub(crate) fn alone(&self) -> bool {
+        self.steps.iter().filter(|s| s.adds().is_some()).count() < 2
+    }
     /// Whether a device was ever put on the list.
     pub(crate) fn names(&self, d: &DeviceId) -> bool {
         self.steps.iter().any(|s| s.adds() == Some(*d))

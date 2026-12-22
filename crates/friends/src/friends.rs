@@ -2377,7 +2377,7 @@ impl Friends {
     /// Friends, groups and settings to one own device, in letters of a sensible size.
     fn post_all_own(&mut self, to: Who, now: Millis) -> Result<()> {
         let all = self.own_all();
-        let mut letters = vec![Own { cards: all.cards, settings: all.settings, ..Own::default() }];
+        let mut letters = vec![Own { cards: all.cards, refused: all.refused, settings: all.settings, ..Own::default() }];
         letters.extend(all.left.chunks(1000).map(|c| Own { left: c.to_vec(), ..Own::default() }));
         letters.extend(all.removed.chunks(1000).map(|c| Own { removed: c.to_vec(), ..Own::default() }));
         let (mut some, mut size) = (vec![], 0);
@@ -2958,7 +2958,8 @@ impl Friends {
                 add(Box_::Friend(*p), &f.root, &me.0);
             }
             // (With a vault somewhere this person can come back on a device that isn't known here.)
-            if !self.others().is_empty() || !self.my_card().recovery.is_empty() {
+            // Nor may the last one be deaf after a removal: one that went with it may ask.
+            if !self.id.me.cards().alone() {
                 add(Box_::Own, &self.id.me.own_secret(), &me.0);
             }
             self.boxes = Some((week, m));
@@ -3204,9 +3205,10 @@ impl Friends {
         if clear && !self.devices_in_question().is_empty() {
             self.events.push_back(Event::DevicesUnclear);
         }
-        // Who is off here and doesn't know it (or sees it differently) hears why.
+        // Who is off here and doesn't know it (or sees it differently) hears why. (One that went with
+        // another one may be unknown here but for what it says itself.)
         if let Some(d) = from.filter(|d| self.my_card().device(d).is_none() && c.mark() != self.id.me.cards().mark())
-            && let Some(d) = self.id.me.cards().entry(&d)
+            && let Some(d) = self.id.me.cards().entry(&d).or_else(|| c.entry(&d))
         {
             self.tell_off(vec![d], now)?;
         }

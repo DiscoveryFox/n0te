@@ -417,3 +417,49 @@ fn r09_only_so_many_places_for_each_friend() {
     // What isn't taken isn't confirmed.
     assert_eq!(b.out.values().filter(|i| i.kind == LIES_AT).count(), LIES);
 }
+
+/// M5 once more: a laptop that came by the phone, and the tablet hasn't heard of it when the phone is
+/// taken off there. The laptop goes too, may ask once, and the person sorts it out.
+#[test]
+fn a_device_that_only_went_with_the_lost_one_can_come_back() {
+    let r = Root::new("collateral");
+    let mut now = T;
+    let mut tablet = r.person(1, "Lea");
+    let mut phone = r.device(&mut tablet, 2, now);
+    let mut laptop = r.device(&mut phone, 3, now);
+    assert!(tablet.brought_by(&phone.device()).is_empty(), "it doesn't know");
+    tablet.remove_device(&phone.device(), &[], now).unwrap();
+    assert_eq!(tablet.devices_heard(), []);
+    for _ in 0..3 {
+        meet(&mut laptop, &mut tablet, &mut now);
+    }
+    // The laptop hears that it is off, and the person says there that both are theirs.
+    assert!(laptop.is_removed());
+    assert!(laptop.events().contains(&Event::RemovedHere));
+    assert!(!on(&tablet, &laptop.device()));
+    assert!(laptop.devices_in_question().iter().any(|d| d.id == tablet.device()));
+    laptop.settle_devices(&[tablet.device()], now).unwrap();
+    tablet.events();
+    for _ in 0..3 {
+        meet(&mut laptop, &mut tablet, &mut now);
+    }
+    assert!(unclear(&mut tablet) && !tablet.is_removed());
+    assert!(tablet.devices_in_question().iter().any(|d| d.id == laptop.device()));
+    assert!(!on(&tablet, &laptop.device()), "not without the person's word");
+    // After a restart it still knows what this is about.
+    drop(std::mem::replace(&mut tablet, r.person(9, "x")));
+    let mut tablet = r.open(1, 77);
+    tablet.settle_devices(&[laptop.device()], now).unwrap();
+    for _ in 0..4 {
+        meet(&mut laptop, &mut tablet, &mut now);
+    }
+    for f in [&tablet, &laptop] {
+        assert!(f.my_card().devices.len() == 2 && !on(f, &phone.device()) && f.devices_in_question().is_empty() && !f.is_removed(), "{:?}", f.my_card());
+        assert!(f.devices_heard().iter().all(|d| d.1));
+    }
+    // A device that is named as gone can't ask.
+    for _ in 0..3 {
+        meet(&mut phone, &mut tablet, &mut now);
+    }
+    assert!(!unclear(&mut tablet) && tablet.devices_in_question().is_empty());
+}
