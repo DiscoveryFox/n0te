@@ -116,21 +116,30 @@ impl BarSkin {
     /// A button's face `size` px (filled when picked; lit while the pointer is over it).
     pub fn face(&self, picked: bool, hovered: bool, size: f32) -> container::Style {
         let (fill, lit, corner) = match self.form {
-            BarForm::Pill => (p().text, p().text, size / 2.0),
-            BarForm::Box => (p().accent, p().text, s().button.min(8.0)),
-            BarForm::PencilCase => (p().surface, p().surface, 9.0),
-            BarForm::Paper => (p().text, p().text, 0.0),
+            BarForm::Pill => (p().text, Some(0.08), size / 2.0),
+            BarForm::Box => (p().accent, Some(0.12), s().button.min(8.0)),
+            BarForm::PencilCase => (p().surface, Some(0.12), 9.0),
+            BarForm::Paper => (p().text, Some(0.1), 0.0),
             // (The blot says it: `art` paints the picked one bigger.)
-            BarForm::Blots => (Color::TRANSPARENT, Color::TRANSPARENT, size / 2.0),
+            BarForm::Blots => (Color::TRANSPARENT, None, size / 2.0),
         };
         let background = if picked && fill.a > 0.0 {
             Some(Background::Color(fill))
-        } else if hovered && lit.a > 0.0 {
-            Some(Background::Color(alpha(lit, 0.12)))
         } else {
-            None
+            lit.filter(|_| hovered).map(|k| Background::Color(self.shade(k)))
         };
         container::Style { background, border: Border { radius: corner.into(), ..Default::default() }, text_color: Some(self.tint(picked, true)), ..Default::default() }
+    }
+
+    /// A share `k` of the bar's icon colour over what the bar is made of, as one solid colour
+    /// (see-through it would come out far brighter than on Android: the GPU mixes in linear light).
+    pub fn shade(&self, k: f32) -> Color {
+        let under = match self.form {
+            BarForm::PencilCase => leather(),
+            BarForm::Paper => p().chrome,
+            _ => p().surface,
+        };
+        mix(under, self.bare(), k)
     }
 
     /// The word a button shows instead of its icon (a newspaper's section line): for the tools,

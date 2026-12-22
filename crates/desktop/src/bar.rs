@@ -567,7 +567,7 @@ fn face<'a>(app: &'a App, s: &'a Split, o: &'a Open, b: &'a Button, lk: &Look<'a
         let hovered = matches!(status, Status::Hovered | Status::Pressed);
         let c = if ring && picked { sk.face(false, true, d) } else { sk.face(picked, hovered, d) };
         iced::widget::button::Style {
-            background: if ring && picked { Some(theme::alpha(sk.bare(), 0.18).into()) } else if fach && !picked && !sk.pencils() { Some(p().surface_2.into()) } else if fach && !picked { Some(theme::alpha(p().surface, 0.14).into()) } else { c.background },
+            background: if ring && picked { Some(sk.shade(0.18).into()) } else if fach && !picked && !sk.pencils() { Some(p().surface_2.into()) } else if fach && !picked { Some(sk.shade(0.14).into()) } else { c.background },
             border: Border { color: if ring && picked { sk.bare() } else { Color::TRANSPARENT }, width: if ring && picked { 1.0 } else { 0.0 }, radius: if fach { (d * 0.33).into() } else { c.border.radius } },
             text_color: c.text_color.unwrap_or(p().text),
             ..Default::default()

@@ -800,7 +800,7 @@ fn placed<'a>(app: &'a App, b: &'a Button, k: f32, picked: bool, lit: bool, r: R
             let disc = container(art).center(side).style(move |_: &Theme| {
                 let face = sk.face(solid, false, side);
                 container::Style {
-                    background: if solid && pill { Some(p().text.into()) } else if solid { face.background } else if picked { Some(alpha(sk.bare(), 0.2).into()) } else if fach && sk.pencils() { Some(alpha(p().surface, 0.14).into()) } else if fach { Some(p().surface_2.into()) } else { None },
+                    background: if solid && pill { Some(p().text.into()) } else if solid { face.background } else if picked { Some(sk.shade(0.2).into()) } else if fach && sk.pencils() { Some(sk.shade(0.14).into()) } else if fach { Some(p().surface_2.into()) } else { None },
                     border: Border { color: if lit { p().accent } else { Color::TRANSPARENT }, width: if lit { 2.0 } else { 0.0 }, radius: if fach { (side * 0.33).into() } else if pill { (side / 2.0).into() } else { face.border.radius } },
                     ..Default::default()
                 }
