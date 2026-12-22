@@ -2638,3 +2638,84 @@ impl Friends {
         self.out.values().filter(|i| i.msgs.is_some() && i.rel != Rel::Own).count()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::MINUTE;
+    use crate::testing::SeededRandom;
+
+    struct Open;
+    impl Way for Open {
+        fn id(&self) -> String {
+            "direct".into()
+        }
+        fn kind(&self) -> WayKind {
+            WayKind::Direct
+        }
+        fn limit(&self) -> usize {
+            1 << 20
+        }
+        fn delay(&self) -> Millis {
+            0
+        }
+        fn reaches(&self, _: &Target) -> bool {
+            true
+        }
+    }
+
+    /// Both send what they have; how many parcels `a` sent.
+    fn talk(a: &mut Friends, b: &mut Friends, now: &mut Millis, rounds: usize) -> usize {
+        let mut sent = 0;
+        for _ in 0..rounds {
+            for turn in [true, false] {
+                let (x, y) = if turn { (&mut *a, &mut *b) } else { (&mut *b, &mut *a) };
+                let from = x.id.endpoint;
+                for d in x.pump(*now, &[&Open]) {
+                    sent += turn as usize;
+                    for w in &d.wires {
+                        let _ = y.receive(w, Some(&from), *now);
+                    }
+                    x.sent(d.ticket, Outcome::Handed, *now).unwrap();
+                }
+            }
+            *now += MINUTE;
+        }
+        sent
+    }
+
+    #[test]
+    fn a_letter_of_a_later_kind_waits_for_the_update() {
+        let root = std::env::temp_dir().join(format!("n0te-friends-later-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mut now = 1_797_000_000_000;
+        let new = |n: u8| Friends::create(&root.join(n.to_string()), "x", 0, [n; 32], "Tablet", 1_797_000_000_000, Box::new(SeededRandom::new(n as u64))).unwrap();
+        let (mut a, mut b) = (new(1), new(2));
+        let code = Code::parse(&a.make_code(now).unwrap()).unwrap();
+        b.add_friend(&code, now).unwrap();
+        talk(&mut a, &mut b, &mut now, 3);
+        let (pa, pb) = (a.me(), b.me());
+        a.confirm(&pb, now).unwrap();
+        b.confirm(&pa, now).unwrap();
+        talk(&mut a, &mut b, &mut now, 5);
+        assert!(a.out.is_empty() && b.friend(&pa).is_some());
+        b.events();
+
+        a.post(Rel::Friend(pb), vec![Who::Person(pb)], 700, vec![1, 2, 3], None, now).unwrap();
+        let chat = a.chat_with(&pb);
+        a.send(&chat, vec![Part::Text("danach".into())], None, now).unwrap();
+        talk(&mut a, &mut b, &mut now, 5);
+        // What b knows arrives; the other one is said once and stays with the sender.
+        assert_eq!(b.chat(&chat).unwrap().len(), 1);
+        assert_eq!(b.events().iter().filter(|e| matches!(e, Event::Newer { person } if *person == pa)).count(), 1);
+        assert_eq!(a.out.values().map(|i| i.kind).collect::<Vec<_>>(), [700]);
+        // It is tried again, for the day b is up to date, but not without end.
+        assert!(talk(&mut a, &mut b, &mut now, 24 * 60) >= 1);
+        assert_eq!(a.out.len(), 1);
+        now += 31 * DAY;
+        talk(&mut a, &mut b, &mut now, 2);
+        assert!(a.out.is_empty());
+        drop((a, b));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}
