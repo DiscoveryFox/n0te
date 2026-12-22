@@ -21,7 +21,7 @@
 //! Only type-checked on Linux (scripts/wincheck.sh): untested on a real Windows.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -46,7 +46,7 @@ use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, w};
 
 use n0te_core::webshare::{self, Button, Key, Mods, Phase, WebInput};
 
-use super::{Answer, Command, Engine, Frame, Options, Outside, Shared, lock, wake};
+use super::{Answer, Command, Engine, Frame, MAX_BACKLOG, Options, Outside, Shared, lock, wake};
 use crate::i18n::{tr, trf};
 
 /// Where a page window is: right of all monitors with room to spare, recomputed whenever it is
@@ -76,6 +76,11 @@ const TICK_MS: u32 = 100;
 /// view of the profile shares the switches).
 const ARGS: &str = "--disable-features=CalculateNativeWinOcclusion --disable-backgrounding-occluded-windows --disable-renderer-backgrounding --disable-background-timer-throttling --autoplay-policy=no-user-gesture-required";
 const WM_JOBS: u32 = WM_APP + 0x4e;
+/// At most this many inputs of a page are with WebView2 and unanswered; the rest wait here,
+/// at most [`MAX_BACKLOG`] of them.
+const IN_FLIGHT: u32 = 32;
+/// Unanswered this long, WebView2 won't answer any more (a page that went away): sent on.
+const STUCK: Duration = Duration::from_secs(2);
 
 enum Job {
     Open { id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u32, scale: f32, shared: Shared, private: bool },
@@ -151,6 +156,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     }
     // A page's second-a-time timer (its number is the timer's): a photo when the screencast is quiet.
     if msg == WM_TIMER {
+        pump(wp.0 as u64);
         shot(wp.0 as u64);
         return LRESULT(0);
     }
@@ -273,6 +279,10 @@ struct View {
     folder: PathBuf,
     /// The page's file field that asked for a file (pkg2 T; its DevTools node, 0: none).
     chooser: Cell<i64>,
+    /// Inputs waiting for the page, how many it has unanswered, and since when the last.
+    inputs: RefCell<VecDeque<WebInput>>,
+    in_flight: Cell<u32>,
+    sent_at: Cell<Instant>,
 }
 
 fn view(id: u64) -> Option<Rc<View>> {
@@ -341,6 +351,9 @@ fn create(id: u64, url: String, data_dir: Option<PathBuf>, width: u32, height: u
         zoom: Cell::new(1.0),
         folder: folder.clone(),
         chooser: Cell::new(0),
+        inputs: RefCell::new(VecDeque::new()),
+        in_flight: Cell::new(0),
+        sent_at: Cell::new(Instant::now()),
     };
     VIEWS.with(|m| m.borrow_mut().insert(id, Rc::new(v)));
     let options = CoreWebView2EnvironmentOptions::default();
@@ -792,7 +805,10 @@ fn command(id: u64, c: Command) {
             // Focus stays emulated (on since the start): a guest may type while the pane hasn't the keyboard.
             Command::Focus(true) => cdp(&web, "Emulation.setFocusEmulationEnabled", r#"{"enabled":true}"#),
             Command::Focus(false) => {}
-            Command::Input(i) => input(id, &v, &web, i),
+            Command::Input(i) => {
+                super::note_backlog(push_input(&mut v.inputs.borrow_mut(), i));
+                pump(id);
+            }
             // (WebView2 has no world of its own for it here: the page's.)
             Command::Run(js) => {
                 let done = ExecuteScriptCompletedHandler::create(Box::new(|_, _| Ok(())));
@@ -993,6 +1009,49 @@ fn key_info(k: Key) -> (String, String, u32, Option<&'static str>) {
     }
 }
 
+/// Queues an input; when [`MAX_BACKLOG`] wait already (a guest's flood), the oldest waiting move
+/// or scroll goes (the oldest input if there is none: moves never cost a click or a key). Returns
+/// how many wait now.
+fn push_input(q: &mut VecDeque<WebInput>, i: WebInput) -> usize {
+    if q.len() >= MAX_BACKLOG {
+        let motion = |i: &WebInput| matches!(i, WebInput::Wheel { .. } | WebInput::Pointer { phase: Phase::Move, .. });
+        let oldest = q.iter().position(motion).unwrap_or(0);
+        q.remove(oldest);
+    }
+    q.push_back(i);
+    q.len()
+}
+
+/// Hands the waiting inputs to the page, [`IN_FLIGHT`] unanswered at a time.
+fn pump(id: u64) {
+    let Some(v) = view(id) else { return };
+    let Some(web) = web_of(&v) else { return };
+    if v.in_flight.get() >= IN_FLIGHT && v.sent_at.get().elapsed() > STUCK {
+        v.in_flight.set(0);
+    }
+    while v.in_flight.get() < IN_FLIGHT {
+        let next = v.inputs.borrow_mut().pop_front();
+        let Some(i) = next else { break };
+        input(id, &v, &web, i);
+    }
+}
+
+/// An input by the DevTools protocol, counted until the page answers.
+fn cdp_input(id: u64, v: &View, web: &ICoreWebView2, method: &str, params: &str) {
+    let done = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(move |_, _| {
+        if let Some(v) = view(id) {
+            v.in_flight.set(v.in_flight.get().saturating_sub(1));
+        }
+        pump(id);
+        Ok(())
+    }));
+    // SAFETY: WebView2's call on its thread; it answers later, on this thread.
+    if unsafe { web.CallDevToolsProtocolMethod(&HSTRING::from(method), &HSTRING::from(params), &done) }.is_ok() {
+        v.in_flight.set(v.in_flight.get() + 1);
+        v.sent_at.set(Instant::now());
+    }
+}
+
 fn input(id: u64, v: &View, web: &ICoreWebView2, i: WebInput) {
     // Pane px to the page's CSS px (they differ while the page is zoomed).
     let z = v.zoom.get().max(0.25);
@@ -1019,14 +1078,14 @@ fn input(id: u64, v: &View, web: &ICoreWebView2, i: WebInput) {
             // `buttons`: those held after the event, so none after a release (as Puppeteer and
             // Playwright send it; with the released one in, Blink makes pointerup a pointermove).
             let p = serde_json::json!({ "type": kind, "x": x, "y": y, "button": button_name(b), "buttons": buttons_mask(v.held.get()), "clickCount": count, "modifiers": m });
-            cdp(web, "Input.dispatchMouseEvent", &p.to_string());
+            cdp_input(id, v, web, "Input.dispatchMouseEvent", &p.to_string());
             if phase == Phase::Up {
                 editable(id, web);
             }
         }
         WebInput::Wheel { x, y, dx, dy, mods } => {
             let p = serde_json::json!({ "type": "mouseWheel", "x": x / z, "y": y / z, "deltaX": dx, "deltaY": dy, "modifiers": modifiers(mods) });
-            cdp(web, "Input.dispatchMouseEvent", &p.to_string());
+            cdp_input(id, v, web, "Input.dispatchMouseEvent", &p.to_string());
         }
         WebInput::Key { key, down, mods } => {
             let (name, code, vk, text) = key_info(key);
@@ -1041,9 +1100,9 @@ fn input(id: u64, v: &View, web: &ICoreWebView2, i: WebInput) {
             if let (true, Some(t)) = (down, text) {
                 p["text"] = t.into();
             }
-            cdp(web, "Input.dispatchKeyEvent", &p.to_string());
+            cdp_input(id, v, web, "Input.dispatchKeyEvent", &p.to_string());
         }
-        WebInput::Text(t) => cdp(web, "Input.insertText", &serde_json::json!({ "text": t }).to_string()),
+        WebInput::Text(t) => cdp_input(id, v, web, "Input.insertText", &serde_json::json!({ "text": t }).to_string()),
     }
 }
 
@@ -1276,6 +1335,17 @@ mod tests {
         assert!(shot_due(None, at(0), Some(at(250)), at(460)));
         assert!(!shot_due(None, at(0), Some(at(5000)), at(5500)), "resting: once a second");
         assert!(shot_due(None, at(0), Some(at(5000)), at(6000)));
+    }
+
+    #[test]
+    fn a_flood_of_input_waits_bounded_and_costs_moves_first() {
+        let mv = |x: f32| WebInput::Pointer { phase: Phase::Move, x, y: 0.0, button: Button::None, mods: Mods::NONE };
+        let mut q = VecDeque::new();
+        push_input(&mut q, WebInput::Text("a".into()));
+        for n in 0..1000 {
+            assert!(push_input(&mut q, mv(n as f32)) <= MAX_BACKLOG);
+        }
+        assert_eq!((q.len(), &q[0], q.back()), (MAX_BACKLOG, &WebInput::Text("a".into()), Some(&mv(999.0))));
     }
 
     #[test]
