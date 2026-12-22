@@ -216,8 +216,7 @@ fn carriers_have_limits_and_let_go_after_a_week() {
     let (n, bytes) = w.devs[m].f.carrying();
     assert!((40..=50).contains(&n) && bytes <= 2 << 20, "{n} {bytes}");
     w.unlink(a, m);
-    w.now += 8 * DAY;
-    w.run(1);
+    w.days(9);
     assert_eq!(w.devs[m].f.carrying().0, 0);
 }
 
@@ -385,6 +384,12 @@ fn groups_members_who_are_no_friends_and_removal() {
     let g = w.devs[a].f.create_group("Lerngruppe Analysis", &[pb, pc], w.now).unwrap();
     w.run(3);
     assert_eq!(w.devs[c].f.groups()[0].members.len(), 3);
+    // They are asked first. Until then nothing of it is heard or shown.
+    let pa = w.id(a);
+    assert_eq!(w.devs[c].f.groups()[0].invited, Some(pa));
+    assert!(w.devs[c].events.contains(&Event::Invited { chat: g, person: pa }) && w.devs[c].f.chats().iter().all(|r| r.chat != g));
+    assert!(w.devs[c].f.send(&g, vec![Part::Text("?".into())], None, w.now).is_err());
+    w.accept(&[b, c], &g);
     // Lea and Max aren't friends, but write to each other here.
     let m = w.say(b, &g, "Morgen um 6?");
     w.run(4);
@@ -410,6 +415,8 @@ fn groups_members_who_are_no_friends_and_removal() {
     // Back in: from now on, not what was in between.
     w.devs[a].f.add_member(&g, &pc, w.now).unwrap();
     w.run(4);
+    assert!(w.devs[c].f.groups()[0].invited.is_some(), "asked again");
+    w.accept(&[c], &g);
     w.say(a, &g, "wieder da");
     w.run(4);
     w.link(a, c);
@@ -428,6 +435,7 @@ fn a_founder_leaves_and_the_group_goes_on() {
     let people = [w.id(b), w.id(c), w.id(d)];
     let g = w.devs[a].f.create_group("Physik", &people, w.now).unwrap();
     w.run(3);
+    w.accept(&[b, c, d], &g);
     w.devs[a].f.leave_group(&g, w.now).unwrap();
     w.run(90);
     let next = w.devs[b].f.groups()[0].founder;
@@ -526,6 +534,7 @@ fn everything_back_from_the_vault() {
     let g = w.devs[a].f.create_group("Gruppe", &people, w.now).unwrap();
     w.say(a, &chat, "vorher");
     w.run(3);
+    w.accept(&[b, c], &g);
     let vault = w.devs[a].f.vault(false, w.now).unwrap();
     // After the backup the card changes some more.
     for n in ["Alex 2", "Alex 3", "Alex"] {
@@ -536,7 +545,7 @@ fn everything_back_from_the_vault() {
     w.unlink(a, b);
     let old = w.devs[a].endpoint;
     let (dir, e, rng) = w.dir();
-    let f = Friends::restore(&dir, &vault, e, "Neues Tablet", true, w.now, rng).unwrap();
+    let f = Friends::restore(&dir, &vault, e, "Neues Tablet", w.now, rng).unwrap();
     let n = w.put(f, dir, e);
     assert_eq!(w.id(n), w.id(a));
     w.link(n, b);
@@ -581,7 +590,9 @@ fn ten_thousand_messages() {
     }
     let wrote = t.elapsed();
     // They were in the outbox too long: only the meeting brings them.
-    w.now += 31 * DAY;
+    w.days(32);
+    let m = w.devs[a].f.chat(&chat).unwrap().messages(None, 1)[0].id;
+    assert_eq!(w.state(a, &chat, &m).name(), "Beim nächsten Treffen");
     w.link(a, b);
     let t = std::time::Instant::now();
     w.run(30);
@@ -754,6 +765,7 @@ fn many_devices_random_meetings_everything_ends_up_the_same() {
     w.link(a, b);
     w.link(a, c);
     w.run(3);
+    w.accept(&[b, c], &g);
     w.links.clear();
     // Two or three devices each; the new ones know everything their person knew.
     let (a2, a3, b2, c2) = (w.device(a, "Laptop"), w.device(a, "Handy"), w.device(b, "Laptop"), w.device(c, "Laptop"));
@@ -914,13 +926,13 @@ fn mailboxes_say_which_week_and_whose() {
     w.befriend(a, c);
     let people = [w.id(b), w.id(c)];
     let now = w.now;
-    w.devs[a].f.create_group("Mathe-LK", &people, now).unwrap();
+    let g = w.devs[a].f.create_group("Mathe-LK", &people, now).unwrap();
     w.link(a, b);
     w.run(3);
+    w.accept(&[b], &g);
     let mine = |w: &mut World, d: usize, now| w.devs[d].f.mailboxes(now).into_iter().filter(|m| m.week == 0).collect::<Vec<_>>();
     let (at_a, at_b) = (mine(&mut w, a, now), mine(&mut w, b, now));
-    // (With the two codes, whose other side may still have something to say.)
-    assert_eq!((at_a.len(), at_b.len()), (5, 2));
+    assert_eq!((at_a.len(), at_b.len()), (3, 2));
     let group = |v: &[Mailbox]| v.iter().filter(|m| m.group).map(|m| m.address).collect::<Vec<_>>();
     assert_eq!(group(&at_a), group(&at_b), "everybody in it asks there");
     assert_eq!(group(&at_a).len(), 1);

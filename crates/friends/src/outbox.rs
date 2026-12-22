@@ -1,8 +1,12 @@
 //! What is on its way: items, the ways they can take, and where each one really is.
 //!
-//! An item stays until every recipient confirmed it or 30 days are over. Each way is tried again
-//! with growing pauses. The state only ever says what is known:
+//! An item stays until every recipient confirmed it or 30 days are over. (Days in which n0te ran:
+//! a clock that was wrong and is put right drops nothing.) What others must know in any case stays
+//! until they do: which devices are someone's, who is in a group. Each way is tried again with
+//! growing pauses. The state only ever says what is known:
 //!
+//! * [`State::Later`] "Beim nächsten Treffen": it was tried for long enough. It is in the
+//!   conversation and comes over as soon as both are connected.
 //! * [`State::Waiting`] "Wartet hier": nobody else has it.
 //! * [`State::Ready`] "Liegt bereit": an own laptop, a relay, Drive or a mutual friend holds it.
 //! * [`State::Arrived`] "Angekommen": a device of the recipient confirmed it, signed.
@@ -13,12 +17,14 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::chat::{ChatId, MsgId};
-use crate::person::{DeviceId, Endpoint, PersonId};
+use crate::person::{Device, DeviceId, Endpoint, PersonId};
 use crate::{DAY, HOUR, MINUTE, Millis};
 
 /// How long an item is tried.
 pub const EXPIRY_DAYS: u64 = 30;
 pub const CARRY_DAYS: u64 = 7;
+/// What stays until it is confirmed, once it is old: how often it still goes to relays or Drive.
+const RARELY: Millis = 14 * DAY;
 
 /// The kinds of ways, the quickest first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -120,6 +126,8 @@ pub enum Outcome {
 /// Where a message is for one recipient.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum State {
+    /// Nothing is under way any more: it comes over at the next direct connection.
+    Later,
     Waiting,
     /// With whom it lies.
     Ready(WayKind),
@@ -130,6 +138,7 @@ pub enum State {
 impl State {
     pub fn name(self) -> &'static str {
         match self {
+            State::Later => "Beim nächsten Treffen",
             State::Waiting => "Wartet hier",
             State::Ready(_) => "Liegt bereit",
             State::Arrived => "Angekommen",
@@ -191,7 +200,12 @@ pub(crate) struct Item {
     /// Records go as they are when it leaves (a deleted text doesn't go out any more).
     pub msgs: Option<(ChatId, Vec<MsgId>)>,
     pub created: Millis,
-    pub expires: Millis,
+    /// When it was put in, in hours n0te ran ([`Item::life`] too), not by the clock on the wall.
+    pub born: Millis,
+    /// How long it is tried; [`Item::KEEPS`]: until it is confirmed.
+    pub life: Millis,
+    /// When an old one last went where it lies ready.
+    pub rested: Millis,
     /// A newer item with the same name takes its place.
     pub replace: Option<String>,
     /// Only over direct ways.
@@ -206,11 +220,17 @@ pub(crate) struct Item {
     pub about: Option<ItemId>,
     /// The letter that says where this one lies.
     pub told_by: Option<ItemId>,
+    /// Sealed to exactly these devices (else to those on the card).
+    pub devices: Vec<Device>,
+    /// The own card it brings.
+    pub counter: u64,
     #[serde(skip)]
     pub tries: BTreeMap<String, Try>,
 }
 
 impl Item {
+    pub(crate) const KEEPS: Millis = Millis::MAX;
+
     pub(crate) fn new(id: ItemId, rel: Rel, to: Vec<Who>, kind: u16, data: Vec<u8>, now: Millis) -> Item {
         Item {
             id,
@@ -220,7 +240,9 @@ impl Item {
             data,
             msgs: None,
             created: now,
-            expires: now + EXPIRY_DAYS * DAY,
+            born: 0,
+            life: EXPIRY_DAYS * DAY,
+            rested: 0,
             replace: None,
             direct: false,
             receipt: true,
@@ -228,11 +250,20 @@ impl Item {
             carried: None,
             about: None,
             told_by: None,
+            devices: vec![],
+            counter: 0,
             tries: BTreeMap::new(),
         }
     }
     pub(crate) fn open(&self) -> bool {
         self.to.iter().any(|t| !t.done)
+    }
+    pub(crate) fn old(&self, age: Millis) -> bool {
+        age.saturating_sub(self.born) > EXPIRY_DAYS * DAY
+    }
+    /// An old one that went out not long ago.
+    pub(crate) fn rests(&self, age: Millis, now: Millis) -> bool {
+        self.old(age) && now.abs_diff(self.rested) < RARELY
     }
 }
 
@@ -240,7 +271,8 @@ impl Item {
 pub(crate) fn pause(o: Outcome, count: u32) -> Millis {
     let n = count.saturating_sub(1).min(20);
     match o {
-        Outcome::Handed => ((20_000u64) << n).min(10 * MINUTE),
+        // (When a connection opens again, both compare what they have anyway.)
+        Outcome::Handed => ((20_000u64) << n).min(if n < 12 { 10 * MINUTE } else { HOUR }),
         // It lies there; only in case the relay forgot it.
         Outcome::Stored => ((6 * HOUR) << n.min(4)).min(3 * DAY),
         _ => ((30_000u64) << n).min(HOUR),

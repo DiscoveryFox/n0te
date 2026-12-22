@@ -11,6 +11,7 @@
 //! Order: a Lamport clock per conversation (an answer always comes after what it answers, also
 //! with wrong clocks), then device and number.
 
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use loro::{ExportMode, LoroDoc, LoroValue, ValueOrContainer, VersionVector};
@@ -31,8 +32,15 @@ id!(
 const RECORD: &str = "n0te friends record v1";
 /// How far a record's clock may be ahead of ours (nobody can push it to the end of the numbers).
 const MAX_LEAP: u64 = 1_000_000;
-/// Records with gaps before them that are listed one by one.
-const MAX_EXTRA: usize = 256;
+/// Where it stays, should it ever get there. (A group's founder says where it begins for others.)
+const MAX_CLOCK: u64 = 1 << 60;
+/// Gaps in one device's numbers. (Relays bring thousands of letters in any order, so there may be
+/// many for a while; a record that makes one more is taken later.)
+const MAX_GAPS: usize = 2000;
+/// Numbers left out when this device's numbers turn out to have been used before.
+const LEAP: u64 = 1000;
+/// How far a message's time is believed: the year 2100.
+const MAX_TIME: Millis = 4_102_444_800_000;
 
 /// One record: who wrote it (which device) and its number there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -85,9 +93,21 @@ impl Record {
         }
         dec(&self.head)
     }
+    /// Whether its device really signed it.
+    pub(crate) fn real(&self) -> bool {
+        verify(&self.device.0, RECORD, &self.head, &self.sig).is_ok()
+    }
     pub(crate) fn size(&self) -> usize {
         220 + self.data.as_ref().map_or(0, Vec::len)
     }
+}
+
+/// Which records of a device someone has, to the byte: numbers alone would also fit others that
+/// were written under them (an old copy of the folder came back).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct Check {
+    pub device: DeviceId,
+    hash: [u8; 16],
 }
 
 /// What a record says.
@@ -100,10 +120,17 @@ pub(crate) enum Say {
     Done { of: MsgId, done: bool },
 }
 
+/// A message's data: what it answers, and its parts.
+#[derive(Default, Serialize, Deserialize)]
+struct Body {
+    reply: Option<MsgId>,
+    parts: Vec<u8>,
+}
+
 impl Say {
     fn pack(&self) -> Result<(u16, Option<MsgId>, Vec<u8>)> {
         Ok(match self {
-            Say::Message { reply, parts } => (1, None, enc(&(reply, pack_all(parts)?))),
+            Say::Message { reply, parts } => (1, None, enc(&Body { reply: *reply, parts: pack_all(parts)? })),
             Say::Note { parts } => (2, None, enc(&pack_all(parts)?)),
             Say::Edit { of, parts } => (3, Some(*of), enc(&pack_all(parts)?)),
             Say::Delete { of } => (4, Some(*of), vec![]),
@@ -112,46 +139,94 @@ impl Say {
     }
 }
 
-/// Which records someone has.
+/// Which records someone has: per device from where to where, so that also many gaps can be told
+/// exactly. (Told vaguely, two devices would send each other the same things without end.)
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct Have {
-    /// Everything up to here, per device.
-    upto: BTreeMap<DeviceId, u64>,
-    extra: BTreeSet<MsgId>,
+#[serde(from = "BTreeMap<DeviceId, Vec<(u64, u64)>>")]
+pub(crate) struct Have(BTreeMap<DeviceId, Vec<(u64, u64)>>);
+
+/// Ranges as they should be (in order, apart, forwards), whatever someone sent.
+impl From<BTreeMap<DeviceId, Vec<(u64, u64)>>> for Have {
+    fn from(mut m: BTreeMap<DeviceId, Vec<(u64, u64)>>) -> Have {
+        for r in m.values_mut() {
+            r.retain(|x| x.0 <= x.1);
+            r.sort();
+            r.dedup_by(|b, a| {
+                let one = b.0 <= a.1.saturating_add(1);
+                if one {
+                    a.1 = a.1.max(b.1);
+                }
+                one
+            });
+        }
+        m.retain(|_, r| !r.is_empty());
+        Have(m)
+    }
 }
 
 impl Have {
     pub(crate) fn has(&self, m: &MsgId) -> bool {
-        self.upto.get(&m.device).is_some_and(|u| m.seq <= *u) || self.extra.contains(m)
+        self.0.get(&m.device).is_some_and(|r| {
+            let i = r.partition_point(|x| x.1 < m.seq);
+            r.get(i).is_some_and(|x| x.0 <= m.seq)
+        })
     }
     pub(crate) fn add(&mut self, m: MsgId) {
-        if self.has(&m) {
-            return;
-        }
-        self.extra.insert(m);
-        let upto = self.upto.entry(m.device).or_default();
-        while self.extra.remove(&MsgId { device: m.device, seq: upto.saturating_add(1) }) {
-            *upto += 1;
-        }
-        if *upto == 0 {
-            self.upto.remove(&m.device);
-        }
-        while self.extra.len() > MAX_EXTRA {
-            self.extra.pop_first();
-        }
+        self.put(m.device, (m.seq, m.seq));
+    }
+    fn put(&mut self, d: DeviceId, (from, to): (u64, u64)) {
+        let r = self.0.entry(d).or_default();
+        // All that it touches become one.
+        let a = r.partition_point(|x| x.1.saturating_add(1) < from);
+        let b = r.partition_point(|x| x.0 <= to.saturating_add(1));
+        let new = r[a..b].iter().fold((from, to), |n, x| (n.0.min(x.0), n.1.max(x.1)));
+        r.splice(a..b, [new]);
     }
     pub(crate) fn join(&mut self, o: &Have) {
-        for (d, u) in &o.upto {
-            let mine = self.upto.entry(*d).or_default();
-            *mine = (*mine).max(*u);
+        for (d, r) in &o.0 {
+            r.iter().for_each(|x| self.put(*d, *x));
         }
-        o.extra.iter().for_each(|m| self.add(*m));
-        let upto = &self.upto;
-        self.extra.retain(|m| upto.get(&m.device).is_none_or(|u| m.seq > *u));
     }
-    /// From someone else: a sensible size.
+    /// From someone else: a sensible number of ranges.
     pub(crate) fn fits(&self) -> bool {
-        self.upto.len() <= 512 && self.extra.len() <= MAX_EXTRA
+        self.0.len() <= 1024 && self.0.values().map(Vec::len).sum::<usize>() <= 4 * MAX_GAPS
+    }
+    /// Only what is about these devices.
+    pub(crate) fn only(&self, f: impl Fn(&DeviceId) -> bool) -> Have {
+        Have(self.0.iter().filter(|(d, _)| f(d)).map(|(d, r)| (*d, r.clone())).collect())
+    }
+    /// What is in both.
+    pub(crate) fn both(&self, o: &Have) -> Have {
+        let mut out = Have::default();
+        for (d, mine) in &self.0 {
+            let theirs = o.0.get(d).map_or(&[][..], |r| &r[..]);
+            let mut i = 0;
+            for a in mine {
+                while i < theirs.len() && theirs[i].1 < a.0 {
+                    i += 1;
+                }
+                let of = theirs[i..].iter().take_while(|b| b.0 <= a.1).map(|b| (a.0.max(b.0), a.1.min(b.1)));
+                out.0.entry(*d).or_default().extend(of);
+            }
+        }
+        out.0.retain(|_, r| !r.is_empty());
+        out
+    }
+    /// The highest number of a device.
+    pub(crate) fn top(&self, d: &DeviceId) -> u64 {
+        self.0.get(d).and_then(|r| r.last()).map_or(0, |x| x.1)
+    }
+    fn gaps(&self, d: &DeviceId) -> usize {
+        self.0.get(d).map_or(0, Vec::len)
+    }
+    pub(crate) fn devices(&self) -> impl Iterator<Item = &DeviceId> {
+        self.0.keys()
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub(crate) fn clear(&mut self) {
+        self.0.clear();
     }
 }
 
@@ -165,7 +240,10 @@ pub(crate) struct Known {
     /// What we read ourselves.
     pub mine: Marks,
     /// Records that came late, below a mark: still unread.
-    pub late: BTreeSet<MsgId>,
+    pub late: Have,
+    /// Devices that were taken off, and their highest number when this device heard of it. What
+    /// comes above that from anyone else than their owner isn't theirs any more.
+    pub closed: BTreeMap<DeviceId, u64>,
 }
 
 pub(crate) fn raise(marks: &mut Marks, by: &Marks) -> bool {
@@ -188,7 +266,7 @@ struct Entry {
 pub struct Message {
     pub id: MsgId,
     pub person: PersonId,
-    /// The sender's clock (it may be wrong; the order doesn't depend on it).
+    /// The sender's clock (it may be wrong, or a lie; the order doesn't depend on it).
     pub at: Millis,
     /// For paging: see [`Chat::messages`].
     pub order: (u64, MsgId),
@@ -198,6 +276,8 @@ pub struct Message {
     pub deleted: bool,
     /// A sticky note, and whether it is done.
     pub note: Option<bool>,
+    /// It came after later ones had been read already (its time and place are the sender's word).
+    pub late: bool,
 }
 
 pub struct Chat {
@@ -215,9 +295,32 @@ pub struct Chat {
     pub(crate) known: Known,
     have: Have,
     clock: u64,
-    bytes: usize,
+    /// What each author's records take.
+    used: BTreeMap<PersonId, (usize, usize)>,
+    /// This device's numbers up to here may have been used although the records are gone.
+    floor: u64,
+    /// The snapshot the log goes on from.
+    base: [u8; 16],
     dirty: bool,
     rebuild: bool,
+    /// Nobody shows what these people wrote (blocked, but in a common group).
+    pub(crate) hidden: BTreeSet<PersonId>,
+    /// Records that were brought and not believed: nobody needs to bring them again for now.
+    pub(crate) refused: Have,
+}
+
+/// What the snapshot file holds.
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    base: [u8; 16],
+    doc: Vec<u8>,
+}
+
+/// A conversation on its way to a new own device or into the vault.
+#[derive(Serialize, Deserialize)]
+struct Packed {
+    records: Vec<Record>,
+    known: Known,
 }
 
 const RECORDS: &str = "records";
@@ -240,35 +343,60 @@ impl Chat {
             known: Known::default(),
             have: Have::default(),
             clock: 0,
-            bytes: 0,
+            used: BTreeMap::new(),
+            floor: 0,
+            base: [0; 16],
             dirty: false,
             rebuild: false,
+            hidden: BTreeSet::new(),
+            refused: Have::default(),
         }
     }
 
-    pub(crate) fn load(id: ChatId, store: &mut Store, rng: &mut dyn Random) -> Result<Chat> {
+    /// The conversation from the disk, and whether all of it was there. If not, the friends (or
+    /// own devices) who still have it bring it back at the next meeting.
+    pub(crate) fn load(id: ChatId, store: &mut Store, rng: &mut dyn Random) -> Result<(Chat, bool)> {
         let mut c = Chat::new(id, rng);
         let (snap, log) = (format!("chats/{id}.loro"), format!("chats/{id}.log"));
-        if let Some(b) = store.get_bytes(&snap)?
-            && c.doc.import(&b).is_err()
-        {
-            store.set_aside(&snap);
+        let mut whole = true;
+        if store.has(&snap) {
+            match store.get::<Kept>(&snap)? {
+                Some(k) if c.doc.import(&k.doc).is_ok() => c.base = k.base,
+                Some(_) => {
+                    store.set_aside(&snap);
+                    whole = false;
+                }
+                None => whole = false,
+            }
         }
-        let (entries, whole) = store.entries(&log)?;
-        for e in &entries {
-            let _ = c.doc.import(e);
+        if let Some(l) = store.log(&log)? {
+            if l.base == Some(c.base) {
+                for e in &l.entries {
+                    let _ = c.doc.import(e);
+                }
+                c.logged = l.entries.len();
+                // A torn end (the power went while writing): written anew, or later entries
+                // would lie behind the tear.
+                c.rebuild = !l.whole;
+                whole &= l.whole;
+            } else if whole && c.base != [0; 16] && l.base.is_some() {
+                // Older than the snapshot: the program stopped before it could remove it.
+                store.remove(&log)?;
+            } else {
+                store.set_aside(&log);
+                whole = false;
+            }
         }
-        c.logged = entries.len();
-        // A torn end (the power went while writing): written anew, or later entries would lie
-        // behind the tear.
-        c.rebuild = !whole;
         c.saved = c.doc.oplog_vv();
         c.read_doc();
+        for (of, _) in c.dead.clone() {
+            c.erase(of);
+        }
         if c.rebuild {
             c.dirty = true;
             c.save(store, rng)?;
         }
-        Ok(c)
+        Ok((c, whole))
     }
 
     fn read_doc(&mut self) {
@@ -313,13 +441,17 @@ impl Chat {
         }
         self.doc.commit();
         if self.rebuild || self.logged >= 256 {
-            store.put_bytes(&snap, &self.doc.export(ExportMode::Snapshot).map_err(|_| Error::Unreadable)?)?;
+            // The name of the snapshot ties the log to it: an old log beside a new snapshot (the
+            // program stopped in between) would bring back what was deleted.
+            let base = random(rng);
+            store.put(&snap, &Kept { base, doc: self.doc.export(ExportMode::Snapshot).map_err(|_| Error::Unreadable)? })?;
+            self.base = base;
             store.remove(&log)?;
             self.logged = 0;
             self.rebuild = false;
         } else {
             let update = self.doc.export(ExportMode::updates(&self.saved)).map_err(|_| Error::Unreadable)?;
-            if let Err(e) = store.append(&log, &update) {
+            if let Err(e) = store.append(&log, &self.base, &update) {
                 self.rebuild = true; // the log may end torn
                 return Err(e);
             }
@@ -332,11 +464,11 @@ impl Chat {
 
     /// The whole conversation for the vault, and back.
     pub(crate) fn pack(&self) -> Vec<u8> {
-        enc(&(self.entries.values().map(|e| &e.record).collect::<Vec<_>>(), &self.known))
+        enc(&Packed { records: self.entries.values().map(|e| e.record.clone()).collect(), known: self.known.clone() })
     }
     pub(crate) fn unpack(&mut self, b: &[u8]) -> Result<()> {
-        let (records, known): (Vec<Record>, Known) = dec(b)?;
-        for r in records {
+        let p: Packed = dec(b)?;
+        for r in p.records {
             if let Ok(h) = r.head()
                 && h.chat == self.id
                 && !self.entries.contains_key(&MsgId { device: r.device, seq: h.seq })
@@ -345,7 +477,7 @@ impl Chat {
                 self.index(h, r);
             }
         }
-        self.known = known;
+        self.known = p.known;
         self.touch();
         Ok(())
     }
@@ -358,7 +490,8 @@ impl Chat {
     fn index(&mut self, head: Head, record: Record) {
         let m = MsgId { device: record.device, seq: head.seq };
         self.clock = self.clock.max(head.clock);
-        self.bytes += record.size();
+        let used = self.used.entry(head.person).or_default();
+        *used = (used.0 + 1, used.1 + record.size());
         self.have.add(m);
         if let Some(of) = head.of {
             match (head.kind, &record.data) {
@@ -390,7 +523,10 @@ impl Chat {
                 && self.is_dead(&m, &e.head)
                 && let Some(e) = self.entries.get_mut(&m)
             {
-                self.bytes -= e.record.data.take().map_or(0, |d| d.len());
+                let n = e.record.data.take().map_or(0, |d| d.len());
+                if let Some(used) = self.used.get_mut(&e.head.person) {
+                    used.1 = used.1.saturating_sub(n);
+                }
                 let r = e.record.clone();
                 self.put(&r, &m);
                 self.rebuild = true;
@@ -398,38 +534,96 @@ impl Chat {
         }
     }
 
+    /// The next number of a device that writes here.
+    pub(crate) fn next_number(&self, device: &DeviceId) -> u64 {
+        self.last_number(device).max(self.floor).saturating_add(1)
+    }
+    pub(crate) fn last_number(&self, device: &DeviceId) -> u64 {
+        self.entries.range(MsgId { device: *device, seq: 0 }..=MsgId { device: *device, seq: u64::MAX }).next_back().map_or(0, |(m, _)| m.seq)
+    }
+    /// Numbers up to here may have been used.
+    pub(crate) fn skip_to(&mut self, floor: u64) {
+        self.floor = self.floor.max(floor);
+    }
+    /// A conversation someone only came into later begins there.
+    pub(crate) fn begin(&mut self, clock: u64) {
+        self.clock = self.clock.max(clock.min(MAX_CLOCK));
+    }
+
     /// Writes a record of this device.
     pub(crate) fn say(&mut self, say: &Say, me: PersonId, device: DeviceId, key: &Secret, now: Millis) -> Result<MsgId> {
         let (kind, of, data) = say.pack()?;
-        let last = self.entries.range(MsgId { device, seq: 0 }..=MsgId { device, seq: u64::MAX }).next_back().map_or(0, |(m, _)| m.seq);
-        let head = Head { chat: self.id, person: me, seq: last + 1, clock: self.clock + 1, at: now, kind, of, data_hash: hash("n0te friends data v1", &[&data]) };
-        let bytes = enc(&head);
-        let record = Record { device, sig: sign(key, RECORD, &bytes), head: bytes, data: Some(data) };
-        let m = MsgId { device, seq: head.seq };
-        self.put(&record, &m);
-        self.index(head, record);
+        let seq = self.next_number(&device);
+        if seq == u64::MAX {
+            return Err(Error::TooMany);
+        }
+        let head = Head { chat: self.id, person: me, seq, clock: (self.clock + 1).min(MAX_CLOCK), at: now, kind, of, data_hash: hash("n0te friends data v1", &[&data]) };
+        let m = self.write(head, Some(data), device, key);
         if let Say::Delete { of } = say {
             self.erase(*of);
         }
-        self.touch();
         Ok(m)
     }
 
+    fn write(&mut self, head: Head, data: Option<Vec<u8>>, device: DeviceId, key: &Secret) -> MsgId {
+        let bytes = enc(&head);
+        let record = Record { device, sig: sign(key, RECORD, &bytes), head: bytes, data };
+        let m = MsgId { device, seq: head.seq };
+        self.put(&record, &m);
+        self.index(head, record);
+        self.touch();
+        m
+    }
+
+    /// This device's numbers from `first` on had been used before: an old copy of the folder came
+    /// back. What nobody has yet gets new numbers; old and new names.
+    pub(crate) fn renumber(&mut self, first: u64, device: DeviceId, key: &Secret) -> BTreeMap<MsgId, MsgId> {
+        let mine = MsgId { device, seq: first }..=MsgId { device, seq: u64::MAX };
+        let old: Vec<MsgId> = self.entries.range(mine).map(|e| *e.0).filter(|m| !self.known.arrived.values().any(|h| h.has(m))).collect();
+        if old.is_empty() {
+            return BTreeMap::new();
+        }
+        self.floor = self.last_number(&device).max(self.floor) + LEAP;
+        let mut taken = Vec::new();
+        for m in old {
+            taken.extend(self.entries.remove(&m).map(|e| (m, e)));
+        }
+        let rest = std::mem::take(&mut self.entries);
+        (self.order, self.edits, self.done, self.dead, self.have, self.used) = Default::default();
+        rest.into_values().for_each(|e| self.index(e.head, e.record));
+        let mut names = BTreeMap::new();
+        for (m, Entry { mut head, record }) in taken {
+            head.seq = self.next_number(&device);
+            head.of = head.of.map(|o| names.get(&o).copied().unwrap_or(o));
+            names.insert(m, self.write(head, record.data, device, key));
+        }
+        self.rebuild = true;
+        names
+    }
+
     /// Takes a record from someone. `allowed` says whether that device may write as that person
-    /// now. Ok(None): nothing new. `ours`: written by this person.
-    pub(crate) fn take(&mut self, r: Record, me: PersonId, allowed: impl Fn(&PersonId, &DeviceId) -> bool) -> Result<Option<Head>> {
+    /// now. Ok(None): it is here already. [`Error::Twice`]: another one is here under its number.
+    pub(crate) fn take(&mut self, r: impl Borrow<Record>, me: PersonId, allowed: impl Fn(&Head, &DeviceId) -> bool) -> Result<Option<Head>> {
+        let r = r.borrow();
         let head = r.head()?;
         let m = MsgId { device: r.device, seq: head.seq };
-        if head.chat != self.id || head.seq == 0 || head.clock > self.clock.saturating_add(MAX_LEAP) {
+        if head.chat != self.id || head.seq == 0 || head.clock > (self.clock + MAX_LEAP).min(MAX_CLOCK) {
             return Err(Error::Unreadable);
         }
-        if self.entries.contains_key(&m) {
-            return Ok(None);
+        if let Some(e) = self.entries.get(&m) {
+            return if e.record.head == r.head { Ok(None) } else { Err(Error::Twice) };
         }
-        if !allowed(&head.person, &r.device) {
+        if !allowed(&head, &r.device) {
             return Err(Error::NotAllowed);
         }
-        verify(&r.device.0, RECORD, &r.head, &r.sig)?;
+        let mut have = self.have.only(|d| *d == m.device);
+        have.add(m);
+        if have.gaps(&m.device) > MAX_GAPS.max(self.have.gaps(&m.device)) {
+            return Err(Error::TooMany);
+        }
+        if !r.real() {
+            return Err(Error::Forged);
+        }
         match &r.data {
             Some(d) if d.len() > MAX_MESSAGE + 1024 => return Err(Error::TooBig),
             Some(d) if hash("n0te friends data v1", &[d]) != head.data_hash => return Err(Error::Forged),
@@ -438,17 +632,32 @@ impl Chat {
             _ => {}
         }
         let deletes = head.of.filter(|_| head.kind == 4);
-        self.put(&r, &m);
-        self.index(head.clone(), r);
+        self.put(r, &m);
+        self.index(head.clone(), r.clone());
         self.erase(m);
         if let Some(of) = deletes {
             self.erase(of);
         }
         if head.person != me && self.known.mine.get(&m.device).is_some_and(|u| m.seq <= *u) {
-            self.known.late.insert(m);
+            self.known.late.add(m);
         }
         self.touch();
         Ok(Some(head))
+    }
+
+    /// The [`Check`] of someone who has `have`. None if one of these isn't here.
+    pub(crate) fn check(&self, device: &DeviceId, have: &Have) -> Option<Check> {
+        let ranges = have.0.get(device).filter(|r| !r.is_empty())?;
+        let mut heads = Vec::new();
+        for (from, to) in ranges {
+            let here = self.entries.range(MsgId { device: *device, seq: *from }..=MsgId { device: *device, seq: *to });
+            let n = heads.len();
+            heads.extend(here.map(|(_, e)| &e.record.head[..]));
+            if (heads.len() - n) as u64 != (to - from).saturating_add(1) {
+                return None;
+            }
+        }
+        Some(Check { device: *device, hash: hash("n0te friends records check v1", &heads)[..16].try_into().expect("16 bytes") })
     }
 
     /// The highest clock here.
@@ -491,15 +700,15 @@ impl Chat {
     fn parts_of(&self, e: &Entry) -> (Vec<Part>, Option<MsgId>) {
         let Some(d) = &e.record.data else { return (vec![], None) };
         match e.head.kind {
-            1 => dec::<(Option<MsgId>, Vec<u8>)>(d).map(|(r, p)| (unpack_all(&p), r)).unwrap_or_default(),
+            1 => dec::<Body>(d).map(|b| (unpack_all(&b.parts), b.reply)).unwrap_or_default(),
             2 | 3 => (dec::<Vec<u8>>(d).map(|p| unpack_all(&p)).unwrap_or_default(), None),
-                        kind => (vec![Part::Unknown { kind, data: d.clone() }], None),
+            kind => (vec![Part::Unknown { kind, data: d.clone() }], None),
         }
     }
 
     pub fn message(&self, id: &MsgId) -> Option<Message> {
         let e = self.entries.get(id)?;
-        if matches!(e.head.kind, 3..=5) {
+        if matches!(e.head.kind, 3..=5) || self.hidden.contains(&e.head.person) {
             return None;
         }
         let deleted = e.record.data.is_none();
@@ -510,7 +719,7 @@ impl Chat {
             parts = self.parts_of(x).0;
         }
         let done = self.done.get(id).into_iter().flatten().max().is_some_and(|d| d.2);
-        Some(Message { id: *id, person: e.head.person, at: e.head.at, order: (e.head.clock, *id), parts, reply, edited: edit.is_some() && !deleted, deleted, note: (e.head.kind == 2).then_some(done) })
+        Some(Message { id: *id, person: e.head.person, at: e.head.at.min(MAX_TIME), order: (e.head.clock, *id), parts, reply, edited: edit.is_some() && !deleted, deleted, note: (e.head.kind == 2).then_some(done), late: self.known.late.has(id) })
     }
 
     /// The last `limit` messages before `before` (none: from the end), oldest first.
@@ -519,7 +728,7 @@ impl Chat {
             Some(b) => self.order.range(..b),
             None => self.order.range(..),
         };
-        let mut v: Vec<Message> = range.rev().take(limit).filter_map(|(_, m)| self.message(m)).collect();
+        let mut v: Vec<Message> = range.rev().filter_map(|(_, m)| self.message(m)).take(limit).collect();
         v.reverse();
         v
     }
@@ -539,18 +748,22 @@ impl Chat {
     }
     /// About how many bytes the records take.
     pub fn size(&self) -> usize {
-        self.bytes
+        self.used.values().map(|u| u.1).sum()
+    }
+    /// How many records and bytes one person has here.
+    pub(crate) fn used(&self, p: &PersonId) -> (usize, usize) {
+        self.used.get(p).copied().unwrap_or_default()
     }
     pub fn is_empty(&self) -> bool {
         self.order.is_empty()
     }
 
-    /// Messages by others that weren't read. `muted`: authors that don't count (blocked).
-    pub(crate) fn unread(&self, me: &PersonId, muted: impl Fn(&PersonId) -> bool) -> usize {
+    /// Messages by others that weren't read.
+    pub(crate) fn unread(&self, me: &PersonId) -> usize {
         self.order
             .iter()
             .filter(|(_, m)| {
-                self.entries.get(m).is_some_and(|e| e.head.person != *me && e.record.data.is_some() && !muted(&e.head.person)) && (self.known.late.contains(m) || self.known.mine.get(&m.device).is_none_or(|u| m.seq > *u))
+                self.entries.get(m).is_some_and(|e| e.head.person != *me && e.record.data.is_some() && !self.hidden.contains(&e.head.person)) && (self.known.late.has(m) || self.known.mine.get(&m.device).is_none_or(|u| m.seq > *u))
             })
             .count()
     }
@@ -615,7 +828,7 @@ mod tests {
         let id = ChatId([1; 32]);
         let new = |rng: &mut SeededRandom| Chat::new(id, rng);
         let people = [(lea.person, lea.device()), (max.person, max.device()), (jona.person, jona.device())];
-        let ok = |p: &PersonId, d: &DeviceId| people.contains(&(*p, *d));
+        let ok = |h: &Head, d: &DeviceId| people.contains(&(h.person, *d));
         let (mut at_max, mut at_jona) = (new(&mut rng), new(&mut rng));
         let m = lea.say(&mut at_max, text("bis 2"));
         let real = at_max.record(&m).unwrap().clone();
@@ -658,27 +871,125 @@ mod tests {
         let mut rng = SeededRandom::new(6);
         let max = Side::new(&mut rng);
         let mut c = Chat::new(ChatId([1; 32]), &mut rng);
-        c.clock = u64::MAX - 5;
+        c.clock = MAX_CLOCK - 5;
         let m = max.say(&mut c, text("x"));
         let mut other = Chat::new(ChatId([1; 32]), &mut rng);
         assert!(other.take(c.record(&m).unwrap().clone(), PersonId([0; 32]), |_, _| true).is_err());
     }
 
     #[test]
-    fn what_someone_has_is_counted_with_gaps() {
+    fn what_someone_has_is_told_exactly() {
         let d = DeviceId([1; 32]);
         let at = |seq| MsgId { device: d, seq };
-        let mut h = Have::default();
-        [1, 2, 5, 4].into_iter().for_each(|n| h.add(at(n)));
-        assert!(h.has(&at(2)) && !h.has(&at(3)) && h.has(&at(5)));
-        assert_eq!(h.upto[&d], 2);
-        let mut o = Have::default();
-        o.add(at(3));
+        let mut rng = SeededRandom::new(7);
+        let (mut h, mut o, mut all) = (Have::default(), Have::default(), BTreeSet::new());
+        for i in 0..3000 {
+            let n = 1 + rng.below(2000);
+            all.insert(n);
+            if i % 3 == 0 { o.add(at(n)) } else { h.add(at(n)) }
+            assert!(h.fits() && o.fits());
+        }
+        let both = h.both(&o);
+        assert!((0..2002).all(|n| both.has(&at(n)) == (h.has(&at(n)) && o.has(&at(n)))) && both.fits());
         h.join(&o);
-        assert_eq!((h.upto[&d], h.extra.len()), (5, 0));
-        let mut o = Have::default();
-        (1..=9).for_each(|n| o.add(at(n)));
-        h.join(&o);
-        assert_eq!(h.upto[&d], 9);
+        assert!(h.fits() && dec::<Have>(&enc(&h)).unwrap() == h);
+        for n in 0..2002 {
+            assert_eq!(h.has(&at(n)), all.contains(&n), "{n}");
+        }
+        assert_eq!(h.top(&d), *all.last().unwrap());
+        (0..=2000).for_each(|n| h.add(at(n)));
+        assert_eq!(h.0[&d], [(0, 2000)]);
+        // Whatever numbers someone claims.
+        h.add(at(u64::MAX));
+        h.add(at(u64::MAX));
+        h.put(d, (5, u64::MAX));
+        assert_eq!(h.0[&d], [(0, u64::MAX)]);
+    }
+
+    #[test]
+    fn ranges_that_someone_made_up_are_put_right() {
+        let d = DeviceId([1; 32]);
+        let odd: BTreeMap<DeviceId, Vec<(u64, u64)>> = BTreeMap::from([(d, vec![(9, 3), (20, 30), (5, 6), (7, 7), (25, u64::MAX), (0, 1)]), (DeviceId([2; 32]), vec![(2, 1)])]);
+        let have: Have = dec(&enc(&odd)).unwrap();
+        assert_eq!(have.0, BTreeMap::from([(d, vec![(0, 1), (5, 7), (20, u64::MAX)])]));
+        // Nor does asking for them do any harm.
+        assert!(Chat::new(ChatId([1; 32]), &mut SeededRandom::new(1)).check(&d, &have).is_none());
+        // A founder can let someone begin at the end of all numbers: there it stays.
+        let mut rng = SeededRandom::new(2);
+        let (max, mut c) = (Side::new(&mut rng), Chat::new(ChatId([1; 32]), &mut rng));
+        c.begin(u64::MAX);
+        for _ in 0..2 {
+            max.say(&mut c, text("x"));
+        }
+        assert_eq!((c.clock(), c.len()), (MAX_CLOCK, 2));
+    }
+
+    #[test]
+    fn a_number_used_twice_is_never_taken_as_known() {
+        let mut rng = SeededRandom::new(1);
+        let max = Side::new(&mut rng);
+        let id = ChatId([1; 32]);
+        let (mut one, mut two, mut at) = (Chat::new(id, &mut rng), Chat::new(id, &mut rng), Chat::new(id, &mut rng));
+        let first = max.say(&mut one, text("ja"));
+        assert_eq!(first, max.say(&mut two, text("nein")));
+        let edit = max.say(&mut two, Say::Edit { of: first, parts: vec![Part::Text("doch nicht".into())] });
+        let ok = |_: &Head, _: &DeviceId| true;
+        let nobody = PersonId([0; 32]);
+        let real = one.record(&first).unwrap().clone();
+        assert!(at.take(real.clone(), nobody, ok).unwrap().is_some());
+        assert!(at.take(real.clone(), nobody, ok).unwrap().is_none(), "the same one is known");
+        assert!(matches!(at.take(two.record(&first).unwrap().clone(), nobody, ok), Err(Error::Twice)));
+        let there = at.check(&max.device(), at.have()).unwrap();
+        assert_eq!(one.check(&max.device(), at.have()), Some(there.clone()));
+        assert!(two.check(&max.device(), at.have()).is_some_and(|c| c != there));
+        assert_eq!(at.check(&max.device(), two.have()), None, "it lacks one");
+        // Whoever wrote the second one gives it another number, and has both.
+        let names = two.renumber(1, max.device(), &max.key);
+        assert!(two.take(real, max.person, ok).unwrap().is_some());
+        assert_eq!(two.messages(None, 9).iter().map(|m| m.parts[0].clone()).collect::<Vec<_>>(), [Part::Text("ja".into()), Part::Text("doch nicht".into())]);
+        for m in [first, edit] {
+            assert!(at.take(two.record(&names[&m]).unwrap().clone(), nobody, ok).unwrap().is_some());
+        }
+        assert_eq!(at.messages(None, 9), two.messages(None, 9));
+    }
+
+    /// Each record may be a million ahead, so a few of them put the clock out of reach for someone
+    /// who starts from nothing. A new member starts where the founder let them in.
+    #[test]
+    fn nobody_is_locked_out_by_the_clock() {
+        let mut rng = SeededRandom::new(1);
+        let (max, alex) = (Side::new(&mut rng), Side::new(&mut rng));
+        let id = ChatId([1; 32]);
+        let (mut at_max, mut at_alex, mut at_new) = (Chat::new(id, &mut rng), Chat::new(id, &mut rng), Chat::new(id, &mut rng));
+        for _ in 0..3 {
+            at_max.clock += MAX_LEAP - 1;
+            let m = max.say(&mut at_max, text("."));
+            at_alex.take(at_max.record(&m).unwrap().clone(), alex.person, |_, _| true).unwrap();
+        }
+        let since = at_alex.clock() + 1;
+        alex.say(&mut at_alex, text("Willkommen"));
+        let (records, _) = at_alex.missing(at_new.have(), since, 1 << 20);
+        assert_eq!(records.len(), 1);
+        at_new.begin(since);
+        assert!(at_new.take(records[0].1.clone(), PersonId([0; 32]), |_, _| true).unwrap().is_some());
+    }
+
+    #[test]
+    fn someone_who_leaves_out_every_other_number_comes_to_an_end() {
+        let mut rng = SeededRandom::new(2);
+        let max = Side::new(&mut rng);
+        let id = ChatId([1; 32]);
+        let (mut at_max, mut at) = (Chat::new(id, &mut rng), Chat::new(id, &mut rng));
+        let mut taken = 0;
+        for i in 0..(2 * MAX_GAPS as u64 + 200) {
+            let m = max.say(&mut at_max, text("x"));
+            if i % 2 == 1 {
+                taken += usize::from(at.take(at_max.record(&m).unwrap().clone(), PersonId([0; 32]), |_, _| true).is_ok());
+            }
+        }
+        assert_eq!(taken, MAX_GAPS);
+        // What closes a gap is still taken.
+        assert!(at.take(at_max.record(&MsgId { device: max.device(), seq: 3 }).unwrap().clone(), PersonId([0; 32]), |_, _| true).is_ok());
+        assert!(at.have().fits());
     }
 }

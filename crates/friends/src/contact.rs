@@ -28,8 +28,6 @@ pub const CODE_DAYS: u64 = 7;
 const CODE: &str = "n0te friends code v1";
 pub const CODE_PREFIX: &str = "n0te://friend/";
 const MAX_CODE: usize = 12 << 10;
-pub(crate) const MAX_HINTS: usize = 8;
-pub(crate) const MAX_HINT: usize = 256;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct CodeBody {
@@ -41,8 +39,6 @@ pub(crate) struct CodeBody {
     pub eph: [u8; 32],
     pub commit: [u8; 32],
     pub expires: Millis,
-    /// Where to deliver, in the engine's own words (relay names, a home relay).
-    pub hints: Vec<String>,
 }
 
 /// A code as shown (QR) or sent (link).
@@ -73,7 +69,7 @@ impl Code {
                 let (bytes, sig): (Vec<u8>, Vec<u8>) = dec(rest).map_err(|_| Error::NotACode)?;
                 let mut body: CodeBody = dec(&bytes).map_err(|_| Error::NotACode)?;
                 body.cards = Cards::meet(body.cards)?;
-                if body.cards.card().device(&body.maker).is_none() || body.hints.len() > MAX_HINTS || body.hints.iter().any(|h| h.len() > MAX_HINT) {
+                if body.cards.card().device(&body.maker).is_none() {
                     return Err(Error::Forged);
                 }
                 verify(&body.maker.0, CODE, &bytes, &sig)?;
@@ -106,7 +102,6 @@ pub(crate) struct Request {
     pub asker: DeviceId,
     pub eph: [u8; 32],
     pub nonce: [u8; 32],
-    pub hints: Vec<String>,
 }
 
 /// What both sides know once the nonce is open.
@@ -115,10 +110,12 @@ pub(crate) struct Agreed {
     pub words: [String; 4],
 }
 
-pub(crate) fn finish(code_bytes: &[u8], code: &CodeBody, request: &Request, nonce_a: &[u8; 32], my_eph: &Secret, their_eph: &[u8; 32]) -> Result<Agreed> {
-    let transcript = hash("n0te friends transcript v1", &[code_bytes, &enc(request), nonce_a]);
+/// `code` and `request` as they travelled, to the byte: one side may be a later n0te that says
+/// more in them.
+pub(crate) fn finish(code: &[u8], secret: &Secret, request: &[u8], nonce_a: &[u8; 32], my_eph: &Secret, their_eph: &[u8; 32]) -> Result<Agreed> {
+    let transcript = hash("n0te friends transcript v1", &[code, request, nonce_a]);
     let shared = agree(my_eph, their_eph)?;
-    Ok(Agreed { root: shared.derive("n0te friends root v1", &[&code.secret.0, &transcript]), words: words(&hash("n0te friends words v1", &[&transcript])) })
+    Ok(Agreed { root: shared.derive("n0te friends root v1", &[&secret.0, &transcript]), words: words(&hash("n0te friends words v1", &[&transcript])) })
 }
 
 /// A code this device made.
@@ -129,6 +126,8 @@ pub(crate) struct OwnCode {
     pub nonce: [u8; 32],
     /// The request that used it up (its hash): the same one may come twice.
     pub used: Option<[u8; 32]>,
+    /// See [`crate::outbox::Item::born`].
+    pub born: Millis,
 }
 
 impl OwnCode {
@@ -148,14 +147,20 @@ pub(crate) struct Pending {
     pub device: DeviceId,
     pub code: CodeBody,
     pub code_bytes: Vec<u8>,
-    /// Ours, if we asked (the code is theirs).
-    pub asked: Option<(Request, Secret)>,
+    /// Our request as it was sent and its key, if we asked (the code is theirs).
+    pub asked: Option<Asked>,
     pub root: Option<Secret>,
     pub words: Option<[String; 4]>,
     pub mine: bool,
     pub theirs: bool,
-    pub until: Millis,
-    pub hints: Vec<String>,
+    /// See [`crate::outbox::Item::born`].
+    pub born: Millis,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct Asked {
+    pub request: Vec<u8>,
+    pub eph: Secret,
 }
 
 pub(crate) fn code_until(now: Millis) -> Millis {

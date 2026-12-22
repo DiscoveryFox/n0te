@@ -275,6 +275,24 @@ impl World {
         }
     }
 
+    /// Days pass, a step each: so n0te notices that they did.
+    pub fn days(&mut self, n: u64) {
+        for _ in 0..n {
+            self.step();
+            self.now += DAY;
+        }
+        self.step();
+    }
+
+    /// Everybody asked says yes to a group.
+    pub fn accept(&mut self, who: &[usize], g: &ChatId) {
+        for d in who {
+            let t = self.time(*d);
+            self.devs[*d].f.accept_group(g, t).unwrap();
+        }
+        self.run(2);
+    }
+
     pub fn id(&self, d: usize) -> PersonId {
         self.devs[d].f.my_card().person
     }
@@ -319,11 +337,17 @@ impl World {
 
     /// The device's program stops and starts again.
     pub fn restart(&mut self, d: usize) {
+        self.replace(d, || ());
+    }
+
+    /// The same, and something happens to its folder in between.
+    pub fn replace(&mut self, d: usize, f: impl FnOnce()) {
         self.count += 1;
         let (dir, seed) = (self.devs[d].dir.clone(), self.count as u64);
         let dummy = self.root.join(format!("dummy{seed}"));
         let empty = Friends::create(&dummy, "x", 0, [0; 32], "x", 0, Box::new(SeededRandom::new(seed))).unwrap();
         drop(std::mem::replace(&mut self.devs[d].f, empty));
+        f();
         self.devs[d].f = Friends::open_fast(&dir, Box::new(SeededRandom::new(9000 + seed))).unwrap();
     }
 }

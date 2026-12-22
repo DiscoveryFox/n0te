@@ -2,6 +2,9 @@
 //!
 //! Nothing here waits or connects. Calls change the state and the folder; what has to go out
 //! leaves through [`Friends::pump`], what happened through [`Friends::events`].
+//!
+//! Written down before it can matter: a message's number before the message, the item that brings
+//! it before the conversation, a code's use before its answer. So the program can stop anywhere.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::fs;
@@ -9,28 +12,41 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::chat::{Chat, ChatId, Message, MsgId, Say, raise};
-use crate::codec::{clean, dec, enc};
-use crate::contact::{Code, CodeBody, MAX_HINT, MAX_HINTS, OwnCode, Pending, Request, code_until, commit, finish};
+use crate::chat::{Chat, ChatId, Have, Head, Message, MsgId, Record, Say, raise};
+use crate::codec::{clean_name, dec, enc, same_name};
+use crate::contact::{Asked, CODE_DAYS, Code, CodeBody, OwnCode, Pending, Request, code_until, commit, finish};
 use crate::content::{FileOffer, Part, Place};
 use crate::crypto::{Random, Secret, hash, random, seal_public, sign_public};
-use crate::group::{Group, GroupNews, MAX_MEMBERS, Member, SignedState, State as GroupState, lock_of};
+use crate::group::{Group, GroupNews, MAX_GROUP_NAME, MAX_JUMP, MAX_MEMBERS, MAX_PAST, Member, Past, SignedState, State as GroupState, group_id, lock_of};
 use crate::news::*;
 use crate::outbox::{CARRY_DAYS, Dispatch, Item, ItemId, Outcome, Rel, State, Target, To, Way, WayKind, Who, due, pause};
 use crate::parcel::{self, Address, Letter, Outer, Pieces};
-use crate::person::{Card, Cards, Device, DeviceId, DeviceKeys, Endpoint, Me, PersonId, pair};
+use crate::person::{Card, Cards, Device, DeviceId, DeviceKeys, Endpoint, Heard, MAX_HINT, MAX_HINTS, Me, Merged, PersonId, Trust, pair};
 use crate::store::Store;
 use crate::{DAY, Error, HOUR, MINUTE, Millis, Result, hex};
 
 /// How many friends one can have.
 const MAX_FRIENDS: usize = 200;
+/// Groups one is in. Invitations and groups one has left don't count.
 const MAX_GROUPS: usize = 50;
+/// Open invitations from one friend, and altogether.
+const INVITATIONS: usize = 5;
+const MAX_INVITATIONS: usize = 30;
 /// Per friend and hour, before letters are left for later.
 const HOUR_LETTERS: u32 = 4000;
 const HOUR_BYTES: u64 = 64 << 20;
-/// How much of others' records one conversation keeps.
+/// How much of one other person's records a conversation keeps: with a friend, and in a group.
 const MAX_CHAT: usize = 100_000;
 const MAX_CHAT_BYTES: usize = 128 << 20;
+const MAX_MATE_BYTES: usize = 32 << 20;
+/// Message numbers are set aside in blocks (see [`Friends::number_for`]).
+const NUMBERS: u64 = 32;
+/// Own devices' changes from further ahead than this don't count: a lost device can't pin them.
+const REV_AHEAD: Millis = 400 * DAY;
+/// No clock is right that says it is earlier (October 2026).
+const NOT_BEFORE: Millis = 1_790_000_000_000;
+/// Files wanted at once.
+const MAX_WANTED: usize = 200;
 /// What is carried per friend who hands it in, and altogether.
 pub const CARRY_COUNT: usize = 50;
 pub const CARRY_BYTES: usize = 2 << 20;
@@ -100,14 +116,25 @@ impl Default for Rules {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Friend {
-    cards: Cards,
+    trust: Trust,
     root: Secret,
     blocked: bool,
     rules: Rules,
     since: Millis,
-    hints: Vec<String>,
+    /// When words were compared: the later time wins on all own devices, whatever else is newer.
+    compared: u64,
     /// Counts up with every change here, for the other own devices.
     rev: u64,
+    /// The latest own card they confirmed.
+    heard: u64,
+    /// They told that they don't know any more which own device to believe.
+    doubts_us: bool,
+}
+
+impl Friend {
+    fn card(&self) -> &Card {
+        self.trust.card()
+    }
 }
 
 /// Small things that only matter now: sent over an open connection or not at all.
@@ -125,23 +152,37 @@ pub enum Signal {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Event {
     /// Someone wants to be a friend. `same_name`: a friend already has this name (perhaps a new
-    /// device without the old key, perhaps someone else: say so, never replace).
-    Request { person: PersonId, name: String, same_name: Option<PersonId> },
+    /// device without the old key, perhaps someone else: say so, never replace). `again`: it is
+    /// the friend themselves, by their key: comparing words settles which devices are theirs.
+    /// `new_device`: a friend's key, but a device that isn't known here.
+    Request { person: PersonId, name: String, same_name: Option<PersonId>, again: bool, new_device: bool },
     /// The four words are there to compare.
     Words { person: PersonId },
     /// Both confirmed.
     Friend { person: PersonId },
     /// A friend's name, picture or devices changed (or, from an own device, anything about them).
     FriendChanged { person: PersonId },
-    /// A friend's card was refused: signed by a device unknown here. Say that something is odd
-    /// and that comparing words again settles it.
+    /// A device that isn't believed here brought another list of someone's devices. It was
+    /// refused, everything stays as it is. If they really have new devices, comparing words
+    /// again settles it.
     CardRefused { person: PersonId },
+    /// Two lists of someone's devices contradict each other: one of their devices was probably
+    /// lost, and it took the others off. "Bei Lea ist unklar, welches Gerät wirklich ihres ist.
+    /// Bis ihr die vier Wörter noch einmal vergleicht, geht nichts an sie und kommt nichts an."
+    /// See [`Friends::in_doubt`]. `group`: it is only a member of this group, no friend; then the
+    /// founder has to compare words with them.
+    InDoubt { person: PersonId, group: Option<ChatId> },
+    /// The other side of it: "Lea weiß nicht mehr, welches deiner Geräte wirklich deins ist.
+    /// Vergleicht die vier Wörter noch einmal."
+    DoubtsUs { person: PersonId },
     /// `ask`: it holds things and this friend may not send them without asking.
     Message { chat: ChatId, id: MsgId, person: PersonId, quiet: bool, ask: bool },
     /// Something in a conversation changed (edit, deletion, done, read elsewhere).
     ChatChanged { chat: ChatId },
     State { chat: ChatId, person: PersonId },
     Group { chat: ChatId },
+    /// `person` invites to a group ([`Friends::accept_group`], or [`Friends::leave_group`]).
+    Invited { chat: ChatId, person: PersonId },
     /// Taken out of a group.
     GroupLeft { chat: ChatId },
     /// A friend tapped a file we offered: bring it ([`crate::files::seal`]).
@@ -160,9 +201,11 @@ pub enum Event {
     TooMuch { person: PersonId },
     /// The own devices or name changed.
     Me,
-    /// This device was taken off the own list: friends stop here.
+    /// This device was taken off the own list: friends stop here. If nobody of the own people
+    /// did that: [`Friends::not_me`].
     RemovedHere,
-    /// A file in the folder was damaged and set aside.
+    /// A file in the folder was damaged and set aside. A conversation comes back at the next
+    /// meeting; after "settings.bin" friends are off until they are switched on again.
     Damaged { file: String },
 }
 
@@ -206,8 +249,13 @@ pub struct GroupInfo {
     pub name: String,
     pub founder: PersonId,
     pub members: Vec<(PersonId, String)>,
+    /// Members who said goodbye. They get nothing from here any more, but until the founder's
+    /// n0te took them off the others may still send them what is written: say so.
+    pub leaving: Vec<PersonId>,
     /// Not a member any more.
     pub out: bool,
+    /// An invitation from this friend, not accepted yet.
+    pub invited: Option<PersonId>,
 }
 
 /// Someone who is becoming a friend: before both confirmed, only the name is to be shown.
@@ -220,6 +268,21 @@ pub struct PendingInfo {
     pub words: Option<[String; 4]>,
     pub confirmed: bool,
     pub confirmed_there: bool,
+    /// They are a friend already.
+    pub again: bool,
+}
+
+/// Who pays for a letter.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Payer {
+    /// A device of theirs that was checked; over an open connection or not. (Whoever brings
+    /// recorded letters again over a relay doesn't use up what comes straight from them.)
+    Person(PersonId, bool),
+    /// Not a device known as theirs, but it knows the friendship's secret.
+    Odd(PersonId),
+    /// Someone who knows the group's secret, whoever they say they are.
+    Group(ChatId),
+    Code([u8; 16]),
 }
 
 struct Quota {
@@ -254,7 +317,22 @@ struct Identity {
     keys: DeviceKeys,
     endpoint: Endpoint,
     me: Me,
+    /// What this device last said about where friends deliver. (What counts is on the card.)
     hints: Vec<String>,
+    /// The cards that took this device off.
+    out: Option<Cards>,
+    /// This device's recovery key, for the vault.
+    recovery: Option<Secret>,
+    /// Recovery keys that go once a new vault is safe.
+    retire: Vec<[u8; 32]>,
+}
+
+/// How long n0te ran, see [`Item::born`].
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+struct Age {
+    age: Millis,
+    /// The clock on the wall at that moment.
+    at: Millis,
 }
 
 pub struct Friends {
@@ -268,6 +346,19 @@ pub struct Friends {
     friends: BTreeMap<PersonId, Friend>,
     removed: BTreeMap<PersonId, u64>,
     groups: BTreeMap<ChatId, Group>,
+    /// Groups that are gone for good, up to that list.
+    left: BTreeMap<ChatId, u64>,
+    /// Up to which number this device's messages may have been written, beside the conversations:
+    /// no number is used twice, also if a file is damaged.
+    numbers: BTreeMap<ChatId, u64>,
+    /// Files asked for.
+    wanted: BTreeSet<(PersonId, [u8; 32])>,
+    age: Age,
+    age_kept: Millis,
+    /// Looked after the start whether everybody knows the own card.
+    looked: bool,
+    /// Conversations in which someone brought something new and there is more.
+    going: BTreeSet<(ChatId, Who)>,
     chats: BTreeMap<ChatId, Chat>,
     codes: BTreeMap<[u8; 16], OwnCode>,
     pending: BTreeMap<PersonId, Pending>,
@@ -285,7 +376,7 @@ pub struct Friends {
     bye: Option<Millis>,
     /// See [`Friends::set_clock_off`].
     clock_off: i64,
-    quotas: BTreeMap<PersonId, Quota>,
+    quotas: BTreeMap<Payer, Quota>,
     events: VecDeque<Event>,
 }
 
@@ -317,6 +408,13 @@ impl NewDevice {
     }
 }
 
+impl Identity {
+    fn new(keys: DeviceKeys, endpoint: Endpoint, me: Me) -> Identity {
+        let hints = me.cards.card().hints.clone();
+        Identity { keys, endpoint, me, hints, out: None, recovery: None, retire: vec![] }
+    }
+}
+
 // --- opening ------------------------------------------------------------------------------------
 
 impl Friends {
@@ -328,7 +426,7 @@ impl Friends {
     pub fn create(dir: &Path, name: &str, colour: u32, endpoint: Endpoint, device: &str, now: Millis, mut rng: Box<dyn Random>) -> Result<Friends> {
         let keys = DeviceKeys::new(&mut *rng);
         let me = Me::create(name, colour, keys.entry(endpoint, device, now), &keys, &mut *rng);
-        Self::start(dir, Identity { keys, endpoint, me, hints: vec![] }, rng, true)
+        Self::start(dir, Identity::new(keys, endpoint, me), rng, true)
     }
 
     fn start(dir: &Path, id: Identity, rng: Box<dyn Random>, durable: bool) -> Result<Friends> {
@@ -362,12 +460,23 @@ impl Friends {
         // Never a new person in place of a damaged one: that has to be said.
         let mut id: Identity = store.get("me.bin")?.ok_or(Error::KeyDamaged)?;
         id.me.cards = Cards::meet(id.me.cards)?;
-        let settings = store.get("settings.bin")?.unwrap_or_default();
+        if let Some(c) = id.out {
+            id.out = Some(Cards::meet(c)?);
+        }
+        let settings = match store.get::<Settings>("settings.bin")? {
+            Some(s) => s,
+            // Damaged: rather quiet than something switched on that was off.
+            None => Settings { on: !store.damaged.iter().any(|f| f == "settings.bin"), ..Settings::default() },
+        };
         let removed = store.get("removed.bin")?.unwrap_or_default();
+        let left = store.get("left.bin")?.unwrap_or_default();
+        let numbers: BTreeMap<ChatId, u64> = store.get("numbers.bin")?.unwrap_or_default();
+        let wanted = store.get("wanted.bin")?.unwrap_or_default();
+        let age: Age = store.get("age.bin")?.unwrap_or_default();
         let mut friends = BTreeMap::new();
         for (_, mut f) in store.all::<Friend>("friends")? {
-            f.cards = Cards::meet(f.cards)?;
-            friends.insert(f.cards.card().person, f);
+            f.trust = f.trust.read()?;
+            friends.insert(f.card().person, f);
         }
         let mut groups = BTreeMap::new();
         for (_, g) in store.all::<Group>("groups")? {
@@ -381,18 +490,31 @@ impl Friends {
             p.code.cards = Cards::meet(p.code.cards)?;
             pending.insert(p.cards.card().person, p);
         }
-        let out = store.all::<Item>("out")?.into_iter().map(|(_, i)| (i.id, i)).collect();
+        let mut out: BTreeMap<ItemId, Item> = store.all::<Item>("out")?.into_iter().map(|(_, i)| (i.id, i)).collect();
         let mut chats = BTreeMap::new();
-        let mut names: BTreeSet<String> = store.names("chats", "loro")?.into_iter().collect();
-        names.extend(store.names("chats", "log")?);
-        for n in names {
-            if let Ok(id) = n.parse::<ChatId>() {
-                chats.insert(id, Chat::load(id, &mut store, &mut *rng)?);
+        let mut names: BTreeSet<ChatId> = store.names("chats", "loro")?.iter().chain(&store.names("chats", "log")?).filter_map(|n| n.parse().ok()).collect();
+        names.extend(numbers.keys());
+        for c in names {
+            let (mut chat, whole) = Chat::load(c, &mut store, &mut *rng)?;
+            // Not all of what this device wrote is there: it goes on behind any number it can
+            // have used.
+            let used = numbers.get(&c).copied().unwrap_or(0);
+            if !whole || chat.last_number(&id.keys.id()) + NUMBERS < used {
+                chat.skip_to(used);
             }
+            if let Some(m) = groups.get(&c).and_then(|g: &Group| g.member(&id.me.cards.card().person)) {
+                chat.begin(m.since);
+            }
+            chats.insert(c, chat);
         }
-        let removed_here = id.me.cards.card().device(&id.keys.id()).is_none();
+        // The item is written before the conversation: without its message it is nothing.
+        for i in out.values().filter(|i| i.msgs.as_ref().is_some_and(|(c, m)| chats.get(c).is_none_or(|c: &Chat| m.iter().any(|m| c.record(m).is_none())))).map(|i| i.id).collect::<Vec<_>>() {
+            out.remove(&i);
+            store.remove(&format!("out/{}.bin", hex(&i)))?;
+        }
+        let removed_here = id.out.is_some() || id.me.cards.card().device(&id.keys.id()).is_none();
         let events = store.damaged.drain(..).map(|file| Event::Damaged { file }).collect();
-        Ok(Friends {
+        let mut f = Friends {
             store,
             _lock: lock,
             rng,
@@ -402,6 +524,13 @@ impl Friends {
             friends,
             removed,
             groups,
+            left,
+            numbers,
+            wanted,
+            age,
+            age_kept: age.age,
+            looked: false,
+            going: BTreeSet::new(),
             chats,
             codes,
             pending,
@@ -418,7 +547,9 @@ impl Friends {
             clock_off: 0,
             quotas: BTreeMap::new(),
             events,
-        })
+        };
+        f.hide();
+        Ok(f)
     }
 
     // --- small helpers ---
@@ -485,10 +616,11 @@ impl Friends {
     }
 
     /// Puts an item on its way.
-    fn enqueue(&mut self, item: Item) -> Result<()> {
+    fn enqueue(&mut self, mut item: Item) -> Result<()> {
         if item.to.is_empty() {
             return Ok(());
         }
+        item.born = self.age.age;
         if let Some(r) = item.replace.clone() {
             self.drop_items(|i| i.rel == item.rel && i.replace.as_ref() == Some(&r));
         }
@@ -497,10 +629,78 @@ impl Friends {
         Ok(())
     }
 
+    /// Other messages in an item. It becomes a new one: a receipt for the old one, which may be
+    /// on its way already, says nothing about what is new in it.
+    fn change_item(&mut self, id: &ItemId, change: impl FnOnce(&mut Vec<MsgId>)) -> Result<()> {
+        let Some(mut i) = self.out.get(id).cloned() else { return Ok(()) };
+        (i.id, i.told_by, i.tries) = (self.new_id(), None, BTreeMap::new());
+        i.to.iter_mut().for_each(|t| t.stored = None);
+        change(&mut i.msgs.as_mut().ok_or(Error::Unknown)?.1);
+        self.enqueue(i)?;
+        self.drop_item(id);
+        Ok(())
+    }
+
+    /// Items that bring one of these messages of a conversation. (Numbers count anew in each.)
+    fn items_with(&self, chat: &ChatId, any: impl Fn(&MsgId) -> bool) -> Vec<ItemId> {
+        self.out.values().filter(|i| i.msgs.as_ref().is_some_and(|(c, v)| c == chat && v.iter().any(&any))).map(|i| i.id).collect()
+    }
+
     fn post(&mut self, rel: Rel, to: Vec<Who>, kind: u16, data: Vec<u8>, replace: Option<&str>, now: Millis) -> Result<()> {
         let mut i = Item::new(self.new_id(), rel, to, kind, data, now);
         i.replace = replace.map(str::to_string);
+        // Who doesn't hear of a lost device or a group's new secret goes on writing to the wrong
+        // ones, or can't read any more: that is tried until it is confirmed. (Each has a name, so
+        // there is one of a kind at most.)
+        if i.replace.is_some() && matches!(kind, CARD | GROUP | GROUP_OUT | OWN) {
+            i.life = Item::KEEPS;
+        }
+        if kind == CARD {
+            i.counter = self.my_card().counter;
+        }
         self.enqueue(i)
+    }
+
+    /// Days that passed while n0te looked; a clock that jumps counts as one at most.
+    fn tick(&mut self, now: Millis) {
+        if self.age.at != 0 {
+            self.age.age += now.saturating_sub(self.age.at).min(DAY);
+        }
+        self.age.at = now;
+        if self.age.age - self.age_kept > HOUR || self.age_kept == 0 {
+            self.age_kept = self.age.age.max(1);
+            let _ = self.store.put("age.bin", &self.age);
+        }
+    }
+
+    /// Who is blocked isn't shown in common groups either.
+    fn hide(&mut self) {
+        let who: BTreeSet<PersonId> = self.friends.iter().filter(|(_, f)| f.blocked).map(|(p, _)| *p).collect();
+        self.chats.values_mut().for_each(|c| c.hidden = who.clone());
+    }
+
+    /// Someone's list or a group changed: what wasn't believed may be now.
+    fn forgive(&mut self) {
+        self.chats.values_mut().for_each(|c| c.refused.clear());
+    }
+
+    /// Devices were taken off someone's list: remembers how far they had written until now.
+    /// Whatever they sign from then on, others may bring in good faith.
+    fn close(&mut self, p: &PersonId, before: &Card) -> Result<()> {
+        let me = self.me();
+        for (id, c) in &mut self.chats {
+            let group = self.groups.get(id);
+            let theirs = *p == me || pair(&me, p) == id.0 || group.is_some_and(|g| g.member(p).is_some());
+            let now = if *p == me { Some(self.id.me.cards.card()) } else { self.friends.get(p).map(Friend::card).or_else(|| group.and_then(|g| g.card(p))) };
+            let Some(now) = now.filter(|_| theirs) else { continue };
+            for d in before.devices.iter().filter(|d| now.device(&d.id).is_none()) {
+                let top = c.have().top(&d.id);
+                c.known.closed.entry(d.id).or_insert(top);
+                c.touch();
+            }
+            c.save(&self.store, &mut *self.rng)?;
+        }
+        Ok(())
     }
 
     /// The best card known of a person: their own as a friend before a group's list.
@@ -509,11 +709,11 @@ impl Friends {
             return Some(self.id.me.cards.card());
         }
         if let Some(f) = self.friends.get(p) {
-            return Some(f.cards.card());
+            return Some(f.card());
         }
         match group {
             Some(g) => self.groups.get(g)?.card(p),
-            None => self.groups.values().filter(|g| !g.out).filter_map(|g| g.card(p)).max_by_key(|c| c.counter),
+            None => self.groups.values().filter(|g| g.active()).filter_map(|g| g.card(p)).max_by_key(|c| c.counter),
         }
     }
 
@@ -555,17 +755,18 @@ impl Friends {
         self.tell_own(own, "settings", now)
     }
 
-    /// Where friends can deliver (relays this person reads); they are told.
+    /// Where friends can deliver (relays this person reads); they are told. It is on the card, one
+    /// for all own devices: the one that says something new here last counts. Saying the same again
+    /// changes nothing, so two devices that see it differently don't go on answering each other.
     pub fn set_hints(&mut self, hints: Vec<String>, now: Millis) -> Result<()> {
         if hints.len() > MAX_HINTS || hints.iter().any(|h| h.len() > MAX_HINT) {
             return Err(Error::TooMany);
         }
-        if hints != self.id.hints {
-            self.id.hints = hints;
-            self.save_me()?;
-            self.tell_card(now)?;
+        if hints == self.id.hints || self.removed_here {
+            return Ok(());
         }
-        Ok(())
+        self.id.hints = hints.clone();
+        if self.my_card().hints == hints { self.save_me() } else { self.change_card(now, |c| c.hints = hints) }
     }
 
     pub fn set_name(&mut self, name: &str, colour: u32, now: Millis) -> Result<()> {
@@ -579,9 +780,14 @@ impl Friends {
     }
 
     fn change_card(&mut self, now: Millis, f: impl FnOnce(&mut Card)) -> Result<()> {
-        let key = self.id.keys.sign.clone();
+        if self.removed_here {
+            return Err(Error::NotAllowed);
+        }
+        let (key, before) = (self.id.keys.sign.clone(), self.my_card().clone());
         self.id.me.change(&key, f)?;
         self.save_me()?;
+        let me = self.me();
+        self.close(&me, &before)?;
         self.boxes = None;
         self.tell_card(now)?;
         self.events.push_back(Event::Me);
@@ -590,15 +796,55 @@ impl Friends {
 
     /// The card to every friend, group and own device.
     fn tell_card(&mut self, now: Millis) -> Result<()> {
-        let data = enc(&CardNews { cards: self.id.me.cards.clone(), hints: self.id.hints.clone() });
         for p in self.friends.iter().filter(|(_, f)| !f.blocked).map(|(p, _)| *p).collect::<Vec<_>>() {
-            self.post(Rel::Friend(p), vec![Who::Person(p)], CARD, data.clone(), Some("card"), now)?;
+            self.post(Rel::Friend(p), vec![Who::Person(p)], CARD, self.card_news(), Some("card"), now)?;
         }
         for g in self.groups.keys().copied().collect::<Vec<_>>() {
-            let to = self.mates(&g).into_iter().filter(|p| !self.friends.contains_key(p)).map(Who::Person).collect();
-            self.post(Rel::Group(g), to, CARD, data.clone(), Some("card"), now)?;
+            self.tell_mates(&g, now)?;
         }
         self.tell_own(Own { cards: Some(self.id.me.cards.clone()), ..Own::default() }, "card", now)
+    }
+
+    fn card_news(&self) -> Vec<u8> {
+        enc(&CardNews { cards: self.id.me.cards.clone() })
+    }
+
+    /// The card to the members of a group who aren't friends.
+    fn tell_mates(&mut self, g: &ChatId, now: Millis) -> Result<()> {
+        let to = self.mates(g).into_iter().filter(|p| !self.friends.contains_key(p)).map(Who::Person).collect();
+        self.post(Rel::Group(*g), to, CARD, self.card_news(), Some("card"), now)
+    }
+
+    /// Once after the start: whoever hasn't confirmed the own card and isn't about to get it (the
+    /// program stopped in between) gets it now.
+    fn look(&mut self, now: Millis) -> Result<()> {
+        if std::mem::replace(&mut self.looked, true) {
+            return Ok(());
+        }
+        let counter = self.my_card().counter;
+        // (Stopped after the last "Die Wörter stimmen", before it was written down.)
+        for p in self.pending.iter().filter(|(_, p)| p.mine && p.theirs).map(|(k, _)| *k).collect::<Vec<_>>() {
+            self.complete(&p, now)?;
+        }
+        let known: Vec<PersonId> = self.friends.iter().filter(|(_, f)| f.blocked || f.heard >= counter).map(|(p, _)| *p).collect();
+        for p in self.friends.keys().copied().filter(|p| !known.contains(p)).collect::<Vec<_>>() {
+            if !self.out.values().any(|i| i.kind == CARD && i.rel == Rel::Friend(p) && i.counter == counter) {
+                self.post(Rel::Friend(p), vec![Who::Person(p)], CARD, self.card_news(), Some("card"), now)?;
+            }
+        }
+        let me = self.me();
+        let ids = |c: &Card| c.devices.iter().map(|d| d.id).collect::<BTreeSet<_>>();
+        let mine = ids(self.my_card());
+        for g in self.groups.values().filter(|g| g.active() && g.member(&me).is_some_and(|m| ids(m.cards.card()) != mine)).map(|g| g.state.id).collect::<Vec<_>>() {
+            self.tell_mates(&g, now)?;
+        }
+        Ok(())
+    }
+
+    /// For "Gerät entfernt": which friends know the own card as it is now. Until they do, they go
+    /// on writing to a device that was taken off.
+    pub fn heard(&self) -> Vec<(PersonId, bool)> {
+        self.friends.iter().filter(|(_, f)| !f.blocked).map(|(p, f)| (*p, f.heard >= self.my_card().counter)).collect()
     }
 
     fn tell_own(&mut self, own: Own, name: &str, now: Millis) -> Result<()> {
@@ -622,6 +868,7 @@ impl Friends {
             removed: self.removed.iter().map(|(p, r)| (*p, *r)).collect(),
             groups: self.groups.values().cloned().collect(),
             settings: Some(self.settings.clone()),
+            left: self.left.iter().map(|(g, e)| (*g, *e)).collect(),
         }
     }
 
@@ -638,8 +885,7 @@ impl Friends {
         // The same device again (n0te installed anew there): its old entry goes.
         self.change_card(now, |c| {
             let old: Vec<DeviceId> = c.devices.iter().filter(|x| x.endpoint == d.endpoint).map(|x| x.id).collect();
-            c.devices.retain(|x| !old.contains(&x.id));
-            c.gone.extend(old);
+            c.take_off(old);
             c.devices.push(d);
         })?;
         Ok(enc(&self.bundle(None, true)))
@@ -652,8 +898,8 @@ impl Friends {
         if cards.card().person.0 != sign_public(&b.secret) || cards.card().device(&new.keys.id()).is_none() {
             return Err(Error::Forged);
         }
-        let me = Me { secret: b.secret.clone(), cards };
-        Self::start(dir, Identity { keys: new.keys, endpoint: new.endpoint, me, hints: vec![] }, rng, true)?.filled(b)
+        let me = Me { secret: b.secret.clone(), cards, denied: vec![] };
+        Self::start(dir, Identity::new(new.keys, new.endpoint, me), rng, true)?.filled(b)
     }
 
     /// All of it or nothing: a half-filled folder doesn't count as this person's.
@@ -668,7 +914,7 @@ impl Friends {
     }
 
     fn fill(&mut self, b: Bundle) -> Result<()> {
-        self.take_own(b.own)?;
+        self.take_own(b.own, None)?;
         for (id, bytes) in b.chats {
             self.chat_mut(&id).unpack(&bytes)?;
             self.save_chat(&id)?;
@@ -680,28 +926,70 @@ impl Friends {
     /// Takes a device off the list ("Gerät verloren"): friends are told, nothing is sealed to it
     /// any more, and it is not believed any more. Groups this person founded get new secrets.
     pub fn remove_device(&mut self, d: &DeviceId, now: Millis) -> Result<()> {
-        if self.my_card().device(d).is_none() {
-            return Err(Error::Unknown);
-        }
+        let gone = self.my_card().device(d).cloned().ok_or(Error::Unknown)?;
         if *d == self.device() {
             return Err(Error::NotAllowed);
         }
         self.change_card(now, |c| {
-            c.devices.retain(|x| x.id != *d);
-            c.gone.push(*d);
+            // It knew the recovery keys too.
+            let keys: Vec<DeviceId> = c.recovery.iter().map(|r| DeviceId(*r)).collect();
+            c.take_off([*d].into_iter().chain(keys));
         })?;
+        self.id.recovery = None;
+        self.save_me()?;
         self.drop_done_devices()?;
+        self.tell_off(vec![gone], now)?;
+        self.renew_with(&self.me(), now)
+    }
+
+    /// Own devices that were taken off are told so (only that): one that isn't lost can then say
+    /// "Das war ich nicht".
+    fn tell_off(&mut self, who: Vec<Device>, now: Millis) -> Result<()> {
+        for d in who {
+            let own = Own { cards: Some(self.id.me.cards.clone()), ..Own::default() };
+            let mut i = Item::new(self.new_id(), Rel::Own, vec![Who::Device(d.id)], OWN, enc(&own), now);
+            i.replace = Some(format!("off {}", d.id));
+            i.devices = vec![d];
+            self.enqueue(i)?;
+        }
+        Ok(())
+    }
+
+    /// A new list and secret for every group this person leads and `p` is in.
+    fn renew_with(&mut self, p: &PersonId, now: Millis) -> Result<()> {
         let me = self.me();
-        for g in self.groups.values().filter(|g| g.state.founder == me && !g.out).map(|g| g.state.id).collect::<Vec<_>>() {
+        for g in self.groups.values().filter(|g| g.state.founder == me && g.active() && g.has(p)).map(|g| g.state.id).collect::<Vec<_>>() {
             self.renew(&g, now, |_| ())?;
         }
         Ok(())
     }
 
+    /// "Das war ich nicht", after [`Event::RemovedHere`]: this device goes on from the last own
+    /// list, and whoever took it off is off. Friends then have two lists that contradict each
+    /// other and believe neither until words are compared again; so it stops a finder at least.
+    pub fn not_me(&mut self, now: Millis) -> Result<()> {
+        let out = self.id.out.take().ok_or(Error::Unknown)?;
+        let (key, before) = (self.id.keys.sign.clone(), self.my_card().clone());
+        if let Err(e) = self.id.me.deny(&out, &key) {
+            self.id.out = Some(out);
+            return Err(e);
+        }
+        self.id.recovery = None;
+        self.removed_here = false;
+        self.save_me()?;
+        self.boxes = None;
+        let me = self.me();
+        self.close(&me, &before)?;
+        self.drop_done_devices()?;
+        self.tell_card(now)?;
+        self.events.push_back(Event::Me);
+        self.renew_with(&me, now)
+    }
+
     /// Items for own devices that are gone.
     fn drop_done_devices(&mut self) -> Result<()> {
         let own: Vec<Who> = self.others();
-        for id in self.out.values().filter(|i| i.rel == Rel::Own).map(|i| i.id).collect::<Vec<_>>() {
+        for id in self.out.values().filter(|i| i.rel == Rel::Own && i.devices.is_empty()).map(|i| i.id).collect::<Vec<_>>() {
             let i = self.out.get_mut(&id).expect("listed");
             i.to.retain(|t| own.contains(&t.who));
             if !i.open() {
@@ -711,45 +999,71 @@ impl Friends {
         Ok(())
     }
 
-    /// Everything for the cloud vault. The caller encrypts it. Each call makes a new recovery
-    /// key, which only this answer holds (friends learn its public half), so a lost device can't
-    /// use it: put the newest answer into the vault, then forget it.
+    /// Everything for the cloud vault. The caller encrypts it. In it is a recovery key that may
+    /// sign the next card after every device is lost; friends learn its public half with the first
+    /// vault, later ones hold the same key, so it does no harm if one never reaches the cloud.
+    /// Say so with [`Friends::vault_stored`] when one did.
+    ///
+    /// The key is worth as much as a device on the list, no more: this device knows it too, so
+    /// whoever has the device has the key. [`Friends::remove_device`] makes it worthless; then a
+    /// new vault is due ([`Friends::vault_due`]).
     pub fn vault(&mut self, chats: bool, now: Millis) -> Result<Vec<u8>> {
-        let recovery = Secret::new(&mut *self.rng);
-        let public = sign_public(&recovery);
-        self.change_card(now, |c| {
-            c.recovery.push(public);
-            let n = c.recovery.len();
-            c.recovery.drain(..n.saturating_sub(2));
-        })?;
-        Ok(enc(&self.bundle(Some(recovery), chats)))
+        if self.vault_due() {
+            let key = Secret::new(&mut *self.rng);
+            let public = sign_public(&key);
+            self.change_card(now, |c| c.recovery.push(public))?;
+            self.id.recovery = Some(key);
+            self.save_me()?;
+        }
+        Ok(enc(&self.bundle(self.id.recovery.clone(), chats)))
     }
 
-    /// The person back from the vault, on a new device. `lost`: all devices from before are gone
-    /// (else they stay on the list).
-    #[allow(clippy::too_many_arguments)]
-    pub fn restore(dir: &Path, vault: &[u8], endpoint: Endpoint, device: &str, lost: bool, now: Millis, mut rng: Box<dyn Random>) -> Result<Friends> {
+    /// Whether the vault in the cloud is worth nothing (there is none yet, or a device was taken
+    /// off since). New friends and groups are another reason to make one.
+    pub fn vault_due(&self) -> bool {
+        self.id.recovery.as_ref().is_none_or(|k| !self.my_card().recovery.contains(&sign_public(k)))
+    }
+
+    /// The last [`Friends::vault`] is safe in the cloud: the key this person came back with, which
+    /// the lost devices knew, goes now.
+    pub fn vault_stored(&mut self, now: Millis) -> Result<()> {
+        let old: Vec<DeviceId> = self.id.retire.iter().filter(|k| self.my_card().recovery.contains(*k)).map(|k| DeviceId(*k)).collect();
+        if self.vault_due() || old.is_empty() {
+            return Ok(());
+        }
+        self.change_card(now, |c| c.take_off(old))?;
+        self.id.retire.clear();
+        self.save_me()
+    }
+
+    /// The person back from the vault, on a new device, after **all** devices were lost: they are
+    /// off the list (one that turns up again says [`Event::RemovedHere`]). With one of them still
+    /// at hand, pair it instead ([`Friends::add_device`]).
+    pub fn restore(dir: &Path, vault: &[u8], endpoint: Endpoint, device: &str, now: Millis, mut rng: Box<dyn Random>) -> Result<Friends> {
         let b: Bundle = dec(vault)?;
-        let mut me = Me { secret: b.secret.clone(), cards: Cards::meet(b.own.cards.clone().ok_or(Error::Unreadable)?)? };
+        let mut me = Me { secret: b.secret.clone(), cards: Cards::meet(b.own.cards.clone().ok_or(Error::Unreadable)?)?, denied: vec![] };
         if me.cards.card().person.0 != sign_public(&me.secret) {
             return Err(Error::Forged);
         }
         let keys = DeviceKeys::new(&mut *rng);
         let entry = keys.entry(endpoint, device, now);
-        me.change(b.recovery.as_ref().ok_or(Error::Unreadable)?, |c| {
-            if lost {
-                let old = std::mem::take(&mut c.devices);
-                c.gone.extend(old.iter().map(|d| d.id));
-            }
+        let key = b.recovery.clone().ok_or(Error::Unreadable)?;
+        let before = me.cards.card().devices.clone();
+        me.change(&key, |c| {
+            c.take_off(c.devices.iter().map(|d| d.id).collect::<Vec<_>>());
             c.devices.push(entry);
             // The vault may be older than the last card friends saw: go well past it.
             c.counter += RESTORE_LEAP;
         })?;
         let cards = me.cards.clone();
-        let mut f = Self::start(dir, Identity { keys, endpoint, me, hints: vec![] }, rng, true)?.filled(Bundle { own: Own { cards: Some(cards), ..b.own }, ..b })?;
+        let mut id = Identity::new(keys, endpoint, me);
+        // It stays until the next vault is safe: this device may be lost before.
+        id.retire = vec![sign_public(&key)];
+        let mut f = Self::start(dir, id, rng, true)?.filled(Bundle { own: Own { cards: Some(cards), ..b.own }, ..b })?;
         f.tell_card(now)?;
+        f.tell_off(before, now)?;
         let mine = f.me();
-        for g in f.groups.values().filter(|g| g.state.founder == mine && !g.out).map(|g| g.state.id).collect::<Vec<_>>() {
+        for g in f.groups.values().filter(|g| g.state.founder == mine && g.active()).map(|g| g.state.id).collect::<Vec<_>>() {
             f.renew(&g, now, |s| s.epoch += RESTORE_LEAP)?;
         }
         Ok(f)
@@ -757,6 +1071,11 @@ impl Friends {
 }
 
 // --- becoming friends ---------------------------------------------------------------------------
+
+/// How long a code answers, and how long someone who has asked is remembered, in days n0te ran.
+/// (A confirmed one longer: the other side may be away.)
+const CODE_LIFE: Millis = (CODE_DAYS + 1) * DAY;
+const CONFIRMED_LIFE: Millis = 31 * DAY;
 
 impl Friends {
     /// A new code to show or send ([`Code::parse`] reads it), good for seven days and one person.
@@ -770,17 +1089,16 @@ impl Friends {
             eph: seal_public(&eph),
             commit: commit(&nonce, &self.me()),
             expires: code_until(now),
-            hints: self.id.hints.clone(),
         };
         let id = body.id;
         let (code, link) = Code::make(body, &self.id.keys.sign);
-        let own = OwnCode { bytes: code.bytes, eph, nonce, used: None };
+        let own = OwnCode { bytes: code.bytes, eph, nonce, used: None, born: self.age.age };
         self.store.put(&format!("codes/{}.bin", hex(&id)), &own)?;
         self.codes.insert(id, own);
         self.boxes = None;
         // Not a drawer full of old ones.
         while self.codes.len() > 20 {
-            let Some(old) = self.codes.iter().min_by_key(|(_, c)| c.body().map_or(0, |b| b.expires)).map(|(k, _)| *k) else { break };
+            let Some(old) = self.codes.iter().filter(|(k, _)| **k != id).min_by_key(|(_, c)| c.born).map(|(k, _)| *k) else { break };
             self.drop_code(&old);
         }
         Ok(link)
@@ -793,8 +1111,12 @@ impl Friends {
     }
 
     /// Asks the person whose code this is. Their name can be shown already (it is in the code).
+    /// Also for someone who is a friend: comparing words again settles which devices are theirs.
     pub fn add_friend(&mut self, code: &Code, now: Millis) -> Result<PersonId> {
         let person = code.person();
+        if self.removed_here {
+            return Err(Error::NotAllowed);
+        }
         if person == self.me() {
             return Err(Error::Yourself);
         }
@@ -805,30 +1127,29 @@ impl Friends {
         if now > code.expires().saturating_add(DAY) {
             return Err(Error::Expired);
         }
-        if self.friends.len() + self.pending.len() >= MAX_FRIENDS {
+        if !self.friends.contains_key(&person) && self.friends.len() + self.pending.len() >= MAX_FRIENDS {
             return Err(Error::TooMany);
         }
         let eph = Secret::new(&mut *self.rng);
-        let request = Request { code: code.body.id, cards: self.id.me.cards.short(), asker: self.device(), eph: seal_public(&eph), nonce: random(&mut *self.rng), hints: self.id.hints.clone() };
+        let request = enc(&Request { code: code.body.id, cards: self.id.me.cards.short(), asker: self.device(), eph: seal_public(&eph), nonce: random(&mut *self.rng) });
         self.forget_pending(&person)?;
         self.pending.insert(
             person,
             Pending {
                 cards: code.body.cards.clone(),
                 device: code.body.maker,
-                hints: code.body.hints.clone(),
                 code: code.body.clone(),
                 code_bytes: code.bytes.clone(),
-                asked: Some((request.clone(), eph)),
+                asked: Some(Asked { request: request.clone(), eph }),
                 root: None,
                 words: None,
                 mine: false,
                 theirs: false,
-                until: code_until(now),
+                born: self.age.age,
             },
         );
         self.save_pending(&person)?;
-        self.post(Rel::Code(person), vec![Who::Device(code.body.maker)], REQUEST, enc(&request), Some("request"), now)?;
+        self.post(Rel::Code(person), vec![Who::Device(code.body.maker)], REQUEST, request, Some("request"), now)?;
         Ok(person)
     }
 
@@ -841,27 +1162,40 @@ impl Friends {
     pub fn pending(&self) -> Vec<PendingInfo> {
         self.pending
             .iter()
-            .map(|(id, p)| PendingInfo { person: *id, name: p.cards.card().name.clone(), asked: p.asked.is_some(), words: p.words.clone(), confirmed: p.mine, confirmed_there: p.theirs })
+            .map(|(id, p)| PendingInfo {
+                person: *id,
+                name: p.cards.card().name.clone(),
+                asked: p.asked.is_some(),
+                words: p.words.clone(),
+                confirmed: p.mine,
+                confirmed_there: p.theirs,
+                again: self.friends.contains_key(id),
+            })
             .collect()
     }
 
     /// "Die Wörter stimmen."
     pub fn confirm(&mut self, person: &PersonId, now: Millis) -> Result<()> {
-        let p = self.pending.get_mut(person).ok_or(Error::Unknown)?;
-        if p.root.is_none() {
+        let p = self.pending.get(person).ok_or(Error::Unknown)?;
+        if p.root.is_none() || self.removed_here {
             return Err(Error::NotAllowed);
         }
-        let (device, first) = (p.device, !p.mine);
-        p.mine = true;
-        self.save_pending(person)?;
-        if first {
-            self.post(Rel::Root(*person), vec![Who::Device(device)], CONFIRM, vec![], Some("confirm"), now)?;
+        if !p.mine {
+            let to = vec![Who::Device(p.device)];
+            self.post(Rel::Root(*person), to, CONFIRM, vec![], Some("confirm"), now)?;
         }
+        let p = self.pending.get_mut(person).expect("just there");
+        (p.mine, p.born) = (true, self.age.age);
+        self.save_pending(person)?;
         self.complete(person, now)
     }
 
     /// "Nein", or the words differ. The other side isn't told.
     pub fn decline(&mut self, person: &PersonId) -> Result<()> {
+        if let Some(p) = self.pending.get(person).filter(|p| p.asked.is_none()) {
+            let id = p.code.id;
+            self.drop_code(&id);
+        }
         self.forget_pending(person)
     }
 
@@ -870,24 +1204,63 @@ impl Friends {
             return Ok(());
         }
         let p = self.pending.remove(person).expect("checked");
-        self.drop_items(|i| i.rel == Rel::Code(*person));
-        let old = self.friends.remove(person);
-        let mut cards = p.cards;
+        let me = self.me();
+        // The own card they have seen: in our code, or in the request that answered theirs.
+        let seen = match &p.asked {
+            Some(a) => dec::<Request>(&a.request).and_then(|r| Cards::meet(r.cards)),
+            None => Ok(p.code.cards.clone()),
+        };
+        let old = self.friends.get(person).cloned();
+        // The words settle who they are: the card they were compared with counts, and what was
+        // heard before only where it follows from it and still has that device.
+        let mut trust = Trust::new(p.cards);
         if let Some(o) = &old {
-            // Someone who was a friend already: whichever card is newer.
-            if o.cards.card().counter > cards.card().counter {
-                cards = o.cards.clone();
+            let mut t = trust.clone();
+            if t.learn(o.trust.cards(), false, 0).is_ok() && t.card().device(&p.device).is_some() {
+                trust = t;
+            } else {
+                // Whoever took that device off wasn't them, and may not object any more either.
+                let who = o.trust.cards().signer();
+                if who != p.device {
+                    trust.distrust(&[who], false, 0);
+                }
             }
         }
         let rev = now.max(old.as_ref().map_or(0, |o| o.rev + 1)).max(self.removed.get(person).map_or(0, |r| r + 1));
-        let friend = Friend { cards, root: p.root.expect("both confirmed"), blocked: false, rules: old.map(|o| o.rules).unwrap_or_default(), since: now, hints: p.hints, rev };
+        let friend = Friend {
+            trust,
+            root: p.root.expect("both confirmed"),
+            blocked: false,
+            rules: old.as_ref().map(|o| o.rules.clone()).unwrap_or_default(),
+            since: old.as_ref().map_or(now, |o| o.since),
+            compared: now.max(old.as_ref().map_or(0, |o| o.compared + 1)),
+            rev,
+            heard: seen.map_or(0, |c| c.card().counter),
+            doubts_us: false,
+        };
+        // (Written before the pending one goes: if the program stops here, it completes again.)
+        let heard = friend.heard;
+        let before = self.card_of(person, None).cloned();
         self.friends.insert(*person, friend);
         self.save_friend(person)?;
+        self.drop_items(|i| i.rel == Rel::Code(*person) || (i.rel == Rel::Friend(*person) && matches!(i.kind, CARD | DOUBT)));
         self.save_pending(person)?;
-        self.chat_mut(&ChatId(pair(&self.me(), person))).touch();
-        self.save_chat(&ChatId(pair(&self.me(), person)))?;
+        if p.asked.is_none() {
+            self.drop_code(&p.code.id);
+        }
+        self.chat_mut(&ChatId(pair(&me, person))).touch();
+        self.save_chat(&ChatId(pair(&me, person)))?;
         self.events.push_back(Event::Friend { person: *person });
-        self.tell_friend(person, now)
+        self.tell_friend(person, now)?;
+        if heard < self.my_card().counter {
+            self.post(Rel::Friend(*person), vec![Who::Person(*person)], CARD, self.card_news(), Some("card"), now)?;
+        }
+        if let Some(b) = before {
+            self.close(person, &b)?;
+        }
+        self.forgive();
+        // The groups' members hear from their founder that words were compared.
+        self.renew_with(person, now)
     }
 
     /// A friend, as this device knows them, to the other own devices.
@@ -903,7 +1276,7 @@ impl Friends {
         let mut r: Request = dec(&letter.data)?;
         r.cards = Cards::meet(r.cards)?;
         let person = r.cards.card().person;
-        if person != letter.from || r.asker != device || r.cards.card().device(&device).is_none() || r.hints.len() > MAX_HINTS || r.hints.iter().any(|h| h.len() > MAX_HINT) {
+        if person != letter.from || r.asker != device || r.cards.card().device(&device).is_none() {
             return Err(Error::Forged);
         }
         if person == self.me() || self.blocked(&person) {
@@ -914,29 +1287,30 @@ impl Friends {
             return Err(Error::NotAllowed);
         }
         let own = self.codes.get_mut(&r.code).ok_or(Error::Unknown)?;
-        let mark = hash("n0te friends request v1", &[&enc(&r)]);
+        let mark = hash("n0te friends request v1", &[&letter.data]);
         let body = own.body()?;
-        if let Some(used) = own.used {
-            // The same request again is fine; any other one is not: the nonce opens once.
-            return if used == mark { Ok(true) } else { Err(Error::NotAllowed) };
+        match own.used {
+            // The nonce opens once: only the same request again is fine.
+            Some(used) if used != mark => return Err(Error::NotAllowed),
+            Some(_) if self.pending.get(&person).is_some_and(|p| p.code.id == r.code) => return Ok(true),
+            // (The program stopped before it could answer: the same answer now.)
+            Some(_) => {}
+            None if now > body.expires.saturating_add(DAY) || self.age.age.saturating_sub(own.born) > CODE_LIFE => return Err(Error::Expired),
+            None => own.used = Some(mark),
         }
-        if now > body.expires + DAY {
-            return Err(Error::Expired);
-        }
-        own.used = Some(mark);
         let own = own.clone();
         // On the disk before the nonce can leave.
         self.store.put(&format!("codes/{}.bin", hex(&r.code)), &own)?;
-        let agreed = finish(&own.bytes, &body, &r, &own.nonce, &own.eph, &r.eph)?;
+        let agreed = finish(&own.bytes, &body.secret, &letter.data, &own.nonce, &own.eph, &r.eph)?;
         self.forget_pending(&person)?;
         let name = r.cards.card().name.clone();
-        let hints = std::mem::take(&mut r.hints);
-        self.pending.insert(person, Pending { cards: r.cards, device, code: body, code_bytes: own.bytes, asked: None, root: Some(agreed.root), words: Some(agreed.words), mine: false, theirs: false, until: code_until(now), hints });
-        self.save_pending(&person)?;
-        let data = enc(&Reveal { code: r.code, nonce: own.nonce, hints: self.id.hints.clone() });
+        let data = enc(&Reveal { code: r.code, nonce: own.nonce });
         self.post(Rel::Code(person), vec![Who::Device(device)], REVEAL, data, Some("reveal"), now)?;
-        let same_name = self.friends.iter().find(|(p, f)| **p != person && f.cards.card().name.to_lowercase() == name.to_lowercase()).map(|(p, _)| *p);
-        self.events.push_back(Event::Request { person, name, same_name });
+        self.pending.insert(person, Pending { cards: r.cards, device, code: body, code_bytes: own.bytes, asked: None, root: Some(agreed.root), words: Some(agreed.words), mine: false, theirs: false, born: self.age.age });
+        self.save_pending(&person)?;
+        let twin = self.friends.iter().find(|(p, f)| **p != person && same_name(&f.card().name, &name)).map(|(p, _)| *p);
+        let known = self.friends.get(&person).map(Friend::card);
+        self.events.push_back(Event::Request { person, name, same_name: twin, again: known.is_some(), new_device: known.is_some_and(|c| c.device(&device).is_none()) });
         self.events.push_back(Event::Words { person });
         Ok(true)
     }
@@ -945,14 +1319,14 @@ impl Friends {
         let r: Reveal = dec(&letter.data)?;
         let person = letter.from;
         let p = self.pending.get_mut(&person).filter(|p| p.code.id == code && r.code == code && p.device == device).ok_or(Error::Unknown)?;
-        let Some((request, eph)) = &p.asked else { return Err(Error::NotAllowed) };
+        let Some(asked) = &p.asked else { return Err(Error::NotAllowed) };
         if p.root.is_some() {
             return Ok(true);
         }
         if commit(&r.nonce, &person) != p.code.commit {
             return Err(Error::Forged);
         }
-        let agreed = finish(&p.code_bytes, &p.code, request, &r.nonce, eph, &p.code.eph)?;
+        let agreed = finish(&p.code_bytes, &p.code.secret, &asked.request, &r.nonce, &asked.eph, &p.code.eph)?;
         p.root = Some(agreed.root);
         p.words = Some(agreed.words);
         self.drop_items(|i| i.rel == Rel::Code(person) && i.kind == REQUEST);
@@ -968,8 +1342,9 @@ impl Friends {
     pub fn friends(&self) -> Vec<PersonId> {
         self.friends.keys().copied().collect()
     }
+    /// What a friend says about themselves, with the devices that are believed.
     pub fn friend(&self, p: &PersonId) -> Option<&Card> {
-        self.friends.get(p).map(|f| f.cards.card())
+        self.friends.get(p).map(Friend::card)
     }
     pub fn is_blocked(&self, p: &PersonId) -> bool {
         self.blocked(p)
@@ -982,11 +1357,29 @@ impl Friends {
         self.card_of(p, None).map(|c| c.name.clone())
     }
 
+    /// Of whom it is unclear which devices are really theirs ([`Event::InDoubt`]), and in which
+    /// group if they are no friend.
+    pub fn in_doubt(&self) -> Vec<(PersonId, Option<ChatId>)> {
+        let friends = self.friends.iter().filter(|(_, f)| f.trust.odd() && !f.blocked).map(|(p, _)| (*p, None));
+        let mates = self.groups.values().filter(|g| g.active()).flat_map(|g| g.mates.iter().filter(|(_, m)| m.trust.odd()).map(|(p, _)| (*p, Some(g.state.id))));
+        friends.chain(mates.filter(|(p, _)| !self.friends.contains_key(p) && *p != self.me())).collect()
+    }
+    /// Friends of whom we know that they don't know which own device to believe
+    /// ([`Event::DoubtsUs`]).
+    pub fn doubting_us(&self) -> Vec<PersonId> {
+        self.friends.iter().filter(|(_, f)| f.doubts_us && !f.blocked).map(|(p, _)| *p).collect()
+    }
+    fn say_doubts(&mut self, before: &[(PersonId, Option<ChatId>)]) {
+        let new = self.in_doubt().into_iter().filter(|d| !before.contains(d)).map(|(person, group)| Event::InDoubt { person, group });
+        self.events.extend(new);
+    }
+
     fn change_friend(&mut self, p: &PersonId, now: Millis, f: impl FnOnce(&mut Friend)) -> Result<()> {
         let x = self.friends.get_mut(p).ok_or(Error::Unknown)?;
         f(x);
         x.rev = now.max(x.rev + 1);
         self.save_friend(p)?;
+        self.hide();
         self.tell_friend(p, now)
     }
 
@@ -996,32 +1389,46 @@ impl Friends {
 
     /// At once and silent: nothing is taken from them, nothing goes to them, their mailbox isn't
     /// read, connections are refused ([`Friends::may_connect`]). They only see "Wartet hier" or
-    /// "Liegt bereit".
+    /// "Liegt bereit". In a common group the others still bring what they write there; it is kept
+    /// but not shown.
     pub fn block(&mut self, p: &PersonId, now: Millis) -> Result<()> {
-        self.forget_pending(p)?;
+        self.decline(p)?;
         self.change_friend(p, now, |f| f.blocked = true)?;
-        self.purge(p)
+        self.purge(p);
+        Ok(())
     }
 
-    /// Stops everything on its way to or for someone.
-    fn purge(&mut self, p: &PersonId) -> Result<()> {
+    /// Stops everything on its way to or for someone who isn't a friend any more or is blocked
+    /// (then in common groups too).
+    fn purge(&mut self, p: &PersonId) {
         self.drop_items(|i| i.rel == Rel::Friend(*p) || i.rel == Rel::Root(*p) || i.rel == Rel::Code(*p) || i.carried == Some(*p));
-        for id in self.out.values().filter(|i| matches!(i.rel, Rel::Group(_)) && i.to.iter().any(|t| t.who == Who::Person(*p))).map(|i| i.id).collect::<Vec<_>>() {
+        self.signals.retain(|(x, _)| x != p);
+        self.receipts.retain(|(r, _), _| *r != Rel::Friend(*p));
+        if self.blocked(p) {
+            self.drop_to(p, |r| matches!(r, Rel::Group(_) | Rel::GroupAt(..)));
+            self.receipts.retain(|(_, w), _| *w != Who::Person(*p));
+        }
+    }
+
+    /// Items under some relationships don't go to this person any more.
+    fn drop_to(&mut self, p: &PersonId, rel: impl Fn(&Rel) -> bool) {
+        for id in self.out.values().filter(|i| rel(&i.rel) && i.to.iter().any(|t| t.who == Who::Person(*p))).map(|i| i.id).collect::<Vec<_>>() {
             let i = self.out.get_mut(&id).expect("listed");
             i.to.retain(|t| t.who != Who::Person(*p));
             if !i.open() {
                 self.drop_item(&id);
             }
         }
-        self.receipts.retain(|(_, w), _| *w != Who::Person(*p));
-        self.signals.retain(|(x, _)| x != p);
-        Ok(())
     }
 
     pub fn unblock(&mut self, p: &PersonId, now: Millis) -> Result<()> {
         self.change_friend(p, now, |f| f.blocked = false)?;
-        let me = self.me();
-        self.ask_summary(&ChatId(pair(&me, p)), Who::Person(*p), true, false, now)
+        // What went past them meanwhile.
+        self.post(Rel::Friend(*p), vec![Who::Person(*p)], CARD, self.card_news(), Some("card"), now)?;
+        for (g, epoch) in self.led_with(p) {
+            self.tell_list(&g, p, epoch, now)?;
+        }
+        self.ask_summary(&self.chat_with(p), Who::Person(*p), true, false, now)
     }
 
     /// Not friends any more. The other side isn't told. `with_chat`: the conversation goes too.
@@ -1030,15 +1437,21 @@ impl Friends {
         self.removed.insert(*p, now.max(f.rev + 1));
         self.store.put("removed.bin", &self.removed)?;
         self.save_friend(p)?;
-        self.forget_pending(p)?;
-        self.purge(p)?;
+        self.hide();
+        self.decline(p)?;
+        self.purge(p);
         if with_chat {
-            let c = ChatId(pair(&self.me(), p));
-            self.chats.remove(&c);
-            self.store.remove(&format!("chats/{c}.loro"))?;
-            self.store.remove(&format!("chats/{c}.log"))?;
+            let c = self.chat_with(p);
+            self.drop_chat(&c)?;
         }
         self.tell_friend(p, now)
+    }
+
+    /// (Which numbers were used is still known: they may become friends again.)
+    fn drop_chat(&mut self, c: &ChatId) -> Result<()> {
+        self.chats.remove(c);
+        self.store.remove(&format!("chats/{c}.loro"))?;
+        self.store.remove(&format!("chats/{c}.log"))
     }
 
     /// Whether to accept (or open) a connection with a device: own devices, friends who aren't
@@ -1047,60 +1460,69 @@ impl Friends {
         if self.removed_here || !self.settings.on {
             return false;
         }
-        let mate = |g: &Group| !g.out && g.state.members.iter().any(|m| !self.blocked(&m.person) && self.card_of(&m.person, Some(&g.state.id)).is_some_and(|c| c.has_endpoint(e)));
+        let mate = |g: &Group| g.active() && g.state.members.iter().any(|m| !self.blocked(&m.person) && self.card_of(&m.person, Some(&g.state.id)).is_some_and(|c| c.has_endpoint(e)));
         self.my_card().has_endpoint(e)
-            || self.friends.values().any(|f| !f.blocked && f.cards.card().has_endpoint(e))
-            || (!self.friends.values().any(|f| f.blocked && f.cards.card().has_endpoint(e)) && (self.groups.values().any(mate) || self.pending.values().any(|p| p.cards.card().has_endpoint(e))))
+            || self.friends.values().any(|f| !f.blocked && f.card().has_endpoint(e))
+            || (!self.friends.values().any(|f| f.blocked && f.trust.cards().card().has_endpoint(e)) && (self.groups.values().any(mate) || self.pending.values().any(|p| p.cards.card().has_endpoint(e))))
     }
 
-    /// Whether someone may ask with a code of ours: then unknown devices may connect to deliver
-    /// one parcel.
+    /// Whether someone unknown may have something to say: with a code of ours, or as a friend's
+    /// device that was taken off and objects. Then unknown devices may connect to deliver one
+    /// parcel.
     pub fn expects_strangers(&self, now: Millis) -> bool {
-        self.codes.values().any(|c| c.used.is_none() && c.body().is_ok_and(|b| now <= b.expires + DAY))
+        self.codes.values().any(|c| c.used.is_none() && self.age.age.saturating_sub(c.born) <= CODE_LIFE && c.body().is_ok_and(|b| now <= b.expires.saturating_add(DAY)))
+            || self.friends.values().any(|f| !f.blocked && f.trust.may_object(now))
+            || self.groups.values().filter(|g| g.active()).any(|g| g.mates.iter().any(|(p, m)| *p != self.me() && m.trust.may_object(now)))
     }
 
     fn on_card(&mut self, from: PersonId, group: Option<ChatId>, news: CardNews, now: Millis) -> Result<bool> {
-        if news.hints.len() > MAX_HINTS || news.hints.iter().any(|h| h.len() > MAX_HINT) {
-            return Err(Error::TooMany);
-        }
         let before = self.card_of(&from, group.as_ref()).cloned().ok_or(Error::Unknown)?;
-        if let Some(f) = self.friends.get_mut(&from) {
-            let changed = match f.cards.follow(&news.cards) {
-                Ok(c) => c,
-                Err(Error::Forged) => {
-                    self.events.push_back(Event::CardRefused { person: from });
-                    return Ok(true);
-                }
-                Err(e) => return Err(e),
-            };
-            if !changed && f.hints == news.hints {
-                return Ok(true);
+        let doubts = self.in_doubt();
+        let friend = self.friends.contains_key(&from);
+        let trust = if let Some(f) = self.friends.get_mut(&from) { &mut f.trust } else { group.and_then(|g| self.groups.get_mut(&g)).and_then(|g| g.mate(&from)).ok_or(Error::Unknown)? };
+        let heard = trust.learn(&news.cards, false, now)?;
+        // Only what is believed is confirmed: "Lea weiß es" has to be true.
+        let ok = trust.believes(&news.cards);
+        if heard == Heard::Nothing {
+            return Ok(ok);
+        }
+        if friend {
+            if let Some(f) = self.friends.get_mut(&from) {
+                f.rev += 1;
             }
-            f.hints = news.hints;
-            f.rev += 1;
             self.save_friend(&from)?;
             self.tell_friend(&from, now)?;
-            self.events.push_back(Event::FriendChanged { person: from });
-        } else if let Some(g) = group.and_then(|g| self.groups.get_mut(&g)) {
-            let listed = &g.member(&from).ok_or(Error::Unknown)?.cards;
-            let mut c = g.cards.get(&from).filter(|c| c.card().counter > listed.card().counter).unwrap_or(listed).clone();
-            if !c.follow(&news.cards)? {
-                return Ok(true);
-            }
-            g.cards.insert(from, c);
-            let id = g.state.id;
-            self.save_group(&id)?;
-            self.events.push_back(Event::Group { chat: id });
+        } else if let Some(g) = &group {
+            self.save_group(g)?;
         }
-        // A device less: the groups we founded get a new secret it doesn't have.
-        let after = self.card_of(&from, group.as_ref()).cloned().ok_or(Error::Unknown)?;
-        if before.devices.iter().any(|d| after.device(&d.id).is_none()) {
-            let me = self.me();
-            for g in self.groups.values().filter(|g| g.state.founder == me && !g.out && g.has(&from)).map(|g| g.state.id).collect::<Vec<_>>() {
-                self.renew(&g, now, |_| ())?;
+        match heard {
+            Heard::Refused(_) if friend => {
+                self.events.push_back(Event::CardRefused { person: from });
+                return Ok(ok);
             }
+            Heard::Doubt(devices) if friend => {
+                // Both sides hear of it: one of them is the friend, who can do something.
+                let mut i = Item::new(self.new_id(), Rel::Friend(from), vec![Who::Person(from)], DOUBT, vec![], now);
+                (i.devices, i.life, i.replace) = (devices, 7 * DAY, Some("doubt".into()));
+                self.enqueue(i)?;
+            }
+            Heard::Changed if friend => self.events.push_back(Event::FriendChanged { person: from }),
+            Heard::Changed => self.events.extend(group.map(|chat| Event::Group { chat })),
+            _ => {}
         }
-        Ok(true)
+        self.say_doubts(&doubts);
+        self.devices_changed(&from, group.as_ref(), &before, now)?;
+        Ok(ok)
+    }
+
+    /// Someone's devices may not be those they were.
+    fn devices_changed(&mut self, p: &PersonId, group: Option<&ChatId>, before: &Card, now: Millis) -> Result<()> {
+        self.forgive();
+        self.close(p, before)?;
+        let ids = |c: &Card| c.devices.iter().map(|d| d.id).collect::<BTreeSet<_>>();
+        // The groups we lead: the others hear of the new device, and one that is off doesn't know
+        // the new secret.
+        if self.card_of(p, group).is_some_and(|c| ids(c) != ids(before)) { self.renew_with(p, now) } else { Ok(()) }
     }
 }
 
@@ -1109,64 +1531,82 @@ impl Friends {
 impl Friends {
     /// Everybody else in a group whom we write to.
     fn mates(&self, g: &ChatId) -> Vec<PersonId> {
+        self.groups.get(g).filter(|g| g.active()).map(|g| self.others_in(g)).unwrap_or_default()
+    }
+    fn others_in(&self, g: &Group) -> Vec<PersonId> {
         let me = self.me();
-        self.groups.get(g).filter(|g| !g.out).map(|g| g.state.members.iter().map(|m| m.person).filter(|p| *p != me && g.has(p) && !self.blocked(p)).collect()).unwrap_or_default()
+        g.state.members.iter().map(|m| m.person).filter(|p| *p != me && g.has(p) && !self.blocked(p)).collect()
     }
 
+    /// The groups this person leads and `p` is in, and their number now.
+    fn led_with(&self, p: &PersonId) -> Vec<(ChatId, u64)> {
+        let me = self.me();
+        self.groups.values().filter(|g| g.state.founder == me && g.active() && g.has(p)).map(|g| (g.state.id, g.state.epoch)).collect()
+    }
+
+    /// Also the open invitations ([`GroupInfo::invited`]) and the groups one has left.
     pub fn groups(&self) -> Vec<GroupInfo> {
         self.groups
             .values()
+            .filter(|g| !g.deleted)
             .map(|g| GroupInfo {
                 chat: g.state.id,
                 name: g.state.name.clone(),
                 founder: g.state.founder,
-                members: g.state.members.iter().filter(|m| g.has(&m.person)).map(|m| (m.person, self.card_of(&m.person, Some(&g.state.id)).map(|c| c.name.clone()).unwrap_or_default())).collect(),
+                members: g.state.members.iter().map(|m| (m.person, self.card_of(&m.person, Some(&g.state.id)).map(|c| c.name.clone()).unwrap_or_default())).collect(),
+                leaving: g.leaving.iter().copied().filter(|p| g.member(p).is_some()).collect(),
                 out: g.out,
+                invited: Some(g.by).filter(|_| g.open),
             })
             .collect()
     }
 
+    fn room_for_groups(&self) -> Result<()> {
+        if self.groups.values().filter(|g| g.active()).count() < MAX_GROUPS { Ok(()) } else { Err(Error::TooMany) }
+    }
+
+    /// The others are invited: they are in it once they said yes.
     pub fn create_group(&mut self, name: &str, people: &[PersonId], now: Millis) -> Result<ChatId> {
-        if self.groups.len() >= MAX_GROUPS {
+        self.room_for_groups()?;
+        if self.removed_here {
+            return Err(Error::NotAllowed);
+        }
+        let (me, seed) = (self.me(), random(&mut *self.rng));
+        let id = group_id(&me, &seed);
+        let secret = Secret::new(&mut *self.rng);
+        let own = Member { person: me, since: 0, epoch: 1, cards: self.id.me.cards.short(), compared: 0, off: vec![], odd: false };
+        let mut state = GroupState { id, first: me, seed, name: clean_name(name, MAX_GROUP_NAME), founder: me, epoch: 1, lock: lock_of(&secret), members: vec![own], past: vec![] };
+        for p in people {
+            if state.member(p).is_none() {
+                state.members.push(self.new_member(p, 0, 1)?);
+            }
+        }
+        if state.members.len() > MAX_MEMBERS {
             return Err(Error::TooMany);
         }
-        let id = ChatId(random(&mut *self.rng));
-        let me = self.me();
-        let secret = Secret::new(&mut *self.rng);
-        let mut state = GroupState { id, name: clean(name.trim(), 100), founder: me, epoch: 1, lock: lock_of(&secret), members: vec![Member { person: me, since: 0, cards: self.id.me.cards.short() }] };
-        for p in people {
-            self.put_in(&mut state, p, 0)?;
-        }
         let signed = SignedState::make(&state, self.device(), &self.id.keys.sign);
-        let g = Group::new(state, signed, secret);
-        self.groups.insert(id, g);
+        self.groups.insert(id, Group::new(state, signed, secret, now));
         self.save_group(&id)?;
         self.chat_mut(&id).touch();
         self.save_chat(&id)?;
-        self.tell_group(&id, &[], now)?;
+        self.tell_group(&id, &[], 0, now)?;
         Ok(id)
     }
 
-    fn put_in(&self, s: &mut GroupState, p: &PersonId, since: u64) -> Result<()> {
+    fn new_member(&self, p: &PersonId, since: u64, epoch: u64) -> Result<Member> {
         let f = self.active(p).ok_or(Error::Unknown)?;
-        if s.members.iter().any(|m| m.person == *p) {
-            return Ok(());
-        }
-        if s.members.len() >= MAX_MEMBERS {
-            return Err(Error::TooMany);
-        }
-        s.members.push(Member { person: *p, since, cards: f.cards.short() });
-        Ok(())
+        Ok(Member { person: *p, since, epoch, cards: f.trust.cards().short(), compared: f.compared, off: f.trust.disbelieved(), odd: f.trust.odd() })
     }
 
     /// A new list with a new secret (the founder only).
     fn renew(&mut self, id: &ChatId, now: Millis, f: impl FnOnce(&mut GroupState)) -> Result<()> {
         let me = self.me();
-        let g = self.groups.get(id).filter(|g| !g.out).ok_or(Error::Unknown)?;
-        if g.state.founder != me {
+        let clock = self.chats.get(id).map_or(0, Chat::clock);
+        let g = self.groups.get(id).filter(|g| !g.out && !g.deleted).ok_or(Error::Unknown)?;
+        if g.state.founder != me || self.removed_here {
             return Err(Error::NotAllowed);
         }
-        let before: Vec<PersonId> = g.state.members.iter().map(|m| m.person).collect();
+        let before = g.state.epoch;
         let mut state = g.state.clone();
         state.members.retain(|m| g.has(&m.person));
         f(&mut state);
@@ -1175,72 +1615,93 @@ impl Friends {
         for m in &mut state.members {
             if m.person == me {
                 m.cards = self.id.me.cards.short();
-            } else if let Some(c) = self.friends.get(&m.person) {
-                m.cards = c.cards.short();
-            } else if let Some(c) = g.cards.get(&m.person).filter(|c| c.card().counter > m.cards.card().counter) {
-                m.cards = c.short();
+            } else if let Some(f) = self.friends.get(&m.person) {
+                (m.cards, m.compared, m.off, m.odd) = (f.trust.cards().short(), f.compared, f.trust.disbelieved(), f.trust.odd());
+            } else {
+                g.describe(m);
             }
         }
+        // Who is out now: what they wrote until here is still theirs.
+        let gone: Vec<Member> = g.state.members.iter().filter(|m| m.person != me && state.member(&m.person).is_none()).cloned().collect();
+        let members = &state.members;
+        state.past.retain(|p| members.iter().chain(&gone).all(|m| m.person != p.person));
+        for mut m in gone.iter().cloned() {
+            g.describe(&mut m);
+            if let Some(f) = self.friends.get(&m.person) {
+                m.cards = f.trust.cards().short();
+            }
+            state.past.push(Past { person: m.person, until: clock, cards: m.cards });
+        }
+        let n = state.past.len();
+        state.past.drain(..n.saturating_sub(MAX_PAST));
         let secret = Secret::new(&mut *self.rng);
         state.lock = lock_of(&secret);
         let signed = SignedState::make(&state, self.device(), &self.id.keys.sign);
-        let gone: Vec<PersonId> = before.into_iter().filter(|p| *p != me && !state.members.iter().any(|m| m.person == *p)).collect();
-        self.groups.get_mut(id).expect("checked").replace(state, signed, secret);
+        let g = self.groups.get_mut(id).expect("checked");
+        g.replace(state, signed, secret, now);
+        g.look(&me);
         self.save_group(id)?;
+        let gone: Vec<PersonId> = gone.iter().map(|m| m.person).collect();
         for p in &gone {
             self.leave_items(id, p);
         }
-        self.tell_group(id, &gone, now)
+        self.tell_group(id, &gone, before, now)
     }
 
     /// Nothing more of a group goes to someone who isn't in it.
     fn leave_items(&mut self, g: &ChatId, p: &PersonId) {
-        for id in self.out.values().filter(|i| i.rel == Rel::Group(*g)).map(|i| i.id).collect::<Vec<_>>() {
-            let i = self.out.get_mut(&id).expect("listed");
-            i.to.retain(|t| t.who != Who::Person(*p));
-            if !i.open() {
-                self.drop_item(&id);
-            }
-        }
+        self.drop_to(p, |r| matches!(r, Rel::Group(x) | Rel::GroupAt(x, _) if x == g));
     }
 
-    /// The list to every member, under the friendship with each; and to who is out, that they are.
-    fn tell_group(&mut self, id: &ChatId, gone: &[PersonId], now: Millis) -> Result<()> {
-        let g = &self.groups[id];
-        let data = enc(&g.news());
-        let before = g.secrets.iter().rev().nth(1).map_or(0, |s| s.0);
-        for p in self.mates(id) {
-            // A founder who took over may not be everybody's friend: then under the group's old
-            // secret, sealed only to that member. (Each list under the one before, so none of these
-            // replaces another.)
-            if self.active(&p).is_some() {
-                self.post(Rel::Friend(p), vec![Who::Person(p)], GROUP, data.clone(), Some(&format!("group {id} {p}")), now)?;
-            } else {
-                self.post(Rel::GroupAt(*id, before), vec![Who::Person(p)], GROUP, data.clone(), None, now)?;
-            }
+    /// The list to every member; and to who is out, that they are. `before`: the number of the
+    /// list they know.
+    fn tell_group(&mut self, id: &ChatId, gone: &[PersonId], before: u64, now: Millis) -> Result<()> {
+        for p in self.others_in(&self.groups[id]) {
+            self.tell_list(id, &p, before, now)?;
         }
-        for p in gone.iter().filter(|p| self.active(p).is_some()).copied().collect::<Vec<_>>() {
-            self.post(Rel::Friend(p), vec![Who::Person(p)], GROUP_OUT, enc(id), Some(&format!("group {id} {p}")), now)?;
+        let out = enc(&GroupOut { chat: *id, epoch: self.groups[id].state.epoch });
+        for p in gone {
+            self.post_list(id, p, GROUP_OUT, out.clone(), before, now)?;
         }
         self.events.push_back(Event::Group { chat: *id });
         self.tell_own_group(id, now)
     }
 
+    fn tell_list(&mut self, id: &ChatId, p: &PersonId, known: u64, now: Millis) -> Result<()> {
+        let news = enc(&self.groups[id].news());
+        self.post_list(id, p, GROUP, news, known, now)
+    }
+
+    /// Under the friendship. A founder who took over may not be everybody's friend: then under the
+    /// group's secret that this member knows, sealed only to them. (Each list under the one
+    /// before, so none of these replaces another.)
+    fn post_list(&mut self, id: &ChatId, p: &PersonId, kind: u16, data: Vec<u8>, known: u64, now: Millis) -> Result<()> {
+        let to = vec![Who::Person(*p)];
+        if self.friends.contains_key(p) {
+            return if self.blocked(p) { Ok(()) } else { self.post(Rel::Friend(*p), to, kind, data, Some(&format!("group {id} {p}")), now) };
+        }
+        self.post(Rel::GroupAt(*id, known), to, kind, data, Some(&format!("group {id} {p}")), now)
+    }
+
     fn tell_own_group(&mut self, id: &ChatId, now: Millis) -> Result<()> {
-        let own = Own { groups: self.groups.get(id).cloned().into_iter().collect(), ..Own::default() };
+        let own = Own { groups: self.groups.get(id).filter(|g| !g.deleted).cloned().into_iter().collect(), left: self.left.get(id).map(|e| (*id, *e)).into_iter().collect(), ..Own::default() };
         self.tell_own(own, &format!("group {id}"), now)
     }
 
     /// New members see what is written from now on, not what was before.
     pub fn add_member(&mut self, id: &ChatId, p: &PersonId, now: Millis) -> Result<()> {
+        let g = self.groups.get(id).filter(|g| g.active()).ok_or(Error::Unknown)?;
+        if g.has(p) {
+            return Ok(());
+        }
+        if g.state.members.iter().filter(|m| g.has(&m.person)).count() >= MAX_MEMBERS {
+            return Err(Error::TooMany);
+        }
         let since = self.chats.get(id).map_or(0, |c| c.clock() + 1);
-        let mut state = self.groups.get(id).ok_or(Error::Unknown)?.state.clone();
-        self.put_in(&mut state, p, since)?;
-        let new = state.members.pop().expect("just put in");
+        let new = self.new_member(p, since, g.state.epoch + 1)?;
         self.renew(id, now, |s| {
-            if s.members.iter().all(|m| m.person != new.person) {
-                s.members.push(new);
-            }
+            s.members.retain(|m| m.person != new.person);
+            s.members.push(new);
         })
     }
 
@@ -1252,77 +1713,185 @@ impl Friends {
     }
 
     pub fn rename_group(&mut self, id: &ChatId, name: &str, now: Millis) -> Result<()> {
-        self.renew(id, now, |s| s.name = clean(name.trim(), 100))
+        self.renew(id, now, |s| s.name = clean_name(name, MAX_GROUP_NAME))
     }
 
-    /// Out of a group. A founder passes it on to the next member first.
+    /// Yes to an invitation. What was written since it was sent comes now.
+    pub fn accept_group(&mut self, id: &ChatId, now: Millis) -> Result<()> {
+        self.room_for_groups()?;
+        let me = self.me();
+        let g = self.groups.get_mut(id).filter(|g| g.open && !g.deleted).ok_or(Error::Unknown)?;
+        g.accept(&me);
+        self.save_group(id)?;
+        self.chat_mut(id).touch();
+        self.save_chat(id)?;
+        self.events.push_back(Event::Group { chat: *id });
+        self.tell_own_group(id, now)?;
+        self.tell_mates(id, now)?;
+        for p in self.mates(id) {
+            self.ask_summary(id, Who::Person(p), true, false, now)?;
+        }
+        Ok(())
+    }
+
+    /// Out of a group, or no to an invitation. The conversation stays, see
+    /// [`Friends::delete_group`]. A founder passes it on to the next member first.
     pub fn leave_group(&mut self, id: &ChatId, now: Millis) -> Result<()> {
         let me = self.me();
-        let mates = self.mates(id);
-        let g = self.groups.get(id).filter(|g| !g.out).ok_or(Error::Unknown)?;
-        if g.state.founder == me && !mates.is_empty() {
-            let next = mates[0];
+        let g = self.groups.get(id).filter(|g| !g.out && !g.deleted).ok_or(Error::Unknown)?;
+        let (open, mates) = (g.open, self.others_in(g));
+        // One who can be reached at all, if there is one.
+        let reached = |p: &&PersonId| self.card_of(p, Some(id)).is_some_and(|c| !c.devices.is_empty());
+        let next = mates.iter().find(reached).or(mates.first()).copied();
+        if let Some(next) = next.filter(|_| g.state.founder == me && g.may_pass_on()) {
             self.renew(id, now, |s| s.founder = next)?;
         }
-        let to: Vec<Who> = mates.into_iter().map(Who::Person).collect();
-        self.drop_items(|i| i.rel == Rel::Group(*id) && i.kind != GROUP);
-        self.post(Rel::Group(*id), to, LEAVE, enc(id), None, now)?;
-        self.groups.get_mut(id).expect("checked").out = true;
+        self.drop_items(|i| i.rel == Rel::Group(*id));
+        // Nobody else has heard of someone who says no.
+        let founder = self.groups[id].state.founder;
+        self.goodbye(id, if open { vec![founder] } else { mates }, now)?;
         self.save_group(id)?;
         self.events.push_back(Event::GroupLeft { chat: *id });
+        if open { self.forget_group(id)? }
         self.tell_own_group(id, now)
+    }
+
+    fn goodbye(&mut self, id: &ChatId, to: Vec<PersonId>, now: Millis) -> Result<()> {
+        let me = self.me();
+        let g = self.groups.get_mut(id).ok_or(Error::Unknown)?;
+        g.leave(&me, g.state.epoch);
+        let data = enc(&Leave { chat: *id, epoch: g.left });
+        let to = to.into_iter().filter(|p| *p != me).map(Who::Person).collect();
+        self.post(Rel::Group(*id), to, LEAVE, data, Some("leave"), now)
+    }
+
+    /// The group and its conversation go from the own devices (leaves it first).
+    pub fn delete_group(&mut self, id: &ChatId, now: Millis) -> Result<()> {
+        let g = self.groups.get(id).filter(|g| !g.deleted).ok_or(Error::Unknown)?;
+        if !g.out {
+            self.leave_group(id, now)?;
+        }
+        self.forget_group(id)?;
+        self.tell_own_group(id, now)
+    }
+
+    fn forget_group(&mut self, id: &ChatId) -> Result<()> {
+        let me = self.me();
+        let Some(g) = self.groups.get_mut(id) else { return Ok(()) };
+        g.leave(&me, g.state.epoch);
+        g.deleted = true;
+        let left = self.left.entry(*id).or_default();
+        *left = (*left).max(g.left);
+        self.store.put("left.bin", &self.left)?;
+        self.save_group(id)?;
+        self.drop_chat(id)
     }
 
     fn on_group(&mut self, from: PersonId, news: GroupNews, now: Millis) -> Result<bool> {
         let id = news.signed.id()?;
         let me = self.me();
-        // Two people's own conversation is no group.
-        if self.friends.keys().any(|p| ChatId(pair(&me, p)) == id) {
-            return Err(Error::Forged);
+        let Some(mut g) = self.groups.get(&id).cloned() else { return self.on_invitation(from, id, news, now) };
+        let doubts = self.in_doubt();
+        let (was_out, was_open) = (g.out, g.open);
+        let before: Vec<Card> = g.mates.keys().filter(|p| **p != me && !self.friends.contains_key(p)).filter_map(|p| g.card(p).cloned()).collect();
+        if !g.update(news, now, |p| self.card_of(p, Some(&id)).cloned())? {
+            return Ok(true);
         }
-        match self.groups.get(&id) {
-            Some(g) => {
-                let mut g = g.clone();
-                if !g.update(news, |p| self.card_of(p, Some(&id)).cloned())? {
-                    return Ok(true);
-                }
-                g.out = !g.state.members.iter().any(|m| m.person == me);
-                let out = g.out;
-                self.groups.insert(id, g);
-                if out {
-                    self.drop_items(|i| i.rel == Rel::Group(id));
-                    self.events.push_back(Event::GroupLeft { chat: id });
-                } else {
-                    let still = self.mates(&id);
-                    let gone: BTreeSet<PersonId> = self.out.values().filter(|i| i.rel == Rel::Group(id)).flat_map(|i| i.to.iter()).filter_map(|t| if let Who::Person(p) = t.who { Some(p) } else { None }).filter(|p| !still.contains(p)).collect();
-                    gone.iter().for_each(|p| self.leave_items(&id, p));
-                }
-            }
-            None => {
-                if self.groups.len() >= MAX_GROUPS {
-                    return Err(Error::TooMany);
-                }
-                let founder = self.active(&from).ok_or(Error::NotAllowed)?.cards.card().clone();
-                let g = Group::join(news, &founder)?;
-                if !g.has(&me) {
-                    return Err(Error::NotAllowed);
-                }
-                self.groups.insert(id, g);
-            }
+        g.look(&me);
+        let invited = g.open && !was_open;
+        if invited {
+            // Taken in again is asked again.
+            self.room_for_invitation(&g.state.founder)?;
+            (g.by, g.deleted) = (g.state.founder, false);
         }
+        let (out, open, by, listed) = (g.out, g.open, g.by, g.member(&me).is_some());
+        let still = self.others_in(&g);
+        self.groups.insert(id, g);
         self.save_group(&id)?;
-        self.chat_mut(&id).touch();
-        self.save_chat(&id)?;
-        self.events.push_back(Event::Group { chat: id });
+        self.forgive();
+        for c in before {
+            self.close(&c.person, &c)?;
+        }
+        if out {
+            self.drop_items(|i| matches!(i.rel, Rel::Group(g) | Rel::GroupAt(g, _) if g == id) && i.kind != LEAVE);
+            if !was_out {
+                self.events.push_back(Event::GroupLeft { chat: id });
+            }
+            if listed && !self.out.values().any(|i| i.rel == Rel::Group(id) && i.kind == LEAVE) {
+                // They haven't heard the goodbye.
+                let founder = self.groups[&id].state.founder;
+                self.goodbye(&id, vec![founder], now)?;
+            }
+        } else if open {
+            self.events.push_back(if invited { Event::Invited { chat: id, person: by } } else { Event::Group { chat: id } });
+        } else {
+            let gone: BTreeSet<PersonId> = self.out.values().filter(|i| i.rel == Rel::Group(id)).flat_map(|i| i.to.iter()).filter_map(|t| if let Who::Person(p) = t.who { Some(p) } else { None }).filter(|p| !still.contains(p)).collect();
+            gone.iter().for_each(|p| self.leave_items(&id, p));
+            self.events.push_back(Event::Group { chat: id });
+            // What was written under secrets that weren't known here.
+            if still.contains(&from) {
+                self.ask_summary(&id, Who::Person(from), true, true, now)?;
+            }
+        }
+        self.say_doubts(&doubts);
         self.tell_own_group(&id, now)?;
         Ok(true)
     }
 
-    fn on_leave(&mut self, from: PersonId, id: ChatId, now: Millis) -> Result<bool> {
+    fn room_for_invitation(&self, by: &PersonId) -> Result<()> {
+        let open = |f: &dyn Fn(&Group) -> bool| self.groups.values().filter(|g| g.open && !g.deleted && f(g)).count();
+        if open(&|g| g.by == *by) < INVITATIONS && open(&|_| true) < MAX_INVITATIONS { Ok(()) } else { Err(Error::TooMany) }
+    }
+
+    fn on_invitation(&mut self, from: PersonId, id: ChatId, news: GroupNews, now: Millis) -> Result<bool> {
+        // (The id can't be another conversation's, see `group_id`; looked at all the same.)
+        if self.friend_of(&id).is_some() || self.chats.get(&id).is_some_and(|c| !c.is_empty()) {
+            return Err(Error::Forged);
+        }
         let me = self.me();
+        let founder = self.active(&from).ok_or(Error::NotAllowed)?.card().clone();
+        let mut g = Group::join(news, &founder, now)?;
+        if !g.has(&me) {
+            return Err(Error::NotAllowed);
+        }
+        g.leave(&me, self.left.get(&id).copied().unwrap_or(0));
+        if g.out {
+            // From before it was deleted here.
+            return Ok(true);
+        }
+        self.room_for_invitation(&from)?;
+        self.groups.insert(id, g);
+        self.save_group(&id)?;
+        self.events.push_back(Event::Invited { chat: id, person: from });
+        self.tell_own_group(&id, now)?;
+        Ok(true)
+    }
+
+    fn on_group_out(&mut self, from: PersonId, o: GroupOut, now: Millis) -> Result<bool> {
+        let me = self.me();
+        let Some(g) = self.groups.get_mut(&o.chat).filter(|g| g.state.founder == from && !g.out && !g.deleted) else { return Ok(true) };
+        // An old one doesn't count (and nobody can put one out for good).
+        if o.epoch <= g.state.epoch || o.epoch - g.state.epoch > MAX_JUMP {
+            return Ok(true);
+        }
+        let open = g.open;
+        g.leave(&me, o.epoch);
+        self.drop_items(|i| matches!(i.rel, Rel::Group(g) | Rel::GroupAt(g, _) if g == o.chat));
+        self.save_group(&o.chat)?;
+        self.events.push_back(Event::GroupLeft { chat: o.chat });
+        if open { self.forget_group(&o.chat)? }
+        self.tell_own_group(&o.chat, now)?;
+        Ok(true)
+    }
+
+    fn on_leave(&mut self, from: PersonId, l: Leave, now: Millis) -> Result<bool> {
+        let me = self.me();
+        let id = l.chat;
         let g = self.groups.get_mut(&id).ok_or(Error::Unknown)?;
-        g.leaving.insert(from);
-        let mine = g.state.founder == me && !g.out;
+        if g.member(&from).is_none_or(|m| l.epoch < m.epoch) || !g.leaving.insert(from) {
+            return Ok(true);
+        }
+        let mine = g.state.founder == me && g.active();
         self.save_group(&id)?;
         self.leave_items(&id, &from);
         self.events.push_back(Event::Group { chat: id });
@@ -1344,8 +1913,16 @@ impl Friends {
     }
 
     fn chat_mut(&mut self, id: &ChatId) -> &mut Chat {
+        let me = self.me();
         let rng = &mut *self.rng;
-        self.chats.entry(*id).or_insert_with(|| Chat::new(*id, rng))
+        let (friends, groups, numbers) = (&self.friends, &self.groups, &self.numbers);
+        self.chats.entry(*id).or_insert_with(|| {
+            let mut c = Chat::new(*id, rng);
+            c.hidden = friends.iter().filter(|(_, f)| f.blocked).map(|(p, _)| *p).collect();
+            c.skip_to(numbers.get(id).copied().unwrap_or(0));
+            c.begin(groups.get(id).and_then(|g| g.member(&me)).map_or(0, |m| m.since));
+            c
+        })
     }
 
     fn friend_of(&self, id: &ChatId) -> Option<PersonId> {
@@ -1353,7 +1930,7 @@ impl Friends {
         self.friends.keys().copied().find(|p| pair(&me, p) == id.0)
     }
 
-    /// All conversations, the latest first.
+    /// All conversations, the latest first. (Invitations are in [`Friends::groups`].)
     pub fn chats(&self) -> Vec<ChatRow> {
         let me = self.me();
         let mut rows: Vec<(Millis, ChatRow)> = self
@@ -1362,11 +1939,11 @@ impl Friends {
             .filter_map(|(id, c)| {
                 let friend = self.friend_of(id);
                 let title = match friend {
-                    Some(p) => self.friends[&p].cards.card().name.clone(),
-                    None => self.groups.get(id)?.state.name.clone(),
+                    Some(p) => self.friends[&p].card().name.clone(),
+                    None => self.groups.get(id).filter(|g| !g.open && !g.deleted)?.state.name.clone(),
                 };
                 let last = c.messages(None, 1).pop();
-                Some((last.as_ref().map_or(0, |m| m.at), ChatRow { chat: *id, title, friend, last, unread: c.unread(&me, |p| self.blocked(p)) }))
+                Some((last.as_ref().map_or(0, |m| m.at), ChatRow { chat: *id, title, friend, last, unread: c.unread(&me) }))
             })
             .collect();
         rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.title.cmp(&b.1.title)));
@@ -1375,11 +1952,24 @@ impl Friends {
 
     /// Whom a conversation goes to, and under which relationship.
     fn audience(&self, id: &ChatId) -> Result<(Rel, Vec<PersonId>)> {
-        if let Some(g) = self.groups.get(id) {
-            return if g.out { Err(Error::NotAllowed) } else { Ok((Rel::Group(*id), self.mates(id))) };
+        if let Some(p) = self.friend_of(id) {
+            return if self.blocked(&p) { Err(Error::Blocked) } else { Ok((Rel::Friend(p), vec![p])) };
         }
-        let p = self.friend_of(id).ok_or(Error::Unknown)?;
-        if self.blocked(&p) { Err(Error::Blocked) } else { Ok((Rel::Friend(p), vec![p])) }
+        let g = self.groups.get(id).ok_or(Error::Unknown)?;
+        if g.active() { Ok((Rel::Group(*id), self.mates(id))) } else { Err(Error::NotAllowed) }
+    }
+
+    /// Sets a block of message numbers aside, on the disk, before the first of them is used. If
+    /// the conversation's file is damaged later, this device goes on behind them: a number used
+    /// twice would be taken for the message that is there already.
+    fn number_for(&mut self, id: &ChatId) -> Result<()> {
+        let device = self.device();
+        let next = self.chat_mut(id).next_number(&device);
+        if self.numbers.get(id).is_none_or(|n| *n < next) {
+            self.numbers.insert(*id, next + NUMBERS - 1);
+            self.store.put("numbers.bin", &self.numbers)?;
+        }
+        Ok(())
     }
 
     fn say_it(&mut self, id: &ChatId, say: Say, now: Millis) -> Result<MsgId> {
@@ -1387,23 +1977,37 @@ impl Friends {
             return Err(Error::NotAllowed);
         }
         let (rel, people) = self.audience(id)?;
+        self.number_for(id)?;
         let (me, device, key) = (self.me(), self.device(), self.id.keys.sign.clone());
         let m = self.chat_mut(id).say(&say, me, device, &key, now)?;
-        self.save_chat(id)?;
         if let Say::Delete { of } = say {
             // What still waits (the message, its edits) goes out as "deleted", and says so first.
             let mut about = self.chats[id].edits_of(&of);
             about.push(of);
-            for i in self.out.values_mut().filter(|i| i.msgs.as_ref().is_some_and(|(_, v)| v.iter().any(|m| about.contains(m)))) {
-                i.msgs.as_mut().expect("checked").1.insert(0, m);
+            for i in self.items_with(id, |m| about.contains(m)) {
+                self.change_item(&i, |v| v.insert(0, m))?;
             }
         }
+        // First what brings it, then the message: the other way round, a stop in between would
+        // leave one that says "Wartet hier" and never goes.
         self.post_records(id, rel, people.into_iter().map(Who::Person).collect(), vec![m], false, now)?;
         self.post_records(id, Rel::Own, self.others(), vec![m], false, now)?;
+        self.save_chat(id)?;
         Ok(m)
     }
 
     fn post_records(&mut self, chat: &ChatId, rel: Rel, to: Vec<Who>, msgs: Vec<MsgId>, direct: bool, now: Millis) -> Result<()> {
+        if rel == Rel::Own
+            && let Some(i) = self.out.values().find(|i| i.rel == rel && i.kind == RECORDS && i.direct == direct && i.tries.is_empty() && i.replace.is_none() && i.to.iter().map(|t| t.who).eq(to.iter().copied()) && i.msgs.as_ref().is_some_and(|(c, m)| c == chat && m.len() + msgs.len() <= 200))
+        {
+            // The own devices are away: one letter for many messages.
+            let has = |c: &Chat, m: &[MsgId]| m.iter().filter_map(|m| c.record(m)).map(Record::size).sum::<usize>();
+            let (c, all) = (&self.chats[chat], &i.msgs.as_ref().expect("checked").1);
+            if has(c, all) + has(c, &msgs) <= BATCH {
+                let id = i.id;
+                return self.change_item(&id, |v| v.extend(msgs));
+            }
+        }
         let mut i = Item::new(self.new_id(), rel, to, RECORDS, vec![], now);
         i.msgs = Some((*chat, msgs));
         i.direct = direct;
@@ -1449,7 +2053,7 @@ impl Friends {
 
     /// The notes on a sheet, from every conversation.
     pub fn notes_on(&self, notebook: &str, sheet: &str) -> Vec<(ChatId, Message)> {
-        self.chats.iter().flat_map(|(id, c)| c.notes_on(notebook, sheet).into_iter().map(|m| (*id, m))).filter(|(_, m)| !self.blocked(&m.person)).collect()
+        self.chats.iter().flat_map(|(id, c)| c.notes_on(notebook, sheet).into_iter().map(|m| (*id, m))).collect()
     }
 
     /// Everything in a conversation was seen.
@@ -1475,27 +2079,31 @@ impl Friends {
         self.post(Rel::Own, to, OWN_CHAT, data, Some(&format!("known {chat}")), now)
     }
 
-    /// Where an own message is, for each recipient.
+    /// Where an own message is, for each recipient. (Empty: there is nobody any more.)
     pub fn states(&self, chat: &ChatId, m: &MsgId) -> Vec<(PersonId, State)> {
         let (Some(c), me) = (self.chats.get(chat), self.me()) else { return vec![] };
-        let people = match self.groups.get(chat) {
-            Some(g) => g.state.members.iter().filter(|x| x.person != me && c.clock_of(m).is_some_and(|k| k >= x.since)).map(|m| m.person).collect(),
+        let mut people = match self.groups.get(chat) {
+            Some(g) => g.state.members.iter().filter(|x| x.person != me && g.has(&x.person) && c.clock_of(m).is_some_and(|k| k >= x.since)).map(|m| m.person).collect(),
             None => self.friend_of(chat).into_iter().collect::<Vec<_>>(),
         };
-        let held: Vec<&To> = self.out.values().filter(|i| i.rel != Rel::Own && i.msgs.as_ref().is_some_and(|(_, v)| v.contains(m))).flat_map(|i| &i.to).collect();
+        people.retain(|p| !self.blocked(p));
+        let held: Vec<&To> = self.items_with(chat, |x| x == m).iter().map(|i| &self.out[i]).filter(|i| i.rel != Rel::Own).flat_map(|i| &i.to).collect();
         let state = |p: &PersonId| {
-            if self.settings.read_marks && c.was_read(m, p) {
-                State::Read
-            } else if c.known.arrived.get(p).is_some_and(|h| h.has(m)) {
-                State::Arrived
-            } else {
-                held.iter().find(|t| t.who == Who::Person(*p)).and_then(|t| t.stored).map_or(State::Waiting, State::Ready)
+            if c.known.arrived.get(p).is_some_and(|h| h.has(m)) {
+                return if self.settings.read_marks && c.was_read(m, p) { State::Read } else { State::Arrived };
+            }
+            let mut on = held.iter().filter(|t| t.who == Who::Person(*p) && !t.done).peekable();
+            match on.peek() {
+                // It waited for thirty days, or the other side was blocked then.
+                None => State::Later,
+                Some(_) => on.find_map(|t| t.stored).map_or(State::Waiting, State::Ready),
             }
         };
         people.into_iter().map(|p| (p, state(&p))).collect()
     }
 
-    /// Asks for a file someone offered; [`Event::FileWanted`] comes up there.
+    /// Asks for a file someone offered; [`Event::FileWanted`] comes up there, and
+    /// [`Event::FileReady`] here once it can be fetched. [`Friends::file_taken`] ends it.
     pub fn want_file(&mut self, chat: &ChatId, m: &MsgId, file: &[u8; 32], now: Millis) -> Result<()> {
         let msg = self.chats.get(chat).and_then(|c| c.message(m)).ok_or(Error::Unknown)?;
         if !msg.parts.iter().any(|p| matches!(p, Part::File(f) if f.hash == *file)) {
@@ -1505,7 +2113,14 @@ impl Friends {
         if !people.contains(&msg.person) {
             return Err(Error::NotAllowed);
         }
-        self.post(rel, vec![Who::Person(msg.person)], FILE_WANT, enc(&(chat, m, file)), Some(&format!("want {}", hex(file))), now)
+        if !self.wanted.contains(&(msg.person, *file)) {
+            if self.wanted.len() >= MAX_WANTED {
+                return Err(Error::TooMany);
+            }
+            self.wanted.insert((msg.person, *file));
+            self.store.put("wanted.bin", &self.wanted)?;
+        }
+        self.post(rel, vec![Who::Person(msg.person)], FILE_WANT, enc(&FileWant { chat: *chat, of: *m, hash: *file }), Some(&format!("want {}", hex(file))), now)
     }
 
     /// Tells a friend where a file they wanted lies now.
@@ -1516,6 +2131,9 @@ impl Friends {
 
     /// Tells a friend that the file they brought is here, so they can clear it away.
     pub fn file_taken(&mut self, p: &PersonId, file: &[u8; 32], now: Millis) -> Result<()> {
+        if self.wanted.remove(&(*p, *file)) {
+            self.store.put("wanted.bin", &self.wanted)?;
+        }
         let rel = self.way_to(p).ok_or(Error::Unknown)?;
         self.post(rel, vec![Who::Person(*p)], FILE_GOT, enc(file), Some(&format!("got {}", hex(file))), now)
     }
@@ -1525,7 +2143,7 @@ impl Friends {
         if self.friends.contains_key(p) {
             return self.active(p).map(|_| Rel::Friend(*p));
         }
-        self.groups.values().find(|g| !g.out && g.has(p)).map(|g| Rel::Group(g.state.id))
+        self.groups.values().find(|g| g.active() && g.has(p)).map(|g| Rel::Group(g.state.id))
     }
 
     /// "Schreibt gerade", online, a nudge: only to who is connected, only what they may see.
@@ -1553,14 +2171,13 @@ impl Friends {
             }
             let to = Who::Device(d);
             self.post_all_own(to, now)?;
-            for c in self.chats.keys().copied().collect::<Vec<_>>() {
+            for c in self.chats.keys().copied().filter(|c| self.known_chat(c)).collect::<Vec<_>>() {
                 self.ask_summary(&c, to, true, true, now)?;
             }
             return Ok(());
         }
-        let news = enc(&CardNews { cards: self.id.me.cards.clone(), hints: self.id.hints.clone() });
-        for p in self.friends.iter().filter(|(_, f)| !f.blocked && f.cards.card().has_endpoint(e)).map(|(p, _)| *p).collect::<Vec<_>>() {
-            self.post(Rel::Friend(p), vec![Who::Person(p)], CARD, news.clone(), Some("card"), now)?;
+        for p in self.friends.iter().filter(|(_, f)| !f.blocked && f.card().has_endpoint(e)).map(|(p, _)| *p).collect::<Vec<_>>() {
+            self.post(Rel::Friend(p), vec![Who::Person(p)], CARD, self.card_news(), Some("card"), now)?;
             self.ask_summary(&self.chat_with(&p), Who::Person(p), true, true, now)?;
         }
         for g in self.groups.keys().copied().collect::<Vec<_>>() {
@@ -1576,10 +2193,18 @@ impl Friends {
     /// Friends, groups and settings to one own device, in letters of a sensible size.
     fn post_all_own(&mut self, to: Who, now: Millis) -> Result<()> {
         let all = self.own_all();
-        let mut letters = vec![Own { cards: all.cards, removed: all.removed, settings: all.settings, ..Own::default() }];
-        for f in all.friends.chunks(10) {
-            letters.push(Own { friends: f.to_vec(), ..Own::default() });
+        let mut letters = vec![Own { cards: all.cards, removed: all.removed, settings: all.settings, left: all.left, ..Own::default() }];
+        let (mut some, mut size) = (vec![], 0);
+        for f in all.friends {
+            let n = enc(&f).len();
+            if size + n > BATCH && !some.is_empty() {
+                letters.push(Own { friends: std::mem::take(&mut some), ..Own::default() });
+                size = 0;
+            }
+            size += n;
+            some.push(f);
         }
+        letters.push(Own { friends: some, ..Own::default() });
         for g in all.groups {
             letters.push(Own { groups: vec![g], ..Own::default() });
         }
@@ -1596,40 +2221,62 @@ impl Friends {
     fn ask_summary(&mut self, chat: &ChatId, to: Who, reply: bool, direct: bool, now: Millis) -> Result<()> {
         let rel = match to {
             Who::Device(_) => Rel::Own,
-            Who::Person(_) if self.groups.contains_key(chat) => Rel::Group(*chat),
-            Who::Person(p) => Rel::Friend(p),
+            Who::Person(p) if self.chat_with(&p) == *chat => Rel::Friend(p),
+            Who::Person(_) => Rel::Group(*chat),
         };
-        let have = self.chats.get(chat).map(|c| c.have().clone()).unwrap_or_default();
-        let mut i = Item::new(self.new_id(), rel, vec![to], SUMMARY, enc(&Summary { chat: *chat, have, reply }), now);
+        let mut s = Summary { chat: *chat, have: Have::default(), reply, refused: Have::default(), checks: vec![], epoch: self.groups.get(chat).map_or(0, |g| g.state.epoch) };
+        if let Some(c) = self.chats.get(chat) {
+            (s.have, s.refused) = (c.have().clone(), c.refused.clone());
+            // "Angekommen" there needs more than numbers: that they are the same messages.
+            if let Who::Person(p) = to
+                && let Some(card) = self.card_of(&p, Some(chat))
+            {
+                s.checks = card.devices.iter().map(|d| d.id).chain(card.gone.iter().copied()).filter_map(|d| c.check(&d, c.have())).collect();
+            }
+        }
+        let mut i = Item::new(self.new_id(), rel, vec![to], SUMMARY, enc(&s), now);
         i.replace = Some(format!("summary {chat} {}", who_name(&to)));
         i.direct = direct;
         self.enqueue(i)?;
         if rel == Rel::Own { self.tell_known(chat, now) } else { Ok(()) }
     }
 
-    fn on_summary(&mut self, from: PersonId, device: DeviceId, s: Summary, now: Millis) -> Result<bool> {
+    /// Whether a device is or was one of the own ones.
+    fn own_device(&self, d: &DeviceId) -> bool {
+        self.my_card().device(d).is_some() || self.my_card().gone.contains(d)
+    }
+
+    fn on_summary(&mut self, from: PersonId, device: DeviceId, s: Summary, direct: bool, now: Millis) -> Result<bool> {
         let me = self.me();
-        if !s.have.fits() {
+        if !s.have.fits() || !s.refused.fits() || s.checks.len() > 256 {
             return Err(Error::TooBig);
         }
         let to = if from == me { Who::Device(device) } else { Who::Person(from) };
-        let mut since = 0;
-        let rel = if from == me {
-            Rel::Own
+        let (mut since, mut rel) = (0, Rel::Own);
+        if from == me {
+            if !self.known_chat(&s.chat) {
+                return Ok(true);
+            }
         } else if let Some(g) = self.groups.get(&s.chat) {
             since = g.member(&from).map_or(u64::MAX, |m| m.since);
-            Rel::Group(s.chat)
+            rel = Rel::Group(s.chat);
+            if s.epoch < g.state.epoch {
+                // They missed a list, and with it the secret everything is sent under now.
+                self.tell_list(&s.chat, &from, s.epoch, now)?;
+            }
         } else {
-            Rel::Friend(from)
-        };
-        if from == me && !self.known_chat(&s.chat) {
-            return Ok(true);
+            rel = Rel::Friend(from);
         }
-        if from != me {
-            self.arrived(&s.chat, from, |k| k.join(&s.have), now)?;
+        if from != me
+            && let Some(c) = self.chats.get(&s.chat)
+        {
+            let same = |d: &DeviceId| s.checks.iter().any(|x| x.device == *d && c.check(d, &s.have).as_ref() == Some(x));
+            let there = s.have.only(|d| self.own_device(d) && same(d));
+            self.arrived(&s.chat, from, &there, now)?;
         }
         // What they lack, in letters of a sensible size.
         let mut theirs = s.have.clone();
+        theirs.join(&s.refused);
         for n in 0..BATCHES {
             let Some(c) = self.chats.get(&s.chat) else { break };
             let (records, more) = c.missing(&theirs, since, BATCH);
@@ -1637,7 +2284,7 @@ impl Friends {
                 break;
             }
             // Asking costs them nothing, so answers count as theirs.
-            if from != me && !self.allow(from, records.iter().map(|(_, r)| r.size()).sum(), now) {
+            if from != me && !self.allow(Payer::Person(from, direct), records.iter().map(|(_, r)| r.size()).sum(), now) {
                 break;
             }
             records.iter().for_each(|(m, _)| theirs.add(*m));
@@ -1645,7 +2292,7 @@ impl Friends {
             i.msgs = Some((s.chat, records.into_iter().map(|r| r.0).collect()));
             i.replace = Some(format!("fill {} {} {n}", s.chat, who_name(&to)));
             // Made anew at the next meeting anyway.
-            (i.direct, i.expires) = (true, now + HOUR);
+            (i.direct, i.life) = (true, HOUR);
             i.created = now + n as u64; // in this order
             self.enqueue(i)?;
         }
@@ -1656,16 +2303,16 @@ impl Friends {
     }
 
     fn known_chat(&self, c: &ChatId) -> bool {
-        self.groups.contains_key(c) || self.friend_of(c).is_some()
+        self.friend_of(c).is_some() || self.groups.get(c).is_some_and(|g| !g.open && !g.deleted)
     }
 
-    /// Notes that records arrived with someone, and lets go of what waited for that.
-    fn arrived(&mut self, chat: &ChatId, p: PersonId, f: impl FnOnce(&mut crate::chat::Have), now: Millis) -> Result<()> {
-        let Some(c) = self.chats.get_mut(chat) else { return Ok(()) };
+    /// Notes that own records arrived with someone, and lets go of what waited for that.
+    fn arrived(&mut self, chat: &ChatId, p: PersonId, what: &Have, now: Millis) -> Result<()> {
+        let what = what.only(|d| self.own_device(d));
+        let Some(c) = self.chats.get_mut(chat).filter(|_| !what.is_empty()) else { return Ok(()) };
         let mut h = c.known.arrived.get(&p).cloned().unwrap_or_default();
-        let before = h.clone();
-        f(&mut h);
-        if h == before {
+        h.join(&what);
+        if c.known.arrived.get(&p) == Some(&h) {
             return Ok(());
         }
         c.known.arrived.insert(p, h);
@@ -1701,6 +2348,43 @@ impl Friends {
         Ok(())
     }
 
+    /// Whom to believe that a record is by its author.
+    fn judge(&self, chat: &ChatId, from: PersonId) -> impl Fn(&Head, &DeviceId) -> bool + use<> {
+        let me = self.me();
+        let group = self.groups.get(chat);
+        let people: Vec<PersonId> = match group {
+            Some(g) => g.state.members.iter().map(|m| m.person).collect(),
+            None => self.friend_of(chat).into_iter().chain([me]).collect(),
+        };
+        let cards: Vec<(PersonId, Card)> = people.iter().filter_map(|p| Some((*p, self.card_of(p, Some(chat))?.clone()))).collect();
+        let past: Vec<Past> = group.map(|g| g.state.past.clone()).unwrap_or_default();
+        let closed = self.chats.get(chat).map(|c| c.known.closed.clone()).unwrap_or_default();
+        let own = from == me;
+        move |h, d| {
+            if let Some((_, c)) = cards.iter().find(|(p, _)| *p == h.person) {
+                if c.device(d).is_some() {
+                    return true;
+                }
+                // Taken off the list. What it wrote before is still its owner's: up to the last
+                // number known when this device heard of it from anyone (gaps are filled), above
+                // that only from the owner or an own device, who looked at it themselves. The
+                // owner's own devices believe nobody else about that; one that came later and
+                // doesn't know where it ended takes what friends kept for it.
+                return c.gone.contains(d)
+                    && match closed.get(d) {
+                        Some(last) => own || h.seq <= *last || h.person == from,
+                        None => own || h.person == from || h.person == me,
+                    };
+            }
+            if let Some(p) = past.iter().find(|p| p.person == h.person) {
+                let c = p.cards.card();
+                return h.clock <= p.until && (c.device(d).is_some() || c.gone.contains(d));
+            }
+            // An own device was there when this one wasn't: someone who has left since.
+            own
+        }
+    }
+
     fn on_records(&mut self, from: PersonId, group: Option<ChatId>, device: DeviceId, r: Records, direct: bool, now: Millis) -> Result<bool> {
         let me = self.me();
         let own = from == me;
@@ -1713,37 +2397,79 @@ impl Friends {
             // An own device may be ahead with a new friend or group; else someone is trying things.
             return if own { Ok(false) } else { Err(Error::NotAllowed) };
         }
-        let people: Vec<PersonId> = match self.groups.get(&r.chat) {
-            Some(g) => g.state.members.iter().map(|m| m.person).filter(|p| g.has(p)).collect(),
-            None => self.friend_of(&r.chat).into_iter().chain([me]).collect(),
-        };
-        // Whom to believe: devices on the author's card; a device that was taken off only if one
-        // that is still on it (or the own person's archive at a friend) brings the record.
-        let cards: Vec<(PersonId, Card)> = people.iter().filter_map(|p| Some((*p, self.card_of(p, group.as_ref().or(Some(&r.chat)))?.clone()))).collect();
-        let allowed = |p: &PersonId, d: &DeviceId| {
-            let vouched = own || *p == from || *p == me;
-            cards.iter().any(|(x, c)| x == p && (c.device(d).is_some() || (vouched && c.gone.contains(d))))
-        };
-        let full = !own && self.chats.get(&r.chat).is_some_and(|c| c.len() > MAX_CHAT || c.size() > MAX_CHAT_BYTES);
-        if full {
-            let e = Event::TooMuch { person: from };
-            if !self.events.contains(&e) {
-                self.events.push_back(e);
-            }
-            return Err(Error::TooMany);
-        }
+        let (chat, more, mine) = (r.chat, r.more, self.device());
+        let to = if own { Who::Device(device) } else { Who::Person(from) };
+        let allowed = self.judge(&chat, from);
+        let most = if self.friend_of(&chat).is_some() { MAX_CHAT_BYTES } else { MAX_MATE_BYTES };
         let (mut all, mut new) = (true, Vec::new());
-        let (chat, more) = (r.chat, r.more);
+        // Numbers used twice: by this device, and by the one that brings them.
+        let (mut twice, mut theirs, mut full) = (Vec::new(), Vec::new(), None);
         let c = self.chat_mut(&chat);
         for rec in r.records {
-            let id = rec.head().map(|h| MsgId { device: rec.device, seq: h.seq });
-            match c.take(rec, me, allowed) {
-                Ok(Some(h)) => new.push((id?, h)),
+            let Ok(h) = rec.head() else {
+                all = false;
+                continue;
+            };
+            let id = MsgId { device: rec.device, seq: h.seq };
+            if !own && h.person != me && c.record(&id).is_none() {
+                let (count, bytes) = c.used(&h.person);
+                if count >= MAX_CHAT || bytes + rec.size() > most {
+                    (all, full) = (false, Some(h.person));
+                    continue;
+                }
+            }
+            match c.take(&rec, me, &allowed) {
+                Ok(Some(h)) => new.push((id, h)),
                 Ok(None) => {}
-                Err(_) => all = false,
+                Err(e) => {
+                    all = false;
+                    match e {
+                        Error::Twice if h.person == me && rec.device == mine && rec.real() => twice.push(rec),
+                        Error::Twice if h.person == from && rec.device == device => theirs.push(id),
+                        // (Only what that device really signed: else someone could keep others
+                        // from bringing a message by making up its number.)
+                        Error::NotAllowed if rec.real() => {
+                            c.refused.add(id);
+                            if !c.refused.fits() {
+                                c.refused.clear();
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+        if let Some(first) = twice.iter().filter_map(|r| r.head().ok()).map(|h| h.seq).min() {
+            // An old copy of this device's folder came back, and it went on from there.
+            if self.renumber(&chat, first)? {
+                let c = self.chat_mut(&chat);
+                for rec in twice {
+                    if let Ok(Some(h)) = c.take(&rec, me, |_, _| true) {
+                        new.push((MsgId { device: rec.device, seq: h.seq }, h));
+                    }
+                }
+                // There may be more that this device wrote and doesn't know.
+                self.ask_summary(&chat, to, true, false, now)?;
             }
         }
         self.save_chat(&chat)?;
+        if let Some(person) = full {
+            self.say_once(Event::TooMuch { person });
+        }
+        if !theirs.is_empty() {
+            // It wrote these numbers before. Here is what is under them, with its own signature.
+            // (All that is known of so far in one letter: what is missing in it would be given a
+            // new number with the rest.)
+            let rel = if own { Rel::Own } else { group.map_or(Rel::Friend(from), Rel::Group) };
+            let name = Some(format!("twice {chat} {}", who_name(&to)));
+            let before = self.out.values().find(|i| i.rel == rel && i.replace == name).and_then(|i| i.msgs.clone());
+            theirs.extend(before.map(|m| m.1).unwrap_or_default());
+            theirs.sort();
+            theirs.dedup();
+            let mut i = Item::new(self.new_id(), rel, vec![to], RECORDS, vec![], now);
+            (i.msgs, i.life, i.replace) = (Some((chat, theirs)), DAY, name);
+            self.enqueue(i)?;
+        }
         for (id, h) in &new {
             if h.person == me || self.blocked(&h.person) || matches!(h.kind, 3..=5) {
                 self.events.push_back(Event::ChatChanged { chat });
@@ -1756,121 +2482,181 @@ impl Friends {
         if !own && !new.is_empty() {
             // They have what they send; and the own other devices want it too.
             let ids: Vec<MsgId> = new.iter().map(|n| n.0).collect();
-            self.arrived(&chat, from, |h| ids.iter().for_each(|m| h.add(*m)), now)?;
+            let mut there = Have::default();
+            ids.iter().for_each(|m| there.add(*m));
+            self.arrived(&chat, from, &there, now)?;
             self.post_records(&chat, Rel::Own, self.others(), ids, !direct, now)?;
         }
-        // On and on, but not for something we refuse.
-        if more && (all || !new.is_empty()) {
-            let to = if own { Who::Device(device) } else { Who::Person(from) };
+        // On and on, as long as it brings anything new.
+        if !new.is_empty() {
+            self.going.insert((chat, to));
+        }
+        if more && self.going.remove(&(chat, to)) {
             self.ask_summary(&chat, to, false, true, now)?;
         }
         // Something in it wasn't believed: then it isn't confirmed (never a false "Angekommen").
         Ok(all)
+    }
+
+    /// Own messages under numbers that were used before get new ones, and go out anew.
+    /// (Not those that arrived with someone: those are the ones that count now.)
+    fn renumber(&mut self, chat: &ChatId, first: u64) -> Result<bool> {
+        let (device, key) = (self.device(), self.id.keys.sign.clone());
+        let names = self.chat_mut(chat).renumber(first, device, &key);
+        if names.is_empty() {
+            return Ok(false);
+        }
+        self.number_for(chat)?;
+        for i in self.items_with(chat, |m| names.contains_key(m)) {
+            self.change_item(&i, |v| v.iter_mut().for_each(|m| *m = names.get(m).copied().unwrap_or(*m)))?;
+        }
+        self.events.push_back(Event::ChatChanged { chat: *chat });
+        self.save_chat(chat)?;
+        Ok(true)
+    }
+
+    fn say_once(&mut self, e: Event) {
+        if !self.events.contains(&e) {
+            self.events.push_back(e);
+        }
     }
 }
 
 // --- the own devices ----------------------------------------------------------------------------
 
 impl Friends {
-    fn take_own(&mut self, own: Own) -> Result<()> {
+    /// Takes in what another own device knows. `now`: none for a bundle or a vault, which is
+    /// taken as it is.
+    fn take_own(&mut self, own: Own, now: Option<Millis>) -> Result<()> {
+        let me = self.me();
+        // Nobody can pin a choice by giving it a number that no later one reaches.
+        let last = now.map_or(u64::MAX, |n| n.max(NOT_BEFORE) + REV_AHEAD);
+        let now = now.unwrap_or(0);
+        let doubts = self.in_doubt();
         if let Some(c) = own.cards {
-            let key = self.id.keys.sign.clone();
-            if self.id.me.merge(&c, &key)? {
-                self.boxes = None;
-                self.save_me()?;
-                self.drop_done_devices()?;
-                self.events.push_back(Event::Me);
-                if self.my_card().device(&self.device()).is_none() {
+            let (key, before) = (self.id.keys.sign.clone(), self.my_card().clone());
+            match self.id.me.merge(&c, &key)? {
+                Merged::Same => {}
+                Merged::Out => {
+                    self.id.out = Some(Cards::meet(c)?);
                     self.removed_here = true;
+                    self.save_me()?;
                     self.events.push_back(Event::RemovedHere);
                     return Ok(());
                 }
+                Merged::Changed => {
+                    self.boxes = None;
+                    self.save_me()?;
+                    self.close(&me, &before)?;
+                    self.forgive();
+                    self.drop_done_devices()?;
+                    self.events.push_back(Event::Me);
+                    // Two changes at once were put together here: nobody has heard of that yet.
+                    if Cards::meet(c)?.card() != self.my_card() {
+                        self.tell_card(now)?;
+                        self.renew_with(&me, now)?;
+                    }
+                }
             }
         }
-        if let Some(s) = own.settings.filter(|s| (s.rev, enc(s)) > (self.settings.rev, enc(&self.settings))) {
+        if let Some(s) = own.settings.filter(|s| s.rev <= last && (s.rev, enc(s)) > (self.settings.rev, enc(&self.settings))) {
             self.settings = s;
             self.store.put("settings.bin", &self.settings)?;
         }
+        for (id, epoch) in own.left {
+            if self.left.get(&id).is_some_and(|l| *l >= epoch) {
+                continue;
+            }
+            self.left.insert(id, epoch);
+            self.store.put("left.bin", &self.left)?;
+            if self.groups.get(&id).is_some_and(|g| !g.deleted && g.member(&me).is_none_or(|m| m.epoch <= epoch)) {
+                self.drop_items(|i| matches!(i.rel, Rel::Group(g) | Rel::GroupAt(g, _) if g == id));
+                self.forget_group(&id)?;
+                self.events.push_back(Event::GroupLeft { chat: id });
+            }
+        }
         for (p, rev) in own.removed {
-            if self.friends.get(&p).is_some_and(|f| f.rev >= rev) || self.removed.get(&p).is_some_and(|r| *r >= rev) {
+            if rev > last || self.friends.get(&p).is_some_and(|f| f.rev >= rev) || self.removed.get(&p).is_some_and(|r| *r >= rev) {
                 continue;
             }
             self.removed.insert(p, rev);
             self.store.put("removed.bin", &self.removed)?;
             if self.friends.remove(&p).is_some() {
                 self.save_friend(&p)?;
-                self.purge(&p)?;
+                self.purge(&p);
                 self.events.push_back(Event::FriendChanged { person: p });
             }
         }
         for (p, mut f) in own.friends {
-            f.cards = Cards::meet(f.cards)?;
-            if f.cards.card().person != p || self.removed.get(&p).is_some_and(|r| *r >= f.rev) {
+            f.trust = f.trust.read()?;
+            if f.card().person != p || p == me || f.rev.max(f.compared) > last || self.removed.get(&p).is_some_and(|r| *r >= f.rev) {
                 continue;
             }
-            if let Some(mine) = self.friends.get(&p) {
-                let mut cards = mine.cards.clone();
-                if cards.follow(&f.cards).is_err() && f.rev > mine.rev {
-                    cards = f.cards.clone(); // became friends again over there
-                }
-                if (mine.rev, enc(mine)) >= (f.rev, enc(&f)) {
-                    f = mine.clone();
-                }
-                f.cards = cards;
-                if f == *mine {
-                    continue;
-                }
-            }
-            let blocked = f.blocked;
-            self.friends.insert(p, f);
-            self.pending.remove(&p);
-            self.save_pending(&p)?;
+            let before = self.card_of(&p, None).cloned();
+            let new = match self.friends.get(&p) {
+                Some(mine) => match mine.with(&f, now)? {
+                    n if n == *mine => continue,
+                    n => n,
+                },
+                None => f,
+            };
+            let blocked = new.blocked;
+            let words = self.friends.get(&p).is_none_or(|f| f.compared < new.compared);
+            self.friends.insert(p, new);
             self.save_friend(&p)?;
+            if words {
+                self.decline(&p)?; // compared over there
+            }
             if blocked {
-                self.purge(&p)?;
+                self.purge(&p);
             }
             let c = self.chat_with(&p);
             self.chat_mut(&c).touch();
             self.save_chat(&c)?;
+            if let Some(b) = before {
+                self.close(&p, &b)?;
+            }
+            self.forgive();
             self.events.push_back(Event::FriendChanged { person: p });
         }
+        self.hide();
         for g in own.groups {
             let mut g = g.read()?;
             let id = g.state.id;
-            if let Some(mine) = self.groups.get(&id) {
-                let (a, b) = (mine.rank(), g.rank());
-                if a > b {
+            let gone = self.left.get(&id).copied().unwrap_or(0);
+            if g.member(&me).is_none_or(|m| m.epoch <= gone) && gone > 0 {
+                continue; // deleted
+            }
+            let mine = self.groups.get(&id);
+            if let Some(mine) = mine {
+                let founder = |g: &Group| self.card_of(&g.state.founder, Some(&id)).cloned();
+                let n = mine.with(&g, &me, founder(mine).as_ref(), founder(&g).as_ref(), now);
+                if n == *mine {
                     continue;
                 }
-                if a == b {
-                    let mut m = mine.clone();
-                    m.out |= g.out;
-                    m.leaving.extend(&g.leaving);
-                    for (p, c) in std::mem::take(&mut g.cards) {
-                        if m.card(&p).is_none_or(|x| c.card().counter > x.counter) {
-                            m.cards.insert(p, c);
-                        }
-                    }
-                    g = m;
-                } else {
-                    // Parcels under secrets only known here may still be on their way.
-                    for s in &mine.secrets {
-                        if g.secrets.iter().all(|x| x.1 != s.1) {
-                            g.secrets.insert(0, s.clone());
-                        }
-                    }
-                }
+                g = n;
             }
-            let out = g.out;
+            let (was_open, was_out) = mine.map_or((false, false), |m| (m.open, m.out));
+            (g.deleted, g.left) = (false, g.left.max(gone));
+            g.look(&me);
+            let (out, open, by) = (g.out, g.open, g.by);
             self.groups.insert(id, g);
             self.save_group(&id)?;
+            self.forgive();
             if out {
-                self.drop_items(|i| i.rel == Rel::Group(id) && !matches!(i.kind, LEAVE | GROUP));
+                self.drop_items(|i| matches!(i.rel, Rel::Group(g) | Rel::GroupAt(g, _) if g == id) && i.kind != LEAVE);
             }
-            self.chat_mut(&id).touch();
-            self.save_chat(&id)?;
-            self.events.push_back(Event::Group { chat: id });
+            if !open {
+                self.chat_mut(&id).touch();
+                self.save_chat(&id)?;
+            }
+            self.events.push_back(match (open, out) {
+                (true, _) if !was_open => Event::Invited { chat: id, person: by },
+                (_, true) if !was_out => Event::GroupLeft { chat: id },
+                _ => Event::Group { chat: id },
+            });
         }
+        self.say_doubts(&doubts);
         Ok(())
     }
 
@@ -1878,16 +2664,22 @@ impl Friends {
         if !self.known_chat(&o.chat) {
             return Ok(false);
         }
+        let own: BTreeSet<DeviceId> = o.known.arrived.values().flat_map(|h| h.devices()).copied().filter(|d| self.own_device(d)).collect();
         let c = self.chat_mut(&o.chat);
         let before = c.known.clone();
         for (p, h) in o.known.arrived.iter().filter(|(_, h)| h.fits()) {
-            c.known.arrived.entry(*p).or_default().join(h);
+            c.known.arrived.entry(*p).or_default().join(&h.only(|d| own.contains(d)));
         }
         for (p, m) in &o.known.read {
             raise(c.known.read.entry(*p).or_default(), m);
         }
         if raise(&mut c.known.mine, &o.known.mine) {
-            c.known.late.retain(|m| o.known.late.contains(m));
+            c.known.late = c.known.late.both(&o.known.late);
+        }
+        for (d, n) in &o.known.closed {
+            // Whoever heard first knows best where it ended.
+            let last = c.known.closed.entry(*d).or_insert(*n);
+            *last = (*last).min(*n);
         }
         if c.known != before {
             c.touch();
@@ -1900,7 +2692,7 @@ impl Friends {
 
     /// An own device asks this one to pass something on.
     fn on_pass(&mut self, device: DeviceId, p: Pass, now: Millis) -> Result<bool> {
-        if matches!(p.rel, Rel::Own) || matches!(p.kind, PASS | CARRIED | CARRY | OWN | OWN_CHAT) {
+        if !matches!(p.rel, Rel::Friend(_) | Rel::Group(_) | Rel::GroupAt(..)) || matches!(p.kind, PASS | CARRIED | CARRY | OWN | OWN_CHAT) {
             return Err(Error::NotAllowed);
         }
         if self.out.contains_key(&p.item) {
@@ -1914,7 +2706,7 @@ impl Friends {
             self.on_records(self.me(), None, device, r, true, now)?;
         }
         let mut i = Item::new(p.item, p.rel, p.to, p.kind, if p.msgs.is_some() { vec![] } else { p.data }, now);
-        (i.created, i.expires, i.passed) = (p.created, p.expires.min(now + 31 * DAY), true);
+        (i.created, i.life, i.passed) = (p.created, p.life.min(CONFIRMED_LIFE), true);
         if let Some((c, m)) = p.msgs {
             let Some(chat) = self.chats.get(&c) else { return Ok(false) };
             if m.iter().any(|m| chat.record(m).is_none()) {
@@ -1928,6 +2720,25 @@ impl Friends {
         }
         self.enqueue(i)?;
         Ok(true)
+    }
+}
+
+impl Friend {
+    /// This friend as two own devices know them, put together. The later comparison of words
+    /// decides who they are; the later choice what they may do.
+    fn with(&self, o: &Friend, now: Millis) -> Result<Friend> {
+        let later = if (o.rev, enc(o)) > (self.rev, enc(self)) { o } else { self };
+        let mut f = later.clone();
+        let words = if o.compared > self.compared { o } else { self };
+        (f.trust, f.root, f.compared, f.heard) = (words.trust.clone(), words.root.clone(), words.compared, words.heard);
+        if o.compared == self.compared {
+            f.trust.join(&o.trust, now)?;
+            f.heard = self.heard.max(o.heard);
+            f.root = later.root.clone();
+        } else {
+            f.doubts_us = words.doubts_us;
+        }
+        Ok(f)
     }
 }
 
@@ -1957,13 +2768,16 @@ impl Friends {
                     add(Box_::Root(*p), r, &me.0);
                 }
             }
-            for (id, g) in self.groups.iter().filter(|(_, g)| !g.out) {
+            // (And where a goodbye is still to be confirmed.)
+            let left = |id: &ChatId| self.out.values().any(|i| i.rel == Rel::Group(*id) && i.kind == LEAVE);
+            for (id, g) in self.groups.iter().filter(|(id, g)| g.active() || left(id)) {
                 g.secrets.iter().for_each(|(_, s)| add(Box_::Group(*id), s, &id.0));
             }
             for (p, f) in self.friends.iter().filter(|(_, f)| !f.blocked) {
                 add(Box_::Friend(*p), &f.root, &me.0);
             }
-            if !self.others().is_empty() {
+            // (With a vault somewhere this person can come back on a device that isn't known here.)
+            if !self.others().is_empty() || !self.my_card().recovery.is_empty() {
                 add(Box_::Own, &self.id.me.own_secret(), &me.0);
             }
             self.boxes = Some((week, m));
@@ -2024,23 +2838,26 @@ impl Friends {
     fn box_of(&self, b: &Box_, e: &Endpoint) -> bool {
         match b {
             Box_::Own => self.my_card().has_endpoint(e),
-            Box_::Friend(p) => self.friends.get(p).is_some_and(|f| f.cards.card().has_endpoint(e)),
+            Box_::Friend(p) => self.friends.get(p).is_some_and(|f| f.card().has_endpoint(e)),
             Box_::Group(g) => self.groups.get(g).is_some_and(|x| x.state.members.iter().any(|m| self.card_of(&m.person, Some(g)).is_some_and(|c| c.has_endpoint(e)))),
             Box_::Code(_) | Box_::Root(_) => true,
         }
     }
 
-    fn allow(&mut self, p: PersonId, bytes: usize, now: Millis) -> bool {
-        let q = self.quotas.entry(p).or_insert(Quota { since: now, letters: 0, bytes: 0, told: false });
+    fn allow(&mut self, who: Payer, bytes: usize, now: Millis) -> bool {
+        let new = || Quota { since: now, letters: 0, bytes: 0, told: false };
+        let q = self.quotas.entry(who).or_insert_with(new);
         if now.abs_diff(q.since) > HOUR {
-            *q = Quota { since: now, letters: 0, bytes: 0, told: false };
+            *q = new();
         }
         q.letters += 1;
         q.bytes += bytes as u64;
         let ok = q.letters <= HOUR_LETTERS && q.bytes <= HOUR_BYTES;
-        if !ok && !q.told {
-            q.told = true;
-            self.events.push_back(Event::TooMuch { person: p });
+        if !ok
+            && !std::mem::replace(&mut q.told, true)
+            && let Payer::Person(person, _) = who
+        {
+            self.say_once(Event::TooMuch { person });
         }
         ok
     }
@@ -2049,59 +2866,87 @@ impl Friends {
     fn take_letter(&mut self, b: Box_, device: DeviceId, l: Letter, from: Option<&Endpoint>, size: usize, carried: bool, now: Millis) -> Result<()> {
         // Who is it, and may that device speak for them?
         let me = self.me();
-        let rel = match b {
+        let direct = from.is_some() && !carried;
+        let (rel, payer) = match b {
             Box_::Own => {
-                if l.from != me || self.my_card().device(&device).is_none() || device == self.device() {
+                if l.from != me || device == self.device() {
                     return Err(Error::NotAllowed);
                 }
-                Rel::Own
+                if self.my_card().device(&device).is_none() {
+                    return self.on_new_own(device, &l, now);
+                }
+                (Rel::Own, None)
             }
             Box_::Friend(p) => {
-                if l.from != p || self.active(&p).is_none_or(|f| f.cards.card().device(&device).is_none()) && !self.brings_new_card(&p, device, &l) {
+                let f = self.active(&p).filter(|_| l.from == p).ok_or(Error::NotAllowed)?;
+                if f.card().device(&device).is_some() {
+                    (Rel::Friend(p), Some(Payer::Person(p, direct)))
+                } else if self.brings_card(device, &l) {
+                    (Rel::Friend(p), Some(Payer::Odd(p)))
+                } else {
                     return Err(Error::NotAllowed);
                 }
-                Rel::Friend(p)
             }
             Box_::Group(g) => {
-                let ok = l.from != me && !self.blocked(&l.from) && self.groups.get(&g).is_some_and(|x| x.has(&l.from)) && self.card_of(&l.from, Some(&g)).is_some_and(|c| c.device(&device).is_some());
-                // A founder's successor or a member with a new device may be ahead of our list.
-                if !ok && !(l.kind == GROUP && l.from != me && !self.blocked(&l.from)) && !self.brings_new_card(&l.from, device, &l) {
+                if l.from == me || self.blocked(&l.from) {
                     return Err(Error::NotAllowed);
                 }
-                Rel::Group(g)
+                let group = self.groups.get(&g).ok_or(Error::Unknown)?;
+                if !group.active() && l.kind != RECEIPT {
+                    return Err(Error::NotAllowed);
+                }
+                // (Whoever left isn't in it any more when they say so once more.)
+                if (group.has(&l.from) || l.kind == LEAVE) && self.card_of(&l.from, Some(&g)).is_some_and(|c| c.device(&device).is_some()) {
+                    (Rel::Group(g), Some(Payer::Person(l.from, direct)))
+                } else if l.kind == GROUP || (group.has(&l.from) && self.brings_card(device, &l)) {
+                    // A founder's successor or a member with a new device may be ahead of our
+                    // list. What they bring says itself whom it is from; the name on the letter
+                    // is only a claim, so nobody is charged for it.
+                    (Rel::Group(g), Some(Payer::Group(g)))
+                } else {
+                    return Err(Error::NotAllowed);
+                }
             }
             Box_::Code(id) => {
+                if !self.allow(Payer::Code(id), size, now) {
+                    return Err(Error::TooMany);
+                }
                 if l.kind == REQUEST && self.codes.contains_key(&id) {
                     if self.on_request(&l, device, now)? {
-                        let who = Who::Device(device);
-                        self.receipts.entry((Rel::Code(l.from), who)).or_default().push(l.item);
+                        self.confirm_to(Rel::Code(l.from), Who::Device(device), l.item);
                     }
                     return Ok(());
                 }
                 if self.pending.get(&l.from).is_none_or(|p| p.device != device || p.code.id != id) {
                     return Err(Error::NotAllowed);
                 }
-                Rel::Code(l.from)
+                (Rel::Code(l.from), None)
             }
             Box_::Root(p) => {
                 if l.from != p || self.pending.get(&p).is_none_or(|x| x.device != device) {
                     return Err(Error::NotAllowed);
                 }
-                Rel::Root(p)
+                (Rel::Root(p), Some(Payer::Person(p, direct)))
             }
         };
-        if l.from != me && !self.allow(l.from, size, now) {
-            return Err(Error::TooMany);
-        }
         let who = if matches!(rel, Rel::Friend(_) | Rel::Group(_)) { Who::Person(l.from) } else { Who::Device(device) };
         let key = (device, l.item);
         let transient = matches!(l.kind, RECEIPT | SIGNAL);
+        // Whoever left knows only the secret of then.
+        let back = match rel {
+            Rel::Group(g) if l.kind == LEAVE => Rel::GroupAt(g, dec::<Leave>(&l.data)?.epoch),
+            _ => rel,
+        };
+        // Once more (the receipt got lost, or a relay repeats itself): costs nobody anything.
         if !transient && self.seen.contains_key(&key) {
-            self.receipts.entry((rel, who)).or_default().push(l.item);
+            self.confirm_to(back, who, l.item);
             return Ok(());
         }
-        let item = l.item;
-        if self.take_kind(rel, device, l, from, carried, now)? && !transient {
+        if payer.is_some_and(|p| !self.allow(p, size, now)) {
+            return Err(Error::TooMany);
+        }
+        let (item, name) = (l.item, l.from);
+        if self.take_kind(rel, device, l, direct, carried, now)? && !transient {
             if self.seen.len() > 20_000 {
                 self.seen.retain(|_, t| now.abs_diff(*t) < DAY);
                 if self.seen.len() > 20_000 {
@@ -2109,19 +2954,48 @@ impl Friends {
                 }
             }
             self.seen.insert(key, now);
-            self.receipts.entry((rel, who)).or_default().push(item);
+            // Only to someone who is known by now.
+            let known = match rel {
+                Rel::Friend(_) => self.card_of(&name, None).is_some_and(|c| c.device(&device).is_some()),
+                Rel::Group(g) => self.card_of(&name, Some(&g)).is_some_and(|c| c.device(&device).is_some()),
+                _ => true,
+            };
+            if known {
+                self.confirm_to(back, who, item);
+            }
         }
         Ok(())
     }
 
-    /// A card may come from a device that is only on the new card (and is checked there).
-    fn brings_new_card(&self, p: &PersonId, device: DeviceId, l: &Letter) -> bool {
-        let known = |c: &Card| !c.gone.contains(&device);
-        l.kind == CARD && l.from == *p && !self.blocked(p) && self.card_of(p, None).is_some_and(known) && dec::<CardNews>(&l.data).ok().and_then(|n| Cards::meet(n.cards).ok()).is_some_and(|c| c.card().device(&device).is_some())
+    /// An own device that isn't on the list here: it was added, or came back from the vault, and
+    /// this one hasn't heard yet. Only its list counts, and only if someone signed it who may.
+    fn on_new_own(&mut self, device: DeviceId, l: &Letter, now: Millis) -> Result<()> {
+        if l.kind != OWN {
+            return Err(Error::NotAllowed);
+        }
+        let cards = Cards::meet(dec::<Own>(&l.data)?.cards.ok_or(Error::NotAllowed)?)?;
+        let known = Trust::new(self.id.me.cards.clone()).learn(&cards, false, now)? == Heard::Changed;
+        if !known || cards.card().device(&device).is_none() {
+            return Err(Error::NotAllowed);
+        }
+        self.take_own(Own { cards: Some(cards), ..Own::default() }, Some(now))
+    }
+
+    fn confirm_to(&mut self, rel: Rel, who: Who, item: ItemId) {
+        let r = self.receipts.entry((rel, who)).or_default();
+        if !r.contains(&item) {
+            r.push(item);
+        }
+    }
+
+    /// Cards may come from a device that isn't believed (yet, or any more): a new one, or one that
+    /// objects to having been taken off. The person key has to have signed them.
+    fn brings_card(&self, device: DeviceId, l: &Letter) -> bool {
+        l.kind == CARD && dec::<CardNews>(&l.data).and_then(|n| Cards::meet(n.cards)).is_ok_and(|c| c.card().person == l.from && c.card().device(&device).is_some())
     }
 
     /// Ok(true): taken and safely stored; it can be confirmed.
-    fn take_kind(&mut self, rel: Rel, device: DeviceId, l: Letter, from: Option<&Endpoint>, carried: bool, now: Millis) -> Result<bool> {
+    fn take_kind(&mut self, rel: Rel, device: DeviceId, l: Letter, direct: bool, carried: bool, now: Millis) -> Result<bool> {
         let (p, d) = (l.from, &l.data[..]);
         let group = if let Rel::Group(g) = rel { Some(g) } else { None };
         match (rel, l.kind) {
@@ -2148,13 +3022,13 @@ impl Friends {
             (Rel::Code(_) | Rel::Root(_), _) => Err(Error::NotAllowed),
 
             (Rel::Own, OWN) => {
-                self.take_own(dec(d)?)?;
+                self.take_own(dec(d)?, Some(now))?;
                 Ok(!self.removed_here)
             }
             (Rel::Own, OWN_CHAT) => self.on_own_chat(dec(d)?),
             (Rel::Own, PASS) => self.on_pass(device, dec(d)?, now),
 
-            (_, RECORDS) => self.on_records(p, group, device, dec(d)?, from.is_some() || carried, now),
+            (_, RECORDS) => self.on_records(p, group, device, dec(d)?, direct || carried, now),
             (_, SUMMARY) => {
                 let s: Summary = dec(d)?;
                 let right = match rel {
@@ -2162,20 +3036,19 @@ impl Friends {
                     Rel::Friend(_) => s.chat == self.chat_with(&p),
                     _ => true,
                 };
-                if right { self.on_summary(p, device, s, now) } else { Err(Error::NotAllowed) }
+                if right { self.on_summary(p, device, s, direct, now) } else { Err(Error::NotAllowed) }
             }
             (Rel::Friend(_) | Rel::Group(_), READ) => {
                 let r: Read = dec(d)?;
                 let chat = group.unwrap_or_else(|| self.chat_with(&p));
-                let me = self.me();
-                let own: BTreeSet<DeviceId> = r.marks.keys().copied().filter(|d| self.my_card().device(d).is_some() || self.my_card().gone.contains(d)).collect();
-                // Only marks on our own messages say anything to us.
-                let marks: crate::chat::Marks = r.marks.into_iter().filter(|(d, _)| own.contains(d)).collect();
-                if r.chat != chat || p == me {
+                if r.chat != chat {
                     return Err(Error::NotAllowed);
                 }
+                // Only marks on our own messages say anything to us, and only on those that exist.
+                let own: BTreeSet<DeviceId> = r.marks.keys().copied().filter(|d| self.own_device(d)).collect();
                 let c = self.chat_mut(&chat);
-                if raise(c.known.read.entry(p).or_default(), &marks) {
+                let marks: crate::chat::Marks = r.marks.into_iter().filter(|(d, _)| own.contains(d)).map(|(d, n)| (d, n.min(c.last_number(&d)))).filter(|x| x.1 > 0).collect();
+                if !marks.is_empty() && raise(c.known.read.entry(p).or_default(), &marks) {
                     c.touch();
                     self.save_chat(&chat)?;
                     self.events.push_back(Event::State { chat, person: p });
@@ -2188,23 +3061,21 @@ impl Friends {
                 n.cards = Cards::meet(n.cards)?;
                 self.on_card(p, group, n, now)
             }
-            (Rel::Friend(_) | Rel::Group(_), GROUP) => self.on_group(p, dec(d)?, now),
-            (Rel::Friend(_), GROUP_OUT) => {
-                let id: ChatId = dec(d)?;
-                if let Some(g) = self.groups.get_mut(&id).filter(|g| g.state.founder == p && !g.out) {
-                    g.out = true;
-                    self.drop_items(|i| i.rel == Rel::Group(id));
-                    self.save_group(&id)?;
-                    self.events.push_back(Event::GroupLeft { chat: id });
-                    self.tell_own_group(&id, now)?;
+            (Rel::Friend(_), DOUBT) => {
+                if self.friends.get(&p).is_some_and(|f| !f.doubts_us) {
+                    self.change_friend(&p, now, |f| f.doubts_us = true)?;
+                    self.events.push_back(Event::DoubtsUs { person: p });
                 }
                 Ok(true)
             }
+            (Rel::Friend(_) | Rel::Group(_), GROUP) => self.on_group(p, dec(d)?, now),
+            (Rel::Friend(_) | Rel::Group(_), GROUP_OUT) => {
+                let o: GroupOut = dec(d)?;
+                if group.is_some_and(|g| g != o.chat) { Err(Error::Forged) } else { self.on_group_out(p, o, now) }
+            }
             (Rel::Group(g), LEAVE) => {
-                if dec::<ChatId>(d)? != g {
-                    return Err(Error::Forged);
-                }
-                self.on_leave(p, g, now)
+                let l: Leave = dec(d)?;
+                if l.chat == g { self.on_leave(p, l, now) } else { Err(Error::Forged) }
             }
             (Rel::Friend(_), CARRY) if !carried => {
                 self.on_carry(p, l.item, dec(d)?, now)?;
@@ -2212,7 +3083,7 @@ impl Friends {
             }
             (Rel::Friend(_), TAKEN) => {
                 let t: Taken = dec(d)?;
-                if let Some((item, way, who)) = self.held_as.get(&t.item).cloned() {
+                if let Some((item, way, who)) = self.held_as.get(&t.item).filter(|h| h.1.starts_with("carry ") && h.1.ends_with(&p.to_string())).cloned() {
                     self.holder_says(&item, &way, &who, WayKind::Carrier, t.ok, now)?;
                 }
                 Ok(false)
@@ -2223,12 +3094,12 @@ impl Friends {
                 Ok(true)
             }
             (Rel::Friend(_) | Rel::Group(_), FILE_WANT) => {
-                let (chat, m, file): (ChatId, MsgId, [u8; 32]) = dec(d)?;
-                if chat != group.unwrap_or_else(|| self.chat_with(&p)) {
+                let w: FileWant = dec(d)?;
+                if w.chat != group.unwrap_or_else(|| self.chat_with(&p)) {
                     return Err(Error::NotAllowed);
                 }
                 // Only what we really offered there, and not once it is deleted.
-                let offer = self.own_message(&chat, &m)?.parts.into_iter().find_map(|x| if let Part::File(f) = x { Some(f).filter(|f| f.hash == file) } else { None });
+                let offer = self.own_message(&w.chat, &w.of)?.parts.into_iter().find_map(|x| if let Part::File(f) = x { Some(f).filter(|f| f.hash == w.hash) } else { None });
                 if let Some(offer) = offer {
                     self.events.push_back(Event::FileWanted { person: p, offer });
                 }
@@ -2236,7 +3107,10 @@ impl Friends {
             }
             (Rel::Friend(_) | Rel::Group(_), FILE_READY) => {
                 let f: FileReady = dec(d)?;
-                self.events.push_back(Event::FileReady { person: p, hash: f.hash, place: clean(&f.place, 4000) });
+                // Only what was asked for: a place is something the engine goes and fetches from.
+                if self.wanted.contains(&(p, f.hash)) {
+                    self.events.push_back(Event::FileReady { person: p, hash: f.hash, place: clean_name(&f.place, 4000) });
+                }
                 Ok(true)
             }
             (Rel::Friend(_) | Rel::Group(_), FILE_GOT) => {
@@ -2250,25 +3124,27 @@ impl Friends {
                 }
                 // It may have come another way meanwhile.
                 if !self.seen.contains_key(&(device, l.item)) {
-                    self.events.push_back(Event::Lies { person: p, place: clean(&l.place, 4000), hash: l.hash, size: l.size });
+                    self.events.push_back(Event::Lies { person: p, place: clean_name(&l.place, 4000), hash: l.hash, size: l.size });
                 }
                 Ok(true)
             }
             (Rel::Friend(_), SIGNAL) => {
                 // Only over an open connection: a relay could bring an old one.
-                if from.is_some() && !carried {
-                    self.events.push_back(Event::Signal { person: p, signal: dec(d)? });
+                if direct {
+                    let signal = match dec::<Signal>(d)? {
+                        Signal::Typing { chat, label } => Signal::Typing { chat, label: clean_name(&label, 200) },
+                        Signal::Online { open, label } => Signal::Online { open: open.map(|s| clean_name(&s, 200)), label: label.map(|s| clean_name(&s, 200)) },
+                        s => s,
+                    };
+                    self.events.push_back(Event::Signal { person: p, signal });
                 }
                 Ok(false)
             }
             // The kinds above in the wrong place.
-            (_, 1..=22 | OWN | PASS | OWN_CHAT | SIGNAL) => Err(Error::NotAllowed),
+            (_, k) if KNOWN.contains(&k) => Err(Error::NotAllowed),
             // From a later n0te: not confirmed, so it comes again after the update.
             _ => {
-                let e = Event::Newer { person: p };
-                if !self.events.contains(&e) {
-                    self.events.push_back(e);
-                }
+                self.say_once(Event::Newer { person: p });
                 Ok(false)
             }
         }
@@ -2293,10 +3169,20 @@ impl Friends {
             // They know now where it lies.
             self.now_stored(&a, WayKind::Drive, &|t| t.who == who)?;
         }
+        if copy.kind == CARD
+            && copy.rel == Rel::Friend(p)
+            && let Some(f) = self.friends.get_mut(&p).filter(|f| f.heard < copy.counter)
+        {
+            f.heard = copy.counter;
+            self.save_friend(&p)?;
+            self.tell_friend(&p, now)?;
+        }
         if p != self.me()
             && let Some((chat, msgs)) = msgs
         {
-            self.arrived(&chat, p, |h| msgs.iter().for_each(|m| h.add(*m)), now)?;
+            let mut there = Have::default();
+            msgs.iter().for_each(|m| there.add(*m));
+            self.arrived(&chat, p, &there, now)?;
         }
         Ok(())
     }
@@ -2375,11 +3261,11 @@ impl Friends {
             let mut i = Item::new(item, Rel::Friend(to), vec![Who::Person(to)], CARRIED, c.parcel, now);
             i.carried = Some(from);
             i.direct = true;
-            i.expires = now + CARRY_DAYS * DAY;
+            i.life = CARRY_DAYS * DAY;
             self.enqueue(i)?;
         }
         let mut i = Item::new(self.new_id(), Rel::Friend(from), vec![Who::Person(from)], TAKEN, enc(&Taken { item, ok }), now);
-        (i.receipt, i.expires) = (false, now + DAY);
+        (i.receipt, i.life) = (false, DAY);
         self.enqueue(i)
     }
 
@@ -2397,7 +3283,7 @@ impl Friends {
             Rel::Own => Some(self.id.me.own_secret()),
             Rel::Friend(p) => self.active(p).map(|f| f.root.clone()),
             Rel::Group(g) => self.groups.get(g).map(|g| g.secret().clone()),
-            Rel::GroupAt(g, n) => self.groups.get(g).map(|g| g.secret_at(*n).clone()),
+            Rel::GroupAt(g, n) => self.groups.get(g).and_then(|g| g.secret_at(*n).cloned()),
             Rel::Code(p) => self.pending.get(p).map(|p| p.code.secret.clone()),
             Rel::Root(p) => self.pending.get(p).and_then(|p| p.root.clone()).or_else(|| self.active(p).map(|f| f.root.clone())),
         }
@@ -2408,20 +3294,21 @@ impl Friends {
         match (rel, who) {
             (Rel::Own, Who::Device(d)) => one(Some(self.my_card()), d),
             (Rel::Group(g) | Rel::GroupAt(g, _), Who::Person(p)) => self.card_of(p, Some(g)).map(|c| c.devices.clone()).unwrap_or_default(),
-            (Rel::Friend(p), _) => self.active(p).map(|f| f.cards.card().devices.clone()).unwrap_or_default(),
-            (Rel::Code(p) | Rel::Root(p), Who::Device(d)) => one(self.pending.get(p).map(|x| x.cards.card()).or_else(|| self.active(p).map(|f| f.cards.card())), d),
+            (Rel::Friend(p), _) => self.active(p).map(|f| f.card().devices.clone()).unwrap_or_default(),
+            (Rel::Code(p) | Rel::Root(p), Who::Device(d)) => one(self.pending.get(p).map(|x| x.cards.card()).or_else(|| self.active(p).map(Friend::card)), d),
             _ => vec![],
         }
     }
 
     fn target(&self, rel: &Rel, who: Option<&Who>, devices: &[Device], secret: &Secret, now: Millis) -> Target {
+        let hints_of = |c: Option<&Card>| c.map(|c| c.hints.clone()).unwrap_or_default();
         let (person, to, hints) = match rel {
-            Rel::Own => (Some(self.me()), self.me().0, self.id.hints.clone()),
-            Rel::Friend(p) => (Some(*p), p.0, self.friends.get(p).map(|f| f.hints.clone()).unwrap_or_default()),
-            Rel::Code(p) | Rel::Root(p) => (Some(*p), p.0, self.pending.get(p).map(|x| x.hints.clone()).or_else(|| self.friends.get(p).map(|f| f.hints.clone())).unwrap_or_default()),
+            Rel::Own => (Some(self.me()), self.me().0, self.my_card().hints.clone()),
+            Rel::Friend(p) => (Some(*p), p.0, hints_of(self.friends.get(p).map(Friend::card))),
+            Rel::Code(p) | Rel::Root(p) => (Some(*p), p.0, hints_of(self.pending.get(p).map(|x| x.cards.card()).or_else(|| self.friends.get(p).map(Friend::card)))),
             Rel::Group(g) | Rel::GroupAt(g, _) => {
-                // Everybody's relays, as far as friends told them.
-                let hints: BTreeSet<String> = self.mates(g).iter().filter_map(|p| self.friends.get(p)).flat_map(|f| f.hints.clone()).collect();
+                // Everybody's relays.
+                let hints: BTreeSet<String> = self.groups.get(g).map(|x| self.others_in(x)).unwrap_or_default().iter().filter_map(|p| self.card_of(p, Some(g))).flat_map(|c| c.hints.clone()).collect();
                 (who.and_then(|w| if let Who::Person(p) = w { Some(*p) } else { None }), g.0, hints.into_iter().collect())
             }
         };
@@ -2452,7 +3339,9 @@ impl Friends {
         if self.removed_here || !self.settings.on {
             return out;
         }
-        self.tidy(now);
+        self.tick(now);
+        let _ = self.look(now);
+        self.tidy();
         let mut ways: Vec<&dyn Way> = ways
             .iter()
             .copied()
@@ -2468,11 +3357,12 @@ impl Friends {
         for (p, s) in std::mem::take(&mut self.signals) {
             let _ = self.pump_signal(&p, &s, &ways, &mut out, now);
         }
-        for ((rel, who), mut items) in std::mem::take(&mut self.receipts) {
-            items.dedup();
-            let mut i = Item::new(self.new_id(), rel, vec![who], RECEIPT, enc(&items), now);
-            (i.receipt, i.expires) = (false, now + DAY);
-            self.out.insert(i.id, i);
+        for ((rel, who), items) in std::mem::take(&mut self.receipts) {
+            for some in items.chunks(2000) {
+                let mut i = Item::new(self.new_id(), rel, vec![who], RECEIPT, enc(&some), now);
+                (i.receipt, i.life, i.born) = (false, DAY, self.age.age);
+                self.out.insert(i.id, i);
+            }
         }
         let mut order: Vec<(bool, Millis, ItemId)> = self.out.values().map(|i| (i.receipt, i.created, i.id)).collect();
         order.sort();
@@ -2500,19 +3390,26 @@ impl Friends {
     }
 
     /// Expired things go. Messages stay in the conversation and are compared at the next meeting.
-    fn tidy(&mut self, now: Millis) {
-        let old: Vec<(ItemId, Option<ChatId>)> = self.out.values().filter(|i| now > i.expires).map(|i| (i.id, i.msgs.as_ref().map(|m| m.0))).collect();
+    fn tidy(&mut self) {
+        let age = self.age.age;
+        let over = |i: &Item| age.saturating_sub(i.born) > i.life || matches!(i.rel, Rel::GroupAt(g, n) if self.groups.get(&g).is_none_or(|g| g.secret_at(n).is_none()));
+        let old: Vec<(ItemId, Option<ChatId>)> = self.out.values().filter(|i| over(i)).map(|i| (i.id, i.msgs.as_ref().map(|m| m.0))).collect();
         for (id, chat) in old {
             self.drop_item(&id);
             if let Some(chat) = chat {
-                self.events.push_back(Event::ChatChanged { chat });
+                self.say_once(Event::ChatChanged { chat });
             }
         }
-        for p in self.pending.iter().filter(|(_, p)| now > p.until + DAY).map(|(k, _)| *k).collect::<Vec<_>>() {
-            let _ = self.forget_pending(&p);
+        for p in self.pending.iter().filter(|(_, p)| age.saturating_sub(p.born) > if p.mine { CONFIRMED_LIFE } else { CODE_LIFE }).map(|(k, _)| *k).collect::<Vec<_>>() {
+            let _ = self.decline(&p);
         }
-        for c in self.codes.iter().filter(|(_, c)| c.body().map_or(true, |b| now > b.expires + 2 * DAY)).map(|(k, _)| *k).collect::<Vec<_>>() {
+        for c in self.codes.iter().filter(|(_, c)| c.used.is_none() && age.saturating_sub(c.born) > CODE_LIFE).map(|(k, _)| *k).collect::<Vec<_>>() {
             self.drop_code(&c);
+        }
+        let done = |id: &ChatId| !self.out.values().any(|i| matches!(i.rel, Rel::Group(g) | Rel::GroupAt(g, _) if g == *id));
+        for g in self.groups.iter().filter(|(id, g)| g.deleted && done(id)).map(|(id, _)| *id).collect::<Vec<_>>() {
+            self.groups.remove(&g);
+            let _ = self.save_group(&g);
         }
         if self.tickets.len() > 10_000 {
             self.tickets.clear();
@@ -2524,7 +3421,8 @@ impl Friends {
     fn pump_item(&mut self, id: &ItemId, ways: &[&dyn Way], out: &mut Vec<Dispatch>, now: Millis) -> Result<()> {
         let item = self.out[id].clone();
         let Some(secret) = self.secret_of(&item.rel) else { return Err(Error::Unknown) };
-        let open: Vec<(Who, Vec<Device>)> = item.to.iter().filter(|t| !t.done).map(|t| (t.who, self.devices_of(&item.rel, &t.who))).filter(|(_, d)| !d.is_empty()).collect();
+        let devices = |t: &To| if item.devices.is_empty() { self.devices_of(&item.rel, &t.who) } else { item.devices.clone() };
+        let open: Vec<(Who, Vec<Device>)> = item.to.iter().filter(|t| !t.done).map(|t| (t.who, devices(t))).filter(|(_, d)| !d.is_empty()).collect();
         if open.is_empty() {
             return Err(Error::NoDevice);
         }
@@ -2552,9 +3450,11 @@ impl Friends {
                 rest.push(*who);
             }
         }
-        if rest.is_empty() || item.direct {
+        let age = self.age.age;
+        if rest.is_empty() || item.direct || item.rests(age, now) {
             return Ok(());
         }
+        let handed = out.len();
 
         // An own device that is connected takes it and passes it on.
         if item.receipt && !item.passed && matches!(item.rel, Rel::Friend(_) | Rel::Group(_)) {
@@ -2611,6 +3511,14 @@ impl Friends {
                 }
             }
         }
+        if item.old(age) && out.len() > handed {
+            // For someone who hasn't been there for a month: now and then is enough.
+            let copy = self.out.get_mut(id).map(|i| {
+                i.rested = now;
+                i.clone()
+            });
+            copy.map_or(Ok(()), |i| self.save_item(&i))?;
+        }
         Ok(())
     }
 
@@ -2660,7 +3568,7 @@ impl Friends {
                 data: self.data_of(item),
                 msgs: item.msgs.clone(),
                 created: item.created,
-                expires: item.expires,
+                life: item.life,
             });
             let wire = self.seal(as_item, PASS, data, &devices, &to, &secret, now)?;
             self.held_as.insert(as_item, (item.id, name.clone(), own));
@@ -2728,7 +3636,7 @@ impl Friends {
         let old = i.told_by.replace(letter);
         let to = i.to.iter().filter(|t| !t.done).map(|t| t.who).collect();
         let mut l = Item::new(letter, i.rel, to, LIES_AT, enc(&LiesAt { item: t.item, place: place.into(), hash, size }), now);
-        (l.about, l.expires) = (Some(t.item), i.expires);
+        (l.about, l.life) = (Some(t.item), i.life);
         let copy = i.clone();
         self.save_item(&copy)?;
         if let Some(o) = old {
@@ -2749,9 +3657,11 @@ impl Friends {
         self.clock_off = off;
     }
 
-    /// All relays friends named as theirs.
+    /// All relays friends named as theirs. (A stranger whose code was scanned can name any address
+    /// here: whoever connects takes only wss:// ones, and none in the own network.)
     pub fn hints(&self) -> Vec<String> {
-        let all: BTreeSet<&String> = self.friends.values().filter(|f| !f.blocked).flat_map(|f| &f.hints).chain(self.pending.values().flat_map(|p| &p.hints)).collect();
+        let friends = self.friends.values().filter(|f| !f.blocked).map(Friend::card);
+        let all: BTreeSet<&String> = friends.chain(self.pending.values().map(|p| p.cards.card())).flat_map(|c| &c.hints).collect();
         all.into_iter().cloned().collect()
     }
 
@@ -2768,82 +3678,42 @@ impl Friends {
 }
 
 #[cfg(test)]
+mod lab;
+#[cfg(test)]
+mod review;
+
+#[cfg(test)]
 mod tests {
+    use super::lab::*;
     use super::*;
-    use crate::MINUTE;
-    use crate::testing::SeededRandom;
-
-    struct Open;
-    impl Way for Open {
-        fn id(&self) -> String {
-            "direct".into()
-        }
-        fn kind(&self) -> WayKind {
-            WayKind::Direct
-        }
-        fn limit(&self) -> usize {
-            1 << 20
-        }
-        fn delay(&self) -> Millis {
-            0
-        }
-        fn reaches(&self, _: &Target) -> bool {
-            true
-        }
-    }
-
-    /// Both send what they have; how many parcels `a` sent.
-    fn talk(a: &mut Friends, b: &mut Friends, now: &mut Millis, rounds: usize) -> usize {
-        let mut sent = 0;
-        for _ in 0..rounds {
-            for turn in [true, false] {
-                let (x, y) = if turn { (&mut *a, &mut *b) } else { (&mut *b, &mut *a) };
-                let from = x.id.endpoint;
-                for d in x.pump(*now, &[&Open]) {
-                    sent += turn as usize;
-                    for w in &d.wires {
-                        let _ = y.receive(w, Some(&from), *now);
-                    }
-                    x.sent(d.ticket, Outcome::Handed, *now).unwrap();
-                }
-            }
-            *now += MINUTE;
-        }
-        sent
-    }
 
     #[test]
     fn a_letter_of_a_later_kind_waits_for_the_update() {
-        let root = std::env::temp_dir().join(format!("n0te-friends-later-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        let mut now = 1_797_000_000_000;
-        let new = |n: u8| Friends::create(&root.join(n.to_string()), "x", 0, [n; 32], "Tablet", 1_797_000_000_000, Box::new(SeededRandom::new(n as u64))).unwrap();
-        let (mut a, mut b) = (new(1), new(2));
-        let code = Code::parse(&a.make_code(now).unwrap()).unwrap();
-        b.add_friend(&code, now).unwrap();
-        talk(&mut a, &mut b, &mut now, 3);
+        let (r, mut now) = (Root::new("later"), T);
+        let (mut a, mut b) = (r.person(1, "Alex"), r.person(2, "Lea"));
+        befriend(&mut a, &mut b, &mut now);
         let (pa, pb) = (a.me(), b.me());
-        a.confirm(&pb, now).unwrap();
-        b.confirm(&pa, now).unwrap();
-        talk(&mut a, &mut b, &mut now, 5);
-        assert!(a.out.is_empty() && b.friend(&pa).is_some());
+        talk(&mut a, &mut b, &mut now, 2);
+        assert!(a.out.is_empty());
         b.events();
 
         a.post(Rel::Friend(pb), vec![Who::Person(pb)], 700, vec![1, 2, 3], None, now).unwrap();
         let chat = a.chat_with(&pb);
-        a.send(&chat, vec![Part::Text("danach".into())], None, now).unwrap();
+        say(&mut a, &chat, "danach", now);
         talk(&mut a, &mut b, &mut now, 5);
         // What b knows arrives; the other one is said once and stays with the sender.
         assert_eq!(b.chat(&chat).unwrap().len(), 1);
         assert_eq!(b.events().iter().filter(|e| matches!(e, Event::Newer { person } if *person == pa)).count(), 1);
         assert_eq!(a.out.values().map(|i| i.kind).collect::<Vec<_>>(), [700]);
         // It is tried again, for the day b is up to date, but not without end.
-        assert!(talk(&mut a, &mut b, &mut now, 24 * 60) >= 1);
+        let start = now;
+        assert!((0..24 * 60).map(|i| one_way(&mut a, &mut b, start + i * MINUTE).len()).sum::<usize>() >= 1);
+        now += DAY;
         assert_eq!(a.out.len(), 1);
-        now += 31 * DAY;
-        talk(&mut a, &mut b, &mut now, 2);
+        for _ in 0..31 {
+            now += DAY;
+            talk(&mut a, &mut b, &mut now, 1);
+        }
         assert!(a.out.is_empty());
-        drop((a, b));
-        let _ = std::fs::remove_dir_all(&root);
     }
 }
