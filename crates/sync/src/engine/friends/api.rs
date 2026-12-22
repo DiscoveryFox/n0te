@@ -146,6 +146,7 @@ pub(super) fn news(f: &Friends, e: &n0te_friends::Event) -> Option<News> {
         E::Signal { person, signal: Signal::Typing { chat, label } } => News::Typing { chat: chat.to_string(), person: person.to_string(), name: name(person), label: n0te_friends::clean(label, 100) },
         E::Signal { person, signal: Signal::Nudge } => News::Nudge { person: person.to_string(), name: name(person) },
         E::RemovedHere => News::RemovedHere,
+        E::DevicesUnclear => News::DevicesUnclear,
         E::Damaged { .. } => News::Damaged,
         _ => return None,
     })
@@ -265,7 +266,17 @@ impl Inner {
             let mine = f.my_card();
             let s = f.settings();
             let name = |p: &PersonId| f.name_of(p).unwrap_or_default();
-            let (doubt, doubting, heard) = (f.in_doubt(), f.doubting_us(), f.heard());
+            let (doubt, doubting, heard, know) = (f.in_doubt(), f.doubting_us(), f.heard(), f.devices_heard());
+            let of_mine = |d: &n0te_friends::Device| view::MyDevice {
+                id: d.id.to_string(),
+                name: d.name.clone(),
+                node: node(&d.endpoint),
+                this: d.id == f.my_device(),
+                online: d.id == f.my_device() || own.contains(&d.endpoint),
+                added: d.added,
+                heard: d.id == f.my_device() || know.contains(&(d.id, true)),
+                brings: f.brought_by(&d.id).iter().map(|d| d.id.to_string()).collect(),
+            };
             let friends: Vec<view::Friend> = f
                 .friends()
                 .iter()
@@ -314,6 +325,7 @@ impl Inner {
                     unread: r.unread as u32,
                     quiet: notes.muted.contains(&r.chat.to_string()) || r.friend.and_then(|p| f.rules(&p).map(|r| r.quiet)).unwrap_or(false),
                     last: None,
+                    former: String::new(),
                     typing: typing.iter().filter(|((c, _), at)| *c == r.chat && now.saturating_sub(**at) < TYPING).map(|((_, p), _)| name(p)).collect(),
                 })
                 .collect::<Vec<_>>();
@@ -329,18 +341,20 @@ impl Inner {
                         .iter()
                         .map(|(p, n)| {
                             let c = if *p == mine.person { Some(mine) } else { f.friend(p) };
-                            Member { person: p.to_string(), name: n.clone(), colour: c.map_or(0, |c| c.colour), friend: f.friends().contains(p), me: *p == mine.person, online: *p != mine.person && online(p, c), leaving: g.leaving.contains(p), in_doubt: doubt.contains(&(*p, Some(g.chat))) || doubt.contains(&(*p, None)) }
+                            Member { person: p.to_string(), name: n.clone(), colour: c.map_or(0, |c| c.colour), friend: f.friends().contains(p), me: *p == mine.person, online: *p != mine.person && online(p, c), leaving: g.leaving.contains(p), waiting: g.waiting.contains(p), in_doubt: doubt.contains(&(*p, Some(g.chat))) || doubt.contains(&(*p, None)) }
                         })
                         .collect(),
                     out: g.out,
                     invited: g.invited.map(|p| name(&p)).unwrap_or_default(),
+                    study: study::shown(f, &g.chat, now),
                 })
                 .collect();
             let (things, bytes) = f.carrying();
             let o = Overview {
                 ready: true,
                 trouble,
-                removed_here: run.removed.load(Ordering::Relaxed),
+                removed_here: f.is_removed(),
+                unclear: f.devices_in_question().iter().map(of_mine).collect(),
                 me: view::Me {
                     person: mine.person.to_string(),
                     name: mine.name.clone(),
@@ -348,7 +362,7 @@ impl Inner {
                     devices: mine
                         .devices
                         .iter()
-                        .map(|d| view::MyDevice { id: d.id.to_string(), name: d.name.clone(), node: node(&d.endpoint), this: d.id == f.my_device(), online: d.id == f.my_device() || own.contains(&d.endpoint), added: d.added })
+                        .map(of_mine)
                         .collect(),
                 },
                 unread: chats.iter().filter(|c| !c.quiet).map(|c| c.unread).sum(),
@@ -843,6 +857,13 @@ impl Engine {
         Ok(())
     }
 
+    /// Deletes a conversation that was kept after its friend was removed
+    /// ([`view::ChatRow::former`]), on every own device.
+    pub fn friends_chat_delete(&self, chat: &str) -> Result<()> {
+        let (_run, _chat) = (self.friends_run()?, id::<ChatId>(chat)?);
+        Err(bad(study::LATER))
+    }
+
     /// Out of a group (the conversation stays to be read), or no to an invitation.
     pub fn friends_group_leave(&self, chat: &str) -> Result<()> {
         let (run, c) = (self.friends_run()?, id(chat)?);
@@ -921,21 +942,26 @@ impl Engine {
     }
 
     /// Takes an own device off the profile (lost, sold): friends are told, nothing more goes to
-    /// it. Sync with it is another matter ([`Engine::remove_device`] ends both).
-    pub fn friends_remove_device(&self, device: &str) -> Result<()> {
+    /// it. Of those that came by way of it ([`view::MyDevice::brings`]) only `keep` stay. Sync with
+    /// it is another matter ([`Engine::remove_device`] ends both).
+    pub fn friends_remove_device(&self, device: &str, keep: &[String]) -> Result<()> {
         let (run, d) = (self.friends_run()?, id(device)?);
         if run.read(|f| f.my_device() == d) {
             return Err(bad("Das geht nur von einem anderen Gerät aus."));
         }
-        run.change(|f, now| f.remove_device(&d, now))
+        let keep = keep.iter().map(|k| id(k)).collect::<Result<Vec<_>>>()?;
+        run.change(|f, now| f.remove_device(&d, &keep, now))
     }
 
-    /// "Das war ich nicht", when this device was taken off the profile: it goes on, and whoever took
-    /// it off is off. Friends then believe neither until words are compared again.
-    pub fn friends_not_me(&self) -> Result<()> {
+    /// "Diese gehören mir", of the devices in [`Overview::unclear`]: this one always does. All
+    /// others go, for good. Friends who heard of both sides compare words again.
+    pub fn friends_settle_devices(&self, mine: &[String]) -> Result<()> {
         let run = self.friends_run()?;
-        run.change(|f, now| f.not_me(now))?;
-        run.note(|n| n.removed = false);
+        if run.read(|f| f.devices_in_question().is_empty()) {
+            return Err(bad("Deine Geräte sind sich einig."));
+        }
+        let mine = mine.iter().map(|k| id(k)).collect::<Result<Vec<_>>>()?;
+        run.change(|f, now| f.settle_devices(&mine, now))?;
         self.inner.friends.tell(Cmd::Me);
         Ok(())
     }

@@ -28,8 +28,6 @@ pub(super) struct Notes {
     /// Friends whose n0te is newer, and whose card was refused.
     pub newer: BTreeSet<String>,
     pub odd: BTreeSet<String>,
-    /// Another own device took this one off the profile.
-    pub removed: bool,
     pub shares: Vec<SharedWith>,
     /// Files offered from here (hash → where they lie).
     pub offers: BTreeMap<String, Offered>,

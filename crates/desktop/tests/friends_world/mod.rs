@@ -119,7 +119,7 @@ impl World {
         let mut o = self.o.clone();
         let row = |chat: &str, title: &str, person: &str, group: bool| {
             let old = self.o.chats.iter().find(|r| r.chat == chat);
-            ChatRow { chat: chat.into(), title: title.into(), person: person.into(), group, unread: old.map_or(0, |r| r.unread), quiet: old.is_some_and(|r| r.quiet), last: self.threads.get(chat).and_then(|l| l.last().cloned()), typing: vec![] }
+            ChatRow { chat: chat.into(), title: title.into(), person: person.into(), group, former: String::new(), unread: old.map_or(0, |r| r.unread), quiet: old.is_some_and(|r| r.quiet), last: self.threads.get(chat).and_then(|l| l.last().cloned()), typing: vec![] }
         };
         o.chats = o.friends.iter().map(|f| row(&f.chat, &f.name, &f.person, false)).chain(o.groups.iter().map(|g| row(&g.chat, &g.name, "", true))).filter(|r| r.last.is_some()).collect();
         o.chats.sort_by_key(|r| std::cmp::Reverse(r.last.as_ref().map(|m| m.at)));

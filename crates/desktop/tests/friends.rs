@@ -341,12 +341,15 @@ fn doubts_say_what_to_do() {
     shot(&mut h, "again");
     assert!(h.app.friends.targets().iter().all(|t| t.0 != "c-lea"), "nothing is offered to go there");
     // This device was taken off by another own one.
-    with(|w| (w.o.ready, w.o.removed_here) = (false, true));
+    with(|w| {
+        (w.o.ready, w.o.removed_here) = (false, true);
+        w.o.unclear = w.o.me.devices.clone();
+    });
     reload(&mut h);
     assert_shows(&mut h, &["Dieses Gerät wurde entfernt", "Das war ich nicht"]);
     shot(&mut h, "removed-here");
     click(&mut h, "Das war ich nicht");
-    assert_eq!(times("not-me"), 1);
+    assert_shows(&mut h, &["Deine Geräte sind sich nicht einig", "Diese sind meine"]);
 }
 
 #[test]

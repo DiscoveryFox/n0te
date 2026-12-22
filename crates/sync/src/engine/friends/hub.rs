@@ -808,7 +808,7 @@ impl Hub {
             return;
         };
         let now = run.now();
-        let (me, known, mine, removed) = run.read(|f| (f.my_card().person, f.my_card().has_endpoint(&from), weight(f, now), run.off(f)));
+        let (me, known, mine, removed) = run.read(|f| (f.my_card().person, f.my_card().has_endpoint(&from), weight(f, now), f.is_removed()));
         if t.person == me {
             if removed {
                 // Paired again after it was taken off.
@@ -859,7 +859,7 @@ impl Hub {
                 Some((_, e)) if e == from => Ok(b),
                 _ if f.my_card().has_endpoint(&from) => Ok(b),
                 Some((id, _)) => {
-                    let _ = f.remove_device(&id, now);
+                    let _ = f.remove_device(&id, &[], now);
                     Err(n0te_friends::Error::Forged)
                 }
                 None => Err(n0te_friends::Error::Unknown),
@@ -891,7 +891,7 @@ impl Hub {
         // Only with nothing to lose, or because the user said so (friends may have come meanwhile).
         if let Some(run) = &self.run {
             let now = run.now();
-            let (mine, removed) = run.read(|f| (weight(f, now), run.off(f)));
+            let (mine, removed) = run.read(|f| (weight(f, now), f.is_removed()));
             if mine == 2 && !removed && self.take != Some(from) {
                 return;
             }
@@ -922,10 +922,14 @@ impl Hub {
         self.own.remove(&e);
         let Some(run) = self.run.clone() else { return };
         run.links.set_own(e, false);
-        let device = run.read(|f| f.my_card().devices.iter().find(|d| d.endpoint == e && d.id != f.my_device()).map(|d| d.id));
-        if let Some(d) = device {
-            // Lost or given away: friends are told at once, nothing is sealed to it any more.
-            let _ = run.change(|f, now| f.remove_device(&d, now));
+        let device = run.read(|f| f.my_card().devices.iter().find(|d| d.endpoint == e && d.id != f.my_device()).map(|d| (d.id, f.brought_by(&d.id))));
+        if let Some((d, brought)) = device {
+            // Lost or given away: friends are told at once, nothing is sealed to it any more. What
+            // came by way of it stays if this device is paired with it too: the user sees it in the
+            // list this one was just taken off. Whatever else the lost one let in goes with it.
+            let paired: HashSet<String> = self.inner.upgrade().and_then(|i| i.state.lock().ok().map(|st| st.devices.iter().map(|d| d.id.clone()).collect())).unwrap_or_default();
+            let keep: Vec<_> = brought.iter().filter(|d| paired.contains(&node(&d.endpoint))).map(|d| d.id).collect();
+            let _ = run.change(|f, now| f.remove_device(&d, &keep, now));
             run.note(|n| n.gone.insert(node(&e)));
         }
         self.twins();
@@ -936,7 +940,7 @@ impl Hub {
         let Some(run) = self.run.clone() else { return };
         let (devices, gone, here) = run.read(|f| {
             let c = f.my_card();
-            (c.devices.iter().map(|d| (d.id.to_string(), node(&d.endpoint))).collect::<Vec<_>>(), c.gone.iter().map(|d| d.to_string()).collect::<HashSet<_>>(), !run.off(f))
+            (c.devices.iter().map(|d| (d.id.to_string(), node(&d.endpoint))).collect::<Vec<_>>(), c.gone.iter().map(|d| d.to_string()).collect::<HashSet<_>>(), !f.is_removed())
         });
         run.removed.store(!here, Ordering::Relaxed);
         {
@@ -963,7 +967,7 @@ impl Hub {
         let now = run.now();
         let (on, usable, strangers, shows, targets) = run.read(|f| {
             let mine = f.my_card();
-            let on = f.settings().on && !run.off(f);
+            let on = f.settings().on && !f.is_removed();
             let strangers = f.expects_strangers(now);
             let usable = !f.friends().is_empty() || f.groups().iter().any(|g| !g.out) || !f.pending().is_empty() || strangers;
             let mut t: Vec<Node> = vec![];
@@ -1250,10 +1254,7 @@ impl Hub {
             }
             Told::FileWanted { person, offer } => files::wanted(&run, person, offer, true),
             Told::FileReady { person, hash, place } => files::ready(&run, &person, &hash, &place),
-            Told::Me | Told::RemovedHere => {
-                if e == Told::RemovedHere {
-                    run.note(|n| n.removed = true);
-                }
+            Told::Me | Told::RemovedHere | Told::DevicesUnclear => {
                 self.me_changed();
                 self.look();
             }

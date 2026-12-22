@@ -63,7 +63,7 @@ pub(crate) struct Fetch {
 }
 
 /// What waits at most, for everybody together.
-const FETCHES: usize = 200;
+const FETCHES: usize = 40 * n0te_friends::friends::LIES;
 
 /// Notes one more. With no room left it takes the place of the latest of whoever has the most
 /// waiting: one friend alone can't push out what the others sent.
@@ -270,7 +270,7 @@ mod tests {
         let one = |p: u8, n: usize| Fetch { person: who(p), place: format!("{p}-{n}"), hash: [0; 16], size: 1, since: 0, tries: 0, next: 0 };
         let count = |l: &[Fetch], p: u8| l.iter().filter(|f| f.person == who(p)).count();
         let mut list = vec![];
-        for n in 0..1000 {
+        for n in 0..2 * FETCHES {
             wait_for(&mut list, one(1, n));
         }
         assert_eq!(list.len(), FETCHES);
@@ -279,7 +279,7 @@ mod tests {
             assert!(!wait_for(&mut list, one(2, n)), "once is enough");
         }
         assert!(!wait_for(&mut list, one(1, 5000)));
-        assert_eq!((count(&list, 1), count(&list, 2)), (150, 50));
+        assert_eq!((count(&list, 1), count(&list, 2)), (FETCHES - 50, 50));
         assert_eq!(list[0].place, "1-0", "the first ones stay");
 
         let mut h = Hour::new(0);

@@ -185,11 +185,33 @@ pub fn unshare(invite: &str) -> R<()> {
 pub fn use_other(device: &str) -> R<()> {
     ask(&["use-other", device], LONG).map(drop)
 }
-pub fn remove_device(id: &str) -> R<()> {
-    go(&["remove-device", id])
+/// `keep`: those of its `brings` the user still has; the others go too.
+pub fn remove_device(id: &str, keep: &[String]) -> R<()> {
+    let args: Vec<&str> = ["remove-device", id].into_iter().chain(keep.iter().map(String::as_str)).collect();
+    go(&args)
 }
-pub fn not_me() -> R<()> {
-    go(&["not-me"])
+/// Which of `Overview::unclear` belong to the user (this device always does); the others go.
+pub fn settle_devices(mine: &[String]) -> R<()> {
+    let args: Vec<&str> = std::iter::once("settle-devices").chain(mine.iter().map(String::as_str)).collect();
+    go(&args)
+}
+/// Deletes a conversation kept after its friend was removed (`ChatRow::former`).
+pub fn chat_delete(chat: &str) -> R<()> {
+    go(&["chat-delete", chat])
+}
+/// `what`: "start" (0 seconds: goes on), "pause", "reset".
+pub fn study_timer(chat: &str, what: &str, seconds: u32) -> R<()> {
+    go(&["study-timer", chat, what, &seconds.to_string()])
+}
+/// A new task (`id` ""), or the whole task as it is to be now; returns its id.
+pub fn study_task(chat: &str, id: &str, words: &str, person: &str, done: bool) -> R<String> {
+    fn or(s: &str) -> &str {
+        if s.is_empty() { "-" } else { s }
+    }
+    text(&["study-task", chat, or(id), words, or(person), on(done)], "id")
+}
+pub fn study_task_delete(chat: &str, id: &str) -> R<()> {
+    go(&["study-task-delete", chat, id])
 }
 pub fn forget() -> R<()> {
     ask(&["forget"], LONG).map(drop)

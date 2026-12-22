@@ -30,6 +30,9 @@ pub struct Overview {
     pub trouble: String,
     /// Another own device took this one off the profile.
     pub removed_here: bool,
+    /// The own devices disagree which of them are this person's (or this one was taken off): all
+    /// those it is about, to ask "Welche davon gehören dir?". Empty: all is well.
+    pub unclear: Vec<MyDevice>,
     pub me: Me,
     pub friends: Vec<Friend>,
     /// People who are becoming friends.
@@ -69,6 +72,11 @@ pub struct MyDevice {
     pub this: bool,
     pub online: bool,
     pub added: u64,
+    /// It has shown that it knows the list of devices as it is here.
+    pub heard: bool,
+    /// The devices (`id`) that came by way of this one: they go along when it is taken off, unless
+    /// the user says that they still have them.
+    pub brings: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -180,6 +188,9 @@ pub struct ChatRow {
     pub last: Option<Message>,
     /// Who is writing there right now.
     pub typing: Vec<String>,
+    /// A conversation that was kept after its friend was removed: who that was ("" otherwise).
+    /// It can only be read, or deleted.
+    pub former: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -194,6 +205,43 @@ pub struct Group {
     /// An invitation, not accepted yet: the name of the friend who invites ("" otherwise). Nothing
     /// is heard of the group until then.
     pub invited: String,
+    /// The study room. None while it is only an invitation, and when out of the group.
+    pub study: Option<Study>,
+}
+
+/// What a group shares while it studies: one timer and a short list of tasks.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Study {
+    pub timer: StudyTimer,
+    pub tasks: Vec<StudyTask>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StudyTimer {
+    pub running: bool,
+    /// While it runs: when it ends, by this device's clock (unix ms). Else 0.
+    pub until: u64,
+    /// Seconds left, when this was asked for. 0 with a `total`: it is over.
+    pub left: u32,
+    /// How long it was set to, in seconds. 0: there is no timer.
+    pub total: u32,
+    /// The name of who started it.
+    pub by: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StudyTask {
+    pub id: String,
+    pub text: String,
+    /// Who does it ("": nobody yet), and their name.
+    pub person: String,
+    pub name: String,
+    pub done: bool,
+    /// The name of who ticked it off.
+    pub done_by: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -209,6 +257,8 @@ pub struct Member {
     pub leaving: bool,
     /// It is unclear which devices are theirs; the founder has to compare words with them.
     pub in_doubt: bool,
+    /// Invited, and nothing was heard yet that says they accepted.
+    pub waiting: bool,
 }
 
 /// The person's choices. They count on all own devices, except `instant`.
@@ -484,6 +534,8 @@ pub enum News {
     File { hash: String, state: FileState, done: u64, total: u64, path: String },
     /// This device was taken off the profile on another own device.
     RemovedHere,
+    /// The own devices disagree which of them are this person's ([`Overview::unclear`]).
+    DevicesUnclear,
     /// Something on the disk was damaged and set aside; the rest goes on.
     Damaged,
 }
@@ -762,6 +814,16 @@ pub fn doubt(id: &str, name: &str, founder: &str, english: bool) -> Option<Words
             english,
             ("Dieses Gerät wurde entfernt", "Ein anderes deiner Geräte hat es von deiner Liste genommen. Freunde sind hier aus. Warst du das nicht, sag es: Dann vergleichen deine Freunde die vier Wörter noch einmal mit dir."),
             ("This device was removed", "Another device of yours took it off your list. Friends are off here. If that wasn't you, say so: your friends then compare the four words with you again."),
+        ),
+        "own" => words(
+            english,
+            ("Deine Geräte sind sich nicht einig", "Eins deiner Geräte sagt, dass ein anderes nicht mehr dir gehört. Sag n0te, welche du noch hast. Bis dahin geht von hier nichts an die Geräte, um die es geht."),
+            ("Your devices disagree", "One of your devices says that another one no longer belongs to you. Tell n0te which ones you still have. Until then nothing goes from here to the devices in question."),
+        ),
+        "brought" => words(
+            english,
+            ("Welche hast du noch?", "Diese Geräte kamen über {} dazu. Was du nicht auswählst, wird mit entfernt."),
+            ("Which ones do you still have?", "These devices were added by way of {}. The ones you don't choose are removed too."),
         ),
         _ => return None,
     };
