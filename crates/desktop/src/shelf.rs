@@ -81,12 +81,40 @@ pub enum Action {
 }
 
 /// An open menu: what it is about and where it was opened (window position): at the pointer
-/// (a right click), or `anchored` by its top right corner (⋯ on a card, as on the tablet).
+/// (a right click), or `anchored` by its top right corner (⋯ on a card, as on the tablet), or
+/// `above` a button of the "Auswählen" bar. 1.0: a smaller menu may be open in its place
+/// (`sub`), the tags' field holds `query`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Menu {
     pub target: Target,
     pub at: Point,
     pub anchored: bool,
+    pub above: Option<iced::Rectangle>,
+    pub sub: Option<Sub>,
+    pub query: String,
+}
+
+impl Menu {
+    fn new(target: Target, at: Point, anchored: bool) -> Self {
+        Menu { target, at, anchored, above: None, sub: None, query: String::new() }
+    }
+}
+
+/// A smaller menu in a notebook menu's place (1.0, no big windows any more): where it goes (a
+/// tap moves it at once), its tags (one field to search or make one), its cover.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sub {
+    Move,
+    Tags,
+    Cover,
+}
+
+/// What the last move, drop or pin can be taken back to ("Rückgängig" in its toast): each
+/// notebook's folder, tags and pin before, and the toast it belongs to.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Undo {
+    pub said: String,
+    pub before: Vec<(String, String, Vec<String>, bool)>,
 }
 
 /// What a name typed into the name dialog is for.
@@ -104,10 +132,6 @@ pub enum Dialog {
     Folder { path: String, text: String },
     /// A tag's dialog: its new name typed (for every notebook), off every notebook.
     Tag { tag: String, text: String },
-    /// "Verschieben nach …": the folder picked ("" = top level), a new folder being named.
-    Move { ids: Vec<String>, to: String, new_folder: Option<String> },
-    Tags { ids: Vec<String>, new_tag: String },
-    Cover { ids: Vec<String> },
 }
 
 /// Where dragged notebooks can be let go.
@@ -123,7 +147,25 @@ pub enum Drop {
     Tag(String),
     /// "Neuer Ordner" in this folder ("" = at the top): made, and they go in.
     NewFolder(String),
+    /// 1.0: a folder's tile in the middle (held over a moment, it opens), and a part of the
+    /// way above the folder's heading ("" = "Start": no folder).
+    Tile(String),
+    Crumb(String),
 }
+
+impl Drop {
+    /// The folder a drop here puts notebooks into, if it is one.
+    pub fn folder(&self) -> Option<&str> {
+        match self {
+            Drop::Folder(f) | Drop::Tile(f) | Drop::Crumb(f) => Some(f),
+            Drop::Top => Some(""),
+            _ => None,
+        }
+    }
+}
+
+/// How long a dragged notebook is held over a closed folder or a folder's tile before it opens.
+pub const SPRING_MS: u64 = 700;
 
 /// Notebooks being dragged: which, where the pointer is (window), what is under it.
 #[derive(Debug, Clone, PartialEq)]
@@ -159,6 +201,18 @@ pub struct Shelf {
     pub new_in_query: String,
     /// "Als Standard für neue Notizbücher merken".
     pub new_default: bool,
+    /// 1.0's new notebook (new_notebook.rs): opened (B) or on the desk (A), the desk's tab, the
+    /// cover (as stored), "Genau" for the paper and for the format open, pinned at once, its
+    /// tags and one being typed, how many squares the page's handle spans while it is held.
+    pub new_open: bool,
+    pub new_tab: crate::new_notebook::Tab,
+    pub new_cover: String,
+    pub new_exact: bool,
+    pub new_exact_format: bool,
+    pub new_pinned: bool,
+    pub new_tags: Vec<String>,
+    pub new_tag_text: Option<String>,
+    pub new_span: Option<u32>,
     /// The pages written on last, with their pictures ("Zuletzt bearbeitet"), and the first
     /// pages of the notebooks whose cover is their first page (by notebook).
     pub pictures: crate::library::Pictures,
@@ -172,6 +226,11 @@ pub struct Shelf {
     /// which is a field (while that folder shows) until Enter, "Fertig" or a step elsewhere names
     /// it. Renamed, moved or dissolved some other way meanwhile, it is forgotten.
     pub naming: Option<(String, String)>,
+    /// The last move, drop or pin, to take back from its toast.
+    pub undo: Option<Undo>,
+    /// While dragging: the folder (tile or folded row) held over, since when (it opens after
+    /// a moment, [`SPRING_MS`]).
+    pub spring: Option<(String, std::time::Instant)>,
 }
 
 #[derive(Debug, Clone)]
@@ -192,16 +251,25 @@ pub enum Msg {
     MenuAt(Target, Point),
     CloseMenu,
     Act(Target, Action),
-    /// The dialog's text field (a name, a new folder, a new tag).
+    /// The dialog's text field (a name).
     Text(String),
-    /// The move dialog: a folder picked; "Neuer Ordner"; Enter in its name field.
-    To(String),
-    NewFolder,
-    MakeFolder,
-    /// The tags dialog: a tag on / off for every notebook; the typed tag added.
-    ToggleTag(String),
-    AddTag,
-    Cover(String),
+    /// 1.0: the open menu's smaller menu (None: back to the menu); the "Auswählen" bar's
+    /// Verschieben and Tags open theirs above their button.
+    Sub(Option<Sub>),
+    MenuAbove(Target, Sub, iced::Rectangle),
+    /// Notebooks into a folder ("" = none) at once, with "Rückgängig" in the toast; into a new
+    /// folder in the one shown (named in its heading).
+    MoveTo(Vec<String>, String),
+    MoveNew(Vec<String>),
+    /// The tags' "Suchen oder neu"; a tag on / off for all of them; Enter: the tag typed (made
+    /// when there is none of that name).
+    TagQuery(String),
+    TagFlip(Vec<String>, String),
+    TagEnter(Vec<String>),
+    /// A cover (as stored, core `cover`).
+    SetCover(Vec<String>, String),
+    /// "Rückgängig" in the toast after a move, a drop or a pin.
+    Undo,
     /// The dialog's main button (also Enter in its field).
     Confirm,
     CloseDialog,
@@ -212,6 +280,8 @@ pub enum Msg {
     Drag(String, Drag),
     /// A drop target: a dragged notebook came over it / left it.
     Over(Drop, bool),
+    /// Held over a closed folder or a tile long enough ([`SPRING_MS`]): it opens.
+    Spring(String),
     /// "Neues Notizbuch": a folder for it ("" = none); "Neuer Ordner" there (open / closed),
     /// its name, made.
     NewIn(String),
@@ -221,6 +291,23 @@ pub enum Msg {
     NewInMake,
     /// "Als Standard für neue Notizbücher merken".
     NewDefault(bool),
+    /// 1.0's new notebook: opened or back on the desk, a tab, a cover, a paper at a size,
+    /// "Genau" for the paper and for the format, pinned at once, a tag on/off, one typed and
+    /// added; on its first page the squares' handle grabbed, the format's corner dragged to a
+    /// size, either let go (true: the corner).
+    NewOpen(bool),
+    NewTab(crate::new_notebook::Tab),
+    NewCover(String),
+    NewPaperAt(n0te_core::notebook::Background, f32),
+    NewExact(bool),
+    NewExactFormat(bool),
+    NewPin(bool),
+    NewTagFlip(String),
+    NewTagText(String),
+    NewTagAdd,
+    NewPageGrab,
+    NewCorner(f32, f32),
+    NewPageDone(bool),
     /// A page in "Zuletzt bearbeitet": its notebook, opened at it.
     OpenPage(String, String),
     /// The pictures, drawn off the UI thread.
@@ -401,6 +488,19 @@ pub fn subfolders<'a>(rows: &'a [FolderRow], path: &str) -> Vec<&'a FolderRow> {
 }
 
 impl Shelf {
+    /// A new notebook begins: on the desk, at its paper, with the cover kept for new ones.
+    pub fn start_new(&mut self, cover: &str) {
+        self.new_open = false;
+        self.new_tab = crate::new_notebook::Tab::default();
+        self.new_cover = cover.to_string();
+        self.new_exact = false;
+        self.new_exact_format = false;
+        self.new_pinned = false;
+        self.new_tags.clear();
+        self.new_tag_text = None;
+        self.new_span = None;
+    }
+
     /// Esc: closes what is open, one thing at a time (true: something was).
     pub fn escape(&mut self) -> bool {
         let closed = self.menu.take().is_some() || self.dialog.take().is_some() || self.drag.take().is_some() || self.selected.take().is_some();
@@ -510,6 +610,12 @@ const MENU_ROW: f32 = 38.0;
 /// A row of the sidebar or the move dialog: rounded, lit when picked, red while a dragged card
 /// is over it; a little lighter under the pointer.
 fn side_style(on: bool, over: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
+    target_style(on, false, over)
+}
+
+/// A row that takes dragged notebooks: `lit` while something is dragged (every target shows,
+/// 1.0), in the accent while it is over it.
+fn target_style(on: bool, lit: bool, over: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
         let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
         let bg = if over {
@@ -521,8 +627,14 @@ fn side_style(on: bool, over: bool) -> impl Fn(&Theme, button::Status) -> button
         } else {
             None
         };
-        button::Style { background: bg.map(Background::Color), text_color: theme::p().text, border: Border { radius: 10.0.into(), ..Default::default() }, ..Default::default() }
+        let (color, width) = if over { (theme::p().accent, 1.5) } else if lit { (lit_line(), 1.0) } else { (Color::TRANSPARENT, 0.0) };
+        button::Style { background: bg.map(Background::Color), text_color: theme::p().text, border: Border { radius: 10.0.into(), color, width }, ..Default::default() }
     }
+}
+
+/// The outline every drop target gets while something is dragged.
+fn lit_line() -> Color {
+    theme::alpha(theme::p().muted, 0.55)
 }
 
 /// A small button that only lights up under the pointer (the "+" by "Ordner", a folder's arrow).
@@ -554,18 +666,20 @@ fn side_row<'a>(g: Glyph, label: &str, n: Option<usize>, on: bool, over: bool, m
 pub fn sidebar(app: &App) -> Element<'_, Message> {
     let s = &app.shelf;
     let dragging = s.drag.as_ref();
+    let lit = dragging.is_some();
     let over = |d: Drop| s.drag.as_ref().is_some_and(|g| g.over.as_ref() == Some(&d));
     let muted = theme::p().muted;
     // While searching the whole library nothing is picked.
     let picked = |p: &Pick| s.query.trim().is_empty() && s.pick == *p;
     let mut list = column![].spacing(1);
     list = list.push(container(side_row(Glyph::Home, tr("Start"), None, picked(&Pick::Home), false, Msg::Pick(Pick::Home))).id(side_id("start")));
-    let all = side_row(Glyph::Page, tr("Alle Notizbücher"), Some(app.entries.len()), picked(&Pick::All), over(Drop::Folder(String::new())), Msg::Pick(Pick::All));
+    let all = side_row(Glyph::Page, tr("Alle Notizbücher"), Some(app.entries.len()), picked(&Pick::All), over(Drop::Folder(String::new())), Msg::Pick(Pick::All)).style(target_style(picked(&Pick::All), lit, over(Drop::Folder(String::new()))));
     list = list.push(container(drop_target(all, Some(Target::Folder(String::new())), Drop::Folder(String::new()), dragging.is_some())).id(folder_id("")));
-    // While dragging: "Angeheftet" pins what is let go there, "Ohne Ordner" takes it out of its folder.
+    // "Angeheftet" pins what is let go there. While dragging, the rows only shown then go to
+    // the sidebar's foot (1.0): the folder list doesn't slip down under the pointer.
     let pinned = app.entries.iter().filter(|e| e.pinned).count();
-    if pinned > 0 || dragging.is_some() {
-        let b = side_row(Glyph::Pin, tr("Angeheftet"), Some(pinned), picked(&Pick::Pinned), over(Drop::Pin), Msg::Pick(Pick::Pinned));
+    if pinned > 0 {
+        let b = side_row(Glyph::Pin, tr("Angeheftet"), Some(pinned), picked(&Pick::Pinned), over(Drop::Pin), Msg::Pick(Pick::Pinned)).style(target_style(picked(&Pick::Pinned), lit, over(Drop::Pin)));
         list = list.push(container(drop_target(b, None, Drop::Pin, dragging.is_some())).id(side_id("pinned")));
     }
     // Shared with me: what others shared (joined as a guest), when there is any.
@@ -573,9 +687,14 @@ pub fn sidebar(app: &App) -> Element<'_, Message> {
         let n = app.shared_with_me.iter().filter(|j| !j.revoked).count();
         list = list.push(container(side_row(Glyph::Share, tr("Geteilt mit mir"), Some(n), picked(&Pick::Shared), false, Msg::Pick(Pick::Shared))).id(side_id("shared")));
     }
+    let mut foot = column![].spacing(1);
+    if dragging.is_some() && pinned == 0 {
+        let b = side_row(Glyph::Pin, tr("Angeheftet"), Some(0), false, over(Drop::Pin), Msg::Pick(Pick::Pinned)).style(target_style(false, true, over(Drop::Pin)));
+        foot = foot.push(container(drop_target(b, None, Drop::Pin, true)).id(side_id("pinned")));
+    }
     if dragging.is_some_and(|d| d.ids.iter().any(|id| app.entries.iter().any(|e| e.id == *id && !e.folder.is_empty()))) {
-        let b = side_row(Glyph::UpArrow, tr("Ohne Ordner"), None, false, over(Drop::Top), Msg::Pick(Pick::Home));
-        list = list.push(container(drop_target(b, None, Drop::Top, true)).id(side_id("top")));
+        let b = side_row(Glyph::UpArrow, tr("Ohne Ordner"), None, false, over(Drop::Top), Msg::Pick(Pick::Home)).style(target_style(false, true, over(Drop::Top)));
+        foot = foot.push(container(drop_target(b, None, Drop::Top, true)).id(side_id("top")));
     }
     // "+": a folder in the one open, else at the top.
     let inside = match &s.pick {
@@ -610,7 +729,7 @@ pub fn sidebar(app: &App) -> Element<'_, Message> {
             .padding(Padding { top: 7.0, bottom: 7.0, left: 4.0 + r.depth as f32 * 14.0, right: 10.0 })
             .width(Length::Fill)
             .on_press(sm(Msg::Pick(Pick::Folder(r.path.clone()))))
-            .style(side_style(on, over(Drop::Folder(r.path.clone()))));
+            .style(target_style(on, lit, over(Drop::Folder(r.path.clone()))));
         list = list.push(container(drop_target(b, Some(Target::Folder(r.path.clone())), Drop::Folder(r.path.clone()), dragging.is_some())).id(folder_id(&r.path)));
     }
     let tags = all_tags(&app.entries);
@@ -625,11 +744,14 @@ pub fn sidebar(app: &App) -> Element<'_, Message> {
             ]
             .spacing(12)
             .align_y(Alignment::Center);
-            let b = button(content).padding(Padding { top: 8.0, bottom: 8.0, left: 14.0, right: 10.0 }).width(Length::Fill).on_press(sm(Msg::Pick(Pick::Tag(t.clone())))).style(side_style(on, over(Drop::Tag(t.clone()))));
+            let b = button(content).padding(Padding { top: 8.0, bottom: 8.0, left: 14.0, right: 10.0 }).width(Length::Fill).on_press(sm(Msg::Pick(Pick::Tag(t.clone())))).style(target_style(on, lit, over(Drop::Tag(t.clone()))));
             list = list.push(container(drop_target(b, Some(Target::Tag(t.clone())), Drop::Tag(t.clone()), dragging.is_some())).id(tag_id(&t)));
         }
     }
-    container(scrollable(list.padding(Padding { top: 18.0, right: 6.0, bottom: 24.0, left: 14.0 })).style(theme::scroll_dark).height(Length::Fill))
+    let list = scrollable(list.padding(Padding { top: 18.0, right: 6.0, bottom: 24.0, left: 14.0 })).style(theme::scroll_dark).height(Length::Fill);
+    // Always the same widgets (a drag starting doesn't lose the list's scrolling).
+    let pad = if dragging.is_some() { Padding { top: 6.0, right: 6.0, bottom: 14.0, left: 14.0 } } else { Padding::ZERO };
+    container(column![list, container(foot).padding(pad)])
         .width(WIDTH)
         .height(Length::Fill)
         .style(theme::chrome)
@@ -652,19 +774,10 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
     let s = &app.shelf;
     let searching = !s.query.trim().is_empty();
     let mut left = column![];
-    // Where we are: Start › Uni (each part leads there; the folder itself is the heading).
+    // Where we are: Start › Uni › WS26, the folder shown at its end (1.0). Each part leads
+    // there; while a notebook is dragged the parts grow into big targets ("Start": no folder).
     if !searching && let Pick::Folder(f) = &s.pick {
-        let crumb = |label: String, path: String| {
-            let to = if path.is_empty() { Pick::Home } else { Pick::Folder(path.clone()) };
-            container(button(text(label).size(12)).padding(2).on_press(sm(Msg::Pick(to))).style(theme::link)).id(crumb_id(&path))
-        };
-        let mut way = row![crumb(tr("Start").into(), String::new())].align_y(Alignment::Center);
-        let parts: Vec<&str> = f.split('/').collect();
-        for (i, part) in parts.iter().enumerate().take(parts.len().saturating_sub(1)) {
-            way = way.push(text(" › ").size(12).color(theme::p().muted));
-            way = way.push(crumb(part.to_string(), parts[..=i].join("/")));
-        }
-        left = left.push(way);
+        left = left.push(path_row(app, f));
     }
     let title = if searching {
         tr("Suche").to_string()
@@ -750,6 +863,57 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
     container(head).padding(Padding { top: 20.0, right: 24.0, bottom: 6.0, left: 32.0 }).width(Length::Fill).into()
 }
 
+/// The way to the folder shown: small links, the folder itself at the end; while dragging, big
+/// targets (board r4/Ziehen4).
+fn path_row<'a>(app: &'a App, folder: &str) -> Element<'a, Message> {
+    let s = &app.shelf;
+    let parts: Vec<&str> = folder.split('/').collect();
+    let mut steps: Vec<(String, String)> = vec![(tr("Start").to_string(), String::new())];
+    for (i, part) in parts.iter().enumerate() {
+        steps.push((part.to_string(), parts[..=i].join("/")));
+    }
+    let last = steps.len() - 1;
+    let muted = theme::p().muted;
+    if s.drag.is_none() {
+        let mut way = row![].align_y(Alignment::Center);
+        for (i, (label, path)) in steps.into_iter().enumerate() {
+            if i > 0 {
+                way = way.push(text(" › ").size(12).color(muted));
+            }
+            let to = if path.is_empty() { Pick::Home } else { Pick::Folder(path.clone()) };
+            let part: Element<'a, Message> = if i == last {
+                container(text(fit(&label, 28)).size(12).font(theme::SANS_BOLD).color(theme::p().text)).padding(2).into()
+            } else {
+                button(text(fit(&label, 20)).size(12)).padding(2).on_press(sm(Msg::Pick(to))).style(theme::link).into()
+            };
+            way = way.push(container(part).id(crumb_id(&path)));
+        }
+        return way.into();
+    }
+    let mut way = row![].spacing(8).align_y(Alignment::Center);
+    for (i, (label, path)) in steps.into_iter().enumerate() {
+        if i > 0 {
+            way = way.push(ui::glyph(Glyph::Forward, muted, 13.0));
+        }
+        let drop = Drop::Crumb(path.clone());
+        let over = s.drag.as_ref().is_some_and(|d| d.over.as_ref() == Some(&drop));
+        let mut content = row![].spacing(8).align_y(Alignment::Center);
+        if path.is_empty() {
+            content = content.push(ui::glyph(Glyph::Page, if over { theme::p().text } else { muted }, 16.0));
+        }
+        content = content.push(text(fit(&label, 20)).size(14).font(if i == last { theme::SANS_BOLD } else { theme::SANS_MEDIUM }).color(theme::p().text).wrapping(text::Wrapping::None));
+        let to = if path.is_empty() { Pick::Home } else { Pick::Folder(path.clone()) };
+        let here = i == last;
+        let b = button(content).padding([10, 16]).on_press(sm(Msg::Pick(to))).style(move |t, st| {
+            let mut style = target_style(here, true, over)(t, st);
+            style.border.radius = theme::s().button.min(12.0).into();
+            style
+        });
+        way = way.push(container(pointer(b).drop_target(true, sm(Msg::Over(drop.clone(), true)), sm(Msg::Over(drop, false)))).id(crumb_id(&path)));
+    }
+    container(way).padding(Padding { top: 2.0, bottom: 10.0, ..Padding::ZERO }).into()
+}
+
 /// What "+ Ordner" beside the heading needs (with the room before it, generous): a long name
 /// leaves it this much.
 const NEW_FOLDER_ROOM: f32 = 130.0;
@@ -812,10 +976,20 @@ pub fn select_bar(app: &App) -> Option<Element<'_, Message>> {
         !v.is_empty() && v.iter().all(|e| sel.contains(&e.id))
     };
     let divider = container(container(Space::new()).width(1).height(22).style(theme::hairline)).padding([0, 6]);
+    // 1.0: Verschieben and Tags open their small menus above the button (no dialogs any more).
+    let above = |g: Glyph, label: String, sub: Sub, key: &'static str| -> Element<'_, Message> {
+        if !any {
+            return container(ui::bar_btn(g, &label, None)).id(bar_id(key)).into();
+        }
+        // The bar button's look (BarBtn); the anchor says where it is.
+        let look = container(column![ui::glyph(g, theme::p().text, 20.0), text(label).size(10).color(theme::p().muted).wrapping(text::Wrapping::None)].align_x(Alignment::Center)).padding([2, 8]);
+        let target = Target::Notebooks(ids.clone());
+        container(widgets::anchored(look, move |r| sm(Msg::MenuAbove(target.clone(), sub, r)))).id(bar_id(key)).into()
+    };
     let bar = row![
         container(text(theme::cased(&trf("{} ausgewählt", &[&ids.len()]))).font(theme::meta_font()).size(13).color(theme::p().text)).padding(Padding { right: 8.0, ..Padding::ZERO }),
-        ui::bar_btn(Glyph::Folder, tr("Verschieben"), act(Action::Move)),
-        ui::bar_btn(Glyph::Tag, "Tags", act(Action::Tags)),
+        above(Glyph::Folder, theme::word("move"), Sub::Move, "move"),
+        above(Glyph::Tag, "Tags".into(), Sub::Tags, "tags"),
         ui::bar_btn(Glyph::Pin, if all_pinned { tr("Lösen") } else { tr("Anheften") }, act(Action::Pin)),
         ui::bar_btn(Glyph::Trash, if asked { tr("Wirklich?") } else { tr("Löschen") }, act(Action::Trash)),
         // The desktop's own: every notebook shown (or none).
@@ -834,7 +1008,8 @@ pub const FOLDER_TILE_H: f32 = 74.0;
 /// A subfolder in the grid (FolderTile): opens on a click, takes dropped cards; a right click
 /// opens the folder's dialog. `width`: the grid cell's.
 pub fn folder_tile<'a>(app: &'a App, r: &FolderRow, width: f32) -> Element<'a, Message> {
-    let over = app.shelf.drag.as_ref().is_some_and(|d| d.over == Some(Drop::Folder(r.path.clone())));
+    let over = app.shelf.drag.as_ref().is_some_and(|d| d.over == Some(Drop::Tile(r.path.clone())));
+    let lit = app.shelf.drag.is_some();
     let count = if r.count == 1 { trf("{} Notizbuch", &[&r.count]) } else { trf("{} Notizbücher", &[&r.count]) };
     let chars = ((width - 70.0) / 8.0).max(4.0) as usize;
     let content = row![
@@ -846,8 +1021,17 @@ pub fn folder_tile<'a>(app: &'a App, r: &FolderRow, width: f32) -> Element<'a, M
     ]
     .spacing(12)
     .align_y(Alignment::Center);
-    let b = button(container(content).center_y(Length::Fill)).padding([18, 16]).width(width).height(FOLDER_TILE_H).on_press(sm(Msg::Pick(Pick::Folder(r.path.clone())))).style(theme::card_ticked(over));
-    container(drop_target(b, Some(Target::Folder(r.path.clone())), Drop::Folder(r.path.clone()), app.shelf.drag.is_some())).id(tile_id(&r.path)).into()
+    // While dragging every tile takes it (1.0): outlined, in the accent under the pointer.
+    let b = button(container(content).center_y(Length::Fill)).padding([18, 16]).width(width).height(FOLDER_TILE_H).on_press(sm(Msg::Pick(Pick::Folder(r.path.clone())))).style(move |t, st| {
+        let mut style = theme::card_ticked(over)(t, st);
+        if over {
+            style.background = Some(Background::Color(theme::alpha(theme::p().accent, 0.22)));
+        } else if lit {
+            style.border = Border { color: lit_line(), width: 1.0, ..style.border };
+        }
+        style
+    });
+    container(drop_target(b, Some(Target::Folder(r.path.clone())), Drop::Tile(r.path.clone()), lit)).id(tile_id(&r.path)).into()
 }
 
 /// "Neuer Ordner" on the start, after the folders (NewFolderTile): a click makes it at once,
@@ -859,7 +1043,7 @@ pub fn new_folder_tile<'a>(app: &'a App, width: f32, parent: &str) -> Element<'a
     let content = row![ui::glyph(Glyph::NewFolder, if over { theme::p().text } else { theme::p().muted }, 22.0), text(label).size(14).color(theme::p().muted)].spacing(12).align_y(Alignment::Center);
     let b = button(container(content).center_y(Length::Fill)).padding([18, 16]).width(width).height(FOLDER_TILE_H).on_press(sm(Msg::Act(Target::Folder(parent.to_string()), Action::NewFolder))).style(move |_, status| {
         let hovered = over || matches!(status, button::Status::Hovered | button::Status::Pressed);
-        let border = if over { theme::p().accent } else { theme::p().border };
+        let border = if over { theme::p().accent } else if app.shelf.drag.is_some() { lit_line() } else { theme::p().border };
         button::Style { background: hovered.then(|| Background::Color(theme::alpha(theme::p().text, 0.05))), border: Border { color: border, width: if over { 1.5 } else { 1.0 }, radius: theme::s().card.min(18.0).into() }, ..Default::default() }
     });
     container(drop_target(b, None, drop, app.shelf.drag.is_some())).id(new_folder_id()).into()
@@ -887,11 +1071,22 @@ enum Icon {
 /// notebook's renaming, pinning, export and deleting as icons, moving, tags and the cover as
 /// rows; several notebooks' moving, tags, pinning and deleting; a folder's renaming, a folder
 /// inside, dissolving, deleting and a new notebook in it; a tag's renaming and deleting.
-fn library_menu<'a>(app: &'a App, target: &Target) -> (Element<'a, Message>, f32) {
+fn library_menu<'a>(app: &'a App, m: &'a Menu, max_h: f32) -> (Element<'a, Message>, f32) {
+    let target = &m.target;
+    if let (Some(sub), Target::Notebooks(ids)) = (m.sub, target) {
+        let (items, height) = match sub {
+            Sub::Move => move_menu(app, ids),
+            Sub::Tags => tags_menu(app, ids, &m.query),
+            Sub::Cover => cover_menu(app, ids),
+        };
+        return (container(small_card(items, max_h)).id(menu_card_id()).into(), (height + 12.0).min(max_h));
+    }
     let asked = |a: Action| app.shelf.asked.as_ref().is_some_and(|(t, b)| t == target && *b == a);
     let act = |a: Action| sm(Msg::Act(target.clone(), a));
     let cell = |a: Action, g: Glyph, label: &str, selected: bool, danger: bool| -> Element<'a, Message> { container(ui::icon_cell(g, label, selected, danger, Some(act(a)))).id(menu_id(a)).into() };
     let row = |a: Action, g: Glyph, label: &str| -> Element<'a, Message> { container(ui::item(g, label, None, act(a))).id(menu_id(a)).into() };
+    // 1.0: a row that opens a smaller menu in the menu's place ("›").
+    let more = |a: Action, g: Glyph, label: &str, note: Option<String>| -> Element<'a, Message> { container(ui::item_more(g, label, note.as_deref(), act(a))).id(menu_id(a)).into() };
     let trash = |a: Action| cell(a, Glyph::Trash, if asked(a) { tr("Wirklich löschen?") } else { tr("Löschen") }, false, true);
     // About how tall: the card's padding, an icon row (two lines under an icon at most), a
     // line, the rows.
@@ -913,7 +1108,12 @@ fn library_menu<'a>(app: &'a App, target: &Target) -> (Element<'a, Message>, f32
             if ids.len() == 1 {
                 (
                     vec![cell(Action::Rename, Glyph::Pen, tr("Umbenennen"), false, false), pin, cell(Action::Export, Glyph::Down, tr("Exportieren"), false, false), trash(Action::Trash)],
-                    vec![row(Action::Move, Glyph::Folder, tr("Verschieben …")), row(Action::Tags, Glyph::Tag, tr("Tags …")), row(Action::Cover, Glyph::Picture, tr("Cover …"))],
+                    {
+                        let e = app.entries.iter().find(|e| e.id == ids[0]);
+                        let cover = e.map(|e| cover_name(&e.cover));
+                        let tags = e.map(|e| e.tags.len()).filter(|n| *n > 0).map(|n| n.to_string());
+                        vec![more(Action::Move, Glyph::Folder, &theme::word("move"), None), more(Action::Tags, Glyph::Tag, "Tags", tags), more(Action::Cover, Glyph::Picture, "Cover", cover)]
+                    },
                 )
             } else {
                 (vec![cell(Action::Move, Glyph::Folder, tr("Verschieben"), false, false), cell(Action::Tags, Glyph::Tag, "Tags", false, false), pin, trash(Action::Trash)], vec![])
@@ -931,7 +1131,191 @@ fn library_menu<'a>(app: &'a App, target: &Target) -> (Element<'a, Message>, f32
         }
     }
     items.extend(rows);
-    (container(ui::compact(items)).id(menu_card_id()).into(), height)
+    (container(small_card(items, max_h)).id(menu_card_id()).into(), height.min(max_h))
+}
+
+/// A small menu's card (ui::compact) that scrolls past `max_h` (55 % of the window, 0.51.1).
+fn small_card<'a>(items: Vec<Element<'a, Message>>, max_h: f32) -> Element<'a, Message> {
+    let list = scrollable(iced::widget::Column::with_children(items)).height(Length::Shrink).style(theme::scroll_dark);
+    container(list).padding([6, 0]).width(ui::COMPACT_W).max_height(max_h).style(ui::menu_style).into()
+}
+
+/// How high a library menu may get: 55 % of the window (then it scrolls).
+fn menu_max_h(app: &App) -> f32 {
+    (app.window.height * 0.55).max(240.0)
+}
+
+/// A cover's short name ("Blau", "Streifen · Grün", "Bild"), in the app's language.
+pub fn cover_name(stored: &str) -> String {
+    let c = n0te_core::cover::parse(stored);
+    let colour = n0te_core::cover::colour(c.colour).map(|c| tr(c.name)).unwrap_or("");
+    match c.kind {
+        n0te_core::cover::Kind::Page => kind_name(c.kind).to_string(),
+        n0te_core::cover::Kind::Plain => colour.to_string(),
+        k => format!("{} · {colour}", kind_name(k)),
+    }
+}
+
+/// A cover kind's name ("Punkte" are dots here, not points).
+pub fn kind_name(k: n0te_core::cover::Kind) -> &'static str {
+    match k {
+        n0te_core::cover::Kind::Dots => trc("paper", "Punkte"),
+        k => tr(k.name()),
+    }
+}
+
+/// "Verschieben" (1.0, a smaller menu instead of a dialog): "Ohne Ordner", the folder tree, a new
+/// folder. A tap moves them at once (the toast offers "Rückgängig"); ✓ where all of them lie.
+fn move_menu<'a>(app: &'a App, ids: &'a [String]) -> (Vec<Element<'a, Message>>, f32) {
+    let here: Vec<&Entry> = app.entries.iter().filter(|e| ids.contains(&e.id)).collect();
+    let all_in = |path: &str| !here.is_empty() && here.iter().all(|e| e.folder == path);
+    let line = |g: Glyph, label: String, path: String, depth: usize| -> Element<'a, Message> {
+        let on = all_in(&path);
+        let mut r = row![
+            Space::new().width(depth as f32 * 16.0),
+            ui::glyph(g, if on { theme::p().text } else { theme::alpha(theme::p().text, 0.85) }, 18.0),
+            text(fit(&label, 26usize.saturating_sub(depth * 2).max(8))).size(14).font(if on { theme::SANS_MEDIUM } else { theme::SANS }).wrapping(text::Wrapping::None).width(Length::Fill),
+        ]
+        .spacing(12)
+        .align_y(Alignment::Center);
+        if on {
+            r = r.push(ui::glyph(Glyph::Check, theme::p().accent, 16.0));
+        }
+        container(button(r).padding([10, 16]).width(Length::Fill).on_press(sm(Msg::MoveTo(ids.to_vec(), path.clone()))).style(ui::item_style(false))).id(pick_id(&path)).into()
+    };
+    let rows = folder_rows(app.entries.iter().map(|e| e.folder.as_str()), app.shelf.empty.iter().map(String::as_str));
+    let mut items = vec![ui::back_item(&theme::word("move"), sm(Msg::Sub(None))), line(Glyph::Page, tr("Ohne Ordner").into(), String::new(), 0)];
+    for r in &rows {
+        items.push(line(Glyph::Folder, r.name.clone(), r.path.clone(), r.depth));
+    }
+    items.push(ui::divider());
+    items.push(container(ui::item(Glyph::NewFolder, &theme::word("new_folder"), None, sm(Msg::MoveNew(ids.to_vec())))).id(move_new_id()).into());
+    let height = 52.0 + (rows.len() + 1) as f32 * 40.0 + 13.0 + 40.0;
+    (items, height)
+}
+
+/// "Tags" (1.0): one field to search or make a tag, the library's tags with ✓ where all of them
+/// carry it (a dash: some do); Enter takes the tag typed, made when none has that name.
+fn tags_menu<'a>(app: &'a App, ids: &'a [String], query: &'a str) -> (Vec<Element<'a, Message>>, f32) {
+    let here: Vec<&Entry> = app.entries.iter().filter(|e| ids.contains(&e.id)).collect();
+    let q = plain(query.trim());
+    let tags: Vec<String> = all_tags(&app.entries).into_iter().map(|(t, _)| t).filter(|t| q.is_empty() || plain(t).contains(&q)).collect();
+    let input = text_input(tr("Suchen oder neu"), query)
+        .id(tag_field_id())
+        .on_input(|t| sm(Msg::TagQuery(t)))
+        .on_submit(sm(Msg::TagEnter(ids.to_vec())))
+        .padding(Padding { top: 9.0, bottom: 9.0, left: 36.0, right: 10.0 })
+        .size(14)
+        .style(theme::field);
+    let field = stack![widgets::on_escape(input, sm(Msg::CloseMenu)), container(ui::glyph(Glyph::Tag, theme::p().muted, 16.0)).padding(Padding { left: 12.0, ..Padding::ZERO }).center_y(Length::Fill)];
+    let mut items: Vec<Element<'a, Message>> = vec![ui::back_item("Tags", sm(Msg::Sub(None))), container(field).padding([4, 12]).into()];
+    let mut height = 52.0 + 50.0;
+    for t in tags {
+        let all = !here.is_empty() && here.iter().all(|e| has_tag(e, &t));
+        let some = here.iter().any(|e| has_tag(e, &t));
+        let mut r = row![container(dot(tag_colour(&t), 10.0)).center_x(18), text(fit(&t, 24)).size(14).wrapping(text::Wrapping::None).width(Length::Fill)].spacing(12).align_y(Alignment::Center);
+        if all {
+            r = r.push(ui::glyph(Glyph::Check, theme::p().accent, 16.0));
+        } else if some {
+            r = r.push(text("–").size(14).color(theme::p().muted));
+        }
+        items.push(container(button(r).padding([10, 16]).width(Length::Fill).on_press(sm(Msg::TagFlip(ids.to_vec(), t.clone()))).style(ui::item_style(false))).id(tag_switch_id(&t)).into());
+        height += 40.0;
+    }
+    let typed = query.trim();
+    if !typed.is_empty() && !all_tags(&app.entries).iter().any(|(t, _)| t.to_lowercase() == typed.to_lowercase()) {
+        items.push(container(ui::item(Glyph::Plus, &trf("„{}“ neu", &[&fit(typed, 20)]), None, sm(Msg::TagEnter(ids.to_vec())))).id(tag_new_id()).into());
+        height += 40.0;
+    } else if typed.is_empty() && all_tags(&app.entries).is_empty() {
+        items.push(ui::note(tr("Noch keine Tags. Einfach einen eintippen.")));
+        height += 36.0;
+    }
+    (items, height)
+}
+
+/// "Cover" (1.0): the colours as little books, then the kinds (each with its picture); a tap
+/// changes it at once, the menu stays.
+fn cover_menu<'a>(app: &'a App, ids: &'a [String]) -> (Vec<Element<'a, Message>>, f32) {
+    use n0te_core::cover::{COLOURS, Kind, compose, parse};
+    let first = app.entries.iter().find(|e| ids.first() == Some(&e.id));
+    let (stored, title, id) = first.map(|e| (e.cover.clone(), e.title.clone(), e.id.clone())).unwrap_or_default();
+    let now = parse(&stored);
+    let mut swatches = row![].spacing(4).align_y(Alignment::Center);
+    for c in COLOURS {
+        let on = now.kind != Kind::Page && now.colour == c.id;
+        let kind = if now.kind == Kind::Page { Kind::Plain } else { now.kind };
+        swatches = swatches.push(container(book_swatch(c.rgb, on, 24.0, 32.0).on_press(sm(Msg::SetCover(ids.to_vec(), compose(kind, c.id))))).id(cover_colour_id(c.id)));
+    }
+    let mut items: Vec<Element<'a, Message>> = vec![ui::back_item("Cover", sm(Msg::Sub(None))), container(swatches).padding([6, 16]).into(), ui::divider()];
+    for k in Kind::ALL {
+        let on = now.kind == k;
+        let stored_k = compose(k, now.colour);
+        let pic = library::cover_art(app, &id, &stored_k, &title, 20.0, 26.0, library::Site::Dialog);
+        let mut r = row![pic, text(kind_name(k)).size(14).font(if on { theme::SANS_MEDIUM } else { theme::SANS }).wrapping(text::Wrapping::None).width(Length::Fill)].spacing(12).align_y(Alignment::Center);
+        if on {
+            r = r.push(ui::glyph(Glyph::Check, theme::p().accent, 16.0));
+        }
+        items.push(container(button(r).padding([7, 16]).width(Length::Fill).on_press(sm(Msg::SetCover(ids.to_vec(), stored_k.clone()))).style(ui::item_style(false))).id(cover_kind_id(k.id())).into());
+    }
+    (items, 52.0 + 50.0 + 13.0 + 5.0 * 40.0)
+}
+
+/// A cover colour as a little book (the spine darker), framed in the accent when chosen.
+pub fn book_swatch<'a>(rgb: u32, on: bool, w: f32, h: f32) -> button::Button<'a, Message> {
+    let c = Color::from_rgb8((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8);
+    let spine = Color { r: c.r * 0.78, g: c.g * 0.78, b: c.b * 0.78, a: 1.0 };
+    let book = row![
+        container(Space::new()).width(w * 0.16).height(h).style(move |_| container::Style { background: Some(spine.into()), border: Border { radius: iced::border::Radius { top_left: 3.0, bottom_left: 3.0, ..Default::default() }, ..Default::default() }, ..Default::default() }),
+        container(Space::new()).width(w * 0.84).height(h).style(move |_| container::Style {
+            background: Some(c.into()),
+            // A hairline: a black book on a dark design (a cream one on a light) still shows.
+            border: Border { radius: iced::border::Radius { top_right: 6.0, bottom_right: 6.0, ..Default::default() }, color: theme::alpha(theme::p().text, 0.16), width: 1.0 },
+            ..Default::default()
+        }),
+    ];
+    button(book).padding(2).style(move |_, status| {
+        let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
+        button::Style {
+            background: None,
+            border: Border { color: if on { theme::p().accent } else if hovered { theme::alpha(theme::p().text, 0.3) } else { Color::TRANSPARENT }, width: 2.0, radius: 6.0.into() },
+            ..Default::default()
+        }
+    })
+}
+
+/// The tags' "Suchen oder neu".
+pub fn tag_field_id() -> iced::widget::Id {
+    iced::widget::Id::new("n0te-tag-field")
+}
+
+/// "„…“ neu" under the tags (a name typed that no tag has).
+pub fn tag_new_id() -> iced::widget::Id {
+    iced::widget::Id::new("n0te-tag-new")
+}
+
+/// "Neuer Ordner" in "Verschieben".
+pub fn move_new_id() -> iced::widget::Id {
+    iced::widget::Id::new("n0te-move-new")
+}
+
+/// A colour in "Cover".
+pub fn cover_colour_id(colour: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("n0te-cover-colour-{colour}"))
+}
+
+/// A kind in "Cover".
+pub fn cover_kind_id(kind: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("n0te-cover-kind-{kind}"))
+}
+
+/// The buttons of the "Auswählen" bar that open a menu above them.
+pub fn bar_id(what: &str) -> iced::widget::Id {
+    iced::widget::Id::from(format!("n0te-select-{what}"))
+}
+
+/// "Rückgängig" in the toast after a move, a drop or a pin.
+pub fn undo_id() -> iced::widget::Id {
+    iced::widget::Id::new("n0te-shelf-undo")
 }
 
 /// The library's menu card (tests find where it opened).
@@ -942,12 +1326,16 @@ pub fn menu_card_id() -> iced::widget::Id {
 /// A card over an invisible layer that closes it (`close`), `width` wide. At the pointer (a
 /// right click): left of it near the right edge, above it near the bottom. Anchored (⋯): `at`
 /// is its top right corner, as the tablet opens a card's menu, kept inside the window.
-fn floating_card<'a>(at: Point, anchored: bool, width: f32, card: impl Fn() -> (Element<'a, Message>, f32) + 'a, close: Message) -> Element<'a, Message> {
+fn floating_card<'a>(at: Point, anchored: bool, above: Option<iced::Rectangle>, width: f32, card: impl Fn() -> (Element<'a, Message>, f32) + 'a, close: Message) -> Element<'a, Message> {
     stack![
         widgets::dismiss(close),
         responsive(move |size| {
             let (sheet, h) = card();
-            let (x, y) = if anchored {
+            let (x, y) = if let Some(b) = above {
+                // Above its button (the bar floats at the bottom), below it when there's no room.
+                let x = (b.center_x() - width / 2.0).min(size.width - width - 8.0).max(4.0);
+                (x, if b.y - h - 8.0 >= 4.0 { b.y - h - 8.0 } else { (b.y + b.height + 8.0).min(size.height - h - 8.0).max(4.0) })
+            } else if anchored {
                 ((at.x - width).min(size.width - width - 8.0).max(4.0), at.y.min(size.height - h - 8.0).max(4.0))
             } else {
                 (at.x.min(size.width - width - 8.0).max(4.0), if at.y + h > size.height - 8.0 { (at.y - h).max(4.0) } else { at.y })
@@ -1027,23 +1415,92 @@ pub fn layers<'a>(app: &'a App, base: Element<'a, Message>) -> Element<'a, Messa
         None => Space::new().into(),
     };
     let menu: Element<'a, Message> = match &s.menu {
-        Some(m) => floating_card(m.at, m.anchored, ui::COMPACT_W, move || library_menu(app, &m.target), sm(Msg::CloseMenu)),
+        Some(m) => floating_card(m.at, m.anchored, m.above, ui::COMPACT_W, move || library_menu(app, m, menu_max_h(app)), sm(Msg::CloseMenu)),
         None => Space::new().into(),
     };
     let ghost: Element<'a, Message> = match &s.drag {
+        // Followed over the whole window: the drag goes on when the card it began on is gone (a
+        // folder opened under it).
         Some(d) => {
-            let label = match d.ids.as_slice() {
-                [one] => app.entries.iter().find(|e| e.id == *one).map(|e| fit(&e.title, 26)).unwrap_or_default(),
-                many => trf("{} Notizbücher", &[&many.len()]),
-            };
-            let chip = container(row![ui::glyph(Glyph::Page, theme::p().text, 18.0), text(label).size(14).color(theme::p().text).wrapping(text::Wrapping::None)].spacing(10).align_y(Alignment::Center))
-                .padding([10, 14])
-                .style(ui::bar_style(14.0));
-            pin(chip).x(d.at.x + 14.0).y(d.at.y + 10.0).into()
+            let id = d.ids.first().cloned().unwrap_or_default();
+            let end = sm(Msg::Drag(id.clone(), Drag::End));
+            stack![lifted(app, d), drop_hint(app, d), widgets::follow(move |p| sm(Msg::Drag(id.clone(), Drag::Move(p))), end)].into()
         }
         None => Space::new().into(),
     };
     stack![base, dialog, menu, ghost].into()
+}
+
+/// The size of the cover that follows the pointer while dragging (the card's, lifted).
+pub const LIFTED_W: f32 = 96.0;
+pub const LIFTED_H: f32 = 123.0;
+
+/// What is dragged, under the pointer (1.0, board r3/Ziehen): its cover lifted off the card with
+/// a shadow; several: their covers stacked, how many on a badge.
+fn lifted<'a>(app: &'a App, d: &'a Dragging) -> Element<'a, Message> {
+    let es: Vec<&Entry> = d.ids.iter().filter_map(|id| app.entries.iter().find(|e| e.id == *id)).collect();
+    let Some(top) = es.first() else { return Space::new().into() };
+    let radius = library::cover_radius();
+    let shadow = iced::Shadow { color: theme::alpha(Color::BLACK, if theme::p().dark { 0.55 } else { 0.28 }), offset: iced::Vector::new(0.0, 10.0), blur_radius: 24.0 };
+    let card = |e: &'a Entry| {
+        container(library::cover_art(app, &e.id, &e.cover, &e.title, LIFTED_W, LIFTED_H, library::Site::Dialog))
+            .style(move |_| container::Style { shadow, border: Border { radius: radius.into(), ..Default::default() }, ..Default::default() })
+    };
+    // The ones behind peek out to the upper right (paper of their own colour).
+    let mut pile = stack![].width(LIFTED_W + 16.0).height(LIFTED_H + 16.0);
+    for i in (1..es.len().min(3)).rev() {
+        let back = container(Space::new().width(LIFTED_W).height(LIFTED_H)).style(move |_| container::Style {
+            background: Some(theme::p().paper.into()),
+            border: Border { radius: radius.into(), color: theme::alpha(theme::p().text, 0.18), width: 1.0 },
+            shadow,
+            ..Default::default()
+        });
+        pile = pile.push(pin(back).x(i as f32 * 7.0).y(16.0 - i as f32 * 7.0));
+    }
+    pile = pile.push(pin(card(top)).y(16.0));
+    if es.len() > 1 {
+        let badge = container(text(es.len().to_string()).size(12).font(theme::SANS_BOLD).color(theme::p().on_accent)).center(24).style(|_| container::Style {
+            background: Some(theme::p().accent.into()),
+            border: Border { radius: 12.0.into(), ..Default::default() },
+            ..Default::default()
+        });
+        pile = pile.push(pin(badge).x(LIFTED_W - 8.0).y(4.0));
+    }
+    // Beside the pointer, down to the right: the target under it stays in sight (board r4).
+    pin(container(pile).id(lifted_id())).x(d.at.x + 14.0).y(d.at.y - 10.0).into()
+}
+
+/// The cover being dragged (tests find it).
+pub fn lifted_id() -> iced::widget::Id {
+    iced::widget::Id::new("n0te-lifted")
+}
+
+/// "Loslassen: „Analysis“ kommt in „Übungen“": what letting go there does, at the bottom while
+/// the pointer is over a target.
+fn drop_hint<'a>(app: &'a App, d: &'a Dragging) -> Element<'a, Message> {
+    let Some(words) = d.over.as_ref().map(|o| drop_words(app, &d.ids, o)) else { return Space::new().into() };
+    let pill = container(text(words).size(13).font(theme::meta_font()).color(theme::p().text).wrapping(text::Wrapping::None)).padding([10, 18]).style(ui::bar_style(20.0));
+    container(container(pill).id(drop_hint_id())).align_bottom(Length::Fill).center_x(Length::Fill).padding(Padding { bottom: 22.0, ..Padding::ZERO }).into()
+}
+
+/// The words of the hint while over `over`.
+pub fn drop_words(app: &App, ids: &[String], over: &Drop) -> String {
+    let what = about(app, ids);
+    let one = ids.len() == 1;
+    match over {
+        Drop::Pin => if one { trf("Loslassen: {} wird angeheftet", &[&what]) } else { trf("Loslassen: {} werden angeheftet", &[&what]) },
+        Drop::Tag(t) => if one { trf("Loslassen: {} bekommt den Tag „{}“", &[&what, t]) } else { trf("Loslassen: {} bekommen den Tag „{}“", &[&what, t]) },
+        Drop::NewFolder(_) => if one { trf("Loslassen: {} kommt in einen neuen Ordner", &[&what]) } else { trf("Loslassen: {} kommen in einen neuen Ordner", &[&what]) },
+        other => match other.folder().unwrap_or("") {
+            "" => if one { trf("Loslassen: {} kommt in keinen Ordner", &[&what]) } else { trf("Loslassen: {} kommen in keinen Ordner", &[&what]) },
+            f => if one { trf("Loslassen: {} kommt in „{}“", &[&what, &name(f)]) } else { trf("Loslassen: {} kommen in „{}“", &[&what, &name(f)]) },
+        },
+    }
+}
+
+/// The hint while dragging.
+pub fn drop_hint_id() -> iced::widget::Id {
+    iced::widget::Id::new("n0te-drop-hint")
 }
 
 /// The library's own dialog (the rest are the app's, see `library::dialog`).
@@ -1052,9 +1509,6 @@ fn dialog_view<'a>(app: &'a App, d: &'a Dialog) -> Element<'a, Message> {
         Dialog::Name { what, text } => name_dialog(app, what, text),
         Dialog::Folder { path, text } => folder_dialog(app, path, text),
         Dialog::Tag { tag, text } => tag_dialog(app, tag, text),
-        Dialog::Move { ids, to, new_folder } => move_dialog(app, ids, to, new_folder.as_deref()),
-        Dialog::Tags { ids, new_tag } => tags_dialog(app, ids, new_tag),
-        Dialog::Cover { ids } => cover_dialog(app, ids),
     }
 }
 
@@ -1134,98 +1588,6 @@ fn folder_dialog<'a>(_app: &'a App, path: &'a str, value: &'a str) -> Element<'a
 fn tag_dialog<'a>(_app: &'a App, tag: &'a str, value: &'a str) -> Element<'a, Message> {
     let ready = !value.trim().is_empty() && value.trim() != tag;
     small_dialog(tr("Tag umbenennen"), 440.0, vec![field("Name", value, Msg::Confirm).into(), container(foot(tr("Umbenennen"), ready)).id(menu_id(Action::Rename)).into()])
-}
-
-/// Where notebooks go: a folder from the tree (or none), or a new one made right here.
-fn move_dialog<'a>(app: &'a App, ids: &'a [String], to: &'a str, new_folder: Option<&'a str>) -> Element<'a, Message> {
-    let rows = folder_rows(app.entries.iter().map(|e| e.folder.as_str()), app.shelf.empty.iter().map(String::as_str));
-    let pick_row = |g: Glyph, label: String, path: String, depth: usize| {
-        let on = path == to;
-        let mut content = row![
-            ui::glyph(g, if on { theme::p().text } else { theme::p().muted }, 18.0),
-            text(fit(&label, 34)).font(if on { theme::SANS_MEDIUM } else { theme::SANS }).size(14).color(theme::p().text).wrapping(text::Wrapping::None).width(Length::Fill),
-        ]
-        .spacing(12)
-        .align_y(Alignment::Center);
-        if on {
-            content = content.push(ui::glyph(Glyph::Check, theme::p().accent, 16.0));
-        }
-        container(button(content).padding(Padding { top: 9.0, bottom: 9.0, left: 10.0 + depth as f32 * 16.0, right: 10.0 }).width(Length::Fill).on_press(sm(Msg::To(path.clone()))).style(side_style(on, false))).id(pick_id(&path))
-    };
-    let mut list = column![pick_row(Glyph::Page, tr("Ohne Ordner").into(), String::new(), 0)];
-    for r in &rows {
-        list = list.push(pick_row(Glyph::Folder, r.name.clone(), r.path.clone(), r.depth + 1));
-    }
-    let list = container(scrollable(list).style(theme::scroll_dark)).max_height(340.0);
-    let typed = new_folder.unwrap_or("");
-    let ready = !folder_path(typed).is_empty();
-    let hint = if to.is_empty() { tr("Neuer Ordner").to_string() } else { trf("Neuer Ordner in „{}“", &[&name(to)]) };
-    let new = row![container(field(&hint, typed, Msg::MakeFolder)).width(Length::Fill), ui::btn(tr("Anlegen"), Kind::Secondary).on_press_maybe(ready.then(|| sm(Msg::MakeFolder)))].spacing(8).align_y(Alignment::Center);
-    let title = match ids {
-        [one] => app.entries.iter().find(|e| e.id == *one).map(|e| trf("„{}“ verschieben", &[&fit(&e.title, 28)])).unwrap_or_default(),
-        many => trf("{} Notizbücher verschieben", &[&many.len()]),
-    };
-    let go = buttons(vec![ui::btn(tr("Abbrechen"), Kind::Quiet).on_press(sm(Msg::CloseDialog)).into(), ui::btn(tr("Hierher"), Kind::Primary).on_press(sm(Msg::Confirm)).into()]);
-    small_dialog(&title, 460.0, vec![list.into(), new.into(), go])
-}
-
-/// Tags for notebooks: the library's tags to switch on and off (for all of them), a new one to
-/// add.
-fn tags_dialog<'a>(app: &'a App, ids: &'a [String], new_tag: &'a str) -> Element<'a, Message> {
-    let targets: Vec<&Entry> = app.entries.iter().filter(|e| ids.contains(&e.id)).collect();
-    let mut chips = Vec::new();
-    for (t, _) in all_tags(&app.entries) {
-        let on = !targets.is_empty() && targets.iter().all(|e| has_tag(e, &t));
-        let colour = tag_colour(&t);
-        let mut content = row![dot(colour, 9.0), text(t.clone()).size(13).color(theme::p().text)].spacing(8).align_y(Alignment::Center);
-        if on {
-            content = content.push(text("✓").size(12).color(theme::p().text));
-        }
-        let chip = button(content).padding([7, 12]).on_press(sm(Msg::ToggleTag(t.clone()))).style(move |_, status| {
-            let hovered = matches!(status, button::Status::Hovered | button::Status::Pressed);
-            let bg = if on { Some(theme::p().surface_2) } else if hovered { Some(theme::alpha(theme::p().text, 0.06)) } else { None };
-            button::Style { background: bg.map(Background::Color), text_color: theme::p().text, border: Border { color: if on { colour } else { theme::p().border }, width: 1.0, radius: 16.0.into() }, ..Default::default() }
-        });
-        chips.push(container(chip).id(tag_switch_id(&t)).into());
-    }
-    let mut body: Vec<Element<'a, Message>> = Vec::new();
-    if chips.is_empty() {
-        body.push(text(tr("Noch keine Tags. Einfach unten einen eintippen.")).size(13).color(theme::p().muted).into());
-    } else {
-        body.push(container(scrollable(iced::widget::Row::with_children(chips).spacing(8).wrap().vertical_spacing(8)).style(theme::scroll_dark)).max_height(300.0).into());
-    }
-    let ready = !new_tag.trim().is_empty();
-    body.push(row![container(field(tr("Neuer Tag, z. B. Prüfung"), new_tag, Msg::AddTag)).width(Length::Fill), ui::btn(tr("Dazu"), Kind::Secondary).on_press_maybe(ready.then(|| sm(Msg::AddTag)))].spacing(8).align_y(Alignment::Center).into());
-    body.push(buttons(vec![ui::btn(tr("Fertig"), Kind::Primary).on_press(sm(Msg::Confirm)).into()]));
-    let title = match ids {
-        [one] => app.entries.iter().find(|e| e.id == *one).map(|e| trf("Tags für „{}“", &[&fit(&e.title, 28)])).unwrap_or_default(),
-        many => trf("Tags für {} Notizbücher", &[&many.len()]),
-    };
-    small_dialog(&title, 480.0, body)
-}
-
-/// The covers to choose from (the tablet's, in its order).
-pub fn covers() -> [(&'static str, &'static str); 10] {
-    [("page", tr("Erste Seite")), ("initial", tr("Initiale")), ("dots", trc("paper", "Punkte")), ("stripes", tr("Streifen")), ("black", tr("Schwarz")), ("red", tr("Rot")), ("blue", tr("Blau")), ("green", tr("Grün")), ("orange", tr("Orange")), ("purple", tr("Lila"))]
-}
-
-/// The covers as pictures to pick (CoverDialog): a click takes one.
-fn cover_dialog<'a>(app: &'a App, ids: &'a [String]) -> Element<'a, Message> {
-    let first = app.entries.iter().find(|e| ids.first() == Some(&e.id));
-    let current = first.map(|e| if e.cover.is_empty() { "page" } else { e.cover.as_str() }).unwrap_or("page");
-    let (title, id) = first.map(|e| (e.title.clone(), e.id.clone())).unwrap_or_default();
-    let mut tiles = Vec::new();
-    for (kind, label) in covers() {
-        let on = current == kind;
-        let picture = library::cover_art(app, &id, kind, &title, 64.0, 82.0, library::Site::Dialog);
-        let framed = container(picture).padding(0).style(move |_| container::Style {
-            border: Border { color: if on { theme::p().accent } else { Color::TRANSPARENT }, width: 2.0, radius: library::cover_radius().into() },
-            ..Default::default()
-        });
-        let content = column![framed, text(label).size(11).color(if on { theme::p().text } else { theme::p().muted })].spacing(3).align_x(Alignment::Center);
-        tiles.push(button(content).padding(2).on_press(sm(Msg::Cover(kind.to_string()))).style(quiet_style(10.0)).into());
-    }
-    small_dialog("Cover", 480.0, vec![iced::widget::Row::with_children(tiles).spacing(8).wrap().vertical_spacing(8).into()])
 }
 
 /// A small round mark in a colour (tags).
@@ -1309,70 +1671,96 @@ impl App {
             // Not while a card is being dragged.
             Msg::Menu(..) | Msg::MenuAt(..) if self.shelf.drag.is_some() => {}
             Msg::Menu(target, at) => {
-                self.shelf.menu = Some(Menu { target, at, anchored: false });
+                self.shelf.menu = Some(Menu::new(target, at, false));
                 self.shelf.asked = None;
             }
             Msg::MenuAt(target, at) => {
-                self.shelf.menu = Some(Menu { target, at, anchored: true });
+                self.shelf.menu = Some(Menu::new(target, at, true));
                 self.shelf.asked = None;
+            }
+            Msg::MenuAbove(target, sub, r) => {
+                self.shelf.menu = Some(Menu { above: Some(r), sub: Some(sub), ..Menu::new(target, Point::new(r.x, r.y), false) });
+                self.shelf.asked = None;
+                if sub == Sub::Tags {
+                    return iced::widget::operation::focus(tag_field_id());
+                }
+            }
+            Msg::Sub(sub) => {
+                if let Some(m) = &mut self.shelf.menu {
+                    m.sub = sub;
+                    m.query.clear();
+                }
+                self.shelf.asked = None;
+                if sub == Some(Sub::Tags) {
+                    return iced::widget::operation::focus(tag_field_id());
+                }
+            }
+            Msg::MoveTo(ids, to) => {
+                self.shelf.menu = None;
+                self.move_to(&ids, &to);
+                if self.shelf.selected.is_some() {
+                    self.shelf.selected = None;
+                }
+            }
+            Msg::MoveNew(ids) => {
+                self.shelf.menu = None;
+                let parent = match &self.shelf.pick {
+                    Pick::Folder(f) if self.shelf.query.trim().is_empty() => f.clone(),
+                    _ => String::new(),
+                };
+                return self.make_folder(&parent, &ids);
+            }
+            Msg::TagQuery(q) => {
+                if let Some(m) = &mut self.shelf.menu {
+                    m.query = q;
+                }
+            }
+            Msg::TagFlip(ids, tag) => self.flip_tag(&ids, &tag, None),
+            Msg::TagEnter(ids) => {
+                let typed = self.shelf.menu.as_ref().map(|m| m.query.trim().to_string()).unwrap_or_default();
+                if typed.is_empty() {
+                    return Task::none();
+                }
+                // A tag of that name (whatever its case) is switched; else it is made, for all.
+                let known = all_tags(&self.entries).into_iter().map(|(t, _)| t).find(|t| t.to_lowercase() == typed.to_lowercase());
+                match known {
+                    Some(t) => self.flip_tag(&ids, &t, None),
+                    None => self.flip_tag(&ids, &typed, Some(true)),
+                }
+                if let Some(m) = &mut self.shelf.menu {
+                    m.query.clear();
+                }
+            }
+            Msg::SetCover(ids, stored) => {
+                self.organize(&ids, |nb| nb.set_cover(&stored));
+            }
+            Msg::Undo => {
+                if let Some(u) = self.shelf.undo.take() {
+                    let before = self.folders_now();
+                    for (id, folder, tags, pinned) in &u.before {
+                        self.organize_one(id, |nb| {
+                            nb.set_folder(folder)?;
+                            nb.set_tags(tags)?;
+                            nb.set_pinned(*pinned)
+                        });
+                    }
+                    self.refresh();
+                    self.keep_emptied(before);
+                    self.keep_made();
+                    self.tidy();
+                    if self.status.as_ref() == Some(&u.said) {
+                        self.status = None;
+                    }
+                }
             }
             Msg::CloseMenu => {
                 self.shelf.menu = None;
                 self.shelf.asked = None;
             }
             Msg::Act(target, action) => return self.act(target, action),
-            Msg::Text(t) => match &mut self.shelf.dialog {
-                Some(Dialog::Name { text, .. } | Dialog::Folder { text, .. } | Dialog::Tag { text, .. }) => *text = t,
-                Some(Dialog::Move { new_folder, .. }) => *new_folder = Some(t),
-                Some(Dialog::Tags { new_tag, .. }) => *new_tag = t,
-                _ => {}
-            },
-            Msg::To(path) => {
-                if let Some(Dialog::Move { to, .. }) = &mut self.shelf.dialog {
-                    *to = path;
-                }
-            }
-            Msg::NewFolder => {
-                if let Some(Dialog::Move { new_folder, .. }) = &mut self.shelf.dialog {
-                    *new_folder = Some(String::new());
-                    return iced::widget::operation::focus(field_id());
-                }
-            }
-            Msg::MakeFolder => {
-                if let Some(Dialog::Move { to, new_folder, .. }) = &mut self.shelf.dialog
-                    && let Some(n) = new_folder.as_deref()
-                {
-                    let path = join(to, &folder_name(n));
-                    if path.is_empty() || path == *to {
-                        return Task::none();
-                    }
-                    self.shelf.folded.remove(to.as_str());
-                    self.shelf.empty.insert(path.clone());
-                    self.shelf.made.insert(path.clone());
-                    *to = path;
-                    *new_folder = None;
-                    self.keep_made();
-                }
-            }
-            Msg::ToggleTag(tag) => {
-                let Some(Dialog::Tags { ids, .. }) = &self.shelf.dialog else { return Task::none() };
-                let ids = ids.clone();
-                let all = ids.iter().all(|id| self.entries.iter().any(|e| e.id == *id && has_tag(e, &tag)));
-                self.organize(&ids, |nb| {
-                    let mut tags = nb.tags();
-                    if all {
-                        tags.retain(|t| t.to_lowercase() != tag.to_lowercase());
-                    } else {
-                        tags.push(tag.clone());
-                    }
-                    nb.set_tags(&tags)
-                });
-                self.tidy();
-            }
-            Msg::AddTag => self.add_tag(),
-            Msg::Cover(kind) => {
-                if let Some(Dialog::Cover { ids }) = self.shelf.dialog.take() {
-                    self.organize(&ids, |nb| nb.set_cover(&kind));
+            Msg::Text(t) => {
+                if let Some(Dialog::Name { text, .. } | Dialog::Folder { text, .. } | Dialog::Tag { text, .. }) = &mut self.shelf.dialog {
+                    *text = t;
                 }
             }
             Msg::Confirm => return self.confirm(),
@@ -1417,20 +1805,52 @@ impl App {
                         d.at = at;
                     }
                 }
-                Drag::End => match self.shelf.drag.take() {
-                    // On "Neuer Ordner": made, and they go in.
-                    Some(Dragging { ids, over: Some(Drop::NewFolder(parent)), .. }) => return self.make_folder(&parent, &ids),
-                    Some(Dragging { ids, over: Some(to), .. }) => self.drop_on(&ids, to),
-                    _ => {}
-                },
+                Drag::End => {
+                    self.shelf.spring = None;
+                    match self.shelf.drag.take() {
+                        // On "Neuer Ordner": made, and they go in.
+                        Some(Dragging { ids, over: Some(Drop::NewFolder(parent)), .. }) => return self.make_folder(&parent, &ids),
+                        Some(Dragging { ids, over: Some(to), .. }) => self.drop_on(&ids, to),
+                        _ => {}
+                    }
+                }
             },
             Msg::Over(drop, on) => {
                 if let Some(d) = &mut self.shelf.drag {
                     if on {
-                        d.over = Some(drop);
+                        d.over = Some(drop.clone());
                     } else if d.over.as_ref() == Some(&drop) {
                         d.over = None;
                     }
+                }
+                // A tile, or a folded folder in the sidebar, opens when held over a moment.
+                let spring = match (&drop, on) {
+                    (Drop::Tile(f), true) => Some(f.clone()),
+                    (Drop::Folder(f), true) if !f.is_empty() && self.shelf.folded.contains(f) => Some(f.clone()),
+                    _ => None,
+                };
+                match spring {
+                    Some(f) if self.shelf.drag.is_some() => {
+                        self.shelf.spring = Some((f.clone(), std::time::Instant::now()));
+                        return Task::perform(crate::search::after(std::time::Duration::from_millis(SPRING_MS)), move |_| sm(Msg::Spring(f.clone())));
+                    }
+                    _ if !on && drop.folder().is_some_and(|f| self.shelf.spring.as_ref().is_some_and(|(s, _)| s == f)) => self.shelf.spring = None,
+                    _ => {}
+                }
+            }
+            Msg::Spring(f) => {
+                // Still over it, held long enough: a folded folder unfolds, a tile opens.
+                let still = self.shelf.drag.as_ref().is_some_and(|d| matches!(&d.over, Some(Drop::Tile(x) | Drop::Folder(x)) if *x == f));
+                if still && self.shelf.spring.as_ref().is_some_and(|(s, at)| *s == f && at.elapsed().as_millis() as u64 + 50 >= SPRING_MS) {
+                    self.shelf.spring = None;
+                    if self.shelf.folded.remove(&f) {
+                        return Task::none();
+                    }
+                    if let Some(d) = &mut self.shelf.drag {
+                        d.over = None;
+                    }
+                    self.shelf.pick = Pick::Folder(f);
+                    self.shelf.query.clear();
                 }
             }
             Msg::NewIn(path) => {
@@ -1461,6 +1881,57 @@ impl App {
                 self.shelf.new_in_name = None;
             }
             Msg::NewDefault(on) => self.shelf.new_default = on,
+            Msg::NewOpen(on) => {
+                self.shelf.new_open = on;
+                self.shelf.new_exact_format = false;
+                return iced::widget::operation::focus(library::create_id());
+            }
+            Msg::NewTab(t) => {
+                self.shelf.new_tab = t;
+                self.shelf.new_exact = false;
+            }
+            Msg::NewCover(c) => self.shelf.new_cover = c,
+            Msg::NewPaperAt(b, spacing) => {
+                self.new_paper = b;
+                self.new_spacing = spacing;
+                self.shelf.new_exact = false;
+            }
+            Msg::NewExact(on) => self.shelf.new_exact = on,
+            Msg::NewExactFormat(on) => {
+                self.shelf.new_exact_format = on;
+                if !on {
+                    self.size_text = None;
+                }
+            }
+            Msg::NewPin(on) => self.shelf.new_pinned = on,
+            Msg::NewTagFlip(t) => {
+                let had = self.shelf.new_tags.len();
+                self.shelf.new_tags.retain(|x| x.to_lowercase() != t.to_lowercase());
+                if self.shelf.new_tags.len() == had {
+                    self.shelf.new_tags.push(t);
+                }
+            }
+            Msg::NewTagText(t) => self.shelf.new_tag_text = Some(t),
+            Msg::NewTagAdd => {
+                let t = self.shelf.new_tag_text.take().unwrap_or_default().trim().to_string();
+                if !t.is_empty() && !self.shelf.new_tags.iter().any(|x| x.to_lowercase() == t.to_lowercase()) {
+                    // A tag of that name (whatever its case) keeps its spelling.
+                    let known = all_tags(&self.entries).into_iter().map(|(x, _)| x).find(|x| x.to_lowercase() == t.to_lowercase());
+                    self.shelf.new_tags.push(known.unwrap_or(t));
+                }
+            }
+            Msg::NewPageGrab => self.shelf.new_span = Some(crate::new_notebook::handle_span(self.new_spacing)),
+            Msg::NewCorner(w, h) => {
+                self.settings.new_w = w;
+                self.settings.new_h = h;
+                self.size_text = None;
+            }
+            Msg::NewPageDone(corner) => {
+                self.shelf.new_span = None;
+                if corner && self.persist_settings {
+                    self.settings.save();
+                }
+            }
             Msg::OpenPage(notebook, sheet) => return Task::done(Message::Open(notebook)).chain(Task::done(Message::Jump(sheet))),
             Msg::Pictures(p) => self.shelf.pictures = p,
             Msg::UpdateLater(v) => {
@@ -1482,6 +1953,27 @@ impl App {
                 return Task::none();
             }
         }
+        // 1.0: Verschieben, Tags and Cover open their smaller menu in the menu's place (no dialogs).
+        if let (Target::Notebooks(ids), Action::Move | Action::Tags | Action::Cover) = (&target, action) {
+            if ids.is_empty() {
+                return Task::none();
+            }
+            let sub = match action {
+                Action::Move => Sub::Move,
+                Action::Tags => Sub::Tags,
+                _ => Sub::Cover,
+            };
+            match &mut self.shelf.menu {
+                Some(m) if m.target == target => {
+                    m.sub = Some(sub);
+                    m.query.clear();
+                }
+                // Asked for without a menu (a shortcut, a test): one in the upper middle.
+                _ => self.shelf.menu = Some(Menu { sub: Some(sub), ..Menu::new(target.clone(), Point::new(self.window.width / 2.0 + ui::COMPACT_W / 2.0, self.window.height * 0.2), true) }),
+            }
+            self.shelf.asked = None;
+            return if sub == Sub::Tags { iced::widget::operation::focus(tag_field_id()) } else { Task::none() };
+        }
         self.shelf.menu = None;
         self.shelf.asked = None;
         let entry = |app: &App, id: &str| app.entries.iter().find(|e| e.id == id).cloned();
@@ -1497,27 +1989,11 @@ impl App {
                     return focus_all();
                 }
             }
-            (Target::Notebooks(ids), Action::Move) if !ids.is_empty() => {
-                // Where they are: the folder open, else the one they share.
-                let to = match &self.shelf.pick {
-                    Pick::Folder(f) => f.clone(),
-                    _ => {
-                        let folders: HashSet<String> = ids.iter().filter_map(|id| entry(self, id)).map(|e| e.folder).collect();
-                        if folders.len() == 1 { folders.into_iter().next().unwrap_or_default() } else { String::new() }
-                    }
-                };
-                self.shelf.dialog = Some(Dialog::Move { ids, to, new_folder: None });
-            }
-            (Target::Notebooks(ids), Action::Tags) if !ids.is_empty() => {
-                self.shelf.dialog = Some(Dialog::Tags { ids, new_tag: String::new() });
-                return iced::widget::operation::focus(field_id());
-            }
             (Target::Notebooks(ids), Action::Pin) => {
                 let pin = !ids.iter().all(|id| entry(self, id).is_some_and(|e| e.pinned));
                 self.organize(&ids, |nb| nb.set_pinned(pin));
                 self.tidy();
             }
-            (Target::Notebooks(ids), Action::Cover) if !ids.is_empty() => self.shelf.dialog = Some(Dialog::Cover { ids }),
             (Target::Notebooks(ids), Action::Export) => {
                 if let Some(id) = ids.into_iter().next() {
                     return Task::done(Message::ExportBundle(id));
@@ -1641,40 +2117,41 @@ impl App {
                     self.shelf.pick = Pick::Tag(value);
                 }
             }
-            Some(Dialog::Move { ids, to, new_folder }) => {
-                // A name typed but not taken yet still counts.
-                let to = match new_folder.as_deref().map(|n| join(&to, &folder_name(n))) {
-                    Some(made) if !made.is_empty() && made != to => made,
-                    _ => to,
-                };
-                self.shelf.dialog = None;
-                self.move_to(&ids, &to);
-                if self.shelf.selected.is_some() {
-                    self.shelf.selected = None;
-                }
-            }
-            Some(Dialog::Tags { .. }) => {
-                self.add_tag();
-                self.shelf.dialog = None;
-            }
-            Some(Dialog::Cover { .. }) | None => self.shelf.dialog = None,
+            None => {}
         }
         Task::none()
     }
 
-    /// The tag typed in the tags dialog, for every notebook in it.
-    fn add_tag(&mut self) {
-        let Some(Dialog::Tags { ids, new_tag }) = &mut self.shelf.dialog else { return };
-        let tag = std::mem::take(new_tag).trim().to_string();
-        if tag.is_empty() {
-            return;
-        }
-        let ids = ids.clone();
-        self.organize(&ids, |nb| {
+    /// A tag on all of `ids` (`on`), or off all of them; None: off when all carry it, else on
+    /// for the ones without.
+    fn flip_tag(&mut self, ids: &[String], tag: &str, on: Option<bool>) {
+        let all = ids.iter().all(|id| self.entries.iter().any(|e| e.id == *id && has_tag(e, tag)));
+        let on = on.unwrap_or(!all);
+        let change: Vec<String> = ids.iter().filter(|id| self.entries.iter().any(|e| e.id == **id && has_tag(e, tag) != on)).cloned().collect();
+        let tag = tag.to_string();
+        self.organize(&change, |nb| {
             let mut tags = nb.tags();
-            tags.push(tag.clone());
+            if on {
+                if !tags.iter().any(|t| t.to_lowercase() == tag.to_lowercase()) {
+                    tags.push(tag.clone());
+                }
+            } else {
+                tags.retain(|t| t.to_lowercase() != tag.to_lowercase());
+            }
             nb.set_tags(&tags)
         });
+        self.tidy();
+    }
+
+    /// Each notebook's folder, tags and pin as they are now (to take a change back).
+    fn snapshot(&self, ids: &[String]) -> Vec<(String, String, Vec<String>, bool)> {
+        self.entries.iter().filter(|e| ids.contains(&e.id)).map(|e| (e.id.clone(), e.folder.clone(), e.tags.clone(), e.pinned)).collect()
+    }
+
+    /// Says what was done, with "Rückgängig" in the toast (back to `before`).
+    fn say_undo(&mut self, said: String, before: Vec<(String, String, Vec<String>, bool)>) {
+        self.say(said.clone());
+        self.shelf.undo = Some(Undo { said, before });
     }
 
     /// Moves notebooks into a folder ("" = top level). The folders they leave stay in the
@@ -1686,18 +2163,21 @@ impl App {
             return;
         }
         let what = about(self, &ids);
+        let undo = self.snapshot(&ids);
         let before = self.folders_now();
         let moved = self.organize(&ids, |nb| nb.set_folder(&to));
         self.keep_emptied(before);
         self.keep_made();
         if moved > 0 {
             let one = moved == 1;
-            self.say(match (to.is_empty(), one) {
-                (true, true) => trf("{} liegt jetzt ganz oben", &[&what]),
-                (true, false) => trf("{} liegen jetzt ganz oben", &[&what]),
-                (false, true) => trf("{} liegt jetzt in {}", &[&what, &to]),
-                (false, false) => trf("{} liegen jetzt in {}", &[&what, &to]),
-            });
+            // "„Analysis“ liegt in WS26" (the board's words), with "Rückgängig".
+            let said = match (to.is_empty(), one) {
+                (true, true) => trf("{} liegt in keinem Ordner", &[&what]),
+                (true, false) => trf("{} liegen in keinem Ordner", &[&what]),
+                (false, true) => trf("{} liegt in {}", &[&what, &name(&to)]),
+                (false, false) => trf("{} liegen in {}", &[&what, &name(&to)]),
+            };
+            self.say_undo(said, undo);
         }
     }
 
@@ -1776,21 +2256,23 @@ impl App {
     /// Dragged notebooks let go on a sidebar row: into a folder (or none), pinned, a tag on.
     fn drop_on(&mut self, ids: &[String], to: Drop) {
         match to {
-            Drop::Folder(f) => self.move_to(ids, &f),
+            Drop::Folder(f) | Drop::Tile(f) | Drop::Crumb(f) => self.move_to(ids, &f),
             Drop::Top => self.move_to(ids, ""),
             Drop::NewFolder(p) => {
                 let _ = self.make_folder(&p, ids);
             }
             Drop::Pin => {
                 let ids: Vec<String> = ids.iter().filter(|id| self.entries.iter().any(|e| e.id == **id && !e.pinned)).cloned().collect();
+                let undo = self.snapshot(&ids);
                 let n = self.organize(&ids, |nb| nb.set_pinned(true));
                 if n > 0 {
                     let what = about(self, &ids);
-                    self.say(trf("{} angeheftet", &[&what]));
+                    self.say_undo(trf("{} angeheftet", &[&what]), undo);
                 }
             }
             Drop::Tag(t) => {
                 let ids: Vec<String> = ids.iter().filter(|id| self.entries.iter().any(|e| e.id == **id && !has_tag(e, &t))).cloned().collect();
+                let undo = self.snapshot(&ids);
                 let n = self.organize(&ids, |nb| {
                     let mut tags = nb.tags();
                     tags.push(t.clone());
@@ -1798,7 +2280,7 @@ impl App {
                 });
                 if n > 0 {
                     let what = about(self, &ids);
-                    self.say(trf("{}: Tag „{}“", &[&what, &t]));
+                    self.say_undo(trf("{}: Tag „{}“", &[&what, &t]), undo);
                 }
             }
         }

@@ -18,7 +18,6 @@ use iced::widget::canvas::{self, Path as Shape, Stroke};
 use iced::widget::{Space, button, canvas as canvas_widget, column, container, opaque, responsive, row, scrollable, stack, text};
 use iced::{Alignment, Border, Color, Element, Length, Padding, Point, Rectangle, Renderer, Size, Task, Theme, Transformation, Vector, mouse};
 
-use n0te_core::format;
 use n0te_core::notebook::{Background, OutlineRow, SheetSpec};
 use n0te_core::store::Library;
 
@@ -148,10 +147,20 @@ pub fn toast(app: &App) -> Option<Element<'_, Message>> {
     if app.undo_delete.as_ref().is_some_and(|nb| matches!(&app.screen, crate::app::Screen::Notebook(s) if s.shows(nb))) {
         r = r.push(ui::btn(tr("Rückgängig"), Kind::Quiet).padding([4, 8]).on_press(Message::Outline(crate::sidebar::Msg::Undo)));
     }
+    // 1.0: a move, a drop or a pin in the library ("„Analysis“ liegt in WS26 · Rückgängig").
+    if shelf_undo(app) {
+        // In the accent, as the board draws it.
+        r = r.push(container(ui::btn(tr("Rückgängig"), Kind::Danger).padding([4, 8]).on_press(sm(Msg::Undo))).id(shelf::undo_id()));
+    }
     r = r.push(widgets::tip(button(ui::glyph(Glyph::Close, theme::p().muted, 14.0)).padding(5).on_press(Message::DismissStatus).style(theme::ghost), tr("Meldung schließen")));
     // A tap anywhere on it closes it (the pen too: the toast is cut out of where it writes).
     let chip = button(container(r).padding(Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 16.0 }).max_width(720).style(ui::bar_style(20.0))).padding(0).style(theme::ghost).on_press(Message::DismissStatus);
     Some(container(chip).align_bottom(Length::Fill).center_x(Length::Fill).padding(Padding { bottom: toast_lift(app), ..Padding::ZERO }).into())
+}
+
+/// Whether the toast offers to take back the library's last move, drop or pin.
+pub fn shelf_undo(app: &App) -> bool {
+    matches!(app.screen, crate::app::Screen::Library) && app.shelf.undo.as_ref().is_some_and(|u| app.status.as_ref() == Some(&u.said))
 }
 
 fn toast_lift(app: &App) -> f32 {
@@ -163,7 +172,7 @@ fn toast_lift(app: &App) -> f32 {
 /// Where the toast is (window px, a little generous): the pen taps it instead of writing there.
 pub fn toast_rect(app: &App, window: iced::Size) -> Option<iced::Rectangle> {
     let said = app.status.as_ref()?;
-    let buttons = app.last_export.is_some() as u8 as f32 * 80.0 + app.undo_delete.is_some() as u8 as f32 * 110.0 + app.tablet.snipped.is_some() as u8 as f32 * 150.0;
+    let buttons = app.last_export.is_some() as u8 as f32 * 80.0 + (app.undo_delete.is_some() || shelf_undo(app)) as u8 as f32 * 110.0 + app.tablet.snipped.is_some() as u8 as f32 * 150.0;
     let w = (said.chars().count() as f32 * 7.6 + 24.0 + 34.0 + buttons + 24.0).min(744.0);
     let h = 52.0;
     Some(iced::Rectangle::new(iced::Point::new((window.width - w) / 2.0, window.height - toast_lift(app) - h + 4.0), iced::Size::new(w, h)))
@@ -626,7 +635,7 @@ pub enum Site {
 /// A notebook's cover at any size (cards, rows, the cover dialog): its first page when it has
 /// one to show, else the tablet's covers (the initial in dots, a dot grid, stripes, a colour).
 pub fn cover_art<'a>(app: &'a App, id: &str, kind: &str, title: &str, w: f32, h: f32, site: Site) -> Element<'a, Message> {
-    if (kind.is_empty() || kind == "page")
+    if n0te_core::cover::parse(kind).kind == n0te_core::cover::Kind::Page
         && let Some(c) = app.shelf.pictures.covers.get(id)
     {
         return Element::new(Picture { pic: &c.pic, width: w, height: h, radius: cover_radius(), border: false, site, paper: theme::p().paper });
@@ -999,23 +1008,21 @@ impl<M> canvas::Program<M> for Wordmark {
     }
 }
 
+/// A cover drawn from what it is (never a page's picture): the new notebook's choices.
+pub fn cover_canvas(kind: &str, title: &str) -> Cover {
+    Cover { kind: kind.to_string(), title: title.to_string() }
+}
+
 /// A notebook cover like the tablet's (Covers.kt), rounded: plain paper with lines (until the
 /// first page shows), the initial in dots, a dot grid, stripes, or a colour.
-struct Cover {
+pub struct Cover {
     kind: String,
     title: String,
 }
 
-fn colour(kind: &str) -> Option<Color> {
-    Some(match kind {
-        "black" => iced::color!(0x161618),
-        "red" => iced::color!(0xD71921),
-        "blue" => iced::color!(0x1E5BD8),
-        "green" => iced::color!(0x138A47),
-        "orange" => iced::color!(0xE08A00),
-        "purple" => iced::color!(0x7B3FD0),
-        _ => return None,
-    })
+/// A colour 0xRRGGBB (core `cover` colours).
+pub fn rgb(v: u32) -> Color {
+    Color::from_rgb8((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
 /// Whether `p` lies inside a `w` × `h` rectangle with corners rounded by `r`.
@@ -1051,17 +1058,23 @@ impl<M> canvas::Program<M> for Cover {
     fn draw(&self, _state: &(), renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<canvas::Geometry> {
         let mut f = canvas::Frame::new(renderer, bounds.size());
         let (w, h) = (bounds.width, bounds.height);
-        let r = cover_radius().min(w / 2.0).min(h / 2.0);
-        let dark = iced::color!(0x111113);
+        // (A small picture of it, in a menu, gets corners to its size.)
+        let r = cover_radius().min(w * 0.2).min(h / 2.0);
         let shape = Shape::rounded_rectangle(Point::ORIGIN, bounds.size(), r.into());
         let initial: String = self.title.trim().chars().find(|c| c.is_alphanumeric()).map(String::from).unwrap_or_else(|| "N".into());
         let dots_initial = |f: &mut canvas::Frame, color: Color, frac: f32| {
             let cell = w.min(h) * frac;
             draw_dots(f, &initial, Point::new((w - cell * 5.0) / 2.0, (h - cell * 7.0) / 2.0), cell, color);
         };
-        match self.kind.as_str() {
-            "dots" => {
-                f.fill(&shape, dark);
+        use n0te_core::cover::{Kind, colour, parse};
+        let cover = parse(&self.kind);
+        let c = colour(cover.colour).copied().unwrap_or(n0te_core::cover::COLOURS[0]);
+        // The kinds before 1.0 lay on near-black with the accent; 1.0's on any colour in its ink.
+        let legacy = c.id == "black";
+        let (ground, ink) = if legacy { (iced::color!(0x111113), theme::p().accent) } else { (rgb(c.rgb), rgb(c.ink)) };
+        match cover.kind {
+            Kind::Dots => {
+                f.fill(&shape, ground);
                 let step = 14.0;
                 let grid = Shape::new(|b| {
                     let mut y = step / 2.0;
@@ -1076,17 +1089,17 @@ impl<M> canvas::Program<M> for Cover {
                         y += step;
                     }
                 });
-                f.fill(&grid, iced::color!(0x3A3A40));
-                f.fill(&Shape::circle(Point::new(w - step * 1.5, step * 1.5), 5.0), theme::p().accent);
+                f.fill(&grid, if legacy { iced::color!(0x3A3A40) } else { Color { a: 0.3, ..ink } });
+                f.fill(&Shape::circle(Point::new(w - step * 1.5, step * 1.5), 5.0), ink);
             }
-            "initial" => {
-                f.fill(&shape, dark);
-                dots_initial(&mut f, iced::color!(0xF2F2F4), 0.085);
-                f.fill(&Shape::circle(Point::new(w * 0.78, h * 0.2), 4.0), theme::p().accent);
+            Kind::Initial => {
+                f.fill(&shape, ground);
+                dots_initial(&mut f, if legacy { iced::color!(0xF2F2F4) } else { ink }, 0.085);
+                f.fill(&Shape::circle(Point::new(w * 0.78, h * 0.2), 4.0), if legacy { theme::p().accent } else { Color { a: 0.7, ..ink } });
             }
-            "stripes" => {
-                f.fill(&shape, dark);
-                let stroke = Stroke::default().with_color(theme::p().accent).with_width(5.0);
+            Kind::Stripes => {
+                f.fill(&shape, ground);
+                let stroke = Stroke::default().with_color(if legacy { ink } else { Color { a: 0.35, ..ink } }).with_width(5.0);
                 f.with_clip(Rectangle::new(Point::ORIGIN, bounds.size()), |f| {
                     let mut x = -h;
                     while x < w {
@@ -1097,11 +1110,11 @@ impl<M> canvas::Program<M> for Cover {
                     }
                 });
             }
-            k if colour(k).is_some() => {
-                f.fill(&shape, colour(k).expect("checked"));
-                dots_initial(&mut f, Color { a: 0.9, ..Color::WHITE }, 0.07);
+            Kind::Plain => {
+                f.fill(&shape, rgb(c.rgb));
+                dots_initial(&mut f, Color { a: 0.9, ..rgb(c.ink) }, 0.07);
             }
-            _ => {
+            Kind::Page => {
                 // First page (plain paper until there is a picture of it).
                 f.fill(&shape, theme::p().paper);
                 if !theme::p().dark {
@@ -1127,7 +1140,7 @@ impl<M> canvas::Program<M> for Cover {
 /// update ready to install.
 pub fn dialog(app: &App) -> Option<(Element<'_, Message>, Message)> {
     if app.creating.is_some() {
-        return Some((create_dialog(app), Message::CancelCreate));
+        return Some((crate::new_notebook::view(app), Message::CancelCreate));
     }
     if let (Some(link), Some(pin)) = (&app.joining, &app.join_pin) {
         return Some((pin_dialog(app, link, pin), Message::CancelJoin));
@@ -1165,98 +1178,6 @@ fn panel<'a>(width: f32, pad: f32, gap: f32, parts: Vec<Element<'a, Message>>) -
 /// The title field of "Neues Notizbuch".
 pub fn create_id() -> iced::widget::Id {
     iced::widget::Id::new("n0te-create-title")
-}
-
-/// "Neues Notizbuch" (CreateDialog): title, folder, paper and its spacing, format, a preview of
-/// the page, "Als Standard merken". The middle scrolls in a low window.
-fn create_dialog(app: &App) -> Element<'_, Message> {
-    responsive(move |room| {
-        let width = 760.0f32.min(room.width - 32.0).max(360.0);
-        let heading = theme::heading(tr("Neues Notizbuch"), 22.0);
-        let switch = button(row![text(tr("Als Standard für neue Notizbücher merken")).size(14).color(theme::p().text).width(Length::Fill), ui::switch(app.shelf.new_default)].align_y(Alignment::Center))
-            .padding([4, 0])
-            .width(Length::Fill)
-            .on_press(sm(Msg::NewDefault(!app.shelf.new_default)))
-            .style(|_, _| button::Style::default());
-        let foot = shelf::buttons(vec![ui::btn(tr("Abbrechen"), Kind::Quiet).on_press(Message::CancelCreate).into(), ui::btn(tr("Anlegen"), Kind::Primary).on_press(Message::Create).into()]);
-        // Heading, switch and buttons always show; the rest scrolls.
-        // A narrow window (snapped to half the screen): no preview beside, the fields get the room.
-        let middle = container(scrollable(create_middle(app, width < 600.0)).style(theme::scroll_dark)).max_height((room.height - 230.0).max(160.0));
-        panel(width, 26.0, 14.0, vec![heading.into(), middle.into(), switch.into(), foot])
-    })
-    .width(Length::Shrink)
-    .height(Length::Shrink)
-    .into()
-}
-
-fn create_middle(app: &App, narrow: bool) -> Element<'_, Message> {
-    let title = app.creating.as_deref().unwrap_or("");
-    let paper = app.new_paper;
-    let spacing = app.new_spacing;
-    let (w, h) = (app.settings.new_w, app.settings.new_h);
-    let field = widgets::on_escape(ui::field(tr("z. B. Analysis I"), title).id(create_id()).on_input(Message::NewTitle).on_submit(Message::Create), Message::CancelCreate);
-    let mut left = column![ui::labeled(tr("Titel"), field), folder_chooser(app), theme::caption(tr("Papier"))].spacing(12).width(Length::Fill);
-    let mut papers = row![].spacing(8);
-    for (b, label) in [(Background::Blank, tr("Leer")), (Background::Lines, tr("Linien")), (Background::Grid, tr("Kästchen")), (Background::Dots, trc("paper", "Punkte")), (Background::Cornell, "Cornell")] {
-        papers = papers.push(ui::choice(label, paper == b).on_press(Message::NewPaper(b)));
-    }
-    left = left.push(papers.wrap().vertical_spacing(8));
-    if paper != Background::Blank {
-        let what = match paper {
-            Background::Grid => tr("Kästchengröße"),
-            Background::Dots => tr("Punktabstand"),
-            _ => tr("Linienabstand"),
-        };
-        // 1 pt = 0.3528 mm: what you'd measure on paper.
-        left = left.push(row![container(theme::caption(what)).width(Length::Fill), text(format!("{} mm", crate::i18n::number(spacing * 0.3528, 1))).font(theme::meta_font()).size(13).color(theme::p().text)].align_y(Alignment::Center));
-        left = left.push(iced::widget::slider(8.0..=40.0, spacing, Message::NewSpacing).step(0.5_f32).height(40).style(theme::slider_style));
-        let mut quick = row![].spacing(8);
-        for (mm, l) in [(4.0f32, "4 mm"), (5.0, "5 mm"), (7.0, "7 mm"), (8.5, tr("8,5 mm"))] {
-            let pt = mm / 0.3528;
-            // Units keep their case, also in the mono designs ("5 mm", not "5 MM").
-            let on = (spacing - pt).abs() < 0.6;
-            quick = quick.push(button(text(l).font(theme::label_font()).size(theme::label_size()).wrapping(text::Wrapping::None)).padding(theme::pad()).on_press(Message::NewSpacing(pt)).style(ui::btn_style(if on { Kind::Selected } else { Kind::Secondary })));
-        }
-        left = left.push(quick);
-    }
-    left = left.push(theme::caption("Format"));
-    left = left.push(format_picker(app));
-    if narrow {
-        return left.padding(Padding { right: 6.0, ..Padding::ZERO }).into();
-    }
-    // The page as it will look (the pattern to scale).
-    let preview_w = if w > h { 220.0 } else { 190.0 };
-    let right = column![
-        theme::caption(tr("Vorschau")),
-        canvas_widget(PaperPreview { background: paper, spacing, w }).width(preview_w).height((preview_w * h / w.max(1.0)).min(320.0)),
-        text(tr("Neue Seiten übernehmen Papier und Format. Jede Seite lässt sich später drehen.")).size(12).line_height(iced::Pixels(15.0)).color(theme::p().muted),
-    ]
-    .spacing(8)
-    .width(220)
-    .align_x(Alignment::Center);
-    row![left, right].spacing(22).padding(Padding { right: 6.0, ..Padding::ZERO }).into()
-}
-
-/// Where a new notebook goes, as pictures (FolderChooser): no folder, every folder (nested ones
-/// say where they are), and a new one made right here (inside the one chosen).
-fn folder_chooser(app: &App) -> Element<'_, Message> {
-    let s = &app.shelf;
-    let folder = s.new_in.as_str();
-    let new = if folder.is_empty() { tr("Neuer Ordner") } else { tr("Neuer Unterordner") };
-    let mut col = column![folder_picker(app, folder, &s.new_in_query, |f| sm(Msg::NewIn(f)), |q| sm(Msg::NewInQuery(q)), (new, s.new_in_name.is_some(), sm(Msg::NewInAdd)), "new")].spacing(8);
-    if let Some(name) = &s.new_in_name {
-        let hint = if folder.is_empty() { tr("Name des Ordners").to_string() } else { trf("Neuer Ordner in „{}“", &[&shelf::name(folder)]) };
-        let ready = !shelf::folder_name(name).is_empty();
-        col = col.push(
-            row![
-                container(widgets::on_escape(ui::field(&hint, name).id(shelf::new_in_id()).on_input(|t| sm(Msg::NewInName(t))).on_submit(sm(Msg::NewInMake)), sm(Msg::NewInAdd))).width(Length::Fill),
-                ui::btn(tr("Anlegen"), Kind::Secondary).on_press_maybe(ready.then(|| sm(Msg::NewInMake))),
-            ]
-            .spacing(8)
-            .align_y(Alignment::Center),
-        );
-    }
-    col.into()
 }
 
 /// A row of the folder picker (`site`: "new" for the new notebook, "import" for the import).
@@ -1322,124 +1243,6 @@ pub(crate) fn folder_picker<'a>(app: &'a App, chosen: &str, query: &str, pick: i
     let add = line(Glyph::NewFolder, label.to_string(), String::new(), 0, open, msg, folder_row_id(site, "+"));
     let list = container(scrollable(container(list).padding(Padding { right: 10.0, ..Padding::ZERO })).style(theme::scroll_dark)).max_height(236.0);
     column![head, search, list, add].spacing(8).into()
-}
-
-/// A page of the chosen paper at its spacing, drawn to scale for the format (PaperPreview).
-struct PaperPreview {
-    background: Background,
-    spacing: f32,
-    /// The page's width (pt): the pattern's scale.
-    w: f32,
-}
-
-impl<M> canvas::Program<M> for PaperPreview {
-    type State = ();
-
-    fn draw(&self, _state: &(), renderer: &Renderer, _theme: &Theme, bounds: Rectangle, _cursor: mouse::Cursor) -> Vec<canvas::Geometry> {
-        let mut f = canvas::Frame::new(renderer, bounds.size());
-        let (w, h) = (bounds.width, bounds.height);
-        f.fill(&Shape::rounded_rectangle(Point::ORIGIN, bounds.size(), 3.0.into()), Color::WHITE);
-        let k = w / self.w.max(1.0);
-        let st = (self.spacing * k).max(1.5);
-        let line = Stroke::default().with_color(iced::color!(0xCBD2DD)).with_width(1.0);
-        let seg = |f: &mut canvas::Frame, a: Point, b: Point, s: Stroke| f.stroke(&Shape::line(a, b), s);
-        match self.background {
-            Background::Lines => {
-                let mut y = st * 2.0;
-                while y < h {
-                    seg(&mut f, Point::new(0.0, y), Point::new(w, y), line);
-                    y += st;
-                }
-            }
-            Background::Grid => {
-                let mut x = st;
-                while x < w {
-                    seg(&mut f, Point::new(x, 0.0), Point::new(x, h), line);
-                    x += st;
-                }
-                let mut y = st;
-                while y < h {
-                    seg(&mut f, Point::new(0.0, y), Point::new(w, y), line);
-                    y += st;
-                }
-            }
-            Background::Dots => {
-                let dots = Shape::new(|b| {
-                    let mut x = st;
-                    while x < w {
-                        let mut y = st;
-                        while y < h {
-                            b.circle(Point::new(x, y), 1.3);
-                            y += st;
-                        }
-                        x += st;
-                    }
-                });
-                f.fill(&dots, iced::color!(0xAEB4BF));
-            }
-            Background::Cornell => {
-                let mut y = st * 3.0;
-                while y < h * 0.78 {
-                    seg(&mut f, Point::new(w * 0.28, y), Point::new(w, y), line);
-                    y += st;
-                }
-                let red = Stroke::default().with_color(Color { a: 0.6, ..iced::color!(0xD71921) }).with_width(1.5);
-                seg(&mut f, Point::new(w * 0.28, st * 2.0), Point::new(w * 0.28, h * 0.78), red);
-                seg(&mut f, Point::new(0.0, h * 0.78), Point::new(w, h * 0.78), red);
-            }
-            _ => {}
-        }
-        f.stroke(&Shape::rounded_rectangle(Point::new(0.5, 0.5), Size::new(w - 1.0, h - 1.0), 3.0.into()), Stroke::default().with_color(theme::p().border).with_width(1.0));
-        vec![f.into_geometry()]
-    }
-}
-
-/// The new notebook's format (FormatPicker): upright or landscape (with a little page drawn the
-/// same way round), A4, A5, …, or a size of its own in mm (typed, then applied).
-fn format_picker(app: &App) -> Element<'_, Message> {
-    let (w, h) = (app.settings.new_w, app.settings.new_h);
-    let landscape = w > h;
-    let square = (w - h).abs() < 1.0;
-    let found = format::find(w, h).map(|(f, _)| f.id);
-    let custom = app.size_text.is_some() || found.is_none();
-    let orient = |turned: bool| {
-        let on = turned == landscape;
-        let fg = if on { theme::p().chrome } else { theme::p().text };
-        let page = container(Space::new()).width(if turned { 16 } else { 12 }).height(if turned { 12 } else { 16 }).style(move |_| container::Style { border: Border { color: fg, width: 1.5, radius: 2.0.into() }, ..Default::default() });
-        let label = text(theme::cased(if turned { tr("Quer") } else { tr("Hoch") })).font(theme::label_font()).size(12).color(fg).wrapping(text::Wrapping::None);
-        let (a, b) = format::oriented(w, h, turned);
-        ui::small_choice_content(row![page, label].spacing(7).align_y(Alignment::Center), on).on_press_maybe((!square && !on).then(|| Message::NewSize(a, b)))
-    };
-    let turns = row![orient(false), orient(true), Space::new().width(6), text(format!("{:.0} × {:.0} mm", format::pt_to_mm(w), format::pt_to_mm(h))).font(theme::meta_font()).size(12).color(theme::p().muted)].spacing(6).align_y(Alignment::Center);
-    let mut names = row![].spacing(6);
-    for f in format::FORMATS {
-        // A slide lies in landscape by nature; the others keep the page's way round.
-        let (a, b) = format::oriented(f.width, f.height, f.id == "slide" || landscape);
-        names = names.push(ui::small_choice(tr(f.name), !custom && found == Some(f.id)).on_press(Message::NewSize(a, b)));
-    }
-    names = names.push(ui::small_choice(tr("Eigene …"), custom).on_press(Message::CustomSize(true)));
-    let mut col = column![turns, names.wrap().vertical_spacing(6)].spacing(10);
-    if let Some((tw, th)) = &app.size_text {
-        let mm = |t: &str| t.trim().replace(',', ".").parse::<f32>().ok().filter(|v| (25.4..=format::MAX_MM).contains(v));
-        let apply = match (mm(tw), mm(th)) {
-            (Some(a), Some(b)) => Some(Message::NewSize(format::mm_to_pt(a), format::mm_to_pt(b))),
-            _ => None,
-        };
-        let ok = apply.is_some();
-        col = col.push(
-            row![
-                container(ui::labeled(tr("Breite (mm)"), ui::field("mm", tw).on_input(Message::SizeWidth))).width(110),
-                container(ui::labeled(tr("Höhe (mm)"), ui::field("mm", th).on_input(Message::SizeHeight))).width(110),
-                ui::btn(tr("Übernehmen"), Kind::Secondary).on_press_maybe(apply),
-            ]
-            .spacing(8)
-            .align_y(Alignment::End),
-        );
-        if !ok {
-            col = col.push(text(tr("Jede Seite zwischen 25 mm und 5 m")).size(12).color(theme::p().muted));
-        }
-    }
-    col.into()
 }
 
 /// "Einladung öffnen": the invite link (pasted, or read off a screen with the camera), joined

@@ -1312,6 +1312,95 @@ fn creating_a_notebook_takes_its_title_paper_and_size() {
     assert_eq!(h.app.entries.len(), 2);
 }
 
+/// 1.0 (board r4/Neu4): a new notebook lies on a desk first, its title written on its label;
+/// the tabs under the desk change cover, paper, format, folder and extras with pictures; a click
+/// on it opens it, where the squares' size and the format are dragged on the first page.
+#[test]
+fn a_new_notebook_is_made_on_the_desk_and_opened_to_drag_its_paper() {
+    use n0te_core::notebook::Background;
+    use n0te_desktop::new_notebook::{self as nn, Tab};
+    use n0te_desktop::shelf::{Msg, Pick};
+    let (mut h, root, _ids) = organised("new-desk");
+    h.message(Message::Shelf(Msg::Pick(Pick::Folder("Uni/WS26".into()))));
+    h.message(Message::StartCreate);
+    h.frame();
+    assert!(!h.app.shelf.new_open, "on the desk first");
+    assert_eq!(h.find(iced_test::selector::is_focused()), h.bounds_of(n0te_desktop::library::create_id()), "the label's title takes the keys at once");
+    assert!(h.bounds_of(nn::book_id()).is_some() && h.bounds_of(nn::tab_id(Tab::Paper)).is_some());
+    h.type_text("Analysis I");
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("new-desk.png"));
+    }
+    // Papier: the strip of real papers.
+    click_on(&mut h, nn::paper_id("grid4"));
+    assert_eq!(h.app.new_paper, Background::Grid);
+    assert!((n0te_core::format::pt_to_mm(h.app.new_spacing) - 4.0).abs() < 0.01);
+    // Cover: a colour, then a kind on it.
+    click_on(&mut h, nn::tab_id(Tab::Cover));
+    click_on(&mut h, nn::colour_id("green"));
+    assert_eq!(h.app.shelf.new_cover, "green");
+    click_on(&mut h, nn::kind_id("stripes"));
+    assert_eq!(h.app.shelf.new_cover, "stripes:green");
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("new-desk-cover.png"));
+    }
+    // Format: the shapes; "Genau" for a size of its own.
+    click_on(&mut h, nn::tab_id(Tab::Format));
+    click_on(&mut h, nn::format_id("a5"));
+    assert_eq!((h.app.settings.new_w, h.app.settings.new_h), (420.0, 595.0));
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("new-desk-format.png"));
+    }
+    click_on(&mut h, nn::format_id("exact"));
+    assert!(h.app.size_text.is_some() && h.find("Jede Seite zwischen 25 mm und 5 m").is_none());
+    // Ordner: the folder open is chosen; "+ Neu" makes one inside it.
+    click_on(&mut h, nn::tab_id(Tab::Folder));
+    assert_eq!(h.app.shelf.new_in, "Uni/WS26");
+    click_on(&mut h, nn::folder_id("+"));
+    click_on(&mut h, nn::folder_field_id());
+    h.type_text("Übungen");
+    h.press(Named::Enter);
+    assert_eq!(h.app.shelf.new_in, "Uni/WS26/Übungen");
+    // Extras: pinned at once, a tag.
+    click_on(&mut h, nn::tab_id(Tab::Extras));
+    h.message(Message::Shelf(Msg::NewPin(true)));
+    h.message(Message::Shelf(Msg::NewTagFlip("Mathe".into())));
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("new-desk-extras.png"));
+    }
+    // B: a click on the notebook opens it.
+    click_on(&mut h, nn::book_id());
+    assert!(h.app.shelf.new_open);
+    let page = h.bounds_of(nn::page_id()).expect("the first page");
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("new-open.png"));
+    }
+    // The squares: their handle dragged further, they grow (continuously).
+    let before = h.app.new_spacing;
+    let end = nn::handle_end(page.width, page.height, Background::Grid, before);
+    h.press_at(Point::new(page.x + end.x, page.y + end.y));
+    h.move_to(Point::new(page.x + end.x + 30.0, page.y + end.y));
+    h.move_to(Point::new(page.x + end.x + 61.0, page.y + end.y));
+    h.release();
+    let mm = n0te_core::format::pt_to_mm(h.app.new_spacing);
+    assert!(mm > 4.9 && mm < 5.1, "about 5 mm now: {mm}");
+    // The format's corner dragged near A4: it takes A4.
+    let (corner, k) = nn::format_corner(page.width, page.height, Background::Grid, (420.0, 595.0));
+    h.press_at(Point::new(page.x + corner.x, page.y + corner.y));
+    h.move_to(Point::new(page.x + corner.x - 20.0, page.y + corner.y - 20.0));
+    h.move_to(Point::new(page.x + corner.x - (600.0 - 420.0) * k, page.y + corner.y - (835.0 - 595.0) * k));
+    h.release();
+    assert_eq!((h.app.settings.new_w, h.app.settings.new_h), (595.0, 842.0), "snapped to A4");
+    // Anlegen: everything chosen goes into the notebook.
+    click_on(&mut h, nn::create_id());
+    let made = h.app.entries.iter().find(|e| e.title == "Analysis I").expect("made").id.clone();
+    let nb = Library::open(&root).unwrap().load_notebook(&made).unwrap();
+    assert_eq!((nb.folder(), nb.cover(), nb.pinned(), nb.tags()), ("Uni/WS26/Übungen".to_string(), "stripes:green".to_string(), true, vec!["Mathe".to_string()]));
+    let p = &open(&h).pages.pages[0].placed.spec;
+    assert_eq!((p.background, p.width, p.height), (Background::Grid, 595.0, 842.0));
+    assert!((n0te_core::format::pt_to_mm(p.spacing) - 5.0).abs() < 0.1);
+}
+
 #[test]
 fn ctrl_plus_minus_and_zero_zoom_around_the_middle_and_stay_in_bounds() {
     let (mut h, _root, _nb) = blank_notebook("zoomkeys");
@@ -3221,60 +3310,122 @@ fn a_folder_menu_makes_a_notebook_in_it_and_deletes_it_into_the_trash() {
     assert!(h.app.status.as_deref().is_some_and(|s| s.contains("Papierkorb")), "{:?}", h.app.status);
 }
 
+/// 1.0 (board r2/Ordner): Verschieben, Tags and Cover are smaller menus in the card's menu, no
+/// dialogs. A folder tapped moves it at once, the toast offers "Rückgängig"; "Neuer Ordner" makes
+/// one in the folder shown with it inside; the tags' one field searches and makes tags.
 #[test]
-fn the_move_dialog_takes_a_folder_or_a_new_one_and_the_tags_dialog_toggles_and_adds() {
-    use n0te_desktop::shelf::{self, Action, Dialog, Msg};
-    let (mut h, root, ids) = organised("dialogs");
+fn verschieben_tags_and_cover_are_small_menus_that_act_at_once() {
+    use n0te_desktop::shelf::{self, Action, Msg, Pick, Sub};
+    let (mut h, root, ids) = organised("small-menus");
     let ideen = ids["Ideen"].clone();
     let card = h.bounds_of(shelf::card_id(&ideen)).unwrap();
     h.right_click(card.center());
-    let mv = h.bounds_of(shelf::menu_id(Action::Move)).unwrap();
-    h.click(mv.center());
-    assert!(matches!(&h.app.shelf.dialog, Some(Dialog::Move { to, .. }) if to.is_empty()), "starts where it lies");
-    let ss25 = h.bounds_of(shelf::pick_id("Uni/SS25")).expect("the folder tree");
-    h.click(ss25.center());
-    assert!(matches!(&h.app.shelf.dialog, Some(Dialog::Move { to, .. }) if to == "Uni/SS25"));
-    // "Neuer Ordner" inside the one picked.
-    h.message(Message::Shelf(Msg::NewFolder));
-    assert_eq!(h.find(iced_test::selector::is_focused()), h.bounds_of(shelf::field_id()));
+    let menu = h.bounds_of(shelf::menu_card_id()).unwrap();
+    click_on(&mut h, shelf::menu_id(Action::Move));
+    assert_eq!(h.app.shelf.menu.as_ref().and_then(|m| m.sub), Some(Sub::Move), "in the menu's place");
+    assert!(h.app.shelf.dialog.is_none(), "no window any more");
+    let small = h.bounds_of(shelf::menu_card_id()).unwrap();
+    assert!((small.x - menu.x).abs() < 1.0 && (small.width - n0te_desktop::ui::COMPACT_W).abs() < 0.5, "where the menu was: {small:?} {menu:?}");
+    assert!(h.bounds_of(shelf::pick_id("")).is_some() && h.bounds_of(shelf::move_new_id()).is_some(), "Ohne Ordner … Neuer Ordner");
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("library-move-menu.png"));
+    }
+    // A folder: moved at once, said with "Rückgängig".
+    click_on(&mut h, shelf::pick_id("Uni/SS25"));
+    assert!(h.app.shelf.menu.is_none());
+    assert_eq!(filed(&root, &ideen).1, "Uni/SS25");
+    assert_eq!(h.app.status.as_deref(), Some("„Ideen“ liegt in SS25"));
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("library-moved-toast.png"));
+    }
+    click_on(&mut h, shelf::undo_id());
+    assert_eq!(filed(&root, &ideen).1, "", "back where it was");
+    assert!(h.app.status.is_none() && h.bounds_of(shelf::undo_id()).is_none());
+    // "Neuer Ordner": one in the folder shown, with the notebook in it, its name in the heading.
+    h.message(Message::Shelf(Msg::Pick(Pick::Folder("Uni".into()))));
+    h.message(Message::Shelf(Msg::Act(n0te_desktop::shelf::Target::Notebooks(vec![ideen.clone()]), Action::Move)));
+    click_on(&mut h, shelf::move_new_id());
+    assert_eq!(filed(&root, &ideen).1, "Uni/Neuer Ordner");
+    assert_eq!(h.app.shelf.pick, Pick::Folder("Uni/Neuer Ordner".into()));
     h.type_text("Labor");
     h.press(Named::Enter);
-    assert!(matches!(&h.app.shelf.dialog, Some(Dialog::Move { to, new_folder: None, .. }) if to == "Uni/SS25/Labor"));
-    assert!(h.bounds_of(shelf::pick_id("Uni/SS25/Labor")).is_some(), "listed, picked");
-    h.message(Message::Shelf(Msg::Confirm));
-    assert!(h.app.shelf.dialog.is_none());
-    assert_eq!(filed(&root, &ideen).1, "Uni/SS25/Labor");
-    assert!(h.app.status.as_deref().is_some_and(|s| s.contains("Uni/SS25/Labor")), "{:?}", h.app.status);
-    // A click beside a dialog closes it.
-    h.right_click(card.center());
-    click_on(&mut h, shelf::menu_id(Action::Move));
-    h.click(Point::new(1580.0, 880.0));
-    assert!(h.app.shelf.dialog.is_none());
-    // Tags: the library's tags as switches, a new one typed.
+    assert_eq!(filed(&root, &ideen).1, "Uni/Labor");
+    // Tags: the field searches, a tap switches, Enter makes a new one; the menu stays.
+    h.message(Message::Shelf(Msg::Pick(Pick::All)));
     let physik = ids["Physik"].clone();
     let card = h.bounds_of(shelf::card_id(&physik)).unwrap();
     h.right_click(card.center());
     click_on(&mut h, shelf::menu_id(Action::Tags));
-    assert_eq!(h.find(iced_test::selector::is_focused()), h.bounds_of(shelf::field_id()));
-    let mathe = h.bounds_of(shelf::tag_switch_id("mathe")).expect("Mathe to switch on");
-    h.click(mathe.center());
+    assert_eq!(h.find(iced_test::selector::is_focused()), h.bounds_of(shelf::tag_field_id()), "the field has the focus");
+    click_on(&mut h, shelf::tag_switch_id("mathe"));
     assert_eq!(filed(&root, &physik).2, vec!["Mathe".to_string()]);
-    h.click(mathe.center());
+    click_on(&mut h, shelf::tag_switch_id("mathe"));
     assert!(filed(&root, &physik).2.is_empty(), "off again");
-    click_on(&mut h, shelf::field_id());
+    click_on(&mut h, shelf::tag_field_id());
     h.type_text("Klausur");
+    assert!(h.bounds_of(shelf::tag_switch_id("mathe")).is_none() && h.bounds_of(shelf::tag_new_id()).is_some(), "only what matches, and „Klausur“ neu");
     h.press(Named::Enter);
     assert_eq!(filed(&root, &physik).2, vec!["Klausur".to_string()]);
-    assert!(h.app.shelf.dialog.is_some(), "stays open for more");
+    assert!(h.app.shelf.menu.as_ref().is_some_and(|m| m.query.is_empty()), "stays open for more");
+    h.type_text("mat");
+    assert!(h.bounds_of(shelf::tag_switch_id("mathe")).is_some() && h.bounds_of(shelf::tag_new_id()).is_some(), "Mathe found, „mat“ could be made");
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("library-tags-menu.png"));
+    }
     h.press(Named::Escape);
-    assert!(h.app.shelf.dialog.is_none(), "Esc in the field closes it");
+    assert_eq!(filed(&root, &physik).2, vec!["Klausur".to_string()], "only searched");
+    assert!(h.app.shelf.menu.is_none(), "Esc in the field closes it");
     assert!(h.bounds_of(shelf::tag_id("Klausur")).is_some(), "a new tag in the sidebar");
-    // Cover.
+    // Cover: colours and kinds change it at once, the menu stays.
     h.right_click(card.center());
     click_on(&mut h, shelf::menu_id(Action::Cover));
-    h.message(Message::Shelf(Msg::Cover("purple".into())));
-    assert!(h.app.shelf.dialog.is_none());
-    assert_eq!(Library::open(&root).unwrap().load_notebook(&physik).unwrap().cover(), "purple");
+    click_on(&mut h, shelf::cover_colour_id("purple"));
+    let cover = || Library::open(&root).unwrap().load_notebook(&physik).unwrap().cover();
+    assert_eq!(cover(), "purple");
+    click_on(&mut h, shelf::cover_kind_id("stripes"));
+    assert_eq!(cover(), "stripes:purple");
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("library-cover-menu.png"));
+    }
+    click_on(&mut h, shelf::cover_kind_id("page"));
+    assert_eq!(cover(), "page");
+    assert!(h.app.shelf.menu.as_ref().is_some_and(|m| m.sub == Some(Sub::Cover)));
+    // ‹ back to the menu.
+    h.message(Message::Shelf(Msg::Sub(None)));
+    assert!(h.bounds_of(shelf::menu_id(Action::Rename)).is_some());
+}
+
+/// Several notebooks at once (1.0): the bar's Verschieben and Tags open their small menus above
+/// the bar; tags some of them carry show a dash and a tap gives it to all.
+#[test]
+fn the_select_bar_moves_and_tags_several_from_small_menus_above_it() {
+    use n0te_desktop::shelf::{self, Msg, Sub};
+    let (mut h, root, ids) = organised("select-menus");
+    let (a, p) = (ids["Analysis"].clone(), ids["Physik"].clone());
+    h.message(Message::Shelf(Msg::Select(true)));
+    h.message(Message::Shelf(Msg::Tick(a.clone())));
+    h.message(Message::Shelf(Msg::Tick(p.clone())));
+    let bar = h.bounds_of(shelf::bar_id("tags")).expect("Tags in the bar");
+    h.click(bar.center());
+    assert_eq!(h.app.shelf.menu.as_ref().and_then(|m| m.sub), Some(Sub::Tags));
+    let menu = h.bounds_of(shelf::menu_card_id()).unwrap();
+    assert!(menu.y + menu.height <= bar.y, "above the bar: {menu:?} {bar:?}");
+    assert!(h.find("–").is_some(), "Mathe: one of them has it");
+    click_on(&mut h, shelf::tag_switch_id("mathe"));
+    assert_eq!((filed(&root, &a).2, filed(&root, &p).2), (vec!["Mathe".to_string()], vec!["Mathe".to_string()]), "now both");
+    h.message(Message::Shelf(Msg::CloseMenu));
+    let bar = h.bounds_of(shelf::bar_id("move")).unwrap();
+    h.click(bar.center());
+    assert_eq!(h.app.shelf.menu.as_ref().and_then(|m| m.sub), Some(Sub::Move));
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("library-select-move.png"));
+    }
+    click_on(&mut h, shelf::pick_id("Uni"));
+    assert_eq!((filed(&root, &a).1, filed(&root, &p).1), ("Uni".to_string(), "Uni".to_string()));
+    assert!(h.app.shelf.selected.is_none(), "done selecting after a move");
+    assert_eq!(h.app.status.as_deref(), Some("2 Notizbücher liegen in Uni"));
+    click_on(&mut h, shelf::undo_id());
+    assert_eq!((filed(&root, &a).1, filed(&root, &p).1), ("Uni/WS26".to_string(), "Uni/SS25".to_string()), "each back to its own");
 }
 
 #[test]
@@ -3300,13 +3451,13 @@ fn auswaehlen_ticks_cards_and_the_bar_acts_on_all_of_them() {
     h.message(Message::Shelf(Msg::Act(both.clone(), Action::Pin)));
     assert!(filed(&root, &a).3 && filed(&root, &p).3);
     h.message(Message::Shelf(Msg::Act(both.clone(), Action::Tags)));
-    h.message(Message::Shelf(Msg::ToggleTag("Prüfung".into())));
-    h.message(Message::Shelf(Msg::CloseDialog));
+    let both_ids = vec![a.clone(), p.clone()];
+    h.message(Message::Shelf(Msg::TagFlip(both_ids.clone(), "Prüfung".into())));
+    h.message(Message::Shelf(Msg::CloseMenu));
     assert_eq!(filed(&root, &a).2, vec!["Mathe".to_string(), "Prüfung".to_string()]);
     assert_eq!(filed(&root, &p).2, vec!["Prüfung".to_string()]);
     h.message(Message::Shelf(Msg::Act(both.clone(), Action::Move)));
-    h.message(Message::Shelf(Msg::To("Uni".into())));
-    h.message(Message::Shelf(Msg::Confirm));
+    h.message(Message::Shelf(Msg::MoveTo(both_ids, "Uni".into())));
     assert_eq!((filed(&root, &a).1, filed(&root, &p).1), ("Uni".to_string(), "Uni".to_string()));
     assert!(h.app.shelf.selected.is_none(), "done selecting after a move");
     assert!(h.app.shelf.empty.contains("Uni/SS25"), "the folder they left stays for now");
@@ -3404,9 +3555,7 @@ fn the_start_shows_opened_last_pinned_folders_and_what_lies_in_none() {
     h.press(Named::Enter);
     assert_eq!(h.app.shelf.pick, Pick::Folder("Projekte".into()));
     assert_eq!(h.app.settings.lib_folders, vec!["Projekte".to_string()]);
-    h.message(Message::Shelf(shelf::Msg::Act(shelf::Target::Notebooks(vec![ids["Ideen"].clone()]), shelf::Action::Move)));
-    h.message(Message::Shelf(shelf::Msg::To("Projekte".into())));
-    h.message(Message::Shelf(shelf::Msg::Confirm));
+    h.message(Message::Shelf(shelf::Msg::MoveTo(vec![ids["Ideen"].clone()], "Projekte".into())));
     assert_eq!(filed(&root, &ids["Ideen"]).1, "Projekte");
     assert!(h.app.settings.lib_folders.is_empty(), "a notebook keeps it now");
     // Kept folders come back with the settings.
@@ -3489,6 +3638,85 @@ fn notebooks_dropped_on_angeheftet_ohne_ordner_or_a_tag() {
     // Onto a tag: it is added.
     drag(&mut h, &ids["Analysis"], shelf::tag_id("Privat"), &|_| {});
     assert_eq!(filed(&root, &ids["Analysis"]).2, vec!["Mathe".to_string(), "Privat".to_string()]);
+}
+
+/// 1.0 (boards r3/Ziehen, r4/Ziehen4): the cover lifts and follows, the folder list stays where
+/// it is, the way above the heading ends with the folder shown and grows into big targets while
+/// dragging, tiles take notebooks and open when held over, a hint says what letting go does, and
+/// a toast with "Rückgängig" follows.
+#[test]
+fn dragging_lifts_the_cover_onto_tiles_and_the_path_and_the_list_stays_put() {
+    use n0te_desktop::shelf::{self, Drop, Msg, Pick};
+    let (mut h, root, ids) = organised("drag-path");
+    let analysis = ids["Analysis"].clone();
+    h.message(Message::Shelf(Msg::Pick(Pick::Folder("Uni/WS26".into()))));
+    // The way ends with the folder shown (not a link).
+    let small = h.bounds_of(shelf::crumb_id("Uni/WS26")).expect("WS26 at the way's end");
+    assert!(small.height < 24.0, "small without a drag: {small:?}");
+    let uni_row = h.bounds_of(shelf::folder_id("Uni")).unwrap();
+    let card = h.bounds_of(shelf::card_id(&analysis)).unwrap();
+    h.press_at(card.center());
+    h.move_to(Point::new(card.center_x() - 30.0, card.center_y()));
+    assert!(h.app.shelf.drag.is_some());
+    assert!(h.bounds_of(shelf::lifted_id()).is_some(), "the cover follows");
+    assert_eq!(h.bounds_of(shelf::folder_id("Uni")).map(|b| b.y), Some(uni_row.y), "the folder list doesn't slip");
+    let top = h.bounds_of(shelf::side_id("top")).expect("Ohne Ordner while dragging");
+    let last_tag = h.bounds_of(shelf::tag_id("Privat")).unwrap();
+    assert!(top.y > last_tag.y, "at the sidebar's foot: {top:?} {last_tag:?}");
+    let uni = h.bounds_of(shelf::crumb_id("Uni")).expect("Uni on the way");
+    assert!(uni.height >= 36.0, "a big target while dragging: {uni:?}");
+    h.move_to(uni.center());
+    assert_eq!(h.app.shelf.drag.as_ref().and_then(|d| d.over.clone()), Some(Drop::Crumb("Uni".into())));
+    assert!(h.find("Loslassen: „Analysis“ kommt in „Uni“").is_some(), "the hint");
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("library-drag-path.png"));
+    }
+    h.release();
+    assert!(h.app.shelf.drag.is_none() && h.bounds_of(shelf::lifted_id()).is_none());
+    assert_eq!(filed(&root, &analysis).1, "Uni");
+    assert_eq!(h.app.status.as_deref(), Some("„Analysis“ liegt in Uni"));
+    assert!(h.bounds_of(shelf::undo_id()).is_some(), "with Rückgängig");
+    // Onto a tile; held there a moment it opens, the drag goes on inside.
+    h.message(Message::Shelf(Msg::Pick(Pick::Folder("Uni".into()))));
+    let card = h.bounds_of(shelf::card_id(&analysis)).expect("in Uni now");
+    h.press_at(card.center());
+    h.move_to(Point::new(card.center_x() + 20.0, card.center_y() - 20.0));
+    let tile = h.bounds_of(shelf::tile_id("Uni/SS25")).unwrap();
+    // (How it looks over the tile; the harness runs the moment's wait at once.)
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.app.shelf.drag.as_mut().unwrap().over = Some(Drop::Tile("Uni/SS25".into()));
+        h.app.shelf.drag.as_mut().unwrap().at = tile.center();
+        h.screenshot(std::path::Path::new(&dir).join("library-drag-tile.png"));
+        h.app.shelf.drag.as_mut().unwrap().over = None;
+    }
+    h.move_to(tile.center());
+    assert_eq!(h.app.shelf.pick, Pick::Folder("Uni/SS25".into()), "held over the tile, it opened under the pointer");
+    assert!(h.app.shelf.spring.is_none());
+    assert!(h.app.shelf.drag.is_some(), "still dragging");
+    let start = h.bounds_of(shelf::crumb_id("")).expect("Start on the way");
+    h.move_to(start.center());
+    assert!(h.find("Loslassen: „Analysis“ kommt in keinen Ordner").is_some());
+    h.release();
+    assert_eq!(filed(&root, &analysis).1, "", "„Start“: in no folder");
+    // Several ticked go together, and come back together.
+    h.message(Message::Shelf(Msg::Pick(Pick::All)));
+    h.message(Message::Shelf(Msg::Select(true)));
+    h.message(Message::Shelf(Msg::Tick(analysis.clone())));
+    h.message(Message::Shelf(Msg::Tick(ids["Ideen"].clone())));
+    let card = h.bounds_of(shelf::card_id(&analysis)).unwrap();
+    h.press_at(card.center());
+    h.move_to(Point::new(card.center_x() + 30.0, card.center_y()));
+    assert_eq!(h.app.shelf.drag.as_ref().map(|d| d.ids.len()), Some(2));
+    let ws = h.bounds_of(shelf::folder_id("Uni/WS26")).unwrap();
+    h.move_to(ws.center());
+    assert!(h.find("Loslassen: 2 Notizbücher kommen in „WS26“").is_some());
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("library-drag-several.png"));
+    }
+    h.release();
+    assert_eq!((filed(&root, &analysis).1, filed(&root, &ids["Ideen"]).1), ("Uni/WS26".to_string(), "Uni/WS26".to_string()));
+    click_on(&mut h, shelf::undo_id());
+    assert_eq!((filed(&root, &analysis).1, filed(&root, &ids["Ideen"]).1), (String::new(), String::new()));
 }
 
 /// The demo notebook open, with its library root.

@@ -1563,6 +1563,8 @@ impl App {
                 };
                 self.shelf.new_in_name = None;
                 self.shelf.new_default = false;
+                // 1.0: on the desk first (new_notebook.rs), with the cover kept for new ones.
+                self.shelf.start_new(&self.settings.new_cover);
                 return iced::widget::operation::focus(library::create_id());
             }
             Message::NewPaper(b) => {
@@ -1589,7 +1591,15 @@ impl App {
                 let title = self.creating.take().unwrap_or_default();
                 let title = if title.trim().is_empty() { tr("Neues Notizbuch").to_string() } else { title.trim().to_string() };
                 let folder = self.shelf.new_in.clone();
+                let (cover, pinned, tags) = (self.shelf.new_cover.clone(), self.shelf.new_pinned, self.shelf.new_tags.clone());
                 let made = self.lib.create_notebook(&title).and_then(|nb| {
+                    nb.set_cover(&cover)?;
+                    if pinned {
+                        nb.set_pinned(true)?;
+                    }
+                    if !tags.is_empty() {
+                        nb.set_tags(&tags)?;
+                    }
                     let (w, h) = (self.settings.new_w, self.settings.new_h);
                     nb.add_sheet(None, 0, &SheetSpec { width: w, height: h, background: self.new_paper, spacing: self.new_spacing, pdf: None, gaps: Vec::new(), turns: 0, web: None })?;
                     if !folder.is_empty() {
@@ -1601,6 +1611,7 @@ impl App {
                 // "Als Standard für neue Notizbücher merken": the paper and its spacing.
                 if self.shelf.new_default {
                     self.settings.keep_paper(self.new_paper, self.new_spacing);
+                    self.settings.new_cover = cover.clone();
                     if self.persist_settings {
                         self.settings.save();
                     }
@@ -2010,7 +2021,7 @@ impl App {
                 }
                 // The toast goes by itself (Android's flash): longer with "Öffnen" or "Rückgängig".
                 if let (Some(said), Some(at)) = (&self.status, self.status_at) {
-                    let action = self.last_export.is_some() || self.undo_delete.is_some() || self.tablet.snipped.is_some();
+                    let action = self.last_export.is_some() || self.undo_delete.is_some() || self.tablet.snipped.is_some() || library::shelf_undo(self);
                     if at.elapsed().as_millis() as u64 >= flash_ms(said, action) {
                         self.status = None;
                         self.status_at = None;

@@ -269,6 +269,9 @@ mod tests {
         // Shown through `tr(name)` rather than a literal, so the scan above can't see them.
         let mut texts: Vec<&str> = Vec::new();
         texts.extend(n0te_core::format::FORMATS.iter().map(|f| f.name));
+        texts.extend(n0te_core::cover::COLOURS.iter().map(|c| c.name));
+        texts.extend(n0te_core::cover::Kind::ALL.iter().filter(|k| **k != n0te_core::cover::Kind::Dots).map(|k| k.name()));
+        texts.extend(n0te_core::paper::PRESETS.iter().map(|p| p.name));
         texts.extend(n0te_core::pens::PALETTE_NAMES);
         texts.extend(n0te_core::pens::MARKER_PALETTE_NAMES);
         texts.extend(crate::plots::QUICK.iter().map(|q| q.2));
