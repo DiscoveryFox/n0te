@@ -66,6 +66,7 @@ object SettingsModel {
         "web_mark_keep" to { Settings.webMarkKeep }, "video_ink_time" to { Settings.videoInkTime }, "video_pause_writing" to { Settings.videoPauseWriting },
         "web_sync_marks" to { Settings.webSyncMarks }, "web_sync_history" to { Settings.webSyncHistory }, "web_lookup" to { Settings.webLookup },
         "update_pre" to { Updater.prerelease }, "left_handed" to { Settings.leftHanded },
+        "sounds_on" to { Settings.soundsOn }, "folder_designs" to { Settings.folderDesigns }, "day_night" to { Settings.dayNight },
     )
 
     /** The pref key a setting is kept under (the paper's spacing has one per kind of paper). */
@@ -111,6 +112,8 @@ object SettingsModel {
             "pen_id" -> PenNow.name()
             "web_translate_to" -> Settings.webTranslateTo
             "web_say_speed" -> num(Settings.webSaySpeed)
+            "night_design" -> Settings.nightDesign
+            "night_when" -> Settings.nightWhen
             else -> null
         }
     }
@@ -138,6 +141,8 @@ object SettingsModel {
                 "web_sources" -> uniffi.n0te_ffi.webSourcesShown(on)
                 "web_block_ads", "web_block_cookies" -> WebBlock.configure(ctx)
                 "plain_first" -> { Ui.plainFirst = on; return true }
+                "sounds_on" -> Sounds.play("toggle")
+                "folder_designs", "day_night" -> return Looks.follow(null, ctx)
             }
             return false
         }
@@ -152,7 +157,8 @@ object SettingsModel {
             "pen_id" -> PenNow.rename(raw)
             "bars_scope" -> Together.setTopic("bars", raw == "all")
             // An undone design change (Zuletzt geändert): the design again, drawn anew.
-            "theme" -> { Settings.set("theme", raw); Ui.theme = Themes.byId(raw); return true }
+            "theme" -> { Settings.set("theme", raw); Ui.theme = Themes.byId(raw); Looks.follow(null, ctx); return true }
+            "night_design", "night_when" -> { Settings.set(key, raw); return Looks.follow(null, ctx) }
             else -> Settings.set(key, raw)
         }
         if (key.startsWith("pencil_")) Pencil.refresh()
@@ -165,6 +171,7 @@ object SettingsModel {
         when (key) {
             "plain_first" -> Ui.plainFirst = Settings.plainFirst
             "share_view" -> SyncHub.setShareView(Settings.shareView)
+            "folder_designs", "day_night", "night_design", "night_when" -> Looks.follow(null, ctx)
             "bars_scope" -> Together.setTopic("bars", false)
             "web_block_ads", "web_block_cookies" -> WebBlock.configure(ctx)
             "web_sources" -> uniffi.n0te_ffi.webSourcesShown(Settings.webSources)
@@ -178,6 +185,7 @@ object SettingsModel {
 
     /** The choices of a selection (the index's, or the ones this app has: search engines). */
     fun choices(e: FfiSettingsEntry): List<Pair<String, String>> = when (e.key) {
+        "night_design" -> Themes.all.map { it.id to it.name }
         "web_engine" -> runCatching { uniffi.n0te_ffi.browserEngines().map { it.key to it.name } }.getOrDefault(emptyList())
         else -> e.choices.map { it.value to it.name }
     }

@@ -80,6 +80,10 @@ pub struct FfiLook {
     pub pen: String,
     /// Choices in the settings: "fields" (a field with ⌄) or "text" (the value with ›).
     pub choices: String,
+    /// The library greets by the time of day instead of its title.
+    pub greeting: bool,
+    /// How see-through cards, menus and panels are over the backdrop (0 … 0.6).
+    pub glass: f32,
 }
 
 impl From<&n0te_core::look::Look> for FfiLook {
@@ -122,6 +126,8 @@ impl From<&n0te_core::look::Look> for FfiLook {
             bar_labels: match l.bar.labels { BarLabels::Icons => "icons", BarLabels::Words => "words", BarLabels::Both => "both" }.into(),
             pen: match l.pen { PenPicture::Dots => "dots", PenPicture::Plain => "plain", PenPicture::Pencil => "pencil", PenPicture::Pixel => "pixel", PenPicture::Brush => "brush" }.into(),
             choices: match l.choices { Choices::Fields => "fields", Choices::Text => "text" }.into(),
+            greeting: l.greeting,
+            glass: l.glass,
         }
     }
 }
@@ -227,10 +233,16 @@ pub fn design_builtins() -> Vec<FfiDesign> {
     design::builtins().iter().map(FfiDesign::from).collect()
 }
 
-/// How many of [`design_builtins`] are the classics (the rest are the special ones).
+/// How many of [`design_builtins`] are the classics (the rest are the worlds, then the special ones).
 #[uniffi::export]
 pub fn design_classics() -> u32 {
     design::CLASSICS as u32
+}
+
+/// How many of [`design_builtins`] after the classics are the worlds ("Welten").
+#[uniffi::export]
+pub fn design_worlds() -> u32 {
+    design::WORLDS as u32
 }
 
 /// The designs imported into `dir`, by name.

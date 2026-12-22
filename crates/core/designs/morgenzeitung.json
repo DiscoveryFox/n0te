@@ -1,0 +1,40 @@
+{
+  "n0te_style": 1,
+  "id": "morgenzeitung",
+  "name": "Morgenzeitung",
+  "name_en": "Morning paper",
+  "description": "Fraktur-Titel, Doppelrahmen, Wörter statt Symbole",
+  "description_en": "Blackletter titles, double frames, words instead of icons",
+  "author": "n0te",
+  "dark": false,
+  "colors": {
+    "background": "#f3eee2",
+    "surface": "#f6f2e8",
+    "surface_2": "#e9e2d1",
+    "border": "#1a1815",
+    "text": "#1a1815",
+    "muted": "#6d675c",
+    "accent": "#1a1815",
+    "on_accent": "#f3eee2",
+    "paper": "#ffffff"
+  },
+  "corners": { "buttons": 0, "cards": 0, "panels": 0 },
+  "labels": "serif",
+  "headings": "serif",
+  "fill": "outline",
+  "shadows": false,
+  "preview": { "background": "#f3eee2", "accent": "#1a1815", "mark": "Nº", "pattern": "lines" },
+  "look": {
+    "shape": { "corners": "square", "border": 1, "lines": "double", "shadow": "none" },
+    "fonts": { "body": "display", "heading": "fraktur", "label": "display", "heading_case": "keep", "label_case": "keep", "scale": 1 },
+    "words": { "library": "Die Bibliothek", "rename": "Neuer Titel", "pin": "Auf Seite eins", "delete": "Ins Altpapier", "new_notebook": "Neue Ausgabe", "saved": "Extrablatt: gemerkt", "new_page": "Suche neue Seite", "bookmark": "Merke mir dies", "rotate": "Drehe gern", "pen": "Feder", "eraser": "Radieren" },
+    "words_en": { "library": "The Library", "rename": "New headline", "pin": "Front page", "delete": "To the recycling", "new_notebook": "New edition", "saved": "Extra: saved", "new_page": "Wanted: new page", "bookmark": "Note this", "rotate": "Turn, please", "pen": "Quill", "eraser": "Erase" },
+    "icons": { "stroke": 1.6, "style": "line" },
+    "backdrop": { "kind": "paper", "colors": ["#b9ae98"], "step": 18 },
+    "motion": "calm",
+    "sounds": "paper",
+    "bar": { "form": "paper", "labels": "words" },
+    "pen": "plain",
+    "choices": "text"
+  }
+}

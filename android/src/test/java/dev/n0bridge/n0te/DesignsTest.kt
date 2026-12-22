@@ -80,4 +80,28 @@ class DesignsTest {
         assertEquals(100, Decorations.count(100f, 1200f, 800f))
         assertEquals(12, Decorations.count(100f, 10f, 10f))
     }
+
+    @Test
+    fun theWorldsArriveWithTheirWordsAndTitles() {
+        val all = uniffi.n0te_ffi.designBuiltins().map(Themes::fromCore)
+        assertEquals(7, uniffi.n0te_ffi.designWorlds().toInt())
+        val sketch = all.first { it.id == "skizzenbuch" }
+        assertEquals("Umtaufen", sketch.look.word("rename", false))
+        assertNull(sketch.plainLook.word("rename", false))
+        assertEquals("Meine Hefte", sketch.look.title(3, 9))
+        assertEquals("LEVEL 26", all.first { it.id == "arcade" }.look.title(26, 9))
+        val glass = all.first { it.id == "glas" }
+        assertEquals("Guten Morgen", glass.look.title(26, 8))
+        assertEquals("Bibliothek", glass.plainLook.title(26, 8))
+        assertTrue(glass.look.glass > 0f && glass.plainLook.glass == 0f)
+    }
+
+    @Test
+    fun styledIconsAreSeededAsTheCoreSeedsThem() {
+        val seed = uniffi.n0te_ffi.lookSeed("PEN")
+        assertEquals(IconArt.wobble(seed, 3), IconArt.wobble(seed, 3))
+        assertTrue((0 until 50).all { IconArt.wobble(seed, it) in -1f..1f })
+        assertEquals(1.7f, IconArt.units(2f), 1e-4f)
+        assertEquals(1.5f, IconArt.snap(1.2f), 1e-4f)
+    }
 }

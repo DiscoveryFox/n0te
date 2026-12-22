@@ -1,0 +1,40 @@
+{
+  "n0te_style": 1,
+  "id": "glas",
+  "name": "Glas",
+  "name_en": "Glass",
+  "description": "Eigenes Bild oder Verlauf hinter durchscheinenden Flächen",
+  "description_en": "Your own picture or a gradient behind see-through surfaces",
+  "author": "n0te",
+  "dark": true,
+  "colors": {
+    "background": "#2b2350",
+    "surface": "#3b3270",
+    "surface_2": "#4a4185",
+    "border": "#6c64a0",
+    "text": "#ffffff",
+    "muted": "#ece9ff",
+    "accent": "#ff9a76",
+    "on_accent": "#2b2350",
+    "paper": "#ffffff"
+  },
+  "corners": { "buttons": 16, "cards": 20, "panels": 22 },
+  "labels": "sans",
+  "headings": "sans",
+  "fill": "outline",
+  "shadows": true,
+  "preview": { "background": "#2b2350", "accent": "#ff9a76", "mark": "◐", "pattern": "waves" },
+  "look": {
+    "shape": { "corners": "round", "border": 1, "lines": "solid", "shadow": "soft" },
+    "fonts": { "body": "grotesk", "heading": "grotesk", "label": "grotesk", "heading_case": "keep", "label_case": "keep", "scale": 1 },
+    "icons": { "stroke": 1.8, "style": "line" },
+    "backdrop": { "kind": "picture", "colors": ["#ff9a76", "#6f7bf7", "#15b8a6"], "step": 24 },
+    "motion": "normal",
+    "sounds": "soft",
+    "bar": { "form": "pill", "labels": "icons" },
+    "pen": "plain",
+    "choices": "fields",
+    "greeting": true,
+    "glass": 0.4
+  }
+}

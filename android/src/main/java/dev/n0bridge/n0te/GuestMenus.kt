@@ -222,8 +222,8 @@ fun InviteMenuBody(host: GuestHost, back: (() -> Unit)?, links: Int = 0, toLinks
     MenuSub(Glyph.SHIELD, "Sicherheit", GuestWords.safety(d.approve, d.single && !d.person, d.pin)) { sub = "safety" }
     MenuLine()
     MenuIconRow(listOf(
-        MenuIcon(Glyph.SHARE, "Teilen", enabled = !busy) { made { link -> host.closeMenu(); host.shareText(GuestWords.shareText(host.notebookTitle, link)) } },
-        MenuIcon(Glyph.COPY, "Kopieren", enabled = !busy) { made { link -> host.copyText(link); host.flash("Link kopiert") } },
+        MenuIcon(Glyph.SHARE, Ui.word("share", "Teilen"), enabled = !busy) { made { link -> host.closeMenu(); host.shareText(GuestWords.shareText(host.notebookTitle, link)) } },
+        MenuIcon(Glyph.COPY, Ui.word("copy", "Kopieren"), enabled = !busy) { made { link -> host.copyText(link); host.flash("Link kopiert") } },
         MenuIcon(Glyph.QR, "QR-Code", enabled = !busy) { made { sub = "qr" } },
     ))
     if (links > 0 && toLinks != null) {
@@ -301,8 +301,8 @@ fun LinkMenuBody(inv: FfiInvite, host: GuestHost, title: String, back: () -> Uni
     }
     MenuBack("Link · " + if (write) "mitschreiben" else "nur lesen", back)
     MenuIconRow(listOf(
-        MenuIcon(Glyph.SHARE, "Teilen") { host.closeMenu(); host.shareText(GuestWords.shareText(title, inv.link)) },
-        MenuIcon(Glyph.COPY, "Kopieren") { host.copyText(inv.link); host.flash("Link kopiert") },
+        MenuIcon(Glyph.SHARE, Ui.word("share", "Teilen")) { host.closeMenu(); host.shareText(GuestWords.shareText(title, inv.link)) },
+        MenuIcon(Glyph.COPY, Ui.word("copy", "Kopieren")) { host.copyText(inv.link); host.flash("Link kopiert") },
         MenuIcon(Glyph.QR, "QR-Code") { sub = "qr" },
         MenuIcon(Glyph.TRASH, if (sure) "Wirklich?" else "Widerrufen", selected = sure, danger = true) {
             if (!sure) sure = true else { act("Widerrufen fehlgeschlagen") { it.revoke(inv.id) }; host.flash("Widerrufen: wer drin war, ist getrennt"); back() }

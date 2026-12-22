@@ -1,0 +1,41 @@
+{
+  "n0te_style": 1,
+  "id": "aquarell",
+  "name": "Aquarell",
+  "name_en": "Watercolour",
+  "description": "Farbkleckse, weiche Formen und eine feine alte Schrift",
+  "description_en": "Blots of paint, soft shapes and a fine old face",
+  "author": "n0te",
+  "dark": false,
+  "colors": {
+    "background": "#fdfbf6",
+    "surface": "#ffffff",
+    "surface_2": "#e6f1f5",
+    "border": "#c9dbe4",
+    "text": "#27415a",
+    "muted": "#6d8399",
+    "accent": "#dd6f5f",
+    "on_accent": "#ffffff",
+    "paper": "#ffffff"
+  },
+  "corners": { "buttons": 26, "cards": 24, "panels": 30 },
+  "labels": "serif",
+  "headings": "serif",
+  "fill": "tonal",
+  "shadows": true,
+  "preview": { "background": "#fdfbf6", "accent": "#4f93b0", "mark": "✿", "pattern": "dots" },
+  "look": {
+    "shape": { "corners": "hand", "border": 0, "lines": "solid", "shadow": "soft" },
+    "fonts": { "body": "elegant", "heading": "elegant", "label": "elegant", "heading_case": "keep", "label_case": "keep", "scale": 1.05 },
+    "words": { "delete": "Auswaschen", "new_notebook": "Neues Heft" },
+    "words_en": { "delete": "Wash out", "new_notebook": "New book" },
+    "icons": { "stroke": 1.8, "style": "hand" },
+    "backdrop": { "kind": "blots", "colors": ["#78bedc", "#f5aa96", "#b4cd82"], "step": 24 },
+    "motion": "calm",
+    "sounds": "soft",
+    "bar": { "form": "blots", "labels": "icons" },
+    "pen": "brush",
+    "choices": "fields",
+    "glass": 0.25
+  }
+}
