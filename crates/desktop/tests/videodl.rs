@@ -395,3 +395,22 @@ fn tools_come_checked_and_a_wrong_checksum_is_refused() {
     assert!(tools::install_ffmpeg(&dir, &src, &|_, _, _| {}, &never).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The app in a test saves its settings (this one wrote them into the person's own file once),
+/// but never outside the tests' folder; the same for everything else n0te keeps.
+#[test]
+fn a_test_never_touches_the_persons_own_n0te() {
+    env();
+    let lib = std::env::temp_dir().join(format!("n0te-videodl-apart-{}", std::process::id()));
+    let mut h = Harness::new(App::new(&lib), "tiny-skia", Size::new(1000.0, 700.0), 1.0).expect("tiny-skia renderer");
+    h.message(Message::VideoDl(Msg::Quality(ytdlp::Quality::P720)));
+    let own = std::env::temp_dir().join(format!("n0te-tests-{}", std::process::id()));
+    let file = n0te_desktop::settings::path();
+    assert!(file.starts_with(&own), "{}", file.display());
+    assert!(file.is_file(), "saved there");
+    use n0te_platform::paths;
+    for p in [paths::config_dir(), paths::cache_dir(), paths::runtime_dir(), paths::models_dir(), paths::downloads().unwrap(), paths::documents().unwrap(), paths::desktop().unwrap()] {
+        assert!(p.starts_with(std::env::temp_dir()), "{}", p.display());
+    }
+    assert!(paths::library_root().starts_with(std::env::temp_dir()));
+}

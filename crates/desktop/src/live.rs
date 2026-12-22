@@ -20,6 +20,8 @@ use crate::i18n::{tr, trf};
 
 /// A connection to the service (fails at once when it isn't running).
 fn connect() -> std::io::Result<Stream> {
+    #[cfg(test)]
+    crate::settings::keep_apart();
     Stream::connect(&Endpoint::service())
 }
 
