@@ -597,7 +597,10 @@ fn floods_of_scrolling_and_of_moves_with_clicks_leave_the_page_answering() {
             }
         }
         v.input(WebInput::Text("ok".into()));
-        assert!(v.wait_until(WAIT, |s| s.title.starts_with("v=ok;")), "wheel {wheel}: the page still answers: {:?}", v.title());
+        // (With the clicks the "o" may be gone: hundreds at one spot select the field's text as a
+        // double click does, and WebKit may handle the last one between the two letters.)
+        let came = |t: &str| t.starts_with("v=ok;") || (!wheel && t.starts_with("v=k;"));
+        assert!(v.wait_until(WAIT, |s| came(&s.title)), "wheel {wheel}: the page still answers: {:?}", v.title());
     }
 }
 
