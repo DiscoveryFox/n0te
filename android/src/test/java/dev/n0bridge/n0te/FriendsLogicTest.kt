@@ -27,6 +27,18 @@ class FriendsLogicTest {
         note: Boolean = false, done: Boolean = false, deleted: Boolean = false, edited: Boolean = false, late: Boolean = false, chat: String = "cLea") =
         testMessage(id, chat, if (mine) "me" else "p$name", if (mine) "Du" else name, mine, at, parts, note, done, deleted, edited, late, stage)
 
+    @Test fun a_release_without_friends_shows_nothing() {
+        val o = testOverview(groups = listOf(testGroup("g", "Lerngruppe")))
+        assertTrue(FriendsLogic.any(o, true)); assertFalse(FriendsLogic.any(o, false))
+        // (FriendsWake counts nobody to wait for: no job, no line.)
+        assertEquals(FriendsWake.Plan.Nothing, FriendsWake.plan(0, true))
+    }
+
+    @Test fun a_friends_program_is_only_saved() {
+        listOf("Spiel.apk", "x/Spiel.APK", "Spiel.apk.", "bild.png.exe", "lies.txt\n.apk").forEach { assertTrue(it, FriendsLogic.program(it)) }
+        listOf("tafel.png", "Skript.pdf", "apk", "", "jar.txt").forEach { assertFalse(it, FriendsLogic.program(it)) }
+    }
+
     @Test fun timesInTheList() {
         assertEquals("", FriendsLogic.rowTime(0, now, tz))
         assertEquals("18:00", FriendsLogic.rowTime(now, now, tz))

@@ -6042,7 +6042,7 @@ class NotebookActivity : ComponentActivity() {
                     BarTimer.runs -> toggle("timer")
                     else -> startTimer(b.arg.toIntOrNull() ?: 25)
                 }
-                "friends" -> side.toggle()
+                "friends" -> if (Friends.shipped) side.toggle()
                 "design" -> startActivity(Intent(this@NotebookActivity, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_SECTION, "design").also { settingsOpen = true })
                 "fach" -> menu = if (menu == "fach:${b.id}") null else "fach:${b.id}"
                 "flow" -> runSteps(b.steps, key)

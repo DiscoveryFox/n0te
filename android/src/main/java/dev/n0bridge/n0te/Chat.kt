@@ -359,11 +359,11 @@ private fun FileCard(m: FriendMessage, p: FriendPart.File, host: FriendsHost) {
     val pic = if (here && x.what == "picture") rememberPicture(null, x.path, 700) else null
     ThingCard({ if (pic != null) Image(pic, null, Modifier.widthIn(max = 200.dp).heightIn(max = 150.dp).clip(Rows.shape(8f)), contentScale = ContentScale.Fit) else GlyphIcon(when (x.what) { "pdf" -> Glyph.PDF; "notebook" -> Glyph.BOOK; "sheets" -> Glyph.PAGE; "picture" -> Glyph.PICTURE; else -> Glyph.PAGE }, Ui.Chalk, 28.dp) },
         FriendsLogic.safeName(x.name), FriendsLogic.fileFacts(x) + if (here || m.mine) "" else " · ${w.title}",
-        onClick = when { FriendsLogic.fetchable(x.state) -> ({ Friends.call({ it.friendsFetch(m.chat, m.id, x.hash) }) }); here && !FriendsLogic.intoLibrary(x.what) -> ({ host.openFile(x) }); else -> null }) {
+        onClick = when { FriendsLogic.fetchable(x.state) -> ({ Friends.call({ it.friendsFetch(m.chat, m.id, x.hash) }) }); here && !FriendsLogic.intoLibrary(x.what) && (m.mine || !FriendsLogic.program(x.name)) -> ({ host.openFile(x) }); else -> null }) {
         FriendsLogic.progress(x)?.let { k -> Box(Modifier.width(200.dp).height(4.dp).clip(CircleShape).background(Ui.Border)) { Box(Modifier.width((200 * k).dp).height(4.dp).background(Ui.Red)) } }
         if (here) Buttons {
             if (FriendsLogic.intoLibrary(x.what) && !m.mine) Btn("In die Bibliothek", BtnKind.PRIMARY) { host.intoLibrary(x) }
-            if (x.what != "notebook" && x.what != "sheets") Btn("Öffnen") { host.openFile(x) }
+            if (x.what != "notebook" && x.what != "sheets" && (m.mine || !FriendsLogic.program(x.name))) Btn("Öffnen") { host.openFile(x) }
             if (!m.mine) Btn("Sichern") { host.saveFile(x) }
         }
     }

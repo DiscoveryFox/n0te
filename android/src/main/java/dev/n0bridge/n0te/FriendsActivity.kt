@@ -132,6 +132,7 @@ class FriendsActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         themeId = Ui.theme.id
         Themes.applyWindow(this)
+        if (!Friends.shipped) return finish()
         host = AndroidFriendsHost(this)
         nav = FriendsNav(start(intent)) { finish() }
         Friends.refresh()

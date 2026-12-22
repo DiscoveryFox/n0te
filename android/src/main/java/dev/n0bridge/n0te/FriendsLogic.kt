@@ -221,7 +221,7 @@ object FriendsLogic {
     fun latest(o: FriendsOverview?): String? = targets(o).firstOrNull()?.chat
 
     /** There is a friend or a group (else the entries in the notebook stay hidden). */
-    fun any(o: FriendsOverview?) = o != null && o.ready && (o.friends.isNotEmpty() || o.groups.any { it.invited.isEmpty() })
+    fun any(o: FriendsOverview?, shipped: Boolean = true) = shipped && o != null && o.ready && (o.friends.isNotEmpty() || o.groups.any { it.invited.isEmpty() })
 
     /** What "Beim nächsten Treffen" needs. */
     const val LATE_NEEDS = "Dafür müssen sich eure Geräte direkt verbinden können."
@@ -325,6 +325,11 @@ object FriendsLogic {
     /** What goes into the library with one tap. */
     fun intoLibrary(what: String) = what == "pdf" || what == "sheets" || what == "notebook"
 
+    private val PROGRAMS = setOf("apk", "apks", "apkm", "xapk", "aab", "dex", "jar", "sh", "exe", "msi", "bat", "cmd", "ps1", "com", "scr", "vbs", "js", "appimage", "deb", "rpm", "run", "dmg", "pkg", "desktop", "lnk")
+
+    /** A program: from a friend it can be saved, but isn't opened (and so installed) with one tap. */
+    fun program(name: String) = safeName(name).trimEnd('.', ' ').substringAfterLast('.', "").lowercase() in PROGRAMS
+
     /** What a picked file is, by name and type. */
     fun kindOf(name: String, mime: String?): String = when {
         name.endsWith(".n0te", true) -> "notebook"
@@ -407,7 +412,7 @@ object FriendsLogic {
         return (x ?: (w - NOTE_W - 14f)).coerceIn(0f, maxOf(0f, w - NOTE_W)) to (y ?: (14f + (k * (NOTE_H + 12f)) % free)).coerceIn(0f, maxOf(0f, h - NOTE_H))
     }
 
-    /** Where a page's notes lie ([ats]: their spots, the oldest first): none hides another, a later one at the same spot hangs a line lower. */
+    /** Where a page's notes lie ([ats]: their spots, the oldest first): none hides another, a later one at the same spot hangs below the first lines and the name. */
     fun notePlaces(ats: List<List<Float>>, w: Float, h: Float): List<Pair<Float, Float>> {
         val out = ArrayList<Pair<Float, Float>>()
         ats.forEachIndexed { k, at ->
@@ -416,7 +421,7 @@ object FriendsLogic {
             var n = 0
             while (n < 60 && out.any { kotlin.math.abs(it.first - p.first) < 24f && kotlin.math.abs(it.second - p.second) < 30f }) {
                 n++
-                val y = p.second + 32f
+                val y = p.second + 58f
                 // At the foot of the page the next pile begins, a bit to the left.
                 p = if (h > 0f && y > h - NOTE_H) (if (p.first >= 44f) p.first - 44f else maxOf(0f, w - NOTE_W)) to maxOf(0f, first.second - 32f * (n % 7)) else p.first to y
             }

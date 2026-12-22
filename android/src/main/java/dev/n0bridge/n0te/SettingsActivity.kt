@@ -676,7 +676,7 @@ class SettingsActivity : ComponentActivity() {
             is Updater.State.Checking -> Lamp(Glyph.DOWN, "n0te $version", "Sucht …", 0, "about")
             else -> Lamp(Glyph.DOWN, "n0te $version", "Nicht geprüft", 0, "about")
         }
-        return listOf(devices, backup, friends, update)
+        return listOfNotNull(devices, backup, friends.takeIf { Friends.shipped }, update)
     }
 
     @Composable

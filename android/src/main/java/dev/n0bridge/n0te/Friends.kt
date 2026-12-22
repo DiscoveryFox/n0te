@@ -24,8 +24,10 @@ object Friends {
     var over by mutableStateOf<FriendsOverview?>(null)
         private set
     val ready get() = over?.ready == true
+    /** Whether this n0te has friends at all (the core's switch for releases without them). Off: no entry, no link, nothing in the background; what lies on the disk stays. */
+    val shipped: Boolean by lazy { uniffi.n0te_ffi.friendsEnabled() }
     /** There is a friend or a group: the entries in the notebook show. */
-    val any get() = FriendsLogic.any(over)
+    val any get() = FriendsLogic.any(over, shipped)
     val unread get() = if (ready) over?.unread?.toInt() ?: 0 else 0
 
     /** Counted up when notes or questions on pages may have changed. */
@@ -90,7 +92,7 @@ object Friends {
 
     /** Asks the overview again: at most four times a second, never two at once. */
     fun refresh() {
-        if (SyncHub.engine == null) return
+        if (SyncHub.engine == null || !shipped) return
         if (asking) { again = true; return }
         asking = true
         val wait = (lastAsk + 250 - System.nanoTime() / 1_000_000).coerceIn(0, 250)
@@ -113,6 +115,7 @@ object Friends {
 
     /** From the engine (main thread, [SyncHub.onEvent]). */
     fun onNews(n: FriendsNews) {
+        if (!shipped) return
         when (n) {
             is FriendsNews.Changed -> { refresh(); pageTick++ }
             is FriendsNews.Chat -> { refresh(); pageTick++; talks[n.chat]?.reload() }
