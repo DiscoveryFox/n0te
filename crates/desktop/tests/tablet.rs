@@ -2841,6 +2841,7 @@ fn the_laptops_writing_surface_turns_the_page_with_it() {
     h.message(Message::Live(LiveEvent::Together { device: "lap".into(), notebook: nb.clone(), mode: Role::Screen.mode(), on: true }));
     h.frame();
     assert_eq!(h.app.together.pair.as_ref().map(|p| p.role), Some(Role::Pen));
+    assert!(!open(&h).sidebar, "the page has the room");
     let label = h.find("Trennen").or_else(|| h.find(n0te_desktop::theme::cased("Trennen").as_str())).expect("the pair's chip");
     let chips = n0te_desktop::together::rects(&h.app, Size::new(1400.0, 900.0));
     assert!(chips.iter().any(|r| r.contains(label.center())), "the pen's taps count there: {chips:?}");

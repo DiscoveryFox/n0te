@@ -374,13 +374,14 @@ fn chip_list(app: &App, s: &Split, o: &Open) -> Vec<Chip> {
     // Live goes with ★.
     if s.main == o.key {
         match &app.live_session {
-            Some(l) => out.push(Chip::Live { label: if l.they_follow { trf("● Live · {} · folgt dir", &[&l.name]) } else { trf("● Live · {}", &[&l.name]) }, on: true }),
+            // (Two views together: their own chip says who follows whom.)
+            Some(l) => out.push(Chip::Live { label: if l.they_follow && app.together.pair.is_none() { trf("● Live · {} · folgt dir", &[&l.name]) } else { trf("● Live · {}", &[&l.name]) }, on: true }),
             None => {
                 let online = app.devices.iter().any(|d| d.online);
                 out.push(Chip::Live { label: format!("{} {}", if online { "●" } else { "○" }, tr("Tablet")), on: online });
             }
         }
-        if let Some(l) = app.live_session.as_ref().filter(|l| l.follow_them) {
+        if let Some(l) = app.live_session.as_ref().filter(|l| l.follow_them && app.together.pair.is_none()) {
             out.push(Chip::Following { label: trf("● Folgt {}", &[&l.name]), stop: Some(Message::FollowThem(false)) });
         } else if let Some(host) = app.follow_host.as_ref().filter(|_| !app.led.contains_key(nb)) {
             // The owner (as a guest) or a guest (as the owner).

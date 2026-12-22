@@ -92,7 +92,7 @@ pub struct Together {
     pub came: Option<Vec<u8>>,
     /// The words in the cut-out being made here.
     pub snip_text: String,
-    /// This one shows the page big: whether the outline was open before.
+    /// The big page or the writing surface: whether the outline was open before.
     outline_was: bool,
 }
 
@@ -830,18 +830,22 @@ fn start_pair(app: &mut App, device: String, role: Role) -> Task<Message> {
     Task::none()
 }
 
-/// Two views together from now on; the one that shows the page big folds its outline away.
+/// Two views together from now on; the big page and the writing surface fold their outline away.
 fn paired(app: &mut App, pair: Pair) {
     let _ = end_pair(app, false);
     app.live_session = Some(crate::app::LiveSession { device: pair.device.clone(), name: pair.name.clone(), follow_them: true, they_follow: true });
     let (role, nb) = (pair.role, pair.notebook.clone());
     app.together.pair = Some(pair);
-    if role == Role::Screen
+    if role != Role::Mutual
         && let Some(key) = app.pane_showing(&nb)
         && let Screen::Notebook(s) = &mut app.screen
         && let Some(o) = s.pane_mut(key)
     {
         app.together.outline_was = std::mem::replace(&mut o.sidebar, false);
+        if role == Role::Pen {
+            app.send_presence_all();
+            return;
+        }
         // At once, not only with the pen's next move.
         if let Some((sheet, mine)) = crate::app::view_of(o)
             && let Some(p) = o.pages.pages.iter().find(|p| p.placed.sheet_id == sheet)
@@ -860,8 +864,7 @@ fn paired(app: &mut App, pair: Pair) {
 /// The two views go their own ways again (`tell`: the other one hears it).
 fn end_pair(app: &mut App, tell: bool) -> Task<Message> {
     let Some(p) = app.together.pair.take() else { return Task::none() };
-    if p.role == Role::Screen
-        && app.together.outline_was
+    if std::mem::take(&mut app.together.outline_was)
         && let Some(key) = app.pane_showing(&p.notebook)
         && let Screen::Notebook(s) = &mut app.screen
         && let Some(o) = s.pane_mut(key)

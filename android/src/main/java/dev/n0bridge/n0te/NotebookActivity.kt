@@ -663,12 +663,12 @@ class NotebookActivity : ComponentActivity() {
         return true
     }
 
-    /** Two views together began or ended: following one way ends; the one showing the page big folds its outline. */
+    /** Two views together began or ended: following one way ends; the big page and the writing surface fold their outline. */
     private var outlineWas = false
     private fun pairChanged(now: Together.Pair?) {
         if (now != null) { following = null; laptopFollows = false; panes.forEach { it.view.followDevice = it.ledBy } }
         val p = panes.firstOrNull { it.nbId == now?.notebook } ?: mainPane ?: return
-        if (now?.role == Together.SCREEN) { outlineWas = p.sidebar; p.sidebar = false }
+        if (now != null && now.role != Together.MUTUAL) { outlineWas = outlineWas || p.sidebar; p.sidebar = false }
         else if (outlineWas) { outlineWas = false; p.sidebar = true }
         p.view.pushPresence()
     }
