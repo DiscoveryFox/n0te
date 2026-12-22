@@ -1001,11 +1001,11 @@ fn jump_on(app: &mut App) -> Task<Message> {
 /// notebook both are in.
 pub fn follow(app: &App, f: &Friend) -> Option<(Message, bool)> {
     let nb = app.notebook_id()?;
-    if let Some(j) = app.joined.iter().find(|j| j.notebook == nb && j.online && j.owner_name == f.name) {
+    if let Some(j) = app.joined.iter().find(|j| j.notebook == nb && j.online && f.nodes.contains(&j.owner)) {
         let on = app.follow_host.as_deref() == Some(j.owner.as_str());
         return Some((Message::FollowHost(!on), on));
     }
-    let g = app.guests.iter().find(|g| g.notebook == nb && f.shares.iter().any(|s| s.invite == g.invite))?;
+    let g = app.guests.iter().find(|g| g.notebook == nb && (f.nodes.contains(&g.device) || f.shares.iter().any(|s| s.invite == g.invite)))?;
     let on = app.follow_host.as_deref() == Some(g.device.as_str());
     Some((Message::FollowGuest(g.device.clone(), !on), on))
 }
@@ -1015,7 +1015,7 @@ pub fn joinable(app: &App, f: &Friend) -> Option<String> {
     if !f.online || f.open.is_empty() {
         return None;
     }
-    f.shares.iter().find(|s| s.open || s.title == f.open).map(|s| s.notebook.clone()).filter(|n| app.entries.iter().any(|e| e.id == *n)).or_else(|| app.shared_with_me.iter().find(|s| !s.revoked && s.owner_name == f.name && s.title == f.open).map(|s| s.notebook.clone()))
+    f.shares.iter().find(|s| s.open || s.title == f.open).map(|s| s.notebook.clone()).filter(|n| app.entries.iter().any(|e| e.id == *n)).or_else(|| app.shared_with_me.iter().find(|s| !s.revoked && f.nodes.contains(&s.owner) && s.title == f.open).map(|s| s.notebook.clone()))
 }
 
 /// The words for where a message is, short: "Unterwegs".

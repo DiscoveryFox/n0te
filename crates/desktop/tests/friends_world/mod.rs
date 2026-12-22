@@ -127,8 +127,12 @@ impl World {
     }
 
     fn answer(&mut self, a: &[&str]) -> Result<String, String> {
-        fn j<T: serde::Serialize>(v: T) -> Result<String, String> {
-            Ok(serde_json::to_string(&v).unwrap())
+        // (`json!` takes anything that serialises; serde itself isn't a dependency of these tests.)
+        macro_rules! j {
+            ($v:expr) => {{
+                let v = $v;
+                Ok(serde_json::to_string(&v).unwrap())
+            }};
         }
         self.asked.push(if a.is_empty() { vec!["overview".into()] } else { a.iter().map(|s| s.to_string()).collect() });
         if let Some(e) = a.first().and_then(|c| self.refuse.get(*c)) {
@@ -136,65 +140,65 @@ impl World {
         }
         let now = now();
         match a {
-            [] => j(self.overview()),
+            [] => j!(self.overview()),
             ["start", name, colour] => {
                 self.o.ready = true;
                 self.o.me = Me { person: "me".into(), name: name.to_string(), colour: colour.parse().unwrap(), devices: vec![MyDevice { id: "d1".into(), name: "Laptop".into(), this: true, online: true, ..MyDevice::default() }] };
-                j(serde_json::json!({}))
+                j!(serde_json::json!({}))
             }
-            ["code"] => j(serde_json::json!({ "code": LINK })),
-            ["read-code", c] if c.starts_with("n0te://friend/") => j(Code { person: "nora".into(), name: "Nora".into(), ..Code::default() }),
+            ["code"] => j!(serde_json::json!({ "code": LINK })),
+            ["read-code", c] if c.starts_with("n0te://friend/") => j!(Code { person: "nora".into(), name: "Nora".into(), ..Code::default() }),
             ["read-code", _] => Err("Das ist kein Code von n0te.".into()),
             ["add", _] => {
                 self.o.requests.push(Request { person: "nora".into(), name: "Nora".into(), asked: true, words: words(), ..Request::default() });
-                j(serde_json::json!({ "person": "nora" }))
+                j!(serde_json::json!({ "person": "nora" }))
             }
             ["confirm", p] => {
                 if let Some(i) = self.o.requests.iter().position(|r| r.person == *p) {
                     let r = self.o.requests.remove(i);
                     self.o.friends.push(friend(p, &r.name, 0xFF7A5AF8, true));
                 }
-                j(serde_json::json!({}))
+                j!(serde_json::json!({}))
             }
             ["decline", p] => {
                 self.o.requests.retain(|r| r.person != *p);
-                j(serde_json::json!({}))
+                j!(serde_json::json!({}))
             }
-            ["messages", c, before, _] => j(if before.is_empty() { self.threads.get(*c).cloned().unwrap_or_default() } else { vec![] }),
-            ["message", c, i] => j(self.threads.get(*c).and_then(|l| l.iter().find(|m| m.id == *i)).cloned()),
+            ["messages", c, before, _] => j!(if before.is_empty() { self.threads.get(*c).cloned().unwrap_or_default() } else { vec![] }),
+            ["message", c, i] => j!(self.threads.get(*c).and_then(|l| l.iter().find(|m| m.id == *i)).cloned()),
             [how @ ("send" | "stick"), c, parts, rest @ ..] => {
                 let id = self.say(c, "", now, serde_json::from_str(parts).unwrap());
                 let n = self.note(c, &id);
                 n.note = *how == "stick";
                 n.reply = rest.first().unwrap_or(&"").to_string();
-                j(serde_json::json!({ "id": id }))
+                j!(serde_json::json!({ "id": id }))
             }
             ["edit", c, i, parts] => {
                 let n = self.note(c, i);
                 (n.parts, n.edited) = (serde_json::from_str(parts).unwrap(), true);
-                j(serde_json::json!({}))
+                j!(serde_json::json!({}))
             }
             ["delete", c, i] => {
                 let n = self.note(c, i);
                 (n.parts, n.deleted) = (vec![], true);
-                j(serde_json::json!({}))
+                j!(serde_json::json!({}))
             }
             ["done", c, i, on] => {
                 self.note(c, i).done = *on == "on";
-                j(serde_json::json!({}))
+                j!(serde_json::json!({}))
             }
-            ["notes", nb, sheet] => j(self.threads.values().flatten().filter(|m| m.note && !m.deleted && m.parts.iter().any(|p| matches!(p, Part::Place { notebook, sheet: s, .. } if notebook == nb && s == sheet))).cloned().collect::<Vec<_>>()),
+            ["notes", nb, sheet] => j!(self.threads.values().flatten().filter(|m| m.note && !m.deleted && m.parts.iter().any(|p| matches!(p, Part::Place { notebook, sheet: s, .. } if notebook == nb && s == sheet))).cloned().collect::<Vec<_>>()),
             ["read", c] => {
                 for r in self.o.chats.iter_mut().filter(|r| r.chat == *c) {
                     r.unread = 0;
                 }
-                j(serde_json::json!({}))
+                j!(serde_json::json!({}))
             }
             ["chat-quiet", c, on] => {
                 for r in self.o.chats.iter_mut().filter(|r| r.chat == *c) {
                     r.quiet = *on == "on";
                 }
-                j(serde_json::json!({}))
+                j!(serde_json::json!({}))
             }
             ["rule", p, r, on] => {
                 let on = *on == "on";
@@ -205,7 +209,7 @@ impl World {
                     "quiet" => f.rules.quiet = on,
                     _ => {}
                 }
-                j(serde_json::json!({}))
+                j!(serde_json::json!({}))
             }
             ["set", k, on] => {
                 let on = *on == "on";
@@ -215,44 +219,44 @@ impl World {
                     "drive" => self.o.settings.drive = on,
                     _ => {}
                 }
-                j(serde_json::json!({}))
+                j!(serde_json::json!({}))
             }
             ["group", name, people @ ..] => {
                 let mut members = vec![Member { person: "me".into(), name: self.o.me.name.clone(), colour: self.o.me.colour, me: true, online: true, ..Member::default() }];
                 members.extend(people.iter().map(|p| Member { person: p.to_string(), name: self.name(p), colour: 0xFFE0567A, friend: true, ..Member::default() }));
                 self.o.groups.push(Group { chat: "g-new".into(), name: name.to_string(), founder: "me".into(), members, ..Group::default() });
-                j(serde_json::json!({ "chat": "g-new" }))
+                j!(serde_json::json!({ "chat": "g-new" }))
             }
             ["group-accept", c] => {
                 self.o.groups.iter_mut().find(|g| g.chat == *c).unwrap().invited.clear();
-                j(serde_json::json!({}))
+                j!(serde_json::json!({}))
             }
             ["group-leave" | "group-delete", c] => {
                 self.o.groups.retain(|g| g.chat != *c);
-                j(serde_json::json!({}))
+                j!(serde_json::json!({}))
             }
             ["share", c, nb, how, _] => {
                 let id = self.say(c, "", now, vec![Part::Share { link: "n0te://invite/AAAA".into(), title: "Analysis".into(), write: *how == "write", notebook: nb.to_string(), taken: false }]);
-                j(serde_json::json!({ "id": id }))
+                j!(serde_json::json!({ "id": id }))
             }
-            ["nudge", _] => j(serde_json::json!({ "there": true })),
+            ["nudge", _] => j!(serde_json::json!({ "there": true })),
             ["remove-device", d] => {
                 self.o.me.devices.retain(|x| x.id != *d);
                 for f in &mut self.o.friends {
                     f.heard = f.online;
                 }
-                j(serde_json::json!({}))
+                j!(serde_json::json!({}))
             }
             ["remove", p, _] => {
                 self.o.friends.retain(|f| f.person != *p);
-                j(serde_json::json!({}))
+                j!(serde_json::json!({}))
             }
             ["block", p, on] => {
                 self.o.friends.iter_mut().find(|f| f.person == *p).unwrap().blocked = *on == "on";
-                j(serde_json::json!({}))
+                j!(serde_json::json!({}))
             }
-            ["vault", "find"] => j(Vault { state: "found".into(), name: "Alex".into(), friends: 3, at: now }),
-            _ => j(serde_json::json!({})),
+            ["vault", "find"] => j!(Vault { state: "found".into(), name: "Alex".into(), friends: 3, at: now }),
+            _ => j!(serde_json::json!({})),
         }
     }
 }
@@ -279,6 +283,7 @@ pub fn friend(person: &str, name: &str, colour: u32, online: bool) -> Friend {
         line: if online { "wifi".into() } else { String::new() },
         seen: now() - 7_200_000,
         devices: vec!["Tablet".into()],
+        nodes: vec![format!("node-{person}")],
         rules: Rules { see_online: true, see_open: true, see_where: true, send: true, write: true, fetch: true, quiet: false },
         heard: true,
         ..Friend::default()

@@ -419,6 +419,26 @@ fn news_are_quiet_in_the_open_conversation_only() {
 }
 
 #[test]
+fn a_friend_in_the_same_notebook_can_be_followed() {
+    let _t = turn();
+    let (mut h, id) = start("follow", WIDE);
+    people(&id);
+    reload(&mut h);
+    open_nb(&mut h, &id);
+    h.message(fm(F::Beside(true)));
+    h.message(fm(F::Show(View::Chat("c-lea".into()))));
+    let follow = |h: &Harness| n0te_desktop::friends::follow(&h.app, h.app.friends.friend("lea").unwrap()).map(|f| f.1);
+    assert_eq!(follow(&h), None, "not there yet");
+    // Somebody else who calls herself Lea is not her.
+    h.app.guests = vec![n0te_desktop::live::Guest { invite: "x".into(), notebook: id.clone(), name: "Lea".into(), device: "node-other".into(), write: true }];
+    assert_eq!(follow(&h), None);
+    h.app.guests[0].device = "node-lea".into();
+    assert_eq!(follow(&h), Some(false));
+    settle(&mut h);
+    shot(&mut h, "follow");
+}
+
+#[test]
 fn the_study_room_shows_who_is_there_and_the_shared_things_once_the_engine_has_them() {
     let _t = turn();
     let (mut h, id) = start("study", WIDE);
