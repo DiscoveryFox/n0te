@@ -3605,6 +3605,8 @@ impl App {
             }
             LiveEvent::Error { message } => self.say(format!("Sync: {message}")),
             LiveEvent::Cloud => return crate::cloud_ui::refresh(),
+            // pkg F3: friends.
+            LiveEvent::Friends(news) => return crate::friends_api::on_live(self, news),
             LiveEvent::Disconnected => self.sync = None,
             // A shared web page (shared_page.rs).
             e @ (LiveEvent::WebShare { .. } | LiveEvent::WebFrame { .. } | LiveEvent::WebInput { .. } | LiveEvent::WebState { .. } | LiveEvent::WebTiles { .. } | LiveEvent::WebWhole { .. } | LiveEvent::WebMark { .. }) => return crate::shared_page::on_live(self, e),

@@ -445,6 +445,10 @@ impl SyncEngine {
     pub fn friends_group_rename(&self, chat: String, name: String) -> R<()> {
         Ok(self.apart()?.friends_group_rename(&chat, &name)?)
     }
+    /// Mutes a conversation on this device only (`FriendsChatRow.quiet`).
+    pub fn friends_chat_quiet(&self, chat: String, on: bool) -> R<()> {
+        Ok(self.apart()?.friends_chat_quiet(&chat, on)?)
+    }
     /// Yes to an invitation (`FriendsGroup.invited`); no is `friends_group_leave`.
     pub fn friends_group_accept(&self, chat: String) -> R<()> {
         Ok(self.apart()?.friends_group_accept(&chat)?)
