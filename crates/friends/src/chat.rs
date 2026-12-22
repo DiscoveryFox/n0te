@@ -85,6 +85,9 @@ impl Record {
         }
         dec(&self.head)
     }
+    pub(crate) fn size(&self) -> usize {
+        220 + self.data.as_ref().map_or(0, Vec::len)
+    }
 }
 
 /// What a record says.
@@ -127,7 +130,7 @@ impl Have {
         }
         self.extra.insert(m);
         let upto = self.upto.entry(m.device).or_default();
-        while self.extra.remove(&MsgId { device: m.device, seq: *upto + 1 }) {
+        while self.extra.remove(&MsgId { device: m.device, seq: upto.saturating_add(1) }) {
             *upto += 1;
         }
         if *upto == 0 {
@@ -212,6 +215,7 @@ pub struct Chat {
     pub(crate) known: Known,
     have: Have,
     clock: u64,
+    bytes: usize,
     dirty: bool,
     rebuild: bool,
 }
@@ -236,6 +240,7 @@ impl Chat {
             known: Known::default(),
             have: Have::default(),
             clock: 0,
+            bytes: 0,
             dirty: false,
             rebuild: false,
         }
@@ -353,6 +358,7 @@ impl Chat {
     fn index(&mut self, head: Head, record: Record) {
         let m = MsgId { device: record.device, seq: head.seq };
         self.clock = self.clock.max(head.clock);
+        self.bytes += record.size();
         self.have.add(m);
         if let Some(of) = head.of {
             match (head.kind, &record.data) {
@@ -384,7 +390,7 @@ impl Chat {
                 && self.is_dead(&m, &e.head)
                 && let Some(e) = self.entries.get_mut(&m)
             {
-                e.record.data = None;
+                self.bytes -= e.record.data.take().map_or(0, |d| d.len());
                 let r = e.record.clone();
                 self.put(&r, &m);
                 self.rebuild = true;
@@ -473,7 +479,7 @@ impl Chat {
         let mut size = 0;
         let mut out = Vec::new();
         for (m, e) in m {
-            size += 220 + e.record.data.as_ref().map_or(0, Vec::len);
+            size += e.record.size();
             if size > max && !out.is_empty() {
                 return (out, true);
             }
@@ -530,6 +536,10 @@ impl Chat {
 
     pub fn len(&self) -> usize {
         self.order.len()
+    }
+    /// About how many bytes the records take.
+    pub fn size(&self) -> usize {
+        self.bytes
     }
     pub fn is_empty(&self) -> bool {
         self.order.is_empty()

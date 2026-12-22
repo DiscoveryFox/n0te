@@ -739,3 +739,92 @@ fn any_bytes_from_anyone() {
     assert_eq!(w.texts(b, &chat), before);
     assert_eq!(before.len(), 10);
 }
+
+#[test]
+fn many_devices_random_meetings_everything_ends_up_the_same() {
+    let mut w = World::new("soak");
+    let (a, b, c) = (w.person("Alex"), w.person("Lea"), w.person("Max"));
+    w.befriend(a, b);
+    w.befriend(a, c);
+    w.befriend(b, c);
+    let people = [w.id(b), w.id(c)];
+    let g = w.devs[a].f.create_group("Drei", &people, w.now).unwrap();
+    w.link(a, b);
+    w.link(a, c);
+    w.run(3);
+    w.links.clear();
+    // Two or three devices each; the new ones know everything their person knew.
+    let (a2, a3, b2, c2) = (w.device(a, "Laptop"), w.device(a, "Handy"), w.device(b, "Laptop"), w.device(c, "Laptop"));
+    let owner = [a, b, c, a, a, b, c];
+    assert_eq!([a2, a3, b2, c2], [3, 4, 5, 6]);
+    assert_eq!(w.devs[a3].f.groups()[0].members.len(), 3);
+    w.relay();
+    w.relays[0].loses = 20;
+    w.drop = 20;
+    let ab = w.chat(a, b);
+    let mut said = 0;
+    for i in 0..300u64 {
+        let d = w.rng.below(7) as usize;
+        match w.rng.below(6) {
+            0 | 1 if owner[d] != c => {
+                w.say(d, &ab, &format!("ab{i}"));
+                said += 1;
+            }
+            2 => {
+                w.say(d, &g, &format!("g{i}"));
+            }
+            3 => {
+                let o = w.rng.below(7) as usize;
+                if o != d {
+                    w.link(d, o);
+                }
+            }
+            4 => {
+                w.links.clear();
+                w.devs[d].online = !w.devs[d].online;
+            }
+            _ if i % 10 == 0 => w.restart(d),
+            _ => {}
+        }
+        w.run(2);
+    }
+    // In the end everybody meets.
+    w.drop = 0;
+    w.relays[0].loses = 0;
+    (0..7).for_each(|d| w.devs[d].online = true);
+    for d in 0..7 {
+        for o in 0..d {
+            w.link(d, o);
+        }
+    }
+    w.run(60);
+    let group = w.texts(a, &g);
+    for d in 0..7 {
+        assert_eq!(w.texts(d, &g), group, "{d}");
+        if owner[d] != c {
+            assert_eq!(w.texts(d, &ab).len(), said, "{d}");
+            assert_eq!(w.texts(d, &ab), w.texts(a, &ab));
+        }
+        assert_eq!(w.devs[d].f.waiting(), 0, "{d}");
+    }
+    assert!(w.devs[c].f.chat(&ab).is_none());
+    // Reading on one device clears the others.
+    w.devs[b2].f.mark_read(&ab, w.now).unwrap();
+    w.run(5);
+    assert_eq!(w.devs[b].f.chats().iter().find(|r| r.chat == ab).unwrap().unread, 0);
+}
+
+#[test]
+fn a_code_fits_a_qr_code() {
+    let mut w = World::new("qr");
+    let a = w.person("Alexandra Mustermann");
+    let one = w.devs[a].f.make_code(w.now).unwrap().len();
+    for i in 0..3 {
+        w.device(a, &format!("Gerät Nummer {i}"));
+    }
+    let hints = ["nos.lol", "relay.primal.net", "nostr.mom"].map(|h| format!("wss://{h}")).to_vec();
+    w.devs[a].f.set_hints(hints, w.now).unwrap();
+    let four = w.devs[a].f.make_code(w.now).unwrap().len();
+    println!("code: {one} characters with one device, {four} with four and three relays");
+    assert!(four < 2300, "{four}"); // a QR code holds 2331 bytes at correction level M
+}

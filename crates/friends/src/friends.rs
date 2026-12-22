@@ -14,7 +14,7 @@ use crate::codec::{clean, dec, enc};
 use crate::contact::{Code, CodeBody, MAX_HINT, MAX_HINTS, OwnCode, Pending, Request, code_until, commit, finish};
 use crate::content::{FileOffer, Part, Place};
 use crate::crypto::{Random, Secret, hash, random, seal_public, sign_public};
-use crate::group::{Group, GroupNews, MAX_MEMBERS, Member, SignedState, State as GroupState};
+use crate::group::{Group, GroupNews, MAX_MEMBERS, Member, SignedState, State as GroupState, lock_of};
 use crate::news::*;
 use crate::outbox::{CARRY_DAYS, Dispatch, Item, ItemId, Outcome, Rel, State, Target, To, Way, WayKind, Who, due, pause};
 use crate::parcel::{self, Address, Letter, Outer, Pieces};
@@ -30,6 +30,7 @@ const HOUR_LETTERS: u32 = 4000;
 const HOUR_BYTES: u64 = 64 << 20;
 /// How much of others' records one conversation keeps.
 const MAX_CHAT: usize = 100_000;
+const MAX_CHAT_BYTES: usize = 128 << 20;
 /// What is carried per friend who hands it in, and altogether.
 pub const CARRY_COUNT: usize = 50;
 pub const CARRY_BYTES: usize = 2 << 20;
@@ -223,6 +224,8 @@ enum Box_ {
     Root(PersonId),
 }
 
+type Boxes = HashMap<Address, (Box_, Secret)>;
+
 #[derive(Serialize, Deserialize)]
 struct Identity {
     keys: DeviceKeys,
@@ -254,7 +257,7 @@ pub struct Friends {
     held_as: HashMap<ItemId, (ItemId, String, Who)>,
     seen: HashMap<(DeviceId, ItemId), Millis>,
     pieces: Pieces,
-    boxes: Option<(u64, HashMap<Address, (Box_, Secret)>)>,
+    boxes: Option<(u64, Boxes)>,
     quotas: BTreeMap<PersonId, Quota>,
     events: VecDeque<Event>,
 }
@@ -585,6 +588,9 @@ impl Friends {
     /// device's friends and conversations: only over the encrypted pairing connection.
     pub fn add_device(&mut self, entry: &[u8], now: Millis) -> Result<Vec<u8>> {
         let d: Device = dec(entry)?;
+        if d.endpoint == self.id.endpoint {
+            return Err(Error::Yourself);
+        }
         if self.my_card().devices.iter().any(|x| x.id == d.id) {
             return Ok(enc(&self.bundle(None, true)));
         }
@@ -606,9 +612,18 @@ impl Friends {
             return Err(Error::Forged);
         }
         let me = Me { secret: b.secret.clone(), cards };
-        let mut f = Self::start(dir, Identity { keys: new.keys, endpoint: new.endpoint, me, hints: vec![] }, rng, true)?;
-        f.fill(b)?;
-        Ok(f)
+        Self::start(dir, Identity { keys: new.keys, endpoint: new.endpoint, me, hints: vec![] }, rng, true)?.filled(b)
+    }
+
+    /// All of it or nothing: a half-filled folder doesn't count as this person's.
+    fn filled(mut self, b: Bundle) -> Result<Friends> {
+        match self.fill(b) {
+            Ok(()) => Ok(self),
+            Err(e) => {
+                self.store.remove("me.bin")?;
+                Err(e)
+            }
+        }
     }
 
     fn fill(&mut self, b: Bundle) -> Result<()> {
@@ -690,8 +705,7 @@ impl Friends {
             c.counter += RESTORE_LEAP;
         })?;
         let cards = me.cards.clone();
-        let mut f = Self::start(dir, Identity { keys, endpoint, me, hints: vec![] }, rng, true)?;
-        f.fill(Bundle { own: Own { cards: Some(cards), ..b.own }, ..b })?;
+        let mut f = Self::start(dir, Identity { keys, endpoint, me, hints: vec![] }, rng, true)?.filled(Bundle { own: Own { cards: Some(cards), ..b.own }, ..b })?;
         f.tell_card(now)?;
         let mine = f.me();
         for g in f.groups.values().filter(|g| g.state.founder == mine && !g.out).map(|g| g.state.id).collect::<Vec<_>>() {
@@ -747,7 +761,7 @@ impl Friends {
             return Err(Error::Blocked);
         }
         // A day's grace for clocks that are a little off.
-        if now > code.expires() + DAY {
+        if now > code.expires().saturating_add(DAY) {
             return Err(Error::Expired);
         }
         if self.friends.len() + self.pending.len() >= MAX_FRIENDS {
@@ -1027,10 +1041,8 @@ impl Friends {
             self.tell_friend(&from, now)?;
             self.events.push_back(Event::FriendChanged { person: from });
         } else if let Some(g) = group.and_then(|g| self.groups.get_mut(&g)) {
-            let mut c = match g.cards.get(&from) {
-                Some(c) => c.clone(),
-                None => g.member(&from).ok_or(Error::Unknown)?.cards.clone(),
-            };
+            let listed = &g.member(&from).ok_or(Error::Unknown)?.cards;
+            let mut c = g.cards.get(&from).filter(|c| c.card().counter > listed.card().counter).unwrap_or(listed).clone();
             if !c.follow(&news.cards)? {
                 return Ok(true);
             }
@@ -1079,12 +1091,13 @@ impl Friends {
         }
         let id = ChatId(random(&mut *self.rng));
         let me = self.me();
-        let mut state = GroupState { id, name: clean(name.trim(), 100), founder: me, epoch: 1, members: vec![Member { person: me, since: 0, cards: self.id.me.cards.short() }] };
+        let secret = Secret::new(&mut *self.rng);
+        let mut state = GroupState { id, name: clean(name.trim(), 100), founder: me, epoch: 1, lock: lock_of(&secret), members: vec![Member { person: me, since: 0, cards: self.id.me.cards.short() }] };
         for p in people {
             self.put_in(&mut state, p, 0)?;
         }
         let signed = SignedState::make(&state, self.device(), &self.id.keys.sign);
-        let g = Group::new(state, signed, Secret::new(&mut *self.rng));
+        let g = Group::new(state, signed, secret);
         self.groups.insert(id, g);
         self.save_group(&id)?;
         self.chat_mut(&id).touch();
@@ -1127,8 +1140,9 @@ impl Friends {
                 m.cards = c.short();
             }
         }
-        let signed = SignedState::make(&state, self.device(), &self.id.keys.sign);
         let secret = Secret::new(&mut *self.rng);
+        state.lock = lock_of(&secret);
+        let signed = SignedState::make(&state, self.device(), &self.id.keys.sign);
         let gone: Vec<PersonId> = before.into_iter().filter(|p| *p != me && !state.members.iter().any(|m| m.person == *p)).collect();
         self.groups.get_mut(id).expect("checked").replace(state, signed, secret);
         self.save_group(id)?;
@@ -1575,6 +1589,10 @@ impl Friends {
             if records.is_empty() {
                 break;
             }
+            // Asking costs them nothing, so answers count as theirs.
+            if from != me && !self.allow(from, records.iter().map(|(_, r)| r.size()).sum(), now) {
+                break;
+            }
             records.iter().for_each(|(m, _)| theirs.add(*m));
             let mut i = Item::new(self.new_id(), rel, vec![to], if more && n + 1 == BATCHES { RECORDS_MORE } else { RECORDS }, vec![], now);
             i.msgs = Some((s.chat, records.into_iter().map(|r| r.0).collect()));
@@ -1659,8 +1677,12 @@ impl Friends {
             let vouched = own || *p == from || *p == me;
             cards.iter().any(|(x, c)| x == p && (c.device(d).is_some() || (vouched && c.gone.contains(d))))
         };
-        let full = !own && self.chats.get(&r.chat).is_some_and(|c| c.len() > MAX_CHAT);
+        let full = !own && self.chats.get(&r.chat).is_some_and(|c| c.len() > MAX_CHAT || c.size() > MAX_CHAT_BYTES);
         if full {
+            let e = Event::TooMuch { person: from };
+            if !self.events.contains(&e) {
+                self.events.push_back(e);
+            }
             return Err(Error::TooMany);
         }
         let (mut all, mut new) = (true, Vec::new());
@@ -1867,7 +1889,7 @@ impl Friends {
 impl Friends {
     /// All mailboxes and whose they are, for the weeks in which something may still lie there
     /// (and two ahead, for clocks that are off).
-    fn boxes(&mut self, now: Millis) -> &HashMap<Address, (Box_, Secret)> {
+    fn boxes(&mut self, now: Millis) -> &Boxes {
         let week = parcel::week(now);
         if self.boxes.as_ref().is_none_or(|b| b.0 != week) {
             let me = self.me();
@@ -1894,7 +1916,9 @@ impl Friends {
             for (p, f) in self.friends.iter().filter(|(_, f)| !f.blocked) {
                 add(Box_::Friend(*p), &f.root, &me.0);
             }
-            add(Box_::Own, &self.id.me.own_secret(), &me.0);
+            if !self.others().is_empty() {
+                add(Box_::Own, &self.id.me.own_secret(), &me.0);
+            }
             self.boxes = Some((week, m));
         }
         &self.boxes.as_ref().expect("just made").1

@@ -20,6 +20,8 @@ const GROUP: &str = "n0te friends group v1";
 /// Old secrets kept, for parcels still on their way.
 const MAX_SECRETS: usize = 6;
 const MAX_HANDOVERS: usize = 8;
+/// Far beyond any real count; keeps "one more" from running over.
+const MAX_EPOCH: u64 = 1 << 48;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Member {
@@ -36,6 +38,8 @@ pub(crate) struct State {
     pub name: String,
     pub founder: PersonId,
     pub epoch: u64,
+    /// The hash of this list's secret, so that nobody can deliver the list with another one.
+    pub lock: [u8; 32],
     pub members: Vec<Member>,
 }
 
@@ -74,7 +78,7 @@ impl SignedState {
             return Err(Error::NotAllowed);
         }
         verify(&self.device.0, GROUP, &self.state, &self.sig)?;
-        if s.members.len() > MAX_MEMBERS || s.members.is_empty() {
+        if s.members.len() > MAX_MEMBERS || s.members.is_empty() || s.epoch > MAX_EPOCH {
             return Err(Error::TooMany);
         }
         s.read_cards()?;
@@ -111,6 +115,10 @@ pub(crate) struct Group {
     pub cards: BTreeMap<PersonId, Cards>,
 }
 
+pub(crate) fn lock_of(secret: &Secret) -> [u8; 32] {
+    hash("n0te friends group secret v1", &[&secret.0])
+}
+
 /// Which of two lists counts: the higher number, and between two with the same one (two devices
 /// of the founder at once) the same one everywhere.
 fn rank(s: &SignedState) -> (u64, [u8; 32]) {
@@ -127,8 +135,8 @@ impl Group {
     /// A group someone put us into.
     pub(crate) fn join(news: GroupNews, founder: &Card) -> Result<Group> {
         let state = news.signed.open(founder)?;
-        if state.founder != founder.person {
-            return Err(Error::NotAllowed);
+        if state.founder != founder.person || state.lock != lock_of(&news.secret) {
+            return Err(Error::Forged);
         }
         let mut g = Group::new(state, news.signed, news.secret);
         g.handovers = news.handovers;
@@ -212,11 +220,54 @@ impl Group {
                 (now, at) = (s, next);
             }
         }
-        if *at != news.signed {
-            return Err(Error::NotAllowed);
+        if *at != news.signed || now.lock != lock_of(&news.secret) {
+            return Err(Error::Forged);
         }
         self.replace(now, news.signed, news.secret);
         self.handovers = news.handovers;
         Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::person::{DeviceKeys, Me};
+    use crate::testing::SeededRandom;
+
+    #[test]
+    fn a_list_counts_only_from_the_founder_with_its_own_secret() {
+        let mut rng = SeededRandom::new(8);
+        let mut person = |n: &str| {
+            let k = DeviceKeys::new(&mut rng);
+            (Me::create(n, 0, k.entry([0; 32], n, 0), &k, &mut rng), k)
+        };
+        let ((alex, ak), (lea, lk), (max, mk)) = (person("Alex"), person("Lea"), person("Max"));
+        let member = |m: &Me| Member { person: m.cards.card().person, since: 0, cards: m.cards.clone() };
+        let state = |epoch, secret: &Secret, founder: &Me, who: &[&Me]| State { id: ChatId([3; 32]), name: "G".into(), founder: founder.cards.card().person, epoch, lock: lock_of(secret), members: who.iter().map(|m| member(m)).collect() };
+        let news = |s: &State, k: &DeviceKeys, secret: &Secret| GroupNews { signed: SignedState::make(s, k.id(), &k.sign), handovers: vec![], secret: secret.clone() };
+        let (s1, s2, evil) = (Secret([1; 32]), Secret([2; 32]), Secret([9; 32]));
+        let all = [&alex, &lea, &max];
+        let first = state(1, &s1, &alex, &all);
+        let g = Group::join(news(&first, &ak, &s1), alex.cards.card()).unwrap();
+        let none = |_: &PersonId| None;
+        // The founder's real list with someone else's secret.
+        let second = state(2, &s2, &alex, &all);
+        assert!(g.clone().update(news(&second, &ak, &evil), none).is_err());
+        assert!(Group::join(news(&first, &ak, &evil), alex.cards.card()).is_err());
+        // A member's own list, as founder or in the founder's name.
+        assert!(g.clone().update(news(&state(2, &evil, &max, &all), &mk, &evil), none).is_err());
+        assert!(g.clone().update(news(&state(2, &evil, &alex, &all), &mk, &evil), none).is_err());
+        // An old one, a number near the end.
+        let mut now = g.clone();
+        assert!(now.update(news(&second, &ak, &s2), none).unwrap());
+        assert!(!now.update(news(&first, &ak, &s1), none).unwrap());
+        assert!(g.clone().update(news(&state(u64::MAX, &s2, &alex, &all), &ak, &s2), none).is_err());
+        // Handed over, step by step, also for who missed the step.
+        let over = state(3, &s2, &lea, &[&lea, &max]);
+        let step = SignedState::make(&over, ak.id(), &ak.sign);
+        let last = GroupNews { handovers: vec![step], ..news(&state(4, &s1, &lea, &[&lea, &max]), &lk, &s1) };
+        assert!(now.update(last, none).unwrap());
+        assert_eq!((now.state.epoch, now.state.members.len()), (4, 2));
     }
 }

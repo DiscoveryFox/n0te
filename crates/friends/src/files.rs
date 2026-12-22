@@ -45,7 +45,7 @@ fn fill(r: &mut impl Read, buf: &mut [u8]) -> Result<usize> {
 
 /// The size of the sealed file.
 pub fn sealed_size(size: u64) -> u64 {
-    START as u64 + size + (size / BLOCK as u64 + 1) * TAG as u64
+    size.saturating_add(START as u64 + (size / BLOCK as u64 + 1) * TAG as u64)
 }
 
 /// Seals a file for its way: a random nonce, then the blocks (so sealing it twice, even after the

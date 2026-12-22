@@ -115,7 +115,13 @@ pub(crate) fn seal(letter: &Letter, device: DeviceId, device_key: &Secret, secre
     // Each wrapping key is used for this one parcel and device: a fixed nonce is what HPKE does too.
     let mut wraps: Vec<Vec<u8>> = Vec::new();
     for d in devices {
-        wraps.push(lock(&wrap_key(&agree(&eph, &d.seal)?, &eph_public, &d.seal, secret), &[0; NONCE], &eph_public, &body_key.0));
+        // A bad key on someone's card costs only that device, not the whole group.
+        if let Ok(shared) = agree(&eph, &d.seal) {
+            wraps.push(lock(&wrap_key(&shared, &eph_public, &d.seal, secret), &[0; NONCE], &eph_public, &body_key.0));
+        }
+    }
+    if wraps.is_empty() {
+        return Err(Error::NoDevice);
     }
     while wraps.len() < devices.len().next_power_of_two().max(4) {
         wraps.push(random::<WRAP>(rng).to_vec());
@@ -146,7 +152,7 @@ pub(crate) fn open(bytes: &[u8], seal_key: &Secret, secret: &Secret) -> Result<O
     }
     let wraps = take(&mut b, n * WRAP)?;
     let key = wrap_key(&agree(seal_key, &eph)?, &eph, &seal_public(seal_key), secret);
-    let body_key = wraps.chunks_exact(WRAP).find_map(|w| unlock(&key, &[0; NONCE], &eph, w).ok()).ok_or(Error::NotForUs)?;
+    let body_key = wraps.as_chunks::<WRAP>().0.iter().find_map(|w| unlock(&key, &[0; NONCE], &eph, w).ok()).ok_or(Error::NotForUs)?;
     let body_key = Secret(body_key.try_into().map_err(|_| Error::Unreadable)?);
     let plain = unlock(&body_key, &[0; NONCE], &bytes[..HEAD + n * WRAP], b)?;
     let mut p = &plain[..];
