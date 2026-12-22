@@ -469,14 +469,15 @@ mod tests {
                 let all: Vec<String> = (0..n).flat_map(|i| g.ids(i)).collect();
                 let kept: Vec<String> = d.buttons.iter().filter(|b| g.button(&b.id).is_some()).map(|b| b.id.clone()).collect();
                 assert_eq!({ let mut a = all.clone(); a.sort(); a }, { let mut k = kept.clone(); k.sort(); k });
-                // Between two buttons of the second line, and one of the first line taken there.
-                let line = &g.rows[1];
-                let (a, b) = (line[1].0.clone(), line[2].0.clone());
-                let (x, y) = ((line[1].1.right() + line[2].1.x) / 2.0, line[1].1.mid().1);
+                // Between two buttons of the second line, as it stands while something is dragged
+                // (a button taken out of the first line lets the others move up).
                 for what in [Dragged::New(bars::fresh("timer", None, on::ANDROID, false)), Dragged::Button("undo".into())] {
                     let mut d = d.clone();
-                    let to = land(&d, &v, &what, None, x, y);
                     let skip = if let Dragged::Button(id) = &what { Some(id.as_str()) } else { None };
+                    let line = layout(&d, &v, skip, None).rows.remove(1);
+                    let (a, b) = (line[1].0.clone(), line[2].0.clone());
+                    let (x, y) = ((line[1].1.right() + line[2].1.x) / 2.0, line[1].1.mid().1);
+                    let to = land(&d, &v, &what, None, x, y);
                     let Land::Gap { row, k } = to.clone() else { panic!("{to:?}") };
                     let open = layout(&d, &v, skip, Some((row, k))).gap.expect("a gap");
                     assert!((open.mid().1 - y).abs() < 1.0, "in that line: {open:?} {y}");
@@ -485,9 +486,7 @@ mod tests {
                     let ids: Vec<&str> = d.buttons.iter().map(|b| b.id.as_str()).collect();
                     let at = |x: &str| ids.iter().position(|i| *i == x).unwrap();
                     let (first, second) = if left_handed { (&b, &a) } else { (&a, &b) };
-                    if a != "undo" && b != "undo" {
-                        assert!(at(first) < at(&id) && at(&id) < at(second), "{first} {id} {second}: {ids:?}");
-                    }
+                    assert!(at(first) < at(&id) && at(&id) < at(second), "{first} {id} {second}: {ids:?}");
                 }
             }
         }
