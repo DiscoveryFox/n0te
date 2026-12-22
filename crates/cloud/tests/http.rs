@@ -48,7 +48,14 @@ fn dec(s: &str) -> String {
 
 type Handler = Arc<dyn Fn(&Req) -> Resp + Send + Sync>;
 
+/// Test mode may be on on this machine: what the tests log must not get into the user's record.
+fn own_log() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| n0te_platform::diag::init(Some(std::env::temp_dir().join(format!("n0te-test-log-{}", std::process::id()))), "test"));
+}
+
 fn serve(handler: Handler) -> u16 {
+    own_log();
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     std::thread::spawn(move || {

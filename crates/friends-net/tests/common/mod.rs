@@ -514,8 +514,15 @@ pub fn quick() -> Pace {
     }
 }
 
+/// Test mode may be on on this machine: what the tests log must not get into the user's record.
+fn own_log() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| n0te_platform::diag::init(Some(std::env::temp_dir().join(format!("n0te-test-log-{}", std::process::id()))), "test"));
+}
+
 impl Town {
     pub fn new(name: &str, relays: usize) -> Town {
+        own_log();
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
         let root = std::env::temp_dir().join(format!("n0te-net-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
