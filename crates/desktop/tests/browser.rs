@@ -392,9 +392,9 @@ fn einstellungen_browser_sets_the_engine_the_start_page_and_clears_the_history()
     let field = find_any(&mut h, "Google").expect("the engine's field");
     h.click(middle(field));
     h.events(&[]);
-    assert!(h.app.settings_page.list.is_some(), "the list at the field");
-    let ddg = find_any(&mut h, "DuckDuckGo").expect("the engines in the list");
-    h.click(middle(ddg));
+    let (_, at) = h.app.settings_page.list.expect("the list at the field");
+    // Its second row, DuckDuckGo (40 high rows under the field).
+    h.click(Point::new(at.center_x(), at.y + at.height + 10.0 + 6.0 + 60.0));
     assert_eq!(h.app.settings.web_engine, Engine::DuckDuckGo);
     assert_eq!(h.app.settings.web_start(), "https://duckduckgo.com/");
     // An own start page: typed as a host, kept as an address.

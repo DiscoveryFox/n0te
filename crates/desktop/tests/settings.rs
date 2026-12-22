@@ -100,10 +100,11 @@ fn a_field_opens_its_list_and_the_change_is_kept_and_undone_on_its_own() {
     // The field shows the value; pressing it opens the list at it.
     click(&mut h, "100 %");
     h.frame();
-    let (key, _) = h.app.settings_page.list.expect("the list is open");
+    let (key, at) = h.app.settings_page.list.expect("the list is open");
     assert_eq!(key, "page_scale");
     shot(&mut h, "view-list");
-    click(&mut h, "Seitenbreite");
+    // Its first row (40 high, under the field; "Seitenbreite" shows big on the right too).
+    h.click(iced::Point::new(at.center_x(), at.y + at.height + 10.0 + 6.0 + 20.0));
     assert_eq!(h.app.settings.page_scale, "width");
     assert!(h.app.settings_page.list.is_none(), "the list closed");
     // A switch, through its message.

@@ -342,6 +342,15 @@ pub fn tile<'a, M: Clone + 'a>(g: Option<Glyph>, label: &str, on: bool, m: Optio
         .into()
 }
 
+/// A choice in a field's list: 40 high (the menus' rows), ✓ in the accent on the one set.
+pub fn menu_item<'a, M: Clone + 'a>(label: &str, on: bool, m: M) -> Element<'a, M> {
+    let mut r = row![words(label, 14.0).color(p().text).width(Length::Fill)].align_y(Alignment::Center);
+    if on {
+        r = r.push(text("✓").size(15).color(p().accent));
+    }
+    button(container(r).height(Length::Fill).center_y(Length::Fill)).padding([0.0, PAD]).height(40).width(Length::Fill).on_press(m).style(ui::item_style(false)).into()
+}
+
 /// What a choice is drawn with on its tile (the pen's actions; others go without).
 pub fn choice_glyph(key: &str, value: &str) -> Option<Glyph> {
     match (key, value) {

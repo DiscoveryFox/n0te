@@ -1041,7 +1041,7 @@ fn spacing_name(b: Background) -> &'static str {
 fn choice_list<'a>(app: &'a App, e: &'static Entry) -> Element<'a, Message> {
     let raw = value(app, e.key);
     let en = map::en();
-    let items: Vec<Element<'a, Message>> = e.choices.iter().map(|c| ui::menu_row(if en { c.2 } else { c.1 }, raw == c.0, msg(Msg::Set(e.key, c.0.to_string())))).collect();
+    let items: Vec<Element<'a, Message>> = e.choices.iter().map(|c| rows::menu_item(if en { c.2 } else { c.1 }, raw == c.0, msg(Msg::Set(e.key, c.0.to_string())))).collect();
     ui::menu(264.0, items)
 }
 
