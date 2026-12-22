@@ -16,9 +16,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /** Line icons drawn on a 24-unit grid (thin, even strokes: the Nothing look). */
-enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE, SWAP, SET_SQUARE, PROTRACTOR, COMPASS, FORWARD, RELOAD, CAMERA, GLOBE, LINK, CROP, TAPE, SYNCED, UNSYNCED, FAVORITE, PICTURE, NEW_FOLDER, CAST, WEB_PAGE, PRIVATE, BOOK, SPEAKER, TRANSLATE, PLAY, PAUSE, VIDEO, CLOCK, MORE, FORMULA, TO_TEXT, STRAIGHTEN, LINE, RECT_SELECT, PAGE_ADD,
+enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE, SWAP, SET_SQUARE, PROTRACTOR, COMPASS, FORWARD, RELOAD, CAMERA, GLOBE, LINK, CROP, TAPE, SYNCED, UNSYNCED, FAVORITE, PICTURE, NEW_FOLDER, CAST, WEB_PAGE, PRIVATE, BOOK, SPEAKER, TRANSLATE, PLAY, PAUSE, VIDEO, CLOCK, MORE, FORMULA, TO_TEXT, STRAIGHTEN, LINE, RECT_SELECT, PAGE_ADD, PERSON, SHIELD, QR, EYE, DROP,
     // 1.0 Einstellungen (core glyphs.rs draws the same): the areas, the counter's minus, a field's ⌄.
-    CLOUD, PALETTE, TOOLBAR, WAND, EYE, INFO, MINUS, CHEVRON_DOWN }
+    CLOUD, PALETTE, TOOLBAR, WAND, INFO, MINUS, CHEVRON_DOWN }
 
 @Composable
 fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
@@ -212,6 +212,31 @@ fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
                 line(10f, 5.5f, 14f, 5.5f); line(10f, 18.5f, 14f, 18.5f); line(3.5f, 11f, 3.5f, 13f); line(20.5f, 11f, 20.5f, 13f)
             }
             Glyph.PAGE_ADD -> { line(6f, 3f, 18f, 3f, 18f, 21f, 6f, 21f, 6f, 3f); line(12f, 9f, 12f, 15f); line(9f, 12f, 15f, 12f) }
+            // 1.0 (pkg M, core glyphs.rs): a person, a shield, a QR code, an eye, a drop.
+            Glyph.PERSON -> {
+                drawCircle(tint, 3.8f * k, Offset(12f * k, 8f * k), style = st)
+                drawPath(Path().apply { moveTo(4.5f * k, 20.5f * k); cubicTo(4.5f * k, 16f * k, 8f * k, 13.8f * k, 12f * k, 13.8f * k); cubicTo(16f * k, 13.8f * k, 19.5f * k, 16f * k, 19.5f * k, 20.5f * k) }, tint, style = st)
+            }
+            Glyph.SHIELD -> drawPath(Path().apply {
+                moveTo(12f * k, 3f * k); lineTo(19.5f * k, 6f * k); lineTo(19.5f * k, 11.5f * k)
+                cubicTo(19.5f * k, 16f * k, 16.3f * k, 19.6f * k, 12f * k, 21f * k); cubicTo(7.7f * k, 19.6f * k, 4.5f * k, 16f * k, 4.5f * k, 11.5f * k)
+                lineTo(4.5f * k, 6f * k); close()
+            }, tint, style = st)
+            Glyph.QR -> {
+                line(4f, 4f, 10f, 4f, 10f, 10f, 4f, 10f, 4f, 4f); line(14f, 4f, 20f, 4f, 20f, 10f, 14f, 10f, 14f, 4f); line(4f, 14f, 10f, 14f, 10f, 20f, 4f, 20f, 4f, 14f)
+                line(14f, 14f, 16f, 14f); line(19f, 14f, 20f, 14f, 20f, 16f); line(14f, 17.5f, 14f, 20f, 16.5f, 20f); line(17.5f, 17.5f, 20f, 20f)
+            }
+            Glyph.EYE -> {
+                drawPath(Path().apply {
+                    moveTo(2.5f * k, 12f * k); cubicTo(5f * k, 7.5f * k, 8.3f * k, 5.5f * k, 12f * k, 5.5f * k); cubicTo(15.7f * k, 5.5f * k, 19f * k, 7.5f * k, 21.5f * k, 12f * k)
+                    cubicTo(19f * k, 16.5f * k, 15.7f * k, 18.5f * k, 12f * k, 18.5f * k); cubicTo(8.3f * k, 18.5f * k, 5f * k, 16.5f * k, 2.5f * k, 12f * k); close()
+                }, tint, style = st)
+                drawCircle(tint, 3f * k, Offset(12f * k, 12f * k), style = st)
+            }
+            Glyph.DROP -> drawPath(Path().apply {
+                moveTo(12f * k, 3.5f * k); cubicTo(12f * k, 3.5f * k, 5.5f * k, 10.5f * k, 5.5f * k, 14.5f * k); cubicTo(5.5f * k, 18.1f * k, 8.4f * k, 20.5f * k, 12f * k, 20.5f * k)
+                cubicTo(15.6f * k, 20.5f * k, 18.5f * k, 18.1f * k, 18.5f * k, 14.5f * k); cubicTo(18.5f * k, 10.5f * k, 12f * k, 3.5f * k, 12f * k, 3.5f * k); close()
+            }, tint, style = st)
             // 1.0 Einstellungen: the areas' icons, minus, the field's chevron.
             Glyph.CLOUD -> svgPath("M7 18.5H17.5A4 4 0 0 0 17.9 10.5A6 6 0 0 0 6.3 9.6A4.5 4.5 0 0 0 7 18.5Z", k, tint, st)
             Glyph.PALETTE -> {
@@ -220,10 +245,6 @@ fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
             }
             Glyph.TOOLBAR -> { line(3f, 8.5f, 21f, 8.5f, 21f, 15.5f, 3f, 15.5f, 3f, 8.5f); for (x in listOf(8f, 12f, 16f)) drawCircle(tint, 1.1f * k, Offset(x * k, 12f * k)) }
             Glyph.WAND -> { line(5f, 19f, 15f, 9f); line(13f, 7f, 17f, 11f); line(17f, 3f, 17f, 7f); line(15f, 5f, 19f, 5f); line(20f, 11f, 20f, 14f); line(18.5f, 12.5f, 21.5f, 12.5f) }
-            Glyph.EYE -> {
-                svgPath("M2.5 12C5 7.5 8.5 5.5 12 5.5C15.5 5.5 19 7.5 21.5 12C19 16.5 15.5 18.5 12 18.5C8.5 18.5 5 16.5 2.5 12Z", k, tint, st)
-                drawCircle(tint, 3f * k, Offset(12f * k, 12f * k), style = st)
-            }
             Glyph.INFO -> { drawCircle(tint, 8.5f * k, Offset(12f * k, 12f * k), style = st); line(12f, 11f, 12f, 16.5f); drawCircle(tint, 1.1f * k, Offset(12f * k, 7.8f * k)) }
             Glyph.MINUS -> line(5f, 12f, 19f, 12f)
             Glyph.CHEVRON_DOWN -> line(6f, 9f, 12f, 15f, 18f, 9f)

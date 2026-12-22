@@ -174,6 +174,11 @@ pub struct Settings {
     pub video_back: u8,
     /// Strokes written while a video runs remember its time ("Schrift läuft mit dem Video").
     pub video_ink_time: bool,
+    // 1.0 pkg M: the hold menu (core `hold`): "card", "bar" or "ring"; the tiles in their order
+    // ("": the standard eight); the pen held still opens it too (n0te Tablet).
+    pub hold_menu: String,
+    pub hold_tiles: String,
+    pub hold_pen: bool,
     // 1.0 Einstellungen (pkg E)
     /// "Lesbarkeit zuerst": n0te's words and readable faces in every design.
     pub plain_first: bool,
@@ -294,6 +299,9 @@ impl Default for Settings {
             video_pause_writing: false,
             video_back: 2,
             video_ink_time: true,
+            hold_menu: "card".into(),
+            hold_tiles: String::new(),
+            hold_pen: false,
             plain_first: false,
             update_pre: false,
             pen_name: String::new(),
@@ -421,6 +429,10 @@ impl Settings {
                 "video_pause_writing" => s.video_pause_writing = v == "1",
                 "video_back" => s.video_back = v.parse::<u8>().unwrap_or(2).min(10),
                 "video_ink_time" => s.video_ink_time = v != "0",
+                // 1.0 pkg M
+                "hold_menu" => s.hold_menu = n0te_core::hold::Style::from_key(v).key().into(),
+                "hold_tiles" => s.hold_tiles = n0te_core::hold::text(&n0te_core::hold::parse(v)),
+                "hold_pen" => s.hold_pen = v == "1",
                 _ => {}
             }
         }
@@ -507,6 +519,9 @@ impl Settings {
             + &format!("video_pause_writing={}\nvideo_back={}\nvideo_ink_time={}\n", u8::from(self.video_pause_writing), self.video_back, u8::from(self.video_ink_time))
             + &self.pkg2t_text()
             + &format!("beside_slot={}\nbeside_tab={}\n", self.beside_slot.min(1), self.beside_tab)
+            // 1.0 pkg M ("" tiles: the standard ones, not written)
+            + &format!("hold_menu={}\nhold_pen={}\n", self.hold_menu, u8::from(self.hold_pen))
+            + &if self.hold_tiles.is_empty() { String::new() } else { format!("hold_tiles={}\n", self.hold_tiles) }
             // 1.0 Einstellungen (pkg E): the log is JSON on one line.
             + &format!("plain_first={}\nupdate_pre={}\npen_name={}\nsettings_log={}\n", u8::from(self.plain_first), u8::from(self.update_pre), self.pen_name.replace(['\n', '\r'], " ").trim(), self.settings_log.replace(['\n', '\r'], ""))
     }

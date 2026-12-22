@@ -1752,10 +1752,10 @@ fn guests_are_named_their_frames_can_be_hidden_and_the_share_panel_lists_them() 
     h.message(Message::Live(presence(Some(sheet))));
     assert_eq!(marks(&h), vec!["Mia".to_string()]);
 
-    // The share panel with who's here and the invite's rights draws (no service needed).
-    // ... with someone at the door, a removed guest, approval and a PIN.
+    // 1.0: the guests menu with who's here and the links, each with its own menu (no service
+    // needed) ... with someone at the door, a removed guest, approval and a PIN.
     h.app.waiting = vec![Guest { invite: "inv1".into(), notebook: nb.clone(), name: "Cleo".into(), device: "dev-cleo".into(), write: false }];
-    h.app.share = Some(vec![Invite {
+    h.app.guest_ui.links = vec![Invite {
         id: "inv1".into(),
         notebook: nb,
         rw: false,
@@ -1770,15 +1770,56 @@ fn guests_are_named_their_frames_can_be_hidden_and_the_share_panel_lists_them() 
         banned: vec![("dev-ben".into(), "Ben".into())],
         person: false,
         days: Some(0),
-    }]);
+    }];
+    use n0te_desktop::guests::{self, Sub};
+    h.app.chrome.menu = Some((n0te_desktop::editor::Menu::Guests, iced::Rectangle::new(Point::new(1300.0, 850.0), Size::new(120.0, 28.0))));
     h.events(&[]);
-    // "Entfernen" asks first: one click only arms it (nothing sent yet).
+    for label in ["möchte herein", "Im Notizbuch · 1", "Links · 1", "Nur lesen", "Ohne Ablauf", "Ansicht", "Einladen"] {
+        assert!(shows(&mut h, label), "{label}");
+    }
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("guests-menu-links.png"));
+    }
+    // The link's own menu: its rights, validity, safety (the PIN), the removed device to let in.
+    click_on(&mut h, guests::id("link-inv1"));
+    assert_eq!(h.app.guest_ui.sub, Some(Sub::Link("inv1".into())));
+    for label in ["Teilen", "Kopieren", "QR-Code", "Widerrufen", "Gültig", "Sicherheit", "PIN 4821 +1", "Entfernt · 1", "Ben", "Wieder zulassen"] {
+        assert!(shows(&mut h, label), "{label}");
+    }
+    let row = h.bounds_of(guests::id("link-valid")).expect("Gültig");
+    assert!(row.width <= n0te_desktop::ui::COMPACT_W + 0.5, "a small menu: {row:?}");
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("guests-link.png"));
+    }
+    // Revoking asks once: the first click only asks.
+    click_on(&mut h, guests::id("link-revoke"));
+    assert_eq!(h.app.guest_ui.sure.as_deref(), Some("inv1"));
+    assert!(shows(&mut h, "Wirklich?"));
+    // Its safety: the PIN shown with "Neue PIN".
+    h.message(Message::Guests(guests::Msg::Sub(Some(Sub::LinkSafety("inv1".into())))));
+    h.events(&[]);
+    for label in ["Erst bestätigen", "Nur ein Gerät", "PIN verlangen", "Neue PIN", "4821"] {
+        assert!(shows(&mut h, label), "{label}");
+    }
+    // The view's switches a step in.
+    h.message(Message::Guests(guests::Msg::Sub(Some(Sub::View))));
+    h.events(&[]);
+    assert!(shows(&mut h, "Zeigen, wo Gäste hinschauen") && shows(&mut h, "Gäste sehen, wo ich hinschaue"));
+    // A person: go there, bring here, following, "Entfernen" asking once.
+    h.message(Message::Guests(guests::Msg::Sub(Some(Sub::Person("dev-mia".into())))));
+    h.events(&[]);
+    for label in ["Zu Mia springen", "Zu mir holen", "Frei", "Ich folge", "Folgt mir", "Entfernen"] {
+        assert!(shows(&mut h, label), "{label}");
+    }
+    click_on(&mut h, guests::id("guest-remove"));
+    assert_eq!(h.app.guest_ui.sure.as_deref(), Some("dev-mia"));
+    assert!(shows(&mut h, "Wirklich entfernen?"));
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("guests-person.png"));
+    }
+    // (The old way still asks first too: one call only arms it.)
     h.message(Message::RemoveGuest("dev-mia".into()));
     assert_eq!(h.app.removing.as_deref(), Some("dev-mia"));
-    h.events(&[]);
-    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
-        h.screenshot(std::path::Path::new(&dir).join("share-guests.png"));
-    }
 }
 
 #[test]
@@ -1845,9 +1886,10 @@ fn as_a_guest_jump_follow_and_get_summoned_and_the_panels_draw() {
     h.message(Message::Live(LiveEvent::Summoned { device: "dev-owner".into(), notebook: nb.clone(), sheet: sheet.clone(), viewport: [20.0, 700.0, 320.0, 800.0] }));
     assert!(cam(&h).y > followed.y, "summoned there");
 
-    // The guest's panel, then the owner's (calm: one line per invite).
-    h.message(Message::ShowShare(true));
+    // The guest's menu (1.0: no window), then the owner's.
+    h.app.chrome.menu = Some((n0te_desktop::editor::Menu::Guests, iced::Rectangle::new(Point::new(1300.0, 850.0), Size::new(120.0, 28.0))));
     h.events(&[]);
+    assert!(shows(&mut h, "Zu Alex springen") && shows(&mut h, "Alex folgen") && shows(&mut h, "Rahmen von Alex zeigen"));
     if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
         h.screenshot(std::path::Path::new(&dir).join("share-guest-side.png"));
     }
@@ -1857,9 +1899,9 @@ fn as_a_guest_jump_follow_and_get_summoned_and_the_panels_draw() {
         Guest { invite: "inv1".into(), notebook: nb.clone(), name: "Ben".into(), device: "dev-ben".into(), write: true },
     ];
     let inv = |id: &str, rw: bool, pin: Option<&str>| Invite { id: id.into(), notebook: nb.clone(), rw, revoked: false, online: 1, link: format!("n0te://invite/{id}"), expires: 0, approve: pin.is_some(), single: false, pin: pin.map(Into::into), members: 1, banned: vec![], person: false, days: None };
-    h.app.share = Some(vec![inv("inv1", false, None), inv("inv2", true, Some("4821"))]);
-    h.app.invite_open = Some("inv2".into());
+    h.app.guest_ui.links = vec![inv("inv1", false, None), inv("inv2", true, Some("4821"))];
     h.events(&[]);
+    assert!(shows(&mut h, "Links · 2") && shows(&mut h, "Mitschreiben"));
     if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
         h.screenshot(std::path::Path::new(&dir).join("share-owner-side.png"));
     }
@@ -1878,7 +1920,7 @@ fn the_guests_menu_is_small_and_each_guest_has_a_menu_of_its_own() {
     h.app.guests = vec![guest("Mia", "dev-mia", false), guest("Ben", "dev-ben", true)];
     h.app.chrome.menu = Some((Menu::Guests, iced::Rectangle::new(Point::new(1300.0, 850.0), Size::new(120.0, 28.0))));
     h.events(&[]);
-    for label in ["möchte herein", "Im Notizbuch · 2", "schreibt", "liest", "Alle folgen mir", "Alle zu mir holen", "Einladen und verwalten …"] {
+    for label in ["möchte herein", "Im Notizbuch · 2", "schreibt", "liest", "Alle folgen mir", "Alle zu mir holen", "Ansicht", "Einladen"] {
         assert!(shows(&mut h, label), "{label}");
     }
     let mia = h.bounds_of(editor::id("guest-dev-mia")).expect("Mia's row");
@@ -1888,7 +1930,7 @@ fn the_guests_menu_is_small_and_each_guest_has_a_menu_of_its_own() {
     }
     // Mia's own menu, in place: go there, bring her here, following.
     h.click(mia.center());
-    assert_eq!(h.app.chrome.guest_sub.as_deref(), Some("dev-mia"));
+    assert_eq!(h.app.guest_ui.sub, Some(n0te_desktop::guests::Sub::Person("dev-mia".into())));
     assert!(shows(&mut h, "Zu Mia springen") && h.bounds_of(editor::id("guest-summon")).is_some());
     if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
         h.screenshot(std::path::Path::new(&dir).join("guests-menu-mia.png"));
@@ -1900,7 +1942,7 @@ fn the_guests_menu_is_small_and_each_guest_has_a_menu_of_its_own() {
     // Opened again: at its first step.
     h.message(Message::Chrome(editor::Msg::Open(Menu::Guests, iced::Rectangle::new(Point::new(1300.0, 850.0), Size::new(120.0, 28.0)))));
     h.message(Message::Chrome(editor::Msg::Open(Menu::Guests, iced::Rectangle::new(Point::new(1300.0, 850.0), Size::new(120.0, 28.0)))));
-    assert!(h.app.chrome.guest_sub.is_none());
+    assert!(h.app.guest_ui.sub.is_none());
 }
 
 /// The guests menu's following: the owner follows a guest (moving by hand ends it, the chip
@@ -1924,11 +1966,11 @@ fn the_owner_follows_a_guest_and_a_led_guest_goes_back_after_moving_by_hand() {
     h.app.guests = vec![Guest { invite: "inv1".into(), notebook: nb.clone(), name: "Mia".into(), device: "dev-mia".into(), write: false }];
     guests_menu(&mut h);
     assert!(shows(&mut h, "Alle folgen mir"));
-    h.message(Message::Chrome(n0te_desktop::editor::Msg::GuestSub(Some("dev-mia".into()))));
-    for label in ["Aus", "Ich folge", "Folgt mir"] {
+    h.message(Message::Guests(n0te_desktop::guests::Msg::Sub(Some(n0te_desktop::guests::Sub::Person("dev-mia".into())))));
+    for label in ["Frei", "Ich folge", "Folgt mir"] {
         assert!(shows(&mut h, label), "{label}");
     }
-    h.message(Message::Chrome(n0te_desktop::editor::Msg::GuestSub(None)));
+    h.message(Message::Guests(n0te_desktop::guests::Msg::Sub(None)));
     // Following Mia: there at once, along with her, the chip says so; moving by hand ends it.
     h.message(presence("dev-mia", [20.0, 30.0, 320.0, 230.0]));
     let before = cam(&h);
@@ -3972,10 +4014,10 @@ fn the_bars_plus_adds_pages_and_its_menus_close_by_a_click_beside_or_esc() {
     h.message(key(&h, Named::Escape));
     assert_eq!(menu(&h), None);
     assert!(matches!(h.app.screen, Screen::Notebook(_)), "Esc closed the menu only");
-    // "Gäste einladen" there opens the guests dialog (the menu closes).
+    // "Gäste einladen" there (1.0): the invite menu in the share menu's place.
     click_on(&mut h, editor::id("share"));
     click_on(&mut h, editor::id("share-guests"));
-    assert!(h.app.share.is_some() && menu(&h).is_none());
+    assert_eq!((menu(&h), h.app.guest_ui.sub.clone()), (Some(Menu::Share), Some(n0te_desktop::guests::Sub::Invite)));
 }
 
 /// Teilen & Exportieren (0.53.0): a small menu at its button — the PDFs as icons, guests,
@@ -4427,28 +4469,68 @@ fn shared_with_me_lists_what_others_shared_and_joins_it() {
     assert!(matches!(&h.app.screen, Screen::Notebook(s) if s.id == id), "opened");
 }
 
-/// Sharing: a new link for everyone with it or for one person (said what it means); an invite
-/// for one person says so and doesn't offer "Nur für ein Gerät" (it binds already).
+/// "Gäste einladen" (1.0): everything set before anything is sent — rights, for whom (one person
+/// said what it means), how long, safety (a PIN shown, a new one) — then Teilen, Kopieren,
+/// QR-Code; a link for one person doesn't offer "Nur ein Gerät" (it binds already). "Bestehende
+/// Links" lead to the links when there are some.
 #[test]
-fn an_invite_for_one_person_is_chosen_when_sharing() {
+fn an_invite_is_set_up_before_it_is_sent() {
+    use n0te_desktop::guests::{self, Msg as G, Sub};
     use n0te_desktop::live::Invite;
     let mut h = opened("person");
     let nb = open(&h).id.clone();
-    let hint = "Nur wer den Link als Erstes öffnet, mit den eigenen Geräten (Laptop, Tablet) — sonst niemand.";
-    h.message(Message::ShowShare(true));
+    click_on(&mut h, n0te_desktop::editor::id("share"));
+    click_on(&mut h, n0te_desktop::editor::id("share-guests"));
+    for label in ["Gäste einladen", "Nur lesen", "Mitschreiben", "Für", "Alle mit Link", "Gültig", "7 Tage", "Sicherheit", "Aus", "Teilen", "Kopieren", "QR-Code"] {
+        assert!(shows(&mut h, label), "{label}");
+    }
+    assert!(h.find("Bestehende Links").is_none(), "no links yet");
+    let row = h.bounds_of(guests::id("invite-for")).expect("Für");
+    assert!(row.width <= n0te_desktop::ui::COMPACT_W + 0.5, "a small menu: {row:?}");
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("invite-menu.png"));
+    }
+    click_on(&mut h, guests::id("invite-write"));
+    assert!(h.app.guest_ui.draft.write);
+    click_on(&mut h, guests::id("invite-for"));
+    let hint = "Eine Person: wer den Link als Erstes öffnet, mit den eigenen Geräten – sonst niemand.";
+    assert!(shows(&mut h, hint));
+    click_on(&mut h, guests::id("for-one"));
+    assert!(h.app.guest_ui.draft.person && h.app.guest_ui.sub == Some(Sub::Invite));
+    click_on(&mut h, guests::id("invite-valid"));
+    click_on(&mut h, guests::id("valid-30"));
+    assert_eq!(h.app.guest_ui.draft.days, 30);
+    assert!(shows(&mut h, "30 Tage"));
+    click_on(&mut h, guests::id("invite-safety"));
+    assert!(shows(&mut h, "Erst bestätigen") && shows(&mut h, "PIN verlangen"));
+    assert!(h.find("Nur ein Gerät").is_none(), "one person binds already");
+    click_on(&mut h, guests::id("safety-pin"));
+    let pin = h.app.guest_ui.draft.pin.clone().expect("a PIN");
+    assert!(pin.len() == 4 && shows(&mut h, &pin) && shows(&mut h, "Neue PIN"));
+    click_on(&mut h, guests::id("safety-new-pin"));
+    assert!(h.app.guest_ui.draft.pin.as_ref().is_some_and(|p| p.len() == 4));
+    h.message(Message::Guests(G::Sub(Some(Sub::Invite))));
     h.events(&[]);
-    assert!(shows(&mut h, "Für alle mit Link") && shows(&mut h, "Für eine Person"));
-    assert!(h.find(hint).is_none());
-    h.message(Message::InvitePerson(true));
-    assert!(h.app.invite_person);
+    let shown_pin = format!("PIN {}", h.app.guest_ui.draft.pin.clone().unwrap());
+    assert!(shows(&mut h, "Eine Person") && shows(&mut h, &shown_pin));
+    // Nothing is made before Teilen, Kopieren or QR-Code (without the service: it says why).
+    assert!(h.app.guest_ui.draft.link.is_none());
+    click_on(&mut h, guests::id("invite-copy"));
+    assert!(h.app.guest_ui.draft.link.is_none() && h.app.status.as_deref().is_some_and(|s| s.starts_with("Einladen")));
+    // With links: "Bestehende Links" a step in; a link's QR code.
+    h.app.guest_ui.links = vec![Invite { id: "p1".into(), notebook: nb, rw: true, revoked: false, online: 0, link: "n0te://invite/p1".into(), expires: 0, approve: false, single: false, pin: None, members: 1, banned: vec![], person: true, days: None }];
     h.events(&[]);
-    assert!(h.find(hint).is_some());
-    h.app.share = Some(vec![Invite { id: "p1".into(), notebook: nb, rw: true, revoked: false, online: 0, link: "n0te://invite/p1".into(), expires: 0, approve: false, single: false, pin: None, members: 1, banned: vec![], person: true, days: None }]);
-    h.app.invite_open = Some("p1".into());
-    h.events(&[]);
-    assert!(h.find("ohne Ablauf · eine Person").is_some());
-    assert!(!shows(&mut h, "Nur für ein Gerät"));
-    assert!(shows(&mut h, "Neue Gäste erst bestätigen"));
+    click_on(&mut h, guests::id("invite-links"));
+    assert!(shows(&mut h, "Links · 1"));
+    click_on(&mut h, guests::id("link-p1"));
+    assert!(shows(&mut h, "Für eine Person"));
+    assert!(h.find("Nur ein Gerät").is_none());
+    click_on(&mut h, guests::id("link-qr"));
+    assert_eq!(h.app.guest_ui.sub, Some(Sub::LinkQr("p1".into())));
+    assert!(h.app.guest_ui.qr.as_ref().is_some_and(|(l, _)| l == "n0te://invite/p1"));
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("invite-qr.png"));
+    }
 }
 
 /// As a guest: the owner's connection going while its notebook is open is said (the view would
@@ -4640,4 +4722,46 @@ fn picked_pages_turn_right_or_left_in_words() {
     assert!(sa.width < sa.height, "and back");
     h.message(Message::Outline(Msg::Picking(false)));
     assert!(!open(&h).outline.pick_turn);
+}
+
+/// "Einladung öffnen" (1.0, pkg M): a link shows as a card with what it says (title, from whom,
+/// rights, until when) and "Beitreten"; a link that asks for a PIN asks right there (Beitreten
+/// waits for four digits); "Anderen Link einfügen" gives the field; what isn't a link says so.
+#[test]
+fn an_invite_says_what_it_is_before_joining() {
+    use n0te_desktop::guests::{self, Facts};
+    let root = temp_root("joincard");
+    let mut h = Harness::new(App::new(&root), "tiny-skia", Size::new(1600.0, 900.0), 1.0).expect("tiny-skia renderer");
+    let link = "https://discoveryfox.github.io/n0te/j#AAAABBBB";
+    h.message(Message::JoinLink(link.into()));
+    // (No service in tests: the facts as it would give them.)
+    h.app.guest_ui.join = Some((link.into(), Some(Facts { title: "Handschrift".into(), owner: "Max".into(), write: false, expires: 0, pin: true, approve: false })));
+    h.app.guest_ui.join_typing = false;
+    h.events(&[]);
+    for label in ["Einladung", "Handschrift", "von Max · nur lesen", "ohne Ablauf", "Beitreten", "Anderen Link einfügen"] {
+        assert!(shows(&mut h, label), "{label}");
+    }
+    let card = h.bounds_of(guests::id("join-card")).expect("the card");
+    assert!(card.width <= 380.0, "{card:?}");
+    assert!(h.bounds_of(guests::id("join-pin")).is_some(), "the PIN asked here");
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("join-card.png"));
+    }
+    h.message(Message::JoinPin("48".into()));
+    h.events(&[]);
+    let go = h.bounds_of(guests::id("join-go")).unwrap();
+    h.click(go.center());
+    assert!(h.app.joining.is_some(), "not with two digits");
+    // Another link: the field; something else says it isn't one.
+    click_on(&mut h, guests::id("join-other"));
+    assert_eq!(h.app.joining.as_deref(), Some(""));
+    assert!(h.bounds_of(guests::id("join-field")).is_some());
+    h.message(Message::JoinLink("hallo".into()));
+    h.events(&[]);
+    assert!(shows(&mut h, "Das ist kein n0te-Einladungslink."));
+    if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
+        h.screenshot(std::path::Path::new(&dir).join("join-field.png"));
+    }
+    h.message(Message::CancelJoin);
+    assert!(h.app.joining.is_none());
 }

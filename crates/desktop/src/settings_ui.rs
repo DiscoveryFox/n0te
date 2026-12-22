@@ -659,6 +659,10 @@ pub fn view(app: &App) -> Element<'_, Message> {
     if let Some(said) = &app.status {
         screen = stack![screen, container(toast(said)).width(Length::Fill).height(Length::Fill).align_x(Alignment::Center).align_y(Alignment::End).padding(24)].into();
     }
+    // 1.0 (pkg M): the hold menu tried on the settings' paper (Finger & Gesten › Kacheln und Vorschau).
+    if let Some(layer) = crate::hold::try_layer(app) {
+        screen = stack![screen, layer].into();
+    }
     // A field's list, at the field.
     if let Some((key, at)) = pg.list
         && let Some(e) = idx::entry(key)
@@ -1072,7 +1076,8 @@ fn block<'a>(app: &'a App, e: &'static Entry) -> Option<Piece<'a>> {
         "laser_look" => Piece::Row(rows::boxed(crate::laser_ui::picker(app.settings.laser))),
         // The pen's pane in the column when there is no right side for it.
         "pen_test" if !three_columns(app) && crate::mode() == crate::Mode::Tablet => Piece::Cards(vec![crate::tablet::pentest::pane(app, (app.window.width - 60.0).clamp(300.0, 520.0), 760.0, app.settings_page.readings)]),
-        "hold_settings" => Piece::Row(rows::boxed(hold_stub())),
+        // Package M's piece: Karte, Leiste oder Ring, the tiles, the pen, tried on the preview.
+        "hold_settings" => Piece::Row(rows::boxed(crate::hold::hold_settings(app))),
         "formula_ui" => Piece::Cards(vec![crate::formula_ui::card(app)]),
         "format_picker" => Piece::Row(rows::boxed(format_picker(app))),
         "web_reading_block" => Piece::Cards(crate::web::reading::settings_cards(app)),
@@ -1087,17 +1092,6 @@ fn block<'a>(app: &'a App, e: &'static Entry) -> Option<Piece<'a>> {
         // The pieces the search finds in the cloud's screen, the pair button in the title row.
         _ => Piece::Nothing,
     })
-}
-
-/// Finger halten's own settings: package M's piece goes here.
-fn hold_stub<'a>() -> Element<'a, Message> {
-    // pkg M: crate::…::hold_settings(app) replaces this stub when package M is merged.
-    column![
-        rows::words(tr("Karte, Leiste oder Ring, die Kacheln und ihre Reihenfolge"), 15.0).color(p().text),
-        rows::words(tr("Kommt mit dem neuen Halten-Menü."), 13.0).color(p().muted),
-    ]
-    .spacing(4)
-    .into()
 }
 
 // --- right: why ----------------------------------------------------------------------------------

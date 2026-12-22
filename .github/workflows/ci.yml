@@ -8,7 +8,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, next]
     # Text-only changes don't need a build.
     paths-ignore: ["**.md", "docs/**", "LICENSE", ".github/workflows/release.yml"]
   pull_request:

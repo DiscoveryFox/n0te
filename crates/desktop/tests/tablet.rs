@@ -589,7 +589,7 @@ fn the_pen_tools_open_their_menus_on_a_second_click_or_a_right_click() {
     // The pen is chosen: a click opens its menu, a click beside it closes it.
     h.click(pen.center());
     assert_eq!(menu(&h), Some(Menu::Pen));
-    assert!(h.find(n0te_desktop::i18n::tr("Spitz beginnen und enden")).is_some(), "the fountain pen's options");
+    assert!(h.find(n0te_desktop::i18n::tr("Füller einstellen")).is_some(), "the fountain pen's options a step in");
     h.click(Point::new(900.0, 600.0));
     assert_eq!(menu(&h), None);
     // The eraser: the first click picks it, the second opens its menu; a way in it closes it.
@@ -2154,8 +2154,10 @@ fn pen_and_marker_keep_their_own_colours_and_widths() {
     assert_eq!(h.app.tablet.inks[1].palette, 2);
 }
 
-/// The colour menu (a right click or a hold on a colour), as on the tablet: the picker sets a
-/// colour for that slot, other slots are edited from the menu, presets apply at once.
+/// The colour menu (1.0, pkg M: a right click or a hold on a colour; tap and done, 264 px): a
+/// preset applies to the slot and closes; another slot is edited from the menu; "Eigene Farbe" a
+/// step in applies at once, keeps it on letting go (recent), "Zurück" goes back to the old one;
+/// the palette's own menu resets it and keeps the colour as a favourite pen; "Füllen" a step in.
 #[test]
 fn the_colour_menu_sets_a_slot_of_the_palette_shown() {
     use n0te_desktop::editor::{self, Menu};
@@ -2166,28 +2168,64 @@ fn the_colour_menu_sets_a_slot_of_the_palette_shown() {
     h.message(Message::Chrome(editor::Msg::Open(Menu::Color(1), b)));
     h.frame();
     h.screenshot(shots().join("tablet-colour-menu.png"));
-    assert!(h.bounds_of(tool_id("color-apply")).is_some() && h.find(format!("#{:06X}", n0te_core::pens::PALETTES[0][1] & 0x00FF_FFFF)).is_some(), "the picker at the slot's colour");
-    // The picker moved, then applied: the slot has the colour, picked, the menu closes.
+    let own = h.bounds_of(tool_id("color-own")).expect("Eigene Farbe");
+    assert!(own.width <= n0te_desktop::ui::COMPACT_W + 0.5, "a small menu: {own:?}");
+    assert!(h.find(format!("#{:06X}", n0te_core::pens::PALETTES[0][1] & 0x00FF_FFFF)).is_some(), "the slot's colour at Eigene Farbe");
+    assert!(h.find(n0te_desktop::i18n::tr("Standard")).is_some() && h.bounds_of(tool_id("palette-menu")).is_some());
+    // "Eigene Farbe": the picker applies at once; letting go keeps it (recent); "Zurück".
+    h.message(Message::Chrome(editor::Msg::Sub(Some("own"))));
+    h.frame();
+    h.screenshot(shots().join("tablet-colour-own.png"));
+    let old = h.app.tablet.set().slot(1);
     h.message(Message::Tablet(Msg::ColorHsv(1, 200.0, 0.6, 0.7)));
-    let want = n0te_core::pens::from_hsv(200.0, 0.6, 0.7);
+    let want = n0te_core::pens::from_hsv(200.0, 0.6, 0.7) | 0xFF00_0000;
     h.frame();
     assert!(h.find(format!("#{:06X}", want & 0x00FF_FFFF)).is_some(), "the new colour's hex");
-    let apply = h.bounds_of(tool_id("color-apply")).expect("Übernehmen");
-    h.click(apply.center());
-    assert_eq!((h.app.tablet.set().slot(1), h.app.tablet.set().color), (want, 1));
-    assert!(h.app.chrome.menu.is_none(), "closed");
+    assert_eq!((h.app.tablet.set().slot(1), h.app.tablet.set().color), (want, 1), "applied at once");
+    assert!(h.app.chrome.menu.is_some(), "and still open");
+    h.message(Message::Tablet(Msg::ColorDone(1)));
     assert_eq!(h.app.tablet.recent.first(), Some(&want));
-    // Another slot from the menu: it stays open on that one; a preset applies to it.
+    let back = h.bounds_of(tool_id("color-back")).expect("Zurück");
+    h.click(back.center());
+    assert_eq!(h.app.tablet.set().slot(1), old, "back to the old colour");
+    assert_eq!(h.app.chrome.sub, None, "the menu's first step again");
+    // The colours used last that the palette doesn't hold.
+    h.frame();
+    let recent = n0te_desktop::i18n::tr("Zuletzt benutzt");
+    assert!(h.bounds_of(tool_id("color-recent")).is_some(), "the recent row");
+    assert!([recent.to_string(), n0te_desktop::theme::cased(recent), recent.to_uppercase()].iter().any(|t| h.find(t.as_str()).is_some()), "its caption");
+    // A preset: this slot gets it, the menu closes (tap and done).
+    h.message(Message::Tablet(Msg::SetColor(1, n0te_core::pens::PRESETS[4])));
+    assert_eq!(h.app.tablet.set().slot(1), n0te_core::pens::PRESETS[4] | 0xFF00_0000);
+    assert!(h.app.chrome.menu.is_none(), "closed");
+    // Another slot from the menu: it stays open on that one.
     h.message(Message::Chrome(editor::Msg::Open(Menu::Color(1), b)));
     h.message(Message::Tablet(Msg::EditSlot(3)));
     assert!(matches!(h.app.chrome.menu, Some((Menu::Color(3), _))));
     h.message(Message::Tablet(Msg::SetColor(3, n0te_core::pens::PRESETS[16])));
     assert_eq!(h.app.tablet.set().slot(3), n0te_core::pens::PRESETS[16]);
-    // The marker's palette is its own; resetting puts the pen's colours back.
+    // The palette's menu: reset, a favourite pen with this colour; the marker's palette is its own.
+    h.message(Message::Chrome(editor::Msg::Open(Menu::Color(3), b)));
+    h.message(Message::Chrome(editor::Msg::Sub(Some("palette"))));
+    h.frame();
+    h.screenshot(shots().join("tablet-colour-palette.png"));
+    let pens = n0te_desktop::i18n::tr("Paletten des Stifts");
+    assert!([pens.to_string(), n0te_desktop::theme::cased(pens), pens.to_uppercase()].iter().any(|t| h.find(t.as_str()).is_some()), "the pen's palettes");
+    let favs = h.app.tablet.favourites.len();
+    click_on(&mut h, tool_id("palette-favourite"));
+    assert_eq!(h.app.tablet.favourites.len(), favs + 1, "a favourite pen");
+    assert!(matches!(h.app.tablet.favourites.last(), Some(n0te_desktop::tablet::Favourite::Pen { color, marker: false, .. }) if *color == n0te_core::pens::PRESETS[16] | 0xFF00_0000));
     assert_eq!(h.app.tablet.inks[1].palettes[0], n0te_core::pens::MARKER_PALETTES[0]);
     h.message(Message::Tablet(Msg::ResetPalette));
     assert_eq!(h.app.tablet.set().colors(), n0te_core::pens::PALETTES[0]);
+    // "Füllen": area or hatching, as a favourite.
+    h.message(Message::Chrome(editor::Msg::Open(Menu::Color(0), b)));
+    click_on(&mut h, tool_id("color-fill"));
+    click_on(&mut h, tool_id("fill-hatch"));
+    assert!(h.app.tablet.fill_hatch);
+    assert!(h.bounds_of(tool_id("fill-favourite")).is_some());
     // The pipette: the next touch on a page takes the ink there into the slot.
+    h.message(Message::Chrome(editor::Msg::Close));
     let (_, _, a) = first_page(&h, 0.4, 0.75);
     h.message(Message::Tablet(Msg::Color(2)));
     drag(&mut h, a, Point::new(a.x + 80.0, a.y), 6);
@@ -2196,6 +2234,144 @@ fn the_colour_menu_sets_a_slot_of_the_palette_shown() {
     h.release();
     assert_eq!(h.app.tablet.set().slot(0), n0te_core::pens::PALETTES[0][2], "the stroke's colour");
     assert!(h.app.tablet.pipette.is_none());
+}
+
+/// The pen menu (1.0, pkg M: 264 px like every menu): the four pens, the lines, "Füller
+/// einstellen" a step in with pressure, tempo, nib and pointed ends (nothing lost).
+#[test]
+fn the_pen_menu_is_small_and_the_fountain_pen_is_a_step_in() {
+    use n0te_desktop::editor::{self, Menu};
+    use n0te_desktop::tablet::toolbar::tool_id;
+    let mut h = opened("penmenu");
+    h.message(Message::Tablet(Msg::Pen(n0te_core::pens::PenType::Fountain)));
+    let pen = h.bounds_of(tool_id("pen")).expect("the pen");
+    h.message(Message::Chrome(editor::Msg::Open(Menu::Pen, pen)));
+    h.frame();
+    h.screenshot(shots().join("tablet-pen-menu.png"));
+    let row = h.bounds_of(tool_id("fountain")).expect("Füller einstellen");
+    assert!(row.width <= n0te_desktop::ui::COMPACT_W + 0.5, "264: {row:?}");
+    for p in n0te_core::pens::PenType::ALL {
+        assert!(h.bounds_of(tool_id(&format!("pen-{}", p.key()))).is_some(), "{p:?}");
+    }
+    click_on(&mut h, tool_id("dash-2"));
+    assert_eq!(h.app.tablet.dash, 2);
+    click_on(&mut h, tool_id("fountain"));
+    assert_eq!(h.app.chrome.sub, Some("fountain"));
+    h.frame();
+    h.screenshot(shots().join("tablet-pen-fountain.png"));
+    for t in ["Druck", "Tempo", "Rund", "Schräg", "Breit", "Spitze Enden"] {
+        assert!(h.find(n0te_desktop::i18n::tr(t)).is_some() || h.find(n0te_desktop::theme::cased(n0te_desktop::i18n::tr(t))).is_some(), "{t}");
+    }
+    let taper = h.app.tablet.fountain.taper;
+    click_on(&mut h, tool_id("taper"));
+    assert_eq!(h.app.tablet.fountain.taper, !taper);
+    click_on(&mut h, tool_id("nib-2"));
+    assert_eq!(h.app.tablet.fountain.nib, n0te_core::pens::Nib::Flat);
+    // A pencil has no line choice.
+    h.message(Message::Chrome(editor::Msg::Sub(None)));
+    h.message(Message::Tablet(Msg::Pen(n0te_core::pens::PenType::Pencil)));
+    h.message(Message::Chrome(editor::Msg::Open(Menu::Pen, pen)));
+    h.frame();
+    assert!(h.bounds_of(tool_id("dash-0")).is_none());
+}
+
+/// The hold menu (1.0, pkg M): the card by default (tiles four to a row, the page's row, "Mehr"
+/// in its place), the bar, the ring (dragged towards a tile and let go); only what works there;
+/// the settings piece picks the style and the tiles, and tries them on its paper.
+#[test]
+fn the_hold_menu_is_a_card_a_bar_or_a_ring() {
+    use n0te_core::hold::{Style, Tile};
+    use n0te_desktop::editor::Menu;
+    use n0te_desktop::hold::{self, Msg as H, id};
+    let mut h = opened("holdmenus");
+    let (_, _, a) = first_page(&h, 0.5, 0.7);
+    let menu = |h: &Harness| h.app.chrome.menu.map(|(m, _)| m);
+    // The card: the standard eight, the page's row.
+    h.right_click(a);
+    assert_eq!(menu(&h), Some(Menu::Hold));
+    h.frame();
+    h.screenshot(shots().join("hold-card.png"));
+    for t in Tile::DEFAULT {
+        assert!(h.bounds_of(id(&format!("tile-{}", t.key()))).is_some(), "{t:?}");
+    }
+    let tile = h.bounds_of(id("tile-text")).unwrap();
+    assert!(tile.height >= 70.0, "big tiles: {tile:?}");
+    assert!(h.bounds_of(id("page-new")).is_some() && h.bounds_of(id("page-mark")).is_some() && h.bounds_of(id("page-turn")).is_some());
+    // Mehr: the tiles not picked, in the menu's place.
+    click_on(&mut h, id("more"));
+    assert!(h.app.hold.more);
+    assert!(h.bounds_of(id("more-pdf")).is_some() && h.bounds_of(id("more-laser")).is_some() && h.bounds_of(id("more-text")).is_none());
+    h.frame();
+    h.screenshot(shots().join("hold-more.png"));
+    // A page after this one from the page's row.
+    h.message(n0te_desktop::app::Message::Chrome(n0te_desktop::editor::Msg::Close));
+    let pages = open(&h).pages.pages.len();
+    h.right_click(a);
+    click_on(&mut h, id("page-new"));
+    assert_eq!(open(&h).pages.pages.len(), pages + 1, "a new page");
+    assert_eq!(menu(&h), None);
+    // Marked from the hold menu.
+    h.right_click(a);
+    click_on(&mut h, id("page-mark"));
+    assert!(!open(&h).nb.marked().is_empty(), "marked");
+    // The bar.
+    h.message(Message::Hold(H::Style(Style::Bar)));
+    h.right_click(a);
+    h.frame();
+    h.screenshot(shots().join("hold-bar.png"));
+    assert!(h.bounds_of(id("tile-select")).is_some() && h.bounds_of(id("tile-video")).is_none(), "six in the bar");
+    h.message(Message::Chrome(n0te_desktop::editor::Msg::Close));
+    // The ring: centred on the finger; dragging right lights the first wedge, letting go runs it.
+    h.message(Message::Hold(H::Style(Style::Ring)));
+    h.right_click(a);
+    h.frame();
+    h.screenshot(shots().join("hold-ring.png"));
+    let ring = h.bounds_of(id("ring")).expect("the ring");
+    assert!((ring.center_x() - a.x).abs() < 2.0 && (ring.center_y() - a.y).abs() < 2.0, "centred on the finger: {ring:?} {a:?}");
+    h.message(Message::Hold(H::Ring(Point::new(a.x, a.y + 110.0), false)));
+    assert_eq!(h.app.hold.lit, Some(2), "down: the third wedge");
+    h.message(Message::Hold(H::Ring(Point::new(a.x + 110.0, a.y), true)));
+    assert_eq!(h.app.tablet.tool, Tool::Lasso, "Auswählen ran");
+    assert_eq!(menu(&h), None);
+    // Let go in the middle: the ring stays for a tap.
+    h.right_click(a);
+    h.message(Message::Hold(H::Ring(Point::new(a.x + 3.0, a.y + 2.0), true)));
+    assert_eq!(menu(&h), Some(Menu::Hold));
+    h.message(Message::Chrome(n0te_desktop::editor::Msg::Close));
+    // The settings piece: the three pictures, the tiles to pick and sort, the pen; its paper.
+    h.message(Message::Hold(H::Style(Style::Card)));
+    h.message(Message::Hold(H::Toggle(Tile::Laser)));
+    h.message(Message::Hold(H::Move(8, -8)));
+    assert_eq!(n0te_core::hold::parse(&h.app.settings.hold_tiles).first(), Some(&Tile::Laser));
+    h.right_click(a);
+    assert!(h.bounds_of(id("tile-laser")).is_some());
+    h.message(Message::Chrome(n0te_desktop::editor::Msg::Close));
+    h.message(Message::Hold(H::Reset));
+    assert_eq!(n0te_core::hold::parse(&h.app.settings.hold_tiles), Tile::DEFAULT.to_vec());
+    h.message(Message::ShowSettings(true));
+    h.message(Message::SettingsUi(n0te_desktop::settings_ui::Msg::Section(n0te_desktop::settings_ui::Section::Input)));
+    h.message(Message::Hold(H::Sorting(true)));
+    h.frame();
+    // (The piece is the section's last card: scrolled to.)
+    h.scroll(Point::new(700.0, 500.0), 0.0, -990.0);
+    h.frame();
+    h.screenshot(shots().join("hold-settings.png"));
+    for name in ["style-card", "style-bar", "style-ring", "sort", "pen", "off-select", "on-pdf"] {
+        assert!(h.bounds_of(id(name)).is_some(), "{name}");
+    }
+    assert!(h.find(n0te_desktop::i18n::trf("{} von {}", &[&8, &14])).is_some(), "8 von 14");
+    h.message(Message::Hold(H::Pen(true)));
+    assert!(h.app.settings.hold_pen);
+    h.scroll(Point::new(700.0, 500.0), 0.0, -4000.0);
+    h.frame();
+    h.screenshot(shots().join("hold-settings-end.png"));
+    h.message(Message::Hold(H::Try(Some(Point::new(500.0, 500.0)))));
+    h.frame();
+    h.screenshot(shots().join("hold-try.png"));
+    click_on(&mut h, id("tile-graph"));
+    assert_eq!(h.app.hold.said.as_deref(), Some(n0te_desktop::i18n::tr("Graph")));
+    assert!(h.app.hold.trying.is_none());
+    let _ = hold::CARD_W;
 }
 
 #[test]

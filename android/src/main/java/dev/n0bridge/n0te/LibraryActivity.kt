@@ -589,29 +589,15 @@ class LibraryActivity : ComponentActivity() {
         // A downloaded update: asked once when the app comes up; later the button at the top.
         (Updater.state as? Updater.State.Ready)?.takeIf { news == null && Updater.asked != it.release.version }?.let { UpdateDialog(it.release) }
         pinFor?.let { PinDialog(it) }
+        // 1.0 (pkg M): what the link says before joining (GuestMenus.kt), the PIN asked there.
         joining?.let { link ->
-            Dialog(onDismissRequest = { joining = null }) {
-                N0teType {
-                    Column(Modifier.width(480.dp).panel().padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        Heading("Einladung öffnen", 22.sp)
-                        Text("Das Notizbuch kommt direkt vom Gerät, das es geteilt hat, ohne Server.", color = Ui.Muted, fontSize = 13.sp)
-                        Field(link, "n0te://invite/…", mono = true) { joining = it }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Btn("QR scannen") {
-                                runCatching {
-                                    com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(this@LibraryActivity).startScan()
-                                        .addOnSuccessListener { b -> b.rawValue?.trim()?.let { joining = it } }
-                                        .addOnFailureListener { e -> android.widget.Toast.makeText(this@LibraryActivity, "QR-Scanner: ${e.message}", android.widget.Toast.LENGTH_LONG).show() }
-                                }
-                            }
-                            Spacer(Modifier.weight(1f))
-                            Btn("Abbrechen", BtnKind.QUIET) { joining = null }
-                            Spacer(Modifier.width(8.dp))
-                            Btn("Beitreten", BtnKind.PRIMARY, enabled = link.isNotBlank()) { joining = null; join(link) }
-                        }
-                    }
+            JoinDialog(link, scan = { got ->
+                runCatching {
+                    com.google.mlkit.vision.codescanner.GmsBarcodeScanning.getClient(this@LibraryActivity).startScan()
+                        .addOnSuccessListener { b -> b.rawValue?.trim()?.let(got) }
+                        .addOnFailureListener { e -> android.widget.Toast.makeText(this@LibraryActivity, "QR-Scanner: ${e.message}", android.widget.Toast.LENGTH_LONG).show() }
                 }
-            }
+            }, join = { l, pin -> joining = null; join(l, pin) }, close = { joining = null })
         }
     }
 

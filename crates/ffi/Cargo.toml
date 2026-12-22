@@ -17,6 +17,8 @@ n0te-platform.workspace = true
 n0te-formula.workspace = true
 uniffi.workspace = true
 thiserror.workspace = true
+# An invite as a QR code in the guests menus (1.0); the crate and version iced's qr_code widget draws with on the laptop.
+qrcode = { version = "0.13", default-features = false }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni-sys = "0.3"

@@ -92,6 +92,12 @@ pub enum Msg {
     ColorHsv(usize, f32, f32, f32),
     /// Another slot of the palette in the colour menu: picked, and the menu edits it.
     EditSlot(usize),
+    /// 1.0 (pkg M): "Eigene Farbe" let go (the picker's colour is kept: recent, saved).
+    ColorDone(usize),
+    /// 1.0: "Zurück" in "Eigene Farbe": the slot gets the colour it had before.
+    ColorBack(usize),
+    /// 1.0: "Als Favoriten-Stift merken": the pen (or marker) with slot `i`'s colour as a favourite.
+    FavouriteInk(usize),
     /// The pen's line: solid, dashed, dotted, dash-dot.
     Dash(u8),
     /// Picks a favourite (its index); keys 1–6 do too (on the page shown).
@@ -632,6 +638,10 @@ pub struct Tablet {
     clip_image: Option<(String, f32, f32)>,
     /// The last cut-out as PNG while the toast offers "Als Bild speichern".
     pub snipped: Option<Vec<u8>>,
+    /// 1.0 (pkg M): a cut-out is being made (for n0te's clipboard), and "Einfügen" was asked
+    /// for meanwhile: it is pasted as soon as it is there.
+    pub snipping: bool,
+    pub paste_after_snip: bool,
     /// Sheets whose handwriting is to be read (since when), and whether a read runs.
     index_due: HashMap<(String, String), std::time::Instant>,
     indexing: bool,
@@ -698,6 +708,8 @@ impl Default for Tablet {
             clip: Vec::new(),
             clip_image: None,
             snipped: None,
+            snipping: false,
+            paste_after_snip: false,
             index_due: HashMap::new(),
             indexing: false,
             sheets: HashMap::new(),
@@ -932,6 +944,11 @@ impl Tablet {
         self.clip.is_empty() && self.clip_image.is_none()
     }
 
+    /// 1.0 (pkg M): what was copied is a picture (a cut-out), not strokes.
+    pub fn clip_has_picture(&self) -> bool {
+        self.clip_image.is_some()
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -945,6 +962,12 @@ impl Tablet {
 }
 
 /// Where a window point lands: the pane, its camera's screen rectangle, the page point.
+/// 1.0 (pkg M): the strokes copied, small (each stroke's points and its ink), for the hold
+/// menu's "Einfügen"; None when nothing (or a picture) is copied.
+pub fn clip_picture(t: &Tablet) -> Option<Vec<(Vec<(f32, f32)>, u32)>> {
+    (!t.clip.is_empty()).then(|| t.clip.iter().map(|(b, pts)| (pts.iter().map(|p| (p.x, p.y)).collect(), b.color)).collect())
+}
+
 pub(super) fn locate(app: &App, x: f32, y: f32) -> Option<(PaneKey, Camera, Point)> {
     let Screen::Notebook(s) = &app.screen else { return None };
     let p = Point::new(x, y);
@@ -1016,7 +1039,7 @@ impl App {
     pub(crate) fn on_tablet(&mut self, m: Msg) -> Task<Message> {
         let remember = matches!(
             m,
-            Msg::Tool(_) | Msg::Pen(_) | Msg::Color(_) | Msg::Width(_) | Msg::Palette(_) | Msg::SetColor(..) | Msg::ResetPalette | Msg::EditSlot(_) | Msg::EraserMode(_) | Msg::FingerDraws(_) | Msg::WriteFlow(_) | Msg::Favourite(_) | Msg::AddFavourite | Msg::AddFillFavourite | Msg::RemoveFavourite(_) | Msg::Dash(_) | Msg::Instrument(_) | Msg::InstrumentOpacity(_) | Msg::SetWidth(..) | Msg::EraserSize(_) | Msg::FillHatch(_) | Msg::Barrel(_) | Msg::Fountain(_)
+            Msg::Tool(_) | Msg::Pen(_) | Msg::Color(_) | Msg::Width(_) | Msg::Palette(_) | Msg::SetColor(..) | Msg::ResetPalette | Msg::EditSlot(_) | Msg::ColorDone(_) | Msg::ColorBack(_) | Msg::FavouriteInk(_) | Msg::EraserMode(_) | Msg::FingerDraws(_) | Msg::WriteFlow(_) | Msg::Favourite(_) | Msg::AddFavourite | Msg::AddFillFavourite | Msg::RemoveFavourite(_) | Msg::Dash(_) | Msg::Instrument(_) | Msg::InstrumentOpacity(_) | Msg::SetWidth(..) | Msg::EraserSize(_) | Msg::FillHatch(_) | Msg::Barrel(_) | Msg::Fountain(_)
         );
         // A choice in a menu closes it (sliders and switches keep it open).
         // Not a palette: its menu pages through them (arrows, names, swipes) and stays open.
@@ -1169,8 +1192,41 @@ impl App {
                 }
             }
             Msg::ColorHsv(slot, h, sv, v) => {
+                // 1.0: it applies at once (the bar, the pen); the colour before stays for "Zurück".
                 let set = t.set();
-                t.color_edit = Some(ColorEdit { slot, palette: set.palette, marker: t.marker_shown(), from: set.slot(slot), h: h.clamp(0.0, 360.0), s: sv.clamp(0.0, 1.0), v: v.clamp(0.0, 1.0) });
+                let (palette, marker) = (set.palette, t.marker_shown());
+                let from = t.color_edit.filter(|e| e.slot == slot && e.palette == palette && e.marker == marker).map_or(set.slot(slot), |e| e.from);
+                let (h, sv, v) = (h.clamp(0.0, 360.0), sv.clamp(0.0, 1.0), v.clamp(0.0, 1.0));
+                t.color_edit = Some(ColorEdit { slot, palette, marker, from, h, s: sv, v });
+                t.set_mut().set_slot(slot, pens::from_hsv(h, sv, v) | 0xFF00_0000);
+                t.set_mut().pick(slot);
+            }
+            Msg::ColorDone(slot) => {
+                let c = t.set().slot(slot) | 0xFF00_0000;
+                t.recent.retain(|x| *x != c);
+                t.recent.insert(0, c);
+                t.recent.truncate(10);
+                if !matches!(t.tool, Tool::Pen | Tool::Marker) {
+                    t.tool = t.inking();
+                }
+            }
+            Msg::ColorBack(slot) => {
+                if let Some(e) = t.color_edit.take().filter(|e| e.slot == slot) {
+                    t.set_mut().set_slot(slot, e.from);
+                }
+                self.chrome.sub = None;
+            }
+            Msg::FavouriteInk(i) => {
+                let marker = t.marker_shown();
+                let f = Favourite::Pen { marker, pen: t.pen, color: t.slot_ink(i) | 0xFF00_0000, width: t.set().width_now(), dash: if marker { 0 } else { t.dash } };
+                if !t.favourites.contains(&f) && t.favourites.len() < MAX_FAVOURITES {
+                    t.favourites.push(f);
+                    t.fav_page = (t.favourites.len() - 1) / FAVOURITES_PAGE;
+                    self.chrome.menu = None;
+                    self.say(crate::i18n::tr("Als Favorit gemerkt · Rechtsklick entfernt").to_string());
+                } else {
+                    self.say(crate::i18n::tr("Schon gemerkt oder kein Platz mehr").to_string());
+                }
             }
             Msg::LaserClear => {
                 self.release_laser();
@@ -2521,9 +2577,24 @@ impl App {
         if d.points.iter().any(|p| (p.x - first.x).hypot(p.y - first.y) > still) {
             return false;
         }
-        let (pane, notebook, sheet_id, origin, live) = (d.pane, d.notebook.clone(), d.sheet.clone(), d.origin, d.live_id);
+        let (pane, notebook, sheet_id, origin, live, held) = (d.pane, d.notebook.clone(), d.sheet.clone(), d.origin, d.live_id, d.now_ms());
         let Some(sheet) = self.tablet_sheet(&notebook, &sheet_id) else { return false };
-        let Some(id) = object_at(sheet, first.x, first.y, 4.0 / cam.zoom) else { return false };
+        let Some(id) = object_at(sheet, first.x, first.y, 4.0 / cam.zoom) else {
+            // 1.0 (pkg M, "Auch mit dem Stift halten"): resting on nothing a while longer, the
+            // pen opens the hold menu there (no dot).
+            if self.settings.hold_pen && held >= crate::hold::PEN_MS {
+                self.tablet.drawing = None;
+                if let Screen::Notebook(split) = &mut self.screen
+                    && let Some(o) = split.pane_mut(pane)
+                {
+                    o.pages.live.borrow_mut().remove(&(LOCAL.to_string(), live));
+                }
+                let at = cam.to_screen(Rectangle::new(cam.origin, cam.viewport), first.x + origin.0, first.y + origin.1);
+                crate::hold::pen_held(self, at);
+                return true;
+            }
+            return false;
+        };
         // The dot it would have made goes (here and live at the others).
         self.tablet.drawing = None;
         if let Screen::Notebook(split) = &mut self.screen
@@ -2788,6 +2859,7 @@ impl App {
         let paper = (with_paper && pdf.is_none()).then(|| n0te_core::paper::ruling(spec.background, spec.spacing, (!placed.is_board()).then(|| (placed.rect.width(), placed.rect.height())), r));
         let job = crate::snip::Job { region: r, scale: crate::snip::scale_for(r.width(), r.height()), strokes, images, tapes, texts, pdf, paper };
         self.say(crate::i18n::tr(if to_file { "Bild wird erstellt …" } else { "Ausschnitt wird aufgenommen …" }));
+        self.tablet.snipping = !to_file;
         let (tx, rx) = iced::futures::channel::oneshot::channel();
         std::thread::spawn(move || {
             let made = crate::snip::render(job).and_then(|p| {
@@ -2802,9 +2874,13 @@ impl App {
     /// A cut-out arrived: into a file, or onto n0te's clipboard (a picture to paste) and the
     /// system's (other apps), with "Als Bild speichern" in the toast.
     fn snipped(&mut self, r: &Result<Snipped, String>, to_file: bool) -> Task<Message> {
+        if !to_file {
+            self.tablet.snipping = false;
+        }
         let s = match r {
             Ok(s) => s,
             Err(e) => {
+                self.tablet.paste_after_snip = false;
                 self.say(crate::i18n::trf("Ausschnitt fehlgeschlagen: {}", &[e]));
                 return Task::none();
             }
@@ -2827,6 +2903,10 @@ impl App {
         let system = self.persist_settings && crate::clip_image::put(&s.png, s.px.0, s.px.1, &s.rgba);
         self.say(crate::i18n::tr(if system { "Ausschnitt in der Zwischenablage · Einfügen setzt ihn auf die Seite" } else { "Ausschnitt kopiert · Einfügen setzt ihn auf die Seite" }));
         self.tablet.snipped = Some(s.png.clone());
+        // "Einfügen" was asked for while it was being made (the hold menu): now it is there.
+        if std::mem::take(&mut self.tablet.paste_after_snip) {
+            return self.on_tablet(Msg::Paste);
+        }
         Task::none()
     }
 

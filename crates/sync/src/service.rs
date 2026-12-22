@@ -611,6 +611,11 @@ fn dispatch(engine: &Engine, args: &[String]) -> Res<String> {
             serde_json::json!({ "all": all, "guests": guests }).to_string()
         }
         "waiting-json" => serde_json::to_string(&engine.status().waiting.iter().map(|g| serde_json::json!({ "invite": g.invite, "notebook": g.notebook, "name": g.name, "device": g.device, "write": g.role == Role::ReadWrite })).collect::<Vec<_>>()).unwrap_or_default(),
+        // invite-info-json <link>: what a link says before joining (1.0's join dialog)
+        "invite-info-json" => {
+            let f = crate::proto::invite_facts(&args[1..].join(" ")).map_err(e)?;
+            serde_json::json!({ "title": f.title, "owner": f.owner_name, "write": f.write, "expires": f.expires, "pin": f.pin, "approve": f.approve, "person": f.person }).to_string()
+        }
         "join" => {
             let pin = args.iter().position(|a| a == "--pin").and_then(|i| args.get(i + 1)).cloned();
             let nb = engine.join_with(&arg(1, "Link")?, pin.as_deref()).map_err(e)?;

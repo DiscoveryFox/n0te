@@ -14,6 +14,8 @@ pub mod fill;
 pub mod follow;
 pub mod format;
 pub mod glyphs;
+// 1.0 pkg M: the hold menu (card, bar, ring) and its tiles.
+pub mod hold;
 pub mod ids;
 pub mod import;
 pub mod ink;

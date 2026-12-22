@@ -5012,6 +5012,7 @@ dependencies = [
  "n0te-pdf",
  "n0te-platform",
  "n0te-sync",
+ "qrcode",
  "thiserror 2.0.21",
  "uniffi",
 ]

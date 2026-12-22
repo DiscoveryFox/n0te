@@ -92,6 +92,8 @@ class SettingsActivity : ComponentActivity() {
         if (savedInstanceState == null) intent.getStringExtra(EXTRA_SECTION)?.let { s ->
             val a = uniffi.n0te_ffi.settingsAreaOf(s)
             if (a.isNotEmpty()) go(a, when (s) { "news" -> "news"; "diag" -> "test_mode"; else -> "" })
+            // A setting's own key ("hold_tiles"): its area and topic.
+            else goTo(s)
         }
         PenNow.reset()
         formulaState = if (FormulaReader.loading) 1 else if (FormulaReader.installed()) 101 else 0
@@ -794,7 +796,7 @@ class SettingsActivity : ComponentActivity() {
             "toolbar" -> Column(Modifier.fillMaxWidth().settingsBox().padding(vertical = 8.dp)) { BarEditor(listMax = 560.dp) }
             "laser_look" -> Column(Modifier.fillMaxWidth().settingsBox().padding(18.dp)) { LaserLookPicker { tick++ } }
             "pen_test" -> if (inline && !wide) PenPane(Modifier.fillMaxWidth(), fill = false)
-            "hold_settings" -> HoldStub()
+            "hold_settings" -> HoldPiece()
             "format_picker" -> Column(Modifier.fillMaxWidth().settingsBox().padding(18.dp)) {
                 val (w, h) = Settings.newSize
                 FormatPicker(w, h) { nw, nh -> Settings.setNewSize(nw, nh); tick++ }
@@ -812,14 +814,11 @@ class SettingsActivity : ComponentActivity() {
         }
     }
 
-    /** Einstellungen › Finger & Gesten › Kacheln und Vorschau. */
+    /** Einstellungen › Finger & Gesten › Kacheln und Vorschau: package M's piece (Karte, Leiste
+     * oder Ring, the tiles and their order, the pen, tried on its preview). */
     @Composable
-    private fun HoldStub() {
-        // pkg M: HoldSettings() goes here (Karte / Leiste / Ring, the tiles and their order, live
-        // trying on the preview). Until package M is merged this page only says so.
-        SettingCard("Finger halten", rows = listOf(@Composable {
-            SettingRow("Kacheln auswählen und sortieren", sub = "Kommt mit den neuen Menüs") { RowNext("") }
-        }))
+    private fun HoldPiece() {
+        HoldSettings()
     }
 
     /** "Was überall gleich ist" (Geraete6). The devices agreeing on settings comes later (W2): shown, not working yet. */

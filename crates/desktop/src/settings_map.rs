@@ -35,10 +35,9 @@ pub fn has(app: &App, e: &Entry) -> bool {
     }
     let tablet = crate::mode() == crate::Mode::Tablet;
     match e.key {
-        // Kept only by the Android app so far (the bucket's drag; the hold menu comes with
-        // package M's piece, see hold_tiles).
-        "tool_fill" | "hold_menu" => false,
-        "pen_test" | "pencil" | "pen_id" | "hold_tiles" => tablet,
+        // Kept only by the Android app so far (the bucket's drag).
+        "tool_fill" => false,
+        "pen_test" | "pencil" | "pen_id" | "hold_menu" | "hold_tiles" => tablet,
         "web_desktop" => cfg!(target_os = "ios"),
         "formula_tex" => crate::latex::BUILTIN && !crate::ios::supported(),
         "update_auto" | "update_check" | "update_pre" => crate::updater::supported(),
@@ -88,6 +87,7 @@ fn value(st: &Settings, t: &crate::tablet::Tablet, key: &str) -> Option<String> 
         "finger_draws" => b(t.finger_draws),
         "write_flow" => b(t.write_flow),
         "pencil_opacity" => format!("{}", t.pencil_opacity),
+        "hold_menu" => n0te_core::hold::Style::from_key(&st.hold_menu).key().to_string(),
         "momentum" => b(st.momentum),
         "formula_center" => b(st.formula_center),
         "formula_tex" => b(st.formula_tex),
@@ -231,6 +231,7 @@ pub fn apply(app: &mut App, key: &str, raw: &str) -> Task<Message> {
             app.tablet.save();
             return Task::none();
         }
+        "hold_menu" => Message::Hold(crate::hold::Msg::Style(n0te_core::hold::Style::from_key(raw))),
         "momentum" => Message::Momentum(on),
         "formula_center" => Message::FormulaCenter(on),
         "formula_tex" => Message::SettingsUi(Msg::FormulaTex(on)),
@@ -377,7 +378,7 @@ mod tests {
         let t = crate::tablet::Tablet::default();
         let st = Settings::default();
         for e in idx::ENTRIES.iter().filter(|e| e.exists_on(on::LAPTOP | on::TABLET) && matches!(e.kind, Kind::Switch | Kind::Segments | Kind::Select | Kind::Counter | Kind::Slider)) {
-            if matches!(e.key, "hold_menu" | "tool_fill" | "web_desktop") {
+            if matches!(e.key, "tool_fill" | "web_desktop") {
                 continue;
             }
             let v = value(&st, &t, e.key).unwrap_or_else(|| panic!("{}: no value here", e.key));

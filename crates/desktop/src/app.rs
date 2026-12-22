@@ -109,6 +109,10 @@ pub enum Message {
     RemoteFrame(bool),
     /// The laser pointer's look (laser_ui.rs).
     Laser(crate::laser_ui::Msg),
+    /// 1.0 (pkg M): the guests and invite menus, the join dialog (guests.rs).
+    Guests(crate::guests::Msg),
+    /// 1.0 (pkg M): the hold menu and its settings (hold.rs).
+    Hold(crate::hold::Msg),
     /// The web page beside the notebook (web/pane.rs).
     Web(crate::web::pane::Msg),
     /// Live web pages as pages of the notebook (webpages.rs).
@@ -716,6 +720,10 @@ pub struct App {
     pub tablet: crate::tablet::Tablet,
     /// The editor's bar, chips and menus (the menu open, the zoom lock, …).
     pub chrome: crate::editor::Chrome,
+    /// 1.0 (pkg M): the guests and invite menus' state, the join dialog's link facts.
+    pub guest_ui: crate::guests::State,
+    /// 1.0 (pkg M): the hold menu's state (its ring, "Mehr", the settings' tiles open).
+    pub hold: crate::hold::State,
     /// Updates (Windows): what the last look found, and when it ran.
     pub update: crate::updater::Status,
     update_at: Option<Instant>,
@@ -890,6 +898,8 @@ impl App {
             last_key: 0,
             tablet: Default::default(),
             chrome: Default::default(),
+            guest_ui: Default::default(),
+            hold: Default::default(),
             update: crate::updater::Status::Idle,
             update_at: None,
             started: Instant::now(),
@@ -2228,6 +2238,8 @@ impl App {
                 };
                 // The open invite as a QR code (scan with the tablet / phone).
                 self.share_qr = self.share.as_ref().and_then(|v| v.iter().find(|i| Some(i.id.as_str()) == self.invite_open.as_deref() && !i.revoked)).and_then(|i| iced::widget::qr_code::Data::new(i.link.as_bytes()).ok());
+                // 1.0: no window any more; the guests and invite menus show the links.
+                crate::guests::refresh(self);
             }
             Message::Quellen(m) => return self.on_quellen(m),
             Message::ShowHistory(on) => {
@@ -2485,12 +2497,21 @@ impl App {
                 self.say(tr("Kopiert"));
                 return iced::clipboard::write(t);
             }
-            Message::StartJoin => self.joining = Some(String::new()),
+            Message::StartJoin => {
+                // 1.0: a link in the clipboard shows at once (what it says, guests.rs).
+                self.joining = Some(String::new());
+                self.guest_ui.join = None;
+                self.guest_ui.join_typing = true;
+                return iced::clipboard::read().map(|t| Message::Guests(crate::guests::Msg::JoinClip(t)));
+            }
             Message::CancelJoin => {
                 self.joining = None;
                 self.join_pin = None;
             }
-            Message::JoinLink(l) => self.joining = Some(l),
+            Message::JoinLink(l) => {
+                self.joining = Some(l);
+                crate::guests::join_changed(self);
+            }
             Message::Ios(e) => {
                 return match e {
                     crate::ios::Event::Link(l) => self.handle(Message::HandedOver(l)),
@@ -2515,6 +2536,7 @@ impl App {
                 // open goes there (what is open is saved and closed).
                 let back = if matches!(self.screen, Screen::Notebook(_)) { self.handle(Message::Back) } else { Task::none() };
                 self.joining = Some(l);
+                crate::guests::join_changed(self);
                 return Task::batch([back, iced::window::latest().and_then(iced::window::gain_focus)]);
             }
             Message::JoinPin(p) => self.join_pin = Some(p.chars().filter(char::is_ascii_digit).take(8).collect()),
@@ -2599,6 +2621,8 @@ impl App {
             }
             Message::SettingsUi(m) => return crate::settings_ui::update(self, m),
             Message::Laser(m) => crate::laser_ui::update(self, m),
+            Message::Guests(m) => return crate::guests::update(self, m),
+            Message::Hold(m) => return crate::hold::update(self, m),
             Message::Bar(m) => return crate::bar_editor::update(self, m),
             Message::Shared(m) => return crate::shared_page::update(self, m),
             Message::Cloud(m) => return crate::cloud_ui::update(self, m),
@@ -3601,7 +3625,7 @@ impl App {
     }
 
     /// Who is connected around our notebooks (guests here, owners of joined ones).
-    fn refresh_guests(&mut self) {
+    pub(crate) fn refresh_guests(&mut self) {
         if self.sync.is_some() {
             // A poll on its way is older now.
             self.guests_gen += 1;
@@ -3823,7 +3847,10 @@ impl App {
             Command::Settings => self.handle(Message::ShowSettings(true)),
             Command::Help => self.handle(Message::ShowHelp(true)),
             Command::History => self.handle(Message::ShowHistory(true)),
-            Command::Share => self.handle(Message::ShowShare(true)),
+            Command::Share => {
+                crate::guests::open_invite(self);
+                Task::none()
+            }
             Command::Live => self.handle(Message::StartLive),
             Command::RotatePage => self.handle(Message::RotatePage),
             Command::TurnPage => self.handle(Message::TurnPages(Vec::new(), 1)),
@@ -5044,163 +5071,6 @@ impl App {
         }
     }
 
-    /// The guests dialog (Android's GuestsDialog). Owner: who waits and who is here (look where
-    /// they are, bring them here, remove), the invites as one line each (a click opens rights,
-    /// validity, approval, one device, PIN, QR, revoke), a new link, the two view switches.
-    /// Guest: whose notebook, jump to / follow the owner, its frame.
-    pub(crate) fn share_panel<'a>(&'a self, invites: &'a [live::Invite]) -> Element<'a, Message> {
-        use crate::ui::{self, Kind};
-        let nb = self.notebook_id().unwrap_or_default();
-        let quiet = |t: &str, m: Message| ui::btn(t, Kind::Quiet).on_press(m);
-        let muted = |t: String| text(t).size(13).color(theme::p().muted);
-        let option = |title: String, on: bool, m: Message| button(row![text(title).size(14).width(Length::Fill), ui::switch(on)].align_y(Alignment::Center)).padding([2, 0]).width(Length::Fill).on_press(m).style(ui::item_style(false));
-        let head = |title: &str| row![theme::heading(title, 22.0), Space::new().width(Length::Fill), quiet(tr("Fertig"), Message::ShowShare(false))].align_y(Alignment::Center);
-        let rule = || container(Space::new().height(1)).width(Length::Fill).style(theme::hairline);
-
-        // As a guest: the owner's view.
-        if let Some(j) = self.joined.iter().find(|j| j.notebook == nb) {
-            let following = self.follow_host.is_some();
-            let col = column![
-                head(tr("Gäste")),
-                text(trf("Du bist Gast bei {} · {}", &[&j.owner_name, &if j.write { tr("du darfst mitschreiben") } else { tr("nur lesen") }])).size(15).color(theme::p().text),
-                row![ui::btn(&trf("Zu {} springen", &[&j.owner_name]), Kind::Secondary).on_press(Message::JumpTo(j.owner.clone())), ui::choice(&trf("{} folgen", &[&j.owner_name]), following).on_press(Message::FollowHost(!following))].spacing(8),
-                muted(tr("Folgen endet, sobald du selbst verschiebst.").into()),
-                option(trf("Rahmen von {} zeigen", &[&j.owner_name]), self.settings.guest_frames, Message::GuestFrames(!self.settings.guest_frames)),
-            ]
-            .spacing(12);
-            return container(col).padding(24).width(560).style(theme::panel).into();
-        }
-
-        let mut col = column![head(tr("Gäste")), muted(tr("Direkt von hier, ohne Server.").into())].spacing(12);
-        if self.sync.is_none() {
-            col = col.push(text(live::service_hint()).size(13).color(theme::p().accent));
-        }
-        // At the door, then who is here.
-        let knocking: Vec<&live::Guest> = self.waiting.iter().filter(|g| g.notebook == nb).collect();
-        for g in &knocking {
-            col = col.push(
-                row![text(trf("{} möchte herein", &[&g.name])).size(15).color(theme::p().text).width(Length::Fill), quiet(tr("Nein"), Message::Admit(g.device.clone(), false)), ui::btn(tr("Herein"), Kind::Primary).on_press(Message::Admit(g.device.clone(), true))]
-                    .spacing(6)
-                    .align_y(Alignment::Center),
-            );
-        }
-        let here: Vec<&live::Guest> = self.guests.iter().filter(|g| g.notebook == nb).collect();
-        if here.is_empty() && knocking.is_empty() {
-            col = col.push(muted(tr("Gerade ist niemand da.").into()));
-        }
-        for g in &here {
-            let sure = self.removing.as_deref() == Some(g.device.as_str());
-            col = col.push(
-                row![
-                    container(Space::new().width(8).height(8)).style(|_| container::Style { background: Some(theme::p().accent.into()), border: iced::Border { radius: 4.0.into(), ..Default::default() }, ..Default::default() }),
-                    text(g.name.clone()).size(15).color(theme::p().text),
-                    text(if g.write { tr("schreibt") } else { tr("liest") }).size(13).color(theme::p().muted).width(Length::Fill),
-                    quiet(tr("Hinschauen"), Message::JumpTo(g.device.clone())),
-                    quiet(tr("Zu mir holen"), Message::Summon(Some(g.device.clone()))),
-                    if sure { ui::btn(tr("Wirklich entfernen?"), Kind::Primary).on_press(Message::RemoveGuest(g.device.clone())) } else { quiet(tr("Entfernen"), Message::RemoveGuest(g.device.clone())) },
-                ]
-                .spacing(8)
-                .align_y(Alignment::Center),
-            );
-        }
-        if here.len() > 1 {
-            col = col.push(row![Space::new().width(Length::Fill), ui::btn(tr("Alle zu mir holen"), Kind::Secondary).on_press(Message::Summon(None))]);
-        }
-        col = col.push(rule());
-        // Invites: one line each; a click opens the settings.
-        let now = unix_now();
-        for i in invites.iter().rev().filter(|i| !i.revoked) {
-            let open = self.invite_open.as_deref() == Some(i.id.as_str());
-            let until = match i.expires {
-                0 => tr("ohne Ablauf").to_string(),
-                e if e < now => tr("abgelaufen").to_string(),
-                e => remaining(e - now),
-            };
-            let mut facts = vec![until];
-            if i.online > 0 {
-                facts.push(trf("{} da", &[&i.online]));
-            }
-            if i.approve {
-                facts.push(tr("bestätigen").into());
-            }
-            if i.single {
-                facts.push(tr("ein Gerät").into());
-            }
-            if i.person {
-                facts.push(tr("eine Person").into());
-            }
-            if let Some(p) = &i.pin {
-                facts.push(format!("PIN {p}"));
-            }
-            let line = button(
-                row![
-                    column![text(format!("Link · {}", if i.rw { tr("lesen & schreiben") } else { tr("nur lesen") })).size(14).font(theme::SANS_MEDIUM).color(theme::p().text), text(facts.join(" · ")).size(12).color(theme::p().muted)].spacing(2).width(Length::Fill),
-                    quiet(tr("Link kopieren"), Message::CopyText(i.link.clone())),
-                    ui::glyph(if open { ui::Glyph::UpArrow } else { ui::Glyph::Down }, theme::p().muted, 18.0),
-                ]
-                .spacing(6)
-                .align_y(Alignment::Center),
-            )
-            .padding([10, 14])
-            .width(Length::Fill)
-            .on_press(Message::ToggleInvite(i.id.clone()))
-            .style(ui::item_style(false));
-            let mut card = column![line];
-            if open {
-                let mut more = column![
-                    row![ui::choice(tr("Nur lesen"), !i.rw).on_press(Message::SetRole(i.id.clone(), false)), ui::choice(tr("Lesen & schreiben"), i.rw).on_press(Message::SetRole(i.id.clone(), true))].spacing(6),
-                    row![
-                        // The one picked last lit (0.53: only "Unbegrenzt" ever was).
-                        ui::choice(tr("1 Tag"), i.days == Some(1)).on_press(Message::SetExpiry(i.id.clone(), 1)),
-                        ui::choice(tr("7 Tage"), i.days == Some(7)).on_press(Message::SetExpiry(i.id.clone(), 7)),
-                        ui::choice(tr("30 Tage"), i.days == Some(30)).on_press(Message::SetExpiry(i.id.clone(), 30)),
-                        ui::choice(tr("Unbegrenzt"), i.expires == 0).on_press(Message::SetExpiry(i.id.clone(), 0)),
-                    ]
-                    .spacing(6),
-                    option(tr("Neue Gäste erst bestätigen").into(), i.approve, Message::SetInviteOptions(i.id.clone(), !i.approve, i.single)),
-                ]
-                .spacing(8);
-                // ("Für eine Person" binds already: one device of it would be less.)
-                if !i.person {
-                    more = more.push(option(tr("Nur für ein Gerät").into(), i.single, Message::SetInviteOptions(i.id.clone(), i.approve, !i.single)));
-                }
-                more = more.push(option(match &i.pin { Some(p) => trf("PIN {} · getrennt vom Link sagen", &[p]), None => tr("PIN verlangen").into() }, i.pin.is_some(), Message::SetPin(i.id.clone(), i.pin.is_none())));
-                if i.pin.is_some() {
-                    more = more.push(row![Space::new().width(Length::Fill), quiet(tr("Neue PIN"), Message::SetPin(i.id.clone(), true))]);
-                }
-                for (device, name) in &i.banned {
-                    more = more.push(row![muted(trf("Entfernt: {}", &[&name])).width(Length::Fill), quiet(tr("Wieder zulassen"), Message::AllowAgain(i.id.clone(), device.clone()))].align_y(Alignment::Center));
-                }
-                let qr: Element<'a, Message> = match &self.share_qr {
-                    Some(data) => row![scannable_qr(data, 3.0), muted(tr("Mit dem Tablet scannen").into())].spacing(12).align_y(Alignment::Center).into(),
-                    None => Space::new().into(),
-                };
-                more = more.push(row![qr, Space::new().width(Length::Fill), quiet(tr("Link widerrufen"), Message::Revoke(i.id.clone()))].align_y(Alignment::End));
-                card = card.push(container(more).padding(Padding { top: 0.0, right: 14.0, bottom: 12.0, left: 14.0 }));
-            }
-            col = col.push(container(card).width(Length::Fill).style(theme::group));
-        }
-        // A new link: for everyone who has it, or for one person (and that person's own devices).
-        col = col.push(
-            row![muted(tr("Neuer Link").into()), ui::choice(tr("Für alle mit Link"), !self.invite_person).on_press(Message::InvitePerson(false)), ui::choice(tr("Für eine Person"), self.invite_person).on_press(Message::InvitePerson(true))]
-                .spacing(8)
-                .align_y(Alignment::Center),
-        );
-        if self.invite_person {
-            col = col.push(muted(tr("Nur wer den Link als Erstes öffnet, mit den eigenen Geräten (Laptop, Tablet) — sonst niemand.").into()));
-        }
-        col = col.push(
-            row![muted(tr("Gäste dürfen").into()), ui::btn(tr("Nur lesen"), Kind::Secondary).on_press(Message::Invite(false, 7)), ui::btn(tr("Lesen & schreiben"), Kind::Secondary).on_press(Message::Invite(true, 7)), muted(tr("· 7 Tage, änderbar").into())]
-                .spacing(8)
-                .align_y(Alignment::Center),
-        );
-        col = col.push(rule());
-        col = col.push(option(tr("Zeigen, wo Gäste hinschauen").into(), self.settings.guest_frames, Message::GuestFrames(!self.settings.guest_frames)));
-        col = col.push(option(tr("Gäste sehen, wo ich hinschaue").into(), self.settings.share_view, Message::ShareView(!self.settings.share_view)));
-        // Long with several invites: scrolls inside the window.
-        container(scrollable(container(col).padding(24)).style(theme::scroll_dark).height(Length::Shrink)).width(620).max_height(760).style(theme::panel).into()
-    }
-
     fn help_view(&self) -> Element<'_, Message> {
         let keys = [
             (tr("Strg K"), tr("Befehle, Seiten, Notizbücher suchen")),
@@ -5469,13 +5339,6 @@ async fn n0bridge(args: Vec<String>) -> Result<String, String> {
     if out.status.success() { Ok(text.trim().to_string()) } else { Err(text.trim().lines().last().unwrap_or(tr("Fehler")).to_string()) }
 }
 
-/// A QR code that scanners read in every design: black cells on white with a white quiet
-/// zone (iced's default takes the theme's text/background colours, inverted in dark themes).
-fn scannable_qr(data: &iced::widget::qr_code::Data, cell: f32) -> Element<'_, Message> {
-    let qr = iced::widget::qr_code(data).cell_size(cell).style(|_| iced::widget::qr_code::Style { cell: iced::Color::BLACK, background: iced::Color::WHITE });
-    container(qr).padding(4.0 * cell).style(|_| container::Style { background: Some(iced::Color::WHITE.into()), ..Default::default() }).into()
-}
-
 /// A design file read for import (settings › Design): the design with what was adjusted and
 /// a palette to preview it, or everything that is wrong with it.
 pub enum DesignRead {
@@ -5606,16 +5469,6 @@ fn describe_outside(o: &n0te_core::sheet::Outside) -> String {
         [] => String::new(),
         [one] => one.clone(),
         [rest @ .., last] => trf("{} und {}", &[&rest.join(", "), last]),
-    }
-}
-
-/// "noch 6 Tage", "noch 5 Std.", "noch 20 Min." (no time zone needed).
-fn remaining(secs: u64) -> String {
-    match secs {
-        s if s >= 2 * 86_400 => trf("noch {} Tage", &[&(s / 86_400)]),
-        s if s >= 86_400 => tr("noch 1 Tag").into(),
-        s if s >= 3600 => trf("noch {} Std.", &[&(s / 3600)]),
-        s => trf("noch {} Min.", &[&(s / 60).max(1)]),
     }
 }
 
