@@ -1,0 +1,690 @@
+//! A changed client against the whole. Max is a friend of Alex and Lea and in two groups with them,
+//! one of them his own; and he has Lea's old phone, which she took off. With every key and secret
+//! of both he sends letters that are valid in every outer respect: any kind, anything in them, in
+//! any order, some of them again and again, in between what the four devices of the other two do.
+//! What has to hold all the time is in [`Storm::look`], what has to hold afterwards in
+//! [`Storm::settle`].
+
+use super::lab::*;
+use super::*;
+use crate::chat::Known;
+use crate::testing::SeededRandom;
+
+/// Alex' two devices, Lea's two.
+const HONEST: usize = 4;
+const LEA: usize = 2;
+
+struct Storm {
+    r: Root,
+    /// Alex' tablet and laptop, Lea's, and Max.
+    f: Vec<Friends>,
+    /// Lea's old phone.
+    phone: Friends,
+    rng: SeededRandom,
+    now: Millis,
+    seed: u64,
+    /// Everything that was ever on its way.
+    wires: Vec<Vec<u8>>,
+    items: Vec<ItemId>,
+    /// Lists of devices that he made, his own and Lea's.
+    cards: Vec<(Me, Secret)>,
+    /// Every secret there is, by the mailboxes it is used for.
+    secrets: HashMap<Address, Secret>,
+    /// Max' key, and the phone's.
+    keys: [Secret; 2],
+    max: PersonId,
+    own: ChatId,
+    g: ChatId,
+    his: ChatId,
+    count: usize,
+    /// The last letter among the four, for messages.
+    last: String,
+    /// Each letter he sent that was believed, by kind.
+    taken: BTreeMap<u16, usize>,
+}
+
+fn all(f: &[Friends], but: usize) -> Open {
+    Open(f.iter().enumerate().filter(|(i, _)| *i != but).map(|(_, x)| x.id.endpoint).collect())
+}
+
+impl Storm {
+    /// `days` between Lea taking off the phone and the first letter.
+    fn new(seed: u64, days: u64) -> Storm {
+        let r = Root::new(&format!("storm-{seed}-{days}"));
+        let mut now = T;
+        let (mut a, mut l, mut m) = (r.person(1, "Alex"), r.person(2, "Lea"), r.person(3, "Max"));
+        befriend(&mut a, &mut l, &mut now);
+        befriend(&mut a, &mut m, &mut now);
+        befriend(&mut l, &mut m, &mut now);
+        let (pa, pl, pm) = (a.me(), l.me(), m.me());
+        let own = a.chat_with(&pl);
+        let (a2, l2) = (r.device(&mut a, 4, now), r.device(&mut l, 5, now));
+        let g = a.create_group("G", &[pl, pm], now).unwrap();
+        let his = m.create_group("H", &[pa, pl], now).unwrap();
+        let phone = r.device(&mut l, 6, now);
+        let keys = [m.id.keys.seal.clone(), phone.id.keys.seal.clone()];
+        let mut s = Storm { r, f: vec![a, a2, l, l2, m], phone, rng: SeededRandom::new(seed), now, seed, wires: vec![], items: vec![], cards: vec![], secrets: HashMap::new(), keys, max: pm, own, g, his, count: 0, last: String::new(), taken: BTreeMap::new() };
+        s.exchange(4, 0);
+        for (i, g) in [(2, s.g), (4, s.g), (0, s.his), (2, s.his)] {
+            s.f[i].accept_group(&g, s.now).unwrap();
+        }
+        s.exchange(4, 0);
+        for i in 0..5 {
+            s.say(i);
+        }
+        s.exchange(4, 0);
+        let gone = s.phone.device();
+        s.f[2].remove_device(&gone, s.now).unwrap();
+        s.exchange(4, 0);
+        assert!((0..2).all(|i| s.f[i].friend(&pl).unwrap().devices.len() == 2) && s.f[4].groups[&s.g].active());
+        for _ in 0..days {
+            s.now += DAY;
+            s.exchange(1, 0);
+        }
+        s.cards = vec![(s.f[4].id.me.clone(), s.f[4].id.keys.sign.clone()), (s.phone.id.me.clone(), s.phone.id.keys.sign.clone())];
+        s.f.iter_mut().for_each(|f| drop(f.events()));
+        s
+    }
+
+    fn below(&mut self, n: usize) -> usize {
+        self.rng.below(n as u64) as usize
+    }
+    fn chance(&mut self, percent: u64) -> bool {
+        self.rng.below(100) < percent
+    }
+    fn pick<X: Clone>(&mut self, v: &[X]) -> X {
+        v[self.below(v.len())].clone()
+    }
+
+    /// Everybody sends what they have. (Max' own n0te goes on too.)
+    fn exchange(&mut self, rounds: usize, loss: u64) -> usize {
+        let mut sent = 0;
+        for _ in 0..rounds {
+            for i in 0..self.f.len() {
+                let from = self.f[i].id.endpoint;
+                for d in { let w = all(&self.f, i); self.f[i].pump(self.now, &[&w]) } {
+                    let to: Vec<usize> = (0..self.f.len()).filter(|o| *o != i && d.to.endpoints.contains(&self.f[*o].id.endpoint)).collect();
+                    let to = self.pick(&to);
+                    // Not for his sake: what waits for him is given to others to carry, and in his
+                    // own group he can tell each something else, so that they don't understand
+                    // each other. All that is tried again now and then. (Receipts only answer.)
+                    let item = self.f[i].out.get(&d.item);
+                    let list = |x: &Item| dec::<GroupNews>(&x.data).is_ok_and(|n| n.signed.id().is_ok_and(|g| g == self.his));
+                    let his = |x: &Item| matches!(x.kind, TAKEN | RECEIPT) || (x.kind == GROUP && list(x)) || matches!(x.rel, Rel::Group(g) | Rel::GroupAt(g, _) if g == self.his) || x.to.iter().all(|t| t.done || t.who == Who::Person(self.max));
+                    if i < HONEST && to < HONEST && !item.is_some_and(his) {
+                        sent += 1;
+                        self.last = item.map(|x| format!("{i} to {to}: {:?} {} {:?}", x.rel, x.kind, x.replace)).unwrap_or_default();
+                    }
+                    self.items.push(d.item);
+                    for w in d.wires {
+                        if i < HONEST {
+                            self.look_at(&w);
+                        }
+                        if !self.chance(loss) {
+                            let _ = self.f[to].receive(&w, Some(&from), self.now);
+                        }
+                        self.wires.push(w);
+                    }
+                    self.f[i].sent(d.ticket, Outcome::Handed, self.now).unwrap();
+                }
+            }
+            self.now += MINUTE;
+        }
+        sent
+    }
+
+    fn learn(&mut self) {
+        let week = parcel::week(self.now);
+        let mut all: Vec<(Secret, [u8; 32])> = Vec::new();
+        for f in &self.f {
+            all.push((f.id.me.own_secret(), f.me().0));
+            all.extend(f.friends.iter().flat_map(|(p, x)| [(x.root.clone(), p.0), (x.root.clone(), f.me().0)]));
+            all.extend(f.groups.iter().flat_map(|(g, x)| x.secrets.iter().map(|s| (s.1.clone(), g.0))));
+        }
+        let new = all.iter().flat_map(|(s, to)| (week - 1..=week + 1).map(|w| (parcel::address(s, to, w), s.clone())));
+        self.secrets.extend(new);
+    }
+
+    /// Even if he had every secret there is: nothing that isn't for him opens with his keys.
+    fn look_at(&self, wire: &[u8]) {
+        let has = |b: &[u8], t: &str| b.windows(t.len()).any(|w| w == t.as_bytes());
+        let Ok(Outer::Parcel(address)) = parcel::outer(wire) else { panic!("a parcel") };
+        // (Unknown only while two become friends: under the code's secret.)
+        let Some(s) = self.secrets.get(&address) else { return };
+        if let Ok(o) = parcel::open(wire, &self.keys[0], s) {
+            assert!(!has(&o.letter.data, "privat") && !has(&o.letter.data, "intern"), "{}", o.letter.kind);
+        }
+        if let Ok(o) = parcel::open(wire, &self.keys[1], s).map(|o| o.letter)
+            && !self.f[LEA].my_card().gone.is_empty()
+        {
+            // (That someone is in doubt because of it, it may know; nothing else.)
+            if o.kind == DOUBT && o.data.is_empty() {
+                return;
+            }
+            let own: Own = dec(&o.data).unwrap();
+            assert!(o.kind == OWN && own.cards.is_some() && own.friends.is_empty() && own.groups.is_empty() && own.settings.is_none());
+        }
+    }
+
+    fn say(&mut self, i: usize) {
+        self.count += 1;
+        let n = self.count;
+        let max = self.max;
+        let lea = self.f[2].me();
+        let (c, t) = match self.below(5) {
+            0 | 1 if i < HONEST => (self.own, "privat"),
+            2 => (self.his, "seine"),
+            3 => (self.f[i].chat_with(&if i == 4 { lea } else { max }), "Max"),
+            _ => (self.g, if self.f[i].groups[&self.g].member(&max).is_some() { "alle" } else { "intern" }),
+        };
+        // (To whom it isn't known, or not any more.)
+        let _ = self.f[i].send(&c, vec![Part::Text(format!("{t} {n} von {i}."))], None, self.now);
+    }
+
+    /// What the others do meanwhile.
+    fn act(&mut self) {
+        let i = self.below(HONEST);
+        let c = self.pick(&[self.own, self.g, self.his]);
+        let now = self.now;
+        let mine: Vec<MsgId> = self.f[i].chat(&c).map(|c| c.messages(None, 9).iter().filter(|m| m.id.device == self.f[i].device() && !m.deleted).map(|m| m.id).collect()).unwrap_or_default();
+        match self.below(20) {
+            0 if !mine.is_empty() => {
+                let m = self.pick(&mine);
+                let _ = self.f[i].edit(&c, &m, vec![Part::Text(if c == self.own { "privat, neu" } else { "neu" }.into())], now);
+            }
+            1 if !mine.is_empty() => {
+                let m = self.pick(&mine);
+                let _ = self.f[i].delete(&c, &m, now);
+            }
+            2 | 3 => {
+                let _ = self.f[i].mark_read(&c, now);
+            }
+            4 => {
+                self.count += 1;
+                let seed = self.seed * 1000 + self.count as u64;
+                let n = [1, 4, 2, 5][i];
+                let kept = |f: &Friends| (f.chats.iter().map(|(id, c)| (*id, c.have().clone(), c.known.clone(), c.messages(None, usize::MAX))).collect::<Vec<_>>(), enc(&f.own_all()), f.out.values().filter(|i| i.receipt).count());
+                let before = kept(&self.f[i]);
+                let x = std::mem::replace(&mut self.f[i], Friends::create(&self.r.0.join(format!("x{seed}")), "x", 0, [0; 32], "x", 0, Box::new(SeededRandom::new(seed))).unwrap());
+                drop(x);
+                self.f[i] = self.r.open(n, seed);
+                assert!(kept(&self.f[i]) == before, "{i} opened again");
+            }
+            5 | 6 => {
+                let o = self.below(HONEST);
+                let e = self.f[o].id.endpoint;
+                self.f[i].met(&e, now).unwrap();
+            }
+            7 => self.f[0].rename_group(&self.g, &format!("G{}", self.count), now).unwrap(),
+            _ => self.say(i),
+        }
+    }
+
+    // --- what he makes up -----------------------------------------------------------------------
+
+    fn number(&mut self) -> u64 {
+        let n = self.below(40) as u64;
+        self.pick(&[0, 1, 2, n, n, n, n, 1000 + n, 9_000, 1 << 47, (1 << 48) - 1, 1 << 48, u64::MAX - 1, u64::MAX])
+    }
+    fn person(&mut self) -> PersonId {
+        let x = PersonId(random(&mut self.rng));
+        let v: Vec<PersonId> = [0, 0, 2, 2, 4, 4].iter().map(|i| self.f[*i].me()).chain([x]).collect();
+        self.pick(&v)
+    }
+    fn device(&mut self) -> DeviceId {
+        let x = DeviceId(random(&mut self.rng));
+        let v: Vec<DeviceId> = self.f.iter().chain([&self.phone]).map(Friends::device).chain([x]).collect();
+        self.pick(&v)
+    }
+    fn chat(&mut self) -> ChatId {
+        let (x, y) = (self.person(), self.person());
+        self.pick(&[self.own, self.own, self.g, self.his, ChatId(pair(&x, &y)), ChatId(random(&mut SeededRandom::new(self.seed)))])
+    }
+    fn msg(&mut self) -> MsgId {
+        MsgId { device: self.device(), seq: self.number() }
+    }
+    fn msgs(&mut self) -> Vec<MsgId> {
+        (0..self.below(6)).map(|_| self.msg()).collect()
+    }
+    fn have(&mut self) -> Have {
+        let mut m: BTreeMap<DeviceId, Vec<(u64, u64)>> = BTreeMap::new();
+        for _ in 0..self.below(6) {
+            let (d, x, y) = (self.device(), self.number(), self.number());
+            m.entry(d).or_default().push(if self.chance(80) { (x.min(y), x.max(y)) } else { (x, y) });
+        }
+        dec(&enc(&m)).unwrap_or_default()
+    }
+    fn marks(&mut self) -> crate::chat::Marks {
+        (0..self.below(6)).map(|_| (self.device(), self.number())).collect()
+    }
+    fn hash(&mut self) -> [u8; 32] {
+        random(&mut self.rng)
+    }
+    fn item(&mut self) -> ItemId {
+        let x = as_id(self.hash());
+        if self.items.is_empty() || self.chance(20) { x } else { self.pick(&self.items.clone()) }
+    }
+
+    /// Records he signs, in anybody's name, and ones that others signed, whole and changed.
+    fn records(&mut self, chat: &ChatId) -> Vec<Record> {
+        let mut v = Vec::new();
+        for _ in 0..self.below(4) {
+            let (key, dev, p) = if self.chance(70) { (self.f[4].id.keys.sign.clone(), self.f[4].device(), self.f[4].me()) } else { (self.phone.id.keys.sign.clone(), self.phone.device(), self.f[2].me()) };
+            let p = if self.chance(80) { p } else { self.person() };
+            let id = if self.chance(90) { *chat } else { self.chat() };
+            let mut c = Chat::new(id, &mut self.rng);
+            c.skip_to(self.number());
+            let n = self.number();
+            c.begin(if self.chance(70) { self.f[4].chat(chat).map_or(0, |c| c.clock()) + n % 50 } else { n });
+            let (of, text) = (self.msg(), vec![Part::Text(format!("Unfug {}", self.count))]);
+            let say = match self.below(6) {
+                0 => Say::Edit { of, parts: text },
+                1 => Say::Delete { of },
+                2 => Say::Done { of, done: true },
+                3 => Say::Note { parts: text },
+                _ => Say::Message { reply: Some(of), parts: text },
+            };
+            if let Ok(m) = c.say(&say, p, dev, &key, self.now) {
+                v.extend(c.record(&m).cloned());
+            }
+        }
+        if let Some(c) = self.f[4].chat(chat) {
+            let there: Vec<Record> = c.missing(&Have::default(), 0, 1 << 20).0.into_iter().map(|r| r.1).collect();
+            for _ in 0..if there.is_empty() { 0 } else { self.below(4) } {
+                let mut b = enc(&self.pick(&there));
+                if self.chance(30) {
+                    let i = self.below(b.len());
+                    b[i] ^= 1 << self.below(8);
+                }
+                v.extend(dec::<Record>(&b));
+            }
+        }
+        v
+    }
+
+    /// A list of devices, his own or Lea's as the phone knows it, changed further and further.
+    fn list(&mut self) -> Cards {
+        if self.chance(15) {
+            let i = self.below(5);
+            let c = self.f[i].id.me.cards.clone();
+            return if self.chance(50) { c } else { c.short() };
+        }
+        let i = self.below(self.cards.len());
+        let (mut me, mut key) = self.cards[i].clone();
+        if self.chance(30) {
+            // Together with the latest that Lea says.
+            let c = self.f[if i == 0 { 4 } else { 2 }].id.me.cards.clone();
+            let _ = me.merge(&c, &key);
+        }
+        let k = DeviceKeys::new(&mut self.rng);
+        let (mut new, n, what, off) = (None, self.number(), self.below(7), self.device());
+        let old = me.clone();
+        let _ = me.change(&key, |c| match what {
+            0 | 1 => {
+                new = Some(k.sign.clone());
+                c.devices.push(k.entry([7; 32], "Neu", 5));
+            }
+            2 | 3 => c.take_off([off]),
+            4 => c.counter = n.clamp(1, u64::MAX - 2),
+            5 => c.hints = vec!["wss://boese.example".into(); 3],
+            _ => c.name = "Lea\u{202E}".into(),
+        });
+        if let Some(k) = new.filter(|_| self.chance(50)) {
+            key = k;
+        }
+        let cards = if self.chance(80) { me.cards.clone() } else { me.cards.short() };
+        if self.cards.len() < 12 {
+            self.cards.push((me, key));
+        } else if self.chance(50) {
+            self.cards[i] = (me, key);
+        } else if self.chance(20) {
+            self.cards[i] = (old, key);
+        }
+        cards
+    }
+
+    /// The list of a group, signed by him.
+    fn group(&mut self) -> GroupNews {
+        let which = if self.chance(80) { self.his } else { self.g };
+        let news = self.f[4].groups[&which].news();
+        let mut st = self.f[4].groups[&which].state.clone();
+        let secret = if self.chance(20) { news.secret.clone() } else { Secret::new(&mut self.rng) };
+        for _ in 0..self.below(3) {
+            let n = self.number();
+            match self.below(9) {
+                0 => st.id = self.chat(),
+                1 => st.founder = self.person(),
+                2 => st.name = "\u{202E}\n".repeat(50),
+                3 => {
+                    let p = self.person();
+                    st.members.retain(|m| m.person != p);
+                }
+                4 => {
+                    let (person, mut cards) = (self.person(), self.list());
+                    if self.chance(60) && let Some(i) = self.f.iter().position(|f| f.me() == person) {
+                        cards = self.f[i].id.me.cards.short();
+                    }
+                    let off = (0..self.below(3)).map(|_| self.device()).collect();
+                    st.members.push(Member { person, since: n, epoch: self.number(), cards, compared: self.number(), off, odd: self.chance(50) });
+                }
+                5 if !st.members.is_empty() => {
+                    let (i, off) = (self.below(st.members.len()), self.device());
+                    (st.members[i].since, st.members[i].epoch, st.members[i].compared) = (n, self.number(), self.number());
+                    (st.members[i].odd, st.members[i].off) = (self.chance(50), vec![off]);
+                }
+                6 => {
+                    let person = self.person();
+                    st.past = vec![Past { person, until: n, cards: self.list() }];
+                }
+                7 => (st.first, st.seed) = (self.person(), self.hash()),
+                _ => st.epoch = n,
+            }
+        }
+        st.epoch = if self.chance(80) { self.f[0].groups.get(&which).map_or(0, |g| g.state.epoch) + 1 } else { st.epoch };
+        st.lock = if self.chance(95) { lock_of(&secret) } else { self.hash() };
+        let signed = SignedState::make(&st, self.f[4].device(), &self.f[4].id.keys.sign);
+        // The next one builds on it, as with a client that means it.
+        if which == self.his && self.chance(30) {
+            let now = self.now;
+            let handed = st.founder != self.f[4].me();
+            let g = self.f[4].groups.get_mut(&which).unwrap();
+            if !handed && st.has_all(&g.state) {
+                g.replace(st, signed.clone(), secret.clone(), now);
+            }
+        }
+        GroupNews { handovers: if self.chance(50) { news.handovers } else { vec![signed.clone()] }, signed, secret }
+    }
+
+    fn data(&mut self, kind: u16, rel_chat: &ChatId) -> Vec<u8> {
+        let chat = if self.chance(85) { *rel_chat } else { self.chat() };
+        let (n, h) = (self.number(), self.hash());
+        match kind {
+            RECORDS => enc(&Records { chat, records: self.records(&chat), more: self.chance(30) }),
+            RECEIPT => enc(&(0..self.below(20)).map(|_| self.item()).collect::<Vec<_>>()),
+            READ => enc(&Read { chat, marks: self.marks() }),
+            CARD => enc(&CardNews { cards: self.list() }),
+            SUMMARY => {
+                let c = self.f[4].chat(&chat).map(|c| c.have().clone()).unwrap_or_default();
+                let have = if self.chance(40) { c } else { self.have() };
+                let mut checks = Vec::new();
+                for f in &self.f {
+                    checks.extend(f.chat(&chat).and_then(|c| c.check(&f.device(), &have)));
+                }
+                enc(&Summary { chat, have, reply: self.chance(50), refused: self.have(), checks, epoch: n })
+            }
+            GROUP => enc(&self.group()),
+            GROUP_OUT => enc(&GroupOut { chat, epoch: n }),
+            LEAVE => enc(&Leave { chat, epoch: n }),
+            CARRY => {
+                let (salt, p) = (as_id(h), self.person());
+                enc(&Carry { salt, tag: carry_tag(&salt, &p), parcel: self.pick(&self.wires.clone()) })
+            }
+            TAKEN => enc(&Taken { item: self.item(), ok: self.chance(70) }),
+            CARRIED => self.pick(&self.wires.clone()),
+            FILE_WANT => enc(&FileWant { chat, of: self.msg(), hash: h }),
+            FILE_READY => enc(&FileReady { hash: h, place: "https://boese.example".into() }),
+            LIES_AT => enc(&LiesAt { item: self.item(), place: "x".into(), hash: as_id(h), size: n as u32 }),
+            FILE_GOT => enc(&h),
+            SIGNAL => enc(&Signal::Typing { chat, label: "x".into() }),
+            OWN => {
+                let mut own = Own::default();
+                for _ in 0..1 + self.below(3) {
+                    match self.below(6) {
+                        0 | 1 => own.cards = Some(self.list()),
+                        2 => {
+                            let (p, mut f) = self.phone.friends.iter().next().map(|(p, f)| (*p, f.clone())).unwrap();
+                            (f.rev, f.compared, f.blocked, f.root) = (n, n, true, Secret(h));
+                            own.friends.push((p, f));
+                        }
+                        3 => own.removed.push((self.person(), n)),
+                        4 => own.settings = Some(Settings { on: false, rev: n, ..Settings::default() }),
+                        _ => own.left.push((chat, n)),
+                    }
+                }
+                enc(&own)
+            }
+            PASS => {
+                let (p, q) = (self.person(), self.person());
+                let rel = self.pick(&[Rel::Friend(p), Rel::Group(chat), Rel::Own, Rel::GroupAt(chat, n)]);
+                let kind = self.pick(&KNOWN);
+                let data = if kind == PASS { vec![] } else { self.data(kind, rel_chat) };
+                enc(&Pass { item: self.item(), rel, to: vec![Who::Person(q), Who::Device(self.device())], kind, data, msgs: Some((chat, self.msgs())), created: n, life: n })
+            }
+            OWN_CHAT => {
+                let mut known = Known { mine: self.marks(), late: self.have(), closed: self.marks(), ..Known::default() };
+                known.arrived.insert(self.person(), self.have());
+                known.read.insert(self.person(), self.marks());
+                enc(&OwnChat { chat, known })
+            }
+            _ => (0..self.below(100)).map(|i| h[i % 32]).collect(),
+        }
+    }
+
+    /// One letter to one of the four.
+    fn attack(&mut self) {
+        let to = self.below(HONEST);
+        let who = self.f[to].me();
+        let from = [None, Some([3; 32]), Some([6; 32])][self.below(3)];
+        if self.chance(15) && !self.wires.is_empty() {
+            let i = self.below(self.wires.len());
+            let _ = self.f[to].receive(&self.wires[i].clone(), from.as_ref(), self.now);
+            return;
+        }
+        let max = self.max;
+        let lea = self.f[LEA].me();
+        let phone = self.chance(35);
+        let (secret, address, name, chat) = match self.below(3) {
+            0 if phone && who == lea => (self.phone.id.me.own_secret(), lea.0, lea, self.own),
+            0 | 1 if phone && who != lea => (self.phone.friends[&who].root.clone(), who.0, lea, self.own),
+            0 => (self.f[4].friends[&who].root.clone(), who.0, max, self.f[4].chat_with(&who)),
+            n => {
+                let g = if n == 1 { self.g } else { self.his };
+                let known = if phone && self.phone.groups.contains_key(&g) { &self.phone } else { &self.f[4] };
+                let v: Vec<Secret> = known.groups[&g].secrets.iter().map(|s| s.1.clone()).collect();
+                (if self.chance(80) { v.last().unwrap().clone() } else { self.pick(&v) }, g.0, if phone { lea } else { max }, g)
+            }
+        };
+        let name = if self.chance(90) { name } else { self.person() };
+        let kind = if self.chance(3) { 700 } else { self.pick(&KNOWN) };
+        let mut data = self.data(kind, &chat);
+        if self.chance(8) && !data.is_empty() {
+            let i = self.below(data.len());
+            if self.chance(50) { data.truncate(i) } else { data[i] ^= 1 << self.below(8) }
+        }
+        let new = self.chance(80);
+        let item = if new { as_id(self.hash()) } else { self.item() };
+        let letter = Letter { item, from: name, at: self.number(), kind, data };
+        let signer = if phone { &self.phone } else { &self.f[4] };
+        let (dev, key) = (signer.device(), signer.id.keys.sign.clone());
+        let devices: Vec<Device> = self.f[to].my_card().devices.clone();
+        let address = parcel::address(&secret, &address, parcel::week(self.now));
+        let Ok(w) = parcel::seal(&letter, dev, &key, &secret, &address, &devices, &mut self.rng) else { return };
+        for n in 0..1 + self.below(2) {
+            // (One that was there before is confirmed again, whatever it says now.)
+            if self.f[to].receive(&w, from.as_ref(), self.now).is_ok() && n == 0 && new {
+                *self.taken.entry(kind).or_default() += 1;
+            }
+        }
+        self.wires.push(w);
+    }
+
+    // --- what has to hold -----------------------------------------------------------------------
+
+    fn look(&mut self) {
+        let mine = |a: usize, b: usize, f: &[Friends]| [f[a].device(), f[b].device()];
+        let (alex, lea) = (mine(0, 1, &self.f), mine(2, 3, &self.f));
+        let (pa, pl, pm) = (self.f[0].me(), self.f[2].me(), self.f[4].me());
+        for i in 0..HONEST {
+            let f = &mut self.f[i];
+            for e in f.events() {
+                assert!(!matches!(e, Event::RemovedHere | Event::Damaged { .. }), "{i} {e:?}");
+            }
+            let f = &self.f[i];
+            // Nobody but them has a say in who is who, and the phone never comes back.
+            let (own, other, p) = if i < LEA { (&alex, &lea, pl) } else { (&lea, &alex, pa) };
+            assert!(f.my_card().devices.iter().map(|d| d.id).eq(own.iter().copied()), "{i}");
+            assert!(!f.my_card().name.contains('\u{202E}') && f.my_card().hints.is_empty());
+            let known = f.friend(&p).unwrap();
+            assert!(known.devices.iter().all(|d| other.contains(&d.id)) && !known.name.contains('\u{202E}') && known.hints.is_empty(), "{i} {known:?}");
+            assert!(f.settings.on && !f.is_blocked(&p) && !f.is_blocked(&pm), "{i}");
+            for g in f.groups.values() {
+                for (p, right) in [(pa, &alex), (pl, &lea)] {
+                    // (In his own group he can say of both only what they say of themselves.)
+                    let known = f.card_of(&p, Some(&g.state.id)).map(|c| c.devices.clone()).unwrap_or_default();
+                    assert!(known.iter().all(|d| right.contains(&d.id)), "{i}");
+                }
+            }
+            let g = &f.groups[&self.g];
+            assert!(g.active() && g.state.founder == pa && g.state.name.starts_with('G'), "{i}");
+            // "Angekommen" only if it is really there.
+            for c in [self.own, self.g] {
+                for m in f.chat(&c).unwrap().messages(None, 100) {
+                    if !own.contains(&m.id.device) {
+                        // And nobody says anything in someone else's name.
+                        let whose = if other.contains(&m.id.device) { p } else { pm };
+                        assert!(m.person == whose && (c != self.own || m.person != pm), "{i} {m:?}");
+                        assert!(m.person == pm || !m.parts.iter().any(|p| matches!(p, Part::Text(t) if t.starts_with("Unfug"))), "{i} {m:?}");
+                        continue;
+                    }
+                    for (q, s) in f.states(&c, &m.id) {
+                        let there = if q == pa { 0..2 } else { 2..4 };
+                        assert!(q == pm || s < State::Arrived || there.clone().any(|o| self.f[o].chat(&c).unwrap().message(&m.id).is_some_and(|x| x.person == m.person)), "{i} {m:?} {s:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// He stops. The others find together, come to rest, and everything is where it belongs.
+    fn settle(&mut self) {
+        self.learn();
+        let max = self.f.pop().unwrap();
+        // What was in doubt is settled by comparing words, and then it is.
+        let (pa, pl) = (self.f[0].me(), self.f[2].me());
+        if (0..HONEST).any(|i| !self.f[i].in_doubt().is_empty()) {
+            let code = Code::parse(&self.f[0].make_code(self.now).unwrap()).unwrap();
+            self.f[2].add_friend(&code, self.now).unwrap();
+            self.exchange(4, 0);
+            self.f[0].confirm(&pl, self.now).unwrap();
+            self.f[2].confirm(&pa, self.now).unwrap();
+            self.exchange(5, 0);
+        }
+        self.now += 2 * HOUR;
+        for i in 0..HONEST {
+            assert!(self.f[i].in_doubt().iter().all(|(p, _)| *p != pa && *p != pl), "{i} {:?}", self.f[i].in_doubt());
+            for o in (0..HONEST).filter(|o| *o != i) {
+                let e = self.f[o].id.endpoint;
+                self.f[i].met(&e, self.now).unwrap();
+            }
+        }
+        let ends: Vec<(ChatId, MsgId, usize)> = (0..HONEST).flat_map(|i| [self.own, self.g].map(|c| (c, i))).map(|(c, i)| (c, say(&mut self.f[i], &c, &format!("privat, Ende {i}"), self.now), i)).collect();
+        for _ in 0..40 {
+            self.exchange(1, 0);
+            self.now += 4 * MINUTE;
+        }
+        self.look_after();
+        assert_eq!(self.exchange(10, 0), 0, "at rest: {}", self.last);
+        for (c, m, i) in ends {
+            assert!(self.f.iter().all(|f| f.chat(&c).unwrap().message(&m).is_some()), "{i}");
+            assert!(self.f[i].states(&c, &m).iter().all(|(p, s)| *p == self.max || *s == State::Arrived), "{i} {:?}", self.f[i].states(&c, &m));
+        }
+        // All four have the same, but for what Max said.
+        for c in [self.own, self.g] {
+            let of = |f: &Friends| f.chat(&c).unwrap().messages(None, usize::MAX).into_iter().filter(|m| m.person != self.max).map(|m| (m.id, m.parts, m.deleted)).collect::<Vec<_>>();
+            let first = of(&self.f[0]);
+            for i in 1..HONEST {
+                assert!(of(&self.f[i]) == first, "{i}: {} and {}", first.len(), of(&self.f[i]).len());
+            }
+        }
+        self.f.push(max);
+    }
+
+    fn look_after(&self) {
+        let max = self.max;
+        for (i, f) in self.f.iter().enumerate() {
+            // Whatever is left waits for Max or for the phone.
+            let gone = &self.f[2].my_card().gone;
+            for t in f.out.values().filter(|i| i.receipt) {
+                let to_max = matches!(t.rel, Rel::Friend(p) if p == max) || t.to.iter().all(|t| t.done || t.who == Who::Person(max));
+                assert!(to_max || t.devices.iter().all(|d| gone.contains(&d.id)), "{i} {:?} {} {:?}", t.rel, t.kind, t.to);
+            }
+            assert!(f.out.len() < 150, "{i} {}", f.out.len());
+        }
+    }
+}
+
+trait HasAll {
+    fn has_all(&self, o: &GroupState) -> bool;
+}
+impl HasAll for GroupState {
+    /// Whether it is still a list the others can follow.
+    fn has_all(&self, o: &GroupState) -> bool {
+        self.id == o.id && self.first == o.first && self.seed == o.seed && self.epoch == o.epoch + 1 && o.members.iter().all(|m| self.members.contains(m)) && self.members.len() == o.members.len()
+    }
+}
+
+/// More of them: N0TE_STORMS=50. One again: N0TE_STORM=1003.
+fn seeds(from: u64) -> std::ops::Range<u64> {
+    let set = |name| std::env::var(name).ok().and_then(|n| n.parse::<u64>().ok());
+    match set("N0TE_STORM") {
+        Some(n) if (from..from + 1000).contains(&n) => n..n + 1,
+        Some(_) => 0..0,
+        None => from..from + set("N0TE_STORMS").unwrap_or(3),
+    }
+}
+
+fn storm(seed: u64, days: u64) -> BTreeMap<u16, usize> {
+    eprintln!("storm {seed}"); // said if it fails
+    let mut s = Storm::new(seed, days);
+    s.learn();
+    for n in 0..300 {
+        if n == 150 {
+            // Out of the group: from here on he can't read there either.
+            let max = s.max;
+            s.f[0].remove_member(&s.g.clone(), &max, s.now).unwrap();
+            s.exchange(4, 0);
+        }
+        if s.chance(40) {
+            s.act();
+        }
+        for _ in 0..s.below(8) {
+            s.attack();
+        }
+        s.look();
+        if s.chance(50) {
+            s.learn();
+            let loss = s.pick(&[0, 0, 20, 50]);
+            s.exchange(1, loss);
+            s.look();
+        }
+        s.now += s.below(4 * MINUTE as usize) as u64;
+    }
+    s.settle();
+    assert!([OWN, PASS, OWN_CHAT].iter().all(|k| !s.taken.contains_key(k)), "the phone is no device of hers");
+    s.taken.clone()
+}
+
+/// More than two weeks after the phone was taken off: it can't even raise a doubt.
+#[test]
+fn a_changed_client_gets_nowhere() {
+    let mut taken = BTreeMap::new();
+    for seed in seeds(0) {
+        storm(seed, 16).into_iter().for_each(|(k, n)| *taken.entry(k).or_insert(0) += n);
+    }
+    if seeds(0).count() < 3 {
+        return;
+    }
+    // The test means something: letters of every kind that he may send were taken in. (Nobody
+    // offers a file here, so he can't ask for one.)
+    for k in [RECORDS, RECEIPT, READ, CARD, SUMMARY, GROUP, GROUP_OUT, LEAVE, CARRY, TAKEN, CARRIED, FILE_READY, LIES_AT, FILE_GOT, DOUBT, SIGNAL] {
+        assert!(taken.get(&k).is_some_and(|n| *n > 5), "{k}: {taken:?}");
+    }
+}
+
+/// Within the two weeks the phone may object: then Alex and Lea compare words, and it is settled.
+#[test]
+fn a_changed_client_with_a_lost_device_gets_no_further_than_a_doubt() {
+    for seed in seeds(1000) {
+        storm(seed, seed % 3 * 5);
+    }
+}

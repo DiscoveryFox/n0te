@@ -3678,6 +3678,8 @@ impl Friends {
 }
 
 #[cfg(test)]
+mod hostile;
+#[cfg(test)]
 mod lab;
 #[cfg(test)]
 mod review;
