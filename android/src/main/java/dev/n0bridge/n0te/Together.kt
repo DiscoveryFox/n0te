@@ -269,6 +269,7 @@ object Together {
     private fun take(ctx: Context, key: String, v: String): Boolean {
         when {
             key == "theme" -> return SettingsModel.apply(ctx, key, v)
+            key == "folder_rules" -> { Settings.set(key, v); return Looks.follow(null, ctx) }
             key == "toolbar" -> Settings.setToolbar(uniffi.n0te_ffi.toolbarParse(v))
             key == "new_size" -> size(v)?.let { (w, h) -> Settings.setNewSize(w, h) }
             key in floats -> v.toFloatOrNull()?.takeIf { it.isFinite() }?.let { Settings.set(key, it) }

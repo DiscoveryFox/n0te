@@ -145,6 +145,8 @@ const MORE: &[(&str, Topic)] = &[
     ("web_say_speed", Topic::Browser),
     ("web_block_off", Topic::Browser),
     ("video_quality", Topic::Browser),
+    // The folders' own designs ("folder\tdesign" lines, core design_pick).
+    ("folder_rules", Topic::Design),
 ];
 
 /// The setting whose "Gilt für" decides about `key`: the paper's spacings go with the row "spacing".
@@ -1358,6 +1360,24 @@ mod tests {
         assert_eq!(a.values.get("pen_only").map(String::as_str), Some("1"));
         // Names can't be shared at all.
         assert!(!tablet.set_key("android", "display_name", true, 8000, A));
+    }
+
+    #[test]
+    fn folder_and_night_designs_travel_with_the_design_topic() {
+        for key in ["folder_designs", "folder_rules", "day_night", "night_design", "night_when", "sounds_on"] {
+            assert_eq!(topic_of(key), Some(Topic::Design), "{key}");
+        }
+        let (mut tablet, mut laptop) = (Book::default(), Book::default());
+        let rules = "Uni\twerkbank\nUni/Mathe\tskizzenbuch";
+        let fresh = [("folder_rules", ""), ("day_night", "0"), ("night_design", "night")];
+        tablet.put("android", &mine(&fresh), 1000, A);
+        // Chosen on the tablet: now it is the person's word.
+        tablet.put("android", &mine(&[("folder_rules", rules), ("day_night", "1"), ("night_design", "glas")]), 2000, A);
+        // A later newcomer (or a device that doesn't know a key) takes what it knows.
+        laptop.shared.merge(&tablet.shared);
+        let got = laptop.put("desktop", &mine(&fresh), 3000, B);
+        assert_eq!(got.values.get("folder_rules").map(String::as_str), Some(rules));
+        assert_eq!(got.values.get("night_design").map(String::as_str), Some("glas"));
     }
 
     #[test]

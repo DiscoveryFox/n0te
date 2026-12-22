@@ -370,6 +370,8 @@ pub fn mine(app: &mut App) -> Mine {
         }
     }
     values.insert("new_size".into(), format!("{}x{}", app.settings.new_w, app.settings.new_h));
+    // The folders' designs as core writes them (the settings file escapes its line breaks).
+    values.insert("folder_rules".into(), app.settings.folder_rules.clone());
     // A tile order never changed has no line: the standard one.
     values.entry("hold_tiles".into()).or_default();
     Mine { values, designs: own_designs(app), start: false }
@@ -397,6 +399,13 @@ fn apply(app: &mut App, a: &Apply) -> Task<Message> {
     // The ones the settings file keeps under the same names: read in as from the file.
     let mut lines = String::new();
     for (k, v) in &a.values {
+        if k == "folder_rules" {
+            app.settings.folder_rules = v.clone();
+            if app.persist_settings {
+                app.settings.save();
+            }
+            continue;
+        }
         if v.contains(['\n', '\r']) {
             continue;
         }

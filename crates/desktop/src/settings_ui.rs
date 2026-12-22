@@ -1613,10 +1613,10 @@ fn device_panel(app: &App) -> Element<'_, Message> {
             let here = app.together.mine.as_ref().map(|p| p.title.clone());
             let there = app.together.nows.get(&id).and_then(|n| n.place.clone()).filter(|_| d.online);
             if let Some(t) = here {
-                col = col.push(ui::btn(&trf("„{}“ dort öffnen", &[&crate::library::fit(&t, 22)]), BtnKind::Secondary).on_press_maybe(d.online.then(|| crate::together::open_there_msg(&id))));
+                col = col.push(wide_btn(&trf("„{}“ dort öffnen", &[&crate::library::fit(&t, 22)]), BtnKind::Secondary).on_press_maybe(d.online.then(|| crate::together::open_there_msg(&id))));
             }
             if let Some(p) = there {
-                col = col.push(ui::btn(&trf("Hier weitermachen: {}", &[&crate::library::fit(&n0te_core::together::place_line(Some(&p), map::en()), 26)]), BtnKind::Secondary).on_press(Message::Together(crate::together::Msg::OpenHere(p))));
+                col = col.push(wide_btn(&trf("Hier weitermachen: {}", &[&crate::library::fit(&n0te_core::together::place_line(Some(&p), map::en()), 26)]), BtnKind::Secondary).on_press(Message::Together(crate::together::Msg::OpenHere(p))));
             }
             if !d.online {
                 col = col.push(rows::words(tr("Anklopfen und Öffnen gehen, sobald es wieder da ist."), 12.0).color(p().muted));
@@ -2485,6 +2485,11 @@ fn confirm_delete<'a>(t: &'static Palette) -> Element<'a, Message> {
         ]
         .spacing(12),
     )
+}
+
+/// A side panel's button with a long label: it wraps (a design's wide face would cut it off).
+fn wide_btn<'a, M: Clone + 'a>(label: &str, kind: BtnKind) -> iced::widget::button::Button<'a, M> {
+    iced::widget::button(theme::btn(label).wrapping(iced::widget::text::Wrapping::Word)).padding(theme::pad()).style(ui::btn_style(kind))
 }
 
 #[cfg(test)]
