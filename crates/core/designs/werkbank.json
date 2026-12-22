@@ -1,0 +1,40 @@
+{
+  "n0te_style": 1,
+  "id": "werkbank",
+  "name": "Werkbank",
+  "name_en": "Workbench",
+  "description": "Holz, Zettel und ein Federmäppchen als Leiste",
+  "description_en": "Wood, notes and a pencil case for a bar",
+  "author": "n0te",
+  "dark": false,
+  "colors": {
+    "background": "#c49a6c",
+    "surface": "#f3e6c8",
+    "surface_2": "#e9d6ad",
+    "border": "#8a6440",
+    "text": "#3f2a18",
+    "muted": "#5e4026",
+    "accent": "#b3202a",
+    "on_accent": "#ffffff",
+    "paper": "#fffdf7"
+  },
+  "corners": { "buttons": 6, "cards": 4, "panels": 4 },
+  "labels": "sans",
+  "headings": "sans",
+  "fill": "tonal",
+  "shadows": true,
+  "preview": { "background": "#a8794b", "accent": "#f3e6c8", "mark": "✎", "pattern": "stripes" },
+  "look": {
+    "shape": { "corners": "square", "border": 0, "lines": "solid", "shadow": "soft" },
+    "fonts": { "body": "grotesk", "heading": "hand", "label": "hand", "heading_case": "keep", "label_case": "keep", "scale": 1 },
+    "words": { "library": "Werkbank", "new_notebook": "Neues Heft" },
+    "words_en": { "library": "Workbench", "new_notebook": "New pad" },
+    "icons": { "stroke": 2.2, "style": "line" },
+    "backdrop": { "kind": "wood", "colors": ["#cfa577", "#b58658"], "step": 40 },
+    "motion": "normal",
+    "sounds": "click",
+    "bar": { "form": "pencil_case", "labels": "icons" },
+    "pen": "pencil",
+    "choices": "fields"
+  }
+}

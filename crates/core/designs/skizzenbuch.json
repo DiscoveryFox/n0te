@@ -1,0 +1,40 @@
+{
+  "n0te_style": 1,
+  "id": "skizzenbuch",
+  "name": "Skizzenbuch",
+  "name_en": "Sketchbook",
+  "description": "Handschrift, krakelige Rahmen, linierter Block und eigene Wörter",
+  "description_en": "Handwriting, wobbly frames, a ruled pad and words of its own",
+  "author": "n0te",
+  "dark": false,
+  "colors": {
+    "background": "#f7f1e1",
+    "surface": "#e3f3ff",
+    "surface_2": "#fff3b0",
+    "border": "#2b2a33",
+    "text": "#2b2a33",
+    "muted": "#6b6772",
+    "accent": "#e4572e",
+    "on_accent": "#ffffff",
+    "paper": "#ffffff"
+  },
+  "corners": { "buttons": 14, "cards": 12, "panels": 16 },
+  "labels": "sans",
+  "headings": "sans",
+  "fill": "outline",
+  "shadows": false,
+  "preview": { "background": "#f7f1e1", "accent": "#e4572e", "mark": "Hb", "pattern": "lines" },
+  "look": {
+    "shape": { "corners": "hand", "border": 2.5, "lines": "hand", "shadow": "none" },
+    "fonts": { "body": "hand", "heading": "hand", "label": "hand", "heading_case": "keep", "label_case": "keep", "scale": 1.05 },
+    "words": { "library": "Meine Hefte", "rename": "Umtaufen", "pin": "Festpinnen", "delete": "Wegwerfen", "new_notebook": "Neues Heft!", "saved": "Klebt!" },
+    "words_en": { "library": "My pads", "rename": "Rechristen", "pin": "Stick on top", "delete": "Toss it", "new_notebook": "New pad!", "saved": "Stuck!" },
+    "icons": { "stroke": 2.4, "style": "hand" },
+    "backdrop": { "kind": "lines", "colors": ["#d8e0ea"], "step": 26 },
+    "motion": "playful",
+    "sounds": "paper",
+    "bar": { "form": "box", "labels": "icons" },
+    "pen": "pencil",
+    "choices": "fields"
+  }
+}

@@ -533,8 +533,8 @@ pub fn invite_menu<'a>(app: &'a App, back: Message) -> Vec<Element<'a, Message>>
     items.push(named(ui::item_more(Glyph::Shield, tr("Sicherheit"), Some(&safety(d.approve, d.single && !d.person, d.pin.as_deref())), gm(Msg::Sub(Some(Sub::Safety)))), "invite-safety"));
     items.push(ui::divider());
     items.push(ui::icon_row(vec![
-        named(ui::icon_cell(Glyph::Share, tr("Teilen"), false, false, Some(gm(Msg::Make(Then::Share)))), "invite-share"),
-        named(ui::icon_cell(Glyph::Copy, tr("Kopieren"), false, false, Some(gm(Msg::Make(Then::Copy)))), "invite-copy"),
+        named(ui::icon_cell(Glyph::Share, &crate::theme::word("share"), false, false, Some(gm(Msg::Make(Then::Share)))), "invite-share"),
+        named(ui::icon_cell(Glyph::Copy, &crate::theme::word("copy"), false, false, Some(gm(Msg::Make(Then::Copy)))), "invite-copy"),
         named(ui::icon_cell(Glyph::Qr, tr("QR-Code"), false, false, Some(gm(Msg::Make(Then::Qr)))), "invite-qr"),
     ]));
     if !app.guest_ui.links.is_empty() {
@@ -642,8 +642,8 @@ fn link_menu<'a>(app: &'a App, i: &'a live::Invite, back: Message) -> Vec<Elemen
     items.push(ui::back_item(&format!("{} · {}", tr("Link"), if i.rw { tr("mitschreiben") } else { tr("nur lesen") }), back));
     let revoke = if sure { gm(Msg::Revoke(i.id.clone())) } else { gm(Msg::Sure(Some(i.id.clone()))) };
     items.push(ui::icon_row(vec![
-        named(ui::icon_cell(Glyph::Share, tr("Teilen"), false, false, Some(gm(Msg::LinkDo(i.id.clone(), Then::Share)))), "link-share"),
-        named(ui::icon_cell(Glyph::Copy, tr("Kopieren"), false, false, Some(gm(Msg::LinkDo(i.id.clone(), Then::Copy)))), "link-copy"),
+        named(ui::icon_cell(Glyph::Share, &crate::theme::word("share"), false, false, Some(gm(Msg::LinkDo(i.id.clone(), Then::Share)))), "link-share"),
+        named(ui::icon_cell(Glyph::Copy, &crate::theme::word("copy"), false, false, Some(gm(Msg::LinkDo(i.id.clone(), Then::Copy)))), "link-copy"),
         named(ui::icon_cell(Glyph::Qr, tr("QR-Code"), false, false, Some(gm(Msg::LinkDo(i.id.clone(), Then::Qr)))), "link-qr"),
         named(ui::icon_cell(Glyph::Trash, if sure { tr("Wirklich?") } else { tr("Widerrufen") }, sure, true, Some(revoke)), "link-revoke"),
     ]));

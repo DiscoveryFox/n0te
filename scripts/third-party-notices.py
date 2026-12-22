@@ -138,6 +138,12 @@ https://www.apache.org/licenses/LICENSE-2.0.
 "Nachschlagen" ships no dictionary: when tapped, the device asks Wikipedia and Wiktionary
 directly; what they answer (CC BY-SA) is shown and put into notes with its source.
 
+## Design sounds
+
+The little tap, switch and "saved" sounds of the designs (off until "Töne" is switched on) are
+n0te's own: computed from a few sine waves and noise in `crates/core/src/sounds.rs`. No recorded
+or third-party sound is shipped.
+
 ## Android app libraries
 
 | Library | License |

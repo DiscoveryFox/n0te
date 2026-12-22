@@ -126,7 +126,7 @@ impl Harness {
     pub fn new(app: App, backend: &str, size: Size, scale: f32) -> Option<Self> {
         keep_apart();
         load_fonts();
-        let renderer = executor::block_on(<Renderer as core::renderer::Headless>::new(theme::SANS, core::Pixels(16.0), Some(backend)))?;
+        let renderer = executor::block_on(<Renderer as core::renderer::Headless>::new(theme::BODY_FACE, core::Pixels(16.0), Some(backend)))?;
         let mut h = Harness {
             app,
             renderer,

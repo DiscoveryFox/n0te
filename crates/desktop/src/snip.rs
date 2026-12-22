@@ -160,7 +160,7 @@ fn draw_text(pix: &mut tiny_skia::Pixmap, t: &TextPiece, page: tiny_skia::Transf
         let sz = if *heading { size_px * 1.25 } else { size_px };
         let mut b = ct::Buffer::new(fs, ct::Metrics::new(sz, sz * 1.4));
         b.set_size(fs, Some(w_px), None);
-        let attrs = ct::Attrs::new().family(ct::Family::SansSerif).weight(if *heading { ct::Weight::BOLD } else { ct::Weight::NORMAL });
+        let attrs = ct::Attrs::new().family(ct::Family::Name("Space Grotesk")).weight(if *heading { ct::Weight::BOLD } else { ct::Weight::NORMAL });
         b.set_text(fs, line, &attrs, ct::Shaping::Advanced, None);
         b.shape_until_scroll(fs, false);
         let h = b.layout_runs().map(|r| r.line_height).sum::<f32>().max(sz * 1.4);
