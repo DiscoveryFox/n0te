@@ -647,6 +647,7 @@ mod tests {
         assert_eq!(classify(INVITE), Code::Invite(INVITE.to_string()));
         assert_eq!(classify("https://example.com"), Code::Other);
         assert_eq!(classify("n0te://other/x"), Code::Other);
+        assert_eq!(classify(" n0te://friend/AbC-1_2 \n"), Code::Friend("n0te://friend/AbC-1_2".into()));
     }
 
     #[test]

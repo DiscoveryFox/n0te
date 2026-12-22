@@ -54,7 +54,7 @@ pub enum Mark {
 pub fn face<'a>(name: &str, c: u32, d: f32, mark: Mark) -> Element<'a, Message> {
     let c = colour(c);
     let letter = name.trim().chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into());
-    let pic = disc(c, d, text(letter).size(d * 0.42).font(theme::SANS_BOLD).color(on(c)).wrapping(text::Wrapping::None), None);
+    let pic = disc(c, d, text(letter).size(d * 0.42).font(theme::title_font()).color(on(c)).wrapping(text::Wrapping::None), None);
     let at = |e: Element<'a, Message>| container(e).align_right(Length::Fill).align_bottom(Length::Fill);
     let edge = Some(p().chrome);
     match mark {
@@ -62,7 +62,7 @@ pub fn face<'a>(name: &str, c: u32, d: f32, mark: Mark) -> Element<'a, Message> 
         Mark::Online(yes) => stack![pic, at(disc(if yes { green() } else { p().muted }, (d * 0.3).max(10.0), Space::new(), edge))].width(d).height(d).into(),
         Mark::Count(n) => {
             let w = (d * 0.42).max(18.0);
-            stack![pic, at(disc(p().surface_2, w, text(n.to_string()).size(w * 0.58).font(theme::SANS_BOLD).color(p().text), edge))].width(d).height(d).into()
+            stack![pic, at(disc(p().surface_2, w, text(n.to_string()).size(w * 0.58).font(theme::title_font()).color(p().text), edge))].width(d).height(d).into()
         }
     }
 }
@@ -83,7 +83,7 @@ pub fn round<'a>(g: Glyph, on: Option<Message>, primary: bool) -> button::Button
 pub fn unread<'a>(n: u32) -> Element<'a, Message> {
     let label = if n > 99 { "99+".to_string() } else { n.to_string() };
     let w = 20.0 + 7.0 * (label.len() as f32 - 1.0);
-    container(container(text(label).size(11).font(theme::SANS_BOLD).color(p().on_accent).wrapping(text::Wrapping::None)).center(Length::Fill))
+    container(container(text(label).size(sz(11.0)).font(theme::title_font()).color(p().on_accent).wrapping(text::Wrapping::None)).center(Length::Fill))
         .width(w)
         .height(20)
         .style(|_| container::Style { background: Some(p().accent.into()), border: Border { radius: 10.0.into(), ..Default::default() }, ..Default::default() })
@@ -98,16 +98,21 @@ pub fn cut(t: &str, n: usize) -> String {
     }
 }
 
+/// `size` as the design's body face wants it (a small or thin face is set larger).
+pub fn sz(size: f32) -> f32 {
+    theme::sized(theme::look().fonts.body, size)
+}
+
 pub fn small<'a>(t: impl Into<String>) -> text::Text<'a> {
-    text(t.into()).size(12.5).color(p().muted)
+    text(t.into()).size(sz(12.5)).color(p().muted)
 }
 
 pub fn words<'a>(t: impl Into<String>) -> text::Text<'a> {
-    text(t.into()).size(14).color(p().text)
+    text(t.into()).size(sz(14.0)).color(p().text)
 }
 
 pub fn strong<'a>(t: impl Into<String>, size: f32) -> text::Text<'a> {
-    text(t.into()).size(size).font(theme::SANS_BOLD).color(p().text)
+    text(t.into()).size(sz(size)).font(theme::title_font()).color(p().text)
 }
 
 // --- times -----------------------------------------------------------------------------------
@@ -199,25 +204,28 @@ pub fn bytes(n: u64) -> String {
 
 // --- cards and pages ----------------------------------------------------------------------------
 
-pub fn card_style(_: &iced::Theme) -> container::Style {
-    let line = ui::line();
-    container::Style {
-        background: Some(p().surface.into()),
-        text_color: Some(p().text),
-        border: Border { color: line, width: if line.a > 0.0 { 1.0 } else { 0.0 }, radius: s().card.min(18.0).into() },
-        ..Default::default()
+/// A box in the design's shape (rounded, cut, hand-drawn, doubled …), as the settings' cards are;
+/// `alert`: a line around it in the warning colour, something here needs a decision.
+pub fn boxed<'a>(seed: &str, pad: impl Into<Padding>, content: impl Into<Element<'a, Message>>, alert: bool) -> Element<'a, Message> {
+    let c = container(content).padding(pad).width(Length::Fill);
+    if alert {
+        return c.style(alert_style).into();
     }
+    if crate::looks::framed() {
+        return crate::looks::frame(crate::looks::Role::Group, seed, c.style(theme::bare));
+    }
+    c.style(crate::rows::card_style).into()
 }
 
 pub fn card<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
-    container(content).padding(16).width(Length::Fill).style(card_style).into()
+    boxed("friends", 16, content, false)
 }
 
-/// A line around the card in the warning colour: something here needs a decision.
-pub fn alert_style(_: &iced::Theme) -> container::Style {
-    let mut st = card_style(&iced::Theme::Dark);
+pub fn alert_style(t: &iced::Theme) -> container::Style {
+    let mut st = crate::rows::card_style(t);
+    st.background = Some(p().surface.into());
     st.border.color = warn();
-    st.border.width = 1.5;
+    st.border.width = st.border.width.max(1.5);
     st
 }
 
@@ -225,12 +233,12 @@ pub fn alert_style(_: &iced::Theme) -> container::Style {
 pub fn notice<'a>(w: &Words, buttons: Vec<Element<'a, Message>>, alert: bool) -> Element<'a, Message> {
     let mut c = column![strong(w.title.clone(), 15.0)].spacing(6);
     if !w.text.is_empty() {
-        c = c.push(text(w.text.clone()).size(13.5).color(p().text));
+        c = c.push(text(w.text.clone()).size(sz(13.5)).color(p().text));
     }
     if !buttons.is_empty() {
         c = c.push(container(buttons_row(buttons)).padding(Padding { top: 6.0, ..Padding::ZERO }));
     }
-    container(c).padding(16).width(Length::Fill).style(if alert { alert_style } else { card_style }).into()
+    boxed(&w.title, 16, c, alert)
 }
 
 /// Buttons at the right, on more lines where they don't fit on one.
@@ -248,7 +256,7 @@ pub fn top<'a>(title: &str, back: bool, right: Vec<Element<'a, Message>>) -> Ele
     if back {
         r = r.push(container(round(Glyph::Back, Some(fm(super::Msg::Back)), false)).id(super::id("back")));
     }
-    r = r.push(container(theme::heading(&cut(title, 40), 24.0).wrapping(text::Wrapping::None)).width(Length::Fill).clip(true));
+    r = r.push(container(crate::looks::title(&cut(title, 40), 24.0)).width(Length::Fill).clip(true));
     r.extend(right).into()
 }
 
@@ -256,7 +264,7 @@ pub fn top<'a>(title: &str, back: bool, right: Vec<Element<'a, Message>>) -> Ele
 pub fn person_row<'a>(lead: Element<'a, Message>, name: &str, line: Option<(String, Color)>, end: Element<'a, Message>, on: Option<Message>, picked: bool) -> Element<'a, Message> {
     let mut c = column![container(strong(name.to_string(), 15.0).wrapping(text::Wrapping::None)).clip(true).width(Length::Fill)].spacing(3).width(Length::Fill);
     if let Some((l, colour)) = line.filter(|(l, _)| !l.is_empty()) {
-        c = c.push(container(text(l).size(13).color(colour).wrapping(text::Wrapping::None)).clip(true).width(Length::Fill));
+        c = c.push(container(text(l).size(sz(13.0)).color(colour).wrapping(text::Wrapping::None)).clip(true).width(Length::Fill));
     }
     button(row![lead, c, end].spacing(12).align_y(Alignment::Center)).padding([9, 12]).width(Length::Fill).on_press_maybe(on).style(move |_, st| {
         let hot = matches!(st, button::Status::Hovered | button::Status::Pressed);

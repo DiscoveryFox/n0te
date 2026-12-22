@@ -146,7 +146,7 @@ fn says<'a>(app: &'a App, n: &'a Note, lines: usize, h: f32) -> Element<'a, Mess
     let words = super::text_of(&n.parts);
     match (ink, words.is_empty()) {
         (Some(k), true) => picture(k, h),
-        _ => text(look::cut(&words, lines * 24)).size(13.5).color(NOTE_INK).into(),
+        _ => text(look::cut(&words, lines * 24)).size(look::sz(13.5)).color(NOTE_INK).into(),
     }
 }
 
@@ -167,14 +167,14 @@ fn card<'a>(app: &'a App, n: &'a Note, r: Rectangle) -> Element<'a, Message> {
     let face = look::face(if n.mine { me.map_or("", |m| m.name.as_str()) } else { &n.name }, colour, 22.0, Mark::None);
     let ask = super::text_of(&n.parts).trim_end().ends_with('?');
     let title = if n.mine { trf("Für {}", &[&app.friends.title(&n.chat)]) } else if ask { trf("{} fragt hier", &[&name]) } else { trf("Zettel von {}", &[&name]) };
-    let head = row![face, container(text(title).size(12.5).font(theme::SANS_BOLD).color(NOTE_INK).wrapping(text::Wrapping::None)).clip(true).width(Length::Fill)].spacing(7).align_y(Alignment::Center);
+    let head = row![face, container(text(title).size(look::sz(12.5)).font(theme::title_font()).color(NOTE_INK).wrapping(text::Wrapping::None)).clip(true).width(Length::Fill)].spacing(7).align_y(Alignment::Center);
     if r.width < BIG.width {
         let b = button(column![head, container(says(app, n, 2, 34.0)).height(Length::Fill).clip(true)].spacing(4)).padding([7, 9]).width(Length::Fill).height(Length::Fill).on_press(nm(Msg::Open(Some(n.id.clone())))).style(|_, _| button::Style { text_color: NOTE_INK, ..Default::default() });
         return container(b).width(r.width).height(r.height).style(paper).id(id(&format!("note-{}", n.id))).into();
     }
     let place = n.parts.iter().find_map(|p| if let Part::Place { label, .. } = p { Some(label.as_str()) } else { None }).unwrap_or_default();
     let act = |g: Glyph, l: &'static str, m: Msg| -> Element<'a, Message> {
-        button(row![ui::glyph(g, NOTE_INK, 15.0), text(l).size(13).font(theme::SANS_MEDIUM).color(NOTE_INK).wrapping(text::Wrapping::None)].spacing(6).align_y(Alignment::Center)).padding([7, 9]).on_press(nm(m)).style(|_, st| button::Style { background: Some(alpha(NOTE_INK, if matches!(st, button::Status::Hovered | button::Status::Pressed) { 0.16 } else { 0.08 }).into()), border: Border { radius: 8.0.into(), ..Default::default() }, text_color: NOTE_INK, ..Default::default() }).into()
+        button(row![ui::glyph(g, NOTE_INK, 15.0), text(l).size(look::sz(13.0)).font(theme::title_font()).color(NOTE_INK).wrapping(text::Wrapping::None)].spacing(6).align_y(Alignment::Center)).padding([7, 9]).on_press(nm(m)).style(|_, st| button::Style { background: Some(alpha(NOTE_INK, if matches!(st, button::Status::Hovered | button::Status::Pressed) { 0.16 } else { 0.08 }).into()), border: Border { radius: 8.0.into(), ..Default::default() }, text_color: NOTE_INK, ..Default::default() }).into()
     };
     let (c, m) = (n.chat.clone(), n.id.clone());
     let end = if n.mine { act(Glyph::Trash, tr("Entfernen"), Msg::Remove(c.clone(), m.clone())) } else { act(Glyph::Check, tr("Erledigt"), Msg::Done(c.clone(), m.clone())) };
@@ -182,7 +182,7 @@ fn card<'a>(app: &'a App, n: &'a Note, r: Rectangle) -> Element<'a, Message> {
     let body = iced::widget::scrollable(container(says(app, n, 200, 96.0)).width(Length::Fill)).height(Length::Fill);
     let col = column![
         row![head.width(Length::Fill), close].align_y(Alignment::Center),
-        text(format!("{} · {}", if place.is_empty() { String::new() } else { trf("Klebt auf {}", &[&place]) }, look::when(n.at, super::now_ms()))).size(11.5).color(alpha(NOTE_INK, 0.65)),
+        text(format!("{} · {}", if place.is_empty() { String::new() } else { trf("Klebt auf {}", &[&place]) }, look::when(n.at, super::now_ms()))).size(look::sz(11.5)).color(alpha(NOTE_INK, 0.65)),
         body,
         row![act(Glyph::Undo, tr("Antworten"), Msg::Reply(c, m)), Space::new().width(Length::Fill), end].spacing(6)
     ]

@@ -501,7 +501,7 @@ fn pictures_of_every_screen() {
         w.note("c-jonas", &late).sent = Some(Sent { stage: Stage::Late, ..Sent::default() });
     });
     reload(&mut h);
-    let designs = ["nothing", "light", "sepia", "night", "terminal"];
+    let designs = ["nothing", "light", "sepia", "night", "terminal", "skizzenbuch", "werkbank", "morgenzeitung", "arcade", "aquarell", "glas"];
     let views: [(&str, View); 9] = [
         ("list", View::List),
         ("chat", View::Chat("c-lea".into())),
@@ -569,7 +569,7 @@ fn pictures_of_the_menus() {
     });
     reload(&mut h);
     let at = iced::Rectangle::new(iced::Point::new(900.0, 330.0), Size::new(40.0, 30.0));
-    for d in ["nothing", "sepia"] {
+    for d in ["nothing", "sepia", "skizzenbuch"] {
         h.message(Message::SetTheme(d));
         open_nb(&mut h, &id);
         h.message(fm(F::Beside(true)));
@@ -595,4 +595,43 @@ fn pictures_of_the_menus() {
         h.app.friends.own_doubt = None;
     }
     h.message(Message::SetTheme("nothing"));
+}
+
+/// The bar's "Freunde" (and so a sequence's step) opens the pane and closes it again.
+#[test]
+fn the_bars_button_opens_and_closes_the_conversations() {
+    let _t = turn();
+    let (mut h, id) = start("toggle", WIDE);
+    people(&id);
+    reload(&mut h);
+    open_nb(&mut h, &id);
+    for on in [true, false, true] {
+        let _ = n0te_desktop::friends::toggle(&mut h.app);
+        settle(&mut h);
+        assert_eq!(h.app.friends.beside, on);
+    }
+    assert_shows(&mut h, &["Lea", "Jonas"]);
+}
+
+#[test]
+fn everything_is_there_in_english() {
+    use n0te_desktop::i18n::{self, Lang};
+    let _t = turn();
+    let (mut h, id) = start("english", WIDE);
+    people(&id);
+    reload(&mut h);
+    i18n::set(Lang::En);
+    open_page(&mut h);
+    shot(&mut h, "english-list");
+    h.message(fm(F::Show(View::Add)));
+    let add = h.texts();
+    shot(&mut h, "english-add");
+    h.message(fm(F::Show(View::Rules("lea".into()))));
+    let rules = h.texts();
+    shot(&mut h, "english-rules");
+    i18n::set(Lang::De);
+    assert!(add.iter().any(|t| t == "Add a friend"), "{add:?}");
+    for t in add.iter().chain(&rules) {
+        assert!(!t.contains(['ä', 'ö', 'ü', 'ß']), "still German: {t}");
+    }
 }

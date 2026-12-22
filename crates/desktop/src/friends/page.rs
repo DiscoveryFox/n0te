@@ -59,7 +59,7 @@ fn scroll<'a>(content: Element<'a, Message>, max: f32) -> Element<'a, Message> {
 /// Nothing chosen: what one could do.
 fn empty_side<'a>(app: &'a App) -> Element<'a, Message> {
     let alone = app.friends.o.as_ref().is_none_or(|o| o.friends.is_empty() && o.requests.is_empty());
-    let mut c = column![ui::glyph(Glyph::People, p().muted, 40.0), text(if alone { tr("Noch niemand hier") } else { tr("Such dir ein Gespräch aus") }).size(15).color(p().muted)].spacing(14).align_x(Alignment::Center);
+    let mut c = column![ui::glyph(Glyph::People, p().muted, 40.0), text(if alone { tr("Noch niemand hier") } else { tr("Such dir ein Gespräch aus") }).size(look::sz(15.0)).color(p().muted)].spacing(14).align_x(Alignment::Center);
     if alone {
         c = c.push(btn(tr("Freund hinzufügen"), Kind::Primary, Some(F::Show(View::Add))));
     }
@@ -124,8 +124,8 @@ fn intro<'a>(app: &'a App) -> Element<'a, Message> {
     if let Some(t) = trouble(app, o) {
         return col.push(t).into();
     }
-    col = col.push(look::words(tr("Teile Notizbücher mit einem Tipp und schreibt euch, auch wenn ihr nie gleichzeitig online seid.")).size(16));
-    col = col.push(small(tr("Kein Konto, kein Server von n0te. Nur ihr könnt lesen, was ihr schickt. Vorher geht nichts ins Netz.")).size(14));
+    col = col.push(look::words(tr("Teile Notizbücher mit einem Tipp und schreibt euch, auch wenn ihr nie gleichzeitig online seid.")).size(look::sz(16.0)));
+    col = col.push(small(tr("Kein Konto, kein Server von n0te. Nur ihr könnt lesen, was ihr schickt. Vorher geht nichts ins Netz.")).size(look::sz(14.0)));
     if let Some(t) = twin(app, o) {
         col = col.push(t);
     }
@@ -137,7 +137,7 @@ fn intro<'a>(app: &'a App) -> Element<'a, Message> {
         col = col.push(small(trf("Freunde sehen auch die Namen deiner Geräte: {}.", &[&names.join(", ")])));
     }
     if f.waiting_code.is_some() {
-        col = col.push(text(tr("Erst dein Name, dann geht es mit dem Code weiter.")).size(14).color(p().text));
+        col = col.push(text(tr("Erst dein Name, dann geht es mit dem Code weiter.")).size(look::sz(14.0)).color(p().text));
     }
     let ok = !profile(app).0.trim().is_empty() && !f.busy;
     col = col.push(
@@ -208,7 +208,7 @@ pub fn own_doubt<'a>(app: &'a App) -> Option<Element<'a, Message>> {
     let d = app.friends.own_doubt.as_ref()?;
     let mut c = column![
         strong(tr("Deine Geräte sind sich nicht einig"), 15.0),
-        text(tr("Zwei deiner Geräte sagen etwas anderes darüber, welche Geräte dir gehören. Bis du das klärst, wissen deine Freunde nicht, wem sie glauben sollen. Welche hast du noch in der Hand?")).size(13.5).color(p().text)
+        text(tr("Zwei deiner Geräte sagen etwas anderes darüber, welche Geräte dir gehören. Bis du das klärst, wissen deine Freunde nicht, wem sie glauben sollen. Welche hast du noch in der Hand?")).size(look::sz(13.5)).color(p().text)
     ]
     .spacing(6);
     for (i, name, this) in &d.devices {
@@ -258,7 +258,7 @@ fn list<'a>(app: &'a App, side: bool) -> Element<'a, Message> {
     let wide = if side { LIST } else if beside_w(app) { super::PANE } else { app.window.width };
     let rows = chats(app, o, ((wide - 140.0) / 6.4).max(12.0) as usize);
     if rows.is_empty() && o.requests.is_empty() && !side {
-        col = col.push(container(column![small(tr("Noch niemand hier")).size(14), btn(tr("Freund hinzufügen"), Kind::Primary, Some(F::Show(View::Add)))].spacing(12).align_x(Alignment::Center)).center_x(Length::Fill).padding([36, 0]));
+        col = col.push(container(column![small(tr("Noch niemand hier")).size(look::sz(14.0)), btn(tr("Freund hinzufügen"), Kind::Primary, Some(F::Show(View::Add)))].spacing(12).align_x(Alignment::Center)).center_x(Length::Fill).padding([36, 0]));
     }
     col = col.push(column(rows).spacing(2));
     if !side && super::beside_shows(app) && o.friends.iter().any(|f| !f.blocked) {
@@ -281,7 +281,7 @@ fn request<'a>(o: &Overview, r: &'a Request) -> Element<'a, Message> {
     };
     let mut c = column![row![look::face(&r.name, known.map_or(0xFF6B7280, |f| f.colour), 38.0, Mark::None), strong(title, 14.5).width(Length::Fill)].spacing(11).align_y(Alignment::Center)].spacing(10);
     if r.same_name {
-        c = c.push(text(tr("Einen Freund mit diesem Namen hast du schon. Das kann jemand anderes sein.")).size(13).color(look::warn()));
+        c = c.push(text(tr("Einen Freund mit diesem Namen hast du schon. Das kann jemand anderes sein.")).size(look::sz(13.0)).color(look::warn()));
     }
     let b = if r.asked && r.words.is_empty() {
         vec![btn(tr("Zurückziehen"), Kind::Quiet, Some(F::Decline(r.person.clone())))]
@@ -363,7 +363,7 @@ fn chat_row<'a>(chat: &str, face: Element<'a, Message>, name: &str, line: (Strin
     if quiet {
         top = top.push(ui::glyph(Glyph::BellOff, p().muted, 13.0));
     }
-    top = top.push(small(look::when(at, now)).size(12).wrapping(Wrapping::None));
+    top = top.push(small(look::when(at, now)).size(look::sz(12.0)).wrapping(Wrapping::None));
     let mut end = column![top].spacing(5).align_x(Alignment::End);
     if unread > 0 {
         end = end.push(look::unread(unread));
@@ -384,7 +384,7 @@ fn add<'a>(app: &'a App, again: Option<&'a Friend>) -> Element<'a, Message> {
         let title = if c.friend { trf("{} ist schon dein Freund.", &[&c.name]) } else if c.pending { tr("Die Anfrage läuft schon.").to_string() } else { trf("{} hinzufügen?", &[&c.name]) };
         let mut q = column![row![look::face(&c.name, 0xFF6B7280, 52.0, Mark::None), strong(title, 17.0).width(Length::Fill)].spacing(14).align_y(Alignment::Center)].spacing(14);
         if !c.friend && !c.pending && f.o.as_ref().is_some_and(|o| o.friends.iter().any(|x| x.name.trim().to_lowercase() == c.name.trim().to_lowercase())) {
-            q = q.push(text(tr("Einen Freund mit diesem Namen hast du schon. Das kann jemand anderes sein.")).size(13.5).color(look::warn()));
+            q = q.push(text(tr("Einen Freund mit diesem Namen hast du schon. Das kann jemand anderes sein.")).size(look::sz(13.5)).color(look::warn()));
         }
         let yes = if c.pending { None } else { Some(btn(if c.friend { tr("Wörter noch einmal vergleichen") } else { tr("Anfragen") }, Kind::Primary, Some(F::Ask))) };
         q = q.push(look::buttons_row(std::iter::once(btn(tr("Abbrechen"), Kind::Quiet, Some(F::NoCode))).chain(yes).collect()));
@@ -403,7 +403,7 @@ fn add<'a>(app: &'a App, again: Option<&'a Friend>) -> Element<'a, Message> {
         b.push(ui::btn(tr("Scannen"), Kind::Primary).on_press(Message::Scan(crate::webcam::Msg::Open(crate::webcam::Purpose::Friend))).into());
     }
     col = col.push(card(column![strong(tr("Du hast einen Code bekommen?"), 14.5), field, look::buttons_row(b)].spacing(10)));
-    col.push(small(tr("Beide bestätigen. Beide Geräte zeigen dieselben vier Wörter, damit niemand dazwischen sitzt.")).size(13.5)).into()
+    col.push(small(tr("Beide bestätigen. Beide Geräte zeigen dieselben vier Wörter, damit niemand dazwischen sitzt.")).size(look::sz(13.5))).into()
 }
 
 fn four_words<'a>(app: &'a App, person: &'a str) -> Element<'a, Message> {
@@ -417,12 +417,12 @@ fn four_words<'a>(app: &'a App, person: &'a str) -> Element<'a, Message> {
     };
     let one = |i: usize| -> Element<'a, Message> {
         let w = r.words.get(i).map(String::as_str).unwrap_or_default();
-        container(row![small(format!("{}", i + 1)).size(14), text(w).size(23).font(theme::SANS_BOLD).color(p().text).wrapping(Wrapping::None)].spacing(12).align_y(Alignment::Center)).padding([15, 16]).width(Length::Fill).style(|_: &Theme| container::Style { background: Some(p().surface_2.into()), border: Border { radius: theme::s().card.min(14.0).into(), ..Default::default() }, ..Default::default() }).into()
+        container(row![small(format!("{}", i + 1)).size(look::sz(14.0)), text(w).size(look::sz(23.0)).font(theme::title_font()).color(p().text).wrapping(Wrapping::None)].spacing(12).align_y(Alignment::Center)).padding([15, 16]).width(Length::Fill).style(|_: &Theme| container::Style { background: Some(p().surface_2.into()), border: Border { radius: theme::s().card.min(14.0).into(), ..Default::default() }, ..Default::default() }).into()
     };
     col = col.push(row![look::face(&name, 0xFF6B7280, 44.0, Mark::None), strong(name.clone(), 18.0)].spacing(12).align_y(Alignment::Center));
     col = col.push(column![row![one(0), one(1)].spacing(10), row![one(2), one(3)].spacing(10)].spacing(10));
     if r.same_name {
-        col = col.push(text(tr("Einen Freund mit diesem Namen hast du schon. Das kann jemand anderes sein.")).size(13.5).color(look::warn()));
+        col = col.push(text(tr("Einen Freund mit diesem Namen hast du schon. Das kann jemand anderes sein.")).size(look::sz(13.5)).color(look::warn()));
     }
     col = col.push(look::words(tr("Lest sie euch vor, am besten am Telefon oder nebeneinander. Nur wenn alle vier gleich sind, sitzt niemand dazwischen.")));
     if r.confirmed {
@@ -437,7 +437,7 @@ fn four_words<'a>(app: &'a App, person: &'a str) -> Element<'a, Message> {
 fn person<'a>(app: &'a App, x: &'a Friend) -> Element<'a, Message> {
     let f = &app.friends;
     let mut col = column![look::top(&trf("Über {}", &[&x.name]), true, vec![])].spacing(18);
-    col = col.push(column![look::face(&x.name, x.colour, 84.0, Mark::Online(x.online)), strong(x.name.clone(), 22.0), small(look::state(x, super::now_ms())).size(14)].spacing(8).align_x(Alignment::Center).width(Length::Fill));
+    col = col.push(column![look::face(&x.name, x.colour, 84.0, Mark::Online(x.online)), strong(x.name.clone(), 22.0), small(look::state(x, super::now_ms())).size(look::sz(14.0))].spacing(8).align_x(Alignment::Center).width(Length::Fill));
     if let Some(w) = chat::doubt_of(x).and_then(|d| words::doubt(d, &x.name, "", en())) {
         col = col.push(notice(&w, vec![btn(tr("Wörter vergleichen"), Kind::Primary, Some(F::Show(View::Again(x.person.clone()))))], true));
     }
@@ -454,7 +454,7 @@ fn person<'a>(app: &'a App, x: &'a Friend) -> Element<'a, Message> {
         if let Some((m, on)) = super::follow(app, x) {
             cells.push(ui::icon_cell(Glyph::Eye, if on { tr("Nicht mehr folgen") } else { tr("Folgen") }, on, false, Some(m)));
         }
-        col = col.push(container(ui::icon_row(cells)).padding([6, 4]).style(look::card_style));
+        col = col.push(look::boxed("actions", [6, 4], ui::icon_row(cells), false));
     }
     // What we share.
     let groups: Vec<&Group> = f.o.iter().flat_map(|o| &o.groups).filter(|g| g.invited.is_empty() && !g.out && g.members.iter().any(|m| m.person == x.person)).collect();
@@ -471,7 +471,7 @@ fn person<'a>(app: &'a App, x: &'a Friend) -> Element<'a, Message> {
         for g in groups {
             list = list.push(person_row(ui::glyph(Glyph::People, p().text, 22.0), &g.name, Some((trf("{} Personen", &[&g.members.len()]), p().muted)), Space::new().into(), Some(fm(F::Show(View::Group(g.chat.clone())))), false));
         }
-        col = col.push(column![rows::card_title(&trf("Gemeinsam · {}", &[&n])), container(list).padding(6).width(Length::Fill).style(look::card_style)].spacing(8));
+        col = col.push(column![rows::card_title(&trf("Gemeinsam · {}", &[&n])), look::boxed("list", 6, list, false)].spacing(8));
     }
     let line = match x.line.as_str() {
         "wifi" => tr("Gleiches WLAN"),
@@ -533,7 +533,7 @@ fn pick<'a>(app: &'a App, out: &[&str]) -> Element<'a, Message> {
     if rows.is_empty() {
         return card(small(tr("Dafür brauchst du erst einen Freund.")));
     }
-    container(column(rows).spacing(2)).padding(6).width(Length::Fill).style(look::card_style).into()
+    look::boxed("list", 6, column(rows).spacing(2), false)
 }
 
 fn new_group<'a>(app: &'a App) -> Element<'a, Message> {
@@ -582,7 +582,7 @@ fn group<'a>(app: &'a App, g: &'a Group) -> Element<'a, Message> {
             list = list.push(notice(&w, if leads { vec![btn(tr("Wörter vergleichen"), Kind::Primary, Some(F::Show(if m.friend { View::Again(m.person.clone()) } else { View::Add })))] } else { vec![] }, true));
         }
     }
-    col = col.push(column![rows::card_title(&trf("{} Personen", &[&g.members.len()])), container(list).padding(6).width(Length::Fill).style(look::card_style)].spacing(8));
+    col = col.push(column![rows::card_title(&trf("{} Personen", &[&g.members.len()])), look::boxed("list", 6, list, false)].spacing(8));
     let mut l: Vec<Element<'a, Message>> = Vec::new();
     let mut item = |name: &str, m: F| l.push(rows::item(None, name, None, None, rows::next("", Some(fm(m.clone()))), false, Some(fm(m))));
     if g.out {
@@ -687,6 +687,6 @@ pub fn sure<'a>(app: &'a App, s: &Sure) -> Element<'a, Message> {
         b.push(btn(tr("Gespräch behalten"), Kind::Secondary, Some(F::Yes(false))));
     }
     b.push(container(btn(&yes, Kind::Primary, Some(F::Yes(true)))).id(id("yes")).into());
-    let col = column![theme::heading(&title, 22.0), text(text_).size(14).color(alpha(p().text, 0.9)), look::buttons_row(b)].spacing(16);
+    let col = column![theme::heading(&title, 22.0), text(text_).size(look::sz(14.0)).color(alpha(p().text, 0.9)), look::buttons_row(b)].spacing(16);
     ui::dialog(440.0_f32.min(app.window.width - 24.0), col)
 }

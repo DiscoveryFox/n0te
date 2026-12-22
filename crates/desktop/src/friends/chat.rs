@@ -652,17 +652,17 @@ fn message<'a>(app: &'a App, t: Option<&'a Thread>, chat: &'a str, m: &'a Note, 
         && let Some(g) = f.group(chat)
     {
         let c = g.members.iter().find(|x| x.person == m.person).map_or(0, |x| x.colour);
-        col = col.push(container(text(m.name.as_str()).size(12.5).font(theme::SANS_BOLD).color(readable(look::colour(c)))).padding([0, 6]));
+        col = col.push(container(text(m.name.as_str()).size(look::sz(12.5)).font(theme::title_font()).color(readable(look::colour(c)))).padding([0, 6]));
     }
     // Things from someone who has to ask first.
     let asks = !m.mine && !f.revealed.contains(&m.id) && f.friend(&m.person).is_some_and(|x| !x.rules.send) && m.parts.iter().any(|p| !matches!(p, Part::Text { .. } | Part::Ink { .. } | Part::Place { .. }));
     let inner: Element<'a, Message> = if m.deleted {
-        container(text(tr("Gelöscht")).size(14).color(p().muted)).padding([8, 13]).into()
+        container(text(tr("Gelöscht")).size(look::sz(14.0)).color(p().muted)).padding([8, 13]).into()
     } else if asks && f.declined.contains(&m.id) {
         container(small(tr("Nicht angesehen"))).padding([8, 13]).into()
     } else if asks {
         let b = row![btn(tr("Nein"), Kind::Quiet, Some(F::Chat(Msg::No(m.id.clone())))), btn(tr("Ansehen"), Kind::Primary, Some(F::Chat(Msg::Reveal(m.id.clone()))))].spacing(8);
-        container(column![text(trf("{} möchte dir etwas schicken", &[&m.name])).size(14.5), b].spacing(10)).padding([10, 13]).into()
+        container(column![text(trf("{} möchte dir etwas schicken", &[&m.name])).size(look::sz(14.5)), b].spacing(10)).padding([10, 13]).into()
     } else {
         bubble(app, t, chat, m, max)
     };
@@ -698,12 +698,12 @@ fn message<'a>(app: &'a App, t: Option<&'a Thread>, chat: &'a str, m: &'a Note, 
         if m.late {
             words.push(tr("kam später an").into());
         }
-        let mut r = row![small(words.join(" · ")).size(11.5)].spacing(5).align_y(Alignment::Center);
+        let mut r = row![small(words.join(" · ")).size(look::sz(11.5))].spacing(5).align_y(Alignment::Center);
         if let Some(s) = state {
             let (c, i) = (chat.to_string(), m.id.clone());
             let tint = if matches!(s.stage, words::Stage::Here | words::Stage::Late) { look::warn() } else { p().muted };
-            let word = crate::widgets::anchored(text(super::stage(s)).size(11.5).font(theme::SANS_MEDIUM).color(tint), move |at| fm(F::Menu(Menu::Sent(c.clone(), i.clone()), at)));
-            r = r.push(small("·").size(11.5)).push(word);
+            let word = crate::widgets::anchored(text(super::stage(s)).size(look::sz(11.5)).font(theme::title_font()).color(tint), move |at| fm(F::Menu(Menu::Sent(c.clone(), i.clone()), at)));
+            r = r.push(small("·").size(look::sz(11.5))).push(word);
         }
         col = col.push(container(r).padding(Padding { top: 1.0, right: 6.0, bottom: 4.0, left: 6.0 }));
     }
@@ -749,13 +749,13 @@ fn bubble<'a>(app: &'a App, t: Option<&'a Thread>, chat: &'a str, m: &'a Note, m
     let tone = tone_of(m);
     let mut col = column![];
     if m.note {
-        col = col.push(container(text(tr("Zettel")).size(11.5).font(theme::SANS_BOLD).color(tone)).padding(Padding { top: 7.0, left: 13.0, right: 13.0, bottom: 0.0 }));
+        col = col.push(container(text(tr("Zettel")).size(look::sz(11.5)).font(theme::title_font()).color(tone)).padding(Padding { top: 7.0, left: 13.0, right: 13.0, bottom: 0.0 }));
     }
     if !m.reply.is_empty() {
         let to = t.and_then(|t| t.list.iter().find(|x| x.id == m.reply));
         let line = to.map_or_else(|| tr("Frühere Nachricht").to_string(), |x| format!("{}: {}", if x.mine { tr("Du") } else { x.name.as_str() }, x.line(en())));
         let bar = container(Space::new()).width(3).height(18).style(move |_| container::Style { background: Some(alpha(tone, 0.5).into()), ..Default::default() });
-        let quote = row![bar, text(cut(&line, 42)).size(12.5).color(alpha(tone, 0.72)).wrapping(Wrapping::None)].spacing(7).align_y(Alignment::Center);
+        let quote = row![bar, text(cut(&line, 42)).size(look::sz(12.5)).color(alpha(tone, 0.72)).wrapping(Wrapping::None)].spacing(7).align_y(Alignment::Center);
         col = col.push(container(quote).padding(Padding { top: 8.0, left: 13.0, right: 13.0, bottom: 0.0 }).clip(true));
     }
     for (i, part) in m.parts.iter().enumerate() {
@@ -770,7 +770,7 @@ fn piece<'a>(app: &'a App, chat: &'a str, m: &'a Note, part: &'a Part, pic: Opti
     let dim = alpha(tone, 0.72);
     // A line with an icon, two lines of words and buttons under it.
     let thing = |g: Glyph, title: String, line: String, buttons: Vec<Element<'a, Message>>| -> Element<'a, Message> {
-        let words = column![text(title).size(14.5).font(theme::SANS_BOLD).color(tone).wrapping(Wrapping::WordOrGlyph), text(line).size(12.5).color(dim)].spacing(2).width(Length::Fill);
+        let words = column![text(title).size(look::sz(14.5)).font(theme::title_font()).color(tone).wrapping(Wrapping::WordOrGlyph), text(line).size(look::sz(12.5)).color(dim)].spacing(2).width(Length::Fill);
         let mut c = column![row![ui::glyph(g, tone, 22.0), words].spacing(11).align_y(Alignment::Center)].spacing(9);
         if !buttons.is_empty() {
             c = c.push(row(buttons).spacing(8).wrap().vertical_spacing(6));
@@ -780,7 +780,7 @@ fn piece<'a>(app: &'a App, chat: &'a str, m: &'a Note, part: &'a Part, pic: Opti
     let small_btn = |label: &str, m: Msg| on_bubble(label, tone, cm(m));
     let shot = |h: &Handle, w: f32| -> Element<'a, Message> { container(image::Image::new(h.clone()).width(Length::Fixed(w)).content_fit(ContentFit::Contain)).padding(6).max_height(230).clip(true).into() };
     match part {
-        Part::Text { text: t } => container(text(t.as_str()).size(15).color(tone).wrapping(Wrapping::WordOrGlyph)).padding([8, 13]).into(),
+        Part::Text { text: t } => container(text(t.as_str()).size(look::sz(15.0)).color(tone).wrapping(Wrapping::WordOrGlyph)).padding([8, 13]).into(),
         Part::Ink { w, h, .. } => {
             let k = ((max - 24.0) / (w + 6.0).max(1.0)).min(1.0);
             let (w, h) = ((w + 6.0) * k, (h + 6.0) * k);
@@ -796,7 +796,7 @@ fn piece<'a>(app: &'a App, chat: &'a str, m: &'a Note, part: &'a Part, pic: Opti
                 c = c.push(shot(h, (max - 12.0).min(278.0)));
             }
             let name = if label.is_empty() { title.clone() } else { format!("{}, {label}", cut(title, 26)) };
-            c = c.push(container(column![text(name).size(14).font(theme::SANS_BOLD).color(tone), text(if *here { tr("Antippen springt hin") } else { tr("Diese Seite hast du hier nicht") }).size(12).color(dim)].spacing(2)).padding(Padding { top: 6.0, right: 13.0, bottom: 9.0, left: 13.0 }));
+            c = c.push(container(column![text(name).size(look::sz(14.0)).font(theme::title_font()).color(tone), text(if *here { tr("Antippen springt hin") } else { tr("Diese Seite hast du hier nicht") }).size(look::sz(12.0)).color(dim)].spacing(2)).padding(Padding { top: 6.0, right: 13.0, bottom: 9.0, left: 13.0 }));
             if !*here {
                 return c.into();
             }
@@ -839,7 +839,7 @@ fn piece<'a>(app: &'a App, chat: &'a str, m: &'a Note, part: &'a Part, pic: Opti
             }
             out = out.push(thing(g, cut(&file.name, 60), line.join(" · "), b));
             if !quiet && !w.text.is_empty() {
-                out = out.push(container(text(w.text).size(12).color(dim)).padding(Padding { top: 0.0, right: 13.0, bottom: 9.0, left: 13.0 }).max_width(290));
+                out = out.push(container(text(w.text).size(look::sz(12.0)).color(dim)).padding(Padding { top: 0.0, right: 13.0, bottom: 9.0, left: 13.0 }).max_width(290));
             }
             out.into()
         }
@@ -868,7 +868,7 @@ fn piece<'a>(app: &'a App, chat: &'a str, m: &'a Note, part: &'a Part, pic: Opti
             let line = if m.mine { trf("Geteilt · {}", &[&how]) } else { format!("{} · {how}", trf("{} teilt mit dir", &[&m.name])) };
             thing(Glyph::Book, cut(title, 60), line, b)
         }
-        Part::Unknown => container(text(words::line(std::slice::from_ref(part), false, en())).size(14).color(dim)).padding([8, 13]).into(),
+        Part::Unknown => container(text(words::line(std::slice::from_ref(part), false, en())).size(look::sz(14.0)).color(dim)).padding([8, 13]).into(),
     }
 }
 
@@ -903,7 +903,7 @@ fn foot<'a>(app: &'a App, chat: &'a str, width: f32) -> Element<'a, Message> {
     let d = f.drafts.get(chat);
     // Changing or answering.
     let strip = |label: String| -> Element<'a, Message> {
-        container(row![container(text(label).size(13).color(p().text).wrapping(Wrapping::None)).clip(true).width(Length::Fill), round(Glyph::Close, Some(cm(Msg::Plain(chat.into()))), false)].align_y(Alignment::Center))
+        container(row![container(text(label).size(look::sz(13.0)).color(p().text).wrapping(Wrapping::None)).clip(true).width(Length::Fill), round(Glyph::Close, Some(cm(Msg::Plain(chat.into()))), false)].align_y(Alignment::Center))
             .padding(Padding { left: 13.0, ..Padding::ZERO })
             .style(|_| container::Style { background: Some(p().surface_2.into()), border: Border { radius: theme::s().card.min(12.0).into(), ..Default::default() }, ..Default::default() })
             .into()
@@ -917,7 +917,7 @@ fn foot<'a>(app: &'a App, chat: &'a str, width: f32) -> Element<'a, Message> {
     if let Some(d) = d.filter(|d| !d.parts.is_empty()) {
         let chips = d.parts.iter().enumerate().map(|(i, part)| {
             let out = button(ui::glyph(Glyph::Close, p().muted, 13.0)).padding(5).on_press(cm(Msg::Drop(chat.into(), i))).style(theme::ghost);
-            let r = row![text(cut(&words::line(std::slice::from_ref(part), false, en()), 28)).size(13).color(p().text).wrapping(Wrapping::None), out].spacing(4).align_y(Alignment::Center);
+            let r = row![text(cut(&words::line(std::slice::from_ref(part), false, en()), 28)).size(look::sz(13.0)).color(p().text).wrapping(Wrapping::None), out].spacing(4).align_y(Alignment::Center);
             container(r).padding(Padding { top: 3.0, right: 5.0, bottom: 3.0, left: 11.0 }).style(|_| container::Style { background: Some(p().surface_2.into()), border: Border { radius: 14.0.into(), ..Default::default() }, ..Default::default() }).into()
         });
         col = col.push(row(chips).spacing(6).wrap().vertical_spacing(6));
@@ -975,7 +975,7 @@ fn editor(content: &Content, c: String) -> Element<'_, Message> {
             }
             Binding::from_key_press(k)
         })
-        .size(15)
+        .size(look::sz(15.0))
         .font(theme::SANS)
         .padding([9, 8])
         .min_height(20.0)
@@ -1090,14 +1090,14 @@ pub fn note_menu<'a>(app: &'a App, chat: &str, m: &str) -> Element<'a, Message> 
 pub fn sent_card<'a>(app: &'a App, chat: &str, m: &str) -> Element<'a, Message> {
     let Some((n, s)) = note_of(app, chat, m).and_then(|n| Some((n, n.sent.as_ref()?))) else { return Space::new().into() };
     let w = words::sent(s, &app.friends.called(chat), en());
-    let mut col = column![strong(w.title, 15.0), text(w.text).size(13.5).color(p().text)].spacing(5);
+    let mut col = column![strong(w.title, 15.0), text(w.text).size(look::sz(13.5)).color(p().text)].spacing(5);
     if s.stage == words::Stage::Late {
         col = col.push(small(tr("Dafür müssen sich eure Geräte direkt verbinden können.")));
     }
     if app.friends.group(chat).is_some() && !n.each.is_empty() {
         col = col.push(Space::new().height(4));
         for e in &n.each {
-            col = col.push(row![text(e.name.as_str()).size(13.5).color(p().text).width(Length::Fill), small(super::stage(&e.sent))].spacing(10));
+            col = col.push(row![text(e.name.as_str()).size(look::sz(13.5)).color(p().text).width(Length::Fill), small(super::stage(&e.sent))].spacing(10));
         }
     }
     container(col).padding(15).width(290).style(ui::menu_style).into()
