@@ -426,6 +426,37 @@ fn relays_that_talk_too_much_or_hang_up_are_left_alone() {
     });
 }
 
+/// Getting a letter ready takes a moment: a slow device, or a lot to seal.
+struct Slow;
+impl n0te_friends_net::Road for Slow {
+    fn ways(&self) -> Vec<Box<dyn n0te_friends::Way>> {
+        std::thread::sleep(Duration::from_millis(300));
+        vec![]
+    }
+    fn send(&self, _: n0te_friends::Dispatch) {}
+}
+
+#[test]
+fn where_every_line_is_cut_the_letters_go_first() {
+    // The only relay there is hangs up on whoever wants to stay on the line. However long the
+    // letter takes to get ready: it mustn't be on the connection that is cut.
+    let t = pair("first", 1, Mode::Awake, Mode::Asleep);
+    until("on the line", || t.relays[0].open() > 0);
+    t.people[0].net().road(std::sync::Arc::new(Slow));
+    t.relays[0].how(How { drops: true, ..How::default() });
+    t.people[0].net().network(n0te_friends_net::Network { online: true, metered: false });
+    until("cut off", || t.people[0].net().status().relays.iter().any(|r| matches!(r.state, RelayState::Rests(_))));
+    for n in 1..=3 {
+        t.people[0].say(&t.people[1], "trotzdem");
+        // Its rests are over at once, however long they got; every look takes a while.
+        until("sent", || {
+            t.pass(5 * 60_000);
+            std::thread::sleep(Duration::from_millis(1000));
+            t.lying() >= n
+        });
+    }
+}
+
 // --- Drive -----------------------------------------------------------------------------------
 
 /// A letter that is a lot for relays.
