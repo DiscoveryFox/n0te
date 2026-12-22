@@ -1339,7 +1339,14 @@ fn a_new_notebook_is_made_on_the_desk_and_opened_to_drag_its_paper() {
     if let Some(dir) = std::env::var_os("N0TE_UI_SHOTS") {
         h.screenshot(std::path::Path::new(&dir).join("new-desk.png"));
     }
-    // Papier: the strip of real papers.
+    // Papier: the strip of real papers; the exact rulings only when "Genau" is asked for (the
+    // usual 6 mm squares are none of the pictures, and still nothing stands twice).
+    let exact = nn::paper_id("exact-Cornell");
+    assert!(n0te_core::paper::preset_of(h.app.new_paper, h.app.new_spacing).is_none() && h.bounds_of(exact.clone()).is_none());
+    click_on(&mut h, nn::paper_id("exact"));
+    assert!(h.bounds_of(exact.clone()).is_some());
+    click_on(&mut h, nn::paper_id("exact"));
+    assert!(h.bounds_of(exact).is_none());
     click_on(&mut h, nn::paper_id("grid4"));
     assert_eq!(h.app.new_paper, Background::Grid);
     assert!((n0te_core::format::pt_to_mm(h.app.new_spacing) - 4.0).abs() < 0.01);

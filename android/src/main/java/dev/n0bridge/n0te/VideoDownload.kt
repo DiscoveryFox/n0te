@@ -560,7 +560,7 @@ private fun Bar(fraction: Float) {
 private fun TickRow(on: Boolean, title: String, about: String, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(18.dp).clip(RoundedCornerShape(4.dp)).border(1.5.dp, if (on) Ui.Red else Ui.Muted, RoundedCornerShape(4.dp)).background(if (on) Ui.Red else androidx.compose.ui.graphics.Color.Transparent), contentAlignment = Alignment.Center) {
-            if (on) GlyphIcon(Glyph.CHECK, Ui.Black, 12.dp)
+            if (on) GlyphIcon(Glyph.CHECK, Ui.OnAccent, 12.dp)
         }
         Column(Modifier.weight(1f).padding(start = 12.dp)) {
             Text(title, color = Ui.Chalk, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)

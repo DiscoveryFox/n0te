@@ -440,6 +440,12 @@ pub fn line_w() -> f32 {
     look().shape.border
 }
 
+/// [`glassy`] on the design's own ground, for what floats over something (dialogs, menus): the dimmed
+/// screen or the library's words under it would show through.
+pub fn grounded(c: Color) -> Color {
+    mix(p().chrome, glassy(c))
+}
+
 /// A surface colour as see-through as the design wants it (`look.glass`).
 pub fn glassy(c: Color) -> Color {
     Color { a: c.a * (1.0 - look().glass), ..c }
@@ -458,7 +464,8 @@ fn lift(strength: f32) -> Shadow {
     if let looks::Shadow::Hard { dx, dy, color } = look().shape.shadow {
         return Shadow { color: rgb(color), offset: Vector::new(dx, dy), blur_radius: 0.0 };
     }
-    if s().lift {
+    // (Behind something see-through it would show as a grey rim inside.)
+    if s().lift && look().glass <= 0.0 {
         Shadow { color: Color { a: ((if p().dark { 0.30 } else { 0.08 }) * strength).min(0.8), ..Color::BLACK }, offset: Vector::new(0.0, 2.0 * strength), blur_radius: 10.0 * strength }
     } else {
         Shadow::default()
@@ -648,7 +655,7 @@ pub fn panel(_: &Theme) -> container::Style {
         Fill::Rule => alpha(p().text, 0.4),
     };
     container::Style {
-        background: Some(glassy(bg).into()),
+        background: Some(grounded(bg).into()),
         text_color: Some(p().text),
         border: Border { color: line, width: if line.a > 0.0 { line_w() } else { 0.0 }, radius: corners(s().panel, 3) },
         shadow: float_shadow(Shadow { color: Color { a: if p().dark { 0.40 } else { 0.16 }, ..Color::BLACK }, offset: Vector::new(0.0, 6.0), blur_radius: 30.0 }),
@@ -711,17 +718,36 @@ pub fn field(_: &Theme, status: text_input::Status) -> text_input::Style {
     }
 }
 
+/// The track of a switch that is off and the rest of a slider's: a quiet tint, never the border
+/// colour (some designs draw their lines as bright as their text: off looked on).
+pub fn off_track() -> Color {
+    // (Stronger on see-through cards: whatever is behind them shows too.)
+    tint(if look().glass > 0.0 { 0.32 } else { 0.18 })
+}
+
+/// A switch's track and knob; `mono` designs have a light track with the accent's knob. Where the
+/// text is as good as the accent (Terminal's green) that knob is the ground's colour: it couldn't
+/// be seen on its track.
+pub fn switch_colours(mono: bool, on: bool) -> (Color, Color) {
+    let (a, t) = (p().accent, p().text);
+    let hex = |c: Color| {
+        let [r, g, b, _] = c.into_rgba8();
+        (r as u32) << 16 | (g as u32) << 8 | b as u32
+    };
+    let same = n0te_core::design::contrast(hex(a), hex(t)) < 1.5;
+    match (mono, on) {
+        (true, true) => (t, if same { p().chrome } else { a }),
+        (true, false) => (p().chrome, p().muted),
+        (false, true) => (a, p().on_accent),
+        (false, false) => (off_track(), if p().dark { p().muted } else { Color::WHITE }),
+    }
+}
+
 /// On/off switches: a pill (or a square in OLED) with the accent when on.
 pub fn switch(_: &Theme, status: toggler::Status) -> toggler::Style {
     let on = matches!(status, toggler::Status::Active { is_toggled: true } | toggler::Status::Hovered { is_toggled: true } | toggler::Status::Disabled { is_toggled: true });
     let square = s().fill == Fill::Rule;
-    let (track, knob) = match (s().label, on) {
-        // Nothing / OLED: a light track with the red knob, like the tablet.
-        (Label::MonoCaps, true) => (p().text, p().accent),
-        (Label::MonoCaps, false) => (p().chrome, p().muted),
-        (_, true) => (p().accent, p().on_accent),
-        (_, false) => (p().border, if p().dark { p().muted } else { Color::WHITE }),
-    };
+    let (track, knob) = switch_colours(s().label == Label::MonoCaps, on);
     toggler::Style {
         background: Background::Color(track),
         background_border_width: 1.0,
@@ -741,7 +767,7 @@ pub fn slider_style(_: &Theme, _status: slider::Status) -> slider::Style {
     let square = s().fill == Fill::Rule;
     let shape = if square { slider::HandleShape::Rectangle { width: 18, border_radius: 0.0.into() } } else { slider::HandleShape::Circle { radius: 9.0 } };
     slider::Style {
-        rail: slider::Rail { backgrounds: (p().accent.into(), p().border.into()), width: 4.0, border: border(Color::TRANSPARENT, 0.0, if square { 0.0 } else { 2.0 }) },
+        rail: slider::Rail { backgrounds: (p().accent.into(), off_track().into()), width: 4.0, border: border(Color::TRANSPARENT, 0.0, if square { 0.0 } else { 2.0 }) },
         handle: slider::Handle { shape, background: p().accent.into(), border_width: 0.0, border_color: Color::TRANSPARENT },
     }
 }
@@ -767,7 +793,7 @@ pub fn scroll_dark(_: &Theme, status: scrollable::Status) -> scrollable::Style {
     let rail = scrollable::Rail {
         background: None,
         border: Border::default(),
-        scroller: scrollable::Scroller { background: Background::Color(if active { p().muted } else { p().border }), border: border(Color::TRANSPARENT, 0.0, 2.0) },
+        scroller: scrollable::Scroller { background: Background::Color(if active { p().muted } else { tint(0.2) }), border: border(Color::TRANSPARENT, 0.0, 2.0) },
     };
     scrollable::Style {
         container: container::Style::default(),

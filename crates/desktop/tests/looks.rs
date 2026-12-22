@@ -74,6 +74,42 @@ fn every_world_draws_library_settings_and_workshop() {
     wear(&mut h, "nothing");
 }
 
+/// On and off are told apart in every design: the switch's track, its knob on it, the filled part
+/// of a slider, the chosen one of a few (Terminal's and Arcade's bright lines made off look on).
+#[test]
+fn what_is_on_never_looks_off() {
+    let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let mut h = library("controls");
+    let rgb = |c: iced::Color| {
+        let [r, g, b, _] = c.into_rgba8();
+        (r as u32) << 16 | (g as u32) << 8 | b as u32
+    };
+    let apart = |a, b| design::contrast(rgb(a), rgb(b));
+    let ids: Vec<String> = theme::all().into_iter().map(|t| t.id.clone()).collect();
+    let worlds: Vec<String> = design::builtins()[CLASSICS..CLASSICS + WORLDS].iter().map(|d| d.id.clone()).collect();
+    assert_eq!(worlds.len(), 7);
+    for id in &ids {
+        wear(&mut h, id);
+        for mono in [false, true] {
+            let ((on, knob_on), (off, knob_off)) = (theme::switch_colours(mono, true), theme::switch_colours(mono, false));
+            assert!(apart(on, off) > 1.4, "{id} (mono {mono}): the track on {on:?}, off {off:?}");
+            assert!(apart(on, knob_on) > 1.4, "{id} (mono {mono}): the knob {knob_on:?} on {on:?}");
+            assert!(apart(off, knob_off) > 1.15, "{id} (mono {mono}): the knob {knob_off:?} off {off:?}");
+        }
+        assert!(apart(theme::p().accent, theme::off_track()) > 1.4, "{id}: a slider's filled part and its rest");
+        assert!(apart(theme::p().text, theme::p().chrome) > 3.0, "{id}: the chosen one of a few");
+        if worlds.contains(id) {
+            h.message(Message::ShowSettings(true));
+            for area in [n0te_core::settings_index::Area::Pen, n0te_core::settings_index::Area::Pages] {
+                h.message(Message::SettingsUi(Settings::Section(area)));
+                shot(&mut h, &format!("{id}-regler-{area:?}"));
+            }
+            h.message(Message::ShowSettings(false));
+        }
+    }
+    wear(&mut h, "nothing");
+}
+
 #[test]
 fn the_workshop_saves_a_copy_as_an_imported_design() {
     let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());

@@ -144,12 +144,12 @@ fun MenuSwitch(g: Glyph?, title: String, on: Boolean, enabled: Boolean = true, o
 /** One of a few (mutually exclusive) choices, as a segmented control across the menu. */
 @Composable
 fun MenuSeg(options: List<String>, selected: Int, onPick: (Int) -> Unit) {
-    val outer = Chrome.shape(18f, 71u)
+    val outer = Chrome.shape(minOf(Ui.theme.style.button, 18f), 71u)
     Row(Modifier.padding(horizontal = 12.dp, vertical = 4.dp).fillMaxWidth().clip(outer).background(Ui.Black)
         .border(1.dp, Ui.Border, outer).padding(3.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         options.forEachIndexed { i, label ->
             val on = i == selected
-            Box(Modifier.weight(1f).height(30.dp).clip(Chrome.shape(15f, 73u)).background(if (on) Ui.Chalk else androidx.compose.ui.graphics.Color.Transparent)
+            Box(Modifier.weight(1f).height(30.dp).clip(Chrome.shape(minOf(Ui.theme.style.button, 15f), 73u)).background(if (on) Ui.Chalk else androidx.compose.ui.graphics.Color.Transparent)
                 .clickable(onClickLabel = label) { onPick(i) }, contentAlignment = Alignment.Center) {
                 androidx.compose.material3.Text(Voice.cased(label), color = if (on) Ui.Black else Ui.Chalk, fontSize = 11.sp, fontFamily = Voice.labelFont,
                     fontWeight = androidx.compose.ui.text.font.FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 4.dp))

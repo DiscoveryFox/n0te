@@ -30,6 +30,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
@@ -106,6 +107,9 @@ object Voice {
 @Composable
 fun N0teType(content: @Composable () -> Unit) {
     val l = Ui.look
+    // The system bars follow a design picked (or tried in the Werkstatt) while the screen is open.
+    val host = androidx.compose.ui.platform.LocalContext.current as? android.app.Activity
+    androidx.compose.runtime.LaunchedEffect(Ui.theme.bg, Ui.theme.dark) { host?.let { Themes.applyWindow(it) } }
     val d = androidx.compose.ui.platform.LocalDensity.current
     // Nested N0teType (a menu in a screen) must not scale twice.
     val scaled = LocalScaled.current
@@ -238,7 +242,10 @@ fun Modifier.panel(seed: UInt = 17u): Modifier {
     val st = Ui.theme.style
     val bg = if (st.fill == Fill.TONAL && Ui.theme.dark) Ui.Elevated else Ui.Surface
     val line = if (Voice.line.alpha > 0f) (if (st.fill == Fill.RULE) Ui.Chalk.copy(alpha = 0.4f) else Ui.Border) else Color.Transparent
-    return lookBox(bg, line, st.panel, seed, if (st.lift) 18.dp else 0.dp)
+    // A see-through design (glass) lies on its own ground here: the dimmed screen or the library's
+    // words under a dialog would show through.
+    val ground = if (Ui.look.glass > 0f) background(Ui.Black, Chrome.shape(st.panel, seed)) else this
+    return ground.lookBox(bg, line, st.panel, seed, if (st.lift) 18.dp else 0.dp)
 }
 
 /** A floating bar in the editor (toolbar, outline, chips): its radius capped by the design's. */
@@ -283,6 +290,15 @@ fun Modifier.option(on: Boolean, seed: UInt = 53u): Modifier {
     return lookBox(bg, line, minOf(st.card, 16f), seed, width = if (on) 2f else maxOf(1f, Ui.look.border))
 }
 
+/** The knob of a mono design's switch that is on: the accent, but the ground's colour where the text is as good as the accent (it couldn't be seen on its track). */
+val knobOn: Color get() {
+    val a = Ui.Red.luminance(); val b = Ui.Chalk.luminance()
+    return if ((maxOf(a, b) + 0.05f) / (minOf(a, b) + 0.05f) < 1.5f) Ui.Black else Ui.Red
+}
+
+/** A switch that is off and the rest of a slider's track: a quiet tint, never the border colour (some designs draw their lines as bright as their text: it looked on). */
+val offTrack: Color get() = androidx.compose.ui.graphics.lerp(Ui.Surface, Ui.Chalk, if (Ui.look.glass > 0f) 0.32f else 0.18f)
+
 /** An on/off switch: a pill (square in OLED); Nothing-style light track with the red knob in the mono designs. */
 @Composable
 fun Switch(value: Boolean) {
@@ -290,10 +306,10 @@ fun Switch(value: Boolean) {
     val square = st.fill == Fill.RULE
     val track = Chrome.shape(if (square) 0f else 14f, 83u)
     val (trackColor, knob) = when {
-        Voice.mono && value -> Ui.Chalk to Ui.Red
+        Voice.mono && value -> Ui.Chalk to knobOn
         Voice.mono -> Ui.Black to Ui.Muted
         value -> Ui.Red to Ui.OnAccent
-        else -> Ui.Border to (if (Ui.theme.dark) Ui.Muted else Color.White)
+        else -> offTrack to (if (Ui.theme.dark) Ui.Muted else Color.White)
     }
     Box(
         Modifier.size(width = 48.dp, height = 28.dp).clip(track).background(trackColor)
@@ -332,7 +348,7 @@ fun N0Slider(value: Float, onChange: (Float) -> Unit, range: ClosedFloatingPoint
     ) {
         val knob = 18.dp
         val track = RoundedCornerShape(if (square) 0.dp else 2.dp)
-        Box(Modifier.fillMaxWidth().padding(horizontal = knob / 2).height(4.dp).clip(track).background(Ui.Border))
+        Box(Modifier.fillMaxWidth().padding(horizontal = knob / 2).height(4.dp).clip(track).background(offTrack))
         Box(Modifier.padding(start = knob / 2).width((maxWidth - knob) * f).height(4.dp).clip(track).background(Ui.Red))
         Box(Modifier.offset(x = (maxWidth - knob) * f).size(knob).clip(if (square) RoundedCornerShape(0.dp) else CircleShape).background(Ui.Red))
     }
