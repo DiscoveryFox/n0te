@@ -182,12 +182,7 @@ fn mono() -> bool {
 /// knob, else the accent track).
 pub fn switch<'a, M: Clone + 'a>(on: bool, m: Option<M>) -> Element<'a, M> {
     let square = s().fill == Fill::Rule || theme::look().shape.corner == looks::Corner::Square;
-    let (track, knob) = match (mono(), on) {
-        (true, true) => (p().text, crate::ui::knob_on()),
-        (true, false) => (p().chrome, p().muted),
-        (false, true) => (p().accent, p().on_accent),
-        (false, false) => (theme::tint(crate::ui::OFF_TRACK), if p().dark { p().muted } else { Color::WHITE }),
-    };
+    let (track, knob) = theme::switch_colours(mono(), on);
     let edge = if on { track } else if mono() { mix(p().chrome, p().text, 0.28) } else { p().border };
     let r: f32 = if square { 2.0 } else { 15.0 };
     let dot = container(Space::new()).width(20).height(20).style(move |_| container::Style { background: Some(knob.into()), border: Border { radius: (r - 5.0).max(1.0).into(), ..Border::default() }, ..Default::default() });
@@ -345,7 +340,8 @@ pub fn tile<'a, M: Clone + 'a>(g: Option<Glyph>, label: &str, on: bool, m: Optio
         .height(72)
         .on_press_maybe(m)
         .style(move |_, status| {
-            let base = if on { mix(p().surface_2, p().text, 0.05) } else { p().surface_2 };
+            // (The raised colour is what the sidebar marks the chosen area with: Skizzenbuch's yellow.)
+            let base = if on { p().surface_2 } else { crate::theme::tint(0.05) };
             let bg = if matches!(status, button::Status::Hovered) && !on { mix(base, p().text, 0.05) } else { base };
             button::Style { background: Some(bg.into()), text_color: p().text, border: Border { color: if on { p().accent } else { Color::TRANSPARENT }, width: 2.0, radius: s().card.min(17.0).into() }, ..Default::default() }
         })

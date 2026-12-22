@@ -357,7 +357,7 @@ fun ChoiceTiles(items: List<Triple<String, String, Glyph?>>, value: String, onPi
                 line.forEach { (v, label, g) ->
                     val on = v == value
                     Column(
-                        Modifier.weight(1f).height(72.dp).clip(Rows.shape(17f)).background(if (on) Ui.Chalk.copy(alpha = 0.1f) else Rows.ground)
+                        Modifier.weight(1f).height(72.dp).clip(Rows.shape(17f)).background(if (on) Rows.ground else Ui.Chalk.copy(alpha = 0.05f))
                             .then(if (on) Modifier.border(2.dp, Ui.Red, Rows.shape(17f)) else Modifier)
                             .clickable { onPick(v) }.padding(horizontal = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,

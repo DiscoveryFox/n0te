@@ -30,6 +30,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.ExperimentalTextApi
 import androidx.compose.ui.text.TextStyle
@@ -290,10 +291,13 @@ fun Modifier.option(on: Boolean, seed: UInt = 53u): Modifier {
 }
 
 /** The knob of a mono design's switch that is on: the accent, but the ground's colour where the text is as good as the accent (it couldn't be seen on its track). */
-val knobOn: Color get() = Ui.Red.let { a -> val b = Ui.Chalk; if (kotlin.math.abs(a.red - b.red) + kotlin.math.abs(a.green - b.green) + kotlin.math.abs(a.blue - b.blue) < 0.3f) Ui.Black else a }
+val knobOn: Color get() {
+    val a = Ui.Red.luminance(); val b = Ui.Chalk.luminance()
+    return if ((maxOf(a, b) + 0.05f) / (minOf(a, b) + 0.05f) < 1.5f) Ui.Black else Ui.Red
+}
 
-/** A switch that is off: a quiet tint, never the border colour (some designs draw their lines as bright as their text: it looked on). */
-val offTrack: Color get() = androidx.compose.ui.graphics.lerp(Ui.Surface, Ui.Chalk, 0.18f)
+/** A switch that is off and the rest of a slider's track: a quiet tint, never the border colour (some designs draw their lines as bright as their text: it looked on). */
+val offTrack: Color get() = androidx.compose.ui.graphics.lerp(Ui.Surface, Ui.Chalk, if (Ui.look.glass > 0f) 0.32f else 0.18f)
 
 /** An on/off switch: a pill (square in OLED); Nothing-style light track with the red knob in the mono designs. */
 @Composable
@@ -344,7 +348,7 @@ fun N0Slider(value: Float, onChange: (Float) -> Unit, range: ClosedFloatingPoint
     ) {
         val knob = 18.dp
         val track = RoundedCornerShape(if (square) 0.dp else 2.dp)
-        Box(Modifier.fillMaxWidth().padding(horizontal = knob / 2).height(4.dp).clip(track).background(Ui.Border))
+        Box(Modifier.fillMaxWidth().padding(horizontal = knob / 2).height(4.dp).clip(track).background(offTrack))
         Box(Modifier.padding(start = knob / 2).width((maxWidth - knob) * f).height(4.dp).clip(track).background(Ui.Red))
         Box(Modifier.offset(x = (maxWidth - knob) * f).size(knob).clip(if (square) RoundedCornerShape(0.dp) else CircleShape).background(Ui.Red))
     }

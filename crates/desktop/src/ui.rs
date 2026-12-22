@@ -471,27 +471,11 @@ pub fn tile_rows<'a, M: Clone + 'a>(tiles: Vec<(Glyph, String, Option<M>)>) -> E
 
 // --- switches, chips, dialogs ------------------------------------------------------------------
 
-/// The knob of a mono design's switch that is on: the accent, but the ground's colour where the
-/// text is as good as the accent (Terminal's green: the knob couldn't be seen on its track).
-pub fn knob_on() -> Color {
-    let (a, b) = (p().accent, p().text);
-    if (a.r - b.r).abs() + (a.g - b.g).abs() + (a.b - b.b).abs() < 0.3 { p().chrome } else { a }
-}
-
-/// A switch that is off: this much text colour over the surface, never the border colour (some
-/// designs draw their lines as bright as their text: it looked on).
-pub const OFF_TRACK: f32 = 0.18;
-
 /// An on/off switch, 48 × 28: a pill (square in the ruled designs); in the mono designs a light
 /// track with the accent knob.
 pub fn switch<'a, M: 'a>(on: bool) -> Element<'a, M> {
     let square = s().fill == Fill::Rule;
-    let (track, knob) = match (mono(), on) {
-        (true, true) => (p().text, knob_on()),
-        (true, false) => (p().chrome, p().muted),
-        (false, true) => (p().accent, p().on_accent),
-        (false, false) => (theme::tint(OFF_TRACK), if p().dark { p().muted } else { Color::WHITE }),
-    };
+    let (track, knob) = theme::switch_colours(mono(), on);
     let edge = if on { track } else if square { alpha(p().text, 0.5) } else { p().border };
     let dot = container(Space::new()).width(20).height(20).style(move |_| container::Style { background: Some(knob.into()), border: border(Color::TRANSPARENT, 0.0, if square { 0.0 } else { 10.0 }), ..Default::default() });
     container(dot)
