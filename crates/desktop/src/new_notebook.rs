@@ -706,14 +706,14 @@ impl<M> canvas::Program<M> for Desk {
             f.translate(Vector::new(b.x + b.width * 0.33 + pw / 2.0, b.y + b.height * 0.04 + ph / 2.0));
             f.rotate(7f32.to_radians());
             let sheet = Shape::rounded_rectangle(Point::new(-pw / 2.0 + 4.0, -ph / 2.0 + 14.0), Size::new(pw, ph), 12.0.into());
-            f.fill(&sheet, Color { a: 0.35, ..Color::BLACK });
+            f.fill(&sheet, Color { a: if theme::p().dark { 0.35 } else { 0.14 }, ..Color::BLACK });
             let origin = Point::new(-pw / 2.0, -ph / 2.0);
             f.fill(&Shape::rounded_rectangle(origin, Size::new(pw, ph), iced::border::Radius { top_left: 4.0, bottom_left: 4.0, top_right: 12.0, bottom_right: 12.0 }), theme::p().paper);
             // (No clip here: a canvas clip takes no turn and draws from its own corner.)
             draw_ruling(f, Point::new(origin.x + 3.0, origin.y + 3.0), Size::new(pw - 9.0, ph - 9.0), self.paper, self.spacing, 2.6);
         });
-        // The notebook's shadow on the desk.
-        f.fill(&Shape::rounded_rectangle(Point::new(b.x + 6.0, b.y + 20.0), Size::new(b.width, b.height), 14.0.into()), Color { a: 0.4, ..Color::BLACK });
+        // The notebook's shadow on the desk (softer on a light one).
+        f.fill(&Shape::rounded_rectangle(Point::new(b.x + 6.0, b.y + 20.0), Size::new(b.width, b.height), 14.0.into()), Color { a: if theme::p().dark || self.wood.is_some() { 0.4 } else { 0.16 }, ..Color::BLACK });
         vec![f.into_geometry()]
     }
 }

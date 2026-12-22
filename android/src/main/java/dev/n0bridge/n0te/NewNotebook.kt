@@ -263,13 +263,14 @@ private fun Desk(s: NewNotebookState, folders: List<LibraryOrg.Node>, knownTags:
                 val pw = bwp; val ph = bhp * 0.975f
                 val c = Offset(bxp + bwp * 0.33f + pw / 2, byp + bhp * 0.04f + ph / 2)
                 rotate(7f, c) {
-                    drawRoundRect(Color.Black.copy(alpha = 0.35f), Offset(c.x - pw / 2 + 4.dp.toPx(), c.y - ph / 2 + 14.dp.toPx()), Size(pw, ph), androidx.compose.ui.geometry.CornerRadius(12.dp.toPx()))
+                    drawRoundRect(Color.Black.copy(alpha = if (Ui.theme.dark) 0.35f else 0.14f), Offset(c.x - pw / 2 + 4.dp.toPx(), c.y - ph / 2 + 14.dp.toPx()), Size(pw, ph), androidx.compose.ui.geometry.CornerRadius(12.dp.toPx()))
                     drawRoundRect(Ui.Paper, Offset(c.x - pw / 2, c.y - ph / 2), Size(pw, ph), androidx.compose.ui.geometry.CornerRadius(8.dp.toPx()))
                     clipRect(c.x - pw / 2, c.y - ph / 2, c.x + pw / 2 - 6.dp.toPx(), c.y + ph / 2 - 6.dp.toPx()) {
                         ruling(s.bg, s.spacing, 2.6.dp.toPx(), Offset(c.x - pw / 2, c.y - ph / 2), Size(pw, ph))
                     }
                 }
-                drawRoundRect(Color.Black.copy(alpha = 0.4f), Offset(bxp + 6.dp.toPx(), byp + 20.dp.toPx()), Size(bwp, bhp), androidx.compose.ui.geometry.CornerRadius(14.dp.toPx()))
+                // The notebook's shadow on the desk (softer on a light one).
+                drawRoundRect(Color.Black.copy(alpha = if (Ui.theme.dark || look.wood != null) 0.4f else 0.16f), Offset(bxp + 6.dp.toPx(), byp + 20.dp.toPx()), Size(bwp, bhp), androidx.compose.ui.geometry.CornerRadius(14.dp.toPx()))
             }
             // The notebook: its cover, the spine's shade, the band, the label with the title.
             Box(Modifier.offset(bx, by).size(bw, bh).clip(RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 14.dp, bottomEnd = 14.dp))
