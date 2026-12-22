@@ -2130,6 +2130,8 @@ class NotebookView(context: Context) : View(context) {
     }
 
     private val imagePaint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
+    /** The place of a picture not read yet (theme::PAPER_MUTED at 16 %, as on the desktop). */
+    private val waitingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x298A8A92 }
 
     /** A page's images (under the ink); ones being moved are drawn with the selection. */
     private fun drawImages(c: Canvas, p: Placed, st: SheetState) {
@@ -2196,11 +2198,14 @@ class NotebookView(context: Context) : View(context) {
     private fun drawBox(c: Canvas, im: uniffi.n0te_ffi.FfiImage) {
         val plot = plotDraft?.takeIf { it.id == im.id }?.copy(x = im.x, y = im.y, w = im.w, h = im.h) ?: im.plot
         if (plot != null) { Plots.strokes(plot)?.forEach { drawStroke(c, it) }; return }
-        Images.get(im.blob)?.let { b ->
-            if (im.angle != 0f) { c.save(); c.rotate(Math.toDegrees(im.angle.toDouble()).toFloat(), im.x + im.w / 2, im.y + im.h / 2) }
-            c.drawBitmap(b, null, RectF(im.x, im.y, im.x + im.w, im.y + im.h), imagePaint)
-            if (im.angle != 0f) c.restore()
-        }
+        val b = Images.get(im.blob)
+        // On the screen its place shows until it is read (or its file has come from the other
+        // device); a page drawn into a file or a thumbnail leaves it out.
+        if (b == null && !c.isHardwareAccelerated) return
+        if (im.angle != 0f) { c.save(); c.rotate(Math.toDegrees(im.angle.toDouble()).toFloat(), im.x + im.w / 2, im.y + im.h / 2) }
+        val box = RectF(im.x, im.y, im.x + im.w, im.y + im.h)
+        if (b != null) c.drawBitmap(b, null, box, imagePaint) else c.drawRect(box, waitingPaint)
+        if (im.angle != 0f) c.restore()
     }
 
     // --- coordinate systems ------------------------------------------------------------------
@@ -2590,6 +2595,16 @@ class NotebookView(context: Context) : View(context) {
         val st = m.sheets[p.sheetId]
         if (st?.handle == null || st.trimmed || st.loading) return null
         return renderPage(m, p, w)
+    }
+
+    /** Set: the next cut-out goes there (a cutting for a friend) instead of to the clipboard. */
+    var cutFor: ((Placed, RectF, android.graphics.Bitmap?) -> Unit)? = null
+
+    /** Page [p] as a picture for a friend, boards too. */
+    fun pagePicture(p: Placed, w: Int): android.graphics.Bitmap? {
+        val m = model ?: return null
+        m.ensureLoaded(p.sheetId, p.rect.width())
+        return runCatching { renderPage(m, p, w) }.getOrNull()
     }
 
     /**
@@ -6286,7 +6301,11 @@ class NotebookView(context: Context) : View(context) {
             val st = m.sheets[p.sheetId] ?: return
             val r = RectF(area).apply { offset(-p.rect.left, -p.rect.top) }
             r.intersect(0f, 0f, p.rect.width(), p.rect.height())
-            if (r.width() > 4f && r.height() > 4f) snip(m, p, st, r)
+            if (r.width() > 4f && r.height() > 4f) {
+                // For a friend: to who asked for it, not to the clipboard.
+                val to = cutFor
+                if (to == null) snip(m, p, st, r) else { cutFor = null; snip(m, p, st, r) { bmp -> to(p, r, bmp) } }
+            }
             return
         }
         val parts = ArrayList<Selection>()

@@ -421,6 +421,34 @@ impl Library {
         self.export(id, true)
     }
 
+    /// A bundle with only the pages `sheets` of a notebook, in that order, as a notebook of its own
+    /// called `title`. Nothing else travels: not the other pages, nor what was deleted from these.
+    pub fn export_pages(&self, id: &str, sheets: &[String], title: &str) -> Result<Vec<u8>> {
+        let specs = self.load_notebook(id)?.sheet_specs();
+        let new = Notebook::create(ids::new_peer_id(), title)?;
+        let (mut pages, mut blobs) = (Vec::new(), std::collections::BTreeSet::new());
+        for (s, spec) in sheets.iter().filter_map(|s| specs.get(s).map(|spec| (s, spec))) {
+            let (_, name) = new.add_sheet(None, pages.len(), spec)?;
+            let sheet = self.load_sheet(id, s)?.without_past()?;
+            blobs.extend(sheet.blobs().into_iter().chain(spec.pdf.as_ref().map(|p| p.0.clone())));
+            pages.push((name, sheet.snapshot()?));
+        }
+        if pages.is_empty() {
+            return Err(Error::NotFound("pages".into()));
+        }
+        let mut out = BUNDLE_MAGIC.to_vec();
+        put_entry(&mut out, "index.loro", &new.snapshot()?);
+        for (name, data) in pages {
+            put_entry(&mut out, &format!("sheets/{name}.loro"), &data);
+        }
+        for b in blobs {
+            if let Ok(data) = self.blob(&b) {
+                put_entry(&mut out, &format!("blobs/{b}"), &data);
+            }
+        }
+        Ok(out)
+    }
+
     /// A bundle of just the notebook's documents, without its PDFs and pictures: for
     /// checkpoints of this library (it keeps every blob for good, so they needn't be copied).
     pub fn export_bundle_without_blobs(&self, id: &str) -> Result<Vec<u8>> {
@@ -430,12 +458,7 @@ impl Library {
     fn export(&self, id: &str, with_blobs: bool) -> Result<Vec<u8>> {
         let dir = self.nb_dir(id)?;
         let mut out = BUNDLE_MAGIC.to_vec();
-        let mut put = |name: &str, data: &[u8]| {
-            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
-            out.extend_from_slice(name.as_bytes());
-            out.extend_from_slice(&(data.len() as u64).to_le_bytes());
-            out.extend_from_slice(data);
-        };
+        let mut put = |name: &str, data: &[u8]| put_entry(&mut out, name, data);
         let index = fs::read(dir.join("index.loro")).map_err(|e| not_found(e, &format!("notebook {id}")))?;
         put("index.loro", &index);
         if let Ok(rd) = fs::read_dir(dir.join("sheets")) {
@@ -687,6 +710,14 @@ pub fn snapshot_version(bytes: &[u8]) -> Option<Vec<u8>> {
     (meta.mode == loro::EncodedBlobMode::Snapshot && meta.partial_start_vv.values().all(|&c| c == 0)).then(|| meta.partial_end_vv.encode())
 }
 
+/// One entry of a bundle: name and content, each with its length before it.
+fn put_entry(out: &mut Vec<u8>, name: &str, data: &[u8]) {
+    out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+    out.extend_from_slice(data);
+}
+
 /// Whether a stored document is whole (Loro's checksum over it holds), without decoding it.
 fn intact(bytes: &[u8]) -> bool {
     loro::LoroDoc::decode_import_blob_meta(bytes, true).is_ok()
@@ -907,6 +938,43 @@ mod tests {
         tablet.import_bundle(&laptop.export_bundle(&id).unwrap()).unwrap();
         assert_eq!(tablet.load_sheet(&id, &s1).unwrap().len(), 3, "original + both new strokes");
         assert!(tablet.import_bundle(b"nope").is_err());
+    }
+
+    #[test]
+    fn picked_pages_travel_without_the_rest_and_without_their_past() {
+        use crate::ink::{Brush, InkPoint};
+        use crate::notebook::{Background, SheetSpec};
+        let root = std::env::temp_dir().join(format!("n0te-pages-{}", ids::new_id(3)));
+        let (l, other) = (Library::open(root.join("a")).unwrap(), Library::open(root.join("b")).unwrap());
+        let nb = l.create_notebook("Analysis").unwrap();
+        let (pdf, hidden) = (l.put_blob(b"%PDF-fake").unwrap(), l.put_blob(b"%PDF-other").unwrap());
+        let line = |y: f32| (0..5).map(|i| InkPoint { x: i as f32, y, pressure: 0.5, t_ms: i }).collect::<Vec<_>>();
+        let page = |at: usize, pdf: &str, strokes: usize| {
+            let (_, s) = nb.add_sheet(None, at, &SheetSpec { pdf: Some((pdf.into(), at as u32)), ..SheetSpec::a4(Background::Grid) }).unwrap();
+            let sheet = l.load_sheet(&nb.id(), &s).unwrap();
+            for i in 0..strokes {
+                sheet.add_stroke(Brush::default(), &line(i as f32)).unwrap();
+            }
+            sheet.set_page_text(&(0..100).map(ids::new_id).collect::<String>()).unwrap();
+            sheet.set_page_text("Text der Seite").unwrap();
+            l.save_sheet(&nb.id(), &s, &sheet).unwrap();
+            s
+        };
+        let ids = [page(0, &hidden, 1), page(1, &pdf, 2), page(2, &pdf, 3)];
+        l.save_notebook(&nb).unwrap();
+        let bytes = l.export_pages(&nb.id(), &[ids[2].clone(), "gone".into(), ids[1].clone()], "Zwei Seiten").unwrap();
+        let got = other.import_bundle(&bytes).unwrap();
+        assert_ne!(got, nb.id(), "a notebook of its own, it never merges into the sender's");
+        let n = other.load_notebook(&got).unwrap();
+        assert_eq!((n.title().as_str(), n.sheet_count()), ("Zwei Seiten", 2));
+        let sheets: Vec<Sheet> = n.sheet_order().iter().map(|s| other.load_sheet(&got, s).unwrap()).collect();
+        assert_eq!(sheets.iter().map(|s| (s.len(), s.page_text())).collect::<Vec<_>>(), [(3, "Text der Seite".to_string()), (2, "Text der Seite".to_string())]);
+        assert_eq!(n.sheet_specs()[&n.sheet_order()[0]].pdf, Some((pdf.clone(), 2)));
+        assert!(other.blob(&pdf).is_ok() && other.blob(&hidden).is_err());
+        let (whole, given) = (l.load_sheet(&nb.id(), &ids[1]).unwrap().snapshot().unwrap(), sheets[1].snapshot().unwrap());
+        assert!(whole.len() > given.len() + 800, "what was deleted stays at home ({} and {} bytes)", whole.len(), given.len());
+        assert!(l.export_pages(&nb.id(), &["gone".into()], "x").is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

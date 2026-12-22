@@ -411,7 +411,8 @@ fn caption<'a>(t: &str, marked: bool) -> Element<'a, Message> {
 /// A choice button of a Segments control (in its own face for the faces).
 fn seg_button<'a>(name: &str, face: &str, on: bool, m: Message) -> Element<'a, Message> {
     let font = look::Font::parse(face).map(|f| theme::face(f, false)).unwrap_or(theme::BODY_FACE);
-    let label = text(name.to_string()).size(13.5).font(font).color(p().text).wrapping(Wrapping::None);
+    let size = if name.chars().count() > 12 { 11.5 } else { 13.5 };
+    let label = text(name.to_string()).size(size).font(font).color(p().text).wrapping(Wrapping::None);
     button(container(label).center_x(Length::Fill).center_y(44.0))
         .padding([0, 10])
         .width(Length::Fill)
@@ -419,7 +420,7 @@ fn seg_button<'a>(name: &str, face: &str, on: bool, m: Message) -> Element<'a, M
         .on_press(m)
         .style(move |_, status| button::Style {
             background: Some(Background::Color(if matches!(status, button::Status::Hovered) { p().surface_2 } else { p().surface })),
-            border: Border { color: if on { p().accent } else { p().border }, width: 2.0, radius: 13.0.into() },
+            border: Border { color: if on { p().accent } else { p().border }, width: 2.0, radius: theme::corners(theme::s().button.min(13.0), 41) },
             ..Default::default()
         })
         .into()
@@ -538,7 +539,7 @@ fn right(st: &State) -> Element<'_, Message> {
         }
     }
     flush(&mut col, &mut rows);
-    container(scrollable(container(col).padding([20, 18])).height(Length::Fill).style(theme::scroll_dark)).width(RIGHT_W).height(Length::Fill).into()
+    container(scrollable(container(col).padding([20, 18])).height(Length::Fill).direction(theme::thin()).style(theme::scroll_thin)).width(RIGHT_W).height(Length::Fill).into()
 }
 
 /// The words a design renames: n0te's word, the field with the design's.

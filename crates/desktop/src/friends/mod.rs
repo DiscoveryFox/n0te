@@ -688,7 +688,11 @@ pub fn update(app: &mut App, m: Msg) -> Task<Message> {
         }
         Msg::TakeTwin(d) => return call(app, move || api::use_other(&d), |()| Msg::Done),
         Msg::TwinLater => app.friends.twin_later = true,
-        Msg::NotMe => return call(app, api::not_me, |()| Msg::Say(tr("Deine Freunde vergleichen die vier Wörter noch einmal mit dir.").into())),
+        // (One of the own devices took this one off: which of them are really the person's?)
+        Msg::NotMe => {
+            let unclear = app.friends.o.as_ref().map(|o| o.unclear.clone()).unwrap_or_default();
+            app.friends.own_doubt = Some(page::OwnDoubt { devices: unclear.into_iter().map(|d| (d.id, d.name, d.this)).collect(), ..Default::default() });
+        }
         Msg::SeenRemoved => return call(app, api::forget, |()| Msg::Done),
 
         Msg::Code(c) => {
@@ -822,7 +826,7 @@ fn yes(app: &mut App, with: bool) -> Task<Message> {
         Sure::Leave(c) => call(app, move || api::group_leave(&c), |()| Msg::Done),
         Sure::DeleteChat(c) => call(app, move || api::group_delete(&c), |()| Msg::Done),
         Sure::RemoveMember(c, p) => call(app, move || api::group_remove(&c, &p), |()| Msg::Done),
-        Sure::Device(d) => call(app, move || api::remove_device(&d), |()| Msg::Say(tr("Entfernt. Deine Freunde erfahren es, sobald sie erreichbar sind.").into())),
+        Sure::Device(d) => call(app, move || api::remove_device(&d, &[]), |()| Msg::Say(tr("Entfernt. Deine Freunde erfahren es, sobald sie erreichbar sind.").into())),
         Sure::Anew => {
             let f = &mut app.friends;
             (f.sub, f.view, f.beside) = (None, View::List, false);
@@ -962,6 +966,11 @@ pub fn on_live(app: &mut App, n: News) -> Task<Message> {
         News::RemovedHere => {
             if let Some(w) = words::doubt("removed_here", "", "", en()) {
                 tell(app, "removed", w.title, w.text);
+            }
+        }
+        News::DevicesUnclear => {
+            if let Some(w) = words::doubt("own", "", "", en()) {
+                tell(app, "own", w.title, w.text);
             }
         }
         News::File { hash, state, done, total, .. } => {

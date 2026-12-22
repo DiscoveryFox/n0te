@@ -136,9 +136,9 @@ jobs:
           # The UI tests check German texts; the runner's Windows is English.
           N0TE_LANG: de
         run: cargo test --locked --no-fail-fast --profile ci --target ${{ matrix.target }} -p n0te-core -p n0te-pdf -p n0te-platform -p n0te-desktop -p n0te-sync -p n0te-cloud -p n0te-friends -p n0te-friends-net
-      # TEMPORARY (remove before the release): the lib and the tablet tests end with 0xc0000409
-      # now and then, only here. Run the built programs again and again (about 25 minutes, or
-      # until the third dump) and count how they end.
+      # TEMPORARY (remove before the release): the lib and the tablet tests ended with 0xc0000409
+      # now and then once they had read handwriting, only here (gone in 75 runs since), and the
+      # video server's test failed in 2 of 30. Run the lib's again and again and count how they end.
       - name: TEMPORARY hunt the exit crash
         if: always() && matrix.arch == 'x64'
         shell: pwsh
@@ -156,16 +156,13 @@ jobs:
           $tablet = Find-Exe 'tablet-*.exe'
           "lib $($lib.Name), tablet $($tablet.Name)"
           $ways = @(
-            @{ name = 'lib all'; exe = $lib.FullName; args = @() },
-            @{ name = 'lib ink only'; exe = $lib.FullName; args = @('tablet::recognize::tests::many_threads') },
-            @{ name = 'lib without ink'; exe = $lib.FullName; args = @('--skip', 'many_threads_read', '--skip', 'lines_to_read') },
-            @{ name = 'tablet'; exe = $tablet.FullName; args = @() }
+            @{ name = 'lib all'; exe = $lib.FullName; args = @() }
           )
           $before = @(Get-ChildItem $dumps -Filter *.dmp -ErrorAction SilentlyContinue).Count
           $counts = @{}
-          $until = (Get-Date).AddMinutes(25)
+          $until = (Get-Date).AddMinutes(40)
           Set-Location crates/desktop
-          for ($i = 0; (Get-Date) -lt $until; $i++) {
+          for ($i = 0; $i -lt 75 -and (Get-Date) -lt $until; $i++) {
             $w = $ways[$i % $ways.Count]
             $al = $w.args
             & $w.exe @al *> "$env:RUNNER_TEMP\hunt.log"
@@ -174,11 +171,11 @@ jobs:
             $counts[$key] = 1 + $counts[$key]
             if ($LASTEXITCODE -ne 0) {
               "run $i, $key"
-              Get-Content "$env:RUNNER_TEMP\hunt.log" | Select-String 'panicked|FAILED|test result' | Select-Object -First 12 | ForEach-Object { $_.Line }
+              Get-Content "$env:RUNNER_TEMP\hunt.log" | Select-String 'panicked' -Context 0,2 | Select-Object -First 6 | ForEach-Object { "$_" }
             }
             if (@(Get-ChildItem $dumps -Filter *.dmp -ErrorAction SilentlyContinue).Count - $before -ge 3) { "three dumps, enough"; break }
           }
-          "--- how they ended"
+          "--- how $i runs ended"
           $counts.GetEnumerator() | Sort-Object Name | ForEach-Object { "$($_.Name)  x$($_.Value)" }
           if ($counts.Keys | Where-Object { $_ -notmatch ': 0x0$' }) { exit 1 }
           exit 0

@@ -8,6 +8,7 @@
 use super::lab::*;
 use super::*;
 use crate::chat::Known;
+use crate::person::{Barred, Word};
 use crate::testing::SeededRandom;
 
 /// Alex' two devices, Lea's two.
@@ -41,6 +42,9 @@ struct Storm {
     last: String,
     /// Each letter he sent that was believed, by kind.
     taken: BTreeMap<u16, usize>,
+    /// The phone may still object: then Lea's laptop, which only heard of its removal, may be in
+    /// doubt too. (Her tablet isn't: there she took it off herself.)
+    early: bool,
 }
 
 fn all(f: &[Friends], but: usize) -> Open {
@@ -63,7 +67,7 @@ impl Storm {
         let his = m.create_group("H", &[pa, pl], now).unwrap();
         let phone = r.device(&mut l, 6, now);
         let keys = [m.id.keys.seal.clone(), phone.id.keys.seal.clone()];
-        let mut s = Storm { r, f: vec![a, a2, l, l2, m], phone, rng: SeededRandom::new(seed), now, seed, wires: vec![], items: vec![], cards: vec![], secrets: HashMap::new(), keys, max: pm, own, g, his, count: 0, last: String::new(), taken: BTreeMap::new() };
+        let mut s = Storm { r, f: vec![a, a2, l, l2, m], phone, rng: SeededRandom::new(seed), now, seed, wires: vec![], items: vec![], cards: vec![], secrets: HashMap::new(), keys, max: pm, own, g, his, count: 0, last: String::new(), taken: BTreeMap::new(), early: days <= 14 };
         s.exchange(4, 0);
         for (i, g) in [(2, s.g), (4, s.g), (0, s.his), (2, s.his)] {
             s.f[i].accept_group(&g, s.now).unwrap();
@@ -74,7 +78,7 @@ impl Storm {
         }
         s.exchange(4, 0);
         let gone = s.phone.device();
-        s.f[2].remove_device(&gone, s.now).unwrap();
+        s.f[2].remove_device(&gone, &[], s.now).unwrap();
         s.exchange(4, 0);
         assert!((0..2).all(|i| s.f[i].friend(&pl).unwrap().devices.len() == 2) && s.f[4].groups[&s.g].active());
         for _ in 0..days {
@@ -208,7 +212,23 @@ impl Storm {
                 let x = std::mem::replace(&mut self.f[i], Friends::create(&self.r.0.join(format!("x{seed}")), "x", 0, [0; 32], "x", 0, Box::new(SeededRandom::new(seed))).unwrap());
                 drop(x);
                 self.f[i] = self.r.open(n, seed);
-                assert!(kept(&self.f[i]) == before, "{i} opened again");
+                let after = kept(&self.f[i]);
+                for (x, y) in after.0.iter().zip(&before.0) {
+                    assert!(x.0 == y.0 && x.1 == y.1 && x.3 == y.3, "{i} opened again: {:?}", x.0);
+                    assert_eq!(x.2, y.2, "{i} opened again");
+                }
+                if after != before {
+                    let (x, y): (Own, Own) = (dec(&after.1).unwrap(), dec(&before.1).unwrap());
+                    assert!(enc(&x.cards) == enc(&y.cards) && x.refused == y.refused, "{i} opened again: the list");
+                    assert!(x.friends.iter().zip(&y.friends).all(|(x, y)| enc(x) == enc(y)), "{i} opened again: friends");
+                    for (x, y) in x.groups.iter().zip(&y.groups) {
+                        let (x, y) = (format!("{x:?}"), format!("{y:?}"));
+                        let at = x.bytes().zip(y.bytes()).position(|(a, b)| a != b);
+                        let cut = |s: &str, n: usize| String::from_utf8_lossy(&s.as_bytes()[n.saturating_sub(700)..(n + 300).min(s.len())]).into_owned();
+                        assert!(at.is_none(), "{i} opened again: {}\n{}", cut(&x, at.unwrap()), cut(&y, at.unwrap()));
+                    }
+                    panic!("{i} opened again: {}", after.2 == before.2);
+                }
             }
             5 | 6 => {
                 let o = self.below(HONEST);
@@ -235,6 +255,10 @@ impl Storm {
         let x = DeviceId(random(&mut self.rng));
         let v: Vec<DeviceId> = self.f.iter().chain([&self.phone]).map(Friends::device).chain([x]).collect();
         self.pick(&v)
+    }
+    fn barred(&mut self) -> Barred {
+        let (off, stay) = (BTreeSet::from([self.device()]), BTreeSet::from([self.device()]));
+        dec(&enc(&(off, stay))).unwrap_or_default()
     }
     fn chat(&mut self) -> ChatId {
         let (x, y) = (self.person(), self.person());
@@ -306,33 +330,36 @@ impl Storm {
     fn list(&mut self) -> Cards {
         if self.chance(15) {
             let i = self.below(5);
-            let c = self.f[i].id.me.cards.clone();
+            let c = self.f[i].id.me.cards().clone();
             return if self.chance(50) { c } else { c.short() };
         }
         let i = self.below(self.cards.len());
         let (mut me, mut key) = self.cards[i].clone();
         if self.chance(30) {
             // Together with the latest that Lea says.
-            let c = self.f[if i == 0 { 4 } else { 2 }].id.me.cards.clone();
-            let _ = me.merge(&c, &key);
+            let c = self.f[if i == 0 { 4 } else { 2 }].id.me.cards().clone();
+            let _ = me.list.learn(&c, self.now);
         }
         let k = DeviceKeys::new(&mut self.rng);
-        let (mut new, n, what, off) = (None, self.number(), self.below(7), self.device());
+        let (n, off, stay) = (self.number(), vec![self.device(), self.device()], vec![self.device()]);
         let old = me.clone();
-        let _ = me.change(&key, |c| match what {
+        let mut new = None;
+        let word = match self.below(8) {
             0 | 1 => {
                 new = Some(k.sign.clone());
-                c.devices.push(k.entry([7; 32], "Neu", 5));
+                Word::Device(k.entry([7; 32], "Neu", 5))
             }
-            2 | 3 => c.take_off([off]),
-            4 => c.counter = n.clamp(1, u64::MAX - 2),
-            5 => c.hints = vec!["wss://boese.example".into(); 3],
-            _ => c.name = "Lea\u{202E}".into(),
-        });
+            2 | 3 => Word::Off { off: off.into_iter().filter(|d| d.0 != sign_public(&key)).collect(), stay, against: vec![] },
+            4 => Word::Face { name: "Lea".into(), colour: 0, counter: n.min(1 << 48), hints: vec![], seen: vec![] },
+            5 => Word::Key { key: self.hash(), seen: vec![] },
+            6 => Word::Face { name: "x".into(), colour: 0, counter: me.card().counter + 1, hints: vec!["wss://boese.example".into(); 3], seen: vec![] },
+            _ => Word::Face { name: "Lea\u{202E}".into(), colour: 0, counter: me.card().counter + 1, hints: vec![], seen: vec![] },
+        };
+        me.forge(&key, word);
         if let Some(k) = new.filter(|_| self.chance(50)) {
             key = k;
         }
-        let cards = if self.chance(80) { me.cards.clone() } else { me.cards.short() };
+        let cards = if self.chance(80) { me.cards().clone() } else { me.cards().short() };
         if self.cards.len() < 12 {
             self.cards.push((me, key));
         } else if self.chance(50) {
@@ -362,15 +389,15 @@ impl Storm {
                 4 => {
                     let (person, mut cards) = (self.person(), self.list());
                     if self.chance(60) && let Some(i) = self.f.iter().position(|f| f.me() == person) {
-                        cards = self.f[i].id.me.cards.short();
+                        cards = self.f[i].id.me.cards().short();
                     }
-                    let off = (0..self.below(3)).map(|_| self.device()).collect();
-                    st.members.push(Member { person, since: n, epoch: self.number(), cards, compared: self.number(), off, odd: self.chance(50) });
+                    let off = (0..self.below(3)).map(|_| self.barred()).collect();
+                    st.members.push(Member { person, since: n, epoch: self.number(), cards, compared: self.number(), off });
                 }
                 5 if !st.members.is_empty() => {
-                    let (i, off) = (self.below(st.members.len()), self.device());
+                    let (i, off) = (self.below(st.members.len()), self.barred());
                     (st.members[i].since, st.members[i].epoch, st.members[i].compared) = (n, self.number(), self.number());
-                    (st.members[i].odd, st.members[i].off) = (self.chance(50), vec![off]);
+                    st.members[i].off = vec![off];
                 }
                 6 => {
                     let person = self.person();
@@ -515,14 +542,16 @@ impl Storm {
         let (alex, lea) = (mine(0, 1, &self.f), mine(2, 3, &self.f));
         let (pa, pl, pm) = (self.f[0].me(), self.f[2].me(), self.f[4].me());
         for i in 0..HONEST {
+            let doubt = i == LEA + 1 && self.early;
             let f = &mut self.f[i];
             for e in f.events() {
-                assert!(!matches!(e, Event::RemovedHere | Event::Damaged { .. }), "{i} {e:?}");
+                assert!(!matches!(e, Event::Damaged { .. }) && (doubt || !matches!(e, Event::RemovedHere | Event::DevicesUnclear)), "{i} {e:?}");
             }
             let f = &self.f[i];
             // Nobody but them has a say in who is who, and the phone never comes back.
             let (own, other, p) = if i < LEA { (&alex, &lea, pl) } else { (&lea, &alex, pa) };
-            assert!(f.my_card().devices.iter().map(|d| d.id).eq(own.iter().copied()), "{i}");
+            let mine: Vec<DeviceId> = f.my_card().devices.iter().map(|d| d.id).collect();
+            assert!(mine.iter().all(|d| own.contains(d)) && (mine.len() == 2 || (doubt && !f.devices_in_question().is_empty())), "{i} {mine:?}");
             assert!(!f.my_card().name.contains('\u{202E}') && f.my_card().hints.is_empty());
             let known = f.friend(&p).unwrap();
             assert!(known.devices.iter().all(|d| other.contains(&d.id)) && !known.name.contains('\u{202E}') && known.hints.is_empty(), "{i} {known:?}");
@@ -561,6 +590,12 @@ impl Storm {
         let max = self.f.pop().unwrap();
         // What was in doubt is settled by comparing words, and then it is.
         let (pa, pl) = (self.f[0].me(), self.f[2].me());
+        if !self.f[LEA + 1].devices_in_question().is_empty() {
+            let tablet = self.f[LEA].device();
+            self.f[LEA + 1].settle_devices(&[tablet], self.now).unwrap();
+            self.exchange(4, 0);
+        }
+        self.early = false;
         if (0..HONEST).any(|i| !self.f[i].in_doubt().is_empty()) {
             let code = Code::parse(&self.f[0].make_code(self.now).unwrap()).unwrap();
             self.f[2].add_friend(&code, self.now).unwrap();
@@ -660,7 +695,8 @@ fn storm(seed: u64, days: u64) -> BTreeMap<u16, usize> {
         s.now += s.below(4 * MINUTE as usize) as u64;
     }
     s.settle();
-    assert!([OWN, PASS, OWN_CHAT].iter().all(|k| !s.taken.contains_key(k)), "the phone is no device of hers");
+    // (While it may object, the list it brings is heard. But nothing else.)
+    assert!([OWN, PASS, OWN_CHAT].iter().all(|k| !s.taken.contains_key(k) || (*k == OWN && days <= 14)), "the phone is no device of hers");
     s.taken.clone()
 }
 

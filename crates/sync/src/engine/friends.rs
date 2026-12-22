@@ -22,6 +22,7 @@ mod files;
 mod hub;
 mod links;
 mod notes;
+mod study;
 mod vault;
 
 pub use alone::friends_alone;
@@ -356,12 +357,6 @@ impl Run {
         self.net.poke();
         let _ = self.hub.send(Cmd::Look);
         r.map_err(plain)
-    }
-
-    /// Another own device took this one off. (Noted here: a core that hears of it keeps its last
-    /// list and doesn't say so again.)
-    fn off(&self, f: &Friends) -> bool {
-        lock(&self.notes).removed || f.my_card().device(&f.my_device()).is_none()
     }
 
     pub fn read<T>(&self, f: impl FnOnce(&Friends) -> T) -> T {

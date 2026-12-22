@@ -20,6 +20,9 @@ pub type FriendRequest = view::Request;
 pub type FriendsChat = view::ChatRow;
 pub type FriendsGroup = view::Group;
 pub type FriendsMember = view::Member;
+pub type FriendsStudy = view::Study;
+pub type FriendsTimer = view::StudyTimer;
+pub type FriendsTask = view::StudyTask;
 pub type FriendsSettings = view::Settings;
 pub type FriendsWays = view::Ways;
 pub type FriendsRelay = view::RelayRow;
@@ -43,6 +46,7 @@ pub struct FriendsOverview {
     pub ready: bool,
     pub trouble: String,
     pub removed_here: bool,
+    pub unclear: Vec<FriendsDevice>,
     pub me: FriendsMe,
     pub friends: Vec<FriendInfo>,
     pub requests: Vec<FriendRequest>,
@@ -72,6 +76,8 @@ pub struct FriendsDevice {
     pub this: bool,
     pub online: bool,
     pub added: u64,
+    pub heard: bool,
+    pub brings: Vec<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -142,6 +148,7 @@ pub struct FriendsChat {
     pub quiet: bool,
     pub last: Option<FriendMessage>,
     pub typing: Vec<String>,
+    pub former: String,
 }
 
 #[uniffi::remote(Record)]
@@ -152,6 +159,32 @@ pub struct FriendsGroup {
     pub members: Vec<FriendsMember>,
     pub out: bool,
     pub invited: String,
+    pub study: Option<FriendsStudy>,
+}
+
+#[uniffi::remote(Record)]
+pub struct FriendsStudy {
+    pub timer: FriendsTimer,
+    pub tasks: Vec<FriendsTask>,
+}
+
+#[uniffi::remote(Record)]
+pub struct FriendsTimer {
+    pub running: bool,
+    pub until: u64,
+    pub left: u32,
+    pub total: u32,
+    pub by: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct FriendsTask {
+    pub id: String,
+    pub text: String,
+    pub person: String,
+    pub name: String,
+    pub done: bool,
+    pub done_by: String,
 }
 
 #[uniffi::remote(Record)]
@@ -164,6 +197,7 @@ pub struct FriendsMember {
     pub online: bool,
     pub leaving: bool,
     pub in_doubt: bool,
+    pub waiting: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -337,6 +371,7 @@ pub enum FriendsNews {
     DoubtsUs { person: String, name: String },
     File { hash: String, state: FriendFileState, done: u64, total: u64, path: String },
     RemovedHere,
+    DevicesUnclear,
     Damaged,
 }
 
@@ -474,13 +509,29 @@ impl SyncEngine {
     pub fn friends_use_other(&self, device: String) -> R<()> {
         Ok(self.apart()?.friends_use_other(&device)?)
     }
-    /// `FriendsDevice.id`.
-    pub fn friends_remove_device(&self, device: String) -> R<()> {
-        Ok(self.apart()?.friends_remove_device(&device)?)
+    /// `FriendsDevice.id`. `keep`: those of its `brings` the user still has; the others go too.
+    pub fn friends_remove_device(&self, device: String, keep: Vec<String>) -> R<()> {
+        Ok(self.apart()?.friends_remove_device(&device, &keep)?)
     }
-    /// "Das war ich nicht", after this device was taken off the profile.
-    pub fn friends_not_me(&self) -> R<()> {
-        Ok(self.apart()?.friends_not_me()?)
+    /// Which of `FriendsOverview.unclear` belong to the user (this device always does). The
+    /// others go, for good.
+    pub fn friends_settle_devices(&self, mine: Vec<String>) -> R<()> {
+        Ok(self.apart()?.friends_settle_devices(&mine)?)
+    }
+    /// Deletes a conversation kept after its friend was removed (`FriendsChat.former`).
+    pub fn friends_chat_delete(&self, chat: String) -> R<()> {
+        Ok(self.apart()?.friends_chat_delete(&chat)?)
+    }
+    /// "start" with seconds: a new timer for the group; with 0: goes on. "pause", "reset".
+    pub fn friends_study_timer(&self, chat: String, what: String, seconds: u32) -> R<()> {
+        Ok(self.apart()?.friends_study_timer(&chat, &what, seconds)?)
+    }
+    /// A new task (`id` ""), or the whole task as it is to be now. Returns its id.
+    pub fn friends_study_task(&self, chat: String, id: String, text: String, person: String, done: bool) -> R<String> {
+        Ok(self.apart()?.friends_study_task(&chat, &id, &text, &person, done)?)
+    }
+    pub fn friends_study_task_delete(&self, chat: String, id: String) -> R<()> {
+        Ok(self.apart()?.friends_study_task_delete(&chat, &id)?)
     }
     /// Puts this device's profile aside.
     pub fn friends_forget(&self) -> R<()> {
@@ -557,7 +608,8 @@ pub fn friends_trouble_words(id: String) -> FriendsWords {
 pub fn friends_vault_words(id: String) -> FriendsWords {
     view::vault(&id, false)
 }
-/// Unclear devices: "odd", "in_doubt", "doubts_us", "group", "heard", "unheard", "removed_here".
+/// Unclear devices: "odd", "in_doubt", "doubts_us", "group", "heard", "unheard", "removed_here", "own",
+/// "brought".
 /// `founder`: who leads the group, for "group".
 #[uniffi::export]
 pub fn friends_doubt_words(id: String, name: String, founder: String) -> FriendsWords {

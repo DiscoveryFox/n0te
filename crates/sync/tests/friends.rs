@@ -373,6 +373,72 @@ fn own_devices_have_the_same_friends_and_guests_get_nothing_of_them() {
 }
 
 #[test]
+fn own_devices_that_disagree_ask_whose_they_are() {
+    let town = Town::new("doubt", 4);
+    let (laptop, tablet, phone, jonas) = (dev(&town, "Laptop"), dev(&town, "Tablet"), dev(&town, "Handy"), dev(&town, "Jonas"));
+    befriend(&laptop, &jonas);
+    pair(&laptop, &tablet);
+    until("the tablet has the friends", || tablet.person() == laptop.person() && laptop.o().me.devices.iter().all(|d| d.heard));
+    // (Off for a moment: it doesn't hear of the phone.)
+    laptop.friends_set("on", false).unwrap();
+    pair(&tablet, &phone);
+    let mine = |d: &Dev| d.o().me.devices;
+    until("the phone too", || phone.person() == laptop.person() && mine(&tablet).len() == 3 && mine(&phone).len() == 3);
+    let id = |name: &str| mine(&tablet).into_iter().find(|x| x.name == name).unwrap().id;
+    let (l, t, p) = (id("Laptop"), id("Tablet"), id("Handy"));
+    assert!(tablet.o().unclear.is_empty());
+    assert!(laptop.friends_settle_devices(&[]).is_err(), "nothing to settle");
+    assert!(laptop.friends_remove_device(&l, &[]).is_err() && laptop.friends_remove_device("x", &[]).is_err());
+
+    // The tablet is lost. What it let in goes with it: the phone hears so, also after a restart.
+    assert_eq!(mine(&laptop).len(), 2);
+    laptop.friends_remove_device(&t, &[]).unwrap();
+    laptop.friends_set("on", true).unwrap();
+    until("Jonas knows", || jonas.o().friends[0].devices.len() == 1);
+    phone.friends_start("Mia!", 0xff00_8080).unwrap(); // (something the laptop is told)
+    until("the phone hears of it", || phone.o().removed_here && phone.news(|n| matches!(n, News::RemovedHere)) >= 1);
+    let root = phone.root.clone();
+    drop(phone);
+    let phone = dev_with(&root, "Handy", |o| o.friends = options(&town));
+    until("still off", || phone.o().removed_here);
+    assert!(phone.o().unclear.iter().any(|d| d.id == l) && phone.o().unclear.iter().any(|d| d.id == p && d.this));
+
+    // "The laptop and this one are mine": it goes on, and the laptop is asked too.
+    phone.friends_settle_devices(&[l.clone()]).unwrap();
+    assert!(!phone.o().removed_here);
+    until("the laptop asks", || laptop.o().unclear.iter().any(|d| d.id == p) && laptop.news(|n| matches!(n, News::DevicesUnclear)) >= 1);
+    laptop.friends_settle_devices(&[p]).unwrap();
+    until("they agree again", || [&laptop, &phone].iter().all(|d| d.o().unclear.is_empty() && !d.o().removed_here && mine(d).len() == 2));
+    assert!([&laptop, &phone].iter().all(|d| mine(d).iter().all(|x| x.id != t)), "the lost one stays off");
+    for d in [laptop, tablet, phone, jonas] {
+        d.clean();
+    }
+}
+
+#[test]
+fn what_a_lost_device_let_in_stays_if_the_user_has_it() {
+    let town = Town::new("brought", 4);
+    let (laptop, tablet, phone, jonas) = (dev(&town, "Laptop"), dev(&town, "Tablet"), dev(&town, "Handy"), dev(&town, "Jonas"));
+    befriend(&laptop, &jonas);
+    pair(&laptop, &tablet);
+    until("the tablet has the friends", || tablet.person() == laptop.person());
+    pair(&tablet, &phone);
+    let mine = |d: &Dev| d.o().me.devices;
+    until("all three know each other", || [&laptop, &tablet, &phone].iter().all(|d| mine(d).len() == 3));
+    let of = |name: &str| mine(&laptop).into_iter().find(|x| x.name == name).unwrap();
+    let (t, p) = (of("Tablet"), of("Handy"));
+    assert_eq!((t.brings, p.brings), (vec![p.id.clone()], vec![]));
+    laptop.friends_remove_device(&t.id, std::slice::from_ref(&p.id)).unwrap();
+    until("the tablet is off", || tablet.o().removed_here);
+    until("the phone knows", || mine(&phone).len() == 2);
+    until("Jonas too", || jonas.o().friends[0].devices.len() == 2);
+    assert!(!phone.o().removed_here && phone.o().unclear.is_empty() && laptop.o().unclear.is_empty());
+    for d in [laptop, tablet, phone, jonas] {
+        d.clean();
+    }
+}
+
+#[test]
 fn two_devices_with_friends_each_are_a_question_for_the_user() {
     let town = Town::new("twin", 3);
     let (laptop, tablet, jonas, emma) = (dev(&town, "Laptop"), dev(&town, "Tablet"), dev(&town, "Jonas"), dev(&town, "Emma"));
@@ -408,7 +474,10 @@ fn a_group_is_joined_by_saying_yes() {
     let g = a.friends_group("Lerngruppe", &[pb.clone(), pc.clone()]).unwrap();
     until("both are invited", || [&b, &c].iter().all(|d| d.o().groups.iter().any(|x| x.chat == g && !x.invited.is_empty())));
     until("the app was told", || b.news(|n| matches!(n, News::Invited { title, .. } if title == "Lerngruppe")) == 1);
+    let waits = |p: &str| a.o().groups[0].members.iter().any(|m| m.person == p && m.waiting);
+    assert!(waits(&pb) && waits(&pc) && a.o().groups[0].members.iter().filter(|m| m.waiting).count() == 2);
     b.friends_group_accept(&g).unwrap();
+    until("he isn't waited for any more", || !waits(&pb));
     c.friends_group_leave(&g).unwrap();
     until("Jonas is in", || b.o().groups.iter().any(|x| x.chat == g && x.invited.is_empty() && !x.out));
     a.friends_send(&g, vec![Part::Text { text: "Morgen um drei?".into() }], "").unwrap();

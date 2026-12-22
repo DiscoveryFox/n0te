@@ -335,9 +335,9 @@ private fun Control(st: WorkshopState, d: FfiDesign, c: FfiControl) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     chunk.forEach { o ->
                         val on = o.value == value
-                        val shape = RoundedCornerShape(13.dp)
+                        val shape = Chrome.shape(minOf(Ui.theme.style.button, 13f), 41u)
                         Box(Modifier.weight(1f).height(44.dp).clip(shape).background(Ui.Surface).border(2.dp, if (on) Ui.Red else Ui.Border, shape).clickable { st.set(c.key, o.value) }.padding(horizontal = 6.dp), contentAlignment = Alignment.Center) {
-                            Text(o.name, color = Ui.Chalk, fontSize = 13.5.sp, fontFamily = if (o.face.isEmpty()) Type.of(Ui.look.fontBody) else Type.of(o.face), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(o.name, color = Ui.Chalk, fontSize = (if (o.name.length > 12) 11.5f else 13.5f).sp, fontFamily = if (o.face.isEmpty()) Type.of(Ui.look.fontBody) else Type.of(o.face), maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                     repeat(per - chunk.size) { Spacer(Modifier.weight(1f)) }

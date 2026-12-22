@@ -9,8 +9,8 @@ use crate::testing::SeededRandom;
 fn trap(m: &mut Friends, id: ChatId, people: &[PersonId], now: Millis) {
     let secret = Secret([7; 32]);
     let member = |m: &Friends, p: &PersonId| {
-        let cards = if *p == m.me() { m.id.me.cards.short() } else { m.friends[p].trust.cards().short() };
-        Member { person: *p, since: 0, epoch: 1, cards, compared: 1, off: vec![], odd: false }
+        let cards = if *p == m.me() { m.id.me.cards().short() } else { m.friends[p].trust.cards().short() };
+        Member { person: *p, since: 0, epoch: 1, cards, compared: 1, off: vec![] }
     };
     let members = [m.me()].iter().chain(people).map(|p| member(m, p)).collect();
     let st = GroupState { id, first: m.me(), seed: [1; 32], name: "Lea".into(), founder: m.me(), epoch: 1, lock: lock_of(&secret), members, past: vec![] };
@@ -64,7 +64,7 @@ fn q01b_nor_the_whole_history_with_someone_who_was_a_friend() {
     assert!(a.groups.is_empty() && texts(&m, &chat).is_empty());
     let mut other = r.device(&mut a, 4, now);
     let group = m.groups[&chat].clone();
-    let _ = other.take_own(Own { groups: vec![group], ..Own::default() }, Some(now));
+    let _ = other.take_own(Own { groups: vec![group], ..Own::default() }, None, Some(now));
     assert!(other.groups.is_empty());
 }
 
@@ -84,17 +84,14 @@ fn q02_a_counter_at_the_end_is_followed_all_the_same() {
     talk(&mut lost, &mut b, &mut now, 3);
     // The finder, before Lea notices: one signed card, and it removes nobody.
     let key = lost.id.keys.sign.clone();
-    assert!(lost.id.me.change(&key, |c| c.counter = u64::MAX - 1).is_err());
-    lost.id.me.change(&key, |c| c.counter = (1 << 48) - 1).unwrap();
+    lost.id.me.forge(&key, crate::person::Word::Face { name: "Lea!".into(), colour: 0, counter: 1 << 48, hints: vec![], seen: vec![] });
+    assert!(lost.id.me.face(&key, |_| ()).is_err());
     lost.tell_card(now).unwrap();
     talk(&mut a, &mut lost, &mut now, 3);
     assert_eq!(a.friend(&pb).unwrap().counter, 1 << 48);
-    // An own device doesn't go there with it.
-    let far = lost.id.me.cards.clone();
-    let _ = third.take_own(Own { cards: Some(far), ..Own::default() }, Some(now));
     third.set_name("Lea", 1, now).unwrap();
     assert!(third.my_card().counter < 1000);
-    b.remove_device(&gone, now).unwrap();
+    b.remove_device(&gone, &[], now).unwrap();
     talk(&mut a, &mut b, &mut now, 5);
     let known = a.friend(&pb).unwrap();
     assert!(known.device(&gone).is_none() && known.device(&b.device()).is_some(), "{known:?}");
