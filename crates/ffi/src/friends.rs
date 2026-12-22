@@ -570,6 +570,12 @@ pub fn friends_alone(library_root: String, seconds: u32) -> FriendsRound {
     n0te_sync::friends_alone(library_root.as_ref(), &n0te_sync::FriendsOptions::default(), std::time::Duration::from_secs(seconds.clamp(1, 600) as u64))
 }
 
+/// Whether this n0te has friends at all (core `friends::enabled`, the one switch). False: the app
+/// shows nothing of them and starts nothing for them.
+#[uniffi::export]
+pub fn friends_enabled() -> bool {
+    view::enabled()
+}
 /// The switches of the friends page, in their order.
 #[uniffi::export]
 pub fn friends_switches() -> Vec<String> {

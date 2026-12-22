@@ -212,6 +212,7 @@ private fun Account(activity: Activity, a: JSONObject) {
                 Text("Schreib ihn auf oder speichere ihn in deinem Passwortmanager. Verlierst du alle deine Geräte, öffnet nur dieser Code deine Cloud-Daten wieder – ohne ihn sind sie verloren. Erst wenn du ihn gesichert hast, verschlüsselt n0te alles neu.", color = Ui.Muted, fontSize = 12.sp)
                 if (shown != null) {
                     Text(shown, color = Ui.Chalk, fontSize = 17.sp, fontFamily = Type.Mono)
+                    if (Friends.over?.ready == true) Text(FRIENDS_CODE, color = Ui.Muted, fontSize = 12.sp)
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Btn("Kopieren") { copy(activity, shown) }
                         Btn("Ich habe ihn gesichert – jetzt schützen", BtnKind.PRIMARY) { CloudUi.shownCode = null; CloudUi.run(listOf("protect", id, "on")) }
@@ -228,6 +229,7 @@ private fun Account(activity: Activity, a: JSONObject) {
                 Text("Deine Notizen liegen verschlüsselt in der Cloud. Verlierst du alle Geräte, öffnet nur dieser Code sie wieder. Schreib ihn auf oder speichere ihn in deinem Passwortmanager.", color = Ui.Muted, fontSize = 12.sp)
                 if (shown != null) {
                     Text(shown, color = Ui.Chalk, fontSize = 17.sp, fontFamily = Type.Mono)
+                    if (Friends.over?.ready == true) Text(FRIENDS_CODE, color = Ui.Muted, fontSize = 12.sp)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Btn("Kopieren") { copy(activity, shown) }
                         Btn("Ich habe ihn gesichert", BtnKind.PRIMARY) { CloudUi.run(listOf("confirm-code", id)) }
@@ -237,6 +239,7 @@ private fun Account(activity: Activity, a: JSONObject) {
         } else if (shown != null) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(shown, color = Ui.Chalk, fontSize = 17.sp, fontFamily = Type.Mono)
+                if (Friends.over?.ready == true) Text(FRIENDS_CODE, color = Ui.Muted, fontSize = 12.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Btn("Kopieren") { copy(activity, shown) }
                     Btn("Ausblenden", BtnKind.QUIET) { CloudUi.shownCode = null }

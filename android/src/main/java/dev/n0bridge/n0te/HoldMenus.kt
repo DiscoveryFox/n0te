@@ -332,9 +332,11 @@ class CenteredAt(private val at: Offset, private val inParent: Boolean = false) 
  * it showed), the tiles that work here but aren't picked, the page's menu, "Kacheln anpassen".
  */
 @Composable
-fun HoldMore(m: FfiHoldMenu, shown: Int, page: String?, act: HoldActions, settings: (() -> Unit)?) {
+fun HoldMore(m: FfiHoldMenu, shown: Int, page: String?, act: HoldActions, settings: (() -> Unit)?, note: (() -> Unit)? = null) {
     MenuSection("Mehr")
     (m.tiles.drop(shown) + m.more).distinct().forEach { k -> MenuRow(HoldLook.glyph(k), HoldLook.label(k)) { act.tile(k) } }
+    // For a friend (only with one).
+    if (note != null) MenuRow(Glyph.NOTE, "Zettel kleben") { note() }
     if (m.pageRow && page != null) {
         MenuLine()
         MenuSub(Glyph.PAGE, page) { act.page("menu") }

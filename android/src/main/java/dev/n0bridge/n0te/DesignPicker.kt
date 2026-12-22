@@ -136,8 +136,13 @@ private fun DesignGroup(title: String, themes: List<Theme>, apply: (Theme) -> Un
     if (themes.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Caption(title, Modifier.padding(start = 4.dp))
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            themes.forEach { t -> StyleCard(t, onClick = { if (Ui.theme.id != t.id) apply(t) }, onShare = onShare?.let { { it(t) } }, onDelete = onDelete?.let { { it(t) } }) }
+        // As many beside each other as fit, and they fill the row.
+        androidx.compose.foundation.layout.BoxWithConstraints {
+            val cols = ((maxWidth + 12.dp) / (185.dp + 12.dp)).toInt().coerceIn(1, 6)
+            val w = ((maxWidth - 12.dp * (cols - 1)) / cols - 0.5.dp).coerceAtMost(240.dp)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                themes.forEach { t -> StyleCard(t, width = w, onClick = { if (Ui.theme.id != t.id) apply(t) }, onShare = onShare?.let { { it(t) } }, onDelete = onDelete?.let { { it(t) } }) }
+            }
         }
     }
 }
@@ -149,10 +154,10 @@ private fun DesignGroup(title: String, themes: List<Theme>, apply: (Theme) -> Un
  * in the import preview (as tall as it needs).
  */
 @Composable
-fun StyleCard(t: Theme, modifier: Modifier = Modifier, wide: Boolean = false, onClick: (() -> Unit)? = null, onShare: (() -> Unit)? = null, onDelete: (() -> Unit)? = null) {
+fun StyleCard(t: Theme, modifier: Modifier = Modifier, wide: Boolean = false, width: androidx.compose.ui.unit.Dp = 210.dp, onClick: (() -> Unit)? = null, onShare: (() -> Unit)? = null, onDelete: (() -> Unit)? = null) {
     val on = Ui.theme.id == t.id
     val st = t.style
-    Column(modifier.width(if (wide) 360.dp else 210.dp).option(on).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(10.dp)) {
+    Column(modifier.width(if (wide) 360.dp else width).option(on).then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier).padding(10.dp)) {
         DesignMiniature(t, Modifier.fillMaxWidth().height(if (wide) 150.dp else 86.dp))
         Row(Modifier.padding(top = 8.dp).height(20.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(t.name, color = Ui.Chalk, fontSize = 15.sp, fontFamily = Voice.titleFont, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f), maxLines = 1)

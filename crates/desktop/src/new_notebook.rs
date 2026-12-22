@@ -320,12 +320,14 @@ fn paper_strip(app: &App) -> Element<'_, Message> {
 
 /// "Genau" (paper): the five rulings and the size, in tenths of a millimetre.
 fn exact_paper(app: &App) -> Element<'_, Message> {
-    if !(app.shelf.new_exact || paper::preset_of(app.new_paper, app.new_spacing).is_none()) {
+    // Only when asked for: a size of one's own (the usual 6 mm squares) lights "Genau" and stands
+    // on the tab; the same papers a second time under the pictures read as doubled.
+    if !app.shelf.new_exact {
         return Space::new().into();
     }
     let mut r = row![].spacing(8).align_y(Alignment::Center);
     for (b, label) in [(Background::Blank, tr("Leer")), (Background::Lines, tr("Linien")), (Background::Grid, tr("Kästchen")), (Background::Dots, trc("paper", "Punkte")), (Background::Cornell, "Cornell")] {
-        r = r.push(ui::small_choice(label, app.new_paper == b).on_press(Message::NewPaper(b)));
+        r = r.push(container(ui::small_choice(label, app.new_paper == b).on_press(Message::NewPaper(b))).id(paper_id(&format!("exact-{label}"))));
     }
     if app.new_paper != Background::Blank {
         r = r.push(Space::new().width(10));

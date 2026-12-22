@@ -275,7 +275,7 @@ pub fn menu_style(_: &Theme) -> container::Style {
     let l = if s().fill == Fill::Rule { alpha(p().text, 0.4) } else { p().border };
     let show = line().a > 0.0 && theme::line_w() > 0.0;
     container::Style {
-        background: Some(theme::glassy(p().surface).into()),
+        background: Some(theme::grounded(p().surface).into()),
         text_color: Some(p().text),
         border: Border { color: if show { l } else { Color::TRANSPARENT }, width: if show { theme::line_w() } else { 0.0 }, radius: theme::corners(s().panel.min(22.0), 2) },
         shadow: theme::float_shadow(Shadow { color: alpha(Color::BLACK, if p().dark { 0.45 } else { 0.18 }), offset: Vector::new(0.0, 4.0), blur_radius: 16.0 }),
@@ -342,7 +342,7 @@ pub fn seg<'a, M: Clone + 'a>(options: &[&str], selected: usize, pick: impl Fn(u
         let t = text(theme::cased(label)).size(11).font(theme::label_font()).color(if on { p().chrome } else { p().text }).wrapping(text::Wrapping::None);
         let b = button(container(t).center_x(Length::Fill)).padding([8, 4]).width(Length::Fill).on_press(pick(i)).style(move |_, status| button::Style {
             background: if on { Some(p().text.into()) } else { over(None, status) },
-            border: border(Color::TRANSPARENT, 0.0, 15.0),
+            border: border(Color::TRANSPARENT, 0.0, s().button.min(15.0)),
             ..Default::default()
         });
         let cell: Element<'a, M> = match ids {
@@ -351,7 +351,7 @@ pub fn seg<'a, M: Clone + 'a>(options: &[&str], selected: usize, pick: impl Fn(u
         };
         r = r.push(cell);
     }
-    container(container(r).padding(3).style(|_| container::Style { background: Some(p().chrome.into()), border: border(p().border, 1.0, 18.0), ..Default::default() }))
+    container(container(r).padding(3).style(|_| container::Style { background: Some(p().chrome.into()), border: border(p().border, 1.0, s().button.min(18.0)), ..Default::default() }))
         .padding([4, 12])
         .into()
 }
@@ -475,12 +475,7 @@ pub fn tile_rows<'a, M: Clone + 'a>(tiles: Vec<(Glyph, String, Option<M>)>) -> E
 /// track with the accent knob.
 pub fn switch<'a, M: 'a>(on: bool) -> Element<'a, M> {
     let square = s().fill == Fill::Rule;
-    let (track, knob) = match (mono(), on) {
-        (true, true) => (p().text, p().accent),
-        (true, false) => (p().chrome, p().muted),
-        (false, true) => (p().accent, p().on_accent),
-        (false, false) => (p().border, if p().dark { p().muted } else { Color::WHITE }),
-    };
+    let (track, knob) = theme::switch_colours(mono(), on);
     let edge = if on { track } else if square { alpha(p().text, 0.5) } else { p().border };
     let dot = container(Space::new()).width(20).height(20).style(move |_| container::Style { background: Some(knob.into()), border: border(Color::TRANSPARENT, 0.0, if square { 0.0 } else { 10.0 }), ..Default::default() });
     container(dot)

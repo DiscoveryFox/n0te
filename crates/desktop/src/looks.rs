@@ -71,8 +71,8 @@ fn paint(role: Role) -> (Color, Color, f32) {
     };
     let line = if look.shape.border <= 0.0 { Color::TRANSPARENT } else { line };
     match role {
-        Role::Menu | Role::Toast => (alpha(p().surface, glass), line, s.panel.min(22.0)),
-        Role::Panel => (alpha(if s.fill == theme::Fill::Tonal && p().dark { p().surface_2 } else { p().surface }, glass), line, s.panel),
+        Role::Menu | Role::Toast => (theme::grounded(p().surface), line, s.panel.min(22.0)),
+        Role::Panel => (theme::grounded(if s.fill == theme::Fill::Tonal && p().dark { p().surface_2 } else { p().surface }), line, s.panel),
         Role::Card | Role::Group => (alpha(if s.fill == theme::Fill::Rule { p().chrome } else { p().surface }, glass), if s.fill == theme::Fill::Rule && look.shape.border > 0.0 { alpha(p().text, 0.22) } else { line }, s.card.min(20.0)),
     }
 }
@@ -105,14 +105,15 @@ pub fn draw_frame(frame: &mut Canvas, size: Size, role: Role, seed: u32, hover: 
             frame.fill(&body, theme::rgb_of(color));
             frame.translate(Vector::new(-dx, -dy));
         }
-        Shadow::Soft => {
+        // (Behind something see-through it would show as a grey rim inside.)
+        Shadow::Soft if fill.a > 0.99 => {
             for (dy, a) in [(2.0, 0.10), (5.0, 0.06), (9.0, 0.03)] {
                 frame.translate(Vector::new(0.0, dy));
                 frame.fill(&body, alpha(Color::BLACK, if p().dark { a * 2.5 } else { a }));
                 frame.translate(Vector::new(0.0, -dy));
             }
         }
-        Shadow::None => {}
+        Shadow::Soft | Shadow::None => {}
     }
     frame.fill(&body, fill);
     if hover {

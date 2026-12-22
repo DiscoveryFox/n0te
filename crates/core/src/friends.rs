@@ -5,7 +5,28 @@
 //! hex texts. Times are unix milliseconds by this device's clock, except [`Message::at`], which is
 //! the sender's.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use serde::{Deserialize, Serialize};
+
+/// THE switch for friends in this version of n0te, on every platform. `false`: nothing of friends
+/// shows (no way in, no page, no card, no button in the bars or steps, nothing in the share
+/// menus), nothing connects, nothing wakes up, codes and links aren't taken. What lies on the
+/// disk stays as it is, for a version with friends. Everything asks [`enabled`], never this.
+const SHIPPED: bool = true;
+
+static KEPT_OFF: AtomicBool = AtomicBool::new(false);
+
+/// Whether this n0te has friends at all (not whether somebody uses them: [`Overview::ready`]).
+pub fn enabled() -> bool {
+    SHIPPED && !KEPT_OFF.load(Ordering::Relaxed)
+}
+
+/// For tests of a version without friends: as if the switch were off, for this process.
+#[doc(hidden)]
+pub fn keep_off(off: bool) {
+    KEPT_OFF.store(off, Ordering::Relaxed);
+}
 
 /// Bytes as base64 in JSON.
 mod b64 {

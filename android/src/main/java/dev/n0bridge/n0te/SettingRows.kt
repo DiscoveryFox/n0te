@@ -171,10 +171,10 @@ fun RowSwitch(on: Boolean, enabled: Boolean = true, onToggle: (Boolean) -> Unit)
     val square = Ui.theme.style.fill == Fill.RULE || Ui.look.corner == "square"
     val track = RoundedCornerShape(if (square) 0.dp else 15.dp)
     val (trackColor, knob) = when {
-        Voice.mono && on -> Ui.Chalk to Ui.Red
+        Voice.mono && on -> Ui.Chalk to knobOn
         Voice.mono -> Ui.Black to Ui.Muted
         on -> Ui.Red to Ui.OnAccent
-        else -> Ui.Border to (if (Ui.theme.dark) Ui.Muted else Color.White)
+        else -> offTrack to (if (Ui.theme.dark) Ui.Muted else Color.White)
     }
     Box(
         Modifier.size(width = 52.dp, height = 30.dp).clip(track).background(trackColor)
@@ -259,6 +259,14 @@ class UnderEnd(private val gap: Int) : PopupPositionProvider {
         val y = if (below + popupContentSize.height > windowSize.height && anchorBounds.top - gap - popupContentSize.height >= 0) anchorBounds.top - gap - popupContentSize.height
         else below.coerceAtMost(maxOf(0, windowSize.height - popupContentSize.height))
         return IntOffset(x, y)
+    }
+}
+
+/** Below its button from its left edge on; above it when there is no room below. */
+class UnderStart(private val gap: Int) : PopupPositionProvider {
+    override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize): IntOffset {
+        val y = UnderEnd(gap).calculatePosition(anchorBounds, windowSize, layoutDirection, popupContentSize).y
+        return IntOffset(anchorBounds.left.coerceIn(0, maxOf(0, windowSize.width - popupContentSize.width)), y)
     }
 }
 
@@ -357,7 +365,7 @@ fun ChoiceTiles(items: List<Triple<String, String, Glyph?>>, value: String, onPi
                 line.forEach { (v, label, g) ->
                     val on = v == value
                     Column(
-                        Modifier.weight(1f).height(72.dp).clip(Rows.shape(17f)).background(if (on) Ui.Chalk.copy(alpha = 0.1f) else Rows.ground)
+                        Modifier.weight(1f).height(72.dp).clip(Rows.shape(17f)).background(if (on) Rows.ground else Ui.Chalk.copy(alpha = 0.05f))
                             .then(if (on) Modifier.border(2.dp, Ui.Red, Rows.shape(17f)) else Modifier)
                             .clickable { onPick(v) }.padding(horizontal = 4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
