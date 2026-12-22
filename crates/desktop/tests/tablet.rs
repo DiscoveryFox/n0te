@@ -2349,10 +2349,12 @@ fn the_hold_menu_is_a_card_a_bar_or_a_ring() {
     h.message(Message::Hold(H::Reset));
     assert_eq!(n0te_core::hold::parse(&h.app.settings.hold_tiles), Tile::DEFAULT.to_vec());
     h.message(Message::ShowSettings(true));
-    h.message(Message::SettingsUi(n0te_desktop::settings_ui::Msg::Section(n0te_desktop::settings_ui::Section::Input)));
+    // Einstellungen › Finger & Gesten › Kacheln und Vorschau (package E's place for it).
+    h.message(Message::SettingsUi(n0te_desktop::settings_ui::Msg::Goto("hold_tiles")));
+    assert_eq!(h.app.settings_page.topic, Some("hold_tiles"));
     h.message(Message::Hold(H::Sorting(true)));
     h.frame();
-    // (The piece is the section's last card: scrolled to.)
+    // (The piece fills the topic's page: scrolled down it.)
     h.scroll(Point::new(700.0, 500.0), 0.0, -990.0);
     h.frame();
     h.screenshot(shots().join("hold-settings.png"));
