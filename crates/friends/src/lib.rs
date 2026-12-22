@@ -19,14 +19,16 @@
 //!
 //! * **Outsiders and relays** see random blocks of a few sizes, when they come and go, the internet
 //!   address that brings or fetches them, and mailbox addresses that change weekly. Not who
-//!   writes, not to whom, not what. They can drop, delay, repeat and reorder; the outbox repeats
-//!   until the receipt comes, and repeated things change nothing.
+//!   writes, not to whom, not what. But one relay sees which mailboxes a connection asks for, so
+//!   it can tell that these belong to one person. They can drop, delay, repeat and reorder; the
+//!   outbox repeats until the receipt comes, and repeated things change nothing.
 //! * **Carriers** (mutual friends) can't open what they carry, and the parcel names no sender. But
 //!   they know which friend handed it to them and to which friend they give it, and with one hop
 //!   that friend *is* the sender. Offering a parcel also tells whether the two know each other.
 //! * **A friend** can keep or show around what they were sent, claim not to have got it, and fill
 //!   their quota. They can't write in another person's name, change or delete others' messages,
-//!   learn of other friends, or reach anyone once blocked.
+//!   learn of other friends, or reach anyone once blocked. They can give two members of a group
+//!   different texts under the same number.
 //! * **A lost device** holds the person key and the friendships' secrets until it is removed. After
 //!   that friends seal nothing to it and accept nothing from it, and it can't sign itself back.
 //!   Whoever holds it can still compute mailbox addresses of friendships that existed then, and

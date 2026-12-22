@@ -573,8 +573,10 @@ fn ten_thousand_messages() {
     let (a, b) = (w.person("Alex"), w.person("Lea"));
     w.befriend(a, b);
     let chat = w.chat(a, b);
+    // (Without optimization a fifth of them: the merge library is very slow then.)
+    let many = if cfg!(debug_assertions) { 2_000 } else { 10_000 };
     let t = std::time::Instant::now();
-    for i in 0..10_000 {
+    for i in 0..many {
         w.say(a, &chat, &format!("Nachricht {i}"));
     }
     let wrote = t.elapsed();
@@ -584,15 +586,15 @@ fn ten_thousand_messages() {
     let t = std::time::Instant::now();
     w.run(30);
     let sent = t.elapsed();
-    assert_eq!(w.texts(b, &chat).len(), 10_000);
+    assert_eq!(w.texts(b, &chat).len(), many);
     let t = std::time::Instant::now();
     w.restart(b);
     let loaded = t.elapsed();
     let t = std::time::Instant::now();
-    assert_eq!(w.devs[b].f.chats()[0].unread, 10_000);
+    assert_eq!(w.devs[b].f.chats()[0].unread, many);
     assert_eq!(w.devs[b].f.chat(&chat).unwrap().messages(None, 50).len(), 50);
     let shown = t.elapsed();
-    println!("10 000 messages: written {wrote:?}, brought {sent:?}, opened {loaded:?}, listed {shown:?}");
+    println!("{many} messages: written {wrote:?}, brought {sent:?}, opened {loaded:?}, listed {shown:?}");
     assert!(loaded.as_secs() < 5 && shown.as_millis() < 500);
 }
 
@@ -763,7 +765,7 @@ fn many_devices_random_meetings_everything_ends_up_the_same() {
     w.drop = 20;
     let ab = w.chat(a, b);
     let mut said = 0;
-    for i in 0..300u64 {
+    for i in 0..if cfg!(debug_assertions) { 100 } else { 300u64 } {
         let d = w.rng.below(7) as usize;
         match w.rng.below(6) {
             0 | 1 if owner[d] != c => {
