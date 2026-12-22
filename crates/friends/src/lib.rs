@@ -5,7 +5,8 @@
 //! takes out what to send, what happened ([`Friends::events`]) and where to listen
 //! ([`Friends::mailboxes`]). Everything is kept in one folder, which only one process may open.
 //!
-//! * [`person`]: who someone is. A person key, and a signed card with the list of devices.
+//! * [`person`]: who someone is. A person key, and a list of devices made of signed steps, with
+//!   **the rules** for who may change it and what a removal does.
 //! * [`contact`]: becoming friends with a code, four words and two confirmations.
 //! * [`parcel`]: what travels. Sealed to devices, signed inside, no sender outside.
 //! * [`chat`], [`content`]: conversations and what a message holds. [`files`]: files on demand.
@@ -41,18 +42,21 @@
 //! * **The founder of a group** says who is in it, and which devices they have. For members who
 //!   are friends of each other their own word counts, for the others the founder's.
 //! * **A lost device** holds the person key and the friendships' secrets until it is removed. After
-//!   that friends seal nothing to it and accept nothing from it, and nothing puts it back: not its
-//!   own signature, not an own device that hadn't heard, not a list or a vault from before. But
-//!   each friend has to hear of it first. Until then it reads and writes as its owner.
+//!   that friends seal nothing to it and accept nothing from it, nor from any device or vault key
+//!   that came onto the list only through it, and nothing puts it back: not its own signature, not
+//!   an own device that hadn't heard, not a list or a vault from before (the rules in [`person`]).
+//!   But each friend has to hear of it first. Until then it reads and writes as its owner.
 //!
-//!   If whoever holds it removes the *other* devices first, friends who hear only that believe it.
-//!   As soon as they hear both sides, they believe neither: "in doubt nobody"
-//!   ([`Event::InDoubt`]). A device that was taken off can object like that for
-//!   [`person::OBJECT_DAYS`] days, no longer: else every device ever sold could do it. Comparing
-//!   the four words again settles it for good. The price: within those two weeks a thief can keep
-//!   friends from hearing the owner until they compare words.
+//!   If whoever holds it removes the *other* devices first, whoever hears only that believes it. As
+//!   soon as they hear both sides, they believe neither: "in doubt nobody" ([`Event::InDoubt`] for
+//!   friends, [`Event::DevicesUnclear`] on the own devices). A device that was taken off can object
+//!   like that for [`person::OBJECT_DAYS`] days, no longer: else every device ever sold could do
+//!   it. Comparing the four words again settles it for good, and on the own devices the person says
+//!   which ones are theirs ([`Friends::settle_devices`]). The price: within those two weeks a thief
+//!   can keep friends from hearing the owner until they compare words.
 //! * **The vault** is as good as a device. Who can open it can come back as its owner, until a
-//!   device is taken off the list (that ends all vaults from before) and friends hear of it.
+//!   device is taken off the list (that ends all vaults from before, whoever made them) and friends
+//!   hear of it. So after every removal a new one is due ([`Friends::vault_due`]).
 //! * There is no forward secrecy per message: who gets a device's keys *and* recorded parcels can
 //!   open those sealed to that device.
 //!

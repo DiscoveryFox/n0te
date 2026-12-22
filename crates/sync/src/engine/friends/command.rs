@@ -25,7 +25,11 @@ friends group NAME PERSON … | group-add CHAT PERSON | group-remove CHAT PERSON
 friends chat-quiet CHAT on|off
 friends group-accept CHAT | group-rename CHAT NAME | group-leave CHAT | group-delete CHAT
 friends share CHAT NOTEBOOK read|write [TEXT] | unshare INVITE
-friends use-other DEVICE | remove-device ID | not-me | forget
+friends use-other DEVICE | remove-device ID [KEEP …] | settle-devices [MINE …] | forget
+friends chat-delete CHAT             a conversation kept after its friend was removed
+friends study-timer CHAT start|pause|reset [SECONDS]        start without SECONDS goes on
+friends study-task CHAT ID|- TEXT PERSON|- on|off           the whole task; ID - is a new one
+friends study-task-delete CHAT ID
 friends vault find|restore
 friends round [SECONDS]              ask everywhere once";
 
@@ -90,8 +94,12 @@ impl Engine {
             "share" => to(json!({ "id": self.friends_share(need(1)?, need(2)?, need(3)? == "write", a(4))? })),
             "unshare" => ok(self.friends_unshare(need(1)?)),
             "use-other" => ok(self.friends_use_other(need(1)?)),
-            "remove-device" => ok(self.friends_remove_device(need(1)?)),
-            "not-me" => ok(self.friends_not_me()),
+            "remove-device" => ok(self.friends_remove_device(need(1)?, args.get(2..).unwrap_or_default())),
+            "settle-devices" => ok(self.friends_settle_devices(&args[1..])),
+            "chat-delete" => ok(self.friends_chat_delete(need(1)?)),
+            "study-timer" => ok(self.friends_study_timer(need(1)?, need(2)?, if a(3).is_empty() { 0 } else { a(3).parse().map_err(|_| bad("SECONDS: eine Zahl"))? })),
+            "study-task" => to(json!({ "id": self.friends_study_task(need(1)?, if need(2)? == "-" { "" } else { a(2) }, need(3)?, if need(4)? == "-" { "" } else { a(4) }, on(need(5)?)?)? })),
+            "study-task-delete" => ok(self.friends_study_task_delete(need(1)?, need(2)?)),
             "forget" => ok(self.friends_forget()),
             "vault" if a(1) == "find" => to(json!(self.friends_vault_find()?)),
             "vault" if a(1) == "restore" => ok(self.friends_vault_restore()),

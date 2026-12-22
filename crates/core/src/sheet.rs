@@ -1677,6 +1677,22 @@ impl Sheet {
         Ok(())
     }
 
+    /// This page as it is now, in a document of its own: what was once on it and was deleted isn't
+    /// in there. For giving a page away.
+    pub fn without_past(&self) -> Result<Sheet> {
+        let to = Sheet::create(crate::ids::new_peer_id())?;
+        copy_map(&self.objects, &to.objects)?;
+        for (from, to) in [(self.times_map(), to.times_map()), (self.index_map(), to.index_map()), (self.headings_map(), to.headings_map()), (self.doc.get_map("ocr"), to.doc.get_map("ocr")), (self.doc.get_map("web"), to.doc.get_map("web"))] {
+            copy_map(&from, &to)?;
+        }
+        let body = self.page_text();
+        if !body.is_empty() {
+            to.doc.get_text("body").insert(0, &body)?;
+        }
+        to.doc.commit();
+        Ok(to)
+    }
+
     pub fn snapshot(&self) -> Result<Vec<u8>> {
         Ok(self.doc.export(ExportMode::Snapshot)?)
     }

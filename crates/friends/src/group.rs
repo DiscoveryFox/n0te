@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::chat::ChatId;
 use crate::codec::{clean_name, dec, enc};
 use crate::crypto::{Secret, hash, sign, verify};
-use crate::person::{Card, Cards, DeviceId, PersonId, Trust};
+use crate::person::{Barred, Card, Cards, DeviceId, PersonId, Trust};
 use crate::{Error, Millis, Result};
 
 pub const MAX_MEMBERS: usize = 8;
@@ -45,9 +45,8 @@ pub(crate) struct Member {
     pub cards: Cards,
     /// When the founder last compared words with them.
     pub compared: u64,
-    /// Devices on that card the founder doesn't believe, and whether two lists contradict.
-    pub off: Vec<DeviceId>,
-    pub odd: bool,
+    /// Whom the founder doesn't believe although the cards say nothing against them.
+    pub off: Vec<Barred>,
 }
 
 /// Someone who was a member: what they wrote until then stays theirs.
@@ -124,6 +123,10 @@ impl SignedState {
         if s.members.len() > MAX_MEMBERS || s.members.is_empty() || s.past.len() > MAX_PAST || s.epoch > MAX_EPOCH {
             return Err(Error::TooMany);
         }
+        // (Nobody came in with a later list than this one: they could never leave.)
+        if s.members.iter().any(|m| m.epoch > s.epoch) {
+            return Err(Error::Forged);
+        }
         s.read_cards()?;
         let people: BTreeSet<PersonId> = s.members.iter().map(|m| m.person).collect();
         if people.len() != s.members.len() || !people.contains(&s.founder) {
@@ -160,6 +163,8 @@ pub(crate) struct Group {
     /// Members who said they leave, until a list of the founder is without them (or takes them in
     /// again). Whoever else heard of it is unknown, so they still count as listening.
     pub leaving: BTreeSet<PersonId>,
+    /// Members who have said something here since they were invited: they accepted.
+    pub here: BTreeSet<PersonId>,
     /// This person left, or was taken out, when this was the latest list; and the membership
     /// they accepted ([`Member::epoch`]). Whoever is taken in again is asked again.
     pub left: u64,
@@ -197,7 +202,7 @@ impl Group {
     /// A group this person founds.
     pub(crate) fn new(state: State, signed: SignedState, secret: Secret, now: Millis) -> Group {
         let (epoch, by) = (state.epoch, state.founder);
-        let mut g = Group { signed, handovers: vec![], secrets: vec![(epoch, secret)], leaving: BTreeSet::new(), left: 0, accepted: epoch, out: false, open: false, by, deleted: false, mates: BTreeMap::new(), epochs: BTreeMap::new(), state };
+        let mut g = Group { signed, handovers: vec![], secrets: vec![(epoch, secret)], leaving: BTreeSet::new(), here: BTreeSet::new(), left: 0, accepted: epoch, out: false, open: false, by, deleted: false, mates: BTreeMap::new(), epochs: BTreeMap::new(), state };
         g.meet_mates(now);
         g
     }
@@ -281,6 +286,12 @@ impl Group {
         GroupNews { signed: self.signed.clone(), handovers: self.handovers.clone(), secret: self.secret().clone() }
     }
 
+    /// Where the conversation's clock is at least: whoever came in last is sent what is written
+    /// from there on, so nobody may write below it.
+    pub(crate) fn begins(&self) -> u64 {
+        self.state.members.iter().map(|m| m.since).max().unwrap_or(0)
+    }
+
     pub(crate) fn has(&self, p: &PersonId) -> bool {
         self.state.member(p).is_some() && !self.leaving.contains(p)
     }
@@ -305,8 +316,10 @@ impl Group {
             if m.compared > mate.compared {
                 *mate = new();
             }
-            let _ = mate.trust.learn(&m.cards, true, now);
-            mate.trust.distrust(&m.off, m.odd, now);
+            let _ = mate.trust.learn(&m.cards, now);
+            if !m.off.is_empty() {
+                mate.trust.distrust(&m.off);
+            }
         }
         let top = self.epochs.entry(self.signed.device).or_default();
         *top = (*top).max(self.state.epoch);
@@ -323,7 +336,7 @@ impl Group {
     /// The entry of a member who isn't a friend, for the next list.
     pub(crate) fn describe(&self, m: &mut Member) {
         if let Some(t) = self.mates.get(&m.person).map(|x| &x.trust) {
-            (m.cards, m.off, m.odd) = (t.cards().short(), t.disbelieved(), t.odd());
+            (m.cards, m.off) = (t.cards().short(), t.barred().to_vec());
         }
     }
 
@@ -340,6 +353,8 @@ impl Group {
         let (mut g, other) = if b > a { (o.clone(), self) } else { (self.clone(), o) };
         let left = other.leaving.iter().filter(|p| same_stay(&g.state, &other.state, p)).copied().collect::<Vec<_>>();
         g.leaving.extend(left);
+        let here = other.here.iter().filter(|p| same_stay(&g.state, &other.state, p)).copied().collect::<Vec<_>>();
+        g.here.extend(here);
         // Parcels under secrets that only one of them knows may still be on their way.
         let last = g.secrets.pop().expect("never empty");
         g.secrets.extend(other.secrets.iter().filter(|s| s.1 != last.1).cloned());
@@ -383,6 +398,7 @@ impl Group {
         let n = self.secrets.len();
         self.secrets.drain(..n.saturating_sub(MAX_SECRETS));
         self.leaving.retain(|p| same_stay(&state, &self.state, p));
+        self.here.retain(|p| same_stay(&state, &self.state, p));
         self.state = state;
         self.signed = signed;
         self.meet_mates(now);
@@ -443,14 +459,14 @@ mod tests {
             (Me::create(n, 0, k.entry([0; 32], n, 0), &k, &mut rng), k)
         };
         let ((alex, ak), (lea, lk), (max, mk)) = (person("Alex"), person("Lea"), person("Max"));
-        let member = |m: &Me| Member { person: m.cards.card().person, since: 0, epoch: 1, cards: m.cards.clone(), compared: 0, off: vec![], odd: false };
-        let first = alex.cards.card().person;
+        let member = |m: &Me| Member { person: m.card().person, since: 0, epoch: 1, cards: m.cards().clone(), compared: 0, off: vec![] };
+        let first = alex.card().person;
         let state = |epoch, secret: &Secret, founder: &Me, who: &[&Me]| State {
             id: group_id(&first, &[3; 32]),
             first,
             seed: [3; 32],
             name: "G".into(),
-            founder: founder.cards.card().person,
+            founder: founder.card().person,
             epoch,
             lock: lock_of(secret),
             members: who.iter().map(|m| member(m)).collect(),
@@ -460,13 +476,13 @@ mod tests {
         let (s1, s2, evil) = (Secret([1; 32]), Secret([2; 32]), Secret([9; 32]));
         let all = [&alex, &lea, &max];
         let one = state(1, &s1, &alex, &all);
-        let g = Group::join(news(&one, &ak, &s1), alex.cards.card(), 0).unwrap();
+        let g = Group::join(news(&one, &ak, &s1), alex.card(), 0).unwrap();
         assert!(g.open);
         let none = |_: &PersonId| None;
         // The founder's real list with someone else's secret.
         let second = state(2, &s2, &alex, &all);
         assert!(g.clone().update(news(&second, &ak, &evil), 0, none).is_err());
-        assert!(Group::join(news(&one, &ak, &evil), alex.cards.card(), 0).is_err());
+        assert!(Group::join(news(&one, &ak, &evil), alex.card(), 0).is_err());
         // A member's own list, as founder or in the founder's name.
         assert!(g.clone().update(news(&state(2, &evil, &max, &all), &mk, &evil), 0, none).is_err());
         assert!(g.clone().update(news(&state(2, &evil, &alex, &all), &mk, &evil), 0, none).is_err());
@@ -483,19 +499,19 @@ mod tests {
         assert_eq!((now.state.epoch, now.state.members.len()), (4, 2));
 
         // Someone new is shown the way from who began it. The step has to name its signer.
-        assert!(Group::join(last, lea.cards.card(), 0).is_err());
+        assert!(Group::join(last, lea.card(), 0).is_err());
         let over = state(3, &s2, &lea, &all);
         let step = SignedState::make(&over, ak.id(), &ak.sign);
         let last = news(&state(4, &s1, &lea, &all), &lk, &s1);
-        assert!(Group::join(GroupNews { handovers: vec![step.clone()], ..last.clone() }, lea.cards.card(), 0).is_ok());
-        assert!(Group::join(last, lea.cards.card(), 0).is_err());
+        assert!(Group::join(GroupNews { handovers: vec![step.clone()], ..last.clone() }, lea.card(), 0).is_ok());
+        assert!(Group::join(last, lea.card(), 0).is_err());
         // Max can't pretend that this group is his, nor that it has another id.
-        assert!(Group::join(news(&state(5, &s1, &max, &all), &mk, &s1), max.cards.card(), 0).is_err());
-        assert!(Group::join(GroupNews { handovers: vec![step], ..news(&state(5, &s1, &max, &all), &mk, &s1) }, max.cards.card(), 0).is_err());
-        let own = State { first: max.cards.card().person, ..state(1, &s1, &max, &all) };
-        assert!(Group::join(news(&own, &mk, &s1), max.cards.card(), 0).is_err());
+        assert!(Group::join(news(&state(5, &s1, &max, &all), &mk, &s1), max.card(), 0).is_err());
+        assert!(Group::join(GroupNews { handovers: vec![step], ..news(&state(5, &s1, &max, &all), &mk, &s1) }, max.card(), 0).is_err());
+        let own = State { first: max.card().person, ..state(1, &s1, &max, &all) };
+        assert!(Group::join(news(&own, &mk, &s1), max.card(), 0).is_err());
         let own = State { id: group_id(&own.first, &own.seed), ..own };
-        assert!(Group::join(news(&own, &mk, &s1), max.cards.card(), 0).is_ok());
+        assert!(Group::join(news(&own, &mk, &s1), max.card(), 0).is_ok());
     }
 
     #[test]
@@ -504,21 +520,21 @@ mod tests {
         let tablet = DeviceKeys::new(&mut rng);
         let phone = DeviceKeys::new(&mut rng);
         let mut alex = Me::create("Alex", 0, tablet.entry([1; 32], "Tablet", 0), &tablet, &mut rng);
-        alex.change(&tablet.sign, |c| c.devices.push(phone.entry([2; 32], "Handy", 0))).unwrap();
-        let first = alex.cards.card().person;
+        alex.add(&tablet.sign, phone.entry([2; 32], "Handy", 0)).unwrap();
+        let first = alex.card().person;
         let list = |alex: &Me, epoch, k: &DeviceKeys| {
             let secret = Secret([epoch as u8; 32]);
-            let m = Member { person: first, since: 0, epoch: 1, cards: alex.cards.clone(), compared: 0, off: vec![], odd: false };
+            let m = Member { person: first, since: 0, epoch: 1, cards: alex.cards().clone(), compared: 0, off: vec![] };
             let s = State { id: group_id(&first, &[3; 32]), first, seed: [3; 32], name: "G".into(), founder: first, epoch, lock: lock_of(&secret), members: vec![m], past: vec![] };
             GroupNews { signed: SignedState::make(&s, k.id(), &k.sign), handovers: vec![], secret }
         };
         let old = list(&alex, 2, &tablet);
-        let mut g = Group::join(list(&alex, 1, &tablet), alex.cards.card(), 0).unwrap();
+        let mut g = Group::join(list(&alex, 1, &tablet), alex.card(), 0).unwrap();
         g.update(old.clone(), 0, |_| None).unwrap();
         assert!(g.clone().update(list(&alex, 90_000, &phone), 0, |_| None).is_err(), "too far at once");
         assert!(g.update(list(&alex, 9000, &phone), 0, |_| None).unwrap());
-        alex.change(&tablet.sign, |c| c.take_off([phone.id()])).unwrap();
-        let card = alex.cards.card().clone();
+        alex.take_off(&tablet.sign, &phone.id(), &[], &[]).unwrap();
+        let card = alex.card().clone();
         let believed = |_: &PersonId| Some(card.clone());
         // Neither the old list again nor the lost device's next one, only the owner's.
         assert!(!g.update(old, 0, believed).unwrap());

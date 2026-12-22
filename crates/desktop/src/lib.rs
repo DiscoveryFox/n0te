@@ -238,6 +238,8 @@ pub fn run_as(mode: Mode, import: Option<std::path::PathBuf>) -> iced::Result {
     let r = app.run();
     // Pages still being stored go to disk before the program ends.
     saver::flush();
+    // Windows: once handwriting was read, the program ends here (the last thing done).
+    tablet::recognize::end_program(r.is_ok());
     r
 }
 

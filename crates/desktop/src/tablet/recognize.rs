@@ -49,6 +49,16 @@ pub fn available() -> bool {
     }
 }
 
+/// The last thing the app does, after everything is stored: ends the program in a way that
+/// Windows' handwriting recognizer can't turn into a crash (see `win::end_program`). Returns
+/// where there is nothing to take care of; `ok`: whether the program ends well.
+pub fn end_program(ok: bool) {
+    #[cfg(windows)]
+    win::end_program(u32::from(!ok));
+    #[cfg(not(windows))]
+    let _ = ok;
+}
+
 /// The lines of `sheet` that changed since they were last read (None: nothing to do).
 pub fn prepare(sheet: &Sheet) -> Option<Input> {
     let boxes: Vec<LineBox> = sheet
@@ -191,12 +201,14 @@ pub fn render_line(strokes: &[&[InkPoint]]) -> Option<(u32, u32, Vec<u8>)> {
 
 #[cfg(windows)]
 mod win {
-    use std::sync::{OnceLock, mpsc};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Mutex, OnceLock, mpsc};
 
     use n0te_core::ink::InkPoint;
     use windows_collections::IIterable;
     use windows_numerics::Matrix3x2;
     use windows::Foundation::Point;
+    use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};
     use windows::UI::Input::Inking::{InkPoint as WinPoint, InkRecognitionTarget, InkRecognizerContainer, InkStrokeBuilder, InkStrokeContainer};
 
     /// One reading asked for: the strokes, and where its words go.
@@ -211,32 +223,113 @@ mod win {
     const PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 
     /// Windows' recognizer is only ever used by one thread of its own (the indexers and "write to
-    /// text" ask it), which lives as long as the program and keeps one reader, one reading after
-    /// the other with [`PAUSE`] between them.
-    fn reader() -> Option<&'static mpsc::Sender<Job>> {
-        static READER: OnceLock<Option<mpsc::Sender<Job>>> = OnceLock::new();
-        READER
-            .get_or_init(|| {
-                let (tx, rx) = mpsc::channel::<Job>();
-                std::thread::Builder::new()
-                    .name("n0te-ink".into())
-                    .spawn(move || {
-                        let Ok(rec) = InkRecognizerContainer::new() else { return };
-                        if rec.GetRecognizers().and_then(|r| r.Size()).unwrap_or(0) == 0 {
-                            return;
-                        }
-                        for job in rx {
-                            let strokes: Vec<&[InkPoint]> = job.strokes.iter().map(Vec::as_slice).collect();
-                            let _ = job.answer.send(read(&rec, &strokes).unwrap_or_default());
-                            if !strokes.is_empty() {
-                                std::thread::sleep(PAUSE);
-                            }
-                        }
-                    })
-                    .ok()?;
-                Some(tx)
-            })
-            .as_ref()
+    /// text" ask it), which keeps one reader, one reading after the other with [`PAUSE`] between
+    /// them, and ends before the program does (see [`end`]).
+    enum Reader {
+        NotStarted,
+        Running(mpsc::Sender<Job>, std::thread::JoinHandle<()>),
+        /// Ended with the program, or the thread could not be started.
+        Gone,
+    }
+
+    static READER: Mutex<Reader> = Mutex::new(Reader::NotStarted);
+    /// Whether Windows' recognizer was ever loaded into this program.
+    static LOADED: AtomicBool = AtomicBool::new(false);
+
+    /// How long [`end`] waits for a reading under way.
+    const END_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn TerminateProcess(process: *mut std::ffi::c_void, code: u32) -> i32;
+    }
+
+    unsafe extern "C" {
+        fn atexit(run: extern "C" fn()) -> i32;
+    }
+
+    fn reader() -> Option<mpsc::Sender<Job>> {
+        let mut state = READER.lock().unwrap_or_else(|p| p.into_inner());
+        if let Reader::NotStarted = *state {
+            let (tx, rx) = mpsc::channel::<Job>();
+            let thread = std::thread::Builder::new().name("n0te-ink".into()).spawn(move || run(rx));
+            *state = match thread {
+                Ok(t) => {
+                    LOADED.store(true, Ordering::SeqCst);
+                    // For a program that ends without [`end_program`] (the test programs, whose
+                    // harness leaves by C's `exit`). SAFETY: the function lives as long as it.
+                    unsafe { atexit(at_exit) };
+                    Reader::Running(tx, t)
+                }
+                Err(_) => Reader::Gone,
+            };
+        }
+        match &*state {
+            Reader::Running(tx, _) => Some(tx.clone()),
+            _ => None,
+        }
+    }
+
+    fn run(jobs: mpsc::Receiver<Job>) {
+        // An apartment of this thread's own, left again when the thread ends: COM then lets
+        // go of what it loaded while the program is still whole. SAFETY: balanced below.
+        let entered = unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.is_ok();
+        read_jobs(jobs);
+        if entered {
+            // SAFETY: everything made on this thread was released in `read_jobs`.
+            unsafe { RoUninitialize() };
+        }
+    }
+
+    fn read_jobs(jobs: mpsc::Receiver<Job>) {
+        let Ok(rec) = InkRecognizerContainer::new() else { return };
+        if rec.GetRecognizers().and_then(|r| r.Size()).unwrap_or(0) == 0 {
+            return;
+        }
+        for job in jobs {
+            let strokes: Vec<&[InkPoint]> = job.strokes.iter().map(Vec::as_slice).collect();
+            let _ = job.answer.send(read(&rec, &strokes).unwrap_or_default());
+            if !strokes.is_empty() {
+                std::thread::sleep(PAUSE);
+            }
+        }
+        // (`rec` is released here, on the thread that made it.)
+    }
+
+    /// Ends the reader's thread, which releases Windows' recognizer; no reading after this.
+    /// Whether the recognizer was ever loaded.
+    fn end() -> bool {
+        let state = std::mem::replace(&mut *READER.lock().unwrap_or_else(|p| p.into_inner()), Reader::Gone);
+        if let Reader::Running(tx, thread) = state {
+            // (The last sender: the thread's loop ends after the jobs already asked for.)
+            drop(tx);
+            let until = std::time::Instant::now() + END_WAIT;
+            while !thread.is_finished() && std::time::Instant::now() < until {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        }
+        LOADED.load(Ordering::SeqCst)
+    }
+
+    /// The program ends now, everything of it stored. Once Windows' recognizer was loaded it
+    /// does not end the usual way: the recognizer brings threads of its own (onnxruntime), and
+    /// what Windows runs to unload its libraries afterwards stopped programs with a fast fail
+    /// (0xc0000409) now and then. So after the reader's thread has released the recognizer, the
+    /// process is terminated, as browsers do. Skipped by that are only the libraries' unload
+    /// routines and C's exit functions. Returns if the recognizer was never loaded.
+    pub fn end_program(code: u32) {
+        if end() {
+            // SAFETY: ends this process; nothing of n0te's is left to be written.
+            unsafe { TerminateProcess(GetCurrentProcess(), code) };
+        }
+    }
+
+    /// Run by C's `exit`, which doesn't say with which code the program is leaving (a test
+    /// program whose test failed comes here too): it only releases the recognizer, so the code
+    /// stays what it was.
+    extern "C" fn at_exit() {
+        end();
     }
 
     pub fn available() -> bool {
@@ -366,6 +459,37 @@ mod tests {
                 scope.spawn(|| (0..20).for_each(|_| drop(read_line(&[&line]))));
             }
         });
+    }
+
+    /// A program that has read handwriting ends with the code it means to, the app's way
+    /// ([`end_program`]) and a test program's (also a failing one). Windows' recognizer turned
+    /// such endings into a fast fail now and then. Without a recognizer it holds by itself.
+    #[cfg(windows)]
+    #[test]
+    fn a_program_that_read_handwriting_ends_with_its_own_code() {
+        const WAY: &str = "N0TE_INK_END";
+        let me = "tablet::recognize::tests::a_program_that_read_handwriting_ends_with_its_own_code";
+        if let Ok(way) = std::env::var(WAY) {
+            let line: Vec<InkPoint> = (0..40).map(|k| InkPoint { x: 10.0 + k as f32 * 2.0, y: 100.0 + (k % 4) as f32 * 4.0, pressure: 0.5, t_ms: k * 10 }).collect();
+            read_line(&[&line]);
+            match way.as_str() {
+                "app ok" => end_program(true),
+                "app failed" => {
+                    end_program(false);
+                    // (No recognizer: the app's main returns its error.)
+                    std::process::exit(1);
+                }
+                "test failed" => panic!("on purpose"),
+                _ => {}
+            }
+            return;
+        }
+        for (way, code) in [("app ok", 0), ("app failed", 1), ("test ok", 0), ("test failed", 101)] {
+            for _ in 0..3 {
+                let out = std::process::Command::new(std::env::current_exe().unwrap()).args([me, "--exact"]).env(WAY, way).output().unwrap();
+                assert_eq!(out.status.code(), Some(code), "{way}: {}", String::from_utf8_lossy(&out.stderr));
+            }
+        }
     }
 
     #[test]
