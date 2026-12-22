@@ -64,6 +64,10 @@ impl Asks {
     pub(crate) fn set(&mut self, r: &Relay, a: Address, w: When) {
         self.0.entry(r.name().into()).or_default().insert(a, w);
     }
+    /// When something was last asked.
+    pub(crate) fn latest(&self) -> u64 {
+        self.0.values().flat_map(|m| m.values()).map(|w| w.here).max().unwrap_or(0)
+    }
     /// Only addresses that still exist.
     pub(crate) fn keep(&mut self, live: &BTreeSet<Address>) {
         self.0.values_mut().for_each(|m| m.retain(|a, _| live.contains(a)));

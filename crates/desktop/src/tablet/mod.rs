@@ -985,7 +985,12 @@ impl App {
         if self.show_settings {
             return self.tablet.pen_test.as_ref().and_then(|t| t.area()).into_iter().collect();
         }
-        let Screen::Notebook(s) = &self.screen else { return Vec::new() };
+        // The sheet to write a message on by hand (friends/chat.rs), over no page.
+        let letter = crate::friends::chat::ink_area(self);
+        let Screen::Notebook(s) = &self.screen else { return letter.into_iter().collect() };
+        if crate::friends::covers_page(self) {
+            return Vec::new();
+        }
         if self.palette.is_some() || self.show_settings || self.show_help || self.history.is_some() || self.share.is_some() || self.page_panel || self.show_pdf_import || self.picture.open || self.plot_edit.is_some() || self.chrome.menu.is_some() || self.export.is_some() || self.share_map.is_some() || s.menu.is_some() || self.bar_edit.open || crate::webpages::asking(self) {
             return Vec::new();
         }
@@ -997,6 +1002,8 @@ impl App {
         let shown = s.panes.iter().filter(|o| !crate::slides::presents(o)).flat_map(|o| crate::editor::floating(self, s, o).into_iter().chain(crate::webpages::bar_rects(o)));
         // pkg2 V: the video player, its panel, chips and the videos' buttons.
         let shown = shown.chain(crate::video::holes(self));
+        // pkg F2: friends' notes on the pages: a tap opens them.
+        let shown = shown.chain(crate::friends::notes::holes(self));
         // The text box being typed into, with its grips to move it and to set its width: the pen
         // taps and drags there like a finger instead of writing over it (pkg S, item 26).
         let typing = self.editing.as_ref().and_then(|e| {
@@ -1018,6 +1025,8 @@ impl App {
         for hole in shown.chain(toast).chain(chips).chain(crate::bar::hole(self)).chain(s.panes.iter().filter_map(crate::slides::floating)).chain(typing).chain(strip) {
             areas = areas.into_iter().flat_map(|a| extras::subtract(a, hole)).collect();
         }
+        // (Beside the pages, nothing floats over it.)
+        areas.extend(letter);
         areas
     }
 
@@ -1092,6 +1101,7 @@ impl App {
         let t = &mut self.tablet;
         match m {
             Msg::Tool(tool) => {
+                self.friends.cutting = None;
                 t.tool = tool;
                 if !matches!(tool, Tool::Lasso | Tool::Rect) {
                     t.selection = None;
@@ -1564,6 +1574,10 @@ impl App {
         }
         // Marking the web page beside (web/pane.rs): its strokes are the page's.
         if let Some(t) = self.web_pen(&e) {
+            return t;
+        }
+        // A message by hand (friends/chat.rs).
+        if let Some(t) = crate::friends::chat::pen(self, &e) {
             return t;
         }
         // Presenting stretched: into the pane's own coordinates (slides.rs).
@@ -2176,6 +2190,11 @@ impl App {
             // A cut-out: the box dragged out, on its page.
             if l.snip {
                 let r = l.polygon.chunks_exact(2).fold(n0te_core::ink::Rect::EMPTY, |r, p| r.include(p[0], p[1]));
+                if let Some(to) = self.friends.cutting.take() {
+                    // (The hint how to cut has done its work.)
+                    self.status = None;
+                    return crate::friends::give::cut_out(self, &l.notebook, &l.sheet, r, to);
+                }
                 return self.start_snip(&l.notebook, &l.sheet, r, false);
             }
             let Some(sheet) = self.tablet_sheet(&l.notebook, &l.sheet) else { return Task::none() };
@@ -2862,16 +2881,33 @@ impl App {
     /// Makes a cut-out of `region` (sheet points) of `sheet`, on a worker thread: for n0te's
     /// paste and the system clipboard, or (`to_file`) as a picture in the export folder.
     pub(crate) fn start_snip(&mut self, nb: &str, sheet: &str, region: n0te_core::ink::Rect, to_file: bool) -> Task<Message> {
-        let Screen::Notebook(split) = &self.screen else { return Task::none() };
-        let Some(placed) = split.panes.iter().filter(|o| o.id == nb).find_map(|o| o.pages.pages.iter().find(|p| p.placed.sheet_id == sheet)).map(|p| p.placed.clone()) else { return Task::none() };
+        let Some((job, words)) = self.snip_job(nb, sheet, region, to_file) else { return Task::none() };
+        self.say(crate::i18n::tr(if to_file { "Bild wird erstellt …" } else { "Ausschnitt wird aufgenommen …" }));
+        self.tablet.snipping = !to_file;
+        self.together.snip_text = words;
+        let (tx, rx) = iced::futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let made = crate::snip::render(job).and_then(|p| {
+                let (png, jpeg) = (p.png()?, p.jpeg(93)?);
+                Ok(Snipped { png, jpeg, px: (p.pixmap.width(), p.pixmap.height()), rgba: p.rgba(), size: (p.w_pt, p.h_pt) })
+            });
+            let _ = tx.send(made);
+        });
+        Task::perform(rx, move |r| Message::Tablet(Msg::Snipped(std::sync::Arc::new(r.unwrap_or_else(|_| Err("abgebrochen".into()))), to_file)))
+    }
+
+    /// What a picture of `region` of a sheet is drawn from, and (not `to_file`) the words in it.
+    pub(crate) fn snip_job(&mut self, nb: &str, sheet: &str, region: n0te_core::ink::Rect, to_file: bool) -> Option<(crate::snip::Job, String)> {
+        let Screen::Notebook(split) = &self.screen else { return None };
+        let Some(placed) = split.panes.iter().filter(|o| o.id == nb).find_map(|o| o.pages.pages.iter().find(|p| p.placed.sheet_id == sheet)).map(|p| p.placed.clone()) else { return None };
         let spec = placed.spec.clone();
         // On the page (a board has no edge).
         let r = if placed.is_board() { region } else { n0te_core::ink::Rect::new(region.x0.max(0.0), region.y0.max(0.0), region.x1.min(placed.rect.width()), region.y1.min(placed.rect.height())) };
         if r.is_empty() || r.width() < 4.0 || r.height() < 4.0 {
-            return Task::none();
+            return None;
         }
         let pdf = self.pdf.clone();
-        let Some(s) = self.tablet_sheet(nb, sheet) else { return Task::none() };
+        let Some(s) = self.tablet_sheet(nb, sheet) else { return None };
         // pkg2 Q: link cards as cards (their edge, picture, words), the lines under things from the web.
         let parts = s.export_parts(placed.rect.width(), crate::settings::web_sources());
         // pkg G: the words in it, for the other devices.
@@ -2897,18 +2933,7 @@ impl App {
         let with_paper = if to_file { self.settings.picture_paper } else { self.settings.snip_paper };
         let paper = (with_paper && pdf.is_none()).then(|| n0te_core::paper::ruling(spec.background, spec.spacing, (!placed.is_board()).then(|| (placed.rect.width(), placed.rect.height())), r));
         let job = crate::snip::Job { region: r, scale: crate::snip::scale_for(r.width(), r.height()), strokes, images, tapes, texts, pdf, paper };
-        self.say(crate::i18n::tr(if to_file { "Bild wird erstellt …" } else { "Ausschnitt wird aufgenommen …" }));
-        self.tablet.snipping = !to_file;
-        self.together.snip_text = words;
-        let (tx, rx) = iced::futures::channel::oneshot::channel();
-        std::thread::spawn(move || {
-            let made = crate::snip::render(job).and_then(|p| {
-                let (png, jpeg) = (p.png()?, p.jpeg(93)?);
-                Ok(Snipped { png, jpeg, px: (p.pixmap.width(), p.pixmap.height()), rgba: p.rgba(), size: (p.w_pt, p.h_pt) })
-            });
-            let _ = tx.send(made);
-        });
-        Task::perform(rx, move |r| Message::Tablet(Msg::Snipped(std::sync::Arc::new(r.unwrap_or_else(|_| Err("abgebrochen".into()))), to_file)))
+        Some((job, words))
     }
 
     /// A cut-out arrived: into a file, or onto n0te's clipboard (a picture to paste) and the

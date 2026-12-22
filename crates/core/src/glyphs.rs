@@ -121,11 +121,15 @@ pub enum Glyph {
     People,
     Gap,
     Divider,
+    // 1.0 Freunde (pkg F2): the nudge, a muted conversation, a note on a page.
+    Bell,
+    BellOff,
+    Note,
 }
 
 impl Glyph {
     /// Every glyph, in the Android app's order.
-    pub const ALL: [Glyph; 106] = [
+    pub const ALL: [Glyph; 109] = [
         Glyph::Bucket,
         Glyph::Loupe,
         Glyph::ArrowLeft,
@@ -232,6 +236,9 @@ impl Glyph {
         Glyph::People,
         Glyph::Gap,
         Glyph::Divider,
+        Glyph::Bell,
+        Glyph::BellOff,
+        Glyph::Note,
     ];
 
     /// The Android name (`ARROW_LEFT`).
@@ -527,6 +534,10 @@ impl Glyph {
             Glyph::People => vec![Circle { cx: 9.0, cy: 9.0, r: 3.2, fill: false }, Path("M3 20C3 16.4 5.7 14.4 9 14.4C12.3 14.4 15 16.4 15 20"), Circle { cx: 16.5, cy: 7.8, r: 2.6, fill: false }, Path("M16.2 12.9C19 12.9 21 14.9 21 18.3")],
             Glyph::Gap => vec![l(&[4.0, 6.0, 4.0, 18.0]), l(&[20.0, 6.0, 20.0, 18.0]), l(&[7.5, 12.0, 16.5, 12.0]), l(&[10.0, 9.5, 7.5, 12.0, 10.0, 14.5]), l(&[14.0, 9.5, 16.5, 12.0, 14.0, 14.5])],
             Glyph::Divider => vec![l(&[12.0, 4.0, 12.0, 20.0]), Circle { cx: 6.0, cy: 12.0, r: 1.3, fill: true }, Circle { cx: 18.0, cy: 12.0, r: 1.3, fill: true }],
+            // A bell, the same crossed out, a sticky note with its corner turned up.
+            Glyph::Bell => vec![Path("M6 17C7.2 15.8 7.5 14 7.5 10.8C7.5 7.8 9.4 5.5 12 5.5C14.6 5.5 16.5 7.8 16.5 10.8C16.5 14 16.8 15.8 18 17Z"), l(&[12.0, 3.5, 12.0, 5.5]), Path("M10 19.7C10.6 20.8 13.4 20.8 14 19.7")],
+            Glyph::BellOff => vec![Path("M6 17C7.2 15.8 7.5 14 7.5 10.8C7.5 7.8 9.4 5.5 12 5.5C14.6 5.5 16.5 7.8 16.5 10.8C16.5 14 16.8 15.8 18 17Z"), l(&[12.0, 3.5, 12.0, 5.5]), Path("M10 19.7C10.6 20.8 13.4 20.8 14 19.7"), l(&[4.0, 4.0, 20.0, 20.0])],
+            Glyph::Note => vec![l(&[14.0, 20.0, 4.5, 20.0, 4.5, 4.5, 19.5, 4.5, 19.5, 14.5, 14.0, 20.0, 14.0, 14.5, 19.5, 14.5]), l(&[8.0, 9.0, 16.0, 9.0]), l(&[8.0, 12.5, 12.0, 12.5])],
         }
     }
 

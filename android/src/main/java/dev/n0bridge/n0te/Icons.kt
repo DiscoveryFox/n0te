@@ -20,7 +20,9 @@ enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, 
     // 1.0 Einstellungen (core glyphs.rs draws the same): the areas, the counter's minus, a field's ⌄.
     CLOUD, PALETTE, TOOLBAR, WAND, INFO, MINUS, CHEVRON_DOWN,
     // 1.0 Leisten (pkg L): the bar's grip, a timer, friends, a gap, a divider.
-    GRIP, TIMER, PEOPLE, GAP, DIVIDER }
+    GRIP, TIMER, PEOPLE, GAP, DIVIDER,
+    // 1.0 Freunde (pkg F2): the nudge, a muted conversation, a note on a page.
+    BELL, BELL_OFF, NOTE }
 
 @Composable
 fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
@@ -274,6 +276,13 @@ fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
             }
             Glyph.GAP -> { line(4f, 6f, 4f, 18f); line(20f, 6f, 20f, 18f); line(7.5f, 12f, 16.5f, 12f); line(10f, 9.5f, 7.5f, 12f, 10f, 14.5f); line(14f, 9.5f, 16.5f, 12f, 14f, 14.5f) }
             Glyph.DIVIDER -> { line(12f, 4f, 12f, 20f); drawCircle(tint, 1.3f * k, Offset(6f * k, 12f * k)); drawCircle(tint, 1.3f * k, Offset(18f * k, 12f * k)) }
+            Glyph.BELL, Glyph.BELL_OFF -> {
+                svgPath("M6 17C7.2 15.8 7.5 14 7.5 10.8C7.5 7.8 9.4 5.5 12 5.5C14.6 5.5 16.5 7.8 16.5 10.8C16.5 14 16.8 15.8 18 17Z", k, tint, st)
+                line(12f, 3.5f, 12f, 5.5f)
+                svgPath("M10 19.7C10.6 20.8 13.4 20.8 14 19.7", k, tint, st)
+                if (g == Glyph.BELL_OFF) line(4f, 4f, 20f, 20f)
+            }
+            Glyph.NOTE -> { line(14f, 20f, 4.5f, 20f, 4.5f, 4.5f, 19.5f, 4.5f, 19.5f, 14.5f, 14f, 20f, 14f, 14.5f, 19.5f, 14.5f); line(8f, 9f, 16f, 9f); line(8f, 12.5f, 12f, 12.5f) }
         }
     }
 }

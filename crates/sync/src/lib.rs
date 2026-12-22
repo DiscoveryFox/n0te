@@ -38,7 +38,7 @@ mod recognize {
 mod engine;
 mod state;
 
-pub use engine::{DeviceInfo, Engine, EngineOptions, GuestInfo, InviteInfo, InviteOptions, JoinedInfo, MAX_CLIP, NbSync, Status, WebShared};
+pub use engine::{DeviceInfo, Engine, EngineOptions, FriendsOptions, GuestInfo, InviteInfo, InviteOptions, JoinedInfo, MAX_CLIP, NbSync, Status, WebShared, friends_alone};
 pub use state::Banned;
 
 /// Android: lets iroh read the active network's DNS servers over JNI. Without it iroh falls
@@ -197,4 +197,7 @@ pub enum Event {
     /// [`proto::MUTUAL`], [`proto::BE_MY_PEN`] (this one becomes its writing surface) or
     /// [`proto::I_AM_YOUR_PEN`] (it is this one's writing surface).
     Together { device: String, notebook: String, mode: u8, on: bool },
+    // pkg F3
+    /// Something about friends (core `friends::News`).
+    Friends { news: n0te_core::friends::News },
 }

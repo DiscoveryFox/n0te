@@ -139,6 +139,9 @@ pub enum FfiSyncEvent {
     /// An own device works together with this one in `notebook` (`on`) or no more: `mode` 0
     /// following each other, 1 this tablet becomes its writing surface, 2 it is this one's.
     Together { device: String, notebook: String, mode: u8, on: bool },
+    // pkg F3
+    /// Something about friends.
+    Friends { news: crate::friends::FriendsNews },
 }
 
 /// Whom this device leads in a notebook ([`SyncEngine::set_lead`]).
@@ -337,13 +340,15 @@ fn event(e: Event) -> FfiSyncEvent {
             h: copied.h,
         },
         Event::Together { device, notebook, mode, on } => FfiSyncEvent::Together { device, notebook, mode, on },
+        Event::Friends { news } => FfiSyncEvent::Friends { news },
     }
 }
 
 /// The sync engine for one library (start once per app process).
 #[derive(uniffi::Object)]
 pub struct SyncEngine {
-    engine: Mutex<Option<Engine>>,
+    /// (An `Arc`: calls about friends go on beside the others, see [`SyncEngine::apart`].)
+    engine: Mutex<Option<Arc<Engine>>>,
 }
 
 impl SyncEngine {
@@ -352,6 +357,11 @@ impl SyncEngine {
             Some(e) => f(e),
             None => Err(N0teError::Failed { msg: "Sync ist beendet".into() }),
         }
+    }
+    /// The engine without holding the lock: for what may take long and must not keep the other
+    /// calls waiting (friends).
+    pub(crate) fn apart(&self) -> R<Arc<Engine>> {
+        lock(&self.engine).clone().ok_or_else(|| N0teError::Failed { msg: "Sync ist beendet".into() })
     }
 }
 
@@ -362,7 +372,9 @@ impl SyncEngine {
     pub fn start(library_root: String, device_name: String, listener: Arc<dyn SyncListener>) -> R<Arc<Self>> {
         let mut opts = EngineOptions::new(device_name);
         opts.listener = Some(Arc::new(move |e| listener.on_event(event(e))));
-        Ok(Arc::new(SyncEngine { engine: Mutex::new(Some(Engine::start(library_root, opts)?)) }))
+        // pkg F3: friends do nothing by themselves until the app says it is in front.
+        opts.friends.asleep = true;
+        Ok(Arc::new(SyncEngine { engine: Mutex::new(Some(Arc::new(Engine::start(library_root, opts)?))) }))
     }
 
     pub fn node_id(&self) -> R<String> {
@@ -740,7 +752,8 @@ impl SyncEngine {
         // Taken out first: shutting down takes up to a few seconds, and the other calls (from
         // the UI thread) shouldn't wait for it on the lock; they get "Sync ist beendet" at once.
         let engine = lock(&self.engine).take();
-        if let Some(mut e) = engine {
+        // (A call about friends that is still running ends it when it is done.)
+        if let Some(mut e) = engine.and_then(Arc::into_inner) {
             e.shutdown();
         }
     }
@@ -794,7 +807,7 @@ mod tests {
         let mut o = EngineOptions::new(name);
         o.local_only = true;
         o.listener = Some(Arc::new(move |e| l.on_event(event(e))));
-        Arc::new(SyncEngine { engine: Mutex::new(Some(Engine::start(root, o).unwrap())) })
+        Arc::new(SyncEngine { engine: Mutex::new(Some(Arc::new(Engine::start(root, o).unwrap()))) })
     }
 
     fn wait(what: &str, mut f: impl FnMut() -> bool) {

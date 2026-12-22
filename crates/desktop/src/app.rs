@@ -175,6 +175,8 @@ pub enum Message {
     StartLive,
     /// pkg G: own devices working together (together.rs).
     Together(crate::together::Msg),
+    /// pkg F2: friends (friends/).
+    Friends(crate::friends::Msg),
     StopLive,
     FollowThem(bool),
     TheyFollow(bool),
@@ -613,6 +615,8 @@ pub struct App {
     pub live_session: Option<LiveSession>,
     /// pkg G: own devices working together (together.rs).
     pub together: crate::together::Together,
+    /// pkg F2: friends (friends/).
+    pub friends: crate::friends::Friends,
     /// Where the view was before following links in PDFs (Alt+← goes back), newest last.
     pub link_back: Vec<(PaneKey, Camera)>,
     /// Guests in our notebooks right now, and notebooks we joined as a guest.
@@ -863,6 +867,7 @@ impl App {
             sync_marks: HashMap::new(),
             live_session: None,
             together: Default::default(),
+            friends: Default::default(),
             link_back: Vec::new(),
             guests: Vec::new(),
             joined: Vec::new(),
@@ -976,6 +981,7 @@ impl App {
         let task = import.map(|p| Task::done(Message::Import(p))).unwrap_or_else(Task::none);
         // Started from an invite link: the join dialog opens with it.
         let task = match crate::start_link() {
+            Some(link) if crate::friends::code_in(link).is_some() => Task::batch([task, Task::done(Message::HandedOver(link.to_string()))]),
             Some(link) => Task::batch([task, Task::done(Message::JoinLink(link.to_string()))]),
             None => task,
         };
@@ -1027,6 +1033,7 @@ impl App {
             iced::event::listen_with(|e, _, _| match e {
                 iced::Event::Window(iced::window::Event::FileDropped(p)) => Some(Message::FileDropped(p)),
                 // pkg G: sitting down here (Weitermachen).
+                iced::Event::Window(iced::window::Event::Unfocused) => Some(Message::Friends(crate::friends::Msg::Away)),
                 iced::Event::Window(iced::window::Event::Focused) => Some(Message::Together(crate::together::Msg::Front)),
                 iced::Event::Window(iced::window::Event::Resized(size) | iced::window::Event::Opened { size, .. }) => Some(Message::WindowSize(size)),
                 // A click (or a finger) catches a gliding page; after a finger or the pen the
@@ -2139,7 +2146,8 @@ impl App {
                 // Every page of the notebooks on screen read for the search (indexer.rs).
                 // pkg G: this app's news, the others', the shared settings.
                 let together = crate::together::tick(self);
-                return Task::batch([poll, self.index_tick(), together]);
+                let friends = crate::friends::tick(self);
+                return Task::batch([poll, self.index_tick(), together, friends]);
             }
             Message::Polled(p) => {
                 self.devices = p.devices;
@@ -2168,7 +2176,12 @@ impl App {
                     None => self.say(tr("Kein Gerät online: Tablet koppeln (Einstellungen) und n0te dort öffnen")),
                 }
             }
+            Message::Together(crate::together::Msg::Front) => {
+                let friends = crate::friends::front(self);
+                return Task::batch([friends, crate::together::update(self, crate::together::Msg::Front)]);
+            }
             Message::Together(m) => return crate::together::update(self, m),
+            Message::Friends(m) => return crate::friends::update(self, m),
             Message::StartLive => {
                 let Some(d) = self.devices.iter().find(|d| d.online).cloned() else {
                     self.say(tr("Kein Gerät online: Tablet koppeln (Einstellungen) und n0te dort öffnen"));
@@ -2268,6 +2281,7 @@ impl App {
                     self.pair_enter = code;
                     return self.handle(Message::PairAccept);
                 }
+                crate::webcam::Outcome::Friend(code) => return crate::friends::take_code(self, code),
                 crate::webcam::Outcome::Invite(link) => {
                     self.show_settings = false;
                     let back = if matches!(self.screen, Screen::Library) { Task::none() } else { self.handle(Message::Back) };
@@ -2589,6 +2603,9 @@ impl App {
                 // A .n0te file double-clicked while n0te runs: as if dropped on the window.
                 let p = crate::handover::file_in(&l).unwrap_or_default();
                 return Task::batch([self.handle(Message::FileDropped(p)), iced::window::latest().and_then(iced::window::gain_focus)]);
+            }
+            Message::HandedOver(l) if crate::friends::code_in(&l).is_some() => {
+                return Task::batch([crate::friends::take_code(self, l), iced::window::latest().and_then(iced::window::gain_focus)]);
             }
             Message::HandedOver(l) => {
                 // The join dialog is the library's: an invite link opened while a notebook is
@@ -3649,6 +3666,8 @@ impl App {
             }
             LiveEvent::Error { message } => self.say(format!("Sync: {message}")),
             LiveEvent::Cloud => return crate::cloud_ui::refresh(),
+            // pkg F3: friends.
+            LiveEvent::Friends(news) => return crate::friends_api::on_live(self, news),
             LiveEvent::Disconnected => self.sync = None,
             // A shared web page (shared_page.rs).
             e @ (LiveEvent::WebShare { .. } | LiveEvent::WebFrame { .. } | LiveEvent::WebInput { .. } | LiveEvent::WebState { .. } | LiveEvent::WebTiles { .. } | LiveEvent::WebWhole { .. } | LiveEvent::WebMark { .. }) => return crate::shared_page::on_live(self, e),
@@ -4865,6 +4884,13 @@ impl App {
             }
             return Task::none();
         }
+        // pkg F2: a menu, a question, a dialog of friends: Esc closes it, the rest waits.
+        if crate::friends::covers_page(self) {
+            if let Key::Named(Named::Escape) = key.as_ref() {
+                crate::friends::escape(self);
+            }
+            return Task::none();
+        }
         // The palette takes the arrows and Esc while it is open.
         if self.palette.is_some() {
             return match key.as_ref() {
@@ -4912,6 +4938,12 @@ impl App {
         }
         if let Some(t) = crate::video::shortcut(self, &key, m) {
             return t;
+        }
+        // pkg F2: a note opened on the page, the sheet to write on.
+        if let Key::Named(Named::Escape) = key.as_ref()
+            && crate::friends::escape(self)
+        {
+            return Task::none();
         }
         // Live web pages: their dialog or menu closes, a page full screen goes back.
         if let Key::Named(Named::Escape) = key.as_ref()
@@ -5168,7 +5200,9 @@ impl App {
         let video = crate::video::layer(self);
         // pkg G: Weitermachen, "Gilt auf 4 Geräten", two views together.
         let together = crate::together::layer(self).unwrap_or_else(|| Space::new().into());
-        let all = stack![base, video, scrim, overlay, videos, together, toast, diag, me];
+        // pkg F2: friends' menus, questions, "{Titel} teilen". (Under a dialog: the camera.)
+        let friends = crate::friends::layer(self).unwrap_or_else(|| Space::new().into());
+        let all = stack![base, friends, video, scrim, overlay, videos, together, toast, diag, me];
         // The iPad: clear of the screen's rounded corners, the home indicator and the keyboard.
         let out = self.keep_out();
         if crate::ios::supported() || out != Padding::ZERO { container(all).padding(out).into() } else { all.into() }
@@ -5256,7 +5290,8 @@ impl App {
         }
         let body = crate::bar::around(self, s, split::view(self, s));
         // A page the owner shares, beside it (shared_page.rs).
-        crate::editor::layers(self, s, crate::shared_page::beside(self, body))
+        // (The conversation right of it: friends/.)
+        crate::friends::beside(self, crate::editor::layers(self, s, crate::shared_page::beside(self, body)))
     }
 
     /// One pane: the pages (or its text page) with the text boxes, the chips at the bottom right
@@ -5284,6 +5319,8 @@ impl App {
         layers.extend(crate::webpages::layers(self, o));
         // pkg2 V: chips, stills' badges, videos on the pages (and the player docked in one).
         layers.extend(crate::video::page_layers(self, o));
+        // pkg F2: friends' notes stuck on the pages.
+        layers.extend(crate::friends::notes::page_layers(self, o));
         if tablet {
             layers.extend(crate::tablet::overlay::layers(self, o));
         }
