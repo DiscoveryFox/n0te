@@ -1341,3 +1341,33 @@ fn an_own_devices_guests_show_quietly_when_it_comes_back_and_renames_show_too() 
     assert!(matches!(&e, Event::GuestLeft { quiet: true, .. }), "{e:?}");
     assert!(tablet.status().guests.is_empty());
 }
+
+#[test]
+fn a_page_that_could_not_be_stored_is_asked_for_again() {
+    // Another program (a virus scanner, a full drive) can keep a page from being written for a
+    // moment. The sender takes it as sent: without asking again it was missing until the next
+    // change or reconnect.
+    let (ra, rb) = (root("sa"), root("sb"));
+    let a = engine(&ra, "Laptop");
+    let (nb, sheet) = notebook_with_strokes(&ra, "Gesperrt", 1);
+    let mut b = engine(&rb, "Tablet");
+    pair(&a, &b);
+    wait("arrives on B", || strokes(&rb, &nb, &sheet) == 1);
+    b.shutdown();
+    drop(b);
+    wait("A sees B offline", || a.devices().iter().all(|d| !d.online));
+    add_strokes(&ra, &nb, &sheet, 1);
+    // B's page file is in the way: a folder where it should be.
+    let file = rb.join("notebooks").join(&nb).join("sheets").join(format!("{sheet}.loro"));
+    let bytes = std::fs::read(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let b = engine(&rb, "Tablet");
+    let events = b.events().unwrap();
+    wait_event(&events, "B says it couldn't store", |e| matches!(e, Event::SyncError { .. }));
+    // (Longer than the announces the rest of the notebook's news set off.)
+    std::thread::sleep(Duration::from_millis(1500));
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::write(&file, bytes).unwrap();
+    wait("B has the stroke after all", || strokes(&rb, &nb, &sheet) == 2);
+}
