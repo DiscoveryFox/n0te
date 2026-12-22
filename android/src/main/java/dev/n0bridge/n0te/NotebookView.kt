@@ -604,7 +604,7 @@ class NotebookView(context: Context) : View(context) {
         }
         val nav = androidx.core.view.ViewCompat.getRootWindowInsets(this)?.getInsets(androidx.core.view.WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
         val side = 20f * density
-        val f = RectF(side, 104f * density, width - side, height - nav - Slides.BAR_ROOM * density)
+        val f = RectF(bar.left + side, topRoom(), width - bar.right - side, height - maxOf(nav.toFloat(), bar.bottom) - Slides.BAR_ROOM * density)
         return if (f.width() > 1f && f.height() > 1f) f else RectF(0f, 0f, width.toFloat(), height.toFloat())
     }
 
@@ -850,8 +850,8 @@ class NotebookView(context: Context) : View(context) {
         anim?.cancel()
         val margin = 16f * density
         val roomH = (height - top - margin).coerceAtLeast(1f)
-        scale = min((width - 2 * margin) / p.rect.width(), roomH / p.rect.height()).coerceIn(minScale(), maxScale())
-        tx = width / 2f - p.rect.centerX() * scale
+        scale = min((width - bar.left - bar.right - 2 * margin) / p.rect.width(), roomH / p.rect.height()).coerceIn(minScale(), maxScale())
+        tx = midX - p.rect.centerX() * scale
         if (lock != Lock.NONE) lockCenterX = p.rect.centerX()
         ty = top + (roomH - p.rect.height() * scale).coerceAtLeast(0f) / 2f - p.rect.top * scale
         clampTransform()
@@ -862,8 +862,8 @@ class NotebookView(context: Context) : View(context) {
     fun scrollTo(sheetId: String) {
         val p = model?.placed?.firstOrNull { it.sheetId == sheetId } ?: return
         scroller.forceFinished(true)
-        if (p.side != 0) tx = width / 2f - p.rect.centerX() * scale
-        else tx = width / 2f
+        if (p.side != 0) tx = midX - p.rect.centerX() * scale
+        else tx = midX
         if (lock != Lock.NONE) lockCenterX = if (p.side != 0) p.rect.centerX() else 0f
         ty = 24f * density - p.rect.top * scale
         clampTransform()
@@ -878,7 +878,7 @@ class NotebookView(context: Context) : View(context) {
     fun showSpot(sheetId: String, r: RectF) {
         val p = model?.placed?.firstOrNull { it.sheetId == sheetId } ?: return
         val cx = p.rect.left + r.centerX(); val cy = p.rect.top + r.centerY()
-        var tx1 = width / 2f - cx * scale
+        var tx1 = midX - cx * scale
         if (lock != Lock.NONE) { lockCenterX = p.rect.centerX(); tx1 = pageTx(tx1, scale) }
         moveTo(scale, tx1, height * 0.38f - cy * scale, animate = true)
         flash = Triple(sheetId, RectF(r), SystemClock.uptimeMillis())
@@ -901,12 +901,56 @@ class NotebookView(context: Context) : View(context) {
         postInvalidateOnAnimation()
     }
 
+    /**
+     * What the bar takes of this view (px): how far it reaches in from the left, the top, the
+     * right and the foot (0: not there, or it only lies over the pages). Pages are fitted and
+     * centred in what is left.
+     */
+    private val bar = RectF(lastBar)
+
+    /** The middle of what the bar leaves. */
+    private val midX get() = bar.left + (width - bar.left - bar.right) / 2f
+
+    /** The camera as a page was placed last, when, and how to do it again. */
+    private class Home(val scale: Float, val tx: Float, val ty: Float, val at: Long, val again: () -> Unit)
+    private var home: Home? = null
+    private fun homed(again: () -> Unit) { home = Home(scale, tx, ty, SystemClock.uptimeMillis(), again) }
+
+    /** The bar stands elsewhere (or is known now): a page just placed is placed anew, else what is in the middle stays in the middle. */
+    fun barRoom(left: Float, top: Float, right: Float, foot: Float) {
+        if (bar.left == left && bar.top == top && bar.right == right && bar.bottom == foot) return
+        val was = midX
+        bar.set(left, top, right, foot)
+        lastBar.set(bar)
+        if (width == 0 || board != null || slide != null) return
+        val h = home?.takeIf { it.scale == scale && it.tx == tx && it.ty == ty }
+        if (h != null && (midX != was || SystemClock.uptimeMillis() - h.at < 2000)) h.again()
+        else if (midX != was) { tx += midX - was; clampTransform(); changed() }
+    }
+
+    /** Where a page starts, under the bar (or near the top, where that is elsewhere). */
+    private fun topRoom(): Float = when {
+        bar.top > 0f -> maxOf(104f * density, bar.top + 10f * density)
+        bar.left > 0f || bar.right > 0f || bar.bottom > 0f -> 56f * density
+        else -> 104f * density
+    }
+
+    /** The page's width fills the view, at most what a bar at the side leaves. */
+    private fun fitScale(w: Int): Float {
+        val s = w / (NotebookModel.A4_W + 2 * MARGIN_PT)
+        return if (bar.left + bar.right > 0f) min(s, ((w - bar.left - bar.right - 16f * density) / NotebookModel.A4_W).coerceAtLeast(s * 0.5f)) else s
+    }
+
     fun fitWidth() {
         if (width == 0) return
-        scale = width / (NotebookModel.A4_W + 2 * MARGIN_PT)
-        tx = width / 2f
+        scale = fitScale(width)
+        tx = midX
         ty = 16f * density
+        // (Two rows of a bar reach further down than one.)
+        val first = model?.placed?.firstOrNull { it.side == 0 }
+        if (first != null && bar.top > 0f) ty = maxOf(ty, bar.top + 10f * density - first.rect.top * scale)
         fitted = true
+        homed { fitWidth() }
         changed()
     }
 
@@ -929,7 +973,7 @@ class NotebookView(context: Context) : View(context) {
 
     private fun snapLockedX() {
         if (lock == Lock.NONE || board != null) return
-        animateTo(scale, if (zoomLocked) width / 2f - lockCenterX * scale else pageTx(tx, scale), ty)
+        animateTo(scale, if (zoomLocked) midX - lockCenterX * scale else pageTx(tx, scale), ty)
     }
 
     /** The sheet the lock holds on to. */
@@ -943,8 +987,8 @@ class NotebookView(context: Context) : View(context) {
     private fun pageTx(x: Float, s: Float): Float {
         val r = lockSheet()?.rect ?: return x
         val margin = 12f * density
-        return if (r.width() * s + 2 * margin <= width) width / 2f - r.centerX() * s
-        else x.coerceIn(width - margin - r.right * s, margin - r.left * s)
+        return if (r.width() * s + 2 * margin <= width - bar.left - bar.right) midX - r.centerX() * s
+        else x.coerceIn(width - bar.right - margin - r.right * s, bar.left + margin - r.left * s)
     }
 
     /**
@@ -961,9 +1005,10 @@ class NotebookView(context: Context) : View(context) {
                 val ref = width / (NotebookModel.A4_W + 2 * MARGIN_PT)
                 val s1 = (ref * (d.toIntOrNull() ?: 100) / 100f).coerceIn(minScale(), maxScale())
                 if (lock != Lock.NONE) lockCenterX = p.rect.centerX()
-                moveTo(s1, width / 2f - p.rect.centerX() * s1, 104f * density - p.rect.top * s1, animate)
+                moveTo(s1, midX - p.rect.centerX() * s1, topRoom() - p.rect.top * s1, animate)
             }
         }
+        if (!animate) homed { showPage(sheetId, animate = false) }
     }
 
     private fun moveTo(s1: Float, tx1: Float, ty1: Float, animate: Boolean) {
@@ -974,14 +1019,14 @@ class NotebookView(context: Context) : View(context) {
     }
 
     fun fitSheet(p: Placed, whole: Boolean? = null, animate: Boolean = true) {
-        val top = 104f * density; val bottom = 20f * density; val side = 20f * density
-        val availW = width - 2 * side; val availH = height - top - bottom
+        val top = topRoom(); val bottom = 20f * density + bar.bottom; val side = 20f * density
+        val availW = width - bar.left - bar.right - 2 * side; val availH = height - top - bottom
         if (availW <= 0 || availH <= 0) return
         val sPage = min(availW / p.rect.width(), availH / p.rect.height())
         val sWidth = availW / p.rect.width()
         val wholePage = whole ?: (abs(scale - sPage) / sPage > 0.04f)
         val s1 = if (wholePage) sPage else sWidth
-        val tx1 = width / 2f - p.rect.centerX() * s1
+        val tx1 = midX - p.rect.centerX() * s1
         if (lock != Lock.NONE) lockCenterX = p.rect.centerX()
         val ty1 = if (wholePage) top + (availH - p.rect.height() * s1) / 2 - p.rect.top * s1 else top - p.rect.top * s1
         moveTo(s1, tx1, ty1, animate)
@@ -1074,7 +1119,7 @@ class NotebookView(context: Context) : View(context) {
         val wx = (cx - tx) / scale; val wy = (cy - ty) / scale
         val tx1 = when {
             board != null -> cx - wx * s1
-            zoomLocked -> width / 2f - lockCenterX * s1
+            zoomLocked -> midX - lockCenterX * s1
             pageLocked -> pageTx(cx - wx * s1, s1)
             else -> cx - wx * s1
         }
@@ -1324,7 +1369,8 @@ class NotebookView(context: Context) : View(context) {
     fun cameraState(): String? {
         if (board != null || width == 0) return null
         val p = focusedSheet() ?: return null
-        return "${p.sheetId}|$scale|${toWorldX(0f) - p.rect.left}|${toWorldY(0f) - p.rect.top}|$width"
+        // (From where the left edge would be without a bar at a side.)
+        return "${p.sheetId}|$scale|${toWorldX(midX - width / 2f) - p.rect.left}|${toWorldY(0f) - p.rect.top}|$width"
     }
 
     /** Back to a [cameraState]; false when that page is gone (then the caller opens as usual). */
@@ -1340,7 +1386,7 @@ class NotebookView(context: Context) : View(context) {
         if (w0 > 0f && w0 != width.toFloat()) s1 *= width / w0 // turned since: same part of the page across
         s1 = s1.coerceIn(minScale(), maxScale())
         if (lock != Lock.NONE) lockCenterX = p.rect.centerX()
-        moveTo(s1, -(p.rect.left + x) * s1, -(p.rect.top + y) * s1, animate = false)
+        moveTo(s1, midX - width / 2f - (p.rect.left + x) * s1, -(p.rect.top + y) * s1, animate = false)
         return true
     }
 
@@ -2624,16 +2670,17 @@ class NotebookView(context: Context) : View(context) {
             // zoom, shrinking only to fit. What was in the middle stays there, what was near the
             // top stays near the top.
             val anchor = 80f * density
-            val wx = (oldw / 2f - tx) / scale
+            val taken = bar.left + bar.right
+            val wx = (bar.left + (oldw - taken) / 2f - tx) / scale
             val wy = (anchor - ty) / scale
             val column = NotebookModel.A4_W + 2 * MARGIN_PT
-            val fittedWidth = oldw / column
-            if (board == null && abs(scale - fittedWidth) <= fittedWidth * 0.02f) scale = w / column
-            else if (board == null && scale <= fittedWidth * 1.02f) scale = minOf(scale, w / column)
+            val fittedWidth = fitScale(oldw)
+            if (board == null && abs(scale - fittedWidth) <= fittedWidth * 0.02f) scale = fitScale(w)
+            else if (board == null && scale <= fittedWidth * 1.02f) scale = minOf(scale, fitScale(w))
             scale = scale.coerceIn(minScale(), maxScale())
             // On the main column and it fits: centred (the old middle could leave the page cut
             // off at the pane's edge); a side page or a zoomed-in page keeps its middle.
-            tx = if (board == null && abs(wx) <= column / 2f && column * scale <= w + 0.5f) w / 2f else w / 2f - wx * scale
+            tx = if (board == null && abs(wx) <= column / 2f && column * scale <= w + 0.5f) midX else midX - wx * scale
             ty = anchor - wy * scale
             clampTransform()
         }
@@ -4646,7 +4693,7 @@ class NotebookView(context: Context) : View(context) {
                         ty += f.y - lastPanY
                         freeDx += f.x - lastPanX
                         val free = panBaseTx + freeDx
-                        val base = if (zoomLocked) width / 2f - lockCenterX * scale else pageTx(free, scale)
+                        val base = if (zoomLocked) midX - lockCenterX * scale else pageTx(free, scale)
                         stretch = free - base
                         tx = base + stretch * 0.35f
                     } else {
@@ -5061,8 +5108,8 @@ class NotebookView(context: Context) : View(context) {
         // edges, Settings.lockMomentum) and snaps otherwise.
         val r0 = lockSheet()?.rect
         val margin0 = 12f * density
-        val glide = switched == 0 && !zoomLocked && Settings.lockMomentum && r0 != null && r0.width() * scale + 2 * margin0 > width &&
-            tx in (width - margin0 - r0.right * scale)..(margin0 - r0.left * scale)
+        val glide = switched == 0 && !zoomLocked && Settings.lockMomentum && r0 != null && r0.width() * scale + 2 * margin0 > width - bar.left - bar.right &&
+            tx in (width - bar.right - margin0 - r0.right * scale)..(bar.left + margin0 - r0.left * scale)
         velocity?.let { v ->
             v.computeCurrentVelocity(1000, maxFling)
             val vy = v.getYVelocity(id)
@@ -5070,13 +5117,13 @@ class NotebookView(context: Context) : View(context) {
             if (abs(vy) > 400f || abs(vx) > 400f) {
                 lastFlingX = 0; lastFlingY = 0
                 if (glide && r0 != null) {
-                    val lo = (width - margin0 - r0.right * scale - tx).toInt(); val hi = (margin0 - r0.left * scale - tx).toInt()
+                    val lo = (width - bar.right - margin0 - r0.right * scale - tx).toInt(); val hi = (bar.left + margin0 - r0.left * scale - tx).toInt()
                     scroller.fling(0, 0, vx.toInt(), vy.toInt(), lo, hi, Int.MIN_VALUE, Int.MAX_VALUE)
                 } else scroller.fling(0, 0, 0, vy.toInt(), 0, 0, Int.MIN_VALUE, Int.MAX_VALUE)
             }
         }
         if (glide) { postInvalidateOnAnimation(); return }
-        animateTx(if (zoomLocked) width / 2f - lockCenterX * scale else {
+        animateTx(if (zoomLocked) midX - lockCenterX * scale else {
             // Page lock: arriving from the right shows the new page's right edge, and vice versa.
             val r = lockSheet()?.rect
             when {
@@ -6446,6 +6493,8 @@ class NotebookView(context: Context) : View(context) {
     }
 
     companion object {
+        /** The bar as the last view knew it: the next one opens right at once. */
+        private val lastBar = RectF()
         /** [AxisDrag.axis] where a page graph's axes cross: the picture moves with the pen. */
         private const val CROSS = 3
         const val PALM_MM = 30f

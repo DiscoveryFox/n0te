@@ -30,7 +30,7 @@ use crate::toolbar::{self, Group};
 pub const VERSION: u32 = 1;
 /// The settings key the bars are kept under (JSON).
 pub const KEY: &str = "bars";
-/// "Auf allen Geräten gleich" ("all") or only on this device ("device"): one key, so the devices
+/// "Überall gleich" ("all") or only on this device ("device"): one key, so the devices
 /// agreeing on settings can carry it later.
 pub const SCOPE_KEY: &str = "bars_scope";
 /// At most this many bars, buttons in a Fach, steps in an Ablauf.

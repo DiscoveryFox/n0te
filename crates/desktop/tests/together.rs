@@ -368,6 +368,27 @@ fn what_was_copied_there_is_pasted_here() {
 }
 
 #[test]
+fn a_bar_at_the_bottom_covers_neither_the_chip_nor_a_toast() {
+    let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut h, id) = start("unten");
+    h.app.settings.bars.bars.iter_mut().for_each(|b| b.place = n0te_core::bars::Place::Bottom);
+    open(&mut h, &id);
+    h.message(Message::Together(T::Pair("tab".into(), Role::Screen)));
+    h.app.status = Some("Gemerkt".into());
+    for _ in 0..3 {
+        h.events(&[]);
+        h.frame();
+    }
+    let bar = h.app.bar.rect.get();
+    assert!(bar.width > 0.0 && bar.y > 700.0, "at the bottom: {bar:?}");
+    for label in ["Tablet ist dein Stift", "Gemerkt"] {
+        let chip = h.find(label).expect(label);
+        assert!(chip.y + chip.height < bar.y, "{label}: {chip:?} above {bar:?}");
+    }
+    shot(&mut h, "tablet-als-stift-leiste-unten");
+}
+
+#[test]
 fn the_tablet_as_the_laptops_pen_and_apart_again() {
     let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let (mut h, id) = start("stift");
@@ -379,6 +400,7 @@ fn the_tablet_as_the_laptops_pen_and_apart_again() {
     h.frame();
     assert_eq!(heard("together")[1..], ["tab".to_string(), id.clone(), Role::Screen.mode().to_string(), "1".into()]);
     assert_shows(&mut h, &["Tablet ist dein Stift", "Trennen"]);
+    assert!(h.app.status.is_none(), "said once, by the chip");
     assert!(!outline(&h), "the page has the room");
     settle(&mut h);
     // The page is as wide as the screen.

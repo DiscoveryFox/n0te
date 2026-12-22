@@ -131,6 +131,8 @@ fun SettingRow(
     lead: (@Composable () -> Unit)? = null,
     title: AnnotatedString? = null,
     sub: String? = null,
+    /** The control stands under the name: a wide one in a window as narrow as a phone. */
+    under: Boolean = false,
     onPick: (() -> Unit)? = null,
     control: (@Composable () -> Unit)? = null,
 ) {
@@ -146,9 +148,10 @@ fun SettingRow(
         lead?.invoke()
         Column(Modifier.weight(1f)) {
             Text(title ?: AnnotatedString(name), color = Ui.Chalk, fontSize = (15.5f * Ui.look.fontScale).sp, lineHeight = 21.sp, fontFamily = Voice.titleFont, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (sub != null) Text(sub, color = Ui.Muted, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (sub != null) Text(sub, color = Ui.Muted, fontSize = 13.sp, lineHeight = 18.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (under && control != null) Box(Modifier.padding(top = 9.dp, bottom = 4.dp)) { control() }
         }
-        control?.invoke()
+        if (!under) control?.invoke()
     }
 }
 

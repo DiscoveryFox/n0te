@@ -59,7 +59,8 @@ fn over(base: Option<Color>, status: button::Status) -> Option<Background> {
     };
     match (base, tint) {
         (Some(b), Some(t)) => Some(Background::Color(mix(b, t))),
-        (None, Some(t)) => Some(Background::Color(t)),
+        // (Solid: see [`theme::tint`].)
+        (None, Some(t)) => Some(Background::Color(theme::tint(t.a))),
         (Some(b), None) => Some(Background::Color(b)),
         (None, None) => None,
     }
@@ -218,12 +219,20 @@ pub fn swatch<'a, M: Clone + 'a>(color: Color, on: bool) -> button::Button<'a, M
     swatch_k(color, on, 1.0)
 }
 
+/// Whether `c` is about as light as the bar it lies on.
+pub fn lost(c: Color) -> bool {
+    let light = |c: Color| 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+    (light(c) - light(p().surface)).abs() < 0.16
+}
+
 /// [`swatch`] `k` times as big (a smaller bar).
 pub fn swatch_k<'a, M: Clone + 'a>(color: Color, on: bool, k: f32) -> button::Button<'a, M> {
     let (d, w) = (if on { 24.0 } else { 18.0 } * k, 30.0 * k);
+    // An ink that would vanish on the bar (black on a dark one, white on a light one) gets an edge.
+    let edge = (!on && lost(color)).then(|| theme::alpha(p().text, 0.35));
     let dot = container(Space::new()).width(d).height(d).style(move |_| container::Style {
         background: Some(color.into()),
-        border: border(if on { p().text } else { Color::TRANSPARENT }, 2.0, d / 2.0),
+        border: border(if on { p().text } else { edge.unwrap_or(Color::TRANSPARENT) }, if edge.is_some() { 1.0 } else { 2.0 }, d / 2.0),
         ..Default::default()
     });
     button(container(dot).center(w)).padding(0).width(w).height(w).style(move |_, status| button::Style { background: over(None, status), border: border(Color::TRANSPARENT, 0.0, w / 2.0), ..Default::default() })
@@ -400,9 +409,10 @@ pub fn section<'a, M: 'a>(label: &str) -> Element<'a, M> {
     container(theme::caption(label)).padding(Padding { top: 8.0, right: 16.0, bottom: 2.0, left: 16.0 }).into()
 }
 
-/// A menu row's look: the whole width lights up under the pointer (the ripple).
+/// A menu row's look: the whole width lights up under the pointer (the ripple), its corners a
+/// little round.
 pub fn item_style(danger: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
-    move |_, status| button::Style { background: over(None, status), text_color: if danger { p().accent } else { p().text }, border: Border::default(), ..Default::default() }
+    move |_, status| button::Style { background: over(None, status), text_color: if danger { p().accent } else { p().text }, border: border(Color::TRANSPARENT, 0.0, s().card.min(10.0)), ..Default::default() }
 }
 
 /// A menu entry: the icon and a short name on one line, a state at the end if it has one.

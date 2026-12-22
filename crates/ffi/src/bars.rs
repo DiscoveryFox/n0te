@@ -677,6 +677,9 @@ pub struct FfiBarGeo {
     pub grips: Vec<FfiArea>,
     pub gap: Option<FfiArea>,
     pub drawer: FfiArea,
+    /// Where the drawer goes while its search is typed in, when the keyboard leaves too little
+    /// beside the bar (which isn't drawn then).
+    pub searching: Option<FfiArea>,
     /// Where the settings of the button asked for hang.
     pub popover: Option<FfiArea>,
 }
@@ -732,6 +735,7 @@ pub fn bars_geo(json: String, bar: String, view: FfiBarView, skip: Option<String
         grips: g.grips.iter().map(|a| (*a).into()).collect(),
         gap: g.gap.map(Into::into),
         drawer: g.drawer.into(),
+        searching: g.searching(&v).map(Into::into),
         popover: open.and_then(|o| g.popover(d, &v, &o)).map(Into::into),
     })
 }

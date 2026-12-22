@@ -103,6 +103,9 @@ pub fn boxed<'a, M: 'a>(content: impl Into<Element<'a, M>>) -> Element<'a, M> {
     container(content).padding([12.0, PAD]).width(Length::Fill).into()
 }
 
+/// How far a row's tint stays inside its card.
+const ROW_IN: f32 = 3.0;
+
 /// A row's look: the picked one tinted, a tint under the pointer.
 fn row_style(picked: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
     move |_, status| {
@@ -116,7 +119,7 @@ fn row_style(picked: bool) -> impl Fn(&Theme, button::Status) -> button::Style {
                 _ => None,
             }
         };
-        button::Style { background: bg.map(Background::Color), text_color: p().text, ..Default::default() }
+        button::Style { background: bg.map(Background::Color), text_color: p().text, border: Border { radius: (card_radius() - ROW_IN).max(0.0).into(), ..Border::default() }, ..Default::default() }
     }
 }
 
@@ -146,8 +149,8 @@ pub fn item<'a, M: Clone + 'a>(lead: Option<Element<'a, M>>, name: &str, sub: Op
         r = r.push(l);
     }
     r = r.push(container(names).width(Length::Fill)).push(control);
-    let body = container(r).padding([0.0, PAD]).height(Length::Shrink).center_y(ROW_H).width(Length::Fill);
-    button(body).padding(0).width(Length::Fill).on_press_maybe(select).style(row_style(picked)).into()
+    let body = container(r).padding([0.0, PAD - ROW_IN]).height(Length::Shrink).center_y(ROW_H - 2.0 * ROW_IN).width(Length::Fill);
+    container(button(body).padding(0).width(Length::Fill).on_press_maybe(select).style(row_style(picked))).padding(ROW_IN).into()
 }
 
 /// A number in a small round badge before a row's name (the pen's buttons: 1, 2, 3); the
@@ -221,7 +224,7 @@ pub fn segments_w<'a, M: Clone + 'a>(items: Vec<(String, bool, Option<M>)>, widt
                     let bg = if on {
                         Some(if enabled { p().text } else { alpha(p().text, 0.45) })
                     } else if matches!(status, button::Status::Hovered) {
-                        Some(alpha(p().text, 0.07))
+                        Some(crate::theme::tint(0.07))
                     } else {
                         None
                     };

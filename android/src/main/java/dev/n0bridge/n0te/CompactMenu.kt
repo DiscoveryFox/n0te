@@ -42,10 +42,10 @@ object CompactMenu {
     const val MAX_SHARE = 0.55f
 }
 
-/** A small menu's panel: [CompactMenu.WIDTH] wide, scrolling past [CompactMenu.MAX_SHARE] of the screen. */
+/** A small menu's panel: [CompactMenu.WIDTH] wide, scrolling past [share] of the screen. */
 @Composable
-fun MenuPanel(width: Dp = CompactMenu.WIDTH, content: @Composable ColumnScope.() -> Unit) {
-    val maxH = (LocalConfiguration.current.screenHeightDp * CompactMenu.MAX_SHARE).dp
+fun MenuPanel(width: Dp = CompactMenu.WIDTH, share: Float = CompactMenu.MAX_SHARE, content: @Composable ColumnScope.() -> Unit) {
+    val maxH = (LocalConfiguration.current.screenHeightDp * share).dp
     N0teType {
         Column(Move.appear().width(width).heightIn(max = maxH).panel().verticalScroll(rememberScrollState()).padding(vertical = 6.dp), content = content)
     }

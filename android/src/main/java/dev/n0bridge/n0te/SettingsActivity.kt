@@ -221,7 +221,7 @@ class SettingsActivity : ComponentActivity() {
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp),
         ) {
             GlyphIcon(glyph(icon), if (on) Ui.Red else Ui.Chalk.copy(alpha = 0.8f), 20.dp)
-            Text(Voice.cased(name).takeIf { Voice.mono } ?: name, color = if (on) Ui.Chalk else Ui.Chalk.copy(alpha = 0.8f), fontSize = 15.sp, fontFamily = Voice.titleFont,
+            Text(name, color = if (on) Ui.Chalk else Ui.Chalk.copy(alpha = 0.8f), fontSize = 15.sp, fontFamily = Voice.titleFont,
                 fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
@@ -265,7 +265,7 @@ class SettingsActivity : ComponentActivity() {
                 if (back || topic.isNotEmpty()) Box(Modifier.size(40.dp).clip(CircleShape).clickable {
                     if (topic.isNotEmpty()) { topic = ""; lastTopic = "" } else { opened = false; lastOpened = false }
                 }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.BACK, Ui.Chalk, 21.dp) }
-                Heading(title, 28.sp, Modifier.weight(1f).padding(start = 4.dp), oneLine = true)
+                Heading(title, if (slim && title.length > 12) 21.sp else 28.sp, Modifier.weight(1f).padding(start = 4.dp), oneLine = true)
                 when {
                     area == "start" && !searching -> Row(Modifier.clip(RoundedCornerShape(10.dp)).clickable { goTo("person_name") }.padding(6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(Settings.personName.ifEmpty { "Name geben" }, color = Ui.Muted, fontSize = 14.sp)
@@ -357,7 +357,7 @@ class SettingsActivity : ComponentActivity() {
                         if (key.startsWith("pencil_")) { SettingsModel.apply(this@SettingsActivity, key, SettingsModel.num(v)); tick++ }
                     }
                 }
-                if (key == "jump_zoom" && !found) Box(Modifier.fillMaxWidth().padding(horizontal = Rows.SIDE, vertical = 4.dp), contentAlignment = Alignment.Center) {
+                if (key == "jump_zoom" && !found) Box(Modifier.fillMaxWidth().padding(start = Rows.SIDE, end = Rows.SIDE, top = 4.dp, bottom = 14.dp), contentAlignment = Alignment.Center) {
                     val conf = androidx.compose.ui.platform.LocalConfiguration.current
                     val aspect = (conf.screenWidthDp.toFloat() / conf.screenHeightDp.coerceAtLeast(1)).coerceIn(0.4f, 2.5f)
                     JumpZoomSample(v, Modifier.height(140.dp).width((140 * aspect).dp))
@@ -858,7 +858,7 @@ class SettingsActivity : ComponentActivity() {
         Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
             SettingCard("Was überall gleich ist", rows = remember { uniffi.n0te_ffi.togetherTopics(false) }.map { t ->
                 @Composable {
-                    SettingRow(t.name, sub = t.note.ifEmpty { null }, lead = { GlyphIcon(glyph(t.icon), Ui.Muted, 20.dp) }) {
+                    SettingRow(t.name, sub = t.note.ifEmpty { null }, lead = { GlyphIcon(glyph(t.icon), Ui.Muted, 20.dp) }, under = slim) {
                         RowSegments(listOf("Überall gleich", "Je Gerät"), if (Together.topicSame(t.id)) 0 else 1, width = 232.dp) { i -> Together.setTopic(t.id, i == 0) }
                     }
                 }
