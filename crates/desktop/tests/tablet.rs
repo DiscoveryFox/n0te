@@ -2348,7 +2348,7 @@ fn the_hold_menu_is_a_card_a_bar_or_a_ring() {
     h.message(Message::Hold(H::Sorting(true)));
     h.frame();
     // (The piece is the section's last card: scrolled to.)
-    h.scroll(Point::new(700.0, 500.0), 0.0, -1250.0);
+    h.scroll(Point::new(700.0, 500.0), 0.0, -990.0);
     h.frame();
     h.screenshot(shots().join("hold-settings.png"));
     for name in ["style-card", "style-bar", "style-ring", "sort", "pen", "off-select", "on-pdf"] {
