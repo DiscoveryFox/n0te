@@ -1210,6 +1210,14 @@ impl NoteLibrary {
         Ok(())
     }
 
+    /// Writes only the pages `sheets` of a notebook to `path`, as a notebook of its own called
+    /// `title` (a `.n0te` bundle). What was deleted from them doesn't travel.
+    pub fn export_pages(&self, id: String, sheets: Vec<String>, title: String, path: String) -> R<()> {
+        let bytes = self.inner.export_pages(&id, &sheets, &title)?;
+        std::fs::write(&path, bytes).map_err(|e| N0teError::Failed { msg: e.to_string() })?;
+        Ok(())
+    }
+
     /// Imports a `.n0te` bundle (merging into the copy here, if any); returns the notebook id.
     pub fn import_bundle(&self, path: String) -> R<String> {
         let bytes = std::fs::read(&path).map_err(|e| N0teError::Failed { msg: e.to_string() })?;
