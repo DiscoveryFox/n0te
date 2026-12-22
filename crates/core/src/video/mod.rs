@@ -641,12 +641,20 @@ impl Notebook {
     }
 
     fn new_video(&self, url: &str, title: &str, duration: f64, file: Option<&VideoFile>) -> Result<String> {
+        // After every video there is: two added within one tick of the clock (several files at
+        // once; Windows) would otherwise be listed in the order of their random ids.
+        let mut added = now_ms();
+        self.videos_map().for_each(|_, v| {
+            if let ValueOrContainer::Container(Container::Map(m)) = v {
+                added = added.max(get_f64(&m, "added") as i64 + 1);
+            }
+        });
         let id = ids::new_id(self.doc().peer_id());
         let m = self.videos_map().insert_container(&id, LoroMap::new())?;
         m.insert("url", url)?;
         m.insert("title", clean(title, MAX_TITLE))?;
         m.insert("dur", if duration.is_finite() { duration.clamp(0.0, MAX_TIME) } else { 0.0 })?;
-        m.insert("added", now_ms() as f64)?;
+        m.insert("added", added as f64)?;
         if let Some(f) = file {
             write_file(&m, Some(f))?;
         }
