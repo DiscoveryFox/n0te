@@ -126,7 +126,9 @@ fn a_local_page_shows_and_takes_clicks_typing_scrolling_and_links() {
     v.back();
     assert!(v.wait_until(WAIT, |s| s.url == url && s.can_forward), "back: {:?}", v.state());
     // A link that wants a new window: a new tab for the pane (this page stays).
-    assert!(v.wait_until(WAIT, |s| s.title.starts_with("v=")), "{:?}", v.state().title);
+    // (And shows again: a click into a page not painted yet is dropped.)
+    let blue = v.wait_until(WAIT, |s| s.title.starts_with("v=") && s.frame.as_ref().and_then(|f| f.pixel(10, 10)).is_some_and(|p| p[2] > 150 && p[0] < 100));
+    assert!(blue, "{:?}", v.state());
     click(&v, 100.0, 365.0);
     assert!(v.wait_until(WAIT, |s| s.new_tabs.iter().any(|u| u.ends_with("/two"))), "a new tab asked for: {:?}", v.state().new_tabs);
     assert_eq!(v.take_new_tabs().len(), 1);
@@ -471,7 +473,8 @@ fn while_shared_a_guests_mail_link_and_download_ask_the_owner_first() {
     let mut h = notebook("pane-ask");
     h.message(Message::OpenLink(LinkHit::Uri(url.clone())));
     h.events(&[]);
-    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=;y=0"));
+    // (Clicked once the page shows: Chromium drops input to a page that hasn't painted yet.)
+    assert!(page_of(&h).wait_until(WAIT, |s| s.title == "v=;y=0" && s.frame.as_ref().is_some_and(|f| !f.is_blank())), "painted: {:?}", page_of(&h).state());
     let nb = split_of(&h).panes[0].id.clone();
     h.app.guests = vec![Guest { invite: "inv".into(), notebook: nb.clone(), name: "Gast".into(), device: "writer".into(), write: true }];
     h.app.settings.web_share_ok = true;
@@ -488,7 +491,7 @@ fn while_shared_a_guests_mail_link_and_download_ask_the_owner_first() {
 
     // The guest clicks the mail link: not opened, the owner is asked.
     guest_click(&mut h, 265.0);
-    assert!(page_of(&h).wait_until(WAIT, |s| !s.outside.is_empty()), "the page asked");
+    assert!(page_of(&h).wait_until(WAIT, |s| !s.outside.is_empty()), "the page asked: {:?}", page_of(&h).state());
     h.message(Message::Web(Msg::Changed));
     assert_eq!(asks(&h), vec![("mailto:x@example.org".to_string(), false)]);
     assert!(!opened(&h), "nothing opened by itself: {:?}", h.app.status);
@@ -537,7 +540,8 @@ fn a_flood_of_injected_input_stays_bounded_and_the_page_still_answers() {
     };
     let url = serve();
     let v = WebView::open(&url, &Options { data_dir: None, width: 640, height: 480, scale: 1.0, private: false, media: false }).expect("the engine opens a page");
-    assert!(v.wait_until(WAIT, |s| s.title == "v=;y=0"));
+    // (Clicked once the page shows: Chromium drops input to a page that hasn't painted yet.)
+    assert!(v.wait_until(WAIT, |s| s.title == "v=;y=0" && s.frame.as_ref().is_some_and(|f| !f.is_blank())), "{:?}", v.state());
     click(&v, 150.0, 120.0);
     std::thread::sleep(Duration::from_millis(300));
     // Far more than the engine takes at once, as fast as it goes (a guest's flood).
