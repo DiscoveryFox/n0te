@@ -422,7 +422,7 @@ pub fn menu<'a>(app: &'a App, o: &'a Open, at: Point) -> Element<'a, Message> {
             Style::Bar => shown.len().min(hold::BAR_TILES),
             Style::Ring => hold::ring(&tiles, &s).iter().filter(|t| t.is_some()).count(),
         };
-        return more_menu(shown.iter().skip(n).copied().chain(hold::more(&tiles, &s)).collect(), page, true);
+        return more_menu(shown.iter().skip(n).copied().chain(hold::more(&tiles, &s)).collect(), page, true, note_here(app, o, at));
     }
     match style {
         Style::Card => card(app, &shown, s.paste && !s.read_only, page, marked, !hold::more(&tiles, &s).is_empty()),
@@ -431,8 +431,14 @@ pub fn menu<'a>(app: &'a App, o: &'a Open, at: Point) -> Element<'a, Message> {
     }
 }
 
+/// A note for friends at this spot (friends/), with somebody to stick it for.
+fn note_here(app: &App, o: &Open, at: Point) -> Option<Message> {
+    let (page, pt) = page_at(o, at).filter(|_| app.friends.any())?;
+    Some(Message::Friends(crate::friends::Msg::Give(crate::friends::give::Msg::NoteHere(None, Some((page.sheet_id.clone(), [pt.x, pt.y]))))))
+}
+
 /// "Mehr": the tiles the menu had no room for or that aren't picked, the page's menu, the settings.
-fn more_menu<'a>(rest: Vec<Tile>, page: Option<String>, settings: bool) -> Element<'a, Message> {
+fn more_menu<'a>(rest: Vec<Tile>, page: Option<String>, settings: bool, note: Option<Message>) -> Element<'a, Message> {
     let mut items: Vec<Element<'a, Message>> = vec![ui::back_item(tr("Mehr"), hm(Msg::More(false)))];
     let mut seen = Vec::new();
     for t in rest {
@@ -440,6 +446,9 @@ fn more_menu<'a>(rest: Vec<Tile>, page: Option<String>, settings: bool) -> Eleme
             seen.push(t);
             items.push(named(ui::item(glyph(t), label(t, false), None, hm(Msg::Tile(t))), &format!("more-{}", t.key())));
         }
+    }
+    if let Some(m) = note {
+        items.push(named(ui::item(Glyph::Note, tr("Zettel kleben"), None, m), "more-note"));
     }
     if let Some(pg) = page {
         items.push(ui::divider());
@@ -794,7 +803,7 @@ pub fn try_layer(app: &App) -> Option<Element<'_, Message>> {
     let shown = hold::shown(&tiles, &s);
     let page = Some(trf("Seite {}", &[&2]));
     let el: Element<'_, Message> = if app.hold.more {
-        more_menu(hold::more(&tiles, &s), page, false)
+        more_menu(hold::more(&tiles, &s), page, false, None)
     } else {
         match style {
             Style::Card => card(app, &shown, false, page, false, !hold::more(&tiles, &s).is_empty()),

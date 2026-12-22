@@ -20,11 +20,15 @@ use crate::state::{self, Banned, DeviceRecord, InviteRecord, JoinedRecord, Pendi
 use crate::{Error, Event, Result};
 
 /// Sharing a browser page with guests (engine/web.rs).
+mod line;
 mod web;
 // pkg2 T: the browser's lists between own devices.
 mod browser;
 // pkg G: own devices working together (their news, shared settings, knocking, renaming …).
 mod together;
+// pkg F3: friends (a thread and a runtime of their own; see there).
+mod friends;
+pub use friends::{FriendsOptions, friends_alone};
 pub use web::WebShared;
 
 pub struct EngineOptions {
@@ -48,11 +52,19 @@ pub struct EngineOptions {
     /// such a guest is in while connected.
     #[doc(hidden)]
     pub like_048: bool,
+    /// Test hook: opening connections takes so much longer.
+    #[doc(hidden)]
+    pub slow_line: Duration,
+    /// Test hook: so many tries to open connections fail.
+    #[doc(hidden)]
+    pub fail_line: u32,
+    /// pkg F3: friends (phones and tablets set `asleep`; the rest is for tests).
+    pub friends: FriendsOptions,
 }
 
 impl EngineOptions {
     pub fn new(device_name: impl Into<String>) -> Self {
-        EngineOptions { device_name: device_name.into(), local_only: false, listener: None, guest_ignores_role: false, cloud_backends: None, stall_after: None, like_048: false }
+        EngineOptions { device_name: device_name.into(), local_only: false, listener: None, guest_ignores_role: false, cloud_backends: None, stall_after: None, like_048: false, slow_line: Duration::ZERO, fail_line: 0, friends: FriendsOptions::default() }
     }
 }
 
@@ -361,7 +373,7 @@ impl Session {
 struct Inner {
     root: PathBuf,
     lib: Library,
-    ep: Endpoint,
+    ep: Arc<line::Line>,
     key: SecretKey,
     /// This device's name (own devices see it).
     name: Mutex<String>,
@@ -431,6 +443,8 @@ struct Inner {
     browser: Mutex<Option<n0te_core::websync::Snapshot>>,
     /// pkg G: own devices working together (engine/together.rs).
     together: Mutex<together::Together>,
+    /// pkg F3 (engine/friends.rs). The sync only ever drops notes there.
+    friends: friends::Part,
 }
 
 /// How long a guest sent away to come back with new rights may take to be back quietly.
@@ -550,14 +564,19 @@ fn parse_id(s: &str) -> Result<EndpointId> {
 impl Engine {
     /// Starts the engine for the library at `root` (the notes app's library directory).
     pub fn start(root: impl AsRef<Path>, opts: EngineOptions) -> Result<Engine> {
+        let mut steps = Steps::new();
         let root = root.as_ref().to_path_buf();
         let root_for_synced = root.clone();
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().thread_name("n0te-sync").build()?;
+        steps.did("runtime");
         let lib = Library::open_as(&root, "sync")?;
+        steps.did("library");
         let key = state::load_or_create_key(&root)?;
         let state = State::load(&root)?;
+        steps.did("state");
         let person = state.person();
-        let ep = rt.block_on(bind(key.clone(), opts.local_only))?;
+        let ep = Arc::new(line::Line::new(key.public()));
+        let (line, line_key) = (ep.clone(), key.clone());
         let (events_tx, events_rx) = std::sync::mpsc::channel();
         let emit: Box<dyn Fn(Event) + Send + Sync> = match opts.listener {
             Some(l) => Box::new(move |e| l(e)),
@@ -568,6 +587,7 @@ impl Engine {
                 })
             }
         };
+        let friends = friends::Part::new(&root, opts.friends, opts.local_only);
         let inner = Arc::new(Inner {
             root,
             lib,
@@ -610,12 +630,23 @@ impl Engine {
             early_summons: Mutex::new(Vec::new()),
             browser: Mutex::new(None),
             together: Mutex::new(together::Together::default()),
+            friends,
         });
+        steps.did("engine");
         // Changes made before we started count as seen; the first announce covers them.
         for id in inner.lib.notebook_ids().unwrap_or_default() {
             let s = inner.lib.change_stamp(&id);
             inner.stamps.lock().expect("stamps").insert(id, s);
         }
+        steps.did("notebooks");
+        let weak = Arc::downgrade(&inner);
+        let failed = move |e: String| {
+            n0te_platform::diag::error("sync", format!("no connections: {e}"));
+            if let Some(i) = weak.upgrade() {
+                (i.emit)(Event::SyncError { message: format!("Verbindungen gehen gerade nicht: {e}") });
+            }
+        };
+        rt.spawn(line.open(line_key, opts.local_only, opts.slow_line, opts.fail_line, failed));
         rt.spawn(accept_loop(inner.clone()));
         rt.spawn(flush_loop(inner.clone()));
         rt.spawn(watch_loop(inner.clone()));
@@ -628,6 +659,7 @@ impl Engine {
                 i.on_cloud(e);
             }
         });
+        steps.did("tasks");
         let started = match opts.cloud_backends {
             Some(f) => n0te_cloud::Cloud::start_with(&inner.root, &device, &inner.device_name(), on_event, f),
             None => n0te_cloud::Cloud::start(&inner.root, &device, &inner.device_name(), on_event),
@@ -638,6 +670,9 @@ impl Engine {
             }
             Err(e) => (inner.emit)(Event::SyncError { message: format!("Cloud: {e}") }),
         }
+        steps.did("cloud");
+        inner.friends.begin(&inner);
+        steps.did("friends");
         let devices: Vec<EndpointId> = inner.state.lock().expect("state").devices.iter().filter_map(|d| parse_id(&d.id).ok()).collect();
         for id in devices {
             spawn_dial(&rt, &inner, id, None);
@@ -659,6 +694,8 @@ impl Engine {
         for invite in joined {
             spawn_host(&rt, &inner, invite, None);
         }
+        steps.did("devices");
+        steps.tell();
         Ok(Engine { rt: Some(rt), inner, events: Mutex::new(Some(events_rx)) })
     }
 
@@ -676,7 +713,13 @@ impl Engine {
     }
 
     /// This device's current address (endpoint id, relay, direct addresses).
+    /// (Right after the start: waits until connections are open.)
     pub fn addr(&self) -> EndpointAddr {
+        // (Not `block_on`: also called from inside other runtimes.)
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while !self.inner.ep.is_open() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         self.inner.ep.addr()
     }
 
@@ -685,7 +728,10 @@ impl Engine {
         let inner = &self.inner;
         // Wait briefly for a relay so the code works beyond the LAN.
         let ep = inner.ep.clone();
-        let _ = self.rt().block_on(async move { tokio::time::timeout(Duration::from_secs(4), ep.online()).await });
+        let _ = self.rt().block_on(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(15), ep.ready()).await;
+            tokio::time::timeout(Duration::from_secs(4), ep.online()).await
+        });
         let mut secret = [0u8; 32];
         rand::Rng::fill(&mut rand::rng(), &mut secret);
         {
@@ -728,6 +774,7 @@ impl Engine {
             st.save_devices()?;
         }
         self.inner.together_forget(id);
+        self.inner.friends.unpaired(id);
         if self.inner.synced.lock().expect("synced").remove(id).is_some() {
             self.inner.synced_dirty.store(true, Ordering::SeqCst);
         }
@@ -867,6 +914,7 @@ impl Engine {
         let ep = self.inner.ep.clone();
         self.rt().spawn(async move { ep.network_change().await });
         self.inner.kick.notify_waiters();
+        self.inner.friends.network();
     }
 
     /// Test hook: nothing is written to any peer while `on` (the connections stay up: a stalled
@@ -1187,7 +1235,10 @@ impl Engine {
         }
         let title = inner.lib.load_notebook(notebook)?.title();
         let ep = inner.ep.clone();
-        let _ = self.rt().block_on(async move { tokio::time::timeout(Duration::from_secs(4), ep.online()).await });
+        let _ = self.rt().block_on(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(15), ep.ready()).await;
+            tokio::time::timeout(Duration::from_secs(4), ep.online()).await
+        });
         let mut idb = [0u8; 12];
         rand::Rng::fill(&mut rand::rng(), &mut idb);
         let id = data_encoding::HEXLOWER.encode(&idb);
@@ -1462,6 +1513,7 @@ impl Engine {
     /// Android: whether the network is metered (mobile data); the cloud then waits unless the
     /// user allowed it.
     pub fn set_metered(&self, metered: bool) {
+        self.inner.friends.metered(metered);
         if let Some(c) = self.inner.cloud.get() {
             c.set_metered(metered);
         }
@@ -1497,6 +1549,7 @@ impl Engine {
         for s in inner.sessions.lock().expect("sessions").drain().map(|(_, s)| s) {
             s.conn.close(0u32.into(), b"shutdown");
         }
+        inner.friends.stop();
         if let Some(rt) = self.rt.take() {
             let ep = inner.ep.clone();
             rt.block_on(async move {
@@ -1505,6 +1558,33 @@ impl Engine {
             rt.shutdown_timeout(Duration::from_secs(1));
         }
         inner.save_synced();
+    }
+}
+
+/// How long the parts of [`Engine::start`] took: written down only when it was slow, nobody
+/// should have to wait for n0te and ask themselves why.
+struct Steps {
+    began: std::time::Instant,
+    last: std::time::Instant,
+    parts: Vec<(&'static str, Duration)>,
+}
+impl Steps {
+    fn new() -> Steps {
+        let now = std::time::Instant::now();
+        Steps { began: now, last: now, parts: Vec::new() }
+    }
+    fn did(&mut self, what: &'static str) {
+        self.parts.push((what, self.last.elapsed()));
+        self.last = std::time::Instant::now();
+    }
+    fn tell(&self) {
+        if self.began.elapsed() < Duration::from_secs(1) {
+            return;
+        }
+        let parts: Vec<String> = self.parts.iter().filter(|p| p.1 > Duration::from_millis(50)).map(|(w, d)| format!("{w} {} ms", d.as_millis())).collect();
+        let line = format!("slow start: {} ms ({})", self.began.elapsed().as_millis(), parts.join(", "));
+        eprintln!("{line}");
+        n0te_platform::diag::error("sync", line);
     }
 }
 
@@ -1534,7 +1614,7 @@ struct Established {
 
 /// Dials, says hello, waits for the welcome.
 async fn connect(inner: &Arc<Inner>, addr: EndpointAddr, auth: Auth) -> Result<Established> {
-    let conn = tokio::time::timeout(Duration::from_secs(20), inner.ep.connect(addr, ALPN))
+    let conn = tokio::time::timeout(Duration::from_secs(20), async { inner.ep.ready().await.connect(addr, ALPN).await })
         .await
         .map_err(|_| Error::Net("Gerät nicht erreichbar".into()))?
         .map_err(|e| Error::Net(e.to_string()))?;
@@ -1724,7 +1804,8 @@ async fn host_loop(inner: Arc<Inner>, invite: String, mut first: Option<Establis
 }
 
 async fn accept_loop(inner: Arc<Inner>) {
-    while let Some(incoming) = inner.ep.accept().await {
+    let ep = inner.ep.ready().await;
+    while let Some(incoming) = ep.accept().await {
         let inner = inner.clone();
         tokio::spawn(async move {
             let Ok(conn) = incoming.await else { return };
@@ -1734,6 +1815,10 @@ async fn accept_loop(inner: Arc<Inner>) {
 }
 
 async fn accept_one(inner: Arc<Inner>, conn: Connection) -> Result<()> {
+    if conn.alpn() == friends::ALPN {
+        inner.friends.incoming(conn);
+        return Ok(());
+    }
     let (mut send, mut recv) = tokio::time::timeout(Duration::from_secs(15), conn.accept_bi()).await.map_err(|_| Error::Net("kein Stream".into()))?.map_err(|e| Error::Net(e.to_string()))?;
     let hello = tokio::time::timeout(Duration::from_secs(15), proto::read_msg(&mut recv)).await.map_err(|_| Error::Net("kein Hello".into()))??;
     let Msg::Hello { proto: p, name, addr, auth } = hello else { return Err(Error::Protocol("Hello erwartet".into())) };
@@ -1902,6 +1987,7 @@ async fn run_session(inner: Arc<Inner>, peer: EndpointId, kind: Kind, est: Estab
             inner.browser_session_started(&session);
             // pkg G: our news, the shared settings, a name given to it while it was off.
             inner.together_session_started(&session);
+            inner.friends.own_up(peer);
         }
         Kind::Guest { notebook, .. } => {
             // In the notebook once it says it has it open (an older guest: at its first message;
@@ -2114,7 +2200,10 @@ impl Inner {
                     (self.emit)(Event::RemoteChanged { notebook: c.notebook, index: c.index, sheets: c.sheets });
                 }
             }
-            n0te_cloud::CloudEvent::Status => (self.emit)(Event::CloudChanged),
+            n0te_cloud::CloudEvent::Status => {
+                self.friends.cloud();
+                (self.emit)(Event::CloudChanged)
+            }
             n0te_cloud::CloudEvent::Share(data) => {
                 let msg = proto::encode(&Live::Cloud { data });
                 for s in self.sessions.lock().expect("sessions").values().filter(|s| s.kind == Kind::Own) {
@@ -2370,6 +2459,7 @@ impl Inner {
                 Kind::Own => {
                     // pkg G: what it had, to say what waits for it.
                     self.together_session_ended(s);
+                    self.friends.own_down(s.peer);
                     (self.emit)(Event::DeviceOffline { id: s.id() });
                     // Its guests aren't ours to show any more (they didn't leave: quietly).
                     let gone = self.remote.lock().expect("remote").remove(&s.peer);
@@ -2614,6 +2704,7 @@ impl Inner {
         for s in self.sessions.lock().expect("sessions").values().filter(|s| matches!(s.kind, Kind::Host { .. })) {
             s.send(Msg::Live(household.clone()));
         }
+        self.friends.paired(&info.id);
         info
     }
 
@@ -3477,6 +3568,8 @@ impl Inner {
             Live::Browser { data } if s.kind == Kind::Own => self.on_browser(s, &data),
             // pkg G: own devices working together, from own devices only.
             live @ (Live::Now { .. } | Live::Settings { .. } | Live::Knock | Live::Rename { .. } | Live::OpenAt { .. } | Live::Copied { .. } | Live::Together { .. }) if s.kind == Kind::Own => self.on_together(s, live),
+            // pkg F3: the person's friends, between own devices only.
+            Live::Friends { data } if s.kind == Kind::Own => self.on_friends(s, data),
             // pkg2 V: watching a video together goes the laser look's way (guests only with write
             // rights; a few a second at most from anyone).
             Live::Watch { watch } if s.kind.covers(&watch.notebook) && Self::may_receive(&s.kind) && watch_allowed(&s.id()) => {

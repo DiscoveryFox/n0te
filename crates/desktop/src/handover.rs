@@ -28,7 +28,7 @@ fn endpoint(mode: Mode) -> Endpoint {
 
 /// True if a running n0te of `mode` took the invite link in `arg` (then this start ends).
 pub fn hand_over(mode: Mode, arg: &str) -> bool {
-    let Some(link) = crate::invite_in(arg) else { return false };
+    let Some(link) = crate::invite_in(arg).or_else(|| crate::friends::code_in(arg)) else { return false };
     let Ok(mut s) = Stream::connect(&endpoint(mode)) else { return false };
     s.write_all(format!("{link}\n").as_bytes()).and_then(|_| s.flush()).is_ok()
 }
@@ -100,7 +100,7 @@ pub fn listen(mode: Mode) {
 fn read_link(stream: impl Read) -> Option<String> {
     let mut line = String::new();
     BufReader::new(stream.take(MAX_LINE)).read_line(&mut line).ok()?;
-    notebook_file(&line).or_else(|| crate::invite_in(&line))
+    notebook_file(&line).or_else(|| crate::invite_in(&line)).or_else(|| crate::friends::code_in(&line))
 }
 
 /// Links handed over by later starts.

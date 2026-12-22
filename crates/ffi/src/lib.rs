@@ -46,6 +46,8 @@ mod toolbar;
 pub mod sync;
 // pkg G: own devices working together (helpers for the device page, Weitermachen).
 mod together;
+// pkg F3: friends.
+mod friends;
 mod webnotes;
 mod webmark;
 // pkg2 K

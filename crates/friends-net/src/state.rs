@@ -53,12 +53,60 @@ pub(crate) enum What {
 /// A parcel of a friend's that lies in their Drive.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Fetch {
+    pub person: PersonId,
     pub place: String,
     pub hash: [u8; 16],
     pub size: u32,
     pub since: Millis,
     pub tries: u32,
     pub next: Millis,
+}
+
+/// What waits at most, for everybody together.
+const FETCHES: usize = 200;
+
+/// Notes one more. With no room left it takes the place of the latest of whoever has the most
+/// waiting: one friend alone can't push out what the others sent.
+pub(crate) fn wait_for(list: &mut Vec<Fetch>, new: Fetch) -> bool {
+    if list.iter().any(|f| f.place == new.place) {
+        return false;
+    }
+    if list.len() >= FETCHES {
+        let mut per: BTreeMap<PersonId, usize> = BTreeMap::new();
+        list.iter().for_each(|f| *per.entry(f.person).or_default() += 1);
+        let mine = per.get(&new.person).copied().unwrap_or(0);
+        let Some((most, n)) = per.into_iter().max_by_key(|(_, n)| *n) else { return false };
+        if n <= mine + 1 {
+            return false;
+        }
+        let Some(i) = list.iter().rposition(|f| f.person == most) else { return false };
+        list.remove(i);
+    }
+    list.push(new);
+    true
+}
+
+/// The hour's bytes fetched so far, by friend.
+#[derive(Debug, Default)]
+pub(crate) struct Hour {
+    pub since: Millis,
+    by: BTreeMap<PersonId, usize>,
+}
+impl Hour {
+    pub fn new(since: Millis) -> Hour {
+        Hour { since, ..Hour::default() }
+    }
+    /// Counts it if it still fits: nobody takes more than half of the hour, except with a
+    /// single parcel.
+    pub fn take(&mut self, person: PersonId, size: usize, most: usize) -> bool {
+        let all: usize = self.by.values().sum();
+        let mine = self.by.get(&person).copied().unwrap_or(0);
+        let ok = all.saturating_add(size) <= most && (mine == 0 || mine.saturating_add(size) <= most / 2);
+        if ok {
+            *self.by.entry(person).or_default() += size;
+        }
+        ok
+    }
 }
 
 /// A file a friend asked for, not in Drive yet.
@@ -214,6 +262,33 @@ mod tests {
             assert_eq!(disk.load().0, State::default());
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn one_friend_cant_take_the_others_places() {
+        let who = |n: u8| PersonId([n; 32]);
+        let one = |p: u8, n: usize| Fetch { person: who(p), place: format!("{p}-{n}"), hash: [0; 16], size: 1, since: 0, tries: 0, next: 0 };
+        let count = |l: &[Fetch], p: u8| l.iter().filter(|f| f.person == who(p)).count();
+        let mut list = vec![];
+        for n in 0..1000 {
+            wait_for(&mut list, one(1, n));
+        }
+        assert_eq!(list.len(), FETCHES);
+        for n in 0..50 {
+            assert!(wait_for(&mut list, one(2, n)), "there is always room for somebody else");
+            assert!(!wait_for(&mut list, one(2, n)), "once is enough");
+        }
+        assert!(!wait_for(&mut list, one(1, 5000)));
+        assert_eq!((count(&list, 1), count(&list, 2)), (150, 50));
+        assert_eq!(list[0].place, "1-0", "the first ones stay");
+
+        let mut h = Hour::new(0);
+        assert_eq!((0..100).filter(|_| h.take(who(1), 1, 64)).count(), 32);
+        assert_eq!((0..100).filter(|_| h.take(who(2), 1, 64)).count(), 32);
+        assert!(!h.take(who(3), 1, 64));
+        let mut h = Hour::new(0);
+        assert!(h.take(who(1), 60, 64) && !h.take(who(1), 1, 64), "a single big one still comes");
+        assert!(!h.take(who(2), usize::MAX, 64));
     }
 
     #[test]

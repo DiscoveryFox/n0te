@@ -740,6 +740,9 @@ impl Repo {
     pub fn backend(&self) -> &Arc<dyn Backend> {
         &self.backend
     }
+    pub(crate) fn key(&self) -> &Key {
+        &self.key
+    }
 
     /// Whether this device has no memory of the vault yet (it never uploaded or merged here).
     pub fn fresh(&self) -> bool {

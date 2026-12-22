@@ -23,7 +23,7 @@ use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_core_foundation::CGRect;
 use objc2_foundation::{NSDictionary, NSNotification, NSNotificationCenter, NSObject, NSObjectProtocol, NSString, NSURL, NSValue};
 use objc2_ui_kit::{
-    NSValueUIGeometryExtensions, UIApplication, UIApplicationDelegate, UIApplicationDidEnterBackgroundNotification, UIApplicationOpenURLOptionsKey, UIApplicationWillTerminateNotification,
+    NSValueUIGeometryExtensions, UIApplication, UIApplicationDelegate, UIApplicationDidEnterBackgroundNotification, UIApplicationOpenURLOptionsKey, UIApplicationWillEnterForegroundNotification, UIApplicationWillTerminateNotification,
     UIKeyboardFrameEndUserInfoKey, UIKeyboardWillChangeFrameNotification, UIKeyboardWillHideNotification, UIPencilInteraction, UIPencilInteractionDelegate, UIPencilInteractionPhase,
     UIPencilInteractionSqueeze, UIPencilInteractionTap, UIPencilPreferredAction, UIRectEdge, UIResponder, UIView,
 };
@@ -211,7 +211,10 @@ fn observe_lifecycle() {
     let (bg, end) = unsafe { (UIApplicationDidEnterBackgroundNotification, UIApplicationWillTerminateNotification) };
     observe(bg, |_| {
         crate::saver::flush();
+        n0te_sync::service::friends_awake(false);
     });
+    // SAFETY: as above.
+    observe(unsafe { UIApplicationWillEnterForegroundNotification }, |_| n0te_sync::service::friends_awake(true));
     observe(end, |_| {
         crate::saver::flush();
     });

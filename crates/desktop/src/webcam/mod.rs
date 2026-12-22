@@ -47,6 +47,7 @@ pub fn supported() -> bool {
 pub enum Purpose {
     Pair,
     Join,
+    Friend,
 }
 
 /// Which way a camera looks (tablets say; webcams don't).
@@ -108,6 +109,8 @@ pub enum Outcome {
     Pair(String),
     /// Put this link into the join dialog.
     Invite(String),
+    /// A friend's code: who it is, then ask them.
+    Friend(String),
 }
 
 /// What a scanned text is for n0te.
@@ -115,6 +118,7 @@ pub enum Outcome {
 pub enum Code {
     Pair(String),
     Invite(String),
+    Friend(String),
     Other,
 }
 
@@ -125,6 +129,8 @@ pub fn classify(text: &str) -> Code {
     } else if let Some(link) = crate::invite_in(t) {
         // Also the web form (a QR code of the clickable link).
         Code::Invite(link)
+    } else if let Some(code) = crate::friends::code_in(t) {
+        Code::Friend(code)
     } else {
         Code::Other
     }
@@ -175,6 +181,7 @@ impl Scanner {
             Event::Found(t) => match classify(&t) {
                 Code::Pair(c) => return Outcome::Pair(c),
                 Code::Invite(l) => return Outcome::Invite(l),
+                Code::Friend(c) => return Outcome::Friend(c),
                 Code::Other => self.other_at = Some(Instant::now()),
             },
             Event::Failed(why) => {
@@ -481,8 +488,12 @@ pub fn decode(luma: &[u8], width: usize, height: usize) -> Option<String> {
     } else {
         (std::borrow::Cow::Borrowed(luma), width, height)
     };
-    let mut prepared = rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| img[y * w + x]);
-    prepared.detect_grids().into_iter().find_map(|g| g.decode().ok().map(|(_, text)| text))
+    let read = |w: usize, h: usize, img: &[u8]| {
+        let mut prepared = rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| img[y * w + x]);
+        prepared.detect_grids().into_iter().find_map(|g| g.decode().ok().map(|(_, text)| text))
+    };
+    // Too fine at half size (a friend's code has 93 squares a side): once more as the camera sees it.
+    read(w, h, &img).or_else(|| (w != width).then(|| read(width, height, luma)).flatten())
 }
 
 const PREVIEW_W: f32 = 480.0;
@@ -494,6 +505,7 @@ pub fn view(s: &Scanner) -> Element<'_, Msg> {
     let intro = match s.purpose {
         Purpose::Pair => tr("Halte den Koppel-Code des anderen Geräts vor die Kamera."),
         Purpose::Join => tr("Halte den QR-Code der Einladung vor die Kamera."),
+        Purpose::Friend => tr("Halte den Code deines Freundes vor die Kamera."),
     };
     let mut col = column![
         row![
@@ -585,6 +597,17 @@ mod tests {
         assert_eq!(decode(&img, w, h).as_deref(), Some(INVITE));
     }
 
+    /// A friend's code is long: small in a big picture it is read at full size.
+    #[test]
+    fn a_long_code_is_read_from_a_big_frame() {
+        let long = format!("n0te://friend/{}", "aB3_xY-9Qz".repeat(74));
+        let (w, h) = (1920, 1080);
+        for cell in [4, 5, 7] {
+            let img = picture(&long, w, h, 500, 40, cell);
+            assert_eq!(decode(&img, w, h).as_deref(), Some(long.as_str()), "{cell} px a square");
+        }
+    }
+
     /// The picture as the camera formats bring it: YUYV (Linux webcams), BGRA (Windows), RGB
     /// (decoded MJPEG); the code is read from each, and the preview has the camera's colours.
     #[test]
@@ -639,6 +662,7 @@ mod tests {
         assert_eq!(classify(INVITE), Code::Invite(INVITE.to_string()));
         assert_eq!(classify("https://example.com"), Code::Other);
         assert_eq!(classify("n0te://other/x"), Code::Other);
+        assert_eq!(classify(" n0te://friend/AbC-1_2 \n"), Code::Friend("n0te://friend/AbC-1_2".into()));
     }
 
     #[test]

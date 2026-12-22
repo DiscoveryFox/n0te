@@ -16,6 +16,7 @@ n0te-cloud = { path = "crates/cloud" }
 n0te-core = { path = "crates/core" }
 n0te-formula = { path = "crates/formula" }
 n0te-friends = { path = "crates/friends" }
+n0te-friends-net = { path = "crates/friends-net" }
 n0te-pdf = { path = "crates/pdf" }
 n0te-platform = { path = "crates/platform" }
 n0te-sync = { path = "crates/sync" }

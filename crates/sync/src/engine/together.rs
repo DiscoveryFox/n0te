@@ -287,6 +287,9 @@ impl Engine {
             }
             t.mine = Some(json.to_vec());
         }
+        if let Some(n) = n0te_core::together::Now::parse(json) {
+            self.inner.friends.now(&n);
+        }
         let msg = proto::encode(&Live::Now { data: json.to_vec() });
         for s in self.inner.own_sessions() {
             s.send(Msg::Live(msg.clone()));
