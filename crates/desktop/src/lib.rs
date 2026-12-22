@@ -3,7 +3,9 @@
 
 pub mod app;
 pub mod beside;
+pub mod bar;
 pub mod bar_editor;
+pub mod bar_skin;
 pub mod blocks;
 pub mod board_pages;
 pub mod clip_image;
