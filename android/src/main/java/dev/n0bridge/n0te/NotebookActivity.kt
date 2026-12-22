@@ -1091,7 +1091,7 @@ class NotebookActivity : ComponentActivity() {
     private fun uploadPages(a: FileAsk) {
         val p = panes.firstOrNull() ?: return a.answer(null)
         p.uploading = { f -> answerFile(a, f) }
-        p.model?.allRows { p.pagePicker = it } ?: run { p.uploading = null; a.answer(null) }
+        p.openPicker()
     }
 
     /** "Aus n0te: Seite als Bild": the page in view as a PNG for the page's field. */
@@ -2815,8 +2815,8 @@ class NotebookActivity : ComponentActivity() {
         var zoom by mutableIntStateOf(100)
         var lock by mutableStateOf(NotebookView.Lock.NONE)
         val zoomLocked get() = lock != NotebookView.Lock.NONE
-        /** All pages (also in folded groups) while the "share selected pages" dialog is open. */
-        var pagePicker by mutableStateOf<List<FfiOutlineRow>?>(null)
+        /** "Seiten teilen" (1.0: the notebook as a map, SharePicker.kt) while it is open. */
+        var pagePicker by mutableStateOf<SharePick?>(null)
         /** The picker's PDF goes to a web page's file field ("Aus n0te", pkg2 T): where (null: shared as usual). */
         var uploading: ((File?) -> Unit)? = null
 
@@ -2824,6 +2824,13 @@ class NotebookActivity : ComponentActivity() {
         fun pickerClosed() {
             pagePicker = null
             uploading?.let { uploading = null; it(null) }
+        }
+
+        /** Opens "Seiten teilen": every page as a map (also in folded groups), the row in view picked. */
+        fun openPicker() {
+            val m = model ?: return pickerClosed()
+            val node = view.currentSheet()?.node
+            N0te.background({ SharePick.of(m.nb, node) }) { r -> r.getOrNull()?.let { pagePicker = it } ?: pickerClosed() }
         }
 
         /** The page in view as a PNG (its PDF export drawn once, the same look) for a web page's file field. */
@@ -3844,15 +3851,15 @@ class NotebookActivity : ComponentActivity() {
             exportIds(ids, if (all) "" else "-Seite-$currentPage", toLaptop)
         }
 
-        /** Pages picked in the dialog (main pages and side pages each on their own), in notebook order. */
-        fun exportPicked(rows: List<FfiOutlineRow.Sheet>, picked: Set<String>, toLaptop: Boolean) {
+        /** Pages picked on the map (main pages and side pages each on their own), in the order the PDF list shows. */
+        fun exportPicked(ids: List<String>, toLaptop: Boolean) {
             pagePicker = null
-            val ids = pickedInOrder(rows, picked)
             if (ids.isEmpty()) { uploading?.let { uploading = null; it(null) }; return flash("Keine Seite ausgewählt") }
-            exportIds(ids, if (ids.size == 1) "-1-Seite" else "-${ids.size}-Seiten", toLaptop)
+            exportIds(ids, if (ids.size == 1) "-1-Seite" else "-${ids.size}-Seiten", toLaptop, listed = true)
         }
 
-        fun exportIds(ids: List<String>?, suffix: String, toLaptop: Boolean) {
+        /** [listed]: the pages exactly in the order of [ids] (else as the notebook has them). */
+        fun exportIds(ids: List<String>?, suffix: String, toLaptop: Boolean, listed: Boolean = false) {
             val m = model ?: return
             menu = null
             // For a web page's file field ("Aus n0te", pkg2 T): named after the notebook, handed to it.
@@ -3860,7 +3867,8 @@ class NotebookActivity : ComponentActivity() {
                 uploading = null
                 val f = File(File(cacheDir, "share/upload").apply { mkdirs() }, uniffi.n0te_ffi.webUploadName(title, "pdf"))
                 status = "Exportiere …"
-                m.exportPdf(ids, f, Settings.exportSidesAtEnd) { r -> status = null; give(if (r.isSuccess) f else null) }
+                val done = { r: Result<Int> -> status = null; give(if (r.isSuccess) f else null) }
+                if (listed && ids != null) m.exportListed(ids, f, null, done) else m.exportPdf(ids, f, Settings.exportSidesAtEnd, then = done)
                 return
             }
             val dir = File(cacheDir, "share").apply { mkdirs() }
@@ -3869,7 +3877,7 @@ class NotebookActivity : ComponentActivity() {
             status = "Exportiere …"
             // pkg2 V: a notebook with videos: as the dialog's "Videos" says.
             val videos = if (hasVideos) uniffi.n0te_ffi.FfiVideoExport(true, videoExport >= 1, videoExport >= 2) else null
-            m.exportPdf(ids, f, Settings.exportSidesAtEnd, videos) { r ->
+            val shared = { r: Result<Int> ->
                 r.onSuccess { pages ->
                     status = null
                     val uri = FileProvider.getUriForFile(this@NotebookActivity, "$packageName.files", f)
@@ -3882,7 +3890,9 @@ class NotebookActivity : ComponentActivity() {
                         startActivity(Intent.createChooser(send, "$pages Seiten teilen"))
                     }
                 }.onFailure { status = "Export fehlgeschlagen: ${it.message}"; N0te.main.postDelayed({ status = null }, 3000) }
+                Unit
             }
+            if (listed && ids != null) m.exportListed(ids, f, videos, shared) else m.exportPdf(ids, f, Settings.exportSidesAtEnd, videos, shared)
         }
 
         /**
@@ -4299,7 +4309,12 @@ class NotebookActivity : ComponentActivity() {
             renaming?.let { (node, old) -> RenameDialog(node, old) }
             headingFor?.let { (sheetId, ids) -> HeadingDialog(sheetId, ids) }
             toText?.let { ToTextDialog(it) }
-            pagePicker?.let { PagePicker(it) }
+            pagePicker?.let { pk ->
+                androidx.compose.runtime.DisposableEffect(pk) { onDispose { dropPreviewPictures() } }
+                SharePicker(pk, upload = uploading != null, laptop = SyncHub.laptop?.online == true,
+                    picture = { id, px, key -> sheetImage(id, false, px, key) },
+                    onShare = { order, toLaptop -> exportPicked(order, toLaptop) }, onClose = { pickerClosed() })
+            }
             if (guestsOpen) GuestsDialog()
             // pkg2 Q: the notebook's sources.
             quellen?.let { list ->
@@ -4539,7 +4554,7 @@ class NotebookActivity : ComponentActivity() {
                     MenuIconRow(listOfNotNull(
                         MenuIcon(Glyph.PDF, "Ganzes PDF") { exportPdf(all = true) },
                         MenuIcon(Glyph.PAGE, "Diese Seite") { exportPdf(all = false) },
-                        MenuIcon(Glyph.GRID, "Auswählen") { menu = null; model?.allRows { pagePicker = it } },
+                        MenuIcon(Glyph.GRID, "Auswählen") { menu = null; openPicker() },
                         if (laptop) MenuIcon(Glyph.LAPTOP, "An Laptop") { exportPdf(all = true, toLaptop = true) } else null,
                     ))
                     MenuLine()
@@ -5238,230 +5253,9 @@ class NotebookActivity : ComponentActivity() {
             }
         }
 
-        /** A page's sheet and its side pages (left ones first). */
-        fun rowIds(r: FfiOutlineRow.Sheet): List<String> = r.left.reversed().map { it.sheetId } + r.sheetId + r.right.map { it.sheetId }
-
-        /**
-         * The notebook as it lies, for picking pages: each page with its side pages to the left
-         * and right, boards wide, groups as a line; a tap picks or drops one.
-         */
-        @Composable
-        fun PageMap(numbered: List<Pair<FfiOutlineRow, Int>>, picked: MutableList<String>, modifier: Modifier = Modifier) {
-            LazyColumn(modifier.fillMaxWidth().padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                items(numbered, key = { (r, _) -> when (r) { is FfiOutlineRow.Group -> r.node; is FfiOutlineRow.Sheet -> r.node } }) { (r, n) ->
-                    when (r) {
-                        is FfiOutlineRow.Group -> Text(r.title, color = Ui.Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.fillMaxWidth().padding(start = (16 + r.depth.toInt() * 14).dp, end = 16.dp, top = 10.dp, bottom = 2.dp))
-                        is FfiOutlineRow.Sheet -> Row(Modifier.padding(vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            r.left.reversed().forEachIndexed { i, side -> MapTile(side.sheetId, side.spec, "L${r.left.size - i}", picked, small = true) }
-                            MapTile(r.sheetId, r.spec, "%02d".format(n), picked, small = false)
-                            r.right.forEachIndexed { i, side -> MapTile(side.sheetId, side.spec, "R${i + 1}", picked, small = true) }
-                        }
-                    }
-                }
-            }
-        }
-
-        /**
-         * A page on the map: its picture in its shape (upright, landscape, a board), its number
-         * in the corner; picked: framed and the number filled.
-         */
-        @Composable
-        fun MapTile(id: String, spec: uniffi.n0te_ffi.FfiSheetSpec, label: String, picked: MutableList<String>, small: Boolean) {
-            val on = id in picked
-            val k = if (small) 0.8f else 1f
-            val board = spec.width <= 0f || spec.height <= 0f
-            val (w, h) = when {
-                board -> 84f to 58f
-                spec.width > spec.height -> 74f to 52f
-                else -> 52f to 74f
-            }
-            // Drawn at the main tile's size (side tiles shown a bit smaller), one picture per page.
-            val px = with(androidx.compose.ui.platform.LocalDensity.current) { w.dp.roundToPx() }.coerceAtLeast(8)
-            val shape = RoundedCornerShape(4.dp)
-            Box(Modifier.size((w * k).dp, (h * k).dp).clip(shape).background(if (board) Ui.Elevated else Ui.Paper)
-                .border(if (on) 2.5.dp else 1.dp, if (on) Ui.Red else Ui.Border, shape).clickable { if (on) picked.remove(id) else picked.add(id) },
-                contentAlignment = Alignment.Center) {
-                val img = if (board) null else sheetImage(id, false, px, "map:$id")
-                if (img != null) androidx.compose.foundation.Image(img, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop, alignment = Alignment.TopCenter)
-                else if (board) GlyphIcon(Glyph.BOARD, Ui.Muted, 18.dp)
-                Text(label, color = if (on) Ui.OnAccent else Color(0xFF55555C), fontSize = 9.sp, fontFamily = Type.Mono, maxLines = 1,
-                    modifier = Modifier.align(Alignment.BottomStart).background(if (on) Ui.Red else Color.White.copy(alpha = 0.85f), RoundedCornerShape(topEnd = 4.dp))
-                        .padding(horizontal = 3.dp, vertical = 1.dp))
-            }
-        }
-
         /** The preview's own pictures go when it closes (the outline keeps its own). */
         fun dropPreviewPictures() {
             thumbs.keys.removeAll { it.startsWith("map:") || it.startsWith("pdf:") }
-        }
-
-        /**
-         * What an export holds, before it is shared: how many pages, their formats, and the pages
-         * themselves in the PDF's order as pictures ("1. 3 L1" under each). Lazy: a long
-         * notebook draws only the pictures in view.
-         */
-        @Composable
-        fun PdfPreview(ids: List<String>, facts: PageFacts) {
-            val formats = ids.mapNotNull { facts.spec[it] }.map { it.width to it.height }.distinct()
-                .map { (w, h) -> if (w <= 0f || h <= 0f) "Board" else Formats.describe(w, h) }.distinct()
-            val head = listOf(if (ids.size == 1) "1 Seite" else "${ids.size} Seiten") + formats + "mit Papier und PDF-Seiten wie im Notizbuch"
-            val px = with(androidx.compose.ui.platform.LocalDensity.current) { 54.dp.roundToPx() }.coerceAtLeast(8)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Caption("Vorschau")
-                    Text(Voice.cased(if (ids.isEmpty()) "Keine Seite gewählt" else head.joinToString(" · ")), color = Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont, maxLines = 2,
-                        modifier = Modifier.padding(start = 10.dp))
-                }
-                if (ids.isNotEmpty()) androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
-                    items(ids.withIndex().toList(), key = { it.value }) { (k, id) ->
-                        val s = facts.spec[id]
-                        val board = s != null && (s.width <= 0f || s.height <= 0f)
-                        val aspect = when {
-                            s == null -> 1.414f
-                            board -> 0.75f
-                            else -> (s.height / s.width).coerceIn(0.3f, 1.8f)
-                        }
-                        val place = facts.label[id] ?: ""
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            val shape = RoundedCornerShape(3.dp)
-                            Box(Modifier.size(54.dp, (54 * aspect).dp).clip(shape).background(if (board) Ui.Elevated else Ui.Paper).border(1.dp, Ui.Border, shape), contentAlignment = Alignment.Center) {
-                                val img = if (s == null || board) null else sheetImage(id, false, px, "pdf:$id")
-                                if (img != null) androidx.compose.foundation.Image(img, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop, alignment = Alignment.TopCenter)
-                                else if (board) GlyphIcon(Glyph.BOARD, Ui.Muted, 20.dp)
-                                else Text(place, color = Color(0xFF777777), fontSize = 11.sp, maxLines = 1)
-                            }
-                            // Its place, and where it comes in the PDF when that differs ("3." under "2 L1").
-                            Text(if (place == "${k + 1}") place else "${k + 1}. $place", color = Ui.Muted, fontSize = 10.sp, maxLines = 1, modifier = Modifier.padding(top = 3.dp))
-                        }
-                    }
-                }
-            }
-        }
-
-        /** Pick pages to share: all pages, also those in folded groups; side pages each on their own. */
-        @Composable
-        fun PagePicker(rows: List<FfiOutlineRow>) {
-            val sheets = remember(rows) { rows.filterIsInstance<FfiOutlineRow.Sheet>() }
-            // Sheet ids: main pages and side pages each on their own (a single side page works too).
-            val picked = remember(rows) {
-                androidx.compose.runtime.mutableStateListOf<String>().also { l ->
-                    view.currentSheet()?.let { cur -> sheets.firstOrNull { it.node == cur.node || it.left.any { s -> s.node == cur.node } || it.right.any { s -> s.node == cur.node } }?.let { l += rowIds(it) } }
-                }
-            }
-            androidx.compose.runtime.DisposableEffect(Unit) { onDispose { dropPreviewPictures() } }
-            Dialog(onDismissRequest = { pickerClosed() }) {
-                Column(Modifier.width(580.dp).panel().padding(vertical = 14.dp)) {
-                    // The map shows where the pages lie (side pages left and right of theirs, boards);
-                    // the list names them.
-                    var asMap by remember { mutableStateOf(true) }
-                    Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Caption(if (uploading != null) "Seiten für die Webseite" else "Seiten teilen", Modifier.weight(1f))
-                        SmallChoice("Karte", asMap) { asMap = true }
-                        Spacer(Modifier.width(4.dp))
-                        SmallChoice("Liste", !asMap) { asMap = false }
-                        Spacer(Modifier.width(8.dp))
-                        Text(Voice.cased("Alle"), color = Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.labelFont,
-                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { picked.clear(); picked.addAll(sheets.flatMap { rowIds(it) }) }.padding(8.dp))
-                        Text(Voice.cased("Keine"), color = Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.labelFont,
-                            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { picked.clear() }.padding(8.dp))
-                    }
-                    var number = 0
-                    val numbered = rows.map { r -> if (r is FfiOutlineRow.Sheet) { number++; r to number } else r to 0 }
-                    // As tall as fits a low window (another app beside or below it), at most 380
-                    // (the preview below needs its room).
-                    if (asMap) PageMap(numbered, picked, Modifier.weight(1f, fill = false).heightIn(max = 380.dp))
-                    else LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false).heightIn(max = 380.dp).padding(vertical = 6.dp)) {
-                        items(numbered, key = { (r, _) -> when (r) { is FfiOutlineRow.Group -> r.node; is FfiOutlineRow.Sheet -> r.node } }) { (r, n) ->
-                            when (r) {
-                                is FfiOutlineRow.Group -> {
-                                    val inside = groupSheets(rows, r).flatMap { rowIds(it) }
-                                    val all = inside.isNotEmpty() && inside.all { it in picked }
-                                    Row(
-                                        Modifier.fillMaxWidth().clickable { if (all) picked.removeAll(inside) else inside.forEach { if (it !in picked) picked += it } }
-                                            .padding(start = (16 + r.depth.toInt() * 14).dp, end = 16.dp, top = 9.dp, bottom = 5.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        CheckBox(all)
-                                        Text(r.title, color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f).padding(start = 10.dp))
-                                        Text("${inside.size}", color = Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont)
-                                    }
-                                }
-                                is FfiOutlineRow.Sheet -> Column {
-                                    val on = r.sheetId in picked
-                                    // The page with its side pages; each side page below on its own.
-                                    Row(
-                                        Modifier.fillMaxWidth().clickable { val ids = rowIds(r); if (on) picked.removeAll(ids) else ids.forEach { if (it !in picked) picked += it } }
-                                            .padding(start = (16 + r.depth.toInt() * 14).dp, end = 16.dp, top = 7.dp, bottom = 7.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        CheckBox(on)
-                                        Text("%02d".format(n), color = if (on) Ui.Red else Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(start = 10.dp).width(30.dp))
-                                        Text(r.title.ifBlank { if (r.spec.width <= 0f) "Board" else if (r.spec.pdfBlob != null) "PDF-Seite ${r.spec.pdfPage + 1u}" else if (r.spec.background == FfiBackground.TEXT) "Textseite" else "Seite" },
-                                            color = Ui.Chalk, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                    }
-                                    val sides = r.left.mapIndexed { i, sd -> Triple(sd, "L${i + 1}", "links") }.reversed() + r.right.mapIndexed { i, sd -> Triple(sd, "R${i + 1}", "rechts") }
-                                    for ((sd, label, where) in sides) {
-                                        val sOn = sd.sheetId in picked
-                                        Row(
-                                            Modifier.fillMaxWidth().clickable { if (sOn) picked.remove(sd.sheetId) else picked += sd.sheetId }
-                                                .padding(start = (46 + r.depth.toInt() * 14).dp, end = 16.dp, top = 5.dp, bottom = 5.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            CheckBox(sOn)
-                                            Text("%02d %s".format(n, label), color = if (sOn) Ui.Red else Ui.Muted, fontSize = 12.sp, fontFamily = Voice.metaFont, modifier = Modifier.padding(start = 10.dp).width(56.dp))
-                                            Text("Seitenblatt $where" + when {
-                                                sd.spec.width <= 0f -> " · Board"
-                                                sd.spec.pdfBlob != null -> " · PDF-Seite ${sd.spec.pdfPage + 1u}"
-                                                sd.spec.background == FfiBackground.TEXT -> " · Textseite"
-                                                else -> ""
-                                            }, color = Ui.Chalk.copy(alpha = 0.85f), fontSize = 12.5.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    val pickedSet = picked.toSet()
-                    // The PDF as it will be: the picked pages in its order (side pages where the
-                    // export dialog put them), as pictures, with how many and which formats.
-                    val m = model
-                    val facts = remember(rows) { pageFacts(rows) }
-                    val inOrder = pickedInOrder(rows, pickedSet)
-                    var order by remember { mutableStateOf(inOrder) }
-                    androidx.compose.runtime.LaunchedEffect(inOrder) {
-                        order = if (m == null || inOrder.isEmpty()) inOrder
-                        else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { m.nb.exportList(inOrder, Settings.exportSidesAtEnd) }.getOrNull() } ?: inOrder
-                    }
-                    Box(Modifier.padding(horizontal = 16.dp).fillMaxWidth().height(1.dp).background(Ui.Border))
-                    Box(Modifier.padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 8.dp)) { PdfPreview(order, facts) }
-                    // Only worth saying where the screen is dark.
-                    if (Ui.theme.dark) Text("Die Seiten bleiben im PDF weiß.", color = Ui.Muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 16.dp).padding(bottom = 6.dp))
-                    Row(Modifier.padding(horizontal = 16.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Btn("Abbrechen", BtnKind.QUIET) { pickerClosed() }
-                        Spacer(Modifier.weight(1f))
-                        if (uploading != null) Pill("An die Seite geben", primary = true) { exportPicked(sheets, pickedSet, toLaptop = false) }
-                        else {
-                            Pill("An den Laptop") { exportPicked(sheets, pickedSet, toLaptop = true) }
-                            Pill("Teilen …", primary = true) { exportPicked(sheets, pickedSet, toLaptop = false) }
-                        }
-                    }
-                }
-            }
-        }
-
-        /** The sheets inside group [g] (any depth), from the full outline. */
-        fun groupSheets(rows: List<FfiOutlineRow>, g: FfiOutlineRow.Group): List<FfiOutlineRow.Sheet> {
-            val start = rows.indexOf(g)
-            val out = ArrayList<FfiOutlineRow.Sheet>()
-            for (k in start + 1 until rows.size) {
-                val r = rows[k]
-                val depth = when (r) { is FfiOutlineRow.Group -> r.depth; is FfiOutlineRow.Sheet -> r.depth }
-                if (depth <= g.depth) break
-                if (r is FfiOutlineRow.Sheet) out += r
-            }
-            return out
         }
 
         @Composable
