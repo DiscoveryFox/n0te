@@ -137,8 +137,8 @@ jobs:
           N0TE_LANG: de
         run: cargo test --locked --no-fail-fast --profile ci --target ${{ matrix.target }} -p n0te-core -p n0te-pdf -p n0te-platform -p n0te-desktop -p n0te-sync -p n0te-cloud -p n0te-friends -p n0te-friends-net
       # TEMPORARY (remove before the release): the lib and the tablet tests ended with 0xc0000409
-      # now and then once they had read handwriting, only here. Run those again and again (75
-      # runs, at most 40 minutes, or until the third dump) and count how they end.
+      # now and then once they had read handwriting, only here (gone in 75 runs since), and the
+      # video server's test failed in 2 of 30. Run the lib's again and again and count how they end.
       - name: TEMPORARY hunt the exit crash
         if: always() && matrix.arch == 'x64'
         shell: pwsh
@@ -156,10 +156,6 @@ jobs:
           $tablet = Find-Exe 'tablet-*.exe'
           "lib $($lib.Name), tablet $($tablet.Name)"
           $ways = @(
-            @{ name = 'lib all'; exe = $lib.FullName; args = @() },
-            @{ name = 'lib ink only'; exe = $lib.FullName; args = @('tablet::recognize::tests::') },
-            @{ name = 'tablet'; exe = $tablet.FullName; args = @() },
-            @{ name = 'lib ink only'; exe = $lib.FullName; args = @('tablet::recognize::tests::') },
             @{ name = 'lib all'; exe = $lib.FullName; args = @() }
           )
           $before = @(Get-ChildItem $dumps -Filter *.dmp -ErrorAction SilentlyContinue).Count
@@ -175,7 +171,7 @@ jobs:
             $counts[$key] = 1 + $counts[$key]
             if ($LASTEXITCODE -ne 0) {
               "run $i, $key"
-              Get-Content "$env:RUNNER_TEMP\hunt.log" | Select-String 'panicked|FAILED|test result' | Select-Object -First 12 | ForEach-Object { $_.Line }
+              Get-Content "$env:RUNNER_TEMP\hunt.log" | Select-String 'panicked' -Context 0,2 | Select-Object -First 6 | ForEach-Object { "$_" }
             }
             if (@(Get-ChildItem $dumps -Filter *.dmp -ErrorAction SilentlyContinue).Count - $before -ge 3) { "three dumps, enough"; break }
           }
