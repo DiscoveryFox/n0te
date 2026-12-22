@@ -109,6 +109,22 @@ struct Dial {
     busy: bool,
     /// Something waits for it (else it is only nice to have).
     wanted: bool,
+    /// Once more as soon as the running try has failed.
+    anew: bool,
+}
+impl Dial {
+    /// Another network, or a better address: now, and from the beginning. A try that is running
+    /// (perhaps still the old way) has to fail first; without `anew` the device would then rest
+    /// for up to an hour.
+    fn anew(&mut self) {
+        (self.next, self.tries, self.anew) = (Instant::now(), 0, self.busy);
+    }
+    /// The running try is over.
+    fn over(&mut self, failed: bool) {
+        self.busy = false;
+        let wait = if std::mem::take(&mut self.anew) && failed { Duration::ZERO } else { pause(self.tries, self.wanted) };
+        self.next = Instant::now() + wait;
+    }
 }
 
 /// How long until the next try. Things that wait are tried sooner; who isn't there for long is
@@ -475,8 +491,8 @@ impl Hub {
             Cmd::Wanted => self.wanted(),
             Cmd::Where(addr) => {
                 if let Some(run) = &self.run {
-                    if let Some(d) = self.dials.get_mut(addr.id.as_bytes()).filter(|d| !d.busy) {
-                        d.next = Instant::now();
+                    if let Some(d) = self.dials.get_mut(addr.id.as_bytes()) {
+                        d.anew();
                     }
                     lock(&run.notes).addrs.insert(addr.id.to_string(), addr);
                     self.noted = true;
@@ -970,7 +986,7 @@ impl Hub {
         self.dials.retain(|e, d| on && (targets.contains(e) || d.busy || d.wanted));
         for e in targets {
             if run.links.get(&e).is_none() {
-                self.dials.entry(e).or_insert(Dial { next: Instant::now(), tries: 0, busy: false, wanted: false });
+                self.dials.entry(e).or_insert(Dial { next: Instant::now(), tries: 0, busy: false, wanted: false, anew: false });
             }
         }
         if std::mem::replace(&mut self.shown, shows) != shows {
@@ -983,9 +999,7 @@ impl Hub {
 
     /// Everybody is tried again soon: another network, or the app is in front again.
     fn sooner(&mut self) {
-        for d in self.dials.values_mut().filter(|d| !d.busy) {
-            (d.next, d.tries) = (Instant::now(), 0);
-        }
+        self.dials.values_mut().for_each(Dial::anew);
     }
 
     /// Something waits for devices that aren't connected.
@@ -1002,7 +1016,7 @@ impl Hub {
         if run.links.get(&e).is_some() || self.dials.len() >= 4 * LINKS {
             return;
         }
-        let d = self.dials.entry(e).or_insert(Dial { next: Instant::now(), tries: 0, busy: false, wanted: false });
+        let d = self.dials.entry(e).or_insert(Dial { next: Instant::now(), tries: 0, busy: false, wanted: false, anew: false });
         if !d.wanted {
             (d.wanted, d.tries) = (true, 0);
             d.next = Instant::now();
@@ -1060,11 +1074,10 @@ impl Hub {
     fn dialled(&mut self, id: Node, how: std::result::Result<Connection, bool>) {
         let Some(run) = self.run.clone() else { return };
         if let Some(d) = self.dials.get_mut(&id) {
-            d.busy = false;
             if matches!(how, Err(true)) {
                 d.tries = d.tries.max(7);
             }
-            d.next = Instant::now() + pause(d.tries, d.wanted);
+            d.over(how.is_err());
             // What waits lies at a relay by now, or waits for a sign of life.
             d.wanted &= d.tries < 6;
         }
@@ -1289,6 +1302,24 @@ fn keep_few(newest: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_network_counts_for_the_try_that_is_running_too() {
+        let soon = |d: &Dial| d.next <= Instant::now() + Duration::from_secs(1);
+        let mut d = Dial { next: Instant::now(), tries: 9, busy: true, wanted: false, anew: false };
+        d.anew();
+        d.over(true);
+        assert!(soon(&d) && d.tries == 0 && !d.busy, "once more, at once");
+        (d.busy, d.tries) = (true, 1);
+        d.over(true);
+        assert!(!soon(&d), "then it rests as ever");
+        // Not running: simply now. Nothing is left over for later.
+        d.anew();
+        assert!(soon(&d));
+        d.busy = true;
+        d.over(true);
+        assert!(!soon(&d));
+    }
 
     #[test]
     fn who_is_never_there_is_asked_for_ever_less() {

@@ -202,6 +202,6 @@ pub fn vault_restore() -> R<()> {
 }
 
 /// pkg F2: news from friends, for the screens and the notifications.
-pub fn on_live(_app: &mut crate::app::App, _news: News) -> iced::Task<crate::app::Message> {
-    iced::Task::none()
+pub fn on_live(app: &mut crate::app::App, news: News) -> iced::Task<crate::app::Message> {
+    crate::friends::on_live(app, news)
 }

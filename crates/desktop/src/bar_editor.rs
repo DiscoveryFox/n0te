@@ -453,7 +453,7 @@ pub fn key(app: &mut App, key: &Key, m: Modifiers) -> Task<Message> {
 }
 
 /// The pen in use as a pen of its own.
-fn pen_in_use(app: &App) -> Pen {
+pub(crate) fn pen_in_use(app: &App) -> Pen {
     let t = &app.tablet;
     let set = &t.inks[0];
     Pen { kind: t.pen.key().into(), color: set.ink() & 0x00FF_FFFF, width: set.width_now(), dash: t.dash }

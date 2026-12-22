@@ -208,15 +208,19 @@ pub const KINDS: &[Kind] = &[
 
 /// The kind `id` (None: one this version doesn't know).
 pub fn kind(id: &str) -> Option<&'static Kind> {
-    KINDS.iter().find(|k| k.id == id)
+    // (Without friends its button is one this version doesn't know: kept, not drawn.)
+    KINDS.iter().find(|k| k.id == id && k.here())
 }
 
 impl Kind {
     pub fn name(&self, en: bool) -> &'static str {
         if en { self.name.1 } else { self.name.0 }
     }
+    fn here(&self) -> bool {
+        self.id != "friends" || crate::friends::enabled()
+    }
     pub fn exists_on(&self, platform: u8) -> bool {
-        self.on & platform != 0
+        self.on & platform != 0 && self.here()
     }
 }
 

@@ -226,8 +226,15 @@ fn two_friends_from_the_first_code_to_a_shared_notebook() {
 
     // Connected: straight there, and the relays hear nothing of it.
     meet(&a, &b);
-    std::thread::sleep(Duration::from_millis(300));
-    let before = town.lying();
+    // (What was on its way to the relays before gets there first.)
+    let mut before = town.lying();
+    let mut since = Instant::now();
+    until("the relays are quiet", || {
+        if town.lying() != before {
+            (before, since) = (town.lying(), Instant::now());
+        }
+        since.elapsed() > Duration::from_secs(2)
+    });
     let m = b.say(&a, "Ja, Aufgabe 3 ist fertig");
     until("it arrives", || a.texts(&b).len() == 2);
     until("Jonas knows", || b.stage(&a, &m) == Stage::Arrived);
@@ -244,8 +251,15 @@ fn two_friends_from_the_first_code_to_a_shared_notebook() {
     until("the line is a direct one", || ["wifi", "direct"].contains(&seen(&b, &pa).line.as_str()));
     a.friends_rule(&pb, "see_where", true).unwrap();
     until("and where", || seen(&b, &pa).place == "Seite 4");
-    a.friends_typing(&a.chat(&b), "Seite 4").unwrap();
-    until("Jonas sees her write", || b.o().chats[0].typing == ["Mia"]);
+    // (Said again and again while somebody writes: each one is only a sign, not kept.)
+    let mut said: Option<Instant> = None;
+    until("Jonas sees her write", || {
+        if said.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+            said = Some(Instant::now());
+            a.friends_typing(&a.chat(&b), "Seite 4").unwrap();
+        }
+        b.o().chats[0].typing == ["Mia"]
+    });
     a.friends_set("online", false).unwrap();
     until("not any more", || !seen(&b, &pa).online && seen(&b, &pa).line.is_empty());
     assert!(seen(&b, &pa).seen > 0);
@@ -265,7 +279,7 @@ fn two_friends_from_the_first_code_to_a_shared_notebook() {
     b.friends_fetch(&b.chat(&a), &id, &f.hash).unwrap();
     until("the file comes", || file(&b, &a).unwrap().1.state == FileState::Here);
     assert_eq!(std::fs::read(file(&b, &a).unwrap().1.path).unwrap(), bytes);
-    assert!(b.news(|n| matches!(n, News::File { state: FileState::Here, .. })) == 1);
+    until("the app was told of the file", || b.news(|n| matches!(n, News::File { state: FileState::Here, .. })) == 1);
     assert_eq!(file(&a, &b).unwrap().1.state, FileState::Here, "the sender has it anyway");
 
     // A shared notebook goes with an invitation of their own; the friend's rule is the limit.
@@ -286,7 +300,7 @@ fn two_friends_from_the_first_code_to_a_shared_notebook() {
     let place = Part::Place { notebook: nb.clone(), sheet: "s4".into(), at: vec![10.0, 20.0], title: "Analysis".into(), label: "Seite 4".into(), picture: vec![1, 2, 3], here: false };
     let n = a.friends_stick(&a.chat(&b), vec![place, Part::Text { text: "Vorzeichen!".into() }]).unwrap();
     until("the note is there", || b.friends_notes(&nb, "s4").len() == 1);
-    assert_eq!(b.news(|x| matches!(x, News::Message { notebook, sheet, .. } if *notebook == nb && sheet == "s4")), 1);
+    until("the app was told of it", || b.news(|x| matches!(x, News::Message { notebook, sheet, .. } if *notebook == nb && sheet == "s4")) == 1);
     b.friends_done(&b.chat(&a), &n, true).unwrap();
     until("done", || a.friends_notes(&nb, "s4").iter().all(|m| m.done));
 
@@ -578,7 +592,7 @@ fn asleep_nothing_is_open_and_a_look_brings_what_came() {
     let r = b.friends_round(Duration::from_secs(20));
     assert!(r.finished && r.again > 0);
     until("it came with the look", || b.texts(&a) == ["Bist du da?"]);
-    assert_eq!(b.news(|n| matches!(n, News::Message { .. })), 1);
+    until("the app was told", || b.news(|n| matches!(n, News::Message { .. })) == 1);
 
     // n0te isn't running at all: the same without the engine.
     let (chat, r) = (a.chat(&b), b.root.clone());

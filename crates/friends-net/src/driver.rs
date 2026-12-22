@@ -21,7 +21,7 @@ use crate::plan::{self, Address, Asks, When, order};
 use crate::relay::{Health, Note, Pool, Work};
 use crate::nostr::Found;
 use crate::session::{Asked, Group, Kept};
-use crate::state::{Disk, Fetch, Give, Lying, Mark, Rest, Seen, State, What, mark};
+use crate::state::{Disk, Fetch, Give, Hour, Lying, Mark, Rest, Seen, State, What, mark, wait_for};
 use crate::{Clock, Pace, RELAYS, system_clock};
 
 const MINUTE: Millis = 60_000;
@@ -33,7 +33,6 @@ const BUDGET_METERED: usize = 2 << 20;
 /// Parcels fetched from friends' Drives per hour.
 const FETCH_HOUR: usize = 64 << 20;
 const FETCH_HOUR_METERED: usize = 8 << 20;
-const FETCHES: usize = 200;
 /// How long things lie in Drive if nobody confirms them.
 const LIES: Millis = 30 * DAY;
 /// From this size on a parcel goes into Drive, if one is linked: more than four pieces at three
@@ -429,7 +428,7 @@ struct Driver {
     /// Someone waits for the end of a round: until when, whom to tell, what it brought.
     waiting: Vec<(Instant, Sender<Round>, Round)>,
     /// Bytes fetched from friends' Drives since then.
-    fetched: (Millis, usize),
+    fetched: Hour,
     fetching: HashSet<String>,
     giving: bool,
     removing: HashSet<String>,
@@ -489,7 +488,7 @@ impl Driver {
             line: BTreeMap::new(),
             known: BTreeSet::new(),
             waiting: vec![],
-            fetched: (0, 0),
+            fetched: Hour::default(),
             fetching: HashSet::new(),
             giving: false,
             removing: HashSet::new(),
@@ -886,11 +885,8 @@ impl Driver {
     /// Events that are for the driver.
     fn own_part(&mut self, events: &mut Vec<Event>, now: Millis) {
         events.retain(|e| match e {
-            Event::Lies { place, hash, size, .. } => {
-                if self.state.fetches.len() < FETCHES && !self.state.fetches.iter().any(|f| f.place == *place) {
-                    self.state.fetches.push(Fetch { place: place.clone(), hash: *hash, size: *size, since: now, tries: 0, next: now });
-                    self.dirty = true;
-                }
+            Event::Lies { person, place, hash, size } => {
+                self.dirty |= wait_for(&mut self.state.fetches, Fetch { person: *person, place: place.clone(), hash: *hash, size: *size, since: now, tries: 0, next: now });
                 false
             }
             Event::FileTaken { person, hash } => {
@@ -1079,8 +1075,8 @@ impl Driver {
         let old = self.state.fetches.len();
         self.state.fetches.retain(|x| now < x.since + LIES);
         self.dirty |= old != self.state.fetches.len();
-        if now.abs_diff(self.fetched.0) > HOUR {
-            self.fetched = (now, 0);
+        if now.abs_diff(self.fetched.since) > HOUR {
+            self.fetched = Hour::new(now);
         }
         let most = if self.network.metered { FETCH_HOUR_METERED } else { FETCH_HOUR };
         let mut soon: Vec<Millis> = vec![];
@@ -1090,12 +1086,11 @@ impl Driver {
             }
             if x.next > now && x.next - now <= DAY {
                 soon.push(x.next);
-            } else if self.fetched.1 + x.size as usize <= most {
-                self.fetched.1 += x.size as usize;
+            } else if self.fetched.take(x.person, x.size as usize, most) {
                 self.fetching.insert(x.place.clone());
                 self.drive.give(Job::Fetch { place: x.place.clone(), hash: x.hash, size: x.size });
             } else {
-                soon.push(self.fetched.0 + HOUR + 1000);
+                soon.push(self.fetched.since + HOUR + 1000);
             }
         }
 

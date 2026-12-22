@@ -48,7 +48,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         let n = if s.pick == Pick::Shared && !searching { app.shared_with_me.len() } else { shelf::shown(&app.entries, &s.pick, &s.query, s.sort).len() };
         (n, tiles)
     };
-    let main = column![shelf::toolbar(app, count, folders), responsive(move |size| body(app, size.width))];
+    let main = if s.pick == Pick::Friends && !searching { column![crate::friends::page::library(app)] } else { column![shelf::toolbar(app, count, folders), responsive(move |size| body(app, size.width))] };
     let mut layers = iced::widget::Stack::new().push(main).width(Length::Fill).height(Length::Fill);
     // The design's decorations (snow, stars, …) behind the notebooks.
     if let Some(decor) = crate::decor::layer(app.settings.decor, app.settings.decor_motion) {
@@ -61,7 +61,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     // Nothing in the library yet: no sidebar (as on the tablet). A narrow window: it is folded
     // away and comes out over the notebooks (☰; a tap beside or a pick puts it away).
     let folded = shelf::side_folded(app);
-    if !app.entries.is_empty() && !folded {
+    if shelf::has_side(app) && !folded {
         middle = middle.push(shelf::sidebar(app));
     }
     if folded && s.side_open {

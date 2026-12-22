@@ -93,6 +93,7 @@ impl Area {
     pub fn name(self, en: bool) -> &'static str {
         match self {
             Area::Start => "Start",
+            Area::Devices if !crate::friends::enabled() => if en { "Devices" } else { "Geräte" },
             Area::Devices => if en { "Devices & friends" } else { "Geräte & Freunde" },
             Area::Cloud => "Cloud & Backup",
             Area::Design => if en { "Theme" } else { "Design" },
@@ -272,7 +273,7 @@ impl Entry {
         if second.is_empty() { self.area.name(en).to_string() } else { format!("{} › {second}", self.area.name(en)) }
     }
     pub fn exists_on(&self, platform: u8) -> bool {
-        self.on & platform != 0
+        self.on & platform != 0 && (self.key != "friends" || crate::friends::enabled())
     }
 }
 
@@ -488,7 +489,13 @@ impl Help {
         if en { self.question.1 } else { self.question.0 }
     }
     pub fn answer(&self, en: bool) -> &'static str {
-        if en { self.answer.1 } else { self.answer.0 }
+        match (self.goes, en) {
+            // (The area is called so without friends.)
+            ("pair", false) if !crate::friends::enabled() => "Geräte › Gerät dazu, dann den QR-Code scannen",
+            ("pair", true) if !crate::friends::enabled() => "Devices › Add a device, then scan the QR code",
+            (_, true) => self.answer.1,
+            (_, false) => self.answer.0,
+        }
     }
 }
 
