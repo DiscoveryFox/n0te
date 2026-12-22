@@ -38,11 +38,13 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.layout
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -131,6 +133,8 @@ class NotebookActivity : ComponentActivity() {
         private const val STATE_PANES = "panes"
         /** Time per frame for drawing outline pictures (the rest wait for the next frame). */
         private const val THUMB_FRAME_MS = 10L
+        /** A floating bar and one a rule makes small. */
+        private const val SMALL_BAR = 0.84f
         /** How long the zoom rests before text being typed is laid out at its new size. */
         private const val INLINE_SETTLE_MS = 160L
         /** A page being written on gets a new outline picture at most this often (and once the pen rests). */
@@ -151,6 +155,7 @@ class NotebookActivity : ComponentActivity() {
             showInks(v)
             // Away from the laser: what it kept fades.
             if (toolState == NotebookView.Tool.LASER && v != NotebookView.Tool.LASER) panes.forEach { it.view.releaseLaser() }
+            if (toolState != v) lastTool = toolState
             toolState = v
         }
 
@@ -214,8 +219,32 @@ class NotebookActivity : ComponentActivity() {
     private var tick by mutableIntStateOf(0) // bumps when presets change, so swatches redraw
 
     private var settingsOpen = false
-    /** "Leiste anpassen" open over the notebook (held on the bar's empty spot or its ⚙). */
+    /** The bar's editor open over the notebook (held on the bar's empty spot or its ⚙). */
     private var barEditing by mutableStateOf(false)
+    // 1.0 (pkg L): the bar (core bars.rs). The tool before this one ("Letztes Werkzeug").
+    private var lastTool = NotebookView.Tool.PEN
+    /** The bar that shows (by hand or by a rule). */
+    private var shownBar by mutableStateOf("")
+    private val barDef get() = Settings.bars.bars.let { l -> l.firstOrNull { it.id == shownBar } ?: l.firstOrNull { it.id == Settings.bars.active } ?: l.first() }
+    /** Folded or open against what the bar is set to (null: as set). */
+    private var barFold by mutableStateOf<Boolean?>(null)
+    /** The pen writes: a bar set to go away for it is gone; how far a floating one gave way (px). */
+    private var barAway by mutableStateOf(false)
+    private var barDodge by androidx.compose.runtime.mutableFloatStateOf(0f)
+    /** The room a bar at the foot or a side takes from the pages' controls (root px): left, right, bottom. */
+    private var barRoom by mutableStateOf(Triple(0f, 0f, 0f))
+    /** The button last tapped and when; the width shown while a pen button is pulled (and at which). */
+    private var barTapped: Pair<String, Long>? = null
+    private var barPull by mutableStateOf<Pair<String, Float>?>(null)
+    /** The pen as it was before a button with a pen of its own lent its. */
+    private var plainPen: Tools.Favourite? = null
+    private val fingerTaps by lazy { uniffi.n0te_ffi.FingerTaps() }
+    private val penTaps by lazy { uniffi.n0te_ffi.PenTaps() }
+    /** The pen's touch: when, where, how far it went; the undo step on top before the first of two taps. */
+    private var penDown: Triple<Long, androidx.compose.ui.geometry.Offset, Float>? = null
+    private var undoTop: Any? = null
+    private var undoTopAt = 0L
+    private val barBack = Runnable { barAway = false; barDodge = 0f }
     /** The default paper when the settings were opened (new pages follow it only when it changed). */
     private var paperBeforeSettings = Settings.defaultPaper
 
@@ -610,6 +639,7 @@ class NotebookActivity : ComponentActivity() {
         }
         publishOpen()
         SyncHub.openHere = { nb, device -> openFromOutside(nb, device) }
+        BarTimer.say = { act.flash(it) }
         // The laptop's "Auf dem Tablet daneben öffnen": that page beside the active pane.
         SyncHub.openBesideHere = { nb, sheet -> openBeside(act, nb, sheet); act.flash("Der Laptop zeigt hier eine Seite daneben"); true }
         if (Ui.theme.id != themeId) { recreate(); return }
@@ -637,7 +667,93 @@ class NotebookActivity : ComponentActivity() {
         if (!Settings.toolTape && tool == NotebookView.Tool.TAPE) tool = NotebookView.Tool.PEN
     }
 
+    /** A gesture's action (core bars::GESTURE_ACTIONS). */
+    private fun gestureAction(what: String) {
+        when (what) {
+            "undo" -> act.model?.undo()
+            "redo" -> act.model?.redo()
+            "last" -> { tool = lastTool; applyTools(); tick++ }
+            "eraser" -> { tool = if (tool == NotebookView.Tool.ERASER) lastTool else NotebookView.Tool.ERASER; applyTools(); tick++ }
+            "bar" -> { val now = barFold ?: barDef.folded; barFold = if (now != barDef.folded) null else !now }
+        }
+    }
+
+    /** Every touch before anything else sees it: fingers tapped together, the pen (the bar gives way, tapped twice). */
+    private fun barTouches(ev: android.view.MotionEvent) {
+        val a = active
+        if (a == null || a.graph != null || barEditing) { fingerTaps.cancel(); return }
+        val i = ev.actionIndex
+        val t = ev.eventTime.toULong()
+        val pen = ev.getToolType(i) == android.view.MotionEvent.TOOL_TYPE_STYLUS
+        val x = ev.getX(i); val y = ev.getY(i)
+        fun onPage(): Boolean {
+            if (toolbarRect?.contains(androidx.compose.ui.geometry.Offset(x, y)) == true) return false
+            val k = paneRects.indexOfFirst { it.contains(x.toInt(), y.toInt()) }.takeIf { it >= 0 } ?: return false
+            return !(panes.getOrNull(k)?.sidebar == true && x - paneRects[k].left < 330 * resources.displayMetrics.density)
+        }
+        when (ev.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_POINTER_DOWN -> {
+                if (pen) {
+                    fingerTaps.cancel()
+                    if (onPage() && ev.buttonState == 0) { penDown = Triple(ev.eventTime, androidx.compose.ui.geometry.Offset(x, y), 0f); barPen(true, x, y) }
+                } else if (onPage()) fingerTaps.down(ev.getPointerId(i).toULong(), x, y, t) else fingerTaps.cancel()
+            }
+            android.view.MotionEvent.ACTION_MOVE -> for (k in 0 until ev.pointerCount) {
+                val at = androidx.compose.ui.geometry.Offset(ev.getX(k), ev.getY(k))
+                if (ev.getToolType(k) == android.view.MotionEvent.TOOL_TYPE_STYLUS) penDown?.let { d -> penDown = d.copy(third = maxOf(d.third, (at - d.second).getDistance())); barPen(true, at.x, at.y) }
+                else fingerTaps.moved(ev.getPointerId(k).toULong(), at.x, at.y, android.view.ViewConfiguration.get(this).scaledTouchSlop.toFloat())
+            }
+            android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_POINTER_UP -> if (pen) penDown?.let { d ->
+                penDown = null
+                barPen(false, x, y)
+                penTapped(d, ev.eventTime)
+            } else when (fingerTaps.up(ev.getPointerId(i).toULong(), t).toInt()) {
+                2 -> gestureAction(Settings.gesture("gesture_two"))
+                3 -> gestureAction(Settings.gesture("gesture_three"))
+            }
+            android.view.MotionEvent.ACTION_CANCEL -> { fingerTaps.cancel(); if (penDown != null) { penDown = null; barPen(false, 0f, 0f) } }
+        }
+    }
+
+    /** The pen is down at a root point (or lifted): the bar goes away or gives way, and comes back a little later. */
+    private fun barPen(down: Boolean, x: Float, y: Float) {
+        N0te.main.removeCallbacks(barBack)
+        if (!down) { if (barAway || barDodge != 0f) N0te.main.postDelayed(barBack, 900); return }
+        val d = barDef
+        barAway = d.hideWriting
+        // Opened to use one thing: it folds again.
+        if (d.folded && barFold == false) barFold = null
+        val r = toolbarRect
+        if (d.place == "float" && !d.hideWriting && r != null) {
+            val near = 48f * resources.displayMetrics.density
+            val h = window.decorView.height.toFloat()
+            val move = uniffi.n0te_ffi.barsDodge(r.left, r.top - barDodge, r.width, r.height, x, y, near, h)
+            if (move != 0f || !r.inflate(near).contains(androidx.compose.ui.geometry.Offset(x, y))) barDodge = move
+        }
+    }
+
+    /** The pen lifted: two short taps on one spot are a gesture; the dots they left are taken back. */
+    private fun penTapped(d: Triple<Long, androidx.compose.ui.geometry.Offset, Float>, now: Long) {
+        val what = Settings.gesture("gesture_pen")
+        if (what == "none" || tool !in listOf(NotebookView.Tool.PEN, NotebookView.Tool.MARKER, NotebookView.Tool.ERASER, NotebookView.Tool.LASSO)) return
+        val m = act.model ?: return
+        // (Strokes land a moment after the pen lifted: what is on top now was there before this tap.)
+        if (d.first - undoTopAt > 600) undoTop = m.undoTop()
+        undoTopAt = now
+        val slop = 4f * resources.displayMetrics.density
+        if (!penTaps.touch(d.first.toULong(), now.toULong(), d.second.x, d.second.y, d.third, slop)) return
+        undoTopAt = 0L
+        val before = undoTop
+        fun back(tries: Int) {
+            if (m.undoTop() === before && tries > 0) { N0te.main.postDelayed({ back(tries - 1) }, 80); return }
+            m.undoTo(before, 2)
+            gestureAction(what)
+        }
+        N0te.main.postDelayed({ back(3) }, 120)
+    }
+
     override fun onPause() {
+        BarTimer.say = null
         VideoDl.attacher = null // pkg2 D
         if (isFinishing && laptopFollows) {
             SyncHub.laptop?.let { SyncHub.setFollow(it.id, false) }
@@ -677,6 +793,7 @@ class NotebookActivity : ComponentActivity() {
 
     /** A touch in a pane makes it the active one (not on the shared toolbar). */
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        barTouches(ev)
         if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN && panes.size > 1) {
             val onBar = toolbarRect?.contains(androidx.compose.ui.geometry.Offset(ev.x, ev.y)) == true
             if (!onBar) paneRects.indexOfFirst { it.contains(ev.x.toInt(), ev.y.toInt()) }.takeIf { it >= 0 }?.let { panes.getOrNull(it)?.let { p -> activate(p) } }
@@ -2120,8 +2237,11 @@ class NotebookActivity : ComponentActivity() {
             }
             panes.forEach { androidx.compose.runtime.key(it) { it.Ghost() } }
             val a = active
-            if (a == null || a.graph != null || a.slides?.present == true) toolbarRect = null
-            if (a != null && a.graph == null && a.slides?.present != true) androidx.compose.runtime.key(a) {
+            val presents = a?.slides?.present == true
+            // (Presenting has a bar only where a rule gives it one.)
+            val barShows = a != null && a.graph == null && (!presents || Settings.bars.rules.any { it.`when` == "presenting" })
+            if (!barShows) { toolbarRect = null; androidx.compose.runtime.SideEffect { barRoom = Triple(0f, 0f, 0f) } }
+            if (a != null && barShows) androidx.compose.runtime.key(a) {
                 // With a web page beside: compact, over the notebook only (it glides there and back).
                 val w = web
                 val full = slotRects.takeIf { it.isNotEmpty() }?.let { rs -> Area(0, 0, rs.maxOf { it.right }, rs.maxOf { it.bottom }) }
@@ -2146,15 +2266,11 @@ class NotebookActivity : ComponentActivity() {
                 }
                 val left = leftA.value.toInt()
                 val width = widthA.value.toInt()
-                Box(if (over == null || width <= 0) Modifier.fillMaxWidth() else Modifier.offset { androidx.compose.ui.unit.IntOffset(left, 0) }.width(with(density) { width.toDp() })) {
-                    a.Toolbar(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 8.dp).onGloballyPositioned { c ->
-                        val b = c.boundsInRoot()
-                        toolbarRect = b
-                        toolbarBottom = b.bottom
-                    }, compact)
+                Box((if (over == null || width <= 0) Modifier.fillMaxWidth() else Modifier.offset { androidx.compose.ui.unit.IntOffset(left, 0) }.width(with(density) { width.toDp() })).fillMaxHeight()) {
+                    a.Toolbar(compact)
                 }
             }
-            if (barEditing) BarEditorDialog { barEditing = false; keepToolsInBar(); applyTools(); tick++ }
+            if (barEditing) BarEditor(shownBar.ifEmpty { null }) { barEditing = false; barFold = null; keepToolsInBar(); applyTools(); tick++ }
             // pkg2 V: the video player over everything (its picture is the web view under this layer), "+ → Video".
             player?.let { pl ->
                 if (pl.isOpen) {
@@ -4239,7 +4355,13 @@ class NotebookActivity : ComponentActivity() {
             val dens = androidx.compose.ui.platform.LocalDensity.current
             val barDp = with(dens) { barSpace.toDp() }
             val headUp = split && graph == null
-            Box(Modifier.fillMaxSize()) {
+            // A bar at the foot or a side: this pane's controls make room for it.
+            val room = paneRects.getOrNull(panes.indexOf(this))?.takeIf { graph == null && slides?.present != true }?.let { r ->
+                val root = window.decorView
+                with(dens) { PaddingValues(start = (barRoom.first - r.left).coerceIn(0f, r.width() / 2f).toDp(), end = (barRoom.second - (root.width - r.right)).coerceIn(0f, r.width() / 2f).toDp(),
+                    bottom = (barRoom.third - (root.height - r.bottom)).coerceIn(0f, r.height() / 2f).toDp()) }
+            } ?: PaddingValues()
+            Box(Modifier.fillMaxSize().padding(room)) {
                 // Slide mode (Slides.kt): presenting shows only its controls.
                 slides?.let { s ->
                     @Suppress("UNUSED_VARIABLE") val moved = modelTick
@@ -4351,6 +4473,7 @@ class NotebookActivity : ComponentActivity() {
                     // On a text page: typing or writing on it (was in the tool bar, where it moved the tools).
                     if (onTextPage && textEdit == null) ModeSwitch()
                     if (inBoard || currentIsBoard) BoardChip()
+                    TimerChip()
                     // In a split they are in the divider's menu (they covered the pages).
                     if (!divided) PaneChips()
                 }
@@ -4414,9 +4537,20 @@ class NotebookActivity : ComponentActivity() {
                 "split" -> BesideDialog()
                 null -> {}
                 else -> when {
+                    // 1.0 (pkg L): a Fach's buttons, a running timer.
+                    m.startsWith("fach:") -> Dropdown("bar:" + m.removePrefix("fach:")) { FachMenu(m.removePrefix("fach:")) }
+                    m == "timer" -> Dropdown("timer") { TimerMenu() }
                     m.startsWith("width:") -> m.removePrefix("width:").toIntOrNull()?.let { i -> Dropdown("width$i") { WidthMenu(i) } }
                     // 1.0: the colour menu is a small menu like all the others (264 dp).
                     m.startsWith("color:") -> m.removePrefix("color:").toIntOrNull()?.let { i -> Dropdown("color$i") { ColorMenu(i) } }
+                }
+            }
+            barPull?.let { (key, w) ->
+                Dropdown(key, bare = true, focusable = false) {
+                    Row(Modifier.bar(16f).padding(horizontal = 18.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Box(Modifier.width(46.dp).height((w * 1.6f).coerceIn(1f, 24f).dp).clip(RoundedCornerShape(12.dp)).background(Ui.Chalk))
+                        Text(uniffi.n0te_ffi.barsMm(w, false), color = Ui.Chalk, fontSize = 15.sp, fontFamily = Voice.metaFont)
+                    }
                 }
             }
             renaming?.let { (node, old) -> RenameDialog(node, old) }
@@ -4452,14 +4586,18 @@ class NotebookActivity : ComponentActivity() {
 
         /** A card below [anchorKey]'s control; a tap outside closes it. */
         @Composable
-        fun Dropdown(anchorKey: String, compact: Boolean = false, width: androidx.compose.ui.unit.Dp? = null, bare: Boolean = false, content: @Composable () -> Unit) {
+        fun Dropdown(anchorKey: String, compact: Boolean = false, width: androidx.compose.ui.unit.Dp? = null, bare: Boolean = false, focusable: Boolean = true, content: @Composable () -> Unit) {
             val a = anchors[anchorKey] ?: return
             val density = androidx.compose.ui.platform.LocalDensity.current
             val gap = with(density) { 10.dp.roundToPx() }
-            val provider = remember(a) {
+            // From a bar at a side: beside the button, not under it.
+            val side = toolbarRect?.takeIf { it.contains(a.center) }?.let { Bars.place(barDef, Settings.leftHanded) }?.takeIf { it == "left" || it == "right" }
+            val provider = remember(a, side) {
                 object : androidx.compose.ui.window.PopupPositionProvider {
                     override fun calculatePosition(anchorBounds: androidx.compose.ui.unit.IntRect, windowSize: androidx.compose.ui.unit.IntSize,
                         layoutDirection: androidx.compose.ui.unit.LayoutDirection, popupContentSize: androidx.compose.ui.unit.IntSize): androidx.compose.ui.unit.IntOffset {
+                        if (side != null) return androidx.compose.ui.unit.IntOffset(if (side == "left") a.right.toInt() + gap else a.left.toInt() - gap - popupContentSize.width,
+                            (a.top.toInt() - gap).coerceIn(gap, (windowSize.height - popupContentSize.height - gap).coerceAtLeast(gap)))
                         val x = (a.center.x - popupContentSize.width / 2f).toInt().coerceIn(gap, (windowSize.width - popupContentSize.width - gap).coerceAtLeast(gap))
                         val below = a.bottom + gap
                         val y = if (below + popupContentSize.height + gap > windowSize.height && a.top - gap - popupContentSize.height >= 0)
@@ -4470,7 +4608,7 @@ class NotebookActivity : ComponentActivity() {
                 }
             }
             androidx.compose.ui.window.Popup(popupPositionProvider = provider, onDismissRequest = { menu = null; pageFor = null },
-                properties = androidx.compose.ui.window.PopupProperties(focusable = true)) {
+                properties = androidx.compose.ui.window.PopupProperties(focusable = focusable)) {
                 val st = Ui.theme.style
                 val shape = RoundedCornerShape(minOf(st.panel, 22f).dp)
                 // 0.53.0: one width for the small menus, never more than a little over half the
@@ -4920,18 +5058,19 @@ class NotebookActivity : ComponentActivity() {
          * go, see-through or hatched (the colour menu). Instead of a bucket tool in the bar.
          */
         @Composable
-        fun Modifier.colorDrag(color: Int): Modifier {
+        fun Modifier.colorDrag(color: Int, upright: Boolean = false): Modifier {
             if (!Settings.toolFill || readOnly) return this
             val at = remember { arrayOfNulls<androidx.compose.ui.layout.LayoutCoordinates>(1) }
-            return this.onGloballyPositioned { at[0] = it }.pointerInput(color) {
-                detectVerticalDragGestures(
-                    onDragStart = { o -> at[0]?.takeIf { it.isAttached }?.let { colorDrop = ColorDrop(color, it.localToRoot(o)) } },
-                    onDragEnd = { dropColor() },
-                    onDragCancel = { colorDrop = null },
-                ) { change, _ ->
+            return this.onGloballyPositioned { at[0] = it }.pointerInput(color, upright) {
+                val start = { o: Offset -> at[0]?.takeIf { it.isAttached }?.let { colorDrop = ColorDrop(color, it.localToRoot(o)) }; Unit }
+                val drag = { change: androidx.compose.ui.input.pointer.PointerInputChange, _: Float ->
                     change.consume()
                     at[0]?.takeIf { it.isAttached }?.let { c -> colorDrop = colorDrop?.copy(at = c.localToRoot(change.position)) }
+                    Unit
                 }
+                // Out of the bar: down (or up), from a bar at a side sideways.
+                if (upright) detectHorizontalDragGestures(start, { dropColor() }, { colorDrop = null }, drag)
+                else detectVerticalDragGestures(start, { dropColor() }, { colorDrop = null }, drag)
             }
         }
 
@@ -5114,14 +5253,7 @@ class NotebookActivity : ComponentActivity() {
          * The eraser: tap selects it (tap again or hold: its menu); a swipe sideways switches between
          * whole strokes and area, the icon sliding over like the colour palettes.
          */
-        @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-        @Composable
-        fun EraserBtn() {
-            // One state for the button and the eraser menu (each had its own: the icon kept the old mode).
-            var area by this@NotebookActivity::eraserArea
-            val selected = tool == NotebookView.Tool.ERASER
-            Box(
-                Modifier.anchor("eraser").size(width = 44.dp, height = 38.dp).clip(CircleShape).background(if (selected) Ui.Chalk else Color.Transparent)
+        fun Modifier.eraserSwipe(): Modifier = this
                     .pointerInput(Unit) {
                         var acc = 0f
                         val step = 28.dp.toPx()
@@ -5130,30 +5262,27 @@ class NotebookActivity : ComponentActivity() {
                             if (kotlin.math.abs(acc) >= step) {
                                 change.consume()
                                 eraserDir = if (acc < 0) 1 else -1
-                                area = !area
-                                Settings.set("eraser_mode", if (area) "area" else "stroke")
+                                eraserArea = !eraserArea
+                                Settings.set("eraser_mode", if (eraserArea) "area" else "stroke")
                                 tool = NotebookView.Tool.ERASER; applyTools()
-                                status = if (area) "Radierer: nur Bereich" else "Radierer: ganze Striche"
+                                status = if (eraserArea) "Radierer: nur Bereich" else "Radierer: ganze Striche"
                                 N0te.main.removeCallbacks(clearStatus)
                                 N0te.main.postDelayed(clearStatus, 1200)
                                 acc = 0f
                             }
                         }
                     }
-                    .toolTap(onLongClick = { menu = "eraser" }) {
-                        if (selected) menu = "eraser" else { tool = NotebookView.Tool.ERASER; applyTools() }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                androidx.compose.animation.AnimatedContent(targetState = area, transitionSpec = { slideDir(eraserDir) }, label = "eraser") { a ->
+
+        @Composable
+        fun EraserIcon(tint: Color, size: androidx.compose.ui.unit.Dp) {
+                androidx.compose.animation.AnimatedContent(targetState = eraserArea, transitionSpec = { slideDir(eraserDir) }, label = "eraser") { a ->
                     Box(contentAlignment = Alignment.Center) {
-                        GlyphIcon(Glyph.ERASER, tint = if (selected) Ui.Black else Ui.Chalk)
+                        GlyphIcon(Glyph.ERASER, tint, size)
                         // Area mode: a small dotted patch at the eraser's foot.
                         if (a) Box(Modifier.align(Alignment.BottomEnd).offset(x = 7.dp, y = 2.dp).size(9.dp).clip(CircleShape)
-                            .border(1.5.dp, if (selected) Ui.Black else Ui.Red, CircleShape))
+                            .border(1.5.dp, if (tint == Ui.Black) Ui.Black else Ui.Red, CircleShape))
                     }
                 }
-            }
         }
 
         /**
@@ -5161,21 +5290,16 @@ class NotebookActivity : ComponentActivity() {
          * (tap again or hold: the mode menu); a swipe sideways steps through the modes, the icon
          * sliding like the eraser's and the palettes.
          */
-        @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
-        @Composable
-        fun SelectBtn() {
-            val mode = selectMode
+        fun Modifier.selectSwipe(): Modifier {
             val modes = SELECT_MODES
             val names = mapOf("free" to "Auswahl: Lasso", "rect" to "Auswahl: Rechteck", "snip" to "Ausschnitt: Bereich aufziehen, wird kopiert",
                 "space" to "Platz einfügen: an einer Stelle nach unten oder zur Seite ziehen")
-            val selected = tool == NotebookView.Tool.LASSO
             fun set(m: String, dir: Int) {
                 selectDir = dir; selectMode = m; Settings.set("select_mode", m)
                 tool = NotebookView.Tool.LASSO; applyTools()
                 status = names[m]; N0te.main.removeCallbacks(clearStatus); N0te.main.postDelayed(clearStatus, 1500)
             }
-            Box(
-                Modifier.anchor("select").size(width = 44.dp, height = 38.dp).clip(CircleShape).background(if (selected) Ui.Chalk else Color.Transparent)
+            return this
                     .pointerInput(Unit) {
                         var acc = 0f
                         val step = 28.dp.toPx()
@@ -5189,21 +5313,18 @@ class NotebookActivity : ComponentActivity() {
                             }
                         }
                     }
-                    .toolTap(onLongClick = { menu = "select" }) {
-                        if (selected) menu = "select" else { tool = NotebookView.Tool.LASSO; applyTools() }
-                    },
-                contentAlignment = Alignment.Center,
-            ) {
-                androidx.compose.animation.AnimatedContent(targetState = mode, transitionSpec = { slideDir(selectDir) }, label = "select") { m ->
-                    val tint = if (selected) Ui.Black else Ui.Chalk
+        }
+
+        @Composable
+        fun SelectIcon(tint: Color, size: androidx.compose.ui.unit.Dp) {
+                androidx.compose.animation.AnimatedContent(targetState = selectMode, transitionSpec = { slideDir(selectDir) }, label = "select") { m ->
                     when (m) {
-                        "rect" -> GlyphIcon(Glyph.RECT_SELECT, tint)
-                        "snip" -> GlyphIcon(Glyph.CROP, tint)
-                        "space" -> GlyphIcon(Glyph.SPACE, tint)
-                        else -> GlyphIcon(Glyph.LASSO, tint)
+                        "rect" -> GlyphIcon(Glyph.RECT_SELECT, tint, size)
+                        "snip" -> GlyphIcon(Glyph.CROP, tint, size)
+                        "space" -> GlyphIcon(Glyph.SPACE, tint, size)
+                        else -> GlyphIcon(Glyph.LASSO, tint, size)
                     }
                 }
-            }
         }
 
         /** How the selection tool selects (0.53.0): the three ways ticked; "Platz einfügen" below a line. */
@@ -5239,10 +5360,10 @@ class NotebookActivity : ComponentActivity() {
          * down still fills). The swipe takes its moves (the bar doesn't scroll along, no swatch
          * takes it as a tap or a hold), one palette per [step] of it.
          */
-        fun Modifier.paletteSwipe(): Modifier = this.pointerInput(Unit) {
+        fun Modifier.paletteSwipe(upright: Boolean = false): Modifier = this.pointerInput(upright) {
             var acc = 0f
             val step = 40.dp.toPx()
-            detectHorizontalDragGestures(onDragStart = { acc = 0f }) { change, dx ->
+            val drag = { change: androidx.compose.ui.input.pointer.PointerInputChange, dx: Float ->
                 change.consume()
                 acc += dx
                 if (kotlin.math.abs(acc) >= step) {
@@ -5250,6 +5371,7 @@ class NotebookActivity : ComponentActivity() {
                     acc = 0f
                 }
             }
+            if (upright) detectVerticalDragGestures(onDragStart = { acc = 0f }, onVerticalDrag = drag) else detectHorizontalDragGestures(onDragStart = { acc = 0f }, onHorizontalDrag = drag)
         }
 
         /** The pane's chips: guests, live, following, zoom, page (at its bottom, or in the divider's menu). */
@@ -5380,140 +5502,436 @@ class NotebookActivity : ComponentActivity() {
             menu = null
         }
 
+        /**
+         * The bar as the user built it (1.0, core bars.rs): by hand or by a rule one of several;
+         * docked at an edge, floating (smaller, it gives way to the pen) or folded into one round
+         * button. In a row where everything fits (measured, not guessed), else in two, rows too
+         * long slide sideways or flow on. [compact] (a web page beside): two rows at once. An empty
+         * spot of it held opens the editor.
+         */
         @Composable
-        fun Toolbar(modifier: Modifier, compact: Boolean = false) {
-            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
-                // As the user arranged it (Leiste anpassen, core toolbar.rs): one bar when
-                // everything fits the width (measured, not guessed: favourites and the tape make
-                // it wider), else two rows as split there (the pens below by default); rows that
-                // still don't fit slide sideways, so nothing at the end is ever cut off. Compact
-                // (a web page beside) is always two rows; "Immer eine Leiste" always one.
-                // Holding an empty spot of it opens the editor.
-                val fit = Modifier.widthIn(max = maxWidth - 16.dp)
-                val room = maxWidth - 16.dp
-                val bar = Settings.toolbar
-                val hold = { barEditing = true }
-                Column(modifier.align(Alignment.TopCenter).animateContentSize(androidx.compose.animation.core.tween(300)), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    val texting = textEdit != null
-                    if (readOnly) {
-                        // A guest who may only read: no tools, a clear note instead.
-                        val nav = remember(bar) { uniffi.n0te_ffi.toolbarRows(bar, BarItems.nav, false, false).firstOrNull().orEmpty() }
-                        Bar(fit, true) { nav.forEach { BarItem(it) }; Divider(); ReadOnlyNote() }
-                    } else {
-                        val one = remember(bar, texting) { uniffi.n0te_ffi.toolbarRows(bar, BarItems.has, false, texting).firstOrNull().orEmpty() }
-                        val two = remember(bar, texting) { uniffi.n0te_ffi.toolbarRows(bar, BarItems.has, true, texting) }
-                        // "Zu breite Reihen seitlich schieben" off: a row too wide flows onto another.
-                        val flow = bar.scroll == false
-                        if (bar.oneRow) Bar(fit, true, onHold = hold) { one.forEach { BarItem(it) } }
-                        else OneOrTwoRows(
-                            room = if (compact) 0.dp else room,
-                            one = { Bar(onHold = hold) { one.forEach { BarItem(it) } } },
-                            two = {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    two.forEach { r -> if (flow) FlowBar(fit, hold) { r.forEach { BarItem(it) } } else Bar(fit, true, onHold = hold) { r.forEach { BarItem(it) } } }
-                                }
-                            },
-                        )
+        fun Toolbar(compact: Boolean = false) {
+            val json = Settings.barsJson
+            val typing = textEdit != null
+            val presents = slides != null
+            val folder = remember(title, nbId) { runCatching { model?.nb?.folder() }.getOrNull() ?: "" }
+            val divides = divided
+            val pick = remember(json, folder, presents, divides, typing) { uniffi.n0te_ffi.barsPick(json, folder, presents, divides, typing) }
+            val d = Settings.bars.bars.firstOrNull { it.id == pick.bar } ?: return
+            androidx.compose.runtime.SideEffect { shownBar = d.id }
+            val place = Bars.place(d, Settings.leftHanded)
+            val upright = place == "left" || place == "right"
+            val folded = barFold ?: d.folded
+            // Over the pages: nothing makes room for it.
+            val over = place == "float" || folded || d.folded || slides?.present == true
+            val away = d.hideWriting && barAway
+            val k = if (place == "float" || pick.small) SMALL_BAR else 1f
+            val dens = androidx.compose.ui.platform.LocalDensity.current
+            val dodge by androidx.compose.animation.core.animateFloatAsState(if (place == "float") barDodge else 0f, label = "dodge")
+            if (away || barEditing) androidx.compose.runtime.SideEffect { toolbarRect = null }
+            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize().statusBarsPadding().padding(8.dp)) {
+                val room = (if (upright) maxHeight else maxWidth) / k
+                val at = when (place) {
+                    "bottom" -> Modifier.align(Alignment.BottomCenter)
+                    "left" -> Modifier.align(Alignment.CenterStart)
+                    "right" -> Modifier.align(Alignment.CenterEnd)
+                    "float" -> Modifier.floatAt(d.atX, d.atY) { dodge }
+                    else -> Modifier.align(Alignment.TopCenter)
+                }
+                androidx.compose.animation.AnimatedVisibility(!away && !barEditing, at.onGloballyPositioned { c ->
+                    val b = c.boundsInRoot()
+                    if (b.width > 0f && !away && !barEditing) {
+                        toolbarRect = b
+                        val root = window.decorView
+                        toolbarBottom = if (place == "top" && !over) b.bottom else 0f
+                        barRoom = if (over) Triple(0f, 0f, 0f) else Triple(if (place == "left") b.right else 0f, if (place == "right") root.width - b.left else 0f, if (place == "bottom") root.height - b.top else 0f)
+                    }
+                }, enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(180)), exit = androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(120))) {
+                    androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(dens.density * k, dens.fontScale)) {
+                        if (folded) Box(barSkin().frame(Modifier, true).size(48.dp).toolTap(onLongClick = { barEditing = true }) { barFold = if (d.folded) false else null }, contentAlignment = Alignment.Center) {
+                            GlyphIcon(Glyph.TOOLBAR, Ui.Chalk, 22.dp)
+                        } else Box(Modifier.animateContentSize(androidx.compose.animation.core.tween(300)), contentAlignment = Alignment.Center) { BarRows(d, json, place, room, compact, typing && pick.textTools, over) }
                     }
                 }
             }
         }
 
-        /** [one] when its natural width fits [room], else [two] (both measured each layout pass). */
+        /** The bar's rows: one where it fits, else two (as set). */
         @Composable
-        fun OneOrTwoRows(room: androidx.compose.ui.unit.Dp, one: @Composable () -> Unit, two: @Composable () -> Unit) {
+        fun BarRows(d: uniffi.n0te_ffi.FfiBarDef, json: String, place: String, room: androidx.compose.ui.unit.Dp, compact: Boolean, texting: Boolean, over: Boolean) {
+            val upright = place == "left" || place == "right"
+            val left = Settings.leftHanded && !upright
+            // A guest who may only read: no tools, a clear note instead.
+            val has = if (readOnly) Bars.nav else if (upright) Bars.has - "title" else Bars.has
+            fun rows(two: Boolean) = uniffi.n0te_ffi.barsRows(json, d.id, has, two, texting && !readOnly).map { if (left) it.reversed() else it }
+            val one = remember(json, d.id, has, texting, left) { rows(false) }
+            val two = remember(json, d.id, has, texting, left) { rows(true) }
+            val lk = BarLook(d, place, over)
+            // The downloads' ring stands at ⚙; without it at the bar's end.
+            val ring = d.buttons.none { it.kind == "settings" }
+            @Composable fun Frames(list: List<List<String>>, max: androidx.compose.ui.unit.Dp?) {
+                val body: @Composable () -> Unit = {
+                    list.forEachIndexed { i, r ->
+                        BarFrame(lk, max, slides = max != null && !Bars.flows(d), flows = max != null && Bars.flows(d)) {
+                            r.forEach { id -> androidx.compose.runtime.key(id) { BarItem(id, lk) } }
+                            if (readOnly) { Divider(); ReadOnlyNote() }
+                            if (ring && i == list.size - 1) Downloads()
+                        }
+                    }
+                }
+                if (upright) Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) { body() }
+                else Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) { body() }
+            }
+            when {
+                readOnly || two.size < 2 || d.rows == "one" -> Frames(one, room)
+                d.rows == "two" -> Frames(two, room)
+                else -> OneOrTwoRows(if (compact && !upright) 0.dp else room, upright, { Frames(one, null) }, { Frames(two, room) })
+            }
+        }
+
+        /** How a bar's buttons are drawn; [fach]: they stand in that Fach's menu (its button's anchor). */
+        inner class BarLook(val def: uniffi.n0te_ffi.FfiBarDef, val place: String, val over: Boolean, val fach: String? = null) {
+            val upright get() = place == "left" || place == "right"
+        }
+
+        /** [one] when its natural length fits [room], else [two] (both measured each layout pass). */
+        @Composable
+        fun OneOrTwoRows(room: androidx.compose.ui.unit.Dp, upright: Boolean, one: @Composable () -> Unit, two: @Composable () -> Unit) {
             androidx.compose.ui.layout.SubcomposeLayout { c ->
                 val limit = room.roundToPx()
                 val probe = subcompose("one", one).map { it.measure(androidx.compose.ui.unit.Constraints()) }
-                val fits = probe.isNotEmpty() && probe.maxOf { it.width } <= limit
+                val fits = probe.isNotEmpty() && probe.maxOf { if (upright) it.height else it.width } <= limit
                 val shown = if (fits) probe else subcompose("two", two).map { it.measure(c.copy(minWidth = 0, minHeight = 0)) }
                 val w = shown.maxOfOrNull { it.width } ?: 0
                 val h = shown.maxOfOrNull { it.height } ?: 0
-                layout(w, h) { shown.forEach { it.placeRelative((w - it.width) / 2, 0) } }
+                layout(w, h) { shown.forEach { it.placeRelative((w - it.width) / 2, (h - it.height) / 2) } }
             }
         }
 
-        @Composable
-        fun Bar(fit: Modifier = Modifier, scroll: Boolean = false, onHold: (() -> Unit)? = null, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
-            Row(
-                fit.bar(24f).then(if (scroll) Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()) else Modifier)
-                    // (The buttons take their own presses: only an empty spot is held here.)
-                    .then(if (onHold != null) Modifier.pointerInput(Unit) { detectTapGestures(onLongPress = { onHold() }) } else Modifier)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) { content() }
-        }
-
-        /** A bar whose buttons flow onto another row where they don't fit (instead of sliding). */
+        /** One row of the bar in its frame (BarSkin.kt), at most [max] long: it slides, or its buttons flow on. */
         @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
         @Composable
-        fun FlowBar(fit: Modifier, onHold: () -> Unit, content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit) {
-            androidx.compose.foundation.layout.FlowRow(
-                fit.bar(24f).pointerInput(Unit) { detectTapGestures(onLongPress = { onHold() }) }.padding(horizontal = 8.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) { content() }
+        fun BarFrame(lk: BarLook, max: androidx.compose.ui.unit.Dp?, slides: Boolean, flows: Boolean, content: @Composable () -> Unit) {
+            val sk = barSkin()
+            // (The buttons take their own presses: only an empty spot is held here.)
+            val hold = Modifier.pointerInput(Unit) { detectTapGestures(onLongPress = { barEditing = true }) }
+            val long = if (max == null) Modifier else if (lk.upright) Modifier.heightIn(max = max) else Modifier.widthIn(max = max)
+            val m = sk.frame(long, lk.over)
+            when {
+                lk.upright -> Column((if (slides || flows) m.verticalScroll(androidx.compose.foundation.rememberScrollState()) else m).then(hold).padding(horizontal = sk.padAcross, vertical = sk.padAlong),
+                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(sk.gap)) { content() }
+                flows -> androidx.compose.foundation.layout.FlowRow(m.then(hold).padding(horizontal = sk.padAlong, vertical = sk.padAcross),
+                    horizontalArrangement = Arrangement.spacedBy(sk.gap, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(4.dp)) { content() }
+                else -> Row((if (slides) m.horizontalScroll(androidx.compose.foundation.rememberScrollState()) else m).then(hold).padding(horizontal = sk.padAlong, vertical = sk.padAcross),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(sk.gap)) { content() }
+            }
         }
 
-        /** One item of the bar by its id (core toolbar.rs), a divider ("|") or the text tools. */
+        /** Small things one after the other, along the bar. */
         @Composable
-        fun androidx.compose.foundation.layout.RowScope.BarItem(id: String) {
+        fun BarLine(upright: Boolean, gap: androidx.compose.ui.unit.Dp, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+            if (upright) Column(modifier, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(gap)) { content() }
+            else Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(gap)) { content() }
+        }
+
+        /** 0.52.0: the video downloads' ring (in the browser's bar while that shows; once, in the first notebook's bar). */
+        @Composable
+        fun Downloads() { if (web == null && panes.firstOrNull() === this@Pane) DownloadRing(canAttach = !readOnly) { j, what -> downloadAction(j, what) } }
+
+        /** One item of the bar by its id, or the text tools. */
+        @Composable
+        fun BarItem(id: String, lk: BarLook) {
             @Suppress("UNUSED_VARIABLE") val t = tick
-            when (id) {
-                "|" -> Divider()
-                // While a text box is typed in: its formatting where the pens are.
-                "text_tools" -> TextTools()
-                "back" -> IconBtn(Glyph.BACK) { model?.flush(); finish() }
-                "outline" -> IconBtn(Glyph.MENU, selected = sidebar) { sidebar = !sidebar; held = null; inlineRename = null; confirmDelete = null }
-                // The title takes what room is left (the tools come first).
+            // While a text box is typed in: its formatting where the pens are.
+            if (id == "text_tools") return TextTools()
+            val b = lk.def.buttons.firstOrNull { it.id == id } ?: return
+            when (b.kind) {
+                "divider" -> barSkin().Divider(lk.upright)
+                "space" -> Spacer(Modifier.size(barSkin().tool * 0.7f))
                 // Always as wide: a long or short title never moves the tools.
                 "title" -> Text(title, color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.width(132.dp).padding(horizontal = 6.dp))
-                // Held: the bar's editor (Leiste anpassen).
-                "settings" -> {
-                    // 0.52.0: the video downloads' ring (in the browser's bar while that shows; once, in the first notebook's bar).
-                    if (web == null && panes.firstOrNull() === this@Pane) DownloadRing(canAttach = !readOnly) { j, what -> downloadAction(j, what) }
-                    IconBtn(Glyph.SETTINGS, onLongClick = { barEditing = true }) { openSettings() }
-                }
-                // ⧉: another notebook (or this one again) beside this one.
-                "split" -> IconBtn(Glyph.SPLIT, selected = menu == "split", key = "split") { menu = if (menu == "split") null else "split" }
-                // 0.53.0: slide mode and presenting (before only in the zoom menu, gone with the zoom chip).
-                "present" -> IconBtn(Glyph.PLAY, selected = menu == "present" || slides != null, key = "present") { menu = if (menu == "present") null else "present" }
-                // Pen: tap selects it (tap again or hold for the pen type).
-                "pen" -> IconBtn(Glyph.PEN, selected = tool == NotebookView.Tool.PEN, key = "pen",
-                    onLongClick = { menu = "pen" }) { if (tool == NotebookView.Tool.PEN) menu = "pen" else { tool = NotebookView.Tool.PEN; applyTools() } }
-                "marker" -> IconBtn(Glyph.MARKER, selected = tool == NotebookView.Tool.MARKER) { tool = NotebookView.Tool.MARKER; applyTools() }
-                // Masking tape: tap selects it (tap again or hold: open or cover all, take this page's off).
-                "tape" -> IconBtn(Glyph.TAPE, selected = tool == NotebookView.Tool.TAPE, key = "tape", onLongClick = { menu = "tape" }) {
-                    if (tool == NotebookView.Tool.TAPE) menu = "tape" else {
-                        tool = NotebookView.Tool.TAPE; applyTools()
-                        // 0.53.0: the whole explanation once (it was a paragraph in the tape's menu).
-                        if (Settings.tapeHintSeen) flash("Abdeckband: ziehen legt ein Band, antippen deckt auf")
-                        else { Settings.set("tape_hint_seen", true); flash("Abdeckband: ziehen legt ein Band in Farbe und Breite des Stifts, antippen deckt auf und wieder ab (auch mit dem Finger). Aufgedeckt bleibt nur bis zum Schließen.") }
+                "colors" -> Colors(lk.def, lk.upright)
+                "widths" -> Widths(lk.def)
+                "favourites" -> Favourites(lk.upright)
+                "settings" -> { Downloads(); BarButton(b, lk) }
+                else -> BarButton(b, lk)
+            }
+        }
+
+        /** A button's round face with its touches (core bars: tapped, again, twice, held, pulled). */
+        @Composable
+        fun BarButton(b: uniffi.n0te_ffi.FfiButton, lk: BarLook) {
+            val sk = barSkin()
+            val s = sk.tool * Bars.scale(b.size)
+            val on = barOn(b)
+            val enabled = barEnabled(b)
+            // A pen of its own keeps its colour in sight: ringed, not filled.
+            val ring = b.pen != null
+            val fach = b.kind == "fach"
+            val shape = if (fach) RoundedCornerShape(s * 0.33f) else CircleShape
+            val key = lk.fach ?: "bar:${b.id}"
+            val tint = sk.tint(on && !ring, enabled)
+            val icon = s * 22f / 38f
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Box(
+                    // (Its kind too: a menu opened another way hangs from it.)
+                    Modifier.then(if (lk.fach == null) Modifier.anchor(key).anchor(if (b.kind == "share") "export" else b.kind) else Modifier).size(width = if (b.kind == "eraser" || b.kind == "select") s * 44f / 38f else s, height = s).clip(shape)
+                        .background(when { ring && on -> Ui.Chalk.copy(alpha = 0.18f); fach && !on -> Ui.Elevated; else -> sk.face(on) })
+                        .then(if (ring && on) Modifier.border(1.dp, Ui.Chalk, shape) else Modifier)
+                        .then(when (b.kind) { "eraser" -> Modifier.eraserSwipe(); "select" -> Modifier.selectSwipe(); else -> Modifier })
+                        .barPull(b, lk, key)
+                        .toolTap(enabled = enabled, onLongClick = { barTouch(b, "hold", key) }) { barTouch(b, "tap", key) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    when (b.kind) {
+                        "eraser" -> EraserIcon(tint, icon)
+                        "select" -> SelectIcon(tint, icon)
+                        "instrument" -> GlyphIcon(INSTRUMENTS.getOrNull(instrument)?.first ?: Glyph.RULER, tint, icon)
+                        else -> BarIcon(b, tint, icon)
                     }
                 }
-                "eraser" -> EraserBtn()
-                "select" -> SelectBtn()
-                // Laser: tap selects it (tap again or hold: its colour, size and trail).
-                // While strokes it keeps show (a trail that stays): a tap lets go of them first.
-                "laser" -> IconBtn(Glyph.LASER, selected = tool == NotebookView.Tool.LASER, key = "laser", onLongClick = { menu = "laser" }) {
-                    if (tool == NotebookView.Tool.LASER) { if (!view.releaseLaser()) menu = "laser" } else { tool = NotebookView.Tool.LASER; applyTools() }
-                }
-                "text" -> IconBtn(Glyph.TEXT, selected = tool == NotebookView.Tool.TEXT) { tool = NotebookView.Tool.TEXT; applyTools(); flash("Text: tippen schreibt, ziehen verschiebt") }
-                "colors" -> Colors()
-                "widths" -> Widths()
-                "favourites" -> Favourites()
-                "undo" -> IconBtn(Glyph.UNDO, enabled = canUndo) { model?.undo() }
-                "redo" -> IconBtn(Glyph.REDO, enabled = canRedo) { model?.redo() }
-                // Pen-only (default) vs. finger drawing.
-                "hand" -> IconBtn(Glyph.HAND, selected = !penOnly) { penOnly = !penOnly; applyTools() }
-                // The instrument: tap lays it down / takes it away, hold picks which one.
-                "instrument" -> IconBtn(INSTRUMENTS.getOrNull(instrument)?.first ?: Glyph.RULER, selected = rulerOn, key = "instrument", onLongClick = { menu = "instrument" }) { rulerOn = !rulerOn; applyTools(); if (rulerOn) instrumentHint(instrument) }
-                // Always in its place (greyed in a board, where it doesn't write); a board is opened
-                // and left with its chip at the bottom, so nothing here comes and goes.
-                "loupe" -> IconBtn(Glyph.LOUPE, selected = loupe, enabled = !inBoard) { toggleLoupe() }
-                "add" -> IconBtn(Glyph.PLUS, selected = menu == "add", key = "add") { menu = if (menu == "add") null else "add" }
-                "share" -> IconBtn(Glyph.SHARE, selected = menu == "export", key = "export") { menu = if (menu == "export") null else "export" }
+                if (b.label) Text(b.name, color = Ui.Muted, fontSize = 10.sp, lineHeight = 12.sp, maxLines = 1, softWrap = false)
             }
+        }
+
+        /** Whether button [b] is the tool in use (a pen of its own: with its pen). */
+        fun barIsTool(b: uniffi.n0te_ffi.FfiButton): Boolean {
+            val own = { barDef.buttons.any { x -> x.id != b.id && x.pen?.let { Bars.writesAs(it, currentFavourite()) } == true } }
+            return when (b.kind) {
+                "pen" -> b.pen?.let { Bars.writesAs(it, currentFavourite()) } ?: (tool == NotebookView.Tool.PEN && !own())
+                "marker" -> tool == NotebookView.Tool.MARKER && !own()
+                "tape" -> tool == NotebookView.Tool.TAPE
+                "eraser" -> tool == NotebookView.Tool.ERASER
+                "select" -> tool == NotebookView.Tool.LASSO
+                "laser" -> tool == NotebookView.Tool.LASER
+                "text" -> tool == NotebookView.Tool.TEXT
+                else -> false
+            }
+        }
+
+        /** Whether what a button puts on the page (the instrument, the magnifier, the finger) is on. */
+        fun barLies(b: uniffi.n0te_ffi.FfiButton): Boolean = when (b.kind) {
+            "hand" -> !penOnly
+            "loupe" -> loupe
+            "instrument" -> rulerOn
+            else -> rulerOn && Bars.INSTRUMENTS.indexOf(b.kind) == instrument
+        }
+
+        fun barOn(b: uniffi.n0te_ffi.FfiButton): Boolean = barIsTool(b) || barLies(b) || when (b.kind) {
+            "outline" -> sidebar
+            "split", "add" -> menu == b.kind
+            "present" -> menu == "present" || slides != null
+            "share" -> menu == "export"
+            "fach" -> menu == "fach:${b.id}"
+            // (currentPage: Compose follows the page in view.)
+            "mark" -> currentPage >= 0 && view.currentSheet()?.node in marks
+            else -> false
+        }
+
+        fun barEnabled(b: uniffi.n0te_ffi.FfiButton): Boolean = when (b.kind) {
+            "undo" -> canUndo
+            "redo" -> canRedo
+            // Always in its place (greyed in a board, where it doesn't write).
+            "loupe" -> !inBoard
+            else -> true
+        }
+
+        /** Button [b] was touched ("tap", "hold"): what it does then; [key]: the anchor its menus hang from. */
+        fun barTouch(b: uniffi.n0te_ffi.FfiButton, touch: String, key: String) {
+            var e = touch
+            if (e == "tap") {
+                val now = android.os.SystemClock.uptimeMillis()
+                val tool = barIsTool(b)
+                e = Bars.event(b, tool || barLies(b), barTapped, now)
+                barTapped = if (e == "double") null else b.id to now
+                if (e == "double") menu = null
+                // Strokes the laser keeps go first.
+                else if (b.kind == "laser" && tool && view.releaseLaser()) return
+            }
+            barAction(b, Bars.action(b, e), key)
+        }
+
+        fun barAction(b: uniffi.n0te_ffi.FfiButton, action: String, key: String) {
+            fun hang(at: String) { anchors[key]?.let { anchors[at] = it } }
+            when (action) {
+                "use" -> barUse(b, key)
+                "menu" -> {
+                    // The pen's menu is about the pen of this button.
+                    b.pen?.let { if (!barIsTool(b)) takePen(it) }
+                    val m = if (b.kind in Bars.INSTRUMENTS) "instrument" else b.kind
+                    hang(m)
+                    menu = m
+                }
+                "colors" -> { hang("color$colorIdx"); menu = "color:$colorIdx" }
+                "last", "undo", "redo" -> gestureAction(action)
+                "eraser" -> { tool = NotebookView.Tool.ERASER; applyTools() }
+                "edit" -> { menu = null; barEditing = true }
+            }
+        }
+
+        /** A pen of a button becomes the pen in use (the one before is kept for the plain pen). */
+        fun takePen(p: uniffi.n0te_ffi.FfiPen) {
+            if (p.kind != "MARKER") {
+                val pens = Tools.penSet
+                val now = if (Tools.markerShown) Tools.Favourite(false, Tools.pen, pens.ink(), pens.widthNow(), Tools.dash) else Tools.Favourite(false, Tools.pen, freeInk ?: Tools.inks[colorIdx], freeWidth ?: Tools.widths[widthIdx], Tools.dash)
+                if (barDef.buttons.none { x -> x.pen?.let { Bars.writesAs(it, now) } == true }) plainPen = now
+            }
+            useFavourite(Bars.favourite(p))
+        }
+
+        /** What a button does when it is tapped (Auswählen, Ausführen, Öffnen …). */
+        fun barUse(b: uniffi.n0te_ffi.FfiButton, key: String) {
+            // From a Fach: it closes behind the button.
+            if (menu?.startsWith("fach:") == true && b.kind != "fach") menu = null
+            fun toggle(m: String) { anchors[key]?.let { anchors[m] = it }; menu = if (menu == m) null else m }
+            fun pick(t: NotebookView.Tool) { tool = t; applyTools() }
+            when (b.kind) {
+                "back" -> { model?.flush(); finish() }
+                "outline" -> { sidebar = !sidebar; held = null; inlineRename = null; confirmDelete = null }
+                "settings" -> openSettings()
+                // ⧉: another notebook (or this one again) beside this one; ▷: slide mode and presenting; +; share.
+                "split", "present", "add" -> toggle(b.kind)
+                "share" -> toggle("export")
+                "pen" -> {
+                    val own = b.pen
+                    if (own != null) return takePen(own)
+                    pick(NotebookView.Tool.PEN)
+                    // Another button's pen is in: the plain one again.
+                    if (!barIsTool(b)) plainPen?.let { useFavourite(it) }
+                }
+                "marker" -> pick(NotebookView.Tool.MARKER)
+                "tape" -> {
+                    pick(NotebookView.Tool.TAPE)
+                    // 0.53.0: the whole explanation once (it was a paragraph in the tape's menu).
+                    if (Settings.tapeHintSeen) flash("Abdeckband: ziehen legt ein Band, antippen deckt auf")
+                    else { Settings.set("tape_hint_seen", true); flash("Abdeckband: ziehen legt ein Band in Farbe und Breite des Stifts, antippen deckt auf und wieder ab (auch mit dem Finger). Aufgedeckt bleibt nur bis zum Schließen.") }
+                }
+                "eraser" -> pick(NotebookView.Tool.ERASER)
+                "select" -> pick(NotebookView.Tool.LASSO)
+                "laser" -> pick(NotebookView.Tool.LASER)
+                "text" -> { pick(NotebookView.Tool.TEXT); flash("Text: tippen schreibt, ziehen verschiebt") }
+                "undo" -> model?.undo()
+                "redo" -> model?.redo()
+                "hand" -> { penOnly = !penOnly; applyTools() }
+                "instrument" -> { rulerOn = !rulerOn; applyTools(); if (rulerOn) instrumentHint(instrument) }
+                "loupe" -> toggleLoupe()
+                "page" -> addPage("below")
+                "picture" -> { pickFor = this; pickImage.launch("image/*") }
+                "pdf" -> addPage("pdf")
+                "graph" -> { view.startPlotBox { id, p -> startGraph(id, p, true) }; flash("Koordinatensystem: ein Rechteck aufziehen (antippen: übliche Größe)") }
+                "formula" -> barFormula()
+                "browser" -> startBrowser(this)
+                "mark" -> view.currentSheet()?.let { p -> val was = p.node in marks; model?.setMarked(p.node, !was); flash(if (was) "Nicht mehr gemerkt" else "Seite gemerkt: oben in der Gliederung") }
+                "timer" -> when {
+                    BarTimer.rang -> BarTimer.stop()
+                    BarTimer.runs -> toggle("timer")
+                    else -> startTimer(b.arg.toIntOrNull() ?: 25)
+                }
+                // Package W3 puts the friends here.
+                "friends" -> flash("Freunde kommen bald")
+                "design" -> startActivity(Intent(this@NotebookActivity, SettingsActivity::class.java).putExtra(SettingsActivity.EXTRA_SECTION, "design").also { settingsOpen = true })
+                "fach" -> menu = if (menu == "fach:${b.id}") null else "fach:${b.id}"
+                "flow" -> runSteps(b.steps, key)
+                else -> Bars.INSTRUMENTS.indexOf(b.kind).takeIf { it >= 0 }?.let { i -> if (barLies(b)) { rulerOn = false; applyTools() } else pickInstrument(i) }
+            }
+        }
+
+        fun startTimer(minutes: Int) { BarTimer.start(this@NotebookActivity, minutes); flash("Timer läuft: $minutes Minuten") }
+
+        /** "Formel": the handwriting selected becomes one; else a text box in the middle of the view, ready for LaTeX between two $. */
+        fun barFormula() {
+            if (selection != null) return recognizeSelection()
+            val (p, pt) = view.pageAt(view.width / 2f, view.height / 2f) ?: return flash("Hier ist keine Seite")
+            onTextTap(p, null, (pt.x - 90f).coerceAtLeast(24f), pt.y)
+            fun wrap(tries: Int) { if (textEdit != null) inline.toggleInline("$") else if (tries > 0) view.postDelayed({ wrap(tries - 1) }, 60) }
+            view.postDelayed({ wrap(15) }, 60)
+        }
+
+        /** An Ablauf: its steps one after the other (what follows a new page waits for it). */
+        fun runSteps(steps: List<uniffi.n0te_ffi.FfiStep>, key: String, i: Int = 0, sheet: String? = null) {
+            val s = steps.getOrNull(i) ?: return
+            val m = model
+            when (s.kind) {
+                "page" -> if (m != null && !readOnly) {
+                    val bg = FfiBackground.entries.firstOrNull { it.name.equals(s.arg, ignoreCase = true) } ?: newPaper
+                    m.addSheetAfter(view.currentSheet()?.node, newSpec(bg)) { id -> view.showPage(id); runSteps(steps, key, i + 1, id) }
+                    return
+                }
+                "date" -> (sheet ?: view.currentSheet()?.sheetId)?.takeIf { m != null && !readOnly }?.let { id ->
+                    val w = m!!.placed.firstOrNull { it.sheetId == id }?.rect?.width() ?: 595f
+                    val today = uniffi.n0te_ffi.barsDate(java.time.LocalDate.now().toString(), false)
+                    m.addTextBox(id, 40f, 26f, (w - 80f).coerceIn(80f, 480f), 14f) { box -> m.setText(id, box, "# $today"); m.commitPendingTexts() }
+                }
+                "pen" -> s.pen?.let { takePen(it) }
+                "timer" -> startTimer(s.arg.toIntOrNull() ?: 25)
+                "bar" -> if (Settings.bars.bars.any { it.id == s.arg }) { Settings.setBars(uniffi.n0te_ffi.barsSetActive(Settings.barsJson, s.arg)); barFold = null }
+                // (No sequence in a sequence: it could go round for ever.)
+                "tool" -> if (s.arg != "flow" && s.arg != "fach" && s.arg in Bars.has) barUse(Bars.plain(s.arg), key)
+            }
+            runSteps(steps, key, i + 1, sheet)
+        }
+
+        /** Held and drawn out of the bar: "Dicker oder dünner" follows the finger sideways, anything else happens once. */
+        fun Modifier.barPull(b: uniffi.n0te_ffi.FfiButton, lk: BarLook, key: String): Modifier {
+            if (b.pull == "none" || lk.fach != null) return this
+            return pointerInput(b, lk.place) {
+                var start = Offset.Zero
+                var from = -1f
+                val begin = { o: Offset -> start = o; from = -1f }
+                val end = { from = -1f; barPull = null }
+                val drag = { c: androidx.compose.ui.input.pointer.PointerInputChange, _: Float ->
+                    c.consume()
+                    val d = c.position - start
+                    val out = when (lk.place) { "bottom" -> -d.y; "left" -> d.x; "right" -> -d.x; else -> d.y }
+                    if (from < 0f && out > 24.dp.toPx()) {
+                        if (b.pull == "width") { if (!barIsTool(b)) barUse(b, key); from = freeWidth ?: Tools.widths[widthIdx] } else { from = 0f; barAction(b, b.pull, key) }
+                    }
+                    if (from > 0f && b.pull == "width") {
+                        val w = Bars.pulled(from, (if (lk.upright) -d.y else d.x) / density)
+                        freeWidth = w; applyTools(); barPull = key to w
+                    }
+                }
+                if (lk.upright) detectHorizontalDragGestures(begin, end, end, drag) else detectVerticalDragGestures(begin, end, end, drag)
+            }
+        }
+
+        /** The open Fach: its buttons in a row (they flow onto more). */
+        @OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+        @Composable
+        fun FachMenu(id: String) {
+            val f = barDef.buttons.firstOrNull { it.id == id } ?: return
+            val lk = BarLook(barDef, "top", true, "bar:$id")
+            val inner = f.inner.filter { it.kind in Bars.has }
+            if (inner.isEmpty()) return Text("Noch leer: Leiste halten, Fach antippen, Knöpfe hineinziehen", color = Ui.Muted, fontSize = 13.sp, lineHeight = 18.sp, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+            androidx.compose.foundation.layout.FlowRow(Modifier.padding(horizontal = 6.dp, vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                inner.forEach { i ->
+                    Column(Modifier.width(63.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        BarButton(Bars.button(i), lk)
+                        Text(i.name, color = Ui.Muted, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
+        }
+
+        /** The running timer: more time, an end, another one. */
+        @Composable
+        fun TimerMenu() {
+            if (BarTimer.runs) {
+                MenuSection("Noch ${BarTimer.text}")
+                MenuRow(Glyph.PLUS, "5 Minuten mehr") { BarTimer.more(5) }
+                MenuRow(Glyph.CLOSE, "Timer beenden", danger = true) { BarTimer.stop(); menu = null }
+                MenuLine()
+            }
+            uniffi.n0te_ffi.barsMinutes().forEach { m -> MenuRow(Glyph.TIMER, "$m Minuten") { menu = null; startTimer(m.toInt()) } }
+        }
+
+        /** A timer runs and the bar has no button for it: its time at the page's corner. */
+        @Composable
+        fun TimerChip() {
+            if (!BarTimer.runs || active !== this || (barDef.buttons.any { it.kind == "timer" } && !(barFold ?: barDef.folded))) return
+            Text(BarTimer.text, color = Ui.Red, fontSize = 12.sp, fontFamily = Voice.metaFont, fontWeight = FontWeight.Bold,
+                modifier = Modifier.anchor("timer").clip(RoundedCornerShape(12.dp)).background(Ui.Chip).clickable { if (BarTimer.rang) BarTimer.stop() else menu = if (menu == "timer") null else "timer" }.padding(horizontal = 10.dp, vertical = 5.dp))
         }
 
         /**
@@ -5522,18 +5940,18 @@ class NotebookActivity : ComponentActivity() {
          * one down into a closed area to fill it.
          */
         @Composable
-        fun Colors() {
+        fun Colors(d: uniffi.n0te_ffi.FfiBarDef, upright: Boolean) {
             // The swipe sits outside the sliding swatches: it lives on through a switch, so one
             // long swipe pages on and on. The palette is Compose state: the swatches follow it.
-            Box(Modifier.paletteSwipe()) {
+            Box(Modifier.paletteSwipe(upright)) {
             androidx.compose.animation.AnimatedContent(
                 targetState = Tools.palette,
                 transitionSpec = { slideDir(paletteDir) },
                 label = "palette",
             ) { pal ->
-            Row(Modifier.height(38.dp), verticalAlignment = Alignment.CenterVertically) {
-                Tools.inksOf(pal).take(Settings.toolbar.colors.toInt()).forEachIndexed { i, c ->
-                    Box(Modifier.anchor("color$i").size(30.dp).clip(CircleShape).colorDrag(c)
+            BarLine(upright, 0.dp, if (upright) Modifier.width(38.dp) else Modifier.height(38.dp)) {
+                Tools.inksOf(pal).take(d.colors.toInt()).forEachIndexed { i, c ->
+                    Box(Modifier.anchor("color$i").size(30.dp).clip(CircleShape).colorDrag(c, upright)
                         .toolTap(onLongClick = { colorIdx = i; freeInk = null; applyTools(); menu = "color:$i" }) {
                             // Something selected: the colour goes to it, the pen keeps its own.
                             if (view.selection != null) { view.recolorSelection(c); return@toolTap }
@@ -5551,8 +5969,8 @@ class NotebookActivity : ComponentActivity() {
 
         /** Widths (as many as the bar shows): tap picks, hold opens the slider. */
         @Composable
-        fun Widths() {
-            Tools.widths.take(Settings.toolbar.widths.toInt()).forEachIndexed { i, w ->
+        fun Widths(d: uniffi.n0te_ffi.FfiBarDef) {
+            Tools.widths.take(d.widths.toInt()).forEachIndexed { i, w ->
                 // Selected size: white disc with a black dot (clear at a glance); others: grey dots.
                 val on = widthIdx == i && freeWidth == null
                 Box(Modifier.anchor("width$i").size(32.dp).clip(CircleShape).background(if (on) Ui.Chalk else Color.Transparent)
@@ -5642,7 +6060,7 @@ class NotebookActivity : ComponentActivity() {
          * page; a swipe across them pages on (sliding over like the palettes; dots say where).
          */
         @Composable
-        fun Favourites() {
+        fun Favourites(upright: Boolean) {
             @Suppress("UNUSED_VARIABLE") val t = tick
             val now = currentFavourite()
             val pages = ((Tools.favourites.size + Tools.FAVOURITES_PAGE - 1) / Tools.FAVOURITES_PAGE).coerceAtLeast(1)
@@ -5662,7 +6080,7 @@ class NotebookActivity : ComponentActivity() {
                     }
                 }) {
                     androidx.compose.animation.AnimatedContent(targetState = page, transitionSpec = { slideDir(favDir) }, label = "favourites") { shown ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                        BarLine(upright, 2.dp) {
                             Tools.favourites.drop(shown * Tools.FAVOURITES_PAGE).take(Tools.FAVOURITES_PAGE).forEach { f ->
                                 val on = f == now
                                 Box(Modifier.size(32.dp).clip(CircleShape).background(if (on) Ui.Chalk.copy(alpha = 0.18f) else Color.Transparent)
@@ -5710,7 +6128,7 @@ class NotebookActivity : ComponentActivity() {
                             marks.size.takeIf { it > 0 }?.let { "$it gemerkt" }).joinToString(" · "), color = Ui.Muted, fontSize = 11.5.sp, modifier = Modifier.padding(top = 1.dp))
                     }
                     // The bar's ⚙ taken out of it (Leiste anpassen): here instead.
-                    if (uniffi.n0te_ffi.toolbarSettingsInOutline(Settings.toolbar)) IconBtn(Glyph.SETTINGS, onLongClick = { barEditing = true }) { openSettings() }
+                    if (!Bars.holds(barDef, "settings")) IconBtn(Glyph.SETTINGS, onLongClick = { barEditing = true }) { openSettings() }
                     // List or pictures, as one switch.
                     Row(Modifier.clip(RoundedCornerShape(10.dp)).background(Ui.Black).border(1.dp, Ui.Border, RoundedCornerShape(10.dp)).padding(2.dp)) {
                         ViewPick(Glyph.LIST, !outlinePics) { outlinePics = false; Settings.set("outline_view", "list") }
@@ -7386,6 +7804,15 @@ class NotebookActivity : ComponentActivity() {
         fun Divider() {
             Box(Modifier.padding(horizontal = 6.dp).width(1.dp).height(22.dp).background(Ui.Border))
         }
+    }
+}
+
+/** A floating bar: centred at ([x], [y]) (shares of the room), kept inside, moved by [dodge] px out of the pen's way. */
+private fun Modifier.floatAt(x: Float, y: Float, dodge: () -> Float): Modifier = this.layout { m, c ->
+    val p = m.measure(c.copy(minWidth = 0, minHeight = 0))
+    layout(c.maxWidth, c.maxHeight) {
+        val o = uniffi.n0te_ffi.barsFloatOrigin(c.maxWidth.toFloat(), c.maxHeight.toFloat(), x, y, p.width.toFloat(), p.height.toFloat(), 0f)
+        p.place(o[0].toInt(), (o[1] + dodge()).toInt())
     }
 }
 

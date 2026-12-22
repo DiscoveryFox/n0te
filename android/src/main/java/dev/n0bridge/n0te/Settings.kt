@@ -13,7 +13,7 @@ object Settings {
 
     fun load(ctx: Context) {
         p = ctx.getSharedPreferences("settings", Context.MODE_PRIVATE)
-        bar.value = runCatching { readToolbar() }.getOrNull()
+        barsNow.value = runCatching { readBars() }.getOrDefault("")
     }
 
     private fun b(key: String, def: Boolean) = p?.getBoolean(key, def) ?: def
@@ -193,19 +193,42 @@ object Settings {
     val snipPaper get() = b("snip_paper", false)
     val picturePaper get() = b("picture_paper", true)
     val hoverCursor get() = b("hover_cursor", true)
-    // Toolbar: as the user arranged it ("Leiste anpassen", core toolbar.rs), the old switches
-    // (tool_marker, …) carried over the first time. Compose state: the bar redraws when it changes.
-    private val bar = androidx.compose.runtime.mutableStateOf<uniffi.n0te_ffi.FfiBar?>(null)
-    val toolbar: uniffi.n0te_ffi.FfiBar get() = bar.value ?: uniffi.n0te_ffi.toolbarDefault()
-    fun setToolbar(b: uniffi.n0te_ffi.FfiBar) { set("toolbar", uniffi.n0te_ffi.toolbarText(b)); bar.value = b }
-    private fun readToolbar(): uniffi.n0te_ffi.FfiBar =
-        if (has("toolbar")) uniffi.n0te_ffi.toolbarParse(str("toolbar", ""))
-        else uniffi.n0te_ffi.toolbarMigrated(uniffi.n0te_ffi.toolbarOldSwitches().filter { !b(it, true) })
-    /** Whether the bar shows item [id] (a tool hidden there isn't picked by other ways either, as before). */
-    fun inBar(id: String) = uniffi.n0te_ffi.toolbarShown(toolbar, id)
+    // 1.0 (pkg L): the bars (core bars.rs) as their JSON; the bar arranged before ("toolbar", and
+    // before that the old switches tool_marker, …) becomes the first one. Compose state: the bar
+    // redraws when it changes. The bar in use is kept as the old line too (an older n0te reads it).
+    private val barsNow = androidx.compose.runtime.mutableStateOf("")
+    private var barsRead: Pair<String, uniffi.n0te_ffi.FfiBars>? = null
+    val barsJson: String get() = barsNow.value.ifEmpty { uniffi.n0te_ffi.barsLoad(null, null) }
+    /** The bars to draw. */
+    val bars: uniffi.n0te_ffi.FfiBars get() {
+        val json = barsJson
+        barsRead?.let { if (it.first == json) return it.second }
+        return uniffi.n0te_ffi.barsView(json, false).also { barsRead = json to it }
+    }
+    fun setBars(json: String) {
+        set("bars", json)
+        set("toolbar", uniffi.n0te_ffi.barsLegacy(json))
+        barsNow.value = json
+    }
+    private fun readBars(): String = uniffi.n0te_ffi.barsLoad(if (has("bars")) str("bars", "") else null, oldBar())
+    /** The bar from before 1.0 as its line; null: never arranged. */
+    private fun oldBar(): String? = when {
+        has("toolbar") -> str("toolbar", "")
+        else -> uniffi.n0te_ffi.toolbarOldSwitches().filter { !b(it, true) }.takeIf { it.isNotEmpty() }?.let { uniffi.n0te_ffi.toolbarText(uniffi.n0te_ffi.toolbarMigrated(it)) }
+    }
+    /** "all": the same bars on every device, "device": only here (package W2 reads it). */
+    val barsScope get() = str("bars_scope", "all")
+    /** Two or three fingers tapped, the pen tapped twice: what it does (core bars::GESTURE_ACTIONS). */
+    fun gesture(key: String): String = uniffi.n0te_ffi.barsGesture(key, if (has(key)) str(key, "") else null)
+    /** The bar runs from right to left, left and right swap. */
+    val leftHanded: Boolean get() { leftTick.intValue; return b("left_handed", false) }
+    private val leftTick = androidx.compose.runtime.mutableIntStateOf(0)
+    fun setLeftHanded(on: Boolean) { set("left_handed", on); leftTick.intValue++ }
+    /** Whether a bar has a button [id] (a tool in none isn't picked by other ways either, as before). */
+    fun inBar(id: String) = bars.bars.any { d -> d.buttons.any { x -> x.kind == id || x.inner.any { it.kind == id } || (id == "marker" && x.pen?.kind == "MARKER") } }
     val toolMarker get() = inBar("marker")
     val toolLasso get() = inBar("select")
-    val toolRuler get() = inBar("instrument")
+    val toolRuler get() = inBar("instrument") || Bars.INSTRUMENTS.any { inBar(it) }
     /** The writing magnifier in the toolbar; its frame width as a share of the page width. */
     val toolLoupe get() = inBar("loupe")
     val loupeShare get() = f("loupe_share", 0.34f)
