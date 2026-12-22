@@ -22,6 +22,8 @@ pub(crate) const TAKEN: u16 = 10;
 pub(crate) const CARRIED: u16 = 11;
 pub(crate) const FILE_WANT: u16 = 12;
 pub(crate) const FILE_READY: u16 = 13;
+pub(crate) const LIES_AT: u16 = 14;
+pub(crate) const FILE_GOT: u16 = 15;
 pub(crate) const REQUEST: u16 = 20;
 pub(crate) const REVEAL: u16 = 21;
 pub(crate) const CONFIRM: u16 = 22;
@@ -77,6 +79,16 @@ pub(crate) struct Taken {
 pub(crate) struct FileReady {
     pub hash: [u8; 32],
     pub place: String,
+}
+
+/// A parcel too big for the relays lies somewhere else.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct LiesAt {
+    pub item: ItemId,
+    pub place: String,
+    /// [`crate::parcel::parcel_hash`]: whoever keeps it can't swap it.
+    pub hash: [u8; 16],
+    pub size: u32,
 }
 
 #[derive(Serialize, Deserialize)]

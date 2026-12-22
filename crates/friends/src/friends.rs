@@ -62,13 +62,15 @@ pub struct Settings {
     pub carry: bool,
     /// Give own parcels to mutual friends.
     pub carriers: bool,
+    /// The relays this person chose. Empty: n0te's own choice.
+    pub relay_list: Vec<String>,
     /// Kept by [`Friends::set_settings`]: the later choice counts on all own devices.
     pub rev: u64,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { on: true, online: true, read_marks: true, relays: true, drive: true, carry: true, carriers: true, rev: 0 }
+        Settings { on: true, online: true, read_marks: true, relays: true, drive: true, carry: true, carriers: true, relay_list: vec![], rev: 0 }
     }
 }
 
@@ -146,6 +148,11 @@ pub enum Event {
     FileWanted { person: PersonId, offer: FileOffer },
     /// A file we wanted lies at `place` (the engine's own words, a Drive link).
     FileReady { person: PersonId, hash: [u8; 32], place: String },
+    /// A friend has the file we brought: it needn't lie there any longer.
+    FileTaken { person: PersonId, hash: [u8; 32] },
+    /// A parcel for us lies at `place` (the engine's own words): fetch it, check that it has
+    /// `size` bytes and this [`crate::parcel::parcel_hash`], and hand it to [`Friends::receive`].
+    Lies { person: PersonId, place: String, hash: [u8; 16], size: u32 },
     Signal { person: PersonId, signal: Signal },
     /// They have a newer n0te: something waits there until this one is updated.
     Newer { person: PersonId },
@@ -165,6 +172,22 @@ pub struct Mailbox {
     pub address: [u8; 32],
     /// Nothing older than this can lie there.
     pub since: Millis,
+    /// 0: used this week, -1: last week, 1: next week (by a clock that is ahead) and so on.
+    pub week: i8,
+    /// A group's: everybody in it asks there.
+    pub group: bool,
+}
+
+/// What became of received bytes ([`Friends::receive`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Received {
+    /// Dealt with: the same bytes needn't come again.
+    Done,
+    /// A piece; more are missing. All pieces of a parcel share this name. They are only kept in
+    /// memory: after a restart they are needed again.
+    Piece([u8; 16]),
+    /// The last piece: that parcel is complete and dealt with.
+    Last([u8; 16]),
 }
 
 /// A row in the list of conversations.
@@ -224,7 +247,7 @@ enum Box_ {
     Root(PersonId),
 }
 
-type Boxes = HashMap<Address, (Box_, Secret)>;
+type Boxes = HashMap<Address, (Box_, Secret, i8)>;
 
 #[derive(Serialize, Deserialize)]
 struct Identity {
@@ -258,6 +281,10 @@ pub struct Friends {
     seen: HashMap<(DeviceId, ItemId), Millis>,
     pieces: Pieces,
     boxes: Option<(u64, Boxes)>,
+    /// Relays were switched off then: the card that says so may still go there.
+    bye: Option<Millis>,
+    /// See [`Friends::set_clock_off`].
+    clock_off: i64,
     quotas: BTreeMap<PersonId, Quota>,
     events: VecDeque<Event>,
 }
@@ -387,6 +414,8 @@ impl Friends {
             seen: HashMap::new(),
             pieces: Pieces::default(),
             boxes: None,
+            bye: None,
+            clock_off: 0,
             quotas: BTreeMap::new(),
             events,
         })
@@ -442,8 +471,12 @@ impl Friends {
         if i.receipt { self.store.put(&format!("out/{}.bin", hex(&i.id)), i) } else { Ok(()) }
     }
     fn drop_item(&mut self, id: &ItemId) {
-        if self.out.remove(id).is_some() {
+        if let Some(i) = self.out.remove(id) {
             let _ = self.store.remove(&format!("out/{}.bin", hex(id)));
+            // Nobody needs to know any more where it lies.
+            if let Some(t) = i.told_by {
+                self.drop_item(&t);
+            }
         }
     }
     fn drop_items(&mut self, f: impl Fn(&Item) -> bool) {
@@ -506,8 +539,16 @@ impl Friends {
         &self.settings
     }
 
+    /// Whoever switches relays off is still announced as gone there, once: friends would go on
+    /// putting things where nobody looks. After that nothing goes to a relay.
     pub fn set_settings(&mut self, mut s: Settings, now: Millis) -> Result<()> {
+        if s.relay_list.len() > MAX_HINTS || s.relay_list.iter().any(|h| h.len() > MAX_HINT) {
+            return Err(Error::TooMany);
+        }
         s.rev = now.max(self.settings.rev + 1);
+        if self.settings.relays && !s.relays {
+            self.bye = Some(now);
+        }
         self.settings = s;
         self.store.put("settings.bin", &self.settings)?;
         let own = Own { settings: Some(self.settings.clone()), ..Own::default() };
@@ -1473,6 +1514,12 @@ impl Friends {
         self.post(rel, vec![Who::Person(*p)], FILE_READY, enc(&FileReady { hash: *file, place: place.into() }), Some(&format!("ready {}", hex(file))), now)
     }
 
+    /// Tells a friend that the file they brought is here, so they can clear it away.
+    pub fn file_taken(&mut self, p: &PersonId, file: &[u8; 32], now: Millis) -> Result<()> {
+        let rel = self.way_to(p).ok_or(Error::Unknown)?;
+        self.post(rel, vec![Who::Person(*p)], FILE_GOT, enc(file), Some(&format!("got {}", hex(file))), now)
+    }
+
     /// A relationship with a person: the friendship, or a group both are in.
     fn way_to(&self, p: &PersonId) -> Option<Rel> {
         if self.friends.contains_key(p) {
@@ -1890,13 +1937,13 @@ impl Friends {
     /// All mailboxes and whose they are, for the weeks in which something may still lie there
     /// (and two ahead, for clocks that are off).
     fn boxes(&mut self, now: Millis) -> &Boxes {
-        let week = parcel::week(now);
+        let week = parcel::week(now.saturating_add_signed(self.clock_off));
         if self.boxes.as_ref().is_none_or(|b| b.0 != week) {
             let me = self.me();
             let mut m = HashMap::new();
             let mut add = |b: Box_, s: &Secret, to: &[u8; 32]| {
                 for w in week.saturating_sub(5)..=week + 2 {
-                    m.insert(parcel::address(s, to, w), (b, s.clone()));
+                    m.insert(parcel::address(s, to, w), (b, s.clone(), (w as i64 - week as i64) as i8));
                 }
             };
             for (id, c) in &self.codes {
@@ -1930,7 +1977,8 @@ impl Friends {
         if self.removed_here || !self.settings.on || (self.friends.is_empty() && self.groups.is_empty() && self.pending.is_empty() && self.codes.is_empty()) {
             return vec![];
         }
-        let mut v: Vec<Mailbox> = self.boxes(now).keys().map(|a| Mailbox { address: *a, since: now.saturating_sub((crate::outbox::EXPIRY_DAYS + 7) * DAY) }).collect();
+        let since = now.saturating_sub((crate::outbox::EXPIRY_DAYS + 7) * DAY);
+        let mut v: Vec<Mailbox> = self.boxes(now).iter().map(|(a, (b, _, week))| Mailbox { address: *a, since, week: *week, group: matches!(b, Box_::Group(_)) }).collect();
         v.sort_by_key(|m| m.address);
         v
     }
@@ -1938,38 +1986,38 @@ impl Friends {
     /// Takes received bytes, from anywhere. `from`: the device at the other end of a direct
     /// connection, none for relays and Drive. An error only says why nothing came of it; there is
     /// nothing to do about it.
-    pub fn receive(&mut self, bytes: &[u8], from: Option<&Endpoint>, now: Millis) -> Result<()> {
+    pub fn receive(&mut self, bytes: &[u8], from: Option<&Endpoint>, now: Millis) -> Result<Received> {
         if self.removed_here || !self.settings.on {
             return Err(Error::NotAllowed);
         }
         self.take_wire(bytes, from, false, now)
     }
 
-    fn take_wire(&mut self, bytes: &[u8], from: Option<&Endpoint>, carried: bool, now: Millis) -> Result<()> {
+    fn take_wire(&mut self, bytes: &[u8], from: Option<&Endpoint>, carried: bool, now: Millis) -> Result<Received> {
         let o = parcel::outer(bytes)?;
         let (Outer::Parcel(address) | Outer::Piece(address)) = o;
         let found = self.boxes(now).get(&address).cloned();
         if let Outer::Piece(_) = o {
-            let (_, secret) = found.ok_or(Error::NotForUs)?;
+            let (_, secret, _) = found.ok_or(Error::NotForUs)?;
             return match self.pieces.add(bytes, &secret, now)? {
                 // A parcel inside, never pieces again.
-                Some(whole) if matches!(parcel::outer(&whole), Ok(Outer::Parcel(_))) => self.take_wire(&whole, from, carried, now),
-                Some(_) => Err(Error::Unreadable),
-                None => Ok(()),
+                (id, Some(whole)) if matches!(parcel::outer(&whole), Ok(Outer::Parcel(_))) => self.take_wire(&whole, from, carried, now).map(|_| Received::Last(id)),
+                (_, Some(_)) => Err(Error::Unreadable),
+                (id, None) => Ok(Received::Piece(id)),
             };
         }
         let (b, opened) = match found {
-            Some((b, secret)) => (b, parcel::open(bytes, &self.id.keys.seal, &secret)?),
+            Some((b, secret, _)) => (b, parcel::open(bytes, &self.id.keys.seal, &secret)?),
             None => {
                 // The sender's clock may be weeks off: over a direct connection we know who it
                 // can be from.
                 let e = from.ok_or(Error::NotForUs)?;
                 let mut tried = BTreeSet::new();
-                let candidates: Vec<(Box_, Secret)> = self.boxes(now).values().cloned().collect();
+                let candidates: Vec<(Box_, Secret)> = self.boxes(now).values().map(|(b, s, _)| (*b, s.clone())).collect();
                 candidates.into_iter().filter(|(b, _)| self.box_of(b, e)).filter(|(_, s)| tried.insert(s.0)).find_map(|(b, s)| Some((b, parcel::open(bytes, &self.id.keys.seal, &s).ok()?))).ok_or(Error::NotForUs)?
             }
         };
-        self.take_letter(b, opened.device, opened.letter, from, bytes.len(), carried, now)
+        self.take_letter(b, opened.device, opened.letter, from, bytes.len(), carried, now).map(|()| Received::Done)
     }
 
     /// Whether a device can be at the other end of a relationship.
@@ -2191,6 +2239,21 @@ impl Friends {
                 self.events.push_back(Event::FileReady { person: p, hash: f.hash, place: clean(&f.place, 4000) });
                 Ok(true)
             }
+            (Rel::Friend(_) | Rel::Group(_), FILE_GOT) => {
+                self.events.push_back(Event::FileTaken { person: p, hash: dec(d)? });
+                Ok(true)
+            }
+            (Rel::Friend(_) | Rel::Group(_) | Rel::Own, LIES_AT) => {
+                let l: LiesAt = dec(d)?;
+                if l.size as usize > parcel::MAX_PARCEL {
+                    return Err(Error::TooBig);
+                }
+                // It may have come another way meanwhile.
+                if !self.seen.contains_key(&(device, l.item)) {
+                    self.events.push_back(Event::Lies { person: p, place: clean(&l.place, 4000), hash: l.hash, size: l.size });
+                }
+                Ok(true)
+            }
             (Rel::Friend(_), SIGNAL) => {
                 // Only over an open connection: a relay could bring an old one.
                 if from.is_some() && !carried {
@@ -2223,8 +2286,13 @@ impl Friends {
         let same = i.rel == rel || matches!((i.rel, rel), (Rel::Root(a), Rel::Friend(b)) | (Rel::Friend(a), Rel::Root(b)) if a == b) || matches!((i.rel, rel), (Rel::GroupAt(a, _), Rel::Group(b)) if a == b);
         let Some(t) = i.to.iter_mut().find(|t| same && !t.done && (t.who == Who::Person(p) || t.who == Who::Device(device))) else { return Ok(()) };
         t.done = true;
+        let who = t.who;
         let (msgs, open, copy) = (i.msgs.clone(), i.open(), i.clone());
         if open { self.save_item(&copy)? } else { self.drop_item(&item) }
+        if let Some(a) = copy.about {
+            // They know now where it lies.
+            self.now_stored(&a, WayKind::Drive, &|t| t.who == who)?;
+        }
         if p != self.me()
             && let Some((chat, msgs)) = msgs
         {
@@ -2248,10 +2316,10 @@ impl Friends {
             return Ok(());
         }
         let everyone = kind == WayKind::OwnDevice;
-        self.now_stored(item, kind, |t| everyone || t.who == *who)
+        self.now_stored(item, kind, &|t| everyone || t.who == *who)
     }
 
-    fn now_stored(&mut self, item: &ItemId, kind: WayKind, f: impl Fn(&To) -> bool) -> Result<()> {
+    fn now_stored(&mut self, item: &ItemId, kind: WayKind, f: &dyn Fn(&To) -> bool) -> Result<()> {
         let Some(i) = self.out.get_mut(item) else { return Ok(()) };
         let mut people = Vec::new();
         for t in i.to.iter_mut().filter(|t| !t.done && t.stored.is_none() && f(t)) {
@@ -2263,13 +2331,18 @@ impl Friends {
         }
         let copy = i.clone();
         if let Some((chat, _)) = &copy.msgs {
-            for w in people {
+            for w in &people {
                 if let Who::Person(person) = w {
-                    self.events.push_back(Event::State { chat: *chat, person });
+                    self.events.push_back(Event::State { chat: *chat, person: *person });
                 }
             }
         }
-        self.save_item(&copy)
+        self.save_item(&copy)?;
+        match copy.about {
+            // Where it lies can be read now, so it lies ready itself.
+            Some(a) => self.now_stored(&a, WayKind::Drive, &|t| people.contains(&t.who)),
+            None => Ok(()),
+        }
     }
 
     /// What happened since the last call.
@@ -2352,7 +2425,7 @@ impl Friends {
                 (who.and_then(|w| if let Who::Person(p) = w { Some(*p) } else { None }), g.0, hints.into_iter().collect())
             }
         };
-        Target { person, endpoints: devices.iter().map(|d| d.endpoint).collect(), address: parcel::address(secret, &to, parcel::week(now)), hints }
+        Target { person, endpoints: devices.iter().map(|d| d.endpoint).collect(), address: parcel::address(secret, &to, parcel::week(now.saturating_add_signed(self.clock_off))), hints }
     }
 
     /// What an item says, as it is now.
@@ -2384,7 +2457,7 @@ impl Friends {
             .iter()
             .copied()
             .filter(|w| match w.kind() {
-                WayKind::Relay => self.settings.relays,
+                WayKind::Relay => self.settings.relays || self.bye.is_some_and(|b| now.abs_diff(b) < HOUR),
                 WayKind::Drive => self.settings.drive,
                 WayKind::OwnDevice | WayKind::Carrier => false,
                 _ => true,
@@ -2422,7 +2495,7 @@ impl Friends {
         let id = self.new_id();
         let wire = self.seal(id, SIGNAL, enc(s), &devices, &to, &secret, now)?;
         self.next_ticket += 1;
-        out.push(Dispatch { ticket: self.next_ticket, way: w.id(), to, wires: vec![wire] });
+        out.push(Dispatch { ticket: self.next_ticket, item: id, way: w.id(), to, wires: vec![wire] });
         Ok(())
     }
 
@@ -2473,7 +2546,7 @@ impl Friends {
                     continue;
                 }
                 let wire = self.sealed(&mut sealed, &item, kind, &all, &to, &secret, now)?;
-                self.dispatch(id, *w, name, Some(*who), to.clone(), wire, &secret, out, now)?;
+                self.dispatch(id, *w, name, Some(*who), to.clone(), Some(vec![wire]).filter(|x| x[0].len() <= w.limit()), out, now)?;
             }
             if !direct {
                 rest.push(*who);
@@ -2491,7 +2564,15 @@ impl Friends {
         // Relays and Drive: one copy for everybody.
         let to = self.target(&item.rel, None, &all, &secret, now);
         let mut relays = 0;
-        for w in ways.iter().filter(|w| !w.kind().direct() && w.reaches(&to)) {
+        let bye = item.kind == CARD && self.bye.is_some_and(|b| item.created.abs_diff(b) < MINUTE) && !item.tries.values().any(|t| t.stored);
+        let mut stores: Vec<&&dyn Way> = ways.iter().filter(|w| !w.kind().direct() && w.reaches(&to) && (w.kind() != WayKind::Relay || self.settings.relays || bye)).collect();
+        stores.sort_by_key(|w| (w.kind(), w.rank(&to)));
+        // The same pieces for every relay: whoever fetches from two sees that it is one thing.
+        let mut cut: Option<(usize, Vec<Vec<u8>>)> = None;
+        // What is big for relays goes into Drive if there is one; from the second try on (it
+        // failed, or nobody fetched it for hours) over relays as well.
+        let elsewhere = |len: usize| stores.iter().any(|d| d.kind() == WayKind::Drive && (d.least()..=d.limit()).contains(&len) && item.tries.get(&d.id()).is_none_or(|t| !t.dead && t.count <= 1));
+        for w in &stores {
             let name = w.id();
             let t = item.tries.get(&name);
             if w.kind() == WayKind::Relay {
@@ -2505,7 +2586,21 @@ impl Friends {
                 continue;
             }
             let wire = self.sealed(&mut sealed, &item, kind, &all, &to, &secret, now)?;
-            self.dispatch(id, *w, name, None, to.clone(), wire, &secret, out, now)?;
+            if wire.len() < w.least() || (w.kind() == WayKind::Relay && elsewhere(wire.len())) {
+                continue;
+            }
+            let wires = match (w.kind(), &cut) {
+                (WayKind::Relay, Some((limit, pieces))) if *limit == w.limit() => Some(pieces.clone()),
+                (WayKind::Relay, _) if parcel::pieces_needed(wire.len(), w.limit()) <= w.pieces() => {
+                    // Always in sealed pieces: what a relay sees has no inner form at all.
+                    let pieces = parcel::cut(&wire, &secret, &to.address, w.limit(), &mut *self.rng)?;
+                    cut = Some((w.limit(), pieces.clone()));
+                    Some(pieces)
+                }
+                (WayKind::Relay, _) => None,
+                _ => Some(vec![wire]).filter(|x| x[0].len() <= w.limit()),
+            };
+            self.dispatch(id, **w, name, None, to.clone(), wires, out, now)?;
         }
 
         if self.settings.carriers && !matches!(item.rel, Rel::Own | Rel::Code(_) | Rel::Root(_)) && item.carried.is_none() && !matches!(kind, CARRY | TAKEN | CARRIED) {
@@ -2528,17 +2623,9 @@ impl Friends {
         Ok(cache.clone().expect("just made"))
     }
 
+    /// `wires`: None if it is too big for this way.
     #[allow(clippy::too_many_arguments)]
-    fn dispatch(&mut self, id: &ItemId, w: &dyn Way, name: String, who: Option<Who>, to: Target, wire: Vec<u8>, secret: &Secret, out: &mut Vec<Dispatch>, now: Millis) -> Result<()> {
-        let small = w.limit();
-        let wires = if w.kind() == WayKind::Relay {
-            // Always in sealed pieces: what a relay sees has no inner form at all.
-            if parcel::pieces_needed(wire.len(), small) > w.pieces() { None } else { Some(parcel::cut(&wire, secret, &to.address, small, &mut *self.rng)?) }
-        } else if wire.len() <= small {
-            Some(vec![wire])
-        } else {
-            None
-        };
+    fn dispatch(&mut self, id: &ItemId, w: &dyn Way, name: String, who: Option<Who>, to: Target, wires: Option<Vec<Vec<u8>>>, out: &mut Vec<Dispatch>, now: Millis) -> Result<()> {
         let Some(i) = self.out.get_mut(id) else { return Ok(()) };
         let t = i.tries.entry(name.clone()).or_default();
         let Some(wires) = wires else {
@@ -2550,7 +2637,7 @@ impl Friends {
         t.next = now + pause(Outcome::Failed, t.count).max(MINUTE);
         self.next_ticket += 1;
         self.tickets.insert(self.next_ticket, Ticket { item: *id, way: name, kind: w.kind(), who, count: t.count });
-        out.push(Dispatch { ticket: self.next_ticket, way: w.id(), to, wires });
+        out.push(Dispatch { ticket: self.next_ticket, item: *id, way: w.id(), to, wires });
         Ok(())
     }
 
@@ -2577,7 +2664,7 @@ impl Friends {
             });
             let wire = self.seal(as_item, PASS, data, &devices, &to, &secret, now)?;
             self.held_as.insert(as_item, (item.id, name.clone(), own));
-            self.dispatch(&item.id, *w, name, Some(own), to, wire, &secret, out, now)?;
+            self.dispatch(&item.id, *w, name, Some(own), to, Some(vec![wire]).filter(|x| x[0].len() <= w.limit()), out, now)?;
         }
         Ok(())
     }
@@ -2601,7 +2688,7 @@ impl Friends {
             let data = enc(&Carry { salt, tag: carry_tag(&salt, &p), parcel: wire.to_vec() });
             let bytes = self.seal(as_item, CARRY, data, &devices, &to, &secret, now)?;
             self.held_as.insert(as_item, (item.id, name.clone(), Who::Person(p)));
-            self.dispatch(&item.id, *w, name, Some(who), to, bytes, &secret, out, now)?;
+            self.dispatch(&item.id, *w, name, Some(who), to, Some(vec![bytes]).filter(|x| x[0].len() <= w.limit()), out, now)?;
         }
         Ok(())
     }
@@ -2622,9 +2709,50 @@ impl Friends {
         }
         // Direct ways store nothing, whatever they say.
         if how == Outcome::Stored && matches!(t.kind, WayKind::Relay | WayKind::Drive) {
-            self.now_stored(&t.item, t.kind, |x| t.who.is_none_or(|w| w == x.who))?;
+            self.now_stored(&t.item, t.kind, &|x| t.who.is_none_or(|w| w == x.who))?;
         }
         Ok(())
+    }
+
+    /// A dispatch lies somewhere the recipient can't look by themselves (Drive): `place` is told
+    /// to them in a small letter, over any way. "Liegt bereit" only counts from when that letter
+    /// lies ready or has arrived. `hash` ([`crate::parcel::parcel_hash`]) and `size` are those of
+    /// what was put there.
+    pub fn placed(&mut self, ticket: u64, place: &str, hash: [u8; 16], size: u32, now: Millis) -> Result<()> {
+        let Some(t) = self.tickets.remove(&ticket) else { return Ok(()) };
+        let letter = self.new_id();
+        let Some(i) = self.out.get_mut(&t.item) else { return Ok(()) };
+        if let Some(x) = i.tries.get_mut(&t.way) {
+            (x.next, x.stored) = (now + pause(Outcome::Stored, t.count), true);
+        }
+        let old = i.told_by.replace(letter);
+        let to = i.to.iter().filter(|t| !t.done).map(|t| t.who).collect();
+        let mut l = Item::new(letter, i.rel, to, LIES_AT, enc(&LiesAt { item: t.item, place: place.into(), hash, size }), now);
+        (l.about, l.expires) = (Some(t.item), i.expires);
+        let copy = i.clone();
+        self.save_item(&copy)?;
+        if let Some(o) = old {
+            self.drop_item(&o);
+        }
+        self.enqueue(l)
+    }
+
+    /// Whether an item ([`Dispatch::item`]) is still waiting for a receipt. Once it isn't, what
+    /// was put into Drive for it can go.
+    pub fn on_its_way(&self, item: &[u8; 16]) -> bool {
+        self.out.contains_key(item)
+    }
+
+    /// How far the world's clock is ahead of this device's (milliseconds, negative: behind), as
+    /// relays say: it decides which week's mailboxes are used. Not kept over a restart.
+    pub fn set_clock_off(&mut self, off: i64) {
+        self.clock_off = off;
+    }
+
+    /// All relays friends named as theirs.
+    pub fn hints(&self) -> Vec<String> {
+        let all: BTreeSet<&String> = self.friends.values().filter(|f| !f.blocked).flat_map(|f| &f.hints).chain(self.pending.values().flat_map(|p| &p.hints)).collect();
+        all.into_iter().cloned().collect()
     }
 
     /// When to pump again at the latest, if nothing happens before.

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/cloud", "crates/core", "crates/desktop", "crates/ffi", "crates/formula", "crates/friends", "crates/pdf", "crates/platform", "crates/sync", "crates/uniffi-bindgen"]
+members = ["crates/cloud", "crates/core", "crates/desktop", "crates/ffi", "crates/formula", "crates/friends", "crates/friends-net", "crates/pdf", "crates/platform", "crates/sync", "crates/uniffi-bindgen"]
 
 [workspace.package]
 edition = "2024"
@@ -15,6 +15,7 @@ blake3 = "1.8"
 n0te-cloud = { path = "crates/cloud" }
 n0te-core = { path = "crates/core" }
 n0te-formula = { path = "crates/formula" }
+n0te-friends = { path = "crates/friends" }
 n0te-pdf = { path = "crates/pdf" }
 n0te-platform = { path = "crates/platform" }
 n0te-sync = { path = "crates/sync" }

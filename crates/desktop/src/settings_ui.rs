@@ -1081,7 +1081,8 @@ fn block<'a>(app: &'a App, e: &'static Entry) -> Option<Piece<'a>> {
         "theme" => Piece::Cards(vec![designs(app)]),
         "design_own" => Piece::Cards(vec![own_design()]),
         "folder_design_block" => Piece::Row(folder_designs(app)),
-        "toolbar" => Piece::Cards(vec![rows::card("", vec![rows::boxed(crate::bar_editor::editor(app, false))])]),
+        "toolbar" => Piece::Cards(crate::bar_editor::settings_cards(app)),
+        "bar_rules" => Piece::Cards(crate::bar_editor::rules_cards(app, false)),
         "laser_look" => Piece::Row(rows::boxed(crate::laser_ui::picker(app.settings.laser))),
         // The pen's pane in the column when there is no right side for it.
         "pen_test" if !three_columns(app) && crate::mode() == crate::Mode::Tablet => Piece::Cards(vec![crate::tablet::pentest::pane(app, (app.window.width - 60.0).clamp(300.0, 520.0), 760.0, app.settings_page.readings)]),

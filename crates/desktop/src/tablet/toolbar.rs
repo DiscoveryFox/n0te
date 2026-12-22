@@ -53,18 +53,15 @@ fn pen_short(p: PenType) -> &'static str {
 
 /// The widths of the bar's pieces (px), to know whether everything fits one bar.
 const TOOL: f32 = 38.0;
-const WIDE: f32 = 44.0;
 const GAP: f32 = 2.0;
 const DIVIDER: f32 = 13.0;
 
-/// How wide pen-tool item `id` of the bar is (px; None: not one of the pens'), as many colours
-/// and widths as the bar shows; the favourites with every one there is (a page of them) and "+",
-/// so the bar keeps its rows (and its height) whatever tool is picked.
-pub fn item_w(t: &Tablet, bar: &n0te_core::toolbar::Bar, id: &str) -> Option<f32> {
+/// How wide a group of the bar is (px; None: not a group), as many colours and widths as the bar
+/// shows; the favourites with every one there is (a page of them) and "+", so the bar keeps its
+/// rows (and its height) whatever tool is picked.
+pub fn group_w(t: &Tablet, bar: &n0te_core::bars::BarDef, kind: &str) -> Option<f32> {
     let favs = t.favourites.len().min(super::FAVOURITES_PAGE) as f32;
-    Some(match id {
-        "pen" | "marker" | "laser" | "text" => TOOL,
-        "eraser" | "select" => WIDE,
+    Some(match kind {
         "colors" => f32::from(bar.colors) * 30.0,
         "widths" => f32::from(bar.widths) * (32.0 + GAP) - GAP,
         "favourites" => favs * (32.0 + GAP) + TOOL,
@@ -73,24 +70,33 @@ pub fn item_w(t: &Tablet, bar: &n0te_core::toolbar::Bar, id: &str) -> Option<f32
 }
 
 /// The eraser's icon: the area mode carries a small ring at its foot.
-fn eraser_icon<'a>(area: bool, tint: Color) -> Element<'a, Message> {
-    let base: Element<'a, Message> = container(ui::glyph(Glyph::Eraser, tint, 22.0)).width(22).height(22).into();
+pub(crate) fn eraser_icon<'a>(area: bool, tint: Color, size: f32) -> Element<'a, Message> {
+    let base: Element<'a, Message> = container(ui::glyph(Glyph::Eraser, tint, size)).width(size).height(size).into();
     if !area {
         return base;
     }
     let ring_color = if tint == p().chrome { tint } else { p().accent };
     let ring = container(Space::new()).width(9).height(9).style(move |_: &Theme| container::Style { border: Border { color: ring_color, width: 1.5, radius: 4.5.into() }, ..Default::default() });
-    stack![base, container(ring).padding(Padding { left: 20.0, top: 15.0, ..Padding::ZERO })].into()
+    stack![base, container(ring).padding(Padding { left: size - 2.0, top: size * 0.68, ..Padding::ZERO })].into()
 }
 
 /// The selection tool's icon: the lasso, or the space tool while that is the way it selects.
-fn select_icon<'a>(tool: Tool, tint: Color) -> Element<'a, Message> {
-    match tool {
-        Tool::Space => ui::glyph(Glyph::Space, tint, 22.0),
-        Tool::Rect => ui::glyph(Glyph::RectSelect, tint, 22.0),
-        Tool::Snip => ui::glyph(Glyph::Crop, tint, 22.0),
-        _ => ui::glyph(Glyph::Lasso, tint, 22.0),
-    }
+pub(crate) fn select_icon<'a>(tool: Tool, tint: Color, size: f32) -> Element<'a, Message> {
+    let g = match tool {
+        Tool::Space => Glyph::Space,
+        Tool::Rect => Glyph::RectSelect,
+        Tool::Snip => Glyph::Crop,
+        _ => Glyph::Lasso,
+    };
+    ui::glyph(g, tint, size)
+}
+
+/// A pen of its own (core bars::Pen): the line it draws, `size` px square, as the favourites'.
+pub(crate) fn pen_mark<'a>(pen: &n0te_core::bars::Pen, size: f32) -> Element<'a, Message> {
+    // An ink that would vanish on the bar (black on a dark one, white on a light one) gets an edge.
+    let light = |c: Color| 0.299 * c.r + 0.587 * c.g + 0.114 * c.b;
+    let edge = ((light(argb(pen.color | 0xFF00_0000)) - light(p().surface)).abs() < 0.16).then(|| theme::alpha(p().text, 0.7));
+    canvas(FavouriteLine { marker: pen.marker(), pen: PenType::from_key(&pen.kind).unwrap_or(PenType::Ballpoint), color: pen.color, width: pen.width, dash: pen.dash, edge }).width(size).height(size).into()
 }
 
 /// A favourite pen's mark (core n0te_core::pens::favourite_line): the line it draws, small.
@@ -100,6 +106,8 @@ struct FavouriteLine {
     color: u32,
     width: f32,
     dash: u8,
+    /// Drawn around it.
+    edge: Option<Color>,
 }
 
 impl canvas::Program<Message> for FavouriteLine {
@@ -110,6 +118,10 @@ impl canvas::Program<Message> for FavouriteLine {
         let look = pens::favourite_line(self.marker, self.pen, self.width, self.dash);
         let color = Color { a: look.alpha, ..argb(self.color | 0xFF00_0000) };
         let k = bounds.width / 24.0;
+        for seg in look.segments.iter().filter(|_| self.edge.is_some()) {
+            let line = canvas::Path::line(Point::new(seg.0 * k, seg.1 * k), Point::new(seg.2 * k, seg.3 * k));
+            frame.stroke(&line, canvas::Stroke::default().with_color(self.edge.unwrap_or(color)).with_width(seg.4 * k + 2.2).with_line_cap(canvas::LineCap::Round));
+        }
         for seg in look.segments {
             let line = canvas::Path::line(Point::new(seg.0 * k, seg.1 * k), Point::new(seg.2 * k, seg.3 * k));
             let cap = if self.marker { canvas::LineCap::Butt } else { canvas::LineCap::Round };
@@ -123,109 +135,70 @@ impl canvas::Program<Message> for FavouriteLine {
 /// fountain pen and the brush swell and taper, the ballpoint is even, the pencil grainy, the
 /// marker a flat see-through band) and its line (dashed, dotted, dash-dot) — another tool as its
 /// icon (the bucket in its colour), ringed when it is the tool in use.
-fn favourite<'a>(_t: &Tablet, f: super::Favourite, on: bool, i: usize) -> Element<'a, Message> {
+fn favourite<'a>(f: super::Favourite, on: bool, i: usize, k: f32) -> Element<'a, Message> {
     use super::Favourite as F;
     let mark: Element<'a, Message> = match f {
-        F::Pen { marker, pen, color, width, dash } => canvas(FavouriteLine { marker, pen, color, width, dash }).width(26).height(26).into(),
-        F::Eraser { area, .. } => container(eraser_icon(area, p().text)).padding(Padding { right: if area { 4.0 } else { 0.0 }, ..Padding::ZERO }).into(),
-        F::Select(tool) => select_icon(tool, p().text),
-        F::Laser => ui::glyph(Glyph::Laser, p().text, 20.0),
+        F::Pen { marker, pen, color, width, dash } => canvas(FavouriteLine { marker, pen, color, width, dash, edge: None }).width(26.0 * k).height(26.0 * k).into(),
+        F::Eraser { area, .. } => container(eraser_icon(area, p().text, 22.0 * k)).padding(Padding { right: if area { 4.0 } else { 0.0 }, ..Padding::ZERO }).into(),
+        F::Select(tool) => select_icon(tool, p().text, 22.0 * k),
+        F::Laser => ui::glyph(Glyph::Laser, p().text, 20.0 * k),
         F::Fill { color, hatch } => {
             let c = argb(color | 0xFF00_0000);
-            ui::glyph(Glyph::Bucket, if hatch { Color { a: 0.75, ..c } } else { c }, 20.0)
+            ui::glyph(Glyph::Bucket, if hatch { Color { a: 0.75, ..c } } else { c }, 20.0 * k)
         }
     };
-    let b = iced::widget::button(container(mark).center(32))
+    let b = iced::widget::button(container(mark).center(32.0 * k))
         .padding(0)
-        .width(32)
-        .height(32)
+        .width(32.0 * k)
+        .height(32.0 * k)
         .on_press(msg(Msg::Favourite(i)))
         .style(move |_: &Theme, status| iced::widget::button::Style {
             background: Some((if on { theme::alpha(p().text, 0.18) } else if matches!(status, iced::widget::button::Status::Hovered) { theme::alpha(p().text, 0.08) } else { Color::TRANSPARENT }).into()),
-            border: Border { color: if on { p().text } else { theme::alpha(p().muted, 0.5) }, width: 1.0, radius: 16.0.into() },
+            border: Border { color: if on { p().text } else { theme::alpha(p().muted, 0.5) }, width: 1.0, radius: (16.0 * k).into() },
             ..Default::default()
         });
     // A right click or a held finger lets go of it.
     crate::widgets::pointer(b).on_right(move |_| msg(Msg::RemoveFavourite(i))).into()
 }
 
-/// A pen-tool item of the bar by its id (core toolbar.rs; as the Android app's ToolGroup): pen,
-/// marker, eraser, selection, laser, text, the colours, the widths, the favourites (empty for
-/// any other id). A second click on the pen, the eraser or the selection opens its menu, as
-/// does a right click on it (and on a colour or a width). There is no bucket: a colour dragged
-/// out of the bar into a closed area fills it.
-pub fn tool_item<'a>(app: &'a App, id: &str) -> Vec<Element<'a, Message>> {
+/// A group of the bar by its kind (as the Android app's): the colours, the widths, the
+/// favourites (empty for any other kind), `k` times as big, `upright` in a bar at the side. (The
+/// tools are bar.rs's.) There is no bucket: a colour dragged out of the bar into a closed area
+/// fills it.
+pub fn group_item<'a>(app: &'a App, bar: &n0te_core::bars::BarDef, kind: &str, k: f32, upright: bool) -> Vec<Element<'a, Message>> {
     let t = &app.tablet;
     let menu = app.chrome.menu.map(|(m, _)| m);
     let mut out: Vec<Element<'a, Message>> = Vec::new();
     let tip = |e: Element<'static, Message>, label: &'static str| widgets::tip(e, label);
-    match id {
-        "pen" => {
-            let pen_on = t.tool == Tool::Pen;
-            out.push(tip(
-                anchored(container(ui::tool(Glyph::Pen, pen_on, true).on_press(hover())).id(tool_id("pen")), move |b| if pen_on { open(Menu::Pen, b) } else { msg(Msg::Tool(Tool::Pen)) }).on_hold(|b| open(Menu::Pen, b)).into(),
-                tr("Stift · nochmal klicken: Stiftart"),
-            ));
-        }
-        "marker" => out.push(tip(container(ui::tool(Glyph::Marker, t.tool == Tool::Marker, true).on_press(msg(Msg::Tool(Tool::Marker)))).id(tool_id("marker")).into(), tr("Marker"))),
-        "eraser" => {
-            let eraser_on = t.tool == Tool::Eraser;
-            let tint = if eraser_on { p().chrome } else { p().text };
-            out.push(tip(
-                anchored(container(ui::round(eraser_icon(t.eraser_mode == EraserMode::Area, tint), WIDE, eraser_on).on_press(hover())).id(tool_id("eraser")), move |b| if eraser_on { open(Menu::Eraser, b) } else { msg(Msg::Tool(Tool::Eraser)) })
-                    .on_hold(|b| open(Menu::Eraser, b))
-                    .into(),
-                tr("Radierer"),
-            ));
-        }
-        "select" => {
-            let select_on = matches!(t.tool, Tool::Lasso | Tool::Rect | Tool::Snip | Tool::Space);
-            let tint = if select_on { p().chrome } else { p().text };
-            let last = app.chrome.select_last.unwrap_or(Tool::Lasso);
-            let shown = if select_on { t.tool } else { last };
-            out.push(tip(
-                anchored(container(ui::round(select_icon(shown, tint), WIDE, select_on).on_press(hover())).id(tool_id("select")), move |b| {
-                    if select_on { open(Menu::Select, b) } else { msg(Msg::Tool(last)) }
-                })
-                .on_hold(|b| open(Menu::Select, b))
-                .into(),
-                tr("Auswahl"),
-            ));
-        }
-        // The laser: chosen, a click opens its look (colour, size, trail), as does a right click;
-        // while strokes it keeps show (trails that stay), a click lets go of them first.
-        "laser" => {
-            let laser_on = t.tool == Tool::Laser;
-            let held = laser_on && app.laser_held();
-            out.push(tip(
-                anchored(container(ui::tool(Glyph::Laser, laser_on, true).on_press(hover())).id(tool_id("laser")), move |b| if held { msg(Msg::LaserClear) } else if laser_on { open(Menu::Laser, b) } else { msg(Msg::Tool(Tool::Laser)) }).on_hold(|b| open(Menu::Laser, b)).into(),
-                tr("Laser · nochmal klicken: Farbe, Größe, Spur"),
-            ))
-        }
-        "text" => out.push(tip(container(ui::tool(Glyph::Text, t.tool == Tool::Text, true).on_press(msg(Msg::Tool(Tool::Text)))).id(tool_id("text")).into(), tr("Text: tippen schreibt"))),
+    // (Always a grid of one row or one column: the same widgets, so a drag under way goes on.)
+    let line = |items: Vec<Element<'a, Message>>, gap: f32| -> Element<'a, Message> {
+        if upright { iced::widget::Column::with_children(items).spacing(gap).align_x(Alignment::Center).into() } else { iced::widget::Row::with_children(items).spacing(gap).align_y(Alignment::Center).into() }
+    };
+    match kind {
         // Colours (as many as the bar shows): a click picks, a right click opens the palettes
         // (the menu says which colour), dragged out into a closed area a colour fills it, a
         // swipe sideways across them switches the palette (as on the tablet).
         "colors" => {
             let set = t.set();
             let pal = set.colors();
-            let mut colors = row![].spacing(0).align_y(Alignment::Center);
-            for (i, c) in pal.iter().enumerate().take(usize::from(app.settings.toolbar.colors)) {
+            let mut colors = Vec::new();
+            for (i, c) in pal.iter().enumerate().take(usize::from(bar.colors)) {
                 let on = i == set.color && set.free.is_none() && matches!(t.tool, Tool::Pen | Tool::Marker) || (menu == Some(Menu::Color(i)));
                 let rgb = *c & 0x00FF_FFFF;
-                let swatch = anchored(ui::swatch(argb(*c | 0xFF00_0000), on).on_press(msg(Msg::Color(i))), |_| hover()).on_hold(move |b| open(Menu::Color(i), b));
+                let swatch = anchored(ui::swatch_k(argb(*c | 0xFF00_0000), on, k).on_press(msg(Msg::Color(i))), |_| hover()).on_hold(move |b| open(Menu::Color(i), b));
                 let dragged = widgets::drag_source(swatch, move |at| Message::Chrome(crate::editor::Msg::ColorDrag(rgb, at)), move |at| Message::Chrome(crate::editor::Msg::ColorDrop(rgb, at)));
-                colors = colors.push(tip(container(dragged).id(tool_id(&format!("color-{i}"))).into(), tr("Farbe · in eine umrandete Fläche ziehen füllt sie")));
+                colors.push(tip(container(dragged).id(tool_id(&format!("color-{i}"))).into(), tr("Farbe · in eine umrandete Fläche ziehen füllt sie")));
             }
             let n = set.palettes.len();
             let at = set.palette % n;
-            out.push(widgets::swipe(colors, move |d| msg(Msg::Palette(if d < 0 { (at + 1) % n } else { (at + n - 1) % n }))).into());
+            let colors = line(colors, 0.0);
+            out.push(if upright { colors } else { widgets::swipe(colors, move |d| msg(Msg::Palette(if d < 0 { (at + 1) % n } else { (at + n - 1) % n }))).into() });
         }
         // Widths (as many as the bar shows): a click picks, a right click opens its slider.
         "widths" => {
             let set = t.set();
-            for (i, w) in set.widths.iter().enumerate().take(usize::from(app.settings.toolbar.widths)) {
-                out.push(container(anchored(ui::width_dot(*w, i == set.width && set.free_width.is_none()).on_press(msg(Msg::Width(i))), |_| hover()).on_hold(move |b| open(Menu::Width(i), b))).id(tool_id(&format!("width-{i}"))).into());
+            for (i, w) in set.widths.iter().enumerate().take(usize::from(bar.widths)) {
+                out.push(container(anchored(ui::width_dot_k(*w, i == set.width && set.free_width.is_none(), k).on_press(msg(Msg::Width(i))), |_| hover()).on_hold(move |b| open(Menu::Width(i), b))).id(tool_id(&format!("width-{i}"))).into());
             }
         }
         // Favourites: a click picks one, a right click lets it go, "+" keeps the tool as it is now.
@@ -235,14 +208,11 @@ pub fn tool_item<'a>(app: &'a App, id: &str) -> Vec<Element<'a, Message>> {
             let addable = now.is_some_and(|f| !t.favourites.contains(&f)) && t.favourites.len() < MAX_FAVOURITES;
             let (page, pages) = t.favourite_pages();
             let first = page * super::FAVOURITES_PAGE;
-            let mut favs = row![].spacing(GAP).align_y(Alignment::Center);
-            for (i, f) in t.favourites.iter().enumerate().skip(first).take(super::FAVOURITES_PAGE) {
-                favs = favs.push(favourite(t, *f, now == Some(*f), i));
-            }
+            let favs = line(t.favourites.iter().enumerate().skip(first).take(super::FAVOURITES_PAGE).map(|(i, f)| favourite(*f, now == Some(*f), i, k)).collect(), GAP);
             if pages > 1 {
                 let mut dots = row![].spacing(4);
-                for k in 0..pages {
-                    let c = if k == page { p().accent } else { p().border };
+                for d in 0..pages {
+                    let c = if d == page { p().accent } else { p().border };
                     dots = dots.push(container(Space::new()).width(4).height(4).style(move |_: &Theme| container::Style { background: Some(c.into()), border: Border { radius: 2.0.into(), ..Default::default() }, ..Default::default() }));
                 }
                 let paged = column![favs, dots].spacing(1).align_x(Alignment::Center);
@@ -254,7 +224,7 @@ pub fn tool_item<'a>(app: &'a App, id: &str) -> Vec<Element<'a, Message>> {
             if addable {
                 out.push(tip(container(ui::tool(Glyph::Favorite, false, true).on_press(msg(Msg::AddFavourite))).id(tool_id("favourite")).into(), tr("Als Favorit merken · Rechtsklick entfernt")));
             } else {
-                out.push(Space::new().width(TOOL).height(TOOL).into());
+                out.push(Space::new().width(TOOL).height(if upright { 0.0 } else { TOOL }).into());
             }
         }
         _ => {}

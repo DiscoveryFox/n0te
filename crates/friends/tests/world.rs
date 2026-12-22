@@ -830,3 +830,177 @@ fn a_code_fits_a_qr_code() {
     println!("code: {one} characters with one device, {four} with four and three relays");
     assert!(four < 2300, "{four}"); // a QR code holds 2331 bytes at correction level M
 }
+
+/// Two places with pictures of 60 kB, and a word.
+fn big(w: &mut World, d: usize, chat: &ChatId) -> MsgId {
+    let picture = |n: u64| {
+        let mut b = vec![0u8; 60_000];
+        let mut r = testing::SeededRandom::new(n);
+        r.fill(&mut b);
+        Part::Place(Place { title: "Tafelbild".into(), picture: b, ..Place::default() })
+    };
+    let parts = vec![Part::Text("Tafelbild".into()), picture(1), picture(2)];
+    let t = w.time(d);
+    w.devs[d].f.send(chat, parts, None, t).unwrap()
+}
+
+#[test]
+fn big_letters_go_into_drive_and_relays_only_say_where() {
+    let mut w = World::new("drive");
+    let (a, b) = (w.person("Alex"), w.person("Lea"));
+    w.befriend(a, b);
+    let chat = w.chat(a, b);
+    w.devs[b].online = false;
+    w.drive = true;
+    let m = big(&mut w, a, &chat);
+    w.run(2);
+    // It lies in Drive, but nobody could tell her: that isn't "liegt bereit".
+    assert_eq!((w.files.len(), w.state(a, &chat, &m)), (1, State::Waiting));
+    w.relay();
+    w.run(2);
+    assert_eq!(w.state(a, &chat, &m), State::Ready(WayKind::Drive));
+    assert_eq!(w.relays[0].kept.len(), 1, "only the letter that says where");
+    w.devs[b].online = true;
+    w.run(2);
+    assert_eq!(w.texts(b, &chat), ["Tafelbild"]);
+    w.run(2);
+    assert_eq!(w.state(a, &chat, &m), State::Arrived);
+    assert_eq!(w.devs[a].f.waiting(), 0);
+    // Nothing of it is on its way any more, the pointer neither.
+    let kept = w.relays[0].kept.len();
+    w.now += 2 * DAY;
+    w.run(3);
+    assert_eq!((w.files.len(), w.relays[0].kept.len()), (1, kept));
+    // If nobody fetches it for hours, relays get it as well.
+    w.devs[b].online = false;
+    big(&mut w, a, &chat);
+    w.run(2);
+    let kept = w.relays[0].kept.len();
+    w.now += 7 * HOUR;
+    w.run(2);
+    assert!(w.relays[0].kept.len() >= kept + 6, "{} {kept}", w.relays[0].kept.len());
+}
+
+#[test]
+fn what_the_receiver_of_bytes_learns() {
+    let mut w = World::new("received");
+    let (a, b) = (w.person("Alex"), w.person("Lea"));
+    w.befriend(a, b);
+    let chat = w.chat(a, b);
+    w.relay();
+    w.devs[b].online = false;
+    big(&mut w, a, &chat);
+    w.run(2);
+    let now = w.now;
+    let pieces: Vec<Vec<u8>> = w.relays[0].kept.iter().map(|k| k.2.clone()).collect();
+    assert!(pieces.len() > 5);
+    let f = &mut w.devs[b].f;
+    let mut set = None;
+    for (n, p) in pieces.iter().enumerate() {
+        match f.receive(p, None, now).unwrap() {
+            Received::Piece(s) => assert!(n + 1 < pieces.len() && *set.get_or_insert(s) == s),
+            Received::Last(s) => assert!(n + 1 == pieces.len() && set == Some(s)),
+            Received::Done => panic!("a piece"),
+        }
+    }
+    assert_eq!(w.texts(b, &chat), ["Tafelbild"]);
+}
+
+#[test]
+fn mailboxes_say_which_week_and_whose() {
+    let mut w = World::new("boxes");
+    let (a, b, c) = (w.person("Alex"), w.person("Lea"), w.person("Mia"));
+    w.befriend(a, b);
+    w.befriend(a, c);
+    let people = [w.id(b), w.id(c)];
+    let now = w.now;
+    w.devs[a].f.create_group("Mathe-LK", &people, now).unwrap();
+    w.link(a, b);
+    w.run(3);
+    let mine = |w: &mut World, d: usize, now| w.devs[d].f.mailboxes(now).into_iter().filter(|m| m.week == 0).collect::<Vec<_>>();
+    let (at_a, at_b) = (mine(&mut w, a, now), mine(&mut w, b, now));
+    // (With the two codes, whose other side may still have something to say.)
+    assert_eq!((at_a.len(), at_b.len()), (5, 2));
+    let group = |v: &[Mailbox]| v.iter().filter(|m| m.group).map(|m| m.address).collect::<Vec<_>>();
+    assert_eq!(group(&at_a), group(&at_b), "everybody in it asks there");
+    assert_eq!(group(&at_a).len(), 1);
+    // This week's is last week's in a week.
+    let later = w.devs[a].f.mailboxes(now + 7 * DAY);
+    assert!(at_a.iter().all(|m| later.iter().any(|l| l.address == m.address && l.week == -1 && l.group == m.group)));
+}
+
+#[test]
+fn a_fetched_file_can_go() {
+    let mut w = World::new("taken");
+    let (a, b) = (w.person("Alex"), w.person("Lea"));
+    w.befriend(a, b);
+    w.link(a, b);
+    let (now, pa, pb) = (w.now, w.id(a), w.id(b));
+    w.devs[b].f.file_taken(&pa, &[7; 32], now).unwrap();
+    w.run(2);
+    assert!(w.devs[a].events.contains(&Event::FileTaken { person: pb, hash: [7; 32] }));
+}
+
+#[test]
+fn an_own_list_of_relays_is_kept_and_told() {
+    let mut w = World::new("list");
+    let (a, b) = (w.person("Alex"), w.person("Lea"));
+    w.befriend(a, b);
+    w.link(a, b);
+    let now = w.now;
+    let list = vec!["relay.example".to_string()];
+    let s = Settings { relay_list: list.clone(), ..w.devs[a].f.settings().clone() };
+    w.devs[a].f.set_settings(s.clone(), now).unwrap();
+    w.devs[a].f.set_hints(list.clone(), now).unwrap();
+    w.run(2);
+    assert_eq!(w.devs[b].f.hints(), list);
+    w.restart(a);
+    assert_eq!(w.devs[a].f.settings().relay_list, list);
+    assert!(w.devs[a].f.set_settings(Settings { relay_list: vec!["x".into(); 9], ..s.clone() }, now).is_err());
+    assert!(w.devs[a].f.set_settings(Settings { relay_list: vec!["x".repeat(300)], ..s }, now).is_err());
+}
+
+#[test]
+fn a_clock_months_behind_is_put_right_for_the_mailboxes() {
+    let mut w = World::new("clock-off");
+    let (a, b) = (w.person("Alex"), w.person("Lea"));
+    w.befriend(a, b);
+    let chat = w.chat(a, b);
+    w.relay();
+    w.devs[a].skew = -70 * DAY as i64;
+    w.say(a, &chat, "1");
+    w.run(2);
+    assert!(w.texts(b, &chat).is_empty(), "nobody looks ten weeks back");
+    // Relays told what time it is.
+    w.devs[a].f.set_clock_off(70 * DAY as i64);
+    w.say(a, &chat, "2");
+    w.run(2);
+    assert_eq!(w.texts(b, &chat), ["2"]);
+}
+
+#[test]
+fn whoever_leaves_the_relays_says_so_once() {
+    let mut w = World::new("bye");
+    let (a, b) = (w.person("Alex"), w.person("Lea"));
+    w.befriend(a, b);
+    let chat = w.chat(a, b);
+    w.relay();
+    w.say(b, &chat, "1");
+    w.run(2);
+    let now = w.now;
+    let s = Settings { relays: false, ..w.devs[b].f.settings().clone() };
+    w.devs[b].f.set_settings(s, now).unwrap();
+    w.devs[b].f.set_hints(vec!["-".into()], now).unwrap();
+    w.say(b, &chat, "2");
+    w.run(2);
+    assert_eq!(w.devs[a].f.hints(), ["-"]);
+    assert_eq!(w.texts(a, &chat), ["1"], "only that, no letters");
+    // From then on nothing, also when the name changes.
+    let kept = w.relays[0].kept.len();
+    w.now += 3 * HOUR;
+    let now = w.now;
+    w.devs[b].f.set_name("Lea B.", 1, now).unwrap();
+    w.run(5);
+    assert!(w.relays[0].kept.iter().skip(kept).all(|k| w.devs[b].f.mailboxes(now).iter().any(|m| m.address == k.1)), "only things for her");
+    assert_eq!(w.devs[a].f.friend(&w.id(b)).unwrap().name, "Lea");
+}

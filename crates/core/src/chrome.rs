@@ -180,6 +180,67 @@ pub fn double_width(border: f32) -> f32 {
     border.max(1.0)
 }
 
+// --- the bar's forms ----------------------------------------------------------------------------------
+
+/// A blot of paint in a `w` × `h` box: a closed, uneven round (x, y), the same for the same seed.
+pub fn blot(w: f32, h: f32, seed: u32) -> Vec<[f32; 2]> {
+    const N: u32 = 36;
+    let knot = |k: u32| wobble(seed, k % 6);
+    (0..N)
+        .map(|i| {
+            let a = i as f32 / N as f32 * std::f32::consts::TAU;
+            let at = i as f32 / N as f32 * 6.0;
+            let (k, t) = (at as u32, at.fract());
+            let t = t * t * (3.0 - 2.0 * t);
+            let r = 0.92 + 0.08 * (knot(k) * (1.0 - t) + knot(k + 1) * t);
+            [w / 2.0 * (1.0 + a.cos() * r), h / 2.0 * (1.0 + a.sin() * r)]
+        })
+        .collect()
+}
+
+/// The paint of blot `i`: the design's accent turned round the colour wheel, five apart, at a
+/// strength white icons stay readable on (0xRRGGBB).
+pub fn blot_colour(accent: u32, i: u32) -> u32 {
+    let [r, g, b] = [16, 8, 0].map(|s| ((accent >> s) & 0xFF) as f32 / 255.0);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    let d = max - min;
+    let hue = if d < 1e-3 {
+        0.0
+    } else if max == r {
+        ((g - b) / d).rem_euclid(6.0)
+    } else if max == g {
+        (b - r) / d + 2.0
+    } else {
+        (r - g) / d + 4.0
+    } * 60.0;
+    // (The accent's own hue first, then 72 degrees on each.)
+    let h = (hue + 72.0 * (i % 5) as f32).rem_euclid(360.0) / 60.0;
+    let (sat, light) = (0.46, 0.48);
+    let c = (1.0 - (2.0f32 * light - 1.0).abs()) * sat;
+    let x = c * (1.0 - (h.rem_euclid(2.0) - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = light - c / 2.0;
+    let q = |v: f32| ((v + m) * 255.0).round().clamp(0.0, 255.0) as u32;
+    q(r) << 16 | q(g) << 8 | q(b)
+}
+
+/// A pencil standing in a `w` × `h` box, its point down: the body's corners, then the sharpened
+/// wood's and the lead's triangles (4 + 3 + 3 points as x, y).
+pub fn pencil(w: f32, h: f32) -> [[f32; 2]; 10] {
+    let (l, r, mid) = (w * 0.3, w * 0.7, w * 0.5);
+    let (body, tip) = (h * 0.68, h);
+    let lead = body + (tip - body) * 0.62;
+    let half = (r - l) / 2.0 * (1.0 - 0.62);
+    [[l, 0.0], [r, 0.0], [r, body], [l, body], [l, body], [r, body], [mid, tip], [mid - half, lead], [mid + half, lead], [mid, tip]]
+}
+
 // --- backdrops ----------------------------------------------------------------------------------------
 
 /// One thing to draw for a backdrop, in px/dp of the screen; colours 0xRRGGBB with an alpha.
@@ -317,6 +378,23 @@ pub const HAND_ICON: f32 = 0.45;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bar_forms_stay_in_their_boxes_and_the_blots_differ() {
+        for p in blot(38.0, 40.0, 7).iter().chain(pencil(30.0, 44.0).iter()) {
+            assert!(p[0] >= -0.01 && p[0] <= 38.01 && p[1] >= -0.01 && p[1] <= 44.01, "{p:?}");
+        }
+        assert_eq!(blot(38.0, 40.0, 7), blot(38.0, 40.0, 7));
+        assert_ne!(blot(38.0, 40.0, 7), blot(38.0, 40.0, 8));
+        let five: std::collections::BTreeSet<u32> = (0..5).map(|i| blot_colour(0xDD6F5F, i)).collect();
+        assert_eq!(five.len(), 5, "{five:?}");
+        // White stays readable on every one of them.
+        for c in five.into_iter().chain((0..5).map(|i| blot_colour(0x2244FF, i))) {
+            let lin = |v: u32| (v as f32 / 255.0).powf(2.2);
+            let lum = 0.2126 * lin(c >> 16 & 0xFF) + 0.7152 * lin(c >> 8 & 0xFF) + 0.0722 * lin(c & 0xFF);
+            assert!(1.05 / (lum + 0.05) > 2.0, "{c:06x}");
+        }
+    }
     use crate::look::Corner;
 
     #[test]

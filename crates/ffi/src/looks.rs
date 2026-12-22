@@ -31,6 +31,23 @@ pub fn look_radii(corner: String, r: f32, seed: u32) -> Vec<f32> {
     chrome::corner_radii(Corner::parse(&corner).unwrap_or(Corner::Round), r, seed).to_vec()
 }
 
+/// A blot of paint in a `w` x `h` box (x, y pairs), the paint of blot `i`, and a pencil with its
+/// point down (core `chrome::pencil`: body 4 points, wood 3, lead 3).
+#[uniffi::export]
+pub fn look_blot(w: f32, h: f32, seed: u32) -> Vec<f32> {
+    chrome::blot(w, h, seed).into_iter().flatten().collect()
+}
+
+#[uniffi::export]
+pub fn look_blot_colour(accent: u32, i: u32) -> u32 {
+    chrome::blot_colour(accent, i)
+}
+
+#[uniffi::export]
+pub fn look_pencil(w: f32, h: f32) -> Vec<f32> {
+    chrome::pencil(w, h).into_iter().flatten().collect()
+}
+
 /// A seed for an element's name (stable: the same name draws the same).
 #[uniffi::export]
 pub fn look_seed(name: String) -> u32 {

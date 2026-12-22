@@ -245,7 +245,9 @@ object Together {
 
     /** The values kept beside the index's rows, written as n0te Laptop writes them. */
     fun more(key: String): String? = when (key) {
-        "toolbar" -> uniffi.n0te_ffi.toolbarText(Settings.toolbar)
+        // The bar editor's bars (which one is in use stays here) and its own "Gilt für".
+        "bars" -> uniffi.n0te_ffi.barsShared(Settings.barsJson)
+        "bars_scope" -> Settings.barsScope
         "grid_size" -> SettingsModel.num(Settings.gridSize)
         "dot_spacing" -> SettingsModel.num(Settings.dotSpacing)
         "line_spacing" -> SettingsModel.num(Settings.lineSpacing)
@@ -261,7 +263,6 @@ object Together {
         "web_say_speed" -> SettingsModel.num(Settings.webSaySpeed)
         "web_block_off" -> Settings.webBlockOff
         "video_quality" -> Settings.videoQuality
-        // The bar editor's bars and its own "Gilt für": only once they are there.
         else -> if (Settings.has(key)) Settings.str(key, "") else null
     }
 
@@ -270,17 +271,21 @@ object Together {
         when {
             key == "theme" -> return SettingsModel.apply(ctx, key, v)
             key == "folder_rules" -> { Settings.set(key, v); return Looks.follow(null, ctx) }
-            key == "toolbar" -> Settings.setToolbar(uniffi.n0te_ffi.toolbarParse(v))
+            key == "bars" -> takeBars(v)
             key == "new_size" -> size(v)?.let { (w, h) -> Settings.setNewSize(w, h) }
             key in floats -> v.toFloatOrNull()?.takeIf { it.isFinite() }?.let { Settings.set(key, it) }
             key in switches -> Settings.set(key, v == "1")
             key == "web_block_off" -> { Settings.set(key, v); WebBlock.configure(ctx) }
+            key == "bars_scope" -> Settings.setBarsScope(v == "all")
             key in moreKeys -> Settings.set(key, v)
             key == "spacing" || SettingsModel.raw(key) == null -> {}
             else -> return SettingsModel.apply(ctx, key, v)
         }
         return false
     }
+
+    /** The bars chosen on another device: the notebook redraws with them, the bar in use here stays. */
+    fun takeBars(v: String) { uniffi.n0te_ffi.barsTaken(Settings.barsJson, v)?.let { Settings.setBars(it); Settings.barsFrom.intValue++ } }
 
     /** "595x842" as a page's size, when it is one. */
     fun size(v: String): kotlin.Pair<Float, Float>? {
@@ -355,6 +360,8 @@ object Together {
 
     /** "Überall gleich" / "Je Gerät" for a topic. */
     fun setTopic(id: String, same: Boolean) {
+        // The bar editor's own switch is this topic.
+        if (id == "bars") Settings.setBarsScope(same)
         if (topicSame(id) == same) return
         state = state.copy(topics = state.topics + (id to same))
         if (SyncHub.devices.isNotEmpty()) say(Note(if (same) applies() else "Ab jetzt hat jedes Gerät seine eigenen", null))

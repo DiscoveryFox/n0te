@@ -5,6 +5,8 @@
 //! so every device keeps a full copy and concurrent edits merge without conflicts.
 
 pub mod arrows;
+pub mod bar_layout;
+pub mod bars;
 pub mod blocker;
 pub mod board;
 pub mod chrome;

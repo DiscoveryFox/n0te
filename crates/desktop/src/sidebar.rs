@@ -431,7 +431,7 @@ pub fn view<'a>(app: &'a App, o: &'a Open, current: u32, ids: Ids) -> Element<'a
     let title = if title.trim().is_empty() { tr("Ohne Titel").to_string() } else { title };
     let mut head = row![column![theme::caption(tr("Gliederung")), text(fit(&title, 24)).size(17).font(theme::SANS_BOLD).color(theme::p().text).wrapping(text::Wrapping::None), text(counts.join(" · ")).size(11.5).color(theme::p().muted).wrapping(text::Wrapping::None)].spacing(1).width(Length::Fill)].align_y(Alignment::Center);
     // The bar's ⚙ taken out of it (Leiste anpassen): here instead.
-    if app.settings.toolbar.settings_in_outline() {
+    if !crate::bar::has_settings(app) {
         head = head.push(widgets::tip(container(ui::tool(Glyph::Settings, false, true).on_press(Message::ShowSettings(true))).id(ids.named("settings")), tr("Einstellungen (Strg ,)")));
     }
     let head = head.push(pick);
@@ -545,6 +545,9 @@ fn footer(o: &Open, ids: Ids) -> Element<'_, Message> {
         let open = groups.iter().any(|c| !c);
         r = r.push(foot(if open { Glyph::UpArrow } else { Glyph::DownArrow }, if open { tr("Zuklappen") } else { tr("Aufklappen") }, Msg::FoldAll(open), "fold-all"));
     }
+    // A design with wider lettering: the last button goes onto a line of its own, not cut off.
+    use n0te_core::look::Font as Face;
+    let r: Element<'_, _> = if matches!(theme::look().fonts.label, Face::Grotesk | Face::Mono | Face::Serif) { r.into() } else { r.wrap().vertical_spacing(6).into() };
     column![container(container(Space::new()).height(1).width(Length::Fill).style(theme::hairline)).padding([0, 12]), container(r).padding(Padding { top: 8.0, right: 10.0, bottom: 0.0, left: 12.0 })].into()
 }
 

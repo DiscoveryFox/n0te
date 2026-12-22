@@ -208,6 +208,9 @@ class NotebookModel(val nb: NotebookHandle, private val onChanged: () -> Unit) {
     var title: String = nb.title(); private set
 
     fun canUndo() = undoStack.isNotEmpty()
+    /** The step undo would take back next (told apart by itself); undoes down to it, [most] steps at most. */
+    fun undoTop(): Any? = undoStack.lastOrNull()
+    fun undoTo(step: Any?, most: Int) { var n = 0; while (n < most && undoStack.isNotEmpty() && undoStack.lastOrNull() !== step) { undo(); n++ } }
     fun canRedo() = redoStack.isNotEmpty()
 
     // --- outline and layout ----------------------------------------------------------------

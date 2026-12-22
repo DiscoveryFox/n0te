@@ -18,7 +18,9 @@ import androidx.compose.ui.unit.dp
 /** Line icons drawn on a 24-unit grid (thin, even strokes: the Nothing look). */
 enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, PEN, MARKER, ERASER, LASSO, UNDO, REDO, HAND, PLUS, MENU, SEND, TRASH, CHECK, PDF, RULER, BOARD, DOWN, LEFT, RIGHT, GROUP, SHARE, LAPTOP, TABLET, PAGE, UP_ARROW, DOWN_ARROW, SETTINGS, PIPETTE, LOCK, UNLOCK, COPY, CUT, PASTE, LASER, TEXT, SPACE, HEADING, SEARCH, PLOT, FOLDER, TAG, PIN, HOME, MARK, LIST, GRID, SPLIT, STAR, MAXIMIZE, RESTORE, SWAP, SET_SQUARE, PROTRACTOR, COMPASS, FORWARD, RELOAD, CAMERA, GLOBE, LINK, CROP, TAPE, SYNCED, UNSYNCED, FAVORITE, PICTURE, NEW_FOLDER, CAST, WEB_PAGE, PRIVATE, BOOK, SPEAKER, TRANSLATE, PLAY, PAUSE, VIDEO, CLOCK, MORE, FORMULA, TO_TEXT, STRAIGHTEN, LINE, RECT_SELECT, PAGE_ADD, PERSON, SHIELD, QR, EYE, DROP,
     // 1.0 Einstellungen (core glyphs.rs draws the same): the areas, the counter's minus, a field's ⌄.
-    CLOUD, PALETTE, TOOLBAR, WAND, INFO, MINUS, CHEVRON_DOWN }
+    CLOUD, PALETTE, TOOLBAR, WAND, INFO, MINUS, CHEVRON_DOWN,
+    // 1.0 Leisten (pkg L): the bar's grip, a timer, friends, a gap, a divider.
+    GRIP, TIMER, PEOPLE, GAP, DIVIDER }
 
 @Composable
 fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
@@ -262,6 +264,16 @@ fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
             Glyph.INFO -> { drawCircle(tint, 8.5f * k, Offset(12f * k, 12f * k), style = st); line(12f, 11f, 12f, 16.5f); drawCircle(tint, 1.1f * k, Offset(12f * k, 7.8f * k)) }
             Glyph.MINUS -> line(5f, 12f, 19f, 12f)
             Glyph.CHEVRON_DOWN -> line(6f, 9f, 12f, 15f, 18f, 9f)
+            Glyph.GRIP -> for ((x, y) in listOf(9f to 6f, 15f to 6f, 9f to 12f, 15f to 12f, 9f to 18f, 15f to 18f)) drawCircle(tint, 1.5f * k, Offset(x * k, y * k))
+            Glyph.TIMER -> { drawCircle(tint, 7.5f * k, Offset(12f * k, 13.5f * k), style = st); line(12f, 13.5f, 12f, 9.5f); line(10f, 3f, 14f, 3f); line(12f, 3f, 12f, 6f); line(18f, 6.5f, 19.5f, 5f) }
+            Glyph.PEOPLE -> {
+                drawCircle(tint, 3.2f * k, Offset(9f * k, 9f * k), style = st)
+                svgPath("M3 20C3 16.4 5.7 14.4 9 14.4C12.3 14.4 15 16.4 15 20", k, tint, st)
+                drawCircle(tint, 2.6f * k, Offset(16.5f * k, 7.8f * k), style = st)
+                svgPath("M16.2 12.9C19 12.9 21 14.9 21 18.3", k, tint, st)
+            }
+            Glyph.GAP -> { line(4f, 6f, 4f, 18f); line(20f, 6f, 20f, 18f); line(7.5f, 12f, 16.5f, 12f); line(10f, 9.5f, 7.5f, 12f, 10f, 14.5f); line(14f, 9.5f, 16.5f, 12f, 14f, 14.5f) }
+            Glyph.DIVIDER -> { line(12f, 4f, 12f, 20f); drawCircle(tint, 1.3f * k, Offset(6f * k, 12f * k)); drawCircle(tint, 1.3f * k, Offset(18f * k, 12f * k)) }
         }
     }
 }

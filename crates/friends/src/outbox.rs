@@ -65,6 +65,16 @@ pub trait Way {
     }
     /// About how long until it is there, for the order in which ways are tried.
     fn delay(&self) -> Millis;
+    /// The order among ways of one kind for this target: relays share the mailboxes out among
+    /// themselves, so that none of them sees all.
+    fn rank(&self, _to: &Target) -> u64 {
+        self.delay()
+    }
+    /// Smaller parcels aren't worth this way. (What reaches it goes over Drive first, and over
+    /// relays only if that doesn't work.)
+    fn least(&self) -> usize {
+        0
+    }
     /// Whether it leads to `to` now. Direct ways: a connection to one of `to.endpoints` is open.
     fn reaches(&self, to: &Target) -> bool;
 }
@@ -86,6 +96,8 @@ pub struct Target {
 #[derive(Debug, Clone)]
 pub struct Dispatch {
     pub ticket: u64,
+    /// What is on its way: the same over all ways and at every try.
+    pub item: [u8; 16],
     /// The [`Way::id`].
     pub way: String,
     pub to: Target,
@@ -98,7 +110,7 @@ pub enum Outcome {
     /// Given to an open connection. Says nothing about arriving; the receipt does.
     Handed,
     /// It lies there and can be fetched. For relays only after reading it back (some say yes and
-    /// keep nothing).
+    /// keep nothing). Drive says [`Friends::placed`](crate::Friends::placed) instead.
     Stored,
     Failed,
     /// This way will never take it.
@@ -190,6 +202,10 @@ pub(crate) struct Item {
     pub passed: bool,
     /// Carried for this friend: goes straight to the recipient or nowhere.
     pub carried: Option<PersonId>,
+    /// This one only says where that other one lies.
+    pub about: Option<ItemId>,
+    /// The letter that says where this one lies.
+    pub told_by: Option<ItemId>,
     #[serde(skip)]
     pub tries: BTreeMap<String, Try>,
 }
@@ -210,6 +226,8 @@ impl Item {
             receipt: true,
             passed: false,
             carried: None,
+            about: None,
+            told_by: None,
             tries: BTreeMap::new(),
         }
     }

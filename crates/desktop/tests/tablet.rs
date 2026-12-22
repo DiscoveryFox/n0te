@@ -2646,50 +2646,82 @@ fn presenting_the_pen_writes_at_the_edges_a_finger_there_turns_and_the_pen_shows
     assert_eq!(h.app.tablet.tool, Tool::Pen);
 }
 
+/// The bar in use of the settings.
+fn bar_now(h: &Harness) -> &n0te_core::bars::BarDef {
+    h.app.settings.bars.active()
+}
+
+/// Something of the bar editor by its name.
+fn ed(name: &str) -> iced::widget::Id {
+    n0te_desktop::bar_editor::id(name)
+}
+
+/// Mouse down on `from`, over to `to`, let go (what is dragged starts moving on the way).
+fn pull(h: &mut Harness, from: Point, to: Point) {
+    drag(h, from, to, 8);
+    h.events(&[]);
+}
+
 #[test]
 fn the_bar_shows_what_was_arranged() {
     use n0te_desktop::bar_editor::Msg as B;
     use n0te_desktop::editor;
     use n0te_desktop::tablet::toolbar::tool_id;
     let mut h = opened("bar-arranged");
+    h.message(Message::WindowSize(h.size));
     let shown = |h: &mut Harness, id: iced::widget::Id| h.bounds_of(id).is_some();
     assert!(shown(&mut h, tool_id("marker")) && shown(&mut h, tool_id("color-5")) && shown(&mut h, tool_id("width-3")));
-    // The marker and ⧉ hidden, undo first, three colours, two widths.
-    h.message(Message::Bar(B::Shown("marker", false)));
-    h.message(Message::Bar(B::Shown("split", false)));
+    // The marker and ⧉ taken out, undo first, three colours, two widths.
+    h.message(Message::Bar(B::Open(true)));
+    for id in ["marker", "split"] {
+        h.message(Message::Bar(B::Pick(Some(id.into()))));
+        h.message(Message::Bar(B::TakeOut));
+    }
     h.message(Message::Bar(B::Colors(3)));
     h.message(Message::Bar(B::Widths(2)));
-    let undo = h.app.settings.toolbar.items.iter().position(|it| it.id == "undo").unwrap();
-    h.app.settings.toolbar.move_item(undo, 0);
+    let buttons = &mut h.app.settings.bars.bars[0].buttons;
+    let undo = buttons.iter().position(|b| b.id == "undo").unwrap();
+    let undo = buttons.remove(undo);
+    buttons.insert(0, undo);
+    h.message(Message::Bar(B::Open(false)));
     h.events(&[]);
-    assert!(!shown(&mut h, tool_id("marker")), "a hidden button is gone");
+    assert!(!shown(&mut h, tool_id("marker")), "a button taken out is gone");
     assert!(!shown(&mut h, n0te_desktop::split::button_id()));
     assert!(shown(&mut h, tool_id("color-2")) && !shown(&mut h, tool_id("color-3")), "three colours");
     assert!(shown(&mut h, tool_id("width-1")) && !shown(&mut h, tool_id("width-2")), "two widths");
     let (undo, back) = (h.bounds_of(editor::id("undo")).unwrap(), h.bounds_of(editor::id("back")).unwrap());
     assert!(undo.x < back.x, "the order kept: {undo:?} before {back:?}");
-    // Back can't be hidden.
-    h.message(Message::Bar(B::Shown("back", false)));
-    h.events(&[]);
-    assert!(shown(&mut h, editor::id("back")));
-    // The marker in use when its button goes: the pen instead.
-    h.message(Message::Bar(B::Shown("marker", true)));
+    // Back can't be taken out.
+    h.message(Message::Bar(B::Open(true)));
+    h.message(Message::Bar(B::Pick(Some("back".into()))));
+    h.message(Message::Bar(B::TakeOut));
+    assert!(bar_now(&h).holds("back"));
+    // Reset can be undone too; the marker taken out while it is in use: the pen instead.
+    h.message(Message::Bar(B::Reset));
+    assert!(bar_now(&h).holds("marker"));
+    h.message(Message::Bar(B::Undo));
+    assert!(!bar_now(&h).holds("marker"));
+    h.message(Message::Bar(B::Reset));
     h.message(Message::Tablet(Msg::Tool(Tool::Marker)));
-    h.message(Message::Bar(B::Shown("marker", false)));
+    h.message(Message::Bar(B::Pick(Some("marker".into()))));
+    h.message(Message::Bar(B::TakeOut));
+    h.message(Message::Bar(B::Open(false)));
     assert_eq!(h.app.tablet.tool, Tool::Pen);
     // Back to the start.
     h.message(Message::Bar(B::Reset));
-    assert_eq!(h.app.settings.toolbar, n0te_core::toolbar::Bar::default());
+    assert_eq!(bar_now(&h).buttons, n0te_core::bars::Bars::default().active().buttons);
     h.events(&[]);
     assert!(shown(&mut h, tool_id("marker")) && shown(&mut h, tool_id("color-5")));
 }
 
 #[test]
 fn always_one_bar_gives_one_row_where_two_were() {
+    use n0te_core::bars::Rows;
     use n0te_desktop::bar_editor::Msg as B;
     use n0te_desktop::editor;
     use n0te_desktop::tablet::toolbar::tool_id;
     let mut h = opened("bar-one-row");
+    h.message(Message::WindowSize(h.size));
     h.size = Size::new(1000.0, 800.0);
     h.events(&[]);
     h.events(&[]);
@@ -2697,12 +2729,13 @@ fn always_one_bar_gives_one_row_where_two_were() {
     assert!(pen.y > back.y + back.height, "too narrow for one: two bars");
     let two_top = open(&h).camera.origin.y;
     // The eraser moved up into the first bar.
-    h.message(Message::Bar(B::Lower("eraser", false)));
+    h.message(Message::Bar(B::Pick(Some("eraser".into()))));
+    h.message(Message::Bar(B::Lower(false)));
     h.events(&[]);
     let (eraser, back) = (h.bounds_of(tool_id("eraser")).unwrap(), h.bounds_of(editor::id("back")).unwrap());
     assert!((eraser.center_y() - back.center_y()).abs() < 4.0, "the eraser beside back: {eraser:?} {back:?}");
-    // "Immer eine Leiste": one bar (it slides sideways), the pages higher up.
-    h.message(Message::Bar(B::OneRow(true)));
+    // "Eine Reihe": one bar (it slides sideways), the pages higher up.
+    h.message(Message::Bar(B::Rows(Rows::One)));
     h.events(&[]);
     h.events(&[]);
     let (pen, back) = (h.bounds_of(tool_id("pen")).unwrap(), h.bounds_of(editor::id("back")).unwrap());
@@ -2720,29 +2753,31 @@ fn always_one_bar_gives_one_row_where_two_were() {
 }
 
 #[test]
-fn the_bar_editor_opens_from_the_bar_and_reorders() {
+fn the_bar_editor_opens_from_the_bar() {
     use n0te_desktop::bar_editor::Msg as B;
     use n0te_desktop::editor;
-    use n0te_desktop::widgets::Drag;
     let mut h = opened("bar-editor");
+    h.message(Message::WindowSize(h.size));
     // A right click on ⚙ (a button without a menu of its own): the editor over the notebook.
     let gear = h.bounds_of(editor::id("settings")).unwrap();
     h.right_click(gear.center());
     assert!(h.app.bar_edit.open, "the editor opened");
     assert!(!h.app.show_settings, "not the settings");
-    assert!(h.find(n0te_desktop::i18n::tr("Immer eine Leiste")).is_some());
+    h.events(&[]);
+    assert!(h.bounds_of(ed("done")).is_some() && h.bounds_of(ed("tile-timer")).is_some());
     assert!(h.app.ink_areas().is_empty(), "the pen doesn't write under it");
     // (Esc as the keyboard subscription delivers it.)
     let iced::Event::Keyboard(esc) = h.key_event(iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape), None)[0].clone() else { unreachable!() };
     h.message(Message::Key(esc));
     assert!(!h.app.bar_edit.open, "Esc closes it");
     // A right click on a button with a menu of its own still opens that menu.
+    h.events(&[]);
     let ruler = h.bounds_of(editor::id("ruler")).unwrap();
     h.right_click(ruler.center());
     assert!(!h.app.bar_edit.open);
     assert_eq!(h.app.chrome.menu.map(|(m, _)| m), Some(editor::Menu::Instrument));
     h.message(Message::Chrome(editor::Msg::Close));
-    // A finger held on a free spot of the bar (beside the title) opens it too.
+    // A finger held on a free spot of the bar (beside ⚙) opens it too.
     let title_end = h.bounds_of(editor::id("settings")).unwrap();
     let spot = Point::new(title_end.x - 4.0, title_end.center_y());
     h.finger_down(7, spot);
@@ -2750,16 +2785,12 @@ fn the_bar_editor_opens_from_the_bar_and_reorders() {
     h.events(&[iced::Event::Window(iced::window::Event::RedrawRequested(std::time::Instant::now()))]);
     h.finger_up(7, spot);
     assert!(h.app.bar_edit.open, "held on the bar");
-    // Dragging the first item (back) three rows down puts it after the next three.
-    h.message(Message::Bar(B::Drag(0, Drag::Start(Point::new(100.0, 300.0)))));
-    h.message(Message::Bar(B::Drag(0, Drag::Move(Point::new(100.0, 300.0 + 3.0 * 48.0)))));
+    // ⚙ taken out: the outline carries it.
+    h.message(Message::Bar(B::Pick(Some("settings".into()))));
+    h.message(Message::Bar(B::TakeOut));
     h.events(&[]);
-    h.message(Message::Bar(B::Drag(0, Drag::End)));
-    let ids: Vec<&str> = h.app.settings.toolbar.items.iter().map(|it| it.id).take(4).collect();
-    assert_eq!(ids, ["outline", "title", "settings", "back"]);
-    // Settings hidden: the outline carries it.
-    h.message(Message::Bar(B::Shown("settings", false)));
-    h.message(Message::Bar(B::Open(false)));
+    click_on(&mut h, ed("done"));
+    assert!(!h.app.bar_edit.open, "Fertig closes it");
     h.events(&[]);
     assert!(h.bounds_of(editor::id("settings")).is_none());
     if !open(&h).sidebar {
@@ -2768,26 +2799,304 @@ fn the_bar_editor_opens_from_the_bar_and_reorders() {
     h.events(&[]);
     h.events(&[]);
     assert!(h.bounds_of(iced::widget::Id::from("settings")).is_some(), "⚙ in the outline's head");
-    h.message(Message::Bar(B::Shown("settings", true)));
+    h.message(Message::Bar(B::Reset));
     h.events(&[]);
     assert!(h.bounds_of(iced::widget::Id::from("settings")).is_none(), "back in the bar, not the outline");
 }
 
+/// The editor with the mouse: a tile into a gap, a button along the bar, out of it, into a Fach;
+/// the bar by its grip to another edge and into the middle.
 #[test]
-fn the_settings_have_the_bar_editor() {
+fn the_bar_is_built_by_dragging() {
+    use n0te_core::bars::Place;
+    use n0te_desktop::bar_editor::Msg as B;
+    let mut h = opened("bar-drag");
+    h.message(Message::WindowSize(h.size));
+    h.message(Message::Bar(B::Open(true)));
+    h.events(&[]);
+    h.screenshot(shots().join("bar-editor.png"));
+    let order = |h: &Harness| bar_now(h).buttons.iter().map(|b| b.id.clone()).collect::<Vec<_>>();
+    let was = order(&h);
+    // "Seite merken" dragged between undo and redo: half way the gap and the hint show.
+    let tile = h.bounds_of(ed("tile-mark")).expect("the tile").center();
+    let redo = h.bounds_of(ed("button-redo")).expect("redo");
+    let gap = Point::new(redo.x + 2.0, redo.center_y());
+    h.press_at(tile);
+    h.move_to(Point::new(tile.x, tile.y - 40.0));
+    h.move_to(gap);
+    h.events(&[]);
+    assert!(h.app.bar_edit.drag.is_some(), "dragged");
+    h.screenshot(shots().join("bar-editor-drag.png"));
+    h.release();
+    h.events(&[]);
+    let now = order(&h);
+    assert_eq!(now.len(), was.len() + 1);
+    let k = now.iter().position(|i| i == "redo").unwrap();
+    assert_eq!(bar_now(&h).buttons[k - 1].kind, "mark", "in the gap before redo: {now:?}");
+    let mark = now[k - 1].clone();
+    // Along the bar: behind the hand.
+    let (from, hand) = (h.bounds_of(ed(&format!("button-{mark}"))).unwrap().center(), h.bounds_of(ed("button-hand")).unwrap());
+    pull(&mut h, from, Point::new(hand.x + hand.width - 2.0, hand.center_y()));
+    let now = order(&h);
+    assert_eq!(now.iter().position(|i| *i == mark), now.iter().position(|i| i == "hand").map(|k| k + 1), "{now:?}");
+    // Down and out of it.
+    let from = h.bounds_of(ed(&format!("button-{mark}"))).unwrap().center();
+    pull(&mut h, from, Point::new(from.x, from.y + 260.0));
+    assert_eq!(order(&h), was);
+    // "Zurück" comes back to its place.
+    let from = h.bounds_of(ed("button-back")).unwrap().center();
+    pull(&mut h, from, Point::new(from.x, from.y + 260.0));
+    assert_eq!(order(&h), was);
+    // Every step can be undone.
+    h.events(&[]);
+    click_on(&mut h, ed("undo"));
+    assert!(bar_now(&h).holds("mark"));
+    click_on(&mut h, ed("undo"));
+    click_on(&mut h, ed("undo"));
+    assert_eq!(order(&h), was);
+    // By its grip to the right, then into the middle: it floats, smaller.
+    for (to, place, shot) in [(Point::new(1370.0, 450.0), Place::Right, "bar-editor-right.png"), (Point::new(700.0, 420.0), Place::Float, "bar-editor-float.png"), (Point::new(700.0, 880.0), Place::Bottom, "bar-editor-bottom.png")] {
+        h.events(&[]);
+        let grip = h.bounds_of(ed("grip")).expect("a grip").center();
+        h.press_at(grip);
+        h.move_to(Point::new(grip.x + 20.0, grip.y + 20.0));
+        h.move_to(to);
+        h.events(&[]);
+        // It follows the finger, whole in the window.
+        let small = h.bounds_of(ed("moving")).expect("the bar under way");
+        assert!(small.width > 200.0 && small.height > 40.0 && small.x >= 0.0 && small.x + small.width <= h.size.width, "{small:?}");
+        if place == Place::Right {
+            h.screenshot(shots().join("bar-editor-docks.png"));
+        }
+        h.release();
+        h.events(&[]);
+        assert_eq!(bar_now(&h).place, place);
+        h.screenshot(shots().join(shot));
+    }
+}
+
+/// A button's settings: a pen of its own, what its touches do, size and name; a Fach filled by
+/// dragging, an Ablauf's steps.
+#[test]
+fn buttons_are_set_where_they_stand() {
+    use n0te_core::bars::Event;
+    use n0te_desktop::bar_editor::Msg as B;
+    let mut h = opened("bar-popover");
+    h.message(Message::WindowSize(h.size));
+    h.message(Message::Bar(B::Open(true)));
+    h.events(&[]);
+    click_on(&mut h, ed("tile-own"));
+    h.events(&[]);
+    let id = h.app.bar_edit.picked.clone().expect("its settings open");
+    assert!(bar_now(&h).button(&id).unwrap().pen.is_some());
+    assert!(h.bounds_of(ed("popover")).is_some());
+    h.screenshot(shots().join("bar-editor-pen.png"));
+    h.message(Message::Bar(B::Name("Rot".into())));
+    click_on(&mut h, ed("size-2"));
+    h.events(&[]);
+    click_on(&mut h, ed("label"));
+    h.events(&[]);
+    click_on(&mut h, ed("event-hold"));
+    h.events(&[]);
+    h.screenshot(shots().join("bar-editor-hold.png"));
+    click_on(&mut h, ed("action-undo"));
+    let b = bar_now(&h).button(&id).unwrap();
+    assert_eq!((b.name.as_str(), b.size, b.label, b.action(Event::Hold)), ("Rot", n0te_core::bars::Size::L, true, "undo"));
+    h.events(&[]);
+    click_on(&mut h, ed("duplicate"));
+    assert_eq!(bar_now(&h).buttons.iter().filter(|b| b.name == "Rot").count(), 2);
+    h.events(&[]);
+    click_on(&mut h, ed("out"));
+    assert_eq!(bar_now(&h).buttons.iter().filter(|b| b.name == "Rot").count(), 1);
+    // "Messen": the Fach comes with the instruments; one more is dragged in.
+    h.events(&[]);
+    click_on(&mut h, ed("tile-fach"));
+    h.events(&[]);
+    let fach = h.app.bar_edit.picked.clone().expect("the Fach's settings");
+    let had = bar_now(&h).button(&fach).unwrap().inner.len();
+    h.screenshot(shots().join("bar-editor-fach.png"));
+    let (tile, pop) = (h.bounds_of(ed("tile-mark")).unwrap().center(), h.bounds_of(ed("popover")).unwrap());
+    // (A tile under the popover isn't there to grab: "Seite merken" may be, then it is tapped in.)
+    if pop.contains(tile) {
+        h.message(Message::Bar(B::Query("merken".into())));
+        h.events(&[]);
+    }
+    let tile = h.bounds_of(ed("tile-mark")).unwrap().center();
+    pull(&mut h, tile, pop.center());
+    assert_eq!(bar_now(&h).button(&fach).unwrap().inner.len(), had + 1, "dragged into the Fach");
+    h.message(Message::Bar(B::Query(String::new())));
+    // "Neue Vorlesung": four steps as drawn, one more.
+    h.message(Message::Bar(B::Pick(None)));
+    h.events(&[]);
+    click_on(&mut h, ed("tile-flow"));
+    h.events(&[]);
+    let flow = h.app.bar_edit.picked.clone().expect("the Ablauf's settings");
+    assert_eq!(bar_now(&h).button(&flow).unwrap().steps.len(), 4);
+    h.screenshot(shots().join("bar-editor-flow.png"));
+    click_on(&mut h, ed("add-step"));
+    h.events(&[]);
+    h.screenshot(shots().join("bar-editor-newstep.png"));
+    click_on(&mut h, ed("new-step-tool"));
+    h.events(&[]);
+    assert_eq!(bar_now(&h).button(&flow).unwrap().steps.len(), 5);
+    h.screenshot(shots().join("bar-editor-step.png"));
+}
+
+/// The bar in use: docked at each edge the pages make room, floating it is smaller; folded it is
+/// one button; an own pen, a Fach, an Ablauf and the timer work from it.
+#[test]
+fn the_bar_works_wherever_it_sits() {
+    use n0te_core::bars::{self, Pen, Place};
+    use n0te_desktop::tablet::toolbar::tool_id;
+    let mut h = opened("bar-places");
+    h.message(Message::WindowSize(h.size));
+    let on = n0te_core::settings_index::on::TABLET;
+    let pen = Pen { kind: "BALLPOINT".into(), color: 0xD93636, width: 2.0, dash: 0 };
+    let d = &mut h.app.settings.bars.bars[0];
+    let own = d.insert(&["back"], 1, Some(true), bars::fresh("pen", Some(pen.clone()), on, false));
+    let fach = d.insert(&["back"], 1, Some(false), bars::fresh("fach", None, on, false));
+    let flow = d.insert(&["back"], 1, Some(false), bars::fresh("flow", None, on, false));
+    for place in [Place::Bottom, Place::Left, Place::Right, Place::Float, Place::Top] {
+        h.app.settings.bars.bars[0].place = place;
+        h.events(&[]);
+        h.events(&[]);
+        let r = h.app.bar.rect.get();
+        let (w, hh) = (h.size.width, h.size.height);
+        let ok = match place {
+            Place::Top => r.y < 40.0 && r.width > r.height,
+            Place::Bottom => r.y + r.height > hh - 40.0,
+            Place::Left => r.x < 40.0 && r.height > r.width,
+            Place::Right => r.x + r.width > w - 40.0 && r.height > r.width,
+            Place::Float => r.width < w,
+        };
+        assert!(ok, "{place:?}: {r:?}");
+        h.screenshot(shots().join(format!("bar-{}.png", place.key())));
+        // Its buttons work there. (The pen tapped while it is in use would open its menu.)
+        click_on(&mut h, tool_id("eraser"));
+        assert_eq!(h.app.tablet.tool, Tool::Eraser, "{place:?}");
+        click_on(&mut h, tool_id("pen"));
+        let plain = (h.app.tablet.pen, h.app.tablet.inks[0].ink(), h.app.tablet.inks[0].width_now());
+        assert_ne!(plain.1 & 0xFF_FFFF, pen.color);
+        click_on(&mut h, tool_id(&own));
+        click_on(&mut h, tool_id("pen"));
+        assert_eq!((h.app.tablet.pen, h.app.tablet.inks[0].ink(), h.app.tablet.inks[0].width_now()), plain, "the plain pen as it was");
+        click_on(&mut h, tool_id(&own));
+        assert_eq!((h.app.tablet.tool, h.app.tablet.inks[0].ink() & 0xFF_FFFF, h.app.tablet.inks[0].width_now()), (Tool::Pen, pen.color, pen.width), "{place:?}");
+        h.events(&[]);
+    }
+    // The Fach opens; the set square in it is put on the page.
+    click_on(&mut h, n0te_desktop::editor::id(&fach));
+    h.events(&[]);
+    h.events(&[]);
+    h.screenshot(shots().join("bar-fach.png"));
+    let inner = bar_now(&h).button(&fach).unwrap().inner.iter().find(|i| i.kind == "set_square").unwrap().id.clone();
+    let at = h.bounds_of(n0te_desktop::editor::id(&inner)).expect("in the open Fach").center();
+    h.click(at);
+    assert!(h.app.tablet.ruler.is_some() && h.app.tablet.instrument == 1, "the set square lies on the page");
+    h.events(&[]);
+    // The Ablauf: a new page with the date, the blue fountain pen, a timer.
+    let sheets = open(&h).pages.pages.len();
+    click_on(&mut h, n0te_desktop::editor::id(&flow));
+    h.events(&[]);
+    h.events(&[]);
+    assert!(open(&h).pages.pages.len() > sheets, "a new page");
+    assert_eq!(h.app.bar.timer.map(|t| t.minutes), Some(90));
+    assert_eq!(h.app.tablet.pen.key(), "FOUNTAIN");
+    h.screenshot(shots().join("bar-flow.png"));
+    // Folded: one round button; tapped it opens.
+    h.app.settings.bars.bars[0].folded = true;
+    h.events(&[]);
+    h.events(&[]);
+    assert!(h.bounds_of(tool_id("eraser")).is_none());
+    assert!(h.app.bar.rect.get().width < 60.0);
+    h.screenshot(shots().join("bar-folded.png"));
+    let r = h.app.bar.rect.get();
+    h.click(r.center());
+    h.events(&[]);
+    assert!(h.bounds_of(tool_id("eraser")).is_some(), "open again");
+}
+
+/// Two fingers tapped take a step back, three bring it again; a pen tapped twice goes back to the
+/// tool before and leaves no dots.
+#[test]
+fn taps_are_gestures() {
+    let mut h = opened("bar-gestures");
+    h.message(Message::WindowSize(h.size));
+    let (nb, sheet, a) = first_page(&h, 0.3, 0.6);
+    let before = strokes(&h, &nb, &sheet).len();
+    drag(&mut h, a, Point::new(a.x + 160.0, a.y + 30.0), 12);
+    assert_eq!(strokes(&h, &nb, &sheet).len(), before + 1);
+    let b = Point::new(a.x + 60.0, a.y + 10.0);
+    h.finger_down(1, a);
+    h.finger_down(2, b);
+    h.finger_up(1, a);
+    h.finger_up(2, b);
+    assert_eq!(strokes(&h, &nb, &sheet).len(), before, "two fingers: undone");
+    let c = Point::new(a.x + 120.0, a.y + 20.0);
+    for (k, p) in [(3, a), (4, b), (5, c)] {
+        h.finger_down(k, p);
+    }
+    for (k, p) in [(3, a), (4, b), (5, c)] {
+        h.finger_up(k, p);
+    }
+    assert_eq!(strokes(&h, &nb, &sheet).len(), before + 1, "three: again");
+    // The other hand: the order runs from the right.
+    use n0te_desktop::editor;
+    let (back, undo) = (h.bounds_of(editor::id("back")).unwrap(), h.bounds_of(editor::id("undo")).unwrap());
+    assert!(back.x < undo.x);
+    h.message(Message::Bar(n0te_desktop::bar_editor::Msg::Set("left_handed", "1".into())));
+    h.events(&[]);
+    let (back, undo) = (h.bounds_of(editor::id("back")).unwrap(), h.bounds_of(editor::id("undo")).unwrap());
+    assert!(back.x > undo.x, "mirrored");
+}
+
+/// "Wann welche Leiste": the editor's panel and the settings; a rule for typing keeps the pens.
+#[test]
+fn rules_say_when_which_bar() {
+    use n0te_desktop::bar_editor::Msg as B;
+    let mut h = opened("bar-rules");
+    h.message(Message::WindowSize(h.size));
+    h.message(Message::Bar(B::Open(true)));
+    h.message(Message::Bar(B::Add("draw")));
+    let draw = bar_now(&h).id.clone();
+    h.message(Message::Bar(B::Bar(h.app.settings.bars.bars[0].id.clone())));
+    h.message(Message::Bar(B::Rules(true)));
+    h.events(&[]);
+    h.screenshot(shots().join("bar-rules.png"));
+    click_on(&mut h, ed("rule-add"));
+    h.events(&[]);
+    h.screenshot(shots().join("bar-rules-add.png"));
+    let when = h.bounds_of(ed("when-split")).expect("the situation");
+    h.click(when.center());
+    let rule = h.app.settings.bars.rules.last().expect("a rule").clone();
+    assert_eq!(rule.when, "split");
+    h.message(Message::Bar(B::RuleSet(h.app.settings.bars.rules.len() - 1, n0te_core::bars::Rule { bar: draw.clone(), small: true, ..rule })));
+    h.message(Message::Bar(B::Open(false)));
+    h.events(&[]);
+    assert_eq!(n0te_desktop::bar::shown(&h.app).id, h.app.settings.bars.bars[0].id);
+}
+
+#[test]
+fn the_settings_list_the_bars() {
+    use n0te_desktop::bar_editor::Msg as B;
     let mut h = opened("bar-settings");
+    h.message(Message::WindowSize(h.size));
+    h.message(Message::Bar(B::Open(true)));
+    h.message(Message::Bar(B::Add("draw")));
+    h.message(Message::Bar(B::Open(false)));
     h.message(Message::ShowSettings(true));
     h.message(Message::SettingsUi(n0te_desktop::settings_ui::Msg::Section(n0te_desktop::settings_ui::Section::Bar)));
     h.frame();
-    // (Buttons and choices shout in the mono designs.)
-    for label in ["Immer eine Leiste", "Zurücksetzen", "Lineal & Instrumente", "Favoriten-Stifte", "Unten"] {
-        let l = n0te_desktop::i18n::tr(label);
-        assert!(h.find(l).is_some() || h.find(n0te_desktop::theme::cased(l).as_str()).is_some(), "{label}");
-    }
-    assert!(h.find(n0te_desktop::i18n::tr("Abdeckband")).is_none(), "the tablet's own tape isn't here");
-    let before = h.app.settings.toolbar.shown("laser");
-    h.message(Message::Bar(n0te_desktop::bar_editor::Msg::Shown("laser", false)));
-    assert!(before && !h.app.settings.toolbar.shown("laser"));
+    h.events(&[]);
+    h.screenshot(shots().join("bar-settings.png"));
+    let first = h.app.settings.bars.bars[0].id.clone();
+    click_on(&mut h, ed(&format!("list-{first}")));
+    assert!(h.app.bar_edit.open, "a bar of the list opens in the editor");
+    assert_eq!(bar_now(&h).id, first);
+    h.events(&[]);
+    h.screenshot(shots().join("bar-settings-editor.png"));
+    h.message(Message::Bar(B::Open(false)));
+    assert!(h.app.show_settings, "back in the settings");
 }
 
 #[test]
@@ -2820,14 +3129,15 @@ fn rows_too_wide_slide_sideways_when_chosen() {
     use n0te_desktop::bar_editor::Msg as B;
     use n0te_desktop::tablet::toolbar::tool_id;
     let mut h = opened("bar-slide");
+    h.message(Message::WindowSize(h.size));
     h.size = Size::new(520.0, 800.0);
     h.events(&[]);
     h.events(&[]);
     let (pen, w) = (h.bounds_of(tool_id("pen")).unwrap(), h.bounds_of(tool_id("width-3")).unwrap());
     assert!(w.center_y() > pen.center_y() + 20.0, "as it comes the pens flow onto another row: {pen:?} {w:?}");
     let flowing_top = open(&h).camera.origin.y;
-    h.message(Message::Bar(B::Scroll(true)));
-    assert_eq!(h.app.settings.toolbar.scroll, Some(true));
+    h.message(Message::Bar(B::Fit(n0te_core::bars::Fit::Scroll)));
+    assert_eq!(h.app.settings.bars.active().fit, n0te_core::bars::Fit::Scroll);
     h.events(&[]);
     h.events(&[]);
     let (pen, w) = (h.bounds_of(tool_id("pen")).unwrap(), h.bounds_of(tool_id("width-3")).unwrap());

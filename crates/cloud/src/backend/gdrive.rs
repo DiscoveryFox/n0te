@@ -171,6 +171,24 @@ impl GDrive {
         Ok(())
     }
 
+    /// Puts a new file there that anyone who knows its id can read without an account
+    /// ([`read_shared`]). `path` has to be a new, random name: Drive shows it to the user, and
+    /// the id says who wrote it to nobody but them. The answer is the id.
+    pub fn publish(&self, path: &str, data: &[u8]) -> Result<String> {
+        self.create(path, data)?;
+        let id = self.cached(path).ok_or_else(|| Error::Protocol("Drive: Datei ohne id".into()))?;
+        let url = format!("{}/drive/v3/files/{}/permissions?fields=id", self.base, enc(&id));
+        let shared = http::send(Some(&*self.auth), "Drive: Link freigeben", &|c| c.post(&url).header("content-type", "application/json").body(r#"{"type":"anyone","role":"reader"}"#)).and_then(|r| ok_bytes(r, "Google Drive"));
+        match shared {
+            Ok(_) => Ok(id),
+            Err(e) => {
+                // Nobody could read it: it needn't lie there.
+                let _ = self.delete(path);
+                Err(e)
+            }
+        }
+    }
+
     fn update(&self, id: &str, data: &[u8]) -> Result<reqwest::StatusCode> {
         if data.len() <= SIMPLE_MAX {
             let url = format!("{}/upload/drive/v3/files/{}?uploadType=media&fields=id", self.base, enc(id));
@@ -208,6 +226,45 @@ impl GDrive {
         // The session URL carries its own authorisation.
         ok_json(http::send(None, "Drive: Upload", &|c| c.put(&session).header("content-type", "application/octet-stream").body(body.clone()))?, "Google Drive")
     }
+}
+
+/// Where files with a link are read without an account, and the way tried if that one fails.
+pub const SHARED: [&str; 2] = ["https://drive.usercontent.google.com/download", "https://drive.google.com/uc"];
+
+/// Reads a file someone else shared by its link, without any sign-in, into `out`: at most `max`
+/// bytes. Google also answers with a web page (a warning, a limit, "sign in"); that is an error
+/// here, as is anything longer. None: there is no such file (any more). `from`: [`SHARED`].
+pub fn read_shared(from: &[&str], id: &str, max: u64, out: &mut dyn std::io::Write) -> Result<Option<u64>> {
+    if id.len() < 8 || id.len() > 128 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        return Err(Error::Invalid("Drive: das ist keine Datei-id".into()));
+    }
+    let mut last = Error::Protocol("Drive: keine Adresse".into());
+    for base in from {
+        let url = format!("{base}?id={id}&export=download&confirm=t");
+        let resp = match http::send(None, "Drive: geteilte Datei laden", &|c| c.get(&url)) {
+            Ok(r) => r,
+            Err(e) => {
+                last = e;
+                continue;
+            }
+        };
+        let status = resp.status();
+        if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE {
+            return Ok(None);
+        }
+        let page = resp.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|t| t.trim_start().to_ascii_lowercase().starts_with("text/html"));
+        if !status.is_success() || page {
+            last = Error::Net(format!("Google Drive: geteilte Datei nicht lesbar (HTTP {}{})", status.as_u16(), if page { ", eine Webseite" } else { "" }));
+            continue;
+        }
+        if resp.content_length().is_some_and(|n| n > max) {
+            return Err(Error::Invalid("Drive: Datei größer als angekündigt".into()));
+        }
+        // One byte more than allowed is enough to know.
+        let n = std::io::copy(&mut std::io::Read::take(resp, max.saturating_add(1)), out)?;
+        return if n > max { Err(Error::Invalid("Drive: Datei größer als angekündigt".into())) } else { Ok(Some(n)) };
+    }
+    Err(last)
 }
 
 impl Backend for GDrive {

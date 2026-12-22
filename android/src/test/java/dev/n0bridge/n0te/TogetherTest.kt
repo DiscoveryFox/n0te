@@ -23,14 +23,37 @@ class TogetherTest {
         assertEquals("595x842", v["new_size"])
         assertEquals("17", v["grid_size"])
         assertEquals("erase", v["pen_button"])
-        assertNotNull(v["toolbar"])
+        assertEquals(uniffi.n0te_ffi.barsShared(Settings.barsJson), v["bars"])
+        assertEquals("device", v["bars_scope"])
         assertNotNull(v["web_reader_look"])
         // A device's own: its names, its pen, the paper's shown spacing (the three behind it go).
         for (k in listOf("display_name", "person_name", "pen_id", "update_mode", "update_token", "spacing", "web_history", "web_sync_marks")) assertFalse("$k stays here", k in v)
-        // The bar editor's bars only once there are any.
-        assertFalse("bars" in v)
+        // (The old line of the bar is only for an older n0te on this tablet.)
+        assertFalse("toolbar" in v)
         // Every one belongs to a topic (or is the bar editor's own switch).
         for (k in v.keys) assertTrue("$k has a topic", k == "bars_scope" || uniffi.n0te_ffi.togetherTopicOf(k) != null)
+    }
+
+    /** A bar changed on the laptop shows here at once; the bar in use here stays this tablet's own. */
+    @Test fun aBarChangedOnTheLaptopShowsHere() {
+        val before = Settings.barsJson
+        try {
+            Settings.setBars(uniffi.n0te_ffi.barsAdd(before, "draw", null, false))
+            val mine = Settings.bars.active
+            val first = Settings.bars.bars.first { it.id != mine }.id
+            val there = uniffi.n0te_ffi.barsRemove(uniffi.n0te_ffi.barsSetActive(Settings.barsJson, first), first, "select")
+            val edit = BarEdit(null).apply { pick("undo") }
+            val taken = Settings.barsFrom.intValue
+            Together.takeBars(uniffi.n0te_ffi.barsShared(there))
+            assertFalse(Bars.holds(Settings.bars.bars.first { it.id == first }, "select"))
+            assertEquals(mine, Settings.bars.active)
+            assertEquals(mine, edit.bar)
+            assertEquals("an open editor hears of it", taken + 1, Settings.barsFrom.intValue)
+            assertEquals("handed over again as taken", uniffi.n0te_ffi.barsShared(there), Together.more("bars"))
+            // Not readable: they stay.
+            Together.takeBars("{")
+            assertEquals(uniffi.n0te_ffi.barsShared(there), Together.more("bars"))
+        } finally { Settings.setBars(before) }
     }
 
     @Test fun aSizeFromElsewhereMustBeOne() {

@@ -112,13 +112,14 @@ impl Topic {
 pub const CONTINUE: &str = "continue_offer";
 pub const CLIP_EVERYWHERE: &str = "clip_everywhere";
 
-/// The bar's layout (core `toolbar::Bar` as text) and the design picked: values of their own,
-/// kept under these keys on both platforms.
+/// The bar's old line (core `toolbar::Bar` as text): written from the bars for an older n0te on
+/// this device, never handed over (the bars are).
 pub const BAR_KEY: &str = "toolbar";
 /// The bars of the bar editor (several, with rules; JSON) and its own switch "Gilt für" ("all" |
 /// "device"), which is the topic "Leisten" under another name ([`Book::put`] keeps them alike).
 pub const BARS_KEY: &str = "bars";
 pub const BARS_SCOPE: &str = "bars_scope";
+/// The design picked: a value of its own, kept under this key on both platforms.
 pub const THEME_KEY: &str = "theme";
 
 /// Settings that stay on their device whatever the topic says: which pen this is, the formula
@@ -168,8 +169,8 @@ pub fn more_keys() -> impl Iterator<Item = &'static str> {
 pub fn topic_of(key: &str) -> Option<Topic> {
     match key {
         CONTINUE | CLIP_EVERYWHERE => return Some(Topic::Together),
-        BAR_KEY | BARS_KEY => return Some(Topic::Bars),
-        BARS_SCOPE => return None,
+        BARS_KEY => return Some(Topic::Bars),
+        BAR_KEY | BARS_SCOPE => return None,
         THEME_KEY => return Some(Topic::Design),
         _ => {}
     }
@@ -1267,7 +1268,7 @@ mod tests {
     fn topics_cover_what_the_board_lists_and_names_never_leave() {
         assert_eq!(topic_of("theme"), Some(Topic::Design));
         assert_eq!(topic_of("plain_first"), Some(Topic::Design));
-        assert_eq!(topic_of("toolbar"), Some(Topic::Bars));
+        assert_eq!((topic_of("bars"), topic_of("toolbar")), (Some(Topic::Bars), None));
         assert_eq!(topic_of("pen_button"), Some(Topic::Pen));
         assert_eq!(topic_of("double_tap"), Some(Topic::Pen));
         assert_eq!(topic_of("shapes"), Some(Topic::Pen));
@@ -1557,6 +1558,46 @@ mod tests {
         assert_eq!(a.values["bars_scope"], "device");
         assert!(!laptop.put("laptop", &mine(&[("bars", "[1]"), ("bars_scope", "device")]), 4002, B).changed);
         assert!(!laptop.shared.topic_same(Topic::Bars));
+    }
+
+    /// A bar changed on one device: on the other too while "Leisten" is the same everywhere (the
+    /// bar in use there stays), never while each device has its own.
+    #[test]
+    fn a_bar_changed_on_one_device_shows_on_the_other_when_they_are_the_same() {
+        use crate::bars::Bars;
+        let (mut tablet, mut laptop) = (Book::default(), Book::default());
+        let hand = |b: &Bars, all: bool| mine(&[("bars", &b.shared()), ("bars_scope", if all { "all" } else { "device" })]);
+        let (mut there, mut here) = (Bars::default(), Bars::default());
+        let drawing = here.add_bar("draw", None, false).expect("a second bar");
+        here.active = drawing.clone();
+        there.add_bar("draw", None, false);
+        tablet.put("android", &hand(&there, false), 1000, A);
+        laptop.put("laptop", &hand(&here, false), 1000, B);
+        // "Je Gerät": what the tablet takes out stays its own business.
+        let first = there.bars[0].id.clone();
+        there.bar_mut(&first).unwrap().remove("loupe");
+        tablet.put("android", &hand(&there, false), 2000, A);
+        laptop.shared.merge(&tablet.shared);
+        assert!(!laptop.put("laptop", &hand(&here, false), 2001, B).values.contains_key("bars"));
+        // "Überall gleich", said on the tablet: its bars are on the laptop, where "Zeichnen" stays in use.
+        tablet.put("android", &hand(&there, true), 3000, A);
+        laptop.shared.merge(&tablet.shared);
+        let a = laptop.put("laptop", &hand(&here, false), 3001, B);
+        assert_eq!(a.values["bars_scope"], "all");
+        here = here.taken(&a.values["bars"]).expect("bars");
+        assert!(!here.bars[0].holds("loupe") && here.active == drawing);
+        assert!(laptop.put("laptop", &hand(&here, true), 3002, B).values.is_empty(), "nothing more to do");
+        // Another bar picked is no change for the others; a button taken out is.
+        here.active = first.clone();
+        assert!(!laptop.put("laptop", &hand(&here, true), 4000, B).changed);
+        here.bar_mut(&first).unwrap().remove("hand");
+        assert!(laptop.put("laptop", &hand(&here, true), 5000, B).changed);
+        tablet.shared.merge(&laptop.shared);
+        let a = tablet.put("android", &hand(&there, true), 5001, A);
+        there = there.taken(&a.values["bars"]).expect("bars");
+        assert!(!there.bars[0].holds("hand"));
+        // Unreadable bars change nothing.
+        assert!(there.taken("{}").is_none() && there.taken("x").is_none());
     }
 
     #[test]

@@ -215,26 +215,36 @@ pub fn tool<'a, M: Clone + 'a>(g: Glyph, selected: bool, enabled: bool) -> butto
 
 /// A pen colour in the bar: a dot, bigger and ringed when it is the one in use.
 pub fn swatch<'a, M: Clone + 'a>(color: Color, on: bool) -> button::Button<'a, M> {
-    let d = if on { 24.0 } else { 18.0 };
+    swatch_k(color, on, 1.0)
+}
+
+/// [`swatch`] `k` times as big (a smaller bar).
+pub fn swatch_k<'a, M: Clone + 'a>(color: Color, on: bool, k: f32) -> button::Button<'a, M> {
+    let (d, w) = (if on { 24.0 } else { 18.0 } * k, 30.0 * k);
     let dot = container(Space::new()).width(d).height(d).style(move |_| container::Style {
         background: Some(color.into()),
         border: border(if on { p().text } else { Color::TRANSPARENT }, 2.0, d / 2.0),
         ..Default::default()
     });
-    button(container(dot).center(30)).padding(0).width(30).height(30).style(|_, status| button::Style { background: over(None, status), border: border(Color::TRANSPARENT, 0.0, 15.0), ..Default::default() })
+    button(container(dot).center(w)).padding(0).width(w).height(w).style(move |_, status| button::Style { background: over(None, status), border: border(Color::TRANSPARENT, 0.0, w / 2.0), ..Default::default() })
 }
 
 /// A pen width in the bar: a dot about as thick as the line; the one in use on a white disc.
 pub fn width_dot<'a, M: Clone + 'a>(width: f32, on: bool) -> button::Button<'a, M> {
-    let d = (2.5 + width * 1.9).min(22.0);
+    width_dot_k(width, on, 1.0)
+}
+
+/// [`width_dot`] `k` times as big (a smaller bar).
+pub fn width_dot_k<'a, M: Clone + 'a>(width: f32, on: bool, k: f32) -> button::Button<'a, M> {
+    let (d, w) = ((2.5 + width * 1.9).min(22.0) * k, 32.0 * k);
     let dot = container(Space::new()).width(d).height(d).style(move |_| container::Style {
         background: Some((if on { p().chrome } else { p().muted }).into()),
         border: border(Color::TRANSPARENT, 0.0, d / 2.0),
         ..Default::default()
     });
-    button(container(dot).center(32)).padding(0).width(32).height(32).style(move |_, status| button::Style {
+    button(container(dot).center(w)).padding(0).width(w).height(w).style(move |_, status| button::Style {
         background: if on { Some(Background::Color(p().text)) } else { over(None, status) },
-        border: border(if on { p().text } else { Color::TRANSPARENT }, 1.0, 16.0),
+        border: border(if on { p().text } else { Color::TRANSPARENT }, 1.0, w / 2.0),
         ..Default::default()
     })
 }

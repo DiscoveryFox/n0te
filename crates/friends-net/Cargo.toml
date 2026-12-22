@@ -1,0 +1,32 @@
+[package]
+name = "n0te-friends-net"
+description = "How n0te's friends get their parcels when they aren't online together: free Nostr relays as blind mailboxes, the user's own Google Drive, and the driver that runs both"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+n0te-cloud.workspace = true
+n0te-friends.workspace = true
+n0te-platform.workspace = true
+thiserror.workspace = true
+blake3.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+postcard = { version = "1", default-features = false, features = ["alloc"] }
+rand = "0.9"
+data-encoding = "2"
+sha2 = "0.10"
+# Relays want their events signed with BIP-340 (Schnorr on secp256k1): RustCrypto's curve crate.
+# Every signature is made with a key thrown away afterwards; nothing of a person hangs on it.
+k256 = { version = "0.14", default-features = false, features = ["schnorr"] }
+tokio = { version = "1", features = ["rt", "net", "time", "sync", "io-util", "macros"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+# TLS and WebSocket as iroh and the cloud bring them already (rustls with ring, Mozilla's roots).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+tokio-websockets = { version = "0.13", default-features = false, features = ["client", "getrandom", "rand", "sha1_smol"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread"] }
+tokio-websockets = { version = "0.13", default-features = false, features = ["server"] }
