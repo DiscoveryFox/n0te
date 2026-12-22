@@ -1679,8 +1679,13 @@ class NotebookView(context: Context) : View(context) {
         return p.sheetId to floatArrayOf(toWorldX(0f) - p.rect.left, toWorldY(0f) - p.rect.top, toWorldX(width.toFloat()) - p.rect.left, toWorldY(height.toFloat()) - p.rect.top)
     }
 
+    /** When a finger last moved the page (unix ms): in a pair this view leads then (pkg G). */
+    var handAt = 0L
+        private set
+
     /** Moving the page by hand ends following (it would snap back with the next update). */
     private fun breakFollow() {
+        handAt = System.currentTimeMillis()
         if (followDevice == null) return
         // Led: it can't end here; the view goes back when the fingers lift.
         if (followLocked) { snapBack = true; return }
@@ -1813,6 +1818,11 @@ class NotebookView(context: Context) : View(context) {
             }
         }
     }
+
+    /** The pen (or a finger drawing) is at work on the page. */
+    val penBusy: Boolean get() = action != Action.NONE && action != Action.TAP
+
+    fun moved(d: uniffi.n0te_ffi.FfiStrokeData, dx: Float, dy: Float) = shifted(d, dx, dy)
 
     /** Stroke data moved by (dx, dy) (samples: little-endian x, y, pressure, time). */
     private fun shifted(d: uniffi.n0te_ffi.FfiStrokeData, dx: Float, dy: Float): uniffi.n0te_ffi.FfiStrokeData {
@@ -2008,6 +2018,7 @@ class NotebookView(context: Context) : View(context) {
                 N0te.snipping = false
                 res.onSuccess { blob ->
                     N0te.clip = Clip(emptyList(), RectF(0f, 0f, r.width(), r.height()), ClipImage(blob, r.width(), r.height()))
+                    snipped = p.sheetId to RectF(r)
                     listener?.onSnipped(true)
                 }.onFailure {
                     listener?.onMessage("Ausschnitt fehlgeschlagen: ${it.message}")
@@ -2475,6 +2486,10 @@ class NotebookView(context: Context) : View(context) {
             out.toByteArray()
         }) { r -> done(r.getOrNull()) }
     }
+
+    /** Where the last cut-out was taken: its page and region (sheet points). */
+    var snipped: Pair<String, RectF>? = null
+        private set
 
     /** The selection drawn on white (drawn here: it reads the page's state). */
     private fun selectionBitmap(): android.graphics.Bitmap? {

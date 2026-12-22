@@ -19,9 +19,8 @@ object SettingsModel {
     fun entry(key: String): FfiSettingsEntry? = byKey[key]
     val areas by lazy { uniffi.n0te_ffi.settingsAreas(false) }
 
-    /** Areas whose settings can one day be the same on every device ("Gilt für"). */
-    private val SYNCS = setOf("design", "bar", "pen", "finger", "recognize", "pages", "view", "browser")
-    fun syncs(e: FfiSettingsEntry) = e.area in SYNCS && e.kind in VALUE_KINDS
+    /** Whether a setting can be the same on every device ("Gilt für"; core `together::topic_of`). */
+    fun syncs(e: FfiSettingsEntry) = e.kind in VALUE_KINDS && uniffi.n0te_ffi.togetherTopicOf(e.key) != null
 
     /** The kinds of rows that hold a value (they can be reset and logged). */
     val VALUE_KINDS = setOf("switch", "segments", "select", "counter", "slider")
@@ -230,6 +229,8 @@ object SettingsModel {
 
     fun record(key: String, old: String, new: String, was: String, now: String) {
         Settings.set(LOG, uniffi.n0te_ffi.settingsLogRecord(Settings.str(LOG, ""), key, old, new, was, now, System.currentTimeMillis().toULong()))
+        // pkg G: "Gilt auf 4 Geräten · Rückgängig" when it is the same everywhere.
+        Together.changed(key, old)
     }
 
     fun changes() = uniffi.n0te_ffi.settingsLogChanges(Settings.str(LOG, ""))

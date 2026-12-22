@@ -100,11 +100,13 @@ class SettingsModelTest {
     }
 
     @Test fun devicesAreToldApartByTheirNames() {
-        assertEquals("ipad", deviceKind("Alex' iPad"))
-        assertEquals("pc", deviceKind("Windows-PC"))
-        assertEquals("laptop", deviceKind("ThinkPad"))
-        assertEquals("tablet", deviceKind("Galaxy Tab S9"))
-        assertEquals("Verbunden", deviceState(true, 0uL))
-        assertEquals("Noch nie verbunden", deviceState(false, 0uL))
+        fun kind(name: String) = deviceTile(name, true, 0uL, "", 0).kind
+        assertEquals("ipad", kind("Alex' iPad"))
+        assertEquals("pc", kind("Windows-PC"))
+        assertEquals("laptop", kind("ThinkPad"))
+        assertEquals("tablet", kind("Galaxy Tab S9"))
+        // One that tells nothing (0.53) is simply connected.
+        assertEquals("Verbunden", deviceTile("ThinkPad", true, 0uL, "", 0).line1)
+        assertEquals("12 Änderungen warten", deviceTile("iPad", false, 5uL, "", 12).line2)
     }
 }
