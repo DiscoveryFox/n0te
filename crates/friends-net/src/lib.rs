@@ -15,9 +15,9 @@
 //!
 //! * A **relay** sees an internet address and the mailboxes it asks for: that these belong to one
 //!   person, not to whom, and which of them something came for and when. It sees a part of a
-//!   person's mailboxes (in a day about half), not all of them: each address belongs to five of
-//!   the eight relays by a hash, each week others. Relays that compare notes can put the parts
-//!   together, by the internet address. Nothing here hides that address.
+//!   person's mailboxes, not all of them: each address belongs to five of the eight relays by a
+//!   hash, each week others, so in a day it is more than half. Relays that compare notes can put
+//!   the parts together, by the internet address. Nothing here hides that address.
 //! * Everybody can see at a relay how many blocks lie in a mailbox and when they came. The
 //!   addresses are random and change weekly; whose they are nobody can tell.
 //! * **Google** sees who puts things into their Drive, how big they are, and the internet
