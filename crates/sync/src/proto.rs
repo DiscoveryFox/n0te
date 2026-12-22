@@ -224,7 +224,40 @@ pub enum Live {
     /// rights (apps follow a guest only while the owner lets guests steer); passed on like
     /// [`Live::LaserLook`]. Never a video file.
     Watch { watch: n0te_core::video::player::Watch },
+    // pkg G (1.0): own devices working together. Each only ever sent to and accepted from own
+    // devices (never guests or owners); older peers can't decode them and ignore them.
+    /// What the sender is doing (core `together::Now` as JSON: its kind, the notebook and page
+    /// open there, its battery): when an own device connects and whenever it changes.
+    Now { data: Vec<u8> },
+    /// The settings the person's devices share (core `together::Shared` as JSON, at most
+    /// [`SETTINGS_MAX`] bytes): when an own device connects and whenever they change; a device
+    /// answers only when the other lacks something, so two settle after one round.
+    Settings { data: Vec<u8> },
+    /// "Anklopfen": the receiver shows a short notice that the sender is looking for it.
+    Knock,
+    /// "Umbenennen" on another own device: the receiver calls itself `name` from now on (and
+    /// tells everyone with [`Live::Names`]).
+    Rename { name: String },
+    /// "Dort öffnen" / "Weitermachen": open `notebook` at page `sheet` showing `viewport` (sheet
+    /// points; all 0: wherever it opens) at `zoom`. An older peer gets [`Msg::Open`] instead.
+    OpenAt { notebook: String, sheet: String, viewport: [f32; 4], zoom: f32 },
+    /// Something copied on the sender (core `together::Copied`, postcard; at most
+    /// `engine::MAX_CLIP` bytes): for the receiver's clipboard and n0te's own paste.
+    Copied { data: Vec<u8> },
+    /// Two views of `notebook` working together (`on`) or no more: `mode` [`MUTUAL`] = following
+    /// each other ("Ein Heft, zwei Fenster"), [`BE_MY_PEN`] = the receiver becomes the sender's
+    /// writing surface ("Tablet als Stift"), [`I_AM_YOUR_PEN`] = the sender is the receiver's
+    /// writing surface (the receiver shows the page big).
+    Together { notebook: String, mode: u8, on: bool },
 }
+
+/// [`Live::Together`] modes (core `together`).
+pub const MUTUAL: u8 = n0te_core::together::PAIR_MUTUAL;
+pub const BE_MY_PEN: u8 = n0te_core::together::PAIR_BE_MY_PEN;
+pub const I_AM_YOUR_PEN: u8 = n0te_core::together::PAIR_I_AM_YOUR_PEN;
+
+/// The largest shared settings document sent (own designs included).
+pub const SETTINGS_MAX: usize = 4 << 20;
 
 /// A guest of the owner as its own devices hear of it ([`Live::Guests`]).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -643,6 +676,64 @@ mod tests {
         // What 0.49 sends still reads the same.
         let take = Live049::WebTake { notebook: "nb".into(), id: 3, tiles: true };
         assert_eq!(decode::<Live>(&encode(&take)).unwrap(), Live::WebTake { notebook: "nb".into(), id: 3, tiles: true });
+    }
+
+    /// `Live` as 0.53 knew it (up to `Watch`).
+    #[derive(Debug, Serialize, Deserialize, PartialEq)]
+    #[allow(dead_code)]
+    enum Live053 {
+        Presence { notebook: String, sheet: Option<String>, viewport: [f32; 4], zoom: f32, laser: Option<[f32; 2]> },
+        Stroke { notebook: String, sheet: String, stroke: u64, seq: u32, brush: LiveBrush, samples: Vec<u8>, done: bool },
+        Erase { notebook: String, sheet: String, ids: Vec<String>, dabs: Vec<[f32; 3]> },
+        Laser { notebook: String, sheet: String, who: String, samples: Vec<[f32; 3]>, down: bool, guest: bool },
+        Cancel { notebook: String, sheet: String, stroke: u64 },
+        Summon { notebook: String, sheet: String, viewport: [f32; 4], guest: Option<String> },
+        Cloud { data: Vec<u8> },
+        Guests { guests: Vec<RemoteGuest>, waiting: Vec<RemoteGuest> },
+        Relay { guest: String, live: Vec<u8> },
+        GuestAct { device: String, act: GuestAct },
+        Names { device: String, person: String },
+        LaserLook { notebook: String, who: String, colour: u32, size: f32, trail: u8 },
+        Lead { notebook: String, guest: Option<String>, on: bool },
+        WebShare { notebook: String, id: u64, on: bool, url: String, title: String, w: u32, h: u32, by: String },
+        WebWatch { notebook: String, id: u64, on: bool },
+        WebFrame { notebook: String, id: u64, seq: u32, w: u32, h: u32, jpeg: Vec<u8> },
+        WebInput { notebook: String, id: u64, input: n0te_core::webshare::WebInput },
+        Clip { png: Vec<u8> },
+        OpenBeside { notebook: String, sheet: String },
+        Attend { notebook: String, open: bool },
+        Beat,
+        Household { devices: Vec<String> },
+        WebState { notebook: String, id: u64, typing: bool, field: String, typist: String },
+        WebTiles { notebook: String, id: u64, seq: u32, base: u32, w: u32, h: u32, tiles: Vec<n0te_core::webshare::Tile> },
+        WebTake { notebook: String, id: u64, tiles: bool },
+        WebMark { notebook: String, id: u64, mark: n0te_core::webmark::WebMark },
+        Browser { data: Vec<u8> },
+        Watch { watch: n0te_core::video::player::Watch },
+    }
+
+    /// pkg G: what own devices tell each other in 1.0 is new to 0.53 (it can't decode it and
+    /// ignores it), and everything 0.53 sends still reads the same.
+    #[test]
+    fn devices_working_together_is_new_to_0_53_and_the_rest_still_decodes() {
+        let all = [
+            Live::Now { data: br#"{"kind":"tablet"}"#.to_vec() },
+            Live::Settings { data: b"{}".to_vec() },
+            Live::Knock,
+            Live::Rename { name: "Küchen-Tablet".into() },
+            Live::OpenAt { notebook: "nb".into(), sheet: "s".into(), viewport: [0.0, 10.0, 300.0, 410.0], zoom: 2.0 },
+            Live::Copied { data: encode(&n0te_core::together::Copied { png: vec![1, 2], text: "Analysis".into(), ..Default::default() }) },
+            Live::Together { notebook: "nb".into(), mode: BE_MY_PEN, on: true },
+        ];
+        for live in all {
+            let bytes = encode(&live);
+            assert_eq!(decode::<Live>(&bytes).unwrap(), live);
+            assert!(decode::<Live053>(&bytes).is_err(), "a 0.53 peer can't decode it (and ignores it): {live:?}");
+        }
+        let browser = Live053::Browser { data: b"{}".to_vec() };
+        assert_eq!(decode::<Live>(&encode(&browser)).unwrap(), Live::Browser { data: b"{}".to_vec() });
+        let beside = Live053::OpenBeside { notebook: "nb".into(), sheet: "s".into() };
+        assert_eq!(decode::<Live>(&encode(&beside)).unwrap(), Live::OpenBeside { notebook: "nb".into(), sheet: "s".into() });
     }
 
     #[test]

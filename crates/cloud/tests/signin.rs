@@ -14,7 +14,13 @@ use n0te_cloud::backend::{Backend, Mem};
 use n0te_cloud::backend::http::dec;
 use n0te_cloud::{Cloud, CloudEvent};
 
+/// The tests share nothing with the n0te of the person at this computer.
+fn keep_apart() {
+    n0te_platform::paths::keep_apart(&std::env::temp_dir().join(format!("n0te-cloud-tests-{}", std::process::id())));
+}
+
 fn token_server() -> u16 {
+    keep_apart();
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     std::thread::spawn(move || {

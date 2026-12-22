@@ -32,5 +32,5 @@ export CARGO_TARGET_DIR="$here/target/ioscheck"
 cd "$here"
 args=("$@")
 # The iPad build has formulas set by Typst (as scripts/build-ios.sh builds it).
-[[ ${#args[@]} -eq 0 ]] && args=(-p n0te-core -p n0te-pdf -p n0te-platform -p n0te-sync -p n0te-desktop --features n0te-desktop/typst-math)
+[[ ${#args[@]} -eq 0 ]] && args=(-p n0te-core -p n0te-pdf -p n0te-platform -p n0te-sync -p n0te-friends -p n0te-friends-net -p n0te-desktop --features n0te-desktop/typst-math)
 exec "${CARGO:-$HOME/.cargo/bin/cargo}" check --target "$target" "${args[@]}"

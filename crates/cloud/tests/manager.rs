@@ -15,7 +15,13 @@ use serde_json::Value;
 
 const T0: u64 = 1_800_000_000;
 
+/// The tests share nothing with the n0te of the person at this computer.
+fn keep_apart() {
+    n0te_platform::paths::keep_apart(&std::env::temp_dir().join(format!("n0te-cloud-tests-{}", std::process::id())));
+}
+
 fn tmp(tag: &str) -> PathBuf {
+    keep_apart();
     std::env::temp_dir().join(format!("n0te-cloudmgr-{tag}-{}", n0te_cloud::crypto::random_token(8)))
 }
 

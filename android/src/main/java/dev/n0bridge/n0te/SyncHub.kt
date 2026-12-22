@@ -120,12 +120,13 @@ object SyncHub : SyncListener {
 
     /** The activity in front (for screenshot requests from the laptop). */
     @Volatile private var front: java.lang.ref.WeakReference<android.app.Activity>? = null
+    val inFront: android.app.Activity? get() = front?.get()
 
     fun start(ctx: Context) {
         app = ctx.applicationContext
         (app as? android.app.Application)?.registerActivityLifecycleCallbacks(object : android.app.Application.ActivityLifecycleCallbacks {
-            override fun onActivityResumed(a: android.app.Activity) { front = java.lang.ref.WeakReference(a) }
-            override fun onActivityPaused(a: android.app.Activity) { if (front?.get() === a) front = null }
+            override fun onActivityResumed(a: android.app.Activity) { front = java.lang.ref.WeakReference(a); Together.resumed() }
+            override fun onActivityPaused(a: android.app.Activity) { if (front?.get() === a) front = null; Together.paused() }
             override fun onActivityCreated(a: android.app.Activity, b: android.os.Bundle?) {}
             override fun onActivityStarted(a: android.app.Activity) {}
             override fun onActivityStopped(a: android.app.Activity) {}
@@ -133,6 +134,7 @@ object SyncHub : SyncListener {
             override fun onActivityDestroyed(a: android.app.Activity) {}
         })
         NativeContext.init(app)
+        Together.init(app)
         tryStart()
     }
 
@@ -147,7 +149,7 @@ object SyncHub : SyncListener {
             val r = runCatching { SyncEngine.start(N0te.root.path, Settings.displayName.also { startedName = it }, this) }
             N0te.main.post {
                 starting = false
-                r.onSuccess { engine = it; startError = null; attempts = 0; refreshDevices(); refreshGuests(); told = null; tellOpen(); N0te.io.execute { runCatching { it.setShareView(Settings.shareView) } }; PersonName.apply(); watchNetwork(it); Browser.pushNow() }
+                r.onSuccess { engine = it; startError = null; attempts = 0; refreshDevices(); refreshGuests(); told = null; tellOpen(); N0te.io.execute { runCatching { it.setShareView(Settings.shareView) } }; PersonName.apply(); watchNetwork(it); Together.started() }
                     .onFailure { e ->
                         Log.w(N0te.TAG, "sync engine: ${e.message}")
                         startError = e.message ?: e.toString()
@@ -283,6 +285,8 @@ object SyncHub : SyncListener {
                 }
                 else -> {}
             }
+            // pkg G: own devices working together (news, settings, copies, two views together).
+            Together.onEvent(event)
             listeners.forEach { it(event) }
         }
     }

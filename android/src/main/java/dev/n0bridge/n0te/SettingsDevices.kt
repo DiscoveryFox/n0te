@@ -34,33 +34,25 @@ import androidx.compose.ui.unit.sp
 
 /**
  * Einstellungen › Geräte & Freunde (1.0, r6/Geraete6): every device at a glance — this one
- * first, then the paired ones, online or when they were last there — and "Gerät dazu" (pairing
- * as before: QR scannen, Code einfügen, a code typed, "Neu versuchen" when the sync didn't
- * start). Tapping a device: rename this one, remove another one (the sync engine can't rename a
- * device from elsewhere: each one names itself).
+ * first with its battery, then the paired ones with what is open there and whether they are up to
+ * date, or since when they are off — and "Gerät dazu" (pairing as before: QR scannen, Code
+ * einfügen, a code typed, "Neu versuchen" when the sync didn't start). Tapping a device: rename
+ * it (also another one), knock, open there what is open here, go on here, remove it.
  */
 object DevicePairing {
     var text by mutableStateOf("")
     var status by mutableStateOf<String?>(null)
 }
 
-/** What kind of device a name sounds like (the engine knows only names): "tablet", "laptop", "pc", "ipad". */
-fun deviceKind(name: String): String {
-    val n = name.lowercase()
-    return when {
-        "ipad" in n -> "ipad"
-        listOf("pc", "windows", "desktop", "computer", "rechner").any { it in n } -> "pc"
-        listOf("tablet", "tab ", "galaxy tab").any { it in n } || n.endsWith(" tab") -> "tablet"
-        else -> "laptop"
-    }
+/** A device's tile as core draws it from its last news: its kind and two lines. */
+fun deviceTile(name: String, online: Boolean, lastSeen: ULong, news: String, waiting: Int): uniffi.n0te_ffi.FfiDeviceTile {
+    val now = System.currentTimeMillis()
+    return uniffi.n0te_ffi.togetherTile(name, online, lastSeen, news, waiting.coerceAtLeast(0).toUInt(), now.toULong(), java.util.TimeZone.getDefault().getOffset(now) / 60_000, false)
 }
 
-/** "Gerade verbunden", "Zuletzt da: gestern", "Noch nie verbunden". */
-fun deviceState(online: Boolean, lastSeen: ULong): String = when {
-    online -> "Verbunden"
-    lastSeen == 0uL -> "Noch nie verbunden"
-    else -> "Zuletzt da: " + SettingsModel.whenText(lastSeen * 1000uL)
-}
+/** "Gerät dazu" (beside the area's name; in a narrow window over the tiles). */
+@Composable
+fun AddDevice(activity: SettingsActivity) = Btn("+  Gerät dazu", BtnKind.PRIMARY) { activity.pairing = !activity.pairing; activity.device = null }
 
 @Composable
 fun DevicesBlock(activity: SettingsActivity, tick: Int, changed: () -> Unit) {
@@ -68,10 +60,9 @@ fun DevicesBlock(activity: SettingsActivity, tick: Int, changed: () -> Unit) {
     val engine = SyncHub.engine
     val devices = SyncHub.devices
     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            CardTitle("Deine Geräte", Modifier.weight(1f).padding(start = 4.dp))
-            Btn("+  Gerät dazu", BtnKind.PRIMARY) { activity.pairing = !activity.pairing; activity.device = null }
-        }
+        // While the page shows: where the others are, what waits for them.
+        LaunchedEffect(engine, devices.size) { while (true) { Together.refreshPage(); kotlinx.coroutines.delay(3000) } }
+        if (activity.slim) AddDevice(activity)
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val per = if (maxWidth < 480.dp) 2 else 4
             val tiles = listOf<Triple<String?, String, Boolean>>(Triple(null, Settings.displayName, true)) + devices.map { Triple(it.id, it.name, it.online) }
@@ -81,9 +72,10 @@ fun DevicesBlock(activity: SettingsActivity, tick: Int, changed: () -> Unit) {
                         line.forEach { (id, name, online) ->
                             val d = devices.firstOrNull { it.id == id }
                             val here = id == null
+                            val told = if (here) null else deviceTile(name, online, d?.lastSeen ?: 0uL, Together.nows[id] ?: "", Together.waiting[id] ?: 0)
                             DeviceTile(
-                                name = name, kind = if (here) "tablet" else deviceKind(name), here = here, online = online,
-                                line = if (here) "Dieses Gerät" else deviceState(online, d?.lastSeen ?: 0uL),
+                                name = name, kind = told?.kind ?: Together.kind, here = here, online = online,
+                                line = told?.line1 ?: "Dieses Gerät", line2 = told?.line2 ?: batteryLine(),
                                 picked = activity.device == (id ?: "self"), modifier = Modifier.weight(1f),
                             ) { activity.device = if (activity.device == (id ?: "self")) null else (id ?: "self"); activity.pairing = false; SettingsPick.clear() }
                         }
@@ -108,71 +100,101 @@ fun DevicesBlock(activity: SettingsActivity, tick: Int, changed: () -> Unit) {
 }
 
 @Composable
-private fun DeviceTile(name: String, kind: String, here: Boolean, online: Boolean, line: String, picked: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun DeviceTile(name: String, kind: String, here: Boolean, online: Boolean, line: String, line2: String, picked: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val shape = Rows.shape(minOf(Ui.theme.style.card, 20f))
     Column(
         modifier.clip(shape).background(Ui.Surface).border(if (picked) 2.dp else 1.dp, if (picked) Ui.Chalk else Ui.Border, shape).clickable(onClick = onClick).padding(bottom = 16.dp),
     ) {
-        DeviceDots(kind, here, online, Modifier.fillMaxWidth().height(110.dp))
+        DeviceDots(kind, here, online, Modifier.fillMaxWidth().padding(horizontal = 17.dp).padding(top = 13.dp, bottom = 7.dp).height(104.dp))
         Row(Modifier.padding(horizontal = 17.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(name, color = Ui.Chalk, fontSize = 16.sp, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             Box(Modifier.size(9.dp).clip(CircleShape).background(if (online) Color(0xFF3DDC84) else Ui.Muted.copy(alpha = 0.6f)))
         }
-        Text(line, color = Ui.Chalk.copy(alpha = 0.75f), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 17.dp))
+        Text(line, color = Ui.Chalk.copy(alpha = 0.75f), fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 17.dp))
+        Text(line2, color = Ui.Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 17.dp, vertical = 1.dp))
     }
 }
 
-/** A device drawn in dots, like the n0te wordmark: its outline lit, this device with an accent heart, an absent one faint. */
+/** "Akku 82 %" of this device. */
+private fun batteryLine(): String = Together.battery?.let { (p, c) -> uniffi.n0te_ffi.togetherBatteryLine(p.coerceIn(0, 100).toUByte(), c, false) } ?: ""
+
+/** A device drawn in dots, like the n0te wordmark (core `device_art`): its outline lit, this device with an accent heart, an absent one faint. */
 @Composable
 private fun DeviceDots(kind: String, here: Boolean, online: Boolean, modifier: Modifier) {
-    val on = if (online || here) Ui.Chalk else Ui.Muted.copy(alpha = 0.55f)
-    val off = Ui.Chalk.copy(alpha = 0.06f)
+    val on = Ui.Chalk.copy(alpha = if (online || here) 0.95f else 0.3f)
+    val off = Ui.Chalk.copy(alpha = 0.07f)
     val accent = Ui.Red
+    val art = remember(kind) { uniffi.n0te_ffi.togetherDeviceArt(kind) }
     Canvas(modifier) {
-        val step = 6.dp.toPx()
-        val cols = 26; val rows = 16
-        val x0 = (size.width - (cols - 1) * step) / 2f
-        val y0 = (size.height - (rows - 1) * step) / 2f
-        fun outline(c: Int, r: Int, a: Int, b: Int, cc: Int, rr: Int) = (r == b || r == rr) && c in a..cc || (c == a || c == cc) && r in b..rr
-        for (r in 0 until rows) for (c in 0 until cols) {
-            val lit = when (kind) {
-                "tablet" -> outline(c, r, 8, 1, 17, 14)
-                "ipad" -> outline(c, r, 7, 1, 18, 14)
-                "pc" -> outline(c, r, 5, 1, 20, 10) || (r in 11..12 && c in 12..13) || (r == 13 && c in 9..16)
-                else -> outline(c, r, 6, 2, 19, 10) || (r == 12 && c in 3..22)
+        val step = minOf(8.dp.toPx(), size.width / 21f)
+        val x0 = (size.width - 20 * step) / 2f
+        val y0 = (size.height - 12 * step) / 2f
+        art.forEachIndexed { r, line ->
+            line.forEachIndexed { c, cell ->
+                val lit = cell == '#' || cell == 'o' && here
+                drawCircle(if (!lit) off else if (cell == 'o') accent else on, step * if (lit) 0.33f else 0.3f, Offset(x0 + c * step, y0 + r * step))
             }
-            val heart = here && r in 7..9 && c in 12..14
-            drawCircle(if (heart) accent else if (lit) on else off, step * 0.3f, Offset(x0 + c * step, y0 + r * step))
         }
     }
 }
 
-/** A device tapped: what it is, and what can be done with it. */
+/** A device tapped: what it is doing, and what can be done with it. */
 @Composable
 fun DeviceWhy(activity: SettingsActivity, id: String) {
     val here = id == "self"
     val d = SyncHub.devices.firstOrNull { it.id == id }
     var asking by remember(id) { mutableStateOf(false) }
+    var typed by remember(id) { mutableStateOf<String?>(null) }
     val name = if (here) Settings.displayName else d?.name ?: return
-    WhyBody(name, if (here) "Dieses Gerät. So heißt es auf deinen anderen Geräten." else "${deviceState(d?.online == true, d?.lastSeen ?: 0uL)}. Es gleicht deine Notizbücher direkt mit diesem ab, ohne Server.") {
-        if (here) Btn(Ui.word("rename", "Umbenennen")) { activity.device = null; activity.goTo("display_name") }
-        else if (!asking) Btn("Entfernen", BtnKind.DANGER) { asking = true }
-        else Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("„$name“ entfernen? Es gleicht dann nichts mehr mit diesem Tablet ab. Koppeln kannst du es jederzeit wieder.", color = Ui.Chalk.copy(alpha = 0.78f), fontSize = 14.sp, lineHeight = 20.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Btn("Abbrechen", BtnKind.QUIET) { asking = false }
-                Btn("Entfernen", BtnKind.DANGER) {
-                    val e = SyncHub.engine ?: return@Btn
-                    N0te.aside("n0te-unpair", { e.removeDevice(id) }) { r ->
-                        r.onFailure { activity.toast("Entfernen ging nicht: ${it.message}") }
-                        SyncHub.refreshDevices()
-                        activity.device = null
+    if (here) return WhyBody(name, "Dieses Gerät" + batteryLine().let { if (it.isEmpty()) "" else " · $it" } + ". So heißt es auf deinen anderen Geräten.") {
+        Btn(Ui.word("rename", "Umbenennen")) { activity.device = null; activity.goTo("display_name") }
+    }
+    val online = d?.online == true
+    val told = deviceTile(name, online, d?.lastSeen ?: 0uL, Together.nows[id] ?: "", Together.waiting[id] ?: 0)
+    WhyBody(name, "${told.line1} · ${told.line2}") {
+        when {
+            typed != null -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Field(typed!!, "Name") { typed = it.filter { c -> !c.isISOControl() }.take(64) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Btn("Speichern", BtnKind.PRIMARY, enabled = typed!!.isNotBlank()) { Together.rename(id, typed!!); typed = null }
+                    Btn("Abbrechen", BtnKind.QUIET) { typed = null }
+                }
+                Text("Es heißt dann auf allen deinen Geräten so, auch dort selbst. Ist es gerade aus, bekommt es den Namen beim nächsten Verbinden.", color = Ui.Muted, fontSize = 12.sp, lineHeight = 17.sp)
+            }
+            asking -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("„$name“ entfernen? Es gleicht dann nichts mehr mit diesem Tablet ab. Koppeln kannst du es jederzeit wieder.", color = Ui.Chalk.copy(alpha = 0.78f), fontSize = 14.sp, lineHeight = 20.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Btn("Abbrechen", BtnKind.QUIET) { asking = false }
+                    Btn("Entfernen", BtnKind.DANGER) {
+                        val e = SyncHub.engine ?: return@Btn
+                        N0te.aside("n0te-unpair", { e.removeDevice(id) }) { r ->
+                            r.onFailure { activity.toast("Entfernen ging nicht: ${it.message}") }
+                            SyncHub.refreshDevices()
+                            activity.device = null
+                        }
                     }
                 }
+            }
+            else -> Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Btn(Ui.word("rename", "Umbenennen")) { typed = name }
+                    Btn("Anklopfen", enabled = online) { Together.knock(id, name) }
+                }
+                Together.here?.let { p -> Btn("„${short(p.title)}“ dort öffnen", enabled = online, keepCase = true) { Together.openThere(id, name) } }
+                told.notebook?.let { nb ->
+                    Btn("Hier weitermachen: ${short(told.line1)}", keepCase = true) {
+                        val now = told
+                        Together.openPlace(uniffi.n0te_ffi.FfiPlace(nb, now.title, now.sheet, now.page, now.viewport, now.zoom, 0uL))
+                    }
+                }
+                if (!online) Text("Anklopfen und Öffnen gehen, sobald es wieder da ist.", color = Ui.Muted, fontSize = 12.sp)
+                Btn("Entfernen", BtnKind.DANGER, modifier = Modifier.padding(top = 8.dp)) { asking = true }
             }
         }
     }
 }
+
+private fun short(t: String) = if (t.length > 26) t.take(25).trimEnd() + "…" else t
 
 /** "Gerät dazu": pairing as before — the other device shows a QR code, this one reads it (or its code). */
 @Composable

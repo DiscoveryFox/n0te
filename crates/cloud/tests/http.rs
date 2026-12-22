@@ -48,7 +48,13 @@ fn dec(s: &str) -> String {
 
 type Handler = Arc<dyn Fn(&Req) -> Resp + Send + Sync>;
 
+/// The tests share nothing with the n0te of the person at this computer.
+fn keep_apart() {
+    n0te_platform::paths::keep_apart(&std::env::temp_dir().join(format!("n0te-cloud-tests-{}", std::process::id())));
+}
+
 fn serve(handler: Handler) -> u16 {
+    keep_apart();
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = l.local_addr().unwrap().port();
     std::thread::spawn(move || {

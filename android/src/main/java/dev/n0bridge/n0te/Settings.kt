@@ -16,6 +16,15 @@ object Settings {
         bar.value = runCatching { readToolbar() }.getOrNull()
     }
 
+    /** Tells [then] whenever a setting changes, from wherever (pkg G: the shared ones go to the other devices). */
+    fun onChange(then: () -> Unit) {
+        val l = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> then() }
+        // (Android keeps only a weak reference to it.)
+        listener = l
+        p?.registerOnSharedPreferenceChangeListener(l)
+    }
+    private var listener: SharedPreferences.OnSharedPreferenceChangeListener? = null
+
     private fun b(key: String, def: Boolean) = p?.getBoolean(key, def) ?: def
     private fun f(key: String, def: Float) = p?.getFloat(key, def) ?: def
     fun str(key: String, def: String) = p?.getString(key, def) ?: def

@@ -514,8 +514,14 @@ pub fn quick() -> Pace {
     }
 }
 
+/// The tests share nothing with the n0te of the person at this computer.
+fn keep_apart() {
+    n0te_platform::paths::keep_apart(&std::env::temp_dir().join(format!("n0te-friends-tests-{}", std::process::id())));
+}
+
 impl Town {
     pub fn new(name: &str, relays: usize) -> Town {
+        keep_apart();
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
         let root = std::env::temp_dir().join(format!("n0te-net-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);

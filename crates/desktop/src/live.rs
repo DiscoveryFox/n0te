@@ -20,6 +20,8 @@ use crate::i18n::{tr, trf};
 
 /// A connection to the service (fails at once when it isn't running).
 fn connect() -> std::io::Result<Stream> {
+    #[cfg(test)]
+    crate::settings::keep_apart();
     Stream::connect(&Endpoint::service())
 }
 
@@ -143,6 +145,22 @@ pub enum LiveEvent {
     // pkg2 V
     /// "Gemeinsam schauen": `device` (a guest when `guest`) steers a video of the notebook.
     Watch { device: String, guest: bool, watch: n0te_core::video::player::Watch },
+    // pkg G: own devices working together (together.rs).
+    /// An own device's news: where it is, its battery.
+    Now { device: String, now: n0te_core::together::Now },
+    /// The shared settings changed through an own device: hand ours over again.
+    Settings,
+    /// An own device knocks.
+    Knock { device: String, name: String },
+    /// Own device `by` gave this device the name `name` (n0te-sync keeps it).
+    Renamed { device: String, by: String, name: String },
+    /// An own device opens `notebook` here at `sheet` showing `viewport` (sheet points).
+    OpenAt { device: String, notebook: String, sheet: String, viewport: [f32; 4], zoom: f32 },
+    /// Something copied on an own device (`clip`: n0te-sync put it on the system clipboard).
+    Copied { name: String, copied: n0te_core::together::Copied, clip: bool },
+    /// Two views of `notebook` together with own device `device` (sync proto MUTUAL,
+    /// BE_MY_PEN, I_AM_YOUR_PEN), or no more.
+    Together { device: String, notebook: String, mode: u8, on: bool },
 }
 
 fn parse(line: &str) -> Option<LiveEvent> {
@@ -266,6 +284,13 @@ fn parse(line: &str) -> Option<LiveEvent> {
         "browser" => LiveEvent::Browser { data: s("data") },
         "web_mark" => LiveEvent::WebMark { notebook: s("notebook"), guest: s("guest"), mark: serde_json::from_value(v["mark"].clone()).ok()? },
         "watch" => LiveEvent::Watch { device: s("device"), guest: v["guest"].as_bool().unwrap_or(true), watch: serde_json::from_value::<n0te_core::video::player::Watch>(v["watch"].clone()).ok()?.clamped() },
+        "now" => LiveEvent::Now { device: s("device"), now: n0te_core::together::Now::parse(v["now"].to_string().as_bytes())? },
+        "settings" => LiveEvent::Settings,
+        "knock" => LiveEvent::Knock { device: s("device"), name: s("name") },
+        "renamed" => LiveEvent::Renamed { device: s("device"), by: s("by"), name: s("name") },
+        "open_at" => LiveEvent::OpenAt { device: s("device"), notebook: s("notebook"), sheet: s("sheet"), viewport: f4("viewport").unwrap_or_default(), zoom: v["zoom"].as_f64().unwrap_or(0.0) as f32 },
+        "copied" => LiveEvent::Copied { name: s("name"), copied: n0te_core::together::Copied::from_wire(&v)?, clip: v["clip"].as_bool().unwrap_or(false) },
+        "together" => LiveEvent::Together { device: s("device"), notebook: s("notebook"), mode: v["mode"].as_u64().unwrap_or(0).min(255) as u8, on: v["on"].as_bool().unwrap_or(false) },
         "web_state" => LiveEvent::WebState { notebook: s("notebook"), id: v["id"].as_u64()?, typing: v["typing"].as_bool().unwrap_or(true), field: s("field"), typist: s("typist") },
         _ => return None,
     })

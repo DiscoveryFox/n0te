@@ -70,6 +70,9 @@ class SettingsActivity : ComponentActivity() {
     /** Einstellungen › Geräte: pairing open, the device tapped. */
     var pairing by mutableStateOf(false)
     var device by mutableStateOf<String?>(null)
+    /** Too narrow for the areas beside the page. */
+    var slim = false
+        private set
     /** Layout: the why shows under the row (no right column for it). */
     private var inline = false
     private var wide = false
@@ -150,6 +153,7 @@ class SettingsActivity : ComponentActivity() {
         @Suppress("UNUSED_VARIABLE") val t = tick
         BoxWithConstraints(Modifier.fillMaxSize().background(Ui.Black).statusBarsPadding().navigationBarsPadding()) {
             val narrow = maxWidth < 720.dp
+            slim = narrow
             wide = maxWidth >= 1080.dp
             val penSide = wide && area == "pen" && topic.isEmpty() && query.isBlank()
             inline = !wide || penSide
@@ -171,6 +175,7 @@ class SettingsActivity : ComponentActivity() {
                     if (penSide) PenPane(Modifier.fillMaxSize()) else WhySide()
                 }
             }
+            TogetherLayer(Modifier.align(Alignment.BottomCenter).padding(bottom = 22.dp), null)
         }
         asking?.let { a -> AskDialog(a) }
     }
@@ -256,6 +261,11 @@ class SettingsActivity : ComponentActivity() {
                 when {
                     area == "start" && !searching -> Row(Modifier.clip(RoundedCornerShape(10.dp)).clickable { goTo("person_name") }.padding(6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(Settings.personName.ifEmpty { "Name geben" }, color = Ui.Muted, fontSize = 14.sp)
+                    }
+                    // Geraete6: "Gerät dazu" beside the area's name.
+                    area == "devices" && topic.isEmpty() && !searching && !slim -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        if (canReset.isNotEmpty()) Box(Modifier.size(40.dp).clip(CircleShape).clickable(onClickLabel = "Zurücksetzen") { askReset(canReset) }, contentAlignment = Alignment.Center) { GlyphIcon(Glyph.UNDO, Ui.Muted, 17.dp) }
+                        AddDevice(this@SettingsActivity)
                     }
                     canReset.isNotEmpty() && topic.isEmpty() -> Row(Modifier.clip(RoundedCornerShape(10.dp)).clickable { askReset(canReset) }.padding(6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         GlyphIcon(Glyph.UNDO, Ui.Muted, 17.dp)
@@ -489,7 +499,7 @@ class SettingsActivity : ComponentActivity() {
         val button = when (key) { "pen_button" -> 1; "pen_button2" -> 2; "pen_eraser_end" -> 3; else -> 0 }
         val help = e.help + extraHelp(key)
         val badge: @Composable () -> Unit = { RowBadge(button, true) }
-        WhyBody(if (key == "spacing") sliderName(e) else e.name, help, lead = if (button > 0) badge else null, syncs = SettingsModel.syncs(e)) {
+        WhyBody(if (key == "spacing") sliderName(e) else e.name, help, lead = if (button > 0) badge else null, key = key.takeIf { SettingsModel.syncs(e) }) {
             when (e.kind) {
                 "switch" -> ChoiceTiles(listOf(Triple("1", "An", null), Triple("0", "Aus", null)), raw) { set(key, it) }
                 "select", "segments" -> {
@@ -587,6 +597,8 @@ class SettingsActivity : ComponentActivity() {
                 if (old != now) SettingsModel.record(e.key, old, now, SettingsModel.shown(e, old), SettingsModel.shown(e, now))
                 if (e.key == "plain_first") again = true
             }
+            // pkg G: one tap on "Rückgängig" takes back one setting, not all of these.
+            if (list.size > 1) Together.note = Together.note?.copy(undo = null)
             if (again) recreate()
         }
     }
@@ -821,16 +833,25 @@ class SettingsActivity : ComponentActivity() {
         HoldSettings()
     }
 
-    /** "Was überall gleich ist" (Geraete6). The devices agreeing on settings comes later (W2): shown, not working yet. */
+    /** "Was überall gleich ist" and "Zusammenarbeit" (pkg G, Geraete6). */
     @Composable
     private fun TogetherCard() {
-        // pkg W2 (Geräte): the real choices replace this card.
-        val topics = listOf(Triple("Design", Glyph.PALETTE, 0), Triple("Leisten", Glyph.TOOLBAR, 1), Triple("Stift und Gesten", Glyph.PEN, 1), Triple("Seiten, Papier und Ansicht", Glyph.PAGE, 0), Triple("Browser", Glyph.GLOBE, 0))
-        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            SettingCard("Was überall gleich ist", rows = topics.map { (name, g, i) ->
-                @Composable { SettingRow(name, enabled = false, lead = { GlyphIcon(g, Ui.Muted, 20.dp) }) { RowSegments(listOf("Überall gleich", "Je Gerät"), i, width = 222.dp, enabled = false) {} } }
+        Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
+            SettingCard("Was überall gleich ist", rows = remember { uniffi.n0te_ffi.togetherTopics(false) }.map { t ->
+                @Composable {
+                    SettingRow(t.name, sub = t.note.ifEmpty { null }, lead = { GlyphIcon(glyph(t.icon), Ui.Muted, 20.dp) }) {
+                        RowSegments(listOf("Überall gleich", "Je Gerät"), if (Together.topicSame(t.id)) 0 else 1, width = 232.dp) { i -> Together.setTopic(t.id, i == 0) }
+                    }
+                }
             })
-            Text("Kommt: dann entscheidest du pro Thema, ob es auf allen deinen Geräten gleich ist. Bis dahin gilt jede Einstellung auf dem Gerät, auf dem du sie änderst.", color = Ui.Muted, fontSize = 13.sp, lineHeight = 19.sp, modifier = Modifier.padding(horizontal = 4.dp))
+            SettingCard("Zusammenarbeit", rows = listOf(
+                @Composable { SettingRow("Anbieten, hier weiterzumachen", lead = { GlyphIcon(Glyph.SWAP, Ui.Muted, 20.dp) }) { RowSwitch(Together.state.continueOffer) { Together.setContinue(it) } } },
+                @Composable { SettingRow("Kopiertes auf allen Geräten einfügen", lead = { GlyphIcon(Glyph.COPY, Ui.Muted, 20.dp) }) { RowSwitch(Together.state.clipEverywhere) { Together.setClipEverywhere(it) } } },
+            ))
+            Row(Modifier.padding(horizontal = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                GlyphIcon(Glyph.INFO, Ui.Muted, 17.dp)
+                Text("Änderst du etwas, das überall gleich ist, siehst du kurz „Gilt auf ${maxOf(SyncHub.devices.size + 1, 2)} Geräten“ mit Rückgängig.", color = Ui.Muted, fontSize = 13.5.sp, lineHeight = 19.sp)
+            }
         }
     }
 

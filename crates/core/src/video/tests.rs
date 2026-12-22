@@ -98,6 +98,15 @@ fn a_video_page_has_the_video_on_top() {
 }
 
 #[test]
+fn videos_added_at_once_are_listed_in_the_order_added() {
+    let nb = Notebook::create(1, "Viele").unwrap();
+    let file = |n: usize| VideoFile { blob: format!("b{n}"), name: format!("{n}.mp4"), bytes: 1, mime: "video/mp4".into() };
+    // Faster than any clock ticks.
+    let ids: Vec<String> = (0..50).map(|n| nb.add_video_file(&file(n), "", 0.0).unwrap()).collect();
+    assert_eq!(nb.videos().into_iter().map(|v| v.id).collect::<Vec<_>>(), ids);
+}
+
+#[test]
 fn a_notebook_keeps_its_videos() {
     let nb = Notebook::create(1, "Analysis").unwrap();
     assert!(nb.videos().is_empty());
