@@ -700,7 +700,7 @@ class LibraryActivity : ComponentActivity() {
                 val over = dropOn == "folder:${n.path}"
                 androidx.compose.runtime.DisposableEffect(n.path) { onDispose { targets.remove("folder:${n.path}") } }
                 Row(Modifier.fillMaxWidth().onGloballyPositioned { targets["folder:${n.path}"] = it.boundsInRoot() }
-                    .clip(RoundedCornerShape(10.dp)).background(if (over) Ui.Red.copy(alpha = 0.3f) else if (on) Ui.Elevated else Color.Transparent).lit(over)
+                    .clip(RoundedCornerShape(minOf(Ui.theme.style.button, 10f).dp)).background(if (over) Ui.Red.copy(alpha = 0.3f) else if (on) Ui.Elevated else Color.Transparent).lit(over)
                     .combinedClickable(onLongClick = { menuAt = targets["folder:${n.path}"]; folderFor = n.path }) { place = LibraryOrg.Place.Folder(n.path); query = "" }
                     .padding(start = (4 + n.depth * 14).dp, end = 10.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(22.dp).clip(RoundedCornerShape(6.dp)).clickable(enabled = n.hasChildren) { setCollapsed(n.path, n.path !in collapsed) }, contentAlignment = Alignment.Center) {
@@ -719,7 +719,7 @@ class LibraryActivity : ComponentActivity() {
                     val over = dropOn == "tag:$t"
                     androidx.compose.runtime.DisposableEffect(t) { onDispose { targets.remove("tag:$t") } }
                     Row(Modifier.fillMaxWidth().onGloballyPositioned { targets["tag:$t"] = it.boundsInRoot() }
-                        .clip(RoundedCornerShape(10.dp)).background(if (over) Ui.Red.copy(alpha = 0.3f) else if (on) Ui.Elevated else Color.Transparent).lit(over)
+                        .clip(RoundedCornerShape(minOf(Ui.theme.style.button, 10f).dp)).background(if (over) Ui.Red.copy(alpha = 0.3f) else if (on) Ui.Elevated else Color.Transparent).lit(over)
                         .combinedClickable(onLongClick = { menuAt = targets["tag:$t"]; tagFor = t }) { place = LibraryOrg.Place.Tag(t); query = "" }
                         .padding(start = 14.dp, end = 10.dp, top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(10.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Color(LibraryOrg.tagColor(t))))
@@ -738,8 +738,8 @@ class LibraryActivity : ComponentActivity() {
 
     /** While a notebook is dragged every target shows (1.0): outlined, in the accent under the finger. */
     private fun Modifier.lit(over: Boolean): Modifier = when {
-        over -> this.border(1.5.dp, Ui.Red, RoundedCornerShape(10.dp))
-        dragging != null -> this.border(1.dp, Ui.Muted.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+        over -> this.border(1.5.dp, Ui.Red, RoundedCornerShape(minOf(Ui.theme.style.button, 10f).dp))
+        dragging != null -> this.border(1.dp, Ui.Muted.copy(alpha = 0.55f), RoundedCornerShape(minOf(Ui.theme.style.button, 10f).dp))
         else -> this
     }
 
@@ -748,7 +748,7 @@ class LibraryActivity : ComponentActivity() {
         val over = key != null && dropOn == key
         if (key != null) androidx.compose.runtime.DisposableEffect(key) { onDispose { targets.remove(key) } }
         Row(Modifier.fillMaxWidth().then(if (key != null) Modifier.onGloballyPositioned { targets[key] = it.boundsInRoot() } else Modifier)
-            .clip(RoundedCornerShape(10.dp)).background(if (over) Ui.Red.copy(alpha = 0.3f) else if (on) Ui.Elevated else Color.Transparent).then(if (key != null) Modifier.lit(over) else Modifier).clickable(onClick = onClick)
+            .clip(RoundedCornerShape(minOf(Ui.theme.style.button, 10f).dp)).background(if (over) Ui.Red.copy(alpha = 0.3f) else if (on) Ui.Elevated else Color.Transparent).then(if (key != null) Modifier.lit(over) else Modifier).clickable(onClick = onClick)
             .padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             GlyphIcon(g, if (on) Ui.Chalk else Ui.Muted, 18.dp)
             Text(label, color = Ui.Chalk, fontSize = 14.sp, fontWeight = if (on) FontWeight.Medium else FontWeight.Normal, modifier = Modifier.weight(1f).padding(start = 12.dp))
@@ -812,7 +812,9 @@ class LibraryActivity : ComponentActivity() {
                             // "Geteilt mit mir" lists what others share (not notebooks of this library).
                             else if (p == LibraryOrg.Place.Shared && !searching) "$sharedN ${if (sharedN == 1) "Notizbuch" else "Notizbücher"}"
                             else "${shown.size} ${if (shown.size == 1) "Notizbuch" else "Notizbücher"}" + if (subfolders.isNotEmpty()) " · ${subfolders.size} Ordner" else ""
-                        Text(Voice.cased(facts), color = Ui.Muted, fontSize = 13.sp, fontFamily = Voice.metaFont, letterSpacing = Voice.labelSpacing)
+                        // (Clear of what some designs draw under their title.)
+                        val under = if (p == LibraryOrg.Place.Home && !searching && Ui.look.line in setOf("hand", "double")) 7.dp else 0.dp
+                        Text(Voice.cased(facts), color = Ui.Muted, fontSize = 13.sp, fontFamily = Voice.metaFont, letterSpacing = Voice.labelSpacing, modifier = Modifier.padding(top = under))
                     }
                     busy?.let { Text(it, color = Ui.Red, fontFamily = Voice.metaFont, fontSize = 13.sp, modifier = Modifier.padding(top = 6.dp)) }
                 }
@@ -1019,8 +1021,10 @@ class LibraryActivity : ComponentActivity() {
         }
         val h = 170.dp
         val w = (h / p.aspect).coerceIn(110.dp, 260.dp)
-        Column(Modifier.width(w).clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)).clickable { open(p.notebook, p.sheet) }) {
-            Box(Modifier.size(w, h).clip(RoundedCornerShape(10.dp)).background(Color.White).border(1.dp, Ui.Border, RoundedCornerShape(10.dp))) {
+        // (As square or round as the design's cards.)
+        val r = minOf(Ui.theme.style.card, 10f).dp
+        Column(Modifier.width(w).clip(RoundedCornerShape(topStart = r, topEnd = r)).clickable { open(p.notebook, p.sheet) }) {
+            Box(Modifier.size(w, h).clip(RoundedCornerShape(r)).background(Color.White).border(1.dp, Ui.Border, RoundedCornerShape(r))) {
                 img?.let { androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop, alignment = Alignment.TopCenter) }
             }
             Text(p.label, color = Ui.Chalk, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 7.dp))
@@ -1030,7 +1034,7 @@ class LibraryActivity : ComponentActivity() {
 
     @Composable
     private fun ViewBtn(g: Glyph, on: Boolean, onClick: () -> Unit) {
-        Box(Modifier.size(36.dp).clip(RoundedCornerShape(9.dp)).background(if (on) Ui.Elevated else Color.Transparent).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(36.dp).clip(RoundedCornerShape(minOf(Ui.theme.style.button, 9f).dp)).background(if (on) Ui.Elevated else Color.Transparent).clickable(onClick = onClick), contentAlignment = Alignment.Center) {
             GlyphIcon(g, if (on) Ui.Chalk else Ui.Muted, 18.dp)
         }
     }

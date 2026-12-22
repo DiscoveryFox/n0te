@@ -132,6 +132,9 @@ fn update_button(app: &App) -> Option<Element<'_, Message>> {
 /// What n0te said last (Android's toast): at the bottom, with "Öffnen" after an export,
 /// "Rückgängig" after a page was deleted, × to close it.
 pub fn toast(app: &App) -> Option<Element<'_, Message>> {
+    if hushed(app) {
+        return None;
+    }
     let said = app.status.as_ref()?;
     let mut r = row![text(said.as_str()).font(theme::meta_font()).size(13).color(theme::p().text)].spacing(6).align_y(Alignment::Center);
     if let Some(p) = &app.last_export {
@@ -166,6 +169,11 @@ pub fn shelf_undo(app: &App) -> bool {
     matches!(app.screen, crate::app::Screen::Library) && app.shelf.undo.as_ref().is_some_and(|u| app.status.as_ref() == Some(&u.said))
 }
 
+/// The hold menu is open: a toast would lie over its page row, so it waits until it's closed.
+fn hushed(app: &App) -> bool {
+    matches!(app.chrome.menu, Some((crate::editor::Menu::Hold, _)))
+}
+
 fn toast_lift(app: &App) -> f32 {
     // Presenting: above the controls under the slide (slides.rs).
     let presenting = matches!(&app.screen, crate::app::Screen::Notebook(s) if s.panes.iter().any(crate::slides::presents));
@@ -174,6 +182,9 @@ fn toast_lift(app: &App) -> f32 {
 
 /// Where the toast is (window px, a little generous): the pen taps it instead of writing there.
 pub fn toast_rect(app: &App, window: iced::Size) -> Option<iced::Rectangle> {
+    if hushed(app) {
+        return None;
+    }
     let said = app.status.as_ref()?;
     let buttons = app.last_export.is_some() as u8 as f32 * 80.0 + (app.undo_delete.is_some() || shelf_undo(app)) as u8 as f32 * 110.0 + app.tablet.snipped.is_some() as u8 as f32 * 150.0;
     let w = (said.chars().count() as f32 * 7.6 + 24.0 + 34.0 + buttons + 24.0).min(744.0);

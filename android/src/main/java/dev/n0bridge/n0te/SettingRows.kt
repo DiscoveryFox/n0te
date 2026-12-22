@@ -171,10 +171,10 @@ fun RowSwitch(on: Boolean, enabled: Boolean = true, onToggle: (Boolean) -> Unit)
     val square = Ui.theme.style.fill == Fill.RULE || Ui.look.corner == "square"
     val track = RoundedCornerShape(if (square) 0.dp else 15.dp)
     val (trackColor, knob) = when {
-        Voice.mono && on -> Ui.Chalk to Ui.Red
+        Voice.mono && on -> Ui.Chalk to knobOn
         Voice.mono -> Ui.Black to Ui.Muted
         on -> Ui.Red to Ui.OnAccent
-        else -> Ui.Border to (if (Ui.theme.dark) Ui.Muted else Color.White)
+        else -> offTrack to (if (Ui.theme.dark) Ui.Muted else Color.White)
     }
     Box(
         Modifier.size(width = 52.dp, height = 30.dp).clip(track).background(trackColor)

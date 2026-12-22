@@ -440,6 +440,12 @@ pub fn line_w() -> f32 {
     look().shape.border
 }
 
+/// [`glassy`] on the design's own ground, for what floats over something (dialogs, menus): the dimmed
+/// screen or the library's words under it would show through.
+pub fn grounded(c: Color) -> Color {
+    mix(p().chrome, glassy(c))
+}
+
 /// A surface colour as see-through as the design wants it (`look.glass`).
 pub fn glassy(c: Color) -> Color {
     Color { a: c.a * (1.0 - look().glass), ..c }
@@ -458,7 +464,8 @@ fn lift(strength: f32) -> Shadow {
     if let looks::Shadow::Hard { dx, dy, color } = look().shape.shadow {
         return Shadow { color: rgb(color), offset: Vector::new(dx, dy), blur_radius: 0.0 };
     }
-    if s().lift {
+    // (Behind something see-through it would show as a grey rim inside.)
+    if s().lift && look().glass <= 0.0 {
         Shadow { color: Color { a: ((if p().dark { 0.30 } else { 0.08 }) * strength).min(0.8), ..Color::BLACK }, offset: Vector::new(0.0, 2.0 * strength), blur_radius: 10.0 * strength }
     } else {
         Shadow::default()
@@ -648,7 +655,7 @@ pub fn panel(_: &Theme) -> container::Style {
         Fill::Rule => alpha(p().text, 0.4),
     };
     container::Style {
-        background: Some(glassy(bg).into()),
+        background: Some(grounded(bg).into()),
         text_color: Some(p().text),
         border: Border { color: line, width: if line.a > 0.0 { line_w() } else { 0.0 }, radius: corners(s().panel, 3) },
         shadow: float_shadow(Shadow { color: Color { a: if p().dark { 0.40 } else { 0.16 }, ..Color::BLACK }, offset: Vector::new(0.0, 6.0), blur_radius: 30.0 }),
@@ -767,7 +774,7 @@ pub fn scroll_dark(_: &Theme, status: scrollable::Status) -> scrollable::Style {
     let rail = scrollable::Rail {
         background: None,
         border: Border::default(),
-        scroller: scrollable::Scroller { background: Background::Color(if active { p().muted } else { p().border }), border: border(Color::TRANSPARENT, 0.0, 2.0) },
+        scroller: scrollable::Scroller { background: Background::Color(if active { p().muted } else { tint(0.2) }), border: border(Color::TRANSPARENT, 0.0, 2.0) },
     };
     scrollable::Style {
         container: container::Style::default(),

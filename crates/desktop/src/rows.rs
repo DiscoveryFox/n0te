@@ -183,10 +183,10 @@ fn mono() -> bool {
 pub fn switch<'a, M: Clone + 'a>(on: bool, m: Option<M>) -> Element<'a, M> {
     let square = s().fill == Fill::Rule || theme::look().shape.corner == looks::Corner::Square;
     let (track, knob) = match (mono(), on) {
-        (true, true) => (p().text, p().accent),
+        (true, true) => (p().text, crate::ui::knob_on()),
         (true, false) => (p().chrome, p().muted),
         (false, true) => (p().accent, p().on_accent),
-        (false, false) => (p().border, if p().dark { p().muted } else { Color::WHITE }),
+        (false, false) => (theme::tint(crate::ui::OFF_TRACK), if p().dark { p().muted } else { Color::WHITE }),
     };
     let edge = if on { track } else if mono() { mix(p().chrome, p().text, 0.28) } else { p().border };
     let r: f32 = if square { 2.0 } else { 15.0 };
