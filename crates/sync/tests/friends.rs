@@ -216,7 +216,7 @@ fn two_friends_from_the_first_code_to_a_shared_notebook() {
     // Over the relays, as they don't know where the other is.
     let m = a.say(&b, "Kommst du weiter?");
     until("it arrives", || b.texts(&a) == ["Kommst du weiter?"]);
-    assert_eq!(b.news(|n| matches!(n, News::Message { text, name, .. } if text == "Kommst du weiter?" && name == "Mia")), 1);
+    until("the app was told", || b.news(|n| matches!(n, News::Message { text, name, .. } if text == "Kommst du weiter?" && name == "Mia")) == 1);
     until("Mia knows", || a.stage(&b, &m) == Stage::Arrived);
     assert_eq!((b.o().unread, b.o().chats[0].unread), (1, 1));
     b.friends_read(&b.chat(&a)).unwrap();
@@ -401,6 +401,15 @@ fn a_group_is_joined_by_saying_yes() {
     until("he reads it", || texts(&b) == ["Morgen um drei?"]);
     until("Emma is out", || a.o().groups[0].members.iter().all(|m| m.person != pc || m.leaving));
     assert!(texts(&c).is_empty());
+    // Muted here: said with the news, not counted, nobody else hears of it.
+    assert_eq!(b.o().unread, 1);
+    b.friends_chat_quiet(&g, true).unwrap();
+    assert!(b.o().unread == 0 && b.o().chats.iter().any(|c| c.chat == g && c.quiet && c.unread == 1));
+    a.friends_send(&g, vec![Part::Text { text: "Oder um vier?".into() }], "").unwrap();
+    until("told quietly", || b.news(|n| matches!(n, News::Message { quiet: true, text, .. } if text == "Oder um vier?")) == 1);
+    assert!(a.o().chats.iter().all(|c| !c.quiet));
+    b.friends_chat_quiet(&g, false).unwrap();
+    assert_eq!(b.o().unread, 2);
     b.friends_group_delete(&g).unwrap();
     until("it is gone", || b.o().groups.iter().all(|x| x.chat != g));
     for d in [a, b, c] {
@@ -472,6 +481,65 @@ fn trouble_with_friends_never_reaches_the_notebooks() {
     for d in [a, b, jonas] {
         d.clean();
     }
+}
+
+#[test]
+fn nothing_waits_for_a_system_that_is_slow_to_open_connections() {
+    let town = Town::new("slow", 2);
+    let r = root(&town, "langsam");
+    let (nb, _) = notebook(&r, "Analysis");
+    let t = Instant::now();
+    let a = dev_with(&r, "Langsam", |o| {
+        o.slow_line = Duration::from_secs(4);
+        o.friends = options(&town);
+    });
+    // The device knows who it is, copies are kept, friends can begin.
+    assert_eq!(a.node_id().len(), 64);
+    a.checkpoint();
+    a.set_now(&at("Analysis", 1)).unwrap();
+    a.friends_start("Mia", 1).unwrap();
+    a.friends_code().unwrap();
+    assert!(a.o().ready && !a.status().node_id.is_empty());
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    // Then everything is as always, also what was wanted before.
+    let b = dev(&town, "Tablet");
+    pair(&a, &b);
+    until("the notebook is there", || Library::open(&b.root).unwrap().load_notebook(&nb).is_ok());
+    assert!(answers(&town, &a), "the code was made before");
+    // Closing doesn't wait either.
+    let c = dev_with(&root(&town, "kurz"), "Kurz", |o| o.slow_line = Duration::from_secs(60));
+    let t = Instant::now();
+    c.clean();
+    assert!(t.elapsed() < Duration::from_secs(3));
+    a.clean();
+    b.clean();
+}
+
+#[test]
+fn a_system_that_refuses_connections_is_reported_and_tried_again() {
+    let town = Town::new("refused", 2);
+    let r = root(&town, "ohne");
+    let a = dev_with(&r, "Ohne", |o| {
+        o.fail_line = 2;
+        o.friends = options(&town);
+    });
+    let said = || a.told.lock().unwrap().iter().filter(|e| matches!(e, Event::SyncError { message } if message.starts_with("Verbindungen gehen gerade nicht"))).count();
+    until("it is said", || said() == 1);
+    // Everything that needs no connection goes on: copies, the list of devices, friends.
+    let (nb, _) = notebook(&r, "Analysis");
+    a.notify_local_change(&nb);
+    assert!(a.checkpoint().failed.is_empty());
+    assert!(a.status().devices.is_empty());
+    a.friends_start("Mia", 1).unwrap();
+    assert!(a.o().ready);
+    // The third try works, and nothing is missing: other devices come in and out.
+    let b = dev(&town, "Tablet");
+    pair(&a, &b);
+    until("the notebook is there", || Library::open(&b.root).unwrap().load_notebook(&nb).is_ok());
+    until("friends too", || b.o().ready);
+    assert_eq!(said(), 1, "said once, not with every try");
+    a.clean();
+    b.clean();
 }
 
 #[test]

@@ -119,6 +119,8 @@ pub enum LiveEvent {
     /// As a guest: the connection to the notebook's owner came up / went down.
     Host { notebook: String, on: bool },
     Error { message: String },
+    /// pkg F3: something of friends.
+    Friends(n0te_core::friends::News),
     /// The cloud's state changed (accounts, a backup, a sign-in): ask again.
     Cloud,
     Disconnected,
@@ -244,6 +246,7 @@ fn parse(line: &str) -> Option<LiveEvent> {
         "host" => LiveEvent::Host { notebook: s("notebook"), on: v["on"].as_bool().unwrap_or(false) },
         "error" => LiveEvent::Error { message: s("message") },
         "cloud" => LiveEvent::Cloud,
+        "friends" => LiveEvent::Friends(serde_json::from_value(v["news"].clone()).ok()?),
         "web_share" => LiveEvent::WebShare {
             device: s("device"),
             notebook: s("notebook"),

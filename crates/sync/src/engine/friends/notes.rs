@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 pub(super) struct Notes {
     /// "Sofort" (this device only).
     pub instant: bool,
+    /// Conversations muted here (this device only).
+    pub muted: BTreeSet<String>,
     /// Person → the last sign of life.
     pub seen: BTreeMap<String, Millis>,
     /// Friends' devices: where they were reached last.

@@ -20,6 +20,7 @@ use crate::state::{self, Banned, DeviceRecord, InviteRecord, JoinedRecord, Pendi
 use crate::{Error, Event, Result};
 
 /// Sharing a browser page with guests (engine/web.rs).
+mod line;
 mod web;
 // pkg2 T: the browser's lists between own devices.
 mod browser;
@@ -51,13 +52,19 @@ pub struct EngineOptions {
     /// such a guest is in while connected.
     #[doc(hidden)]
     pub like_048: bool,
+    /// Test hook: opening connections takes so much longer.
+    #[doc(hidden)]
+    pub slow_line: Duration,
+    /// Test hook: so many tries to open connections fail.
+    #[doc(hidden)]
+    pub fail_line: u32,
     /// pkg F3: friends (phones and tablets set `asleep`; the rest is for tests).
     pub friends: FriendsOptions,
 }
 
 impl EngineOptions {
     pub fn new(device_name: impl Into<String>) -> Self {
-        EngineOptions { device_name: device_name.into(), local_only: false, listener: None, guest_ignores_role: false, cloud_backends: None, stall_after: None, like_048: false, friends: FriendsOptions::default() }
+        EngineOptions { device_name: device_name.into(), local_only: false, listener: None, guest_ignores_role: false, cloud_backends: None, stall_after: None, like_048: false, slow_line: Duration::ZERO, fail_line: 0, friends: FriendsOptions::default() }
     }
 }
 
@@ -361,7 +368,7 @@ impl Session {
 struct Inner {
     root: PathBuf,
     lib: Library,
-    ep: Endpoint,
+    ep: Arc<line::Line>,
     key: SecretKey,
     /// This device's name (own devices see it).
     name: Mutex<String>,
@@ -559,7 +566,8 @@ impl Engine {
         let key = state::load_or_create_key(&root)?;
         let state = State::load(&root)?;
         let person = state.person();
-        let ep = rt.block_on(bind(key.clone(), opts.local_only))?;
+        let ep = Arc::new(line::Line::new(key.public()));
+        let (line, line_key) = (ep.clone(), key.clone());
         let (events_tx, events_rx) = std::sync::mpsc::channel();
         let emit: Box<dyn Fn(Event) + Send + Sync> = match opts.listener {
             Some(l) => Box::new(move |e| l(e)),
@@ -620,6 +628,14 @@ impl Engine {
             let s = inner.lib.change_stamp(&id);
             inner.stamps.lock().expect("stamps").insert(id, s);
         }
+        let weak = Arc::downgrade(&inner);
+        let failed = move |e: String| {
+            n0te_platform::diag::error("sync", format!("no connections: {e}"));
+            if let Some(i) = weak.upgrade() {
+                (i.emit)(Event::SyncError { message: format!("Verbindungen gehen gerade nicht: {e}") });
+            }
+        };
+        rt.spawn(line.open(line_key, opts.local_only, opts.slow_line, opts.fail_line, failed));
         rt.spawn(accept_loop(inner.clone()));
         rt.spawn(flush_loop(inner.clone()));
         rt.spawn(watch_loop(inner.clone()));
@@ -681,7 +697,13 @@ impl Engine {
     }
 
     /// This device's current address (endpoint id, relay, direct addresses).
+    /// (Right after the start: waits until connections are open.)
     pub fn addr(&self) -> EndpointAddr {
+        // (Not `block_on`: also called from inside other runtimes.)
+        let end = std::time::Instant::now() + Duration::from_secs(20);
+        while !self.inner.ep.is_open() && std::time::Instant::now() < end {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         self.inner.ep.addr()
     }
 
@@ -690,7 +712,10 @@ impl Engine {
         let inner = &self.inner;
         // Wait briefly for a relay so the code works beyond the LAN.
         let ep = inner.ep.clone();
-        let _ = self.rt().block_on(async move { tokio::time::timeout(Duration::from_secs(4), ep.online()).await });
+        let _ = self.rt().block_on(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(15), ep.ready()).await;
+            tokio::time::timeout(Duration::from_secs(4), ep.online()).await
+        });
         let mut secret = [0u8; 32];
         rand::Rng::fill(&mut rand::rng(), &mut secret);
         {
@@ -1194,7 +1219,10 @@ impl Engine {
         }
         let title = inner.lib.load_notebook(notebook)?.title();
         let ep = inner.ep.clone();
-        let _ = self.rt().block_on(async move { tokio::time::timeout(Duration::from_secs(4), ep.online()).await });
+        let _ = self.rt().block_on(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(15), ep.ready()).await;
+            tokio::time::timeout(Duration::from_secs(4), ep.online()).await
+        });
         let mut idb = [0u8; 12];
         rand::Rng::fill(&mut rand::rng(), &mut idb);
         let id = data_encoding::HEXLOWER.encode(&idb);
@@ -1543,7 +1571,7 @@ struct Established {
 
 /// Dials, says hello, waits for the welcome.
 async fn connect(inner: &Arc<Inner>, addr: EndpointAddr, auth: Auth) -> Result<Established> {
-    let conn = tokio::time::timeout(Duration::from_secs(20), inner.ep.connect(addr, ALPN))
+    let conn = tokio::time::timeout(Duration::from_secs(20), async { inner.ep.ready().await.connect(addr, ALPN).await })
         .await
         .map_err(|_| Error::Net("Gerät nicht erreichbar".into()))?
         .map_err(|e| Error::Net(e.to_string()))?;
@@ -1733,7 +1761,8 @@ async fn host_loop(inner: Arc<Inner>, invite: String, mut first: Option<Establis
 }
 
 async fn accept_loop(inner: Arc<Inner>) {
-    while let Some(incoming) = inner.ep.accept().await {
+    let ep = inner.ep.ready().await;
+    while let Some(incoming) = ep.accept().await {
         let inner = inner.clone();
         tokio::spawn(async move {
             let Ok(conn) = incoming.await else { return };

@@ -311,7 +311,7 @@ impl Inner {
                     person: r.friend.map(|p| p.to_string()).unwrap_or_default(),
                     group: r.friend.is_none(),
                     unread: r.unread as u32,
-                    quiet: r.friend.and_then(|p| f.rules(&p).map(|r| r.quiet)).unwrap_or(false),
+                    quiet: notes.muted.contains(&r.chat.to_string()) || r.friend.and_then(|p| f.rules(&p).map(|r| r.quiet)).unwrap_or(false),
                     last: None,
                     typing: typing.iter().filter(|((c, _), at)| *c == r.chat && now.saturating_sub(**at) < TYPING).map(|((_, p), _)| name(p)).collect(),
                 })
@@ -827,6 +827,19 @@ impl Engine {
     pub fn friends_group_rename(&self, chat: &str, name: &str) -> Result<()> {
         let c = id(chat)?;
         self.friends_run()?.change(|f, now| f.rename_group(&c, name.trim(), now))
+    }
+
+    /// Mutes a conversation on this device: no notification, its messages don't count in
+    /// `Overview::unread`. Nobody else hears of it.
+    pub fn friends_chat_quiet(&self, chat: &str, on: bool) -> Result<()> {
+        let c = id::<ChatId>(chat)?.to_string();
+        let run = self.friends_run()?;
+        if on && !run.read(|f| f.chats().iter().any(|r| r.chat.to_string() == c)) {
+            return Err(bad("Diese Unterhaltung gibt es nicht."));
+        }
+        run.note(|n| if on { n.muted.insert(c) } else { n.muted.remove(&c) });
+        self.inner.friends.tell(Cmd::Look);
+        Ok(())
     }
 
     /// Out of a group (the conversation stays to be read), or no to an invitation.

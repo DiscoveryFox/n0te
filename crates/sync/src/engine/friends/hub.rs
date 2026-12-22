@@ -1046,7 +1046,7 @@ impl Hub {
             (d.busy, d.tries) = (true, d.tries.saturating_add(1));
             let (ep, tx) = (inner.ep.clone(), self.tx.clone());
             run.rt.spawn(async move {
-                let how = match tokio::time::timeout(Duration::from_secs(25), ep.connect(addr, ALPN)).await {
+                let how = match tokio::time::timeout(Duration::from_secs(25), async { ep.ready().await.connect(addr, ALPN).await }).await {
                     Ok(Ok(c)) => Ok(c),
                     // An older n0te there, or friends are off: it is there but doesn't answer to this.
                     Ok(Err(x)) => Err(format!("{x:?}").to_lowercase().contains("alpn") || format!("{x:#}").contains("application protocol")),
@@ -1190,8 +1190,9 @@ impl Hub {
     fn told(&mut self, e: Told) {
         let Some(run) = self.run.clone() else { return };
         self.changed = true;
-        if let Some(n) = run.read(|f| api::news(f, &e)) {
-            if let News::Message { chat, .. } = &n {
+        if let Some(mut n) = run.read(|f| api::news(f, &e)) {
+            if let News::Message { chat, quiet, .. } = &mut n {
+                *quiet |= lock(&run.notes).muted.contains(chat);
                 self.emit(News::Chat { chat: chat.clone() });
             }
             self.emit(n);
