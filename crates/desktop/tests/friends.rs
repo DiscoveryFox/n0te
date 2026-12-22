@@ -632,3 +632,32 @@ fn everything_is_there_in_english() {
     shot(&mut h, "english-rules");
     i18n::set(Lang::De);
 }
+
+/// "Seiten …": the page picker hands them to the conversation instead of making a PDF.
+#[test]
+fn picked_pages_go_along() {
+    use n0te_desktop::share_map::{Msg as S, Preset};
+    let _t = turn();
+    let (mut h, id) = start("pages", WIDE);
+    people(&id);
+    reload(&mut h);
+    open_nb(&mut h, &id);
+    h.message(fm(F::Beside(true)));
+    h.message(fm(F::Show(View::Chat("c-lea".into()))));
+    h.message(fm(F::Chat(chat::Msg::Pages("c-lea".into()))));
+    settle(&mut h);
+    h.message(Message::ShareMap(S::Preset(Preset::None)));
+    let s = sheet(&h);
+    h.message(Message::ShareMap(S::Tap(s)));
+    shot(&mut h, "pages");
+    click(&mut h, "1 anhängen");
+    settle(&mut h);
+    assert!(h.app.share_map.is_none());
+    let Part::File { file } = &h.app.friends.drafts["c-lea"].parts[0] else { panic!("a file") };
+    assert_eq!((file.what.as_str(), file.pages), ("sheets", 1));
+    assert!(std::fs::metadata(&file.path).unwrap().len() > 0);
+    // Closed without picking: the next export is an export again.
+    h.message(fm(F::Chat(chat::Msg::Pages("c-lea".into()))));
+    h.message(Message::ShareMap(S::Close));
+    assert_eq!(h.app.friends.pages_for, None);
+}

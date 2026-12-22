@@ -557,6 +557,8 @@ fn order_panel<'a>(app: &'a App, pk: &'a Picker, narrow: bool) -> Element<'a, Me
             (Glyph::Send, tr("An die Seite geben").to_string())
         } else if n == 0 {
             (Glyph::Down, tr("Exportieren").to_string())
+        } else if app.friends.pages_for.is_some() {
+            (Glyph::Send, trf("{} anhängen", &[&n]))
         } else {
             (Glyph::Down, trf("{} exportieren", &[&n]))
         };
@@ -564,7 +566,7 @@ fn order_panel<'a>(app: &'a App, pk: &'a Picker, narrow: bool) -> Element<'a, Me
         container(button(content).padding(theme::pad()).on_press_maybe((n > 0).then_some(sm(Msg::Share))).style(ui::btn_style(Kind::Primary))).id(id("share"))
     };
     // Where it goes (only a PDF of one's own), and that the pages stay white in dark designs.
-    let note: Element<'a, Message> = if pk.upload {
+    let note: Element<'a, Message> = if pk.upload || app.friends.pages_for.is_some() {
         Space::new().into()
     } else {
         text(trf("Nach {} · Seiten bleiben weiß, auch in dunklen Designs", &[&crate::app::shown_path(&app.export_dir)])).size(11.5).color(p().muted).into()
