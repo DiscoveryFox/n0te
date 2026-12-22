@@ -788,7 +788,7 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
         tr("Suche").to_string()
     } else {
         match &s.pick {
-            Pick::Home => tr("Bibliothek").to_string(),
+            Pick::Home => crate::looks::library_title(app.entries.len()),
             Pick::All => tr("Alle Notizbücher").to_string(),
             Pick::Pinned => tr("Angeheftet").to_string(),
             Pick::Folder(f) => name(f).to_string(),
@@ -816,12 +816,17 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
         // A folder just made: its name to type over (or keep).
         (false, Pick::Folder(f), Some((made, typed))) if f == made => {
             let field = text_input(tr("Name des Ordners"), typed).id(naming_id()).on_input(|t| sm(Msg::Naming(t))).on_submit(sm(Msg::NamingDone)).size(24).padding([4, 10]).width(Length::Fixed(320.0)).style(theme::field);
-            heading = heading.push(widgets::on_escape(field, sm(Msg::NamingCancel))).push(Space::new().width(10)).push(ui::small_choice(tr("Fertig"), true).on_press(sm(Msg::NamingDone)));
+            heading = heading.push(widgets::on_escape(field, sm(Msg::NamingCancel))).push(Space::new().width(10)).push(ui::small_choice(&theme::word("done"), true).on_press(sm(Msg::NamingDone)));
         }
         _ => {
             // A long name is cut at the end (it squeezed "+ Ordner" into a tall empty pill).
             let room = if into.is_some() { NEW_FOLDER_ROOM } else { 0.0 };
-            let name = container(theme::heading(&fit(&title, 60), 30.0).wrapping(text::Wrapping::None)).clip(true);
+            let name: Element<'_, Message> = if !searching && s.pick == Pick::Home {
+                crate::looks::title(&fit(&title, 60), 30.0)
+            } else {
+                theme::heading(&fit(&title, 60), 30.0).wrapping(text::Wrapping::None).into()
+            };
+            let name = container(name).clip(true);
             heading = heading.push(widgets::leave_room_right(name, room));
         }
     }
@@ -858,7 +863,7 @@ pub fn toolbar(app: &App, count: usize, folders: usize) -> Element<'_, Message> 
             .push(view(Glyph::Grid, !list, "grid"))
             .push(view(Glyph::List, list, "list"))
             .push(Space::new().width(6))
-            .push(ui::btn(if picking { tr("Fertig") } else { tr("Auswählen") }, Kind::Quiet).on_press(sm(Msg::Select(!picking))));
+            .push(ui::btn(&if picking { theme::word("done") } else { theme::word("select") }, Kind::Quiet).on_press(sm(Msg::Select(!picking))));
     }
     // 0.52.0: video downloads still going (or done) after their notebook closed: the ring.
     if let Some(ring) = crate::ytdlp::ring(app) {
@@ -959,7 +964,7 @@ pub fn side_button_id() -> iced::widget::Id {
 /// The search field (SearchBox): a loupe, what is typed, ✕ to empty it (Esc does too; Ctrl+F
 /// gets there).
 fn search_field(query: &str) -> Element<'_, Message> {
-    let input = text_input(tr("Suchen"), query)
+    let input = text_input(&theme::word("search"), query)
         .id(search_id())
         .on_input(|q| sm(Msg::Query(q)))
         .padding(Padding { top: 9.0, bottom: 9.0, left: 37.0, right: 30.0 })
@@ -1001,12 +1006,12 @@ pub fn select_bar(app: &App) -> Option<Element<'_, Message>> {
         container(text(theme::cased(&trf("{} ausgewählt", &[&ids.len()]))).font(theme::meta_font()).size(13).color(theme::p().text)).padding(Padding { right: 8.0, ..Padding::ZERO }),
         above(Glyph::Folder, theme::word("move"), Sub::Move, "move"),
         above(Glyph::Tag, "Tags".into(), Sub::Tags, "tags"),
-        ui::bar_btn(Glyph::Pin, if all_pinned { tr("Lösen") } else { tr("Anheften") }, act(Action::Pin)),
-        ui::bar_btn(Glyph::Trash, if asked { tr("Wirklich?") } else { tr("Löschen") }, act(Action::Trash)),
+        ui::bar_btn(Glyph::Pin, &if all_pinned { theme::word("unpin") } else { theme::word("pin") }, act(Action::Pin)),
+        ui::bar_btn(Glyph::Trash, &if asked { tr("Wirklich?").to_string() } else { theme::word("delete") }, act(Action::Trash)),
         // The desktop's own: every notebook shown (or none).
         ui::bar_btn(Glyph::Check, if shown_all { tr("Keine") } else { tr("Alle") }, Some(sm(Msg::SelectAll))),
         divider,
-        ui::bar_btn(Glyph::Close, tr("Fertig"), Some(sm(Msg::Select(false)))),
+        ui::bar_btn(Glyph::Close, &theme::word("done"), Some(sm(Msg::Select(false)))),
     ]
     .spacing(6)
     .align_y(Alignment::Center);
@@ -1042,13 +1047,14 @@ pub fn folder_tile<'a>(app: &'a App, r: &FolderRow, width: f32) -> Element<'a, M
         }
         style
     });
-    container(drop_target(b, Some(Target::Folder(r.path.clone())), Drop::Tile(r.path.clone()), lit)).id(tile_id(&r.path)).into()
+    let tile = drop_target(b, Some(Target::Folder(r.path.clone())), Drop::Tile(r.path.clone()), lit);
+    container(crate::looks::frame(crate::looks::Role::Card, &r.path, tile)).id(tile_id(&r.path)).into()
 }
 
 /// "Neuer Ordner" on the start, after the folders (NewFolderTile): a click makes it at once,
 /// notebooks dropped on it go into the new folder.
 pub fn new_folder_tile<'a>(app: &'a App, width: f32, parent: &str) -> Element<'a, Message> {
-    let label = if parent.is_empty() { tr("Neuer Ordner") } else { tr("Neuer Unterordner") };
+    let label = if parent.is_empty() { theme::word("new_folder") } else { tr("Neuer Unterordner").to_string() };
     let drop = Drop::NewFolder(parent.to_string());
     let over = app.shelf.drag.as_ref().is_some_and(|d| d.over.as_ref() == Some(&drop));
     let content = row![ui::glyph(Glyph::NewFolder, if over { theme::p().text } else { theme::p().muted }, 22.0), text(label).size(14).color(theme::p().muted)].spacing(12).align_y(Alignment::Center);
@@ -1098,27 +1104,28 @@ fn library_menu<'a>(app: &'a App, m: &'a Menu, max_h: f32) -> (Element<'a, Messa
     let row = |a: Action, g: Glyph, label: &str| -> Element<'a, Message> { container(ui::item(g, label, None, act(a))).id(menu_id(a)).into() };
     // 1.0: a row that opens a smaller menu in the menu's place ("›").
     let more = |a: Action, g: Glyph, label: &str, note: Option<String>| -> Element<'a, Message> { container(ui::item_more(g, label, note.as_deref(), act(a))).id(menu_id(a)).into() };
-    let trash = |a: Action| cell(a, Glyph::Trash, if asked(a) { tr("Wirklich löschen?") } else { tr("Löschen") }, false, true);
+    let delete = theme::word("delete");
+    let trash = |a: Action| cell(a, Glyph::Trash, if asked(a) { tr("Wirklich löschen?") } else { &delete }, false, true);
     // About how tall: the card's padding, an icon row (two lines under an icon at most), a
     // line, the rows.
     let (icons, rows): (Vec<Element<'a, Message>>, Vec<Element<'a, Message>>) = match target {
-        Target::Folder(f) if f.is_empty() => (vec![], vec![row(Action::NewFolder, Glyph::NewFolder, tr("Neuer Ordner"))]),
+        Target::Folder(f) if f.is_empty() => (vec![], vec![row(Action::NewFolder, Glyph::NewFolder, &theme::word("new_folder"))]),
         Target::Folder(_) => (
             vec![
-                cell(Action::Rename, Glyph::Pen, tr("Umbenennen"), false, false),
-                cell(Action::NewFolder, Glyph::NewFolder, tr("Neuer Ordner"), false, false),
+                cell(Action::Rename, Glyph::Pen, &theme::word("rename"), false, false),
+                cell(Action::NewFolder, Glyph::NewFolder, &theme::word("new_folder"), false, false),
                 cell(Action::Dissolve, Glyph::Folder, if asked(Action::Dissolve) { tr("Wirklich auflösen?") } else { tr("Auflösen") }, false, false),
                 trash(Action::Trash),
             ],
             vec![row(Action::NewNotebook, Glyph::Plus, tr("Neues Notizbuch hier"))],
         ),
-        Target::Tag(_) => (vec![cell(Action::Rename, Glyph::Pen, tr("Umbenennen"), false, false), trash(Action::Remove)], vec![]),
+        Target::Tag(_) => (vec![cell(Action::Rename, Glyph::Pen, &theme::word("rename"), false, false), trash(Action::Remove)], vec![]),
         Target::Notebooks(ids) => {
             let pinned = !ids.is_empty() && ids.iter().all(|id| app.entries.iter().any(|e| e.id == *id && e.pinned));
-            let pin = cell(Action::Pin, Glyph::Pin, if pinned { tr("Lösen") } else { tr("Anheften") }, pinned, false);
+            let pin = cell(Action::Pin, Glyph::Pin, &if pinned { theme::word("unpin") } else { theme::word("pin") }, pinned, false);
             if ids.len() == 1 {
                 (
-                    vec![cell(Action::Rename, Glyph::Pen, tr("Umbenennen"), false, false), pin, cell(Action::Export, Glyph::Down, tr("Exportieren"), false, false), trash(Action::Trash)],
+                    vec![cell(Action::Rename, Glyph::Pen, &theme::word("rename"), false, false), pin, cell(Action::Export, Glyph::Down, tr("Exportieren"), false, false), trash(Action::Trash)],
                     {
                         let e = app.entries.iter().find(|e| e.id == ids[0]);
                         let cover = e.map(|e| cover_name(&e.cover));
@@ -1127,7 +1134,7 @@ fn library_menu<'a>(app: &'a App, m: &'a Menu, max_h: f32) -> (Element<'a, Messa
                     },
                 )
             } else {
-                (vec![cell(Action::Move, Glyph::Folder, tr("Verschieben"), false, false), cell(Action::Tags, Glyph::Tag, "Tags", false, false), pin, trash(Action::Trash)], vec![])
+                (vec![cell(Action::Move, Glyph::Folder, &theme::word("move"), false, false), cell(Action::Tags, Glyph::Tag, "Tags", false, false), pin, trash(Action::Trash)], vec![])
             }
         }
     };
@@ -1573,7 +1580,7 @@ fn foot<'a>(label: &str, ready: bool) -> Element<'a, Message> {
 
 fn name_dialog<'a>(app: &'a App, what: &'a Naming, value: &'a str) -> Element<'a, Message> {
     match what {
-        Naming::Notebook(_) => small_dialog(tr("Umbenennen"), 440.0, vec![field(tr("Ohne Titel"), value, Msg::Confirm).into(), foot(tr("Speichern"), !value.trim().is_empty())]),
+        Naming::Notebook(_) => small_dialog(&theme::word("rename"), 440.0, vec![field(tr("Ohne Titel"), value, Msg::Confirm).into(), foot(tr("Speichern"), !value.trim().is_empty())]),
         Naming::NewFolder(p) => {
             let title = if p.is_empty() { tr("Neuer Ordner").to_string() } else { trf("Neuer Ordner in „{}“", &[&name(p)]) };
             let _ = app;
@@ -1594,13 +1601,13 @@ fn name_dialog<'a>(app: &'a App, what: &'a Naming, value: &'a str) -> Element<'a
 fn folder_dialog<'a>(_app: &'a App, path: &'a str, value: &'a str) -> Element<'a, Message> {
     let typed = folder_name(value);
     let ready = !typed.is_empty() && typed != name(path);
-    small_dialog(tr("Ordner umbenennen"), 440.0, vec![field("Name", value, Msg::Confirm).into(), container(foot(tr("Umbenennen"), ready)).id(menu_id(Action::Rename)).into()])
+    small_dialog(tr("Ordner umbenennen"), 440.0, vec![field("Name", value, Msg::Confirm).into(), container(foot(&theme::word("rename"), ready)).id(menu_id(Action::Rename)).into()])
 }
 
 /// Renaming a tag (from its menu) on every notebook that has it.
 fn tag_dialog<'a>(_app: &'a App, tag: &'a str, value: &'a str) -> Element<'a, Message> {
     let ready = !value.trim().is_empty() && value.trim() != tag;
-    small_dialog(tr("Tag umbenennen"), 440.0, vec![field("Name", value, Msg::Confirm).into(), container(foot(tr("Umbenennen"), ready)).id(menu_id(Action::Rename)).into()])
+    small_dialog(tr("Tag umbenennen"), 440.0, vec![field("Name", value, Msg::Confirm).into(), container(foot(&theme::word("rename"), ready)).id(menu_id(Action::Rename)).into()])
 }
 
 /// A small round mark in a colour (tags).

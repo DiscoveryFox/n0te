@@ -28,11 +28,24 @@ enum class Glyph { BUCKET, LOUPE, ARROW_LEFT, ARROW_RIGHT, RETURN, CLOSE, BACK, 
 fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
     Canvas(Modifier.size(size)) {
         val k = this.size.minDimension / 24f
-        val st = Stroke(width = 1.7f * k, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        // The design's icons (core look::Icons, the same as glyphs.rs svg_styled): stroke, and
+        // pixel (square ends on a grid) or hand-drawn points.
+        val look = Ui.look
+        val units = IconArt.units(look.iconStroke)
+        val pixel = look.iconStyle == "pixel"
+        val st = if (pixel) Stroke(width = units * k, cap = StrokeCap.Square, join = StrokeJoin.Miter) else Stroke(width = units * k, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        var point = 0
+        val seed = Chrome.seed(g.name)
         fun p(vararg xy: Float): Path = Path().apply {
-            moveTo(xy[0] * k, xy[1] * k)
-            var i = 2
-            while (i + 1 < xy.size) { lineTo(xy[i] * k, xy[i + 1] * k); i += 2 }
+            var i = 0
+            while (i + 1 < xy.size) {
+                var x = xy[i]; var y = xy[i + 1]
+                if (pixel) { x = IconArt.snap(x); y = IconArt.snap(y) }
+                else if (look.iconStyle == "hand") { x += IconArt.HAND * IconArt.wobble(seed, 2 * point); y += IconArt.HAND * IconArt.wobble(seed, 2 * point + 1) }
+                point++
+                if (i == 0) moveTo(x * k, y * k) else lineTo(x * k, y * k)
+                i += 2
+            }
         }
         fun line(vararg xy: Float) = drawPath(p(*xy), tint, style = st)
         when (g) {
@@ -41,7 +54,7 @@ fun GlyphIcon(g: Glyph, tint: Color, size: Dp = 22.dp) {
             Glyph.MARKER -> { line(7f, 17f, 7f, 11f, 13f, 5f, 19f, 11f, 13f, 17f, 7f, 17f); line(5f, 20f, 19f, 20f) }
             Glyph.ERASER -> { line(9f, 19f, 4f, 14f, 13f, 5f, 20f, 12f, 13f, 19f, 9f, 19f); line(8.5f, 9.5f, 15.5f, 16.5f); line(13f, 19f, 20f, 19f) }
             Glyph.LASSO -> {
-                drawOval(tint, topLeft = Offset(4f * k, 4f * k), size = Size(16f * k, 11f * k), style = Stroke(width = 1.7f * k, cap = StrokeCap.Round, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(3f * k, 2.6f * k))))
+                drawOval(tint, topLeft = Offset(4f * k, 4f * k), size = Size(16f * k, 11f * k), style = Stroke(width = units * k, cap = StrokeCap.Round, pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(3f * k, 2.6f * k))))
                 line(9f, 15f, 8f, 20f)
             }
             Glyph.UNDO -> { line(9f, 6f, 5f, 10f, 9f, 14f); arcBack(k, tint, st, flip = false) }
@@ -287,4 +300,21 @@ private fun DrawScope.svgPath(d: String, k: Float, tint: Color, st: Stroke) {
     val path = androidx.compose.ui.graphics.vector.PathParser().parsePathString(d).toPath()
     path.transform(androidx.compose.ui.graphics.Matrix().apply { scale(k, k) })
     drawPath(path, tint, style = st)
+}
+
+/** The arithmetic of styled icons, as core chrome.rs does it (JVM-tested against it). */
+object IconArt {
+    const val HAND = 0.45f
+    private const val GRID = 1.5f
+    fun units(stroke: Float): Float = stroke.coerceIn(1f, 3.5f) * 0.85f
+    fun snap(v: Float): Float = Math.round(v / GRID) * GRID
+    /** core chrome::hash. */
+    fun hash(seed: UInt, i: UInt): UInt {
+        var x = seed xor (i * 0x9E3779B9u)
+        x = x xor (x shr 16); x *= 0x7FEB352Du
+        x = x xor (x shr 15); x *= 0x846CA68Bu
+        return x xor (x shr 16)
+    }
+    /** -1 … 1, always the same for [seed] and [i]. */
+    fun wobble(seed: UInt, i: Int): Float = (hash(seed, i.toUInt()) shr 8).toFloat() / ((1 shl 24) - 1).toFloat() * 2f - 1f
 }

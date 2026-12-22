@@ -506,11 +506,11 @@ fn pick_bar(o: &Open, ids: Ids) -> Element<'_, Message> {
     let turning = n > 0 && o.outline.pick_turn;
     if n > 0 {
         let sure = o.outline.asked.as_deref() == Some(ASKED_PICKED);
-        r = r.push(foot_btn(Glyph::Reload, tr("Drehen"), Msg::PickTurn(!turning), false, ids.named("pick-turn")));
-        r = r.push(foot_btn(Glyph::Swap, tr("Verschieben"), Msg::MovePicked, false, ids.named("pick-move")));
-        r = r.push(foot_btn(Glyph::Trash, if sure { tr("Wirklich löschen?") } else { tr("Löschen") }, Msg::DeletePicked, true, ids.named("pick-delete")));
+        r = r.push(foot_btn(Glyph::Reload, &theme::word("rotate"), Msg::PickTurn(!turning), false, ids.named("pick-turn")));
+        r = r.push(foot_btn(Glyph::Swap, &theme::word("move"), Msg::MovePicked, false, ids.named("pick-move")));
+        r = r.push(foot_btn(Glyph::Trash, &if sure { tr("Wirklich löschen?").to_string() } else { theme::word("delete") }, Msg::DeletePicked, true, ids.named("pick-delete")));
     }
-    r = r.push(foot_btn(Glyph::Close, tr("Fertig"), Msg::Picking(false), false, ids.named("pick-done")));
+    r = r.push(foot_btn(Glyph::Close, &theme::word("done"), Msg::Picking(false), false, ids.named("pick-done")));
     let mut col = column![
         container(container(Space::new()).height(1).width(Length::Fill).style(theme::hairline)).padding([0, 12]),
         container(text(said).size(11.5).color(theme::p().muted)).padding(Padding { top: 8.0, right: 10.0, bottom: 0.0, left: 16.0 }),
@@ -545,6 +545,9 @@ fn footer(o: &Open, ids: Ids) -> Element<'_, Message> {
         let open = groups.iter().any(|c| !c);
         r = r.push(foot(if open { Glyph::UpArrow } else { Glyph::DownArrow }, if open { tr("Zuklappen") } else { tr("Aufklappen") }, Msg::FoldAll(open), "fold-all"));
     }
+    // A design with wider lettering: the last button goes onto a line of its own, not cut off.
+    use n0te_core::look::Font as Face;
+    let r: Element<'_, _> = if matches!(theme::look().fonts.label, Face::Grotesk | Face::Mono | Face::Serif) { r.into() } else { r.wrap().vertical_spacing(6).into() };
     column![container(container(Space::new()).height(1).width(Length::Fill).style(theme::hairline)).padding([0, 12]), container(r).padding(Padding { top: 8.0, right: 10.0, bottom: 0.0, left: 12.0 })].into()
 }
 
@@ -963,7 +966,7 @@ pub fn layers<'a>(app: &'a App, base: Element<'a, Message>) -> Element<'a, Messa
             let foot = row![
                 Space::new().width(Length::Fill),
                 button(theme::btn(tr("Abbrechen"))).padding(theme::pad()).on_press(om(Msg::CloseRename)).style(theme::ghost),
-                button(theme::btn(tr("Umbenennen"))).padding(theme::pad()).on_press(om(Msg::RenameDone)).style(theme::accent_button),
+                button(theme::btn(&theme::word("rename"))).padding(theme::pad()).on_press(om(Msg::RenameDone)).style(theme::accent_button),
             ]
             .spacing(8);
             let sub = if group { String::new() } else { tr("Leer: die erste Überschrift benennt sie").into() };
@@ -1027,7 +1030,7 @@ fn move_dialog<'a>(o: &'a Open, node: &str) -> Element<'a, Message> {
         container(scrollable(places).style(theme::scroll_dark).height(Length::Shrink)).max_height(360),
     ]
     .spacing(12);
-    let foot = row![Space::new().width(Length::Fill), button(theme::btn(tr("Fertig"))).padding(theme::pad()).on_press(om(Msg::CloseMove)).style(theme::accent_button)];
+    let foot = row![Space::new().width(Length::Fill), button(theme::btn(&theme::word("done"))).padding(theme::pad()).on_press(om(Msg::CloseMove)).style(theme::accent_button)];
     let title = if node.is_empty() { tr("Seiten verschieben") } else if group { tr("Gruppe verschieben") } else { tr("Seite verschieben") };
     shelf::dialog_layer(shelf::frame(title, tr("Tippe auf eine Gruppe: dorthin, ans Ende. In der Liste kannst du auch ziehen.").to_string(), body.into(), foot.into(), 440.0), om(Msg::CloseMove))
 }

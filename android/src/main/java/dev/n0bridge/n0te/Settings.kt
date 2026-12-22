@@ -74,6 +74,14 @@ object Settings {
     fun set(key: String, v: Float) { p?.edit()?.putFloat(key, v)?.apply() }
     fun set(key: String, v: String) { p?.edit()?.putString(key, v)?.apply() }
 
+    // 1.0 designs (pkg W): "Töne", a design per folder ("folder\tid" lines), day and night.
+    val soundsOn get() = b("sounds_on", false)
+    val folderDesigns get() = b("folder_designs", false)
+    val folderRules get() = str("folder_rules", "")
+    val dayNight get() = b("day_night", false)
+    val nightDesign get() = str("night_design", "night")
+    val nightWhen get() = str("night_when", "sun")
+
     // Pages
     val sidePages get() = b("side_pages", true)
     val handles get() = b("handles", true)

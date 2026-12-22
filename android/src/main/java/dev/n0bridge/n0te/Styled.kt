@@ -27,6 +27,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -85,7 +86,7 @@ object Voice {
     fun cased(text: String) = Type.cased(text, l.labelCase)
     val labelFont get() = Type.of(l.fontLabel)
     val labelWeight get() = if (mono) FontWeight.Bold else FontWeight.Medium
-    val labelSize get() = (if (mono) 12f else if (l.fontLabel == "serif") 14.5f else 14f * minOf(Type.optical(l.fontLabel), 1.15f)).times(l.fontScale).sp
+    val labelSize get() = (if (mono) 12f else if (l.fontLabel == "serif") 14.5f else 14f * minOf(Type.optical(l.fontLabel), 1.15f)).div(Type.optical(l.fontBody)).sp
     val labelSpacing get() = if (mono) 1.sp else 0.sp
     /** Small facts (counts, ages). */
     val metaFont get() = Type.of(l.fontLabel)
@@ -98,11 +99,26 @@ object Voice {
     val line get() = when (s.fill) { Fill.RULE -> Ui.Chalk.copy(alpha = 0.32f); Fill.OUTLINE -> Ui.Border; Fill.TONAL -> Color.Transparent }
 }
 
-/** Body text in Space Grotesk for everything below. */
+/**
+ * Body text in the design's face and size for everything below (core look: fonts.body and scale;
+ * the system's own text size applies on top).
+ */
 @Composable
 fun N0teType(content: @Composable () -> Unit) {
-    CompositionLocalProvider(LocalTextStyle provides TextStyle(fontFamily = Type.Sans, color = Ui.Chalk), content = content)
+    val l = Ui.look
+    val d = androidx.compose.ui.platform.LocalDensity.current
+    // Nested N0teType (a menu in a screen) must not scale twice.
+    val scaled = LocalScaled.current
+    val k = if (scaled) 1f else l.fontScale * Type.optical(l.fontBody)
+    CompositionLocalProvider(
+        LocalScaled provides true,
+        androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(d.density, d.fontScale * k),
+        LocalTextStyle provides TextStyle(fontFamily = Type.of(l.fontBody), color = Ui.Chalk),
+        content = content,
+    )
 }
+
+private val LocalScaled = androidx.compose.runtime.compositionLocalOf { false }
 
 /** PRIMARY: the one main action; DANGER: deletes something (quiet, in the signal colour). */
 enum class BtnKind { PRIMARY, SECONDARY, QUIET, SELECTED, DANGER }
@@ -111,7 +127,6 @@ enum class BtnKind { PRIMARY, SECONDARY, QUIET, SELECTED, DANGER }
 @Composable
 fun Btn(text: String, kind: BtnKind = BtnKind.SECONDARY, modifier: Modifier = Modifier, enabled: Boolean = true, keepCase: Boolean = false, onClick: () -> Unit) {
     val st = Ui.theme.style
-    val shape = RoundedCornerShape(st.button.dp)
     val (bg, fg, line) = when (kind) {
         BtnKind.PRIMARY -> Triple(Ui.Red, Ui.OnAccent, Ui.Red)
         BtnKind.SELECTED -> Triple(Ui.Chalk, Ui.Black, Ui.Chalk)
@@ -125,10 +140,8 @@ fun Btn(text: String, kind: BtnKind = BtnKind.SECONDARY, modifier: Modifier = Mo
     }
     Box(
         modifier
-            .then(if (st.lift && kind == BtnKind.PRIMARY) Modifier.shadow(3.dp, shape) else Modifier)
-            .clip(shape)
-            .background(bg)
-            .then(if (line.alpha > 0f) Modifier.border(1.dp, line, shape) else Modifier)
+            .lookBox(bg, line, st.button, Chrome.seed(text), if (st.lift && kind == BtnKind.PRIMARY) 3.dp else 0.dp,
+                width = if (kind == BtnKind.SECONDARY) maxOf(1f, Ui.look.border) else 1f)
             .clickable(enabled = enabled) { Diag.log("ui", "Knopf „$text“"); onClick() }
             .padding(horizontal = if (Voice.mono) 16.dp else 18.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
@@ -152,7 +165,7 @@ fun SmallChoice(text: String, on: Boolean, enabled: Boolean = true, keepCase: Bo
     val st = Ui.theme.style
     Text(if (keepCase) text else Voice.cased(text), color = if (on) Ui.Black else Ui.Chalk, fontSize = 12.sp, fontFamily = Voice.labelFont, letterSpacing = Voice.labelSpacing,
         fontWeight = if (on) FontWeight.Bold else FontWeight.Normal, maxLines = 1,
-        modifier = Modifier.clip(RoundedCornerShape(minOf(st.button, 10f).dp))
+        modifier = Modifier.clip(Chrome.shape(minOf(st.button, 10f), Chrome.seed(text)))
             .background(if (on) Ui.Chalk else if (st.fill == Fill.TONAL) Voice.tonal else Ui.Elevated)
             .clickable(enabled = enabled, onClick = onClick).padding(horizontal = 10.dp, vertical = 7.dp))
 }
@@ -171,76 +184,95 @@ fun ChangeItem(text: String) {
 fun Caption(text: String, modifier: Modifier = Modifier) {
     val l = Ui.look
     when {
-        Voice.mono -> Text(text.uppercase(), modifier, color = Ui.Muted, fontSize = (11f * l.fontScale).sp, fontFamily = Type.Mono, letterSpacing = 1.5.sp)
-        l.fontLabel == "serif" -> Text(Type.cased(text, l.labelCase), modifier, color = Ui.Muted, fontSize = (14f * l.fontScale).sp, fontFamily = Type.Serif, fontStyle = FontStyle.Italic)
-        else -> Text(Type.cased(text, l.labelCase), modifier, color = Ui.Muted, fontSize = (13f * minOf(Type.optical(l.fontLabel), 1.15f) * l.fontScale).sp, fontFamily = Type.of(l.fontLabel), fontWeight = FontWeight.Medium)
+        Voice.mono -> Text(text.uppercase(), modifier, color = Ui.Muted, fontSize = (11f / Type.optical(l.fontBody)).sp, fontFamily = Type.Mono, letterSpacing = 1.5.sp)
+        l.fontLabel == "serif" -> Text(Type.cased(text, l.labelCase), modifier, color = Ui.Muted, fontSize = (14f / Type.optical(l.fontBody)).sp, fontFamily = Type.Serif, fontStyle = FontStyle.Italic)
+        else -> Text(Type.cased(text, l.labelCase), modifier, color = Ui.Muted, fontSize = (13f * minOf(Type.optical(l.fontLabel), 1.15f) / Type.optical(l.fontBody)).sp, fontFamily = Type.of(l.fontLabel), fontWeight = FontWeight.Medium)
     }
 }
 
 /** A heading in the design's display face. */
 @Composable
-fun Heading(text: String, size: TextUnit = 28.sp, modifier: Modifier = Modifier, oneLine: Boolean = false) {
+fun Heading(text: String, size: TextUnit = 28.sp, modifier: Modifier = Modifier, oneLine: Boolean = false, deco: Boolean = false) {
     // One line: a long one ends in "…" (it never squeezes what stands beside it).
     val lines = if (oneLine) 1 else Int.MAX_VALUE
     val cut = if (oneLine) androidx.compose.ui.text.style.TextOverflow.Ellipsis else androidx.compose.ui.text.style.TextOverflow.Clip
     val l = Ui.look
     val t = Type.cased(text, l.headingCase)
-    val k = l.fontScale
-    when (l.fontHeading) {
-        "dot" -> Text(t, modifier, color = Ui.Chalk, fontSize = size * 1.3f * k, fontFamily = Type.Dot, maxLines = lines, overflow = cut)
-        "mono" -> Text(t, modifier, color = Ui.Chalk, fontSize = size * 0.8f * k, fontFamily = Type.Mono, fontWeight = FontWeight.Bold, letterSpacing = 2.sp, maxLines = lines, overflow = cut)
-        "grotesk" -> Text(t, modifier, color = Ui.Chalk, fontSize = size * k, fontFamily = Type.Sans, fontWeight = FontWeight.Bold, maxLines = lines, overflow = cut)
-        "serif" -> Text(t, modifier, color = Ui.Chalk, fontSize = size * 1.05f * k, fontFamily = Type.Serif, fontWeight = FontWeight.Medium, maxLines = lines, overflow = cut)
-        else -> Text(t, modifier, color = Ui.Chalk, fontSize = size * Type.optical(l.fontHeading) * k, fontFamily = Type.of(l.fontHeading), fontWeight = FontWeight.Bold, maxLines = lines, overflow = cut)
+    val k = 1f / Type.optical(l.fontBody)
+    val (sz, family, weight) = when (l.fontHeading) {
+        "dot" -> Triple(size * 1.3f * k, Type.Dot, null)
+        "mono" -> Triple(size * 0.8f * k, Type.Mono, FontWeight.Bold)
+        "grotesk" -> Triple(size * k, Type.Sans, FontWeight.Bold)
+        "serif" -> Triple(size * 1.05f * k, Type.Serif, FontWeight.Medium)
+        else -> Triple(size * Type.optical(l.fontHeading) * k, Type.of(l.fontHeading), FontWeight.Bold)
     }
+    // A title's own flourish (the library's, as drawn): a second print under a hard-shadowed
+    // design, a pen's wavy line under hand-drawn ones, a newspaper's rules above and below.
+    val shadow = if (deco && l.shadow == "hard") androidx.compose.ui.graphics.Shadow(Ui.Red, androidx.compose.ui.geometry.Offset(8f, 8f), 0f) else null
+    val draw = when {
+        !deco -> modifier
+        l.line == "hand" -> modifier.drawBehind {
+            val step = 6.dp.toPx()
+            val y = this.size.height + 1.dp.toPx()
+            val path = androidx.compose.ui.graphics.Path().apply {
+                moveTo(0f, y)
+                var x = 0f
+                var up = true
+                while (x < this@drawBehind.size.width) { quadraticTo(x + step / 2, y + (if (up) -3.dp.toPx() else 3.dp.toPx()), x + step, y); x += step; up = !up }
+            }
+            drawPath(path, Ui.Red, style = androidx.compose.ui.graphics.drawscope.Stroke(1.6.dp.toPx()))
+        }
+        l.line == "double" -> modifier.drawBehind {
+            val w = this.size.width
+            val h = this.size.height
+            for (y in listOf(-5.dp.toPx(), -2.dp.toPx(), h + 3.dp.toPx())) drawLine(Ui.Chalk, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Offset(w, y), 1.dp.toPx())
+        }
+        else -> modifier
+    }
+    Text(t, draw, color = Ui.Chalk, fontSize = sz, fontFamily = family, fontWeight = weight, letterSpacing = if (l.fontHeading == "mono") 2.sp else androidx.compose.ui.unit.TextUnit.Unspecified,
+        maxLines = lines, overflow = cut, style = LocalTextStyle.current.copy(shadow = shadow))
 }
 
 /** A dialog or floating card. */
-fun Modifier.panel(): Modifier {
+fun Modifier.panel(seed: UInt = 17u): Modifier {
     val st = Ui.theme.style
-    val shape = RoundedCornerShape(st.panel.dp)
     val bg = if (st.fill == Fill.TONAL && Ui.theme.dark) Ui.Elevated else Ui.Surface
-    return this
-        .then(if (st.lift) Modifier.shadow(18.dp, shape) else Modifier)
-        .clip(shape)
-        .background(bg)
-        .then(if (Voice.line.alpha > 0f) Modifier.border(1.dp, if (st.fill == Fill.RULE) Ui.Chalk.copy(alpha = 0.4f) else Ui.Border, shape) else Modifier)
+    val line = if (Voice.line.alpha > 0f) (if (st.fill == Fill.RULE) Ui.Chalk.copy(alpha = 0.4f) else Ui.Border) else Color.Transparent
+    return lookBox(bg, line, st.panel, seed, if (st.lift) 18.dp else 0.dp)
 }
 
 /** A floating bar in the editor (toolbar, outline, chips): its radius capped by the design's. */
 fun Modifier.bar(radius: Float): Modifier {
     val st = Ui.theme.style
-    val shape = RoundedCornerShape(minOf(st.panel, radius).dp)
+    val shape = Chrome.shape(minOf(st.panel, radius), 23u)
     return this.clip(shape).background(Ui.Bar)
         .then(if (Voice.line.alpha > 0f) Modifier.border(1.dp, if (st.fill == Fill.RULE) Ui.Chalk.copy(alpha = 0.4f) else Ui.Border, shape) else Modifier)
 }
 
 /** A group inside a screen (a settings section). */
-fun Modifier.group(): Modifier {
+fun Modifier.group(seed: UInt = 31u): Modifier {
     val st = Ui.theme.style
-    val shape = RoundedCornerShape(minOf(st.card, 18f).dp)
+    val r = minOf(st.card, 18f)
     return when (st.fill) {
-        Fill.TONAL -> this.then(if (st.lift) Modifier.shadow(2.dp, shape) else Modifier).clip(shape).background(Ui.Surface)
-        Fill.OUTLINE -> this.clip(shape).background(Ui.Surface).border(1.dp, Ui.Border, shape)
-        Fill.RULE -> this.border(1.dp, Ui.Chalk.copy(alpha = 0.22f), shape)
+        Fill.TONAL -> lookBox(Ui.Surface, Color.Transparent, r, seed, if (st.lift) 2.dp else 0.dp)
+        Fill.OUTLINE -> lookBox(Ui.Surface, Ui.Border, r, seed)
+        Fill.RULE -> lookBox(Color.Transparent, Ui.Chalk.copy(alpha = 0.22f), r, seed)
     }
 }
 
 /** A notebook card. */
-fun Modifier.cardBox(): Modifier {
+fun Modifier.cardBox(seed: UInt = 41u): Modifier {
     val st = Ui.theme.style
-    val shape = RoundedCornerShape(st.card.dp)
     return when (st.fill) {
-        Fill.TONAL -> this.then(if (st.lift) Modifier.shadow(4.dp, shape) else Modifier).clip(shape).background(Ui.Surface)
-        Fill.OUTLINE -> this.clip(shape).background(Ui.Surface).border(1.dp, Ui.Border, shape)
-        Fill.RULE -> this.clip(shape).border(1.dp, Ui.Chalk.copy(alpha = 0.22f), shape)
+        Fill.TONAL -> lookBox(Ui.Surface, Color.Transparent, st.card, seed, if (st.lift) 4.dp else 0.dp)
+        Fill.OUTLINE -> lookBox(Ui.Surface, Ui.Border, st.card, seed)
+        Fill.RULE -> lookBox(Color.Transparent, Ui.Chalk.copy(alpha = 0.22f), st.card, seed)
     }
 }
 
 /** A selectable tile (export scope, design): the chosen one carries the accent. */
-fun Modifier.option(on: Boolean): Modifier {
+fun Modifier.option(on: Boolean, seed: UInt = 53u): Modifier {
     val st = Ui.theme.style
-    val shape = RoundedCornerShape(minOf(st.card, 16f).dp)
     val bg = if (st.fill == Fill.TONAL) Voice.tonal else Ui.Surface
     val line = when {
         on -> Ui.Red
@@ -248,7 +280,7 @@ fun Modifier.option(on: Boolean): Modifier {
         st.fill == Fill.RULE -> Ui.Chalk.copy(alpha = 0.3f)
         else -> Ui.Border
     }
-    return this.clip(shape).background(bg).then(if (line.alpha > 0f) Modifier.border(if (on) 2.dp else 1.dp, line, shape) else Modifier)
+    return lookBox(bg, line, minOf(st.card, 16f), seed, width = if (on) 2f else maxOf(1f, Ui.look.border))
 }
 
 /** An on/off switch: a pill (square in OLED); Nothing-style light track with the red knob in the mono designs. */
@@ -256,7 +288,7 @@ fun Modifier.option(on: Boolean): Modifier {
 fun Switch(value: Boolean) {
     val st = Ui.theme.style
     val square = st.fill == Fill.RULE
-    val track = RoundedCornerShape(if (square) 0.dp else 14.dp)
+    val track = Chrome.shape(if (square) 0f else 14f, 83u)
     val (trackColor, knob) = when {
         Voice.mono && value -> Ui.Chalk to Ui.Red
         Voice.mono -> Ui.Black to Ui.Muted
@@ -318,14 +350,13 @@ fun Field(value: String, hint: String, mono: Boolean = false, digits: Boolean = 
         return
     }
     val st = Ui.theme.style
-    val shape = RoundedCornerShape(minOf(st.button, 12f).dp)
     val bg = if (st.fill == Fill.TONAL) Voice.tonal else Ui.Black
+    val line = if (st.fill == Fill.TONAL) Color.Transparent else if (st.fill == Fill.RULE) Ui.Chalk.copy(alpha = 0.35f) else Ui.Border
     Box(
-        modifier.fillMaxWidth().clip(shape).background(bg)
-            .then(if (st.fill == Fill.TONAL) Modifier else Modifier.border(1.dp, if (st.fill == Fill.RULE) Ui.Chalk.copy(alpha = 0.35f) else Ui.Border, shape))
+        modifier.fillMaxWidth().lookBox(bg, line, minOf(st.button, 12f), 61u)
             .padding(horizontal = 14.dp, vertical = 12.dp)
     ) {
-        val font = if (mono) Type.Mono else Type.Sans
+        val font = if (mono) Type.Mono else Type.of(Ui.look.fontBody)
         if (value.isEmpty()) Text(hint, color = Ui.Muted, fontSize = 15.sp, fontFamily = font)
         BasicTextField(value, onChange, singleLine = true, textStyle = TextStyle(color = Ui.Chalk, fontSize = 15.sp, fontFamily = font),
             cursorBrush = SolidColor(Ui.Red), modifier = Modifier.fillMaxWidth(),

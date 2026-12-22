@@ -31,6 +31,7 @@ pub mod ios;
 pub mod laser_ui;
 pub mod latex;
 pub mod library;
+pub mod looks;
 pub mod libsearch;
 pub mod live;
 pub mod markdown;
@@ -79,6 +80,7 @@ pub mod webcam;
 pub mod webpages;
 pub mod webcards;
 pub mod widgets;
+pub mod workshop;
 // pkg2 D: downloading videos (yt-dlp)
 pub mod ytdlp;
 
@@ -225,7 +227,7 @@ pub fn run_as(mode: Mode, import: Option<std::path::PathBuf>) -> iced::Result {
         .window(iced::window::Settings { icon: window_icon(mode), exit_on_close_request: false, min_size: Some(iced::Size::new(MIN_WINDOW.0, MIN_WINDOW.1)), ..Default::default() })
         .window_size((1440.0, 900.0))
         .antialiasing(true)
-        .default_font(theme::SANS);
+        .default_font(theme::BODY_FACE);
     for font in theme::FONT_DATA {
         app = app.font(font);
     }
