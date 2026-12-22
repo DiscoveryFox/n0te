@@ -1013,7 +1013,7 @@ class LibraryActivity : ComponentActivity() {
         }
         val h = 170.dp
         val w = (h / p.aspect).coerceIn(110.dp, 260.dp)
-        Column(Modifier.width(w).clip(RoundedCornerShape(12.dp)).clickable { open(p.notebook, p.sheet) }) {
+        Column(Modifier.width(w).clip(RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)).clickable { open(p.notebook, p.sheet) }) {
             Box(Modifier.size(w, h).clip(RoundedCornerShape(10.dp)).background(Color.White).border(1.dp, Ui.Border, RoundedCornerShape(10.dp))) {
                 img?.let { androidx.compose.foundation.Image(it, null, Modifier.fillMaxSize(), contentScale = androidx.compose.ui.layout.ContentScale.Crop, alignment = Alignment.TopCenter) }
             }

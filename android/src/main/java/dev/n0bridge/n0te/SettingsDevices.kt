@@ -64,9 +64,9 @@ fun DevicesBlock(activity: SettingsActivity, tick: Int, changed: () -> Unit) {
         LaunchedEffect(engine, devices.size) { while (true) { Together.refreshPage(); kotlinx.coroutines.delay(3000) } }
         if (activity.slim) AddDevice(activity)
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            // (So wide that "12 Änderungen warten" fits.)
-            val per = if (maxWidth < 480.dp) 2 else if (maxWidth < 660.dp) 3 else 4
             val tiles = listOf<Triple<String?, String, Boolean>>(Triple(null, Settings.displayName, true)) + devices.map { Triple(it.id, it.name, it.online) }
+            // (So wide that "12 Änderungen warten" fits; four stand two by two, none alone below three.)
+            val per = if (maxWidth < 480.dp) 2 else if (maxWidth >= 660.dp) 4 else if (tiles.size == 4) 2 else 3
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 tiles.chunked(per).forEach { line ->
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
