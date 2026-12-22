@@ -112,10 +112,23 @@ jobs:
         if: matrix.arch == 'x64'
         shell: pwsh
         run: |
-          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps'
-          New-Item -Path $key -Force | Out-Null
-          New-ItemProperty -Path $key -Name DumpFolder -Value "$env:GITHUB_WORKSPACE\dumps" -PropertyType ExpandString -Force | Out-Null
-          New-ItemProperty -Path $key -Name DumpType -Value 1 -PropertyType DWord -Force | Out-Null
+          $wer = 'HKLM:\SOFTWARE\Microsoft\Windows\Windows Error Reporting'
+          "WER before: $(Get-ItemProperty $wer | Select-Object Disabled, DontShowUI | Out-String)"
+          Set-ItemProperty $wer -Name Disabled -Value 0 -Type DWord
+          Set-ItemProperty $wer -Name DontShowUI -Value 1 -Type DWord
+          New-Item -ItemType Directory -Force "$env:GITHUB_WORKSPACE\dumps" | Out-Null
+          New-Item -Path "$wer\LocalDumps" -Force | Out-Null
+          New-ItemProperty -Path "$wer\LocalDumps" -Name DumpFolder -Value "$env:GITHUB_WORKSPACE\dumps" -PropertyType ExpandString -Force | Out-Null
+          New-ItemProperty -Path "$wer\LocalDumps" -Name DumpType -Value 1 -PropertyType DWord -Force | Out-Null
+          Set-Service WerSvc -StartupType Manual
+          Start-Service WerSvc
+          Get-Service WerSvc | Format-Table -AutoSize | Out-String
+          # Proof that dumps are written: a program that fails fast on purpose.
+          powershell -NoProfile -Command "[Environment]::FailFast('dump check')" 2>$null
+          Start-Sleep -Seconds 10
+          "dumps after the check: $(Get-ChildItem "$env:GITHUB_WORKSPACE\dumps" | ForEach-Object Name)"
+          Remove-Item "$env:GITHUB_WORKSPACE\dumps\*" -ErrorAction SilentlyContinue
+          exit 0
       - name: Tests
         if: matrix.arch == 'x64'
         env:
