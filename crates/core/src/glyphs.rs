@@ -512,6 +512,13 @@ impl Glyph {
     pub fn svg(self) -> String {
         svg_of(&self.parts())
     }
+
+    /// The glyph as a design's look draws it (core `look::Icons`): its stroke (dp at 24; 2 is
+    /// n0te's line), and pixel icons (square ends on a pixel grid) or hand-drawn ones (each
+    /// point a little off, the same every time for this glyph).
+    pub fn svg_styled(self, stroke: f32, style: crate::look::IconStyle) -> String {
+        svg_with(&self.parts(), crate::chrome::icon_units(stroke), style, crate::chrome::seed_of(&self.name()))
+    }
 }
 
 /// A part of a glyph, in grid units (24 × 24, y down). Strokes are 1.7 units with round ends
@@ -541,14 +548,38 @@ fn num(v: f32) -> String {
 }
 
 fn svg_of(parts: &[Part]) -> String {
+    svg_with(parts, STROKE, crate::look::IconStyle::Line, 0)
+}
+
+/// A point of a line as the style draws it: `i` counts the points of the glyph (the seed of a
+/// hand-drawn point).
+fn styled(x: f32, y: f32, style: crate::look::IconStyle, seed: u32, i: u32) -> (f32, f32) {
+    use crate::chrome::{HAND_ICON, snap, wobble};
+    match style {
+        crate::look::IconStyle::Line => (x, y),
+        crate::look::IconStyle::Pixel => (snap(x), snap(y)),
+        crate::look::IconStyle::Hand => (x + HAND_ICON * wobble(seed, 2 * i), y + HAND_ICON * wobble(seed, 2 * i + 1)),
+    }
+}
+
+fn svg_with(parts: &[Part], stroke: f32, style: crate::look::IconStyle, seed: u32) -> String {
     let mut body = String::new();
+    let mut i = 0u32;
+    let mut pt = |x: f32, y: f32| {
+        i += 1;
+        styled(x, y, style, seed, i)
+    };
     for p in parts {
         match p {
             Part::Line(xy) => {
-                let pts: Vec<String> = xy.chunks_exact(2).map(|c| format!("{},{}", num(c[0]), num(c[1]))).collect();
+                let pts: Vec<String> = xy.chunks_exact(2).map(|c| pt(c[0], c[1])).map(|(x, y)| format!("{},{}", num(x), num(y))).collect();
                 body.push_str(&format!(r#"<polyline points="{}"/>"#, pts.join(" ")));
             }
-            Part::Seg(x0, y0, x1, y1) => body.push_str(&format!(r#"<line x1="{}" y1="{}" x2="{}" y2="{}"/>"#, num(*x0), num(*y0), num(*x1), num(*y1))),
+            Part::Seg(x0, y0, x1, y1) => {
+                let (a, b) = pt(*x0, *y0);
+                let (c, d) = pt(*x1, *y1);
+                body.push_str(&format!(r#"<line x1="{}" y1="{}" x2="{}" y2="{}"/>"#, num(a), num(b), num(c), num(d)))
+            }
             Part::Circle { cx, cy, r, fill } => {
                 let paint = if *fill { r##" fill="#fff" stroke="none""## } else { "" };
                 body.push_str(&format!(r#"<circle cx="{}" cy="{}" r="{}"{paint}/>"#, num(*cx), num(*cy), num(*r)));
@@ -569,9 +600,10 @@ fn svg_of(parts: &[Part]) -> String {
             Part::Path(d) => body.push_str(&format!(r#"<path d="{d}"/>"#)),
         }
     }
+    let (cap, join) = if style == crate::look::IconStyle::Pixel { ("square", "miter") } else { ("round", "round") };
     format!(
-        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><g fill="none" stroke="#fff" stroke-width="{}" stroke-linecap="round" stroke-linejoin="round">{body}</g></svg>"##,
-        num(STROKE)
+        r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24"><g fill="none" stroke="#fff" stroke-width="{}" stroke-linecap="{cap}" stroke-linejoin="{join}">{body}</g></svg>"##,
+        num(stroke)
     )
 }
 
@@ -610,5 +642,19 @@ mod tests {
         // The lasso's dashes and the laser's filled dot.
         assert!(Glyph::Lasso.svg().contains(r#"stroke-dasharray="3 2.6""#));
         assert!(Glyph::Laser.svg().contains(r##"fill="#fff" stroke="none""##));
+    }
+
+    #[test]
+    fn designs_restyle_the_icons() {
+        use crate::look::IconStyle;
+        // n0te's own line is exactly the classic glyph.
+        assert_eq!(Glyph::Pen.svg_styled(2.0, IconStyle::Line), Glyph::Pen.svg());
+        let bold = Glyph::Pen.svg_styled(3.0, IconStyle::Line);
+        assert!(bold.contains(r#"stroke-width="2.55""#), "{bold}");
+        let pixel = Glyph::Check.svg_styled(2.0, IconStyle::Pixel);
+        assert!(pixel.contains(r#"stroke-linecap="square""#) && pixel.contains(r#"points="4.5,12 10.5,16.5 19.5,7.5""#), "{pixel}");
+        let hand = Glyph::Check.svg_styled(2.0, IconStyle::Hand);
+        assert_ne!(hand, Glyph::Check.svg());
+        assert_eq!(hand, Glyph::Check.svg_styled(2.0, IconStyle::Hand), "the same every time");
     }
 }

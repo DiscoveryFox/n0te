@@ -259,7 +259,7 @@ pub struct Problem {
 }
 
 impl Problem {
-    fn new(field: &str, de: impl Into<String>, en: impl Into<String>) -> Self {
+    pub fn new(field: &str, de: impl Into<String>, en: impl Into<String>) -> Self {
         Problem { field: field.to_string(), de: de.into(), en: en.into() }
     }
 
@@ -329,6 +329,77 @@ pub fn parse_color(s: &str) -> Option<u32> {
 /// "#1a2b3c".
 pub fn hex(c: u32) -> String {
     format!("#{:06x}", c & 0xFF_FFFF)
+}
+
+// --- legibility ----------------------------------------------------------------------------------
+
+/// What makes these colours hard to read: (errors, warnings). An error means n0te won't show
+/// the design (import refuses it, a design for a folder or the night falls back); a warning is
+/// worth knowing.
+pub fn legibility(c: &Colors) -> (Vec<Problem>, Vec<Problem>) {
+    let mut errors = Vec::new();
+    let mut warnings = Vec::new();
+    let ratio = contrast(c.text, c.background);
+    if ratio < 3.0 {
+        errors.push(Problem::new("colors.text", format!("auf dem Hintergrund kaum lesbar (Kontrast {ratio:.1}:1, mindestens 4,5:1)"), format!("hard to read on the background (contrast {ratio:.1}:1, at least 4.5:1)")));
+    } else if ratio < 4.5 {
+        warnings.push(Problem::new("colors.text", format!("wenig Kontrast zum Hintergrund ({ratio:.1}:1, besser 4,5:1)"), format!("low contrast with the background ({ratio:.1}:1, 4.5:1 is better)")));
+    }
+    let ratio = contrast(c.text, c.surface);
+    if ratio < 3.0 {
+        errors.push(Problem::new("colors.surface", format!("Text darauf kaum lesbar (Kontrast {ratio:.1}:1, mindestens 4,5:1)"), format!("text on it is hard to read (contrast {ratio:.1}:1, at least 4.5:1)")));
+    } else if ratio < 4.5 {
+        warnings.push(Problem::new("colors.surface", format!("wenig Kontrast zum Text ({ratio:.1}:1, besser 4,5:1)"), format!("low contrast with the text ({ratio:.1}:1, 4.5:1 is better)")));
+    }
+    if contrast(c.muted, c.background) < 2.0 {
+        warnings.push(Problem::new("colors.muted", "verschwindet fast im Hintergrund", "nearly disappears into the background"));
+    }
+    if contrast(c.accent, c.background) < 1.6 {
+        warnings.push(Problem::new("colors.accent", "hebt sich kaum vom Hintergrund ab", "barely stands out from the background"));
+    }
+    if contrast(c.on_accent, c.accent) < 3.0 {
+        warnings.push(Problem::new("colors.on_accent", "auf dem Akzent schlecht lesbar", "hard to read on the accent"));
+    }
+    if luminance(c.paper) < 0.7 {
+        errors.push(Problem::new("colors.paper", "muss hell bleiben: Tinte ist dunkel (Helligkeit mindestens wie #DCDCDC)", "must stay light: ink is dark (at least as bright as #DCDCDC)"));
+    }
+    (errors, warnings)
+}
+
+/// The same colours made readable with as little change as possible: text (and the muted
+/// text) moved towards black or white until they read on the background and the surfaces,
+/// the accent's text picked for contrast, the paper lightened. Readable colours stay as they are.
+pub fn make_legible(c: Colors) -> Colors {
+    let mut c = c;
+    let dark_ground = luminance(c.background) < 0.35;
+    let away = if dark_ground { 0xFFFFFF } else { 0x000000 };
+    // Move a colour towards `away` in small steps until `ok` holds.
+    let push = |mut v: u32, ok: &dyn Fn(u32) -> bool| {
+        for _ in 0..40 {
+            if ok(v) {
+                break;
+            }
+            v = mix(v, away, 0.12);
+        }
+        v
+    };
+    let (bg, surf) = (c.background, c.surface);
+    // Surfaces far from the text's side of the ground: bring them back to the ground.
+    if contrast(away, surf) < 4.5 {
+        c.surface = mix(surf, bg, 0.7);
+        c.surface_2 = mix(c.surface, c.text, 0.07);
+    }
+    c.text = push(c.text, &|v| contrast(v, bg) >= 4.5 && contrast(v, c.surface) >= 4.5);
+    c.muted = push(c.muted, &|v| contrast(v, bg) >= 2.6);
+    c.on_accent = if contrast(0xFFFFFF, c.accent) >= contrast(0x111111, c.accent) { 0xFFFFFF } else { 0x111111 };
+    if contrast(c.accent, bg) < 1.6 {
+        c.accent = push(c.accent, &|v| contrast(v, bg) >= 1.8);
+        c.on_accent = if contrast(0xFFFFFF, c.accent) >= contrast(0x111111, c.accent) { 0xFFFFFF } else { 0x111111 };
+    }
+    while luminance(c.paper) < 0.7 {
+        c.paper = mix(c.paper, 0xFFFFFF, 0.2);
+    }
+    c
 }
 
 // --- reading -----------------------------------------------------------------------------------
@@ -546,6 +617,17 @@ const COLOR_KEYS: &[&str] = &[
 /// design plus warnings about what was adjusted; otherwise every error found at once, so an
 /// AI can fix them all in one go.
 pub fn parse(text: &str) -> Result<Parsed, Vec<Problem>> {
+    parse_with(text, true)
+}
+
+/// [`parse`] that lets colours through which are hard to read (their problems come as
+/// warnings): the Werkstatt's copy while it is being worked on. Never apply such a design
+/// without [`legibility`] first.
+pub fn parse_lenient(text: &str) -> Result<Parsed, Vec<Problem>> {
+    parse_with(text, false)
+}
+
+fn parse_with(text: &str, strict: bool) -> Result<Parsed, Vec<Problem>> {
     if text.len() > MAX_BYTES {
         return Err(vec![Problem::new("", "zu groß für eine Design-Datei (höchstens 64 KB)", "too big for a design file (64 KB at most)")]);
     }
@@ -695,29 +777,13 @@ pub fn parse(text: &str) -> Result<Parsed, Vec<Problem>> {
     let paper = paper.unwrap_or(0xFFFFFF);
 
     // Legibility.
-    let ratio = contrast(text_c, background);
-    if ratio < 3.0 {
-        r.err("colors.text", format!("auf dem Hintergrund kaum lesbar (Kontrast {ratio:.1}:1, mindestens 4,5:1)"), format!("hard to read on the background (contrast {ratio:.1}:1, at least 4.5:1)"));
-    } else if ratio < 4.5 {
-        r.warn("colors.text", format!("wenig Kontrast zum Hintergrund ({ratio:.1}:1, besser 4,5:1)"), format!("low contrast with the background ({ratio:.1}:1, 4.5:1 is better)"));
-    }
-    let ratio = contrast(text_c, surface);
-    if ratio < 3.0 {
-        r.err("colors.surface", format!("Text darauf kaum lesbar (Kontrast {ratio:.1}:1, mindestens 4,5:1)"), format!("text on it is hard to read (contrast {ratio:.1}:1, at least 4.5:1)"));
-    } else if ratio < 4.5 {
-        r.warn("colors.surface", format!("wenig Kontrast zum Text ({ratio:.1}:1, besser 4,5:1)"), format!("low contrast with the text ({ratio:.1}:1, 4.5:1 is better)"));
-    }
-    if contrast(muted, background) < 2.0 {
-        r.warn("colors.muted", "verschwindet fast im Hintergrund", "nearly disappears into the background");
-    }
-    if contrast(accent, background) < 1.6 {
-        r.warn("colors.accent", "hebt sich kaum vom Hintergrund ab", "barely stands out from the background");
-    }
-    if contrast(on_accent, accent) < 3.0 {
-        r.warn("colors.on_accent", "auf dem Akzent schlecht lesbar", "hard to read on the accent");
-    }
-    if luminance(paper) < 0.7 {
-        r.err("colors.paper", "muss hell bleiben: Tinte ist dunkel (Helligkeit mindestens wie #DCDCDC)", "must stay light: ink is dark (at least as bright as #DCDCDC)");
+    let colors = Colors { background, surface, surface_2, border, text: text_c, muted, accent, on_accent, paper };
+    let (errors, warnings) = legibility(&colors);
+    r.warnings.extend(warnings);
+    if strict {
+        r.errors.extend(errors);
+    } else {
+        r.warnings.extend(errors);
     }
     // 1.0's "look" on top of what the version-1 fields say.
     let legacy = crate::look::Look::legacy(label, heading, fill, shadows);
@@ -749,7 +815,7 @@ pub fn parse(text: &str) -> Result<Parsed, Vec<Problem>> {
             desc_en,
             author,
             dark,
-            colors: Colors { background, surface, surface_2, border, text: text_c, muted, accent, on_accent, paper },
+            colors,
             radius,
             label,
             heading,
@@ -995,27 +1061,36 @@ pub fn to_json(d: &Design) -> String {
 
 // --- the built-in designs ----------------------------------------------------------------------
 
-/// The designs that ship with n0te, in the order the pickers show them: the six classics,
-/// then the special ones.
-const BUILTIN_FILES: [&str; 14] = [
+/// The designs that ship with n0te, in the order the pickers show them: the six classics, the
+/// worlds (1.0: each changes the whole app, words and faces too), then the special ones.
+const BUILTIN_FILES: [&str; 20] = [
     include_str!("../designs/nothing.json"),
     include_str!("../designs/light.json"),
     include_str!("../designs/oled.json"),
     include_str!("../designs/ocean.json"),
     include_str!("../designs/forest.json"),
     include_str!("../designs/sepia.json"),
+    include_str!("../designs/skizzenbuch.json"),
+    include_str!("../designs/werkbank.json"),
+    include_str!("../designs/morgenzeitung.json"),
+    include_str!("../designs/arcade.json"),
+    include_str!("../designs/aquarell.json"),
+    include_str!("../designs/terminal.json"),
+    include_str!("../designs/glas.json"),
     include_str!("../designs/christmas.json"),
     include_str!("../designs/blueprint.json"),
     include_str!("../designs/chalk.json"),
     include_str!("../designs/night.json"),
     include_str!("../designs/sakura.json"),
     include_str!("../designs/autumn.json"),
-    include_str!("../designs/terminal.json"),
     include_str!("../designs/contrast.json"),
 ];
 
-/// How many of [`builtins`] are the classic six (the pickers put the others under "Besonders").
+/// How many of [`builtins`] are the classic six (the pickers put the others under "Welten" and
+/// "Besonders").
 pub const CLASSICS: usize = 6;
+/// How many of [`builtins`] after the classics are the worlds (the pickers' "Welten").
+pub const WORLDS: usize = 7;
 
 static BUILTINS: OnceLock<Vec<Design>> = OnceLock::new();
 
@@ -1134,7 +1209,14 @@ pub fn free_id(d: &Design, user: &[Design]) -> String {
 /// Instructions to paste into an AI chat (ChatGPT, Claude, Gemini, …) together with a wish
 /// ("cosy, like a library at night"). Its answer imports as it is.
 pub fn ai_prompt(english: bool) -> String {
-    let example = to_json(&builtins()[6]);
+    let example = to_json(builtins().iter().find(|d| d.id == "christmas").unwrap_or(&builtins()[0]));
+    let world = to_json(builtins().iter().find(|d| d.id == "skizzenbuch").unwrap_or(&builtins()[0]));
+    let fonts: Vec<&str> = crate::look::Font::ALL.iter().map(|f| f.id()).collect();
+    let fonts = fonts.join(", ");
+    let words: Vec<String> = crate::look::WORDS.iter().map(|w| format!("{} ({})", w.0, if english { w.2 } else { w.1 })).collect();
+    let words = words.join(", ");
+    let backdrops: Vec<&str> = crate::look::BackdropKind::ALL.iter().filter(|k| **k != crate::look::BackdropKind::Picture).map(|k| k.id()).collect();
+    let backdrops = backdrops.join(", ");
     let decor: Vec<&str> = DecorKind::ALL.iter().map(|k| k.id()).collect();
     let decor = decor.join(", ");
     let patterns: Vec<&str> = Pattern::ALL.iter().map(|k| k.id()).collect();
@@ -1168,10 +1250,26 @@ Format (version 1):
 - "shadows": true for soft shadows under cards and dialogs
 - "decorations": optional, up to {MAX_DECOR}, drawn behind the notebook library: [{{ "kind": "...", "colors": ["#RRGGBB", ...], "amount": 0 … 1 }}]. Kinds: {decor}.
 - "preview": optional, how the style shows itself in the small square on its card: {{ "background": "#RRGGBB", "accent": "#RRGGBB", "mark": a symbol, emoji or short word (at most {MAX_MARK} characters), "pattern": one of {patterns} }}. Every part is optional (background and accent default to the style's own).
+- "look": optional, how far the style goes beyond colours (n0te 1.0; the whole app follows it). Every part is optional:
+  - "shape": {{ "corners": "round" | "square" | "cut" (45° chamfer) | "hand" (drawn by hand, each corner a little different), "border": outline width 0 … 4, "lines": "solid" | "double" (a newspaper's frame) | "dashed" | "hand", "shadow": "none" | "soft" | {{ "x": 6, "y": 6, "color": "#000000" }} (hard, no blur) }}
+  - "fonts": {{ "body": running text, "heading": titles, "label": buttons and small labels, "heading_case" / "label_case": "keep" | "upper" | "lower", "scale": 0.85 … 1.35 }}. Faces: {fonts}. "dot", "fraktur" and "pixel" are for headings and labels only (fraktur headings only).
+  - "words": what the app calls things, in German ({{ "rename": "Umtaufen", … }}, at most 24 characters each; "library" may contain {{n}} for the number of notebooks); "words_en": the same in English. Keys: {words}. The settings and explanations always keep n0te's own words.
+  - "icons": {{ "stroke": 1 … 3.5, "style": "line" | "pixel" | "hand" }}
+  - "backdrop": behind the library, the settings and the menus' screens (never behind the page): {{ "kind": one of {backdrops}, "colors": ["#RRGGBB", …], "step": 4 … 96 }}
+  - "motion": "still" | "calm" | "normal" | "playful"; "sounds": "none" | "soft" | "click" | "retro" | "paper" (people turn sounds on themselves)
+  - "bar": the notebook's tool bar {{ "form": "pill" | "box" | "pencil_case" | "paper" | "blots", "labels": "icons" | "words" | "both" }}
+  - "pen": the pen's picture in the pen settings: "dots" | "plain" | "pencil" | "pixel" | "brush"
+  - "choices": settings choices as "fields" or as "text" with an arrow
+  - "greeting": true: the library greets by the time of day instead of its title; "glass": 0 … 0.6, how see-through the surfaces are over the backdrop
+  The page and the person's ink never change.
 
 Make it beautiful and consistent: pick a clear mood, a harmonious palette, readable contrast, and corners, labels, headings and fill that match the mood. Example (the built-in Christmas style):
 
-{example}"##
+{example}
+
+A style with a whole look (the built-in Sketchbook):
+
+{world}"##
         )
     } else {
         format!(
@@ -1202,10 +1300,26 @@ Format (Version 1):
 - "shadows": true für weiche Schatten unter Karten und Dialogen
 - "decorations": optional, höchstens {MAX_DECOR}, hinter der Notizbuch-Bibliothek: [{{ "kind": "...", "colors": ["#RRGGBB", ...], "amount": 0 … 1 }}]. Arten: {decor}.
 - "preview": optional, wie sich das Design im kleinen Quadrat auf seiner Karte zeigt: {{ "background": "#RRGGBB", "accent": "#RRGGBB", "mark": ein Zeichen, Emoji oder kurzes Wort (höchstens {MAX_MARK} Zeichen), "pattern": eines von {patterns} }}. Jeder Teil ist optional (background und accent sind sonst die des Designs).
+- "look": optional, wie weit das Design über die Farben hinausgeht (n0te 1.0; die ganze App folgt ihm). Jeder Teil ist optional:
+  - "shape": {{ "corners": "round" | "square" | "cut" (45° abgeschrägt) | "hand" (von Hand gezeichnet, jede Ecke etwas anders), "border": Rahmenbreite 0 … 4, "lines": "solid" | "double" (Doppelrahmen wie in der Zeitung) | "dashed" | "hand", "shadow": "none" | "soft" | {{ "x": 6, "y": 6, "color": "#000000" }} (hart, ohne Unschärfe) }}
+  - "fonts": {{ "body": Fließtext, "heading": Titel, "label": Knöpfe und kleine Beschriftungen, "heading_case" / "label_case": "keep" | "upper" | "lower", "scale": 0,85 … 1,35 }}. Schriften: {fonts}. "dot", "fraktur" und "pixel" nur für Titel und Beschriftungen (Fraktur nur für Titel).
+  - "words": wie die App Dinge nennt, auf Deutsch ({{ "rename": "Umtaufen", … }}, je höchstens 24 Zeichen; "library" darf {{n}} für die Zahl der Notizbücher enthalten); "words_en": dasselbe auf Englisch. Schlüssel: {words}. Einstellungen und Erklärungen behalten immer n0tes eigene Wörter.
+  - "icons": {{ "stroke": 1 … 3,5, "style": "line" | "pixel" | "hand" }}
+  - "backdrop": hinter Bibliothek, Einstellungen und den Bildschirmen der Menüs (nie hinter der Seite): {{ "kind": eines von {backdrops}, "colors": ["#RRGGBB", …], "step": 4 … 96 }}
+  - "motion": "still" | "calm" | "normal" | "playful"; "sounds": "none" | "soft" | "click" | "retro" | "paper" (Töne schaltet jede Person selbst ein)
+  - "bar": die Leiste im Notizbuch {{ "form": "pill" | "box" | "pencil_case" | "paper" | "blots", "labels": "icons" | "words" | "both" }}
+  - "pen": das Bild des Stifts in den Stift-Einstellungen: "dots" | "plain" | "pencil" | "pixel" | "brush"
+  - "choices": Auswahlen in den Einstellungen als "fields" (Felder) oder als "text" mit Pfeil
+  - "greeting": true: die Bibliothek grüßt je nach Tageszeit statt ihres Titels; "glass": 0 … 0,6, wie durchscheinend die Flächen über dem Hintergrund sind
+  Die Seite und die Tinte bleiben immer, wie sie sind.
 
 Mach es schön und stimmig: eine klare Stimmung, eine harmonische Palette, gut lesbare Kontraste, und Ecken, Beschriftung, Titel und Füllung, die zur Stimmung passen. Beispiel (das eingebaute Weihnachts-Design):
 
-{example}"##
+{example}
+
+Ein Design mit ganzem Aussehen (das eingebaute Skizzenbuch):
+
+{world}"##
         )
     }
 }
@@ -1446,9 +1560,40 @@ mod tests {
             for key in ["\"n0te_style\"", "\"background\"", "\"on_accent\"", "\"paper\"", "\"corners\"", "\"labels\"", "\"headings\"", "\"fill\"", "\"decorations\"", "snow", "scanlines"] {
                 assert!(p.contains(key), "{key} in the prompt (english: {english})");
             }
-            let d = ok(&p[p.rfind("{\n  \"n0te_style\"").unwrap()..]).design;
-            assert_eq!(d.id, "my-christmas");
+            for key in ["\"look\"", "\"corners\": \"round\"", "\"fonts\"", "\"words\"", "\"backdrop\"", "\"greeting\"", "fraktur", "pencil_case"] {
+                assert!(p.contains(key), "{key} in the prompt (english: {english})");
+            }
+            // Both examples import as they are.
+            let world = p.rfind("{\n  \"n0te_style\"").unwrap();
+            let d = ok(&p[world..]).design;
+            assert_eq!(d.id, "my-skizzenbuch");
+            assert_eq!(d.look.word("rename", false), "Umtaufen");
+            let first = p.find("{\n  \"n0te_style\"").unwrap();
+            assert_eq!(ok(&p[first..world]).design.id, "my-christmas");
         }
+    }
+
+    #[test]
+    fn hard_to_read_colours_are_reported_and_made_readable() {
+        let grey = MINIMAL.replace("#e8f5ef", "#1a2a24");
+        assert!(parse(&grey).is_err());
+        // The Werkstatt's copy may be hard to read while it is worked on: then only warnings.
+        let p = parse_lenient(&grey).expect("lenient reads");
+        assert!(p.warnings.iter().any(|w| w.field == "colors.text"));
+        let (errors, _) = legibility(&p.design.colors);
+        assert!(!errors.is_empty(), "but the design is not legible");
+        let fixed = make_legible(p.design.colors);
+        assert!(legibility(&fixed).0.is_empty(), "{:?}", legibility(&fixed).0);
+        assert!(contrast(fixed.text, fixed.background) >= 4.5 && contrast(fixed.text, fixed.surface) >= 4.5);
+        assert_eq!(fixed.background, p.design.colors.background, "the ground stays");
+        // Readable colours stay as they are.
+        for d in builtins() {
+            assert_eq!(make_legible(d.colors).text, d.colors.text, "{}", d.id);
+        }
+        // Light ground, a pale text and dark paper.
+        let c = Colors { background: 0xFFFFFF, surface: 0xF4F4F4, surface_2: 0xEEEEEE, border: 0xDDDDDD, text: 0xDDDDDD, muted: 0xEEEEEE, accent: 0xFAFAFA, on_accent: 0xFFFFFF, paper: 0x333333 };
+        let f = make_legible(c);
+        assert!(legibility(&f).0.is_empty() && luminance(f.paper) >= 0.7);
     }
 
     /// A tiny deterministic generator, so the robustness tests need no extra crates.

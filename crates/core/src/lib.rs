@@ -7,8 +7,10 @@
 pub mod arrows;
 pub mod blocker;
 pub mod board;
+pub mod chrome;
 pub mod browser;
 pub mod design;
+pub mod design_pick;
 pub mod error;
 pub mod fill;
 pub mod follow;
@@ -53,6 +55,7 @@ pub mod search;
 pub mod shapes;
 pub mod sheet;
 pub mod snap;
+pub mod sounds;
 pub mod speech;
 pub mod store;
 pub mod tape;
@@ -65,6 +68,7 @@ pub mod webnotes;
 pub mod webmark;
 pub mod webshare;
 pub mod websource;
+pub mod workshop;
 pub mod ytdlp;
 
 pub use error::{Error, Result};

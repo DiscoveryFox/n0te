@@ -1,0 +1,40 @@
+{
+  "n0te_style": 1,
+  "id": "arcade",
+  "name": "Arcade",
+  "name_en": "Arcade",
+  "description": "Pixel, dicke Rahmen, harte Schatten und eine Spielanzeige",
+  "description_en": "Pixels, thick frames, hard shadows and a score display",
+  "author": "n0te",
+  "dark": true,
+  "colors": {
+    "background": "#1b0f3b",
+    "surface": "#2b1a5c",
+    "surface_2": "#3a2577",
+    "border": "#ffffff",
+    "text": "#ffffff",
+    "muted": "#b7a6ff",
+    "accent": "#ff2e88",
+    "on_accent": "#ffffff",
+    "paper": "#ffffff"
+  },
+  "corners": { "buttons": 0, "cards": 0, "panels": 0 },
+  "labels": "mono_caps",
+  "headings": "mono",
+  "fill": "outline",
+  "shadows": false,
+  "preview": { "background": "#1b0f3b", "accent": "#ffe14d", "mark": "1UP", "pattern": "grid" },
+  "look": {
+    "shape": { "corners": "square", "border": 4, "lines": "solid", "shadow": { "x": 6, "y": 6, "color": "#000000" } },
+    "fonts": { "body": "mono", "heading": "pixel", "label": "pixel", "heading_case": "upper", "label_case": "upper", "scale": 1 },
+    "words": { "library": "LEVEL {n}", "rename": "NAME", "pin": "PIN", "delete": "KO", "new_notebook": "NEUES SPIEL", "saved": "+100 GEMERKT", "new_page": "NEUE SEITE", "bookmark": "MERKEN", "rotate": "DREHEN" },
+    "words_en": { "library": "LEVEL {n}", "rename": "NAME", "pin": "PIN", "delete": "KO", "new_notebook": "NEW GAME", "saved": "+100 SAVED", "new_page": "NEW PAGE", "bookmark": "SAVE", "rotate": "TURN" },
+    "icons": { "stroke": 3, "style": "pixel" },
+    "backdrop": { "kind": "grid", "colors": ["#2d1a5e"], "step": 24 },
+    "motion": "playful",
+    "sounds": "retro",
+    "bar": { "form": "box", "labels": "icons" },
+    "pen": "pixel",
+    "choices": "fields"
+  }
+}
