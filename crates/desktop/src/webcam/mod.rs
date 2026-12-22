@@ -488,8 +488,12 @@ pub fn decode(luma: &[u8], width: usize, height: usize) -> Option<String> {
     } else {
         (std::borrow::Cow::Borrowed(luma), width, height)
     };
-    let mut prepared = rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| img[y * w + x]);
-    prepared.detect_grids().into_iter().find_map(|g| g.decode().ok().map(|(_, text)| text))
+    let read = |w: usize, h: usize, img: &[u8]| {
+        let mut prepared = rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| img[y * w + x]);
+        prepared.detect_grids().into_iter().find_map(|g| g.decode().ok().map(|(_, text)| text))
+    };
+    // Too fine at half size (a friend's code has 93 squares a side): once more as the camera sees it.
+    read(w, h, &img).or_else(|| (w != width).then(|| read(width, height, luma)).flatten())
 }
 
 const PREVIEW_W: f32 = 480.0;
@@ -591,6 +595,17 @@ mod tests {
         let (w, h) = (1920, 1080);
         let img = picture(INVITE, w, h, 700, 200, 6);
         assert_eq!(decode(&img, w, h).as_deref(), Some(INVITE));
+    }
+
+    /// A friend's code is long: small in a big picture it is read at full size.
+    #[test]
+    fn a_long_code_is_read_from_a_big_frame() {
+        let long = format!("n0te://friend/{}", "aB3_xY-9Qz".repeat(74));
+        let (w, h) = (1920, 1080);
+        for cell in [4, 5, 7] {
+            let img = picture(&long, w, h, 500, 40, cell);
+            assert_eq!(decode(&img, w, h).as_deref(), Some(long.as_str()), "{cell} px a square");
+        }
     }
 
     /// The picture as the camera formats bring it: YUYV (Linux webcams), BGRA (Windows), RGB

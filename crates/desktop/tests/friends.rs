@@ -650,6 +650,7 @@ fn picked_pages_go_along() {
     let s = sheet(&h);
     h.message(Message::ShareMap(S::Tap(s)));
     shot(&mut h, "pages");
+    assert_not(&mut h, &["So wird das PDF", "1 exportieren"]);
     click(&mut h, "1 anhängen");
     settle(&mut h);
     assert!(h.app.share_map.is_none());

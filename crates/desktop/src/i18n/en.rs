@@ -2495,6 +2495,7 @@ pub static EN_TABLE: &[(&str, &str)] = &[
     ("Nicht weitermachen", "Don't go on"),
     // pkg F2: friends (friends/).
     ("{} anhängen", "Attach {}"),
+    ("Das geht mit", "Goes along"),
     ("Dafür tauscht ihr noch einmal einen Code: Einer zeigt ihn, der andere scannt ihn. {} bleibt dein Freund, euer Gespräch auch.", "For this you exchange a code once more: one shows it, the other scans it. {} stays your friend, and your conversation stays too."),
     ("Du", "You"),
     ("Für {}", "For {}"),

@@ -517,7 +517,7 @@ fn sheet_title(t: &Tile) -> String {
 fn order_panel<'a>(app: &'a App, pk: &'a Picker, narrow: bool) -> Element<'a, Message> {
     let n = pk.order.len();
     let count = if n == 1 { tr("1 Seite").to_string() } else { trf("{} Seiten", &[&n]) };
-    let head = row![text(tr("So wird das PDF")).font(theme::title_font()).size(17).color(p().text).width(Length::Fill), text(count).size(13).color(p().muted)].align_y(Alignment::Center);
+    let head = row![text(if app.friends.pages_for.is_some() { tr("Das geht mit") } else { tr("So wird das PDF") }).font(theme::title_font()).size(17).color(p().text).width(Length::Fill), text(count).size(13).color(p().muted)].align_y(Alignment::Center);
     let tiles: Vec<&Tile> = pk.order.iter().filter_map(|id| pk.map.tile(id)).collect();
     // Formats only where they differ.
     let formats: HashSet<String> = tiles.iter().map(|t| Picker::format_of(t)).collect();
