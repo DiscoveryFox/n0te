@@ -193,8 +193,12 @@ fn nothing_happens_while_nobody_uses_friends() {
     until("the relays are asked", || town.connections() > 0);
     until("somebody may knock", || answers(&town, &a));
     assert!(a.friends_wants_waking() > 0);
-    town.pass(10 * 86_400_000);
-    a.friends_set("read_marks", false).unwrap();
+    // (A day at a time: a leap of the clock alone counts as one.)
+    for n in 0..11 {
+        town.pass(86_400_000);
+        a.friends_set("read_marks", n % 2 == 1).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+    }
     until("the code is over", || !answers(&town, &a) && a.friends_wants_waking() == 0);
     until("the lines are closed", || town.relays.iter().all(|r| r.open() == 0));
     a.clean();
@@ -236,7 +240,7 @@ fn two_friends_from_the_first_code_to_a_shared_notebook() {
     until("Jonas sees Mia", || seen(&b, &pa).online);
     assert_eq!((seen(&b, &pa).open.as_str(), seen(&b, &pa).place.as_str()), ("Analysis", ""));
     // (Which of this machine's addresses they met on is up to the machine.)
-    assert!(["wifi", "direct"].contains(&seen(&b, &pa).line.as_str()));
+    until("the line is a direct one", || ["wifi", "direct"].contains(&seen(&b, &pa).line.as_str()));
     a.friends_rule(&pb, "see_where", true).unwrap();
     until("and where", || seen(&b, &pa).place == "Seite 4");
     a.friends_typing(&a.chat(&b), "Seite 4").unwrap();
@@ -375,6 +379,31 @@ fn two_devices_with_friends_each_are_a_question_for_the_user() {
     pair(&laptop, &phone);
     until("it takes the friends", || phone.person() == laptop.person());
     for d in [laptop, tablet, jonas, emma, phone] {
+        d.clean();
+    }
+}
+
+#[test]
+fn a_group_is_joined_by_saying_yes() {
+    let town = Town::new("group", 3);
+    let (a, b, c) = (dev(&town, "Mia"), dev(&town, "Jonas"), dev(&town, "Emma"));
+    befriend(&a, &b);
+    befriend(&a, &c);
+    let (pb, pc) = (b.person(), c.person());
+    let g = a.friends_group("Lerngruppe", &[pb.clone(), pc.clone()]).unwrap();
+    until("both are invited", || [&b, &c].iter().all(|d| d.o().groups.iter().any(|x| x.chat == g && !x.invited.is_empty())));
+    until("the app was told", || b.news(|n| matches!(n, News::Invited { title, .. } if title == "Lerngruppe")) == 1);
+    b.friends_group_accept(&g).unwrap();
+    c.friends_group_leave(&g).unwrap();
+    until("Jonas is in", || b.o().groups.iter().any(|x| x.chat == g && x.invited.is_empty() && !x.out));
+    a.friends_send(&g, vec![Part::Text { text: "Morgen um drei?".into() }], "").unwrap();
+    let texts = |d: &Dev| d.friends_messages(&g, "", 9).unwrap_or_default().iter().map(|m| m.line(false)).collect::<Vec<_>>();
+    until("he reads it", || texts(&b) == ["Morgen um drei?"]);
+    until("Emma is out", || a.o().groups[0].members.iter().all(|m| m.person != pc || m.leaving));
+    assert!(texts(&c).is_empty());
+    b.friends_group_delete(&g).unwrap();
+    until("it is gone", || b.o().groups.iter().all(|x| x.chat != g));
+    for d in [a, b, c] {
         d.clean();
     }
 }

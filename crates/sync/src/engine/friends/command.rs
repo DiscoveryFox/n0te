@@ -22,9 +22,9 @@ friends send CHAT PARTS [REPLY] | edit CHAT ID PARTS | delete CHAT ID     PARTS:
 friends stick CHAT PARTS | done CHAT ID on|off | notes NOTEBOOK SHEET
 friends fetch CHAT ID HASH           a file somebody offered
 friends group NAME PERSON … | group-add CHAT PERSON | group-remove CHAT PERSON
-friends group-rename CHAT NAME | group-leave CHAT
+friends group-accept CHAT | group-rename CHAT NAME | group-leave CHAT | group-delete CHAT
 friends share CHAT NOTEBOOK read|write [TEXT] | unshare INVITE
-friends use-other DEVICE | remove-device ID | forget
+friends use-other DEVICE | remove-device ID | not-me | forget
 friends vault find|restore
 friends round [SECONDS]              ask everywhere once";
 
@@ -82,11 +82,14 @@ impl Engine {
             "group-add" => ok(self.friends_group_add(need(1)?, need(2)?)),
             "group-remove" => ok(self.friends_group_remove(need(1)?, need(2)?)),
             "group-rename" => ok(self.friends_group_rename(need(1)?, need(2)?)),
+            "group-accept" => ok(self.friends_group_accept(need(1)?)),
+            "group-delete" => ok(self.friends_group_delete(need(1)?)),
             "group-leave" => ok(self.friends_group_leave(need(1)?)),
             "share" => to(json!({ "id": self.friends_share(need(1)?, need(2)?, need(3)? == "write", a(4))? })),
             "unshare" => ok(self.friends_unshare(need(1)?)),
             "use-other" => ok(self.friends_use_other(need(1)?)),
             "remove-device" => ok(self.friends_remove_device(need(1)?)),
+            "not-me" => ok(self.friends_not_me()),
             "forget" => ok(self.friends_forget()),
             "vault" if a(1) == "find" => to(json!(self.friends_vault_find()?)),
             "vault" if a(1) == "restore" => ok(self.friends_vault_restore()),

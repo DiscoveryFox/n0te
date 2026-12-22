@@ -13,7 +13,6 @@ use super::notes::SharedWith;
 use super::*;
 
 /// How long a message is tried before it counts as not arrived (as in `n0te_friends`).
-const LATE: Millis = 30 * n0te_friends::DAY;
 const PAGE: usize = 200;
 
 pub(super) fn id<T: std::str::FromStr>(text: &str) -> Result<T> {
@@ -43,7 +42,6 @@ struct Why {
     online: bool,
     /// "" (some way may take it), "relays", "direct".
     way: &'static str,
-    now: Millis,
 }
 
 impl Why {
@@ -60,10 +58,10 @@ impl Why {
         } else {
             ""
         };
-        Why { on: s.on, online, way, now: run.now() }
+        Why { on: s.on, online, way }
     }
 
-    fn sent(&self, state: Way, at: Millis, linked: bool) -> Sent {
+    fn sent(&self, state: Way, linked: bool) -> Sent {
         let s = |stage, by: &str, why: &str| Sent { stage, by: by.into(), why: why.into() };
         match state {
             Way::Read => s(Stage::Read, "", ""),
@@ -82,7 +80,7 @@ impl Why {
             ),
             Way::Waiting if !self.on => s(Stage::Here, "", "off"),
             Way::Waiting if linked => s(Stage::Going, "", ""),
-            Way::Waiting if self.now.saturating_sub(at) > LATE => s(Stage::Late, "", ""),
+            Way::Later => s(Stage::Late, "", ""),
             Way::Waiting if !self.online => s(Stage::Here, "", "offline"),
             Way::Waiting if !self.way.is_empty() => s(Stage::Here, "", self.way),
             Way::Waiting => s(Stage::Going, "", ""),
@@ -118,7 +116,10 @@ pub(super) fn news(f: &Friends, e: &n0te_friends::Event) -> Option<News> {
     use n0te_friends::Event as E;
     let name = |p: &PersonId| f.name_of(p).or_else(|| f.pending().into_iter().find(|x| x.person == *p).map(|x| x.name)).unwrap_or_default();
     Some(match e {
-        E::Request { person, name, same_name } => News::Request { person: person.to_string(), name: name.clone(), same_name: same_name.is_some() },
+        E::Request { person, name, same_name, again, new_device } => News::Request { person: person.to_string(), name: name.clone(), same_name: same_name.is_some(), again: *again, new_device: *new_device },
+        E::Invited { chat, person } => News::Invited { chat: chat.to_string(), title: f.groups().into_iter().find(|g| g.chat == *chat).map(|g| g.name).unwrap_or_default(), person: person.to_string(), name: name(person) },
+        E::InDoubt { person, group } => News::InDoubt { person: person.to_string(), name: name(person), group: group.map(|g| g.to_string()).unwrap_or_default() },
+        E::DoubtsUs { person } => News::DoubtsUs { person: person.to_string(), name: name(person) },
         E::Words { person } => News::Words { person: person.to_string(), name: name(person) },
         E::Friend { person } => News::Friend { person: person.to_string(), name: name(person) },
         E::Message { chat, id, person, quiet, ask } => {
@@ -200,7 +201,7 @@ impl Inner {
                     .flatten()
                     .map(|(p, s)| {
                         let l = *linked.entry(*p).or_insert_with(|| !run.links_of(p).is_empty());
-                        SentTo { person: p.to_string(), name: name(p), sent: why.sent(*s, m.at, l) }
+                        SentTo { person: p.to_string(), name: name(p), sent: why.sent(*s, l) }
                     })
                     .collect();
                 Message {
@@ -217,6 +218,7 @@ impl Inner {
                     deleted: m.deleted,
                     note: m.note.is_some(),
                     done: m.note == Some(true),
+                    late: m.late,
                     sent: each.iter().min_by_key(|s| s.sent.stage).map(|s| s.sent.clone()),
                     each,
                 }
@@ -263,6 +265,7 @@ impl Inner {
             let mine = f.my_card();
             let s = f.settings();
             let name = |p: &PersonId| f.name_of(p).unwrap_or_default();
+            let (doubt, doubting, heard) = (f.in_doubt(), f.doubting_us(), f.heard());
             let friends: Vec<view::Friend> = f
                 .friends()
                 .iter()
@@ -285,6 +288,9 @@ impl Inner {
                         rules: f.rules(p).map(shown_rules).unwrap_or_default(),
                         newer: notes.newer.contains(&key),
                         odd: notes.odd.contains(&key),
+                        in_doubt: doubt.contains(&(*p, None)),
+                        doubts_us: doubting.contains(p),
+                        heard: heard.iter().any(|(x, h)| x == p && *h),
                         shares: shares.iter().filter(|(w, _)| w.person == key).map(|(_, s)| s.clone()).collect(),
                         person: key,
                     })
@@ -294,7 +300,7 @@ impl Inner {
             let requests = f
                 .pending()
                 .into_iter()
-                .map(|x| view::Request { same_name: has_name(&x.name), person: x.person.to_string(), name: x.name, asked: x.asked, words: x.words.map(|w| w.to_vec()).unwrap_or_default(), confirmed: x.confirmed, confirmed_there: x.confirmed_there })
+                .map(|x| view::Request { same_name: !x.again && has_name(&x.name), person: x.person.to_string(), name: x.name, asked: x.asked, words: x.words.map(|w| w.to_vec()).unwrap_or_default(), confirmed: x.confirmed, confirmed_there: x.confirmed_there, again: x.again })
                 .collect();
             let rows = f.chats();
             let chats = rows
@@ -322,10 +328,11 @@ impl Inner {
                         .iter()
                         .map(|(p, n)| {
                             let c = if *p == mine.person { Some(mine) } else { f.friend(p) };
-                            Member { person: p.to_string(), name: n.clone(), colour: c.map_or(0, |c| c.colour), friend: f.friends().contains(p), me: *p == mine.person, online: *p != mine.person && online(p, c) }
+                            Member { person: p.to_string(), name: n.clone(), colour: c.map_or(0, |c| c.colour), friend: f.friends().contains(p), me: *p == mine.person, online: *p != mine.person && online(p, c), leaving: g.leaving.contains(p), in_doubt: doubt.contains(&(*p, Some(g.chat))) || doubt.contains(&(*p, None)) }
                         })
                         .collect(),
                     out: g.out,
+                    invited: g.invited.map(|p| name(&p)).unwrap_or_default(),
                 })
                 .collect();
             let (things, bytes) = f.carrying();
@@ -780,11 +787,27 @@ impl Engine {
 
     // --- groups ---
 
+    /// Invites friends to a new group: they are in it once they said yes
+    /// ([`Engine::friends_group_accept`]).
     pub fn friends_group(&self, name: &str, people: &[String]) -> Result<String> {
         let people = people.iter().map(|p| id(p)).collect::<Result<Vec<PersonId>>>()?;
         Ok(self.friends_run()?.change(|f, now| f.create_group(name.trim(), &people, now))?.to_string())
     }
 
+    /// Yes to an invitation ([`view::Group::invited`]). What was written since comes now.
+    pub fn friends_group_accept(&self, chat: &str) -> Result<()> {
+        let c = id(chat)?;
+        self.friends_run()?.change(|f, now| f.accept_group(&c, now))
+    }
+
+    /// Out of a group and its conversation away, on all own devices.
+    pub fn friends_group_delete(&self, chat: &str) -> Result<()> {
+        let c = id(chat)?;
+        self.unshare_group(&*self.friends_run()?, chat);
+        self.friends_run()?.change(|f, now| f.delete_group(&c, now))
+    }
+
+    /// Invites one more.
     pub fn friends_group_add(&self, chat: &str, person: &str) -> Result<()> {
         let (c, p) = (id(chat)?, id(person)?);
         self.friends_run()?.change(|f, now| f.add_member(&c, &p, now))
@@ -806,13 +829,18 @@ impl Engine {
         self.friends_run()?.change(|f, now| f.rename_group(&c, name.trim(), now))
     }
 
+    /// Out of a group (the conversation stays to be read), or no to an invitation.
     pub fn friends_group_leave(&self, chat: &str) -> Result<()> {
         let (run, c) = (self.friends_run()?, id(chat)?);
         run.change(|f, now| f.leave_group(&c, now))?;
-        for (w, _) in self.inner.show_shares(&run).into_iter().filter(|(w, _)| w.chat == chat && w.person.is_empty()) {
+        self.unshare_group(&run, chat);
+        Ok(())
+    }
+
+    fn unshare_group(&self, run: &Run, chat: &str) {
+        for (w, _) in self.inner.show_shares(run).into_iter().filter(|(w, _)| w.chat == chat && w.person.is_empty()) {
             let _ = self.revoke(&w.invite);
         }
-        Ok(())
     }
 
     // --- notebooks ---
@@ -886,6 +914,16 @@ impl Engine {
             return Err(bad("Das geht nur von einem anderen Gerät aus."));
         }
         run.change(|f, now| f.remove_device(&d, now))
+    }
+
+    /// "Das war ich nicht", when this device was taken off the profile: it goes on, and whoever took
+    /// it off is off. Friends then believe neither until words are compared again.
+    pub fn friends_not_me(&self) -> Result<()> {
+        let run = self.friends_run()?;
+        run.change(|f, now| f.not_me(now))?;
+        run.note(|n| n.removed = false);
+        self.inner.friends.tell(Cmd::Me);
+        Ok(())
     }
 
     /// Puts this device's profile aside, to start anew: after it was taken off, or when its key

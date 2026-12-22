@@ -115,11 +115,17 @@ pub enum Glyph {
     Info,
     Minus,
     ChevronDown,
+    // 1.0 Leisten (pkg L): the bar's grip, a timer, friends, a gap, a divider.
+    Grip,
+    Timer,
+    People,
+    Gap,
+    Divider,
 }
 
 impl Glyph {
     /// Every glyph, in the Android app's order.
-    pub const ALL: [Glyph; 101] = [
+    pub const ALL: [Glyph; 106] = [
         Glyph::Bucket,
         Glyph::Loupe,
         Glyph::ArrowLeft,
@@ -221,6 +227,11 @@ impl Glyph {
         Glyph::Info,
         Glyph::Minus,
         Glyph::ChevronDown,
+        Glyph::Grip,
+        Glyph::Timer,
+        Glyph::People,
+        Glyph::Gap,
+        Glyph::Divider,
     ];
 
     /// The Android name (`ARROW_LEFT`).
@@ -509,6 +520,13 @@ impl Glyph {
             Glyph::Info => vec![Circle { cx: 12.0, cy: 12.0, r: 8.5, fill: false }, l(&[12.0, 11.0, 12.0, 16.5]), Circle { cx: 12.0, cy: 7.8, r: 1.1, fill: true }],
             Glyph::Minus => vec![l(&[5.0, 12.0, 19.0, 12.0])],
             Glyph::ChevronDown => vec![l(&[6.0, 9.0, 12.0, 15.0, 18.0, 9.0])],
+            // Six dots to take the bar by; a stopwatch; two people; a gap between two bars; a
+            // divider between dots.
+            Glyph::Grip => [(9.0, 6.0), (15.0, 6.0), (9.0, 12.0), (15.0, 12.0), (9.0, 18.0), (15.0, 18.0)].into_iter().map(|(cx, cy)| Circle { cx, cy, r: 1.5, fill: true }).collect(),
+            Glyph::Timer => vec![Circle { cx: 12.0, cy: 13.5, r: 7.5, fill: false }, l(&[12.0, 13.5, 12.0, 9.5]), l(&[10.0, 3.0, 14.0, 3.0]), l(&[12.0, 3.0, 12.0, 6.0]), l(&[18.0, 6.5, 19.5, 5.0])],
+            Glyph::People => vec![Circle { cx: 9.0, cy: 9.0, r: 3.2, fill: false }, Path("M3 20C3 16.4 5.7 14.4 9 14.4C12.3 14.4 15 16.4 15 20"), Circle { cx: 16.5, cy: 7.8, r: 2.6, fill: false }, Path("M16.2 12.9C19 12.9 21 14.9 21 18.3")],
+            Glyph::Gap => vec![l(&[4.0, 6.0, 4.0, 18.0]), l(&[20.0, 6.0, 20.0, 18.0]), l(&[7.5, 12.0, 16.5, 12.0]), l(&[10.0, 9.5, 7.5, 12.0, 10.0, 14.5]), l(&[14.0, 9.5, 16.5, 12.0, 14.0, 14.5])],
+            Glyph::Divider => vec![l(&[12.0, 4.0, 12.0, 20.0]), Circle { cx: 6.0, cy: 12.0, r: 1.3, fill: true }, Circle { cx: 18.0, cy: 12.0, r: 1.3, fill: true }],
         }
     }
 

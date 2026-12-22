@@ -57,6 +57,8 @@ pub(super) enum Cmd {
     Cloud,
     /// The copy for the cloud's vault is there, or isn't.
     Saved(std::result::Result<super::notes::Saved, String>),
+    /// The own devices changed.
+    Me,
     /// Tests: whether anything is due, ever.
     Idle(Sender<bool>),
     Stop(Sender<()>),
@@ -160,6 +162,9 @@ struct Hub {
     drive: Option<String>,
     shown: bool,
     again: Option<Instant>,
+    /// Somebody else has the folder open (a look in the background, usually): tried again then,
+    /// and how often still.
+    busy: Option<(Instant, u32)>,
     /// When the next copy for the cloud's vault is due.
     save: Option<Instant>,
     saving: bool,
@@ -211,6 +216,7 @@ impl Hub {
             drive: None,
             shown: false,
             again: None,
+            busy: None,
             save: None,
             saving: false,
             changed: false,
@@ -254,7 +260,7 @@ impl Hub {
         let dial = self.may_dial().then(|| self.dials.values().filter(|d| !d.busy).map(|d| d.next).min()).flatten();
         let tell = self.changed.then(|| self.told.map_or(now, |t| t + QUIET));
         let write = self.noted.then_some(self.written + Duration::from_secs(5));
-        [dial, tell, write, self.again, self.save].into_iter().flatten().min().map(|t| t.saturating_duration_since(now))
+        [dial, tell, write, self.again, self.save, self.busy.map(|b| b.0)].into_iter().flatten().min().map(|t| t.saturating_duration_since(now))
     }
 
     fn may_dial(&self) -> bool {
@@ -266,6 +272,9 @@ impl Hub {
         let now = Instant::now();
         if self.may_dial() {
             self.dial(now);
+        }
+        if self.busy.is_some_and(|b| b.0 <= now) {
+            self.open();
         }
         if self.again.is_some_and(|t| t <= now) {
             self.show(true);
@@ -310,12 +319,17 @@ impl Hub {
         if !part.exists() {
             return;
         }
+        let left = self.busy.take().map_or(20, |b| b.1);
         match Friends::open(&part.person(), Box::new(OsRandom)) {
             Ok(f) => self.start(&inner, f),
             Err(e) => {
+                if matches!(e, n0te_friends::Error::InUse) && left > 0 {
+                    self.busy = Some((Instant::now() + Duration::from_secs(3), left - 1));
+                }
                 n0te_platform::diag::error("friends", format!("open: {e}"));
                 part.set_trouble(match e {
                     n0te_friends::Error::InUse => "busy",
+                    n0te_friends::Error::Newer => "newer",
                     n0te_friends::Error::Io(_) => "disk",
                     _ => "key",
                 });
@@ -353,7 +367,6 @@ impl Hub {
                 twin: Mutex::default(),
                 drive: AtomicBool::new(false),
                 removed: AtomicBool::new(false),
-                copy: Mutex::default(),
             };
             Ok((rt, Arc::new(run)))
         }();
@@ -396,7 +409,7 @@ impl Hub {
             run.net.stop();
         }
         self.dials.clear();
-        (self.again, self.save, self.saving) = (None, None, false);
+        (self.again, self.busy, self.save, self.saving) = (None, None, None, false);
         if let Some(rt) = self.rt.take() {
             rt.shutdown_background();
         }
@@ -490,6 +503,10 @@ impl Hub {
             }
             Cmd::Cloud => self.cloud(),
             Cmd::Saved(how) => self.saved(how),
+            Cmd::Me => {
+                self.me_changed();
+                self.look();
+            }
             Cmd::Idle(tx) => {
                 // (What was just heard and is about to be told doesn't count.)
                 let (changed, noted) = (std::mem::take(&mut self.changed), std::mem::take(&mut self.noted));
@@ -681,7 +698,7 @@ impl Hub {
         let old = self.put_aside()?;
         private_dir(&part.dir)?;
         let now = part.opts.clock.as_ref().map_or_else(now_ms, |c| c());
-        match Friends::restore(&part.person(), bundle, *inner.ep.id().as_bytes(), &inner.device_name(), true, now, Box::new(OsRandom)) {
+        match Friends::restore(&part.person(), bundle, *inner.ep.id().as_bytes(), &inner.device_name(), now, Box::new(OsRandom)) {
             Ok(f) => {
                 self.start(&inner, f);
                 self.changed = true;
@@ -775,7 +792,7 @@ impl Hub {
             return;
         };
         let now = run.now();
-        let (me, known, mine, removed) = run.read(|f| (f.my_card().person, f.my_card().has_endpoint(&from), weight(f, now), f.my_card().device(&f.my_device()).is_none()));
+        let (me, known, mine, removed) = run.read(|f| (f.my_card().person, f.my_card().has_endpoint(&from), weight(f, now), run.off(f)));
         if t.person == me {
             if removed {
                 // Paired again after it was taken off.
@@ -858,7 +875,7 @@ impl Hub {
         // Only with nothing to lose, or because the user said so (friends may have come meanwhile).
         if let Some(run) = &self.run {
             let now = run.now();
-            let (mine, removed) = run.read(|f| (weight(f, now), f.my_card().device(&f.my_device()).is_none()));
+            let (mine, removed) = run.read(|f| (weight(f, now), run.off(f)));
             if mine == 2 && !removed && self.take != Some(from) {
                 return;
             }
@@ -903,7 +920,7 @@ impl Hub {
         let Some(run) = self.run.clone() else { return };
         let (devices, gone, here) = run.read(|f| {
             let c = f.my_card();
-            (c.devices.iter().map(|d| (d.id.to_string(), node(&d.endpoint))).collect::<Vec<_>>(), c.gone.iter().map(|d| d.to_string()).collect::<HashSet<_>>(), c.device(&f.my_device()).is_some())
+            (c.devices.iter().map(|d| (d.id.to_string(), node(&d.endpoint))).collect::<Vec<_>>(), c.gone.iter().map(|d| d.to_string()).collect::<HashSet<_>>(), !run.off(f))
         });
         run.removed.store(!here, Ordering::Relaxed);
         {
@@ -930,9 +947,9 @@ impl Hub {
         let now = run.now();
         let (on, usable, strangers, shows, targets) = run.read(|f| {
             let mine = f.my_card();
-            let on = f.settings().on && mine.device(&f.my_device()).is_some();
+            let on = f.settings().on && !run.off(f);
             let strangers = f.expects_strangers(now);
-            let usable = !f.friends().is_empty() || !f.groups().is_empty() || !f.pending().is_empty() || strangers;
+            let usable = !f.friends().is_empty() || f.groups().iter().any(|g| !g.out) || !f.pending().is_empty() || strangers;
             let mut t: Vec<Node> = vec![];
             for c in f.friends().iter().filter(|p| !f.is_blocked(p)).filter_map(|p| f.friend(p)) {
                 t.extend(c.devices.iter().map(|d| d.endpoint).filter(|e| !mine.has_endpoint(e)));
@@ -1202,7 +1219,7 @@ impl Hub {
                 lock(&run.typing).remove(&(chat, person));
                 self.alive(&run, &person);
             }
-            Told::Group { .. } | Told::GroupLeft { .. } => self.look(),
+            Told::Group { .. } | Told::GroupLeft { .. } | Told::Invited { .. } | Told::InDoubt { .. } | Told::DoubtsUs { .. } => self.look(),
             Told::Signal { person, signal } => {
                 let now = run.now();
                 match signal {
@@ -1220,6 +1237,9 @@ impl Hub {
             Told::FileWanted { person, offer } => files::wanted(&run, person, offer, true),
             Told::FileReady { person, hash, place } => files::ready(&run, &person, &hash, &place),
             Told::Me | Told::RemovedHere => {
+                if e == Told::RemovedHere {
+                    run.note(|n| n.removed = true);
+                }
                 self.me_changed();
                 self.look();
             }

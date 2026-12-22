@@ -80,6 +80,11 @@ fn value(st: &Settings, t: &crate::tablet::Tablet, key: &str) -> Option<String> 
         "plain_first" => b(st.plain_first),
         "decor_show" => b(st.decor),
         "decor_motion" => b(st.decor_motion),
+        "bars_scope" => st.bars_scope.clone(),
+        "gesture_two" => st.gesture_two.clone(),
+        "gesture_three" => st.gesture_three.clone(),
+        "gesture_pen" => st.gesture_pen.clone(),
+        "left_handed" => b(st.left_handed),
         "pen_id" => st.pen_name.clone(),
         "pen_button" => t.barrel.to_string(),
         "pen_button2" => t.barrel2.to_string(),
@@ -273,6 +278,7 @@ pub fn apply(app: &mut App, key: &str, raw: &str) -> Task<Message> {
         "video_back" => Message::SettingsUi(Msg::VideoBack(raw.parse().unwrap_or(2))),
         "web_sync_marks" => Message::SettingsUi(Msg::WebSyncMarks(on)),
         "web_sync_history" => Message::SettingsUi(Msg::WebSyncHistory(on)),
+        "bars_scope" | "gesture_two" | "gesture_three" | "gesture_pen" | "left_handed" => Message::Bar(crate::bar_editor::Msg::Set(key_of(key), raw.to_string())),
         "language" => Message::Language(if matches!(raw, "de" | "en") { raw.to_string() } else { "auto".into() }),
         "update_auto" => Message::AutoUpdate(on),
         "update_pre" => {
@@ -287,6 +293,11 @@ pub fn apply(app: &mut App, key: &str, raw: &str) -> Task<Message> {
     app.handle(msg)
 }
 
+/// A key of the bars' settings, kept as the index has it.
+fn key_of(key: &str) -> &'static str {
+    idx::ENTRIES.iter().find(|e| e.key == key).map_or("", |e| e.key)
+}
+
 fn save(app: &App) {
     if app.persist_settings {
         app.settings.save();
@@ -297,6 +308,8 @@ fn save(app: &App) {
 pub fn action(app: &App, key: &str) -> Option<(String, Option<Message>, bool)> {
     use crate::settings_ui::WebClear;
     Some(match key {
+        "bar_share" => (tr("Teilen").into(), Some(Message::Bar(crate::bar_editor::Msg::Share)), false),
+        "bar_load" => (tr("Laden").into(), Some(Message::Bar(crate::bar_editor::Msg::Load)), false),
         "web_block_off" => (tr("Alle wieder blockieren").into(), Some(Message::SettingsUi(Msg::WebBlockEverywhere)), false),
         "web_marks_clear" => (tr("Löschen").into(), Some(Message::SettingsUi(Msg::WebClear(Some(WebClear::Marks)))), true),
         "web_history_clear" => (tr("Löschen").into(), Some(Message::SettingsUi(Msg::WebClear(Some(WebClear::History)))), true),
@@ -313,6 +326,7 @@ pub fn action(app: &App, key: &str) -> Option<(String, Option<Message>, bool)> {
 pub fn action_note(app: &App, key: &str) -> Option<String> {
     use crate::i18n::trf;
     match key {
+        "bar_share" => Some(app.settings.bars.active().name.clone()),
         "web_block_off" => Some(trf("Aus auf {} Seiten", &[&app.settings.web_block_off.len()])),
         "web_history_clear" => Some(trf("{} Seiten", &[&app.settings.web_history.len()])),
         _ => None,

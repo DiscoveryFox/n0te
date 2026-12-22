@@ -49,6 +49,10 @@ fn marks(f: &Friends) -> (String, String) {
         add(&format!("{}{}{}", g.chat, g.name, g.out));
         g.members.iter().for_each(|m| add(&m.0.to_string()));
     }
+    // A device that was taken off knew the key in the vault: it needs a new one.
+    let mut gone: Vec<String> = f.my_card().gone.iter().map(|d| d.to_string()).collect();
+    gone.sort();
+    gone.iter().for_each(|d| add(d));
     let people = h.finalize().to_hex()[..32].to_string();
     let mut chats: Vec<(ChatId, usize)> = f.chats().iter().map(|c| (c.chat, f.chat(&c.chat).map_or(0, |c| c.len()))).collect();
     chats.sort();
@@ -123,21 +127,14 @@ pub(super) fn save(run: &Run, side: &Side) -> std::result::Result<Saved, String>
     if let Some(h) = there.filter(|h| h.person == person && h.people == people && (h.all == all || now.saturating_sub(h.at) < DAILY)) {
         return Ok(Saved { at: h.at, mark: format!("{}{}", h.people, h.all), vault: side.vault().into() });
     }
-    // Every copy brings a new recovery key that friends are told of, and only the last two count:
-    // one that didn't get there is tried again as it is.
-    let bundle = match lock(&run.copy).take() {
-        Some((m, b)) if m == mark => b,
-        _ => run.change(|f, now| f.vault(true, now)).map_err(|e| e.to_string())?,
-    };
+    let bundle = run.change(|f, now| f.vault(true, now)).map_err(|e| e.to_string())?;
     if bundle.len() > MAX {
         return Err(format!("too big: {}", bundle.len()));
     }
     let h = Head { v: 1, person, name: card.name, friends, at: now, people, all };
-    let put = side.put(&body, &bundle).and_then(|()| side.put(&head, &serde_json::to_vec(&h).expect("serializable")));
-    if let Err(x) = put {
-        *lock(&run.copy) = Some((mark, bundle));
-        return Err(e(x));
-    }
+    side.put(&body, &bundle).and_then(|()| side.put(&head, &serde_json::to_vec(&h).expect("serializable"))).map_err(e)?;
+    // Whoever has a device from before a restore can't come back with its key any more.
+    run.change(|f, now| f.vault_stored(now)).map_err(|e| e.to_string())?;
     Ok(Saved { at: now, mark, vault: side.vault().into() })
 }
 

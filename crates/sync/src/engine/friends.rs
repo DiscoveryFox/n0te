@@ -144,8 +144,6 @@ pub(super) struct Run {
     twin: Mutex<Option<Twin>>,
     drive: AtomicBool,
     removed: AtomicBool,
-    /// A copy for the vault that didn't get there yet, and what is in it.
-    copy: Mutex<Option<(String, Vec<u8>)>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -357,6 +355,12 @@ impl Run {
         self.net.poke();
         let _ = self.hub.send(Cmd::Look);
         r.map_err(plain)
+    }
+
+    /// Another own device took this one off. (Noted here: a core that hears of it keeps its last
+    /// list and doesn't say so again.)
+    fn off(&self, f: &Friends) -> bool {
+        lock(&self.notes).removed || f.my_card().device(&f.my_device()).is_none()
     }
 
     pub fn read<T>(&self, f: impl FnOnce(&Friends) -> T) -> T {

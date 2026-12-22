@@ -90,6 +90,9 @@ pub struct FriendInfo {
     pub rules: FriendRules,
     pub newer: bool,
     pub odd: bool,
+    pub in_doubt: bool,
+    pub doubts_us: bool,
+    pub heard: bool,
     pub shares: Vec<FriendShare>,
 }
 
@@ -123,6 +126,7 @@ pub struct FriendRequest {
     pub confirmed: bool,
     pub confirmed_there: bool,
     pub same_name: bool,
+    pub again: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -144,6 +148,7 @@ pub struct FriendsGroup {
     pub founder: String,
     pub members: Vec<FriendsMember>,
     pub out: bool,
+    pub invited: String,
 }
 
 #[uniffi::remote(Record)]
@@ -154,6 +159,8 @@ pub struct FriendsMember {
     pub friend: bool,
     pub me: bool,
     pub online: bool,
+    pub leaving: bool,
+    pub in_doubt: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -222,6 +229,7 @@ pub struct FriendMessage {
     pub deleted: bool,
     pub note: bool,
     pub done: bool,
+    pub late: bool,
     pub sent: Option<FriendSent>,
     pub each: Vec<FriendSentTo>,
 }
@@ -316,11 +324,14 @@ pub enum FriendsNews {
     Changed,
     Chat { chat: String },
     Message { chat: String, id: String, person: String, name: String, title: String, text: String, quiet: bool, ask: bool, notebook: String, sheet: String },
-    Request { person: String, name: String, same_name: bool },
+    Request { person: String, name: String, same_name: bool, again: bool, new_device: bool },
     Words { person: String, name: String },
     Friend { person: String, name: String },
     Typing { chat: String, person: String, name: String, label: String },
     Nudge { person: String, name: String },
+    Invited { chat: String, title: String, person: String, name: String },
+    InDoubt { person: String, name: String, group: String },
+    DoubtsUs { person: String, name: String },
     File { hash: String, state: FriendFileState, done: u64, total: u64, path: String },
     RemovedHere,
     Damaged,
@@ -434,6 +445,14 @@ impl SyncEngine {
     pub fn friends_group_rename(&self, chat: String, name: String) -> R<()> {
         Ok(self.apart()?.friends_group_rename(&chat, &name)?)
     }
+    /// Yes to an invitation (`FriendsGroup.invited`); no is `friends_group_leave`.
+    pub fn friends_group_accept(&self, chat: String) -> R<()> {
+        Ok(self.apart()?.friends_group_accept(&chat)?)
+    }
+    /// Leaves the group; its conversation goes from all own devices.
+    pub fn friends_group_delete(&self, chat: String) -> R<()> {
+        Ok(self.apart()?.friends_group_delete(&chat)?)
+    }
     pub fn friends_group_leave(&self, chat: String) -> R<()> {
         Ok(self.apart()?.friends_group_leave(&chat)?)
     }
@@ -451,6 +470,10 @@ impl SyncEngine {
     /// `FriendsDevice.id`.
     pub fn friends_remove_device(&self, device: String) -> R<()> {
         Ok(self.apart()?.friends_remove_device(&device)?)
+    }
+    /// "Das war ich nicht", after this device was taken off the profile.
+    pub fn friends_not_me(&self) -> R<()> {
+        Ok(self.apart()?.friends_not_me()?)
     }
     /// Puts this device's profile aside.
     pub fn friends_forget(&self) -> R<()> {
@@ -520,6 +543,12 @@ pub fn friends_trouble_words(id: String) -> FriendsWords {
 #[uniffi::export]
 pub fn friends_vault_words(id: String) -> FriendsWords {
     view::vault(&id, false)
+}
+/// Unclear devices: "odd", "in_doubt", "doubts_us", "group", "heard", "unheard", "removed_here".
+/// `founder`: who leads the group, for "group".
+#[uniffi::export]
+pub fn friends_doubt_words(id: String, name: String, founder: String) -> FriendsWords {
+    view::doubt(&id, &name, &founder, false).unwrap_or(view::Words { title: id, text: String::new() })
 }
 /// One line of a message, for lists.
 #[uniffi::export]

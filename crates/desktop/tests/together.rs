@@ -240,7 +240,7 @@ fn settings_chosen_on_another_device_are_taken_and_handed_over_again() {
     let (mut h, _) = start("take");
     let mine = n0te_desktop::together::mine(&mut h.app);
     assert_eq!(mine.values.get("theme").map(String::as_str), Some("nothing"));
-    assert!(["paper", "grid_size", "new_size", "toolbar", "page_scale"].iter().all(|k| mine.values.contains_key(*k)), "{:?}", mine.values.keys());
+    assert!(["paper", "grid_size", "new_size", "bars", "page_scale"].iter().all(|k| mine.values.contains_key(*k)), "{:?}", mine.values.keys());
     assert!(!mine.values.contains_key("display_name") && !mine.values.contains_key("web_sync_marks"), "a device's own stays");
     let design = include_str!("../../core/designs/ocean.json").replacen("\"ocean\"", "\"meins\"", 1);
     assert_eq!(n0te_core::design::parse(&design).map(|d| d.design.id).ok().as_deref(), Some("meins"));
@@ -254,6 +254,62 @@ fn settings_chosen_on_another_device_are_taken_and_handed_over_again() {
     h.message(Message::Together(T::Put(Err("n0te-sync ist weg".into()))));
     assert_eq!(h.app.settings.theme, "blueprint");
     h.message(Message::SetTheme("nothing"));
+}
+
+/// "Leisten": each device its own until said otherwise, by the editor's switch or here; then a
+/// bar changed on the other device is on this one, whose bar in use stays.
+#[test]
+fn a_bar_changed_on_another_device_shows_here() {
+    let _t = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut h, id) = start("leisten");
+    open(&mut h, &id);
+    use n0te_desktop::together::{mine, topic_same};
+    let of = |h: &mut Harness, k: &str| mine(&mut h.app).values[k].clone();
+    assert!(!topic_same(&h.app, Topic::Bars) && of(&mut h, "bars_scope") == "device", "each device its own, as drawn");
+    let second = h.app.settings.bars.add_bar("draw", None, false).unwrap();
+    let handed = of(&mut h, "bars");
+    h.app.settings.bars.active = h.app.settings.bars.bars[0].id.clone();
+    assert_eq!(of(&mut h, "bars"), handed, "which bar is in use is this device's own");
+    h.app.settings.bars.active = second.clone();
+    // The editor's switch and the topic under Geräte & Freunde are one.
+    h.message(n0te_desktop::together::topic_msg("bars", true));
+    assert_eq!(heard("settings-topic")[2..], ["bars", "1"]);
+    assert_eq!(h.app.settings.bars_scope, "all");
+    h.message(Message::Bar(n0te_desktop::bar_editor::Msg::Set("bars_scope", "device".into())));
+    assert!(!topic_same(&h.app, Topic::Bars) && h.app.settings.bars_scope == "device");
+    // Another device's bars: "Wiederholen" gone from "Schreiben", a new name; an editor open here
+    // goes on with them.
+    let tool = |h: &mut Harness, name: &str| h.bounds_of(n0te_desktop::editor::id(name)).is_some();
+    h.app.settings.bars.active = h.app.settings.bars.bars[0].id.clone();
+    h.frame();
+    assert!(tool(&mut h, "undo") && tool(&mut h, "redo"));
+    h.app.settings.bars.active = second.clone();
+    h.message(Message::Bar(n0te_desktop::bar_editor::Msg::Open(true)));
+    let mut there = h.app.settings.bars.clone();
+    let first = there.bars[0].id.clone();
+    there.active = first.clone();
+    let bar = there.bar_mut(&first).unwrap();
+    bar.name = "Vom Tablet".into();
+    assert!(bar.remove("redo"));
+    let apply = serde_json::json!({ "values": { "bars": there.shared(), "bars_scope": "all" }, "topics": { "bars": true } });
+    h.message(Message::Together(T::Put(Ok(apply.to_string()))));
+    h.frame();
+    let b = &h.app.settings.bars;
+    assert_eq!((b.bars[0].name.as_str(), b.active.as_str(), b.bars.len()), ("Vom Tablet", second.as_str(), 2));
+    assert!(!b.bars[0].holds("redo") && h.app.bar_edit.open && topic_same(&h.app, Topic::Bars));
+    assert_shows(&mut h, &["Vom Tablet"]);
+    assert_eq!((of(&mut h, "bars"), of(&mut h, "bars_scope")), (there.shared(), "all".into()), "handed over again as taken");
+    h.message(Message::Bar(n0te_desktop::bar_editor::Msg::Open(false)));
+    // The bar shown is that one.
+    h.app.settings.bars.active = first;
+    h.frame();
+    assert!(tool(&mut h, "undo") && !tool(&mut h, "redo"));
+    // Nothing readable, or an older device's single line: the bars stay.
+    let before = h.app.settings.bars.clone();
+    for v in [serde_json::json!({ "bars": "{" }), serde_json::json!({ "toolbar": "hide=undo" })] {
+        h.message(Message::Together(T::Put(Ok(serde_json::json!({ "values": v }).to_string()))));
+        assert_eq!(h.app.settings.bars, before);
+    }
 }
 
 #[test]

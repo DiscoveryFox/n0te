@@ -94,9 +94,17 @@ pub struct Friend {
     pub rules: Rules,
     /// Their n0te is newer: some of it can't be shown until this one is updated.
     pub newer: bool,
-    /// A card came that wasn't signed by a device known here: comparing the words again settles
-    /// it.
+    /// A device list came that wasn't signed by a device known here; it was refused. Comparing
+    /// the words again settles it ([`doubt`]).
     pub odd: bool,
+    /// Two lists of their devices contradict each other: nothing goes to them and nothing comes
+    /// until the words are compared again.
+    pub in_doubt: bool,
+    /// They don't know which of our devices to believe: compare the words again.
+    pub doubts_us: bool,
+    /// They know our devices as they are now. False after a device was taken off: until they
+    /// heard of it they still write to that one too.
+    pub heard: bool,
     /// Notebooks shared with them from this device.
     pub shares: Vec<Share>,
 }
@@ -151,6 +159,8 @@ pub struct Request {
     pub confirmed_there: bool,
     /// A friend already has this name: say that this may be someone else.
     pub same_name: bool,
+    /// It is a friend already, by their key: comparing again settles which devices are theirs.
+    pub again: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -178,6 +188,9 @@ pub struct Group {
     pub members: Vec<Member>,
     /// Not a member any more: only to be read.
     pub out: bool,
+    /// An invitation, not accepted yet: the name of the friend who invites ("" otherwise). Nothing
+    /// is heard of the group until then.
+    pub invited: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -189,6 +202,10 @@ pub struct Member {
     pub friend: bool,
     pub me: bool,
     pub online: bool,
+    /// They said goodbye, but the founder's n0te doesn't know yet: they may still read along.
+    pub leaving: bool,
+    /// It is unclear which devices are theirs; the founder has to compare words with them.
+    pub in_doubt: bool,
 }
 
 /// The person's choices. They count on all own devices, except `instant`.
@@ -294,6 +311,8 @@ pub struct Message {
     /// A note on a page (its first part says where).
     pub note: bool,
     pub done: bool,
+    /// It came after later ones had been read already.
+    pub late: bool,
     /// Where an own message is, for all together (the one furthest behind) and for each.
     pub sent: Option<Sent>,
     pub each: Vec<SentTo>,
@@ -369,7 +388,8 @@ pub enum FileState {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Stage {
-    /// It didn't arrive in 30 days; it goes on when both are there at the same time.
+    /// Nothing is under way any more (after 30 days): it comes over when both are there at the
+    /// same time.
     Late,
     /// Still on this device, and there is no way right now ([`Sent::why`]).
     #[default]
@@ -441,13 +461,22 @@ pub enum News {
     /// asked.
     Message { chat: String, id: String, person: String, name: String, title: String, text: String, quiet: bool, ask: bool, notebook: String, sheet: String },
     /// Someone scanned a code of ours.
-    Request { person: String, name: String, same_name: bool },
+    /// `again`: a friend who wants to compare the words once more; `new_device`: from a device that
+    /// isn't known here.
+    Request { person: String, name: String, same_name: bool, again: bool, new_device: bool },
     /// The words are there to compare.
     Words { person: String, name: String },
     /// Both confirmed.
     Friend { person: String, name: String },
     Typing { chat: String, person: String, name: String, label: String },
     Nudge { person: String, name: String },
+    /// A friend invites to a group (`title`).
+    Invited { chat: String, title: String, person: String, name: String },
+    /// It is unclear which devices are really theirs ([`doubt`]). `group`: only a member of that
+    /// group, no friend.
+    InDoubt { person: String, name: String, group: String },
+    /// They don't know which of our devices to believe.
+    DoubtsUs { person: String, name: String },
     /// How far a file is ([`File::state`]).
     File { hash: String, state: FileState, done: u64, total: u64, path: String },
     /// This device was taken off the profile on another own device.
@@ -559,8 +588,8 @@ pub fn sent(s: &Sent, name: &str, english: bool) -> Words {
         Stage::Read => words(english, ("Gelesen", "{} hat es gesehen."), ("Read", "{} has seen it.")),
         Stage::Late => words(
             english,
-            ("Nicht angekommen", "Seit 30 Tagen nicht abgeholt. Geht hin, sobald ihr beide gleichzeitig online seid."),
-            ("Not delivered", "Not fetched for 30 days. It goes out as soon as you are both online at the same time."),
+            ("Beim nächsten Treffen", "30 Tage lang nicht abgeholt. Kommt an, sobald ihr beide gleichzeitig online seid."),
+            ("When you next meet", "Not fetched for 30 days. It arrives as soon as you are both online at the same time."),
         ),
     };
     w.text = w.text.replace("{}", name);
@@ -684,6 +713,11 @@ pub fn trouble(id: &str, english: bool) -> Words {
             ),
             ("The key is damaged", "This device's friends key can't be read any more. Connect to another device of yours and start anew here: friends and conversations then come back from there."),
         ),
+        "newer" => words(
+            english,
+            ("Braucht ein neueres n0te", "Die Freunde auf diesem Gerät wurden mit einem neueren n0te gespeichert. Aktualisiere n0te; bis dahin bleibt alles unberührt."),
+            ("Needs a newer n0te", "Friends on this device were saved by a newer n0te. Update n0te; nothing is touched until then."),
+        ),
         "disk" => words(english, ("Speicher voll oder gesperrt", "n0te kann hier gerade nichts ablegen."), ("Storage full or locked", "n0te can't write here right now.")),
         "stopped" => words(
             english,
@@ -692,6 +726,46 @@ pub fn trouble(id: &str, english: bool) -> Words {
         ),
         _ => words(english, ("Freunde gehen gerade nicht", ""), ("Friends don't work right now", "")),
     }
+}
+
+/// When it is unclear whose devices are whose: "odd" ([`Friend::odd`]), "in_doubt", "doubts_us",
+/// "group" ([`Member::in_doubt`]; `founder` leads it), "heard" (a friend who knows of a device that
+/// was taken off), "unheard" (one who doesn't yet), "removed_here" ([`Overview::removed_here`]).
+pub fn doubt(id: &str, name: &str, founder: &str, english: bool) -> Option<Words> {
+    let mut w = match id {
+        "odd" => words(
+            english,
+            ("Neue Geräte?", "Von {} kam eine Geräteliste, die kein bekanntes Gerät bestätigt hat. n0te hat sie abgelehnt. Hat {} wirklich neue Geräte, vergleicht die vier Wörter noch einmal."),
+            ("New devices?", "A list of devices came from {} that no known device confirmed. n0te refused it. If {} really has new devices, compare the four words again."),
+        ),
+        "in_doubt" => words(
+            english,
+            ("Welches Gerät ist echt?", "Bei {} ist unklar, welches Gerät wirklich zu {} gehört. Bis ihr die vier Wörter noch einmal vergleicht, geht nichts hin und kommt nichts an."),
+            ("Which device is real?", "It is unclear which device really belongs to {}. Until you compare the four words again nothing goes there and nothing arrives."),
+        ),
+        "doubts_us" => words(
+            english,
+            ("{} ist unsicher", "{} weiß nicht mehr, welches deiner Geräte wirklich deins ist. Vergleicht die vier Wörter noch einmal."),
+            ("{} is unsure", "{} no longer knows which of your devices is really yours. Compare the four words again."),
+        ),
+        "group" => words(
+            english,
+            ("Welches Gerät ist echt?", "Bei {} ist unklar, welches Gerät wirklich zu {} gehört. {founder} leitet die Gruppe und muss die vier Wörter mit {} vergleichen."),
+            ("Which device is real?", "It is unclear which device really belongs to {}. {founder} leads the group and has to compare the four words with {}."),
+        ),
+        "heard" => words(english, ("Weiß es schon", ""), ("Knows already", "")),
+        "unheard" => words(english, ("Weiß es noch nicht", "Bis dahin schreibt {} noch an das entfernte Gerät."), ("Doesn't know yet", "Until then {} still writes to the removed device.")),
+        "removed_here" => words(
+            english,
+            ("Dieses Gerät wurde entfernt", "Ein anderes deiner Geräte hat es von deiner Liste genommen. Freunde sind hier aus. Warst du das nicht, sag es: Dann vergleichen deine Freunde die vier Wörter noch einmal mit dir."),
+            ("This device was removed", "Another device of yours took it off your list. Friends are off here. If that wasn't you, say so: your friends then compare the four words with you again."),
+        ),
+        _ => return None,
+    };
+    for t in [&mut w.title, &mut w.text] {
+        *t = t.replace("{founder}", founder).replace("{}", name);
+    }
+    Some(w)
 }
 
 /// The words for the profile's place in the cloud ([`Vault::state`]).
@@ -746,7 +820,11 @@ mod tests {
             for f in [FileState::Offered, FileState::Asked, FileState::Coming, FileState::Here, FileState::Gone, FileState::Failed] {
                 assert!(!file(f, "Lena", en).title.is_empty());
             }
-            for t in ["busy", "key", "disk", "stopped", "none", "open", "saved", "due", "found", "?"] {
+            for d in ["odd", "in_doubt", "doubts_us", "group", "heard", "unheard", "removed_here"] {
+                let w = doubt(d, "Lena", "Alex", en).unwrap();
+                assert!(!w.title.is_empty() && !format!("{w:?}").contains("{}"), "{d}");
+            }
+            for t in ["busy", "newer", "key", "disk", "stopped", "none", "open", "saved", "due", "found", "?"] {
                 assert!(!trouble(t, en).title.is_empty() && !vault(t, en).title.is_empty());
             }
         }

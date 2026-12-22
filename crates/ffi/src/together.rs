@@ -259,7 +259,7 @@ pub fn together_pair_ink(mine: Option<Vec<f32>>, y: f32, w: f32, h: f32, aspect:
 /// The keys a tablet hands over beside the settings index's rows, as its store names them.
 #[uniffi::export]
 pub fn together_more_keys() -> Vec<String> {
-    [tg::BAR_KEY, tg::BARS_KEY, tg::BARS_SCOPE].into_iter().chain(tg::more_keys()).map(String::from).collect()
+    [tg::BARS_KEY, tg::BARS_SCOPE].into_iter().chain(tg::more_keys()).map(String::from).collect()
 }
 
 #[uniffi::export]

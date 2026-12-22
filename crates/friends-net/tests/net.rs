@@ -125,7 +125,7 @@ fn a_relay_sees_only_a_part_and_connections_are_few() {
     let p = &t.people[0];
     let now = p.now();
     let current: Vec<String> = p.f().mailboxes(now).iter().filter(|m| m.week == 0).map(|m| data_encoding::HEXLOWER.encode(&m.address)).collect();
-    assert_eq!(current.len(), 16, "friends and codes");
+    assert_eq!(current.len(), 8, "friends; a code that did its work isn't listened for");
     for _ in 0..3 {
         t.pass(15 * 60_000);
         assert!(t.round(0).finished);
@@ -550,10 +550,17 @@ fn a_month_unread_and_forgotten_files() {
     let m = big(a, b);
     until("there", || a.state(b, &m) == State::Ready(WayKind::Drive));
     assert!(t.cloud.names().len() == 2);
-    t.pass(20 * DAY);
+    // (A day at a time: a leap of the clock alone counts as one.)
+    let days = |n: u64| {
+        (0..n).for_each(|_| {
+            t.pass(DAY);
+            a.with(|f, now| assert!(f.pump(now, &[]).is_empty()));
+        })
+    };
+    days(20);
     a_while();
     assert!(t.cloud.names().contains(&"verwaist".to_string()));
-    t.pass(20 * DAY);
+    days(20);
     until("gone", || t.cloud.names().is_empty());
 }
 
@@ -619,7 +626,10 @@ fn a_group_of_three_over_relays() {
     let people = [b.id(), c.id()];
     let g = a.with(|f, now| f.create_group("Mathe-LK", &people, now).unwrap());
     let has = |p: &common::Person| p.f().groups().iter().any(|x| x.chat == g);
-    until("in the group", || has(b) && has(c));
+    until("invited", || has(b) && has(c));
+    for p in [b, c] {
+        p.with(|f, now| f.accept_group(&g, now).unwrap());
+    }
     c.with(|f, now| f.send(&g, vec![Part::Text("wer hat Nr. 4?".into())], None, now).unwrap());
     let got = |p: &common::Person| p.f().chat(&g).is_some_and(|x| x.messages(None, 10).len() == 1);
     until("everybody", || got(a) && got(b));
