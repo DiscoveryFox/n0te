@@ -19,7 +19,9 @@ fn copy(from: &Path, to: &Path) {
         if !files.is_empty() {
             std::fs::create_dir_all(to.join(d)).unwrap();
         }
-        files.iter().for_each(|f| assert!(std::fs::copy(f, to.join(d).join(f.file_name().unwrap())).is_ok()));
+        for f in &files {
+            std::fs::copy(f, to.join(d).join(f.file_name().unwrap())).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
+        }
     }
 }
 
