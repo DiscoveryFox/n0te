@@ -15,6 +15,7 @@ pub mod decor;
 pub mod demo;
 pub mod dialogs;
 pub mod editor;
+pub mod friends_api;
 pub mod formula_ui;
 pub mod gestures;
 // 1.0 pkg M: guests and invite menus, the join dialog; the hold menu (card, bar, ring).

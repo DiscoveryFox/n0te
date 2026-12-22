@@ -22,6 +22,7 @@ friends send CHAT PARTS [REPLY] | edit CHAT ID PARTS | delete CHAT ID     PARTS:
 friends stick CHAT PARTS | done CHAT ID on|off | notes NOTEBOOK SHEET
 friends fetch CHAT ID HASH           a file somebody offered
 friends group NAME PERSON … | group-add CHAT PERSON | group-remove CHAT PERSON
+friends chat-quiet CHAT on|off
 friends group-accept CHAT | group-rename CHAT NAME | group-leave CHAT | group-delete CHAT
 friends share CHAT NOTEBOOK read|write [TEXT] | unshare INVITE
 friends use-other DEVICE | remove-device ID | not-me | forget
@@ -82,6 +83,7 @@ impl Engine {
             "group-add" => ok(self.friends_group_add(need(1)?, need(2)?)),
             "group-remove" => ok(self.friends_group_remove(need(1)?, need(2)?)),
             "group-rename" => ok(self.friends_group_rename(need(1)?, need(2)?)),
+            "chat-quiet" => ok(self.friends_chat_quiet(need(1)?, on(need(2)?)?)),
             "group-accept" => ok(self.friends_group_accept(need(1)?)),
             "group-delete" => ok(self.friends_group_delete(need(1)?)),
             "group-leave" => ok(self.friends_group_leave(need(1)?)),
