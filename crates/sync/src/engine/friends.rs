@@ -130,8 +130,8 @@ pub(super) struct Part {
 pub(super) struct Run {
     pub friends: Arc<Mutex<Friends>>,
     pub net: Net,
-    pub links: Arc<links::Links>,
-    pub notes: Mutex<Notes>,
+    links: Arc<links::Links>,
+    notes: Mutex<Notes>,
     dir: PathBuf,
     hub: Sender<Cmd>,
     rt: tokio::runtime::Handle,
@@ -368,7 +368,7 @@ impl Run {
     }
 
     /// Changes the notes; they are written soon.
-    pub fn note<T>(&self, f: impl FnOnce(&mut Notes) -> T) -> T {
+    fn note<T>(&self, f: impl FnOnce(&mut Notes) -> T) -> T {
         let r = f(&mut lock(&self.notes));
         let _ = self.hub.send(Cmd::Noted);
         r
@@ -385,7 +385,7 @@ impl Run {
     }
 
     /// The connections with a friend's devices.
-    pub fn links_of(&self, p: &PersonId) -> Vec<Arc<links::Link>> {
+    fn links_of(&self, p: &PersonId) -> Vec<Arc<links::Link>> {
         let on: Vec<_> = self.read(|f| f.friend(p).map(|c| c.devices.iter().map(|d| d.endpoint).collect()).unwrap_or_default());
         on.iter().filter_map(|e| self.links.get(e)).filter(|l| !l.stranger.load(Ordering::Relaxed)).collect()
     }

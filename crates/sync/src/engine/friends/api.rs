@@ -285,6 +285,7 @@ impl Inner {
                         line: line(c).filter(|_| on).unwrap_or("").into(),
                         seen: notes.seen.get(&key).copied().unwrap_or(0),
                         devices: c.devices.iter().map(|d| d.name.clone()).collect(),
+                        nodes: c.devices.iter().map(|d| node(&d.endpoint)).collect(),
                         rules: f.rules(p).map(shown_rules).unwrap_or_default(),
                         newer: notes.newer.contains(&key),
                         odd: notes.odd.contains(&key),
