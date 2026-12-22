@@ -927,7 +927,7 @@ pub fn moved_by_hand(app: &mut App) {
 pub fn kind_glyph(kind: &str) -> Glyph {
     match kind {
         "laptop" | "pc" => Glyph::Laptop,
-        _ => Glyph::Page,
+        _ => Glyph::Tablet,
     }
 }
 

@@ -917,8 +917,12 @@ fn card_of<'a>(app: &'a App, title: &str, entries: &[&'static Entry]) -> Vec<Ele
         match block(app, e) {
             Some(Piece::Cards(cards)) => {
                 flush(&mut rows_now, &mut title, &mut out);
-                if !title.is_empty() && !cards.is_empty() {
-                    out.push(rows::card_title(&title));
+                let mut cards = cards.into_iter();
+                // (Its name as close to it as over a card of rows.)
+                if !title.is_empty()
+                    && let Some(first) = cards.next()
+                {
+                    out.push(column![rows::card_title(&title), first].spacing(9).into());
                     title.clear();
                 }
                 out.extend(cards);

@@ -33,6 +33,8 @@ pub enum Glyph {
     Group,
     Share,
     Laptop,
+    /// A tablet standing up (pkg G: Weitermachen, the live menus).
+    Tablet,
     Page,
     UpArrow,
     DownArrow,
@@ -117,7 +119,7 @@ pub enum Glyph {
 
 impl Glyph {
     /// Every glyph, in the Android app's order.
-    pub const ALL: [Glyph; 100] = [
+    pub const ALL: [Glyph; 101] = [
         Glyph::Bucket,
         Glyph::Loupe,
         Glyph::ArrowLeft,
@@ -146,6 +148,7 @@ impl Glyph {
         Glyph::Group,
         Glyph::Share,
         Glyph::Laptop,
+        Glyph::Tablet,
         Glyph::Page,
         Glyph::UpArrow,
         Glyph::DownArrow,
@@ -277,6 +280,7 @@ impl Glyph {
             Glyph::Group => vec![l(&[3.0, 7.0, 9.0, 7.0, 11.0, 9.0, 21.0, 9.0, 21.0, 19.0, 3.0, 19.0, 3.0, 7.0]), l(&[3.0, 12.0, 21.0, 12.0])],
             Glyph::Share => vec![l(&[12.0, 3.0, 12.0, 15.0]), l(&[8.0, 7.0, 12.0, 3.0, 16.0, 7.0]), l(&[6.0, 11.0, 4.0, 11.0, 4.0, 21.0, 20.0, 21.0, 20.0, 11.0, 18.0, 11.0])],
             Glyph::Laptop => vec![l(&[5.0, 6.0, 19.0, 6.0, 19.0, 15.0, 5.0, 15.0, 5.0, 6.0]), l(&[2.0, 18.0, 22.0, 18.0])],
+            Glyph::Tablet => vec![l(&[6.0, 3.0, 18.0, 3.0, 18.0, 21.0, 6.0, 21.0, 6.0, 3.0]), Circle { cx: 12.0, cy: 17.6, r: 1.1, fill: true }],
             Glyph::Page => vec![l(&[6.0, 3.0, 18.0, 3.0, 18.0, 21.0, 6.0, 21.0, 6.0, 3.0]), l(&[9.0, 8.0, 15.0, 8.0]), l(&[9.0, 12.0, 15.0, 12.0]), l(&[9.0, 16.0, 13.0, 16.0])],
             // Gear: ring with six teeth.
             Glyph::Settings => {

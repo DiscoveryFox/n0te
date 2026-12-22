@@ -116,6 +116,9 @@ fn assert_shows(h: &mut Harness, labels: &[&str]) {
 fn click(h: &mut Harness, label: &str) {
     let at = [n0te_desktop::theme::cased(label), label.to_string()].iter().find_map(|l| h.find(l.as_str())).unwrap_or_else(|| panic!("{label:?} not on screen"));
     h.click(at.center());
+    // (Events first: a frame leaves out what the page's view tells, as its size.)
+    h.events(&[]);
+    h.events(&[]);
     h.frame();
 }
 
@@ -137,7 +140,7 @@ fn view(h: &Harness) -> (String, [f32; 4]) {
     let Screen::Notebook(s) = &h.app.screen else { panic!("no notebook") };
     let o = s.pane(s.main).unwrap();
     let v = o.camera.view_rect();
-    let sheet = o.pages.sheet_at((v.x0 + v.x1) / 2.0, (v.y0 + v.y1) / 2.0).expect("a page").sheet_id.clone();
+    let sheet = o.pages.sheet_at((v.x0 + v.x1) / 2.0, (v.y0 + v.y1) / 2.0).unwrap_or_else(|| panic!("no page at {v:?} of {:?}", o.pages.pages.iter().map(|p| p.placed.rect).take(4).collect::<Vec<_>>())).sheet_id.clone();
     let p = o.pages.pages.iter().find(|p| p.placed.sheet_id == sheet).unwrap().placed.rect;
     (sheet, [v.x0 - p.x0, v.y0 - p.y0, v.x1 - p.x0, v.y1 - p.y0])
 }
@@ -169,12 +172,13 @@ fn the_device_page_shows_what_is_open_where_and_what_can_be_done() {
     live(&mut h, LiveEvent::Now { device: "tab".into(), now: Now { kind: "tablet".into(), place: Some(place(&id, &sheet, 4, 5)), ..Now::default() } });
     live(&mut h, LiveEvent::Now { device: "pc".into(), now: Now { kind: "pc".into(), ..Now::default() } });
     h.app.together.pending.insert("pad".into(), 12);
+    h.app.together.last_seen.insert("pad".into(), n0te_desktop::together::now_ms() / 1000 - 86_400);
     h.app.together.battery = Some((82, false));
     h.message(Message::ShowSettings(true));
     h.message(Message::SettingsUi(S::Section(Area::Devices)));
     h.frame();
     shot(&mut h, "geraete");
-    assert_shows(&mut h, &["Dieses Gerät", "Akku 82 %", "Tablet", "Analysis, Seite 4", "Gerade abgeglichen", "Windows-PC", "Bibliothek", "iPad", "12 Änderungen warten"]);
+    assert_shows(&mut h, &["Dieses Gerät", "Akku 82 %", "Tablet", "Analysis, Seite 4", "Gerade abgeglichen", "Windows-PC", "Bibliothek", "iPad", "Seit gestern aus", "12 Änderungen warten"]);
     assert_shows(&mut h, &["Design", "Leisten", "Stift und Gesten", "Seiten, Papier und Ansicht", "Browser", "Überall gleich", "Je Gerät"]);
     // The defaults as drawn.
     let same = |h: &Harness| Topic::SHOWN.map(|t| n0te_desktop::together::topic_same(&h.app, t));

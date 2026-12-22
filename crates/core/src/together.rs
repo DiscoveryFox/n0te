@@ -1116,7 +1116,16 @@ pub fn pair_view(role: Role, mine: (&str, [f32; 4]), theirs: (&str, [f32; 4]), p
     }
     match role {
         Role::Mutual => follows_back(mine, theirs, moved_by_hand_ms, now_ms).then_some(theirs.1),
-        Role::Pen => (mine.0 != theirs.0).then_some([0.0, 0.0, page.0, page.1]),
+        Role::Pen => (mine.0 != theirs.0).then(|| {
+            let (w, h) = (mine.1[2] - mine.1[0], mine.1[3] - mine.1[1]);
+            if w <= 1.0 || h <= 1.0 {
+                return [0.0, 0.0, page.0, page.1];
+            }
+            // As much of the new page as it saw of the one before, from where the screen starts.
+            let along = |from: f32, seen: f32, all: f32| if seen >= all { (all - seen) / 2.0 } else { from.clamp(0.0, all - seen) };
+            let (x, y) = (along(mine.1[0], w, page.0), if h >= page.1 { 0.0 } else { along(theirs.1[1], h, page.1) });
+            [x, y, x + w, y + h]
+        }),
         Role::Screen => {
             let same = mine.0 == theirs.0;
             // The pen sees the whole page: nothing says where on it; its ink will ([`pair_ink`]).
@@ -1619,7 +1628,9 @@ mod tests {
         assert_eq!(pair_ink(Some(all), 790.0, page, 0.6), None);
         // The pen: only another page moves it; a screen scrolled by hand leads for a moment.
         assert_eq!(pair_view(Role::Pen, ("a", pen.1), ("a", to), page, wide, 0, 10_000), None);
-        assert!(pair_view(Role::Pen, ("a", pen.1), ("b", to), page, wide, 0, 10_000).is_some());
+        // Another page: there, seeing as much of it as before (its own zoom).
+        assert_eq!(pair_view(Role::Pen, ("a", pen.1), ("b", [-12.0, 300.0, 612.0, 690.0]), page, wide, 0, 10_000), Some([100.0, 300.0, 250.0, 400.0]));
+        assert_eq!(pair_view(Role::Pen, ("a", [-200.0, 90.0, 800.0, 990.0]), ("b", to), page, wide, 0, 10_000), Some([-200.0, 0.0, 800.0, 900.0]));
         assert_eq!(pair_view(Role::Screen, ("b", to), pen, page, wide, 9_900, 10_000), None);
         for r in [Role::Mutual, Role::Screen, Role::Pen] {
             assert_eq!(Role::asked(Role::asked(r.mode()).mode()), r);

@@ -76,7 +76,7 @@ object TogetherText {
         else -> "Mit $name · ihr folgt einander"
     }
 
-    fun glyph(kind: String): Glyph = if (kind == "laptop" || kind == "pc") Glyph.LAPTOP else Glyph.PAGE
+    fun glyph(kind: String): Glyph = if (kind == "laptop" || kind == "pc") Glyph.LAPTOP else Glyph.TABLET
 }
 
 /** A chip on the design's bar; a finger or the pen on it never writes on the page below. */
